@@ -17,7 +17,8 @@ import { basename, extname, join } from "node:path";
 import type { ServiceCall } from "../../src/plugins/manifest.ts";
 import type { PickScope } from "../../src/ticket-mode/settings.ts";
 import { callLog, describeCounts, type CallLog } from "./call-log.ts";
-import type { Assignee, AutomaticCompletionUndo, Blocker, People, ScopePage, Keywords, PullState, StateMove, Ticket, TicketLabel, TicketSource, TicketText, TrackerProject, TicketComment, TicketComments } from "../../src/plugins/contracts/tracker.ts";
+import { type LinearCalls, trackerWritesOf } from "./tracker-writes.ts";
+import type { Assignee, AutomaticCompletionUndo, Blocker, People, ScopePage, Keywords, PullState, StateMove, Ticket, TicketLabel, TicketSource, TicketText, TrackerProject, TicketComment, TicketComments, SearchOptions } from "../../src/plugins/contracts/tracker.ts";
 
 export const LINEAR_API = "https://api.linear.app/graphql";
 /**
@@ -647,36 +648,50 @@ async function projectsOf(client: Client): Promise<TrackerProject[]> {
 /** How many tickets a search answers: the first page of Linear's ranking, which is what a person reads. */
 export const SEARCH_RESULTS = 25;
 
-/** The search of the whole workspace's open tickets by words (A11-378): Linear's `searchIssues`, the words passed as a variable. PURE. */
-export const searchQuery = (): string => `query($term: String!) { searchIssues(term: $term, first: ${SEARCH_RESULTS}, filter: { ${OPEN} }) { nodes { ${ISSUE_FIELDS} } } }`;
+/**
+ * The search of the whole workspace's open tickets by words (A11-378): Linear's `searchIssues`, the words passed as a variable. With `closed` (contract 1.10, A11-476) it drops the open filter and asks for
+ * archived tickets too, since Linear archives a closed ticket after a while. PURE.
+ */
+export const searchQuery = (options: SearchOptions = {}): string =>
+  `query($term: String!) { searchIssues(term: $term, first: ${SEARCH_RESULTS}${options.closed === true ? ", includeArchived: true" : `, filter: { ${OPEN} }`}) { nodes { ${ISSUE_FIELDS} } } }`;
 
 /** The state types of a ticket that is not open, as {@link OPEN} leaves them out. */
 const NOT_OPEN = ["completed", "canceled", "duplicate"];
 
 /**
  * The open tickets of the whole workspace that match `text`, whoever holds them and whatever their project (A11-378). A key (`A11-12`) is also read by key, so the ticket it names comes first
- * even where Linear's ranking puts it lower; a closed ticket by that key is left out, as the search leaves closed ones out. Empty words find nothing.
+ * even where Linear's ranking puts it lower; a closed ticket by that key is left out, as the search leaves closed ones out, unless `closed` asks for closed tickets too (contract 1.10). Empty words find nothing.
  */
-async function searchOf(client: Client, text: string): Promise<Ticket[]> {
+async function searchOf(client: Client, text: string, options: SearchOptions): Promise<Ticket[]> {
   const term = text.trim();
   if (term === "") return [];
-  const found = (await query<{ searchIssues: { nodes: IssueNode[] } }>(client, searchQuery(), { term })).searchIssues.nodes.map(toTicket);
+  const closed = options.closed === true;
+  const found = (await query<{ searchIssues: { nodes: IssueNode[] } }>(client, searchQuery(options), { term })).searchIssues.nodes.map(toTicket);
   if (!TICKET_KEY.test(term)) return found;
   const named = await issue<IssueNode>(client, term, ISSUE_FIELDS);
-  if (named === null || NOT_OPEN.includes(named.state.type)) return found;
+  if (named === null || (!closed && NOT_OPEN.includes(named.state.type))) return found;
   return [toTicket(named), ...found.filter(({ key }) => key !== named.identifier)];
 }
+
+/** The calls to Linear bound to `client`, as contract 1.10's writes make them (`tracker-writes.ts`). */
+const callsOf = (client: Client): LinearCalls => ({
+  query: (text, variables) => query(client, text, variables),
+  issue: (identifier, fields) => issue(client, identifier, fields),
+  setState: (identifier, id, stateId, state) => setState(client, identifier, id, stateId, state),
+  noMatchFor,
+});
 
 /**
  * The Linear source. `fetch` is the transport every call goes through: the board gives one that opens a connection for each call (`src/fresh-fetch.ts`). `outside` is the board's outside client, which times,
  * retries and counts each call (A11-436); a source made without it makes each call once. `stateDir` is where the rate of failed attempts is written for doctor, and `log` is where a failed attempt is said
- * (A11-359). `now` is a seam for a test.
+ * (A11-359). `ticketLabel` is the label `createTicket` gives every ticket it files, null when the block does not set it (A11-476). `now` is a seam for a test.
  */
-export function linearSource({ key, fetch: request = fetch, outside = once, pick = "assigned", stateDir = "", log = () => undefined, now = Date.now }:
-  { key: string; fetch?: Fetch; outside?: ServiceCall; pick?: PickScope; stateDir?: string; log?: (line: string) => void; now?: () => number }): TicketSource {
+export function linearSource({ key, fetch: request = fetch, outside = once, pick = "assigned", stateDir = "", log = () => undefined, now = Date.now, ticketLabel = null }:
+  { key: string; fetch?: Fetch; outside?: ServiceCall; pick?: PickScope; stateDir?: string; log?: (line: string) => void; now?: () => number; ticketLabel?: string | null }): TicketSource {
   const client: Client = { key, request, outside, log, calls: callLog({ stateDir, now }) };
   return {
-    keywords: KEYWORDS,
+    // A person's writes through the board's MCP server (contract 1.10, A11-476), beside the words a pull request body is read by.
+    keywords: KEYWORDS, ...trackerWritesOf(callsOf(client), { ticketLabel, pick }),
 
     async assigned() {
       return assignedTickets(client, pick);
@@ -687,7 +702,7 @@ export function linearSource({ key, fetch: request = fetch, outside = once, pick
     scoped: (scope, after) => scopedPage(client, scope, after),
 
     // The project picker and the search (contract 1.9, A11-378).
-    projects: () => projectsOf(client), projectPage: (project, after) => projectPageOf(client, project, after), search: (text) => searchOf(client, text),
+    projects: () => projectsOf(client), projectPage: (project, after) => projectPageOf(client, project, after), search: (text, options = {}) => searchOf(client, text, options),
 
     async viewer() {
       return (await me(client)).name;

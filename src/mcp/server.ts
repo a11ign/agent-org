@@ -17,9 +17,10 @@ import { type BoardClient, readBoardClient } from "./board-client.ts";
 import { serveStdio, type Tool } from "./protocol.ts";
 import { readTools } from "./read-tools.ts";
 import { MCP_SERVER_NAME } from "./tool-names.ts";
+import { trackerTools } from "./tracker-tools.ts";
 
-/** Every tool, read tools first, over `board`, with `now` as the clock. */
-export const boardTools = (board: BoardClient, now: () => number = Date.now): Tool[] => [...readTools({ board, now }), ...actionTools({ board })];
+/** Every tool, read tools first, then the board's actions and the tracker's writes, over `board`, with `now` as the clock. */
+export const boardTools = (board: BoardClient, now: () => number = Date.now): Tool[] => [...readTools({ board, now }), ...actionTools({ board }), ...trackerTools({ board })];
 
 /** The version `initialize` answers: the release this runs from, or `checkout` for a checkout, which has no tool folder. */
 function versionWords(): string {

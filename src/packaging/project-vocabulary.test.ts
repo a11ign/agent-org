@@ -198,6 +198,8 @@ const DECLARED_NON_VOCABULARY_HITS: Declaration[] = [
   ...nonVocabulary("ticket-mode/queue-view-fixture.ts", ['"started"'], "a test queue's ticket state type for work begun and its `started` log event, not a board label"),
   // A11-158: the in-memory tracker (`plugins/fakes/tracker.ts`) answers the same state type a tracker names for a ticket a worker has begun.
   ...nonVocabulary("plugins/fakes/tracker.ts", ['"started"'], "the fake tracker's state type for work begun, as Linear names it, not a board label"),
+  // A11-476: the fake's states for `setState` carry the tracker's own state TYPES (backlog, unstarted, ...), as Linear types them, not board labels.
+  ...nonVocabulary("plugins/fakes/tracker.ts", ['"backlog"'], "the fake tracker's state type for a ticket not yet planned, as Linear names it, not a board label"),
   // #910: `TicketState` values of the ticket port, which the class compares an item's state against and sets; they are states of the port's own union, not labels.
   ...nonVocabulary("decision-run/classes/ready-queue-empty.ts", ['"backlog"', '"ready"'], "TicketState values of the ticket port, not labels"),
   // #3942: the same leaf holds `STATE_LABELS`, whose `backlog` and `blocked` ARE vocabulary labels. It cannot import the vocabulary (no imports, same contract), so it keeps its

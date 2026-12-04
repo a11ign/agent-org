@@ -27,6 +27,13 @@ const ROUTES: Routes = {
     { key: "A11-600", title: "A board page", status: "Todo", statusType: "unstarted", project: "Agent org", assignee: { name: "someone" } },
     { key: "A11-601", title: "Another board thing", status: "Todo", statusType: "unstarted", project: "Website", assignee: null },
   ],
+  // With closed tickets too (A11-476): the open ones and a finished one.
+  "GET /api/search?q=board&closed=1": [
+    { key: "A11-390", title: "Merge the gate fix", status: "In Progress", statusType: "started", project: "Agent org", assignee: { name: "agent" } },
+    { key: "A11-600", title: "A board page", status: "Todo", statusType: "unstarted", project: "Agent org", assignee: { name: "someone" } },
+    { key: "A11-601", title: "Another board thing", status: "Todo", statusType: "unstarted", project: "Website", assignee: null },
+    { key: "A11-300", title: "The first board", status: "Done", statusType: "completed", project: "Agent org", assignee: null },
+  ],
 };
 
 const toolOf = (name: string, board: BoardClient) => {
@@ -100,8 +107,27 @@ test("search_tickets answers the board's search, narrowed by its filters, with w
     "- A11-601 [Todo] Another board thing (not on the board)",
   ].join("\n"));
   const narrowed = await call("search_tickets", { query: "board", state: "todo", project: "agent" });
-  assert.equal(narrowed.text, "1 ticket match \"board\" (2 more filtered out):\n- A11-600 [Todo] A board page (not on the board)");
+  assert.equal(narrowed.text, "1 ticket match \"board\" (3 more filtered out):\n- A11-600 [Todo] A board page (not on the board)", "a named state reads closed tickets too, and keeps that state's");
   assert.equal((await call("search_tickets", { query: "board", assignee: "some" })).text.split("\n").length, 2);
+});
+
+test("search_tickets reads open tickets only with no state, and with state: \"any\" reads closed ones too and keeps every state", async () => {
+  const board = fakeBoard(ROUTES);
+  assert.equal((await toolOf("search_tickets", board).call({ query: "board" })).text.split("\n")[0], "3 tickets match \"board\":");
+  const any = await toolOf("search_tickets", board).call({ query: "board", state: "any" });
+  assert.equal(any.text.split("\n")[0], "4 tickets match \"board\":", "no state filter is applied");
+  assert.match(any.text, /^- A11-300 \[Done\] The first board \(not on the board\)$/m);
+  assert.deepEqual(board.calls.filter(({ path }) => path.startsWith("/api/search")).map(({ path }) => path), ["/api/search?q=board", "/api/search?q=board", "/api/search?q=board&closed=1"]);
+});
+
+test("search_tickets with a state keeps the open matches even when closed tickets fill the closed search's page", async () => {
+  const crowded = { ...ROUTES, "GET /api/search?q=board&closed=1": Array.from({ length: 25 }, (_, n) => ({ key: `A11-${n}`, title: `Old board ${n}`, status: "Done", statusType: "completed", project: "Agent org", assignee: null })) };
+  const todo = await call("search_tickets", { query: "board", state: "Todo" }, crowded);
+  assert.match(todo.text, /^2 tickets match "board" \(26 more filtered out\):\n- A11-600 \[Todo\]/);
+});
+
+test("search_tickets with a named state reads closed tickets too, so a closed state can be found", async () => {
+  assert.equal((await call("search_tickets", { query: "board", state: "Done" })).text, "1 ticket match \"board\" (3 more filtered out):\n- A11-300 [Done] The first board (not on the board)");
 });
 
 test("run_log answers the events after since, newest last, for an ISO time and for a duration", async () => {

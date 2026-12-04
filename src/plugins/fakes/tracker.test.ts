@@ -30,6 +30,10 @@ test("the fake tracker passes the tracker contract suite, and the checks that ra
     "comment posts on a ticket in any state, and is refused for a key the tracker has none of", "complete finishes a ticket once and leaves a finished one alone",
     "writing grants the create and attach tools, and its filing pattern covers every one", "writing refuses a creation that names an id, which would update a ticket",
     "writing reads a created ticket's key back by the shape it declares", "writing numbers every priority, and none is 0",
+    "createTicket files a ticket under its parent, in the parent's team, which read gives back with its title",
+    "setState to the state a ticket is in writes nothing, and a state its team lacks is refused",
+    "link adds a relation once, and is refused for a key the tracker has none of", "link of blocks is read back by blockers as a blocker of the other ticket",
+    "search with closed of no words finds nothing",
   ]);
   assert.deepEqual(skipped, [], "the fake has every optional operation and declares its writing, so nothing is skipped");
 });

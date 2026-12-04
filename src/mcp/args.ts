@@ -2,6 +2,7 @@
 // module: the arguments of `agent-org mcp`'s tools (A11-467) -- their JSON Schema pieces and their checks, PURE
 //
 // A client may send anything, whatever the schema says. Each tool reads its arguments through these, which THROW a sentence that names the argument; the transport answers a throw as the tool's refusal.
+import type { ToolAnswer } from "./protocol.ts";
 
 /** A ticket's key as the board's routes take it: letters, digits, `_` and `-`, such as `A11-467`. */
 const TICKET_KEY = /^[A-Za-z0-9_-]+$/;
@@ -55,6 +56,11 @@ export const optionalFlag = (args: Args, name: string): boolean | undefined => o
 /** `args[name]` as a whole number of at least 1, or undefined when it is not given. THROWS when it is given and is not one. */
 export const optionalPositive = (args: Args, name: string): number | undefined =>
   optionalOf(args, name, (value): value is number => Number.isInteger(value) && (value as number) >= 1, "a whole number of at least 1");
+
+/** The refusal of an action that needs `confirm: true` and was not given it, or null when it was: one sentence for every tool that needs it. PURE. */
+export function confirmRefusal(args: Args, what: string): ToolAnswer | null {
+  return optionalFlag(args, "confirm") === true ? null : { text: `refused: ${what} needs confirm: true, so it is never done by a default or a guess`, isError: true };
+}
 
 /** Whether the call asked for the full record. */
 export const wantsDetail = (args: Args): boolean => optionalFlag(args, "detail") === true;
