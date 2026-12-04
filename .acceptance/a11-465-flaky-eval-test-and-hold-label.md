@@ -6,3 +6,5 @@ npx rstest run --config scripts/rstest/rstest.config.ts plugins/github/merge-que
 ```
 
 Mutation: put the old 122-character text back into `HOLD_DESCRIPTION` and the A11-465 test fails on its length assertion.
+
+Mutation: put the localReview test's second case back on the first world (`evaluateTicket(entry, world().deps, OPTIONS(root))`) and it fails every run with `+ undefined - { count: 0, tokens: 0 }`, because each world's commits now name the world, so two worlds never share a sha.
