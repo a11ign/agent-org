@@ -1,0 +1,48 @@
+// @ts-check
+// module: what `agent-org mcp` reads of the board's answers (A11-467) -- the fields of each route's JSON the tools use, typed by the board's own types
+//
+// The routes answer the board's own views (`queue-view.ts`, `health-route.ts`, `session-asks.ts`, `read-routes.ts`); these are the parts of them a tool reads. A field an older instance does not send is optional here,
+// so a tool says less of an older board rather than fails on it.
+import type { BoardClient } from "./board-client.ts";
+import type { ViewEntry } from "../ticket-mode/board-view/view-types-and-filters.ts";
+import type { HealthFigures } from "../ticket-mode/health-figures.ts";
+import type { RunEvent } from "../ticket-mode/queue/run-log.ts";
+import type { SessionAsk } from "../ticket-mode/session-asks.ts";
+import type { WatchdogView } from "../ticket-mode/watchdog-record.ts";
+
+/** What `GET /api/queue` answers that the tools read: the runs as the list sends them, whether the queue is paused, its cap, why runs are held (`tickets.preflight`), and the version. */
+export type QueueRead = Readonly<{
+  entries: readonly ViewEntry[];
+  paused?: boolean;
+  max: number;
+  held?: unknown;
+  update?: Readonly<{ version: string | null }>;
+}>;
+
+/** What `GET /api/queue/<key>` answers: the run in full and its log, oldest event first. */
+export type EntryRead = Readonly<{ entry: ViewEntry & Readonly<{ ticket: Readonly<{ title?: string }> }>; runLog: readonly RunEvent[] }>;
+
+/** What `GET /api/health` answers that the tools read: the rolling figures and the watchdog's record, each null when the board has none yet. */
+export type HealthRead = Readonly<{ figures?: HealthFigures | null; watchdog?: WatchdogView | null }>;
+
+/** What `GET /api/config` answers that the tools read: the saved choice and the version. */
+export type ConfigRead = Readonly<{ choice: Readonly<{ model: string; effort: string }>; version?: string | null; max?: number }>;
+
+/** What `GET /api/session-asks` answers. */
+export type AsksRead = Readonly<{ at: number; asks: readonly SessionAsk[] }>;
+
+/** A ticket as `GET /api/search` answers it: the parts the search tool shows and filters by. */
+export type FoundTicket = Readonly<{ key: string; title: string; status: string; statusType?: string; project: string | null; assignee?: Readonly<{ name: string }> | null; url?: string; taken?: string }>;
+
+export const readQueue = async (board: BoardClient): Promise<QueueRead> => (await board.read("/api/queue")) as QueueRead;
+export const readEntry = async (board: BoardClient, key: string): Promise<EntryRead> => (await board.read(`/api/queue/${encodeURIComponent(key)}`)) as EntryRead;
+export const readHealth = async (board: BoardClient): Promise<HealthRead> => (await board.read("/api/health")) as HealthRead;
+export const readConfig = async (board: BoardClient): Promise<ConfigRead> => (await board.read("/api/config")) as ConfigRead;
+export const readAsks = async (board: BoardClient): Promise<AsksRead> => (await board.read("/api/session-asks")) as AsksRead;
+export const readSearch = async (board: BoardClient, query: string): Promise<readonly FoundTicket[]> => (await board.read(`/api/search?q=${encodeURIComponent(query)}`)) as readonly FoundTicket[];
+
+/** The run of `key` in a queue read, or undefined. PURE. */
+export const entryOf = (queue: QueueRead, key: string): ViewEntry | undefined => queue.entries.find((entry) => entry.ticket.key === key);
+
+/** The runs that hold a slot or are taking one: starting or running. PURE. */
+export const liveRuns = (queue: QueueRead): readonly ViewEntry[] => queue.entries.filter(({ phase }) => phase === "starting" || phase === "running");

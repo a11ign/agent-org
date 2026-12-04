@@ -30,6 +30,7 @@ export const COMMANDS = {
   "host:install": "host-units.ts",
   "hygiene:report": "control-plane-hygiene.ts",
   "machinery:flag": "machinery-flag.ts",
+  "mcp": "mcp/server.ts",
   "messaging:chats": "messaging/chats.ts",
   "messaging:listen": "messaging/listen.ts",
   "messaging:pair": "messaging/pair.ts",

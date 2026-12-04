@@ -1,0 +1,98 @@
+// no-token: none -- pure functions over fixture runs; nothing is run and no network is reached
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import type { ViewEntry } from "../ticket-mode/board-view/view-types-and-filters.ts";
+import { testEach } from "../lib/test-each.ts";
+import { A11_231, A11_232, A11_256, A11_256_ASK, GATE_NOTE, healthOf, HOUR, MINUTE, NOW, PR_2017, PR_2017_RUN, queueOf, REAL_CASES } from "./board-cases.test.support.ts";
+import { attentionItems, STUCK_MINUTES } from "./needs-attention.ts";
+
+const quiet = healthOf();
+
+test("A11-256: a session ask the run has waited 14 hours on is listed first, with the tool that answers it", () => {
+  const items = attentionItems({ asks: [A11_256_ASK], queue: queueOf([A11_256]), health: quiet }, NOW);
+  assert.deepEqual(items, [{ kind: "session-ask", key: "A11-256", reason: `waits on your session: ${A11_256_ASK.ask}`, since: NOW - 14 * HOUR,
+    act: "answer_session_ask(key: \"A11-256\", result: \"<what you saw>\") once you have run it" }]);
+});
+
+test("A11-231: a crashed run whose ticket is not done is listed with the ticket it holds, A11-232, and retry names it", () => {
+  const items = attentionItems({ asks: [], queue: queueOf([A11_231, A11_232]), health: quiet }, NOW);
+  assert.equal(items.length, 1);
+  assert.equal(items[0].kind, "crashed");
+  assert.equal(items[0].key, "A11-231");
+  assert.equal(items[0].reason, "A11-232 waits on A11-231, which crashed; a person retries it");
+  assert.equal(items[0].act, "retry(key: \"A11-231\")");
+});
+
+test("a crashed run whose ticket is Done, or whose ticket has a run at work again, is not listed", () => {
+  const done = { ...A11_231, trackerState: "completed" };
+  const rerun: ViewEntry = { ...A11_231, phase: "running", outcome: undefined, finishedAt: undefined };
+  assert.deepEqual(attentionItems({ asks: [], queue: queueOf([done, A11_232]), health: quiet }, NOW), []);
+  assert.deepEqual(attentionItems({ asks: [], queue: queueOf([A11_231, rerun]), health: quiet }, NOW).filter(({ kind }) => kind === "crashed"), []);
+});
+
+test("#2017: an approved, green pull request BLOCKED behind a cancelled gate run is listed in the board's words", () => {
+  const items = attentionItems({ asks: [], queue: queueOf([PR_2017_RUN]), health: quiet }, NOW);
+  assert.equal(items.length, 1);
+  const { kind, key, reason, since } = items[0];
+  assert.deepEqual({ kind, key, reason, since }, { kind: "not-merging", key: "A11-390", reason: GATE_NOTE, since: NOW - 3 * HOUR });
+  assert.equal(items[0].act, "respond(key: \"A11-390\") to start a round on it");
+});
+
+test("a stuck pull request the board has already put to a person (its mergeNote) names no board action", () => {
+  const noted: ViewEntry = { ...PR_2017_RUN, mergeNote: "Escalation access: a11ign/agent-org #2017 has been approved for more than 60 minutes and is not merging: a person decides" };
+  const [item] = attentionItems({ asks: [], queue: queueOf([noted]), health: quiet }, NOW).filter(({ kind }) => kind === "not-merging");
+  assert.match(item.act, /^no board action: Escalation access: .*a person decides$/);
+});
+
+test("an approved pull request out of the merge queue is listed only past 20 minutes, and respond acts on it before the hour", () => {
+  const at = (minutes: number): ViewEntry => ({ ...PR_2017_RUN, cancelledRerunStopped: undefined,
+    pullHeads: { [PR_2017]: { ...PR_2017_RUN.pullHeads![PR_2017], unmergedSince: NOW - minutes * MINUTE, notMerging: "auto-merge is on, but it is not in the merge queue" } } });
+  assert.deepEqual(attentionItems({ asks: [], queue: queueOf([at(STUCK_MINUTES - 1)]), health: quiet }, NOW), []);
+  const [item] = attentionItems({ asks: [], queue: queueOf([at(STUCK_MINUTES + 5)]), health: quiet }, NOW);
+  assert.equal(item.kind, "not-merging");
+  assert.equal(item.reason, "Approved, not merging: a11ign/agent-org #2017 at 2f3f57e1, auto-merge is on, but it is not in the merge queue");
+  assert.equal(item.act, "respond(key: \"A11-390\") to start a round on it");
+});
+
+test("the real cases together come back most urgent first: the session ask, the crash, the stuck merge", () => {
+  const items = attentionItems({ asks: [A11_256_ASK], queue: queueOf(REAL_CASES), health: quiet }, NOW);
+  assert.deepEqual(items.map(({ kind, key }) => `${kind} ${key}`), ["session-ask A11-256", "crashed A11-231", "not-merging A11-390"]);
+});
+
+const NEEDS_YOU: ViewEntry = { ticket: { key: "A11-500", url: "u", branch: "b" }, phase: "finished", trackerState: "started", finishedAt: NOW - 2 * HOUR,
+  outcome: { kind: "needs-human", reason: "Which retention period: 30 or 90 days?" } };
+const CONFLICT_URL = "https://github.com/a11ign/agent-org/pull/1933";
+const CONFLICTING: ViewEntry = { ticket: { key: "A11-501", url: "u", branch: "b" }, phase: "finished", trackerState: "started", finishedAt: NOW - HOUR,
+  outcome: { kind: "ready-pr", prs: [{ url: CONFLICT_URL }] }, pullStates: { [CONFLICT_URL]: "open" }, pullHeads: { [CONFLICT_URL]: { head: "aa", approved: false, conflict: { base: "main" } } } };
+const RED_URL = "https://github.com/a11ign/agent-org/pull/1950";
+const RED: ViewEntry = { ticket: { key: "A11-502", url: "u", branch: "b" }, phase: "finished", trackerState: "started", finishedAt: NOW - HOUR,
+  outcome: { kind: "ready-pr", prs: [{ url: RED_URL }] }, pullStates: { [RED_URL]: "open" }, pullHeads: { [RED_URL]: { head: "bb", approved: false, red: ["suite (3)"], pending: [] } } };
+const QUEUED: ViewEntry = { ticket: { key: "A11-503", url: "u", branch: "b" }, phase: "queued", queuedAt: NOW - HOUR };
+
+testEach("each other kind is listed with its reason and the tool that acts on it", [
+  { name: "a Needs-you card", entries: [NEEDS_YOU], health: quiet, kind: "needs-you", reason: /Which retention period/, act: /retry\(key: "A11-500"\) or respond\(key: "A11-500"\)/ },
+  { name: "a pull request that conflicts", entries: [CONFLICTING], health: quiet, kind: "pull-conflict", reason: /^a11ign\/agent-org #1933 conflicts with main$/, act: /^respond\(key: "A11-501"\)$/ },
+  { name: "a pull request that is red", entries: [RED], health: quiet, kind: "pull-red", reason: /#1950 is red: suite \(3\)/, act: /^respond\(key: "A11-502"\)$/ },
+  { name: "a board that starts nothing it could for 20 minutes", entries: [QUEUED], health: healthOf({ startable: 1, freeSlots: 1, sinceLastStartMs: 45 * MINUTE }), kind: "not-starting",
+    reason: /^1 queued run could start and 1 slot is free, but no run has started for 45 min$/, act: /^no board action: the watchdog restarts/ },
+  { name: "a paused board with queued runs", entries: [QUEUED], health: healthOf({ sinceLastStartMs: 45 * MINUTE }), paused: true, kind: "not-starting", reason: /paused with 1 queued run$/, act: /^unpause\(\)$/ },
+], ({ entries, health, kind, reason, act, paused }) => {
+  const items = attentionItems({ asks: [], queue: queueOf(entries, { paused: paused === true }), health }, NOW);
+  assert.equal(items.length, 1, JSON.stringify(items));
+  assert.equal(items[0].kind, kind);
+  assert.match(items[0].reason, reason);
+  assert.match(items[0].act, act);
+});
+
+testEach("a board that is starting runs, or could not, is not listed as not starting", [
+  { name: "a start 10 minutes ago", runs: { startable: 1, freeSlots: 1, sinceLastStartMs: 10 * MINUTE } },
+  { name: "nothing startable", runs: { startable: 0, freeSlots: 1, sinceLastStartMs: 45 * MINUTE } },
+  { name: "no free slot", runs: { startable: 1, freeSlots: 0, sinceLastStartMs: 45 * MINUTE } },
+], ({ runs }) => {
+  assert.deepEqual(attentionItems({ asks: [], queue: queueOf([QUEUED]), health: healthOf(runs) }, NOW), []);
+});
+
+test("with the health route unread, the not-starting check is skipped and the rest still listed", () => {
+  const items = attentionItems({ asks: [A11_256_ASK], queue: queueOf([QUEUED]), health: null }, NOW);
+  assert.deepEqual(items.map(({ kind }) => kind), ["session-ask"]);
+});

@@ -1,0 +1,114 @@
+// no-token: none -- starts `agent-org mcp` as a child process against a fake board on 127.0.0.1; no real instance, key or network is reached
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { tmpDir } from "../lib/tmp-fixture.ts";
+import { COMMANDS } from "../commands.ts";
+import { boardKey, boardKeyPath } from "../ticket-mode/board-key.ts";
+import { A11_256_ASK, healthOf, NOW, queueOf, REAL_CASES } from "./board-cases.test.support.ts";
+import { serveFakeBoard } from "./fake-board.test.support.ts";
+import { boardTools, startRefusal } from "./server.ts";
+import { fakeBoard } from "./fake-board.test.support.ts";
+import { MCP_TOOL_NAMES } from "./tool-names.ts";
+
+const BIN = fileURLToPath(new URL("../bin.ts", import.meta.url));
+
+/** The environment the child runs in: the test's own, without a ticket run's mark unless `ticket` names one, and with `AGENT_ORG_HOST` naming `host`. */
+function childEnv(host: string, ticket?: string): NodeJS.ProcessEnv {
+  const { AGENT_ORG_TICKET: _ticket, ...env } = process.env;
+  return { ...env, AGENT_ORG_HOST: host, ...(ticket === undefined ? {} : { AGENT_ORG_TICKET: ticket }) };
+}
+
+/** Run `agent-org mcp`, write `lines` to it, close its stdin, and answer what it printed and how it ended. */
+function runMcp(env: NodeJS.ProcessEnv, lines: readonly unknown[]): Promise<Readonly<{ code: number | null; stdout: string; stderr: string }>> {
+  return new Promise((done, fail) => {
+    const child = spawn(process.execPath, [BIN, "mcp"], { env, stdio: ["pipe", "pipe", "pipe"] });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (chunk: Buffer) => { stdout += chunk.toString("utf8"); });
+    child.stderr.on("data", (chunk: Buffer) => { stderr += chunk.toString("utf8"); });
+    child.on("error", fail);
+    child.on("close", (code) => done({ code, stdout, stderr }));
+    child.stdin.end(lines.map((line) => `${JSON.stringify(line)}\n`).join(""));
+  });
+}
+
+/** A host file naming a board on `port`, with its key made in the state directory as the instance makes it. */
+function hostOn(port: number): Readonly<{ host: string; key: string }> {
+  const stateDir = tmpDir("mcp-server-");
+  const host = join(stateDir, "host.json");
+  writeFileSync(host, JSON.stringify({ clones: { "agent-org": "/r/agent-org" }, stateDir, tickets: { port } }));
+  return { host, key: boardKey(boardKeyPath(stateDir)) };
+}
+
+const rpc = (id: number, method: string, params: Record<string, unknown> = {}) => ({ jsonrpc: "2.0", id, method, params });
+
+test("agent-org mcp starts, lists its tools, and answers board_status and needs_attention from the board, sending the key", async () => {
+  const routes = { "GET /api/queue": queueOf(REAL_CASES), "GET /api/config": { choice: { model: "sonnet", effort: "high" }, version: "v0.360.0" },
+    "GET /api/health": healthOf(), "GET /api/session-asks": { at: NOW, asks: [A11_256_ASK] } };
+  const stateDir = tmpDir("mcp-key-");
+  const key = boardKey(boardKeyPath(stateDir));
+  const board = await serveFakeBoard(routes, key);
+  try {
+    const host = join(stateDir, "host.json");
+    writeFileSync(host, JSON.stringify({ clones: { "agent-org": "/r/agent-org" }, stateDir, tickets: { port: board.port } }));
+    const { code, stdout, stderr } = await runMcp(childEnv(host), [
+      rpc(1, "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test", version: "1" } }),
+      { jsonrpc: "2.0", method: "notifications/initialized" },
+      rpc(2, "tools/list"),
+      rpc(3, "tools/call", { name: "board_status", arguments: {} }),
+      rpc(4, "tools/call", { name: "needs_attention", arguments: {} }),
+    ]);
+    assert.equal(code, 0, stderr);
+    const replies = new Map(stdout.trim().split("\n").map((line) => JSON.parse(line) as { id: number; result: Record<string, unknown> }).map((reply) => [reply.id, reply.result]));
+    assert.equal(replies.size, 4, "one reply per request, none for the notification");
+    assert.equal(replies.get(1)?.protocolVersion, "2025-06-18");
+    assert.deepEqual((replies.get(1)?.serverInfo as { name: string }).name, "agent-org");
+    assert.deepEqual((replies.get(2)?.tools as { name: string }[]).map(({ name }) => name), [...MCP_TOOL_NAMES]);
+    const textOf = (id: number) => ((replies.get(id)?.content as { text: string }[])[0]).text;
+    assert.match(textOf(3), /^Board: active, version v0.360.0, not paused\n/);
+    assert.match(textOf(4), /^3 items need attention, most urgent first:\n- \[session-ask\] A11-256/);
+    assert.ok(board.calls.length > 0 && board.calls.every(({ path }) => path.startsWith("/api/")), "every answer came from the board's API");
+  } finally {
+    await board.close();
+  }
+});
+
+test("agent-org mcp refuses to start in a ticket run, saying why, and answers nothing", async () => {
+  const { host } = hostOn(1);
+  const { code, stdout, stderr } = await runMcp(childEnv(host, "A11-467"), [rpc(1, "initialize")]);
+  assert.equal(code, 1);
+  assert.equal(stdout, "");
+  assert.match(stderr, /^agent-org mcp: refused: agent-org mcp acts with the person's board key, and this is the run of ticket A11-467 \(AGENT_ORG_TICKET is set\): a run never drives the board\n$/);
+});
+
+test("agent-org mcp refuses to start without a board key, with the key reader's own sentence", async () => {
+  const stateDir = tmpDir("mcp-nokey-");
+  const host = join(stateDir, "host.json");
+  writeFileSync(host, JSON.stringify({ clones: { "agent-org": "/r/agent-org" }, stateDir, tickets: { port: 1 } }));
+  const { code, stderr } = await runMcp(childEnv(host), []);
+  assert.equal(code, 1);
+  assert.match(stderr, /does not exist: start the instance once with agent-org ticket:serve, which makes it/);
+});
+
+test("a tool called on a board that is not running answers why, through the server", async () => {
+  const { host } = hostOn(1);
+  const { stdout } = await runMcp(childEnv(host), [rpc(1, "tools/call", { name: "needs_attention", arguments: {} })]);
+  const reply = JSON.parse(stdout.trim()) as { result: { isError: boolean; content: { text: string }[] } };
+  assert.equal(reply.result.isError, true);
+  assert.match(reply.result.content[0].text, /^the board at http:\/\/127\.0\.0\.1:1 is not answering \(.+\): is agent-org ticket:serve running\?$/);
+});
+
+test("startRefusal refuses only where AGENT_ORG_TICKET names a run", () => {
+  assert.equal(startRefusal({}), null);
+  assert.equal(startRefusal({ AGENT_ORG_TICKET: "" }), null);
+  assert.match(startRefusal({ AGENT_ORG_TICKET: "A11-1" }) ?? "", /this is the run of ticket A11-1/);
+});
+
+test("the command table runs the server as agent-org mcp, and every tool it offers is a name the hook refuses", () => {
+  assert.equal(COMMANDS.mcp, "mcp/server.ts");
+  assert.deepEqual(boardTools(fakeBoard({})).map(({ name }) => name), [...MCP_TOOL_NAMES]);
+});

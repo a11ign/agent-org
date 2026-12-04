@@ -1,0 +1,157 @@
+// no-token: none -- the board is a fake in memory; nothing is run and no network is reached
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { testEach } from "../lib/test-each.ts";
+import { hostShapedQueue } from "../ticket-mode/queue-view-fixture.ts";
+import type { ViewEntry } from "../ticket-mode/board-view/view-types-and-filters.ts";
+import type { RunEvent } from "../ticket-mode/queue/run-log.ts";
+import type { SessionAsk } from "../ticket-mode/session-asks.ts";
+import { BoardUnreachable } from "./board-client.ts";
+import { CONCISE_BYTES } from "./cap.ts";
+import { A11_231, A11_232, A11_256, A11_256_ASK, healthOf, HOUR, MINUTE, NOW, PR_2017, PR_2017_RUN, queueOf, REAL_CASES } from "./board-cases.test.support.ts";
+import { fakeBoard, type Routes } from "./fake-board.test.support.ts";
+import { readTools } from "./read-tools.ts";
+import type { BoardClient } from "./board-client.ts";
+
+const CONFIG = { choice: { model: "sonnet", effort: "high" }, version: "v0.360.0", max: 2 };
+const LOG: RunEvent[] = Array.from({ length: 14 }, (_, n) => ({ kind: "round", cause: "asked", reason: `round ${n}`, at: NOW - (14 - n) * HOUR }) as unknown as RunEvent);
+
+const ROUTES: Routes = {
+  "GET /api/queue": queueOf(REAL_CASES),
+  "GET /api/config": CONFIG,
+  "GET /api/health": healthOf({ startable: 0, freeSlots: 1, sinceLastStartMs: 12 * MINUTE }, { held: [{ key: "A11-232", reason: "blockers unread: timeout, retrying at 18:05Z" }], restarts: 1 }),
+  "GET /api/session-asks": { at: NOW, asks: [A11_256_ASK] },
+  "GET /api/queue/A11-390": { entry: { ...PR_2017_RUN, ticket: { ...PR_2017_RUN.ticket, title: "Merge the gate fix" }, planSteps: 2, partial: "step 1 of 2: the route", blockers: [{ key: "A11-389", state: "completed", status: "Done" }] }, runLog: LOG },
+  "GET /api/search?q=board": [
+    { key: "A11-390", title: "Merge the gate fix", status: "In Progress", statusType: "started", project: "Agent org", assignee: { name: "agent" } },
+    { key: "A11-600", title: "A board page", status: "Todo", statusType: "unstarted", project: "Agent org", assignee: { name: "someone" } },
+    { key: "A11-601", title: "Another board thing", status: "Todo", statusType: "unstarted", project: "Website", assignee: null },
+  ],
+};
+
+const toolOf = (name: string, board: BoardClient) => {
+  const tool = readTools({ board, now: () => NOW }).find((each) => each.name === name);
+  assert.ok(tool, name);
+  return tool;
+};
+const call = (name: string, args: Record<string, unknown> = {}, routes: Routes = ROUTES) => toolOf(name, fakeBoard(routes)).call(args);
+
+test("board_status says the board is up, its version, slots, runs, why each queued run waits, the last hour and the last start", async () => {
+  const { text, isError } = await call("board_status");
+  assert.equal(isError, undefined);
+  assert.equal(text, [
+    "Board: active, version v0.360.0, not paused",
+    "Slots: 1 of 2 used, 1 free",
+    "Runs: 1 running, 1 queued (0 startable)",
+    "Last start: 12 min ago (2026-12-04T17:48Z)",
+    "Last hour: 6 of 120 outside calls failed, 3 loop holds, 1 watchdog restarts",
+    "Queued, and why each is not starting:",
+    "  A11-232: blockers unread: timeout, retrying at 18:05Z",
+  ].join("\n"));
+});
+
+test("board_status on a board that does not answer says so as an answer, not a refusal", async () => {
+  const down: BoardClient = { read: async () => { throw new BoardUnreachable("the board at http://127.0.0.1:4747 is not answering (ECONNREFUSED): is agent-org ticket:serve running?"); }, send: async () => ({}) };
+  const { text, isError } = await toolOf("board_status", down).call({});
+  assert.equal(isError, undefined);
+  assert.equal(text, "Board: not answering: the board at http://127.0.0.1:4747 is not answering (ECONNREFUSED): is agent-org ticket:serve running?");
+});
+
+test("board_status words a queued run with no held reason by the card's wait note", async () => {
+  const { text } = await call("board_status", {}, { ...ROUTES, "GET /api/health": healthOf() });
+  assert.match(text, /\n {2}A11-232: Waits on A11-231, which crashed$/);
+});
+
+test("needs_attention lists the real cases with the tool that acts on each", async () => {
+  const { text } = await call("needs_attention");
+  const lines = text.split("\n");
+  assert.equal(lines[0], "3 items need attention, most urgent first:");
+  assert.match(lines[1], /^- \[session-ask\] A11-256: waits on your session: Run `agent-org doctor`.* \(14 h 0 min\) -> answer_session_ask\(key: "A11-256"/);
+  assert.match(lines[2], /^- \[crashed\] A11-231: A11-232 waits on A11-231, which crashed; a person retries it \(2 d 0 h\) -> retry\(key: "A11-231"\)$/);
+  assert.match(lines[3], /^- \[not-merging\] A11-390: a11ign\/agent-org #2017 is blocked behind a cancelled run of gate/);
+});
+
+test("needs_attention says so when nothing needs attention, and when the health route could not be read", async () => {
+  const { text } = await call("needs_attention", {}, { ...ROUTES, "GET /api/queue": queueOf([]), "GET /api/session-asks": { at: NOW, asks: [] }, "GET /api/health": undefined });
+  assert.equal(text, "Nothing needs attention (board health unread, so a board that starts nothing is not checked: no route GET /api/health).");
+});
+
+test("ticket answers the phase, outcome, plan step, pull requests with review and checks, blockers and the last 10 log events", async () => {
+  const { text } = await call("ticket", { key: "A11-390" });
+  const lines = text.split("\n");
+  assert.deepEqual(lines.slice(0, 3), ["A11-390: Merge the gate fix", "Phase: finished; status: awaiting-review; outcome: ready-pr", "Plan step: 1 of 2"]);
+  assert.ok(lines.includes("Blockers: A11-389 (Done)"), text);
+  assert.ok(lines.includes("  a11ign/agent-org #2017: open, review approved, checks green"), text);
+  assert.ok(lines.includes("Run log (last 10 of 14):"), text);
+  assert.equal(lines.filter((line) => line.includes(" round ")).length, 10);
+  assert.match(lines.at(-1) ?? "", /^ {2}2026-12-04T17:00Z round cause=asked reason=round 13$/);
+});
+
+test("ticket of a key the board holds no run of is refused with the board's own sentence", async () => {
+  assert.deepEqual(await call("ticket", { key: "A11-999" }), { text: "no route GET /api/queue/A11-999", isError: true });
+});
+
+test("search_tickets answers the board's search, narrowed by its filters, with whether each ticket is on the board", async () => {
+  const all = await call("search_tickets", { query: "board" });
+  assert.equal(all.text, [
+    "3 tickets match \"board\":",
+    "- A11-390 [In Progress] Merge the gate fix (on the board: awaiting-review)",
+    "- A11-600 [Todo] A board page (not on the board)",
+    "- A11-601 [Todo] Another board thing (not on the board)",
+  ].join("\n"));
+  const narrowed = await call("search_tickets", { query: "board", state: "todo", project: "agent" });
+  assert.equal(narrowed.text, "1 ticket match \"board\" (2 more filtered out):\n- A11-600 [Todo] A board page (not on the board)");
+  assert.equal((await call("search_tickets", { query: "board", assignee: "some" })).text.split("\n").length, 2);
+});
+
+test("run_log answers the events after since, newest last, for an ISO time and for a duration", async () => {
+  const byTime = await call("run_log", { key: "A11-390", since: new Date(NOW - 3 * HOUR - MINUTE).toISOString() });
+  assert.deepEqual(byTime.text.split("\n").slice(1).map((line) => /reason=(.*)$/.exec(line)?.[1]), ["round 11", "round 12", "round 13"]);
+  assert.match(byTime.text.split("\n")[0], /^A11-390: 3 events since 2026-12-04T14:59Z, newest last:$/);
+  const byDuration = await call("run_log", { key: "A11-390", since: "2h" });
+  assert.equal(byDuration.text.split("\n").length, 2, "an event exactly at since is not after it");
+  assert.deepEqual(await call("run_log", { key: "A11-390", since: "yesterday-ish" }),
+    { text: "since must be an ISO time, such as 2026-12-04T18:00:00Z, or a duration back from now, such as 30m, 2h or 1d", isError: true });
+});
+
+// ---- The cap: no default answer over about 2 KB, and detail: true the full record ----
+
+const big = hostShapedQueue();
+const manyAsks: SessionAsk[] = Array.from({ length: 300 }, (_, n) => ({ ...A11_256_ASK, key: `A11-${n + 1000}`, ask: `${A11_256_ASK.ask} (copy ${n})` }));
+const crashedMany: ViewEntry[] = Array.from({ length: 200 }, (_, n) => ({ ...A11_231, ticket: { ...A11_231.ticket, key: `A11-${n + 2000}` } }));
+const bigEntry = { ...big.entries[140], outcome: { kind: "needs-human", reason: `${"why ".repeat(2000)}the end of the reason` } };
+const bigLog = Array.from({ length: 500 }, (_, n) => ({ kind: "round", cause: "asked", reason: `a reason worded at the length a worker words one, number ${n}`, at: NOW - (499 - n) * MINUTE }));
+const BIG: Routes = {
+  ...ROUTES,
+  "GET /api/queue": { ...big, entries: [...big.entries, ...crashedMany, A11_232, A11_256, PR_2017_RUN] },
+  "GET /api/session-asks": { at: NOW, asks: manyAsks },
+  [`GET /api/queue/${bigEntry.ticket.key}`]: { entry: bigEntry, runLog: bigLog },
+  "GET /api/search?q=ticket": Array.from({ length: 500 }, (_, n) => ({ key: `A11-${n}`, title: `Ticket ${n}: ${"words ".repeat(20)}`, status: "Todo", project: "Agent org" })),
+};
+
+testEach("no read tool's default answer is over 2 KB, against a host-sized board; detail: true answers the full record", [
+  { name: "board_status", args: {}, full: "\"entries\"" },
+  { name: "needs_attention", args: {}, full: "A11-1299" },
+  { name: "ticket", args: { key: bigEntry.ticket.key }, full: "the end of the reason" },
+  { name: "search_tickets", args: { query: "ticket" }, full: "A11-499" },
+  { name: "run_log", args: { key: bigEntry.ticket.key }, full: "number 0" },
+], async ({ name, args, full }) => {
+  const concise = await call(name, args, BIG);
+  assert.equal(concise.isError, undefined, concise.text);
+  assert.ok(Buffer.byteLength(concise.text) <= CONCISE_BYTES, `${name}: ${Buffer.byteLength(concise.text)} bytes`);
+  assert.ok(!concise.text.includes(full), `${name}'s concise answer leaves the rest to detail`);
+  const detailed = await call(name, { ...args, detail: true }, BIG);
+  assert.ok(detailed.text.includes(full), `${name}'s detail answers the full record`);
+});
+
+test("a list cut to fit says how many it left out and how to read them all", async () => {
+  const { text } = await call("needs_attention", {}, BIG);
+  assert.match(text, /\nand \d+ more: call again with detail: true for all of them$/);
+  assert.match(text, /^\d+ items need attention/);
+});
+
+test("the pull request line says a conflict, red checks and running checks", async () => {
+  const entry: ViewEntry = { ...PR_2017_RUN, pullHeads: { [PR_2017]: { head: "aa", approved: false, review: "changes-requested", red: ["suite"], pending: [], conflict: { base: "main" } } } };
+  const { text } = await call("ticket", { key: "A11-390" }, { ...ROUTES, "GET /api/queue/A11-390": { entry, runLog: [] } });
+  assert.ok(text.includes("  a11ign/agent-org #2017: open, review changes-requested, checks red: suite, conflicts with main"), text);
+});
