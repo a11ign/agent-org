@@ -13,11 +13,12 @@ import { recordCommittedFiles } from "./queue/queue-overlap-stack.ts";
 import { markRunning, markStarting, resumeQueue } from "./queue/queue-transitions.ts";
 import { emptyQueue } from "./queue.ts";
 import type { Ticket } from "./source.ts";
+import { sandboxGitEnv } from "../lib/git-env.ts";
 import { defaultGit } from "./worktree.ts";
 
 const REPO = "agent-org";
 const ticket = (key: string) => ({ key, title: key, description: "", url: "", branch: key.toLowerCase(), status: "Backlog", statusOrder: 0, team: "NBF", project: null, priority: 0 }) as Ticket;
-const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...args], { cwd, encoding: "utf8" });
+const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...args], { cwd, encoding: "utf8", env: sandboxGitEnv() });
 
 /** A queue with A11-444 running (its repository known) beside A11-450 queued, and a context that reads worktrees under `root`. */
 function setup(root: string) {

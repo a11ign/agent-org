@@ -113,11 +113,11 @@ export function takeWorktreesToRead(ctx: PoolContext): Entry[] {
   return runs;
 }
 
-/** Whether the worktree of `entry` is to be read: it is at work and plans nothing, has no pull request, and its repository is cloned here. PURE. */
+/** Whether the worktree of `entry` is to be read: it is at work and plans nothing, has no pull request, and its repository is cloned here and its worktree is on disk (a run with none has nothing to read, and no read is begun for it). */
 function isWorktreeToRead(ctx: PoolContext, entry: Entry): boolean {
   const repo = repoOf(entry);
   const atWork = (entry.phase === "starting" || entry.phase === "running") && !isPlanning(ctx, entry) && entry.talk !== true;
-  return atWork && repo !== null && ctx.settings.clones[repo] !== undefined && pullsOf(entry).length === 0;
+  return atWork && repo !== null && ctx.settings.clones[repo] !== undefined && pullsOf(entry).length === 0 && worktreesIn(runPlace(ctx, entry).folder).includes(repo);
 }
 
 /** The files `HEAD` of `worktree` has beyond the default branch (`git diff --name-only <base>...HEAD`), each as `<repo>:<path>`, from the first of {@link DIFF_BASES} the worktree has. Throws when none is there or git fails. */
