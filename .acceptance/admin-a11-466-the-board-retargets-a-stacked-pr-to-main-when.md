@@ -2,7 +2,7 @@ The stack-retarget sweep keeps a stacked pull request's base when an earlier pul
 
 Acceptance:
 ```bash
-npx rstest run --config scripts/rstest/rstest.config.ts plugins/github/stack-retarget.test.ts
+A11Y_PRIVATE_TMP_BASE="$(mktemp -d)" npx rstest run --config scripts/rstest/rstest.config.ts plugins/github/stack-retarget.test.ts plugins/github/stack-live-check.test.ts
 ```
 
 Mutation: make `baseKindOf` return "merged" whenever a merged pull request exists (drop the `mergedAtHead || headOnDefault()` test), and the A11-466 "keeps its base" test fails.
