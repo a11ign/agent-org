@@ -47,14 +47,19 @@ export function negotiatedVersion(asked: unknown): string {
   return (PROTOCOL_VERSIONS as readonly unknown[]).includes(asked) ? (asked as string) : PROTOCOL_VERSIONS[0];
 }
 
-/** The answer to `tools/call`: the tool's text as MCP content. A tool that throws is answered as a refusal with its message. */
-async function callTool(tool: Tool, args: Readonly<Record<string, unknown>>): Promise<Reply> {
+/** `run`, with anything it throws answered as a refusal in the thrown sentence: a board's refusal, an argument's, or why the board was not reached. Every tool is called through it. */
+export async function answerOrRefusal(run: () => Promise<ToolAnswer>): Promise<ToolAnswer> {
   try {
-    const answer = await tool.call(args);
-    return { content: [{ type: "text", text: answer.text }], isError: answer.isError === true };
+    return await run();
   } catch (error) {
-    return { content: [{ type: "text", text: String((error as Error)?.message ?? error) }], isError: true };
+    return { text: String((error as Error)?.message ?? error), isError: true };
   }
+}
+
+/** The answer to `tools/call`: the tool's text as MCP content. */
+async function callTool(tool: Tool, args: Readonly<Record<string, unknown>>): Promise<Reply> {
+  const answer = await answerOrRefusal(() => tool.call(args));
+  return { content: [{ type: "text", text: answer.text }], isError: answer.isError === true };
 }
 
 /** The tool list as `tools/list` answers it. PURE. */
@@ -89,11 +94,13 @@ async function replyToLine(line: string, tools: readonly Tool[], info: ServerInf
 
 /** Serve `tools` on `input` and `output` until `input` ends. Each request is answered as it is read; replies may come back out of order, as JSON-RPC allows, matched by `id`. */
 export async function serveStdio({ input, output, tools, info }: Readonly<{ input: Readable; output: Writable; tools: readonly Tool[]; info: ServerInfo }>): Promise<void> {
-  const pending: Promise<void>[] = [];
+  // The replies still under way: each leaves the set as it is written, so a long session holds only the calls in flight.
+  const pending = new Set<Promise<void>>();
   for await (const line of createInterface({ input, crlfDelay: Infinity })) {
-    pending.push(replyToLine(line, tools, info).then((reply) => {
+    const replied: Promise<void> = replyToLine(line, tools, info).then((reply) => {
       if (reply !== null) output.write(`${JSON.stringify(reply)}\n`);
-    }));
+    }).finally(() => pending.delete(replied));
+    pending.add(replied);
   }
   await Promise.all(pending);
 }

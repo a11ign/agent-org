@@ -34,7 +34,7 @@ Add it from a laptop, over ssh, to the host the board runs on (here `agents-ts`)
 claude mcp add agent-org -- ssh agents-ts agent-org mcp
 ```
 
-It opens no port and keeps no state: it runs on the host, reads the instance's port from the host file and its key from the key file (mode 600), and calls the running instance's own API. **It acts with the person's key**, so it is a person's tool: it refuses to start in a ticket run, and the ticket hook refuses a run that tries to start it or call any of its tools. `stop`, `remove` and `pause` need `confirm: true`, and `remove` is refused while the ticket has an open pull request. A refusal is the board's own sentence.
+It opens no port and keeps no state: it runs on the host, reads the instance's port from the host file and its key from the key file (mode 600), and calls the running instance's own API. **It acts with the person's key**, so it is a person's tool: it refuses to start in a ticket run, and the ticket hook refuses a run that tries to start it or call its tools. Register it as `agent-org`, as above: the hook refuses every tool of a server by that name. `stop`, `remove` and `pause` need `confirm: true`, and `remove` is refused while the ticket has an open pull request. A refusal is the board's own sentence.
 
 ## Releases
 

@@ -8,10 +8,10 @@ import { pullLabel } from "../ticket-mode/board-view/pull-label.ts";
 import { runStatus } from "../ticket-mode/board-view/pull-status-and-notes.ts";
 import { openPulls } from "../ticket-mode/board-view/view-types-and-filters.ts";
 import { type Args, CONFIRM_SCHEMA, KEY_SCHEMA, keyArg, keysArg, objectSchema, optionalFlag, optionalText, textArg } from "./args.ts";
-import { type BoardClient, failureText } from "./board-client.ts";
+import type { BoardClient } from "./board-client.ts";
 import { entryOf, type QueueRead, readAsks, readConfig, readEntry } from "./board-reads.ts";
 import { oneLine } from "./cap.ts";
-import type { Tool, ToolAnswer } from "./protocol.ts";
+import { answerOrRefusal, type Tool, type ToolAnswer } from "./protocol.ts";
 
 /** What the action tools need: the board. */
 export type ActionDeps = Readonly<{ board: BoardClient }>;
@@ -52,11 +52,17 @@ async function answerSessionAsk(deps: ActionDeps, args: Args): Promise<ToolAnswe
   return { text: `answered ${key}'s session ask "${oneLine(ask, 120)}": the board wakes the run with the result` };
 }
 
+/** The model and effort to queue on: each as named, else the person's saved choice, which is read only when one is not named. */
+async function choiceFor(deps: ActionDeps, named: Readonly<{ model?: string; effort?: string }>): Promise<Readonly<{ model: string; effort: string }>> {
+  if (named.model !== undefined && named.effort !== undefined) return { model: named.model, effort: named.effort };
+  const saved = (await readConfig(deps.board)).choice;
+  return { model: named.model ?? saved.model, effort: named.effort ?? saved.effort };
+}
+
 /** `queue(keys, model?, effort?, plan?)`: queue tickets as the page's Queue does, on the person's saved choice unless named. */
 async function queueTickets(deps: ActionDeps, args: Args): Promise<ToolAnswer> {
   const keys = keysArg(args);
-  const named = { model: optionalText(args, "model"), effort: optionalText(args, "effort") };
-  const choice = named.model !== undefined && named.effort !== undefined ? named : { ...(await readConfig(deps.board)).choice, ...Object.fromEntries(Object.entries(named).filter(([, value]) => value !== undefined)) };
+  const choice = await choiceFor(deps, { model: optionalText(args, "model"), effort: optionalText(args, "effort") });
   const plan = optionalFlag(args, "plan") ?? true;
   const queue = await deps.board.send("/api/queue", { keys, model: choice.model, effort: choice.effort, plan });
   return { text: `queued ${keys.join(", ")} on ${choice.model} at ${choice.effort} effort${plan ? ", planned first where unplanned" : ""}${keys.map((key) => phaseAfter(queue, key)).join("")}` };
@@ -87,13 +93,7 @@ const unpauseBoard = (deps: ActionDeps): Promise<ToolAnswer> => sendPaused(deps,
 
 /** An action whose every failure is the board's own sentence, answered as a refusal. */
 function actionTool(spec: Omit<Tool, "call">, run: (args: Args) => Promise<ToolAnswer>): Tool {
-  return { ...spec, call: async (args) => {
-    try {
-      return await run(args);
-    } catch (error) {
-      return refused(failureText(error));
-    }
-  } };
+  return { ...spec, call: (args) => answerOrRefusal(() => run(args)) };
 }
 
 const CHANGES = { readOnlyHint: false, destructiveHint: false, openWorldHint: false } as const;

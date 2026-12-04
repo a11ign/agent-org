@@ -49,7 +49,8 @@ function needsYouAct(entry: ViewEntry): string {
 function needsYouItems(entries: readonly ViewEntry[], now: number): AttentionItem[] {
   return entries.filter((entry) => runStatus(entry, entries) === "needs-you").map((entry) => {
     const { line, question } = reasonOf(entry, now);
-    const reason = [line ?? entry.outcome?.reason ?? entry.prompt ?? "the run asks a person", question].filter((part) => part !== null && part !== undefined).join("; question: ");
+    const said = line ?? entry.outcome?.reason ?? entry.prompt ?? "the run asks a person";
+    const reason = question === null ? said : `${said}; question: ${question}`;
     return { kind: "needs-you", key: entry.ticket.key, reason, since: entry.finishedAt ?? null, act: needsYouAct(entry) };
   });
 }

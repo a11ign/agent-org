@@ -20,6 +20,15 @@ import { MCP_SERVER_NAME } from "./tool-names.ts";
 /** Every tool, read tools first, over `board`, with `now` as the clock. */
 export const boardTools = (board: BoardClient, now: () => number = Date.now): Tool[] => [...readTools({ board, now }), ...actionTools({ board })];
 
+/** The version `initialize` answers: the release this runs from, or `checkout` for a checkout, which has no tool folder. */
+function versionWords(): string {
+  try {
+    return runningToolVersion() ?? "checkout";
+  } catch {
+    return "checkout";
+  }
+}
+
 /** Why the server will not start in this environment, or null: a ticket run (`AGENT_ORG_TICKET`) acts for a ticket, never as the person whose key this server uses. PURE. */
 export function startRefusal(env: Record<string, string | undefined>): string | null {
   const ticket = env.AGENT_ORG_TICKET;
@@ -41,12 +50,5 @@ if (import.meta.url === pathToFileURL(process.argv[1] ? realpathSync(process.arg
     process.stderr.write(`agent-org mcp: ${String((error as Error)?.message ?? error)}\n`);
     process.exit(1);
   }
-  const version = (() => {
-    try {
-      return runningToolVersion() ?? "checkout";
-    } catch {
-      return "checkout";
-    }
-  })();
-  await serveStdio({ input: process.stdin, output: process.stdout, tools: boardTools(board), info: { name: MCP_SERVER_NAME, version } });
+  await serveStdio({ input: process.stdin, output: process.stdout, tools: boardTools(board), info: { name: MCP_SERVER_NAME, version: versionWords() } });
 }

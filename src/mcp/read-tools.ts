@@ -7,14 +7,14 @@ import { currentStepOf } from "../ticket-mode/board-view/plan-steps.ts";
 import { pullLabel } from "../ticket-mode/board-view/pull-label.ts";
 import { runStatus, waitNote } from "../ticket-mode/board-view/pull-status-and-notes.ts";
 import { reasonOf } from "../ticket-mode/board-view/run-reason.ts";
-import { pullsOf, type ViewEntry } from "../ticket-mode/board-view/view-types-and-filters.ts";
+import { type PullHead, pullsOf, type ViewEntry } from "../ticket-mode/board-view/view-types-and-filters.ts";
 import type { RunEvent } from "../ticket-mode/queue/run-log.ts";
 import { type Args, DETAIL_SCHEMA, KEY_SCHEMA, keyArg, objectSchema, optionalText, sinceArg, textArg, wantsDetail } from "./args.ts";
 import { type BoardClient, failureText } from "./board-client.ts";
 import { type ConfigRead, entryOf, type EntryRead, type FoundTicket, type HealthRead, liveRuns, type QueueRead, readAsks, readConfig, readEntry, readHealth, readQueue, readSearch } from "./board-reads.ts";
 import { agoWords, CONCISE_BYTES, detailText, fitLines, oneLine } from "./cap.ts";
 import { attentionItems, type AttentionItem } from "./needs-attention.ts";
-import type { Tool, ToolAnswer } from "./protocol.ts";
+import { answerOrRefusal, type Tool, type ToolAnswer } from "./protocol.ts";
 
 /** What the read tools need: the board, and the clock their "ago" and "since" are read against. */
 export type ReadDeps = Readonly<{ board: BoardClient; now: () => number }>;
@@ -50,6 +50,13 @@ function hourLine(health: HealthRead | null, failure: string | null): string {
   return `Last hour: ${parts.join(", ")}`;
 }
 
+/** When a run last started, from how long ago the health figures say: unknown when they are unread, none since the board started when none has. PURE. */
+function lastStartWords(sinceMs: number | null | undefined, now: number): string {
+  if (sinceMs === undefined) return "unknown";
+  if (sinceMs === null) return "none since the board started";
+  return `${agoWords(now - sinceMs, now)} ago (${new Date(now - sinceMs).toISOString().slice(0, 16)}Z)`;
+}
+
 /** The concise status of a board that answered. PURE. */
 function statusText(reads: Readonly<{ queue: QueueRead; config: ConfigRead | null; health: HealthRead | null; healthFailure: string | null }>, now: number): string {
   const { queue, config, health, healthFailure } = reads;
@@ -58,12 +65,11 @@ function statusText(reads: Readonly<{ queue: QueueRead; config: ConfigRead | nul
   const runs = health?.figures?.runs;
   const free = runs?.freeSlots ?? Math.max(0, queue.max - live);
   const since = runs?.sinceLastStartMs;
-  const lastStart = since === undefined ? "unknown" : since === null ? "none since the board started" : `${agoWords(now - since, now)} ago (${new Date(now - since).toISOString().slice(0, 16)}Z)`;
   const head = [
     `Board: active, version ${config?.version ?? queue.update?.version ?? "unknown"}, ${queue.paused === true ? "PAUSED" : "not paused"}`,
     `Slots: ${queue.max - free} of ${queue.max} used, ${free} free`,
     `Runs: ${live} running, ${queued.length} queued${runs === undefined ? "" : ` (${runs.startable} startable)`}${runs?.holding ? `; holding: ${runs.holding}` : ""}`,
-    `Last start: ${lastStart}`,
+    `Last start: ${lastStartWords(since, now)}`,
     hourLine(health, healthFailure),
     ...(queued.length === 0 ? [] : ["Queued, and why each is not starting:"]),
   ].join("\n");
@@ -93,16 +99,23 @@ async function needsAttention(deps: ReadDeps, args: Args): Promise<ToolAnswer> {
   return { text: fitLines(head, items.map((item) => itemLine(item, now))) };
 }
 
+/** A pull request's required checks at its head as the last watch read them: unread, red, running or green. PURE. */
+function checksWords(head: PullHead | undefined): string {
+  if (head === undefined) return "unread";
+  if ((head.red?.length ?? 0) > 0) return `red: ${head.red?.join(", ")}`;
+  if ((head.pending?.length ?? 0) > 0) return `running: ${head.pending?.join(", ")}`;
+  return "green";
+}
+
 /** A pull request of a run as one line: its state, review and checks, and a conflict. PURE. */
 function pullLine(entry: ViewEntry, url: string): string {
   const head = entry.pullHeads?.[url];
-  const checks = head === undefined ? "checks unread" : (head.red?.length ?? 0) > 0 ? `red: ${head.red?.join(", ")}` : (head.pending?.length ?? 0) > 0 ? `running: ${head.pending?.join(", ")}` : "green";
   const conflict = head?.conflict === undefined ? "" : `, conflicts with ${head.conflict.base ?? "its base"}`;
-  return `  ${pullLabel(url)}: ${entry.pullStates?.[url] ?? "state unread"}, review ${head?.review ?? (head?.approved ? "approved" : "none")}, checks ${checks}${conflict}`;
+  return `  ${pullLabel(url)}: ${entry.pullStates?.[url] ?? "state unread"}, review ${head?.review ?? (head?.approved ? "approved" : "none")}, checks ${checksWords(head)}${conflict}`;
 }
 
 /** A log event as one line: its time, kind and its other fields. PURE. */
-export function eventLine(event: RunEvent): string {
+function eventLine(event: RunEvent): string {
   const { at, kind, ...rest } = event as RunEvent & Readonly<Record<string, unknown>>;
   const fields = Object.entries(rest).filter(([, value]) => value !== null && value !== undefined).map(([name, value]) => `${name}=${typeof value === "string" ? value : JSON.stringify(value)}`);
   return oneLine(`${new Date(at).toISOString().slice(0, 16)}Z ${kind}${fields.length === 0 ? "" : ` ${fields.join(" ")}`}`, 160);
@@ -169,13 +182,7 @@ async function runLog(deps: ReadDeps, args: Args): Promise<ToolAnswer> {
 
 /** A tool whose every failure is the board's own sentence, answered as a refusal. */
 function readTool(deps: ReadDeps, spec: Omit<Tool, "call" | "annotations">, run: (deps: ReadDeps, args: Args) => Promise<ToolAnswer>): Tool {
-  return { ...spec, annotations: READ_ONLY, call: async (args) => {
-    try {
-      return await run(deps, args);
-    } catch (error) {
-      return { text: failureText(error), isError: true };
-    }
-  } };
+  return { ...spec, annotations: READ_ONLY, call: (args) => answerOrRefusal(() => run(deps, args)) };
 }
 
 /** The read tools, over `deps`. */
