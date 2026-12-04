@@ -1,0 +1,169 @@
+# Every place the board hands work to a person (A11-462)
+
+Only the escalation list reaches a person (`src/ticket-mode/escalation.ts`, A11-257): `outward`, `access`, `discard`, `frozen`, `legal`, `reserved`, `contradicts`. This page lists every path in the code that parks work for a person, what triggers it, and whether it is an item of the list. A path that is **not** on the list needs an automatic fallback: a retry, a fresh agent, a check the board runs, or the planner deciding. Where a path is on the list, nothing changes.
+
+Audited at `8eaf37363` (main). Lines are the site of the hand-off and can move by a few lines; search the named function when they do. Paths are under `src/ticket-mode/` unless they start with `src/` or `plugins/`.
+
+Columns: **Item** is the list item the path maps to, or `none`. **Fallback** is what exists today. **Gap** names what is missing, and `F<n>` is a follow-up in the last section.
+
+## How a path reaches a person
+
+1. A `needs-human` outcome, written by an agent (`pool-outcome.ts:56` → `pool-settle.ts:124`) or by the board (`end(ctx, entry, { kind: "needs-human" … })`). The run is parked and its card reads Needs you.
+2. A `handedBack` note on a finished run (`queue/queue-pull-heads.ts`, `queue/queue-rereview.ts`), which `board-view/pull-status-and-notes.ts:289` reads as Needs you.
+3. A `mergeNote` or `reviewerRefused` note (`board-view/pull-status-and-notes.ts:254-256`).
+4. A `session` wait (`session-asks.ts:36`), answered at `GET /api/session-asks`.
+5. A Failed run that offers Retry (`board-view/pull-status-and-notes.ts:496-512`).
+6. An After-merge check whose runner is `person` (`after-merge/dispatch.ts:15`).
+7. A `needs:chairman` label or order from the work gate (`src/work-gate/`).
+8. A refusal that stops the run until a person acts (`queue/queue-retry-refusal.ts`, `queue/queue-respond-refusal.ts`).
+
+## A. An agent's own stop
+
+| Path | Trigger | Item | Fallback | Gap |
+|---|---|---|---|---|
+| `pool-settle.ts:124` | A worker or planner wrote `needs-human` | its own `escalation` id | Stop hook refuses an outcome with no valid id twice (`hook.ts:729-737`); `answerBeforeParking` (`pool-auto-answer.ts:86`) answers first | on the list |
+| `hook.ts:736`, `hook.ts:745` | Off-list `needs-human` or `QUESTION.md` let through after two refusals (`MAX_STOP_REFUSALS`) | none (the card says "Off the escalation list:") | two refusals tell the agent to decide it itself | by design: this is the count that shows a defect |
+| `pool-auto-answer.ts:97`, `:103` | The answerer gave no answer, or herdr refused the message | the worker's id | the answerer is the fallback | on the list or last resort |
+| `pool-board-runs.ts:35` | A grill run (a person's own choice) asked a question | none | none | by design: the Grill is a person's |
+| `pool-outcome.ts:52` | Outcome file invalid (`unreadable`) | none | hook refuses twice; the file is re-read every pass (`pool-watch.ts:338`) | none |
+| `pool-outcome.ts:54` | A ticket run wrote `published` or `drafted` | none | none | F1 |
+| `pool-settle.ts:107`, `:125` | `reviewed` outside a review run, `planned` outside a planning run | none | none | F1 |
+| `pool-settle.ts:264` (`doneRefusal`, `:402`) | `done` on a planning run, a plan step with steps left, or a ticket with open sub-issues | none | none | F1 |
+| `pool-settle.ts:361` | `done` in a review round with every pull request closed unmerged | `discard` (closed work) | one open pull request ends the round `reviewed` instead (`:362`) | on the list |
+| `pool-settle.ts:379`, `:395` | A planning or review run proposed an edit; the tracker has no such ticket | none | none | F1 |
+| `pool-resume.ts:365` | Idle at a prompt after the board's resume prompt | none | one resume prompt (`:351`), reseat on a lost environment (`pool-reseat.ts:65`) | F2 |
+| `pool-wait-pulls.ts:153` | A changes-requested review stood for an hour with the worker idle | none | the worker is told first (`:147`) | F2 |
+| `pool-start.ts:722` | A stacked review round could not merge its blocker branch (not a conflict) | none | a conflict becomes a round (`:399`) | F2 |
+| `pool-check-runs.ts:66` | A verifier run wrote `needs-human` | none | the check is tried again or settled without the run | none |
+
+## B. The board's own failures that park a run
+
+| Path | Trigger | Item | Fallback | Gap |
+|---|---|---|---|---|
+| `pool-settle.ts:176` (via `pool-standoff.ts:151-174`, `pool-cap.ts:30-34`) | A stand-off or cap planner left no usable decision, or its amended plan was refused | none | the hook refuses `reviewed` with no decision twice (`hook.ts:777`); a further `round` decision after `MAX_CAP_PLANS` (3) is refused | F2 |
+| `pool-settle.ts:270` | The tracker cannot complete a ticket | none | none | F3 |
+| `pool-settle.ts:274`, `:280` (`handedBackForWrite`, `:306`) | A tracker write was refused, or kept failing for an hour | `access` | transient errors are retried until `WRITE_GIVE_UP_MS` (60 min) | on the list |
+| `pool-settle.ts:228-247` | A worker claimed lost push access and the board's own push also failed | `access` | the board pushes first (`pool-push-check.ts:39`) | on the list |
+| `pool-settle.ts:571`, `:572` | A plan attach was refused, or failed `ATTACH_TRIES` (4) times | none | transient failures retry (`attach-retry.ts`) | F4 |
+| `pool-settle.ts:617`, `:618`, `:654`, `:655`, `:662` | A plan was refused for a reason other than the After-merge format, or the tracker takes no plans | none | After-merge refusals go back to the planner (`pool-plan-send-back.ts`) | F4 |
+| `pool-settle.ts:707`, `:729-745` | A batch plan named a repository that is not an organisation clone, or its clone failed | none | the board clones organisation repositories itself | none |
+| `pool-settle.ts:771-782` | A batch member left no plan and no question, or a folder or file that is not plain | none for `:771-776`; `:780` takes the `QUESTION.md` item | the planner's pane stays open | F4 |
+| `pool-plan-send-back.ts:137` | The After-merge section was refused twice; a `session` wait of 24 hours is declared | none | at the deadline the planner is told to write `planned` again (`:81`) | F5 |
+| `pool-reviewers.ts:89-113` (`unpostedVerdict`) | A reviewer verdict was not posted after `MAX_REPOST_ATTEMPTS`, or no verdict file after a re-prompt | none | the board reposts and re-prompts (`:99`, `:103`) | A11-459 |
+| `pool-watch.ts:166` | A running run's workspace or agent is gone | none | `readoptCrashed` (`pool-readopt.ts:138`) | none |
+| `pool-watch.ts:212` | The agent is idle or done with no outcome file | none | hook refuses twice; `watchIdle` resumes (`pool-resume.ts:343`) | F2 |
+| `pool-start.ts:731`, `:777` | A run crashed while starting | none | transient network errors retry (`pool-crash-retry.ts`); others stay Failed | F6 |
+| `pool-reseat.ts:65-67` | Claude could not restart in a reseated pane | none | transient errors retry | F6 |
+| `pool-readopt.ts:116`, `:132` | A writer or publish run herdr no longer lists after a restart | none | none | F6 |
+| `pool-watch.ts:465`, `:470`, `:485`, `:543`, `:546`, `:557`; `pool-outcome.ts:70-80`; `pool-drain.ts:88`, `:92` | A new-ticket or publish run ran over its time, lost its workspace, stopped without an outcome, or was stopped for an update | none | none | F6 |
+| `pool-board-runs.ts:37-45`, `:210-217` | A writer run ended `needs-human`, or the tickets it made have problems | none | the tickets it made stay listed | F6 |
+| `pool-start.ts:793-804` | The tracker could not undo an early completion | none | asked again on the next sweep | none |
+
+## C. Round cap, stand-off and pull-request notes (Needs you)
+
+| Path | Trigger | Item | Fallback | Gap |
+|---|---|---|---|---|
+| `queue/queue-transitions.ts:114-122` (`roundOrHandBack`), `pool-watch.ts:732`, `:1028`, `:1042`, `:1055` | Feedback, red checks or a stack conflict at `MAX_FEEDBACK_ROUNDS` (3) | none | the cap planner (`queue/queue-cap.ts:50`) starts one more round when a planner is configured | F7 (no planner configured) |
+| `pool-reviewers.ts:413-417`, `queue/queue-rereview.ts:61-68` | A block was answered with no round left | none | the cap planner | F7 |
+| `pool-watch.ts:954`, `board-view/stale-block.ts:101-115` | Changes requested for 30 minutes with no push and no round possible | none | a worker round, then the stand-off planner, first | none after those |
+| `pool-watch.ts:983-991`, `board-view/reviewer-dialog-note.ts:21` | A reviewer is stopped on a dialog the board cannot answer | none | `reviewer.unblock` first (`pool-reviewers.ts:560`); cleared at the next clean look | F8 |
+| `pool-watch.ts:962-968`, `board-view/not-merging.ts:121-140`, `queue/queue-merge-note.ts` | A pull request is approved, green and unmerged for 60 minutes, or adds a repository's first merge flow | `access` | the arm bot is asked (`pool-tracker.ts:349`) | on the list |
+| `pool-tracker.ts:368`, `stack-merge.ts:56`, `:59` | The arm bot could not be asked, or refused a stack merge | none | asked again every 15 minutes | A11-450 |
+| `queue/queue-reviewer-refusal.ts:15` | herdr refused to start a reviewer twice | none | retried on every sweep | none |
+| `board-view/pull-status-and-notes.ts:346` (`verdictNote`) | A reviewer verdict was not posted | none | bounded reposts | A11-459 |
+| `board-view/pull-status-and-notes.ts:378-384` (`rebaseNote`) | Stacked-branch merge rounds used up | none | Respond starts another | F7 |
+| `board-view/pull-conflict.ts:25`, `base-merge-words.ts:17` | A conflict on a run held for a person | none | `mergesBase`/`resumesOnConflict` merge the base or resume the worker | none |
+| `board-view/cancelled-rerun-words.ts:23` | Cancelled check runs were rerun three times | none | a new push or a rerun clears it | none |
+| `board-view/pull-status-and-notes.ts:167` (`blockerWait`) | A queued run's blocker was canceled or marked a duplicate: "a person decides" | none | none; the run stays queued | F9 |
+| `board-view/pull-status-and-notes.ts:277`, `run-reason.ts:113` | The tracker completed a ticket early and the board could not reopen it | none | the board tries to reopen it first (`queue/queue-next-step.ts`) | none |
+| `board-view/pull-status-and-notes.ts:282` | A `Partial:` pull request merged and the next step was not queued | none | `queue/queue-next-step.ts` queues it | none |
+| `board-view/pull-status-and-notes.ts:275`, `run-reason.ts:52`, `pool-watch.ts:182`, `:185`; `safety-prompt.ts:49-50`, `:135`, `:142` | A dialog on a live pane that is not a start or safety dialog | a trust dialog is `access`; the rest none | start dialogs answered Yes, safety prompts No (`pool-decline.ts`) | F8 |
+| `pool-start.ts:192` | A start dialog stood after `MAX_DIALOG_ANSWERS` (4) | none | the first four are answered | F8 |
+| `pool-wait-cycles.ts:99-120`, `board-view/wait-cycles.ts` | A wait cycle the board cannot break | none | `pool-ticket-wait.ts` releases the ones it can | F9 |
+| `pool-checks.ts:390` | A red-on-main hold cannot update from main | none | `askUpdate` retried each watch | none |
+| `board-view/crashed-blockers.ts:50`, `idle-blocker.ts:62`, `board-view/long-waits.ts:75` | A crashed or idle blocker holds queued tickets; a run waited two hours | none | crash retries 2 then 3 recoveries per 24 h (`crash-retry.ts`); `idle-blockers.ts` queues or completes | none |
+| `pool-sessions.ts:80`, `:87` | A round or talk session waits for the person's answer | none | none | by design: a person's own Talk |
+| `queue/queue-readopt.ts:16`, `:70` | A run lost in a restart was lost twice | none | queued again once; re-adopted if the pane returns | F6 |
+| `queue/queue-transitions.ts:75` (`startAnyway`) | A run waits on an overlap | none | the overlap resolves when the holder ends; a stack replaces the wait | none |
+| `queue/queue-respond-refusal.ts:11`, `queue/queue-retry-refusal.ts:11-23`, `queue/queue-decisions.ts:18` | Respond or Retry refused; a Decisions change on drafts starts no round | none | none | refusal, not a hand-off |
+| `board-view/pull-status-and-notes.ts:496-512` (`runActions`) | A finished run that is neither result nor concluded offers Retry | none | `crashed` runs restart by themselves | F6 |
+
+## D. After-merge checks and session waits
+
+| Path | Trigger | Item | Fallback | Gap |
+|---|---|---|---|---|
+| `after-merge/dispatch.ts:15`, `after-merge/board-view.ts:165-171` | An open check with runner `person` | its own `escalation` field, one of the seven (`after-merge/plan-section.ts:148-150` refuses a `person` check with none) | `markOverdue` flags it after 7 days | on the list |
+| `after-merge/checks.ts:258-261`, `after-merge/verify.ts:159` | A legacy `session` or unlisted `person` check | none | migrated once by a planner pass; the rest go to an agent | none |
+| `after-merge/capability.ts:86`, `verify.ts:93` | A verifier ended `cannot-run-here` | none | parked; one ticket per missing capability | none |
+| `after-merge/dispatch.ts` (`handOverdueToAgent`) | A `board` check unseen for 7 days | none | handed to an agent | none |
+| `session-asks.ts:36`, `session-answers.ts:91`, `:114`, `wait-on/wait-read.ts:167`, `mcp/needs-attention.ts:37-126` | A worker declared a `session` wait; `needs-attention` lists Needs you, crashed, not-merging, not-starting, conflicts and red checks | none | woken at `until`, declares again | the waitingOn-a-session ticket filed with this one |
+
+## E. Dependency updates, main-red, CI spend, retro, host alerts
+
+| Path | Trigger | Item | Fallback | Gap |
+|---|---|---|---|---|
+| `dependency-updates/context.ts:56` (`due`) | A writer request made no ticket three times: "a person is left to look" | none | **now: asked again once a day** | fixed in this pull request |
+| `dependency-updates/settle.ts:47`, `:70` | The writer made no ticket or more than one; the queue refused the ticket | none | the no-ticket case retries; the rest none | F10 |
+| `dependency-updates/request.ts:35`, `sweep.ts:42`, `:56` | Only the last writer slot is free; the state file is unreadable; the queue is paused | none | asked again at the next sweep | none |
+| `main-red/fix-request.ts`, `ci-spend/budget.ts:26`, `ci-spend/hold.ts:25` | A check red on main; spend at twice the budget | none | a fix ticket is filed; the hold releases after `HOLD_PASSES` | none |
+| `host-alerts.ts:151`, `:168`, `flakes.ts:14`, `preflight.ts`, `watchdog-defect.ts:48` | Serve missing, `/tmp` full, a flaky test, a failing preflight, repeated watchdog restarts | none | prune timer, retries every 60 s, an automatic defect ticket | none |
+
+## F. Work gate (`src/work-gate/`)
+
+The gate sends orders to agent seats (`ceo`, `product-manager`, `orchestrator`), not to a person. A person is reached only through a `needs:chairman` label or a brief.
+
+| Path | Trigger | Item | Fallback | Gap |
+|---|---|---|---|---|
+| `chairman-ask-orders.ts:162` (`raiseAsk`) | A row's `Waiting-for:` condition is true | by the row's content | `ceo` can remove the label | on the list by construction |
+| `causes/rows-backlog.ts:203`, `causes/rows-chairman.ts:100` | Rows labelled `needs:chairman` | none | a daily reminder order to `ceo` | none |
+| `pr-orders.ts:313-334` (`fileReviewGatedHuman`) | A red check whose summary says `Cleared-by: human` | none | filed once per head | F11 |
+| `causes/org-health-reviewer-auth.ts:140` | A reviewer instance failed codex auth; the remedy is `codex login` | `access` | an order to `ceo` | on the list |
+| `causes/org-health-host-drift.ts:36` | The primary checkout is dirty or behind | `discard` | an order to `ceo` | on the list |
+| `causes/org-health-host.ts:36`, `:53` | Disk headroom low; the agent's shell fails with ENOSPC and a row is labelled `needs:chairman` | none | prune scripts, an order to `ceo` | F11 |
+| `causes/org-health-chain-wait.ts:106`, `:132`; `idle-hold-incidents.ts:88`; `causes/rows-answers.ts:325`; `causes/pr-reviews.ts:232`; `pr-orders/pr-gate-readings.ts:392`, `:1035`; `orders.ts:232` | Chain waits, idle holds, a `blocked` label with no check, a missing CODEOWNERS review, a pull request with no owner, nothing reachable | none | each is an order to an agent seat | none |
+
+## G. Host, install, plugins
+
+| Path | Trigger | Item | Fallback | Gap |
+|---|---|---|---|---|
+| `host-units/host-drift-findings-and-notes.ts:238`, `:246` | The person's `gh` login is on the host | `access` | none | on the list |
+| `host-units/host-drift-findings-and-notes.ts:300` | A clone not trusted by Codex | `access` | onboarding writes trust entries | on the list |
+| `host-units/host-drift-findings-and-notes.ts:929`, `:934`; `hang-settings.ts:46`; `codex-drift.ts:102-182` | Global gitconfig, hang settings, codex missing or unreadable | none | the finding names the fix | F12 |
+| `codex-drift.ts:204`, `install/doctor.ts:875` | The Codex or herdr version differs from its pin | `frozen` | warns only | on the list |
+| `install/doctor.ts:203-987` | Each FAIL row prints one fix for a person to run | none | `doctor --fix` (`:1074-1176`) clears the UI build and old config keys; the update service does the rest | F12 |
+| `install/onboard*.ts`, `install/update.ts:141`, `:242`, `:331`, `install/herdr-upkeep.ts:285-423` | Refusals in onboarding and update | clone and auth failures are `access`; the rest none | re-run; the update stays at its version | F12 |
+| `plugins/atomic-reviewer/checks.ts:27-30`, `plugins/linear/checks.ts:38`, `plugins/telegram/checks.ts:25-30`, `plugins/github/merge-flow-checks.ts:36-38` | Not logged in, no key, no merge flow | `access` | warn row | on the list |
+| `plugins/github/onboard.ts:14` | The stack extension install failed | none | none | F12 |
+
+## H. Terminal outcomes and refusals that are not hand-offs
+
+- `wrong-repo` (`pool-settle.ts:121`, `:136-149`, `pool-org-repos.ts:80-90`): an organisation repository is cloned and the run is queued there; up to `REROUTE_LIMIT` (2) times. Otherwise the run ends with the outcome as written. Item: none. Fallback: automatic.
+- `checked` (`pool-settle.ts:124`): "the ticket waits for a person to close it". Item: none. By design: the ticket is not finished, and a `checked` says why.
+- `pr-open` refusals (`src/pr-open.ts`, `src/pr-open-region.ts:77`, `pr-open-ticket.ts:205-296`, `ticket-references.ts:147-187`): go back to the worker that ran `pr-open`, not to a person.
+- The hook's tool refusals (`hook.ts:111-174`: merge, review, `gh pr ready`, `gh workflow run`) say the action is "the person's". Those are `outward` or the person's own acts, and nothing changes.
+- Briefs that tell a worker when to stop (`worker-files.ts`, `standoff-brief.ts:52`, `cap-brief.ts:64`): instruction text, not a path.
+
+## What this pull request changes
+
+- **Fixed:** `dependency-updates/context.ts:56`. A writer request that made no ticket three times was never asked again, so "a person is left to look". It is now asked again once a day (`SLOW_RETRY_MS`), with a test in `dependency-updates/sweep.test.ts`.
+
+## Follow-ups: one per path that is off the list and has no fallback yet
+
+The ticket asks for each to be filed and queued. The worker's connector policy refuses `save_issue`, so none was filed: a person or the chairman session files them from this list (search the tracker first for duplicates; A11-450, A11-452 and A11-459 are filed already).
+
+- **F1. A worker's wrong-kind or refused outcome parks the run.** `pool-outcome.ts:54`, `pool-settle.ts:107`, `:125`, `:264`, `:379`, `:395`. Fallback: tell the live worker what was wrong and which outcome kinds this run can end on, once, as the board already does for a missing outcome; park only if the second outcome is also refused.
+- **F2. A run idle at a prompt after one resume, a review that stood for an hour, a failed blocker-branch merge, or a cap planner that left no decision.** `pool-resume.ts:365`, `pool-wait-pulls.ts:153`, `pool-start.ts:722`, `pool-settle.ts:176`, `pool-watch.ts:212`. Fallback: start a fresh agent on the same branch with the run's own brief (a new round), once, before parking.
+- **F3. A tracker that cannot complete a ticket.** `pool-settle.ts:270`. Fallback: post the result as a comment and end `done` in the board's own record, without the tracker's state move.
+- **F4. A plan attach refused or out of tries, and a planner that wrote nothing.** `pool-settle.ts:571-572`, `:617-618`, `:654-662`, `:771-782`. Fallback: a fresh planner run for the ticket, once; a refusal goes back to the planner with the tracker's words.
+- **F5. The After-merge send-back that declares a 24-hour `session` wait.** `pool-plan-send-back.ts:137`. Fallback: after two refusals, the planner converts the failing checks to `agent` checks, as the unattended migration does for unlisted `person` checks.
+- **F6. A Failed run waits for Retry unless its error was a transient network one.** `pool-start.ts:731`, `:777`, `pool-reseat.ts:65`, `pool-readopt.ts:116`, `:132`, `pool-watch.ts:465-557`, `queue/queue-readopt.ts:70`, `pool-board-runs.ts:37-45`. Fallback: one automatic retry for every cause, with the cause kept in the run's log, then the existing recovery schedule.
+- **F7. The round cap with no planner on the machine.** `queue/queue-transitions.ts:114`, `queue/queue-rereview.ts:61`, `board-view/pull-status-and-notes.ts:378`. Fallback: with no planner, the board starts a fresh agent to decide, instead of Needs you.
+- **F8. A pane dialog the board cannot classify.** `pool-watch.ts:182`, `:185`, `pool-start.ts:192`, `safety-prompt.ts:142`, `reviewer-dialog-note.ts:21`. Fallback: restart the agent in a fresh pane once; the dialog is logged with its text.
+- **F9. A canceled or duplicate blocker, and a wait cycle.** `board-view/pull-status-and-notes.ts:167`, `pool-wait-cycles.ts:99-120`. Fallback: a canceled or duplicate blocker holds nothing, because it will never finish; the card says so. A wait cycle is broken at the blocker the planner names.
+- **F10. A dependency ticket the queue refused, or one the writer made twice.** `dependency-updates/settle.ts:47`, `:70`. Fallback: ask the writer again with the refusal's words.
+- **F11. A red check cleared by a human, and a full disk.** `pr-orders.ts:313`, `causes/org-health-host.ts:53`. Fallback: an order to `ceo` to decide; disk pruning first.
+- **F12. Host, doctor, onboard and update refusals.** `install/doctor.ts`, `host-units/host-drift-findings-and-notes.ts:929`, `codex-drift.ts`, `install/update.ts`. Fallback: `doctor --fix` and the update service run the fix the row prints, unless the item is `access` or `frozen`.
+
+## Limits of this audit
+
+Rows in sections F, G and the plugins are sampled: `plugins/*/onboard.ts`, `plugins/*/checks.ts` and `src/messaging/` were not read line by line. The pool-side callers of `board-view` notes were read through their writers in `queue/`.

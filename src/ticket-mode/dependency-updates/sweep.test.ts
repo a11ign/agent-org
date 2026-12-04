@@ -10,7 +10,7 @@ import { createFakeCodeHost } from "../../plugins/fakes/code-host.ts";
 import { emptyQueue, queueWriter, writerEnded } from "../queue.ts";
 import type { Queue, RunChoice } from "../queue/queue-entries-and-outcomes.ts";
 import type { Ticket } from "../source.ts";
-import { dependencyUpdateSweep, MAX_ATTEMPTS, RETRY_MS } from "./sweep.ts";
+import { dependencyUpdateSweep, MAX_ATTEMPTS, RETRY_MS, SLOW_RETRY_MS } from "./sweep.ts";
 import { DEPENDENCY_EPIC } from "./ticket-request.ts";
 import type { DependencyState } from "./filed.ts";
 
@@ -302,7 +302,7 @@ test("A11-255: the writer queue is asked in turn: the sweep leaves a place for a
   assert.equal(Object.keys(b.state().tickets).length, 2, "the rest are recorded nowhere");
 });
 
-test("A11-255: a run that made no ticket is asked again after an hour, up to three runs, and then left for a person", async () => {
+test("A11-255, A11-462: a run that made no ticket is asked again after an hour, up to three runs, and then once a day", async () => {
   const b = board();
   b.major();
   await b.sweep();
@@ -314,8 +314,11 @@ test("A11-255: a run that made no ticket is asked again after an hour, up to thr
     assert.equal(b.writers().length, attempt, "not asked again at once");
     b.clock.at += RETRY_MS;
     await b.sweep();
-    assert.equal(b.writers().length, attempt < MAX_ATTEMPTS ? attempt + 1 : attempt, attempt < MAX_ATTEMPTS ? "asked again an hour on" : "left for a person after the third run");
+    assert.equal(b.writers().length, attempt < MAX_ATTEMPTS ? attempt + 1 : attempt, attempt < MAX_ATTEMPTS ? "asked again an hour on" : "not asked again an hour after the third run");
   }
+  b.clock.at += SLOW_RETRY_MS;
+  await b.sweep();
+  assert.equal(b.writers().length, MAX_ATTEMPTS + 1, "after the third run it is asked again a day on, with no person left to look");
 });
 
 test("A11-255: a run the board no longer holds takes its request back, so the next sweep asks again", async () => {
