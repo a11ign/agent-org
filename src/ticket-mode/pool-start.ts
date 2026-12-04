@@ -487,17 +487,35 @@ function saidWhyIdle(ctx: PoolContext, reason: string | null): void {
 /** The most queued runs a line says the reason of. */
 const WHY_LISTED = 8;
 
+/** The queued runs, or none when every slot is held: a full board starts nothing and says nothing. PURE. */
+function queuedWithFreeSlots(queue: Queue): Entry[] {
+  return queue.max - slotsHeld(queue) <= 0 ? [] : queue.entries.filter((entry) => entry.phase === "queued");
+}
+
+/**
+ * Why the board holds every queued run on purpose, or null: the queue is paused, the host is loaded past its cores, or the Claude allowance is spent until its reset (A11-434). A restart mends none of these, so `fill()`
+ * records it in `holding` and the watchdog does not restart for `no-start` while it stands (A11-472). Null, like {@link whyNothingStarts}, when no run is queued or every slot is held. The load is left out of the text,
+ * so a hold that lasts reads the same on every pass. PURE.
+ */
+export function deliberateHold(queue: Queue, load: number, cores: number, now: number): string | null {
+  const queued = queuedWithFreeSlots(queue);
+  if (queued.length === 0) return null;
+  if (queue.paused) return `${queued.length} queued, and the queue is paused`;
+  if (load > cores) return `${queued.length} queued, and the host's load is past its ${cores} cores`;
+  if (allowanceHolds(queue, now)) return `${queued.length} queued, and the Claude allowance is spent until ${new Date(queue.allowance?.until ?? now).toISOString()}`;
+  return null;
+}
+
 /**
  * Why no queued run starts now, or null when there is nothing the pass can explain: no run is queued, or every slot is held (a full board starts nothing and says nothing). The queue is paused, the host is loaded past its
  * cores, the Claude allowance is spent until its reset (A11-434), or each queued run is held, with the reason the board shows on its card (`now` is the pool's clock, which the age of what was read is judged by, A11-364). The reasons leave out the time a retry is at, so a read that
  * keeps failing is said once. PURE.
  */
 export function whyNothingStarts(queue: Queue, load: number, cores: number, now: number): string | null {
-  const queued = queue.entries.filter((entry) => entry.phase === "queued");
-  if (queued.length === 0 || queue.max - slotsHeld(queue) <= 0) return null;
-  if (queue.paused) return `${queued.length} queued, and the queue is paused`;
-  if (load > cores) return `${queued.length} queued, and the host's load is past its ${cores} cores`;
-  if (allowanceHolds(queue, now)) return `${queued.length} queued, and the Claude allowance is spent until ${new Date(queue.allowance?.until ?? now).toISOString()}`;
+  const queued = queuedWithFreeSlots(queue);
+  if (queued.length === 0) return null;
+  const deliberate = deliberateHold(queue, load, cores, now);
+  if (deliberate !== null) return deliberate;
   const held = queued.map((entry) => `${entry.ticket.key} (${heldNote(entry, queue.entries, now)})`);
   return `${queued.length} queued with free slots, and none starts: ${held.slice(0, WHY_LISTED).join("; ")}${held.length > WHY_LISTED ? `; and ${held.length - WHY_LISTED} more` : ""}`;
 }
@@ -543,8 +561,9 @@ export async function fill(ctx: PoolContext): Promise<void> {
     noteFillEarly(ctx, DRAINING);
     return saidWhyIdle(ctx, "an update is draining, so nothing starts until it has applied");
   }
-  noteFillHolding(ctx, null);
   const starts = nextStarts(store.get(), load, cores, at);
+  // A pass that starts nothing because the board holds on purpose says so in `holding` (A11-472): the figures then read nothing startable, as this pass decided, and not what a fresh load sample between passes would.
+  noteFillHolding(ctx, starts.length === 0 ? deliberateHold(store.get(), load, cores, at) : null);
   // A host's own condition for starting work (`tickets.preflight`): while one fails, no ticket run starts and every queued one stays Queued, with the reason on the board.
   // Publishing and the new-ticket writer need none of it, so they go on.
   const held = starts.length === 0 || ctx.settings.preflight.length === 0 ? null : await preflightHold(ctx);

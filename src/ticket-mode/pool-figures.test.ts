@@ -5,7 +5,9 @@ import assert from "node:assert/strict";
 import { createFakeTracker } from "../plugins/fakes/tracker.ts";
 import { fillFiguresOf, newFillState, runFiguresOf } from "./health-figures.ts";
 import { memoryDrain, poolFixture } from "./pool-fixture.ts";
+import { deliberateHold } from "./pool-start.ts";
 import { replace } from "./queue/queue-entries-and-outcomes.ts";
+import { ALLOWANCE_GRACE_MS } from "./queue.ts";
 import { recordBlockers, recordPaths } from "./queue/queue-transitions.ts";
 import type { TicketSource } from "./source.ts";
 
@@ -104,4 +106,72 @@ test("a stopping instance starts nothing, completes its passes, and says why", a
   assert.deepEqual(["NBF-1", "NBF-2"].map((key) => made.entry(key).phase), ["queued", "queued"]);
   const figures = made.pool.figures();
   assert.deepEqual([figures.runs.holding, figures.runs.startable, figures.fill.sinceLastCompletedMs], ["the instance is stopping, so no run starts", 0, 0]);
+});
+
+/** The clock the hold tests run at, and an hour after it: the Claude allowance's reset while it is spent. */
+const AT = Date.parse("2026-12-04T21:00:00Z");
+const HOUR_MS = 3_600_000;
+const RESET = AT + HOUR_MS;
+/** The agents host's cores, a load past them (20:59Z on 2026-12-04), a load just past them, and a load under them. */
+const CORES = 16;
+const OVERLOADED = 37.5;
+const JUST_PAST = CORES + 0.5;
+const UNDER = 12;
+
+test("a pass held because the queue is paused says so in holding, and nothing is startable, so the watchdog does not restart it (A11-472)", async () => {
+  const made = poolFixture({ keys: ["NBF-1", "NBF-2"], now: () => AT });
+  made.store.set({ ...made.store.get(), paused: true });
+  await made.pool.tick();
+  assert.deepEqual(["NBF-1", "NBF-2"].map((key) => made.entry(key).phase), ["queued", "queued"]);
+  const { runs } = made.pool.figures();
+  assert.deepEqual([runs.holding, runs.startable], ["2 queued, and the queue is paused", 0]);
+});
+
+/** A pool of two queued runs over `host`, the load stand-in, after one pass. */
+async function passedUnder(host: { load: number; cores: number }) {
+  const made = poolFixture({ keys: ["NBF-1", "NBF-2"], now: () => AT });
+  const pool = made.restart({ load: () => host });
+  await pool.tick();
+  return { made, pool };
+}
+
+test("a pass held for the host's load says so in holding, and the figures follow that pass when the load dips before the next one (A11-472)", async () => {
+  const host = { load: OVERLOADED, cores: CORES };
+  const { made, pool } = await passedUnder(host);
+  host.load = UNDER;
+  assert.deepEqual(["NBF-1", "NBF-2"].map((key) => made.entry(key).phase), ["queued", "queued"]);
+  assert.deepEqual([pool.figures().runs.holding, pool.figures().runs.startable], ["2 queued, and the host's load is past its 16 cores", 0], "a dip between passes is not a pass that would start them");
+});
+
+test("the next pass that is not held starts the runs and clears holding (A11-472)", async () => {
+  const host = { load: OVERLOADED, cores: CORES };
+  const { made, pool } = await passedUnder(host);
+  host.load = UNDER;
+  await pool.tick();
+  assert.deepEqual(["NBF-1", "NBF-2"].map((key) => made.entry(key).phase), ["running", "running"]);
+  assert.equal(pool.figures().runs.holding, null);
+});
+
+test("a pass held because the Claude allowance is spent says so in holding, with its reset (A11-472)", async () => {
+  const made = poolFixture({ keys: ["NBF-1"], now: () => AT });
+  made.store.set({ ...made.store.get(), allowance: { text: "You've hit your limit", until: RESET } });
+  await made.pool.tick();
+  assert.equal(made.entry("NBF-1").phase, "queued");
+  const { runs } = made.pool.figures();
+  assert.deepEqual([runs.holding, runs.startable], ["1 queued, and the Claude allowance is spent until 2026-12-04T22:00:00.000Z", 0]);
+});
+
+test("deliberateHold names the paused queue, the host's load and the spent allowance, in that order, and nothing else; none when nothing is queued or no slot is free (A11-472)", () => {
+  const queue = poolFixture({ keys: ["NBF-1", "NBF-2"], max: 2 }).store.get();
+  assert.equal(deliberateHold(queue, UNDER, CORES, AT), null, "queued runs with free slots and no hold: whatever keeps them is not a hold on purpose");
+  assert.equal(deliberateHold({ ...queue, paused: true }, OVERLOADED, CORES, AT), "2 queued, and the queue is paused");
+  assert.equal(deliberateHold(queue, JUST_PAST, CORES, AT), "2 queued, and the host's load is past its 16 cores");
+  assert.equal(deliberateHold(queue, CORES, CORES, AT), null, "a load of exactly the cores is not past them");
+  const spent = { ...queue, allowance: { text: "limit", until: RESET } };
+  assert.equal(deliberateHold(spent, UNDER, CORES, AT), "2 queued, and the Claude allowance is spent until 2026-12-04T22:00:00.000Z");
+  assert.equal(deliberateHold(spent, UNDER, CORES, RESET + ALLOWANCE_GRACE_MS), null, "an allowance whose reset and its grace have passed holds nothing");
+  const empty = { ...queue, paused: true, entries: [] };
+  assert.equal(deliberateHold(empty, OVERLOADED, CORES, AT), null, "nothing queued");
+  const full = { ...queue, paused: true, entries: queue.entries.map((entry, i) => ({ ...entry, phase: "running" as const, workspace: `w${i}`, pane: `w${i}:p1` })) };
+  assert.equal(deliberateHold(full, OVERLOADED, CORES, AT), null, "no slot is free");
 });

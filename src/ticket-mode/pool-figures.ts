@@ -2,7 +2,7 @@
 // module: what the pool remembers of its `fill()` passes, and the figures it gives `/api/health` (A11-363)
 //
 // A PASS THAT RETURNS EARLY IS NOT A COMPLETED PASS. `fill` says why it gave up (`noteFillEarly`) and when it ran to its end (`noteFillCompleted`), so "no pass has completed for five minutes" is a pass that is hung, or one that
-// gives up at every try, and the reason is on the board. A pass the board ends on purpose (an update draining, a failing preflight) says so in `holding`: nothing a restart would mend, so no start is waited for.
+// gives up at every try, and the reason is on the board. A pass the board ends on purpose (an update draining, a failing preflight), or one that holds every queued run (the queue paused, the host loaded past its cores, the Claude allowance spent, A11-472), says so in `holding`: nothing a restart would mend, so no start is waited for.
 import { availableParallelism, loadavg } from "node:os";
 import { fillFiguresOf, type HeldRun, runFiguresOf, type PoolFigures } from "./health-figures.ts";
 import type { PoolContext } from "./pool-context.ts";
