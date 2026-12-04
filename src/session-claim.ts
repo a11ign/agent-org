@@ -39,6 +39,9 @@ export function sessionClaim(deps: ClaimDeps): ClaimResult {
   if (deps.env[TICKET_ENV.key]) {
     return refused(`this is a ticket run (${deps.env[TICKET_ENV.key]}), which owns its pull request already; only the person's own interactive session claims a tree.`);
   }
+  if (deps.env.A11Y_SESSION) {
+    return refused(`\`A11Y_SESSION\` names \`${deps.env.A11Y_SESSION}\`, so this is a named session of the org, not the person's own interactive one.`);
+  }
   const repo = originRepoOf(deps.git, deps.code);
   if (repo === undefined) {
     return refused("this checkout's `origin` is no repository the project declares, so there is no pull request to own.");

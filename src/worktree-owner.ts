@@ -125,6 +125,11 @@ function stamp(target: string, session: string | undefined) {
     process.exitCode = 2;
     return;
   }
+  if (session === INTERACTIVE_SESSION) {
+    process.stderr.write(`worktree:stamp: \`${INTERACTIVE_SESSION}\` is the person's own session, which only \`agent-org session:claim\` stamps (A11-464).\n`);
+    process.exitCode = 2;
+    return;
+  }
   stampWorktree(target, session);
   process.stdout.write(`${target}: stamped ${session}.\n`);
 }
