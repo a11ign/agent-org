@@ -1,7 +1,8 @@
 // @ts-check
 // module: `agent-org mcp`'s read tools (A11-467): board_status, needs_attention, ticket, search_tickets and run_log
 //
-// CONCISE BY DEFAULT. Each answers a few lines of at most 2 KB (`cap.ts`), the lines an agent acts on; `detail: true` answers the full record the routes gave, up to 200 KB. A board that does not answer is an answer to
+// CONCISE BY DEFAULT. Each answers a few lines of at most 2 KB (`cap.ts`), the lines an agent acts on; `detail: true` answers the full record the routes gave as JSON of at most 200 KB, trimmed to fit
+// by whole items with an `omitted` note that says how to read the rest (A11-474). `board_status`'s detail leaves the finished runs out unless `finished: true` asks for a page of them. A board that does not answer is an answer to
 // `board_status` ("not answering: <why>"), since whether the board is up is the question it is for; every other tool is refused with the reason.
 import { currentStepOf } from "../ticket-mode/board-view/plan-steps.ts";
 import { pullLabel } from "../ticket-mode/board-view/pull-label.ts";
@@ -9,10 +10,10 @@ import { runStatus, waitNote } from "../ticket-mode/board-view/pull-status-and-n
 import { reasonOf } from "../ticket-mode/board-view/run-reason.ts";
 import { type PullHead, pullsOf, type ViewEntry } from "../ticket-mode/board-view/view-types-and-filters.ts";
 import type { RunEvent } from "../ticket-mode/queue/run-log.ts";
-import { type Args, DETAIL_SCHEMA, KEY_SCHEMA, keyArg, objectSchema, optionalText, sinceArg, textArg, wantsDetail } from "./args.ts";
+import { type Args, DETAIL_SCHEMA, KEY_SCHEMA, keyArg, objectSchema, optionalFlag, optionalPositive, optionalText, textArg, timeArg, timeSchema, wantsDetail } from "./args.ts";
 import { type BoardClient, failureText } from "./board-client.ts";
 import { type ConfigRead, entryOf, type EntryRead, type FoundTicket, type HealthRead, liveRuns, type QueueRead, readAsks, readConfig, readEntry, readHealth, readQueue, readSearch } from "./board-reads.ts";
-import { agoWords, CONCISE_BYTES, detailText, fitLines, oneLine } from "./cap.ts";
+import { agoWords, CONCISE_BYTES, detailText, FINISHED_PAGE, fitLines, oneLine, type TrimmableList } from "./cap.ts";
 import { attentionItems, type AttentionItem } from "./needs-attention.ts";
 import { answerOrRefusal, type Tool, type ToolAnswer } from "./protocol.ts";
 
@@ -76,11 +77,57 @@ function statusText(reads: Readonly<{ queue: QueueRead; config: ConfigRead | nul
   return fitLines(head, queued.map((entry) => `  ${entry.ticket.key}: ${oneLine(queuedReason(entry, queue, health), 140)}`), CONCISE_BYTES);
 }
 
+/** Which finished runs a `board_status` detail lists: none, or one page of them. */
+type FinishedAsk = Readonly<{ finished: boolean; page: number }>;
+
+/** The finished-run arguments of `board_status`. THROWS a sentence naming the argument when one is given without what it needs. PURE. */
+function finishedAsk(args: Args): FinishedAsk {
+  const finished = optionalFlag(args, "finished") === true;
+  const page = optionalPositive(args, "page");
+  if (!wantsDetail(args) && (finished || page !== undefined)) throw new Error(`${finished ? "finished" : "page"} needs detail: true: the short answer lists no finished runs`);
+  if (page !== undefined && !finished) throw new Error("page needs finished: true: it pages the finished runs");
+  return { finished, page: page ?? 1 };
+}
+
+const isFinished = (entry: ViewEntry): boolean => entry.phase === "finished";
+
+/** Two times in ascending order, an unknown time first; never NaN. PURE. */
+const ascending = (one: number | undefined, two: number | undefined): number => Math.sign((one ?? -Infinity) - (two ?? -Infinity)) || 0;
+
+/** Newest finished first; a run with no finish time last. PURE. */
+const newestFinishedFirst = (first: ViewEntry, second: ViewEntry): number => ascending(second.finishedAt, first.finishedAt);
+
+/** Which runs a too-large detail drops first: finished, then queued, then the runs that are starting or running. PURE. */
+const dropRank = (entry: ViewEntry): number => (isFinished(entry) ? 0 : entry.phase === "queued" ? 1 : 2);
+
+/** The order a too-large `board_status` detail drops its runs in: finished runs, oldest finished first; then queued runs, oldest queued first; live runs last. PURE. */
+function dropFirst(first: unknown, second: unknown): number {
+  const [one, two] = [first as ViewEntry, second as ViewEntry];
+  const rank = dropRank(one) - dropRank(two);
+  if (rank !== 0) return rank;
+  return isFinished(one) ? ascending(one.finishedAt, two.finishedAt) : ascending(one.queuedAt ?? one.startedAt, two.queuedAt ?? two.startedAt);
+}
+
+/** The queue as `board_status`'s detail lists it: the unfinished runs, then the page of finished runs asked for, and what `finishedRuns` says of them. PURE. */
+function queueDetail(queue: QueueRead, { finished, page }: FinishedAsk): Readonly<{ queue: QueueRead; finishedRuns: Readonly<Record<string, unknown>> }> {
+  const done = queue.entries.filter(isFinished).sort(newestFinishedFirst);
+  const unfinished = queue.entries.filter((entry) => !isFinished(entry));
+  if (!finished) return { queue: { ...queue, entries: unfinished }, finishedRuns: { total: done.length, shown: 0, get: "board_status with detail: true, finished: true and page: 1; needs_attention lists the finished runs that need acting on" } };
+  const shown = done.slice((page - 1) * FINISHED_PAGE, page * FINISHED_PAGE);
+  return { queue: { ...queue, entries: [...unfinished, ...shown] }, finishedRuns: { total: done.length, page, pages: Math.ceil(done.length / FINISHED_PAGE), perPage: FINISHED_PAGE } };
+}
+
+const BOARD_RUNS: TrimmableList = {
+  path: ["queue", "entries"], drop: dropFirst, keyOf: (entry) => (entry as ViewEntry).ticket.key,
+  get: () => "ticket with each key under keys",
+};
+
 /** `board_status`: whether the board is up, its version, slots, pause, runs and why each queued one waits, the last hour's failures, and the last start. */
 async function boardStatus(deps: ReadDeps, args: Args): Promise<ToolAnswer> {
+  const ask = finishedAsk(args);
   const [queue, config, health] = await Promise.all([settled(readQueue(deps.board)), settled(readConfig(deps.board)), settled(readHealth(deps.board))]);
   if (queue.value === null) return { text: `Board: not answering: ${queue.failure}` };
-  if (wantsDetail(args)) return { text: detailText({ queue: queue.value, config: config.value, health: health.value }) };
+  if (wantsDetail(args)) return { text: detailText({ ...queueDetail(queue.value, ask), config: config.value, health: health.value }, [BOARD_RUNS], "board_status without detail, or ticket with a run's key") };
   return { text: statusText({ queue: queue.value, config: config.value, health: health.value, healthFailure: health.failure }, deps.now()) };
 }
 
@@ -88,12 +135,16 @@ async function boardStatus(deps: ReadDeps, args: Args): Promise<ToolAnswer> {
 const itemLine = (item: AttentionItem, now: number): string =>
   `- [${item.kind}] ${item.key ?? "board"}: ${oneLine(item.reason, 220)}${item.since === null ? "" : ` (${agoWords(item.since, now)})`} -> ${item.act}`;
 
+const ATTENTION_ITEMS: TrimmableList = {
+  path: ["items"], drop: "back", keyOf: (item) => (item as AttentionItem).key ?? undefined, get: () => "ticket with each key under keys; an item with no key is about the board itself, which board_status reads",
+};
+
 /** `needs_attention`: the list of what to act on, most urgent first. */
 async function needsAttention(deps: ReadDeps, args: Args): Promise<ToolAnswer> {
   const [asks, queue, health] = await Promise.all([readAsks(deps.board), readQueue(deps.board), settled(readHealth(deps.board))]);
   const now = deps.now();
   const items = attentionItems({ asks: asks.asks, queue, health: health.value }, now);
-  if (wantsDetail(args)) return { text: detailText({ items, healthFailure: health.failure }) };
+  if (wantsDetail(args)) return { text: detailText({ items, healthFailure: health.failure }, [ATTENTION_ITEMS], "needs_attention without detail") };
   const unread = health.failure === null ? "" : ` (board health unread, so a board that starts nothing is not checked: ${oneLine(health.failure, 100)})`;
   const head = items.length === 0 ? `Nothing needs attention${unread}.` : `${items.length} item${items.length === 1 ? "" : "s"} need${items.length === 1 ? "s" : ""} attention, most urgent first${unread}:`;
   return { text: fitLines(head, items.map((item) => itemLine(item, now))) };
@@ -141,10 +192,23 @@ function ticketText({ entry, runLog }: EntryRead, now: number): string {
   return fitLines(lines.join("\n"), runLog.slice(-LOG_TAIL).map((event) => `  ${eventLine(event)}`), CONCISE_BYTES, { fromEnd: true });
 }
 
+/** The trimmable run log at `path` of a run's record: oldest first, read again by `run_log` up to the newest event dropped. */
+function runLogList(key: string, path: readonly string[]): TrimmableList {
+  const newest = (dropped: readonly unknown[]): number => dropped.reduce<number>((latest, event) => Math.max(latest, Number((event as RunEvent).at)) || latest, -Infinity);
+  return {
+    path, drop: "front",
+    get: (dropped) => {
+      const until = newest(dropped);
+      return Number.isFinite(until) ? `run_log with key: "${key}", detail: true and until: "${new Date(until).toISOString()}"` : `run_log with key: "${key}" and an earlier since`;
+    },
+  };
+}
+
 /** `ticket(key)`: one run as the board holds it. */
 async function ticket(deps: ReadDeps, args: Args): Promise<ToolAnswer> {
-  const read = await readEntry(deps.board, keyArg(args));
-  return { text: wantsDetail(args) ? detailText(read) : ticketText(read, deps.now()) };
+  const key = keyArg(args);
+  const read = await readEntry(deps.board, key);
+  return { text: wantsDetail(args) ? detailText(read, [runLogList(key, ["runLog"])], `ticket without detail, or run_log with key: "${key}"`) : ticketText(read, deps.now()) };
 }
 
 /** Whether a found ticket passes the filters: each named filter matches, case ignored, as a part of the field. PURE. */
@@ -153,13 +217,15 @@ function matchesFilters(found: FoundTicket, filters: Readonly<{ state?: string; 
   return (has(found.status, filters.state) || has(found.statusType, filters.state)) && has(found.project, filters.project) && has(found.assignee?.name, filters.assignee);
 }
 
+const FOUND_TICKETS: TrimmableList = { path: [], drop: "back", get: () => "search_tickets with a narrower query, or with the state, project or assignee filters" };
+
 /** `search_tickets(query, filters?)`: the board's search, narrowed by the filters, with whether each ticket has a run on the board. */
 async function searchTickets(deps: ReadDeps, args: Args): Promise<ToolAnswer> {
   const query = textArg(args, "query");
   const filters = { state: optionalText(args, "state"), project: optionalText(args, "project"), assignee: optionalText(args, "assignee") };
   const [found, queue] = await Promise.all([readSearch(deps.board, query), settled(readQueue(deps.board))]);
   const shown = found.filter((each) => matchesFilters(each, filters));
-  if (wantsDetail(args)) return { text: detailText(shown) };
+  if (wantsDetail(args)) return { text: detailText(shown, [FOUND_TICKETS], "search_tickets with a narrower query") };
   const onBoard = (key: string): string => {
     if (queue.value === null) return "board unread";
     const entry = entryOf(queue.value, key);
@@ -169,14 +235,21 @@ async function searchTickets(deps: ReadDeps, args: Args): Promise<ToolAnswer> {
   return { text: fitLines(head, shown.map((each) => `- ${each.key} [${each.status}] ${oneLine(each.title, 90)} (${each.taken ? `taken: ${each.taken}` : onBoard(each.key)})`)) };
 }
 
-/** `run_log(key, since?)`: the run's log after `since`, newest last. */
+/** The log's words for the window it was read in, such as ` since 2026-12-04T14:59Z`. PURE. */
+function windowWords(since: number | undefined, until: number | undefined): string {
+  const at = (time: number): string => `${new Date(time).toISOString().slice(0, 16)}Z`;
+  return `${since === undefined ? "" : ` since ${at(since)}`}${until === undefined ? "" : ` until ${at(until)}`}`;
+}
+
+/** `run_log(key, since?, until?)`: the run's log after `since` and up to `until`, newest last. */
 async function runLog(deps: ReadDeps, args: Args): Promise<ToolAnswer> {
   const key = keyArg(args);
-  const since = sinceArg(args, deps.now());
+  const since = timeArg(args, "since", deps.now());
+  const until = timeArg(args, "until", deps.now());
   const read = await readEntry(deps.board, key);
-  const events = since === undefined ? read.runLog : read.runLog.filter(({ at }) => at > since);
-  if (wantsDetail(args)) return { text: detailText(events) };
-  const head = `${key}: ${events.length} event${events.length === 1 ? "" : "s"}${since === undefined ? "" : ` since ${new Date(since).toISOString().slice(0, 16)}Z`}, newest last:`;
+  const events = read.runLog.filter(({ at }) => (since === undefined || at > since) && (until === undefined || at <= until));
+  if (wantsDetail(args)) return { text: detailText(events, [runLogList(key, [])], "run_log with a later since or an earlier until") };
+  const head = `${key}: ${events.length} event${events.length === 1 ? "" : "s"}${windowWords(since, until)}, newest last:`;
   return { text: fitLines(head, events.map(eventLine), CONCISE_BYTES, { fromEnd: true }) };
 }
 
@@ -188,7 +261,9 @@ function readTool(deps: ReadDeps, spec: Omit<Tool, "call" | "annotations">, run:
 /** The read tools, over `deps`. */
 export function readTools(deps: ReadDeps): Tool[] {
   return [
-    readTool(deps, { name: "board_status", title: "Board status", inputSchema: objectSchema({ detail: DETAIL_SCHEMA }),
+    readTool(deps, { name: "board_status", title: "Board status", inputSchema: objectSchema({ detail: DETAIL_SCHEMA,
+      finished: { type: "boolean", description: `with detail: true, also list finished runs, ${FINISHED_PAGE} a page, newest finished first; the detail leaves them out otherwise and counts them under finishedRuns` },
+      page: { type: "integer", minimum: 1, description: "with finished: true, which page of finished runs; 1 when not given" } }),
       description: "Whether the agent-org board is up, its version, slots used and free, whether it is paused, running and queued counts with why each queued ticket is not starting, the last hour's failed outside calls, loop holds and watchdog restarts, and when a run last started." }, boardStatus),
     readTool(deps, { name: "needs_attention", title: "Needs attention", inputSchema: objectSchema({ detail: DETAIL_SCHEMA }),
       description: "Everything on the board to act on, most urgent first: session asks, Needs-you cards, crashed runs and the tickets they hold, approved pull requests stuck out of the merge queue, a board that starts nothing it could, and open pull requests that conflict or are red. Each item names the tool that acts on it." }, needsAttention),
@@ -197,8 +272,8 @@ export function readTools(deps: ReadDeps): Tool[] {
     readTool(deps, { name: "search_tickets", title: "Search tickets", inputSchema: objectSchema({ query: { type: "string", description: "words to search the tracker's open tickets for" },
       state: { type: "string", description: "keep tickets whose state contains this" }, project: { type: "string", description: "keep tickets whose project contains this" },
       assignee: { type: "string", description: "keep tickets whose assignee's name contains this" }, detail: DETAIL_SCHEMA }, ["query"]),
-      description: "Search the workspace's open tickets through the board (the board's /api/search), with each ticket's state and whether it has a run on the board." }, searchTickets),
-    readTool(deps, { name: "run_log", title: "Run log", inputSchema: objectSchema({ key: KEY_SCHEMA, since: { type: "string", description: "an ISO time, or a duration back from now such as 30m, 2h or 1d" }, detail: DETAIL_SCHEMA }, ["key"]),
-      description: "A run's log on the board, newest last, after `since` when it is given." }, runLog),
+      description: "Search the workspace's open tickets through the board (the board's /api/search), with each ticket's state and whether it has a run on the board. With detail: true the answer is the list of tickets, or `{ items, omitted }` when it is trimmed to fit." }, searchTickets),
+    readTool(deps, { name: "run_log", title: "Run log", inputSchema: objectSchema({ key: KEY_SCHEMA, since: timeSchema("only events after this"), until: timeSchema("only events at or before this"), detail: DETAIL_SCHEMA }, ["key"]),
+      description: "A run's log on the board, newest last, after `since` and up to `until` when they are given. With detail: true the answer is the list of events, or `{ items, omitted }` when it is trimmed to fit, oldest dropped first." }, runLog),
   ];
 }

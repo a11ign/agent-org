@@ -7,7 +7,7 @@ import type { ViewEntry } from "../ticket-mode/board-view/view-types-and-filters
 import type { RunEvent } from "../ticket-mode/queue/run-log.ts";
 import type { SessionAsk } from "../ticket-mode/session-asks.ts";
 import { BoardUnreachable } from "./board-client.ts";
-import { CONCISE_BYTES } from "./cap.ts";
+import { CONCISE_BYTES, DETAIL_BYTES } from "./cap.ts";
 import { A11_231, A11_232, A11_256, A11_256_ASK, healthOf, HOUR, MINUTE, NOW, PR_2017, PR_2017_RUN, queueOf, REAL_CASES } from "./board-cases.test.support.ts";
 import { fakeBoard, type Routes } from "./fake-board.test.support.ts";
 import { readTools } from "./read-tools.ts";
@@ -154,4 +154,122 @@ test("the pull request line says a conflict, red checks and running checks", asy
   const entry: ViewEntry = { ...PR_2017_RUN, pullHeads: { [PR_2017]: { head: "aa", approved: false, review: "changes-requested", red: ["suite"], pending: [], conflict: { base: "main" } } } };
   const { text } = await call("ticket", { key: "A11-390" }, { ...ROUTES, "GET /api/queue/A11-390": { entry, runLog: [] } });
   assert.ok(text.includes("  a11ign/agent-org #2017: open, review changes-requested, checks red: suite, conflicts with main"), text);
+});
+
+// ---- detail: true is always JSON within the cap, and says what it left out (A11-474) ----
+
+type Omitted = Readonly<Record<string, Readonly<{ dropped: number; get: string; keys?: readonly string[] }>>>;
+
+/** A `detail: true` answer parsed, after checking it was not refused and fits the cap. */
+function parsedDetail(answer: Readonly<{ text: string; isError?: boolean }>): Record<string, unknown> {
+  assert.equal(answer.isError, undefined, answer.text);
+  assert.ok(Buffer.byteLength(answer.text) <= DETAIL_BYTES, `${Buffer.byteLength(answer.text)} bytes is over ${DETAIL_BYTES}`);
+  return JSON.parse(answer.text) as Record<string, unknown>;
+}
+
+const PADDING = "a title worded at the length the tracker allows, ".repeat(20);
+const queuedMany: ViewEntry[] = Array.from({ length: 400 }, (_, n) => ({ ...A11_232, ticket: { ...A11_232.ticket, key: `A11-${n + 3000}`, title: PADDING } as ViewEntry["ticket"], queuedAt: NOW - (400 - n) * MINUTE }));
+const finishedMany = (count: number): ViewEntry[] => Array.from({ length: count }, (_, n) => ({ ...A11_231, ticket: { ...A11_231.ticket, key: `A11-${n + 5000}` }, finishedAt: NOW - n * MINUTE }));
+
+test("board_status detail over the cap parses, fits, and drops the oldest queued runs with how many and how to read them", async () => {
+  const routes = { ...ROUTES, "GET /api/queue": queueOf([...queuedMany].reverse()) };
+  const answer = parsedDetail(await call("board_status", { detail: true }, routes));
+  const { queue, omitted } = answer as { queue: { entries: ViewEntry[] }; omitted: Omitted };
+  const { dropped, get, keys } = omitted["queue.entries"];
+  assert.ok(dropped > 0 && dropped < 400, `dropped ${dropped}`);
+  assert.equal(queue.entries.length + dropped, 400);
+  assert.deepEqual([...(keys ?? [])].sort(), queuedMany.slice(0, dropped).map(({ ticket }) => ticket.key).sort(), "the oldest queued go first");
+  assert.match(get, /^ticket with each key under keys/);
+});
+
+test("board_status detail over the cap drops queued runs before a running run, even one that joined the queue earlier", async () => {
+  const routes = { ...ROUTES, "GET /api/queue": queueOf([A11_256, ...queuedMany]) };
+  const answer = parsedDetail(await call("board_status", { detail: true }, routes));
+  const { queue, omitted } = answer as { queue: { entries: ViewEntry[] }; omitted: Omitted };
+  assert.ok(omitted["queue.entries"].dropped > 0);
+  assert.equal(queue.entries[0].ticket.key, "A11-256", `${A11_256.ticket.key} started ${(NOW - (A11_256.startedAt ?? 0)) / HOUR} h ago, before any queued run, and is kept`);
+});
+
+test("board_status detail leaves the finished runs out by default, and counts them under finishedRuns", async () => {
+  const answer = parsedDetail(await call("board_status", { detail: true }));
+  const { queue, finishedRuns } = answer as { queue: { entries: ViewEntry[] }; finishedRuns: unknown };
+  assert.deepEqual(queue.entries.map(({ ticket }) => ticket.key), ["A11-256", "A11-232"]);
+  assert.deepEqual(finishedRuns, { total: 2, shown: 0, get: "board_status with detail: true, finished: true and page: 1; needs_attention lists the finished runs that need acting on" });
+  assert.equal("omitted" in answer, false, "nothing was dropped");
+});
+
+test("board_status detail with finished: true pages the finished runs 50 at a time, newest finished first, a run with no finish time last", async () => {
+  const noFinish: ViewEntry = { ...A11_231, ticket: { ...A11_231.ticket, key: "A11-4999" }, finishedAt: undefined };
+  const finished = [...finishedMany(119), noFinish].reverse();
+  const routes = { ...ROUTES, "GET /api/queue": queueOf([...finished, A11_232]) };
+  const pageOf = async (page: number) => parsedDetail(await call("board_status", { detail: true, finished: true, page }, routes)) as { queue: { entries: ViewEntry[] }; finishedRuns: unknown };
+  const second = await pageOf(2);
+  assert.deepEqual(second.queue.entries.map(({ ticket }) => ticket.key), ["A11-232", ...Array.from({ length: 50 }, (_, n) => `A11-${n + 5050}`)]);
+  assert.deepEqual(second.finishedRuns, { total: 120, page: 2, pages: 3, perPage: 50 });
+  assert.equal((await pageOf(3)).queue.entries.at(-1)?.ticket.key, "A11-4999");
+  const past = await pageOf(4);
+  assert.deepEqual(past.queue.entries.map(({ ticket }) => ticket.key), ["A11-232"]);
+  assert.deepEqual(past.finishedRuns, { total: 120, page: 4, pages: 3, perPage: 50 });
+  const first = parsedDetail(await call("board_status", { detail: true, finished: true }, routes)) as { queue: { entries: ViewEntry[] } };
+  assert.equal(first.queue.entries[1].ticket.key, "A11-5000", "page 1 when no page is given");
+});
+
+test("board_status detail over the cap with finished runs shown drops the finished runs, oldest first, before any unfinished run", async () => {
+  const bigFinished = finishedMany(50).map((entry) => ({ ...entry, ticket: { ...entry.ticket, title: PADDING.repeat(4) } as ViewEntry["ticket"] }));
+  const routes = { ...ROUTES, "GET /api/queue": queueOf([...queuedMany.slice(0, 100), ...bigFinished]) };
+  const answer = parsedDetail(await call("board_status", { detail: true, finished: true }, routes));
+  const { queue, omitted } = answer as { queue: { entries: ViewEntry[] }; omitted: Omitted };
+  const { dropped, keys } = omitted["queue.entries"];
+  assert.ok(dropped > 0 && dropped < 50, `dropped ${dropped}`);
+  assert.deepEqual(keys, bigFinished.slice(50 - dropped).reverse().map(({ ticket }) => ticket.key), "the oldest finished go first");
+  assert.equal(queue.entries.filter(({ phase }) => phase !== "finished").length, 100);
+});
+
+testEach("board_status refuses finished or page it cannot use, naming the argument", [
+  { name: "finished alone", args: { finished: true }, refusal: "finished needs detail: true: the short answer lists no finished runs" },
+  { name: "page alone", args: { page: 2 }, refusal: "page needs detail: true: the short answer lists no finished runs" },
+  { name: "page without finished", args: { detail: true, page: 2 }, refusal: "page needs finished: true: it pages the finished runs" },
+  { name: "page 0", args: { detail: true, finished: true, page: 0 }, refusal: "page must be a whole number of at least 1" },
+  { name: "page 1.5", args: { detail: true, finished: true, page: 1.5 }, refusal: "page must be a whole number of at least 1" },
+  { name: "page as a string", args: { detail: true, finished: true, page: "2" }, refusal: "page must be a whole number of at least 1" },
+  { name: "finished as a string", args: { detail: true, finished: "yes" }, refusal: "finished must be true or false" },
+], async ({ args, refusal }) => {
+  assert.deepEqual(await call("board_status", args), { text: refusal, isError: true });
+});
+
+const hugeLog = Array.from({ length: 3000 }, (_, n) => ({ kind: "round", cause: "asked", reason: `${"a long reason ".repeat(10)}number ${n}`, at: NOW - (3000 - n) * MINUTE }));
+const HUGE: Routes = {
+  ...ROUTES,
+  "GET /api/session-asks": { at: NOW, asks: Array.from({ length: 1500 }, (_, n) => ({ ...A11_256_ASK, key: `A11-${n + 1000}`, ask: `${A11_256_ASK.ask} ${PADDING}` })) },
+  [`GET /api/queue/${bigEntry.ticket.key}`]: { entry: bigEntry, runLog: hugeLog },
+  "GET /api/search?q=ticket": Array.from({ length: 3000 }, (_, n) => ({ key: `A11-${n}`, title: `Ticket ${n}: ${PADDING}`, status: "Todo", project: "Agent org" })),
+};
+
+testEach("every read tool's detail over the cap parses, fits, and says how many it dropped and how to read them", [
+  { name: "ticket", args: { key: bigEntry.ticket.key }, list: "runLog", get: new RegExp(`^run_log with key: "${bigEntry.ticket.key}", detail: true and until: "`) },
+  { name: "run_log", args: { key: bigEntry.ticket.key }, list: "items", get: new RegExp(`^run_log with key: "${bigEntry.ticket.key}", detail: true and until: "`) },
+  { name: "needs_attention", args: {}, list: "items", get: /^ticket with each key under keys/ },
+  { name: "search_tickets", args: { query: "ticket" }, list: "items", get: /^search_tickets with a narrower query/ },
+], async ({ name, args, list, get }) => {
+  const answer = parsedDetail(await call(name, { ...args, detail: true }, HUGE));
+  const note = (answer.omitted as Omitted)[list];
+  assert.ok(note.dropped > 0, JSON.stringify(note));
+  assert.match(note.get, get);
+});
+
+test("run_log's note leads to the events it dropped: until reads back to the newest of them", async () => {
+  const first = parsedDetail(await call("run_log", { key: bigEntry.ticket.key, detail: true }, HUGE)) as { items: RunEvent[]; omitted: Omitted };
+  const until = /until: "(.*)"$/.exec(first.omitted.items.get)?.[1] ?? "";
+  const back = parsedDetail(await call("run_log", { key: bigEntry.ticket.key, detail: true, until }, HUGE)) as { items: RunEvent[] };
+  const dropped = first.omitted.items.dropped;
+  assert.equal(back.items.at(-1)?.at, hugeLog[dropped - 1].at, "the second read ends at the newest event the first one dropped");
+  assert.equal(first.items[0].at, hugeLog[dropped].at);
+});
+
+test("run_log's until keeps the events at or before it, and says so in its head", async () => {
+  const { text } = await call("run_log", { key: "A11-390", since: "4h", until: "2h" });
+  assert.equal(text.split("\n")[0], "A11-390: 2 events since 2026-12-04T14:00Z until 2026-12-04T16:00Z, newest last:");
+  assert.deepEqual(text.split("\n").slice(1).map((line) => /reason=(.*)$/.exec(line)?.[1]), ["round 11", "round 12"]);
+  assert.deepEqual(await call("run_log", { key: "A11-390", until: "soon" }),
+    { text: "until must be an ISO time, such as 2026-12-04T18:00:00Z, or a duration back from now, such as 30m, 2h or 1d", isError: true });
 });

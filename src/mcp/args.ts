@@ -12,7 +12,10 @@ export type Args = Readonly<Record<string, unknown>>;
 export const objectSchema = (properties: Readonly<Record<string, unknown>>, required: readonly string[] = []) =>
   ({ type: "object", properties, ...(required.length === 0 ? {} : { required }), additionalProperties: false });
 
-export const DETAIL_SCHEMA = { type: "boolean", description: "true answers the full record the board holds (up to 200 KB) in place of the short summary" } as const;
+export const DETAIL_SCHEMA = {
+  type: "boolean",
+  description: "true answers the full record the board holds as JSON in place of the short summary; a record over 200 KB is trimmed to fit, and its `omitted` says how many items it dropped and how to read them",
+} as const;
 export const KEY_SCHEMA = { type: "string", description: "the ticket's key, such as A11-467" } as const;
 export const CONFIRM_SCHEMA = { type: "boolean", description: "must be true: this changes work that is under way, so it is never done on a default" } as const;
 
@@ -49,6 +52,10 @@ export const optionalText = (args: Args, name: string): string | undefined => op
 /** `args[name]` as true or false, or undefined when it is not given. THROWS when it is given and is neither. */
 export const optionalFlag = (args: Args, name: string): boolean | undefined => optionalOf(args, name, isBoolean, "true or false");
 
+/** `args[name]` as a whole number of at least 1, or undefined when it is not given. THROWS when it is given and is not one. */
+export const optionalPositive = (args: Args, name: string): number | undefined =>
+  optionalOf(args, name, (value): value is number => Number.isInteger(value) && (value as number) >= 1, "a whole number of at least 1");
+
 /** Whether the call asked for the full record. */
 export const wantsDetail = (args: Args): boolean => optionalFlag(args, "detail") === true;
 
@@ -59,11 +66,14 @@ export function keysArg(args: Args, name = "keys"): string[] {
   return value.map((key: unknown, index) => checkedKey(key, `${name}[${index}]`));
 }
 
+/** The schema of a time argument: an ISO time, or a duration back from now. */
+export const timeSchema = (what: string) => ({ type: "string", description: `${what}: an ISO time, or a duration back from now such as 30m, 2h or 1d` }) as const;
+
 /**
- * A time `since` names: an ISO time, or a duration back from `now` such as `30m`, `2h` or `1d`; undefined when it is not given. THROWS a sentence for anything else. PURE.
+ * A time `args[name]` names: an ISO time, or a duration back from `now` such as `30m`, `2h` or `1d`; undefined when it is not given. THROWS a sentence for anything else. PURE.
  */
-export function sinceArg(args: Args, now: number): number | undefined {
-  const value = optionalText(args, "since");
+export function timeArg(args: Args, name: string, now: number): number | undefined {
+  const value = optionalText(args, name);
   if (value === undefined) return undefined;
   const span = /^(\d+)\s*(m|min|h|d)$/.exec(value.trim());
   if (span !== null) {
@@ -71,6 +81,6 @@ export function sinceArg(args: Args, now: number): number | undefined {
     return now - Number(span[1]) * unit;
   }
   const at = Date.parse(value);
-  if (Number.isNaN(at)) throw new Error("since must be an ISO time, such as 2026-12-04T18:00:00Z, or a duration back from now, such as 30m, 2h or 1d");
+  if (Number.isNaN(at)) throw new Error(`${name} must be an ISO time, such as 2026-12-04T18:00:00Z, or a duration back from now, such as 30m, 2h or 1d`);
   return at;
 }
