@@ -78,6 +78,14 @@ test("A11-245: until that is not a time the board can read is refused by name", 
   }
 });
 
+test("A11-460: a session item may name the escalation id it needs, trimmed, as a string; no other subject takes one", () => {
+  assert.deepEqual(parseWaits([{ session: "run it", escalation: " access " }]), [{ kind: "session", ask: "run it", escalation: "access" }]);
+  assert.deepEqual(parseWaits([{ session: "run it" }]), [{ kind: "session", ask: "run it" }], "no id is still read: the Stop hook, not the parse, refuses it");
+  assert.equal(parseWaits([{ session: "run it", escalation: 7 }]), "waitingOn[0] session escalation needs the id of an item of the escalation list, a string, you wrote a number");
+  assert.equal(parseWaits([{ session: "run it", escalation: "" }]), "waitingOn[0] session escalation needs the id of an item of the escalation list, a string, you wrote an empty string");
+  assert.match(parseWaits([{ fleetJob: "fj-1", escalation: "access" }]) as string, /^waitingOn\[0\] \(fleetJob\) has escalation, which it does not take/);
+});
+
 test("A11-275: a session item is read as the ask it names, trimmed, and an empty, overlong, non-string or until-bearing one is refused by name", () => {
   const ask = "On the person's Mac run `agent-org update`; a pass prints the new version";
   assert.deepEqual(parseWaits([{ session: `  ${ask}\n` }]), [{ kind: "session", ask }]);

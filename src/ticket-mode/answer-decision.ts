@@ -3,7 +3,8 @@
 //
 // THE BOARD WRITES THE ENTRY, FROM THE RUN'S OWN QUESTION AND THE PERSON'S ANSWER. The entry is the heading `## Decisions (<who>, <date>)` and two bullets, `**Question:**` and `**Answer:**`, the form
 // `decisionsOf` (`ticket-decisions.ts`) reads for the reviewer and the briefs quote for planners and workers. It goes in as the ticket's last section, or under the last section when that holds the same heading.
-// The pair that is already the description's last entry is not added again, so a retry after a failed delivery writes nothing twice.
+// The pair that is already the description's last entry is not added again, so a retry after a failed delivery writes nothing twice. A decision a person records with no question (A11-467, `withDecision`) is one
+// `**Decision:**` bullet under the same heading, placed and de-duplicated the same way.
 
 /** What the entry records: the question the run asked as the board held it, the answer the person gave as they gave it, whom it is from and the day (`YYYY-MM-DD`). */
 export type AnsweredDecision = Readonly<{ question: string; answer: string; who: string; date: string }>;
@@ -41,13 +42,8 @@ export function lastHeading(description: string): string | null {
   return last;
 }
 
-/**
- * The description with the entry added: under its own heading when that is the description's last section, else as a new last section. `added` is false, and the description unchanged, when its last entry is
- * the same question and answer already. `heading` is the heading the entry stands under, which for a pair already there is the heading it was written under. PURE.
- */
-export function withAnswer(description: string, decision: AnsweredDecision): Readonly<{ description: string; added: boolean; heading: string }> {
-  const bullets = bulletsOf(decision);
-  const heading = decisionHeading(decision);
+/** The description with `bullets` added under `heading`, unless they already end it: the placement and de-duplication every entry shares. PURE. */
+function withEntry(description: string, bullets: string, heading: string): Readonly<{ description: string; added: boolean; heading: string }> {
   const body = description.trimEnd();
   // Only the latest entry counts: the same question answered one way, then another, then the first way again is a new answer, not a repeat.
   if (body.endsWith(bullets)) return { description, added: false, heading: lastHeading(body) ?? heading };
@@ -55,3 +51,20 @@ export function withAnswer(description: string, decision: AnsweredDecision): Rea
   const underIt = lastHeading(body) === heading;
   return { description: `${body}\n\n${underIt ? "" : `${heading}\n\n`}${bullets}\n`, added: true, heading };
 }
+
+/**
+ * The description with the entry added: under its own heading when that is the description's last section, else as a new last section. `added` is false, and the description unchanged, when its last entry is
+ * the same question and answer already. `heading` is the heading the entry stands under, which for a pair already there is the heading it was written under. PURE.
+ */
+export const withAnswer = (description: string, decision: AnsweredDecision): Readonly<{ description: string; added: boolean; heading: string }> =>
+  withEntry(description, bulletsOf(decision), decisionHeading(decision));
+
+/** A decision a person records with no question before it (A11-467's `add_decision`): its text, whom it is from and the day (`YYYY-MM-DD`). */
+export type RecordedDecision = Readonly<{ text: string; who: string; date: string }>;
+
+/**
+ * The description with a person's decision added as one `**Decision:**` bullet, placed and de-duplicated as {@link withAnswer} places an answer: under the same heading when that is the last section, and not added
+ * again when the latest entry is the same decision. PURE.
+ */
+export const withDecision = (description: string, decision: RecordedDecision): Readonly<{ description: string; added: boolean; heading: string }> =>
+  withEntry(description, bulletOf("Decision", decision.text), decisionHeading(decision));

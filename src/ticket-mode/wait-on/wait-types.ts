@@ -12,7 +12,7 @@ export type PullRequestWait = Readonly<{ kind: "pullRequest"; url: string; until
 export type TicketWait = Readonly<{ kind: "ticket"; key: string; until: "done" }>;
 
 /** Something only the person's own session can do (run a command on their machine, read the board): the exact ask, and the session answers it through the board's API (A11-275). */
-export type SessionWait = Readonly<{ kind: "session"; ask: string }>;
+export type SessionWait = Readonly<{ kind: "session"; ask: string; escalation?: string }>;
 
 /** One event a worker declared it waits on. */
 export type Wait = FleetJobWait | CiRunWait | PullRequestWait | TicketWait | SessionWait;

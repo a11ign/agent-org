@@ -26,6 +26,7 @@ import { mintTerminalCode, type TerminalMint } from "./terminal-pair.ts";
 import { activatePlugins, realPluginDeps } from "../plugins/active.ts";
 import { defaultCatalog } from "../plugins/registry.ts";
 import { AnswerNotDelivered, createPool, startsReviewers, type PoolDeps } from "./pool.ts";
+import { decisionRoute } from "./decision-route.ts";
 import type { QueuedWritten } from "./pool-context.ts";
 // eslint-disable-next-line clean-code/no-duplication -- import list: the rule matches statement shape, and imports are not duplicated logic
 import { gateReviewJudge, loadReviewerGate } from "./reviewer-port.ts";
@@ -585,13 +586,15 @@ async function answerRoute(board: Board, key: string, body: Json): Promise<[numb
   }
 }
 
-/** The routes that act on one queued run: amend, remove, retry, approve, respond, answer, start anyway, stop, close, dismiss, and apply or discard its edit. */
+/** The routes that act on one queued run: amend, remove, retry, approve, respond, answer, start anyway, stop, close, dismiss, and apply or discard its edit; and a decision for its ticket, which needs no run. */
 async function queueActionRoute(board: Board, method: string, path: string, body: Json): Promise<[number, unknown] | undefined> {
   const { store, pool, now, wake } = board;
-  const action = /^\/api\/queue\/([A-Za-z0-9_-]+)\/(amend|remove|retry|approve|respond|talk|start-anyway|stop|close|dismiss|apply-edit|discard-edit|answer)$/.exec(path);
+  const action = /^\/api\/queue\/([A-Za-z0-9_-]+)\/(amend|remove|retry|approve|respond|talk|start-anyway|stop|close|dismiss|apply-edit|discard-edit|answer|decision)$/.exec(path);
   if (method === "POST" && action) {
     const [, key, verb] = action;
     if (verb === "answer") return answerRoute(board, key, body);
+    // A person's decision appended to the ticket's Decisions with no run waiting on one (A11-467): the tracker is written, and the queue is not.
+    if (verb === "decision") return decisionRoute({ source: board.source, now }, key, body);
     if (verb === "amend") store.set(amend(store.get(), key, validChange(body, ["model", "effort"])));
     // The pool's, like Dismiss: a queued run's ticket is put back before the run leaves the queue.
     if (verb === "remove") await pool.remove(key);

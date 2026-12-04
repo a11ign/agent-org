@@ -10,6 +10,7 @@
 
 import { isParked } from "./board-view/pull-status-and-notes.ts";
 import { WHO_CHARS, withAnswer } from "./answer-decision.ts";
+import { DECISIONS_BUSY, holdDecisions, releaseDecisions } from "./decisions-lock.ts";
 import { SETTLED, find, type Entry, type Queue } from "./queue/queue-entries-and-outcomes.ts";
 import type { AutoAnswer } from "./queue/auto-answer-record.ts";
 import { logAnswered, moveBriefing, recordAnswer, recordPersonAfterAuto } from "./queue/queue-answer.ts";
@@ -40,7 +41,7 @@ export function dateOf(at: number): string {
 }
 
 /** Whether a name is not one non-empty line of at most {@link WHO_CHARS} characters. PURE. */
-const badName = (who: string): boolean => who.trim() === "" || /[\r\n]/.test(who) || who.trim().length > WHO_CHARS;
+export const badName = (who: string): boolean => who.trim() === "" || /[\r\n]/.test(who) || who.trim().length > WHO_CHARS;
 
 /** Why the request itself is refused, or null: the answer is text of at most {@link ANSWER_CHARS}, and a name is one line of at most {@link WHO_CHARS}. PURE. */
 function requestRefusal({ answer, who }: Answer): string | null {
@@ -82,7 +83,7 @@ function questionOf(entry: Entry, overruling: AutoAnswer | undefined): string {
 }
 
 /** The name the entry is headed with: the one given, else the tracker's name for the key's person, else "a person". */
-async function nameOf(source: TicketSource, who: string | undefined): Promise<string> {
+export async function nameOf(source: TicketSource, who: string | undefined): Promise<string> {
   if (who !== undefined) return who.trim();
   try {
     return (await source.viewer?.())?.trim() || "a person";
@@ -133,6 +134,15 @@ async function writeAnswer(ctx: PoolContext, entry: Entry, given: Answer, overru
   return { question, answer: given.answer, heading: entered.heading, overruled };
 }
 
+/** {@link writeAnswer} for a ticket {@link holdDecisions} holds, released once the write is done or refused, so the delivery after it holds no decision back. */
+async function writeHeld(ctx: PoolContext, entry: Entry, asked: Readonly<{ given: Answer; overruling: AutoAnswer | undefined }>): Promise<Told> {
+  try {
+    return await writeAnswer(ctx, entry, asked.given, asked.overruling);
+  } finally {
+    releaseDecisions(entry.ticket.key);
+  }
+}
+
 /**
  * Whether `entry`'s agent is there to be told: a run parked on its question, or, for a person who overrules an automatic answer (A11-438), a run that is still running or parked with its workspace open. PURE.
  */
@@ -172,9 +182,11 @@ export async function answer(ctx: PoolContext, key: string, given: Answer): Prom
   const refusal = requestRefusal(given) ?? (overruling !== undefined ? null : waitingRefusal(key, entry)) ?? (source.updateTicketText === undefined ? `this tracker cannot edit ${key}'s text, so the answer cannot be recorded, and nothing is sent to the run` : null);
   if (refusal !== null || entry === undefined) throw new Error(refusal ?? `${key} is not on the board`);
   if (answering.has(key)) throw new Error(`an answer to ${key} is being written: send yours when it has been`);
+  // Held with the decision route's (A11-467) for the ticket's read and write, so neither drops the other's entry.
+  if (!holdDecisions(key)) throw new Error(DECISIONS_BUSY(key));
   answering.add(key);
   try {
-    return await deliver(ctx, key, await writeAnswer(ctx, entry, given, overruling));
+    return await deliver(ctx, key, await writeHeld(ctx, entry, { given, overruling }));
   } finally {
     answering.delete(key);
   }
