@@ -28,8 +28,9 @@ function fakeGitHub(options: { mergeRefused?: string; deleteOnMerge?: boolean; d
     calls.push(args);
     const [command, verb] = args;
     if (command === "api" && args[1] === `repos/${REPO}`) return "main\n";
-    if (command === "api" && args[1].startsWith(`repos/${REPO}/git/ref/heads/`)) {
-      const sha0 = refs.get(args[1].slice(`repos/${REPO}/git/ref/heads/`.length));
+    const lookup = /^repos\/[^/]+\/[^/]+\/(?:git\/ref\/heads|branches)\/(.+)$/.exec(args[1]);
+    if (command === "api" && lookup !== null) {
+      const sha0 = refs.get(decodeURIComponent(lookup[1]));
       if (sha0 === undefined) throw notFound();
       return `${sha0}\n`;
     }
@@ -68,7 +69,7 @@ function fakeGitHub(options: { mergeRefused?: string; deleteOnMerge?: boolean; d
     if (command === "pr" && verb === "view") return viewOf(pullAt(args[2]));
     if (command === "pr" && verb === "list") {
       const head = args[args.indexOf("--head") + 1];
-      return JSON.stringify(pulls.filter((p) => p.head === head).map(({ state }) => ({ state })));
+      return JSON.stringify(pulls.filter((p) => p.head === head).map(({ state, head: name }) => ({ state, headRefOid: refs.get(name) ?? "" })));
     }
     if (command === "pr" && verb === "edit") {
       pullAt(args[2]).base = args[args.indexOf("--base") + 1];
