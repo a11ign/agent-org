@@ -44,6 +44,7 @@ import { READ_TIMEOUT_MS } from "./queue/start-reads.ts";
 import { callOutcomes, type CallLedger } from "./call-outcomes.ts";
 import { DEPENDENCY_TICKETS_FILE } from "./dependency-updates/board.ts";
 import { fixReadsOf, type FixReads } from "./main-red/fix-owners.ts";
+import { defaultTrustDirs } from "./claude-trust.ts";
 
 /** What {@link PoolDeps.queueWritten} answers (A11-420): how many tickets it queued, or the sentence its refusal gave. */
 export type QueuedWritten = Readonly<{ queued: number } | { refused: string }>;
@@ -139,6 +140,11 @@ export type PoolDeps = Readonly<{
   queueWritten?: (keys: readonly string[], after: QueueAfter, stillWanted: () => boolean) => Promise<QueuedWritten>;
   /** The ledger of the board's calls to Linear and GitHub, which a crashed run's recovery reads to tell the network is back (A11-399): this thread's `callOutcomes` when absent. A test gives its own. */
   calls?: CallLedger;
+  /**
+   * Records a run's folders as trusted in Claude Code's config before it starts (A11-468, `claude-trust.ts`), so `--add-dir` raises no trust dialog nobody answers. It may throw. Absent: the
+   * real config Claude Code reads, except in a test run, where nothing is written.
+   */
+  trustDirs?: (dirs: readonly string[]) => void;
 }>;
 
 /** A run the board will start again where it is, because its pane lacks the environment the board set at start (A11-279): by ticket key, with the resume note its card will carry. */
@@ -290,6 +296,8 @@ export type PoolContext = Readonly<{
    * request then names only the owner its `Blocked-by:` line or the check's refusal names, as before A11-428.
    */
   fixes?: () => FixReads;
+  /** Records a run's folders as trusted in Claude Code's config before it starts (A11-468): `deps.trustDirs`, else the real config's writer, which writes nothing in a test run. */
+  trustDirs: (dirs: readonly string[]) => void;
 }>;
 
 /** Build a pool's context from its store and deps: the seams it is given, the state it keeps, and what it remembers of its reviewers. */
@@ -373,6 +381,7 @@ export function newPoolContext(store: QueueStore, deps: PoolDeps): PoolContext {
     reseating: new Map<string, Reseat>(), envLost: new Map<string, readonly string[]>(), paneEnv: deps.paneEnv ?? livePaneEnv(herdrCall, settings.herdrSession),
     exposure: { at: null, checks: [], said: new Map<string, string>() }, hostAlerts: newHostAlertState(), runTmpBase: deps.privateTmpBase === undefined ? undefined : resolve(deps.privateTmpBase), legacySweep: newLegacySweepState(),
     startReads: { pending: new Set<Promise<void>>(), reading: new Set<string>() }, workspaceCloses: new Set<Promise<void>>(), wake: { run: () => {} },
+    trustDirs: deps.trustDirs ?? defaultTrustDirs(process.env),
     fixes: settings.fixRedMain === true ? fixReadsOf(join(settings.stateDir, "tickets", DEPENDENCY_TICKETS_FILE), store.get, log) : undefined,
   };
 }

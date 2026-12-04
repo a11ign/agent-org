@@ -69,3 +69,54 @@ export const MAIN_RM = [
   "",
   " Esc to cancel · Tab to amend",
 ].join("\n");
+
+// A11-468: THE TRUST DIALOG `--add-dir` RAISES since Claude Code 2.1.326, for a directory its config holds no trust record for, even under `--dangerously-skip-permissions`.
+
+/** The directory both add-dir panes name: A11-467's state directory, the one the ticket saw. */
+export const ADD_DIR = "/home/agent/.local/state/agent-org/tickets/A11-467";
+
+/**
+ * A RECONSTRUCTION of the 2.1.326 dialog, from the screen the ticket quotes ("❯ No, exit / Yes, add it") and the strings in the 2.1.326 binary, laid out as the 2.1.336 capture below is:
+ * the heading, the path, the question, the paragraph, the "Security guide" link and the choices.
+ */
+export const ADD_DIR_TRUST = [
+  "───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+  " Adding a new directory:",
+  "",
+  ` ${ADD_DIR}`,
+  "",
+  " This session hasn't worked here before. Is this a directory you created or one you trust?",
+  " Claude Code'll be able to read, edit, and execute files here. Its skills, commands, and agents load and can run",
+  " commands, and so can the git settings of its repository. Your answer holds for this session.",
+  "",
+  " Security guide",
+  "",
+  " ❯ No, exit",
+  "   Yes, add it",
+  "",
+  " Enter to confirm · Esc to exit",
+].join("\n");
+
+/**
+ * A CAPTURE: Claude Code 2.1.336, 2026-12-04, `tmux capture-pane -p` of `claude --add-dir <D> --dangerously-skip-permissions` started in a trusted folder, with the blank lines under the
+ * dialog cut. The path is replaced with {@link ADD_DIR}. tmux's plain capture leaves out the selector, which Claude Code draws in colour: the `❯` herdr's read shows on the first choice is put back.
+ */
+export const ADD_DIR_TRUST_CAPTURE = [
+  "",
+  "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+  " Adding a new directory:",
+  "",
+  ` ${ADD_DIR}`,
+  "",
+  " This session hasn't worked here before. Is this a directory you created or one you trust?",
+  " Claude Code'll be able to read, edit, and execute files here. Its skills, commands, and agents load and can run",
+  " commands, and so can the git settings of its repository. Your answer holds for this session. Starting Claude Code in",
+  " this directory and trusting it there lasts, and covers its whole repository or everything below it.",
+  "",
+  " Security guide",
+  "",
+  " ❯ No, start without it",
+  "   Yes, add it",
+  "",
+  " Enter to confirm · Esc to exit",
+].join("\n");

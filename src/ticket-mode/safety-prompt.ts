@@ -4,9 +4,11 @@
 // run. Two results, and a pane that shows no dialog gives neither:
 //   - a SAFETY PROMPT: a dialog whose question starts `Do you want to` and that offers a `No` choice, with the command it asks about and its warning line, and, for a subagent's,
 //     the subagent's name. Older Claude Code drew `No ... (esc)`; 2.1.310 draws a bare `No`, which counts only in a tool's ruled box (A11-209);
+//   - a TRUST PROMPT: Claude Code asking whether a directory is trusted ("Is this a directory you created or one you trust?", A11-468), with the directory when the pane shows it. Its first
+//     line is the sentence the card shows, "Claude Code is asking to trust <dir>: answer it in the terminal". It is never answered here: trusting a directory is a person's call;
 //   - an UNRECOGNISED PROMPT: any other dialog, with its first line. It is left for a person.
 // The two start dialogs ("Is this a project you created or one you trust?", "Allow external CLAUDE.md file imports?") have another shape, and their No means exit: the pool answers them Yes
-// first (`pool-start.ts`) and they are never read as safety prompts here.
+// first (`pool-start.ts`) and they are never read as safety prompts here. A start trust dialog the pool does not answer (not its own folder, or out of answers) reads as a trust prompt.
 //
 // PURE, and a leaf: the dialog reader it builds on (`pane-dialog-read.ts`) imports nothing.
 import { isFrame, readDialogLines } from "../pane-dialog-read.ts";
@@ -34,8 +36,17 @@ export const EMPTY_VARIABLE_WARNING = /possibly-empty variable/i;
 /** The warning Claude Code gives for an `rm` on a path it cannot resolve before the command runs, such as `*` after `cd "$S/x"` (A11-209). */
 const UNRESOLVABLE_TARGET_WARNING = /statically-unresolvable target/i;
 
+/**
+ * The question of every Claude Code trust dialog: the start dialog's ("a project", "is" in 2.1.336) and the one `--add-dir` and `/cd` raise since 2.1.326 ("a directory"). It starts its
+ * line, after only the dialog's own lead-in: a command, a description or an agent's output that quotes it does not.
+ */
+const TRUST_QUESTION = /^(?:This session hasn't worked here before\.\s+|Quick safety check:\s+)?is this a (?:project|directory) you created or one you trust\?/i;
+/** The heading the directory is drawn under, on its own line or the next: `--add-dir`'s, `/cd`'s, and the one for a session that moved. */
+const NEW_DIRECTORY = /^(?:Adding a new directory|Moving to a new directory|Now in a new directory):\s*(.*)$/;
+
 export type PanePrompt =
   | { kind: "safety"; command: string; warning: string; firstLine: string; agent?: string }
+  | { kind: "trust"; dir: string | null; firstLine: string }
   | { kind: "unrecognised"; firstLine: string };
 
 const squeeze = (lines: readonly string[], chars: number): string => lines.join(" ").replace(/\s+/g, " ").trim().slice(0, chars);
@@ -75,6 +86,39 @@ function whatIsAsked(above: readonly string[], preface: readonly string[]): { co
 }
 
 /**
+ * The directory a trust dialog names: the text after its heading, or the lines under it, joined, since a pane wraps a long path. A path holds no space here, so the first line that does
+ * (the question) ends it, as does a blank line after it. Null when the pane shows no heading or nothing under it. PURE.
+ */
+function askedDir(lines: readonly string[]): string | null {
+  const heading = lines.findLastIndex((line) => NEW_DIRECTORY.test(line));
+  if (heading < 0) return null;
+  const parts: string[] = [];
+  const inline = NEW_DIRECTORY.exec(lines[heading])?.[1].trim() ?? "";
+  if (inline !== "") parts.push(inline);
+  for (const line of lines.slice(heading + 1)) {
+    if (line === "" && parts.length === 0) continue;
+    if (line === "" || /\s/.test(line) || isFrame(line)) break;
+    parts.push(line);
+  }
+  return parts.length === 0 ? null : parts.join("");
+}
+
+/** The lines of a dialog wrapped in more than four paragraph lines are not all in its paragraph: they are the lines above it, back to the rule Claude Code draws on top of a dialog. */
+const BOX_LINES = 12;
+
+/**
+ * The dialog's own lines above its paragraph: those under the last frame line, or the last {@link BOX_LINES} when none is on screen. Never the agent's output above the dialog, which may
+ * quote any question. PURE.
+ */
+function dialogBox(above: readonly string[]): readonly string[] {
+  const top = above.findLastIndex((line) => isFrame(line));
+  return top < 0 ? above.slice(-BOX_LINES) : above.slice(top + 1);
+}
+
+/** The sentence the card shows for a trust prompt (A11-468). PURE. */
+export const trustSentence = (dir: string | null): string => `Claude Code is asking to trust ${dir ?? "a directory"}: answer it in the terminal`;
+
+/**
  * What a running agent's pane shows, or null when it shows no dialog (or could not be read). PURE. @param {string | null} pane
  */
 export function readSafetyPrompt(pane: string | null): PanePrompt | null {
@@ -83,10 +127,19 @@ export function readSafetyPrompt(pane: string | null): PanePrompt | null {
   const { dialog, paragraph, above } = read;
   const firstLine = paragraph[0].slice(0, FIRST_LINE_CHARS);
   const asked = paragraph.findIndex((line) => QUESTION.test(line));
-  if (asked < 0) return { kind: "unrecognised", firstLine };
-  const { boxed, ...what } = whatIsAsked(above, paragraph.slice(0, asked));
-  const declinable = dialog.choices.some((choice) => NO_CHOICE_ESC.test(choice)) || (boxed && dialog.choices.some((choice) => NO_CHOICE.test(choice)));
-  return declinable ? { kind: "safety", ...what, firstLine } : { kind: "unrecognised", firstLine };
+  if (asked >= 0) {
+    const { boxed, ...what } = whatIsAsked(above, paragraph.slice(0, asked));
+    const declinable = dialog.choices.some((choice) => NO_CHOICE_ESC.test(choice)) || (boxed && dialog.choices.some((choice) => NO_CHOICE.test(choice)));
+    if (declinable) return { kind: "safety", ...what, firstLine };
+  }
+  return trustPrompt([...dialogBox(above), ...paragraph]) ?? { kind: "unrecognised", firstLine };
+}
+
+/** A trust prompt, when the dialog's own lines ask Claude Code's trust question, with the directory they name. Null for any other dialog. PURE. */
+function trustPrompt(box: readonly string[]): PanePrompt | null {
+  if (!box.some((line) => TRUST_QUESTION.test(line))) return null;
+  const dir = askedDir(box);
+  return { kind: "trust", dir, firstLine: trustSentence(dir) };
 }
 
 const GUARD_ADVICE = 'Guard variable paths with ${VAR:?}, for example rm -rf "${DIR:?}/x", run it again that way, and carry on.';

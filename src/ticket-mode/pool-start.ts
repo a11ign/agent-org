@@ -110,7 +110,7 @@ export async function start(ctx: PoolContext, entry: Entry, folder: string, dir:
   const { model, effort } = runChoice(ctx, entry);
   const cause = entry.asked ? "asked" : entry.feedback !== undefined ? "feedback" : entry.decisions ? "decisions" : "approved";
   const prompt = first ?? (entry.talk ? talkPrompt(dir) : entry.review === undefined ? firstPrompt(dir) : reviewPrompt(dir, cause));
-  return startAgent(ctx, { ...runPlace(ctx, entry), folder }, env, [prompt, ...workerFlags({ name: runId, model, effort, addDirs: [dir], resume })], runId);
+  return startAgent(ctx, { ...runPlace(ctx, entry), folder, dir }, env, [prompt, ...workerFlags({ name: runId, model, effort, addDirs: [dir], resume })], runId);
 }
 
 /** Run herdr's `agent start` for `args`, trying again while herdr says the pane's shell is not ready, and throw whatever else it refuses with. */
@@ -128,10 +128,12 @@ async function startOnceShellReady(ctx: PoolContext, args: string[]): Promise<vo
 
 /**
  * Open a workspace named `place.name` in `place.folder`, with `env` in its shell, and start Claude in it with `tail` after the command. Returns
- * the workspace and its pane, or throws with herdr's reason, naming `what`, after closing anything it opened.
+ * the workspace and its pane, or throws with herdr's reason, naming `what`, after closing anything it opened. The folder and `place.dir`, the one `--add-dir` names, are
+ * recorded as trusted in Claude Code's config first ({@link pretrust}).
  */
 async function startAgent(ctx: PoolContext, place: RunPlace, env: Record<string, string>, tail: readonly string[], what: string): Promise<{ workspace: string; pane: string }> {
   const { session, startedHere } = ctx;
+  pretrust(ctx, place, what);
   // A run queued again at once opens its workspace after the close of the one it replaces, as when that close held the loop (A11-282).
   if (closesOut(ctx)) await closesSettled(ctx);
   const run = readRunner(ctx);
@@ -150,6 +152,18 @@ async function startAgent(ctx: PoolContext, place: RunPlace, env: Record<string,
   startedHere.add(place.name);
   ctx.envLost.delete(place.name);
   return { workspace: opened.workspace, pane: opened.pane };
+}
+
+/**
+ * Record the run's folders as trusted in Claude Code's config (A11-468): since 2.1.326 `--add-dir` asks about a directory with no record, even with permissions bypassed, and nobody answers
+ * an unattended run. A write that fails is said and the run starts anyway: the dialog it then shows is named on its card (`safety-prompt.ts`), and never answered by the board.
+ */
+function pretrust(ctx: PoolContext, place: RunPlace, what: string): void {
+  try {
+    ctx.trustDirs([place.folder, place.dir]);
+  } catch (err) {
+    log(`${what}: could not pre-trust its folders in Claude Code's config (${messageOf(err)})`);
+  }
 }
 
 /** Answer a start dialog on this run's pane, if one is showing and the run has answers left. True when it answered. The agent is reached by its pane, never its name (A11-279). */

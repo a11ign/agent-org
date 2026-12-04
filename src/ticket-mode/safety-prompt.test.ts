@@ -6,6 +6,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { declineMessage, readSafetyPrompt } from "./safety-prompt.ts";
 import { ASK_USER, BOX, DANGEROUS_RM, DANGEROUS_RM_CLOSE, EDIT, IDLE, IMPORTS, MAIN_RM, MOVED_PAST, SUBAGENT_RM, TRUST, WORKING } from "./safety-prompt-fixture.ts";
+import { ADD_DIR, ADD_DIR_TRUST, ADD_DIR_TRUST_CAPTURE } from "./safety-prompt-fixture.ts";
 
 test("A11-174: the dangerous-rm pane reads as a safety prompt, with its command and its warning", () => {
   assert.deepEqual(readSafetyPrompt(DANGEROUS_RM), {
@@ -32,7 +33,6 @@ test("A11-174: a command is cut to 200 characters", () => {
 test("A11-174: NEGATIVE CONTROLS: a dialog that is not Claude Code's permission prompt is unrecognised, with its first line, and anything that is not a dialog is null", () => {
   for (const [name, pane, firstLine] of [
     ["the external CLAUDE.md imports dialog", IMPORTS, "This project's CLAUDE.md imports files outside the current working directory."],
-    ["the folder-trust dialog", TRUST, "Quick safety check: Is this a project you created or one you trust? (Like your own code, a"],
     ["a question menu", ASK_USER, "Which database should the migration use?"],
   ] as const) {
     assert.deepEqual(readSafetyPrompt(pane), { kind: "unrecognised", firstLine }, `${name} is left for a person`);
@@ -113,4 +113,42 @@ test("A11-209: the main agent's message gives the explicit-path advice for the u
   const message = declineMessage({ command: RM_COMMAND, warning: RM_WARNING });
   assert.ok(message.includes('Name an explicit path guarded with ${VAR:?}, for example rm -rf "${S:?}/x", never a bare * after cd'));
   assert.ok(!message.includes("subagent"));
+});
+
+const ASKING = `Claude Code is asking to trust ${ADD_DIR}: answer it in the terminal`;
+
+test("A11-468: the add-dir trust dialog reads as a trust prompt naming its directory, in the reconstruction of 2.1.326 and the capture of 2.1.336", () => {
+  assert.deepEqual(readSafetyPrompt(ADD_DIR_TRUST), { kind: "trust", dir: ADD_DIR, firstLine: ASKING });
+  assert.deepEqual(readSafetyPrompt(ADD_DIR_TRUST_CAPTURE), { kind: "trust", dir: ADD_DIR, firstLine: ASKING });
+});
+
+test("A11-468: a path the pane wraps is joined, and a path on the heading's own line is read there", () => {
+  const wrapped = ADD_DIR_TRUST.replace(` ${ADD_DIR}`, " /home/agent/.local/state/agent-org/\n tickets/A11-467");
+  assert.deepEqual(readSafetyPrompt(wrapped), { kind: "trust", dir: ADD_DIR, firstLine: ASKING });
+  const inline = ADD_DIR_TRUST.replace(` Adding a new directory:\n\n ${ADD_DIR}`, ` Moving to a new directory: ${ADD_DIR}`);
+  assert.deepEqual(readSafetyPrompt(inline), { kind: "trust", dir: ADD_DIR, firstLine: ASKING });
+});
+
+test("A11-468: a trust dialog with no readable path, and the start dialog, ask to trust a directory", () => {
+  const unnamed = ADD_DIR_TRUST.replace(` Adding a new directory:\n\n ${ADD_DIR}\n`, "");
+  const sentence = "Claude Code is asking to trust a directory: answer it in the terminal";
+  assert.deepEqual(readSafetyPrompt(unnamed), { kind: "trust", dir: null, firstLine: sentence });
+  assert.deepEqual(readSafetyPrompt(TRUST), { kind: "trust", dir: null, firstLine: sentence }, "the start dialog is no longer \"unrecognised\"");
+});
+
+test("A11-468: a safety prompt stays one, even when the agent's output above its box quotes the trust question", () => {
+  assert.equal(readSafetyPrompt(DANGEROUS_RM)?.kind, "safety");
+  const quoted = `● The ticket says the pane read "Is this a directory you created or one you trust?"\n\n${MAIN_RM}`;
+  assert.equal(readSafetyPrompt(quoted)?.kind, "safety");
+});
+
+test("A11-468: a command, a description, an agent's output or a question that quotes the trust question is not a trust prompt", () => {
+  const QUOTED = '"Is this a directory you created or one you trust?"';
+  const grep = readSafetyPrompt(DANGEROUS_RM.replace("rm -f $SC/*.done", `grep -rn ${QUOTED} src`));
+  assert.equal(grep?.kind, "safety", "a command that quotes it is still declined");
+  assert.equal(readSafetyPrompt(MAIN_RM.replace("Delete junk files inside the cap/x scratch folder", `Is this a directory you created or one you trust? check`))?.kind, "safety",
+    "a safety prompt is read first, whatever its description says");
+  assert.deepEqual(readSafetyPrompt(["● I will look for " + QUOTED, "", "Which database?", "❯ 1. Postgres", "  2. SQLite", "Enter to confirm"].join("\n")),
+    { kind: "unrecognised", firstLine: "Which database?" }, "an agent's output above a frameless menu");
+  assert.equal(readSafetyPrompt(BOX(`Should I answer ${QUOTED} Yes?`, "❯ 1. Yes", "  2. No (esc)"))?.kind, "unrecognised", "a question that quotes it");
 });
