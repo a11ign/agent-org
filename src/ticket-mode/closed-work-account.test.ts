@@ -157,19 +157,20 @@ async function planning(...records: ClosedWorkRecord[]) {
     made.status.set(herdrName("NBF-1"), "idle");
     await made.pool.tick();
     await settled();
-    return { outcome: made.entry("NBF-1").outcome, reason: reasonOf(made.entry("NBF-1").outcome), attached };
+    const prompts = made.herdr.calls.filter((args) => args.includes("agent") && args.includes("prompt")).map((args) => String(args.at(-1)));
+    return { outcome: made.entry("NBF-1").outcome, reason: reasonOf(made.entry("NBF-1").outcome), attached, prompts };
   };
   return { made, dir, end, brief: () => readFileSync(join(dir, "brief.md"), "utf8") };
 }
 
-test("A11-249: a plan with no account for a closed pull request's work is refused needs-human with the refusal, and nothing is attached", async () => {
+test("A11-249: a plan with no account for a closed pull request's work is refused and sent back to its planner with the refusal (A11-484), and nothing is attached", async () => {
   const run = await planning(UNIQUE);
   const refused = await run.end(plan(null));
-  assert.equal(refused.outcome?.kind, "needs-human");
-  assert.match(refused.reason, /^the plan has no "## Work from closed pull requests" section, though pull request #14 of this ticket was closed with work not on its base/);
+  assert.equal(refused.outcome, undefined, "no Needs-you card");
+  assert.match(refused.prompts[0] ?? "", /NBF-1: the plan has no "## Work from closed pull requests" section, though pull request #14 of this ticket was closed with work not on its base/);
   assert.deepEqual(refused.attached, []);
   const partial = await (await planning(UNIQUE)).end(plan(FULL.replace(/^- 7654321.*\n/m, "")));
-  assert.match(partial.reason, /does not say carried over \(where\) or dropped \(why\) for commit 7654321 \(#14\)$/);
+  assert.match(partial.prompts[0] ?? "", /does not say carried over \(where\) or dropped \(why\) for commit 7654321 \(#14\)/);
   assert.deepEqual(partial.attached, []);
 });
 
