@@ -15,13 +15,13 @@ import { isParked, publishable, rebaseNote, runStatus, terminalLink, waitNote } 
 import { checkNote, promptNote, reasonOf } from "./board-view/run-reason.ts";
 import { pullLabel } from "./board-view/pull-label.ts";
 import { declineMessage } from "./safety-prompt.ts";
-import { ASK_USER, DANGEROUS_RM } from "./safety-prompt-fixture.ts";
+import { ADD_DIR, ADD_DIR_TRUST, ASK_USER, DANGEROUS_RM } from "./safety-prompt-fixture.ts";
 import { MAIN_RM, SUBAGENT_RM } from "./safety-prompt-fixture.ts";
 import { stackBaseFile, writeStackBase } from "./stack-rebase.ts";
 import { worktreePath } from "./worktree.ts";
 import { TICKET_ENV, main as worktreeMain } from "./worktree-command.ts";
 import {
-  batchDir, batchFolder, createPool, feedbackSince, findFolderSession, findTranscript, herdrName, herdrServerCommand, isStartDialog, parseOutcome, publishDir, publishResult,
+  batchDir, batchFolder, createPool, feedbackSince, findFolderSession, findTranscript, herdrName, herdrServerCommand, isStartDialog, parseOutcome, publishDir, publishFolder, publishResult,
   ticketDir, ticketFolder, worktreesIn,
 } from "./pool.ts";
 import { approve, completableRuns, finish, markResumed, park, queuePublish, recordPullStates, recordStackBase, respond, pauseQueue, resumeQueue } from "./queue/queue-transitions.ts";
@@ -37,6 +37,7 @@ import { writerDir, writerFolder } from "./ticket-paths.ts";
 import { claimantOf, parseTicketSettings } from "./settings.ts";
 import type { ReviewBrief } from "../plugins/contracts/reviewer.ts";
 import { REVIEWER_LOGIN, loadReviewerGate, readReviewerMemory, reviewerMemoryPath, type RepostAnswer, type ReviewerPort, type ReviewerRef, type ReviewerSettled, writeReviewerMemory } from "./reviewer-port.ts";
+// eslint-disable-next-line clean-code/no-duplication -- import list: the rule matches statement shape, and imports are not duplicated logic
 import type { Blocker, PullState, Ticket, TicketSource } from "./source.ts";
 // eslint-disable-next-line clean-code/no-duplication -- import list: the rule matches statement shape, and imports are not duplicated logic
 import { descriptionHash, ticketReadOf } from "./ticket-read.ts";
@@ -104,9 +105,10 @@ function herdr(status: Map<string, string>, screen: { text: string } = { text: "
 
 /** `parents` gives a ticket its parent's key. A ticket without one is shaped as a run queued before tickets carried a parent. */
 function setup(max = 2, keys = ["NBF-1", "NBF-2", "NBF-3"], tickets: Record<string, unknown> = {},
-  { source: tracker = source, parents = {}, planFirst = [], batch = false, pluginRecord, gh, codeHost, reviewerPort, preflight, now = () => 100, clones, wait, queueWritten }:
+  { source: tracker = source, parents = {}, planFirst = [], batch = false, pluginRecord, gh, codeHost, reviewerPort, preflight, now = () => 100, clones, wait, queueWritten, trustDirs }:
     { source?: TicketSource; parents?: Record<string, string>; planFirst?: string[]; batch?: boolean; pluginRecord?: string; gh?: World; codeHost?: ReturnType<typeof createFakeCodeHost>;
-      reviewerPort?: ReviewerPort; preflight?: PreflightExec; now?: () => number; clones?: Record<string, string>; wait?: (ms: number) => Promise<void>; queueWritten?: PoolDeps["queueWritten"] } = {}) {
+      reviewerPort?: ReviewerPort; preflight?: PreflightExec; now?: () => number; clones?: Record<string, string>; wait?: (ms: number) => Promise<void>; queueWritten?: PoolDeps["queueWritten"];
+      trustDirs?: PoolDeps["trustDirs"] } = {}) {
   const root = tmpDir("ticket-pool-");
   const settings = parseTicketSettings({ clones: clones ?? { "nbl-ui-netbox": "/repos/nbl-ui-netbox", "nbl-ui-platform-libs": "/repos/libs" }, stateDir: join(root, "state"), tickets });
   const queued = keys.map((key) => (key in parents ? { ...ticket(key), parent: parents[key] } : ticket(key)));
@@ -116,7 +118,10 @@ function setup(max = 2, keys = ["NBF-1", "NBF-2", "NBF-3"], tickets: Record<stri
   const status = new Map<string, string>();
   const screen = { text: "" };
   const h = herdr(status, screen);
-  const deps = { settings, source: tracker, hook: { node: "/node", bin: "/tool/src/bin.ts" }, herdr: h.run, hostFile: "/work/.agent-org/host.json", now, load: () => ({ load: 1, cores: 14 }), transcriptsRoot: join(root, "transcripts"), wait: async () => {},
+  /** Each pre-trust of a run's folders (A11-468), with how many herdr calls had been made when it came: the real `~/.claude.json` is never written. */
+  const trusted: { dirs: string[]; at: number }[] = [];
+  const recordTrust = (dirs: readonly string[]) => { trusted.push({ dirs: [...dirs], at: h.calls.length }); };
+  const deps = { trustDirs: trustDirs ?? recordTrust, settings, source: tracker, hook: { node: "/node", bin: "/tool/src/bin.ts" }, herdr: h.run, hostFile: "/work/.agent-org/host.json", now, load: () => ({ load: 1, cores: 14 }), transcriptsRoot: join(root, "transcripts"), wait: async () => {},
     pluginRecord: pluginRecord ?? join(root, "no-plugin-record.json"), codeHost: gh?.codeHost ?? codeHost ?? createFakeCodeHost(), ...(reviewerPort ? { reviewer: reviewerOver(reviewerPort) } : {}),
     // The publisher plugin, as the fake: what the host file names as its connectors, model and effort (A11-161).
     ...(settings.publish === null ? {} : { publisher: createFakePublisher(settings.publish.connectors, { model: settings.publish.model, effort: settings.publish.effort }) }), ...(preflight ? { preflight } : {}), ...(wait ? { wait } : {}), ...(queueWritten ? { queueWritten } : {}) };
@@ -124,7 +129,7 @@ function setup(max = 2, keys = ["NBF-1", "NBF-2", "NBF-3"], tickets: Record<stri
   const entry = (key: string) => queue.entries.find((e) => e.ticket.key === key)!;
   /** A pool started over the same queue and state directory, as the board's pool is after a restart. */
   const restart = () => createSettledPool(store, deps);
-  return { settings, pool, restart, status, h, entry, store, root, screen };
+  return { settings, pool, restart, status, h, entry, store, root, screen, trusted };
 }
 
 /** A pool over `queue` whose herdr takes the person's Stop for `key` while a start is in flight, so the Stop lands during the start. */
@@ -7676,4 +7681,67 @@ test("A11-175: a pull request whose checks have not settled (a required one red 
   await ctx.pool.reviewNewHeads();
   assert.deepEqual(starts, []);
   assert.equal(ctx.pool.pullReviews()[sweptPr], "waiting for checks at h1");
+});
+
+/*
+ * A11-468: every start pre-trusts its folders in Claude Code's config before herdr starts Claude, so `--add-dir` raises no trust dialog; a trust dialog that shows anyway is named on the
+ * card and never answered.
+ */
+
+const agentStarts = (calls: string[][]) => calls.flatMap((args, at) => (args.includes("agent") && args.includes("start") ? [at] : []));
+
+/** The one pre-trust of a run that started, which came before herdr's `agent start` of it, and the `--add-dir` that start named. */
+function trustedBeforeStart({ trusted, h }: { trusted: { dirs: string[]; at: number }[]; h: { calls: string[][] } }) {
+  assert.equal(trusted.length, 1, "one pre-trust for the one start");
+  const [{ dirs, at }] = trusted;
+  const start = agentStarts(h.calls).find((index) => index >= at);
+  assert.ok(start !== undefined && agentStarts(h.calls.slice(0, at)).length === 0, "the pre-trust comes before herdr starts Claude");
+  const args = h.calls[start];
+  return { dirs, addDir: args[args.indexOf("--add-dir") + 1] };
+}
+
+test("A11-468: a ticket run pre-trusts its folder and its ticket directory, the one --add-dir names, before Claude starts", async () => {
+  const made = await startedRun();
+  const { dirs, addDir } = trustedBeforeStart(made);
+  assert.deepEqual(dirs, [ticketFolder(made.settings, "NBF-1"), made.dir]);
+  assert.equal(addDir, made.dir);
+});
+
+test("A11-468: a new-ticket run pre-trusts its folder and its directory before Claude starts", async () => {
+  const fixture = writing();
+  await fixture.pool.tick();
+  const { dirs, addDir } = trustedBeforeStart(fixture);
+  assert.deepEqual(dirs, [writerFolder(fixture.settings, "w1"), fixture.dir]);
+  assert.equal(addDir, fixture.dir);
+});
+
+test("A11-468: a publish run pre-trusts its folder and its directory before Claude starts", async () => {
+  const { trusted, h, pdir, settings } = await publishing();
+  const own = trusted.filter(({ dirs }) => dirs.includes(pdir));
+  assert.deepEqual(own.map(({ dirs }) => dirs), [[publishFolder(settings), pdir]]);
+  const start = agentStarts(h.calls).find((index) => index >= own[0].at)!;
+  assert.equal(h.calls[start][h.calls[start].indexOf("--add-dir") + 1], pdir);
+});
+
+test("A11-468: a pre-trust that fails is said, and the run starts anyway", async () => {
+  const said: string[] = [];
+  const write = process.stderr.write;
+  process.stderr.write = ((chunk: string) => { said.push(String(chunk)); return true; }) as typeof process.stderr.write;
+  try {
+    const made = await startedRun({}, { trustDirs: () => { throw new Error("/home/x/.claude.json could not be read as JSON"); } });
+    assert.equal(made.entry("NBF-1").phase, "running");
+    assert.equal(agentStarts(made.h.calls).length, 1);
+  } finally {
+    process.stderr.write = write;
+  }
+  assert.ok(said.some((line) => line.includes("NBF-1: could not pre-trust its folders in Claude Code's config (/home/x/.claude.json could not be read as JSON)")), said.join("\n"));
+});
+
+test("A11-468: a run whose pane shows the add-dir trust dialog is sent no key and no message, and its card names the dialog and the directory", async () => {
+  const { pool, entry, h } = await blockedOn(ADD_DIR_TRUST);
+  await pool.tick();
+  assert.deepEqual([keysSent(h.calls), promptsSent(h.calls)], [[], []], "trusting a directory is a person's call");
+  const sentence = `Claude Code is asking to trust ${ADD_DIR}: answer it in the terminal`;
+  assert.deepEqual([entry("NBF-1").waiting, entry("NBF-1").prompt], [true, sentence]);
+  assert.equal(promptNote(entry("NBF-1")), `Waiting on a person: ${sentence}`);
 });
