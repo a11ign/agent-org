@@ -1,7 +1,7 @@
 // no-token: gh -- `closePull` is handed a stub `gh`; nothing here spawns `gh` or needs a token.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { closePull, commentOnPull } from "./close-pull.ts";
+import { closePull, closePullAsync, commentOnPull } from "./close-pull.ts";
 import { GhFailure } from "./gh.ts";
 
 const URL = "https://github.com/a11ign/agent-org/pull/1851";
@@ -51,4 +51,14 @@ test("A11-290: a comment GitHub refuses throws in GitHub's first line, and an ad
   const calls: string[][] = [];
   assert.throws(() => commentOnPull("https://github.com/a11ign/agent-org/issues/9", COMMENT, (args) => { calls.push(args); return ""; }), { message: /is not a GitHub pull request address/ });
   assert.deepEqual(calls, []);
+});
+
+test("A11-477: closePullAsync makes exactly two calls, the PATCH of its state and the comment's POST, and none touches the branch: the branch is left in place", async () => {
+  const calls: string[][] = [];
+  await closePullAsync(URL, COMMENT, async (args) => { calls.push(args); return ""; });
+  assert.deepEqual(calls, [
+    ["api", "-X", "PATCH", "repos/a11ign/agent-org/pulls/1851", "-f", "state=closed"],
+    ["api", "-X", "POST", "repos/a11ign/agent-org/issues/1851/comments", "-f", `body=${COMMENT}`],
+  ]);
+  assert.ok(!calls.flat().some((arg) => /git\/refs|DELETE|delete-branch/.test(arg)), "no call deletes a ref");
 });

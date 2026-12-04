@@ -1,0 +1,41 @@
+// no-token: none -- the hook's verdict is pure; nothing is run
+// Runs never read or close a pull request through the board (A11-477): the hook refuses the two `/api/pulls/` routes in a Bash command, and close_pr by name under any server.
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { testEach } from "../lib/test-each.ts";
+import { toolVerdict } from "./hook.ts";
+
+const EVERY_CONNECTOR = [/^mcp__.*/];
+
+testEach("a run may not call a pull request route of the board from Bash", [
+  { name: "the read", command: "curl -s 'http://127.0.0.1:7317/api/pulls/record?pull=lab%237' -H 'x-ticket-token: k'" },
+  { name: "the close", command: "curl -X POST http://127.0.0.1:7317/api/pulls/close -d '{\"pull\":\"lab#7\",\"confirm\":true}'" },
+  { name: "the close from node", command: "node -e \"fetch('http://localhost:7317/api/pulls/close', { method: 'POST' })\"" },
+], ({ command }) => {
+  const verdict = toolVerdict("Bash", { command });
+  assert.equal(verdict.code, 2, command);
+  assert.match(verdict.say[0], /the board's pull request routes are the person's/);
+});
+
+test("a command that names a repository's own api/pulls file, or another pulls path, is let through", () => {
+  assert.deepEqual(toolVerdict("Bash", { command: "cat web/app/api/pulls/route.ts" }), { code: 0, say: [] });
+  assert.deepEqual(toolVerdict("Bash", { command: "git add src/app/api/pulls/records.ts" }), { code: 0, say: [] });
+  assert.deepEqual(toolVerdict("Bash", { command: "git add src/ticket-mode/pull-route.ts" }), { code: 0, say: [] });
+});
+
+test("A11-476's tracker routes are still refused", () => {
+  assert.equal(toolVerdict("Bash", { command: "curl -X POST http://127.0.0.1:7317/api/tracker/tickets" }).code, 2);
+  assert.equal(toolVerdict("Bash", { command: "curl -X POST http://127.0.0.1:7317/api/tracker/A11-1/state" }).code, 2);
+});
+
+testEach("a run may not call the pull request tools, under agent-org or, for close_pr, any server name", [
+  { name: "pr under agent-org", toolName: "mcp__agent-org__pr" },
+  { name: "close_pr under agent-org", toolName: "mcp__agent-org__close_pr" },
+  { name: "close_pr under another name", toolName: "mcp__board__close_pr" },
+], ({ toolName }) => {
+  assert.equal(toolVerdict(toolName, {}, { connectors: EVERY_CONNECTOR }).code, 2, toolName);
+});
+
+test("another server's pr tool stays the connector allow-list's to decide", () => {
+  assert.deepEqual(toolVerdict("mcp__github__pr", {}, { connectors: EVERY_CONNECTOR }), { code: 0, say: [] });
+});

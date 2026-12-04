@@ -1,4 +1,7 @@
-// module: what a pull request closed without merging still held, as the code host reads it (contract 1.20, A11-249)
+// module: what a pull request closed without merging still held, as the code host reads it (contract 1.20, A11-249), and what an open one holds (contract 4.4, A11-477)
+//
+// ONE READING FOR BOTH. `readOpenWork` is what `close_pr` records in a ticket's Decisions before it closes a pull request, and `readClosedWork` is what the board lists after a close: they differ only in the state the pull request must be in, so the
+// list written before a close is the list the board would have written after it.
 //
 // Two reads through the plugin's `gh`: the pull request (its state, its base and branch names, and its head COMMIT), then the compare of the base with that commit. It compares against the SHA and not the branch, so the read still
 // works after someone deleted the branch. GitHub's compare answers the commits ahead of the base, a page of up to 100 at a time, and the files they change in its first page only, up to 300: a list that reaches the cap is read in part, and says so.
@@ -37,9 +40,14 @@ function readCompare(text: string): { commits: ClosedCommit[]; files: string[]; 
 /** Whether `value` is non-empty text. */
 const isText = (value: unknown): value is string => typeof value === "string" && value !== "";
 
-/** The pull request as `gh pr view` printed it, when it is the closed pull request numbered `number` and names its base, its branch and its head commit. */
-const isClosedPull = (pull: Pull, number: string): pull is Pull & Record<"baseRefName" | "headRefName" | "headRefOid", string> =>
-  pull.state === "CLOSED" && pull.number === Number(number) && isText(pull.baseRefName) && isText(pull.headRefName) && isText(pull.headRefOid);
+/** The state a pull request must be in for its work to be read: `CLOSED` for what a closed one still held, `OPEN` for what an open one holds. */
+type WorkState = "CLOSED" | "OPEN";
+
+type NamedPull = Pull & Record<"baseRefName" | "headRefName" | "headRefOid", string>;
+
+/** The pull request as `gh pr view` printed it, when it is the pull request numbered `number`, in `state`, and names its base, its branch and its head commit. */
+const isPullIn = (pull: Pull, number: string, state: WorkState): pull is NamedPull =>
+  pull.state === state && pull.number === Number(number) && isText(pull.baseRefName) && isText(pull.headRefName) && isText(pull.headRefOid);
 
 /** The pull request's repository and number when `url` is a pull request's address, else null: the read is not asked. */
 const addressOf = (url: string): { repository: string; number: string } | null => {
@@ -51,13 +59,13 @@ const addressOf = (url: string): { repository: string; number: string } | null =
 const pullArgs = (url: string): string[] => ["pr", "view", url, "--json", "number,state,baseRefName,headRefName,headRefOid"];
 const compareArgs = (repository: string, base: string, head: string): string[] => ["api", "--paginate", `repos/${repository}/compare/${encodeURI(base)}...${head}?per_page=100`, "--jq", COMPARE_PAGE];
 
-/** The closed pull request `text` is, with its branch names and head, or null when it is not a closed pull request numbered `number` that names them. */
-function closedPullIn(text: string, number: string): (Pull & Record<"baseRefName" | "headRefName" | "headRefOid", string>) | null {
+/** The pull request `text` is, with its branch names and head, or null when it is not a pull request numbered `number`, in `state`, that names them. */
+function pullIn(text: string, number: string, state: WorkState): NamedPull | null {
   const pull: Pull = JSON.parse(text);
-  return isClosedPull(pull, number) ? pull : null;
+  return isPullIn(pull, number, state) ? pull : null;
 }
 
-/** What the closed pull request held, from the text the compare printed, or null when the list is shorter than the compare's own total: a part is no reading of what the pull request held. */
+/** What the pull request holds, from the text the compare printed, or null when the list is shorter than the compare's own total: a part is no reading of what the pull request held. */
 function workIn(compare: string, url: string, number: string, pull: { baseRefName: string; headRefName: string; headRefOid: string }): ClosedWork | null {
   const compared = readCompare(compare);
   if (!Number.isInteger(compared.total) || compared.commits.length !== compared.total) return null;
@@ -72,7 +80,7 @@ export function readClosedWork(url: string, gh: Gh): ClosedWork | null {
   try {
     const address = addressOf(url);
     if (address === null) return null;
-    const pull = closedPullIn(gh(pullArgs(url)), address.number);
+    const pull = pullIn(gh(pullArgs(url)), address.number, "CLOSED");
     if (pull === null) return null;
     return workIn(gh(compareArgs(address.repository, pull.baseRefName, pull.headRefOid)), url, address.number, pull);
   } catch (error) {
@@ -81,12 +89,12 @@ export function readClosedWork(url: string, gh: Gh): ClosedWork | null {
   }
 }
 
-/** {@link readClosedWork} without holding the process still (A11-395). */
-export async function readClosedWorkAsync(url: string, gh: AsyncGh): Promise<ClosedWork | null> {
+/** What the pull request at `url` holds over its base, when it is in `state`, without holding the process still; null for "could not ask" and for a pull request in another state. */
+async function readWorkAsync(url: string, gh: AsyncGh, state: WorkState): Promise<ClosedWork | null> {
   try {
     const address = addressOf(url);
     if (address === null) return null;
-    const pull = closedPullIn(await gh(pullArgs(url)), address.number);
+    const pull = pullIn(await gh(pullArgs(url)), address.number, state);
     if (pull === null) return null;
     return workIn(await gh(compareArgs(address.repository, pull.baseRefName, pull.headRefOid)), url, address.number, pull);
   } catch (error) {
@@ -94,3 +102,12 @@ export async function readClosedWorkAsync(url: string, gh: AsyncGh): Promise<Clo
     return null;
   }
 }
+
+/** {@link readClosedWork} without holding the process still (A11-395). */
+export const readClosedWorkAsync = (url: string, gh: AsyncGh): Promise<ClosedWork | null> => readWorkAsync(url, gh, "CLOSED");
+
+/**
+ * WHAT THE OPEN PULL REQUEST AT `url` HOLDS that its base does not (contract 4.4, A11-477), read as {@link readClosedWorkAsync} reads a closed one, or `null` for "could not ask": a pull request that is not open is null too. A pull request whose
+ * commits are all on its base is a {@link ClosedWork} with none.
+ */
+export const readOpenWorkAsync = (url: string, gh: AsyncGh): Promise<ClosedWork | null> => readWorkAsync(url, gh, "OPEN");

@@ -2,6 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { testEach } from "../lib/test-each.ts";
+import { createFakeCodeHost } from "../plugins/fakes/code-host.ts";
 import { createFakeTracker, fakeTicket } from "../plugins/fakes/tracker.ts";
 import { mcpRoutes } from "../ticket-mode/mcp-routes.ts";
 import { boardClientOf } from "./board-client.ts";
@@ -88,7 +89,7 @@ test("set_state is marked destructive and the other writes are not; every write 
 test("file_ticket goes MCP to HTTP to the board's route to the tracker: the ticket is filed in the parent's team with the ticket label", async () => {
   const tracker = createFakeTracker([fakeTicket("A11-475", { team: "A11" })]);
   tracker.setFiling({ teams: ["A11"], labels: { A11: ["Ticket mode"] } });
-  const deps = { source: tracker, now: () => NOW };
+  const deps = { source: tracker, now: () => NOW, codeHost: createFakeCodeHost(), repositories: async () => [] };
   const served = await serveFakeBoard({
     "POST /api/tracker/tickets": async (body) => (await mcpRoutes(deps, "POST", "/api/tracker/tickets", body)) ?? [404, { error: "no route" }],
   }, KEY);
