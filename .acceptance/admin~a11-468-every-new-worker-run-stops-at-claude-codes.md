@@ -24,7 +24,7 @@ cleanup() {
       writeFileSync(`${path}.trust-check.tmp`, `${JSON.stringify(config, null, 2)}\n`, { mode: statSync(path).mode & 0o777 });
       renameSync(`${path}.trust-check.tmp`, path);
     });' "$REPO/src/ticket-mode/claude-trust.ts" "$D"
-  rm -rf "${D:?}"
+  rmdir "${D:?}"
 }
 trap cleanup EXIT
 "$NODE" -e 'import(process.argv[1]).then((m) => m.trustDirs([process.argv[2]], { path: m.claudeConfigPath(process.env) }))' "$REPO/src/ticket-mode/claude-trust.ts" "$D"
