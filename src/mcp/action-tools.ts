@@ -6,6 +6,7 @@
 // work or pauses the board, `remove` refused while the ticket has an open pull request, and an ask named when a run waits on more than one.
 import { pullLabel } from "../ticket-mode/board-view/pull-label.ts";
 import { runStatus } from "../ticket-mode/board-view/pull-status-and-notes.ts";
+import type { DecisionWritten } from "../ticket-mode/decision-route.ts";
 import { openPulls } from "../ticket-mode/board-view/view-types-and-filters.ts";
 import { type Args, CONFIRM_SCHEMA, KEY_SCHEMA, keyArg, keysArg, objectSchema, optionalFlag, optionalText, textArg } from "./args.ts";
 import type { BoardClient } from "./board-client.ts";
@@ -91,15 +92,12 @@ const pauseBoard = (deps: ActionDeps): Promise<ToolAnswer> => sendPaused(deps, {
 /** `unpause()`: the board starts queued runs again. */
 const unpauseBoard = (deps: ActionDeps): Promise<ToolAnswer> => sendPaused(deps, { paused: false }, (queued) => `unpaused the board: it starts queued runs again; ${queued} queued`);
 
-/** What the decision route answers: whether the entry was added, and the heading it stands under. */
-type DecisionWritten = Readonly<{ added?: boolean; heading?: string }>;
-
 /** `add_decision(key, text, who?)`: append a person's decision to the ticket's Decisions through the board's tracker, so it is recorded in the ticket first; the same decision twice in a row is written once. */
 async function addDecision(deps: ActionDeps, args: Args): Promise<ToolAnswer> {
   const key = keyArg(args);
   const text = textArg(args, "text");
   const who = optionalText(args, "who");
-  const written = (await deps.board.send(`/api/queue/${encodeURIComponent(key)}/decision`, { text, ...(who === undefined ? {} : { who }) })) as DecisionWritten;
+  const written = (await deps.board.send(`/api/queue/${encodeURIComponent(key)}/decision`, { text, ...(who === undefined ? {} : { who }) })) as Partial<DecisionWritten>;
   const under = written.heading === undefined ? "" : ` under "${written.heading}"`;
   return { text: written.added === false ? `${key}'s Decisions already end with that decision${under}: nothing was written again` : `recorded the decision in ${key}'s Decisions${under}` };
 }

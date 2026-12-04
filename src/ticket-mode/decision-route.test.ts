@@ -8,6 +8,7 @@ import { createFakeCodeHost } from "../plugins/fakes/code-host.ts";
 import { createFakeTracker } from "../plugins/fakes/tracker.ts";
 import { withAnswer, withDecision } from "./answer-decision.ts";
 import { decisionRoute } from "./decision-route.ts";
+import { answerFixture } from "./pool-answer-fixture.ts";
 import { createBoard } from "./server.ts";
 import { parseTicketSettings } from "./settings.ts";
 import type { Ticket, TicketSource } from "./source.ts";
@@ -92,11 +93,47 @@ test("a second decision for a ticket whose first is still being written is a 409
   const gate: { open?: () => void } = {};
   const { post, held } = overTracker(undefined, { viewer: () => new Promise<string>((done) => { gate.open = () => done("Fake Person"); }) });
   const first = post({ text: "First." });
-  assert.deepEqual(await post({ text: "Second." }), [409, { error: "a decision for A11-1 is being written: send yours when it has been" }]);
+  assert.deepEqual(await post({ text: "Second." }), [409, { error: "a decision or an answer for A11-1 is being written: send yours when it has been" }]);
   gate.open?.();
   assert.equal((await first)[0], 200);
   assert.equal((await post({ text: "Third.", who: "Dana" }))[0], 200);
   assert.ok((await held())?.includes("* **Decision:** First.") && !(await held())?.includes("Second."));
+});
+
+test("the lock holds a ticket whatever the case of its key: a decision for a11-1 waits while one for A11-1 is written", async () => {
+  const gate: { open?: () => void } = {};
+  const { post } = overTracker(undefined, { viewer: () => new Promise<string>((done) => { gate.open = () => done("Fake Person"); }) });
+  const first = post({ text: "First." });
+  assert.deepEqual(await post({ text: "Second." }, "a11-1"), [409, { error: "a decision or an answer for a11-1 is being written: send yours when it has been" }]);
+  gate.open?.();
+  assert.equal((await first)[0], 200);
+});
+
+test("an answer to a run is refused while a decision for its ticket is being written, so neither write drops the other's entry", async () => {
+  const made = answerFixture();
+  await made.endsOn({ kind: "needs-human", reason: "Which wording?" });
+  const gate: { open?: () => void } = {};
+  const tracker = createFakeTracker([ticket("NBF-1", "Fix the toast.")]);
+  const deciding = decisionRoute({ source: { ...tracker, viewer: () => new Promise<string>((done) => { gate.open = () => done("Fake Person"); }) }, now: () => NOW }, "NBF-1", { text: "Yes." });
+  await assert.rejects(made.pool.answer("NBF-1", { answer: "Keep it.", who: "the chairman" }), /a decision or an answer for NBF-1 is being written/);
+  gate.open?.();
+  assert.equal((await deciding)[0], 200);
+  assert.deepEqual(await made.pool.answer("NBF-1", { answer: "Keep it.", who: "the chairman" }), { written: true, delivered: true }, "and taken once the decision is written");
+});
+
+test("a decision is refused while an answer for its ticket is being written, and taken once the answer's write is done or refused", async () => {
+  const made = answerFixture();
+  await made.endsOn({ kind: "needs-human", reason: "Which wording?" });
+  const { post } = overTracker();
+  const answering = made.pool.answer("NBF-1", { answer: "Keep it.", who: "the chairman" });
+  assert.deepEqual(await post({ text: "Yes." }, "NBF-1"), [409, { error: "a decision or an answer for NBF-1 is being written: send yours when it has been" }]);
+  await answering;
+  assert.equal((await post({ text: "Yes." }, "NBF-1"))[0], 404, "free again: this tracker has no NBF-1, so the route went on to read it");
+  const refused = answerFixture();
+  await refused.endsOn({ kind: "needs-human", reason: "Which wording?" });
+  refused.control.refuseWrite = "Linear refused the update";
+  await assert.rejects(refused.pool.answer("NBF-1", { answer: "Keep it.", who: "the chairman" }));
+  assert.equal((await post({ text: "Yes." }, "NBF-1"))[0], 404, "a refused write releases the ticket too");
 });
 
 test("the board serves the route under its queue actions, with no run of the ticket on the board", async () => {

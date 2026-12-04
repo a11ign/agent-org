@@ -19,7 +19,7 @@ export const MCP_TOOL_NAMES = [
 export type McpToolName = (typeof MCP_TOOL_NAMES)[number];
 
 /** The tools no other server is likely to offer under these names: a call of one, under any server name, is this server's. */
-export const OWN_TOOL_NAMES: readonly McpToolName[] = ["board_status", "needs_attention", "answer_session_ask", "add_decision"];
+export const OWN_TOOL_NAMES: readonly McpToolName[] = ["board_status", "needs_attention", "answer_session_ask"];
 
 /** Whether `toolName`, as Claude Code names a connector's tool (`mcp__<server>__<tool>`), is this server's: any tool of a server named `agent-org`, or one of {@link OWN_TOOL_NAMES} under any server. PURE. */
 export function isBoardMcpTool(toolName: string): boolean {

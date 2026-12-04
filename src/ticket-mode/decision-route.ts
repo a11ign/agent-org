@@ -8,6 +8,7 @@
 // IT LIVES UNDER `/api/queue/<KEY>/` ON PURPOSE. The ticket hook refuses every run a call of that shape (`BOARD_ROUTE_REFUSAL`), so a worker can never write a decision into its own ticket: only a person's key does.
 import { WHO_CHARS, withDecision } from "./answer-decision.ts";
 import { ANSWER_CHARS, badName, dateOf, nameOf } from "./pool-answer.ts";
+import { DECISIONS_BUSY, holdDecisions, releaseDecisions } from "./decisions-lock.ts";
 import type { TicketSource } from "./source.ts";
 
 /** What the route reads and writes the ticket through, and the clock its entry is dated by. */
@@ -15,9 +16,6 @@ export type DecisionDeps = Readonly<{ source: TicketSource; now: () => number }>
 
 /** What the route answers: whether the entry was added (false when it is already the ticket's latest), and the heading it stands under. */
 export type DecisionWritten = Readonly<{ key: string; added: boolean; heading: string }>;
-
-/** The keys whose decision is being written now: a second one for the same ticket waits for the first, so neither write loses the other's entry. */
-const writing = new Set<string>();
 
 /** Why the request itself is refused, or null: `text` is a string of at most {@link ANSWER_CHARS} characters with something in it, and `who`, when given, one line of at most {@link WHO_CHARS}. PURE. */
 function requestRefusal(body: Readonly<Record<string, unknown>>): string | null {
@@ -56,16 +54,15 @@ async function writeDecision(deps: DecisionDeps, key: string, given: Readonly<{ 
 
 /**
  * `POST /api/queue/<KEY>/decision` with `{ text, who? }`: the decision appended to the ticket's Decisions under `## Decisions (<who>, <date>)`, `who` defaulting to the tracker's name for the key's person. A malformed
- * request or a tracker that cannot edit text is a 400, a ticket the tracker does not have a 404, a tracker that cannot be read a 503, a second decision for a ticket whose first is still being written a 409, and a write the tracker refuses a 502.
+ * request or a tracker that cannot edit text is a 400, a ticket the tracker does not have a 404, a tracker that cannot be read a 503, a decision for a ticket while another decision or an answer for it is being written (`decisions-lock.ts`) a 409, and a write the tracker refuses a 502.
  */
 export async function decisionRoute(deps: DecisionDeps, key: string, body: Readonly<Record<string, unknown>>): Promise<[number, unknown]> {
   const refusal = requestRefusal(body);
   if (refusal !== null) return [400, { error: refusal }];
-  if (writing.has(key)) return [409, { error: `a decision for ${key} is being written: send yours when it has been` }];
-  writing.add(key);
+  if (!holdDecisions(key)) return [409, { error: DECISIONS_BUSY(key) }];
   try {
     return await writeDecision(deps, key, { text: body.text as string, ...(typeof body.who === "string" ? { who: body.who } : {}) });
   } finally {
-    writing.delete(key);
+    releaseDecisions(key);
   }
 }
