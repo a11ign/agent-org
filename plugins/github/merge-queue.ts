@@ -9,7 +9,10 @@ import { pullOf } from "./pull-feedback.ts";
 /** The label the board puts on a pull request it holds back from the arm bot: every arm bot in the org skips a pull request with a label that starts `hold:` (core's `HOLD_PREFIX`). */
 export const HOLD_LABEL = "hold:board";
 
-const HOLD_DESCRIPTION = "The board put this on after the merge queue removed the pull request three times on one head; it lifts it on the next push";
+/** GitHub refuses a label description over this many characters (HTTP 422), so the hold label could not be made while the text was longer. */
+export const LABEL_DESCRIPTION_MAX = 100;
+
+export const HOLD_DESCRIPTION = "Held by the board: the merge queue removed it 3 times on one head. Lifted on the next push.";
 const HOLD_COLOR = "d93f0b";
 
 /** The conclusions of a run, a job and a step that are a failure: a timeout is one, and a cancelled or skipped job is not. */

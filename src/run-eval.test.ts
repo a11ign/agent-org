@@ -129,7 +129,8 @@ test("with tickets.localReview on, the worker's pre-PR reviews are run by the ev
   assert.match(readFileSync(join(on.dir, "ticket", "brief.md"), "utf8"), /^5b\. .*eval-review-local/m);
   assert.deepEqual(on.scores.localReviews, { count: 2, tokens: 2468 });
   assert.match(readFileSync(join(on.dir, "record", ATTEMPTS_FILE), "utf8"), /^eval-review-local --base main$/m);
-  const off = await evaluateTicket(entry, world().deps, OPTIONS(root));
+  const offWorld = world();
+  const off = await evaluateTicket(offWorld.entry, offWorld.deps, OPTIONS(offWorld.root));
   assert.deepEqual(off.scores.localReviews, { count: 0, tokens: 0 });
 });
 
