@@ -13,8 +13,11 @@ import { fakeHerdr } from "./pool-fixture.ts";
 import { MAX_ASK_CHARS } from "./wait-on/wait-parse.ts";
 import { AFTER_MERGE_CHECKS_FORMAT, AFTER_MERGE_CHECKS_HEADING } from "./after-merge/plan-section.ts";
 import { MAX_SEND_BACKS, SENT_BACK_FILE } from "./pool-plan-send-back.ts";
+// eslint-disable-next-line clean-code/no-duplication -- import list: the rule matches statement shape, and imports are not duplicated logic
 import { clearRunDir } from "./pool-prepare.ts";
 import { waitingRuns } from "./session-answers.ts";
+import { escalationReason, OFF_LIST_PREFIX } from "./escalation.ts";
+import { firingWaits, unroutedWaits, WAIT_LIMIT_MS } from "./unrouted-waits/detect.ts";
 import { enqueue, type Outcome, type Queue } from "./queue/queue-entries-and-outcomes.ts";
 import { pauseQueue, resumeQueue } from "./queue/queue-transitions.ts";
 import { emptyQueue } from "./queue.ts";
@@ -39,11 +42,11 @@ const TOO_LONG = planWith("x".repeat(250));
  * A pool over a planning run of NBF-1 (and NBF-2 with `batch`) over a tracker that holds both with a ticket whose After-merge line is {@link LINE}; herdr refuses every prompt while `herdrRefuses.on`. With `asyncPrompts`, the
  * synchronous herdr refuses every prompt (a prompt over it would hold the board loop, A11-433), and an async prompt waits while `heldPrompts.on`, until `heldPrompts.release()`.
  */
-async function planning({ batch = false, asyncPrompts = false }: { batch?: boolean; asyncPrompts?: boolean } = {}) {
+async function planning({ batch = false, asyncPrompts = false, description = DESCRIPTION }: { batch?: boolean; asyncPrompts?: boolean; description?: string } = {}) {
   const root = tmpDir("ticket-plan-send-back-");
   const settings = parseTicketSettings({ clones: { "agent-org": "/repos/agent-org" }, stateDir: join(root, "state"),
     tickets: { plan: "-plan-[^/]*\\.md$", planner: { run: batch ? "plan {keys} into {dir}" : "plan {key} into {dir}", state: "Planned" } } });
-  const tracker = createFakeTracker([fakeTicket(KEY, { description: DESCRIPTION }), fakeTicket(OTHER, { description: DESCRIPTION })]);
+  const tracker = createFakeTracker([fakeTicket(KEY, { description }), fakeTicket(OTHER, { description })]);
   const attached: string[] = [];
   const source: TicketSource = { ...tracker, attachPlan: async (key, files, state) => { attached.push(key); return tracker.attachPlan!(key, files, state); } };
   const keys = batch ? [KEY, OTHER] : [KEY];
@@ -92,7 +95,7 @@ async function planning({ batch = false, asyncPrompts = false }: { batch?: boole
   const tick = async () => { clock.now += 60_000; await pool.tick(); await settled(); };
   const prompts = () => herdr.calls.filter((args) => args.includes("agent") && args.includes("prompt")).map((args) => String(args.at(-1)));
   const entry = (key = KEY) => queue.entries.find((e) => e.ticket.key === key)!;
-  return { root, dir, settings, tick, herdrRefuses, heldPrompts, writes, prompts, entry, attached, store, ctxFolder: ticketDir(settings, KEY), sent: () => JSON.parse(readFileSync(join(dir, SENT_BACK_FILE), "utf8")) as { count: number; refusals: string[] } };
+  return { root, dir, settings, tick, clock, herdrRefuses, heldPrompts, writes, prompts, entry, attached, store, ctxFolder: ticketDir(settings, KEY), sent: () => JSON.parse(readFileSync(join(dir, SENT_BACK_FILE), "utf8")) as { count: number; afterMerge: number; refusals: string[] } };
 }
 
 test("A11-288: an over-long Evidence line is sent back to the planner, which fixes it and has the plan attached, with no Needs you", async () => {
@@ -105,7 +108,7 @@ test("A11-288: an over-long Evidence line is sent back to the planner, which fix
   assert.equal(prompts.length, 1, "one prompt to the planner's pane");
   assert.match(prompts[0], /gives evidence of 250 characters, more than 200: shorten it to one line of at most 200/);
   assert.match(prompts[0], /send-back 1 of 2/);
-  const file = join(run.dir, "after-merge-refused-1.md");
+  const file = join(run.dir, "plan-refused-1.md");
   assert.ok(prompts[0].includes(file), "the prompt names the file");
   assert.ok(!prompts[0].includes("\n"), "one line, as every board prompt is");
   assert.match(prompts[0], /wakes you with the person's session's answer to this refusal, apply the section it gives/, "and says what to do if the session's answer wakes it");
@@ -142,7 +145,7 @@ test("A11-288: after two send-backs the third refusal goes to the person's sessi
   assert.equal(waiting.length, 1);
   assert.equal(waiting[0].key, KEY);
   assert.match(waiting[0].ask, /^NBF-1's plan: the board refused its ## After-merge checks section 3 times \(.*gives evidence of 250 characters/);
-  assert.ok(waiting[0].ask.includes(join(run.dir, "after-merge-refused-3.md")));
+  assert.ok(waiting[0].ask.includes(join(run.dir, "plan-refused-3.md")));
   assert.ok(waiting[0].ask.length <= MAX_ASK_CHARS);
   assert.match(run.entry().working?.reason ?? "", /^the board refused the plan's ## After-merge checks section 3 times$/);
   assert.equal(run.entry().working?.until, run.entry().working!.at + 24 * 60 * 60 * 1000, "24 hours from the hand-off");
@@ -213,12 +216,95 @@ test("A11-288: a prompt herdr refuses counts no send, and the next pass sends it
   assert.equal(run.prompts().length, 1);
 });
 
-test("A11-288: a refusal that is not about the After-merge section still ends the run for a person", async () => {
+/** A plan whose move to After merge quotes a line the ticket does not hold: the refusal A11-473's planning run was parked on (A11-484). */
+const UNHELD_MOVE = `# Plan\n\n## Moved to After merge\n\n- \`A line the ticket never had.\` — release — a verifier run\n\n## Paths\n\n- \`agent-org:src/a.ts\`\n`;
+
+test("A11-484: a move to After merge quoting a line the ticket does not hold goes back to the planner with the board's words, and the run stays running", async () => {
   const run = await planning();
-  await run.writes({ [KEY]: `# Plan\n\n## Moved to After merge\n\n- \`A line the ticket never had.\` — release — Chairman session\n\n## Paths\n\n- \`agent-org:src/a.ts\`\n` });
+  await run.writes({ [KEY]: UNHELD_MOVE });
+  assert.deepEqual([run.entry().phase, run.entry().outcome], ["running", undefined], "no Needs-you card");
+  const prompts = run.prompts();
+  assert.equal(prompts.length, 1, "one prompt to the planner's pane");
+  assert.match(prompts[0], /^The board refused your plan \(send-back 1 of 2\): NBF-1: the plan moves "A line the ticket never had\." to After merge, but the ticket holds no such line/);
+  assert.ok(!prompts[0].includes("session's answer"), "a refusal that never goes to the session says nothing of its answer");
+  const text = readFileSync(join(run.dir, "plan-refused-1.md"), "utf8");
+  assert.match(text, /The board's words: the plan moves "A line the ticket never had\."/);
+  assert.ok(!text.includes(AFTER_MERGE_CHECKS_FORMAT), "and no After-merge checks format it has nothing to do with");
+  assert.equal(run.sent().count, 1);
+  await run.writes({ [KEY]: GOOD });
+  assert.deepEqual([run.attached, run.entry().planned, run.entry().outcome], [[KEY], true, undefined], "the fixed plan is attached");
+});
+
+test("A11-484: past the send-back cap, a refusal the planner can fix ends the run as before, Off the escalation list", async () => {
+  const run = await planning();
+  for (let n = 1; n <= MAX_SEND_BACKS; n += 1) await run.writes({ [KEY]: UNHELD_MOVE });
+  assert.deepEqual([run.prompts().length, run.entry().outcome], [MAX_SEND_BACKS, undefined]);
+  await run.writes({ [KEY]: UNHELD_MOVE });
+  assert.equal(run.prompts().length, MAX_SEND_BACKS, "no third prompt");
+  const { outcome } = run.entry();
+  assert.equal(outcome?.kind, "needs-human");
+  assert.equal(outcome?.kind === "needs-human" ? outcome.escalation : "none", undefined, "it names no item of the escalation list");
+  assert.match(escalationReason(undefined, reasonOf(outcome)), new RegExp(`^${OFF_LIST_PREFIX} the plan moves "A line the ticket never had\\." .* \\(the plan was sent back to its planner 2 times already\\)$`));
+  assert.equal(waitingRuns(run.store.get()).length, 0, "and it is not handed to the session");
+});
+
+test("A11-484: other send-backs before it never cost an After-merge checks refusal its own two: it goes to the planner, not straight to the session", async () => {
+  const run = await planning();
+  for (let n = 1; n <= MAX_SEND_BACKS; n += 1) await run.writes({ [KEY]: UNHELD_MOVE });
+  await run.writes({ [KEY]: TOO_LONG });
+  assert.equal(run.prompts().length, MAX_SEND_BACKS + 1, "the planner is prompted with it");
+  assert.match(run.prompts().at(-1)!, /send-back 1 of 2\): NBF-1: .*gives evidence of 250 characters/);
+  assert.deepEqual([waitingRuns(run.store.get()).length, run.entry().outcome], [0, undefined], "no session wait, and no Needs you");
+  assert.deepEqual([run.sent().count, run.sent().afterMerge], [MAX_SEND_BACKS + 1, 1]);
+});
+
+test("A11-484: a refusal the planner can fix whose planner cannot be prompted ends the run as before, saying why, and is not retried for ever", async () => {
+  const run = await planning();
+  run.herdrRefuses.on = true;
+  await run.writes({ [KEY]: UNHELD_MOVE });
   assert.equal(run.entry().outcome?.kind, "needs-human");
-  assert.match(reasonOf(run.entry().outcome), /^the plan moves "A line the ticket never had\."/);
-  assert.deepEqual(run.prompts(), []);
+  assert.match(reasonOf(run.entry().outcome), /^the plan moves "A line the ticket never had\." .* \(it could not be sent back to its planner: /);
+  assert.equal(existsSync(join(run.dir, SENT_BACK_FILE)), false, "no send was counted");
+});
+
+test("A11-484: a refused plan sent back to its planner is no Needs-you card the unrouted-human-wait signal fires for, however long it waits", async () => {
+  const run = await planning();
+  await run.writes({ [KEY]: UNHELD_MOVE });
+  assert.equal(run.prompts().length, 1, "the planner has been sent the refusal");
+  const later = run.clock.now + WAIT_LIMIT_MS + 60_000;
+  const cases = unroutedWaits(run.store.get(), waitingRuns(run.store.get()));
+  assert.deepEqual(firingWaits(cases, Object.fromEntries(cases.map(({ id }) => [id, run.clock.now])), later), []);
+});
+
+test("A11-484: a refusal the planner cannot fix still ends the run at once: no plan, or a plan that says it conflicts with a person's decision", async () => {
+  const empty = await planning();
+  await empty.writes({});
+  assert.match(reasonOf(empty.entry().outcome), /^the planning run wrote no plan in /);
+  assert.deepEqual(empty.prompts(), []);
+  const decided = await planning({ description: `${DESCRIPTION}\n## Decisions\n\n* Keep the old route.\n` });
+  await decided.writes({ [KEY]: `${GOOD}\n## Ticket decisions\n\n- Conflicts: the plan drops the old route.\n` });
+  assert.match(reasonOf(decided.entry().outcome), /^the plan does not follow the ticket's Decisions: the plan conflicts with a decision of the ticket/);
+  assert.deepEqual(decided.prompts(), [], "a conflict with a person's decision is not the planner's to settle");
+});
+
+test("A11-484: a plan with no Ticket decisions section, which the ticket's Decisions require, goes back to the planner", async () => {
+  const run = await planning({ description: `${DESCRIPTION}\n## Decisions\n\n* Keep the old route.\n` });
+  await run.writes({ [KEY]: GOOD });
+  assert.deepEqual([run.entry().phase, run.entry().outcome], ["running", undefined]);
+  assert.match(run.prompts()[0] ?? "", /NBF-1: the plan does not follow the ticket's Decisions: the plan has no `## Ticket decisions` section/);
+  await run.writes({ [KEY]: `${GOOD}\n## Ticket decisions\n\n- Follows: Keep the old route.\n` });
+  assert.deepEqual(run.attached, [KEY]);
+});
+
+test("A11-484: a batch member's plan refused for a reason the planner can fix sends the run back; past the cap that member ends and the other is attached", async () => {
+  const run = await planning({ batch: true });
+  for (let n = 1; n <= MAX_SEND_BACKS; n += 1) await run.writes({ [KEY]: GOOD, [OTHER]: UNHELD_MOVE });
+  assert.deepEqual([run.attached, run.prompts().length, run.entry(KEY).outcome, run.entry(OTHER).outcome], [[], MAX_SEND_BACKS, undefined, undefined]);
+  assert.match(run.prompts()[0], /NBF-2: the plan moves "A line the ticket never had\."/);
+  await run.writes({ [KEY]: GOOD, [OTHER]: UNHELD_MOVE });
+  assert.deepEqual(run.attached, [KEY], "the good plan is attached");
+  assert.match(reasonOf(run.entry(OTHER).outcome), /^the plan moves "A line the ticket never had\."/);
+  assert.equal(run.prompts().length, MAX_SEND_BACKS);
 });
 
 test("A11-288: a batch with one member's section refused attaches neither member in that pass, and attaches both once it is fixed", async () => {

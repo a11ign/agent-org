@@ -2,7 +2,7 @@
 import { createSettledPool } from "./pool-settled-fixture.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpDir } from "../lib/tmp-fixture.ts";
 import { createFakeCodeHost } from "../plugins/fakes/code-host.ts";
@@ -58,7 +58,12 @@ async function planning() {
     await pool.tick();
     await settled();
   };
-  return { dir, entry, attached, end };
+  /** The board's words the planner was sent back with (A11-484), from the file the board writes for it; empty when none was sent. */
+  const sentBack = (): string => {
+    const file = join(dir, "plan-refused-1.md");
+    return existsSync(file) ? (/^The board's words: (.*)$/m.exec(readFileSync(file, "utf8"))?.[1] ?? "") : "";
+  };
+  return { dir, entry, attached, end, sentBack };
 }
 
 test("A11-212: the brief and the run's claims file hold the paths another ticket holds, written from one array", async () => {
@@ -72,11 +77,11 @@ test("A11-212: the brief and the run's claims file hold the paths another ticket
   assert.ok(brief.includes("## Paths other tickets hold"));
 });
 
-test("A11-212: a plan that claims a folder another ticket writes into is refused, with the narrower paths named, and nothing is attached", async () => {
-  const { entry, attached, end } = await planning();
+test("A11-212: a plan that claims a folder another ticket writes into is refused and sent back to its planner, with the narrower paths named, and nothing is attached", async () => {
+  const { entry, attached, end, sentBack } = await planning();
   await end(planOf("agent-org:ui/src/shell/", "agent-org:ui/test/", "agent-org:ui/captures/settings/"));
-  assert.equal(entry("A11-212").outcome?.kind, "needs-human");
-  const reason = reasonOf(entry("A11-212").outcome);
+  assert.deepEqual([entry("A11-212").outcome, entry("A11-212").phase], [undefined, "running"], "sent back to its planner, not to a person (A11-484)");
+  const reason = sentBack();
   assert.match(reason, /^the plan claims a folder that other queued or running tickets also write into\./);
   assert.ok(reason.includes("`agent-org:ui/src/shell/` is a folder A11-196 (`ui/src/shell/`) also writes into"));
   assert.ok(reason.includes("`agent-org:ui/test/` is a folder A11-196 (`ui/test/`) also writes into"));
@@ -87,10 +92,10 @@ test("A11-212: a plan that claims a folder another ticket writes into is refused
 });
 
 test("A11-212: when the stop hook's retry was made, the refusal says the planner was asked once", async () => {
-  const { dir, entry, end } = await planning();
+  const { dir, end, sentBack } = await planning();
   writeFileSync(join(dir, CLAIMS_RETRIED_FILE), `${JSON.stringify({ at: 1, folders: ["agent-org:ui/test/"] })}\n`);
   await end(planOf("agent-org:ui/test/"));
-  assert.match(reasonOf(entry("A11-212").outcome), /One automatic retry was made, asking for narrower paths, and the plan still claims `agent-org:ui\/test\/`$/);
+  assert.match(sentBack(), /One automatic retry was made, asking for narrower paths, and the plan still claims `agent-org:ui\/test\/`$/);
 });
 
 test("A11-212: a plan of per-feature folders and files is attached, whatever else another ticket holds", async () => {

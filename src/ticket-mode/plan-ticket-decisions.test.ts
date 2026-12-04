@@ -65,27 +65,28 @@ async function planning(description: string) {
     await made.pool.tick();
     await settled();
   };
-  return { entry: () => made.entry("A11-250"), attached, end, brief: () => made.entry("A11-250").briefedAgainst?.description };
+  return { entry: () => made.entry("A11-250"), attached, end, brief: () => made.entry("A11-250").briefedAgainst?.description, prompts: () => made.herdr.calls.filter((args) => args.includes("agent") && args.includes("prompt")).map((args) => String(args.at(-1))) };
 }
 
 /** A planner for a ticket whose description is `description` ends on the plan `text`: what the board did with it. */
 async function settledPlan(description: string, text: string) {
   const run = await planning(description);
   await run.end(text);
-  return { outcome: run.entry().outcome, reason: reasonOf(run.entry().outcome), attached: run.attached, briefed: run.brief() };
+  return { outcome: run.entry().outcome, reason: reasonOf(run.entry().outcome), attached: run.attached, briefed: run.brief(), prompts: run.prompts() };
 }
 
-test("A11-250: a plan with no Ticket decisions section for a ticket that has Decisions is refused, naming the defect, and nothing is attached", async () => {
+test("A11-250: a plan with no Ticket decisions section for a ticket that has Decisions is refused and sent back to its planner (A11-484), naming the defect, and nothing is attached", async () => {
   const refused = await settledPlan(DECIDED, plan(null));
   assert.equal(refused.briefed, DECIDED, "the planner was briefed with the Decisions");
-  assert.equal(refused.outcome?.kind, "needs-human");
-  assert.match(refused.reason, /^the plan does not follow the ticket's Decisions: the plan has no `## Ticket decisions` section/);
+  assert.equal(refused.outcome, undefined, "no Needs-you card");
+  assert.match(refused.prompts[0] ?? "", /A11-250: the plan does not follow the ticket's Decisions: the plan has no `## Ticket decisions` section/);
   assert.deepEqual(refused.attached, []);
 });
 
 test("A11-250: a plan that states a conflict with a decision is refused with the conflict as the question, and nothing is attached", async () => {
   const refused = await settledPlan(DECIDED, plan("- Conflicts: the round cap: the chairman said keep the wording, and step 2 rewords it."));
   assert.equal(refused.outcome?.kind, "needs-human");
+  assert.deepEqual(refused.prompts, [], "a conflict with a person's decision is not sent back to the planner (A11-484)");
   assert.match(refused.reason, /^the plan does not follow the ticket's Decisions: the plan conflicts with a decision of the ticket: - Conflicts: the round cap: the chairman said keep the wording, and step 2 rewords it\./);
   assert.deepEqual(refused.attached, []);
 });

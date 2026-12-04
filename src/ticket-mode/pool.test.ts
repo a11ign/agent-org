@@ -5262,6 +5262,12 @@ test("A11-257: a work run starts on a ticket with an open decision: nothing hold
 });
 
 /** NBF-1 planned by a planning run whose one plan file says `plan`, once the run is read: the plans the tracker took, and the ticket (A11-134). `ticket` is what the queued ticket says of itself, such as its description or its labels. */
+/** The board's words a planning run whose folder is `dir` was sent back to its planner with, in its `n`th send-back (A11-484); empty when none was sent. */
+function sentBackWords(dir: string, n = 1): string {
+  const file = join(dir, `plan-refused-${n}.md`);
+  return existsSync(file) ? [...readFileSync(file, "utf8").matchAll(/^The board's words: (.*)$/gm)].map((match) => match[1]).join("\n") : "";
+}
+
 async function plannedWith(plan: string, ticket: Partial<Ticket> = {}) {
   const { tracker, attached } = planTracker();
   const made = setup(1, ["NBF-1"], PLANNER, { source: tracker, planFirst: ["NBF-1"] });
@@ -5272,7 +5278,7 @@ async function plannedWith(plan: string, ticket: Partial<Ticket> = {}) {
   writeFileSync(join(dir, "plan", "NBF-1-0001-plan-fit.md"), plan);
   await endWith({ pool: made.pool, status: made.status }, dir, herdrName("NBF-1"), { kind: "planned" });
   await settled();
-  return { attached, entry: made.entry };
+  return { attached, entry: made.entry, dir };
 }
 
 test("A11-257: a plan that records a product decision as made without a person is attached as any plan is: a Product: bullet is no longer a defect", async () => {
@@ -5285,8 +5291,8 @@ const SCREEN_TICKET = { description: "## Acceptance\n\n- The board shows the pil
 test("A11-257: the plan of a screen ticket with no grilled behaviour is refused without `**Behaviour:** settled by the planner`, and attached with it", async () => {
   const bare = await plannedWith("# Fit\n\n## Decisions made without a person\n\n- Technical: the phrase list.\n", SCREEN_TICKET);
   assert.deepEqual(bare.attached, [], "nothing is attached");
-  const outcome = bare.entry("NBF-1").outcome;
-  assert.match(outcome?.kind === "needs-human" ? outcome.reason : "", /the plan must settle its behaviour: add the line `\*\*Behaviour:\*\* settled by the planner`/);
+  assert.equal(bare.entry("NBF-1").outcome, undefined, "sent back to its planner, not to a person (A11-484)");
+  assert.match(sentBackWords(bare.dir), /the plan must settle its behaviour: add the line `\*\*Behaviour:\*\* settled by the planner`/);
   const settled = await plannedWith("# Fit\n\n## Behaviour\n\n**Behaviour:** settled by the planner\n\n- The pill says Held. Reason: the board's word for it.\n", SCREEN_TICKET);
   assert.deepEqual(settled.attached.map(({ key }) => key), ["NBF-1"]);
 });
@@ -6750,7 +6756,6 @@ const ANNOUNCEMENT_PULL = "https://github.com/a11ign/announcement-emulator/pull/
 const FINDINGS = { title: "feat: scripted replay", number: 3, body: "## What it found\n\nCookie dialogs drop pages.", sections: [{ file: "docs/announcement-emulator-spike.md", heading: "### Scripted replay", text: "Handle the cookie dialog before the replay." }] };
 
 /** The reason a run that needs a person gave, or "" for any other outcome. */
-const reasonOfOutcome = (outcome: Outcome | undefined): string => (outcome?.kind === "needs-human" ? outcome.reason : "");
 
 /** The tracker of a ticket whose blocker A11-165 is done, with the pull request it merged, and a code host that holds that pull request's findings. */
 function blockedByMerged(keys: string[], blockerPulls: Record<string, "open" | "merged"> = { [ANNOUNCEMENT_PULL]: "merged" }) {
@@ -6801,11 +6806,11 @@ test("a plan given blocker findings without a What the blockers found section na
     return planned;
   };
   const without = await planWith("");
-  assert.equal(without.made.entry("NBF-1").outcome?.kind, "needs-human");
-  assert.match(reasonOfOutcome(without.made.entry("NBF-1").outcome), /has no "## What the blockers found" section.*pull\/3/);
+  assert.equal(without.made.entry("NBF-1").outcome, undefined, "sent back to its planner, not to a person (A11-484)");
+  assert.match(sentBackWords(without.dir), /has no "## What the blockers found" section.*pull\/3/);
   assert.equal(without.world.files.get("NBF-1")!.size, 0, "nothing is attached");
   const other = await planWith("## What the blockers found\n\n- https://github.com/a11ign/announcement-emulator/pull/33: not it.\n\n");
-  assert.match(reasonOfOutcome(other.made.entry("NBF-1").outcome), /does not name https:\/\/github\.com\/a11ign\/announcement-emulator\/pull\/3:/, "pull/33 is not pull/3");
+  assert.match(sentBackWords(other.dir), /does not name https:\/\/github\.com\/a11ign\/announcement-emulator\/pull\/3:/, "pull/33 is not pull/3");
   const named = await planWith(NAMES_PULL);
   assert.equal(named.made.entry("NBF-1").phase, "queued");
   assert.deepEqual(named.made.entry("NBF-1").plannedAgainst?.named, [ANNOUNCEMENT_PULL], "the stamp records the pull requests the plan names");
@@ -6872,14 +6877,14 @@ test("A11-207: a plan that misses a blocker pull request is sent back once in it
   assert.equal(world.files.get("NBF-1")!.size, 1);
 });
 
-test("A11-207: a second miss goes to Needs you, and the card names the pull request and that one automatic retry was made", async () => {
+test("A11-207: a second miss is sent back to the planner by the board (A11-484), naming the pull request and that one automatic retry was made", async () => {
   const { made, world, dir, end } = await plannedWithFindings("");
   assert.equal(stopVerdict(dir).code, 2, "the one retry");
   plannerWritesAgain(dir);
   assert.equal(stopVerdict(dir).code, 0, "the plan still misses it, and the stop is allowed");
   await end();
-  assert.equal(made.entry("NBF-1").outcome?.kind, "needs-human");
-  const reason = reasonOfOutcome(made.entry("NBF-1").outcome);
+  assert.equal(made.entry("NBF-1").outcome, undefined, "no Needs-you card");
+  const reason = sentBackWords(dir);
   assert.ok(reason.includes(`has no "## What the blockers found" section, though it was given what its blockers' pull requests found (${ANNOUNCEMENT_PULL})`), reason);
   assert.ok(reason.includes(`One automatic retry was made, naming ${ANNOUNCEMENT_PULL}, and the plan still misses ${ANNOUNCEMENT_PULL}`), reason);
   assert.equal(world.files.get("NBF-1")!.size, 0, "nothing is attached");
@@ -6887,13 +6892,13 @@ test("A11-207: a second miss goes to Needs you, and the card names the pull requ
   assert.equal(stopVerdict(other.dir).code, 2);
   plannerWritesAgain(other.dir);
   await other.end();
-  assert.match(reasonOfOutcome(other.made.entry("NBF-1").outcome), new RegExp(`does not name ${ANNOUNCEMENT_PULL}: .*One automatic retry was made, naming ${ANNOUNCEMENT_PULL},`));
+  assert.match(sentBackWords(other.dir), new RegExp(`does not name ${ANNOUNCEMENT_PULL}: .*One automatic retry was made, naming ${ANNOUNCEMENT_PULL},`));
 });
 
 test("A11-207: a plan refused with no retry made says nothing of a retry", async () => {
-  const { made, end } = await plannedWithFindings("");
+  const { dir, end } = await plannedWithFindings("");
   await end();
-  const reason = reasonOfOutcome(made.entry("NBF-1").outcome);
+  const reason = sentBackWords(dir);
   assert.ok(reason.includes(ANNOUNCEMENT_PULL) && !reason.includes("automatic retry"), reason);
 });
 
@@ -6925,7 +6930,7 @@ test("A11-207: a blocker with no pull requests needs no line: its plan with no s
   assert.equal(world.files.get("NBF-1")!.size, 1);
 });
 
-test("A11-207: a batch's run writes one list entry per ticket with its own plan folder, is sent back for the ticket that missed, and the card of that ticket says so", async () => {
+test("A11-207: a batch's run writes one list entry per ticket with its own plan folder, is sent back for the ticket that missed, and the board sends the run back to its planner naming it (A11-484)", async () => {
   const world = followed(["NBF-1", "NBF-2"]);
   for (const key of ["NBF-1", "NBF-2"]) world.blocked.set(key, [blocks("A11-165", "completed", "Done", { [ANNOUNCEMENT_PULL]: "merged" })]);
   const host = createFakeCodeHost();
@@ -6949,10 +6954,11 @@ test("A11-207: a batch's run writes one list entry per ticket with its own plan 
   made.status.set(herdrName(BATCH), "idle");
   await made.pool.tick();
   await settled();
-  assert.equal(made.entry("NBF-1").outcome, undefined, "the ticket that named it is attached");
-  assert.match(reasonOfOutcome(made.entry("NBF-2").outcome), new RegExp(`One automatic retry was made, naming ${ANNOUNCEMENT_PULL}, and the plan still misses ${ANNOUNCEMENT_PULL}`));
-  assert.equal(world.files.get("NBF-1")!.size, 1);
-  assert.equal(world.files.get("NBF-2")!.size, 0);
+  assert.deepEqual([made.entry("NBF-1").outcome, made.entry("NBF-2").outcome], [undefined, undefined], "no Needs-you card");
+  const words = sentBackWords(run);
+  assert.match(words, new RegExp(`One automatic retry was made, naming ${ANNOUNCEMENT_PULL}, and the plan still misses ${ANNOUNCEMENT_PULL}`));
+  assert.ok(!words.includes("NBF-1"), "only the ticket that missed is sent back");
+  assert.deepEqual([world.files.get("NBF-1")!.size, world.files.get("NBF-2")!.size], [0, 0], "no plan of the run is attached until the planner writes planned again (A11-288)");
 });
 
 test("a dependent planned before its blocker merged is re-planned with the findings, and its run says learns from the blocker", async () => {

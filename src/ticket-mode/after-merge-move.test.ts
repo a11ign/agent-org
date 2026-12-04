@@ -59,7 +59,9 @@ test("A11-275: a ticket with no After-merge part gets one after its Before-merge
 
 test("A11-275: no move, or a ticket with no Before-merge part, leaves the description as it is", () => {
   assert.equal(withMoves(TICKET, [], "2026-10-25"), TICKET);
-  assert.equal(withMoves("## Done-when\n\n- a line\n", [{ line: "a line", reason: "unreachable", who: "x" }], "2026-10-25"), "## Done-when\n\n- a line\n");
+  // A Done-when with no parts is all Before merge (A11-484): one with only an After-merge part has no Before-merge part.
+  const afterOnly = "## Done-when\n\n### After merge\n\n- a line\n";
+  assert.equal(withMoves(afterOnly, [{ line: "a line", reason: "unreachable", who: "x" }], "2026-10-25"), afterOnly);
 });
 
 test("A11-275: the planner's rule names the section, the bullet's form and the three reasons", () => {
@@ -86,4 +88,49 @@ test("A11-275: the same line twice under Before merge moves both, and the Decisi
   const ticket = ["## Done-when", "", "### Before merge", "", "- Run it on the Mac.", "- Run it on the Mac.", ""].join("\n");
   const rewritten = withMoves(ticket, [{ line: "Run it on the Mac.", reason: "machine", who: "x" }], "2026-10-25");
   assert.equal(rewritten.match(/\*\*Run it on the Mac\.\*\* is an After-merge check/g)?.length, 1);
+});
+
+/** A11-473's description as the tracker gave it on 2026-12-04: its Done-when is one plain line with no Before-merge or After-merge part, and a collapsible block follows it. */
+const A11_473_LINE = "Merged, and on the host `agent-org mcp` → `board_status` prints the load reason while the board logs `load is past`.";
+const A11_473 = ["`board_status` and `needs_attention` in the agent-org MCP server report the wrong reason when queued runs are not starting.", "", "## Acceptance", "",
+  "* \"waits for a free slot\" only appears when no slot is free.", "", "## Done-when", "", A11_473_LINE, "", "+++ Agent notes", "",
+  "`src/mcp/read-tools.ts` `queuedReason` falls back to `\"waits for a free slot\"`.", "", "+++"].join("\n");
+const A11_473_MOVE = { line: A11_473_LINE, reason: "machine", who: "a verifier run" } as const;
+const A11_473_PLAN = planWith(`- \`\`${A11_473_LINE}\`\` — machine — a verifier run`);
+
+test("A11-484: a Done-when with no parts is read as Before merge, so A11-473's plain line can be moved", () => {
+  assert.deepEqual(plannedMoves([A11_473_PLAN], A11_473), { moves: [A11_473_MOVE] });
+});
+
+test("A11-484: moving A11-473's line writes its Done-when in parts, with the moved line and who runs it under After merge", () => {
+  const rewritten = withMoves(A11_473, [A11_473_MOVE], "2026-12-04");
+  const moved = `${A11_473_LINE.replace(/\.$/, "")}. a verifier run, after merge (moved by the planner: it needs a person's own machine).`;
+  assert.equal(doneWhenOf(rewritten), ["## Done-when", "", "### Before merge", "", "+++ Agent notes", "", "`src/mcp/read-tools.ts` `queuedReason` falls back to `\"waits for a free slot\"`.", "", "+++", "",
+    "### After merge", "", `* ${moved}`].join("\n"), "a Before-merge part with no line left, and the moved line under After merge, past the collapsible block");
+  assert.deepEqual(afterMergeLines(rewritten), [{ line: moved, owner: "a verifier run" }], "the After-merge checks list reads who runs it, and no line of the collapsible block");
+  assert.ok(rewritten.endsWith(`## Decisions (the planner, 2026-12-04)\n\n* **${A11_473_LINE}** is an After-merge check, run by a verifier run: it needs a person's own machine. Reviewers do not block a pull request on it.\n`));
+  assert.equal(withMoves(rewritten, [A11_473_MOVE], "2026-12-05"), rewritten, "a second rewrite writes nothing");
+  assert.deepEqual(plannedMoves([A11_473_PLAN], rewritten), { moves: [A11_473_MOVE] }, "and the plan still passes against the rewritten ticket");
+});
+
+test("A11-484: a Done-when with no parts keeps the lines that stay under Before merge, bullets and plain lines alike", () => {
+  const ticket = ["Fix it.", "", "## Done-when", "", "* The tests pass.", "The release reaches the host.", "", "## Notes", "", "- aside", ""].join("\n");
+  const move = { line: "The release reaches the host.", reason: "release", who: "a verifier run" } as const;
+  assert.deepEqual(plannedMoves([planWith("- `The tests pass.` — release — a verifier run")], ticket), { moves: [{ line: "The tests pass.", reason: "release", who: "a verifier run" }] }, "a bullet there is a line too");
+  assert.equal(doneWhenOf(withMoves(ticket, [move], "2026-12-04")), ["## Done-when", "", "### Before merge", "", "* The tests pass.", "", "### After merge", "",
+    "* The release reaches the host. a verifier run, after merge (moved by the planner: it needs a published release)."].join("\n"));
+  assert.match(refusalOf(plannedMoves([planWith("- `A line the ticket never had.` — machine — a verifier run")], ticket)), /holds no such line in its `## Done-when`$/, "a line it does not hold is still refused");
+});
+
+test("A11-484: a Done-when with only an After-merge part has no Before-merge lines to move", () => {
+  const ticket = ["## Done-when", "", "### After merge", "", "* The release reaches the host. The chairman, after merge.", ""].join("\n");
+  assert.match(refusalOf(plannedMoves([planWith("- `Something else.` — release — a verifier run")], ticket)), /under its `### Before merge` heading/);
+});
+
+test("A11-484: a Done-when with no parts keeps its other subheadings and its fenced blank lines under Before merge", () => {
+  const ticket = ["## Done-when", "", "### Tests", "", "- x", "", "```sh", "a", "", "", "b", "```", "", "### Docs", "", "- y", ""].join("\n");
+  const rewritten = withMoves(ticket, [{ line: "y", reason: "release", who: "a verifier run" }], "2026-12-04");
+  assert.equal(doneWhenOf(rewritten), ["## Done-when", "", "### Before merge", "", "#### Tests", "", "- x", "", "```sh", "a", "", "", "b", "```", "", "#### Docs", "", "### After merge", "",
+    "- y. a verifier run, after merge (moved by the planner: it needs a published release)."].join("\n"));
+  assert.deepEqual(plannedMoves([planWith("- `x` — release — a verifier run")], rewritten), { moves: [{ line: "x", reason: "release", who: "a verifier run" }] }, "a later plan can still move a line the first one could");
 });

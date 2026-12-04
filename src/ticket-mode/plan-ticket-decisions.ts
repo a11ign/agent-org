@@ -7,6 +7,12 @@
 import { hasDecisionsSection, linesOf, sectionEnd } from "./ticket-decisions.ts";
 
 const SECTION_HEADING = /^##\s+ticket decisions\b/i;
+/** How the defect of a plan that states a conflict with a decision begins. */
+const CONFLICT_DEFECT = "the plan conflicts with a decision of the ticket";
+
+/** Whether `defect`, as {@link ticketDecisionsDefect} gave it, is the plan's own statement that it conflicts with a decision: a person's to settle (A11-484), unlike a missing section, which the planner adds. PURE. */
+export const statesConflict = (defect: string): boolean => defect.startsWith(CONFLICT_DEFECT);
+
 /** A bullet that states a conflict: `Conflicts:` followed by something other than "none". */
 const CONFLICTS_BULLET = /^\s*[-*]\s+(?:\*\*)?conflicts:\**\s*(?!(?:none|no|n\/a|nothing)\b)[^\s*]/i;
 
@@ -35,5 +41,5 @@ export function ticketDecisionsDefect(plans: readonly string[], description: str
   const sections = plans.map(sectionLinesOf).filter((lines): lines is string[] => lines !== null);
   if (sections.length === 0) return "the plan has no `## Ticket decisions` section, which the ticket's Decisions require: one bullet for each decision, `Follows:` or `Conflicts:`";
   const conflict = sections.flat().find((line) => CONFLICTS_BULLET.test(line));
-  return conflict === undefined ? null : `the plan conflicts with a decision of the ticket: ${conflict.trim()}`;
+  return conflict === undefined ? null : `${CONFLICT_DEFECT}: ${conflict.trim()}`;
 }

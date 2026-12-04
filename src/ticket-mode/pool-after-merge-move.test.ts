@@ -15,7 +15,7 @@ import { MOVED_HEADING } from "./after-merge-move.ts";
 import { afterMergeLines } from "./done-when.ts";
 import { dateOf } from "./pool-answer.ts";
 import { parseStamp } from "./plan-stamp.ts";
-import { enqueue, type Outcome, type Queue } from "./queue/queue-entries-and-outcomes.ts";
+import { enqueue, type Queue } from "./queue/queue-entries-and-outcomes.ts";
 import { pauseQueue, resumeQueue } from "./queue/queue-transitions.ts";
 import { emptyQueue } from "./queue.ts";
 import { parseTicketSettings } from "./settings.ts";
@@ -38,7 +38,6 @@ const START = Date.now() + HOUR_MS;
 const TURNS = 5;
 const settled = async () => { for (let i = 0; i < TURNS; i += 1) await new Promise((resolve) => setImmediate(resolve)); };
 const networkBlip = () => new TypeError("fetch failed", { cause: Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" }) });
-const reasonOf = (outcome: Outcome | undefined): string => (outcome?.kind === "needs-human" ? outcome.reason : "");
 
 /** How the tracker behaves: what it does with the nth attach (from 1) of ticket `key`, and whether it can edit a ticket's text. */
 type Tracking = Readonly<{ attempt?: (n: number, key: string) => void; writable?: boolean }>;
@@ -87,7 +86,7 @@ async function planned(plan: string, { batch = false, ...tracking }: Tracking & 
   status.set(herdrName(batch ? "b0-0" : KEY), "idle");
   const tick = async (after = 0) => { clock.now += after; await pool.tick(); await settled(); };
   const entry = (key = KEY) => queue.entries.find((e) => e.ticket.key === key)!;
-  return { tick, entry, writes, attached, reads, planFile: planOf(KEY), held: () => tracker.ticketOf(KEY)!.description };
+  return { tick, entry, writes, attached, reads, planFile: planOf(KEY), held: () => tracker.ticketOf(KEY)!.description, prompts: () => herdr.calls.filter((args) => args.includes("agent") && args.includes("prompt")).map((args) => String(args.at(-1))) };
 }
 
 test("A11-275: a plan that moves a release-only line has the ticket rewritten before the plan is attached: the line is under After merge with who runs it, and the Decisions entry is there", async () => {
@@ -120,12 +119,13 @@ test("A11-275: an attach tried again after a network failure writes nothing twic
   assert.deepEqual([made.entry().phase, made.entry().planned, made.entry().outcome], ["queued", true, undefined]);
 });
 
-test("A11-275: a plan quoting a line that is not under Before merge is refused: nothing is attached and the ticket is left as it is", async () => {
+test("A11-275: a plan quoting a line that is not under Before merge is refused and sent back to its planner (A11-484): nothing is attached and the ticket is left as it is", async () => {
   const made = await planned(planMoving("- `A line the ticket never had.` — release — Chairman session"));
   await made.tick();
   assert.deepEqual([made.attached, made.writes], [[], []]);
   assert.equal(made.held(), DESCRIPTION);
-  assert.match(reasonOf(made.entry().outcome), /^the plan moves "A line the ticket never had\." to After merge, but the ticket holds no such line under its `### Before merge` heading$/);
+  assert.equal(made.entry().outcome, undefined, "no Needs-you card");
+  assert.match(made.prompts()[0] ?? "", /NBF-1: the plan moves "A line the ticket never had\." to After merge, but the ticket holds no such line under its `### Before merge` heading/);
 });
 
 test("A11-275: a tracker that cannot edit a ticket's text still has the plan attached, stamped with the text the planner read", async () => {

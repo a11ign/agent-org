@@ -17,7 +17,7 @@ import { type PlanStamp, stampedPlan, urlsNamedIn } from "./plan-stamp.ts";
 import { descriptionHash, ticketReadOf, type TicketRead } from "./ticket-read.ts";
 import { type Move, plannedMoves, withMoves } from "./after-merge-move.ts";
 import { afterMergeChecksRefusal } from "./after-merge/plan-section.ts";
-import { type FormatRefusal, formatRefusalOf, sendBack } from "./pool-plan-send-back.ts";
+import { type FormatRefusal, formatRefusalOf, ofAfterMerge, pastSendBacks, sendBack, toSendBack } from "./pool-plan-send-back.ts";
 import { dateOf } from "./pool-answer.ts";
 import { recordAnswer } from "./queue/queue-answer.ts";
 import { blockersOfPlan, writePlanBlockers } from "./pool-plan-blockers.ts";
@@ -36,7 +36,7 @@ import { clearPartial } from "./queue/queue-next-step.ts";
 import { type Ticket } from "./source.ts";
 import { ticketDir } from "./ticket-paths.ts";
 import { missingBehaviour } from "./open-decisions.ts";
-import { ticketDecisionsDefect } from "./plan-ticket-decisions.ts";
+import { statesConflict, ticketDecisionsDefect } from "./plan-ticket-decisions.ts";
 import { closeWorkspaceLater } from "./pool-close.ts";
 import { cloneRefusal, mergeWaits, type Order, parseOrder, unknownRepos } from "./batch-order.ts";
 import { CONCLUDED, HANDED_BACK, RESULT_KINDS, pullsOf, type PullHead } from "./board-view/view-types-and-filters.ts";
@@ -51,6 +51,7 @@ import { stepNamed } from "./board-view/plan-steps.ts";
 import { HERDR_CALL_MS, herdrRefusal } from "./pool-herdr.ts";
 import { reroute } from "./queue/queue-reroute.ts";
 import { cloneOnDemand, cloneOrNull, movable, organisationOf, wrongRepoTarget } from "./pool-org-repos.ts";
+// eslint-disable-next-line clean-code/no-duplication -- import list: the rule matches statement shape, and imports are not duplicated logic
 import { namedIn } from "./org-repos.ts";
 import { checkoutsOf, checkPush, claimsLostPush, isWorkersOwnRun, reasonWithGitError, wakeWorker } from "./pool-push-check.ts";
 // eslint-disable-next-line clean-code/no-duplication -- import list: the rule matches statement shape, and imports are not duplicated logic
@@ -420,9 +421,10 @@ type PlanChecks = Readonly<{ given?: readonly string[]; retried?: readonly strin
  * The files a planning run left in `planDir` to attach, and the Before-merge lines the plan moves to After merge (A11-275), or why they cannot be. Only plain markdown files are taken: a planning run is
  * unattended, so a link in its folder could point the board at a secret it would then upload. A plan that claims a folder another queued or running ticket writes into is refused, naming the narrower paths (A11-212),
  * and so is a move the board cannot write: a line the ticket does not hold under `### Before merge`, a reason that is not one of the three, or a missing or over-long `who`. So is a plan that leaves an After-merge line
- * naming nobody out of its `## After-merge checks` section, or names a runner there the board cannot record (A11-277). That last refusal carries `afterMerge`: it is sent back to the planner (A11-288), not ended on.
+ * naming nobody out of its `## After-merge checks` section, or names a runner there the board cannot record (A11-277). A refusal the planner can fix carries `planner`: it is sent back to the planner (A11-288, A11-484),
+ * not ended on, and the After-merge checks one carries the plan's moves too. A plan folder the board cannot read, a claims file it cannot read and a plan that says it conflicts with a person's decision are not the planner's.
  */
-function planFiles(planDir: string, { given = [], retried = [], claims = [], claimsProblem, claimsRetried = false, description, screen, closed = [] }: PlanChecks = {}): { files: string[]; moves: Move[] } | { refusal: string; afterMerge?: Readonly<{ moves: readonly Move[] }> } {
+function planFiles(planDir: string, { given = [], retried = [], claims = [], claimsProblem, claimsRetried = false, description, screen, closed = [] }: PlanChecks = {}): { files: string[]; moves: Move[] } | Refused {
   const names = existsSync(planDir) ? readdirSync(planDir).sort() : [];
   if (names.length === 0) return { refusal: `the planning run wrote no plan in ${planDir}` };
   const odd = names.find((name) => {
@@ -433,29 +435,41 @@ function planFiles(planDir: string, { given = [], retried = [], claims = [], cla
   const texts = names.map((name) => readFileSync(join(planDir, name), "utf8"));
   // A screen's behaviour is settled by the planner, in the plan, when the ticket's own Grill did not (A11-257): a plan that does not say so is not attached.
   const behaviour = screen === undefined ? null : missingBehaviour(texts, screen);
-  if (behaviour !== null) return { refusal: behaviour };
+  if (behaviour !== null) return fixableByPlanner(behaviour);
   const miss = findingsMiss(texts, given);
-  if (miss !== null) return { refusal: findingsRefusal(miss, given, retried) };
+  if (miss !== null) return fixableByPlanner(findingsRefusal(miss, given, retried));
   // The work a closed pull request of this ticket held is carried over or dropped, item by item, in the plan (A11-249).
   const account = accountRefusal(texts, closed);
-  if (account !== null) return { refusal: account };
+  if (account !== null) return fixableByPlanner(account);
   // A decision a person made overrides the plan: a plan that says it conflicts with one, or that does not say whether it follows them, is not attached (A11-250).
   const defect = description === undefined ? null : ticketDecisionsDefect(texts, description);
-  if (defect !== null) return { refusal: `the plan does not follow the ticket's Decisions: ${defect}` };
+  // A plan that says it conflicts with a person's decision is the person's; one that leaves out the section is the planner's to add.
+  if (defect !== null) return statesConflict(defect) ? { refusal: decisionsRefusal(defect) } : fixableByPlanner(decisionsRefusal(defect));
   // With no text of the ticket to check them against (a batch member no longer on the board), no line is moved: the reviewer's rule still keeps such a line from blocking.
   const planned = description ?? screen?.description;
   const moved = planned === undefined ? { moves: [] } : plannedMoves(texts, planned);
-  if ("refusal" in moved) return moved;
+  if ("refusal" in moved) return fixableByPlanner(moved.refusal);
   // Each After-merge line that names nobody to run it is given a runner by the plan, and every runner the plan names is one the board can send a check to (A11-277).
   const checks = planned === undefined ? null : afterMergeChecksRefusal(texts, planned, moved.moves);
-  // That refusal alone goes back to the planner (A11-288): the rest of them end the run, as they did.
-  if (checks !== null) return { refusal: checks, afterMerge: { moves: moved.moves } };
+  if (checks !== null) return { refusal: checks, planner: { moves: moved.moves } };
   // A claims file that is there and cannot be read is no list of nothing: the plan is not attached unchecked.
   if (claimsProblem !== undefined) return { refusal: claimsProblem };
   const folders = folderClaimMisses(texts.flatMap(planClaimPaths), claims);
-  if (folders.length > 0) return { refusal: claimsRetried ? folderClaimRetriedRefusal(folders) : folderClaimRefusal(folders) };
+  if (folders.length > 0) return fixableByPlanner(claimsRetried ? folderClaimRetriedRefusal(folders) : folderClaimRefusal(folders));
   return { files: names.map((name) => join(planDir, name)), moves: moved.moves };
 }
+
+/** A refused plan: the board's words, and `planner` when its planner can fix it, with the plan's moves when the refusal is of its `## After-merge checks` section (A11-288). */
+type Refused = Readonly<{ refusal: string; planner?: Readonly<{ moves?: readonly Move[] }> }>;
+
+/** The refusal of a plan that does not follow the ticket's Decisions, `defect` saying how. PURE. */
+const decisionsRefusal = (defect: string): string => `the plan does not follow the ticket's Decisions: ${defect}`;
+
+/** A refusal the planner can fix, which goes back to it (A11-484). PURE. */
+const fixableByPlanner = (refusal: string): Refused => ({ refusal, planner: {} });
+
+/** A refusal of ticket `entry`'s plan as the send-back carries it, or null when its planner cannot fix it. PURE. */
+const sentBackRefusal = (entry: Entry, { refusal, planner }: Refused): FormatRefusal | null => (planner === undefined ? null : formatRefusalOf(entry, refusal, planner.moves));
 
 /** What a plan moves to After merge: ticket `key`, the moves its plan names, and the text the planner read (`briefed`), when the run recorded one. */
 type Moving = Readonly<{ key: string; moves: readonly Move[]; briefed: TicketRead | undefined }>;
@@ -614,7 +628,7 @@ async function attachPlan(ctx: PoolContext, entry: Entry): Promise<void> {
     // Not through `attachFiles`: its extra step would queue the ticket again only after this pass has filled its slots.
     const found = planFiles(planDir, checksFor(runPlace(ctx, entry).dir, key, entry.findingsGiven, entry.briefedAgainst, entry.ticket, closedWorkOf(ticketDir(settings, key))));
     // `await`, not a bare return: the run stays in `attaching` until the send-back's herdr prompt is answered, so no pass settles the same `planned` meanwhile (A11-433).
-    if ("refusal" in found) return found.afterMerge === undefined || !canSendBack(entry) ? end(ctx, entry, { kind: "needs-human", reason: found.refusal }) : await sendBack(ctx, entry, [formatRefusalOf(entry, found.refusal, found.afterMerge.moves)]);
+    if ("refusal" in found) return await settleRefusedPlan(ctx, entry, found);
     if (source.attachPlan === undefined) return end(ctx, entry, { kind: "needs-human", reason: `this tracker takes no plans: attach the files in ${planDir} by hand` });
     const moving = { key, moves: found.moves, briefed: entry.briefedAgainst };
     // A plan that moves nothing awaits nothing before its attach, so the slot it frees is filled in this same pass.
@@ -642,6 +656,25 @@ async function attachPlan(ctx: PoolContext, entry: Entry): Promise<void> {
     attaching.delete(name);
   }
 }
+
+/**
+ * Settle the refused plan of the single-ticket planning run `entry`: a refusal its planner can fix goes back to the planner's pane while the run is running and has send-backs left (A11-288, A11-484); any other
+ * refusal, one past the cap, or one whose planner could not be prompted, ends the run for a person as before, saying when the cap or the prompt was why.
+ */
+async function settleRefusedPlan(ctx: PoolContext, entry: Entry, found: Refused): Promise<void> {
+  const own = canSendBack(entry) ? sentBackRefusal(entry, found) : null;
+  const back = own === null ? [] : toSendBack(ctx, entry, [own]);
+  if (back.length === 0) return end(ctx, entry, { kind: "needs-human", reason: own === null ? found.refusal : pastSendBacks(found.refusal) });
+  const unsent = await sendBack(ctx, entry, back);
+  if (unsent === null || !endsWhenUnsent(back) || !sameRun(ctx, entry)) return;
+  end(ctx, entry, { kind: "needs-human", reason: `${found.refusal} (it could not be sent back to its planner: ${unsent})` });
+}
+
+/**
+ * Whether a send-back herdr could not prompt ends the run: an After-merge checks refusal waits for the next pass to prompt again (A11-288); any other refusal ended the run before it went back to the planner, and
+ * still does when it cannot, so a pane that is gone never leaves the run retrying for ever (A11-484). PURE.
+ */
+const endsWhenUnsent = (back: readonly FormatRefusal[]): boolean => !ofAfterMerge(back);
 
 /**
  * Attach the plan files in `dir` to the ticket `key`. Null once they are attached, or else the outcome that hands the ticket to a person. A network or server failure is thrown on, for the batch to try again as a
@@ -677,10 +710,10 @@ async function attachBatch(ctx: PoolContext, entry: Entry): Promise<void> {
   const members = runMembers(ctx, entry);
   const planDir = join(dir, PLAN_DIR);
   try {
-    // A member whose section the board refuses sends the whole run back before any member is attached, so the planner's next `planned` does not attach a plan twice (A11-288).
-    const refused = canSendBack(entry) ? members.flatMap((member) => formatRefusalIn(ctx, member, join(planDir, member.ticket.key)) ?? []) : [];
-    // Awaited inside the `attaching` hold, as in `attachPlan`.
-    if (refused.length > 0) return await sendBack(ctx, entry, refused);
+    // A member whose plan the board refuses for a reason the planner can fix sends the whole run back before any member is attached, so the planner's next `planned` does not attach a plan twice (A11-288, A11-484).
+    const back = canSendBack(entry) ? toSendBack(ctx, entry, members.flatMap((member) => formatRefusalIn(ctx, member, join(planDir, member.ticket.key)) ?? [])) : [];
+    // Awaited inside the `attaching` hold, as in `attachPlan`. A send herdr refused that ends the run goes on to the attach below, which hands each refused member to a person as before.
+    if (back.length > 0 && ((await sendBack(ctx, entry, back)) === null || !endsWhenUnsent(back))) return;
     const handedBack = new Map<string, Outcome>();
     for (const { ticket: { key } } of members) {
       const outcome = await planOneOfBatch(ctx, key, join(planDir, key));
@@ -752,14 +785,14 @@ const canSendBack = (entry: Entry): boolean => entry.phase === "running";
 const holdsPlan = (dir: string): boolean => existsSync(dir) && lstatSync(dir).isDirectory() && !existsSync(join(dir, QUESTION_FILE)) && readdirSync(dir).length > 0;
 
 /**
- * The refusal of batch member `member`'s `## After-merge checks` section in its plan folder `dir` (A11-288), or null when the folder holds a question, nothing, or a plan the section does not refuse. Only a folder
- * {@link planOneOfBatch} would hand to {@link attachFiles} is read.
+ * The refusal of batch member `member`'s plan in its plan folder `dir` that its planner can fix (A11-288, A11-484), or null when the folder holds a question, nothing, a plan the board takes, or one refused for a
+ * reason that is not the planner's. Only a folder {@link planOneOfBatch} would hand to {@link attachFiles} is read.
  */
 function formatRefusalIn(ctx: PoolContext, member: Entry, dir: string): FormatRefusal | null {
   if (!holdsPlan(dir)) return null;
   const { key } = member.ticket;
   const found = planFiles(dir, checksFor(runPlace(ctx, member).dir, key, member.findingsGiven, member.briefedAgainst, member.ticket, closedWorkOf(ticketDir(ctx.settings, key))));
-  return "refusal" in found && found.afterMerge !== undefined ? formatRefusalOf(member, found.refusal, found.afterMerge.moves) : null;
+  return "refusal" in found ? sentBackRefusal(member, found) : null;
 }
 
 /**

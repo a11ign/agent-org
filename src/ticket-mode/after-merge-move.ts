@@ -5,6 +5,9 @@
 // left there, the reviewer blocks the pull request on it and the card goes to a person, who has nothing to decide (A11-266, PR #1906). The planner names each such line in a plan section `## Moved to After merge`,
 // one bullet per line: the line quoted exactly, a reason id, and who runs it. The board checks each bullet against the ticket and refuses a plan that quotes a line the ticket does not hold under `### Before merge`.
 //
+// A DONE-WHEN WITH NO PARTS IS ALL BEFORE MERGE (A11-484). The reviewer quotes the whole `## Done-when` section as the contract, so a line under it with neither a `### Before merge` nor an `### After merge` part
+// blocks a pull request like a Before-merge line: a bullet or a plain line there can be moved too, and moving it writes the section in parts, the lines that stay under `### Before merge`.
+//
 // THE BOARD WRITES THE TICKET, FROM FIXED WORDS. The line moves under `### After merge`, in the form A11-173's After-merge checks list reads its owner from (`<line>. <who>, after merge ...`), and one entry
 // `## Decisions (the planner, <date>)` records each move. Every word is the ticket's own line, the reason's fixed words or the checked `who`: no planner prose reaches the ticket, as A11-250 requires of Decisions.
 // A line already moved is not moved again, so a re-plan and a retried attach write nothing twice.
@@ -32,12 +35,15 @@ export const MOVE_RULE = "A Before-merge line of the ticket's Done-when that nee
   + `Do not plan a worker to meet it. Move it to After merge: list it in a plan section \`${MOVED_HEADING}\`, one bullet per line, as \`\` - \`<the Before-merge line, quoted exactly>\` — <reason> — <who runs it> \`\`. `
   + "`<reason>` is `release` (it needs a published release), `machine` (it needs a person's own machine) or `unreachable` (it needs something else a worker cannot reach). "
   + `\`<who runs it>\` is one line of at most ${WHO_CHARS} characters, such as \`a verifier run once the release is installed\`: the org verifies its own work, so it never names the person's session. A moved line runs as an \`agent\` check unless your \`## After-merge checks\` section gives it another runner. Quote a line that holds a backtick inside double backticks. `
+  + "A Done-when with neither a `### Before merge` nor an `### After merge` part is all Before merge: quote its line, bullet or plain, as it stands. "
   + "The board refuses a plan that quotes a line the ticket does not hold under `### Before merge`. Once the plan is attached, the board moves each line under `### After merge` with who runs it and records the move in the ticket's Decisions, before any worker starts. "
   + "A check a worker can run against its own branch, a test or a command with its cleanup, stays Before merge.";
 
 const BEFORE_MERGE = /^###(?!#)\s+before[\s-]*merge\b/i;
 const AFTER_MERGE = /^###(?!#)\s+after[\s-]*merge\b/i;
 const DONE_WHEN = /^##(?!#)\s+done[\s-]*when\s*$/i;
+/** Any `### <part>` heading. */
+const PART_HEADING = /^###(?!#)\s/;
 const MOVED = /^##(?!#)\s+moved\s+to\s+after[\s-]*merge\s*$/i;
 /** A bullet: its marker with the indent before it, and its text, without the carriage return a tracker may end a line with. */
 const BULLET = /^(\s*[-*]\s+)(.*?)\r?$/;
@@ -53,12 +59,15 @@ type Span = Readonly<{ from: number; to: number }>;
 const headingAt = (lines: readonly Line[], heading: RegExp, { from, to }: Span = { from: 0, to: lines.length }): number =>
   lines.findIndex(({ text, fenced }, at) => at >= from && at < to && !fenced && heading.test(text.trimEnd()));
 
+/** A line that opens or closes a tracker's collapsible block, such as `+++ Agent notes`: the Done-when it follows ends there. */
+const COLLAPSIBLE = /^\s*(?:\+\+\+|>>>)/;
+
 /** The level of a `## <section>` heading, and of a `### <part>` heading under it. */
 const SECTION_LEVEL = 2;
 const PART_LEVEL = 3;
 
-/** Where a `### <part>` heading of the ticket's Done-when is, and the index past its part's last line. */
-type Part = Readonly<{ heading: number; end: number }>;
+/** Where a `### <part>` heading of the ticket's Done-when is (the `## Done-when` heading itself for a Done-when with no parts, `partless`), and the index past its part's last line. */
+type Part = Readonly<{ heading: number; end: number; partless?: true }>;
 
 /** Where the `### <part>` heading of the ticket's Done-when is, and where its part ends; null when the ticket has no such part. PURE. */
 function partOf(lines: readonly Line[], part: RegExp): Part | null {
@@ -68,7 +77,21 @@ function partOf(lines: readonly Line[], part: RegExp): Part | null {
   return heading === -1 ? null : { heading, end: sectionEnd(lines, heading, PART_LEVEL) };
 }
 
-/** The bullets of a part, each with where it starts, where it ends (its indented lines go with it), and its text, trimmed. PURE. */
+/**
+ * The ticket's Before-merge part: its `### Before merge` part, or, when its Done-when has neither that nor an `### After merge` part, the whole Done-when up to its next heading or a collapsible block (A11-484). Null when
+ * the ticket has no Done-when, or has only an After-merge part. PURE.
+ */
+function beforeMergeOf(lines: readonly Line[]): Part | null {
+  const before = partOf(lines, BEFORE_MERGE);
+  if (before !== null || partOf(lines, AFTER_MERGE) !== null) return before;
+  const heading = headingAt(lines, DONE_WHEN);
+  if (heading === -1) return null;
+  const to = sectionEnd(lines, heading, SECTION_LEVEL);
+  const collapsible = lines.findIndex(({ text, fenced }, at) => at > heading && at < to && !fenced && COLLAPSIBLE.test(text));
+  return { heading, end: collapsible === -1 ? to : collapsible, partless: true };
+}
+
+/** The bullets of a part, each with where it starts, where it ends (its indented lines go with it), and its text, trimmed. In a Done-when with no parts, every other line that is neither blank nor a heading is one too. PURE. */
 function bulletsOf(lines: readonly Line[], part: Part | null): { start: number; end: number; text: string }[] {
   if (part === null) return [];
   const bullets: { start: number; end: number; text: string; indent: number }[] = [];
@@ -80,9 +103,13 @@ function bulletsOf(lines: readonly Line[], part: Part | null): { start: number; 
     const goesOn = last !== undefined && last.end === at && text.trim() !== "" && indentOf(text) > last.indent;
     if (goesOn) last.end = at + 1;
     else if (bullet !== null) bullets.push({ start: at, end: at + 1, text: bullet[2].trim(), indent: indentOf(text) });
+    else if (part.partless === true && isPlainLine(lines[at])) bullets.push({ start: at, end: at + 1, text: text.trim(), indent: indentOf(text) });
   }
   return bullets.map(({ start, end, text }) => ({ start, end, text }));
 }
+
+/** Whether a line of a Done-when with no parts is one of its lines: not blank, fenced or a heading. PURE. */
+const isPlainLine = ({ text, fenced }: Line): boolean => !fenced && text.trim() !== "" && !/^#{1,6}\s/.test(text);
 
 /** How many characters of white space a line starts with. PURE. */
 const indentOf = (text: string): number => text.length - text.trimStart().length;
@@ -126,13 +153,14 @@ function movedBullets(plan: string): string[] {
  */
 export function plannedMoves(plans: readonly string[], description: string): { moves: Move[] } | { refusal: string } {
   const lines = linesOf(description);
-  const before = bulletsOf(lines, partOf(lines, BEFORE_MERGE)).map(({ text }) => text);
+  const part = beforeMergeOf(lines);
+  const before = bulletsOf(lines, part).map(({ text }) => text);
   const moves: Move[] = [];
   for (const bullet of plans.flatMap(movedBullets)) {
     const move = moveOf(bullet);
     if (typeof move === "string") return { refusal: `the plan's move to After merge is not one the board can write: ${move}` };
     if (!before.includes(move.line) && !alreadyMoved(lines, move.line)) {
-      return { refusal: `the plan moves "${move.line}" to After merge, but the ticket holds no such line under its \`### Before merge\` heading` };
+      return { refusal: `the plan moves "${move.line}" to After merge, but the ticket holds no such line ${part?.partless === true ? "in its `## Done-when`" : "under its `### Before merge` heading"}` };
     }
     if (!moves.some(({ line }) => line === move.line)) moves.push(move);
   }
@@ -152,18 +180,38 @@ function withEntry(text: string, heading: string, added: readonly string[]): str
 }
 
 /**
- * The ticket's `description` with each of `moves` still under `### Before merge` moved under `### After merge` (made after the Before-merge part when the ticket has none), and one entry
+ * The ticket's `description` with each of `moves` still under `### Before merge` (or in a Done-when with no parts, which is then written with a `### Before merge` part holding the lines that stay) moved under
+ * `### After merge` (made after the Before-merge part when the ticket has none), and one entry
  * `## Decisions (the planner, <date>)` recording them. A move whose line is no longer under Before merge is left out, so the text a rewrite gives is rewritten to itself. `date` is `YYYY-MM-DD`. PURE.
  */
 export function withMoves(description: string, moves: readonly Move[], date: string): string {
   const lines = linesOf(description);
-  const before = partOf(lines, BEFORE_MERGE);
+  const before = beforeMergeOf(lines);
   const moving = movingBullets(lines, before, moves);
   if (before === null || moving.length === 0) return description;
   const taken = new Set(moving.flatMap(({ start, end }) => Array.from({ length: end - start }, (_, at) => start + at)));
-  const kept = lines.map(({ text }, at) => (taken.has(at) ? null : text));
-  const rewritten = withAfterMerge(kept, { before, after: partOf(lines, AFTER_MERGE) }, moving.flatMap((bullet) => movedBullet(lines, bullet)));
+  // A Done-when with no parts is written in parts: the lines that stay go under a `### Before merge` heading made below its own (A11-484).
+  const kept = before.partless === true ? inParts(lines, before, taken) : lines.map(({ text }, at) => (taken.has(at) ? null : text));
+  // A Done-when with no parts has its After-merge part made at the section's end, past a collapsible block its lines end at: placed above one, the part would read the block's lines as After-merge checks.
+  const into = before.partless === true ? { ...before, end: sectionEnd(lines, before.heading, SECTION_LEVEL) } : before;
+  const rewritten = withAfterMerge(kept, { before: into, after: partOf(lines, AFTER_MERGE) }, moving.flatMap((bullet) => movedBullet(lines, bullet)));
   return withEntry(rewritten, `## Decisions (the planner, ${date})`, [...new Set(moving.map(({ move }) => decisionLine(move)))]);
+}
+
+/**
+ * The lines of a description whose Done-when has no parts (`before`), null for a line moved out (`taken`), written in parts: a `### Before merge` heading below the Done-when's own; each other `###` heading of the
+ * section one level down, so what it heads stays Before merge; and no blank line outside a fence in its lines that follows another, so a Done-when left with no line has its parts one blank line apart. PURE.
+ */
+function inParts(lines: readonly Line[], before: Part, taken: ReadonlySet<number>): (string | null)[] {
+  const section = sectionEnd(lines, before.heading, SECTION_LEVEL);
+  let lastKept: string | null = null;
+  return lines.map(({ text, fenced }, at) => {
+    const doubled = !fenced && at > before.heading && at < before.end && text.trim() === "" && lastKept?.trim() === "";
+    if (taken.has(at) || doubled) return null;
+    const subheading = !fenced && at > before.heading && at < section && PART_HEADING.test(text);
+    lastKept = at === before.heading ? `${text}\n\n### Before merge` : subheading ? `#${text}` : text;
+    return lastKept;
+  });
 }
 
 /** A Before-merge bullet one of the moves names, with the move. */
@@ -178,7 +226,8 @@ const movingBullets = (lines: readonly Line[], before: Part | null, moves: reado
 
 /** A moved bullet's lines as the After-merge part holds them: its own bullet marker and the moved line, then the indented lines that went on with it. PURE. */
 function movedBullet(lines: readonly Line[], { start, end, move }: Moving): string[] {
-  const marker = BULLET.exec(lines[start].text)![1].trimStart();
+  // A plain line of a Done-when with no parts becomes a bullet of the After-merge part.
+  const marker = BULLET.exec(lines[start].text)?.[1].trimStart() ?? "* ";
   return [`${marker}${movedLine(move)}`, ...lines.slice(start + 1, end).map(({ text }) => text)];
 }
 
