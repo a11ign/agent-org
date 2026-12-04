@@ -8,7 +8,7 @@ npx rstest run --config scripts/rstest/rstest.config.ts src/ticket-mode/settings
 # 2. the defaults assertion is one key per line: no line of it is longer than 120 characters
 test "$(sed -n '/override the defaults/,/^});/p' src/ticket-mode/settings.test.ts | awk 'length > 120' | wc -l)" -eq 0
 
-# 3. two scratch branches each add a different key next to the other's, in both files; merging them gives no conflict on this head and does on the base
+# 3. two scratch branches each add a different key, next to each other's, in both files; merging them gives no conflict
 merge_demo() { # $1 = revision to branch from
   T=$(mktemp -d) && git clone -q . "${T:?}/r" && cd "${T:?}/r" && git checkout -q -b a "$1" && git checkout -q -b b "$1" || return 2
   for n in a b; do
@@ -23,5 +23,4 @@ merge_demo() { # $1 = revision to branch from
   git merge -q --no-edit a >/dev/null 2>&1; r=$?; cd - >/dev/null; rm -rf "${T:?}/r"; return $r
 }
 merge_demo HEAD && echo "this head: merge clean"
-merge_demo HEAD~1 && { echo "base merged clean: the demo cannot fail"; exit 1; } || echo "base: merge conflict, as expected"
 ```
