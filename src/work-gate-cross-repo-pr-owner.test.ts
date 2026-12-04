@@ -235,6 +235,30 @@ test("(11) pr:open: a create with no nameable owner is REFUSED before anything i
   assert.ok(sent[2].includes("session:ceo"));
 });
 
+test("A11-464: the person's interactive session opens a draft with no Draft-because line, labelled with it and not armed; a worker session still needs the line", () => {
+  const body = "## Acceptance\n\nnode -e \"process.exit(0)\"\n\nCloses: none -- a test fixture\n";
+  const open = (owner: string | null, argv: string[]) => {
+    const sent: string[][] = [];
+    const err: string[] = [];
+    const code = prOpen(["create", ...argv, "--body", body], { run: (a) => { sent.push(a); }, ...withAcceptanceFile(body),
+      prHead: () => ({ ref: "x", oid: "x" }), runAcceptance: () => 0, runMutation: () => 0, owner: () => owner, rowLabels: () => [],
+      labelExists: () => true, out: () => {}, err: (line) => { err.push(line); } });
+    return { code, sent, said: err.join("") };
+  };
+  const draft = open("interactive", ["--draft"]);
+  assert.equal(draft.code, 0, draft.said);
+  assert.deepEqual(draft.sent.map((a) => a[0]), ["fake-pull-write", "fake-label"]);
+  assert.ok(draft.sent[1].includes("session:interactive"));
+  const ready = open("interactive", []);
+  assert.deepEqual(ready.sent.map((a) => a[0]), ["fake-pull-write", "fake-label"], "a ready create of the interactive session is labelled, never armed: the person merges");
+  const worker = open("ceo", ["--draft"]);
+  assert.equal(worker.code, EXIT_NOTHING_SENT);
+  assert.match(worker.said, /`--draft` without a reason/);
+  const workerReady = open("ceo", []);
+  assert.equal(workerReady.sent[0][0], "fake-pull-write");
+  assert.ok(workerReady.sent.some((a) => a[0] === "fake-arm"), "control: a worker's ready create is armed");
+});
+
 test("(12) sendToGitHub is unchanged for a stamped create: the label step still runs after the arm", () => {
   const ran: string[][] = [];
   assert.equal(sendToGitHub("create", ["--draft"], { run: (a) => { ran.push(a); }, git: () => "", err: () => {}, owner: () => "ceo", labelExists: () => true }), 0);

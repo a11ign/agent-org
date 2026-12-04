@@ -68,7 +68,7 @@ import { sandboxGitEnv } from "./lib/git-env.ts";
 import { REPO } from "./project-identity.ts";
 import { SESSION_PREFIX } from "./project-vocabulary.ts";
 import { launchGate } from "./board-snapshot-scope.ts";
-import { worktreeOwner } from "./worktree-owner.ts";
+import { INTERACTIVE_SESSION, worktreeOwner } from "./worktree-owner.ts";
 import { isLiveSession } from "./arm-pr.ts";
 import { APP_ROLE_LANE_OWNER, laneAuthorshipRefusal, loadLanes, reviewOnlyPathsIn } from "./lane-ownership.ts";
 import { declarationRefusal } from "./hand-fix-ledger.ts";
@@ -261,7 +261,7 @@ function repoFlagHint(rest: string[], prRepo: string, { git, code = homeProjectD
  * @param {(args: string[]) => string} git @param {readonly { key: string, repo: string }[]} code the project's code repositories
  * @returns {string | undefined}
  */
-function originRepoOf(git: (args: string[]) => string, code: readonly { key: string; repo: string; }[]): string | undefined {
+export function originRepoOf(git: (args: string[]) => string, code: readonly { key: string; repo: string; }[]): string | undefined {
   let remote;
   try {
     remote = /github\.com[:/]([^/\s]+\/[^/\s]+?)(?:\.git)?\s*$/.exec(git(["remote", "get-url", "origin"]))?.[1];
@@ -1079,8 +1079,10 @@ export function main(argv: string[] = process.argv.slice(2),
   const rest = crossRepo !== null && flagAfter(given, "--repo") === null ? [...given, "--repo", crossRepo] : given;
   // #1344: BEFORE checkBody, because checkBody RUNS the Acceptance -- in this working tree, whatever --head says.
   // #2939: and a `Hand-fix:` line the ledger could not read, which it would silently not count. Pure, like the heads.
+  // A11-464: the person's own session opens a draft when the person asked for one, so it is not asked for a `Draft-because:` line a worker is.
+  const interactive = ticket === undefined && (owner ?? ownerOfTree)() === INTERACTIVE_SESSION;
   const headRefused = headTreeRefusal(mode, rest, { git, crossRepo, branchHead }) ?? editTreeRefusal(mode, rest, { git, prHead })
-    ?? declarationRefusal(body) ?? (ticket === undefined ? draftRefusal(mode, rest, body) : null) ?? authorshipRefusal(mode, rest, { git, login, lanes })
+    ?? declarationRefusal(body) ?? (ticket === undefined && !interactive ? draftRefusal(mode, rest, body) : null) ?? authorshipRefusal(mode, rest, { git, login, lanes })
     ?? machineryRefusal(localDiffReading(rest, git), body); // a11ign#5100: after the cheap pure refusals, so the diff is read only for a body that survived them
   if (headRefused) {
     err(`${headRefused}\n`);
@@ -1111,7 +1113,13 @@ export function main(argv: string[] = process.argv.slice(2),
     err(`${unstamped}\n`);
     return EXIT_NOTHING_SENT;
   }
-  return sendToGitHub(mode, rest, { run, git, err, labelExists, owner: () => stamped, arm: ticket === undefined });
+  // A11-464: the person merges what their own session opens, so it is labelled and never armed.
+  return sendToGitHub(mode, rest, { run, git, err, labelExists, owner: () => stamped, arm: ticket === undefined && stamped !== INTERACTIVE_SESSION });
+}
+
+/** A11-464: a session that can own a pull request: a live one, or the person's own interactive session (`session:claim`). */
+function isOwnerSession(name: string): boolean {
+  return name === INTERACTIVE_SESSION || isLiveSession(name);
 }
 
 /**
@@ -1123,10 +1131,10 @@ export function main(argv: string[] = process.argv.slice(2),
  * @param {string} mode @param {string | null} owner
  */
 export function unstampableRefusal(mode: string, owner: string | null): string | null {
-  if (mode !== "create" || (owner !== null && isLiveSession(owner))) return null;
+  if (mode !== "create" || (owner !== null && isOwnerSession(owner))) return null;
   const why = owner === null ? "no session could be named as its owner" : `\`${owner}\` is not a live session`;
   return `pr-open: REFUSED -- ${why}, so the pull request would carry no \`${SESSION_PREFIX}*\` label and every order about it would go to \`ceo\` `
-    + "(#4386). Either stamp this worktree (`.a11y-owner`, which `row-claim claim` writes) or put `Closes <owner/repo>#<n>` in the body, "
+    + "(#4386). Either stamp this worktree (`.a11y-owner`, which `row-claim claim` writes, or `agent-org session:claim` in the person's own interactive session) or put `Closes <owner/repo>#<n>` in the body, "
     + `naming a row that carries \`${SESSION_PREFIX}<you>\`. Nothing was sent to GitHub.`;
 }
 
@@ -1540,7 +1548,7 @@ export function armAfterCreate(mode: string, rest: string[], branch: string | nu
  */
 export function labelAfterCreate(mode: string, rest: string[], owner: string | null, branch: string | null = null): string[][] {
   if (mode !== "create" || owner === null) return [];
-  if (!isLiveSession(owner)) return [];
+  if (!isOwnerSession(owner)) return [];
   return rows().labelArgsAfterCreate({ rest, branch, label: `${SESSION_PREFIX}${owner}` });
 }
 

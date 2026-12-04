@@ -36,6 +36,13 @@ import { worktreeResolution, resolutionLine } from "./lib/worktree-resolution.ts
 export const OWNER_FILE = ".a11y-owner";
 
 /**
+ * A11-464: THE OWNER THE PERSON'S OWN CLAUDE SESSION STAMPS ITS TREE WITH. A ticket run is its own owner and a row's session is named by its row; a session the
+ * person talks to in a terminal is neither, and had no legitimate way to be a pull request's owner. `session:claim` writes this name, through `stampWorktree`
+ * like `row-claim` does, and `pr:open` labels the pull request `session:interactive`.
+ */
+export const INTERACTIVE_SESSION = "interactive";
+
+/**
  * What a scratchpad worktree gets from its PATH, supplied for `wt-*` trees that get nothing.
  *
  * A scratchpad tree's path carries the owning session's uuid, which is why the transcript-mtime check

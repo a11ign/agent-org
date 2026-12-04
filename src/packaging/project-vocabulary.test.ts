@@ -178,6 +178,9 @@ const DECLARED_NON_VOCABULARY_HITS: Declaration[] = [
   // leaf's no-import contract or state the same four facts twice, and `project-vocabulary.ts` imports them from here instead (assertion 1, above,
   // pins the values equal).
   ...nonVocabulary("claim-labels.ts", ['"ready"', '"was-ready"', '"in-progress"', '"started"'], "the import-free leaf the claim-lifecycle labels are defined in (#804)"),
+  // A11-464: the name of a command (`agent-org session:claim`), not a label prefix.
+  ...nonVocabulary("session-claim.ts", ['`session:'], "the command's own name at the start of what it prints"),
+  ...nonVocabulary("commands.ts", ['"session:'], "the command table's name for `session:claim`, a command and not a session label"),
   // A11-144: Linear's state TYPE for work begun, which Pick reads off a ticket to mark it taken. It is the tracker's own word, not a board label, and the
   // board's `started` label of claim-labels.ts is a different fact that happens to spell the same.
   ...nonVocabulary("ticket-mode/pick-taken.ts", ['"started"'], "Linear's state type for work begun, read from the tracker, not a board label"),
