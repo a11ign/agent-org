@@ -1,0 +1,69 @@
+// no-token: none -- pure reads of an in-memory queue
+// A11-461: the waits on a person that name no item of the escalation list, and the thirty minutes after which one is the signal `unrouted-human-wait`
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { emptyQueue } from "../queue.ts";
+import type { Entry } from "../queue/queue-entries-and-outcomes.ts";
+import { firingWaits, unroutedWaits, UNROUTED_WAIT_SIGNAL, WAIT_LIMIT_MS, type WaitCase } from "./detect.ts";
+
+const NOW = 1_700_000_000_000;
+const MIN = 60_000;
+const PULL = "https://github.com/a11ign/agent-org/pull/2090";
+
+const queueOf = (...entries: object[]) => ({ ...emptyQueue(2), entries: entries as unknown as Entry[] });
+const only = (entries: object[]): WaitCase[] => unroutedWaits(queueOf(...entries), []);
+
+test("A11-461: the signal has one name, `unrouted-human-wait`, and fires after more than thirty minutes", () => {
+  assert.equal(UNROUTED_WAIT_SIGNAL, "unrouted-human-wait");
+  assert.equal(WAIT_LIMIT_MS, 30 * MIN);
+});
+
+test("A11-461: a reviewer surfaced as \"verdict not posted\" is a wait, naming the run and the reason the board recorded", () => {
+  const cases = only([{ ticket: { key: "A11-10" }, phase: "finished", outcome: { kind: "ready-pr", prs: [{ repo: "agent-org", url: PULL }] }, verdictNotPosted: "verdict not posted: the reviewer ended without writing a verdict file" }]);
+  assert.deepEqual(cases, [{ kind: "verdict-not-posted", id: "verdict-not-posted:A11-10", ticket: "A11-10", what: "the reviewer of A11-10's pull request", why: "verdict not posted: the reviewer ended without writing a verdict file", since: null }]);
+});
+
+test("A11-461: a run working with a wait on the person's session is a wait from the time its worker declared it", () => {
+  const run = { key: "A11-11", keys: ["A11-11"], url: "https://linear.app/x/A11-11", pullRequests: [], ask: "run pnpm test on the host and read the result", at: NOW - 40 * MIN };
+  const cases = unroutedWaits(queueOf(), [run]);
+  assert.deepEqual(cases, [{ kind: "session-wait", id: "session-wait:A11-11", ticket: "A11-11", what: "A11-11 waits on the person's session", why: run.ask, since: NOW - 40 * MIN }]);
+});
+
+test("A11-461: an approved pull request with green checks, not in the merge queue, is a wait from the head's own stamp, stacked or not", () => {
+  const entry = { ticket: { key: "A11-12" }, phase: "finished", outcome: { kind: "ready-pr", prs: [{ repo: "agent-org", url: PULL }] }, pullStates: { [PULL]: "open" },
+    pullHeads: { [PULL]: { head: "a".repeat(40), approved: true, review: "approved", unmergedSince: NOW - 50 * MIN } } };
+  const [found] = only([entry]);
+  assert.deepEqual([found?.kind, found?.id, found?.since, found?.why], ["approved-unqueued", `approved-unqueued:${PULL}`, NOW - 50 * MIN, "it is not in the merge queue, and no auto-merge puts it there"]);
+});
+
+test("A11-461: an approved pull request that is armed and about to be queued is no wait, and neither is one that merged", () => {
+  const head = { head: "a".repeat(40), approved: true, review: "approved", unmergedSince: NOW - 50 * MIN };
+  const base = { ticket: { key: "A11-12" }, phase: "finished", outcome: { kind: "ready-pr", prs: [{ repo: "agent-org", url: PULL }] } };
+  const armed = { ...base, pullStates: { [PULL]: "open" }, pullHeads: { [PULL]: { ...head, notMerging: "auto-merge is on, but it is not in the merge queue" } } };
+  const merged = { ...base, pullStates: { [PULL]: "merged" }, pullHeads: { [PULL]: head } };
+  assert.deepEqual(only([armed, merged]), []);
+});
+
+test("A11-461: a queued ticket held for the files of a run with no pushed branch is a wait from when it began; one held by a run that pushed is not", () => {
+  const waiter = { ticket: { key: "A11-13" }, phase: "queued", paths: ["agent-org:src/a.ts"], waitSince: { on: "A11-14", since: NOW - 35 * MIN } };
+  const unpushed = { ticket: { key: "A11-14" }, phase: "running", paths: ["agent-org:src/a.ts"] };
+  assert.deepEqual(only([waiter, unpushed]).map(({ kind, id, since, why }) => [kind, id, since, why]),
+    [["held-by-unpushed-run", "held-by-unpushed-run:A11-13:A11-14", NOW - 35 * MIN, "A11-14's run holds the files and has no pushed branch"]]);
+  const pushed = { ...unpushed, pushed: { repo: "agent-org", head: "b".repeat(40) } };
+  assert.deepEqual(only([waiter, pushed]), []);
+});
+
+test("A11-461: a Needs-you card whose stop names no escalation item is a wait; one that names an item is routed and is not", () => {
+  const stop = { ticket: { key: "A11-15" }, phase: "finished", finishedAt: NOW - 90 * MIN, outcome: { kind: "needs-human", reason: "which of the two should I take?" } };
+  assert.deepEqual(only([stop]).map(({ kind, since, why }) => [kind, since, why]), [["needs-you-off-list", NOW - 90 * MIN, "which of the two should I take?"]]);
+  assert.deepEqual(only([{ ...stop, outcome: { ...stop.outcome, escalation: "outward" } }]), [], "a stop that names `outward` is on the list");
+  assert.equal(only([{ ...stop, outcome: { ...stop.outcome, escalation: "a-made-up-item" } }]).length, 1, "an id that is not on the list names none");
+});
+
+test("A11-461: a case fires only after MORE than thirty minutes, from its own start or else the sweep's first sight of it", () => {
+  const own: WaitCase = { kind: "session-wait", id: "own", ticket: "A", what: "a", why: "b", since: NOW - 30 * MIN };
+  const sight: WaitCase = { kind: "verdict-not-posted", id: "sight", ticket: "B", what: "a", why: "b", since: null };
+  assert.deepEqual(firingWaits([own, sight], { sight: NOW - 31 * MIN }, NOW).map(({ id }) => id), ["sight"], "exactly thirty minutes does not fire; 31 does");
+  assert.deepEqual(firingWaits([own], {}, NOW + 1).map(({ id, since }) => [id, since]), [["own", NOW - 30 * MIN]]);
+  assert.deepEqual(firingWaits([sight], {}, NOW), [], "a case the sweep has never seen is too new to count");
+});
