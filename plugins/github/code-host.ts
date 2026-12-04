@@ -36,10 +36,13 @@ import { pullsNamingAsync } from "./ticket-pulls.ts";
 import { openDependencyPulls } from "./dependency-pulls.ts";
 import { readReviewClaims, writeReviewClaim } from "./review-claims.ts";
 import { requestStackMergeAsync, stackMergeFactsOfAsync } from "./stack-merge.ts";
+// eslint-disable-next-line clean-code/no-duplication -- import list: the rule matches statement shape, and imports are not duplicated logic
+import { gitPatchId, PATCH_ID_TIMEOUT_MS, readEqualPatchApproval } from "./equal-patch-approval.ts";
 import { sweepRetargetsAsync } from "./stack-retarget.ts";
 import { updateBranchAsync } from "./update-branch.ts";
 import { closePullAsync, commentOnPullAsync } from "./close-pull.ts";
 import { armedReasonOf, armMergeOf, type ArmMergeSeams } from "./rows/arming.ts";
+// eslint-disable-next-line clean-code/no-duplication -- import list: the rule matches statement shape, and imports are not duplicated logic
 import { createRows, type RowsRunners } from "./rows/index.ts";
 import { gateRunner, runGhTogether } from "./rows/gate-runner.ts";
 import { answeringRunnerWith, asyncRunnerWith, runnerWith } from "./rows/runners.ts";
@@ -141,6 +144,7 @@ export function createCodeHost(rawDeps: PluginDeps, settle: ArmMergeSeams = {}, 
     sweepRetargets: (sweep) => writingAsync(sweep.urls.flatMap(repositoriesOf), () => sweepRetargetsAsync(sweep, ghAsync)),
     stackMergeFactsOf: (url) => stackMergeFactsOfAsync(url, ghAsync),
     requestStackMerge: (request) => writingAsync([request.repo], () => requestStackMergeAsync(request, ghAsync)),
+    readEqualPatchApproval: (url, head, reviewer) => readEqualPatchApproval(url, head, reviewer, ghAsync, gitPatchId((input) => deps.execAsync("git", ["patch-id", "--stable"], { input, timeoutMs: PATCH_ID_TIMEOUT_MS }))),
     readCiRun: (repository, runId) => readCiRunAsync(repository, runId, ghAsync),
     readBranchCi: (repository, branch, settled) => readBranchCi(repository, branch, settled, restAsync),
     readCheckLog: (detailsUrl) => readCheckLogAsync(detailsUrl, ghAsync, deps.log),

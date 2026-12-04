@@ -44,8 +44,11 @@ import { decisionsOf, hasDecisionsSection, unsupportedClaims } from "./ticket-de
 import { isPlanUnreadable, planDecisions, planStepSection } from "./pool-ticket-text.ts";
 // eslint-disable-next-line clean-code/no-duplication -- import list: the rule matches statement shape, and imports are not duplicated logic
 import { escalationList } from "./escalation.ts";
+// eslint-disable-next-line clean-code/no-duplication -- import list: the rule matches statement shape, and imports are not duplicated logic
 import { heldBy, recordRefusedRereview } from "./pool-standoff.ts";
 import { isRereviewComment } from "./standoff-words.ts";
+// eslint-disable-next-line clean-code/no-duplication -- import list: the rule matches statement shape, and imports are not duplicated logic
+import { carryEqualPatchApproval } from "./pool-equal-patch.ts";
 import type { Reply, Review } from "../plugins/contracts/code-host.ts";
 import type { ReviewBodyLine, ReviewBrief, ReviewClosing, ReviewerDialog, ReviewerRef, ReviewerReply } from "../plugins/contracts/reviewer.ts";
 import type { PullState } from "./source.ts";
@@ -648,7 +651,9 @@ async function lookAt(ctx: PoolContext, reviewer: ReviewerPort, url: string, giv
   const { head } = state;
   const key = `${url}@${head}`;
   const ref = { pr: url, head };
-  const posted = reviewPostedAt(state.reviews, head);
+  // An approval that stands at an equal patch of this head (a rebase onto main after the pull request below merged) is the head's verdict (A11-482): it is posted for every rule below, so no reviewer starts and none is owed a verdict.
+  const carried = await carryEqualPatchApproval(ctx, url, state, () => rememberReviewers(ctx));
+  const posted = carried || reviewPostedAt(state.reviews, head);
   // A refusal of an earlier head is over (A11-241), and so is one of a head whose review is posted, unless the reviewer blocked it: a re-review may yet be asked for, and its refusals count.
   const needsNoStart = posted && reviewVerdict(state.reviews, head) !== "not-convinced";
   if (forgetRefusalsExcept(ctx, url, needsNoStart ? null : key)) rememberReviewers(ctx);
@@ -675,10 +680,11 @@ async function lookAt(ctx: PoolContext, reviewer: ReviewerPort, url: string, giv
   const reviewing = await reviewer.live(ref);
   const unclaimed = unclaimedNoteOf(started, reviewing ? ctx.reviewerMemory.unclaimed.get(key) : undefined);
   // A reviewer started for this head with no review posted on it yet, or one re-reviewing a head its block stands on, may be stopped on a dialog (A11-221).
-  const mayShowDialog = reviewerStarted.has(key) && (!posted || reviewerRereviewed.has(key));
+  // A reviewer started before its head's approval was carried has no review of its own posted, so it is still helped past a dialog (A11-482).
+  const mayShowDialog = reviewerStarted.has(key) && (!reviewPostedAt(state.reviews, head) || reviewerRereviewed.has(key));
   const dialog = reviewing && mayShowDialog ? await stoppedDialog(ctx, reviewer, url, ref) : null;
   const read: PullRead = {
-    head, settled: state.settled, reviewing, verdict: reviewWordAt(state.reviews, head),
+    head, settled: state.settled, reviewing, verdict: reviewWordAt(state.reviews, head) ?? (carried ? "approved" : null),
     earlier: earlierReviewWord(state.reviews, head), refusal: started?.refusal ?? null, unposted, ...(tookOver === undefined ? {} : { tookOver }), ...(unclaimed === undefined ? {} : { unclaimed }),
     ...(dialog === null ? {} : { dialog }),
     ...(reviewing && reviewerRereviewed.has(key) && reviewVerdict(state.reviews, head) === "not-convinced" ? { rereview: true } : {}),
@@ -799,7 +805,7 @@ export async function startGreenReviewers(ctx: PoolContext): Promise<void> {
       const state = await codeHost.readReviewState(url);
       if (state === null) continue;
       const key = `${url}@${state.head}`;
-      const due = state.settled && !reviewPostedAt(state.reviews, state.head) && !reviewerStarted.has(key) && !refusedHeads.has(key);
+      const due = state.settled && !reviewPostedAt(state.reviews, state.head) && !reviewerStarted.has(key) && !refusedHeads.has(key) && !ctx.reviewerMemory.carried.has(key);
       if (due) await reviewPull(ctx, reviewer, url, { state, early: true });
     }
   }
@@ -873,7 +879,7 @@ export function pullReviewsOf(ctx: PoolContext): Record<string, string> {
 }
 
 /**
- * Drops what the pool remembers of a pull request: its `url@head` keys (started, resumed, re-posts, re-reviewed, looks) and any verdict still awaiting its close.
+ * Drops what the pool remembers of a pull request: its `url@head` keys (started, resumed, re-posts, re-reviewed, looks, carried approvals) and any verdict still awaiting its close.
  */
 function forgetPull(ctx: PoolContext, url: string): void {
   const { closing, reviewerDropped, reviewerReposts, reviewerRereviewed, reviewerResumed, reviewerStarted } = ctx;
@@ -891,6 +897,7 @@ function forgetPull(ctx: PoolContext, url: string): void {
     }
   }
   for (const key of [...closing.keys()]) if (ofPull(key)) closing.delete(key);
+  for (const key of [...ctx.reviewerMemory.carried.keys()]) if (ofPull(key)) ctx.reviewerMemory.carried.delete(key);
   rememberReviewers(ctx);
 }
 
@@ -908,7 +915,8 @@ export async function releaseReviewers(ctx: PoolContext): Promise<void> {
     if ("refusal" in answer) log(answer.refusal);
     if ("refusal" in answer || answer.state !== "busy") closing.delete(key);
   }
-  const pulls = new Set([...reviewerStarted, ...reviewerRereviewed].map((key) => key.slice(0, key.lastIndexOf("@"))));
+  // A pull request whose head carries an approval (A11-482) is retired too, so what is remembered of it goes when it merges.
+  const pulls = new Set([...reviewerStarted, ...reviewerRereviewed, ...ctx.reviewerMemory.carried.keys()].map((key) => key.slice(0, key.lastIndexOf("@"))));
   for (const url of await reviewer.listedPulls()) pulls.add(url);
   for (const url of pulls) {
     const state = await codeHost.readPullState(url);

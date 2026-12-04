@@ -171,7 +171,8 @@ const TODAYS_TEXT = {
 // A11-75 MOVED IT AGAIN, deliberately: the `pr:open`-only refusal of `gh pr create` skips a ticket-mode worker (`AGENT_ORG_TICKET` set), whose own
 // ticket hook decides the create. Same staleness, re-pinned.
 // A11-424 MOVED IT AGAIN, deliberately: the pacing clock uses monotonic uptime where available, with a portable millisecond date fallback, and drops future starts from a prior clock. Same staleness, re-pinned.
-const TODAYS_GH_WRAPPER = "1a93dd02ae06a178154b87668f5177e4285302ee3f3d7817b55955369e57fb83";
+// A11-482 MOVED IT AGAIN, deliberately: the read-cache store redirects stderr before its output file, so a cache folder the caller cannot write is skipped without a "cannot create" line. Same staleness, re-pinned.
+const TODAYS_GH_WRAPPER = "ab7e60a8973b3e9d6c89f90960a13324a794c786b95ad33e84247265be704a93";
 // #2896 MOVED THIS ONE, deliberately: the recorded host's header says `pnpm run host:install` / `pnpm run host:check` where it said `npm run`.
 const TODAYS_LEADS_LIST = "dbca070c4bb7934ff1e9cdc9505f9edee638d98fcff10963b18d5d3a743770a2";
 

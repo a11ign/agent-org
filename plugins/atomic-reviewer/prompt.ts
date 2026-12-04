@@ -33,6 +33,15 @@ export const IMPOSSIBLE_BEFORE_MERGE_RULE = "A Done-when line under the ticket's
   + "is treated as an After-merge line. Say so in your review: name the line, say why it cannot be met before merge, and say that you treat it as After merge. Do not block the pull request on it. "
   + "As for any After-merge line, check that the pull request says how that line will be run after merge and by whom. A pull request that says neither has a defect, and that line names it. That is the only finding you raise on such a line.";
 
+/**
+ * What a first review is told about the verdict door's refusal at an equal patch (A11-482), and where its verdict file goes. A stacked pull request rebased onto main after the one below it merged has a new head and the same patch:
+ * the door refuses a second APPROVE there (exit 3), and the board reads the standing approval from GitHub, records it for the head and asks the arm bot. The file goes at the top of the checkout because that is the one place the board
+ * reads a verdict file from (`verdictFileIn`), and the refused copy the door keeps beside it (A11-290) with it.
+ */
+export const EQUAL_PATCH_RULE = "Write your verdict file at the top of your checkout, never in `/tmp`: the board reads it only there. "
+  + "If the verdict door refuses with exit 3 because an APPROVED review stands at an equal patch (its message says \"approved at equal patch\"), the verdict is already the pull request's: "
+  + "post nothing, write no second verdict, and end your turn with the line `approved at equal patch`. The board records that approval for this head and asks the arm bot.";
+
 /** What the reviewer is told when it is given no Done-when: the pool holds no ticket for the pull request (one a person opened, or a run since removed), or the ticket has no such section. */
 export const NO_TICKET_LINE = "The board gave no Done-when for this pull request, so the pull request body and its `.acceptance/` file are the only copy of the contract you have.";
 
@@ -149,10 +158,10 @@ export const closedWorkWords = (closedWork: string | undefined): string => (clos
 const afterGateWords = (brief: Pick<ReviewBrief, "doneWhen" | "decisions" | "planDecisions" | "escalation" | "step" | "closing">, unrequiredRed: readonly string[] | undefined): string =>
   [unrequiredRedWords(unrequiredRed), decisionWords(brief.decisions), planDecisionWords(brief.planDecisions, brief.escalation), contractWords(brief), closingWords(brief.closing), CI_COST_RULE].filter((words) => words !== "").join("\n\n");
 
-/** What a first review and a reprompt are sent after the gate's own prompt: the checks left red, the contract (or the step), the CI cost rule (A11-261), then the closed work of the ticket's earlier pull requests and the rule that the body accounts for it (A11-249), the rule for a Before-merge line no branch can meet (A11-275) and the post-merge rule. */
+/** What a first review and a reprompt are sent after the gate's own prompt: the checks left red, the contract (or the step), the CI cost rule (A11-261), then the closed work of the ticket's earlier pull requests and the rule that the body accounts for it (A11-249), the verdict door's refusal at an equal patch and where the verdict file goes (A11-482), the rule for a Before-merge line no branch can meet (A11-275) and the post-merge rule. */
 export function reviewWords(gateWords: string, brief: ReviewBrief | undefined, unrequiredRed?: readonly string[]): string {
   const closed = closedWorkWords(brief?.closedWork);
-  return `${gateWords}\n\n${afterGateWords({ doneWhen: brief?.doneWhen ?? null, ...(brief?.decisions === undefined ? {} : { decisions: brief.decisions }), ...(brief?.planDecisions === undefined ? {} : { planDecisions: brief.planDecisions }), ...(brief?.escalation === undefined ? {} : { escalation: brief.escalation }), ...(brief?.step === undefined ? {} : { step: brief.step }), ...(brief?.closing === undefined ? {} : { closing: brief.closing }) }, unrequiredRed)}\n\n${closed === "" ? "" : `${closed}\n\n`}${IMPOSSIBLE_BEFORE_MERGE_RULE}\n\n${POST_MERGE_RULE}`;
+  return `${gateWords}\n\n${afterGateWords({ doneWhen: brief?.doneWhen ?? null, ...(brief?.decisions === undefined ? {} : { decisions: brief.decisions }), ...(brief?.planDecisions === undefined ? {} : { planDecisions: brief.planDecisions }), ...(brief?.escalation === undefined ? {} : { escalation: brief.escalation }), ...(brief?.step === undefined ? {} : { step: brief.step }), ...(brief?.closing === undefined ? {} : { closing: brief.closing }) }, unrequiredRed)}\n\n${closed === "" ? "" : `${closed}\n\n`}${EQUAL_PATCH_RULE}\n\n${IMPOSSIBLE_BEFORE_MERGE_RULE}\n\n${POST_MERGE_RULE}`;
 }
 
 /**

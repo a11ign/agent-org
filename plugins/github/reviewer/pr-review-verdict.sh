@@ -29,7 +29,8 @@
 #        3  REFUSED: the pull request already has a verdict at an equal patch (a11ign#3050) -- an APPROVED or CHANGES_REQUESTED review whose
 #           body opens `**Review of #<n> at ` and whose commit is the head or has the head's patch id; a review that opens any other way, such
 #           as a code owner's scoped approval, is not counted (a11ign#3087). Nothing was posted, and the
-#           message names the review that stands. A refusal that is wrong goes to `product-manager`, never to a second review.
+#           message names the review that stands. A refusal at an APPROVED review says "approved at equal patch": the board reads the approval from
+#           GitHub, records it as the head's verdict and asks the arm bot (A11-482), so the reviewer posts nothing more. Never a second review.
 #           THE REFUSED VERDICT FILE IS KEPT (A11-290): a copy named `refused-<file>` is left beside it, which the board reads, logs and comments on the pull request, so a re-review that stays not convinced is never lost.
 #           A CHANGES_REQUESTED posted while a check run failed at its commit, when none fails at the head, does not stand (a11ign#3199).
 #           EXACTLY ONE THING SUPERSEDES A STANDING REVIEW (agent-org#514, ceo's ruling on a11ign#4558): an APPROVE, over a standing
@@ -205,7 +206,7 @@ EXIT_UNDETERMINED=4
 # cannot undo is the wrong write. The reviewer runs the door again.
 undetermined() {
   echo "pr-review-verdict: could not tell whether #$n already has a review at this patch ($1); nothing was posted." \
-       "Run the door again, and if it keeps failing hand the row to product-manager." >&2
+       "Run the door again, and if it keeps failing, end your turn: the board retries the verdict file." >&2
   exit "$EXIT_UNDETERMINED"
 }
 
@@ -377,10 +378,17 @@ refuse_second_review() {
       echo "pr-review-verdict: superseding $state at $when ($url, commit ${commit:0:8}) with this APPROVE, which names it (agent-org#514)." >&2
       return 0
     fi
-    echo "pr-review-verdict: NOT POSTED. #$n already has a review at an equal patch: $state at $when ($url, commit ${commit:0:8}," \
-         "head ${PR_HEAD:0:8}). A second review at one patch is refused; the one exception is an APPROVE that names this account's" \
-         "own standing CHANGES_REQUESTED.$SUPERSEDE_HINT If this refusal is wrong, escalate to" \
-         "product-manager rather than posting again." >&2
+    # AN APPROVAL AT AN EQUAL PATCH IS THE HEAD'S VERDICT ALREADY (A11-482): a stacked pull request rebased onto main after the one below it merged has a new head and the same patch. The board reads that approval
+    # from GitHub itself and asks the arm bot, so the reviewer is told it is done, in the words the board's log uses.
+    if [[ "$state" == APPROVED ]]; then
+      echo "pr-review-verdict: NOT POSTED: approved at equal patch. #$n's APPROVED review at ${commit:0:8} (APPROVED at $when, $url) stands for head ${PR_HEAD:0:8};" \
+           "the board records it as this head's verdict and asks the arm bot. Post nothing more, and end your turn with the line \"approved at equal patch\"." >&2
+    else
+      echo "pr-review-verdict: NOT POSTED. #$n already has a review at an equal patch: $state at $when ($url, commit ${commit:0:8}," \
+           "head ${PR_HEAD:0:8}). A second review at one patch is refused; the one exception is an APPROVE that names this account's" \
+           "own standing CHANGES_REQUESTED.$SUPERSEDE_HINT Post nothing more, and leave your verdict file where it is: a refused" \
+           "copy is kept beside it (A11-290)." >&2
+    fi
     keep_refused_verdict
     exit "$EXIT_SECOND_REVIEW"
   done <<<"$reviews"

@@ -6,7 +6,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -290,4 +290,20 @@ test("agent-org#742: the same arguments from another directory keep their argume
   assert.notEqual(c[DIGEST_ARGV], a[DIGEST_ARGV], "two questions have two digests: a digest that is always the same would pass the line above and name nothing");
   assert.notEqual(b[DIGEST_KEY], a[DIGEST_KEY], "two entries");
   assert.match(b[0], /^miss-absent$/, "and the second was not served by the first's entry");
+});
+
+test("A11-482: a read cache this process cannot write is skipped in silence: the read is answered, and stderr has no `cannot create`", () => {
+  const h = host();
+  const cache = join(h.root, "read-only-cache");
+  mkdirSync(join(cache, "e"), { recursive: true });
+  chmodSync(join(cache, "e"), 0o555);
+  try {
+    const read = h.call({ A11Y_GH_READ_CACHE_DIR: cache }, "pr", "list", "--json", "number");
+    assert.equal(read.status, 0, read.stderr);
+    assert.equal(read.stdout, `${HIT}1\n`, "the read itself is unchanged");
+    assert.equal(read.stderr, "stderr-of-call-1\n", "only gh's own stderr: the failed store prints nothing");
+    assert.deepEqual(readdirSync(join(cache, "e")), [], "and nothing was stored");
+  } finally {
+    chmodSync(join(cache, "e"), 0o755);
+  }
 });
