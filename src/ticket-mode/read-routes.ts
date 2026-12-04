@@ -20,6 +20,7 @@ import type { ProblemOptions } from "./plugins.ts";
 import { queueEntryView, queueView, shownWriter, type QueueView } from "./queue-view.ts";
 export type { QueueEntryView, QueueListEntry, QueueView, RunDetailEntry } from "./queue-view.ts";
 import { interventionsView } from "./queue/interventions.ts";
+import { unroutedWaitsRoute } from "./unrouted-waits/state.ts";
 import { flakesPath, flakesViewOf } from "./flakes.ts";
 import { outcomesAnswer } from "./outcomes/route.ts";
 import { type Queue, type RunChoice, type WriterRun, writerStatus } from "./queue/queue-entries-and-outcomes.ts";
@@ -333,6 +334,8 @@ export async function readRoute(board: ReadBoard, method: string, path: string, 
   // The health number (A11-257): `/api/health` is the loop's (A11-282), so the person-interventions are their own route, beside the POST that records a fix.
   if (method === "GET" && path === "/api/interventions") return [200, interventionsView(store.get(), (board.now ?? Date.now)())];
   // The tests that flaked three times in seven days (A11-300), read from the flake log in the board's state: the chairman's session files a ticket for each.
+  // The health signal `unrouted-human-wait` (A11-461): the sweep's last reading, read from its file on this thread, so it is answered while the board thread is held.
+  if (method === "GET" && path === "/api/unrouted-waits") return unroutedWaitsRoute(paths.queuePath, method, path);
   if (method === "GET" && path === "/api/flakes") return [200, flakesViewOf(flakesPath(board.settings.stateDir), (board.now ?? Date.now)())];
   // The outcome rollups of a window (A11-430), by model and effort, repository and label, priced at the host file's prices as they are now.
   if (method === "GET" && path === "/api/outcomes") return outcomesAnswer({ stateDir: settings.stateDir, hostPath: paths.hostPath ?? hostFilePath(), now: (board.now ?? Date.now)() }, query);

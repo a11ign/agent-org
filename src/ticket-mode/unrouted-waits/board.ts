@@ -8,7 +8,6 @@ import type { TicketSource } from "../source.ts";
 import { unroutedWaitSweep, type WaitSweep } from "./sweep.ts";
 import { waitsPathOf } from "./state.ts";
 
-export { unroutedWaitsRoute } from "./state.ts";
 export type { WaitSweep } from "./sweep.ts";
 
 /** What the board gives the sweep: its queue, tracker, where its queue file and state directory are, and its clock. */
