@@ -6,7 +6,7 @@
   "type": "module",
   "agentOrg": {
     "concern": "tracker",
-    "contract": "1.9",
+    "contract": "1.10",
     "description": "Linear: where tickets are kept and read.",
     "setUp": "Linear connected as the tracker",
     "entry": "index.ts",
@@ -102,6 +102,21 @@
         "default": null,
         "explanation": "The state a planned ticket moves to once its plan is attached, if it has not started. A team with no state of that name keeps the ticket's state, and the board's log says so, because teams name their states differently.",
         "breaks": "A name the tracker lacks fails that move, not the plan.",
+        "edit": {
+          "editable": true,
+          "input": "text",
+          "applies": "board"
+        }
+      },
+      "ticketLabel": {
+        "key": "tickets.providers.tracker.ticketLabel",
+        "file": "host.json",
+        "group": "Tracker",
+        "type": "a label's name in the tracker",
+        "absent": "unset",
+        "default": null,
+        "explanation": "The label the board's MCP tool file_ticket adds to every ticket it files, such as \"Ticket mode\". The ticket's team, or the workspace, must have a label of that name.",
+        "breaks": "When it is unset, or names a label the team lacks, file_ticket is refused and files nothing.",
         "edit": {
           "editable": true,
           "input": "text",

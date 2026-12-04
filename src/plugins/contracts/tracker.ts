@@ -1,5 +1,5 @@
 // @ts-check
-// module: the tracker contract, version 1.8 -- ticket mode's `TicketSource`, and what a new-ticket run needs of the tracker (A11-158, A11-159)
+// module: the tracker contract, version 1.10 -- ticket mode's `TicketSource`, and what a new-ticket run needs of the tracker (A11-158, A11-159)
 //
 // A TYPE FILE, WITH TWO CONSTANTS: it imports nothing, so a plugin that implements it reaches no file of core. `TicketSource` is what the Linear plugin's `linearSource`
 // implements (`plugins/linear/linear.ts`), and NOT `TicketPort` of `src/ticket-port/port.ts`, which is the row-mode gate's tracker of GitHub issues.
@@ -12,6 +12,9 @@
 // 1.8 ADDS the optional `readComments`: every comment on a ticket, with its author and time, so a planner and a worker plan from the ticket's discussion and not its description alone. A comment can
 // correct or supersede the description, and a worker briefed without them re-raised a theory a later comment had ruled out. It is optional, so a 1.7 tracker still passes: the brief then says the board
 // could not give the comments, and points at the ticket.
+// 1.10 (A11-476) ADDS the optional `createTicket`, `setState` and `link`, and an optional `closed` to `search`: a person's session files a ticket, moves one to any state of its team, relates two (blocks,
+// related, duplicate) and finds a closed ticket, all through `agent-org mcp` and the board's routes, never a tracker client of its own. Each is optional, so a 1.9 tracker still passes: the board's route
+// refuses that write with a sentence naming the tracker, and its search reads open tickets only, as it did.
 // 1.9 (A11-378) ADDS the optional `projects`, `projectPage` and `search`: the Pick view is narrowed to one project a person picks, and reads only that project's open tickets, a page at a time,
 // instead of the whole workspace's for Anyone; and a person finds any open ticket of the workspace by key or by words, whoever holds it and whatever its project. All three are optional, so a
 // 1.8 tracker still passes: its Pick view lists as it did, with no project picker and no search beyond the list.
@@ -39,7 +42,7 @@
 // is told apart from "this instance ran it" (ADR A11-168-0001). Both are optional, so a 1.1 tracker still passes: a source without them has no claim to read, and no ticket is taken on its word.
 
 /** The tracker contract's version, `<major>.<minor>`: a minor only adds, and a major breaks (`src/plugins/version.ts`). */
-export const TRACKER_CONTRACT_VERSION = "1.9";
+export const TRACKER_CONTRACT_VERSION = "1.10";
 
 /**
  * A label on a ticket, and the GROUP it belongs to: the label above it, where the tracker nests labels, or `null` for a label that stands alone.
@@ -192,6 +195,19 @@ export type People = Readonly<{ people: readonly Readonly<{ id: string; name: st
 /** One page of a scope's tickets, and the cursor of the page after it, or `null` at the end. */
 export type ScopePage = Readonly<{ tickets: readonly Ticket[]; next: string | null }>;
 
+/** What `createTicket` files (contract 1.10): its title, its markdown description, its priority by the form's name, and the key of its parent or null. */
+export type NewTicket = Readonly<{ title: string; description: string; priority: Priority; parent: string | null }>;
+
+/** A ticket `createTicket` filed (contract 1.10): its key, its address, the team it was filed in and the label it was given. */
+export type FiledTicket = Readonly<{ key: string; url: string; team: string; label: string }>;
+
+/** How `link` relates two tickets (contract 1.10): `blocks` (the first blocks the second), `related`, or `duplicate` (the first is a duplicate of the second). */
+export const LINK_KINDS = ["blocks", "related", "duplicate"] as const;
+export type LinkKind = (typeof LINK_KINDS)[number];
+
+/** What `search` reads beyond its words (contract 1.10): `closed` includes completed, canceled and duplicate tickets. */
+export type SearchOptions = Readonly<{ closed?: boolean }>;
+
 /** A project the Pick view can be narrowed to (1.8): the tracker's id for it, and the name a ticket carries as its `project`. */
 export type TrackerProject = Readonly<{ id: string; name: string }>;
 
@@ -234,9 +250,25 @@ export interface TicketSource {
   projectPage?(project: string, after: string | null): Promise<ScopePage>;
   /**
    * The open tickets of the whole workspace that match `text`, by key or by words, whoever holds them and whatever their project, best first (1.8, A11-378). A bounded first page: a search is read,
-   * not paged through. Empty words find nothing. Throws when the tracker cannot be asked.
+   * not paged through. Empty words find nothing. With `closed: true` (contract 1.10) completed, canceled and duplicate tickets are found too. Throws when the tracker cannot be asked.
    */
-  search?(text: string): Promise<readonly Ticket[]>;
+  search?(text: string, options?: SearchOptions): Promise<readonly Ticket[]>;
+  /**
+   * File a new ticket (contract 1.10, A11-476), for a person's session through `agent-org mcp`; a run never reaches it. The team is the parent's, else the team `tickets.pick` names, else the workspace's only team;
+   * with none of those it throws a sentence that names `tickets.pick.team`. The ticket is given the instance's ticket label (the tracker block's `ticketLabel` setting): when that is unset, or the team has no label of
+   * that name, it throws a sentence that names the setting, and files nothing. Throws when the tracker refuses.
+   */
+  createTicket?(input: NewTicket): Promise<FiledTicket>;
+  /**
+   * Move the ticket to the state named `state` of its own team, whatever state it is in (contract 1.10, A11-476). A name the team has no state of throws a sentence that lists the team's state names. A ticket already in
+   * that state answers `{ from: state, to: state }` and nothing is written. Throws for a ticket the tracker has none of, and when the tracker refuses.
+   */
+  setState?(key: string, state: string): Promise<StateMove>;
+  /**
+   * Relate `key` to `other` (contract 1.10, A11-476): `blocks` records that `key` blocks `other` (the direction {@link addBlockers} writes), `related` that they are related, and `duplicate` that `key` is a duplicate
+   * of `other`. A relation the tracker already has answers `added: false` and writes nothing. Throws for a key the tracker has none of, and when the tracker refuses.
+   */
+  link?(key: string, other: string, kind: LinkKind): Promise<Readonly<{ added: boolean }>>;
   /** One ticket by key, or `null` when the tracker has none by that key. Throws when the tracker cannot be asked. */
   read(key: string): Promise<Ticket | null>;
   /**

@@ -219,11 +219,28 @@ function matchesFilters(found: FoundTicket, filters: Readonly<{ state?: string; 
 
 const FOUND_TICKETS: TrimmableList = { path: [], drop: "back", get: () => "search_tickets with a narrower query, or with the state, project or assignee filters" };
 
-/** `search_tickets(query, filters?)`: the board's search, narrowed by the filters, with whether each ticket has a run on the board. */
+/**
+ * The open matches, then the closed search's matches that are not among them (A11-476). The closed search is a bounded first page that closed tickets can fill, so it alone could crowd out the open
+ * tickets a named state such as Todo keeps: the open search is read too, as it always was.
+ */
+async function openThenClosed(board: ReadDeps["board"], query: string): Promise<readonly FoundTicket[]> {
+  const [open, closed] = await Promise.all([readSearch(board, query), readSearch(board, query, { closed: true })]);
+  const seen = new Set(open.map(({ key }) => key));
+  return [...open, ...closed.filter(({ key }) => !seen.has(key))];
+}
+
+/** The state `search_tickets` is asked with that keeps every ticket, closed ones included (A11-476). */
+const ANY_STATE = "any";
+
+/**
+ * `search_tickets(query, filters?)`: the board's search, narrowed by the filters, with whether each ticket has a run on the board. With no state it reads open tickets only; `state: "any"` reads closed ones too and
+ * keeps every state; any other state reads closed ones too and keeps the tickets in that state, so a closed state such as Done can be named (A11-476).
+ */
 async function searchTickets(deps: ReadDeps, args: Args): Promise<ToolAnswer> {
   const query = textArg(args, "query");
-  const filters = { state: optionalText(args, "state"), project: optionalText(args, "project"), assignee: optionalText(args, "assignee") };
-  const [found, queue] = await Promise.all([readSearch(deps.board, query), settled(readQueue(deps.board))]);
+  const state = optionalText(args, "state");
+  const filters = { state: state?.trim().toLowerCase() === ANY_STATE ? undefined : state, project: optionalText(args, "project"), assignee: optionalText(args, "assignee") };
+  const [found, queue] = await Promise.all([state === undefined ? readSearch(deps.board, query) : openThenClosed(deps.board, query), settled(readQueue(deps.board))]);
   const shown = found.filter((each) => matchesFilters(each, filters));
   if (wantsDetail(args)) return { text: detailText(shown, [FOUND_TICKETS], "search_tickets with a narrower query") };
   const onBoard = (key: string): string => {
@@ -269,10 +286,12 @@ export function readTools(deps: ReadDeps): Tool[] {
       description: "Everything on the board to act on, most urgent first: session asks, Needs-you cards, crashed runs and the tickets they hold, approved pull requests stuck out of the merge queue, a board that starts nothing it could, and open pull requests that conflict or are red. Each item names the tool that acts on it." }, needsAttention),
     readTool(deps, { name: "ticket", title: "Ticket", inputSchema: objectSchema({ key: KEY_SCHEMA, detail: DETAIL_SCHEMA }, ["key"]),
       description: "One run on the board: its phase, status, outcome, plan step, card line, blockers, each pull request with its state, review and checks, and the last 10 run-log events." }, ticket),
-    readTool(deps, { name: "search_tickets", title: "Search tickets", inputSchema: objectSchema({ query: { type: "string", description: "words to search the tracker's open tickets for" },
-      state: { type: "string", description: "keep tickets whose state contains this" }, project: { type: "string", description: "keep tickets whose project contains this" },
+    readTool(deps, { name: "search_tickets", title: "Search tickets", inputSchema: objectSchema({ query: { type: "string", description: "words to search the tracker's tickets for" },
+      state: { type: "string", description: "\"any\" to include closed tickets (completed, canceled, duplicate) in every state; another value, such as \"Done\", includes closed tickets and keeps those whose state contains it; left out, open tickets only" },
+      project: { type: "string", description: "keep tickets whose project contains this" },
       assignee: { type: "string", description: "keep tickets whose assignee's name contains this" }, detail: DETAIL_SCHEMA }, ["query"]),
-      description: "Search the workspace's open tickets through the board (the board's /api/search), with each ticket's state and whether it has a run on the board. With detail: true the answer is the list of tickets, or `{ items, omitted }` when it is trimmed to fit." }, searchTickets),
+      description: "Search the workspace's tickets through the board (the board's /api/search): open ones only, unless state is given (state: \"any\" includes closed ones, to check whether work was already done). Answers each ticket's state and whether it has a run on the board. "
+        + "With detail: true the answer is the list of tickets, or `{ items, omitted }` when it is trimmed to fit." }, searchTickets),
     readTool(deps, { name: "run_log", title: "Run log", inputSchema: objectSchema({ key: KEY_SCHEMA, since: timeSchema("only events after this"), until: timeSchema("only events at or before this"), detail: DETAIL_SCHEMA }, ["key"]),
       description: "A run's log on the board, newest last, after `since` and up to `until` when they are given. With detail: true the answer is the list of events, or `{ items, omitted }` when it is trimmed to fit, oldest dropped first." }, runLog),
   ];

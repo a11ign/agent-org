@@ -8,7 +8,7 @@ import { pullLabel } from "../ticket-mode/board-view/pull-label.ts";
 import { runStatus } from "../ticket-mode/board-view/pull-status-and-notes.ts";
 import type { DecisionWritten } from "../ticket-mode/decision-route.ts";
 import { openPulls } from "../ticket-mode/board-view/view-types-and-filters.ts";
-import { type Args, CONFIRM_SCHEMA, KEY_SCHEMA, keyArg, keysArg, objectSchema, optionalFlag, optionalText, textArg } from "./args.ts";
+import { type Args, CONFIRM_SCHEMA, confirmRefusal, KEY_SCHEMA, keyArg, keysArg, objectSchema, optionalFlag, optionalText, textArg } from "./args.ts";
 import type { BoardClient } from "./board-client.ts";
 import { entryOf, type QueueRead, readAsks, readConfig, readEntry } from "./board-reads.ts";
 import { oneLine } from "./cap.ts";
@@ -25,11 +25,6 @@ function phaseAfter(queue: unknown, key: string): string {
   if (read === null || !Array.isArray(read?.entries)) return "";
   const entry = entryOf(read, key);
   return entry === undefined ? `; ${key} is no longer on the board` : `; ${key} is now ${entry.phase} (${runStatus(entry, read.entries)})`;
-}
-
-/** The refusal of an action that needs `confirm: true` and was not given it, or null when it was. PURE. */
-function confirmRefusal(args: Args, what: string): ToolAnswer | null {
-  return optionalFlag(args, "confirm") === true ? null : refused(`refused: ${what} needs confirm: true, so it is never done by a default or a guess`);
 }
 
 /** A run action the page's button sends: `POST /api/queue/<key>/<verb>`, answered with the run's phase after it. */
@@ -103,7 +98,7 @@ async function addDecision(deps: ActionDeps, args: Args): Promise<ToolAnswer> {
 }
 
 /** An action whose every failure is the board's own sentence, answered as a refusal. */
-function actionTool(spec: Omit<Tool, "call">, run: (args: Args) => Promise<ToolAnswer>): Tool {
+export function actionTool(spec: Omit<Tool, "call">, run: (args: Args) => Promise<ToolAnswer>): Tool {
   return { ...spec, call: (args) => answerOrRefusal(() => run(args)) };
 }
 

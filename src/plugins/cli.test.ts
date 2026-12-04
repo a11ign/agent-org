@@ -79,9 +79,9 @@ test("`plugin list` shows each concern in order with the plugin enabled for it, 
   assert.match(out, /^ {2}fake-exposure +available +contract 1\.2 +fake/m, "the exposure's unserve names the caller's loopback port since A11-279");
   assert.match(out, /^ {2}slack +enabled +contract 1\.1 +plugins\/slack$/m, "the publisher is a bundled package since A11-161");
   assert.match(out, /^ {2}atomic +available +contract 2\.0 +plugins\/atomic-reviewer$/m, "and so is the reviewer, whose folder is not its name");
-  assert.match(out, /^ {2}fake-tracker +available +contract 1\.9 +fake/m);
+  assert.match(out, /^ {2}fake-tracker +available +contract 1\.10 +fake/m);
   assert.match(out, /^ {2}fake-codeHost +available +contract 4\.2 +fake/m);
-  assert.match(out, /^ {2}linear +enabled +contract 1\.9 +plugins\/linear$/m);
+  assert.match(out, /^ {2}linear +enabled +contract 1\.10 +plugins\/linear$/m);
   assert.match(out, /^ {2}github +enabled +contract 4\.2 +plugins\/github$/m, "the code host is the bundled github, enabled by the default");
   assert.match(out, /^ {2}local +available +contract 1\.1 +plugins\/local$/m, "local is a bundled plugin since A11-162");
   assert.match(out, /^ {2}tailscale +enabled +contract 1\.2 +plugins\/tailscale$/m);
@@ -208,7 +208,7 @@ test("config shows a plugin's settings, a key file by its path, and reads no fil
   assert.match(out, /^tickets\.providers\.tracker\.key: \{"path":"\/nonexistent\/linear\.key"\}$/m);
   assert.match(out, /^tickets\.providers\.tracker\.workingState: not set$/m);
   assert.equal((await host.run("config", "linear", "workingState")).out, "tickets.providers.tracker.workingState: not set");
-  assert.equal((await host.run("config", "linear", "port")).err, "agent-org plugin: port is not a setting of linear: its settings are key, connectors, workingState, plannedState, takenStates");
+  assert.equal((await host.run("config", "linear", "port")).err, "agent-org plugin: port is not a setting of linear: its settings are key, connectors, workingState, plannedState, ticketLabel, takenStates");
 });
 
 test("config sets and unsets a setting through the same path, and the reader refuses a setting the plugin does not declare", async () => {
