@@ -15,16 +15,19 @@ export const REACH = 20;
 /** The clock the pages are drawn at, so the ages and times a capture shows are the same on every run. */
 export const FROZEN_AT = Date.UTC(2026, 10, 9, 9, 0, 0);
 
-/** Runs `make` as if it were `FROZEN_AT`, so a stand's times are counted from the time the page is drawn at. */
-export function atFrozenTime<T>(make: () => T): T {
+/** Runs `make` as if it were `at`: `Date.now` answers `at` until `make` returns, so for an async `make` only the part before its first `await` is at `at`. */
+export function atTime<T>(at: number, make: () => T): T {
   const real = Date.now;
-  Date.now = () => FROZEN_AT;
+  Date.now = () => at;
   try {
     return make();
   } finally {
     Date.now = real;
   }
 }
+
+/** Runs `make` as if it were `FROZEN_AT`, so a stand's times are counted from the time the page is drawn at. */
+export const atFrozenTime = <T>(make: () => T): T => atTime(FROZEN_AT, make);
 
 export type Opened = Readonly<{ page: Page; context: BrowserContext }>;
 type OpenOptions = Options & Readonly<{ touch?: boolean; ready?: (page: Page) => Promise<unknown> }>;

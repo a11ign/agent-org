@@ -23,8 +23,11 @@ function crashed(key: string, title: string, startedAgo: number): RunFields {
   };
 }
 
-/** The runs: the Runs board's nine named ones (one planning and two at work, so three running, one ready to merge, five completed) and two that failed. */
-export const RESPONSIVE_RUNS: readonly RunFields[] = [
+/**
+ * The runs: the Runs board's nine named ones (one planning and two at work, so three running, one ready to merge, five completed) and two that failed. Made when the stand is, so their times count
+ * back from the clock the stand is made at, as the page's does (A11-458): made once at import, they counted from the real clock while the page drew them at a frozen one.
+ */
+export const responsiveRuns = (): readonly RunFields[] => [
   ...boardRuns().slice(0, 9),
   crashed("A11-176", "The publish run posts twice when the channel answers slowly", 2 * 60 * MINUTE),
   crashed("A11-175", "fleet:status reads three worktree hashes on a split fleet", 3 * 60 * MINUTE),
@@ -35,8 +38,8 @@ export const DETAIL_KEY = "A11-183";
 
 const finished = (fields: Partial<Run>, minutesAgo: number): Run => ({ ...RUNS.done, ...fields, finishedAt: Date.now() - minutesAgo * MINUTE }) as Run;
 
-/** The finished requests the bell counts: two Done and one Failed. */
-const NOTIFIED: readonly Run[] = [
+/** The finished requests the bell counts: two Done and one Failed. Made when the stand is, as `responsiveRuns` are. */
+const notified = (): readonly Run[] => [
   finished({ id: "n1", request: "Follow-up to A11-179: its after-merge check failed. The check: on the next board release, a run whose pull request is unreviewed or red no longer reads Ready to merge." }, 14),
   finished({ id: "n2", request: "Follow-up to A11-199: its after-merge check failed." }, 60),
   { ...RUNS.failed, id: "n3", failure: "A11-314 could not be read from the tracker: fetch failed", finishedAt: Date.now() - 120 * MINUTE } as Run,
@@ -53,10 +56,10 @@ export type Options = Readonly<{ paused?: boolean; link?: Link; suggestion?: Sug
  * instance is `personal` alone, an SSH connection whose queue read fails while the link is down.
  */
 export function responsiveStand({ paused = false, link, suggestion }: Options = {}): Stand {
-  const board = writingStand({ runs: NOTIFIED, config: { search: true } as never });
+  const board = writingStand({ runs: notified(), config: { search: true } as never });
   const personal = board.instances?.personal as InstanceAnswers;
   const tickets = personal.tickets ?? [];
-  const queue = queueWith(RESPONSIVE_RUNS, { paused }) as QueueView;
+  const queue = queueWith(responsiveRuns(), { paused }) as QueueView;
   const instance: InstanceAnswers = { ...personal, queue, search: (text) => tickets.filter(({ key, title }) => `${key} ${title}`.toLowerCase().includes(text.toLowerCase())).slice(0, 8),
     ...(suggestion === undefined ? {} : { suggestion: () => ({ suggestion }) }) };
   if (link !== undefined) {
