@@ -27,7 +27,7 @@ function requestRefusal(body: Readonly<Record<string, unknown>>): string | null 
 }
 
 /** The first line of what an error says. PURE. */
-const firstLine = (err: unknown): string => String((err as Error)?.message ?? err).split("\n")[0];
+export const firstLine = (err: unknown): string => String((err as Error)?.message ?? err).split("\n")[0];
 
 /** Append `text` to `key`'s Decisions, read fresh from the tracker; a decision that is already the latest entry is not written again. Answers the status and what was done or why not. */
 async function writeDecision(deps: DecisionDeps, key: string, given: Readonly<{ text: string; who?: string }>): Promise<[number, unknown]> {
@@ -53,16 +53,24 @@ async function writeDecision(deps: DecisionDeps, key: string, given: Readonly<{ 
 }
 
 /**
+ * Append the decision `given` to `key`'s Decisions, holding the ticket's Decisions lock (`decisions-lock.ts`) for the read and the write: the one way a route that records a person's decision before it acts writes it
+ * (this route, and A11-476's state and link routes). A ticket whose Decisions another write holds is a 409; otherwise as {@link decisionRoute} answers.
+ */
+export async function recordDecision(deps: DecisionDeps, key: string, given: Readonly<{ text: string; who?: string }>): Promise<[number, unknown]> {
+  if (!holdDecisions(key)) return [409, { error: DECISIONS_BUSY(key) }];
+  try {
+    return await writeDecision(deps, key, given);
+  } finally {
+    releaseDecisions(key);
+  }
+}
+
+/**
  * `POST /api/queue/<KEY>/decision` with `{ text, who? }`: the decision appended to the ticket's Decisions under `## Decisions (<who>, <date>)`, `who` defaulting to the tracker's name for the key's person. A malformed
  * request or a tracker that cannot edit text is a 400, a ticket the tracker does not have a 404, a tracker that cannot be read a 503, a decision for a ticket while another decision or an answer for it is being written (`decisions-lock.ts`) a 409, and a write the tracker refuses a 502.
  */
 export async function decisionRoute(deps: DecisionDeps, key: string, body: Readonly<Record<string, unknown>>): Promise<[number, unknown]> {
   const refusal = requestRefusal(body);
   if (refusal !== null) return [400, { error: refusal }];
-  if (!holdDecisions(key)) return [409, { error: DECISIONS_BUSY(key) }];
-  try {
-    return await writeDecision(deps, key, { text: body.text as string, ...(typeof body.who === "string" ? { who: body.who } : {}) });
-  } finally {
-    releaseDecisions(key);
-  }
+  return recordDecision(deps, key, { text: body.text as string, ...(typeof body.who === "string" ? { who: body.who } : {}) });
 }

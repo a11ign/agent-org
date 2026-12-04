@@ -1323,6 +1323,23 @@ test("A11-378: /api/search answers the tracker's matches, and a match can be que
   assert.equal((await board(4747, {}, {}, onDemand()).api("GET", "/api/search", {}, new URLSearchParams("q=x")))[0], 404, "a tracker that cannot search is not asked");
 });
 
+test("A11-476: /api/search with closed=1 asks the tracker for closed tickets too, and without it for open ones only", async () => {
+  const asked: unknown[] = [];
+  const b = board(4747, {}, {}, byProject({ search: async (text, options) => { asked.push(options); return [ticket(`found-${text}`)]; } }));
+  assert.equal((await b.api("GET", "/api/search", {}, new URLSearchParams("q=x&closed=1")))[0], 200);
+  assert.equal((await b.api("GET", "/api/search", {}, new URLSearchParams("q=x")))[0], 200);
+  assert.deepEqual(asked, [{ closed: true }, {}]);
+});
+
+test("A11-476: the board serves the tracker write routes through its tracker source, and refuses one without confirm", async () => {
+  const tracker = createFakeTracker([ticket("NBF-1")]);
+  const b = board(4747, {}, {}, tracker);
+  assert.deepEqual(await b.api("POST", "/api/tracker/NBF-1/comment", { body: "Checked.", confirm: true }), [200, { key: "NBF-1" }]);
+  assert.deepEqual(tracker.comments, [{ key: "NBF-1", text: "Checked." }]);
+  assert.equal((await b.api("POST", "/api/tracker/NBF-1/comment", { body: "Again." }))[0], 400);
+  assert.equal(tracker.comments.length, 1);
+});
+
 test("preflight: the queue the page reads says why runs are held, in every answer that carries the queue, and null while none is", async () => {
   const b = board();
   const [, calm] = await b.api("GET", "/api/queue", {}) as [number, any];
@@ -1516,7 +1533,7 @@ test("A11-163: GET /api/plugins answers every concern in order with each plugin'
   assert.equal(status, 200);
   assert.deepEqual(view.concerns.map(({ concern }) => concern), ["tracker", "codeHost", "publisher", "reviewer", "exposure", "messaging"]);
   assert.deepEqual(["linear", "github", "tailscale", "local", "slack"].map((name) => { const e = entryOf(view, name); return [name, e.version, e.contract, e.state]; }),
-    [["linear", "v1.2.3", "1.9", "enabled"], ["github", "v1.2.3", "4.2", "enabled"], ["tailscale", "v1.2.3", "1.2", "enabled"], ["local", "v1.2.3", "1.1", "not installed"], ["slack", "v1.2.3", "1.1", "not installed"]]);
+    [["linear", "v1.2.3", "1.10", "enabled"], ["github", "v1.2.3", "4.2", "enabled"], ["tailscale", "v1.2.3", "1.2", "enabled"], ["local", "v1.2.3", "1.1", "not installed"], ["slack", "v1.2.3", "1.1", "not installed"]]);
   assert.equal(view.concerns.find(({ concern }) => concern === "publisher")?.empty?.text, "None");
   assert.deepEqual(Object.keys(view.bases).sort(), ["host.json"], "this machine declares no project, so only the host file has a base");
   assert.equal(view.note, null);

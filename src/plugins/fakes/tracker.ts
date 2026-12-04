@@ -6,7 +6,7 @@
 // its own object, which is a `TicketSource` too.
 import { writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
-import { DEFAULT_KEYWORDS, type Assignee, type AutomaticCompletionUndo, type Blocker, type People, type PullState, type ScopePage, type StateMove, type Ticket, type TicketComment, type TicketSource, type TrackerWriting } from "../contracts/tracker.ts";
+import { DEFAULT_KEYWORDS, type Assignee, type AutomaticCompletionUndo, type Blocker, type FiledTicket, type LinkKind, type NewTicket, type People, type PullState, type ScopePage, type StateMove, type Ticket, type TicketComment, type TicketSource, type TrackerWriting } from "../contracts/tracker.ts";
 
 /**
  * What the fake declares a new-ticket run files with (contract 1.1): tools of an `mcp__fake__` server, the numbers the contract names, and refusals worded like a real tracker's.
@@ -27,6 +27,21 @@ export const FAKE_TRACKER_WRITING: TrackerWriting = Object.freeze({
   readTools: ["mcp__fake__get_ticket"],
   briefNote: "Use the `mcp__fake__` tools.",
 });
+
+/**
+ * What the fake files a ticket with (contract 1.10): the instance's ticket label (the tracker block's `ticketLabel`, or null when it is unset), the team `tickets.pick` names (or null), the workspace's teams,
+ * and the labels each team has. A test changes them with `setFiling`.
+ */
+export type FakeFiling = { ticketLabel: string | null; pickTeam: string | null; teams: string[]; labels: Record<string, string[]> };
+
+/** The states every team of the fake has, by name, with the type the tracker gives each (contract 1.10's `setState` moves by name). */
+export const FAKE_STATES: readonly Readonly<{ name: string; type: string }>[] = Object.freeze([
+  { name: "Backlog", type: "backlog" }, { name: "Todo", type: "unstarted" }, { name: "In Progress", type: "started" },
+  { name: "Done", type: "completed" }, { name: "Canceled", type: "canceled" }, { name: "Duplicate", type: "duplicate" },
+]);
+
+/** A relation `link` recorded (contract 1.10): from the ticket it was asked on, to the other, of a kind. */
+export type FakeRelation = Readonly<{ key: string; other: string; kind: LinkKind }>;
 
 /** Who moved a ticket into its completed state, and the state it left (A11-178): what the fake's `undoAutomaticCompletion` reads, as the tracker's history is read. */
 type Completion = { by: "integration" | "person"; from: string; fromType: string };
@@ -68,12 +83,14 @@ function completeBy(entry: Held, by: Completion["by"]): void {
 /** The project picker's reads (contract 1.9): the projects the open tickets are in, a project's open tickets as one page, and a search of the open tickets by key or by words of the title. */
 function projectReadsOf(held: Tickets): Pick<TicketSource, "projects" | "projectPage" | "search"> {
   const open = (): Ticket[] => [...held.values()].filter(isOpen).map(({ ticket }) => ticket);
+  const every = (): Ticket[] => [...held.values()].map(({ ticket }) => ticket);
   return {
     projects: async () => [...new Set(open().flatMap(({ project }) => (project === null ? [] : [project])))].sort().map((name) => ({ id: `project-${name}`, name })),
     projectPage: async (project, after) => ({ tickets: after === null ? open().filter((ticket) => ticket.project === project) : [], next: null }),
-    async search(text) {
+    // With `closed: true` (contract 1.10) a completed, canceled or duplicate ticket is found too.
+    async search(text, options = {}) {
       const term = text.trim().toLowerCase();
-      return term === "" ? [] : open().filter(({ key, title }) => key.toLowerCase() === term || title.toLowerCase().includes(term));
+      return term === "" ? [] : (options.closed === true ? every() : open()).filter(({ key, title }) => key.toLowerCase() === term || title.toLowerCase().includes(term));
     },
   };
 }
@@ -193,14 +210,66 @@ function writesOf(held: Tickets, comments: { key: string; text: string }[], clai
   };
 }
 
+/** The team a new ticket is filed in: the parent's, else `tickets.pick`'s, else the workspace's only team. THROWS the sentence Linear's does when none is left. */
+function teamFor(held: Tickets, filing: FakeFiling, parent: string | null): string {
+  if (parent !== null) return heldOf(held, parent).ticket.team;
+  if (filing.pickTeam !== null) return filing.pickTeam;
+  if (filing.teams.length === 1) return filing.teams[0];
+  throw new Error(`the ticket has no parent, tickets.pick names no team, and the workspace has ${filing.teams.length} teams: give a parent, or set tickets.pick.team`);
+}
+
+/** The label a new ticket in `team` is given. THROWS the sentence Linear's does when the setting is unset or the team has no such label. */
+function labelFor(filing: FakeFiling, team: string): string {
+  const label = filing.ticketLabel;
+  if (label === null) throw new Error("tickets.providers.tracker.ticketLabel is not set, so the ticket would have no ticket label: set it to the label tickets are filed with, such as Ticket mode");
+  if (!(filing.labels[team] ?? []).includes(label)) throw new Error(`team ${team} has no label named ${label} (tickets.providers.tracker.ticketLabel): nothing was filed`);
+  return label;
+}
+
+/** Contract 1.10's writes: file a ticket, move one to any state by name, and relate two. Each refuses as Linear's does and writes nothing when it refuses. */
+function filingOf(held: Tickets, filing: FakeFiling, relations: FakeRelation[], hold: (ticket: Ticket) => void): Pick<TicketSource, "createTicket" | "setState" | "link"> {
+  let next = 1;
+  return {
+    async createTicket(input: NewTicket): Promise<FiledTicket> {
+      const team = teamFor(held, filing, input.parent);
+      const label = labelFor(filing, team);
+      // The next number no ticket holds, so a filed ticket never replaces a seeded one.
+      while (held.has(`FAKE-${next}`)) next += 1;
+      const key = `FAKE-${next}`;
+      next += 1;
+      hold(fakeTicket(key, { title: input.title, description: input.description, team, parent: input.parent, priority: FAKE_TRACKER_WRITING.priorities[input.priority], labels: [{ name: label, group: null }] }));
+      return { key, url: `https://tracker.example.invalid/${key}`, team, label };
+    },
+    async setState(key, state): Promise<StateMove> {
+      const entry = heldOf(held, key);
+      const target = FAKE_STATES.find(({ name }) => name === state);
+      if (target === undefined) throw new Error(`${key}'s team has no state named ${state}: its states are ${FAKE_STATES.map(({ name }) => name).join(", ")}`);
+      const from = entry.ticket.status;
+      if (from !== state) setStatus(entry, target.name, target.type);
+      return { from, to: state };
+    },
+    async link(key, other, kind) {
+      heldOf(held, key);
+      const blocked = heldOf(held, other);
+      if (relations.some((relation) => relation.key === key && relation.other === other && relation.kind === kind)) return { added: false };
+      relations.push({ key, other, kind });
+      // "key blocks other" is read back as other's blocker, as `addBlockers` records it.
+      if (kind === "blocks" && !blocked.blockedBy.includes(key)) blocked.blockedBy.push(key);
+      return { added: true };
+    },
+  };
+}
+
 export function createFakeTracker(seed: readonly Ticket[] = []) {
   const held: Tickets = new Map();
   const comments: { key: string; text: string }[] = [];
   const calls: string[] = [];
   const claimed: { key: string; claimant: string }[] = [];
+  const relations: FakeRelation[] = [];
+  const filing: FakeFiling = { ticketLabel: "Ticket mode", pickTeam: null, teams: ["FAKE"], labels: { FAKE: ["Ticket mode"] } };
   const hold = (ticket: Ticket) => held.set(ticket.key, { ticket, statusType: ticket.statusType ?? "unstarted", blockedBy: [], pulls: {}, titles: {}, files: [], discussion: [] });
   seed.forEach(hold);
-  const source: TicketSource = { ...readsOf(held, calls, comments), ...projectReadsOf(held), ...writesOf(held, comments, claimed), keywords: DEFAULT_KEYWORDS };
+  const source: TicketSource = { ...readsOf(held, calls, comments), ...projectReadsOf(held), ...writesOf(held, comments, claimed), ...filingOf(held, filing, relations, hold), keywords: DEFAULT_KEYWORDS };
   return Object.assign(source, {
     /** Add a ticket, or replace the one with its key. */
     seed: hold,
@@ -227,6 +296,12 @@ export function createFakeTracker(seed: readonly Ticket[] = []) {
     setClaimant(key: string, claimant: string | undefined) {
       heldOf(held, key).claimant = claimant;
     },
+    /** Change what tickets are filed with (contract 1.10): the ticket label setting, `tickets.pick`'s team, the workspace's teams and each team's labels. */
+    setFiling(change: Partial<FakeFiling>) {
+      Object.assign(filing, change);
+    },
+    /** Every relation `link` recorded, in order: a relation already recorded is not recorded again. */
+    relations,
     comments,
     /** Every claim the fake wrote, in order: a `claim` that found its claimant already the latest writes none. */
     claimed,
