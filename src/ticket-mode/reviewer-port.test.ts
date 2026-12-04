@@ -15,7 +15,7 @@ import { INSIDE, type DoorRun } from "../review-trust.ts";
 import { REPO } from "../project-identity.ts";
 import { runActions, runStatus } from "./board-view/pull-status-and-notes.ts";
 import { createPool, herdrName, ticketDir } from "./pool.ts";
-import { REVIEWER_LOGIN, earlierReviewWord, gateReviewJudge, loadReviewerGate, readReviewerMemory, cloneKeyForRepository, reviewedRepositoriesOf, warmOrigins, reviewWordAt, writeReviewerMemory, type ReviewerPort, type ReviewerRef } from "./reviewer-port.ts";
+import { REVIEWER_LOGIN, earlierReviewWord, gateReviewJudge, loadReviewerGate, noReviewerMemory, readReviewerMemory, cloneKeyForRepository, reviewedRepositoriesOf, warmOrigins, reviewWordAt, writeReviewerMemory, type ReviewerPort, type ReviewerRef } from "./reviewer-port.ts";
 import { emptyQueue } from "./queue.ts";
 import { enqueue, type Queue } from "./queue/queue-entries-and-outcomes.ts";
 import { pauseQueue, resumeQueue } from "./queue/queue-transitions.ts";
@@ -193,18 +193,18 @@ test("a not-convinced verdict resumes the same worker for a round with the revie
 test("the re-posts a pool remembers are kept on disk, and a memory file from before them reads with none", () => {
   const path = join(tmpDir("reviewer-memory-"), "reviewers.json");
   const memory = { heads: new Map([["reviewer-7", "h1"]]), started: new Set([`${PR_URL}@h1`]), resumed: new Set<string>(),
-    reposts: new Map([[`${PR_URL}@h1`, { attempts: 2, reason: "no key" }]]), rereviewed: new Set([`${PR_URL}@h1`]), seen: new Map<string, number>(), unclaimed: new Map<string, string>(), looks: new Map<string, { at: number; body: string }>(), refusals: new Map<string, { reason: string; count: number }>() };
+    reposts: new Map([[`${PR_URL}@h1`, { attempts: 2, reason: "no key" }]]), rereviewed: new Set([`${PR_URL}@h1`]), seen: new Map<string, number>(), unclaimed: new Map<string, string>(), looks: new Map<string, { at: number; body: string }>(), refusals: new Map<string, { reason: string; count: number }>(), carried: new Map() };
   writeReviewerMemory(path, memory);
   assert.deepEqual(readReviewerMemory(path), { memory, unreadable: false });
   writeFileSync(path, JSON.stringify({ heads: {}, started: [], resumed: [] }));
-  assert.deepEqual(readReviewerMemory(path), { memory: { heads: new Map(), started: new Set(), resumed: new Set(), reposts: new Map(), rereviewed: new Set(), seen: new Map(), unclaimed: new Map(), looks: new Map(), refusals: new Map() }, unreadable: false });
+  assert.deepEqual(readReviewerMemory(path), { memory: { heads: new Map(), started: new Set(), resumed: new Set(), reposts: new Map(), rereviewed: new Set(), seen: new Map(), unclaimed: new Map(), looks: new Map(), refusals: new Map(), carried: new Map() }, unreadable: false });
   writeFileSync(path, JSON.stringify({ heads: {}, started: [], resumed: [], reposts: { k: { attempts: "two" } } }));
   assert.equal(readReviewerMemory(path).unreadable, true, "a malformed count is unreadable, never read as nothing remembered");
 });
 
 test("A11-156: the heads a reply earned a re-review of are kept on disk, a file from before them reads with none, and a malformed list is unreadable", () => {
   const path = join(tmpDir("reviewer-memory-"), "reviewers.json");
-  const memory = { heads: new Map<string, string>(), started: new Set<string>(), resumed: new Set<string>(), reposts: new Map(), rereviewed: new Set([`${PR_URL}@h1`]), seen: new Map<string, number>(), unclaimed: new Map<string, string>(), looks: new Map<string, { at: number; body: string }>(), refusals: new Map<string, { reason: string; count: number }>() };
+  const memory = { heads: new Map<string, string>(), started: new Set<string>(), resumed: new Set<string>(), reposts: new Map(), rereviewed: new Set([`${PR_URL}@h1`]), seen: new Map<string, number>(), unclaimed: new Map<string, string>(), looks: new Map<string, { at: number; body: string }>(), refusals: new Map<string, { reason: string; count: number }>(), carried: new Map() };
   writeReviewerMemory(path, memory);
   assert.deepEqual(JSON.parse(readFileSync(path, "utf8")).rereviewed, [`${PR_URL}@h1`], "written beside started and resumed");
   assert.deepEqual(readReviewerMemory(path), { memory, unreadable: false }, "and read back");
@@ -219,7 +219,7 @@ test("A11-156: the heads a reply earned a re-review of are kept on disk, a file 
 test("A11-172: the instances seen and the starts made without a claim are kept on disk, written only when there are some, and a bad entry is left out without forgetting the started heads", () => {
   const path = join(tmpDir("reviewer-memory-"), "reviewers.json");
   const memory = { heads: new Map<string, string>(), started: new Set([`${PR_URL}@h1`]), resumed: new Set<string>(), reposts: new Map(), rereviewed: new Set<string>(),
-    seen: new Map([["laptop", 1_800_000_000_000]]), unclaimed: new Map([[`${PR_URL}@h1`, "gh: Resource not accessible by integration (HTTP 403)"]]), looks: new Map<string, { at: number; body: string }>(), refusals: new Map<string, { reason: string; count: number }>() };
+    seen: new Map([["laptop", 1_800_000_000_000]]), unclaimed: new Map([[`${PR_URL}@h1`, "gh: Resource not accessible by integration (HTTP 403)"]]), looks: new Map<string, { at: number; body: string }>(), refusals: new Map<string, { reason: string; count: number }>(), carried: new Map() };
   writeReviewerMemory(path, memory);
   assert.deepEqual(readReviewerMemory(path), { memory, unreadable: false }, "written and read back");
   writeReviewerMemory(path, { ...memory, seen: new Map(), unclaimed: new Map(), looks: new Map() });
@@ -236,7 +236,7 @@ test("A11-172: the instances seen and the starts made without a claim are kept o
 test("A11-235: the look each head's newest start had is kept on disk, written only when there are some, a file from before it reads with none, and a bad look is left out without forgetting the started heads", () => {
   const path = join(tmpDir("reviewer-memory-"), "reviewers.json");
   const memory = { heads: new Map<string, string>(), started: new Set([`${PR_URL}@h1`]), resumed: new Set<string>(), reposts: new Map(), rereviewed: new Set<string>(), seen: new Map<string, number>(), unclaimed: new Map<string, string>(),
-    looks: new Map([[`${PR_URL}@h1`, { at: 1_800_000_000_000, body: "## Region\n\nplugins/github" }]]), refusals: new Map<string, { reason: string; count: number }>() };
+    looks: new Map([[`${PR_URL}@h1`, { at: 1_800_000_000_000, body: "## Region\n\nplugins/github" }]]), refusals: new Map<string, { reason: string; count: number }>(), carried: new Map() };
   writeReviewerMemory(path, memory);
   assert.deepEqual(JSON.parse(readFileSync(path, "utf8")).looks, { [`${PR_URL}@h1`]: { at: 1_800_000_000_000, body: "## Region\n\nplugins/github" } }, "written beside started");
   assert.deepEqual(readReviewerMemory(path), { memory, unreadable: false }, "and read back");
@@ -326,4 +326,16 @@ test("A11-360: cloneKeyForRepository names the key a repository's clone is liste
   const gone = join(clone, "no-such-clone");
   origin = await warmOrigins({ gone }, () => clock);
   assert.equal(origin(gone), undefined, "a path that is no clone has no origin");
+});
+
+test("A11-482: an approval carried to a head is kept on disk with when the arm bot was asked, and a carried entry of the wrong shape is left out", () => {
+  const path = join(tmpDir("reviewer-memory-carried-"), "reviewers.json");
+  const memory = noReviewerMemory();
+  memory.carried.set(`${PR_URL}@h2`, { from: "h1", review: `${PR_URL}#review-1`, at: 5, asked: 6 });
+  writeReviewerMemory(path, memory);
+  assert.deepEqual(readReviewerMemory(path).memory.carried, memory.carried);
+  writeFileSync(path, JSON.stringify({ heads: {}, started: [], resumed: [], carried: { [`${PR_URL}@h3`]: { from: 7 } } }));
+  const read = readReviewerMemory(path);
+  assert.equal(read.unreadable, false, "a malformed carry does not cost the started heads");
+  assert.equal(read.memory.carried.size, 0);
 });

@@ -1,5 +1,5 @@
 // @ts-check
-// module: the code host contract, version 4.2 -- what ticket mode asks of the place pull requests live (A11-158)
+// module: the code host contract, version 4.3 -- what ticket mode asks of the place pull requests live (A11-158)
 //
 // A TYPE FILE: it imports nothing at run time. It is SYNCHRONOUS, because the readers of it are, EXCEPT THE READS THE INSTANCE'S LOOP MAKES ON A SWEEP (contract 2.0), THE REVIEW CLAIM'S TWO CALLS (3.0) AND THE OPERATIONS IT MAKES ON AN EVENT (4.0), which answer a promise: the ticket port's gate (`ticket-port/port.ts`) and ticket
 // mode's injected `gh: (args) => string` (`pool-context.ts`). It is written from the GitHub operations ticket mode makes today, and carries `CodeHostPort`'s four
@@ -9,6 +9,7 @@
 //
 // ROW MODE'S GITHUB OPERATIONS are an optional `rows` group of this contract, not a second plugin (`docs/adr/0002-row-mode-github-is-an-optional-part-of-the-code-host-contract.md`); the group is declared in `code-host-rows.ts`.
 //
+// 4.3 (A11-482): `readEqualPatchApproval`, OPTIONAL: the reviewer's own APPROVED verdict at another commit of the pull request whose patch equals the head's, which the verdict door refuses a second review over. A stacked pull request rebased onto main after the one below it merged has a new head and the same patch, and the board records that approval for the new head and asks the arm bot, instead of starting reviewers the door can only refuse. A plugin of 4.2 is read as one that cannot say, and the board starts a reviewer as before.
 // 4.2: `PullFeedback.commentReviewAtHead` and `readPullFeedback`'s fourth argument, `reviewComments`, both OPTIONAL: the newest conversation comment, posted or last edited after the head, by an account the host file names (`tickets.reviewComments`) whose body starts with the text it names, which is how a repository whose review runs as a CI workflow that comments says it reviewed a head. The board names it on the card and NEVER reads it as an approval: merge gating and readiness are the reviews' alone. A plugin of 4.1 or before is read as one that says none, and the card then says no review is at the head, as before.
 // 4.1 (A11-403): `runsInProgress`, OPTIONAL: whether any run of the workflow a cancelled run belongs to has not completed at a head, which the board asks before it reruns a cancelled run, because a rerun joins the workflow's concurrency group and cancels a healthy sibling that is still running (#2017: the rerun of one `ci` run cancelled the other, and `gate` had no check run yet to show it was running). A host without it is read as one that cannot tell, and the board then reruns without asking. A minor only adds.
 // 4.0 (A11-395): the operations the board makes ON AN EVENT ANSWER A PROMISE, where they answered the value, which is a MAJOR change: `readQueueFailure`, `holdFromQueue`, `readDefaultBranchRed`, `readMergeFlow`, `readClosedWork`, `pullsNaming`, `sweepRetargets`, `stackMergeFactsOf`, `requestStackMerge`, `readCiRun`, `readCheckLog`, `rerunFailedChecks`, `rerunRuns`, `updateBranch`, `closePull` and `commentOnPull` each held the board's loop while `gh` ran. A promise resolves to what the call answered before (a null for "could not ask" and a refusal text included, never a rejection for a call the place refused), and one that THROWS now REJECTS with the same first line. `sweepRetargetsAsync` (2.2) is folded into `sweepRetargets`: after this there is one sweep. `armMerge` stays synchronous: it is `CodeHostPort`'s, which `ticket-port/port.ts` declares, and nothing on the board's loop calls it. A plugin of major 3 is refused (`READ_MAJORS`), since its operations answer the value.
@@ -65,11 +66,12 @@ import type { ChangeFacts, ChangeRef, CodeHostEvent, CodeHostEventKind, CodeHost
 import type { GithubCallCounts } from "./call-counts.ts";
 import type { CodeHostRows } from "./code-host-rows.ts";
 import type { CommentReview, ReviewCommentMatcher } from "./review-comments.ts";
+import type { EqualPatchApproval } from "./equal-patch.ts";
 
 export type { ChangeFacts, ChangeRef, CodeHostEvent, CodeHostEventKind, CodeHostPort, CodeHostRows };
 
 /** The code host contract's version, `<major>.<minor>`: a minor only adds, and a major breaks (`src/plugins/version.ts`). */
-export const CODE_HOST_CONTRACT_VERSION = "4.2";
+export const CODE_HOST_CONTRACT_VERSION = "4.3";
 
 /** The account the host's dependency bot opens its pull requests as (contract 1.19): the only author {@link CodeHost.openDependencyPulls} returns. */
 export const DEPENDENCY_PULL_AUTHOR = "dependabot[bot]";
@@ -408,6 +410,12 @@ export interface CodeHost extends CodeHostPort {
    * Asks the arm bot to merge the pull request (contract 1.16): the board never merges itself, so this starts the arm bot's own job, which re-reads everything with its own identity and trusts nothing the request says. REJECTS (4.0), with the host's own first line, when the request is refused. It is also how the board puts a pull request back in the merge queue after a removal that was not the change's (A11-295): the job arms a plain pull request with auto-merge, and does nothing for one that is not approved or is held.
    */
   requestStackMerge?(request: StackMergeRequest): Promise<void>;
+  /**
+   * The APPROVED verdict of the `reviewer` account at a commit other than `head` whose patch equals the head's (contract 4.3), read as the verdict door reads it: a review by that account that opens as a verdict, whose newest verdict at an equal patch it is, whose account's newest
+   * non-COMMENTED review is not DISMISSED, compared by the patch id of the diff from the base. `"none"` when it read and no such approval stands; null for "could not ask" (a diff or a list that would not read, an empty diff), never "equal".
+   * A host without it is read as one that cannot say, and the board then starts a reviewer for the head as before.
+   */
+  readEqualPatchApproval?(url: string, head: string, reviewer: string): Promise<EqualPatchApproval | "none" | null>;
   /**
    * The workflow run `runId` of `repository` (`owner/name`), or null for "could not ask": a run the host does not have, a refused read and an answer it cannot read are all null. Null is never "it has not finished". A host without it is read as one that cannot be asked
    * about a run (contract 1.17).

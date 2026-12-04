@@ -585,7 +585,8 @@ read_cache_fresh() {
 
 read_cache_store() { # the stdout copy, the generation read BEFORE the call ran
   mkdir -p "$RC/e" 2>/dev/null || return 0
-  { printf '%s %s\n' "$(date +%s)" "$1"; cat "$2"; } > "$entry.$$" 2>/dev/null && mv "$entry.$$" "$entry" 2>/dev/null
+  # stderr is redirected FIRST (A11-482): a cache folder this process cannot write (the reviewer's sandbox) made the shell print "cannot create" before a later `2>/dev/null` applied. The store is best effort and says nothing.
+  { printf '%s %s\n' "$(date +%s)" "$1"; cat "$2"; } 2>/dev/null > "$entry.$$" && mv "$entry.$$" "$entry" 2>/dev/null
   [ "$(($$ % 16))" -eq 0 ] && find "$RC/e" -type f -mmin +60 -exec rm -f {} + 2>/dev/null
   return 0
 }

@@ -898,16 +898,23 @@ export function pullFilesOf(open: readonly { url: string; read: PullFeedback }[]
 }
 
 /**
+ * Whether a head the reviewer's approval was carried to (A11-482, `reviewerMemory.carried`) reads as approved: it has no verdict of its own, and GitHub's review decision still counts the approval (approved, or none required). A decision that
+ * asks for a review again (a ruleset that dismisses stale approvals) or for changes is GitHub's, and the head is not approved whatever the board recorded. PURE.
+ */
+const keepsCarriedApproval = (read: PullFeedback): boolean => read.verdictAtHead === null && (read.reviewDecision === "approved" || read.reviewDecision === null);
+
+/**
  * The head of each open pull request that has one, with whether a reviewer approved it there, by URL, from the reads of them (A11-153), and what the read said of its readiness to merge at that head
  * (A11-179: its review, its red required checks and its required checks still running, each left out when the code host did not say), and the branch it conflicts with while it conflicts (A11-293). One that GitHub gave no head for is left out: nothing can be
- * compared with it.
+ * compared with it. A head `carried` names, whose approval the board carried from an equal patch (A11-482), reads approved while GitHub's decision still counts it.
  */
-export function pullHeadsOf(open: readonly { url: string; read: PullFeedback }[]): Readonly<Record<string, PullHead>> {
+export function pullHeadsOf(open: readonly { url: string; read: PullFeedback }[], carried: (url: string, head: string) => boolean = () => false): Readonly<Record<string, PullHead>> {
   return Object.fromEntries(open.flatMap(({ url, read }) => {
     if (read.head === null) return [];
-    const review = reviewAtHead(read);
+    const carries = carried(url, read.head) && keepsCarriedApproval(read);
+    const review = carries ? "approved" : reviewAtHead(read);
     const comment = read.commentReviewAtHead;
-    return [[url, { head: read.head, approved: read.approvedAtHead, ...(review === undefined ? {} : { review }), ...(comment == null ? {} : { commentReview: { author: comment.author, at: comment.at } }), red: read.failing,
+    return [[url, { head: read.head, approved: read.approvedAtHead || carries, ...(review === undefined ? {} : { review }), ...(comment == null ? {} : { commentReview: { author: comment.author, at: comment.at } }), red: read.failing,
       ...(read.pendingRequired === undefined ? {} : { pending: read.pendingRequired }), mergeable: read.mergeable, ...(read.state === "open" && read.conflicting ? { conflict: { base: read.base } } : {}) }]];
   }));
 }

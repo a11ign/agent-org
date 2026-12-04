@@ -228,6 +228,12 @@ export type Look = { at: number; body: string; decisions?: string; plan?: string
  */
 export type StartRefusal = { reason: string; count: number };
 
+/**
+ * The reviewer's approval the board recorded for a head with an equal patch (A11-482): the commit it was given at (`from`), the review's address, when the board recorded it, and when it asked the arm bot to arm the pull request
+ * (`asked`, absent until an ask was made). A stacked pull request rebased onto main after the one below it merged has a new head and the same patch, and the verdict door refuses a second review there.
+ */
+export type Carried = { from: string; review: string; at: number; asked?: number };
+
 /** The pull request and the head a `url@head` key of the memory names (A11-241). A pull request's address holds no `@`, so the last one splits them. */
 export function splitHeadKey(key: string): { url: string; head: string } {
   const at = key.lastIndexOf("@");
@@ -239,12 +245,12 @@ export function splitHeadKey(key: string): { url: string; head: string } {
  * started (`started`, `url@head`), the verdicts a worker was asked to answer (`resumed`, `url@head`), the re-posts of a verdict not on its pull request
  * (`reposts`, `url@head`), the heads a reply to a block earned one re-review of (`rereviewed`, `url@head`, A11-156), and when each OTHER instance was last seen under the review claim's
  * context on any head (`seen`, by instance name, epoch ms, A11-172), and why a reviewer started WITHOUT a claim has none (`unclaimed`, `url@head` to GitHub's reason, A11-172), which the board keeps saying
- * while it runs, across a restart and for a `ticket:review` start too, and the look each head's newest start had (`looks`, `url@head`, A11-235), and herdr's refusals to start a head's reviewer (`refusals`, `url@head`, A11-241). The pool holds it and the port reads `heads` and writes `seen`.
+ * while it runs, across a restart and for a `ticket:review` start too, and the look each head's newest start had (`looks`, `url@head`, A11-235), and herdr's refusals to start a head's reviewer (`refusals`, `url@head`, A11-241), and the approvals carried to a head with an equal patch (`carried`, `url@head`, A11-482). The pool holds it and the port reads `heads` and writes `seen`.
  */
-export type ReviewerMemory = { heads: Map<string, string>; started: Set<string>; resumed: Set<string>; reposts: Map<string, Repost>; rereviewed: Set<string>; seen: Map<string, number>; unclaimed: Map<string, string>; looks: Map<string, Look>; refusals: Map<string, StartRefusal> };
+export type ReviewerMemory = { heads: Map<string, string>; started: Set<string>; resumed: Set<string>; reposts: Map<string, Repost>; rereviewed: Set<string>; seen: Map<string, number>; unclaimed: Map<string, string>; looks: Map<string, Look>; refusals: Map<string, StartRefusal>; carried: Map<string, Carried> };
 
 /** Nothing remembered: what a pool starts from when there is no file, and what a file it cannot read is read as. */
-export const noReviewerMemory = (): ReviewerMemory => ({ heads: new Map(), started: new Set(), resumed: new Set(), reposts: new Map(), rereviewed: new Set(), seen: new Map(), unclaimed: new Map(), looks: new Map(), refusals: new Map() });
+export const noReviewerMemory = (): ReviewerMemory => ({ heads: new Map(), started: new Set(), resumed: new Set(), reposts: new Map(), rereviewed: new Set(), seen: new Map(), unclaimed: new Map(), looks: new Map(), refusals: new Map(), carried: new Map() });
 
 /**
  * The memory on disk. A file that is not there is nothing remembered yet; one that is there and is not what `writeReviewerMemory` writes is
@@ -275,6 +281,9 @@ export function readReviewerMemory(path: string): { memory: ReviewerMemory; unre
     // `refusals` is absent in a file written before A11-241, and in one for a pool whose starts herdr never refused. One that is not the right shape is left out like a `look`: its head is then refused again from a count of 1.
     const refusalOf = (value: unknown): value is StartRefusal => value !== null && typeof value === "object" && typeof (value as StartRefusal).reason === "string"
       && Number.isInteger((value as StartRefusal).count) && (value as StartRefusal).count >= 1;
+    // `carried` is absent in a file written before A11-482, and in one for a pool that carried no approval. One that is not the right shape is left out: its head is then read again, and carried again if its approval still stands.
+    const carriedOf = (value: unknown): value is Carried => value !== null && typeof value === "object" && typeof (value as Carried).from === "string" && typeof (value as Carried).review === "string"
+      && Number.isFinite((value as Carried).at) && ((value as Carried).asked === undefined || Number.isFinite((value as Carried).asked));
     const repost = (value: any) => value !== null && typeof value === "object" && Number.isInteger(value.attempts) && value.attempts >= 0
       && (value.reason === undefined || typeof value.reason === "string") && (value.fresh === undefined || value.fresh === true);
     const isMalformedMemory = data === null || typeof data !== "object" || data.heads === null || typeof data.heads !== "object"
@@ -286,7 +295,7 @@ export function readReviewerMemory(path: string): { memory: ReviewerMemory; unre
     return { memory: { heads: new Map(Object.entries(data.heads) as [string, string][]), started: new Set(data.started), resumed: new Set(data.resumed),
       reposts: new Map(Object.entries(reposts) as [string, Repost][]), rereviewed: new Set(rereviewed),
       seen: new Map(entriesOf(data.seen, (at): at is number => typeof at === "number" && Number.isFinite(at))), unclaimed: new Map(entriesOf(data.unclaimed, (reason): reason is string => typeof reason === "string")),
-      looks: new Map(entriesOf(data.looks, lookOf)), refusals: new Map(entriesOf(data.refusals, refusalOf)) }, unreadable: false };
+      looks: new Map(entriesOf(data.looks, lookOf)), refusals: new Map(entriesOf(data.refusals, refusalOf)), carried: new Map(entriesOf(data.carried, carriedOf)) }, unreadable: false };
   } catch {
     return nothing({ unreadable: true });
   }
@@ -307,6 +316,8 @@ export function writeReviewerMemory(path: string, memory: ReviewerMemory): void 
     // Likewise: a file for a pool that started nothing reads as it always did.
     ...(memory.looks.size > 0 ? { looks: Object.fromEntries(memory.looks) } : {}),
     // Likewise: a file for a pool whose starts herdr never refused reads as it always did.
-    ...(memory.refusals.size > 0 ? { refusals: Object.fromEntries(memory.refusals) } : {}) }));
+    ...(memory.refusals.size > 0 ? { refusals: Object.fromEntries(memory.refusals) } : {}),
+    // Likewise: a file for a pool that carried no approval reads as it always did.
+    ...(memory.carried.size > 0 ? { carried: Object.fromEntries(memory.carried) } : {}) }));
   renameSync(`${path}.tmp`, path);
 }

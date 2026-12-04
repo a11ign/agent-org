@@ -8,6 +8,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { branchCiOf, type FakeBranchCi } from "./code-host-ci.ts";
 import { createFakeRows, emptyRowsWorld } from "./code-host-rows.ts";
+import type { EqualPatchApproval } from "../contracts/equal-patch.ts";
 import { DEPENDENCY_PULL_AUTHOR, type ChangeFacts, type ChangeRef, type CiRun, type ClosedCommit, type CodeHost, type CodeHostEvent, type CodeHostEventKind, type CodeHostRepositories, type CodeHostWrapper, type DefaultBranchRed, type HostRepository, type MergeFlow, type MergedFindings, type RepositoryOwner, type PullFeedback, type PullQueue, type QueueFailure, type Reply, type RetargetRequest, type ReviewClaimEntry, type ReviewState, type StackMergeFacts, type StackMergeRequest, type UpdateBranchResult, type VerdictDoor, type WrapperInputs } from "../contracts/code-host.ts";
 
 /** A pull request as the fake holds it. */
@@ -21,6 +22,11 @@ export type FakePull = {
   dependency?: { title: string; headRefName: string; author: string };
   /** What the merge queue did to the pull request (contract 1.21). A pull request given none is one the fake does not say anything of: `PullFeedback.queue` is then absent, which is not "no removals". */
   queue?: PullQueue;
+  /**
+   * The patch id of each commit's diff from the base, by commit (contract 4.3): two commits with one id are an equal patch. A pull request given none is one whose patches the fake cannot read, and `readEqualPatchApproval` answers null for it,
+   * as it does for a commit the map does not name.
+   */
+  patchIds?: Readonly<Record<string, string>>;
   feedback: Partial<PullFeedback>; replies: readonly Reply[]; body?: string; /** More of the pull request as the gate reads it (`ReviewState.view`), such as its `reviews` with their bodies (A11-290). */ view?: Readonly<Record<string, any>>; reviews: ReviewState["reviews"]; settled: boolean; unrequiredRed?: ReviewState["unrequiredRed"]; trust: ReviewState["trust"]; merge: { armed: boolean; mergeable: boolean | null };
 };
 
@@ -296,6 +302,36 @@ function stackMergesOf(state: FakeStackMerges, pulls: Pulls, calls: string[]): P
 }
 
 /**
+ * The `reviewer` account's approval at an equal patch (contract 4.3) over what a test seeded: its newest verdict at a commit other than the head whose `patchIds` entry equals the head's, when it is APPROVED. "none" when the
+ * reviewer's newest review that is not COMMENTED was DISMISSED, that verdict is a block, or no verdict's patch equals the head's; null for a pull request the fake does not hold or whose patches it was not given, and for a commit the map does not name.
+ */
+export function equalPatchApprovalOf(url: string, pull: FakePull | undefined, head: string, reviewer: string): EqualPatchApproval | "none" | null {
+  if (pull?.patchIds === undefined) return null;
+  const own = pull.reviews.filter((review) => review.author === reviewer && review.state !== "COMMENTED").sort((a, b) => b.at - a.at);
+  if (own[0]?.state === "DISMISSED") return "none";
+  const headId = pull.patchIds[head];
+  if (headId === undefined) return null;
+  // The newest verdict at an equal patch decides: a block posted after the approval at the same patch carries nothing.
+  for (const review of own.filter(({ state, commit }) => (state === "APPROVED" || state === "CHANGES_REQUESTED") && commit !== head)) {
+    const id = pull.patchIds[review.commit];
+    if (id === undefined) return null;
+    if (id !== headId) continue;
+    return review.state === "APPROVED" ? { commit: review.commit, review: `${url}#review-${review.at}`, at: review.at } : "none";
+  }
+  return "none";
+}
+
+/** The read of an approval at an equal patch (contract 4.3) over what a test seeded. */
+function equalPatchesOf(pulls: Pulls, calls: string[]): Pick<CodeHost, "readEqualPatchApproval"> {
+  return {
+    async readEqualPatchApproval(url, head, reviewer) {
+      calls.push(`readEqualPatchApproval ${url} ${head}`);
+      return equalPatchApprovalOf(url, pulls.get(url), head, reviewer);
+    },
+  };
+}
+
+/**
  * What the fake holds of workflow runs (contract 1.17), and what a test sets: each run by `owner/name#runId`. A run the fake was given none for cannot be asked about, and is null. `asked` lists each run it was asked about, in order.
  */
 export type FakeCiRuns = { runs: Map<string, CiRun>; asked: string[] };
@@ -491,7 +527,7 @@ export function createFakeCodeHost(login: string | null = "fake-worker") {
   const branchCi: FakeBranchCi = { runs: new Map(), asked: [] };
   const queues: FakeQueues = { failures: new Map(), holdRefusal: null, held: new Set(), holds: [] };
   const host: CodeHost = {
-    ...readsOf(pulls, repositories, defaultBranches, login, calls), ...actionsOf(pulls, subscribers, { armed, reviewRequests }), ...checksAndClaimsOf(checksAndClaims, calls), ...branchUpdatesOf(branchUpdates, pulls, calls), ...closesOf(closes, pulls, calls), ...commentsOf(comments, pulls, calls, login), ...stackMergesOf(stackMerges, pulls, calls), ...ciRunsOf(ciRuns, calls), ...branchCiOf(branchCi, calls), ...closedWorkOf(pulls, calls), ...queuesOf(queues, pulls, calls), ...mergeFlowsOf(mergeFlows, calls),
+    ...readsOf(pulls, repositories, defaultBranches, login, calls), ...actionsOf(pulls, subscribers, { armed, reviewRequests }), ...checksAndClaimsOf(checksAndClaims, calls), ...branchUpdatesOf(branchUpdates, pulls, calls), ...closesOf(closes, pulls, calls), ...commentsOf(comments, pulls, calls, login), ...stackMergesOf(stackMerges, pulls, calls), ...equalPatchesOf(pulls, calls), ...ciRunsOf(ciRuns, calls), ...branchCiOf(branchCi, calls), ...closedWorkOf(pulls, calls), ...queuesOf(queues, pulls, calls), ...mergeFlowsOf(mergeFlows, calls),
     sweepRetargets: sweepOf(pulls, retargets), wrapper: wrapperOf(wrapperState), verdictDoor: FAKE_DOOR, rows: createFakeRows(rowsWorld), repositories: repositoriesOf(repositoriesWorld, calls),
     repoViewArgs: (repo) => ["fake-repo-view", repo], repoCloneArgs: (remote, path) => ["fake-repo-clone", remote, path],
   };

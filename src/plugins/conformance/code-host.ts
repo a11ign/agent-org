@@ -587,6 +587,16 @@ const CONDITIONAL: Readonly<Record<string, Conditional<Subject>>> = {
     reason: "the code host has no requestStackMerge (optional, contract 1.16) or the probe names no request it refuses",
     run: async ({ host, probe }) => expect(await rejects(() => host.requestStackMerge!(probe.stackRequestRefused!)), "requestStackMerge must reject for a request the host refuses: a hand-back that was not made is never done"),
   },
+  "readEqualPatchApproval answers an approval, \"none\" or null, and null for a pull request it cannot read": {
+    applies: ({ host }) => typeof host.readEqualPatchApproval === "function",
+    reason: "the code host has no readEqualPatchApproval, which is optional (contract 4.3)",
+    run: async ({ host, probe }) => {
+      expect(await host.readEqualPatchApproval!(probe.missing, "0000000", "a11ign-reviewer") === null, `readEqualPatchApproval(${probe.missing}) must answer null for a pull request it cannot read: null is never "none"`);
+      const answer = await host.readEqualPatchApproval!(probe.pull, "0000000", "a11ign-reviewer");
+      const isApproval = isObject(answer) && isString(answer.commit) && isString(answer.review) && typeof answer.at === "number";
+      expect(answer === null || answer === "none" || isApproval, `readEqualPatchApproval(${probe.pull}) must answer { commit, review, at }, "none" or null`);
+    },
+  },
   "readCiRun answers null for a run it cannot read": {
     applies: ({ host }) => typeof host.readCiRun === "function",
     reason: "the code host has no readCiRun, which is optional (contract 1.17)",

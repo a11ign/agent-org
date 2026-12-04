@@ -165,7 +165,28 @@ test("1: the refusal names which review stands, its time and its state", () => {
   });
   assert.match(stderr, /APPROVED at 2026-10-02T18:22:44Z/, "the NEWEST one is named");
   assert.match(stderr, /https:\/\/example\/pull\/7#review-2026-10-02T18:22:44Z/);
-  assert.match(stderr, /escalate to product-manager/);
+  assert.match(stderr, /NOT POSTED: approved at equal patch\./, "a standing APPROVED is reported as the head's verdict (A11-482)");
+  assert.match(stderr, /end your turn with the line "approved at equal patch"/);
+});
+
+test("A11-482: an APPROVED at an earlier commit with an equal patch (a rebase onto main) reads `approved at equal patch`, names both commits, and posts nothing", () => {
+  const { status, calls, stderr } = runDoor({ head: AFTER_MERGE_OF_MAIN, reviews: [reviewAt(FIRST, "APPROVED", "2026-10-02T18:12:56Z")] });
+  assert.equal(status, EXIT_SECOND_REVIEW, stderr);
+  assert.match(stderr, new RegExp(`approved at equal patch\\. #7's APPROVED review at ${FIRST.slice(0, 8)} .* stands for head ${AFTER_MERGE_OF_MAIN.slice(0, 8)}`));
+  assert.deepEqual(posted(calls), []);
+});
+
+test("A11-482: a standing CHANGES_REQUESTED keeps its refusal, and says the refused copy is kept, not a seat", () => {
+  const { status, stderr } = runDoor({ head: AFTER_MERGE_OF_MAIN, reviews: [reviewAt(FIRST, "CHANGES_REQUESTED", "2026-10-02T17:48:57Z")] });
+  assert.equal(status, EXIT_SECOND_REVIEW, stderr);
+  assert.match(stderr, /already has a review at an equal patch: CHANGES_REQUESTED/);
+  assert.match(stderr, /a refused copy is kept beside it/);
+  assert.doesNotMatch(stderr, /product-manager/);
+  assert.doesNotMatch(stderr, /approved at equal patch/);
+});
+
+test("A11-482: the door names no `product-manager` anywhere, a seat ticket mode does not have", () => {
+  assert.doesNotMatch(readFileSync(DOOR, "utf8"), /product-manager/);
 });
 
 test("2(a) alone: an EARLIER commit with an equal patch is enough, with no review at the head's own commit", () => {

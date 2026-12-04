@@ -868,7 +868,7 @@ async function recordHeads(ctx: PoolContext, entry: Entry, readable: readonly { 
   const key = entry.ticket.key;
   followUpdatesFromMain(ctx, entry, readable);
   const reads = Object.fromEntries(readable.map(({ url, read }) => [url, read]));
-  const marked = await markedHeads(pullHeadsOf(readable), reads, entry.pullHeads, ctx.now(), (repository) => mergeFlowOf(ctx, repository));
+  const marked = await markedHeads(pullHeadsOf(readable, (url, head) => ctx.reviewerMemory.carried.has(`${url}@${head}`)), reads, entry.pullHeads, ctx.now(), (repository) => mergeFlowOf(ctx, repository));
   const heads = stampedBlocks(withMergeableForBlocked(marked, entry), entry.pullHeads, ctx.now());
   if (JSON.stringify(heads) !== JSON.stringify(entry.pullHeads ?? {})) update(ctx, (queue) => recordPullHeads(queue, key, heads, ctx.now()));
   const open = readable.filter(({ read }) => read.state === "open");
