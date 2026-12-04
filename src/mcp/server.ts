@@ -4,7 +4,8 @@
 //
 // A PERSON'S TOOL, REACHED OVER SSH. A person adds it from a laptop with `claude mcp add agent-org -- ssh <host> agent-org mcp`: it opens no port, keeps no state, and every tool is a call to the running instance's own API
 // with the instance's key (`board-client.ts`). It acts as the person, so a run must never reach it. Three locks keep it from runs, each tested: it refuses to start under `AGENT_ORG_TICKET`, which the pool sets for
-// every run; the ticket hook refuses a Bash command that runs it; and the hook refuses every tool of it by name, whatever the person registered it as and whatever `tickets.connectors` allows (`tool-names.ts`).
+// every run; the ticket hook refuses a Bash command that starts it; and the hook refuses every tool of a server registered as `agent-org`, and this server's own tool names under any server name,
+// whatever `tickets.connectors` allows (`tool-names.ts`).
 //
 // stdout is the protocol's; every log line goes to stderr.
 import { realpathSync } from "node:fs";
