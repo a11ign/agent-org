@@ -8,3 +8,18 @@ npx rstest run --config scripts/rstest/rstest.config.ts src/mcp/cap.test.ts src/
 Mutation: put back `detailText = (record) => capText(JSON.stringify(record, null, 2), DETAIL_BYTES)` and the over-the-cap tests in both files fail at `JSON.parse`; make `dropRank` rank every unfinished run alike and "drops queued runs before a running run" fails.
 
 Consumer-declaration: none -- no host file key or route changes. The MCP tools gain the optional arguments `finished` and `page` (`board_status`) and `until` (`run_log`).
+
+Live check (the Done-when, "on the host `board_status {detail:true}` parses with `JSON.parse`"): run on the agents host, from the checkout or installed tool folder under test (`TOOL`). It feeds the host's own queue file, shaped by the board's list view (`listEntry`), through that code's `board_status` with `detail: true`, and parses the answer. It reads no board key and starts no `agent-org mcp`, so a ticket run or verifier run may run it. Pass: it prints `PARSES` and exits 0. On base `92b621d29` it prints `DOES NOT PARSE` and exits 1.
+```bash
+TOOL="${TOOL:-$PWD}" QUEUE="${QUEUE:-$HOME/.local/state/agent-org/tickets/queue.json}" node --input-type=module -e '
+import { readFileSync } from "node:fs";
+const { readTools } = await import(`${process.env.TOOL}/src/mcp/read-tools.ts`);
+const { listEntry } = await import(`${process.env.TOOL}/src/ticket-mode/queue-view.ts`);
+const { runLog, ciSpend, interventions, ...queue } = JSON.parse(readFileSync(process.env.QUEUE, "utf8"));
+const view = { ...queue, entries: queue.entries.map((entry) => listEntry(entry)) };
+const board = { read: async (path) => { if (path === "/api/queue") return view; throw new Error(`not read here: ${path}`); }, send: async () => ({}) };
+const tool = readTools({ board, now: () => Date.now() }).find(({ name }) => name === "board_status");
+const { text } = await tool.call({ detail: true });
+try { const parsed = JSON.parse(text); console.log(`PARSES: ${Buffer.byteLength(text)} bytes, ${parsed.queue.entries.length} runs listed, finishedRuns.total ${parsed.finishedRuns.total}`); }
+catch (error) { console.log(`DOES NOT PARSE: ${error.message}`); process.exit(1); }'
+```
