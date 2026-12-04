@@ -26,7 +26,7 @@ Then `agent-org onboard` sets the machine up. Each task has a short page of its 
 
 ## Driving the board from an AI agent (MCP)
 
-`agent-org mcp` is a stdio MCP server over this machine's board. It gives an agent short tools in place of `curl` against `/api/*`: `board_status`, `needs_attention` (session asks, Needs-you cards, crashed runs and what they hold, approved pull requests stuck out of the merge queue, a board that starts nothing it could, and pull requests that conflict or are red, each with the tool that acts on it), `ticket`, `search_tickets` and `run_log`, and the board's own actions: `answer_session_ask`, `queue`, `retry`, `respond`, `approve`, `stop`, `remove`, `pause` and `unpause`. Each answer is a few lines of at most about 2 KB; `detail: true` answers the full record.
+`agent-org mcp` is a stdio MCP server over this machine's board. It gives an agent short tools in place of `curl` against `/api/*`: `board_status`, `needs_attention` (session asks, Needs-you cards, crashed runs and what they hold, approved pull requests stuck out of the merge queue, a board that starts nothing it could, and pull requests that conflict or are red, each with the tool that acts on it), `ticket`, `search_tickets` and `run_log`, and the board's own actions: `answer_session_ask`, `queue`, `retry`, `respond`, `approve`, `stop`, `remove`, `pause` and `unpause`, and `add_decision`, which appends a person's decision to the ticket's Decisions through the board's tracker. Each answer is a few lines of at most about 2 KB; `detail: true` answers the full record.
 
 Add it from a laptop, over ssh, to the host the board runs on (here `agents-ts`):
 

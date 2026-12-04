@@ -26,7 +26,7 @@ test("A11-250: a run may not name a queue action route, the answer route above a
   ]) {
     assert.equal(bash(refused), 2, refused);
   }
-  assert.match(toolVerdict("Bash", { command: "curl http://127.0.0.1:7317/api/queue/A11-1/answer" }).say.join("\n"), /the answer route alone writes a ticket's Decisions/);
+  assert.match(toolVerdict("Bash", { command: "curl http://127.0.0.1:7317/api/queue/A11-1/answer" }).say.join("\n"), /the answer and decision routes alone write a ticket's Decisions/);
   for (const allowed of ["curl https://api.github.com/repos/a11ign/agent-org/pulls", "curl http://127.0.0.1:3000/api/queue", "echo /api/queue", "gh api repos/a11ign/agent-org/issues"]) {
     assert.equal(bash(allowed), 0, `POSITIVE CONTROL: ${allowed}`);
   }
