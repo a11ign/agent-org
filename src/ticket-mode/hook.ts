@@ -80,6 +80,7 @@ import { lastAssistantText, liveBackgroundWork } from "./background-work.ts";
 import { findingsMiss, parseFindingsGiven, retryAsk } from "./blocker-findings-check.ts";
 import { type Order, parseOrder } from "./batch-order.ts";
 import { boardKeyPath } from "./board-key.ts";
+import { isBoardMcpTool } from "../mcp/tool-names.ts";
 import type { Wait } from "./wait-on/wait-types.ts";
 import { checkOutcome, isStale } from "./outcome.ts";
 import { CLAIMS_GIVEN_FILE, CLAIMS_RETRIED_FILE, claimsRetryAsk, folderClaimMisses, parseClaimsGiven, planClaimPaths, siblingClaims } from "./path-claims.ts";
@@ -165,6 +166,17 @@ const BOARD_KEY_REFUSAL: Refusal = { pattern: new RegExp(`(?<![\\w.-])${escapeRe
   why: `the board's key (${KEY_FILE}) is the person's: a run may not name it, and the board's API answers only to it` };
 const BOARD_ROUTE_REFUSAL: Refusal = { pattern: /\/api\/queue\/[^\s/'"]+\/[a-z-]+/,
   why: "the board's queue actions are the person's, and the answer route alone writes a ticket's Decisions" };
+/**
+ * `agent-org mcp` (A11-467) is the person's: it drives the board with their key. A run may not START it: the launcher (`agent-org mcp`, also behind `env`, `exec`, `npx`, `pnpm exec`, `timeout` or `ssh <host>`),
+ * `bin.ts mcp`, or its file run by node or tsx, each where a command begins (the start of a line, or after `;`, `&`, `|`, `(`, a backquote or `$(`). A command that only NAMES it (a commit message, a pull request title, a
+ * grep of the README, `git add src/mcp/server.ts`) is let through. Nor may a run call its tools ({@link isBoardMcpTool}). The server also refuses to start under `AGENT_ORG_TICKET`; these are the hook's two locks of three.
+ */
+const BOARD_MCP_WHY = "agent-org mcp acts with the person's board key, so a run never starts it or calls its tools";
+const COMMAND_START = String.raw`(?:^|[;&|(\x60]|\$\()\s*`;
+const WRAPPERS = String.raw`(?:(?:env(?:\s+(?:-u\s+\S+|-\S+|\w+=\S*))*|exec|nohup|command|time|npx|pnpm\s+exec|timeout\s+\S+)\s+)*`;
+const LAUNCHER = String.raw`(?:ssh(?:\s+\S+)*?\s+)?(?:\S*\/)?agent-org\s+mcp`;
+const NODE_ENTRY = String.raw`(?:\S*\b(?:node|tsx)\s+(?:-\S+\s+)*)?\S*(?:\bbin\.ts\s+mcp|\bmcp\/server\.ts)`;
+const BOARD_MCP_COMMAND_REFUSAL: Refusal = { pattern: new RegExp(`${COMMAND_START}${WRAPPERS}(?:${LAUNCHER}|${NODE_ENTRY})(?=$|[\\s;&|)])`, "m"), why: BOARD_MCP_WHY };
 /** The tools that open a file by its path, and the input that names it: a run may not open the board's key with any of them. */
 const KEY_READERS: Readonly<Record<string, string>> = { Read: "file_path", Grep: "path", Write: "file_path", Edit: "file_path", MultiEdit: "file_path", NotebookEdit: "notebook_path" };
 /** Whether `path` is the board's key file. PURE. */
@@ -343,6 +355,7 @@ export function toolVerdict(toolName: string, input: Record<string, unknown>, op
 } = {}): HookResult {
   const { machine = [], connectors = [], approved = [], publish = null, ready = false, opened = [], hostPrograms = [], writer = false, grants = [], created = [] } = options;
   if (toolName.startsWith("mcp__")) {
+    if (isBoardMcpTool(toolName)) return refuse(`${toolName} is refused: ${BOARD_MCP_WHY}`);
     const writings = options.trackers ?? trackerWritings();
     const filed = writings.find(({ filingTools }) => new RegExp(filingTools).test(toolName));
     if (filed !== undefined) return writer ? writerFiling(toolName, input, { grants, created, writings }) : refuse(filingRefusal(filed.label));
@@ -370,7 +383,7 @@ export function toolVerdict(toolName: string, input: Record<string, unknown>, op
   if (/\bgh\s+pr\s+create\b/.test(command) && !/--draft\b/.test(command) && !ready) return refuse("open the pull request as a draft: `gh pr create --draft`");
   const waiting = ciWaitRefusal(command);
   if (waiting !== null) return refuse(`refused, because ${waiting}: ${command.split("\n")[0].slice(0, 120)}`);
-  const hit = [...BASH_REFUSALS, HOST_INSTALL_REFUSAL, protectedWriteRefusal(hostPrograms), ready ? ownReadyRefusal(approved, opened) : readyRefusal(approved), MARK_REFUSAL, BOARD_KEY_REFUSAL, BOARD_ROUTE_REFUSAL, ...machine]
+  const hit = [...BASH_REFUSALS, HOST_INSTALL_REFUSAL, protectedWriteRefusal(hostPrograms), ready ? ownReadyRefusal(approved, opened) : readyRefusal(approved), MARK_REFUSAL, BOARD_KEY_REFUSAL, BOARD_ROUTE_REFUSAL, BOARD_MCP_COMMAND_REFUSAL, ...machine]
     .find(({ pattern }) => pattern.test(command));
   return hit ? refuse(`refused, because ${hit.why}: ${command.split("\n")[0].slice(0, 120)}`) : ALLOW;
 }

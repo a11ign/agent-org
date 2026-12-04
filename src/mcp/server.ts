@@ -1,0 +1,55 @@
+#!/usr/bin/env node
+// @ts-check
+// command: mcp -- a stdio MCP server over this machine's board: its status, what needs attention, and its actions, as tools for any AI agent (A11-467)
+//
+// A PERSON'S TOOL, REACHED OVER SSH. A person adds it from a laptop with `claude mcp add agent-org -- ssh <host> agent-org mcp`: it opens no port, keeps no state, and every tool is a call to the running instance's own API
+// with the instance's key (`board-client.ts`). It acts as the person, so a run must never reach it. Three locks keep it from runs, each tested: it refuses to start under `AGENT_ORG_TICKET`, which the pool sets for
+// every run; the ticket hook refuses a Bash command that starts it; and the hook refuses every tool of a server registered as `agent-org`, and this server's own tool names under any server name,
+// whatever `tickets.connectors` allows (`tool-names.ts`).
+//
+// stdout is the protocol's; every log line goes to stderr.
+import { realpathSync } from "node:fs";
+import { pathToFileURL } from "node:url";
+import { refuseUnknownFlags } from "../lib/cli-flags.ts";
+import { runningToolVersion } from "../install/tool-versions.ts";
+import { actionTools } from "./action-tools.ts";
+import { type BoardClient, readBoardClient } from "./board-client.ts";
+import { serveStdio, type Tool } from "./protocol.ts";
+import { readTools } from "./read-tools.ts";
+import { MCP_SERVER_NAME } from "./tool-names.ts";
+
+/** Every tool, read tools first, over `board`, with `now` as the clock. */
+export const boardTools = (board: BoardClient, now: () => number = Date.now): Tool[] => [...readTools({ board, now }), ...actionTools({ board })];
+
+/** The version `initialize` answers: the release this runs from, or `checkout` for a checkout, which has no tool folder. */
+function versionWords(): string {
+  try {
+    return runningToolVersion() ?? "checkout";
+  } catch {
+    return "checkout";
+  }
+}
+
+/** Why the server will not start in this environment, or null: a ticket run (`AGENT_ORG_TICKET`) acts for a ticket, never as the person whose key this server uses. PURE. */
+export function startRefusal(env: Record<string, string | undefined>): string | null {
+  const ticket = env.AGENT_ORG_TICKET;
+  return ticket === undefined || ticket === "" ? null
+    : `refused: agent-org mcp acts with the person's board key, and this is the run of ticket ${ticket} (AGENT_ORG_TICKET is set): a run never drives the board`;
+}
+
+if (import.meta.url === pathToFileURL(process.argv[1] ? realpathSync(process.argv[1]) : "").href) {
+  refuseUnknownFlags([], { entry: import.meta.url, command: "agent-org mcp" });
+  const refusal = startRefusal(process.env);
+  if (refusal !== null) {
+    process.stderr.write(`agent-org mcp: ${refusal}\n`);
+    process.exit(1);
+  }
+  let board: BoardClient;
+  try {
+    board = readBoardClient();
+  } catch (error) {
+    process.stderr.write(`agent-org mcp: ${String((error as Error)?.message ?? error)}\n`);
+    process.exit(1);
+  }
+  await serveStdio({ input: process.stdin, output: process.stdout, tools: boardTools(board), info: { name: MCP_SERVER_NAME, version: versionWords() } });
+}

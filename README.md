@@ -24,6 +24,18 @@ Then `agent-org onboard` sets the machine up. Each task has a short page of its 
 | [Troubleshooting](docs/guide/troubleshooting.md) | `agent-org doctor`, the watchdog and the board's health |
 | [Working on agent-org](docs/guide/development.md) | the TypeScript source and the board UI package (`ui/`) |
 
+## Driving the board from an AI agent (MCP)
+
+`agent-org mcp` is a stdio MCP server over this machine's board. It gives an agent short tools in place of `curl` against `/api/*`: `board_status`, `needs_attention` (session asks, Needs-you cards, crashed runs and what they hold, approved pull requests stuck out of the merge queue, a board that starts nothing it could, and pull requests that conflict or are red, each with the tool that acts on it), `ticket`, `search_tickets` and `run_log`, and the board's own actions: `answer_session_ask`, `queue`, `retry`, `respond`, `approve`, `stop`, `remove`, `pause` and `unpause`. Each answer is a few lines of at most about 2 KB; `detail: true` answers the full record.
+
+Add it from a laptop, over ssh, to the host the board runs on (here `agents-ts`):
+
+```bash
+claude mcp add agent-org -- ssh agents-ts agent-org mcp
+```
+
+It opens no port and keeps no state: it runs on the host, reads the instance's port from the host file and its key from the key file (mode 600), and calls the running instance's own API. **It acts with the person's key**, so it is a person's tool: it refuses to start in a ticket run, and the ticket hook refuses a run that tries to start it or call its tools. Register it as `agent-org`, as above: the hook refuses every tool of a server by that name. `stop`, `remove` and `pause` need `confirm: true`, and `remove` is refused while the ticket has an open pull request. A refusal is the board's own sentence.
+
 ## Releases
 
 **A tag is the release.** `v<version>` on this repository, with a GitHub Release carrying the `CHANGELOG.md` entry, and nothing is published to a registry. **A tag is
