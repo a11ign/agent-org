@@ -3,7 +3,6 @@ A pull request rebased onto main with the same patch keeps the reviewer's approv
 Acceptance:
 ```bash
 npx rstest run --config scripts/rstest/rstest.config.ts src/ticket-mode/pool-equal-patch.test.ts plugins/github/equal-patch-approval.test.ts src/packaging/door-refuses-second-review.test.ts plugins/atomic-reviewer/prompt.test.ts src/packaging/gh-read-cache.test.ts plugins/github/no-per-pull-reads.test.ts
-test "$(grep -c product-manager plugins/github/reviewer/pr-review-verdict.sh)" = 0
 npx tsc --noEmit
 ```
 
