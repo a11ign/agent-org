@@ -133,7 +133,50 @@ The gate sends orders to agent seats (`ceo`, `product-manager`, `orchestrator`),
 | `install/doctor.ts:203-987` | Each FAIL row prints one fix for a person to run | none | `doctor --fix` (`:1074-1176`) clears the UI build and old config keys; the update service does the rest | F12 |
 | `install/onboard*.ts`, `install/update.ts:141`, `:242`, `:331`, `install/herdr-upkeep.ts:285-423` | Refusals in onboarding and update | clone and auth failures are `access`; the rest none | re-run; the update stays at its version | F12 |
 | `plugins/atomic-reviewer/checks.ts:27-30`, `plugins/linear/checks.ts:38`, `plugins/telegram/checks.ts:25-30`, `plugins/github/merge-flow-checks.ts:36-38` | Not logged in, no key, no merge flow | `access` | warn row | on the list |
-| `plugins/github/onboard.ts:14` | The stack extension install failed | none | none | F12 |
+| `plugins/github/onboard.ts:14` | The stack extension install failed | none | `keep()` (`plugins/github/onboard.ts:81-85`) reinstalls it on every `agent-org update` | none |
+
+## G2. Plugins and messaging, each line
+
+Every file under `plugins/` that speaks to a person was read in full (see "Coverage"). A doctor or onboard row prints a fix for the person running `agent-org doctor` or `onboard` at a terminal, where nothing is parked; those rows are listed so the count is complete.
+
+| Path | Trigger | Item | Fallback | Gap |
+|---|---|---|---|---|
+| `plugins/atomic-reviewer/onboard.ts:28`, `checks.ts:27` | Codex is not installed | none | none | F12 |
+| `plugins/atomic-reviewer/onboard.ts:29`, `checks.ts:30` | Codex is logged out: `codex login` | `access` | none | on the list |
+| `plugins/atomic-reviewer/checks.ts:41` | A trust entry a person set to something other than trusted | `contradicts` | left as the person set it | on the list |
+| `plugins/atomic-reviewer/checks.ts:49`, `:59` | Codex config unreadable; the reviewer gate modules do not load | none | none | F12 |
+| `plugins/atomic-reviewer/checks.ts:52` | A host repository is untrusted, so a review stops on "Trust this folder?" | none | onboard adds entries (`onboard.ts:41`); the dialog is answered (`reviewer-dialog.ts:59-61`) | none |
+| `plugins/atomic-reviewer/reviewer-dialog.ts:56-61` | Any other pane dialog, or a trust dialog past `MAX_TRUST_ANSWERS`, is reported stuck | none | none | F8 |
+| `plugins/github/onboard.ts:46` | No reviewer App key, non-interactive | `access` | none | on the list |
+| `plugins/github/checks.ts:54-55`, `identity-checks.ts:103-104` | GitHub refuses stacked pull requests; a role account lacks access | `access` | none | on the list |
+| `plugins/github/checks.ts:59`, `:75-76`, `:80` | The stacks answer is unreadable; the GitHub CLI cannot list extensions; the stack extension is missing | none | `keep()` reinstalls the extension on update | F12 |
+| `plugins/github/merge-flow-checks.ts:36-40`, `:96` | No merge bot, arm workflow, auto-merge or ruleset, so an approved pull request waits for a person | `access` | none | on the list |
+| `plugins/github/merge-flow-checks.ts:92-93` | Repository unreadable or organisation unlisted | none | none | F12 |
+| `plugins/github/stack-retarget.ts:145` | A stacked pull request's base branch is gone: "retarget it by hand" | none | none | F13 |
+| `plugins/github/stack-retarget.ts:153` | A retarget failed | none | retried on the next sweep | none |
+| `plugins/github/rows/chairman-brief.ts:7-9` | Adds `needs:chairman` and a BRIEF on a pull request (from `src/work-gate/pr-orders.ts:343`) | none | none | F11 |
+| `plugins/github-issues/checks.ts:18` | Tracker settings malformed | none | none | F12 |
+| `plugins/github-issues/checks.ts:24-29`; `plugins/linear/onboard.ts:83`, `:127`, `:155`, `:165`, `:194`; `plugins/linear/checks.ts:30-64` | A token or key is unreadable, rejected, or readable by others; the Linear MCP is not registered | `access` | Linear asks again up to 3 times when interactive | on the list |
+| `plugins/linear/onboard.ts:121`; `plugins/linear/checks.ts:86-93` | Linear unreachable; the calls file unreadable; over 1% of calls failing | none | none | F12 |
+| `plugins/local/checks.ts:34` | The instance or UI is silent on loopback | none | none | F12 |
+| `plugins/slack/onboard.ts:21`, `:27`; `plugins/slack/checks.ts:39-42` | The publish run or its connectors are missing | `outward` | none | on the list |
+| `plugins/tailscale/onboard.ts:45`; `plugins/tailscale/checks.ts:43`, `:60-73` | Not a Tailscale operator; Funnel is public; Tailscale not running | `access` | none | on the list |
+| `plugins/tailscale/onboard.ts:35`, `:59`, `:105`; `plugins/tailscale/checks.ts:40-47` | Not installed; port taken; put-back failed; entry missing; served port silent | none | removed entries are put back (`onboard.ts:89`) | F12 |
+| `plugins/telegram/checks.ts:19-30`; `plugins/telegram/pair.ts:140-169`; `src/messaging/state.ts:46` | Not paired; the token or chairman file is unusable; pairing expired | `access` | none | on the list |
+| `src/messaging/sources/requests.ts:301-334` | A `needs:chairman` row with a brief becomes a request to the chairman's chat | none (no item field) | none | F11 |
+| `src/messaging/sources/requests.ts:280-288` | "alert not sent": no brief, or one with lines missing; the row stays labelled and nobody is told | none | logged | F14 |
+| `src/messaging/core.ts:127-141` | An unresolved request is sent again every 24 hours, three times | none | the reminders | F11 |
+| `src/messaging/core.ts:234` | An announcement that asks something is refused: it must be a `needs:chairman` row | none | none | refusal, not a hand-off |
+| `src/messaging/answers.ts:265-268` | The chairman presses Explain or Stuck | none | an order to the liaison session | none |
+| `src/messaging/session-queue.ts:173` | Queued for the chairman's session, with nothing acting on it by design | `access` | none | on the list |
+| `src/messaging/listen.ts:209` | The queue is unreachable and the chairman could not be told | none | none | F14 |
+| `src/work-gate/pr-orders.ts:339-346` | A pull request's review gate is `human`: `needs:chairman` goes on it | none | a failed brief is retried next tick | F11 |
+| `src/work-gate/chairman-ask-orders.ts:171-180` | Every `Waiting-for:` of a row is true: BRIEF and `needs:chairman`; removing the declaration failed, "by hand" | none (no item field, `:115-117`) | `ceo` may withdraw it | F11 |
+| `src/work-gate/causes/rows-answers.ts:335-353`; `causes/rows-blocker-cleared.ts:376-380` | A `blocked` or hiding label nothing can check: "only a person re-reading the row" | none | an order to `product-manager` | F11 |
+| `src/work-gate/causes/org-health-host.ts:53-54` | ENOSPC in `ceo`'s own shell labels a row `needs:chairman` | none | none | F11 |
+| `src/work-gate/causes/org-health-reviewer-auth.ts:153-155` | Reviewer Codex auth failed: only the chairman can log in | `access` | a fresh instance starts after the login | on the list |
+| `src/work-gate/causes/rows-offer.ts:675-687` | A `priority:chairman` row the gate refuses: `ceo` tells the chairman what is in the way | none | `ceo` clears what is in its lane | F11 |
+| `src/work-gate/pr-orders/pr-gate-readings.ts:593-595` | A repository-wide arming outage: "arm these by hand" (to `product-manager`, an agent) | none | the gate arms what it can first | none |
 
 ## H. Terminal outcomes and refusals that are not hand-offs
 
@@ -149,7 +192,7 @@ The gate sends orders to agent seats (`ceo`, `product-manager`, `orchestrator`),
 
 ## Follow-ups: one per path that is off the list and has no fallback yet
 
-The ticket asks for each to be filed and queued. The worker's connector policy refuses `save_issue`, so none was filed: a person or the chairman session files them from this list (search the tracker first for duplicates; A11-450, A11-452 and A11-459 are filed already).
+The ticket asks for each to be filed and queued. "Filing the follow-ups" below says why a worker cannot file them, and gives the call the person's session makes for each one. A11-450, A11-452 and A11-459 are filed already and are not repeated here.
 
 - **F1. A worker's wrong-kind or refused outcome parks the run.** `pool-outcome.ts:54`, `pool-settle.ts:107`, `:125`, `:264`, `:379`, `:395`. Fallback: tell the live worker what was wrong and which outcome kinds this run can end on, once, as the board already does for a missing outcome; park only if the second outcome is also refused.
 - **F2. A run idle at a prompt after one resume, a review that stood for an hour, a failed blocker-branch merge, or a cap planner that left no decision.** `pool-resume.ts:365`, `pool-wait-pulls.ts:153`, `pool-start.ts:722`, `pool-settle.ts:176`, `pool-watch.ts:212`. Fallback: start a fresh agent on the same branch with the run's own brief (a new round), once, before parking.
@@ -162,8 +205,26 @@ The ticket asks for each to be filed and queued. The worker's connector policy r
 - **F9. A canceled or duplicate blocker, and a wait cycle.** `board-view/pull-status-and-notes.ts:167`, `pool-wait-cycles.ts:99-120`. Fallback: a canceled or duplicate blocker holds nothing, because it will never finish; the card says so. A wait cycle is broken at the blocker the planner names.
 - **F10. A dependency ticket the queue refused, or one the writer made twice.** `dependency-updates/settle.ts:47`, `:70`. Fallback: ask the writer again with the refusal's words.
 - **F11. A red check cleared by a human, and a full disk.** `pr-orders.ts:313`, `causes/org-health-host.ts:53`. Fallback: an order to `ceo` to decide; disk pruning first.
-- **F12. Host, doctor, onboard and update refusals.** `install/doctor.ts`, `host-units/host-drift-findings-and-notes.ts:929`, `codex-drift.ts`, `install/update.ts`. Fallback: `doctor --fix` and the update service run the fix the row prints, unless the item is `access` or `frozen`.
+- **F11 also covers** every `needs:chairman` raised with no escalation item: `src/work-gate/chairman-ask-orders.ts:171`, `pr-orders.ts:339`, `causes/rows-answers.ts:340`, `causes/org-health-host.ts:53`, `causes/rows-offer.ts:687`, `src/messaging/sources/requests.ts:301`. Fallback: the label is refused without an item, as a worker's stop is, and the order goes to `ceo` to decide.
+- **F12. Host, doctor, onboard and update refusals.** `install/doctor.ts`, `host-units/host-drift-findings-and-notes.ts:929`, `codex-drift.ts`, `install/update.ts`. Fallback: `doctor --fix` and the update service run the fix the row prints, unless the item is `access` or `frozen`. Includes the plugin doctor rows marked F12 in G2.
+- **F13. A stacked pull request whose base branch is gone.** `plugins/github/stack-retarget.ts:145`. Fallback: retarget it to the default branch, as the board does once its base merged.
+- **F14. A request to the chairman that is never sent.** `src/messaging/sources/requests.ts:280-288`, `src/messaging/listen.ts:209`. Fallback: order `ceo` to complete the brief, and retry the send on the next tick.
 
-## Limits of this audit
+### Filing the follow-ups
 
-Rows in sections F, G and the plugins are sampled: `plugins/*/onboard.ts`, `plugins/*/checks.ts` and `src/messaging/` were not read line by line. The pool-side callers of `board-view` notes were read through their writers in `queue/`.
+A worker cannot file them. Its connectors refuse `save_issue`, and the board's API answers only to the board key, which the stop hook refuses to any run (`src/ticket-mode/hook.ts:160-168`). The person's session files each one as a quick writer request, which queues its ticket when the run ends (`POST /api/writer`, `src/ticket-mode/server.ts:462`). It makes one call per follow-up:
+
+```text
+POST /api/writer
+{ "request": "<the follow-up's bullet above, with links to docs/human-waits.md and A11-462>", "mode": "quick", "after": "queue" }
+```
+
+A pass is fourteen new tickets, one per follow-up, each queued. A search of the tracker on 2026-12-04 found no open ticket for any of F1 to F14. A11-461 (a wait of over 30 minutes is filed as a bug) is related to F2, but it flags the wait rather than falling back.
+
+## Coverage
+
+**Read at each hand-off site:** `src/ticket-mode/pool-*.ts`, `hook.ts`, `worker-files.ts`, `writer.ts`, `outcome.ts`, `auto-answer.ts`, `cap-brief.ts`, `standoff-brief.ts`, `board-view/`, `queue/`, `after-merge/` and `dependency-updates/`.
+
+**Read in full:** every `plugins/*/onboard.ts` and `checks.ts`, `plugins/telegram/pair.ts`, `plugins/github/merge-flow-checks.ts`, `plugins/github/rows/chairman-brief.ts`, `src/work-gate/chairman-ask-orders.ts` and `src/work-gate/causes/rows-chairman.ts`.
+
+**Searched, then read around each hit:** the rest of `src/work-gate/` and `src/messaging/`, about 220 files. The search terms were "person", "chairman", "by hand", `needs:chairman`, "human", `Cleared-by`, "Needs you", "Retry" and the refusal words. A path in those files that uses none of these words could be missing from this page.
