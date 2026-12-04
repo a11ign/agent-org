@@ -16,7 +16,7 @@ import { requestTicket, type TicketRequest } from "./request.ts";
 import { settleRequests } from "./settle.ts";
 import { DEPENDENCY_EPIC, majorRequest } from "./ticket-request.ts";
 
-export { MAX_ATTEMPTS, RETRY_MS, type DependencySweepDeps } from "./context.ts";
+export { MAX_ATTEMPTS, RETRY_MS, SLOW_RETRY_MS, type DependencySweepDeps } from "./context.ts";
 
 /** The sweep: call it on the feedback cadence. It never throws for a read that failed; it says why and tries again next tick. */
 export function dependencyUpdateSweep(deps: DependencySweepDeps): () => Promise<void> {

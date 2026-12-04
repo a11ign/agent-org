@@ -6,9 +6,10 @@ import type { Ticket, TicketSource } from "../source.ts";
 import type { TicketRequest } from "./request.ts";
 import type { DependencyState, Entry } from "./filed.ts";
 
-/** How long after a writer run made no ticket the same request is made again, and how many runs a request gets before a person is left to look. */
+/** How long after a writer run made no ticket the same request is made again, how many runs a request gets at that pace, and how long it waits between runs after that (A11-462: no person is left to look; the request stays on the board's own clock). */
 export const RETRY_MS = 60 * 60 * 1000;
 export const MAX_ATTEMPTS = 3;
+export const SLOW_RETRY_MS = 24 * 60 * 60 * 1000;
 
 export type DependencySweepDeps = Readonly<{
   codeHost: Pick<CodeHost, "readOwnLogin" | "readPullFeedback" | "readCheckLog" | "rerunFailedChecks" | "openDependencyPulls">;
@@ -52,9 +53,11 @@ export function sayOnce({ deps, memory }: Pick<SweepContext, "deps" | "memory">,
   deps.log(line);
 }
 
-/** Whether a key is to be asked for now: it has no entry, or its last run made no ticket, long enough ago and not too often. */
+/** Whether a key is to be asked for now: it has no entry, or its last run made no ticket, an hour ago while it has runs left at that pace, and a day ago after that. */
 export function due(entry: Entry | undefined, now: number): boolean {
-  return entry === undefined || (entry.state === "failed" && entry.attempts < MAX_ATTEMPTS && now - entry.at >= RETRY_MS);
+  if (entry === undefined) return true;
+  if (entry.state !== "failed") return false;
+  return now - entry.at >= (entry.attempts < MAX_ATTEMPTS ? RETRY_MS : SLOW_RETRY_MS);
 }
 
 /** The first line of an error's message, for a log line. */
