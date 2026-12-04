@@ -6,7 +6,7 @@ import type { Queue, RunChoice } from "../queue/queue-entries-and-outcomes.ts";
 import { cloneKeyForRepository, type OriginReader, reviewedRepositoriesOf, warmOrigins } from "../reviewer-port.ts";
 import type { TicketSettings } from "../settings.ts";
 import type { Ticket, TicketSource } from "../source.ts";
-import { dependencyUpdateSweep } from "./sweep.ts";
+import { dependencyUpdateSweep, type DependencySweepDeps } from "./sweep.ts";
 import { defectRequests } from "../watchdog-defect.ts";
 import { readRecord, watchdogPath } from "../watchdog-record.ts";
 import { fixRequests } from "../main-red/fix-request.ts";
@@ -28,6 +28,8 @@ export type BoardDependencies = Readonly<{
   now: () => number;
   /** The repositories (`owner/name`) to watch: the ones the reviewer gate names, unless a test names its own. */
   repositories?: () => readonly string[];
+  /** Further requests for the writer, given what the sweep has recorded, such as the kinds of unrouted wait (A11-461). Absent: none. */
+  moreRequests?: NonNullable<DependencySweepDeps["requests"]>;
 }>;
 
 /** The key the clone of `repository` is listed under, or undefined when the reviewer gate is not loaded: the form then names the repository's own name, as it did before the gate was asked (A11-360). */
@@ -65,7 +67,7 @@ export function boardDependencySweep(board: BoardDependencies): () => Promise<vo
     runChoice: () => ({ model: choice().model, effort: choice().effort }),
     queueTickets: board.queueTickets, wake: board.wake, now: board.now, log: (line) => process.stderr.write(`ticket:serve: ${line}\n`),
     // The watchdog's record is read at every sweep: an hour with more than two restarts is asked for once (A11-363). A check that holds pull requests as red on main with no owner is asked one fix ticket for (A11-428), unless the machine turned that off.
-    requests: (tickets) => [...defectRequestsOf(watchdogPath(settings.stateDir), board.now()), ...(settings.fixRedMain === true ? fixRequests(board.store.get(), tickets) : [])],
+    requests: (tickets) => [...defectRequestsOf(watchdogPath(settings.stateDir), board.now()), ...(settings.fixRedMain === true ? fixRequests(board.store.get(), tickets) : []), ...(board.moreRequests?.(tickets) ?? [])],
   });
   // The clones' origins are read beside the loop first, so the sweep's repositories and clone keys come from the cache and not from a `git` it waits on for each clone (A11-282, A11-433).
   return async () => {
