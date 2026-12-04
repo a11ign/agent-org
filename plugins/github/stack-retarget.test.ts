@@ -1,7 +1,7 @@
 // no-token: none -- `gh` is a fake that answers from a table of pull requests, branches and default branches: no network, and no pull request is touched
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { baseKindOf, branchDecides, sweepRetargets, sweepRetargetsAsync, type Gh } from "./stack-retarget.ts";
+import { ancestryDecides, baseKindOf, branchDecides, sweepRetargets, sweepRetargetsAsync, type Gh } from "./stack-retarget.ts";
 
 const STACKED = "https://github.com/a11ign/agent-org/pull/1749";
 const OTHER = "https://github.com/a11ign/agent-org/pull/1750";
@@ -16,6 +16,10 @@ type World = {
   heads?: Record<string, string[]>;
   /** The branches that exist. */
   branches?: string[];
+  /** The commit a branch is at now, by name (A11-466). A branch not named here is at the commit its merged pull request merged, so it has nothing since. */
+  branchHeads?: Record<string, string>;
+  /** The commits that are on the default branch, whatever pull request they came by (A11-466). */
+  onDefault?: string[];
   /** The message `gh pr edit` fails with, when it refuses the edit. */
   editRefused?: string;
   /** Pull requests whose view fails, by URL. */
@@ -24,6 +28,10 @@ type World = {
 
 /** The value that follows `flag` in `args`, as `gh` reads its options. */
 const valueAfter = (args: string[], flag: string) => args[args.indexOf(flag) + 1];
+
+/** The commit a merged pull request from `branch` merged, and the one the branch is at unless `world` says it moved on. */
+const mergedOid = (branch: string) => `merged-${branch}`;
+const headOf = (world: World, branch: string) => world.branchHeads?.[branch] ?? mergedOid(branch);
 
 /** A `gh` that answers from `world` and records each call. A `pr edit` moves the base in `world`, as GitHub does. */
 function fakeGh(world: World) {
@@ -42,10 +50,14 @@ function fakeGh(world: World) {
       return JSON.stringify({ baseRefName: pull.base, state: pull.state });
     }
     if (command === "repo" && subcommand === "view") return `${world.defaultBranch ?? "main"}\n`;
-    if (command === "pr" && subcommand === "list") return JSON.stringify((world.heads?.[valueAfter(args, "--head")] ?? []).map((state) => ({ state })));
+    if (command === "pr" && subcommand === "list") return JSON.stringify((world.heads?.[valueAfter(args, "--head")] ?? []).map((state) => ({ state, headRefOid: mergedOid(valueAfter(args, "--head")) })));
+    if (command === "api" && subcommand.includes("/compare/")) {
+      const commit = subcommand.split("...")[1];
+      return world.onDefault?.includes(commit) ? "behind" : "diverged";
+    }
     if (command === "api") {
       const branch = decodeURIComponent(subcommand.split("/branches/")[1]);
-      if (world.branches?.includes(branch)) return "{}";
+      if (world.branches?.includes(branch)) return headOf(world, branch);
       throw new Error("gh: Not Found (HTTP 404)");
     }
     if (command === "pr" && subcommand === "edit") {
@@ -150,13 +162,42 @@ test("A11-106: a pull request that already merged or closed is not retargeted", 
 });
 
 test("A11-106: the base's kind is merged when its pull request merged with none open, gone when its branch is missing, and kept when it exists", () => {
-  const exists = () => true;
-  const missing = () => false;
-  assert.equal(baseKindOf({ base: "main", defaultBranch: "main", heads: ["MERGED"], branchExists: exists }), "current");
-  assert.equal(baseKindOf({ base: "b", defaultBranch: "main", heads: ["MERGED", "OPEN"], branchExists: exists }), "current");
-  assert.equal(baseKindOf({ base: "b", defaultBranch: "main", heads: ["MERGED"], branchExists: missing }), "merged");
-  assert.equal(baseKindOf({ base: "b", defaultBranch: "main", heads: ["CLOSED"], branchExists: missing }), "gone");
-  assert.equal(baseKindOf({ base: "b", defaultBranch: "main", heads: [], branchExists: exists }), "kept");
+  const at = (state: string) => [{ state, oid: "c1" }];
+  const kind = (base: string, heads: { state: string; oid: string }[], branchHead: string | undefined) => baseKindOf({ base, defaultBranch: "main", heads, branchHead, headOnDefault: () => false });
+  assert.equal(kind("main", at("MERGED"), "c1"), "current");
+  assert.equal(kind("b", [...at("MERGED"), ...at("OPEN")], "c1"), "current");
+  assert.equal(kind("b", at("MERGED"), undefined), "merged");
+  assert.equal(kind("b", at("MERGED"), "c1"), "merged");
+  assert.equal(kind("b", at("CLOSED"), undefined), "gone");
+  assert.equal(kind("b", [], "c1"), "kept");
+});
+
+test("A11-466: a base whose pull request merged but whose branch has moved on is ahead, unless its head is on the default branch", () => {
+  const heads = [{ state: "MERGED", oid: "c1" }];
+  const kind = (headOnDefault: boolean) => baseKindOf({ base: "b", defaultBranch: "main", heads, branchHead: "c2", headOnDefault: () => headOnDefault });
+  assert.equal(kind(false), "ahead");
+  assert.equal(kind(true), "merged");
+});
+
+test("A11-466: a stacked pull request keeps its base when an earlier pull request from the branch merged and the branch has commits since that are not on the default branch", () => {
+  const fake = fakeGh({ base: "nbf-1-fit", heads: { "nbf-1-fit": ["MERGED"] }, branches: ["nbf-1-fit"], branchHeads: { "nbf-1-fit": "step-3" } });
+  const { notes, said } = sweep([STACKED], fake.gh);
+  assert.deepEqual([notes, said], [{}, []]);
+  assert.equal(fake.calls.some((args) => args[1] === "edit"), false, "the base's step 3 is not reviewed or merged, so the pull request stays on it");
+  assert.equal(fake.pulls[STACKED].base, "nbf-1-fit");
+});
+
+test("A11-466: the comparison names a default branch with a slash as GitHub reads it, its slash kept", () => {
+  const fake = fakeGh({ base: "nbf-1-fit", defaultBranch: "release/2", heads: { "nbf-1-fit": ["MERGED"] }, branches: ["nbf-1-fit"], branchHeads: { "nbf-1-fit": "step-3" } });
+  sweep([STACKED], fake.gh);
+  assert.deepEqual(fake.calls.filter((args) => args[1]?.includes("/compare/")).map((args) => args[1]), ["repos/a11ign/agent-org/compare/release/2...step-3"]);
+});
+
+test("A11-466: a base whose head is on the default branch is retargeted, as a squash merge leaves it (the head is not the commit the pull request merged)", () => {
+  const fake = fakeGh({ base: "nbf-1-fit", heads: { "nbf-1-fit": ["MERGED"] }, branches: ["nbf-1-fit"], branchHeads: { "nbf-1-fit": "later" }, onDefault: ["later"] });
+  const { said } = sweep([STACKED], fake.gh);
+  assert.deepEqual(said, [`${STACKED}: its base nbf-1-fit merged, so it now targets main`]);
+  assert.equal(fake.pulls[STACKED].base, "main");
 });
 
 test("A11-149: two instances sweep one stacked pull request, and one edit moves its base: the second reads the default branch and edits nothing", () => {
@@ -175,6 +216,7 @@ const WORLDS: Record<string, World> = {
   "a deleted base with nothing merged is a note": { base: "nbf-1-fit", heads: { "nbf-1-fit": ["CLOSED"] } },
   "a base an open pull request builds on is left": { base: "nbf-1-fit", heads: { "nbf-1-fit": ["OPEN", "MERGED"] }, branches: ["nbf-1-fit"] },
   "a long-lived branch is left": { base: "release/2", heads: {}, branches: ["release/2"] },
+  "a base that moved on after its merged pull request is left": { base: "nbf-1-fit", heads: { "nbf-1-fit": ["MERGED"] }, branches: ["nbf-1-fit"], branchHeads: { "nbf-1-fit": "step-3" } },
   "a refused edit is a note": { base: "nbf-1-fit", heads: { "nbf-1-fit": ["MERGED"] }, branches: ["nbf-1-fit"], editRefused: "gh: Resource not accessible by integration (HTTP 403)" },
   "an unreadable pull request keeps its note": { base: "nbf-1-fit", heads: { "nbf-1-fit": ["MERGED"] }, branches: ["nbf-1-fit"], unreadable: [STACKED] },
 };
@@ -194,12 +236,17 @@ for (const [name, world] of Object.entries(WORLDS)) {
   });
 }
 
-test("A11-282: the branch is looked for exactly when the kind of the base depends on it", () => {
+test("A11-282: the branch is looked for, and compared with the default branch, exactly when the kind of the base depends on it", () => {
   for (const base of ["main", "nbf-1-fit"]) {
-    for (const heads of [[], ["OPEN"], ["MERGED"], ["CLOSED"], ["OPEN", "MERGED"]]) {
-      let looked = false;
-      baseKindOf({ base, defaultBranch: "main", heads, branchExists: () => { looked = true; return true; } });
-      assert.equal(branchDecides({ base, defaultBranch: "main", heads }), looked, `${base} ${heads.join("+")}`);
+    for (const states of [[], ["OPEN"], ["MERGED"], ["CLOSED"], ["OPEN", "MERGED"]]) {
+      for (const moved of [false, true]) {
+        const heads = states.map((state) => ({ state, oid: "c1" }));
+        const calls: string[] = [];
+        const branchHead = branchDecides({ base, defaultBranch: "main", heads }) ? (moved ? "c2" : "c1") : undefined;
+        baseKindOf({ base, defaultBranch: "main", heads, branchHead, headOnDefault: () => { calls.push("compared"); return false; } });
+        const label = `${base} ${states.join("+")} moved=${moved}`;
+        assert.equal(ancestryDecides({ heads, branchHead }), calls.length > 0, label);
+      }
     }
   }
 });

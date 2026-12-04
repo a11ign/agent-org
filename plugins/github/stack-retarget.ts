@@ -10,19 +10,39 @@ export type { AsyncGh, Gh };
 
 /**
  * What a pull request's base is, as GitHub and the repository say: `current` for the default branch or one an open pull request builds on, `merged` for one
- * whose pull request merged, `gone` for a branch that is deleted with nothing merged on it, and `kept` for a branch that exists and no pull request came from.
+ * whose pull request merged and whose branch has nothing since (or is deleted), `ahead` for one whose pull request merged but whose branch has moved on to work
+ * that is not on the default branch (A11-466), `gone` for a branch that is deleted with nothing merged on it, and `kept` for a branch that exists and no pull request came from.
  */
-export type BaseKind = "current" | "merged" | "gone" | "kept";
+export type BaseKind = "current" | "merged" | "ahead" | "gone" | "kept";
 
-/** Whether the branch has to be looked for to tell the kind of a base: not for the default branch, nor for a base some pull request is open or merged from. PURE. */
-export const branchDecides = ({ base, defaultBranch, heads }: { base: string; defaultBranch: string; heads: readonly string[] }): boolean =>
-  base !== defaultBranch && !heads.includes("OPEN") && !heads.includes("MERGED");
+/** A pull request whose head is the base branch: its state, and the commit its head was at. */
+export type HeadPull = Readonly<{ state: string; oid: string }>;
 
-/** The kind of a base, from its name, the states of the pull requests whose head it is, and whether its branch still exists. PURE, `branchExists` only when {@link branchDecides} says it decides. */
-export function baseKindOf({ base, defaultBranch, heads, branchExists }: { base: string; defaultBranch: string; heads: readonly string[]; branchExists: () => boolean }): BaseKind {
-  if (base === defaultBranch || heads.includes("OPEN")) return "current";
-  if (heads.includes("MERGED")) return "merged";
-  return branchExists() ? "kept" : "gone";
+/** Whether the base branch has to be looked for to tell the kind of a base: not for the default branch, nor for a base an open pull request builds on. PURE. */
+export const branchDecides = ({ base, defaultBranch, heads }: { base: string; defaultBranch: string; heads: readonly HeadPull[] }): boolean =>
+  base !== defaultBranch && !heads.some(({ state }) => state === "OPEN");
+
+/** Whether a pull request from the base merged at the commit the branch is at now, so nothing was pushed since. PURE. */
+const mergedAtHead = ({ heads, branchHead }: { heads: readonly HeadPull[]; branchHead: string | undefined }): boolean =>
+  heads.some(({ state, oid }) => state === "MERGED" && oid === branchHead);
+
+/**
+ * Whether the base branch's current head must be compared with the default branch: when a pull request from it merged, and its head is not the commit that
+ * pull request merged (a squash merge leaves the branch head off the default branch, so the commit the pull request merged settles it without the comparison). PURE.
+ */
+export const ancestryDecides = ({ heads, branchHead }: { heads: readonly HeadPull[]; branchHead: string | undefined }): boolean =>
+  branchHead !== undefined && heads.some(({ state }) => state === "MERGED") && !mergedAtHead({ heads, branchHead });
+
+/**
+ * The kind of a base, from its name, the pull requests whose head it is, the commit its branch is at now (undefined once deleted), and whether that commit is on the default branch.
+ * A base merged only when its pull request merged AND the branch has nothing since: an earlier pull request from the same branch name says nothing about the work pushed after it (A11-466). PURE.
+ */
+export function baseKindOf({ base, defaultBranch, heads, branchHead, headOnDefault }: { base: string; defaultBranch: string; heads: readonly HeadPull[]; branchHead: string | undefined; headOnDefault: () => boolean }): BaseKind {
+  if (base === defaultBranch || heads.some(({ state }) => state === "OPEN")) return "current";
+  const merged = heads.some(({ state }) => state === "MERGED");
+  if (branchHead === undefined) return merged ? "merged" : "gone";
+  if (!merged) return "kept";
+  return mergedAtHead({ heads, branchHead }) || headOnDefault() ? "merged" : "ahead";
 }
 
 const firstLine = (err: unknown): string => String((err as Error)?.message ?? err).split("\n")[0];
@@ -78,21 +98,26 @@ function* defaultBranchOf(repo: string): Step<string> {
   return branch;
 }
 
-/** The states of the pull requests in `repo` whose head is `branch`, all of them. */
-function* headStates(repo: string, branch: string): Step<string[]> {
-  const pulls: { state: string }[] = JSON.parse(yield ["pr", "list", "--repo", repo, "--head", branch, "--state", "all", "--json", "state"]);
-  return pulls.map(({ state }) => state);
+/** The pull requests in `repo` whose head is `branch`, all of them, with the commit each head was at. */
+function* headPulls(repo: string, branch: string): Step<HeadPull[]> {
+  const pulls: { state: string; headRefOid: string }[] = JSON.parse(yield ["pr", "list", "--repo", repo, "--head", branch, "--state", "all", "--json", "state,headRefOid"]);
+  return pulls.map(({ state, headRefOid }) => ({ state, oid: headRefOid }));
 }
 
-/** Whether `branch` exists in `repo`: false on GitHub's 404, and an error for any other answer, so the pull request is asked again. */
-function* branchExists(repo: string, branch: string): Step<boolean> {
+/** The commit `branch` is at in `repo`: undefined on GitHub's 404 (the branch is deleted), and an error for any other answer, so the pull request is asked again. */
+function* branchHeadOf(repo: string, branch: string): Step<string | undefined> {
   try {
-    yield ["api", `repos/${repo}/branches/${encodeURIComponent(branch)}`, "--jq", ".name"];
-    return true;
+    return (yield ["api", `repos/${repo}/branches/${encodeURIComponent(branch)}`, "--jq", ".commit.sha"]).trim();
   } catch (err) {
-    if (/HTTP 404/.test(String((err as Error)?.message ?? err))) return false;
+    if (/HTTP 404/.test(String((err as Error)?.message ?? err))) return undefined;
     throw err;
   }
+}
+
+/** Whether `commit` is on `defaultBranch` in `repo`: GitHub's comparison says `behind` or `identical`. Any other status is not "on it"; a failed call throws, so the pull request is asked again on the next sweep. */
+function* onDefaultBranch(repo: string, defaultBranch: string, commit: string): Step<boolean> {
+  const status = (yield ["api", `repos/${repo}/compare/${defaultBranch.split("/").map(encodeURIComponent).join("/")}...${commit}`, "--jq", ".status"]).trim();
+  return status === "behind" || status === "identical";
 }
 
 /** Moves the pull request's base to `branch`, and reads it back. @returns the reason it did not move, or undefined when it did. */
@@ -137,10 +162,11 @@ function* retargetSteps({ urls, previous, stacked, defaults, log }: RetargetSwee
       if (current.state !== "OPEN" || !stacked.has(current.base)) continue;
       const defaultBranch = defaults.get(repo) ?? (yield* defaultBranchOf(repo));
       defaults.set(repo, defaultBranch);
-      const heads = current.base === defaultBranch ? [] : yield* headStates(repo, current.base);
-      const exists = branchDecides({ base: current.base, defaultBranch, heads }) ? yield* branchExists(repo, current.base) : false;
-      const kind = baseKindOf({ base: current.base, defaultBranch, heads, branchExists: () => exists });
-      if (kind === "current" || kind === "kept") continue;
+      const heads = current.base === defaultBranch ? [] : yield* headPulls(repo, current.base);
+      const branchHead = branchDecides({ base: current.base, defaultBranch, heads }) ? yield* branchHeadOf(repo, current.base) : undefined;
+      const onDefault = ancestryDecides({ heads, branchHead }) && branchHead !== undefined ? yield* onDefaultBranch(repo, defaultBranch, branchHead) : false;
+      const kind = baseKindOf({ base: current.base, defaultBranch, heads, branchHead, headOnDefault: () => onDefault });
+      if (kind === "current" || kind === "kept" || kind === "ahead") continue;
       if (kind === "gone") {
         notes[url] = `Needs retarget: ${url} still targets ${current.base}, whose branch is gone: retarget it by hand`;
         continue;
