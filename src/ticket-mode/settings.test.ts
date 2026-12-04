@@ -55,7 +55,7 @@ test("the `tickets` block and `stateDir` override the defaults", () => {
     drafts: true,
     designTools: false,
     fixRedMain: true,
-    lessons: false,
+    lessons: true,
     localReview: false,
     autoAnswer: { on: false, threshold: 0.9, model: "haiku" },
     readiness: false,
@@ -193,8 +193,9 @@ test("A11-443: the readiness score is off unless tickets.readiness is true, and 
   assert.throws(() => parseTicketSettings({ clones, tickets: { readiness: "yes" } }), (err: unknown) => err instanceof TicketSettingsRefusal && err.field === "tickets.readiness");
 });
 
-test("A11-432: the daily retro and its lessons are off unless tickets.lessons is true, and any other value is refused by name", () => {
-  assert.equal(parseTicketSettings({ clones }).lessons, false);
+test("A11-432: the daily retro and its lessons are on unless tickets.lessons is false (on by default since step 3's eval), and any other value is refused by name", () => {
+  assert.equal(parseTicketSettings({ clones }).lessons, true);
+  assert.equal(parseTicketSettings({ clones, tickets: { lessons: false } }).lessons, false);
   assert.equal(parseTicketSettings({ clones, tickets: { lessons: true } }).lessons, true);
   assert.throws(() => parseTicketSettings({ clones, tickets: { lessons: "yes" } }), (err: unknown) => err instanceof TicketSettingsRefusal && err.field === "tickets.lessons");
 });

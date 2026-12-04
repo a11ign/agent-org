@@ -1,9 +1,9 @@
 // @ts-check
 // module: the headless worker of an eval (A11-431) -- its brief (the CURRENT `briefText`), its settings, its command line and the tokens its run reports
 //
-// THE BRIEF IS THE ONE A BOARD WOULD WRITE TODAY, from `briefText` itself, with the host's notes, plugins, draft choice, pre-PR review skill, the repository's lessons while
-// `tickets.lessons` is on (A11-432, read from the host's own lessons files), the review of the local diff before the pull
-// request opens (`tickets.localReview`, A11-440, with its stand-in command) and the tracker's keywords: measuring
+// THE BRIEF IS THE ONE A BOARD WOULD WRITE TODAY, from `briefText` itself, with the host's notes, plugins, draft choice, pre-PR review skill, the review of the local diff before the pull
+// request opens (`tickets.localReview`, A11-440, with its stand-in command), the repository's lessons while `tickets.lessons` is on (A11-432, read from the host's own lessons files)
+// and the tracker's keywords: measuring
 // a change to the brief is the harness's reason for being, so it never keeps a copy. What differs is only what must, for nothing to leave the machine: the worktree and pull-request
 // commands are the eval's stand-ins (`sandbox.ts`), no connector is listed, and no design tool or screenshot is offered. The ticket's comments are left out: read after the
 // merge, they name the merged pull request, which is the answer. So is the board's own run state (blockers, stacks, earlier steps), which a first run of a ticket has none of.
@@ -22,10 +22,11 @@ import { STAND_INS } from "./sandbox.ts";
  * The switches of the host file that reach the eval's worker: the ones `HostBrief` carries into its brief or settings. `--key` may name only these (`key.ts`), since a switch the
  * eval does not hand on would run a whole set and change nothing. A feature that ships off adds its key here when it carries it into `HostBrief`.
  */
-export const EVAL_SWITCHES: readonly string[] = ["tickets.drafts", "tickets.lessons", "tickets.localReview"];
+export const EVAL_SWITCHES: readonly string[] = ["tickets.drafts", "tickets.localReview", "tickets.lessons"];
 
 /**
- * What the host says about how its workers behave, read from its host file. `localReview` is `tickets.localReview`: the brief asks for a review of the local diff before the pull request opens. `lessons` are the lessons its briefs carry (`hostLessons`): every repository's while `tickets.lessons` is on,
+ * What the host says about how its workers behave, read from its host file. `localReview` is `tickets.localReview`: the brief asks for a review of the local diff before the pull
+ * request opens. `lessons` are the lessons its briefs carry (`hostLessons`): every repository's while `tickets.lessons` is on,
  * none while it is off.
  */
 export type HostBrief = Readonly<{ notes?: string; plugins: readonly string[]; drafts: boolean; prReview: string | null; localReview: boolean; lessons: readonly RepoLessons[]; keywords: Keywords; binDir: string }>;
@@ -75,6 +76,16 @@ export function workerArgs({ name, model, effort, ticketDir }: { name: string; m
   return [firstPrompt(ticketDir), "-p", "--output-format", "json", "--strict-mcp-config", ...workerFlags({ name, model, effort, addDirs: [ticketDir] })];
 }
 
+/** A headless run's JSON result, its last line of output parsed, or null when that is not a JSON object. PURE. */
+export function resultOf(stdout: string): Record<string, unknown> | null {
+  try {
+    const result: unknown = JSON.parse(stdout.trim().split("\n").pop() ?? "");
+    return result !== null && typeof result === "object" ? (result as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
+}
+
 const sum = (tokens: Tokens): number => tokens.input + tokens.output + tokens.cacheRead + tokens.cacheWrite5m + tokens.cacheWrite1h;
 
 /**
@@ -82,13 +93,8 @@ const sum = (tokens: Tokens): number => tokens.input + tokens.output + tokens.ca
  * way the trace store reads it (`tokensOf`). `null` when the output is not a result, so a run whose tokens are unknown never reads as 0. PURE.
  */
 export function tokensOfResult(stdout: string): number | null {
-  let result: { modelUsage?: Record<string, Record<string, number>>; usage?: unknown; type?: string };
-  try {
-    result = JSON.parse(stdout.trim().split("\n").pop() ?? "");
-  } catch {
-    return null;
-  }
-  if (result === null || typeof result !== "object") return null;
+  const result = resultOf(stdout) as { modelUsage?: Record<string, Record<string, number>>; usage?: unknown } | null;
+  if (result === null) return null;
   const models = Object.values(result.modelUsage ?? {});
   if (models.length > 0) return models.reduce((total, used) => total + (used.inputTokens ?? 0) + (used.outputTokens ?? 0) + (used.cacheReadInputTokens ?? 0) + (used.cacheCreationInputTokens ?? 0), 0);
   return result.usage === undefined ? null : sum(tokensOf(result.usage));
