@@ -21,10 +21,10 @@ import { type EvalEntry } from "./run-eval/set.ts";
 import { DEFAULT_KEYWORDS, type Ticket } from "./ticket-mode/source.ts";
 
 const git: Git = (args, cwd) => execFileSync("git", args, { cwd, env: sandboxGitEnv(), encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
-const commitAll = (repo: string, files: Record<string, string>): string => {
+const commitAll = (repo: string, files: Record<string, string>, message: string): string => {
   for (const [file, text] of Object.entries(files)) writeFileSync(join(repo, file), text);
   git(["add", "--all"], repo);
-  git(["-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "--quiet", "-m", "x"], repo);
+  git(["-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "--quiet", "-m", message], repo);
   return git(["rev-parse", "HEAD"], repo).trim();
 };
 
@@ -42,13 +42,18 @@ const WORKS = (files: Record<string, string>) => [
 /** The pre-PR review's program: it appends a review of 1,234 tokens to the record its stand-in names, as `scripts/eval-review-local.ts` does through `countingReview`, and is convinced. */
 const FAKE_REVIEWER = ["sh", "-c", `while [ $# -gt 0 ]; do [ "$1" = --record ] && record="$2"; shift; done; printf 'started\\n1234\\n' >> "$record/${LOCAL_REVIEW_TOKENS_FILE}"`, "fake-reviewer"];
 
+/** How many worlds this file has made. Each world's commits name it, so two worlds never share a sha, even within one second: a test that pairs one world's
+ * `entry` with another's source fails every time, never only when the clock crosses a second (A11-465). */
+let worldsMade = 0;
+
 /** A source repository with the base and the merged answer, and fakes for everything the eval reads and runs. `over` replaces any of them. */
 function world(over: Partial<RunEvalDeps> & { worker?: string } = {}) {
   const root = tmpDir("run-eval-test-");
   const source = join(root, "source");
   execFileSync("git", ["init", "--quiet", "--initial-branch=main", source], { env: sandboxGitEnv() });
-  const baseSha = commitAll(source, { "a.ts": "one\n" });
-  const answer = commitAll(source, { "a.ts": "one\ntwo\n" });
+  const name = `world ${++worldsMade}`;
+  const baseSha = commitAll(source, { "a.ts": "one\n" }, `${name}: base`);
+  const answer = commitAll(source, { "a.ts": "one\ntwo\n" }, `${name}: answer`);
   const merged = git(["diff", baseSha, answer], source);
   let clock = 1_000;
   const calls: { work: { cwd: string; args: readonly string[]; env: Record<string, string> }[]; tests: { cwd: string; command: string; env: Record<string, string> }[]; reviews: { cwd: string; prompt: string; model: string; effort: string }[] } = { work: [], tests: [], reviews: [] };
@@ -78,6 +83,10 @@ function world(over: Partial<RunEvalDeps> & { worker?: string } = {}) {
   const entry: EvalEntry = { repo: "a11ign/agent-org", ticket: "A11-1", baseSha, mergedPr: 7 };
   return { root, deps, entry, calls, baseSha };
 }
+
+test("two worlds never share a base sha, so a test that crosses them fails at once rather than at a second boundary (A11-465)", () => {
+  assert.notEqual(world().baseSha, world().baseSha);
+});
 
 const OPTIONS = (workDir: string) => ({ model: "sonnet", effort: "medium", workDir });
 
@@ -129,7 +138,8 @@ test("with tickets.localReview on, the worker's pre-PR reviews are run by the ev
   assert.match(readFileSync(join(on.dir, "ticket", "brief.md"), "utf8"), /^5b\. .*eval-review-local/m);
   assert.deepEqual(on.scores.localReviews, { count: 2, tokens: 2468 });
   assert.match(readFileSync(join(on.dir, "record", ATTEMPTS_FILE), "utf8"), /^eval-review-local --base main$/m);
-  const off = await evaluateTicket(entry, world().deps, OPTIONS(root));
+  const offWorld = world();
+  const off = await evaluateTicket(offWorld.entry, offWorld.deps, OPTIONS(offWorld.root));
   assert.deepEqual(off.scores.localReviews, { count: 0, tokens: 0 });
 });
 

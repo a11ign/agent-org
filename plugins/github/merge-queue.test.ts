@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { corePolicy } from "../../src/plugins/policy.ts";
 import { GhFailure } from "./gh.ts";
-import { HOLD_LABEL, holdPullRequest, readQueueFailure, releasePullRequest } from "./merge-queue.ts";
+import { HOLD_DESCRIPTION, HOLD_LABEL, LABEL_DESCRIPTION_MAX, holdPullRequest, readQueueFailure, releasePullRequest } from "./merge-queue.ts";
 import { readPullFeedback } from "./pull-feedback.ts";
 import { snapshotsHolding } from "./pull-snapshot-fixture.ts";
 
@@ -118,6 +118,10 @@ function labelling(over: { refuse?: (args: string[]) => string | null } = {}) {
   return { gh, calls, labels };
 }
 
+test("A11-465: the hold label's description is within GitHub's 100-character cap, so `gh label create` is not refused with HTTP 422", () => {
+  assert.ok(HOLD_DESCRIPTION.length <= LABEL_DESCRIPTION_MAX, `${HOLD_DESCRIPTION.length} characters`);
+});
+
 test("A11-264: the hold makes the label first, puts it on the pull request, and reads the labels back", async () => {
   const { gh, calls, labels } = labelling();
   assert.equal(holdPullRequest(URL, gh), true);
@@ -126,7 +130,8 @@ test("A11-264: the hold makes the label first, puts it on the pull request, and 
     ["api", "-X", "POST", `repos/${REPO}/issues/18/labels`, "-f", "labels[]=hold:board"],
     ["api", `repos/${REPO}/issues/18/labels?per_page=100`],
   ]);
-  assert.match(calls[0][5], /three times on one head.*lifts it on the next push/);
+  assert.equal(calls[0][5], HOLD_DESCRIPTION);
+  assert.match(calls[0][5], /3 times on one head.*Lifted on the next push/);
   assert.deepEqual(labels, ["hold:board"]);
 });
 
