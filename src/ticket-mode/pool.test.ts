@@ -4469,18 +4469,56 @@ test("a verdict the door refuses for good is said at once, and is not posted aga
   assert.equal(made.posts.length, 1, "a refusal the door would repeat is not asked again");
 });
 
-test("a reviewer that ended with no verdict file is prompted once, and the second look with no file says so on the run", async () => {
+/** One watch of the run's pull requests and the round it queues. */
+async function watched(ctx: { pool: { watchFeedback(): Promise<unknown> } }): Promise<void> {
+  await ctx.pool.watchFeedback();
+  await roundStarted();
+}
+
+test("a reviewer that ended with no verdict file is prompted once, then a fresh one is started once, and only a fresh one that also ends with no file says so on the run", async () => {
   const made = unpostedReviewer({ file: null });
   const ctx = await reviewedRun(made.port, { 1: feedbackPull() });
-  await ctx.pool.watchFeedback();
-  await roundStarted();
-  assert.deepEqual(made.prompts,[{ pr: approvedPr.url, head: "h1" }], "prompted once, as a reviewer that has just started is");
+  await watched(ctx);
+  assert.deepEqual(made.prompts, [{ pr: approvedPr.url, head: "h1" }], "prompted once, as a reviewer that has just started is");
   assert.equal(ctx.entry("NBF-1").verdictNotPosted, undefined, "the first look says nothing yet");
-  await ctx.pool.watchFeedback();
-  await roundStarted();
-  assert.equal(ctx.entry("NBF-1").verdictNotPosted, `${NOT_POSTED}: the reviewer ended without writing a verdict file`);
-  assert.equal(made.prompts.length, 1, "and is not prompted again");
+  assert.equal(made.starts.length, 1, "the first reviewer is the only start so far");
+  await watched(ctx);
+  assert.equal(made.starts.length, 2, "the second look with no file starts one fresh reviewer for the head (A11-459)");
+  assert.equal(ctx.entry("NBF-1").verdictNotPosted, undefined, "and says nothing while it works");
+  assert.equal(made.prompts.length, 1, "without prompting again");
+  await watched(ctx);
+  assert.equal(ctx.entry("NBF-1").verdictNotPosted, `${NOT_POSTED}: the reviewer ended without writing a verdict file`, "a fresh reviewer that also ended with no file is the failure the run says");
+  assert.equal(made.starts.length, 2, "and no third reviewer is started for the head");
   assert.deepEqual(made.posts, [], "nothing is posted without a file");
+});
+
+test("a reviewer whose pane a restart took and whose prompt was refused is replaced by a fresh one, once per head, even after another restart", async () => {
+  const made = unpostedReviewer({ file: null, settled: "gone" });
+  const refusing: ReviewerPort = { ...made.port, async reprompt(ref) { made.prompts.push(ref); return { refusal: "Command failed: herdr agent prompt reviewer-agent-org-2081" }; } };
+  const ctx = await reviewedRun(refusing, { 1: feedbackPull() });
+  await watched(ctx);
+  assert.equal(made.starts.length, 1);
+  await ctx.restart().watchFeedback();
+  await roundStarted();
+  assert.equal(made.starts.length, 2, "the board restarted and the one prompt failed: a fresh reviewer is started");
+  assert.equal(readReviewerMemory(reviewerMemoryPath(ctx.settings.stateDir)).memory.reposts.get(`${approvedPr.url}@h1`)?.fresh, true, "and it is remembered on disk");
+  await ctx.restart().watchFeedback();
+  await roundStarted();
+  assert.equal(made.starts.length, 2, "a restarted pool does not start a second fresh reviewer for the head");
+});
+
+test("a fresh reviewer the start refuses is tried again on the next look, and the failure is not said before one has ended", async () => {
+  const made = unpostedReviewer({ file: null });
+  let refuse = true;
+  const port: ReviewerPort = { ...made.port, async start(ref) { made.starts.push(ref); return made.starts.length === 2 && refuse ? { refusal: "no reviewer for it: herdr did not list the session" } : { label: "reviewer-7" }; } };
+  const ctx = await reviewedRun(port, { 1: feedbackPull() });
+  await watched(ctx);
+  await watched(ctx);
+  assert.equal(made.starts.length, 2, "the fresh start was refused");
+  assert.equal(ctx.entry("NBF-1").verdictNotPosted, undefined, "and says nothing: no fresh reviewer has ended with no file");
+  refuse = false;
+  await watched(ctx);
+  assert.equal(made.starts.length, 3, "the next look asks again");
 });
 
 test("a reviewer still working is left alone: no repost, prompt or line on the run, and a review already at the head triggers nothing", async () => {
@@ -6200,10 +6238,14 @@ test("A11-161: switched back on, the reviewer resumes on the next head: one revi
   await restarted.reviewNewHeads();
   assert.deepEqual(fake.started.map(({ pr, head }) => `${pr}@${head}`).sort(), [`${sweptPr}@h1`, `${SWEPT_REPO_PULL_2}@h2`], "one for each head, and none for the head the memory says was started");
   await restarted.reviewNewHeads();
-  assert.equal(fake.started.length, 2, "a second sweep starts nothing for those heads");
+  await restarted.reviewNewHeads();
+  assert.deepEqual(fake.started.map(({ pr, head }) => `${pr}@${head}`).sort(), [`${sweptPr}@h1`, `${SWEPT_REPO_PULL_2}@h2`, `${SWEPT_REPO_PULL_3}@h3`].sort(),
+    "later sweeps start nothing more for h1 and h2; h3's reviewer is gone, ended with no verdict file and was prompted once, so one fresh reviewer starts for it (A11-459)");
+  await restarted.reviewNewHeads();
+  assert.equal(fake.started.length, 3, "and only one per head");
   pulls[1] = feedbackPull({ head: "h1b" });
   await restarted.reviewNewHeads();
-  assert.deepEqual(fake.started.slice(2).map(({ head }) => head), ["h1b"], "a new head is the next to start");
+  assert.deepEqual(fake.started.slice(3).map(({ head }) => head), ["h1b"], "a new head is the next to start");
   assert.equal(restarted.reviewerState(), "on");
   assert.equal(made.settings.reviewerRequired, true, "a block that names a reviewer plugin is required");
 });
