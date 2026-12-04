@@ -15,6 +15,7 @@ import { labelsOf, sessionOf } from "./vocabulary.ts";
 import { liveWorkspaceLabels, endedSessionLabels } from "./causes/rows-answers.ts";
 import { CLAIM_LABEL } from "../claim-labels.ts";
 import { SESSION_PREFIX } from "../project-vocabulary.ts";
+import { INTERACTIVE_SESSION } from "../worktree-owner.ts";
 import { ownerOfPr } from "./pr-orders/pr-gate-readings.ts";
 
 /**
@@ -158,7 +159,8 @@ export function withEndedLabels(prs: any[], { agents = liveWorkspaceLabels, ende
   }
   return prs.map((pr) => {
     const label = sessionOf(pr);
-    const isEndedLabel = label && label !== "engineers" && !live.includes(label) && gone.has(label);
+    // A11-464: the person's own interactive session is no workspace the gate can order, so its label reads as ended: the order goes up the ladder, not to a session that does not exist.
+    const isEndedLabel = label && label !== "engineers" && !live.includes(label) && (gone.has(label) || label === INTERACTIVE_SESSION);
     return isEndedLabel ? { ...pr, labelEnded: true } : pr;
   });
 }

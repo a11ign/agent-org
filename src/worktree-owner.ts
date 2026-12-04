@@ -36,6 +36,13 @@ import { worktreeResolution, resolutionLine } from "./lib/worktree-resolution.ts
 export const OWNER_FILE = ".a11y-owner";
 
 /**
+ * A11-464: THE OWNER THE PERSON'S OWN CLAUDE SESSION STAMPS ITS TREE WITH. A ticket run is its own owner and a row's session is named by its row; a session the
+ * person talks to in a terminal is neither, and had no legitimate way to be a pull request's owner. `session:claim` writes this name, through `stampWorktree`
+ * like `row-claim` does, and `pr:open` labels the pull request `session:interactive`.
+ */
+export const INTERACTIVE_SESSION = "interactive";
+
+/**
  * What a scratchpad worktree gets from its PATH, supplied for `wt-*` trees that get nothing.
  *
  * A scratchpad tree's path carries the owning session's uuid, which is why the transcript-mtime check
@@ -115,6 +122,11 @@ function stamp(target: string, session: string | undefined) {
     process.stderr.write("worktree:stamp: A11Y_SESSION is not set, so there is no owner to record. "
       + "Refusing rather than stamping a placeholder -- UNSTAMPED is a true answer and "
       + "`(no A11Y_SESSION set)` would read as an owner.\n");
+    process.exitCode = 2;
+    return;
+  }
+  if (session === INTERACTIVE_SESSION) {
+    process.stderr.write(`worktree:stamp: \`${INTERACTIVE_SESSION}\` is the person's own session, which only \`agent-org session:claim\` stamps (A11-464).\n`);
     process.exitCode = 2;
     return;
   }

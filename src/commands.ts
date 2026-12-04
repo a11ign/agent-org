@@ -50,6 +50,7 @@ export const COMMANDS = {
   "ready:audit": "ready-label-audit.ts",
   "rescue:hunk": "rescue-hunk.ts",
   "row-claim": "row-claim.ts",
+  "session:claim": "session-claim.ts",
   "row-file": "row-file.ts",
   "ruling:record": "ruling-record.ts",
   "spawn:cycles": "wake.ts",
