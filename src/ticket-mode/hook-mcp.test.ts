@@ -73,6 +73,13 @@ test("the refusal holds for a new-ticket run too, which reads connectors the mac
   assert.equal(toolVerdict("mcp__agent-org__search_tickets", {}, { connectors: EVERY_CONNECTOR, writer: true }).code, 2);
 });
 
+test("a run may not write a decision into a ticket through the board's decision route, which add_decision calls", () => {
+  const verdict = toolVerdict("Bash", { command: "curl -X POST http://127.0.0.1:7317/api/queue/A11-467/decision -d '{\"text\":\"yes\"}'" });
+  assert.equal(verdict.code, 2);
+  assert.match(verdict.say[0], /the answer and decision routes alone write a ticket's Decisions/);
+  assert.equal(toolVerdict("mcp__board__add_decision", {}, { connectors: EVERY_CONNECTOR }).code, 2, "nor through the tool, under any server name");
+});
+
 test("another connector the machine allows is still let through", () => {
   assert.deepEqual(toolVerdict("mcp__linear__get_issue", {}, { connectors: [/^mcp__linear__(get|list|search|extract)_/] }), { code: 0, say: [] });
 });

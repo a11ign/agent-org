@@ -40,7 +40,7 @@ export function dateOf(at: number): string {
 }
 
 /** Whether a name is not one non-empty line of at most {@link WHO_CHARS} characters. PURE. */
-const badName = (who: string): boolean => who.trim() === "" || /[\r\n]/.test(who) || who.trim().length > WHO_CHARS;
+export const badName = (who: string): boolean => who.trim() === "" || /[\r\n]/.test(who) || who.trim().length > WHO_CHARS;
 
 /** Why the request itself is refused, or null: the answer is text of at most {@link ANSWER_CHARS}, and a name is one line of at most {@link WHO_CHARS}. PURE. */
 function requestRefusal({ answer, who }: Answer): string | null {
@@ -82,7 +82,7 @@ function questionOf(entry: Entry, overruling: AutoAnswer | undefined): string {
 }
 
 /** The name the entry is headed with: the one given, else the tracker's name for the key's person, else "a person". */
-async function nameOf(source: TicketSource, who: string | undefined): Promise<string> {
+export async function nameOf(source: TicketSource, who: string | undefined): Promise<string> {
   if (who !== undefined) return who.trim();
   try {
     return (await source.viewer?.())?.trim() || "a person";

@@ -1,5 +1,5 @@
 // @ts-check
-// module: `agent-org mcp`'s action tools (A11-467): answer_session_ask, queue, retry, respond, approve, stop, remove, pause and unpause
+// module: `agent-org mcp`'s action tools (A11-467): answer_session_ask, queue, retry, respond, approve, stop, remove, pause, unpause and add_decision
 //
 // EACH IS THE BOARD'S OWN ROUTE, AND A REFUSAL IS THE ROUTE'S OWN SENTENCE. The server changes nothing the board allows: it calls the route the page's button calls, and answers what the route did in one line with the run's
 // phase after it, or the route's error, unchanged, as a refusal. It adds only the guards the ticket asks for, each worded as the board words a refusal, what was refused and why: `confirm: true` on what stops or removes
@@ -91,6 +91,19 @@ const pauseBoard = (deps: ActionDeps): Promise<ToolAnswer> => sendPaused(deps, {
 /** `unpause()`: the board starts queued runs again. */
 const unpauseBoard = (deps: ActionDeps): Promise<ToolAnswer> => sendPaused(deps, { paused: false }, (queued) => `unpaused the board: it starts queued runs again; ${queued} queued`);
 
+/** What the decision route answers: whether the entry was added, and the heading it stands under. */
+type DecisionWritten = Readonly<{ added?: boolean; heading?: string }>;
+
+/** `add_decision(key, text, who?)`: append a person's decision to the ticket's Decisions through the board's tracker, so it is recorded in the ticket first; the same decision twice in a row is written once. */
+async function addDecision(deps: ActionDeps, args: Args): Promise<ToolAnswer> {
+  const key = keyArg(args);
+  const text = textArg(args, "text");
+  const who = optionalText(args, "who");
+  const written = (await deps.board.send(`/api/queue/${encodeURIComponent(key)}/decision`, { text, ...(who === undefined ? {} : { who }) })) as DecisionWritten;
+  const under = written.heading === undefined ? "" : ` under "${written.heading}"`;
+  return { text: written.added === false ? `${key}'s Decisions already end with that decision${under}: nothing was written again` : `recorded the decision in ${key}'s Decisions${under}` };
+}
+
 /** An action whose every failure is the board's own sentence, answered as a refusal. */
 function actionTool(spec: Omit<Tool, "call">, run: (args: Args) => Promise<ToolAnswer>): Tool {
   return { ...spec, call: (args) => answerOrRefusal(() => run(args)) };
@@ -130,5 +143,10 @@ export function actionTools(deps: ActionDeps): Tool[] {
       description: "Pause the board: it starts no new run until unpaused; runs under way go on. Needs confirm: true." }, async (args) => confirmRefusal(args, "pausing the board") ?? pauseBoard(deps)),
     actionTool({ name: "unpause", title: "Unpause the board", annotations: CHANGES, inputSchema: objectSchema({}),
       description: "Unpause the board: it starts queued runs again." }, () => unpauseBoard(deps)),
+    actionTool({ name: "add_decision", title: "Record a decision", annotations: CHANGES,
+      inputSchema: objectSchema({ key: KEY_SCHEMA, text: { type: "string", description: "the person's decision, as they gave it (at most 4000 characters)" },
+        who: { type: "string", description: "the name the entry is headed with; the tracker's name for the key's person when left out" } }, ["key", "text"]),
+      description: "Append a person's decision to the ticket's Decisions section through the board's tracker, so it is recorded in the ticket before anything acts on it. Needs no run on the board; "
+        + "a run whose pull requests are open is started on a round that answers it. Then retry or respond to act on it." }, (args) => addDecision(deps, args)),
   ];
 }

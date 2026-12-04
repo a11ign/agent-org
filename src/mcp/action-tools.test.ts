@@ -27,6 +27,8 @@ const ROUTES: Routes = {
   "GET /api/queue/A11-390": { entry: PR_2017_RUN, runLog: [] },
   "GET /api/queue/A11-700": { entry: NO_PULL, runLog: [] },
   "POST /api/paused": (body) => [200, queueOf([A11_232], { paused: body.paused === true })],
+  "POST /api/queue/A11-1/decision": (body) => (body.text === "Ship it behind a flag." ? [200, { key: "A11-1", added: body.who !== "again", heading: "## Decisions (the chairman, 2026-12-04)" }]
+    : [400, { error: "the decision is over 4000 characters" }]),
 };
 
 /** The tool `name` over a fake board, called with `args`: its answer and the calls it sent. */
@@ -127,6 +129,31 @@ test("pause with confirm: true pauses the board, and unpause needs no confirm", 
   const unpaused = await act("unpause", {});
   assert.equal(unpaused.text, "unpaused the board: it starts queued runs again; 1 queued");
   assert.deepEqual(posts(unpaused.calls), [{ method: "POST", path: "/api/paused", body: { paused: false } }]);
+});
+
+test("add_decision sends the decision to the board's decision route and says where the ticket records it", async () => {
+  const { text, isError, calls } = await act("add_decision", { key: "A11-1", text: "Ship it behind a flag." });
+  assert.equal(isError, undefined);
+  assert.equal(text, "recorded the decision in A11-1's Decisions under \"## Decisions (the chairman, 2026-12-04)\"");
+  assert.deepEqual(calls, [{ method: "POST", path: "/api/queue/A11-1/decision", body: { text: "Ship it behind a flag." } }]);
+  const named = await act("add_decision", { key: "A11-1", text: "Ship it behind a flag.", who: "the chairman" });
+  assert.deepEqual(named.calls[0].body, { text: "Ship it behind a flag.", who: "the chairman" });
+});
+
+test("add_decision says so when the ticket's Decisions already end with the same decision", async () => {
+  const { text } = await act("add_decision", { key: "A11-1", text: "Ship it behind a flag.", who: "again" });
+  assert.equal(text, "A11-1's Decisions already end with that decision under \"## Decisions (the chairman, 2026-12-04)\": nothing was written again");
+});
+
+testEach("add_decision refuses in the board's words or its own", [
+  { name: "the board's refusal, passed through", args: { key: "A11-1", text: "x".repeat(4_001) }, text: "the decision is over 4000 characters", posted: 1 },
+  { name: "no text", args: { key: "A11-1" }, text: "text must be a non-empty string", posted: 0 },
+  { name: "a who that is not a string", args: { key: "A11-1", text: "Yes.", who: 3 }, text: "who must be a string", posted: 0 },
+  { name: "a key that is not one", args: { key: "A11 1", text: "Yes." }, text: "key must be a ticket's key, such as A11-467", posted: 0 },
+], async ({ args, text, posted }) => {
+  const answer = await act("add_decision", args);
+  assert.deepEqual({ text: answer.text, isError: answer.isError }, { text, isError: true });
+  assert.equal(posts(answer.calls).length, posted);
 });
 
 test("stop, remove and pause are marked destructive; the rest are not", () => {
