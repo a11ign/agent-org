@@ -727,7 +727,16 @@ function offListStop(ticketDir: string, { text }: OutcomeRead, io: StopIo): Judg
   if ("problem" in checked) return null;
   const { outcome } = checked;
   if (outcome.kind === "needs-human") return escalationItem(outcome.escalation) === undefined ? offListOutcome(join(ticketDir, OUTCOME_FILE), outcome.escalation) : null;
+  if (outcome.kind === "working") return offListSessionWait(join(ticketDir, OUTCOME_FILE), outcome.waits ?? []);
   return outcome.kind === "planned" ? offListQuestion(offListQuestions(ticketDir, io)) : null;
+}
+
+/** The judgment of a `working` outcome in `file` that waits on a person's session without naming an item of the list (A11-460), or null when every `session` wait names one, or there is none. Waits on jobs, runs and CI name no person. */
+function offListSessionWait(file: string, waits: readonly Wait[]): Judgment | null {
+  const off = waits.flatMap((wait) => (wait.kind === "session" && escalationItem(wait.escalation) === undefined ? [wait] : []));
+  if (off.length === 0) return null;
+  const named = off.map(({ ask, escalation }) => `"${ask.slice(0, 80)}" ${escalation === undefined ? "names no item" : `names "${escalation}", which is not an item`}`).join("; ");
+  return { ask: offListRefusal(`${file} is a working outcome that waits on the person's session without naming an item of the escalation list (\`{ "session": "<ask>", "escalation": "<id>" }\`): ${named}. If a command on this host can read the fact, run it now and quote its output as the evidence instead`), stuck: `on a working outcome in ${file} whose session wait is not on the escalation list, so this one is allowed and the board marks it "Off the escalation list"` };
 }
 
 /** The judgment of a `needs-human` outcome in `file` that names no item of the list (`named` is what it wrote in `escalation`, if anything). */

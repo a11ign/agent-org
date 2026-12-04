@@ -1,6 +1,6 @@
 // A leaf of ticket mode, run by no command: the shape check of what a `working` outcome declares it waits on and by when (A11-245). PURE. The outcome file's check calls it, and a refusal is text that names the field and what the file wrote,
 // as every refusal of that check does. Items are checked for SHAPE only: whether the job, run, pull request or ticket exists is the board's reading, later.
-import { type Wait, waitKey } from "./wait-types.ts";
+import { type SessionWait, type Wait, waitKey } from "./wait-types.ts";
 
 /** The most items one wait may declare. */
 export const MAX_WAITS = 20;
@@ -41,7 +41,7 @@ function subjectKeyOf(item: Record<string, unknown>, at: string): string {
   const subjects = SUBJECTS.filter((name) => name in item);
   if (subjects.length !== 1) return `${at} needs exactly one of ${SUBJECTS.join(", ")}, you wrote ${subjects.length === 0 ? `${Object.keys(item).join(", ") || "no keys"}` : subjects.join(" and ")}`;
   const subject = subjects[0];
-  const allowed: readonly string[] = subject in UNTIL_VALUES ? [subject, "until"] : [subject];
+  const allowed: readonly string[] = subject in UNTIL_VALUES ? [subject, "until"] : subject === "session" ? [subject, "escalation"] : [subject];
   const extra = Object.keys(item).filter((name) => !allowed.includes(name));
   return extra.length === 0 ? subject : `${at} (${subject}) has ${extra.join(", ")}, which it does not take${subject in UNTIL_VALUES ? "" : "; until goes only with pullRequest and ticket"}`;
 }
@@ -76,7 +76,13 @@ function itemOf(item: unknown, at: string): Wait | string {
   if (typeof value !== "string") return `${at} ${subject} needs a string, you wrote ${wrote(value)}`;
   const until = item.until;
   if (subject in UNTIL_VALUES && (typeof until !== "string" || !UNTIL_VALUES[subject].includes(until))) return `${at} ${subject} needs until: one of ${UNTIL_VALUES[subject].join(" or ")}, you wrote ${wrote(until)}`;
-  return waitOf(subject, value, until, at);
+  const wait = waitOf(subject, value, until, at);
+  return typeof wait === "string" || wait.kind !== "session" || item.escalation === undefined ? wait : sessionEscalation(wait, item.escalation, at);
+}
+
+/** A `session` wait with the escalation id it names (A11-460), as written: a string. Whether it is on the list is the Stop hook's to say, as it is for a `needs-human`. */
+function sessionEscalation(wait: SessionWait, escalation: unknown, at: string): Wait | string {
+  return typeof escalation === "string" && escalation.trim() !== "" ? { ...wait, escalation: escalation.trim() } : `${at} session escalation needs the id of an item of the escalation list, a string, you wrote ${wrote(escalation)}`;
 }
 
 /**
