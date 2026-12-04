@@ -23,7 +23,7 @@ import { APP_TOKEN_MINT_TIMEOUT_MS, APP_TOKEN_SCRIPT, REVIEW_CHECKOUT_ROOT, revi
 import { uncommittedPathsIn, UNCOMMITTED_STATUS } from "./ci-class-and-spares.ts";
 import { closeReviewerAsync } from "./seat-reset.ts";
 import { GIT_TIMEOUT_MS, OUTSIDE_CHECKOUT_NOTE, REVIEW_GIT, TREE_INSTALL_TIMEOUT_MS, checkoutMismatch, checkoutRefusal, linkedCheckout, mintEnvironment, mintRefusal, mintedRefusal, removalLine, tokenCacheRefusal, tokenIsStale } from "./reviewer-start-steps.ts";
-import { REAL_LINK_FS, clearedBeforeInstall, installArgs, installFailed, installFinished, keyedPlan, linkCloneEntries, linkReviewDependencies, paneEnvironment, reviewRef, reviewRepoRootOf, reviewTreeLocation, reviewerToStart,
+import { REAL_LINK_FS, clearedBeforeInstall, installArgs, installFailed, installFinished, keyedPlan, linkCloneEntries, linkReviewDependencies, paneEnvironment, reviewRef, reviewRepoRootOf, reviewTreeLocation, reviewerToStart, uiStepFailed, uiSteps,
   startInvocation, startRefusal, type CheckoutDeps, type LinkFs, type LinkResult } from "./reviewer-tokens-and-checkouts.ts";
 
 export { closeReviewerAsync };
@@ -83,8 +83,22 @@ export async function linkKeyedDependenciesAsync({ path, repoRoot, fs, install =
 /** The keyed clone's dependency step: it may install. */
 const linkKeyed: NonNullable<CheckoutDepsAsync["link"]> = (where) => linkKeyedDependenciesAsync({ ...where, fs: REAL_LINK_FS });
 
-/** The primary's dependency step: it links files and spawns nothing. */
-const linkPrimary: NonNullable<CheckoutDepsAsync["link"]> = (where) => linkReviewDependencies(where);
+/** The primary's links ({@link linkReviewDependencies}), then the `ui/` package's install and its Playwright browser over an async install (A11-459); a step that fails starts the tree with a note. */
+export async function linkPrimaryDependenciesAsync({ path, repoRoot, fs = REAL_LINK_FS, install = defaultInstallAsync }: { path: string; repoRoot: string; fs?: LinkFs; install?: TreeInstallAsync; }): Promise<LinkResult> {
+  const linked = linkReviewDependencies({ path, repoRoot, fs });
+  if (linked !== null) return linked;
+  for (const step of uiSteps(fs, path)) {
+    try {
+      await install(step);
+    } catch (err) {
+      return uiStepFailed(step, err);
+    }
+  }
+  return null;
+}
+
+/** The primary's dependency step: it links files, then installs the `ui/` package's own. THE ASYNC FORM ONLY: the synchronous start stays spawn-free, since `repointedForReviewer` runs it on the board's thread (A11-459). */
+const linkPrimary: NonNullable<CheckoutDepsAsync["link"]> = (where) => linkPrimaryDependenciesAsync(where);
 
 /** {@link import("./reviewer-tokens-and-checkouts.ts").prepareReviewCheckout} over an async `git` and an async dependency step: the same tree, the same calls in the same order, the same answers. */
 export async function prepareReviewCheckoutAsync({ pr, session, trust = INSIDE, git = defaultGitAsync, exists = existsSync, root = REVIEW_CHECKOUT_ROOT, repoRoot: given, link }:

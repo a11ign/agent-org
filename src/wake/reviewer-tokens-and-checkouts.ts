@@ -687,6 +687,33 @@ export function linkReviewDependencies({ path, repoRoot, fs = REAL_LINK_FS }: { 
   }
 }
 
+/** The `ui/` package's browser step: the chromium its UI tests drive, laid in `~/.cache/ms-playwright`, which the reviewer's sandbox cannot write (A11-459). */
+const UI_BROWSER_ARGS = ["exec", "playwright-core", "install", "chromium"];
+
+/** One program the tick runs for a tree's `ui/` package: `pnpm <args>` in `cwd`. */
+type UiStep = { cwd: string; args: string[]; };
+
+/**
+ * THE STEPS THAT MAKE A TREE'S `ui/` PACKAGE RUNNABLE (A11-459): `ui/` is a package of its own with its own lockfile, not a workspace member, so the root links
+ * give it no `node_modules`, and its Acceptance (`pnpm --dir ui exec ...`) died in the reviewer's sandbox, which can neither reach the registry nor write `~/.cache`.
+ * Its install, then the Playwright browser its tests need, both made by the TICK for the reason {@link prepareReviewCheckout} is. Empty for a tree with no `ui/package.json`.
+ * Both are idempotent, so they run on every head-changing push: an install that is current and a browser already in `~/.cache/ms-playwright` cost a second.
+ */
+export function uiSteps(fs: LinkFs, path: string): UiStep[] {
+  const cwd = `${path}/ui`;
+  if (!fs.existsSync(`${cwd}/package.json`)) return [];
+  return [{ cwd, args: installArgs(fs, cwd) }, { cwd, args: UI_BROWSER_ARGS }];
+}
+
+/**
+ * The answer when a `ui/` step failed: the tree STARTS and the reviewer's order carries a note, as for a package no registry holds ({@link startWithoutThem}). A refusal would leave every pull request of the repository
+ * without a reviewer while the registry or the browser CDN is down, a docs-only one included; the reviewer is told the UI tests could not run, so it judges them from the pull request's checks and says so.
+ */
+export function uiStepFailed(step: UiStep, err: unknown): { note: string; } {
+  return { note: `The \`ui/\` package's tooling was NOT made ready in this checkout: \`pnpm ${step.args.join(" ")}\` in ${step.cwd} failed (${herdrReason(err)}). `
+    + "Do not run the UI tests here and do not try to install anything: judge the Acceptance of the UI from the repository's `checks` run on the pull request's head (`gh pr checks`), and SAY SO in the verdict." };
+}
+
 /**
  * PREPARE `session`'s tree at pull request `pr`'s CURRENT head, and return where it is -- or say why not.
  * DONE BY THE TICK, NEVER BY THE REVIEWER: measured 2026-09-24 with `codex sandbox` under the reviewer's own policy

@@ -208,9 +208,10 @@ export function reviewerMemoryPath(stateDir: string): string {
 
 /**
  * What a re-post of a reviewer's verdict has done for one `url@head` (A11-83): how many attempts were made, and the reason the last one was refused.
- * Kept on disk, so a restart does not reset the count.
+ * Kept on disk, so a restart does not reset the count. `fresh` is set once the pool has started a FRESH reviewer for the head after the first one ended with no verdict file and its one
+ * prompt came to nothing (A11-459): a head gets one, and a second ending with no file is the failure the run says.
  */
-export type Repost = { attempts: number; reason?: string };
+export type Repost = { attempts: number; reason?: string; fresh?: true };
 
 /**
  * What a reviewer was started against for one `url@head` (A11-235): when it started, and the pull request body it was started with. A description edit is not a new head, so this is what a later look compares
@@ -275,7 +276,7 @@ export function readReviewerMemory(path: string): { memory: ReviewerMemory; unre
     const refusalOf = (value: unknown): value is StartRefusal => value !== null && typeof value === "object" && typeof (value as StartRefusal).reason === "string"
       && Number.isInteger((value as StartRefusal).count) && (value as StartRefusal).count >= 1;
     const repost = (value: any) => value !== null && typeof value === "object" && Number.isInteger(value.attempts) && value.attempts >= 0
-      && (value.reason === undefined || typeof value.reason === "string");
+      && (value.reason === undefined || typeof value.reason === "string") && (value.fresh === undefined || value.fresh === true);
     const isMalformedMemory = data === null || typeof data !== "object" || data.heads === null || typeof data.heads !== "object"
       || !Object.values(data.heads).every((head) => typeof head === "string") || !strings(data.started) || !strings(data.resumed) || !strings(rereviewed)
       || reposts === null || typeof reposts !== "object" || !Object.values(reposts).every(repost);

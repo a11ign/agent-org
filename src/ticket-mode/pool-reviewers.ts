@@ -93,8 +93,14 @@ async function unpostedVerdict(ctx: PoolContext, port: ReviewerPort, state: Revi
   if (fresh !== null && fresh.head === head && reviewPostedAt(fresh.reviews, head)) return null;
   const file = port.verdictFileOf(ref);
   if (file === null) {
-    // Nothing to post. The reviewer is prompted once, as a reviewer that has just started is; a second look with no file is the failure.
-    if (repost.attempts > 0) return surfaced(NO_VERDICT_FILE);
+    // Nothing to post. The reviewer is prompted once, as a reviewer that has just started is. A second look with no file means the prompt failed or wrote none (a board restart took the pane, say): one FRESH reviewer
+    // is started for the head (A11-459), and a fresh reviewer that also ends with no file is the failure the run says.
+    if (repost.fresh === true) return surfaced(NO_VERDICT_FILE);
+    if (repost.attempts > 0) {
+      if (repost.reason !== NO_VERDICT_FILE) return surfaced(NO_VERDICT_FILE);
+      await startFreshReviewer(ctx, port, state, url, recordRepost);
+      return null;
+    }
     recordRepost({ attempts: 1, reason: NO_VERDICT_FILE });
     const prompted = await port.reprompt(ref, await briefOf(ctx, url, state));
     if ("refusal" in prompted) log(`${url}: ${prompted.refusal}`);
@@ -111,6 +117,20 @@ async function unpostedVerdict(ctx: PoolContext, port: ReviewerPort, state: Revi
   recordRepost({ attempts, reason: answer.refusal });
   log(`${url}: the verdict at ${head.slice(0, 8)} is not posted (${answer.final ? "not retried" : `attempt ${attempts} of ${MAX_REPOST_ATTEMPTS}`}): ${answer.refusal}`);
   return attempts >= MAX_REPOST_ATTEMPTS ? surfaced(answer.refusal) : null;
+}
+
+/**
+ * Starts the one fresh reviewer a head gets after its reviewer ended with no verdict file and its prompt came to nothing (A11-459). Recorded BEFORE the start, as every start is, so a stop in the middle never starts a second one;
+ * a refusal of the start puts the mark back, so the next sweep tries again, and the failure is said only once a fresh reviewer has itself ended with no file. It does not adopt a pane herdr still lists for the head: that is the reviewer that ended,
+ * and the port closes it before it starts the new one. Nothing is said while the new reviewer works.
+ */
+async function startFreshReviewer(ctx: PoolContext, port: ReviewerPort, state: ReviewState, url: string, record: (next: Repost) => void): Promise<void> {
+  const before = ctx.reviewerReposts.get(`${url}@${state.head}`) ?? { attempts: 1 };
+  record({ ...before, fresh: true });
+  const kind = { ...await firstReviewKind(ctx, url, state), adopts: false, counts: true };
+  const started = await startWith(ctx, port, url, state.head, kind);
+  if (started.refusal === null) log(`${url}: the reviewer for ${state.head.slice(0, 8)} ended with no verdict file and its prompt did not bring one, so a fresh reviewer was started`);
+  else record(before);
 }
 
 /** The most replies a re-review's prompt quotes, the newest: the prompt is one argument of one herdr call, and a head with a long thread must still be asked. */
