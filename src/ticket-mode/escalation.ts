@@ -66,12 +66,23 @@ export const AFTER_MERGE_ORG_SENTENCE = "An After-merge check is not a stop eith
   + "which records passed or failed with evidence (`POST /api/after-merge/<KEY>/<n>` with `{ \"result\": \"passed\" | \"failed\" | \"superseded\", \"evidence\": \"<one line>\", \"by\": \"agent\" }`). "
   + "The person's session runs none of them, and a `person` check is only for an item of the list above.";
 
-/** Where an ask only the person's session can do goes (A11-275): a declared `session` wait, never a stop, and how the session answers it. */
+/**
+ * Where an ask only the person's session can do goes (A11-275): a declared `session` wait, never a stop, and how the session answers it. A `session` wait waits on a person, so it names the item of the list it needs, as a `needs-human` does,
+ * in its own `escalation`, and the Stop hook refuses one that names none (A11-460).
+ */
 export const SESSION_WAIT_SENTENCE = "An ask that only the person's session can do (running something on the person's machine, reading the board, a live check against a release) is not a stop either. "
-  + "Declare it as a `session` wait, `{ \"kind\": \"working\", \"reason\": \"...\", \"waitingOn\": [ { \"session\": \"<the exact command, where it runs, and what a pass looks like>\" } ], \"until\": \"<ISO time>\" }`, and end the turn: "
+  + "Declare it as a `session` wait, `{ \"kind\": \"working\", \"reason\": \"...\", \"waitingOn\": [ { \"session\": \"<the exact command, where it runs, and what a pass looks like>\", \"escalation\": \"<id>\" } ], \"until\": \"<ISO time>\" }`, and end the turn: "
+  + "a `session` wait waits on a person, so it names the item of the list above it needs in `escalation`, as a `needs-human` does, and the Stop hook sends back one that names none or one that is not on the list; "
   + "the board lists it in the session's queue (`GET /api/session-asks`, as `kind: \"waiting-run\"`), the session answers it there (`POST /api/session-asks/<KEY>/answer` with `{ \"ask\": \"<the ask>\", \"result\": \"<what it saw>\" }`), and the board wakes you with the result. "
   + "If you are woken at `until` with the ask unanswered, declare it again with a new `until`; never stop on it. "
   + "A run whose outcomes include no `working` (a plan, a review round) declares nothing: it names the ask in its plan or pull request body, as a command for the person's session to run, and goes on.";
+
+/**
+ * A fact a command on the host can read is never a person's to confirm (A11-460): a plan step names the command the worker runs and the output that passes, and a worker whose plan still says a person confirms such a fact runs the
+ * command itself, quotes its output in the pull request body as the evidence, and carries on. Neither a stop nor a `session` wait is for it.
+ */
+export const HOST_FACT_SENTENCE = "A fact that a command on the host can read (what a doctor prints, a version, a file's content, a service's state) is not a person's to confirm: a command checks it, not a person. "
+  + "A plan step that depends on such a fact says which command the worker runs and what output passes, and asks no person. A worker whose plan still says a person confirms such a fact runs the command itself when it can, quotes its output in the pull request body as the evidence, and carries on.";
 
 /**
  * What a worker is told before it hands back on lost push access (A11-346): `permissions.push` reads false for every repository under an App installation token, so it is not evidence, and a refused push is tried once more before it is
@@ -89,7 +100,7 @@ export const ESCALATION_RULE = `${escalationList()}\n\n`
   + "Record each such choice under \"Decisions made without a person\" (in the plan, or in the pull request body), with its reason, and carry on. "
   + "A `needs-human` outcome names its item in `escalation` (`\"escalation\": \"<id>\"`), and a `QUESTION.md` starts with the line `**Escalation:** <id>`: a stop that names none, or one not on this list, is sent back to you. "
   + "A run that cannot go on because something failed, such as a skill that is missing or a check that never starts, has no question to decide: it says what failed in its `needs-human` reason, and the board shows that stop as \"Off the escalation list:\" so that the cause is fixed. "
-  + `${AFTER_MERGE_ORG_SENTENCE} ${SESSION_WAIT_SENTENCE} ${ACCESS_EVIDENCE_SENTENCE}`;
+  + `${AFTER_MERGE_ORG_SENTENCE} ${HOST_FACT_SENTENCE} ${SESSION_WAIT_SENTENCE} ${ACCESS_EVIDENCE_SENTENCE}`;
 
 /**
  * What the stop hook refuses an agent with when it stops on a question that is not on the list. `what` says which stop and why it is off the list. A run that cannot go on because something FAILED (a check that never started, a

@@ -58,7 +58,7 @@ test("A11-302: the rule tells a run that an After-merge check is the org's, no s
 
 test("A11-275: the rule tells a run that an ask only the person's session can do is a `session` wait, not a stop, and names the two routes and what to do when it is not answered", () => {
   assert.match(ESCALATION_RULE, /An ask that only the person's session can do \(running something on the person's machine, reading the board, a live check against a release\) is not a stop either\./);
-  assert.ok(ESCALATION_RULE.includes("`{ \"kind\": \"working\", \"reason\": \"...\", \"waitingOn\": [ { \"session\": \"<the exact command, where it runs, and what a pass looks like>\" } ], \"until\": \"<ISO time>\" }`"));
+  assert.ok(ESCALATION_RULE.includes("`{ \"kind\": \"working\", \"reason\": \"...\", \"waitingOn\": [ { \"session\": \"<the exact command, where it runs, and what a pass looks like>\", \"escalation\": \"<id>\" } ], \"until\": \"<ISO time>\" }`"));
   assert.ok(ESCALATION_RULE.includes("`GET /api/session-asks`, as `kind: \"waiting-run\"`"));
   assert.ok(ESCALATION_RULE.includes("`POST /api/session-asks/<KEY>/answer`"));
   assert.ok(ESCALATION_RULE.includes("declare it again with a new `until`; never stop on it"));
