@@ -177,6 +177,8 @@ Every file under `plugins/` that speaks to a person was read in full (see "Cover
 | `src/work-gate/causes/org-health-reviewer-auth.ts:153-155` | Reviewer Codex auth failed: only the chairman can log in | `access` | a fresh instance starts after the login | on the list |
 | `src/work-gate/causes/rows-offer.ts:675-687` | A `priority:chairman` row the gate refuses: `ceo` tells the chairman what is in the way | none | `ceo` clears what is in its lane | F11 |
 | `src/work-gate/pr-orders/pr-gate-readings.ts:593-595` | A repository-wide arming outage: "arm these by hand" (to `product-manager`, an agent) | none | the gate arms what it can first | none |
+| `src/messaging/core.ts:54-57`, `src/messaging/sources/stall.ts:91-92` | A `stall` ask to the chairman: every seat idle while rows wait (`stall:all-idle`), or nothing merged on main for 6 hours (`stall:no-merge`) | none | reminders | F15 |
+| `src/board-truth-audit.ts:473`, `:491`; `src/unsplit-done-when.ts:234` | Audit text tells an agent seat that a row parked on the chairman needs `needs:chairman` and a BRIEF | none | the label then goes through the request path above | F11 |
 
 ## H. Terminal outcomes and refusals that are not hand-offs
 
@@ -210,6 +212,8 @@ The ticket asks for each to be filed and queued. "Filing the follow-ups" below s
 - **F13. A stacked pull request whose base branch is gone.** `plugins/github/stack-retarget.ts:145`. Fallback: retarget it to the default branch, as the board does once its base merged.
 - **F14. A request to the chairman that is never sent.** `src/messaging/sources/requests.ts:280-288`, `src/messaging/listen.ts:209`. Fallback: order `ceo` to complete the brief, and retry the send on the next tick.
 
+- **F15. A stall is sent to the chairman as an ask.** `src/messaging/core.ts:54-57`, `src/messaging/sources/stall.ts:91-92`. Fallback: order `ceo` (all seats idle) or start a fresh agent on the red that holds main (no merge) first, and send the stall as an announcement only if that does not move it in an hour.
+
 ### Filing the follow-ups
 
 A worker cannot file them. Its connectors refuse `save_issue`, and the board's API answers only to the board key, which the stop hook refuses to any run (`src/ticket-mode/hook.ts:160-168`). The person's session files each one as a quick writer request, which queues its ticket when the run ends (`POST /api/writer`, `src/ticket-mode/server.ts:462`). It makes one call per follow-up:
@@ -219,7 +223,7 @@ POST /api/writer
 { "request": "<the follow-up's bullet above, with links to docs/human-waits.md and A11-462>", "mode": "quick", "after": "queue" }
 ```
 
-A pass is fourteen new tickets, one per follow-up, each queued. A search of the tracker on 2026-12-04 found no open ticket for any of F1 to F14. A11-461 (a wait of over 30 minutes is filed as a bug) is related to F2, but it flags the wait rather than falling back.
+A pass is fifteen new tickets, one per follow-up, each queued. A search of the tracker on 2026-12-04 found no open ticket for any of F1 to F15. A11-461 (a wait of over 30 minutes is filed as a bug) is related to F2, but it flags the wait rather than falling back.
 
 ## Coverage
 
@@ -227,4 +231,11 @@ A pass is fourteen new tickets, one per follow-up, each queued. A search of the 
 
 **Read in full:** every `plugins/*/onboard.ts` and `checks.ts`, `plugins/telegram/pair.ts`, `plugins/github/merge-flow-checks.ts`, `plugins/github/rows/chairman-brief.ts`, `src/work-gate/chairman-ask-orders.ts` and `src/work-gate/causes/rows-chairman.ts`.
 
-**Searched, then read around each hit:** the rest of `src/work-gate/` and `src/messaging/`, about 220 files. The search terms were "person", "chairman", "by hand", `needs:chairman`, "human", `Cleared-by`, "Needs you", "Retry" and the refusal words. A path in those files that uses none of these words could be missing from this page.
+**The rest of `src/work-gate/` and `src/messaging/`, by where a person is reached.** The work gate sends its orders to agent seats (`ceo`, `product-manager`, `orchestrator`). Reaching a person from these trees goes through one of four places, so every caller of those four is a path, and this page lists each one:
+
+1. **The `needs:chairman` label.** Whatever the spelling, it is defined in `src/project-vocabulary.ts:127` and `:166` and in `src/messaging/sources/requests.ts:30`. The board adds it in exactly two places, both above: `src/work-gate/chairman-ask-orders.ts:172` and `src/work-gate/pr-orders.ts:343`, the latter through `plugins/github/rows/chairman-brief.ts:8`. Every other use either reads the label, or is the text of an order telling an agent seat it may add it. Those orders are listed above: `causes/rows-answers.ts:340`, `causes/org-health-host.ts:53`, `src/board-truth-audit.ts:473`, `:491` and `src/unsplit-done-when.ts:234`. To check: `grep -rnE "addLabel(ToRow)?\(|--add-label" src plugins` lists every label write, and only those two name this label.
+2. **A message to the chairman's chat.** Each kind of message declares an audience (`src/messaging/core.ts:50-65`). Only `request` and `stall` are asks: a `request` is a row that carries the label (`src/messaging/sources/requests.ts:407`), and a `stall` is F15. Every other kind is an announcement. The sender refuses an announcement that asks something (`src/messaging/core.ts:234`, `:253`), and a kind that declares no audience (`:221`).
+3. **The chairman's session queue** (`src/messaging/session-queue.ts:173`). It is written only after the chairman's own "Do it for me" press (`src/messaging/answers.ts:285-287`), so it is his own act, not a hand-off.
+4. **A BRIEF comment.** It is read only together with the label (`src/messaging/sources/requests.ts:234`), so it is covered by 1.
+
+So a path in these trees that reaches a person and is missing from this page would have to write the label, send an ask, or write the queue without using any of the calls above. The checks above find none.
