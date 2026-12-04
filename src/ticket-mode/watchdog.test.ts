@@ -42,18 +42,20 @@ test("trigger 1: queued runs could start, slots are free and nothing has started
 });
 
 /** The three holds a pass of the board makes on purpose (A11-472), as `deliberateHold` words them. */
+/** How long the board of 2026-12-04 20:59Z had started nothing when the watchdog restarted it. */
+const HELD_FOR = 17 * MINUTE;
 const DELIBERATE_HOLDS = ["4 queued, and the host's load is past its 16 cores", "4 queued, and the queue is paused", "4 queued, and the Claude allowance is spent until 2026-12-04T23:00:00.000Z"];
 
 for (const holding of DELIBERATE_HOLDS) {
   test(`trigger 1 does not restart a board that holds starts on purpose, and says why: ${holding} (A11-472)`, () => {
-    const verdict = decide(seen(answered(figures({ startable: 4, freeSlots: 5, sinceStart: 17 * MINUTE, holding }), 0)));
+    const verdict = decide(seen(answered(figures({ startable: 4, freeSlots: 5, sinceStart: HELD_FOR, holding }), 0)));
     assert.deepEqual(verdict, { act: "none", unansweredSince: null, note: `would restart (no-start), but the board holds starts on purpose: ${holding}` });
   });
 }
 
 test("trigger 1 still restarts when queued runs could start and nothing explains why: no hold, an empty one, or one that is not text (A11-472)", () => {
-  const stuck = figures({ startable: 4, freeSlots: 5, sinceStart: 17 * MINUTE });
-  for (const holding of [null, "", undefined, 7]) {
+  const stuck = figures({ startable: 4, freeSlots: 5, sinceStart: HELD_FOR });
+  for (const holding of [null, "", undefined, Number.NaN]) {
     const verdict = decide(seen(answered({ ...stuck, runs: { ...stuck.runs, holding } } as unknown as HealthFigures, 0)));
     assert.equal(reasonOf(verdict), "no-start", `holding: ${JSON.stringify(holding)}`);
   }
@@ -61,7 +63,7 @@ test("trigger 1 still restarts when queued runs could start and nothing explains
 
 test("a hold does not keep back a restart for no-fill: a pass that stopped completing is hung, not holding (A11-472)", () => {
   for (const holding of DELIBERATE_HOLDS) {
-    assert.equal(reasonOf(decide(seen(answered(figures({ sinceFill: NO_FILL_MS + MINUTE, startable: 4, sinceStart: 17 * MINUTE, holding }), 0)))), "no-fill", holding);
+    assert.equal(reasonOf(decide(seen(answered(figures({ sinceFill: NO_FILL_MS + MINUTE, startable: 4, sinceStart: HELD_FOR, holding }), 0)))), "no-fill", holding);
   }
 });
 
