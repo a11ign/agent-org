@@ -13,13 +13,13 @@ const MINUTE = 60_000;
 const NOON = Date.parse("2026-10-27T12:00:00Z");
 
 /** Figures of an instance that has run an hour, with a pass 4 s ago, a run started 2 min ago, and nothing waiting to start unless a test says so. */
-function figures(over: { uptimeMs?: number; sinceFill?: number | null; sinceStart?: number | null; startable?: number; freeSlots?: number; starting?: number; oldestStarting?: number | null; early?: string } = {}): HealthFigures {
+function figures(over: { uptimeMs?: number; sinceFill?: number | null; sinceStart?: number | null; startable?: number; freeSlots?: number; starting?: number; oldestStarting?: number | null; early?: string; holding?: string | null } = {}): HealthFigures {
   return {
     at: NOON, uptimeMs: over.uptimeMs ?? 60 * MINUTE,
     loop: { lastMinute: { p50Ms: 1, p99Ms: 5 }, lastHour: { p50Ms: 1, p99Ms: 9 } }, syncHolds: { lastHour: 0, holdMs: 100 },
     calls: { linear: { calls: 0, failures: 0, failuresPer100: 0 }, github: { calls: 0, failures: 0, failuresPer100: 0 }, herdr: { calls: 0, failures: 0, failuresPer100: 0 } },
     outsideCalls: { calls: 0, failures: 0, failuresPer100: 0 },
-    runs: { sinceLastStartMs: over.sinceStart === undefined ? 2 * MINUTE : over.sinceStart, startable: over.startable ?? 0, freeSlots: over.freeSlots ?? 2, starting: over.starting ?? 0, oldestStartingMs: over.oldestStarting ?? null, holding: null },
+    runs: { sinceLastStartMs: over.sinceStart === undefined ? 2 * MINUTE : over.sinceStart, startable: over.startable ?? 0, freeSlots: over.freeSlots ?? 2, starting: over.starting ?? 0, oldestStartingMs: over.oldestStarting ?? null, holding: over.holding ?? null },
     fill: { sinceLastCompletedMs: over.sinceFill === undefined ? 4_000 : over.sinceFill, lastEarlyReturn: over.early === undefined ? null : { reason: over.early, agoMs: 1_000 }, held: [] },
   };
 }
@@ -39,6 +39,30 @@ test("trigger 1: queued runs could start, slots are free and nothing has started
   const verdict = stuck(NO_START_MS + MINUTE);
   assert.equal(reasonOf(verdict), "no-start");
   assert.match(detailOf(verdict), /2 queued runs could start, 1 slot is free, and nothing has started for 11\.0 min/);
+});
+
+/** The three holds a pass of the board makes on purpose (A11-472), as `deliberateHold` words them. */
+const DELIBERATE_HOLDS = ["4 queued, and the host's load is past its 16 cores", "4 queued, and the queue is paused", "4 queued, and the Claude allowance is spent until 2026-12-04T23:00:00.000Z"];
+
+for (const holding of DELIBERATE_HOLDS) {
+  test(`trigger 1 does not restart a board that holds starts on purpose, and says why: ${holding} (A11-472)`, () => {
+    const verdict = decide(seen(answered(figures({ startable: 4, freeSlots: 5, sinceStart: 17 * MINUTE, holding }), 0)));
+    assert.deepEqual(verdict, { act: "none", unansweredSince: null, note: `would restart (no-start), but the board holds starts on purpose: ${holding}` });
+  });
+}
+
+test("trigger 1 still restarts when queued runs could start and nothing explains why: no hold, an empty one, or one that is not text (A11-472)", () => {
+  const stuck = figures({ startable: 4, freeSlots: 5, sinceStart: 17 * MINUTE });
+  for (const holding of [null, "", undefined, 7]) {
+    const verdict = decide(seen(answered({ ...stuck, runs: { ...stuck.runs, holding } } as unknown as HealthFigures, 0)));
+    assert.equal(reasonOf(verdict), "no-start", `holding: ${JSON.stringify(holding)}`);
+  }
+});
+
+test("a hold does not keep back a restart for no-fill: a pass that stopped completing is hung, not holding (A11-472)", () => {
+  for (const holding of DELIBERATE_HOLDS) {
+    assert.equal(reasonOf(decide(seen(answered(figures({ sinceFill: NO_FILL_MS + MINUTE, startable: 4, sinceStart: 17 * MINUTE, holding }), 0)))), "no-fill", holding);
+  }
 });
 
 test("trigger 1 needs both a startable run and a free slot: a full board, or an empty queue, is not a stall however long since the last start", () => {

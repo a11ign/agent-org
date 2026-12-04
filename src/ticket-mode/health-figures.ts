@@ -27,7 +27,10 @@ export type FillState = {
   completedAt: number | null;
   /** Why the latest pass returned early, and when, or null when the latest pass ran to its end. */
   early: Readonly<{ reason: string; at: number }> | null;
-  /** Why the board is deliberately starting nothing (an update draining, a preflight failing), or null. A restart does not mend it. */
+  /**
+   * Why the board is deliberately starting nothing (an update draining, the instance stopping, a preflight failing, or, from the latest pass, the queue paused, the host's load past its cores or the Claude allowance
+   * spent, A11-472), or null. A restart does not mend it.
+   */
   holding: string | null;
   /** When a run was last recorded as starting by this instance, or null. */
   lastStartAt: number | null;
@@ -61,7 +64,7 @@ export type RunFigures = Readonly<{
   /** Runs whose agent is not open yet, and how long the oldest has been starting: a restart in that moment finds nothing of them in herdr. */
   starting: number;
   oldestStartingMs: number | null;
-  /** Why the board starts nothing on purpose, or null. */
+  /** Why the board starts nothing on purpose (`FillState.holding`), or null. The watchdog does not restart for `no-start` while it is set (A11-472). */
   holding: string | null;
 }>;
 

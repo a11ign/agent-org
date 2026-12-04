@@ -4,7 +4,8 @@
 //
 // ON 2026-10-27 THE BOARD WAS RESTARTED BY HAND THREE TIMES. Each time its queued runs had stopped starting while slots were free, and its API took minutes to answer. This is the detector that was a person: a systemd timer (a
 // launchd interval job on macOS) runs it every minute as a process of its own, so a board whose loop is held cannot hold it. It asks the instance's `GET /api/health` and restarts the instance when
-//   - queued runs could start (startable entries, free slots) and nothing has started for 10 minutes (`NO_START_MS`);
+//   - queued runs could start (startable entries, free slots) and nothing has started for 10 minutes (`NO_START_MS`), unless the board says it starts nothing on purpose (`runs.holding`: an update draining, the
+//     instance stopping, a preflight failing, the queue paused, the host's load past its cores, the Claude allowance spent, A11-472), which a restart does not mend: it only drops the hold;
 //   - no `fill()` pass has completed for 5 minutes (`NO_FILL_MS`);
 //   - `/api/health` has not answered for 30 s (`NO_ANSWER_MS`).
 // A restart is logged with its reason, counted in `watchdog.json` (`watchdog-record.ts`), and more than DEFECT_RESTARTS in an hour makes the board ask for one defect ticket for that hour (`watchdog-defect.ts`).
@@ -56,6 +57,12 @@ function startingHold({ runs }: HealthFigures, age: number): string | null {
   return `${runs.starting} run${runs.starting === 1 ? " is" : "s are"} still starting`;
 }
 
+/** Why the board starts nothing on purpose, as its figures say, or null: a figure that is missing (an instance from before it), empty or not a string reads as no hold. PURE. */
+function boardHold({ runs }: HealthFigures): string | null {
+  const holding: unknown = runs.holding;
+  return typeof holding === "string" && holding !== "" ? holding : null;
+}
+
 /** The restart the figures call for, or none. PURE. */
 function judgeFigures(health: HealthAnswer & { figures: HealthFigures }): Verdict {
   const { figures, boardSnapshotAgeMs: age } = health;
@@ -65,6 +72,8 @@ function judgeFigures(health: HealthAnswer & { figures: HealthFigures }): Verdic
   if (reason === null) return leave("healthy");
   const holding = startingHold(figures, age);
   if (holding !== null) return leave(`would restart (${reason}), but ${holding}`);
+  const onPurpose = boardHold(figures);
+  if (reason === "no-start" && onPurpose !== null) return leave(`would restart (no-start), but the board holds starts on purpose: ${onPurpose}`);
   if (reason === "no-fill") {
     const early = figures.fill.lastEarlyReturn;
     return { act: "restart", reason, detail: `no fill() pass has completed for ${minutes(fillAge)}${early === null ? "" : `; the last returned early: ${early.reason}`}` };
