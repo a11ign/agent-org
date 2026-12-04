@@ -306,7 +306,8 @@ export async function readRoute(board: ReadBoard, method: string, path: string, 
   if (method === "GET" && path === "/api/search") {
     // The whole workspace's open tickets that match, whoever holds them and whatever their project (A11-378). They are known to the board as a listed ticket is, so one can be queued.
     if (!board.searchable()) return [404, { error: "this instance's tracker cannot search, so the Pick view filters only the tickets it lists" }];
-    const found = await source.search!(query.get("q") ?? "");
+    // `closed=1` (A11-476) finds completed, canceled and duplicate tickets too, for a person's session that checks whether work was already done.
+    const found = await source.search!(query.get("q") ?? "", query.get("closed") === "1" ? { closed: true } : {});
     return [200, (await pageView(board, { tickets: found, next: null })).tickets];
   }
   if (method === "GET" && path === "/api/tickets") {

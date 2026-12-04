@@ -5,6 +5,8 @@
 // offline what it holds, so the caller seeds the state the probe names: a ticket the tracker has (`known`), a key it has none of (`missing`) and, for the checks that
 // write, a second ticket (`other`). The suite writes only to what the probe names, and only through operations the implementation has.
 //
+// CONTRACT 1.10 (A11-476) adds the optional `createTicket`, `setState` and `link`, and `closed` of `search`: a filed ticket is read back with its title in its parent's team, a move to the state a ticket is in writes
+// nothing and a state the team lacks is refused, a relation made twice is added once, and a search of no words finds nothing with `closed` too.
 // CONTRACT 1.9 (A11-378) adds the optional `projects`, `projectPage` and `search`: the suite checks their shapes, that a project page reads one project, and that a search of no words finds nothing.
 // CONTRACT 1.8 adds the optional `readComments`: the suite checks each comment's shape, and that a ticket the tracker has none of is refused.
 // CONTRACT 1.5 (A11-178) adds the optional `undoAutomaticCompletion` and the optional `closingWords` of the keywords: the suite checks that `undoAutomaticCompletion` answers who completed the ticket in the shape the board reads, undoes only the integration's completion, and is refused for a ticket the tracker has none of; and that any `closingWords` are words and include the closing keyword.
@@ -275,6 +277,63 @@ const CONDITIONAL: Readonly<Record<string, Conditional<Subject>>> = {
   }),
 };
 
+/** Whether `attempt` throws. */
+async function throws(attempt: () => Promise<unknown>): Promise<boolean> {
+  try {
+    await attempt();
+    return false;
+  } catch {
+    return true;
+  }
+}
+
+/** Contract 1.10's writes (A11-476), each checked only where the source has it. They run after the others, on the tickets the probe names. */
+const FILING: Readonly<Record<string, Conditional<Subject>>> = {
+  "createTicket files a ticket under its parent, in the parent's team, which read gives back with its title": optional("createTicket", async ({ source, probe }) => {
+    const parent = await source.read(probe.known);
+    expectTicket(parent, `read(${probe.known})`);
+    const filed = await source.createTicket!({ title: "Filed by the conformance suite", description: "Filed to check the tracker contract.", priority: "none", parent: probe.known });
+    expect(isObject(filed) && isString(filed.key) && isString(filed.url) && isString(filed.team) && isString(filed.label), "createTicket() must resolve { key, url, team, label }");
+    expect(filed.team === parent.team, `a ticket filed under ${probe.known} must be filed in its team, ${parent.team}, not ${filed.team}`);
+    const read = await source.read(filed.key);
+    expectTicket(read, `read(${filed.key})`);
+    expect(read.title === "Filed by the conformance suite", `read(${filed.key}) must give back the title it was filed with`);
+    expect(await throws(() => source.createTicket!({ title: "Never filed", description: "", priority: "none", parent: probe.missing })), `createTicket() must throw for a parent the tracker has none of, ${probe.missing}`);
+  }),
+  "setState to the state a ticket is in writes nothing, and a state its team lacks is refused": optional("setState", async ({ source, probe }) => {
+    const ticket = await source.read(probe.known);
+    expectTicket(ticket, `read(${probe.known})`);
+    const move = await source.setState!(probe.known, ticket.status);
+    expect(isObject(move) && move.from === ticket.status && move.to === ticket.status, `setState(${probe.known}, ${ticket.status}) must answer { from: ${ticket.status}, to: ${ticket.status} }`);
+    expect(await throws(() => source.setState!(probe.known, "No state is named this")), "setState() must throw for a state name the ticket's team has none of");
+    expect(await throws(() => source.setState!(probe.missing, ticket.status)), `setState() must throw for ${probe.missing}, which the tracker has none of`);
+  }),
+  "link adds a relation once, and is refused for a key the tracker has none of": {
+    applies: ({ source, probe }) => typeof source.link === "function" && probe.other !== undefined,
+    reason: "the tracker has no link, which is optional (contract 1.10), or the probe names no second ticket",
+    run: async ({ source, probe }) => {
+      const first = await source.link!(probe.known, probe.other!, "related");
+      const second = await source.link!(probe.known, probe.other!, "related");
+      expect(isObject(first) && first.added === true, `link(${probe.known}, ${probe.other}, "related") must answer added: true the first time`);
+      expect(isObject(second) && second.added === false, "the same relation made again must answer added: false and write nothing");
+      expect(await throws(() => source.link!(probe.known, probe.missing, "related")), `link() must throw for ${probe.missing}, which the tracker has none of`);
+    },
+  },
+  "link of blocks is read back by blockers as a blocker of the other ticket": {
+    applies: ({ source, probe }) => typeof source.link === "function" && typeof source.blockers === "function" && probe.other !== undefined,
+    reason: "the tracker has no link or blockers, or the probe names no second ticket",
+    run: async ({ source, probe }) => {
+      await source.link!(probe.known, probe.other!, "blocks");
+      const held = (await expectMap(source.blockers!([probe.other!]), "blockers()")).get(probe.other!);
+      expect(Array.isArray(held) && held.filter((blocker) => blocker.key === probe.known).length === 1, `after link(${probe.known}, ${probe.other}, "blocks"), ${probe.known} must block ${probe.other} exactly once`);
+    },
+  },
+  "search with closed of no words finds nothing": optional("search", async ({ source }) => {
+    const found = await source.search?.("  ", { closed: true });
+    expect(Array.isArray(found) && found.length === 0, "search() of no words must resolve [] with closed: true too");
+  }),
+};
+
 /**
  * Runs every check against `source`, so one run reports EVERY way a tracker is wrong. `writing` is the plugin's manifest data (contract 1.1); the checks of it are skipped without.
  * @throws ContractError listing each failed check
@@ -283,6 +342,6 @@ export function runTrackerConformance(source: TicketSource, probe: TrackerProbe,
   return runChecks("tracker", { source, probe, writing }, {
     shape: ({ source: candidate }) => expect(hasFunctions(candidate, REQUIRED_OPERATIONS), `a tracker is an object with ${REQUIRED_OPERATIONS.join(", ")} functions`),
     always: ALWAYS,
-    conditional: { ...CONDITIONAL, ...WRITING },
+    conditional: { ...CONDITIONAL, ...WRITING, ...FILING },
   });
 }
