@@ -1,0 +1,4 @@
+# A11-451: each key of these two test fixtures is on a line of its own, so two branches that append a
+# different key at the same end merge by keeping both lines. Git's built-in union driver does that.
+src/ticket-mode/settings.test.ts merge=union
+src/ticket-mode/config-schema.test.ts merge=union
