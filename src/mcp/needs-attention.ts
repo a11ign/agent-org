@@ -18,13 +18,14 @@ import { openPulls, type ViewEntry } from "../ticket-mode/board-view/view-types-
 import type { HealthRead, QueueRead } from "./board-reads.ts";
 import type { SessionAsk } from "../ticket-mode/session-asks.ts";
 import { NO_START_MS } from "../ticket-mode/watchdog.ts";
+import { isDefectSentence } from "../ticket-mode/trust-defect.ts";
 
 /** How long a pull request may be approved and out of the merge queue, or the board may start nothing it could, before it is listed: the ticket's 20 minutes (A11-467, and `stuck.sh`'s, A11-481). */
 export const STUCK_MINUTES = 20;
 const MINUTE_MS = 60_000;
 
 /** The kinds of item, most urgent first: the order the list is in. */
-export const ATTENTION_KINDS = ["session-ask", "needs-you", "crashed", "not-merging", "not-starting", "pull-conflict", "pull-red"] as const;
+export const ATTENTION_KINDS = ["session-ask", "trust-defect", "needs-you", "crashed", "not-merging", "not-starting", "pull-conflict", "pull-red"] as const;
 export type AttentionKind = (typeof ATTENTION_KINDS)[number];
 
 /** One thing to act on: what kind, which ticket (null for the board itself), why in the board's words, since when (ms, or null when the board does not say), and the tool that acts on it or who does. */
@@ -76,7 +77,7 @@ const conflictItems = (entries: readonly ViewEntry[]): AttentionItem[] =>
 /** Everything to act on, most urgent kind first, and within a kind the oldest first. PURE. */
 export function attentionItems({ asks, queue, health }: AttentionReads, now: number): AttentionItem[] {
   const { entries } = queue;
-  const items = [...askItems(asks), ...needsYouItems(entries, now), ...crashedItems(entries, now), ...notMergingItems(entries, now), ...notStartingItems(queue, health), ...conflictItems(entries), ...redItems(entries)];
+  const items = [...askItems(asks), ...trustDefectItems(entries, now), ...needsYouItems(entries, now), ...crashedItems(entries, now), ...notMergingItems(entries, now), ...notStartingItems(queue, health), ...conflictItems(entries), ...redItems(entries)];
   const rank = (item: AttentionItem): number => ATTENTION_KINDS.indexOf(item.kind);
   return items.sort((a, b) => rank(a) - rank(b) || (a.since ?? now) - (b.since ?? now));
 }
@@ -169,9 +170,25 @@ function crashedItems(entries: readonly ViewEntry[], now: number): AttentionItem
   });
 }
 
-/** Each run whose card reads Needs you, with the card's line, the question one click away, and the pane a running one shows its dialog in. PURE. */
+/** Does the card of `entry`, a run not finished, show a trust dialog the board's pre-trust should have prevented (A11-511, `trust-defect.ts`)? PURE. */
+const showsTrustDefect = (entry: ViewEntry): boolean => entry.phase !== "finished" && entry.prompt !== undefined && isDefectSentence(entry.prompt);
+
+/**
+ * Each of `entries` whose card reads Needs you, at `now`, on a trust dialog for a folder the board made: a defect of the board's pre-trust (A11-511), listed once, here and not as
+ * `needs-you`. It is still a person's answer in the run's terminal. PURE.
+ */
+function trustDefectItems(entries: readonly ViewEntry[], now: number): AttentionItem[] {
+  return entries.filter((entry) => runStatus(entry, entries) === "needs-you" && showsTrustDefect(entry)).map((entry) => {
+    const key = entry.ticket.key;
+    const said = reasonOf(entry, now).line ?? entry.prompt ?? "";
+    const act = `${paneShows(entry)}no board action: a person answers the dialog in the run's terminal, and the board's pre-trust (claude-trust.ts) is at fault`;
+    return { kind: "trust-defect", key, reason: `${said}${paneWords(entry)}`, since: entry.finishedAt ?? null, act };
+  });
+}
+
+/** Each run whose card reads Needs you, with the card's line, the question one click away, and the pane a running one shows its dialog in; a trust defect is listed as its own kind instead. PURE. */
 function needsYouItems(entries: readonly ViewEntry[], now: number): AttentionItem[] {
-  return entries.filter((entry) => runStatus(entry, entries) === "needs-you").map((entry) => {
+  return entries.filter((entry) => runStatus(entry, entries) === "needs-you" && !showsTrustDefect(entry)).map((entry) => {
     const { line, question } = reasonOf(entry, now);
     const said = line ?? entry.outcome?.reason ?? entry.prompt ?? "the run asks a person";
     const reason = `${question === null ? said : `${said}; question: ${question}`}${paneWords(entry)}`;
@@ -182,7 +199,10 @@ function needsYouItems(entries: readonly ViewEntry[], now: number): AttentionIte
 /** What acts on a run that reads Needs you: a dialog is answered in its terminal, which `pane` shows while the run holds a workspace (A11-479); a merge note is a person's; anything else is answered on the ticket and the run sent back to work. PURE. */
 function needsYouAct(entry: ViewEntry): string {
   const key = entry.ticket.key;
-  if (entry.phase !== "finished") return `${entry.workspace === undefined ? "" : `pane(key: "${key}") shows it; `}no board action: answer the dialog in the run's terminal`;
+  if (entry.phase !== "finished") return `${paneShows(entry)}no board action: answer the dialog in the run's terminal`;
   if (entry.mergeNote !== undefined) return "no board action: a person merges it, or decides why it is not merging";
   return `record the person's decision in the ticket's Decisions, then retry(key: "${key}") or respond(key: "${key}")`;
 }
+
+/** Where the dialog of `entry`, a run not finished, can be read: `pane(key: …) shows it; ` while the run holds a workspace (A11-479), else nothing. PURE. */
+const paneShows = (entry: ViewEntry): string => (entry.workspace === undefined ? "" : `pane(key: "${entry.ticket.key}") shows it; `);

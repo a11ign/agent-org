@@ -23413,13 +23413,10 @@
   },
   "src/ticket-mode/claude-trust.ts": {
     "clean-code-book/ai-no-inline-comments": {
-      "count": 14
+      "count": 12
     },
     "clean-code-book/error-handling-is-one-thing": {
       "count": 4
-    },
-    "clean-code-book/jsdoc-names-every-parameter": {
-      "count": 6
     },
     "clean-code-book/max-block-statements": {
       "count": 3
@@ -27135,9 +27132,6 @@
     "@typescript-eslint/no-unused-vars": {
       "count": 4
     },
-    "clean-code-book/ai-no-ceremonial-catch": {
-      "count": 1
-    },
     "clean-code-book/ai-no-inline-comments": {
       "count": 52
     },
@@ -27458,13 +27452,13 @@
       "count": 107
     },
     "clean-code-book/error-handling-is-one-thing": {
-      "count": 4
+      "count": 2
     },
     "clean-code-book/jsdoc-names-every-parameter": {
       "count": 147
     },
     "clean-code-book/max-block-statements": {
-      "count": 33
+      "count": 32
     },
     "clean-code-book/name-length-matches-scope": {
       "count": 83
