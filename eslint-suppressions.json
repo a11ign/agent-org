@@ -26368,6 +26368,11 @@
       "count": 2
     }
   },
+  "src/ticket-mode/pool-outcome-send-back.test.ts": {
+    "clean-code-book/ai-no-inline-comments": {
+      "count": 1
+    }
+  },
   "src/ticket-mode/pool-outcome.test.ts": {
     "clean-code-book/ai-no-inline-comments": {
       "count": 2
@@ -26479,7 +26484,7 @@
       "count": 9
     },
     "clean-code-book/jsdoc-names-every-parameter": {
-      "count": 24
+      "count": 21
     },
     "clean-code-book/max-block-statements": {
       "count": 1

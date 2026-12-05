@@ -598,7 +598,7 @@ function resume(ctx: PoolContext, entry: Entry): void {
 
 /**
  * The outcome a parked run's worker wrote after the run parked, or null. A file written before then, or one that says what the run parked on,
- * is the old outcome: the run parked on it.
+ * is the old outcome: the run parked on it. The board's `refused` mark on a kind it refused is never stored, so it is set aside for the comparison too (A11-489).
  */
 function newOutcome(ctx: PoolContext, entry: Entry): WrittenOutcome | null {
   const path = join(runPlace(ctx, entry).dir, OUTCOME_FILE);
@@ -607,7 +607,7 @@ function newOutcome(ctx: PoolContext, entry: Entry): WrittenOutcome | null {
   // A proposed edit is stored with the ticket's text the board read: the file never holds that, so it is set aside for the comparison (A11-91).
   const edit = proposedEdit(entry);
   const stored = edit === undefined ? entry.outcome : { ...entry.outcome, edit: { ...edit, base: undefined } };
-  return JSON.stringify(outcome) === JSON.stringify(stored) ? null : outcome;
+  return JSON.stringify({ ...outcome, refused: undefined }) === JSON.stringify(stored) ? null : outcome;
 }
 
 function rereadUnreadable(ctx: PoolContext): void {

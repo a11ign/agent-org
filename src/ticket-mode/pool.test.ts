@@ -39,6 +39,7 @@ import { claimantOf, parseTicketSettings } from "./settings.ts";
 import type { ReviewBrief } from "../plugins/contracts/reviewer.ts";
 import { REVIEWER_LOGIN, loadReviewerGate, readReviewerMemory, reviewerMemoryPath, type Repost, type RepostAnswer, type ReviewerPort, type ReviewerRef, type ReviewerSettled, writeReviewerMemory } from "./reviewer-port.ts";
 import { MAX_REPOST_ATTEMPTS, VERDICT_RETRY_MS } from "./pool-reviewers.ts";
+import { OUTCOME_SENT_BACK_FILE } from "./pool-outcome-send-back.ts";
 import type { Blocker, PullState, Ticket, TicketSource } from "./source.ts";
 import { descriptionHash, ticketReadOf } from "./ticket-read.ts";
 import { parseStamp, stampedPlan } from "./plan-stamp.ts";
@@ -368,9 +369,10 @@ test("a review run ends Ready to merge with the pull requests the person approve
   assert.equal(existsSync(join(dir, "review-run")), false, "a run that is not a review run may not mark pull requests ready");
 });
 
-test("a reviewed outcome from a run that was not a review run hands the run back", async () => {
+test("a reviewed outcome from a run that was not a review run hands the run back once its one send-back is spent", async () => {
   const { pool, status, entry, settings } = setup(1, ["NBF-1"]);
   await pool.tick();
+  spendSendBack(ticketDir(settings, "NBF-1"));
   status.set(herdrName("NBF-1"), "idle");
   writeFileSync(join(ticketDir(settings, "NBF-1"), "outcome.json"), JSON.stringify({ kind: "reviewed" }));
   await pool.tick();
@@ -1260,6 +1262,7 @@ test("a plan the tracker will not take, a planning run that wrote no plan, and a
     const { pool, status, entry, settings } = setup(1, ["NBF-1"], PLANNER, { source: c.tracker, planFirst: c.planFirst });
     await pool.tick();
     const dir = ticketDir(settings, "NBF-1");
+    spendSendBack(dir);
     if (c.files) writeFileSync(join(dir, "plan", "NBF-1-0001-plan-fit.md"), "# Fit\n");
     await endWith({ pool, status }, dir, herdrName("NBF-1"), { kind: "planned" });
     await settled();
@@ -3416,14 +3419,14 @@ test("A11-91: a done is refused as needs-human, and the ticket left alone, for a
   const made = setup(1, ["NBF-1"], { workingState: "In Progress" }, { source: parent.tracker });
   await made.pool.tick();
   withOpenChildren(made, ["NBF-2", "NBF-3"]);
-  await finishRunning(made, { kind: "done", reason: "all verified", evidence: ["e"] });
+  await finishRunning(made, { kind: "done", reason: "all verified", evidence: ["e"] }, { spent: true });
   assert.deepEqual(parent.calls, [], "the children complete it, not its own done");
   assert.equal(made.entry("NBF-1").outcome?.kind, "needs-human");
   assert.match((made.entry("NBF-1").outcome as { reason: string }).reason, /NBF-1 has open sub-issues \(NBF-2, NBF-3\), which complete it, not its own done: all verified/);
 
   const planning = doneTracker();
   const plan = setup(1, ["NBF-1"], PLANNER, { source: planning.tracker, planFirst: ["NBF-1"] });
-  await finishRunning(plan, { kind: "done", reason: "verified", evidence: ["e"] });
+  await finishRunning(plan, { kind: "done", reason: "verified", evidence: ["e"] }, { spent: true });
   assert.deepEqual(planning.calls, [], "a planning run completes no ticket");
   assert.match((plan.entry("NBF-1").outcome as { reason: string }).reason, /planning run, which completes no ticket/);
 });
@@ -3534,7 +3537,7 @@ test("A11-91: a parked run whose worker rewrites the same outcome, with its prop
 
 test("A11-91: a proposed edit a planning run cannot take keeps the worker's own reason, and says why it is refused", async () => {
   const made = setup(1, ["NBF-1"], PLANNER, { source: doneTracker().tracker, planFirst: ["NBF-1"] });
-  await finishRunning(made, { kind: "checked", reason: "the toast already shows", edit: { title: "t", why: "w" } });
+  await finishRunning(made, { kind: "checked", reason: "the toast already shows", edit: { title: "t", why: "w" } }, { spent: true });
   const read = made.entry("NBF-1").outcome as { kind: string; reason: string };
   assert.equal(read.kind, "needs-human");
   assert.match(read.reason, /^the toast already shows \(the worker proposed an edit to NBF-1's text from a planning run, which the board does not take\)$/);
@@ -7558,9 +7561,9 @@ const REVIEWED_PR = "https://github.com/a11ign/agent-org/pull/1804";
 
 /**
  * NBF-1's review round, running over the pull request `states` says (the object is read on every ask, so a test moves a pull request by writing to it), with the first round's `partial`
- * declaration kept, as a round keeps it. Its worker then writes `outcome`. The tracker holds NBF-1 In Progress and completes it, recording each call.
+ * declaration kept, as a round keeps it. Its worker then writes `outcome`, with the run's one send-back of a refused outcome spent first when `spent` (A11-489). The tracker holds NBF-1 In Progress and completes it, recording each call.
  */
-async function reviewRoundDone(states: Record<string, PullState>, outcome: Record<string, unknown>, partial = "a live check the chairman runs after merge") {
+async function reviewRoundDone(states: Record<string, PullState>, outcome: Record<string, unknown>, { partial = "a live check the chairman runs after merge", spent = false } = {}) {
   const made = doneTracker();
   const tracker: TicketSource = { ...made.tracker, pullStates: async () => new Map([["NBF-1", states]]),
     stateTypes: async (keys) => new Map(keys.map((key) => [key, made.current.get(key) === "Done" ? "completed" : "started"])) };
@@ -7568,15 +7571,19 @@ async function reviewRoundDone(states: Record<string, PullState>, outcome: Recor
   await run.pool.tick();
   const queue = run.store.get();
   run.store.set({ ...queue, entries: queue.entries.map((e) => ({ ...e, review: [{ repo: "agent-org", url: REVIEWED_PR }], partial })) });
-  await finishRunning(run, outcome);
+  await finishRunning(run, outcome, { spent });
   return { ...made, run };
 }
 
-/** NBF-1 is running, then its worker writes `outcome`, and the run ends. */
-async function finishRunning(made: ReturnType<typeof setup>, outcome: Record<string, unknown>) {
+/** Spend the one send-back of a refused outcome of the run in `dir` (A11-489), so the refusal a test pins parks the run as the second one does. */
+const spendSendBack = (dir: string): void => writeFileSync(join(dir, OUTCOME_SENT_BACK_FILE), "{}\n");
+
+/** NBF-1 is running, then its worker writes `outcome`, and the run ends. With `spent`, the run's one send-back of a refused outcome is spent first (A11-489). */
+async function finishRunning(made: ReturnType<typeof setup>, outcome: Record<string, unknown>, { spent = false } = {}) {
   await made.pool.tick();
   made.status.set(herdrName("NBF-1"), "working");
   await made.pool.tick();
+  if (spent) spendSendBack(ticketDir(made.settings, "NBF-1"));
   writeFileSync(join(ticketDir(made.settings, "NBF-1"), "outcome.json"), JSON.stringify(outcome));
   made.status.set(herdrName("NBF-1"), "idle");
   await made.pool.tick();
@@ -7615,12 +7622,12 @@ test("A11-173: a review round's done whose pull requests were all closed unmerge
 });
 
 test("A11-173: a review round's done on a plan step with steps after it is refused: nothing is completed and the partial stays", async () => {
-  const { run, calls } = await reviewRoundDone({ [REVIEWED_PR]: "merged" }, WORKER_DONE, "step 1 of 3: the rest");
+  const { run, calls } = await reviewRoundDone({ [REVIEWED_PR]: "merged" }, WORKER_DONE, { partial: "step 1 of 3: the rest", spent: true });
   assert.deepEqual(calls, [], "the later steps are still to do");
   assert.equal(run.entry("NBF-1").outcome?.kind, "needs-human");
   assert.match((run.entry("NBF-1").outcome as { reason: string }).reason, /done in a review round of step 1 of 3, which leaves the steps after it to do: PR #1804 is merged/);
   assert.equal(run.entry("NBF-1").partial, "step 1 of 3: the rest");
-  const last = await reviewRoundDone({ [REVIEWED_PR]: "merged" }, WORKER_DONE, "step 3 of 3");
+  const last = await reviewRoundDone({ [REVIEWED_PR]: "merged" }, WORKER_DONE, { partial: "step 3 of 3" });
   assert.equal(last.calls.length, 1, "the last step's done completes the ticket");
 });
 
