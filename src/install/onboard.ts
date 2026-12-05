@@ -61,7 +61,7 @@ import { gateHelpers } from "../plugins/reviewing-gate.ts";
 import type { Catalog, CatalogPlugin, PluginDeps, PluginSettings, StepResult } from "../plugins/manifest.ts";
 import { readPluginContract, type Contract } from "../ticket-mode/plugin-contract.ts";
 import { agentOrgHome, hostFilePath, hostPointerPath, readOrNull, type Env } from "./paths.ts";
-import { ensureBun } from "./bun.ts";
+import { ensureBun, realBunDeps } from "./bun.ts";
 import { chromiumProblems, chromiumReport, lacksLibraries, PLAYWRIGHT_CLI, type ChromiumReport } from "./chromium.ts";
 import { defaultServiceDeps, ServiceRefusal, startService, TailnetRefusal, updateChannelPath, type RunResult, type ServiceName, type Started, type UpdateChannel } from "./service.ts";
 import { DEFAULT_TERMINAL_PORT, herdrConfigDir, pluginRoot, TERMINAL_PLUGIN, terminalAddress } from "./terminal.ts";
@@ -850,15 +850,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ? realpathSync(process.arg
       listDir: (path) => readdirSync(path),
       cwd: process.cwd(), codeHost: () => loadedCodeHost(process.env), prompts: clackPrompts(), now: () => new Date(), fetch: (input, init) => fetch(input, init),
       color: Boolean(process.stdout.isTTY) && !process.env.NO_COLOR,
-      ensureBun: () => ensureBun({
-        home, env: process.env, platform: process.platform, arch: process.arch, exists: existsSync,
-        download: async (url) => {
-          const response = await fetch(url);
-          if (!response.ok) throw new OnboardRefusal(`${url} answered ${response.status}`);
-          return Buffer.from(await response.arrayBuffer());
-        },
-        writeExecutable: (path, data) => writeAtomic(path, data, 0o755),
-      }),
+      ensureBun: () => ensureBun(realBunDeps({ home, env: process.env, platform: process.platform, arch: process.arch })),
       installHerdr: () => installHerdr(realHerdrInstallDeps({ home, env: process.env, platform: process.platform, arch: process.arch })),
       putOnPath: (dir) => { process.env.PATH = [process.env.PATH, dir].filter(Boolean).join(delimiter); },
       herdrPlugins: () => readOrNull(join(herdrConfigDir(process.env, home), "plugins.json")),

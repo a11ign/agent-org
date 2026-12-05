@@ -8,9 +8,11 @@
 // so a truncated download never becomes a `bun` that crashes at its first start.
 //
 // It writes only `~/.bun/bin/bun`, the place bun's installer uses, so a later `bun upgrade` finds it where it expects.
+import { existsSync } from "node:fs";
 import { crc32, inflateRawSync } from "node:zlib";
 import { delimiter, join } from "node:path";
 import type { Env } from "./paths.ts";
+import { writeAtomic } from "./write-atomic.ts";
 
 export class BunRefusal extends Error {}
 
@@ -38,6 +40,20 @@ export type BunDeps = Readonly<{
   /** Write an executable file, mode 755. */
   writeExecutable: (path: string, data: Buffer) => void;
 }>;
+
+/** The real seams for the `machine` (its home, env, platform and CPU): bun's release zip fetched over HTTPS, and the binary written with mode 755. Onboard and `doctor --fix`'s reinstall of a herdr plugin (A11-500) install bun with them. */
+export function realBunDeps(machine: Pick<BunDeps, "home" | "env" | "platform" | "arch">): BunDeps {
+  return {
+    ...machine,
+    exists: existsSync,
+    download: async (url) => {
+      const response = await fetch(url);
+      if (!response.ok) throw new BunRefusal(`${url} answered ${response.status}`);
+      return Buffer.from(await response.arrayBuffer());
+    },
+    writeExecutable: (path, data) => writeAtomic(path, data, 0o755),
+  };
+}
 
 /** The `bun` this machine has, installing it into `~/.bun/bin` when it has none. @returns its path, and whether this call installed it */
 export async function ensureBun(deps: BunDeps): Promise<{ path: string; installed: boolean }> {

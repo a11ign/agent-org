@@ -53,7 +53,7 @@ import { pluginUpkeep } from "./plugin-upkeep.ts";
 import { HOUR_MS } from "./update-safety.ts";
 import type { StepResult } from "../plugins/manifest.ts";
 import { findBun } from "./bun.ts";
-import { gitRemoteTags, fetchHerdrNewest, herdrStatusPath, herdrUpkeep, readHerdrStatus, runHerdr, writeHerdrStatus, type HerdrNewest, type HerdrRun, type HerdrUpkeep } from "./herdr-upkeep.ts";
+import { gitRemoteTags, fetchHerdrNewest, herdrStatusPath, herdrUpkeep, readHerdrStatus, runHerdr, writeHerdrStatus, type HerdrNewest, type HerdrRun, type HerdrUpkeep, type PluginReinstallDeps } from "./herdr-upkeep.ts";
 import { herdrConfigDir } from "./terminal.ts";
 import { hostInstallUpkeep } from "./host-install.ts";
 import { messageOf, repairAll, type RepairableRow } from "./doctor-repair.ts";
@@ -211,7 +211,7 @@ function keepHost(deps: UpdateDeps): void {
 
 /**
  * herdr's integrations and plugins, kept current at every update (A11-184): what it changed is said, and a step that failed is an error. It runs whatever the move did, a drain included: none
- * of it reaches a live run (ADR 0004), and only the terminal service restarts, when the web UI moved. A failure is an error line and does not fail the move; `runUpdate` turns a plugin step that failed
+ * of it reaches a live run (ADR 0004), and only the terminal service restarts, when the web UI moved or was reinstalled, or a refused restart is owed. A failure is an error line and does not fail the move; `runUpdate` turns a plugin step that failed
  * for the first time into exit 1.
  */
 function keepHerdr(deps: UpdateDeps): void {
@@ -519,26 +519,46 @@ export function pinnedVersion(env: NodeJS.ProcessEnv = process.env): string | un
  * The production wiring of herdr's upkeep (A11-184): `herdr` is run as the person, the newest release tags are read with `git ls-remote`, the terminal's unit is rewritten and restarted through the
  * service manager, and the newest versions are written to `herdr-status.json` for `doctor`. `newestHerdr` is read before the update's lock, since it is an HTTP read. Exported so the wiring is tested
  * with stand-in services, a stand-in `herdr` and a stand-in git.
+ * @param newestHerdr herdr's newest version, read before the lock
+ * @param services the service manager, files and env the wiring runs on
+ * @param seams a stand-in `herdr` or git for a test
  */
-export function herdrWiring(newestHerdr: HerdrNewest, services: ServiceDeps, seams: { herdr?: HerdrRun; remoteTags?: (repo: string) => string } = {}): Pick<UpdateDeps, "herdr"> {
+export function herdrWiring(newestHerdr: HerdrNewest, services: ServiceDeps, seams: HerdrSeams = {}): Pick<UpdateDeps, "herdr"> {
   const { env, home } = services;
   return {
     herdr: () => herdrUpkeep({
-      herdr: seams.herdr ?? runHerdr,
-      pluginsJson: () => services.read(join(herdrConfigDir(env, home), "plugins.json")),
-      remoteTags: seams.remoteTags ?? gitRemoteTags,
-      bunDir: () => {
-        const bun = findBun(home, env.PATH, services.exists);
-        return bun === null ? null : dirname(bun);
-      },
-      path: env.PATH ?? "/usr/bin:/bin",
+      ...herdrPluginWiring(services, seams),
       lastStatus: () => readHerdrStatus(herdrStatusPath(env, home)),
-      terminalState: () => serviceState("terminal", services),
-      restartTerminal: () => reloadService("terminal", services),
       newestHerdr,
       writeStatus: (status) => writeHerdrStatus(herdrStatusPath(env, home), status),
-      now: () => Date.now(),
     }),
+  };
+}
+
+/** The stand-ins a test hands the herdr wiring: herdr itself and git's tag listing. */
+type HerdrSeams = Readonly<{ herdr?: HerdrRun; remoteTags?: (repo: string) => string }>;
+
+/**
+ * What moving or reinstalling a herdr plugin runs on this machine: `herdr` as the person, `git ls-remote`, the bun found now, and the terminal's unit rewritten and restarted through the service manager. The update's
+ * upkeep and `doctor --fix`'s reinstall of a plugin whose build is gone (A11-500) both run it.
+ * @param services the service manager, files and env the wiring runs on
+ * @param seams a stand-in `herdr` or git for a test
+ */
+export function herdrPluginWiring(services: ServiceDeps, seams: HerdrSeams = {}): PluginReinstallDeps {
+  const { env, home } = services;
+  return {
+    herdr: seams.herdr ?? runHerdr,
+    pluginsJson: () => services.read(join(herdrConfigDir(env, home), "plugins.json")),
+    remoteTags: seams.remoteTags ?? gitRemoteTags,
+    bunDir: () => {
+      const bun = findBun(home, env.PATH, services.exists);
+      return bun === null ? null : dirname(bun);
+    },
+    path: env.PATH ?? "/usr/bin:/bin",
+    exists: services.exists,
+    terminalState: () => serviceState("terminal", services),
+    restartTerminal: () => reloadService("terminal", services),
+    now: () => Date.now(),
   };
 }
 

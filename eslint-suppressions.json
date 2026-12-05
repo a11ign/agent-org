@@ -8326,22 +8326,10 @@
     }
   },
   "src/install/herdr-upkeep.test.ts": {
-    "@typescript-eslint/no-unused-vars": {
-      "count": 1
-    },
     "clean-code-book/ai-no-inline-comments": {
       "count": 2
     },
-    "clean-code-book/jsdoc-names-every-parameter": {
-      "count": 6
-    },
     "clean-code-book/max-block-statements": {
-      "count": 1
-    },
-    "clean-code-book/name-length-matches-scope": {
-      "count": 18
-    },
-    "max-params": {
       "count": 1
     }
   },
@@ -8350,22 +8338,22 @@
       "count": 23
     },
     "clean-code-book/error-handling-is-one-thing": {
-      "count": 17
+      "count": 5
     },
     "clean-code-book/jsdoc-names-every-parameter": {
-      "count": 55
+      "count": 26
     },
     "clean-code-book/max-block-statements": {
-      "count": 6
+      "count": 5
     },
     "clean-code-book/no-complex-condition": {
       "count": 1
     },
     "max-lines-per-function": {
-      "count": 5
+      "count": 4
     },
     "max-params": {
-      "count": 5
+      "count": 4
     },
     "no-param-reassign": {
       "count": 1
@@ -9208,7 +9196,7 @@
       "count": 15
     },
     "clean-code-book/jsdoc-names-every-parameter": {
-      "count": 66
+      "count": 64
     },
     "clean-code-book/max-block-statements": {
       "count": 5
@@ -9220,7 +9208,7 @@
       "count": 1
     },
     "max-lines-per-function": {
-      "count": 12
+      "count": 11
     },
     "max-params": {
       "count": 1
