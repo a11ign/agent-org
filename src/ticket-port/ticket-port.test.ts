@@ -143,13 +143,23 @@ function delegatedOperations(): Set<string> {
   return found;
 }
 
+/**
+ * A11-499: operations the rows contract still declares, though core no longer calls them: their only callers were row-mode work-gate paths A11-499 removed
+ * (`fileReviewGatedHuman` and `chairman-ask-orders.ts`). The contract keeps them, with its plugin, fakes and conformance suite, until ADR 0019 step 7
+ * removes `rows`; a delegate with no caller would be dead code, so they are named here instead. An entry that a file of src reaches again, or that the
+ * rows no longer have, fails below, so the list cannot outlive its reason.
+ */
+const KEPT_FOR_THE_CONTRACT = ["briefChairmanOnPull", "commentBodiesOfRow"];
+
 test("A11-160 the delegates and the code host's `rows` cover each other: an operation nobody delegates to, or a delegate to none, fails", () => {
   const operations = Object.keys(rows());
   const delegated = delegatedOperations();
   assert.ok(operations.length > 50, "the real code host's rows are the ones read: a short list would pass for the wrong reason");
   // `tracker` is core's own vocabulary (`TRACKER`) and is checked below, and `acts` is how the code host's operations act, which the contract suite reads; every other member is read through a delegate.
-  const undelegated = operations.filter((operation) => operation !== "tracker" && operation !== "acts" && !delegated.has(operation));
+  const undelegated = operations.filter((operation) => operation !== "tracker" && operation !== "acts" && !KEPT_FOR_THE_CONTRACT.includes(operation) && !delegated.has(operation));
   assert.deepEqual(undelegated, [], "an operation of the rows no file of src reaches");
+  assert.deepEqual(KEPT_FOR_THE_CONTRACT.filter((operation) => !operations.includes(operation) || delegated.has(operation)), [],
+    "a KEPT_FOR_THE_CONTRACT entry that the rows no longer have, or that src reaches again: remove it from the list");
   assert.deepEqual([...delegated].filter((operation) => !operations.includes(operation)), [], "a delegate to an operation the rows do not have");
   assert.equal(rows().tracker, TRACKER, "core's name for the adapter's kind of tracker is the code host's");
 });
