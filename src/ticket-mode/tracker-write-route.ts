@@ -1,12 +1,12 @@
 // @ts-check
-// module: a person's tracker writes through the board (A11-476) -- `POST /api/tracker/tickets`, `/api/tracker/<KEY>/comment`, `/state` and `/link`
+// module: a person's tracker writes through the board (A11-476) -- `POST /api/tracker/tickets`, `/api/tracker/<KEY>/comment`, `/state`, `/link` and `/unlink` (A11-507)
 //
-// THE BOARD'S TRACKER ADAPTER, NEVER A CLIENT OF ITS OWN. The MCP server's `file_ticket`, `comment`, `set_state` and `link` send here, and each route writes through the enabled tracker's source (`TicketSource`, contract
-// 1.10), as the decision route does: agent-org is tracker-agnostic, and the MCP server holds no tracker key. A tracker whose plugin lacks the write is a 400 that says so.
+// THE BOARD'S TRACKER ADAPTER, NEVER A CLIENT OF ITS OWN. The MCP server's `file_ticket`, `comment`, `set_state`, `link` and `unlink` send here, and each route writes through the enabled tracker's source (`TicketSource`, contract
+// 1.10, and 1.12 for `unlink`), as the decision route does: agent-org is tracker-agnostic, and the MCP server holds no tracker key. A tracker whose plugin lacks the write is a 400 that says so.
 //
 // EACH WRITE NEEDS `confirm: true`, checked here a second time behind the MCP's own check, so a script that calls the route by hand cannot write on a default.
 //
-// THE PERSON'S DECISION IS RECORDED BEFORE THE WRITE (A11-475's rule). A state move and a link write `<KEY>`'s Decisions first, through `recordDecision` and its lock; when that fails, nothing acts. A filed ticket carries its
+// THE PERSON'S DECISION IS RECORDED BEFORE THE WRITE (A11-475's rule). A state move, a link and an unlink write `<KEY>`'s Decisions first, through `recordDecision` and its lock; when that fails, nothing acts. A filed ticket carries its
 // entry in the description it is created with, so the record exists from its first moment. A comment is its own record on the ticket and writes no Decisions entry (a reviewer may change that by calling `recordDecision`).
 //
 // IT LIVES UNDER `/api/tracker/`, WHICH THE TICKET HOOK REFUSES TO EVERY RUN (`BOARD_ROUTE_REFUSAL`): runs never write the tracker this way, and workers never file tickets.
@@ -31,7 +31,7 @@ type Answer = [number, unknown];
 /** The most characters of a title (one line), and of a description or a comment. */
 export const TITLE_CHARS = 200;
 export const TEXT_CHARS = 50_000;
-/** The most characters of the reason a state move or a link is recorded with: a Decisions entry's limit. */
+/** The most characters of the reason a state move, a link or an unlink is recorded with: a Decisions entry's limit. */
 const REASON_CHARS = 4_000;
 const TICKET_KEY = /^[A-Za-z0-9_-]+$/;
 
@@ -49,34 +49,63 @@ export const whoOf = (body: Body): Readonly<{ who?: string }> => (typeof body.wh
 const isKeyOrNone = (value: unknown): boolean => value === undefined || value === null || (typeof value === "string" && TICKET_KEY.test(value));
 
 /**
- * The tracker write routes: `POST /api/tracker/tickets` files a ticket, and `POST /api/tracker/<KEY>/comment`, `/state` and `/link` comment on, move and relate one. Undefined for any other request. A malformed
+ * The tracker write routes: `POST /api/tracker/tickets` files a ticket, and `POST /api/tracker/<KEY>/comment`, `/state`, `/link` and `/unlink` comment on, move, relate and unrelate one. Undefined for any other request. A malformed
  * request, a missing `confirm: true` or a tracker without the write is a 400, a ticket the tracker does not have a 404, a ticket whose Decisions another write holds a 409, a write the tracker refuses a 502 with its
  * own sentence, and a tracker that cannot be read a 503.
  */
 export async function trackerWriteRoute(deps: TrackerWriteDeps, method: string, path: string, body: Body): Promise<Answer | undefined> {
   if (method !== "POST" || !path.startsWith("/api/tracker/")) return undefined;
   if (path === "/api/tracker/tickets") return fileTicket(deps, body);
-  const write = /^\/api\/tracker\/([A-Za-z0-9_-]+)\/(comment|state|link)$/.exec(path);
+  const write = /^\/api\/tracker\/([A-Za-z0-9_-]+)\/(comment|state|link|unlink)$/.exec(path);
   if (write === null) return undefined;
   const [, key, verb] = write;
   if (verb === "comment") return commentOn(deps, key, body);
   if (verb === "state") return moveState(deps, key, body);
+  if (verb === "unlink") return unlinkTickets(deps, key, body);
   return linkTickets(deps, key, body);
+}
+
+/**
+ * `POST /api/tracker/<KEY>/unlink` with `body` `{ other, kind, reason, who?, confirm }` (A11-507): `Removed the relation: <KEY> <relation> <OTHER>: <reason>` recorded in `key`'s Decisions through `deps`, then the
+ * relation removed through its source. A relation the tracker does not have answers `removed: false`, with the decision still recorded.
+ */
+async function unlinkTickets(deps: TrackerWriteDeps, key: string, body: Body): Promise<Answer> {
+  const refusal = relationRefusal(body, `removing a relation of ${key}`);
+  if (refusal !== null) return refuse(400, refusal);
+  const { source } = deps;
+  if (source.unlink === undefined) return refuse(400, `this instance's tracker cannot remove a relation: nothing was recorded or removed on ${key}`);
+  const { other, kind } = body as Readonly<{ other: string; kind: LinkKind }>;
+  const unchecked = await relationOtherRefusal(source, { key, other }, "nothing was recorded or removed");
+  if (unchecked !== null) return unchecked;
+  const said = `${key} ${LINK_WORDS[kind]} ${other}`;
+  return decidedThen(deps, key, { text: `Removed the relation: ${said}: ${(body.reason as string).trim()}`, ...whoOf(body) },
+    async () => ({ other, kind, ...(await source.unlink!(key, other, kind)) }), `did not remove the relation: ${said}`);
+}
+
+/** Why a link's or an unlink's `body` is refused before anything is read: what {@link commonRefusal} refuses for `what`, an `other` that is no key, a kind not of {@link LINK_KINDS}, or no reason. Null when none. PURE. */
+function relationRefusal(body: Body, what: string): string | null {
+  return commonRefusal(body, what)
+    ?? (typeof body.other === "string" && TICKET_KEY.test(body.other) ? null : "other must be a ticket's key, such as A11-475")
+    ?? ((LINK_KINDS as readonly unknown[]).includes(body.kind) ? null : `kind must be one of ${LINK_KINDS.join(", ")}`)
+    ?? (isText(body.reason, REASON_CHARS) ? null : `reason must say why, in at most ${REASON_CHARS} characters`);
+}
+
+/**
+ * The refusal of a relation between the `pair`'s `key` and `other`, ending in `then`: `other` is `key` itself (400), or a ticket the tracker behind `source` lacks (404, or 503 when it cannot be read). Null when neither.
+ */
+async function relationOtherRefusal(source: TicketSource, { key, other }: Readonly<{ key: string; other: string }>, then: string): Promise<Answer | null> {
+  if (other.toUpperCase() === key.toUpperCase()) return refuse(400, `a ticket is not linked to itself: ${key}`);
+  return refusalIfMissing(source, other, then);
 }
 
 /** `POST /api/tracker/<KEY>/link` with `{ other, kind, reason, who?, confirm }`: `<KEY> <relation> <OTHER>: <reason>` recorded in the Decisions, then the relation made. */
 async function linkTickets(deps: TrackerWriteDeps, key: string, body: Body): Promise<Answer> {
-  const refusal = commonRefusal(body, `linking ${key}`)
-    ?? (typeof body.other === "string" && TICKET_KEY.test(body.other) ? null : "other must be a ticket's key, such as A11-475")
-    ?? ((LINK_KINDS as readonly unknown[]).includes(body.kind) ? null : `kind must be one of ${LINK_KINDS.join(", ")}`)
-    ?? (isText(body.reason, REASON_CHARS) ? null : `reason must say why, in at most ${REASON_CHARS} characters`);
+  const refusal = relationRefusal(body, `linking ${key}`);
   if (refusal !== null) return refuse(400, refusal);
   const { source } = deps;
   if (source.link === undefined) return refuse(400, `this instance's tracker cannot relate tickets: nothing was recorded or linked on ${key}`);
-  const other = body.other as string;
-  const kind = body.kind as LinkKind;
-  if (other.toUpperCase() === key.toUpperCase()) return refuse(400, `a ticket is not linked to itself: ${key}`);
-  const absent = await refusalIfMissing(source, other, "nothing was recorded or linked");
+  const { other, kind } = body as Readonly<{ other: string; kind: LinkKind }>;
+  const absent = await relationOtherRefusal(source, { key, other }, "nothing was recorded or linked");
   if (absent !== null) return absent;
   const said = `${key} ${LINK_WORDS[kind]} ${other}`;
   return decidedThen(deps, key, { text: `${said}: ${(body.reason as string).trim()}`, ...whoOf(body) }, async () => ({ other, kind, ...(await source.link!(key, other, kind)) }), `did not record that ${said}`);

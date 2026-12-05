@@ -57,6 +57,12 @@ were core's. `tooling.connectors` are the read-only tools a worker may call; `co
 tracker's `tooling.writer` is what a new-ticket run files with (tracker contract 1.1): the tools it is granted, what the hook refuses, how a created ticket's key is read back, and the
 priority numbers. It is data and not code because the PreToolUse hook is a process started for every tool call, which must not import a plugin to answer one.
 
+**Tracker contract 1.12 adds the optional `unlink(key, other, kind)`** (A11-507): it removes the relation `link(key, other, kind)` would have made (`blocks` that key blocks other, `duplicate` that key is a
+duplicate of other, `related` from whichever ticket stores it), and answers `removed: false`, writing nothing, when the tracker has no such relation. It throws for a key the tracker has none of. A person's
+session reaches it through `agent-org mcp`'s `unlink` and the board's route, which records the removal in the ticket's Decisions first; a 1.11 tracker without it is refused there with a sentence. The Linear
+plugin finds the relation by the rule its `link` reads and deletes it by id (`issueRelationDelete`); the conformance suite checks that a relation `link` made is removed once, and that a removed `blocks` is no
+longer read back by `blockers`.
+
 **A setting that names a secret declares the command that sets it.** An entry with `"secret": "path"` or `"secret": "keychain"` must also declare `"setCommand"`, the exact command that sets it, or the registry
 refuses the manifest by name: the Plugins page shows this command with a copy button (A11-163). `{value}` is the setting's current value, and `{value|fallback}` takes `fallback` when the
 host file holds none (`security add-generic-password -a "$USER" -s {value|agent-org-linear} -w`). A secret that is one line, such as an API key, may also declare `"enter": "token"`

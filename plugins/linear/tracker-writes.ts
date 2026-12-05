@@ -1,7 +1,7 @@
 // @ts-check
-// module: Linear's writes of tracker contract 1.10 (A11-476) -- file a ticket, move one to any state of its team, and relate two
+// module: Linear's writes of tracker contract 1.10 (A11-476) -- file a ticket, move one to any state of its team, and relate two -- and 1.12's (A11-507): remove a relation
 //
-// A PERSON'S WRITES, THROUGH THE BOARD. `agent-org mcp`'s `file_ticket`, `set_state` and `link` reach these through the board's `/api/tracker/` routes and the enabled tracker's source; a run never does
+// A PERSON'S WRITES, THROUGH THE BOARD. `agent-org mcp`'s `file_ticket`, `set_state`, `link` and `unlink` reach these through the board's `/api/tracker/` routes and the enabled tracker's source; a run never does
 // (the hook refuses the routes and the tools). Kept apart from `linear.ts`, which is long already; the calls it makes are `linear.ts`'s own, passed in as {@link LinearCalls}, so there is one way to Linear
 // and no import cycle. Every value is a GraphQL variable, never written into a query's text.
 import type { FiledTicket, LinkKind, NewTicket, Priority, StateMove, TicketSource } from "../../src/plugins/contracts/tracker.ts";
@@ -54,21 +54,44 @@ type Stateful = { id: string; state: { name: string }; team: { states: { nodes: 
 /** How a relation reads between two keys. */
 const RELATION_WORDS: Readonly<Record<LinkKind, string>> = { blocks: "blocks", related: "is related to", duplicate: "is a duplicate of" };
 
-type Related = { id: string; relations: { nodes: { type: string; relatedIssue: { identifier: string } }[] }; inverseRelations: { nodes: { type: string; issue: { identifier: string } }[] } };
+type Related = {
+  id: string; relations: { nodes: { id?: string; type: string; relatedIssue: { identifier: string } }[] }; inverseRelations: { nodes: { id?: string; type: string; issue: { identifier: string } }[] };
+};
 
-/** Contract 1.10's writes of the Linear source, over `calls`, filing with `filing`. */
-export const trackerWritesOf = (calls: LinearCalls, filing: Filing): Required<Pick<TicketSource, "createTicket" | "setState" | "link">> => ({
+/** The fields a relation is found by, both ways, archived tickets included. */
+const RELATED_FIELDS = "id relations(includeArchived: true) { nodes { type relatedIssue { identifier } } } inverseRelations(includeArchived: true) { nodes { type issue { identifier } } }";
+/** {@link RELATED_FIELDS} with each relation's id, which a removal deletes it by (A11-507). */
+const RELATED_FIELDS_WITH_IDS = "id relations(includeArchived: true) { nodes { id type relatedIssue { identifier } } } inverseRelations(includeArchived: true) { nodes { id type issue { identifier } } }";
+
+/** Contract 1.10's writes of the Linear source, and 1.12's removal of a relation, over `calls`, filing with `filing`. */
+export const trackerWritesOf = (calls: LinearCalls, filing: Filing): Required<Pick<TicketSource, "createTicket" | "setState" | "link" | "unlink">> => ({
   createTicket: (input) => createTicketIn(calls, input, filing),
   setState: (identifier, state) => setStateOf(calls, identifier, state),
   link: (identifier, other, kind) => linkIssues(calls, identifier, other, kind),
+  unlink: (identifier, other, kind) => unlinkIssues(calls, identifier, { other, kind }),
 });
+
+/**
+ * Remove, through `calls`, the relation of `kind` between `identifier` and `other` that {@link linkIssues} would have made (contract 1.12), found by the rule {@link alreadyLinked} reads: `blocks` and `duplicate` stored on
+ * `identifier`, `related` on either ticket. A relation Linear does not have writes nothing and answers `removed: false`. THROWS for a key with no ticket and when Linear refuses.
+ */
+export async function unlinkIssues(calls: LinearCalls, identifier: string, { other, kind }: Readonly<{ other: string; kind: LinkKind }>): Promise<Readonly<{ removed: boolean }>> {
+  const found = await calls.issue<Related>(identifier, RELATED_FIELDS_WITH_IDS);
+  if (found === null) throw new Error(calls.noMatchFor(identifier));
+  if ((await calls.issue<{ id: string }>(other, "id")) === null) throw new Error(calls.noMatchFor(other));
+  const id = relationId(found, other, kind);
+  if (id === null) return { removed: false };
+  const { issueRelationDelete }: { issueRelationDelete: { success: boolean } } = await calls.query("mutation($id: String!) { issueRelationDelete(id: $id) { success } }", { id });
+  if (!issueRelationDelete.success) throw new Error(`Linear did not remove the relation: ${identifier} ${RELATION_WORDS[kind]} ${other}`);
+  return { removed: true };
+}
 
 /**
  * Relate `identifier` to `other` (contract 1.10): `blocks` stores "identifier blocks other" and `duplicate` "identifier is a duplicate of other", each on `identifier` with `other` as the related ticket, the way
  * `addBlockers` stores a blocker. A relation Linear already has writes nothing and answers `added: false`. THROWS for a key with no ticket and when Linear refuses.
  */
 export async function linkIssues(calls: LinearCalls, identifier: string, other: string, kind: LinkKind): Promise<Readonly<{ added: boolean }>> {
-  const found = await calls.issue<Related>(identifier, "id relations(includeArchived: true) { nodes { type relatedIssue { identifier } } } inverseRelations(includeArchived: true) { nodes { type issue { identifier } } }");
+  const found = await calls.issue<Related>(identifier, RELATED_FIELDS);
   if (found === null) throw new Error(calls.noMatchFor(identifier));
   const target = await calls.issue<{ id: string }>(other, "id");
   if (target === null) throw new Error(calls.noMatchFor(other));
@@ -80,11 +103,17 @@ export async function linkIssues(calls: LinearCalls, identifier: string, other: 
   return { added: true };
 }
 
-/** Whether `found` already has the relation: `blocks` and `duplicate` are stored on the ticket they start from, and `related` may be stored on either. PURE. */
-export function alreadyLinked(found: Pick<Related, "relations" | "inverseRelations">, other: string, kind: LinkKind): boolean {
-  const outward = found.relations.nodes.some(({ type, relatedIssue }) => type === kind && relatedIssue.identifier === other);
-  const inward = kind === "related" && found.inverseRelations.nodes.some(({ type, issue }) => type === kind && issue.identifier === other);
-  return outward || inward;
+/** Whether `found` already has the relation of `kind` to `other`: `blocks` and `duplicate` are stored on the ticket they start from, and `related` may be stored on either. PURE. */
+export const alreadyLinked = (found: Pick<Related, "relations" | "inverseRelations">, other: string, kind: LinkKind): boolean => relationOf(found, other, kind) !== undefined;
+
+/** The id of the relation of `kind` to `other` that {@link alreadyLinked} finds on `found`, or null when it has none. PURE. */
+const relationId = (found: Pick<Related, "relations" | "inverseRelations">, other: string, kind: LinkKind): string | null => relationOf(found, other, kind)?.id ?? null;
+
+/** The relation of `kind` between `found` and `other`: stored on `found`, or for `related` on either ticket. Undefined when there is none. PURE. */
+function relationOf(found: Pick<Related, "relations" | "inverseRelations">, other: string, kind: LinkKind): Readonly<{ id?: string }> | undefined {
+  const outward = found.relations.nodes.find(({ type, relatedIssue }) => type === kind && relatedIssue.identifier === other);
+  if (outward !== undefined || kind !== "related") return outward;
+  return found.inverseRelations.nodes.find(({ type, issue }) => type === kind && issue.identifier === other);
 }
 
 /** Move `identifier` to its team's state named `state`, whatever it is in now (contract 1.10). A ticket already there writes nothing. THROWS for a name the team lacks, listing its states, and for no ticket. */

@@ -12,13 +12,14 @@ import { type PullHead, pullsOf, type ViewEntry } from "../ticket-mode/board-vie
 import type { RunFigures } from "../ticket-mode/health-figures.ts";
 import type { RunEvent } from "../ticket-mode/queue/run-log.ts";
 import { type Args, DETAIL_SCHEMA, KEY_SCHEMA, keyArg, objectSchema, optionalFlag, optionalPositive, optionalText, textArg, timeArg, timeSchema, wantsDetail } from "./args.ts";
-import { type BoardClient, failureText } from "./board-client.ts";
+import { type BoardClient, BoardRefusal, failureText } from "./board-client.ts";
 import type { HostRead } from "../ticket-mode/host-route.ts";
 import { type ConfigRead, entryOf, type EntryRead, type FoundTicket, type HealthRead, liveRuns, type QueueRead, readAsks, readBoardSignals, readConfig, readEntry, readHealth, readHost, readQueue, readSearch } from "./board-reads.ts";
 import { agoWords, CONCISE_BYTES, detailText, FINISHED_PAGE, fitLines, oneLine, type TrimmableList } from "./cap.ts";
 import { hostLines } from "./host-lines.ts";
 import { attentionItems, type AttentionItem } from "./needs-attention.ts";
 import { answerOrRefusal, type Tool, type ToolAnswer } from "./protocol.ts";
+import { conciseTicketText, detailTicketText, noRunLines, readTicketText } from "./ticket-text.ts";
 
 /** What the read tools need: the board, and the clock their "ago" and "since" are read against. */
 export type ReadDeps = Readonly<{ board: BoardClient; now: () => number }>;
@@ -86,8 +87,12 @@ export function readTools(deps: ReadDeps): Tool[] {
         + "and the host: its load against its cores, each agent-org service's state, the deployed version against the newest release, and when auto-update last ran." }, boardStatus),
     readTool(deps, { name: "needs_attention", title: "Needs attention", inputSchema: objectSchema({ detail: DETAIL_SCHEMA }),
       description: "Everything on the board to act on, most urgent first: session asks, Needs-you cards, crashed runs and the tickets they hold, approved pull requests stuck out of the merge queue (green and unqueued, armed and BLOCKED, or not armed, for more than 20 minutes), a board that starts nothing it could, a board that holds every queued run on purpose for longer than the watchdog's no-start window, a queue held behind a run waiting on a person, a tracker near or at its issue limit, a workflow whose runs never start, and open pull requests that conflict or are red. Each item names the tool that acts on it." }, needsAttention),
-    readTool(deps, { name: "ticket", title: "Ticket", inputSchema: objectSchema({ key: KEY_SCHEMA, detail: DETAIL_SCHEMA }, ["key"]),
-      description: "One run on the board: its phase, status, outcome, plan step, card line, blockers, each pull request with its state, review and checks, and the last 10 run-log events." }, ticket),
+    readTool(deps, { name: "ticket", title: "Ticket", inputSchema: objectSchema({ key: KEY_SCHEMA,
+      text: { type: "boolean", description: "also the ticket's own text, read from the tracker through the board: its Decisions sections, the rest of its description cut to fit, and its newest 3 comments" },
+      detail: DETAIL_SCHEMA }, ["key"]),
+      description: "One run on the board: its phase, status, outcome, plan step, card line, blockers, each pull request with its state, review and checks, and the last 10 run-log events. A ticket with no run on the board is "
+        + "read from the tracker instead: its title, state and address. text: true adds the ticket's Decisions, description and newest comments (the run-log tail then left out); detail: true gives the whole "
+        + "description and every comment as JSON." }, ticket),
     readTool(deps, { name: "search_tickets", title: "Search tickets", inputSchema: objectSchema({ query: { type: "string", description: "words to search the tracker's tickets for" },
       state: { type: "string", description: "\"any\" to include closed tickets (completed, canceled, duplicate) in every state; another value, such as \"Done\", includes closed tickets and keeps those whose state contains it; left out, open tickets only" },
       project: { type: "string", description: "keep tickets whose project contains this" },
@@ -186,21 +191,47 @@ async function openThenClosed(board: ReadDeps["board"], query: string): Promise<
   return [...open, ...closed.filter(({ key }) => !seen.has(key))];
 }
 
-/** `ticket(key)`: one run as the board holds it. */
+/**
+ * `ticket(key, text?, detail?)` of `args`, read from the board of `deps`: one run as the board holds it, unchanged when there is one and no `text`. With `text: true`, or for a ticket with no run on the board, the
+ * ticket's own text is read from the board's tracker route too (A11-507).
+ */
 async function ticket(deps: ReadDeps, args: Args): Promise<ToolAnswer> {
   const key = keyArg(args);
-  const read = await readEntry(deps.board, key);
-  return { text: wantsDetail(args) ? detailText(read, [runLogList(key, ["runLog"])], `ticket without detail, or run_log with key: "${key}"`) : ticketText(read, deps.now()) };
+  const withText = optionalFlag(args, "text") === true;
+  const run = await runOrNone(deps.board, key);
+  if (run !== null && !withText) return { text: wantsDetail(args) ? detailText(run, [runLogList(key, ["runLog"])], `ticket without detail, or run_log with key: "${key}"`) : ticketText(run, deps.now()) };
+  const read = await readTicketText(deps.board, key);
+  if (wantsDetail(args)) return { text: detailTicketText(run, read, runLogList(key, ["run", "runLog"])) };
+  if (!withText) return { text: noRunLines(read).join("\n") };
+  const head = run === null ? noRunLines(read) : runLines(run, deps.now());
+  return { text: conciseTicketText({ head, read, now: deps.now() }) };
 }
 
-/** The concise read of one run. PURE. */
-function ticketText({ entry, runLog }: EntryRead, now: number): string {
+/** `key`'s run as `board` holds it, or null when it has none (its 404). THROWS every other refusal, and a board that does not answer. */
+async function runOrNone(board: BoardClient, key: string): Promise<EntryRead | null> {
+  try {
+    return await readEntry(board, key);
+  } catch (error) {
+    if (error instanceof BoardRefusal && error.status === 404) return null;
+    throw error;
+  }
+}
+
+/** The concise `read` of one run, its card read at `now`: its lines, then the tail of its run log. PURE. */
+function ticketText(read: EntryRead, now: number): string {
+  const { runLog } = read;
+  const head = [...runLines(read, now), `Run log (last ${Math.min(LOG_TAIL, runLog.length)} of ${runLog.length}):`];
+  return fitLines(head.join("\n"), runLog.slice(-LOG_TAIL).map((event) => `  ${eventLine(event)}`), CONCISE_BYTES, { fromEnd: true });
+}
+
+/** The lines of a run's `entry` without its run log, its card read at `now`: title, phase and outcome, plan step, card, question, blockers and pull requests. PURE. */
+function runLines({ entry }: EntryRead, now: number): string[] {
   const status = runStatus(entry, [entry]);
   const { line, question } = reasonOf(entry, now);
   const step = currentStepOf(entry);
   const outcome = entry.outcome === undefined ? "none yet" : `${entry.outcome.kind}${entry.outcome.reason ? `: ${oneLine(entry.outcome.reason, 200)}` : ""}`;
   const blockers = (entry.blockers ?? []).map(({ key, status: state }) => `${key} (${state})`);
-  const lines = [
+  return [
     `${entry.ticket.key}: ${oneLine(String(entry.ticket.title ?? ""), 120)}`,
     `Phase: ${entry.phase}; status: ${status}; outcome: ${outcome}`,
     ...(step === null ? [] : [`Plan step: ${step}${entry.planSteps ? ` of ${entry.planSteps}` : ""}${(entry.steps ?? []).length > 0 ? ` (merged: ${(entry.steps ?? []).map(({ step: done }) => done).join(", ")})` : ""}`]),
@@ -208,9 +239,7 @@ function ticketText({ entry, runLog }: EntryRead, now: number): string {
     ...(question === null ? [] : [`Question: ${oneLine(question, 240)}`]),
     ...(blockers.length === 0 ? [] : [`Blockers: ${blockers.join(", ")}`]),
     ...(pullsOf(entry).length === 0 ? [] : ["Pull requests:", ...pullsOf(entry).map(({ url }) => pullLine(entry, url))]),
-    `Run log (last ${Math.min(LOG_TAIL, runLog.length)} of ${runLog.length}):`,
   ];
-  return fitLines(lines.join("\n"), runLog.slice(-LOG_TAIL).map((event) => `  ${eventLine(event)}`), CONCISE_BYTES, { fromEnd: true });
 }
 
 /** A pull request of a run as one line: its state, review and checks, and a conflict. PURE. */
