@@ -17,8 +17,9 @@ import { actionData, createInbound } from "./inbound.ts";
 import { createAnswers, requestActions } from "./answers.ts";
 import { createLedger, readLedgerLines } from "./ledger.ts";
 import { FORME_STEP } from "./session-queue.ts";
-import { NEEDS_CHAIRMAN, parseChairmanAct } from "./sources/requests.ts";
+import { NEEDS_CHAIRMAN, type RequestRow, parseChairmanAct } from "./sources/requests.ts";
 import { runWatch } from "./watch.ts";
+import { briefSource } from "./brief-source.test.support.ts";
 
 const REPO = "a11ign/a11ign";
 const ROW = 3982;
@@ -64,11 +65,7 @@ async function watched(asking: Record<string, unknown>): Promise<{ sent: any; pa
   const path = join(scratch, `ledger-${nextLedger += 1}.jsonl`);
   const ledger = () => createLedger({ path, now: () => START });
   const provider = numericProvider();
-  const github = {
-    issuesLabelled: async (query: any) => (query.label === NEEDS_CHAIRMAN ? [asking] : []),
-    issueComments: async () => [], mergedPullsSince: async () => [], redPulls: async () => [],
-  };
-  await runWatch({ github, provider, ledger: ledger(), now: () => START, repo: REPO, summary: null });
+  await runWatch({ github: {}, provider, ledger: ledger(), now: () => START, repo: REPO, summary: null, sources: [briefSource(REPO, () => [asking as RequestRow])] });
   return { sent: provider.sent[0], path, ledger };
 }
 

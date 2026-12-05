@@ -17,8 +17,9 @@ import { actionData, createInbound } from "./inbound.ts";
 import { createForwarder } from "./listen.ts";
 import { createLedger, readLedgerLines } from "./ledger.ts";
 import { walkPosition } from "./walk.ts";
-import { NEEDS_CHAIRMAN, observeRequests, parseSteps, readWalk, requestEvent } from "./sources/requests.ts";
+import { NEEDS_CHAIRMAN, parseSteps, readWalk, requestEvent } from "./sources/requests.ts";
 import { runWatch } from "./watch.ts";
+import { briefSource } from "./brief-source.test.support.ts";
 
 const CHAIRMAN = Object.freeze({ userId: 4242, chatId: 4242 });
 const REPO = "a11ign/a11ign";
@@ -145,7 +146,7 @@ async function harness({ body = BRIEF, readers }: { body?: string; readers?: any
     async issuesLabelled() { return [row(body)]; },
     async issueComments() { return row(body).comments; },
   };
-  await runWatch({ github: reader, provider, ledger: ledger(), now, repo: REPO, summary: null });
+  await runWatch({ github: reader, provider, ledger: ledger(), now, repo: REPO, summary: null, sources: [briefSource(REPO, () => [row(body)])] });
   return {
     path, sent, orders, cleared, conversation, facts: fixture.facts, github,
     lines: () => readLedgerLines(path),
@@ -222,7 +223,7 @@ describe("the brief's steps are read (the walk's input)", () => {
     assert.match(String(first.event?.text), /\nStep 1 of 3: Press the power button on worker-6\.$/);
     assert.match(String(third.event?.text), /\nStep 3 of 3: Wait for the light to go green\.$/);
     assert.equal(first.event?.state, third.event?.state, "a step advancing is the ask being worked, never an update of it");
-    assert.deepEqual(observeRequests({ repo: REPO, rows: [row()], openKeys: [], now: 1 }).walks, { [KEY]: true });
+    assert.notEqual(first.walk, null, "the brief is read as a procedure");
   });
 });
 
