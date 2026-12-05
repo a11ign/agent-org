@@ -36,14 +36,14 @@ const isText = (value: unknown, most: number): value is string => typeof value =
 const isLine = (value: unknown, most: number): value is string => isText(value, most) && !/[\r\n]/.test(value);
 
 /** Why `body` is refused before anything else is read: no `confirm: true`, or a `who` that is not one short line. Null when neither. PURE. */
-function commonRefusal(body: Body, what: string): string | null {
+export function commonRefusal(body: Body, what: string): string | null {
   if (body.confirm !== true) return `refused: ${what} needs confirm: true, so it is never done by a default or a guess`;
   if (body.who !== undefined && (typeof body.who !== "string" || badName(body.who))) return `who is one line of at most ${WHO_CHARS} characters`;
   return null;
 }
 
 /** `body.who` when it is given. PURE. */
-const whoOf = (body: Body): Readonly<{ who?: string }> => (typeof body.who === "string" ? { who: body.who } : {});
+export const whoOf = (body: Body): Readonly<{ who?: string }> => (typeof body.who === "string" ? { who: body.who } : {});
 
 /** The refusal when the tracker lacks `key`, or null when it has it: the refusal (404 for no ticket, 503 for a tracker that cannot be read). */
 async function refusalIfMissing(source: TicketSource, key: string, then: string): Promise<Answer | null> {

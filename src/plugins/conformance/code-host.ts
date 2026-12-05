@@ -1,5 +1,5 @@
 // @ts-check
-// module: the code host contract's suite (A11-158; A11-167 adds `readMergedFindings`; A11-160 adds the checks, the review claim, the verdict door and the optional `rows`; A11-240 adds `pullsNaming`; A11-255 adds `openDependencyPulls`; A11-249 adds `readClosedWork`; A11-264 adds `readQueueFailure`, `holdFromQueue` and the queue of `readPullFeedback`) -- `runCodeHostConformance(host, probe)` is the only definition of "a code host"
+// module: the code host contract's suite (A11-158; A11-167 adds `readMergedFindings`; A11-160 adds the checks, the review claim, the verdict door and the optional `rows`; A11-240 adds `pullsNaming`; A11-255 adds `openDependencyPulls`; A11-249 adds `readClosedWork`; A11-264 adds `readQueueFailure`, `holdFromQueue` and the queue of `readPullFeedback`; A11-477 adds `readPullRecord` and `readOpenWork`) -- `runCodeHostConformance(host, probe)` is the only definition of "a code host"
 //
 // EVERY READ ANSWERS `null` FOR "COULD NOT ASK", NEVER FOR "THERE IS NONE": that is the property a caller relies on, so the suite asks about a pull request the host
 // does not have and requires `null`. The caller seeds what the probe names: an open pull request the host holds (`pull`) with the repository it is in
@@ -595,6 +595,35 @@ const CONDITIONAL: Readonly<Record<string, Conditional<Subject>>> = {
       const answer = await host.readEqualPatchApproval!(probe.pull, "0000000", "a11ign-reviewer");
       const isApproval = isObject(answer) && isString(answer.commit) && isString(answer.review) && typeof answer.at === "number";
       expect(answer === null || answer === "none" || isApproval, `readEqualPatchApproval(${probe.pull}) must answer { commit, review, at }, "none" or null`);
+    },
+  },
+  "readPullRecord answers null for a pull request it cannot read, and a record with every field for one it holds": {
+    applies: ({ host }) => typeof host.readPullRecord === "function",
+    reason: "the code host has no readPullRecord, which is optional (contract 4.4)",
+    run: async ({ host, probe }) => {
+      expect(await host.readPullRecord!(probe.missing) === null, `readPullRecord(${probe.missing}) must answer null for a pull request it cannot read: null is never "it has none of these"`);
+      const record = await host.readPullRecord!(probe.pull);
+      expect(isObject(record) && record.url === probe.pull && record.repository === probe.repository && Number.isInteger(record.number) && [record.title, record.body, record.author, record.base, record.branch, record.head].every(isString)
+        && ["open", "merged", "closed"].includes(record.state) && typeof record.draft === "boolean", `readPullRecord(${probe.pull}) must read { url, repository, number, title, body, author, state, draft, base, branch, head }`);
+      const { merge } = record;
+      expect(isObject(merge) && ["mergeable", "conflicting", "unknown"].includes(merge.mergeable) && (merge.mergeState === null || isString(merge.mergeState)) && typeof merge.armed === "boolean" && typeof merge.queued === "boolean",
+        "a record's merge must be { mergeable, mergeState, reviewDecision, armed, queued }");
+      expect([record.reviews, record.inlineComments, record.checks, record.overlapping].every(Array.isArray) && record.files.every(isString) && typeof record.filesComplete === "boolean" && typeof record.overlapComplete === "boolean",
+        "a record's reviews, inline comments, checks, files and overlapping pull requests must be lists, with filesComplete and overlapComplete");
+      expect(record.overlapping.every((other) => isString(other.url) && other.url !== probe.pull && other.sharedFiles.length > 0), "an overlapping pull request is another one, and shares at least one file");
+    },
+  },
+  "readOpenWork answers null for what it cannot read and for a pull request that is not open, and reads what an open one holds": {
+    applies: ({ host }) => typeof host.readOpenWork === "function",
+    reason: "the code host has no readOpenWork, which is optional (contract 4.4)",
+    run: async ({ host, probe }) => {
+      expect(await host.readOpenWork!(probe.missing) === null, "readOpenWork must answer null for what it cannot read: null is never 'it holds nothing'");
+      if (probe.closed !== undefined) expect(await host.readOpenWork!(probe.closed) === null, "readOpenWork must answer null for a pull request that is closed: what it held is readClosedWork's");
+      if (probe.merged !== undefined) expect(await host.readOpenWork!(probe.merged) === null, "readOpenWork must answer null for a pull request that merged, whose work is on its base");
+      const held = await host.readOpenWork!(probe.pull);
+      expect(isObject(held) && held.url === probe.pull && Number.isInteger(held.number) && isString(held.base) && isString(held.branch) && isString(held.head) && Array.isArray(held.commits) && Array.isArray(held.files) && typeof held.filesComplete === "boolean",
+        `readOpenWork(${probe.pull}) must read { number, url, base, branch, head, commits, files, filesComplete }`);
+      expect(held.commits.every((commit) => isString(commit.sha) && isString(commit.subject)) && held.files.every(isString), "each commit must be { sha, subject }, and each file a path");
     },
   },
   "readCiRun answers null for a run it cannot read": {

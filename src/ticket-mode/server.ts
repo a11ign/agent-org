@@ -27,11 +27,12 @@ import { activatePlugins, realPluginDeps } from "../plugins/active.ts";
 import { defaultCatalog } from "../plugins/registry.ts";
 import { AnswerNotDelivered, createPool, startsReviewers, type PoolDeps } from "./pool.ts";
 import { decisionRoute } from "./decision-route.ts";
-import { mcpRoutes } from "./mcp-routes.ts";
-import type { QueuedWritten } from "./pool-context.ts";
 // eslint-disable-next-line clean-code/no-duplication -- import list: the rule matches statement shape, and imports are not duplicated logic
-import { gateReviewJudge, loadReviewerGate } from "./reviewer-port.ts";
+import { type McpRouteDeps, mcpRoutes } from "./mcp-routes.ts";
+import type { QueuedWritten } from "./pool-context.ts";
+import { gateReviewJudge, loadReviewerGate, reviewedRepositoriesOf, warmOrigins } from "./reviewer-port.ts";
 import { reviewingBeforeActivation } from "../plugins/reviewing-helpers.ts";
+// eslint-disable-next-line clean-code/no-duplication -- import list: the rule matches statement shape, and imports are not duplicated logic
 import { defaultHerdr } from "./pool-herdr.ts";
 import { defaultDrainStore, updateNoteOf } from "./pool-drain.ts";
 import { runningToolVersion, toolDir } from "../install/tool-versions.ts";
@@ -632,6 +633,22 @@ async function queueActionRoute(board: Board, method: string, path: string, body
   return undefined;
 }
 
+/** The repositories the board works in, as the reviewer gate names them (the clones' origins read first), or none when the gate does not load: a bare `repo#n` then names no repository, and the refusal says so. */
+async function gateRepositories(clones: TicketSettings["clones"]): Promise<readonly string[]> {
+  try {
+    return reviewedRepositoriesOf(clones, await warmOrigins(clones));
+  } catch (err) {
+    void err; // a host without a loadable gate names its repositories nowhere else
+    return [];
+  }
+}
+
+/** What the MCP routes act on (A11-476, A11-477): the tracker, the clock, the code host, and the repositories a bare `repo#n` is resolved against, the dependency sweep's when a test names them, else the reviewer gate's. */
+function mcpDepsOf(board: Board): McpRouteDeps {
+  const { deps } = board;
+  return { source: board.source, now: board.now, codeHost: deps.codeHost, repositories: async () => deps.repositories?.() ?? gateRepositories(deps.settings.clones) };
+}
+
 /** The route table: each request is answered by the first group that names its method and path, and a path none names is a 404. */
 async function routeApi(board: Board, method: string, path: string, body: Json, query: URLSearchParams): Promise<[number, unknown]> {
   return (await readRoute(board, method, path, query))
@@ -640,7 +657,7 @@ async function routeApi(board: Board, method: string, path: string, body: Json, 
     ?? (await settingsEditRoute(board, method, path, body))
     ?? (await pluginActionRoute(board, method, path, body))
     ?? (await queueActionRoute(board, method, path, body))
-    ?? (await mcpRoutes({ source: board.source, now: board.now }, method, path, body))
+    ?? (await mcpRoutes(mcpDepsOf(board), method, path, body, query))
     ?? readinessAnswer(board, method, path, body)
     ?? afterMergeRoute({ stateDir: board.settings.stateDir, now: board.now }, method, path, body)
     ?? lessonsRoute({ stateDir: board.settings.stateDir, on: board.settings.lessons === true }, method, path, body)

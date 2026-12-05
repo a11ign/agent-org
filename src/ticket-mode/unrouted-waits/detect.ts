@@ -9,7 +9,7 @@
 // and the sweep's own first sight stands in for it.
 import { escalationItem } from "../escalation.ts";
 import { workStatus } from "../board-view/pull-status-and-notes.ts";
-import { waitTarget } from "../board-view/long-waits.ts";
+import { holderMove, waitTarget } from "../board-view/long-waits.ts";
 import { openPulls } from "../board-view/view-types-and-filters.ts";
 import type { Entry, Queue } from "../queue/queue-entries-and-outcomes.ts";
 import type { WaitingRun } from "../session-answers.ts";
@@ -29,7 +29,7 @@ export const KIND_WORDS: Readonly<Record<WaitKind, string>> = {
   "verdict-not-posted": "a reviewer that ended with no verdict on its pull request (\"verdict not posted\")",
   "session-wait": "a run that waits on the person's session and has had no answer",
   "approved-unqueued": "an approved pull request with green checks that is not in the merge queue and has no auto-merge",
-  "held-by-unpushed-run": "a queued ticket held by a run that has no pushed branch",
+  "held-by-unpushed-run": "a queued ticket held by a run that has no pushed branch and cannot move by itself",
   "needs-you-off-list": "a Needs-you card whose question names no item of the escalation list",
 };
 
@@ -64,14 +64,19 @@ function approvedUnqueued(entries: readonly Entry[]): WaitCase[] {
   }));
 }
 
-/** The queued runs held on the files of a run that has no pushed branch, so nothing it holds is on the remote for another to see. */
+/**
+ * The queued runs held on the files of a run that has no pushed branch and cannot move by itself. A holder that can move (its worker is at work, or it waits only on GitHub) owns the wait: its push or pull request
+ * releases or narrows the files, so nothing waits on a person (A11-486). Whether it can move is the board's own reading, {@link holderMove}, so the long-wait list, `doctor` and this signal never disagree.
+ */
 function heldByUnpushedRun(entries: readonly Entry[]): WaitCase[] {
   return entries.flatMap((entry): WaitCase[] => {
     const target = waitTarget(entry, entries);
     if (target === null || target.kind !== "files" || entry.waitSince?.on !== target.key) return [];
     const holder = entries.find((each) => each.ticket.key === target.key && each.phase !== "queued");
     if (holder === undefined || holder.pushed !== undefined) return [];
-    return [{ kind: "held-by-unpushed-run", id: `held-by-unpushed-run:${keyOf(entry)}:${target.key}`, ticket: keyOf(entry), what: `${keyOf(entry)}, queued behind ${target.key}'s files`, why: `${target.key}'s run holds the files and has no pushed branch`, since: entry.waitSince.since }];
+    const move = holderMove(target.key, entries);
+    if (move.moves) return [];
+    return [{ kind: "held-by-unpushed-run", id: `held-by-unpushed-run:${keyOf(entry)}:${target.key}`, ticket: keyOf(entry), what: `${keyOf(entry)}, queued behind ${target.key}'s files`, why: `${target.key}'s run holds the files and has no pushed branch: ${move.words}`, since: entry.waitSince.since }];
   });
 }
 

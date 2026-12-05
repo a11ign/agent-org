@@ -1,0 +1,121 @@
+// module: one pull request read in full (code host contract 4.4, A11-477) -- what `agent-org mcp`'s `pr` answers a person with
+//
+// FROM THE SNAPSHOT, LIKE EVERY OTHER READER (`pull-snapshot.ts`). An open pull request costs no call of its own: it is in its repository's open list, which already holds its body, reviews, inline comments, checks and merge state. A pull
+// request that is not open costs the one read by number the snapshot already makes for it. Pages of changed files past the first are read as `readPullFeedback` reads them. The overlap with the other open pull requests comes from the
+// same open list, comparing the first page of each one's files: no further call.
+//
+// Null is "could not ask": an address that is no pull request of GitHub, a repository that cannot be read and an answer of another shape are all null, never "it has none of these".
+import type { OverlappingPull, PullMergeable, PullRecord, PullRecordCheck, PullRecordComment, PullRecordReview } from "../../src/plugins/contracts/code-host-pull-record.ts";
+import type { CodeHostPolicy } from "../../src/plugins/manifest.ts";
+import { changedFiles, pullOf, REVIEW_DECISIONS } from "./pull-feedback.ts";
+import { type PullNode, type PullSnapshots, type RepoSnapshot, rollupOf } from "./pull-snapshot.ts";
+
+/** The contract's cap on `overlapping` (`MAX_OVERLAPPING` in `code-host-pull-record.ts`), held here because a plugin imports core's types only. */
+const MAX_OVERLAPPING = 10;
+
+const MERGEABLE: Readonly<Record<string, PullMergeable>> = { MERGEABLE: "mergeable", CONFLICTING: "conflicting" };
+const STATES: Readonly<Record<string, PullRecord["state"]>> = { OPEN: "open", MERGED: "merged", CLOSED: "closed" };
+/** A commit status's states that have not concluded: the rest are its conclusion. */
+const UNCONCLUDED_STATUSES: ReadonlySet<string> = new Set(["PENDING", "EXPECTED"]);
+
+type Login = { login?: unknown } | null | undefined;
+
+const text = (value: unknown): string => (typeof value === "string" ? value : "");
+const textOrNull = (value: unknown): string | null => (typeof value === "string" ? value : null);
+const loginOf = (author: Login): string => text(author?.login);
+const nodesOf = (connection: unknown): Record<string, any>[] => {
+  const nodes = (connection as { nodes?: unknown } | null | undefined)?.nodes;
+  return Array.isArray(nodes) ? nodes.filter((node): node is Record<string, any> => node !== null && typeof node === "object") : [];
+};
+
+/** The reviews of the node, oldest first. PURE. */
+function reviewsOf(node: PullNode): PullRecordReview[] {
+  return nodesOf(node.reviews).map((review) => ({ author: loginOf(review.author), state: text(review.state), at: text(review.submittedAt), commit: textOrNull(review.commit?.oid), body: text(review.body), url: text(review.url) }))
+    .sort((a, b) => a.at.localeCompare(b.at));
+}
+
+/** The inline comments of every review thread of the node, each with whether its thread is resolved, oldest first. PURE. */
+function inlineCommentsOf(node: PullNode): PullRecordComment[] {
+  return nodesOf(node.reviewThreads).flatMap((thread) => nodesOf(thread.comments).map((comment) => ({
+    author: loginOf(comment.author), path: text(comment.path), line: Number.isInteger(comment.line) ? (comment.line as number) : null, at: text(comment.createdAt), body: text(comment.body), url: text(comment.url), resolved: thread.isResolved === true,
+  }))).sort((a, b) => a.at.localeCompare(b.at));
+}
+
+/** One context of the rollup as a check: a commit status is named by its context, pending until it has a state that concludes, and concluded by that state. PURE. */
+function checkOf(context: Record<string, any>): PullRecordCheck & { completedAt: string | null; startedAt: string | null } {
+  const required = context.isRequired === true;
+  if (context.__typename === "StatusContext") {
+    const state = text(context.state);
+    const concluded = state !== "" && !UNCONCLUDED_STATUSES.has(state);
+    return { name: text(context.context), status: concluded ? "COMPLETED" : "PENDING", conclusion: concluded ? state : null, required, detailsUrl: textOrNull(context.targetUrl), completedAt: textOrNull(context.createdAt), startedAt: null };
+  }
+  return { name: text(context.name), status: text(context.status), conclusion: textOrNull(context.conclusion), required, detailsUrl: textOrNull(context.detailsUrl), completedAt: textOrNull(context.completedAt), startedAt: textOrNull(context.startedAt) };
+}
+
+/** The checks on the node's head commit, newest per name as the board decides the newest run, in the rollup's order. PURE apart from asking `policy`. */
+function checksOf(node: PullNode, policy: CodeHostPolicy): PullRecordCheck[] {
+  const newest = new Map<string, ReturnType<typeof checkOf>>();
+  for (const context of rollupOf(node).checks) {
+    const check = checkOf(context);
+    const seen = newest.get(check.name);
+    if (seen === undefined || policy.isAtLeastAsNew(check, seen)) newest.set(check.name, check);
+  }
+  return [...newest.values()].map(({ name, status, conclusion, required, detailsUrl }) => ({ name, status, conclusion, required, detailsUrl }));
+}
+
+/** The paths of the first page of files the node lists. PURE. */
+const firstFilesOf = (node: PullNode): string[] => nodesOf(node.files).map((file) => text(file.path)).filter((path) => path !== "");
+
+/**
+ * The open pull requests of `snapshot` other than `number` that change at least one of `files`, newest first (highest number first), at most {@link MAX_OVERLAPPING}. Each is compared on the first page of its files, which is all the open
+ * list holds: a pull request with more files than that may overlap on a file not read. PURE.
+ */
+export function overlappingOf(snapshot: RepoSnapshot, number: number, files: readonly string[]): OverlappingPull[] {
+  const ours = new Set(files);
+  return [...snapshot.pulls.values()]
+    .filter((other) => other.number !== number && other.state === "OPEN")
+    .map((other) => ({ url: text(other.url), number: other.number as number, title: text(other.title), branch: text(other.headRefName), sharedFiles: firstFilesOf(other).filter((path) => ours.has(path)) }))
+    .filter(({ sharedFiles }) => sharedFiles.length > 0)
+    .sort((a, b) => b.number - a.number)
+    .slice(0, MAX_OVERLAPPING);
+}
+
+/** Where the node stands for a merge. PURE. */
+function mergeOf(node: PullNode): PullRecord["merge"] {
+  return {
+    mergeable: MERGEABLE[text(node.mergeable)] ?? "unknown",
+    mergeState: textOrNull(node.mergeStateStatus),
+    reviewDecision: REVIEW_DECISIONS[text(node.reviewDecision)] ?? null,
+    armed: node.autoMergeRequest !== null && node.autoMergeRequest !== undefined,
+    queued: node.mergeQueueEntry !== null && node.mergeQueueEntry !== undefined,
+  };
+}
+
+/** Whether the node names what a record cannot do without: its state, its branches and its head. PURE. */
+const isWhole = (node: PullNode): boolean => STATES[text(node.state)] !== undefined && [node.baseRefName, node.headRefName, node.headRefOid].every((value) => typeof value === "string" && value !== "");
+
+/**
+ * THE PULL REQUEST AT `url` READ IN FULL (contract 4.4), or null for "could not ask". Its record is the snapshot's node mapped field by field, its files every page of them (up to the cap, `filesComplete` saying whether all), and its overlap
+ * the repository's open list compared on files; a repository whose open list cannot be read gives no overlap and `overlapComplete: false`.
+ */
+export async function readPullRecord(url: string, snapshots: PullSnapshots, policy: CodeHostPolicy): Promise<PullRecord | null> {
+  const pull = pullOf(url);
+  if (pull === null) return null;
+  const repository = `${pull.owner}/${pull.repo}`;
+  try {
+    const node = (await snapshots.pull(repository, pull.number))?.node;
+    if (node === undefined || !isWhole(node)) return null;
+    const files = await changedFiles(pull, node.files, snapshots);
+    const open = await snapshots.snapshot(repository);
+    return {
+      url, repository, number: pull.number, title: text(node.title), body: text(node.body), author: loginOf(node.author),
+      state: STATES[text(node.state)], draft: node.isDraft === true, base: node.baseRefName, branch: node.headRefName, head: node.headRefOid,
+      merge: mergeOf(node), reviews: reviewsOf(node), inlineComments: inlineCommentsOf(node), checks: checksOf(node, policy),
+      files: files.paths, filesComplete: files.complete,
+      overlapping: open === null ? [] : overlappingOf(open, pull.number, files.paths), overlapComplete: open?.complete === true,
+    };
+  } catch (error) {
+    void error; // an answer of another shape, or a page of files that would not read, is no reading
+    return null;
+  }
+}
