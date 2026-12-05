@@ -549,7 +549,7 @@ test("spawnClaimer.tier: a routed row gets its route's profile; a row with no ro
 
 /** The outcome line `routeEngineer` appended for the row, as a person reads it. */
 const outcomeOf = (r: ReturnType<typeof rig>): string => r.log().filter(isOutcomeLine).at(-1).outcome;
-function rig(opts: { triage?: unknown; switches?: string; body?: unknown; haikuSwitch?: string; throws?: boolean; validates?: boolean } = {}) {
+function rig(opts: { triage?: unknown; switches?: string; body?: unknown; haikuSwitch?: string; throws?: boolean; validates?: boolean; fetch?: unknown } = {}) {
   const dir = tmpDir("engineer-route-");
   if (opts.switches !== undefined) {
     mkdirSync(join(dir, ".agent-org"));
@@ -573,7 +573,7 @@ function rig(opts: { triage?: unknown; switches?: string; body?: unknown; haikuS
   // `routing: { question: "choice" }` in the #4953 ruling, so every test here that drives the four traits was reading a project fact and not the thing it names. A test
   // that means the one-question form spreads `CHOICE` over these deps, as the `choose` helper below does.
   const deps: DecisionDeps & { haikuSwitchPath: string; routing: RoutingDeclaration } = {
-    host: withTriage(opts.triage), fetch: fn, state: freshState(), timeoutMs: 50, diagnostic: () => {}, switchesPath: decisionSwitchesPath(dir), logPath, now: () => 1_000,
+    host: withTriage(opts.triage), fetch: opts.fetch === undefined ? fn : opts.fetch as typeof fetch, state: freshState(), timeoutMs: 50, diagnostic: () => {}, switchesPath: decisionSwitchesPath(dir), logPath, now: () => 1_000,
     readKey: (path) => { reads.push(path); return "tsk-FAKE"; }, haikuSwitchPath: haikuSwitch, routing: ABSENT_ROUTING,
   };
   const log = () => (existsSync(logPath) ? readFileSync(logPath, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []);
@@ -679,14 +679,13 @@ test("a route the provider did not decide: the work tick's journal line prints t
 
 
 test("every way the provider does not decide a route puts its reason on the outcome line and in the journal's `why`: switch off, no provider, HTTP 422, a timeout, a state too large, a malformed answer", async () => {
-  const withFetch = (r: ReturnType<typeof rig>, fn: unknown) => { r.deps.fetch = fn as typeof fetch; return r; };
   // `routeState` clips every field, so only a multi-byte state reaches the cap: three bytes a character fills it.
   const wide = rowOf({ title: "€".repeat(200), body: bodyOf({ region: Array.from({ length: 12 }, () => "€".repeat(120)), acceptance: "€".repeat(600), doneWhen: Array.from({ length: 8 }, () => "€".repeat(200)) }) });
   const cases: [string, ReturnType<typeof rig>, RouteRow, string][] = [
     ["switch off", rig({ triage: JEV }), rowOf(), "the use is switched off"],
     ["no provider", rig({ switches: ON }), rowOf(), "no triage provider is declared"],
-    ["HTTP 422", withFetch(rig({ triage: JEV, switches: ON }), async () => ({ ok: false, status: 422, json: async () => ({}) })), rowOf(), "the API answered HTTP 422"],
-    ["a timeout", withFetch(rig({ triage: JEV, switches: ON }), () => new Promise(() => {})), rowOf(), "the API timed out"],
+    ["HTTP 422", rig({ triage: JEV, switches: ON, fetch: async () => ({ ok: false, status: 422, json: async () => ({}) }) }), rowOf(), "the API answered HTTP 422"],
+    ["a timeout", rig({ triage: JEV, switches: ON, fetch: () => new Promise(() => {}) }), rowOf(), "the API timed out"],
     ["a state too large", rig({ triage: JEV, switches: ON }), wide, "the state is too large to send"],
     ["a malformed answer", rig({ triage: JEV, switches: ON, body: { answers: {} } }), rowOf(), "the API's answer was not a choice with a confidence"],
   ];

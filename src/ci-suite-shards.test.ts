@@ -83,6 +83,10 @@ function gateProblems(w: Workflow): string[] {
   return problems;
 }
 
+/** The suite's matrix strategy, and the gate job, of the workflow `w`: the parts the tests below break in a copy of `CI`. */
+const strategyOf = (w: Workflow) => w.jobs.suite!.strategy!;
+const gateOf = (w: Workflow) => w.jobs.gate!;
+
 const broke = (change: (w: Workflow) => void): Workflow => {
   const copy = clone(CI);
   change(copy);
@@ -91,9 +95,9 @@ const broke = (change: (w: Workflow) => void): Workflow => {
 
 test("the suite is a matrix of shards numbered 1 to n, and one red shard does not cancel the others", () => {
   assert.deepEqual(matrixProblems(CI), []);
-  assert.notDeepEqual(matrixProblems(broke((w) => { w.jobs.suite!.strategy!.matrix!.shard = [1, 3]; })), [], "a gap in the numbering");
-  assert.notDeepEqual(matrixProblems(broke((w) => { w.jobs.suite!.strategy!.matrix!.shard = [1]; })), [], "one shard is no split");
-  assert.notDeepEqual(matrixProblems(broke((w) => { delete w.jobs.suite!.strategy!["fail-fast"]; })), [], "fail-fast left at its default, on");
+  assert.notDeepEqual(matrixProblems(broke((w) => { strategyOf(w).matrix!.shard = [1, 3]; })), [], "a gap in the numbering");
+  assert.notDeepEqual(matrixProblems(broke((w) => { strategyOf(w).matrix!.shard = [1]; })), [], "one shard is no split");
+  assert.notDeepEqual(matrixProblems(broke((w) => { delete strategyOf(w)["fail-fast"]; })), [], "fail-fast left at its default, on");
 });
 
 test("the whole-tree steps run on shard 1 only, and every other step, the tests among them, on every shard", () => {
@@ -116,8 +120,8 @@ test("each shard runs its own share of the files, and keeps its own build cache 
 
 test("gate needs suite and reads its result, so it waits for every shard", () => {
   assert.deepEqual(gateProblems(CI), []);
-  assert.notDeepEqual(gateProblems(broke((w) => { w.jobs.gate!.needs = ["typecheck", "changeset", "release-dry-run"]; })), [], "suite dropped from needs");
-  assert.notDeepEqual(gateProblems(broke((w) => { for (const s of w.jobs.gate!.steps ?? []) s.run = (s.run ?? "").replace("needs.suite.result", "needs.typecheck.result"); })), [], "suite's result never read");
+  assert.notDeepEqual(gateProblems(broke((w) => { gateOf(w).needs = ["typecheck", "changeset", "release-dry-run"]; })), [], "suite dropped from needs");
+  assert.notDeepEqual(gateProblems(broke((w) => { for (const s of gateOf(w).steps ?? []) s.run = (s.run ?? "").replace("needs.suite.result", "needs.typecheck.result"); })), [], "suite's result never read");
 });
 
 // ---- behaviour: the every-file step's own script, run by bash in a fixture project ----

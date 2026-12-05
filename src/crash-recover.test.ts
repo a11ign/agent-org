@@ -13,6 +13,7 @@ import {
   crashRecoverEnabled, detectUncleanBoot, emptyGitFiles, lastTurnProfiles, planPaneActions, recover, repairGit, repeatCrash, restoreTruncated, resumeCommand,
   withLaunchFlags, writeFileAtomic, type HerdrAgent, type Ports,
 } from "./crash-recover.ts";
+import { withoutKeys } from "./lib/without-keys.ts";
 
 const made: string[] = [];
 after(() => { for (const dir of made) rmSync(dir, { recursive: true, force: true }); });
@@ -48,7 +49,7 @@ function ports(over: Partial<Omit<Ports, "checkouts">> & { checkouts: string[]; 
   const said: string[] = [];
   const woke: string[] = [];
   let seen: { id: string; at: number }[] = [];
-  const { checkouts: _c, agents: _a, unclean: _u, ...rest } = over;
+  const rest = withoutKeys(over, "checkouts", "agents", "unclean");
   const p: Ports = {
     now: () => 1_000_000, pstoreIds: () => (over.unclean ? ["1791741935"] : []), readPstore: () => "a\nb\nlast words\n", journalText: () => "",
     git, checkouts: () => over.checkouts, asideDir: join(over.checkouts[0], "..", "aside"), seenPath: "", readSeen: () => seen, writeSeen: (s) => { seen = s; },

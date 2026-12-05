@@ -443,7 +443,7 @@ export function scheduleNeverFired({ events, createdAt, now, graceHours = GRACE_
   // A plain string is still accepted and read as completed, so the legacy shape does not silently
   // become "not fired" -- that would swap a false green for a false alarm, which is not an improvement.
   const fired = events.some((r) => (typeof r === "string" ? r : r.event) === "schedule"
-    && (typeof r === "string" || r.conclusion != null));
+    && (typeof r === "string" || (r.conclusion ?? null) !== null));
   if (fired) return false;
   const hoursSinceCreated = (now.getTime() - Date.parse(createdAt)) / 3_600_000;
   if (hoursSinceCreated < graceHours) return null;

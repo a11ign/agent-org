@@ -20,6 +20,7 @@ import { pathToFileURL } from "node:url";
 import { recordFailures } from "./failure-ledger.ts";
 import { herdrRun } from "./herdr-agents.ts";
 import { sandboxGitEnv } from "./lib/git-env.ts";
+import { attempt, attemptAsync } from "./lib/attempt.ts";
 
 export const HARD_CRASH_CLASS = "host-hard-crash";
 const WEEK_MS = 7 * 24 * 3_600_000;
@@ -103,14 +104,13 @@ export async function main(): Promise<number> {
 
 /** Launch flags need `wake.ts`, which reads the declarations: imported only here, after the files are restored. The host path comes from `host-config.ts`, the resolver `spawnEnvironment` calls, for the same reason. */
 export function withLaunchFlags(ports: Ports, tool: string): Ports {
-  let wake: any;
   let release: any;
   let profile: any;
   let hostConfig: any;
   return {
     ...ports,
     prepare: async () => {
-      wake = await import(pathToFileURL(join(tool, "src/wake.ts")).href);
+      await import(pathToFileURL(join(tool, "src/wake.ts")).href);
       release = await import(pathToFileURL(join(tool, "src/wake/release-line-and-seats.ts")).href);
       profile = await import(pathToFileURL(join(tool, "src/worker-profile.ts")).href);
       hostConfig = await import(pathToFileURL(join(tool, "src/host-config.ts")).href);
@@ -235,14 +235,19 @@ export async function recover(ports: Ports): Promise<Report> {
   const report = EMPTY_REPORT(detection);
   if (!detection.unclean) { ports.log("clean boot: nothing to repair"); return report; }
   const step = (name: string, run: () => void) => {
-    try { run(); } catch (cause) { ports.log(`${name} failed: ${String((cause as Error).message).split("\n")[0]}`); }
+    const done = attempt(run);
+    if (!done.ok) ports.log(`${name} failed: ${String((done.error as Error).message).split("\n")[0]}`);
   };
   step("restore", () => { for (const c of ports.checkouts()) report.restored.push(...restoreTruncated(c, ports.git).map((p) => `${basename(c)}:${p}`)); });
   step("git-repair", () => { for (const c of ports.checkouts()) report.git.push(repairGit({ checkout: c, git: ports.git, aside: ports.asideDir })); });
-  try { await ports.prepare(); } catch (cause) { ports.log(`prepare failed: ${String((cause as Error).message).split("\n")[0]}`); }
+  const prepared = await attemptAsync(() => ports.prepare());
+  if (!prepared.ok) ports.log(`prepare failed: ${String((prepared.error as Error).message).split("\n")[0]}`);
   step("panes", () => resumePanes(ports, report));
   step("reset-failed", () => { ports.resetFailed(); report.resetFailed = true; });
-  step("crashes", () => flagCrashes(ports, report));
+  step("crashes", () => {
+    report.repeat = flagCrashes(ports, detection);
+    if (report.repeat) ports.wakeCeo(REPEAT_CRASH_WAKE);
+  });
   step("announce", () => ports.announce(announcement(report)));
   return report;
 }
@@ -395,18 +400,18 @@ export function planPaneActions({ agents, seatProfiles, traced }: {
   });
 }
 
-function flagCrashes(ports: Ports, report: Report): void {
+const REPEAT_CRASH_WAKE = "Two hard crashes of the agents host inside seven days. Treat it as a hardware-health question (memory, disk, PSU) and brief the chairman; the pstore records are listed in the incident rows.";
+
+/** Records the new pstore crashes `detection` found as seen through `ports`, files an incident row for each, and says whether this is a repeat: a second hard crash inside seven days. */
+function flagCrashes(ports: Ports, detection: Detection): boolean {
   const now = ports.now();
   const seen = ports.readSeen();
-  const added = report.detection.newPstore.map((id) => ({ id, at: now }));
+  const added = detection.newPstore.map((id) => ({ id, at: now }));
   ports.writeSeen([...seen, ...added]);
   for (const { id } of added) {
     ports.fileIncident(`Hard crash of the agents host (pstore ${id})`, incidentBody({ id, recordText: ports.readPstore(id) }));
   }
-  report.repeat = repeatCrash([...seen, ...added].map(({ at }) => at), now);
-  if (report.repeat) {
-    ports.wakeCeo("Two hard crashes of the agents host inside seven days. Treat it as a hardware-health question (memory, disk, PSU) and brief the chairman; the pstore records are listed in the incident rows.");
-  }
+  return repeatCrash([...seen, ...added].map(({ at }) => at), now);
 }
 
 /** The incident text: the record's last lines, which are the kernel's own last words. */

@@ -301,7 +301,7 @@ test("shared failure -- POSITIVE CONTROL: two open PRs fail the same setup step,
 
 test("shared failure -- NEGATIVE CONTROL: a PR whose own diff fails is still woken as today, and writes nothing", () => {
   const own: Job = { steps: [{ name: "Run tests", conclusion: "failure" }], log: "AssertionError [ERR_ASSERTION]: expected 3, got 4\n" };
-  const world = ciWorld({ 11: installJob(), 12: installJob(), 21: own });
+  ciWorld({ 11: installJob(), 12: installJob(), 21: own });
   // the two shared PRs are held; the third fails `gate` at a different step with a different line, and is NOT in their group
   const out = sharedFailureTick([redOrder(4969), redOrder(4977), redOrder(5100)], { prs: [redPr(4969, 11), redPr(4977, 12), redPr(5100, 21)], run: NO_GH, log });
   assert.deepEqual(out.orders.map((o) => o.subject), ["pr-5100"]);

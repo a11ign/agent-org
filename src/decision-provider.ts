@@ -81,8 +81,7 @@ export const decisionLogPathFrom = (ledgerPath: string): string => join(dirname(
 type Switches = Readonly<Partial<Record<DecisionUse, boolean>>>;
 /** The calibrated floor of each `<use>.<question>` that has one. */
 type Floors = ReadonlyMap<string, number>;
-// The floors' one-line warning has its own flag on the process state, so a malformed switches file does not swallow it.
-type Env = Required<Pick<TriageDeps, "diagnostic">> & { state: NonNullable<TriageDeps["state"]> & { floorsWarned?: boolean }; read: typeof readFileSync };
+type Env = Required<Pick<TriageDeps, "diagnostic">> & { state: NonNullable<TriageDeps["state"]>; read: typeof readFileSync };
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 
@@ -101,20 +100,35 @@ function readSwitchesChecked(path: string, { diagnostic, state, read }: Env): { 
     parsed = JSON.parse(String(read(path, "utf8")));
   } catch (err) {
     if ((err as { code?: string })?.code === "ENOENT") return { switches: {}, unusable: false };
-    warnOnce(`${path} could not be read as JSON`, diagnostic, state);
+    warnSwitchesOnce(`${path} could not be read as JSON`, { diagnostic, state });
     return { switches: {}, unusable: true };
   }
   if (!isRecord(parsed) || Object.values(parsed).some((v) => typeof v !== "boolean")) {
-    warnOnce(`${path} is not an object of booleans`, diagnostic, state);
+    warnSwitchesOnce(`${path} is not an object of booleans`, { diagnostic, state });
     return { switches: {}, unusable: true };
   }
   return { switches: parsed as Switches, unusable: false };
 }
 
-function warnOnce(what: string, diagnostic: (line: string) => void, state: NonNullable<TriageDeps["state"]>): void {
-  if (state.switchesWarned) return;
-  state.switchesWarned = true;
-  diagnostic(`agent-org: decision-provider: ${what}, so every decision use is off and takes its deterministic rule`);
+function warnSwitchesOnce(what: string, sink: WarningSink): void {
+  warnOnce("switches", `agent-org: decision-provider: ${what}, so every decision use is off and takes its deterministic rule`, sink);
+}
+
+/**
+ * The one-line warnings already said under each process state, by kind: each kind is said once for the life of its state. The floors' warning is a kind of its own,
+ * so a malformed switches file does not swallow it. Kept beside the state, not on it, so reading a file never writes the caller's state.
+ */
+const warned = new WeakMap<object, Set<"switches" | "floors">>();
+
+/** Where a warning is said: the `diagnostic` it is written to, and the process `state` it is said once under. */
+type WarningSink = Pick<Env, "diagnostic" | "state">;
+
+/** Says `line` on `diagnostic` unless a line of this `kind` was already said under `state`. */
+function warnOnce(kind: "switches" | "floors", line: string, { diagnostic, state }: WarningSink): void {
+  const said = warned.get(state) ?? new Set();
+  if (said.has(kind)) return;
+  warned.set(state, said.add(kind));
+  diagnostic(line);
 }
 
 const wire = (question: Question): ProviderQuestion => question.type === "choice"
@@ -246,21 +260,19 @@ function readFloors(path: string, { diagnostic, state, read }: Env): Floors {
     parsed = JSON.parse(String(read(path, "utf8")));
   } catch (err) {
     if ((err as { code?: string })?.code === "ENOENT") return new Map();
-    warnFloorsOnce(path, diagnostic, state);
+    warnFloorsOnce(path, { diagnostic, state });
     return new Map();
   }
   const isMalformedProbabilities = !isRecord(parsed) || Object.values(parsed).some((v) => typeof v !== "number" || !(v >= 0 && v <= 1));
   if (isMalformedProbabilities) {
-    warnFloorsOnce(path, diagnostic, state);
+    warnFloorsOnce(path, { diagnostic, state });
     return new Map();
   }
   return new Map(Object.entries(parsed as Record<string, number>));
 }
 
-function warnFloorsOnce(path: string, diagnostic: (line: string) => void, state: Env["state"]): void {
-  if (state.floorsWarned) return;
-  state.floorsWarned = true;
-  diagnostic(`agent-org: decision-provider: ${path} could not be used as calibrated floors (an object of numbers from 0 to 1), so every question takes the host's floor`);
+function warnFloorsOnce(path: string, sink: WarningSink): void {
+  warnOnce("floors", `agent-org: decision-provider: ${path} could not be used as calibrated floors (an object of numbers from 0 to 1), so every question takes the host's floor`, sink);
 }
 
 function writeLine(path: string, line: object, diagnostic: (line: string) => void): void {

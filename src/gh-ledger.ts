@@ -80,9 +80,7 @@ export function topCallers(entries: LedgerEntry[], { account, resource, limit = 
     if (resource !== undefined && e.resource.replace(/\?$/, "") !== resource) continue;
     const caller = callerScript(e.caller);
     const key = `${caller}\t${e.command}`;
-    const row = byKey.get(key) ?? { caller, command: e.command, calls: 0, points: 0, measured: 0, failed: 0 };
-    countCall(row, e);
-    byKey.set(key, row);
+    byKey.set(key, withCall(byKey.get(key) ?? { caller, command: e.command, calls: 0, points: 0, measured: 0, failed: 0 }, e));
   }
   return [...byKey.values()].sort((a, b) => b.points - a.points || b.calls - a.calls).slice(0, limit);
 }
@@ -99,12 +97,9 @@ export function callerScript(caller: string) {
   return unit.match(SCRIPT_NAME)?.[1] ?? (unit.trim().split(/\s+/)[0] || "unknown");
 }
 
-/** Counts one ledger call into a row of `topCallers` or `topQueries`. */
-function countCall(row: { calls: number; points: number; measured: number; failed: number; }, e: LedgerEntry): void {
-  row.calls += 1;
-  row.points += points(e);
-  row.measured += readCost(e);
-  row.failed += e.status === 0 ? 0 : 1;
+/** A row of `topCallers` or `topQueries` with one more ledger call counted into it. PURE. */
+function withCall<Row extends { calls: number; points: number; measured: number; failed: number; }>(row: Row, e: LedgerEntry): Row {
+  return { ...row, calls: row.calls + 1, points: row.points + points(e), measured: row.measured + readCost(e), failed: row.failed + (e.status === 0 ? 0 : 1) };
 }
 
 /**
@@ -210,9 +205,7 @@ export function topQueries(entries: LedgerEntry[], { account, resource = "graphq
     if (account !== undefined && e.account !== account) continue;
     if (e.resource.replace(/\?$/, "") !== resource || !e.command.startsWith("api graphql")) continue;
     const query = e.query ?? UNNAMED_QUERY;
-    const row = byQuery.get(query) ?? { query, calls: 0, points: 0, measured: 0, failed: 0 };
-    countCall(row, e);
-    byQuery.set(query, row);
+    byQuery.set(query, withCall(byQuery.get(query) ?? { query, calls: 0, points: 0, measured: 0, failed: 0 }, e));
   }
   return [...byQuery.values()].sort((a, b) => b.points - a.points || b.calls - a.calls || a.query.localeCompare(b.query)).slice(0, limit);
 }

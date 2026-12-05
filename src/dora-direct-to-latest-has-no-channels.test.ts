@@ -71,7 +71,7 @@ test("(a) the population: five npm repositories, and exactly the four that publi
   assert.deepEqual(population.map(packageOf).sort(), Object.keys(DIST_TAGS).sort(), "the fixtures must be the declaration's packages, one each");
   const undefinedOnes = population.filter((repository) => {
     const reading = measure(repository, { distTags: fromRegistry });
-    return reading.promotionLeadTime?.undefinedBecause != null && reading.qualified?.undefinedBecause != null;
+    return (reading.promotionLeadTime?.undefinedBecause ?? null) !== null && (reading.qualified?.undefinedBecause ?? null) !== null;
   });
   assert.deepEqual(undefinedOnes.map(packageOf).sort(), [...DIRECT_TO_LATEST].sort());
   const next = measure(population.find((repository) => packageOf(repository) === WITH_NEXT), { distTags: fromRegistry });

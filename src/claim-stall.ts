@@ -29,7 +29,7 @@ import { herdrAgentName } from "./herdr-agents.ts";
 import { ownsPr } from "./pr-ownership.ts";
 import { pausedNow } from "./account-limit.ts";
 import { claimRecordOf, type RowComment } from "./claim-record.ts";
-import { CLAIM_STALLED, DONE_FOOTER, INTERRUPTED_TEXT, MINUTE_MS, RESTART_RESEND_WINDOW_MS, STALL_INTERVAL_MS, THRASH_TEXT, once, prMention, readJsonObject, type ClaimFacts, type Reading, type StallState, withRedChecks } from "./claim-stall/stall-causes-and-claim-readings.ts";
+import { CLAIM_STALLED, DONE_FOOTER, INTERRUPTED_TEXT, MINUTE_MS, RESTART_RESEND_WINDOW_MS, STALL_INTERVAL_MS, THRASH_TEXT, prMention, readJsonObject, type ClaimFacts, type Reading, type StallState, withRedChecks } from "./claim-stall/stall-causes-and-claim-readings.ts";
 
 /**
  * The nudge memory, from `claim-stalls.json`.
@@ -409,59 +409,62 @@ export type ClosedClaimedRow = { number: number, title?: string, labels?: ({ nam
  * `rows === null` is a refused read -- reported as UNREAD, never as "no closed claim" and never as one found.
  * @param {{ rows: ClosedClaimedRow[] | null, agents: { label: string, status: string }[] | null, repo: string,
  *   isInstance: (session: string) => boolean, log?: (line: string) => void, trackerRepo?: string }} args
- * `once` is the own-pull-request memory: `before` is what the last tick said (keyed `tracker#row`, valued by the stand: the session and the pull request), and
- * `after` is what this tick says, which the caller writes back. A line is said only when its key's stand is new to `before`.
- * @returns {StallOrder[]}
+ * `said` is the own-pull-request memory: what the last tick said (keyed `tracker#row`, valued by the stand: the session and the pull request). A line is said
+ * only when its key's stand is new to `said`; without `said` it is said every time. The result's `stands` is what this tick says, which the caller writes back.
+ * @returns {ClosedClaims}
  */
-export function closedClaimOrders({ rows, agents, repo, isInstance, log = () => {}, trackerRepo, once }: {
+export function closedClaimOrders({ rows, agents, repo, isInstance, log = () => {}, trackerRepo, said }: {
         rows: ClosedClaimedRow[] | null; agents: { label: string; status: string; }[] | null; repo: string;
         isInstance: (session: string) => boolean; log?: (line: string) => void; trackerRepo?: string;
-        once?: { before: Record<string, string>; after: Record<string, string>; };
-    }): StallOrder[] {
+        said?: Record<string, string>;
+    }): ClosedClaims {
   if (rows === null) {
     log(`claim-stall: the closed rows still carrying a claim were NOT read this tick${agents === null ? " (herdr could not be asked, so whether a per-row instance exists is unknown)" : ""} -- a closed row's claim was NOT evaluated.\n`);
-    return [];
+    return { orders: [], stands: {} };
   }
   const orders: StallOrder[] = [];
+  const stands: Record<string, string> = {};
   for (const row of rows) {
-    const order = closedClaimOrder(row, { agents, repo, isInstance, log, trackerRepo, once });
+    const { order, ownClose } = closedClaimOrder(row, { agents, repo, isInstance, log, trackerRepo, said });
     if (order !== null) orders.push(order);
+    if (ownClose !== null) stands[ownClose.key] = ownClose.stand;
   }
-  return orders;
+  return { orders, stands };
 }
 
+/** The closed rows' release orders, and the own-pull-request stands this tick said (`tracker#row` -> `session#pull request`). */
+export type ClosedClaims = { orders: StallOrder[]; stands: Record<string, string> };
+
 /**
- * ONE closed row's release order, or `null` with the reason said on `log`.
+ * ONE closed row's release order, or `null` with the reason said on `log`, and `ownClose`: the row's key and the own-pull-request stand it said, or `null` when no pull request of the claimant closed it.
  * @param {ClosedClaimedRow} row
- * @param {{ agents: { label: string, status: string }[] | null, repo: string, isInstance: (session: string) => boolean, log: (line: string) => void, trackerRepo?: string, once?: { before: Record<string, string>, after: Record<string, string> } }} ctx
- * @returns {StallOrder | null}
+ * @param {{ agents: { label: string, status: string }[] | null, repo: string, isInstance: (session: string) => boolean, log: (line: string) => void, trackerRepo?: string, said?: Record<string, string> }} ctx
+ * @returns {{ order: StallOrder | null, ownClose: { key: string, stand: string } | null }}
  */
-function closedClaimOrder(row: ClosedClaimedRow, { agents, repo, isInstance, log, trackerRepo, once }: { agents: { label: string; status: string; }[] | null; repo: string; isInstance: (session: string) => boolean; log: (line: string) => void; trackerRepo?: string; once?: { before: Record<string, string>; after: Record<string, string>; }; }): StallOrder | null {
+function closedClaimOrder(row: ClosedClaimedRow, { agents, repo, isInstance, log, trackerRepo, said }: { agents: { label: string; status: string; }[] | null; repo: string; isInstance: (session: string) => boolean; log: (line: string) => void; trackerRepo?: string; said?: Record<string, string>; }): { order: StallOrder | null; ownClose: { key: string; stand: string } | null } {
   const names = (row.labels ?? []).map((l) => (typeof l === "string" ? l : String(l.name ?? "")));
   const sessions = names.filter((n) => n.startsWith(SESSION_PREFIX));
   if (sessions.length !== 1) {
     log(`claim-stall: closed #${row.number} carries ${sessions.length} session labels -- its claim was not released.\n`);
-    return null;
+    return { order: null, ownClose: null };
   }
   const session = sessions[0].slice(SESSION_PREFIX.length);
   const record = claimRecordOf(row.comments ?? []);
   const claimant = { row: row.number, branch: record?.branch ?? null, session, ...(trackerRepo === undefined ? {} : { trackerRepo }) };
   const own = (row.closedByPullRequestsReferences ?? []).find((pr) => ownsPr(claimant, pr) !== null);
-  if (own !== undefined) {
-    const key = `${trackerRepo ?? ""}#${row.number}`;
-    const stand = `${session}#${own.number}`;
-    if (once !== undefined) once.after[key] = stand;
-    if (once === undefined || once.before[key] !== stand) {
-      log(`claim-stall: #${row.number} was closed by its own pull request (#${own.number}) -- no merge settle clears an agent-org row's claim labels, so ${session}'s claim is released here.\n`);
-    }
+  const ownClose = own === undefined ? null : { key: `${trackerRepo ?? ""}#${row.number}`, stand: `${session}#${own.number}` };
+  const isNewStand = ownClose !== null && said?.[ownClose.key] !== ownClose.stand;
+  if (own !== undefined && isNewStand) {
+    log(`claim-stall: #${row.number} was closed by its own pull request (#${own.number}) -- no merge settle clears an agent-org row's claim labels, so ${session}'s claim is released here.\n`);
   }
   const worktree = record?.worktree ?? null;
   const holder = agents?.find((a) => a.label === session);
   if (agents === null) log(`claim-stall: closed #${row.number}: herdr's state of ${session} was not read, so no interrupt is ordered.\n`);
-  return releaseOrder({ row: row.number, session, branch: record?.branch ?? null,
+  const order = releaseOrder({ row: row.number, session, branch: record?.branch ?? null,
     worktree: worktree === null ? null : resolve(repo, worktree) },
   { kind: "release", why: "closed", lastMoveAt: null, idleMs: null, nudgedAt: null,
     ...(isInstance(session) && holder?.status === "working" ? { interrupt: true } : {}) });
+  return { order, ownClose };
 }
 
 // --- THE HOST EVENTS

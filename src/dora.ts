@@ -157,8 +157,6 @@ export type DeclaredClones = { clones: Readonly<Record<string, string>>; unreada
 /** `git` with every inherited `GIT_*` variable scrubbed, so a leaked `GIT_DIR` cannot redirect a read of the clone onto another repository. */
 const runGit = (clone: string, args: string[]): string => run("git", ["-C", clone, ...args], sandboxGitEnv());
 
-/** What one repository's clone has been asked this run: whether its tags were fetched, why that fetch failed (`failure`, which is named with the answer that needed it), and the tags it lists once listed. */
-type CloneFetch = { fetched: boolean; failure: string; tags: Map<string, string> | null };
 
 /** what every ancestry question shares */
 export type Context = Omit<Parameters<typeof firstContaining>[0], "commit" | "notBefore">;
@@ -815,31 +813,26 @@ function cloneReader({ repository, clones }: { repository: Repository; clones: D
   const name = repository.repo.split("/").pop() ?? repository.repo;
   const path = clones.clones[name] ?? null;
   const tally = { clone: 0, github: 0, why: path === null ? (clones.unreadable ?? `no clone is declared for ${name}`) : null as string | null };
-  const cloneFetch: CloneFetch = { fetched: false, failure: "", tags: null };
+  const tags = new CloneTags(path as string);
   const has = (commit: string) => gitHolds(path as string, ["rev-parse", "--verify", "--quiet", `${commit}^{commit}`]);
-  const readTags = (): Map<string, string> => readCloneTags(path as string, cloneFetch);
-  const fetchOnce = () => fetchTagsOnce(path as string, cloneFetch);
   /** @returns {string | null} the first of the commits the clone does not hold, after one fetch */
   const lacking = (commits: string[]): string | null => {
     if (path === null) return null;
     const missing = () => commits.find((commit) => !has(commit)) ?? null;
     if (missing() === null) return null;
-    fetchOnce();
+    tags.fetchOnce();
     return missing();
   };
-  const answers = (commits: string[]): boolean => {
-    if (path === null) return false;
-    const absent = lacking(commits);
-    if (absent !== null) tally.why ??= `the clone of ${name} lacks ${absent.slice(0, SHORT_SHA)}${cloneFetch.failure}`;
-    return absent === null;
-  };
   const fromClone = ({ base, head }: { base: string; head: string }): Range | null => {
-    if (!answers([base, head])) return null;
-    const ahead = gitHolds(path as string, ["merge-base", "--is-ancestor", base, head]);
-    const status = ahead ? (base === head ? "identical" : "ahead") : gitHolds(path as string, ["merge-base", "--is-ancestor", head, base]) ? "behind" : "diverged";
-    const commits = runGit(path as string, ["rev-list", "--reverse", "--topo-order", `${base}..${head}`]).split("\n").filter((line) => line !== "");
+    if (path === null) return null;
+    const absent = lacking([base, head]);
+    if (absent !== null) {
+      tally.why ??= `the clone of ${name} lacks ${absent.slice(0, SHORT_SHA)}${tags.fetchFailure()}`;
+      return null;
+    }
+    const range = cloneRange(path, { base, head });
     tally.clone += 1;
-    return { status, commits };
+    return range;
   };
   return {
     range: ({ base, head }: { base: string; head: string }): Range | null => {
@@ -854,11 +847,7 @@ function cloneReader({ repository, clones }: { repository: Repository; clones: D
     tagCommit: (tag: string): string | null => {
       if (path === null) return null;
       try {
-        const held = readTags().get(tag);
-        if (held !== undefined || cloneFetch.fetched) return held ?? null;
-        fetchOnce();
-        cloneFetch.tags = null;
-        return readTags().get(tag) ?? null;
+        return tags.commitOf(tag);
       } catch {
         return null; // a clone that cannot be listed answers no tag, and each is asked of GitHub as it always was
       }
@@ -884,21 +873,58 @@ function describeCloneSource(tally: { clone: number; github: number; why: string
   return `github compare (${tally.why ?? "the clone was not asked"}${tally.clone > 0 ? `; the clone answered ${tally.clone} range${tally.clone === 1 ? "" : "s"}` : ""})`;
 }
 
-/** Every tag the clone holds and the commit it names, from ONE `for-each-ref`: `%(*objectname)` is the commit an annotated tag points at, empty for a lightweight one, whose `%(objectname)` is it. Listed once and kept in `state.tags`. */
-function readCloneTags(clone: string, state: CloneFetch): Map<string, string> {
-  state.tags ??= new Map(runGit(clone, ["for-each-ref", "--format=%(refname) %(*objectname) %(objectname)", "refs/tags"]).split("\n").filter((line) => line !== "")
-    .map((line) => { const [name, peeled, object] = line.split(" "); return [name.slice(TAG_REF_PREFIX.length), peeled === "" ? object : peeled] as [string, string]; }));
-  return state.tags;
+/** How `head` stands to `base` in a clone that holds both, and the commits from `base` to `head`, oldest first. */
+function cloneRange(clone: string, { base, head }: { base: string; head: string }): Range {
+  const ahead = gitHolds(clone, ["merge-base", "--is-ancestor", base, head]);
+  const status = ahead ? (base === head ? "identical" : "ahead") : gitHolds(clone, ["merge-base", "--is-ancestor", head, base]) ? "behind" : "diverged";
+  const commits = runGit(clone, ["rev-list", "--reverse", "--topo-order", `${base}..${head}`]).split("\n").filter((line) => line !== "");
+  return { status, commits };
 }
 
-/** Fetches the clone's tags, ONCE per run: a failed fetch is kept in `state.failure` and not retried. */
-function fetchTagsOnce(clone: string, state: CloneFetch): void {
-  if (state.fetched) return;
-  state.fetched = true;
-  try {
-    runGit(clone, ["fetch", "--quiet", "--tags", "origin"]);
-  } catch (err: any) {
-    state.failure = ` and the fetch of its tags failed (${String(err?.message ?? err).split("\n")[0]})`;
+/**
+ * What one repository's clone has been asked this run about its tags: whether they were fetched, why that fetch failed (named with the answer that needed it),
+ * and the tags it lists once listed.
+ */
+class CloneTags {
+  private fetched = false;
+  private failure = "";
+  private listed: Map<string, string> | null = null;
+  private readonly clone: string;
+
+  constructor(clone: string) {
+    this.clone = clone;
+  }
+
+  /** The commit `tag` names, after one fetch of the clone's tags if it does not hold it: `null` for a tag it does not hold even then. THROWS when the clone cannot be listed. */
+  commitOf(tag: string): string | null {
+    const held = this.list().get(tag);
+    if (held !== undefined || this.fetched) return held ?? null;
+    this.fetchOnce();
+    this.listed = null;
+    return this.list().get(tag) ?? null;
+  }
+
+  /** Fetches the clone's tags, ONCE per run: a failed fetch is kept for {@link fetchFailure} and not retried. */
+  fetchOnce(): void {
+    if (this.fetched) return;
+    this.fetched = true;
+    try {
+      runGit(this.clone, ["fetch", "--quiet", "--tags", "origin"]);
+    } catch (err: any) {
+      this.failure = ` and the fetch of its tags failed (${String(err?.message ?? err).split("\n")[0]})`;
+    }
+  }
+
+  /** `""`, or the clause that says why the one fetch of the tags failed, to follow what the clone lacked. */
+  fetchFailure(): string {
+    return this.failure;
+  }
+
+  /** Every tag the clone holds and the commit it names, from ONE `for-each-ref`: `%(*objectname)` is the commit an annotated tag points at, empty for a lightweight one, whose `%(objectname)` is it. Listed once and kept. */
+  private list(): Map<string, string> {
+    this.listed ??= new Map(runGit(this.clone, ["for-each-ref", "--format=%(refname) %(*objectname) %(objectname)", "refs/tags"]).split("\n").filter((line) => line !== "")
+      .map((line) => { const [name, peeled, object] = line.split(" "); return [name.slice(TAG_REF_PREFIX.length), peeled === "" ? object : peeled] as [string, string]; }));
+    return this.listed;
   }
 }
 

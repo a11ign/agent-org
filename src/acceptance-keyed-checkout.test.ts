@@ -18,7 +18,6 @@ import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { primaryCheckoutCdReason } from "./acceptance-commands/suite-and-checkout-commands.ts";
-import { productRegionsOf } from "./work-gate/causes/rows-offer.ts";
 import { sandboxGitEnv } from "./lib/git-env.ts";
 
 const PRIMARY = "/home/agent/repos/a11y-witness";

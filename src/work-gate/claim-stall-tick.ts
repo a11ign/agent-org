@@ -592,14 +592,13 @@ export function closedClaimsNow(closed: { rows: import("../claim-stall.ts").Clos
   // #1463: the own-pull-request line is said once per stand, and the memory of it lives in its own file beside the stall memory. Without a `stateDir` there is
   // no memory, so the line is said each time asked (the fixtures that pass none keep their old behaviour). A tracker's entries are its own: another tracker's
   // are kept as they were, and an entry this tick did not say is gone, so a stand that ended is said again if it ever comes back.
-  if (stateDir === undefined || closed.rows === null) return closedClaimOrders({ ...closed, repo, isInstance, log, trackerRepo });
+  if (stateDir === undefined || closed.rows === null) return closedClaimOrders({ ...closed, repo, isInstance, log, trackerRepo }).orders;
   const path = `${stateDir}/${CLOSED_CLAIM_LINES_FILE}`;
   const before = read(path);
-  const once = { before, after: {} as Record<string, string> };
-  const orders = closedClaimOrders({ ...closed, repo, isInstance, log, trackerRepo, once });
+  const { orders, stands } = closedClaimOrders({ ...closed, repo, isInstance, log, trackerRepo, said: before });
   const prefix = `${trackerRepo ?? ""}#`;
   const kept = Object.fromEntries(Object.entries(before).filter(([key]) => !key.startsWith(prefix)));
-  const after = { ...kept, ...once.after };
+  const after = { ...kept, ...stands };
   if (JSON.stringify(after) !== JSON.stringify(before)) write(path, after);
   return orders;
 }

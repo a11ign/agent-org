@@ -22,6 +22,7 @@ import { unitDrift, unitState } from "./host-units/host-drift-findings-and-notes
 import { homeHostConfig } from "./host-config.ts";
 import { trackedTopLevelDirs } from "./region-paths.ts";
 import { moduleSource } from "./lib/source-text-reads.ts";
+import { withoutKeys } from "./lib/without-keys.ts";
 
 /** The text of the module and of the hang-settings code it re-exports: the source-scanning guards cover both, since the sudo texts and the file's path live in the second. */
 const hostKernelSource = (): string => ["./host-kernel.ts", "./hang-settings.ts"].map((file) => readFileSync(new URL(file, import.meta.url), "utf8")).join("\n");
@@ -618,7 +619,7 @@ describe("the scheduled reboot: the shipped unit pair (#4053)", () => {
   mkdirSync(join(project, ".agent-org"), { recursive: true });
   writeFileSync(join(project, ".agent-org", "project.json"), JSON.stringify({ schema: 1 }));
   const home = homeHostConfig();
-  const { tool: _tool, ...untooled } = ((home as unknown) as Record<string, unknown>);
+  const untooled = withoutKeys((home as unknown) as Record<string, unknown>, "tool");
   const plainHost = (untooled as any);
   const toolHost = ({ ...untooled, projects: [{ id: home.primary, checkout: project }], tool: "/tool" } as any);
   const text = (unit: string, host: any = toolHost) => String(shippedUnitText(unit, { host }));

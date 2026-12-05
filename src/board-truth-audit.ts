@@ -704,12 +704,7 @@ function readOtherTracker({ key, repo, codeRepo }: DeclaredTracker, { run, now, 
   return { key, repo, facts: { now, repo, openRows, closedRows, mergedPrs, liveSessions, waitFacts: null, roadmaps: readRoadmaps(repo, openRows, run) } };
 }
 
-const ROADMAP_FIELD = "Roadmap";
 const ROADMAP_ROWS_PER_REQUEST = 50;
-const ROADMAP_ITEMS_ASKED = 20;
-const ROADMAP_ISSUE_FIELDS = `number repository { nameWithOwner } projectItems(first: ${ROADMAP_ITEMS_ASKED}) { totalCount nodes {
-  project { number owner { ... on Organization { login } ... on User { login } } }
-  value: fieldValueByName(name: "${ROADMAP_FIELD}") { ... on ProjectV2ItemFieldSingleSelectValue { name } ... on ProjectV2ItemFieldTextValue { text } } } }`;
 
 /**
  * THE `Roadmap` FACTS: each open row's items and its parent's and grandparent's, ONE aliased request per 50 rows (a board of 65 is two requests, about two points of GraphQL, each tick).
@@ -732,7 +727,7 @@ function readRoadmaps(repo: string, openRows: BoardRow[], run: (args: string[]) 
   return found;
 }
 
-/** @param {any} issue a GraphQL `Issue` node with `ROADMAP_ISSUE_FIELDS` and up to two `parent` levels @returns {RoadmapNode} THROWS on a node that is not shaped so, or whose items were cut short */
+/** @param {any} issue a GraphQL `Issue` node with the fields `plugins/github/rows/board-rows.ts`'s `ROADMAP_ISSUE_FIELDS` asks for, and up to two `parent` levels @returns {RoadmapNode} THROWS on a node that is not shaped so, or whose items were cut short */
 function roadmapNodeOf(issue: any): RoadmapNode {
   const items = issue?.projectItems;
   const isMalformedItems = typeof issue?.number !== "number" || !Array.isArray(items?.nodes) || (items.totalCount ?? items.nodes.length) > items.nodes.length;

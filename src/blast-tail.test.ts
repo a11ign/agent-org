@@ -8,6 +8,7 @@ import { test } from "node:test";
 import { advance, holdingsOf, MAX_TICK_GAP_MS, type Held, type Ref, type Shelved } from "./blocking-impact.ts";
 import { blastTail, readBlockingRecord, shelvedBehind } from "./blast-tail.ts";
 import { addressed } from "./wake/fyi-queue.ts";
+import { withoutKeys } from "./lib/without-keys.ts";
 
 const NOW = Date.parse("2026-10-09T10:00:00Z");
 const ROW = 4605;
@@ -53,7 +54,7 @@ test("a record older than one missed tick is not a reading of now, and one from 
   const record = recordOf(shelved(ROW, [4701]));
   assert.equal(blastTail(ROW, record, NOW + MAX_TICK_GAP_MS), blastTail(ROW, record, NOW), "exactly the gap is still a reading");
   assert.equal(blastTail(ROW, record, NOW + MAX_TICK_GAP_MS + 1), "");
-  const { holdings: _kept, ...beforeHoldings } = record;
+  const beforeHoldings = withoutKeys(record, "holdings");
   assert.equal(blastTail(ROW, beforeHoldings, NOW), "");
 });
 

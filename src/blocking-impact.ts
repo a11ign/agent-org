@@ -19,6 +19,7 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { advanceDeadlocks, deadlockKey, deadlockLine, deadlocksOf, pathText, type BrokenDeadlock, type Deadlock, type DeadlockEpisode, type DeadlockMove, type Shelving, type Sighting } from "./b4-cycle.ts";
 import { FAILURE_LEDGER_FILE, recordFailure } from "./failure-ledger.ts";
+import { attempt } from "./lib/attempt.ts";
 
 export const BLOCKING_MIN_ROWS = 5;
 export const BLOCKING_MIN_MINUTES = 30;
@@ -278,11 +279,8 @@ function rowList(numbers: number[]): string {
 function writeHeldRows(incident: Incident, body: string, io: Required<BlockingIo>) {
   const { heldIn } = incident;
   for (const row of heldIn === null ? [] : incident.heldRows) {
-    try {
-      io.comment(row, body, heldIn ?? undefined);
-    } catch (cause) {
-      io.log(`blocking-impact: the row write on #${row} was refused (${firstLine(cause)})`);
-    }
+    const written = attempt(() => io.comment(row, body, heldIn ?? undefined));
+    if (!written.ok) io.log(`blocking-impact: the row write on #${row} was refused (${firstLine(written.error)})`);
   }
 }
 
@@ -473,11 +471,8 @@ function raiseDeadlock(move: DeadlockMove, { logPath, now, io }: { logPath: stri
     io.record({ logPath, classKey: B4_DEADLOCK_KIND, ref: `${deadlockKey(deadlock)}@${new Date(since).toISOString()}`, now, report: io.log });
     const body = deadlockRowComment(deadlock, { woke, since, minutes: minutesSince(since, now) });
     for (const row of [deadlock.path[0], deadlock.shelved]) {
-      try {
-        io.comment(row, body, deadlock.repo);
-      } catch (cause) {
-        io.log(`blocking-impact: the row write on #${row} was refused (${firstLine(cause)})`);
-      }
+      const written = attempt(() => io.comment(row, body, deadlock.repo));
+      if (!written.ok) io.log(`blocking-impact: the row write on #${row} was refused (${firstLine(written.error)})`);
     }
   }
   return deadlockOrder(move, now);
