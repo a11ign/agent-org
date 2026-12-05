@@ -6,7 +6,7 @@
  * repository outside the board's organisation before anything is read: this server runs no program and holds no token. A refusal is the route's own sentence, unchanged.
  *
  * A FILE IS ITS OWN RECORD, SO IT IS ANSWERED WITHIN `DETAIL_BYTES` (200 KB), not the 2 KB concise cap: a head line naming where it was read, the range and the size, then the lines verbatim, with no prefixes, so they can be quoted or
- * diffed. A file over the cap is cut by whole lines, and its last line says which lines were left out and the `lines` that reads them. `lines` ("a-b", "a-" or "a", 1-based and inclusive) picks a range before the cap. A DIRECTORY'S
+ * diffed. A file over the cap is cut by whole lines, and its last line says which lines were left out and the `lines` that reads them; a line longer than the cap is named with its size, never cut. `lines` ("a-b", "a-" or "a", 1-based and inclusive) picks a range before the cap. A DIRECTORY'S
  * LISTING follows the usual rule: concise within 2 KB, `detail: true` as JSON. A binary file and a file over 10 MiB are named, never answered.
  *
  * A RUN NEVER REACHES IT: the server refuses to start under `AGENT_ORG_TICKET`, `repo_file` is one of `OWN_TOOL_NAMES`, and the hook refuses the route.
@@ -15,7 +15,7 @@ import { REPO_FILE_MAX_BYTES, type RepoPathEntry, type RepoPathRead } from "../p
 import { actionTool } from "./action-tools.ts";
 import { type Args, DETAIL_SCHEMA, objectSchema, optionalText, textArg, wantsDetail } from "./args.ts";
 import type { BoardClient } from "./board-client.ts";
-import { capText, CONCISE_BYTES, DETAIL_BYTES, detailText, fitLines } from "./cap.ts";
+import { CONCISE_BYTES, DETAIL_BYTES, detailText, fitLines } from "./cap.ts";
 import type { Tool, ToolAnswer } from "./protocol.ts";
 
 /** What the tool needs: the board. */
@@ -33,9 +33,6 @@ type Where = Pick<RepoPathRead, "repository" | "path" | "ref">;
 type Picked = Readonly<{ lines: readonly string[]; first: number; last: number; toEnd: boolean }>;
 
 const READS_HOST = { readOnlyHint: true, openWorldHint: true } as const;
-
-/** The most a file answer's head and its closing line take, held back from the lines' share of the cap. */
-const HEAD_AND_TAIL_BYTES = 512;
 
 const LINES = /^(\d+)(?:-(\d*))?$/;
 
@@ -141,20 +138,34 @@ function linesOf(text: string): string[] {
 }
 
 /**
- * The `picked` lines of `read`, verbatim under a head line, cut by whole lines to {@link DETAIL_BYTES}, with a closing line naming the lines left out and the `lines` that reads them. PURE.
+ * The `picked` lines of `read`, verbatim under a head line, cut by whole lines to {@link DETAIL_BYTES}, with a closing line naming the lines left out and the `lines` that reads them. A first line too long for one answer is named,
+ * never cut. PURE.
  */
 function pickedText(read: FileRead, picked: Picked): string {
-  const shown = fittingLines(picked.lines.slice(picked.first - 1, picked.last), DETAIL_BYTES - HEAD_AND_TAIL_BYTES);
+  const wanted = picked.lines.slice(picked.first - 1, picked.last);
+  const shown = wanted.slice(0, fittingCount(wanted, DETAIL_BYTES - frameBytes(read, picked)));
+  if (shown.length === 0) return overlongText(read, picked);
   const end = picked.first + shown.length - 1;
-  const head = `${whereOf(read)} (${short(read.sha)}): lines ${picked.first}-${end} of ${picked.lines.length}, ${read.size} bytes`;
-  const tail = end >= picked.last ? [] : [`lines ${end + 1}-${picked.last} not shown: call again with lines: "${end + 1}-${picked.toEnd ? "" : picked.last}"`];
-  return [head, ...shown, ...tail].join("\n");
+  return [headOf(read, picked, end), ...shown, ...restOf(picked, end)].join("\n");
 }
 
-/** As many of `lines` as fit in `limit` bytes, each with its newline, whole; the first line cut to fit when it alone does not, so an answer is never empty. PURE. */
-function fittingLines(lines: readonly string[], limit: number): string[] {
-  const kept = lines.slice(0, fittingCount(lines, limit));
-  return kept.length === 0 && lines.length > 0 ? [capText(lines[0], limit)] : kept;
+/** The head line of `read`'s `picked` lines when they are shown up to line `end`. PURE. */
+const headOf = (read: FileRead, picked: Picked, end: number): string => `${whereOf(read)} (${short(read.sha)}): lines ${picked.first}-${end} of ${picked.lines.length}, ${read.size} bytes`;
+
+/** The closing line of `picked` lines shown up to line `end`: the lines left out and the `lines` that reads them, or none when none are. PURE. */
+const restOf = (picked: Picked, end: number): string[] => (end >= picked.last ? [] : [`lines ${end + 1}-${picked.last} not shown: call again with lines: "${end + 1}-${picked.toEnd ? "" : picked.last}"`]);
+
+/**
+ * The most bytes the head line and the closing line of `read`'s `picked` lines take, with their newlines: each written with the last picked line's number, the longest number either can hold, so the lines' share is never
+ * overdrawn. PURE.
+ */
+const frameBytes = (read: FileRead, picked: Picked): number => bytesOf(headOf(read, picked, picked.last)) + bytesOf(restOf(picked, picked.last - 1).join("")) + 2;
+
+/** The answer when the first of the `picked` lines of `read` is longer than one answer holds: the line named with its size, never cut, and the `lines` that reads the lines after it. PURE. */
+function overlongText(read: FileRead, picked: Picked): string {
+  const { first, lines } = picked;
+  const head = `${whereOf(read)} (${short(read.sha)}): line ${first} of ${lines.length} is ${bytesOf(lines[first - 1])} bytes, more than the ${DETAIL_BYTES} bytes one answer holds, so it is not shown: repo_file answers whole lines only`;
+  return [head, ...restOf(picked, first)].join("\n");
 }
 
 /** How many of the first `lines`, each with its newline, fit in `limit` bytes. PURE. */

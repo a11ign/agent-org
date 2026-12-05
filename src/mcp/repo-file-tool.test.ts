@@ -75,6 +75,27 @@ test("A11-505: a file over 200 KB is cut by whole lines, and its last line says 
   assert.equal(rest.text.split("\n")[1], `line ${shown + 1}`.padEnd(100, "."));
 });
 
+test("A11-505: a line longer than the cap is never cut: the lines before it are answered, and asked for itself it is named with its size and the lines after it", async () => {
+  const long = "x".repeat(DETAIL_BYTES + 10);
+  const text = `first\n${long}\nthird\n`;
+  const before = await call({ repo: "agent-org", path: "docs/human-waits.md" }, [fileRead(text)]);
+  assert.equal(before.text, `a11ign/agent-org:docs/human-waits.md at the default branch (abcdef1): lines 1-1 of 3, ${Buffer.byteLength(text)} bytes\nfirst\nlines 2-3 not shown: call again with lines: "2-"`);
+  const itself = await call({ repo: "agent-org", path: "docs/human-waits.md", lines: "2-" }, [fileRead(text)]);
+  assert.equal(itself.isError, undefined);
+  assert.equal(itself.text, `a11ign/agent-org:docs/human-waits.md at the default branch (abcdef1): line 2 of 3 is ${DETAIL_BYTES + 10} bytes, more than the ${DETAIL_BYTES} bytes one answer holds, so it is not shown: repo_file answers whole lines only\nlines 3-3 not shown: call again with lines: "3-"`);
+  assert.ok(!itself.text.includes("xxx"), "no part of the long line is answered");
+  const only = await call({ repo: "agent-org", path: "docs/human-waits.md", lines: "2" }, [fileRead(text)]);
+  assert.equal(only.text.split("\n").length, 1, "the one line asked for, named, and nothing after it");
+});
+
+test("A11-505: a file answer stays within the cap however long the head line is", async () => {
+  const path = `${"a".repeat(400)}/${"b".repeat(400)}.md`;
+  const text = fileOf(3000, 100);
+  const answer = await call({ repo: "agent-org", path }, [fileRead(text, { path })]);
+  assert.ok(Buffer.byteLength(answer.text) <= DETAIL_BYTES, `${Buffer.byteLength(answer.text)} bytes`);
+  assert.match(answer.text.split("\n").at(-1) ?? "", /^lines \d+-3000 not shown: call again with lines: "\d+-"$/);
+});
+
 test("A11-505: lines picks exactly the range asked, \"a\" is one line, and a range past the end is refused naming the line count", async () => {
   const text = fileOf(50);
   const range = await call({ repo: "agent-org", path: "docs/human-waits.md", lines: "10-20" }, [fileRead(text)]);
