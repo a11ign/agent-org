@@ -168,12 +168,6 @@ test("a pull request whose file list is SHORT of changedFiles is an unread pull 
   assert.match(blastRadiusGate(region, over.stub).refusal ?? "", /REFUSING/, "an over-limit floor still refuses beside a short PR");
 });
 
-/** The fake code host (A11-160, step 9) the real reads ask: `ghBlastReads` is handed a program runner that must never be reached, because the code host answers from its world. */
-function activateFakeHost() {
-  const host = createFakeCodeHost();
-  substituteCodeHost(host);
-  return host;
-}
 const DECLARATION = { tracker: [{ key: "", repo: "a11ign/a11ign" }], code: [{ key: "", repo: "a11ign/agent-org" }] };
 
 afterEach(() => forgetActivation());
@@ -223,14 +217,6 @@ test("blastRadiusVerdict is pure over the reading: at each threshold files, one 
 // --- THE WIRING: `createIssue` asks the gate before anything is filed, and the gate's reads are the code host's. ---
 const FILING_BODY = (extra = "") => `## Region\n\n\`\`\`\nagent-org:src/\n\`\`\`\n\n## Acceptance\n\n\`\`\`\nnpx tsx --test x\n\`\`\`\n\n## Open-check\n\n\`\`\`\ngh issue view 735 --json state\n\`\`\`\n${extra}`;
 
-/** The fake code host a whole filing runs on: the code repository's tree is `treeSize` files, no row or pull request is open, and row #900, the one `spawnGh` answers, reads back as `body`. */
-function filingHost(treeSize: number, body: string) {
-  const host = activateFakeHost();
-  host.rowsWorld.tail.readouts.trees.set("a11ign/agent-org", treeOf(treeSize));
-  seedFiledRow(host.rowsWorld, body);
-  return host;
-}
-
 function fileThroughCreateIssue(body: string, treeSize: number) {
   filingHost(treeSize, `${body}\nFiled-by: worker-4601\n`);
   const created: string[][] = [];
@@ -248,6 +234,20 @@ function fileThroughCreateIssue(body: string, treeSize: number) {
   } finally {
     process.stderr.write = original;
   }
+}
+
+/** The fake code host a whole filing runs on: the code repository's tree is `treeSize` files, no row or pull request is open, and row #900, the one `spawnGh` answers, reads back as `body`. */
+function filingHost(treeSize: number, body: string) {
+  const host = activateFakeHost();
+  host.rowsWorld.tail.readouts.trees.set("a11ign/agent-org", treeOf(treeSize));
+  seedFiledRow(host.rowsWorld, body);
+  return host;
+}
+/** The fake code host (A11-160, step 9) the real reads ask: `ghBlastReads` is handed a program runner that must never be reached, because the code host answers from its world. */
+function activateFakeHost() {
+  const host = createFakeCodeHost();
+  substituteCodeHost(host);
+  return host;
 }
 
 test("WIRING: `row-file` refuses a Region of 21 files with nothing created, and files the same body at 20 and with a Sweep: line", () => {

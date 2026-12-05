@@ -38,27 +38,6 @@ export type LabJobRecord = { schema: number, job: string, row: number, invocatio
               commit?: string, host?: string, finishedAt: string };
 
 /**
- * PURE. A record's shape, or `null` when the parsed JSON is not one this file understands. A foreign `schema` is refused
- * rather than guessed at: a record read wrongly would wake a holder with a wrong result.
- */
-export function recordOf(raw: any): LabJobRecord | null {
-  if (raw?.schema !== 1 || typeof raw.job !== "string" || raw.job === "") return null;
-  const isMalformedOrder = !Number.isInteger(raw.row) || raw.row < 1 || typeof raw.invocation !== "string" || raw.invocation === "";
-  if (isMalformedOrder) return null;
-  if (typeof raw.outcome !== "string" || !Number.isInteger(raw.exit) || !Number.isFinite(Date.parse(raw.finishedAt))) return null;
-  return raw;
-}
-
-/** @returns a torn or unreadable file is `null`: it cannot establish an ending */
-function recordAt(path: string, read: typeof readFileSync): LabJobRecord | null {
-  try {
-    return recordOf(JSON.parse(String(read(path, "utf8"))));
-  } catch {
-    return null;
-  }
-}
-
-/**
  * Every well-formed record on disk. An ABSENT directory is an empty answer (nothing was ever dispatched with a row, which is
  * a fact); a directory that exists and cannot be read THROWS, so a caller never reads "could not look" as "nothing ended". A
  * single unreadable or malformed file is skipped and NAMED through `skipped`, since one bad record must not hide the others.
@@ -78,6 +57,27 @@ export function readLabJobRecords({ dir = RECORD_DIR, list = readdirSync, read =
     else skipped(file);
   }
   return records;
+}
+
+/** @returns a torn or unreadable file is `null`: it cannot establish an ending */
+function recordAt(path: string, read: typeof readFileSync): LabJobRecord | null {
+  try {
+    return recordOf(JSON.parse(String(read(path, "utf8"))));
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * PURE. A record's shape, or `null` when the parsed JSON is not one this file understands. A foreign `schema` is refused
+ * rather than guessed at: a record read wrongly would wake a holder with a wrong result.
+ */
+export function recordOf(raw: any): LabJobRecord | null {
+  if (raw?.schema !== 1 || typeof raw.job !== "string" || raw.job === "") return null;
+  const isMalformedOrder = !Number.isInteger(raw.row) || raw.row < 1 || typeof raw.invocation !== "string" || raw.invocation === "";
+  if (isMalformedOrder) return null;
+  if (typeof raw.outcome !== "string" || !Number.isInteger(raw.exit) || !Number.isFinite(Date.parse(raw.finishedAt))) return null;
+  return raw;
 }
 
 /**
@@ -126,6 +126,16 @@ function finishedOrder({ row, session, ended }: { row: any; session: string; end
 }
 
 /**
+ * The lab jobs dispatched from this host and not yet ended (#3007): `waiting.labJobs` for `fleetIdleReading`. READ-ONLY: one `ps`,
+ * which touches neither the lab nor the fleet. A `ps` that cannot run THROWS, so a caller never reads "could not look" as "nothing
+ * waits"; an empty list is a fact, an exception is not an answer.
+ * @param [io] `run` is the process listing, for the test
+ */
+export function readDispatchedLabJobs({ run = () => String(execFileSync("ps", ["-eo", "args="], { encoding: "utf8" })) }: { run?: () => string; } = {}): string[] {
+  return dispatchedJobNames(run());
+}
+
+/**
  * PURE. The lab jobs a `ps` listing shows DISPATCHED AND NOT YET ENDED (#3007), as sorted unique names.
  *
  * WHY THE PROCESS TABLE. A job's unit runs on the lab, and the only thing on THIS host that lives exactly as long as a dispatch is
@@ -147,14 +157,4 @@ export function dispatchedJobNames(psOutput: string): string[] {
     names.add(/\bjob=([a-z][a-z0-9-]*)/.exec(line)?.[1] ?? /"job"\s*:\s*"([a-z][a-z0-9-]*)"/.exec(line)?.[1] ?? "unnamed");
   }
   return [...names].sort();
-}
-
-/**
- * The lab jobs dispatched from this host and not yet ended (#3007): `waiting.labJobs` for `fleetIdleReading`. READ-ONLY: one `ps`,
- * which touches neither the lab nor the fleet. A `ps` that cannot run THROWS, so a caller never reads "could not look" as "nothing
- * waits"; an empty list is a fact, an exception is not an answer.
- * @param [io] `run` is the process listing, for the test
- */
-export function readDispatchedLabJobs({ run = () => String(execFileSync("ps", ["-eo", "args="], { encoding: "utf8" })) }: { run?: () => string; } = {}): string[] {
-  return dispatchedJobNames(run());
 }

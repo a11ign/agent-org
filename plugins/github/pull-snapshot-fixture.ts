@@ -19,6 +19,11 @@ export type FixtureOptions = Readonly<{
   complete?: boolean;
 }>;
 
+/** Snapshots that hold the one pull request `pull`, as number 806 of `netboxlabs/nbl-ui-netbox` unless `pull` names its own `number`. */
+export function snapshotsHolding(pull: PullNode, options: FixtureOptions = {}, repository = "netboxlabs/nbl-ui-netbox"): PullSnapshots & Readonly<{ reads: SnapshotReads }> {
+  return snapshotsOf({ [repository]: [{ number: 806, ...pull }] }, options);
+}
+
 /** Snapshots that answer `pulls` (by repository `owner/name`), and `null` for any repository or pull request they do not hold. */
 export function snapshotsOf(pulls: Readonly<Record<string, readonly PullNode[]>>, options: FixtureOptions = {}): PullSnapshots & Readonly<{ reads: SnapshotReads }> {
   const flow = options.flow ?? PUBLIC_REPOSITORY;
@@ -47,9 +52,4 @@ export function snapshotsOf(pulls: Readonly<Record<string, readonly PullNode[]>>
       return page;
     },
   };
-}
-
-/** Snapshots that hold the one pull request `pull`, as number 806 of `netboxlabs/nbl-ui-netbox` unless `pull` names its own `number`. */
-export function snapshotsHolding(pull: PullNode, options: FixtureOptions = {}, repository = "netboxlabs/nbl-ui-netbox"): PullSnapshots & Readonly<{ reads: SnapshotReads }> {
-  return snapshotsOf({ [repository]: [{ number: 806, ...pull }] }, options);
 }

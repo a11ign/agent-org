@@ -94,23 +94,39 @@ export type OrgSidePullRequest = {
 };
 export const ORG_SIDE_BRANCH_PREFIX = "agent/";
 
-export function orgSideAcceptanceEligibility(pr: OrgSidePullRequest | null | undefined, { byDeclaredIdentity, baseRepo }: { byDeclaredIdentity: (pr: OrgSidePullRequest) => boolean; baseRepo: string; }):
-  { eligible: true; } | { eligible: false; reason: string; } {
-  const no = (reason: string) => ({ eligible: false as const, reason });
-  if (pr === null || pr === undefined) return no("no pull request was read");
-  if (pr.isCrossRepository !== false) return no(pr.isCrossRepository === true ? "it is from a fork" : "GitHub did not say whether it is from a fork, and unreadable is outside");
-  const head = pr.headRepository;
-  const named = typeof head?.nameWithOwner === "string" ? head.nameWithOwner : typeof head?.name === "string" ? head.name : null;
-  if (named !== null && named.toLowerCase() !== baseRepo.toLowerCase() && named.toLowerCase() !== baseRepo.split("/").at(-1)?.toLowerCase()) {
-    return no(`its head repository is \`${named}\`, not \`${baseRepo}\``);
-  }
-  if (typeof pr.headRefName !== "string" || !pr.headRefName.startsWith(ORG_SIDE_BRANCH_PREFIX)) return no(`its branch is not \`${ORG_SIDE_BRANCH_PREFIX}*\``);
-  if (!byDeclaredIdentity(pr)) return no(`its author \`${String(pr.author?.login ?? "")}\` is not an identity the host declares`);
-  return { eligible: true };
-}
-
 /** `pass` and `fail` are the command's own verdict at `head`; `not-run` is every other state, which ARMS NOTHING (an unread verdict is not a pass). */
 export type OrgSideVerdict = { kind: "pass" | "fail" | "not-run"; head: string | null; lines: string[]; why: string; };
+
+/**
+ * agent-org#1579 (the epic "agent-org stands alone", a11ign#928): THE OUTSIDE HOME OF a11ign's `acceptance` JOB, SHIPPED OFF, AND SHADOW WHEN ON.
+ *
+ * The flag is `outside.acceptance` in the project's `.agent-org/decisions.json`; the caller reads it with `decision-provider.ts`'s `readSwitches` (absent = off) and hands
+ * the record here, so this file imports no reader that reaches `gh` (the #1502 note on `byDeclaredIdentity` is the same reason). OFF: nothing is checked out, run or read.
+ * ON: the verdict {@link orgSideAcceptanceVerdict} gives is RECORDED beside the job's, and `blocks` is the literal `false`: a shadow verdict arms nothing and holds nothing,
+ * and the job stays in `gate`'s `needs`. Revert is the flag set `false`.
+ *
+ * THE FIRST READ (what the job does that the outside home did not, a11ign#928 section 3 named the commands and not their equivalence): the job's `class` report reads the labels of
+ * the rows a pull request closes (`ACCEPTANCE_ROW_LABELS`), and the #1502 verdict handed it no reader, so it said NOT CHECKED where the job said pass or fail. `rowLabels` is now a seam of the verdict.
+ * Not built here, said so: the job's Dependabot wait for a body is moot (only `agent/*` by a declared identity is eligible) and its `History: full` deepen is moot in the host's full clone.
+ */
+export const OUTSIDE_ACCEPTANCE_FLAG = "outside.acceptance";
+export const outsideAcceptanceOn = (switches: Readonly<Record<string, unknown>> | null | undefined): boolean => switches?.[OUTSIDE_ACCEPTANCE_FLAG] === true;
+
+/** `agree`: the same pass or fail as the job. `disagree`: the two differ, which the canary counts. `not-compared`: the home did not run, or the job's verdict was not read. */
+export type ShadowAcceptance =
+  | { on: false; }
+  | { on: true; blocks: false; verdict: OrgSideVerdict; job: "pass" | "fail" | null; agreement: "agree" | "disagree" | "not-compared"; };
+
+export function shadowAcceptanceVerdict(pr: OrgSidePullRequest | null | undefined, { switches, job = null, verdictOf, ...seams }: {
+  switches: Readonly<Record<string, unknown>> | null | undefined; job?: "pass" | "fail" | null;
+  /** agent-org#1579: a caller that remembers verdicts by head (the gate's `familyOf`) hands its own; `seams` are then not used. */
+  verdictOf?: (pr: OrgSidePullRequest | null | undefined) => OrgSideVerdict;
+} & Parameters<typeof orgSideAcceptanceVerdict>[1]): ShadowAcceptance {
+  if (!outsideAcceptanceOn(switches)) return { on: false };
+  const verdict = verdictOf === undefined ? orgSideAcceptanceVerdict(pr, seams) : verdictOf(pr);
+  const agreement = verdict.kind === "not-run" || job === null ? "not-compared" : verdict.kind === job ? "agree" : "disagree";
+  return { on: true, blocks: false, verdict, job, agreement };
+}
 
 /**
  * The org side's run of ONE pull request's acceptance family, behind {@link orgSideAcceptanceEligibility}. `checkout` and `report` are the seams, and the
@@ -152,35 +168,19 @@ export function orgSideAcceptanceVerdict(pr: OrgSidePullRequest | null | undefin
   return { kind: result.ok ? "pass" : "fail", head, lines: result.lines, why: result.ok ? `acceptance passed at ${head.slice(0, 8)}` : `acceptance FAILED at ${head.slice(0, 8)}` };
 }
 
-/**
- * agent-org#1579 (the epic "agent-org stands alone", a11ign#928): THE OUTSIDE HOME OF a11ign's `acceptance` JOB, SHIPPED OFF, AND SHADOW WHEN ON.
- *
- * The flag is `outside.acceptance` in the project's `.agent-org/decisions.json`; the caller reads it with `decision-provider.ts`'s `readSwitches` (absent = off) and hands
- * the record here, so this file imports no reader that reaches `gh` (the #1502 note on `byDeclaredIdentity` is the same reason). OFF: nothing is checked out, run or read.
- * ON: the verdict {@link orgSideAcceptanceVerdict} gives is RECORDED beside the job's, and `blocks` is the literal `false`: a shadow verdict arms nothing and holds nothing,
- * and the job stays in `gate`'s `needs`. Revert is the flag set `false`.
- *
- * THE FIRST READ (what the job does that the outside home did not, a11ign#928 section 3 named the commands and not their equivalence): the job's `class` report reads the labels of
- * the rows a pull request closes (`ACCEPTANCE_ROW_LABELS`), and the #1502 verdict handed it no reader, so it said NOT CHECKED where the job said pass or fail. `rowLabels` is now a seam of the verdict.
- * Not built here, said so: the job's Dependabot wait for a body is moot (only `agent/*` by a declared identity is eligible) and its `History: full` deepen is moot in the host's full clone.
- */
-export const OUTSIDE_ACCEPTANCE_FLAG = "outside.acceptance";
-export const outsideAcceptanceOn = (switches: Readonly<Record<string, unknown>> | null | undefined): boolean => switches?.[OUTSIDE_ACCEPTANCE_FLAG] === true;
-
-/** `agree`: the same pass or fail as the job. `disagree`: the two differ, which the canary counts. `not-compared`: the home did not run, or the job's verdict was not read. */
-export type ShadowAcceptance =
-  | { on: false; }
-  | { on: true; blocks: false; verdict: OrgSideVerdict; job: "pass" | "fail" | null; agreement: "agree" | "disagree" | "not-compared"; };
-
-export function shadowAcceptanceVerdict(pr: OrgSidePullRequest | null | undefined, { switches, job = null, verdictOf, ...seams }: {
-  switches: Readonly<Record<string, unknown>> | null | undefined; job?: "pass" | "fail" | null;
-  /** agent-org#1579: a caller that remembers verdicts by head (the gate's `familyOf`) hands its own; `seams` are then not used. */
-  verdictOf?: (pr: OrgSidePullRequest | null | undefined) => OrgSideVerdict;
-} & Parameters<typeof orgSideAcceptanceVerdict>[1]): ShadowAcceptance {
-  if (!outsideAcceptanceOn(switches)) return { on: false };
-  const verdict = verdictOf === undefined ? orgSideAcceptanceVerdict(pr, seams) : verdictOf(pr);
-  const agreement = verdict.kind === "not-run" || job === null ? "not-compared" : verdict.kind === job ? "agree" : "disagree";
-  return { on: true, blocks: false, verdict, job, agreement };
+export function orgSideAcceptanceEligibility(pr: OrgSidePullRequest | null | undefined, { byDeclaredIdentity, baseRepo }: { byDeclaredIdentity: (pr: OrgSidePullRequest) => boolean; baseRepo: string; }):
+  { eligible: true; } | { eligible: false; reason: string; } {
+  const no = (reason: string) => ({ eligible: false as const, reason });
+  if (pr === null || pr === undefined) return no("no pull request was read");
+  if (pr.isCrossRepository !== false) return no(pr.isCrossRepository === true ? "it is from a fork" : "GitHub did not say whether it is from a fork, and unreadable is outside");
+  const head = pr.headRepository;
+  const named = typeof head?.nameWithOwner === "string" ? head.nameWithOwner : typeof head?.name === "string" ? head.name : null;
+  if (named !== null && named.toLowerCase() !== baseRepo.toLowerCase() && named.toLowerCase() !== baseRepo.split("/").at(-1)?.toLowerCase()) {
+    return no(`its head repository is \`${named}\`, not \`${baseRepo}\``);
+  }
+  if (typeof pr.headRefName !== "string" || !pr.headRefName.startsWith(ORG_SIDE_BRANCH_PREFIX)) return no(`its branch is not \`${ORG_SIDE_BRANCH_PREFIX}*\``);
+  if (!byDeclaredIdentity(pr)) return no(`its author \`${String(pr.author?.login ?? "")}\` is not an identity the host declares`);
+  return { eligible: true };
 }
 
 const defaultOrgSideReport = (input: BodyReportInput) => runCiBodyReports(input);

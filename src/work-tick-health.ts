@@ -74,23 +74,7 @@ export function slowThresholdSeconds(env: NodeJS.ProcessEnv = process.env): numb
 export type TickOrder = { session: string, cause: string, subject: string, discriminator: string, prompt: string, causeKey: string };
 export type Marker = { at: number, pid: number | null, unreadable: boolean, phase: string | null, phaseAt: number | null };
 
-// ---- THE START MARKER ------------------------------------------------------------------------------------------------------------------------
-
-/** Writes a value as JSON whole through a rename, so a reader never sees half of it. @param {string} path @param {unknown} value */
-function writeJsonWhole(path: string, value: unknown): void {
-  mkdirSync(dirname(path), { recursive: true });
-  const temporary = `${path}.${process.pid}.tmp`;
-  writeFileSync(temporary, `${JSON.stringify(value)}\n`);
-  renameSync(temporary, path);
-}
-
-/**
- * Written whole through a rename, so a reader sees the marker before a phase boundary or after it and never half of one (agent-org#1542).
- * @param {string} path @param {{ at: number, pid: number, phase?: string, phaseAt?: number }} marker
- */
-export function writeStartMarker(path: string, marker: { at: number; pid: number; phase?: string; phaseAt?: number; }) {
-  writeJsonWhole(path, marker);
-}
+// ---- THE START MARKER
 
 /**
  * The tick's phase boundaries, written into its start marker (agent-org#1542): each call replaces the marker with the same start and the phase begun
@@ -109,6 +93,22 @@ export function phaseMarker(path: string, start: { at: number; pid: number; }, s
       say(`TICK PHASE NOT RECORDED at ${path}: ${String((err as Error)?.message ?? err).split("\n")[0]}. A killed tick will not say which phase it was in.\n`);
     }
   };
+}
+
+/**
+ * Written whole through a rename, so a reader sees the marker before a phase boundary or after it and never half of one (agent-org#1542).
+ * @param {string} path @param {{ at: number, pid: number, phase?: string, phaseAt?: number }} marker
+ */
+export function writeStartMarker(path: string, marker: { at: number; pid: number; phase?: string; phaseAt?: number; }) {
+  writeJsonWhole(path, marker);
+}
+
+/** Writes a value as JSON whole through a rename, so a reader never sees half of it. @param {string} path @param {unknown} value */
+function writeJsonWhole(path: string, value: unknown): void {
+  mkdirSync(dirname(path), { recursive: true });
+  const temporary = `${path}.${process.pid}.tmp`;
+  writeFileSync(temporary, `${JSON.stringify(value)}\n`);
+  renameSync(temporary, path);
 }
 
 /**
@@ -147,16 +147,6 @@ export function readMarker(path: string): Marker | null {
   return { at: statSync(path).mtimeMs, pid: null, unreadable: true, phase: null, phaseAt: null };
 }
 
-/** @param {number} pid @returns {boolean} */
-function processAlive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === "EPERM";
-  }
-}
-
 /**
  * The marker a DEAD tick left, or `null`. A marker whose process is still alive is a tick running beside this one (one started by hand), not a killed
  * one, and is not reported. The cost of the liveness test, stated: a pid reused by an unrelated process within the interval hides one killed tick.
@@ -168,7 +158,17 @@ export function readKilledTick(path: string, { alive = processAlive }: { alive?:
   return marker.pid !== null && alive(marker.pid) ? null : marker;
 }
 
-// ---- THE TWO ORDERS --------------------------------------------------------------------------------------------------------------------------
+/** @param {number} pid @returns {boolean} */
+function processAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
+// ---- THE TWO ORDERS
 
 const seconds = (ms: number) => (ms / MS_PER_SECOND).toFixed(WALL_DECIMALS);
 
@@ -181,7 +181,7 @@ const elapsed = (ms: number) => {
 /** @param {number} ms */
 const clock = (ms: number) => new Date(ms).toISOString();
 
-// ---- THE RECORD (agent-org#1208) -------------------------------------------------------------------------------------------------------------
+// ---- THE RECORD (agent-org#1208)
 
 /** The part of a `tick-cost` line the record reads. */
 export type CostLine = { at: number; wallMs: number; prestartMs?: number | null; cpuMs: { self: number; children: number }; phases: Record<string, { wallMs: number; cpuMs?: number }> };
@@ -192,6 +192,68 @@ export type TickRecord = { ticks: number; p50Ms: number | null; p95Ms: number | 
 
 /** The wall the limit is judged on: the UNIT's, from systemd starting it to this process ending (`prestartMs` is `ExecStartPre`, which `TimeoutStartSec` counts). */
 const wallOf = (line: CostLine) => line.wallMs + (line.prestartMs ?? 0);
+
+// ---- THE COUNTS (agent-org#1208 done-when 5)
+
+/** The cost file beside the wake ledger: one line per tick. `work-tick.ts` writes it and re-exports this name; the readers below take it from here, a leaf. */
+export const TICK_COST_FILE = "tick-cost.jsonl";
+
+/** The subject a `tick-overran` wake carried before the slow case was recorded and not delivered: only the ledger's own old lines still say it. */
+const LEGACY_SLOW_SUBJECT = "tick-slow";
+
+/** `tick-overran` wakes in the window by the case they were for: `slow` reads 0 once the slow case is recorded, `killed` is the one case that still wakes. */
+export type OverranWakes = { slow: number; killed: number };
+
+/** The two figures the chairman named (a11ign#928), over the record's window: the tick wall p50/p95 and `tick-overran` wakes per day. `wakes` is `null` when no ledger was read. */
+export type TickHealth = { windowMs: number; ticks: number; p50Ms: number | null; p95Ms: number | null; slow: number; thresholdSeconds: number; wakes: OverranWakes | null };
+
+/**
+ * THE ONE READING BOTH READERS SHARE: `org-health` and the weekly report call this over the same cost file the record's table is drawn from, so the p50/p95 they print are the
+ * record's and not a second measurement. `ledgerText` is `null` when the ledger could not be read, which is "not read" and never a zero.
+ * @param {{ costText: string, ledgerText: string | null, now: number, thresholdSeconds?: number }} input @returns {TickHealth}
+ */
+export function tickHealthOf({ costText, ledgerText, now, thresholdSeconds = TICK_SLOW_SECONDS }: { costText: string; ledgerText: string | null; now: number; thresholdSeconds?: number; }): TickHealth {
+  const record = tickRecordOf(parseCostLines(costText), { now, thresholdSeconds });
+  return { windowMs: TICK_RECORD_WINDOW_MS, ticks: record.ticks, p50Ms: record.p50Ms, p95Ms: record.p95Ms, slow: record.slow.length, thresholdSeconds,
+    wakes: ledgerText === null ? null : overranWakesOf(ledgerText, { now }) };
+}
+
+/**
+ * `tick-overran` wakes in the window, from the wake ledger's text (`<epoch ms>\t<causeKey>\t...`, the key being `<session>/<cause>/<subject>-<time>`). A line that is not
+ * one is skipped. @param {string} ledgerText @param {{ now: number, windowMs?: number }} window @returns {OverranWakes}
+ */
+export function overranWakesOf(ledgerText: string, { now, windowMs = TICK_RECORD_WINDOW_MS }: { now: number; windowMs?: number; }): OverranWakes {
+  const wakes: OverranWakes = { slow: 0, killed: 0 };
+  for (const raw of ledgerText.split("\n")) {
+    const [stamp, key] = raw.split("\t");
+    const at = Number(stamp);
+    const isOutsideWindow = !key || !Number.isFinite(at) || now - at > windowMs || at > now;
+    if (isOutsideWindow) continue;
+    const [, cause, subject = ""] = key.split("/");
+    if (cause !== TICK_OVERRAN) continue;
+    if (subject.startsWith(TICK_KILLED)) wakes.killed += 1;
+    else if (subject.startsWith(LEGACY_SLOW_SUBJECT)) wakes.slow += 1;
+  }
+  return wakes;
+}
+
+/**
+ * THE RECORD OF THE WINDOW ENDING AT `now`: every tick of the cost file inside it for the p50/p95 wall (all ticks, so a slow one is read against the ones that were
+ * not), and the ones over the limit for the table. `current` is this tick's own line, which the file may not hold if appending it failed, and is not counted twice.
+ * @param {CostLine[]} lines @param {{ now: number, thresholdSeconds?: number, current?: CostLine | null }} at @returns {TickRecord}
+ */
+export function tickRecordOf(lines: CostLine[], { now, thresholdSeconds = TICK_SLOW_SECONDS, current = null }: { now: number; thresholdSeconds?: number; current?: CostLine | null; }): TickRecord {
+  const seen = new Set<number>();
+  const inWindow = [...lines, ...(current === null ? [] : [current])]
+    .filter((line) => now - line.at <= TICK_RECORD_WINDOW_MS && !seen.has(line.at) && seen.add(line.at))
+    .sort((a, b) => b.at - a.at);
+  const walls = inWindow.map(wallOf).sort((a, b) => a - b);
+  const slow = inWindow.filter((line) => isSlowTick(line, thresholdSeconds)).map((line): SlowTick => {
+    const [phase, took] = Object.entries(line.phases).reduce((longest, entry) => (entry[1].wallMs > longest[1].wallMs ? entry : longest), ["(none)", { wallMs: 0 } as { wallMs: number; cpuMs?: number }]);
+    return { startedAt: Math.round(line.at - line.wallMs), wallMs: wallOf(line), cpuMs: line.cpuMs.self + line.cpuMs.children, phase, phaseWallMs: took.wallMs, phaseCpuMs: took.cpuMs ?? null };
+  });
+  return { ticks: inWindow.length, p50Ms: percentile(walls, 50), p95Ms: percentile(walls, 95), slow };
+}
 
 /** Over the limit, not at it. @param {CostLine} line @param {number} thresholdSeconds */
 export function isSlowTick(line: CostLine, thresholdSeconds: number = TICK_SLOW_SECONDS): boolean {
@@ -227,93 +289,6 @@ export function parseCostLines(text: string): CostLine[] {
   return lines;
 }
 
-/**
- * THE RECORD OF THE WINDOW ENDING AT `now`: every tick of the cost file inside it for the p50/p95 wall (all ticks, so a slow one is read against the ones that were
- * not), and the ones over the limit for the table. `current` is this tick's own line, which the file may not hold if appending it failed, and is not counted twice.
- * @param {CostLine[]} lines @param {{ now: number, thresholdSeconds?: number, current?: CostLine | null }} at @returns {TickRecord}
- */
-export function tickRecordOf(lines: CostLine[], { now, thresholdSeconds = TICK_SLOW_SECONDS, current = null }: { now: number; thresholdSeconds?: number; current?: CostLine | null; }): TickRecord {
-  const seen = new Set<number>();
-  const inWindow = [...lines, ...(current === null ? [] : [current])]
-    .filter((line) => now - line.at <= TICK_RECORD_WINDOW_MS && !seen.has(line.at) && seen.add(line.at))
-    .sort((a, b) => b.at - a.at);
-  const walls = inWindow.map(wallOf).sort((a, b) => a - b);
-  const slow = inWindow.filter((line) => isSlowTick(line, thresholdSeconds)).map((line): SlowTick => {
-    const [phase, took] = Object.entries(line.phases).reduce((longest, entry) => (entry[1].wallMs > longest[1].wallMs ? entry : longest), ["(none)", { wallMs: 0 } as { wallMs: number; cpuMs?: number }]);
-    return { startedAt: Math.round(line.at - line.wallMs), wallMs: wallOf(line), cpuMs: line.cpuMs.self + line.cpuMs.children, phase, phaseWallMs: took.wallMs, phaseCpuMs: took.cpuMs ?? null };
-  });
-  return { ticks: inWindow.length, p50Ms: percentile(walls, 50), p95Ms: percentile(walls, 95), slow };
-}
-
-/**
- * The standing comment's whole body. It is replaced, never appended to, so the row holds one comment however many ticks overran; the p50/p95 are over every tick
- * of the window and say so, and a `null` is "no tick", not a zero.
- * @param {TickRecord} record @param {{ now: number, thresholdSeconds?: number, costPath: string }} where @returns {string}
- */
-export function renderTickRecord(record: TickRecord, { now, thresholdSeconds = TICK_SLOW_SECONDS, costPath }: { now: number; thresholdSeconds?: number; costPath: string; }): string {
-  const shown = record.slow.slice(0, TICK_RECORD_TABLE_ROWS);
-  const secs = (ms: number | null) => (ms === null ? "n/a" : seconds(ms));
-  return [
-    TICK_RECORD_MARKER,
-    `**Tick record** (agent-org#1208), updated ${clock(now)}. One comment, edited in place by the tick; a slow tick wakes no session, and a KILLED tick still does (\`tick-overran\`).`,
-    "",
-    `Last 24 h, read from \`${costPath}\`: **${record.ticks}** ticks, wall **p50 ${secs(record.p50Ms)} s, p95 ${secs(record.p95Ms)} s** (every tick, nearest rank, \`ExecStartPre\` included); `
-      + `**${record.slow.length}** over the ${thresholdSeconds} s limit.`,
-    "",
-    ...(shown.length === 0 ? ["No tick in the window was over the limit."] : [
-      "| started (UTC) | wall s | CPU s | longest phase | phase wall s | phase CPU s |",
-      "| --- | ---: | ---: | --- | ---: | ---: |",
-      ...shown.map((tick) => `| ${clock(tick.startedAt)} | ${seconds(tick.wallMs)} | ${seconds(tick.cpuMs)} | \`${tick.phase}\` | ${seconds(tick.phaseWallMs)} | ${secs(tick.phaseCpuMs)} |`),
-      ...(record.slow.length > shown.length ? ["", `…and ${record.slow.length - shown.length} older slow ticks in the window.`] : []),
-    ]),
-    "",
-  ].join("\n");
-}
-
-// ---- THE COUNTS (agent-org#1208 done-when 5) --------------------------------------------------------------------------------------------------
-
-/** The cost file beside the wake ledger: one line per tick. `work-tick.ts` writes it and re-exports this name; the readers below take it from here, a leaf. */
-export const TICK_COST_FILE = "tick-cost.jsonl";
-
-/** The subject a `tick-overran` wake carried before the slow case was recorded and not delivered: only the ledger's own old lines still say it. */
-const LEGACY_SLOW_SUBJECT = "tick-slow";
-
-/** `tick-overran` wakes in the window by the case they were for: `slow` reads 0 once the slow case is recorded, `killed` is the one case that still wakes. */
-export type OverranWakes = { slow: number; killed: number };
-
-/** The two figures the chairman named (a11ign#928), over the record's window: the tick wall p50/p95 and `tick-overran` wakes per day. `wakes` is `null` when no ledger was read. */
-export type TickHealth = { windowMs: number; ticks: number; p50Ms: number | null; p95Ms: number | null; slow: number; thresholdSeconds: number; wakes: OverranWakes | null };
-
-/**
- * `tick-overran` wakes in the window, from the wake ledger's text (`<epoch ms>\t<causeKey>\t...`, the key being `<session>/<cause>/<subject>-<time>`). A line that is not
- * one is skipped. @param {string} ledgerText @param {{ now: number, windowMs?: number }} window @returns {OverranWakes}
- */
-export function overranWakesOf(ledgerText: string, { now, windowMs = TICK_RECORD_WINDOW_MS }: { now: number; windowMs?: number; }): OverranWakes {
-  const wakes: OverranWakes = { slow: 0, killed: 0 };
-  for (const raw of ledgerText.split("\n")) {
-    const [stamp, key] = raw.split("\t");
-    const at = Number(stamp);
-    const isOutsideWindow = !key || !Number.isFinite(at) || now - at > windowMs || at > now;
-    if (isOutsideWindow) continue;
-    const [, cause, subject = ""] = key.split("/");
-    if (cause !== TICK_OVERRAN) continue;
-    if (subject.startsWith(TICK_KILLED)) wakes.killed += 1;
-    else if (subject.startsWith(LEGACY_SLOW_SUBJECT)) wakes.slow += 1;
-  }
-  return wakes;
-}
-
-/**
- * THE ONE READING BOTH READERS SHARE: `org-health` and the weekly report call this over the same cost file the record's table is drawn from, so the p50/p95 they print are the
- * record's and not a second measurement. `ledgerText` is `null` when the ledger could not be read, which is "not read" and never a zero.
- * @param {{ costText: string, ledgerText: string | null, now: number, thresholdSeconds?: number }} input @returns {TickHealth}
- */
-export function tickHealthOf({ costText, ledgerText, now, thresholdSeconds = TICK_SLOW_SECONDS }: { costText: string; ledgerText: string | null; now: number; thresholdSeconds?: number; }): TickHealth {
-  const record = tickRecordOf(parseCostLines(costText), { now, thresholdSeconds });
-  return { windowMs: TICK_RECORD_WINDOW_MS, ticks: record.ticks, p50Ms: record.p50Ms, p95Ms: record.p95Ms, slow: record.slow.length, thresholdSeconds,
-    wakes: ledgerText === null ? null : overranWakesOf(ledgerText, { now }) };
-}
-
 /** Over the limit at the 95th percentile: more than one tick in twenty ran past it, which is a trend and no longer one slow tick. @param {TickHealth} health */
 export function tickWallIsHigh(health: TickHealth): boolean {
   return health.p95Ms !== null && health.p95Ms > health.thresholdSeconds * MS_PER_SECOND;
@@ -328,43 +303,13 @@ export function tickHealthLine(health: TickHealth): string {
     + `recorded on the standing row and waking nobody); tick-overran wakes per day: ${wakes}`;
 }
 
-// ---- THE RECORD'S STATE, AND ITS WRITE -------------------------------------------------------------------------------------------------------
+// ---- THE RECORD'S STATE, AND ITS WRITE
 
 /**
  * `commentId` is the standing comment once known; `unwritten` is set from the first refused write until one lands, with the reason; `row` is the standing row THE TICK
  * CREATED (done-when 2: created once and recorded, never found by title), kept here because the project declaration is another repository's file that no tick writes.
  */
 export type TickRecordState = { commentId: number | null; row: number | null; unwritten: { since: number; why: string } | null };
-
-/**
- * The state, or the empty one when there is no file. A file that is there and cannot be read is `unwritten` with that as the reason: absence of a reading is not a
- * written record, and the next tick rewrites the file whole.
- * @param {string} path @param {number} [now] @returns {TickRecordState}
- */
-export function readTickRecordState(path: string, now: number = Date.now()): TickRecordState {
-  let text: string;
-  try {
-    text = readFileSync(path, "utf8");
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return { commentId: null, row: null, unwritten: null };
-    return { commentId: null, row: null, unwritten: { since: now, why: `the record state at ${path} could not be read (${String((error as Error).message).split("\n")[0]})` } };
-  }
-  try {
-    const { commentId, row, unwritten } = JSON.parse(text);
-    return {
-      commentId: Number.isInteger(commentId) ? commentId : null,
-      row: Number.isInteger(row) && row > 0 ? row : null,
-      unwritten: unwritten && Number.isFinite(unwritten.since) && typeof unwritten.why === "string" ? { since: unwritten.since, why: unwritten.why } : null,
-    };
-  } catch {
-    return { commentId: null, row: null, unwritten: { since: now, why: `the record state at ${path} is not valid JSON` } };
-  }
-}
-
-/** Written whole through a rename, so a tick killed mid-write leaves the old state and never half of one. @param {string} path @param {TickRecordState} state */
-export function writeTickRecordState(path: string, state: TickRecordState) {
-  writeJsonWhole(path, state);
-}
 
 /**
  * THE ONE LINE `org-health` carries while the record is unwritten, or `null` when it is written (or has never been due). `since` is the first refused write.
@@ -374,26 +319,6 @@ export function tickRecordUnwrittenLine(state: TickRecordState, now: number): st
   if (state.unwritten === null) return null;
   const minutes = Math.max(0, Math.round((now - state.unwritten.since) / (60 * MS_PER_SECOND)));
   return `the tick record is unwritten since ${clock(state.unwritten.since)} (${minutes} min): ${state.unwritten.why}. Slow ticks are not being recorded and wake nobody.`;
-}
-
-/**
- * The standing row, from the project declaration's text: `units.tickRecordIssue` in the FIRST declared tracker's repository (the heartbeat's own rule: one object,
- * one repository). Never searched for by title. A declared row wins; otherwise the row this tick tool created before (`created`, from the state file); otherwise
- * `issue` is `null`, which is "none yet, create it once". A reason, and never a default, when the declaration cannot be read or names no tracker.
- * @param {string} text @param {number | null} [created] @returns {{ repo: string, issue: number | null } | { refusal: string }}
- */
-export function tickRecordTargetFrom(text: string, created: number | null = null): { repo: string; issue: number | null } | { refusal: string } {
-  let parsed: any;
-  try {
-    parsed = JSON.parse(text);
-  } catch {
-    return { refusal: "the project declaration is not valid JSON" };
-  }
-  const repo = Array.isArray(parsed?.tracker) ? parsed.tracker[0]?.repo : undefined;
-  if (typeof repo !== "string" || repo === "") return { refusal: "the project declaration names no tracker repository" };
-  const issue = parsed?.units?.[TICK_RECORD_ISSUE_KEY];
-  if (issue !== undefined && !(Number.isInteger(issue) && issue > 0)) return { refusal: `the project declaration's units.${TICK_RECORD_ISSUE_KEY} is not a positive integer` };
-  return { repo, issue: issue ?? created };
 }
 
 /** The title and the body the standing row is created with: the marker is not in it (the marker is the COMMENT's), and the body says how to name it in the declaration. */
@@ -429,6 +354,31 @@ export function standingRowFor({ declarationText, state, statePath, create, now 
     process.stderr.write(`TICK RECORD ROW #${issue} CREATED IN ${target.repo} BUT NOT KEPT at ${statePath}: ${String((error as Error).message).split("\n")[0]}. Declare units.${TICK_RECORD_ISSUE_KEY}: ${issue} in the project declaration, or the next tick creates another.\n`);
   }
   return { repo: target.repo, issue };
+}
+
+/**
+ * The standing row, from the project declaration's text: `units.tickRecordIssue` in the FIRST declared tracker's repository (the heartbeat's own rule: one object,
+ * one repository). Never searched for by title. A declared row wins; otherwise the row this tick tool created before (`created`, from the state file); otherwise
+ * `issue` is `null`, which is "none yet, create it once". A reason, and never a default, when the declaration cannot be read or names no tracker.
+ * @param {string} text @param {number | null} [created] @returns {{ repo: string, issue: number | null } | { refusal: string }}
+ */
+export function tickRecordTargetFrom(text: string, created: number | null = null): { repo: string; issue: number | null } | { refusal: string } {
+  let parsed: any;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return { refusal: "the project declaration is not valid JSON" };
+  }
+  const repo = Array.isArray(parsed?.tracker) ? parsed.tracker[0]?.repo : undefined;
+  if (typeof repo !== "string" || repo === "") return { refusal: "the project declaration names no tracker repository" };
+  const issue = parsed?.units?.[TICK_RECORD_ISSUE_KEY];
+  if (issue !== undefined && !(Number.isInteger(issue) && issue > 0)) return { refusal: `the project declaration's units.${TICK_RECORD_ISSUE_KEY} is not a positive integer` };
+  return { repo, issue: issue ?? created };
+}
+
+/** Written whole through a rename, so a tick killed mid-write leaves the old state and never half of one. @param {string} path @param {TickRecordState} state */
+export function writeTickRecordState(path: string, state: TickRecordState) {
+  writeJsonWhole(path, state);
 }
 
 /** The standing comment, as the tick reaches it: injected, because this file names no `gh` (`gh-call-ratchet.test.ts`). `find` and `post` answer the comment's id, or `null` when unread. */
@@ -483,6 +433,56 @@ export function recordSlowTick({ line, costText, now, thresholdSeconds = TICK_SL
 }
 
 /**
+ * The state, or the empty one when there is no file. A file that is there and cannot be read is `unwritten` with that as the reason: absence of a reading is not a
+ * written record, and the next tick rewrites the file whole.
+ * @param {string} path @param {number} [now] @returns {TickRecordState}
+ */
+export function readTickRecordState(path: string, now: number = Date.now()): TickRecordState {
+  let text: string;
+  try {
+    text = readFileSync(path, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return { commentId: null, row: null, unwritten: null };
+    return { commentId: null, row: null, unwritten: { since: now, why: `the record state at ${path} could not be read (${String((error as Error).message).split("\n")[0]})` } };
+  }
+  try {
+    const { commentId, row, unwritten } = JSON.parse(text);
+    return {
+      commentId: Number.isInteger(commentId) ? commentId : null,
+      row: Number.isInteger(row) && row > 0 ? row : null,
+      unwritten: unwritten && Number.isFinite(unwritten.since) && typeof unwritten.why === "string" ? { since: unwritten.since, why: unwritten.why } : null,
+    };
+  } catch {
+    return { commentId: null, row: null, unwritten: { since: now, why: `the record state at ${path} is not valid JSON` } };
+  }
+}
+
+/**
+ * The standing comment's whole body. It is replaced, never appended to, so the row holds one comment however many ticks overran; the p50/p95 are over every tick
+ * of the window and say so, and a `null` is "no tick", not a zero.
+ * @param {TickRecord} record @param {{ now: number, thresholdSeconds?: number, costPath: string }} where @returns {string}
+ */
+export function renderTickRecord(record: TickRecord, { now, thresholdSeconds = TICK_SLOW_SECONDS, costPath }: { now: number; thresholdSeconds?: number; costPath: string; }): string {
+  const shown = record.slow.slice(0, TICK_RECORD_TABLE_ROWS);
+  const secs = (ms: number | null) => (ms === null ? "n/a" : seconds(ms));
+  return [
+    TICK_RECORD_MARKER,
+    `**Tick record** (agent-org#1208), updated ${clock(now)}. One comment, edited in place by the tick; a slow tick wakes no session, and a KILLED tick still does (\`tick-overran\`).`,
+    "",
+    `Last 24 h, read from \`${costPath}\`: **${record.ticks}** ticks, wall **p50 ${secs(record.p50Ms)} s, p95 ${secs(record.p95Ms)} s** (every tick, nearest rank, \`ExecStartPre\` included); `
+      + `**${record.slow.length}** over the ${thresholdSeconds} s limit.`,
+    "",
+    ...(shown.length === 0 ? ["No tick in the window was over the limit."] : [
+      "| started (UTC) | wall s | CPU s | longest phase | phase wall s | phase CPU s |",
+      "| --- | ---: | ---: | --- | ---: | ---: |",
+      ...shown.map((tick) => `| ${clock(tick.startedAt)} | ${seconds(tick.wallMs)} | ${seconds(tick.cpuMs)} | \`${tick.phase}\` | ${seconds(tick.phaseWallMs)} | ${secs(tick.phaseCpuMs)} |`),
+      ...(record.slow.length > shown.length ? ["", `…and ${record.slow.length - shown.length} older slow ticks in the window.`] : []),
+    ]),
+    "",
+  ].join("\n");
+}
+
+/**
  * The order for a tick that never finished, or none. `foundAt` is when the tick that read the marker began, so the time the dead tick ran is an UPPER
  * bound (it ended no later than this); the unit's `TimeoutStartSec` is the usual ender, and a killed tick writes no cost line, which is why the order
  * points at the lines before it.
@@ -510,7 +510,7 @@ export function killedTickOrders(marker: Marker | null, { foundAt, costPath }: {
   }];
 }
 
-// ---- DELIVERY --------------------------------------------------------------------------------------------------------------------------------
+// ---- DELIVERY
 
 /**
  * Hands the orders to `wake` on its stdin, the way the gate does, so the delivery, the ledger and the once-only rule are `wake`'s and not a second copy.

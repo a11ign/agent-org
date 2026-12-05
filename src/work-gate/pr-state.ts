@@ -2,6 +2,19 @@ import { newestPerName } from "../newest-check-run.ts";
 import { armabilityOf } from "../pr-hold-state.ts";
 import { labelsOf } from "./vocabulary.ts";
 
+export const conclusionOf = (c: any) => String(c?.conclusion ?? c?.state ?? "").toUpperCase();
+
+/**
+ * PURE. Does any open pull request have a settled-red check at all?
+ *
+ * The cheap question that decides whether the expensive one is worth asking. It deliberately looks at
+ * EVERY check rather than the required ones -- it cannot know which those are yet, and asking is the
+ * thing it is gating.
+ */
+export function anyChecksRed(prs: any[]) {
+  return prs.some((pr) => checksSettledGreen(newestPerName(pr?.statusCheckRollup ?? [])) === false);
+}
+
 /**
  * Is this PR's CI green enough to be worth a reviewer's turn?
  *
@@ -24,34 +37,9 @@ export function checksSettledGreen(rollup: any[] | null | undefined): boolean | 
   return !rollup.some((c) => bad.includes(conclusionOf(c)));
 }
 
-export const conclusionOf = (c: any) => String(c?.conclusion ?? c?.state ?? "").toUpperCase();
-
 export function stillRunning(c: any) {
   const status = String(c?.status ?? "").toUpperCase();
   return status === "IN_PROGRESS" || status === "QUEUED" || status === "PENDING";
-}
-
-/**
- * PURE. Does any open pull request have a settled-red check at all?
- *
- * The cheap question that decides whether the expensive one is worth asking. It deliberately looks at
- * EVERY check rather than the required ones -- it cannot know which those are yet, and asking is the
- * thing it is gating.
- */
-export function anyChecksRed(prs: any[]) {
-  return prs.some((pr) => checksSettledGreen(newestPerName(pr?.statusCheckRollup ?? [])) === false);
-}
-
-/**
- * PURE. The rollup entries that can hold this pull request, given what is required.
- *
- * `null` required means "unreadable", and that is not the same as "nothing is required" -- the first must
- * consider every check (fail open), the second would consider none and go permanently silent. Keeping
- * them distinct is the whole reason `requiredCheckNames` returns `null` rather than `[]`.
- */
-export function blockingChecks(rollup: any[], required: string[] | null) {
-  if (required === null) return rollup;
-  return (rollup ?? []).filter((c) => required.includes(c?.name ?? c?.context));
 }
 
 /**
@@ -96,6 +84,18 @@ function greenUnheldPrs(prs: any[], required: string[] | null = null, { drafts =
     .filter((pr) => armabilityOf({ labels: labelsOf(pr) }).arm)
     .filter((pr) => checksSettledGreen(
       blockingChecks(newestPerName(pr.statusCheckRollup ?? []), required)) === true);
+}
+
+/**
+ * PURE. The rollup entries that can hold this pull request, given what is required.
+ *
+ * `null` required means "unreadable", and that is not the same as "nothing is required" -- the first must
+ * consider every check (fail open), the second would consider none and go permanently silent. Keeping
+ * them distinct is the whole reason `requiredCheckNames` returns `null` rather than `[]`.
+ */
+export function blockingChecks(rollup: any[], required: string[] | null) {
+  if (required === null) return rollup;
+  return (rollup ?? []).filter((c) => required.includes(c?.name ?? c?.context));
 }
 
 /** The three answers `conflictStateOf` can give. `UNREAD` is deliberately not a spelling of "clear". */

@@ -48,6 +48,13 @@ const WRAPPER = (() => {
   return rendered;
 })();
 
+/** A host with the author-fallback switch ON, which every case below that exercises the refusal starts from. */
+function canaryHost() {
+  const h = host();
+  h.canary(true);
+  return h;
+}
+
 /**
  * A host: the workers' config directory (the account `a11ign-ai-workers`), a stub `gh-real` that prints the token it was given, and a stub minter that counts its
  * runs and fails while `MINT_FAIL` is set (for the first `MINT_FAIL_TIMES` runs when that is set, for every run when it is not).
@@ -91,16 +98,9 @@ function host() {
   const handed = () => readFileSync(join(root, "handed"), "utf8").trim();
   return { root, run, canary, mints, lines, handed };
 }
-
-/** A host with the author-fallback switch ON, which every case below that exercises the refusal starts from. */
-function canaryHost() {
-  const h = host();
-  h.canary(true);
-  return h;
-}
 const tokenOf = (stdout: string) => /^token=(\S+)/.exec(stdout)?.[1];
 
-// ---- the switch's reading ----------------------------------------------------------------------------------------------------------
+// ---- the switch's reading
 
 test("#1666: the switch is the flag `machinery:flag` names, and it reads ON only when the record says `on: true`", () => {
   assert.equal(REFUSE_AUTHOR_FALLBACK_FLAG, "gh.refuseFallbackAuthor");
@@ -122,7 +122,7 @@ test("#1666: an authoring call is `pr create`, `pr merge` or `pr review`, and no
   }
 });
 
-// ---- 1. flag ON, every mint fails: the authoring call is minted again, then refused, nothing sent ---------------------------------
+// ---- 1. flag ON, every mint fails: the authoring call is minted again, then refused, nothing sent
 
 test("#1666 POSITIVE CONTROL: switch ON and a mint that keeps failing REFUSES `pr create`: retried 3 times, non-zero, nothing sent, the reason on stderr, one incident per mint", () => {
   const h = canaryHost();
@@ -159,7 +159,7 @@ test("#1666: the retry count is `A11Y_APP_AUTHOR_MINTS`: five mints before the r
   assert.equal(h.lines().length, 5, "one incident line per failed mint");
 });
 
-// ---- 2. flag ON, a mint that works on a later try: the call goes out on the App's token ---------------------------------------------
+// ---- 2. flag ON, a mint that works on a later try: the call goes out on the App's token
 
 test("#1666 POSITIVE CONTROL: switch ON and a mint that fails twice then works sends `pr create` on the App's token, as `app:workers`", () => {
   const h = canaryHost();
@@ -173,7 +173,7 @@ test("#1666 POSITIVE CONTROL: switch ON and a mint that fails twice then works s
   assert.deepEqual(lines.slice(2).map((p) => p?.account), ["app:workers"], "the call's own line names the App, so the pool is not charged to the account");
 });
 
-// ---- 3. flag OFF: the failing mint falls back, as before -----------------------------------------------------------------------------
+// ---- 3. flag OFF: the failing mint falls back, as before
 
 test("#1666 NEGATIVE CONTROL: switch OFF (no canary state at all) and a failing mint: `pr create` falls back to the account, as today, and says nothing on stderr", () => {
   const h = host();
@@ -195,7 +195,7 @@ test("#1666 NEGATIVE CONTROL: a switch written OFF is the same as an absent one"
   assert.equal(h.mints(), 1);
 });
 
-// ---- 4. the signal: an account-attributed authoring call, within ten minutes ----------------------------------------------------------
+// ---- 4. the signal: an account-attributed authoring call, within ten minutes
 
 test("#1666: the signal is on the standard list, and the wrapper's own switch lines do not count toward it", () => {
   assert.ok(STANDARD_MACHINERY_SIGNALS.includes(MACHINERY_SIGNALS.GH_AUTHOR_FALLBACK), "`--signals` may name it, and a flag turned on watches it by default");
@@ -239,7 +239,7 @@ test("#1666: the wrapper's OFF-switch authoring call is the one the signal count
   assert.equal(values.values[MACHINERY_SIGNALS.GH_AUTHOR_FALLBACK], 1);
 });
 
-// ---- 5. the reader that feeds the signal: the three ledgers, the roles the host declares `github-apps`, and unread --------------------------------------------
+// ---- 5. the reader that feeds the signal: the three ledgers, the roles the host declares `github-apps`, and unread
 
 const AT = "2026-10-16T21:19:30Z";
 const AT_MS = Date.parse(AT);

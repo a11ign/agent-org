@@ -34,22 +34,55 @@ const isPending = (check: PullRecordCheck): boolean => check.status !== "COMPLET
 const isRed = (check: PullRecordCheck): boolean => !isPending(check) && !GREEN.has(check.conclusion ?? "");
 const names = (checks: readonly PullRecordCheck[]): string => checks.map(({ name }) => name).join(", ");
 
-/** The checks line: how many are green, red (named) and pending, and which required ones are red. PURE. */
-function checksLine(checks: readonly PullRecordCheck[]): string {
-  const red = checks.filter(isRed);
-  const green = checks.filter((check) => !isPending(check) && !isRed(check)).length;
-  const requiredRed = red.filter(({ required }) => required);
-  return `checks: ${green} green, ${red.length} red${red.length === 0 ? "" : ` (${names(red)})`}, ${checks.filter(isPending).length} pending; required red: ${requiredRed.length === 0 ? "none" : names(requiredRed)}`;
+/** The lists `detail: true` may trim to fit, each read oldest first but the overlap, which is newest first. */
+const RECORD_LISTS: readonly TrimmableList[] = [
+  { path: ["inlineComments"], drop: "front", get: (dropped) => `the ${dropped.length} oldest inline comments are on the pull request's page` },
+  { path: ["reviews"], drop: "front", get: (dropped) => `the ${dropped.length} oldest reviews are on the pull request's page` },
+  { path: ["checks"], drop: "back", get: (dropped) => `${dropped.length} checks are on the pull request's Checks tab` },
+  { path: ["files"], drop: "back", get: (dropped) => `${dropped.length} files are on the pull request's Files tab` },
+  { path: ["overlapping"], drop: "back", get: (dropped) => `${dropped.length} older overlapping pull requests are left out` },
+];
+
+/** The pull request tools, over `deps`. */
+export function pullTools(deps: PullToolDeps): Tool[] {
+  return [
+    actionTool({ name: "pr", title: "Pull request", annotations: READS_HOST, inputSchema: objectSchema({ pull: PULL_SCHEMA, detail: DETAIL_SCHEMA }, ["pull"]),
+      description: "Read one pull request through the board's code host, as the workers' GitHub identity: its body, reviews, inline comments (and whether each thread is resolved), changed files, checks, merge state, "
+        + "and the newest open pull requests of its repository that change the same files. Concise by default; detail: true answers the whole record as JSON." }, (args) => readPull(deps, args)),
+    actionTool({ name: "close_pr", title: "Close a pull request", annotations: CLOSES_PULL,
+      inputSchema: objectSchema({ pull: PULL_SCHEMA, key: { ...KEY_SCHEMA, description: "the ticket whose Decisions hold the decision to close, and receive the carry-over" },
+        successor: { ...PULL_SCHEMA, description: "the pull request the work continues in, named in the closing comment; " + PULL_SCHEMA.description },
+        who: { type: "string", description: "the name the carry-over entry is headed with; the tracker's name for the key's person when left out" }, confirm: CONFIRM_SCHEMA }, ["pull", "key", "confirm"]),
+      description: "Close a pull request unmerged, salvaging it first, as the workers' GitHub identity. Refused unless the ticket's Decisions already hold a line that names the pull request and says to close it (record one with "
+        + "add_decision). Lists the commits and files only its branch has, appends that carry-over to the ticket's Decisions, then closes it with a comment naming where the work went. The branch is left in place. Needs confirm: true." },
+    (args) => closePull(deps, args)),
+  ];
 }
 
-/** The reviews line: each reviewer's newest review, oldest reviewer first. PURE. */
-function reviewsLine(reviews: readonly PullRecordReview[]): string {
-  const newest = new Map<string, string>();
-  for (const { author, state } of reviews) {
-    newest.delete(author);
-    newest.set(author, state);
-  }
-  return `reviews: ${newest.size === 0 ? "none" : [...newest].map(([author, state]) => `${author} ${state}`).join(", ")}`;
+/** `close_pr(pull, key, successor?, who?, confirm)`: the carry-over recorded in the ticket's Decisions, then the pull request closed with a comment that says where the work went. */
+async function closePull(deps: PullToolDeps, args: Args): Promise<ToolAnswer> {
+  const pull = textArg(args, "pull").trim();
+  const key = keyArg(args);
+  const successor = optionalText(args, "successor");
+  const who = optionalText(args, "who");
+  const unconfirmed = confirmRefusal(args, `closing ${oneLine(pull, 80)}`);
+  if (unconfirmed !== null) return unconfirmed;
+  const closed = (await deps.board.send("/api/pulls/close", { pull, key, ...(successor === undefined ? {} : { successor }), ...(who === undefined ? {} : { who }), confirm: true })) as Closed;
+  const part = closed.filesComplete ? "" : ", the host listed part of the files";
+  return { text: `closed ${closed.url}; carry-over (${closed.commits} commits, ${closed.files} files${part}) recorded in ${closed.key}'s Decisions under "${closed.heading}"; branch ${closed.branch} left in place` };
+}
+
+/** `pr(pull, detail?)`: the pull request read in full through the board's code host. */
+async function readPull(deps: PullToolDeps, args: Args): Promise<ToolAnswer> {
+  const pull = textArg(args, "pull").trim();
+  const record = (await deps.board.read(`/api/pulls/record?pull=${encodeURIComponent(pull)}`)) as PullRecord;
+  return { text: wantsDetail(args) ? detailText(record, RECORD_LISTS, "pr without detail: true") : conciseRecord(record) };
+}
+
+/** The concise answer to `pr`: the body's lines last, so a long body is what is cut, with the way to read the rest. PURE. */
+export function conciseRecord(record: PullRecord): string {
+  const head = `${record.repository}#${record.number} "${oneLine(record.title, 120)}" by ${record.author}, ${record.state}${record.draft ? ", draft" : ""}: ${record.base} ← ${record.branch} at ${short(record.head)}`;
+  return fitLines(head, recordLines(record), CONCISE_BYTES);
 }
 
 /** The concise answer's lines after its head, for `record`. PURE. */
@@ -69,53 +102,20 @@ function recordLines(record: PullRecord): string[] {
   ];
 }
 
-/** The concise answer to `pr`: the body's lines last, so a long body is what is cut, with the way to read the rest. PURE. */
-export function conciseRecord(record: PullRecord): string {
-  const head = `${record.repository}#${record.number} "${oneLine(record.title, 120)}" by ${record.author}, ${record.state}${record.draft ? ", draft" : ""}: ${record.base} ← ${record.branch} at ${short(record.head)}`;
-  return fitLines(head, recordLines(record), CONCISE_BYTES);
+/** The checks line: how many are green, red (named) and pending, and which required ones are red. PURE. */
+function checksLine(checks: readonly PullRecordCheck[]): string {
+  const red = checks.filter(isRed);
+  const green = checks.filter((check) => !isPending(check) && !isRed(check)).length;
+  const requiredRed = red.filter(({ required }) => required);
+  return `checks: ${green} green, ${red.length} red${red.length === 0 ? "" : ` (${names(red)})`}, ${checks.filter(isPending).length} pending; required red: ${requiredRed.length === 0 ? "none" : names(requiredRed)}`;
 }
 
-/** The lists `detail: true` may trim to fit, each read oldest first but the overlap, which is newest first. */
-const RECORD_LISTS: readonly TrimmableList[] = [
-  { path: ["inlineComments"], drop: "front", get: (dropped) => `the ${dropped.length} oldest inline comments are on the pull request's page` },
-  { path: ["reviews"], drop: "front", get: (dropped) => `the ${dropped.length} oldest reviews are on the pull request's page` },
-  { path: ["checks"], drop: "back", get: (dropped) => `${dropped.length} checks are on the pull request's Checks tab` },
-  { path: ["files"], drop: "back", get: (dropped) => `${dropped.length} files are on the pull request's Files tab` },
-  { path: ["overlapping"], drop: "back", get: (dropped) => `${dropped.length} older overlapping pull requests are left out` },
-];
-
-/** `pr(pull, detail?)`: the pull request read in full through the board's code host. */
-async function readPull(deps: PullToolDeps, args: Args): Promise<ToolAnswer> {
-  const pull = textArg(args, "pull").trim();
-  const record = (await deps.board.read(`/api/pulls/record?pull=${encodeURIComponent(pull)}`)) as PullRecord;
-  return { text: wantsDetail(args) ? detailText(record, RECORD_LISTS, "pr without detail: true") : conciseRecord(record) };
-}
-
-/** `close_pr(pull, key, successor?, who?, confirm)`: the carry-over recorded in the ticket's Decisions, then the pull request closed with a comment that says where the work went. */
-async function closePull(deps: PullToolDeps, args: Args): Promise<ToolAnswer> {
-  const pull = textArg(args, "pull").trim();
-  const key = keyArg(args);
-  const successor = optionalText(args, "successor");
-  const who = optionalText(args, "who");
-  const unconfirmed = confirmRefusal(args, `closing ${oneLine(pull, 80)}`);
-  if (unconfirmed !== null) return unconfirmed;
-  const closed = (await deps.board.send("/api/pulls/close", { pull, key, ...(successor === undefined ? {} : { successor }), ...(who === undefined ? {} : { who }), confirm: true })) as Closed;
-  const part = closed.filesComplete ? "" : ", the host listed part of the files";
-  return { text: `closed ${closed.url}; carry-over (${closed.commits} commits, ${closed.files} files${part}) recorded in ${closed.key}'s Decisions under "${closed.heading}"; branch ${closed.branch} left in place` };
-}
-
-/** The pull request tools, over `deps`. */
-export function pullTools(deps: PullToolDeps): Tool[] {
-  return [
-    actionTool({ name: "pr", title: "Pull request", annotations: READS_HOST, inputSchema: objectSchema({ pull: PULL_SCHEMA, detail: DETAIL_SCHEMA }, ["pull"]),
-      description: "Read one pull request through the board's code host, as the workers' GitHub identity: its body, reviews, inline comments (and whether each thread is resolved), changed files, checks, merge state, "
-        + "and the newest open pull requests of its repository that change the same files. Concise by default; detail: true answers the whole record as JSON." }, (args) => readPull(deps, args)),
-    actionTool({ name: "close_pr", title: "Close a pull request", annotations: CLOSES_PULL,
-      inputSchema: objectSchema({ pull: PULL_SCHEMA, key: { ...KEY_SCHEMA, description: "the ticket whose Decisions hold the decision to close, and receive the carry-over" },
-        successor: { ...PULL_SCHEMA, description: "the pull request the work continues in, named in the closing comment; " + PULL_SCHEMA.description },
-        who: { type: "string", description: "the name the carry-over entry is headed with; the tracker's name for the key's person when left out" }, confirm: CONFIRM_SCHEMA }, ["pull", "key", "confirm"]),
-      description: "Close a pull request unmerged, salvaging it first, as the workers' GitHub identity. Refused unless the ticket's Decisions already hold a line that names the pull request and says to close it (record one with "
-        + "add_decision). Lists the commits and files only its branch has, appends that carry-over to the ticket's Decisions, then closes it with a comment naming where the work went. The branch is left in place. Needs confirm: true." },
-    (args) => closePull(deps, args)),
-  ];
+/** The reviews line: each reviewer's newest review, oldest reviewer first. PURE. */
+function reviewsLine(reviews: readonly PullRecordReview[]): string {
+  const newest = new Map<string, string>();
+  for (const { author, state } of reviews) {
+    newest.delete(author);
+    newest.set(author, state);
+  }
+  return `reviews: ${newest.size === 0 ? "none" : [...newest].map(([author, state]) => `${author} ${state}`).join(", ")}`;
 }

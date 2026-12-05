@@ -28,60 +28,6 @@ import { rows } from "../plugins/rows.ts";
 export const MEASUREMENT_MARKER = "Blocked-by measurement:";
 
 /**
- * Pure: `"#731"` or `"731"` -> `731`; anything else -> `null`.
- * @param {string | undefined} value
- * @returns {number | null}
- */
-export function parseBlockedByFlag(value: string | undefined): number | null {
-  if (typeof value !== "string") return null;
-  const match = value.match(/^#?(\d+)$/);
-  if (!match) return null;
-  const n = Number(match[1]);
-  return Number.isInteger(n) && n > 0 ? n : null;
-}
-
-/**
- * Pure: does ANY of `comments` look like the measurement #741 requires -- the marker, a claim that the
- * listed assertions sit outside the diff, and at least one bulleted line naming one of them (deduplicated
- * per check name is a property of HOW the comment was written, not something this shape-check can see;
- * that is exactly the part the tool does not judge). Returns the FIRST qualifying body, or `null`.
- * @param {readonly string[]} comments
- * @returns {string | null}
- */
-export function findMeasurementComment(comments: readonly string[]): string | null {
-  for (const body of comments) {
-    if (typeof body !== "string") continue;
-    if (!body.includes(MEASUREMENT_MARKER)) continue;
-    const lower = body.toLowerCase();
-    if (!lower.includes("outside") || !lower.includes("diff")) continue;
-    const hasListedAssertion = body.split("\n").some((line) => /^\s*-\s+\S/.test(line));
-    if (!hasListedAssertion) continue;
-    return body;
-  }
-  return null;
-}
-
-/**
- * #2617: `repo` is the TRACKER the claimant's rows live in (default the first) -- the own pull request B2 found is one that tracker's
- * `closedByPullRequestsReferences` named, so it is read where that lookup read it.
- * @param {number} prNumber
- * @param {{ run: (args: string[]) => string, repo?: string }} deps
- * @returns {string[] | null}
- */
-export function lookupOwnPrComments(prNumber: number, { run, repo = REPO }: { run: (args: string[]) => string; repo?: string; }): string[] | null {
-  return lookup(() => rows().readPullComments({ repo, number: prNumber, run }).map((comment) => comment.body));
-}
-
-/**
- * @param {number} issueNumber
- * @param {{ run: (args: string[]) => string, repo?: string }} deps `repo` is the tracker the issue lives in
- * @returns {string | null}
- */
-export function lookupIssueOpenState(issueNumber: number, { run, repo = REPO }: { run: (args: string[]) => string; repo?: string; }): string | null {
-  return lookup(() => rows().stateOfRow(repo, issueNumber, run));
-}
-
-/**
  * THE VERDICT: given the claimant's own (unhealthy, per `ownPrHealthReason`) open PR and the raw
  * `--blocked-by=` flag value, may B2 be released for this claim? Every refusal names exactly what is
  * missing, per #741's own acceptance ("refuses ... naming what the comment must contain").
@@ -132,6 +78,60 @@ export function resolveBlockedByOverride(ownPr: { number: number; state: "OPEN" 
         + "is not a blocker; finish the PR instead of overriding B2" };
   }
   return { ok: true, blockedByIssueNumber, ownPrNumber: ownPr.number, measurementComment };
+}
+
+/**
+ * @param {number} issueNumber
+ * @param {{ run: (args: string[]) => string, repo?: string }} deps `repo` is the tracker the issue lives in
+ * @returns {string | null}
+ */
+export function lookupIssueOpenState(issueNumber: number, { run, repo = REPO }: { run: (args: string[]) => string; repo?: string; }): string | null {
+  return lookup(() => rows().stateOfRow(repo, issueNumber, run));
+}
+
+/**
+ * #2617: `repo` is the TRACKER the claimant's rows live in (default the first) -- the own pull request B2 found is one that tracker's
+ * `closedByPullRequestsReferences` named, so it is read where that lookup read it.
+ * @param {number} prNumber
+ * @param {{ run: (args: string[]) => string, repo?: string }} deps
+ * @returns {string[] | null}
+ */
+export function lookupOwnPrComments(prNumber: number, { run, repo = REPO }: { run: (args: string[]) => string; repo?: string; }): string[] | null {
+  return lookup(() => rows().readPullComments({ repo, number: prNumber, run }).map((comment) => comment.body));
+}
+
+/**
+ * Pure: does ANY of `comments` look like the measurement #741 requires -- the marker, a claim that the
+ * listed assertions sit outside the diff, and at least one bulleted line naming one of them (deduplicated
+ * per check name is a property of HOW the comment was written, not something this shape-check can see;
+ * that is exactly the part the tool does not judge). Returns the FIRST qualifying body, or `null`.
+ * @param {readonly string[]} comments
+ * @returns {string | null}
+ */
+export function findMeasurementComment(comments: readonly string[]): string | null {
+  for (const body of comments) {
+    if (typeof body !== "string") continue;
+    if (!body.includes(MEASUREMENT_MARKER)) continue;
+    const lower = body.toLowerCase();
+    if (!lower.includes("outside") || !lower.includes("diff")) continue;
+    const hasListedAssertion = body.split("\n").some((line) => /^\s*-\s+\S/.test(line));
+    if (!hasListedAssertion) continue;
+    return body;
+  }
+  return null;
+}
+
+/**
+ * Pure: `"#731"` or `"731"` -> `731`; anything else -> `null`.
+ * @param {string | undefined} value
+ * @returns {number | null}
+ */
+export function parseBlockedByFlag(value: string | undefined): number | null {
+  if (typeof value !== "string") return null;
+  const match = value.match(/^#?(\d+)$/);
+  if (!match) return null;
+  const n = Number(match[1]);
+  return Number.isInteger(n) && n > 0 ? n : null;
 }
 
 /**

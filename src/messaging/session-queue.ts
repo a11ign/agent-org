@@ -53,105 +53,48 @@ const ID_BYTES = 3;
 const MAX_FIELD = 1000;
 const TEXT_FIELDS = Object.freeze(["what", "why", "resultWanted"]);
 
-/** Where the queue lives: beside the delivery log, in the same 0700 directory. */
-export function defaultQueuePath(home: string): string {
-  return join(home, ".local", "state", "agent-org", "messaging", QUEUE_FILE);
-}
-
-/** Whether a parsed line is exactly the closed schema, every field a string. */
-function isAsk(line: unknown): line is Ask {
-  if (line === null || typeof line !== "object") return false;
-  const keys = Object.keys(line);
-  return keys.length === ASK_FIELDS.length && ASK_FIELDS.every((field) => keys.includes(field) && typeof (line as Record<string, unknown>)[field] === "string");
-}
-
 export type Ask = { id: string; askedAt: string; approvedByMessage: string; what: string; why: string; resultWanted: string };
 
-/** Every ask, oldest first; none when there is no file. A line that is not an ask is a refusal and not a skip: a queue read past its own damage lies. */
-export function readAsks(path: string): Ask[] {
-  if (!existsSync(path)) return [];
-  return readFileSync(path, "utf8").split("\n").flatMap((text, index) => {
-    if (text.trim() === "") return [];
-    let parsed;
-    try {
-      parsed = JSON.parse(text);
-    } catch (cause) {
-      throw new Error(`queue ${path}: line ${index + 1} is not JSON`, { cause });
-    }
-    if (!isAsk(parsed)) throw new Error(`queue ${path}: line ${index + 1} is not exactly ${ASK_FIELDS.join(", ")}`);
-    return [parsed];
-  });
+const DEFAULT_DEPS = () => ({
+  root: process.cwd(), home: homedir(), now: Date.now, stdin: readStdin,
+  out: (line: string) => console.log(line), err: (line: string) => console.error(line),
+});
+
+/** What is on stdin; "" for a terminal, which would otherwise hang waiting for a person. */
+async function readStdin(): Promise<string> {
+  if (process.stdin.isTTY) return "";
+  const chunks: Buffer[] = [];
+  for await (const chunk of process.stdin) chunks.push(chunk);
+  return Buffer.concat(chunks).toString("utf8");
 }
 
-/** Why the file, or the directory it sits in, is not private to its owner, or null: a queue anyone can read is not the chairman's. A loose directory is refused and not repaired: it is shared with the ledger and is not this module's to re-mode. */
-function modeProblem(path: string): string | null {
-  const directory = dirname(path);
-  if (existsSync(directory)) {
-    const mode = statSync(directory).mode & 0o777;
-    if ((mode & GROUP_AND_OTHER) !== 0) return `${directory} has mode ${mode.toString(8)}, not 700, so nothing was written`;
-  }
-  if (!existsSync(path)) return null;
-  const mode = statSync(path).mode & 0o777;
-  return (mode & GROUP_AND_OTHER) === 0 ? null : `${path} has mode ${mode.toString(8)}, not 600, so nothing was written`;
-}
+/** Thrown for a command that cannot start (usage, config): none of those mends itself by retrying. */
+class Refusal extends Error {}
 
-/** The field's refusal, or null when its text is one the classifier would pass on as not a secret. */
-function secretProblem(text: string): string | null {
-  const verdict = classifyText(text);
-  return verdict.verdict === VERDICT.drop || verdict.verdict === VERDICT.withhold ? "it holds something shaped like a credential, so nothing was written; ask without it" : null;
-}
+const USAGE = "usage: chairman:queue add --message=<ref> --what=... --why=... --result-wanted=... | list | take <id> | done <id> --result=<one line> [--hand-fix] | status";
 
 /**
- * Is `ref` the chairman's OK? A press is a ledger line; a message needs his words. `lines` is the delivery ledger.
+ * Only `add` needs messaging switched on: it is the org's side. The chairman's session runs the rest on the same host and needs no declaration.
+ * Returns the exit code.
  */
-export function verifyApproval(lines: Record<string, any>[], { ref, words }: { ref: string; words: string | null; }): { ok: true; } | { ok: false; why: string; } {
-  const hasButtonAnswer = lines.some((line) => line.direction === "answer" && line.step === FORME_STEP && line.via === "button" && line.messageRef === ref);
-  if (hasButtonAnswer) return { ok: true };
-  return checkMessage(lines, { ref, text: words ?? "" });
-}
-
-/** Why the ask is refused, or null. */
-function refusalOf({ lines, asks, fields, ref, words }: { lines: Record<string, any>[]; asks: Ask[]; fields: Record<string, string>; ref: string; words: string | null; }): string | null {
-  for (const name of TEXT_FIELDS) {
-    const value = fields[name];
-    if (typeof value !== "string" || value.trim() === "") return `--${name === "resultWanted" ? "result-wanted" : name} is required`;
-    if (value.length > MAX_FIELD) return `--${name} is over ${MAX_FIELD} characters; one line says what, why and what result is wanted`;
-    const secret = secretProblem(value);
-    if (secret !== null) return `--${name}: ${secret}`;
+export async function main(argv: string[], deps: Partial<ReturnType<typeof DEFAULT_DEPS>> = {}): Promise<number> {
+  const { root, home, now, stdin, out, err } = { ...DEFAULT_DEPS(), ...deps };
+  try {
+    const { values, positionals } = parseArgs({
+      args: argv, allowPositionals: true,
+      options: { message: { type: "string" }, what: { type: "string" }, why: { type: "string" }, "result-wanted": { type: "string" }, result: { type: "string" }, "hand-fix": { type: "boolean" } },
+    });
+    const [verb = "", ...rest] = positionals;
+    if (verb === "add" && !readMessagingConfig(resolve(root), { home }).enabled) throw new Refusal("messaging is OFF (no `messaging` key in .agent-org/project.json); nothing was written");
+    const queue = createSessionQueue({ path: defaultQueuePath(home), ledger: createLedger({ path: defaultLedgerPath(home), now }), now });
+    const { lines, code } = await perform(queue, { verb, positionals: rest, values, stdin });
+    for (const line of lines) (code === EXIT.ok ? out : err)(code === EXIT.ok ? line : `chairman:queue: ${line}`);
+    return code;
+  } catch (error) {
+    if (!(error instanceof Error)) throw error;
+    err(`chairman:queue: ${error instanceof MessagingConfigRefusal ? "MALFORMED -- " : ""}${describeError(error)}`);
+    return exitCodeFor(error);
   }
-  const approval = verifyApproval(lines, { ref, words });
-  if (!approval.ok) return approval.why;
-  return asks.some((ask) => ask.approvedByMessage === ref) ? `message ${ref} already has an ask: one OK is one ask, so ask the chairman again` : null;
-}
-
-/** What has happened to each ask, folded from the ledger. */
-function outcomes(lines: Record<string, any>[]): Map<string, { taken: boolean; done: Record<string, any> | null; }> {
-  const folded = new Map();
-  for (const line of lines.filter((candidate) => candidate.direction === QUEUE_DIRECTION && typeof candidate.id === "string")) {
-    const state = folded.get(line.id) ?? { taken: false, done: null };
-    if (line.op === "take") state.taken = true;
-    if (line.op === "done") state.done = line;
-    folded.set(line.id, state);
-  }
-  return folded;
-}
-
-/** When the chairman's session last ran `list` or `take`, or null if it never has. */
-export function lastRead(lines: Record<string, any>[]): string | null {
-  const reads = lines.filter((line) => line.direction === QUEUE_DIRECTION && line.op === "read");
-  return reads.length === 0 ? null : reads[reads.length - 1].ts;
-}
-
-/**
- * The liaison's status line. It never says the session is up, because that is not observable: it says what the file and the ledger show.
- */
-export function statusLine({ asks, lines }: { asks: Ask[]; lines: Record<string, any>[]; }): string {
-  const seen = outcomes(lines);
-  const open = asks.filter((ask) => seen.get(ask.id)?.done == null);
-  const read = lastRead(lines);
-  const count = `${open.length} open`;
-  if (read === null) return `${count}; the chairman's session has never read the queue`;
-  return open.some((ask) => Date.parse(ask.askedAt) > Date.parse(read)) ? `${count}; not read since ${read}` : `${count}; last read ${read}`;
 }
 
 export function createSessionQueue({ path, ledger, now, newId = () => `q-${randomBytes(ID_BYTES).toString("hex")}` }: { path: string; ledger: { append: (entry: Record<string, unknown>) => Record<string, any>; read: () => Record<string, any>[]; }; now: () => number; newId?: () => string; }) {
@@ -207,32 +150,98 @@ export function createSessionQueue({ path, ledger, now, newId = () => `q-${rando
   };
 }
 
-const DEFAULT_DEPS = () => ({
-  root: process.cwd(), home: homedir(), now: Date.now, stdin: readStdin,
-  out: (line: string) => console.log(line), err: (line: string) => console.error(line),
-});
-
-/** What is on stdin; "" for a terminal, which would otherwise hang waiting for a person. */
-async function readStdin(): Promise<string> {
-  if (process.stdin.isTTY) return "";
-  const chunks: Buffer[] = [];
-  for await (const chunk of process.stdin) chunks.push(chunk);
-  return Buffer.concat(chunks).toString("utf8");
+/** What has happened to each ask, folded from the ledger. */
+function outcomes(lines: Record<string, any>[]): Map<string, { taken: boolean; done: Record<string, any> | null; }> {
+  const folded = new Map();
+  for (const line of lines.filter((candidate) => candidate.direction === QUEUE_DIRECTION && typeof candidate.id === "string")) {
+    const state = folded.get(line.id) ?? { taken: false, done: null };
+    if (line.op === "take") state.taken = true;
+    if (line.op === "done") state.done = line;
+    folded.set(line.id, state);
+  }
+  return folded;
 }
 
-/** Thrown for a command that cannot start (usage, config): none of those mends itself by retrying. */
-class Refusal extends Error {}
-
-const USAGE = "usage: chairman:queue add --message=<ref> --what=... --why=... --result-wanted=... | list | take <id> | done <id> --result=<one line> [--hand-fix] | status";
-
-function expectArguments(positionals: string[], count: number): string[] {
-  if (positionals.length !== count) throw new Refusal(USAGE);
-  return positionals;
+/**
+ * The liaison's status line. It never says the session is up, because that is not observable: it says what the file and the ledger show.
+ */
+export function statusLine({ asks, lines }: { asks: Ask[]; lines: Record<string, any>[]; }): string {
+  const seen = outcomes(lines);
+  const open = asks.filter((ask) => seen.get(ask.id)?.done == null);
+  const read = lastRead(lines);
+  const count = `${open.length} open`;
+  if (read === null) return `${count}; the chairman's session has never read the queue`;
+  return open.some((ask) => Date.parse(ask.askedAt) > Date.parse(read)) ? `${count}; not read since ${read}` : `${count}; last read ${read}`;
 }
 
-function exitCodeFor(error: Error): number {
-  const isUsage = (error as any).code?.startsWith?.("ERR_PARSE_ARGS") === true;
-  return isUsage || error instanceof Refusal || error instanceof MessagingConfigRefusal ? EXIT.refused : EXIT.failed;
+/** When the chairman's session last ran `list` or `take`, or null if it never has. */
+export function lastRead(lines: Record<string, any>[]): string | null {
+  const reads = lines.filter((line) => line.direction === QUEUE_DIRECTION && line.op === "read");
+  return reads.length === 0 ? null : reads[reads.length - 1].ts;
+}
+
+/** The field's refusal, or null when its text is one the classifier would pass on as not a secret. */
+function secretProblem(text: string): string | null {
+  const verdict = classifyText(text);
+  return verdict.verdict === VERDICT.drop || verdict.verdict === VERDICT.withhold ? "it holds something shaped like a credential, so nothing was written; ask without it" : null;
+}
+
+/** Why the ask is refused, or null. */
+function refusalOf({ lines, asks, fields, ref, words }: { lines: Record<string, any>[]; asks: Ask[]; fields: Record<string, string>; ref: string; words: string | null; }): string | null {
+  for (const name of TEXT_FIELDS) {
+    const value = fields[name];
+    if (typeof value !== "string" || value.trim() === "") return `--${name === "resultWanted" ? "result-wanted" : name} is required`;
+    if (value.length > MAX_FIELD) return `--${name} is over ${MAX_FIELD} characters; one line says what, why and what result is wanted`;
+    const secret = secretProblem(value);
+    if (secret !== null) return `--${name}: ${secret}`;
+  }
+  const approval = verifyApproval(lines, { ref, words });
+  if (!approval.ok) return approval.why;
+  return asks.some((ask) => ask.approvedByMessage === ref) ? `message ${ref} already has an ask: one OK is one ask, so ask the chairman again` : null;
+}
+
+/**
+ * Is `ref` the chairman's OK? A press is a ledger line; a message needs his words. `lines` is the delivery ledger.
+ */
+export function verifyApproval(lines: Record<string, any>[], { ref, words }: { ref: string; words: string | null; }): { ok: true; } | { ok: false; why: string; } {
+  const hasButtonAnswer = lines.some((line) => line.direction === "answer" && line.step === FORME_STEP && line.via === "button" && line.messageRef === ref);
+  if (hasButtonAnswer) return { ok: true };
+  return checkMessage(lines, { ref, text: words ?? "" });
+}
+
+/** Why the file, or the directory it sits in, is not private to its owner, or null: a queue anyone can read is not the chairman's. A loose directory is refused and not repaired: it is shared with the ledger and is not this module's to re-mode. */
+function modeProblem(path: string): string | null {
+  const directory = dirname(path);
+  if (existsSync(directory)) {
+    const mode = statSync(directory).mode & 0o777;
+    if ((mode & GROUP_AND_OTHER) !== 0) return `${directory} has mode ${mode.toString(8)}, not 700, so nothing was written`;
+  }
+  if (!existsSync(path)) return null;
+  const mode = statSync(path).mode & 0o777;
+  return (mode & GROUP_AND_OTHER) === 0 ? null : `${path} has mode ${mode.toString(8)}, not 600, so nothing was written`;
+}
+
+/** Every ask, oldest first; none when there is no file. A line that is not an ask is a refusal and not a skip: a queue read past its own damage lies. */
+export function readAsks(path: string): Ask[] {
+  if (!existsSync(path)) return [];
+  return readFileSync(path, "utf8").split("\n").flatMap((text, index) => {
+    if (text.trim() === "") return [];
+    let parsed;
+    try {
+      parsed = JSON.parse(text);
+    } catch (cause) {
+      throw new Error(`queue ${path}: line ${index + 1} is not JSON`, { cause });
+    }
+    if (!isAsk(parsed)) throw new Error(`queue ${path}: line ${index + 1} is not exactly ${ASK_FIELDS.join(", ")}`);
+    return [parsed];
+  });
+}
+
+/** Whether a parsed line is exactly the closed schema, every field a string. */
+function isAsk(line: unknown): line is Ask {
+  if (line === null || typeof line !== "object") return false;
+  const keys = Object.keys(line);
+  return keys.length === ASK_FIELDS.length && ASK_FIELDS.every((field) => keys.includes(field) && typeof (line as Record<string, unknown>)[field] === "string");
 }
 
 async function perform(queue: ReturnType<typeof createSessionQueue>, { verb, positionals, values, stdin }: { verb: string; positionals: string[]; values: Record<string, any>; stdin: () => Promise<string>; }): Promise<{ lines: string[]; code: number; }> {
@@ -247,28 +256,19 @@ async function perform(queue: ReturnType<typeof createSessionQueue>, { verb, pos
   return one(queue.add({ ref: values.message, words: await stdin(), what: values.what ?? "", why: values.why ?? "", resultWanted: values["result-wanted"] ?? "" }));
 }
 
-/**
- * Only `add` needs messaging switched on: it is the org's side. The chairman's session runs the rest on the same host and needs no declaration.
- * Returns the exit code.
- */
-export async function main(argv: string[], deps: Partial<ReturnType<typeof DEFAULT_DEPS>> = {}): Promise<number> {
-  const { root, home, now, stdin, out, err } = { ...DEFAULT_DEPS(), ...deps };
-  try {
-    const { values, positionals } = parseArgs({
-      args: argv, allowPositionals: true,
-      options: { message: { type: "string" }, what: { type: "string" }, why: { type: "string" }, "result-wanted": { type: "string" }, result: { type: "string" }, "hand-fix": { type: "boolean" } },
-    });
-    const [verb = "", ...rest] = positionals;
-    if (verb === "add" && !readMessagingConfig(resolve(root), { home }).enabled) throw new Refusal("messaging is OFF (no `messaging` key in .agent-org/project.json); nothing was written");
-    const queue = createSessionQueue({ path: defaultQueuePath(home), ledger: createLedger({ path: defaultLedgerPath(home), now }), now });
-    const { lines, code } = await perform(queue, { verb, positionals: rest, values, stdin });
-    for (const line of lines) (code === EXIT.ok ? out : err)(code === EXIT.ok ? line : `chairman:queue: ${line}`);
-    return code;
-  } catch (error) {
-    if (!(error instanceof Error)) throw error;
-    err(`chairman:queue: ${error instanceof MessagingConfigRefusal ? "MALFORMED -- " : ""}${describeError(error)}`);
-    return exitCodeFor(error);
-  }
+function expectArguments(positionals: string[], count: number): string[] {
+  if (positionals.length !== count) throw new Refusal(USAGE);
+  return positionals;
+}
+
+function exitCodeFor(error: Error): number {
+  const isUsage = (error as any).code?.startsWith?.("ERR_PARSE_ARGS") === true;
+  return isUsage || error instanceof Refusal || error instanceof MessagingConfigRefusal ? EXIT.refused : EXIT.failed;
+}
+
+/** Where the queue lives: beside the delivery log, in the same 0700 directory. */
+export function defaultQueuePath(home: string): string {
+  return join(home, ".local", "state", "agent-org", "messaging", QUEUE_FILE);
 }
 
 if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) {

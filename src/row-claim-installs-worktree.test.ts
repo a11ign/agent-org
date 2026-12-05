@@ -31,6 +31,20 @@ const BRANCH = "agent/an-agent-org-worktree-is-provisioned-871";
 
 const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8", env: sandboxGitEnv(), stdio: ["ignore", "pipe", "pipe"] });
 
+type Exec = NonNullable<Parameters<typeof claimWithWorktree>[2]["exec"]>;
+
+/** Claims row 871 in `fx`'s checkout, the way the CLI does (`clone` + a relative worktree), with the claim and `npm` replaced by recorders. */
+function claimIn(fx: ReturnType<typeof repository>, { exec, claimed = true, order = [] as string[], adopt, stamp }: {
+  exec: Exec; claimed?: boolean; order?: string[]; adopt?: string; stamp?: (worktree: string, session: string) => void;
+}) {
+  const claim = ((_n: number, _s: string, deps: { worktree?: string }) => {
+    order.push("claim");
+    return claimed ? { claimed: true, statusMoved: true, seen: deps.worktree } : { claimed: false, reason: "lost the race" };
+  }) as never;
+  return claimWithWorktree(ROW, SESSION, { branch: BRANCH, worktree: "../wt-871", clone: fx.checkout, claim, stamp: stamp ?? (() => {}), exec, adopt,
+    owner: () => adopt ?? null });
+}
+
 /** A checkout with a bare origin holding `main`, committing `pnpm-lock.yaml` only when `lockfile` is true. */
 function repository(lockfile: boolean) {
   const dir = mkdtempSync(resolve(tmpdir(), "row-claim-installs-"));
@@ -48,20 +62,6 @@ function repository(lockfile: boolean) {
   git(checkout, "commit", "--quiet", "-m", "probe");
   git(checkout, "push", "--quiet", "origin", "main");
   return { dir, checkout, tree: resolve(dir, "wt-871") };
-}
-
-type Exec = NonNullable<Parameters<typeof claimWithWorktree>[2]["exec"]>;
-
-/** Claims row 871 in `fx`'s checkout, the way the CLI does (`clone` + a relative worktree), with the claim and `npm` replaced by recorders. */
-function claimIn(fx: ReturnType<typeof repository>, { exec, claimed = true, order = [] as string[], adopt, stamp }: {
-  exec: Exec; claimed?: boolean; order?: string[]; adopt?: string; stamp?: (worktree: string, session: string) => void;
-}) {
-  const claim = ((_n: number, _s: string, deps: { worktree?: string }) => {
-    order.push("claim");
-    return claimed ? { claimed: true, statusMoved: true, seen: deps.worktree } : { claimed: false, reason: "lost the race" };
-  }) as never;
-  return claimWithWorktree(ROW, SESSION, { branch: BRANCH, worktree: "../wt-871", clone: fx.checkout, claim, stamp: stamp ?? (() => {}), exec, adopt,
-    owner: () => adopt ?? null });
 }
 
 /**

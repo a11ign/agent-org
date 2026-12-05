@@ -43,13 +43,13 @@ function holdHistory(rows: { number: number }[], who: (n: number) => string): vo
   substituteCodeHost(host);
 }
 
+/** A row a session already holds, with its Region: what B4 compares a Ready row with. */
+const claimed = (number: number, session: string, region: string[]) => ({ ...ready(number, { region }), labels: [{ name: "in-progress" }, { name: `session:${session}` }] });
 /** A Ready row that carries the sections the claim demands (or `partitionUnclaimed` shelves it as a template defect). */
 function ready(number: number, { region = [`packages/guards/src/row-${number}.ts`], labels = [], milestone }: { region?: string[]; labels?: string[]; milestone?: Row["milestone"] } = {}): Row {
   const body = `## Region\n\n\`\`\`\n${region.join("\n")}\n\`\`\`\n\n## Acceptance\n\nA command.\n\n## Open-check\n\nA check.\n`;
   return { number, title: `row ${number}`, labels: ["ready", ...labels].map((name) => ({ name })), body, ...(milestone === undefined ? {} : { milestone }) };
 }
-/** A row a session already holds, with its Region: what B4 compares a Ready row with. */
-const claimed = (number: number, session: string, region: string[]) => ({ ...ready(number, { region }), labels: [{ name: "in-progress" }, { name: `session:${session}` }] });
 
 /** `n` of the last ten engineer starts were product rows. */
 const starts = (product: number) => [

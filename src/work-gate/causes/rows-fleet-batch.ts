@@ -23,6 +23,71 @@ export const FLEET_GATED_SELECTOR = Object.freeze({
 });
 
 /**
+ * THE FLEET BATCH IS A STATE QUESTION, AND IT SPENT ITS LIFE ON A CLOCK.
+ *
+ * #1830 built `a11ign-fleet-gated-nightly.timer` to fire at 01:00 UTC, and the cadence was inherited
+ * rather than chosen: #914 recorded what a PERSON used to do late at night ("batches starting once the
+ * day's last capture job has cleared"), and automating the remembering automated the hour with it.
+ *
+ * MEASURED 2026-09-22, when the chairman asked why everything waited for 1am: the firing costs
+ * **2.2s of CPU and 5s of wall clock**. Two `gh` calls, one comment, one prompt. It performs no capture.
+ * There was never a resource argument for daily -- only the habit.
+ *
+ * AND `agent-practices.md` ALREADY FORBIDS IT, in this repository's own words:
+ *
+ *   "do not create a cron to check for work. If you think you need one, the gate is missing a question
+ *    rather than you needing a timer ... A cron is still right for something that must happen at a
+ *    WALL-CLOCK time regardless of state; it is never right for 'has anything changed yet'."
+ *
+ * "Are there fleet-gated rows to dispatch?" is the second kind. So it moves here, and the timer goes.
+ *
+ * KEYED ON THE SET, NOT A COUNT AND NOT A CLOCK. The causeKey names every row in the batch, so it fires
+ * the moment the set CHANGES -- a row gated, a row cleared -- and stays quiet while it does not. A count
+ * would collide two different batches of the same size (#1799's finding, which cost four re-litigations
+ * of the same three epics in an hour); a clock fires when nothing has changed and stays silent for
+ * twenty-three hours when everything has.
+ *
+ * A BATCH OF NOTHING IS NOT A BATCH (#2027). Every row waiting on a declared condition is gone before
+ * this counts, so a set in which everything is answered emits NO ORDER rather than an order naming rows
+ * whose answers are already recorded in a field.
+ *
+ * @param rows every open row
+ */
+export function fleetBatchOrders(rows: any[], clock: { today?: string; nowMs?: number; } = {}): {
+    session: string; cause: string; subject: string; discriminator: string;
+    prompt: string; causeKey: string;
+}[] {
+  const batch = fleetBatchRows(rows, clock);
+  if (batch.length === 0) return [];
+  const numbers = batch.map((r) => subjectMention(r)).join(", ");
+  const key = batch.map((r) => subjectRef(r.repoKey, r.number)).join(".");
+  return [{
+    session: "orchestrator",
+    cause: "fleet-batch-due",
+    subject: "fleet-batch",
+    discriminator: key,
+    prompt: `${batch.length} row(s) carry \`fleet-gated\` and are open: ${numbers}.\n`
+      + "Run the by-row batch per #914's own bar: each row gets a comment naming the capture, the "
+      + "reading, and whether it is now workable without the fleet -- or is named not covered and why.\n"
+      + "THIS ARRIVES WHEN THE SET CHANGES, NOT ON A CLOCK. It replaced a 01:00 timer that cost 5 "
+      + "seconds to run and made the fleet wait up to twenty-three hours for a question worth asking the "
+      + "moment a row became gated. So a row that entered this set a minute ago is as real as one that "
+      + "has been in it all week -- do not wait for tonight.\n"
+      + "A ROW THAT CANNOT MOVE YET IS AN ANSWER: say so on it with a machine-readable condition "
+      + "(`Fleet-hold-until:`, `--add-blocked-by`, or `Not-before:`) and it leaves this set until the "
+      + "condition clears. A row you merely skip stays in the set and this order returns unchanged.",
+    causeKey: `orchestrator/fleet-batch-due/${key}`,
+  }];
+}
+
+/**
+ * The `fleet-gated` rows that ARE dispatchable -- the batch #914 describes.
+ */
+export function fleetBatchRows(rows: any[], clock: { today?: string; nowMs?: number; } = {}) {
+  return partitionFleetBatch(rows, clock).batch;
+}
+
+/**
  * The open `fleet-gated` rows, SPLIT BY WHETHER ANYTHING IS STOPPING THEM -- #2027.
  *
  * THE ORDER PROMISED AN EXIT THIS FILTER DID NOT HONOUR. `fleetBatchOrders`'s own prompt has said since
@@ -86,69 +151,4 @@ export function partitionFleetBatch(rows: any[], clock: { today?: string; nowMs?
 function fleetHeldPhrase(row: any, today: string, nowMs: number): string | null {
   const held = fleetWaitingOn(row, today, nowMs);
   return held ? describeWaiting(held) : null;
-}
-
-/**
- * The `fleet-gated` rows that ARE dispatchable -- the batch #914 describes.
- */
-export function fleetBatchRows(rows: any[], clock: { today?: string; nowMs?: number; } = {}) {
-  return partitionFleetBatch(rows, clock).batch;
-}
-
-/**
- * THE FLEET BATCH IS A STATE QUESTION, AND IT SPENT ITS LIFE ON A CLOCK.
- *
- * #1830 built `a11ign-fleet-gated-nightly.timer` to fire at 01:00 UTC, and the cadence was inherited
- * rather than chosen: #914 recorded what a PERSON used to do late at night ("batches starting once the
- * day's last capture job has cleared"), and automating the remembering automated the hour with it.
- *
- * MEASURED 2026-09-22, when the chairman asked why everything waited for 1am: the firing costs
- * **2.2s of CPU and 5s of wall clock**. Two `gh` calls, one comment, one prompt. It performs no capture.
- * There was never a resource argument for daily -- only the habit.
- *
- * AND `agent-practices.md` ALREADY FORBIDS IT, in this repository's own words:
- *
- *   "do not create a cron to check for work. If you think you need one, the gate is missing a question
- *    rather than you needing a timer ... A cron is still right for something that must happen at a
- *    WALL-CLOCK time regardless of state; it is never right for 'has anything changed yet'."
- *
- * "Are there fleet-gated rows to dispatch?" is the second kind. So it moves here, and the timer goes.
- *
- * KEYED ON THE SET, NOT A COUNT AND NOT A CLOCK. The causeKey names every row in the batch, so it fires
- * the moment the set CHANGES -- a row gated, a row cleared -- and stays quiet while it does not. A count
- * would collide two different batches of the same size (#1799's finding, which cost four re-litigations
- * of the same three epics in an hour); a clock fires when nothing has changed and stays silent for
- * twenty-three hours when everything has.
- *
- * A BATCH OF NOTHING IS NOT A BATCH (#2027). Every row waiting on a declared condition is gone before
- * this counts, so a set in which everything is answered emits NO ORDER rather than an order naming rows
- * whose answers are already recorded in a field.
- *
- * @param rows every open row
- */
-export function fleetBatchOrders(rows: any[], clock: { today?: string; nowMs?: number; } = {}): {
-    session: string; cause: string; subject: string; discriminator: string;
-    prompt: string; causeKey: string;
-}[] {
-  const batch = fleetBatchRows(rows, clock);
-  if (batch.length === 0) return [];
-  const numbers = batch.map((r) => subjectMention(r)).join(", ");
-  const key = batch.map((r) => subjectRef(r.repoKey, r.number)).join(".");
-  return [{
-    session: "orchestrator",
-    cause: "fleet-batch-due",
-    subject: "fleet-batch",
-    discriminator: key,
-    prompt: `${batch.length} row(s) carry \`fleet-gated\` and are open: ${numbers}.\n`
-      + "Run the by-row batch per #914's own bar: each row gets a comment naming the capture, the "
-      + "reading, and whether it is now workable without the fleet -- or is named not covered and why.\n"
-      + "THIS ARRIVES WHEN THE SET CHANGES, NOT ON A CLOCK. It replaced a 01:00 timer that cost 5 "
-      + "seconds to run and made the fleet wait up to twenty-three hours for a question worth asking the "
-      + "moment a row became gated. So a row that entered this set a minute ago is as real as one that "
-      + "has been in it all week -- do not wait for tonight.\n"
-      + "A ROW THAT CANNOT MOVE YET IS AN ANSWER: say so on it with a machine-readable condition "
-      + "(`Fleet-hold-until:`, `--add-blocked-by`, or `Not-before:`) and it leaves this set until the "
-      + "condition clears. A row you merely skip stays in the set and this order returns unchanged.",
-    causeKey: `orchestrator/fleet-batch-due/${key}`,
-  }];
 }

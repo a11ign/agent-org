@@ -7,7 +7,6 @@ import { TRACKER, githubTicketAdapter } from "../../ticket-port/github-adapter.t
 import { dequeuePullRequestOf, mergeGroupRunCountOf, queueEntriesOf, type QueueEntry } from "../../ticket-port/queue-entry-reads.ts";
 import { type ArmingPort, MS_PER_MINUTE } from "../vocabulary.ts";
 
-// =====================================================================================================================
 // agent-org#1195 (a11ign#928, the chairman, 2026-10-12): A MERGE-QUEUE ENTRY WHOSE GROUP NEVER GOT ITS CHECKS REQUESTED IS RE-QUEUED BY THE GATE, ONCE, AND COUNTED.
 //
 // Measured 2026-10-12: a11ign#5227 was enqueued at 13:19Z at position 1; its group `gh-readonly-queue/main/pr-5227-...` never got a `merge_group` `checks_requested`, so no `ci` run was created,
@@ -27,7 +26,6 @@ import { type ArmingPort, MS_PER_MINUTE } from "../vocabulary.ts";
 //
 // NO `gh` HERE. The two reads and the dequeue are argument builders in `ticket-port/queue-entry-reads.ts`, run through the gate's `run`; the re-arm is `CodeHostPort.armMerge`'s shape.
 // Of the repositories the gate reads, only the home one: the other scopes' queues are not asked.
-// =====================================================================================================================
 
 /** The machinery flag that lets the gate name and re-queue an entry whose checks never started. */
 export const QUEUE_ENTRY_NO_RUN_FLAG = "queue.queueEntryNoRun";
@@ -68,121 +66,21 @@ export type NoRunFinding = { entry: QueueEntry; minutes: number };
 const dayOf = (now: number): string => new Date(now).toISOString().slice(0, 10);
 const firstLine = (cause: unknown): string => String((cause as Error)?.message ?? cause).split("\n")[0].slice(0, 160);
 
-/** Whole minutes since the entry was enqueued; `null` when GitHub's time does not parse, which names nothing (absence is not proof). */
-export function minutesStood(entry: QueueEntry, now: number): number | null {
-  const at = Date.parse(entry.enqueuedAt);
-  return Number.isFinite(at) ? Math.max(0, Math.floor((now - at) / MS_PER_MINUTE)) : null;
-}
-
-/**
- * PURE. The entries that are `AWAITING_CHECKS` for MORE than the limit and for which the runs read says there are none. `runs` maps a group's head sha to its count of `merge_group` runs, or `null` for a
- * read that was not made or failed: such an entry is returned in `unread` and is NOT named, because a refused read is not an empty run list.
- */
-export function entriesWithoutRun({ entries, runs, now }: { entries: readonly QueueEntry[]; runs: ReadonlyMap<string, number | null>; now: number; }): { stalled: NoRunFinding[]; unread: QueueEntry[] } {
-  const stalled: NoRunFinding[] = [];
-  const unread: QueueEntry[] = [];
-  for (const entry of entries) {
-    const minutes = minutesStood(entry, now);
-    const isSkippedEntry = entry.state !== AWAITING_CHECKS || minutes === null || minutes <= QUEUE_ENTRY_NO_RUN_MINUTES;
-    if (isSkippedEntry || entry.headSha === null) continue;
-    const count = runs.get(entry.headSha);
-    if (count === undefined || count === null) unread.push(entry);
-    else if (count === 0) stalled.push({ entry, minutes });
-  }
-  return { stalled, unread };
-}
-
-/** The memory's text, or the empty memory when there is no file. A file that is there and does not parse THROWS: a memory read as empty would re-queue a pull request a second time. */
-export function readNoRunMemory(path: string): NoRunMemory {
-  if (!existsSync(path)) return { suspect: {}, requeued: {}, days: {} };
-  const parsed = JSON.parse(readFileSync(path, "utf8"));
-  const object = (value: unknown) => (value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, any> : null);
-  const [suspect, requeued, days] = [object(parsed?.suspect), object(parsed?.requeued), object(parsed?.days)];
-  if (suspect === null || requeued === null || days === null) throw new Error(`${path} is not { suspect, requeued, days }`);
-  return { suspect, requeued, days };
-}
-
-/** The arming port the gate re-queues through: the ticket adapter's comment, and `armMerge` READ BACK from the pull request, because an exit code is not "armed" (#1022). */
-export function queueArmingPort(scope: string, run: Run): ArmingPort {
-  const tickets = githubTicketAdapter({ run, scope });
-  return {
-    postDecision: (ref, decision) => tickets.postDecision(ref, decision),
-    armMerge(ref) {
-      const [repo, number] = ref.id.split("#");
-      armPullRequest({ number, repo }, { run, sleep: () => "ok", error: () => {} });
-      return armedAlready({ number, repo, run, error: () => {} }) !== null;
-    },
-  };
-}
-
 type Reads = { entries: QueueEntry[]; runs: Map<string, number | null> };
-
-/** The queue and the runs of the entries that could be named, and of the head. A run read that fails is `null` for that group, said once. THROWS when the queue itself cannot be read. */
-function readQueue(ctx: NoRunContext): Reads {
-  const entries = queueEntriesOf({ repo: ctx.scope, branch: QUEUE_BRANCH, run: ctx.run });
-  const head = entries.reduce<QueueEntry | null>((first, entry) => (first === null || entry.position < first.position ? entry : first), null);
-  const runs = new Map<string, number | null>();
-  for (const entry of entries) {
-    const minutes = minutesStood(entry, ctx.now);
-    const askable = entry === head || entry.state === AWAITING_CHECKS;
-    if (entry.headSha === null) continue;
-    const isSkippedCandidate = runs.has(entry.headSha) || !askable || minutes === null || minutes <= QUEUE_ENTRY_NO_RUN_MINUTES;
-    if (isSkippedCandidate) continue;
-    try {
-      runs.set(entry.headSha, mergeGroupRunCountOf({ repo: ctx.scope, sha: entry.headSha, run: ctx.run }));
-    } catch (error) {
-      runs.set(entry.headSha, null);
-      ctx.log(`queue-entry-no-run: the runs of #${entry.pull ?? "?"}'s group could not be read (${firstLine(error)}); it is not named this tick.\n`);
-    }
-  }
-  return { entries, runs };
-}
-
-/** The record on the pull request, once. A failure to post it is said and does not undo the re-queue. */
-function postRecord(finding: NoRunFinding, ctx: NoRunContext, port: ArmingPort): void {
-  const { entry, minutes } = finding;
-  const pr = ctx.prs?.find((candidate) => Number(candidate?.number) === entry.pull);
-  const marker = `${RECORD_MARKER} ${entry.headSha}`;
-  if ((pr?.comments ?? []).some((comment: any) => String(comment?.body ?? "").includes(marker))) return;
-  try {
-    port.postDecision({ tracker: TRACKER, scope: ctx.scope, id: entry.pull as number }, { role: "work-gate", runId: `tick-${ctx.now}`, kind: RECORD_KIND, text:
-      `**work-gate, ${RECORD_KIND}:** this pull request's merge-queue entry stood \`AWAITING_CHECKS\` for ${minutes} minutes and no \`merge_group\` run was ever created for its group (\`${entry.headSha}\`). `
-      + `The gate took it out of the queue and armed it again (agent-org#1195, flag \`${QUEUE_ENTRY_NO_RUN_FLAG}\`). It is re-queued once: a second entry with no run is an incident for \`product-manager\`.\n\n<!-- ${marker} -->` });
-  } catch (error) {
-    ctx.log(`queue-entry-no-run: #${entry.pull} was re-queued; the record could not be posted (${firstLine(error)}).\n`);
-  }
-}
-
-/** The one re-queue. Returns what it came to: `requeued`, or why it did not (the dequeue refused, or the pull request does not read as armed after it). Never throws. */
-function requeueEntry(finding: NoRunFinding, ctx: NoRunContext, port: ArmingPort): string {
-  const { entry } = finding;
-  if (entry.pullId === null || entry.pull === null) return "the entry names no pull request to dequeue";
-  try {
-    dequeuePullRequestOf({ pullId: entry.pullId, run: ctx.run });
-  } catch (error) {
-    return `the dequeue failed: ${firstLine(error)}`;
-  }
-  try {
-    if (!port.armMerge({ host: TRACKER, id: `${ctx.scope}#${entry.pull}` })) return "the dequeue went through and the pull request does not read as armed";
-  } catch (error) {
-    return `the dequeue went through and the re-arm failed: ${firstLine(error)}`;
-  }
-  postRecord(finding, ctx, port);
-  return "requeued";
-}
-
-function remember(path: string, memory: NoRunMemory, ctx: NoRunContext): boolean {
-  try {
-    writeJsonObject(path, memory);
-    return true;
-  } catch (error) {
-    ctx.log(`queue-entry-no-run: the record was not kept (${firstLine(error)}); nothing is re-queued until it can be.\n`);
-    return false;
-  }
-}
 
 /** What one tick read and did, for the two readings. */
 export type NoRunOutcome = { fact: QueueNoRunFact; head: { pull: number | null; minutes: number; state: string; runs: number | null } | null; requeued: number[] };
+
+/**
+ * THE ONE PLACE THE GATE ASKS FOR IT: the org-health orders this tick owes, from `inspectQueue`'s two readings. FLAG OFF is none, and a tick that could not read the queue owes none.
+ * The two signals ride `orgHealthOrders`, so a class that is not in `ORG_HEALTH_CLASSES` fails its test and not the gate.
+ */
+export function queueEntryNoRunOrders(ctx: NoRunContext) {
+  const outcome = inspectQueue(ctx);
+  if (outcome === null) return [];
+  const day = dayOf(ctx.now);
+  return orgHealthOrders([queueEntryNoRunReading({ day, fact: outcome.fact }), queueHeadAgeReading({ day, head: outcome.head, limit: QUEUE_ENTRY_NO_RUN_MINUTES })]);
+}
 
 /**
  * ONE TICK OF THE DETECTOR AND ITS REMEDY. Reads the queue, names the entries with no run, re-queues the ones not re-queued before, and reports the rest as a repeat. NEVER THROWS: a refused queue read, a
@@ -238,13 +136,113 @@ export function inspectQueue(ctx: NoRunContext): NoRunOutcome | null {
   };
 }
 
+/** Whole minutes since the entry was enqueued; `null` when GitHub's time does not parse, which names nothing (absence is not proof). */
+export function minutesStood(entry: QueueEntry, now: number): number | null {
+  const at = Date.parse(entry.enqueuedAt);
+  return Number.isFinite(at) ? Math.max(0, Math.floor((now - at) / MS_PER_MINUTE)) : null;
+}
+
 /**
- * THE ONE PLACE THE GATE ASKS FOR IT: the org-health orders this tick owes, from `inspectQueue`'s two readings. FLAG OFF is none, and a tick that could not read the queue owes none.
- * The two signals ride `orgHealthOrders`, so a class that is not in `ORG_HEALTH_CLASSES` fails its test and not the gate.
+ * PURE. The entries that are `AWAITING_CHECKS` for MORE than the limit and for which the runs read says there are none. `runs` maps a group's head sha to its count of `merge_group` runs, or `null` for a
+ * read that was not made or failed: such an entry is returned in `unread` and is NOT named, because a refused read is not an empty run list.
  */
-export function queueEntryNoRunOrders(ctx: NoRunContext) {
-  const outcome = inspectQueue(ctx);
-  if (outcome === null) return [];
-  const day = dayOf(ctx.now);
-  return orgHealthOrders([queueEntryNoRunReading({ day, fact: outcome.fact }), queueHeadAgeReading({ day, head: outcome.head, limit: QUEUE_ENTRY_NO_RUN_MINUTES })]);
+export function entriesWithoutRun({ entries, runs, now }: { entries: readonly QueueEntry[]; runs: ReadonlyMap<string, number | null>; now: number; }): { stalled: NoRunFinding[]; unread: QueueEntry[] } {
+  const stalled: NoRunFinding[] = [];
+  const unread: QueueEntry[] = [];
+  for (const entry of entries) {
+    const minutes = minutesStood(entry, now);
+    const isSkippedEntry = entry.state !== AWAITING_CHECKS || minutes === null || minutes <= QUEUE_ENTRY_NO_RUN_MINUTES;
+    if (isSkippedEntry || entry.headSha === null) continue;
+    const count = runs.get(entry.headSha);
+    if (count === undefined || count === null) unread.push(entry);
+    else if (count === 0) stalled.push({ entry, minutes });
+  }
+  return { stalled, unread };
+}
+
+/** The memory's text, or the empty memory when there is no file. A file that is there and does not parse THROWS: a memory read as empty would re-queue a pull request a second time. */
+export function readNoRunMemory(path: string): NoRunMemory {
+  if (!existsSync(path)) return { suspect: {}, requeued: {}, days: {} };
+  const parsed = JSON.parse(readFileSync(path, "utf8"));
+  const object = (value: unknown) => (value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, any> : null);
+  const [suspect, requeued, days] = [object(parsed?.suspect), object(parsed?.requeued), object(parsed?.days)];
+  if (suspect === null || requeued === null || days === null) throw new Error(`${path} is not { suspect, requeued, days }`);
+  return { suspect, requeued, days };
+}
+
+/** The arming port the gate re-queues through: the ticket adapter's comment, and `armMerge` READ BACK from the pull request, because an exit code is not "armed" (#1022). */
+export function queueArmingPort(scope: string, run: Run): ArmingPort {
+  const tickets = githubTicketAdapter({ run, scope });
+  return {
+    postDecision: (ref, decision) => tickets.postDecision(ref, decision),
+    armMerge(ref) {
+      const [repo, number] = ref.id.split("#");
+      armPullRequest({ number, repo }, { run, sleep: () => "ok", error: () => {} });
+      return armedAlready({ number, repo, run, error: () => {} }) !== null;
+    },
+  };
+}
+
+/** The queue and the runs of the entries that could be named, and of the head. A run read that fails is `null` for that group, said once. THROWS when the queue itself cannot be read. */
+function readQueue(ctx: NoRunContext): Reads {
+  const entries = queueEntriesOf({ repo: ctx.scope, branch: QUEUE_BRANCH, run: ctx.run });
+  const head = entries.reduce<QueueEntry | null>((first, entry) => (first === null || entry.position < first.position ? entry : first), null);
+  const runs = new Map<string, number | null>();
+  for (const entry of entries) {
+    const minutes = minutesStood(entry, ctx.now);
+    const askable = entry === head || entry.state === AWAITING_CHECKS;
+    if (entry.headSha === null) continue;
+    const isSkippedCandidate = runs.has(entry.headSha) || !askable || minutes === null || minutes <= QUEUE_ENTRY_NO_RUN_MINUTES;
+    if (isSkippedCandidate) continue;
+    try {
+      runs.set(entry.headSha, mergeGroupRunCountOf({ repo: ctx.scope, sha: entry.headSha, run: ctx.run }));
+    } catch (error) {
+      runs.set(entry.headSha, null);
+      ctx.log(`queue-entry-no-run: the runs of #${entry.pull ?? "?"}'s group could not be read (${firstLine(error)}); it is not named this tick.\n`);
+    }
+  }
+  return { entries, runs };
+}
+
+/** The one re-queue. Returns what it came to: `requeued`, or why it did not (the dequeue refused, or the pull request does not read as armed after it). Never throws. */
+function requeueEntry(finding: NoRunFinding, ctx: NoRunContext, port: ArmingPort): string {
+  const { entry } = finding;
+  if (entry.pullId === null || entry.pull === null) return "the entry names no pull request to dequeue";
+  try {
+    dequeuePullRequestOf({ pullId: entry.pullId, run: ctx.run });
+  } catch (error) {
+    return `the dequeue failed: ${firstLine(error)}`;
+  }
+  try {
+    if (!port.armMerge({ host: TRACKER, id: `${ctx.scope}#${entry.pull}` })) return "the dequeue went through and the pull request does not read as armed";
+  } catch (error) {
+    return `the dequeue went through and the re-arm failed: ${firstLine(error)}`;
+  }
+  postRecord(finding, ctx, port);
+  return "requeued";
+}
+
+/** The record on the pull request, once. A failure to post it is said and does not undo the re-queue. */
+function postRecord(finding: NoRunFinding, ctx: NoRunContext, port: ArmingPort): void {
+  const { entry, minutes } = finding;
+  const pr = ctx.prs?.find((candidate) => Number(candidate?.number) === entry.pull);
+  const marker = `${RECORD_MARKER} ${entry.headSha}`;
+  if ((pr?.comments ?? []).some((comment: any) => String(comment?.body ?? "").includes(marker))) return;
+  try {
+    port.postDecision({ tracker: TRACKER, scope: ctx.scope, id: entry.pull as number }, { role: "work-gate", runId: `tick-${ctx.now}`, kind: RECORD_KIND, text:
+      `**work-gate, ${RECORD_KIND}:** this pull request's merge-queue entry stood \`AWAITING_CHECKS\` for ${minutes} minutes and no \`merge_group\` run was ever created for its group (\`${entry.headSha}\`). `
+      + `The gate took it out of the queue and armed it again (agent-org#1195, flag \`${QUEUE_ENTRY_NO_RUN_FLAG}\`). It is re-queued once: a second entry with no run is an incident for \`product-manager\`.\n\n<!-- ${marker} -->` });
+  } catch (error) {
+    ctx.log(`queue-entry-no-run: #${entry.pull} was re-queued; the record could not be posted (${firstLine(error)}).\n`);
+  }
+}
+
+function remember(path: string, memory: NoRunMemory, ctx: NoRunContext): boolean {
+  try {
+    writeJsonObject(path, memory);
+    return true;
+  } catch (error) {
+    ctx.log(`queue-entry-no-run: the record was not kept (${firstLine(error)}); nothing is re-queued until it can be.\n`);
+    return false;
+  }
 }

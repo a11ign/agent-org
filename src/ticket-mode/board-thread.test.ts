@@ -22,19 +22,6 @@ const BOARD_LOOP = { p50Ms: 1, p99Ms: 2_013, maxMs: 2_020, windowMs: 60_000, sin
 const HEALTH: HealthView = { loop: { board: BOARD_LOOP }, blocking: [{ site: "plugins/github/pull-feedback.ts:74", program: "gh", count: 3, totalMs: 6_000, maxMs: 2_010 }], measured: measuredOver(BOARD_LOOP), githubCalls: null };
 const PLUGINS = { read: async () => { throw new Error("the Plugins section is not read here"); } };
 
-/** A board over a throwaway state folder and `tracker`, with a pool that holds a run and reads one pull request, as a live pool would answer. */
-function boardOver(tracker = createFakeTracker([ticket("NBF-1"), ticket("NBF-2")])) {
-  const dir = tmpDir("board-thread-");
-  const settings = parseTicketSettings({ clones: { "nbl-ui-netbox": "/r/netbox" }, stateDir: dir, tickets: { port: 4747 } });
-  const pool = { tick: async () => {}, reviewNewHeads: () => {}, stopWriterRun: () => {}, stop: () => {}, close: async () => {}, dismiss: async () => {}, remove: async () => {}, reconcile: async () => {}, ensureSession: async () => {},
-    refreshTracker: async () => {}, watchFeedback: () => {}, releaseReviewers: () => {}, retargetStacked: () => {}, rebaseStacked: async () => {}, applyEdit: async () => {}, discardEdit: () => {}, respond: async () => {},
-    held: () => ({ name: "npm run preflight", reason: "red", since: 5 }), pullReviews: () => ({ "https://github.com/a11ign/agent-org/pull/1": "Reviewer approved" }), claimWarning: () => "GitHub refuses the review claims", hostAlerts: () => [{ id: "tmp-entries", sentence: "/tmp holds 19,960 entries", since: 5 }], reviewerState: () => "on" as const };
-  const paths = { queuePath: join(dir, "queue.json"), choicePath: join(dir, "choice.json") };
-  const board = createBoard({ settings, source: tracker, codeHost: createFakeCodeHost(), key: KEY, ...paths, pool, now: () => 7, version: "v0.309.1", next: () => null });
-  const data: Omit<RequestThreadData, "snapshot"> = { role: REQUEST_THREAD, settings, key: KEY, claimant: claimantOf(settings), paths, toolVersion: "v0.309.1", agentOrgVersion: "0.309.1" };
-  return { board, tracker, settings, data };
-}
-
 test("the request thread's reads over a snapshot answer what the board's own routes answer, and the snapshot and its start data survive the structured clone", async () => {
   const { board, tracker, data } = boardOver();
   await board.api("POST", "/api/queue", { keys: ["NBF-1"], model: "sonnet", effort: "high" });
@@ -177,6 +164,19 @@ function startedThread() {
     every: (run, ms) => { assert.equal(ms, SNAPSHOT_MS); ticks.push(run); }, now: () => 7,
     listening: (port) => said.listening.push(port), err: (line) => said.err.push(line), exit: (code) => said.exits.push(code) });
   return { board, thread, threads, started, ticks, said, exposure };
+}
+
+/** A board over a throwaway state folder and `tracker`, with a pool that holds a run and reads one pull request, as a live pool would answer. */
+function boardOver(tracker = createFakeTracker([ticket("NBF-1"), ticket("NBF-2")])) {
+  const dir = tmpDir("board-thread-");
+  const settings = parseTicketSettings({ clones: { "nbl-ui-netbox": "/r/netbox" }, stateDir: dir, tickets: { port: 4747 } });
+  const pool = { tick: async () => {}, reviewNewHeads: () => {}, stopWriterRun: () => {}, stop: () => {}, close: async () => {}, dismiss: async () => {}, remove: async () => {}, reconcile: async () => {}, ensureSession: async () => {},
+    refreshTracker: async () => {}, watchFeedback: () => {}, releaseReviewers: () => {}, retargetStacked: () => {}, rebaseStacked: async () => {}, applyEdit: async () => {}, discardEdit: () => {}, respond: async () => {},
+    held: () => ({ name: "npm run preflight", reason: "red", since: 5 }), pullReviews: () => ({ "https://github.com/a11ign/agent-org/pull/1": "Reviewer approved" }), claimWarning: () => "GitHub refuses the review claims", hostAlerts: () => [{ id: "tmp-entries", sentence: "/tmp holds 19,960 entries", since: 5 }], reviewerState: () => "on" as const };
+  const paths = { queuePath: join(dir, "queue.json"), choicePath: join(dir, "choice.json") };
+  const board = createBoard({ settings, source: tracker, codeHost: createFakeCodeHost(), key: KEY, ...paths, pool, now: () => 7, version: "v0.309.1", next: () => null });
+  const data: Omit<RequestThreadData, "snapshot"> = { role: REQUEST_THREAD, settings, key: KEY, claimant: claimantOf(settings), paths, toolVersion: "v0.309.1", agentOrgVersion: "0.309.1" };
+  return { board, tracker, settings, data };
 }
 
 const settle = () => new Promise((done) => { setImmediate(done); });

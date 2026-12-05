@@ -3,23 +3,6 @@ import type { CSSProperties, ReactNode } from "react";
 /** The sizes a skeleton block comes in; each is a token in `styles/tokens.css`, so a layout is drawn from the boards' values and no other. */
 export type SkeletonShape = "heading" | "heading-short" | "key" | "section-label" | "line" | "text" | "title" | "crumb" | "subtitle" | "count" | "pill" | "box" | "dot" | "avatar" | "banner" | "block" | "panel" | "side";
 
-/** One shimmering block. `width` is a share of its row (`"80%"`), as the boards size their lines; without it the shape's own width applies. */
-export function SkeletonBlock({ shape = "line", width }: Readonly<{ shape?: SkeletonShape; width?: CSSProperties["width"] }>) {
-  return <div className={`sk sk-${shape}`} style={width === undefined ? undefined : { width }} />;
-}
-
-/**
- * A group of skeleton blocks a screen reader hears as one status: `label` says what is loading ("Loading tickets"). Every page's loading layout and the
- * sidebar's are made of this, so the pattern, its markup and its motion (and the reduced-motion rule) are one.
- */
-export function Skeleton({ label, className = "", children }: Readonly<{ label: string; className?: string; children: ReactNode }>) {
-  return (
-    <div role="status" aria-busy="true" aria-label={label} className={`skeleton ${className}`.trim()}>
-      {children}
-    </div>
-  );
-}
-
 const ROW_WIDTHS: readonly string[] = ["62%", "48%", "71%", "55%", "66%", "44%", "58%", "69%"];
 
 /** The loading layout of a page that is a list in a panel: the Tickets, Runs, Settings and Plugins boards' skeleton, with `rows` rows. */
@@ -42,6 +25,23 @@ export function ListSkeleton({ label, rows = 8 }: Readonly<{ label: string; rows
       ))}
     </Skeleton>
   );
+}
+
+/**
+ * A group of skeleton blocks a screen reader hears as one status: `label` says what is loading ("Loading tickets"). Every page's loading layout and the
+ * sidebar's are made of this, so the pattern, its markup and its motion (and the reduced-motion rule) are one.
+ */
+export function Skeleton({ label, className = "", children }: Readonly<{ label: string; className?: string; children: ReactNode }>) {
+  return (
+    <div role="status" aria-busy="true" aria-label={label} className={`skeleton ${className}`.trim()}>
+      {children}
+    </div>
+  );
+}
+
+/** One shimmering block. `width` is a share of its row (`"80%"`), as the boards size their lines; without it the shape's own width applies. */
+export function SkeletonBlock({ shape = "line", width }: Readonly<{ shape?: SkeletonShape; width?: CSSProperties["width"] }>) {
+  return <div className={`sk sk-${shape}`} style={width === undefined ? undefined : { width }} />;
 }
 
 /** The loading layout of one run: its breadcrumb, its title, and the two columns beneath. */

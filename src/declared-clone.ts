@@ -28,11 +28,6 @@ export function cloneOfDeclared(clones: Readonly<Record<string, string>> | undef
   return found === undefined ? { tried } : { clone: clones![found] };
 }
 
-/** `owner/name` of the GitHub repository a git remote URL (`https://github.com/o/n.git`, `git@github.com:o/n`) names, or undefined for another host's. */
-export function repositoryOfRemoteUrl(url: string): string | undefined {
-  return /github\.com[:/]([^/\s]+\/[^/\s]+?)(?:\.git)?\/?\s*$/i.exec(url.trim())?.[1];
-}
-
 /**
  * A11-360: THE REPOSITORY (`owner/name`) A CLONE IN `clones` IS THE CHECKOUT OF. A key is a repository's NAME, or an alias for it (`github` for `.github`): the declared repository whose key (or name) it is wins, then the
  * repository the clone's own git remote names (`remote` reads it from the clone's path). Undefined when neither says: the caller may take the key for a name then (a clone whose remote cannot be read), but never before
@@ -43,4 +38,9 @@ export function repositoryOfClone(key: string, path: string, { code, remote }: R
   if (declared !== undefined) return declared.repo;
   const url = remote(path);
   return url === undefined ? undefined : repositoryOfRemoteUrl(url);
+}
+
+/** `owner/name` of the GitHub repository a git remote URL (`https://github.com/o/n.git`, `git@github.com:o/n`) names, or undefined for another host's. */
+export function repositoryOfRemoteUrl(url: string): string | undefined {
+  return /github\.com[:/]([^/\s]+\/[^/\s]+?)(?:\.git)?\/?\s*$/i.exec(url.trim())?.[1];
 }

@@ -42,7 +42,7 @@ const HAIKU = HAIKU_MODEL_ID;
 const SONNET = "claude-sonnet-5-5";
 const none = { turns: null, compactions: null };
 
-// --- the pure decision ------------------------------------------------------------------------------------------------------
+// --- the pure decision
 
 test("the caps are the row's: two failures, the stop rule's ten compactions, and a measured turn cap -- and the compaction cap IS the report's", () => {
   assert.equal(ESCALATE_CI_FAILURES, 2);
@@ -106,7 +106,7 @@ test("isHaiku reads the model id and the alias, and nothing else", () => {
   assert.equal(isHaiku(null), false);
 });
 
-// --- the claim-orders record ------------------------------------------------------------------------------------------------
+// --- the claim-orders record
 
 const line = (entry: Record<string, unknown>) => JSON.stringify(entry);
 const arm = (session: string, row: number, model: string | null, at = 1) => line({ kind: "arm", at, session, row, ...(model === null ? {} : { model }) });
@@ -146,7 +146,7 @@ test("haikuStarts: the newest start per session, live ones only, Haiku ones only
   assert.deepEqual(haikuStarts(text, ["worker-3"]), [{ session: "worker-3", row: 3 }], "POSITIVE CONTROL: a live Haiku start is found");
 });
 
-// --- the transcript ---------------------------------------------------------------------------------------------------------
+// --- the transcript
 
 const turn = (id: string) => line({ type: "assistant", timestamp: "2026-10-09T10:00:00Z", message: { id, model: HAIKU, usage: { input_tokens: 1, cache_read_input_tokens: 10, output_tokens: 1 } } });
 const compaction = () => line({ type: "user", isCompactSummary: true, message: { role: "user", content: "summary" } });
@@ -171,7 +171,7 @@ test("instanceCounts reads the newest transcript that names the session and no o
   assert.equal(instanceCounts("worker-7", root), null, "no transcript names it: cannot tell, and cannot tell is not zero");
 });
 
-// --- the words --------------------------------------------------------------------------------------------------------------
+// --- the words
 
 test("the brief says why, that nothing was released, that the label stays, and that it is not escalated again", () => {
   const note = escalationNote({ session: "worker-9", reason: "its pull request has failed CI 2 times (the cap is 2)" });
@@ -187,7 +187,7 @@ test("the decision-log line is `model-escalation`, via none, and never a fall-ba
   assert.equal(ESCALATION_USE, "model-escalation");
 });
 
-// --- the tick's seam --------------------------------------------------------------------------------------------------------
+// --- the tick's seam
 
 const ROW = 4999;
 const SESSION = `worker-${ROW}`;
@@ -368,7 +368,7 @@ test("escalationsNow is pure: the same record and reads give the same answer, an
   assert.match(first[0].reason, /failed CI 2 times/);
 });
 
-// --- a later start of an escalated row ---------------------------------------------------------------------------------------
+// --- a later start of an escalated row
 
 test("an escalated row's later start is the ordinary profile although its label still says tier:haiku; an unescalated one is still Haiku", () => {
   const dir = tmpDir("escalation-route-");
@@ -396,7 +396,7 @@ test("a restarted worker's brief is spawnedPrompt plus the note, and an ordinary
   assert.match(restarted, /compacted 10 times/);
 });
 
-// --- the start writes the model the escalation later reads -------------------------------------------------------------------
+// --- the start writes the model the escalation later reads
 
 test("through deliver: a Haiku start's arm line carries the model, and haikuStarts reads the live worker from it", () => {
   const dir = tmpDir("escalation-arm-");

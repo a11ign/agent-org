@@ -33,15 +33,6 @@ export const BOARD_FILES: Files = {
   project: null, hostRefusal: null, notes: [],
 };
 
-/** The settings view of `files`, over the entries of `keys`, with the saved choice and the queue's number of workers. */
-export function viewOf(files: Files = BOARD_FILES, { keys = BOARD_KEYS, max = 10, saved = {} }: Readonly<{ keys?: readonly string[]; max?: number; saved?: Partial<SavedChoice> }> = {}): SettingsView {
-  const tickets = files.host.tickets as Record<string, unknown> | undefined;
-  return settingsView({
-    entries: byKey(keys), host: section("host.json", files.hostRefusal === null ? files.host : null, files.hostRefusal), tickets: section("host.json (tickets)", files.hostRefusal === null ? (tickets ?? {}) : null, files.hostRefusal),
-    project: section("project.json", files.project), notes: files.notes, choice: { saved, host: {} }, queue: { max, source: "queue.json" }, plugins: { readable: true, plugins: [] }, exists: () => true,
-  });
-}
-
 /** The models, efforts and writer defaults of the Models board. */
 export const modelsConfig = (fields: Partial<ConfigView> = {}): ConfigView => queueingConfig({
   models: ["opus", "sonnet"], efforts: ["low", "medium", "high"], writerDefault: { model: "opus", effort: "high" },
@@ -87,6 +78,15 @@ export const standOf = (fields: Partial<SettingsStand> = {}): SettingsStand => (
   view: () => viewOf(), base: "base-1", choice: { model: "opus", effort: "high", planModel: "opus", planEffort: "high" }, max: 10, paused: false, entries: [], answers: {}, ...fields,
 });
 
+/** The settings view of `files`, over the entries of `keys`, with the saved choice and the queue's number of workers. */
+export function viewOf(files: Files = BOARD_FILES, { keys = BOARD_KEYS, max = 10, saved = {} }: Readonly<{ keys?: readonly string[]; max?: number; saved?: Partial<SavedChoice> }> = {}): SettingsView {
+  const tickets = files.host.tickets as Record<string, unknown> | undefined;
+  return settingsView({
+    entries: byKey(keys), host: section("host.json", files.hostRefusal === null ? files.host : null, files.hostRefusal), tickets: section("host.json (tickets)", files.hostRefusal === null ? (tickets ?? {}) : null, files.hostRefusal),
+    project: section("project.json", files.project), notes: files.notes, choice: { saved, host: {} }, queue: { max, source: "queue.json" }, plugins: { readable: true, plugins: [] }, exists: () => true,
+  });
+}
+
 const IN_FORCE = "in force after the board restarts: ticket:serve and ticket:ui.";
 const wordsOf = (value: unknown): string => (typeof value === "string" ? value : JSON.stringify(value));
 
@@ -102,6 +102,24 @@ const reply = (body: unknown, status = 200): Reply => ({ status, body: JSON.stri
 const isFailure = (value: unknown): value is Failure => typeof value === "object" && value !== null && "status" in value && "error" in value;
 const answer = (value: unknown): Reply => (isFailure(value) ? reply({ error: value.error, ...(value.lastKnown === undefined ? {} : { lastKnown: value.lastKnown }) }, value.status) : reply(value));
 const refusal = (error: string): Failure => ({ status: 400, error });
+
+/** A `fetch` for the component checks: the Settings routes from `state`, every other route from the shell's stand-in. It records each request, with its method and body. */
+export function settingsFetch(stand: Stand, state: SettingsStand): Fetch & Readonly<{ paths: string[]; requests: Request[] }> {
+  const inner = standFetch(stand);
+  const paths: string[] = [];
+  const requests: Request[] = [];
+  const serve = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    const path = String(input);
+    const request = { method: init?.method ?? "GET", body: typeof init?.body === "string" ? (JSON.parse(init.body) as unknown) : undefined };
+    paths.push(path);
+    requests.push({ ...request, path });
+    if (state.drops?.some((dropped) => path.endsWith(dropped)) === true) throw new TypeError("Failed to fetch");
+    if (stand.holdInstance === true) return inner(input, init);
+    const own = answerSettings(state, path, request);
+    return own === null ? inner(input, init) : new Response(own.body, { status: own.status, headers: { "Content-Type": "application/json" } });
+  };
+  return Object.assign(serve as Fetch, { paths, requests });
+}
 
 /** The answer to a Settings call, or null for a route this stand-in does not know (the shell's stand-in answers it). */
 export function answerSettings(state: SettingsStand, path: string, request: Readonly<{ method: string; body?: unknown }>): Reply | null {
@@ -148,24 +166,6 @@ export function answerSettings(state: SettingsStand, path: string, request: Read
     default:
       return null;
   }
-}
-
-/** A `fetch` for the component checks: the Settings routes from `state`, every other route from the shell's stand-in. It records each request, with its method and body. */
-export function settingsFetch(stand: Stand, state: SettingsStand): Fetch & Readonly<{ paths: string[]; requests: Request[] }> {
-  const inner = standFetch(stand);
-  const paths: string[] = [];
-  const requests: Request[] = [];
-  const serve = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-    const path = String(input);
-    const request = { method: init?.method ?? "GET", body: typeof init?.body === "string" ? (JSON.parse(init.body) as unknown) : undefined };
-    paths.push(path);
-    requests.push({ ...request, path });
-    if (state.drops?.some((dropped) => path.endsWith(dropped)) === true) throw new TypeError("Failed to fetch");
-    if (stand.holdInstance === true) return inner(input, init);
-    const own = answerSettings(state, path, request);
-    return own === null ? inner(input, init) : new Response(own.body, { status: own.status, headers: { "Content-Type": "application/json" } });
-  };
-  return Object.assign(serve as Fetch, { paths, requests });
 }
 
 /** Answers the Settings routes of a Playwright context, ahead of the shell's stand-in (`serveInstance`), which a call this stand-in does not know falls back to. */

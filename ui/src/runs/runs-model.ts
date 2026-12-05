@@ -145,18 +145,6 @@ export const poolWords = (workers: Workers): Readonly<{ title: string; note: str
 
 // ---- A row ----
 
-/** How long a run took, or has taken: `14m`, `8 h 44m`. */
-export function length(ms: number): string {
-  const minutes = Math.max(0, Math.round(ms / MS_PER_MINUTE));
-  return minutes < MINUTES_PER_HOUR ? `${minutes}m` : `${Math.floor(minutes / MINUTES_PER_HOUR)} h ${minutes % MINUTES_PER_HOUR}m`;
-}
-
-/** How long ago something was, as `ui.html` says it: `5 min`, `1 h 28 min`. */
-export function since(ms: number, now: number): string {
-  const minutes = Math.round((now - ms) / MS_PER_MINUTE);
-  return minutes < MINUTES_PER_HOUR ? `${minutes} min` : `${Math.floor(minutes / MINUTES_PER_HOUR)} h ${minutes % MINUTES_PER_HOUR} min`;
-}
-
 /** The two timing lines of a row: "Running 5m" or "Ran 14m" with "Started 5 min ago"; a queued run says "Queued 3 min ago" and has no second line. PURE. */
 export function timingOf(entry: Pick<RunEntry, "phase" | "startedAt" | "finishedAt" | "queuedAt">, now: number): Readonly<{ timing: string; started: string | null }> {
   if (entry.startedAt !== undefined) {
@@ -166,14 +154,26 @@ export function timingOf(entry: Pick<RunEntry, "phase" | "startedAt" | "finished
   return { timing: `Queued ${since(entry.queuedAt, now)} ago`, started: null };
 }
 
+/** How long ago something was, as `ui.html` says it: `5 min`, `1 h 28 min`. */
+export function since(ms: number, now: number): string {
+  const minutes = Math.round((now - ms) / MS_PER_MINUTE);
+  return minutes < MINUTES_PER_HOUR ? `${minutes} min` : `${Math.floor(minutes / MINUTES_PER_HOUR)} h ${minutes % MINUTES_PER_HOUR} min`;
+}
+
+/** How long a run took, or has taken: `14m`, `8 h 44m`. */
+export function length(ms: number): string {
+  const minutes = Math.max(0, Math.round(ms / MS_PER_MINUTE));
+  return minutes < MINUTES_PER_HOUR ? `${minutes}m` : `${Math.floor(minutes / MINUTES_PER_HOUR)} h ${minutes % MINUTES_PER_HOUR}m`;
+}
+
+/** A run's tokens, `74.2M in · 189k out`, or null when the queue gives none. PURE. */
+export const tokensOf = (entry: Pick<RunEntry, "tokens">): string | null => (entry.tokens === undefined ? null : `${unitsOf(entry.tokens.input)} in · ${unitsOf(entry.tokens.output)} out`);
+
 /** A token count in the board's units: `189k` below a million, `74.2M` from a million. */
 function unitsOf(count: number): string {
   const thousands = Math.round(count / BYTES_PER_K);
   return count >= MILLION || thousands * BYTES_PER_K >= MILLION ? `${(count / MILLION).toFixed(1)}M` : `${thousands}k`;
 }
-
-/** A run's tokens, `74.2M in · 189k out`, or null when the queue gives none. PURE. */
-export const tokensOf = (entry: Pick<RunEntry, "tokens">): string | null => (entry.tokens === undefined ? null : `${unitsOf(entry.tokens.input)} in · ${unitsOf(entry.tokens.output)} out`);
 
 /** What joins the lines of a row's note. */
 export const NOTE_JOIN = " · ";

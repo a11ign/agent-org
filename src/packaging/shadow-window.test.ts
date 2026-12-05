@@ -48,31 +48,14 @@ export function decide() {
 
 type Rig = { root: string; live: string; copy: string; record: string; candidate: (name: keyof typeof CANDIDATES) => string };
 
-/** A live state directory shaped like the real one (files, a subdirectory), a copy path, a record path, and candidate modules. */
-function rig(): Rig {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), "a11y-shadow-window-")));
-  const live = join(root, "live");
-  mkdirSync(join(live, READS_DIR), { recursive: true });
-  mkdirSync(join(live, "reviewer-absences"));
-  writeFileSync(join(live, "wake-ledger"), "line-1\n");
-  writeFileSync(join(live, "claim-stalls.json"), "{}\n");
-  writeFileSync(join(live, "reviewer-absences", "reviewer-7"), "absent\n");
-  const candidate = (name: keyof typeof CANDIDATES) => {
-    const path = join(root, `${name}.mjs`);
-    writeFileSync(path, CANDIDATES[name]);
-    return path;
-  };
-  return { root, live, copy: join(root, "copy"), record: join(root, "out", "diff.jsonl"), candidate };
+/** `writeTick` for each `[tick, rows]` pair, in the order given. */
+function writeTicks(live: string, ticks: [number, string[]][]) {
+  for (const [tickMs, rows] of ticks) writeTick(live, tickMs, rows);
 }
 
 /** Write one tick the way #2849's live tick leaves it. */
 function writeTick(live: string, tickMs: number, rows: string[]) {
   writeFileSync(join(live, READS_DIR, `${tickMs}.json`), JSON.stringify({ tick: tickMs, args: { rows }, orders: rows.map(orderFor) }));
-}
-
-/** `writeTick` for each `[tick, rows]` pair, in the order given. */
-function writeTicks(live: string, ticks: [number, string[]][]) {
-  for (const [tickMs, rows] of ticks) writeTick(live, tickMs, rows);
 }
 
 /** Every file under `dir`, by relative path, with its bytes -- recursive, because the live directory has subdirectories. */
@@ -93,6 +76,23 @@ const MINUTE = 60_000;
 function withRig(body: (r: Rig) => void) {
   const r = rig();
   try { body(r); } finally { rmSync(r.root, { recursive: true, force: true }); }
+}
+
+/** A live state directory shaped like the real one (files, a subdirectory), a copy path, a record path, and candidate modules. */
+function rig(): Rig {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "a11y-shadow-window-")));
+  const live = join(root, "live");
+  mkdirSync(join(live, READS_DIR), { recursive: true });
+  mkdirSync(join(live, "reviewer-absences"));
+  writeFileSync(join(live, "wake-ledger"), "line-1\n");
+  writeFileSync(join(live, "claim-stalls.json"), "{}\n");
+  writeFileSync(join(live, "reviewer-absences", "reviewer-7"), "absent\n");
+  const candidate = (name: keyof typeof CANDIDATES) => {
+    const path = join(root, `${name}.mjs`);
+    writeFileSync(path, CANDIDATES[name]);
+    return path;
+  };
+  return { root, live, copy: join(root, "copy"), record: join(root, "out", "diff.jsonl"), candidate };
 }
 
 test("one invocation appends exactly one record carrying the tick, both gates' orders and the difference", () => {

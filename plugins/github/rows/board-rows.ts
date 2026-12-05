@@ -6,7 +6,7 @@
 // where JSON is read.
 import type { RowsRun } from "../../../src/plugins/contracts/code-host-rows.ts";
 
-// --- the issues, paged to exhaustion (board-data) ---------------------------------------------------------------------------------------
+// --- the issues, paged to exhaustion (board-data)
 
 const ISSUES_QUERY = "query($owner:String!,$name:String!,$after:String){repository(owner:$owner,name:$name){"
   + "issues(first:100,after:$after){totalCount pageInfo{hasNextPage endCursor} nodes{number title state createdAt closedAt url "
@@ -25,7 +25,7 @@ export function allMilestonesOf({ repo, run }: { repo: string; run: RowsRun }): 
   return JSON.parse(run(["api", `repos/${repo}/milestones?state=all`]));
 }
 
-// --- the editions as Discussions (board-discussion) ------------------------------------------------------------------------------------
+// --- the editions as Discussions (board-discussion)
 
 const CATEGORIES = "query($owner:String!,$name:String!){ repository(owner:$owner,name:$name){ id "
   + "discussionCategories(first:50){ nodes{ id slug } } } }";
@@ -37,16 +37,16 @@ const CREATE = "mutation($repositoryId:ID!,$categoryId:ID!,$title:String!,$body:
 const UPDATE = "mutation($discussionId:ID!,$body:String!){ "
   + "updateDiscussion(input:{discussionId:$discussionId,body:$body}){ discussion{ url } } }";
 
+/** The repository and its Discussion categories (id and slug of each). */
+export function discussionCategoriesOf({ owner, name, run }: { owner: string; name: string; run: RowsRun }): any {
+  return graphql(run, CATEGORIES, { owner, name });
+}
+
 /** One GraphQL document and its variables, the response's `data`. THROWS on a refusal: a GraphQL error exits non-zero as well as a refused request, so a failed read is never an empty list of editions. */
 function graphql(run: RowsRun, query: string, vars: Record<string, string>): any {
   const args = ["api", "graphql", "-f", `query=${query}`];
   for (const [key, value] of Object.entries(vars)) args.push("-f", `${key}=${value}`);
   return JSON.parse(run(args)).data;
-}
-
-/** The repository and its Discussion categories (id and slug of each). */
-export function discussionCategoriesOf({ owner, name, run }: { owner: string; name: string; run: RowsRun }): any {
-  return graphql(run, CATEGORIES, { owner, name });
 }
 
 /** The newest hundred Discussions of a category (id, title, url of each). */
@@ -64,7 +64,7 @@ export function updateDiscussion({ discussionId, body, run }: { discussionId: st
   return graphql(run, UPDATE, { discussionId, body });
 }
 
-// --- the PDF as a draft release (board-document) --------------------------------------------------------------------------------------
+// --- the PDF as a draft release (board-document)
 
 /** Whether the tag has a release, and if so whether it is a draft; `null` when there is none, or it cannot be read. */
 export function draftReleaseOf({ repo, tag, run }: { repo: string; tag: string; run: RowsRun }): { isDraft: boolean } | null {
@@ -85,7 +85,7 @@ export function uploadReleaseAsset({ repo, tag, file, run }: { repo: string; tag
   run(["release", "upload", tag, file, "--repo", repo, "--clobber"]);
 }
 
-// --- the rows listed, the window of rows touched, the editions posted (board-report, board-summary-check, board-truth-audit) ---------------
+// --- the rows listed, the window of rows touched, the editions posted (board-report, board-summary-check, board-truth-audit)
 
 /** The newest `limit` rows of `repo` in `state` with the JSON fields `fields` names. THROWS when the read is refused or is not JSON. */
 export function rowsListedIn({ repo, state, limit, fields, run }: { repo: string; state: "open" | "closed"; limit: number; fields: string; run: RowsRun }): any[] {
@@ -116,7 +116,7 @@ export function commentBodiesOfIssue({ repo, number, run }: { repo: string; numb
   return JSON.parse(run(["issue", "view", String(number), "--repo", repo, "--json", "comments"])).comments.map((comment: { body: string }) => comment.body);
 }
 
-// --- the schedule's liveness (board-schedule-liveness) ------------------------------------------------------------------------------
+// --- the schedule's liveness (board-schedule-liveness)
 
 /** The newest `limit` runs of a workflow with the JSON fields `fields` names. THROWS when the read is refused or is not JSON. */
 export function workflowRunListOf({ repo, workflow, fields, limit, run }: { repo: string; workflow: string; fields: string; limit: number; run: RowsRun }): any[] {
@@ -128,7 +128,7 @@ export function workflowCreatedAtOf({ repo, workflow, run }: { repo: string; wor
   return JSON.parse(run(["api", `repos/${repo}/actions/workflows/${workflow}`])).created_at ?? null;
 }
 
-// --- the board's items (board-snapshot, board-snapshot-scope) -----------------------------------------------------------------------------
+// --- the board's items (board-snapshot, board-snapshot-scope)
 
 const ITEMS_QUERY = `
   query($owner: String!, $number: Int!, $cursor: String) {
@@ -212,7 +212,7 @@ export function touchedItemTextOf({ owner, repo, project, issue, run }: { owner:
   return run(["api", "graphql", "-f", `query=${TOUCHED_ITEM_QUERY}`, "-f", `owner=${owner}`, "-f", `name=${repo.split("/")[1]}`, "-F", `project=${project}`, "-F", `issue=${issue}`]);
 }
 
-// --- the truth audit (board-truth-audit) --------------------------------------------------------------------------------------------
+// --- the truth audit (board-truth-audit)
 
 const ROADMAP_FIELD = "Roadmap";
 const ROADMAP_ITEMS_ASKED = 20;
@@ -243,15 +243,15 @@ export function headedCommentIdsText({ repo, row, since, heading, run }: { repo:
   return run(["api", "--paginate", `repos/${repo}/issues/${row}/comments?per_page=100&since=${since}`, "--jq", `.[] | select(.body | startswith("${heading}")) | .id`]);
 }
 
-/** Parses the one-JSON-object-per-line output `--paginate` prints for a `--jq` that emits objects. */
-function jsonLines(text: string): any[] {
-  return text.split("\n").filter((line) => line.trim() !== "").map((line) => JSON.parse(line));
-}
-
 /** Every comment of `repo` since `since` by a login that starts with `loginPrefix`, as `{ number, author: { login }, body, createdAt, url }`: paged REST on the core pool. */
 export function orgCommentsSinceOf({ repo, since, loginPrefix, run }: { repo: string; since: string; loginPrefix: string; run: RowsRun }): any[] {
   return jsonLines(run(["api", "--paginate", `repos/${repo}/issues/comments?since=${since}&per_page=100`, "--jq", `.[] | select(.user.login | startswith(${JSON.stringify(loginPrefix)}))
       | {number: (.issue_url | split("/") | last | tonumber), author: {login: .user.login}, body: .body, createdAt: .created_at, url: .html_url}`]));
+}
+
+/** Parses the one-JSON-object-per-line output `--paginate` prints for a `--jq` that emits objects. */
+function jsonLines(text: string): any[] {
+  return text.split("\n").filter((line) => line.trim() !== "").map((line) => JSON.parse(line));
 }
 
 /** Every issue of `repo` (pull requests left out) updated since `since`, as `{ number, state, author, createdAt, text }` with the title and body as one text. */

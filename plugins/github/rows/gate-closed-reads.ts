@@ -9,31 +9,19 @@ import type { AimedRun, ClosedLabelledRow, CodeHostRows, RowsReadHelpers, RowsRu
 type ClosedClaimedRead = ReturnType<CodeHostRows["closedClaimedRowsOf"]>[number];
 import { readUnlessRefused } from "./rows-by-label.ts";
 
-/** A REST answer as JSON. An answer that is not JSON is a refusal, named as one (#948). */
-function json(text: string): any {
-  try {
-    return JSON.parse(text);
-  } catch (error) {
-    throw new Error(`its answer was not JSON (${String((error as Error)?.message ?? error).trim().split("\n")[0]})`);
+/**
+ * The rows among `numbers` that are CLOSED and still carry `claimLabel`, over REST (the GraphQL pool can run dry while REST's does not): each with its labels, the comments the claim record is read from and the pull
+ * requests that cross-reference it. `aim` is the repository the calls are aimed at when it is not the executor's own. THROWS when a read is refused or an answer is not JSON; a row `gh` answers 404 for is absent.
+ */
+export function closedClaimedRowsOf({ repo, aim, numbers, claimLabel, run }: { repo: string; aim?: string; numbers: number[]; claimLabel: string; run: AimedRun }): ClosedClaimedRead[] {
+  const api = (path: string, flags: string[] = []) => json(run(["api", ...flags, `repos/${repo}/${path}`], aim));
+  const rows: ClosedClaimedRead[] = [];
+  for (const number of numbers) {
+    const issue = absentIsNull(() => api(`issues/${number}`));
+    if (issue === null || issue.state !== "closed" || !issue.labels.some((l: { name: string }) => l.name === claimLabel)) continue;
+    rows.push({ number, labels: issue.labels, comments: commentsOf(api, number, issue.comments), closedByPullRequestsReferences: closingPullRequestsOf(api, number) });
   }
-}
-
-/** A row `gh` answers HTTP 404 for is an absent row, which is no claim (as GraphQL's `issue: null` was). Any other refusal is the whole read's. */
-function absentIsNull<T>(get: () => T): T | null {
-  try {
-    return get();
-  } catch (error) {
-    if (/HTTP 404/.test(String((error as { stderr?: unknown } | undefined)?.stderr ?? ""))) return null;
-    throw error;
-  }
-}
-
-/** The last 100 comments, as `comments(last: 100)` gave them. REST pages oldest first, so the last two pages (from the issue's own count) hold them. */
-function commentsOf(api: (path: string) => any, number: number, count: number) {
-  const last = Math.max(1, Math.ceil(count / 100));
-  const comments: any[] = [];
-  for (let page = Math.max(1, last - 1); page <= last; page++) comments.push(...api(`issues/${number}/comments?per_page=100&page=${page}`));
-  return comments.slice(-100).map((c) => ({ body: c.body, createdAt: c.created_at, author: { login: c.user?.login } }));
+  return rows;
 }
 
 /**
@@ -50,19 +38,31 @@ function closingPullRequestsOf(api: (path: string, flags?: string[]) => any, num
   return [...pulls.values()].slice(0, 5).map((pr) => ({ number: pr.number, headRefName: api(`pulls/${pr.number}`).head.ref, title: pr.title }));
 }
 
-/**
- * The rows among `numbers` that are CLOSED and still carry `claimLabel`, over REST (the GraphQL pool can run dry while REST's does not): each with its labels, the comments the claim record is read from and the pull
- * requests that cross-reference it. `aim` is the repository the calls are aimed at when it is not the executor's own. THROWS when a read is refused or an answer is not JSON; a row `gh` answers 404 for is absent.
- */
-export function closedClaimedRowsOf({ repo, aim, numbers, claimLabel, run }: { repo: string; aim?: string; numbers: number[]; claimLabel: string; run: AimedRun }): ClosedClaimedRead[] {
-  const api = (path: string, flags: string[] = []) => json(run(["api", ...flags, `repos/${repo}/${path}`], aim));
-  const rows: ClosedClaimedRead[] = [];
-  for (const number of numbers) {
-    const issue = absentIsNull(() => api(`issues/${number}`));
-    if (issue === null || issue.state !== "closed" || !issue.labels.some((l: { name: string }) => l.name === claimLabel)) continue;
-    rows.push({ number, labels: issue.labels, comments: commentsOf(api, number, issue.comments), closedByPullRequestsReferences: closingPullRequestsOf(api, number) });
+/** The last 100 comments, as `comments(last: 100)` gave them. REST pages oldest first, so the last two pages (from the issue's own count) hold them. */
+function commentsOf(api: (path: string) => any, number: number, count: number) {
+  const last = Math.max(1, Math.ceil(count / 100));
+  const comments: any[] = [];
+  for (let page = Math.max(1, last - 1); page <= last; page++) comments.push(...api(`issues/${number}/comments?per_page=100&page=${page}`));
+  return comments.slice(-100).map((c) => ({ body: c.body, createdAt: c.created_at, author: { login: c.user?.login } }));
+}
+
+/** A row `gh` answers HTTP 404 for is an absent row, which is no claim (as GraphQL's `issue: null` was). Any other refusal is the whole read's. */
+function absentIsNull<T>(get: () => T): T | null {
+  try {
+    return get();
+  } catch (error) {
+    if (/HTTP 404/.test(String((error as { stderr?: unknown } | undefined)?.stderr ?? ""))) return null;
+    throw error;
   }
-  return rows;
+}
+
+/** A REST answer as JSON. An answer that is not JSON is a refusal, named as one (#948). */
+function json(text: string): any {
+  try {
+    return JSON.parse(text);
+  } catch (error) {
+    throw new Error(`its answer was not JSON (${String((error as Error)?.message ?? error).trim().split("\n")[0]})`);
+  }
 }
 
 /** How many CLOSED rows of one kind each answer label is read for, newest update first (see the gate's note on the 500,000-node ceiling). */

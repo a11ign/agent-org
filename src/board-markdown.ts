@@ -28,19 +28,6 @@ const escape = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").rep
 /** @param {number} i */
 const SLOT = (i: number) => `§CODE${i}§`;
 
-/**
- * Inline: `code`, **bold**, *italic*, [text](url). Code first, so markup inside it stays literal.
- * @param {string} text
- */
-export function inline(text: string) {
-  const codes: string[] = [];
-  let s = escape(text).replace(/`([^`]+)`/g, (_, c) => SLOT(codes.push(c) - 1));
-  s = s.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
-  s = s.replace(/(^|[^*])\*([^*\n]+)\*/g, "$1<em>$2</em>");
-  s = s.replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<a href="$2">$1</a>');
-  return s.replace(/§CODE(\d+)§/g, (_, i) => `<code>${codes[Number(i)]}</code>`);
-}
-
 /** @param {string} row */
 const cells = (row: string) => row.replace(/^\||\|$/g, "").split("|").map((c) => c.trim());
 
@@ -72,6 +59,19 @@ const heading: BlockHandler = (lines, i) => {
   const m = /^(#{1,4})\s+(.*)$/.exec(lines[i]);
   return m ? [`<h${m[1].length}>${inline(m[2])}</h${m[1].length}>`, i + 1] : null;
 };
+
+/**
+ * Inline: `code`, **bold**, *italic*, [text](url). Code first, so markup inside it stays literal.
+ * @param {string} text
+ */
+export function inline(text: string) {
+  const codes: string[] = [];
+  let s = escape(text).replace(/`([^`]+)`/g, (_, c) => SLOT(codes.push(c) - 1));
+  s = s.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+  s = s.replace(/(^|[^*])\*([^*\n]+)\*/g, "$1<em>$2</em>");
+  s = s.replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<a href="$2">$1</a>');
+  return s.replace(/§CODE(\d+)§/g, (_, i) => `<code>${codes[Number(i)]}</code>`);
+}
 
 const table: BlockHandler = (lines, i) => {
   if (!/^\|/.test(lines[i]) || !/^\|[\s:|-]+\|?\s*$/.test(lines[i + 1] ?? "")) return null;

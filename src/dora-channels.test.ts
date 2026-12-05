@@ -36,6 +36,8 @@ const WORLD = {
   notes: { "1.0.0": notes("2026-10-01T06:00:00Z"), "1.1.0": notes("2026-10-03T01:00:00Z"), "1.2.0": notes() },
 };
 
+const measure = (promotions: unknown, repository: Any = WIDGETS, extra: { releases?: unknown[]; calls?: string[] } = {}) =>
+  measureRepository(repository, readersOf({ promotions, ...extra }), NOW) as Any;
 function readersOf(options: { releases?: unknown[]; promotions?: unknown; calls?: string[] }) {
   return {
     releases: () => options.releases ?? VERSIONS,
@@ -49,8 +51,6 @@ function readersOf(options: { releases?: unknown[]; promotions?: unknown; calls?
     } }),
   } as Any;
 }
-const measure = (promotions: unknown, repository: Any = WIDGETS, extra: { releases?: unknown[]; calls?: string[] } = {}) =>
-  measureRepository(repository, readersOf({ promotions, ...extra }), NOW) as Any;
 
 test("(1) next to latest: promoted versions at the wait the record gives, the unpromoted one at its CURRENT age", () => {
   const { promotionLeadTime } = measure(WORLD);

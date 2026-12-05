@@ -33,19 +33,6 @@ export type FailingJob = Readonly<{ name: string; detailsUrl: string | null; lin
 /** What a request is built from for a red group. */
 export type RedGroupFacts = Readonly<{ team: string; repository: string; url: string; headRefName: string; group: string; head: string; jobs: readonly FailingJob[] }>;
 
-/**
- * The changelog of a major: the first changelog or releases link on github.com in the pull request's body, else the package's own releases page when its name is an Actions repository (`owner/repo`), else its page on the registry
- * the bot's branch names. The body is searched, never copied. PURE.
- */
-export function changelogOf({ body, update, repository }: Readonly<{ body: string; update: MajorUpdate; repository: string }>): string {
-  const linked = CHANGELOG_LINK.exec(body)?.[0];
-  if (linked !== undefined) return linked;
-  if (update.ecosystem === "github_actions") return `https://github.com/${update.package.split("/").slice(0, 2).join("/")}/releases`;
-  if (update.ecosystem === "pip") return `https://pypi.org/project/${update.package}/#history`;
-  if (update.ecosystem === "npm_and_yarn") return `https://www.npmjs.com/package/${update.package}?activeTab=versions`;
-  return `https://github.com/${repository}/pulls?q=${encodeURIComponent(`is:pr "${update.package}"`)}`;
-}
-
 /** One line of outside text as a quotable one: no control characters, no backtick that could end a fence or an inline span, cut to {@link MAX_LINE_CHARS}. PURE. Takes one argument only, so `lines.map(quotable)` cuts nothing short. */
 export const quotable = (line: string): string => quotableWithin(line, MAX_LINE_CHARS);
 
@@ -88,12 +75,17 @@ Make the code changes this major needs on the Dependabot branch, or replace the 
 `;
 }
 
-/** The lines of one failing job, as the request quotes them: the job named, and its error lines in a fence, or the words that its log could not be read. PURE. */
-function jobText(job: FailingJob): string {
-  const name = quotable(job.name);
-  const lines = job.lines.slice(-MAX_LINES).map(quotable).filter((line) => line !== "");
-  if (lines.length === 0) return `- \`${name}\`: no error lines could be read from its log.`;
-  return `- \`${name}\`, its last error lines:\n\n  \`\`\`text\n${lines.map((line) => `  ${line}`).join("\n")}\n  \`\`\``;
+/**
+ * The changelog of a major: the first changelog or releases link on github.com in the pull request's body, else the package's own releases page when its name is an Actions repository (`owner/repo`), else its page on the registry
+ * the bot's branch names. The body is searched, never copied. PURE.
+ */
+export function changelogOf({ body, update, repository }: Readonly<{ body: string; update: MajorUpdate; repository: string }>): string {
+  const linked = CHANGELOG_LINK.exec(body)?.[0];
+  if (linked !== undefined) return linked;
+  if (update.ecosystem === "github_actions") return `https://github.com/${update.package.split("/").slice(0, 2).join("/")}/releases`;
+  if (update.ecosystem === "pip") return `https://pypi.org/project/${update.package}/#history`;
+  if (update.ecosystem === "npm_and_yarn") return `https://www.npmjs.com/package/${update.package}?activeTab=versions`;
+  return `https://github.com/${repository}/pulls?q=${encodeURIComponent(`is:pr "${update.package}"`)}`;
 }
 
 /** The request for a group of patch and minor updates whose \`gate\` stayed red after a rerun. It names each failing job and its error lines, quoted as data. PURE. */
@@ -127,4 +119,12 @@ Find why the group fails and fix the cause on the Dependabot branch, or split th
 - Given review is done, when the work ends, then the Dependabot pull request is merged, or a pull request of yours that supersedes it is, and the Dependabot one is closed.
 `;
   return text.length <= WRITER_REQUEST_CHARS ? text : `${text.slice(0, WRITER_REQUEST_CHARS - 40)}\n\n(the request was cut short)\n`;
+}
+
+/** The lines of one failing job, as the request quotes them: the job named, and its error lines in a fence, or the words that its log could not be read. PURE. */
+function jobText(job: FailingJob): string {
+  const name = quotable(job.name);
+  const lines = job.lines.slice(-MAX_LINES).map(quotable).filter((line) => line !== "");
+  if (lines.length === 0) return `- \`${name}\`: no error lines could be read from its log.`;
+  return `- \`${name}\`, its last error lines:\n\n  \`\`\`text\n${lines.map((line) => `  ${line}`).join("\n")}\n  \`\`\``;
 }

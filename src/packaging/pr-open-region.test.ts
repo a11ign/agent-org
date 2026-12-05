@@ -86,7 +86,7 @@ const CREATE_ONLY = (sent: string[][]) => sent.map((args) => args.slice(0, 2));
 const IN_REGION = ["packages/agent-org/src/pr-open.ts", "packages/lab/src/packaging/pr-open-region.test.ts"];
 const ROW = { 2417: regionBody(IN_REGION) };
 
-// --- done-when 1: a diff outside the Region is REFUSED, and the refusal is the whole answer ---------------------
+// --- done-when 1: a diff outside the Region is REFUSED, and the refusal is the whole answer
 
 test("#2417 done-when 1: a path outside the Region is REFUSED, naming the path, the Region, the escape's exact spelling "
   + "and the exempt set -- and nothing is sent, and no Acceptance command runs", () => {
@@ -114,7 +114,7 @@ test("#2417: `edit` is checked as `create` is, so a body edit that adds the line
   assert.deepEqual(CREATE_ONLY(cleared.sent), [["fake-pull-write", "edit"]]);
 });
 
-// --- done-when 2: the escape clears EXACTLY the path it names -------------------------------------------------
+// --- done-when 2: the escape clears EXACTLY the path it names
 
 const OUT = ["docs/a.md", "docs/b.md"];
 
@@ -155,7 +155,7 @@ test("#2417: a line that names the escape and misses its shape is REPORTED as ig
     { declared: [{ path: "a", reason: "b" }], malformed: ["Outside-Region: c - d"] });
 });
 
-// --- done-when 3: the guard's green states are reachable ------------------------------------------------------
+// --- done-when 3: the guard's green states are reachable
 
 test("#2417 done-when 3 (positive control): a diff touching only in-Region paths PASSES, and says what it read", () => {
   const r = drive(create(prBody("Closes #2417")), { rows: ROW, changed: IN_REGION });
@@ -179,7 +179,7 @@ test("#2417: exemption is by path, not by resemblance -- a neighbouring lockfile
   }
 });
 
-// --- done-when 4: the exempt set is a named constant, and the measured occurrences replay -----------------------
+// --- done-when 4: the exempt set is a named constant, and the measured occurrences replay
 
 test("#2417 done-when 4: the exempt set is ONE named constant and every entry carries a reason", () => {
   assert.equal(REGION_EXEMPT.length, 4, "the lockfile, generated output and changesets the ruling names, and each pull request's own `.acceptance/` file (ADR 0044)");
@@ -240,7 +240,7 @@ testEach("#2417 REPLAY, #2253 at a308b8b6 (refused by both reviewers): `docs/ope
   assert.equal(cleared.code, 0, c.clearedMessage ?? cleared.err);
 });
 
-// --- done-when 5, and the three decisions the row took --------------------------------------------------------
+// --- done-when 5, and the three decisions the row took
 
 test("#2417 done-when 5: the Region is read through `region-paths.ts`, so its forms are honoured (a directory "
   + "entry, a fenced path with no extension) and no second parser exists in pr-open", () => {
@@ -305,7 +305,7 @@ test("#2417 WIRING: the shipped entry hands `main` the real row reader, and `mai
   assert.ok(row > 0 && PR_OPEN_SOURCE.indexOf("regionStep(body", row) > row, "and for a row they are the region step (A11-74 moved it out of main)");
 });
 
-// --- #3083: a row that STATES its repository is read in that repository's tree -------------------------------------
+// --- #3083: a row that STATES its repository is read in that repository's tree
 
 /** The row #3078 and #3083 were filed as: the Region spelled bare, and a sentence saying whose root the paths are relative to. */
 const AGENT_ORG_ROW_PATHS = ["src/row-file.ts", "src/packaging/pr-open-region.test.ts"];
@@ -352,7 +352,7 @@ test("#3083 WIRING: the sentence is read by the one `statedRepository` in row-fi
   assert.doesNotMatch(PR_OPEN_SOURCE, /repository is\\s/i, "no second reading of the sentence");
 });
 
-// --- #1182: a bare Region path of a row QUALIFIED to another repository is read in that repository's tree -----------------------------
+// --- #1182: a bare Region path of a row QUALIFIED to another repository is read in that repository's tree
 
 const CLOSES_1182 = prBody("Closes a11ign/agent-org#805");
 const ROW_805 = regionBody(AGENT_ORG_ROW_PATHS);
@@ -386,7 +386,7 @@ test("#1182: a row of the home repository is still the first repository's, so it
   assert.match(r.err, /2 path\(s\) changed outside/);
 });
 
-// --- #3149: the refusal names `--repo` when this checkout is another repository of the project, and `(new)` is a note ----------------
+// --- #3149: the refusal names `--repo` when this checkout is another repository of the project, and `(new)` is a note
 
 const AGENT_ORG_ORIGINS = ["https://github.com/a11ign/agent-org", "https://github.com/a11ign/agent-org.git", "git@github.com:a11ign/agent-org.git\n"];
 const PREFIXED_PATHS = ["agent-org:src/row-file.ts", "agent-org:src/packaging/pr-open-region.test.ts"];

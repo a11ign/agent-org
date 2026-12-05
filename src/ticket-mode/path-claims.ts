@@ -29,26 +29,19 @@ export type HeldClaim = Readonly<{ key: string; state: string; paths: readonly s
 /** A directory a plan claims that other tickets also write into, and what each of them holds inside it. */
 export type FolderClaimMiss = Readonly<{ folder: string; holders: readonly Readonly<{ key: string; paths: readonly string[] }>[] }>;
 
-/** The repository of a prefixed path, and the path inside it. */
-function split(path: string): readonly [string, string] {
-  const cut = path.indexOf(":");
-  return [path.slice(0, cut), path.slice(cut + 1)];
-}
-
 /** Whether a prefixed path counts: it names something, and it is not the scaffolding every ticket writes under a name of its own (the board's overlap wait ignores the same ones). */
 const counts = (path: string): boolean => {
   const [, inRepo] = split(path);
   return inRepo !== "" && !SCAFFOLD_DIRS.some((dir) => inRepo.startsWith(dir));
 };
 
-const isFolder = (path: string): boolean => path.endsWith("/");
-
-/** Whether `held` is `folder` or lies inside it, in the same repository. */
-function within(folder: string, held: string): boolean {
-  const [repo, inFolder] = split(folder);
-  const [heldRepo, inHeld] = split(held);
-  return repo === heldRepo && inHeld.startsWith(inFolder);
+/** The repository of a prefixed path, and the path inside it. */
+function split(path: string): readonly [string, string] {
+  const cut = path.indexOf(":");
+  return [path.slice(0, cut), path.slice(cut + 1)];
 }
+
+const isFolder = (path: string): boolean => path.endsWith("/");
 
 /**
  * Each directory of `planPaths` that other tickets in `claims` also write into: for every held path that is the directory or lies inside it, in the same repository. A directory nobody else holds anything in is not a
@@ -65,6 +58,13 @@ export function folderClaimMisses(planPaths: readonly string[], claims: readonly
   });
 }
 
+/** Whether `held` is `folder` or lies inside it, in the same repository. */
+function within(folder: string, held: string): boolean {
+  const [repo, inFolder] = split(folder);
+  const [heldRepo, inHeld] = split(held);
+  return repo === heldRepo && inHeld.startsWith(inFolder);
+}
+
 /** The paths a plan's text claims: every `## Paths` bullet and every step section's bullets, each once. PURE. */
 export function planClaimPaths(plan: string): string[] {
   return [...new Set([...parsePaths(plan), ...Object.values(stepPathsOf(plan)).flat()])];
@@ -74,16 +74,9 @@ const quote = (text: string): string => `\`${text}\``;
 const inRepo = (path: string): string => split(path)[1];
 const listed = (items: readonly string[]): string => new Intl.ListFormat("en", { style: "long", type: "conjunction" }).format(items);
 
-/** The words for one directory: who else writes into it, with their paths, and the narrower forms to claim. */
-function missAsk({ folder, holders }: FolderClaimMiss): string {
-  const who = holders.map(({ key, paths }) => `${key} (${paths.map((path) => quote(inRepo(path))).join(", ")})`);
-  const own = quote(`${inRepo(folder)}<feature>/`);
-  return `${quote(folder)} is a folder ${listed(who)} also ${holders.length === 1 ? "writes" : "write"} into. Claim the files this ticket writes there, or a folder of its own such as ${own}, instead.`;
-}
-
-/** What the board and the hook say to a planner whose plan claims a folder other tickets write into: each folder, who else writes in it and where, and the narrower forms. PURE. */
-export function folderClaimAsk(misses: readonly FolderClaimMiss[]): string {
-  return misses.map(missAsk).join(" ");
+/** The reason the board refuses a plan that still claims such a folder after the stop hook's one automatic retry (`claims-retried.json`) asked the planner to narrow it: it says that retry was made. PURE. */
+export function folderClaimRetriedRefusal(misses: readonly FolderClaimMiss[]): string {
+  return `${folderClaimRefusal(misses)} One automatic retry was made, asking for narrower paths, and the plan still claims ${listed(misses.map(({ folder }) => quote(folder)))}`;
 }
 
 /** The reason the board refuses a plan that claimed such a folder. PURE. */
@@ -91,9 +84,16 @@ export function folderClaimRefusal(misses: readonly FolderClaimMiss[]): string {
   return `the plan claims a folder that other queued or running tickets also write into. ${folderClaimAsk(misses)}`;
 }
 
-/** The reason the board refuses a plan that still claims such a folder after the stop hook's one automatic retry (`claims-retried.json`) asked the planner to narrow it: it says that retry was made. PURE. */
-export function folderClaimRetriedRefusal(misses: readonly FolderClaimMiss[]): string {
-  return `${folderClaimRefusal(misses)} One automatic retry was made, asking for narrower paths, and the plan still claims ${listed(misses.map(({ folder }) => quote(folder)))}`;
+/** What the board and the hook say to a planner whose plan claims a folder other tickets write into: each folder, who else writes in it and where, and the narrower forms. PURE. */
+export function folderClaimAsk(misses: readonly FolderClaimMiss[]): string {
+  return misses.map(missAsk).join(" ");
+}
+
+/** The words for one directory: who else writes into it, with their paths, and the narrower forms to claim. */
+function missAsk({ folder, holders }: FolderClaimMiss): string {
+  const who = holders.map(({ key, paths }) => `${key} (${paths.map((path) => quote(inRepo(path))).join(", ")})`);
+  const own = quote(`${inRepo(folder)}<feature>/`);
+  return `${quote(folder)} is a folder ${listed(who)} also ${holders.length === 1 ? "writes" : "write"} into. Claim the files this ticket writes there, or a folder of its own such as ${own}, instead.`;
 }
 
 /**
@@ -113,6 +113,15 @@ export function claimsText(claims: readonly HeldClaim[]): string {
   }).join("\n\n");
 }
 
+/**
+ * What the other tickets of a batch hold from `key`'s side, as claims: each sibling's plan paths, unless `order` (the batch's `order.json`, null when there is none yet) sequences it with `key`, since a ticket that
+ * waits for another is not run beside it. PURE.
+ */
+export function siblingClaims(key: string, plans: readonly Readonly<{ key: string; paths: readonly string[] }>[], order: Order | null): HeldClaim[] {
+  return plans.filter((plan) => plan.key !== key && plan.paths.length > 0 && !(order !== null && sequenced(order, key, plan.key)))
+    .map((plan) => ({ key: plan.key, state: "planned in this batch", paths: plan.paths }));
+}
+
 /** Whether the batch's order sequences `a` and `b` on purpose: one is `after` the other, directly or through the tickets between them. */
 function sequenced(order: Order, a: string, b: string): boolean {
   const reaches = (from: string, to: string): boolean => {
@@ -128,15 +137,6 @@ function sequenced(order: Order, a: string, b: string): boolean {
     return false;
   };
   return reaches(a, b) || reaches(b, a);
-}
-
-/**
- * What the other tickets of a batch hold from `key`'s side, as claims: each sibling's plan paths, unless `order` (the batch's `order.json`, null when there is none yet) sequences it with `key`, since a ticket that
- * waits for another is not run beside it. PURE.
- */
-export function siblingClaims(key: string, plans: readonly Readonly<{ key: string; paths: readonly string[] }>[], order: Order | null): HeldClaim[] {
-  return plans.filter((plan) => plan.key !== key && plan.paths.length > 0 && !(order !== null && sequenced(order, key, plan.key)))
-    .map((plan) => ({ key: plan.key, state: "planned in this batch", paths: plan.paths }));
 }
 
 /** The text of `claims-given.json` as a list of held claims, or null when it is not one. PURE. */

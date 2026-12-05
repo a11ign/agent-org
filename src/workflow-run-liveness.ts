@@ -46,6 +46,40 @@ import { rows } from "./plugins/rows.ts";
 
 export const EXIT = { TESTED: 0, NOT_TESTED: 1, CANNOT_TELL: 2 };
 
+function main() {
+  const KNOWN_FLAGS = ["--sha"];
+  refuseUnknownFlags(KNOWN_FLAGS, { entry: import.meta.url, command: "node packages/agent-org/src/workflow-run-liveness.ts" });
+  const sha = flagValue(process.argv, "sha") ?? process.env.GITHUB_SHA;
+  if (!sha) {
+    console.error("Usage: node packages/agent-org/src/workflow-run-liveness.ts --sha=<commit>\n"
+      + "Answers whether the pull request that produced this commit was actually tested before it reached\n"
+      + "main, by reading its check RUNS rather than `mergeStateStatus`. Defaults to $GITHUB_SHA.");
+    process.exit(EXIT.CANNOT_TELL);
+  }
+
+  const verdict = commitLiveness(facts(sha));
+  const short = sha.slice(0, 10);
+  if (verdict.code === EXIT.TESTED) {
+    console.log(`${short} (#${verdict.pr}) is tested: every required context present and concluded before `
+      + "it reached main.");
+  } else {
+    console.error(`${verdict.code === EXIT.NOT_TESTED ? "NOT TESTED" : "CANNOT TELL"} — ${short}:\n`
+      + verdict.reasons.map((r) => `- ${r}`).join("\n"));
+  }
+  process.exit(verdict.code);
+}
+
+function facts(sha: string) {
+  const pulls = lookupAssociatedPulls(sha);
+  const required = lookupRequiredContexts();
+  // The PR's own HEAD sha is what actually ran checks -- the merge/squash commit that landed on `main`
+  // is a NEW sha `ci.yml` never triggers on directly (it is `pull_request`/`merge_group` only, by design:
+  // "a check that runs after a merge cannot stop it"). Looking up runs for `sha` itself would report
+  // NOT_TESTED for every commit that ever reaches `main` through this repo's own intended flow.
+  const runs = pulls && pulls.length > 0 ? lookupCheckRuns(latestPull(pulls).headRefOid) : null;
+  return { sha, pulls, required, runs };
+}
+
 /**
  * A commit CAN be attributed to more than one pull request (a revert re-lands an earlier PR's diff, for
  * one) -- the most recently OPENED one is the one that actually produced this specific push, so it is the
@@ -54,6 +88,11 @@ export const EXIT = { TESTED: 0, NOT_TESTED: 1, CANNOT_TELL: 2 };
  */
 function latestPull(pulls: { number: number; headRefOid: string; }[]) {
   return pulls.reduce((latest, candidate) => (candidate.number > latest.number ? candidate : latest));
+}
+
+/** Every pull request GitHub associates with a commit, or `null` if the lookup failed. */
+function lookupAssociatedPulls(sha: string) {
+  return lookup(() => rows().commitAssociatedPullsOf({ repo: REPO, sha, run: gh }));
 }
 
 /**
@@ -100,45 +139,6 @@ export function commitLiveness({ sha, pulls, required, runs }: {
   const reasons = checkReasons({ headRefOid: sha }, required, runs)
     .map((reason) => `${reason} (pull request #${pr.number})`);
   return { code: reasons.length > 0 ? EXIT.NOT_TESTED : EXIT.TESTED, pr: pr.number, reasons };
-}
-
-/** Every pull request GitHub associates with a commit, or `null` if the lookup failed. */
-function lookupAssociatedPulls(sha: string) {
-  return lookup(() => rows().commitAssociatedPullsOf({ repo: REPO, sha, run: gh }));
-}
-
-function facts(sha: string) {
-  const pulls = lookupAssociatedPulls(sha);
-  const required = lookupRequiredContexts();
-  // The PR's own HEAD sha is what actually ran checks -- the merge/squash commit that landed on `main`
-  // is a NEW sha `ci.yml` never triggers on directly (it is `pull_request`/`merge_group` only, by design:
-  // "a check that runs after a merge cannot stop it"). Looking up runs for `sha` itself would report
-  // NOT_TESTED for every commit that ever reaches `main` through this repo's own intended flow.
-  const runs = pulls && pulls.length > 0 ? lookupCheckRuns(latestPull(pulls).headRefOid) : null;
-  return { sha, pulls, required, runs };
-}
-
-function main() {
-  const KNOWN_FLAGS = ["--sha"];
-  refuseUnknownFlags(KNOWN_FLAGS, { entry: import.meta.url, command: "node packages/agent-org/src/workflow-run-liveness.ts" });
-  const sha = flagValue(process.argv, "sha") ?? process.env.GITHUB_SHA;
-  if (!sha) {
-    console.error("Usage: node packages/agent-org/src/workflow-run-liveness.ts --sha=<commit>\n"
-      + "Answers whether the pull request that produced this commit was actually tested before it reached\n"
-      + "main, by reading its check RUNS rather than `mergeStateStatus`. Defaults to $GITHUB_SHA.");
-    process.exit(EXIT.CANNOT_TELL);
-  }
-
-  const verdict = commitLiveness(facts(sha));
-  const short = sha.slice(0, 10);
-  if (verdict.code === EXIT.TESTED) {
-    console.log(`${short} (#${verdict.pr}) is tested: every required context present and concluded before `
-      + "it reached main.");
-  } else {
-    console.error(`${verdict.code === EXIT.NOT_TESTED ? "NOT TESTED" : "CANNOT TELL"} — ${short}:\n`
-      + verdict.reasons.map((r) => `- ${r}`).join("\n"));
-  }
-  process.exit(verdict.code);
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ? realpathSync(process.argv[1]) : "").href) main();

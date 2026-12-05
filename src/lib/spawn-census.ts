@@ -19,25 +19,6 @@ import { promisify } from "node:util";
 const CLOCK_TICKS_PER_SECOND = 100;
 const MS_PER_SECOND = 1000;
 
-/**
- * CPU this process's CHILDREN used, in ms, from the `cutime` and `cstime` fields of `/proc/self/stat` -- which count every child this process has waited
- * for, and each of those counts the ones it waited for. `process.cpuUsage()` cannot say it: it is this process alone, and systemd's `CPU:` figure,
- * which the row's table quotes, is the whole tree. Reading the two against each other is how "starved" is told from "waiting".
- *
- * The command name is field 2 and may hold spaces and brackets, so the fields are counted from the LAST `)`. `NaN` (`null` in the line) when the
- * file is unreadable: an unknown CPU is not zero CPU.
- */
-export function childrenCpuMs(readStat: () => string = () => readFileSync("/proc/self/stat", "utf8")): number {
-  try {
-    const stat = readStat();
-    const afterName = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
-    const [cutimeAt, cstimeAt] = [13, 14]; // fields 16 and 17 of proc(5); `afterName` starts at field 3
-    return (Number(afterName[cutimeAt]) + Number(afterName[cstimeAt])) * (MS_PER_SECOND / CLOCK_TICKS_PER_SECOND);
-  } catch {
-    return Number.NaN;
-  }
-}
-
 /** Where each process of the tick appends its lines. Set by the tick, inherited by every child it starts. */
 export const CENSUS_ENV = "AGENT_ORG_TICK_CENSUS";
 
@@ -72,50 +53,6 @@ const INSTALLED = Symbol.for("agent-org.spawn-census.installed");
 const tail = (arg: unknown): string => String(arg).length > ARG_CHARS ? `…${String(arg).slice(-ARG_CHARS)}` : String(arg);
 
 /**
- * The repository a `gh` call was aimed at. The gate aims by `GH_REPO` in the spawn's `env` and not by an argument, so without it nine
- * `gh pr list --state open` lines look identical and the census cannot say whether they read nine repositories or one nine times
- * (the 2026-10-05 reading, a11ign/a11ign#3566). The options object is the last non-array object among the arguments.
- */
-function aimedRepo(args: unknown[]): string | undefined {
-  const options = (args.filter((arg) => arg !== null && typeof arg === "object" && !Array.isArray(arg)).at(-1) as any);
-  const repo = options?.env?.GH_REPO;
-  return typeof repo === "string" && repo !== "" ? repo : undefined;
-}
-
-/**
- * What a `gh`, `git` or `herdr` call DID, by its first words that are not options (two for `gh` and `herdr`, one for `git`): `pr list`, `issue view`, `api repos/<owner>/<repo>/issues/#/timeline`.
- * A path segment that is only digits is `#` and a query string is dropped, so an issue number does not make every call its own name -- that is
- * what a count by subcommand is for, and the line's per-command total cannot say which of 66 `gh` calls took the 50 s (a11ign/a11ign#3566).
- * `undefined` for any other program, and for a call with only options.
- */
-function subcommandOf(cmd: string, words: unknown[]): string | undefined {
-  const wanted = (SUBCOMMAND_WORDS as Record<string, number>)[cmd];
-  if (wanted === undefined) return undefined;
-  const named: string[] = [];
-  for (let at = 0; at < words.length && named.length < wanted; at += 1) {
-    const word = String(words[at]);
-    if (VALUE_OPTIONS.has(word)) at += 1;
-    else if (!word.startsWith("-")) named.push(word.split("?")[0].replace(/(?<=^|\/)\d+(?=\/|$)/g, "#"));
-  }
-  return named.length === 0 ? undefined : named.join(" ");
-}
-
-/**
- * What ran, as `{ cmd, line }`: `cmd` is the program's basename (`gh`, `git`, `herdr`, `node`) and `line` the program plus its arguments, cut.
- * `execSync` hands over one string, whose first word is the program and the rest its arguments. A `gh` aimed by `GH_REPO` also carries `repo`;
- * a `gh`, `git` or `herdr` also carries `sub`, the subcommand.
- *   @param [options] the spawn's options, where `env.GH_REPO` aims a `gh` call
- */
-export function describeSpawn(file: string, argv: unknown, options?: unknown): { cmd: string; line: string; repo?: string; sub?: string; } {
-  const [program = "", ...inline] = String(file).trim().split(/\s+/);
-  const cmd = basename(program);
-  const words = Array.isArray(argv) ? argv : inline;
-  const repo = cmd === "gh" ? aimedRepo([argv, options]) : undefined;
-  const sub = subcommandOf(cmd, words);
-  return { cmd, line: [cmd, ...words.map(tail)].join(" ").slice(0, LINE_CHARS), ...(repo === undefined ? {} : { repo }), ...(sub === undefined ? {} : { sub }) };
-}
-
-/**
  * The phase the tick is in, kept on `globalThis` for the reason the install mark is: this file can be loaded twice under two URLs, and the setter
  * the tick calls must be the one the patched spawns read. Only this process's own spawns see it; a child's census (the gate's, the wake's) is another
  * process and records no phase.
@@ -125,47 +62,6 @@ const PHASE = Symbol.for("agent-org.spawn-census.phase");
 /** @param name the phase now running, or `undefined` when none is */
 export function setCensusPhase(name: string | undefined) {
   (globalThis as any)[PHASE] = name;
-}
-
-export function currentCensusPhase(): string | undefined {
-  return (globalThis as any)[PHASE];
-}
-
-/** The phase field of a record: absent outside every phase, so an unattributed call is never filed under an empty name. */
-function phaseField(): { phase?: string; } {
-  const phase = currentCensusPhase();
-  return phase === undefined ? {} : { phase };
-}
-
-function appendRecord(path: string, entry: object) {
-  try {
-    appendFileSync(path, `${JSON.stringify(entry)}\n`);
-  } catch (error) {
-    process.stderr.write(`SPAWN CENSUS NOT RECORDED at ${path}: ${String((error as any)?.message ?? error)}\n`);
-  }
-}
-
-/**
- * `original` wrapped so each call leaves one untimed line first. Untimed: the call returns before the child does.
- */
-function countedBefore(path: string, original: Function) {
-  return function (...args: any[]) {
-    appendRecord(path, { ...describeSpawn(args[0], args[1], args[2]), ...phaseField(), ms: null, pid: process.pid });
-    // @ts-ignore -- `this` is whatever the caller bound, passed through untouched
-    return original.apply(this, args);
-  };
-}
-
-/**
- * `execFile` carries its own `util.promisify.custom`, which is what makes `promisify(execFile)` resolve `{ stdout, stderr }`. A wrapper
- * without it falls back to the generic promisify and resolves a bare string, so callers destructuring the result silently get `undefined`
- * (ceo's review of agent-org#208). Node's custom function starts the child through its own internal `execFile`, not the patched one, so it is
- * counted here rather than relied on to reach the wrapper. (`exec` needs none of this: it is not wrapped, and reaches the patched `execFile`.)
- */
-function carryPromisified(original: any, wrapper: any, path: string) {
-  const custom = original[promisify.custom];
-  if (typeof custom !== "function") return;
-  wrapper[promisify.custom] = countedBefore(path, custom);
 }
 
 /**
@@ -204,6 +100,110 @@ export function installSpawnCensus(path: string) {
   syncBuiltinESMExports();
 }
 
+function appendRecord(path: string, entry: object) {
+  try {
+    appendFileSync(path, `${JSON.stringify(entry)}\n`);
+  } catch (error) {
+    process.stderr.write(`SPAWN CENSUS NOT RECORDED at ${path}: ${String((error as any)?.message ?? error)}\n`);
+  }
+}
+
+/** The phase field of a record: absent outside every phase, so an unattributed call is never filed under an empty name. */
+function phaseField(): { phase?: string; } {
+  const phase = currentCensusPhase();
+  return phase === undefined ? {} : { phase };
+}
+
+export function currentCensusPhase(): string | undefined {
+  return (globalThis as any)[PHASE];
+}
+
+/**
+ * What ran, as `{ cmd, line }`: `cmd` is the program's basename (`gh`, `git`, `herdr`, `node`) and `line` the program plus its arguments, cut.
+ * `execSync` hands over one string, whose first word is the program and the rest its arguments. A `gh` aimed by `GH_REPO` also carries `repo`;
+ * a `gh`, `git` or `herdr` also carries `sub`, the subcommand.
+ *   @param [options] the spawn's options, where `env.GH_REPO` aims a `gh` call
+ */
+export function describeSpawn(file: string, argv: unknown, options?: unknown): { cmd: string; line: string; repo?: string; sub?: string; } {
+  const [program = "", ...inline] = String(file).trim().split(/\s+/);
+  const cmd = basename(program);
+  const words = Array.isArray(argv) ? argv : inline;
+  const repo = cmd === "gh" ? aimedRepo([argv, options]) : undefined;
+  const sub = subcommandOf(cmd, words);
+  return { cmd, line: [cmd, ...words.map(tail)].join(" ").slice(0, LINE_CHARS), ...(repo === undefined ? {} : { repo }), ...(sub === undefined ? {} : { sub }) };
+}
+
+/**
+ * The repository a `gh` call was aimed at. The gate aims by `GH_REPO` in the spawn's `env` and not by an argument, so without it nine
+ * `gh pr list --state open` lines look identical and the census cannot say whether they read nine repositories or one nine times
+ * (the 2026-10-05 reading, a11ign/a11ign#3566). The options object is the last non-array object among the arguments.
+ */
+function aimedRepo(args: unknown[]): string | undefined {
+  const options = (args.filter((arg) => arg !== null && typeof arg === "object" && !Array.isArray(arg)).at(-1) as any);
+  const repo = options?.env?.GH_REPO;
+  return typeof repo === "string" && repo !== "" ? repo : undefined;
+}
+
+/**
+ * What a `gh`, `git` or `herdr` call DID, by its first words that are not options (two for `gh` and `herdr`, one for `git`): `pr list`, `issue view`, `api repos/<owner>/<repo>/issues/#/timeline`.
+ * A path segment that is only digits is `#` and a query string is dropped, so an issue number does not make every call its own name -- that is
+ * what a count by subcommand is for, and the line's per-command total cannot say which of 66 `gh` calls took the 50 s (a11ign/a11ign#3566).
+ * `undefined` for any other program, and for a call with only options.
+ */
+function subcommandOf(cmd: string, words: unknown[]): string | undefined {
+  const wanted = (SUBCOMMAND_WORDS as Record<string, number>)[cmd];
+  if (wanted === undefined) return undefined;
+  const named: string[] = [];
+  for (let at = 0; at < words.length && named.length < wanted; at += 1) {
+    const word = String(words[at]);
+    if (VALUE_OPTIONS.has(word)) at += 1;
+    else if (!word.startsWith("-")) named.push(word.split("?")[0].replace(/(?<=^|\/)\d+(?=\/|$)/g, "#"));
+  }
+  return named.length === 0 ? undefined : named.join(" ");
+}
+
+/**
+ * `original` wrapped so each call leaves one untimed line first. Untimed: the call returns before the child does.
+ */
+function countedBefore(path: string, original: Function) {
+  return function (...args: any[]) {
+    appendRecord(path, { ...describeSpawn(args[0], args[1], args[2]), ...phaseField(), ms: null, pid: process.pid });
+    // @ts-ignore -- `this` is whatever the caller bound, passed through untouched
+    return original.apply(this, args);
+  };
+}
+
+/**
+ * `execFile` carries its own `util.promisify.custom`, which is what makes `promisify(execFile)` resolve `{ stdout, stderr }`. A wrapper
+ * without it falls back to the generic promisify and resolves a bare string, so callers destructuring the result silently get `undefined`
+ * (ceo's review of agent-org#208). Node's custom function starts the child through its own internal `execFile`, not the patched one, so it is
+ * counted here rather than relied on to reach the wrapper. (`exec` needs none of this: it is not wrapped, and reaches the patched `execFile`.)
+ */
+function carryPromisified(original: any, wrapper: any, path: string) {
+  const custom = original[promisify.custom];
+  if (typeof custom !== "function") return;
+  wrapper[promisify.custom] = countedBefore(path, custom);
+}
+
+/**
+ * CPU this process's CHILDREN used, in ms, from the `cutime` and `cstime` fields of `/proc/self/stat` -- which count every child this process has waited
+ * for, and each of those counts the ones it waited for. `process.cpuUsage()` cannot say it: it is this process alone, and systemd's `CPU:` figure,
+ * which the row's table quotes, is the whole tree. Reading the two against each other is how "starved" is told from "waiting".
+ *
+ * The command name is field 2 and may hold spaces and brackets, so the fields are counted from the LAST `)`. `NaN` (`null` in the line) when the
+ * file is unreadable: an unknown CPU is not zero CPU.
+ */
+export function childrenCpuMs(readStat: () => string = () => readFileSync("/proc/self/stat", "utf8")): number {
+  try {
+    const stat = readStat();
+    const afterName = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+    const [cutimeAt, cstimeAt] = [13, 14]; // fields 16 and 17 of proc(5); `afterName` starts at field 3
+    return (Number(afterName[cutimeAt]) + Number(afterName[cstimeAt])) * (MS_PER_SECOND / CLOCK_TICKS_PER_SECOND);
+  } catch {
+    return Number.NaN;
+  }
+}
+
 /**
  * The lines of a census file. A line that does not parse is skipped and counted, never fatal: a census must not stop the tick that wrote it.
  */
@@ -225,41 +225,11 @@ export function readCensus(path: string): { cmd: string; line: string; ms: numbe
   });
 }
 
-/**
- * Per name: how many were started and their wall, the `SUBCOMMANDS_KEPT` slowest by wall, the rest summed into `other`.
- *
- * @param nameOf `undefined` leaves a record out rather than counting it under an empty name
- */
-function summariseNamed(records: { cmd: string; sub?: string; ms: number | null; }[], nameOf: (record: { cmd: string; sub?: string; }) => string | undefined): Record<string, { n: number; wallMs: number; }> {
-  const totals: Map<string, { n: number; wallMs: number; }> = new Map();
-  for (const record of records) {
-    const name = nameOf(record);
-    if (name === undefined) continue;
-    const entry = totals.get(name) ?? { n: 0, wallMs: 0 };
-    entry.n += 1;
-    entry.wallMs += record.ms ?? 0;
-    totals.set(name, entry);
-  }
-  const ranked = [...totals].sort(([, a], [, b]) => b.wallMs - a.wallMs || b.n - a.n);
-  const named = Object.fromEntries(ranked.slice(0, SUBCOMMANDS_KEPT));
-  const rest = ranked.slice(SUBCOMMANDS_KEPT);
-  if (rest.length === 0) return named;
-  return { ...named, other: { n: rest.reduce((sum, [, e]) => sum + e.n, 0), wallMs: rest.reduce((sum, [, e]) => sum + e.wallMs, 0) } };
-}
-
 /** `<program> <subcommand>`; a record with no `sub` (a `node`, or a record from before the field) is left out. */
 const bySubcommand = ({ cmd, sub }: { cmd: string; sub?: string; }) => (sub === undefined ? undefined : `${cmd} ${sub}`);
 
 /** `<program> <subcommand>`, or the program alone when it has none (`systemctl`, `ps`): inside one phase every call is wanted. */
 const bySubcommandOrProgram = ({ cmd, sub }: { cmd: string; sub?: string; }) => (sub === undefined ? cmd : `${cmd} ${sub}`);
-
-/**
- * The same split, per phase, for the calls this process started while a phase was running: which of a phase's calls its wall went to.
- */
-function summarisePhases(records: { cmd: string; sub?: string; ms: number | null; phase?: string; }[]): Record<string, Record<string, { n: number; wallMs: number; }>> {
-  const phases = [...new Set(records.flatMap(({ phase }) => (phase === undefined ? [] : [phase])))];
-  return Object.fromEntries(phases.map((phase) => [phase, summariseNamed(records.filter((record) => record.phase === phase), bySubcommandOrProgram)]));
-}
 
 /**
  * The reading the cost line carries: per command, how many were started and how long the timed ones took (an asynchronous spawn adds to the count
@@ -292,7 +262,37 @@ export function summariseCensus(records: { cmd: string; line: string; ms: number
   return { commands, ghRepos, subcommands: summariseNamed(records, bySubcommand), phaseCalls: summarisePhases(records), slowest, hottest };
 }
 
-// ---- THE GATE'S OWN SPANS (agent-org#1050) -------------------------------------------------------------------------------------------------------
+/**
+ * Per name: how many were started and their wall, the `SUBCOMMANDS_KEPT` slowest by wall, the rest summed into `other`.
+ *
+ * @param nameOf `undefined` leaves a record out rather than counting it under an empty name
+ */
+function summariseNamed(records: { cmd: string; sub?: string; ms: number | null; }[], nameOf: (record: { cmd: string; sub?: string; }) => string | undefined): Record<string, { n: number; wallMs: number; }> {
+  const totals: Map<string, { n: number; wallMs: number; }> = new Map();
+  for (const record of records) {
+    const name = nameOf(record);
+    if (name === undefined) continue;
+    const entry = totals.get(name) ?? { n: 0, wallMs: 0 };
+    entry.n += 1;
+    entry.wallMs += record.ms ?? 0;
+    totals.set(name, entry);
+  }
+  const ranked = [...totals].sort(([, a], [, b]) => b.wallMs - a.wallMs || b.n - a.n);
+  const named = Object.fromEntries(ranked.slice(0, SUBCOMMANDS_KEPT));
+  const rest = ranked.slice(SUBCOMMANDS_KEPT);
+  if (rest.length === 0) return named;
+  return { ...named, other: { n: rest.reduce((sum, [, e]) => sum + e.n, 0), wallMs: rest.reduce((sum, [, e]) => sum + e.wallMs, 0) } };
+}
+
+/**
+ * The same split, per phase, for the calls this process started while a phase was running: which of a phase's calls its wall went to.
+ */
+function summarisePhases(records: { cmd: string; sub?: string; ms: number | null; phase?: string; }[]): Record<string, Record<string, { n: number; wallMs: number; }>> {
+  const phases = [...new Set(records.flatMap(({ phase }) => (phase === undefined ? [] : [phase])))];
+  return Object.fromEntries(phases.map((phase) => [phase, summariseNamed(records.filter((record) => record.phase === phase), bySubcommandOrProgram)]));
+}
+
+// ---- THE GATE'S OWN SPANS (agent-org#1050)
 // The census above names every process the gate starts and cannot say which of the gate's reads started it: 534 `gh` calls and 181 s of a 300 s gate
 // were `other`, and the read it was killed in was a `node -e` with no name. The gate says where it is instead. `main` ends a span at each step with
 // `endGateSpan(name, value)`, so the spans PARTITION the gate's wall from process start to the last step and sum to the call, and nothing between two
@@ -306,17 +306,6 @@ export const GATE_SPANS_KEPT = 5;
 
 /** `cpuMs` is the gate's own CPU plus its children's, `null` when `/proc` was unreadable; `ghCalls` is the `gh` calls the census saw start in the span, `null` with no census to count. */
 export type GateSpan = { name: string; wallMs: number; cpuMs: number | null; ghCalls: number | null };
-
-/** `gh` calls the census file holds so far, by their `"cmd":"gh"` field (a record's `line` escapes its quotes, so it cannot match); `null` when it cannot be read. */
-function ghCallsSeen(): number | null {
-  const path = process.env[CENSUS_ENV];
-  if (!path) return null;
-  try {
-    return (readFileSync(path, "utf8").match(/"cmd":"gh"/g) ?? []).length;
-  } catch (error) {
-    return (error as any)?.code === "ENOENT" ? 0 : null; // no file yet is no call yet; any other failure is not a count
-  }
-}
 
 /**
  * Where the last span ended, on the clocks the next one is measured from. Wall and CPU begin at the process's start, which is zero on both. The census
@@ -346,6 +335,17 @@ export function endGateSpan<T = undefined>(name: string, value?: T): T {
     process.stderr.write(`GATE SPAN NOT RECORDED at ${path}: ${String((error as any)?.message ?? error)}\n`);
   }
   return value as T;
+}
+
+/** `gh` calls the census file holds so far, by their `"cmd":"gh"` field (a record's `line` escapes its quotes, so it cannot match); `null` when it cannot be read. */
+function ghCallsSeen(): number | null {
+  const path = process.env[CENSUS_ENV];
+  if (!path) return null;
+  try {
+    return (readFileSync(path, "utf8").match(/"cmd":"gh"/g) ?? []).length;
+  } catch (error) {
+    return (error as any)?.code === "ENOENT" ? 0 : null; // no file yet is no call yet; any other failure is not a count
+  }
 }
 
 /**

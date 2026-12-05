@@ -14,16 +14,6 @@ const CLOSE_WORD = /\bclos(?:e|es|ed|ing)\b/i;
 const escaped = (text: string): string => text.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
 
 /**
- * The ways a line names `pull`: its address, `owner/repo#n` and `repo#n`, each whole: not inside a longer name (`other/repo#n` names another repository's pull request) and not followed by a digit (`#57` is not `#5740`). In any case,
- * as GitHub's names are. PURE.
- */
-function namesOf(pull: ClosingPull): RegExp {
-  const name = pull.repository.slice(pull.repository.indexOf("/") + 1);
-  const forms = [escaped(pull.url.replace(/\/$/, "")), `${escaped(pull.repository)}#${pull.number}`, `${escaped(name)}#${pull.number}`];
-  return new RegExp(`(?<![\\w./-])(?:${forms.join("|")})(?![\\d\\w])`, "i");
-}
-
-/**
  * The first line of `description`'s Decisions that names `pull` and says to close it, trimmed, or null when none does. Only the Decisions are read (`decisionsOf`), and a line a code fence holds is not. PURE.
  */
 export function closeDecisionOf(description: string | null | undefined, pull: ClosingPull): string | null {
@@ -31,4 +21,14 @@ export function closeDecisionOf(description: string | null | undefined, pull: Cl
   if (decisions === null) return null;
   const names = namesOf(pull);
   return linesOf(decisions).find(({ text, fenced }) => !fenced && names.test(text) && CLOSE_WORD.test(text))?.text.trim() ?? null;
+}
+
+/**
+ * The ways a line names `pull`: its address, `owner/repo#n` and `repo#n`, each whole: not inside a longer name (`other/repo#n` names another repository's pull request) and not followed by a digit (`#57` is not `#5740`). In any case,
+ * as GitHub's names are. PURE.
+ */
+function namesOf(pull: ClosingPull): RegExp {
+  const name = pull.repository.slice(pull.repository.indexOf("/") + 1);
+  const forms = [escaped(pull.url.replace(/\/$/, "")), `${escaped(pull.repository)}#${pull.number}`, `${escaped(name)}#${pull.number}`];
+  return new RegExp(`(?<![\\w./-])(?:${forms.join("|")})(?![\\d\\w])`, "i");
 }

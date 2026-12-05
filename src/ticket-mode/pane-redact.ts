@@ -25,21 +25,6 @@ const ANSI = /\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z
 /** `text` without its ANSI escapes. PURE. */
 export const stripAnsi = (text: string): string => text.replace(ANSI, "");
 
-/** `text` with every match of every pattern replaced by `[redacted: <name>]`, and how many of each. A pattern without the `g` flag still replaces every match. PURE. */
-export function redactLeaks(text: string, patterns: readonly LeakPattern[]): Redacted {
-  const redactions: Redaction[] = [];
-  let out = text;
-  for (const { name, pattern } of patterns) {
-    let count = 0;
-    out = out.replace(new RegExp(pattern.source, pattern.flags.includes("g") ? pattern.flags : `${pattern.flags}g`), () => {
-      count += 1;
-      return `[redacted: ${name}]`;
-    });
-    if (count > 0) redactions.push({ name, count });
-  }
-  return { text: out, redactions };
-}
-
 /** The refusal `project-config.ts` throws when this process serves no project: its field is `AGENT_ORG_HOST`. Any other refusal is a project declaration that is wrong, and is thrown on. PURE. */
 export const servesNoProject = (err: unknown): boolean => err instanceof Error && err.name === "ProjectDeclarationRefusal" && (err as Error & { field?: unknown }).field === "AGENT_ORG_HOST";
 
@@ -58,6 +43,21 @@ export async function instanceLeakPatterns(): Promise<readonly LeakPattern[]> {
 
 /** A pane's text as a person is sent it: ANSI escapes stripped, then every match of `patterns` replaced. PURE. */
 export const redactPane = (text: string, patterns: readonly LeakPattern[]): Redacted => redactLeaks(stripAnsi(text), patterns);
+
+/** `text` with every match of every pattern replaced by `[redacted: <name>]`, and how many of each. A pattern without the `g` flag still replaces every match. PURE. */
+export function redactLeaks(text: string, patterns: readonly LeakPattern[]): Redacted {
+  const redactions: Redaction[] = [];
+  let out = text;
+  for (const { name, pattern } of patterns) {
+    let count = 0;
+    out = out.replace(new RegExp(pattern.source, pattern.flags.includes("g") ? pattern.flags : `${pattern.flags}g`), () => {
+      count += 1;
+      return `[redacted: ${name}]`;
+    });
+    if (count > 0) redactions.push({ name, count });
+  }
+  return { text: out, redactions };
+}
 
 /** One field of a prompt, redacted. PURE. */
 const clean = (value: string, patterns: readonly LeakPattern[]): string => redactLeaks(value, patterns).text;

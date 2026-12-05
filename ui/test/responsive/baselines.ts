@@ -28,14 +28,6 @@ export const MODE: Mode = { platform: process.platform, update: process.env.UPDA
 /** What a comparison did: matched the baseline, wrote it, or was skipped off Linux with the note it printed. */
 export type Outcome = Readonly<{ kind: "matched"; share: number }> | Readonly<{ kind: "written" }> | Readonly<{ kind: "skipped"; note: string }>;
 
-/** The share of pixels that differ between two PNGs of the same size, or 1 when their sizes differ. */
-export function differingShare(baseline: Buffer, capture: Buffer): number {
-  const [a, b] = [PNG.sync.read(baseline), PNG.sync.read(capture)];
-  if (a.width !== b.width || a.height !== b.height) return 1;
-  const differing = pixelmatch(a.data, b.data, undefined, a.width, a.height, { threshold: PIXEL_THRESHOLD });
-  return differing / (a.width * a.height);
-}
-
 /**
  * Compares `capture` with the baseline `name` in `dir`. Off Linux it is skipped and the note printed; with `update` on Linux the baseline is written. REFUSES, naming the file and the share, a capture
  * that differs by more than `DIFFERENCE_THRESHOLD`, and a capture with no baseline, naming the command that makes it.
@@ -56,4 +48,12 @@ export function compareWithBaseline(name: string, capture: Buffer, mode: Mode = 
   const share = differingShare(readFileSync(file), capture);
   if (share > DIFFERENCE_THRESHOLD) throw new Error(`${name} differs from its baseline in ${(share * 100).toFixed(2)}% of its pixels, over the ${DIFFERENCE_THRESHOLD * 100}% allowed: look at the change, and run with UPDATE_CAPTURES=1 if it is meant`);
   return { kind: "matched", share };
+}
+
+/** The share of pixels that differ between two PNGs of the same size, or 1 when their sizes differ. */
+export function differingShare(baseline: Buffer, capture: Buffer): number {
+  const [a, b] = [PNG.sync.read(baseline), PNG.sync.read(capture)];
+  if (a.width !== b.width || a.height !== b.height) return 1;
+  const differing = pixelmatch(a.data, b.data, undefined, a.width, a.height, { threshold: PIXEL_THRESHOLD });
+  return differing / (a.width * a.height);
 }

@@ -59,6 +59,9 @@ function withDir<T>(body: (dir: string) => T): T {
 
 const entriesIn = (dir: string) => existsSync(join(dir, FAILURE_LEDGER_FILE)) ? parseFailureLedger(readFileSync(join(dir, FAILURE_LEDGER_FILE), "utf8")) : [];
 
+/** The first minute the gate orders a nudge or a release for the holder. */
+const firstOrderMinute = (r: ReturnType<typeof runWindow>) => r.orders.length === 0 ? null : r.orders[0].minute;
+
 /**
  * One holder over the whole window, through the REAL tick and the REAL recorder. `facts` may be a function of the minute, for a condition that becomes true
  * while the holder is quiet. Returns each order with its minute, every reading the tick made with its minute, and the ledger's entries.
@@ -90,10 +93,7 @@ function runWindow(body: string, facts: Facts | ((minute: number) => Facts), dir
   return { orders, readings, entries: entriesIn(dir) };
 }
 
-/** The first minute the gate orders a nudge or a release for the holder. */
-const firstOrderMinute = (r: ReturnType<typeof runWindow>) => r.orders.length === 0 ? null : r.orders[0].minute;
-
-// --- the excuse holds while its condition is unmet --------------------------------------------------------------------------------
+// --- the excuse holds while its condition is unmet
 
 test("#1183 an UNMET Waiting-for excuses the holder: read `waiting` naming the condition, no order, and no ledger line", () => withDir((dir) => {
   const r = runWindow(`Ready.\n\n${WAITING}\n`, factsOf("open"), dir);
@@ -111,7 +111,7 @@ test("#1183 a holder with work and an UNMET Waiting-for is read `waiting`, never
   assert.deepEqual(r.orders.filter((o) => o.order.release !== undefined), [], "and nothing is released");
 }));
 
-// --- the controls: the same row with no line, and with the condition met ----------------------------------------------------------
+// --- the controls: the same row with no line, and with the condition met
 
 test("#1183 CONTROL: the same holder with NO Waiting-for line is nudged at the figure, and ledgered once it is released unanswered", () => withDir((dir) => {
   const r = runWindow("Ready.\n", factsOf("open"), dir);
@@ -135,7 +135,7 @@ test("#1183 a condition that becomes TRUE while the holder is quiet lifts the ex
   assert.ok(r.readings.filter((x) => x.minute < FLIP).every((x) => x.kind === "waiting"), "read `waiting` for every minute before the flip");
 }));
 
-// --- an UNKNOWN condition is not an excuse ----------------------------------------------------------------------------------------
+// --- an UNKNOWN condition is not an excuse
 
 test("#1183 an UNKNOWN condition (manual, an unread reference, an unreadable line, no facts) is nudged at the figure, as if no line were written", () => {
   const cases: [string, Facts][] = [

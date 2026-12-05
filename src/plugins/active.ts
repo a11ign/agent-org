@@ -51,25 +51,12 @@ const refused = (message: string): never => {
   throw new PluginActivationRefusal(message);
 };
 
-/** The implementation of the enabled plugin of `concern`, or the refusal that names the block and the plugin it holds. */
-function implementationOf<Implementation>(providers: Providers, loaded: readonly LoadedPlugin[], concern: "tracker" | "codeHost", label: string): Implementation {
-  const { provider } = providers.blocks[concern];
-  const plugin = loaded.find(({ plugin: candidate }) => candidate.concern === concern);
-  if (plugin === undefined) return refused(`the ${label} is ${provider}, which has no code to run on a host: name a bundled ${label} plugin in tickets.providers.${concern} (\`agent-org plugin list\`)`);
-  return plugin.implementation as Implementation;
-}
+let activation: Promise<Active> | null = null;
 
-/**
- * The implementation of the enabled plugin of an OPTIONAL concern (the publisher, the reviewer), or null when the block is none or disabled: "none" is the absence of an enabled plugin. The
- * refusal names the block and the plugin it holds, as {@link implementationOf} does.
- */
-function optionalImplementationOf<Implementation>(providers: Providers, loaded: readonly LoadedPlugin[], block: "publish" | "reviewer", blocks: readonly ProviderBlock[], label: string): Implementation | null {
-  const report = providers.blocks[block];
-  if (!isActive(report)) return null;
-  if (!blocks.includes(block)) return refused(`the ${label} was not built by this process: it asked for the other plugins only`);
-  const plugin = loaded.find(({ plugin: candidate }) => candidate.name === report.provider);
-  if (plugin === undefined) return refused(`the ${label} is ${report.provider}, which has no code to run on a host: name a bundled ${label} plugin in tickets.providers.${block} (\`agent-org plugin list\`)`);
-  return plugin.implementation as Implementation;
+/** {@link loadActive}, once per process. `blocks` narrows what is built to some blocks (`ticket:review` builds the code host alone). */
+export function activatePlugins(providers: Providers, catalog: Catalog, deps: PluginDeps, importModule?: ImportModule, blocks?: readonly ProviderBlock[]): Promise<Active> {
+  activation ??= loadActive(providers, catalog, deps, importModule, blocks).then((active) => { setActivated(active); return active; });
+  return activation;
 }
 
 /** Loads the bundled plugins `providers` enables and answers their implementations. REFUSES, naming each plugin, any the loader refuses. Not memoized: see {@link activatePlugins}. */
@@ -98,12 +85,25 @@ export async function loadActive(providers: Providers, catalog: Catalog, deps: P
   };
 }
 
-let activation: Promise<Active> | null = null;
+/** The implementation of the enabled plugin of `concern`, or the refusal that names the block and the plugin it holds. */
+function implementationOf<Implementation>(providers: Providers, loaded: readonly LoadedPlugin[], concern: "tracker" | "codeHost", label: string): Implementation {
+  const { provider } = providers.blocks[concern];
+  const plugin = loaded.find(({ plugin: candidate }) => candidate.concern === concern);
+  if (plugin === undefined) return refused(`the ${label} is ${provider}, which has no code to run on a host: name a bundled ${label} plugin in tickets.providers.${concern} (\`agent-org plugin list\`)`);
+  return plugin.implementation as Implementation;
+}
 
-/** {@link loadActive}, once per process. `blocks` narrows what is built to some blocks (`ticket:review` builds the code host alone). */
-export function activatePlugins(providers: Providers, catalog: Catalog, deps: PluginDeps, importModule?: ImportModule, blocks?: readonly ProviderBlock[]): Promise<Active> {
-  activation ??= loadActive(providers, catalog, deps, importModule, blocks).then((active) => { setActivated(active); return active; });
-  return activation;
+/**
+ * The implementation of the enabled plugin of an OPTIONAL concern (the publisher, the reviewer), or null when the block is none or disabled: "none" is the absence of an enabled plugin. The
+ * refusal names the block and the plugin it holds, as {@link implementationOf} does.
+ */
+function optionalImplementationOf<Implementation>(providers: Providers, loaded: readonly LoadedPlugin[], block: "publish" | "reviewer", blocks: readonly ProviderBlock[], label: string): Implementation | null {
+  const report = providers.blocks[block];
+  if (!isActive(report)) return null;
+  if (!blocks.includes(block)) return refused(`the ${label} was not built by this process: it asked for the other plugins only`);
+  const plugin = loaded.find(({ plugin: candidate }) => candidate.name === report.provider);
+  if (plugin === undefined) return refused(`the ${label} is ${report.provider}, which has no code to run on a host: name a bundled ${label} plugin in tickets.providers.${block} (\`agent-org plugin list\`)`);
+  return plugin.implementation as Implementation;
 }
 
 /** Forgets the activation, and any code host a test substituted, so a test starts from none. */

@@ -39,16 +39,16 @@ const ago = (hours: number) => new Date(NOW - hours * HOUR).toISOString();
 const TEST_IDENTITIES = { exact: ["a11ign-ai-workers", "worker-judge"], pattern: [] };
 const decide = (args: Parameters<typeof decideOnHost>[0]) => decideOnHost({ identities: TEST_IDENTITIES, ...args });
 
+/** A labelled pull request whose label age has been read, as `withEvidenceLabelAges` would leave it. */
+function labelled(n: number, labelAgeHours: number, comments: Record<string, unknown>[] = []) {
+  return { ...draft(n, GREEN, { labelled: true, comments }), awaitingSince: ago(labelAgeHours) };
+}
+
 /** A draft; `labelled` puts the label on it. */
 function draft(n: number, rollup: unknown[], opts: { labelled?: boolean; comments?: Record<string, unknown>[] } = {}) {
   return { number: n, isDraft: true, headRefOid: HEAD, statusCheckRollup: rollup, isCrossRepository: false,
     author: { login: "worker-judge" }, comments: opts.comments ?? [],
     labels: opts.labelled ? [{ name: AWAITING_EVIDENCE_LABEL }] : [] };
-}
-
-/** A labelled pull request whose label age has been read, as `withEvidenceLabelAges` would leave it. */
-function labelled(n: number, labelAgeHours: number, comments: Record<string, unknown>[] = []) {
-  return { ...draft(n, GREEN, { labelled: true, comments }), awaitingSince: ago(labelAgeHours) };
 }
 
 const causes = (orders: { cause: string }[]) => orders.map((o) => o.cause);

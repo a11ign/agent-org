@@ -63,101 +63,10 @@ const ROW_SHAPE = /^(?:([A-Za-z0-9._/-]+)?#)?(\d+)$/;
 
 const USAGE = "usage: agent-org worker:state waiting-ci <pr> | waiting-review <pr> | done | done <row> --met=<item>:<comment>,... | blocked <row> <reason...> [--on=<row it waits on>] [--session=<you>] [--to=<session that owes the answer>]";
 
-function prOf(word: string): PrRef | null {
-  const match = PR_SHAPE.exec(word);
-  const number = Number(match?.[2]);
-  if (match === null || !Number.isInteger(number) || number <= 0) return null;
-  return match[1] === undefined ? { number } : { number, repoKey: match[1] };
-}
-
-/**
- * PURE. `--met=1:<comment>,2:<comment>`, each item once, the comment as its id or URL (a URL's own colons stay in the comment: the item is the digits before the first).
- * @param {string} raw @returns {{ met: DoneWhenReading[] } | { refused: Refusal }}
- */
-export function parseMet(raw: string): { met: DoneWhenReading[] } | { refused: Refusal } {
-  const met: DoneWhenReading[] = [];
-  for (const one of raw.split(",")) {
-    const pair = /^(\d+):(.+)$/.exec(one.trim());
-    const item = Number(pair?.[1]);
-    if (pair === null || !Number.isInteger(item) || item <= 0) {
-      return { refused: { refused: "bad-met", why: `\`--met=${raw}\` is not a list of \`<item>:<comment>\` pairs, such as \`--met=1:https://github.com/<repo>/issues/460#issuecomment-1\`` } };
-    }
-    if (met.some((read) => read.item === item)) return { refused: { refused: "bad-met", why: `Done-when ${item} is read more than once in \`--met=${raw}\`: one comment holds each reading` } };
-    met.push({ item, comment: pair[2].trim() });
-  }
-  return { met };
-}
-
-/**
- * PURE. The command line (flags already removed) to a declaration, or the NAMED refusal. Nothing is written for a refusal, and `done` takes no
- * argument: a `done` with a pull request on it is refused rather than half-read, so a typo cannot declare something other than what was meant.
- * `--on` is `blocked` only, and it owes no answer, so it cannot come with `--to`: a declaration that names both would say two things about one wait.
- * @param {string[]} words positionals after the command name @param {{ session: string | null, now: number, to?: string | null, on?: string | null }} ctx
- */
-export function parseDeclaration(words: string[], { session, now, to = null, on = null, met = null }: { session: string | null; now: number; to?: string | null; on?: string | null; met?: string | null }): { declaration: Declaration } | { refused: Refusal } {
-  const refuse = (refused: Refusal["refused"], why: string): { refused: Refusal } => ({ refused: { refused, why: `${why}\n${USAGE}` } });
-  if (words.length === 0) return refuse("no-state", `no state given: say one of ${DECLARED_STATES.join(", ")}`);
-  if (session === null || !SESSION_NAME_SHAPE.test(session)) return refuse("no-session", "no session: pass --session=<you>, or run from a herdr workspace the listing names");
-  const [state, ...rest] = words;
-  if (!(DECLARED_STATES as readonly string[]).includes(state)) return refuse("unknown-state", `\`${state}\` is not a state: it is one of ${DECLARED_STATES.join(", ")}`);
-  const base = { session, state: state as DeclaredState, at: now };
-  if (on !== null && state !== "blocked") return refuse("unexpected-argument", `--on is for \`blocked\`, and \`${state}\` names no row it waits on`);
-  if (met !== null && state !== "done") return refuse("unexpected-argument", `--met is for \`done\`, and \`${state}\` reads no Done-when item`);
-  if (state === "done") {
-    if (met === null) {
-      if (rest.length === 0) return { declaration: base };
-      if (rest.length === 1 && ROW_SHAPE.test(rest[0])) return refuse("missing-met", `\`done ${rest[0]}\` closes a row only on a reading: name the Done-when items read as met, \`done ${rest[0]} --met=<n>:<comment>\``);
-      return refuse("unexpected-argument", `\`done\` takes nothing, and got \`${rest.join(" ")}\`: a row closed on a reading is \`done <row> --met=<n>:<comment>\``);
-    }
-    if (rest.length === 0) return refuse("missing-row", "`done --met` names the row it closes: `done <row> --met=<n>:<comment>`");
-    if (rest.length > 1) return refuse("unexpected-argument", `\`done <row>\` takes one row, and got \`${rest.join(" ")}\``);
-    const row = ROW_SHAPE.exec(rest[0]);
-    if (row === null || Number(row[2]) <= 0) return refuse("bad-row", `\`${rest[0]}\` is not a row (\`460\`, \`#460\` or \`<tracker key>#460\`)`);
-    const reads = parseMet(met);
-    if ("refused" in reads) return { refused: { refused: reads.refused.refused, why: `${reads.refused.why}\n${USAGE}` } };
-    return { declaration: { ...base, row: Number(row[2]), ...(row[1] === undefined ? {} : { rowKey: row[1] }), met: reads.met } };
-  }
-  if (state === "waiting-ci" || state === "waiting-review") {
-    if (rest.length === 0) return refuse("missing-pr", `\`${state}\` needs the pull request it waits on: \`${state} <pr>\``);
-    if (rest.length > 1) return refuse("unexpected-argument", `\`${state}\` takes one pull request, and got \`${rest.join(" ")}\``);
-    const pr = prOf(rest[0]);
-    return pr === null ? refuse("bad-pr", `\`${rest[0]}\` is not a pull request number (\`123\`, \`#123\` or \`<repo-key>#123\`)`) : { declaration: { ...base, pr } };
-  }
-  // blocked <row> <reason...>
-  if (rest.length === 0) return refuse("missing-row", "`blocked` needs the row it is blocked on: `blocked <row> <reason>`");
-  const row = ROW_SHAPE.exec(rest[0]);
-  if (row === null || Number(row[2]) <= 0) return refuse("bad-row", `\`${rest[0]}\` is not a row (\`460\`, \`#460\` or \`<tracker key>#460\`)`);
-  const reason = rest.slice(1).join(" ").trim();
-  if (reason === "") return refuse("missing-reason", "`blocked` needs the reason, because it is posted on the row and is the question the answerer reads");
-  if (on !== null) {
-    if (to !== null) return refuse("unexpected-argument", `--on and --to cannot both be given: --on owes no answer, so there is no one for --to=${to} to name`);
-    const waitsOn = ROW_SHAPE.exec(on);
-    if (waitsOn === null || Number(waitsOn[2]) <= 0) return refuse("bad-on", `--on=${on} is not a row (\`7\`, \`#7\` or \`<tracker key>#7\`)`);
-    return { declaration: { ...base, row: Number(row[2]), ...(row[1] === undefined ? {} : { rowKey: row[1] }), reason, on: Number(waitsOn[2]), ...(waitsOn[1] === undefined ? {} : { onKey: waitsOn[1] }) } };
-  }
-  if (to !== null && !SESSION_NAME_SHAPE.test(to)) return refuse("no-session", `--to=${to} is not a session name`);
-  if (to === session) return refuse("owed-to-self", `--to=${to} is you: your own answer label means the row waits on YOU, so it could never excuse a block on someone else`);
-  return { declaration: { ...base, row: Number(row[2]), ...(row[1] === undefined ? {} : { rowKey: row[1] }), reason, to: to ?? DEFAULT_ANSWERER } };
-}
-
-// --- THE STORE ------------------------------------------------------------------------------------------------------
+// --- THE STORE
 
 /** @param {string} dir the worker-state directory @param {string} session */
 export const declarationPath = (dir: string, session: string): string => `${dir}/${session}.json`;
-
-/** Atomic (a temp file and a rename): the gate reads this while a worker writes it, and a half-written file must read as the previous one. */
-export function writeDeclaration(dir: string, declaration: Declaration): string {
-  mkdirSync(dir, { recursive: true });
-  const path = declarationPath(dir, declaration.session);
-  writeFileSync(`${path}.tmp`, `${JSON.stringify(declaration)}\n`);
-  renameSync(`${path}.tmp`, path);
-  return path;
-}
-
-function isDeclaration(value: unknown, session: string): value is Declaration {
-  const v = value as Declaration | null;
-  return typeof v === "object" && v !== null && v.session === session && (DECLARED_STATES as readonly string[]).includes(v.state) && Number.isFinite(v.at);
-}
 
 /**
  * Every declaration on disk, by session. `{}` for a directory that does not exist yet (no worker has declared: a fact), and `null` for one that is
@@ -186,7 +95,12 @@ export function readDeclarations(dir: string): { byClaimant: Map<string, Declara
   return { byClaimant, unreadable };
 }
 
-// --- THE READING ----------------------------------------------------------------------------------------------------
+function isDeclaration(value: unknown, session: string): value is Declaration {
+  const v = value as Declaration | null;
+  return typeof v === "object" && v !== null && v.session === session && (DECLARED_STATES as readonly string[]).includes(v.state) && Number.isFinite(v.at);
+}
+
+// --- THE READING
 
 /**
  * WHEN THE SESSION'S LAST TURN BEGAN, as far as the wake ledger can say: the newest line that delivered something TO it. The row words freshness as
@@ -283,57 +197,13 @@ export function declarationReading(declaration: Declaration | null | undefined, 
   return open.reviewDecision === "CHANGES_REQUESTED" ? lapsed(`${named} has changes requested`) : excused(`${named} is open and waits for a review`);
 }
 
-// --- A SESSION HERDR REPORTS `blocked` ----------------------------------------------------------------------------------
+// --- A SESSION HERDR REPORTS `blocked`
 
 /**
  * WHO IS TOLD. A `blocked` pane is a session asking a person (a menu, a permission prompt, a question) in an org where nobody reads it. Only a worker
  * is told to declare `blocked <row> <reason>`: that instruction is meaningless to a reviewer or a standing seat, which keep the report line alone.
  */
 export const isWorkerSession = (label: string): boolean => /^worker-/.test(label);
-
-/**
- * THE INSTRUCTION, ONE PER STALL (#460, item 4). Before this the tick printed `BLOCKED worker-4202 -- stopped on a question` every two minutes
- * (seven lines in the first fourteen minutes of 2026-10-09) and nothing else, because `WAKEABLE` excludes `blocked`. Now the session is told the
- * two things that end the stall: declare it as a field the gate reads, or decide and record why. Typed into a pane that is asking a question, so
- * it opens with what to do about the question rather than about the instruction.
- * @param {string} label @returns {string}
- */
-export function blockedInstruction(label: string): string {
-  return `${label}: YOU ARE STOPPED ON A QUESTION NOBODY IS GOING TO ANSWER (nobody reads this terminal).\n`
-    + "DECIDE IT YOURSELF and record why on the row, then continue; or, if the answer is not yours to give, DECLARE IT AS A FIELD, once: "
-    + "`agent-org worker:state blocked <row> <reason>` (it labels the row for the first reader, `" + DEFAULT_ANSWERER + "`, and posts your reason, and the gate stops "
-    + "reading you as stalled while the label stands). Do not leave the question on this screen: it is read by no one.";
-}
-
-/**
- * ONE INSTRUCTION PER STALL, DECIDED FROM THE LISTING AND THE MEMORY. `told` is the sessions already told and still `blocked`; a session that is
- * no longer blocked drops out of it, so the same session blocking again LATER is a new stall and is told again, while two ticks of the same stall
- * send one. A failed send (the caller reports it) is simply not recorded, so the next tick retries.
- * @param {{label: string, status: string}[]} roster @param {string[]} told @returns {{ send: string[], told: string[] }}
- */
-export function blockedToTell(roster: { label: string; status: string }[], told: string[]): { send: string[]; told: string[] } {
-  const blocked = roster.filter((a) => a.status === "blocked" && isWorkerSession(a.label)).map((a) => a.label);
-  return { send: blocked.filter((label) => !told.includes(label)), told: told.filter((label) => blocked.includes(label)) };
-}
-
-/**
- * agent-org#1412: THE LIMIT MENU, the screen Claude Code draws in place of a prompt when the allowance is spent. Its two options, as the row quotes them:
- * `1. Stop and wait for limit to reset` and `3. Switch to usage credits`. Both must be on the screen, so a session that merely quotes one of them is not on it.
- * A pane that could not be read shows no menu.
- * @param {string | null} pane @returns {boolean}
- */
-export function isLimitMenu(pane: string | null): boolean {
-  return pane !== null && /stop and wait for limit to reset/i.test(pane) && /switch to usage credits/i.test(pane);
-}
-
-/** The recent screen of a seat, or `null` when herdr cannot give it. */
-function paneOf(label: string): string | null {
-  try {
-    return herdrRun(["--session", "org", "agent", "read", herdrAgentName(label), "--source", "recent", "--lines", "40"]);
-  } catch {
-    return null;
-  }
-}
 
 /**
  * THE TICK'S SIDE OF IT: read who was told, send to who was not, remember exactly those that were sent. `send` throws for a pane herdr would not
@@ -373,7 +243,51 @@ export function tellBlocked({ roster: listing, path, send, report = () => {}, on
   return { sent, untold: blocked.filter((label) => !after.includes(label)) };
 }
 
-// --- THE COMMAND ------------------------------------------------------------------------------------------------------
+/** The recent screen of a seat, or `null` when herdr cannot give it. */
+function paneOf(label: string): string | null {
+  try {
+    return herdrRun(["--session", "org", "agent", "read", herdrAgentName(label), "--source", "recent", "--lines", "40"]);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * agent-org#1412: THE LIMIT MENU, the screen Claude Code draws in place of a prompt when the allowance is spent. Its two options, as the row quotes them:
+ * `1. Stop and wait for limit to reset` and `3. Switch to usage credits`. Both must be on the screen, so a session that merely quotes one of them is not on it.
+ * A pane that could not be read shows no menu.
+ * @param {string | null} pane @returns {boolean}
+ */
+export function isLimitMenu(pane: string | null): boolean {
+  return pane !== null && /stop and wait for limit to reset/i.test(pane) && /switch to usage credits/i.test(pane);
+}
+
+/**
+ * ONE INSTRUCTION PER STALL, DECIDED FROM THE LISTING AND THE MEMORY. `told` is the sessions already told and still `blocked`; a session that is
+ * no longer blocked drops out of it, so the same session blocking again LATER is a new stall and is told again, while two ticks of the same stall
+ * send one. A failed send (the caller reports it) is simply not recorded, so the next tick retries.
+ * @param {{label: string, status: string}[]} roster @param {string[]} told @returns {{ send: string[], told: string[] }}
+ */
+export function blockedToTell(roster: { label: string; status: string }[], told: string[]): { send: string[]; told: string[] } {
+  const blocked = roster.filter((a) => a.status === "blocked" && isWorkerSession(a.label)).map((a) => a.label);
+  return { send: blocked.filter((label) => !told.includes(label)), told: told.filter((label) => blocked.includes(label)) };
+}
+
+/**
+ * THE INSTRUCTION, ONE PER STALL (#460, item 4). Before this the tick printed `BLOCKED worker-4202 -- stopped on a question` every two minutes
+ * (seven lines in the first fourteen minutes of 2026-10-09) and nothing else, because `WAKEABLE` excludes `blocked`. Now the session is told the
+ * two things that end the stall: declare it as a field the gate reads, or decide and record why. Typed into a pane that is asking a question, so
+ * it opens with what to do about the question rather than about the instruction.
+ * @param {string} label @returns {string}
+ */
+export function blockedInstruction(label: string): string {
+  return `${label}: YOU ARE STOPPED ON A QUESTION NOBODY IS GOING TO ANSWER (nobody reads this terminal).\n`
+    + "DECIDE IT YOURSELF and record why on the row, then continue; or, if the answer is not yours to give, DECLARE IT AS A FIELD, once: "
+    + "`agent-org worker:state blocked <row> <reason>` (it labels the row for the first reader, `" + DEFAULT_ANSWERER + "`, and posts your reason, and the gate stops "
+    + "reading you as stalled while the label stands). Do not leave the question on this screen: it is read by no one.";
+}
+
+// --- THE COMMAND
 
 /** The `gh` calls `blocked` makes, as a seam: a test records them and runs nothing. */
 export type Gh = (args: string[]) => string;
@@ -386,214 +300,6 @@ export type RowComment = { id: string; url: string; body: string; createdAt: str
 
 /** Reads one row of one repository, or `null` when that repository has no such row. A read that could not be made THROWS: it is not "no such row". */
 export type RowLook = (repo: string, number: number) => RowFact | null;
-
-/**
- * ONE ROW REFERENCE, RESOLVED AND NEVER DEFAULTED (a11ign/a11ign#460 was labelled by the unmodified command, which wrote the FIRST tracker's row
- * of that number, a row closed a month earlier). The tracker is, in this order: the one the reference NAMES (`agent-org#460`, by key or
- * `owner/name`); else the only declared tracker that has a row of that number; else, where several do, the one whose row carries the claim's own
- * session label; else a refusal naming every candidate, because a number alone is not an address. A CLOSED row is refused by state.
- * `role` says which of the declaration's two rows this is, so the refusal names the right one: `held` is the row the worker holds (the label would
- * wake a reader who cannot act, and it has to be reopened by a person), `on` is the row it waits on (a `blockedBy` edge to a finished row waits on nothing).
- */
-function resolveRowRef(ref: { number: number; rowKey?: string }, { trackers, look, sessionLabel, role }: { trackers: readonly { key: string; repo: string }[]; look: RowLook; sessionLabel: string; role: "held" | "on" }): { repo: string; comments: RowComment[]; body: string } | { refused: Refusal } {
-  const refuse = (refused: Refusal["refused"], why: string): { refused: Refusal } => ({ refused: { refused, why } });
-  const { number } = ref;
-  const spell = (tracker: { key: string; repo: string }): string => `${tracker.key === "" ? tracker.repo : tracker.key}#${number}`;
-  const declared = trackers.map((tracker) => `${tracker.key === "" ? "the empty key" : `\`${tracker.key}\``} (${tracker.repo})`).join(", ");
-  let candidates = [...trackers];
-  if (ref.rowKey !== undefined) {
-    const named = trackers.find((tracker) => tracker.key === ref.rowKey || tracker.repo === ref.rowKey);
-    if (named === undefined) return refuse("unknown-tracker", `\`${ref.rowKey}#${number}\` names no declared tracker (declared: ${declared}); nothing is defaulted to another tracker's row of that number`);
-    candidates = [named];
-  }
-  const found: { tracker: { key: string; repo: string }; row: RowFact }[] = [];
-  for (const tracker of candidates) {
-    let row: RowFact | null;
-    try {
-      row = look(tracker.repo, number);
-    } catch (err: any) {
-      return refuse("unreadable-row", `could not read #${number} of ${tracker.repo} (${String(err?.stderr ?? err?.message ?? err).split("\n")[0]}), so nothing was labelled or written`);
-    }
-    if (row !== null) found.push({ tracker, row });
-  }
-  if (found.length === 0) return refuse("no-such-row", `no row #${number} in ${candidates.map((tracker) => tracker.repo).join(" or ")}; name it as \`<tracker key>#${number}\` if it is in another tracker`);
-  let chosen = found[0];
-  if (found.length > 1) {
-    const held = found.filter((one) => one.row.labels.includes(sessionLabel));
-    if (held.length !== 1) {
-      return refuse("ambiguous-row", `#${number} is a row in more than one tracker (${found.map((one) => `${spell(one.tracker)} ${one.row.state}`).join(" and ")}) and neither is the one your claim label \`${sessionLabel}\` names alone: say which, as \`${found.map((one) => spell(one.tracker)).join("\` or \`")}\``);
-    }
-    chosen = held[0];
-  }
-  if (chosen.row.state !== "OPEN") {
-    if (role === "on") return refuse("on-closed", `${spell(chosen.tracker)} is ${chosen.row.state}: a block on a finished row waits on nothing, so no \`blockedBy\` edge is written. Name the row that is still open, or, if the wait is on a person, declare \`blocked <row> <reason>\` without \`--on\``);
-    return refuse("row-closed", `${spell(chosen.tracker)} is ${chosen.row.state}: a \`blocked\` declaration on a closed row labels a reader who cannot act. If it is the row you hold it has to be REOPENED first (\`gh issue reopen ${number} --repo ${chosen.tracker.repo}\`, by a person); if you meant another row, name it as \`<tracker key>#${number}\``);
-  }
-  return { repo: chosen.tracker.repo, comments: chosen.row.comments ?? [], body: chosen.row.body ?? "" };
-}
-
-/**
- * THE ROWS A `blocked` DECLARATION NAMES, RESOLVED: the row it is about (`row`), and the row it waits on when given `--on`. The waited-on row is
- * resolved the same way and is refused by name when it is closed or is the row itself, since a block on that row waits on nothing.
- * @param {Declaration} declaration from {@link parseDeclaration}, `blocked` only
- * `comments` are the held row's comments, read in the same call as its state, for {@link applyBlocked}'s ruling check.
- * @param {{ trackers: readonly { key: string, repo: string }[], look: RowLook, sessionLabel: string }} deps
- */
-export function resolveBlockedRow(declaration: Declaration, deps: { trackers: readonly { key: string; repo: string }[]; look: RowLook; sessionLabel: string }): { declaration: Declaration; comments: RowComment[] } | { refused: Refusal } {
-  const number = declaration.row as number;
-  const held = resolveRowRef({ number, rowKey: declaration.rowKey }, { ...deps, role: "held" });
-  if ("refused" in held) return held;
-  const { rowKey: _typed, onKey: _onTyped, ...rest } = declaration;
-  if (declaration.on === undefined) return { declaration: { ...rest, repo: held.repo }, comments: held.comments };
-  const waitsOn = resolveRowRef({ number: declaration.on, rowKey: declaration.onKey }, { ...deps, role: "on" });
-  if ("refused" in waitsOn) return waitsOn;
-  if (declaration.on === number && waitsOn.repo === held.repo) {
-    return { refused: { refused: "on-self", why: `--on=${declaration.on} is the row itself: a row cannot wait on its own edge, so nothing is written` } };
-  }
-  return { declaration: { ...rest, repo: held.repo, onRepo: waitsOn.repo }, comments: held.comments };
-}
-
-/**
- * THE ROW A `done <row> --met=...` CLOSES, RESOLVED, AND ITS READING CHECKED. Refused by name (nothing is written, nothing is closed) unless the held
- * row's claim is `Claimed-nothing:` (a row with a pull request closes by its merge, never by a reading), every Done-when item is covered, and each
- * comment named is one the row actually carries. `items` are the Done-when texts, in order, for {@link closingComment}.
- * @param {Declaration} declaration from {@link parseDeclaration}, `done` with `met` only
- * @param {{ trackers: readonly { key: string, repo: string }[], look: RowLook, sessionLabel: string, doneWhenOf: (body: string) => string[] }} deps
- */
-export function resolveDone(declaration: Declaration, deps: { trackers: readonly { key: string; repo: string }[]; look: RowLook; sessionLabel: string; doneWhenOf: (body: string) => string[] }): { declaration: Declaration; items: string[] } | { refused: Refusal } {
-  const number = declaration.row as number;
-  const held = resolveRowRef({ number, rowKey: declaration.rowKey }, { ...deps, role: "held" });
-  if ("refused" in held) return held;
-  const claim = claimRecordOf(held.comments);
-  if (claim === null || !claim.nothing) {
-    return { refused: { refused: "no-claim", why: `#${number} of ${held.repo} is not claimed under \`Claimed-nothing:\`: a row with a pull request closes by that pull request's merge, and \`done <row> --met\` closes only a row claimed with no pull request` } };
-  }
-  const items = deps.doneWhenOf(held.body);
-  if (items.length === 0) return { refused: { refused: "unmet-done-when", why: `#${number} of ${held.repo} has no Done-when items, so there is nothing a reading can say is met` } };
-  const met: DoneWhenReading[] = [];
-  for (const read of declaration.met ?? []) {
-    if (read.item > items.length) return { refused: { refused: "bad-met", why: `Done-when ${read.item} is not an item: #${number} has ${items.length}` } };
-    const comment = held.comments.find((c) => c.id === read.comment || c.url === read.comment);
-    if (comment === undefined) return { refused: { refused: "unknown-comment", why: `${read.comment} is not a comment on #${number} of ${held.repo}, so it cannot hold the reading of Done-when ${read.item}` } };
-    met.push({ item: read.item, comment: comment.url });
-  }
-  const unmet = items.map((text, i) => ({ item: i + 1, text })).filter(({ item }) => !met.some((one) => one.item === item));
-  if (unmet.length > 0) return { refused: { refused: "unmet-done-when", why: `not closed: ${unmet.map(({ item, text }) => `Done-when ${item} (${text}) has no reading`).join("; ")}. A row closes only when every item is read as met` } };
-  return { declaration: { session: declaration.session, state: "done", at: declaration.at, row: number, repo: held.repo, met }, items };
-}
-
-/**
- * The closing comment: every Done-when item, and the comment that holds its reading, so the close is the claimant's own reading and anyone can check it.
- * @param {string} session @param {string[]} items the Done-when texts, in order @param {DoneWhenReading[]} met
- */
-export function closingComment(session: string, items: string[], met: DoneWhenReading[]): string {
-  const lines = items.map((text, i) => {
-    const read = met.find((one) => one.item === i + 1);
-    return `${i + 1}. ${text} — read as met in ${read?.comment ?? "(no reading)"}`;
-  });
-  return [`Closed by \`${session}\`: its claim names no pull request (\`Claimed-nothing:\`), and every Done-when item is read as met:`, ...lines].join("\n");
-}
-
-/** The real {@link RowLook}: the code host reads the row in one call, where "no such issue" is `null` and any other failure throws. @param {Gh} gh */
-export function ghRowLook(gh: Gh): RowLook {
-  return (repo, number) => rows().rowWithCommentsOf({ repo, number, run: gh });
-}
-
-/**
- * `blocked` APPLIES THE LABEL ITSELF, AND POSTS THE REASON: the worker never has to remember the `answer:` spelling, the label is created where a
- * repository does not have it yet (`gh issue edit --add-label` refuses an unknown label, #3862), and the comment is what keeps a bare label from
- * being called unexplained (`bareAnswerLabel`).
- *
- * WITH `--on` the wait is a native `blockedBy` edge from this row to the one it waits on, and NO LABEL: nobody is owed an answer, so nobody is woken
- * (the answer is already the edge). If the edge cannot be written the declaration falls back to the label, so the worker is never blocked with no one
- * told; the returned declaration is then the labelled one, which is what the gate reads.
- *
- * Returns the lines the command prints, and the declaration as it must be written. `comments` are the row's (see {@link rulingOn}): the label path
- * writes nothing when a manager has already ruled on this reason.
- * @param {Declaration} declaration @param {{ gh: Gh, tracker: string, answerPrefix: string, writer: BlockerWriter, comments?: RowComment[] }} deps
- * @returns {{ lines: string[], declaration: Declaration }}
- */
-export function applyBlocked(declaration: Declaration, { gh, tracker, answerPrefix, writer, comments = [] }: { gh: Gh; tracker: string; answerPrefix: string; writer: BlockerWriter; comments?: RowComment[] }): { lines: string[]; declaration: Declaration } {
-  const row = String(declaration.row);
-  if (declaration.on !== undefined) {
-    const waitsOn = String(declaration.on);
-    const onRepo = declaration.onRepo as string;
-    try {
-      writer.addBlocker({ tracker: TRACKER, scope: tracker, id: Number(row) }, { tracker: TRACKER, scope: onRepo, id: Number(waitsOn) });
-    } catch (err: any) {
-      const cause = String(err?.stderr ?? err?.message ?? err).split("\n")[0];
-      const { on: _on, onRepo: _onRepo, ...labelled } = declaration;
-      const fallback = { ...labelled, to: DEFAULT_ANSWERER };
-      const applied = applyLabel(fallback, { gh, tracker, answerPrefix, comments });
-      return { lines: [`could not write the blockedBy edge on #${waitsOn} of ${onRepo} (${cause}), so #${row} is labelled instead`, ...applied.lines], declaration: fallback };
-    }
-    postReason(gh, tracker, row, `BLOCKED (\`${declaration.session}\`, declared with \`worker:state\`): ${declaration.reason}\n\nWaits on ${onRepo}#${waitsOn}, a native \`blockedBy\` edge: no answer is owed, so the row carries no \`${answerPrefix}\` label.`);
-    return { lines: [`blocked #${row} of ${tracker} by #${waitsOn} of ${onRepo} (native edge, no label) and posted the reason`], declaration };
-  }
-  return applyLabel(declaration, { gh, tracker, answerPrefix, comments });
-}
-
-/**
- * THE RULING ALREADY GIVEN TO THIS REASON (agent-org#1493). A `blocked` repeat with the reason a manager has ruled on writes no label and no
- * comment: "a ruling is not answered by a repeat", and the label is the contract, so putting it back after the answer reverses the answer with no
- * new fact. A ruling is the row's NEWEST comment by a manager seat (`MANAGER_SEATS`, its last `decided-by` line names the seat), and it counts only
- * when it is newer than the worker's own LAST `BLOCKED` comment with the same reason from the same session. `null` otherwise, so a first declaration,
- * a different reason, and a repeat no manager has answered are all declared as before.
- * @param {RowComment[]} comments @param {Declaration} declaration @returns {RowComment | null}
- */
-export function rulingOn(comments: RowComment[], declaration: Declaration): RowComment | null {
-  const header = `BLOCKED (\`${declaration.session}\`, declared with \`worker:state\`): ${declaration.reason}`;
-  const at = (comment: RowComment): number => Date.parse(comment.createdAt);
-  const own = comments.filter((comment) => comment.body.split("\n")[0] === header);
-  if (own.length === 0) return null;
-  const since = Math.max(...own.map(at));
-  const seated = comments.filter((comment) => MANAGER_SEATS.includes(decidedBy(comment.body) ?? ""));
-  const newest = seated.reduce<RowComment | null>((latest, comment) => (latest === null || at(comment) > at(latest) ? comment : latest), null);
-  return newest !== null && at(newest) > since ? newest : null;
-}
-
-/** The label path: the label, then the reason. See {@link applyBlocked}. A ruling on this reason (see {@link rulingOn}) is named, and nothing is written. */
-function applyLabel(declaration: Declaration, { gh, tracker, answerPrefix, comments }: { gh: Gh; tracker: string; answerPrefix: string; comments: RowComment[] }): { lines: string[]; declaration: Declaration } {
-  const row = String(declaration.row);
-  const ruling = rulingOn(comments, declaration);
-  if (ruling !== null) {
-    return { lines: [`#${row} of ${tracker} already has a ruling on this reason: ${ruling.url} (${ruling.createdAt}); no label and no comment were written`], declaration };
-  }
-  const label = `${answerPrefix}${declaration.to ?? DEFAULT_ANSWERER}`;
-  rows().ensureTriageLabel({ repo: tracker, label, description: "a session owes this row an answer", run: gh });
-  rows().addLabelToRowIn({ repo: tracker, number: Number(row), label, run: gh });
-  postReason(gh, tracker, row, `BLOCKED (\`${declaration.session}\`, declared with \`worker:state\`): ${declaration.reason}\n\nOwed by \`${declaration.to ?? DEFAULT_ANSWERER}\`; the row carries \`${label}\`.`);
-  return { lines: [`labelled #${row} of ${tracker} \`${label}\` and posted the reason`], declaration };
-}
-
-/** THE ONE COMMENT CALL both paths make: the reason, with the body each path names. One call site, so the file's `gh` count does not grow with the edge. */
-function postReason(gh: Gh, tracker: string, row: string, body: string): void {
-  rows().commentOnIssue({ repo: tracker, issue: row, body, run: gh });
-}
-
-/** `--name=value` or `--name value` out of the flags, and the positionals left over. The command takes four flags (`--session`, `--to`, `--on`, `--met`) and no others. */
-export function splitArgs(argv: string[]): { words: string[]; flags: Record<string, string>; unknown: string[] } {
-  const words: string[] = [];
-  const flags: Record<string, string> = {};
-  const unknown: string[] = [];
-  for (let i = 0; i < argv.length; i++) {
-    const arg = argv[i];
-    const named = /^--([a-z-]+)(?:=(.*))?$/.exec(arg);
-    if (named === null) {
-      words.push(arg);
-      continue;
-    }
-    const isUnknownKey = named[1] !== "session" && named[1] !== "to" && named[1] !== "on" && named[1] !== "met";
-    if (isUnknownKey) {
-      unknown.push(arg);
-      continue;
-    }
-    if (named[2] !== undefined) flags[named[1]] = named[2];
-    else if (i + 1 < argv.length) flags[named[1]] = argv[++i];
-    else unknown.push(arg);
-  }
-  return { words, flags, unknown };
-}
 
 /**
  * The command. Exit 0 declared; 1 REFUSED by name (nothing written); 2 could not ask (no session, GitHub refused the label: the declaration is
@@ -671,6 +377,300 @@ export async function main(argv: string[] = process.argv.slice(2), env: NodeJS.P
   process.stdout.write(`${[`DECLARED ${declaration.session}: ${declaration.state}${declaration.pr ? ` #${declaration.pr.number}` : ""}${written.row ? ` ${written.repo === undefined ? "" : written.repo}#${written.row}` : ""}`,
     ...lines, `wrote ${path}`].join("\n")}\n`);
   return 0;
+}
+
+/** `--name=value` or `--name value` out of the flags, and the positionals left over. The command takes four flags (`--session`, `--to`, `--on`, `--met`) and no others. */
+export function splitArgs(argv: string[]): { words: string[]; flags: Record<string, string>; unknown: string[] } {
+  const words: string[] = [];
+  const flags: Record<string, string> = {};
+  const unknown: string[] = [];
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    const named = /^--([a-z-]+)(?:=(.*))?$/.exec(arg);
+    if (named === null) {
+      words.push(arg);
+      continue;
+    }
+    const isUnknownKey = named[1] !== "session" && named[1] !== "to" && named[1] !== "on" && named[1] !== "met";
+    if (isUnknownKey) {
+      unknown.push(arg);
+      continue;
+    }
+    if (named[2] !== undefined) flags[named[1]] = named[2];
+    else if (i + 1 < argv.length) flags[named[1]] = argv[++i];
+    else unknown.push(arg);
+  }
+  return { words, flags, unknown };
+}
+
+/**
+ * `blocked` APPLIES THE LABEL ITSELF, AND POSTS THE REASON: the worker never has to remember the `answer:` spelling, the label is created where a
+ * repository does not have it yet (`gh issue edit --add-label` refuses an unknown label, #3862), and the comment is what keeps a bare label from
+ * being called unexplained (`bareAnswerLabel`).
+ *
+ * WITH `--on` the wait is a native `blockedBy` edge from this row to the one it waits on, and NO LABEL: nobody is owed an answer, so nobody is woken
+ * (the answer is already the edge). If the edge cannot be written the declaration falls back to the label, so the worker is never blocked with no one
+ * told; the returned declaration is then the labelled one, which is what the gate reads.
+ *
+ * Returns the lines the command prints, and the declaration as it must be written. `comments` are the row's (see {@link rulingOn}): the label path
+ * writes nothing when a manager has already ruled on this reason.
+ * @param {Declaration} declaration @param {{ gh: Gh, tracker: string, answerPrefix: string, writer: BlockerWriter, comments?: RowComment[] }} deps
+ * @returns {{ lines: string[], declaration: Declaration }}
+ */
+export function applyBlocked(declaration: Declaration, { gh, tracker, answerPrefix, writer, comments = [] }: { gh: Gh; tracker: string; answerPrefix: string; writer: BlockerWriter; comments?: RowComment[] }): { lines: string[]; declaration: Declaration } {
+  const row = String(declaration.row);
+  if (declaration.on !== undefined) {
+    const waitsOn = String(declaration.on);
+    const onRepo = declaration.onRepo as string;
+    try {
+      writer.addBlocker({ tracker: TRACKER, scope: tracker, id: Number(row) }, { tracker: TRACKER, scope: onRepo, id: Number(waitsOn) });
+    } catch (err: any) {
+      const cause = String(err?.stderr ?? err?.message ?? err).split("\n")[0];
+      const { on: _on, onRepo: _onRepo, ...labelled } = declaration;
+      const fallback = { ...labelled, to: DEFAULT_ANSWERER };
+      const applied = applyLabel(fallback, { gh, tracker, answerPrefix, comments });
+      return { lines: [`could not write the blockedBy edge on #${waitsOn} of ${onRepo} (${cause}), so #${row} is labelled instead`, ...applied.lines], declaration: fallback };
+    }
+    postReason(gh, tracker, row, `BLOCKED (\`${declaration.session}\`, declared with \`worker:state\`): ${declaration.reason}\n\nWaits on ${onRepo}#${waitsOn}, a native \`blockedBy\` edge: no answer is owed, so the row carries no \`${answerPrefix}\` label.`);
+    return { lines: [`blocked #${row} of ${tracker} by #${waitsOn} of ${onRepo} (native edge, no label) and posted the reason`], declaration };
+  }
+  return applyLabel(declaration, { gh, tracker, answerPrefix, comments });
+}
+
+/** THE ONE COMMENT CALL both paths make: the reason, with the body each path names. One call site, so the file's `gh` count does not grow with the edge. */
+function postReason(gh: Gh, tracker: string, row: string, body: string): void {
+  rows().commentOnIssue({ repo: tracker, issue: row, body, run: gh });
+}
+
+/** The label path: the label, then the reason. See {@link applyBlocked}. A ruling on this reason (see {@link rulingOn}) is named, and nothing is written. */
+function applyLabel(declaration: Declaration, { gh, tracker, answerPrefix, comments }: { gh: Gh; tracker: string; answerPrefix: string; comments: RowComment[] }): { lines: string[]; declaration: Declaration } {
+  const row = String(declaration.row);
+  const ruling = rulingOn(comments, declaration);
+  if (ruling !== null) {
+    return { lines: [`#${row} of ${tracker} already has a ruling on this reason: ${ruling.url} (${ruling.createdAt}); no label and no comment were written`], declaration };
+  }
+  const label = `${answerPrefix}${declaration.to ?? DEFAULT_ANSWERER}`;
+  rows().ensureTriageLabel({ repo: tracker, label, description: "a session owes this row an answer", run: gh });
+  rows().addLabelToRowIn({ repo: tracker, number: Number(row), label, run: gh });
+  postReason(gh, tracker, row, `BLOCKED (\`${declaration.session}\`, declared with \`worker:state\`): ${declaration.reason}\n\nOwed by \`${declaration.to ?? DEFAULT_ANSWERER}\`; the row carries \`${label}\`.`);
+  return { lines: [`labelled #${row} of ${tracker} \`${label}\` and posted the reason`], declaration };
+}
+
+/**
+ * THE RULING ALREADY GIVEN TO THIS REASON (agent-org#1493). A `blocked` repeat with the reason a manager has ruled on writes no label and no
+ * comment: "a ruling is not answered by a repeat", and the label is the contract, so putting it back after the answer reverses the answer with no
+ * new fact. A ruling is the row's NEWEST comment by a manager seat (`MANAGER_SEATS`, its last `decided-by` line names the seat), and it counts only
+ * when it is newer than the worker's own LAST `BLOCKED` comment with the same reason from the same session. `null` otherwise, so a first declaration,
+ * a different reason, and a repeat no manager has answered are all declared as before.
+ * @param {RowComment[]} comments @param {Declaration} declaration @returns {RowComment | null}
+ */
+export function rulingOn(comments: RowComment[], declaration: Declaration): RowComment | null {
+  const header = `BLOCKED (\`${declaration.session}\`, declared with \`worker:state\`): ${declaration.reason}`;
+  const at = (comment: RowComment): number => Date.parse(comment.createdAt);
+  const own = comments.filter((comment) => comment.body.split("\n")[0] === header);
+  if (own.length === 0) return null;
+  const since = Math.max(...own.map(at));
+  const seated = comments.filter((comment) => MANAGER_SEATS.includes(decidedBy(comment.body) ?? ""));
+  const newest = seated.reduce<RowComment | null>((latest, comment) => (latest === null || at(comment) > at(latest) ? comment : latest), null);
+  return newest !== null && at(newest) > since ? newest : null;
+}
+
+/** The real {@link RowLook}: the code host reads the row in one call, where "no such issue" is `null` and any other failure throws. @param {Gh} gh */
+export function ghRowLook(gh: Gh): RowLook {
+  return (repo, number) => rows().rowWithCommentsOf({ repo, number, run: gh });
+}
+
+/**
+ * The closing comment: every Done-when item, and the comment that holds its reading, so the close is the claimant's own reading and anyone can check it.
+ * @param {string} session @param {string[]} items the Done-when texts, in order @param {DoneWhenReading[]} met
+ */
+export function closingComment(session: string, items: string[], met: DoneWhenReading[]): string {
+  const lines = items.map((text, i) => {
+    const read = met.find((one) => one.item === i + 1);
+    return `${i + 1}. ${text} — read as met in ${read?.comment ?? "(no reading)"}`;
+  });
+  return [`Closed by \`${session}\`: its claim names no pull request (\`Claimed-nothing:\`), and every Done-when item is read as met:`, ...lines].join("\n");
+}
+
+/**
+ * THE ROW A `done <row> --met=...` CLOSES, RESOLVED, AND ITS READING CHECKED. Refused by name (nothing is written, nothing is closed) unless the held
+ * row's claim is `Claimed-nothing:` (a row with a pull request closes by its merge, never by a reading), every Done-when item is covered, and each
+ * comment named is one the row actually carries. `items` are the Done-when texts, in order, for {@link closingComment}.
+ * @param {Declaration} declaration from {@link parseDeclaration}, `done` with `met` only
+ * @param {{ trackers: readonly { key: string, repo: string }[], look: RowLook, sessionLabel: string, doneWhenOf: (body: string) => string[] }} deps
+ */
+export function resolveDone(declaration: Declaration, deps: { trackers: readonly { key: string; repo: string }[]; look: RowLook; sessionLabel: string; doneWhenOf: (body: string) => string[] }): { declaration: Declaration; items: string[] } | { refused: Refusal } {
+  const number = declaration.row as number;
+  const held = resolveRowRef({ number, rowKey: declaration.rowKey }, { ...deps, role: "held" });
+  if ("refused" in held) return held;
+  const claim = claimRecordOf(held.comments);
+  if (claim === null || !claim.nothing) {
+    return { refused: { refused: "no-claim", why: `#${number} of ${held.repo} is not claimed under \`Claimed-nothing:\`: a row with a pull request closes by that pull request's merge, and \`done <row> --met\` closes only a row claimed with no pull request` } };
+  }
+  const items = deps.doneWhenOf(held.body);
+  if (items.length === 0) return { refused: { refused: "unmet-done-when", why: `#${number} of ${held.repo} has no Done-when items, so there is nothing a reading can say is met` } };
+  const met: DoneWhenReading[] = [];
+  for (const read of declaration.met ?? []) {
+    if (read.item > items.length) return { refused: { refused: "bad-met", why: `Done-when ${read.item} is not an item: #${number} has ${items.length}` } };
+    const comment = held.comments.find((c) => c.id === read.comment || c.url === read.comment);
+    if (comment === undefined) return { refused: { refused: "unknown-comment", why: `${read.comment} is not a comment on #${number} of ${held.repo}, so it cannot hold the reading of Done-when ${read.item}` } };
+    met.push({ item: read.item, comment: comment.url });
+  }
+  const unmet = items.map((text, i) => ({ item: i + 1, text })).filter(({ item }) => !met.some((one) => one.item === item));
+  if (unmet.length > 0) return { refused: { refused: "unmet-done-when", why: `not closed: ${unmet.map(({ item, text }) => `Done-when ${item} (${text}) has no reading`).join("; ")}. A row closes only when every item is read as met` } };
+  return { declaration: { session: declaration.session, state: "done", at: declaration.at, row: number, repo: held.repo, met }, items };
+}
+
+/**
+ * ONE ROW REFERENCE, RESOLVED AND NEVER DEFAULTED (a11ign/a11ign#460 was labelled by the unmodified command, which wrote the FIRST tracker's row
+ * of that number, a row closed a month earlier). The tracker is, in this order: the one the reference NAMES (`agent-org#460`, by key or
+ * `owner/name`); else the only declared tracker that has a row of that number; else, where several do, the one whose row carries the claim's own
+ * session label; else a refusal naming every candidate, because a number alone is not an address. A CLOSED row is refused by state.
+ * `role` says which of the declaration's two rows this is, so the refusal names the right one: `held` is the row the worker holds (the label would
+ * wake a reader who cannot act, and it has to be reopened by a person), `on` is the row it waits on (a `blockedBy` edge to a finished row waits on nothing).
+ */
+function resolveRowRef(ref: { number: number; rowKey?: string }, { trackers, look, sessionLabel, role }: { trackers: readonly { key: string; repo: string }[]; look: RowLook; sessionLabel: string; role: "held" | "on" }): { repo: string; comments: RowComment[]; body: string } | { refused: Refusal } {
+  const refuse = (refused: Refusal["refused"], why: string): { refused: Refusal } => ({ refused: { refused, why } });
+  const { number } = ref;
+  const spell = (tracker: { key: string; repo: string }): string => `${tracker.key === "" ? tracker.repo : tracker.key}#${number}`;
+  const declared = trackers.map((tracker) => `${tracker.key === "" ? "the empty key" : `\`${tracker.key}\``} (${tracker.repo})`).join(", ");
+  let candidates = [...trackers];
+  if (ref.rowKey !== undefined) {
+    const named = trackers.find((tracker) => tracker.key === ref.rowKey || tracker.repo === ref.rowKey);
+    if (named === undefined) return refuse("unknown-tracker", `\`${ref.rowKey}#${number}\` names no declared tracker (declared: ${declared}); nothing is defaulted to another tracker's row of that number`);
+    candidates = [named];
+  }
+  const found: { tracker: { key: string; repo: string }; row: RowFact }[] = [];
+  for (const tracker of candidates) {
+    let row: RowFact | null;
+    try {
+      row = look(tracker.repo, number);
+    } catch (err: any) {
+      return refuse("unreadable-row", `could not read #${number} of ${tracker.repo} (${String(err?.stderr ?? err?.message ?? err).split("\n")[0]}), so nothing was labelled or written`);
+    }
+    if (row !== null) found.push({ tracker, row });
+  }
+  if (found.length === 0) return refuse("no-such-row", `no row #${number} in ${candidates.map((tracker) => tracker.repo).join(" or ")}; name it as \`<tracker key>#${number}\` if it is in another tracker`);
+  let chosen = found[0];
+  if (found.length > 1) {
+    const held = found.filter((one) => one.row.labels.includes(sessionLabel));
+    if (held.length !== 1) {
+      return refuse("ambiguous-row", `#${number} is a row in more than one tracker (${found.map((one) => `${spell(one.tracker)} ${one.row.state}`).join(" and ")}) and neither is the one your claim label \`${sessionLabel}\` names alone: say which, as \`${found.map((one) => spell(one.tracker)).join("\` or \`")}\``);
+    }
+    chosen = held[0];
+  }
+  if (chosen.row.state !== "OPEN") {
+    if (role === "on") return refuse("on-closed", `${spell(chosen.tracker)} is ${chosen.row.state}: a block on a finished row waits on nothing, so no \`blockedBy\` edge is written. Name the row that is still open, or, if the wait is on a person, declare \`blocked <row> <reason>\` without \`--on\``);
+    return refuse("row-closed", `${spell(chosen.tracker)} is ${chosen.row.state}: a \`blocked\` declaration on a closed row labels a reader who cannot act. If it is the row you hold it has to be REOPENED first (\`gh issue reopen ${number} --repo ${chosen.tracker.repo}\`, by a person); if you meant another row, name it as \`<tracker key>#${number}\``);
+  }
+  return { repo: chosen.tracker.repo, comments: chosen.row.comments ?? [], body: chosen.row.body ?? "" };
+}
+
+/**
+ * THE ROWS A `blocked` DECLARATION NAMES, RESOLVED: the row it is about (`row`), and the row it waits on when given `--on`. The waited-on row is
+ * resolved the same way and is refused by name when it is closed or is the row itself, since a block on that row waits on nothing.
+ * @param {Declaration} declaration from {@link parseDeclaration}, `blocked` only
+ * `comments` are the held row's comments, read in the same call as its state, for {@link applyBlocked}'s ruling check.
+ * @param {{ trackers: readonly { key: string, repo: string }[], look: RowLook, sessionLabel: string }} deps
+ */
+export function resolveBlockedRow(declaration: Declaration, deps: { trackers: readonly { key: string; repo: string }[]; look: RowLook; sessionLabel: string }): { declaration: Declaration; comments: RowComment[] } | { refused: Refusal } {
+  const number = declaration.row as number;
+  const held = resolveRowRef({ number, rowKey: declaration.rowKey }, { ...deps, role: "held" });
+  if ("refused" in held) return held;
+  const { rowKey: _typed, onKey: _onTyped, ...rest } = declaration;
+  if (declaration.on === undefined) return { declaration: { ...rest, repo: held.repo }, comments: held.comments };
+  const waitsOn = resolveRowRef({ number: declaration.on, rowKey: declaration.onKey }, { ...deps, role: "on" });
+  if ("refused" in waitsOn) return waitsOn;
+  if (declaration.on === number && waitsOn.repo === held.repo) {
+    return { refused: { refused: "on-self", why: `--on=${declaration.on} is the row itself: a row cannot wait on its own edge, so nothing is written` } };
+  }
+  return { declaration: { ...rest, repo: held.repo, onRepo: waitsOn.repo }, comments: held.comments };
+}
+
+/** Atomic (a temp file and a rename): the gate reads this while a worker writes it, and a half-written file must read as the previous one. */
+export function writeDeclaration(dir: string, declaration: Declaration): string {
+  mkdirSync(dir, { recursive: true });
+  const path = declarationPath(dir, declaration.session);
+  writeFileSync(`${path}.tmp`, `${JSON.stringify(declaration)}\n`);
+  renameSync(`${path}.tmp`, path);
+  return path;
+}
+
+/**
+ * PURE. The command line (flags already removed) to a declaration, or the NAMED refusal. Nothing is written for a refusal, and `done` takes no
+ * argument: a `done` with a pull request on it is refused rather than half-read, so a typo cannot declare something other than what was meant.
+ * `--on` is `blocked` only, and it owes no answer, so it cannot come with `--to`: a declaration that names both would say two things about one wait.
+ * @param {string[]} words positionals after the command name @param {{ session: string | null, now: number, to?: string | null, on?: string | null }} ctx
+ */
+export function parseDeclaration(words: string[], { session, now, to = null, on = null, met = null }: { session: string | null; now: number; to?: string | null; on?: string | null; met?: string | null }): { declaration: Declaration } | { refused: Refusal } {
+  const refuse = (refused: Refusal["refused"], why: string): { refused: Refusal } => ({ refused: { refused, why: `${why}\n${USAGE}` } });
+  if (words.length === 0) return refuse("no-state", `no state given: say one of ${DECLARED_STATES.join(", ")}`);
+  if (session === null || !SESSION_NAME_SHAPE.test(session)) return refuse("no-session", "no session: pass --session=<you>, or run from a herdr workspace the listing names");
+  const [state, ...rest] = words;
+  if (!(DECLARED_STATES as readonly string[]).includes(state)) return refuse("unknown-state", `\`${state}\` is not a state: it is one of ${DECLARED_STATES.join(", ")}`);
+  const base = { session, state: state as DeclaredState, at: now };
+  if (on !== null && state !== "blocked") return refuse("unexpected-argument", `--on is for \`blocked\`, and \`${state}\` names no row it waits on`);
+  if (met !== null && state !== "done") return refuse("unexpected-argument", `--met is for \`done\`, and \`${state}\` reads no Done-when item`);
+  if (state === "done") {
+    if (met === null) {
+      if (rest.length === 0) return { declaration: base };
+      if (rest.length === 1 && ROW_SHAPE.test(rest[0])) return refuse("missing-met", `\`done ${rest[0]}\` closes a row only on a reading: name the Done-when items read as met, \`done ${rest[0]} --met=<n>:<comment>\``);
+      return refuse("unexpected-argument", `\`done\` takes nothing, and got \`${rest.join(" ")}\`: a row closed on a reading is \`done <row> --met=<n>:<comment>\``);
+    }
+    if (rest.length === 0) return refuse("missing-row", "`done --met` names the row it closes: `done <row> --met=<n>:<comment>`");
+    if (rest.length > 1) return refuse("unexpected-argument", `\`done <row>\` takes one row, and got \`${rest.join(" ")}\``);
+    const row = ROW_SHAPE.exec(rest[0]);
+    if (row === null || Number(row[2]) <= 0) return refuse("bad-row", `\`${rest[0]}\` is not a row (\`460\`, \`#460\` or \`<tracker key>#460\`)`);
+    const reads = parseMet(met);
+    if ("refused" in reads) return { refused: { refused: reads.refused.refused, why: `${reads.refused.why}\n${USAGE}` } };
+    return { declaration: { ...base, row: Number(row[2]), ...(row[1] === undefined ? {} : { rowKey: row[1] }), met: reads.met } };
+  }
+  if (state === "waiting-ci" || state === "waiting-review") {
+    if (rest.length === 0) return refuse("missing-pr", `\`${state}\` needs the pull request it waits on: \`${state} <pr>\``);
+    if (rest.length > 1) return refuse("unexpected-argument", `\`${state}\` takes one pull request, and got \`${rest.join(" ")}\``);
+    const pr = prOf(rest[0]);
+    return pr === null ? refuse("bad-pr", `\`${rest[0]}\` is not a pull request number (\`123\`, \`#123\` or \`<repo-key>#123\`)`) : { declaration: { ...base, pr } };
+  }
+  // blocked <row> <reason...>
+  if (rest.length === 0) return refuse("missing-row", "`blocked` needs the row it is blocked on: `blocked <row> <reason>`");
+  const row = ROW_SHAPE.exec(rest[0]);
+  if (row === null || Number(row[2]) <= 0) return refuse("bad-row", `\`${rest[0]}\` is not a row (\`460\`, \`#460\` or \`<tracker key>#460\`)`);
+  const reason = rest.slice(1).join(" ").trim();
+  if (reason === "") return refuse("missing-reason", "`blocked` needs the reason, because it is posted on the row and is the question the answerer reads");
+  if (on !== null) {
+    if (to !== null) return refuse("unexpected-argument", `--on and --to cannot both be given: --on owes no answer, so there is no one for --to=${to} to name`);
+    const waitsOn = ROW_SHAPE.exec(on);
+    if (waitsOn === null || Number(waitsOn[2]) <= 0) return refuse("bad-on", `--on=${on} is not a row (\`7\`, \`#7\` or \`<tracker key>#7\`)`);
+    return { declaration: { ...base, row: Number(row[2]), ...(row[1] === undefined ? {} : { rowKey: row[1] }), reason, on: Number(waitsOn[2]), ...(waitsOn[1] === undefined ? {} : { onKey: waitsOn[1] }) } };
+  }
+  if (to !== null && !SESSION_NAME_SHAPE.test(to)) return refuse("no-session", `--to=${to} is not a session name`);
+  if (to === session) return refuse("owed-to-self", `--to=${to} is you: your own answer label means the row waits on YOU, so it could never excuse a block on someone else`);
+  return { declaration: { ...base, row: Number(row[2]), ...(row[1] === undefined ? {} : { rowKey: row[1] }), reason, to: to ?? DEFAULT_ANSWERER } };
+}
+
+function prOf(word: string): PrRef | null {
+  const match = PR_SHAPE.exec(word);
+  const number = Number(match?.[2]);
+  if (match === null || !Number.isInteger(number) || number <= 0) return null;
+  return match[1] === undefined ? { number } : { number, repoKey: match[1] };
+}
+
+/**
+ * PURE. `--met=1:<comment>,2:<comment>`, each item once, the comment as its id or URL (a URL's own colons stay in the comment: the item is the digits before the first).
+ * @param {string} raw @returns {{ met: DoneWhenReading[] } | { refused: Refusal }}
+ */
+export function parseMet(raw: string): { met: DoneWhenReading[] } | { refused: Refusal } {
+  const met: DoneWhenReading[] = [];
+  for (const one of raw.split(",")) {
+    const pair = /^(\d+):(.+)$/.exec(one.trim());
+    const item = Number(pair?.[1]);
+    if (pair === null || !Number.isInteger(item) || item <= 0) {
+      return { refused: { refused: "bad-met", why: `\`--met=${raw}\` is not a list of \`<item>:<comment>\` pairs, such as \`--met=1:https://github.com/<repo>/issues/460#issuecomment-1\`` } };
+    }
+    if (met.some((read) => read.item === item)) return { refused: { refused: "bad-met", why: `Done-when ${item} is read more than once in \`--met=${raw}\`: one comment holds each reading` } };
+    met.push({ item, comment: pair[2].trim() });
+  }
+  return { met };
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ? realpathSync(process.argv[1]) : "").href) {

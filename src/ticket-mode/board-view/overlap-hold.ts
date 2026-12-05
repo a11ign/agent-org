@@ -27,53 +27,11 @@ const countsForOverlap = (path: string): boolean => {
 };
 
 /**
- * Whether two repository-prefixed paths touch the same files: they are in one repository, and are equal, or one is a directory (its path ends in
- * `/`) that holds the other. Sibling directories, and a file and a directory it is not in, do not overlap. PURE.
- */
-export function pathsOverlap(a: string, b: string): boolean {
-  const [repoA, pathA] = repoPath(a);
-  const [repoB, pathB] = repoPath(b);
-  if (repoA !== repoB) return false;
-  return pathA === pathB || (pathA.endsWith("/") && pathB.startsWith(pathA)) || (pathB.endsWith("/") && pathA.startsWith(pathB));
-}
-
-/**
- * The plan paths a run holds (A11-175). A run on a step of a multi-step plan holds that step's paths when the plan's section for it lists any. When it lists none, a run that has a pull request open holds that
- * pull request's files alone (`footprintOf` adds them), since the files it changes are the pull request's, when its worker has ended or it is a round on that pull request (`review` is set). Any other run holds
- * the whole plan's, because the files it will change are not known (A11-125): a first run still working, or one with no pull request open. A run that is no step of a plan holds the whole plan's. PURE.
- */
-function heldPlanPaths(entry: ViewEntry): readonly string[] {
-  const ofStep = currentStepPaths(entry);
-  if (ofStep !== null) return ofStep;
-  const workerEnded = entry.phase !== "starting" && entry.phase !== "running";
-  const isRoundOnItsPulls = entry.review !== undefined;
-  const onlyPulls = currentStepOf(entry) !== null && (workerEnded || isRoundOnItsPulls) && openPulls(entry).length > 0;
-  return onlyPulls ? [] : (entry.paths ?? []);
-}
-
-/**
  * The files each open pull request of a run changes, each in the repository that pull request is in, without the scaffolding (see {@link countsForOverlap}). A pull request whose list was cut short holds the files listed, and no
  * others: the files past those are unknown, not untouched, and an empty name marks them. PURE.
  */
 export const pullFootprintOf = (entry: ViewEntry): string[] =>
   openPulls(entry).flatMap(({ url, repo }) => (repo === undefined ? [] : (entry.pullFiles?.[url] ?? []).map((file) => `${repo}:${file}`))).filter(countsForOverlap);
-
-/**
- * A run's footprint: the paths its plan says its work touches (for a run on a step of a multi-step plan, that step's, see {@link heldPlanPaths}), and the files each of its open pull requests changes ({@link pullFootprintOf}). PURE.
- */
-export function footprintOf(entry: ViewEntry): string[] {
-  return [...heldPlanPaths(entry), ...pullFootprintOf(entry)].filter(countsForOverlap);
-}
-
-/** The paths the run's ticket Region names (A11-374), each in the run's repository, or in the repository it names; none where no repository is known for a bare one. PURE. */
-function regionPathsOf(entry: ViewEntry): string[] {
-  const repo = repoOf(entry);
-  return (entry.regionPaths ?? []).flatMap((path) => {
-    const [named, inRepo] = repoPath(path);
-    const own = named === "" ? repo : named;
-    return own === null ? [] : [`${own}:${inRepo}`];
-  }).filter(countsForOverlap);
-}
 
 /**
  * What a run claims of a repository's files (A11-374): counted `paths`, or, when it has no file to name, its whole `repoWide` repository. A repository-wide claim overlaps every run that is live in that repository or holds a path in it,
@@ -108,43 +66,8 @@ const holds = (entry: ViewEntry): boolean => {
 const sequenced = (entry: ViewEntry, other: ViewEntry): boolean =>
   sequencedBlockers(entry).some(({ key }) => key === other.ticket.key) || sequencedBlockers(other).some(({ key }) => key === entry.ticket.key);
 
-/**
- * The question whether a holder waits on a queued run's ticket through more than a blocker of its own: a ticket its idle worker declared a wait on, or one reached through the tickets those wait on ({@link waitersOn},
- * A11-272). A run parked on a wait would otherwise hold its files against the very ticket it waits for. The board is walked once, and only when a path is found shared. PURE.
- */
-function waitsOnTicketOf(entry: ViewEntry, entries: readonly ViewEntry[]): (holder: ViewEntry) => boolean {
-  let waiters: ReadonlySet<string> | null = null;
-  return (holder) => (waiters ??= waitersOn(entry.ticket.key, entries)).has(holder.ticket.key);
-}
-
-/**
- * What a queued run claims (A11-374), from the first source that gives anything: the paths of its plan (for a queued step of a multi-step plan, its step's when the plan lists any for it, and not the whole plan's, A11-175), else the files of its
- * open pull requests, else the paths its ticket's Region names, else its whole repository. Nothing for a run that holds no path (see {@link pathless}), one started anyway past its overlap (`overlapOverride`), and one whose repository is not known. PURE.
- */
-export function claimOf(entry: ViewEntry): Claim {
-  if (pathless(entry) || entry.overlapOverride !== undefined) return NO_CLAIM;
-  const planned = (currentStepPaths(entry) ?? entry.paths ?? []).filter(countsForOverlap);
-  const named = [planned, pullFootprintOf(entry), regionPathsOf(entry)].find((paths) => paths.length > 0);
-  return named !== undefined ? { paths: named, repoWide: null } : { paths: [], repoWide: repoOf(entry) };
-}
-
 /** Whether a run is at work: starting or running. */
 export const isLive = (entry: ViewEntry): boolean => entry.phase === "starting" || entry.phase === "running";
-
-/**
- * What a run that holds its footprint holds (A11-374): its footprint and the files its worktree has committed (`committedFiles`, A11-452), else, for a run at work, the paths its ticket's Region names, else its whole repository, since the files it
- * changes are not known. A run with commits holds those files whether or not it has pushed them, so a run that waits on a person for hours does not hold its whole repository. A planning run reads and changes no file, so it holds none. PURE.
- */
-export function holderClaimOf(entry: ViewEntry): Claim {
-  // A run with a pull request holds that pull request's files, which are exact: the committed files read before it opened are no longer its own.
-  const committed = openPulls(entry).length > 0 ? [] : (entry.committedFiles ?? []).filter(countsForOverlap);
-  const footprint = [...new Set([...footprintOf(entry), ...committed])];
-  const worksOnCommits = committed.length > 0 && isLive(entry) && entry.plan === undefined;
-  if (worksOnCommits) return { paths: [...new Set([...footprint, ...regionPathsOf(entry)])], repoWide: null };
-  if (footprint.length > 0 || !isLive(entry) || entry.plan !== undefined) return { paths: footprint, repoWide: null };
-  const region = regionPathsOf(entry);
-  return region.length > 0 ? { paths: region, repoWide: null } : { paths: [], repoWide: repoOf(entry) };
-}
 
 /** Whether a run holds no path in the queue: it is not queued, it is planning, or it is a review round, since no path holds those. PURE. */
 const pathless = (entry: ViewEntry): boolean => entry.phase !== "queued" || entry.plan !== undefined || entry.review !== undefined;
@@ -168,27 +91,6 @@ export type OverlapWait = Readonly<{ key: string; pull: string | null; path: str
 /** The keys of the waiting run and of the run that holds the paths it waits on. */
 type Pair = Readonly<{ waiting: string; holder: string }>;
 
-/** How the claim `own` of the waiting run and the claim `theirs` of the holder overlap: the narrower path, and the run whose directory claim is the wider (null when both name the same path). PURE. */
-function overlapOf(own: string, theirs: string, { waiting, holder }: Pair): Overlap {
-  const [, ownPath] = repoPath(own);
-  const [, theirPath] = repoPath(theirs);
-  if (ownPath === theirPath) return { path: ownPath, folderOf: null, folder: null };
-  const ownIsWider = ownPath.endsWith("/") && theirPath.startsWith(ownPath);
-  return ownIsWider ? { path: theirPath, folderOf: waiting, folder: ownPath } : { path: ownPath, folderOf: holder, folder: theirPath };
-}
-
-/** Every overlap between the claims `mine` and `held`, each narrow path once, in `mine`'s order. PURE. */
-function overlapsBetween(mine: readonly string[], held: readonly string[], pair: Pair): Overlap[] {
-  const found = new Map<string, Overlap>();
-  for (const own of mine) {
-    for (const theirs of held.filter((claim) => pathsOverlap(own, claim))) {
-      const overlap = overlapOf(own, theirs, pair);
-      if (!found.has(overlap.path)) found.set(overlap.path, overlap);
-    }
-  }
-  return [...found.values()];
-}
-
 /** How a run's claim overlaps a holder's: the wait it would be told, and the repository the overlap is in. */
 type Overlapping = Readonly<{ wait: OverlapWait; repo: string }>;
 
@@ -197,6 +99,42 @@ export type OverlapHit = Readonly<Overlapping & { holder: ViewEntry }>;
 
 /** The number of the first open pull request of `holder`, or null when it has none. PURE. */
 const firstPullOf = (holder: ViewEntry): string | null => parsePull(openPulls(holder)[0]?.url ?? "")?.number ?? null;
+
+/**
+ * Every run a queued run's claim overlaps (A11-374), in queue order, with how: a run that holds its footprint ({@link holds}) and shares a path or a repository-wide claim with it ({@link overlapWith}), and a finished run whose open pull request's
+ * files are not read yet (`pullFiles` unset) and lies in a repository the claim names, since the files it may change are unknown, so they may share one (A11-125). A run is not one that the queued run's ticket is sequenced with
+ * on purpose, or that waits on it through a declared wait ({@link waitsOnTicketOf}). PURE.
+ */
+export const overlapHits = (entry: ViewEntry, entries: readonly ViewEntry[]): OverlapHit[] => hitsFor(entry, entries, waitsOnTicketOf(entry, entries));
+
+/**
+ * The question whether a holder waits on a queued run's ticket through more than a blocker of its own: a ticket its idle worker declared a wait on, or one reached through the tickets those wait on ({@link waitersOn},
+ * A11-272). A run parked on a wait would otherwise hold its files against the very ticket it waits for. The board is walked once, and only when a path is found shared. PURE.
+ */
+function waitsOnTicketOf(entry: ViewEntry, entries: readonly ViewEntry[]): (holder: ViewEntry) => boolean {
+  let waiters: ReadonlySet<string> | null = null;
+  return (holder) => (waiters ??= waitersOn(entry.ticket.key, entries)).has(holder.ticket.key);
+}
+
+/** The same runs without the exemption for a holder that waits on the queued run's ticket: the hold the wait cycles look for (see {@link overlapHolders}). PURE. */
+const rawOverlapHits = (entry: ViewEntry, entries: readonly ViewEntry[]): OverlapHit[] => hitsFor(entry, entries, () => false);
+
+/** The runs a queued run's claim overlaps, except those `waitsOnIt` says wait on its ticket. PURE. */
+function hitsFor(entry: ViewEntry, entries: readonly ViewEntry[], waitsOnIt: (holder: ViewEntry) => boolean): OverlapHit[] {
+  const mine = claimOf(entry);
+  if (isEmpty(mine)) return [];
+  const repos = reposOf(mine);
+  const sharing = entries.flatMap((other): OverlapHit[] => {
+    const found = competes(entry, other) ? overlapWith(entry, mine, other) : null;
+    return found !== null && !waitsOnIt(other) ? [{ holder: other, ...found }] : [];
+  });
+  // A run whose files are unread comes after those that share one: the wait names a shared file first. A run that claims its whole repository names no file for it to share, so it waits for no read.
+  const unread = entries.flatMap((other): OverlapHit[] => {
+    const found = mine.repoWide === null && competes(entry, other) && !sharing.some(({ holder }) => holder === other) ? unreadWith(other, repos) : null;
+    return found !== null && !waitsOnIt(other) ? [{ holder: other, ...found }] : [];
+  });
+  return [...sharing, ...unread];
+}
 
 /**
  * How `holder`'s claim overlaps `mine` (A11-374), or null when it does not. Two path claims overlap in the paths they share; a repository-wide claim on either side overlaps any claim in that repository (and the repository-wide claim of the
@@ -218,30 +156,92 @@ function overlapWith(entry: ViewEntry, mine: Claim, holder: ViewEntry): Overlapp
 }
 
 /**
- * Every run a queued run's claim overlaps (A11-374), in queue order, with how: a run that holds its footprint ({@link holds}) and shares a path or a repository-wide claim with it ({@link overlapWith}), and a finished run whose open pull request's
- * files are not read yet (`pullFiles` unset) and lies in a repository the claim names, since the files it may change are unknown, so they may share one (A11-125). A run is not one that the queued run's ticket is sequenced with
- * on purpose, or that waits on it through a declared wait ({@link waitsOnTicketOf}). PURE.
+ * What a run that holds its footprint holds (A11-374): its footprint and the files its worktree has committed (`committedFiles`, A11-452), else, for a run at work, the paths its ticket's Region names, else its whole repository, since the files it
+ * changes are not known. A run with commits holds those files whether or not it has pushed them, so a run that waits on a person for hours does not hold its whole repository. A planning run reads and changes no file, so it holds none. PURE.
  */
-export const overlapHits = (entry: ViewEntry, entries: readonly ViewEntry[]): OverlapHit[] => hitsFor(entry, entries, waitsOnTicketOf(entry, entries));
+export function holderClaimOf(entry: ViewEntry): Claim {
+  // A run with a pull request holds that pull request's files, which are exact: the committed files read before it opened are no longer its own.
+  const committed = openPulls(entry).length > 0 ? [] : (entry.committedFiles ?? []).filter(countsForOverlap);
+  const footprint = [...new Set([...footprintOf(entry), ...committed])];
+  const worksOnCommits = committed.length > 0 && isLive(entry) && entry.plan === undefined;
+  if (worksOnCommits) return { paths: [...new Set([...footprint, ...regionPathsOf(entry)])], repoWide: null };
+  if (footprint.length > 0 || !isLive(entry) || entry.plan !== undefined) return { paths: footprint, repoWide: null };
+  const region = regionPathsOf(entry);
+  return region.length > 0 ? { paths: region, repoWide: null } : { paths: [], repoWide: repoOf(entry) };
+}
 
-/** The same runs without the exemption for a holder that waits on the queued run's ticket: the hold the wait cycles look for (see {@link overlapHolders}). PURE. */
-const rawOverlapHits = (entry: ViewEntry, entries: readonly ViewEntry[]): OverlapHit[] => hitsFor(entry, entries, () => false);
+/** The paths the run's ticket Region names (A11-374), each in the run's repository, or in the repository it names; none where no repository is known for a bare one. PURE. */
+function regionPathsOf(entry: ViewEntry): string[] {
+  const repo = repoOf(entry);
+  return (entry.regionPaths ?? []).flatMap((path) => {
+    const [named, inRepo] = repoPath(path);
+    const own = named === "" ? repo : named;
+    return own === null ? [] : [`${own}:${inRepo}`];
+  }).filter(countsForOverlap);
+}
 
-/** The runs a queued run's claim overlaps, except those `waitsOnIt` says wait on its ticket. PURE. */
-function hitsFor(entry: ViewEntry, entries: readonly ViewEntry[], waitsOnIt: (holder: ViewEntry) => boolean): OverlapHit[] {
-  const mine = claimOf(entry);
-  if (isEmpty(mine)) return [];
-  const repos = reposOf(mine);
-  const sharing = entries.flatMap((other): OverlapHit[] => {
-    const found = competes(entry, other) ? overlapWith(entry, mine, other) : null;
-    return found !== null && !waitsOnIt(other) ? [{ holder: other, ...found }] : [];
-  });
-  // A run whose files are unread comes after those that share one: the wait names a shared file first. A run that claims its whole repository names no file for it to share, so it waits for no read.
-  const unread = entries.flatMap((other): OverlapHit[] => {
-    const found = mine.repoWide === null && competes(entry, other) && !sharing.some(({ holder }) => holder === other) ? unreadWith(other, repos) : null;
-    return found !== null && !waitsOnIt(other) ? [{ holder: other, ...found }] : [];
-  });
-  return [...sharing, ...unread];
+/**
+ * A run's footprint: the paths its plan says its work touches (for a run on a step of a multi-step plan, that step's, see {@link heldPlanPaths}), and the files each of its open pull requests changes ({@link pullFootprintOf}). PURE.
+ */
+export function footprintOf(entry: ViewEntry): string[] {
+  return [...heldPlanPaths(entry), ...pullFootprintOf(entry)].filter(countsForOverlap);
+}
+
+/**
+ * The plan paths a run holds (A11-175). A run on a step of a multi-step plan holds that step's paths when the plan's section for it lists any. When it lists none, a run that has a pull request open holds that
+ * pull request's files alone (`footprintOf` adds them), since the files it changes are the pull request's, when its worker has ended or it is a round on that pull request (`review` is set). Any other run holds
+ * the whole plan's, because the files it will change are not known (A11-125): a first run still working, or one with no pull request open. A run that is no step of a plan holds the whole plan's. PURE.
+ */
+function heldPlanPaths(entry: ViewEntry): readonly string[] {
+  const ofStep = currentStepPaths(entry);
+  if (ofStep !== null) return ofStep;
+  const workerEnded = entry.phase !== "starting" && entry.phase !== "running";
+  const isRoundOnItsPulls = entry.review !== undefined;
+  const onlyPulls = currentStepOf(entry) !== null && (workerEnded || isRoundOnItsPulls) && openPulls(entry).length > 0;
+  return onlyPulls ? [] : (entry.paths ?? []);
+}
+
+/**
+ * Whether two repository-prefixed paths touch the same files: they are in one repository, and are equal, or one is a directory (its path ends in
+ * `/`) that holds the other. Sibling directories, and a file and a directory it is not in, do not overlap. PURE.
+ */
+export function pathsOverlap(a: string, b: string): boolean {
+  const [repoA, pathA] = repoPath(a);
+  const [repoB, pathB] = repoPath(b);
+  if (repoA !== repoB) return false;
+  return pathA === pathB || (pathA.endsWith("/") && pathB.startsWith(pathA)) || (pathB.endsWith("/") && pathA.startsWith(pathB));
+}
+
+/** Every overlap between the claims `mine` and `held`, each narrow path once, in `mine`'s order. PURE. */
+function overlapsBetween(mine: readonly string[], held: readonly string[], pair: Pair): Overlap[] {
+  const found = new Map<string, Overlap>();
+  for (const own of mine) {
+    for (const theirs of held.filter((claim) => pathsOverlap(own, claim))) {
+      const overlap = overlapOf(own, theirs, pair);
+      if (!found.has(overlap.path)) found.set(overlap.path, overlap);
+    }
+  }
+  return [...found.values()];
+}
+
+/** How the claim `own` of the waiting run and the claim `theirs` of the holder overlap: the narrower path, and the run whose directory claim is the wider (null when both name the same path). PURE. */
+function overlapOf(own: string, theirs: string, { waiting, holder }: Pair): Overlap {
+  const [, ownPath] = repoPath(own);
+  const [, theirPath] = repoPath(theirs);
+  if (ownPath === theirPath) return { path: ownPath, folderOf: null, folder: null };
+  const ownIsWider = ownPath.endsWith("/") && theirPath.startsWith(ownPath);
+  return ownIsWider ? { path: theirPath, folderOf: waiting, folder: ownPath } : { path: ownPath, folderOf: holder, folder: theirPath };
+}
+
+/**
+ * What a queued run claims (A11-374), from the first source that gives anything: the paths of its plan (for a queued step of a multi-step plan, its step's when the plan lists any for it, and not the whole plan's, A11-175), else the files of its
+ * open pull requests, else the paths its ticket's Region names, else its whole repository. Nothing for a run that holds no path (see {@link pathless}), one started anyway past its overlap (`overlapOverride`), and one whose repository is not known. PURE.
+ */
+export function claimOf(entry: ViewEntry): Claim {
+  if (pathless(entry) || entry.overlapOverride !== undefined) return NO_CLAIM;
+  const planned = (currentStepPaths(entry) ?? entry.paths ?? []).filter(countsForOverlap);
+  const named = [planned, pullFootprintOf(entry), regionPathsOf(entry)].find((paths) => paths.length > 0);
+  return named !== undefined ? { paths: named, repoWide: null } : { paths: [], repoWide: repoOf(entry) };
 }
 
 /** How a finished run's open pull request that has no files read yet holds a repository one of the repositories `repos` names: it holds it alone, and no path of it is named. Null when `holder` is no such run. PURE. */

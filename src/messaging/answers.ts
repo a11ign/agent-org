@@ -122,20 +122,6 @@ export function walkActions({ retry = false }: { retry?: boolean; } = {}): { lab
   return buttonsOf(retry ? RETRY_BUTTONS : STEP_BUTTONS);
 }
 
-/** The text as a blockquote that no parser reads as a line of its own or as an HTML comment. */
-function quoted(text: string): string {
-  const inert = text.replaceAll("<!--", "&lt;!--").replaceAll("-->", "--&gt;");
-  return inert.split(/\r?\n/).map((line) => `> ${line}`).join("\n");
-}
-
-/**
- * The comment body. The first line is the provenance line the design specifies; a reply's text follows it quoted.
- */
-export function answerComment({ ref, at, option, text }: { ref: string; at: string; option: { id: string; label: string; } | null; text: string | null; }): string {
-  const head = `${PROVENANCE}, message ${ref}, ${at}:`;
-  return option ? `${head} ${option.id} (${option.label})` : `${head} reply\n\n${quoted(text ?? "")}`;
-}
-
 export type RowRef = { repo: string; number: number };
 /**
  * What answers need of GitHub. `readRow` is read fresh for every answer (never remembered); `removeLabel` must resolve
@@ -165,34 +151,6 @@ export type Answered = { action: "not-an-answer" }
   | { action: "reply"; reason: string; request: string | null; text: string; chatId: number; callbackQueryId: string | null; clearKeyboard: string | null;
       actions?: { label: string; data: string }[]; recordSent?: (messageRef: string) => void };
 
-/** The SENT line of message `ref`, when it is a request's. */
-function sentRequest(lines: Record<string, any>[], ref: string): Record<string, any> | null {
-  return lines.find((line) => line.direction !== "in" && line.direction !== ANSWER_DIRECTION && line.status === STATUS.sent
-    && line.providerMessageId === ref && typeof line.key === "string" && parseRequestKey(line.key) !== null) ?? null;
-}
-
-/**
- * When `request`'s reminders are held back until, or null when they are not. A snooze ends when the request is ANSWERED or CLEARED after it: that
- * request is then a new ask, and 24 hours of silence earned by the old one must not swallow it. Epoch milliseconds.
- */
-export function snoozedUntil(lines: Record<string, any>[], request: string, nowMs: number): number | null {
-  let until: number | null = null;
-  for (const line of lines) {
-    if (line.direction === ANSWER_DIRECTION && line.request === request) {
-      if (line.step === "snooze") until = Date.parse(line.until);
-      else if (line.step === STEPS[STEPS.length - 1]) until = null;
-    } else if (line.key === request && line.kind === "cleared" && line.status === STATUS.sent) {
-      until = null;
-    }
-  }
-  return until !== null && until > nowMs ? until : null;
-}
-
-function progressOn(lines: Record<string, any>[], request: string, ref: string): { done: Set<string>; option: string | null; } {
-  const mine = lines.filter((line) => line.direction === ANSWER_DIRECTION && line.request === request && line.messageRef === ref && STEPS.includes(line.step));
-  return { done: new Set(mine.map((line) => line.step)), option: mine.find((line) => line.step === STEPS[0])?.option ?? null };
-}
-
 /** The ledger the presses read and write, as `createAnswers` is handed it. */
 type AnswerLedger = { append: (entry: Record<string, unknown>) => Record<string, any>; read: () => Record<string, any>[]; };
 /** What the presses share with `createAnswers`: the ledger, GitHub, the clock, the liaison's port, and the walk reader when there is one. */
@@ -202,121 +160,38 @@ type PressDeps = {
 };
 type Press = { accepted: Readonly<Record<string, any>>; request: string; ref: string; name: string; lines: Record<string, any>[]; sent: Record<string, any> };
 
-// `clearKeyboard` is the message to take the keyboard off.
-function reply(accepted: Readonly<Record<string, any>>, reason: string, request: string | null, text: string, clearKeyboard: string | null = null): Answered {
-  return { action: "reply", reason, request, text, chatId: accepted.chatId, callbackQueryId: accepted.kind === "button" ? accepted.callbackQueryId : null, clearKeyboard };
-}
-
-function stepLine(ledger: AnswerLedger, { request, ref, step, via, option }: { request: string; ref: string; step: string; via: string; option: string | null; }) {
-  ledger.append({ direction: ANSWER_DIRECTION, request, messageRef: ref, step, via, option });
-}
-
-/** The row as it is NOW: the answer to "what is asking" is read, never remembered. */
-function stateText(name: string, read: { state: string; labels: string[]; }) {
-  const labels = read.labels.length === 0 ? "no labels" : read.labels.join(", ");
-  return `${name} is not asking you anything now (${read.state.toLowerCase()}; ${labels}). Nothing was written.`;
-}
-
-/**
- * Does the steps `done` lacks, each recorded the moment it succeeds. A GitHub failure is recorded and returned, never thrown: the update
- * is already in the ledger (at-most-once), so the chairman is told and the next press resumes from the last recorded step.
- * Resolves to the step that failed, or null.
- */
-async function carryOut({ ledger, github, answerLabel, now }: PressDeps, { row, request, ref, done, option, text }: { row: RowRef; request: string; ref: string; done: Set<string>; option: { id: string; label: string; } | null; text: string | null; }): Promise<string | null> {
-  const via = option ? "button" : "reply";
-  const writes = {
-    comment: () => github.comment(row, answerComment({ ref, at: new Date(now()).toISOString(), option, text })),
-    "remove-label": () => github.removeLabel(row, NEEDS_CHAIRMAN),
-    "set-answer": () => github.addLabel(row, answerLabel),
-  };
-  for (const step of STEPS.filter((candidate) => !done.has(candidate))) {
-    try {
-      await writes[step as keyof typeof writes]();
-    } catch (error) {
-      ledger.append({ direction: ANSWER_DIRECTION, request, messageRef: ref, step: "failed", failedStep: step, via, error: describeError(error) });
-      return step;
-    }
-    stepLine(ledger, { request, ref, step, via, option: option?.id ?? null });
-  }
-  return null;
-}
-
 const refOf = (id: number | null): string | null => (Number.isSafeInteger(id) ? String(id) : null);
 
-/** `later`: one ledger line, and the row is untouched. */
-function snooze({ now, ledger }: PressDeps, { accepted, request, ref, name, lines }: Press): Answered {
-  const held = snoozedUntil(lines, request, now());
-  if (held !== null) return reply(accepted, "already-snoozed", request, `Already snoozed until ${new Date(held).toISOString()}. ${name} still needs you.`);
-  const until = new Date(now() + SNOOZE_MS).toISOString();
-  ledger.append({ direction: ANSWER_DIRECTION, request, messageRef: ref, step: "snooze", via: "button", until });
-  return reply(accepted, "snoozed", request, `Snoozed: no reminders about ${name} until ${until}. It still needs you.`);
-}
-
 /**
- * The order to the liaison, recorded when it is queued and a failure recorded as one: a press that failed is retried by the next, and one that
- * succeeded is not repeated. A walk's step is `walkStep`: it is asked ONCE PER STEP, because a step that was not seen is sent again under a message of its own, and its order names the step.
+ * `readers` are the checked-facts reads a walk's `Verify:` runs through; without them a procedure request is refused. `orders` is what `explain` and `stuck` ask the liaison through; without it those presses are told there is nobody to ask, and nothing is queued.
+ *   `answerLabel` is the label that wakes `ceo` with the answer (the vocabulary's answer prefix + `ceo`). It is an INPUT, not a literal here,
+ *   because the messaging modules are leaves that do not read the tool's vocabulary and `project-vocabulary.test.ts` refuses a copy in code.
  */
-async function orderLiaison({ orders, ledger }: PressDeps, { accepted, request, ref, name, lines, sent, step, walkStep, stepCount }: Press & { step: "explain" | "stuck"; walkStep?: number; stepCount?: number; }): Promise<Answered> {
-  const again = lines.some((line) => line.direction === ANSWER_DIRECTION && line.request === request && line.step === step
-    && (walkStep === undefined ? line.messageRef === ref : line.walkStep === walkStep));
-  if (again) return reply(accepted, "already-asked", request, `The liaison already has that for ${name}. Nothing was sent again.`);
-  if (orders === undefined) return reply(accepted, "no-liaison", request, "I cannot reach the liaison from here. Nothing was sent.");
-  const where = walkStep === undefined ? name : `step ${walkStep} of ${stepCount} of ${name}`;
-  const lead = step === "explain" ? `the chairman asked for more on ${where}` : `the chairman is stuck at ${where}`;
-  let result: { queued: boolean; say: string; handoff: string | null; taker?: string | null; told?: string | null; };
-  try {
-    result = await orders.liaison({ text: `${lead}:\n\n${quoted(askOf(sent))}`, messageRef: ref });
-  } catch (error) {
-    result = { queued: false, say: describeError(error), handoff: null };
-  }
-  if (!result.queued) {
-    ledger.append({ direction: ANSWER_DIRECTION, request, messageRef: ref, step: "failed", failedStep: step, via: "button", error: result.say });
-    return reply(accepted, "order-refused", request, ORDER_LOST);
-  }
-  ledger.append({ direction: ANSWER_DIRECTION, request, messageRef: ref, step, via: "button", handoff: result.handoff, taker: result.taker ?? RECIPIENT, ...(walkStep === undefined ? {} : { walkStep }) });
-  if (result.told) return reply(accepted, "asked-fallback", request, result.told);
-  return reply(accepted, "asked", request, step === "explain" ? `Asked the liaison for more on ${name}.` : `Told the liaison you are stuck at ${name}.`);
-}
+export function createAnswers({ ledger, github, chairman, answerLabel, now, orders, readers }: {
+        ledger: AnswerLedger; github: GithubWriter; chairman: { userId: number; chatId: number; }; answerLabel: string; now: () => number; orders?: Orders;
+        readers?: Readers;
+    }) {
+  // Refuses ids that are not integers now, rather than at the first answer: `isAccepted` throws for them.
+  isAccepted(null, chairman);
+  if (typeof answerLabel !== "string" || answerLabel === "") throw new TypeError("createAnswers needs the answerLabel to set (a non-empty string)");
+  const walks = readers === undefined ? undefined : createWalk({ ledger, readers, now });
+  const deps: PressDeps = { ledger, github, answerLabel, now, orders, walks };
 
-/**
- * `forme`: one ledger line that `chairman:queue add` accepts as his OK for the message the press sat under; the row is untouched, because a press is a request and not an answer.
- */
-function doItForMe({ ledger }: PressDeps, { accepted, request, ref, lines }: Press): Answered {
-  const again = lines.some((line) => line.direction === ANSWER_DIRECTION && line.step === FORME_STEP && line.messageRef === ref);
-  if (again) return reply(accepted, "already-queued", request, FORME_ALREADY);
-  ledger.append({ direction: ANSWER_DIRECTION, request, messageRef: ref, step: FORME_STEP, via: "button" });
-  return reply(accepted, "queued-for-session", request, FORME_QUEUED);
-}
-
-/** A press that leaves the request asking. `action` is one of SIDE_ACTIONS. */
-async function sideAction(deps: PressDeps, press: Press, action: string): Promise<Answered> {
-  if (action === "later") return snooze(deps, press);
-  if (action === "forme") return doItForMe(deps, press);
-  return orderLiaison(deps, { ...press, step: action as "explain" | "stuck" });
-}
-
-/** What the walk said, with the keyboard it asks for and the hook that records its message. */
-function walkReply(accepted: Readonly<Record<string, any>>, request: string, { reason, text, buttons, recordSent, clearKeyboard = null }: WalkReply): Answered {
-  return { ...reply(accepted, reason, request, text, clearKeyboard), ...(buttons === undefined ? {} : { actions: buttonsOf(buttons) }), ...(recordSent === undefined ? {} : { recordSent }) };
-}
-
-/**
- * A press on a request whose brief is a procedure. Done is the walk's; Stuck is the liaison's, once per step; Later and Explain more are as they are everywhere; anything else is not a button of a walk.
- */
-async function walkPress(deps: PressDeps, { accepted, request, ref, name, lines, sent, walk, row, done }: Press & { walk: Walk; row: RowRef; done: Set<string>; }): Promise<Answered> {
-  if (accepted.kind !== "button") return { action: "not-an-answer" };
-  const press = parseButtonData(accepted.data);
-  const { walks } = deps;
-  if (walks === undefined) return reply(accepted, "no-walk", request, "I cannot read a step back from here, so I cannot walk you through this. Nothing was written.");
-  const progress = walkProgress(lines, request);
-  const step = stepOf(lines, request, ref) ?? progress.position;
-  if (press?.kind === "action" && press.name === "done") {
-    const finish = () => carryOut(deps, { row, request, ref, done, option: { id: "done", label: ACTION_LABELS.done }, text: null });
-    return walkReply(accepted, request, await walks.done({ request, ref, walk, finish }));
-  }
-  if (press?.kind === "action" && press.name === "stuck") return orderLiaison(deps, { accepted, request, ref, name, lines, sent, step: "stuck", walkStep: step, stepCount: walk.steps.length });
-  if (press?.kind === "action" && SIDE_ACTIONS.has(press.name)) return sideAction(deps, { accepted, request, ref, name, lines, sent }, press.name);
-  return reply(accepted, "not-a-step-button", request, `That is not one of the buttons of this walk-through. Nothing was written.`);
+  let queue = Promise.resolve();
+  return {
+    /**
+     * `accepted` is what `createInbound(...).handle` minted for THIS chairman; anything else is refused.
+     * @throws {TypeError} for a value `inbound.ts` did not mint for this chairman
+     */
+    answer(accepted: unknown): Promise<Answered> {
+      if (!isAccepted(accepted, chairman)) throw new TypeError("only a value minted by createInbound for this chairman may write to a row");
+      const value = accepted as Readonly<Record<string, any>>;
+      // One at a time: two presses of one button must not both read "nothing done yet".
+      const run = queue.then(() => resolve(deps, value));
+      queue = run.then(() => undefined, () => undefined);
+      return run;
+    },
+  };
 }
 
 async function resolve(deps: PressDeps, accepted: Readonly<Record<string, any>>): Promise<Answered> {
@@ -352,42 +227,161 @@ async function resolve(deps: PressDeps, accepted: Readonly<Record<string, any>>)
     : reply(accepted, "write-failed", request, `Could not finish writing to ${name} (at ${failed}). Do it again to retry; nothing is written twice.`);
 }
 
-/**
- * `readers` are the checked-facts reads a walk's `Verify:` runs through; without them a procedure request is refused. `orders` is what `explain` and `stuck` ask the liaison through; without it those presses are told there is nobody to ask, and nothing is queued.
- *   `answerLabel` is the label that wakes `ceo` with the answer (the vocabulary's answer prefix + `ceo`). It is an INPUT, not a literal here,
- *   because the messaging modules are leaves that do not read the tool's vocabulary and `project-vocabulary.test.ts` refuses a copy in code.
- */
-export function createAnswers({ ledger, github, chairman, answerLabel, now, orders, readers }: {
-        ledger: AnswerLedger; github: GithubWriter; chairman: { userId: number; chatId: number; }; answerLabel: string; now: () => number; orders?: Orders;
-        readers?: Readers;
-    }) {
-  // Refuses ids that are not integers now, rather than at the first answer: `isAccepted` throws for them.
-  isAccepted(null, chairman);
-  if (typeof answerLabel !== "string" || answerLabel === "") throw new TypeError("createAnswers needs the answerLabel to set (a non-empty string)");
-  const walks = readers === undefined ? undefined : createWalk({ ledger, readers, now });
-  const deps: PressDeps = { ledger, github, answerLabel, now, orders, walks };
-
-  let queue = Promise.resolve();
-  return {
-    /**
-     * `accepted` is what `createInbound(...).handle` minted for THIS chairman; anything else is refused.
-     * @throws {TypeError} for a value `inbound.ts` did not mint for this chairman
-     */
-    answer(accepted: unknown): Promise<Answered> {
-      if (!isAccepted(accepted, chairman)) throw new TypeError("only a value minted by createInbound for this chairman may write to a row");
-      const value = accepted as Readonly<Record<string, any>>;
-      // One at a time: two presses of one button must not both read "nothing done yet".
-      const run = queue.then(() => resolve(deps, value));
-      queue = run.then(() => undefined, () => undefined);
-      return run;
-    },
-  };
+/** The SENT line of message `ref`, when it is a request's. */
+function sentRequest(lines: Record<string, any>[], ref: string): Record<string, any> | null {
+  return lines.find((line) => line.direction !== "in" && line.direction !== ANSWER_DIRECTION && line.status === STATUS.sent
+    && line.providerMessageId === ref && typeof line.key === "string" && parseRequestKey(line.key) !== null) ?? null;
 }
 
-/** The option the brief offers NOW. */
-function offeredOption(comments: { body: string; createdAt: string; authorAssociation?: string; }[], id: string): { id: string; label: string; } | null {
-  const brief = latestBrief(comments);
-  return brief === null ? null : parseChairmanOptions(brief.body).options.find((option) => option.id === id) ?? null;
+function progressOn(lines: Record<string, any>[], request: string, ref: string): { done: Set<string>; option: string | null; } {
+  const mine = lines.filter((line) => line.direction === ANSWER_DIRECTION && line.request === request && line.messageRef === ref && STEPS.includes(line.step));
+  return { done: new Set(mine.map((line) => line.step)), option: mine.find((line) => line.step === STEPS[0])?.option ?? null };
+}
+
+/** The row as it is NOW: the answer to "what is asking" is read, never remembered. */
+function stateText(name: string, read: { state: string; labels: string[]; }) {
+  const labels = read.labels.length === 0 ? "no labels" : read.labels.join(", ");
+  return `${name} is not asking you anything now (${read.state.toLowerCase()}; ${labels}). Nothing was written.`;
+}
+
+// `clearKeyboard` is the message to take the keyboard off.
+function reply(accepted: Readonly<Record<string, any>>, reason: string, request: string | null, text: string, clearKeyboard: string | null = null): Answered {
+  return { action: "reply", reason, request, text, chatId: accepted.chatId, callbackQueryId: accepted.kind === "button" ? accepted.callbackQueryId : null, clearKeyboard };
+}
+
+/**
+ * Does the steps `done` lacks, each recorded the moment it succeeds. A GitHub failure is recorded and returned, never thrown: the update
+ * is already in the ledger (at-most-once), so the chairman is told and the next press resumes from the last recorded step.
+ * Resolves to the step that failed, or null.
+ */
+async function carryOut({ ledger, github, answerLabel, now }: PressDeps, { row, request, ref, done, option, text }: { row: RowRef; request: string; ref: string; done: Set<string>; option: { id: string; label: string; } | null; text: string | null; }): Promise<string | null> {
+  const via = option ? "button" : "reply";
+  const writes = {
+    comment: () => github.comment(row, answerComment({ ref, at: new Date(now()).toISOString(), option, text })),
+    "remove-label": () => github.removeLabel(row, NEEDS_CHAIRMAN),
+    "set-answer": () => github.addLabel(row, answerLabel),
+  };
+  for (const step of STEPS.filter((candidate) => !done.has(candidate))) {
+    try {
+      await writes[step as keyof typeof writes]();
+    } catch (error) {
+      ledger.append({ direction: ANSWER_DIRECTION, request, messageRef: ref, step: "failed", failedStep: step, via, error: describeError(error) });
+      return step;
+    }
+    stepLine(ledger, { request, ref, step, via, option: option?.id ?? null });
+  }
+  return null;
+}
+
+function stepLine(ledger: AnswerLedger, { request, ref, step, via, option }: { request: string; ref: string; step: string; via: string; option: string | null; }) {
+  ledger.append({ direction: ANSWER_DIRECTION, request, messageRef: ref, step, via, option });
+}
+
+/**
+ * The comment body. The first line is the provenance line the design specifies; a reply's text follows it quoted.
+ */
+export function answerComment({ ref, at, option, text }: { ref: string; at: string; option: { id: string; label: string; } | null; text: string | null; }): string {
+  const head = `${PROVENANCE}, message ${ref}, ${at}:`;
+  return option ? `${head} ${option.id} (${option.label})` : `${head} reply\n\n${quoted(text ?? "")}`;
+}
+
+/** The text as a blockquote that no parser reads as a line of its own or as an HTML comment. */
+function quoted(text: string): string {
+  const inert = text.replaceAll("<!--", "&lt;!--").replaceAll("-->", "--&gt;");
+  return inert.split(/\r?\n/).map((line) => `> ${line}`).join("\n");
+}
+
+/** A press that leaves the request asking. `action` is one of SIDE_ACTIONS. */
+async function sideAction(deps: PressDeps, press: Press, action: string): Promise<Answered> {
+  if (action === "later") return snooze(deps, press);
+  if (action === "forme") return doItForMe(deps, press);
+  return orderLiaison(deps, { ...press, step: action as "explain" | "stuck" });
+}
+
+/**
+ * `forme`: one ledger line that `chairman:queue add` accepts as his OK for the message the press sat under; the row is untouched, because a press is a request and not an answer.
+ */
+function doItForMe({ ledger }: PressDeps, { accepted, request, ref, lines }: Press): Answered {
+  const again = lines.some((line) => line.direction === ANSWER_DIRECTION && line.step === FORME_STEP && line.messageRef === ref);
+  if (again) return reply(accepted, "already-queued", request, FORME_ALREADY);
+  ledger.append({ direction: ANSWER_DIRECTION, request, messageRef: ref, step: FORME_STEP, via: "button" });
+  return reply(accepted, "queued-for-session", request, FORME_QUEUED);
+}
+
+/** `later`: one ledger line, and the row is untouched. */
+function snooze({ now, ledger }: PressDeps, { accepted, request, ref, name, lines }: Press): Answered {
+  const held = snoozedUntil(lines, request, now());
+  if (held !== null) return reply(accepted, "already-snoozed", request, `Already snoozed until ${new Date(held).toISOString()}. ${name} still needs you.`);
+  const until = new Date(now() + SNOOZE_MS).toISOString();
+  ledger.append({ direction: ANSWER_DIRECTION, request, messageRef: ref, step: "snooze", via: "button", until });
+  return reply(accepted, "snoozed", request, `Snoozed: no reminders about ${name} until ${until}. It still needs you.`);
+}
+
+/**
+ * When `request`'s reminders are held back until, or null when they are not. A snooze ends when the request is ANSWERED or CLEARED after it: that
+ * request is then a new ask, and 24 hours of silence earned by the old one must not swallow it. Epoch milliseconds.
+ */
+export function snoozedUntil(lines: Record<string, any>[], request: string, nowMs: number): number | null {
+  let until: number | null = null;
+  for (const line of lines) {
+    if (line.direction === ANSWER_DIRECTION && line.request === request) {
+      if (line.step === "snooze") until = Date.parse(line.until);
+      else if (line.step === STEPS[STEPS.length - 1]) until = null;
+    } else if (line.key === request && line.kind === "cleared" && line.status === STATUS.sent) {
+      until = null;
+    }
+  }
+  return until !== null && until > nowMs ? until : null;
+}
+
+/**
+ * The order to the liaison, recorded when it is queued and a failure recorded as one: a press that failed is retried by the next, and one that
+ * succeeded is not repeated. A walk's step is `walkStep`: it is asked ONCE PER STEP, because a step that was not seen is sent again under a message of its own, and its order names the step.
+ */
+async function orderLiaison({ orders, ledger }: PressDeps, { accepted, request, ref, name, lines, sent, step, walkStep, stepCount }: Press & { step: "explain" | "stuck"; walkStep?: number; stepCount?: number; }): Promise<Answered> {
+  const again = lines.some((line) => line.direction === ANSWER_DIRECTION && line.request === request && line.step === step
+    && (walkStep === undefined ? line.messageRef === ref : line.walkStep === walkStep));
+  if (again) return reply(accepted, "already-asked", request, `The liaison already has that for ${name}. Nothing was sent again.`);
+  if (orders === undefined) return reply(accepted, "no-liaison", request, "I cannot reach the liaison from here. Nothing was sent.");
+  const where = walkStep === undefined ? name : `step ${walkStep} of ${stepCount} of ${name}`;
+  const lead = step === "explain" ? `the chairman asked for more on ${where}` : `the chairman is stuck at ${where}`;
+  let result: { queued: boolean; say: string; handoff: string | null; taker?: string | null; told?: string | null; };
+  try {
+    result = await orders.liaison({ text: `${lead}:\n\n${quoted(askOf(sent))}`, messageRef: ref });
+  } catch (error) {
+    result = { queued: false, say: describeError(error), handoff: null };
+  }
+  if (!result.queued) {
+    ledger.append({ direction: ANSWER_DIRECTION, request, messageRef: ref, step: "failed", failedStep: step, via: "button", error: result.say });
+    return reply(accepted, "order-refused", request, ORDER_LOST);
+  }
+  ledger.append({ direction: ANSWER_DIRECTION, request, messageRef: ref, step, via: "button", handoff: result.handoff, taker: result.taker ?? RECIPIENT, ...(walkStep === undefined ? {} : { walkStep }) });
+  if (result.told) return reply(accepted, "asked-fallback", request, result.told);
+  return reply(accepted, "asked", request, step === "explain" ? `Asked the liaison for more on ${name}.` : `Told the liaison you are stuck at ${name}.`);
+}
+
+/**
+ * A press on a request whose brief is a procedure. Done is the walk's; Stuck is the liaison's, once per step; Later and Explain more are as they are everywhere; anything else is not a button of a walk.
+ */
+async function walkPress(deps: PressDeps, { accepted, request, ref, name, lines, sent, walk, row, done }: Press & { walk: Walk; row: RowRef; done: Set<string>; }): Promise<Answered> {
+  if (accepted.kind !== "button") return { action: "not-an-answer" };
+  const press = parseButtonData(accepted.data);
+  const { walks } = deps;
+  if (walks === undefined) return reply(accepted, "no-walk", request, "I cannot read a step back from here, so I cannot walk you through this. Nothing was written.");
+  const progress = walkProgress(lines, request);
+  const step = stepOf(lines, request, ref) ?? progress.position;
+  if (press?.kind === "action" && press.name === "done") {
+    const finish = () => carryOut(deps, { row, request, ref, done, option: { id: "done", label: ACTION_LABELS.done }, text: null });
+    return walkReply(accepted, request, await walks.done({ request, ref, walk, finish }));
+  }
+  if (press?.kind === "action" && press.name === "stuck") return orderLiaison(deps, { accepted, request, ref, name, lines, sent, step: "stuck", walkStep: step, stepCount: walk.steps.length });
+  if (press?.kind === "action" && SIDE_ACTIONS.has(press.name)) return sideAction(deps, { accepted, request, ref, name, lines, sent }, press.name);
+  return reply(accepted, "not-a-step-button", request, `That is not one of the buttons of this walk-through. Nothing was written.`);
+}
+
+/** What the walk said, with the keyboard it asks for and the hook that records its message. */
+function walkReply(accepted: Readonly<Record<string, any>>, request: string, { reason, text, buttons, recordSent, clearKeyboard = null }: WalkReply): Answered {
+  return { ...reply(accepted, reason, request, text, clearKeyboard), ...(buttons === undefined ? {} : { actions: buttonsOf(buttons) }), ...(recordSent === undefined ? {} : { recordSent }) };
 }
 
 /**
@@ -398,6 +392,12 @@ function optionFor(press: ReturnType<typeof parseButtonData>, comments: { body: 
   if (press === null) return null;
   if (press.kind === "option") return offeredOption(comments, press.id);
   return RESOLVING.has(press.name) ? { id: press.name, label: ACTION_LABELS[press.name] } : null;
+}
+
+/** The option the brief offers NOW. */
+function offeredOption(comments: { body: string; createdAt: string; authorAssociation?: string; }[], id: string): { id: string; label: string; } | null {
+  const brief = latestBrief(comments);
+  return brief === null ? null : parseChairmanOptions(brief.body).options.find((option) => option.id === id) ?? null;
 }
 
 /** The ask as the chairman was shown it, on one line: what the order is about. */

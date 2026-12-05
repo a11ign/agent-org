@@ -167,10 +167,8 @@ test("#2968 `decide` sends only the reason that has no cause of its own, so no s
   assert.deepEqual(orders.map((o) => o.cause), ["pr-checks-failing"], "the red order is the existing one, once");
 });
 
-// ---------------------------------------------------------------------------------------------------------------------------------
 // #3120: A CHECK THAT HAS RUN FOR HOURS ON A NON-DRAFT PULL REQUEST HELD FOR REVIEW IS NOT `progressing` (a11ign/agent-org#83 sat 4 h).
 // Every `now` here is an ARGUMENT: the classifier is pure, so no case depends on the wall clock.
-// ---------------------------------------------------------------------------------------------------------------------------------
 const STARTED = "2026-10-03T01:14:06Z";
 const AT = (iso: string) => Date.parse(iso);
 const HUNG_NOW = AT("2026-10-03T05:15:00Z");

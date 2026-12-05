@@ -22,11 +22,6 @@ const user = (deps: Pick<PluginDeps, "env">): string => deps.env.USER ?? deps.en
 /** Whether Tailscale's CLI starts. */
 const isInstalled = (deps: Pick<PluginDeps, "exec">): boolean => deps.exec("tailscale", statusArgv(), { timeoutMs: TAILSCALE_MS }).status !== null;
 
-/** The loopback ports the board's page and the terminal listen on, which `tailscale serve` proxies to. */
-export function localPortsOf(settings: PluginSettings): Readonly<{ ui: number; terminal: number }> {
-  return { ui: typeof settings.uiPort === "number" ? settings.uiPort : DEFAULT_UI_PORT, terminal: loopbackPort(settings.terminal) ?? DEFAULT_TERMINAL_PORT };
-}
-
 export const ONBOARD_STEPS: readonly OnboardStep[] = [
   {
     name: "tailscale installed",
@@ -93,6 +88,11 @@ export function release(settings: PluginSettings, deps: PluginDeps): StepResult 
   }
   if (removed.length === 0) return { ok: true, detail: "" };
   return { ok: true, detail: `took this board's tailscale serve entries off the tailnet: ${removed.map(({ service, port }) => `${service} (port ${port})`).join(", ")}`, settings: { released: removed } };
+}
+
+/** The loopback ports the board's page and the terminal listen on, which `tailscale serve` proxies to. */
+export function localPortsOf(settings: PluginSettings): Readonly<{ ui: number; terminal: number }> {
+  return { ui: typeof settings.uiPort === "number" ? settings.uiPort : DEFAULT_UI_PORT, terminal: loopbackPort(settings.terminal) ?? DEFAULT_TERMINAL_PORT };
 }
 
 /** An entry this board held on the tailnet: the service, the tailnet port it was served on and the loopback port it proxied to. */

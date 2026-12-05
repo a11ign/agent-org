@@ -26,44 +26,6 @@ const T0 = Date.UTC(2026, 9, 25, 15, 0, 0);
 const INTERRUPTED = "⎿  Interrupted · What should Claude do instead?\n\n> ";
 const PANES = { "NBF-1": "w1:p1", "NBF-2": "w2:p1" } as const;
 
-/** Restart reads a test moves: the boot id and herdr's start time. */
-function movableReads() {
-  const held = { boot: "boot-1", herdr: "1" };
-  const reads: RestartReads = { bootId: () => held.boot, herdrStart: () => held.herdr };
-  return { held, reads };
-}
-
-/** `keys` started and seen working, each with a `working` note written at T0, on a clock a test moves, by one pool over `deps`. */
-async function liveRuns(keys: readonly string[] = ["NBF-1", "NBF-2"], deps: Partial<PoolDeps> = {}, beforeStart: (herdr: ReturnType<typeof poolFixture>["herdr"]) => void = () => {}) {
-  let clock = T0;
-  const { held, reads } = movableReads();
-  const made = poolFixture({ keys, max: 3, now: () => clock, restartReads: reads });
-  /** Set to herdr's reason to have it refuse every prompt with it; `tried` counts the prompts it refused. */
-  const refusing: { reason: string | null; tried: number } = { reason: null, tried: 0 };
-  const herdr = (args: string[]): string => {
-    if (refusing.reason !== null && args[3] === "prompt") refusing.tried += 1;
-    if (refusing.reason !== null && args[3] === "prompt") throw Object.assign(new Error("herdr exited 1"), { stderr: `${refusing.reason}\n` });
-    return made.herdr.run(args);
-  };
-  const pool = made.restart({ restartReads: reads, herdr, ...deps });
-  beforeStart(made.herdr);
-  await pool.tick();
-  for (const key of keys) made.status.set(herdrName(key), "working");
-  await pool.tick();
-  const write = (key: string, outcome: Record<string, unknown>) => {
-    const file = join(ticketDir(made.settings, key), "outcome.json");
-    writeFileSync(file, JSON.stringify(outcome));
-    utimesSync(file, new Date(clock), new Date(clock));
-  };
-  for (const key of keys) write(key, { kind: "working", reason: `${key}: step 2 of 7`, currentStep: 2 });
-  await pool.tick();
-  const agentCalls = () => made.herdr.calls.filter((args) => args[2] === "agent" && ["prompt", "read", "send-keys", "get"].includes(args[3] ?? ""));
-  const prompts = (pane: string) => made.herdr.calls.filter((args) => args[3] === "prompt" && args[4] === pane).map((args) => String(args[5]));
-  const resumes = (pane: string) => prompts(pane).filter((text) => text.startsWith(RESUME_PROMPT));
-  const advance = async (ms: number) => { clock += ms; await pool.tick(); await new Promise<void>((resolve) => { setImmediate(resolve); }); };
-  return { ...made, pool, held, refusing, write, agentCalls, prompts, resumes, advance, now: () => clock };
-}
-
 test("A11-279: herdr restarts under two live runs: both are resumed at their panes in the next pass, carry on, and end on their own outcomes, with no person", async () => {
   const run = await liveRuns();
   // herdr's service starts again: it brings each session back interrupted, and Claude waits at its prompt.
@@ -412,14 +374,6 @@ test("A11-279: an environment that cannot be read leaves the run alone, and a ru
   assert.ok(resumeLine(made.entry("NBF-1"))?.endsWith("environment missing: the gh wrapper will refuse its pull request until it is restarted"));
 });
 
-/** herdr's service restarts and restores the pane without its environment, with the agent idle at its prompt, and one pass runs. */
-async function restartIdle(run: Awaited<ReturnType<typeof liveRuns>>): Promise<void> {
-  run.held.herdr = "2";
-  run.herdr.restoreWithoutEnvironment();
-  run.status.set(herdrName("NBF-1"), "idle");
-  await run.advance(30_000);
-}
-
 /** One live run whose pane herdr restored without its environment after a restart of herdr's service, and the number of workspaces opened so far. */
 async function restoredWithoutEnvironment() {
   const run = await liveRuns(["NBF-1"]);
@@ -427,6 +381,44 @@ async function restoredWithoutEnvironment() {
   run.held.herdr = "2";
   run.herdr.restoreWithoutEnvironment();
   return { run, before };
+}
+
+/** `keys` started and seen working, each with a `working` note written at T0, on a clock a test moves, by one pool over `deps`. */
+async function liveRuns(keys: readonly string[] = ["NBF-1", "NBF-2"], deps: Partial<PoolDeps> = {}, beforeStart: (herdr: ReturnType<typeof poolFixture>["herdr"]) => void = () => {}) {
+  let clock = T0;
+  const { held, reads } = movableReads();
+  const made = poolFixture({ keys, max: 3, now: () => clock, restartReads: reads });
+  /** Set to herdr's reason to have it refuse every prompt with it; `tried` counts the prompts it refused. */
+  const refusing: { reason: string | null; tried: number } = { reason: null, tried: 0 };
+  const herdr = (args: string[]): string => {
+    if (refusing.reason !== null && args[3] === "prompt") refusing.tried += 1;
+    if (refusing.reason !== null && args[3] === "prompt") throw Object.assign(new Error("herdr exited 1"), { stderr: `${refusing.reason}\n` });
+    return made.herdr.run(args);
+  };
+  const pool = made.restart({ restartReads: reads, herdr, ...deps });
+  beforeStart(made.herdr);
+  await pool.tick();
+  for (const key of keys) made.status.set(herdrName(key), "working");
+  await pool.tick();
+  const write = (key: string, outcome: Record<string, unknown>) => {
+    const file = join(ticketDir(made.settings, key), "outcome.json");
+    writeFileSync(file, JSON.stringify(outcome));
+    utimesSync(file, new Date(clock), new Date(clock));
+  };
+  for (const key of keys) write(key, { kind: "working", reason: `${key}: step 2 of 7`, currentStep: 2 });
+  await pool.tick();
+  const agentCalls = () => made.herdr.calls.filter((args) => args[2] === "agent" && ["prompt", "read", "send-keys", "get"].includes(args[3] ?? ""));
+  const prompts = (pane: string) => made.herdr.calls.filter((args) => args[3] === "prompt" && args[4] === pane).map((args) => String(args[5]));
+  const resumes = (pane: string) => prompts(pane).filter((text) => text.startsWith(RESUME_PROMPT));
+  const advance = async (ms: number) => { clock += ms; await pool.tick(); await new Promise<void>((resolve) => { setImmediate(resolve); }); };
+  return { ...made, pool, held, refusing, write, agentCalls, prompts, resumes, advance, now: () => clock };
+}
+
+/** Restart reads a test moves: the boot id and herdr's start time. */
+function movableReads() {
+  const held = { boot: "boot-1", herdr: "1" };
+  const reads: RestartReads = { bootId: () => held.boot, herdrStart: () => held.herdr };
+  return { held, reads };
 }
 
 test("A11-279: a workspace herdr will not close is not started a second time: the run is prompted where it is, its environment missing", async () => {
@@ -465,6 +457,14 @@ async function reseatWithCreate(answer: "fake" | "cut" | "refused") {
   create.answer = answer;
   await restartIdle(run);
   return { run, before, create };
+}
+
+/** herdr's service restarts and restores the pane without its environment, with the agent idle at its prompt, and one pass runs. */
+async function restartIdle(run: Awaited<ReturnType<typeof liveRuns>>): Promise<void> {
+  run.held.herdr = "2";
+  run.herdr.restoreWithoutEnvironment();
+  run.status.set(herdrName("NBF-1"), "idle");
+  await run.advance(30_000);
 }
 
 test("A11-436: a reseat whose new workspace herdr never answers ends crashed with the board's retry scheduled, as a failed first start does, and the board starts it again with no person", async () => {

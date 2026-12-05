@@ -88,7 +88,7 @@ function verdictOn(page: { number: number; comments: object[] }[]) {
 /** The page the code BEFORE #3821 returned: the first 100 comments, the only call it made. */
 const oldPage = (rows: Record<number, object[]>) => Object.entries(rows).map(([number, comments]) => ({ number: Number(number), comments: comments.slice(0, ISSUE_LIST_COMMENT_CAP) }));
 
-// --- the fixture: 112 comments, an old claim at the 10th, the live one at the 108th -------------------------------------------------------------
+// --- the fixture: 112 comments, an old claim at the 10th, the live one at the 108th
 
 const ROW_112 = { [ROW]: commentsOf(112, [10, 108]) };
 
@@ -122,7 +122,7 @@ test("#3821 a live claim that PRECEDES the merge is released by BOTH readings (t
   assert.equal(verdictOn(readClaimedRowComments(noGh)!).verdict, "released", "the claim at the 40th is in the newest 100, and the merge at the 60th is after it");
 });
 
-// --- Done-when 2: a row whose end cannot be read is never released --------------------------------------------------------------------------
+// --- Done-when 2: a row whose end cannot be read is never released
 
 test("#3821 a refused or erroring end-of-row read leaves the capped row OUT of the page, and the claim-stall pass SKIPS it, never releases it", () => {
   for (const end of ["throws", "null", "carries no row"] as const) {
@@ -139,7 +139,7 @@ test("#3821 a refused list read (#5050: the by-label connection) is still `null`
   assert.equal(readClaimedRowComments(noGh), null);
 });
 
-// --- Done-when 1: the cost is one call for every capped row, never one per row ---------------------------------------------------------
+// --- Done-when 1: the cost is one call for every capped row, never one per row
 
 test("#3821 two capped rows cost ONE end-of-row read, and it asks for those rows only", () => {
   const { asked } = claimedHost({ ...ROW_112, 3600: commentsOf(150, [140]), 77: commentsOf(3, [1]) });

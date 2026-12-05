@@ -32,6 +32,16 @@ export const PUBLISHED_TEXT_SHA256 = "aac0acc50654090556cfb8f2849082c583683e0533
 const said = new Set<string>();
 
 /**
+ * THE TAIL, as the end of a SPAWNED seat's first order (`\n\n` first), or `""`. `model` is the id the seat was started with ({@link isHaiku}'s reading, the one the claim-orders record
+ * and the escalation use); a seat with no profile (a resume into its worktree, #2470) has none and gets nothing, as does a Sonnet seat. The model is asked before the flag, so a Sonnet
+ * seat never reads the host file. `enabled` is the seam a test hands.
+ */
+export function haikuBriefTail(model: string | null | undefined, { enabled = haikuBriefEnabled }: { enabled?: () => boolean } = {}): string {
+  if (!isHaiku(model ?? null) || !enabled()) return "";
+  return `\n\nTwo things Anthropic's guidance for Claude Haiku 5.5 says this model gets wrong, so they are said here once:\n\n${STOP_EARLY_TEXT}\n\n${VERIFY_TEXT}\n\n${QUOTE_LINE}`;
+}
+
+/**
  * Whether the host declaration turns the brief on: `workers.haikuBrief` is exactly `true`. An absent file or key is the ordinary case and says nothing; a file that cannot be read or
  * parsed, or a value that is present and not a boolean, is OFF and is SAID once, because a flag the operator meant to set that silently does nothing is the failure to see.
  * A wake is never refused for this.
@@ -54,14 +64,4 @@ export function haikuBriefEnabled({ path = hostConfigPath(), read = (file: strin
   const flag = typeof workers === "object" && workers !== null ? (workers as { haikuBrief?: unknown }).haikuBrief : undefined;
   if (flag !== undefined && typeof flag !== "boolean") say(`haiku-brief: ${HAIKU_BRIEF_FLAG} in ${path} is ${JSON.stringify(flag)}, not true or false; it is off`);
   return flag === true;
-}
-
-/**
- * THE TAIL, as the end of a SPAWNED seat's first order (`\n\n` first), or `""`. `model` is the id the seat was started with ({@link isHaiku}'s reading, the one the claim-orders record
- * and the escalation use); a seat with no profile (a resume into its worktree, #2470) has none and gets nothing, as does a Sonnet seat. The model is asked before the flag, so a Sonnet
- * seat never reads the host file. `enabled` is the seam a test hands.
- */
-export function haikuBriefTail(model: string | null | undefined, { enabled = haikuBriefEnabled }: { enabled?: () => boolean } = {}): string {
-  if (!isHaiku(model ?? null) || !enabled()) return "";
-  return `\n\nTwo things Anthropic's guidance for Claude Haiku 5.5 says this model gets wrong, so they are said here once:\n\n${STOP_EARLY_TEXT}\n\n${VERIFY_TEXT}\n\n${QUOTE_LINE}`;
 }

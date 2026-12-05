@@ -21,20 +21,6 @@ import { herdrConfigDir } from "./terminal.ts";
 import { bsdtarLikeExec, publishUiAsset, startReleaseServer } from "./fixtures/release-server.ts";
 import { swapCurrent, uiBuildReleased } from "./tool-install.ts";
 
-/** An install at v0.1.0 in version folders, running from it, with v0.2.0 and v0.10.0 cut since. */
-function installed(states: Parameters<typeof updateFixture>[0] = { states: { instance: "running" } }) {
-  const f = updateFixture(states);
-  f.release("0.1.0");
-  update({ version: "v0.1.0", channel: "release" }, f.deps());
-  f.runFromVersion("v0.1.0");
-  f.release("0.2.0");
-  f.release("0.10.0");
-  f.said.length = 0;
-  f.restarted.length = 0;
-  f.statuses.length = 0;
-  return f;
-}
-
 test("update moves to the newest release by numeric order, and restarts only the service that was running", () => {
   const f = installed({ states: { instance: "running", ui: "stopped" } });
   assert.equal(update({ version: undefined, channel: "release" }, f.deps()), true);
@@ -120,6 +106,20 @@ function restartedWhileStarting(starting: number | null, startingAfter?: (pauses
   const deps = f.deps({ restart: (name) => { f.restarted.push(name); pausesAtRestart.push(f.state.pauses.length); } });
   assert.equal(update({ version: undefined, channel: "release" }, deps), true);
   return { f, pausesAtRestart };
+}
+
+/** An install at v0.1.0 in version folders, running from it, with v0.2.0 and v0.10.0 cut since. */
+function installed(states: Parameters<typeof updateFixture>[0] = { states: { instance: "running" } }) {
+  const f = updateFixture(states);
+  f.release("0.1.0");
+  update({ version: "v0.1.0", channel: "release" }, f.deps());
+  f.runFromVersion("v0.1.0");
+  f.release("0.2.0");
+  f.release("0.10.0");
+  f.said.length = 0;
+  f.restarted.length = 0;
+  f.statuses.length = 0;
+  return f;
 }
 
 test("A11-294: the update restarts the instance only once no run is starting: it polls until the count is zero", () => {
@@ -350,40 +350,6 @@ test("A11-184: the production wiring moves the web UI, rewrites the terminal's u
 // A11-191: a release ships its UI build, and update fetches it, verifies it and unpacks it into the version folder before the version becomes current.
 const SHIPS = { shipsUiBuild: true };
 
-/** A UI build for `tag`, whose page says which release it is. */
-function distFor(root: string, tag: string): string {
-  const dist = join(root, `dist-${tag}`);
-  mkdirSync(join(dist, "_astro"), { recursive: true });
-  writeFileSync(join(dist, "index.html"), `<title>${tag}</title>\n`);
-  writeFileSync(join(dist, "_astro", "app.js"), `console.log("${tag}");\n`);
-  return dist;
-}
-
-/** An update fixture whose UI builds come from a stand-in for GitHub's downloads: `attach(tag)` is CI attaching that release's build. */
-async function shipping(states: Parameters<typeof updateFixture>[0] = { states: { instance: "running" } }) {
-  const f = updateFixture(states);
-  const server = await startReleaseServer(join(f.root, "releases"));
-  f.fetchUiFrom(server.url);
-  const attach = (tag: string) => publishUiAsset(server.root, tag, distFor(f.root, tag));
-  return { f, server, attach };
-}
-
-/** `shipping()` with `version` installed and current, running from its folder; it ships a UI build, attached, when `ships` is true. */
-async function shippingInstalledAt(version: string, ships: boolean) {
-  const made = await shipping();
-  made.f.release(version, "a fix", ships ? SHIPS : {});
-  if (ships) made.attach(`v${version}`);
-  update({ version: undefined, channel: "release" }, made.f.deps());
-  made.f.runFromVersion(`v${version}`);
-  return made;
-}
-
-/** CI cutting `version` with a UI build: the release, and its build attached to it. */
-function shipRelease({ f, attach }: Pick<Awaited<ReturnType<typeof shipping>>, "f" | "attach">, version: string): void {
-  f.release(version, "a fix", SHIPS);
-  attach(`v${version}`);
-}
-
 const versionDir = (f: { tool: string }, name: string) => join(f.tool, "versions", name);
 const versionNames = (f: { tool: string }) => readdirSync(join(f.tool, "versions")).toSorted();
 
@@ -426,6 +392,40 @@ async function installedWithLateRelease() {
   const made = await shippingInstalledAt("0.1.0", false);
   shipRelease(made, "0.2.0");
   made.f.release("0.3.0", "a fix", SHIPS);
+  return made;
+}
+
+/** CI cutting `version` with a UI build: the release, and its build attached to it. */
+function shipRelease({ f, attach }: Pick<Awaited<ReturnType<typeof shipping>>, "f" | "attach">, version: string): void {
+  f.release(version, "a fix", SHIPS);
+  attach(`v${version}`);
+}
+
+/** An update fixture whose UI builds come from a stand-in for GitHub's downloads: `attach(tag)` is CI attaching that release's build. */
+async function shipping(states: Parameters<typeof updateFixture>[0] = { states: { instance: "running" } }) {
+  const f = updateFixture(states);
+  const server = await startReleaseServer(join(f.root, "releases"));
+  f.fetchUiFrom(server.url);
+  const attach = (tag: string) => publishUiAsset(server.root, tag, distFor(f.root, tag));
+  return { f, server, attach };
+}
+
+/** A UI build for `tag`, whose page says which release it is. */
+function distFor(root: string, tag: string): string {
+  const dist = join(root, `dist-${tag}`);
+  mkdirSync(join(dist, "_astro"), { recursive: true });
+  writeFileSync(join(dist, "index.html"), `<title>${tag}</title>\n`);
+  writeFileSync(join(dist, "_astro", "app.js"), `console.log("${tag}");\n`);
+  return dist;
+}
+
+/** `shipping()` with `version` installed and current, running from its folder; it ships a UI build, attached, when `ships` is true. */
+async function shippingInstalledAt(version: string, ships: boolean) {
+  const made = await shipping();
+  made.f.release(version, "a fix", ships ? SHIPS : {});
+  if (ships) made.attach(`v${version}`);
+  update({ version: undefined, channel: "release" }, made.f.deps());
+  made.f.runFromVersion(`v${version}`);
   return made;
 }
 

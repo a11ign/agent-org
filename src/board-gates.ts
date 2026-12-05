@@ -6,40 +6,29 @@
 // row's own acceptance command would otherwise have been refused. Nothing here reads a file or starts a
 // process. `board-data.ts` re-exports every name, so no importer of it changes.
 
-/** The verdicts a gate PRINTED, quoted from its own output and never retyped.
- *
- * THE BOARD'S DOCUMENT COULD NOT SAY WHETHER A CHECK PASSED. `board-report.ts` prints the gate's whole
- * output verbatim into the GitHub edition; the PDF quoted only the COMMAND and the capture spread. So the
- * two editions would have disagreed about whether a check passed, and the silent one is the one the board
- * reads -- found 2026-09-07, the day before the first FAIL was due to be recorded.
- *
- * Quoted, never classified. A gate states its own verdict in its own sentence; this returns those
- * sentences. Deciding whether a FAIL blocks anything is a JUDGEMENT and is not derivable from the output,
- * which is why `note` on the entry carries it and why an unexplained FAIL renders as unexplained rather
- * than as an opinion this file invented.
- *
- * @param {string | undefined} gateOutput
+/**
+ * The banner each script prints as it starts: npm's `> <package>@<version> <script>`, and pnpm's same line with the
+ * working directory appended (measured with pnpm 10.34.5), one per `pnpm run`. Without the optional tail every pnpm banner
+ * went unread and a `rules:real-pages` stage was never recognised.
  */
-export function gateVerdicts(gateOutput: string | undefined) {
-  const lines = String(gateOutput ?? "").split("\n");
-  const found: { verdict: string; line: string; }[] = [];
-  for (const raw of lines) {
-    const line = raw.trim();
-    // A verdict is the word at the head of its own clause, so `RULES: PASS -- ...` and `PASS -- ...`
-    // both count and the word inside a sentence ("a page that FAILS this rule") does not.
-    const m = /^(?:[A-Za-z: ]{0,24}?\b)?(PASS|FAIL|BLOCKED|INCONCLUSIVE)\b\s*(?:[—-]\s*(.*))?$/.exec(line);
-    if (m) found.push({ verdict: m[1], line });
-  }
-  return found;
-}
+const SCRIPT_BANNER = /^> [^\s@]+@\S+ (\S+)(?: \S.*)?$/gm;
 
-/** The single worst verdict a gate printed, or null when it printed none.
- * @param {string | undefined} gateOutput */
-export function worstVerdict(gateOutput: string | undefined) {
-  const order: Record<string, number> = { PASS: 0, INCONCLUSIVE: 1, BLOCKED: 2, FAIL: 3 };
-  const all = gateVerdicts(gateOutput);
-  if (all.length === 0) return null;
-  return all.reduce((w, v) => (order[v.verdict] > order[w.verdict] ? v : w), all[0]);
+/**
+ * PURE. #429: the newest CONFORMANCE gate that actually carries a verdict a reader can be told about --
+ * never the newest entry of ANY kind. Picking "newest by `at`" across every recorded kind is exactly how
+ * a promotion recorded an hour after a conformance run silently replaced its verdict on the page the
+ * board reads (demonstrated on this row's own issue): adding one newer entry of a DIFFERENT KIND flipped
+ * the appendix from FAIL to PASS with nothing wrong in either entry. See `isConformanceGate`'s own header
+ * for what a gate IS here and why `promote`/throughput/diagnostic entries never compete for this slot.
+ *
+ * @param {any[]} gates
+ * @returns {any | null}
+ */
+export function latestVerdictGate(gates: any[]): any | null {
+  const candidates = gates.filter(
+    (g: any) => isConformanceGate(g) && worstVerdict(g.output) !== null);
+  return candidates.sort((a: any, b: any) => Date.parse(b.at) - Date.parse(a.at))[0]
+    ?? null;
 }
 
 /**
@@ -79,13 +68,6 @@ export function isConformanceGate(gate: any): boolean {
 }
 
 /**
- * The banner each script prints as it starts: npm's `> <package>@<version> <script>`, and pnpm's same line with the
- * working directory appended (measured with pnpm 10.34.5), one per `pnpm run`. Without the optional tail every pnpm banner
- * went unread and a `rules:real-pages` stage was never recognised.
- */
-const SCRIPT_BANNER = /^> [^\s@]+@\S+ (\S+)(?: \S.*)?$/gm;
-
-/**
  * PURE. #1539: is this output ONE `rules:real-pages` stage and nothing else?
  *
  * Read from the script banner -- WHICH SCRIPT RAN, the same kind of fact the job name above is -- never from the
@@ -102,20 +84,38 @@ export function isRulesRealPagesStage(output: string | undefined): boolean {
   return scripts.length === 1 && scripts[0] === "rules:real-pages";
 }
 
-/**
- * PURE. #429: the newest CONFORMANCE gate that actually carries a verdict a reader can be told about --
- * never the newest entry of ANY kind. Picking "newest by `at`" across every recorded kind is exactly how
- * a promotion recorded an hour after a conformance run silently replaced its verdict on the page the
- * board reads (demonstrated on this row's own issue): adding one newer entry of a DIFFERENT KIND flipped
- * the appendix from FAIL to PASS with nothing wrong in either entry. See `isConformanceGate`'s own header
- * for what a gate IS here and why `promote`/throughput/diagnostic entries never compete for this slot.
+/** The single worst verdict a gate printed, or null when it printed none.
+ * @param {string | undefined} gateOutput */
+export function worstVerdict(gateOutput: string | undefined) {
+  const order: Record<string, number> = { PASS: 0, INCONCLUSIVE: 1, BLOCKED: 2, FAIL: 3 };
+  const all = gateVerdicts(gateOutput);
+  if (all.length === 0) return null;
+  return all.reduce((w, v) => (order[v.verdict] > order[w.verdict] ? v : w), all[0]);
+}
+
+/** The verdicts a gate PRINTED, quoted from its own output and never retyped.
  *
- * @param {any[]} gates
- * @returns {any | null}
+ * THE BOARD'S DOCUMENT COULD NOT SAY WHETHER A CHECK PASSED. `board-report.ts` prints the gate's whole
+ * output verbatim into the GitHub edition; the PDF quoted only the COMMAND and the capture spread. So the
+ * two editions would have disagreed about whether a check passed, and the silent one is the one the board
+ * reads -- found 2026-09-07, the day before the first FAIL was due to be recorded.
+ *
+ * Quoted, never classified. A gate states its own verdict in its own sentence; this returns those
+ * sentences. Deciding whether a FAIL blocks anything is a JUDGEMENT and is not derivable from the output,
+ * which is why `note` on the entry carries it and why an unexplained FAIL renders as unexplained rather
+ * than as an opinion this file invented.
+ *
+ * @param {string | undefined} gateOutput
  */
-export function latestVerdictGate(gates: any[]): any | null {
-  const candidates = gates.filter(
-    (g: any) => isConformanceGate(g) && worstVerdict(g.output) !== null);
-  return candidates.sort((a: any, b: any) => Date.parse(b.at) - Date.parse(a.at))[0]
-    ?? null;
+export function gateVerdicts(gateOutput: string | undefined) {
+  const lines = String(gateOutput ?? "").split("\n");
+  const found: { verdict: string; line: string; }[] = [];
+  for (const raw of lines) {
+    const line = raw.trim();
+    // A verdict is the word at the head of its own clause, so `RULES: PASS -- ...` and `PASS -- ...`
+    // both count and the word inside a sentence ("a page that FAILS this rule") does not.
+    const m = /^(?:[A-Za-z: ]{0,24}?\b)?(PASS|FAIL|BLOCKED|INCONCLUSIVE)\b\s*(?:[—-]\s*(.*))?$/.exec(line);
+    if (m) found.push({ verdict: m[1], line });
+  }
+  return found;
 }

@@ -7,14 +7,6 @@ import { tmpDir } from "../lib/tmp-fixture.ts";
 import { TOOL_ROOT } from "../install/paths.ts";
 import { buildCandidates, fileHeaders, findBuild, isAssetPath, isReleaseFolder, locate, movedFromNext, servedCandidates, UI_BUILD_DIR } from "./ui-build.ts";
 
-/** A file made, with its folders, under `dir`. */
-function put(dir: string, relative: string, text = relative): string {
-  const file = join(dir, relative);
-  mkdirSync(join(file, ".."), { recursive: true });
-  writeFileSync(file, text);
-  return file;
-}
-
 /** A build with a root page, a `settings/` page, a hashed asset and a file copied from `public/`, beside a file that is not the build's. */
 function build() {
   const base = tmpDir("ui-build-");
@@ -22,6 +14,14 @@ function build() {
   for (const file of ["index.html", "settings/index.html", "_astro/app.abc123.js", "favicon.svg", "about.html"]) put(root, file);
   put(base, "secret.txt", "not the build's");
   return { base, root };
+}
+
+/** A file made, with its folders, under `dir`. */
+function put(dir: string, relative: string, text = relative): string {
+  const file = join(dir, relative);
+  mkdirSync(join(file, ".."), { recursive: true });
+  writeFileSync(file, text);
+  return file;
 }
 
 test("the build is looked for in ui-build/ beside the running version, then in the checkout's ui/dist/", () => {

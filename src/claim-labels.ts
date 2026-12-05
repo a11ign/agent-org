@@ -67,23 +67,6 @@ export const STATE_LABELS = Object.freeze([READY_LABEL, CLAIM_LABEL, "backlog", 
  */
 export const FILING_GRACE_MS = 5 * 60 * 1000;
 
-/** @param {{ labels?: (string | { name?: string })[] }} row @returns {string[]} the held state labels, in `STATE_LABELS` order */
-function heldStatesOf(row: { labels?: (string | { name?: string; })[]; }): string[] {
-  const names = (row.labels ?? []).map((l) => (typeof l === "string" ? l : String(l?.name)));
-  return STATE_LABELS.filter((state) => names.includes(state));
-}
-
-/**
- * ABSENCE IS NOT PROOF: a `createdAt` that is missing or does not parse is NOT "new", so a malformed read judges the row and never hides it. The age is read as
- * a distance, so a host clock a few seconds behind GitHub's does not turn a filing into a finding; a `createdAt` further than the grace from `now` either way is judged.
- * @param {{ createdAt?: string }} row @param {number | undefined} now epoch ms; absent means no row is excused
- */
-function isBeingFiled(row: { createdAt?: string; }, now: number | undefined) {
-  if (now === undefined) return false;
-  const created = Date.parse(row.createdAt ?? "");
-  return Number.isFinite(created) && Math.abs(now - created) < FILING_GRACE_MS;
-}
-
 /**
  * Pure: the open rows that are not in exactly one state. `NONE` is the row no state-keyed check can see (the Ready lane, the claim
  * pool, every label-keyed count); `MANY` is two states at once, which each reader resolves its own way. A CLOSED row is skipped:
@@ -101,6 +84,23 @@ export function stateLabelFindings(openRows: { number: number; state?: string; c
     if (held.length === 1 || (held.length === 0 && isBeingFiled(row, now))) return [];
     return [{ number: row.number, labels: held, kind: held.length === 0 ? ("NONE" as const) : ("MANY" as const) }];
   });
+}
+
+/**
+ * ABSENCE IS NOT PROOF: a `createdAt` that is missing or does not parse is NOT "new", so a malformed read judges the row and never hides it. The age is read as
+ * a distance, so a host clock a few seconds behind GitHub's does not turn a filing into a finding; a `createdAt` further than the grace from `now` either way is judged.
+ * @param {{ createdAt?: string }} row @param {number | undefined} now epoch ms; absent means no row is excused
+ */
+function isBeingFiled(row: { createdAt?: string; }, now: number | undefined) {
+  if (now === undefined) return false;
+  const created = Date.parse(row.createdAt ?? "");
+  return Number.isFinite(created) && Math.abs(now - created) < FILING_GRACE_MS;
+}
+
+/** @param {{ labels?: (string | { name?: string })[] }} row @returns {string[]} the held state labels, in `STATE_LABELS` order */
+function heldStatesOf(row: { labels?: (string | { name?: string; })[]; }): string[] {
+  const names = (row.labels ?? []).map((l) => (typeof l === "string" ? l : String(l?.name)));
+  return STATE_LABELS.filter((state) => names.includes(state));
 }
 
 /**

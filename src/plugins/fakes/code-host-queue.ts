@@ -64,54 +64,8 @@ const queueEntryOf = (world: FakeRowsWorld, number: number) => {
 
 const briefOf = (run: GuardCheckRun): CheckRunBrief => ({ name: run.name, conclusion: run.conclusion, completedAt: run.completedAt });
 
-/** The operations of the trunk, the commits and the sweep. */
-function trunkOperations(world: FakeRowsWorld): Pick<CodeHostRows, "mainShaOf" | "checkRunTotalOf" | "dispatchWorkflow" | "checkoutWorkflowRunsOf" | "workflowRunsOnMain"> {
-  const { queue } = world.tail;
-  return {
-    mainShaOf: () => {
-      const sha = answer(queue.mainSha);
-      if (sha === null) throw new Error("the fake holds no tip of main: seed world.tail.queue.mainSha");
-      return sha;
-    },
-    checkRunTotalOf: ({ sha }) => answer(queue.checkRunTotals.get(sha) ?? 0),
-    dispatchWorkflow: ({ repo, workflow }) => {
-      world.calls.push(`dispatchWorkflow ${repo} ${workflow}`);
-      queue.onDispatch?.(workflow);
-      if (queue.dispatchRefusal !== null) throw new Error(queue.dispatchRefusal);
-      queue.dispatched.push(workflow);
-    },
-    checkoutWorkflowRunsOf: ({ workflow }) => {
-      const runs = answer(queue.checkoutRuns.get(workflow) ?? []);
-      return runs === null ? null : [...runs];
-    },
-    workflowRunsOnMain: ({ workflow, perPage }) => {
-      const runs = workflow === "trunk.yml" ? world.trunkRuns : answer(queue.runsOnMain.get(workflow) ?? []);
-      return runs.slice(0, perPage);
-    },
-  };
-}
-
-/** The reads of the red-trunk reading: the runs by event, the annotations of a check run and the pull request a commit came from. */
-function redTrunkOperations(world: FakeRowsWorld): Pick<CodeHostRows, "trunkRunsOf" | "annotationsOfCheckRun" | "originPullOfCommit"> {
-  const { queue } = world.tail;
-  return {
-    trunkRunsOf: ({ repo, workflow, eventFilter }) => {
-      world.calls.push(`trunkRunsOf ${repo} ${workflow} ${eventFilter ?? ""}`.trimEnd());
-      const found = queue.trunkRuns.get(trunkRunsKey(repo, workflow, eventFilter));
-      if (found === undefined) throw notFound(`--method GET repos/${repo}/actions/workflows/${workflow}/runs`);
-      const runs = answer(found);
-      return runs === null ? null : [...runs];
-    },
-    annotationsOfCheckRun: ({ repo, checkRunId }) => {
-      world.calls.push(`annotationsOfCheckRun ${repo} ${checkRunId}`);
-      const annotations = answer(queue.annotations.get(String(checkRunId)) ?? []);
-      return annotations === null ? null : [...annotations];
-    },
-    originPullOfCommit: ({ repo, sha }) => {
-      world.calls.push(`originPullOfCommit ${repo} ${sha}`);
-      return answer(queue.originPulls.get(sha) ?? null);
-    },
-  };
+export function queueOperations(world: FakeRowsWorld): Pick<CodeHostRows, keyof RowsQueue> {
+  return { ...trunkOperations(world), ...redTrunkOperations(world), ...tableOperations(world) };
 }
 
 /** The reads of the queue table: the open pull requests, their queue seats and a commit's check runs, and the budget. */
@@ -146,6 +100,52 @@ function tableOperations(world: FakeRowsWorld): Pick<CodeHostRows, "openMainPull
   };
 }
 
-export function queueOperations(world: FakeRowsWorld): Pick<CodeHostRows, keyof RowsQueue> {
-  return { ...trunkOperations(world), ...redTrunkOperations(world), ...tableOperations(world) };
+/** The reads of the red-trunk reading: the runs by event, the annotations of a check run and the pull request a commit came from. */
+function redTrunkOperations(world: FakeRowsWorld): Pick<CodeHostRows, "trunkRunsOf" | "annotationsOfCheckRun" | "originPullOfCommit"> {
+  const { queue } = world.tail;
+  return {
+    trunkRunsOf: ({ repo, workflow, eventFilter }) => {
+      world.calls.push(`trunkRunsOf ${repo} ${workflow} ${eventFilter ?? ""}`.trimEnd());
+      const found = queue.trunkRuns.get(trunkRunsKey(repo, workflow, eventFilter));
+      if (found === undefined) throw notFound(`--method GET repos/${repo}/actions/workflows/${workflow}/runs`);
+      const runs = answer(found);
+      return runs === null ? null : [...runs];
+    },
+    annotationsOfCheckRun: ({ repo, checkRunId }) => {
+      world.calls.push(`annotationsOfCheckRun ${repo} ${checkRunId}`);
+      const annotations = answer(queue.annotations.get(String(checkRunId)) ?? []);
+      return annotations === null ? null : [...annotations];
+    },
+    originPullOfCommit: ({ repo, sha }) => {
+      world.calls.push(`originPullOfCommit ${repo} ${sha}`);
+      return answer(queue.originPulls.get(sha) ?? null);
+    },
+  };
+}
+
+/** The operations of the trunk, the commits and the sweep. */
+function trunkOperations(world: FakeRowsWorld): Pick<CodeHostRows, "mainShaOf" | "checkRunTotalOf" | "dispatchWorkflow" | "checkoutWorkflowRunsOf" | "workflowRunsOnMain"> {
+  const { queue } = world.tail;
+  return {
+    mainShaOf: () => {
+      const sha = answer(queue.mainSha);
+      if (sha === null) throw new Error("the fake holds no tip of main: seed world.tail.queue.mainSha");
+      return sha;
+    },
+    checkRunTotalOf: ({ sha }) => answer(queue.checkRunTotals.get(sha) ?? 0),
+    dispatchWorkflow: ({ repo, workflow }) => {
+      world.calls.push(`dispatchWorkflow ${repo} ${workflow}`);
+      queue.onDispatch?.(workflow);
+      if (queue.dispatchRefusal !== null) throw new Error(queue.dispatchRefusal);
+      queue.dispatched.push(workflow);
+    },
+    checkoutWorkflowRunsOf: ({ workflow }) => {
+      const runs = answer(queue.checkoutRuns.get(workflow) ?? []);
+      return runs === null ? null : [...runs];
+    },
+    workflowRunsOnMain: ({ workflow, perPage }) => {
+      const runs = workflow === "trunk.yml" ? world.trunkRuns : answer(queue.runsOnMain.get(workflow) ?? []);
+      return runs.slice(0, perPage);
+    },
+  };
 }

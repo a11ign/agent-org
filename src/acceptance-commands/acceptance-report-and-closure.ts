@@ -12,247 +12,158 @@ import { CORPUS_PATTERNS, FLEET_LAB_PATTERNS, FULL_CAPABILITIES, MUTATE_PATTERN,
 import { commandTable, extractAcceptanceSection, extractSection, leadingCdTarget, namedTestFiles, operationalScriptEntries, primaryCheckoutCdReason, runAcceptanceCommand, runsTheWholeSuite, stripTrailingCommentary, testFilesRunBy, tsxAcceptanceReason, tsxTestFileArgs, type CommandTable, unmetCommandRequirements } from "./suite-and-checkout-commands.ts";
 
 /**
- * The #621 counterpart to `unmetCommandRequirements` above -- CLOSURE-DERIVED rather than header-declared,
- * so it catches `board-style.test.ts` (no `// requires:` header at all) the same way it catches a file
- * that declared one honestly. Checked FIRST in `classifyCommand`, because a header that under-declares is
- * itself a refusal (#621's own framing): whatever the header says, the closure is what actually runs.
+ * THE VERDICT, driven by an injectable `run` so every outcome (including a real exit code) is testable
+ * without a subprocess. `run` returns the exit code; it is never asked to interpret one.
  *
- * #2724: `operationalScriptEntries` joins `testFilesRunBy` here, and ONLY here -- an operational script
- * carries no `// requires:` header for `unmetCommandRequirements` to read, so widening that one too would
- * add a population it can never say anything about.
+ * `Acceptance:` is mandatory -- its absence is the MISSING verdict this whole job exists to catch.
+ * `Refutation:` is optional (#438): most PRs demonstrate nothing refusing, so its absence just means
+ * there is nothing more to run, never a failure in its own right. A DUPLICATE of either (#540) fails the
+ * job exactly like MISSING does -- an ambiguous body is not one this parser should guess at.
  *
  *
- * @param [commands] the tool's command table, for an `agent-org <command>` script body
+ *
+ * @param [deps] forwarded
+ *   to `classifyCommand` (#446/#510) -- `commandExists` defaults to the real `$PATH` check; `capabilities`
+ *   defaults to `jobCapabilities(body)`, so `main()` needs no changes at all to pick up the real job's
+ *   environment, and a test overrides either to stay independent of what happens to be true of the machine
+ *   or body the suite runs against.
  */
-export function unmetCommandClosureRequirements(command: string, capabilities: JobCapabilities, commands: CommandTable | null = commandTable()): { requirement: string; message: string; }[] {
-  const out: { requirement: string; message: string; }[] = [];
-  for (const fileArg of [...testFilesRunBy(command), ...operationalScriptEntries(command, commands)]) {
-    if (/[*?[{]/.test(fileArg) || !isFile(fileArg)) continue;
-    out.push(...unmetClosureRequirements(fileArg, capabilities));
-    // SHORT-CIRCUIT ON THE FIRST, and only for the whole-suite case: `classifyCommand` prints one
-    // refusal, and walking ~700 files' import closures to collect the other 699 is time spent producing
-    // a message nobody reads. A named command still reports every one of the few files it names.
-    if (out.length > 0 && runsTheWholeSuite(command)) break;
+export function acceptanceReport(body: string | null | undefined, run: (command: string) => number, deps: { commandExists?: (token: string) => boolean; capabilities?: JobCapabilities; } = {}): { ok: boolean; lines: string[]; } {
+  // #2099: `handRun` is read from the body and is NOT overridable by `deps` -- unlike `capabilities`,
+  // which a test overrides to exercise a job it is not running in. The declaration is a fact the body
+  // states about itself, and a caller that could pass one the body does not carry could report `NOT RUN`
+  // for a row that never declared anything.
+  // #2118: `handRunEvidence` is read the same way and for the sharper version of the same reason. It is
+  // the one field here that decides whether a POSITIVE claim about work a human performed is believed, so
+  // a caller able to supply it could report a run as evidenced by text that is in no body at all.
+  const resolvedDeps = { capabilities: jobCapabilities(body), ...deps,
+    handRun: handRunDeclaration(body), handRunEvidence: handRunEvidence(body) };
+  const section = extractAcceptanceSection(body);
+  if (section.kind === "missing") {
+    return { ok: false, lines: ["ACCEPTANCE: MISSING"] };
   }
-  return out;
-}
+  if (section.kind === "duplicate") {
+    return { ok: false, lines: [duplicateSectionLine("ACCEPTANCE", section)] };
+  }
 
-/**
- * Does ANY real test file named across `commands` (whatever its runner -- #2221) actually declare
- * `// requires: history`? #497's own stated boundary: "a PR carrying `History: full` and no historical fixture is asking for something it
- * does not use -- worth a warning, not a refusal, since the cost is only time." So this is checked
- * independent of `unmetCommandRequirements` (which asks whether a declared requirement is SATISFIED, not
- * whether the declaration exists at all) -- a file naming `requires: history` always counts as "used" here,
- * whether or not `capabilities.history` happens to be true.
- *
- * #621: ALSO true when the CLOSURE reaches `history` with no header at all -- a file whose `// requires:`
- * header omits `history` but whose real dependency needs it is exactly the shape this whole row exists
- * to stop reading as "unused." Checked via `deriveClosureRequirements` directly, not `capabilities`: this
- * question is "does the command use it," never "does the job have it."
- */
-function anyCommandUsesHistory(commands: string[]): boolean {
-  return commands.some((command) => {
-    return namedTestFiles(command).some((fileArg) => {
-      if (/[*?[{]/.test(fileArg) || !isFile(fileArg)) return false;
-      if (testFileRequirements(readFileSync(fileArg, "utf8")).includes("history")) return true;
-      return deriveClosureRequirements(fileArg).some((hit) => hit.requirement === "history");
-    });
-  });
-}
+  let ok = true;
+  const lines = [];
+  if (section.kind === "none") {
+    lines.push(`ACCEPTANCE: NONE -> ${section.reason}`);
+  } else {
+    const result = runSectionCommands(section.commands, run,
+      { prefix: "ACCEPTANCE", isPass: (code) => code === 0, ...resolvedDeps });
+    lines.push(...result.lines);
+    if (!result.ok) ok = false;
+  }
 
-/**
- * #446/#2178: WHY A LINE'S FIRST TOKEN CANNOT BE A CHECK, or null when it can -- split out of
- * `classifyCommand`, which had reached the complexity ceiling with the shell-keyword reason added.
- */
-function proseFirstToken(token: string, exists: (token: string) => boolean): Classification | null {
-  const bareToken = token.replace(/^['"]|['"]$/g, "");
-  if (UNVERIFIABLE_BUILTINS.has(bareToken)) {
-    return { verdict: "prose",
-      reason: `cannot verify anything -- \`${bareToken}\`'s exit code says nothing about whether the `
-        + "claim in this line is true" };
+  const refutation = extractRefutationSection(body);
+  if (refutation.kind === "duplicate") {
+    lines.push(duplicateSectionLine("REFUTATION", refutation));
+    ok = false;
+  } else if (refutation.kind === "none") {
+    lines.push(`REFUTATION: NONE -> ${refutation.reason}`);
+  } else if (refutation.kind === "commands") {
+    const result = runSectionCommands(refutation.commands, run,
+      { prefix: "REFUTATION", isPass: (code) => code !== 0, ...resolvedDeps });
+    lines.push(...result.lines);
+    if (!result.ok) ok = false;
   }
-  if (SHELL_BLOCK_KEYWORDS.has(bareToken)) {
-    return { verdict: "prose",
-      reason: `starts a shell block: \`${bareToken}\` is a shell keyword, not an executable, so this line is an `
-        + "incomplete command on its own -- an Acceptance line is read one command at a time, and a block "
-        + "spanning lines is not joined. Put it in a script, or in one `bash -c '...'` line" };
-  }
-  if (!exists(token)) {
-    return { verdict: "prose", reason: `is not a command (no executable "${token}")` };
-  }
-  return null;
-}
+  // refutation.kind === "missing" -> nothing to report; the section is optional.
 
-/**
- * Pure. Never executes anything -- just decides whether this command is this job's to run.
- *
- * #446: A THIRD VERDICT, "prose", for a line that was never a command at all -- either its first token
- * resolves to no executable anywhere (`"full suite green, 3306 pass 0 fail"` -> no `full`), or it resolves
- * to one of a small set of builtins whose exit code can never verify anything (`echo`, `true`, `:`, `test`,
- * `time`, `[`). Checked AFTER the existing fleet/lab/corpus refusals, deliberately: `pnpm run fleet:deploy`
- * has a perfectly real executable (`pnpm`) as its first token, and must still be REFUSED for the reason
- * already named there, not reclassified as prose for having a valid executable.
- *
- * `commandExists` IS INJECTABLE (`deps.commandExists`), defaulting to the real, subprocess-free `$PATH`
- * check above -- so a test can assert on a specific token resolving or not without depending on what
- * happens to be installed on whichever machine runs the suite.
- *
- * #510: `capabilities` defaults to `FULL_CAPABILITIES` -- every existing caller that never mentions the
- * new parameter keeps behaving exactly as before, because nothing is unmet against a job that can do
- * everything. `main()` passes the REAL job's capabilities; a test passes whatever it wants to exercise.
- *
- * #516: `section` IS OPTIONAL AND DEFAULTS TO `undefined` -- naming `mutate` is perfectly valid on an
- * `Acceptance:` line, where success-is-exit-0 already agrees with `mutate`'s own contract; the inversion
- * (see `MUTATE_PATTERN`'s own comment) exists only under `Refutation:`. Checked FIRST, alongside the
- * fleet/lab/corpus refusals and with the identical verdict (`"refused"`, `ok: true`) -- #516's own stated
- * acceptance is that this is the SAME mechanism, a new pattern in the seam that already refuses a command
- * this job cannot honestly interpret, not a new one. `UNNEGATED` only: `! pnpm run mutate ...` already
- * un-inverts the exit code at the shell level, so it is left alone -- refusing it too would be enforcing
- * an opinion about the rejected #386/#440 idiom rather than catching the actual collision.
- */
-export function classifyCommand(command: string,
-  { commandExists: exists = commandExists, capabilities = FULL_CAPABILITIES, section, commands }: {
-      commandExists?: (token: string) => boolean; capabilities?: JobCapabilities;
-      section?: "ACCEPTANCE" | "REFUTATION"; commands?: CommandTable | null;
-  } = {}): Classification {
-  if (section === "REFUTATION" && MUTATE_PATTERN.test(command) && !/^!\s/.test(command.trim())) {
-    return { verdict: "refused",
-      reason: "inverts the Refutation: verdict -- mutate's exit 0 means the guard BITES, but Refutation: "
-        + "reads success as any NON-ZERO exit (#438), so a guard that did NOT bite (exit 1) would read as "
-        + "REFUSED, the passing state. Paste mutate's real output under an unparsed heading instead "
-        + "(#504), or move this line to Acceptance: if exit-0-is-good is genuinely what you mean" };
-  }
-  for (const [pattern, reason] of [...FLEET_LAB_PATTERNS, ...CORPUS_PATTERNS]) {
-    if (pattern.test(command)) return { verdict: "refused", reason };
-  }
-  // #2099: THE FOURTH CAPABILITY, CHECKED THE WAY THE OTHER THREE ARE. A bare `gh ...` line classified
-  // `runnable`, so the job RAN it and it died on the missing credential -- the job knows it has no token
-  // and the classifier never asked. Beside the fleet/lab/corpus patterns because it is the same kind of
-  // fact: a command this job cannot honestly attempt, refused by name rather than by exit code.
-  //
-  // GUARDED BY `capabilities.token`, for #510's reason: `FULL_CAPABILITIES` is the default, so every
-  // caller that never mentions capabilities keeps classifying `gh` exactly as before.
-  const noToken = tokenRefusal(command, capabilities, section);
-  if (noToken) return noToken;
-  // #621: CLOSURE-DERIVED, CHECKED FIRST -- whatever the header says. `board-style.test.ts` has no
-  // `// requires:` header at all and is refused here regardless; a file that DOES declare one correctly
-  // is refused here too, on the identical evidence, so declaring honestly never changes which branch a
-  // command takes -- only whether the message happens to also match a hand-written comma list.
-  const [firstUnmetClosure] = unmetCommandClosureRequirements(command, capabilities, commands);
-  if (firstUnmetClosure) {
-    return { verdict: "refused",
-      reason: `needs \`${firstUnmetClosure.requirement}\`, which this job does not have -- `
-        + firstUnmetClosure.message };
-  }
-  const [firstUnmet] = unmetCommandRequirements(command, capabilities);
-  if (firstUnmet) {
-    return { verdict: "refused",
-      reason: `needs \`${firstUnmet.requirement}\`, which this job does not have -- declared by `
-        + firstUnmet.files.join(", ") };
-  }
-  const token = firstRealToken(command);
-  if (!token) {
-    return { verdict: "prose", reason: "is not a command (the line is empty)" };
-  }
-  return proseFirstToken(token, exists) ?? { verdict: "runnable" };
-}
-
-/**
- * #728: the shell construct that makes a line's `tsx --test` arguments something other than this
- * command's argv, or null when there is none.
- *
- * NAMED RATHER THAN COUNTED, because the message has to be followable: "it contains a pipe" sends the
- * reader to the right character, where "cannot parse" sends them to re-read the whole line.
- *
- * Deliberately NOT a shell parser. This is the list of constructs that relocate the arguments, and
- * anything outside it is still tokenised as before -- a guard that refuses what it does not recognise
- * would refuse every ordinary command the moment someone added a new flag.
- */
-function unparseableConstruct(command: string): string | null {
-  const withoutTrailingComment = command.replace(/(?:^|\s)#.*$/, "");
-  for (const [pattern, name] of ([
-    [/\|\|/, "a `||`"],
-    [/&&/, "an `&&`"],
-    [/\|/, "a pipe"],
-    [/\$\(|`/, "a subshell"],
-    [/[<>]/, "a redirection"],
-    [/;/, "a `;`"],
-  ] as [RegExp, string][])) if (pattern.test(withoutTrailingComment)) return name;
-  return null;
-}
-
-/**
- * DOES A `tsx --test` COMMAND'S FILE/GLOB ARGUMENT ACTUALLY MATCH ANYTHING? -- #353's fifth hazard, found
- * on #350 an hour before this shipped: `pnpm exec tsx --test "packages/lab/src/packaging/nothing-matches-*"`
- * exits 0 with NO diagnostic at all when the pattern matches nothing, and a typo'd path MIXED with one
- * real file exits 0 too -- so "the command exited 0" is not proof the tests it claims to run ever ran.
- * Checked BEFORE running, never inferred from the exit code, because the exit code is exactly the thing
- * this hazard makes unreliable.
- *
- * Scoped to `tsx --test` specifically (never generalised to "any command with a path-shaped argument"):
- * that is the concrete, measured defect, and treating every argument to every command as a file path
- * would produce false refusals on the many acceptance commands that take URLs, flags, or option values
- * that merely look like paths.
- *
- * #419: A TRAILING `# comment` IS NOT A FILE ARGUMENT. Bash itself already treats an unquoted `#` as
- * starting a comment, so `pnpm exec tsx --test foo.test.ts  # 2/2, pass` runs perfectly for real -- but this
- * check tokenised the whole line and read `#`, `2/2` and `pass` as file arguments nothing on disk could
- * ever match. Stripped for TOKEN EXTRACTION only, never from the command that actually runs: bash was
- * always going to ignore it, so removing it here only makes this check agree with what execution already
- * does.
- */
-export function testFileArgumentsResolve(command: string): { ok: true; } | { ok: false; missing: string[]; } | { ok: false; unparseable: string; } {
-  if (!/\btsx\s+--test\b/.test(command)) return { ok: true };
-  // #728: WHAT THIS CANNOT PARSE, IT MUST NOT MAKE CLAIMS ABOUT.
-  //
-  // `tsxTestFileArgs` splits the WHOLE line on whitespace, so on
-  // `node packages/guards/src/tree-wide-guards.mjs | xargs pnpm exec tsx --test` it reported
-  // `matched no file: node, |, xargs` -- a claim about the filesystem, and a false one. `|` is not a
-  // filename at all, and a reader following that message goes looking for missing test files.
-  //
-  // #419 closed the BACKTICK form of this and the pipe form was never considered. The refusal is right;
-  // the assertion about what it checked is the defect -- the same class as `row-reachability` reporting
-  // a Region-scoped search as a whole-tree one (#719).
-  // #3596: ASKED OF THE STRIPPED LINE. #3026 declared a leading `cd <dir> &&` legitimate and `tsxTestFileArgs`
-  // strips it, but this asked about the whole line, so the `&&` it had just allowed was the construct it
-  // refused -- on every row written in the shape the engineer brief prescribes. A SECOND `&&` still is one.
-  const construct = unparseableConstruct(stripLeadingCd(command));
-  if (construct) return { ok: false, unparseable: construct };
-  // The arguments are relative to the `cd` target, so they are looked up THERE: a file that exists only
-  // relative to this process is not the file the command runs.
-  const base = leadingCdTarget(command) ?? process.cwd();
-  const missing = tsxTestFileArgs(command).filter((pattern) => {
-    if (/[*?[{]/.test(pattern)) {
-      try {
-        return globSync(pattern, { cwd: base }).length === 0;
-      } catch {
-        return true;
-      }
+  // #497's OWN STATED BOUNDARY: "a PR carrying `History: full` and no historical fixture is asking for
+  // something it does not use -- worth a warning, not a refusal, since the cost is only time." So this
+  // never touches `ok` -- the one thing it must not become is a flag people add to make a red check green,
+  // and a warning that could fail the job would be exactly that in the other direction.
+  if (hasFullHistoryDeclaration(body)) {
+    const allCommands = [
+      ...(section.kind === "commands" ? section.commands : []),
+      ...(refutation.kind === "commands" ? refutation.commands : []),
+    ];
+    if (!anyCommandUsesHistory(allCommands)) {
+      lines.push("WARNING: `History: full` is declared, but no named test file declares "
+        + "`// requires: history` -- this checkout is being deepened for nothing this PR uses.");
     }
-    return !existsSync(resolve(base, pattern));
-  });
-  return missing.length === 0 ? { ok: true } : { ok: false, missing };
+  }
+
+  return { ok, lines };
 }
 
 /**
- * #438: A GUARD CAN ONLY BE SHOWN TO BITE BY A COMMAND WHOSE SUCCESS IS A NON-ZERO EXIT, and
- * `acceptanceReport` hardcoded `passed = code === 0` -- so a PR demonstrating a refusal (the guard
- * correctly refusing a known-bad input) was reported as this job's own failure for doing exactly what it
- * set out to prove. Optional, unlike `Acceptance:` -- most PRs never refuse anything, so its absence is
- * not a MISSING verdict, it just means there is nothing more to run.
+ * Runs every command in a `{ kind: "commands" }` section and reports each line, folding failures into
+ * `ok`. Split out of `acceptanceReport` purely to keep that function's complexity within this repo's
+ * ESLint budget -- the Acceptance and Refutation branches were one algorithm with a different `isPass`,
+ * duplicated as two loops.
  */
-export function extractRefutationSection(body: string | null | undefined): Section {
-  return extractSection("Refutation", body);
-}
-
-/**
- * #2307: the `Mutation:` section, read by the ONE section parser rather than a fourth copy of it -- this
- * file's header says to read it before adding a section reader. This job still never RUNS it (see the
- * SCOPED TO `Acceptance:` ONLY note above); the reader is for `pr-open.ts`, which runs it on the AUTHOR's
- * machine, where the objection to executing a mutation on a shared runner does not apply.
- */
-export function extractMutationSection(body: string | null | undefined): Section {
-  return extractSection("Mutation", body);
+function runSectionCommands(commands: string[], run: (command: string) => number, options: {
+        prefix: "ACCEPTANCE" | "REFUTATION"; isPass: (code: number) => boolean;
+        commandExists?: (token: string) => boolean; capabilities?: JobCapabilities;
+        handRun?: string | null; handRunEvidence?: string | null;
+    }): { lines: string[]; ok: boolean; } {
+  let ok = true;
+  const lines = [];
+  let ran = 0;
+  let handRun = 0;
+  for (const command of commands) {
+    const result = runOneCommand(command, run, options);
+    lines.push(result.line);
+    if (result.executed) ran += 1;
+    if (result.handRun) handRun += 1;
+    if (!result.ok) ok = false;
+  }
+  // #2099: THE ONE CASE THE BRANCH BELOW WAS WRONG ABOUT, AND ONLY IT. That comment's stated assumption --
+  // "an Acceptance section has no such case: every refusal there is a capability this job lacks" -- is
+  // still true of `token`; what it missed is that a row CAN now say a human holds the credential and will
+  // run it, which is a fourth thing a section can honestly report.
+  //
+  // EVERY COMMAND, never merely one. If a declared hand-run could silence this beside an undeclared
+  // fleet refusal, the declaration becomes the line people add to turn a red check green -- the exact
+  // failure `History: full` is kept a warning to avoid. A fleet refusal next to it keeps the section red,
+  // as today.
+  //
+  // `ok` STAYS TRUE ONLY WHEN THE RUN IS PASTED -- #2118 closed the half #2099 left open. The trade this
+  // comment used to describe was between a check that is green and loud and a row that is unmergeable
+  // (#2084 is the live case), and it took the first: the line below says NOT RUN and says nothing was
+  // verified, "the PR carries the pasted run, and a reviewer reads both". NOTHING REQUIRED THE PASTED RUN
+  // TO EXIST. `Hand-run:` is the one positive claim on this path -- `Acceptance: none -- <reason>` says
+  // nothing was run, while this says a human DID run something -- and it was the only one nothing checked.
+  // The trade survives intact: a declared, EVIDENCED hand-run is still green and loud and still merges.
+  const isAllHandRun = options.prefix === "ACCEPTANCE" && commands.length > 0 && ran === 0 && handRun === commands.length;
+  if (isAllHandRun) {
+    lines.push(`${options.prefix}: NOTHING RAN HERE -- every command above is a declared hand-run, so `
+      + "this job verified NOTHING and is not claiming otherwise. The verdict is the output pasted into "
+      + "the PR body by whoever holds the credential, read by a human; this line is not a pass.");
+    if (options.handRunEvidence) return { lines, ok };
+    lines.push(missingHandRunOutputLine(options.prefix));
+    return { lines, ok: false };
+  }
+  // A SECTION THAT EXECUTED NOTHING IS NOT A SECTION THAT PASSED. This is `evidence:check`'s
+  // examined-nothing shape (`2 compared: 2 same` on a 48-case sample) in the acceptance job: every
+  // command REFUSED, no command RAN, and the job concluding success.
+  //
+  // MEASURED, 2026-09-09: 55 of the 145 PRs merged that day had an acceptance job that executed no
+  // command, almost all of them `tsx --test packages/lab/src/packaging/<x>.test.ts` refused for `token`
+  // -- the tracker and pipeline tooling, which is exactly the code everything else now relies on. Three
+  // were found by the PM re-running the declared commands at the merge commit by hand; the shape is
+  // generic to the closure walk, not to those three.
+  //
+  // A REFUSED LINE PASSES ONLY BESIDE A RAN LINE. Refusing one named file while another actually runs is
+  // a legitimate partial answer; refusing every one of them is no answer at all.
+  // ACCEPTANCE ONLY, and the boundary is #516's rather than a convenience. `Refutation:` is optional and
+  // this repo's own rule tells authors to declare `pnpm run mutate` there, which the classifier refuses BY
+  // DESIGN -- mutate's exit 0 means the guard BITES and `Refutation:` reads success as non-zero, so
+  // running it would invert the verdict. Failing a section for executing nothing when the tree told the
+  // author to write exactly that would refuse the body its own rule asks for. An Acceptance section has
+  // no such case: every refusal there is a capability this job lacks.
+  if (options.prefix === "ACCEPTANCE" && commands.length > 0 && ran === 0) {
+    lines.push(`${options.prefix}: EXECUTED NOTHING -- every command above was refused, so this job `
+      + "verified nothing and must not report success. Declare at least one command this job can "
+      + "actually run: it has no token, no fleet and no corpus, and it runs commands taken from a PR "
+      + "body. A refusal beside a command that RAN is a partial answer; a refusal beside no command at "
+      + "all is the absence of one.");
+    ok = false;
+  }
+  return { lines, ok };
 }
 
 /**
@@ -350,16 +261,203 @@ function runOneCommand(command: string, run: (command: string) => number, { pref
 }
 
 /**
- * #540: the report line for a DUPLICATE section -- every occurrence's line number and raw text, so an
- * author can find and consolidate them without re-reading the whole body to work out where "the" header
- * even is anymore. Shared between `Acceptance:` and `Refutation:` for the same reason `runOneCommand` is:
- * one wording, never two independently-drifting ones.
+ * DOES A `tsx --test` COMMAND'S FILE/GLOB ARGUMENT ACTUALLY MATCH ANYTHING? -- #353's fifth hazard, found
+ * on #350 an hour before this shipped: `pnpm exec tsx --test "packages/lab/src/packaging/nothing-matches-*"`
+ * exits 0 with NO diagnostic at all when the pattern matches nothing, and a typo'd path MIXED with one
+ * real file exits 0 too -- so "the command exited 0" is not proof the tests it claims to run ever ran.
+ * Checked BEFORE running, never inferred from the exit code, because the exit code is exactly the thing
+ * this hazard makes unreliable.
+ *
+ * Scoped to `tsx --test` specifically (never generalised to "any command with a path-shaped argument"):
+ * that is the concrete, measured defect, and treating every argument to every command as a file path
+ * would produce false refusals on the many acceptance commands that take URLs, flags, or option values
+ * that merely look like paths.
+ *
+ * #419: A TRAILING `# comment` IS NOT A FILE ARGUMENT. Bash itself already treats an unquoted `#` as
+ * starting a comment, so `pnpm exec tsx --test foo.test.ts  # 2/2, pass` runs perfectly for real -- but this
+ * check tokenised the whole line and read `#`, `2/2` and `pass` as file arguments nothing on disk could
+ * ever match. Stripped for TOKEN EXTRACTION only, never from the command that actually runs: bash was
+ * always going to ignore it, so removing it here only makes this check agree with what execution already
+ * does.
  */
-function duplicateSectionLine(prefix: "ACCEPTANCE" | "REFUTATION", section: { occurrences: { line: number; text: string; }[]; }): string {
-  const named = section.occurrences.map((o) => `line ${o.line}: "${o.text}"`).join(", ");
-  return `${prefix}: DUPLICATE -- ${section.occurrences.length} sections found (${named}) -- consolidate `
-    + "into one; this parser refuses to guess whether you meant to run every one of them (see this file's "
-    + "own header comment for why #540 is not #527's remedy)";
+export function testFileArgumentsResolve(command: string): { ok: true; } | { ok: false; missing: string[]; } | { ok: false; unparseable: string; } {
+  if (!/\btsx\s+--test\b/.test(command)) return { ok: true };
+  // #728: WHAT THIS CANNOT PARSE, IT MUST NOT MAKE CLAIMS ABOUT.
+  //
+  // `tsxTestFileArgs` splits the WHOLE line on whitespace, so on
+  // `node packages/guards/src/tree-wide-guards.mjs | xargs pnpm exec tsx --test` it reported
+  // `matched no file: node, |, xargs` -- a claim about the filesystem, and a false one. `|` is not a
+  // filename at all, and a reader following that message goes looking for missing test files.
+  //
+  // #419 closed the BACKTICK form of this and the pipe form was never considered. The refusal is right;
+  // the assertion about what it checked is the defect -- the same class as `row-reachability` reporting
+  // a Region-scoped search as a whole-tree one (#719).
+  // #3596: ASKED OF THE STRIPPED LINE. #3026 declared a leading `cd <dir> &&` legitimate and `tsxTestFileArgs`
+  // strips it, but this asked about the whole line, so the `&&` it had just allowed was the construct it
+  // refused -- on every row written in the shape the engineer brief prescribes. A SECOND `&&` still is one.
+  const construct = unparseableConstruct(stripLeadingCd(command));
+  if (construct) return { ok: false, unparseable: construct };
+  // The arguments are relative to the `cd` target, so they are looked up THERE: a file that exists only
+  // relative to this process is not the file the command runs.
+  const base = leadingCdTarget(command) ?? process.cwd();
+  const missing = tsxTestFileArgs(command).filter((pattern) => {
+    if (/[*?[{]/.test(pattern)) {
+      try {
+        return globSync(pattern, { cwd: base }).length === 0;
+      } catch {
+        return true;
+      }
+    }
+    return !existsSync(resolve(base, pattern));
+  });
+  return missing.length === 0 ? { ok: true } : { ok: false, missing };
+}
+
+/**
+ * #728: the shell construct that makes a line's `tsx --test` arguments something other than this
+ * command's argv, or null when there is none.
+ *
+ * NAMED RATHER THAN COUNTED, because the message has to be followable: "it contains a pipe" sends the
+ * reader to the right character, where "cannot parse" sends them to re-read the whole line.
+ *
+ * Deliberately NOT a shell parser. This is the list of constructs that relocate the arguments, and
+ * anything outside it is still tokenised as before -- a guard that refuses what it does not recognise
+ * would refuse every ordinary command the moment someone added a new flag.
+ */
+function unparseableConstruct(command: string): string | null {
+  const withoutTrailingComment = command.replace(/(?:^|\s)#.*$/, "");
+  for (const [pattern, name] of ([
+    [/\|\|/, "a `||`"],
+    [/&&/, "an `&&`"],
+    [/\|/, "a pipe"],
+    [/\$\(|`/, "a subshell"],
+    [/[<>]/, "a redirection"],
+    [/;/, "a `;`"],
+  ] as [RegExp, string][])) if (pattern.test(withoutTrailingComment)) return name;
+  return null;
+}
+
+/**
+ * Pure. Never executes anything -- just decides whether this command is this job's to run.
+ *
+ * #446: A THIRD VERDICT, "prose", for a line that was never a command at all -- either its first token
+ * resolves to no executable anywhere (`"full suite green, 3306 pass 0 fail"` -> no `full`), or it resolves
+ * to one of a small set of builtins whose exit code can never verify anything (`echo`, `true`, `:`, `test`,
+ * `time`, `[`). Checked AFTER the existing fleet/lab/corpus refusals, deliberately: `pnpm run fleet:deploy`
+ * has a perfectly real executable (`pnpm`) as its first token, and must still be REFUSED for the reason
+ * already named there, not reclassified as prose for having a valid executable.
+ *
+ * `commandExists` IS INJECTABLE (`deps.commandExists`), defaulting to the real, subprocess-free `$PATH`
+ * check above -- so a test can assert on a specific token resolving or not without depending on what
+ * happens to be installed on whichever machine runs the suite.
+ *
+ * #510: `capabilities` defaults to `FULL_CAPABILITIES` -- every existing caller that never mentions the
+ * new parameter keeps behaving exactly as before, because nothing is unmet against a job that can do
+ * everything. `main()` passes the REAL job's capabilities; a test passes whatever it wants to exercise.
+ *
+ * #516: `section` IS OPTIONAL AND DEFAULTS TO `undefined` -- naming `mutate` is perfectly valid on an
+ * `Acceptance:` line, where success-is-exit-0 already agrees with `mutate`'s own contract; the inversion
+ * (see `MUTATE_PATTERN`'s own comment) exists only under `Refutation:`. Checked FIRST, alongside the
+ * fleet/lab/corpus refusals and with the identical verdict (`"refused"`, `ok: true`) -- #516's own stated
+ * acceptance is that this is the SAME mechanism, a new pattern in the seam that already refuses a command
+ * this job cannot honestly interpret, not a new one. `UNNEGATED` only: `! pnpm run mutate ...` already
+ * un-inverts the exit code at the shell level, so it is left alone -- refusing it too would be enforcing
+ * an opinion about the rejected #386/#440 idiom rather than catching the actual collision.
+ */
+export function classifyCommand(command: string,
+  { commandExists: exists = commandExists, capabilities = FULL_CAPABILITIES, section, commands }: {
+      commandExists?: (token: string) => boolean; capabilities?: JobCapabilities;
+      section?: "ACCEPTANCE" | "REFUTATION"; commands?: CommandTable | null;
+  } = {}): Classification {
+  if (section === "REFUTATION" && MUTATE_PATTERN.test(command) && !/^!\s/.test(command.trim())) {
+    return { verdict: "refused",
+      reason: "inverts the Refutation: verdict -- mutate's exit 0 means the guard BITES, but Refutation: "
+        + "reads success as any NON-ZERO exit (#438), so a guard that did NOT bite (exit 1) would read as "
+        + "REFUSED, the passing state. Paste mutate's real output under an unparsed heading instead "
+        + "(#504), or move this line to Acceptance: if exit-0-is-good is genuinely what you mean" };
+  }
+  for (const [pattern, reason] of [...FLEET_LAB_PATTERNS, ...CORPUS_PATTERNS]) {
+    if (pattern.test(command)) return { verdict: "refused", reason };
+  }
+  // #2099: THE FOURTH CAPABILITY, CHECKED THE WAY THE OTHER THREE ARE. A bare `gh ...` line classified
+  // `runnable`, so the job RAN it and it died on the missing credential -- the job knows it has no token
+  // and the classifier never asked. Beside the fleet/lab/corpus patterns because it is the same kind of
+  // fact: a command this job cannot honestly attempt, refused by name rather than by exit code.
+  //
+  // GUARDED BY `capabilities.token`, for #510's reason: `FULL_CAPABILITIES` is the default, so every
+  // caller that never mentions capabilities keeps classifying `gh` exactly as before.
+  const noToken = tokenRefusal(command, capabilities, section);
+  if (noToken) return noToken;
+  // #621: CLOSURE-DERIVED, CHECKED FIRST -- whatever the header says. `board-style.test.ts` has no
+  // `// requires:` header at all and is refused here regardless; a file that DOES declare one correctly
+  // is refused here too, on the identical evidence, so declaring honestly never changes which branch a
+  // command takes -- only whether the message happens to also match a hand-written comma list.
+  const [firstUnmetClosure] = unmetCommandClosureRequirements(command, capabilities, commands);
+  if (firstUnmetClosure) {
+    return { verdict: "refused",
+      reason: `needs \`${firstUnmetClosure.requirement}\`, which this job does not have -- `
+        + firstUnmetClosure.message };
+  }
+  const [firstUnmet] = unmetCommandRequirements(command, capabilities);
+  if (firstUnmet) {
+    return { verdict: "refused",
+      reason: `needs \`${firstUnmet.requirement}\`, which this job does not have -- declared by `
+        + firstUnmet.files.join(", ") };
+  }
+  const token = firstRealToken(command);
+  if (!token) {
+    return { verdict: "prose", reason: "is not a command (the line is empty)" };
+  }
+  return proseFirstToken(token, exists) ?? { verdict: "runnable" };
+}
+
+/**
+ * The #621 counterpart to `unmetCommandRequirements` above -- CLOSURE-DERIVED rather than header-declared,
+ * so it catches `board-style.test.ts` (no `// requires:` header at all) the same way it catches a file
+ * that declared one honestly. Checked FIRST in `classifyCommand`, because a header that under-declares is
+ * itself a refusal (#621's own framing): whatever the header says, the closure is what actually runs.
+ *
+ * #2724: `operationalScriptEntries` joins `testFilesRunBy` here, and ONLY here -- an operational script
+ * carries no `// requires:` header for `unmetCommandRequirements` to read, so widening that one too would
+ * add a population it can never say anything about.
+ *
+ *
+ * @param [commands] the tool's command table, for an `agent-org <command>` script body
+ */
+export function unmetCommandClosureRequirements(command: string, capabilities: JobCapabilities, commands: CommandTable | null = commandTable()): { requirement: string; message: string; }[] {
+  const out: { requirement: string; message: string; }[] = [];
+  for (const fileArg of [...testFilesRunBy(command), ...operationalScriptEntries(command, commands)]) {
+    if (/[*?[{]/.test(fileArg) || !isFile(fileArg)) continue;
+    out.push(...unmetClosureRequirements(fileArg, capabilities));
+    // SHORT-CIRCUIT ON THE FIRST, and only for the whole-suite case: `classifyCommand` prints one
+    // refusal, and walking ~700 files' import closures to collect the other 699 is time spent producing
+    // a message nobody reads. A named command still reports every one of the few files it names.
+    if (out.length > 0 && runsTheWholeSuite(command)) break;
+  }
+  return out;
+}
+
+/**
+ * #446/#2178: WHY A LINE'S FIRST TOKEN CANNOT BE A CHECK, or null when it can -- split out of
+ * `classifyCommand`, which had reached the complexity ceiling with the shell-keyword reason added.
+ */
+function proseFirstToken(token: string, exists: (token: string) => boolean): Classification | null {
+  const bareToken = token.replace(/^['"]|['"]$/g, "");
+  if (UNVERIFIABLE_BUILTINS.has(bareToken)) {
+    return { verdict: "prose",
+      reason: `cannot verify anything -- \`${bareToken}\`'s exit code says nothing about whether the `
+        + "claim in this line is true" };
+  }
+  if (SHELL_BLOCK_KEYWORDS.has(bareToken)) {
+    return { verdict: "prose",
+      reason: `starts a shell block: \`${bareToken}\` is a shell keyword, not an executable, so this line is an `
+        + "incomplete command on its own -- an Acceptance line is read one command at a time, and a block "
+        + "spanning lines is not joined. Put it in a script, or in one `bash -c '...'` line" };
+  }
+  if (!exists(token)) {
+    return { verdict: "prose", reason: `is not a command (no executable "${token}")` };
+  }
+  return null;
 }
 
 /**
@@ -381,168 +479,50 @@ function missingHandRunOutputLine(prefix: "ACCEPTANCE" | "REFUTATION"): string {
 }
 
 /**
- * Runs every command in a `{ kind: "commands" }` section and reports each line, folding failures into
- * `ok`. Split out of `acceptanceReport` purely to keep that function's complexity within this repo's
- * ESLint budget -- the Acceptance and Refutation branches were one algorithm with a different `isPass`,
- * duplicated as two loops.
+ * #540: the report line for a DUPLICATE section -- every occurrence's line number and raw text, so an
+ * author can find and consolidate them without re-reading the whole body to work out where "the" header
+ * even is anymore. Shared between `Acceptance:` and `Refutation:` for the same reason `runOneCommand` is:
+ * one wording, never two independently-drifting ones.
  */
-function runSectionCommands(commands: string[], run: (command: string) => number, options: {
-        prefix: "ACCEPTANCE" | "REFUTATION"; isPass: (code: number) => boolean;
-        commandExists?: (token: string) => boolean; capabilities?: JobCapabilities;
-        handRun?: string | null; handRunEvidence?: string | null;
-    }): { lines: string[]; ok: boolean; } {
-  let ok = true;
-  const lines = [];
-  let ran = 0;
-  let handRun = 0;
-  for (const command of commands) {
-    const result = runOneCommand(command, run, options);
-    lines.push(result.line);
-    if (result.executed) ran += 1;
-    if (result.handRun) handRun += 1;
-    if (!result.ok) ok = false;
-  }
-  // #2099: THE ONE CASE THE BRANCH BELOW WAS WRONG ABOUT, AND ONLY IT. That comment's stated assumption --
-  // "an Acceptance section has no such case: every refusal there is a capability this job lacks" -- is
-  // still true of `token`; what it missed is that a row CAN now say a human holds the credential and will
-  // run it, which is a fourth thing a section can honestly report.
-  //
-  // EVERY COMMAND, never merely one. If a declared hand-run could silence this beside an undeclared
-  // fleet refusal, the declaration becomes the line people add to turn a red check green -- the exact
-  // failure `History: full` is kept a warning to avoid. A fleet refusal next to it keeps the section red,
-  // as today.
-  //
-  // `ok` STAYS TRUE ONLY WHEN THE RUN IS PASTED -- #2118 closed the half #2099 left open. The trade this
-  // comment used to describe was between a check that is green and loud and a row that is unmergeable
-  // (#2084 is the live case), and it took the first: the line below says NOT RUN and says nothing was
-  // verified, "the PR carries the pasted run, and a reviewer reads both". NOTHING REQUIRED THE PASTED RUN
-  // TO EXIST. `Hand-run:` is the one positive claim on this path -- `Acceptance: none -- <reason>` says
-  // nothing was run, while this says a human DID run something -- and it was the only one nothing checked.
-  // The trade survives intact: a declared, EVIDENCED hand-run is still green and loud and still merges.
-  const isAllHandRun = options.prefix === "ACCEPTANCE" && commands.length > 0 && ran === 0 && handRun === commands.length;
-  if (isAllHandRun) {
-    lines.push(`${options.prefix}: NOTHING RAN HERE -- every command above is a declared hand-run, so `
-      + "this job verified NOTHING and is not claiming otherwise. The verdict is the output pasted into "
-      + "the PR body by whoever holds the credential, read by a human; this line is not a pass.");
-    if (options.handRunEvidence) return { lines, ok };
-    lines.push(missingHandRunOutputLine(options.prefix));
-    return { lines, ok: false };
-  }
-  // A SECTION THAT EXECUTED NOTHING IS NOT A SECTION THAT PASSED. This is `evidence:check`'s
-  // examined-nothing shape (`2 compared: 2 same` on a 48-case sample) in the acceptance job: every
-  // command REFUSED, no command RAN, and the job concluding success.
-  //
-  // MEASURED, 2026-09-09: 55 of the 145 PRs merged that day had an acceptance job that executed no
-  // command, almost all of them `tsx --test packages/lab/src/packaging/<x>.test.ts` refused for `token`
-  // -- the tracker and pipeline tooling, which is exactly the code everything else now relies on. Three
-  // were found by the PM re-running the declared commands at the merge commit by hand; the shape is
-  // generic to the closure walk, not to those three.
-  //
-  // A REFUSED LINE PASSES ONLY BESIDE A RAN LINE. Refusing one named file while another actually runs is
-  // a legitimate partial answer; refusing every one of them is no answer at all.
-  // ACCEPTANCE ONLY, and the boundary is #516's rather than a convenience. `Refutation:` is optional and
-  // this repo's own rule tells authors to declare `pnpm run mutate` there, which the classifier refuses BY
-  // DESIGN -- mutate's exit 0 means the guard BITES and `Refutation:` reads success as non-zero, so
-  // running it would invert the verdict. Failing a section for executing nothing when the tree told the
-  // author to write exactly that would refuse the body its own rule asks for. An Acceptance section has
-  // no such case: every refusal there is a capability this job lacks.
-  if (options.prefix === "ACCEPTANCE" && commands.length > 0 && ran === 0) {
-    lines.push(`${options.prefix}: EXECUTED NOTHING -- every command above was refused, so this job `
-      + "verified nothing and must not report success. Declare at least one command this job can "
-      + "actually run: it has no token, no fleet and no corpus, and it runs commands taken from a PR "
-      + "body. A refusal beside a command that RAN is a partial answer; a refusal beside no command at "
-      + "all is the absence of one.");
-    ok = false;
-  }
-  return { lines, ok };
+function duplicateSectionLine(prefix: "ACCEPTANCE" | "REFUTATION", section: { occurrences: { line: number; text: string; }[]; }): string {
+  const named = section.occurrences.map((o) => `line ${o.line}: "${o.text}"`).join(", ");
+  return `${prefix}: DUPLICATE -- ${section.occurrences.length} sections found (${named}) -- consolidate `
+    + "into one; this parser refuses to guess whether you meant to run every one of them (see this file's "
+    + "own header comment for why #540 is not #527's remedy)";
 }
 
 /**
- * THE VERDICT, driven by an injectable `run` so every outcome (including a real exit code) is testable
- * without a subprocess. `run` returns the exit code; it is never asked to interpret one.
- *
- * `Acceptance:` is mandatory -- its absence is the MISSING verdict this whole job exists to catch.
- * `Refutation:` is optional (#438): most PRs demonstrate nothing refusing, so its absence just means
- * there is nothing more to run, never a failure in its own right. A DUPLICATE of either (#540) fails the
- * job exactly like MISSING does -- an ambiguous body is not one this parser should guess at.
- *
- *
- *
- * @param [deps] forwarded
- *   to `classifyCommand` (#446/#510) -- `commandExists` defaults to the real `$PATH` check; `capabilities`
- *   defaults to `jobCapabilities(body)`, so `main()` needs no changes at all to pick up the real job's
- *   environment, and a test overrides either to stay independent of what happens to be true of the machine
- *   or body the suite runs against.
+ * #438: A GUARD CAN ONLY BE SHOWN TO BITE BY A COMMAND WHOSE SUCCESS IS A NON-ZERO EXIT, and
+ * `acceptanceReport` hardcoded `passed = code === 0` -- so a PR demonstrating a refusal (the guard
+ * correctly refusing a known-bad input) was reported as this job's own failure for doing exactly what it
+ * set out to prove. Optional, unlike `Acceptance:` -- most PRs never refuse anything, so its absence is
+ * not a MISSING verdict, it just means there is nothing more to run.
  */
-export function acceptanceReport(body: string | null | undefined, run: (command: string) => number, deps: { commandExists?: (token: string) => boolean; capabilities?: JobCapabilities; } = {}): { ok: boolean; lines: string[]; } {
-  // #2099: `handRun` is read from the body and is NOT overridable by `deps` -- unlike `capabilities`,
-  // which a test overrides to exercise a job it is not running in. The declaration is a fact the body
-  // states about itself, and a caller that could pass one the body does not carry could report `NOT RUN`
-  // for a row that never declared anything.
-  // #2118: `handRunEvidence` is read the same way and for the sharper version of the same reason. It is
-  // the one field here that decides whether a POSITIVE claim about work a human performed is believed, so
-  // a caller able to supply it could report a run as evidenced by text that is in no body at all.
-  const resolvedDeps = { capabilities: jobCapabilities(body), ...deps,
-    handRun: handRunDeclaration(body), handRunEvidence: handRunEvidence(body) };
-  const section = extractAcceptanceSection(body);
-  if (section.kind === "missing") {
-    return { ok: false, lines: ["ACCEPTANCE: MISSING"] };
-  }
-  if (section.kind === "duplicate") {
-    return { ok: false, lines: [duplicateSectionLine("ACCEPTANCE", section)] };
-  }
-
-  let ok = true;
-  const lines = [];
-  if (section.kind === "none") {
-    lines.push(`ACCEPTANCE: NONE -> ${section.reason}`);
-  } else {
-    const result = runSectionCommands(section.commands, run,
-      { prefix: "ACCEPTANCE", isPass: (code) => code === 0, ...resolvedDeps });
-    lines.push(...result.lines);
-    if (!result.ok) ok = false;
-  }
-
-  const refutation = extractRefutationSection(body);
-  if (refutation.kind === "duplicate") {
-    lines.push(duplicateSectionLine("REFUTATION", refutation));
-    ok = false;
-  } else if (refutation.kind === "none") {
-    lines.push(`REFUTATION: NONE -> ${refutation.reason}`);
-  } else if (refutation.kind === "commands") {
-    const result = runSectionCommands(refutation.commands, run,
-      { prefix: "REFUTATION", isPass: (code) => code !== 0, ...resolvedDeps });
-    lines.push(...result.lines);
-    if (!result.ok) ok = false;
-  }
-  // refutation.kind === "missing" -> nothing to report; the section is optional.
-
-  // #497's OWN STATED BOUNDARY: "a PR carrying `History: full` and no historical fixture is asking for
-  // something it does not use -- worth a warning, not a refusal, since the cost is only time." So this
-  // never touches `ok` -- the one thing it must not become is a flag people add to make a red check green,
-  // and a warning that could fail the job would be exactly that in the other direction.
-  if (hasFullHistoryDeclaration(body)) {
-    const allCommands = [
-      ...(section.kind === "commands" ? section.commands : []),
-      ...(refutation.kind === "commands" ? refutation.commands : []),
-    ];
-    if (!anyCommandUsesHistory(allCommands)) {
-      lines.push("WARNING: `History: full` is declared, but no named test file declares "
-        + "`// requires: history` -- this checkout is being deepened for nothing this PR uses.");
-    }
-  }
-
-  return { ok, lines };
+export function extractRefutationSection(body: string | null | undefined): Section {
+  return extractSection("Refutation", body);
 }
 
 /**
- * Runs a command for real, via a shell (these are arbitrary shell strings out of a PR body, potentially
- * carrying flags/pipes/quoting -- the same trust boundary `merge-guard.ts`'s `--ci-gate` and this
- * project's other CI-invoked scripts already accept, contained by `pull_request`'s read-only token and
- * fork checkout rather than by refusing shell syntax). #859: in the worktree, by `runAcceptanceCommand`.
+ * Does ANY real test file named across `commands` (whatever its runner -- #2221) actually declare
+ * `// requires: history`? #497's own stated boundary: "a PR carrying `History: full` and no historical fixture is asking for something it
+ * does not use -- worth a warning, not a refusal, since the cost is only time." So this is checked
+ * independent of `unmetCommandRequirements` (which asks whether a declared requirement is SATISFIED, not
+ * whether the declaration exists at all) -- a file naming `requires: history` always counts as "used" here,
+ * whether or not `capabilities.history` happens to be true.
+ *
+ * #621: ALSO true when the CLOSURE reaches `history` with no header at all -- a file whose `// requires:`
+ * header omits `history` but whose real dependency needs it is exactly the shape this whole row exists
+ * to stop reading as "unused." Checked via `deriveClosureRequirements` directly, not `capabilities`: this
+ * question is "does the command use it," never "does the job have it."
  */
-function runForReal(command: string): number {
-  return runAcceptanceCommand(command);
+function anyCommandUsesHistory(commands: string[]): boolean {
+  return commands.some((command) => {
+    return namedTestFiles(command).some((fileArg) => {
+      if (/[*?[{]/.test(fileArg) || !isFile(fileArg)) return false;
+      if (testFileRequirements(readFileSync(fileArg, "utf8")).includes("history")) return true;
+      return deriveClosureRequirements(fileArg).some((hit) => hit.requirement === "history");
+    });
+  });
 }
 
 // #471: A PR MUST DECLARE WHAT IT CLOSES, and an unrecognised body must not read as an honest opt-out.
@@ -578,6 +558,42 @@ const CLOSES_UNREAD_TAIL = /^\s*(?:,|and)\s*([A-Za-z0-9_./-]*#\S*)/i;
 // "does this line have one"); this is the walk that must never stop after the first hit.
 const CLOSES_LIST_PATTERN_GLOBAL = new RegExp(CLOSES_LIST_PATTERN.source, `${CLOSES_LIST_PATTERN.flags}g`);
 const CLOSES_MENTIONED_PATTERN = new RegExp(`\\b${CLOSES_FIELD}\\b`, "i");
+
+/**
+ * THE `closes` REPORT CI RUNS (A11-127): a row's declaration, as `closesDeclarationReport` reads it, or a ticket's. A ticket-mode pull request has no GitHub row
+ * to close, and names its ticket as the tracker's words do: `Closes A11-127` when it completes the ticket, `Refs A11-127` and a `Partial:` line when it does not.
+ * That is the grammar `pr:open` already holds a ticket's body to (`ticketClosesReport`), read with the tracker's default words, since CI holds no tracker and so
+ * accepts any ticket-shaped name. A body whose row declaration reads ok is reported exactly as before; a body that names a ticket is judged as a ticket's. A body
+ * that names neither keeps `closesDeclarationReport`'s MISSING or MALFORMED. `extractClosesDeclaration` is not changed: the readers that close or compare GitHub
+ * rows still see a ticket's name as no row.
+ */
+export function ciClosesReport(body: string | null | undefined): { ok: boolean; line: string; } {
+  const row = closesDeclarationReport(body);
+  if (row.ok) return row;
+  const ticket = namedTicketClosesReport(body ?? "", DEFAULT_KEYWORDS);
+  return ticket === null ? row : { ok: ticket.ok, line: ticket.lines.join(" ") };
+}
+
+/**
+ * THE VERDICT. `ok: false` on both MISSING and MALFORMED -- deliberately the same boolean, because both
+ * mean this job cannot tell what the PR closes, and a job that fails on one but not the other invites an
+ * author to reach for the vaguer of the two whenever the precise one is inconvenient.
+ */
+export function closesDeclarationReport(body: string | null | undefined): { ok: boolean; line: string; } {
+  const declaration = extractClosesDeclaration(body);
+  if (declaration.kind === "missing") {
+    return { ok: false,
+      line: "CLOSES: MISSING -- no `Closes #N` or `Closes: none — <reason>` declaration" };
+  }
+  if (declaration.kind === "malformed") {
+    return { ok: false, line: `CLOSES: MALFORMED -- ${declaration.detail}` };
+  }
+  if (declaration.kind === "none") {
+    return { ok: true, line: `CLOSES: NONE -> ${declaration.reason}` };
+  }
+  const named = (declaration.references ?? []).map((reference) => `${reference.repo ?? ""}#${reference.number}`);
+  return { ok: true, line: declaration.references ? `CLOSES: ${named.join(", ")}` : `CLOSES: #${declaration.numbers.join(", #")}` };
+}
 
 /**
  * Pure. Never infers a row from anything but the words the author wrote.
@@ -621,50 +637,6 @@ export function extractClosesDeclaration(body: string | null | undefined): Close
   return { kind: "missing" };
 }
 
-/**
- * THE VERDICT. `ok: false` on both MISSING and MALFORMED -- deliberately the same boolean, because both
- * mean this job cannot tell what the PR closes, and a job that fails on one but not the other invites an
- * author to reach for the vaguer of the two whenever the precise one is inconvenient.
- */
-export function closesDeclarationReport(body: string | null | undefined): { ok: boolean; line: string; } {
-  const declaration = extractClosesDeclaration(body);
-  if (declaration.kind === "missing") {
-    return { ok: false,
-      line: "CLOSES: MISSING -- no `Closes #N` or `Closes: none — <reason>` declaration" };
-  }
-  if (declaration.kind === "malformed") {
-    return { ok: false, line: `CLOSES: MALFORMED -- ${declaration.detail}` };
-  }
-  if (declaration.kind === "none") {
-    return { ok: true, line: `CLOSES: NONE -> ${declaration.reason}` };
-  }
-  const named = (declaration.references ?? []).map((reference) => `${reference.repo ?? ""}#${reference.number}`);
-  return { ok: true, line: declaration.references ? `CLOSES: ${named.join(", ")}` : `CLOSES: #${declaration.numbers.join(", #")}` };
-}
-
-/**
- * THE `closes` REPORT CI RUNS (A11-127): a row's declaration, as `closesDeclarationReport` reads it, or a ticket's. A ticket-mode pull request has no GitHub row
- * to close, and names its ticket as the tracker's words do: `Closes A11-127` when it completes the ticket, `Refs A11-127` and a `Partial:` line when it does not.
- * That is the grammar `pr:open` already holds a ticket's body to (`ticketClosesReport`), read with the tracker's default words, since CI holds no tracker and so
- * accepts any ticket-shaped name. A body whose row declaration reads ok is reported exactly as before; a body that names a ticket is judged as a ticket's. A body
- * that names neither keeps `closesDeclarationReport`'s MISSING or MALFORMED. `extractClosesDeclaration` is not changed: the readers that close or compare GitHub
- * rows still see a ticket's name as no row.
- */
-export function ciClosesReport(body: string | null | undefined): { ok: boolean; line: string; } {
-  const row = closesDeclarationReport(body);
-  if (row.ok) return row;
-  const ticket = namedTicketClosesReport(body ?? "", DEFAULT_KEYWORDS);
-  return ticket === null ? row : { ok: ticket.ok, line: ticket.lines.join(" ") };
-}
-
-/**
- * #2617: every row a `closes` declaration names, WITH the repository each lives in -- `repo` null for a bare `#N`, which is the pull
- * request's OWN repository's. A declaration that never named a repository has no `references`, so they are built from `numbers`.
- */
-export function closesReferences(declaration: { kind: "closes"; numbers: number[]; references?: ClosesReference[]; }): ClosesReference[] {
-  return declaration.references ?? declaration.numbers.map((number) => ({ repo: null, number }));
-}
-
 // #2305: A PR THAT ADDS OR CHANGES A TEST MUST CARRY A `Mutation:` RECORD, or `Mutation: none -- <reason>`.
 // `ceo`'s ruling, 2026-09-24: 11 of 46 first-review refusals over the 80 most recent merged PRs were "the
 // test passes without testing its claim", each found by a reviewer running a mutant the author never ran.
@@ -687,13 +659,6 @@ export function closesReferences(declaration: { kind: "closes"; numbers: number[
 const MUTATION_FILES_NAMED = 3;
 const MERGE_PARENTS = 2;
 const TEST_FILE_PATTERN = /(?:\.test\.(?:ts|tsx|mjs|cjs|js)|(?:^|\/)test_[^/]+\.py|_test\.py)$/;
-
-/**
- * Pure. Which of these repo-relative paths are test files -- the ones a `Mutation:` record is owed for.
- */
-export function testFilesAmong(paths: string[]): string[] {
-  return paths.filter((path) => TEST_FILE_PATTERN.test(path));
-}
 
 /**
  * `added` is the subset the pull request ADDS (git's `A`, not `M` or `C`): the only files CI reads an Acceptance from (ADR 0044). A caller that
@@ -735,6 +700,23 @@ export function mutationRecordReport({ body, diff }: { body: string | null | und
     + "cheap), or `Mutation: none -- <reason>`. CI posts the survivors of a machine-chosen mutant set as a comment" };
 }
 
+/**
+ * Pure. Which of these repo-relative paths are test files -- the ones a `Mutation:` record is owed for.
+ */
+export function testFilesAmong(paths: string[]): string[] {
+  return paths.filter((path) => TEST_FILE_PATTERN.test(path));
+}
+
+/**
+ * #2307: the `Mutation:` section, read by the ONE section parser rather than a fourth copy of it -- this
+ * file's header says to read it before adding a section reader. This job still never RUNS it (see the
+ * SCOPED TO `Acceptance:` ONLY note above); the reader is for `pr-open.ts`, which runs it on the AUTHOR's
+ * machine, where the objection to executing a mutation on a shared runner does not apply.
+ */
+export function extractMutationSection(body: string | null | undefined): Section {
+  return extractSection("Mutation", body);
+}
+
 // #2308: A NUMBER IN A PR BODY SITS UNDER A `## Measured` SECTION, WITH ITS COMMAND AND THE OUTPUT IT PRINTED.
 // Part c of `ceo`'s 2026-09-24 ruling on #2305: 7 of 46 first-review refusals were a count or population claim
 // ("25 merged pull requests", "every package.json is 0.0.0") that was not true at the head under review.
@@ -762,6 +744,37 @@ const FENCE_LINE = /^\s*```/;
 const PROMPTED_COMMAND = /^\s*\$\s+\S/;
 const UNPROMPTED_COMMAND = /^\s*(?:pnpm|npx|npm|node|git|gh|grep|rg|sed|awk|cat|ls|find|python3?|bash|sh|wc)\b/;
 
+/**
+ * THE VERDICT for `## Measured`: absent (nothing claimed), present with a command and its output beneath
+ * (passes), present without one, or declared twice (both fail, as a duplicate `Mutation:` does).
+ */
+export function measuredSectionReport(body: string | null | undefined): { ok: boolean; line: string; } {
+  const sections = measuredSections(body ?? "");
+  if (sections.length === 0) {
+    return { ok: true, line: "MEASURED: NOT DECLARED -- the body claims no measurement" };
+  }
+  if (sections.length > 1) {
+    return { ok: false, line: "MEASURED: DUPLICATE -- more than one `## Measured` section; keep one" };
+  }
+  if (hasCommandWithOutput(sections[0])) return { ok: true, line: "MEASURED: RECORDED" };
+  return { ok: false, line: "MEASURED: MALFORMED -- a `## Measured` section holds no fenced block with a "
+    + "command and, on the line directly under it, what it printed. Paste the run at the head being "
+    + "opened (command, then its output, in one fence), or delete the section if the body claims no measurement" };
+}
+
+/**
+ * Does one of the section's fenced blocks hold a command with something it printed directly beneath?
+ */
+function hasCommandWithOutput(section: string[]): boolean {
+  for (const fence of section.join("\n").match(/```[\s\S]*?```/g) ?? []) {
+    const lines = fence.split("\n").slice(1, -1).filter((line) => line.trim() !== "");
+    for (let i = 0; i < lines.length - 1; i += 1) {
+      if (looksLikeCommand(lines[i]) && !looksLikeCommand(lines[i + 1])) return true;
+    }
+  }
+  return false;
+}
+
 function looksLikeCommand(line: string | undefined): boolean {
   return line !== undefined && (PROMPTED_COMMAND.test(line) || UNPROMPTED_COMMAND.test(line));
 }
@@ -784,37 +797,6 @@ function measuredSections(body: string): string[][] {
   return sections;
 }
 
-/**
- * Does one of the section's fenced blocks hold a command with something it printed directly beneath?
- */
-function hasCommandWithOutput(section: string[]): boolean {
-  for (const fence of section.join("\n").match(/```[\s\S]*?```/g) ?? []) {
-    const lines = fence.split("\n").slice(1, -1).filter((line) => line.trim() !== "");
-    for (let i = 0; i < lines.length - 1; i += 1) {
-      if (looksLikeCommand(lines[i]) && !looksLikeCommand(lines[i + 1])) return true;
-    }
-  }
-  return false;
-}
-
-/**
- * THE VERDICT for `## Measured`: absent (nothing claimed), present with a command and its output beneath
- * (passes), present without one, or declared twice (both fail, as a duplicate `Mutation:` does).
- */
-export function measuredSectionReport(body: string | null | undefined): { ok: boolean; line: string; } {
-  const sections = measuredSections(body ?? "");
-  if (sections.length === 0) {
-    return { ok: true, line: "MEASURED: NOT DECLARED -- the body claims no measurement" };
-  }
-  if (sections.length > 1) {
-    return { ok: false, line: "MEASURED: DUPLICATE -- more than one `## Measured` section; keep one" };
-  }
-  if (hasCommandWithOutput(sections[0])) return { ok: true, line: "MEASURED: RECORDED" };
-  return { ok: false, line: "MEASURED: MALFORMED -- a `## Measured` section holds no fenced block with a "
-    + "command and, on the line directly under it, what it printed. Paste the run at the head being "
-    + "opened (command, then its output, in one fence), or delete the section if the body claims no measurement" };
-}
-
 /** The files a repository's merge flow starts with (A11-291): the arm bot of the public repositories' flow, and the merge bot of a private repository's, which has no ruleset to arm for. A pull request that ADDS one installs the repository's first merge flow. */
 export const FIRST_FLOW_FILE = ".github/workflows/auto-arm.yml";
 export const FIRST_FLOW_FILES: readonly string[] = [FIRST_FLOW_FILE, ".github/workflows/merge-bot.yml"];
@@ -834,48 +816,6 @@ export function firstMergeFlowReport({ body, diff }: { body: string | null | und
   if (added === undefined) return { ok: true, line: `FIRST-FLOW: NOT REQUIRED -- the diff adds no ${FIRST_FLOW_FILES.join(" or ")}` };
   return NEEDS_A_PERSON_LINE.test(body ?? "") ? { ok: true, line: "FIRST-FLOW: DECLARED -- the body says a person merges it" }
     : { ok: false, line: `FIRST-FLOW: MISSING -- this pull request adds ${added}, the repository's first merge flow, so no bot exists to merge it. Its body says so on a line of its own: \`Needs a person to merge: <why>\`` };
-}
-
-/**
- * The files THIS pull request adds or changes, read from the merge commit `actions/checkout` builds for a
- * `pull_request` event: its first parent is the base, so `HEAD^1..HEAD` is the PR's own diff and not
- * whatever the base did since. The checkout is depth 1, so the parent is fetched when it is missing. A HEAD that is not
- * a merge commit would show only its LAST commit and under-read the PR, so it is UNREADABLE, not guessed at.
- * Deleted files are excluded: there is no test left to owe a mutant.
- */
-export function changedFilesOfThisPullRequest(cwd: string = process.cwd()): DiffReading {
-  const git = (...args: string[]) =>
-    execFileSync("git", args, { cwd, encoding: "utf8", env: sandboxGitEnv() });
-  try {
-    const parentCount = () => git("rev-list", "--parents", "-n", "1", "HEAD").trim().split(/\s+/).length - 1;
-    // A depth-1 checkout has cut HEAD's parents off; ask for one more level only when they are missing, so
-    // a complete clone (`History: full`, a local run) never spends a fetch it does not need.
-    if (parentCount() < MERGE_PARENTS) git("fetch", "--deepen=1", "origin");
-    // agent-org#1524: a merge commit that has lost its parents is a SUPERSEDED one that GitHub's merge ref still names; a rerun checks it out again, so the reader says what to do.
-    if (parentCount() < MERGE_PARENTS) return { ok: false, why: "the merge commit this run checked out is not a parent-bearing merge: re-push or update the branch; a rerun reuses it" };
-    // Through the one reader of "which paths changed" (#939): with renames detected a moved test file
-    // lists only where it WENT. `--no-renames` reads a move as delete + add, and the add is what ACMR keeps.
-    const files = changedFiles(["--diff-filter=ACMR", "HEAD^1", "HEAD"], { repoRoot: cwd });
-    return { ok: true, files, added: changedFiles(["--diff-filter=A", "HEAD^1", "HEAD"], { repoRoot: cwd }) };
-  } catch (error) {
-    return { ok: false, why: `git said: ${(error as Error).message.split("\n")[0]}` };
-  }
-}
-
-/**
- * Does this command re-run a suite that `ci.yml`'s `ts` job is already running?
- *
- * NOT `runsTheWholeSuite`, AND THE DIFFERENCE IS THE POINT -- the first version of this reused it and
- * silently missed the case it was written for. That predicate asks "what population does this command
- * execute", to decide which CAPABILITIES it needs, and its own comment explains why it deliberately
- * excludes `test:python`: a pytest tree is not the `.test.ts` glob its callers walk. This asks a
- * different question -- "is this work `ts` has already done" -- and `test:org` and `test:all` answer yes
- * to it while answering no to the other. Two questions, two predicates; widening the capability one to
- * serve this would break the gate it exists for.
- */
-function duplicatesTheTsJob(command: string) {
-  return /(?:^|&&|\|\||;)\s*p?npm\s+(?:run\s+)?(?:test|test:ts|test:org|test:all)(?![:\w-])/
-    .test(command.trim());
 }
 
 /**
@@ -902,6 +842,22 @@ export function wholeSuiteNote(commands: string[]): string[] {
     + `same tree (${offenders.join("; ")}) -- about 190s paid twice. Name what proves THIS row instead, `
     + "unless the row's claim really is \"the whole suite still passes\" (a runner or dependency "
     + "change), in which case say so on the row."];
+}
+
+/**
+ * Does this command re-run a suite that `ci.yml`'s `ts` job is already running?
+ *
+ * NOT `runsTheWholeSuite`, AND THE DIFFERENCE IS THE POINT -- the first version of this reused it and
+ * silently missed the case it was written for. That predicate asks "what population does this command
+ * execute", to decide which CAPABILITIES it needs, and its own comment explains why it deliberately
+ * excludes `test:python`: a pytest tree is not the `.test.ts` glob its callers walk. This asks a
+ * different question -- "is this work `ts` has already done" -- and `test:org` and `test:all` answer yes
+ * to it while answering no to the other. Two questions, two predicates; widening the capability one to
+ * serve this would break the gate it exists for.
+ */
+function duplicatesTheTsJob(command: string) {
+  return /(?:^|&&|\|\||;)\s*p?npm\s+(?:run\s+)?(?:test|test:ts|test:org|test:all)(?![:\w-])/
+    .test(command.trim());
 }
 
 /**
@@ -952,20 +908,20 @@ export const CI_BODY_REPORTS: BodyReport[] = [
 ];
 
 /**
+ * The same, for a caller that holds only the body: the public entry for the workflow's own reads of the sections (`hasFullHistoryDeclaration`),
+ * which must come from the same text the commands do. Reads the checkout at `cwd`.
+ */
+export function acceptanceSourceOfThisPullRequest(body: string, cwd: string = process.cwd(), author?: string, extra: Partial<BodyReportInput> = {}): AcceptanceSource {
+  return acceptanceSourceOf(thisPullRequestInput(body, cwd, author, extra));
+}
+
+/**
  * ADR 0044: THE SOURCE THE `Acceptance:` FAMILY IS READ FROM, resolved once per input. The file the pull request ADDS under `.acceptance/` when
  * it adds one, else the body. A caller that resolved it already (`checkBody` does, to leak-check the file's text) hands it in.
  */
 export function acceptanceSourceOf({ body, diff, acceptance, readFile = (path) => readFileSync(path, "utf8"), author, resolveSource = resolveAcceptanceSource }: BodyReportInput): AcceptanceSource {
   if (acceptance !== undefined) return acceptance;
   return resolveSource({ body, added: diff.ok ? (diff.added ?? []) : undefined, read: readFile, author });
-}
-
-/**
- * The same, for a caller that holds only the body: the public entry for the workflow's own reads of the sections (`hasFullHistoryDeclaration`),
- * which must come from the same text the commands do. Reads the checkout at `cwd`.
- */
-export function acceptanceSourceOfThisPullRequest(body: string, cwd: string = process.cwd(), author?: string, extra: Partial<BodyReportInput> = {}): AcceptanceSource {
-  return acceptanceSourceOf(thisPullRequestInput(body, cwd, author, extra));
 }
 
 /**
@@ -977,11 +933,47 @@ export function thisPullRequestInput(body: string, cwd: string, author?: string,
 }
 
 /**
+ * The files THIS pull request adds or changes, read from the merge commit `actions/checkout` builds for a
+ * `pull_request` event: its first parent is the base, so `HEAD^1..HEAD` is the PR's own diff and not
+ * whatever the base did since. The checkout is depth 1, so the parent is fetched when it is missing. A HEAD that is not
+ * a merge commit would show only its LAST commit and under-read the PR, so it is UNREADABLE, not guessed at.
+ * Deleted files are excluded: there is no test left to owe a mutant.
+ */
+export function changedFilesOfThisPullRequest(cwd: string = process.cwd()): DiffReading {
+  const git = (...args: string[]) =>
+    execFileSync("git", args, { cwd, encoding: "utf8", env: sandboxGitEnv() });
+  try {
+    const parentCount = () => git("rev-list", "--parents", "-n", "1", "HEAD").trim().split(/\s+/).length - 1;
+    // A depth-1 checkout has cut HEAD's parents off; ask for one more level only when they are missing, so
+    // a complete clone (`History: full`, a local run) never spends a fetch it does not need.
+    if (parentCount() < MERGE_PARENTS) git("fetch", "--deepen=1", "origin");
+    // agent-org#1524: a merge commit that has lost its parents is a SUPERSEDED one that GitHub's merge ref still names; a rerun checks it out again, so the reader says what to do.
+    if (parentCount() < MERGE_PARENTS) return { ok: false, why: "the merge commit this run checked out is not a parent-bearing merge: re-push or update the branch; a rerun reuses it" };
+    // Through the one reader of "which paths changed" (#939): with renames detected a moved test file
+    // lists only where it WENT. `--no-renames` reads a move as delete + add, and the add is what ACMR keeps.
+    const files = changedFiles(["--diff-filter=ACMR", "HEAD^1", "HEAD"], { repoRoot: cwd });
+    return { ok: true, files, added: changedFiles(["--diff-filter=A", "HEAD^1", "HEAD"], { repoRoot: cwd }) };
+  } catch (error) {
+    return { ok: false, why: `git said: ${(error as Error).message.split("\n")[0]}` };
+  }
+}
+
+/**
  * What the CLI entry hands the reports: the body from `PR_BODY` and the author from `PR_AUTHOR` (`prAuthorFromEnv`), the rest from `env` and the
  * checkout at `cwd`. `main` is this and a print, so a test reads the whole wiring without spawning it.
  */
 export function ciInputOf(env: NodeJS.ProcessEnv, cwd: string = process.cwd()): BodyReportInput {
   return thisPullRequestInput(env.PR_BODY ?? "", cwd, prAuthorFromEnv(env), { run: runForReal, rowLabels: rowLabelsFromEnv(env) });
+}
+
+/**
+ * Runs a command for real, via a shell (these are arbitrary shell strings out of a PR body, potentially
+ * carrying flags/pipes/quoting -- the same trust boundary `merge-guard.ts`'s `--ci-gate` and this
+ * project's other CI-invoked scripts already accept, contained by `pull_request`'s read-only token and
+ * fork checkout rather than by refusing shell syntax). #859: in the worktree, by `runAcceptanceCommand`.
+ */
+function runForReal(command: string): number {
+  return runAcceptanceCommand(command);
 }
 
 /**
@@ -999,6 +991,14 @@ export function prAuthorFromEnv(env: NodeJS.ProcessEnv): string | undefined {
 function closedRowsOf(body: string): { repo: string | null; number: number; }[] {
   const declaration = extractClosesDeclaration(body);
   return declaration.kind === "closes" ? closesReferences(declaration) : [];
+}
+
+/**
+ * #2617: every row a `closes` declaration names, WITH the repository each lives in -- `repo` null for a bare `#N`, which is the pull
+ * request's OWN repository's. A declaration that never named a repository has no `references`, so they are built from `numbers`.
+ */
+export function closesReferences(declaration: { kind: "closes"; numbers: number[]; references?: ClosesReference[]; }): ClosesReference[] {
+  return declaration.references ?? declaration.numbers.map((number) => ({ repo: null, number }));
 }
 
 /**

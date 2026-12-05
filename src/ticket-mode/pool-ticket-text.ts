@@ -36,18 +36,6 @@ import { followDecisionsOf, followsDecisions } from "./pool-decisions-change.ts"
 const FINDINGS_FILE_BYTES = PLAN_FILE_BYTES;
 
 /**
- * The plan files the tracker holds for a ticket, downloaded to a folder of their own so a plan's name never reaches the ticket's brief. None when this
- * machine names no plan. Throws when the tracker refuses the download, which is the failure a run's plan reports as its own (A11-125).
- */
-export async function planFiles(ctx: PoolContext, ticket: Ticket): Promise<readonly string[]> {
-  const { settings, source } = ctx;
-  if (settings.plan === null) return [];
-  const dir = join(ticketDir(settings, ticket.key), "paths");
-  mkdirSync(dir, { recursive: true });
-  return source.download(ticket, dir);
-}
-
-/**
  * The plan's text for step `step` of ticket `key`, read from the plan files `planFiles` downloaded for it, or null when this machine names no plan, no plan file is there, or none has a section for
  * that step (A11-175). Reads the folder and downloads nothing: a reviewer is briefed without a round trip to the tracker, and a plan the run was queued with is there.
  */
@@ -145,47 +133,26 @@ export const findingsOf = (entry: Pick<Entry, "learned">): Finding[] =>
 export const unnamedFindings = (entry: Pick<Entry, "learned" | "plannedAgainst">): string[] =>
   entry.plannedAgainst === undefined ? [] : Object.keys(entry.learned ?? {}).filter((url) => !entry.plannedAgainst!.named.includes(url));
 
-/** The merged pull requests of a run's blockers that it has not learned from yet, each with its address and its blocker's key. PURE. */
-function unlearned(entry: Entry): { url: string; blocker: string }[] {
-  const merged = (entry.blockers ?? []).flatMap(({ key, pulls }) => Object.entries(pulls).filter(([, state]) => state === "merged").map(([url]) => ({ url, blocker: key })));
-  return merged.filter(({ url }) => entry.learned?.[url] === undefined);
-}
-
 /** `owner/repo` of a pull request's address, or the address when it is not one. PURE. */
 const repoOfPull = (url: string): string => /github\.com\/([^/]+\/[^/]+)\/pull\//.exec(url)?.[1] ?? url;
 
-/** The findings file's text: the pull request's title and address, its body, and each section it added. PURE. */
-function findingsMarkdown(blocker: string, url: string, found: MergedFindings): string {
-  const sections = found.sections.map(({ file, heading, text }) => `### \`${file}\`: ${heading.replace(/^#+\s*/, "")}\n\n${text}`).join("\n\n");
-  return `# What ${blocker}'s pull request found
-
-${found.title} (#${found.number})
-
-${url}
-
-## The pull request's body
-
-${found.body.trim() || "(no body)"}
-
-## The sections it added
-
-${sections || "(it added no markdown section)"}
-`;
-}
-
-/** Save what a pull request found under the ticket's folder, capped at 1 MB with the cap said in the file. Returns the path. */
-function saveFindings(ctx: PoolContext, key: string, blocker: string, url: string, found: MergedFindings): string {
-  const dir = join(ticketDir(ctx.settings, key), BLOCKERS_DIR);
-  mkdirSync(dir, { recursive: true });
-  const path = join(dir, `${blocker}-${repoOfPull(url).replace("/", "-")}-${found.number}.md`);
-  const text = findingsMarkdown(blocker, url, found);
-  const note = "\n(cut: the rest of this pull request's findings do not fit in 1 MB)\n";
-  writeFileSync(path, Buffer.byteLength(text) > FINDINGS_FILE_BYTES ? `${Buffer.from(text).subarray(0, FINDINGS_FILE_BYTES - note.length).toString("utf8")}${note}` : text);
-  return path;
-}
-
 /** Reads a merged pull request, at most once in a pass: the answer is kept, a `null` among them, and so is a refusal, which is thrown again to whoever asks next in the pass. */
 type PassReader = (url: string) => Promise<MergedFindings | null>;
+
+/**
+ * Give each queued run the findings of its blockers' merged pull requests (A11-167): for each merged pull request a run has not learned from, the code host is asked what it found, the answer is saved
+ * under the run's folder, and the run records it. A pull request the host cannot read is asked again on the next refresh, and a host that does not read findings gives none. A review round or a talk
+ * session continues work that is done, and learns nothing. Every queued run, a round or a session too, also has what each merged pull request declared of its blocker's ticket recorded (A11-206), from
+ * the same read, which {@link recordDeclarations} says.
+ */
+export async function learnFromBlockers(ctx: PoolContext): Promise<void> {
+  const read = passReaderOf(ctx);
+  for (const entry of ctx.store.get().entries) {
+    if (entry.phase !== "queued") continue;
+    await recordDeclarations(ctx, entry, read);
+    if (read !== null && entry.review === undefined && entry.talk !== true) await learnFindings(ctx, entry, read);
+  }
+}
 
 /** A reader of merged pull requests for one pass, or null when the code host reads none. */
 function passReaderOf({ codeHost }: PoolContext): PassReader | null {
@@ -207,21 +174,6 @@ function answerOf<T>(ask: () => Promise<T>): () => Promise<T> {
   };
 }
 
-/**
- * Give each queued run the findings of its blockers' merged pull requests (A11-167): for each merged pull request a run has not learned from, the code host is asked what it found, the answer is saved
- * under the run's folder, and the run records it. A pull request the host cannot read is asked again on the next refresh, and a host that does not read findings gives none. A review round or a talk
- * session continues work that is done, and learns nothing. Every queued run, a round or a session too, also has what each merged pull request declared of its blocker's ticket recorded (A11-206), from
- * the same read, which {@link recordDeclarations} says.
- */
-export async function learnFromBlockers(ctx: PoolContext): Promise<void> {
-  const read = passReaderOf(ctx);
-  for (const entry of ctx.store.get().entries) {
-    if (entry.phase !== "queued") continue;
-    await recordDeclarations(ctx, entry, read);
-    if (read !== null && entry.review === undefined && entry.talk !== true) await learnFindings(ctx, entry, read);
-  }
-}
-
 /** Record the findings of the merged pull requests of a queued work run's blockers that it has not learned from yet. A read or a save that fails is said, and asked again on the next refresh. */
 async function learnFindings(ctx: PoolContext, entry: Entry, read: PassReader): Promise<void> {
   for (const { url, blocker } of unlearned(entry)) {
@@ -238,10 +190,40 @@ async function learnFindings(ctx: PoolContext, entry: Entry, read: PassReader): 
   }
 }
 
-/** The merged pull requests of a run's blockers whose declaration it has not recorded yet, each with its address, its blocker's key and how many pull requests that blocker links. PURE. */
-function undeclared(entry: Entry): { url: string; blocker: string; pullCount: number }[] {
-  const merged = (entry.blockers ?? []).flatMap(({ key, pulls }) => Object.entries(pulls).filter(([, state]) => state === "merged").map(([url]) => ({ url, blocker: key, pullCount: Object.keys(pulls).length })));
-  return merged.filter(({ url }) => entry.blockersDeclared?.[url] === undefined);
+/** Save what a pull request found under the ticket's folder, capped at 1 MB with the cap said in the file. Returns the path. */
+function saveFindings(ctx: PoolContext, key: string, blocker: string, url: string, found: MergedFindings): string {
+  const dir = join(ticketDir(ctx.settings, key), BLOCKERS_DIR);
+  mkdirSync(dir, { recursive: true });
+  const path = join(dir, `${blocker}-${repoOfPull(url).replace("/", "-")}-${found.number}.md`);
+  const text = findingsMarkdown(blocker, url, found);
+  const note = "\n(cut: the rest of this pull request's findings do not fit in 1 MB)\n";
+  writeFileSync(path, Buffer.byteLength(text) > FINDINGS_FILE_BYTES ? `${Buffer.from(text).subarray(0, FINDINGS_FILE_BYTES - note.length).toString("utf8")}${note}` : text);
+  return path;
+}
+
+/** The findings file's text: the pull request's title and address, its body, and each section it added. PURE. */
+function findingsMarkdown(blocker: string, url: string, found: MergedFindings): string {
+  const sections = found.sections.map(({ file, heading, text }) => `### \`${file}\`: ${heading.replace(/^#+\s*/, "")}\n\n${text}`).join("\n\n");
+  return `# What ${blocker}'s pull request found
+
+${found.title} (#${found.number})
+
+${url}
+
+## The pull request's body
+
+${found.body.trim() || "(no body)"}
+
+## The sections it added
+
+${sections || "(it added no markdown section)"}
+`;
+}
+
+/** The merged pull requests of a run's blockers that it has not learned from yet, each with its address and its blocker's key. PURE. */
+function unlearned(entry: Entry): { url: string; blocker: string }[] {
+  const merged = (entry.blockers ?? []).flatMap(({ key, pulls }) => Object.entries(pulls).filter(([, state]) => state === "merged").map(([url]) => ({ url, blocker: key })));
+  return merged.filter(({ url }) => entry.learned?.[url] === undefined);
 }
 
 /**
@@ -253,6 +235,12 @@ async function recordDeclarations(ctx: PoolContext, entry: Entry, read: PassRead
   const due = undeclared(entry);
   if (read === null) recordUnreadable(ctx, entry, due);
   else for (const pull of due) await recordDeclaration(ctx, entry, pull, read);
+}
+
+/** The merged pull requests of a run's blockers whose declaration it has not recorded yet, each with its address, its blocker's key and how many pull requests that blocker links. PURE. */
+function undeclared(entry: Entry): { url: string; blocker: string; pullCount: number }[] {
+  const merged = (entry.blockers ?? []).flatMap(({ key, pulls }) => Object.entries(pulls).filter(([, state]) => state === "merged").map(([url]) => ({ url, blocker: key, pullCount: Object.keys(pulls).length })));
+  return merged.filter(({ url }) => entry.blockersDeclared?.[url] === undefined);
 }
 
 /** A merged pull request of a blocker whose declaration a run has not recorded: its address, its blocker's key and how many pull requests that blocker links. */
@@ -288,22 +276,6 @@ const holdsBlockedPull = (ctx: PoolContext, entry: Entry): boolean =>
   entry.phase === "finished" && openPulls(entry).some(({ url }) => ctx.pullReads.get(url)?.verdict === "changes requested");
 
 /**
- * The runs whose tickets are asked about: queued work runs with a stamped plan, live runs whose text is known and whose agent is not planning (A11-167), finished runs that hold a blocked pull request, whose
- * Decisions the reviewer re-reads (A11-250), and finished runs with a pull request open, whose Decisions start a round when they gain lines (A11-305).
- */
-function watchedKeys(ctx: PoolContext): string[] {
-  const { store } = ctx;
-  const watched = store.get().entries.filter((entry) => {
-    if (entry.review !== undefined && entry.phase === "queued") return false;
-    if (entry.talk === true) return false;
-    if (holdsBlockedPull(ctx, entry) || followsDecisions(entry)) return true;
-    if (entry.phase === "queued") return entry.plan === undefined && entry.plannedAgainst !== undefined && !resumesStoppedSession(entry) && canReplan(ctx);
-    return entry.phase === "running" && entry.briefedAgainst !== undefined && !isPlanning(ctx, entry);
-  });
-  return [...new Set(watched.map(({ ticket }) => ticket.key))];
-}
-
-/**
  * Check the description of every queued and live run's ticket in one request, and act on a change (A11-167): a queued run whose plan was stamped with another hash is marked stale (and the mark goes when the
  * ticket holds the planned text again), and a live run is sent the change. A source that cannot give texts changes nothing. Throws when the tracker cannot be asked; the next refresh asks again.
  */
@@ -326,6 +298,22 @@ export async function followTicketTexts(ctx: PoolContext): Promise<void> {
     else if (entry.phase === "finished") followFinished(ctx, entry, read);
     else await tellLiveRun(ctx, entry, read);
   }
+}
+
+/**
+ * The runs whose tickets are asked about: queued work runs with a stamped plan, live runs whose text is known and whose agent is not planning (A11-167), finished runs that hold a blocked pull request, whose
+ * Decisions the reviewer re-reads (A11-250), and finished runs with a pull request open, whose Decisions start a round when they gain lines (A11-305).
+ */
+function watchedKeys(ctx: PoolContext): string[] {
+  const { store } = ctx;
+  const watched = store.get().entries.filter((entry) => {
+    if (entry.review !== undefined && entry.phase === "queued") return false;
+    if (entry.talk === true) return false;
+    if (holdsBlockedPull(ctx, entry) || followsDecisions(entry)) return true;
+    if (entry.phase === "queued") return entry.plan === undefined && entry.plannedAgainst !== undefined && !resumesStoppedSession(entry) && canReplan(ctx);
+    return entry.phase === "running" && entry.briefedAgainst !== undefined && !isPlanning(ctx, entry);
+  });
+  return [...new Set(watched.map(({ ticket }) => ticket.key))];
 }
 
 /** A finished run's ticket was read: a decision it gained starts a round (A11-305), and a run that holds a blocked pull request keeps its copy of the text current for the reviewer (A11-250). */
@@ -356,26 +344,6 @@ const atWork = (entry: Entry): boolean => entry.phase === "running" && entry.wai
 /** Whether a live run is told now: its worker is at work, and a change is not already on its way to it. */
 const isToldNow = (ctx: PoolContext, entry: Entry): boolean => atWork(entry) && !ctx.telling.has(entry.ticket.key);
 
-/** The message a live worker is sent when its ticket changed: short, naming the file that holds the new text and the lines that differ. */
-function changeMessage(path: string): string {
-  return `the ticket's description changed while you work; read ${path}, carry on against the new text, and say in your next outcome what the change meant for your work`;
-}
-
-/** The file a live run is told of a change in: the new description, when it was last updated, and the lines that differ. PURE. */
-function changeFile(from: TicketRead, to: TicketRead): string {
-  const updated = to.updatedAt === null ? "" : `The ticket was last updated ${to.updatedAt}.\n\n`;
-  return `# The ticket changed
-
-${updated}These lines of the description differ from the text you were briefed with:
-
-${diffText(from.description, to.description)}
-
-## The description now
-
-${to.description.trim() || "(no description)"}
-`;
-}
-
 /**
  * Send a change in a live run's ticket to its worker (A11-167): the new text and the lines that differ are written to a file beside its brief, and the agent is prompted through herdr to read it. The change is
  * recorded once the prompt has gone, and the run is then briefed against the new text; a prompt herdr refuses is said, and tried again on the next refresh.
@@ -398,25 +366,24 @@ async function tellLiveRun(ctx: PoolContext, entry: Entry, read: TicketRead): Pr
   }
 }
 
-/** The plan files of `ticket` the stale stamp lists, copied into the run's `previous-plan` folder under the names they were attached as. Returns the copies. */
-async function copyPreviousPlan(ctx: PoolContext, ticket: Ticket, titles: readonly string[]): Promise<string[]> {
-  const downloaded = await planFiles(ctx, ticket);
-  const dir = join(ticketDir(ctx.settings, ticket.key), PREVIOUS_PLAN_DIR);
-  rmSync(dir, { recursive: true, force: true });
-  mkdirSync(dir, { recursive: true });
-  return downloaded.filter((path) => titles.includes(titleOfDownload(path))).map((path) => {
-    const copy = join(dir, titleOfDownload(path));
-    copyFileSync(path, copy);
-    return copy;
-  });
+/** The file a live run is told of a change in: the new description, when it was last updated, and the lines that differ. PURE. */
+function changeFile(from: TicketRead, to: TicketRead): string {
+  const updated = to.updatedAt === null ? "" : `The ticket was last updated ${to.updatedAt}.\n\n`;
+  return `# The ticket changed
+
+${updated}These lines of the description differ from the text you were briefed with:
+
+${diffText(from.description, to.description)}
+
+## The description now
+
+${to.description.trim() || "(no description)"}
+`;
 }
 
-/** Why a queued run's stamped plan must be written again against `fresh`, or null when it holds: the description changed, or a blocker's findings reached the run after the plan was written. PURE. */
-function staleReason(entry: Entry, fresh: Ticket): "description" | "findings" | null {
-  // A run the board stopped while it worked resumes its own session; its worker was told of a change as it happened (A11-169), and reads its blockers' work in its brief (A11-272).
-  if (entry.plannedAgainst === undefined || resumesStoppedSession(entry)) return null;
-  if (entry.plannedAgainst.hash !== descriptionHash(fresh.description)) return "description";
-  return unnamedFindings(entry).length > 0 ? "findings" : null;
+/** The message a live worker is sent when its ticket changed: short, naming the file that holds the new text and the lines that differ. */
+function changeMessage(path: string): string {
+  return `the ticket's description changed while you work; read ${path}, carry on against the new text, and say in your next outcome what the change meant for your work`;
 }
 
 /**
@@ -443,4 +410,37 @@ export async function replanStale(ctx: PoolContext, entry: Entry, fresh: Ticket)
   update(ctx, (queue) => replan(queue, entry.ticket.key, entry.plannedWith ?? { model: entry.model, effort: entry.effort }, copies, change, ctx.now()));
   log(`${entry.ticket.key}: its plan is stale (${why === "description" ? "the ticket changed since it was written" : "a blocker's findings reached it after it was written"}), so it is planned again before it starts`);
   return store.get().entries.find((e) => e.ticket.key === entry.ticket.key) ?? entry;
+}
+
+/** Why a queued run's stamped plan must be written again against `fresh`, or null when it holds: the description changed, or a blocker's findings reached the run after the plan was written. PURE. */
+function staleReason(entry: Entry, fresh: Ticket): "description" | "findings" | null {
+  // A run the board stopped while it worked resumes its own session; its worker was told of a change as it happened (A11-169), and reads its blockers' work in its brief (A11-272).
+  if (entry.plannedAgainst === undefined || resumesStoppedSession(entry)) return null;
+  if (entry.plannedAgainst.hash !== descriptionHash(fresh.description)) return "description";
+  return unnamedFindings(entry).length > 0 ? "findings" : null;
+}
+
+/** The plan files of `ticket` the stale stamp lists, copied into the run's `previous-plan` folder under the names they were attached as. Returns the copies. */
+async function copyPreviousPlan(ctx: PoolContext, ticket: Ticket, titles: readonly string[]): Promise<string[]> {
+  const downloaded = await planFiles(ctx, ticket);
+  const dir = join(ticketDir(ctx.settings, ticket.key), PREVIOUS_PLAN_DIR);
+  rmSync(dir, { recursive: true, force: true });
+  mkdirSync(dir, { recursive: true });
+  return downloaded.filter((path) => titles.includes(titleOfDownload(path))).map((path) => {
+    const copy = join(dir, titleOfDownload(path));
+    copyFileSync(path, copy);
+    return copy;
+  });
+}
+
+/**
+ * The plan files the tracker holds for a ticket, downloaded to a folder of their own so a plan's name never reaches the ticket's brief. None when this
+ * machine names no plan. Throws when the tracker refuses the download, which is the failure a run's plan reports as its own (A11-125).
+ */
+export async function planFiles(ctx: PoolContext, ticket: Ticket): Promise<readonly string[]> {
+  const { settings, source } = ctx;
+  if (settings.plan === null) return [];
+  const dir = join(ticketDir(settings, ticket.key), "paths");
+  mkdirSync(dir, { recursive: true });
+  return source.download(ticket, dir);
 }

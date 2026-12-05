@@ -30,21 +30,6 @@ export type ScopeReads = Readonly<{
 /** One page of a list read on demand, from the page `after` names or from the first. */
 type PageReader = (after: string | null) => Promise<Answer<TicketsPageView>>;
 
-/**
- * Reads the pages one after another, handing each to `onPage`, which answers whether to go on (it does not once the page that asked has gone). Resolves to the server's
- * sentence when a page is refused, and to null when the last one has been read or the reading was stopped.
- */
-async function readPages(readPage: PageReader, onPage: (tickets: readonly TicketView[]) => boolean): Promise<string | null> {
-  let after: string | null = null;
-  do {
-    const page = await readPage(after);
-    if (!page.ok) return page.refusal;
-    if (!onPage(page.data.tickets)) return null;
-    after = typeof page.data.next === "string" ? page.data.next : null;
-  } while (after !== null);
-  return null;
-}
-
 /** When the reads that follow the first list may be made: `listed` once it has arrived, `onDemand` is the config's `scopes`, and `projects` its `projects`. */
 export type ReadsWhen = Readonly<{ listed: boolean; onDemand: boolean; projects?: boolean }>;
 
@@ -124,4 +109,19 @@ export function useScopeReads(client: Client, { listed, onDemand, projects = fal
   }, [client, projects, readOnce]);
 
   return { extra, parents, held, projectNames, reading, read, refusal, readScope, readProject };
+}
+
+/**
+ * Reads the pages one after another, handing each to `onPage`, which answers whether to go on (it does not once the page that asked has gone). Resolves to the server's
+ * sentence when a page is refused, and to null when the last one has been read or the reading was stopped.
+ */
+async function readPages(readPage: PageReader, onPage: (tickets: readonly TicketView[]) => boolean): Promise<string | null> {
+  let after: string | null = null;
+  do {
+    const page = await readPage(after);
+    if (!page.ok) return page.refusal;
+    if (!onPage(page.data.tickets)) return null;
+    after = typeof page.data.next === "string" ? page.data.next : null;
+  } while (after !== null);
+  return null;
 }

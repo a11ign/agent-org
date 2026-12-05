@@ -30,15 +30,6 @@ const REQUIRED = [
 const WITH_OPTIONS = [...REQUIRED, "Recommend: A, publish now", "Trade-off: A costs a day"].join("\n");
 const WITHOUT_OPTIONS = [...REQUIRED, "Not the chairman's Claude session because: it is a decision only he can make"].join("\n");
 
-/** @param {boolean} options @returns {Record<string, unknown>} a labelled row whose newest brief is complete */
-function row(options: boolean): Record<string, unknown> {
-  const head = options ? "**ceo — BRIEF for the chairman: decide.**\n<!-- chairman-options: A=publish now; B=hold -->" : "**ceo — BRIEF for the chairman: decide.**";
-  return {
-    number: ROW, title: "Publish decision", url: `https://github.com/${REPO}/issues/${ROW}`,
-    comments: [{ body: `${head}\n${options ? WITH_OPTIONS : WITHOUT_OPTIONS}`, createdAt: "2026-10-04T08:00:00Z", authorAssociation: "MEMBER" }],
-  };
-}
-
 
 /** The in-memory provider, with message ids a Telegram chat would give (a press names its message by an integer). */
 function numericProvider() {
@@ -50,20 +41,6 @@ function numericProvider() {
 const scratch = mkdtempSync(join(tmpdir(), "messaging-watch-buttons-"));
 after(() => rmSync(scratch, { recursive: true, force: true }));
 let nextLedger = 0;
-
-/** A watcher over one ledger file on a clock the test owns. @param {{ rows: Record<string, unknown>[], provider: any }} input */
-function watcher({ rows, provider }: { rows: Record<string, unknown>[]; provider: any; }) {
-  let at = START;
-  const path = join(scratch, `ledger-${nextLedger += 1}.jsonl`);
-  const ledger = () => createLedger({ path, now: () => at });
-  return {
-    path, ledger, provider,
-    advance: (/** @type {number} */ ms: number) => { at += ms; },
-    now: () => at,
-    pass: () => runWatch({ github: {}, provider, ledger: ledger(), now: () => at, repo: REPO, summary: null, sources: [briefSource(REPO, () => rows as RequestRow[])] }),
-    lines: () => readLedgerLines(path),
-  };
-}
 
 /** The chairman's press under bot message `messageId`. @param {number} id @param {string} data @param {string} messageId */
 const press = (id: number, data: string, messageId: string) => ({
@@ -84,12 +61,35 @@ function listener(w: ReturnType<typeof watcher>, github: Record<string, any>): {
   };
 }
 
+/** A watcher over one ledger file on a clock the test owns. @param {{ rows: Record<string, unknown>[], provider: any }} input */
+function watcher({ rows, provider }: { rows: Record<string, unknown>[]; provider: any; }) {
+  let at = START;
+  const path = join(scratch, `ledger-${nextLedger += 1}.jsonl`);
+  const ledger = () => createLedger({ path, now: () => at });
+  return {
+    path, ledger, provider,
+    advance: (/** @type {number} */ ms: number) => { at += ms; },
+    now: () => at,
+    pass: () => runWatch({ github: {}, provider, ledger: ledger(), now: () => at, repo: REPO, summary: null, sources: [briefSource(REPO, () => rows as RequestRow[])] }),
+    lines: () => readLedgerLines(path),
+  };
+}
+
 /** @returns {Record<string, any>} a writer over one row that is asking, recording nothing it must not */
 function rowWriter(): Record<string, any> {
   const labels = new Set(["ready", NEEDS_CHAIRMAN]);
   return {
     readRow: async () => ({ state: "OPEN", labels: [...labels], comments: /** @type {any[]} */ (row(true).comments) }),
     comment: async () => {}, removeLabel: async (/** @type {any} */ _row: any, /** @type {string} */ label: string) => { labels.delete(label); }, addLabel: async (/** @type {any} */ _row: any, /** @type {string} */ label: string) => { labels.add(label); },
+  };
+}
+
+/** @param {boolean} options @returns {Record<string, unknown>} a labelled row whose newest brief is complete */
+function row(options: boolean): Record<string, unknown> {
+  const head = options ? "**ceo — BRIEF for the chairman: decide.**\n<!-- chairman-options: A=publish now; B=hold -->" : "**ceo — BRIEF for the chairman: decide.**";
+  return {
+    number: ROW, title: "Publish decision", url: `https://github.com/${REPO}/issues/${ROW}`,
+    comments: [{ body: `${head}\n${options ? WITH_OPTIONS : WITHOUT_OPTIONS}`, createdAt: "2026-10-04T08:00:00Z", authorAssociation: "MEMBER" }],
   };
 }
 

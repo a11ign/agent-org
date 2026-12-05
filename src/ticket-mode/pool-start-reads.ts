@@ -25,6 +25,52 @@ const firstLine = (text: string): string => text.split("\n")[0];
 const whyOf = (err: unknown): string => firstLine(messageOf(err));
 
 /**
+ * Bring what a start is decided on up to date, in the pass before `fill`: the runs whose blockers were never read or are too old, and the runs whose plan paths were never read, each not waiting out the retry after a failed
+ * read. A read the source can answer without the network is recorded now, so a run that needs none starts in this pass. The others are started beside the pass and NOT waited for (see {@link readBeside}), so a tracker that is
+ * slow, down or hung holds the runs it was asked about and no other. A paused queue reads no plan: the plans are read when it is unpaused.
+ */
+export function refreshStartReads(ctx: PoolContext, wake: () => Promise<void>): void {
+  const { settings, source, store } = ctx;
+  const { reading } = ctx.startReads;
+  const at = ctx.now();
+  const queue = store.get();
+  const keys = dueBlockerKeys(queue, at).filter((key) => !reading.has(blockersReading(key)));
+  const plans = (queue.paused ? [] : duePaths(queue, at)).filter(({ ticket }) => !reading.has(planReading(ticket.key)));
+  const remote = source.blockers !== undefined || source.projectSummaries !== undefined;
+  if (keys.length > 0 && !remote) void readBlockersAndHeads(ctx, keys).catch((err) => log(`the blockers of ${keys.join(", ")} could not be recorded: ${whyOf(err)}`));
+  if (plans.length > 0 && settings.plan === null) void readPaths(ctx, plans).catch((err) => log(`the plans of the queued runs could not be recorded: ${whyOf(err)}`));
+  if (keys.length > 0 && remote) readBeside(ctx, keys.map(blockersReading), () => readBlockersAndHeads(ctx, keys), wake);
+  if (plans.length > 0 && settings.plan !== null) readBeside(ctx, plans.map(({ ticket }) => planReading(ticket.key)), () => readPaths(ctx, plans), wake);
+  // The branches a queued run could stack on while their runs have no pull request (A11-374): read beside the pass, and never waited for.
+  const branches = reading.has(BRANCHES_READING) ? [] : takeBranchesToRead(ctx);
+  if (branches.length > 0) readBeside(ctx, [BRANCHES_READING], () => readPushedHeads(ctx, branches), wake);
+  // The files a run at work has committed, so it holds those and not its whole repository (A11-452): read beside the pass too.
+  const worktrees = reading.has(WORKTREES_READING) ? [] : takeWorktreesToRead(ctx);
+  if (worktrees.length > 0) readBeside(ctx, [WORKTREES_READING], () => readCommittedFiles(ctx, worktrees), wake);
+}
+
+/** Start `read` beside the pass, not waiting for it, holding `held` against a second read: when it ends they are free to be read again and `wake` decides what its answer lets start. */
+function readBeside(ctx: PoolContext, held: readonly string[], read: () => Promise<void>, wake: () => Promise<void>): void {
+  const { pending, reading } = ctx.startReads;
+  for (const each of held) reading.add(each);
+  const mine: Promise<void> = read().catch((err) => log(`a read for a start failed: ${whyOf(err)}`)).then(() => {
+    for (const each of held) reading.delete(each);
+    return wake().catch((err) => log(`the pass after a read for a start failed: ${whyOf(err)}`));
+  }).finally(() => { pending.delete(mine); });
+  pending.add(mine);
+}
+
+/** Read the blockers of `keys`, and then the heads of their stacked blockers' branches, which a stacked start decides on. Never throws. */
+async function readBlockersAndHeads(ctx: PoolContext, keys: readonly string[]): Promise<void> {
+  const read = await readBlockersRecorded(ctx, keys);
+  try {
+    if (headsToRead(ctx, read)) await readHeads(ctx, read);
+  } catch (err) {
+    log(`${keys.join(", ")}: the heads of the blockers' branches could not be read (${whyOf(err)})`);
+  }
+}
+
+/**
  * Read the blockers of `keys`. A read that fails, or does not answer in time, records why on each of `keys` it was for, with when the board asks again (from when it started, so the next pass asks), and says so in the log: those runs
  * are held by it while their blockers are unread or too old to start on, and no other run is. Returns the keys whose blockers were read. Never throws.
  */
@@ -60,52 +106,6 @@ function recordFailure(ctx: PoolContext, keys: readonly string[], error: string,
   } catch (err) {
     log(`${keys.join(", ")}: why their blockers could not be read was not recorded (${whyOf(err)})`);
   }
-}
-
-/** Read the blockers of `keys`, and then the heads of their stacked blockers' branches, which a stacked start decides on. Never throws. */
-async function readBlockersAndHeads(ctx: PoolContext, keys: readonly string[]): Promise<void> {
-  const read = await readBlockersRecorded(ctx, keys);
-  try {
-    if (headsToRead(ctx, read)) await readHeads(ctx, read);
-  } catch (err) {
-    log(`${keys.join(", ")}: the heads of the blockers' branches could not be read (${whyOf(err)})`);
-  }
-}
-
-/** Start `read` beside the pass, not waiting for it, holding `held` against a second read: when it ends they are free to be read again and `wake` decides what its answer lets start. */
-function readBeside(ctx: PoolContext, held: readonly string[], read: () => Promise<void>, wake: () => Promise<void>): void {
-  const { pending, reading } = ctx.startReads;
-  for (const each of held) reading.add(each);
-  const mine: Promise<void> = read().catch((err) => log(`a read for a start failed: ${whyOf(err)}`)).then(() => {
-    for (const each of held) reading.delete(each);
-    return wake().catch((err) => log(`the pass after a read for a start failed: ${whyOf(err)}`));
-  }).finally(() => { pending.delete(mine); });
-  pending.add(mine);
-}
-
-/**
- * Bring what a start is decided on up to date, in the pass before `fill`: the runs whose blockers were never read or are too old, and the runs whose plan paths were never read, each not waiting out the retry after a failed
- * read. A read the source can answer without the network is recorded now, so a run that needs none starts in this pass. The others are started beside the pass and NOT waited for (see {@link readBeside}), so a tracker that is
- * slow, down or hung holds the runs it was asked about and no other. A paused queue reads no plan: the plans are read when it is unpaused.
- */
-export function refreshStartReads(ctx: PoolContext, wake: () => Promise<void>): void {
-  const { settings, source, store } = ctx;
-  const { reading } = ctx.startReads;
-  const at = ctx.now();
-  const queue = store.get();
-  const keys = dueBlockerKeys(queue, at).filter((key) => !reading.has(blockersReading(key)));
-  const plans = (queue.paused ? [] : duePaths(queue, at)).filter(({ ticket }) => !reading.has(planReading(ticket.key)));
-  const remote = source.blockers !== undefined || source.projectSummaries !== undefined;
-  if (keys.length > 0 && !remote) void readBlockersAndHeads(ctx, keys).catch((err) => log(`the blockers of ${keys.join(", ")} could not be recorded: ${whyOf(err)}`));
-  if (plans.length > 0 && settings.plan === null) void readPaths(ctx, plans).catch((err) => log(`the plans of the queued runs could not be recorded: ${whyOf(err)}`));
-  if (keys.length > 0 && remote) readBeside(ctx, keys.map(blockersReading), () => readBlockersAndHeads(ctx, keys), wake);
-  if (plans.length > 0 && settings.plan !== null) readBeside(ctx, plans.map(({ ticket }) => planReading(ticket.key)), () => readPaths(ctx, plans), wake);
-  // The branches a queued run could stack on while their runs have no pull request (A11-374): read beside the pass, and never waited for.
-  const branches = reading.has(BRANCHES_READING) ? [] : takeBranchesToRead(ctx);
-  if (branches.length > 0) readBeside(ctx, [BRANCHES_READING], () => readPushedHeads(ctx, branches), wake);
-  // The files a run at work has committed, so it holds those and not its whole repository (A11-452): read beside the pass too.
-  const worktrees = reading.has(WORKTREES_READING) ? [] : takeWorktreesToRead(ctx);
-  if (worktrees.length > 0) readBeside(ctx, [WORKTREES_READING], () => readCommittedFiles(ctx, worktrees), wake);
 }
 
 /** What `reading` holds while the worktrees of the runs at work are being read (A11-452): one read at a time. */

@@ -51,12 +51,6 @@ export type DuplicateInput = {
 
 const numberOf = (text: string): number | null => (/^#?(\d+)$/.exec(text.trim()) ? Number(text.trim().replace(/^#/, "")) : null);
 
-/** Every `--distinct-from=<n>` value given, as row numbers; a value that is not one is in `bad`. */
-export function distinctFromOf(argv: string[]): { numbers: number[]; bad: string[] } {
-  const values = argv.filter((arg) => arg.startsWith(DISTINCT_FROM_FLAG)).map((arg) => arg.slice(DISTINCT_FROM_FLAG.length));
-  return { numbers: values.flatMap((v) => numberOf(v) ?? []), bad: values.filter((v) => numberOf(v) === null) };
-}
-
 /** The `Distinct-from:` lines that record on the new row which open rows its filer said it is not a copy of. */
 export function appendDistinctFrom(body: string, argv: string[]): string {
   const { numbers } = distinctFromOf(argv);
@@ -64,52 +58,16 @@ export function appendDistinctFrom(body: string, argv: string[]): string {
   return `${body.replace(/\s+$/, "")}\n\n${[...new Set(numbers)].map((n) => `Distinct-from: #${n}`).join("\n")}\n`;
 }
 
-/** The open rows worth asking about, most alike first: code chooses them, and the provider never sees a row code did not. */
-export function candidatesFor(title: string, open: readonly RowRef[], { skip = [] }: { skip?: readonly number[] } = {}): (RowRef & { overlap: number })[] {
-  const wanted = wordsOf(title);
-  return open
-    .filter((row) => !skip.includes(row.number) && !namesDifferentRepos({ number: 0, title }, { number: row.number, title: row.title }))
-    .map((row) => ({ ...row, overlap: similarity(wanted, wordsOf(row.title)) }))
-    .filter((row) => wanted.size > 0 && row.overlap >= CANDIDATE_OVERLAP)
-    .sort((a, b) => b.overlap - a.overlap || a.number - b.number)
-    .slice(0, MAX_CANDIDATES);
+/** Every `--distinct-from=<n>` value given, as row numbers; a value that is not one is in `bad`. */
+export function distinctFromOf(argv: string[]): { numbers: number[]; bad: string[] } {
+  const values = argv.filter((arg) => arg.startsWith(DISTINCT_FROM_FLAG)).map((arg) => arg.slice(DISTINCT_FROM_FLAG.length));
+  return { numbers: values.flatMap((v) => numberOf(v) ?? []), bad: values.filter((v) => numberOf(v) === null) };
 }
 
 const regionOf = (body: string): string[] => regionPathsFromBody(extractRegionSection(body) ?? "").slice(0, MAX_REGION_PATHS);
 
-function openRows(repo: string, run: RowsRun | undefined): RowRef[] | null {
-  try {
-    return (rows().openRestListingOf({ repo, kind: "issues", run }) as RowRef[]).filter((r) => Number.isInteger(r.number) && typeof r.title === "string");
-  } catch {
-    return null; // an unreadable board asks nobody: the exact-title rule still runs, and says so itself when IT cannot read
-  }
-}
-
-function bodyOf(number: number, repo: string, run: RowsRun | undefined): string {
-  try {
-    return rows().rowBodyIn({ repo, number, run });
-  } catch {
-    return ""; // a Region that cannot be read is an empty list in the state, not a reason to stop asking about the titles
-  }
-}
-
 const yes = (answer: { value: string | number } | undefined): boolean => answer?.value === "yes";
 const pairId = (title: string, number: number): string => `${title.trim().toLowerCase().replace(/\s+/g, " ")} -> #${number}`;
-
-async function askPair(input: DuplicateInput, candidate: RowRef & { overlap: number }): Promise<Verdict> {
-  const { title, body, repo, run, host, projectDir, ledgerPath, deps } = input;
-  const state = {
-    incoming: { title, region: regionOf(body) },
-    existing: { title: candidate.title, region: regionOf(bodyOf(candidate.number, repo, run)) },
-    titleOverlap: Math.round(candidate.overlap * 100) / 100,
-  };
-  const decision = await decide(USE, state, QUESTIONS, {
-    ...deps, host, id: pairId(title, candidate.number),
-    ...(projectDir === undefined ? {} : { switchesPath: decisionSwitchesPath(projectDir) }),
-    ...(ledgerPath === undefined ? {} : { logPath: decisionLogPathFrom(ledgerPath) }),
-  });
-  return { sameChange: yes(decision.answers.sameChange), sameDefect: yes(decision.answers.sameDefect), supersedes: yes(decision.answers.supersedes) };
-}
 
 const refusalText = (title: string, found: { number: number; title: string }, verdict: Verdict, repo: string): string => {
   const what = verdict.sameChange && verdict.sameDefect ? "the same change and the same defect" : verdict.sameChange ? "the same change" : "the same defect";
@@ -123,19 +81,6 @@ const supersedeWarning = (found: RowRef): string => `row-file: warning -- the de
 /** The outcome label a later filing carries into the decision log, so a false positive is countable. */
 const FOLLOWED = "distinct-from-followed";
 const REFUSED = "refused";
-
-/** Whether this use would be asked at all: a provider declared AND the use switched on. Checked first so a host that has not opted in reads no row and runs no `gh`. */
-function askedAtAll({ host, projectDir, deps }: DuplicateInput): boolean {
-  if (host.triage?.provider !== "jev") return false;
-  const switches = deps?.switches ?? (projectDir === undefined ? {} : readSwitches(decisionSwitchesPath(projectDir), { diagnostic: deps?.diagnostic ?? printDiagnostic, state: deps?.state ?? processState, read: deps?.read ?? readFileSync }));
-  return switches[USE] === true;
-}
-
-/** A filing that carries `--distinct-from` answers the refusal; the log hears that it followed, for every pair the provider was configured to be asked about. */
-function recordFollowed(input: DuplicateInput, numbers: readonly number[]): void {
-  if (input.host.triage?.provider !== "jev" || input.ledgerPath === undefined) return;
-  for (const n of numbers) recordOutcome(USE, pairId(input.title, n), FOLLOWED, { ...input.deps, logPath: decisionLogPathFrom(input.ledgerPath) });
-}
 
 /**
  * THE SEMANTIC DUPLICATE CHECK. `refusal` is null when the filing may go on, which is also the answer whenever the provider did not say `yes` above its floor: the caller then runs the
@@ -154,4 +99,59 @@ export async function duplicateRowCheck(input: DuplicateInput): Promise<Duplicat
   if (same === undefined) return { refusal: null, warnings };
   recordOutcome(USE, pairId(input.title, same.candidate.number), REFUSED, { ...input.deps, ...(input.ledgerPath === undefined ? {} : { logPath: decisionLogPathFrom(input.ledgerPath) }) });
   return { refusal: refusalText(input.title, same.candidate, same.verdict, input.repo), warnings };
+}
+
+/** A filing that carries `--distinct-from` answers the refusal; the log hears that it followed, for every pair the provider was configured to be asked about. */
+function recordFollowed(input: DuplicateInput, numbers: readonly number[]): void {
+  if (input.host.triage?.provider !== "jev" || input.ledgerPath === undefined) return;
+  for (const n of numbers) recordOutcome(USE, pairId(input.title, n), FOLLOWED, { ...input.deps, logPath: decisionLogPathFrom(input.ledgerPath) });
+}
+
+/** Whether this use would be asked at all: a provider declared AND the use switched on. Checked first so a host that has not opted in reads no row and runs no `gh`. */
+function askedAtAll({ host, projectDir, deps }: DuplicateInput): boolean {
+  if (host.triage?.provider !== "jev") return false;
+  const switches = deps?.switches ?? (projectDir === undefined ? {} : readSwitches(decisionSwitchesPath(projectDir), { diagnostic: deps?.diagnostic ?? printDiagnostic, state: deps?.state ?? processState, read: deps?.read ?? readFileSync }));
+  return switches[USE] === true;
+}
+
+async function askPair(input: DuplicateInput, candidate: RowRef & { overlap: number }): Promise<Verdict> {
+  const { title, body, repo, run, host, projectDir, ledgerPath, deps } = input;
+  const state = {
+    incoming: { title, region: regionOf(body) },
+    existing: { title: candidate.title, region: regionOf(bodyOf(candidate.number, repo, run)) },
+    titleOverlap: Math.round(candidate.overlap * 100) / 100,
+  };
+  const decision = await decide(USE, state, QUESTIONS, {
+    ...deps, host, id: pairId(title, candidate.number),
+    ...(projectDir === undefined ? {} : { switchesPath: decisionSwitchesPath(projectDir) }),
+    ...(ledgerPath === undefined ? {} : { logPath: decisionLogPathFrom(ledgerPath) }),
+  });
+  return { sameChange: yes(decision.answers.sameChange), sameDefect: yes(decision.answers.sameDefect), supersedes: yes(decision.answers.supersedes) };
+}
+
+function bodyOf(number: number, repo: string, run: RowsRun | undefined): string {
+  try {
+    return rows().rowBodyIn({ repo, number, run });
+  } catch {
+    return ""; // a Region that cannot be read is an empty list in the state, not a reason to stop asking about the titles
+  }
+}
+
+function openRows(repo: string, run: RowsRun | undefined): RowRef[] | null {
+  try {
+    return (rows().openRestListingOf({ repo, kind: "issues", run }) as RowRef[]).filter((r) => Number.isInteger(r.number) && typeof r.title === "string");
+  } catch {
+    return null; // an unreadable board asks nobody: the exact-title rule still runs, and says so itself when IT cannot read
+  }
+}
+
+/** The open rows worth asking about, most alike first: code chooses them, and the provider never sees a row code did not. */
+export function candidatesFor(title: string, open: readonly RowRef[], { skip = [] }: { skip?: readonly number[] } = {}): (RowRef & { overlap: number })[] {
+  const wanted = wordsOf(title);
+  return open
+    .filter((row) => !skip.includes(row.number) && !namesDifferentRepos({ number: 0, title }, { number: row.number, title: row.title }))
+    .map((row) => ({ ...row, overlap: similarity(wanted, wordsOf(row.title)) }))
+    .filter((row) => wanted.size > 0 && row.overlap >= CANDIDATE_OVERLAP)
+    .sort((a, b) => b.overlap - a.overlap || a.number - b.number)
+    .slice(0, MAX_CANDIDATES);
 }

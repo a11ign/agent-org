@@ -66,11 +66,23 @@ const PLANS: Record<string, (said: Said, rerouteLabel: string) => Plan> = {
   "re-ask": (said) => ({ steps: (github) => [["comment", () => github.comment(said.row, reaskComment(said.text, said))]], extra: {} }),
 };
 
-/** Why the watcher would send no alert for this brief, or null when it would. */
-function briefProblem({ row, brief, now }: { row: RowRef; brief: string; now: number; }): string | null {
-  const comments = [{ body: brief, createdAt: new Date(now).toISOString(), authorAssociation: "MEMBER" }];
-  const { event, problem } = requestEvent({ repo: row.repo, row: { number: row.number, title: "", url: "", comments }, now });
-  return event === null || problem !== null ? (problem ?? "the brief is not one the watcher reads") : null;
+/** What each verb is called once it is done, in the words of its comment's first line. */
+const VERB_DONE = Object.freeze({ withdraw: "Withdrawn", reroute: "Rerouted", "re-ask": "Re-asked" } as Record<string, string>);
+
+/** Returns the exit code. */
+export function main(argv: string[], deps: Partial<Parameters<typeof runCommand>[0]["deps"]> & { rerouteLabel?: string; } = {}): Promise<number> {
+  return runCommand({
+    name: "chairman:correct", argv, deps, options: { as: { type: "string" }, reason: { type: "string" } },
+    perform: async ({ values, row, ref, text, ledger, github }) => createCorrector({
+      ledger, github, now: deps.now ?? Date.now, rerouteLabel: deps.rerouteLabel ?? await vocabularyRerouteLabel(),
+    }).correct({ row, ref, as: String(values.as), reason: values.reason, text }),
+  });
+}
+
+/** The label that wakes the product manager, from the vocabulary: imported when asked, as `reply-cli.ts` does `host-config.ts`, so this file loads outside a configured host */
+async function vocabularyRerouteLabel(): Promise<string> {
+  const { ANSWER_PREFIX } = await import("../project-vocabulary.ts");
+  return `${ANSWER_PREFIX}${REROUTE_TO}`;
 }
 
 /**
@@ -108,23 +120,11 @@ export function createCorrector({ ledger, github, now, rerouteLabel }: { ledger:
   };
 }
 
-/** What each verb is called once it is done, in the words of its comment's first line. */
-const VERB_DONE = Object.freeze({ withdraw: "Withdrawn", reroute: "Rerouted", "re-ask": "Re-asked" } as Record<string, string>);
-
-/** The label that wakes the product manager, from the vocabulary: imported when asked, as `reply-cli.ts` does `host-config.ts`, so this file loads outside a configured host */
-async function vocabularyRerouteLabel(): Promise<string> {
-  const { ANSWER_PREFIX } = await import("../project-vocabulary.ts");
-  return `${ANSWER_PREFIX}${REROUTE_TO}`;
-}
-
-/** Returns the exit code. */
-export function main(argv: string[], deps: Partial<Parameters<typeof runCommand>[0]["deps"]> & { rerouteLabel?: string; } = {}): Promise<number> {
-  return runCommand({
-    name: "chairman:correct", argv, deps, options: { as: { type: "string" }, reason: { type: "string" } },
-    perform: async ({ values, row, ref, text, ledger, github }) => createCorrector({
-      ledger, github, now: deps.now ?? Date.now, rerouteLabel: deps.rerouteLabel ?? await vocabularyRerouteLabel(),
-    }).correct({ row, ref, as: String(values.as), reason: values.reason, text }),
-  });
+/** Why the watcher would send no alert for this brief, or null when it would. */
+function briefProblem({ row, brief, now }: { row: RowRef; brief: string; now: number; }): string | null {
+  const comments = [{ body: brief, createdAt: new Date(now).toISOString(), authorAssociation: "MEMBER" }];
+  const { event, problem } = requestEvent({ repo: row.repo, row: { number: row.number, title: "", url: "", comments }, now });
+  return event === null || problem !== null ? (problem ?? "the brief is not one the watcher reads") : null;
 }
 
 if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) {

@@ -109,12 +109,6 @@ const NO_REVIEWER_HELPERS = new Proxy({}, {
   },
 }) as ReviewerHelpers;
 
-/** Every dep a plugin is given except the reviewer's helpers, which are the gate's and so are `active.ts`'s to give. */
-export function lightPluginDeps({ env, stateDir, pick, clones = {}, review, recordCalls }: Readonly<{ env: Readonly<Record<string, string | undefined>>; stateDir: string; pick: PickScope; clones?: Readonly<Record<string, string>>; review?: CodeHostPolicy["review"]; recordCalls?: boolean }>): Omit<PluginDeps, "reviewing"> {
-  return { env, stateDir, pick, clones, policy: corePolicy(review), log: (line) => process.stderr.write(`${line}\n`), fetch: countedFetch((input, init) => fetch(input, init)), freshFetch, ...(recordCalls === true ? { recordCalls } : {}), exec: realExec, execAsync: realExecAsync, readFile: (path) => readFileSync(path, "utf8"), mode: realMode,
-    probe: realProbe, messaging: messagingHelpers(), publishing: publishingHelpers(), rows: coreRowsHelpers, place: realPlace };
-}
-
 /**
  * THE CODE HOST FOR CODE THAT CANNOT AWAIT ONE (A11-160, step 4): row mode's operations, and the argument lists onboard and the conventions install ask of it. the one a test substituted, else the one an activation built, else the host file's code host, loaded once by `require` (`activate-host-sync.ts`). Row mode's
  * GitHub operations are reached from about 150 programs that are synchronous from their first line, so none can await an activation first. REFUSES, naming the plugin, a code host that cannot be loaded.
@@ -124,4 +118,10 @@ export function loadedCodeHost(env: NodeJS.ProcessEnv = process.env): CodeHost {
   if (activated !== null && activated.loaded.some(({ plugin }) => plugin.concern === "codeHost")) return activated.codeHost();
   loadedForRows ??= loadCodeHostSync(hostFileReader(env), env, (own) => ({ ...lightPluginDeps({ env: own, stateDir: "", pick: "assigned" }), reviewing: NO_REVIEWER_HELPERS }));
   return loadedForRows;
+}
+
+/** Every dep a plugin is given except the reviewer's helpers, which are the gate's and so are `active.ts`'s to give. */
+export function lightPluginDeps({ env, stateDir, pick, clones = {}, review, recordCalls }: Readonly<{ env: Readonly<Record<string, string | undefined>>; stateDir: string; pick: PickScope; clones?: Readonly<Record<string, string>>; review?: CodeHostPolicy["review"]; recordCalls?: boolean }>): Omit<PluginDeps, "reviewing"> {
+  return { env, stateDir, pick, clones, policy: corePolicy(review), log: (line) => process.stderr.write(`${line}\n`), fetch: countedFetch((input, init) => fetch(input, init)), freshFetch, ...(recordCalls === true ? { recordCalls } : {}), exec: realExec, execAsync: realExecAsync, readFile: (path) => readFileSync(path, "utf8"), mode: realMode,
+    probe: realProbe, messaging: messagingHelpers(), publishing: publishingHelpers(), rows: coreRowsHelpers, place: realPlace };
 }

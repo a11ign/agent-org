@@ -25,18 +25,18 @@ const BAD_GATEWAY = 502;
 const SERVICE_UNAVAILABLE = 503;
 
 /**
- * Whether a failure means an SSH remote connection's proxy could not reach it. A local or https connection that fails is not this, and nor is a reached
- * instance that answered something that is not JSON, which the proxy also answers with 502 but does not word as "cannot reach". PURE.
- */
-export function isUnreachable(connection: Readonly<{ kind: string }> | null, status: number, refusal: string): boolean {
-  return connection?.kind === "ssh" && status === BAD_GATEWAY && refusal.startsWith(CANNOT_REACH);
-}
-
-/**
  * Whether a failed read looks like the instance, or the service in front of it, restarting: no answer at all (`status` 0: connection refused or a network error), or a 502 or
  * 503 from a proxy. An SSH remote its proxy cannot reach is {@link isUnreachable} instead, its own state. Anything else is an error the server answered with. PURE.
  */
 export function looksLikeRestart(connection: Readonly<{ kind: string }> | null, status: number, refusal: string): boolean {
   if (isUnreachable(connection, status, refusal)) return false;
   return status === NO_ANSWER || status === BAD_GATEWAY || status === SERVICE_UNAVAILABLE;
+}
+
+/**
+ * Whether a failure means an SSH remote connection's proxy could not reach it. A local or https connection that fails is not this, and nor is a reached
+ * instance that answered something that is not JSON, which the proxy also answers with 502 but does not word as "cannot reach". PURE.
+ */
+export function isUnreachable(connection: Readonly<{ kind: string }> | null, status: number, refusal: string): boolean {
+  return connection?.kind === "ssh" && status === BAD_GATEWAY && refusal.startsWith(CANNOT_REACH);
 }

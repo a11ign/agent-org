@@ -18,11 +18,6 @@ import { readFileSync } from "node:fs";
 import { acceptancePathsReason, loadsTypeScriptThroughTsx, tsxAcceptanceReason } from "./acceptance-commands/suite-and-checkout-commands.ts";
 import { checkBody } from "./pr-open.ts";
 
-/** A row body whose Acceptance is `lines`, each its own command. */
-function rowBody(lines: string[], extra = ""): string {
-  return `## Region\n\n\`\`\`\nsrc/x.ts\n\`\`\`\n\n## Acceptance\n\n\`\`\`bash\n${lines.join("\n")}\n\`\`\`\n\n${extra}## Open-check\n\nfalse today.\n`;
-}
-
 /** What the row names, and the spellings the 37 shipped files and the failed #844 carry. */
 const REFUSED = [
   "node --import tsx --test a.test.ts",
@@ -64,6 +59,11 @@ const ACCEPTED = [
 const deps = { exists: () => true, trackedDirs: ["src"], regionEntries: [], primaryCheckout: null };
 /** The seam `row-file` calls, as `row-file` calls it: a refusal, or null. */
 const atFiling = (lines: string[], extra = "") => acceptancePathsReason(rowBody(lines, extra), "row-file", deps);
+
+/** A row body whose Acceptance is `lines`, each its own command. */
+function rowBody(lines: string[], extra = ""): string {
+  return `## Region\n\n\`\`\`\nsrc/x.ts\n\`\`\`\n\n## Acceptance\n\n\`\`\`bash\n${lines.join("\n")}\n\`\`\`\n\n${extra}## Open-check\n\nfalse today.\n`;
+}
 
 test("CONTROL: the populations are non-empty, and each REFUSED spelling is refused where each ACCEPTED one is not", () => {
   assert.ok(REFUSED.length >= 10 && ACCEPTED.length >= 5, "an empty population would pass every assertion below");

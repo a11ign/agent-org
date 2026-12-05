@@ -14,14 +14,18 @@ import { join } from "node:path";
 export type TypeScript = typeof import("typescript");
 
 /**
- * TypeScript 7 is the native compiler: its `typescript` entry point resolves and loads, and has no JS compiler API (`ts.ScriptTarget` is `undefined`).
- * A module is accepted only if it exposes the members `acceptance-commands.mjs` calls (`ScriptTarget.Latest`, `createSourceFile`, `forEachChild`), each by
- * the TYPE it is used as: a bare object for `ScriptTarget` would pass while `ScriptTarget.Latest` was still `undefined` (#280's review). So a project on 7.x
- * falls through to the tool's own copy rather than crashing at the first use.
+ * #1340: WHAT A CALLER THAT CAN GO ON WITHOUT A PARSER GETS INSTEAD OF A THROW, and the reason in the same value. `acceptance-commands.ts` falls back to a
+ * full-text scan when there is no parser, and that scan charges a `runsRoot()` sentence in a string as a corpus read, so a refusal it produced must be able
+ * to say it came from the fallback. A `null` with the reason beside it cannot be mistaken for "no parser needed".
  */
-function exposesCompilerApi(candidate: unknown): candidate is TypeScript {
-  const api = candidate as Partial<TypeScript> | null | undefined;
-  return typeof api?.createSourceFile === "function" && typeof api?.forEachChild === "function" && typeof api?.ScriptTarget?.Latest === "number";
+export type TypescriptResolution = { typescript: TypeScript; rejected: null; } | { typescript: null; rejected: string; };
+
+export function tryResolveTypescript(where: { from?: string; } = {}): TypescriptResolution {
+  try {
+    return { typescript: resolveTypescript(where), rejected: null };
+  } catch (error) {
+    return { typescript: null, rejected: error instanceof Error ? error.message : String(error) };
+  }
 }
 
 /**
@@ -48,16 +52,12 @@ export function resolveTypescript({ from = process.cwd() }: { from?: string; } =
 }
 
 /**
- * #1340: WHAT A CALLER THAT CAN GO ON WITHOUT A PARSER GETS INSTEAD OF A THROW, and the reason in the same value. `acceptance-commands.ts` falls back to a
- * full-text scan when there is no parser, and that scan charges a `runsRoot()` sentence in a string as a corpus read, so a refusal it produced must be able
- * to say it came from the fallback. A `null` with the reason beside it cannot be mistaken for "no parser needed".
+ * TypeScript 7 is the native compiler: its `typescript` entry point resolves and loads, and has no JS compiler API (`ts.ScriptTarget` is `undefined`).
+ * A module is accepted only if it exposes the members `acceptance-commands.mjs` calls (`ScriptTarget.Latest`, `createSourceFile`, `forEachChild`), each by
+ * the TYPE it is used as: a bare object for `ScriptTarget` would pass while `ScriptTarget.Latest` was still `undefined` (#280's review). So a project on 7.x
+ * falls through to the tool's own copy rather than crashing at the first use.
  */
-export type TypescriptResolution = { typescript: TypeScript; rejected: null; } | { typescript: null; rejected: string; };
-
-export function tryResolveTypescript(where: { from?: string; } = {}): TypescriptResolution {
-  try {
-    return { typescript: resolveTypescript(where), rejected: null };
-  } catch (error) {
-    return { typescript: null, rejected: error instanceof Error ? error.message : String(error) };
-  }
+function exposesCompilerApi(candidate: unknown): candidate is TypeScript {
+  const api = candidate as Partial<TypeScript> | null | undefined;
+  return typeof api?.createSourceFile === "function" && typeof api?.forEachChild === "function" && typeof api?.ScriptTarget?.Latest === "number";
 }

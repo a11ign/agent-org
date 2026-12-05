@@ -19,15 +19,6 @@ const OTHER = "NBF-2";
 /** `queue` with every run of `keys` ended, as a stop or another settle leaves it. */
 const endedRuns = (queue: Queue, keys: readonly string[]): Queue => ({ ...queue, entries: queue.entries.map((entry) => (keys.includes(entry.ticket.key) ? { ...entry, phase: "finished" as const, workspace: undefined, pane: undefined } : entry)) });
 
-/** `made`, whose run of NBF-1 one instance has started and seen working. */
-async function startedFixture(made: ReturnType<typeof poolFixture>) {
-  const first = made.restart({});
-  await first.tick();
-  made.status.set(herdrName(KEY), "working");
-  await first.tick();
-  return made;
-}
-
 const isWorkspaceList = (args: string[]): boolean => args.includes("workspace") && args.includes("list");
 
 /** A run of NBF-1 started and seen working by one instance, and a second instance over the same queue whose herdr answers through `hook`: `hook(args)` runs INSIDE the answer, before it is given. */
@@ -36,6 +27,15 @@ async function restartedRun(hook: (args: string[], made: ReturnType<typeof poolF
   made.herdr.calls.length = 0;
   const pool = made.restart({ herdrAsync: async (args) => { hook(args, made); return made.herdr.run(args); }, ...over });
   return { made, pool, prompts: () => made.herdr.calls.filter((args) => args.includes("prompt")) };
+}
+
+/** `made`, whose run of NBF-1 one instance has started and seen working. */
+async function startedFixture(made: ReturnType<typeof poolFixture>) {
+  const first = made.restart({});
+  await first.tick();
+  made.status.set(herdrName(KEY), "working");
+  await first.tick();
+  return made;
 }
 
 test("after a restart, a run stopped while its pane is read is not sent the resume prompt (CONTROL: left alone, it is)", async () => {

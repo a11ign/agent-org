@@ -38,22 +38,39 @@ export class SecretFileRefusal extends Error {
 
 export type Secret = { reveal(): string; scrub(text: string): string; toString(): string; toJSON(): string };
 
-export function createSecret(value: string): Secret {
-  // An empty value would make `scrub`'s split cut between every character.
-  if (typeof value !== "string" || value === "") throw new TypeError("a secret is a non-empty string");
-  const secret = {
-    reveal: () => value,
-    /** `text` with this secret's own value removed wherever it appears, then every token-shaped string. */
-    scrub: (text: string) => redact(text.split(value).join(REDACTED)),
-    toString: () => "<secret>",
-    toJSON: () => "<secret>",
-    [inspect.custom]: () => "<secret>",
-  };
-  return Object.freeze(secret);
-}
-
 /** The permission bits as four octal digits, `0644`. */
 const formatMode = (mode: number): string => (mode & MODE_MASK).toString(8).padStart(4, "0");
+
+/** The running user's uid, or -1 where there is none (Windows), which no file is owned by. */
+const runningUid = () => process.getuid?.() ?? -1;
+
+/**
+ * Read a secret file, or refuse. The file must be a regular file (not a symlink), owned by the running user, with mode exactly 0600.
+ * `uid` is the owner the file must have: the running user's, unless a test stands in for another.
+ */
+export function readSecretFile(path: string, { uid = runningUid() }: { uid?: number; } = {}): Secret {
+  const descriptor = openChecked(path, uid);
+  try {
+    return createSecret(tokenFrom(path, readFileSync(descriptor, "utf8")));
+  } finally {
+    closeSync(descriptor);
+  }
+}
+
+/**
+ * The descriptor of a secret file that has passed every check, or a refusal. The checks run on the descriptor, before any read.
+ * Returns an open descriptor the caller must close.
+ */
+function openChecked(path: string, uid: number): number {
+  const descriptor = openWithoutFollowing(path);
+  try {
+    refuseUnsafe(path, fstatSync(descriptor), uid);
+  } catch (error) {
+    closeSync(descriptor);
+    throw error;
+  }
+  return descriptor;
+}
 
 function openWithoutFollowing(path: string): number {
   try {
@@ -85,35 +102,18 @@ function tokenFrom(path: string, content: string): string {
   return token;
 }
 
-/**
- * The descriptor of a secret file that has passed every check, or a refusal. The checks run on the descriptor, before any read.
- * Returns an open descriptor the caller must close.
- */
-function openChecked(path: string, uid: number): number {
-  const descriptor = openWithoutFollowing(path);
-  try {
-    refuseUnsafe(path, fstatSync(descriptor), uid);
-  } catch (error) {
-    closeSync(descriptor);
-    throw error;
-  }
-  return descriptor;
-}
-
-/** The running user's uid, or -1 where there is none (Windows), which no file is owned by. */
-const runningUid = () => process.getuid?.() ?? -1;
-
-/**
- * Read a secret file, or refuse. The file must be a regular file (not a symlink), owned by the running user, with mode exactly 0600.
- * `uid` is the owner the file must have: the running user's, unless a test stands in for another.
- */
-export function readSecretFile(path: string, { uid = runningUid() }: { uid?: number; } = {}): Secret {
-  const descriptor = openChecked(path, uid);
-  try {
-    return createSecret(tokenFrom(path, readFileSync(descriptor, "utf8")));
-  } finally {
-    closeSync(descriptor);
-  }
+export function createSecret(value: string): Secret {
+  // An empty value would make `scrub`'s split cut between every character.
+  if (typeof value !== "string" || value === "") throw new TypeError("a secret is a non-empty string");
+  const secret = {
+    reveal: () => value,
+    /** `text` with this secret's own value removed wherever it appears, then every token-shaped string. */
+    scrub: (text: string) => redact(text.split(value).join(REDACTED)),
+    toString: () => "<secret>",
+    toJSON: () => "<secret>",
+    [inspect.custom]: () => "<secret>",
+  };
+  return Object.freeze(secret);
 }
 
 /**

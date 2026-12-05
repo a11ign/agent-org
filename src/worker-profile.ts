@@ -140,9 +140,11 @@ export const LARGEST_WINDOW_TOKENS = AUTOCOMPACT_WINDOW_TOKENS + 400_000;
 /** The Sonnet windows a route may take, smallest first; a reading moves a row one rung and never off either end. */
 export const SONNET_WINDOW_RUNGS: readonly number[] = Object.freeze([AUTOCOMPACT_WINDOW_TOKENS, LARGE_WINDOW_TOKENS, LARGEST_WINDOW_TOKENS]);
 
-/** The most window a model may be given: a Haiku worker's is its prompt ceiling (see the Haiku tier above), whatever a provider says about the row. */
-export function windowCeiling(model: string): number {
-  return /haiku/i.test(model) ? HAIKU_AUTOCOMPACT_WINDOW_TOKENS : LARGEST_WINDOW_TOKENS;
+/** The ordinary Sonnet worker's model and effort at a window of the route's choosing: how a Sonnet/high row takes a non-ordinary window without changing what it is. */
+export function ordinaryTierProfile({ autocompactWindow, why }: { autocompactWindow: number; why: string }): TierProfile {
+  const ordinary = profileFor(ORDINARY_WORKER_CAUSE);
+  if ("refusal" in ordinary) throw new Error(`worker-profile: the ordinary profile is read from "${ORDINARY_WORKER_CAUSE}" and that profile is refused: ${ordinary.refusal}`);
+  return { kind: "claude", model: ordinary.model, effort: ordinary.effort, autocompactWindow: clampWindow(ordinary.model, autocompactWindow), why };
 }
 
 /** `tokens`, held to {@link windowCeiling}. The one place a route's window is bounded, so no caller restates the Haiku ceiling. */
@@ -150,11 +152,36 @@ export function clampWindow(model: string, tokens: number): number {
   return Math.min(tokens, windowCeiling(model));
 }
 
-/** The ordinary Sonnet worker's model and effort at a window of the route's choosing: how a Sonnet/high row takes a non-ordinary window without changing what it is. */
-export function ordinaryTierProfile({ autocompactWindow, why }: { autocompactWindow: number; why: string }): TierProfile {
-  const ordinary = profileFor(ORDINARY_WORKER_CAUSE);
-  if ("refusal" in ordinary) throw new Error(`worker-profile: the ordinary profile is read from "${ORDINARY_WORKER_CAUSE}" and that profile is refused: ${ordinary.refusal}`);
-  return { kind: "claude", model: ordinary.model, effort: ordinary.effort, autocompactWindow: clampWindow(ordinary.model, autocompactWindow), why };
+/** The most window a model may be given: a Haiku worker's is its prompt ceiling (see the Haiku tier above), whatever a provider says about the row. */
+export function windowCeiling(model: string): number {
+  return /haiku/i.test(model) ? HAIKU_AUTOCOMPACT_WINDOW_TOKENS : LARGEST_WINDOW_TOKENS;
+}
+
+/**
+ * The Haiku profile for a row, or `null` for the ordinary one. A row without the label returns `null` SILENTLY (the common case, byte-identical to before);
+ * every other `null` is said through `log` with its reason.
+ * @param {{ number: number, labels: readonly string[], body: string }} row
+ * @param {{ switchPath?: string, log?: (line: string) => void }} [deps]
+ */
+export function haikuTierProfile(row: { number: number; labels: readonly string[]; body: string }, { switchPath = HAIKU_TIER_SWITCH_PATH, log = () => {} }: { switchPath?: string; log?: (line: string) => void } = {}): TierProfile | null {
+  if (!row.labels.includes(HAIKU_TIER_LABEL)) return null;
+  const switched = readHaikuSwitch(switchPath);
+  const reason = switched.enabled ? whyNotHaiku(row) : switched.reason;
+  if (reason !== null) {
+    log(`worker-profile: #${row.number} is ${HAIKU_TIER_LABEL} but gets the ordinary profile: ${reason}`);
+    return null;
+  }
+  return { kind: "claude", model: HAIKU_MODEL_ID, effort: HAIKU_EFFORT, autocompactWindow: HAIKU_AUTOCOMPACT_WINDOW_TOKENS,
+    why: `${HAIKU_TIER_LABEL} trial (${homeProjectDeclaration().tracker[0].repo}#4382): a mechanical row with a command Acceptance, in about 30,000 tokens of working room` };
+}
+
+/** Why a labelled row still gets the ordinary profile, or `null` when nothing refuses it. */
+function whyNotHaiku(row: { labels: readonly string[]; body: string }): string | null {
+  const refusing = TIER_REFUSING_LABELS.find((label) => row.labels.includes(label));
+  if (refusing !== undefined) return `the row carries ${refusing}`;
+  if ((extractRegionSection(row.body) ?? "").includes(".github/workflows/")) return "its Region names .github/workflows/";
+  if (extractAcceptanceSection(row.body).kind !== "commands") return "it has no Acceptance command";
+  return null;
 }
 
 /**
@@ -177,33 +204,6 @@ export function readHaikuSwitch(path: string = HAIKU_TIER_SWITCH_PATH): { enable
   } catch (err) {
     return { enabled: false, reason: `${path} is not valid JSON (${(err as Error).message.split("\n")[0]})` };
   }
-}
-
-/** Why a labelled row still gets the ordinary profile, or `null` when nothing refuses it. */
-function whyNotHaiku(row: { labels: readonly string[]; body: string }): string | null {
-  const refusing = TIER_REFUSING_LABELS.find((label) => row.labels.includes(label));
-  if (refusing !== undefined) return `the row carries ${refusing}`;
-  if ((extractRegionSection(row.body) ?? "").includes(".github/workflows/")) return "its Region names .github/workflows/";
-  if (extractAcceptanceSection(row.body).kind !== "commands") return "it has no Acceptance command";
-  return null;
-}
-
-/**
- * The Haiku profile for a row, or `null` for the ordinary one. A row without the label returns `null` SILENTLY (the common case, byte-identical to before);
- * every other `null` is said through `log` with its reason.
- * @param {{ number: number, labels: readonly string[], body: string }} row
- * @param {{ switchPath?: string, log?: (line: string) => void }} [deps]
- */
-export function haikuTierProfile(row: { number: number; labels: readonly string[]; body: string }, { switchPath = HAIKU_TIER_SWITCH_PATH, log = () => {} }: { switchPath?: string; log?: (line: string) => void } = {}): TierProfile | null {
-  if (!row.labels.includes(HAIKU_TIER_LABEL)) return null;
-  const switched = readHaikuSwitch(switchPath);
-  const reason = switched.enabled ? whyNotHaiku(row) : switched.reason;
-  if (reason !== null) {
-    log(`worker-profile: #${row.number} is ${HAIKU_TIER_LABEL} but gets the ordinary profile: ${reason}`);
-    return null;
-  }
-  return { kind: "claude", model: HAIKU_MODEL_ID, effort: HAIKU_EFFORT, autocompactWindow: HAIKU_AUTOCOMPACT_WINDOW_TOKENS,
-    why: `${HAIKU_TIER_LABEL} trial (${homeProjectDeclaration().tracker[0].repo}#4382): a mechanical row with a command Acceptance, in about 30,000 tokens of working room` };
 }
 
 // #2750 (chairman's 2026-09-28 token-cost reading, ceo's ruling): FIVE MORE TOOLS a per-row Claude
@@ -335,6 +335,29 @@ export function profileFor(cause: string, override: { model?: string; effort?: s
     why: override.model || override.effort ? `${base.why} [OVERRIDDEN]` : base.why };
 }
 
+export type HeadlessCaps = { maxTurns: number, maxBudgetUsd: number };
+
+function main() {
+  refuseUnknownFlags(["--cause", "--model", "--effort"], {
+    entry: import.meta.url, command: "node packages/agent-org/src/worker-profile.ts",
+  });
+  const cause = flagValue(process.argv, "cause");
+  if (!cause) {
+    process.stdout.write(`${Object.entries(PROFILES)
+      .map(([name, p]) => `${name}\t${p.model}\t${p.effort}\t${p.why}`).join("\n")}\n`);
+    return;
+  }
+  const got = profileFor(cause, {
+    model: flagValue(process.argv, "model") ?? undefined,
+    effort: flagValue(process.argv, "effort") ?? undefined,
+  });
+  if ("refusal" in got) {
+    process.stderr.write(`worker-profile: ${got.refusal}\n`);
+    process.exit(1);
+  }
+  process.stdout.write(`${agentArgs(got).join(" ")}\n`);
+}
+
 /**
  * The agent's own arguments for this profile -- everything after herdr's `--`.
  *
@@ -420,8 +443,6 @@ export function agentArgs(profile: { kind: string; model: string; effort: string
     "--settings", WORKER_SETTINGS_PATH];
 }
 
-export type HeadlessCaps = { maxTurns: number, maxBudgetUsd: number };
-
 /**
  * A worker as `claude -p` over stream-json instead of a pane (#4075, the report's move 9): the same process, but its
  * cost and its end are the CLI's to report and to enforce rather than a transcript's to be summed after the fact.
@@ -453,27 +474,6 @@ function headlessClaudeArgs(profile: { kind: string; model: string; effort: stri
     "--permission-prompts", "none",
     "--model", profile.model, "--effort", profile.effort,
     "--disallowedTools", PER_ROW_DISALLOWED_TOOLS.join(","), "--settings", WORKER_SETTINGS_PATH];
-}
-
-function main() {
-  refuseUnknownFlags(["--cause", "--model", "--effort"], {
-    entry: import.meta.url, command: "node packages/agent-org/src/worker-profile.ts",
-  });
-  const cause = flagValue(process.argv, "cause");
-  if (!cause) {
-    process.stdout.write(`${Object.entries(PROFILES)
-      .map(([name, p]) => `${name}\t${p.model}\t${p.effort}\t${p.why}`).join("\n")}\n`);
-    return;
-  }
-  const got = profileFor(cause, {
-    model: flagValue(process.argv, "model") ?? undefined,
-    effort: flagValue(process.argv, "effort") ?? undefined,
-  });
-  if ("refusal" in got) {
-    process.stderr.write(`worker-profile: ${got.refusal}\n`);
-    process.exit(1);
-  }
-  process.stdout.write(`${agentArgs(got).join(" ")}\n`);
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ? realpathSync(process.argv[1]) : "").href) main();

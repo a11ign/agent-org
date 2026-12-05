@@ -71,7 +71,7 @@ const rollupStatus = (session: string, targetUrl: string) =>
   ({ __typename: "StatusContext", context: attributionContext(session), state: "SUCCESS",
      targetUrl, createdAt: "2026-09-23T12:40:51Z" });
 
-// --- the parity rule itself -------------------------------------------------------------------
+// --- the parity rule itself
 
 test("#2401: the owner of PR n is `reviewer-<n>` for every n, and the odd/even split is gone", () => {
   assert.deepEqual([1, 2, 3, 4].map(parityOwner), ["reviewer-1", "reviewer-2", "reviewer-3", "reviewer-4"]);
@@ -83,7 +83,7 @@ test("#2401: the owner of PR n is `reviewer-<n>` for every n, and the odd/even s
   assert.notEqual(parityOwner(2105), parityOwner(2107), "odd/odd must not collapse to `reviewer`");
 });
 
-// --- the three the row asks for ---------------------------------------------------------------
+// --- the three the row asks for
 
 test("#2127 (1): a review by the pull request's OWN instance reads as correct", () => {
   const statuses = [restStatus("reviewer-2105", REVIEW_2105_REFUSAL.html_url)];
@@ -113,7 +113,7 @@ test("#2127 (3): two reviews with the SAME `user.login` and different sessions c
   assert.equal(parityOfReview({ prNumber: 2105, review: REVIEW_2105_REFUSAL, statuses }), PARITY.correct);
 });
 
-// --- #2401: HISTORY STAYS VALID -------------------------------------------------------------------
+// --- #2401: HISTORY STAYS VALID
 //
 // `rollupStatus` is stamped 2026-09-23, the day before the per-PR path, and #2105's real reviews were
 // written by `reviewer-2`, a standing pane. Read by today's rule that is a violation on an odd pull request,
@@ -147,7 +147,7 @@ test("#2401: `reviewer-2` IS the owner of PR 2, so its status there is correct i
   assert.equal(parityOfReview({ prNumber: 2, review, statuses }), PARITY.correct);
 });
 
-// --- what the reader refuses to guess ---------------------------------------------------------
+// --- what the reader refuses to guess
 
 test("#2127: a commit with only the OWNER's attributions reports no violation -- the empty "
   + "answer whose positive control is the test above", () => {
@@ -187,7 +187,26 @@ test("#2127: a status that is not an attribution is not read as one", () => {
     "an unrostered name is still a fact about who reviewed");
 });
 
-// --- the door: the one place the identity still exists ------------------------------------------
+// --- the door: the one place the identity still exists
+
+/** `cwd` is a path under the run's own temp dir, made if absent; the default is a directory no reviewer tree could be. */
+function runDoor(session: string | null, tsvLine: string, options: { failStatus?: boolean; cwd?: string } = {}) {
+  const dir = tmpDir("pr-review-verdict-");
+  const cwd = join(dir, options.cwd ?? "elsewhere");
+  mkdirSync(cwd, { recursive: true });
+  const bin = join(dir, "bin");
+  const log = fakeGh(bin, tsvLine, options);
+  const file = join(dir, "verdict.md");
+  const body = "**Review of #2105 at `e1b8b7bc`, by reviewer: not convinced — the blocker.**";
+  writeFileSync(file, `${body}\n\nAcceptance: npm test — 3/0\n`);
+  const whole = `${body}\n\nAcceptance: npm test — 3/0`;
+  const env: Record<string, string> = { ...process.env as Record<string, string>,
+    PATH: `${bin}:${process.env.PATH}` };
+  delete env.A11Y_REVIEWER_SESSION;
+  if (session !== null) env.A11Y_REVIEWER_SESSION = session;
+  const result = spawnSync("bash", [DOOR, "2105", "not-convinced", file], { env, cwd, encoding: "utf8" });
+  return { result, calls: existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : [], body, whole };
+}
 
 /**
  * A `gh` on `PATH` that records its argv and answers the reads the door makes. `reviewsJson` is what
@@ -217,25 +236,6 @@ function fakeGh(bin: string, tsvLine: string, { failStatus = false } = {}) {
   return log;
 }
 
-/** `cwd` is a path under the run's own temp dir, made if absent; the default is a directory no reviewer tree could be. */
-function runDoor(session: string | null, tsvLine: string, options: { failStatus?: boolean; cwd?: string } = {}) {
-  const dir = tmpDir("pr-review-verdict-");
-  const cwd = join(dir, options.cwd ?? "elsewhere");
-  mkdirSync(cwd, { recursive: true });
-  const bin = join(dir, "bin");
-  const log = fakeGh(bin, tsvLine, options);
-  const file = join(dir, "verdict.md");
-  const body = "**Review of #2105 at `e1b8b7bc`, by reviewer: not convinced — the blocker.**";
-  writeFileSync(file, `${body}\n\nAcceptance: npm test — 3/0\n`);
-  const whole = `${body}\n\nAcceptance: npm test — 3/0`;
-  const env: Record<string, string> = { ...process.env as Record<string, string>,
-    PATH: `${bin}:${process.env.PATH}` };
-  delete env.A11Y_REVIEWER_SESSION;
-  if (session !== null) env.A11Y_REVIEWER_SESSION = session;
-  const result = spawnSync("bash", [DOOR, "2105", "not-convinced", file], { env, cwd, encoding: "utf8" });
-  return { result, calls: existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : [], body, whole };
-}
-
 const TSV = "https://github.com/a11ign/a11ign/pull/2105#pullrequestreview-5290399999\t"
   + "e1b8b7bc0000000000000000000000000000abcd\t"
   + "**Review of #2105 at `e1b8b7bc`, by reviewer: not convinced — the blocker.**\\n\\nAcceptance: npm test — 3/0";
@@ -254,7 +254,7 @@ test("#2127: the door posts the review AND a `review/<session>` status pointing 
     "ALWAYS success: this records who reviewed, never whether the review passed");
 });
 
-// --- #3030: ONE WRITE PER VERDICT -------------------------------------------------------------------
+// --- #3030: ONE WRITE PER VERDICT
 //
 // #3020's verdict was a 63-character review and then a 505-character comment, so the chairman saw two reviews for one
 // head. `TSV` above is the review as `gh api ... --jq @tsv` returns it: the WHOLE body, newlines spelled `\n`.
@@ -311,7 +311,7 @@ test("#2127: with no session declared the review STILL POSTS, and the door says 
   assert.match(result.stderr, /A11Y_REVIEWER_SESSION/);
 });
 
-// --- #2528: THE NAME, DERIVED AT THE DOOR WHEN A RESTORED PANE HAS NONE -----------------------------
+// --- #2528: THE NAME, DERIVED AT THE DOOR WHEN A RESTORED PANE HAS NONE
 //
 // `herdr.service` restarted at 12:01:57Z on 2026-09-25 and `reviewer-2485`'s `codex resume` began at 12:01:58Z without the
 // `--env` the tick gave the original, so its verdicts carried no `review/reviewer-<n>` status. Every case below unsets
@@ -392,7 +392,7 @@ test("#2127: a failed status write is reported and still does not fail the verdi
   assert.match(result.stderr, /could not record the attribution status/);
 });
 
-// --- one spelling, across a language boundary ---------------------------------------------------
+// --- one spelling, across a language boundary
 
 test("#2127: the door's context prefix IS `attributionContext`'s -- the writer is shell and the reader "
   + "is JavaScript, so nothing but this comparison can keep them in step", () => {

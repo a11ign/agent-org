@@ -17,7 +17,7 @@ import { testEach } from "./lib/test-each.ts";
 const at = (iso: any) => Date.parse(iso);
 const WINDOW = { from: at("2026-10-04T00:00:00Z"), to: at("2026-10-04T13:00:00Z") };
 
-// ---- the record shapes, as the harness writes them -----------------------------------------------------------------------------------------------------
+// ---- the record shapes, as the harness writes them
 const user = (timestamp: any, content: any, extra = {}) => JSON.stringify({ type: "user", timestamp, message: { role: "user", content }, ...extra });
 const wakeText = (session: any, body: any) => `<pasted_content id="f277">\nYou are \`${session}\` -- ${body}\n</pasted_content>`;
 const FIRST_ORDER = `\n\n${wakeText("worker-3390", "an org session in this repository.")}`;
@@ -31,22 +31,6 @@ const NON_WAKES = {
   "a meta record": user("2026-10-04T11:07:32.057Z", "<pasted_content id=\"zz\">meta</pasted_content>", { isMeta: true }),
   "a tool result": toolResult("2026-10-04T11:00:00.000Z"),
 };
-
-/** The three deliveries of the worked example, plus everything that is not one, in the order the transcript has them. */
-function worker3390Transcript() {
-  return [
-    user("2026-10-04T10:37:49.502Z", FIRST_ORDER),
-    toolResult("2026-10-04T10:40:00.000Z"),
-    toolResult("2026-10-04T11:05:00.000Z"),
-    NON_WAKES["/compact"],
-    NON_WAKES["a local-command caveat"],
-    NON_WAKES["a local-command echo"],
-    NON_WAKES["the continuation summary"],
-    user("2026-10-04T11:08:10.282Z", wakeText("worker-3390", "a follow-up order: #3390 IS YOURS AND IS NO LON")),
-    toolResult("2026-10-04T11:09:00.000Z"),
-    user("2026-10-04T12:07:16.335Z", `\n\n${wakeText("worker-3390", "IDLE FOR 46 MINUTES WITH NO WAIT")}`),
-  ].join("\n");
-}
 
 const LEDGER_3390 = [
   "1791110269175\tengineers/ready-row-unclaimed/3390\tworker-3390",
@@ -71,7 +55,23 @@ const run = (overrides = {}) => measure({
   ...overrides,
 });
 
-// ---- (1) the worked example ----------------------------------------------------------------------------------------------------------------------------
+/** The three deliveries of the worked example, plus everything that is not one, in the order the transcript has them. */
+function worker3390Transcript() {
+  return [
+    user("2026-10-04T10:37:49.502Z", FIRST_ORDER),
+    toolResult("2026-10-04T10:40:00.000Z"),
+    toolResult("2026-10-04T11:05:00.000Z"),
+    NON_WAKES["/compact"],
+    NON_WAKES["a local-command caveat"],
+    NON_WAKES["a local-command echo"],
+    NON_WAKES["the continuation summary"],
+    user("2026-10-04T11:08:10.282Z", wakeText("worker-3390", "a follow-up order: #3390 IS YOURS AND IS NO LON")),
+    toolResult("2026-10-04T11:09:00.000Z"),
+    user("2026-10-04T12:07:16.335Z", `\n\n${wakeText("worker-3390", "IDLE FOR 46 MINUTES WITH NO WAIT")}`),
+  ].join("\n");
+}
+
+// ---- (1) the worked example
 type ParsedTranscript = Extract<ReturnType<typeof parseTranscript>, { ok: true }>;
 type Worked = { transcript: ParsedTranscript; reading: ReturnType<typeof run> };
 
@@ -108,7 +108,7 @@ test("bytes per wake is the delivered text, measured per wake", () => {
   assert.ok(expected > 0);
 });
 
-// ---- (2) what is not a wake, each as its own case ------------------------------------------------------------------------------------------------------
+// ---- (2) what is not a wake, each as its own case
 for (const [name, line] of Object.entries(NON_WAKES)) {
   test(`${name} is not a wake`, () => {
     assert.equal((parseTranscript(line, "x.jsonl") as any).wakes.length, 0);
@@ -121,7 +121,7 @@ test("isWake reads the wrapper, not the word compact", () => {
   assert.equal(isWake(JSON.parse(user("2026-10-04T12:00:00Z", wakeText("worker-1", "order")))), true);
 });
 
-// ---- (3) a wake after the instance ended belongs to no row, and is printed ----------------------------------------------------------------------------
+// ---- (3) a wake after the instance ended belongs to no row, and is printed
 test("a wake delivered after the instance ended is the remainder, not the row's and not dropped", () => {
   const ended = { ...INSTANCE_3390, endedAt: at("2026-10-04T11:30:00Z") };
   const reading = run({ instances: [ended] });
@@ -152,7 +152,7 @@ test("a wake on a row that did not merge in the window is the remainder, with it
   assert.deepEqual(reading.remainder.byReason, { "on-a-row-not-merged-in-the-window": 1 });
 });
 
-// ---- reviewers -----------------------------------------------------------------------------------------------------------------------------------------
+// ---- reviewers
 test("a reviewer's wakes belong to the row its pull request closes, inside the pull request's window only", () => {
   const reviewer = [
     user("2026-10-04T11:10:00Z", wakeText("reviewer-agent-org-134", "review")),
@@ -179,7 +179,7 @@ test("reviewerTarget names the repository and the number", () => {
   assert.equal(reviewerTarget("reviewer-tool-2-9", "acme/board"), null);
 });
 
-// ---- (4) a standing lead is its own line ---------------------------------------------------------------------------------------------------------------
+// ---- (4) a standing lead is its own line
 test("a standing lead's wakes are printed as their own line with a count, never added to a row", () => {
   const lead = [user("2026-10-04T09:00:00Z", wakeText("ceo", "tick")), user("2026-10-04T09:30:00Z", wakeText("ceo", "tick"))].join("\n");
   const reading = run({ transcripts: [parseTranscript(worker3390Transcript(), "a"), parseTranscript(lead, "ceo.jsonl")] });
@@ -194,7 +194,7 @@ test("a remainder wake outside the window is not counted in it", () => {
   assert.equal(run({ transcripts: [parseTranscript(worker3390Transcript(), "a"), parseTranscript(lead, "ceo.jsonl")] }).remainder.total, 0);
 });
 
-// ---- (4b) a transcript is named by its first order, whichever form the order opens on (#4083, after #4068) ----------------------------------------------
+// ---- (4b) a transcript is named by its first order, whichever form the order opens on (#4083, after #4068)
 const followUpHeader = (session: any, body = "a follow-up order.") => user("2026-10-04T10:37:49.502Z", `\n\n<pasted_content id="f278">\n[order:wake:${session}:1791110269175 session:${session} cause:blocker-cleared]\n\n${body}\n</pasted_content>`);
 const NAMELESS = user("2026-10-04T10:37:49.502Z", `\n\n<pasted_content id="f279">\nan order that names nobody.\n</pasted_content>`);
 
@@ -219,7 +219,7 @@ test("#4083 an UNREADABLE transcript opening on a follow-up header still says wh
   assert.equal(parseTranscript(`${NAMELESS}\n{"type":"user","timestamp":`, "broken2.jsonl").session, null, "CONTROL: an unreadable nameless one stays unnamed");
 });
 
-// ---- (5) unreadable is UNMEASURED, never zero ----------------------------------------------------------------------------------------------------------
+// ---- (5) unreadable is UNMEASURED, never zero
 test("an unreadable transcript is reported unreadable and its row UNMEASURED, never zero wakes", () => {
   const broken = `${user("2026-10-04T10:37:49.502Z", FIRST_ORDER)}\n{"type":"user","timestamp":`;
   const transcript = parseTranscript(broken, "broken.jsonl");
@@ -248,7 +248,7 @@ test("an UNMEASURED row stays out of the mean and median of the measured ones", 
   assert.equal(reading.wakesPerRow.median, 3);
 });
 
-// ---- (6) the ledger and the transcript are one wake ----------------------------------------------------------------------------------------------------
+// ---- (6) the ledger and the transcript are one wake
 test("a wake seen in the ledger and the transcript is one wake, and a ledger line with no wake is reported apart", () => {
   const reading = run();
   assert.equal(reading.attributedWakes, 3, "3 transcript wakes + 3 ledger lines is 3, not 6");
@@ -272,7 +272,7 @@ test("parseLedger skips RESET, ESCALATED and blank lines, and reads the session 
   assert.deepEqual(entries.map((entry) => [entry.session, entry.cause]), [["worker-3390", "ready-row-unclaimed"], ["worker-3390", "blocker-cleared"], ["worker-3390", "claim-stalled"]]);
 });
 
-// ---- rows, windows, comparison -------------------------------------------------------------------------------------------------------------------------
+// ---- rows, windows, comparison
 test("rowsClosedBy: `Closes: none` closes nothing, a list closes each, another repository's issue is not a row", () => {
   assert.deepEqual(rowsClosedBy("Closes: none -- a11ign/a11ign#3390 stays open\n", ROW_REPO), []);
   assert.deepEqual(rowsClosedBy("Closes #1, #2 and a11ign/a11ign#3\nCloses other/repo#4\n", ROW_REPO), [1, 2, 3]);
@@ -314,7 +314,7 @@ test("parseArgs refuses a missing or inverted window", () => {
   assert.deepEqual(parseArgs(["--from", "2026-10-01T00:00:00Z", "--to", "2026-10-04T12:00:00Z", "--repos", "a/b,c/d"]).repos, ["a/b", "c/d"]);
 });
 
-// ---- the merged pull requests are read from the pull-requests LIST, never the search API --------------------------------------------------------------------
+// ---- the merged pull requests are read from the pull-requests LIST, never the search API
 const listed = (number: any, mergedAt: any, updatedAt = mergedAt) => ({ number, created_at: "2026-10-01T00:00:00Z", merged_at: mergedAt, updated_at: updatedAt, body: null });
 
 /** A fake `gh api` over a pull-requests list of `pulls` (newest update first), 100 to a page; it records every path it is asked for. */
@@ -386,7 +386,7 @@ test("run as a command a failed read exits 1 with the error on stderr, never 0 a
   assert.equal(run.stdout, "", "no reading is printed from a failed read");
 });
 
-// ---- #4080: a row of EVERY declared tracker is a row, not only the first tracker's ----------------------------------------------------------------
+// ---- #4080: a row of EVERY declared tracker is a row, not only the first tracker's
 const TRACKERS = [{ key: "", repo: ROW_REPO }, { key: "agent-org", repo: "a11ign/agent-org" }];
 const PR_ORG_ROW = { repo: "a11ign/agent-org", number: 135, createdAt: "2026-10-04T11:06:00Z", mergedAt: "2026-10-04T11:19:39Z", body: "Closes a11ign/agent-org#3390\n" };
 /** Today's report below its DEFINITIONS, recorded from the unfixed code (the definitions are prose that moves for its own reasons). */
@@ -447,7 +447,7 @@ test("#4080: with ONE declared tracker the reading is exactly the one it was: no
   assert.equal(everyTracker.readClaims([{ row: 3390 }], [TRACKERS[0]], () => 99).unreadClaims.length, 0);
 });
 
-// ---- agent-org#804: an agent-org worker's bare recorded row is read in ITS tracker ----------------------------------------------------------------
+// ---- agent-org#804: an agent-org worker's bare recorded row is read in ITS tracker
 test("agent-org#804: merged rows of BOTH trackers with one instance each are measured, and a row with no instance is still UNMEASURED", () => {
   const pull = (repo: string, number: number, closes: string) => ({ repo, number, createdAt: "2026-10-04T11:06:00Z", mergedAt: "2026-10-04T11:19:39Z", body: `Closes ${closes}\n` });
   const pulls = [
@@ -486,7 +486,7 @@ test("agent-org#804: a reading with every row measured prints no PARTIAL", () =>
   assert.doesNotMatch(text, /PARTIAL/);
 });
 
-// ---- agent-org#1122: one NUL-padded spare-cycles line is skipped and counted, and the aggregate does not abort -------------------------------------------
+// ---- agent-org#1122: one NUL-padded spare-cycles line is skipped and counted, and the aggregate does not abort
 const NUL_PADDED = "\0".repeat(64);
 const cycleLine = (role: string, row: number, iso: string) => JSON.stringify({ role, row, rows: [row], at: at(iso), clean: true });
 const VALID_CYCLES = [cycleLine("worker-3390", 3390, "2026-10-04T10:00:00Z"), cycleLine("worker-agent-org-804", 804, "2026-10-04T11:00:00Z")];

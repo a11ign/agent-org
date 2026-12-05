@@ -33,48 +33,123 @@ type CloseEvent = Readonly<{ event: string; commit_id: string | null; actor: { t
 /** What every operation shares: the repository, the options, and the reads and writes several of them make. */
 type Scope = ReturnType<typeof scopeOf>;
 
-/** The shared reads and writes of one repository's source. The viewer's login is asked once and kept. */
-function scopeOf(options: IssuesSourceOptions) {
-  const at: Repository = { client: options.client, owner: options.owner, repo: options.repo, prefix: options.prefix };
-  const base = repoPath(at);
-  const numberFor = (key: string): number | null => numberOf(at.prefix, key);
-  const call = <T>(method: string, path: string, body?: unknown): Promise<T> => callGitHub<T>(at.client, method, path, body);
-  let login: string | null = null;
+/** The open tickets of the repository a list query narrows (`&assignee=...`, `&milestone=...`), every page of them. */
+const fetchOpenTickets = async (scope: Scope, query: string): Promise<Ticket[]> => fetchTicketsOf(scope.at, await fetchAllPages<IssueJson>(scope.at.client, `${scope.base}/issues?state=open${query}`));
+
+/** The GitHub Issues source of one repository. */
+export function issuesSource(options: IssuesSourceOptions): TicketSource {
+  const scope = scopeOf(options);
+  return { keywords: KEYWORDS, ...pickOperations(scope), ...ticketOperations(scope), ...planOperations(scope), ...stateOperations(scope), ...writeOperations(scope) };
+}
+
+/** The writes that change no state: comments, the ticket's text, claims and blocking relations. */
+function writeOperations(scope: Scope): Pick<TicketSource, "comment" | "updateTicketText" | "claim" | "claims" | "addBlockers"> {
   return {
-    at, base, options, numberFor, call,
-    issueOf: (key: string): Promise<IssueJson> => fetchIssueOrThrow(at, numberFor(key), key),
-    fetchLogin: async (): Promise<string> => (login ??= (await call<{ login: string }>("GET", "/user")).login),
-    fetchMilestones: (): Promise<Milestone[]> => fetchAllPages<Milestone>(at.client, `${base}/milestones?state=open`),
-    postComment: (number: number, body: string): Promise<unknown> => call("POST", `${base}/issues/${number}/comments`, { body }),
-    fetchBlockedBy: (number: number): Promise<IssueJson[]> => fetchAllPages<IssueJson>(at.client, `${base}/issues/${number}/dependencies/blocked_by`),
-    async fetchClaimant(number: number): Promise<string | null> {
-      const claims = (await fetchComments(at, number)).filter((comment) => (comment.body ?? "").startsWith(CLAIM_PREFIX));
-      return claims.length === 0 ? null : claims[claims.length - 1].body!.slice(CLAIM_PREFIX.length).trim();
+    comment: async (key, body) => void await scope.postComment((await scope.issueOf(key)).number, body),
+    async updateTicketText(key, text) {
+      const issue = await scope.issueOf(key);
+      await scope.call("PATCH", `${scope.base}/issues/${issue.number}`, { ...(text.title === undefined ? {} : { title: text.title }), ...(text.description === undefined ? {} : { body: text.description }) });
     },
-    async fetchByKey<T>(keys: readonly string[], value: (issue: IssueJson) => T | Promise<T>): Promise<Map<string, T>> {
-      const issues = await fetchEachIssue(at, keys, numberFor);
-      return new Map(await Promise.all([...issues].map(async ([key, issue]) => [key, await value(issue)] as const)));
+    async claim(key, claimant) {
+      const issue = await scope.issueOf(key);
+      if ((await scope.fetchClaimant(issue.number)) !== claimant) await scope.postComment(issue.number, `${CLAIM_PREFIX}${claimant}`);
     },
-    async fetchTicket(key: string): Promise<Ticket | null> {
-      const number = numberFor(key);
-      const issue = number === null ? null : await fetchIssue(at, number);
-      if (issue === null) return null;
-      const uploads = (await fetchComments(at, issue.number)).flatMap((comment) => attachmentIn(comment)?.name ?? []);
-      return ticketOf(at, issue, { children: await fetchOpenChildren(at, issue), uploads });
+    async claims(keys) {
+      const claimants = await scope.fetchByKey(keys, (issue) => scope.fetchClaimant(issue.number));
+      return new Map([...claimants].flatMap(([key, claimant]) => (claimant === null ? [] : [[key, claimant] as const])));
+    },
+    async addBlockers(key, blockerKeys) {
+      const issue = await scope.issueOf(key);
+      const held = new Set((await scope.fetchBlockedBy(issue.number)).map(({ id }) => id));
+      for (const blockerKey of blockerKeys) {
+        const blocker = await scope.issueOf(blockerKey);
+        if (held.has(blocker.id)) continue;
+        await scope.call("POST", `${scope.base}/issues/${issue.number}/dependencies/blocked_by`, { issue_id: blocker.id });
+        held.add(blocker.id);
+      }
     },
   };
 }
 
-/** The open tickets of the repository a list query narrows (`&assignee=...`, `&milestone=...`), every page of them. */
-const fetchOpenTickets = async (scope: Scope, query: string): Promise<Ticket[]> => fetchTicketsOf(scope.at, await fetchAllPages<IssueJson>(scope.at.client, `${scope.base}/issues?state=open${query}`));
+/** The state moves: a worker starting, the move put back, completion, and undoing GitHub's own completion. */
+function stateOperations(scope: Scope): Pick<TicketSource, "moveToWorkingState" | "restoreState" | "complete" | "undoAutomaticCompletion"> {
+  return {
+    moveToWorkingState: async (key, state) => moveIssueFrom(scope.at, await scope.issueOf(key), state, BEFORE_WORK),
+    restoreState: async (key, move) => restoreIssueState(scope.at, await scope.issueOf(key), move),
+    async complete(key, comment) {
+      const issue = await scope.issueOf(key);
+      if (issue.state !== "open") return null;
+      await scope.postComment(issue.number, comment);
+      await writeState(scope.at, issue, stateNamed("Done")!);
+      return null;
+    },
+    async undoAutomaticCompletion(key, comment): Promise<AutomaticCompletionUndo> {
+      const issue = await scope.issueOf(key);
+      if (currentState(issue).type !== "completed") return { reopened: null, by: "none", note: null };
+      const by = await findCloser(scope, issue);
+      if (by !== "integration") return { reopened: null, by, note: by === "unknown" ? "GitHub holds no event that closed the issue" : null };
+      await scope.call("PATCH", `${scope.base}/issues/${issue.number}`, { state: "open" });
+      await scope.postComment(issue.number, comment);
+      return { reopened: { from: currentState(issue).name, to: currentState({ ...issue, state: "open", state_reason: null }).name }, by, note: null };
+    },
+  };
+}
 
-/** The open tickets of a milestone, one page at a time: the cursor is the next page's number. */
-async function fetchMilestonePage(scope: Scope, project: string, after: string | null): Promise<ScopePage> {
-  const milestone = (await scope.fetchMilestones()).find(({ title }) => title === project);
-  if (milestone === undefined) return { tickets: [], next: null };
-  const page = after === null ? 1 : Number(after);
-  const issues = await scope.call<IssueJson[]>("GET", `${scope.base}/issues?state=open&milestone=${milestone.number}&per_page=${PAGE_SIZE}&page=${page}`);
-  return { tickets: await fetchTicketsOf(scope.at, issues), next: issues.length < PAGE_SIZE ? null : String(page + 1) };
+/** Who closed a completed issue: GitHub from a commit or a pull request, or an app, is the integration; a person is anyone else. The board's own `complete` is a person's. */
+async function findCloser(scope: Scope, issue: IssueJson): Promise<AutomaticCompletionUndo["by"]> {
+  const events = await fetchAllPages<CloseEvent>(scope.at.client, `${scope.base}/issues/${issue.number}/events`);
+  const closed = events.filter(({ event }) => event === "closed").at(-1);
+  if (closed === undefined) return "unknown";
+  return closed.commit_id !== null || closed.actor?.type === "Bot" ? "integration" : "person";
+}
+
+/** A plan's files kept as comments, and their removal before a re-plan. */
+function planOperations(scope: Scope): Pick<TicketSource, "attachPlan" | "detachPlan"> {
+  return {
+    async attachPlan(key, files, state) {
+      const issue = await scope.issueOf(key);
+      const attached = new Set((await fetchComments(scope.at, issue.number)).flatMap((comment) => attachmentIn(comment)?.name ?? []));
+      for (const file of files.filter((path) => !attached.has(basename(path)))) {
+        const text = scope.options.readFile(file);
+        if (text.length > MAX_PLAN_CHARS) throw new Error(`GitHub Issues: ${basename(file)} is ${text.length} characters, past the ${MAX_PLAN_CHARS} a comment keeps, so it cannot be attached to ${key}`);
+        await scope.postComment(issue.number, attachmentBody(basename(file), text));
+      }
+      return state === null ? null : (await moveIssueFrom(scope.at, issue, state, BEFORE_PLANNING)).note;
+    },
+    async detachPlan(key, titles) {
+      const issue = await scope.issueOf(key);
+      const plans = (await fetchComments(scope.at, issue.number)).filter((comment) => titles.includes(attachmentIn(comment)?.name ?? ""));
+      for (const comment of plans) await scope.call("DELETE", `${scope.base}/issues/comments/${comment.id}`);
+    },
+  };
+}
+
+/** The reads of a ticket and of several by key, and the download of its plans. */
+function ticketOperations(scope: Scope): Pick<TicketSource, "read" | "download" | "stateTypes" | "texts" | "pullStates" | "blockers" | "projectSummaries" | "readComments"> {
+  return {
+    read: (key) => scope.fetchTicket(key),
+    async download(ticket, dir) {
+      const comments = await fetchComments(scope.at, (await scope.issueOf(ticket.key)).number);
+      return comments.flatMap((comment) => attachmentIn(comment) ?? []).map(({ name, text }, index) => {
+        const path = join(dir, `attachment-${index + 1}-${basename(name)}`);
+        writeFileSync(path, text);
+        return path;
+      });
+    },
+    stateTypes: (keys) => scope.fetchByKey(keys, (issue) => currentState(issue).type),
+    texts: (keys) => scope.fetchByKey(keys, (issue): TicketText => ({ description: issue.body ?? "", updatedAt: issue.updated_at })),
+    pullStates: (keys) => scope.fetchByKey(keys, async (issue): Promise<Readonly<Record<string, PullState>>> => (await fetchLinkedPulls(scope.at.client, issue)).pulls),
+    blockers: (keys) => scope.fetchByKey(keys, async (issue) => Promise.all((await scope.fetchBlockedBy(issue.number)).map((blocker) => fetchBlocker(scope, blocker)))),
+    async projectSummaries(keys) {
+      const issues = await fetchEachIssue(scope.at, keys, scope.numberFor);
+      return new Map([...issues].flatMap(([key, issue]) => (issue.milestone === null ? [] : [[key, issue.milestone.description] as const])));
+    },
+    async readComments(key): Promise<TicketComments> {
+      const issue = await scope.issueOf(key);
+      const comments = (await fetchComments(scope.at, issue.number)).filter((comment) => attachmentIn(comment) === null && !(comment.body ?? "").startsWith(CLAIM_PREFIX));
+      return { comments: comments.map((comment) => ({ author: comment.user?.login ?? "unknown", createdAt: comment.created_at, body: comment.body ?? "" })), complete: true };
+    },
+  };
 }
 
 /** A blocker as the board reads it: an issue of this repository by its key and branch, and one of another repository by its address. */
@@ -114,118 +189,43 @@ function pickOperations(scope: Scope): Pick<TicketSource, "assigned" | "viewer" 
   };
 }
 
-/** The reads of a ticket and of several by key, and the download of its plans. */
-function ticketOperations(scope: Scope): Pick<TicketSource, "read" | "download" | "stateTypes" | "texts" | "pullStates" | "blockers" | "projectSummaries" | "readComments"> {
+/** The open tickets of a milestone, one page at a time: the cursor is the next page's number. */
+async function fetchMilestonePage(scope: Scope, project: string, after: string | null): Promise<ScopePage> {
+  const milestone = (await scope.fetchMilestones()).find(({ title }) => title === project);
+  if (milestone === undefined) return { tickets: [], next: null };
+  const page = after === null ? 1 : Number(after);
+  const issues = await scope.call<IssueJson[]>("GET", `${scope.base}/issues?state=open&milestone=${milestone.number}&per_page=${PAGE_SIZE}&page=${page}`);
+  return { tickets: await fetchTicketsOf(scope.at, issues), next: issues.length < PAGE_SIZE ? null : String(page + 1) };
+}
+
+/** The shared reads and writes of one repository's source. The viewer's login is asked once and kept. */
+function scopeOf(options: IssuesSourceOptions) {
+  const at: Repository = { client: options.client, owner: options.owner, repo: options.repo, prefix: options.prefix };
+  const base = repoPath(at);
+  const numberFor = (key: string): number | null => numberOf(at.prefix, key);
+  const call = <T>(method: string, path: string, body?: unknown): Promise<T> => callGitHub<T>(at.client, method, path, body);
+  let login: string | null = null;
   return {
-    read: (key) => scope.fetchTicket(key),
-    async download(ticket, dir) {
-      const comments = await fetchComments(scope.at, (await scope.issueOf(ticket.key)).number);
-      return comments.flatMap((comment) => attachmentIn(comment) ?? []).map(({ name, text }, index) => {
-        const path = join(dir, `attachment-${index + 1}-${basename(name)}`);
-        writeFileSync(path, text);
-        return path;
-      });
+    at, base, options, numberFor, call,
+    issueOf: (key: string): Promise<IssueJson> => fetchIssueOrThrow(at, numberFor(key), key),
+    fetchLogin: async (): Promise<string> => (login ??= (await call<{ login: string }>("GET", "/user")).login),
+    fetchMilestones: (): Promise<Milestone[]> => fetchAllPages<Milestone>(at.client, `${base}/milestones?state=open`),
+    postComment: (number: number, body: string): Promise<unknown> => call("POST", `${base}/issues/${number}/comments`, { body }),
+    fetchBlockedBy: (number: number): Promise<IssueJson[]> => fetchAllPages<IssueJson>(at.client, `${base}/issues/${number}/dependencies/blocked_by`),
+    async fetchClaimant(number: number): Promise<string | null> {
+      const claims = (await fetchComments(at, number)).filter((comment) => (comment.body ?? "").startsWith(CLAIM_PREFIX));
+      return claims.length === 0 ? null : claims[claims.length - 1].body!.slice(CLAIM_PREFIX.length).trim();
     },
-    stateTypes: (keys) => scope.fetchByKey(keys, (issue) => currentState(issue).type),
-    texts: (keys) => scope.fetchByKey(keys, (issue): TicketText => ({ description: issue.body ?? "", updatedAt: issue.updated_at })),
-    pullStates: (keys) => scope.fetchByKey(keys, async (issue): Promise<Readonly<Record<string, PullState>>> => (await fetchLinkedPulls(scope.at.client, issue)).pulls),
-    blockers: (keys) => scope.fetchByKey(keys, async (issue) => Promise.all((await scope.fetchBlockedBy(issue.number)).map((blocker) => fetchBlocker(scope, blocker)))),
-    async projectSummaries(keys) {
-      const issues = await fetchEachIssue(scope.at, keys, scope.numberFor);
-      return new Map([...issues].flatMap(([key, issue]) => (issue.milestone === null ? [] : [[key, issue.milestone.description] as const])));
+    async fetchByKey<T>(keys: readonly string[], value: (issue: IssueJson) => T | Promise<T>): Promise<Map<string, T>> {
+      const issues = await fetchEachIssue(at, keys, numberFor);
+      return new Map(await Promise.all([...issues].map(async ([key, issue]) => [key, await value(issue)] as const)));
     },
-    async readComments(key): Promise<TicketComments> {
-      const issue = await scope.issueOf(key);
-      const comments = (await fetchComments(scope.at, issue.number)).filter((comment) => attachmentIn(comment) === null && !(comment.body ?? "").startsWith(CLAIM_PREFIX));
-      return { comments: comments.map((comment) => ({ author: comment.user?.login ?? "unknown", createdAt: comment.created_at, body: comment.body ?? "" })), complete: true };
+    async fetchTicket(key: string): Promise<Ticket | null> {
+      const number = numberFor(key);
+      const issue = number === null ? null : await fetchIssue(at, number);
+      if (issue === null) return null;
+      const uploads = (await fetchComments(at, issue.number)).flatMap((comment) => attachmentIn(comment)?.name ?? []);
+      return ticketOf(at, issue, { children: await fetchOpenChildren(at, issue), uploads });
     },
   };
-}
-
-/** A plan's files kept as comments, and their removal before a re-plan. */
-function planOperations(scope: Scope): Pick<TicketSource, "attachPlan" | "detachPlan"> {
-  return {
-    async attachPlan(key, files, state) {
-      const issue = await scope.issueOf(key);
-      const attached = new Set((await fetchComments(scope.at, issue.number)).flatMap((comment) => attachmentIn(comment)?.name ?? []));
-      for (const file of files.filter((path) => !attached.has(basename(path)))) {
-        const text = scope.options.readFile(file);
-        if (text.length > MAX_PLAN_CHARS) throw new Error(`GitHub Issues: ${basename(file)} is ${text.length} characters, past the ${MAX_PLAN_CHARS} a comment keeps, so it cannot be attached to ${key}`);
-        await scope.postComment(issue.number, attachmentBody(basename(file), text));
-      }
-      return state === null ? null : (await moveIssueFrom(scope.at, issue, state, BEFORE_PLANNING)).note;
-    },
-    async detachPlan(key, titles) {
-      const issue = await scope.issueOf(key);
-      const plans = (await fetchComments(scope.at, issue.number)).filter((comment) => titles.includes(attachmentIn(comment)?.name ?? ""));
-      for (const comment of plans) await scope.call("DELETE", `${scope.base}/issues/comments/${comment.id}`);
-    },
-  };
-}
-
-/** Who closed a completed issue: GitHub from a commit or a pull request, or an app, is the integration; a person is anyone else. The board's own `complete` is a person's. */
-async function findCloser(scope: Scope, issue: IssueJson): Promise<AutomaticCompletionUndo["by"]> {
-  const events = await fetchAllPages<CloseEvent>(scope.at.client, `${scope.base}/issues/${issue.number}/events`);
-  const closed = events.filter(({ event }) => event === "closed").at(-1);
-  if (closed === undefined) return "unknown";
-  return closed.commit_id !== null || closed.actor?.type === "Bot" ? "integration" : "person";
-}
-
-/** The state moves: a worker starting, the move put back, completion, and undoing GitHub's own completion. */
-function stateOperations(scope: Scope): Pick<TicketSource, "moveToWorkingState" | "restoreState" | "complete" | "undoAutomaticCompletion"> {
-  return {
-    moveToWorkingState: async (key, state) => moveIssueFrom(scope.at, await scope.issueOf(key), state, BEFORE_WORK),
-    restoreState: async (key, move) => restoreIssueState(scope.at, await scope.issueOf(key), move),
-    async complete(key, comment) {
-      const issue = await scope.issueOf(key);
-      if (issue.state !== "open") return null;
-      await scope.postComment(issue.number, comment);
-      await writeState(scope.at, issue, stateNamed("Done")!);
-      return null;
-    },
-    async undoAutomaticCompletion(key, comment): Promise<AutomaticCompletionUndo> {
-      const issue = await scope.issueOf(key);
-      if (currentState(issue).type !== "completed") return { reopened: null, by: "none", note: null };
-      const by = await findCloser(scope, issue);
-      if (by !== "integration") return { reopened: null, by, note: by === "unknown" ? "GitHub holds no event that closed the issue" : null };
-      await scope.call("PATCH", `${scope.base}/issues/${issue.number}`, { state: "open" });
-      await scope.postComment(issue.number, comment);
-      return { reopened: { from: currentState(issue).name, to: currentState({ ...issue, state: "open", state_reason: null }).name }, by, note: null };
-    },
-  };
-}
-
-/** The writes that change no state: comments, the ticket's text, claims and blocking relations. */
-function writeOperations(scope: Scope): Pick<TicketSource, "comment" | "updateTicketText" | "claim" | "claims" | "addBlockers"> {
-  return {
-    comment: async (key, body) => void await scope.postComment((await scope.issueOf(key)).number, body),
-    async updateTicketText(key, text) {
-      const issue = await scope.issueOf(key);
-      await scope.call("PATCH", `${scope.base}/issues/${issue.number}`, { ...(text.title === undefined ? {} : { title: text.title }), ...(text.description === undefined ? {} : { body: text.description }) });
-    },
-    async claim(key, claimant) {
-      const issue = await scope.issueOf(key);
-      if ((await scope.fetchClaimant(issue.number)) !== claimant) await scope.postComment(issue.number, `${CLAIM_PREFIX}${claimant}`);
-    },
-    async claims(keys) {
-      const claimants = await scope.fetchByKey(keys, (issue) => scope.fetchClaimant(issue.number));
-      return new Map([...claimants].flatMap(([key, claimant]) => (claimant === null ? [] : [[key, claimant] as const])));
-    },
-    async addBlockers(key, blockerKeys) {
-      const issue = await scope.issueOf(key);
-      const held = new Set((await scope.fetchBlockedBy(issue.number)).map(({ id }) => id));
-      for (const blockerKey of blockerKeys) {
-        const blocker = await scope.issueOf(blockerKey);
-        if (held.has(blocker.id)) continue;
-        await scope.call("POST", `${scope.base}/issues/${issue.number}/dependencies/blocked_by`, { issue_id: blocker.id });
-        held.add(blocker.id);
-      }
-    },
-  };
-}
-
-/** The GitHub Issues source of one repository. */
-export function issuesSource(options: IssuesSourceOptions): TicketSource {
-  const scope = scopeOf(options);
-  return { keywords: KEYWORDS, ...pickOperations(scope), ...ticketOperations(scope), ...planOperations(scope), ...stateOperations(scope), ...writeOperations(scope) };
 }

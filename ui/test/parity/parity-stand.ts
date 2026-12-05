@@ -15,16 +15,16 @@ export const HELD = { name: "tickets.preflight", reason: "the disk is 97% full",
 export const CLAIM = "2 review claims were refused by GitHub: A11-180, A11-179";
 export const PERSON_PULL = "https://github.com/a11ign/agent-org/pull/1900";
 
-/** The board's nine named runs, with an After-merge line more on one of them, which no one is named to run. */
-function runsWithChecks(): RunFields[] {
-  const runs = boardRuns().slice(0, 9);
-  return runs.map((run, index) => (index === 5 ? { ...run, afterMerge: [{ line: "Read the release notes once the release is out, and tell the chairman", owner: null }] } : run));
-}
-
 /** The Runs page with the three notices and both lists: a check holds every run, reviews are required with the reviewer off, GitHub refuses claims, and a person's pull request has no run. */
 export function runsNoticesStand(): Stand {
   const queue = { ...queueWith(runsWithChecks(), { pulls: { [PERSON_PULL]: "waiting on a reviewer" } }), held: HELD, claimWarning: CLAIM } as unknown as QueueView;
   return { connections: [PERSONAL], instances: { personal: { config: queueingConfig({ reviewer: "off-required" } as never), queue } } };
+}
+
+/** The board's nine named runs, with an After-merge line more on one of them, which no one is named to run. */
+function runsWithChecks(): RunFields[] {
+  const runs = boardRuns().slice(0, 9);
+  return runs.map((run, index) => (index === 5 ? { ...run, afterMerge: [{ line: "Read the release notes once the release is out, and tell the chairman", owner: null }] } : run));
 }
 
 /** A long unbroken line, which must wrap inside its disclosure at 390px. */

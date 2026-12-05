@@ -48,7 +48,7 @@ const base = (stateDir: string, over: Record<string, unknown> = {}) => ({ scope:
 const on = declared("on.json", '{ "outside.refusals": true }');
 const off = declared("off.json", '{ "outside.refusals": false }');
 
-// --- 1. the flag -----------------------------------------------------------------------------------------------------------------------
+// --- 1. the flag
 
 test("the flag is `outside.refusals`, and only the literal `true` in an object of booleans turns it on", () => {
   assert.equal(OUTSIDE_REFUSALS_FLAG, "outside.refusals");
@@ -70,7 +70,7 @@ test("OFF asks nothing, reads nothing and writes nothing, whatever the pull requ
   }
 });
 
-// --- 2. ON is shadow -------------------------------------------------------------------------------------------------------------------
+// --- 2. ON is shadow
 
 test("ON records the home's verdict beside the job's, with the reason line, and says which pull requests DISAGREE", () => {
   const stateDir = fresh();
@@ -107,7 +107,7 @@ test("ON BLOCKS NOTHING: the pass returns no list for the gate to act on, and wh
   assert.deepEqual([world.calls, world.rows.size, world.pulls.size], [[], 0, 0], "and the world it asked of was not touched");
 });
 
-// --- 3. the second actor ---------------------------------------------------------------------------------------------------------------
+// --- 3. the second actor
 
 test("a head already recorded is not asked again, and a push is", () => {
   const stateDir = fresh();
@@ -121,7 +121,7 @@ test("a head already recorded is not asked again, and a push is", () => {
   assert.equal(records(stateDir).length, 2);
 });
 
-// --- 4. who and when -------------------------------------------------------------------------------------------------------------------
+// --- 4. who and when
 
 test("only agent pull requests, and only once the job has settled at the head (a positive control beside every skip)", () => {
   const stateDir = fresh();

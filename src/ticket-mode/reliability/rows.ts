@@ -12,18 +12,6 @@ export type ReliabilityRow = Readonly<{ name: string; detail: string; warning: b
 
 const iso = (ms: number): string => new Date(ms).toISOString();
 
-/** Where a watch stands, in words. */
-function standing(watch: Watch): string {
-  const end = watch.spec !== null && watch.began !== undefined ? `, the window ends ${iso(watch.began + watch.spec.windowMs)}` : "";
-  switch (watch.state) {
-    case "open": return watch.reopens > 0 ? `reopened by the board ${watch.reopens === 1 ? "once" : `${watch.reopens} times`}, at work again` : "not closed yet";
-    case "watching": return watch.began === undefined ? "closed, waiting for its fix to be installed on this host" : `watched since ${iso(watch.began)}${end}`;
-    case "breached": return `breached at ${iso(watch.breach?.reading.at ?? 0)}, to be reopened by the board`;
-    case "reopened": return `reopened by the board at ${iso(watch.reopenedAt ?? 0)}, ${watch.commented === true && watch.queued === true ? "readings posted and queued" : "its comment or its place on the queue is still to do"}`;
-    case "held": return "held";
-  }
-}
-
 /** Whether a watch is listed: not held, and not a backfilled ticket this board has never seen closed (another board's tickets are not on this one's tracker). */
 const listed = (watch: Watch): boolean => watch.state !== "held" && !(watch.origin === "backfill" && watch.closedAt === undefined && watch.reopens === 0);
 
@@ -41,4 +29,16 @@ export function reliabilityRows(watches: readonly Watch[], figures: HealthFigure
     return { name, detail: `${watch.title}: ${saySpec(watch.spec)}; ${now}; ${standing(watch)}`, warning: over || owed,
       fix: over || owed ? "the board reopens a closed ticket whose figure does not hold; `GET /api/health` names the calls that hold the loop and the failing service" : null };
   });
+}
+
+/** Where a watch stands, in words. */
+function standing(watch: Watch): string {
+  const end = watch.spec !== null && watch.began !== undefined ? `, the window ends ${iso(watch.began + watch.spec.windowMs)}` : "";
+  switch (watch.state) {
+    case "open": return watch.reopens > 0 ? `reopened by the board ${watch.reopens === 1 ? "once" : `${watch.reopens} times`}, at work again` : "not closed yet";
+    case "watching": return watch.began === undefined ? "closed, waiting for its fix to be installed on this host" : `watched since ${iso(watch.began)}${end}`;
+    case "breached": return `breached at ${iso(watch.breach?.reading.at ?? 0)}, to be reopened by the board`;
+    case "reopened": return `reopened by the board at ${iso(watch.reopenedAt ?? 0)}, ${watch.commented === true && watch.queued === true ? "readings posted and queued" : "its comment or its place on the queue is still to do"}`;
+    case "held": return "held";
+  }
 }

@@ -9,7 +9,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { MERGED_READ_ATTEMPTS, readWithRetry, retryTransientOn } from "./close-rows-sweep.ts";
 
-// ---- done-when 2 and the 4xx clause, unit: the retry itself ------------------------------------------------------------------------------------
+// ---- done-when 2 and the 4xx clause, unit: the retry itself
 
 /** A read that answers `answers` in order (an Error throws, anything else returns); the last answer repeats. Counts its calls. */
 function sequenced(answers: (unknown | Error)[]) {
@@ -58,7 +58,7 @@ test("a failure that carries no HTTP status is not a transient 5xx and is not re
   assert.equal(calls(), 1);
 });
 
-// ---- done-when 3: the switch, shipped OFF ---------------------------------------------------------------------------------------------------
+// ---- done-when 3: the switch, shipped OFF
 
 test("done-when 3, the switch: `sweep.retryTransient` is OFF unless the CI environment says `1`", () => {
   assert.equal(retryTransientOn({}), false, "unset is OFF");

@@ -1148,27 +1148,6 @@ test("it names polling as the specific waste it is", () => {
     "a session must know that ending its turn is safe, or refusing to ask just becomes refusing to stop");
 });
 
-/**
- * A TRIPPED BREAKER MUST REACH A PERSON, NOT A JOURNAL.
- *
- * `MAX_DELIVERIES` is a circuit breaker and its reasoning is sound. What was missing is the half every
- * real breaker has: TRIPPING RAISES AN ALARM. This one wrote `STUCK <key>` to stderr and stopped.
- *
- * MEASURED 2026-09-21: two of `ceo`'s causes tripped, the tick printed `STUCK` every two minutes for
- * over half an hour, every session read idle, and the only thing that noticed was the chairman saying
- * "the AI agents have all stopped completely".
- */
-/**
- * The fake code host the escalation and the drop ask (A11-160, step 9): the rows of `numbers`, open and bare. The label and the comment are written to the world, and the `run` a caller hands is not
- * consulted, so a test says nothing of GitHub's own answers.
- */
-function forge(...numbers: number[]): FakeRowsWorld {
-  const host = createFakeCodeHost();
-  for (const number of numbers) host.rowsWorld.rows.set(number, fakeRow(host.rowsWorld, number));
-  substituteCodeHost(host);
-  return host.rowsWorld;
-}
-
 afterEach(() => forgetActivation());
 
 test("a stuck cause labels its row answer:ceo", () => {
@@ -1211,7 +1190,6 @@ test("a refused label is reported, never swallowed", () => {
   assert.deepEqual(world.rows.get(9)?.labels, []);
 });
 
-// ---------------------------------------------------------------------------------------------------
 // HANDOFFS -- THE AUTHORED ORDERS `prompt-session.ts` COULD NOT DELIVER (#1966).
 //
 // `deliver` above has handled a busy target since #912: the order is simply not recorded, and the next
@@ -1440,7 +1418,6 @@ test("an empty stdin is NOT a quiet tick while an order is queued", () => {
   assert.equal(nothingToDeliver([{ causeKey: "k" }], []), false);
 });
 
-// ---------------------------------------------------------------------------------------------------
 // A QUEUE THAT NEVER DRAINS TO A SESSION THAT IS NEVER IDLE (#2102).
 //
 // #1966 replaced "NOT PROMPTED, and that was the end of the order" with a queue, which was right. What
@@ -1862,7 +1839,6 @@ test("stale lines survive for what the delivery did NOT carry", () => {
   assert.match(lines, new RegExp(queued[15].id.replace(/\//g, "\\/")), "left behind: still announced");
 });
 
-// ---------------------------------------------------------------------------------------------------
 // THE TICK ITSELF, RUN AS A PROCESS.
 //
 // THE REVIEW BLOCKER THIS CLOSES (#2125 at `43f5e65e`): every assertion above drives `handoffBacklog`
@@ -1952,7 +1928,6 @@ test("A TICK THAT CANNOT REACH herdr STILL PRINTS THE BACKLOG -- the worst tick 
   assert.equal(ran.status, 2, "CANNOT_ASK");
 });
 
-// ---------------------------------------------------------------------------------------------------
 // #2226: THE ENGINEER POOL PICKS ON ELIGIBILITY AS WELL AS LIVENESS.
 //
 // Five `ready-row-unclaimed` deliveries went to two sessions `row-claim` then refused (B2), each a model
@@ -2096,6 +2071,27 @@ function holdsRowInBuild() {
   return world;
 }
 
+/**
+ * A TRIPPED BREAKER MUST REACH A PERSON, NOT A JOURNAL.
+ *
+ * `MAX_DELIVERIES` is a circuit breaker and its reasoning is sound. What was missing is the half every
+ * real breaker has: TRIPPING RAISES AN ALARM. This one wrote `STUCK <key>` to stderr and stopped.
+ *
+ * MEASURED 2026-09-21: two of `ceo`'s causes tripped, the tick printed `STUCK` every two minutes for
+ * over half an hour, every session read idle, and the only thing that noticed was the chairman saying
+ * "the AI agents have all stopped completely".
+ */
+/**
+ * The fake code host the escalation and the drop ask (A11-160, step 9): the rows of `numbers`, open and bare. The label and the comment are written to the world, and the `run` a caller hands is not
+ * consulted, so a test says nothing of GitHub's own answers.
+ */
+function forge(...numbers: number[]): FakeRowsWorld {
+  const host = createFakeCodeHost();
+  for (const number of numbers) host.rowsWorld.rows.set(number, fakeRow(host.rowsWorld, number));
+  substituteCodeHost(host);
+  return host.rowsWorld;
+}
+
 test("#2226: `deliver` handed the DEFAULT eligibility refuses the engineer that holds a row in build, says why, and records nothing", () => {
   holdsRowInBuild();
   const h = recordingHerdr();
@@ -2122,24 +2118,6 @@ const FAILED_CYCLE = `${JSON.stringify({ role: "worker-4", row: 2131, at: 1, cle
 
 const SESSIONS_JSON = ".agent-org/roles/sessions.json";
 
-/**
- * `wake.ts` and its local-import closure, copied under `copyRoot` with a `sessions.json` that MARKS `worker-judge`
- * DRAINED. The real file marks nobody since #2505 retired the standing three, and `wake.ts` reads the roster from
- * the project's checkout with no seam, so the drain's WIRING (`main` handing `deliver` the drain) can only be driven as a process
- * against a copy whose project is the copy. The roster is the real file plus the three standing engineers as they stood at `90b65b787`, before the
- * spare family -- the same fixture `wake-drain.test.ts` builds. Returns the copied entry and the environment that points it at the copy.
- */
-function copyWakeWithDrainedRoster(copyRoot: string): { entry: string; env: Record<string, string> } {
-  const copy = copyToolAndProject(WAKE_ENTRY, importClosure(WAKE_ENTRY), copyRoot);
-  const sessions = JSON.parse(readFileSync(join(HOME_CHECKOUT, SESSIONS_JSON), "utf8")) as { live: Record<string, unknown>[] };
-  const standing = ["worker-capture", "worker-judge", "worker-tooling"]
-    .map((name) => ({ name, role: "engineer", drain: true, brief: ".agent-org/roles/engineer.md" }));
-  sessions.live.splice(sessions.live.findIndex((e) => e.family !== undefined), 0, ...standing);
-  mkdirSync(join(copyRoot, dirname(SESSIONS_JSON)), { recursive: true });
-  writeFileSync(join(copyRoot, SESSIONS_JSON), JSON.stringify(sessions));
-  return copy;
-}
-
 function runPoolTick({ cycles = FAILED_CYCLE as string | null, drainedRoster = false } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "wake-pool-"));
   try {
@@ -2164,6 +2142,24 @@ function runPoolTick({ cycles = FAILED_CYCLE as string | null, drainedRoster = f
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+}
+
+/**
+ * `wake.ts` and its local-import closure, copied under `copyRoot` with a `sessions.json` that MARKS `worker-judge`
+ * DRAINED. The real file marks nobody since #2505 retired the standing three, and `wake.ts` reads the roster from
+ * the project's checkout with no seam, so the drain's WIRING (`main` handing `deliver` the drain) can only be driven as a process
+ * against a copy whose project is the copy. The roster is the real file plus the three standing engineers as they stood at `90b65b787`, before the
+ * spare family -- the same fixture `wake-drain.test.ts` builds. Returns the copied entry and the environment that points it at the copy.
+ */
+function copyWakeWithDrainedRoster(copyRoot: string): { entry: string; env: Record<string, string> } {
+  const copy = copyToolAndProject(WAKE_ENTRY, importClosure(WAKE_ENTRY), copyRoot);
+  const sessions = JSON.parse(readFileSync(join(HOME_CHECKOUT, SESSIONS_JSON), "utf8")) as { live: Record<string, unknown>[] };
+  const standing = ["worker-capture", "worker-judge", "worker-tooling"]
+    .map((name) => ({ name, role: "engineer", drain: true, brief: ".agent-org/roles/engineer.md" }));
+  sessions.live.splice(sessions.live.findIndex((e) => e.family !== undefined), 0, ...standing);
+  mkdirSync(join(copyRoot, dirname(SESSIONS_JSON)), { recursive: true });
+  writeFileSync(join(copyRoot, SESSIONS_JSON), JSON.stringify(sessions));
+  return copy;
 }
 
 test("#2226 (4): THE TICK with a `gh` that cannot answer still offers the order", () => {

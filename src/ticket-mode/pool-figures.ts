@@ -51,16 +51,16 @@ export function noteRunStarted({ fillState, now }: Pick<PoolContext, "fillState"
   fillState.lastStartAt = now();
 }
 
-/** The queued entries a pass would start now: the ones `nextStarts` lets start, whose blockers and plan paths are known and not too old (A11-364). */
-export function startableNow(ctx: Pick<PoolContext, "store" | "deps" | "now">): number {
-  const { load, cores } = (ctx.deps.load ?? (() => ({ load: loadavg()[0], cores: availableParallelism() })))();
-  return nextStarts(ctx.store.get(), load, cores, ctx.now()).length;
-}
-
 /** The figures the pool gives `/api/health`: the runs (the latest start, who could start, the free slots, and how long a hold has stood) and the passes. */
 export function poolFigures(ctx: Pick<PoolContext, "store" | "deps" | "fillState" | "now">): PoolFigures {
   const now = ctx.now();
   const { holding, holdingSince, lastStartAt } = ctx.fillState;
   const holdingForMs = holdingSince === null ? null : Math.max(0, now - holdingSince);
   return { runs: { ...runFiguresOf(ctx.store.get(), startableNow(ctx), holding, lastStartAt, now), holdingForMs }, fill: fillFiguresOf(ctx.fillState, now) };
+}
+
+/** The queued entries a pass would start now: the ones `nextStarts` lets start, whose blockers and plan paths are known and not too old (A11-364). */
+export function startableNow(ctx: Pick<PoolContext, "store" | "deps" | "now">): number {
+  const { load, cores } = (ctx.deps.load ?? (() => ({ load: loadavg()[0], cores: availableParallelism() })))();
+  return nextStarts(ctx.store.get(), load, cores, ctx.now()).length;
 }

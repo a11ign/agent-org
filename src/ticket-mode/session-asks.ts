@@ -29,23 +29,6 @@ export type SessionAsksView = Readonly<{ at: number; asks: readonly SessionAsk[]
 /** The route a waiting run's result is posted to: `/api/session-asks/<KEY>/answer`. PURE. */
 export const answerRouteOf = (key: string): string => `/api/session-asks/${key}/answer`;
 
-/**
- * The asks the runs of `queue` make of the session that it has not answered, oldest first. `?since` does not filter them: `sentAt` is when the worker wrote its outcome, which can be earlier than a read the board had not yet
- * seen it at, so a read since then would never list the ask; every open ask is listed until it is answered. PURE.
- */
-export function waitingRunAsks(queue: Queue, answers: AnswersFile): WaitingRunAsk[] {
-  return unansweredRuns(queue, answers).sort((a, b) => a.at - b.at)
-    .map((run) => ({ kind: "waiting-run", key: run.key, url: run.url, pullRequests: run.pullRequests, ask: run.ask, sentAt: run.at, answer: answerRouteOf(run.key) }));
-}
-
-/** The `since` a read names, or undefined for none. One that is not a time THROWS, which the board answers with 400 and the sentence. */
-function sinceOf(query: URLSearchParams): number | undefined {
-  const since = query.get("since");
-  if (since === null) return undefined;
-  if (!/^\d+$/.test(since)) throw new Error("since must be the `at` of an earlier read, in milliseconds");
-  return Number(since);
-}
-
 /** What the route needs of the board: where its state is, and its clock. */
 export type SessionAsksBoard = Readonly<{ stateDir: string; now: () => number; queue: () => Queue }>;
 
@@ -60,4 +43,21 @@ export function sessionAsksRoute(board: SessionAsksBoard, method: string, path: 
   // A queue with no run waiting on the session never reads the answers file.
   const waiting = waitingRuns(board.queue()).length === 0 ? [] : waitingRunAsks(board.queue(), loadAnswers(sessionAnswersPath(board.stateDir)));
   return [200, { at, asks: waiting }];
+}
+
+/** The `since` a read names, or undefined for none. One that is not a time THROWS, which the board answers with 400 and the sentence. */
+function sinceOf(query: URLSearchParams): number | undefined {
+  const since = query.get("since");
+  if (since === null) return undefined;
+  if (!/^\d+$/.test(since)) throw new Error("since must be the `at` of an earlier read, in milliseconds");
+  return Number(since);
+}
+
+/**
+ * The asks the runs of `queue` make of the session that it has not answered, oldest first. `?since` does not filter them: `sentAt` is when the worker wrote its outcome, which can be earlier than a read the board had not yet
+ * seen it at, so a read since then would never list the ask; every open ask is listed until it is answered. PURE.
+ */
+export function waitingRunAsks(queue: Queue, answers: AnswersFile): WaitingRunAsk[] {
+  return unansweredRuns(queue, answers).sort((a, b) => a.at - b.at)
+    .map((run) => ({ kind: "waiting-run", key: run.key, url: run.url, pullRequests: run.pullRequests, ask: run.ask, sentAt: run.at, answer: answerRouteOf(run.key) }));
 }

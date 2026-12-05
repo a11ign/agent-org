@@ -12,78 +12,8 @@ import { agentOrgHome } from "./paths.ts";
 import { currentLink, versionNameOf } from "./tool-versions.ts";
 import { writeAtomic } from "./write-atomic.ts";
 
-/** The unit `name` would be written as when the tool runs through `entry`, or null when this version or machine cannot run it. */
-function wanted(name: (typeof SERVICE_NAMES)[number], services: ServiceDeps): Unit | null {
-  try {
-    return unitFor(name, services);
-  } catch (err) {
-    if (err instanceof ServiceRefusal) return null;
-    throw err;
-  }
-}
-
 /** A unit that was rewritten, with the name of the service it runs. */
 type Rewritten = Readonly<{ name: ServiceName; unit: Unit }>;
-
-/** Rewrite each registered unit whose text differs from what it would be now. @returns the units rewritten */
-function rewriteUnits(services: ServiceDeps): Rewritten[] {
-  const changed: Rewritten[] = [];
-  for (const name of SERVICE_NAMES) {
-    const unit = wanted(name, services);
-    // herdr's unit is registered here too (written, not enabled or started): the instance's unit `Want=`s it and `ensureSession` starts it, so a herdr that dies or a machine that reboots never has the
-    // instance spawn a server inside its own cgroup. Starting it is `agent-org start herdr`'s, which refuses to start beside a server that runs outside it.
-    if (unit === null || (!services.exists(unit.path) && name !== "herdr")) continue;
-    const files = [{ path: unit.path, text: unit.text }, ...(unit.companion === null ? [] : [unit.companion])];
-    const stale = files.filter((file) => services.read(file.path) !== file.text);
-    if (stale.length === 0) continue;
-    for (const file of stale) services.write(file.path, file.text);
-    changed.push({ name, unit });
-  }
-  return changed;
-}
-
-/** Whether the host file declares a `primary` project: an org host, whose tool is a checkout that `update-tool` moves. */
-function declaresProject(hostPath: string): boolean {
-  try {
-    return Object.hasOwn(JSON.parse(readFileSync(hostPath, "utf8")) as object, "primary");
-  } catch {
-    return false;
-  }
-}
-
-/** Replace each spelling of `oldRoot` (as given, and real-pathed) in `text` with `entry`. */
-function pointAt(text: string, oldRoot: string, entry: string): string {
-  const spellings = new Set([oldRoot]);
-  try {
-    spellings.add(realpathSync(oldRoot));
-  } catch {
-    // an old checkout that is gone is named by the spelling the file has
-  }
-  return [...spellings].reduce((rewritten, spelling) => rewritten.replaceAll(spelling, entry), text);
-}
-
-/**
- * A launchd job holds the plist it was loaded with, so each rewritten job that is loaded is loaded again from the new one (A11-266): left alone, it would keep running the checkout or the folder it was
- * loaded for, and an auto-update job on old code does the updates. The auto-update job that is running THIS update is not booted out, because that kills the update in flight: it is said on `warn`
- * instead, and `agent-org start auto-update` loads it. A job launchd refuses to load again is said on `warn` too, and the others go on. @returns the lines to say
- */
-function reloadLaunchdJobs(changed: readonly Rewritten[], { env, services, warn }: { env: NodeJS.ProcessEnv; services: ServiceDeps; warn: (line: string) => void }): string[] {
-  const lines: string[] = [];
-  for (const { name, unit } of changed) {
-    if (unit.id === env.XPC_SERVICE_NAME) {
-      // The plist on disk is now current, so a later update finds nothing to rewrite and loads nothing: only `agent-org start` loads this job again.
-      warn(`agent-org update: ${unit.id} is the job running this update, so it was not loaded again and still runs the code it was loaded with. Run \`agent-org start ${name}\` to load the plist just written.`);
-      continue;
-    }
-    try {
-      if (reloadRewrittenLaunchd(name, unit, services)) lines.push(`loaded ${unit.id} again from its new plist`);
-    } catch (err) {
-      // A job launchd would not load again must not stop the update half-done: the refusal names the command that fixes it by hand.
-      warn(`agent-org update: ${unit.id} was not loaded again: ${(err as Error).message}`);
-    }
-  }
-  return lines;
-}
 
 /**
  * Point the units, the launcher and the host file's `tool` at `<tool>/current`. @returns one line per thing rewritten; none when everything already names `current`. A systemd manager is told to reload,
@@ -113,6 +43,65 @@ export function migrateInstall({ oldRoot, tool, home, env, services, hostPath, b
   return lines;
 }
 
+/**
+ * A launchd job holds the plist it was loaded with, so each rewritten job that is loaded is loaded again from the new one (A11-266): left alone, it would keep running the checkout or the folder it was
+ * loaded for, and an auto-update job on old code does the updates. The auto-update job that is running THIS update is not booted out, because that kills the update in flight: it is said on `warn`
+ * instead, and `agent-org start auto-update` loads it. A job launchd refuses to load again is said on `warn` too, and the others go on. @returns the lines to say
+ */
+function reloadLaunchdJobs(changed: readonly Rewritten[], { env, services, warn }: { env: NodeJS.ProcessEnv; services: ServiceDeps; warn: (line: string) => void }): string[] {
+  const lines: string[] = [];
+  for (const { name, unit } of changed) {
+    if (unit.id === env.XPC_SERVICE_NAME) {
+      // The plist on disk is now current, so a later update finds nothing to rewrite and loads nothing: only `agent-org start` loads this job again.
+      warn(`agent-org update: ${unit.id} is the job running this update, so it was not loaded again and still runs the code it was loaded with. Run \`agent-org start ${name}\` to load the plist just written.`);
+      continue;
+    }
+    try {
+      if (reloadRewrittenLaunchd(name, unit, services)) lines.push(`loaded ${unit.id} again from its new plist`);
+    } catch (err) {
+      // A job launchd would not load again must not stop the update half-done: the refusal names the command that fixes it by hand.
+      warn(`agent-org update: ${unit.id} was not loaded again: ${(err as Error).message}`);
+    }
+  }
+  return lines;
+}
+
+/** Whether the host file declares a `primary` project: an org host, whose tool is a checkout that `update-tool` moves. */
+function declaresProject(hostPath: string): boolean {
+  try {
+    return Object.hasOwn(JSON.parse(readFileSync(hostPath, "utf8")) as object, "primary");
+  } catch {
+    return false;
+  }
+}
+
+/** Rewrite each registered unit whose text differs from what it would be now. @returns the units rewritten */
+function rewriteUnits(services: ServiceDeps): Rewritten[] {
+  const changed: Rewritten[] = [];
+  for (const name of SERVICE_NAMES) {
+    const unit = wanted(name, services);
+    // herdr's unit is registered here too (written, not enabled or started): the instance's unit `Want=`s it and `ensureSession` starts it, so a herdr that dies or a machine that reboots never has the
+    // instance spawn a server inside its own cgroup. Starting it is `agent-org start herdr`'s, which refuses to start beside a server that runs outside it.
+    if (unit === null || (!services.exists(unit.path) && name !== "herdr")) continue;
+    const files = [{ path: unit.path, text: unit.text }, ...(unit.companion === null ? [] : [unit.companion])];
+    const stale = files.filter((file) => services.read(file.path) !== file.text);
+    if (stale.length === 0) continue;
+    for (const file of stale) services.write(file.path, file.text);
+    changed.push({ name, unit });
+  }
+  return changed;
+}
+
+/** The unit `name` would be written as when the tool runs through `entry`, or null when this version or machine cannot run it. */
+function wanted(name: (typeof SERVICE_NAMES)[number], services: ServiceDeps): Unit | null {
+  try {
+    return unitFor(name, services);
+  } catch (err) {
+    if (err instanceof ServiceRefusal) return null;
+    throw err;
+  }
+}
+
 /** Replace `oldRoot` with `entry` in the file at `path`, keeping its mode. False when there is no such file or it does not name `oldRoot`. */
 function rewriteFile(path: string, oldRoot: string, entry: string, modeOf: (path: string) => number): boolean {
   if (!existsSync(path)) return false;
@@ -121,6 +110,17 @@ function rewriteFile(path: string, oldRoot: string, entry: string, modeOf: (path
   if (next === text) return false;
   writeAtomic(path, next, modeOf(path));
   return true;
+}
+
+/** Replace each spelling of `oldRoot` (as given, and real-pathed) in `text` with `entry`. */
+function pointAt(text: string, oldRoot: string, entry: string): string {
+  const spellings = new Set([oldRoot]);
+  try {
+    spellings.add(realpathSync(oldRoot));
+  } catch {
+    // an old checkout that is gone is named by the spelling the file has
+  }
+  return [...spellings].reduce((rewritten, spelling) => rewritten.replaceAll(spelling, entry), text);
 }
 
 /** The host file's top-level `"tool": "<oldRoot>"`, set to `entry` in the text as it is written (the file's formatting is kept). False when the file names another tool or none. */

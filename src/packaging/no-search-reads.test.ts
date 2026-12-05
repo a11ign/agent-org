@@ -73,7 +73,7 @@ function trackerHolding(...held: { number: number; file: string; labels?: string
 const ROOT = new Set(["src"]);
 afterEach(() => forgetActivation());
 
-// --- 1. behaviour: what the claim and the gate DECIDE from the rows the code host gives them ------------------------------------------------------
+// --- 1. behaviour: what the claim and the gate DECIDE from the rows the code host gives them
 
 test("POSITIVE CONTROL: the claim reads who holds what from the code host's rows -- the file each holds and what blocks it (that the read is no search is the plugin's: rows-by-label.test.ts)", () => {
   trackerHolding({ number: 5032, file: "src/work-gate.ts" }, { number: 948, file: "src/queue-table.ts" }, { number: 77, file: "src/other.ts", labels: ["ready"] });
@@ -95,7 +95,7 @@ test("NEGATIVE CONTROL: a read that fails is `null`, never `[]` -- and a tracker
   assert.deepEqual(lookupClaimedRegions({ repo: TRACKER, rootFiles: ROOT }), [], "control: nobody holding a file IS `[]` when the read succeeded -- the two answers are different values");
 });
 
-// --- 3. the source guard ------------------------------------------------------------------------------------------------------------
+// --- 3. the source guard
 
 /** The flags `gh issue list` / `gh pr list` turn into a SEARCH (#5050 adds the author and assignee the row names: `pr list --author` is one, and neither is needed by a read here). */
 const SEARCH_FLAGS = new Set(["--label", "-l", "--search", "-S", "--author", "-A", "--assignee", "-a"]);
@@ -182,7 +182,7 @@ test("POSITIVE CONTROL (source): the guard sees a fixture that lists with `--lab
     "and a label on a WRITE is not a read: the guard names the list shape, not the flag");
 });
 
-// --- 4. the gate's lists, behaviour -------------------------------------------------------------------------------------------------
+// --- 4. the gate's lists, behaviour
 
 /** The `run` a gate reader is handed when the code host acts on its own rows: a call to it would be a call to a `gh` nobody has. */
 const noGh = (args: string[]): string => { throw new Error(`no gh is run here: ${args.join(" ")}`); };
@@ -223,7 +223,7 @@ test("NEGATIVE CONTROL: a gate list read that FAILS is `null`, never `[]` -- for
   }
 });
 
-// --- the fold, at the edge of one connection page --------------------------------------------------------------------------------------
+// --- the fold, at the edge of one connection page
 // A11-160 (step 9): LEFT ON A STUBBED `run` -- the first wave's fold (`foldIntoOpenRows`, `answerFromOpenRows` in `work-gate/reads/read-memo-and-exit.ts`) is CORE'S EXECUTOR: it reads the by-label call's argument list and
 // re-renders the open list's JSON as the connection's answer, so the case can only be reached by feeding it GitHub's wire format. The fake code host's reads carry no argument list to fold.
 
@@ -264,7 +264,7 @@ test("a label with MORE rows than one page of the connection is NOT answered fro
   assert.ok(sent.some((args) => readsRowsByLabel(args)?.label === "backlog"), "the connection WAS asked, because the open list cannot say there is no second page");
 });
 
-// --- 7. (#5076) the twelve other readers, and the reader that serves a window ----------------------------------------------------------------------------------
+// --- 7. (#5076) the twelve other readers, and the reader that serves a window
 
 /** The twelve files of the table in #5074 that are neither the gate's nor `wake.ts`'s or `row-file.ts`'s. `fleet-gated-nightly.ts` lists through `work-gate.ts`'s selector and is its own row. */
 const TWELVE = ["ready-label-audit.ts", "untiered-ready-rows.ts", "board-snapshot.ts", "board-data.ts", "close-rows-sweep.ts", "close-rows-for-merged-pr.ts", "hand-fix-ledger.ts",

@@ -2,15 +2,6 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import { useState } from "react";
 import { useModalFocus } from "./use-modal-focus.ts";
 
-function Dialog({ close }: Readonly<{ close: () => void }>) {
-  const { dialog, onKeyDown } = useModalFocus(close);
-  return (
-    <div ref={dialog} tabIndex={-1} role="dialog" aria-label="Asked" onKeyDown={onKeyDown}>
-      <button type="button">Inside</button>
-    </div>
-  );
-}
-
 /** A button that asks the instance before it opens its dialog, as Review changes does: it is disabled while it waits, which drops the focus to the page. */
 function Asker({ answer }: Readonly<{ answer: Promise<void> }>) {
   const [phase, setPhase] = useState<"idle" | "asking" | "open">("idle");
@@ -26,6 +17,15 @@ function Asker({ answer }: Readonly<{ answer: Promise<void> }>) {
       <button type="button" disabled={phase === "asking"} onClick={() => void ask()}>Ask</button>
       {phase === "open" ? <Dialog close={() => setPhase("idle")} /> : null}
     </>
+  );
+}
+
+function Dialog({ close }: Readonly<{ close: () => void }>) {
+  const { dialog, onKeyDown } = useModalFocus(close);
+  return (
+    <div ref={dialog} tabIndex={-1} role="dialog" aria-label="Asked" onKeyDown={onKeyDown}>
+      <button type="button">Inside</button>
+    </div>
   );
 }
 

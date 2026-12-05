@@ -87,7 +87,7 @@ test("#3096 (1) the PREVIOUS window is held to the bound too, because the trend 
   assert.equal(clean.trend, "rising");
 });
 
-// --- (2) a base that is not main's head ---------------------------------------------------------------------------
+// --- (2) a base that is not main's head
 
 const LOCAL = "1".repeat(40);
 const LIVE = "2".repeat(40);
@@ -121,7 +121,7 @@ test("#3096 (2) POSITIVE CONTROL: a base that IS the live head reads, an empty w
   assert.doesNotThrow(() => assertBaseIsLive({ ...seams(LOCAL), base: "origin/main" }));
 });
 
-// --- (3) the report's number and verdict --------------------------------------------------------------------------
+// --- (3) the report's number and verdict
 
 const noOtherReads = { merged: null, openPrs: null, journal: null, ledger: null, turns: null };
 
@@ -143,7 +143,7 @@ test("#3096 (3) the retro's `handFixes` is null, and its verdict `unknown`, for 
   assert.equal(compareReadings(numbers, yesterday as never).find((r) => r.id === "handFixes")?.verdict, "worse");
 });
 
-// --- (4) the thrown read is unchanged -----------------------------------------------------------------------------
+// --- (4) the thrown read is unchanged
 
 test("#3096 (4) POSITIVE CONTROL: a thrown read is still `unknown` with its first line as `why`, as before", () => {
   const reading = readLedger({ read: () => { throw new Error("gh: HTTP 403 rate limit exceeded\nsecond line"); }, now: NOW });

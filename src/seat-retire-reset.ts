@@ -11,14 +11,14 @@
 import { reviewerInstance } from "./review-attribution.ts";
 import { listingIsComplete } from "./herdr-agents.ts";
 
-/** The seat a cause is addressed to: the first `/` segment of its key (`reviewer-5446/draft-awaiting-verdict/pr-5446/1aa82fa1`). */
-export function seatOfCause(causeKey: string): string {
-  return causeKey.split("/")[0];
-}
-
 /** The causes of `session` that have a run in the counts -- the ones its retirement ends. */
 export function seatRunKeys(session: string, counts: ReadonlyMap<string, number>): string[] {
   return [...counts].filter(([key, n]) => n > 0 && seatOfCause(key) === session).map(([key]) => key);
+}
+
+/** The seat a cause is addressed to: the first `/` segment of its key (`reviewer-5446/draft-awaiting-verdict/pr-5446/1aa82fa1`). */
+export function seatOfCause(causeKey: string): string {
+  return causeKey.split("/")[0];
 }
 
 /**

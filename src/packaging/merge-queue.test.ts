@@ -137,7 +137,7 @@ test("a missing commits array on a clean compare does not crash — ahead_by 0 n
   assert.deepEqual(result.commits, []);
 });
 
-// --- #1482: the ENTRY POINT, driven on the fake code host ------------------------------------------------------------
+// --- #1482: the ENTRY POINT, driven on the fake code host
 //
 // worker-judge's #1399 sweep: the merge lands, then the local orphaned-branch log write throws, and Node exited 1 -- this
 // script's "NOT mergeable" -- for a PR that merged. These drive `runMergeQueue`, the path `--merge` runs. What the dispatcher asks of
@@ -147,34 +147,9 @@ test("a missing commits array on a clean compare does not crash — ahead_by 0 n
 
 type Seed = { prs?: object[]; compare?: { ahead_by?: number; commits?: { sha: string; commit?: { message?: string } }[] } | Error };
 
-/** The fake code host with the open pull requests seeded, the way GitHub would list them for the queue. */
-function queueWorld({ prs = [PR77], compare }: Seed = {}) {
-  const host = createFakeCodeHost();
-  const world = host.rowsWorld;
-  for (const given of prs as Array<ReturnType<typeof pr> & { title?: string; headRefName: string }>) {
-    world.pulls.set(given.number, { number: given.number, body: "", headRefName: given.headRefName, labels: [], isDraft: given.isDraft, armed: false, merged: false, mergedAt: null,
-      createdAt: "2026-09-07T00:00:00Z", comments: [], title: given.title, mergeable: given.mergeable, mergeStateStatus: given.mergeStateStatus, rollup: given.statusCheckRollup });
-  }
-  if (compare !== undefined) world.compare.set("agent/x-77", compare);
-  substituteCodeHost(host);
-  return world;
-}
-
 const PR77 = { ...pr({ number: 77 }), title: "a row", headRefName: "agent/x-77" };
 
 afterEach(() => forgetActivation());
-
-/** Runs `--merge 77` through the entry point, capturing its output, errors and log appends. */
-function queue({ appendFails = false } = {}) {
-  const out: string[] = [];
-  const err: string[] = [];
-  const appended: string[] = [];
-  const code = runMergeQueue({ argv: ["node", "merge-queue.ts", "--merge", "77"],
-    logPath: () => "/tmp/orphaned-branch-log.jsonl",
-    append: (_path: string, data: string) => { if (appendFails) throw new Error("EROFS: read-only file system"); appended.push(data); },
-    out: (text: string) => { out.push(text); }, err: (text: string) => { err.push(text); } });
-  return { code, out: out.join(""), err: err.join(""), appended };
-}
 
 const mergeCall = (calls: string[]) => calls.findIndex((c) => c.startsWith("mergeQueuedPull"));
 const deleteCall = (calls: string[]) => calls.findIndex((c) => c.startsWith("deleteBranchOf"));
@@ -208,6 +183,31 @@ function queueRefusing(operation: string, failure: Error, seed: Seed = {}) {
   const world = queueWorld(seed);
   world.failures.set(operation, failure);
   return { world, ...queue() };
+}
+
+/** Runs `--merge 77` through the entry point, capturing its output, errors and log appends. */
+function queue({ appendFails = false } = {}) {
+  const out: string[] = [];
+  const err: string[] = [];
+  const appended: string[] = [];
+  const code = runMergeQueue({ argv: ["node", "merge-queue.ts", "--merge", "77"],
+    logPath: () => "/tmp/orphaned-branch-log.jsonl",
+    append: (_path: string, data: string) => { if (appendFails) throw new Error("EROFS: read-only file system"); appended.push(data); },
+    out: (text: string) => { out.push(text); }, err: (text: string) => { err.push(text); } });
+  return { code, out: out.join(""), err: err.join(""), appended };
+}
+
+/** The fake code host with the open pull requests seeded, the way GitHub would list them for the queue. */
+function queueWorld({ prs = [PR77], compare }: Seed = {}) {
+  const host = createFakeCodeHost();
+  const world = host.rowsWorld;
+  for (const given of prs as Array<ReturnType<typeof pr> & { title?: string; headRefName: string }>) {
+    world.pulls.set(given.number, { number: given.number, body: "", headRefName: given.headRefName, labels: [], isDraft: given.isDraft, armed: false, merged: false, mergedAt: null,
+      createdAt: "2026-09-07T00:00:00Z", comments: [], title: given.title, mergeable: given.mergeable, mergeStateStatus: given.mergeStateStatus, rollup: given.statusCheckRollup });
+  }
+  if (compare !== undefined) world.compare.set("agent/x-77", compare);
+  substituteCodeHost(host);
+  return world;
 }
 
 test("#1482 CONTROL: a queue that cannot be read exits CANNOT_TELL, and nothing is merged -- whether gh refused or its answer could not be parsed at all (A11-160: never an uncaught throw that exits as NOT_MERGEABLE)", () => {

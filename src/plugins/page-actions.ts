@@ -31,11 +31,6 @@ export function actionRequestOf(body: Readonly<Record<string, unknown>>): Action
   return { action: action as PageAction, name, base, confirmed: confirmed === true };
 }
 
-/** Whether the action needs the person's confirmation first: an uninstall always, and an install that replaces another plugin. */
-function needsConfirmation({ action, name }: ActionRequest, context: PlanContext): boolean {
-  return action === "uninstall" || (action === "install" && replacementOf(name, context) !== null);
-}
-
 /** Does what the request asks. REFUSES, with the CLI's sentence and nothing written, what the CLI refuses, an action not confirmed that needs it, and a file that changed since the page read it. */
 export async function runAction(request: ActionRequest, deps: PluginCliDeps): Promise<ActionDone> {
   const context = await planContextOf(deps);
@@ -45,4 +40,9 @@ export async function runAction(request: ActionRequest, deps: PluginCliDeps): Pr
   }
   const { inForce, backup } = await writePlan(plan, { ...deps, log: () => undefined }, [], request.base);
   return { said: plan.said, changed: plan.changes.length > 0, inForce, backup };
+}
+
+/** Whether the action needs the person's confirmation first: an uninstall always, and an install that replaces another plugin. */
+function needsConfirmation({ action, name }: ActionRequest, context: PlanContext): boolean {
+  return action === "uninstall" || (action === "install" && replacementOf(name, context) !== null);
 }

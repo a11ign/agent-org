@@ -76,40 +76,6 @@ export function laneBacklogOrders(promotableRows: any[], readyRows: any[]) {
 }
 
 /**
- * THE REST OF THIS OWNER'S QUEUE, NAMED IN EVERY ORDER -- because a session gets ONE ORDER PER TICK.
- *
- * `wake.ts`'s `deliver` marks a session `working` the moment it is prompted, so a second order in the
- * same tick is refused -- "you cannot type two prompts into a live terminal" is correct and is not going
- * to change. Before 2026-09-20 that cost nothing, because this cause emitted ONE order per owner naming
- * up to eight rows: a session got its whole queue in one prompt and could work several in one turn.
- *
- * #1799's fix re-keyed the cause PER ROW so a standing judgment stopped being re-litigated whenever an
- * unrelated row moved. That was right. THE IMPLEMENTATION SERIALISED THE OWNER'S QUEUE: one order per
- * row, one delivered per tick, and each of the others then deduped for the two-hour judgment TTL.
- *
- * MEASURED 2026-09-21, and the chairman is the one who noticed: `orchestrator` spent the day reasoning
- * correctly about #1768's capture window -- a row that cannot move for TWELVE HOURS -- while #1663,
- * #1042, #914 and #1830 sat with nothing stopping them and ten workers idle. Its answers were sound
- * every time; it was never told the others existed in the same breath.
- *
- * SO THE KEY STAYS PER ROW AND THE PROMPT CARRIES THE SET. Both properties, neither traded: the ledger
- * still dedupes one row's judgment without touching another's, and one turn can still clear several.
- */
-function alsoOwned(mine: any[], current: any) {
-  const others = mine.filter((r: any) => r.number !== current.number);
-  if (others.length === 0) return "";
-  const named = others.slice(0, MAX_ROW_ORDERS_PER_TICK)
-    .map((r: any) => subjectMention(r)).join(", ");
-  return `YOU ALSO OWN ${others.length} OTHER ACTIONABLE ROW(S): ${named}`
-    + `${others.length > MAX_ROW_ORDERS_PER_TICK ? ", ..." : ""}.\n`
-    + `IF #${current.number} CANNOT MOVE RIGHT NOW -- it waits on a clock, a capture window, or a `
-    + "decision you do not own -- DO NOT END YOUR TURN THERE. Record why on it, then take the next row "
-    + "on that list and work that instead. YOU GET ONE ORDER PER TICK, so the others are not coming in a "
-    + "minute: each is deduped for two hours once offered, and the fleet or the queue sits idle "
-    + "meanwhile. Working several of them in one turn is the intended use, not an overreach.";
-}
-
-/**
  * The orders a lane owner's backlog deserves -- ONE PER ROW, keyed on the row.
  *
  * KEYED PER ROW BECAUSE A STANDING JUDGMENT IS ABOUT A ROW, NOT ABOUT A COUNT. This used to emit one
@@ -161,34 +127,42 @@ function backlogOrders(owner: string | readonly string[], mine: any[]) {
   })));
 }
 
+/**
+ * THE REST OF THIS OWNER'S QUEUE, NAMED IN EVERY ORDER -- because a session gets ONE ORDER PER TICK.
+ *
+ * `wake.ts`'s `deliver` marks a session `working` the moment it is prompted, so a second order in the
+ * same tick is refused -- "you cannot type two prompts into a live terminal" is correct and is not going
+ * to change. Before 2026-09-20 that cost nothing, because this cause emitted ONE order per owner naming
+ * up to eight rows: a session got its whole queue in one prompt and could work several in one turn.
+ *
+ * #1799's fix re-keyed the cause PER ROW so a standing judgment stopped being re-litigated whenever an
+ * unrelated row moved. That was right. THE IMPLEMENTATION SERIALISED THE OWNER'S QUEUE: one order per
+ * row, one delivered per tick, and each of the others then deduped for the two-hour judgment TTL.
+ *
+ * MEASURED 2026-09-21, and the chairman is the one who noticed: `orchestrator` spent the day reasoning
+ * correctly about #1768's capture window -- a row that cannot move for TWELVE HOURS -- while #1663,
+ * #1042, #914 and #1830 sat with nothing stopping them and ten workers idle. Its answers were sound
+ * every time; it was never told the others existed in the same breath.
+ *
+ * SO THE KEY STAYS PER ROW AND THE PROMPT CARRIES THE SET. Both properties, neither traded: the ledger
+ * still dedupes one row's judgment without touching another's, and one turn can still clear several.
+ */
+function alsoOwned(mine: any[], current: any) {
+  const others = mine.filter((r: any) => r.number !== current.number);
+  if (others.length === 0) return "";
+  const named = others.slice(0, MAX_ROW_ORDERS_PER_TICK)
+    .map((r: any) => subjectMention(r)).join(", ");
+  return `YOU ALSO OWN ${others.length} OTHER ACTIONABLE ROW(S): ${named}`
+    + `${others.length > MAX_ROW_ORDERS_PER_TICK ? ", ..." : ""}.\n`
+    + `IF #${current.number} CANNOT MOVE RIGHT NOW -- it waits on a clock, a capture window, or a `
+    + "decision you do not own -- DO NOT END YOUR TURN THERE. Record why on it, then take the next row "
+    + "on that list and work that instead. YOU GET ONE ORDER PER TICK, so the others are not coming in a "
+    + "minute: each is deduped for two hours once offered, and the fleet or the queue sits idle "
+    + "meanwhile. Working several of them in one turn is the intended use, not an overreach.";
+}
+
 /** The chairman reminder's grid: one window opens at each multiple of this since the epoch (the UTC day). */
 export const CHAIRMAN_REMINDER_PERIOD_MS = 24 * HOUR_MS;
-
-/**
- * PURE. The UTC day the chairman reminder is open in at `nowMs`, or `null` outside its window -- #2989.
- *
- * WHY THE KEY IS THE CALENDAR DAY AND NOT AN AGE READ OFF THE ROWS. The order used to key on
- * `daysSince(oldest updatedAt)`, and `ceo` answers it by COMMENTING on the rows, which writes `updatedAt`: the
- * age read 0 for ever, the key never moved, `wake` re-delivered it every `JUDGMENT_TTL_MS` until
- * `MAX_DELIVERIES`, and then the tick printed `STUCK ceo/chairman-blocked/0` on every run (31 ticks in an hour;
- * 89 by the time an engineer picked the row up). A discriminator derived from a field the ANSWER writes cannot
- * advance, so the cap was reached by the answerer's own diligence. The label's own time would fix that but costs
- * a timeline read per row; the grid costs nothing and is not written by anybody.
- *
- * A DAILY KEY ALONE WOULD NOT HAVE BEEN ENOUGH: `wake` re-delivers an unchanged key every two hours, so one day's
- * key reaches the cap of six in ten hours and is `STUCK` for the other fourteen. So the order is emitted only
- * inside a window exactly `PROMOTION_ASK_WINDOW_MS` (= `JUDGMENT_TTL_MS`) long at the start of each day --
- * `promotionAskWindow`'s mechanism (#2286): one delivery per window with no state kept, and the cause going
- * unemitted between windows is what lets the ledger write its `RESET`. A window whose order was never
- * delivered is retried every tick until it closes, then not until tomorrow: the stated cost.
- *
- *  @returns `day` is whole days since the epoch
- */
-export function chairmanReminderWindow(nowMs: number): { day: number; } | null {
-  const day = Math.floor(Math.max(0, nowMs) / CHAIRMAN_REMINDER_PERIOD_MS);
-  const opened = day * CHAIRMAN_REMINDER_PERIOD_MS;
-  return nowMs - opened >= PROMOTION_ASK_WINDOW_MS ? null : { day };
-}
 
 /**
  * The one order for work only the chairman can do, or none.
@@ -228,6 +202,32 @@ export function chairmanOrders(chairmanBlocked: any[], nowMs: number = Date.now(
       + "count meaningless, which is how the last escalation went four days unread.",
     causeKey: `ceo/chairman-blocked/day-${open.day}`,
   }];
+}
+
+/**
+ * PURE. The UTC day the chairman reminder is open in at `nowMs`, or `null` outside its window -- #2989.
+ *
+ * WHY THE KEY IS THE CALENDAR DAY AND NOT AN AGE READ OFF THE ROWS. The order used to key on
+ * `daysSince(oldest updatedAt)`, and `ceo` answers it by COMMENTING on the rows, which writes `updatedAt`: the
+ * age read 0 for ever, the key never moved, `wake` re-delivered it every `JUDGMENT_TTL_MS` until
+ * `MAX_DELIVERIES`, and then the tick printed `STUCK ceo/chairman-blocked/0` on every run (31 ticks in an hour;
+ * 89 by the time an engineer picked the row up). A discriminator derived from a field the ANSWER writes cannot
+ * advance, so the cap was reached by the answerer's own diligence. The label's own time would fix that but costs
+ * a timeline read per row; the grid costs nothing and is not written by anybody.
+ *
+ * A DAILY KEY ALONE WOULD NOT HAVE BEEN ENOUGH: `wake` re-delivers an unchanged key every two hours, so one day's
+ * key reaches the cap of six in ten hours and is `STUCK` for the other fourteen. So the order is emitted only
+ * inside a window exactly `PROMOTION_ASK_WINDOW_MS` (= `JUDGMENT_TTL_MS`) long at the start of each day --
+ * `promotionAskWindow`'s mechanism (#2286): one delivery per window with no state kept, and the cause going
+ * unemitted between windows is what lets the ledger write its `RESET`. A window whose order was never
+ * delivered is retried every tick until it closes, then not until tomorrow: the stated cost.
+ *
+ *  @returns `day` is whole days since the epoch
+ */
+export function chairmanReminderWindow(nowMs: number): { day: number; } | null {
+  const day = Math.floor(Math.max(0, nowMs) / CHAIRMAN_REMINDER_PERIOD_MS);
+  const opened = day * CHAIRMAN_REMINDER_PERIOD_MS;
+  return nowMs - opened >= PROMOTION_ASK_WINDOW_MS ? null : { day };
 }
 
 /**

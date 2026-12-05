@@ -38,11 +38,11 @@ const WORLD = {
 };
 const OVERTAKEN = ["1.0.0", "1.9.0", "1.2.1"];
 
+const measure = (releases: unknown[], records: unknown, now = NOW) =>
+  measureRepository(WIDGETS as Any, readersOf(releases, records), now) as Any;
 function readersOf(releases: unknown[], records: unknown): Any {
   return { releases: () => releases, mergedPrs: () => [], regressions: () => [], range: () => null, promotions: () => records };
 }
-const measure = (releases: unknown[], records: unknown, now = NOW) =>
-  measureRepository(WIDGETS as Any, readersOf(releases, records), now) as Any;
 const atOf = (r: ReturnType<typeof release>) => ({ ...r, at: Date.parse(r.publishedAt) });
 
 test("(1) each version is classed by version order: overtaken ones superseded, the newer one waiting, the promoted one promoted", () => {

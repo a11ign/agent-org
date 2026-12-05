@@ -62,55 +62,6 @@ process.exit(reasons.length === 0 ? 0 : 1);
 
 const git = (dir: string, ...args: string[]) => execFileSync("git", ["-C", dir, ...args], { encoding: "utf8", env: sandboxGitEnv() }).trim();
 
-/** A project checkout with a commit, and the author's linked worktree on a branch of its own. `declares`: whether `package.json` has a `verify` script. */
-function fixture({ declares = true } = {}) {
-  const root = tmpDir("verify-stamp-test-");
-  const checkout = join(root, "project");
-  execFileSync("git", ["init", "-q", "-b", "main", checkout], { env: sandboxGitEnv() });
-  git(checkout, "config", "user.email", "t@example.invalid");
-  git(checkout, "config", "user.name", "t");
-  writeFileSync(join(checkout, "package.json"), JSON.stringify({ name: "fixture-project", scripts: declares ? { verify: "node verify.mjs" } : {} }));
-  writeFileSync(join(checkout, "verify.mjs"), VERIFY_MJS);
-  git(checkout, "add", "-A");
-  git(checkout, "commit", "-q", "-m", "base");
-  const author = join(root, "wt-author");
-  git(checkout, "worktree", "add", "-q", "-b", "agent/x", author);
-  const commit = (message: string) => {
-    writeFileSync(join(author, "work.txt"), message);
-    git(author, "add", "-A");
-    git(author, "commit", "-q", "-m", message);
-    return git(author, "rev-parse", "HEAD");
-  };
-  const stamp = (head: string, over: { body?: string, steps?: Record<string, string>, bodyHash?: string } = {}) => {
-    const steps = Object.fromEntries(STEPS.map((id) => [id, { status: over.steps?.[id] ?? "pass", ms: 1 }]));
-    for (const [id, status] of Object.entries(over.steps ?? {})) if (status === "") delete (steps as Record<string, unknown>)[id];
-    const path = git(author, "rev-parse", "--path-format=absolute", "--git-path", "verify-stamp.json");
-    writeFileSync(path, JSON.stringify({ head, dirty: false, bodyHash: over.bodyHash ?? sha256(over.body ?? BODY), steps }));
-  };
-  return { checkout, author, commit, stamp };
-}
-
-/** `pr-open create` from the author's tree, through the real reading of the fixture's stamp. */
-function open(project: ReturnType<typeof fixture>, { draft, body = BODY, acceptance = 0 }: { draft: boolean, body?: string, acceptance?: number }) {
-  const sent: string[][] = [];
-  const out: string[] = [];
-  const err: string[] = [];
-  const head = git(project.author, "rev-parse", "HEAD");
-  const code = main(["create", ...(draft ? ["--draft"] : []), "--head", "agent/x", "--body-file", "body.md", "--body", draft ? `${body}\nDraft-because: a test of the wrapper, not a review\n` : body], {
-    run: (args) => { sent.push(args); },
-    git: (args) => (args[0] === "diff" ? (args.includes("--diff-filter=A") ? ACCEPTANCE_FILE : `work.txt\0${ACCEPTANCE_FILE}`) : args.includes("--abbrev-ref") ? "agent/x" : head),
-    readFile: () => body,
-    prHead: () => ({ ref: "agent/x", oid: head }),
-    runAcceptance: () => acceptance,
-    runMutation: () => 0,
-    owner: () => "ceo",
-    verifyStamp: (text: string) => readVerifyStamp({ dir: project.author, body: text }),
-    out: (line) => { out.push(line); },
-    err: (line) => { err.push(line); },
-  });
-  return { code, sent, out: out.join(""), err: err.join("") };
-}
-
 test("#3215 (1): a READY open with no stamp is REFUSED naming the command that writes one; with a green stamp for this head it proceeds", () => {
   const project = fixture();
   const head = project.commit("one");
@@ -189,6 +140,55 @@ function openAfterStamp(project: ReturnType<typeof fixture>, head: string, over?
   return open(project, { draft: false });
 }
 
+/** A project checkout with a commit, and the author's linked worktree on a branch of its own. `declares`: whether `package.json` has a `verify` script. */
+function fixture({ declares = true } = {}) {
+  const root = tmpDir("verify-stamp-test-");
+  const checkout = join(root, "project");
+  execFileSync("git", ["init", "-q", "-b", "main", checkout], { env: sandboxGitEnv() });
+  git(checkout, "config", "user.email", "t@example.invalid");
+  git(checkout, "config", "user.name", "t");
+  writeFileSync(join(checkout, "package.json"), JSON.stringify({ name: "fixture-project", scripts: declares ? { verify: "node verify.mjs" } : {} }));
+  writeFileSync(join(checkout, "verify.mjs"), VERIFY_MJS);
+  git(checkout, "add", "-A");
+  git(checkout, "commit", "-q", "-m", "base");
+  const author = join(root, "wt-author");
+  git(checkout, "worktree", "add", "-q", "-b", "agent/x", author);
+  const commit = (message: string) => {
+    writeFileSync(join(author, "work.txt"), message);
+    git(author, "add", "-A");
+    git(author, "commit", "-q", "-m", message);
+    return git(author, "rev-parse", "HEAD");
+  };
+  const stamp = (head: string, over: { body?: string, steps?: Record<string, string>, bodyHash?: string } = {}) => {
+    const steps = Object.fromEntries(STEPS.map((id) => [id, { status: over.steps?.[id] ?? "pass", ms: 1 }]));
+    for (const [id, status] of Object.entries(over.steps ?? {})) if (status === "") delete (steps as Record<string, unknown>)[id];
+    const path = git(author, "rev-parse", "--path-format=absolute", "--git-path", "verify-stamp.json");
+    writeFileSync(path, JSON.stringify({ head, dirty: false, bodyHash: over.bodyHash ?? sha256(over.body ?? BODY), steps }));
+  };
+  return { checkout, author, commit, stamp };
+}
+
+/** `pr-open create` from the author's tree, through the real reading of the fixture's stamp. */
+function open(project: ReturnType<typeof fixture>, { draft, body = BODY, acceptance = 0 }: { draft: boolean, body?: string, acceptance?: number }) {
+  const sent: string[][] = [];
+  const out: string[] = [];
+  const err: string[] = [];
+  const head = git(project.author, "rev-parse", "HEAD");
+  const code = main(["create", ...(draft ? ["--draft"] : []), "--head", "agent/x", "--body-file", "body.md", "--body", draft ? `${body}\nDraft-because: a test of the wrapper, not a review\n` : body], {
+    run: (args) => { sent.push(args); },
+    git: (args) => (args[0] === "diff" ? (args.includes("--diff-filter=A") ? ACCEPTANCE_FILE : `work.txt\0${ACCEPTANCE_FILE}`) : args.includes("--abbrev-ref") ? "agent/x" : head),
+    readFile: () => body,
+    prHead: () => ({ ref: "agent/x", oid: head }),
+    runAcceptance: () => acceptance,
+    runMutation: () => 0,
+    owner: () => "ceo",
+    verifyStamp: (text: string) => readVerifyStamp({ dir: project.author, body: text }),
+    out: (line) => { out.push(line); },
+    err: (line) => { err.push(line); },
+  });
+  return { code, sent, out: out.join(""), err: err.join("") };
+}
+
 /** A convinced-verdict draft at `head` from a reviewer who is not its author, owned by `worker-3215`. */
 const convincedDraft = (head: string, body = BODY) => ({
   number: 7, isDraft: true, headRefOid: head, body, headRefName: "agent/x",
@@ -199,6 +199,12 @@ const convincedDraft = (head: string, body = BODY) => ({
 type Order = { session: string, cause: string, causeKey: string, prompt: string, action?: { kind: string, pr: number, repo?: string } };
 const ordersFrom = (project: ReturnType<typeof fixture>, pr: unknown) =>
   decide({ prs: withVerifyStamps([pr as never], { checkout: project.checkout }), readyRows: [] }) as Order[];
+/** What the gate asked the code host to mark ready, as the fake records it (`<repo>#<number>`, the repository empty for the primary's own). */
+const readyCalls = (orders: Order[]) => {
+  const world = hostWithDraft();
+  performActions(orders, undefined, () => {});
+  return world.calls.filter((call) => call.startsWith("markPullReady ")).map((call) => call.slice("markPullReady ".length));
+};
 /** The fake code host holding draft #7, with `refusal` (if any) as what marking a pull request ready answers. */
 function hostWithDraft(refusal?: Error) {
   const host = createFakeCodeHost();
@@ -207,12 +213,6 @@ function hostWithDraft(refusal?: Error) {
   substituteCodeHost(host);
   return host.rowsWorld;
 }
-/** What the gate asked the code host to mark ready, as the fake records it (`<repo>#<number>`, the repository empty for the primary's own). */
-const readyCalls = (orders: Order[]) => {
-  const world = hostWithDraft();
-  performActions(orders, undefined, () => {});
-  return world.calls.filter((call) => call.startsWith("markPullReady ")).map((call) => call.slice("markPullReady ".length));
-};
 
 test("#3215 (5): the gate's `gh pr ready` is NOT run for a head with no green stamp or a stale one, and IS run for a stamped head", () => {
   const project = fixture();

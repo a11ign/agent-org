@@ -20,16 +20,16 @@ const MARKER_SPECIFIER = /\b(?:from|import)\s*\(?\s*['"](?:@a11ign\/toolchain\/l
 /** Imported is not used: the call is what declares (the product's own distinction, for a canonical helper pulled in and never called). */
 const MARKER_CALL = /\bdeclareTreeWideGuard\(/;
 
-/** Does this source import the marker AND call it. Pure, so the positive and the negative control are both a string. */
-export function declaresTreeWideGuard(source: string): boolean {
-  const code = stripComments(source);
-  return MARKER_SPECIFIER.test(code) && MARKER_CALL.test(code);
-}
-
 /** Every tracked `*.test.ts` of the checkout at `cwd` that declares itself a tree-wide guard, sorted. `lsFiles` and `readFile` are the seams. */
 export function treeWideGuardFilesIn(cwd: string, { lsFiles = () => execFileSync("git", ["ls-files", "*.test.ts"], { cwd, encoding: "utf8", env: sandboxGitEnv() }),
   readFile = (path: string) => readFileSync(join(cwd, path), "utf8") }: { lsFiles?: () => string; readFile?: (path: string) => string; } = {}): string[] {
   return lsFiles().split("\n").filter(Boolean).filter((path) => declaresTreeWideGuard(readFile(path))).sort();
+}
+
+/** Does this source import the marker AND call it. Pure, so the positive and the negative control are both a string. */
+export function declaresTreeWideGuard(source: string): boolean {
+  const code = stripComments(source);
+  return MARKER_SPECIFIER.test(code) && MARKER_CALL.test(code);
 }
 
 /** How long the guards of one pull request may run. A run that hits it says nothing about the pull request, so it is `not-run`, never `fail`. */
@@ -103,6 +103,9 @@ export function runTreeWideGuards(files: string[], cwd: string, { env = process.
 export const OUTSIDE_GUARDS_FLAG = "outside.guards";
 export const outsideGuardsOn = (switches: Readonly<Record<string, unknown>> | null | undefined): boolean => switches?.[OUTSIDE_GUARDS_FLAG] === true;
 
+/** The a11ign `guardSweep` job's verdict on a head (see `namedJobOf`). */
+export const guardSweepJobOf = (rollup: { name?: string; conclusion?: string | null; }[] | null | undefined): "pass" | "fail" | null => namedJobOf(rollup, "guardSweep");
+
 /** A named a11ign job's verdict on a head, read off the pull request's check rollup already narrowed to the newest run per name: `pass` on SUCCESS, `fail` when `isBrokenRed` says the check is red,
  *  and `null` for everything else (absent, still running, skipped, cancelled), which the comparison reads as not-compared, never as agreement. agent-org#1579: the one reader of a job's verdict, shared by the shadows. */
 export function namedJobOf(rollup: { name?: string; conclusion?: string | null; }[] | null | undefined, job: string): "pass" | "fail" | null {
@@ -112,9 +115,6 @@ export function namedJobOf(rollup: { name?: string; conclusion?: string | null; 
   if (isBrokenRed({ statusCheckRollup: [run] })) return "fail";
   return String(run.conclusion ?? "").toUpperCase() === "SUCCESS" ? "pass" : null;
 }
-
-/** The a11ign `guardSweep` job's verdict on a head (see `namedJobOf`). */
-export const guardSweepJobOf = (rollup: { name?: string; conclusion?: string | null; }[] | null | undefined): "pass" | "fail" | null => namedJobOf(rollup, "guardSweep");
 
 type GuardVerdict = import("../acceptance-commands.ts").OrgSideVerdict;
 

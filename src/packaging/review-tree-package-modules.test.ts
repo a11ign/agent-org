@@ -29,53 +29,6 @@ function countingFs() {
   return { writes, counting };
 }
 
-function writePackage(root: string, dir: string, name: string) {
-  mkdirSync(join(root, "packages", dir), { recursive: true });
-  writeFileSync(join(root, "packages", dir, "package.json"), JSON.stringify({ name }));
-}
-
-/**
- * The live shape, reduced: the tick's checkout has `cli` (third-party `yaml`, workspace `@a11ign/evidence` by a RELATIVE link as pnpm writes
- * it, the registry's `@a11ign/documents`, a scope of third-party packages, the unscoped workspace `a11ign` that `lab` has) and `lab`, and
- * `docs` with no `node_modules`; the review tree has the same packages, each with source of its own and none with a `node_modules`.
- */
-function world() {
-  const dir = mkdtempSync(join(tmpdir(), "review-tree-package-modules-"));
-  const primary = join(dir, "primary");
-  const tree = join(dir, "reviews", "reviewer-7");
-  for (const root of [primary, tree]) {
-    for (const [d, name] of [["cli", "a11ign"], ["lab", "@a11ign/lab"], ["evidence", "@a11ign/evidence"], ["docs", "@a11ign/docs"]]) writePackage(root, d, name);
-    writeFileSync(join(root, "packages", "evidence", "marker"), root);
-  }
-  mkdirSync(join(primary, "node_modules", ".pnpm", "yaml@2", "node_modules", "yaml"), { recursive: true });
-  mkdirSync(join(primary, "node_modules", ".pnpm", "@a11ign+documents@0.1.0", "node_modules", "@a11ign", "documents"), { recursive: true });
-  mkdirSync(join(primary, "node_modules", ".pnpm", "@axe-core+playwright@4", "node_modules", "@axe-core", "playwright"), { recursive: true });
-  for (const p of ["cli", "lab"]) mkdirSync(join(primary, "packages", p, "node_modules", "@a11ign"), { recursive: true });
-  const cli = join(primary, "packages", "cli", "node_modules");
-  symlinkSync("../../../node_modules/.pnpm/yaml@2/node_modules/yaml", join(cli, "yaml"));
-  symlinkSync("../../../../node_modules/.pnpm/@a11ign+documents@0.1.0/node_modules/@a11ign/documents", join(cli, "@a11ign", "documents"));
-  symlinkSync("../../../evidence", join(cli, "@a11ign", "evidence"));
-  mkdirSync(join(cli, "@axe-core"));
-  symlinkSync("../../../../node_modules/.pnpm/@axe-core+playwright@4/node_modules/@axe-core/playwright", join(cli, "@axe-core", "playwright"));
-  mkdirSync(join(cli, ".bin"));
-  const lab = join(primary, "packages", "lab", "node_modules");
-  symlinkSync("../../../evidence", join(lab, "@a11ign", "evidence"));
-  symlinkSync("../../cli", join(lab, "a11ign"));
-  return { dir, primary, tree, cli: join(tree, "packages", "cli", "node_modules"), lab: join(tree, "packages", "lab", "node_modules") };
-}
-
-/** Run `body` on a fresh world that has been linked once, and always remove it. */
-function linked(body: (w: ReturnType<typeof world>) => void) {
-  const w = world();
-  try {
-    assert.equal(linkReviewDependencies({ path: w.tree, repoRoot: w.primary, fs: realFs as never }) ?? null, null,
-      "the link itself answered null: nothing refused it");
-    body(w);
-  } finally {
-    rmSync(w.dir, { recursive: true, force: true });
-  }
-}
-
 test("#3558 (a): a package of the tick's checkout that has a `node_modules` gets one in the tree, with the same entry names", () => {
   linked((w) => {
     assert.deepEqual(readdirSync(w.cli).sort(), ["@a11ign", "@axe-core", "yaml"],
@@ -136,7 +89,7 @@ test("#3558 (e): running it twice changes nothing, and a `node_modules` that is 
   });
 });
 
-// --- THE LINKS AN EARLIER HEAD MADE (reviewer-agent-org-255, CHANGES_REQUESTED at 382e0bbf) -----------------------------------------------
+// --- THE LINKS AN EARLIER HEAD MADE (reviewer-agent-org-255, CHANGES_REQUESTED at 382e0bbf)
 //
 // The tree is re-pointed on every head-changing push and its `node_modules` is not part of the checkout, so what the first head linked is still
 // there for the second. A link the second head no longer declares is a dependency its code can import and its manifest does not name.
@@ -148,6 +101,53 @@ function repointed(change: (w: ReturnType<typeof world>) => void, body: (w: Retu
     assert.equal(linkReviewDependencies({ path: w.tree, repoRoot: w.primary, fs: realFs as never }) ?? null, null);
     body(w);
   });
+}
+
+/**
+ * The live shape, reduced: the tick's checkout has `cli` (third-party `yaml`, workspace `@a11ign/evidence` by a RELATIVE link as pnpm writes
+ * it, the registry's `@a11ign/documents`, a scope of third-party packages, the unscoped workspace `a11ign` that `lab` has) and `lab`, and
+ * `docs` with no `node_modules`; the review tree has the same packages, each with source of its own and none with a `node_modules`.
+ */
+function world() {
+  const dir = mkdtempSync(join(tmpdir(), "review-tree-package-modules-"));
+  const primary = join(dir, "primary");
+  const tree = join(dir, "reviews", "reviewer-7");
+  for (const root of [primary, tree]) {
+    for (const [d, name] of [["cli", "a11ign"], ["lab", "@a11ign/lab"], ["evidence", "@a11ign/evidence"], ["docs", "@a11ign/docs"]]) writePackage(root, d, name);
+    writeFileSync(join(root, "packages", "evidence", "marker"), root);
+  }
+  mkdirSync(join(primary, "node_modules", ".pnpm", "yaml@2", "node_modules", "yaml"), { recursive: true });
+  mkdirSync(join(primary, "node_modules", ".pnpm", "@a11ign+documents@0.1.0", "node_modules", "@a11ign", "documents"), { recursive: true });
+  mkdirSync(join(primary, "node_modules", ".pnpm", "@axe-core+playwright@4", "node_modules", "@axe-core", "playwright"), { recursive: true });
+  for (const p of ["cli", "lab"]) mkdirSync(join(primary, "packages", p, "node_modules", "@a11ign"), { recursive: true });
+  const cli = join(primary, "packages", "cli", "node_modules");
+  symlinkSync("../../../node_modules/.pnpm/yaml@2/node_modules/yaml", join(cli, "yaml"));
+  symlinkSync("../../../../node_modules/.pnpm/@a11ign+documents@0.1.0/node_modules/@a11ign/documents", join(cli, "@a11ign", "documents"));
+  symlinkSync("../../../evidence", join(cli, "@a11ign", "evidence"));
+  mkdirSync(join(cli, "@axe-core"));
+  symlinkSync("../../../../node_modules/.pnpm/@axe-core+playwright@4/node_modules/@axe-core/playwright", join(cli, "@axe-core", "playwright"));
+  mkdirSync(join(cli, ".bin"));
+  const lab = join(primary, "packages", "lab", "node_modules");
+  symlinkSync("../../../evidence", join(lab, "@a11ign", "evidence"));
+  symlinkSync("../../cli", join(lab, "a11ign"));
+  return { dir, primary, tree, cli: join(tree, "packages", "cli", "node_modules"), lab: join(tree, "packages", "lab", "node_modules") };
+}
+
+function writePackage(root: string, dir: string, name: string) {
+  mkdirSync(join(root, "packages", dir), { recursive: true });
+  writeFileSync(join(root, "packages", dir, "package.json"), JSON.stringify({ name }));
+}
+
+/** Run `body` on a fresh world that has been linked once, and always remove it. */
+function linked(body: (w: ReturnType<typeof world>) => void) {
+  const w = world();
+  try {
+    assert.equal(linkReviewDependencies({ path: w.tree, repoRoot: w.primary, fs: realFs as never }) ?? null, null,
+      "the link itself answered null: nothing refused it");
+    body(w);
+  } finally {
+    rmSync(w.dir, { recursive: true, force: true });
+  }
 }
 const gone = (path: string) => lstatSync(path, { throwIfNoEntry: false }) === undefined;
 
@@ -191,11 +191,22 @@ test("#3558 (h): a stale scope that is a LINK into the primary is unlinked, neve
   }
 });
 
-// --- THE ROOT'S REGISTRY `@a11ign/*` (#3816) ---------------------------------------------------------------------------------------------
+// --- THE ROOT'S REGISTRY `@a11ign/*` (#3816)
 //
 // Since the split `@a11ign/screenreader-fleet` and `@a11ign/toolchain` are the REGISTRY's: in the tick's checkout they are links into `.pnpm`, outside
 // `packages/`. The root linked third-party entries, skipped the `@a11ign` directory whole, and `removeStaleLinks` then deleted every entry of the tree's
 // scope that was not a workspace package, so a reviewer of a PR importing one died at ERR_MODULE_NOT_FOUND before its Acceptance ran (#3806, #3834).
+
+/** Run `body` on a fresh root-scope world that has been linked once, and always remove it. */
+function rootScopeLinked(body: (w: ReturnType<typeof rootScopeWorld>) => void) {
+  const w = rootScopeWorld();
+  try {
+    assert.equal(linkReviewDependencies({ path: w.tree, repoRoot: w.primary, fs: realFs as never }) ?? null, null);
+    body(w);
+  } finally {
+    rmSync(w.dir, { recursive: true, force: true });
+  }
+}
 
 /** The root scope of the tick's checkout: `registry-pkg` is the store's, `ws-pkg` is its own workspace package, by the relative link pnpm writes. */
 function rootScopeWorld() {
@@ -211,17 +222,6 @@ function rootScopeWorld() {
   symlinkSync("../.pnpm/@a11ign+registry-pkg@1.0.0/node_modules/@a11ign/registry-pkg", join(w.primary, "node_modules", "@a11ign", "registry-pkg"));
   symlinkSync("../../packages/ws-pkg", join(w.primary, "node_modules", "@a11ign", "ws-pkg"));
   return { ...w, scope: join(w.tree, "node_modules", "@a11ign"), store };
-}
-
-/** Run `body` on a fresh root-scope world that has been linked once, and always remove it. */
-function rootScopeLinked(body: (w: ReturnType<typeof rootScopeWorld>) => void) {
-  const w = rootScopeWorld();
-  try {
-    assert.equal(linkReviewDependencies({ path: w.tree, repoRoot: w.primary, fs: realFs as never }) ?? null, null);
-    body(w);
-  } finally {
-    rmSync(w.dir, { recursive: true, force: true });
-  }
 }
 
 test("#3816 (a): the root's registry `@a11ign/*` entry is linked to the store, and a workspace one to the TREE's package", () => {

@@ -41,41 +41,12 @@ const CHECK_PROGRAM = fileURLToPath(import.meta.url);
  */
 export const pageDeps = (scope: CheckScope): PluginDeps => ({ ...realPluginDeps({ env: process.env, ...scope }), log: () => undefined, place: async (): ReturnType<PluginDeps["place"]> => ({ kind: "skipped" }) });
 
-function readText(path: string): string | null {
-  try {
-    return readFileSync(path, "utf8");
-  } catch {
-    return null;
-  }
-}
-
-/** The messaging plugin the project enables and its checks, read here: none when it enables none. */
-async function messagingOfRequest(request: CheckRequest): Promise<Found> {
-  const state = await messagingStateOfFile(request.hostPath);
-  if (state.provider === null || !state.enabled) return { provider: null, checks: [] };
-  return { provider: state.provider, checks: await messagingChecksOfFile(request.hostPath, { env: process.env, home: homedir() }) };
-}
-
-/** What `request` asks for, run here: the messaging plugin's checks, or the named plugin's (none for a plugin the host file does not load). */
-export async function foundOf(request: CheckRequest): Promise<Found> {
-  return request.plugin === null ? messagingOfRequest(request) : { provider: request.plugin, checks: await checksOfRequest(request.plugin, request) };
-}
-
-async function checksOfRequest(plugin: string, request: CheckRequest): Promise<readonly PluginCheck[]> {
-  const catalog = defaultCatalog();
-  const providers = providersOfText(readText(request.hostPath), catalog);
-  const deps = pageDeps(request);
-  const load = await loadEnabled(providers, catalog, deps);
-  const found = [...load.loaded, ...load.unbuilt].find((candidate) => candidate.plugin.name === plugin);
-  const block = found === undefined ? null : blockOf(found.plugin.concern);
-  if (found === undefined || block === null) return [];
-  return found.module.doctorChecks(settingsOfBlock(providers.blocks[block]), deps);
-}
-
 type ChildResult = Readonly<{ status: number | null; stdout: string; stderr: string; stopped: boolean }>;
 
 /** The process groups of the children still running: they end with this process, since a board that stops leaves no checks behind it. */
 const running = new Set<number>();
+
+const killRunning = (): void => { for (const pid of running) killGroup(pid); };
 
 /** Kills the process group `pid` leads, and every program in it. */
 function killGroup(pid: number): void {
@@ -86,17 +57,23 @@ function killGroup(pid: number): void {
   }
 }
 
-const killRunning = (): void => { for (const pid of running) killGroup(pid); };
-
-/** Holds `pid`'s group until it ends: this process kills it if it exits first. */
-function track(pid: number): void {
-  if (running.size === 0) process.once("exit", killRunning);
-  running.add(pid);
+/**
+ * Runs `request` in a process of its own, `program` (this file, unless a test names another), and answers what it found. THROWS the checks' own message, or why the process failed or
+ * was stopped at `timeoutMs`.
+ */
+export async function foundInChild(request: CheckRequest, timeoutMs: number, program = CHECK_PROGRAM): Promise<Found> {
+  const result = await runInGroup([program, JSON.stringify(request)], timeoutMs);
+  if (result.status !== 0) throw new Error(failureOf(result, timeoutMs));
+  const answer = JSON.parse(result.stdout) as CheckAnswer;
+  if ("error" in answer) throw new Error(answer.error);
+  return answer;
 }
 
-/** Lets go of `pid`'s group, which has ended. */
-function untrack(pid: number): void {
-  if (running.delete(pid) && running.size === 0) process.removeListener("exit", killRunning);
+/** Why a child gave no answer: it was stopped at its limit, or the line of what it printed that names the error. */
+function failureOf(result: ChildResult, timeoutMs: number): string {
+  if (result.stopped) return `the checks were stopped after ${timeoutMs / 1000} seconds`;
+  const lines = result.stderr.trim().split("\n");
+  return `the checks exited ${result.status}: ${lines.find((line) => /Error/.test(line)) ?? lines.at(-1) ?? ""}`;
 }
 
 /**
@@ -128,23 +105,15 @@ export function runInGroup(args: readonly string[], timeoutMs: number): Promise<
   });
 }
 
-/** Why a child gave no answer: it was stopped at its limit, or the line of what it printed that names the error. */
-function failureOf(result: ChildResult, timeoutMs: number): string {
-  if (result.stopped) return `the checks were stopped after ${timeoutMs / 1000} seconds`;
-  const lines = result.stderr.trim().split("\n");
-  return `the checks exited ${result.status}: ${lines.find((line) => /Error/.test(line)) ?? lines.at(-1) ?? ""}`;
+/** Holds `pid`'s group until it ends: this process kills it if it exits first. */
+function track(pid: number): void {
+  if (running.size === 0) process.once("exit", killRunning);
+  running.add(pid);
 }
 
-/**
- * Runs `request` in a process of its own, `program` (this file, unless a test names another), and answers what it found. THROWS the checks' own message, or why the process failed or
- * was stopped at `timeoutMs`.
- */
-export async function foundInChild(request: CheckRequest, timeoutMs: number, program = CHECK_PROGRAM): Promise<Found> {
-  const result = await runInGroup([program, JSON.stringify(request)], timeoutMs);
-  if (result.status !== 0) throw new Error(failureOf(result, timeoutMs));
-  const answer = JSON.parse(result.stdout) as CheckAnswer;
-  if ("error" in answer) throw new Error(answer.error);
-  return answer;
+/** Lets go of `pid`'s group, which has ended. */
+function untrack(pid: number): void {
+  if (running.delete(pid) && running.size === 0) process.removeListener("exit", killRunning);
 }
 
 async function main(): Promise<void> {
@@ -156,6 +125,37 @@ async function main(): Promise<void> {
   }
   // A plugin may leave a timer or a socket open: the answer is printed, and the process ends.
   process.stdout.write(JSON.stringify(answer), () => process.exit(0));
+}
+
+/** What `request` asks for, run here: the messaging plugin's checks, or the named plugin's (none for a plugin the host file does not load). */
+export async function foundOf(request: CheckRequest): Promise<Found> {
+  return request.plugin === null ? messagingOfRequest(request) : { provider: request.plugin, checks: await checksOfRequest(request.plugin, request) };
+}
+
+async function checksOfRequest(plugin: string, request: CheckRequest): Promise<readonly PluginCheck[]> {
+  const catalog = defaultCatalog();
+  const providers = providersOfText(readText(request.hostPath), catalog);
+  const deps = pageDeps(request);
+  const load = await loadEnabled(providers, catalog, deps);
+  const found = [...load.loaded, ...load.unbuilt].find((candidate) => candidate.plugin.name === plugin);
+  const block = found === undefined ? null : blockOf(found.plugin.concern);
+  if (found === undefined || block === null) return [];
+  return found.module.doctorChecks(settingsOfBlock(providers.blocks[block]), deps);
+}
+
+function readText(path: string): string | null {
+  try {
+    return readFileSync(path, "utf8");
+  } catch {
+    return null;
+  }
+}
+
+/** The messaging plugin the project enables and its checks, read here: none when it enables none. */
+async function messagingOfRequest(request: CheckRequest): Promise<Found> {
+  const state = await messagingStateOfFile(request.hostPath);
+  if (state.provider === null || !state.enabled) return { provider: null, checks: [] };
+  return { provider: state.provider, checks: await messagingChecksOfFile(request.hostPath, { env: process.env, home: homedir() }) };
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ? realpathSync(process.argv[1]) : "").href) void main();

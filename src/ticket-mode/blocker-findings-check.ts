@@ -34,11 +34,6 @@ export function findingsRefusal({ missing, noSection }: FindingsMiss, given: rea
 /** The line a bullet of the section is written as, with `url` the address exactly as the check reads it. */
 const bullet = (url: string): string => `- ${url}: <how this pull request's findings apply to this ticket, or why they do not>`;
 
-/** The exact form the check accepts, as a fenced block holding one bullet for each of `urls`: the section, its heading, and a line for each pull request. PURE. */
-export function lineForm(urls: readonly string[]): string {
-  return `\`\`\`markdown\n${FINDINGS_HEADING}\n\n${urls.map(bullet).join("\n")}\n\`\`\``;
-}
-
 /**
  * What the Stop hook says to the planner whose plan missed pull requests: each ticket's missing addresses and the form of the line to add, where the plan's folder is, that this is the one automatic retry
  * and that the outcome file is written again last. `misses` are the tickets that missed, each with its plan's folder. PURE.
@@ -48,6 +43,11 @@ export function retryAsk(misses: readonly Readonly<{ key: string; planDir: strin
   const forms = misses.map(({ key, missing }) => `${misses.length === 1 ? "" : `For ${key}:\n`}${lineForm(missing)}`).join("\n\n");
   return `the plan's "${FINDINGS_HEADING}" section is missing a blocker pull request: ${where}. Add one line for each, written exactly as shown (the address as given, then how its findings apply to the ticket or why they do not), under a `
     + `${FINDINGS_HEADING} section before \`## Paths\`, in the plan file in its folder:\n\n${forms}\n\nThen write ${outcome} again as the last thing you do. This is the one automatic retry: a plan that still misses one goes to a person.`;
+}
+
+/** The exact form the check accepts, as a fenced block holding one bullet for each of `urls`: the section, its heading, and a line for each pull request. PURE. */
+export function lineForm(urls: readonly string[]): string {
+  return `\`\`\`markdown\n${FINDINGS_HEADING}\n\n${urls.map(bullet).join("\n")}\n\`\`\``;
 }
 
 /** The pull requests of each ticket a planning run was given the findings of, as `findings-given.json` holds them: the ticket, the folder its plan files go in, and the addresses. */

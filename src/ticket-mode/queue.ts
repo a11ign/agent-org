@@ -94,10 +94,6 @@ const startable = (entry: Entry, queue: Queue, now: number | undefined): boolean
 /** The entry as it is once a start is recorded: starting, so it holds what a live run holds. */
 const asStarting = (entry: Entry): Entry => ({ ...entry, phase: "starting" });
 
-export function emptyQueue(max: number): Queue {
-  return { entries: [], max, paused: true };
-}
-
 /** The queue on disk, or an empty one with `max` when there is no file yet. */
 export function loadQueue(path: string, max: number): Queue {
   if (!existsSync(path)) return emptyQueue(max);
@@ -105,6 +101,10 @@ export function loadQueue(path: string, max: number): Queue {
   return { entries: parsed.entries ?? [], max: parsed.max ?? max, paused: parsed.paused ?? true, ...(parsed.publish ? { publish: parsed.publish } : {}),
     ...(parsed.writers ? { writers: parsed.writers.map(writerAsRead) } : {}), ...(parsed.runLog ? { runLog: parsed.runLog } : {}), ...(parsed.ciSpend ? { ciSpend: parsed.ciSpend } : {}),
     ...(parsed.interventions ? { interventions: parsed.interventions } : {}), ...(parsed.allowance ? { allowance: parsed.allowance } : {}) };
+}
+
+export function emptyQueue(max: number): Queue {
+  return { entries: [], max, paused: true };
 }
 
 /** Replace the file whole: write beside it, then rename over it. */

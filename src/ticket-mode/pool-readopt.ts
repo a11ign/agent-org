@@ -26,18 +26,6 @@ import { HERDR_CALL_MS } from "./pool-herdr.ts";
 /** Why a publish run or a new-ticket run herdr no longer has is failed. */
 const RESTARTED = "the pool restarted while it was running";
 
-/** The workspace herdr lists for a run and its root pane, or null when herdr lists the run with no workspace id (it always gives one, so this is only a listing that cannot be used). */
-function seatOf(agent: ListedAgent): Readonly<{ workspace: string; pane: string }> | null {
-  return agent.workspace === undefined ? null : { workspace: agent.workspace, pane: rootPaneOf(agent.workspace) };
-}
-
-/** {@link seatOf}, saying in the log what was not adopted when herdr lists the run with no workspace id. */
-function seatOrLog(agent: ListedAgent, what: string): Readonly<{ workspace: string; pane: string }> | null {
-  const seat = seatOf(agent);
-  if (seat === null) log(`herdr lists ${agent.label} with no workspace id, so ${what} caught starting by the restart was not adopted`);
-  return seat;
-}
-
 /**
  * After a restart: every run the file holds as `starting` or `running` is looked up in herdr's listing by its name. One that herdr lists with a pane is adopted ({@link adoptRun}); one it does not list, or lists with
  * its pane gone, ended lost in a restart and is queued again once if the board has no pull request on record for it ({@link loseInRestart}); its worktree is kept either way. A parked run herdr no longer lists is unparked, keeping its
@@ -81,6 +69,18 @@ function adoptRun(ctx: PoolContext, members: readonly Entry[], agent: ListedAgen
     const adopted = store.get().entries.find((e) => e.ticket.key === ticket.key);
     if (adopted?.phase === "running") takeBack(ctx, adopted);
   }
+}
+
+/** {@link seatOf}, saying in the log what was not adopted when herdr lists the run with no workspace id. */
+function seatOrLog(agent: ListedAgent, what: string): Readonly<{ workspace: string; pane: string }> | null {
+  const seat = seatOf(agent);
+  if (seat === null) log(`herdr lists ${agent.label} with no workspace id, so ${what} caught starting by the restart was not adopted`);
+  return seat;
+}
+
+/** The workspace herdr lists for a run and its root pane, or null when herdr lists the run with no workspace id (it always gives one, so this is only a listing that cannot be used). */
+function seatOf(agent: ListedAgent): Readonly<{ workspace: string; pane: string }> | null {
+  return agent.workspace === undefined ? null : { workspace: agent.workspace, pane: rootPaneOf(agent.workspace) };
 }
 
 /** What a start does in the tracker once the agent is open, for a run adopted without having done it. A talk session starts none of it. Nothing waits on it: a failure goes to the log. */

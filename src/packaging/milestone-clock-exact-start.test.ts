@@ -53,7 +53,7 @@ function tick({ rows, lastMerge = 600, moves = { at: null } }: { rows: Row[] | n
   return { clock: orders.filter((order: { subject: string }) => order.subject === SUBJECT), orders, said, asked };
 }
 
-// --- the exact start ------------------------------------------------------------------------------------------------------
+// --- the exact start
 
 test("POSITIVE CONTROL: nothing newer than the merge still TRIPS at 121 minutes, and the extra read was asked once", () => {
   const { clock, asked } = tick({ rows: threeRows(121), lastMerge: 180, moves: { at: null } });
@@ -79,7 +79,7 @@ test("a merge NEWER than the move wins: the later of the two starts the clock", 
   assert.equal(tick({ rows: threeRows(121), lastMerge: 130, moves: { at: ago(180) } }).clock.length, 1);
 });
 
-// --- the extra read is made only when the cheap gates tripped ---------------------------------------------------------------
+// --- the extra read is made only when the cheap gates tripped
 
 test("a clear milestone makes ZERO extra calls: a merge 30 minutes ago, rows newer than 120 minutes, a claimed row, no primary milestone, a refused merge read", () => {
   const claimed = threeRows(121);
@@ -94,7 +94,7 @@ test("a clear milestone makes ZERO extra calls: a merge 30 minutes ago, rows new
   }
 });
 
-// --- an unreadable extra read is UNKNOWN ------------------------------------------------------------------------------------
+// --- an unreadable extra read is UNKNOWN
 
 test("an unreadable extra read (null, or a throw) is UNKNOWN: no order, said on the log, never clear", () => {
   for (const moves of [null, "throws"] as const) {
@@ -104,7 +104,7 @@ test("an unreadable extra read (null, or a throw) is UNKNOWN: no order, said on 
   }
 });
 
-// --- the other orders' ALSO TRIPPED line follows the clock ------------------------------------------------------------------
+// --- the other orders' ALSO TRIPPED line follows the clock
 
 test("the other orders' `ALSO TRIPPED` line stops naming the clock when the exact start clears it, and keeps it when it still trips", () => {
   const stillTripped = tick({ rows: threeRows(121), lastMerge: 600, moves: { at: null } });
@@ -119,7 +119,7 @@ test("the other orders' `ALSO TRIPPED` line stops naming the clock when the exac
   assert.ok(clearedOthers.every((order: { prompt: string }) => !order.prompt.includes(SUBJECT)), "but none names a clock that no longer trips");
 });
 
-// --- the read itself, over a fake gh -----------------------------------------------------------------------------------------
+// --- the read itself, over a fake gh
 
 type Event = { at: string; event: string; label?: string; milestone?: number; pr?: boolean };
 type Pull = { at: string; closedAt: string; body: string };
@@ -128,6 +128,8 @@ const SINCE = ago(120);
 const event = (minutes: number, over: Partial<Event> = {}): Event => ({ at: iso(ago(minutes)), event: "unlabeled", label: "session:worker-101", milestone: 10, pr: false, ...over });
 const pull = (minutes: number, body = "Closes a11ign/a11ign#102"): Pull => ({ at: iso(ago(minutes)), closedAt: iso(ago(minutes)), body });
 
+const read = (gh: ReturnType<typeof fakeGh>, repos = ["a11ign/agent-org"]) =>
+  readMilestoneMoves({ primary: 10, openRows: OPEN_ROWS, since: SINCE }, { run: gh.run, tracker: "a11ign/a11ign", repos });
 /** The fake code host's tracker events and each repository's closed pull requests, a page at a time; `refuse` names the read (`events` or `pulls`) that fails. */
 function fakeGh({ events = [] as Event[], pulls = {} as Record<string, Pull[]>, refuse = "" }) {
   const host = createFakeCodeHost();
@@ -141,8 +143,6 @@ function fakeGh({ events = [] as Event[], pulls = {} as Record<string, Pull[]>, 
   const refused = (): never => { throw new Error("the fake code host acts on its own state: no gh is run"); };
   return { run: refused, calls: world.calls };
 }
-const read = (gh: ReturnType<typeof fakeGh>, repos = ["a11ign/agent-org"]) =>
-  readMilestoneMoves({ primary: 10, openRows: OPEN_ROWS, since: SINCE }, { run: gh.run, tracker: "a11ign/a11ign", repos });
 
 test("the read: a claim label coming off a milestone row, and a milestone row closing, are moves; the newest wins", () => {
   assert.deepEqual(read(fakeGh({ events: [event(10, { event: "closed", label: "" }), event(30), event(90)] })), { at: ago(10) });

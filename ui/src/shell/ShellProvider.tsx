@@ -104,37 +104,6 @@ const NO_CONNECTIONS: Listing = { connections: [], refusal: null };
 
 const listingOf = (view: ConnectionsView): Listing => ({ connections: view.connections, refusal: view.refusal });
 
-/**
- * `/api/connections`, read once (and again on `retry`). It starts from the list the tab kept (A11-270), so a page after the first has its connection at once and its reads need not wait for
- * this one. A first read that fails leaves an empty list, as `ui.html` does: this is the only case under `pnpm ui:dev`. A read that fails after a list is held keeps that list, so the
- * sentence the person is trying to fix is not cleared by the failure.
- * THE KEPT LIST IS TAKEN UP AFTER HYDRATION, before the browser paints: the island's first render must be the page's static HTML, which was built with nothing kept, or React throws that
- * HTML away (error #418). Everything that reads a kept answer of its own sits beneath the list, so it is mounted afresh then, not hydrated.
- */
-function useListing(fetchWith: Fetch | undefined): Readonly<{ listing: Listing | null; retry: () => void }> {
-  const client = useMemo(() => createClient(null, fetchWith === undefined ? {} : { fetch: fetchWith }), [fetchWith]);
-  const [listing, setListing] = useState<Listing | null>(null);
-  useLayoutEffect(() => {
-    const kept = readCached<ConnectionsView>(null, client.connections.path);
-    if (kept !== null) setListing((before) => before ?? listingOf(kept.data));
-  }, [client]);
-  // Drawn from a list: the static HTML `Shell.astro` held back for a tab that kept one can be shown, before the browser paints this.
-  useLayoutEffect(() => {
-    if (listing !== null) delete document.documentElement.dataset.kept;
-  }, [listing]);
-  const [attempt, setAttempt] = useState(0);
-  useEffect(() => {
-    const reading = new AbortController();
-    void client.connections(reading.signal).then((answer) => {
-      if (reading.signal.aborted) return;
-      if (answer.ok) writeCached(null, client.connections.path, answer.data);
-      setListing((before) => (answer.ok ? listingOf(answer.data) : (before ?? NO_CONNECTIONS)));
-    });
-    return () => reading.abort();
-  }, [client, attempt]);
-  return { listing, retry: () => setAttempt((count) => count + 1) };
-}
-
 /** The instance the page opens on: a link's `?connection=` (A11-129), else the one this browser remembers. `chosenConnection` then falls back to this machine's. */
 const nameToOpenOn = (storage: Storage | null): string | null => new URLSearchParams(globalThis.location?.search ?? "").get("connection") ?? recalled(storage, CONNECTION_MEMORY);
 
@@ -148,6 +117,35 @@ type Chosen = Readonly<{
   fetchWith: Fetch | undefined;
   children: ReactNode;
 }>;
+
+/**
+ * The shell's data. It reads the connections once; the instance shown is `?connection=`, else the one remembered, else this machine's (`chosenConnection`), and a switch
+ * remembers the choice and gives every read a new client for that instance, which starts them again from what the tab kept of that instance, else from `loading`. `fetchWith` and `reload` are for a test; the page uses the browser's.
+ */
+export function ShellProvider({ fetchWith, reload, children }: Readonly<{ fetchWith?: Fetch; reload?: () => void; children: ReactNode }>) {
+  const { listing, retry } = useListing(fetchWith);
+  const storage = browserStorage();
+  const [name, setName] = useState<string | null>(() => nameToOpenOn(storage));
+  const chosen = listing === null ? null : chosenConnection(listing.connections, name);
+  // One object per instance: the fresh list that follows the kept one names the same connection, and a new object would give every read a new client and start them again.
+  const connection = useMemo(() => chosen, [chosen?.kind, chosen?.name]);
+  // A link names the instance for one page, and every page is a page load now: what it names is remembered, so the next page (a click on Runs, say) opens on it too, as the old one-page board stayed on it.
+  useEffect(() => {
+    const linked = new URLSearchParams(globalThis.location?.search ?? "").get("connection");
+    if (listing !== null && linked !== null && listing.connections.some((candidate) => candidate.name === linked)) remembered(storage, CONNECTION_MEMORY, linked);
+  }, [listing, storage]);
+  if (listing === null) return <ShellContext.Provider value={LOADING_SHELL}>{children}</ShellContext.Provider>;
+  const switchConnection = (next: string) => {
+    if (!listing.connections.some((candidate) => candidate.name === next)) return;
+    setName(next);
+    remembered(storage, CONNECTION_MEMORY, next);
+  };
+  return (
+    <ConnectionReads key={connection?.name ?? ""} listing={listing} connection={connection} switchConnection={switchConnection} retryConnections={retry} fetchWith={fetchWith} {...(reload === undefined ? {} : { reload })}>
+      {children}
+    </ConnectionReads>
+  );
+}
 
 /** The reads of one connection. It is keyed by the connection, so a switch drops every read and every choice made on the other instance. */
 function ConnectionReads({ listing, connection, switchConnection, retryConnections, fetchWith, reload, children }: Chosen) {
@@ -226,30 +224,32 @@ function ConnectionReads({ listing, connection, switchConnection, retryConnectio
 }
 
 /**
- * The shell's data. It reads the connections once; the instance shown is `?connection=`, else the one remembered, else this machine's (`chosenConnection`), and a switch
- * remembers the choice and gives every read a new client for that instance, which starts them again from what the tab kept of that instance, else from `loading`. `fetchWith` and `reload` are for a test; the page uses the browser's.
+ * `/api/connections`, read once (and again on `retry`). It starts from the list the tab kept (A11-270), so a page after the first has its connection at once and its reads need not wait for
+ * this one. A first read that fails leaves an empty list, as `ui.html` does: this is the only case under `pnpm ui:dev`. A read that fails after a list is held keeps that list, so the
+ * sentence the person is trying to fix is not cleared by the failure.
+ * THE KEPT LIST IS TAKEN UP AFTER HYDRATION, before the browser paints: the island's first render must be the page's static HTML, which was built with nothing kept, or React throws that
+ * HTML away (error #418). Everything that reads a kept answer of its own sits beneath the list, so it is mounted afresh then, not hydrated.
  */
-export function ShellProvider({ fetchWith, reload, children }: Readonly<{ fetchWith?: Fetch; reload?: () => void; children: ReactNode }>) {
-  const { listing, retry } = useListing(fetchWith);
-  const storage = browserStorage();
-  const [name, setName] = useState<string | null>(() => nameToOpenOn(storage));
-  const chosen = listing === null ? null : chosenConnection(listing.connections, name);
-  // One object per instance: the fresh list that follows the kept one names the same connection, and a new object would give every read a new client and start them again.
-  const connection = useMemo(() => chosen, [chosen?.kind, chosen?.name]);
-  // A link names the instance for one page, and every page is a page load now: what it names is remembered, so the next page (a click on Runs, say) opens on it too, as the old one-page board stayed on it.
+function useListing(fetchWith: Fetch | undefined): Readonly<{ listing: Listing | null; retry: () => void }> {
+  const client = useMemo(() => createClient(null, fetchWith === undefined ? {} : { fetch: fetchWith }), [fetchWith]);
+  const [listing, setListing] = useState<Listing | null>(null);
+  useLayoutEffect(() => {
+    const kept = readCached<ConnectionsView>(null, client.connections.path);
+    if (kept !== null) setListing((before) => before ?? listingOf(kept.data));
+  }, [client]);
+  // Drawn from a list: the static HTML `Shell.astro` held back for a tab that kept one can be shown, before the browser paints this.
+  useLayoutEffect(() => {
+    if (listing !== null) delete document.documentElement.dataset.kept;
+  }, [listing]);
+  const [attempt, setAttempt] = useState(0);
   useEffect(() => {
-    const linked = new URLSearchParams(globalThis.location?.search ?? "").get("connection");
-    if (listing !== null && linked !== null && listing.connections.some((candidate) => candidate.name === linked)) remembered(storage, CONNECTION_MEMORY, linked);
-  }, [listing, storage]);
-  if (listing === null) return <ShellContext.Provider value={LOADING_SHELL}>{children}</ShellContext.Provider>;
-  const switchConnection = (next: string) => {
-    if (!listing.connections.some((candidate) => candidate.name === next)) return;
-    setName(next);
-    remembered(storage, CONNECTION_MEMORY, next);
-  };
-  return (
-    <ConnectionReads key={connection?.name ?? ""} listing={listing} connection={connection} switchConnection={switchConnection} retryConnections={retry} fetchWith={fetchWith} {...(reload === undefined ? {} : { reload })}>
-      {children}
-    </ConnectionReads>
-  );
+    const reading = new AbortController();
+    void client.connections(reading.signal).then((answer) => {
+      if (reading.signal.aborted) return;
+      if (answer.ok) writeCached(null, client.connections.path, answer.data);
+      setListing((before) => (answer.ok ? listingOf(answer.data) : (before ?? NO_CONNECTIONS)));
+    });
+    return () => reading.abort();
+  }, [client, attempt]);
+  return { listing, retry: () => setAttempt((count) => count + 1) };
 }

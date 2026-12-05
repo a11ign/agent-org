@@ -42,6 +42,15 @@ const scriptFilesIn = (root: string): string[] => execFileSync("git", ["-C", roo
  */
 const STAND_INS = ["src/lib/stand-in-one.mjs", "src/lib/stand-in-two.mjs", "src/trace/stand-in-three.cjs"];
 
+function judgeScratch({ files, baseline }: { files: string[]; baseline: Baseline }) {
+  const root = scratchTree({ files, baseline });
+  try {
+    return checkMjsRatchet({ from: root });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
 /**
  * A scratch tree holding `files` beside `baseline`: no `.git`, so the function WALKS it, which is the path the gate's copy takes. Every control
  * below judges one of these, so none of them can touch the committed baseline.
@@ -54,15 +63,6 @@ function scratchTree({ files, baseline }: { files: string[]; baseline: Baseline 
   }
   writeFileSync(join(root, BASELINE_FILE), JSON.stringify(baseline));
   return root;
-}
-
-function judgeScratch({ files, baseline }: { files: string[]; baseline: Baseline }) {
-  const root = scratchTree({ files, baseline });
-  try {
-    return checkMjsRatchet({ from: root });
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
 }
 
 const listing = (files: string[]): Baseline => ({ files: files.map((path) => basename(path)).sort(), exceptions: [] });

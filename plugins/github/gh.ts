@@ -64,36 +64,12 @@ export function ghRunner(deps: Pick<PluginDeps, "exec">, env: Readonly<Record<st
  */
 const CLIENT_CUT_GRACE_MS = 1_000;
 
-/**
- * One `gh` through the board's outside client when core handed one (`deps.outside`): tried again by core's one rule, refused at once while GitHub's breaker is open (the client's `ServiceUnavailable`, which says
- * GitHub is unavailable), and counted once by the client, so `exec` is told not to count it again. Without a client, `gh` runs once and `exec` counts it. It answers the last attempt's result.
- */
-function runGh(deps: Pick<PluginDeps, "execAsync" | "outside">, args: readonly string[], options: ExecOptions): Promise<ExecResult> {
-  const { outside } = deps;
-  if (outside === undefined) return deps.execAsync("gh", args, options);
-  return outside(() => deps.execAsync("gh", args, { ...options, countedByCaller: true }),
-    { exitOf: (result) => result, attemptMs: (options.timeoutMs ?? GH_TIMEOUT_MS) + CLIENT_CUT_GRACE_MS, once: !isRead(args) });
-}
-
 /** The `gh` commands that only read: trying one again cannot repeat anything. */
 const READ_COMMANDS = new Set(["pr view", "pr list", "pr checks", "pr diff", "pr status", "run view", "run list", "repo view", "extension list", "auth status", "issue view", "issue list", "workflow list", "workflow view",
   "release view", "release list"]);
 const METHOD_FLAGS = new Set(["-X", "--method"]);
 const FIELD_FLAGS = new Set(["-f", "-F", "--field", "--raw-field", "--input"]);
 const MUTATION = /^query=\s*mutation\b/;
-
-/**
- * Whether a `gh` call only reads, so the client may try it again (A11-436). `gh api` reads with GET, which it sends unless a method is named or a field is given; a GraphQL call reads unless its query is a
- * mutation. Any other command reads only when {@link READ_COMMANDS} names it: a command not named is taken to write, and is made once. PURE.
- */
-export function isRead(args: readonly string[]): boolean {
-  if (args[0] === "search") return true;
-  if (args[0] !== "api") return READ_COMMANDS.has(args.slice(0, 2).join(" "));
-  if (args.includes("graphql")) return !args.some((arg) => MUTATION.test(arg));
-  const method = args.find((_, at) => at > 0 && METHOD_FLAGS.has(args[at - 1]));
-  if (method !== undefined) return method.toUpperCase() === "GET";
-  return !args.some((arg) => FIELD_FLAGS.has(arg));
-}
 
 /**
  * {@link ghRunner} over `deps.execAsync`: the same `gh`, the same cut, the same {@link GhFailure} (as a rejection), and the process is not held still while GitHub answers. The instance's loop reads GitHub only through this runner (A11-356),
@@ -107,6 +83,30 @@ export function asyncGhRunner(deps: Pick<PluginDeps, "execAsync" | "outside">, e
     if (result.status !== 0) throw new GhFailure(args, result);
     return result.stdout;
   };
+}
+
+/**
+ * One `gh` through the board's outside client when core handed one (`deps.outside`): tried again by core's one rule, refused at once while GitHub's breaker is open (the client's `ServiceUnavailable`, which says
+ * GitHub is unavailable), and counted once by the client, so `exec` is told not to count it again. Without a client, `gh` runs once and `exec` counts it. It answers the last attempt's result.
+ */
+function runGh(deps: Pick<PluginDeps, "execAsync" | "outside">, args: readonly string[], options: ExecOptions): Promise<ExecResult> {
+  const { outside } = deps;
+  if (outside === undefined) return deps.execAsync("gh", args, options);
+  return outside(() => deps.execAsync("gh", args, { ...options, countedByCaller: true }),
+    { exitOf: (result) => result, attemptMs: (options.timeoutMs ?? GH_TIMEOUT_MS) + CLIENT_CUT_GRACE_MS, once: !isRead(args) });
+}
+
+/**
+ * Whether a `gh` call only reads, so the client may try it again (A11-436). `gh api` reads with GET, which it sends unless a method is named or a field is given; a GraphQL call reads unless its query is a
+ * mutation. Any other command reads only when {@link READ_COMMANDS} names it: a command not named is taken to write, and is made once. PURE.
+ */
+export function isRead(args: readonly string[]): boolean {
+  if (args[0] === "search") return true;
+  if (args[0] !== "api") return READ_COMMANDS.has(args.slice(0, 2).join(" "));
+  if (args.includes("graphql")) return !args.some((arg) => MUTATION.test(arg));
+  const method = args.find((_, at) => at > 0 && METHOD_FLAGS.has(args[at - 1]));
+  if (method !== undefined) return method.toUpperCase() === "GET";
+  return !args.some((arg) => FIELD_FLAGS.has(arg));
 }
 
 /**

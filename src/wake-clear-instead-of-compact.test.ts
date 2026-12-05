@@ -27,15 +27,20 @@ after(() => rmSync(scratch, { recursive: true, force: true }));
 let counter = 0;
 const fresh = (prefix: any) => { const dir = join(scratch, `${prefix}-${counter++}`); mkdirSync(dir, { recursive: true }); return dir; };
 
-/** A transcript root whose newest turn for `LEAD` read `cacheRead` tokens (the shape `instanceCacheRead` reads). */
-function transcriptRoot(cacheRead: any) {
-  const dir = fresh("t");
-  writeFileSync(join(dir, "t.jsonl"), `${[
-    JSON.stringify({ type: "user", message: { role: "user", content: `You are \`${LEAD}\`, an org session in this repository.` } }),
-    JSON.stringify({ type: "assistant", message: { id: "m1", model: "claude-sonnet-5",
-      usage: { input_tokens: 5, cache_read_input_tokens: cacheRead, cache_creation_input_tokens: 0, output_tokens: 12 } } }),
-  ].join("\n")}\n`);
-  return dir;
+/** `prepareContext` against a recording herdr; `commands` is what was typed to the window before the order. */
+function decide({ agoMs, tokens, stateBytes }: { agoMs: any; tokens: any; stateBytes: any }) {
+  const calls: any[] = [];
+  const run = (args: any) => { calls.push(args); return "{}"; };
+  const result = prepareContext(run, LEAD, { sleep: () => {}, contextRoot: transcriptRoot(tokens), sessions: ROSTER,
+    clock: clockWith(agoMs, stateDirWith(stateBytes)) });
+  const commands = calls.filter((c) => c[3] === "prompt").map((c) => String(c[5]));
+  return { ...result, commands };
+}
+
+/** The real clock factory, at {@link NOW}, whose record says the previous order landed `agoMs` earlier. */
+function clockWith(agoMs: any, stateDir: any) {
+  const base = orderClockIn(fresh("clock"), () => NOW, stateDir);
+  return { ...base, lastOrderAt: () => NOW - agoMs };
 }
 
 /** A state directory holding `bytes` bytes for `LEAD`, or no file at all when `bytes` is null. */
@@ -45,20 +50,15 @@ function stateDirWith(bytes: any) {
   return dir;
 }
 
-/** The real clock factory, at {@link NOW}, whose record says the previous order landed `agoMs` earlier. */
-function clockWith(agoMs: any, stateDir: any) {
-  const base = orderClockIn(fresh("clock"), () => NOW, stateDir);
-  return { ...base, lastOrderAt: () => NOW - agoMs };
-}
-
-/** `prepareContext` against a recording herdr; `commands` is what was typed to the window before the order. */
-function decide({ agoMs, tokens, stateBytes }: { agoMs: any; tokens: any; stateBytes: any }) {
-  const calls: any[] = [];
-  const run = (args: any) => { calls.push(args); return "{}"; };
-  const result = prepareContext(run, LEAD, { sleep: () => {}, contextRoot: transcriptRoot(tokens), sessions: ROSTER,
-    clock: clockWith(agoMs, stateDirWith(stateBytes)) });
-  const commands = calls.filter((c) => c[3] === "prompt").map((c) => String(c[5]));
-  return { ...result, commands };
+/** A transcript root whose newest turn for `LEAD` read `cacheRead` tokens (the shape `instanceCacheRead` reads). */
+function transcriptRoot(cacheRead: any) {
+  const dir = fresh("t");
+  writeFileSync(join(dir, "t.jsonl"), `${[
+    JSON.stringify({ type: "user", message: { role: "user", content: `You are \`${LEAD}\`, an org session in this repository.` } }),
+    JSON.stringify({ type: "assistant", message: { id: "m1", model: "claude-sonnet-5",
+      usage: { input_tokens: 5, cache_read_input_tokens: cacheRead, cache_creation_input_tokens: 0, output_tokens: 12 } } }),
+  ].join("\n")}\n`);
+  return dir;
 }
 
 const OVER = KEEP_FILL_TOKENS + 1;

@@ -57,18 +57,15 @@ import { tmpDirForFile } from "../lib/tmp-fixture.ts";
 
 const REPO = HOME_CHECKOUT;
 
-/** A `hosts.yml` shaped exactly like `gh auth login` writes one, with an obviously-fake token. */
-function hostsYaml(login: string): string {
-  return [
-    "github.com:",
-    "    users:",
-    `        ${login}:`,
-    "            oauth_token: FAKE_TOKEN_FOR_TEST_DO_NOT_USE_AS_A_CREDENTIAL",
-    "    git_protocol: https",
-    "    oauth_token: FAKE_TOKEN_FOR_TEST_DO_NOT_USE_AS_A_CREDENTIAL",
-    `    user: ${login}`,
-    "",
-  ].join("\n");
+/**
+ * A workers/leads-style PARENT directory: `declaredGhAccount` appends `/gh` itself when routing by
+ * `HERDR_WORKSPACE_ID` (matching `host.json`'s `gh.workers`/`gh.leads`, which name the PARENT, and the
+ * wrapper's own `$WORKERS_DIR/gh` / `$LEADS_DIR/gh`). Returns the PARENT, for `host.gh.workers`/`.leads`.
+ */
+function routedConfigParent(root: string, name: string, login: string): string {
+  const parent = join(root, name);
+  configDir(join(parent, "gh"), login);
+  return parent;
 }
 
 /**
@@ -82,15 +79,18 @@ function configDir(dir: string, login: string): string {
   return dir;
 }
 
-/**
- * A workers/leads-style PARENT directory: `declaredGhAccount` appends `/gh` itself when routing by
- * `HERDR_WORKSPACE_ID` (matching `host.json`'s `gh.workers`/`gh.leads`, which name the PARENT, and the
- * wrapper's own `$WORKERS_DIR/gh` / `$LEADS_DIR/gh`). Returns the PARENT, for `host.gh.workers`/`.leads`.
- */
-function routedConfigParent(root: string, name: string, login: string): string {
-  const parent = join(root, name);
-  configDir(join(parent, "gh"), login);
-  return parent;
+/** A `hosts.yml` shaped exactly like `gh auth login` writes one, with an obviously-fake token. */
+function hostsYaml(login: string): string {
+  return [
+    "github.com:",
+    "    users:",
+    `        ${login}:`,
+    "            oauth_token: FAKE_TOKEN_FOR_TEST_DO_NOT_USE_AS_A_CREDENTIAL",
+    "    git_protocol: https",
+    "    oauth_token: FAKE_TOKEN_FOR_TEST_DO_NOT_USE_AS_A_CREDENTIAL",
+    `    user: ${login}`,
+    "",
+  ].join("\n");
 }
 
 const FAKE_HOST = (root: string) => ({
@@ -307,7 +307,57 @@ test("#1984: an unreadable host declaration degrades to UNKNOWN rather than cras
   }
 });
 
-// --- done-when 3: THE POPULATION, AND THE LIVE GUARD -------------------------------------------------
+// --- done-when 3: THE POPULATION, AND THE LIVE GUARD
+
+const SPAWN = 'import { execFileSync } from "node:child_process";\nexecFileSync("gh", ["api", "user"]);\n';
+
+/** The fixture's population, read through the same walk the live tree would use; `fixtureRepo` is removed after. */
+function fixturePopulation() {
+  const root = fixtureRepo();
+  try {
+    return ghSpawningScripts(root);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+/**
+ * A tiny git repository whose gh-spawning population is KNOWN, so the walk is tested against an answer and
+ * not against the size of whichever tree runs the suite (#3234): the old floor of 20 read `HOME_CHECKOUT`,
+ * which is a11ign's tree here and went red (`only 7 file(s)`) when `packages/agent-org` left that monorepo.
+ * Each file is one case the walk must get right: a direct spawn in each environment, a spawn reached only
+ * through an import, and the two that must NOT count -- a spawn that exists only in a comment, and no spawn.
+ */
+function fixtureRepo(): string {
+  const root = mkdtempSync(join(tmpdir(), "gh-population-"));
+  const files: Record<string, string> = {
+    "packages/cli/src/action/post-comment.ts": SPAWN,
+    "packages/control/src/corpus-release.ts": SPAWN,
+    "packages/lab/src/lab-spawn.mjs": SPAWN,
+    "scripts/direct.mjs": SPAWN,
+    "scripts/via-import.mjs": 'import "./helper.mjs";\n',
+    "scripts/helper.mjs": SPAWN,
+    "scripts/commented.mjs": '// execFileSync("gh", ["api", "user"]) -- prose, not a spawn\n',
+    "scripts/no-gh.mjs": "export const x = 1;\n",
+    "scripts/ignored.test.ts": SPAWN,
+  };
+  for (const [file, body] of Object.entries(files)) {
+    mkdirSync(join(root, file, ".."), { recursive: true });
+    writeFileSync(join(root, file), body);
+  }
+  const git = (...args: string[]) => execFileSync("git", args, { cwd: root, env: sandboxGitEnv() });
+  git("init", "-q");
+  git("add", "-A");
+  return root;
+}
+
+/** Every file `root` tracks that reaches a `gh` spawn, with WHERE it reaches one and WHICH environment it runs in. */
+function ghSpawningScripts(root: string): { file: string; via: string; environment: ReturnType<typeof environmentOf> }[] {
+  return trackedSourceFiles(root)
+    .map((file) => ({ file, hit: ghSpawnReachedFromLocally(join(root, file)) }))
+    .filter((r): r is { file: string; hit: string } => r.hit !== null)
+    .map(({ file, hit }) => ({ file, via: relative(root, hit), environment: environmentOf(file) }));
+}
 
 /** Every non-test `.mjs`/`.ts` `root` tracks -- never a glob that could silently match nothing. */
 function trackedSourceFiles(root: string): string[] {
@@ -346,56 +396,6 @@ function ghSpawnReachedFromLocally(entry: string, seen = new Set<string>()): str
     if (hit !== null) return hit;
   }
   return null;
-}
-
-/** Every file `root` tracks that reaches a `gh` spawn, with WHERE it reaches one and WHICH environment it runs in. */
-function ghSpawningScripts(root: string): { file: string; via: string; environment: ReturnType<typeof environmentOf> }[] {
-  return trackedSourceFiles(root)
-    .map((file) => ({ file, hit: ghSpawnReachedFromLocally(join(root, file)) }))
-    .filter((r): r is { file: string; hit: string } => r.hit !== null)
-    .map(({ file, hit }) => ({ file, via: relative(root, hit), environment: environmentOf(file) }));
-}
-
-const SPAWN = 'import { execFileSync } from "node:child_process";\nexecFileSync("gh", ["api", "user"]);\n';
-
-/**
- * A tiny git repository whose gh-spawning population is KNOWN, so the walk is tested against an answer and
- * not against the size of whichever tree runs the suite (#3234): the old floor of 20 read `HOME_CHECKOUT`,
- * which is a11ign's tree here and went red (`only 7 file(s)`) when `packages/agent-org` left that monorepo.
- * Each file is one case the walk must get right: a direct spawn in each environment, a spawn reached only
- * through an import, and the two that must NOT count -- a spawn that exists only in a comment, and no spawn.
- */
-function fixtureRepo(): string {
-  const root = mkdtempSync(join(tmpdir(), "gh-population-"));
-  const files: Record<string, string> = {
-    "packages/cli/src/action/post-comment.ts": SPAWN,
-    "packages/control/src/corpus-release.ts": SPAWN,
-    "packages/lab/src/lab-spawn.mjs": SPAWN,
-    "scripts/direct.mjs": SPAWN,
-    "scripts/via-import.mjs": 'import "./helper.mjs";\n',
-    "scripts/helper.mjs": SPAWN,
-    "scripts/commented.mjs": '// execFileSync("gh", ["api", "user"]) -- prose, not a spawn\n',
-    "scripts/no-gh.mjs": "export const x = 1;\n",
-    "scripts/ignored.test.ts": SPAWN,
-  };
-  for (const [file, body] of Object.entries(files)) {
-    mkdirSync(join(root, file, ".."), { recursive: true });
-    writeFileSync(join(root, file), body);
-  }
-  const git = (...args: string[]) => execFileSync("git", args, { cwd: root, env: sandboxGitEnv() });
-  git("init", "-q");
-  git("add", "-A");
-  return root;
-}
-
-/** The fixture's population, read through the same walk the live tree would use; `fixtureRepo` is removed after. */
-function fixturePopulation() {
-  const root = fixtureRepo();
-  try {
-    return ghSpawningScripts(root);
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
 }
 
 test("#1984: the gh-spawning population is real -- a walk that matched nothing must FAIL, not pass vacuously", () => {
@@ -456,7 +456,7 @@ test("#1984: declaredGhAccount resolves BOTH agent-host routing branches from th
   }
 });
 
-// --- #3642: THE WRAPPER REFUSES A CALL THAT NAMES NO ACCOUNT -----------------------------------------------------------------
+// --- #3642: THE WRAPPER REFUSES A CALL THAT NAMES NO ACCOUNT
 //
 // THE WRAPPER IS RUN, NOT READ (`host-units.test.ts` does the same for its own cases): a stub `gh-real` sits behind it and a marker file
 // is the POSITIVE CONTROL for "reached gh-real", since a wrapper that refused and a wrapper that ran a stub printing nothing look alike.

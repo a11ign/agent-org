@@ -103,93 +103,128 @@ const defaultRun: RowsRun = (args) => rows().runnerWith({})(args);
 export type BoardItem = import("./board-snapshot-scope.ts").BoardItem;
 
 /**
- * #1996: THE LIVE `Status` OPTION NAMES OFF ONE PAGE, or `null` when the page did not carry the field.
+ * Every item currently on the board. Paginated -- #399 measured 117 items on Project 2, comfortably past
+ * one page of 100. `gh` failing, or answering with a shape this function does not recognise, THROWS: it
+ * never falls through to a partial or empty list, which would let a snapshot claim completeness having
+ * examined only some of the board.
  *
- * `null` RATHER THAN `[]`, and that is the whole care in this function: a field offering no options and a
- * response that never contained one must stay distinguishable, or a read that came back short is reported
- * as a board that lost its entire vocabulary -- the loudest possible finding, sourced from the absence of
- * a measurement.
+ * #747: ALSO REFUSES if any open `ready` row comes back with no Status -- `fieldValues(first: 20)` is
+ * nested inside `items(first: 100)` above, the one shape GitHub narrows to a shared budget without ever
+ * reporting it (no `totalCount` on `fieldValues` to compare against `nodes.length`, unlike the items
+ * connection itself). This is the check that makes a truncated read refuse rather than look complete;
+ * every caller of this function -- `writeBoardSnapshot`, and `ready-label-audit.ts`'s own
+ * board-membership check, which reads through this exact query -- inherits it for free.
  *
- * Its own function rather than four lines inside `parsePage`, which the complexity gate already holds at
- * the limit: one thing, at one level of abstraction.
+ * #2157: AND IT NOW SAYS WHICH OF THE THREE IT FOUND. The sentence above is true only of a row that came
+ * back AS AN ITEM with no Status; a row absent from the pages entirely is either off the board (a board
+ * defect) or not yet indexed (a short read of a different kind), and the refusal used to assert the
+ * `fieldValues` narrowing over all three. `ready-label-audit.ts`'s board-membership check prints this
+ * message verbatim after `COULD NOT AUDIT board membership:`, so the sentence IS the finding a reader
+ * gets -- which is why it is built by a pure function with its own fixtures (`missingStatusRefusal`).
  *
- * @param {unknown} parsed the whole parsed GraphQL response
- * @returns {string[] | null}
+ * `excludeIssueNumber` -- see `readyRowsMissingStatus`'s own header (#891) -- passed through unchanged so
+ * a caller boarding ONE specific issue can exempt only that issue from the floor while it is mid-fix.
+ * `readTouched` is the discriminating per-issue read, injected so a test never reaches the real `gh`.
+ *
+ * @param {{ run?: typeof defaultRun, fetchReady?: typeof fetchReadyIssueNumbers,
+ *   readTouched?: typeof readTouchedItems, excludeIssueNumber?: number | null }} [deps]
+ * @returns {BoardItem[]}
  */
-function statusOptionNames(parsed: unknown): string[] | null {
-  const options = (parsed as any)?.data?.organization?.projectV2?.field?.options;
-  if (!Array.isArray(options)) return null;
-  return options.map((o: any) => o?.name).filter((n: unknown) => typeof n === "string");
+
+/**
+ * #1360: ISSUE N'S CURRENT STATUS, READ BY THE SCOPED SNAPSHOT ITS MOVE WOULD TAKE, with the same `gh` request and
+ * validity rule `withBoardSnapshot`'s scoped route uses, so the move that follows reuses this read (see
+ * `scopedStatusOf`). THROWS when the read fails, so `settleClosedStatus` refuses with the cause.
+ * @param {number} issueNumber
+ * @param {{ run?: typeof defaultRun, log?: (line: string) => void, exists?: (path: string) => boolean,
+ *   writeFile?: (path: string, data: string) => void, mkdir?: (path: string) => void, now?: () => Date }} [deps]
+ * @returns {string | null}
+ */
+export function scopedStatus(issueNumber: number, deps: {
+    run?: typeof defaultRun; log?: (line: string) => void; exists?: (path: string) => boolean;
+    writeFile?: (path: string, data: string) => void; mkdir?: (path: string) => void; now?: () => Date;
+} = {}): string | null {
+  const { run = defaultRun, log = (line) => process.stderr.write(`${line}\n`), exists = existsSync, writeFile, mkdir,
+    now = () => new Date() } = deps;
+  const at = now();
+  return scopedStatusOf(issueNumber, { request: run, log, at, now,
+    maxAgeMs: SNAPSHOT_MAX_AGE_MS, stillValid: snapshotStillValid(at, exists), writeFile, mkdir });
 }
 
 /**
- * One page of `gh api graphql`'s response, parsed into `BoardItem[]` plus pagination state. THROWS on any
- * shape it does not recognise -- same discipline as `ready-label-audit.ts`'s `fetchIssues`: a snapshot
- * that silently records fewer items than the board actually holds is worse than one that refuses outright,
- * because it looks complete.
- *
- * #555: CHECKS FOR `errors` BEFORE TRUSTING `data` AT ALL, even on the exit-0 path that reaches this
- * function -- GraphQL can return a 200 carrying `data` AND `errors` together, with `nodes` full of `null`
- * exactly where the token could count an item but not read it. A caller checking only for `data` being
- * present would read that as "N items, all empty", which is the partial-board-wearing-a-complete-one's-
- * clothes shape this whole file exists to prevent, arriving through the `errors` array instead of a
- * non-zero exit -- so this is checked whether or not `run()` itself threw.
- * @param {string} raw
- * @returns {{ items: BoardItem[], statusOptions: string[] | null, hasNextPage: boolean,
- *   endCursor: string | null }} `statusOptions` is #1996's live vocabulary, `null` when the page
- *   did not carry the field at all.
+ * #852's validity rule, ONE COPY: a held snapshot licenses reuse while its file is still on disk and inside the bound.
+ * Shared by `withBoardSnapshot` and `scopedStatus` (#1360), whose read the move must be able to reuse.
+ * @param {Date} at @param {(path: string) => boolean} exists
+ * @returns {(snapshot: { path: string, takenAt: Date } | null | undefined) => boolean}
  */
-function parsePage(raw: string): {
-    items: BoardItem[]; statusOptions: string[] | null; hasNextPage: boolean;
-    endCursor: string | null;
-} {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch (cause) {
-    throw new Error(`board-snapshot: gh's response was not JSON -- refusing to guess. `
-      + `First 200 chars: ${raw.slice(0, 200)}`, { cause });
+function snapshotStillValid(at: Date, exists: (path: string) => boolean): (snapshot: { path: string; takenAt: Date; } | null | undefined) => boolean {
+  return (snapshot) => snapshot != null && exists(snapshot.path)
+    && at.getTime() - snapshot.takenAt.getTime() < SNAPSHOT_MAX_AGE_MS;
+}
+
+/**
+ * Wrap a board-mutating call so it can only run once a real snapshot has been written. `mutate` is never
+ * invoked if `writeBoardSnapshot` throws -- that is the whole guarantee this file exists to give, and
+ * `board-snapshot.test.ts`'s mutation check proves it by making the write fail and asserting `mutate` was
+ * never called.
+ *
+ * @template T
+ * `excludeIssueNumber` passes straight through to `writeBoardSnapshot` (see `readyRowsMissingStatus`'s
+ * own header, #891) -- deliberately NOT destructured out alongside `log` above: this function has no
+ * opinion on it, it is `moveProjectStatus`'s to set when `mutate` is specifically fixing that one issue's
+ * own Status.
+ *
+ * #1275: `touches` names the issue(s) `mutate` changes. Given, the snapshot is SCOPED to those items -- one
+ * request each -- unless a full snapshot this process already holds is still valid (#852's reuse). Absent, the
+ * full sweep runs as before. An empty or non-integer `touches` refuses: a mutation cannot touch nothing.
+ *
+ * #1425: a sweep refused because the token cannot read the Project is refused ONCE per process. Later mutations,
+ * on either route, refuse from that record without a request (`readUnlessProjectUnreadable`).
+ *
+ * @param {() => T} mutate the actual board-mutating call
+ * @param {{ run?: typeof defaultRun, fetchReady?: typeof fetchReadyIssueNumbers,
+ *   writeFile?: (path: string, data: string) => void, mkdir?: (path: string) => void, now?: () => Date,
+ *   log?: (line: string) => void, exists?: (path: string) => boolean,
+ *   excludeIssueNumber?: number | null, touches?: number | number[] }} [deps]
+ * @returns {T}
+ */
+export function withBoardSnapshot<T>(mutate: () => T, deps: {
+    run?: typeof defaultRun; fetchReady?: typeof fetchReadyIssueNumbers;
+    writeFile?: (path: string, data: string) => void; mkdir?: (path: string) => void; now?: () => Date;
+    log?: (line: string) => void; exists?: (path: string) => boolean;
+    excludeIssueNumber?: number | null; touches?: number | number[];
+} = {}): T {
+  const { log = (line) => process.stdout.write(`${line}\n`), exists = existsSync, touches, ...snapshotDeps } = deps;
+  const issues = touchedIssues(touches);
+  const now = snapshotDeps.now ?? (() => new Date());
+  const at = now();
+  const stillValid = snapshotStillValid(at, exists);
+  const held = processSnapshot;
+  // #852 REUSE RE-READS THE DISK RATHER THAN TRUSTING A REMEMBERED PATH.
+  //
+  // worker-judge's blocker on #1281, driven: the snapshot was written, `rm -rf runs/` took it, and the
+  // next mutation proceeded with nothing behind it. `runs/` is gitignored, so `git clean -xdf` removes
+  // it too, and `rm -rf runs/` appears three times in this repo's own comments as a scenario worth
+  // defending a corpus from. WITHOUT THIS CHECK THE GUARANTEE MOVES FROM MUTATION TIME TO SWEEP TIME --
+  // true of a process's first mutation and false of every reused one, which is not what #399 promises.
+  const route = snapshotRoute({ touchedIssues: issues, fullSnapshotValid: held !== null && stillValid(held) });
+  if (route === "reuse-full") {
+    const reused = (held as { path: string, takenAt: Date });
+    log(`board-snapshot: reusing ${reused.path}, taken ${describeAge(at, reused.takenAt)} before this `
+      + "mutation -- one sweep per process (#852)");
+    return mutate();
   }
-  const errors = graphqlErrors(parsed);
-  if (errors) {
-    throw new Error(`board-snapshot: GraphQL returned an error alongside its response -- refusing to `
-      + `treat a partial answer as complete, even though the request otherwise succeeded. `
-      + `${describeGraphqlErrors(errors)}`);
+  if (route === "scoped") {
+    const { run = defaultRun, writeFile, mkdir } = snapshotDeps;
+    // #1275: THE ONE `gh` CALL THE SCOPED HALF NEEDS, made here so `board-snapshot-scope.ts` never names `gh` and
+    // its test can run in a job with no token.
+    return withScopedSnapshot(mutate, (issues as number[]), { request: run, log, at,
+      now, maxAgeMs: SNAPSHOT_MAX_AGE_MS, stillValid, writeFile, mkdir });
   }
-  const itemsNode = (parsed as any)?.data?.organization?.projectV2?.items;
-  if (!itemsNode || !Array.isArray(itemsNode.nodes) || !itemsNode.pageInfo) {
-    throw new Error(`board-snapshot: gh's response did not have the shape data.organization.projectV2.items -- `
-      + `refusing to guess. Got: ${JSON.stringify(parsed).slice(0, 300)}`);
-  }
-  const items = itemsNode.nodes.map((node: unknown, i: number) => {
-    const n = (node as any);
-    if (typeof n?.id !== "string") {
-      throw new Error(`board-snapshot: item ${i} has no id -- refusing to guess. `
-        + `Got: ${JSON.stringify(node).slice(0, 300)}`);
-    }
-    const statusValue = Array.isArray(n.fieldValues?.nodes)
-      ? n.fieldValues.nodes.find((v: any) => v?.field?.name === "Status")
-      : undefined;
-    return {
-      itemId: n.id,
-      // A draft item (no linked issue) carries `content: null` -- recorded with `number: null` rather
-      // than dropped, because a snapshot that silently drops rows is exactly the defect this file exists
-      // to prevent.
-      number: typeof n.content?.number === "number" ? n.content.number : null,
-      title: typeof n.content?.title === "string" ? n.content.title : null,
-      status: typeof statusValue?.name === "string" ? statusValue.name : null,
-      // #1219: null for a draft item, which has no issue and therefore no state. NOT defaulted to
-      // "OPEN" -- a draft and an open issue are different things, and `statusContradictions`
-      // classifies an unknown state as neither offender rather than guessing.
-      state: typeof n.content?.state === "string" ? n.content.state : null,
-    };
-  });
-  return {
-    items,
-    statusOptions: statusOptionNames(parsed),
-    hasNextPage: itemsNode.pageInfo.hasNextPage === true,
-    endCursor: typeof itemsNode.pageInfo.endCursor === "string" ? itemsNode.pageInfo.endCursor : null,
-  };
+  const path = readUnlessProjectUnreadable(() => writeBoardSnapshot({ ...snapshotDeps, now }), "the board");
+  processSnapshot = { path, takenAt: at };
+  log(`board-snapshot: wrote ${path} before mutating`);
+  return mutate();
 }
 
 /**
@@ -228,6 +263,127 @@ export function fetchReadyIssueNumbers({ run = defaultRun, limit = 500 }: { run?
     }
     return number;
   });
+}
+
+/**
+ * Fetches every board item and writes it to `<primary checkout>/runs/board-snapshots/<stamp>.json` (#1352: `SNAPSHOT_DIR`
+ * resolves from the git common dir, not cwd), PRINTING the path --
+ * whether via the returned value (callers) or `console.log` (the CLI below) -- because an unprinted backup
+ * is one nobody can find under pressure. THROWS, rather than swallowing, if the fetch or the write fails:
+ * the whole point of this function is that a caller who cannot get a real snapshot must not proceed to the
+ * mutation it was meant to protect.
+ *
+ * @param {{ run?: typeof defaultRun, fetchReady?: typeof fetchReadyIssueNumbers,
+ *   writeFile?: (path: string, data: string) => void,
+ *   mkdir?: (path: string) => void, now?: () => Date, excludeIssueNumber?: number | null }} [deps]
+ * @returns {string} the path written
+ */
+export function writeBoardSnapshot({
+  run = defaultRun,
+  fetchReady = fetchReadyIssueNumbers,
+  writeFile = (path, data) => writeFileSync(path, data, "utf8"),
+  mkdir = (path) => mkdirSync(path, { recursive: true }),
+  now = () => new Date(),
+  excludeIssueNumber = null,
+}: {
+        run?: typeof defaultRun; fetchReady?: typeof fetchReadyIssueNumbers;
+        writeFile?: (path: string, data: string) => void;
+        mkdir?: (path: string) => void; now?: () => Date; excludeIssueNumber?: number | null;
+    } = {}): string {
+  const items = fetchBoardItems({ run, fetchReady, excludeIssueNumber });
+  const takenAt = now();
+  const path = `${SNAPSHOT_DIR}/${snapshotStamp(takenAt)}.json`;
+  const snapshot = {
+    takenAt: takenAt.toISOString(),
+    // #852: SAYS WHAT IT IS, so a reader cannot infer the stronger guarantee from its presence. One
+    // sweep per process now covers every board mutation that process makes within SNAPSHOT_MAX_AGE_MS,
+    // so this file is the board before the FIRST of them -- not before each.
+    takenBefore: "the first board mutation of this process; later mutations within "
+      + `${SNAPSHOT_MAX_AGE_MS / 1000}s reuse this snapshot rather than taking their own (#852)`,
+    project: { owner: PROJECT_OWNER, number: PROJECT_NUMBER },
+    items,
+  };
+  persistSnapshot(path, snapshot, { writeFile, mkdir });
+  return path;
+}
+
+export function fetchBoardItems({ run = defaultRun, fetchReady = fetchReadyIssueNumbers,
+  readTouched = readTouchedItems, excludeIssueNumber = null }: {
+        run?: typeof defaultRun; fetchReady?: typeof fetchReadyIssueNumbers;
+        readTouched?: typeof readTouchedItems; excludeIssueNumber?: number | null;
+    } = {}): BoardItem[] {
+  const items: BoardItem[] = [];
+  let statusOptions: string[] | null = null;
+  let cursor: string | null = null;
+  for (;;) {
+    let raw;
+    try {
+      raw = rows().boardItemsPageOf({ owner: PROJECT_OWNER, number: PROJECT_NUMBER, cursor, run });
+    } catch (cause) {
+      // #555: THE GRAPHQL ERROR, WHEN ONE EXISTS, NOT JUST THE COMMAND'S EXIT MESSAGE -- "could not read
+      // Project 2 items" is compatible with no permission, a wrong project number, a user-vs-org shape
+      // mismatch, or a query the schema rejects, and #546 sat three hours on that ambiguity. `gh`'s own
+      // exit message never carries the API's answer; the FAILED PROCESS's stdout does.
+      const graphqlDetail = graphqlErrorFromFailedRun(cause);
+      throw new Error(`board-snapshot: could not read Project ${PROJECT_NUMBER} items -- refusing to `
+        + `snapshot a partial board. ${graphqlDetail ?? (cause as Error).message}`, { cause });
+    }
+    const page = parsePage(raw);
+    items.push(...page.items);
+    // Every page carries the same field, so the first one that answers is the answer.
+    statusOptions ??= page.statusOptions;
+    if (!page.hasNextPage) break;
+    cursor = page.endCursor;
+  }
+  reportVocabularyDrift(statusOptions);
+  refuseUnaccountedReadyRows(items, fetchReady({ run }), { run, readTouched, excludeIssueNumber });
+  // #1219: THE CONTRADICTIONS ARE REPORTED, NOT REFUSED -- and that is a decision, not a softer guard.
+  //
+  // Measured when this landed: 311 closed rows at a live Status, 220 of them at `In progress`. A throw
+  // would brick every snapshot and every row-filing that takes one, until somebody moved 311 rows by
+  // hand -- so the guard would be removed within the hour rather than obeyed. The same trade #1158 made
+  // for directory Regions and `buildAssertion` makes for an undeclared pin: a refusal that blocks the
+  // repair path is not a stricter guard, it is an absent one.
+  //
+  // It is LOUD on every snapshot instead, and it names the count. The row's own ordering is guard first,
+  // then the move -- moving them before this existed would mean doing it twice.
+  const contradictions = statusContradictions(items);
+  const { closedButLive, openButDone, closedUnboarded } = contradictions;
+  if (closedButLive.length > 0 || openButDone.length > 0 || closedUnboarded.length > 0) {
+    process.stderr.write(`board-snapshot: ${closedButLive.length} CLOSED row(s) advertise `
+      + `a live Status, ${openButDone.length} OPEN row(s) advertise Done, and ${closedUnboarded.length} `
+      + `CLOSED row(s) carry NO Status at all. A closed row at a live column is finished work a session `
+      + `reading the board will take as available; a closed row with no Status is invisible to a check `
+      + `that reads Statuses, which is why it is counted separately (#1228).\n`
+      + `${statusCensus(items)}\n`);
+  }
+  return items;
+}
+
+/**
+ * #747's floor, and #2157's classification of it, in one place -- so `fetchBoardItems` reads as the
+ * narrative it is (page the board, report drift, account for every ready row) rather than carrying the
+ * classification inline.
+ *
+ * The discriminating read happens ONLY when there is something to discriminate: `classifyAbsentReadyRows`
+ * returns without a request for an empty list, so the clean path still costs exactly the calls it always
+ * did.
+ *
+ * @param {BoardItem[]} items @param {number[]} readyNumbers
+ * @param {{ run: typeof defaultRun, readTouched: typeof readTouchedItems,
+ *   excludeIssueNumber: number | null }} deps
+ */
+function refuseUnaccountedReadyRows(items: BoardItem[], readyNumbers: number[], { run, readTouched, excludeIssueNumber }: {
+        run: typeof defaultRun; readTouched: typeof readTouchedItems;
+        excludeIssueNumber: number | null;
+    }) {
+  const { absentFromItems, boardedWithoutStatus } =
+    readyRowsMissingStatus(items, readyNumbers, excludeIssueNumber);
+  const refusal = missingStatusRefusal({
+    ...classifyAbsentReadyRows(absentFromItems, { request: run, readTouched }),
+    boardedWithoutStatus,
+  });
+  if (refusal !== null) throw new Error(refusal);
 }
 
 /**
@@ -331,11 +487,6 @@ export function classifyAbsentReadyRows(absentFromItems: number[], { request, re
   }
 }
 
-/** `#1, #2, #3` -- the spelling every line of the refusal below uses. */
-function numberList(numbers: number[]) {
-  return `#${numbers.join(", #")}`;
-}
-
 /**
  * #2157: THE REFUSAL, ONE LINE PER CAUSE, and pure so the sentence itself is driven by fixtures rather
  * than asserted against this file's text.
@@ -381,6 +532,11 @@ export function missingStatusRefusal({ offBoard, boardedButNotEnumerated, boarde
   return lines.join("\n");
 }
 
+/** `#1, #2, #3` -- the spelling every line of the refusal below uses. */
+function numberList(numbers: number[]) {
+  return `#${numbers.join(", #")}`;
+}
+
 /**
  * #1996: SAYS SO WHEN THE BOARD CANNOT ACCEPT A NAME THIS CODE WRITES.
  *
@@ -412,249 +568,93 @@ function reportVocabularyDrift(offered: string[] | null) {
 }
 
 /**
- * #747's floor, and #2157's classification of it, in one place -- so `fetchBoardItems` reads as the
- * narrative it is (page the board, report drift, account for every ready row) rather than carrying the
- * classification inline.
+ * One page of `gh api graphql`'s response, parsed into `BoardItem[]` plus pagination state. THROWS on any
+ * shape it does not recognise -- same discipline as `ready-label-audit.ts`'s `fetchIssues`: a snapshot
+ * that silently records fewer items than the board actually holds is worse than one that refuses outright,
+ * because it looks complete.
  *
- * The discriminating read happens ONLY when there is something to discriminate: `classifyAbsentReadyRows`
- * returns without a request for an empty list, so the clean path still costs exactly the calls it always
- * did.
- *
- * @param {BoardItem[]} items @param {number[]} readyNumbers
- * @param {{ run: typeof defaultRun, readTouched: typeof readTouchedItems,
- *   excludeIssueNumber: number | null }} deps
+ * #555: CHECKS FOR `errors` BEFORE TRUSTING `data` AT ALL, even on the exit-0 path that reaches this
+ * function -- GraphQL can return a 200 carrying `data` AND `errors` together, with `nodes` full of `null`
+ * exactly where the token could count an item but not read it. A caller checking only for `data` being
+ * present would read that as "N items, all empty", which is the partial-board-wearing-a-complete-one's-
+ * clothes shape this whole file exists to prevent, arriving through the `errors` array instead of a
+ * non-zero exit -- so this is checked whether or not `run()` itself threw.
+ * @param {string} raw
+ * @returns {{ items: BoardItem[], statusOptions: string[] | null, hasNextPage: boolean,
+ *   endCursor: string | null }} `statusOptions` is #1996's live vocabulary, `null` when the page
+ *   did not carry the field at all.
  */
-function refuseUnaccountedReadyRows(items: BoardItem[], readyNumbers: number[], { run, readTouched, excludeIssueNumber }: {
-        run: typeof defaultRun; readTouched: typeof readTouchedItems;
-        excludeIssueNumber: number | null;
-    }) {
-  const { absentFromItems, boardedWithoutStatus } =
-    readyRowsMissingStatus(items, readyNumbers, excludeIssueNumber);
-  const refusal = missingStatusRefusal({
-    ...classifyAbsentReadyRows(absentFromItems, { request: run, readTouched }),
-    boardedWithoutStatus,
-  });
-  if (refusal !== null) throw new Error(refusal);
-}
-
-/**
- * Every item currently on the board. Paginated -- #399 measured 117 items on Project 2, comfortably past
- * one page of 100. `gh` failing, or answering with a shape this function does not recognise, THROWS: it
- * never falls through to a partial or empty list, which would let a snapshot claim completeness having
- * examined only some of the board.
- *
- * #747: ALSO REFUSES if any open `ready` row comes back with no Status -- `fieldValues(first: 20)` is
- * nested inside `items(first: 100)` above, the one shape GitHub narrows to a shared budget without ever
- * reporting it (no `totalCount` on `fieldValues` to compare against `nodes.length`, unlike the items
- * connection itself). This is the check that makes a truncated read refuse rather than look complete;
- * every caller of this function -- `writeBoardSnapshot`, and `ready-label-audit.ts`'s own
- * board-membership check, which reads through this exact query -- inherits it for free.
- *
- * #2157: AND IT NOW SAYS WHICH OF THE THREE IT FOUND. The sentence above is true only of a row that came
- * back AS AN ITEM with no Status; a row absent from the pages entirely is either off the board (a board
- * defect) or not yet indexed (a short read of a different kind), and the refusal used to assert the
- * `fieldValues` narrowing over all three. `ready-label-audit.ts`'s board-membership check prints this
- * message verbatim after `COULD NOT AUDIT board membership:`, so the sentence IS the finding a reader
- * gets -- which is why it is built by a pure function with its own fixtures (`missingStatusRefusal`).
- *
- * `excludeIssueNumber` -- see `readyRowsMissingStatus`'s own header (#891) -- passed through unchanged so
- * a caller boarding ONE specific issue can exempt only that issue from the floor while it is mid-fix.
- * `readTouched` is the discriminating per-issue read, injected so a test never reaches the real `gh`.
- *
- * @param {{ run?: typeof defaultRun, fetchReady?: typeof fetchReadyIssueNumbers,
- *   readTouched?: typeof readTouchedItems, excludeIssueNumber?: number | null }} [deps]
- * @returns {BoardItem[]}
- */
-
-export function fetchBoardItems({ run = defaultRun, fetchReady = fetchReadyIssueNumbers,
-  readTouched = readTouchedItems, excludeIssueNumber = null }: {
-        run?: typeof defaultRun; fetchReady?: typeof fetchReadyIssueNumbers;
-        readTouched?: typeof readTouchedItems; excludeIssueNumber?: number | null;
-    } = {}): BoardItem[] {
-  const items: BoardItem[] = [];
-  let statusOptions: string[] | null = null;
-  let cursor: string | null = null;
-  for (;;) {
-    let raw;
-    try {
-      raw = rows().boardItemsPageOf({ owner: PROJECT_OWNER, number: PROJECT_NUMBER, cursor, run });
-    } catch (cause) {
-      // #555: THE GRAPHQL ERROR, WHEN ONE EXISTS, NOT JUST THE COMMAND'S EXIT MESSAGE -- "could not read
-      // Project 2 items" is compatible with no permission, a wrong project number, a user-vs-org shape
-      // mismatch, or a query the schema rejects, and #546 sat three hours on that ambiguity. `gh`'s own
-      // exit message never carries the API's answer; the FAILED PROCESS's stdout does.
-      const graphqlDetail = graphqlErrorFromFailedRun(cause);
-      throw new Error(`board-snapshot: could not read Project ${PROJECT_NUMBER} items -- refusing to `
-        + `snapshot a partial board. ${graphqlDetail ?? (cause as Error).message}`, { cause });
+function parsePage(raw: string): {
+    items: BoardItem[]; statusOptions: string[] | null; hasNextPage: boolean;
+    endCursor: string | null;
+} {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (cause) {
+    throw new Error(`board-snapshot: gh's response was not JSON -- refusing to guess. `
+      + `First 200 chars: ${raw.slice(0, 200)}`, { cause });
+  }
+  const errors = graphqlErrors(parsed);
+  if (errors) {
+    throw new Error(`board-snapshot: GraphQL returned an error alongside its response -- refusing to `
+      + `treat a partial answer as complete, even though the request otherwise succeeded. `
+      + `${describeGraphqlErrors(errors)}`);
+  }
+  const itemsNode = (parsed as any)?.data?.organization?.projectV2?.items;
+  if (!itemsNode || !Array.isArray(itemsNode.nodes) || !itemsNode.pageInfo) {
+    throw new Error(`board-snapshot: gh's response did not have the shape data.organization.projectV2.items -- `
+      + `refusing to guess. Got: ${JSON.stringify(parsed).slice(0, 300)}`);
+  }
+  const items = itemsNode.nodes.map((node: unknown, i: number) => {
+    const n = (node as any);
+    if (typeof n?.id !== "string") {
+      throw new Error(`board-snapshot: item ${i} has no id -- refusing to guess. `
+        + `Got: ${JSON.stringify(node).slice(0, 300)}`);
     }
-    const page = parsePage(raw);
-    items.push(...page.items);
-    // Every page carries the same field, so the first one that answers is the answer.
-    statusOptions ??= page.statusOptions;
-    if (!page.hasNextPage) break;
-    cursor = page.endCursor;
-  }
-  reportVocabularyDrift(statusOptions);
-  refuseUnaccountedReadyRows(items, fetchReady({ run }), { run, readTouched, excludeIssueNumber });
-  // #1219: THE CONTRADICTIONS ARE REPORTED, NOT REFUSED -- and that is a decision, not a softer guard.
-  //
-  // Measured when this landed: 311 closed rows at a live Status, 220 of them at `In progress`. A throw
-  // would brick every snapshot and every row-filing that takes one, until somebody moved 311 rows by
-  // hand -- so the guard would be removed within the hour rather than obeyed. The same trade #1158 made
-  // for directory Regions and `buildAssertion` makes for an undeclared pin: a refusal that blocks the
-  // repair path is not a stricter guard, it is an absent one.
-  //
-  // It is LOUD on every snapshot instead, and it names the count. The row's own ordering is guard first,
-  // then the move -- moving them before this existed would mean doing it twice.
-  const contradictions = statusContradictions(items);
-  const { closedButLive, openButDone, closedUnboarded } = contradictions;
-  if (closedButLive.length > 0 || openButDone.length > 0 || closedUnboarded.length > 0) {
-    process.stderr.write(`board-snapshot: ${closedButLive.length} CLOSED row(s) advertise `
-      + `a live Status, ${openButDone.length} OPEN row(s) advertise Done, and ${closedUnboarded.length} `
-      + `CLOSED row(s) carry NO Status at all. A closed row at a live column is finished work a session `
-      + `reading the board will take as available; a closed row with no Status is invisible to a check `
-      + `that reads Statuses, which is why it is counted separately (#1228).\n`
-      + `${statusCensus(items)}\n`);
-  }
-  return items;
-}
-
-/**
- * Fetches every board item and writes it to `<primary checkout>/runs/board-snapshots/<stamp>.json` (#1352: `SNAPSHOT_DIR`
- * resolves from the git common dir, not cwd), PRINTING the path --
- * whether via the returned value (callers) or `console.log` (the CLI below) -- because an unprinted backup
- * is one nobody can find under pressure. THROWS, rather than swallowing, if the fetch or the write fails:
- * the whole point of this function is that a caller who cannot get a real snapshot must not proceed to the
- * mutation it was meant to protect.
- *
- * @param {{ run?: typeof defaultRun, fetchReady?: typeof fetchReadyIssueNumbers,
- *   writeFile?: (path: string, data: string) => void,
- *   mkdir?: (path: string) => void, now?: () => Date, excludeIssueNumber?: number | null }} [deps]
- * @returns {string} the path written
- */
-export function writeBoardSnapshot({
-  run = defaultRun,
-  fetchReady = fetchReadyIssueNumbers,
-  writeFile = (path, data) => writeFileSync(path, data, "utf8"),
-  mkdir = (path) => mkdirSync(path, { recursive: true }),
-  now = () => new Date(),
-  excludeIssueNumber = null,
-}: {
-        run?: typeof defaultRun; fetchReady?: typeof fetchReadyIssueNumbers;
-        writeFile?: (path: string, data: string) => void;
-        mkdir?: (path: string) => void; now?: () => Date; excludeIssueNumber?: number | null;
-    } = {}): string {
-  const items = fetchBoardItems({ run, fetchReady, excludeIssueNumber });
-  const takenAt = now();
-  const path = `${SNAPSHOT_DIR}/${snapshotStamp(takenAt)}.json`;
-  const snapshot = {
-    takenAt: takenAt.toISOString(),
-    // #852: SAYS WHAT IT IS, so a reader cannot infer the stronger guarantee from its presence. One
-    // sweep per process now covers every board mutation that process makes within SNAPSHOT_MAX_AGE_MS,
-    // so this file is the board before the FIRST of them -- not before each.
-    takenBefore: "the first board mutation of this process; later mutations within "
-      + `${SNAPSHOT_MAX_AGE_MS / 1000}s reuse this snapshot rather than taking their own (#852)`,
-    project: { owner: PROJECT_OWNER, number: PROJECT_NUMBER },
+    const statusValue = Array.isArray(n.fieldValues?.nodes)
+      ? n.fieldValues.nodes.find((v: any) => v?.field?.name === "Status")
+      : undefined;
+    return {
+      itemId: n.id,
+      // A draft item (no linked issue) carries `content: null` -- recorded with `number: null` rather
+      // than dropped, because a snapshot that silently drops rows is exactly the defect this file exists
+      // to prevent.
+      number: typeof n.content?.number === "number" ? n.content.number : null,
+      title: typeof n.content?.title === "string" ? n.content.title : null,
+      status: typeof statusValue?.name === "string" ? statusValue.name : null,
+      // #1219: null for a draft item, which has no issue and therefore no state. NOT defaulted to
+      // "OPEN" -- a draft and an open issue are different things, and `statusContradictions`
+      // classifies an unknown state as neither offender rather than guessing.
+      state: typeof n.content?.state === "string" ? n.content.state : null,
+    };
+  });
+  return {
     items,
+    statusOptions: statusOptionNames(parsed),
+    hasNextPage: itemsNode.pageInfo.hasNextPage === true,
+    endCursor: typeof itemsNode.pageInfo.endCursor === "string" ? itemsNode.pageInfo.endCursor : null,
   };
-  persistSnapshot(path, snapshot, { writeFile, mkdir });
-  return path;
 }
 
 /**
- * #852's validity rule, ONE COPY: a held snapshot licenses reuse while its file is still on disk and inside the bound.
- * Shared by `withBoardSnapshot` and `scopedStatus` (#1360), whose read the move must be able to reuse.
- * @param {Date} at @param {(path: string) => boolean} exists
- * @returns {(snapshot: { path: string, takenAt: Date } | null | undefined) => boolean}
+ * #1996: THE LIVE `Status` OPTION NAMES OFF ONE PAGE, or `null` when the page did not carry the field.
+ *
+ * `null` RATHER THAN `[]`, and that is the whole care in this function: a field offering no options and a
+ * response that never contained one must stay distinguishable, or a read that came back short is reported
+ * as a board that lost its entire vocabulary -- the loudest possible finding, sourced from the absence of
+ * a measurement.
+ *
+ * Its own function rather than four lines inside `parsePage`, which the complexity gate already holds at
+ * the limit: one thing, at one level of abstraction.
+ *
+ * @param {unknown} parsed the whole parsed GraphQL response
+ * @returns {string[] | null}
  */
-function snapshotStillValid(at: Date, exists: (path: string) => boolean): (snapshot: { path: string; takenAt: Date; } | null | undefined) => boolean {
-  return (snapshot) => snapshot != null && exists(snapshot.path)
-    && at.getTime() - snapshot.takenAt.getTime() < SNAPSHOT_MAX_AGE_MS;
-}
-
-/**
- * #1360: ISSUE N'S CURRENT STATUS, READ BY THE SCOPED SNAPSHOT ITS MOVE WOULD TAKE, with the same `gh` request and
- * validity rule `withBoardSnapshot`'s scoped route uses, so the move that follows reuses this read (see
- * `scopedStatusOf`). THROWS when the read fails, so `settleClosedStatus` refuses with the cause.
- * @param {number} issueNumber
- * @param {{ run?: typeof defaultRun, log?: (line: string) => void, exists?: (path: string) => boolean,
- *   writeFile?: (path: string, data: string) => void, mkdir?: (path: string) => void, now?: () => Date }} [deps]
- * @returns {string | null}
- */
-export function scopedStatus(issueNumber: number, deps: {
-    run?: typeof defaultRun; log?: (line: string) => void; exists?: (path: string) => boolean;
-    writeFile?: (path: string, data: string) => void; mkdir?: (path: string) => void; now?: () => Date;
-} = {}): string | null {
-  const { run = defaultRun, log = (line) => process.stderr.write(`${line}\n`), exists = existsSync, writeFile, mkdir,
-    now = () => new Date() } = deps;
-  const at = now();
-  return scopedStatusOf(issueNumber, { request: run, log, at, now,
-    maxAgeMs: SNAPSHOT_MAX_AGE_MS, stillValid: snapshotStillValid(at, exists), writeFile, mkdir });
-}
-
-/**
- * Wrap a board-mutating call so it can only run once a real snapshot has been written. `mutate` is never
- * invoked if `writeBoardSnapshot` throws -- that is the whole guarantee this file exists to give, and
- * `board-snapshot.test.ts`'s mutation check proves it by making the write fail and asserting `mutate` was
- * never called.
- *
- * @template T
- * `excludeIssueNumber` passes straight through to `writeBoardSnapshot` (see `readyRowsMissingStatus`'s
- * own header, #891) -- deliberately NOT destructured out alongside `log` above: this function has no
- * opinion on it, it is `moveProjectStatus`'s to set when `mutate` is specifically fixing that one issue's
- * own Status.
- *
- * #1275: `touches` names the issue(s) `mutate` changes. Given, the snapshot is SCOPED to those items -- one
- * request each -- unless a full snapshot this process already holds is still valid (#852's reuse). Absent, the
- * full sweep runs as before. An empty or non-integer `touches` refuses: a mutation cannot touch nothing.
- *
- * #1425: a sweep refused because the token cannot read the Project is refused ONCE per process. Later mutations,
- * on either route, refuse from that record without a request (`readUnlessProjectUnreadable`).
- *
- * @param {() => T} mutate the actual board-mutating call
- * @param {{ run?: typeof defaultRun, fetchReady?: typeof fetchReadyIssueNumbers,
- *   writeFile?: (path: string, data: string) => void, mkdir?: (path: string) => void, now?: () => Date,
- *   log?: (line: string) => void, exists?: (path: string) => boolean,
- *   excludeIssueNumber?: number | null, touches?: number | number[] }} [deps]
- * @returns {T}
- */
-export function withBoardSnapshot<T>(mutate: () => T, deps: {
-    run?: typeof defaultRun; fetchReady?: typeof fetchReadyIssueNumbers;
-    writeFile?: (path: string, data: string) => void; mkdir?: (path: string) => void; now?: () => Date;
-    log?: (line: string) => void; exists?: (path: string) => boolean;
-    excludeIssueNumber?: number | null; touches?: number | number[];
-} = {}): T {
-  const { log = (line) => process.stdout.write(`${line}\n`), exists = existsSync, touches, ...snapshotDeps } = deps;
-  const issues = touchedIssues(touches);
-  const now = snapshotDeps.now ?? (() => new Date());
-  const at = now();
-  const stillValid = snapshotStillValid(at, exists);
-  const held = processSnapshot;
-  // #852 REUSE RE-READS THE DISK RATHER THAN TRUSTING A REMEMBERED PATH.
-  //
-  // worker-judge's blocker on #1281, driven: the snapshot was written, `rm -rf runs/` took it, and the
-  // next mutation proceeded with nothing behind it. `runs/` is gitignored, so `git clean -xdf` removes
-  // it too, and `rm -rf runs/` appears three times in this repo's own comments as a scenario worth
-  // defending a corpus from. WITHOUT THIS CHECK THE GUARANTEE MOVES FROM MUTATION TIME TO SWEEP TIME --
-  // true of a process's first mutation and false of every reused one, which is not what #399 promises.
-  const route = snapshotRoute({ touchedIssues: issues, fullSnapshotValid: held !== null && stillValid(held) });
-  if (route === "reuse-full") {
-    const reused = (held as { path: string, takenAt: Date });
-    log(`board-snapshot: reusing ${reused.path}, taken ${describeAge(at, reused.takenAt)} before this `
-      + "mutation -- one sweep per process (#852)");
-    return mutate();
-  }
-  if (route === "scoped") {
-    const { run = defaultRun, writeFile, mkdir } = snapshotDeps;
-    // #1275: THE ONE `gh` CALL THE SCOPED HALF NEEDS, made here so `board-snapshot-scope.ts` never names `gh` and
-    // its test can run in a job with no token.
-    return withScopedSnapshot(mutate, (issues as number[]), { request: run, log, at,
-      now, maxAgeMs: SNAPSHOT_MAX_AGE_MS, stillValid, writeFile, mkdir });
-  }
-  const path = readUnlessProjectUnreadable(() => writeBoardSnapshot({ ...snapshotDeps, now }), "the board");
-  processSnapshot = { path, takenAt: at };
-  log(`board-snapshot: wrote ${path} before mutating`);
-  return mutate();
+function statusOptionNames(parsed: unknown): string[] | null {
+  const options = (parsed as any)?.data?.organization?.projectV2?.field?.options;
+  if (!Array.isArray(options)) return null;
+  return options.map((o: any) => o?.name).filter((n: unknown) => typeof n === "string");
 }
 
 /**

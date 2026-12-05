@@ -18,22 +18,6 @@ const SPACE = " ";
 const TAB = "\t";
 const BACKSPACE = "\x7f";
 
-/** The streams a terminal would give: what the person types goes into `input`, and what the library draws is kept in `drawn`. */
-function terminal(screen?: Screen) {
-  const input = new PassThrough();
-  let drawn = "";
-  const output = Object.assign(new Writable({ write(chunk, _encoding, done) { drawn += String(chunk); screen?.feed(String(chunk)); done(); } }), { columns: 100, rows: 30, isTTY: false });
-  return { input, output, drawn: () => drawn, prompts: clackPrompts({ input, output }) };
-}
-
-/** Types `keys` one at a time, each after the library has had its turn to read the one before. */
-async function type(input: PassThrough, keys: readonly string[]): Promise<void> {
-  for (const key of keys) {
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    input.write(key);
-  }
-}
-
 const CHOICES = [{ value: "a", label: "alpha" }, { value: "b", label: "beta" }, { value: "c", label: "gamma" }] as const;
 
 test("a list without a filter: the down arrow moves, space ticks, and enter finishes with what is ticked", async () => {
@@ -110,6 +94,22 @@ async function asked(question: Parameters<Prompts["pickMany"]>[0], keys: readonl
   const answer = prompts.pickMany(question);
   await type(input, keys);
   return { answer: await answer, drawn: drawn(), left: screen.lines().filter((line) => line !== "") };
+}
+
+/** Types `keys` one at a time, each after the library has had its turn to read the one before. */
+async function type(input: PassThrough, keys: readonly string[]): Promise<void> {
+  for (const key of keys) {
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    input.write(key);
+  }
+}
+
+/** The streams a terminal would give: what the person types goes into `input`, and what the library draws is kept in `drawn`. */
+function terminal(screen?: Screen) {
+  const input = new PassThrough();
+  let drawn = "";
+  const output = Object.assign(new Writable({ write(chunk, _encoding, done) { drawn += String(chunk); screen?.feed(String(chunk)); done(); } }), { columns: 100, rows: 30, isTTY: false });
+  return { input, output, drawn: () => drawn, prompts: clackPrompts({ input, output }) };
 }
 
 test("each kind of list draws its hint line, and only the filtered list says it filters", async () => {

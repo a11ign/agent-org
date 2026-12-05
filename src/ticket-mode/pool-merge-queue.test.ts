@@ -49,21 +49,6 @@ const feedback = (queue: PullFeedback["queue"], over: Partial<PullFeedback> = {}
 const removedFrom = (...removals: QueueRemoval[]) => ({ queued: false, removals });
 const entryWith = (queueHeads?: Record<string, QueueHead>): Entry => ({ ticket: { key: "A11-232" }, phase: "finished", outcome: { kind: "reviewed", prs: [{ repo: "announcement-emulator", url: URL }] }, ...(queueHeads === undefined ? {} : { queueHeads }) }) as unknown as Entry;
 
-/**
- * A code host that holds the failing run behind the removals (by merge group) and the logs of its jobs, with the pool context `answerQueue` is asked over. A11-371: the host answers as one that cannot read a run's conclusion unless `readsRuns` says it can, so a first removal is
- * answered with a round, as before the board reran a merge group's jobs; the tests of that rerun (the end of this file) ask for it. `clock` is the context's time, and `recorded` the flakes written.
- */
-function world(over: { runs?: (QueueFailure | null)[]; logs?: Record<string, string>; readsRuns?: boolean } = {}) {
-  const host = createFakeCodeHost();
-  const clock = { at: 1_000_000 };
-  const recorded: Flake[] = [];
-  const flakes = { record: (found: readonly Flake[]) => void recorded.push(...found), view: () => flakesView(recorded, clock.at) };
-  host.seedPull(REPO, 18, { head: HEAD });
-  (over.runs ?? [failure(), failure(), failure()]).forEach((run, n) => { if (run !== null) host.queues.failures.set(queueFailureKey(URL, GROUPS[n]), run); });
-  for (const [url, text] of Object.entries(over.logs ?? { [MIDDLEWARE]: DRIFT, [GATE]: stamped(["a job reported 'failure', not success"]) })) host.checksAndClaims.logs.set(url, text);
-  const codeHost = over.readsRuns === true ? host : { ...host, readCiRun: undefined };
-  return { host, clock, recorded, ctx: { codeHost, now: () => clock.at, flakes } as unknown as PoolContext };
-}
 const asked = (host: ReturnType<typeof createFakeCodeHost>, operation: string) => host.calls.filter((call) => call.startsWith(operation));
 
 test("A11-264: a failed_checks removal starts a round with the merge_group run's errors", async () => {
@@ -260,20 +245,6 @@ test("A11-264: a host that does not say what the queue did, a pull request in th
 const NOW = 1_000_000;
 const PR = { repo: "announcement-emulator", url: URL };
 
-/** A finished run NBF-1 holding pull request 18, over a pool on the fake code host: `ended` is how its run ended, and `over` what the entry also holds. */
-function finishedRun(outcome: Outcome, over: Partial<Entry> = {}, seed: (host: ReturnType<typeof createFakeCodeHost>) => void = () => undefined, { readsRuns = false, tickets = {} }: { readsRuns?: boolean; tickets?: Record<string, unknown> } = {}) {
-  const clock = { at: NOW };
-  const fixture = poolFixture({ keys: ["NBF-1"], tickets: { drafts: false, ...tickets }, now: () => clock.at });
-  const host = createFakeCodeHost("worker-bot");
-  host.seedPull(REPO, 18, { head: HEAD, feedback: { approvedAtHead: true } });
-  host.checksAndClaims.logs.set(MIDDLEWARE, DRIFT);
-  host.checksAndClaims.logs.set(GATE, stamped(["a job reported 'failure', not success"]));
-  GROUPS.forEach((group, n) => host.queues.failures.set(queueFailureKey(URL, group), failure()));
-  seed(host);
-  const queue = fixture.store.get();
-  fixture.store.set({ ...queue, entries: [{ ...queue.entries[0], phase: "finished", finishedAt: NOW / 2, outcome, ...over }] });
-  return { fixture, host, clock, pool: fixture.restart({ codeHost: readsRuns ? host : { ...host, readCiRun: undefined } }), entry: () => fixture.store.get().entries[0] };
-}
 /** Let the tick that a round `watchFeedback` queues wakes, which it does not wait for, finish: left running it writes the run's state folder after the test removed it. */
 const settled = async () => { for (let i = 0; i < 50; i += 1) await new Promise((resolve) => setImmediate(resolve)); };
 /** Watch the run's pull requests once, and wait for the tick that wakes. */
@@ -361,6 +332,12 @@ test("A11-264: a code host that reads no queue leaves the watch as it was", asyn
 
 const ARMED = { repo: REPO, number: 18 };
 const lost = (step: string | null = STEP) => failure([{ name: "middleware", step, detailsUrl: MIDDLEWARE }]);
+/** Watch the run's pull requests once and return what the board logged for it. */
+async function watchedWithLog(run: ReturnType<typeof finishedRun>): Promise<string> {
+  const log = await logged(async () => { await run.pool.watchFeedback(); });
+  await settled();
+  return log;
+}
 /** Run `act` and return what the board wrote to its log meanwhile. */
 async function logged(act: () => Promise<void>): Promise<string> {
   const lines: string[] = [];
@@ -369,11 +346,19 @@ async function logged(act: () => Promise<void>): Promise<string> {
   try { await act(); } finally { process.stderr.write = write; }
   return lines.join("");
 }
-/** Watch the run's pull requests once and return what the board logged for it. */
-async function watchedWithLog(run: ReturnType<typeof finishedRun>): Promise<string> {
-  const log = await logged(async () => { await run.pool.watchFeedback(); });
-  await settled();
-  return log;
+/** A finished run NBF-1 holding pull request 18, over a pool on the fake code host: `ended` is how its run ended, and `over` what the entry also holds. */
+function finishedRun(outcome: Outcome, over: Partial<Entry> = {}, seed: (host: ReturnType<typeof createFakeCodeHost>) => void = () => undefined, { readsRuns = false, tickets = {} }: { readsRuns?: boolean; tickets?: Record<string, unknown> } = {}) {
+  const clock = { at: NOW };
+  const fixture = poolFixture({ keys: ["NBF-1"], tickets: { drafts: false, ...tickets }, now: () => clock.at });
+  const host = createFakeCodeHost("worker-bot");
+  host.seedPull(REPO, 18, { head: HEAD, feedback: { approvedAtHead: true } });
+  host.checksAndClaims.logs.set(MIDDLEWARE, DRIFT);
+  host.checksAndClaims.logs.set(GATE, stamped(["a job reported 'failure', not success"]));
+  GROUPS.forEach((group, n) => host.queues.failures.set(queueFailureKey(URL, group), failure()));
+  seed(host);
+  const queue = fixture.store.get();
+  fixture.store.set({ ...queue, entries: [{ ...queue.entries[0], phase: "finished", finishedAt: NOW / 2, outcome, ...over }] });
+  return { fixture, host, clock, pool: fixture.restart({ codeHost: readsRuns ? host : { ...host, readCiRun: undefined } }), entry: () => fixture.store.get().entries[0] };
 }
 const noRound = (run: ReturnType<typeof finishedRun>) => assert.deepEqual([run.entry().phase, run.entry().rounds, run.entry().feedback], ["finished", undefined, undefined], "no round is started");
 
@@ -564,6 +549,21 @@ const RETRYING = "ejected from the merge queue: middleware, retrying";
 const RUN_KEY = `${REPO}#${RUN}`;
 const rerunOf = (status: CiRun["status"], conclusion: string | null): CiRun => ({ status, conclusion, url: RUN_URL, name: "ci", jobs: null });
 const flaky = (over: { runs?: (QueueFailure | null)[] } = {}) => world({ readsRuns: true, logs: { [MIDDLEWARE]: UI_TEST, [GATE]: stamped(["a job reported 'failure', not success"]) }, ...over });
+/**
+ * A code host that holds the failing run behind the removals (by merge group) and the logs of its jobs, with the pool context `answerQueue` is asked over. A11-371: the host answers as one that cannot read a run's conclusion unless `readsRuns` says it can, so a first removal is
+ * answered with a round, as before the board reran a merge group's jobs; the tests of that rerun (the end of this file) ask for it. `clock` is the context's time, and `recorded` the flakes written.
+ */
+function world(over: { runs?: (QueueFailure | null)[]; logs?: Record<string, string>; readsRuns?: boolean } = {}) {
+  const host = createFakeCodeHost();
+  const clock = { at: 1_000_000 };
+  const recorded: Flake[] = [];
+  const flakes = { record: (found: readonly Flake[]) => void recorded.push(...found), view: () => flakesView(recorded, clock.at) };
+  host.seedPull(REPO, 18, { head: HEAD });
+  (over.runs ?? [failure(), failure(), failure()]).forEach((run, n) => { if (run !== null) host.queues.failures.set(queueFailureKey(URL, GROUPS[n]), run); });
+  for (const [url, text] of Object.entries(over.logs ?? { [MIDDLEWARE]: DRIFT, [GATE]: stamped(["a job reported 'failure', not success"]) })) host.checksAndClaims.logs.set(url, text);
+  const codeHost = over.readsRuns === true ? host : { ...host, readCiRun: undefined };
+  return { host, clock, recorded, ctx: { codeHost, now: () => clock.at, flakes } as unknown as PoolContext };
+}
 const MINUTE = 60_000;
 /** A flaky-test world, and the answer to the first removal in it: the record that says the failed jobs were rerun. */
 async function afterFirstRemoval() {

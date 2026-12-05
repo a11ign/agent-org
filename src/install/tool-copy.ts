@@ -57,34 +57,6 @@ export const realCopySeams: CopySeams = {
 const succeeded = (result: GitResult): boolean => result.status === 0;
 const firstLine = (result: GitResult): string | null => (succeeded(result) ? result.stdout.trim().split("\n")[0] || null : null);
 
-/** The version a copy displays as: its version folder's name, else its exact tag, else `main@<short sha>`, else its package's version. */
-export function copyVersion(root: string, seams: CopySeams = realCopySeams): string {
-  const folder = versionNameOf(root);
-  if (folder !== null) return folder;
-  const tag = firstLine(seams.git(root, ["describe", "--tags", "--exact-match"]));
-  if (tag !== null) return tag;
-  const sha = firstLine(seams.git(root, ["rev-parse", `--short=${SHORT_SHA}`, "HEAD"]));
-  return sha !== null ? `main@${sha}` : seams.packageVersion(root) ?? "an unknown version";
-}
-
-/** The commit the installed release was built from: a `main-<sha>` folder's sha, else the first parent of the tag's commit in the mirror. Null when the mirror cannot say. */
-function installedSource(tool: string, name: string, seams: CopySeams): string | null {
-  const main = MAIN_FOLDER.exec(name);
-  if (main !== null) return main[1];
-  return firstLine(seams.git(mirrorPath(tool), ["rev-parse", "--verify", "--quiet", `${name}^{commit}^1`]));
-}
-
-/** The commit a copy is at, and the repository that holds it: the mirror for a release or `main-<sha>` folder, the copy itself otherwise. */
-function copyCommit(tool: string, root: string, seams: CopySeams): { repo: string; commit: string } | null {
-  const folder = versionNameOf(root);
-  const main = folder === null ? null : MAIN_FOLDER.exec(folder);
-  if (main !== null) return { repo: mirrorPath(tool), commit: main[1] };
-  const fromMirror = folder !== null && isReleaseTag(folder);
-  const repo = fromMirror ? mirrorPath(tool) : root;
-  const commit = firstLine(seams.git(repo, ["rev-parse", "--verify", "--quiet", fromMirror ? `${folder}^{commit}` : "HEAD"]));
-  return commit === null ? null : { repo, commit };
-}
-
 /**
  * How the copy at `copyRoot` stands against the installed tool of `tool` (`<agent-org home>/tool`).
  * @returns `installed` when it is the tool `current` names, `no-install` when there is no `current` (nothing to compare with), else whether it is `older`.
@@ -100,6 +72,16 @@ export function compareWithInstalled(copyRoot: string, { tool }: Readonly<{ tool
   return byAncestry({ tool, copyRoot, copy, installedName }, seams);
 }
 
+/** The version a copy displays as: its version folder's name, else its exact tag, else `main@<short sha>`, else its package's version. */
+export function copyVersion(root: string, seams: CopySeams = realCopySeams): string {
+  const folder = versionNameOf(root);
+  if (folder !== null) return folder;
+  const tag = firstLine(seams.git(root, ["describe", "--tags", "--exact-match"]));
+  if (tag !== null) return tag;
+  const sha = firstLine(seams.git(root, ["rev-parse", `--short=${SHORT_SHA}`, "HEAD"]));
+  return sha !== null ? `main@${sha}` : seams.packageVersion(root) ?? "an unknown version";
+}
+
 function byAncestry({ tool, copyRoot, copy, installedName }: Readonly<{ tool: string; copyRoot: string; copy: string; installedName: string }>, seams: CopySeams): CopyComparison {
   const unknown = (reason: string, fix: string): CopyComparison => ({ kind: "unknown", copy, installed: installedName, reason, fix });
   const source = installedSource(tool, installedName, seams);
@@ -111,4 +93,22 @@ function byAncestry({ tool, copyRoot, copy, installedName }: Readonly<{ tool: st
   // Exit 1 is "not an ancestor"; any other status is git saying it does not have the commit (or could not run), which is not the same as older.
   if (ancestry.status === 1) return { kind: "older", copy, installed: installedName };
   return unknown(`${copyRoot} does not hold ${installedName}'s source commit ${source.slice(0, SHORT_SHA)}`, `git -C ${copyRoot} fetch origin --tags`);
+}
+
+/** The commit a copy is at, and the repository that holds it: the mirror for a release or `main-<sha>` folder, the copy itself otherwise. */
+function copyCommit(tool: string, root: string, seams: CopySeams): { repo: string; commit: string } | null {
+  const folder = versionNameOf(root);
+  const main = folder === null ? null : MAIN_FOLDER.exec(folder);
+  if (main !== null) return { repo: mirrorPath(tool), commit: main[1] };
+  const fromMirror = folder !== null && isReleaseTag(folder);
+  const repo = fromMirror ? mirrorPath(tool) : root;
+  const commit = firstLine(seams.git(repo, ["rev-parse", "--verify", "--quiet", fromMirror ? `${folder}^{commit}` : "HEAD"]));
+  return commit === null ? null : { repo, commit };
+}
+
+/** The commit the installed release was built from: a `main-<sha>` folder's sha, else the first parent of the tag's commit in the mirror. Null when the mirror cannot say. */
+function installedSource(tool: string, name: string, seams: CopySeams): string | null {
+  const main = MAIN_FOLDER.exec(name);
+  if (main !== null) return main[1];
+  return firstLine(seams.git(mirrorPath(tool), ["rev-parse", "--verify", "--quiet", `${name}^{commit}^1`]));
 }

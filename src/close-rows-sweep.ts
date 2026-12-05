@@ -85,30 +85,8 @@ export const DEFAULT_WINDOW_MINUTES = 45;
 /** The code host's own runner for every call this file makes; each answer is trimmed, as the spawn this replaced trimmed it. @param {string[]} args */
 const gh = (args: string[]) => rows().runnerWith({})(args).trim();
 
-/**
- * Every PR merged into `main` within the last `windowMinutes`, from GitHub's own list of merged pull requests (a connection read, #5076: `--search merged:>=` was a
- * GitHub SEARCH, whose allowance the installation spent) -- never inferred from a commit range.
- * @param {string} repo
- * @param {number} windowMinutes
- * @returns {{ number: number }[]}
- */
-export function mergedPrsInWindow(repo: string, windowMinutes: number): { number: number; }[] {
-  const since = new Date(Date.now() - windowMinutes * 60_000).toISOString();
-  return readMergedPullRequests({ repo, select: "number", run: gh, base: "main", window: { since } }).map((pr) => ({ number: Number(pr.number) }));
-}
-
 /** #1175: the merged-PR read is tried this many times in all when GitHub answers a transient 5xx. One 502 on that read failed `trunk`'s `closeRows` job, and that read red as a red `main`. */
 export const MERGED_READ_ATTEMPTS = 3;
-
-/**
- * #1175: THE SWITCH, flag `sweep.retryTransient`, shipped OFF. CI reads it from the environment of the `closeRows` job (`SWEEP_RETRY_TRANSIENT=1`), because a CI runner
- * has no `machinery-canary.json` to read a flag from. Unset, or any value but `1`, is today's single read, byte for byte.
- * @param {Record<string, string | undefined>} [env]
- * @returns {boolean}
- */
-export function retryTransientOn(env: Record<string, string | undefined> = process.env): boolean {
-  return env.SWEEP_RETRY_TRANSIENT === "1";
-}
 
 /** A synchronous wait: `main` is synchronous, and a retry that returns at once is the retry that met the same 502. */
 const sleepMs = (ms: number) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
@@ -116,71 +94,69 @@ const sleepMs = (ms: number) => Atomics.wait(new Int32Array(new SharedArrayBuffe
 /** A 5xx is the one answer a second read can change. A 4xx is the request itself, and asking it again gets the same answer. */
 const TRANSIENT_5XX = /\bHTTP 5\d\d\b/;
 
-/**
- * #1175: `read` again on a transient 5xx, at most `MERGED_READ_ATTEMPTS` times in all. Any other failure is thrown on its first attempt, unchanged. When every attempt
- * fails, the throw names the attempts, so the `CANNOT ASK` line does not read like a single 502 that was never tried twice.
- * @template T
- * @param {() => T} read
- * @param {(ms: number) => void} [pause] the wait before the next attempt; a test passes a no-op
- * @returns {T}
- */
-export function readWithRetry<T>(read: () => T, pause: (ms: number) => void = sleepMs): T {
-  for (let attempt = 1; ; attempt += 1) {
-    try {
-      return read();
-    } catch (cause) {
-      const message = cause instanceof Error ? cause.message : String(cause);
-      if (!TRANSIENT_5XX.test(message)) throw cause;
-      if (attempt >= MERGED_READ_ATTEMPTS) throw new Error(`all ${attempt} attempts failed, the last with: ${message}`);
-      console.log(`SWEEP: the merged-PR read answered a transient 5xx on attempt ${attempt} of ${MERGED_READ_ATTEMPTS} -- reading again.`);
-      pause(attempt * 1000);
-    }
-  }
-}
-
-/**
- * #776/#791: a row GitHub closed natively, before either path ran, still carries its claim and a live Status.
- * Strips the one and settles the other, returning the refusal for each row whose Status did NOT move (#1299).
- * Split out of `closeOnePr` for its complexity budget: the loop is the same act as the just-closed loop below.
- * @param {{ number: number, labels: string[] }[]} already
- * @param {string} repo
- * @param {{ strip: typeof stripClaimLabels, settle: (n: number) => SettleOutcome }} deps
- * @returns {Refusal[]}
- */
-function settleAlreadyClosed(already: { number: number; labels: string[]; }[], repo: string, { strip, settle }: { strip: typeof stripClaimLabels; settle: (n: number) => SettleOutcome; }): Refusal[] {
-  const unsettled: Refusal[] = [];
-  for (const { number: n, labels } of already) {
-    console.log(`SWEEP: #${n} ALREADY CLOSED -- left alone.`);
-    strip(n, labels, repo, "SWEEP");
-    unsettled.push(...settle(n).refused);
-  }
-  return unsettled;
-}
-
 /** Where a refused verify row is said: `closeOnePr`'s second result, present ONLY when a build with a live reading got no verify row (so the exit says so). */
 export type SweepOutcome = { failed: number[]; unsettled: Refusal[]; skipped: number[]; lost?: number[]; };
 
+function main() {
+  refuseUnknownFlags(["--window"], { entry: import.meta.url, command: "node packages/agent-org/src/close-rows-sweep.ts" });
+
+  const repo = process.env.GITHUB_REPOSITORY;
+  if (!repo) {
+    console.error("CANNOT ASK: GITHUB_REPOSITORY is unset, so there is no repo to sweep.");
+    process.exit(EXIT.CANNOT_ASK);
+  }
+  const windowMinutes = Number(flagValue(process.argv, "window") ?? DEFAULT_WINDOW_MINUTES);
+
+  // #1443: bracketing the whole sweep -- #1360's saving is a property of this row's TOTAL cost.
+  logRateLimit("before sweep (push)");
+
+  let prs;
+  try {
+    prs = retryTransientOn() ? readWithRetry(() => mergedPrsInWindow(repo, windowMinutes)) : mergedPrsInWindow(repo, windowMinutes);
+  } catch (cause) {
+    console.error(`CANNOT ASK: listing merged PRs failed -- ${cause instanceof Error ? cause.message : cause}`);
+    exitAfterSweep(EXIT.CANNOT_ASK);
+  }
+
+  if (prs.length === 0) {
+    console.log(`SWEEP: no PRs merged into main in the last ${windowMinutes}m.`);
+    exitAfterSweep(EXIT.DONE);
+  }
+  console.log(`SWEEP: ${prs.length} PR(s) merged into main in the last ${windowMinutes}m: `
+    + `${prs.map((p) => p.number).join(" ")}`);
+
+  const outcomes = prs.map(({ number }) => closeOnePr(number, repo));
+  const { code, lines } = sweepExit({
+    failed: outcomes.flatMap((o) => o.failed), unsettled: outcomes.flatMap((o) => o.unsettled), lost: outcomes.flatMap((o) => o.lost ?? []) });
+  for (const line of lines) console.error(line);
+  exitAfterSweep(code);
+}
+
 /**
- * The merged pull request's closing references, read in one GraphQL lookup, and the build rows of its verify row, kept in `builds`: a row whose title was not returned is `null`,
- * which is "could not read", never "no reading". Throws when the lookup fails; {@link closeOnePr} says so.
+ * #1443: every exit AFTER "before sweep" pairs with an "after sweep" reading first -- see
+ * `close-rows-for-merged-pr.ts`'s own `exitAfterSweep` for why this is a matching pair rather than a
+ * standalone log call at the end.
+ * @param {number} code
+ * @returns {never}
  */
-function readClosingRows(number: number, repo: string) {
-  const builds = new Map<number, BuildRow | null>();
-  // The labels of each row travel with the lookup (#754): one lookup carries both what to close and what to strip, as the immediate path's identical lookup does.
-  // #1877: `mergedAt` and each issue's last `ReopenedEvent` -- see close-rows-for-merged-pr.ts's
-  // `closurePlan` for what this backs (the sweep drives the identical, imported decision).
-  const pr = rows().closingRowsOfMergedPull({ repo, number, run: gh });
-  const issues = pr.rows.map(({ number: row, state, labels, reopenedAt }) => ({ number: row, state, labels, reopenedAt }));
-  // The build rows of the verify row, off the lookup that already ran: a row whose title was not returned is `null`, which is "could not read", never "no reading".
-  for (const row of pr.rows) builds.set(row.number, row.build);
-  return {
-    issues,
-    builds,
-    sha: pr.mergeSha ?? "unknown",
-    prMergedAt: pr.mergedAt,
-    headRefName: pr.headRefName,
-    prBody: pr.body,
-  };
+function exitAfterSweep(code: number): never {
+  logRateLimit("after sweep (push)");
+  process.exit(code);
+}
+
+/**
+ * The sweep's exit: the SAME decision the immediate path takes (`closeRowsExit`), with the sweep's log prefix.
+ * Imported rather than restated, for the reason this file's header gives about `closurePlan` (#1299).
+ * @param {{ failed: number[], unsettled: Refusal[] }} outcome
+ * @returns {{ code: number, lines: string[] }}
+ */
+export function sweepExit(outcome: { failed: number[]; unsettled: Refusal[]; lost?: number[]; }): { code: number; lines: string[]; } {
+  const exit = closeRowsExit(outcome, "SWEEP");
+  const lost = outcome.lost ?? [];
+  if (lost.length === 0) return exit;
+  // Same decision as the dispatch path: a lost verify row is a build the epic never learns the reading of, and the job is idempotent, so a re-run files it.
+  const line = `SWEEP: no verify row for ${lost.length} closed build row(s): ${lost.map((n) => `#${n}`).join(" ")} -- the job is idempotent, so a re-run files it.`;
+  return { code: exit.code === EXIT.DONE ? EXIT.COULD_NOT_CLOSE : exit.code, lines: [...exit.lines, line] };
 }
 
 /**
@@ -261,6 +237,20 @@ export function closeOnePr(number: number, repo: string, { strip = stripClaimLab
 }
 
 /**
+ * A closed build row's verify row, filed by the SAME `fileVerifyRowsFor` the dispatch path calls (a11ign/agent-org#719) and printed as `SWEEP:` like every line here. A PR with no
+ * merge time read files nothing and says so: a closed row whose reading it could not place is NOT CHECKED, never "has none".
+ * @returns {number[]} the closed builds with a live reading whose verify row could not be filed
+ */
+function fileVerifyRows(closed: number[], { pr, mergedAt, builds, effects, leftover }: { pr: string; mergedAt: string | null; builds: Map<number, BuildRow | null>; effects: VerifyEffects; leftover?: { number: number; reason: string; }; }): number[] {
+  if (closed.length === 0) return [];
+  if (mergedAt === null) {
+    console.log(`SWEEP: PR #${pr} merge time was not read, so ${closed.map((n) => `#${n}`).join(" ")} NOT CHECKED for a verify row.`);
+    return [];
+  }
+  return fileVerifyRowsFor(closed, { prNumber: pr, mergedAt, ...(leftover ? { leftover } : {}) }, { read: (n) => builds.get(n) ?? null, effects, say: (line) => console.log(`SWEEP: ${line}`) });
+}
+
+/**
  * a11ign/agent-org#750: THE SWEEP'S READING OF A `Closes: none` THAT NAMES THE PR'S OWN ROW. Reads the row the branch names through the code host (state, labels, last `ReopenedEvent`, and
  * the fields of its build row, kept in `builds` for the verify row) and weighs it with the dispatch path's own `planClosesNone`. `null` when the PR names no row of its own, or
  * names one nobody holds (open, no claim label: logged, left alone).
@@ -291,79 +281,89 @@ function closesNoneOwnRowPlan({ number, repo, prMergedAt, headRefName, prBody }:
 }
 
 /**
- * A closed build row's verify row, filed by the SAME `fileVerifyRowsFor` the dispatch path calls (a11ign/agent-org#719) and printed as `SWEEP:` like every line here. A PR with no
- * merge time read files nothing and says so: a closed row whose reading it could not place is NOT CHECKED, never "has none".
- * @returns {number[]} the closed builds with a live reading whose verify row could not be filed
+ * #776/#791: a row GitHub closed natively, before either path ran, still carries its claim and a live Status.
+ * Strips the one and settles the other, returning the refusal for each row whose Status did NOT move (#1299).
+ * Split out of `closeOnePr` for its complexity budget: the loop is the same act as the just-closed loop below.
+ * @param {{ number: number, labels: string[] }[]} already
+ * @param {string} repo
+ * @param {{ strip: typeof stripClaimLabels, settle: (n: number) => SettleOutcome }} deps
+ * @returns {Refusal[]}
  */
-function fileVerifyRows(closed: number[], { pr, mergedAt, builds, effects, leftover }: { pr: string; mergedAt: string | null; builds: Map<number, BuildRow | null>; effects: VerifyEffects; leftover?: { number: number; reason: string; }; }): number[] {
-  if (closed.length === 0) return [];
-  if (mergedAt === null) {
-    console.log(`SWEEP: PR #${pr} merge time was not read, so ${closed.map((n) => `#${n}`).join(" ")} NOT CHECKED for a verify row.`);
-    return [];
+function settleAlreadyClosed(already: { number: number; labels: string[]; }[], repo: string, { strip, settle }: { strip: typeof stripClaimLabels; settle: (n: number) => SettleOutcome; }): Refusal[] {
+  const unsettled: Refusal[] = [];
+  for (const { number: n, labels } of already) {
+    console.log(`SWEEP: #${n} ALREADY CLOSED -- left alone.`);
+    strip(n, labels, repo, "SWEEP");
+    unsettled.push(...settle(n).refused);
   }
-  return fileVerifyRowsFor(closed, { prNumber: pr, mergedAt, ...(leftover ? { leftover } : {}) }, { read: (n) => builds.get(n) ?? null, effects, say: (line) => console.log(`SWEEP: ${line}`) });
+  return unsettled;
 }
 
 /**
- * The sweep's exit: the SAME decision the immediate path takes (`closeRowsExit`), with the sweep's log prefix.
- * Imported rather than restated, for the reason this file's header gives about `closurePlan` (#1299).
- * @param {{ failed: number[], unsettled: Refusal[] }} outcome
- * @returns {{ code: number, lines: string[] }}
+ * The merged pull request's closing references, read in one GraphQL lookup, and the build rows of its verify row, kept in `builds`: a row whose title was not returned is `null`,
+ * which is "could not read", never "no reading". Throws when the lookup fails; {@link closeOnePr} says so.
  */
-export function sweepExit(outcome: { failed: number[]; unsettled: Refusal[]; lost?: number[]; }): { code: number; lines: string[]; } {
-  const exit = closeRowsExit(outcome, "SWEEP");
-  const lost = outcome.lost ?? [];
-  if (lost.length === 0) return exit;
-  // Same decision as the dispatch path: a lost verify row is a build the epic never learns the reading of, and the job is idempotent, so a re-run files it.
-  const line = `SWEEP: no verify row for ${lost.length} closed build row(s): ${lost.map((n) => `#${n}`).join(" ")} -- the job is idempotent, so a re-run files it.`;
-  return { code: exit.code === EXIT.DONE ? EXIT.COULD_NOT_CLOSE : exit.code, lines: [...exit.lines, line] };
+function readClosingRows(number: number, repo: string) {
+  const builds = new Map<number, BuildRow | null>();
+  // The labels of each row travel with the lookup (#754): one lookup carries both what to close and what to strip, as the immediate path's identical lookup does.
+  // #1877: `mergedAt` and each issue's last `ReopenedEvent` -- see close-rows-for-merged-pr.ts's
+  // `closurePlan` for what this backs (the sweep drives the identical, imported decision).
+  const pr = rows().closingRowsOfMergedPull({ repo, number, run: gh });
+  const issues = pr.rows.map(({ number: row, state, labels, reopenedAt }) => ({ number: row, state, labels, reopenedAt }));
+  // The build rows of the verify row, off the lookup that already ran: a row whose title was not returned is `null`, which is "could not read", never "no reading".
+  for (const row of pr.rows) builds.set(row.number, row.build);
+  return {
+    issues,
+    builds,
+    sha: pr.mergeSha ?? "unknown",
+    prMergedAt: pr.mergedAt,
+    headRefName: pr.headRefName,
+    prBody: pr.body,
+  };
 }
 
 /**
- * #1443: every exit AFTER "before sweep" pairs with an "after sweep" reading first -- see
- * `close-rows-for-merged-pr.ts`'s own `exitAfterSweep` for why this is a matching pair rather than a
- * standalone log call at the end.
- * @param {number} code
- * @returns {never}
+ * #1175: `read` again on a transient 5xx, at most `MERGED_READ_ATTEMPTS` times in all. Any other failure is thrown on its first attempt, unchanged. When every attempt
+ * fails, the throw names the attempts, so the `CANNOT ASK` line does not read like a single 502 that was never tried twice.
+ * @template T
+ * @param {() => T} read
+ * @param {(ms: number) => void} [pause] the wait before the next attempt; a test passes a no-op
+ * @returns {T}
  */
-function exitAfterSweep(code: number): never {
-  logRateLimit("after sweep (push)");
-  process.exit(code);
+export function readWithRetry<T>(read: () => T, pause: (ms: number) => void = sleepMs): T {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      return read();
+    } catch (cause) {
+      const message = cause instanceof Error ? cause.message : String(cause);
+      if (!TRANSIENT_5XX.test(message)) throw cause;
+      if (attempt >= MERGED_READ_ATTEMPTS) throw new Error(`all ${attempt} attempts failed, the last with: ${message}`);
+      console.log(`SWEEP: the merged-PR read answered a transient 5xx on attempt ${attempt} of ${MERGED_READ_ATTEMPTS} -- reading again.`);
+      pause(attempt * 1000);
+    }
+  }
 }
 
-function main() {
-  refuseUnknownFlags(["--window"], { entry: import.meta.url, command: "node packages/agent-org/src/close-rows-sweep.ts" });
+/**
+ * #1175: THE SWITCH, flag `sweep.retryTransient`, shipped OFF. CI reads it from the environment of the `closeRows` job (`SWEEP_RETRY_TRANSIENT=1`), because a CI runner
+ * has no `machinery-canary.json` to read a flag from. Unset, or any value but `1`, is today's single read, byte for byte.
+ * @param {Record<string, string | undefined>} [env]
+ * @returns {boolean}
+ */
+export function retryTransientOn(env: Record<string, string | undefined> = process.env): boolean {
+  return env.SWEEP_RETRY_TRANSIENT === "1";
+}
 
-  const repo = process.env.GITHUB_REPOSITORY;
-  if (!repo) {
-    console.error("CANNOT ASK: GITHUB_REPOSITORY is unset, so there is no repo to sweep.");
-    process.exit(EXIT.CANNOT_ASK);
-  }
-  const windowMinutes = Number(flagValue(process.argv, "window") ?? DEFAULT_WINDOW_MINUTES);
-
-  // #1443: bracketing the whole sweep -- #1360's saving is a property of this row's TOTAL cost.
-  logRateLimit("before sweep (push)");
-
-  let prs;
-  try {
-    prs = retryTransientOn() ? readWithRetry(() => mergedPrsInWindow(repo, windowMinutes)) : mergedPrsInWindow(repo, windowMinutes);
-  } catch (cause) {
-    console.error(`CANNOT ASK: listing merged PRs failed -- ${cause instanceof Error ? cause.message : cause}`);
-    exitAfterSweep(EXIT.CANNOT_ASK);
-  }
-
-  if (prs.length === 0) {
-    console.log(`SWEEP: no PRs merged into main in the last ${windowMinutes}m.`);
-    exitAfterSweep(EXIT.DONE);
-  }
-  console.log(`SWEEP: ${prs.length} PR(s) merged into main in the last ${windowMinutes}m: `
-    + `${prs.map((p) => p.number).join(" ")}`);
-
-  const outcomes = prs.map(({ number }) => closeOnePr(number, repo));
-  const { code, lines } = sweepExit({
-    failed: outcomes.flatMap((o) => o.failed), unsettled: outcomes.flatMap((o) => o.unsettled), lost: outcomes.flatMap((o) => o.lost ?? []) });
-  for (const line of lines) console.error(line);
-  exitAfterSweep(code);
+/**
+ * Every PR merged into `main` within the last `windowMinutes`, from GitHub's own list of merged pull requests (a connection read, #5076: `--search merged:>=` was a
+ * GitHub SEARCH, whose allowance the installation spent) -- never inferred from a commit range.
+ * @param {string} repo
+ * @param {number} windowMinutes
+ * @returns {{ number: number }[]}
+ */
+export function mergedPrsInWindow(repo: string, windowMinutes: number): { number: number; }[] {
+  const since = new Date(Date.now() - windowMinutes * 60_000).toISOString();
+  return readMergedPullRequests({ repo, select: "number", run: gh, base: "main", window: { since } }).map((pr) => ({ number: Number(pr.number) }));
 }
 
 // The entry guard `merge-guard.ts`/`close-rows-for-merged-pr.ts` use.

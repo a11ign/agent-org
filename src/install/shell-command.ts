@@ -47,12 +47,6 @@ export type ShellDeps = Readonly<{
   hasInstall: () => boolean;
 }>;
 
-/** Runs the person's shell the way a terminal does, with no terminal: login and interactive start-up files are read, stdin is closed, and the answer is waited for ten seconds. */
-function typeInShell(shell: string, env: Env): string | null {
-  const result = spawnSync(shell, ["-lic", "type agent-org"], { encoding: "utf8", timeout: SHELL_TIMEOUT_MS, env: { ...env, TERM: "dumb" }, stdio: ["ignore", "pipe", "ignore"] });
-  return result.error !== undefined || result.stdout === "" ? null : result.stdout;
-}
-
 const readLink = (path: string): string | null => {
   try {
     return readlinkSync(path);
@@ -75,13 +69,10 @@ export function realShellDeps(env: Env, home: string, tool: string): ShellDeps {
   return { env, home, type: (shell) => typeInShell(shell, env), read: readOrNull, readlink: readLink, which: (name) => firstOnPath(name, env), compare: (copyRoot) => compareWithInstalled(copyRoot, { tool }), hasInstall: () => existsSync(join(currentLink(tool), "src", "bin.ts")) };
 }
 
-/** `~`, `$HOME` and `$AGENT_ORG_HOME` at the start of a path word, as the shell would expand them; other words are returned as they are. */
-export function expandHome(word: string, { home, env }: Pick<ShellDeps, "home" | "env">): string {
-  const stripped = word.replace(/^["']|["']$/g, "");
-  if (stripped === "~" || stripped.startsWith("~/")) return home + stripped.slice(1);
-  const variable = /^\$\{?(HOME|AGENT_ORG_HOME)\}?(\/.*)?$/.exec(stripped);
-  if (variable === null) return stripped;
-  return (variable[1] === "HOME" ? home : agentOrgHome(env, home)) + (variable[2] ?? "");
+/** Runs the person's shell the way a terminal does, with no terminal: login and interactive start-up files are read, stdin is closed, and the answer is waited for ten seconds. */
+function typeInShell(shell: string, env: Env): string | null {
+  const result = spawnSync(shell, ["-lic", "type agent-org"], { encoding: "utf8", timeout: SHELL_TIMEOUT_MS, env: { ...env, TERM: "dumb" }, stdio: ["ignore", "pipe", "ignore"] });
+  return result.error !== undefined || result.stdout === "" ? null : result.stdout;
 }
 
 /** A path as a person writes it: under the home folder as `~/...`. */
@@ -91,88 +82,9 @@ type Said = Readonly<{ kind: "alias"; command: string } | { kind: "function"; bo
 
 const unquote = (text: string): string => text.trim().replace(/^[`'"]/, "").replace(/['"]$/, "");
 
-/** The `agent-org is ...` line of `type`'s text, bash's wording and zsh's. Null when there is none (and `absent` when the shell says it found nothing). */
-function parseSaid(text: string): Said | "absent" | null {
-  const lines = text.split("\n").map((line) => line.replace(/\r$/, ""));
-  const at = lines.findLastIndex((line) => line.startsWith("agent-org is "));
-  if (at < 0) return /not found/.test(text) ? "absent" : null;
-  const rest = lines[at].slice("agent-org is ".length);
-  const alias = /^(?:an alias for|aliased to) (.*)$/.exec(rest);
-  if (alias !== null) return { kind: "alias", command: unquote(alias[1]) };
-  const fn = /^a (?:shell )?function(?: from (.+))?$/.exec(rest);
-  if (fn !== null) return { kind: "function", body: lines.slice(at + 1).join("\n"), from: fn[1] ?? null };
-  const file = /^hashed \((.+)\)$/.exec(rest) ?? /^(\/.*)$/.exec(rest);
-  return file === null ? null : { kind: "file", path: file[1] };
-}
-
-/** The `src/bin.ts` a launcher file runs: a symlink chain that ends in one, else the `exec node '<path>/src/bin.ts'` line of a script. */
-function binOfLauncher(path: string, deps: ShellDeps): string | null {
-  let at = path;
-  for (let step = 0; step < MAX_LINKS; step += 1) {
-    if (BIN_TS.test(at)) return at;
-    const target = deps.readlink(at);
-    if (target === null) break;
-    at = isAbsolute(target) ? target : resolve(dirname(at), target);
-  }
-  const exec = /^\s*exec\s+(?:"[^"]*"|'[^']*'|\S+)\s+(["']?)([^"'\s]+\/src\/bin\.ts)\1/m.exec(deps.read(at) ?? "");
-  return exec === null ? null : expandHome(exec[2], deps);
-}
-
-/** The `src/bin.ts` a command line (an alias's words, a function's body) runs: a word that is one, else a word that is a launcher file. */
-function binOfCommand(command: string, deps: ShellDeps): { bin: string | null; launcher: string | null } {
-  const words = command.split(/\s+/).filter((word) => word !== "").map((word) => expandHome(word, deps));
-  const direct = words.find((word) => BIN_TS.test(word));
-  if (direct !== undefined) return { bin: direct, launcher: null };
-  const launcher = words.find((word) => isAbsolute(word) && (deps.read(word) !== null || deps.readlink(word) !== null));
-  return { bin: launcher === undefined ? null : binOfLauncher(launcher, deps), launcher: launcher ?? null };
-}
-
 const ALIAS_LINE = /^\s*alias\s+(?:-\S+\s+)?agent-org=/;
 const FUNCTION_LINE = /^\s*(?:function\s+agent-org\b|agent-org\s*\(\s*\))/;
 const SOURCE_LINE = /^\s*(?:source|\.)\s+(["']?)([^"'\s;]+)\1/;
-
-/** The start-up files a login, interactive shell reads, in the order it reads them. */
-function startupFiles(shell: string, deps: ShellDeps): string[] {
-  const zsh = basename(shell) === "zsh";
-  const directory = zsh ? deps.env.ZDOTDIR ?? deps.home : deps.home;
-  const names = zsh ? [".zshenv", ".zprofile", ".zshrc", ".zlogin"] : [".bash_profile", ".bash_login", ".profile", ".bashrc"];
-  return names.map((name) => `${directory}/${name}`);
-}
-
-/** Every definition of `agent-org` of this kind in `file` and the files it sources (one level deep), in reading order. */
-function definitionsIn(file: string, kind: "alias" | "function", deps: ShellDeps, depth = 0): Definition[] {
-  const lines = (deps.read(file) ?? "").split("\n");
-  const found: Definition[] = [];
-  lines.forEach((line, index) => {
-    if (/^\s*#/.test(line)) return;
-    if ((kind === "alias" ? ALIAS_LINE : FUNCTION_LINE).test(line)) found.push({ file, line: index + 1 });
-    const sourced = SOURCE_LINE.exec(line);
-    if (sourced !== null && depth < 1) found.push(...definitionsIn(expandHome(sourced[2], deps), kind, deps, depth + 1));
-  });
-  return found;
-}
-
-/** The definition of an alias or function that wins: the last one the shell reads. Null when no start-up file defines it. */
-export function findDefinition(shell: string, kind: "alias" | "function", deps: ShellDeps): Definition | null {
-  return startupFiles(shell, deps).flatMap((file) => definitionsIn(file, kind, deps)).at(-1) ?? null;
-}
-
-/** The body of a function whose definition is at `defined`: its line, up to the closing line, for the words it runs. */
-function bodyAt(defined: Definition | null, deps: ShellDeps): string {
-  if (defined === null || defined.line === null) return "";
-  const lines = (deps.read(defined.file) ?? "").split("\n").slice(defined.line - 1);
-  const end = lines.findIndex((line, index) => (index === 0 ? /\}\s*$/.test(line) && line.includes("{") : line.trim() === "}"));
-  return lines.slice(0, end < 0 ? 1 : end + 1).join("\n");
-}
-
-function readingOf(said: Said, shell: string, deps: ShellDeps): ShellReading {
-  const defined = said.kind === "file" ? { file: said.path, line: null } : findDefinition(shell, said.kind, deps);
-  const command = said.kind === "alias" ? said.command : said.kind === "function" ? `${said.body}\n${bodyAt(defined, deps)}` : said.path;
-  const { bin, launcher } = said.kind === "file" ? { bin: binOfLauncher(said.path, deps), launcher: said.path } : binOfCommand(command, deps);
-  const copyRoot = bin === null ? null : dirname(dirname(bin));
-  const text = said.kind === "alias" ? said.command : said.kind === "function" ? "a shell function" : said.path;
-  return { kind: said.kind, said: text, launcher, copyRoot, defined, comparison: copyRoot === null ? null : deps.compare(copyRoot), noInstall: !deps.hasInstall() };
-}
 
 /**
  * What `agent-org` runs in the person's login shell, or why that could not be read. With `SHELL` unset, the first `agent-org` on PATH.
@@ -190,6 +102,94 @@ export function readShellCommand(deps: ShellDeps): ShellReading {
   return said === null ? { kind: "unreadable", reason: `${shell} answered \`type agent-org\` with nothing this check understands: ${text.trim().split("\n").at(-1)}` } : readingOf(said, shell, deps);
 }
 
+function readingOf(said: Said, shell: string, deps: ShellDeps): ShellReading {
+  const defined = said.kind === "file" ? { file: said.path, line: null } : findDefinition(shell, said.kind, deps);
+  const command = said.kind === "alias" ? said.command : said.kind === "function" ? `${said.body}\n${bodyAt(defined, deps)}` : said.path;
+  const { bin, launcher } = said.kind === "file" ? { bin: binOfLauncher(said.path, deps), launcher: said.path } : binOfCommand(command, deps);
+  const copyRoot = bin === null ? null : dirname(dirname(bin));
+  const text = said.kind === "alias" ? said.command : said.kind === "function" ? "a shell function" : said.path;
+  return { kind: said.kind, said: text, launcher, copyRoot, defined, comparison: copyRoot === null ? null : deps.compare(copyRoot), noInstall: !deps.hasInstall() };
+}
+
+/** The `src/bin.ts` a launcher file runs: a symlink chain that ends in one, else the `exec node '<path>/src/bin.ts'` line of a script. */
+function binOfLauncher(path: string, deps: ShellDeps): string | null {
+  let at = path;
+  for (let step = 0; step < MAX_LINKS; step += 1) {
+    if (BIN_TS.test(at)) return at;
+    const target = deps.readlink(at);
+    if (target === null) break;
+    at = isAbsolute(target) ? target : resolve(dirname(at), target);
+  }
+  const exec = /^\s*exec\s+(?:"[^"]*"|'[^']*'|\S+)\s+(["']?)([^"'\s]+\/src\/bin\.ts)\1/m.exec(deps.read(at) ?? "");
+  return exec === null ? null : expandHome(exec[2], deps);
+}
+
+/** `~`, `$HOME` and `$AGENT_ORG_HOME` at the start of a path word, as the shell would expand them; other words are returned as they are. */
+export function expandHome(word: string, { home, env }: Pick<ShellDeps, "home" | "env">): string {
+  const stripped = word.replace(/^["']|["']$/g, "");
+  if (stripped === "~" || stripped.startsWith("~/")) return home + stripped.slice(1);
+  const variable = /^\$\{?(HOME|AGENT_ORG_HOME)\}?(\/.*)?$/.exec(stripped);
+  if (variable === null) return stripped;
+  return (variable[1] === "HOME" ? home : agentOrgHome(env, home)) + (variable[2] ?? "");
+}
+
+/** The `src/bin.ts` a command line (an alias's words, a function's body) runs: a word that is one, else a word that is a launcher file. */
+function binOfCommand(command: string, deps: ShellDeps): { bin: string | null; launcher: string | null } {
+  const words = command.split(/\s+/).filter((word) => word !== "").map((word) => expandHome(word, deps));
+  const direct = words.find((word) => BIN_TS.test(word));
+  if (direct !== undefined) return { bin: direct, launcher: null };
+  const launcher = words.find((word) => isAbsolute(word) && (deps.read(word) !== null || deps.readlink(word) !== null));
+  return { bin: launcher === undefined ? null : binOfLauncher(launcher, deps), launcher: launcher ?? null };
+}
+
+/** The definition of an alias or function that wins: the last one the shell reads. Null when no start-up file defines it. */
+export function findDefinition(shell: string, kind: "alias" | "function", deps: ShellDeps): Definition | null {
+  return startupFiles(shell, deps).flatMap((file) => definitionsIn(file, kind, deps)).at(-1) ?? null;
+}
+
+/** Every definition of `agent-org` of this kind in `file` and the files it sources (one level deep), in reading order. */
+function definitionsIn(file: string, kind: "alias" | "function", deps: ShellDeps, depth = 0): Definition[] {
+  const lines = (deps.read(file) ?? "").split("\n");
+  const found: Definition[] = [];
+  lines.forEach((line, index) => {
+    if (/^\s*#/.test(line)) return;
+    if ((kind === "alias" ? ALIAS_LINE : FUNCTION_LINE).test(line)) found.push({ file, line: index + 1 });
+    const sourced = SOURCE_LINE.exec(line);
+    if (sourced !== null && depth < 1) found.push(...definitionsIn(expandHome(sourced[2], deps), kind, deps, depth + 1));
+  });
+  return found;
+}
+
+/** The start-up files a login, interactive shell reads, in the order it reads them. */
+function startupFiles(shell: string, deps: ShellDeps): string[] {
+  const zsh = basename(shell) === "zsh";
+  const directory = zsh ? deps.env.ZDOTDIR ?? deps.home : deps.home;
+  const names = zsh ? [".zshenv", ".zprofile", ".zshrc", ".zlogin"] : [".bash_profile", ".bash_login", ".profile", ".bashrc"];
+  return names.map((name) => `${directory}/${name}`);
+}
+
+/** The body of a function whose definition is at `defined`: its line, up to the closing line, for the words it runs. */
+function bodyAt(defined: Definition | null, deps: ShellDeps): string {
+  if (defined === null || defined.line === null) return "";
+  const lines = (deps.read(defined.file) ?? "").split("\n").slice(defined.line - 1);
+  const end = lines.findIndex((line, index) => (index === 0 ? /\}\s*$/.test(line) && line.includes("{") : line.trim() === "}"));
+  return lines.slice(0, end < 0 ? 1 : end + 1).join("\n");
+}
+
+/** The `agent-org is ...` line of `type`'s text, bash's wording and zsh's. Null when there is none (and `absent` when the shell says it found nothing). */
+function parseSaid(text: string): Said | "absent" | null {
+  const lines = text.split("\n").map((line) => line.replace(/\r$/, ""));
+  const at = lines.findLastIndex((line) => line.startsWith("agent-org is "));
+  if (at < 0) return /not found/.test(text) ? "absent" : null;
+  const rest = lines[at].slice("agent-org is ".length);
+  const alias = /^(?:an alias for|aliased to) (.*)$/.exec(rest);
+  if (alias !== null) return { kind: "alias", command: unquote(alias[1]) };
+  const fn = /^a (?:shell )?function(?: from (.+))?$/.exec(rest);
+  if (fn !== null) return { kind: "function", body: lines.slice(at + 1).join("\n"), from: fn[1] ?? null };
+  const file = /^hashed \((.+)\)$/.exec(rest) ?? /^(\/.*)$/.exec(rest);
+  return file === null ? null : { kind: "file", path: file[1] };
+}
+
 /** What the judgement needs besides the reading. `devTool` is host.json's setting; `binDir` is where the shim lives. */
 export type ShellContext = Readonly<{ tool: string; binDir: string; devTool: string | null; home: string;
   /** The host file declares a project: `agent-org host:install` owns the launcher in `binDir`, and onboard and `command:check` leave it to it. */
@@ -199,11 +199,24 @@ const TYPE_FIX = "run `type agent-org` in your shell to see what it runs";
 
 const ARTICLE: Record<"alias" | "function" | "file", string> = { alias: "an alias", function: "a shell function", file: "the file on PATH" };
 
-/** The versions a failing copy is set against, in words. */
-function versionsOf(comparison: CopyComparison | null): string {
-  if (comparison === null || comparison.kind === "no-install") return "";
-  if (comparison.kind === "installed") return ", which `current` names today but will leave behind at the next update";
-  return ` (${comparison.copy}, against the installed ${comparison.installed})`;
+const samePath = (a: string, b: string): boolean => resolve(a) === resolve(b);
+
+/** The row for the reading: ok when it runs the installed tool through `current` (or a newer development checkout host.json names), a warning when the shell cannot say, else failed. */
+export function judgeShellCommand(reading: ShellReading, context: ShellContext): CommandCheck {
+  const { tool, binDir, home, devTool } = context;
+  const current = currentLink(tool);
+  if (reading.kind === "unreadable") return { name: COMMAND_CHECK_NAME, ok: true, warning: true, detail: reading.reason, fix: TYPE_FIX };
+  if (reading.kind === "absent") {
+    return { name: COMMAND_CHECK_NAME, ok: true, warning: true, detail: "your login shell finds no `agent-org`", fix: `add ${tilde(binDir, home)} to PATH: export PATH="${tilde(binDir, home)}:$PATH" in your shell's rc file` };
+  }
+  if (reading.noInstall) return { name: COMMAND_CHECK_NAME, ok: true, detail: `this machine has no installed tool yet (${tilde(current, home)}), so there is nothing to compare \`agent-org\` with`, fix: null };
+  const where = reading.defined === null || reading.defined.line === null ? "" : ` (${tilde(reading.defined.file, home)}:${reading.defined.line})`;
+  if (reading.copyRoot !== null && samePath(reading.copyRoot, current)) {
+    return { name: COMMAND_CHECK_NAME, ok: true, detail: `${ARTICLE[reading.kind]}${where} runs the installed tool through ${tilde(current, home)}`, fix: null };
+  }
+  const development = reading.copyRoot !== null && devTool !== null && samePath(reading.copyRoot, devTool) && reading.comparison?.kind === "newer-or-same";
+  if (development) return { name: COMMAND_CHECK_NAME, ok: true, detail: `${ARTICLE[reading.kind]}${where} runs ${tilde(devTool, home)}, the development checkout host.json names, and it is at least as new as the installed tool`, fix: null };
+  return failureOf(reading, context);
 }
 
 function failureOf(reading: Extract<ShellReading, { copyRoot: string | null }>, context: ShellContext): CommandCheck {
@@ -225,24 +238,11 @@ function failureOf(reading: Extract<ShellReading, { copyRoot: string | null }>, 
   };
 }
 
-const samePath = (a: string, b: string): boolean => resolve(a) === resolve(b);
-
-/** The row for the reading: ok when it runs the installed tool through `current` (or a newer development checkout host.json names), a warning when the shell cannot say, else failed. */
-export function judgeShellCommand(reading: ShellReading, context: ShellContext): CommandCheck {
-  const { tool, binDir, home, devTool } = context;
-  const current = currentLink(tool);
-  if (reading.kind === "unreadable") return { name: COMMAND_CHECK_NAME, ok: true, warning: true, detail: reading.reason, fix: TYPE_FIX };
-  if (reading.kind === "absent") {
-    return { name: COMMAND_CHECK_NAME, ok: true, warning: true, detail: "your login shell finds no `agent-org`", fix: `add ${tilde(binDir, home)} to PATH: export PATH="${tilde(binDir, home)}:$PATH" in your shell's rc file` };
-  }
-  if (reading.noInstall) return { name: COMMAND_CHECK_NAME, ok: true, detail: `this machine has no installed tool yet (${tilde(current, home)}), so there is nothing to compare \`agent-org\` with`, fix: null };
-  const where = reading.defined === null || reading.defined.line === null ? "" : ` (${tilde(reading.defined.file, home)}:${reading.defined.line})`;
-  if (reading.copyRoot !== null && samePath(reading.copyRoot, current)) {
-    return { name: COMMAND_CHECK_NAME, ok: true, detail: `${ARTICLE[reading.kind]}${where} runs the installed tool through ${tilde(current, home)}`, fix: null };
-  }
-  const development = reading.copyRoot !== null && devTool !== null && samePath(reading.copyRoot, devTool) && reading.comparison?.kind === "newer-or-same";
-  if (development) return { name: COMMAND_CHECK_NAME, ok: true, detail: `${ARTICLE[reading.kind]}${where} runs ${tilde(devTool, home)}, the development checkout host.json names, and it is at least as new as the installed tool`, fix: null };
-  return failureOf(reading, context);
+/** The versions a failing copy is set against, in words. */
+function versionsOf(comparison: CopyComparison | null): string {
+  if (comparison === null || comparison.kind === "no-install") return "";
+  if (comparison.kind === "installed") return ", which `current` names today but will leave behind at the next update";
+  return ` (${comparison.copy}, against the installed ${comparison.installed})`;
 }
 
 /**

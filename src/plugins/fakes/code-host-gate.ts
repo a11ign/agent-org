@@ -79,14 +79,6 @@ const eventsOf = (world: FakeRowsWorld, number: number): FakeRowEvent[] => (answ
 /** Whether `repo` names the world's own repository: by name, by `gh`'s own placeholder, or by naming none. */
 const isHome = (world: FakeRowsWorld, repo: string | undefined): boolean => [undefined, "", "{owner}/{repo}", world.repo].includes(repo);
 
-/** The row `repo#number` is, in this repository's world or among the foreign rows. */
-function rowIn(world: FakeRowsWorld, repo: string | undefined, number: number): FakeRow {
-  if (isHome(world, repo)) return rowOf(world, number);
-  const foreign = world.foreignRows.get(`${repo}#${number}`);
-  if (foreign === undefined) throw new Error(`the fake holds no row ${repo}#${number}`);
-  return foreign;
-}
-
 /** Records the read in the world's calls, then makes it. */
 const noted = <T>(world: FakeRowsWorld, line: string, read: () => T): T => {
   world.calls.push(line);
@@ -97,14 +89,96 @@ const commentOf = (world: FakeRowsWorld, row: FakeRow, body: string): void => {
   row.comments.push({ id: world.nextCommentId++, body, createdAt: iso(world) });
 };
 
-/** An item's state as a wait reads it: a row, or a pull request (which carries `merged_at`). */
-function waitRefOf(world: FakeRowsWorld, repo: string, number: number): ReturnType<CodeHostRows["waitRefOf"]> {
-  const pull = repo === world.repo ? world.pulls.get(number) : world.rules.otherRepos.get(repo)?.get(number); // A11-160, step 7: another repository's pull request is among the rules' `otherRepos`
-  if (pull !== undefined) {
-    return { state: pull.merged || pull.closedAt != null ? "closed" : "open", closed_at: pull.mergedAt ?? pull.closedAt ?? null, updated_at: pull.mergedAt ?? pull.createdAt, merged_at: pull.mergedAt, labels: [...pull.labels] };
-  }
-  const row = rowIn(world, repo, number);
-  return { state: row.state === "OPEN" ? "open" : "closed", closed_at: row.closedAt, updated_at: row.closedAt ?? row.createdAt, merged_at: null, labels: [...row.labels] };
+/** The operations of the work gate over the world. */
+export function gateOperations(world: FakeRowsWorld): ReturnType<typeof rowReads> & ReturnType<typeof rowWrites> & ReturnType<typeof pullOperations> {
+  return { ...rowReads(world), ...rowWrites(world), ...pullOperations(world) };
+}
+
+/** The reads of pull requests, commits, checks and runs the gate makes, and the executor's process, which a fake has none of. */
+function pullOperations(world: FakeRowsWorld): Pick<CodeHostRows, "gateRun" | "runTogether" | "readRequiredContexts" | "mainTipOf" | "pullsOfBranch" | "newestMergedPulls" | "openPullListArgs" | "pullFileNamesOf" | "commitShasOf"
+  | "compareDiffOf" | "failingCheckNamesAt" | "checkRunSummariesAt" | "mergeGroupRunsOf" | "jobsOfMergeGroupRun" | "actionsJobOf"> {
+  return {
+    gateRun: noGh("the gate's executor"),
+    runTogether: noGh("a batch of calls"),
+    readRequiredContexts: () => (world.gate.requiredChecks !== null && world.gate.requiredChecks.length > 0
+      ? { contexts: [...world.gate.requiredChecks] }
+      : { contexts: null, diagnosis: "the fake code host's world lists no required checks." }),
+    mainTipOf: () => world.gate.mainTip,
+    pullsOfBranch: ({ branch, limit }) => [...world.pulls.values()].filter((pull) => pull.headRefName === branch).slice(0, limit)
+      .map((pull) => ({ number: pull.number, state: pull.merged ? "MERGED" : pull.closedAt != null ? "CLOSED" : "OPEN" })),
+    newestMergedPulls: () => [...world.pulls.values()].filter((pull) => pull.merged && pull.mergedAt !== null).sort((a, b) => String(b.mergedAt).localeCompare(String(a.mergedAt))).slice(0, 100)
+      .map((pull) => ({ number: pull.number, headRefName: pull.headRefName, mergedAt: String(pull.mergedAt), title: pull.title ?? `Pull ${pull.number}`, labels: pull.labels.map((name) => ({ name })) })),
+    openPullListArgs: (limit, fields) => ["fake-open-pull-list", String(limit), fields],
+    pullFileNamesOf: ({ number }) => {
+      const pull = world.pulls.get(number);
+      if (pull === undefined) throw new Error(`the fake holds no pull request #${number}`);
+      return [...(pull.files ?? [])];
+    },
+    commitShasOf: ({ number }) => {
+      const pull = world.pulls.get(number);
+      if (pull === undefined) throw new Error(`the fake holds no pull request #${number}`);
+      return [...(pull.commits ?? [])];
+    },
+    compareDiffOf: ({ base, head }) => {
+      world.calls.push(`compareDiffOf ${base}...${head}`);
+      const found = world.gate.diffs.get(`${base}...${head}`);
+      if (found === undefined) throw new Error(`the fake holds no diff ${base}...${head}`);
+      return answer(found);
+    },
+    failingCheckNamesAt: ({ commit }) => {
+      world.calls.push(`failingCheckNamesAt ${commit}`);
+      return [...answer(world.gate.failingChecks.get(commit) ?? [])];
+    },
+    checkRunSummariesAt: ({ commit }) => [...answer(world.gate.checkSummaries.get(commit) ?? [])],
+    mergeGroupRunsOf: ({ withConclusion }) => answer(world.gate.mergeGroupRuns).map(({ conclusion, ...run }) => (withConclusion ? { ...run, conclusion } : run)),
+    jobsOfMergeGroupRun: ({ runId }) => {
+      const found = world.gate.mergeGroupJobs.get(runId);
+      if (found === undefined) throw new Error(`the fake holds no jobs of run ${runId}`);
+      return [...answer(found)];
+    },
+    actionsJobOf: ({ jobId }) => {
+      world.calls.push(`actionsJobOf ${jobId}`);
+      const found = world.gate.actionsJobs.get(jobId);
+      if (found === undefined) throw new Error(`the fake holds no job ${jobId}`);
+      return answer(found);
+    },
+  };
+}
+
+/** The writes to rows, pull requests and the board the gate makes. */
+function rowWrites(world: FakeRowsWorld): Pick<CodeHostRows, "commentOnRow" | "addLabelToRow" | "removeLabelFromRow" | "setRowBody" | "ensureLabel" | "fileLabelledRow" | "addLabelToRowByApi" | "markPullReady" | "addRowToProject" | "setProjectStatus"> {
+  const labelRow = (number: number | string, label: string): void => {
+    const row = rowOf(world, number);
+    if (!row.labels.includes(label)) row.labels.push(label);
+  };
+  return {
+    commentOnRow: ({ number, body }) => commentOf(world, rowOf(world, number), body),
+    addLabelToRow: ({ number, label }) => labelRow(number, label),
+    removeLabelFromRow: ({ number, label }) => {
+      const row = rowOf(world, number);
+      row.labels = row.labels.filter((existing) => existing !== label);
+    },
+    setRowBody: ({ number, body }) => { rowOf(world, number).body = body; },
+    ensureLabel: ({ name }) => { if (!world.labelsCreated.includes(name)) world.labelsCreated.push(name); },
+    fileLabelledRow: ({ title, label, body }) => {
+      const number = world.nextNumber++;
+      world.rows.set(number, { number, title, body, state: "OPEN", labels: [label], createdAt: iso(world), closedAt: null, comments: [], blockedBy: [], onBoard: false, boardStatus: null });
+      return `https://github.com/${world.repo}/issues/${number}\n`;
+    },
+    addLabelToRowByApi: ({ number, label }) => labelRow(number, label),
+    markPullReady: ({ number, repo }) => {
+      const pull = world.pulls.get(Number(number));
+      if (pull === undefined) throw new Error(`the fake holds no pull request #${number}`);
+      world.calls.push(`markPullReady ${repo ?? ""}#${number}`);
+      pull.isDraft = false;
+    },
+    addRowToProject: ({ url }) => { rowOf(world, Number(/(\d+)$/.exec(url)?.[1])).onBoard = true; },
+    setProjectStatus: ({ url, status }) => {
+      const row = rowOf(world, Number(/(\d+)$/.exec(url)?.[1]));
+      if (!row.onBoard) throw new Error(`the fake refuses a Status for #${row.number}: it is not an item of the project`);
+      row.boardStatus = status;
+    },
+  };
 }
 
 /** The reads of rows the gate makes: their history, their comments and the facts a wait or a promotion reads. */
@@ -180,96 +254,22 @@ function rowReads(world: FakeRowsWorld): Pick<CodeHostRows, "unlabeledEventsOf" 
   };
 }
 
-/** The writes to rows, pull requests and the board the gate makes. */
-function rowWrites(world: FakeRowsWorld): Pick<CodeHostRows, "commentOnRow" | "addLabelToRow" | "removeLabelFromRow" | "setRowBody" | "ensureLabel" | "fileLabelledRow" | "addLabelToRowByApi" | "markPullReady" | "addRowToProject" | "setProjectStatus"> {
-  const labelRow = (number: number | string, label: string): void => {
-    const row = rowOf(world, number);
-    if (!row.labels.includes(label)) row.labels.push(label);
-  };
-  return {
-    commentOnRow: ({ number, body }) => commentOf(world, rowOf(world, number), body),
-    addLabelToRow: ({ number, label }) => labelRow(number, label),
-    removeLabelFromRow: ({ number, label }) => {
-      const row = rowOf(world, number);
-      row.labels = row.labels.filter((existing) => existing !== label);
-    },
-    setRowBody: ({ number, body }) => { rowOf(world, number).body = body; },
-    ensureLabel: ({ name }) => { if (!world.labelsCreated.includes(name)) world.labelsCreated.push(name); },
-    fileLabelledRow: ({ title, label, body }) => {
-      const number = world.nextNumber++;
-      world.rows.set(number, { number, title, body, state: "OPEN", labels: [label], createdAt: iso(world), closedAt: null, comments: [], blockedBy: [], onBoard: false, boardStatus: null });
-      return `https://github.com/${world.repo}/issues/${number}\n`;
-    },
-    addLabelToRowByApi: ({ number, label }) => labelRow(number, label),
-    markPullReady: ({ number, repo }) => {
-      const pull = world.pulls.get(Number(number));
-      if (pull === undefined) throw new Error(`the fake holds no pull request #${number}`);
-      world.calls.push(`markPullReady ${repo ?? ""}#${number}`);
-      pull.isDraft = false;
-    },
-    addRowToProject: ({ url }) => { rowOf(world, Number(/(\d+)$/.exec(url)?.[1])).onBoard = true; },
-    setProjectStatus: ({ url, status }) => {
-      const row = rowOf(world, Number(/(\d+)$/.exec(url)?.[1]));
-      if (!row.onBoard) throw new Error(`the fake refuses a Status for #${row.number}: it is not an item of the project`);
-      row.boardStatus = status;
-    },
-  };
+/** The row `repo#number` is, in this repository's world or among the foreign rows. */
+function rowIn(world: FakeRowsWorld, repo: string | undefined, number: number): FakeRow {
+  if (isHome(world, repo)) return rowOf(world, number);
+  const foreign = world.foreignRows.get(`${repo}#${number}`);
+  if (foreign === undefined) throw new Error(`the fake holds no row ${repo}#${number}`);
+  return foreign;
 }
 
-/** The reads of pull requests, commits, checks and runs the gate makes, and the executor's process, which a fake has none of. */
-function pullOperations(world: FakeRowsWorld): Pick<CodeHostRows, "gateRun" | "runTogether" | "readRequiredContexts" | "mainTipOf" | "pullsOfBranch" | "newestMergedPulls" | "openPullListArgs" | "pullFileNamesOf" | "commitShasOf"
-  | "compareDiffOf" | "failingCheckNamesAt" | "checkRunSummariesAt" | "mergeGroupRunsOf" | "jobsOfMergeGroupRun" | "actionsJobOf"> {
-  return {
-    gateRun: noGh("the gate's executor"),
-    runTogether: noGh("a batch of calls"),
-    readRequiredContexts: () => (world.gate.requiredChecks !== null && world.gate.requiredChecks.length > 0
-      ? { contexts: [...world.gate.requiredChecks] }
-      : { contexts: null, diagnosis: "the fake code host's world lists no required checks." }),
-    mainTipOf: () => world.gate.mainTip,
-    pullsOfBranch: ({ branch, limit }) => [...world.pulls.values()].filter((pull) => pull.headRefName === branch).slice(0, limit)
-      .map((pull) => ({ number: pull.number, state: pull.merged ? "MERGED" : pull.closedAt != null ? "CLOSED" : "OPEN" })),
-    newestMergedPulls: () => [...world.pulls.values()].filter((pull) => pull.merged && pull.mergedAt !== null).sort((a, b) => String(b.mergedAt).localeCompare(String(a.mergedAt))).slice(0, 100)
-      .map((pull) => ({ number: pull.number, headRefName: pull.headRefName, mergedAt: String(pull.mergedAt), title: pull.title ?? `Pull ${pull.number}`, labels: pull.labels.map((name) => ({ name })) })),
-    openPullListArgs: (limit, fields) => ["fake-open-pull-list", String(limit), fields],
-    pullFileNamesOf: ({ number }) => {
-      const pull = world.pulls.get(number);
-      if (pull === undefined) throw new Error(`the fake holds no pull request #${number}`);
-      return [...(pull.files ?? [])];
-    },
-    commitShasOf: ({ number }) => {
-      const pull = world.pulls.get(number);
-      if (pull === undefined) throw new Error(`the fake holds no pull request #${number}`);
-      return [...(pull.commits ?? [])];
-    },
-    compareDiffOf: ({ base, head }) => {
-      world.calls.push(`compareDiffOf ${base}...${head}`);
-      const found = world.gate.diffs.get(`${base}...${head}`);
-      if (found === undefined) throw new Error(`the fake holds no diff ${base}...${head}`);
-      return answer(found);
-    },
-    failingCheckNamesAt: ({ commit }) => {
-      world.calls.push(`failingCheckNamesAt ${commit}`);
-      return [...answer(world.gate.failingChecks.get(commit) ?? [])];
-    },
-    checkRunSummariesAt: ({ commit }) => [...answer(world.gate.checkSummaries.get(commit) ?? [])],
-    mergeGroupRunsOf: ({ withConclusion }) => answer(world.gate.mergeGroupRuns).map(({ conclusion, ...run }) => (withConclusion ? { ...run, conclusion } : run)),
-    jobsOfMergeGroupRun: ({ runId }) => {
-      const found = world.gate.mergeGroupJobs.get(runId);
-      if (found === undefined) throw new Error(`the fake holds no jobs of run ${runId}`);
-      return [...answer(found)];
-    },
-    actionsJobOf: ({ jobId }) => {
-      world.calls.push(`actionsJobOf ${jobId}`);
-      const found = world.gate.actionsJobs.get(jobId);
-      if (found === undefined) throw new Error(`the fake holds no job ${jobId}`);
-      return answer(found);
-    },
-  };
-}
-
-/** The operations of the work gate over the world. */
-export function gateOperations(world: FakeRowsWorld): ReturnType<typeof rowReads> & ReturnType<typeof rowWrites> & ReturnType<typeof pullOperations> {
-  return { ...rowReads(world), ...rowWrites(world), ...pullOperations(world) };
+/** An item's state as a wait reads it: a row, or a pull request (which carries `merged_at`). */
+function waitRefOf(world: FakeRowsWorld, repo: string, number: number): ReturnType<CodeHostRows["waitRefOf"]> {
+  const pull = repo === world.repo ? world.pulls.get(number) : world.rules.otherRepos.get(repo)?.get(number); // A11-160, step 7: another repository's pull request is among the rules' `otherRepos`
+  if (pull !== undefined) {
+    return { state: pull.merged || pull.closedAt != null ? "closed" : "open", closed_at: pull.mergedAt ?? pull.closedAt ?? null, updated_at: pull.mergedAt ?? pull.createdAt, merged_at: pull.mergedAt, labels: [...pull.labels] };
+  }
+  const row = rowIn(world, repo, number);
+  return { state: row.state === "OPEN" ? "open" : "closed", closed_at: row.closedAt, updated_at: row.closedAt ?? row.createdAt, merged_at: null, labels: [...row.labels] };
 }
 
 /**

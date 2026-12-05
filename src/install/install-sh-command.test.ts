@@ -40,6 +40,15 @@ else
 fi
 `;
 
+/** An install over a home whose `.zshrc` holds `rcText`. */
+function installOver(rcText: string) {
+  const w = world();
+  writeFileSync(join(w.home, ".zshrc"), rcText);
+  const result = w.install();
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  return { w, result };
+}
+
 /** A bare repository with one release, v0.10.0, whose bin forwards to this checkout's, and a working copy of an older one (v0.2.0) as the checkout the alias names. */
 function world() {
   const root = tmpDir("install-sh-command-");
@@ -77,15 +86,6 @@ function world() {
     env: { ...GIT_ENV, NVM_DIR: "", FNM_DIR: "", FNM_MULTISHELL_PATH: "", HOME: home, PATH: bin, SHELL: join(zshDir, "zsh"), AGENT_ORG_REPO: join(root, "agent-org.git"), AGENT_ORG_HOME: "", AGENT_ORG_HOST: "", ...extra },
   });
   return { root, home, install, shim: join(home, ".local", "bin", "agent-org"), agentOrgHome: join(home, ".agent-org") };
-}
-
-/** An install over a home whose `.zshrc` holds `rcText`. */
-function installOver(rcText: string) {
-  const w = world();
-  writeFileSync(join(w.home, ".zshrc"), rcText);
-  const result = w.install();
-  assert.equal(result.status, 0, result.stdout + result.stderr);
-  return { w, result };
 }
 
 test("an install on a machine with an alias to an old checkout ends with the shim in place, and the alias line replaced and backed up", () => {

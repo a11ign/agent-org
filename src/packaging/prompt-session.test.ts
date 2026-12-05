@@ -125,7 +125,6 @@ test("the exit codes distinguish a LOST order from a QUEUED one", () => {
   assert.deepEqual(EXIT, { OK: 0, REFUSED: 1, QUEUED: 2 });
 });
 
-// ---------------------------------------------------------------------------------------------------
 // THE REFUSAL PATH IS A WRITE (#1966).
 //
 // Measured 2026-09-22 filing draft #1963: `npm run prompt:session -- reviewer` refused three times in
@@ -214,7 +213,6 @@ test("a failed ROSTER READ queues, because 'could not ask' is not 'no such sessi
   assert.equal(queueable("reviewr", agents), false, "a name herdr does know it does not have");
 });
 
-// ---------------------------------------------------------------------------------------------------
 // WHAT THE AUTHOR IS TOLD ABOUT THE QUEUE THEY JUST JOINED (#2102).
 //
 // `QUEUED <id>` is true and says nothing about whether anyone will ever read it. On 2026-09-23 that line
@@ -276,7 +274,6 @@ test("a queue that cannot be read back is a DIAGNOSTIC, never a lost order", () 
   });
 });
 
-// ---------------------------------------------------------------------------------------------------
 // A REPORT THAT NEEDS NO DECISION IS A ROW WRITE, NOT AN ORDER (#2167).
 //
 // Read on the agent host 2026-09-23T15:03Z: 60 pending orders, 55 of them for `product-manager`, the
@@ -438,7 +435,6 @@ test("the loaded rules are the host project's, and an absent or empty rule set i
   });
 });
 
-// ---------------------------------------------------------------------------------------------------
 // THE CLEARED SESSION WAKES KNOWING WHO IT IS AND WHO ASKED (#2344).
 //
 // `prompt:session` clears its target and used to type the sender's raw text at it, so `ceo`, cleared at

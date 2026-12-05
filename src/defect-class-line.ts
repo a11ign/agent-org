@@ -31,69 +31,11 @@ export const CLASS_FORMAT = "Class: <id> — <where else it can occur>; guard: <
 export type ClassDeclaration = { id: string, where: string, guard: string } | { id: "none", reason: string };
 export type RowReference = { repo: string | null, number: number };
 
-/**
- * Every `Class:` line in a body. `malformed` keeps the lines that NAME the field and miss its shape, so a refusal can quote them and a
- * count never silently drops one.
- * @param {string | null | undefined} body
- * @returns {{ declared: ClassDeclaration[], malformed: string[] }}
- */
-export function classLinesIn(body: string | null | undefined): { declared: ClassDeclaration[]; malformed: string[]; } {
-  const declared: ClassDeclaration[] = [];
-  const malformed: string[] = [];
-  for (const line of String(body ?? "").split(/\r\n|\r|\n/)) {
-    const named = CLASS_LINE.exec(line);
-    if (!named) continue;
-    const value = named[1].trim();
-    const none = NONE_SHAPE.exec(value);
-    const shaped = none ? null : CLASS_SHAPE.exec(value);
-    if (none) declared.push({ id: "none", reason: none[1].trim() });
-    else if (shaped) declared.push({ id: shaped[1], where: shaped[2].trim(), guard: shaped[3].trim() });
-    else malformed.push(line.trim());
-  }
-  return { declared, malformed };
-}
-
 /** @param {string} label @param {string} wanted gh folds label case, so a comparison here does too */
 const sameLabel = (label: string, wanted: string) => label.toLowerCase() === wanted.toLowerCase();
 
 /** @param {RowReference} row */
 const rowName = (row: RowReference) => `${row.repo ?? ""}#${row.number}`;
-
-/**
- * The refusal text for a body that closes a defect row and does not carry exactly one well-formed `Class:` line.
- * @param {{ declared: ClassDeclaration[], malformed: string[] }} reading @param {RowReference[]} defects
- * @returns {string}
- */
-function refusalLine(reading: { declared: ClassDeclaration[]; malformed: string[]; }, defects: RowReference[]): string {
-  const named = defects.map(rowName).join(", ");
-  const count = reading.declared.length + reading.malformed.length;
-  if (count === 0) {
-    return `CLASS: MISSING -- this PR closes a defect row without the Class line (${named} carries \`${DEFECT_LABEL}\`). Write one:\n  ${CLASS_FORMAT}`;
-  }
-  if (count > 1) {
-    return `CLASS: MALFORMED -- ${count} \`Class:\` lines; a defect row's PR carries exactly one (${named} carries \`${DEFECT_LABEL}\`).\n  ${CLASS_FORMAT}`;
-  }
-  return `CLASS: MALFORMED -- \`${reading.malformed[0]}\` misses the shape: an em dash, a kebab-case id, and both halves are required `
-    + `(${named} carries \`${DEFECT_LABEL}\`).\n  ${CLASS_FORMAT}`;
-}
-
-/**
- * Which of `rows` carry the defect label, and which could not be read. A row is read once.
- * @param {RowReference[]} rows @param {(row: RowReference) => string[]} rowLabels
- * @returns {{ defects: RowReference[], unreadable: { row: RowReference, why: string }[] }}
- */
-function readDefects(rows: RowReference[], rowLabels: (row: RowReference) => string[]): { defects: RowReference[]; unreadable: { row: RowReference; why: string; }[]; } {
-  const defects: RowReference[] = [];
-  const unreadable: { row: RowReference; why: string; }[] = [];
-  for (const row of rows) {
-    try {
-      if (rowLabels(row).some((label) => sameLabel(label, DEFECT_LABEL))) defects.push(row);
-    } catch (error) {
-      unreadable.push({ row, why: String((error as Error)?.message ?? error).split("\n")[0] });
-    }
-  }
-  return { defects, unreadable };
-}
 
 /**
  * THE VERDICT. `rows` is what the body's `Closes` names (empty for `Closes: none`, missing or malformed, which `closes` refuses in its own
@@ -123,4 +65,62 @@ export function defectClassReport({ body, rows, rowLabels }: {
       + "That is a refusal, not a pass; retry once GitHub answers." };
   }
   return { ok: true, line: `CLASS: not required -- ${rows.map(rowName).join(", ")} carries no \`${DEFECT_LABEL}\` label` };
+}
+
+/**
+ * Which of `rows` carry the defect label, and which could not be read. A row is read once.
+ * @param {RowReference[]} rows @param {(row: RowReference) => string[]} rowLabels
+ * @returns {{ defects: RowReference[], unreadable: { row: RowReference, why: string }[] }}
+ */
+function readDefects(rows: RowReference[], rowLabels: (row: RowReference) => string[]): { defects: RowReference[]; unreadable: { row: RowReference; why: string; }[]; } {
+  const defects: RowReference[] = [];
+  const unreadable: { row: RowReference; why: string; }[] = [];
+  for (const row of rows) {
+    try {
+      if (rowLabels(row).some((label) => sameLabel(label, DEFECT_LABEL))) defects.push(row);
+    } catch (error) {
+      unreadable.push({ row, why: String((error as Error)?.message ?? error).split("\n")[0] });
+    }
+  }
+  return { defects, unreadable };
+}
+
+/**
+ * The refusal text for a body that closes a defect row and does not carry exactly one well-formed `Class:` line.
+ * @param {{ declared: ClassDeclaration[], malformed: string[] }} reading @param {RowReference[]} defects
+ * @returns {string}
+ */
+function refusalLine(reading: { declared: ClassDeclaration[]; malformed: string[]; }, defects: RowReference[]): string {
+  const named = defects.map(rowName).join(", ");
+  const count = reading.declared.length + reading.malformed.length;
+  if (count === 0) {
+    return `CLASS: MISSING -- this PR closes a defect row without the Class line (${named} carries \`${DEFECT_LABEL}\`). Write one:\n  ${CLASS_FORMAT}`;
+  }
+  if (count > 1) {
+    return `CLASS: MALFORMED -- ${count} \`Class:\` lines; a defect row's PR carries exactly one (${named} carries \`${DEFECT_LABEL}\`).\n  ${CLASS_FORMAT}`;
+  }
+  return `CLASS: MALFORMED -- \`${reading.malformed[0]}\` misses the shape: an em dash, a kebab-case id, and both halves are required `
+    + `(${named} carries \`${DEFECT_LABEL}\`).\n  ${CLASS_FORMAT}`;
+}
+
+/**
+ * Every `Class:` line in a body. `malformed` keeps the lines that NAME the field and miss its shape, so a refusal can quote them and a
+ * count never silently drops one.
+ * @param {string | null | undefined} body
+ * @returns {{ declared: ClassDeclaration[], malformed: string[] }}
+ */
+export function classLinesIn(body: string | null | undefined): { declared: ClassDeclaration[]; malformed: string[]; } {
+  const declared: ClassDeclaration[] = [];
+  const malformed: string[] = [];
+  for (const line of String(body ?? "").split(/\r\n|\r|\n/)) {
+    const named = CLASS_LINE.exec(line);
+    if (!named) continue;
+    const value = named[1].trim();
+    const none = NONE_SHAPE.exec(value);
+    const shaped = none ? null : CLASS_SHAPE.exec(value);
+    if (none) declared.push({ id: "none", reason: none[1].trim() });
+    else if (shaped) declared.push({ id: shaped[1], where: shaped[2].trim(), guard: shaped[3].trim() });
+    else malformed.push(line.trim());
+  }
+  return { declared, malformed };
 }

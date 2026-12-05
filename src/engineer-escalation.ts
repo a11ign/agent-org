@@ -37,15 +37,6 @@ export type Verdict = { action: "stay"; why: string } | { action: "escalate"; re
 
 export const isHaiku = (model: string | null): boolean => model !== null && /haiku/i.test(model);
 
-/** The first cap a count has reached, in the order a reader would want them: a red pull request, then thrash, then length. */
-function capReached(facts: Facts, caps: Caps): string | null {
-  const reached = (count: number | null, cap: number): count is number => count !== null && count >= cap;
-  if (reached(facts.ciFailures, caps.ciFailures)) return `its pull request has failed CI ${facts.ciFailures} times (the cap is ${caps.ciFailures})`;
-  if (reached(facts.compactions, caps.compactions)) return `it has compacted ${facts.compactions} times (the cap is ${caps.compactions})`;
-  if (reached(facts.turns, caps.turns)) return `it has used ${facts.turns} turns (the cap is ${caps.turns})`;
-  return null;
-}
-
 /**
  * STAY OR ESCALATE, PURE. A Haiku worker that has not been escalated before and has reached a cap escalates, with the reason in words; everything else stays, with the reason it stays.
  * A model that is not Haiku -- or not known -- never escalates, and neither does a row that already has.
@@ -55,6 +46,15 @@ export function shouldEscalate(facts: Facts, caps: Caps = DEFAULT_CAPS): Verdict
   if (!isHaiku(facts.model)) return { action: "stay", why: facts.model === null ? "the worker's model is not in the record" : `the worker is on ${facts.model}, not Haiku` };
   const reason = capReached(facts, caps);
   return reason === null ? { action: "stay", why: "no cap is reached" } : { action: "escalate", reason };
+}
+
+/** The first cap a count has reached, in the order a reader would want them: a red pull request, then thrash, then length. */
+function capReached(facts: Facts, caps: Caps): string | null {
+  const reached = (count: number | null, cap: number): count is number => count !== null && count >= cap;
+  if (reached(facts.ciFailures, caps.ciFailures)) return `its pull request has failed CI ${facts.ciFailures} times (the cap is ${caps.ciFailures})`;
+  if (reached(facts.compactions, caps.compactions)) return `it has compacted ${facts.compactions} times (the cap is ${caps.compactions})`;
+  if (reached(facts.turns, caps.turns)) return `it has used ${facts.turns} turns (the cap is ${caps.turns})`;
+  return null;
 }
 
 /**

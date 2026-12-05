@@ -33,6 +33,14 @@ export type ClaimDeps = Readonly<{
 /** The claim's outcome: the line to print, and whether the tree is now the interactive session's. */
 export type ClaimResult = Readonly<{ ok: boolean; message: string }>;
 
+function main() {
+  refuseUnknownFlags([], { entry: import.meta.url, command: "agent-org session:claim" });
+  const tree = process.cwd();
+    const result = sessionClaim({ env: process.env, tree, git: gitIn(tree), code: homeProjectDeclaration().code, owner: worktreeOwner, stamp: stampWorktree });
+  (result.ok ? process.stdout : process.stderr).write(`${result.message}\n`);
+  if (!result.ok) process.exitCode = 2;
+}
+
 /** Claims `deps.tree` for the person's interactive session, or says why it cannot. Writes the stamp only on success. */
 export function sessionClaim(deps: ClaimDeps): ClaimResult {
   const refused = (why: string): ClaimResult => ({ ok: false, message: `session:claim: REFUSED -- ${why} Nothing was stamped.` });
@@ -52,14 +60,6 @@ export function sessionClaim(deps: ClaimDeps): ClaimResult {
   }
   deps.stamp(deps.tree, INTERACTIVE_SESSION);
   return { ok: true, message: `session:claim: ${deps.tree} is the interactive session's (${INTERACTIVE_SESSION}) in ${repo}; \`pr:open\` labels its pull request \`${SESSION_PREFIX}${INTERACTIVE_SESSION}\`.` };
-}
-
-function main() {
-  refuseUnknownFlags([], { entry: import.meta.url, command: "agent-org session:claim" });
-  const tree = process.cwd();
-    const result = sessionClaim({ env: process.env, tree, git: gitIn(tree), code: homeProjectDeclaration().code, owner: worktreeOwner, stamp: stampWorktree });
-  (result.ok ? process.stdout : process.stderr).write(`${result.message}\n`);
-  if (!result.ok) process.exitCode = 2;
 }
 
 const gitIn = (cwd: string) => (args: string[]): string => execFileSync("git", args, { cwd, encoding: "utf8", env: sandboxGitEnv() }).trim();

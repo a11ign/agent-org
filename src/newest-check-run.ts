@@ -40,17 +40,42 @@ const real = (v: string | null | undefined) => (v && v !== ZERO_DATE ? v : "");
 const stampOf = (check: { completedAt?: string | null; startedAt?: string | null; }) => real(check.completedAt) || real(check.startedAt) || "";
 
 /**
- * The workflow run a check run belongs to, read from its `detailsUrl` (`.../actions/runs/<id>/job/<job>`) -- or
- * `null` when the entry names none: a status context, a hand-built fixture, or a REST read that did not select
- * the URL (`queue-table.ts`'s `checksOnSha` selects only name, conclusion and completion time).
+ * The newest run of ONE name's conclusion, or null when that name has no run at all.
  *
- * Workflow run ids are issued in creation order and stay below 2^53, so they compare as numbers.
- * @param {{detailsUrl?: string | null}} check
- * @returns {number | null}
+ * **NO RUN MEANS PENDING, NEVER FAILURE.** `gh pr checks` reports `fail` for a name the current run has
+ * not reached yet, because a superseded run of that name is still on the head. Returning null here — and
+ * making the caller decide what an absent answer means — is what keeps "has not answered" and "answered
+ * badly" from being the same word.
+ *
+ * @param {{name?: string, conclusion?: string, completedAt?: string, startedAt?: string}[]} rollup
+ * @param {string} name
+ * @returns {string | null}
  */
-export function workflowRunIdOf(check: { detailsUrl?: string | null; }): number | null {
-  const match = /\/actions\/runs\/(\d+)(?:[/?#]|$)/.exec(check?.detailsUrl ?? "");
-  return match ? Number(match[1]) : null;
+export function newestConclusionOf(rollup: { name?: string; conclusion?: string; completedAt?: string; startedAt?: string; }[], name: string): string | null {
+  const newest = newestPerName(rollup).find((c) => c.name === name);
+  return newest ? (newest.conclusion || null) : null;
+}
+
+/**
+ * The newest run of each check NAME — never `find`, which returns the OLDEST because the rollup is a
+ * union in insertion order.
+ *
+ * The RETURN type has a required `name`, and that is not a convenience: the loop skips any entry
+ * without one, so every value that comes back has been through that filter. Typing it as optional made
+ * `queue-table.ts`'s `.map((c) => c.name)` produce `(string | undefined)[]` where a `string[]` was
+ * wanted -- a type describing what the input might be rather than what the output IS.
+ *
+ * @param {{name?: string, conclusion?: string, completedAt?: string, startedAt?: string}[]} rollup
+ * @returns {{name: string, conclusion?: string, completedAt?: string, startedAt?: string}[]}
+ */
+export function newestPerName(rollup: { name?: string; conclusion?: string; completedAt?: string; startedAt?: string; }[]): { name: string; conclusion?: string; completedAt?: string; startedAt?: string; }[] {
+  const best = new Map();
+  for (const check of rollup ?? []) {
+    if (!check?.name) continue;
+    const seen = best.get(check.name);
+    if (!seen || isAtLeastAsNew(check, seen)) best.set(check.name, check);
+  }
+  return [...best.values()];
 }
 
 /**
@@ -78,42 +103,17 @@ export function isAtLeastAsNew(a: { completedAt?: string | null; startedAt?: str
 }
 
 /**
- * The newest run of each check NAME — never `find`, which returns the OLDEST because the rollup is a
- * union in insertion order.
+ * The workflow run a check run belongs to, read from its `detailsUrl` (`.../actions/runs/<id>/job/<job>`) -- or
+ * `null` when the entry names none: a status context, a hand-built fixture, or a REST read that did not select
+ * the URL (`queue-table.ts`'s `checksOnSha` selects only name, conclusion and completion time).
  *
- * The RETURN type has a required `name`, and that is not a convenience: the loop skips any entry
- * without one, so every value that comes back has been through that filter. Typing it as optional made
- * `queue-table.ts`'s `.map((c) => c.name)` produce `(string | undefined)[]` where a `string[]` was
- * wanted -- a type describing what the input might be rather than what the output IS.
- *
- * @param {{name?: string, conclusion?: string, completedAt?: string, startedAt?: string}[]} rollup
- * @returns {{name: string, conclusion?: string, completedAt?: string, startedAt?: string}[]}
+ * Workflow run ids are issued in creation order and stay below 2^53, so they compare as numbers.
+ * @param {{detailsUrl?: string | null}} check
+ * @returns {number | null}
  */
-export function newestPerName(rollup: { name?: string; conclusion?: string; completedAt?: string; startedAt?: string; }[]): { name: string; conclusion?: string; completedAt?: string; startedAt?: string; }[] {
-  const best = new Map();
-  for (const check of rollup ?? []) {
-    if (!check?.name) continue;
-    const seen = best.get(check.name);
-    if (!seen || isAtLeastAsNew(check, seen)) best.set(check.name, check);
-  }
-  return [...best.values()];
-}
-
-/**
- * The newest run of ONE name's conclusion, or null when that name has no run at all.
- *
- * **NO RUN MEANS PENDING, NEVER FAILURE.** `gh pr checks` reports `fail` for a name the current run has
- * not reached yet, because a superseded run of that name is still on the head. Returning null here — and
- * making the caller decide what an absent answer means — is what keeps "has not answered" and "answered
- * badly" from being the same word.
- *
- * @param {{name?: string, conclusion?: string, completedAt?: string, startedAt?: string}[]} rollup
- * @param {string} name
- * @returns {string | null}
- */
-export function newestConclusionOf(rollup: { name?: string; conclusion?: string; completedAt?: string; startedAt?: string; }[], name: string): string | null {
-  const newest = newestPerName(rollup).find((c) => c.name === name);
-  return newest ? (newest.conclusion || null) : null;
+export function workflowRunIdOf(check: { detailsUrl?: string | null; }): number | null {
+  const match = /\/actions\/runs\/(\d+)(?:[/?#]|$)/.exec(check?.detailsUrl ?? "");
+  return match ? Number(match[1]) : null;
 }
 
 /**
@@ -125,20 +125,20 @@ export function newestConclusionOf(rollup: { name?: string; conclusion?: string;
 export const SUCCESS = "success";
 
 /**
- * #1100: ONE VOCABULARY, normalised at every edge that reads a conclusion.
+ * The newest `name` run's conclusion, normalised -- or `null` for a run still in flight, which GitHub reports as
+ * `conclusion: ""` (#488), and for a name with no run at all.
  *
- * **Two APIs spell the same verdict differently.** `gh pr list --json statusCheckRollup` says
- * `COMPLETED / SUCCESS / FAILURE / ""`; `gh api .../check-runs` says `completed / success / null`. So a
- * comparison against the lowercase literal never matches an uppercase `CANCELLED`, the branch is dead, and the
- * file reads as though it were closed -- worse than two honest copies, because it looks like reconciliation.
- * `gh` spells absence three ways across its own sources (`null`, `""`, UPPER CASE), and a population read
- * across them sums correctly and reports wrongly.
- *
- * @param {string | null | undefined} conclusion
- * @returns {string | null} lower-cased, with every spelling of absence collapsed to `null`
+ * @param {{name?: string, conclusion?: string | null, completedAt?: string | null,
+ *          startedAt?: string | null}[] | null | undefined} runs
+ * @param {string} name
+ * @returns {string | null}
  */
-export function normaliseConclusion(conclusion: string | null | undefined): string | null {
-  return conclusion ? conclusion.toLowerCase() : null;
+export function newestConclusion(runs: {
+        name?: string; conclusion?: string | null; completedAt?: string | null;
+        startedAt?: string | null;
+    }[] | null | undefined, name: string): string | null {
+  const newest = newestRun(runs, name);
+  return newest === null ? null : normaliseConclusion(newest.conclusion);
 }
 
 /**
@@ -166,20 +166,20 @@ export function newestRun(runs: {
 }
 
 /**
- * The newest `name` run's conclusion, normalised -- or `null` for a run still in flight, which GitHub reports as
- * `conclusion: ""` (#488), and for a name with no run at all.
+ * #1100: ONE VOCABULARY, normalised at every edge that reads a conclusion.
  *
- * @param {{name?: string, conclusion?: string | null, completedAt?: string | null,
- *          startedAt?: string | null}[] | null | undefined} runs
- * @param {string} name
- * @returns {string | null}
+ * **Two APIs spell the same verdict differently.** `gh pr list --json statusCheckRollup` says
+ * `COMPLETED / SUCCESS / FAILURE / ""`; `gh api .../check-runs` says `completed / success / null`. So a
+ * comparison against the lowercase literal never matches an uppercase `CANCELLED`, the branch is dead, and the
+ * file reads as though it were closed -- worse than two honest copies, because it looks like reconciliation.
+ * `gh` spells absence three ways across its own sources (`null`, `""`, UPPER CASE), and a population read
+ * across them sums correctly and reports wrongly.
+ *
+ * @param {string | null | undefined} conclusion
+ * @returns {string | null} lower-cased, with every spelling of absence collapsed to `null`
  */
-export function newestConclusion(runs: {
-        name?: string; conclusion?: string | null; completedAt?: string | null;
-        startedAt?: string | null;
-    }[] | null | undefined, name: string): string | null {
-  const newest = newestRun(runs, name);
-  return newest === null ? null : normaliseConclusion(newest.conclusion);
+export function normaliseConclusion(conclusion: string | null | undefined): string | null {
+  return conclusion ? conclusion.toLowerCase() : null;
 }
 
 /** The roll-up check `gate` reports other jobs' results and names no cause of its own (A11-154). */

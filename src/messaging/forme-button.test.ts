@@ -44,18 +44,6 @@ function row({ act = false, options = 0 }: { act?: boolean; options?: number; } 
   return { number: ROW, title: "Set the token", url: `https://github.com/${REPO}/issues/${ROW}`, comments: [{ body, createdAt: "2026-10-07T08:00:00Z", authorAssociation: "MEMBER" }] };
 }
 
-/** @returns {any} a recording provider with the message ids a Telegram chat would give (a press names its message by an integer); inline, because the acceptance command is a bare `node --test` and cannot load `fake-provider.ts` */
-function numericProvider(): any {
-  /** @type {Record<string, any>[]} */
-  const sent: Record<string, any>[] = [];
-  return {
-    id: "recording", sent,
-    capabilities: { silent: true, buttons: true, replies: true, conversation: true, maxText: 4096 },
-    async send(message: any) { sent.push({ text: message.text, actions: message.actions }); return { messageRef: String(500 + sent.length), silent: false }; },
-    async poll() { return { updates: [], cursor: 0 }; },
-  };
-}
-
 const scratch = mkdtempSync(join(tmpdir(), "messaging-forme-button-"));
 after(() => rmSync(scratch, { recursive: true, force: true }));
 let nextLedger = 0;
@@ -67,6 +55,18 @@ async function watched(asking: Record<string, unknown>): Promise<{ sent: any; pa
   const provider = numericProvider();
   await runWatch({ github: {}, provider, ledger: ledger(), now: () => START, repo: REPO, summary: null, sources: [briefSource(REPO, () => [asking as RequestRow])] });
   return { sent: provider.sent[0], path, ledger };
+}
+
+/** @returns {any} a recording provider with the message ids a Telegram chat would give (a press names its message by an integer); inline, because the acceptance command is a bare `node --test` and cannot load `fake-provider.ts` */
+function numericProvider(): any {
+  /** @type {Record<string, any>[]} */
+  const sent: Record<string, any>[] = [];
+  return {
+    id: "recording", sent,
+    capabilities: { silent: true, buttons: true, replies: true, conversation: true, maxText: 4096 },
+    async send(message: any) { sent.push({ text: message.text, actions: message.actions }); return { messageRef: String(500 + sent.length), silent: false }; },
+    async poll() { return { updates: [], cursor: 0 }; },
+  };
 }
 
 /** @param {any} sent @returns {string[]} the callback data of the keyboard the provider was handed */

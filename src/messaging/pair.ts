@@ -19,16 +19,6 @@ export const USAGE = [
   "  -h, --help    print this and exit: nothing is read and no request is made",
 ].join("\n");
 
-function readFlags(argv: string[]): { help: boolean; root: string; } | { refusal: string; } {
-  try {
-    const { values } = parseArgs({ args: argv, options: { root: { type: "string" }, help: { type: "boolean", short: "h" } } });
-    return { help: values.help === true, root: values.root ?? process.cwd() };
-  } catch (error) {
-    if (!(error instanceof TypeError)) throw error;
-    return { refusal: error.message };
-  }
-}
-
 /** The exit code: 0 paired, 1 not, 2 refused to start (a flag it does not have). */
 export async function main(argv: string[], { fetch: fetchImpl, home, out = (line) => { process.stdout.write(`${line}\n`); }, err = (line) => { process.stderr.write(`${line}\n`); }, importModule }: {
   fetch?: typeof fetch; home?: string; out?: (line: string) => void; err?: (line: string) => void; importModule?: (url: string) => Promise<unknown>;
@@ -58,6 +48,16 @@ export async function main(argv: string[], { fetch: fetchImpl, home, out = (line
     if (!(error instanceof Error)) throw error;
     err(`messaging:pair: ${error instanceof MessagingConfigRefusal ? "MALFORMED -- " : ""}${error.message}`);
     return EXIT.notPaired;
+  }
+}
+
+function readFlags(argv: string[]): { help: boolean; root: string; } | { refusal: string; } {
+  try {
+    const { values } = parseArgs({ args: argv, options: { root: { type: "string" }, help: { type: "boolean", short: "h" } } });
+    return { help: values.help === true, root: values.root ?? process.cwd() };
+  } catch (error) {
+    if (!(error instanceof TypeError)) throw error;
+    return { refusal: error.message };
   }
 }
 

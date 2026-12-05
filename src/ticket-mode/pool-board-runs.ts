@@ -90,21 +90,6 @@ async function ticketsMade(ctx: PoolContext, place: RunPlace, named: readonly st
 export const READ_BACK_BACKOFF_MS: readonly number[] = [1_000, 4_000, 15_000];
 
 /**
- * The ticket `key` read from the tracker, tried again after each of {@link READ_BACK_BACKOFF_MS} when the read throws (a fetch that failed says nothing about the ticket). Null when the tracker does not hold it. THROWS the last
- * error when every try failed.
- */
-async function readBack({ source, wait }: PoolContext, key: string): Promise<Ticket | null> {
-  for (const delay of READ_BACK_BACKOFF_MS) {
-    try {
-      return await source.read(key);
-    } catch {
-      await wait(delay);
-    }
-  }
-  return source.read(key);
-}
-
-/**
  * One ticket the run made, read back from the tracker, and the problem with it, if it has one. A ticket the run filed is filed whether or not it can be read back (A11-359, A11-361): when every try of the read-back fails the ticket is shown by
  * its key alone and is no problem, so its card reads Done naming the key the writer reported. A tracker that answers it holds no such ticket, or one with no plan, is a problem.
  */
@@ -122,6 +107,21 @@ async function madeTicket(ctx: PoolContext, key: string): Promise<Readonly<{ tic
   const ticket: WriterTicket = { key, url: found.url, inPick: inPickScope(settings.pick, found), title: found.title, priority: found.priority, project: found.project };
   if (settings.plan !== null && !hasPlan(found, new RegExp(settings.plan))) return { ticket, problem: `${key} has no plan attached` };
   return { ticket, problem: null };
+}
+
+/**
+ * The ticket `key` read from the tracker, tried again after each of {@link READ_BACK_BACKOFF_MS} when the read throws (a fetch that failed says nothing about the ticket). Null when the tracker does not hold it. THROWS the last
+ * error when every try failed.
+ */
+async function readBack({ source, wait }: PoolContext, key: string): Promise<Ticket | null> {
+  for (const delay of READ_BACK_BACKOFF_MS) {
+    try {
+      return await source.read(key);
+    } catch {
+      await wait(delay);
+    }
+  }
+  return source.read(key);
 }
 
 /**
@@ -195,6 +195,16 @@ function closeWriter(ctx: PoolContext, run: WriterRun): void {
   forgetRun(ctx, name);
 }
 
+/** Close a new-ticket run's workspace and record why it failed. The tickets it filed before it failed stay, and are shown, unqueued (A11-420). */
+export function endWriter(ctx: PoolContext, run: WriterRun, failure: string): void {
+  const { now } = ctx;
+  if (!writerAgentRunning(ctx, run.id)) return;
+  const filed = filedOf(ctx, run);
+  closeWriter(ctx, run);
+  const afterWriting = run.queueAfter === undefined ? undefined : notQueued(`the run failed (${failure})`);
+  update(ctx, (queue) => writerEnded(queue, run.id, { tickets: filed.tickets, failure: joined(failure, filed.problem), afterWriting }, now()));
+}
+
 /**
  * The tickets a run's record holds, for a run that ends without its outcome read (A11-135): the agent filed them before it ended, so they are shown as
  * made. No tracker call is made on this path, so each is shown by key, without its address, and without a Pick claim (`inPick` is null). A record that
@@ -204,16 +214,6 @@ export function filedOf(ctx: PoolContext, run: WriterRun): Readonly<{ tickets: W
   const keys = readCreatedKeys(writerPlace(ctx, run).dir);
   if (keys === null) return { tickets: [], problem: `${CREATED_FILE} cannot be read, so the tickets it filed cannot be shown` };
   return { tickets: keys.map((key) => ({ key, url: null, inPick: null })), problem: null };
-}
-
-/** Close a new-ticket run's workspace and record why it failed. The tickets it filed before it failed stay, and are shown, unqueued (A11-420). */
-export function endWriter(ctx: PoolContext, run: WriterRun, failure: string): void {
-  const { now } = ctx;
-  if (!writerAgentRunning(ctx, run.id)) return;
-  const filed = filedOf(ctx, run);
-  closeWriter(ctx, run);
-  const afterWriting = run.queueAfter === undefined ? undefined : notQueued(`the run failed (${failure})`);
-  update(ctx, (queue) => writerEnded(queue, run.id, { tickets: filed.tickets, failure: joined(failure, filed.problem), afterWriting }, now()));
 }
 
 /** Close the publish run's workspace and record how it ended: each of its runs Published, or why it failed. */

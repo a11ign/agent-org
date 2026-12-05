@@ -58,18 +58,18 @@ export const SCREENS: readonly Screen[] = [
   },
 ];
 
-/** Opens `screen` at `size` on the site at `origin`, and does what it does before it is captured. */
-export async function openScreenOf(browser: Browser, origin: string, { route, ready, act }: Screen, size: Size = PHONE): Promise<Opened> {
-  const opened = await openAt(browser, origin, route, size, { ready });
-  await act?.(opened.page);
-  return opened;
-}
-
 /** Opens the screen named `name`, as `openScreenOf` does. */
 export function openScreen(browser: Browser, origin: string, name: string, size: Size = PHONE): Promise<Opened> {
   const screen = SCREENS.find((candidate) => candidate.name === name);
   if (screen === undefined) throw new Error(`no screen is named ${name}`);
   return openScreenOf(browser, origin, screen, size);
+}
+
+/** Opens `screen` at `size` on the site at `origin`, and does what it does before it is captured. */
+export async function openScreenOf(browser: Browser, origin: string, { route, ready, act }: Screen, size: Size = PHONE): Promise<Opened> {
+  const opened = await openAt(browser, origin, route, size, { ready });
+  await act?.(opened.page);
+  return opened;
 }
 
 /** The height of the top bar, which a strip under it hangs from. */

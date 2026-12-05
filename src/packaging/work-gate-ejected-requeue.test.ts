@@ -42,7 +42,7 @@ const PIN_GUARD_TEST_NAME = "no tracked doc pins an a11ign release more than one
 const ON = withMachineryFlag(emptyCanaryState(), { name: REENQUEUE_EJECTED_FLAG, on: true });
 const OFF = emptyCanaryState();
 
-// --- the world: one ejected pull request, its timeline, its failed run's log, and the queue's runs --------------------------------------------------
+// --- the world: one ejected pull request, its timeline, its failed run's log, and the queue's runs
 
 type World = {
   number?: number;
@@ -84,38 +84,6 @@ const QUEUE_EVENTS = (entries: number) => Array.from({ length: entries }, (_, at
   { __typename: "RemovedFromMergeQueueEvent", createdAt: at === entries - 1 ? REMOVED_AT : `2026-10-11T16:${30 + at * 20}:00Z`, reason: "failed_checks" },
 ]).flat();
 
-/**
- * THE WORLD: the pull request in the fake code host (its arm takes unless `armRefused`), the row its body closes (closed, with no blockers), the merge-group runs and the failed run's log it holds, and a `run` for the
- * two reads core still parses itself, whose arguments the code host builds: the pull request's queue timeline and the open pull requests as the armed rule reads them. `armed` lists the arms asked for.
- */
-function seeded(world: World = {}) {
-  const number = world.number ?? 5124;
-  const host = createFakeCodeHost();
-  const held = host.rowsWorld;
-  held.repo = HOME;
-  held.pulls.set(number, { number, body: world.body ?? "Closes: none -- test", headRefName: "agent/some-slug", labels: world.labels ?? [], isDraft: false, armed: false, merged: false, mergedAt: null, createdAt: "t", comments: [], armTakes: world.armRefused !== true });
-  // `blockerVerdict` asks each closing row for its blocked-by edges before the arm: a CLOSED row answers like an open one.
-  for (const closed of /Closes #(\d+)/.exec(world.body ?? "")?.slice(1) ?? []) held.rows.set(Number(closed), fakeRow(held, Number(closed), { state: "CLOSED" }));
-  held.gate.mergeGroupRuns = [{ id: 9001, head_branch: `gh-readonly-queue/main/pr-${number}-ccc`, conclusion: "failure", created_at: "2026-10-11T17:12:00Z" }, ...(world.groups ?? GREEN_AFTER)] as typeof held.gate.mergeGroupRuns;
-  held.ci.logs.set("9001", logFailed(world.log ?? tapFailure(PIN_GUARD)));
-  substituteCodeHost(host);
-  const run = (args: string[]): string => {
-    if (args[0] === "fake-ejection-query") return JSON.stringify({ mergeQueueEntry: null, timelineItems: { nodes: [{ __typename: "PullRequestCommit" }, ...QUEUE_EVENTS(world.entries ?? 1)] } });
-    if (args[0] === "fake-open-pull-nodes") return JSON.stringify(host.rows!.readOpenPullNodes({ repo: args[1] }));
-    throw new Error(`no gh: ${args.join(" ").slice(0, 120)}`);
-  };
-  return { run, host, get armed() { return held.calls.filter((call) => call.startsWith("armPullAuto ")); } };
-}
-
-function fakePort() {
-  const comments: { ref: ItemRef; decision: Decision }[] = [];
-  const portFor = (): ArmingPort => ({
-    armMerge() { throw new Error("the code-host port's arm runs arm-pr, which refuses an ejected PR: the re-queue must not go through it"); },
-    postDecision(ref, decision) { comments.push({ ref, decision }); return "1"; },
-  });
-  return { portFor, comments };
-}
-
 /** The pull request as the tick's list carries it: green on `gate`, ready, not held, with its changed files and comments. */
 const prOf = (world: World = {}) => {
   const files = world.changed ?? ["src/unrelated.ts"];
@@ -139,9 +107,41 @@ function tick(world: World = {}, { state = ON, now = NOW }: { state?: ReturnType
   return { arming, gh, port, said, orders };
 }
 
+function fakePort() {
+  const comments: { ref: ItemRef; decision: Decision }[] = [];
+  const portFor = (): ArmingPort => ({
+    armMerge() { throw new Error("the code-host port's arm runs arm-pr, which refuses an ejected PR: the re-queue must not go through it"); },
+    postDecision(ref, decision) { comments.push({ ref, decision }); return "1"; },
+  });
+  return { portFor, comments };
+}
+
+/**
+ * THE WORLD: the pull request in the fake code host (its arm takes unless `armRefused`), the row its body closes (closed, with no blockers), the merge-group runs and the failed run's log it holds, and a `run` for the
+ * two reads core still parses itself, whose arguments the code host builds: the pull request's queue timeline and the open pull requests as the armed rule reads them. `armed` lists the arms asked for.
+ */
+function seeded(world: World = {}) {
+  const number = world.number ?? 5124;
+  const host = createFakeCodeHost();
+  const held = host.rowsWorld;
+  held.repo = HOME;
+  held.pulls.set(number, { number, body: world.body ?? "Closes: none -- test", headRefName: "agent/some-slug", labels: world.labels ?? [], isDraft: false, armed: false, merged: false, mergedAt: null, createdAt: "t", comments: [], armTakes: world.armRefused !== true });
+  // `blockerVerdict` asks each closing row for its blocked-by edges before the arm: a CLOSED row answers like an open one.
+  for (const closed of /Closes #(\d+)/.exec(world.body ?? "")?.slice(1) ?? []) held.rows.set(Number(closed), fakeRow(held, Number(closed), { state: "CLOSED" }));
+  held.gate.mergeGroupRuns = [{ id: 9001, head_branch: `gh-readonly-queue/main/pr-${number}-ccc`, conclusion: "failure", created_at: "2026-10-11T17:12:00Z" }, ...(world.groups ?? GREEN_AFTER)] as typeof held.gate.mergeGroupRuns;
+  held.ci.logs.set("9001", logFailed(world.log ?? tapFailure(PIN_GUARD)));
+  substituteCodeHost(host);
+  const run = (args: string[]): string => {
+    if (args[0] === "fake-ejection-query") return JSON.stringify({ mergeQueueEntry: null, timelineItems: { nodes: [{ __typename: "PullRequestCommit" }, ...QUEUE_EVENTS(world.entries ?? 1)] } });
+    if (args[0] === "fake-open-pull-nodes") return JSON.stringify(host.rows!.readOpenPullNodes({ repo: args[1] }));
+    throw new Error(`no gh: ${args.join(" ").slice(0, 120)}`);
+  };
+  return { run, host, get armed() { return held.calls.filter((call) => call.startsWith("armPullAuto ")); } };
+}
+
 const armCalls = (gh: ReturnType<typeof seeded>) => gh.armed;
 
-// --- the row's named cases ----------------------------------------------------------------------------------------------------------------------
+// --- the row's named cases
 
 test("the #5124 shape: ejected by the pin guard, diff unrelated, is re-queued once main's newest merge group is green, and no owner is woken", () => {
   const { arming, gh, port, orders, said } = tick();
@@ -186,7 +186,7 @@ test("the #5115 shape: ejected, its row CLOSED by a sibling pull request in the 
   assert.equal(held.arming.ejections.size, 0, "it is not a candidate at all: the hold's own release is what brings it back");
 });
 
-// --- every other branch: reachable from the same call ------------------------------------------------------------------------------------------
+// --- every other branch: reachable from the same call
 
 test("main is not green yet, or not known to be: the PR stays ejected and nothing is armed", () => {
   const running = [{ head_branch: "gh-readonly-queue/main/pr-5130-ddd", conclusion: null, created_at: "2026-10-11T17:30:00Z" }];
@@ -239,7 +239,7 @@ test("the flag is OFF by default, and off arms and records nothing: today's orde
   assert.equal(tick({}, { state: ON }).arming.ejections.size, 0);
 });
 
-// --- the detector -----------------------------------------------------------------------------------------------------------------------------
+// --- the detector
 
 test("a not-own ejection still unqueued 15 minutes on is counted as approved-unqueued and said ONCE on the pull request", () => {
   const stranded = tick({ groups: RED_AFTER });
@@ -258,7 +258,7 @@ test("a not-own ejection still unqueued 15 minutes on is counted as approved-unq
   assert.deepEqual(tick({ groups: RED_AFTER, changed: [PIN_GUARD] }).arming.stranded, []);
 });
 
-// --- the pure parts, each alone -----------------------------------------------------------------------------------------------------------------
+// --- the pure parts, each alone
 
 test("failedEntriesSincePush counts the trailing queue events and stops at a push", () => {
   const node = (type: string, reason?: string) => ({ __typename: type, reason });
@@ -301,7 +301,7 @@ test("ownershipOfFailure: one own file is own, an unnamed one is unknown, and on
   assert.equal(verdict({}, ["README.md"]), "unknown", "no failing job but the roll-up");
 });
 
-// --- a row closed under an open half of itself (the row's reopened clause 2) ----------------------------------------------------------------------
+// --- a row closed under an open half of itself (the row's reopened clause 2)
 
 const AGENT_ORG = "a11ign/agent-org";
 /** a11ign#5115 as the tick's list carries it: the half that stayed open, naming a row (#5109) agent-org#1007's merge closed. */

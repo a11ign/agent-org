@@ -48,14 +48,6 @@ const refusing = (record: string, name: string): string => [logLine(record, name
 const ghStandIn = (record: string): string =>
   [`if [ "$1" = pr ] && [ "$2" = create ]; then`, ...pullRequestLines(record, "gh"), "fi", refusing(record, "gh")].join("\n");
 
-/** The brief's worktree command: `<repo>` becomes a worktree of the local clone at `<folder>/<repo>` on the ticket's branch, as `ticket:worktree` makes one. PURE. */
-function worktreeStandIn(record: string, clones: Readonly<Record<string, string>>, folder: string, branch: string): string {
-  const cases = Object.entries(clones).map(([name, path]) => `  ${shellWord(name)}) clone=${shellWord(path)};;`);
-  return [logLine(record, STAND_INS.worktree), `case "$1" in`, ...cases, `  *) echo "run-eval: no clone called $1 in this eval" >&2; exit 1;;`, "esac",
-    `tree=${shellWord(folder)}/"$1"`, `if [ ! -d "$tree" ]; then git -C "$clone" worktree add --quiet -b ${shellWord(branch)} "$tree" 2>/dev/null || git -C "$clone" worktree add --quiet "$tree" ${shellWord(branch)} || exit 1; fi`,
-    `echo "worktree for $1: $tree (branch ${branch.replace(/[`$"\\]/g, "")}). Work and commit only there."`].join("\n");
-}
-
 /** The pre-PR review's command (A11-440): the call logged, then `reviewer`, the eval's own program, with the worker's arguments after it. PURE. */
 const reviewLocalStandIn = (record: string, reviewer: readonly string[]): string => [logLine(record, STAND_INS.reviewLocal), `exec ${reviewer.map(shellWord).join(" ")} "$@"`].join("\n");
 
@@ -84,6 +76,14 @@ export function writeStandIns(dir: string, { record, clones, folder, branch, rev
     chmodSync(join(dir, name), EXECUTABLE);
   }
   return dir;
+}
+
+/** The brief's worktree command: `<repo>` becomes a worktree of the local clone at `<folder>/<repo>` on the ticket's branch, as `ticket:worktree` makes one. PURE. */
+function worktreeStandIn(record: string, clones: Readonly<Record<string, string>>, folder: string, branch: string): string {
+  const cases = Object.entries(clones).map(([name, path]) => `  ${shellWord(name)}) clone=${shellWord(path)};;`);
+  return [logLine(record, STAND_INS.worktree), `case "$1" in`, ...cases, `  *) echo "run-eval: no clone called $1 in this eval" >&2; exit 1;;`, "esac",
+    `tree=${shellWord(folder)}/"$1"`, `if [ ! -d "$tree" ]; then git -C "$clone" worktree add --quiet -b ${shellWord(branch)} "$tree" 2>/dev/null || git -C "$clone" worktree add --quiet "$tree" ${shellWord(branch)} || exit 1; fi`,
+    `echo "worktree for $1: $tree (branch ${branch.replace(/[`$"\\]/g, "")}). Work and commit only there."`].join("\n");
 }
 
 /** A variable that carries a credential: dropped, except Claude's own, which the worker needs to run at all. PURE. */

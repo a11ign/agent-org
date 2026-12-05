@@ -32,20 +32,6 @@ const TERMINAL_MINUTES = 10;
 /** What `ticket:pair` prints: the board's code, the terminal's, or both. */
 export type PairMode = "board" | "terminal" | "both";
 
-/** A new pairing code from the page's service `settings` names. REFUSES when it is not running, or does not take this machine's key. */
-export async function pairingCode(settings: TicketSettings, request: typeof fetch = fetch): Promise<{ code: string; minutes: number }> {
-  const key = readBoardKey(boardKeyPath(settings.stateDir));
-  const url = `http://127.0.0.1:${settings.uiPort}/api/pair-code`;
-  let response: Response;
-  try {
-    response = await request(url, { method: "POST", headers: { "x-ticket-token": key } });
-  } catch {
-    throw new Error(`no board page answers on 127.0.0.1:${settings.uiPort}: start it with agent-org ticket:ui`);
-  }
-  if (!response.ok) throw new Error(`the server on 127.0.0.1:${settings.uiPort} refused (${response.status}): it may be another machine's, or an older agent-org's`);
-  return await response.json() as { code: string; minutes: number };
-}
-
 /** What `terminalPair` reads from this machine: its environment, home directory, and the files and paths it asks about. */
 export type TerminalDeps = Readonly<{
   env: Record<string, string | undefined>;
@@ -56,28 +42,6 @@ export type TerminalDeps = Readonly<{
 
 /** What the exposure says of this board: the ports it serves the page and the terminal on (null when it serves nothing), and the name it answers to (null while it has none). */
 export type Exposed = Readonly<{ ports: ServedPorts | null; name: string | null; terminal: (port: number) => string | null }>;
-
-/**
- * Why this machine has no terminal on `port` to pair: `tickets.terminal` is not set, is another machine's, or cannot be told apart from this
- * machine's because the exposure cannot name it. Null when there is no terminal to say anything about. PURE.
- */
-export function unservedTerminal(settings: TicketSettings, exposed: Exposed): string | null {
-  if (settings.terminal === null) return "tickets.terminal is not set, so this machine serves no worker terminal: run `agent-org onboard`";
-  if (exposed.ports !== null && exposed.name === null) {
-    return `tickets.terminal is ${settings.terminal}, and this machine's name cannot be read from the exposure, so it cannot tell whether that terminal is its own: fix the exposure (\`agent-org doctor\` says what), then run \`agent-org ticket:pair\` again`;
-  }
-  return `tickets.terminal is ${settings.terminal}, which another machine serves: run \`agent-org ticket:pair --terminal\` there`;
-}
-
-/** The plugin's `pair` for this machine's terminal on `port`, as the terminal service would run it, or the reason it cannot be run. PURE over `deps`. */
-export function terminalPair(settings: TicketSettings, port: number, deps: TerminalDeps): TerminalProgram | string {
-  const root = pluginRoot(deps.read(join(herdrConfigDir(deps.env, deps.home), "plugins.json")));
-  if (root === null) return "herdr web ui is not installed: run `agent-org onboard`, which installs it";
-  const path = servicePath(deps.env.PATH);
-  const bun = findBun(deps.home, path, deps.exists);
-  if (bun === null) return "bun is not installed: run `agent-org onboard`, which installs it";
-  return terminalPairProgram({ env: deps.env, home: deps.home, session: settings.herdrSession, port, root, bun, path });
-}
 
 /** What `runPair` writes, and what it runs. The command's own uses are `process` and `runOnThisTerminal`; a test passes its own. */
 export type PairDeps = Readonly<{
@@ -90,12 +54,6 @@ export type PairDeps = Readonly<{
   out: (text: string) => void;
   err: (text: string) => void;
 }>;
-
-/** The address a person opens to pair the terminal: the exposure's when it serves the terminal under a name, else this machine's loopback address. */
-function terminalPage(port: number, exposed: Exposed): string {
-  const served = exposed.ports === null || exposed.name === null ? null : exposed.terminal(exposed.ports.terminal);
-  return served === null ? `http://127.0.0.1:${port}/` : `${served.split("?")[0]}`;
-}
 
 /**
  * Prints the codes `mode` names, and returns the exit status. A board code that cannot be had is said and does not stop the terminal's; a
@@ -140,12 +98,48 @@ export async function runPair(mode: PairMode, settings: TicketSettings, deps: Pa
   return status;
 }
 
-/** What the exposure says of this board: it names a machine only when it serves a port, so a loopback-only exposure is never asked. */
-export function exposedBy(exposure: Exposure): () => Promise<Exposed> {
-  return async () => {
-    const ports = exposure.ports();
-    const name = ports === null ? null : await exposure.machineName();
-    return { ports, name, terminal: (port) => (name === null ? null : exposure.terminal({ name, port })) };
+/** The address a person opens to pair the terminal: the exposure's when it serves the terminal under a name, else this machine's loopback address. */
+function terminalPage(port: number, exposed: Exposed): string {
+  const served = exposed.ports === null || exposed.name === null ? null : exposed.terminal(exposed.ports.terminal);
+  return served === null ? `http://127.0.0.1:${port}/` : `${served.split("?")[0]}`;
+}
+
+/** The plugin's `pair` for this machine's terminal on `port`, as the terminal service would run it, or the reason it cannot be run. PURE over `deps`. */
+export function terminalPair(settings: TicketSettings, port: number, deps: TerminalDeps): TerminalProgram | string {
+  const root = pluginRoot(deps.read(join(herdrConfigDir(deps.env, deps.home), "plugins.json")));
+  if (root === null) return "herdr web ui is not installed: run `agent-org onboard`, which installs it";
+  const path = servicePath(deps.env.PATH);
+  const bun = findBun(deps.home, path, deps.exists);
+  if (bun === null) return "bun is not installed: run `agent-org onboard`, which installs it";
+  return terminalPairProgram({ env: deps.env, home: deps.home, session: settings.herdrSession, port, root, bun, path });
+}
+
+/**
+ * Why this machine has no terminal on `port` to pair: `tickets.terminal` is not set, is another machine's, or cannot be told apart from this
+ * machine's because the exposure cannot name it. Null when there is no terminal to say anything about. PURE.
+ */
+export function unservedTerminal(settings: TicketSettings, exposed: Exposed): string | null {
+  if (settings.terminal === null) return "tickets.terminal is not set, so this machine serves no worker terminal: run `agent-org onboard`";
+  if (exposed.ports !== null && exposed.name === null) {
+    return `tickets.terminal is ${settings.terminal}, and this machine's name cannot be read from the exposure, so it cannot tell whether that terminal is its own: fix the exposure (\`agent-org doctor\` says what), then run \`agent-org ticket:pair\` again`;
+  }
+  return `tickets.terminal is ${settings.terminal}, which another machine serves: run \`agent-org ticket:pair --terminal\` there`;
+}
+
+/** The real dependencies: this process's environment and home, the plugin run with its output on this terminal, and the exposure's say. */
+export function defaultPairDeps(settings: TicketSettings, exposure: Exposure): PairDeps {
+  return {
+    board: () => pairingCode(settings),
+    terminal: () => ({
+      env: process.env,
+      home: homedir(),
+      read: readOrNull,
+      exists: existsSync,
+    }),
+    run: (program) => runOnThisTerminal(program),
+    exposed: exposedBy(exposure),
+    out: (text) => process.stdout.write(text),
+    err: (text) => process.stderr.write(text),
   };
 }
 
@@ -165,21 +159,27 @@ export function runOnThisTerminal(program: TerminalProgram, err: (text: string) 
   });
 }
 
-/** The real dependencies: this process's environment and home, the plugin run with its output on this terminal, and the exposure's say. */
-export function defaultPairDeps(settings: TicketSettings, exposure: Exposure): PairDeps {
-  return {
-    board: () => pairingCode(settings),
-    terminal: () => ({
-      env: process.env,
-      home: homedir(),
-      read: readOrNull,
-      exists: existsSync,
-    }),
-    run: (program) => runOnThisTerminal(program),
-    exposed: exposedBy(exposure),
-    out: (text) => process.stdout.write(text),
-    err: (text) => process.stderr.write(text),
+/** What the exposure says of this board: it names a machine only when it serves a port, so a loopback-only exposure is never asked. */
+export function exposedBy(exposure: Exposure): () => Promise<Exposed> {
+  return async () => {
+    const ports = exposure.ports();
+    const name = ports === null ? null : await exposure.machineName();
+    return { ports, name, terminal: (port) => (name === null ? null : exposure.terminal({ name, port })) };
   };
+}
+
+/** A new pairing code from the page's service `settings` names. REFUSES when it is not running, or does not take this machine's key. */
+export async function pairingCode(settings: TicketSettings, request: typeof fetch = fetch): Promise<{ code: string; minutes: number }> {
+  const key = readBoardKey(boardKeyPath(settings.stateDir));
+  const url = `http://127.0.0.1:${settings.uiPort}/api/pair-code`;
+  let response: Response;
+  try {
+    response = await request(url, { method: "POST", headers: { "x-ticket-token": key } });
+  } catch {
+    throw new Error(`no board page answers on 127.0.0.1:${settings.uiPort}: start it with agent-org ticket:ui`);
+  }
+  if (!response.ok) throw new Error(`the server on 127.0.0.1:${settings.uiPort} refused (${response.status}): it may be another machine's, or an older agent-org's`);
+  return await response.json() as { code: string; minutes: number };
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ? realpathSync(process.argv[1]) : "").href) {

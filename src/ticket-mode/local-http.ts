@@ -38,12 +38,6 @@ export function sameSecret(given: string, expected: string): boolean {
 /** An answer shorter than this is sent as it is: packing it saves nothing worth the time. */
 const PACK_FROM_BYTES = 4096;
 
-/** Whether the request names gzip among the encodings it takes (`Accept-Encoding`), and not with a quality of 0. */
-export function takesGzip(request: Pick<IncomingMessage, "headers">): boolean {
-  const offered = String(request.headers["accept-encoding"] ?? "").split(",").map((part) => part.trim().toLowerCase().split(";").map((piece) => piece.trim()));
-  return offered.some(([coding, quality]) => coding === "gzip" && !/^q=0(?:\.0{0,3})?$/.test(quality ?? ""));
-}
-
 export function sendJson(response: ServerResponse, status: number, value: unknown, headers: Record<string, string> = {}): void {
   response.writeHead(status, { "Content-Type": "application/json", "Cache-Control": "no-store", ...headers });
   response.end(JSON.stringify(value));
@@ -58,6 +52,12 @@ export function sendJsonFor(request: Pick<IncomingMessage, "headers">, response:
   const packed = body.length >= PACK_FROM_BYTES && takesGzip(request);
   response.writeHead(answer.status, { "Content-Type": "application/json", "Cache-Control": "no-store", ...(packed ? { "Content-Encoding": "gzip", Vary: "Accept-Encoding" } : {}) });
   response.end(packed ? gzipSync(body, { level: 3 }) : body);
+}
+
+/** Whether the request names gzip among the encodings it takes (`Accept-Encoding`), and not with a quality of 0. */
+export function takesGzip(request: Pick<IncomingMessage, "headers">): boolean {
+  const offered = String(request.headers["accept-encoding"] ?? "").split(",").map((part) => part.trim().toLowerCase().split(";").map((piece) => piece.trim()));
+  return offered.some(([coding, quality]) => coding === "gzip" && !/^q=0(?:\.0{0,3})?$/.test(quality ?? ""));
 }
 
 /**

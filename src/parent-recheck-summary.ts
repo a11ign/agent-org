@@ -18,35 +18,6 @@ import { realpathSync } from "node:fs";
 import { refuseUnknownFlags } from "./lib/cli-flags.ts";
 
 /**
- * Pure. `text` is a `node:test` TAP log (`pnpm test`'s own stdout+stderr, redirected). Returns `fail` only
- * when a real failing subtest can be NAMED; anything else -- a log with no TAP summary at all, a `# fail
- * N` line with N > 0 but no matching `not ok` (a truncated or malformed capture) -- is `unknown`, never
- * `fail`, because a verdict this function cannot back up must not be recorded as though it
- * could. See `trunk-red.ts`'s `attributionOf`: `unknown` is its own answer, never read as inherited (which
- * would send the fix to nobody in particular) and never as this merge's own (which would blame it).
- *
- * @param {string} text
- * @returns {{ verdict: "fail" | "unknown", notOkLines: string[], failCount: number | null, reason: string | null }}
- */
-export function summarizeTestLog(text: string): { verdict: "fail" | "unknown"; notOkLines: string[]; failCount: number | null; reason: string | null; } {
-  const notOkLines = text.split("\n").filter((line) => /^not ok \d+/.test(line));
-  const failMatch = /^# fail (\d+)/m.exec(text);
-  const failCount = failMatch ? Number(failMatch[1]) : null;
-
-  if (notOkLines.length > 0) {
-    return { verdict: "fail", notOkLines, failCount, reason: null };
-  }
-  if (failCount !== null && failCount > 0) {
-    return { verdict: "unknown", notOkLines: [], failCount,
-      reason: `the log states "# fail ${failCount}" but names no "not ok" line -- the summary line and `
-        + "the detail lines disagree, so neither is trusted alone" };
-  }
-  return { verdict: "unknown", notOkLines: [], failCount,
-    reason: "no \"not ok\" line or \"# fail N > 0\" summary found in the log -- this is not a node:test TAP "
-      + "failure this function recognises, so the cause cannot be named" };
-}
-
-/**
  * The identity a `not ok` line names, stripped of the number that can differ between two runs of the SAME
  * test -- #1359. The parent and the push are different commits, potentially with tests added or removed
  * between them, so raw `node:test` numbering is not a safe key for "is this the same test". `"not ok 722
@@ -78,6 +49,35 @@ function main() {
   // The workflow step captures this exact line to decide `result=fail` vs `result=unknown` -- see
   // `trunk.yml`'s own re-check step, and `parent-recheck-summary.test.ts`'s CLI test pinning it.
   process.stdout.write(`RECHECK_RESULT=${verdict}\n`);
+}
+
+/**
+ * Pure. `text` is a `node:test` TAP log (`pnpm test`'s own stdout+stderr, redirected). Returns `fail` only
+ * when a real failing subtest can be NAMED; anything else -- a log with no TAP summary at all, a `# fail
+ * N` line with N > 0 but no matching `not ok` (a truncated or malformed capture) -- is `unknown`, never
+ * `fail`, because a verdict this function cannot back up must not be recorded as though it
+ * could. See `trunk-red.ts`'s `attributionOf`: `unknown` is its own answer, never read as inherited (which
+ * would send the fix to nobody in particular) and never as this merge's own (which would blame it).
+ *
+ * @param {string} text
+ * @returns {{ verdict: "fail" | "unknown", notOkLines: string[], failCount: number | null, reason: string | null }}
+ */
+export function summarizeTestLog(text: string): { verdict: "fail" | "unknown"; notOkLines: string[]; failCount: number | null; reason: string | null; } {
+  const notOkLines = text.split("\n").filter((line) => /^not ok \d+/.test(line));
+  const failMatch = /^# fail (\d+)/m.exec(text);
+  const failCount = failMatch ? Number(failMatch[1]) : null;
+
+  if (notOkLines.length > 0) {
+    return { verdict: "fail", notOkLines, failCount, reason: null };
+  }
+  if (failCount !== null && failCount > 0) {
+    return { verdict: "unknown", notOkLines: [], failCount,
+      reason: `the log states "# fail ${failCount}" but names no "not ok" line -- the summary line and `
+        + "the detail lines disagree, so neither is trusted alone" };
+  }
+  return { verdict: "unknown", notOkLines: [], failCount,
+    reason: "no \"not ok\" line or \"# fail N > 0\" summary found in the log -- this is not a node:test TAP "
+      + "failure this function recognises, so the cause cannot be named" };
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ? realpathSync(process.argv[1]) : "").href) {

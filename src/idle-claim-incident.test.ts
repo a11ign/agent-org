@@ -133,7 +133,6 @@ test("the summary is the count and the first three refs; an unread population is
   assert.equal(incidentSummary(null), null);
 });
 
-// ---------------------------------------------------------------------------------------------------------------------
 // The daily pass: `org-retro.ts` reads the gate's idle memory, and prints and records what the detector finds.
 
 const withState = (memory: object, body: (stateDir: string) => void) => {
@@ -203,7 +202,7 @@ test("the daily tick records the incidents once per episode in the failure ledge
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-// --- worker-hours idle on a claimed row: the Claude pause is not idle time (agent-org#1429) ---------------------------------------------------------
+// --- worker-hours idle on a claimed row: the Claude pause is not idle time (agent-org#1429)
 
 const HOUR = 60 * MIN;
 const claimedHoursAgo = (hours: number) => [{ repo: "a11ign/agent-org", row: 4001, session: "worker-7", claimedAt: NOW - hours * HOUR }];

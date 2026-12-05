@@ -66,51 +66,13 @@ export const SCHEMA = Object.freeze({
 type Facts = Readonly<{ ref: ItemRef; item: TicketItem }>;
 const READ = new WeakMap<object, Facts>();
 
-/** `itemOfKey`'s grammar: the last segment of the key is `<n>` for the first tracker or `<key>#<n>` for another's. */
-function itemOfOrder(order: DecisionOrder, scopeOf: (key: string) => string | null): ItemRef | null {
-  const found = /(?:^|\/)(?:([a-z0-9-]+)#)?(\d+)$/.exec(order.causeKey);
-  if (found === null) return null;
-  const scope = scopeOf(found[1] ?? "");
-  return scope === null ? null : { tracker: "github", scope, id: Number(found[2]) };
-}
-
 /**
  * Whether the order's gap is still open on this item: the gate boards a row that carries a state, so a row with one (other than `parked`, which the gate leaves) has
  * nothing left for this decision, and a closed row has none either.
  */
 export const gapOpen = (item: TicketItem): boolean => item.state === null || item.state === "parked";
 
-/** The condition a `parked` answer needs, as the item declares it, or `null` when it declares none. A sentence in the body is not one. */
-export function declaredCondition(item: TicketItem): string | null {
-  const r = item.relations;
-  if (r.blockedBy.length > 0) return "an open blocking edge";
-  if (r.waitingFor.length > 0) return "a Waiting-for line";
-  if (r.notBefore !== null) return "a Not-before date";
-  if (item.flags.some((f) => f.startsWith("answer-owed:"))) return "an answer owed";
-  return null;
-}
-
-/** Whether `ready` is supported: the promotion checks `unclaimed-blocker-cleared` makes, read from the item's own facts. */
-export function startable(item: TicketItem, nowMs: number): boolean {
-  const r = item.relations;
-  if (r.blockedBy.length > 0 || r.waitingFor.length > 0 || item.flags.includes("hold")) return false;
-  if (item.flags.some((f) => f.startsWith("answer-owed:"))) return false;
-  if (r.notBefore === null) return true;
-  const until = Date.parse(r.notBefore);
-  return !Number.isNaN(until) && until <= nowMs;
-}
-
 const lineOf = (text: string): string => text.replace(/\s+/g, " ").trim();
-
-function questionText(item: TicketItem | null): string {
-  const read = item === null ? "" : ` It carries ${item.state === null ? "no state" : `the state \`${item.state}\``}${declaredCondition(item) === null ? " and declares no condition" : ` and declares ${declaredCondition(item)}`}.`;
-  return [
-    `Which state does this row's body support?${read}`,
-    "Answer `backlog` unless the row clearly supports another; `ready` needs a plain row with nothing owed or awaited,",
-    "`parked` needs a condition the row itself declares, `epic` is for an epic, and `escalate` hands the row to the standing seat.",
-    "Give a one-line reason in `text`.",
-  ].join(" ");
-}
 
 /** What the class is, over `scopeOf` and a clock. Exported so a test can name both; the default export is this over the project's declaration. */
 export function rowOffBoardClass(scopeOf: (trackerKey: string) => string | null, now: () => number = Date.now): DecisionClass {
@@ -165,6 +127,44 @@ export function rowOffBoardClass(scopeOf: (trackerKey: string) => string | null,
       return [{ type: "post", item: ref, kind: DECISION_KIND, text }, { type: "change", item: ref, change }];
     },
   } satisfies DecisionClass);
+}
+
+/** The condition a `parked` answer needs, as the item declares it, or `null` when it declares none. A sentence in the body is not one. */
+export function declaredCondition(item: TicketItem): string | null {
+  const r = item.relations;
+  if (r.blockedBy.length > 0) return "an open blocking edge";
+  if (r.waitingFor.length > 0) return "a Waiting-for line";
+  if (r.notBefore !== null) return "a Not-before date";
+  if (item.flags.some((f) => f.startsWith("answer-owed:"))) return "an answer owed";
+  return null;
+}
+
+function questionText(item: TicketItem | null): string {
+  const read = item === null ? "" : ` It carries ${item.state === null ? "no state" : `the state \`${item.state}\``}${declaredCondition(item) === null ? " and declares no condition" : ` and declares ${declaredCondition(item)}`}.`;
+  return [
+    `Which state does this row's body support?${read}`,
+    "Answer `backlog` unless the row clearly supports another; `ready` needs a plain row with nothing owed or awaited,",
+    "`parked` needs a condition the row itself declares, `epic` is for an epic, and `escalate` hands the row to the standing seat.",
+    "Give a one-line reason in `text`.",
+  ].join(" ");
+}
+
+/** Whether `ready` is supported: the promotion checks `unclaimed-blocker-cleared` makes, read from the item's own facts. */
+export function startable(item: TicketItem, nowMs: number): boolean {
+  const r = item.relations;
+  if (r.blockedBy.length > 0 || r.waitingFor.length > 0 || item.flags.includes("hold")) return false;
+  if (item.flags.some((f) => f.startsWith("answer-owed:"))) return false;
+  if (r.notBefore === null) return true;
+  const until = Date.parse(r.notBefore);
+  return !Number.isNaN(until) && until <= nowMs;
+}
+
+/** `itemOfKey`'s grammar: the last segment of the key is `<n>` for the first tracker or `<key>#<n>` for another's. */
+function itemOfOrder(order: DecisionOrder, scopeOf: (key: string) => string | null): ItemRef | null {
+  const found = /(?:^|\/)(?:([a-z0-9-]+)#)?(\d+)$/.exec(order.causeKey);
+  if (found === null) return null;
+  const scope = scopeOf(found[1] ?? "");
+  return scope === null ? null : { tracker: "github", scope, id: Number(found[2]) };
 }
 
 /** The project's tracker key as a repository, read once and lazily: a declaration that cannot be read answers `null` for every key. */

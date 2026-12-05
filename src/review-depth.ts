@@ -44,11 +44,6 @@ export const raiseDepth = (given: Depth, requested: Depth): Depth => (rank(reque
 /** The one line the reviewer's order carries. */
 export const depthLine = (depth: Depth): string => `Review depth: ${depth}${depth === "full" ? " (a risky path: read every changed line)" : ""}. You may raise it, never lower it.`;
 
-/** The first path that sends this diff to `full`, or `undefined`. */
-export function fullByCode({ paths, closesPaths = [] }: Pick<DepthState, "paths" | "closesPaths">): string | undefined {
-  return [...paths, ...closesPaths].find(gateBearing);
-}
-
 const YES_NO = { yes: "it is so.", no: "it is not so." } as const;
 const QUESTIONS: Record<string, Question> = {
   docsOrTestsOnly: { type: "choice", instructions: "Do the changed paths hold only documentation or tests, with no code that runs?", criteria: YES_NO, fallback: "no" },
@@ -63,13 +58,6 @@ const trimmed = (s: DepthState) => ({
   removed: s.removed,
   title: s.title.slice(0, MAX_TEXT),
 });
-
-/** Light only when the provider says docs or tests only AND no observable change; a deletion that changes behaviour is the risky case. Code, not the provider, composes the depth. */
-function compose(a: Record<"docsOrTestsOnly" | "changesBehaviour" | "deletesCode", unknown>): Depth {
-  if (a.docsOrTestsOnly === "yes" && a.changesBehaviour === "no") return "light";
-  if (a.changesBehaviour === "yes" && a.deletesCode === "yes") return "full";
-  return "normal";
-}
 
 /** A claim the provider cannot make: it says docs-only of a diff that holds a path code knows is not. The answer is dropped, so the depth falls to `normal`. */
 const contradicted = (state: DepthState, docsOrTestsOnly: unknown): boolean => docsOrTestsOnly === "yes" && !state.paths.every(docOrTest);
@@ -91,7 +79,18 @@ export async function reviewDepth(state: DepthState, deps: DecisionDeps): Promis
   return { depth: compose(answers), by: "jev", reason: "answered by the provider" };
 }
 
-// ---------------------------------------------------------------------------------------------------
+/** Light only when the provider says docs or tests only AND no observable change; a deletion that changes behaviour is the risky case. Code, not the provider, composes the depth. */
+function compose(a: Record<"docsOrTestsOnly" | "changesBehaviour" | "deletesCode", unknown>): Depth {
+  if (a.docsOrTestsOnly === "yes" && a.changesBehaviour === "no") return "light";
+  if (a.changesBehaviour === "yes" && a.deletesCode === "yes") return "full";
+  return "normal";
+}
+
+/** The first path that sends this diff to `full`, or `undefined`. */
+export function fullByCode({ paths, closesPaths = [] }: Pick<DepthState, "paths" | "closesPaths">): string | undefined {
+  return [...paths, ...closesPaths].find(gateBearing);
+}
+
 // THE STATE AND THE EFFORT (#4888).
 
 /** `gh pr`'s `files` endpoint pages at 100; a diff past that has paths this read did not see, so it is not read at all. */

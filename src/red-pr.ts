@@ -21,14 +21,21 @@ export const RED_CONCLUSIONS = new Set(["FAILURE", "TIMED_OUT", "STARTUP_FAILURE
  */
 export const HOLD_OWN_JOBS = Object.freeze(["deliberateRefusals", "gate"]);
 
-/** @param {any} check @returns {string} a check run names itself `name`, a status context `context` */
-function nameOf(check: any): string {
-  return String(check?.name ?? check?.context ?? "");
-}
+/** @param {{ labels?: any[] }} pr @returns {boolean} the label alone: a `hold:*` is on it */
+const hasHolder = (pr: { labels?: any[]; }): boolean => holdersOf(labelNames(pr)).length > 0;
 
 /** `gh --json labels` gives `{ name }` objects; the gate's own fixtures give strings. @param {any} pr @returns {string[]} */
 function labelNames(pr: any): string[] {
   return (pr?.labels ?? []).map((l: any) => String(l?.name ?? l));
+}
+
+/**
+ * Red ONLY because somebody holds it: at least one red check, every one of them the hold's own. Such a PR is reported on its own line and
+ * never silently dropped, because a hold that outlives its reason is a PR nobody is looking at.
+ * @param {{ labels?: any[], statusCheckRollup?: any[] }} pr
+ */
+export function isHeldRed(pr: { labels?: any[]; statusCheckRollup?: any[]; }) {
+  return redChecks(pr).length > 0 && !isBrokenRed(pr);
 }
 
 /**
@@ -41,6 +48,21 @@ export function redChecks(pr: { statusCheckRollup?: any[]; }): { name: string; f
   return newestPerName(pr?.statusCheckRollup ?? [])
     .filter((c: any) => RED_CONCLUSIONS.has(c.conclusion ?? ""))
     .map((c: any) => ({ name: nameOf(c), failedAt: Date.parse(c.completedAt ?? "") }));
+}
+
+/** @param {any} check @returns {string} a check run names itself `name`, a status context `context` */
+function nameOf(check: any): string {
+  return String(check?.name ?? check?.context ?? "");
+}
+
+/**
+ * @param {{ labels?: any[], statusCheckRollup?: any[] }} pr
+ * @param {any} [options] `{ holdStands }` as `brokenChecks` takes it (#2996). TYPED `any` BECAUSE `.filter(isBrokenRed)` (`org-retro.ts`) hands a function its
+ *   index second, and a number has no `holdStands`: the default is the label, which is what that caller asked before.
+ * @returns {boolean} red for a reason a hold does not explain
+ */
+export function isBrokenRed(pr: { labels?: any[]; statusCheckRollup?: any[]; }, options?: any): boolean {
+  return brokenChecks(pr, options?.holdStands ? options : undefined).length > 0;
 }
 
 /**
@@ -57,28 +79,6 @@ export function redChecks(pr: { statusCheckRollup?: any[]; }): { name: string; f
 export function brokenChecks(pr: { labels?: any[]; statusCheckRollup?: any[]; }, { holdStands = hasHolder }: { holdStands?: (pr: any) => boolean; } = {}) {
   const held = holdStands(pr);
   return redChecks(pr).filter((c) => !(held && HOLD_OWN_JOBS.includes(c.name)));
-}
-
-/** @param {{ labels?: any[] }} pr @returns {boolean} the label alone: a `hold:*` is on it */
-const hasHolder = (pr: { labels?: any[]; }): boolean => holdersOf(labelNames(pr)).length > 0;
-
-/**
- * @param {{ labels?: any[], statusCheckRollup?: any[] }} pr
- * @param {any} [options] `{ holdStands }` as `brokenChecks` takes it (#2996). TYPED `any` BECAUSE `.filter(isBrokenRed)` (`org-retro.ts`) hands a function its
- *   index second, and a number has no `holdStands`: the default is the label, which is what that caller asked before.
- * @returns {boolean} red for a reason a hold does not explain
- */
-export function isBrokenRed(pr: { labels?: any[]; statusCheckRollup?: any[]; }, options?: any): boolean {
-  return brokenChecks(pr, options?.holdStands ? options : undefined).length > 0;
-}
-
-/**
- * Red ONLY because somebody holds it: at least one red check, every one of them the hold's own. Such a PR is reported on its own line and
- * never silently dropped, because a hold that outlives its reason is a PR nobody is looking at.
- * @param {{ labels?: any[], statusCheckRollup?: any[] }} pr
- */
-export function isHeldRed(pr: { labels?: any[]; statusCheckRollup?: any[]; }) {
-  return redChecks(pr).length > 0 && !isBrokenRed(pr);
 }
 
 /**

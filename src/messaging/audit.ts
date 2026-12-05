@@ -45,13 +45,6 @@ const printToStdout = (line: string) => process.stdout.write(`${line}\n`);
 /** Returns the audience a kind declares: what a line written before `audience` existed is classified by (the key's prefix is its kind). */
 export const declaredAudience: AudienceOf = (key) => (DEFAULT_CONFIG.kinds as Record<string, { audience: string }>)[key.split(":")[0]]?.audience;
 
-/** Whether the text asks the chairman something: a line ending `?`, a request marker, or the word "reply". */
-export function asksSomething(text: string, markers: readonly string[] = REQUEST_MARKERS): boolean {
-  const lowered = text.toLowerCase();
-  const endsInQuestion = text.split(/\r?\n/).some((line) => line.trim().endsWith("?"));
-  return endsInQuestion || markers.some((marker) => lowered.includes(marker)) || REPLY_REQUEST.test(text);
-}
-
 /**
  * THE one predicate for an announcement's text, read by the guard (`deliver` in `core.ts`) and the detector (`misuseOf`) alike, so they cannot disagree.
  * A `release:` quotes a change log (label names such as "once its answer:ceo is removed", a "reply" or a `?` in its notes), so it asks nobody and none of the
@@ -59,50 +52,18 @@ export function asksSomething(text: string, markers: readonly string[] = REQUEST
  */
 export const announcementAsks = (key: string, text: string): boolean => String(key).split(":")[0] !== "release" && asksSomething(text);
 
+/** Whether the text asks the chairman something: a line ending `?`, a request marker, or the word "reply". */
+export function asksSomething(text: string, markers: readonly string[] = REQUEST_MARKERS): boolean {
+  const lowered = text.toLowerCase();
+  const endsInQuestion = text.split(/\r?\n/).some((line) => line.trim().endsWith("?"));
+  return endsInQuestion || markers.some((marker) => lowered.includes(marker)) || REPLY_REQUEST.test(text);
+}
+
 const nonEmpty = (value: unknown): boolean => typeof value === "string" && value.trim() !== "";
 
-/** A delivered outbound message: the only kind of line the chairman was shown. */
-function isDelivered(line: Line): boolean {
-  return line.direction !== "in" && line.status === STATUS.sent && line.edited !== true && typeof line.key === "string" && !KINDS_WITHOUT_AUDIENCE_SUBJECT.has(line.kind);
-}
-
-/** One whitespace-collapsed, redacted, cut excerpt: the entry is one tab-free line, and a secret is never shown half. */
-export function excerptOf(text: unknown): string {
-  return redact(String(text ?? "")).replace(/\s+/g, " ").trim().slice(0, EXCERPT_LENGTH);
-}
-
-function refOf(line: Line): string {
-  return nonEmpty(line.providerMessageId) ? line.providerMessageId : `${line.key}@${line.ts}`;
-}
-
-/** Returns the audience of a line that is checked, or undefined: a line is audited only when it was delivered and its audience is one of the two. */
-function audienceChecked(line: Line, audienceOf: AudienceOf): string | undefined {
-  if (!isDelivered(line)) return undefined;
-  const audience = line.audience ?? audienceOf(line.key);
-  return AUDIENCES.includes(audience) ? audience : undefined;
-}
-
-/** @returns the halves this one line fails, none for a line that is not checked */
-export function misuseOf(line: Line, audienceOf: AudienceOf = declaredAudience): Misuse[] {
-  const audience = audienceChecked(line, audienceOf);
-  const failed: string[] = [];
-  if (audience === AUDIENCE.announcement && announcementAsks(String(line.key), String(line.text ?? ""))) failed.push(HALF.question);
-  if (audience === AUDIENCE.ask && !nonEmpty(line.row) && !nonEmpty(line.rowLess)) failed.push(HALF.row);
-  if (audience === AUDIENCE.ask && !nonEmpty(line.askId)) failed.push(HALF.record);
-  return failed.map((half) => ({ half, messageRef: refOf(line), excerpt: excerptOf(line.text) }));
-}
-
-/** Returns how many lines were audited (those that were delivered messages of a known audience) and what they failed. */
-export function auditLines(lines: Line[], audienceOf: AudienceOf = declaredAudience): { checked: number; misuses: { misuse: Misuse; at: number | undefined }[] } {
-  let checked = 0;
-  const misuses: { misuse: Misuse; at: number | undefined }[] = [];
-  for (const line of lines) {
-    if (audienceChecked(line, audienceOf) === undefined) continue;
-    checked += 1;
-    const at = Date.parse(line.ts);
-    for (const misuse of misuseOf(line, audienceOf)) misuses.push({ misuse, at: Number.isFinite(at) ? at : undefined });
-  }
-  return { checked, misuses };
+/** The entry for an announcement that `deliver()` REFUSED (agent-org#1222): nothing was sent, so the ref names the key that was held, not a provider message. */
+export function refusalEventOf(key: string, text: string): FailureEvent {
+  return eventOf({ misuse: { half: HALF.question, messageRef: key, excerpt: excerptOf(text) }, at: undefined });
 }
 
 /** The ledger entry: `<message ref> <half> "<excerpt>"`, one line, with no tab or newline (`parseFailureLedger` throws on one). */
@@ -111,35 +72,9 @@ export function eventOf({ misuse, at }: { misuse: Misuse; at: number | undefined
   return { classKey: MESSAGING_AUDIENCE_MISUSE_KIND, ref, ...(at === undefined ? {} : { at }) };
 }
 
-/** The entry for an announcement that `deliver()` REFUSED (agent-org#1222): nothing was sent, so the ref names the key that was held, not a provider message. */
-export function refusalEventOf(key: string, text: string): FailureEvent {
-  return eventOf({ misuse: { half: HALF.question, messageRef: key, excerpt: excerptOf(text) }, at: undefined });
-}
-
-/** @returns how many ledger lines were audited before, or null when no audit ever ran; a cursor that is not a count throws, so a corrupt one is never read as "start over" */
-export function readCursor(path: string): number | null {
-  let raw: string;
-  try {
-    raw = readFileSync(path, "utf8").trim();
-  } catch (cause) {
-    if ((cause as NodeJS.ErrnoException)?.code === "ENOENT") return null;
-    throw cause;
-  }
-  if (!/^\d+$/.test(raw)) throw new Error(`${path} is not a line count: ${raw.slice(0, 40)}`);
-  return Number(raw);
-}
-
-/** @returns the reason the cursor could not be written, or null: the pass reports it and the next one reads from the old cursor, so nothing is skipped */
-function writeCursor(path: string, count: number, report: (line: string) => void): string | null {
-  try {
-    mkdirSync(dirname(path), { recursive: true });
-    writeFileSync(path, `${count}\n`);
-    return null;
-  } catch (cause) {
-    const reason = String((cause as Error)?.message ?? cause).split("\n")[0].slice(0, 160);
-    report(`messaging audit: cursor NOT WRITTEN: ${reason}`);
-    return reason;
-  }
+/** One whitespace-collapsed, redacted, cut excerpt: the entry is one tab-free line, and a secret is never shown half. */
+export function excerptOf(text: unknown): string {
+  return redact(String(text ?? "")).replace(/\s+/g, " ").trim().slice(0, EXCERPT_LENGTH);
 }
 
 const countLine = (checked: number, flagged: number) => `messaging audit: ${checked} checked, ${flagged} flagged`;
@@ -176,4 +111,69 @@ export function auditMessaging({ ledgerPath, failureLogPath, cursorPath, now, au
   const line = countLine(checked, misuses.length);
   if (misuses.length > 0) print(line);
   return { checked, flagged: misuses.length, appended: recorded.appended, refused, line };
+}
+
+/** @returns the reason the cursor could not be written, or null: the pass reports it and the next one reads from the old cursor, so nothing is skipped */
+function writeCursor(path: string, count: number, report: (line: string) => void): string | null {
+  try {
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, `${count}\n`);
+    return null;
+  } catch (cause) {
+    const reason = String((cause as Error)?.message ?? cause).split("\n")[0].slice(0, 160);
+    report(`messaging audit: cursor NOT WRITTEN: ${reason}`);
+    return reason;
+  }
+}
+
+/** @returns how many ledger lines were audited before, or null when no audit ever ran; a cursor that is not a count throws, so a corrupt one is never read as "start over" */
+export function readCursor(path: string): number | null {
+  let raw: string;
+  try {
+    raw = readFileSync(path, "utf8").trim();
+  } catch (cause) {
+    if ((cause as NodeJS.ErrnoException)?.code === "ENOENT") return null;
+    throw cause;
+  }
+  if (!/^\d+$/.test(raw)) throw new Error(`${path} is not a line count: ${raw.slice(0, 40)}`);
+  return Number(raw);
+}
+
+/** Returns how many lines were audited (those that were delivered messages of a known audience) and what they failed. */
+export function auditLines(lines: Line[], audienceOf: AudienceOf = declaredAudience): { checked: number; misuses: { misuse: Misuse; at: number | undefined }[] } {
+  let checked = 0;
+  const misuses: { misuse: Misuse; at: number | undefined }[] = [];
+  for (const line of lines) {
+    if (audienceChecked(line, audienceOf) === undefined) continue;
+    checked += 1;
+    const at = Date.parse(line.ts);
+    for (const misuse of misuseOf(line, audienceOf)) misuses.push({ misuse, at: Number.isFinite(at) ? at : undefined });
+  }
+  return { checked, misuses };
+}
+
+/** Returns the audience of a line that is checked, or undefined: a line is audited only when it was delivered and its audience is one of the two. */
+function audienceChecked(line: Line, audienceOf: AudienceOf): string | undefined {
+  if (!isDelivered(line)) return undefined;
+  const audience = line.audience ?? audienceOf(line.key);
+  return AUDIENCES.includes(audience) ? audience : undefined;
+}
+
+/** A delivered outbound message: the only kind of line the chairman was shown. */
+function isDelivered(line: Line): boolean {
+  return line.direction !== "in" && line.status === STATUS.sent && line.edited !== true && typeof line.key === "string" && !KINDS_WITHOUT_AUDIENCE_SUBJECT.has(line.kind);
+}
+
+/** @returns the halves this one line fails, none for a line that is not checked */
+export function misuseOf(line: Line, audienceOf: AudienceOf = declaredAudience): Misuse[] {
+  const audience = audienceChecked(line, audienceOf);
+  const failed: string[] = [];
+  if (audience === AUDIENCE.announcement && announcementAsks(String(line.key), String(line.text ?? ""))) failed.push(HALF.question);
+  if (audience === AUDIENCE.ask && !nonEmpty(line.row) && !nonEmpty(line.rowLess)) failed.push(HALF.row);
+  if (audience === AUDIENCE.ask && !nonEmpty(line.askId)) failed.push(HALF.record);
+  return failed.map((half) => ({ half, messageRef: refOf(line), excerpt: excerptOf(line.text) }));
+}
+
+function refOf(line: Line): string {
+  return nonEmpty(line.providerMessageId) ? line.providerMessageId : `${line.key}@${line.ts}`;
 }

@@ -31,6 +31,11 @@ const denied: ExecResult = { status: 1, stdout: "", stderr: "Access denied: serv
 /** The value of `--flag=value` among `args`, or undefined. */
 const flagOf = (args: readonly string[], flag: string): string | undefined => args.find((arg) => arg.startsWith(`--${flag}=`))?.slice(flag.length + 3);
 
+/** A `tailscale` that is `exec`'s shape: `createTailscale(state)("tailscale", args)`. A program that is not `tailscale` cannot start. */
+export function createTailscale(state: TailscaleState): (file: string, args: readonly string[]) => ExecResult {
+  return (file, args) => (file === "tailscale" ? runTailscale(state, args) : { status: null, stdout: "", stderr: `${file}: not found` });
+}
+
 /** Runs one `tailscale` command against `state`, changing it as Tailscale would. */
 export function runTailscale(state: TailscaleState, args: readonly string[]): ExecResult {
   state.calls.push([...args]);
@@ -63,11 +68,6 @@ export function runTailscale(state: TailscaleState, args: readonly string[]): Ex
   entry.Handlers[path] = { Proxy: target };
   if (command === "funnel") state.funnel[key] = true;
   return ok();
-}
-
-/** A `tailscale` that is `exec`'s shape: `createTailscale(state)("tailscale", args)`. A program that is not `tailscale` cannot start. */
-export function createTailscale(state: TailscaleState): (file: string, args: readonly string[]) => ExecResult {
-  return (file, args) => (file === "tailscale" ? runTailscale(state, args) : { status: null, stdout: "", stderr: `${file}: not found` });
 }
 
 /** The stub as a command: its state is the JSON file `TAILSCALE_STUB_STATE` names (created fresh when absent), saved after every call. */

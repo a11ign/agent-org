@@ -26,7 +26,7 @@ import { REPO } from "../project-identity.ts";
 const ROW = 5109;
 const TEST_PATH = "src/packaging/tests-first.test.ts";
 
-// --- WHAT A ROW SAYS: `Tests-first:` NAMES A TEST FILE --------------------------------------------------------------------------
+// --- WHAT A ROW SAYS: `Tests-first:` NAMES A TEST FILE
 
 test("an inline `Tests-first:` line names its files, in any of the shapes a row is written in", () => {
   assert.deepEqual(testsFirstOf(`Tests-first: ${TEST_PATH}`), { marked: true, paths: [TEST_PATH] });
@@ -45,7 +45,7 @@ test("a row that does not say `Tests-first:` is not marked, and a mark that name
   }
 });
 
-// --- THE FLAG: ABSENT IS OFF ---------------------------------------------------------------------------------------------------
+// --- THE FLAG: ABSENT IS OFF
 
 test("`rows.testsFirst` is on only when it is exactly true; absent, false, a string and unreadable text are all off", () => {
   assert.equal(testsFirstFlagOf(JSON.stringify({ schema: 1, rows: { testsFirst: true } })), true);
@@ -55,7 +55,7 @@ test("`rows.testsFirst` is on only when it is exactly true; absent, false, a str
   }
 });
 
-// --- THE CLAIM: A TESTS-FIRST ROW MUST NAME ITS TEST FILE ------------------------------------------------------------------------
+// --- THE CLAIM: A TESTS-FIRST ROW MUST NAME ITS TEST FILE
 
 test("DONE-WHEN 1a: a claim of a marked row that names no test path is refused, and the reason says what to write", () => {
   const reason = testsFirstClaimReason("## Region\nsrc/a.ts\nTests-first: TBD", ROW, { enabled: true });
@@ -80,6 +80,11 @@ const noGh = (cmd: string): string => {
   throw new Error(`a claim reached \`${cmd}\` through its run: GitHub is the code host's`);
 };
 
+const claim = (body: string, testsFirst: boolean) => {
+  const row = readyRow(body);
+  return { result: claimRow(ROW, "worker-5109", { run: noGh as never, moveStatus: () => ({ moved: true }), testsFirst }), row };
+};
+
 function readyRow(body: string) {
   const host = createFakeCodeHost();
   host.rowsWorld.repo = REPO;
@@ -88,11 +93,6 @@ function readyRow(body: string) {
   substituteCodeHost(host);
   return row;
 }
-
-const claim = (body: string, testsFirst: boolean) => {
-  const row = readyRow(body);
-  return { result: claimRow(ROW, "worker-5109", { run: noGh as never, moveStatus: () => ({ moved: true }), testsFirst }), row };
-};
 
 test("DONE-WHEN 1a THROUGH `claimRow`: a marked row with no test path is NOT CLAIMED and nothing is written", () => {
   const { result, row } = claim(BODY_NAMING_NO_TEST, true);
@@ -106,7 +106,7 @@ test("DONE-WHEN 1a POSITIVE CONTROLS THROUGH `claimRow`: the same row claims onc
   assert.equal(claim(BODY_NAMING_NO_TEST, false).result.claimed, true, "flag off: the claim asks nothing new");
 });
 
-// --- THE GUARD: THE TESTS DO NOT MOVE AFTER THE FIRST COMMIT --------------------------------------------------------------------
+// --- THE GUARD: THE TESTS DO NOT MOVE AFTER THE FIRST COMMIT
 
 const facts = (over: Partial<Parameters<typeof testsFirstEditReasons>[1] & object> = {}) => ({
   paths: [TEST_PATH], firstCommitFiles: [TEST_PATH], changedSinceFirst: ["src/row-claim.ts", "src/merge-guard.ts"], approvedBy: [], ...over,
@@ -139,7 +139,7 @@ test("DONE-WHEN 1c: an explicit reviewer approval lets the edit through, and onl
   assert.deepEqual(testsFirstEditReasons(7, facts({ ...edited, approvedBy: ["reviewer-7"] })), [], "approved: through");
 });
 
-// --- THE LOOKUP: WHICH ROW, WHICH TESTS, WHICH REVIEWER ---------------------------------------------------------------------
+// --- THE LOOKUP: WHICH ROW, WHICH TESTS, WHICH REVIEWER
 //
 // A11-160 (step 5): the facts are READ by the code host (`testsFirstReadsOf`; how the GitHub plugin sends its reads and filters the reviews is
 // `plugins/github/rows/tests-first-reads.test.ts`'s). What the guard owns, and what these drive on the fake code host, is WHETHER to ask (the flag, the rows a body
@@ -196,7 +196,7 @@ test("the rows a PR closes come from its own `Closes` line, in either repository
   assert.deepEqual(closedRowsOf("Closes: none -- docs only", "a11ign/a11ign"), [], "`none` closes no row");
 });
 
-// --- THE VERDICT: THE GUARD COMPOSES IT, AND UNREAD IS NEVER CLEAR ----------------------------------------------------------------
+// --- THE VERDICT: THE GUARD COMPOSES IT, AND UNREAD IS NEVER CLEAR
 
 const green = [{ name: "gate", status: "completed", conclusion: "success", completedAt: "2026-10-11T10:00:00Z" }];
 const ready = {

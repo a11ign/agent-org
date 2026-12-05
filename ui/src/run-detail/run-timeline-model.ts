@@ -46,18 +46,22 @@ const agoOf = (at: number, now: number): string => (now - at < 60_000 ? "just no
 
 const joined = (...parts: readonly (string | null)[]): string => parts.filter((part): part is string => part !== null && part !== "").join(NOTE_JOIN);
 
-/** The model and effort a run was given, "sonnet/high", and after a comma how its plan was made ("plan first", "unattended plan"), as the boards' Queued and Started rows say it. */
-function choiceOf(model: string, effort: string, plan: string | null): string | null {
-  if (model === "") return plan;
-  const choice = effort === "" ? model : `${model}/${effort}`;
-  return plan === null ? choice : `${choice}, ${plan}`;
-}
-
 /** A run that ended other than well: the outcome kinds the board draws as Failed. */
 const FAILED_OUTCOMES: ReadonlySet<string> = new Set(["crashed", "failed"]);
 
 /** What a row is worded against: the time now, when the run began (which a finish counts its length from), whether the event is the run's newest, and whether the run is still going. `canceled` is the tracker's word on the ticket, which ends the run. */
 type Context = Readonly<{ now: number; startedAt: number | undefined; newest: boolean; going: boolean; canceled: boolean; planned: boolean }>;
+
+/**
+ * The Timeline of a run, from its `log` (the run's full read sends it, A11-270): the events `runTimeline` gives, newest first, each as a row. A run still going has its newest event, when that is "Started", in amber, as the running board draws it; once anything else has happened it is grey. The ticket the tracker canceled ends the run's newest finish in the words of the Cancelled board, and a run that ended asking a person is "Handed back to a person", as the Handed back board says it. A run with no event
+ * (a log that was never recorded and times that rebuild nothing) has no Timeline. PURE.
+ */
+export function timelineOf(entry: RunEntry, log: readonly RunEvent[], now: number): readonly TimelineRow[] {
+  const events = runTimeline(entry, log);
+  const startedAt = events.find((event) => event.kind === "started")?.at ?? entry.startedAt;
+  const canceled = entry.trackerState === "canceled" || entry.trackerState === "duplicate";
+  return events.map((event, index) => rowOf(event, { now, startedAt, newest: index === events.length - 1, going: entry.phase !== "finished", canceled, planned: entry.planned === true })).reverse();
+}
 
 /** The row of one event. */
 function rowOf(event: TimelineEvent, { now, startedAt, newest, going, canceled, planned }: Context): TimelineRow {
@@ -96,13 +100,9 @@ function rowOf(event: TimelineEvent, { now, startedAt, newest, going, canceled, 
   }
 }
 
-/**
- * The Timeline of a run, from its `log` (the run's full read sends it, A11-270): the events `runTimeline` gives, newest first, each as a row. A run still going has its newest event, when that is "Started", in amber, as the running board draws it; once anything else has happened it is grey. The ticket the tracker canceled ends the run's newest finish in the words of the Cancelled board, and a run that ended asking a person is "Handed back to a person", as the Handed back board says it. A run with no event
- * (a log that was never recorded and times that rebuild nothing) has no Timeline. PURE.
- */
-export function timelineOf(entry: RunEntry, log: readonly RunEvent[], now: number): readonly TimelineRow[] {
-  const events = runTimeline(entry, log);
-  const startedAt = events.find((event) => event.kind === "started")?.at ?? entry.startedAt;
-  const canceled = entry.trackerState === "canceled" || entry.trackerState === "duplicate";
-  return events.map((event, index) => rowOf(event, { now, startedAt, newest: index === events.length - 1, going: entry.phase !== "finished", canceled, planned: entry.planned === true })).reverse();
+/** The model and effort a run was given, "sonnet/high", and after a comma how its plan was made ("plan first", "unattended plan"), as the boards' Queued and Started rows say it. */
+function choiceOf(model: string, effort: string, plan: string | null): string | null {
+  if (model === "") return plan;
+  const choice = effort === "" ? model : `${model}/${effort}`;
+  return plan === null ? choice : `${choice}, ${plan}`;
 }

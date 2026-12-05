@@ -74,7 +74,7 @@ test("the answering runner never throws: it answers the status and what was prin
   assert.deepEqual(answeringRunnerWith(absent.deps)(["api"]), { status: null, stdout: "", stderr: "spawnSync gh ENOENT", error: "spawnSync gh ENOENT" });
 });
 
-// --- the real seams over a stub gh ---------------------------------------------------------------------------------------------------
+// --- the real seams over a stub gh
 
 /** A directory with a `gh` first on PATH that records its arguments, its directory and its standard input, and answers `answer`. */
 function stubGh(answer: string, { exitCode = 0, sleepSeconds = 0 }: { exitCode?: number; sleepSeconds?: number } = {}) {

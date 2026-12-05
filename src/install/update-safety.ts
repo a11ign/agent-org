@@ -32,16 +32,6 @@ export const updateStatusPath = (env: Env, home: string): string => join(agentOr
  */
 export type StatusFile = { kind: "absent" } | { kind: "unreadable"; why: string } | { kind: "status"; status: UpdateStatus };
 
-/** The status file's text, or null when there is no file. Any other read failure throws: a file that cannot be read is not an absent one. */
-export function readStatusText(path: string): string | null {
-  try {
-    return readFileSync(path, "utf8");
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "ENOENT") return null;
-    throw err;
-  }
-}
-
 export function readUpdateStatus(path: string, read: (path: string) => string | null = readStatusText): StatusFile {
   let text: string | null;
   try {
@@ -57,6 +47,16 @@ export function readUpdateStatus(path: string, read: (path: string) => string | 
     return { kind: "unreadable", why: "it is not valid JSON" };
   }
   return status === null ? { kind: "unreadable", why: "it is not an update status" } : { kind: "status", status };
+}
+
+/** The status file's text, or null when there is no file. Any other read failure throws: a file that cannot be read is not an absent one. */
+export function readStatusText(path: string): string | null {
+  try {
+    return readFileSync(path, "utf8");
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw err;
+  }
 }
 
 function parseStatus(value: unknown): UpdateStatus | null {

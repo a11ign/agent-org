@@ -238,6 +238,10 @@ const changesCodeOnly = ({ dir }: GitSandbox) => writeFile(join(dir, "src", "tic
 
 type PnpmCall = { file: string; args: string[]; cwd: string; path: string; toolHead: string; freshHead: string };
 
+/** `updateTool` as `main` calls it, the install being `installDependencies` with the stand-in for pnpm. */
+const moveWith = (host: DependencyHost, pnpm: ReturnType<typeof stubbedPnpm>, toolVersion = "latest") =>
+  updateTool(host.tool, host.git, toolVersion, () => [], (tag) => installDependencies({ root: host.tool, tag, run: host.git, exec: pnpm.exec, pnpm: pnpm.pnpm }));
+
 /**
  * `pnpm` as the move runs it, replaced: it records WHERE the checkout and the fresh tree are the moment it is called, and what a real install leaves (a `node_modules` in the cwd holding each
  * declared dependency at the version its range names), or fails as an unreachable registry does.
@@ -256,10 +260,6 @@ function stubbedPnpm(host: DependencyHost, { fails = false }: { fails?: boolean 
   const pnpm = (args: string[]) => ({ command: "pnpm", args });
   return { exec, pnpm, calls };
 }
-
-/** `updateTool` as `main` calls it, the install being `installDependencies` with the stand-in for pnpm. */
-const moveWith = (host: DependencyHost, pnpm: ReturnType<typeof stubbedPnpm>, toolVersion = "latest") =>
-  updateTool(host.tool, host.git, toolVersion, () => [], (tag) => installDependencies({ root: host.tool, tag, run: host.git, exec: pnpm.exec, pnpm: pnpm.pnpm }));
 
 const installedVersionIn = (host: DependencyHost, name: string) => {
   const file = join(host.tool, "node_modules", name, "package.json");

@@ -17,6 +17,9 @@ const IDLE = "NBF-1";
 const DEPENDENT = "NBF-2";
 const pull = (n: number): string => `https://github.com/a11ign/agent-org/pull/${n}`;
 
+/** The blockers and the merged pull requests' bodies are read, as the board's refresh does before its sweep. */
+const refreshed = async (made: ReturnType<typeof world>): Promise<void> => { await made.pool.refreshTracker(); };
+
 /** NBF-1 In Progress in the tracker with no run, NBF-2 queued behind it, and the sweep the board runs over them, with the saved choice a test can change. */
 function world(pulls: Readonly<Record<number, { state: PullState; body: string }>>) {
   const tracker = createFakeTracker([fakeTicket(IDLE, { status: "In Progress", statusType: "started" }), fakeTicket(DEPENDENT)]);
@@ -38,9 +41,6 @@ function world(pulls: Readonly<Record<number, { state: PullState; body: string }
   });
   return { ...made, tracker, pool, sweep, lines, choice };
 }
-
-/** The blockers and the merged pull requests' bodies are read, as the board's refresh does before its sweep. */
-const refreshed = async (made: ReturnType<typeof world>): Promise<void> => { await made.pool.refreshTracker(); };
 
 test("A11-347: a ticket In Progress with no run and every pull request merged, one of them closing it, is completed, and the queued run it held back starts", async () => {
   const made = world({ 1: { state: "merged", body: `Refs ${IDLE}\n\nPartial: step 1 of 2: the first half` }, 2: { state: "merged", body: `Closes ${IDLE}` } });

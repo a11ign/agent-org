@@ -36,10 +36,6 @@ export const stateFileFor = (storePath: string) => `${storePath}.ingest-state.js
 
 export const fingerprint = (bytes: Buffer | Uint8Array) => createHash("sha1").update(bytes).digest("hex");
 
-export function emptyState({ now, since }: { now: number; since: number; }): IngestState {
-  return { version: STATE_VERSION, firstRunAt: now, firstRunSince: since, storeBytes: 0, files: {} };
-}
-
 /** The state to resume from, or an empty one and the reason it is empty. `coldStart` is `null` only when a state was read and trusted. */
 export function loadState({ statePath, storePath, now, since }: { statePath: string; storePath: string; now: number; since: number; }): { state: IngestState; coldStart: string | null; } {
   const cold = (reason: string) => ({ state: emptyState({ now, since }), coldStart: reason });
@@ -56,12 +52,8 @@ export function loadState({ statePath, storePath, now, since }: { statePath: str
   return { state: parsed, coldStart: null };
 }
 
-/** Written to a sibling and renamed, so a run killed mid-write leaves the old state, not half of a new one. */
-export function saveState(statePath: string, state: IngestState) {
-  mkdirSync(dirname(statePath), { recursive: true });
-  const partial = `${statePath}.${process.pid}.tmp`;
-  writeFileSync(partial, JSON.stringify(state));
-  renameSync(partial, statePath);
+export function emptyState({ now, since }: { now: number; since: number; }): IngestState {
+  return { version: STATE_VERSION, firstRunAt: now, firstRunSince: since, storeBytes: 0, files: {} };
 }
 
 /**
@@ -79,6 +71,14 @@ export function restampStoreBytes(storePath: string) {
   }
   if (typeof parsed?.storeBytes !== "number") return;
   saveState(statePath, { ...parsed, storeBytes: statSync(storePath).size });
+}
+
+/** Written to a sibling and renamed, so a run killed mid-write leaves the old state, not half of a new one. */
+export function saveState(statePath: string, state: IngestState) {
+  mkdirSync(dirname(statePath), { recursive: true });
+  const partial = `${statePath}.${process.pid}.tmp`;
+  writeFileSync(partial, JSON.stringify(state));
+  renameSync(partial, statePath);
 }
 
 /**

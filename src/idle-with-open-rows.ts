@@ -30,27 +30,29 @@ export type IdleRows = { kind: "idle", findings: IdleFinding[], dateHeld: number
 
 const names = (row: OpenRow) => (row.labels ?? []).map((l) => (typeof l === "string" ? l : String(l?.name)));
 
-/**
- * IS THIS OPEN ROW HELD BY AN ENGINEER? A `session:<engineer>` label, or a claim (`in-progress`) that names NO session at all: an unnamed holder is not
- * proof of an idle org, so it counts as held and the signal stays quiet (absence is not proof). A claim whose session label names a seat that is NOT an
- * engineer (`orchestrator` holding a lab row) is a lead's and does not count.
- * @param {OpenRow} row @param {ReadonlySet<string>} engineers
- */
-function heldByEngineer(row: OpenRow, engineers: ReadonlySet<string>) {
-  const sessions = names(row).filter((l) => l.startsWith(SESSION_PREFIX)).map((l) => l.slice(SESSION_PREFIX.length));
-  if (sessions.some((s) => engineers.has(s))) return true;
-  return names(row).includes(CLAIM_LABEL) && sessions.length === 0;
-}
+const SHELVED_TEXT_CHARS = 100;
 
 /**
- * The first date-held reading of a row: `Not-before:` in the future, by `waitingOn`'s own reader. `blockedBy` is stripped so a row that is ALSO blocked
- * still reads its date, which is the more specific wait and the one that clears by itself.
- * @param {OpenRow} row @param {number} now
+ * IS THE ORG IDLE WHILE WORK IS OPEN, AND WHY IS EACH ROW NOT BEING BUILT? `null` when any engineer holds a row. Otherwise `{ kind: "idle", findings, dateHeld }`:
+ * one finding per open row that is NOT date-held and NOT claimed (a claimed row is somebody's, not stock), and `dateHeld` the rows waiting correctly,
+ * counted and never named. `findings` may be empty (an idle org with nothing open is FINISHED, not stalled; the caller reads it clear). A refused read is
+ * `{ kind: "unread" }` and never an idle org: `openRows: null` or `engineers: null` is a read that did not return.
+ * `shelved` is `partitionUnclaimed(...).blocked`'s `number -> reason`, which the tick already computed: no call is made here.
+ * @param {{ now: number, engineers: readonly string[] | null, openRows: OpenRow[] | null, shelved?: ReadonlyMap<number, string> }} input
+ * @returns {IdleRows}
  */
-function isDateHeld(row: OpenRow, now: number) {
-  const { blockedBy: _blockedBy, ...rest } = row;
-  const today = new Date(now).toISOString().slice(0, 10);
-  return waitingOn(rest, today, now)?.kind === "date";
+export function idleWithOpenRowsReading({ now, engineers, openRows, shelved = new Map() }: { now: number; engineers: readonly string[] | null; openRows: OpenRow[] | null; shelved?: ReadonlyMap<number, string>; }): IdleRows {
+  if (openRows === null) return { kind: "unread", why: "the open rows could not be read, so an idle org cannot be told from a refused read" };
+  if (engineers === null) return { kind: "unread", why: "the roster of engineer seats could not be read, so no row is known to be held by one" };
+  const seats = new Set(engineers);
+  const open = openRows.filter((row) => row.state !== "CLOSED");
+  if (open.some((row) => heldByEngineer(row, seats))) return null;
+  const stock = open.filter((row) => !names(row).includes(CLAIM_LABEL));
+  const dateHeld = stock.filter((row) => isDateHeld(row, now));
+  const findings = stock.filter((row) => !dateHeld.includes(row))
+    .map((row) => ({ number: row.number, ...reasonOf(row, { now, engineers: seats, shelved }) }))
+    .sort((a, b) => a.number - b.number);
+  return { kind: "idle", findings, dateHeld: dateHeld.length };
 }
 
 /**
@@ -90,7 +92,6 @@ function declaredReasonOf(row: OpenRow, { now, engineers, shelved, labels }: { n
   if (gate !== undefined) return gateReasonOf(gate);
   return { kind: IDLE_REASONS.READY_UNOFFERED, reason: IDLE_REASONS.READY_UNOFFERED };
 }
-
 /**
  * The gate's own shelving text, said by kind. A B4 overlap names the pull request or row it overlaps (`overlaps #3920, which ...`); any other shelving
  * (a template gap, a branch on `origin`) is `SHELVED` with its text cut to one clause.
@@ -101,29 +102,28 @@ function gateReasonOf(text: string) {
   if (overlap) return { kind: IDLE_REASONS.B4_OVERLAPS, reason: `${IDLE_REASONS.B4_OVERLAPS} ${overlap[1]}` };
   return { kind: IDLE_REASONS.SHELVED, reason: `${IDLE_REASONS.SHELVED} ${text.split(" -- ")[0].slice(0, SHELVED_TEXT_CHARS)}` };
 }
-const SHELVED_TEXT_CHARS = 100;
 
 /**
- * IS THE ORG IDLE WHILE WORK IS OPEN, AND WHY IS EACH ROW NOT BEING BUILT? `null` when any engineer holds a row. Otherwise `{ kind: "idle", findings, dateHeld }`:
- * one finding per open row that is NOT date-held and NOT claimed (a claimed row is somebody's, not stock), and `dateHeld` the rows waiting correctly,
- * counted and never named. `findings` may be empty (an idle org with nothing open is FINISHED, not stalled; the caller reads it clear). A refused read is
- * `{ kind: "unread" }` and never an idle org: `openRows: null` or `engineers: null` is a read that did not return.
- * `shelved` is `partitionUnclaimed(...).blocked`'s `number -> reason`, which the tick already computed: no call is made here.
- * @param {{ now: number, engineers: readonly string[] | null, openRows: OpenRow[] | null, shelved?: ReadonlyMap<number, string> }} input
- * @returns {IdleRows}
+ * The first date-held reading of a row: `Not-before:` in the future, by `waitingOn`'s own reader. `blockedBy` is stripped so a row that is ALSO blocked
+ * still reads its date, which is the more specific wait and the one that clears by itself.
+ * @param {OpenRow} row @param {number} now
  */
-export function idleWithOpenRowsReading({ now, engineers, openRows, shelved = new Map() }: { now: number; engineers: readonly string[] | null; openRows: OpenRow[] | null; shelved?: ReadonlyMap<number, string>; }): IdleRows {
-  if (openRows === null) return { kind: "unread", why: "the open rows could not be read, so an idle org cannot be told from a refused read" };
-  if (engineers === null) return { kind: "unread", why: "the roster of engineer seats could not be read, so no row is known to be held by one" };
-  const seats = new Set(engineers);
-  const open = openRows.filter((row) => row.state !== "CLOSED");
-  if (open.some((row) => heldByEngineer(row, seats))) return null;
-  const stock = open.filter((row) => !names(row).includes(CLAIM_LABEL));
-  const dateHeld = stock.filter((row) => isDateHeld(row, now));
-  const findings = stock.filter((row) => !dateHeld.includes(row))
-    .map((row) => ({ number: row.number, ...reasonOf(row, { now, engineers: seats, shelved }) }))
-    .sort((a, b) => a.number - b.number);
-  return { kind: "idle", findings, dateHeld: dateHeld.length };
+function isDateHeld(row: OpenRow, now: number) {
+  const { blockedBy: _blockedBy, ...rest } = row;
+  const today = new Date(now).toISOString().slice(0, 10);
+  return waitingOn(rest, today, now)?.kind === "date";
+}
+
+/**
+ * IS THIS OPEN ROW HELD BY AN ENGINEER? A `session:<engineer>` label, or a claim (`in-progress`) that names NO session at all: an unnamed holder is not
+ * proof of an idle org, so it counts as held and the signal stays quiet (absence is not proof). A claim whose session label names a seat that is NOT an
+ * engineer (`orchestrator` holding a lab row) is a lead's and does not count.
+ * @param {OpenRow} row @param {ReadonlySet<string>} engineers
+ */
+function heldByEngineer(row: OpenRow, engineers: ReadonlySet<string>) {
+  const sessions = names(row).filter((l) => l.startsWith(SESSION_PREFIX)).map((l) => l.slice(SESSION_PREFIX.length));
+  if (sessions.some((s) => engineers.has(s))) return true;
+  return names(row).includes(CLAIM_LABEL) && sessions.length === 0;
 }
 
 /**

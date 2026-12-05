@@ -34,63 +34,11 @@ const commit = (cwd: string, file: string, text: string, message: string) => {
   return git(cwd, ["rev-parse", "HEAD"]);
 };
 
-/**
- * A bare origin whose `main` moved to `a.txt: theirs` after a pull request (#7, at `refs/pull/7/head`, as the host keeps it) branched from it and changed the same line to `ours`, and a clone of it: merging `main` into the pull request conflicts in `a.txt`.
- * Returns the clone, the pull request's head and the commit `main` is at in the clone.
- */
-function conflictingRepository(): Readonly<{ clone: string; head: string; base: string }> {
-  const root = tmpDir("base-merge-");
-  const origin = join(root, "origin.git");
-  const seed = join(root, "seed");
-  git(root, ["init", "-q", "--bare", "-b", "main", origin]);
-  git(root, ["init", "-q", "-b", "main", seed]);
-  commit(seed, "a.txt", "base\n", "base");
-  git(seed, ["remote", "add", "origin", origin]);
-  git(seed, ["push", "-q", "origin", "main"]);
-  git(seed, ["checkout", "-q", "-b", "feature"]);
-  const head = commit(seed, "a.txt", "ours\n", "the pull request's change");
-  git(seed, ["push", "-q", "origin", `${head}:refs/pull/7/head`]);
-  git(seed, ["checkout", "-q", "main"]);
-  commit(seed, "a.txt", "theirs\n", "main moved");
-  git(seed, ["push", "-q", "origin", "main"]);
-  const clone = join(root, "clone");
-  git(root, ["clone", "-q", origin, clone]);
-  return { clone, head, base: git(clone, ["rev-parse", "origin/main"]) };
-}
-
 /** The ticket queued for its next plan step, step 1's pull request #7 open and in no entry: what happened to a11ign/agent-org#1921. Paused, so no run starts. */
 const nextStepQueue = (more: Partial<Entry> = {}): Queue => nextStepQueued(KEY, URL, NOW, more);
 
 /** The ticket finished on its own pull request #7. */
 const finishedOnPull = (): Queue => finishedWith(KEY, { kind: "ready-pr", prs: [{ repo: "agent-org", url: URL }] }, NOW - 10);
-
-/** The pool over a world with pull request #7 (`pull` is what the host says of it), the queue `queue`, and the real repository when `listable`; sweeps wait for the kept pull requests' sweep. */
-function world({ queue = nextStepQueue(), pull = { conflicting: true }, listable = true, git: listing, listingMs }: { queue?: Queue | ((head: string, base: string) => Queue); pull?: FakePull["feedback"]; listable?: boolean; git?: Git; listingMs?: number } = {}) {
-  const repository = conflictingRepository();
-  const host = createFakeCodeHost("worker-bot");
-  host.seedPull(REPOSITORY, 7, { head: repository.head, feedback: pull });
-  const clock = { at: NOW };
-  const fixture = poolFixture({ keys: [KEY], now: () => clock.at, ...(listable ? { clones: { "agent-org": repository.clone } } : {}) });
-  fixture.store.set(typeof queue === "function" ? queue(repository.head, repository.base) : queue);
-  const pool = fixture.restart({ codeHost: host, ...(listing === undefined ? {} : { git: listing }), ...(listingMs === undefined ? {} : { listingMs }) });
-  const sweep = async () => {
-    await pool.watchFeedback();
-    await pool.keptWatchDone();
-    // The sweep wakes a pass (`tick`), which lists herdr without holding the loop (A11-282) and so ends a few turns after the sweep: it is waited for, or its writes land between two reads of the store.
-    await pool.startReadsSettled();
-    await new Promise((resolve) => setTimeout(resolve, 20));
-  };
-  const entry = (): Entry => find(fixture.store.get(), KEY)!;
-  const events = () => logOf(fixture.store.get(), KEY).filter((event) => event.kind === "base-merge").map((event) => (event.kind === "base-merge" ? event.step : ""));
-  const asked = () => host.branchUpdates.asked.length;
-  return { host, fixture, pool, sweep, entry, events, asked, clock, head: repository.head, base: repository.base };
-}
-
-/** The wait for something the board does after an await (the files of a conflict being listed), bounded. */
-async function until(check: () => boolean, what: string): Promise<void> {
-  for (let tries = 0; tries < 500 && !check(); tries += 1) await new Promise((resolve) => setTimeout(resolve, 10));
-  assert.ok(check(), what);
-}
 
 /** What the board said to the log while `run` ran. */
 async function logged(run: () => Promise<void>): Promise<string> {
@@ -379,6 +327,58 @@ async function heldConflict() {
   await held.pool.watchFeedback();
   await until(() => held.events().includes("held"), "the conflict is decided once its files are listed");
   return held;
+}
+
+/** The wait for something the board does after an await (the files of a conflict being listed), bounded. */
+async function until(check: () => boolean, what: string): Promise<void> {
+  for (let tries = 0; tries < 500 && !check(); tries += 1) await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.ok(check(), what);
+}
+
+/** The pool over a world with pull request #7 (`pull` is what the host says of it), the queue `queue`, and the real repository when `listable`; sweeps wait for the kept pull requests' sweep. */
+function world({ queue = nextStepQueue(), pull = { conflicting: true }, listable = true, git: listing, listingMs }: { queue?: Queue | ((head: string, base: string) => Queue); pull?: FakePull["feedback"]; listable?: boolean; git?: Git; listingMs?: number } = {}) {
+  const repository = conflictingRepository();
+  const host = createFakeCodeHost("worker-bot");
+  host.seedPull(REPOSITORY, 7, { head: repository.head, feedback: pull });
+  const clock = { at: NOW };
+  const fixture = poolFixture({ keys: [KEY], now: () => clock.at, ...(listable ? { clones: { "agent-org": repository.clone } } : {}) });
+  fixture.store.set(typeof queue === "function" ? queue(repository.head, repository.base) : queue);
+  const pool = fixture.restart({ codeHost: host, ...(listing === undefined ? {} : { git: listing }), ...(listingMs === undefined ? {} : { listingMs }) });
+  const sweep = async () => {
+    await pool.watchFeedback();
+    await pool.keptWatchDone();
+    // The sweep wakes a pass (`tick`), which lists herdr without holding the loop (A11-282) and so ends a few turns after the sweep: it is waited for, or its writes land between two reads of the store.
+    await pool.startReadsSettled();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  };
+  const entry = (): Entry => find(fixture.store.get(), KEY)!;
+  const events = () => logOf(fixture.store.get(), KEY).filter((event) => event.kind === "base-merge").map((event) => (event.kind === "base-merge" ? event.step : ""));
+  const asked = () => host.branchUpdates.asked.length;
+  return { host, fixture, pool, sweep, entry, events, asked, clock, head: repository.head, base: repository.base };
+}
+
+/**
+ * A bare origin whose `main` moved to `a.txt: theirs` after a pull request (#7, at `refs/pull/7/head`, as the host keeps it) branched from it and changed the same line to `ours`, and a clone of it: merging `main` into the pull request conflicts in `a.txt`.
+ * Returns the clone, the pull request's head and the commit `main` is at in the clone.
+ */
+function conflictingRepository(): Readonly<{ clone: string; head: string; base: string }> {
+  const root = tmpDir("base-merge-");
+  const origin = join(root, "origin.git");
+  const seed = join(root, "seed");
+  git(root, ["init", "-q", "--bare", "-b", "main", origin]);
+  git(root, ["init", "-q", "-b", "main", seed]);
+  commit(seed, "a.txt", "base\n", "base");
+  git(seed, ["remote", "add", "origin", origin]);
+  git(seed, ["push", "-q", "origin", "main"]);
+  git(seed, ["checkout", "-q", "-b", "feature"]);
+  const head = commit(seed, "a.txt", "ours\n", "the pull request's change");
+  git(seed, ["push", "-q", "origin", `${head}:refs/pull/7/head`]);
+  git(seed, ["checkout", "-q", "main"]);
+  commit(seed, "a.txt", "theirs\n", "main moved");
+  git(seed, ["push", "-q", "origin", "main"]);
+  const clone = join(root, "clone");
+  git(root, ["clone", "-q", origin, clone]);
+  return { clone, head, base: git(clone, ["rev-parse", "origin/main"]) };
 }
 
 test("A11-293: a real conflict on a run handed to a person is held for it: the card says it, the log says it, and Respond carries it into the round", async () => {

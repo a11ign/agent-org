@@ -36,23 +36,6 @@ export function checkRunBrief(ctx: PoolContext, run: WriterRun, dir: string): st
   return migrationBriefSections(waiting, dir, ctx.now());
 }
 
-/** Close a check a verifier run decided, through the route a person's close uses. A refusal (the check was closed meanwhile) is logged and changes nothing. A `cannot-run-here` closes nothing: the check is parked on what it needs (A11-361). */
-function closeVerified(ctx: PoolContext, id: string, verdict: VerifyOutcome): void {
-  if (verdict.kind === "cannot-run-here") {
-    changeChecks(afterMergeChecksPath(ctx.settings.stateDir), (file) => parkCheck(file, id, verdict.needs, verdict.evidence));
-    return;
-  }
-  const [status, body] = afterMergeRoute({ stateDir: ctx.settings.stateDir, now: ctx.now }, "POST", `/api/after-merge/${id.replace("#", "/")}`, { result: verdict.kind, evidence: verdict.evidence, by: "agent" }) ?? [500, "no route"];
-  if (status !== 200) log(`the verifier run for ${id} could not close it: ${JSON.stringify(body)}`);
-}
-
-/** Close a check run's workspace, and forget its run. */
-function closeCheckRun(ctx: PoolContext, run: WriterRun): void {
-  const { name } = writerPlace(ctx, run);
-  if (run.workspace) closeWorkspaceLater(ctx, run.workspace);
-  forgetRun(ctx, name);
-}
-
 /**
  * A check run's outcome, read once its agent is idle (A11-302). A verifier run's `passed`, `failed` or `superseded` closes its check, and its `cannot-run-here` parks it (A11-361); a migration pass's answers rewrite the checks it was given (`applyMigration`). An outcome the contract
  * refuses, or a run that could not decide (`needs-human`), ends the run failed with that reason: the sweep then tries the check again, or settles it without the run.
@@ -82,89 +65,37 @@ export async function finishCheckRun(ctx: PoolContext, run: WriterRun, text: str
   }
 }
 
+/** Close a check run's workspace, and forget its run. */
+function closeCheckRun(ctx: PoolContext, run: WriterRun): void {
+  const { name } = writerPlace(ctx, run);
+  if (run.workspace) closeWorkspaceLater(ctx, run.workspace);
+  forgetRun(ctx, name);
+}
+
+/** Close a check a verifier run decided, through the route a person's close uses. A refusal (the check was closed meanwhile) is logged and changes nothing. A `cannot-run-here` closes nothing: the check is parked on what it needs (A11-361). */
+function closeVerified(ctx: PoolContext, id: string, verdict: VerifyOutcome): void {
+  if (verdict.kind === "cannot-run-here") {
+    changeChecks(afterMergeChecksPath(ctx.settings.stateDir), (file) => parkCheck(file, id, verdict.needs, verdict.evidence));
+    return;
+  }
+  const [status, body] = afterMergeRoute({ stateDir: ctx.settings.stateDir, now: ctx.now }, "POST", `/api/after-merge/${id.replace("#", "/")}`, { result: verdict.kind, evidence: verdict.evidence, by: "agent" }) ?? [500, "no route"];
+  if (status !== 200) log(`the verifier run for ${id} could not close it: ${JSON.stringify(body)}`);
+}
+
 /** The entries of a migration pass that answer a check the pass was given: an entry for any other check is ignored, so a pass cannot rewrite what it was not asked. PURE. */
 const answered = (run: WriterRun, entries: readonly MigrationEntry[]): MigrationEntry[] => entries.filter(({ id }) => run.checks?.includes(id) === true);
 
 // --- QUEUEING ---
 
-/** A run id no other run on the board holds: the prefix, the time and the first counter that is free. */
-function freshId(ctx: PoolContext, prefix: string): string {
-  const taken = new Set((ctx.store.get().writers ?? []).map(({ id }) => id));
-  for (let counter = 0; ; counter += 1) {
-    const id = `${prefix}${ctx.now().toString(36)}${counter}`;
-    if (!taken.has(id)) return id;
-  }
-}
-
 /** The unfinished check runs of the queue. */
 const unfinishedCheckRuns = (ctx: PoolContext): WriterRun[] => (ctx.store.get().writers ?? []).filter((run) => isCheckRun(run.mode) && run.phase !== "finished");
-
-/** Queue one check run, or log why not. Returns whether it was queued. */
-function queueRun(ctx: PoolContext, run: Pick<WriterRun, "id" | "request" | "mode" | "checks">): boolean {
-  try {
-    update(ctx, (queue) => queueWriter(queue, { ...run, placement: "auto", form: {}, model: VERIFIER_MODEL, effort: VERIFIER_EFFORT }, ctx.now()));
-    return true;
-  } catch (err) {
-    log(`the After-merge check run ${run.id} could not be queued: ${messageOf(err)}`);
-    return false;
-  }
-}
-
-/** What a verifier run that ended without closing its check is told as: its failure, or that it was gone. */
-function endedWith(ctx: PoolContext, check: CheckRecord): string {
-  const run = (ctx.store.get().writers ?? []).find((each) => each.id === check.verifier?.run);
-  return run?.failure ?? (run === undefined ? "its run is no longer on the board" : "it wrote no result");
-}
-
-/** Whether the verifier run of `check` ended for the board's own reasons, which are no try of the check's: it never got an agent, an update stopped it, or the pool restarted under it. */
-function boardEnded(ctx: PoolContext, check: CheckRecord): boolean {
-  const run = (ctx.store.get().writers ?? []).find((each) => each.id === check.verifier?.run);
-  return run !== undefined && (run.workspace === undefined || /^(stopped for the update|the pool restarted)/.test(run.failure ?? ""));
-}
 
 /** The file with the verifier of check `id` recorded as `verifier`: the run queued for it and the tries so far, or no run (`run: null`) once the one it had ended with no result, so another may be given the check. PURE. */
 const withVerifier = (file: ChecksFile, id: string, verifier: CheckRecord["verifier"]): ChecksFile =>
   ({ checks: { ...file.checks, [id]: { ...file.checks[id], verifier } } });
 
-/** A verifier run that ended with no result: the check is given to another run, and after {@link MAX_RUN_TRIES} runs it is closed failed, saying how the last ended. */
-function settleEndedVerifiers(ctx: PoolContext, path: string): void {
-  const live = (id: string): boolean => unfinishedCheckRuns(ctx).some((run) => run.id === id);
-  const ended = Object.values(loadChecks(path).checks).filter((check) => check.state === "open" && check.runner === "agent" && check.verifier?.run != null && !live(check.verifier.run));
-  for (const check of ended) {
-    const tries = (check.verifier?.tries ?? 0) - (boardEnded(ctx, check) ? 1 : 0);
-    if (tries < MAX_RUN_TRIES) changeChecks(path, (file) => withVerifier(file, check.id, { run: null, tries }));
-    else changeChecks(path, (file) => closeResult({ ...file, checks: { ...file.checks, [check.id]: { ...file.checks[check.id], verifier: { run: check.verifier?.run ?? null, tries } } } }, check, endedWith(ctx, check), ctx.now()));
-  }
-}
-
-/** The checks still on the retired runner: the migration pass that re-reads them, {@link MIGRATION_BATCH} at a time, or an agent once {@link MAX_RUN_TRIES} passes are spent. */
-function queueMigration(ctx: PoolContext, path: string): void {
-  const stale = unmigratedChecks(loadChecks(path));
-  const inFlight = new Set(unfinishedCheckRuns(ctx).filter((run) => run.mode === "migrate").flatMap((run) => run.checks ?? []));
-  const idle = stale.filter((check) => !inFlight.has(check.id));
-  const spent = idle.filter((check) => (check.migrating?.tries ?? 0) >= MAX_RUN_TRIES).map(({ id }) => id);
-  if (spent.length > 0) changeChecks(path, (file) => giveToAgent(file, spent, ctx.now()));
-  const waiting = idle.filter((check) => (check.migrating?.tries ?? 0) < MAX_RUN_TRIES);
-  for (let from = 0; from < waiting.length && unfinishedCheckRuns(ctx).length < MAX_BOARD_CHECK_RUNS; from += MIGRATION_BATCH) {
-    const batch = waiting.slice(from, from + MIGRATION_BATCH).map(({ id }) => id);
-    if (!queueRun(ctx, { id: freshId(ctx, "c"), request: migrationRequest(batch), mode: "migrate", checks: batch })) continue;
-    changeChecks(path, (file) => ({ checks: { ...file.checks, ...Object.fromEntries(batch.flatMap((each) => (file.checks[each] === undefined ? [] : [[each, { ...file.checks[each], migrating: { tries: (file.checks[each].migrating?.tries ?? 0) + 1 } }]]))) } }));
-  }
-}
-
 /** Whether a check is parked on a capability and stays so: no runner has it, or one has it and the check has used all its tries (a run there that cannot run it either must not be queued for ever). */
 const waitsOnCapability = (check: CheckRecord): boolean => check.needs !== undefined && (check.needs.routedTo === undefined || (check.verifier?.tries ?? 0) >= MAX_RUN_TRIES);
-
-/** The agent checks whose change is installed, whose window (if it has one) has ended, that wait on no capability no runner has and that no run holds are given to a verifier run each. */
-function queueVerifiers(ctx: PoolContext, path: string, installed: (check: CheckRecord) => boolean): void {
-  const ready = Object.values(loadChecks(path).checks).filter((check) => check.state === "open" && check.runner === "agent" && !isUnmigrated(check) && !waitsOnCapability(check) && !awaitsWindow(check, ctx.now())
-    && (check.verifier?.run ?? null) === null && installed(check));
-  for (const check of ready) {
-    if (unfinishedCheckRuns(ctx).length >= MAX_BOARD_CHECK_RUNS) return;
-    const id = freshId(ctx, "c");
-    if (queueRun(ctx, { id, request: verifierRequest(check), mode: "verify", checks: [check.id] })) changeChecks(path, (file) => withVerifier(file, check.id, { run: id, tries: (check.verifier?.tries ?? 0) + 1 }));
-  }
-}
 
 /** The file with the checks closed failed before their window could end opened again, the checks parked on a capability routed to a runner that has it, and each check with a delay due that long after its change is installed. PURE. */
 const scheduled = (file: ChecksFile, installed: (check: CheckRecord) => boolean, now: number): ChecksFile => scheduleWindows(routeParked(reopenClosedTooSoon(file)), installed, now);
@@ -184,6 +115,75 @@ export function queueCheckRuns(ctx: PoolContext, installed: (check: CheckRecord)
   queueMigration(ctx, path);
   queueVerifiers(ctx, path, installed);
   dismissOldCheckRuns(ctx);
+}
+
+/** The agent checks whose change is installed, whose window (if it has one) has ended, that wait on no capability no runner has and that no run holds are given to a verifier run each. */
+function queueVerifiers(ctx: PoolContext, path: string, installed: (check: CheckRecord) => boolean): void {
+  const ready = Object.values(loadChecks(path).checks).filter((check) => check.state === "open" && check.runner === "agent" && !isUnmigrated(check) && !waitsOnCapability(check) && !awaitsWindow(check, ctx.now())
+    && (check.verifier?.run ?? null) === null && installed(check));
+  for (const check of ready) {
+    if (unfinishedCheckRuns(ctx).length >= MAX_BOARD_CHECK_RUNS) return;
+    const id = freshId(ctx, "c");
+    if (queueRun(ctx, { id, request: verifierRequest(check), mode: "verify", checks: [check.id] })) changeChecks(path, (file) => withVerifier(file, check.id, { run: id, tries: (check.verifier?.tries ?? 0) + 1 }));
+  }
+}
+
+/** Queue one check run, or log why not. Returns whether it was queued. */
+function queueRun(ctx: PoolContext, run: Pick<WriterRun, "id" | "request" | "mode" | "checks">): boolean {
+  try {
+    update(ctx, (queue) => queueWriter(queue, { ...run, placement: "auto", form: {}, model: VERIFIER_MODEL, effort: VERIFIER_EFFORT }, ctx.now()));
+    return true;
+  } catch (err) {
+    log(`the After-merge check run ${run.id} could not be queued: ${messageOf(err)}`);
+    return false;
+  }
+}
+
+/** A run id no other run on the board holds: the prefix, the time and the first counter that is free. */
+function freshId(ctx: PoolContext, prefix: string): string {
+  const taken = new Set((ctx.store.get().writers ?? []).map(({ id }) => id));
+  for (let counter = 0; ; counter += 1) {
+    const id = `${prefix}${ctx.now().toString(36)}${counter}`;
+    if (!taken.has(id)) return id;
+  }
+}
+
+/** The checks still on the retired runner: the migration pass that re-reads them, {@link MIGRATION_BATCH} at a time, or an agent once {@link MAX_RUN_TRIES} passes are spent. */
+function queueMigration(ctx: PoolContext, path: string): void {
+  const stale = unmigratedChecks(loadChecks(path));
+  const inFlight = new Set(unfinishedCheckRuns(ctx).filter((run) => run.mode === "migrate").flatMap((run) => run.checks ?? []));
+  const idle = stale.filter((check) => !inFlight.has(check.id));
+  const spent = idle.filter((check) => (check.migrating?.tries ?? 0) >= MAX_RUN_TRIES).map(({ id }) => id);
+  if (spent.length > 0) changeChecks(path, (file) => giveToAgent(file, spent, ctx.now()));
+  const waiting = idle.filter((check) => (check.migrating?.tries ?? 0) < MAX_RUN_TRIES);
+  for (let from = 0; from < waiting.length && unfinishedCheckRuns(ctx).length < MAX_BOARD_CHECK_RUNS; from += MIGRATION_BATCH) {
+    const batch = waiting.slice(from, from + MIGRATION_BATCH).map(({ id }) => id);
+    if (!queueRun(ctx, { id: freshId(ctx, "c"), request: migrationRequest(batch), mode: "migrate", checks: batch })) continue;
+    changeChecks(path, (file) => ({ checks: { ...file.checks, ...Object.fromEntries(batch.flatMap((each) => (file.checks[each] === undefined ? [] : [[each, { ...file.checks[each], migrating: { tries: (file.checks[each].migrating?.tries ?? 0) + 1 } }]]))) } }));
+  }
+}
+
+/** A verifier run that ended with no result: the check is given to another run, and after {@link MAX_RUN_TRIES} runs it is closed failed, saying how the last ended. */
+function settleEndedVerifiers(ctx: PoolContext, path: string): void {
+  const live = (id: string): boolean => unfinishedCheckRuns(ctx).some((run) => run.id === id);
+  const ended = Object.values(loadChecks(path).checks).filter((check) => check.state === "open" && check.runner === "agent" && check.verifier?.run != null && !live(check.verifier.run));
+  for (const check of ended) {
+    const tries = (check.verifier?.tries ?? 0) - (boardEnded(ctx, check) ? 1 : 0);
+    if (tries < MAX_RUN_TRIES) changeChecks(path, (file) => withVerifier(file, check.id, { run: null, tries }));
+    else changeChecks(path, (file) => closeResult({ ...file, checks: { ...file.checks, [check.id]: { ...file.checks[check.id], verifier: { run: check.verifier?.run ?? null, tries } } } }, check, endedWith(ctx, check), ctx.now()));
+  }
+}
+
+/** What a verifier run that ended without closing its check is told as: its failure, or that it was gone. */
+function endedWith(ctx: PoolContext, check: CheckRecord): string {
+  const run = (ctx.store.get().writers ?? []).find((each) => each.id === check.verifier?.run);
+  return run?.failure ?? (run === undefined ? "its run is no longer on the board" : "it wrote no result");
+}
+
+/** Whether the verifier run of `check` ended for the board's own reasons, which are no try of the check's: it never got an agent, an update stopped it, or the pool restarted under it. */
+function boardEnded(ctx: PoolContext, check: CheckRecord): boolean {
+  const run = (ctx.store.get().writers ?? []).find((each) => each.id === check.verifier?.run);
+  return run !== undefined && (run.workspace === undefined || /^(stopped for the update|the pool restarted)/.test(run.failure ?? ""));
 }
 
 /** How long a finished check run stays on the queue before the sweep dismisses it: its result is on its check, and the board keeps no list of them. */

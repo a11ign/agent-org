@@ -30,6 +30,12 @@ export type MessagingContext = Readonly<{
 /** A messaging plugin the project names that cannot run here: not a bundled plugin of this checkout, or one the loader refuses. */
 export class MessagingPluginRefusal extends Error {}
 
+/** The provider that also listens (`listen`, messaging contract 1.1), for the listener: it reads the token and the chairman's chat id, and not the announcements channel, since a listener never announces. */
+export async function messagingListener(config: MessagingOn, context: MessagingContext = {}): Promise<MessagingProvider> {
+  const { module } = await loadMessagingModule(config.provider, context);
+  return module.create(pluginSettingsOf({ ...config, announcementsFile: null }, { conversation: true }), messagingPluginDeps(context)) as MessagingProvider;
+}
+
 /** The plugin a configuration names, and its module: REFUSED by name when it is not a bundled plugin. */
 export async function loadMessagingModule(provider: string, { catalog = defaultCatalog(), importModule }: Pick<MessagingContext, "catalog" | "importModule"> = {}): Promise<Readonly<{ plugin: CatalogPlugin; module: PluginModule }>> {
   const plugin = pluginNamed(catalog, provider);
@@ -54,21 +60,6 @@ export function messagingPluginDeps({ fetch: fetchImpl, sleep, log, env = proces
   return { ...base, fetch: fetchImpl ?? base.fetch, log: log ?? base.log, messaging: messagingHelpers(sleep) };
 }
 
-/**
- * The provider for a configuration that is on, built by the plugin it names: the token, the chairman's chat id and, when `announcementsFile` is declared, the channel's are read HERE, at the
- * moment of building.
- */
-export async function messagingProvider(config: MessagingOn, context: MessagingContext = {}): Promise<MessagingProvider> {
-  const { module } = await loadMessagingModule(config.provider, context);
-  return module.create(pluginSettingsOf(config), messagingPluginDeps(context)) as MessagingProvider;
-}
-
-/** The provider that also listens (`listen`, messaging contract 1.1), for the listener: it reads the token and the chairman's chat id, and not the announcements channel, since a listener never announces. */
-export async function messagingListener(config: MessagingOn, context: MessagingContext = {}): Promise<MessagingProvider> {
-  const { module } = await loadMessagingModule(config.provider, context);
-  return module.create(pluginSettingsOf({ ...config, announcementsFile: null }, { conversation: true }), messagingPluginDeps(context)) as MessagingProvider;
-}
-
 /** How a command builds the provider its configuration names: what `providers[config.provider]` was. */
 export type ProviderFactory = (config: MessagingOn, context?: Readonly<{ fetch?: typeof fetch; log?: (line: string) => void }>) => Promise<MessagingProvider>;
 
@@ -78,4 +69,13 @@ export type ProviderFactory = (config: MessagingOn, context?: Readonly<{ fetch?:
  */
 export function pluginProviders({ announcements = true }: Readonly<{ announcements?: boolean }> = {}): Record<string, ProviderFactory> {
   return Object.fromEntries(knownProviders().map((name): [string, ProviderFactory] => [name, (config, context = {}) => messagingProvider(announcements ? config : { ...config, announcementsFile: null }, context)]));
+}
+
+/**
+ * The provider for a configuration that is on, built by the plugin it names: the token, the chairman's chat id and, when `announcementsFile` is declared, the channel's are read HERE, at the
+ * moment of building.
+ */
+export async function messagingProvider(config: MessagingOn, context: MessagingContext = {}): Promise<MessagingProvider> {
+  const { module } = await loadMessagingModule(config.provider, context);
+  return module.create(pluginSettingsOf(config), messagingPluginDeps(context)) as MessagingProvider;
 }

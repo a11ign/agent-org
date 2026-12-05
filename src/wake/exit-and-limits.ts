@@ -52,36 +52,8 @@ export function blockedSessions(agents: { label: string; status: string; }[]): s
 
 // --- #2256: A SESSION OUT OF ALLOWANCE CANNOT ANSWER, SO A PROMPT SENT TO IT IS NOT A DELIVERY ---
 
-/** @returns the transcript, wherever its project directory is */
-export function transcriptOf(sessionId: string, home: string): string | null {
-  const root = join(home, ".claude", "projects");
-  for (const dir of readdirSync(root)) {
-    const candidate = join(root, dir, `${sessionId}.jsonl`);
-    if (existsSync(candidate)) return candidate;
-  }
-  return null;
-}
-
 /** herdr's own id for a claude session is the transcript's file name; nothing else is let into a path. */
 export const SESSION_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
-
-/**
- * Whether a session can answer a prompt now. THREE STATES, and they never share a value: `limited` (its last word is
- * a limit message whose reset has not come), `clear`, and `unknown` (could not ask: herdr, the file or the JSON said
- * no). `unknown` is NOT `clear` here -- {@link unavailableReason} collapses them on purpose, and says why.
- *
- * READ FROM THE TRANSCRIPT, not the pane: it is the only place the message has a TIME (see {@link limitResetAt}), and
- * a session whose allowance has since come back still shows the old message on screen until something is typed to
- * it -- which is exactly what a refusal would be withholding. A session that answered anything after the message has
- * that answer last, so it reads `clear` with no clock at all.
- */
-export function sessionAllowance(label: string, { run = defaultRun, home = homedir(), now = Date.now() }: { run?: (args: string[]) => string; home?: string; now?: number; } = {}): { state: "limited"; until: number; text: string; } | { state: "clear"; } | { state: "unknown"; why: string; } {
-  try {
-    return allowanceOf(JSON.parse(run(["--session", "org", "agent", "get", herdrAgentName(label)]))?.result?.agent, home, now);
-  } catch (err: any) {
-    return { state: "unknown", why: firstLine(err) };
-  }
-}
 
 /**
  * @param agent what `herdr agent get` says of the session
@@ -113,6 +85,16 @@ function lastSaidBy(sessionId: string, home: string): { text: string; at: number
   return said?.role === "assistant" ? { text: said.text.trim(), at: said.at } : null;
 }
 
+/** @returns the transcript, wherever its project directory is */
+export function transcriptOf(sessionId: string, home: string): string | null {
+  const root = join(home, ".claude", "projects");
+  for (const dir of readdirSync(root)) {
+    const candidate = join(root, dir, `${sessionId}.jsonl`);
+    if (existsSync(candidate)) return candidate;
+  }
+  return null;
+}
+
 /**
  * The reason a session is not to be sent a prompt because it is out of allowance, or `null`.
  *
@@ -129,19 +111,21 @@ export function unavailableReason(label: string, deps?: Parameters<typeof sessio
 }
 
 /**
- * agent-org#1307: THE ACCOUNT'S PAUSE FOR THIS TICK, or `null`. ONE Claude seat that shows the allowance message is the account limited, because every
- * Claude seat draws on the one allowance. Flag read OFF: `null`, and nothing is read beyond the flag. Flag UNKNOWN (its state cannot be read) is not off:
- * the record decides, and an unreadable record holds (see {@link tickAccountLimit}). A change is said once (stdout) and logged (ndjson); nothing is said
- * on a tick that changes nothing.
+ * Whether a session can answer a prompt now. THREE STATES, and they never share a value: `limited` (its last word is
+ * a limit message whose reset has not come), `clear`, and `unknown` (could not ask: herdr, the file or the JSON said
+ * no). `unknown` is NOT `clear` here -- {@link unavailableReason} collapses them on purpose, and says why.
+ *
+ * READ FROM THE TRANSCRIPT, not the pane: it is the only place the message has a TIME (see {@link limitResetAt}), and
+ * a session whose allowance has since come back still shows the old message on screen until something is typed to
+ * it -- which is exactly what a refusal would be withholding. A session that answered anything after the message has
+ * that answer last, so it reads `clear` with no clock at all.
  */
-export function accountPauseTick(labels: readonly string[], { now = Date.now(), run, home, dir = REVIEWER_STATE_DIR, state,
-  say = (line: string) => process.stdout.write(`${line}\n`) }: LimitTickDeps = {}): AccountLimit | null {
-  if (accountLimitFlag(dir, state) === "off") return null;
-  const seen = labels.map((label) => {
-    const allowance = sessionAllowance(label, { now, run, home });
-    return allowance.state === "limited" ? { limitedUntil: allowance.until, seenOn: label, text: allowance.text } : null;
-  }).find((limit) => limit !== null) ?? null;
-  return tickAccountLimit(seen, now, say, dir, home);
+export function sessionAllowance(label: string, { run = defaultRun, home = homedir(), now = Date.now() }: { run?: (args: string[]) => string; home?: string; now?: number; } = {}): { state: "limited"; until: number; text: string; } | { state: "clear"; } | { state: "unknown"; why: string; } {
+  try {
+    return allowanceOf(JSON.parse(run(["--session", "org", "agent", "get", herdrAgentName(label)]))?.result?.agent, home, now);
+  } catch (err: any) {
+    return { state: "unknown", why: firstLine(err) };
+  }
 }
 
 /** What the limit tick reads and writes, each defaulted to the production read. A test gives its own herdr, home, state directory and flag state. */
@@ -155,6 +139,22 @@ export function limitMenuTick(agents: readonly { label: string; status: string; 
   const pause = accountPauseTick(agents.map((a) => a.label), deps);
   if (pause === null) freeLimitMenuSeats(agents, deps);
   return pause;
+}
+
+/**
+ * agent-org#1307: THE ACCOUNT'S PAUSE FOR THIS TICK, or `null`. ONE Claude seat that shows the allowance message is the account limited, because every
+ * Claude seat draws on the one allowance. Flag read OFF: `null`, and nothing is read beyond the flag. Flag UNKNOWN (its state cannot be read) is not off:
+ * the record decides, and an unreadable record holds (see {@link tickAccountLimit}). A change is said once (stdout) and logged (ndjson); nothing is said
+ * on a tick that changes nothing.
+ */
+export function accountPauseTick(labels: readonly string[], { now = Date.now(), run, home, dir = REVIEWER_STATE_DIR, state,
+  say = (line: string) => process.stdout.write(`${line}\n`) }: LimitTickDeps = {}): AccountLimit | null {
+  if (accountLimitFlag(dir, state) === "off") return null;
+  const seen = labels.map((label) => {
+    const allowance = sessionAllowance(label, { now, run, home });
+    return allowance.state === "limited" ? { limitedUntil: allowance.until, seenOn: label, text: allowance.text } : null;
+  }).find((limit) => limit !== null) ?? null;
+  return tickAccountLimit(seen, now, say, dir, home);
 }
 
 /**
@@ -217,6 +217,27 @@ export const guardedGh = (args: string[]) => {
 /** `readAgents` moved to `./herdr-agents.ts` (#2747); imported above and re-exported below. */
 
 /**
+ * `route`, WITH THE ORDER'S OWN WAY OUT WHEN ITS SESSION CANNOT BE WOKEN (#2356).
+ *
+ * `trunk-red` is addressed to the session that merged the red -- it holds the context -- but a red `main`
+ * is not worth waiting on that session: it may be gone (a spare instance ends with its row), busy, or
+ * blocked, and every other order that finds its session unwakeable simply waits for the next tick. An order
+ * carrying `fallback` names WHERE ELSE it may go, and only a refusal from the first choice reaches it, so
+ * a session that CAN be woken is never bypassed. The refusal reported when both fail names both.
+ *
+ * `fallbackOnlyIfAbsent` NARROWS "refused" to "no workspace carries the label" (#3078): a `pr-checks-failing` owner that is merely
+ * WORKING is mid-turn on its own pull request and must not be bypassed, because the fallback's prompt says the owner is gone.
+ */
+export function routeWithFallback(order: { session: string; fallback?: string; fallbackOnlyIfAbsent?: boolean; }, agents: { label: string; status: string; }[], roster: string[], ineligibleReason?: (label: string) => string | null): { label: string; } | { refusal: string; } {
+  const first = route(order.session, agents, roster, ineligibleReason);
+  if (!("refusal" in first) || typeof order.fallback !== "string") return first;
+  if (order.fallbackOnlyIfAbsent === true && agents.some((a) => a.label === order.session)) return first;
+  const second = route(order.fallback, agents, roster, ineligibleReason);
+  if (!("refusal" in second)) return second;
+  return { refusal: `${first.refusal}; and the fallback "${order.fallback}": ${second.refusal}` };
+}
+
+/**
  * Which concrete session takes this order, or `null` when none can.
  *
  * `work-gate` addresses engineers as a POOL (`"engineers"`), because whether a ROW is yours is
@@ -266,27 +287,6 @@ export function route(session: string, agents: { label: string; status: string; 
 }
 
 /**
- * `route`, WITH THE ORDER'S OWN WAY OUT WHEN ITS SESSION CANNOT BE WOKEN (#2356).
- *
- * `trunk-red` is addressed to the session that merged the red -- it holds the context -- but a red `main`
- * is not worth waiting on that session: it may be gone (a spare instance ends with its row), busy, or
- * blocked, and every other order that finds its session unwakeable simply waits for the next tick. An order
- * carrying `fallback` names WHERE ELSE it may go, and only a refusal from the first choice reaches it, so
- * a session that CAN be woken is never bypassed. The refusal reported when both fail names both.
- *
- * `fallbackOnlyIfAbsent` NARROWS "refused" to "no workspace carries the label" (#3078): a `pr-checks-failing` owner that is merely
- * WORKING is mid-turn on its own pull request and must not be bypassed, because the fallback's prompt says the owner is gone.
- */
-export function routeWithFallback(order: { session: string; fallback?: string; fallbackOnlyIfAbsent?: boolean; }, agents: { label: string; status: string; }[], roster: string[], ineligibleReason?: (label: string) => string | null): { label: string; } | { refusal: string; } {
-  const first = route(order.session, agents, roster, ineligibleReason);
-  if (!("refusal" in first) || typeof order.fallback !== "string") return first;
-  if (order.fallbackOnlyIfAbsent === true && agents.some((a) => a.label === order.session)) return first;
-  const second = route(order.fallback, agents, roster, ineligibleReason);
-  if (!("refusal" in second)) return second;
-  return { refusal: `${first.refusal}; and the fallback "${order.fallback}": ${second.refusal}` };
-}
-
-/**
  * #3465: A FINISHING ORDER DEFERRED PAST {@link BUSY_SEAT_DEFERRAL_MS} (OR ADDRESSED TO A SEAT THAT HAS ENDED) GOES TO A FREE ENGINEER, WHERE ITS CAUSE ALLOWS. PURE; the clock and the roster are inputs.
  *
  * #3448 bounded the wait and REPORTED it, so an order a busy `product-manager` could not take was told to `ceo`, who re-laned it by hand. Re-laning is safe only for
@@ -315,25 +315,6 @@ export function relaneTarget(order: { session: string; causeKey: string; prompt:
   if ("refusal" in free) return free;
   const why = ended ? `"${order.session}" has ended` : `"${order.session}" has been busy for ${Math.round((now - (since ?? now)) / 60_000)} minutes (the bound is ${ORDER_STALL_MINUTES})`;
   return { label: free.label, order: { prompt: `RE-LANED TO YOU: ${why} and this is a finishing act any session can carry out.\n\n${order.prompt}` } };
-}
-
-/**
- * B2's verdict on one session, SHORT enough to sit in a `seen` list -- or `null` when B2 would let it claim.
- *
- * THE DECIDER IS `inBuildReason` ITSELF, called rather than restated: a copy of B2's clauses here would go
- * stale the next time one is added, which is how #2126 came to sit beside #989 in the first place. The two
- * predicates below only NAME what it already refused for, and both arms are named because a `seen` string
- * built for one would report the other as eligible (`worker-tooling` was refused for holding a row in
- * build, `worker-judge` for a review).
- *
- * @param rows every row the session holds
- */
-export function b2Verdict(rows: import("../row-claim/own-pr-health-rule.ts").RowFacts[]): string | null {
-  if (inBuildReason(rows) === null) return null;
-  const building = rows.find(isInBuild);
-  if (building) return `holds #${building.number} in build`;
-  const review = rows.map((row) => unansweredRefusal(row)).find((found) => found !== null);
-  return review ? `CHANGES_REQUESTED on #${review.number}` : "refused by B2";
 }
 
 /**
@@ -390,6 +371,25 @@ export function engineerEligibility({ lookup = lookupHeldRows, drained = [], spa
     if (rows !== null && spare(label) && rows.length > 0) return remember(memo, label, spentSeen(rows.map((r) => r.number)));
     return remember(memo, label, rows === null ? null : b2Verdict(rows));
   };
+}
+
+/**
+ * B2's verdict on one session, SHORT enough to sit in a `seen` list -- or `null` when B2 would let it claim.
+ *
+ * THE DECIDER IS `inBuildReason` ITSELF, called rather than restated: a copy of B2's clauses here would go
+ * stale the next time one is added, which is how #2126 came to sit beside #989 in the first place. The two
+ * predicates below only NAME what it already refused for, and both arms are named because a `seen` string
+ * built for one would report the other as eligible (`worker-tooling` was refused for holding a row in
+ * build, `worker-judge` for a review).
+ *
+ * @param rows every row the session holds
+ */
+export function b2Verdict(rows: import("../row-claim/own-pr-health-rule.ts").RowFacts[]): string | null {
+  if (inBuildReason(rows) === null) return null;
+  const building = rows.find(isInBuild);
+  if (building) return `holds #${building.number} in build`;
+  const review = rows.map((row) => unansweredRefusal(row)).find((found) => found !== null);
+  return review ? `CHANGES_REQUESTED on #${review.number}` : "refused by B2";
 }
 
 export function remember(memo: Map<string, string | null>, label: string, verdict: string | null): string | null {
@@ -469,14 +469,6 @@ export function withSpareInstances(roster: string[], agents: { label: string; }[
 }
 
 /**
- * The code repository a KEY names in the project's declaration, or `null` for a key it does not declare -- which the caller
- * reads as "cannot tell", never as the primary's repository.
- */
-export function codeRepositoryOf(key: string): string | null {
-  return key === "" ? REPO : scopesOf([homeProjectDeclaration()]).find((scope) => scope.key === key)?.code?.repo ?? null;
-}
-
-/**
  * HOW LONG A BUSY SEAT MAY KEEP AN ORDER WAITING BEFORE THE ORDER IS "NOWHERE TO GO" AFTER ALL: {@link ORDER_STALL_MINUTES}, FIFTEEN (#3448; it was an hour, #3029).
  *
  * THE NUMBER AND ITS MEASUREMENT LIVE WITH THE SIGNAL THAT SHARES THEM (`org-health.ts`), so a deferred order and a standing seat's queue cannot be given two
@@ -518,6 +510,14 @@ export function redPullRequestOf(order: Pick<Enrichable, "cause" | "causeKey">):
   const key = (match?.[1] ?? "").replace(/#$/, "");
   const repo = match === null ? null : codeRepositoryOf(key);
   return match === null || repo === null ? null : { key, repo, number: Number(match[2]), head8: match[3], refail: match[4] !== undefined };
+}
+
+/**
+ * The code repository a KEY names in the project's declaration, or `null` for a key it does not declare -- which the caller
+ * reads as "cannot tell", never as the primary's repository.
+ */
+export function codeRepositoryOf(key: string): string | null {
+  return key === "" ? REPO : scopesOf([homeProjectDeclaration()]).find((scope) => scope.key === key)?.code?.repo ?? null;
 }
 
 /**

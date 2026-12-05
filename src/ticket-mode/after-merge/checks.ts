@@ -174,14 +174,6 @@ const refused = (status: 400 | 404 | 409, error: string): Transition => ({ ok: f
 /** The words of who closed a check, as the ticket's comment and a refusal say them. */
 const CLOSER_WORDS: Readonly<Record<Closer, string>> = { board: "the board", agent: "a verifier run", session: "the person's session", person: "a person" };
 
-/** Why one line of evidence is refused, or null when it is one line of 1 to {@link EVIDENCE_CHARS} characters. PURE. */
-export function evidenceRefusal(evidence: string): string | null {
-  const trimmed = evidence.trim();
-  if (trimmed === "") return "evidence must say, in one line, what was seen";
-  if (/[\r\n]/.test(trimmed)) return "evidence must be one line";
-  return trimmed.length > EVIDENCE_CHARS ? `evidence must be at most ${EVIDENCE_CHARS} characters` : null;
-}
-
 /** Close an open check with its result and evidence. A check closed already is refused (409), naming how it closed, and so is a check the file does not hold (404). PURE. */
 export function closeCheck(file: ChecksFile, id: string, { result, evidence, by }: CloseRequest, now: number): Transition {
   const check = file.checks[id];
@@ -191,6 +183,14 @@ export function closeCheck(file: ChecksFile, id: string, { result, evidence, by 
   if (refusal !== null) return refused(400, refusal);
   const closed: CheckRecord = { ...check, state: result, result: evidence.trim(), closedBy: by, closedAt: now };
   return { ok: true, file: { checks: { ...file.checks, [id]: closed } }, check: closed };
+}
+
+/** Why one line of evidence is refused, or null when it is one line of 1 to {@link EVIDENCE_CHARS} characters. PURE. */
+export function evidenceRefusal(evidence: string): string | null {
+  const trimmed = evidence.trim();
+  if (trimmed === "") return "evidence must say, in one line, what was seen";
+  if (/[\r\n]/.test(trimmed)) return "evidence must be one line";
+  return trimmed.length > EVIDENCE_CHARS ? `evidence must be at most ${EVIDENCE_CHARS} characters` : null;
 }
 
 /** Record a failed check's follow-up: the writer request it was filed by, or null for none. Only a failed check whose follow-up is undecided takes one. PURE. */
@@ -211,16 +211,16 @@ export function followUpText(check: Pick<CheckRecord, "key" | "line" | "result">
 /** The closed checks whose close is still to be posted on the ticket. PURE. */
 export const unpostedChecks = (file: ChecksFile): CheckRecord[] => Object.values(file.checks).filter((check) => check.state !== "open" && check.posted === undefined);
 
-/** The file with `id`'s `posted` mark set to `posted`, or removed when it is undefined. */
-function withPosted(file: ChecksFile, id: string, posted: boolean | undefined): ChecksFile {
-  const { posted: _before, ...check } = file.checks[id];
-  return { checks: { ...file.checks, [id]: posted === undefined ? check : { ...check, posted } } };
-}
-
 /** Claim a closed check's post: marked posted when it is still to be posted, so a sweep beside this one leaves it. Returns `file` itself when it is not to be posted (any more). PURE. */
 export function claimPost(file: ChecksFile, id: string): ChecksFile {
   const check = file.checks[id];
   return check === undefined || check.state === "open" || check.posted !== undefined ? file : withPosted(file, id, true);
+}
+
+/** The file with `id`'s `posted` mark set to `posted`, or removed when it is undefined. */
+function withPosted(file: ChecksFile, id: string, posted: boolean | undefined): ChecksFile {
+  const { posted: _before, ...check } = file.checks[id];
+  return { checks: { ...file.checks, [id]: posted === undefined ? check : { ...check, posted } } };
 }
 
 /** Release a claimed post that failed, so the next sweep tries it again. PURE. */

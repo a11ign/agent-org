@@ -42,28 +42,33 @@ const resultReply = (id: unknown, result: unknown): Reply => ({ jsonrpc: "2.0", 
 
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 
-/** The version `initialize` answers: the client's own when this server speaks it, else the newest. PURE. */
-export function negotiatedVersion(asked: unknown): string {
-  return (PROTOCOL_VERSIONS as readonly unknown[]).includes(asked) ? (asked as string) : PROTOCOL_VERSIONS[0];
-}
-
-/** `run`, with anything it throws answered as a refusal in the thrown sentence: a board's refusal, an argument's, or why the board was not reached. Every tool is called through it. */
-export async function answerOrRefusal(run: () => Promise<ToolAnswer>): Promise<ToolAnswer> {
-  try {
-    return await run();
-  } catch (error) {
-    return { text: String((error as Error)?.message ?? error), isError: true };
-  }
-}
-
-/** The answer to `tools/call`: the tool's text as MCP content. */
-async function callTool(tool: Tool, args: Readonly<Record<string, unknown>>): Promise<Reply> {
-  const answer = await answerOrRefusal(() => tool.call(args));
-  return { content: [{ type: "text", text: answer.text }], isError: answer.isError === true };
-}
-
 /** The tool list as `tools/list` answers it. PURE. */
 const listed = (tools: readonly Tool[]) => ({ tools: tools.map(({ name, title, description, inputSchema, annotations }) => ({ name, title, description, inputSchema, ...(annotations ? { annotations } : {}) })) });
+
+/** Serve `tools` on `input` and `output` until `input` ends. Each request is answered as it is read; replies may come back out of order, as JSON-RPC allows, matched by `id`. */
+export async function serveStdio({ input, output, tools, info }: Readonly<{ input: Readable; output: Writable; tools: readonly Tool[]; info: ServerInfo }>): Promise<void> {
+  // The replies still under way: each leaves the set as it is written, so a long session holds only the calls in flight.
+  const pending = new Set<Promise<void>>();
+  for await (const line of createInterface({ input, crlfDelay: Infinity })) {
+    const replied: Promise<void> = replyToLine(line, tools, info).then((reply) => {
+      if (reply !== null) output.write(`${JSON.stringify(reply)}\n`);
+    }).finally(() => pending.delete(replied));
+    pending.add(replied);
+  }
+  await Promise.all(pending);
+}
+
+/** The reply to one line read from stdin: a line that is not JSON is a parse error, a blank line nothing. */
+async function replyToLine(line: string, tools: readonly Tool[], info: ServerInfo): Promise<Reply | null> {
+  if (line.trim() === "") return null;
+  let message: unknown;
+  try {
+    message = JSON.parse(line);
+  } catch {
+    return errorReply(null, PARSE_ERROR, "a line that is not JSON");
+  }
+  return replyTo(message, tools, info);
+}
 
 /** The reply to one request, or null for a notification, which is never answered. */
 export async function replyTo(message: unknown, tools: readonly Tool[], info: ServerInfo): Promise<Reply | null> {
@@ -80,27 +85,22 @@ export async function replyTo(message: unknown, tools: readonly Tool[], info: Se
   return resultReply(id, await callTool(tool, isObject(params.arguments) ? params.arguments : {}));
 }
 
-/** The reply to one line read from stdin: a line that is not JSON is a parse error, a blank line nothing. */
-async function replyToLine(line: string, tools: readonly Tool[], info: ServerInfo): Promise<Reply | null> {
-  if (line.trim() === "") return null;
-  let message: unknown;
-  try {
-    message = JSON.parse(line);
-  } catch {
-    return errorReply(null, PARSE_ERROR, "a line that is not JSON");
-  }
-  return replyTo(message, tools, info);
+/** The answer to `tools/call`: the tool's text as MCP content. */
+async function callTool(tool: Tool, args: Readonly<Record<string, unknown>>): Promise<Reply> {
+  const answer = await answerOrRefusal(() => tool.call(args));
+  return { content: [{ type: "text", text: answer.text }], isError: answer.isError === true };
 }
 
-/** Serve `tools` on `input` and `output` until `input` ends. Each request is answered as it is read; replies may come back out of order, as JSON-RPC allows, matched by `id`. */
-export async function serveStdio({ input, output, tools, info }: Readonly<{ input: Readable; output: Writable; tools: readonly Tool[]; info: ServerInfo }>): Promise<void> {
-  // The replies still under way: each leaves the set as it is written, so a long session holds only the calls in flight.
-  const pending = new Set<Promise<void>>();
-  for await (const line of createInterface({ input, crlfDelay: Infinity })) {
-    const replied: Promise<void> = replyToLine(line, tools, info).then((reply) => {
-      if (reply !== null) output.write(`${JSON.stringify(reply)}\n`);
-    }).finally(() => pending.delete(replied));
-    pending.add(replied);
+/** `run`, with anything it throws answered as a refusal in the thrown sentence: a board's refusal, an argument's, or why the board was not reached. Every tool is called through it. */
+export async function answerOrRefusal(run: () => Promise<ToolAnswer>): Promise<ToolAnswer> {
+  try {
+    return await run();
+  } catch (error) {
+    return { text: String((error as Error)?.message ?? error), isError: true };
   }
-  await Promise.all(pending);
+}
+
+/** The version `initialize` answers: the client's own when this server speaks it, else the newest. PURE. */
+export function negotiatedVersion(asked: unknown): string {
+  return (PROTOCOL_VERSIONS as readonly unknown[]).includes(asked) ? (asked as string) : PROTOCOL_VERSIONS[0];
 }

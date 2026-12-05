@@ -26,13 +26,25 @@ export type HeaderControls = Readonly<{
   actions: readonly HeaderAction[]; terminalHref: string | null; followTerminal: (event: MouseEvent) => void; busy: boolean; disabled: boolean; onPress: (verb: RunAction) => void; publish: PublishControl | null;
 }>;
 
-/** Publish, which posts this run's pull requests to the channel and merges nothing: enabled while a person can publish the run, disabled while the publish run is already posting it. */
-function PublishButton({ control, held }: Readonly<{ control: PublishControl; held: boolean }>) {
-  const posting = control.state === "publishing";
+/** The header: the board's icon, the ticket's title, the status, the timing and when it started, and the buttons. */
+export function RunHeader({ entry, queue, board, now, controls }: Readonly<{ entry: RunEntry; queue: QueueView; board: RunBoard; now: number; controls: HeaderControls }>) {
+  const { timing, started } = timesOf(entry, now);
+  const drawn = drawnBoardOf(entry, queue, board);
   return (
-    <button type="button" className="ghost run-button run-button-publish" title={posting ? PUBLISHING_TITLE : PUBLISH_TITLE} disabled={held || posting} onClick={control.onPress}>
-      Publish
-    </button>
+    <div className="detail-head">
+      <div className="run-head-icon"><RunIcon board={drawn} name={drawn === board ? undefined : statusWordOf(entry, queue)} /></div>
+      <div className="run-head-title">
+        <h1 className="run-title-text">{entry.ticket.title ? entry.ticket.title : entry.ticket.key}</h1>
+        <div className="run-head-line">
+          <span className={`run-head-status ${STATUS_WORD_TONE[drawn]}`}>{statusWordOf(entry, queue)}</span>
+          <span aria-hidden="true">·</span>
+          <span>{timing}</span>
+          <span aria-hidden="true">·</span>
+          <span>{started}</span>
+        </div>
+      </div>
+      <Buttons {...controls} />
+    </div>
   );
 }
 
@@ -57,24 +69,12 @@ function Buttons({ actions, terminalHref, followTerminal, busy, disabled, onPres
   );
 }
 
-/** The header: the board's icon, the ticket's title, the status, the timing and when it started, and the buttons. */
-export function RunHeader({ entry, queue, board, now, controls }: Readonly<{ entry: RunEntry; queue: QueueView; board: RunBoard; now: number; controls: HeaderControls }>) {
-  const { timing, started } = timesOf(entry, now);
-  const drawn = drawnBoardOf(entry, queue, board);
+/** Publish, which posts this run's pull requests to the channel and merges nothing: enabled while a person can publish the run, disabled while the publish run is already posting it. */
+function PublishButton({ control, held }: Readonly<{ control: PublishControl; held: boolean }>) {
+  const posting = control.state === "publishing";
   return (
-    <div className="detail-head">
-      <div className="run-head-icon"><RunIcon board={drawn} name={drawn === board ? undefined : statusWordOf(entry, queue)} /></div>
-      <div className="run-head-title">
-        <h1 className="run-title-text">{entry.ticket.title ? entry.ticket.title : entry.ticket.key}</h1>
-        <div className="run-head-line">
-          <span className={`run-head-status ${STATUS_WORD_TONE[drawn]}`}>{statusWordOf(entry, queue)}</span>
-          <span aria-hidden="true">·</span>
-          <span>{timing}</span>
-          <span aria-hidden="true">·</span>
-          <span>{started}</span>
-        </div>
-      </div>
-      <Buttons {...controls} />
-    </div>
+    <button type="button" className="ghost run-button run-button-publish" title={posting ? PUBLISHING_TITLE : PUBLISH_TITLE} disabled={held || posting} onClick={control.onPress}>
+      Publish
+    </button>
   );
 }

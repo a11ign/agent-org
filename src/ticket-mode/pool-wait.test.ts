@@ -29,12 +29,6 @@ const flush = () => new Promise<void>((resolve) => setImmediate(resolve));
 /** What the job service says of fleet job `fj-1`: its state, with 4 of 6 pages done unless a test says otherwise. */
 const job = (state: string, over: Record<string, unknown> = {}): string => JSON.stringify({ id: "fj-1", state, progress: { done: 4, total: 6 }, ...over });
 
-/** A tracker that answers where each ticket stands from `types`, and counts what it was asked. */
-function trackerWith(types: Map<string, string>, asked: string[] = []): TicketSource {
-  const fake = createFakeTracker();
-  return { assigned: fake.assigned, read: fake.read, download: fake.download, keywords: fake.keywords, stateTypes: async (keys) => { asked.push(...keys); return new Map(keys.filter((key) => types.has(key)).map((key) => [key, types.get(key)!])); } };
-}
-
 type Options = Readonly<{
   /** What `fleet job status fj-1 --json` prints, asked at every read with the test's clock. */
   fleet?: (now: number) => string;
@@ -45,6 +39,24 @@ type Options = Readonly<{
   /** The deadline the outcome gives. */
   until?: string;
 }>;
+
+/** The deadline the card ends a wait's words with, `, until 16:30`, from the working note the worker's outcome gave (A11-272). */
+const dueOf = (run: Readonly<{ working: () => Parameters<typeof deadlineOf>[0] | undefined }>): string => `, until ${clockOf(deadlineOf(run.working()!))}`;
+
+const ciRun = (over: Partial<CiRun> = {}): CiRun => ({ status: "in_progress", conclusion: null, url: `https://github.com/${REPO}/actions/runs/9`, name: "ci", jobs: { done: 3, total: 5 }, ...over });
+
+/** A code host that holds CI run `a11ign/agent-org#9`, still running unless `over` says otherwise. */
+function hostWithRun(over: Partial<CiRun> = {}) {
+  const codeHost = createFakeCodeHost();
+  codeHost.ciRuns.runs.set(`${REPO}#9`, ciRun(over));
+  return codeHost;
+}
+
+/** The prompts the worker has been sent once the clock has moved on `count` more minutes. */
+async function promptsAfter(run: Awaited<ReturnType<typeof waitingRun>>, count: number): Promise<string[]> {
+  await run.passes(count);
+  return run.prompts();
+}
 
 /** NBF-1 wrote `working` declaring `waitingOn`, and went idle: the board's pool, its fakes and the clock a test moves. */
 async function waitingRun(waitingOn: unknown, { fleet = () => job("running"), fleetJobStatus, codeHost = createFakeCodeHost(), types = new Map(), until }: Options = {}) {
@@ -81,22 +93,10 @@ async function waitingRun(waitingOn: unknown, { fleet = () => job("running"), fl
   return { ...made, pool, codeHost, fleetAsked, refuse, write, prompts, pass, passes, now: () => clock, working: () => made.entry("NBF-1").working, note: () => workingNote(made.entry("NBF-1")), file };
 }
 
-/** The deadline the card ends a wait's words with, `, until 16:30`, from the working note the worker's outcome gave (A11-272). */
-const dueOf = (run: Readonly<{ working: () => Parameters<typeof deadlineOf>[0] | undefined }>): string => `, until ${clockOf(deadlineOf(run.working()!))}`;
-
-const ciRun = (over: Partial<CiRun> = {}): CiRun => ({ status: "in_progress", conclusion: null, url: `https://github.com/${REPO}/actions/runs/9`, name: "ci", jobs: { done: 3, total: 5 }, ...over });
-
-/** A code host that holds CI run `a11ign/agent-org#9`, still running unless `over` says otherwise. */
-function hostWithRun(over: Partial<CiRun> = {}) {
-  const codeHost = createFakeCodeHost();
-  codeHost.ciRuns.runs.set(`${REPO}#9`, ciRun(over));
-  return codeHost;
-}
-
-/** The prompts the worker has been sent once the clock has moved on `count` more minutes. */
-async function promptsAfter(run: Awaited<ReturnType<typeof waitingRun>>, count: number): Promise<string[]> {
-  await run.passes(count);
-  return run.prompts();
+/** A tracker that answers where each ticket stands from `types`, and counts what it was asked. */
+function trackerWith(types: Map<string, string>, asked: string[] = []): TicketSource {
+  const fake = createFakeTracker();
+  return { assigned: fake.assigned, read: fake.read, download: fake.download, keywords: fake.keywords, stateTypes: async (keys) => { asked.push(...keys); return new Map(keys.filter((key) => types.has(key)).map((key) => [key, types.get(key)!])); } };
 }
 
 /** A run waiting on a fleet job that is done, whose first `refusals` wake prompts herdr refuses. */

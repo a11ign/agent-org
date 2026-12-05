@@ -33,18 +33,6 @@ export type WriterOutcome = Readonly<{ kind: "created"; created: readonly string
   /** A migration pass's answers for the After-merge checks it re-read (A11-302). */
   | { kind: "migrated"; entries: readonly MigrationEntry[]; created: readonly string[] }>;
 
-function isObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-/** The keys an outcome names, each a ticket key, or the reason it is not one. PURE. */
-function keysIn(value: unknown): string[] | string {
-  if (value === undefined) return [];
-  if (!Array.isArray(value)) return "its created list is not a list of ticket keys";
-  const bad = value.find((key) => typeof key !== "string" || !TICKET_KEY.test(key));
-  return bad === undefined ? [...value] : `its created list names ${JSON.stringify(bad)}, which is not a ticket key such as A11-12`;
-}
-
 /**
  * A writer run's outcome, from its file's text: `created` with the keys it made, or `needs-human` with the reason and any keys it made before it stopped.
  * Anything else, or text that is not JSON, is the failure the caller shows, named. PURE.
@@ -80,6 +68,18 @@ export function parseWriterOutcome(text: string, mode: WriterMode = "quick"): Wr
       : "its decided outcome names no ticket key, such as A11-12";
   }
   return `it wrote the outcome ${JSON.stringify(outcome.kind)}, which a new-ticket run cannot end on`;
+}
+
+/** The keys an outcome names, each a ticket key, or the reason it is not one. PURE. */
+function keysIn(value: unknown): string[] | string {
+  if (value === undefined) return [];
+  if (!Array.isArray(value)) return "its created list is not a list of ticket keys";
+  const bad = value.find((key) => typeof key !== "string" || !TICKET_KEY.test(key));
+  return bad === undefined ? [...value] : `its created list names ${JSON.stringify(bad)}, which is not a ticket key such as A11-12`;
+}
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 /**
@@ -119,6 +119,17 @@ function textsOf(response: unknown): string[] {
 /** The record's line for a created ticket: its key, as one JSON object on one line. PURE. */
 export const createdLine = (key: string): string => `${JSON.stringify({ identifier: key })}\n`;
 
+/** The keys a writer run's folder records as created: none when nothing was, or null when the record cannot be read. */
+export function readCreatedKeys(dir: string, read: (path: string) => string = (path) => readFileSync(path, "utf8")): string[] | null {
+  const file = join(dir, CREATED_FILE);
+  if (!existsSync(file)) return [];
+  try {
+    return createdKeysOf(read(file));
+  } catch {
+    return null;
+  }
+}
+
 /**
  * The keys a writer run's record names, in the order it made them, or null when the record cannot be read: a record that is missing is no keys, and
  * one the board cannot read names none it can trust. PURE over the text it is given.
@@ -136,15 +147,4 @@ export function createdKeysOf(text: string): string[] | null {
     keys.push(entry.identifier);
   }
   return keys;
-}
-
-/** The keys a writer run's folder records as created: none when nothing was, or null when the record cannot be read. */
-export function readCreatedKeys(dir: string, read: (path: string) => string = (path) => readFileSync(path, "utf8")): string[] | null {
-  const file = join(dir, CREATED_FILE);
-  if (!existsSync(file)) return [];
-  try {
-    return createdKeysOf(read(file));
-  } catch {
-    return null;
-  }
 }

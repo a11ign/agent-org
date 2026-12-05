@@ -44,27 +44,6 @@ export function holdRepository(world: FakeRowsWorld, repo: string, { rows = [], 
   for (const row of rows) world.foreignRows.set(`${repo}#${row.number}`, row);
 }
 
-/** A read refused: the error `world.failures` names for the operation, or for the operation on this repository alone (`<operation> <owner/name>`). */
-function refusal(world: FakeRowsWorld, operation: string, repo: string): void {
-  const refused = world.failures.get(`${operation} ${repo}`) ?? world.failures.get(operation);
-  if (refused !== undefined) throw refused;
-}
-
-/** The pull requests of `repo`: the world's own, or those a test seeded for another repository. A repository the world holds nothing for is a refused read. */
-function pullsOf(world: FakeRowsWorld, repo: string): FakeForeignPull[] {
-  if (isHome(world, repo)) return [...world.pulls.values()];
-  const held = world.reports.health.foreignPulls.get(repo);
-  if (held === undefined) throw new Error(`the fake holds no pull requests of ${repo}`);
-  return held;
-}
-
-/** The rows of `repo`: the world's own, or the foreign rows of that repository. A repository the world holds nothing for is a refused read. */
-function rowsOf(world: FakeRowsWorld, repo: string): FakeRow[] {
-  if (isHome(world, repo)) return [...world.rows.values()];
-  if (!holds(world, repo)) throw new Error(`the fake holds no rows of ${repo}`);
-  return foreignRowsOf(world, repo);
-}
-
 const seeded = <T>(held: T | undefined, what: string): T => {
   if (held === undefined) throw new Error(`the fake holds no ${what}`);
   return held;
@@ -95,7 +74,28 @@ export function healthOperations(world: FakeRowsWorld): Operations {
   };
 }
 
-// --- the reads of other repositories the retro makes through operations that belong to the rows' list reads (A11-160, step 8) -----------------------------------------------------------------------------------
+/** The rows of `repo`: the world's own, or the foreign rows of that repository. A repository the world holds nothing for is a refused read. */
+function rowsOf(world: FakeRowsWorld, repo: string): FakeRow[] {
+  if (isHome(world, repo)) return [...world.rows.values()];
+  if (!holds(world, repo)) throw new Error(`the fake holds no rows of ${repo}`);
+  return foreignRowsOf(world, repo);
+}
+
+/** The pull requests of `repo`: the world's own, or those a test seeded for another repository. A repository the world holds nothing for is a refused read. */
+function pullsOf(world: FakeRowsWorld, repo: string): FakeForeignPull[] {
+  if (isHome(world, repo)) return [...world.pulls.values()];
+  const held = world.reports.health.foreignPulls.get(repo);
+  if (held === undefined) throw new Error(`the fake holds no pull requests of ${repo}`);
+  return held;
+}
+
+/** A read refused: the error `world.failures` names for the operation, or for the operation on this repository alone (`<operation> <owner/name>`). */
+function refusal(world: FakeRowsWorld, operation: string, repo: string): void {
+  const refused = world.failures.get(`${operation} ${repo}`) ?? world.failures.get(operation);
+  if (refused !== undefined) throw refused;
+}
+
+// --- the reads of other repositories the retro makes through operations that belong to the rows' list reads (A11-160, step 8)
 
 /**
  * ASK THE WORLD FOR WHAT THE RETRO READS OF EVERY DECLARED REPOSITORY. `readRowsByLabel`, `readRowsSince` and `readMergedPullRequests` live with the rows' list reads (`code-host-rows.ts`) and answer the world's OWN rows and pull

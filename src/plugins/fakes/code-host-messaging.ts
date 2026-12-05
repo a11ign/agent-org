@@ -28,13 +28,6 @@ export const emptyMessaging = (): FakeMessaging => ({ rest: new Map(), runs: new
 /** Whether `repo` names the world's own repository. */
 const isHome = (world: FakeRowsWorld, repo: string): boolean => ["", "{owner}/{repo}", world.repo].includes(repo);
 
-/** The row `repo#number` of the world, or a foreign row it holds. */
-function rowIn(world: FakeRowsWorld, repo: string, number: number): FakeRow {
-  const row = isHome(world, repo) ? world.rows.get(number) : world.foreignRows.get(`${repo}#${number}`);
-  if (row === undefined) throw new Error(`the fake holds no row ${repo}#${number}`);
-  return row;
-}
-
 const iso = (world: FakeRowsWorld): string => new Date(world.now()).toISOString();
 
 /** What GitHub answers for a document it does not hold. */
@@ -42,42 +35,42 @@ const notFound = (path: string): Error => Object.assign(new Error(`gh: Not Found
 
 const stateOfPull = (pull: FakeRowPull): "open" | "closed" => (pull.merged || pull.closedAt != null ? "closed" : "open");
 
-/** The page `params` ask of `items`, as the REST listings page: `per_page` (30 when absent) and `page` (1 when absent). */
-function pageOf<T>(items: T[], params: URLSearchParams): T[] {
-  const perPage = Number(params.get("per_page") ?? 30);
-  const page = Number(params.get("page") ?? 1);
-  return items.slice((page - 1) * perPage, page * perPage);
-}
-
-/** `repos/o/n/issues?...`: the repository's rows AND its pull requests, as the issues endpoint lists both (a pull request carries `pull_request`), newest number first, filtered by `state` (open when absent) and `labels`. */
-function issuesListing(world: FakeRowsWorld, params: URLSearchParams): unknown[] {
-  const state = params.get("state") ?? "open";
-  const wanted = (params.get("labels") ?? "").split(",").filter((name) => name !== "");
-  const listed = [
-    ...[...world.rows.values()].map((row) => ({ number: row.number, title: row.title, state: row.state.toLowerCase(), labels: row.labels, created_at: row.createdAt, updated_at: row.updatedAt ?? row.createdAt, pull: false })),
-    ...[...world.pulls.values()].map((pull) => ({ number: pull.number, title: pull.title ?? `Pull ${pull.number}`, state: stateOfPull(pull), labels: pull.labels, created_at: pull.createdAt, updated_at: pull.mergedAt ?? pull.closedAt ?? pull.createdAt, pull: true })),
-  ].filter((item) => (state === "all" || item.state === state) && wanted.every((name) => item.labels.includes(name))).sort((a, b) => b.number - a.number);
-  return pageOf(listed, params).map(({ labels, pull, ...item }) => ({ ...item, labels: labels.map((name) => ({ name })), ...(pull ? { pull_request: {} } : {}) }));
-}
-
-/** `repos/o/n/pulls?...`: the repository's pull requests of a `state` (open when absent) against a `base` (any when absent), the most recently updated first. */
-function pullsListing(world: FakeRowsWorld, params: URLSearchParams): unknown[] {
-  const state = params.get("state") ?? "open";
-  const base = params.get("base");
-  const updatedAt = (pull: FakeRowPull): string => pull.mergedAt ?? pull.closedAt ?? pull.createdAt;
-  const listed = [...world.pulls.values()].filter((pull) => (state === "all" || stateOfPull(pull) === state) && (base === null || (pull.baseRefName ?? "main") === base))
-    .sort((a, b) => Date.parse(updatedAt(b)) - Date.parse(updatedAt(a)));
-  return pageOf(listed, params).map((pull) => ({ number: pull.number, state: stateOfPull(pull), merged_at: pull.mergedAt, updated_at: updatedAt(pull), base: { ref: pull.baseRefName ?? "main" }, labels: pull.labels.map((name) => ({ name })) }));
-}
-
-/** The rows of a repository the world holds (the home repository's, or a foreign row's). */
-function rowsOf(world: FakeRowsWorld, repo: string): FakeRow[] {
-  return isHome(world, repo) ? [...world.rows.values()] : [...world.foreignRows.entries()].filter(([key]) => key.startsWith(`${repo}#`)).map(([, row]) => row);
-}
-
 /** One comment the way the comments endpoint gives it. */
 const commentDocument = (repo: string, row: FakeRow, comment: FakeRow["comments"][number]) => ({ id: comment.id, body: comment.body, created_at: comment.createdAt, author_association: comment.association ?? "NONE",
   user: { login: comment.author ?? "" }, html_url: `https://github.com/${repo}/issues/${row.number}#issuecomment-${comment.id}` });
+
+type Operations = Pick<CodeHostRows, "readRowAsync" | "commentOnRowAsync" | "removeLabelAsync" | "addLabelAsync" | "issueCommentsAsync" | "openPullChecksAsync" | "restGetAsync" | "pullReviewDecisionAsync">;
+
+export function messagingOperations(world: FakeRowsWorld): Operations {
+  const comment = (repo: string, number: number, body: string): void => {
+    rowIn(world, repo, number).comments.push({ id: world.nextCommentId++, body, createdAt: iso(world), association: world.reports.messaging.commenterAssociation });
+  };
+  const operations: Operations = {
+    readRowAsync: async ({ repo, number }) => {
+      const row = rowIn(world, repo, number);
+      return { state: row.state.toLowerCase(), labels: [...row.labels], comments: row.comments.map((c) => ({ body: c.body, createdAt: c.createdAt, authorAssociation: c.association ?? "NONE" })) };
+    },
+    commentOnRowAsync: async ({ repo, number, body }) => comment(repo, number, body),
+    removeLabelAsync: async ({ repo, number, label }) => {
+      const row = rowIn(world, repo, number);
+      row.labels = row.labels.filter((existing) => existing !== label);
+    },
+    addLabelAsync: async ({ repo, number, label }) => {
+      const row = rowIn(world, repo, number);
+      if (!row.labels.includes(label)) row.labels.push(label);
+    },
+    issueCommentsAsync: async ({ repo, number }) => rowIn(world, repo, number).comments.map((c) => ({ id: c.id, body: c.body, createdAt: c.createdAt, authorAssociation: c.association ?? "NONE", author: { login: c.author ?? "" } })),
+    openPullChecksAsync: async ({ limit }) => [...world.pulls.values()].filter((pull) => !pull.merged && pull.closedAt == null).slice(0, limit)
+      .map((pull) => ({ number: pull.number, labels: pull.labels.map((name) => ({ name })), ...(pull.rollup === undefined ? {} : { statusCheckRollup: pull.rollup }) })),
+    restGetAsync: async ({ path }) => structuredClone(restDocumentOf(world, path)),
+    pullReviewDecisionAsync: async ({ number }) => {
+      if (!world.pulls.has(number)) throw new Error(`the fake holds no pull request #${number}`);
+      return world.reports.messaging.reviewDecisions.get(number) ?? world.pulls.get(number)!.reviewDecision ?? null;
+    },
+  };
+  // A refused read or write is the world's `failures` (`world.failures.set("restGetAsync", new Error("HTTP 502"))`), which `createFakeRows` applies to every operation by its name.
+  return operations;
+}
 
 /**
  * The REST document the world gives for `path`: what a test seeded for that exact path (query string included) first; else a LISTING of the rows and pull requests (`issues?...`, `pulls?...`), a comment, a row's comments,
@@ -125,37 +118,44 @@ function restDocumentOf(world: FakeRowsWorld, path: string): unknown {
   throw notFound(path);
 }
 
-type Operations = Pick<CodeHostRows, "readRowAsync" | "commentOnRowAsync" | "removeLabelAsync" | "addLabelAsync" | "issueCommentsAsync" | "openPullChecksAsync" | "restGetAsync" | "pullReviewDecisionAsync">;
+/** The page `params` ask of `items`, as the REST listings page: `per_page` (30 when absent) and `page` (1 when absent). */
+function pageOf<T>(items: T[], params: URLSearchParams): T[] {
+  const perPage = Number(params.get("per_page") ?? 30);
+  const page = Number(params.get("page") ?? 1);
+  return items.slice((page - 1) * perPage, page * perPage);
+}
 
-export function messagingOperations(world: FakeRowsWorld): Operations {
-  const comment = (repo: string, number: number, body: string): void => {
-    rowIn(world, repo, number).comments.push({ id: world.nextCommentId++, body, createdAt: iso(world), association: world.reports.messaging.commenterAssociation });
-  };
-  const operations: Operations = {
-    readRowAsync: async ({ repo, number }) => {
-      const row = rowIn(world, repo, number);
-      return { state: row.state.toLowerCase(), labels: [...row.labels], comments: row.comments.map((c) => ({ body: c.body, createdAt: c.createdAt, authorAssociation: c.association ?? "NONE" })) };
-    },
-    commentOnRowAsync: async ({ repo, number, body }) => comment(repo, number, body),
-    removeLabelAsync: async ({ repo, number, label }) => {
-      const row = rowIn(world, repo, number);
-      row.labels = row.labels.filter((existing) => existing !== label);
-    },
-    addLabelAsync: async ({ repo, number, label }) => {
-      const row = rowIn(world, repo, number);
-      if (!row.labels.includes(label)) row.labels.push(label);
-    },
-    issueCommentsAsync: async ({ repo, number }) => rowIn(world, repo, number).comments.map((c) => ({ id: c.id, body: c.body, createdAt: c.createdAt, authorAssociation: c.association ?? "NONE", author: { login: c.author ?? "" } })),
-    openPullChecksAsync: async ({ limit }) => [...world.pulls.values()].filter((pull) => !pull.merged && pull.closedAt == null).slice(0, limit)
-      .map((pull) => ({ number: pull.number, labels: pull.labels.map((name) => ({ name })), ...(pull.rollup === undefined ? {} : { statusCheckRollup: pull.rollup }) })),
-    restGetAsync: async ({ path }) => structuredClone(restDocumentOf(world, path)),
-    pullReviewDecisionAsync: async ({ number }) => {
-      if (!world.pulls.has(number)) throw new Error(`the fake holds no pull request #${number}`);
-      return world.reports.messaging.reviewDecisions.get(number) ?? world.pulls.get(number)!.reviewDecision ?? null;
-    },
-  };
-  // A refused read or write is the world's `failures` (`world.failures.set("restGetAsync", new Error("HTTP 502"))`), which `createFakeRows` applies to every operation by its name.
-  return operations;
+/** `repos/o/n/issues?...`: the repository's rows AND its pull requests, as the issues endpoint lists both (a pull request carries `pull_request`), newest number first, filtered by `state` (open when absent) and `labels`. */
+function issuesListing(world: FakeRowsWorld, params: URLSearchParams): unknown[] {
+  const state = params.get("state") ?? "open";
+  const wanted = (params.get("labels") ?? "").split(",").filter((name) => name !== "");
+  const listed = [
+    ...[...world.rows.values()].map((row) => ({ number: row.number, title: row.title, state: row.state.toLowerCase(), labels: row.labels, created_at: row.createdAt, updated_at: row.updatedAt ?? row.createdAt, pull: false })),
+    ...[...world.pulls.values()].map((pull) => ({ number: pull.number, title: pull.title ?? `Pull ${pull.number}`, state: stateOfPull(pull), labels: pull.labels, created_at: pull.createdAt, updated_at: pull.mergedAt ?? pull.closedAt ?? pull.createdAt, pull: true })),
+  ].filter((item) => (state === "all" || item.state === state) && wanted.every((name) => item.labels.includes(name))).sort((a, b) => b.number - a.number);
+  return pageOf(listed, params).map(({ labels, pull, ...item }) => ({ ...item, labels: labels.map((name) => ({ name })), ...(pull ? { pull_request: {} } : {}) }));
+}
+
+/** `repos/o/n/pulls?...`: the repository's pull requests of a `state` (open when absent) against a `base` (any when absent), the most recently updated first. */
+function pullsListing(world: FakeRowsWorld, params: URLSearchParams): unknown[] {
+  const state = params.get("state") ?? "open";
+  const base = params.get("base");
+  const updatedAt = (pull: FakeRowPull): string => pull.mergedAt ?? pull.closedAt ?? pull.createdAt;
+  const listed = [...world.pulls.values()].filter((pull) => (state === "all" || stateOfPull(pull) === state) && (base === null || (pull.baseRefName ?? "main") === base))
+    .sort((a, b) => Date.parse(updatedAt(b)) - Date.parse(updatedAt(a)));
+  return pageOf(listed, params).map((pull) => ({ number: pull.number, state: stateOfPull(pull), merged_at: pull.mergedAt, updated_at: updatedAt(pull), base: { ref: pull.baseRefName ?? "main" }, labels: pull.labels.map((name) => ({ name })) }));
+}
+
+/** The rows of a repository the world holds (the home repository's, or a foreign row's). */
+function rowsOf(world: FakeRowsWorld, repo: string): FakeRow[] {
+  return isHome(world, repo) ? [...world.rows.values()] : [...world.foreignRows.entries()].filter(([key]) => key.startsWith(`${repo}#`)).map(([, row]) => row);
+}
+
+/** The row `repo#number` of the world, or a foreign row it holds. */
+function rowIn(world: FakeRowsWorld, repo: string, number: number): FakeRow {
+  const row = isHome(world, repo) ? world.rows.get(number) : world.foreignRows.get(`${repo}#${number}`);
+  if (row === undefined) throw new Error(`the fake holds no row ${repo}#${number}`);
+  return row;
 }
 
 /** An open pull request with nothing on it, against `main`, created at `2026-10-01T00:00:00Z`; `over` sets what a test is about (a merge: `merged: true, mergedAt`; the checks: `rollup`; a review: `reviewDecision`). */

@@ -44,19 +44,6 @@ type Outcome = { value: unknown } | { threw: string };
 type Context = ReturnType<typeof makeContext>;
 type Probes = Record<string, Array<(module: Module, ctx: Context) => unknown>>;
 
-/** The closure of `entries` through `localImports`, entries included. */
-function closureOf(entries: string[]): string[] {
-  const seen = new Set<string>();
-  const queue = [...entries];
-  while (queue.length > 0) {
-    const file = queue.pop() as string;
-    if (seen.has(file)) continue;
-    seen.add(file);
-    queue.push(...localImports(file));
-  }
-  return [...seen].sort();
-}
-
 /** The stems of the files in `closure` that sit directly in `lib` and carry a `COPIED FROM` header. */
 function copiedStemsIn(closure: string[], lib: string): string[] {
   return closure
@@ -119,14 +106,6 @@ const GIT_ENV = INSTALLED !== null && (() => {
   ? await import("@a11ign/toolchain/lib/git-env")
   : null;
 
-function outcomeOf(run: () => unknown): Outcome {
-  try {
-    return { value: run() };
-  } catch (error) {
-    return { threw: error instanceof Error ? error.message : String(error) };
-  }
-}
-
 const call = (module: Module, name: string, ...args: unknown[]) => (module[name] as (...a: unknown[]) => unknown)(...args);
 
 /** Runs `run` with `process.env` (and `process.argv` when given) replaced, and puts them back. */
@@ -163,16 +142,9 @@ function refusal(module: Module, known: string[], argv: string[], entryMatches: 
 
 const tidy: string[] = [];
 test.after(() => { for (const dir of tidy) rmSync(dir, { recursive: true, force: true }); });
-function scratch(label: string): string {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), `bootstrap-copies-${label}-`)));
-  tidy.push(dir);
-  return dir;
-}
 
-function put(path: string, text = ""): void {
-  mkdirSync(dirname(path), { recursive: true });
-  writeFileSync(path, text);
-}
+let context: Context | undefined;
+const fixtures = (): Context => (context ??= makeContext());
 
 /** Everything the probes read, built once: the same files are handed to both sides, so a path in an answer is the same path. */
 function makeContext() {
@@ -244,8 +216,16 @@ function makeContext() {
   return { dir, bin, cmd, cmdWithScript, imports, kinds, repo, worktrees };
 }
 
-let context: Context | undefined;
-const fixtures = (): Context => (context ??= makeContext());
+function scratch(label: string): string {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), `bootstrap-copies-${label}-`)));
+  tidy.push(dir);
+  return dir;
+}
+
+function put(path: string, text = ""): void {
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, text);
+}
 
 const KNOWN = ["--role=", "--list", "-v", "--verbose"];
 const ARGVS = [[], ["--list"], ["--role=x", "-v"], ["--lst"], ["--rolee=x", "-q"], ["--", "--list"], ["a", "-e"]];
@@ -411,6 +391,14 @@ function compare(reference: Module, copy: Module, probes: Probes, ctx: Context):
   return differences;
 }
 
+function outcomeOf(run: () => unknown): Outcome {
+  try {
+    return { value: run() };
+  } catch (error) {
+    return { threw: error instanceof Error ? error.message : String(error) };
+  }
+}
+
 const importFile = async (path: string): Promise<Module> => import(pathToFileURL(path).href);
 const toolchainModule = async (stem: string): Promise<Module> => import(`${TOOLCHAIN}/lib/${stem}`);
 const copyModule = async (stem: string): Promise<Module> => importFile(join(LIB, `${stem}.ts`));
@@ -425,6 +413,19 @@ async function alteredCopy(stem: string, edit: (text: string) => string): Promis
     put(join(root, "lib", relative(LIB, file)), file === join(LIB, `${stem}.ts`) ? edit(text) : text);
   }
   return importFile(join(root, "lib", `${stem}.ts`));
+}
+
+/** The closure of `entries` through `localImports`, entries included. */
+function closureOf(entries: string[]): string[] {
+  const seen = new Set<string>();
+  const queue = [...entries];
+  while (queue.length > 0) {
+    const file = queue.pop() as string;
+    if (seen.has(file)) continue;
+    seen.add(file);
+    queue.push(...localImports(file));
+  }
+  return [...seen].sort();
 }
 
 test(`the installed ${TOOLCHAIN} (${VERSION}) satisfies the version package.json declares (${declaredRange()})`, () => {

@@ -37,12 +37,6 @@ export const COMPACTIONS_TOO_MANY = WINDOW_TOO_SMALL_COMPACTIONS;
 /** The most turns one session may take and still be a first pass: the cap a session escalates at (engineer-escalation.ts). */
 export const TURNS_TOO_MANY = ESCALATE_TURNS;
 
-/** Right (`true`), wrong (`false`), or no verdict (`undefined`) for one outcome label. */
-export function verdictOf(outcome: string): boolean | undefined {
-  if (outcome === FIRST_PASS_MERGED) return true;
-  return WRONG_OUTCOMES.has(outcome) ? false : undefined;
-}
-
 /** A routing: one request line, with the outcome labels written for it after, in file order. `at` names the request when it has no `id`. */
 type Routing = { id?: string; at: number; answers: Record<string, unknown>; outcomes: string[] };
 /** A routing that carries a confidence and could not be judged: the name is its `id`, or the request's time when it has none. */
@@ -53,55 +47,6 @@ export type Calibration = { judged: number; floors: Record<string, FloorReading>
 type Sample = { confidence: number; right: boolean };
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
-
-/** The routings of `use` in file order. A request opens one; an outcome line closes nothing, it is added to the routing its `id` last opened. */
-function routingsIn(lines: readonly unknown[], use: string): Routing[] {
-  const routings: Routing[] = [];
-  const open = new Map<string, Routing>();
-  for (const line of lines) {
-    if (!isRecord(line) || line.use !== use) continue;
-    const id = typeof line.id === "string" ? line.id : undefined;
-    if (isRecord(line.answers)) {
-      const routing: Routing = { ...(id === undefined ? {} : { id }), at: typeof line.at === "number" ? line.at : 0, answers: line.answers, outcomes: [] };
-      routings.push(routing);
-      if (id !== undefined) open.set(id, routing);
-    } else if (typeof line.outcome === "string" && id !== undefined) {
-      open.get(id)?.outcomes.push(line.outcome);
-    }
-  }
-  return routings;
-}
-
-/** The last verdict the routing's outcomes give: a later judged outcome is what it led to, and a reuse written after it is not. */
-function verdictOfRouting(outcomes: readonly string[]): boolean | undefined {
-  for (const outcome of [...outcomes].reverse()) {
-    const verdict = verdictOf(outcome);
-    if (verdict !== undefined) return verdict;
-  }
-  return undefined;
-}
-
-function confidenceOf(routing: Routing, question: string): number | undefined {
-  const answer = routing.answers[question];
-  return isRecord(answer) && typeof answer.confidence === "number" ? answer.confidence : undefined;
-}
-
-/** The one reading for a question's judged answers: the lowest floor on the grid that keeps at least {@link MIN_SAMPLE} answers, right at {@link RIGHT_RATE}. */
-function readingFor(samples: readonly Sample[], flat: number): FloorReading {
-  if (samples.length < MIN_SAMPLE) {
-    return { floor: flat, calibrated: false, reason: `${samples.length} judged answers, under the minimum of ${MIN_SAMPLE}: the flat ${flat} stands`, sample: samples.length };
-  }
-  for (const floor of FLOOR_GRID) {
-    const above = samples.filter((s) => s.confidence >= floor);
-    // Higher floors keep fewer answers, so once one is short every higher one is too.
-    if (above.length < MIN_SAMPLE) break;
-    const rightRate = above.filter((s) => s.right).length / above.length;
-    if (rightRate >= RIGHT_RATE) {
-      return { floor, calibrated: true, reason: `the lowest floor at which the answers at or above it are right at ${RIGHT_RATE} or more`, sample: above.length, rightRate };
-    }
-  }
-  return { floor: flat, calibrated: false, reason: `no floor keeps ${RIGHT_RATE} right over ${MIN_SAMPLE} answers: the flat ${flat} stands`, sample: samples.length };
-}
 
 /** What the trace store measured of a routing's session: its compactions and its turns. A figure that could not be read is absent, and absence is not a reading. */
 export type Measured = { compactions?: number; turns?: number };
@@ -139,4 +84,59 @@ export function calibrateFloors(lines: readonly unknown[], options: { use: strin
     return [question, readingFor(samples, flat)];
   }));
   return { judged: judged.length, floors, unjoined };
+}
+
+/** The one reading for a question's judged answers: the lowest floor on the grid that keeps at least {@link MIN_SAMPLE} answers, right at {@link RIGHT_RATE}. */
+function readingFor(samples: readonly Sample[], flat: number): FloorReading {
+  if (samples.length < MIN_SAMPLE) {
+    return { floor: flat, calibrated: false, reason: `${samples.length} judged answers, under the minimum of ${MIN_SAMPLE}: the flat ${flat} stands`, sample: samples.length };
+  }
+  for (const floor of FLOOR_GRID) {
+    const above = samples.filter((s) => s.confidence >= floor);
+    // Higher floors keep fewer answers, so once one is short every higher one is too.
+    if (above.length < MIN_SAMPLE) break;
+    const rightRate = above.filter((s) => s.right).length / above.length;
+    if (rightRate >= RIGHT_RATE) {
+      return { floor, calibrated: true, reason: `the lowest floor at which the answers at or above it are right at ${RIGHT_RATE} or more`, sample: above.length, rightRate };
+    }
+  }
+  return { floor: flat, calibrated: false, reason: `no floor keeps ${RIGHT_RATE} right over ${MIN_SAMPLE} answers: the flat ${flat} stands`, sample: samples.length };
+}
+
+function confidenceOf(routing: Routing, question: string): number | undefined {
+  const answer = routing.answers[question];
+  return isRecord(answer) && typeof answer.confidence === "number" ? answer.confidence : undefined;
+}
+
+/** The last verdict the routing's outcomes give: a later judged outcome is what it led to, and a reuse written after it is not. */
+function verdictOfRouting(outcomes: readonly string[]): boolean | undefined {
+  for (const outcome of [...outcomes].reverse()) {
+    const verdict = verdictOf(outcome);
+    if (verdict !== undefined) return verdict;
+  }
+  return undefined;
+}
+
+/** Right (`true`), wrong (`false`), or no verdict (`undefined`) for one outcome label. */
+export function verdictOf(outcome: string): boolean | undefined {
+  if (outcome === FIRST_PASS_MERGED) return true;
+  return WRONG_OUTCOMES.has(outcome) ? false : undefined;
+}
+
+/** The routings of `use` in file order. A request opens one; an outcome line closes nothing, it is added to the routing its `id` last opened. */
+function routingsIn(lines: readonly unknown[], use: string): Routing[] {
+  const routings: Routing[] = [];
+  const open = new Map<string, Routing>();
+  for (const line of lines) {
+    if (!isRecord(line) || line.use !== use) continue;
+    const id = typeof line.id === "string" ? line.id : undefined;
+    if (isRecord(line.answers)) {
+      const routing: Routing = { ...(id === undefined ? {} : { id }), at: typeof line.at === "number" ? line.at : 0, answers: line.answers, outcomes: [] };
+      routings.push(routing);
+      if (id !== undefined) open.set(id, routing);
+    } else if (typeof line.outcome === "string" && id !== undefined) {
+      open.get(id)?.outcomes.push(line.outcome);
+    }
+  }
+  return routings;
 }

@@ -31,7 +31,7 @@ const FIRST = "a11ign/a11ign";
 const KEYED = "a11ign/agent-org";
 const PR = "149";
 
-// --- the CLI, over the fake code host: one pull request PER REPOSITORY under the same number, and the operations the command asked, each with the repository it named ---------------------------------
+// --- the CLI, over the fake code host: one pull request PER REPOSITORY under the same number, and the operations the command asked, each with the repository it named
 
 type FakePr = { labels: string[]; comments: string[]; armed: boolean };
 /** The repositories' pull requests number 149, as the fake holds them before the command runs and as it holds them after. */
@@ -134,7 +134,7 @@ test("(4) RELEASE with the key removes the label and re-arms in `a11ign/agent-or
   assert.ok(released.asked.some((call) => call.startsWith("armHeldPull")), "and the re-arm ran, so the line above is not vacuous");
 });
 
-// --- the gate's lift ------------------------------------------------------------------------------------------------------------
+// --- the gate's lift
 
 const HOUR_MS = 3_600_000;
 const NOW = Date.parse("2026-10-04T16:00:00Z");

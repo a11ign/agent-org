@@ -73,6 +73,35 @@ const NOBODY: { label: string; status: string }[] = [];
 
 type Call = { command: string; args: string[]; cwd: string; env: Record<string, string> };
 
+function spawn(host: ReturnType<typeof fakeHost>, herdr: ReturnType<typeof fakeHerdr>,
+  extra: { registered?: string[]; recorded?: string[] } = {}) {
+  return deliver([ORDER], NOBODY, [ROLE], {
+    run: herdr.run,
+    claimer: spawnClaimer({ exec: host.exec, exists: host.exists, readRow: ORDINARY_ROW }),
+    registerSpawn: (role: string) => { extra.registered?.push(role); },
+    record: (key: string) => { extra.recorded?.push(key); },
+  });
+}
+
+/** A recording herdr that answers `workspace create` as the live org does, and can be made to fail one verb. */
+function fakeHerdr(events: string[], failing?: string) {
+  const calls: string[][] = [];
+  const pane = startedPanes();
+  const run = (args: string[]) => {
+    calls.push(args);
+    const line = args.join(" ");
+    events.push(`herdr ${line}`);
+    if (failing && line.includes(failing)) throw new Error(`herdr: ${failing} refused`);
+    const answered = pane(args);
+    if (answered !== null) return answered;
+    if (line.includes("workspace create")) {
+      return JSON.stringify({ result: { root_pane: { pane_id: "wB:p1" }, workspace: { workspace_id: "wB" } } });
+    }
+    return "{}";
+  };
+  return { calls, run, said: (verb: string) => calls.map((c) => c.join(" ")).filter((s) => s.includes(verb)) };
+}
+
 /**
  * A host with a board and a filesystem, in memory. `claim` lands the row unless `claimExit` says otherwise;
  * `decline` gives it back. Everything the claimer does goes through `exec`, so a change of command line is red here.
@@ -117,35 +146,6 @@ function fakeHost(over: { claimExit?: number; claimOutput?: string; existing?: s
     return args[1] === "claim" ? claim() : decline();
   };
   return { exec, calls, events, fs, board, exists: (path: string) => fs.has(path) };
-}
-
-/** A recording herdr that answers `workspace create` as the live org does, and can be made to fail one verb. */
-function fakeHerdr(events: string[], failing?: string) {
-  const calls: string[][] = [];
-  const pane = startedPanes();
-  const run = (args: string[]) => {
-    calls.push(args);
-    const line = args.join(" ");
-    events.push(`herdr ${line}`);
-    if (failing && line.includes(failing)) throw new Error(`herdr: ${failing} refused`);
-    const answered = pane(args);
-    if (answered !== null) return answered;
-    if (line.includes("workspace create")) {
-      return JSON.stringify({ result: { root_pane: { pane_id: "wB:p1" }, workspace: { workspace_id: "wB" } } });
-    }
-    return "{}";
-  };
-  return { calls, run, said: (verb: string) => calls.map((c) => c.join(" ")).filter((s) => s.includes(verb)) };
-}
-
-function spawn(host: ReturnType<typeof fakeHost>, herdr: ReturnType<typeof fakeHerdr>,
-  extra: { registered?: string[]; recorded?: string[] } = {}) {
-  return deliver([ORDER], NOBODY, [ROLE], {
-    run: herdr.run,
-    claimer: spawnClaimer({ exec: host.exec, exists: host.exists, readRow: ORDINARY_ROW }),
-    registerSpawn: (role: string) => { extra.registered?.push(role); },
-    record: (key: string) => { extra.recorded?.push(key); },
-  });
 }
 
 test("#2405 SUCCESS: the claim is run BEFORE the pane opens, as the role, from the role's own worktree, and the pane starts in the row's", () => {
@@ -331,7 +331,7 @@ test("#2405 slugOf: a few words of the title, and `row` for a title with none", 
   assert.ok(slugOf("x".repeat(200)).length <= 40);
 });
 
-// --- #4685: A ROW OF ANOTHER TRACKER GETS ITS OWN SPARE, NAMED FOR (KEY, ROW) --------------------------------------------------------
+// --- #4685: A ROW OF ANOTHER TRACKER GETS ITS OWN SPARE, NAMED FOR (KEY, ROW)
 //
 // agent-org#515's mirror. The pool order for an `a11ign/agent-org` row is `engineers/ready-row-unclaimed/agent-org#481`; `rowOfOrder` read
 // only a bare number, so the order "named no row" and no engineer was ever started for the tracker the machinery's own rows are in.

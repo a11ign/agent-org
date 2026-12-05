@@ -56,7 +56,7 @@ test("#3720 retired: two repositories that BOTH touch an owned path under one nu
   assert.deepEqual(named([pr(3, [WORKFLOW], TOOLCHAIN), pr(3, [WORKFLOW], LAB)]), []);
 });
 
-// --- a11ign/agent-org#483 retired: the owner's review states no longer decide anything, because there is no owner login to review ----------
+// --- a11ign/agent-org#483 retired: the owner's review states no longer decide anything, because there is no owner login to review
 const OWNER = "a11ign-ai-leads", HEAD = "9f3c1a7", OLD_HEAD = "41be0d2";
 
 /** A review as `gh pr list --json reviews` carries it: the author, the state, and the sha it was posted against. */

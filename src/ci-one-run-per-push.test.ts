@@ -37,16 +37,16 @@ function secondRunGap(workflow: Workflow): string | null {
   return null;
 }
 
-/** Every `${{ }}` expression of the file's code (a comment is not code), which is where a run would read the event's payload. */
-function expressionsOf(text: string): string[] {
-  const code = text.split("\n").filter((line) => !line.trimStart().startsWith("#")).join("\n");
-  return [...code.matchAll(/\$\{\{([^}]*)\}\}/g)].map((match) => match[1]!.trim());
-}
-
 /** Why a rerun of `ci` would read a body that a body edit has since changed; null when no step reads the event's body. */
 function staleBodyGap(text: string): string | null {
   const stale = expressionsOf(text).find((expression) => expression.includes("pull_request.body"));
   return stale === undefined ? null : `\`${stale}\` is the body as it was when the run began; a rerun replays it, so a body edit would not reach the check`;
+}
+
+/** Every `${{ }}` expression of the file's code (a comment is not code), which is where a run would read the event's payload. */
+function expressionsOf(text: string): string[] {
+  const code = text.split("\n").filter((line) => !line.trimStart().startsWith("#")).join("\n");
+  return [...code.matchAll(/\$\{\{([^}]*)\}\}/g)].map((match) => match[1]!.trim());
 }
 
 /** The pins of `changeset-required.yml` that read the body from the event, which a rerun replays (before A11-403 step 2). */
@@ -159,13 +159,19 @@ type World = {
   failApi?: boolean;
 };
 
-/** The world's answers, one file each: the ref's and the run list's in the order they are read (the last repeating), and the run's jobs. */
-function writeWorld(dir: string, world: World): void {
-  mkdirSync(join(dir, "heads"));
-  mkdirSync(join(dir, "lists"));
-  (world.heads ?? [HEAD]).forEach((head, at) => writeFileSync(join(dir, "heads", String(at + 1)), `${JSON.stringify({ object: { sha: head } })}\n`));
-  (world.lists ?? [[]]).forEach((runs, at) => writeFileSync(join(dir, "lists", String(at + 1)), `${JSON.stringify({ workflow_runs: runs })}\n`));
-  writeFileSync(join(dir, "jobs"), `${JSON.stringify({ jobs: world.jobs ?? [] })}\n`);
+/** Runs the step as the runner would (`bash -eo pipefail`), in a directory holding the stand-in `gh`, and reports its exit status, its output and the `gh` calls it made. */
+function runRepair(world: World, env: Record<string, string> = {}) {
+  const dir = tmpDir("pr-body-edit-");
+  const step = bodyEdit.jobs.repair!.steps![0]!;
+  writeWorld(dir, world);
+  writeFakeGh(dir, world.failApi === true);
+  writeFileSync(join(dir, "script.sh"), step.run!);
+  const result = spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", join(dir, "script.sh")], {
+    encoding: "utf8",
+    env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, ...step.env, REPOSITORY, HEAD_REF: "admin/a11-401-x", EVENT_HEAD: HEAD, WAIT_SECONDS: "60", POLL_SECONDS: "0", ...env },
+  });
+  const calls = readFileSync(join(dir, "calls"), "utf8").trim().split("\n");
+  return { status: result.status, out: `${result.stdout}${result.stderr}`, calls, reran: calls.some((call) => call.startsWith("run rerun")), listReads: calls.filter((call) => call.includes("/actions/workflows/ci.yml/runs")).length };
 }
 
 /** A stand-in `gh` that answers the three reads the step makes from the world's files, through the `--jq` filter it was given, and logs every call. Any other call exits 99. */
@@ -187,19 +193,13 @@ esac
   chmodSync(fake, 0o755);
 }
 
-/** Runs the step as the runner would (`bash -eo pipefail`), in a directory holding the stand-in `gh`, and reports its exit status, its output and the `gh` calls it made. */
-function runRepair(world: World, env: Record<string, string> = {}) {
-  const dir = tmpDir("pr-body-edit-");
-  const step = bodyEdit.jobs.repair!.steps![0]!;
-  writeWorld(dir, world);
-  writeFakeGh(dir, world.failApi === true);
-  writeFileSync(join(dir, "script.sh"), step.run!);
-  const result = spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", join(dir, "script.sh")], {
-    encoding: "utf8",
-    env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, ...step.env, REPOSITORY, HEAD_REF: "admin/a11-401-x", EVENT_HEAD: HEAD, WAIT_SECONDS: "60", POLL_SECONDS: "0", ...env },
-  });
-  const calls = readFileSync(join(dir, "calls"), "utf8").trim().split("\n");
-  return { status: result.status, out: `${result.stdout}${result.stderr}`, calls, reran: calls.some((call) => call.startsWith("run rerun")), listReads: calls.filter((call) => call.includes("/actions/workflows/ci.yml/runs")).length };
+/** The world's answers, one file each: the ref's and the run list's in the order they are read (the last repeating), and the run's jobs. */
+function writeWorld(dir: string, world: World): void {
+  mkdirSync(join(dir, "heads"));
+  mkdirSync(join(dir, "lists"));
+  (world.heads ?? [HEAD]).forEach((head, at) => writeFileSync(join(dir, "heads", String(at + 1)), `${JSON.stringify({ object: { sha: head } })}\n`));
+  (world.lists ?? [[]]).forEach((runs, at) => writeFileSync(join(dir, "lists", String(at + 1)), `${JSON.stringify({ workflow_runs: runs })}\n`));
+  writeFileSync(join(dir, "jobs"), `${JSON.stringify({ jobs: world.jobs ?? [] })}\n`);
 }
 
 const completed = (conclusion: string, id = RUN_ID, created_at = "2026-11-02T06:26:40Z"): RunState => ({ id, status: "completed", conclusion, created_at });

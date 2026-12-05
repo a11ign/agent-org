@@ -16,29 +16,6 @@ type HeldPull = Readonly<{
 /** The branch the fake names a pull request's head when a test names none. */
 const branchOf = (pull: HeldPull): string => pull.closedWork?.branch ?? `branch-${pull.number}`;
 
-/** The record of `pull` at `url`, with the seeded `record` over it; its overlap is the other open pull requests of its repository that change one of its files. PURE. */
-function recordOf(url: string, pull: HeldPull, pulls: ReadonlyMap<string, HeldPull>): PullRecord {
-  const files = new Set(pull.files);
-  const overlapping = [...pulls.entries()]
-    .filter(([other, held]) => other !== url && held.repository === pull.repository && held.state === "open")
-    .map(([other, held]) => ({ url: other, number: held.number, title: `Pull request ${held.number}`, branch: branchOf(held), sharedFiles: held.files.filter((path) => files.has(path)) }))
-    .filter(({ sharedFiles }) => sharedFiles.length > 0)
-    .sort((a, b) => b.number - a.number)
-    .slice(0, MAX_OVERLAPPING);
-  return {
-    url, repository: pull.repository, number: pull.number, title: `Pull request ${pull.number}`, body: pull.body ?? "", author: "fake-author", state: pull.state, draft: false, base: pull.base, branch: branchOf(pull), head: pull.head,
-    merge: { mergeable: "mergeable", mergeState: "CLEAN", reviewDecision: null, armed: false, queued: false },
-    reviews: [], inlineComments: [], checks: [], files: pull.files, filesComplete: true, overlapping, overlapComplete: true,
-    ...pull.record,
-  };
-}
-
-/** The work an open pull request holds over its base, from its `closedWork` seed: none when it was given none. PURE. */
-function openWorkOf(url: string, pull: HeldPull): ClosedWork {
-  const { commits = [], files = [], filesComplete = true } = pull.closedWork ?? {};
-  return { number: pull.number, url, base: pull.base, branch: branchOf(pull), head: pull.head, commits, files, filesComplete };
-}
-
 /** The two reads of contract 4.4 over the pull requests the fake holds, each recorded in `calls`. */
 export function pullRecordsOf(pulls: ReadonlyMap<string, HeldPull>, calls: string[]): Pick<CodeHost, "readPullRecord" | "readOpenWork"> {
   return {
@@ -53,5 +30,28 @@ export function pullRecordsOf(pulls: ReadonlyMap<string, HeldPull>, calls: strin
       // A pull request that is not open is not read, as the contract says: its work is final or on its base.
       return pull?.state !== "open" || pull.closedWork === null ? null : openWorkOf(url, pull);
     },
+  };
+}
+
+/** The work an open pull request holds over its base, from its `closedWork` seed: none when it was given none. PURE. */
+function openWorkOf(url: string, pull: HeldPull): ClosedWork {
+  const { commits = [], files = [], filesComplete = true } = pull.closedWork ?? {};
+  return { number: pull.number, url, base: pull.base, branch: branchOf(pull), head: pull.head, commits, files, filesComplete };
+}
+
+/** The record of `pull` at `url`, with the seeded `record` over it; its overlap is the other open pull requests of its repository that change one of its files. PURE. */
+function recordOf(url: string, pull: HeldPull, pulls: ReadonlyMap<string, HeldPull>): PullRecord {
+  const files = new Set(pull.files);
+  const overlapping = [...pulls.entries()]
+    .filter(([other, held]) => other !== url && held.repository === pull.repository && held.state === "open")
+    .map(([other, held]) => ({ url: other, number: held.number, title: `Pull request ${held.number}`, branch: branchOf(held), sharedFiles: held.files.filter((path) => files.has(path)) }))
+    .filter(({ sharedFiles }) => sharedFiles.length > 0)
+    .sort((a, b) => b.number - a.number)
+    .slice(0, MAX_OVERLAPPING);
+  return {
+    url, repository: pull.repository, number: pull.number, title: `Pull request ${pull.number}`, body: pull.body ?? "", author: "fake-author", state: pull.state, draft: false, base: pull.base, branch: branchOf(pull), head: pull.head,
+    merge: { mergeable: "mergeable", mergeState: "CLEAN", reviewDecision: null, armed: false, queued: false },
+    reviews: [], inlineComments: [], checks: [], files: pull.files, filesComplete: true, overlapping, overlapComplete: true,
+    ...pull.record,
   };
 }

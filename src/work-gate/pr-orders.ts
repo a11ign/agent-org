@@ -84,6 +84,11 @@ const OWNERLESS_ASK_SOURCES: readonly string[] = Object.freeze(["chairman-author
  */
 export type OwnerlessAsk = { reason: string; source: string; minutes: number | null; mention: string; number: number; repo: string; };
 
+/** agent-org#1648: the open pull requests the ask reaches (`ownerlessAskOf` is not `null`). This is the population `ownerless-pr-unreached` counts. PURE. */
+export function ownerlessRedPrs(prs: any[], required: string[] | null = null, nowMs: number = Date.now(), declared: DeclaredIdentities = declaredIdentities()): any[] {
+  return (prs ?? []).filter((pr) => ownerlessAskOf(pr, required, nowMs, declared) !== null);
+}
+
 /**
  * agent-org#1648, widened by agent-org#1671: the ask for ONE pull request, or `null`. The pull request must carry no session (owner source `chairman-author`,
  * `ceo` or `owner-gone`) and be one of: red, ejected or hung (`RED_STALL_REASONS`), or approved and out of the queue for MORE than `UNQUEUED_MINUTES`.
@@ -106,6 +111,11 @@ export function ownerlessAskOf(pr: any, required: string[] | null, nowMs: number
   return { reason, source, minutes: minutesBetween(approved, nowMs), mention, number: pr.number, repo: pr.repo };
 }
 
+/** agent-org#1671: whole minutes from `sinceMs` to `nowMs`, never negative. */
+function minutesBetween(sinceMs: number, nowMs: number): number {
+  return Math.max(0, Math.floor((nowMs - sinceMs) / MS_PER_MINUTE));
+}
+
 /** agent-org#1671: the moment a red, ejected or hung pull request's stall began, in ms, or `null` when no time was read. */
 function stalledSinceMs(pr: any, reason: string, required: string[] | null, nowMs: number): number | null {
   const at = reason === STALL_REASON.EJECTED ? pr.ejection?.removedAt
@@ -113,16 +123,6 @@ function stalledSinceMs(pr: any, reason: string, required: string[] | null, nowM
     : failingRunStartedAt(blockingChecks(newestPerName(pr?.statusCheckRollup ?? []), required));
   const ms = Date.parse(String(at ?? ""));
   return Number.isFinite(ms) ? ms : null;
-}
-
-/** agent-org#1671: whole minutes from `sinceMs` to `nowMs`, never negative. */
-function minutesBetween(sinceMs: number, nowMs: number): number {
-  return Math.max(0, Math.floor((nowMs - sinceMs) / MS_PER_MINUTE));
-}
-
-/** agent-org#1648: the open pull requests the ask reaches (`ownerlessAskOf` is not `null`). This is the population `ownerless-pr-unreached` counts. PURE. */
-export function ownerlessRedPrs(prs: any[], required: string[] | null = null, nowMs: number = Date.now(), declared: DeclaredIdentities = declaredIdentities()): any[] {
-  return (prs ?? []).filter((pr) => ownerlessAskOf(pr, required, nowMs, declared) !== null);
 }
 
 /**
@@ -233,39 +233,6 @@ export const OUTSIDE_IDLE_LABEL = "outside-pr-idle";
 
 type GhRun = (args: string[]) => string;
 
-/** The outside pull requests last updated `OUTSIDE_IDLE_MS` or more before `nowMs`. An `updatedAt` that does not parse is NOT idle: nothing is accused on a read that did not say. */
-export function outsideIdlePrs(prs: any[], declared: DeclaredIdentities, nowMs: number): any[] {
-  return prs.filter((pr) => {
-    if (reviewTrustOf(pr, declared) !== OUTSIDE) return false;
-    const touched = Date.parse(String(pr?.updatedAt ?? ""));
-    return Number.isFinite(touched) && nowMs - touched >= OUTSIDE_IDLE_MS;
-  });
-}
-
-/**
- * The row for one idle pull request. The marker keys the EPISODE, the `updatedAt` that made it idle: a second tick reads the same idleness and finds
- * the row, while a touch followed by another idle week is a new episode and a new row.
- */
-export function outsideIdleTriage(pr: any): { marker: string; title: string; body: string } {
-  const ref = subjectRef(pr.repoKey, pr.number);
-  const marker = `<!-- ${OUTSIDE_IDLE_LABEL}:${ref}@${pr.updatedAt} -->`;
-  const body = [
-    marker,
-    `Outside pull request ${ref} (https://github.com/${pr.repo}/pull/${pr.number}) has not been updated since ${pr.updatedAt}.`,
-    "",
-    "An outside pull request is ordered for its review only (`prs.ownerRouting`), so no session will move it. This row is for the orchestrator to triage: close it, hand it back, or find it a reviewer.",
-    "",
-    "Filing this row woke no session.",
-  ].join("\n");
-  return { marker, title: `Outside PR ${ref} idle for 7 days: triage`, body };
-}
-
-/** The bodies of the triage rows, open and closed: a closed row still says its episode was filed, so it is not filed again. Throws when `gh` refuses. */
-export function readOutsideIdleBodies(run: GhRun): string[] {
-  return (["OPEN", "CLOSED"] as const).flatMap((state) =>
-    readRowsByLabel({ label: OUTSIDE_IDLE_LABEL, state, select: "number body", run }).map((row) => String(row.body ?? "")));
-}
-
 /**
  * Files one triage row for each outside pull request idle at `nowMs` whose episode has no row yet, and returns how many it filed. OFF files nothing and
  * reads nothing. A read that refuses files nothing and is logged, so the next tick retries; a board that refuses is logged, and the row stays filed.
@@ -305,13 +272,37 @@ export function fileOutsideIdleTriage(prs: any[], { declared, nowMs, run, log, e
   return count;
 }
 
+/** The bodies of the triage rows, open and closed: a closed row still says its episode was filed, so it is not filed again. Throws when `gh` refuses. */
+export function readOutsideIdleBodies(run: GhRun): string[] {
+  return (["OPEN", "CLOSED"] as const).flatMap((state) =>
+    readRowsByLabel({ label: OUTSIDE_IDLE_LABEL, state, select: "number body", run }).map((row) => String(row.body ?? "")));
+}
+
 /**
- * The key a pull request's review orders carry, and the heads a verdict may sit at (#3045). A VERDICT IS VALID FOR A PATCH, NOT A SHA:
- * `key` is the patch id when `withPatchIds` read it and the head otherwise, which is this gate's behaviour before #2176.
+ * The row for one idle pull request. The marker keys the EPISODE, the `updatedAt` that made it idle: a second tick reads the same idleness and finds
+ * the row, while a touch followed by another idle week is a new episode and a new row.
  */
-export function reviewHeadsOf(pr: any, head: string, wait: "settled" | "running"): ReviewHeads {
-  const patch = pr?.patchIds?.[head];
-  return { head8: head.slice(0, 8), key: typeof patch === "string" ? patch.slice(0, 8) : head.slice(0, 8), all: equivalentHeads(pr), wait };
+export function outsideIdleTriage(pr: any): { marker: string; title: string; body: string } {
+  const ref = subjectRef(pr.repoKey, pr.number);
+  const marker = `<!-- ${OUTSIDE_IDLE_LABEL}:${ref}@${pr.updatedAt} -->`;
+  const body = [
+    marker,
+    `Outside pull request ${ref} (https://github.com/${pr.repo}/pull/${pr.number}) has not been updated since ${pr.updatedAt}.`,
+    "",
+    "An outside pull request is ordered for its review only (`prs.ownerRouting`), so no session will move it. This row is for the orchestrator to triage: close it, hand it back, or find it a reviewer.",
+    "",
+    "Filing this row woke no session.",
+  ].join("\n");
+  return { marker, title: `Outside PR ${ref} idle for 7 days: triage`, body };
+}
+
+/** The outside pull requests last updated `OUTSIDE_IDLE_MS` or more before `nowMs`. An `updatedAt` that does not parse is NOT idle: nothing is accused on a read that did not say. */
+export function outsideIdlePrs(prs: any[], declared: DeclaredIdentities, nowMs: number): any[] {
+  return prs.filter((pr) => {
+    if (reviewTrustOf(pr, declared) !== OUTSIDE) return false;
+    const touched = Date.parse(String(pr?.updatedAt ?? ""));
+    return Number.isFinite(touched) && nowMs - touched >= OUTSIDE_IDLE_MS;
+  });
 }
 
 /** The reviewer role file a pull request's reviewer reads, which the gate's prompt names; ticket mode's re-review brief names the same file (A11-156). */
@@ -325,6 +316,9 @@ const checkNameOf = (check: any): string => String(check?.name ?? check?.context
 
 const isCancelled = (check: any): boolean => conclusionOf(check) === "CANCELLED";
 
+/** The rollup of a pull request narrowed to the newest run per name, which is the only narrowing a question about its checks may ask of (`checksSettledGreen`), after the cancelled duplicates are set aside ({@link withoutSupersededRuns}). */
+const newestChecksOf = (pr: any): any[] => newestPerName(withoutSupersededRuns(Array.isArray(pr?.statusCheckRollup) ? pr.statusCheckRollup : []));
+
 /**
  * The rollup without the cancelled runs a name has another run for (A11-340): a run GitHub cancelled because a later one replaced it is a duplicate, not a failure, and whichever of the two finished last it must not hold a
  * reviewer back from a head whose other run of that name passed. A name whose only run is cancelled keeps it, and so does not settle (a run is known by its `name`, as `newestPerName` knows it); a name's other run still running or failed decides it as before.
@@ -333,9 +327,6 @@ function withoutSupersededRuns(rollup: any[]): any[] {
   const answered = new Set(rollup.filter((check) => !isCancelled(check)).map((check) => check?.name));
   return rollup.filter((check) => !isCancelled(check) || typeof check?.name !== "string" || !answered.has(check.name));
 }
-
-/** The rollup of a pull request narrowed to the newest run per name, which is the only narrowing a question about its checks may ask of (`checksSettledGreen`), after the cancelled duplicates are set aside ({@link withoutSupersededRuns}). */
-const newestChecksOf = (pr: any): any[] => newestPerName(withoutSupersededRuns(Array.isArray(pr?.statusCheckRollup) ? pr.statusCheckRollup : []));
 
 /** The checks `required` names, or every check when it names none: a null list was not read or could not be, and an empty one is a branch that requires nothing, which counts every check as `pull-feedback.ts` does (A11-175). */
 const requiredNames = (required: readonly string[] | null): string[] | null => (required === null || required.length === 0 ? null : [...required]);
@@ -365,34 +356,23 @@ export function unrequiredRedOf(pr: any, required: readonly string[] | null = nu
 }
 
 /**
- * The wording of the re-review order, TRUE OF WHICHEVER STATE THE PULL REQUEST IS IN (#2176). It used to
- * say "Draft" unconditionally, which is a false statement to a reviewer about the ready pull request this
- * cause now reaches.
+ * Every order the open pull requests earn: each one's own (`draftOrder`), the checkless ones (#3092), the ones GitHub holds for review that
+ * NO order reached (#4002), the later one of each pair that changes one file (#3480), then the set-wide one for labelled pull requests nobody
+ * has explained (#2416).
+ * @param [now] the clock, omitted is `Date.now()`; or `{ nowMs, recheck, rowReviewSkill, sameHeadRefail }` (agent-org#1187, #1268, #1185), which is how `RECHECK_FLAG`'s, `ROW_REVIEW_SKILL_FLAG`'s and `SAME_HEAD_REFAIL_FLAG`'s readings reach the orders without a 5th
+ *   positional parameter (`max-params`). `recheck` omitted is OFF, so a caller that passes a bare clock, as every caller did before, gets the ordering it always got.
  */
-export function awaitingVerdictPrompt(pr: any, { head8, key, all, wait }: ReviewHeads, { rowReviewSkill = false }: { rowReviewSkill?: boolean; } = {}) {
-  const state = pr.isDraft ? "Draft" : "Ready (not a draft)";
-  const checks = wait === "settled" ? "has settled green checks and no verdict at that head"
-    : "has no verdict at that head, and its checks are re-running on a head that adds no work to the one before it";
-  const same = all.length > 1
-    ? ` Its patch (\`${key}\`) is the same at ${all.length} heads: a verdict at any of them stands, `
-      + "so write yours at the head you actually read and do not re-review work you have already answered."
-    : "";
-  // agent-org#1268: THE ORDER NO LONGER SAYS "leave one comment", which the role file forbids ("post no comment": the verdict is the review `pr-review-verdict` posts), and that is
-  // true whatever the flag says. BEHIND `ROW_REVIEW_SKILL_FLAG` the sentence names the skill, by name, because Codex runs one only when the prompt says so and a
-  // `~/.codex/skills/.system/review-agent` also exists. Off, the sentence is the old one with the contradiction removed and nothing else.
-  const role = reviewerRoleFile(pr);
-  return `${state} ${subjectMention(pr)} at \`${head8}\` ${checks}.${same} `
-    + (rowReviewSkill ? `Review it with the \`row-review\` skill, then post the verdict per ${role}.`
-      : `Review it per ${role} and post the verdict as it says.`);
-}
-
-/**
- * The head of a pull request whose checks are RUNNING when it adds no work to its predecessor, else `null` (#3045). Both patch ids must
- * have been read (`withPatchIds` reads them for a running head only): an unread patch is not an equal one, so a refused read falls back to
- * asking nothing until the checks settle, which is what this gate did before.
- */
-function unchangedRunningHead(pr: any, wait: "settled" | "running" | null): string | null {
-  return wait === "running" && equivalentHeads(pr).length > 1 ? String(pr.headRefOid) : null;
+export function perPullRequestOrders(prs: any[], required: string[] | null, baseTip?: any, now: number | { nowMs?: number; recheck?: boolean; rowReviewSkill?: boolean; sameHeadRefail?: boolean; identities?: DeclaredIdentities; } = Date.now()) {
+  const { nowMs = Date.now(), recheck = false, rowReviewSkill = false, sameHeadRefail = false, identities } = typeof now === "number" ? { nowMs: now } : now;
+  // #1311: the declared identities are read ONCE per call, and only when a pull request is asked at all; a test passes its own.
+  let declared = identities;
+  const asked = prs.map((pr) => {
+    declared ??= declaredIdentities();
+    return { pr, order: draftOrder(pr, required, baseTip, { rowReviewSkill, sameHeadRefail }, reviewTrustOf(pr, declared)) };
+  });
+  const unreached = asked.filter(({ pr, order }) => order === null && !isCheckless(pr, nowMs)).map(({ pr }) => pr);
+  return [...asked.flatMap(({ order }) => order ?? []), ...checklessPrOrders(prs, nowMs), ...unorderedPrOrders(unreached, required, nowMs),
+    ...sharedFileOrders(prs, undefined, { recheck }), ...awaitingEvidenceStaleOrders(prs)];
 }
 
 /**
@@ -474,23 +454,43 @@ function draftOrder(pr: any, required: string[] | null = null, baseTip: { sha: s
 }
 
 /**
- * Every order the open pull requests earn: each one's own (`draftOrder`), the checkless ones (#3092), the ones GitHub holds for review that
- * NO order reached (#4002), the later one of each pair that changes one file (#3480), then the set-wide one for labelled pull requests nobody
- * has explained (#2416).
- * @param [now] the clock, omitted is `Date.now()`; or `{ nowMs, recheck, rowReviewSkill, sameHeadRefail }` (agent-org#1187, #1268, #1185), which is how `RECHECK_FLAG`'s, `ROW_REVIEW_SKILL_FLAG`'s and `SAME_HEAD_REFAIL_FLAG`'s readings reach the orders without a 5th
- *   positional parameter (`max-params`). `recheck` omitted is OFF, so a caller that passes a bare clock, as every caller did before, gets the ordering it always got.
+ * The key a pull request's review orders carry, and the heads a verdict may sit at (#3045). A VERDICT IS VALID FOR A PATCH, NOT A SHA:
+ * `key` is the patch id when `withPatchIds` read it and the head otherwise, which is this gate's behaviour before #2176.
  */
-export function perPullRequestOrders(prs: any[], required: string[] | null, baseTip?: any, now: number | { nowMs?: number; recheck?: boolean; rowReviewSkill?: boolean; sameHeadRefail?: boolean; identities?: DeclaredIdentities; } = Date.now()) {
-  const { nowMs = Date.now(), recheck = false, rowReviewSkill = false, sameHeadRefail = false, identities } = typeof now === "number" ? { nowMs: now } : now;
-  // #1311: the declared identities are read ONCE per call, and only when a pull request is asked at all; a test passes its own.
-  let declared = identities;
-  const asked = prs.map((pr) => {
-    declared ??= declaredIdentities();
-    return { pr, order: draftOrder(pr, required, baseTip, { rowReviewSkill, sameHeadRefail }, reviewTrustOf(pr, declared)) };
-  });
-  const unreached = asked.filter(({ pr, order }) => order === null && !isCheckless(pr, nowMs)).map(({ pr }) => pr);
-  return [...asked.flatMap(({ order }) => order ?? []), ...checklessPrOrders(prs, nowMs), ...unorderedPrOrders(unreached, required, nowMs),
-    ...sharedFileOrders(prs, undefined, { recheck }), ...awaitingEvidenceStaleOrders(prs)];
+export function reviewHeadsOf(pr: any, head: string, wait: "settled" | "running"): ReviewHeads {
+  const patch = pr?.patchIds?.[head];
+  return { head8: head.slice(0, 8), key: typeof patch === "string" ? patch.slice(0, 8) : head.slice(0, 8), all: equivalentHeads(pr), wait };
+}
+
+/**
+ * The wording of the re-review order, TRUE OF WHICHEVER STATE THE PULL REQUEST IS IN (#2176). It used to
+ * say "Draft" unconditionally, which is a false statement to a reviewer about the ready pull request this
+ * cause now reaches.
+ */
+export function awaitingVerdictPrompt(pr: any, { head8, key, all, wait }: ReviewHeads, { rowReviewSkill = false }: { rowReviewSkill?: boolean; } = {}) {
+  const state = pr.isDraft ? "Draft" : "Ready (not a draft)";
+  const checks = wait === "settled" ? "has settled green checks and no verdict at that head"
+    : "has no verdict at that head, and its checks are re-running on a head that adds no work to the one before it";
+  const same = all.length > 1
+    ? ` Its patch (\`${key}\`) is the same at ${all.length} heads: a verdict at any of them stands, `
+      + "so write yours at the head you actually read and do not re-review work you have already answered."
+    : "";
+  // agent-org#1268: THE ORDER NO LONGER SAYS "leave one comment", which the role file forbids ("post no comment": the verdict is the review `pr-review-verdict` posts), and that is
+  // true whatever the flag says. BEHIND `ROW_REVIEW_SKILL_FLAG` the sentence names the skill, by name, because Codex runs one only when the prompt says so and a
+  // `~/.codex/skills/.system/review-agent` also exists. Off, the sentence is the old one with the contradiction removed and nothing else.
+  const role = reviewerRoleFile(pr);
+  return `${state} ${subjectMention(pr)} at \`${head8}\` ${checks}.${same} `
+    + (rowReviewSkill ? `Review it with the \`row-review\` skill, then post the verdict per ${role}.`
+      : `Review it per ${role} and post the verdict as it says.`);
+}
+
+/**
+ * The head of a pull request whose checks are RUNNING when it adds no work to its predecessor, else `null` (#3045). Both patch ids must
+ * have been read (`withPatchIds` reads them for a running head only): an unread patch is not an equal one, so a refused read falls back to
+ * asking nothing until the checks settle, which is what this gate did before.
+ */
+function unchangedRunningHead(pr: any, wait: "settled" | "running" | null): string | null {
+  return wait === "running" && equivalentHeads(pr).length > 1 ? String(pr.headRefOid) : null;
 }
 
 /**

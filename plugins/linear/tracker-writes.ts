@@ -26,6 +26,17 @@ const LABEL_SETTING = "tickets.providers.tracker.ticketLabel";
 
 type Team = Readonly<{ id: string; key: string }>;
 
+/**
+ * The labels a ticket filed without a parent can be given (A11-500): those of the team {@link teamOfWorkspace} picks, its own and the workspace's, one name per label, so a name the team and the workspace both hold
+ * is there twice, without a group, which no ticket is given. Doctor's `ticket label` row reads them. THROWS as filing does when no team is left, and when Linear refuses.
+ */
+export async function filingLabels(calls: LinearCalls, pick: PickScope): Promise<Readonly<{ team: string; labels: readonly string[] }>> {
+  const team = await teamOfWorkspace(calls, pick);
+  const { issueLabels }: { issueLabels: { nodes: { name: string; isGroup: boolean }[] } } = await calls.query(
+    "query($id: ID!) { issueLabels(first: 250, filter: { or: [{ team: { id: { eq: $id } } }, { team: { null: true } }] }) { nodes { name isGroup } } }", { id: team.id });
+  return { team: team.key, labels: issueLabels.nodes.filter(({ isGroup }) => !isGroup).map(({ name }) => name) };
+}
+
 /** The team `pick` names, or the workspace's only team; THROWS a sentence naming `tickets.pick.team` when neither is there. */
 async function teamOfWorkspace(calls: LinearCalls, pick: PickScope): Promise<Team> {
   if (typeof pick === "object" && "team" in pick) {
@@ -38,75 +49,19 @@ async function teamOfWorkspace(calls: LinearCalls, pick: PickScope): Promise<Tea
   throw new Error(`the ticket has no parent, tickets.pick names no team, and the workspace has ${teams.nodes.length === 0 ? "no team" : "more than one team"}: give a parent, or set tickets.pick.team`);
 }
 
-/** The team a new ticket is filed in, in the writer brief's order (A11-267): the parent's, else the team `tickets.pick` names, else the workspace's only team. THROWS when none is left. */
-async function teamFor(calls: LinearCalls, parent: string | null, pick: PickScope): Promise<Readonly<{ team: Team; parentId: string | null }>> {
-  if (parent === null) return { team: await teamOfWorkspace(calls, pick), parentId: null };
-  const found = await calls.issue<{ id: string; team: Team }>(parent, "id team { id key }");
-  if (found === null) throw new Error(calls.noMatchFor(parent));
-  return { team: found.team, parentId: found.id };
-}
-
-/**
- * The labels a ticket filed without a parent can be given (A11-500): those of the team {@link teamOfWorkspace} picks, its own and the workspace's, one name per label, so a name the team and the workspace both hold
- * is there twice, without a group, which no ticket is given. Doctor's `ticket label` row reads them. THROWS as filing does when no team is left, and when Linear refuses.
- */
-export async function filingLabels(calls: LinearCalls, pick: PickScope): Promise<Readonly<{ team: string; labels: readonly string[] }>> {
-  const team = await teamOfWorkspace(calls, pick);
-  const { issueLabels }: { issueLabels: { nodes: { name: string; isGroup: boolean }[] } } = await calls.query(
-    "query($id: ID!) { issueLabels(first: 250, filter: { or: [{ team: { id: { eq: $id } } }, { team: { null: true } }] }) { nodes { name isGroup } } }", { id: team.id });
-  return { team: team.key, labels: issueLabels.nodes.filter(({ isGroup }) => !isGroup).map(({ name }) => name) };
-}
-
-/** The id of the label named `name` that `team` can use: the team's own, else the workspace's. THROWS a sentence naming the setting when there is none. */
-async function labelFor(calls: LinearCalls, name: string, team: Team): Promise<string> {
-  const { issueLabels }: { issueLabels: { nodes: { id: string; team: { id: string } | null }[] } } = await calls.query(
-    "query($name: String!) { issueLabels(first: 50, filter: { name: { eq: $name } }) { nodes { id team { id } } } }", { name });
-  const usable = issueLabels.nodes.find((label) => label.team?.id === team.id) ?? issueLabels.nodes.find((label) => label.team === null);
-  if (usable === undefined) throw new Error(`team ${team.key} has no label named ${name} (${LABEL_SETTING}): nothing was filed`);
-  return usable.id;
-}
-
-/**
- * File `input` as a new ticket with the instance's ticket label, in the team {@link teamFor} picks (contract 1.10). THROWS, having filed nothing, when the label setting is unset, the team has no such label, no team is
- * left, or Linear refuses.
- */
-export async function createTicketIn(calls: LinearCalls, input: NewTicket, filing: Filing): Promise<FiledTicket> {
-  const label = filing.ticketLabel;
-  if (label === null) throw new Error(`${LABEL_SETTING} is not set, so the ticket would have no ticket label: set it to the label tickets are filed with, such as Ticket mode`);
-  const { team, parentId } = await teamFor(calls, input.parent, filing.pick);
-  const labelId = await labelFor(calls, label, team);
-  const { issueCreate }: { issueCreate: { success: boolean; issue: { identifier: string; url: string } | null } } = await calls.query(
-    "mutation($input: IssueCreateInput!) { issueCreate(input: $input) { success issue { identifier url } } }",
-    { input: { teamId: team.id, title: input.title, description: input.description, priority: LINEAR_PRIORITIES[input.priority], labelIds: [labelId], ...(parentId === null ? {} : { parentId }) } });
-  if (!issueCreate.success || issueCreate.issue === null) throw new Error(`Linear did not file the ticket "${input.title}"`);
-  return { key: issueCreate.issue.identifier, url: issueCreate.issue.url, team: team.key, label };
-}
-
 type Stateful = { id: string; state: { name: string }; team: { states: { nodes: { id: string; name: string }[] } } };
-
-/** Move `identifier` to its team's state named `state`, whatever it is in now (contract 1.10). A ticket already there writes nothing. THROWS for a name the team lacks, listing its states, and for no ticket. */
-export async function setStateOf(calls: LinearCalls, identifier: string, state: string): Promise<StateMove> {
-  const found = await calls.issue<Stateful>(identifier, "id state { name } team { states { nodes { id name } } }");
-  if (found === null) throw new Error(calls.noMatchFor(identifier));
-  const from = found.state.name;
-  if (from === state) return { from, to: state };
-  const target = found.team.states.nodes.find(({ name }) => name === state);
-  if (target === undefined) throw new Error(`${identifier}'s team has no state named ${state}: its states are ${found.team.states.nodes.map(({ name }) => name).join(", ")}`);
-  await calls.setState(identifier, found.id, target.id, state);
-  return { from, to: state };
-}
 
 /** How a relation reads between two keys. */
 const RELATION_WORDS: Readonly<Record<LinkKind, string>> = { blocks: "blocks", related: "is related to", duplicate: "is a duplicate of" };
 
 type Related = { id: string; relations: { nodes: { type: string; relatedIssue: { identifier: string } }[] }; inverseRelations: { nodes: { type: string; issue: { identifier: string } }[] } };
 
-/** Whether `found` already has the relation: `blocks` and `duplicate` are stored on the ticket they start from, and `related` may be stored on either. PURE. */
-export function alreadyLinked(found: Pick<Related, "relations" | "inverseRelations">, other: string, kind: LinkKind): boolean {
-  const outward = found.relations.nodes.some(({ type, relatedIssue }) => type === kind && relatedIssue.identifier === other);
-  const inward = kind === "related" && found.inverseRelations.nodes.some(({ type, issue }) => type === kind && issue.identifier === other);
-  return outward || inward;
-}
+/** Contract 1.10's writes of the Linear source, over `calls`, filing with `filing`. */
+export const trackerWritesOf = (calls: LinearCalls, filing: Filing): Required<Pick<TicketSource, "createTicket" | "setState" | "link">> => ({
+  createTicket: (input) => createTicketIn(calls, input, filing),
+  setState: (identifier, state) => setStateOf(calls, identifier, state),
+  link: (identifier, other, kind) => linkIssues(calls, identifier, other, kind),
+});
 
 /**
  * Relate `identifier` to `other` (contract 1.10): `blocks` stores "identifier blocks other" and `duplicate` "identifier is a duplicate of other", each on `identifier` with `other` as the related ticket, the way
@@ -125,9 +80,54 @@ export async function linkIssues(calls: LinearCalls, identifier: string, other: 
   return { added: true };
 }
 
-/** Contract 1.10's writes of the Linear source, over `calls`, filing with `filing`. */
-export const trackerWritesOf = (calls: LinearCalls, filing: Filing): Required<Pick<TicketSource, "createTicket" | "setState" | "link">> => ({
-  createTicket: (input) => createTicketIn(calls, input, filing),
-  setState: (identifier, state) => setStateOf(calls, identifier, state),
-  link: (identifier, other, kind) => linkIssues(calls, identifier, other, kind),
-});
+/** Whether `found` already has the relation: `blocks` and `duplicate` are stored on the ticket they start from, and `related` may be stored on either. PURE. */
+export function alreadyLinked(found: Pick<Related, "relations" | "inverseRelations">, other: string, kind: LinkKind): boolean {
+  const outward = found.relations.nodes.some(({ type, relatedIssue }) => type === kind && relatedIssue.identifier === other);
+  const inward = kind === "related" && found.inverseRelations.nodes.some(({ type, issue }) => type === kind && issue.identifier === other);
+  return outward || inward;
+}
+
+/** Move `identifier` to its team's state named `state`, whatever it is in now (contract 1.10). A ticket already there writes nothing. THROWS for a name the team lacks, listing its states, and for no ticket. */
+export async function setStateOf(calls: LinearCalls, identifier: string, state: string): Promise<StateMove> {
+  const found = await calls.issue<Stateful>(identifier, "id state { name } team { states { nodes { id name } } }");
+  if (found === null) throw new Error(calls.noMatchFor(identifier));
+  const from = found.state.name;
+  if (from === state) return { from, to: state };
+  const target = found.team.states.nodes.find(({ name }) => name === state);
+  if (target === undefined) throw new Error(`${identifier}'s team has no state named ${state}: its states are ${found.team.states.nodes.map(({ name }) => name).join(", ")}`);
+  await calls.setState(identifier, found.id, target.id, state);
+  return { from, to: state };
+}
+
+/**
+ * File `input` as a new ticket with the instance's ticket label, in the team {@link teamFor} picks (contract 1.10). THROWS, having filed nothing, when the label setting is unset, the team has no such label, no team is
+ * left, or Linear refuses.
+ */
+export async function createTicketIn(calls: LinearCalls, input: NewTicket, filing: Filing): Promise<FiledTicket> {
+  const label = filing.ticketLabel;
+  if (label === null) throw new Error(`${LABEL_SETTING} is not set, so the ticket would have no ticket label: set it to the label tickets are filed with, such as Ticket mode`);
+  const { team, parentId } = await teamFor(calls, input.parent, filing.pick);
+  const labelId = await labelFor(calls, label, team);
+  const { issueCreate }: { issueCreate: { success: boolean; issue: { identifier: string; url: string } | null } } = await calls.query(
+    "mutation($input: IssueCreateInput!) { issueCreate(input: $input) { success issue { identifier url } } }",
+    { input: { teamId: team.id, title: input.title, description: input.description, priority: LINEAR_PRIORITIES[input.priority], labelIds: [labelId], ...(parentId === null ? {} : { parentId }) } });
+  if (!issueCreate.success || issueCreate.issue === null) throw new Error(`Linear did not file the ticket "${input.title}"`);
+  return { key: issueCreate.issue.identifier, url: issueCreate.issue.url, team: team.key, label };
+}
+
+/** The team a new ticket is filed in, in the writer brief's order (A11-267): the parent's, else the team `tickets.pick` names, else the workspace's only team. THROWS when none is left. */
+async function teamFor(calls: LinearCalls, parent: string | null, pick: PickScope): Promise<Readonly<{ team: Team; parentId: string | null }>> {
+  if (parent === null) return { team: await teamOfWorkspace(calls, pick), parentId: null };
+  const found = await calls.issue<{ id: string; team: Team }>(parent, "id team { id key }");
+  if (found === null) throw new Error(calls.noMatchFor(parent));
+  return { team: found.team, parentId: found.id };
+}
+
+/** The id of the label named `name` that `team` can use: the team's own, else the workspace's. THROWS a sentence naming the setting when there is none. */
+async function labelFor(calls: LinearCalls, name: string, team: Team): Promise<string> {
+  const { issueLabels }: { issueLabels: { nodes: { id: string; team: { id: string } | null }[] } } = await calls.query(
+    "query($name: String!) { issueLabels(first: 50, filter: { name: { eq: $name } }) { nodes { id team { id } } } }", { name });
+  const usable = issueLabels.nodes.find((label) => label.team?.id === team.id) ?? issueLabels.nodes.find((label) => label.team === null);
+  if (usable === undefined) throw new Error(`team ${team.key} has no label named ${name} (${LABEL_SETTING}): nothing was filed`);
+  return usable.id;
+}

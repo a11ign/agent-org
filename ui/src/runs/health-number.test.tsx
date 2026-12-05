@@ -14,6 +14,9 @@ beforeEach(() => {
 const WEEK = ["2026-10-20", "2026-10-21", "2026-10-22", "2026-10-23", "2026-10-24", "2026-10-25", "2026-10-26"];
 const viewOf = (totals: readonly number[]) => ({ today: totals.at(-1), days: WEEK.map((date, index) => ({ date, needsYou: totals[index], fixes: 0, total: totals[index], standoffs: 0 })) });
 
+/** The Runs page with `/api/interventions` answered by `answer`. */
+const pageWith = (answer: ReturnType<typeof viewOf> | number | "held") => pageAnswering("/api/interventions", answer);
+
 /** The Runs page over the stand-in instance, with the read at `route` answered by `answer`: a view, a status to fail with, or "held" for a read that never answers. */
 function pageAnswering(route: string, answer: object | number | "held") {
   const stand = standFetch(runsStand());
@@ -25,9 +28,6 @@ function pageAnswering(route: string, answer: object | number | "held") {
   }) as Fetch;
   return render(<RunsApp fetchWith={fetchWith} />);
 }
-
-/** The Runs page with `/api/interventions` answered by `answer`. */
-const pageWith = (answer: ReturnType<typeof viewOf> | number | "held") => pageAnswering("/api/interventions", answer);
 
 const poolBar = async (): Promise<HTMLElement> => {
   await waitFor(() => expect(document.querySelector(".pool-bar")).not.toBeNull());

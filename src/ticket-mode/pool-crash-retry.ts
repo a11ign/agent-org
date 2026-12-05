@@ -9,6 +9,23 @@ import { finish } from "./queue/queue-transitions.ts";
 import { type PoolContext } from "./pool-context.ts";
 import { crashed, log, messageOf, update } from "./pool-state.ts";
 
+/** End each of `keys` crashed on `err`, and say in the board's log why, and whether the board will try again. */
+export function endCrashed(ctx: PoolContext, keys: readonly string[], err: unknown): void {
+  const at = ctx.now();
+  update(ctx, (queue) => keys.reduce((next, key) => finishCrashed(next, key, err, at), queue));
+  for (const key of keys) {
+    const { crashRetry } = find(ctx.store.get(), key) ?? {};
+    log(`${key} crashed: ${messageOf(err).split("\n")[0]} (${againWords(crashRetry, at)})`);
+  }
+}
+
+/** What the board says it does next about a run that crashed at `at`, given where its retries stand. PURE. */
+function againWords(crashRetry: CrashRetry | undefined, at: number): string {
+  if (crashRetry?.retryAt !== undefined) return `trying again ${crashRetry.count} of ${CRASH_RETRIES} in ${Math.round((crashRetry.retryAt - at) / MS_PER_SECOND)} s`;
+  if (crashRetry?.recovery?.notBefore !== undefined) return `trying again once its network calls succeed, not before ${retryTime(crashRetry.recovery.notBefore)}`;
+  return "not trying again";
+}
+
 /**
  * Ticket `key` ends `crashed` at `now` on `err`, and, when `err` is a transient network error with a retry left, its entry carries the retry the board will make once the back-off has passed ({@link retryCrashed}).
  * A transient one after the retries are used carries a recovery instead (`recoverCrashed` starts it again once the board's network calls succeed, A11-399). A crash for any other reason, and one of a run no longer starting, carry
@@ -20,23 +37,6 @@ export function finishCrashed(queue: Queue, key: string, err: unknown, now: numb
   const next = entry?.phase === "starting" ? crashRetryAfter(err, entry.crashRetry, now) : undefined;
   const ended = finish(queue, key, crashed(err), now);
   return next === undefined ? ended : replace(ended, key, (entry) => ({ ...entry, crashRetry: next }));
-}
-
-/** What the board says it does next about a run that crashed at `at`, given where its retries stand. PURE. */
-function againWords(crashRetry: CrashRetry | undefined, at: number): string {
-  if (crashRetry?.retryAt !== undefined) return `trying again ${crashRetry.count} of ${CRASH_RETRIES} in ${Math.round((crashRetry.retryAt - at) / MS_PER_SECOND)} s`;
-  if (crashRetry?.recovery?.notBefore !== undefined) return `trying again once its network calls succeed, not before ${retryTime(crashRetry.recovery.notBefore)}`;
-  return "not trying again";
-}
-
-/** End each of `keys` crashed on `err`, and say in the board's log why, and whether the board will try again. */
-export function endCrashed(ctx: PoolContext, keys: readonly string[], err: unknown): void {
-  const at = ctx.now();
-  update(ctx, (queue) => keys.reduce((next, key) => finishCrashed(next, key, err, at), queue));
-  for (const key of keys) {
-    const { crashRetry } = find(ctx.store.get(), key) ?? {};
-    log(`${key} crashed: ${messageOf(err).split("\n")[0]} (${againWords(crashRetry, at)})`);
-  }
 }
 
 /**

@@ -78,23 +78,6 @@ const VERIFY_LINE = /^[ \t]*(?:[-*>][ \t]+)?(?:\*\*|__)?Verify(?:\*\*|__)?[ \t]*
 const VERIFY_BODY = /^(\{\{[^{}]+\}\})[ \t]+(is|contains)[ \t]+(\S.*)$/i;
 const MAX_STEPS = 12;
 
-function briefLinePattern(label: string): RegExp {
-  // A line of the brief, optionally a list item or quoted, the label optionally bold: `**Ask:** x`, `**Ask**: x`, `- Ask: x`.
-  // `[ \t]` and not `\s`, so a bare `Ask:` never takes the next line as its text. An apostrophe in a label is either kind.
-  const spelled = label.replace(/'/g, "['\u2019]");
-  return new RegExp(`^[ \\t]*(?:[-*>][ \\t]+)?(?:\\*\\*|__)?${spelled}(?:\\*\\*|__)?[ \\t]*:[ \\t]*(?:\\*\\*|__)?[ \\t]*(\\S.*)$`, "im");
-}
-
-/** Returns every label a brief that offers options must carry, in the order the message shows them */
-function requiredOptionLabels(): string[] {
-  return [...BASE_LABELS, ...OPTION_LABELS];
-}
-
-/** Returns every label a brief that offers no options must carry, in the order the message shows them */
-function requiredPlainLabels(): string[] {
-  return [...BASE_LABELS, NOT_HIS_CLAUDE];
-}
-
 export type RowComment = { body: string; createdAt: string; authorAssociation?: string };
 export type RequestRow = { number: number; title: string; url: string; comments?: RowComment[] };
 export type ChairmanOption = { id: string; label: string };
@@ -103,173 +86,10 @@ export type Verify = { read: string; compare: "is" | "contains"; expected: strin
 export type Step = { text: string; verify: Verify | null };
 export type Walk = { steps: Step[]; unblocks: string };
 
-/** Returns the stable identity of the thing, as the design spells it */
-export function requestKey(repo: string, number: number): string {
-  return `${KEY_PREFIX}${repo}#${number}`;
-}
-
 /** Returns null for any key that is not a request's */
 export function parseRequestKey(key: string): { repo: string; number: number; } | null {
   const match = KEY_PATTERN.exec(key);
   return match ? { repo: match[1], number: Number(match[2]) } : null;
-}
-
-/**
- * The machine-readable options block of a brief: `<!-- chairman-options: A=first-publish token; B=publish by hand -->`.
- *
- * **ALL OR NOTHING.** One bad entry yields no options and a reason, never the entries around it: a button row missing the option the
- * chairman meant to press is a quieter wrong than none. Absent is not malformed (`problem: null`), because most briefs offer no choice.
- * `body`: the whole comment
- */
-export function parseChairmanOptions(body: string): { options: ChairmanOption[]; problem: string | null; } {
-  const blocks = [...body.matchAll(OPTIONS_BLOCK)];
-  if (blocks.length === 0) return { options: [], problem: null };
-  if (blocks.length > 1) return { options: [], problem: `${blocks.length} chairman-options blocks in one comment; there must be one` };
-  const entries = blocks[0][1].split(";").map((entry) => entry.trim()).filter((entry) => entry !== "");
-  if (entries.length === 0) return { options: [], problem: "the chairman-options block is empty" };
-  const options: ChairmanOption[] = [];
-  for (const entry of entries) {
-    const separator = entry.indexOf("=");
-    const id = separator < 0 ? "" : entry.slice(0, separator).trim();
-    const label = separator < 0 ? "" : entry.slice(separator + 1).trim();
-    if (!OPTION_ID.test(id)) return { options: [], problem: `option ${JSON.stringify(entry)} has no id of 1-16 letters, digits, - or _ before "="` };
-    if (label === "" || label.length > MAX_OPTION_LABEL) return { options: [], problem: `option ${id} needs a label of 1-${MAX_OPTION_LABEL} characters` };
-    if (options.some((seen) => seen.id === id)) return { options: [], problem: `option id ${id} appears twice` };
-    options.push({ id, label });
-  }
-  return { options, problem: null };
-}
-
-/**
- * The act a brief names for the "Do it for me" button, read as the other brief lines are (markup and control characters out, one line, the same cap).
- * `body`: the whole comment
- * Returns the act, or null when the brief names none (absent is not malformed: most briefs ask for an answer, not an act)
- */
-export function parseChairmanAct(body: string): string | null {
-  const found = briefLinePattern(ACT_LABEL).exec(body);
-  const act = found === null ? "" : plainLine(found[1]);
-  return act === "" ? null : act;
-}
-
-/** Returns the `Verify:` line's text read as a check, or why it is not one */
-function parseVerify(text: string): { verify: Verify | null; problem: string | null; } {
-  // Markup an author wraps a value in (`**`, backticks) is not part of it, as in every other line of a brief.
-  const found = VERIFY_BODY.exec(text.replace(/\*\*|__|`/g, "").trim());
-  if (found === null) return { verify: null, problem: `"Verify: ${text}" is not "{{placeholder}} is|contains <value>"` };
-  const [, read, compare, expected] = found;
-  const { placeholders, problems } = parsePlaceholders(read);
-  if (problems.length > 0 || placeholders.length !== 1) return { verify: null, problem: `Verify ${read} is not a placeholder of the checked-facts vocabulary` };
-  return { verify: { read, compare: compare.toLowerCase() as "is" | "contains", expected: expected.trim() }, problem: null };
-}
-
-/**
- * The `Steps:` list of a brief: numbered (or bulleted) items under the header, each optionally followed by a `Verify:` line, and indented lines continuing an item. The list ends at the
- * first line that is none of these (`Unblocks:`). **ALL OR NOTHING, as the options block is:** one step that cannot be read yields no steps and a reason, because a walk missing the step the
- * chairman needed is a quieter wrong than none. Absent is not malformed.
- * `body`: the whole comment
- */
-export function parseSteps(body: string): { steps: Step[]; problem: string | null; } {
-  const header = STEPS_HEADER.exec(body);
-  if (header === null) return { steps: [], problem: null };
-  const steps: { text: string; verify: Verify | null; }[] = [];
-  for (const line of body.slice(header.index + header[0].length).split(/\r?\n/)) {
-    const verifyText = VERIFY_LINE.exec(line)?.[1];
-    const item = STEP_ITEM.exec(line)?.[1];
-    if (line.trim() === "") continue;
-    if (verifyText !== undefined && steps.length > 0) {
-      const last = steps.at(-1) as Step;
-      const { verify, problem } = parseVerify(verifyText);
-      if (verify === null || last.verify !== null) return { steps: [], problem: problem ?? `step ${steps.length} has two Verify lines` };
-      last.verify = verify;
-    } else if (item !== undefined) {
-      steps.push({ text: plainLine(item), verify: null });
-    } else if (/^[ \t]/.test(line) && steps.length > 0) {
-      const last = steps.at(-1) as Step;
-      last.text = plainLine(`${last.text} ${line}`);
-    } else {
-      break;
-    }
-  }
-  if (steps.length === 0) return { steps: [], problem: "the Steps: line has no step under it" };
-  if (steps.length > MAX_STEPS) return { steps: [], problem: `${steps.length} steps; a walk-through has at most ${MAX_STEPS}` };
-  return { steps, problem: null };
-}
-
-/**
- * `text`: the brief's whole comment
- * Returns: `walk` is null for a brief that is not a procedure; `problem` says why a procedure could not be read, and begins `steps:` so it names itself
- */
-export function readWalk(text: string): { walk: Walk | null; problem: string | null; } {
-  const { steps, problem } = parseSteps(text);
-  if (problem !== null) return { walk: null, problem: `steps: ${problem}` };
-  if (steps.length === 0) return { walk: null, problem: null };
-  const unblocks = briefLinePattern("Unblocks").exec(text)?.[1];
-  return { walk: { steps, unblocks: unblocks === undefined ? "" : plainLine(unblocks) }, problem: null };
-}
-
-/** Returns the line the chairman reads for the step he is on */
-export function stepLine({ position, total, text }: { position: number; total: number; text: string; }): string {
-  return `Step ${position} of ${total}: ${text}`;
-}
-
-/** Returns the newest brief an org account wrote, or null */
-export function latestBrief(comments: RowComment[] | undefined): RowComment | null {
-  const briefs = (comments ?? []).filter((comment) =>
-    typeof comment?.body === "string" && TRUSTED_ASSOCIATIONS.has(String(comment.authorAssociation)) && BRIEF_MARKER.test(comment.body));
-  briefs.sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
-  return briefs[0] ?? null;
-}
-
-/** Returns one line, no markup that a plain-text message would show literally, and no control characters */
-function plainLine(text: string): string {
-  const flat = text.replace(/[\u0000-\u001f\u007f‪-‮⁦-⁩]/g, " ").replace(/\*\*|__|`/g, "").replace(/\s+/g, " ").trim();
-  return flat.length <= MAX_QUOTED_LINE ? flat : `${flat.slice(0, MAX_QUOTED_LINE - 1)}${ELLIPSIS}`;
-}
-
-/**
- * `body`: the whole comment
- * `labels`: the lines this brief must carry
- * Returns each required line as one plain `Label: text` line; `missing` names every label with no text after it
- */
-function readBriefLines(body: string, labels: string[]): { lines: string[]; missing: string[]; } {
-  const lines = [];
-  const missing = [];
-  for (const label of labels) {
-    const found = briefLinePattern(label).exec(body);
-    const text = found === null ? "" : plainLine(found[1]);
-    if (text === "") missing.push(label);
-    else lines.push(`${label}: ${text}`);
-  }
-  return { lines, missing };
-}
-
-/**
- * **THE STATE OF A REQUEST IS WHAT IT ASKS, NOT HOW IT IS LABELLED.** `event.ts` suggests "a request's labels", and that would send the
- * chairman an update each time a session adds `in-progress` or `was-ready` to a row that is waiting on them, which is the defect the
- * reminder rule exists to end. A re-briefed ask (a new first line or new options) IS a change worth telling them; a label is not.
- *
- * The steps are part of the ask and their POSITION is not: the walk moving on is the ask being worked, not changed.
- */
-function requestState(briefLines: string[], options: ChairmanOption[], walk: Walk | null): string {
-  const steps = walk === null ? [] : walk.steps.map((step, at) => `step ${at + 1}=${step.text}|${step.verify?.read ?? ""}`);
-  return [...briefLines, ...options.map((option) => `${option.id}=${option.label}`), ...steps].join("\n");
-}
-
-/** Returns why a brief that sends him to a worker's console is refused, or null. `body`: the whole comment; `walk`: the procedure, when the brief is one */
-function handActProblem(body: string, walk: Walk | null): string | null {
-  const asked = [plainLine(briefLinePattern("Ask").exec(body)?.[1] ?? ""), ...(walk?.steps ?? []).map((step) => step.text)];
-  const sends = asked.some((text) => WORKER_NAME.test(text) && HAND_ACTS.some((act) => act.test(text)));
-  if (!sends) return null;
-  if (ANSIBLE_FAILED.test(briefLinePattern(ANSIBLE_LABEL).exec(body)?.[1] ?? "")) return null;
-  return `alert not sent: the brief sends him to a worker by hand and shows no Ansible route. The fleet is managed through Ansible (${homeProjectDeclaration().tracker[0].repo}#4405), so no person presses anything on a worker: name the run and its failure on a line "${ANSIBLE_LABEL}: <playbook> -l <worker>, failed: <log path or comment url>", or file an Ansible row instead`;
-}
-
-/** Returns why no alert is sent, in words the log can show on its own */
-function refusalReason(brief: RowComment | null, missing: string[]): string {
-  if (brief === null) return `alert not sent: the row has no brief for the chairman from an org account, so nothing says what he is to do`;
-  const hints = missing.flatMap((label) => MISSING_HINTS.get(label) ?? []);
-  const why = hints.length > 0 ? ` (${hints.join("; ")})` : "";
-  return `alert not sent: the newest brief for the chairman has no ${missing.map((label) => `"${label}:"`).join(", ")} line${why}`;
 }
 
 /**
@@ -317,10 +137,190 @@ export function requestEvent({ repo, row, now, position = 1 }: { repo: string; r
   };
 }
 
+/** Returns why no alert is sent, in words the log can show on its own */
+function refusalReason(brief: RowComment | null, missing: string[]): string {
+  if (brief === null) return `alert not sent: the row has no brief for the chairman from an org account, so nothing says what he is to do`;
+  const hints = missing.flatMap((label) => MISSING_HINTS.get(label) ?? []);
+  const why = hints.length > 0 ? ` (${hints.join("; ")})` : "";
+  return `alert not sent: the newest brief for the chairman has no ${missing.map((label) => `"${label}:"`).join(", ")} line${why}`;
+}
+
+/** Returns why a brief that sends him to a worker's console is refused, or null. `body`: the whole comment; `walk`: the procedure, when the brief is one */
+function handActProblem(body: string, walk: Walk | null): string | null {
+  const asked = [plainLine(briefLinePattern("Ask").exec(body)?.[1] ?? ""), ...(walk?.steps ?? []).map((step) => step.text)];
+  const sends = asked.some((text) => WORKER_NAME.test(text) && HAND_ACTS.some((act) => act.test(text)));
+  if (!sends) return null;
+  if (ANSIBLE_FAILED.test(briefLinePattern(ANSIBLE_LABEL).exec(body)?.[1] ?? "")) return null;
+  return `alert not sent: the brief sends him to a worker by hand and shows no Ansible route. The fleet is managed through Ansible (${homeProjectDeclaration().tracker[0].repo}#4405), so no person presses anything on a worker: name the run and its failure on a line "${ANSIBLE_LABEL}: <playbook> -l <worker>, failed: <log path or comment url>", or file an Ansible row instead`;
+}
+
+/** Returns one line, no markup that a plain-text message would show literally, and no control characters */
+function plainLine(text: string): string {
+  const flat = text.replace(/[\u0000-\u001f\u007f‪-‮⁦-⁩]/g, " ").replace(/\*\*|__|`/g, "").replace(/\s+/g, " ").trim();
+  return flat.length <= MAX_QUOTED_LINE ? flat : `${flat.slice(0, MAX_QUOTED_LINE - 1)}${ELLIPSIS}`;
+}
+
+function briefLinePattern(label: string): RegExp {
+  // A line of the brief, optionally a list item or quoted, the label optionally bold: `**Ask:** x`, `**Ask**: x`, `- Ask: x`.
+  // `[ \t]` and not `\s`, so a bare `Ask:` never takes the next line as its text. An apostrophe in a label is either kind.
+  const spelled = label.replace(/'/g, "['\u2019]");
+  return new RegExp(`^[ \\t]*(?:[-*>][ \\t]+)?(?:\\*\\*|__)?${spelled}(?:\\*\\*|__)?[ \\t]*:[ \\t]*(?:\\*\\*|__)?[ \\t]*(\\S.*)$`, "im");
+}
+
+/**
+ * **THE STATE OF A REQUEST IS WHAT IT ASKS, NOT HOW IT IS LABELLED.** `event.ts` suggests "a request's labels", and that would send the
+ * chairman an update each time a session adds `in-progress` or `was-ready` to a row that is waiting on them, which is the defect the
+ * reminder rule exists to end. A re-briefed ask (a new first line or new options) IS a change worth telling them; a label is not.
+ *
+ * The steps are part of the ask and their POSITION is not: the walk moving on is the ask being worked, not changed.
+ */
+function requestState(briefLines: string[], options: ChairmanOption[], walk: Walk | null): string {
+  const steps = walk === null ? [] : walk.steps.map((step, at) => `step ${at + 1}=${step.text}|${step.verify?.read ?? ""}`);
+  return [...briefLines, ...options.map((option) => `${option.id}=${option.label}`), ...steps].join("\n");
+}
+
+/**
+ * `body`: the whole comment
+ * `labels`: the lines this brief must carry
+ * Returns each required line as one plain `Label: text` line; `missing` names every label with no text after it
+ */
+function readBriefLines(body: string, labels: string[]): { lines: string[]; missing: string[]; } {
+  const lines = [];
+  const missing = [];
+  for (const label of labels) {
+    const found = briefLinePattern(label).exec(body);
+    const text = found === null ? "" : plainLine(found[1]);
+    if (text === "") missing.push(label);
+    else lines.push(`${label}: ${text}`);
+  }
+  return { lines, missing };
+}
+
+/** Returns the newest brief an org account wrote, or null */
+export function latestBrief(comments: RowComment[] | undefined): RowComment | null {
+  const briefs = (comments ?? []).filter((comment) =>
+    typeof comment?.body === "string" && TRUSTED_ASSOCIATIONS.has(String(comment.authorAssociation)) && BRIEF_MARKER.test(comment.body));
+  briefs.sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+  return briefs[0] ?? null;
+}
+
+/**
+ * `text`: the brief's whole comment
+ * Returns: `walk` is null for a brief that is not a procedure; `problem` says why a procedure could not be read, and begins `steps:` so it names itself
+ */
+export function readWalk(text: string): { walk: Walk | null; problem: string | null; } {
+  const { steps, problem } = parseSteps(text);
+  if (problem !== null) return { walk: null, problem: `steps: ${problem}` };
+  if (steps.length === 0) return { walk: null, problem: null };
+  const unblocks = briefLinePattern("Unblocks").exec(text)?.[1];
+  return { walk: { steps, unblocks: unblocks === undefined ? "" : plainLine(unblocks) }, problem: null };
+}
+
+/**
+ * The `Steps:` list of a brief: numbered (or bulleted) items under the header, each optionally followed by a `Verify:` line, and indented lines continuing an item. The list ends at the
+ * first line that is none of these (`Unblocks:`). **ALL OR NOTHING, as the options block is:** one step that cannot be read yields no steps and a reason, because a walk missing the step the
+ * chairman needed is a quieter wrong than none. Absent is not malformed.
+ * `body`: the whole comment
+ */
+export function parseSteps(body: string): { steps: Step[]; problem: string | null; } {
+  const header = STEPS_HEADER.exec(body);
+  if (header === null) return { steps: [], problem: null };
+  const steps: { text: string; verify: Verify | null; }[] = [];
+  for (const line of body.slice(header.index + header[0].length).split(/\r?\n/)) {
+    const verifyText = VERIFY_LINE.exec(line)?.[1];
+    const item = STEP_ITEM.exec(line)?.[1];
+    if (line.trim() === "") continue;
+    if (verifyText !== undefined && steps.length > 0) {
+      const last = steps.at(-1) as Step;
+      const { verify, problem } = parseVerify(verifyText);
+      if (verify === null || last.verify !== null) return { steps: [], problem: problem ?? `step ${steps.length} has two Verify lines` };
+      last.verify = verify;
+    } else if (item !== undefined) {
+      steps.push({ text: plainLine(item), verify: null });
+    } else if (/^[ \t]/.test(line) && steps.length > 0) {
+      const last = steps.at(-1) as Step;
+      last.text = plainLine(`${last.text} ${line}`);
+    } else {
+      break;
+    }
+  }
+  if (steps.length === 0) return { steps: [], problem: "the Steps: line has no step under it" };
+  if (steps.length > MAX_STEPS) return { steps: [], problem: `${steps.length} steps; a walk-through has at most ${MAX_STEPS}` };
+  return { steps, problem: null };
+}
+
+/** Returns the `Verify:` line's text read as a check, or why it is not one */
+function parseVerify(text: string): { verify: Verify | null; problem: string | null; } {
+  // Markup an author wraps a value in (`**`, backticks) is not part of it, as in every other line of a brief.
+  const found = VERIFY_BODY.exec(text.replace(/\*\*|__|`/g, "").trim());
+  if (found === null) return { verify: null, problem: `"Verify: ${text}" is not "{{placeholder}} is|contains <value>"` };
+  const [, read, compare, expected] = found;
+  const { placeholders, problems } = parsePlaceholders(read);
+  if (problems.length > 0 || placeholders.length !== 1) return { verify: null, problem: `Verify ${read} is not a placeholder of the checked-facts vocabulary` };
+  return { verify: { read, compare: compare.toLowerCase() as "is" | "contains", expected: expected.trim() }, problem: null };
+}
+
+/**
+ * The act a brief names for the "Do it for me" button, read as the other brief lines are (markup and control characters out, one line, the same cap).
+ * `body`: the whole comment
+ * Returns the act, or null when the brief names none (absent is not malformed: most briefs ask for an answer, not an act)
+ */
+export function parseChairmanAct(body: string): string | null {
+  const found = briefLinePattern(ACT_LABEL).exec(body);
+  const act = found === null ? "" : plainLine(found[1]);
+  return act === "" ? null : act;
+}
+
+/**
+ * The machine-readable options block of a brief: `<!-- chairman-options: A=first-publish token; B=publish by hand -->`.
+ *
+ * **ALL OR NOTHING.** One bad entry yields no options and a reason, never the entries around it: a button row missing the option the
+ * chairman meant to press is a quieter wrong than none. Absent is not malformed (`problem: null`), because most briefs offer no choice.
+ * `body`: the whole comment
+ */
+export function parseChairmanOptions(body: string): { options: ChairmanOption[]; problem: string | null; } {
+  const blocks = [...body.matchAll(OPTIONS_BLOCK)];
+  if (blocks.length === 0) return { options: [], problem: null };
+  if (blocks.length > 1) return { options: [], problem: `${blocks.length} chairman-options blocks in one comment; there must be one` };
+  const entries = blocks[0][1].split(";").map((entry) => entry.trim()).filter((entry) => entry !== "");
+  if (entries.length === 0) return { options: [], problem: "the chairman-options block is empty" };
+  const options: ChairmanOption[] = [];
+  for (const entry of entries) {
+    const separator = entry.indexOf("=");
+    const id = separator < 0 ? "" : entry.slice(0, separator).trim();
+    const label = separator < 0 ? "" : entry.slice(separator + 1).trim();
+    if (!OPTION_ID.test(id)) return { options: [], problem: `option ${JSON.stringify(entry)} has no id of 1-16 letters, digits, - or _ before "="` };
+    if (label === "" || label.length > MAX_OPTION_LABEL) return { options: [], problem: `option ${id} needs a label of 1-${MAX_OPTION_LABEL} characters` };
+    if (options.some((seen) => seen.id === id)) return { options: [], problem: `option id ${id} appears twice` };
+    options.push({ id, label });
+  }
+  return { options, problem: null };
+}
+
+/** Returns the stable identity of the thing, as the design spells it */
+export function requestKey(repo: string, number: number): string {
+  return `${KEY_PREFIX}${repo}#${number}`;
+}
+
+/** Returns every label a brief that offers no options must carry, in the order the message shows them */
+function requiredPlainLabels(): string[] {
+  return [...BASE_LABELS, NOT_HIS_CLAUDE];
+}
+
+/** Returns every label a brief that offers options must carry, in the order the message shows them */
+function requiredOptionLabels(): string[] {
+  return [...BASE_LABELS, ...OPTION_LABELS];
+}
+
 /** Returns the step the chairman is on, or nothing for a brief that is not a procedure; a finished walk shows its last step */
 function walkLine(walk: Walk | null, position: number): string[] {
   if (walk === null) return [];
   const total = walk.steps.length;
   const at = Math.min(Math.max(position, 1), total);
   return [stepLine({ position: at, total, text: walk.steps[at - 1].text })];
+}
+
+/** Returns the line the chairman reads for the step he is on */
+export function stepLine({ position, total, text }: { position: number; total: number; text: string; }): string {
+  return `Step ${position} of ${total}: ${text}`;
 }

@@ -24,26 +24,6 @@ export type ExposureState = { at: number | null; checks: readonly ServeCheck[]; 
 /** The machine's own check: the exposure the host file enables, asked about each registered service, with a time limit on every `tailscale` call. The instance passes it as `serveCheck`; no test does. */
 export const liveServeCheck = (): Promise<readonly ServeCheck[]> => reapplyServes({ ...defaultServiceDeps(), run: (file, args) => runWithin(file, args, SERVE_CALL_MS) });
 
-/** What the log says of one check, or null when there is nothing to say: this board's entry in its place. PURE. */
-function lineOf(check: ServeCheck): string | null {
-  const where = check.port === null ? check.service : `${check.service} (port ${check.port})`;
-  if (check.state === "reapplied") return `the ${where} serve was gone, and the board put it back`;
-  if (check.state === "foreign") return `the ${where} serve is held by another entry, which the board leaves alone: ${check.why}`;
-  return check.state === "refused" ? `the ${where} serve is not in place and the board could not put it back: ${check.why}` : null;
-}
-
-/** Say each check's line once: the same line again is not said, and a service that is back in place forgets its last line, so a later loss is said. */
-function say(state: ExposureState, checks: readonly ServeCheck[]): void {
-  for (const check of checks) {
-    const line = lineOf(check);
-    if (line === null) state.said.delete(check.service);
-    else if (state.said.get(check.service) !== line) {
-      state.said.set(check.service, line);
-      log(line);
-    }
-  }
-}
-
 /**
  * Check the serves if none was checked in the last {@link EXPOSURE_EVERY_MS}, and keep the result. A check that throws is said, and tried again at the next. Null when no check is due (or the pool has none), so a pass
  * that has nothing to check gives up no turn of the event loop: a caller awaits only a promise.
@@ -65,4 +45,24 @@ async function checkServes(ctx: PoolContext, check: () => Promise<readonly Serve
     return;
   }
   say(exposure, exposure.checks);
+}
+
+/** Say each check's line once: the same line again is not said, and a service that is back in place forgets its last line, so a later loss is said. */
+function say(state: ExposureState, checks: readonly ServeCheck[]): void {
+  for (const check of checks) {
+    const line = lineOf(check);
+    if (line === null) state.said.delete(check.service);
+    else if (state.said.get(check.service) !== line) {
+      state.said.set(check.service, line);
+      log(line);
+    }
+  }
+}
+
+/** What the log says of one check, or null when there is nothing to say: this board's entry in its place. PURE. */
+function lineOf(check: ServeCheck): string | null {
+  const where = check.port === null ? check.service : `${check.service} (port ${check.port})`;
+  if (check.state === "reapplied") return `the ${where} serve was gone, and the board put it back`;
+  if (check.state === "foreign") return `the ${where} serve is held by another entry, which the board leaves alone: ${check.why}`;
+  return check.state === "refused" ? `the ${where} serve is not in place and the board could not put it back: ${check.why}` : null;
 }

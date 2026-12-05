@@ -25,6 +25,37 @@ import { useTalk } from "./use-talk.ts";
 /** The loading layout's words, which the board's skeleton is labelled with. */
 const LOADING = "Loading run";
 
+/** Run detail: one run of the queue the shell polls every 5s, so the page follows the run while it works, and shows "run gone" once it is removed. */
+export function RunDetailPage({ runKey }: Readonly<{ runKey: string }>) {
+  return useShell().connectionsReady ? <Content runKey={runKey} /> : <DetailSkeleton label={LOADING} />;
+}
+
+/**
+ * The page once the connections are read: the run the queue holds under this key, or the board's "run gone" when the queue answered without it. A queue the tab kept (A11-270) that does not
+ * hold the run is no proof it is gone, since it may have started since: the page is its skeleton until the instance answers. The queue is the list the shell polls; the run's steps and its log come from its own read
+ * (`GET /api/queue/<key>`), drawn in place when it answers, so a run whose own read fails (it is gone, or the instance is slow) is drawn from the list.
+ */
+function Content({ runKey }: Readonly<{ runKey: string }>) {
+  const { queue, connection, client } = useShell();
+  // Read again whenever the queue answers, so the run's log and steps follow its status (a press has the shell read the queue) and one request is made per poll, not two.
+  const full = usePoll<QueueEntryView>(client.queueEntry(runKey), { connection, isEmpty: () => false, repeat: false });
+  const answered = useRef(queue.data);
+  useEffect(() => {
+    if (answered.current !== queue.data) full.refresh();
+    answered.current = queue.data;
+  }, [queue.data]);
+  const skeleton = <DetailSkeleton label={LOADING} />;
+  const gone = queue.cached ? skeleton : <RunGone />;
+  return (
+    <Lifecycle view={queue} skeleton={skeleton} empty={gone} connection={connection?.name ?? ""}>
+      {(data) => {
+        const entry = data.entries.find((candidate) => candidate.ticket.key === runKey);
+        return entry === undefined ? gone : <RunDetail entry={detailOf(entry, full.data)} queue={data} log={logOf(data, full.data, runKey)} checks={full.data?.afterMergeChecks} unreadable={full.data?.afterMergeUnreadable} />;
+      }}
+    </Lifecycle>
+  );
+}
+
 /** The panel the board draws for a run that is not on the queue: it was dismissed or removed, and what it left behind was left as it was. */
 function RunGone() {
   return (
@@ -93,35 +124,4 @@ function RunDetail({ entry, queue, log, checks, unreadable }: Readonly<{ entry: 
       </div>
     </>
   );
-}
-
-/**
- * The page once the connections are read: the run the queue holds under this key, or the board's "run gone" when the queue answered without it. A queue the tab kept (A11-270) that does not
- * hold the run is no proof it is gone, since it may have started since: the page is its skeleton until the instance answers. The queue is the list the shell polls; the run's steps and its log come from its own read
- * (`GET /api/queue/<key>`), drawn in place when it answers, so a run whose own read fails (it is gone, or the instance is slow) is drawn from the list.
- */
-function Content({ runKey }: Readonly<{ runKey: string }>) {
-  const { queue, connection, client } = useShell();
-  // Read again whenever the queue answers, so the run's log and steps follow its status (a press has the shell read the queue) and one request is made per poll, not two.
-  const full = usePoll<QueueEntryView>(client.queueEntry(runKey), { connection, isEmpty: () => false, repeat: false });
-  const answered = useRef(queue.data);
-  useEffect(() => {
-    if (answered.current !== queue.data) full.refresh();
-    answered.current = queue.data;
-  }, [queue.data]);
-  const skeleton = <DetailSkeleton label={LOADING} />;
-  const gone = queue.cached ? skeleton : <RunGone />;
-  return (
-    <Lifecycle view={queue} skeleton={skeleton} empty={gone} connection={connection?.name ?? ""}>
-      {(data) => {
-        const entry = data.entries.find((candidate) => candidate.ticket.key === runKey);
-        return entry === undefined ? gone : <RunDetail entry={detailOf(entry, full.data)} queue={data} log={logOf(data, full.data, runKey)} checks={full.data?.afterMergeChecks} unreadable={full.data?.afterMergeUnreadable} />;
-      }}
-    </Lifecycle>
-  );
-}
-
-/** Run detail: one run of the queue the shell polls every 5s, so the page follows the run while it works, and shows "run gone" once it is removed. */
-export function RunDetailPage({ runKey }: Readonly<{ runKey: string }>) {
-  return useShell().connectionsReady ? <Content runKey={runKey} /> : <DetailSkeleton label={LOADING} />;
 }

@@ -26,32 +26,6 @@ const checkOf = (check: Record<string, any>): Record<string, unknown> => (check.
   ? { __typename: check.__typename, context: check.context, state: check.state, startedAt: check.createdAt, targetUrl: check.targetUrl }
   : { __typename: check.__typename, name: check.name, status: check.status, conclusion: check.conclusion ?? "", startedAt: check.startedAt ?? NO_TIME, completedAt: check.completedAt ?? NO_TIME, detailsUrl: check.detailsUrl });
 
-/** The pull request as `gh pr view --json` gave it to the policy. */
-function ghViewOf(node: PullNode): Record<string, any> {
-  return {
-    number: node.number, url: node.url, title: node.title, body: node.body, state: node.state, headRefOid: node.headRefOid, headRefName: node.headRefName, baseRefName: node.baseRefName,
-    isCrossRepository: node.isCrossRepository, isDraft: node.isDraft, author: authorOf(node.author),
-    reviews: (node.reviews?.nodes ?? []).map((r: Record<string, any>) => ({ author: r.author === null ? null : { login: r.author?.login }, state: r.state, body: r.body, commit: r.commit, submittedAt: r.submittedAt })),
-    statusCheckRollup: rollupOf(node).checks.map(checkOf),
-  };
-}
-
-/**
- * The names of the checks the pull request waits on: those its base requires (GitHub's own answer from the base branch's protection rules and rulesets, so a stacked pull request is judged by its own base, A11-175), or, where it requires none and the
- * repository's flow is the merge bot (A11-341), the bot's own condition, `gate`. The flow is the merge bot when the default branch holds it or the pull request's head does (A11-344: the pull request that adds the bot). A private repository on
- * GitHub Free has no ruleset to require anything, so every check would hold the review, and a red one that is not the merge condition would hold it for good. A required check that has not reported is not in the rollup, so it is not named.
- */
-async function waitedOnChecksOf(node: PullNode, flow: RepoFlow, repository: string, snapshots: PullSnapshots): Promise<string[]> {
-  const required = [...new Set<string>(rollupOf(node).checks.filter((check) => check?.isRequired === true).map((check) => String(check.name ?? check.context ?? "")).filter((name) => name !== ""))];
-  return required.length > 0 ? required : await flowGateOf(snapshots, repository, node, flow);
-}
-
-/** The pull request's repository (`owner/name`) and number, or null for a url that is none. */
-export function pullOf(url: string): { repository: string; number: number } | null {
-  const match = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/pull\/([1-9][0-9]*)(?:[/?#].*)?$/.exec(url);
-  return match === null ? null : { repository: match[1], number: Number(match[2]) };
-}
-
 /** What the reviewer reads of a pull request, over the repository's snapshot. */
 export type ReviewReads = Readonly<{
   /** The pull request's state as the reviewer sees it. `fresh` drops what is held of its repository first, so the answer is read after the call. */
@@ -125,5 +99,31 @@ export function createReviewReads({ snapshots, now = Date.now }: Readonly<{ snap
       if (last !== undefined && now() - last.at >= PEEK_MS) read.delete(url);
       return last !== undefined && now() - last.at < PEEK_MS ? last.state : null;
     },
+  };
+}
+
+/** The pull request's repository (`owner/name`) and number, or null for a url that is none. */
+export function pullOf(url: string): { repository: string; number: number } | null {
+  const match = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/pull\/([1-9][0-9]*)(?:[/?#].*)?$/.exec(url);
+  return match === null ? null : { repository: match[1], number: Number(match[2]) };
+}
+
+/**
+ * The names of the checks the pull request waits on: those its base requires (GitHub's own answer from the base branch's protection rules and rulesets, so a stacked pull request is judged by its own base, A11-175), or, where it requires none and the
+ * repository's flow is the merge bot (A11-341), the bot's own condition, `gate`. The flow is the merge bot when the default branch holds it or the pull request's head does (A11-344: the pull request that adds the bot). A private repository on
+ * GitHub Free has no ruleset to require anything, so every check would hold the review, and a red one that is not the merge condition would hold it for good. A required check that has not reported is not in the rollup, so it is not named.
+ */
+async function waitedOnChecksOf(node: PullNode, flow: RepoFlow, repository: string, snapshots: PullSnapshots): Promise<string[]> {
+  const required = [...new Set<string>(rollupOf(node).checks.filter((check) => check?.isRequired === true).map((check) => String(check.name ?? check.context ?? "")).filter((name) => name !== ""))];
+  return required.length > 0 ? required : await flowGateOf(snapshots, repository, node, flow);
+}
+
+/** The pull request as `gh pr view --json` gave it to the policy. */
+function ghViewOf(node: PullNode): Record<string, any> {
+  return {
+    number: node.number, url: node.url, title: node.title, body: node.body, state: node.state, headRefOid: node.headRefOid, headRefName: node.headRefName, baseRefName: node.baseRefName,
+    isCrossRepository: node.isCrossRepository, isDraft: node.isDraft, author: authorOf(node.author),
+    reviews: (node.reviews?.nodes ?? []).map((r: Record<string, any>) => ({ author: r.author === null ? null : { login: r.author?.login }, state: r.state, body: r.body, commit: r.commit, submittedAt: r.submittedAt })),
+    statusCheckRollup: rollupOf(node).checks.map(checkOf),
   };
 }

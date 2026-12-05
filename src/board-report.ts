@@ -35,6 +35,120 @@ import { rows } from "./plugins/rows.ts";
 const argv = process.argv.slice(2);
 const flag: (name: string) => string | undefined = (name): string | undefined => argv.find((a) => a.startsWith(`${name}=`))?.split("=").slice(1).join("=");
 
+// ---- THE QUEUE'S FLOW, three readings and NO threshold (#2282) ----
+//
+// Nothing measured whether the queue was healthy, and the org argued from a filed-per-day figure with no
+// closed-per-day beside it (107 filed against 78 closed reads as a crisis until the second number is on the
+// table). These readings put the flow side by side so a ceiling on OPEN rows, if ever ruled, is ruled by
+// `ceo` from two weeks of them. The report picks no number itself: nobody has evidence for one, and a cap
+// chosen before the readings exist is the invented figure #1950's ruling warned against.
+export const FLOW_DAYS = 14;
+/** The listing's cap. A listing of exactly this many rows may be TRUNCATED, and is printed as a floor. */
+export const FLOW_LIST_LIMIT = 1000;
+const DAY_MS = 24 * HOURS_MS;
+const YOUNG_DAYS = 2;
+const AGING_DAYS = 7;
+const MINUTES_PER_HOUR = 60;
+const HOURS_PER_DAY = 24;
+
+/** @param {any[]} all @param {string} since */
+const closedSince = (all: any[], since: string) => all.filter((i) => i.state === "CLOSED" && i.closedAt && Date.parse(i.closedAt) >= Date.parse(since));
+
+/** A row's name where two trackers' rows share one table: `agent-org#7` beside `#7`, because both trackers have a row 7 (#4080). @param {string} key @param {number} number */
+export const trackerRowName = (key: string, number: number) => (key === "" ? `#${number}` : `${key}#${number}`);
+
+/** The window a posted edition is looked for in. An edition is one comment per day, and 48 hours reaches back past London's midnight whatever hour the run is. */
+const POSTED_LOOKBACK_MS = 48 * HOURS_MS;
+
+function main() {
+  refuseUnknownFlags(["--post", "--issue", "--since", "--allow-dirty-read-set"],
+    { entry: import.meta.url, command: "pnpm run board:report" });
+  const post = argv.includes("--post");
+  // THE SECOND ACTOR DOES NOTHING (agent-org#1574, behind `outside.board`): before anything is collected, because collecting is the minute this skip exists to save.
+  const issueToPost = flag("--issue");
+  const isEditionAlreadyPosted = post && issueToPost && scheduledRunFindsWorkDone({ on: outsideBoardOn() }) && editionPosted({ day: editionDay(), issue: issueToPost });
+  if (isEditionAlreadyPosted) {
+    process.stdout.write(`outside.board: the ${editionDay()} edition is already on issue ${issueToPost}; nothing posted\n`);
+    return;
+  }
+
+  const since = flag("--since") ?? new Date(Date.now() - 24 * HOURS_MS).toISOString();
+  const body = render(facts(since, `commits and closures since ${since}`));
+
+  if (post) {
+    const dirt = argv.includes("--allow-dirty-read-set") ? null : readSetIsNotMain();
+    if (dirt) {
+      console.error("REFUSING to post: the files this report reads out of the working tree are not "
+        + "`main`'s, so the edition would quote something nobody has reviewed.\n\n" + dirt
+        + "\n\nThe report was NOT posted and no partial edition was published. Commit and merge the read "
+        + "set, or pass --allow-dirty-read-set, which posts and says so in the edition itself.\n"
+        + "Read set: " + READ_SET.join(", "));
+      process.exit(3);
+    }
+    const issue = flag("--issue");
+    if (!issue) {
+      console.error("--post needs --issue=<number>, the board-report issue to comment on. Refusing rather "
+        + "than opening a new issue per report: a report per issue is how a board stops being read.");
+      process.exit(2);
+    }
+    const published = argv.includes("--allow-dirty-read-set") && readSetIsNotMain()
+      ? body + "\n\n---\n\n**Posted with `--allow-dirty-read-set`.** The files this edition reads out of "
+        + "the working tree are not `main`'s, so the gate line and the fleet-hours line above may quote "
+        + "something unreviewed. Stated here rather than left for a reader to discover."
+      : body;
+    rows().commentOnIssue({ repo: REPO, issue, body: published, run: gh });
+    process.stdout.write(`posted to https://github.com/${REPO}/issues/${issue}\n`);
+  } else {
+    process.stdout.write(body + "\n");
+  }
+}
+
+/**
+ * Is the date's edition already a comment on the report issue? It is the comment whose first line is the title `render` writes (`# Board report — <day>`). A failed read answers false:
+ * the post that follows is the same API, so a GitHub that cannot be asked fails there, loudly, and a skip on a failed read would publish nothing and call it done.
+ * @param {{ day: string, issue: string, now?: Date, run?: (args: string[]) => string }} opts
+ */
+export function editionPosted({ day, issue, now = new Date(), run = gh }: { day: string; issue: string; now?: Date; run?: (args: string[]) => string; }): boolean {
+  const since = new Date(now.getTime() - POSTED_LOOKBACK_MS).toISOString();
+  const title = `# ${editionTitle(day)}`;
+  try {
+    return rows().editionCommentCountOf({ repo: REPO, issue, since, title, run }) > 0;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * @param {any} d
+ * @param {Date} [now] the render instant: the title's day is London's, from editionDay (#1442)
+ * @param {() => string} [readVersion] the tool version line (#3468); injected so a test reads no git
+ */
+export function render(d: any, now: Date = new Date(), readVersion: () => string = () => readToolVersionLine()) {
+  const { sinceLabel } = d;
+  const L = [];
+  L.push(`# Board report — ${editionDay(now)}`);
+  L.push("");
+  L.push(`Generated from GitHub and git by \`pnpm run board:report\`. Nothing here is taken from what an `
+    + `agent said: issues and the milestone are read from the API, merges from \`git log main\`, and the `
+    + `two figures neither can supply are quoted from \`docs/board/reported/\` with their measurer `
+    + `named — or declared unreported. Window: ${sinceLabel}.`);
+  L.push("");
+  L.push(toolVersionParagraph(readVersion));
+  L.push("");
+  release(d, L);
+  blockerTable(d, L);
+  issuesClosed(d, L);
+  whatMerged(d, L);
+  authorship(d, L);
+  lastGate(d, L);
+  fleetHoursSection(d, L);
+  conflictMetricsSection(d, L);
+  queue(d, L);
+  flow(d, L);
+  otherTrackerSections(d, L);
+  return L.join("\n");
+}
+
 /** ONE FUNCTION PER SECTION, and not as a style preference.
  *
  * A comment-dense renderer runs to twice its code-line budget without that budget noticing:
@@ -265,37 +379,263 @@ export function queue(d: any, L: string[]) {
   }
 }
 
-// ---- THE QUEUE'S FLOW, three readings and NO threshold (#2282) ----
-//
-// Nothing measured whether the queue was healthy, and the org argued from a filed-per-day figure with no
-// closed-per-day beside it (107 filed against 78 closed reads as a crisis until the second number is on the
-// table). These readings put the flow side by side so a ceiling on OPEN rows, if ever ruled, is ruled by
-// `ceo` from two weeks of them. The report picks no number itself: nobody has evidence for one, and a cap
-// chosen before the readings exist is the invented figure #1950's ruling warned against.
-export const FLOW_DAYS = 14;
-/** The listing's cap. A listing of exactly this many rows may be TRUNCATED, and is printed as a floor. */
-export const FLOW_LIST_LIMIT = 1000;
-const DAY_MS = 24 * HOURS_MS;
-const YOUNG_DAYS = 2;
-const AGING_DAYS = 7;
-const MINUTES_PER_HOUR = 60;
-const HOURS_PER_DAY = 24;
+/** @param {any} d @param {string[]} L */
+export function flow(d: any, L: string[]) {
+  L.push("");
+  L.push("## Queue flow");
+  L.push("**This report sets no threshold and proposes no ceiling.** It prints three readings so a ceiling on "
+    + "open rows, if one is ever ruled, is ruled by `ceo` from two weeks of them and not from a feeling.");
+  L.push("");
+  flowPerDay(d, L);
+  flowLatency(d, L);
+  flowAges(d, L);
+}
+
+/** @param {any} d @param {string[]} L */
+export function flowAges(d: any, L: string[]) {
+  const { ages, now } = d.flow;
+  L.push(`### Age of open rows — from \`createdAt\` to ${new Date(now).toISOString()}`);
+  L.push("Meta rows excluded, as in the Queue section, so the three groups sum to its **Open** count.");
+  if (d.flow.capped) {
+    L.push("**The listing is at its cap, so an open row older than its oldest row is missed: every count here, "
+      + `and the over-${AGING_DAYS}-days column most of all, is a FLOOR.**`);
+  }
+  L.push("");
+  L.push(`| group | under ${YOUNG_DAYS} days | ${YOUNG_DAYS} to ${AGING_DAYS} days | over ${AGING_DAYS} days |`);
+  L.push("|---|---|---|---|");
+  for (const [name, a] of Object.entries(ages) as [string, any][]) L.push(`| ${name} | ${a.young} | ${a.aging} | ${a.old} |`);
+  L.push("");
+}
+
+/** @param {any} d @param {string[]} L */
+export function flowLatency(d: any, L: string[]) {
+  const { latency, capped } = d.flow;
+  L.push(`### Ready-to-claim latency — claims that began in the last ${FLOW_DAYS} days`);
+  if (latency.status === "unread") {
+    L.push(`**Not read: ${latency.reason}.** Reported as unread rather than as no claims: "could not ask" `
+      + "and \"nobody claimed\" are different answers.");
+  } else if (latency.waitsMs.length === 0) {
+    L.push(latency.unmeasurable === 0
+      ? "**No claims in the window**, so there is no latency to report — not a latency of zero."
+      : `**No claim in the window could be timed** (${latency.unmeasurable} began, none with a \`${READY_LABEL}\` event `
+        + "before it), so there is no latency to report — not a latency of zero.");
+  } else {
+    const sorted = [...latency.waitsMs].sort((a, b) => a - b);
+    const median = nearestRank(sorted, MEDIAN);
+    L.push(`**${sorted.length}** claim${sorted.length === 1 ? "" : "s"}: median **${duration(median)}**, `
+      + `worst **${duration(sorted[sorted.length - 1])}**. Read from the repository's whole label-event log `
+      + `(paginated, not a sample): the time from a row's latest \`${READY_LABEL}\` label to the \`${SESSION_PREFIX}\` label that `
+      + `claimed it. ${latency.unmeasurable} claim${latency.unmeasurable === 1 ? "" : "s"} in the window `
+      + `had no \`${READY_LABEL}\` event before them or no recorded start, and are left out of these figures, not counted as zero.`);
+  }
+  if (capped && latency.status === "read") {
+    L.push("**The row listing is at its cap, so a claim on a row older than the listing is also missed: the "
+      + "counts are floors.**");
+  }
+  L.push("");
+}
+
+/** @param {number[]} sortedAscending @param {number} p 0..1 */
+function nearestRank(sortedAscending: number[], p: number) {
+  const index = Math.min(sortedAscending.length - 1, Math.max(0, Math.ceil(p * sortedAscending.length) - 1));
+  return sortedAscending[index];
+}
+
+/** @param {number} ms */
+function duration(ms: number) {
+  const minutes = ms / MINUTE_MS;
+  if (minutes < MINUTES_PER_HOUR) return `${Math.round(minutes)} min`;
+  const hours = minutes / MINUTES_PER_HOUR;
+  return hours < HOURS_PER_DAY * 2 ? `${hours.toFixed(1)} h` : `${(hours / HOURS_PER_DAY).toFixed(1)} d`;
+}
+
+/** @param {any} d @param {string[]} L */
+export function flowPerDay(d: any, L: string[]) {
+  const { perDay, listed, capped, source } = d.flow;
+  const total: (k: "filed" | "closed") => number = (k): number => perDay.reduce((n: number, x: any) => n + x[k], 0);
+  L.push(`### Filed and closed per day — last ${FLOW_DAYS} London days, today partial`);
+  L.push(`Read from ${source}, which returned **${listed}** rows. `
+    + (capped ? capNote(d.flow) : "That listing is complete, so neither column is a floor for that reason.")
+    + " **Closed counts every close** (sweeps and not-planned included) by each row's latest `closedAt`, "
+    + "so it is not engineer throughput.");
+  L.push("");
+  L.push("| day (London) | filed | closed | net |");
+  L.push("|---|---|---|---|");
+  for (const { day, filed, closed } of perDay) L.push(`| ${day} | ${filed} | ${closed} | ${filed - closed >= 0 ? "+" : ""}${filed - closed} |`);
+  L.push(`| **total** | **${total("filed")}** | **${total("closed")}** | **${total("filed") - total("closed")}** |`);
+  L.push("");
+}
+
+/** What a listing AT its cap does and does not lose. FILED is complete whenever the listing reaches back past
+ * the window's first day, because it is ordered by creation; CLOSED is not, since a row created before the
+ * listing's oldest and closed inside the window is missed.
+ * @param {{ oldestListed: string | null, perDay: { day: string }[] }} flow */
+function capNote({ oldestListed, perDay }: { oldestListed: string | null; perDay: { day: string; }[]; }) {
+  const reaches = oldestListed !== null && (londonDay(oldestListed) ?? "") < perDay[0].day;
+  return "**That is AT the cap, so the listing may be truncated.** "
+    + (reaches
+      ? `**Filed is complete** (the listing reaches back to a row created ${oldestListed}, before the window's `
+        + "first day) and **CLOSED IS A FLOOR** (a row created before that and closed inside the window is missed)."
+      : `**BOTH columns are FLOORS** (the listing reaches back only to a row created ${oldestListed}, inside `
+        + "the window).");
+}
+
 /** The day is LONDON's, from `editionDay`, like the edition's own title (#1302): a second zone here is the
  * split that guard exists to stop. @param {string | null | undefined} iso @returns {string | null} */
 function londonDay(iso: string | null | undefined): string | null {
   return iso ? editionDay(new Date(Date.parse(iso))) : null;
 }
 
-/** The last `FLOW_DAYS` London days, oldest first. Stepped back in HALF-days and de-duplicated, because a
- * 23-hour day (spring forward) can be skipped whole by a 24-hour step.
- * @param {number} now @returns {string[]} */
-function lastDays(now: number): string[] {
-  const days: string[] = [];
-  for (let step = 0; days.length < FLOW_DAYS; step += 1) {
-    const day = editionDay(new Date(now - step * (DAY_MS / 2)));
-    if (!days.includes(day)) days.unshift(day);
+/**
+ * One section per tracker beyond the home one (#4080), after the home queue and its flow. Rows carry the key form so a row 7 here is not the home tracker's. The queue flow
+ * and the milestone are the home tracker's alone: the flow reads that repository's label-event log, and a second tracker has no `v1` milestone to be late against.
+ * @param {any} d @param {string[]} L
+ */
+export function otherTrackerSections(d: any, L: string[]) {
+  for (const t of d.otherTrackers ?? []) {
+    L.push("");
+    L.push(`## Tracker${t.key === "" ? "" : ` \`${t.key}\``} (${t.repo})`);
+    if (t.unread !== undefined) {
+      L.push(`**NOT READ** — ${t.unread}. The rows of \`${t.repo}\` are absent from this edition, which is not the same as there being none.`);
+      continue;
+    }
+    L.push(`**Ready ${t.ready.length}** · **Open ${t.open.length}** · **Closed in this window ${t.closed.length}**`);
+    const link = (r: any) => `- [${trackerRowName(t.key, r.number)}](${r.url}) ${r.title}`;
+    if (t.ready.length > 0) L.push("", "Ready:", ...t.ready.map(link));
+    if (t.closed.length > 0) L.push("", "Closed:", ...t.closed.map(link));
   }
-  return days;
+}
+
+/**
+ * The line a reader finds under the header to say which agent-org made this report (#3468, of #3443): the host runs ONE version and a reading says which.
+ * It calls `liveToolVersion` and does not re-spell "which tag is live", because a second spelling is the two-versions defect #3443 closes. A tool checkout at
+ * no release tag cannot name a version, and the report says so with the cause rather than print a guess or leave a blank a reader takes for "unversioned".
+ * @param {(args: string[]) => string} [run] git in the tool checkout (`liveToolVersion`'s own default when left out); injected by the test
+ * @returns {string} `agent-org vX.Y.Z`
+ */
+export function readToolVersionLine(run?: (args: string[]) => string): string {
+  const tag = liveToolVersion(run);
+  if (tag === null) throw new Error("no release tag points at the tool checkout's HEAD");
+  return `agent-org ${tag}`;
+}
+
+/** @param {() => string} readVersion answers the line, or throws (or answers nothing) when it cannot @returns {string} */
+function toolVersionParagraph(readVersion: () => string): string {
+  try {
+    const line = readVersion()?.trim();
+    if (line) return line;
+    throw new Error("the version reader answered nothing");
+  } catch (err) {
+    return `agent-org version not read: ${String((err as any)?.message ?? err).split("\n")[0]}`;
+  }
+}
+
+/**
+ * Everything the sections read, gathered once.
+ * @param {string} since
+ * @param {string} sinceLabel
+ */
+function facts(since: string, sinceLabel: string) {
+  const all = issues();
+  const ms = milestone();
+  const { merges, unpushed } = mergeState(since);
+  const strays = misAuthored(since);
+  const { latestGate, gateIsFresh, fleetHours } = reported();
+  const conflict = conflictMetrics(since);
+
+  const closed = closedSince(all, since);
+  // Meta rows are containers, not work -- see `countable` in board-data.ts, and section 6 prints the rule.
+  const open = countable(all.filter((i: any) => i.state === "OPEN"));
+  const blockers = open.filter((i: any) => i.milestone?.title === MILESTONE);
+  const ready = readyRows(open);
+  const awaiting = open.filter((i: any) => i.labelNames.includes("awaiting-merge"));
+
+  return { since, sinceLabel, all, ms, merges, unpushed, strays, latestGate, gateIsFresh,
+    fleetHours, closed, open, blockers, ready, awaiting, conflict, flow: readFlow(Date.now()),
+    otherTrackers: readOtherTrackers({ trackers: homeProjectDeclaration().tracker, since }) };
+}
+
+/**
+ * #4080 (row 2 of #4056): EVERY DECLARED TRACKER OTHER THAN THE HOME ONE, read the way the home tracker is (`issues()`, paged and proved complete). The home tracker is
+ * the one `REPO` names, and `facts()` reads it with the rest of the edition; a tracker whose repository is `REPO` is skipped here so no tracker is read twice. A read that
+ * fails is `unread` NAMING that tracker and its cause, and the other trackers' rows are still returned: a refused tracker is never an empty one.
+ * @param {{ trackers: readonly { key: string, repo: string }[], since: string, run?: (args: string[]) => string }} input
+ * @returns {{ key: string, repo: string, open?: any[], ready?: any[], closed?: any[], unread?: string }[]}
+ */
+export function readOtherTrackers({ trackers, since, run = gh }: { trackers: readonly { key: string; repo: string; }[]; since: string; run?: (args: string[]) => string; }): { key: string; repo: string; open?: any[]; ready?: any[]; closed?: any[]; unread?: string; }[] {
+  return trackers.filter((tracker) => tracker.repo !== REPO).map(({ key, repo }) => {
+    try {
+      const all = issues({ run, repo });
+      const open = countable(all.filter((i: any) => i.state === "OPEN"));
+      return { key, repo, open, ready: readyRows(open), closed: closedSince(all, since) };
+    } catch (cause) {
+      return { key, repo, unread: (cause as Error).message.split("\n")[0] };
+    }
+  });
+}
+
+/**
+ * A `gh issue list` cannot page, and past 1000 issues its newest-first listing drops the OLDEST rows, which
+ * are the open ones the age reading exists to count (#2435 found the tracker at 1201). So the reads are split
+ * by what each needs: the OPEN rows are a small set that fits one listing, and everything filed or closed in
+ * the window was UPDATED in the window, so one paged REST read `since` its start holds every such row. Both
+ * columns of the per-day table are then complete, and only an open set that itself fills the cap is a floor.
+ * @param {number} now
+ */
+function readFlow(now: number) {
+  const shape = "number,state,createdAt,closedAt,labels";
+  const openRows = rows().rowsListedIn({ repo: REPO, state: "open", limit: FLOW_LIST_LIMIT, fields: shape, run: gh });
+  const since = new Date(now - (FLOW_DAYS + 1) * DAY_MS).toISOString();
+  // One REST row per line, in the listing shape `flowReadings` reads: `issues` returns pull requests too, and the code host leaves them out.
+  const windowRows = jsonLines(rows().windowRowsTextOf({ repo: REPO, since, run: gh }));
+  const read = { rows: mergeFlowRows(openRows, windowRows), capped: openRows.length >= FLOW_LIST_LIMIT,
+    source: `every open issue (\`gh issue list --state open --limit ${FLOW_LIST_LIMIT}\`) plus every issue updated since ${since} (paged REST, not capped)` };
+  try {
+    const raw = rows().labelEventLogTextOf({ repo: REPO, run: gh });
+    return flowReadings({ ...read, events: labelEventsByIssue(parseEventLines(raw)), now });
+  } catch (cause) {
+    // Recorded in the edition itself, never swallowed: the other two readings do not depend on the log.
+    return flowReadings({ ...read, events: null, eventsError: `the label-event log could not be read (${(cause as Error).message.split("\n")[0]})`, now });
+  }
+}
+
+/**
+ * Pure: the union of the open rows and the rows touched in the window, one entry per issue.
+ * @template {{ number: number }} Row
+ * @param {Row[]} openRows @param {Row[]} windowRows
+ */
+export function mergeFlowRows<Row extends { number: number }>(openRows: Row[], windowRows: Row[]) {
+  return [...new Map([...windowRows, ...openRows].map((r) => [r.number, r])).values()];
+}
+
+/** @param {string} raw one JSON object per line, as `--paginate` with a `--jq` that emits objects prints them */
+function jsonLines(raw: string) {
+  return raw.split("\n").filter((line) => line.trim().length > 0).map((line) => JSON.parse(line));
+}
+
+/**
+ * Pure: the three readings from raw inputs. `events` is `null` when the event log could not be read, and
+ * that is reported as unread, never as an empty history.
+ * `source` and `capped` are supplied by a reader that KNOWS how it read (`readFlow` pages, so it is not
+ * capped); left out, the rows are taken to be one `gh issue list --state all` of `listLimit`, which is capped
+ * when it comes back full.
+ * @param {{ rows: any[], listLimit?: number, source?: string, capped?: boolean, events: Map<number, any[]> | null, eventsError?: string, now: number }} input
+ */
+export function flowReadings({ rows, listLimit = FLOW_LIST_LIMIT, source, capped = rows.length >= listLimit, events, eventsError, now }: { rows: any[]; listLimit?: number; source?: string; capped?: boolean; events: Map<number, any[]> | null; eventsError?: string; now: number; }) {
+  const sinceMs = now - FLOW_DAYS * DAY_MS;
+  const open = rows.filter((r) => r.state === "OPEN")
+    .map((r) => ({ ...r, labelNames: r.labelNames ?? r.labels.map((l: any) => l.name) }));
+  const perDay = filedAndClosedPerDay(rows, now);
+  // The repository's event log is ISSUES AND PULL REQUESTS together, and a PR carries `session:` labels of
+  // its own. Only a row in the issue listing is a row that was ever claimed, so the log is cut to those.
+  const issueNumbers = new Set(rows.map((r) => r.number));
+  const rowEvents = events && new Map([...events].filter(([n]) => issueNumbers.has(n)));
+  const latency = rowEvents === null
+    ? { status: ("unread" as const), reason: eventsError ?? "the event log was not read" }
+    : { status: ("read" as const), ...readyToClaimWaits(rowEvents, sinceMs) };
+  const oldestListed = rows.map((r) => r.createdAt).filter(Boolean).sort()[0] ?? null;
+  return { now, listed: rows.length, capped, listLimit, oldestListed, perDay, latency,
+    source: source ?? `\`gh issue list --state all --limit ${listLimit}\``, ages: openRowAges(countable(open), now) };
 }
 
 /**
@@ -317,10 +657,16 @@ export function filedAndClosedPerDay(rows: { createdAt?: string; closedAt?: stri
   return days;
 }
 
-/** @param {number[]} sortedAscending @param {number} p 0..1 */
-function nearestRank(sortedAscending: number[], p: number) {
-  const index = Math.min(sortedAscending.length - 1, Math.max(0, Math.ceil(p * sortedAscending.length) - 1));
-  return sortedAscending[index];
+/** The last `FLOW_DAYS` London days, oldest first. Stepped back in HALF-days and de-duplicated, because a
+ * 23-hour day (spring forward) can be skipped whole by a 24-hour step.
+ * @param {number} now @returns {string[]} */
+function lastDays(now: number): string[] {
+  const days: string[] = [];
+  for (let step = 0; days.length < FLOW_DAYS; step += 1) {
+    const day = editionDay(new Date(now - step * (DAY_MS / 2)));
+    if (!days.includes(day)) days.unshift(day);
+  }
+  return days;
 }
 
 /**
@@ -373,351 +719,6 @@ export function openRowAges(open: { createdAt?: string; labelNames: string[]; }[
     else group.old += 1;
   }
   return split;
-}
-
-/**
- * Pure: the three readings from raw inputs. `events` is `null` when the event log could not be read, and
- * that is reported as unread, never as an empty history.
- * `source` and `capped` are supplied by a reader that KNOWS how it read (`readFlow` pages, so it is not
- * capped); left out, the rows are taken to be one `gh issue list --state all` of `listLimit`, which is capped
- * when it comes back full.
- * @param {{ rows: any[], listLimit?: number, source?: string, capped?: boolean, events: Map<number, any[]> | null, eventsError?: string, now: number }} input
- */
-export function flowReadings({ rows, listLimit = FLOW_LIST_LIMIT, source, capped = rows.length >= listLimit, events, eventsError, now }: { rows: any[]; listLimit?: number; source?: string; capped?: boolean; events: Map<number, any[]> | null; eventsError?: string; now: number; }) {
-  const sinceMs = now - FLOW_DAYS * DAY_MS;
-  const open = rows.filter((r) => r.state === "OPEN")
-    .map((r) => ({ ...r, labelNames: r.labelNames ?? r.labels.map((l: any) => l.name) }));
-  const perDay = filedAndClosedPerDay(rows, now);
-  // The repository's event log is ISSUES AND PULL REQUESTS together, and a PR carries `session:` labels of
-  // its own. Only a row in the issue listing is a row that was ever claimed, so the log is cut to those.
-  const issueNumbers = new Set(rows.map((r) => r.number));
-  const rowEvents = events && new Map([...events].filter(([n]) => issueNumbers.has(n)));
-  const latency = rowEvents === null
-    ? { status: ("unread" as const), reason: eventsError ?? "the event log was not read" }
-    : { status: ("read" as const), ...readyToClaimWaits(rowEvents, sinceMs) };
-  const oldestListed = rows.map((r) => r.createdAt).filter(Boolean).sort()[0] ?? null;
-  return { now, listed: rows.length, capped, listLimit, oldestListed, perDay, latency,
-    source: source ?? `\`gh issue list --state all --limit ${listLimit}\``, ages: openRowAges(countable(open), now) };
-}
-
-/** @param {number} ms */
-function duration(ms: number) {
-  const minutes = ms / MINUTE_MS;
-  if (minutes < MINUTES_PER_HOUR) return `${Math.round(minutes)} min`;
-  const hours = minutes / MINUTES_PER_HOUR;
-  return hours < HOURS_PER_DAY * 2 ? `${hours.toFixed(1)} h` : `${(hours / HOURS_PER_DAY).toFixed(1)} d`;
-}
-
-/** What a listing AT its cap does and does not lose. FILED is complete whenever the listing reaches back past
- * the window's first day, because it is ordered by creation; CLOSED is not, since a row created before the
- * listing's oldest and closed inside the window is missed.
- * @param {{ oldestListed: string | null, perDay: { day: string }[] }} flow */
-function capNote({ oldestListed, perDay }: { oldestListed: string | null; perDay: { day: string; }[]; }) {
-  const reaches = oldestListed !== null && (londonDay(oldestListed) ?? "") < perDay[0].day;
-  return "**That is AT the cap, so the listing may be truncated.** "
-    + (reaches
-      ? `**Filed is complete** (the listing reaches back to a row created ${oldestListed}, before the window's `
-        + "first day) and **CLOSED IS A FLOOR** (a row created before that and closed inside the window is missed)."
-      : `**BOTH columns are FLOORS** (the listing reaches back only to a row created ${oldestListed}, inside `
-        + "the window).");
-}
-
-/** @param {any} d @param {string[]} L */
-export function flowPerDay(d: any, L: string[]) {
-  const { perDay, listed, capped, source } = d.flow;
-  const total: (k: "filed" | "closed") => number = (k): number => perDay.reduce((n: number, x: any) => n + x[k], 0);
-  L.push(`### Filed and closed per day — last ${FLOW_DAYS} London days, today partial`);
-  L.push(`Read from ${source}, which returned **${listed}** rows. `
-    + (capped ? capNote(d.flow) : "That listing is complete, so neither column is a floor for that reason.")
-    + " **Closed counts every close** (sweeps and not-planned included) by each row's latest `closedAt`, "
-    + "so it is not engineer throughput.");
-  L.push("");
-  L.push("| day (London) | filed | closed | net |");
-  L.push("|---|---|---|---|");
-  for (const { day, filed, closed } of perDay) L.push(`| ${day} | ${filed} | ${closed} | ${filed - closed >= 0 ? "+" : ""}${filed - closed} |`);
-  L.push(`| **total** | **${total("filed")}** | **${total("closed")}** | **${total("filed") - total("closed")}** |`);
-  L.push("");
-}
-
-/** @param {any} d @param {string[]} L */
-export function flowLatency(d: any, L: string[]) {
-  const { latency, capped } = d.flow;
-  L.push(`### Ready-to-claim latency — claims that began in the last ${FLOW_DAYS} days`);
-  if (latency.status === "unread") {
-    L.push(`**Not read: ${latency.reason}.** Reported as unread rather than as no claims: "could not ask" `
-      + "and \"nobody claimed\" are different answers.");
-  } else if (latency.waitsMs.length === 0) {
-    L.push(latency.unmeasurable === 0
-      ? "**No claims in the window**, so there is no latency to report — not a latency of zero."
-      : `**No claim in the window could be timed** (${latency.unmeasurable} began, none with a \`${READY_LABEL}\` event `
-        + "before it), so there is no latency to report — not a latency of zero.");
-  } else {
-    const sorted = [...latency.waitsMs].sort((a, b) => a - b);
-    const median = nearestRank(sorted, MEDIAN);
-    L.push(`**${sorted.length}** claim${sorted.length === 1 ? "" : "s"}: median **${duration(median)}**, `
-      + `worst **${duration(sorted[sorted.length - 1])}**. Read from the repository's whole label-event log `
-      + `(paginated, not a sample): the time from a row's latest \`${READY_LABEL}\` label to the \`${SESSION_PREFIX}\` label that `
-      + `claimed it. ${latency.unmeasurable} claim${latency.unmeasurable === 1 ? "" : "s"} in the window `
-      + `had no \`${READY_LABEL}\` event before them or no recorded start, and are left out of these figures, not counted as zero.`);
-  }
-  if (capped && latency.status === "read") {
-    L.push("**The row listing is at its cap, so a claim on a row older than the listing is also missed: the "
-      + "counts are floors.**");
-  }
-  L.push("");
-}
-
-/** @param {any} d @param {string[]} L */
-export function flowAges(d: any, L: string[]) {
-  const { ages, now } = d.flow;
-  L.push(`### Age of open rows — from \`createdAt\` to ${new Date(now).toISOString()}`);
-  L.push("Meta rows excluded, as in the Queue section, so the three groups sum to its **Open** count.");
-  if (d.flow.capped) {
-    L.push("**The listing is at its cap, so an open row older than its oldest row is missed: every count here, "
-      + `and the over-${AGING_DAYS}-days column most of all, is a FLOOR.**`);
-  }
-  L.push("");
-  L.push(`| group | under ${YOUNG_DAYS} days | ${YOUNG_DAYS} to ${AGING_DAYS} days | over ${AGING_DAYS} days |`);
-  L.push("|---|---|---|---|");
-  for (const [name, a] of Object.entries(ages) as [string, any][]) L.push(`| ${name} | ${a.young} | ${a.aging} | ${a.old} |`);
-  L.push("");
-}
-
-/** @param {any} d @param {string[]} L */
-export function flow(d: any, L: string[]) {
-  L.push("");
-  L.push("## Queue flow");
-  L.push("**This report sets no threshold and proposes no ceiling.** It prints three readings so a ceiling on "
-    + "open rows, if one is ever ruled, is ruled by `ceo` from two weeks of them and not from a feeling.");
-  L.push("");
-  flowPerDay(d, L);
-  flowLatency(d, L);
-  flowAges(d, L);
-}
-
-/** @param {string} raw one JSON object per line, as `--paginate` with a `--jq` that emits objects prints them */
-function jsonLines(raw: string) {
-  return raw.split("\n").filter((line) => line.trim().length > 0).map((line) => JSON.parse(line));
-}
-
-/**
- * Pure: the union of the open rows and the rows touched in the window, one entry per issue.
- * @template {{ number: number }} Row
- * @param {Row[]} openRows @param {Row[]} windowRows
- */
-export function mergeFlowRows<Row extends { number: number }>(openRows: Row[], windowRows: Row[]) {
-  return [...new Map([...windowRows, ...openRows].map((r) => [r.number, r])).values()];
-}
-
-/**
- * A `gh issue list` cannot page, and past 1000 issues its newest-first listing drops the OLDEST rows, which
- * are the open ones the age reading exists to count (#2435 found the tracker at 1201). So the reads are split
- * by what each needs: the OPEN rows are a small set that fits one listing, and everything filed or closed in
- * the window was UPDATED in the window, so one paged REST read `since` its start holds every such row. Both
- * columns of the per-day table are then complete, and only an open set that itself fills the cap is a floor.
- * @param {number} now
- */
-function readFlow(now: number) {
-  const shape = "number,state,createdAt,closedAt,labels";
-  const openRows = rows().rowsListedIn({ repo: REPO, state: "open", limit: FLOW_LIST_LIMIT, fields: shape, run: gh });
-  const since = new Date(now - (FLOW_DAYS + 1) * DAY_MS).toISOString();
-  // One REST row per line, in the listing shape `flowReadings` reads: `issues` returns pull requests too, and the code host leaves them out.
-  const windowRows = jsonLines(rows().windowRowsTextOf({ repo: REPO, since, run: gh }));
-  const read = { rows: mergeFlowRows(openRows, windowRows), capped: openRows.length >= FLOW_LIST_LIMIT,
-    source: `every open issue (\`gh issue list --state open --limit ${FLOW_LIST_LIMIT}\`) plus every issue updated since ${since} (paged REST, not capped)` };
-  try {
-    const raw = rows().labelEventLogTextOf({ repo: REPO, run: gh });
-    return flowReadings({ ...read, events: labelEventsByIssue(parseEventLines(raw)), now });
-  } catch (cause) {
-    // Recorded in the edition itself, never swallowed: the other two readings do not depend on the log.
-    return flowReadings({ ...read, events: null, eventsError: `the label-event log could not be read (${(cause as Error).message.split("\n")[0]})`, now });
-  }
-}
-
-/**
- * Everything the sections read, gathered once.
- * @param {string} since
- * @param {string} sinceLabel
- */
-function facts(since: string, sinceLabel: string) {
-  const all = issues();
-  const ms = milestone();
-  const { merges, unpushed } = mergeState(since);
-  const strays = misAuthored(since);
-  const { latestGate, gateIsFresh, fleetHours } = reported();
-  const conflict = conflictMetrics(since);
-
-  const closed = closedSince(all, since);
-  // Meta rows are containers, not work -- see `countable` in board-data.ts, and section 6 prints the rule.
-  const open = countable(all.filter((i: any) => i.state === "OPEN"));
-  const blockers = open.filter((i: any) => i.milestone?.title === MILESTONE);
-  const ready = readyRows(open);
-  const awaiting = open.filter((i: any) => i.labelNames.includes("awaiting-merge"));
-
-  return { since, sinceLabel, all, ms, merges, unpushed, strays, latestGate, gateIsFresh,
-    fleetHours, closed, open, blockers, ready, awaiting, conflict, flow: readFlow(Date.now()),
-    otherTrackers: readOtherTrackers({ trackers: homeProjectDeclaration().tracker, since }) };
-}
-
-/** @param {any[]} all @param {string} since */
-const closedSince = (all: any[], since: string) => all.filter((i) => i.state === "CLOSED" && i.closedAt && Date.parse(i.closedAt) >= Date.parse(since));
-
-/** A row's name where two trackers' rows share one table: `agent-org#7` beside `#7`, because both trackers have a row 7 (#4080). @param {string} key @param {number} number */
-export const trackerRowName = (key: string, number: number) => (key === "" ? `#${number}` : `${key}#${number}`);
-
-/**
- * #4080 (row 2 of #4056): EVERY DECLARED TRACKER OTHER THAN THE HOME ONE, read the way the home tracker is (`issues()`, paged and proved complete). The home tracker is
- * the one `REPO` names, and `facts()` reads it with the rest of the edition; a tracker whose repository is `REPO` is skipped here so no tracker is read twice. A read that
- * fails is `unread` NAMING that tracker and its cause, and the other trackers' rows are still returned: a refused tracker is never an empty one.
- * @param {{ trackers: readonly { key: string, repo: string }[], since: string, run?: (args: string[]) => string }} input
- * @returns {{ key: string, repo: string, open?: any[], ready?: any[], closed?: any[], unread?: string }[]}
- */
-export function readOtherTrackers({ trackers, since, run = gh }: { trackers: readonly { key: string; repo: string; }[]; since: string; run?: (args: string[]) => string; }): { key: string; repo: string; open?: any[]; ready?: any[]; closed?: any[]; unread?: string; }[] {
-  return trackers.filter((tracker) => tracker.repo !== REPO).map(({ key, repo }) => {
-    try {
-      const all = issues({ run, repo });
-      const open = countable(all.filter((i: any) => i.state === "OPEN"));
-      return { key, repo, open, ready: readyRows(open), closed: closedSince(all, since) };
-    } catch (cause) {
-      return { key, repo, unread: (cause as Error).message.split("\n")[0] };
-    }
-  });
-}
-
-/**
- * One section per tracker beyond the home one (#4080), after the home queue and its flow. Rows carry the key form so a row 7 here is not the home tracker's. The queue flow
- * and the milestone are the home tracker's alone: the flow reads that repository's label-event log, and a second tracker has no `v1` milestone to be late against.
- * @param {any} d @param {string[]} L
- */
-export function otherTrackerSections(d: any, L: string[]) {
-  for (const t of d.otherTrackers ?? []) {
-    L.push("");
-    L.push(`## Tracker${t.key === "" ? "" : ` \`${t.key}\``} (${t.repo})`);
-    if (t.unread !== undefined) {
-      L.push(`**NOT READ** — ${t.unread}. The rows of \`${t.repo}\` are absent from this edition, which is not the same as there being none.`);
-      continue;
-    }
-    L.push(`**Ready ${t.ready.length}** · **Open ${t.open.length}** · **Closed in this window ${t.closed.length}**`);
-    const link = (r: any) => `- [${trackerRowName(t.key, r.number)}](${r.url}) ${r.title}`;
-    if (t.ready.length > 0) L.push("", "Ready:", ...t.ready.map(link));
-    if (t.closed.length > 0) L.push("", "Closed:", ...t.closed.map(link));
-  }
-}
-
-/**
- * The line a reader finds under the header to say which agent-org made this report (#3468, of #3443): the host runs ONE version and a reading says which.
- * It calls `liveToolVersion` and does not re-spell "which tag is live", because a second spelling is the two-versions defect #3443 closes. A tool checkout at
- * no release tag cannot name a version, and the report says so with the cause rather than print a guess or leave a blank a reader takes for "unversioned".
- * @param {(args: string[]) => string} [run] git in the tool checkout (`liveToolVersion`'s own default when left out); injected by the test
- * @returns {string} `agent-org vX.Y.Z`
- */
-export function readToolVersionLine(run?: (args: string[]) => string): string {
-  const tag = liveToolVersion(run);
-  if (tag === null) throw new Error("no release tag points at the tool checkout's HEAD");
-  return `agent-org ${tag}`;
-}
-
-/** @param {() => string} readVersion answers the line, or throws (or answers nothing) when it cannot @returns {string} */
-function toolVersionParagraph(readVersion: () => string): string {
-  try {
-    const line = readVersion()?.trim();
-    if (line) return line;
-    throw new Error("the version reader answered nothing");
-  } catch (err) {
-    return `agent-org version not read: ${String((err as any)?.message ?? err).split("\n")[0]}`;
-  }
-}
-
-/**
- * @param {any} d
- * @param {Date} [now] the render instant: the title's day is London's, from editionDay (#1442)
- * @param {() => string} [readVersion] the tool version line (#3468); injected so a test reads no git
- */
-export function render(d: any, now: Date = new Date(), readVersion: () => string = () => readToolVersionLine()) {
-  const { sinceLabel } = d;
-  const L = [];
-  L.push(`# Board report — ${editionDay(now)}`);
-  L.push("");
-  L.push(`Generated from GitHub and git by \`pnpm run board:report\`. Nothing here is taken from what an `
-    + `agent said: issues and the milestone are read from the API, merges from \`git log main\`, and the `
-    + `two figures neither can supply are quoted from \`docs/board/reported/\` with their measurer `
-    + `named — or declared unreported. Window: ${sinceLabel}.`);
-  L.push("");
-  L.push(toolVersionParagraph(readVersion));
-  L.push("");
-  release(d, L);
-  blockerTable(d, L);
-  issuesClosed(d, L);
-  whatMerged(d, L);
-  authorship(d, L);
-  lastGate(d, L);
-  fleetHoursSection(d, L);
-  conflictMetricsSection(d, L);
-  queue(d, L);
-  flow(d, L);
-  otherTrackerSections(d, L);
-  return L.join("\n");
-}
-
-/** The window a posted edition is looked for in. An edition is one comment per day, and 48 hours reaches back past London's midnight whatever hour the run is. */
-const POSTED_LOOKBACK_MS = 48 * HOURS_MS;
-
-/**
- * Is the date's edition already a comment on the report issue? It is the comment whose first line is the title `render` writes (`# Board report — <day>`). A failed read answers false:
- * the post that follows is the same API, so a GitHub that cannot be asked fails there, loudly, and a skip on a failed read would publish nothing and call it done.
- * @param {{ day: string, issue: string, now?: Date, run?: (args: string[]) => string }} opts
- */
-export function editionPosted({ day, issue, now = new Date(), run = gh }: { day: string; issue: string; now?: Date; run?: (args: string[]) => string; }): boolean {
-  const since = new Date(now.getTime() - POSTED_LOOKBACK_MS).toISOString();
-  const title = `# ${editionTitle(day)}`;
-  try {
-    return rows().editionCommentCountOf({ repo: REPO, issue, since, title, run }) > 0;
-  } catch {
-    return false;
-  }
-}
-
-function main() {
-  refuseUnknownFlags(["--post", "--issue", "--since", "--allow-dirty-read-set"],
-    { entry: import.meta.url, command: "pnpm run board:report" });
-  const post = argv.includes("--post");
-  // THE SECOND ACTOR DOES NOTHING (agent-org#1574, behind `outside.board`): before anything is collected, because collecting is the minute this skip exists to save.
-  const issueToPost = flag("--issue");
-  const isEditionAlreadyPosted = post && issueToPost && scheduledRunFindsWorkDone({ on: outsideBoardOn() }) && editionPosted({ day: editionDay(), issue: issueToPost });
-  if (isEditionAlreadyPosted) {
-    process.stdout.write(`outside.board: the ${editionDay()} edition is already on issue ${issueToPost}; nothing posted\n`);
-    return;
-  }
-
-  const since = flag("--since") ?? new Date(Date.now() - 24 * HOURS_MS).toISOString();
-  const body = render(facts(since, `commits and closures since ${since}`));
-
-  if (post) {
-    const dirt = argv.includes("--allow-dirty-read-set") ? null : readSetIsNotMain();
-    if (dirt) {
-      console.error("REFUSING to post: the files this report reads out of the working tree are not "
-        + "`main`'s, so the edition would quote something nobody has reviewed.\n\n" + dirt
-        + "\n\nThe report was NOT posted and no partial edition was published. Commit and merge the read "
-        + "set, or pass --allow-dirty-read-set, which posts and says so in the edition itself.\n"
-        + "Read set: " + READ_SET.join(", "));
-      process.exit(3);
-    }
-    const issue = flag("--issue");
-    if (!issue) {
-      console.error("--post needs --issue=<number>, the board-report issue to comment on. Refusing rather "
-        + "than opening a new issue per report: a report per issue is how a board stops being read.");
-      process.exit(2);
-    }
-    const published = argv.includes("--allow-dirty-read-set") && readSetIsNotMain()
-      ? body + "\n\n---\n\n**Posted with `--allow-dirty-read-set`.** The files this edition reads out of "
-        + "the working tree are not `main`'s, so the gate line and the fleet-hours line above may quote "
-        + "something unreviewed. Stated here rather than left for a reader to discover."
-      : body;
-    rows().commentOnIssue({ repo: REPO, issue, body: published, run: gh });
-    process.stdout.write(`posted to https://github.com/${REPO}/issues/${issue}\n`);
-  } else {
-    process.stdout.write(body + "\n");
-  }
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ? realpathSync(process.argv[1]) : "").href) main();

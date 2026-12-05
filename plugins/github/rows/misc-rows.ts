@@ -26,47 +26,17 @@ const ROW_EVENTS_JQ = '.[] | select(.event == "labeled" or .event == "unlabeled"
 const REPO_EVENTS_JQ = '.[] | select(.event == "labeled" or .event == "unlabeled")'
   + ' | { number: .issue.number, event: .event, label: .label.name, at: .created_at }';
 
-/** The GraphQL query that reads the closing events of row `number`, last 30, with the pull request behind each. */
-function closingTimelineQuery(repo: string, number: number): string {
-  const [owner, name] = repo.split("/");
-  return `query{repository(owner:"${owner}",name:"${name}"){issue(number:${number}){`
-    + "timelineItems(last:30,itemTypes:[CLOSED_EVENT]){nodes{... on ClosedEvent{closer{"
-    + "... on PullRequest{number headRefName merged createdAt labels(first:50){nodes{name}}}}}}}}}}";
+/** The operations of this group, each running on the `run` its caller hands it, or on `own` (the plugin's `gh`) when it hands none. */
+export function miscRowsOf(own: RowsRun): MiscRows {
+  return {
+    labelEventsOf: withOwnRun(labelEventsOf, own), removeLabelsFromRow: withOwnRun(removeLabelsFromRow, own), closingTimelineTextOf: withOwnRun(closingTimelineTextOf, own), closedRowListingTextOf: withOwnRun(closedRowListingTextOf, own),
+    labelEventLogTextOf: withOwnRun(labelEventLogTextOf, own), pullStatesOf: withOwnRun(pullStatesOf, own), pullStatesOfBranchIn: withOwnRun(pullStatesOfBranchIn, own), rowFactsIn: withOwnRun(rowFactsIn, own), openRestListingOf: withOwnRun(openRestListingOf, own),
+    rowBodyIn: withOwnRun(rowBodyIn, own),
+  };
 }
 
-export function labelEventsOf({ repo, row, run }: { repo: string; row: number; run: RowsRun }): LabelEventRead[] {
-  const out = run(["api", "--paginate", `repos/${repo}/issues/${row}/events`, "--jq", ROW_EVENTS_JQ]);
-  return out.split("\n").filter((line) => line.trim() !== "").map((line) => JSON.parse(line) as LabelEventRead);
-}
-
-export function removeLabelsFromRow({ repo, number, labels, run }: { repo: string; number: number; labels: readonly string[]; run: RowsRun }): void {
-  run(["issue", "edit", String(number), "--repo", repo, ...labels.flatMap((label) => ["--remove-label", label])]);
-}
-
-export function closingTimelineTextOf({ repo, number, run }: { repo: string; number: number; run: RowsRun }): string {
-  return run(["api", "graphql", "-f", `query=${closingTimelineQuery(repo, number)}`]);
-}
-
-export function closedRowListingTextOf({ repo, limit, run }: { repo: string; limit: number; run: RowsRun }): string {
-  // `stateReason` ASKED FOR, or a NOT_PLANNED row can never be seen (#848): the first version filtered on a field this listing never requested.
-  return run(["issue", "list", "--repo", repo, "--state", "closed", "--limit", String(limit), "--json", "number,title,closedAt,stateReason"]);
-}
-
-export function labelEventLogTextOf({ repo, run }: { repo: string; run: RowsRun }): string {
-  return run(["api", "--paginate", `repos/${repo}/issues/events?per_page=100`, "--jq", REPO_EVENTS_JQ]);
-}
-
-export function pullStatesOf({ repo, limit, run }: { repo: string; limit: number; run: RowsRun }): BranchedPullState[] {
-  return JSON.parse(run(["pr", "list", "--repo", repo, "--state", "all", "--limit", String(limit), "--json", "number,state,headRefName"]));
-}
-
-export function pullStatesOfBranchIn({ repo, branch, run }: { repo: string; branch: string; run: RowsRun }): PullState[] {
-  const found = JSON.parse(run(["pr", "list", "--repo", repo, "--head", branch, "--state", "all", "--json", "number,state"]));
-  return Array.isArray(found) ? found : [];
-}
-
-export function rowFactsIn({ repo, number, run }: { repo: string; number: number; run: RowsRun }): RowFacts {
-  return JSON.parse(run(["issue", "view", String(number), "--repo", repo, "--json", "body,labels,state,closedAt"]));
+export function rowBodyIn({ repo, number, run }: { repo: string; number: number; run: RowsRun }): string {
+  return String(JSON.parse(run(["issue", "view", String(number), "--repo", repo, "--json", "body"]))?.body ?? "");
 }
 
 export function openRestListingOf({ repo, kind, run }: { repo: string; kind: "issues" | "pulls"; run: RowsRun }): object[] {
@@ -80,15 +50,45 @@ export function openRestListingOf({ repo, kind, run }: { repo: string; kind: "is
   throw new Error(`the open ${kind} of ${repo} run past ${REST_MAX_PAGES} pages`);
 }
 
-export function rowBodyIn({ repo, number, run }: { repo: string; number: number; run: RowsRun }): string {
-  return String(JSON.parse(run(["issue", "view", String(number), "--repo", repo, "--json", "body"]))?.body ?? "");
+export function rowFactsIn({ repo, number, run }: { repo: string; number: number; run: RowsRun }): RowFacts {
+  return JSON.parse(run(["issue", "view", String(number), "--repo", repo, "--json", "body,labels,state,closedAt"]));
 }
 
-/** The operations of this group, each running on the `run` its caller hands it, or on `own` (the plugin's `gh`) when it hands none. */
-export function miscRowsOf(own: RowsRun): MiscRows {
-  return {
-    labelEventsOf: withOwnRun(labelEventsOf, own), removeLabelsFromRow: withOwnRun(removeLabelsFromRow, own), closingTimelineTextOf: withOwnRun(closingTimelineTextOf, own), closedRowListingTextOf: withOwnRun(closedRowListingTextOf, own),
-    labelEventLogTextOf: withOwnRun(labelEventLogTextOf, own), pullStatesOf: withOwnRun(pullStatesOf, own), pullStatesOfBranchIn: withOwnRun(pullStatesOfBranchIn, own), rowFactsIn: withOwnRun(rowFactsIn, own), openRestListingOf: withOwnRun(openRestListingOf, own),
-    rowBodyIn: withOwnRun(rowBodyIn, own),
-  };
+export function pullStatesOfBranchIn({ repo, branch, run }: { repo: string; branch: string; run: RowsRun }): PullState[] {
+  const found = JSON.parse(run(["pr", "list", "--repo", repo, "--head", branch, "--state", "all", "--json", "number,state"]));
+  return Array.isArray(found) ? found : [];
+}
+
+export function pullStatesOf({ repo, limit, run }: { repo: string; limit: number; run: RowsRun }): BranchedPullState[] {
+  return JSON.parse(run(["pr", "list", "--repo", repo, "--state", "all", "--limit", String(limit), "--json", "number,state,headRefName"]));
+}
+
+export function labelEventLogTextOf({ repo, run }: { repo: string; run: RowsRun }): string {
+  return run(["api", "--paginate", `repos/${repo}/issues/events?per_page=100`, "--jq", REPO_EVENTS_JQ]);
+}
+
+export function closedRowListingTextOf({ repo, limit, run }: { repo: string; limit: number; run: RowsRun }): string {
+  // `stateReason` ASKED FOR, or a NOT_PLANNED row can never be seen (#848): the first version filtered on a field this listing never requested.
+  return run(["issue", "list", "--repo", repo, "--state", "closed", "--limit", String(limit), "--json", "number,title,closedAt,stateReason"]);
+}
+
+export function closingTimelineTextOf({ repo, number, run }: { repo: string; number: number; run: RowsRun }): string {
+  return run(["api", "graphql", "-f", `query=${closingTimelineQuery(repo, number)}`]);
+}
+
+/** The GraphQL query that reads the closing events of row `number`, last 30, with the pull request behind each. */
+function closingTimelineQuery(repo: string, number: number): string {
+  const [owner, name] = repo.split("/");
+  return `query{repository(owner:"${owner}",name:"${name}"){issue(number:${number}){`
+    + "timelineItems(last:30,itemTypes:[CLOSED_EVENT]){nodes{... on ClosedEvent{closer{"
+    + "... on PullRequest{number headRefName merged createdAt labels(first:50){nodes{name}}}}}}}}}}";
+}
+
+export function removeLabelsFromRow({ repo, number, labels, run }: { repo: string; number: number; labels: readonly string[]; run: RowsRun }): void {
+  run(["issue", "edit", String(number), "--repo", repo, ...labels.flatMap((label) => ["--remove-label", label])]);
+}
+
+export function labelEventsOf({ repo, row, run }: { repo: string; row: number; run: RowsRun }): LabelEventRead[] {
+  const out = run(["api", "--paginate", `repos/${repo}/issues/${row}/events`, "--jq", ROW_EVENTS_JQ]);
+  return out.split("\n").filter((line) => line.trim() !== "").map((line) => JSON.parse(line) as LabelEventRead);
 }

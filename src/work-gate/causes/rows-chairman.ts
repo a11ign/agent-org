@@ -36,30 +36,6 @@ export function readChairmanBlocked(run: (args: string[]) => string = defaultRun
   }
 }
 
-/** @param times ISO times @returns the newest, or `null` for none */
-function newestTime(times: string[]): string | null {
-  const dated = times.filter((t) => Number.isFinite(Date.parse(t)));
-  return dated.length === 0 ? null : dated.reduce((a, b) => (Date.parse(b) > Date.parse(a) ? b : a));
-}
-
-/**
- * When `needs:chairman` was LAST applied to the row, or `null` when no `labeled` event could be read for it. The last one, because a
- * label taken off and applied again is a new ask -- that is how a row is re-asked, as data rather than prose.
- */
-function readChairmanLabelledAt(number: number, run: (args: string[]) => string) {
-  return newestTime(rows().labeledEventTimesOf({ number, label: CHAIRMAN_LABEL, run }));
-}
-
-/**
- * When the chairman last acted on the row: a comment by the chairman's own login, or the answer comment `answers.ts` writes (a bot's
- * account carrying `PROVENANCE` as its FIRST words -- a line quoted further down is somebody repeating it, not the chairman answering).
- * `null` when there is none. The body is cut in the projection: the provenance line is the first line and nothing else is read.
- */
-function readChairmanEventAt(number: number, run: (args: string[]) => string) {
-  const events = rows().commentActivityOf({ number, run }).filter((c) => CHAIRMAN_LOGINS.includes(c.author) || String(c.body).startsWith(CHAIRMAN_ANSWER_PROVENANCE));
-  return newestTime(events.map((c) => String(c.at)));
-}
-
 /**
  * Each row with `labelledAt` and `chairmanEventAt` (ISO or `null`) attached -- the two times `chairmanAnsweredOrders` compares.
  * ONE PAIR OF REST CALLS PER LABELLED ROW and none when nothing carries the label (`GH_READS.conditionalOnChairmanLabelledRow`).
@@ -77,6 +53,30 @@ export function withChairmanEventTimes(rows: any[], run: (args: string[]) => str
       return { ...row, chairmanReadRefused: true };
     }
   });
+}
+
+/**
+ * When the chairman last acted on the row: a comment by the chairman's own login, or the answer comment `answers.ts` writes (a bot's
+ * account carrying `PROVENANCE` as its FIRST words -- a line quoted further down is somebody repeating it, not the chairman answering).
+ * `null` when there is none. The body is cut in the projection: the provenance line is the first line and nothing else is read.
+ */
+function readChairmanEventAt(number: number, run: (args: string[]) => string) {
+  const events = rows().commentActivityOf({ number, run }).filter((c) => CHAIRMAN_LOGINS.includes(c.author) || String(c.body).startsWith(CHAIRMAN_ANSWER_PROVENANCE));
+  return newestTime(events.map((c) => String(c.at)));
+}
+
+/** @param times ISO times @returns the newest, or `null` for none */
+function newestTime(times: string[]): string | null {
+  const dated = times.filter((t) => Number.isFinite(Date.parse(t)));
+  return dated.length === 0 ? null : dated.reduce((a, b) => (Date.parse(b) > Date.parse(a) ? b : a));
+}
+
+/**
+ * When `needs:chairman` was LAST applied to the row, or `null` when no `labeled` event could be read for it. The last one, because a
+ * label taken off and applied again is a new ask -- that is how a row is re-asked, as data rather than prose.
+ */
+function readChairmanLabelledAt(number: number, run: (args: string[]) => string) {
+  return newestTime(rows().labeledEventTimesOf({ number, label: CHAIRMAN_LABEL, run }));
 }
 
 /** @param rows rows from {@link readChairmanBlocked} @returns the rows whose timeline could not be read */

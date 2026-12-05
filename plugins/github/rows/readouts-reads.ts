@@ -14,14 +14,7 @@ const RAW = ["-H", "Accept: application/vnd.github.raw"];
 /** The lines `gh api --jq` printed that hold anything. */
 const linesOf = (out: string): string[] => out.split("\n").filter(Boolean);
 
-/** A projection that must be a list: the words `what` names it by say which read did not answer one. */
-function jsonList(text: string, what: string): any[] {
-  const parsed = JSON.parse(text);
-  if (!Array.isArray(parsed)) throw new Error(`${what} did not answer a list`);
-  return parsed;
-}
-
-// --- the blast-radius gate ------------------------------------------------------------------------------------------------------------
+// --- the blast-radius gate
 
 /** Every blob of the default branch's recursive tree. GitHub's own `truncated` flag fails the read (the jq errors) rather than undercounting a tree it cut short. */
 export function treeFilesOf({ repo, run }: { repo: string; run: RowsRun }): string[] {
@@ -29,7 +22,7 @@ export function treeFilesOf({ repo, run }: { repo: string; run: RowsRun }): stri
   return linesOf(run(["api", `repos/${repo}/git/trees/HEAD?recursive=1`, "--jq", jq]));
 }
 
-// --- the CI-health liveness -----------------------------------------------------------------------------------------------------------
+// --- the CI-health liveness
 
 export function workflowDefinitionOf({ repo, workflow, run }: { repo: string; workflow: string; run: RowsRun }): WorkflowDefinition | null {
   return JSON.parse(run(["api", `repos/${repo}/actions/workflows/${workflow}`]));
@@ -49,11 +42,18 @@ export function reportCommentBodiesOf({ repo, issue, perPage, since, run }: { re
   return JSON.parse(run(["api", "--paginate", "--slurp", `repos/${repo}/issues/${issue}/comments?per_page=${perPage}${since ? `&since=${since}` : ""}`])).flat().map((c: { body: string }) => c.body);
 }
 
-// --- release-behind-main --------------------------------------------------------------------------------------------------------------
+// --- release-behind-main
 
 /** The releases that are not drafts, with their tag and publish time: the projection is GitHub's, `-f per_page` is a GET parameter (`--method GET`). */
 export function publishedReleasesOf({ repo, window, run }: { repo: string; window: number; run: RowsRun }): PublishedRelease[] {
   return jsonList(run(["api", "--method", "GET", `repos/${repo}/releases`, "-f", `per_page=${window}`, "--jq", "[.[] | select(.draft | not) | {tag: .tag_name, at: .published_at}]"]), `${repo} releases`);
+}
+
+/** A projection that must be a list: the words `what` names it by say which read did not answer one. */
+function jsonList(text: string, what: string): any[] {
+  const parsed = JSON.parse(text);
+  if (!Array.isArray(parsed)) throw new Error(`${what} did not answer a list`);
+  return parsed;
 }
 
 /** One page of the commits of `main` under `path`; a commit's `parents` is how many it has, so a caller can leave a merge commit out. */
@@ -71,7 +71,7 @@ export function commitPullsOf({ repo, sha, run }: { repo: string; sha: string; r
   return jsonList(run(["api", `repos/${repo}/commits/${sha}/pulls`, "--jq", "[.[] | {number, body}]"]), `${repo} pulls of ${sha}`);
 }
 
-// --- the review depth -----------------------------------------------------------------------------------------------------------------
+// --- the review depth
 
 export function pullDepthFactsOf({ repo, number, run }: { repo: string; number: number; run: RowsRun }): PullDepthFacts {
   const pull = JSON.parse(run(["api", `repos/${repo}/pulls/${number}`]));
@@ -87,7 +87,7 @@ export function restRowBodyOf({ repo, number, run }: { repo: string; number: num
   return String(JSON.parse(run(["api", `repos/${repo}/issues/${number}`])).body ?? "");
 }
 
-// --- the commit-liveness watchdog and the lane authorship check -----------------------------------------------------------------------
+// --- the commit-liveness watchdog and the lane authorship check
 
 export function commitAssociatedPullsOf({ repo, sha, run }: { repo: string; sha: string; run: RowsRun }): AssociatedPull[] {
   return JSON.parse(run(["api", `repos/${repo}/commits/${sha}/pulls`])).map((p: { number: number; head: { sha: string } }) => ({ number: p.number, headRefOid: p.head.sha }));
@@ -98,7 +98,7 @@ export function pullFilenamesOf({ repo, number, run }: { repo: string; number: n
   return linesOf(run(["api", "--paginate", `repos/${repo}/pulls/${number}/files`, "--jq", ".[].filename"]));
 }
 
-// --- the branch inventory -------------------------------------------------------------------------------------------------------------
+// --- the branch inventory
 
 export function openPullHeadRefsOf({ repo, run }: { repo: string; run: RowsRun }): string[] {
   return run(["api", `repos/${repo}/pulls?state=open&per_page=100`, "--paginate", "--jq", ".[].head.ref"]).split("\n").filter((ref) => ref.trim() !== "");

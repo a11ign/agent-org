@@ -18,43 +18,40 @@ type Occupant = Readonly<{ workspace: string; label: string; name: string | null
 /** Whether the run is one that resumes a Claude session when it starts: a review round, or a talk session. */
 const resumes = (entry: Entry): boolean => entry.phase === "queued" && (entry.review !== undefined || entry.talk === true);
 
-/** Every workspace herdr lists with its agent, or null when herdr could not be asked. An agent with no workspace id is not listed: it cannot be closed. */
-async function readOccupants(ctx: PoolContext): Promise<Occupant[] | null> {
-  const { herdrCall, settings } = ctx;
-  try {
-    const workspaces = JSON.parse(await herdrCall(["--session", settings.herdrSession, "workspace", "list"], HERDR_CALL_MS))?.result?.workspaces;
-    const agents = JSON.parse(await herdrCall(["--session", settings.herdrSession, "agent", "list"], HERDR_CALL_MS))?.result?.agents;
-    if (!Array.isArray(workspaces) || !Array.isArray(agents)) return null;
-    const known = new Map<string, Occupant>(workspaces.filter((w) => typeof w?.workspace_id === "string").map((w) => [String(w.workspace_id),
-      { workspace: String(w.workspace_id), label: String(w.label ?? ""), name: null, session: null, status: String(w.agent_status ?? "unknown") }]));
-    for (const agent of agents.filter((a) => typeof a?.workspace_id === "string")) {
-      const before = known.get(String(agent.workspace_id));
-      known.set(String(agent.workspace_id), { workspace: String(agent.workspace_id), label: before?.label ?? "", name: typeof agent.name === "string" ? agent.name : null,
-        session: typeof agent.agent_session?.value === "string" ? agent.agent_session.value : null, status: String(agent.agent_status ?? before?.status ?? "unknown") });
+/** The workspaces of the runs parked on a person's answer now. */
+const parkedWorkspaces = (ctx: PoolContext): ReadonlySet<string> =>
+  new Set(ctx.store.get().entries.filter(isParked).flatMap(({ workspace }) => (workspace === undefined ? [] : [workspace])));
+
+/**
+ * Before the pool starts what is queued: each queued review round and talk session is settled against herdr's workspaces ({@link settleSession}), so a round never
+ * starts beside a Talk session that holds its Claude session or its name, and a Talk never starts beside a round. Nothing is read when no such run is queued, or the queue is
+ * paused, and herdr that cannot be asked changes nothing.
+ */
+export function settleSessions(ctx: PoolContext): Promise<void> | null {
+  const queue = ctx.store.get();
+  const waiting = queue.entries.filter(resumes);
+  // Null when no such run is queued, so a pass with nothing to settle awaits nothing and takes no turn of the event loop (A11-282).
+  return waiting.length === 0 || queue.paused ? null : settleWaiting(ctx, waiting);
+}
+
+async function settleWaiting(ctx: PoolContext, waiting: readonly Entry[]): Promise<void> {
+  const occupants = await readOccupants(ctx);
+  if (occupants === null) return;
+  for (const members of byRun(waiting)) {
+    try {
+      // The queue is read again for each run: herdr was asked without holding the loop, and a run parked meanwhile is a person's pane, never a leftover (A11-171).
+      await settleSession(ctx, members, holdersOf(ctx, members[0], occupants), parkedWorkspaces(ctx));
+    } catch (err) {
+      log(`${members[0].ticket.key}: what holds its session could not be settled: ${messageOf(err)}`);
     }
-    return [...known.values()];
-  } catch {
-    return null;
   }
 }
 
-/** The occupants that hold what `entry`'s start needs: its herdr name, as a workspace's label or an agent's name, or its Claude session. */
-function holdersOf(ctx: PoolContext, entry: Entry, occupants: readonly Occupant[]): Occupant[] {
-  const { name } = runPlace(ctx, entry);
-  const session = entry.talk === true ? talkSession(ctx, entry) : sessionToResume(ctx, entry);
-  return occupants.filter((o) => o.label === name || o.name === name || (session !== undefined && o.session === session));
-}
-
-/** Close the workspace of a leftover agent. Returns why herdr would not, or null once it is closed. */
-async function closeLeftover(ctx: PoolContext, entry: Entry, occupant: Occupant): Promise<string | null> {
-  const { herdrCall, settings } = ctx;
-  try {
-    await herdrCall(["--session", settings.herdrSession, "workspace", "close", occupant.workspace], HERDR_CALL_MS);
-    forgetRun(ctx, runPlace(ctx, entry).name);
-    return null;
-  } catch (err) {
-    return herdrRefusal(err);
-  }
+/** The queued entries grouped by the run they start: a batch's tickets are one, every other entry is its own. */
+function byRun(entries: readonly Entry[]): Entry[][] {
+  const runs = new Map<string, Entry[]>();
+  for (const entry of entries) runs.set(runOf(entry), [...(runs.get(runOf(entry)) ?? []), entry]);
+  return [...runs.values()];
 }
 
 /**
@@ -88,38 +85,41 @@ async function settleSession(ctx: PoolContext, members: readonly Entry[], holder
   }
 }
 
-/** The workspaces of the runs parked on a person's answer now. */
-const parkedWorkspaces = (ctx: PoolContext): ReadonlySet<string> =>
-  new Set(ctx.store.get().entries.filter(isParked).flatMap(({ workspace }) => (workspace === undefined ? [] : [workspace])));
-
-/** The queued entries grouped by the run they start: a batch's tickets are one, every other entry is its own. */
-function byRun(entries: readonly Entry[]): Entry[][] {
-  const runs = new Map<string, Entry[]>();
-  for (const entry of entries) runs.set(runOf(entry), [...(runs.get(runOf(entry)) ?? []), entry]);
-  return [...runs.values()];
+/** Close the workspace of a leftover agent. Returns why herdr would not, or null once it is closed. */
+async function closeLeftover(ctx: PoolContext, entry: Entry, occupant: Occupant): Promise<string | null> {
+  const { herdrCall, settings } = ctx;
+  try {
+    await herdrCall(["--session", settings.herdrSession, "workspace", "close", occupant.workspace], HERDR_CALL_MS);
+    forgetRun(ctx, runPlace(ctx, entry).name);
+    return null;
+  } catch (err) {
+    return herdrRefusal(err);
+  }
 }
 
-/**
- * Before the pool starts what is queued: each queued review round and talk session is settled against herdr's workspaces ({@link settleSession}), so a round never
- * starts beside a Talk session that holds its Claude session or its name, and a Talk never starts beside a round. Nothing is read when no such run is queued, or the queue is
- * paused, and herdr that cannot be asked changes nothing.
- */
-export function settleSessions(ctx: PoolContext): Promise<void> | null {
-  const queue = ctx.store.get();
-  const waiting = queue.entries.filter(resumes);
-  // Null when no such run is queued, so a pass with nothing to settle awaits nothing and takes no turn of the event loop (A11-282).
-  return waiting.length === 0 || queue.paused ? null : settleWaiting(ctx, waiting);
+/** The occupants that hold what `entry`'s start needs: its herdr name, as a workspace's label or an agent's name, or its Claude session. */
+function holdersOf(ctx: PoolContext, entry: Entry, occupants: readonly Occupant[]): Occupant[] {
+  const { name } = runPlace(ctx, entry);
+  const session = entry.talk === true ? talkSession(ctx, entry) : sessionToResume(ctx, entry);
+  return occupants.filter((o) => o.label === name || o.name === name || (session !== undefined && o.session === session));
 }
 
-async function settleWaiting(ctx: PoolContext, waiting: readonly Entry[]): Promise<void> {
-  const occupants = await readOccupants(ctx);
-  if (occupants === null) return;
-  for (const members of byRun(waiting)) {
-    try {
-      // The queue is read again for each run: herdr was asked without holding the loop, and a run parked meanwhile is a person's pane, never a leftover (A11-171).
-      await settleSession(ctx, members, holdersOf(ctx, members[0], occupants), parkedWorkspaces(ctx));
-    } catch (err) {
-      log(`${members[0].ticket.key}: what holds its session could not be settled: ${messageOf(err)}`);
+/** Every workspace herdr lists with its agent, or null when herdr could not be asked. An agent with no workspace id is not listed: it cannot be closed. */
+async function readOccupants(ctx: PoolContext): Promise<Occupant[] | null> {
+  const { herdrCall, settings } = ctx;
+  try {
+    const workspaces = JSON.parse(await herdrCall(["--session", settings.herdrSession, "workspace", "list"], HERDR_CALL_MS))?.result?.workspaces;
+    const agents = JSON.parse(await herdrCall(["--session", settings.herdrSession, "agent", "list"], HERDR_CALL_MS))?.result?.agents;
+    if (!Array.isArray(workspaces) || !Array.isArray(agents)) return null;
+    const known = new Map<string, Occupant>(workspaces.filter((w) => typeof w?.workspace_id === "string").map((w) => [String(w.workspace_id),
+      { workspace: String(w.workspace_id), label: String(w.label ?? ""), name: null, session: null, status: String(w.agent_status ?? "unknown") }]));
+    for (const agent of agents.filter((a) => typeof a?.workspace_id === "string")) {
+      const before = known.get(String(agent.workspace_id));
+      known.set(String(agent.workspace_id), { workspace: String(agent.workspace_id), label: before?.label ?? "", name: typeof agent.name === "string" ? agent.name : null,
+        session: typeof agent.agent_session?.value === "string" ? agent.agent_session.value : null, status: String(agent.agent_status ?? before?.status ?? "unknown") });
     }
+    return [...known.values()];
+  } catch {
+    return null;
   }
 }

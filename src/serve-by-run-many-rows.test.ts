@@ -21,7 +21,7 @@ after(() => rmSync(ROOT, { recursive: true, force: true }));
 let made = 0;
 const fresh = (): string => { const dir = join(ROOT, `case-${made += 1}`); mkdirSync(dir, { recursive: true }); return dir; };
 
-// --- the fixture: four shelved rows, one order about the first ----------------------------------------------------------------------------------
+// --- the fixture: four shelved rows, one order about the first
 
 const SCOPE = "a11ign/agent-org";
 const NOW = Date.parse("2026-10-12T10:00:00.000Z");
@@ -49,17 +49,6 @@ const classWith = (actions: readonly DecisionAction[]): DecisionClass => ({
   actionsFor: () => actions,
 });
 
-/** A port over the given rows that logs each write with the row it went to. */
-function portOver(items: Map<number, TicketItem>) {
-  const log = { posts: [] as { id: number; decision: unknown }[], changes: [] as { id: number; change: unknown }[] };
-  const port = {
-    readItem: (r: ItemRef) => items.get(r.id) ?? null,
-    postDecision: (r: ItemRef, decision: unknown) => { log.posts.push({ id: r.id, decision }); return `comment-${r.id}`; },
-    changeState: (r: ItemRef, c: unknown) => { log.changes.push({ id: r.id, change: c }); return true; },
-  } as unknown as TicketPort;
-  return { port, log };
-}
-
 /** One serve of the order, with `actions` as the class's answer, and `applyDecision` wrapped so each row it is handed is named. */
 async function serve(actions: readonly DecisionAction[], over: { named?: ServeByRunDeps["namedItems"]; items?: Map<number, TicketItem> } = {}) {
   const dir = fresh();
@@ -76,7 +65,18 @@ async function serve(actions: readonly DecisionAction[], over: { named?: ServeBy
   return { result, log, applied };
 }
 
-// --- POSITIVE CONTROL ------------------------------------------------------------------------------------------------------------------------------
+/** A port over the given rows that logs each write with the row it went to. */
+function portOver(items: Map<number, TicketItem>) {
+  const log = { posts: [] as { id: number; decision: unknown }[], changes: [] as { id: number; change: unknown }[] };
+  const port = {
+    readItem: (r: ItemRef) => items.get(r.id) ?? null,
+    postDecision: (r: ItemRef, decision: unknown) => { log.posts.push({ id: r.id, decision }); return `comment-${r.id}`; },
+    changeState: (r: ItemRef, c: unknown) => { log.changes.push({ id: r.id, change: c }); return true; },
+  } as unknown as TicketPort;
+  return { port, log };
+}
+
+// --- POSITIVE CONTROL
 
 test("POSITIVE CONTROL: three posts, each on a different row the class named, are served and each row is applied once through applyDecision", async () => {
   const t = await serve([post(11), change(11), post(12), change(12), post(13), change(13)], { named: () => [ref(12), ref(13)] });
@@ -100,7 +100,7 @@ test("POSITIVE CONTROL: one post and one change on the served row still serves e
   assert.deepEqual(t.log.posts.map((p) => p.id), [11]);
 });
 
-// --- NEGATIVE CONTROL ------------------------------------------------------------------------------------------------------------------------------
+// --- NEGATIVE CONTROL
 
 test("NEGATIVE CONTROL: a post on a row the class did not name is refused before ANY row is written, and the order is the seat's", async () => {
   // Row 14 is posted and changed, but nothing named it. Rows 11 and 12 come before it in the answer and must not be written either.

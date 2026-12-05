@@ -55,7 +55,7 @@ const ROW = 575;
 const SESSION = "worker-agent-org-575";
 const BODY = "## Region\n\nNo file declared here.\n\n## Acceptance\n\n```bash\ntrue\n```\n\n## Open-check\n\nTRUE ALREADY\n";
 
-// --- 1. the refusal ---------------------------------------------------------------------------------------------------------
+// --- 1. the refusal
 
 test("POSITIVE: a claim and a decline in a declared keyed tracker, named as ADR 0040 decision 2 names them, are not refused", () => {
   assert.equal(trackerClaimRefusal({ mode: "claim", key: "agent-org", number: ROW, session: SESSION, worktree: "../wt-agent-org-575" }, TWO_TRACKERS), null);
@@ -88,7 +88,7 @@ test("the first tracker's claim is never refused for its names -- every claim wr
   }
 });
 
-// --- 2. the write -----------------------------------------------------------------------------------------------------------
+// --- 2. the write
 
 type Seen = { op: string; repo: string | null };
 
@@ -101,6 +101,16 @@ const ROW_READS = ["readRestRow", "readRestComments", "blockedByOf", "bodyAndLab
 const noGh = (cmd: string): string => {
   throw new Error(`a claim reached \`${cmd}\` through its run: GitHub is the code host's`);
 };
+
+const CLAIM_DEPS = { run: noGh as never, drained: [], instance: { spare: false, rows: [] }, persistent: false };
+
+/** The fake, with the claim record a claim of SESSION leaves in the keyed tracker's repository, so a decline has a claim to release. */
+function heldKeyedRow(seed: Parameters<typeof fakeGithub>[0]) {
+  const record = claimRecordComment({ session: SESSION, branch: "agent/x-agent-org-575", worktree: "../wt-agent-org-575" });
+  const gh = fakeGithub(seed);
+  gh.second().say(record);
+  return gh;
+}
 
 /**
  * Two repositories that BOTH have an issue 575, so a write that went to the wrong one is a write to a real, wrong issue: the first tracker's is the fake code host's own repository (A11-160, step 7), the second's is
@@ -153,16 +163,6 @@ function fakeGithub(seed: { first?: string[], second?: string[], bodies?: { firs
     get reads(): Seen[] { return seen.filter((call) => ROW_READS.includes(call.op)); },
     forget: (key: string) => world.foreignRows.delete(key),
   };
-}
-
-const CLAIM_DEPS = { run: noGh as never, drained: [], instance: { spare: false, rows: [] }, persistent: false };
-
-/** The fake, with the claim record a claim of SESSION leaves in the keyed tracker's repository, so a decline has a claim to release. */
-function heldKeyedRow(seed: Parameters<typeof fakeGithub>[0]) {
-  const record = claimRecordComment({ session: SESSION, branch: "agent/x-agent-org-575", worktree: "../wt-agent-org-575" });
-  const gh = fakeGithub(seed);
-  gh.second().say(record);
-  return gh;
 }
 
 afterEach(() => forgetActivation());
@@ -231,7 +231,7 @@ test("a keyed tracker's row already held by another session is refused, from THA
   assert.deepEqual(gh.writes, [], "refused before any write");
 });
 
-// --- 3. decline ---------------------------------------------------------------------------------------------------------------
+// --- 3. decline
 
 test("`decline` in a keyed tracker releases THAT tracker's issue -- labels, release record and the card back to Ready -- and not the first's", () => {
   const record = claimRecordComment({ session: SESSION, branch: "agent/x-agent-org-575", worktree: "../wt-agent-org-575" });
@@ -280,7 +280,7 @@ test("agent-org#1568: a release of a row claimed from `backlog` puts `backlog` b
   assert.deepEqual(gh.first().labels, ["ready"], "the first tracker's row 575 is untouched");
 });
 
-// --- 4. the board move --------------------------------------------------------------------------------------------------------
+// --- 4. the board move
 
 test("`moveProjectStatus` for a tracker on another board is one Status move on THAT board with no snapshot; for the first board it is the snapshot's, as before", () => {
   const gh = fakeGithub();
@@ -310,7 +310,7 @@ test("a failed move on a keyed tracker's board is reported as the half-applied c
   assert.match((moved as { reason: string }).reason, /could not move #575's Status to "In progress" -- HTTP 502/);
 });
 
-// --- 5. what the CLI adds on top ----------------------------------------------------------------------------------------------
+// --- 5. what the CLI adds on top
 
 test("the printed line names a keyed row `<key>#<n>` as `check` does, and the first tracker's line is the line it always was", () => {
   assert.equal(claimLineFor("claim", ROW, SESSION, { key: "agent-org" }), `STARTED -- agent-org#575 is now in-progress / session:${SESSION} / started`);
@@ -331,7 +331,7 @@ test("THE WIRING: `--tracker=` reaches the write through `claimOrDispatch` and `
   assert.match(between("function runDeclineOrConflict(", "\n/**"), /runConflict\(issueNumber, rest, trackerKeyOf\(rest\)\)/);
 });
 
-// --- 6. a11ign/a11ign#4737: dispatch, a tracker with no board, the conflict log, the clone, and the rollback ------------------------
+// --- 6. a11ign/a11ign#4737: dispatch, a tracker with no board, the conflict log, the clone, and the rollback
 
 test("`dispatch` in a keyed tracker writes `in-progress` and `session:` on THAT tracker's issue and not `started`; the first tracker's issue is untouched", () => {
   const gh = fakeGithub();
@@ -377,7 +377,7 @@ test("the conflict log keeps a keyed row's `check` and `conflict` under the trac
   }
 });
 
-// --- the clone: a keyed claim's worktree is made from THAT repository's clone, whatever directory the process runs in --------------
+// --- the clone: a keyed claim's worktree is made from THAT repository's clone, whatever directory the process runs in
 
 const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8", env: sandboxGitEnv(), stdio: ["ignore", "pipe", "pipe"] });
 
@@ -441,7 +441,7 @@ test("`claimCloneFor`: a keyed claim that makes a tree needs `clones.<key>` and 
   assert.equal(claimCloneFor("agent-org", {}, { cloneOf }), null, "a claim that creates no worktree has no clone to name");
 });
 
-// --- the rollback --------------------------------------------------------------------------------------------------------------
+// --- the rollback
 
 test("a keyed claim that throws AFTER its labels landed is undone in the same call: the labels taken back, the tree and branch removed, and the error says so", () => {
   const fx = twoCheckouts();
@@ -491,7 +491,7 @@ test("CONTROL: the first tracker's claim that throws leaves what it made for `de
   }
 });
 
-// --- 3. the claim record remembers the scope it was claimed with (#4739, class `row-not-finishable`, #4627) ----------------------
+// --- 3. the claim record remembers the scope it was claimed with (#4739, class `row-not-finishable`, #4627)
 
 /** A row the way the template writes one: prose, a fenced Region, an Acceptance command, and sections the hash must never read. */
 const SCOPED = [
@@ -602,7 +602,7 @@ test("a body that cannot be read leaves the line OUT rather than hashing nothing
   assert.equal(claimRecordFrom([record]).scope, null, "`null` is could-not-read, never a hash of an empty body");
 });
 
-// --- 3. #1281: a claim on a row whose `Waiting-for:` is unmet ----------------------------------------------------------------
+// --- 3. #1281: a claim on a row whose `Waiting-for:` is unmet
 
 /** The fake, with the referenced item #1055 of the tracker's repository in `state`. */
 const withReferenced = (state: "open" | "closed", seed: Parameters<typeof fakeGithub>[0]) => fakeGithub({ ...seed, referenced: state });

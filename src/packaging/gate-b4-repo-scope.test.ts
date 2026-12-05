@@ -47,6 +47,20 @@ type PrsByRepo = Record<string, { number: number; files: string[] }[] | Error>;
 
 afterEach(() => forgetActivation());
 
+/** A fake of the per-tick reads, deliberately partial: the real ones return more fields than these tests read. */
+type Readings = NonNullable<Parameters<typeof scopeTick>[3]>;
+const NO_READINGS = { code: (prs: unknown[]) => ({ prs, required: null, baseTip: null, unarmed: null }),
+  tracker: () => ({ claimedComments: [], epics: [], closedRows: [], closings: null }) } as unknown as Readings;
+
+type Order = { cause: string, discriminator: string };
+
+/** THE PRIMARY'S TICK, composed as `main` composes it: its own lanes, the OTHER scopes' lanes read once, and their pull requests as siblings. */
+function primaryTick(run: ReturnType<typeof fakeWorld>) {
+  const others = readOtherScopes(run);
+  const lanes = { ...readLanes(PRIMARY_SCOPE, run), siblingPrs: pullRequestsOfOthers(others) };
+  return { tick: scopeTick(PRIMARY_SCOPE, { drain: false }, lanes, NO_READINGS), others };
+}
+
 /**
  * The world the claim AND the gate read: one table of pull requests per declared repository, laid in the fake code host (the first repository's are the world's own pull requests, another's are `rules.otherRepos`),
  * and the Ready rows in the tracker's. The CLAIM's reader asks the code host (`openPullsWithFilesOf`); the gate's own executor still reads the open list through the `run` it is handed, which answers the list of the
@@ -78,20 +92,6 @@ function fakeWorld(rows: { number: number; body: string }[], prs: PrsByRepo) {
     return "[]";
   };
   return Object.assign(run, { host, calls });
-}
-
-/** A fake of the per-tick reads, deliberately partial: the real ones return more fields than these tests read. */
-type Readings = NonNullable<Parameters<typeof scopeTick>[3]>;
-const NO_READINGS = { code: (prs: unknown[]) => ({ prs, required: null, baseTip: null, unarmed: null }),
-  tracker: () => ({ claimedComments: [], epics: [], closedRows: [], closings: null }) } as unknown as Readings;
-
-type Order = { cause: string, discriminator: string };
-
-/** THE PRIMARY'S TICK, composed as `main` composes it: its own lanes, the OTHER scopes' lanes read once, and their pull requests as siblings. */
-function primaryTick(run: ReturnType<typeof fakeWorld>) {
-  const others = readOtherScopes(run);
-  const lanes = { ...readLanes(PRIMARY_SCOPE, run), siblingPrs: pullRequestsOfOthers(others) };
-  return { tick: scopeTick(PRIMARY_SCOPE, { drain: false }, lanes, NO_READINGS), others };
 }
 
 const offered = (orders: unknown[], row: number) => (orders as Order[]).some((o) => o.cause === "ready-row-unclaimed" && o.discriminator === String(row));

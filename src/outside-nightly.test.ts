@@ -177,7 +177,7 @@ function worldWithMergedRow(pull: number, { number, body, labels }: { number: nu
   return world;
 }
 
-// ---- the second actor against each sweep -------------------------------------------------------------------------------------------------------------------------------------------------------------------
+// ---- the second actor against each sweep
 
 test("7. gateSweep: the first actor dispatches the gate for a tip with no check runs; the second reads check runs and dispatches nothing", () => {
   // The fake code host's world: the tip's check-run count starts at nothing, and a dispatch records itself and gives the tip its check run, which is what the dispatch does within seconds.

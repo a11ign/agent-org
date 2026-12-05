@@ -28,68 +28,8 @@ const nodesOf = (connection: unknown): Record<string, any>[] => {
   return Array.isArray(nodes) ? nodes.filter((node): node is Record<string, any> => node !== null && typeof node === "object") : [];
 };
 
-/** The reviews of the node, oldest first. PURE. */
-function reviewsOf(node: PullNode): PullRecordReview[] {
-  return nodesOf(node.reviews).map((review) => ({ author: loginOf(review.author), state: text(review.state), at: text(review.submittedAt), commit: textOrNull(review.commit?.oid), body: text(review.body), url: text(review.url) }))
-    .sort((a, b) => a.at.localeCompare(b.at));
-}
-
-/** The inline comments of every review thread of the node, each with whether its thread is resolved, oldest first. PURE. */
-function inlineCommentsOf(node: PullNode): PullRecordComment[] {
-  return nodesOf(node.reviewThreads).flatMap((thread) => nodesOf(thread.comments).map((comment) => ({
-    author: loginOf(comment.author), path: text(comment.path), line: Number.isInteger(comment.line) ? (comment.line as number) : null, at: text(comment.createdAt), body: text(comment.body), url: text(comment.url), resolved: thread.isResolved === true,
-  }))).sort((a, b) => a.at.localeCompare(b.at));
-}
-
-/** One context of the rollup as a check: a commit status is named by its context, pending until it has a state that concludes, and concluded by that state. PURE. */
-function checkOf(context: Record<string, any>): PullRecordCheck & { completedAt: string | null; startedAt: string | null } {
-  const required = context.isRequired === true;
-  if (context.__typename === "StatusContext") {
-    const state = text(context.state);
-    const concluded = state !== "" && !UNCONCLUDED_STATUSES.has(state);
-    return { name: text(context.context), status: concluded ? "COMPLETED" : "PENDING", conclusion: concluded ? state : null, required, detailsUrl: textOrNull(context.targetUrl), completedAt: textOrNull(context.createdAt), startedAt: null };
-  }
-  return { name: text(context.name), status: text(context.status), conclusion: textOrNull(context.conclusion), required, detailsUrl: textOrNull(context.detailsUrl), completedAt: textOrNull(context.completedAt), startedAt: textOrNull(context.startedAt) };
-}
-
-/** The checks on the node's head commit, newest per name as the board decides the newest run, in the rollup's order. PURE apart from asking `policy`. */
-function checksOf(node: PullNode, policy: CodeHostPolicy): PullRecordCheck[] {
-  const newest = new Map<string, ReturnType<typeof checkOf>>();
-  for (const context of rollupOf(node).checks) {
-    const check = checkOf(context);
-    const seen = newest.get(check.name);
-    if (seen === undefined || policy.isAtLeastAsNew(check, seen)) newest.set(check.name, check);
-  }
-  return [...newest.values()].map(({ name, status, conclusion, required, detailsUrl }) => ({ name, status, conclusion, required, detailsUrl }));
-}
-
 /** The paths of the first page of files the node lists. PURE. */
 const firstFilesOf = (node: PullNode): string[] => nodesOf(node.files).map((file) => text(file.path)).filter((path) => path !== "");
-
-/**
- * The open pull requests of `snapshot` other than `number` that change at least one of `files`, newest first (highest number first), at most {@link MAX_OVERLAPPING}. Each is compared on the first page of its files, which is all the open
- * list holds: a pull request with more files than that may overlap on a file not read. PURE.
- */
-export function overlappingOf(snapshot: RepoSnapshot, number: number, files: readonly string[]): OverlappingPull[] {
-  const ours = new Set(files);
-  return [...snapshot.pulls.values()]
-    .filter((other) => other.number !== number && other.state === "OPEN")
-    .map((other) => ({ url: text(other.url), number: other.number as number, title: text(other.title), branch: text(other.headRefName), sharedFiles: firstFilesOf(other).filter((path) => ours.has(path)) }))
-    .filter(({ sharedFiles }) => sharedFiles.length > 0)
-    .sort((a, b) => b.number - a.number)
-    .slice(0, MAX_OVERLAPPING);
-}
-
-/** Where the node stands for a merge. PURE. */
-function mergeOf(node: PullNode): PullRecord["merge"] {
-  return {
-    mergeable: MERGEABLE[text(node.mergeable)] ?? "unknown",
-    mergeState: textOrNull(node.mergeStateStatus),
-    reviewDecision: REVIEW_DECISIONS[text(node.reviewDecision)] ?? null,
-    armed: node.autoMergeRequest !== null && node.autoMergeRequest !== undefined,
-    queued: node.mergeQueueEntry !== null && node.mergeQueueEntry !== undefined,
-  };
-}
 
 /** Whether the node names what a record cannot do without: its state, its branches and its head. PURE. */
 const isWhole = (node: PullNode): boolean => STATES[text(node.state)] !== undefined && [node.baseRefName, node.headRefName, node.headRefOid].every((value) => typeof value === "string" && value !== "");
@@ -118,4 +58,64 @@ export async function readPullRecord(url: string, snapshots: PullSnapshots, poli
     void error; // an answer of another shape, or a page of files that would not read, is no reading
     return null;
   }
+}
+
+/** Where the node stands for a merge. PURE. */
+function mergeOf(node: PullNode): PullRecord["merge"] {
+  return {
+    mergeable: MERGEABLE[text(node.mergeable)] ?? "unknown",
+    mergeState: textOrNull(node.mergeStateStatus),
+    reviewDecision: REVIEW_DECISIONS[text(node.reviewDecision)] ?? null,
+    armed: node.autoMergeRequest !== null && node.autoMergeRequest !== undefined,
+    queued: node.mergeQueueEntry !== null && node.mergeQueueEntry !== undefined,
+  };
+}
+
+/**
+ * The open pull requests of `snapshot` other than `number` that change at least one of `files`, newest first (highest number first), at most {@link MAX_OVERLAPPING}. Each is compared on the first page of its files, which is all the open
+ * list holds: a pull request with more files than that may overlap on a file not read. PURE.
+ */
+export function overlappingOf(snapshot: RepoSnapshot, number: number, files: readonly string[]): OverlappingPull[] {
+  const ours = new Set(files);
+  return [...snapshot.pulls.values()]
+    .filter((other) => other.number !== number && other.state === "OPEN")
+    .map((other) => ({ url: text(other.url), number: other.number as number, title: text(other.title), branch: text(other.headRefName), sharedFiles: firstFilesOf(other).filter((path) => ours.has(path)) }))
+    .filter(({ sharedFiles }) => sharedFiles.length > 0)
+    .sort((a, b) => b.number - a.number)
+    .slice(0, MAX_OVERLAPPING);
+}
+
+/** The checks on the node's head commit, newest per name as the board decides the newest run, in the rollup's order. PURE apart from asking `policy`. */
+function checksOf(node: PullNode, policy: CodeHostPolicy): PullRecordCheck[] {
+  const newest = new Map<string, ReturnType<typeof checkOf>>();
+  for (const context of rollupOf(node).checks) {
+    const check = checkOf(context);
+    const seen = newest.get(check.name);
+    if (seen === undefined || policy.isAtLeastAsNew(check, seen)) newest.set(check.name, check);
+  }
+  return [...newest.values()].map(({ name, status, conclusion, required, detailsUrl }) => ({ name, status, conclusion, required, detailsUrl }));
+}
+
+/** One context of the rollup as a check: a commit status is named by its context, pending until it has a state that concludes, and concluded by that state. PURE. */
+function checkOf(context: Record<string, any>): PullRecordCheck & { completedAt: string | null; startedAt: string | null } {
+  const required = context.isRequired === true;
+  if (context.__typename === "StatusContext") {
+    const state = text(context.state);
+    const concluded = state !== "" && !UNCONCLUDED_STATUSES.has(state);
+    return { name: text(context.context), status: concluded ? "COMPLETED" : "PENDING", conclusion: concluded ? state : null, required, detailsUrl: textOrNull(context.targetUrl), completedAt: textOrNull(context.createdAt), startedAt: null };
+  }
+  return { name: text(context.name), status: text(context.status), conclusion: textOrNull(context.conclusion), required, detailsUrl: textOrNull(context.detailsUrl), completedAt: textOrNull(context.completedAt), startedAt: textOrNull(context.startedAt) };
+}
+
+/** The inline comments of every review thread of the node, each with whether its thread is resolved, oldest first. PURE. */
+function inlineCommentsOf(node: PullNode): PullRecordComment[] {
+  return nodesOf(node.reviewThreads).flatMap((thread) => nodesOf(thread.comments).map((comment) => ({
+    author: loginOf(comment.author), path: text(comment.path), line: Number.isInteger(comment.line) ? (comment.line as number) : null, at: text(comment.createdAt), body: text(comment.body), url: text(comment.url), resolved: thread.isResolved === true,
+  }))).sort((a, b) => a.at.localeCompare(b.at));
+}
+
+/** The reviews of the node, oldest first. PURE. */
+function reviewsOf(node: PullNode): PullRecordReview[] {
+  return nodesOf(node.reviews).map((review) => ({ author: loginOf(review.author), state: text(review.state), at: text(review.submittedAt), commit: textOrNull(review.commit?.oid), body: text(review.body), url: text(review.url) }))
+    .sort((a, b) => a.at.localeCompare(b.at));
 }

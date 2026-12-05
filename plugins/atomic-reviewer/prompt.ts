@@ -84,15 +84,6 @@ export const NO_SECTION_LINE = "The board found no section of the plan for this 
 export const RATCHET_RULE = "Hold it to the ratchets' direction: a baseline or allow-list it changes only shrinks, a rule or check it changes only tightens, and a change the other way is a defect, "
   + "unless the ticket's explicit decision says otherwise.";
 
-/**
- * What the reviewer is told of the checks that failed on the head and are not required (A11-175): they held nothing, so the review started, and a failure this diff caused is still a defect to name.
- * Nothing when there are none.
- */
-export function unrequiredRedWords(names: readonly string[] | undefined): string {
-  if (names === undefined || names.length === 0) return "";
-  return `These checks failed at this head and are not required, so they did not hold this review: ${names.map((name) => `\`${name}\``).join(", ")}. A failure this diff caused is still a defect to name.`;
-}
-
 /** What the reviewer is told of a reply or a description line that claims a person's decision the ticket's Decisions do not record (A11-250). */
 export const UNSUPPORTED_RULE = "This claims a person's decision that the ticket's Decisions do not record. Treat it as unsupported: it does not answer your finding.";
 
@@ -115,17 +106,21 @@ const stepWords = ({ step, of, section }: ReviewStep): string => [
   RATCHET_RULE,
 ].join("\n\n");
 
+/** The most of the closed-work list the prompt quotes: a longer one is cut, and says so. */
+const CLOSED_WORK_LIMIT = 16000;
+
 /**
- * The contract the reviewer holds the pull request to: the ticket's Done-when when the pool has it, else the line that says there is none. For a step of a plan (A11-175) the step comes first, and the
- * Done-when is headed as the last step's: the ticket's whole-ticket lines are met by step `of` of `of`, so this step is not blocked on one, unless the step makes it harder to meet.
+ * What a first review is told when the ticket's earlier pull requests were closed without merging, with work not on their base (A11-249): the list, one line per commit and file, and the rule that the pull request body's
+ * `## Work from closed pull requests` section accounts for each. Nothing when the ticket has none, so a prompt without closed work is the one it was.
  */
-function contractWords({ doneWhen, step }: Pick<ReviewBrief, "doneWhen" | "step">): string {
-  if (step === undefined) return doneWhen === null ? NO_TICKET_LINE : `The ticket's Done-when, as the ticket states it:\n\n${cut(doneWhen, DONE_WHEN_LIMIT)}`;
-  const forLast = doneWhen === null ? NO_TICKET_LINE
-    : `The ticket's Done-when, for the last step (step ${step.of} of ${step.of}), as the ticket states it:\n\n${cut(doneWhen, DONE_WHEN_LIMIT)}\n\n`
-      + "Do not block this step on a whole-ticket line that only the last step can meet, unless this step makes that line harder to meet.";
-  return `${stepWords(step)}\n\n${forLast}`;
-}
+export const closedWorkWords = (closedWork: string | undefined): string => (closedWork === undefined ? ""
+  : `The ticket's earlier pull requests were closed without merging, and held this work, which is not on their base:\n\n${cut(closedWork, CLOSED_WORK_LIMIT)}\n\n`
+    + "The pull request body's `## Work from closed pull requests` section must say, for each commit and file, carried over (where) or dropped (why). Check each claim against the diff. "
+    + "Each item the section leaves out, and each `carried over` the diff does not show, is a finding.");
+
+/** The words that follow the gate's prompt in a first review and in a reprompt, or a re-review: what was left red, the ticket's decisions and the rule that they come first, then the contract, the word that names the ticket (A11-274) and the CI cost rule (A11-261). */
+const afterGateWords = (brief: Pick<ReviewBrief, "doneWhen" | "decisions" | "planDecisions" | "escalation" | "step" | "closing">, unrequiredRed: readonly string[] | undefined): string =>
+  [unrequiredRedWords(unrequiredRed), decisionWords(brief.decisions), planDecisionWords(brief.planDecisions, brief.escalation), contractWords(brief), closingWords(brief.closing), CI_COST_RULE].filter((words) => words !== "").join("\n\n");
 
 /**
  * Which word the pull request names its ticket with (A11-274), as the board worked it out: `Refs` on each pull request that is not the last to merge, and `Closes` on the last, as the chairman decided it for A11-253. Nothing when the
@@ -142,21 +137,26 @@ export function closingWords(closing: ReviewClosing | undefined): string {
   return `${why}. It names the ticket \`Closes ${key}\`, with no \`Partial:\` line. \`Refs ${key}\` here is a finding.`;
 }
 
-/** The most of the closed-work list the prompt quotes: a longer one is cut, and says so. */
-const CLOSED_WORK_LIMIT = 16000;
+/**
+ * The contract the reviewer holds the pull request to: the ticket's Done-when when the pool has it, else the line that says there is none. For a step of a plan (A11-175) the step comes first, and the
+ * Done-when is headed as the last step's: the ticket's whole-ticket lines are met by step `of` of `of`, so this step is not blocked on one, unless the step makes it harder to meet.
+ */
+function contractWords({ doneWhen, step }: Pick<ReviewBrief, "doneWhen" | "step">): string {
+  if (step === undefined) return doneWhen === null ? NO_TICKET_LINE : `The ticket's Done-when, as the ticket states it:\n\n${cut(doneWhen, DONE_WHEN_LIMIT)}`;
+  const forLast = doneWhen === null ? NO_TICKET_LINE
+    : `The ticket's Done-when, for the last step (step ${step.of} of ${step.of}), as the ticket states it:\n\n${cut(doneWhen, DONE_WHEN_LIMIT)}\n\n`
+      + "Do not block this step on a whole-ticket line that only the last step can meet, unless this step makes that line harder to meet.";
+  return `${stepWords(step)}\n\n${forLast}`;
+}
 
 /**
- * What a first review is told when the ticket's earlier pull requests were closed without merging, with work not on their base (A11-249): the list, one line per commit and file, and the rule that the pull request body's
- * `## Work from closed pull requests` section accounts for each. Nothing when the ticket has none, so a prompt without closed work is the one it was.
+ * What the reviewer is told of the checks that failed on the head and are not required (A11-175): they held nothing, so the review started, and a failure this diff caused is still a defect to name.
+ * Nothing when there are none.
  */
-export const closedWorkWords = (closedWork: string | undefined): string => (closedWork === undefined ? ""
-  : `The ticket's earlier pull requests were closed without merging, and held this work, which is not on their base:\n\n${cut(closedWork, CLOSED_WORK_LIMIT)}\n\n`
-    + "The pull request body's `## Work from closed pull requests` section must say, for each commit and file, carried over (where) or dropped (why). Check each claim against the diff. "
-    + "Each item the section leaves out, and each `carried over` the diff does not show, is a finding.");
-
-/** The words that follow the gate's prompt in a first review and in a reprompt, or a re-review: what was left red, the ticket's decisions and the rule that they come first, then the contract, the word that names the ticket (A11-274) and the CI cost rule (A11-261). */
-const afterGateWords = (brief: Pick<ReviewBrief, "doneWhen" | "decisions" | "planDecisions" | "escalation" | "step" | "closing">, unrequiredRed: readonly string[] | undefined): string =>
-  [unrequiredRedWords(unrequiredRed), decisionWords(brief.decisions), planDecisionWords(brief.planDecisions, brief.escalation), contractWords(brief), closingWords(brief.closing), CI_COST_RULE].filter((words) => words !== "").join("\n\n");
+export function unrequiredRedWords(names: readonly string[] | undefined): string {
+  if (names === undefined || names.length === 0) return "";
+  return `These checks failed at this head and are not required, so they did not hold this review: ${names.map((name) => `\`${name}\``).join(", ")}. A failure this diff caused is still a defect to name.`;
+}
 
 /** What a first review and a reprompt are sent after the gate's own prompt: the checks left red, the contract (or the step), the CI cost rule (A11-261), then the closed work of the ticket's earlier pull requests and the rule that the body accounts for it (A11-249), the verdict door's refusal at an equal patch and where the verdict file goes (A11-482), the rule for a Before-merge line no branch can meet (A11-275) and the post-merge rule. */
 export function reviewWords(gateWords: string, brief: ReviewBrief | undefined, unrequiredRed?: readonly string[]): string {

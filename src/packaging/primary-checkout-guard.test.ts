@@ -42,6 +42,15 @@ const POST_CHECKOUT = join(HOME_CHECKOUT, "scripts/git-hooks/post-checkout");
 
 type Verdict = { status: number; stderr: string };
 
+/** A marked primary whose one commit is `origin/main`: the arrange each post-checkout test starts from. Returns that commit. */
+function markedPrimaryAtMain(sandbox: GitSandbox): string {
+  sandbox.commit("init", ["--allow-empty"]);
+  markPrimary(sandbox);
+  const mainSha = sandbox.run(["rev-parse", "HEAD"]).trim();
+  sandbox.run(["update-ref", "refs/remotes/origin/main", mainSha]);
+  return mainSha;
+}
+
 /**
  * Runs the real `pre-commit` script, unmodified, against a commit staged in `sandbox`. `spawnSync`, not
  * `execFileSync`: the latter discards stderr entirely on a SUCCESSFUL run, and the override case needs to
@@ -56,15 +65,6 @@ type Verdict = { status: number; stderr: string };
  */
 function markPrimary(sandbox: GitSandbox): void {
   sandbox.run(["config", "--local", "a11y.primaryCheckout", "true"]);
-}
-
-/** A marked primary whose one commit is `origin/main`: the arrange each post-checkout test starts from. Returns that commit. */
-function markedPrimaryAtMain(sandbox: GitSandbox): string {
-  sandbox.commit("init", ["--allow-empty"]);
-  markPrimary(sandbox);
-  const mainSha = sandbox.run(["rev-parse", "HEAD"]).trim();
-  sandbox.run(["update-ref", "refs/remotes/origin/main", mainSha]);
-  return mainSha;
 }
 
 function runPreCommit(sandbox: GitSandbox, env: Record<string, string> = {}): Verdict {

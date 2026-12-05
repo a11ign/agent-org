@@ -29,16 +29,6 @@ const declared = (key: string): string | null => (key === "agent-org" ? "a11ign/
 
 type Row = { number: number; title: string; labels: { name: string }[] };
 
-/** A fake code host holding `open` as open rows, the next filed row being #9000. */
-function hostHolding(open: Row[]) {
-  const host = createFakeCodeHost();
-  const { rowsWorld: world } = host;
-  world.nextNumber = 9000;
-  for (const r of open) world.rows.set(r.number, fakeRow(world, r.number, { title: r.title, labels: r.labels.map((l) => l.name) }));
-  substituteCodeHost(host);
-  return world;
-}
-
 /** The title the tick files for `MERGED`, read off a first escalation so the fixture does not restate its wording. */
 const filedTitle = (() => {
   const world = hostHolding([]);
@@ -51,6 +41,16 @@ const row = (labels: string[], title = filedTitle, number = 3101): Row => ({ num
 
 /** What a world holds, to say what a tick wrote: every row's state, labels, body and comments. */
 const snapshot = (world: ReturnType<typeof hostHolding>) => JSON.stringify([...world.rows.values()]);
+
+/** A fake code host holding `open` as open rows, the next filed row being #9000. */
+function hostHolding(open: Row[]) {
+  const host = createFakeCodeHost();
+  const { rowsWorld: world } = host;
+  world.nextNumber = 9000;
+  for (const r of open) world.rows.set(r.number, fakeRow(world, r.number, { title: r.title, labels: r.labels.map((l) => l.name) }));
+  substituteCodeHost(host);
+  return world;
+}
 
 /** One tick over a key already escalated; `open` is every open row the fake holds, filtered by the label the tick asks for. */
 function tick(key: string, open: Row[]) {

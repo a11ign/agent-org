@@ -19,144 +19,7 @@ import { sandboxGitEnv } from "./lib/git-env.ts";
 const REPO_ROOT = execFileSync("git", ["rev-parse", "--show-toplevel"],
   { encoding: "utf8", env: sandboxGitEnv() }).trim();
 
-/** @param {string} path */
-function du(path: string) {
-  if (!existsSync(path)) return 0;
-  try {
-    const out = execFileSync("du", ["-sk", path], { encoding: "utf8" });
-    return Number(out.split("\t")[0]) * 1024;
-  } catch {
-    return 0;
-  }
-}
-
-/** @param {number} bytes */
-function humanMb(bytes: number) {
-  return `${(bytes / (1024 * 1024)).toFixed(0)} MB`;
-}
-
-/** Every registered worktree, real path and branch -- `git worktree list --porcelain`, not a glob, so a
- * worktree living outside the usual sibling-directory convention is still counted. */
-export function worktrees(repoRoot = REPO_ROOT) {
-  const out = execFileSync("git", ["worktree", "list", "--porcelain"],
-    { cwd: repoRoot, encoding: "utf8", env: sandboxGitEnv() });
-  const paths: string[] = [];
-  for (const line of out.split("\n")) {
-    if (line.startsWith("worktree ")) paths.push(line.slice("worktree ".length));
-  }
-  return paths;
-}
-
-/** real | symlink | missing, for a path that is meant to hold either a real directory or a symlink to
- * one -- `node_modules` and `.venv` are both this shape across this repo's worktrees. */
-/** @param {string} path */
-export function linkState(path: string) {
-  if (!existsSync(path)) return "missing";
-  return lstatSync(path).isSymbolicLink() ? "symlink" : "real";
-}
-
-/** Every workspace package name, and whether its OWN root export actually resolves into `dist/` at all --
- * read from each package's own package.json under `packages/`, never hand-listed. The second field
- * matters: `nvda-worker`'s bare import resolves through `exports["."]` straight to `src/index.mjs`
- * (ADR 0031, no build step by design), so it needs no install-time build guarantee at all -- flagging it
- * on "resolves into dist/" alone was this check's own first false positive.
- * @param {string} repoRoot
- */
-export function workspacePackages(repoRoot: string) {
-  const dir = join(repoRoot, "packages");
-  const dirsWithPackageJson = readdirSync(dir, { withFileTypes: true })
-    .filter((e) => e.isDirectory() && existsSync(join(dir, e.name, "package.json")));
-  return dirsWithPackageJson.map((e) => {
-    const pkg = JSON.parse(readFileSync(join(dir, e.name, "package.json"), "utf8"));
-    const rootExport = pkg.exports?.["."] ?? pkg.main ?? "";
-    const rootExportsDist = /(^|\/)dist\//.test(typeof rootExport === "string" ? rootExport : JSON.stringify(rootExport));
-    return { dir: e.name, name: pkg.name, rootExportsDist };
-  });
-}
-
-/** Does the REPO ROOT's own `prepare` script build every workspace package? #168: per-package
- * `prepare: tsc --build` scripts used to provide the "dist/ exists after a plain pnpm install" guarantee
- * this check verifies -- and they RACED against each other during `pnpm install`, because three packages
- * (`cli`, `judge`, `scorer`) all reference `evidence` in their own `tsconfig.json`, so npm firing all
- * five workspaces' `prepare` scripts at once could start multiple CONCURRENT `tsc --build` processes all
- * writing to `packages/evidence/dist/*` -- reproducing exactly `ci/ts`'s "wcag.d.ts is not a module"
- * symptom, a declaration file caught mid-write by a second process. The guarantee now comes from ONE
- * place instead: the root's own `prepare` (which npm also runs automatically on `pnpm install`, the
- * identical lifecycle hook, just at the top level rather than per-workspace) runs the SAME coordinated
- * `tsc --build` `pnpm run build` already uses everywhere else -- one process, so there is nothing left to
- * race with itself.
- * @param {string} repoRoot
- */
-export function rootPrepareBuildsEverything(repoRoot: string) {
-  const pkg = JSON.parse(readFileSync(join(repoRoot, "package.json"), "utf8"));
-  const prepare = pkg.scripts?.prepare ?? "";
-  const build = pkg.scripts?.build ?? "";
-  return Boolean(build) && (prepare.includes("pnpm run build") || prepare.includes(build));
-}
-
 export type WorkspacePackage = { dir: string, name: string, rootExportsDist: boolean };
-/**
- * Which packages are imported by their BARE root specifier (`from "@a11ign/name"`, no subpath)
- * from source elsewhere in the repo -- that is the shape CLAUDE.md's own dist-resolution incident was
- * about, because a bare specifier resolves through the package's `exports`/`main` field, which for a
- * TypeScript package points into `dist/`. A SUBPATH specifier -- shaped like `@a11ign/lab/src/x.mjs`
- * or `@a11ign/screenreader-worker/error-text` -- is deliberately excluded: this repo uses that shape specifically
- * to reach raw `.mjs` source with no build step at all (ADR 0031), so flagging it would be a false
- * positive -- checked against the real repo while building this, which is what found the false positives
- * a cruder "does the name appear" search produced first.
- * @param {string} repoRoot
- * @param {WorkspacePackage[]} packages
- */
-export function packagesImportedByName(repoRoot: string, packages: WorkspacePackage[]) {
-  const bareQuoted = packages.map((p) => `from "${p.name}"`);
-  const grepArgs = ["grep", "-l", "-F", ...bareQuoted.flatMap((pattern) => ["-e", pattern])];
-  let rgOut: string[];
-  try {
-    rgOut = execFileSync("git", grepArgs, { cwd: repoRoot, encoding: "utf8", env: sandboxGitEnv() })
-      .split("\n").filter(Boolean);
-  } catch {
-    rgOut = []; // git grep exits 1 when nothing matches at all -- an empty result, not an error
-  }
-  const needed: Set<string> = new Set();
-  for (const p of packages) {
-    const pattern = `from "${p.name}"`;
-    if (rgOut.some((f) => !f.startsWith(`packages/${p.dir}/`)
-      && readFileSync(join(repoRoot, f), "utf8").includes(pattern))) {
-      needed.add(p.name);
-    }
-  }
-  return needed;
-}
-
-/** @param {string} repoRoot */
-export function distTrapReport(repoRoot: string) {
-  const packages = workspacePackages(repoRoot);
-  const needed = packagesImportedByName(repoRoot, packages);
-  // #168: the guarantee is now GLOBAL (the root's own prepare builds every package, once, coordinated --
-  // see rootPrepareBuildsEverything's own header), not per-package -- so a package can only be exposed
-  // if that global guarantee itself is missing, never by lacking an individual prepare script that would
-  // have raced its siblings.
-  const protectedByRoot = rootPrepareBuildsEverything(repoRoot);
-  const exposed = protectedByRoot ? [] : packages.filter((p) => needed.has(p.name) && p.rootExportsDist);
-  return { checked: packages.length, importedByOthers: needed.size, exposed, protectedByRoot };
-}
-
-/**
- * The refusal MESSAGE, as a pure function of the rendered rows -- or `null` when every row has a real
- * decision. #655: the first draft counted the undecided rows without naming which ones, so a reader had
- * to re-scan the whole table above to find the offender; this names them directly.
- * @param {Array<[string, string, string]>} rows
- * @returns {string | null}
- */
-export function undecidedRefusal(rows: Array<[string, string, string]>): string | null {
-  const undecided = rows.filter(([, , rule]) => /we should clean|TODO|tidy/i.test(rule));
-  if (undecided.length === 0) return null;
-  return `REFUSING: ${undecided.length} row(s) have no recorded rule or decision, only an `
-    + "intention -- that is a failed acceptance for this row by its own definition.\n"
-    + `  ${undecided.map(([label]) => label).join(", ")}\n`
-    + "Replace \"we should clean\"/\"TODO\"/\"tidy\" in the row(s) above with an actual rule: KEEP, DELETE, "
-    + "or an explicit threshold -- the table's own job is to make that decision legible, not to defer it.";
-}
 
 // #2220: on 2026-09-23 `/tmp` on the agent host was a tmpfs mounted `usrquota`, and the quota (80% of the
 // filesystem's size, measured 2026-09-24) was reached while `df` still showed room: `df` read 80% and 3.1 GB
@@ -188,80 +51,6 @@ export const QUOTACTL_PY = [
 
 export type UserQuota = { hardKb: number, softKb: number, usedBytes: number };
 export type QuotaReading = { mountOptions: string | null, quota: UserQuota | null, quotaError: string | null, dfFreeBytes: number | null };
-/**
- * What the host says about the quota on `path`, each part read separately so a part that could not be read is
- * `null` rather than a guess. `exec` is injectable: a test that shells out to the real `/tmp` reports whatever
- * the host happens to be that minute.
- * @param {string} path
- * @param {typeof execFileSync} exec
- * @returns {QuotaReading}
- */
-export function readTmpQuota(path: string = TMP, exec: typeof execFileSync = execFileSync): QuotaReading {
-  const reading: QuotaReading = { mountOptions: null, quota: null, quotaError: null, dfFreeBytes: null };
-  try {
-    reading.mountOptions = String(exec("findmnt", ["-no", "OPTIONS", "-T", path], { encoding: "utf8" })).trim();
-  } catch (cause) {
-    reading.quotaError = `findmnt failed: ${errorLine(cause)}`;
-    return reading;
-  }
-  try {
-    const fs = statfsSync(path);
-    reading.dfFreeBytes = fs.bavail * fs.bsize;
-  } catch {
-    reading.dfFreeBytes = null; // the contrast figure only; the verdict never reads it
-  }
-  try {
-    const out = String(exec("python3", ["-c", QUOTACTL_PY, path, String(process.getuid?.() ?? -1)], { encoding: "utf8" }));
-    const parsed = JSON.parse(out);
-    if (parsed.error) reading.quotaError = `quotactl_fd: ${parsed.error}`;
-    else reading.quota = parsed;
-  } catch (cause) {
-    reading.quotaError = `python3 quotactl_fd failed: ${errorLine(cause)}`;
-  }
-  return reading;
-}
-
-/** @param {unknown} cause */
-function errorLine(cause: unknown) {
-  return String(cause instanceof Error ? cause.message : cause).split("\n")[0];
-}
-
-/**
- * EXHAUSTED | CONSTRAINED | OK | NOT MEASURABLE, from the QUOTA alone. `dfFreeBytes` is deliberately never
- * consulted: a verdict that read it would reproduce the blindness this exists to fix. NOT MEASURABLE is not a
- * pass -- "no quota" and "quota fine" are different answers and only one of them is healthy.
- * @param {QuotaReading} reading
- * @returns {{ state: "EXHAUSTED" | "CONSTRAINED" | "OK" | "NOT MEASURABLE", detail: string }}
- */
-export function classifyTmpQuota(reading: QuotaReading): { state: "EXHAUSTED" | "CONSTRAINED" | "OK" | "NOT MEASURABLE"; detail: string; } {
-  const notMeasurable = (why: string) => ({ state: ("NOT MEASURABLE" as const), detail: why });
-  if (reading.mountOptions === null) return notMeasurable(reading.quotaError ?? "the mount options could not be read");
-  if (!reading.mountOptions.split(",").includes("usrquota")) return notMeasurable("the mount declares no usrquota");
-  if (reading.quota === null) return notMeasurable(reading.quotaError ?? "the quota could not be read");
-  const limits = [reading.quota.hardKb, reading.quota.softKb].filter((kb) => kb > 0);
-  if (limits.length === 0) return notMeasurable("usrquota is on but no limit is set for this user");
-  const limitBytes = Math.min(...limits) * KIB;
-  const usedFraction = reading.quota.usedBytes / limitBytes;
-  const detail = `${humanMb(reading.quota.usedBytes)} of ${humanMb(limitBytes)} used (${(usedFraction * 100).toFixed(0)}%)`;
-  if (usedFraction >= 1) return { state: "EXHAUSTED", detail };
-  return { state: usedFraction >= QUOTA_CONSTRAINED_AT ? "CONSTRAINED" : "OK", detail };
-}
-
-/** The `/tmp` quota row of the report. `read` is injectable so a test never touches the real host.
- * @param {(path: string) => QuotaReading} read
- * @returns {[string, string, string]}
- */
-export function tmpQuotaRow(read: (path: string) => QuotaReading = readTmpQuota): [string, string, string] {
-  const reading = read(TMP);
-  const verdict = classifyTmpQuota(reading);
-  const dfNote = reading.dfFreeBytes === null ? "" : `; df shows ${humanMb(reading.dfFreeBytes)} free`;
-  return [`${TMP} user quota`, `${verdict.state} -- ${verdict.detail}${dfNote}`,
-    "RULE: read the QUOTA, never `df` (#2220): at 80% and 3.1 GB free a 50 MB write was refused, and the "
-    + "only symptom was unrelated test files that build git sandboxes under /tmp going red. EXHAUSTED or "
-    + "CONSTRAINED means those reds are the host's, not the change's; clearing abandoned session scratchpads "
-    + "under /tmp/claude-<uid> that no live session holds is a HOST act -- this report never deletes. NOT "
-    + "MEASURABLE is not a pass: no quota and a fine quota are different answers."];
-}
 
 function main() {
   refuseUnknownFlags([], { entry: import.meta.url, command: "pnpm run hygiene:report" });
@@ -329,6 +118,219 @@ function main() {
     process.exit(1);
   }
   process.exit(0);
+}
+
+/** @param {number} bytes */
+function humanMb(bytes: number) {
+  return `${(bytes / (1024 * 1024)).toFixed(0)} MB`;
+}
+
+/** The `/tmp` quota row of the report. `read` is injectable so a test never touches the real host.
+ * @param {(path: string) => QuotaReading} read
+ * @returns {[string, string, string]}
+ */
+export function tmpQuotaRow(read: (path: string) => QuotaReading = readTmpQuota): [string, string, string] {
+  const reading = read(TMP);
+  const verdict = classifyTmpQuota(reading);
+  const dfNote = reading.dfFreeBytes === null ? "" : `; df shows ${humanMb(reading.dfFreeBytes)} free`;
+  return [`${TMP} user quota`, `${verdict.state} -- ${verdict.detail}${dfNote}`,
+    "RULE: read the QUOTA, never `df` (#2220): at 80% and 3.1 GB free a 50 MB write was refused, and the "
+    + "only symptom was unrelated test files that build git sandboxes under /tmp going red. EXHAUSTED or "
+    + "CONSTRAINED means those reds are the host's, not the change's; clearing abandoned session scratchpads "
+    + "under /tmp/claude-<uid> that no live session holds is a HOST act -- this report never deletes. NOT "
+    + "MEASURABLE is not a pass: no quota and a fine quota are different answers."];
+}
+
+/**
+ * What the host says about the quota on `path`, each part read separately so a part that could not be read is
+ * `null` rather than a guess. `exec` is injectable: a test that shells out to the real `/tmp` reports whatever
+ * the host happens to be that minute.
+ * @param {string} path
+ * @param {typeof execFileSync} exec
+ * @returns {QuotaReading}
+ */
+export function readTmpQuota(path: string = TMP, exec: typeof execFileSync = execFileSync): QuotaReading {
+  const reading: QuotaReading = { mountOptions: null, quota: null, quotaError: null, dfFreeBytes: null };
+  try {
+    reading.mountOptions = String(exec("findmnt", ["-no", "OPTIONS", "-T", path], { encoding: "utf8" })).trim();
+  } catch (cause) {
+    reading.quotaError = `findmnt failed: ${errorLine(cause)}`;
+    return reading;
+  }
+  try {
+    const fs = statfsSync(path);
+    reading.dfFreeBytes = fs.bavail * fs.bsize;
+  } catch {
+    reading.dfFreeBytes = null; // the contrast figure only; the verdict never reads it
+  }
+  try {
+    const out = String(exec("python3", ["-c", QUOTACTL_PY, path, String(process.getuid?.() ?? -1)], { encoding: "utf8" }));
+    const parsed = JSON.parse(out);
+    if (parsed.error) reading.quotaError = `quotactl_fd: ${parsed.error}`;
+    else reading.quota = parsed;
+  } catch (cause) {
+    reading.quotaError = `python3 quotactl_fd failed: ${errorLine(cause)}`;
+  }
+  return reading;
+}
+
+/** @param {unknown} cause */
+function errorLine(cause: unknown) {
+  return String(cause instanceof Error ? cause.message : cause).split("\n")[0];
+}
+
+/**
+ * EXHAUSTED | CONSTRAINED | OK | NOT MEASURABLE, from the QUOTA alone. `dfFreeBytes` is deliberately never
+ * consulted: a verdict that read it would reproduce the blindness this exists to fix. NOT MEASURABLE is not a
+ * pass -- "no quota" and "quota fine" are different answers and only one of them is healthy.
+ * @param {QuotaReading} reading
+ * @returns {{ state: "EXHAUSTED" | "CONSTRAINED" | "OK" | "NOT MEASURABLE", detail: string }}
+ */
+export function classifyTmpQuota(reading: QuotaReading): { state: "EXHAUSTED" | "CONSTRAINED" | "OK" | "NOT MEASURABLE"; detail: string; } {
+  const notMeasurable = (why: string) => ({ state: ("NOT MEASURABLE" as const), detail: why });
+  if (reading.mountOptions === null) return notMeasurable(reading.quotaError ?? "the mount options could not be read");
+  if (!reading.mountOptions.split(",").includes("usrquota")) return notMeasurable("the mount declares no usrquota");
+  if (reading.quota === null) return notMeasurable(reading.quotaError ?? "the quota could not be read");
+  const limits = [reading.quota.hardKb, reading.quota.softKb].filter((kb) => kb > 0);
+  if (limits.length === 0) return notMeasurable("usrquota is on but no limit is set for this user");
+  const limitBytes = Math.min(...limits) * KIB;
+  const usedFraction = reading.quota.usedBytes / limitBytes;
+  const detail = `${humanMb(reading.quota.usedBytes)} of ${humanMb(limitBytes)} used (${(usedFraction * 100).toFixed(0)}%)`;
+  if (usedFraction >= 1) return { state: "EXHAUSTED", detail };
+  return { state: usedFraction >= QUOTA_CONSTRAINED_AT ? "CONSTRAINED" : "OK", detail };
+}
+
+/**
+ * The refusal MESSAGE, as a pure function of the rendered rows -- or `null` when every row has a real
+ * decision. #655: the first draft counted the undecided rows without naming which ones, so a reader had
+ * to re-scan the whole table above to find the offender; this names them directly.
+ * @param {Array<[string, string, string]>} rows
+ * @returns {string | null}
+ */
+export function undecidedRefusal(rows: Array<[string, string, string]>): string | null {
+  const undecided = rows.filter(([, , rule]) => /we should clean|TODO|tidy/i.test(rule));
+  if (undecided.length === 0) return null;
+  return `REFUSING: ${undecided.length} row(s) have no recorded rule or decision, only an `
+    + "intention -- that is a failed acceptance for this row by its own definition.\n"
+    + `  ${undecided.map(([label]) => label).join(", ")}\n`
+    + "Replace \"we should clean\"/\"TODO\"/\"tidy\" in the row(s) above with an actual rule: KEEP, DELETE, "
+    + "or an explicit threshold -- the table's own job is to make that decision legible, not to defer it.";
+}
+
+/** @param {string} repoRoot */
+export function distTrapReport(repoRoot: string) {
+  const packages = workspacePackages(repoRoot);
+  const needed = packagesImportedByName(repoRoot, packages);
+  // #168: the guarantee is now GLOBAL (the root's own prepare builds every package, once, coordinated --
+  // see rootPrepareBuildsEverything's own header), not per-package -- so a package can only be exposed
+  // if that global guarantee itself is missing, never by lacking an individual prepare script that would
+  // have raced its siblings.
+  const protectedByRoot = rootPrepareBuildsEverything(repoRoot);
+  const exposed = protectedByRoot ? [] : packages.filter((p) => needed.has(p.name) && p.rootExportsDist);
+  return { checked: packages.length, importedByOthers: needed.size, exposed, protectedByRoot };
+}
+
+/** Every workspace package name, and whether its OWN root export actually resolves into `dist/` at all --
+ * read from each package's own package.json under `packages/`, never hand-listed. The second field
+ * matters: `nvda-worker`'s bare import resolves through `exports["."]` straight to `src/index.mjs`
+ * (ADR 0031, no build step by design), so it needs no install-time build guarantee at all -- flagging it
+ * on "resolves into dist/" alone was this check's own first false positive.
+ * @param {string} repoRoot
+ */
+export function workspacePackages(repoRoot: string) {
+  const dir = join(repoRoot, "packages");
+  const dirsWithPackageJson = readdirSync(dir, { withFileTypes: true })
+    .filter((e) => e.isDirectory() && existsSync(join(dir, e.name, "package.json")));
+  return dirsWithPackageJson.map((e) => {
+    const pkg = JSON.parse(readFileSync(join(dir, e.name, "package.json"), "utf8"));
+    const rootExport = pkg.exports?.["."] ?? pkg.main ?? "";
+    const rootExportsDist = /(^|\/)dist\//.test(typeof rootExport === "string" ? rootExport : JSON.stringify(rootExport));
+    return { dir: e.name, name: pkg.name, rootExportsDist };
+  });
+}
+
+/** Does the REPO ROOT's own `prepare` script build every workspace package? #168: per-package
+ * `prepare: tsc --build` scripts used to provide the "dist/ exists after a plain pnpm install" guarantee
+ * this check verifies -- and they RACED against each other during `pnpm install`, because three packages
+ * (`cli`, `judge`, `scorer`) all reference `evidence` in their own `tsconfig.json`, so npm firing all
+ * five workspaces' `prepare` scripts at once could start multiple CONCURRENT `tsc --build` processes all
+ * writing to `packages/evidence/dist/*` -- reproducing exactly `ci/ts`'s "wcag.d.ts is not a module"
+ * symptom, a declaration file caught mid-write by a second process. The guarantee now comes from ONE
+ * place instead: the root's own `prepare` (which npm also runs automatically on `pnpm install`, the
+ * identical lifecycle hook, just at the top level rather than per-workspace) runs the SAME coordinated
+ * `tsc --build` `pnpm run build` already uses everywhere else -- one process, so there is nothing left to
+ * race with itself.
+ * @param {string} repoRoot
+ */
+export function rootPrepareBuildsEverything(repoRoot: string) {
+  const pkg = JSON.parse(readFileSync(join(repoRoot, "package.json"), "utf8"));
+  const prepare = pkg.scripts?.prepare ?? "";
+  const build = pkg.scripts?.build ?? "";
+  return Boolean(build) && (prepare.includes("pnpm run build") || prepare.includes(build));
+}
+
+/**
+ * Which packages are imported by their BARE root specifier (`from "@a11ign/name"`, no subpath)
+ * from source elsewhere in the repo -- that is the shape CLAUDE.md's own dist-resolution incident was
+ * about, because a bare specifier resolves through the package's `exports`/`main` field, which for a
+ * TypeScript package points into `dist/`. A SUBPATH specifier -- shaped like `@a11ign/lab/src/x.mjs`
+ * or `@a11ign/screenreader-worker/error-text` -- is deliberately excluded: this repo uses that shape specifically
+ * to reach raw `.mjs` source with no build step at all (ADR 0031), so flagging it would be a false
+ * positive -- checked against the real repo while building this, which is what found the false positives
+ * a cruder "does the name appear" search produced first.
+ * @param {string} repoRoot
+ * @param {WorkspacePackage[]} packages
+ */
+export function packagesImportedByName(repoRoot: string, packages: WorkspacePackage[]) {
+  const bareQuoted = packages.map((p) => `from "${p.name}"`);
+  const grepArgs = ["grep", "-l", "-F", ...bareQuoted.flatMap((pattern) => ["-e", pattern])];
+  let rgOut: string[];
+  try {
+    rgOut = execFileSync("git", grepArgs, { cwd: repoRoot, encoding: "utf8", env: sandboxGitEnv() })
+      .split("\n").filter(Boolean);
+  } catch {
+    rgOut = []; // git grep exits 1 when nothing matches at all -- an empty result, not an error
+  }
+  const needed: Set<string> = new Set();
+  for (const p of packages) {
+    const pattern = `from "${p.name}"`;
+    if (rgOut.some((f) => !f.startsWith(`packages/${p.dir}/`)
+      && readFileSync(join(repoRoot, f), "utf8").includes(pattern))) {
+      needed.add(p.name);
+    }
+  }
+  return needed;
+}
+
+/** real | symlink | missing, for a path that is meant to hold either a real directory or a symlink to
+ * one -- `node_modules` and `.venv` are both this shape across this repo's worktrees. */
+/** @param {string} path */
+export function linkState(path: string) {
+  if (!existsSync(path)) return "missing";
+  return lstatSync(path).isSymbolicLink() ? "symlink" : "real";
+}
+
+/** Every registered worktree, real path and branch -- `git worktree list --porcelain`, not a glob, so a
+ * worktree living outside the usual sibling-directory convention is still counted. */
+export function worktrees(repoRoot = REPO_ROOT) {
+  const out = execFileSync("git", ["worktree", "list", "--porcelain"],
+    { cwd: repoRoot, encoding: "utf8", env: sandboxGitEnv() });
+  const paths: string[] = [];
+  for (const line of out.split("\n")) {
+    if (line.startsWith("worktree ")) paths.push(line.slice("worktree ".length));
+  }
+  return paths;
+}
+
+/** @param {string} path */
+function du(path: string) {
+  if (!existsSync(path)) return 0;
+  try {
+    const out = execFileSync("du", ["-sk", path], { encoding: "utf8" });
+    return Number(out.split("\t")[0]) * 1024;
+  } catch {
+    return 0;
+  }
 }
 
 // A string-concatenated `file://${path}` guard does not percent-encode, so a path containing a space

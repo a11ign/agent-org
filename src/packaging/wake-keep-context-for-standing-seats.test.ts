@@ -28,39 +28,6 @@ const scratch = tmpDirForFile("keep-3440-");
 /** A transcript root holding no transcript at all: "cannot tell". */
 const NO_TRANSCRIPTS = join(scratch, "no-transcripts");
 let rootCount = 0;
-/** A transcript root whose newest turn for `label` read `cacheRead` tokens (the shape `instanceCacheRead` reads). */
-function transcriptRootFor(label: string, cacheRead: number): string {
-  const dir = join(scratch, `t-${rootCount++}`);
-  mkdirSync(dir, { recursive: true });
-  writeFileSync(join(dir, "t.jsonl"), `${[
-    JSON.stringify({ type: "user", message: { role: "user", content: `You are \`${label}\`, an org session in this repository.` } }),
-    JSON.stringify({ type: "assistant", message: { id: "m1", model: "claude-sonnet-5",
-      usage: { input_tokens: 5, cache_read_input_tokens: cacheRead, cache_creation_input_tokens: 0, output_tokens: 12 } } }),
-  ].join("\n")}\n`);
-  return dir;
-}
-
-/** A `run` recording every herdr call; `typed()` is what each session was sent, in order. */
-function recorder(refuse: string[] = []) {
-  const calls: string[][] = [];
-  return { calls,
-    run: (args: string[]) => {
-      calls.push(args);
-      if (args[3] === "prompt" && refuse.some((r) => String(args[5]).includes(r))) throw new Error(`refused ${args[5]}`);
-      return "{}";
-    },
-    typed: () => calls.filter((c) => c[2] === "agent" && c[3] === "prompt").map((c) => `${c[4]}: ${c[5]}`),
-    commands: () => calls.filter((c) => c[2] === "agent" && c[3] === "prompt" && String(c[5]).startsWith("/")).map((c) => String(c[5])) };
-}
-
-/** A clock at {@link NOW} whose record says `label`'s previous order landed `agoMs` earlier (`null`: none on record). */
-function clockWith(label: string, agoMs: number | null) {
-  const recorded: string[] = [];
-  return { recorded,
-    now: () => NOW,
-    lastOrderAt: (who: string) => (who === label && agoMs !== null ? NOW - agoMs : null),
-    recordOrder: (who: string) => { recorded.push(who); } };
-}
 
 const LEAD = "ceo";
 const ROSTER = ["ceo", "product-manager", "orchestrator", "worker-capture", "worker-judge", "worker-tooling"];
@@ -85,6 +52,18 @@ const SCENARIOS: Scenario[] = [
   { name: "a record from the future cannot be an age", ago: -MINUTE, tokens: 80_000, action: CONTEXT_ACTION.CLEARED },
 ];
 const rootFor = (s: Scenario) => (s.tokens === null ? NO_TRANSCRIPTS : transcriptRootFor(LEAD, s.tokens));
+
+/** A transcript root whose newest turn for `label` read `cacheRead` tokens (the shape `instanceCacheRead` reads). */
+function transcriptRootFor(label: string, cacheRead: number): string {
+  const dir = join(scratch, `t-${rootCount++}`);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "t.jsonl"), `${[
+    JSON.stringify({ type: "user", message: { role: "user", content: `You are \`${label}\`, an org session in this repository.` } }),
+    JSON.stringify({ type: "assistant", message: { id: "m1", model: "claude-sonnet-5",
+      usage: { input_tokens: 5, cache_read_input_tokens: cacheRead, cache_creation_input_tokens: 0, output_tokens: 12 } } }),
+  ].join("\n")}\n`);
+  return dir;
+}
 /** The commands a window was sent before the order, as the scenario's expected outcome says they should be. */
 const COMMANDS: Record<string, string[]> = {
   [CONTEXT_ACTION.KEPT]: [], [CONTEXT_ACTION.COMPACTED]: ["/compact"], [CONTEXT_ACTION.CLEARED]: ["/clear"] };
@@ -94,6 +73,28 @@ function viaDeliver(s: Scenario) {
   const clock = clockWith(LEAD, s.ago);
   const got = deliver([order(LEAD)], agents([LEAD]), ROSTER, { run: r.run, sleep: noSettle, contextRoot: rootFor(s), clock });
   return { r, clock, got, typedOrder: r.typed().at(-1) ?? "" };
+}
+
+/** A clock at {@link NOW} whose record says `label`'s previous order landed `agoMs` earlier (`null`: none on record). */
+function clockWith(label: string, agoMs: number | null) {
+  const recorded: string[] = [];
+  return { recorded,
+    now: () => NOW,
+    lastOrderAt: (who: string) => (who === label && agoMs !== null ? NOW - agoMs : null),
+    recordOrder: (who: string) => { recorded.push(who); } };
+}
+
+/** A `run` recording every herdr call; `typed()` is what each session was sent, in order. */
+function recorder(refuse: string[] = []) {
+  const calls: string[][] = [];
+  return { calls,
+    run: (args: string[]) => {
+      calls.push(args);
+      if (args[3] === "prompt" && refuse.some((r) => String(args[5]).includes(r))) throw new Error(`refused ${args[5]}`);
+      return "{}";
+    },
+    typed: () => calls.filter((c) => c[2] === "agent" && c[3] === "prompt").map((c) => `${c[4]}: ${c[5]}`),
+    commands: () => calls.filter((c) => c[2] === "agent" && c[3] === "prompt" && String(c[5]).startsWith("/")).map((c) => String(c[5])) };
 }
 function viaClearThenPrompt(s: Scenario) {
   const r = recorder();

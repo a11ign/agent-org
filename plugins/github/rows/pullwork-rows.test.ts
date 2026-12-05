@@ -24,7 +24,7 @@ function recording(answer: string | ((args: string[]) => string) = "") {
 /** What `gh` throws for a call it refused: the status, and what it printed on stderr. */
 const refusal = (stderr: string) => Object.assign(new Error(`Command failed: gh\n${stderr}`), { status: 1, stderr });
 
-// --- pr-open: the arguments of the writes -------------------------------------------------------------------------------
+// --- pr-open: the arguments of the writes
 
 test("a pull request write is `gh pr <mode>` with the arguments the author gave, in their order", () => {
   assert.deepEqual(rows().pullWriteArgs("create", ["--head", "agent/x", "--title", "t", "--body", "b"]), ["pr", "create", "--head", "agent/x", "--title", "t", "--body", "b"]);
@@ -60,7 +60,7 @@ test("#3639: the label a repository lacks is made with its description, in the r
   assert.deepEqual(rows().labelCreateArgs({ name: "session:ceo", description: "d", repo: OTHER }), ["label", "create", "session:ceo", "--description", "d", "--repo", OTHER]);
 });
 
-// --- pr-open: what its refusals read --------------------------------------------------------------------------------------
+// --- pr-open: what its refusals read
 
 test("#3639: whether a repository has a label is one REST read of the label (its name encoded), silent; a 404 is no, and any other failure is thrown, never 'absent'", () => {
   const ok = recording();
@@ -117,7 +117,7 @@ test("#811: when neither read says, every failure is answered, named by the read
   assert.deepEqual(rows().authoringLoginOf({ run: () => "  \n" }), { failures: ["`gh api user` answered no login", "the GraphQL `viewer` read answered no login"] });
 });
 
-// --- pr-hold ------------------------------------------------------------------------------------------------------------------
+// --- pr-hold
 
 test("a held pull request's labels are `pr view --json labels`, as names; an answer that is not that, and a refusal, are null and never an empty list", () => {
   const { run, calls } = recording('{"labels":[{"name":"hold:a"},{"name":"ready"}]}');
@@ -212,7 +212,7 @@ test("#4661: the row a hold waits on is one `issue view` of its state, labels, c
   assert.equal(rows().holdTargetRowOf({ repo: REPO, number: 1, run: () => "not json" }), null);
 });
 
-// --- carry-branch, stranded-branches and the worker's Stop hook ----------------------------------------------------------------
+// --- carry-branch, stranded-branches and the worker's Stop hook
 
 test("the open pull request of a branch is `pr list --head <branch> --state open --json number` in the repository; none is null, and an answer that is not JSON throws", () => {
   const { run, calls } = recording('[{"number":42},{"number":43}]');

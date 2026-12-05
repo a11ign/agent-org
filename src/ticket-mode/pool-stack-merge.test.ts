@@ -20,14 +20,6 @@ const REASON = "a member below has changes requested";
 /** What the watch recorded of a pull request that is approved at `head`, with no required check red or running there. */
 const ready = (head: string) => ({ head, approved: true, review: "approved" as const, red: [], pending: [] });
 
-/** A finished run with `urls` open, each approved and green at the head the fake holds for it (`heads`), unless `pullHeads` says otherwise. */
-function finishedRun(urls: readonly string[], pullHeads: Record<string, ReturnType<typeof ready>>, over: Record<string, unknown> = {}): Entry {
-  return ({
-    ticket: { key: "A11-198" }, phase: "finished", outcome: { kind: "reviewed", prs: urls.map((url) => ({ repo: "agent-org", url })) },
-    pullStates: Object.fromEntries(urls.map((url) => [url, "open"])), pullHeads, ...over,
-  }) as unknown as Entry;
-}
-
 /**
  * The fake stack of #1872 on `main` with #1873 above it (its base is #1872's branch), both in a stack, a finished run holding both open and ready, and a clock a test moves. `ctx` is the part of the pool's context the sweep reads.
  */
@@ -44,6 +36,14 @@ function world(over: { run?: (urls: readonly string[]) => Entry; codeHost?: (hos
   const ctx = { codeHost: over.codeHost?.(host) ?? host, store: { get: () => queue, set: (next: Queue) => { queue = next; } }, now: () => clock.at, stackMergeAsked: new Map() } as unknown as PoolContext;
   const entry = (): Entry => queue.entries[0];
   return { host, ctx, clock, entry, queue: () => queue, sweep: () => retargetStacked(ctx) };
+}
+
+/** A finished run with `urls` open, each approved and green at the head the fake holds for it (`heads`), unless `pullHeads` says otherwise. */
+function finishedRun(urls: readonly string[], pullHeads: Record<string, ReturnType<typeof ready>>, over: Record<string, unknown> = {}): Entry {
+  return ({
+    ticket: { key: "A11-198" }, phase: "finished", outcome: { kind: "reviewed", prs: urls.map((url) => ({ repo: "agent-org", url })) },
+    pullStates: Object.fromEntries(urls.map((url) => [url, "open"])), pullHeads, ...over,
+  }) as unknown as Entry;
 }
 
 const requested = (host: ReturnType<typeof createFakeCodeHost>) => host.stackMerges.requests.map(({ repo, number }) => `${repo}#${number}`);

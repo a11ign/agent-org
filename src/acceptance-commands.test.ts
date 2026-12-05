@@ -164,7 +164,7 @@ test("(c) acceptanceSourceOfThisPullRequest and the CLI's own input carry the au
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-// --- agent-org#1502: THE ORG SIDE RUNS AN AGENT PULL REQUEST'S ACCEPTANCE, SAME-REPOSITORY AGENT BRANCHES ONLY, AND ITS VERDICT GATES ARMING ---------------------
+// --- agent-org#1502: THE ORG SIDE RUNS AN AGENT PULL REQUEST'S ACCEPTANCE, SAME-REPOSITORY AGENT BRANCHES ONLY, AND ITS VERDICT GATES ARMING
 //
 // WHERE: the host gate, in a checkout of the pull request's merge ref. WHO: not from a fork (GitHub's own flag), head repository the base, branch `agent/*`, author a
 // declared identity. Every test below that says "executes nothing" is the same assertion: the `checkout` seam, the only thing that puts the pull request's files on the

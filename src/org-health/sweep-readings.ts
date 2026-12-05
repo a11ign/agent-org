@@ -40,39 +40,6 @@ export function sweepOverdueReading({ now, sweeps }: { now: number; sweeps: Swee
   return clear(SIGNALS.SWEEP_OVERDUE);
 }
 
-/** @returns `null` for a line that is not six fields: a partial listing is not a reading */
-export function parseTeamListing(text: string): TeamRepository[] | null {
-  const rows = [];
-  for (const line of text.split("\n").filter((l) => l.trim() !== "")) {
-    const [repo, ...flags] = line.split("\t");
-    if (!repo || flags.length !== TEAM_LEVELS.length) return null;
-    rows.push({ repo, level: TEAM_LEVELS.find((_, i) => flags[i] === "true") ?? "none" });
-  }
-  return rows;
-}
-
-/**
- * THE DECLARATION THE PROJECT NAMES, as `{ org, declared, teams }`, or `{ unreadable }`. The route is `teamAccess.declaration` in `.agent-org/project.json`
- * (a path relative to the project root, which may not climb out of it): `agent-org` names no project's file. The file's own shape is the contract: `teams`
- * maps a team's slug to `{ layer }`, and `repositories` is keyed by the `owner/name` of each declared repository, whose common owner is the org. A
- * malformed key is a named reason and never a silent off, so a project that mistyped it is told on the next tick rather than believing it is watched.
- * A team may carry `exceptions`, `{ "<owner>/<name>": "<level>" }`: the level it is DELIBERATELY kept at on that one repository instead of `layer`
- * (a11ign/a11ign#4467: `bots` stays off `a11ign/.github`, which would otherwise be a permanent trip). See `teamExceptionsOf` for what is refused.
- */
-function readTeamDeclaration(root: string, read: (path: string) => string): { declaration: undefined; } | { unreadable: string; } | { org: string; declared: string[]; teams: { team: string; layer: string; exceptions: Record<string, string>; }[]; } {
-  const project = `${root}/.agent-org/project.json`;
-  try {
-    const key = JSON.parse(read(project)).teamAccess;
-    if (key === undefined) return { declaration: undefined };
-    if (typeof key?.declaration !== "string" || key.declaration === "" || resolve(root, key.declaration).startsWith(`${resolve(root)}/`) === false) {
-      return { unreadable: `${project}: teamAccess.declaration must be a path inside the project (CANNOT_TELL)` };
-    }
-    return teamDeclarationOf(JSON.parse(read(resolve(root, key.declaration))), key.declaration);
-  } catch (err) {
-    return { unreadable: `the team declaration could not be read: ${String((err as any)?.message ?? err).split("\n")[0].slice(0, MAX_REASON_CHARS)} (CANNOT_TELL)` };
-  }
-}
-
 function teamDeclarationOf(file: any, where: string): ReturnType<typeof readTeamDeclaration> {
   const declared = Object.keys(file?.repositories ?? {}).filter((k) => !k.startsWith("_"));
   const orgs = new Set(declared.map((repo) => repo.split("/")[0]));
@@ -116,6 +83,28 @@ export function readTeamAccess(run: (args: string[]) => string, { root = HOME_CH
   return { teams: found.teams.map(({ team, layer, exceptions }) => ({ team, layer, exceptions, declared: found.declared, ...readTeamRepositories(run, found.org, team) })) };
 }
 
+/**
+ * THE DECLARATION THE PROJECT NAMES, as `{ org, declared, teams }`, or `{ unreadable }`. The route is `teamAccess.declaration` in `.agent-org/project.json`
+ * (a path relative to the project root, which may not climb out of it): `agent-org` names no project's file. The file's own shape is the contract: `teams`
+ * maps a team's slug to `{ layer }`, and `repositories` is keyed by the `owner/name` of each declared repository, whose common owner is the org. A
+ * malformed key is a named reason and never a silent off, so a project that mistyped it is told on the next tick rather than believing it is watched.
+ * A team may carry `exceptions`, `{ "<owner>/<name>": "<level>" }`: the level it is DELIBERATELY kept at on that one repository instead of `layer`
+ * (a11ign/a11ign#4467: `bots` stays off `a11ign/.github`, which would otherwise be a permanent trip). See `teamExceptionsOf` for what is refused.
+ */
+function readTeamDeclaration(root: string, read: (path: string) => string): { declaration: undefined; } | { unreadable: string; } | { org: string; declared: string[]; teams: { team: string; layer: string; exceptions: Record<string, string>; }[]; } {
+  const project = `${root}/.agent-org/project.json`;
+  try {
+    const key = JSON.parse(read(project)).teamAccess;
+    if (key === undefined) return { declaration: undefined };
+    if (typeof key?.declaration !== "string" || key.declaration === "" || resolve(root, key.declaration).startsWith(`${resolve(root)}/`) === false) {
+      return { unreadable: `${project}: teamAccess.declaration must be a path inside the project (CANNOT_TELL)` };
+    }
+    return teamDeclarationOf(JSON.parse(read(resolve(root, key.declaration))), key.declaration);
+  } catch (err) {
+    return { unreadable: `the team declaration could not be read: ${String((err as any)?.message ?? err).split("\n")[0].slice(0, MAX_REASON_CHARS)} (CANNOT_TELL)` };
+  }
+}
+
 function readTeamRepositories(run: (args: string[]) => string, org: string, team: string): { reached: TeamRepository[] | null; why: string; } {
   try {
     const reached = parseTeamListing(rows().teamRepositoriesTextOf({ org, team, run }));
@@ -125,29 +114,38 @@ function readTeamRepositories(run: (args: string[]) => string, org: string, team
   }
 }
 
-/** @returns the text with the copy header block removed, wherever it sits */
-function withoutCopyHeader(text: string): { body: string; complete: boolean; } {
-  const lines = text.split("\n");
-  const start = lines.findIndex((line) => COPY_HEADER_START.test(line));
-  const end = lines.indexOf(COPY_HEADER_END);
-  if (start < 0 || end < start) return { body: text, complete: false };
-  return { body: [...lines.slice(0, start), ...lines.slice(end + 1)].join("\n"), complete: true };
+/** @returns `null` for a line that is not six fields: a partial listing is not a reading */
+export function parseTeamListing(text: string): TeamRepository[] | null {
+  const rows = [];
+  for (const line of text.split("\n").filter((l) => l.trim() !== "")) {
+    const [repo, ...flags] = line.split("\t");
+    if (!repo || flags.length !== TEAM_LEVELS.length) return null;
+    rows.push({ repo, level: TEAM_LEVELS.find((_, i) => flags[i] === "true") ?? "none" });
+  }
+  return rows;
 }
 
 /**
- * How many lines of `lines` have no counterpart left in `against`, counted as a MULTISET so a moved or duplicated line is not
- * mistaken for an edit and an edit is one line on each side.
+ * SIGNAL 6: A DECLARED COPY NO LONGER MATCHES ITS ORIGINAL (#2937). `packages/guards/src/isolation-gate.ts` and
+ * `packages/agent-org/src/lib/isolation-gate.ts` were edited identically BY HAND in #2921: a drift waiting to happen unless a question
+ * reads it. `pairs` is `null` for a read that could not run; an EMPTY list is stated as unknown too, because a discovery that finds
+ * no copy in a tree that holds nineteen has not found a clean tree.
  */
-function linesWithoutCounterpart(lines: string[], against: string[]): number {
-  const left = new Map();
-  for (const line of against) left.set(line, (left.get(line) ?? 0) + 1);
-  let without = 0;
-  for (const line of lines) {
-    const available = left.get(line) ?? 0;
-    if (available > 0) left.set(line, available - 1);
-    else without += 1;
+export function copyDriftReading({ pairs }: { pairs: CopyPair[] | null; }): Reading {
+  if (pairs === null) return unknown(SIGNALS.COPIES, "the declared copies could not be read");
+  if (pairs.length === 0) return unknown(SIGNALS.COPIES, "no declared copy was found, so none was compared");
+  const judged = pairs.map((pair) => ({ pair, ...judgePair(pair) }));
+  const drifted = judged.filter((j) => j.verdict === "drifted");
+  if (drifted.length === 0) {
+    const unread = judged.filter((j) => j.verdict === "unknown");
+    return unread.length === 0 ? clear(SIGNALS.COPIES)
+      : unknown(SIGNALS.COPIES, `${unread.length} declared copy(ies) could not be compared: ${unread[0].pair.copy} (${unread[0].why})`);
   }
-  return without;
+  const named = drifted.slice(0, MAX_NAMED).map(({ pair, why }) => `${pair.copy} against ${pair.original}: ${why}`);
+  const more = drifted.length > MAX_NAMED ? `, and ${drifted.length - MAX_NAMED} more` : "";
+  return { signal: SIGNALS.COPIES, status: "tripped", firstTrippedAt: null,
+    discriminator: `${SIGNALS.COPIES}@${drifted.map(({ pair }) => pair.copy).sort().join(",")}`,
+    detail: `${drifted.length} declared cop${drifted.length === 1 ? "y" : "ies"} drifted from the original: ${named.join("; ")}${more}` };
 }
 
 /**
@@ -175,60 +173,29 @@ function judgePair(pair: CopyPair): { verdict: "same" | "drifted" | "unknown"; w
   return { verdict: "drifted", why: `${extra} line(s) only in the copy, ${missing} only in the original, and its header names ${pair.allowedLines}` };
 }
 
-/**
- * SIGNAL 6: A DECLARED COPY NO LONGER MATCHES ITS ORIGINAL (#2937). `packages/guards/src/isolation-gate.ts` and
- * `packages/agent-org/src/lib/isolation-gate.ts` were edited identically BY HAND in #2921: a drift waiting to happen unless a question
- * reads it. `pairs` is `null` for a read that could not run; an EMPTY list is stated as unknown too, because a discovery that finds
- * no copy in a tree that holds nineteen has not found a clean tree.
- */
-export function copyDriftReading({ pairs }: { pairs: CopyPair[] | null; }): Reading {
-  if (pairs === null) return unknown(SIGNALS.COPIES, "the declared copies could not be read");
-  if (pairs.length === 0) return unknown(SIGNALS.COPIES, "no declared copy was found, so none was compared");
-  const judged = pairs.map((pair) => ({ pair, ...judgePair(pair) }));
-  const drifted = judged.filter((j) => j.verdict === "drifted");
-  if (drifted.length === 0) {
-    const unread = judged.filter((j) => j.verdict === "unknown");
-    return unread.length === 0 ? clear(SIGNALS.COPIES)
-      : unknown(SIGNALS.COPIES, `${unread.length} declared copy(ies) could not be compared: ${unread[0].pair.copy} (${unread[0].why})`);
-  }
-  const named = drifted.slice(0, MAX_NAMED).map(({ pair, why }) => `${pair.copy} against ${pair.original}: ${why}`);
-  const more = drifted.length > MAX_NAMED ? `, and ${drifted.length - MAX_NAMED} more` : "";
-  return { signal: SIGNALS.COPIES, status: "tripped", firstTrippedAt: null,
-    discriminator: `${SIGNALS.COPIES}@${drifted.map(({ pair }) => pair.copy).sort().join(",")}`,
-    detail: `${drifted.length} declared cop${drifted.length === 1 ? "y" : "ies"} drifted from the original: ${named.join("; ")}${more}` };
+/** @returns the text with the copy header block removed, wherever it sits */
+function withoutCopyHeader(text: string): { body: string; complete: boolean; } {
+  const lines = text.split("\n");
+  const start = lines.findIndex((line) => COPY_HEADER_START.test(line));
+  const end = lines.indexOf(COPY_HEADER_END);
+  if (start < 0 || end < start) return { body: text, complete: false };
+  return { body: [...lines.slice(0, start), ...lines.slice(end + 1)].join("\n"), complete: true };
 }
 
 /**
- * WHERE AN INSTALLED ORIGINAL IS: `<root>/node_modules/<package>/` plus what the package's own `exports` map gives for the subpath, so the
- * module counts as present only where the package says it ships it. `null` for anything that cannot be read, a package that is not
- * installed and a subpath it no longer exports alike.
+ * How many lines of `lines` have no counterpart left in `against`, counted as a MULTISET so a moved or duplicated line is not
+ * mistaken for an edit and an edit is one line on each side.
  */
-function readInstalledOriginal(read: (path: string) => string, root: string, specifier: string): string | null {
-  const [scope, name, ...subpath] = specifier.split("/");
-  if (name === undefined) return null;
-  const dir = `${root}/node_modules/${scope}/${name}`;
-  const manifest = readOrNull(read, `${dir}/package.json`);
-  if (manifest === null) return null;
-  try {
-    const entry = JSON.parse(manifest).exports?.[`./${subpath.join("/")}`];
-    const target = typeof entry === "string" ? entry : entry?.default;
-    return typeof target === "string" ? readOrNull(read, `${dir}/${target.replace(/^\.\//, "")}`) : null;
-  } catch {
-    return null;
+function linesWithoutCounterpart(lines: string[], against: string[]): number {
+  const left = new Map();
+  for (const line of against) left.set(line, (left.get(line) ?? 0) + 1);
+  let without = 0;
+  for (const line of lines) {
+    const available = left.get(line) ?? 0;
+    if (available > 0) left.set(line, available - 1);
+    else without += 1;
   }
-}
-
-/**
- * THE TEST A COPY SAYS COMPARES IT, or `null`: the header names it (`COMPARED IN`), the file must be readable in the tool, and it must still
- * name the copy's stem as a key (`"<stem>":`), so a test that stopped probing this copy, or a header naming a file that is gone, is not "compared".
- */
-function comparerOf(read: (path: string) => string, toolRoot: string, copy: string, copyText: string): string | null {
-  const lines = copyText.split("\n");
-  const named = lines.slice(0, Math.max(lines.indexOf(COPY_HEADER_END), 0)).map((line) => COPY_COMPARED_IN.exec(line)?.[1]).find(Boolean);
-  if (named === undefined) return null;
-  const stem = copy.split("/").pop()?.replace(/\.[^.]+$/, "");
-  const text = readOrNull(read, `${toolRoot}/${named}`);
-  return text !== null && text.includes(`"${stem}":`) ? named : null;
+  return without;
 }
 
 /**
@@ -264,6 +231,39 @@ export function readDeclaredCopies({ root = DEFAULT_ROOT, toolRoot = TOOL_ROOT, 
 }
 
 /**
+ * THE TEST A COPY SAYS COMPARES IT, or `null`: the header names it (`COMPARED IN`), the file must be readable in the tool, and it must still
+ * name the copy's stem as a key (`"<stem>":`), so a test that stopped probing this copy, or a header naming a file that is gone, is not "compared".
+ */
+function comparerOf(read: (path: string) => string, toolRoot: string, copy: string, copyText: string): string | null {
+  const lines = copyText.split("\n");
+  const named = lines.slice(0, Math.max(lines.indexOf(COPY_HEADER_END), 0)).map((line) => COPY_COMPARED_IN.exec(line)?.[1]).find(Boolean);
+  if (named === undefined) return null;
+  const stem = copy.split("/").pop()?.replace(/\.[^.]+$/, "");
+  const text = readOrNull(read, `${toolRoot}/${named}`);
+  return text !== null && text.includes(`"${stem}":`) ? named : null;
+}
+
+/**
+ * WHERE AN INSTALLED ORIGINAL IS: `<root>/node_modules/<package>/` plus what the package's own `exports` map gives for the subpath, so the
+ * module counts as present only where the package says it ships it. `null` for anything that cannot be read, a package that is not
+ * installed and a subpath it no longer exports alike.
+ */
+function readInstalledOriginal(read: (path: string) => string, root: string, specifier: string): string | null {
+  const [scope, name, ...subpath] = specifier.split("/");
+  if (name === undefined) return null;
+  const dir = `${root}/node_modules/${scope}/${name}`;
+  const manifest = readOrNull(read, `${dir}/package.json`);
+  if (manifest === null) return null;
+  try {
+    const entry = JSON.parse(manifest).exports?.[`./${subpath.join("/")}`];
+    const target = typeof entry === "string" ? entry : entry?.default;
+    return typeof target === "string" ? readOrNull(read, `${dir}/${target.replace(/^\.\//, "")}`) : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * WHEN THE PRIMARY STOPPED BEING CURRENT: the committer date of the oldest commit `origin/main` has that HEAD lacks, else the
  * oldest modified time among its dirty tracked files. INFERRED from git and the filesystem, not logged: nothing records the moment
  * `primary:update` first failed. `null` when neither can be read.
@@ -283,6 +283,15 @@ export function primaryStandingSince(drift: { behind: number; dirty: string[]; }
 }
 
 /**
+ * THE LAST MERGE, as epoch ms, or `null`. ONE REST CALL on the core pool: the newest-UPDATED closed PRs, of which the latest
+ * `merged_at` is the answer (merging updates the PR, so every recent merge is among them). `null` -- refused, unparseable, or no
+ * merged PR in the window -- is a stated unknown, never "long ago": a refusal says nothing about when the last merge was.
+ */
+export function readLastMergedAt(run: (args: string[]) => string, repo: string): number | null {
+  return askLastMerge(run, repo)?.at ?? null;
+}
+
+/**
  * THE LAST MERGE OF ONE REPOSITORY: `{ at }` (`at` is `null` for a repository with no merged PR among the newest-updated), or `null` when the
  * read was refused or unparseable. The two are told apart because only the second says nothing about the repository.
  */
@@ -296,15 +305,6 @@ function askLastMerge(run: (args: string[]) => string, repo: string): { at: numb
   } catch {
     return null;
   }
-}
-
-/**
- * THE LAST MERGE, as epoch ms, or `null`. ONE REST CALL on the core pool: the newest-UPDATED closed PRs, of which the latest
- * `merged_at` is the answer (merging updates the PR, so every recent merge is among them). `null` -- refused, unparseable, or no
- * merged PR in the window -- is a stated unknown, never "long ago": a refusal says nothing about when the last merge was.
- */
-export function readLastMergedAt(run: (args: string[]) => string, repo: string): number | null {
-  return askLastMerge(run, repo)?.at ?? null;
 }
 
 /**
@@ -345,11 +345,6 @@ export type FailedJob = { id?: number, name: string, steps: string[] };
  */
 export type ReleaseRuns = { runs: ReleaseRun[], jobs?: FailedJob[] | null, pending?: string[] | null };
 
-/** @returns the newest run that says whether a release happened (see {@link isVerdict}): the one that says whether the last release happened */
-export function newestReleaseVerdict(runs: ReleaseRun[]): ReleaseRun | undefined {
-  return [...runs].filter(isVerdict).sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))[0];
-}
-
 /**
  * SIGNAL 18 (#4001): THE LAST RELEASE RUN ON `main` FAILED AND NOTHING HAS SUCCEEDED SINCE. The newest run that says whether a release happened decides (see {@link isVerdict}): a later
  * publishing `success` clears it, and a `status` run's success, or a run that was cancelled, skipped or is still going, neither trips nor clears it (a promotion is not a release). Any event
@@ -367,6 +362,11 @@ export function releaseFailedReading({ releaseRuns }: { releaseRuns: ReleaseRuns
     detail: `release.yml on main FAILED and no later run succeeded: run ${verdict.id} (${verdict.event}) at ${verdict.sha.slice(0, 9)}, ${failedJobsText(releaseRuns.jobs)}; ${pendingText(releaseRuns.pending)}; ${verdict.url}` };
 }
 
+/** @returns the newest run that says whether a release happened (see {@link isVerdict}): the one that says whether the last release happened */
+export function newestReleaseVerdict(runs: ReleaseRun[]): ReleaseRun | undefined {
+  return [...runs].filter(isVerdict).sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))[0];
+}
+
 function failedJobsText(jobs: FailedJob[] | null | undefined): string {
   if (!jobs) return "the failing job could not be read (read the run)";
   if (jobs.length === 0) return "no job of it reports failure (read the run)";
@@ -380,47 +380,7 @@ function pendingText(pending: string[] | null | undefined): string {
   return `${pending.length} changeset(s) pending in .changeset/: ${pending.slice(0, MAX_NAMED).join(", ")}${pending.length > MAX_NAMED ? ", ..." : ""}`;
 }
 
-/**
- * THE FACT FOR `releaseFailedReading`: ONE REST CALL on the core pool for the newest `release.yml` runs on `main`, and, only while the newest verdict is a failure, TWO MORE
- * (that run's jobs, and `.changeset/` on `main`). `null` is a refused or unparseable list, a stated unknown and never "no failure". NEVER THROWS.
- */
-export function readReleaseRuns(run: (args: string[]) => string, repo: string): ReleaseRuns | null {
-  const runs: ReleaseRun[] | null = tryJson(() => rows().releaseRunsOf({ repo, window: RELEASE_RUN_WINDOW, run }));
-  if (!Array.isArray(runs)) return null;
-  for (const r of runs) if (r.event === "workflow_dispatch" && r.conclusion === "success") r.published = releaseJobPublished(run, repo, r.id);
-  const verdict = newestReleaseVerdict(runs);
-  if (verdict?.conclusion !== "failure") return { runs };
-  const jobs = releaseJobsOf(run, repo, verdict.id, "failed");
-  const files = tryJson(() => rows().changesetNamesOf({ repo, run }));
-  return { runs, jobs: Array.isArray(jobs) ? jobs : null,
-    pending: Array.isArray(files) ? files.filter((name) => name.endsWith(".md") && name !== "README.md") : null };
-}
-
-/**
- * @returns whether the run's publishing job concluded success: the one answer that tells a publishing dispatch from a promote-only one. A refused read is `false`, which neither clears nor trips.
- * The job is `release / publish`, not `release`: a called workflow's jobs are named `<caller job> / <job>`, so no job of a publishing run is named exactly `release`
- * (a11ign/agent-org#1298: that name matched nothing, so every dispatch read as promote-only and a release that shipped still read as failing).
- */
-function releaseJobPublished(run: (args: string[]) => string, repo: string, id: number): boolean {
-  const jobs = releaseJobsOf(run, repo, id, "named");
-  return Array.isArray(jobs) && jobs.some((job) => job.name === RELEASE_PUBLISH_JOB && job.conclusion === "success");
-}
-
-/** @returns the jobs of one run as `jq` shapes them: the one read of a run's jobs, so the `gh` call site is counted once (agent-org#1273, gh-call-baseline). `null` for a refusal or text that is not JSON. */
-function releaseJobsOf(run: (args: string[]) => string, repo: string, id: number, shape: "named" | "failed"): any {
-  return tryJson(() => rows().releaseJobsOf({ repo, runId: id, window: RELEASE_JOBS_WINDOW, shape, run }));
-}
-
-/** @returns what the read answers, or `null` for a refusal or an answer that is not JSON: a stated gap for the caller, never an empty answer */
-function tryJson(read: () => unknown): any {
-  try {
-    return read();
-  } catch {
-    return null;
-  }
-}
-
-// --- agent-org#887: A FAILED RELEASE ON ANY REPOSITORY THE ORG RELEASES, NAMING THE RUN'S FIRST ERROR LINE, AND THE SECOND ONE IN A ROW WAKES `ceo` ---------------------------------
+// --- agent-org#887: A FAILED RELEASE ON ANY REPOSITORY THE ORG RELEASES, NAMING THE RUN'S FIRST ERROR LINE, AND THE SECOND ONE IN A ROW WAKES `ceo`
 //
 // THE GAP (a11ign/agent-org#885 class 1, chairman 2026-10-11): `readReleaseRuns` is asked of ONE repository, the project's, so five failed `release.yml` runs of agent-org's own `main` were read by nobody for
 // 50+ minutes. THE READING IS NOW ONE PER REPOSITORY, each with its own discriminator (`release-run-failed@<repo>@<first failed run of the streak>`), so one repository's failure neither hides nor re-keys
@@ -446,6 +406,28 @@ export type FirstError = { line: string } | { unread: string };
 export type ReleaseFailureRead = { repo: string, runs: ReleaseRuns | null, firstError?: FirstError };
 
 /**
+ * THE FACT FOR `releaseFailureReadings`: each repository's `release.yml` runs, and, only for one whose newest verdict is a failure, the failed job's log (ONE MORE CALL beside the jobs and
+ * `.changeset/` reads `readReleaseRuns` already makes). `known` is a repository's runs the tick already read (the project's, kept for the canary), so it is not asked twice. NEVER THROWS.
+ */
+export function readReleaseFailures(run: (args: string[]) => string, repos: readonly string[], { known = {} }: { known?: Record<string, ReleaseRuns | null | undefined> } = {}): ReleaseFailureRead[] {
+  return repos.map((repo) => {
+    const prior = known[repo];
+    const runs = prior !== undefined ? prior : readReleaseRuns(run, repo);
+    if (runs === null || newestReleaseVerdict(runs.runs)?.conclusion !== "failure") return { repo, runs };
+    return { repo, runs, firstError: runs.jobs ? readFirstError(run, repo, runs.jobs[0]) : { unread: "the failed job could not be read" } };
+  });
+}
+
+function readFirstError(run: (args: string[]) => string, repo: string, job: FailedJob | undefined): FirstError {
+  if (job?.id === undefined) return { unread: "the failed job's id was not read" };
+  try {
+    return firstErrorLine(jobLogOf(repo, job.id, run)); // the colour codes the log carries are stripped by `firstErrorLine`
+  } catch {
+    return { unread: "the failed job's log could not be read" };
+  }
+}
+
+/**
  * THE FIRST ERROR LINE OF THE STEP THAT FAILED, from a job's log. GitHub marks the failure with a `##[error]` line (usually "Process completed with exit code 1", which says nothing), and the line
  * that names the cause is inside the same step, before it: the step is the span from the nearest `##[group]` above the marker, and its output starts after that group's `##[endgroup]` (the lines
  * between are the command echoed, which may say "error" without one). The first line of that output that reads as an error is quoted, else the marker's own text.
@@ -464,40 +446,44 @@ export function firstErrorLine(log: string): FirstError {
   return { line: text.length > ERROR_LINE_CHARS ? `${text.slice(0, ERROR_LINE_CHARS - 1)}…` : text };
 }
 
-function readFirstError(run: (args: string[]) => string, repo: string, job: FailedJob | undefined): FirstError {
-  if (job?.id === undefined) return { unread: "the failed job's id was not read" };
+/**
+ * THE FACT FOR `releaseFailedReading`: ONE REST CALL on the core pool for the newest `release.yml` runs on `main`, and, only while the newest verdict is a failure, TWO MORE
+ * (that run's jobs, and `.changeset/` on `main`). `null` is a refused or unparseable list, a stated unknown and never "no failure". NEVER THROWS.
+ */
+export function readReleaseRuns(run: (args: string[]) => string, repo: string): ReleaseRuns | null {
+  const runs: ReleaseRun[] | null = tryJson(() => rows().releaseRunsOf({ repo, window: RELEASE_RUN_WINDOW, run }));
+  if (!Array.isArray(runs)) return null;
+  for (const r of runs) if (r.event === "workflow_dispatch" && r.conclusion === "success") r.published = releaseJobPublished(run, repo, r.id);
+  const verdict = newestReleaseVerdict(runs);
+  if (verdict?.conclusion !== "failure") return { runs };
+  const jobs = releaseJobsOf(run, repo, verdict.id, "failed");
+  const files = tryJson(() => rows().changesetNamesOf({ repo, run }));
+  return { runs, jobs: Array.isArray(jobs) ? jobs : null,
+    pending: Array.isArray(files) ? files.filter((name) => name.endsWith(".md") && name !== "README.md") : null };
+}
+
+/** @returns what the read answers, or `null` for a refusal or an answer that is not JSON: a stated gap for the caller, never an empty answer */
+function tryJson(read: () => unknown): any {
   try {
-    return firstErrorLine(jobLogOf(repo, job.id, run)); // the colour codes the log carries are stripped by `firstErrorLine`
+    return read();
   } catch {
-    return { unread: "the failed job's log could not be read" };
+    return null;
   }
 }
 
-/**
- * THE FACT FOR `releaseFailureReadings`: each repository's `release.yml` runs, and, only for one whose newest verdict is a failure, the failed job's log (ONE MORE CALL beside the jobs and
- * `.changeset/` reads `readReleaseRuns` already makes). `known` is a repository's runs the tick already read (the project's, kept for the canary), so it is not asked twice. NEVER THROWS.
- */
-export function readReleaseFailures(run: (args: string[]) => string, repos: readonly string[], { known = {} }: { known?: Record<string, ReleaseRuns | null | undefined> } = {}): ReleaseFailureRead[] {
-  return repos.map((repo) => {
-    const prior = known[repo];
-    const runs = prior !== undefined ? prior : readReleaseRuns(run, repo);
-    if (runs === null || newestReleaseVerdict(runs.runs)?.conclusion !== "failure") return { repo, runs };
-    return { repo, runs, firstError: runs.jobs ? readFirstError(run, repo, runs.jobs[0]) : { unread: "the failed job could not be read" } };
-  });
+/** @returns the jobs of one run as `jq` shapes them: the one read of a run's jobs, so the `gh` call site is counted once (agent-org#1273, gh-call-baseline). `null` for a refusal or text that is not JSON. */
+function releaseJobsOf(run: (args: string[]) => string, repo: string, id: number, shape: "named" | "failed"): any {
+  return tryJson(() => rows().releaseJobsOf({ repo, runId: id, window: RELEASE_JOBS_WINDOW, shape, run }));
 }
 
 /**
- * THE FAILED RELEASES IN A ROW on one repository, newest first: the verdict runs back to the newest success. A cancelled, skipped, neutral or unfinished run neither joins the streak nor breaks it.
- * `ended` is whether a success closed it: false is a window with no success in it, so the streak is a floor.
+ * @returns whether the run's publishing job concluded success: the one answer that tells a publishing dispatch from a promote-only one. A refused read is `false`, which neither clears nor trips.
+ * The job is `release / publish`, not `release`: a called workflow's jobs are named `<caller job> / <job>`, so no job of a publishing run is named exactly `release`
+ * (a11ign/agent-org#1298: that name matched nothing, so every dispatch read as promote-only and a release that shipped still read as failing).
  */
-export function failureStreak(runs: ReleaseRun[]): { failures: ReleaseRun[]; ended: boolean } {
-  const verdicts = runs.filter(isVerdict).sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
-  const failures = [];
-  for (const verdict of verdicts) {
-    if (verdict.conclusion !== "failure") return { failures, ended: true };
-    failures.push(verdict);
-  }
-  return { failures, ended: false };
+function releaseJobPublished(run: (args: string[]) => string, repo: string, id: number): boolean {
+  const jobs = releaseJobsOf(run, repo, id, "named");
+  return Array.isArray(jobs) && jobs.some((job) => job.name === RELEASE_PUBLISH_JOB && job.conclusion === "success");
 }
 
 const firstErrorText = (error: FirstError | undefined): string => (error === undefined ? "its first error line was not read" : "line" in error ? `its first error line: "${error.line}"` : `its first error line is not quoted (${error.unread})`);
@@ -531,29 +517,26 @@ export function releaseFailureReadings({ failures }: { failures: ReleaseFailureR
   return [...tripped, ...gap];
 }
 
+/**
+ * THE FAILED RELEASES IN A ROW on one repository, newest first: the verdict runs back to the newest success. A cancelled, skipped, neutral or unfinished run neither joins the streak nor breaks it.
+ * `ended` is whether a success closed it: false is a window with no success in it, so the streak is a floor.
+ */
+export function failureStreak(runs: ReleaseRun[]): { failures: ReleaseRun[]; ended: boolean } {
+  const verdicts = runs.filter(isVerdict).sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+  const failures = [];
+  for (const verdict of verdicts) {
+    if (verdict.conclusion !== "failure") return { failures, ended: true };
+    failures.push(verdict);
+  }
+  return { failures, ended: false };
+}
+
 /** The line of an incident item that names the failure it was raised for: `Release-failure: <repo>@<first failed run of the streak>`. */
 const RELEASE_FAILURE_LINE = /^Release-failure:[ \t]*(\S+)@(\d+)[ \t]*$/m;
 const releaseFailureOf = (body: string): { repo: string; episode: number } | null => {
   const found = RELEASE_FAILURE_LINE.exec(body);
   return found === null ? null : { repo: found[1], episode: Number(found[2]) };
 };
-
-/**
- * THE INCIDENT ITEM of one failed streak: its title names the repository and the first error line, and the body carries what the order's detail does, the `Incident:` key
- * ({@link RELEASE_INCIDENT_KEY}) and the `Release-failure:` line this file finds it again by.
- */
-function releaseIncidentOf({ repo, runs, firstError }: ReleaseFailureRead & { runs: ReleaseRuns }): { title: string; body: string; episode: number } | null {
-  const verdict = newestReleaseVerdict(runs.runs);
-  if (verdict?.conclusion !== "failure") return null;
-  const { failures: streak } = failureStreak(runs.runs);
-  const episode = streak[streak.length - 1].id;
-  const quoted = firstError !== undefined && "line" in firstError ? `: ${firstError.line.slice(0, 100)}` : "";
-  return { episode, title: `Release failed on ${repo}${quoted}`,
-    body: [`release.yml on ${repo}'s main FAILED: run ${verdict.id} (${verdict.event}) at ${verdict.sha.slice(0, 9)}, ${failedJobsText(runs.jobs)}.`,
-      `The run's ${firstErrorText(firstError)}.`, `Failed releases in a row: ${streak.length}. ${pendingText(runs.pending)}.`, verdict.url, "",
-      `Incident: ${RELEASE_INCIDENT_KEY}`, `Release-failure: ${repo}@${episode}`, "",
-      `Raised by the gate's \`${SIGNALS.RELEASE_FAILED}\` reading (agent-org#887). A second consecutive failure on ${repo} also wakes \`ceo\`. The gate closes this item when a later release.yml run on ${repo} succeeds.`].join("\n") };
-}
 
 /**
  * RAISE THE INCIDENT OF EACH FAILED RELEASE, ONCE, AND CLOSE IT WHEN THAT REPOSITORY RELEASES AGAIN. `tracker` is where incidents live (the project's tracker, as the canary's and the fleet's are). An item is
@@ -600,4 +583,21 @@ export function fileReleaseIncidents(failures: ReleaseFailureRead[], { run, trac
     say(`org-health: ${SIGNALS.RELEASE_FAILED} could not file its incident (${String((err as any)?.message ?? err).split("\n")[0].slice(0, MAX_REASON_CHARS)}).\n`);
   }
   return out;
+}
+
+/**
+ * THE INCIDENT ITEM of one failed streak: its title names the repository and the first error line, and the body carries what the order's detail does, the `Incident:` key
+ * ({@link RELEASE_INCIDENT_KEY}) and the `Release-failure:` line this file finds it again by.
+ */
+function releaseIncidentOf({ repo, runs, firstError }: ReleaseFailureRead & { runs: ReleaseRuns }): { title: string; body: string; episode: number } | null {
+  const verdict = newestReleaseVerdict(runs.runs);
+  if (verdict?.conclusion !== "failure") return null;
+  const { failures: streak } = failureStreak(runs.runs);
+  const episode = streak[streak.length - 1].id;
+  const quoted = firstError !== undefined && "line" in firstError ? `: ${firstError.line.slice(0, 100)}` : "";
+  return { episode, title: `Release failed on ${repo}${quoted}`,
+    body: [`release.yml on ${repo}'s main FAILED: run ${verdict.id} (${verdict.event}) at ${verdict.sha.slice(0, 9)}, ${failedJobsText(runs.jobs)}.`,
+      `The run's ${firstErrorText(firstError)}.`, `Failed releases in a row: ${streak.length}. ${pendingText(runs.pending)}.`, verdict.url, "",
+      `Incident: ${RELEASE_INCIDENT_KEY}`, `Release-failure: ${repo}@${episode}`, "",
+      `Raised by the gate's \`${SIGNALS.RELEASE_FAILED}\` reading (agent-org#887). A second consecutive failure on ${repo} also wakes \`ceo\`. The gate closes this item when a later release.yml run on ${repo} succeeds.`].join("\n") };
 }

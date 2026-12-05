@@ -22,13 +22,6 @@ const DEFAULT_UI_PORT = 4748;
  */
 export const DEFAULT_TERMINAL_PORT = 7318;
 
-/** The port of a `terminal` template on this machine's loopback, or null for one served anywhere else. */
-export function loopbackPort(template: unknown): number | null {
-  if (typeof template !== "string") return null;
-  const match = /^http:\/\/(?:127\.0\.0\.1|localhost):(\d+)(?:[/?]|$)/.exec(template.replace(/\{[a-z]+\}/g, "x"));
-  return match ? Number(match[1]) : null;
-}
-
 /** `check` with `repair`, when it failed and there is one (A11-500). */
 const withRepair = (check: PluginCheck, repair: Repair | undefined): PluginCheck => (check.ok || repair === undefined ? check : { ...check, repair });
 
@@ -41,30 +34,6 @@ const startRepair = (deps: PluginDeps, service: string): Repair | undefined => d
 
 /** A fix that is Tailscale's own install, login or admin console: a person's account, so nothing runs it (A11-500). */
 const tailscaleAccess = (says: string): Repair => ({ item: "access", says });
-
-/** The checks of one served port: its entry, that it is not on Funnel, and that it answers under the machine's name. */
-async function servedChecks(served: { service: string; port: number; local: number }, tailnet: { name: string; ip: string | null }, entries: ServeStatus, deps: PluginDeps): Promise<PluginCheck[]> {
-  const { service, port, local } = served;
-  const { name, ip } = tailnet;
-  const state = portState(entries, name, port, local);
-  const url = `https://${name}:${port}/`;
-  const setting = `tickets.providers.exposure.tailnetPorts.${service}`;
-  // A port that serves another entry needs a port chosen for this board, which no command knows: that row has no repair.
-  const entry = state.kind === "ours" ? ok(`${service} tailnet entry`, `${url} serves 127.0.0.1:${local}`)
-    : state.kind === "free" ? withRepair(failed(`${service} tailnet entry`, `nothing serves port ${port} on the tailnet`, `run \`agent-org start ${service}\``), startRepair(deps, service))
-      : failed(`${service} tailnet entry`, `port ${port} serves ${state.proxy ?? "another entry"} instead`, `set \`${setting}\` to a port nothing serves, then run \`agent-org start ${service}\``);
-  // Funnel decides who on the internet reaches the board: a security setting, so a person's (A11-500).
-  const only = state.funnel
-    ? withRepair(failed(`${service} tailnet only`, `Funnel is on for port ${port}, which makes it public`, `turn Funnel off for port ${port} with \`tailscale funnel --https=${port} off\`, which leaves the other entries alone`),
-      { item: "access", says: `turn Funnel off for port ${port}` })
-    : ok(`${service} tailnet only`, `port ${port} is not on Funnel`);
-  const status = ip === null ? null : await deps.probe({ host: ip, port, tls: true, servername: name, hostHeader: tailnetHosts({ name, port })[0], timeoutMs: ANSWER_MS });
-  // A port another entry holds is not this board's to serve, so a start is refused there: the entry row says the port to choose.
-  const answering = status !== null && status < 500 ? ok(`${service} tailnet answering`, `${url} answers`)
-    : withRepair(failed(`${service} tailnet answering`, `nothing answers ${url}`, state.kind === "ours" ? `read the service's log, then run \`agent-org start ${service}\` to restart it` : `run \`agent-org start ${service}\``),
-      state.kind === "foreign" ? undefined : startRepair(deps, service));
-  return [entry, only, answering];
-}
 
 /**
  * The tailnet as the board uses it: this machine is Running with a DNS name, and each served port has its entry, is not on Funnel, and answers under the name. Any `tailscale` call that
@@ -99,4 +68,35 @@ export async function tailnetChecks(settings: PluginSettings, deps: PluginDeps):
     ...await servedChecks({ service: "ui", port: ports.ui, local: uiPort }, tailnet, entries, deps),
     ...await servedChecks({ service: "terminal", port: ports.terminal, local: terminalPort }, tailnet, entries, deps),
   ];
+}
+
+/** The checks of one served port: its entry, that it is not on Funnel, and that it answers under the machine's name. */
+async function servedChecks(served: { service: string; port: number; local: number }, tailnet: { name: string; ip: string | null }, entries: ServeStatus, deps: PluginDeps): Promise<PluginCheck[]> {
+  const { service, port, local } = served;
+  const { name, ip } = tailnet;
+  const state = portState(entries, name, port, local);
+  const url = `https://${name}:${port}/`;
+  const setting = `tickets.providers.exposure.tailnetPorts.${service}`;
+  // A port that serves another entry needs a port chosen for this board, which no command knows: that row has no repair.
+  const entry = state.kind === "ours" ? ok(`${service} tailnet entry`, `${url} serves 127.0.0.1:${local}`)
+    : state.kind === "free" ? withRepair(failed(`${service} tailnet entry`, `nothing serves port ${port} on the tailnet`, `run \`agent-org start ${service}\``), startRepair(deps, service))
+      : failed(`${service} tailnet entry`, `port ${port} serves ${state.proxy ?? "another entry"} instead`, `set \`${setting}\` to a port nothing serves, then run \`agent-org start ${service}\``);
+  // Funnel decides who on the internet reaches the board: a security setting, so a person's (A11-500).
+  const only = state.funnel
+    ? withRepair(failed(`${service} tailnet only`, `Funnel is on for port ${port}, which makes it public`, `turn Funnel off for port ${port} with \`tailscale funnel --https=${port} off\`, which leaves the other entries alone`),
+      { item: "access", says: `turn Funnel off for port ${port}` })
+    : ok(`${service} tailnet only`, `port ${port} is not on Funnel`);
+  const status = ip === null ? null : await deps.probe({ host: ip, port, tls: true, servername: name, hostHeader: tailnetHosts({ name, port })[0], timeoutMs: ANSWER_MS });
+  // A port another entry holds is not this board's to serve, so a start is refused there: the entry row says the port to choose.
+  const answering = status !== null && status < 500 ? ok(`${service} tailnet answering`, `${url} answers`)
+    : withRepair(failed(`${service} tailnet answering`, `nothing answers ${url}`, state.kind === "ours" ? `read the service's log, then run \`agent-org start ${service}\` to restart it` : `run \`agent-org start ${service}\``),
+      state.kind === "foreign" ? undefined : startRepair(deps, service));
+  return [entry, only, answering];
+}
+
+/** The port of a `terminal` template on this machine's loopback, or null for one served anywhere else. */
+export function loopbackPort(template: unknown): number | null {
+  if (typeof template !== "string") return null;
+  const match = /^http:\/\/(?:127\.0\.0\.1|localhost):(\d+)(?:[/?]|$)/.exec(template.replace(/\{[a-z]+\}/g, "x"));
+  return match ? Number(match[1]) : null;
 }

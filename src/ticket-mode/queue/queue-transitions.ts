@@ -21,19 +21,6 @@ import type { Wait } from "../wait-on/wait-types.ts";
 import { BACKGROUND_GONE, BACKGROUND_GONE_MS, LIVE, SETTLED, find, isLive, replace, reviewRound, reviewable, type Background, type Entry, type Outcome, type PublishRun, type PullRequest, type Queue, type WorkingNote, writerLive } from "./queue-entries-and-outcomes.ts";
 
 /**
- * A person reviewed a finished run's DRAFT pull requests and approved them: the ticket goes back on the queue, at the end, as a REVIEW RUN. It
- * resumes the worker that wrote the code (its `session`), marks the pull requests ready, waits for their checks and review, and fixes what they
- * find. Only its pull requests still open are reviewed. A run with none open, one parked or settled by its tracker, and one whose pull requests
- * are ready already ({@link respond} is theirs) are left alone.
- */
-export function approve(queue: Queue, key: string, now: number): Queue {
-  const entry = find(queue, key);
-  if (entry === undefined || entry.outcome?.kind !== "draft-pr" || !reviewable(entry)) return queue;
-  const queued = { ...queue, entries: [...queue.entries.filter((e) => e.ticket.key !== key), reviewRound(entry, listedOpenPulls(entry), now)] };
-  return loggedPersonRound(queued, entry, "approve", now, null);
-}
-
-/**
  * A person asked the worker to answer the current feedback on a finished run's open pull requests, whatever its outcome ended on: Ready to merge, Published,
  * handed back after the board's own rounds, needs-human, crashed, or ready for review. The ticket goes back on the queue, at the end, as a review round that
  * resumes the same worker, and the count of the board's own rounds begins again, so watching carries on after it. A run handed back for a conflict carries the
@@ -54,6 +41,19 @@ export function respond(queue: Queue, key: string, now: number, foundOnHost: rea
   const conflict = conflictToCarry(entry);
   const queued = { ...queue, entries: [...queue.entries.filter((e) => e.ticket.key !== key), { ...reviewRound(entry, recorded.length > 0 ? recorded : found, now), asked: true, ...(conflict === null ? {} : { conflict }) }] };
   return loggedPersonRound(queued, entry, "respond", now, conflict === null ? null : shortReason(conflict));
+}
+
+/**
+ * A person reviewed a finished run's DRAFT pull requests and approved them: the ticket goes back on the queue, at the end, as a REVIEW RUN. It
+ * resumes the worker that wrote the code (its `session`), marks the pull requests ready, waits for their checks and review, and fixes what they
+ * find. Only its pull requests still open are reviewed. A run with none open, one parked or settled by its tracker, and one whose pull requests
+ * are ready already ({@link respond} is theirs) are left alone.
+ */
+export function approve(queue: Queue, key: string, now: number): Queue {
+  const entry = find(queue, key);
+  if (entry === undefined || entry.outcome?.kind !== "draft-pr" || !reviewable(entry)) return queue;
+  const queued = { ...queue, entries: [...queue.entries.filter((e) => e.ticket.key !== key), reviewRound(entry, listedOpenPulls(entry), now)] };
+  return loggedPersonRound(queued, entry, "approve", now, null);
 }
 
 /**
@@ -329,20 +329,6 @@ export function noteWorking(queue: Queue, key: string, reason: string, at: numbe
 }
 
 /**
- * The background mark of an idle run's note, at `now`: `live` clears the mark, since work that runs wakes the worker; `none` starts its clock, and once
- * the clock has run for {@link BACKGROUND_GONE_MS} marks the run stalled with {@link BACKGROUND_GONE} and says it has been resumed, at most once; null (the pane
- * cannot be read) changes nothing, so the idle clock alone decides, as it always did. PURE.
- */
-function backgroundMark(note: WorkingNote, background: Background, now: number): WorkingNote {
-  if (background === null) return note;
-  const { noBackgroundSince: _since, stallReason: _why, stalled: _stalled, resumed: _resumed, ...rest } = note;
-  if (background === "live") return rest;
-  const since = note.noBackgroundSince ?? now;
-  if (now - since < BACKGROUND_GONE_MS) return { ...note, noBackgroundSince: since };
-  return { ...note, noBackgroundSince: since, stalled: true, stallReason: BACKGROUND_GONE, resumed: true };
-}
-
-/**
  * What herdr says a running run with a working note is doing, at `now`. Working clears the idle clock and the stall: its background work woke it.
  * Idle or done starts the clock when it is not running already, and marks the run stalled once it has run for `stallMs`. Any other status, and a
  * run with no note, changes nothing. `background` is what the run's pane shows of its background work, which an idle run with no work to wake it
@@ -369,8 +355,28 @@ export function watchWorking(queue: Queue, key: string, status: string, now: num
   });
 }
 
+/**
+ * The background mark of an idle run's note, at `now`: `live` clears the mark, since work that runs wakes the worker; `none` starts its clock, and once
+ * the clock has run for {@link BACKGROUND_GONE_MS} marks the run stalled with {@link BACKGROUND_GONE} and says it has been resumed, at most once; null (the pane
+ * cannot be read) changes nothing, so the idle clock alone decides, as it always did. PURE.
+ */
+function backgroundMark(note: WorkingNote, background: Background, now: number): WorkingNote {
+  if (background === null) return note;
+  const { noBackgroundSince: _since, stallReason: _why, stalled: _stalled, resumed: _resumed, ...rest } = note;
+  if (background === "live") return rest;
+  const since = note.noBackgroundSince ?? now;
+  if (now - since < BACKGROUND_GONE_MS) return { ...note, noBackgroundSince: since };
+  return { ...note, noBackgroundSince: since, stalled: true, stallReason: BACKGROUND_GONE, resumed: true };
+}
+
 /** What the pool learned of a run as it ended: the tokens it spent, the Claude session it ran in, and its outcome record with this round added (A11-430). */
 type RunRecord = Readonly<{ tokens?: Entry["tokens"]; session?: string; outcomeRun?: Entry["outcomeRun"] }>;
+
+/** The run has ended and its workspace is gone. */
+export function finish(queue: Queue, key: string, outcome: Outcome, now: number, record: RunRecord = {}): Queue {
+  const finished = replace(queue, key, (entry) => ({ ...ended(entry, outcome, now, record), ...lastTerminalOf(entry), workspace: undefined, pane: undefined }));
+  return loggedEnd(queue, finished, key, outcome, now);
+}
 
 /**
  * A run that ended. Its session is the one it ran in. Where the pool did not learn it, a review run keeps the session it resumed, and any
@@ -400,12 +406,6 @@ function ended(entry: Entry, outcome: Outcome, now: number, { tokens, session, o
     ...(partial !== undefined ? { partial } : {}) };
 }
 
-/** The run has ended and its workspace is gone. */
-export function finish(queue: Queue, key: string, outcome: Outcome, now: number, record: RunRecord = {}): Queue {
-  const finished = replace(queue, key, (entry) => ({ ...ended(entry, outcome, now, record), ...lastTerminalOf(entry), workspace: undefined, pane: undefined }));
-  return loggedEnd(queue, finished, key, outcome, now);
-}
-
 /**
  * The events of a run that ended on `outcome`, after the queue `finished` is made from `before`: each pull request the outcome names that the log has not seen opened, that it finished, and that it needs a person when it asked one.
  * A run already finished on this very outcome logs nothing, so a run parked and then finished on the same word is one ending (A11-219). PURE.
@@ -431,6 +431,15 @@ export function park(queue: Queue, key: string, outcome: Outcome, now: number, r
 }
 
 /**
+ * A ticket planned in a batch has its plan, as {@link planDone}, with the repository its planner said its work lands in, and the blockers its
+ * planner said to wait on to merge (`waitMerged`, when there are any). Its blockers are read again before it starts, because the board has just
+ * written its batch's order to the tracker.
+ */
+export function batchPlanDone(queue: Queue, key: string, repo: string | null, waitMerged: readonly string[] = [], now?: number): Queue {
+  return replace(planDone(queue, key, { now }), key, ({ blockers: _stale, ...entry }) => ({ ...entry, plannedRepo: repo, ...(waitMerged.length > 0 ? { waitMerged } : {}) }));
+}
+
+/**
  * The ticket has its plan: it goes back on the queue, where it was, to be worked with its own model and effort. A planning run leaves nothing
  * behind but the mark that its plan was decided for the person; `unattended` is false for a plan that reached the ticket some other way.
  */
@@ -443,15 +452,6 @@ export function planDone(queue: Queue, key: string, { unattended = true, now }: 
   const entry = find(queue, key);
   // The plan is attached to the ticket's own page, so that is the link (the tracker contract does not return the attachment's address).
   return entry === undefined ? planned : logEvent(planned, key, now, { kind: "planned", link: entry.ticket.url ?? null });
-}
-
-/**
- * A ticket planned in a batch has its plan, as {@link planDone}, with the repository its planner said its work lands in, and the blockers its
- * planner said to wait on to merge (`waitMerged`, when there are any). Its blockers are read again before it starts, because the board has just
- * written its batch's order to the tracker.
- */
-export function batchPlanDone(queue: Queue, key: string, repo: string | null, waitMerged: readonly string[] = [], now?: number): Queue {
-  return replace(planDone(queue, key, { now }), key, ({ blockers: _stale, ...entry }) => ({ ...entry, plannedRepo: repo, ...(waitMerged.length > 0 ? { waitMerged } : {}) }));
 }
 
 /** A person answered a parked run's agent, which is working again: the run is live once more, and its old outcome and tracker state are dropped. */

@@ -24,6 +24,22 @@ export type AccountLimits = Record<string, AccountLimit>;
 export const UNREADABLE_PAUSE: AccountLimit = { limitedUntil: Infinity, seenOn: UNREADABLE_RECORD, text: `${ACCOUNT_LIMIT_FILE} cannot be read` };
 
 /**
+ * The pause the record in `dir` holds at `now`, with the flag not read: the one reader both the gate and the canary use. A record that cannot be read holds
+ * {@link UNREADABLE_PAUSE}.
+ */
+export function pauseRecorded(now: number, dir: string, account: string = homedir()): AccountLimit | null {
+  const limits = readAccountLimits(join(dir, ACCOUNT_LIMIT_FILE));
+  if (limits === null) return UNREADABLE_PAUSE;
+  return pausedAt(limits, now, account);
+}
+
+/** The pause that holds at `now` for an account, or `null`: a record whose reset has passed holds nothing. */
+export function pausedAt(limits: AccountLimits, now: number, account: string = homedir()): AccountLimit | null {
+  const limit = limits[account];
+  return limit !== undefined && limit.limitedUntil > now ? limit : null;
+}
+
+/**
  * The records held, keyed by account: `{}` when there is no file. `null` when the file cannot be read or is not a record, which is NOT the same as no
  * pause: the caller holds Claude work (see {@link pauseRecorded}).
  */
@@ -41,20 +57,4 @@ export function readAccountLimits(path: string): AccountLimits | null {
 function isLimit(value: unknown): value is AccountLimit {
   const limit = value as AccountLimit;
   return typeof limit === "object" && limit !== null && Number.isFinite(limit.limitedUntil) && typeof limit.seenOn === "string" && typeof limit.text === "string";
-}
-
-/** The pause that holds at `now` for an account, or `null`: a record whose reset has passed holds nothing. */
-export function pausedAt(limits: AccountLimits, now: number, account: string = homedir()): AccountLimit | null {
-  const limit = limits[account];
-  return limit !== undefined && limit.limitedUntil > now ? limit : null;
-}
-
-/**
- * The pause the record in `dir` holds at `now`, with the flag not read: the one reader both the gate and the canary use. A record that cannot be read holds
- * {@link UNREADABLE_PAUSE}.
- */
-export function pauseRecorded(now: number, dir: string, account: string = homedir()): AccountLimit | null {
-  const limits = readAccountLimits(join(dir, ACCOUNT_LIMIT_FILE));
-  if (limits === null) return UNREADABLE_PAUSE;
-  return pausedAt(limits, now, account);
 }

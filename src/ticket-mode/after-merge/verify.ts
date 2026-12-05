@@ -117,6 +117,22 @@ const FIELD_NAMES = ["runner", "escalation", "observe", "pass", "window", "evide
 /** The request a migration pass is queued with. PURE. */
 export const migrationRequest = (ids: readonly string[]): string => `Migrate ${ids.length} After-merge checks: ${ids.join(", ")}`.slice(0, 400);
 
+/**
+ * The entries of a migration pass's outcome (`{ "kind": "migrated", "checks": [ ... ] }`), each held to the rules of a plan's `${AFTER_MERGE_CHECKS_HEADING}` section: a runner of `board` (with its observe spec, pass and window), `agent` or `person` (with
+ * an escalation item), or `superseded` with a reason. A bad entry refuses the whole outcome, naming it, so the run writes it again. PURE.
+ */
+export function migrationOf(outcome: Readonly<Record<string, unknown>>): MigrationEntry[] | string {
+  const { checks } = outcome;
+  if (!Array.isArray(checks) || checks.length === 0) return "a migrated outcome lists its checks: { \"kind\": \"migrated\", \"checks\": [ { \"id\": \"A11-12#1\", \"runner\": \"board\", ... } ] }";
+  const entries: MigrationEntry[] = [];
+  for (const [index, raw] of checks.entries()) {
+    const entry = entryOf(raw, index);
+    if (typeof entry === "string") return entry;
+    entries.push(entry);
+  }
+  return entries;
+}
+
 /** One entry of the pass's outcome, read: its fields as a plan section writes them, held to the same rules (`plannedFrom`), or `superseded` with its reason. PURE. */
 function entryOf(raw: unknown, index: number): MigrationEntry | string {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return `entry ${index + 1} is not an object`;
@@ -138,27 +154,9 @@ function entryOf(raw: unknown, index: number): MigrationEntry | string {
   return typeof planned === "string" ? planned : { id, planned };
 }
 
-/**
- * The entries of a migration pass's outcome (`{ "kind": "migrated", "checks": [ ... ] }`), each held to the rules of a plan's `${AFTER_MERGE_CHECKS_HEADING}` section: a runner of `board` (with its observe spec, pass and window), `agent` or `person` (with
- * an escalation item), or `superseded` with a reason. A bad entry refuses the whole outcome, naming it, so the run writes it again. PURE.
- */
-export function migrationOf(outcome: Readonly<Record<string, unknown>>): MigrationEntry[] | string {
-  const { checks } = outcome;
-  if (!Array.isArray(checks) || checks.length === 0) return "a migrated outcome lists its checks: { \"kind\": \"migrated\", \"checks\": [ { \"id\": \"A11-12#1\", \"runner\": \"board\", ... } ] }";
-  const entries: MigrationEntry[] = [];
-  for (const [index, raw] of checks.entries()) {
-    const entry = entryOf(raw, index);
-    if (typeof entry === "string") return entry;
-    entries.push(entry);
-  }
-  return entries;
-}
-
-/** The check rewritten as the pass says: its new runner, escalation item, watch (begun at `now`) and evidence, with what it was recorded as. Whatever the old runner had sent or marked overdue is cleared. PURE. */
-function rewritten(check: CheckRecord, planned: PlannedCheck, now: number): CheckRecord {
-  const { sentAt: _sent, overdueAt: _overdue, handedOff: _handed, observe: _watch, escalation: _item, ...kept } = check;
-  return { ...kept, runner: planned.runner, ...(planned.escalation === undefined ? {} : { escalation: planned.escalation }), ...(planned.observe === undefined ? {} : { observe: { spec: planned.observe, from: now } }),
-    ...(planned.window === undefined ? {} : { windowMs: planned.window }), evidence: planned.evidence, migrated: { from: check.runner, at: now } };
+/** The file with each of the checks `ids` that is still unmigrated given to an agent: the pass did not answer it, and a check must not stay on a runner that no longer exists. PURE. */
+export function giveToAgent(file: ChecksFile, ids: readonly string[], now: number): ChecksFile {
+  return applyMigration(file, ids.flatMap((id) => (file.checks[id] === undefined ? [] : [{ id, planned: { line: file.checks[id].line, runner: "agent" as const, evidence: file.checks[id].evidence ?? "do what the line says and quote what you saw" } }])), now);
 }
 
 /** The file with each answered check of the pass rewritten or closed superseded (by the board, with the pass's reason). A check already closed, or already migrated, stays as it was. PURE. */
@@ -174,9 +172,11 @@ export function applyMigration(file: ChecksFile, entries: readonly MigrationEntr
   }, file);
 }
 
-/** The file with each of the checks `ids` that is still unmigrated given to an agent: the pass did not answer it, and a check must not stay on a runner that no longer exists. PURE. */
-export function giveToAgent(file: ChecksFile, ids: readonly string[], now: number): ChecksFile {
-  return applyMigration(file, ids.flatMap((id) => (file.checks[id] === undefined ? [] : [{ id, planned: { line: file.checks[id].line, runner: "agent" as const, evidence: file.checks[id].evidence ?? "do what the line says and quote what you saw" } }])), now);
+/** The check rewritten as the pass says: its new runner, escalation item, watch (begun at `now`) and evidence, with what it was recorded as. Whatever the old runner had sent or marked overdue is cleared. PURE. */
+function rewritten(check: CheckRecord, planned: PlannedCheck, now: number): CheckRecord {
+  const { sentAt: _sent, overdueAt: _overdue, handedOff: _handed, observe: _watch, escalation: _item, ...kept } = check;
+  return { ...kept, runner: planned.runner, ...(planned.escalation === undefined ? {} : { escalation: planned.escalation }), ...(planned.observe === undefined ? {} : { observe: { spec: planned.observe, from: now } }),
+    ...(planned.window === undefined ? {} : { windowMs: planned.window }), evidence: planned.evidence, migrated: { from: check.runner, at: now } };
 }
 
 /** The open checks that still need the migration, oldest first: on the retired session runner, or a person's with no item of the escalation list. PURE. */

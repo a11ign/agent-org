@@ -51,6 +51,24 @@ type World = {
   legRed?: boolean;               // the lab's cross-repo leg failed on RED_FILES, and the trunk passed them
 };
 
+/** The four things every refusal must hold, and the reason it is named by. */
+function assertRefused(name: string, out: ReturnType<typeof drive>, why: RegExp) {
+  assert.deepEqual(out.result.armed, [], `${name}: must not be armed`);
+  assert.deepEqual(out.writes.filter((line) => line.startsWith("pr merge") && !line.includes("--disable-auto")), [], `${name}: no arm write`);
+  const left = out.result.left.find((entry) => entry.number === 7);
+  assert.ok(left !== undefined || out.result.failed.includes(7), `${name}: named in result.left or result.failed`);
+  assert.match(left ? left.why : out.lines.join("\n"), why, `${name}: the reason`);
+  for (const line of out.lines) assert.doesNotMatch(line, /\barmed\b/, `${name}: no log line says armed: ${line}`);
+}
+
+/** One pass over the pull request #7 with the real `arm-pr` under it. The lanes are empty unless a case brings its own. */
+function drive(w: World = {}, lanes: { lanes: Lane[] } = NO_LANES) {
+  const fake = world(w);
+  const lines: string[] = [];
+  const result = outsideArmPass({ repo: fake.repo, switchesPath: "", on: true, run: fake.run, log: (line) => lines.push(line), lanes });
+  return { result, lines, writes: fake.writes, calls: fake.calls };
+}
+
 /** The `gh` the pass and `arm-pr` talk to. Writes are recorded as their argument lines; unknown reads answer "", as the doors' fixtures do. */
 function world(w: World = {}) {
   const repo = w.repo ?? REPO;
@@ -112,24 +130,6 @@ function world(w: World = {}) {
     return "";
   };
   return { run, writes, calls, repo };
-}
-
-/** One pass over the pull request #7 with the real `arm-pr` under it. The lanes are empty unless a case brings its own. */
-function drive(w: World = {}, lanes: { lanes: Lane[] } = NO_LANES) {
-  const fake = world(w);
-  const lines: string[] = [];
-  const result = outsideArmPass({ repo: fake.repo, switchesPath: "", on: true, run: fake.run, log: (line) => lines.push(line), lanes });
-  return { result, lines, writes: fake.writes, calls: fake.calls };
-}
-
-/** The four things every refusal must hold, and the reason it is named by. */
-function assertRefused(name: string, out: ReturnType<typeof drive>, why: RegExp) {
-  assert.deepEqual(out.result.armed, [], `${name}: must not be armed`);
-  assert.deepEqual(out.writes.filter((line) => line.startsWith("pr merge") && !line.includes("--disable-auto")), [], `${name}: no arm write`);
-  const left = out.result.left.find((entry) => entry.number === 7);
-  assert.ok(left !== undefined || out.result.failed.includes(7), `${name}: named in result.left or result.failed`);
-  assert.match(left ? left.why : out.lines.join("\n"), why, `${name}: the reason`);
-  for (const line of out.lines) assert.doesNotMatch(line, /\barmed\b/, `${name}: no log line says armed: ${line}`);
 }
 
 test("#1622 (6) red leg: lab's cross-repo leg fails on files the newest trunk run passed, and no declaration names a row", () => {

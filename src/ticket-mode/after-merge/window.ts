@@ -22,6 +22,13 @@ const AFTER = new RegExp(`\\b${COUNT}${ANY_UNIT}\\s+after\\b[^.,;]{0,30}?\\b(?:r
 /** "over 7 days", "for a week", "across the next 3 days": days or weeks the check looks over, which have to pass before it can say. Minutes and hours are never read this way: "stalled for 2 hours" is a threshold, not a window. */
 const OVER = new RegExp(`\\b(?:over|for|across)\\s+(?:the\\s+next\\s+|a\\s+full\\s+)?${COUNT}${LONG_UNIT}\\b`, "i");
 
+/**
+ * How long after its release a check must wait: the plan's `Window:` when it gave one, else what the line says; null when the check has no delay. A check the board watched (`observe`) or handed to an agent after its own window
+ * closed has none: its window is over, and its line must not delay it a second time. PURE.
+ */
+export const delayOf = (check: Pick<CheckRecord, "line" | "windowMs" | "observe" | "handedOff">): number | null =>
+  check.observe !== undefined || check.handedOff !== undefined ? null : check.windowMs ?? delayInLine(check.line);
+
 /** The time a line says has to pass before it can be checked ("7 days after release", "over 7 days", "for a week"), in milliseconds, or null when it says none. A delay longer than a window may be is ignored. PURE. */
 export function delayInLine(line: string): number | null {
   const [, count, unit] = AFTER.exec(line) ?? OVER.exec(line) ?? [];
@@ -29,13 +36,6 @@ export function delayInLine(line: string): number | null {
   const ms = (Number(count) || NUMBER_WORDS[count.toLowerCase()]) * UNIT_MS[unit.toLowerCase()];
   return ms > 0 && ms <= WINDOW_MAX_MS ? ms : null;
 }
-
-/**
- * How long after its release a check must wait: the plan's `Window:` when it gave one, else what the line says; null when the check has no delay. A check the board watched (`observe`) or handed to an agent after its own window
- * closed has none: its window is over, and its line must not delay it a second time. PURE.
- */
-export const delayOf = (check: Pick<CheckRecord, "line" | "windowMs" | "observe" | "handedOff">): number | null =>
-  check.observe !== undefined || check.handedOff !== undefined ? null : check.windowMs ?? delayInLine(check.line);
 
 /** Whether an open check is held back by its delay at `now`: it has one, and its window has not ended (or has not begun, because the change is not installed yet). PURE. */
 export const awaitsWindow = (check: CheckRecord, now: number): boolean => delayOf(check) !== null && (check.dueAt === undefined || now < check.dueAt);

@@ -26,6 +26,42 @@ export const repositoryOfPull = (url: string): string | null => PULL_URL.exec(ur
 /** What a fix request is built from: the team it is filed in, the repository, the check, the pull requests it holds and the error lines of its log, which may be none. */
 export type FixFacts = Readonly<{ team: string; repository: string; check: string; pulls: readonly string[]; lines: readonly string[] }>;
 
+/** One check held with no owner, and what the held pull requests say of it. */
+type Held = { repository: string; check: string; pulls: string[]; lines: readonly string[] };
+
+/**
+ * The fix requests the queue calls for (A11-428): one for each repository and check a held pull request names with no owner, keyed by the check's current record ({@link currentFix}), so a check whose fix was asked for,
+ * filed or failed is asked for again only when the dependency sweep's own rule says so (`due`). PURE.
+ */
+export function fixRequests(queue: Queue, tickets: Readonly<Record<string, DependencyEntry>>): readonly TicketRequest[] {
+  return heldChecks(queue).map(({ repository, check, pulls, lines }) => ({
+    key: currentFix(tickets, repository, check, (ticket) => fixMergedOn(queue, ticket)).key,
+    repository,
+    request: (team: string) => fixRequest({ team, repository, check, pulls, lines }),
+  }));
+}
+
+/** The checks the queue's held pull requests hold with no owner and no fix of the board's, each once for its repository, with every pull request it holds and the first error lines read. PURE. */
+function heldChecks(queue: Queue): Held[] {
+  const held = new Map<string, Held>();
+  // Only a finished run's open pull requests: their records are made again on every watch. A run that left `finished`, or a pull request that merged or closed, keeps the record it was last given, which says nothing now.
+  for (const entry of queue.entries.filter(({ phase }) => phase === "finished")) {
+    const open = new Set(openPulls(entry).map(({ url }) => url));
+    for (const [url, record] of Object.entries(entry.checkHeads ?? {})) {
+      const repository = repositoryOfPull(url);
+      if (record.step !== "not-ours" || repository === null || !open.has(url)) continue;
+      for (const [check, lines] of Object.entries(record.unowned ?? {})) {
+        // A check the record names a fix for is owned: one whose fix merged waits for the update that runs it again, and is asked for afresh only if it is held again after that.
+        if (Object.hasOwn(record.fixes ?? {}, check)) continue;
+        const at = JSON.stringify([repository, check]);
+        const known = held.get(at) ?? { repository, check, pulls: [], lines: [] };
+        held.set(at, { ...known, pulls: [...known.pulls, url], lines: known.lines.length > 0 ? known.lines : lines });
+      }
+    }
+  }
+  return [...held.values()];
+}
+
 /** The request for one check red on main in one repository. PURE. */
 export function fixRequest(facts: FixFacts): string {
   const { team, repository, check, pulls } = facts;
@@ -61,40 +97,4 @@ Find why \`${name}\` fails on the default branch of ${repository} and fix the ca
 - Given the fix is merged, when \`${name}\` runs on a pull request of ${repository} that changes none of its causes, then it is green.
 `;
   return text.length <= WRITER_REQUEST_CHARS ? text : `${text.slice(0, WRITER_REQUEST_CHARS - 40)}\n\n(the request was cut short)\n`;
-}
-
-/** One check held with no owner, and what the held pull requests say of it. */
-type Held = { repository: string; check: string; pulls: string[]; lines: readonly string[] };
-
-/** The checks the queue's held pull requests hold with no owner and no fix of the board's, each once for its repository, with every pull request it holds and the first error lines read. PURE. */
-function heldChecks(queue: Queue): Held[] {
-  const held = new Map<string, Held>();
-  // Only a finished run's open pull requests: their records are made again on every watch. A run that left `finished`, or a pull request that merged or closed, keeps the record it was last given, which says nothing now.
-  for (const entry of queue.entries.filter(({ phase }) => phase === "finished")) {
-    const open = new Set(openPulls(entry).map(({ url }) => url));
-    for (const [url, record] of Object.entries(entry.checkHeads ?? {})) {
-      const repository = repositoryOfPull(url);
-      if (record.step !== "not-ours" || repository === null || !open.has(url)) continue;
-      for (const [check, lines] of Object.entries(record.unowned ?? {})) {
-        // A check the record names a fix for is owned: one whose fix merged waits for the update that runs it again, and is asked for afresh only if it is held again after that.
-        if (Object.hasOwn(record.fixes ?? {}, check)) continue;
-        const at = JSON.stringify([repository, check]);
-        const known = held.get(at) ?? { repository, check, pulls: [], lines: [] };
-        held.set(at, { ...known, pulls: [...known.pulls, url], lines: known.lines.length > 0 ? known.lines : lines });
-      }
-    }
-  }
-  return [...held.values()];
-}
-
-/**
- * The fix requests the queue calls for (A11-428): one for each repository and check a held pull request names with no owner, keyed by the check's current record ({@link currentFix}), so a check whose fix was asked for,
- * filed or failed is asked for again only when the dependency sweep's own rule says so (`due`). PURE.
- */
-export function fixRequests(queue: Queue, tickets: Readonly<Record<string, DependencyEntry>>): readonly TicketRequest[] {
-  return heldChecks(queue).map(({ repository, check, pulls, lines }) => ({
-    key: currentFix(tickets, repository, check, (ticket) => fixMergedOn(queue, ticket)).key,
-    repository,
-    request: (team: string) => fixRequest({ team, repository, check, pulls, lines }),
-  }));
 }

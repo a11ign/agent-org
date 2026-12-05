@@ -21,6 +21,19 @@ const THIRD_RECOVERY = 2 * HOUR;
 const reset = () => new TypeError("fetch failed", { cause: Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" }) });
 const socket = () => new TypeError("fetch failed", { cause: Object.assign(new Error("other side closed"), { code: "UND_ERR_SOCKET" }) });
 
+/** A11-231: three transient crashes (ECONNRESET, UND_ERR_SOCKET, ECONNRESET), the retries used up. */
+async function crashedThrice() {
+  const causes = [reset, socket, reset];
+  let crash = 0;
+  const run = await crashing(() => causes[Math.min(crash++, causes.length - 1)]());
+  await run.tick();
+  await run.tick(FIRST_WAIT);
+  await run.tick(SECOND_WAIT);
+  assert.equal(run.reads.count, 3);
+  assert.equal(run.entry(KEY).phase, "finished");
+  return run;
+}
+
 /** NBF-1 queued over a tracker whose read of the ticket throws what `failures()` gives while `failing.on` is set. `tick(after)` moves the pool's clock and runs a pass; `reads` counts the starts that got as far as the read. */
 async function crashing(failures: () => unknown = reset) {
   const tracker = createFakeTracker([fakeTicket(KEY)]);
@@ -45,19 +58,6 @@ async function crashing(failures: () => unknown = reset) {
     await made.pool.tick();
   };
   return { ...made, failing, reads, tick, requeues, clock, networkBack };
-}
-
-/** A11-231: three transient crashes (ECONNRESET, UND_ERR_SOCKET, ECONNRESET), the retries used up. */
-async function crashedThrice() {
-  const causes = [reset, socket, reset];
-  let crash = 0;
-  const run = await crashing(() => causes[Math.min(crash++, causes.length - 1)]());
-  await run.tick();
-  await run.tick(FIRST_WAIT);
-  await run.tick(SECOND_WAIT);
-  assert.equal(run.reads.count, 3);
-  assert.equal(run.entry(KEY).phase, "finished");
-  return run;
 }
 
 test("A11-231: three transient crashes, the network recovers, and the run starts again", async () => {

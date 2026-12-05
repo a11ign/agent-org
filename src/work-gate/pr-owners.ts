@@ -19,6 +19,38 @@ import { INTERACTIVE_SESSION } from "../worktree-owner.ts";
 import { ownerOfPr } from "./pr-orders/pr-gate-readings.ts";
 
 /**
+ * #4386: THE SAME LADDER FOR A PULL REQUEST OF ANOTHER REPOSITORY than its rows (agent-org's, whose rows are the product repository's).
+ * The stamp rung is not asked: `git worktree list` reads THIS checkout, and a keyed scope's trees are not in it.
+ *  @param openRows the rows of `rowsRepo`
+ * @param scope `io` as `withPrOwners` reads it
+ */
+export function withScopedPrOwners(prs: any[], openRows: any[], { rowsRepo, io = null }: { rowsRepo: string; io?: Parameters<typeof withEndedLabels>[1] | null; }) {
+  return withNamedOwners(withClosingRowOwners(io ? withEndedLabels(prs, io) : prs, openRows, rowsRepo), openRows);
+}
+
+/**
+ * #2941: THE REST OF `ownerOfPr`'S LADDER -- the two rungs below the rows, put on each pull request that nothing above has
+ * answered. `withClosingRowOwners` is rung 2 and 3; this is 4 (a live session the HEAD REF names) and 5 (a live session that
+ * STAMPED the worktree the branch is checked out in). Runs AFTER it, and touches only a PR with no label and no `rowOwner`, so a
+ * higher rung is never outranked and a PR with its own label is not even looked up.
+ *
+ * LIVE IS #2912's TEST, AND ITS LIMIT IS KEPT: a session that still holds a claim on an open row. `isLiveSession` is not asked
+ * (#2174: the gate loads without `.agent-org/roles`), so a live session holding no claim is not named, and the PR falls to
+ * `ceo`. The stamp rung is paid for only when a PR reaches it: `stampOf` is a function precisely so the `git worktree list` it
+ * costs is made lazily, at most once, and not at all on a tick where every PR already has an owner.
+ */
+export function withNamedOwners(prs: any[], openRows: any[], stampOf: (branch: string) => string | null = () => null) {
+  const live = new Set(openRows.filter((row) => labelsOf(row).includes(CLAIM_LABEL) && sessionOf(row)).map((row) => String(sessionOf(row))));
+  return prs.map((pr) => {
+    if (labelStands(pr) || pr.rowOwner) return pr;
+    const named = sessionNamedByBranch(pr.headRefName, live);
+    if (named) return { ...pr, branchOwner: { session: named } };
+    const stamped = stampOf(String(pr.headRefName ?? ""));
+    return stamped && live.has(stamped) ? { ...pr, stampOwner: { session: stamped } } : pr;
+  });
+}
+
+/**
  * #2882: THE SESSION A PULL REQUEST'S OWN ROW NAMES, for a pull request that carries no `session:` label.
  *
  * `pr:open` stamps the label from the worktree's `.a11y-owner`, and #2880 was opened 43 minutes before its tree was
@@ -80,38 +112,6 @@ function rowsNobodyHolds(pr: any, openRows: any[], rowsRepo?: string): { closing
   const named = rowsNamedBy(pr, rowsRepo);
   if (named.length === 0) return pr.labelEnded ? { closingRowsNone: true } : {};
   return named.every(({ row }) => !open.has(row)) ? { closingRowsClosed: true } : { closingRowsUnheld: true };
-}
-
-/**
- * #2941: THE REST OF `ownerOfPr`'S LADDER -- the two rungs below the rows, put on each pull request that nothing above has
- * answered. `withClosingRowOwners` is rung 2 and 3; this is 4 (a live session the HEAD REF names) and 5 (a live session that
- * STAMPED the worktree the branch is checked out in). Runs AFTER it, and touches only a PR with no label and no `rowOwner`, so a
- * higher rung is never outranked and a PR with its own label is not even looked up.
- *
- * LIVE IS #2912's TEST, AND ITS LIMIT IS KEPT: a session that still holds a claim on an open row. `isLiveSession` is not asked
- * (#2174: the gate loads without `.agent-org/roles`), so a live session holding no claim is not named, and the PR falls to
- * `ceo`. The stamp rung is paid for only when a PR reaches it: `stampOf` is a function precisely so the `git worktree list` it
- * costs is made lazily, at most once, and not at all on a tick where every PR already has an owner.
- */
-export function withNamedOwners(prs: any[], openRows: any[], stampOf: (branch: string) => string | null = () => null) {
-  const live = new Set(openRows.filter((row) => labelsOf(row).includes(CLAIM_LABEL) && sessionOf(row)).map((row) => String(sessionOf(row))));
-  return prs.map((pr) => {
-    if (labelStands(pr) || pr.rowOwner) return pr;
-    const named = sessionNamedByBranch(pr.headRefName, live);
-    if (named) return { ...pr, branchOwner: { session: named } };
-    const stamped = stampOf(String(pr.headRefName ?? ""));
-    return stamped && live.has(stamped) ? { ...pr, stampOwner: { session: stamped } } : pr;
-  });
-}
-
-/**
- * #4386: THE SAME LADDER FOR A PULL REQUEST OF ANOTHER REPOSITORY than its rows (agent-org's, whose rows are the product repository's).
- * The stamp rung is not asked: `git worktree list` reads THIS checkout, and a keyed scope's trees are not in it.
- *  @param openRows the rows of `rowsRepo`
- * @param scope `io` as `withPrOwners` reads it
- */
-export function withScopedPrOwners(prs: any[], openRows: any[], { rowsRepo, io = null }: { rowsRepo: string; io?: Parameters<typeof withEndedLabels>[1] | null; }) {
-  return withNamedOwners(withClosingRowOwners(io ? withEndedLabels(prs, io) : prs, openRows, rowsRepo), openRows);
 }
 
 /**
@@ -193,13 +193,6 @@ function closingRowOwner(pr: any, held: Map<number, { session: string; row: numb
 const heldRows = (openRows: any[]) => new Map(openRows.filter((row) => labelsOf(row).includes(CLAIM_LABEL) && sessionOf(row))
   .map((row) => [Number(row.number), { session: String(sessionOf(row)), row: Number(row.number) }]));
 
-/** The repository a `closingIssuesReferences` entry belongs to, as `owner/name`, or `undefined` when the entry does not say. */
-function repoOfReference(ref: any) {
-  const repository = ref?.repository;
-  if (typeof repository?.nameWithOwner === "string") return repository.nameWithOwner;
-  return repository?.owner?.login && repository?.name ? `${repository.owner.login}/${repository.name}` : undefined;
-}
-
 /** A body line that STATES a row, whatever it is called: `Closes`, `Fixes`, `Resolves` or the `Row:` form agent-org#436 used (#4386). */
 const STATED_ROW_LINE = /^[ \t]*(?:[-*][ \t]+)?\*{0,2}(?:closes|fixes|resolves|row)\b[^\n]*/gim;
 /** One reference inside it: `owner/repo#n`, or a bare `#n`. */
@@ -222,6 +215,13 @@ export function rowsNamedBy(pr: any, rowsRepo?: string): { row: number; via: "cl
   return [...closing, ...stated, ...(suffix ? [{ row: Number(suffix[1]), via: ("branch" as const) }] : [])];
 }
 
+/** The repository a `closingIssuesReferences` entry belongs to, as `owner/name`, or `undefined` when the entry does not say. */
+function repoOfReference(ref: any) {
+  const repository = ref?.repository;
+  if (typeof repository?.nameWithOwner === "string") return repository.nameWithOwner;
+  return repository?.owner?.login && repository?.name ? `${repository.owner.login}/${repository.name}` : undefined;
+}
+
 /**
  * #2928: the live session holding the row a PR's BRANCH was claimed for, or `null`. `row-claim claim <n>
  * --branch=agent/<slug>-<n>` writes the trailing number, so it names the row even when the PR says `Closes: none`
@@ -234,6 +234,13 @@ function branchRowOwner(pr: any, held: Map<number, { session: string; row: numbe
 }
 
 export type ResolverDefect = { repo: string, number: number, session: string, row: number, via: "closing" | "stated" | "branch" };
+
+/**
+ * The defects of a whole list, one per pull request.
+ */
+export function resolverDefectsOf(prs: any[], openRows: any[], rowsRepo?: string): ResolverDefect[] {
+  return prs.flatMap((pr) => resolverDefectOf(pr, openRows, rowsRepo) ?? []);
+}
 
 /**
  * #4386: A PULL REQUEST THAT REACHED `ceo`'S RUNG WHILE IT NAMES A LIVE CLAIMANT IS A RESOLVER DEFECT, EVERY TIME. Pure, driven by the
@@ -257,13 +264,6 @@ export function resolverDefectOf(pr: any, openRows: any[], rowsRepo?: string): R
   if (new Set(claimants.map((claimant) => claimant.session)).size !== 1) return null;
   const [{ session, row, via }] = claimants;
   return { repo: String(pr?.repo ?? ""), number: Number(pr?.number), session, row, via };
-}
-
-/**
- * The defects of a whole list, one per pull request.
- */
-export function resolverDefectsOf(prs: any[], openRows: any[], rowsRepo?: string): ResolverDefect[] {
-  return prs.flatMap((pr) => resolverDefectOf(pr, openRows, rowsRepo) ?? []);
 }
 
 /** The label the class row carries, and the key a defect is remembered by. */

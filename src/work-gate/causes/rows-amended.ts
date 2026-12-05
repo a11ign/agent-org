@@ -22,105 +22,6 @@ export const CONSTRAINT_COMMENT_MARKER = "## CONSTRAINT";
 export const CONSTRAINT_BODY_PREFIX = "Constraint:";
 
 /**
- * Pure: the `## CONSTRAINT` comments a row gained AFTER its newest claim record, oldest first.
- *
- * THE CLAIM RECORD IS THE CLOCK, AND IT COSTS NOTHING. `row-claim` appends `CLAIM_RECORD_MARKER` to the
- * thread on every claim, and `gh issue list --json comments` returns comments OLDEST-FIRST -- so
- * "after the claim" is a position in a list this gate already has in hand, with no timestamp arithmetic
- * and no second read. A row claimed, released and claimed again anchors on the NEWEST record, which is
- * `claimRecordFrom`'s own rule for the same reason: the current holder is the one being told.
- *
- * A ROW WITH NO CLAIM RECORD ANCHORS AT THE START OF THE THREAD. Pre-#987 claims wrote labels and no
- * comment, and the rows carrying them are real; refusing to look would make this cause silently blind to
- * the oldest claims in the tracker, which is a worse failure than announcing a constraint that has been
- * sitting there. It is still one order, because the key names the marker.
- *
- * @param comments oldest first, as `gh issue list --json comments` returns
- */
-export function constraintsAfterClaim(comments: { body?: string; id?: string; }[]): { body?: string; id?: string; }[] {
-  const list = comments ?? [];
-  let claimedAt = -1;
-  for (let i = 0; i < list.length; i += 1) {
-    if ((list[i]?.body ?? "").includes(CLAIM_RECORD_MARKER)) claimedAt = i;
-  }
-  return list.slice(claimedAt + 1).filter((c) => hasConstraintHeading(c?.body ?? ""));
-}
-
-/**
- * Pure: does this comment body carry the `## CONSTRAINT` heading as a HEADING?
- *
- * ANCHORED TO A LINE START, so a comment that QUOTES the marker in a sentence -- or that quotes this very
- * rule while explaining it -- is not itself a constraint. That is the mention-versus-use trap
- * `acceptance-commands.ts` names, and it is the one a plain `includes` would walk straight into: the
- * comment announcing this cause on the row would have fired it.
- */
-function hasConstraintHeading(body: string) {
-  return new RegExp(`^${CONSTRAINT_COMMENT_MARKER}\\s*$`, "m").test(body);
-}
-
-/**
- * Pure: the amendments a CLAIMED row is currently carrying, in a form a causeKey can name.
- *
- * THREE MARKERS, AND EACH ONE ANSWERS "AFTER THE CLAIM" DIFFERENTLY. This is stated here rather than
- * discovered by the next reader, because one of the three cannot answer it at all:
- *
- *   `comment`    ANSWERED EXACTLY -- its position after the newest claim record, see above.
- *   `blocked-by` ANSWERED BY A RULE ELSEWHERE. `blocked-by-edge-rule.ts` (#1886, closed 2026-09-22)
- *                REFUSES a claim on a row carrying an open `blockedBy`, so an open edge on a row that IS
- *                claimed can only have arrived after the claim. That is exactly #1918: claimed while
- *                clean, blocked by #2100 afterwards, where no claim-time rule can ever reach it.
- *   `body`       NOT ANSWERED, AND SAYING SO IS THE POINT. Nothing in `gh issue list --json` dates a body
- *                line, and dating one would cost a timeline call PER ROW -- the one thing this read may
- *                not become. So a row FILED with a `Constraint:` line and then claimed emits this cause
- *                once, on the first tick after the claim. That is one order telling a holder to read a
- *                constraint on a row they hold, which is not the failure this cause is about; it is
- *                keyed like the others, so it is once and never again.
- *
- *
- * @param comments this row's comments, oldest first
- */
-export function amendmentsOn(row: any, comments: { body?: string; id?: string; }[]): { kind: string; id: string; says: string; }[] {
-  const markers = [];
-  const newest = constraintsAfterClaim(comments).at(-1);
-  if (newest) markers.push({ kind: "comment", id: String(newest.id ?? "unidentified"),
-    says: `a \`${CONSTRAINT_COMMENT_MARKER}\` comment` });
-  for (const line of constraintLines(row?.body ?? "")) {
-    markers.push({ kind: "body", id: digestOf(line), says: `the row body's \`${line}\`` });
-  }
-  const open = openBlockers(row);
-  if (open.length > 0) {
-    markers.push({ kind: "blocked-by", id: `blocked.${open.join(".")}`,
-      says: `an open \`blockedBy\` edge on ${open.map((n) => `#${n}`).join(", ")}` });
-  }
-  return markers;
-}
-
-/**
- * Pure: the row body's `Constraint:` lines, whole, in the order they appear.
- *
- * THE WHOLE LINE IS THE MARKER because the whole line is what changes. Keying on the mere PRESENCE of a
- * `Constraint:` line would make a row whose constraint was REPLACED look unchanged, and the replacement
- * is precisely the amendment a holder must be told about.
- */
-function constraintLines(body: string): string[] {
-  return [...(body ?? "").matchAll(new RegExp(`^${CONSTRAINT_BODY_PREFIX}\\s*(?:.*\\S)`, "gm"))]
-    .map((m) => m[0].trim());
-}
-
-/**
- * Pure: the row's STILL-OPEN `blockedBy` numbers, sorted, or `[]`.
- *
- * SORTED for `declaredBlockers`'s reason one function up: GitHub returns the nodes in its own order and an
- * unsorted key would mint a different question for the same set of blockers.
- */
-export function openBlockers(row: any): number[] {
-  return (row?.blockedBy?.nodes ?? [])
-    .filter((n: any) => String(n?.state ?? "").toUpperCase() === "OPEN")
-    .map((n: any) => Number(n.number))
-    .sort((a: number, b: number) => a - b);
-}
-
-/**
  * A ROW MOVED UNDER THE SESSION HOLDING IT, AND NOTHING IN THIS ORG SAID SO -- #2110.
  *
  * MEASURED TWICE IN ONE MORNING, 2026-09-23. #2099 was claimed by `worker-capture` at 09:54:06Z and built
@@ -170,6 +71,105 @@ export function claimedRowAmendedOrders(rows: any[], claimedComments: { number?:
     if (orders.length >= MAX_ROW_ORDERS_PER_TICK) break;
   }
   return orders;
+}
+
+/**
+ * Pure: the amendments a CLAIMED row is currently carrying, in a form a causeKey can name.
+ *
+ * THREE MARKERS, AND EACH ONE ANSWERS "AFTER THE CLAIM" DIFFERENTLY. This is stated here rather than
+ * discovered by the next reader, because one of the three cannot answer it at all:
+ *
+ *   `comment`    ANSWERED EXACTLY -- its position after the newest claim record, see above.
+ *   `blocked-by` ANSWERED BY A RULE ELSEWHERE. `blocked-by-edge-rule.ts` (#1886, closed 2026-09-22)
+ *                REFUSES a claim on a row carrying an open `blockedBy`, so an open edge on a row that IS
+ *                claimed can only have arrived after the claim. That is exactly #1918: claimed while
+ *                clean, blocked by #2100 afterwards, where no claim-time rule can ever reach it.
+ *   `body`       NOT ANSWERED, AND SAYING SO IS THE POINT. Nothing in `gh issue list --json` dates a body
+ *                line, and dating one would cost a timeline call PER ROW -- the one thing this read may
+ *                not become. So a row FILED with a `Constraint:` line and then claimed emits this cause
+ *                once, on the first tick after the claim. That is one order telling a holder to read a
+ *                constraint on a row they hold, which is not the failure this cause is about; it is
+ *                keyed like the others, so it is once and never again.
+ *
+ *
+ * @param comments this row's comments, oldest first
+ */
+export function amendmentsOn(row: any, comments: { body?: string; id?: string; }[]): { kind: string; id: string; says: string; }[] {
+  const markers = [];
+  const newest = constraintsAfterClaim(comments).at(-1);
+  if (newest) markers.push({ kind: "comment", id: String(newest.id ?? "unidentified"),
+    says: `a \`${CONSTRAINT_COMMENT_MARKER}\` comment` });
+  for (const line of constraintLines(row?.body ?? "")) {
+    markers.push({ kind: "body", id: digestOf(line), says: `the row body's \`${line}\`` });
+  }
+  const open = openBlockers(row);
+  if (open.length > 0) {
+    markers.push({ kind: "blocked-by", id: `blocked.${open.join(".")}`,
+      says: `an open \`blockedBy\` edge on ${open.map((n) => `#${n}`).join(", ")}` });
+  }
+  return markers;
+}
+
+/**
+ * Pure: the row's STILL-OPEN `blockedBy` numbers, sorted, or `[]`.
+ *
+ * SORTED for `declaredBlockers`'s reason one function up: GitHub returns the nodes in its own order and an
+ * unsorted key would mint a different question for the same set of blockers.
+ */
+export function openBlockers(row: any): number[] {
+  return (row?.blockedBy?.nodes ?? [])
+    .filter((n: any) => String(n?.state ?? "").toUpperCase() === "OPEN")
+    .map((n: any) => Number(n.number))
+    .sort((a: number, b: number) => a - b);
+}
+
+/**
+ * Pure: the row body's `Constraint:` lines, whole, in the order they appear.
+ *
+ * THE WHOLE LINE IS THE MARKER because the whole line is what changes. Keying on the mere PRESENCE of a
+ * `Constraint:` line would make a row whose constraint was REPLACED look unchanged, and the replacement
+ * is precisely the amendment a holder must be told about.
+ */
+function constraintLines(body: string): string[] {
+  return [...(body ?? "").matchAll(new RegExp(`^${CONSTRAINT_BODY_PREFIX}\\s*(?:.*\\S)`, "gm"))]
+    .map((m) => m[0].trim());
+}
+
+/**
+ * Pure: the `## CONSTRAINT` comments a row gained AFTER its newest claim record, oldest first.
+ *
+ * THE CLAIM RECORD IS THE CLOCK, AND IT COSTS NOTHING. `row-claim` appends `CLAIM_RECORD_MARKER` to the
+ * thread on every claim, and `gh issue list --json comments` returns comments OLDEST-FIRST -- so
+ * "after the claim" is a position in a list this gate already has in hand, with no timestamp arithmetic
+ * and no second read. A row claimed, released and claimed again anchors on the NEWEST record, which is
+ * `claimRecordFrom`'s own rule for the same reason: the current holder is the one being told.
+ *
+ * A ROW WITH NO CLAIM RECORD ANCHORS AT THE START OF THE THREAD. Pre-#987 claims wrote labels and no
+ * comment, and the rows carrying them are real; refusing to look would make this cause silently blind to
+ * the oldest claims in the tracker, which is a worse failure than announcing a constraint that has been
+ * sitting there. It is still one order, because the key names the marker.
+ *
+ * @param comments oldest first, as `gh issue list --json comments` returns
+ */
+export function constraintsAfterClaim(comments: { body?: string; id?: string; }[]): { body?: string; id?: string; }[] {
+  const list = comments ?? [];
+  let claimedAt = -1;
+  for (let i = 0; i < list.length; i += 1) {
+    if ((list[i]?.body ?? "").includes(CLAIM_RECORD_MARKER)) claimedAt = i;
+  }
+  return list.slice(claimedAt + 1).filter((c) => hasConstraintHeading(c?.body ?? ""));
+}
+
+/**
+ * Pure: does this comment body carry the `## CONSTRAINT` heading as a HEADING?
+ *
+ * ANCHORED TO A LINE START, so a comment that QUOTES the marker in a sentence -- or that quotes this very
+ * rule while explaining it -- is not itself a constraint. That is the mention-versus-use trap
+ * `acceptance-commands.ts` names, and it is the one a plain `includes` would walk straight into: the
+ * comment announcing this cause on the row would have fired it.
+ */
+function hasConstraintHeading(body: string) {
+  return new RegExp(`^${CONSTRAINT_COMMENT_MARKER}\\s*$`, "m").test(body);
 }
 
 /**

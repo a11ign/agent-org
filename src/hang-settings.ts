@@ -8,9 +8,6 @@ import { readFileSync, readdirSync } from "node:fs";
 /** `manualFix`: `host:install` writes no line of it (the chairman runs a root command), so the host-drift gate must not wake a session every tick to run `host:install` (#3703). */
 export type Finding = { unit: string, problem: string, detail: string, manualFix?: boolean };
 
-/** @param {unknown} cause */
-export function describe(cause: unknown) { return cause instanceof Error ? cause.message : String(cause); }
-
 export const HANG_CONF_PATH = "/etc/sysctl.d/90-a11ign-hang.conf";
 /** The four settings the file holds, each with the reason it has that value. `hung_task_panic` is absent on purpose: it stays the kernel's own 0 (#3846, the chairman's ruling). */
 export const HANG_SETTINGS = Object.freeze([
@@ -45,14 +42,17 @@ export const pathOf = (cause: unknown) => (cause as NodeJS.ErrnoException | null
  */
 export const standing = (source: string, problem: string, detail: string): Finding => ({ unit: `kernel ${source}`, problem, detail, manualFix: true });
 
-/** The `kernel.<key> = <value>` lines of a sysctl file, comments and blanks dropped. @param {string} text @returns {Map<string, string>} */
-function sysctlLines(text: string): Map<string, string> {
-  const found = new Map<string, string>();
-  for (const line of text.split("\n")) {
-    const m = /^\s*kernel\.(\S+)\s*=\s*(\S+)\s*$/.exec(line);
-    if (m !== null) found.set(m[1], m[2]);
-  }
-  return found;
+/**
+ * THE HANG SETTINGS AGAINST {@link HANG_CONF}: the file's values and the live ones. Both are compared because the file is read only at boot, and a value set by hand
+ * (`sysctl -w`) is gone at the next one. Comments and spacing are not compared. A refused read is `NOT READ`; a difference carries the command either way.
+ * @param {HostReads} reads @returns {Finding[]}
+ */
+export function hangConfFindings(reads: HostReads): Finding[] {
+  const differs = hangDifferences(reads);
+  if (differs.length === 0) return [];
+  const apply = `As root, from the agent-org checkout: \`${HANG_APPLY}\`.`;
+  if (differs.every((d) => d.startsWith("NOT READ"))) return [standing("hang settings", "NOT READ", `${differs.join("; ")}, so whether the hang settings are as wanted is unknown, not "yes". ${apply}`)];
+  return [standing("hang settings", "HANG SETTINGS DIFFER", `${differs.join("; ")}. A soft lockup is meant to be logged, not rebooted (A11-279). ${apply}`)];
 }
 
 /** @param {HostReads} reads @returns {string[]} what differs from {@link HANG_SETTINGS}, one phrase each; a refused read is phrased `NOT READ: ...`, an absent file is a difference */
@@ -75,15 +75,15 @@ function hangDifferences({ readFile }: HostReads): string[] {
   return differs;
 }
 
-/**
- * THE HANG SETTINGS AGAINST {@link HANG_CONF}: the file's values and the live ones. Both are compared because the file is read only at boot, and a value set by hand
- * (`sysctl -w`) is gone at the next one. Comments and spacing are not compared. A refused read is `NOT READ`; a difference carries the command either way.
- * @param {HostReads} reads @returns {Finding[]}
- */
-export function hangConfFindings(reads: HostReads): Finding[] {
-  const differs = hangDifferences(reads);
-  if (differs.length === 0) return [];
-  const apply = `As root, from the agent-org checkout: \`${HANG_APPLY}\`.`;
-  if (differs.every((d) => d.startsWith("NOT READ"))) return [standing("hang settings", "NOT READ", `${differs.join("; ")}, so whether the hang settings are as wanted is unknown, not "yes". ${apply}`)];
-  return [standing("hang settings", "HANG SETTINGS DIFFER", `${differs.join("; ")}. A soft lockup is meant to be logged, not rebooted (A11-279). ${apply}`)];
+/** @param {unknown} cause */
+export function describe(cause: unknown) { return cause instanceof Error ? cause.message : String(cause); }
+
+/** The `kernel.<key> = <value>` lines of a sysctl file, comments and blanks dropped. @param {string} text @returns {Map<string, string>} */
+function sysctlLines(text: string): Map<string, string> {
+  const found = new Map<string, string>();
+  for (const line of text.split("\n")) {
+    const m = /^\s*kernel\.(\S+)\s*=\s*(\S+)\s*$/.exec(line);
+    if (m !== null) found.set(m[1], m[2]);
+  }
+  return found;
 }

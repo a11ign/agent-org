@@ -12,16 +12,6 @@ const ICON_NAME: Readonly<Record<Exclude<RunBoard, "awaiting">, string>> = {
   running: "Running", needs: "Needs you", handback: "Needs you", ready: "Ready to merge", publishing: "Publishing", published: "Published", done: "Completed", failed: "Failed", cancelled: "Cancelled", queued: "Queued", blocked: "Queued",
 };
 
-/** The board's spinner: a ring with its track, turning (`.spin` stops for reduced motion). */
-function Spinner({ size, label }: Readonly<{ size: number; label: string }>) {
-  return (
-    <svg className="spin run-icon tone-warn" width={size} height={size} viewBox="0 0 18 18" fill="none" role="img" aria-label={label}>
-      <circle className="spinner-track-warn" cx="9" cy="9" r="7" strokeWidth="2" />
-      <path className="spinner-arc" d="M9 2a7 7 0 0 1 7 7" strokeWidth="2" strokeLinecap="round" />
-    </svg>
-  );
-}
-
 /** The 18-unit shapes of the header icon of each board that has a mark. Needs and Handed back share one, Queued and Blocked the dashed ring, and the Awaiting board draws none. */
 type Drawn = Readonly<{ tone: string; shape: ReactNode }>;
 
@@ -92,6 +82,16 @@ export function RunIcon({ board, name }: Readonly<{ board: RunBoard; name?: stri
   return (
     <svg className={`run-icon ${drawn.tone}`} width={MARK_SIZE} height={MARK_SIZE} viewBox="0 0 18 18" fill="none" role="img" aria-label={name ?? ICON_NAME[board]}>
       {drawn.shape}
+    </svg>
+  );
+}
+
+/** The board's spinner: a ring with its track, turning (`.spin` stops for reduced motion). */
+function Spinner({ size, label }: Readonly<{ size: number; label: string }>) {
+  return (
+    <svg className="spin run-icon tone-warn" width={size} height={size} viewBox="0 0 18 18" fill="none" role="img" aria-label={label}>
+      <circle className="spinner-track-warn" cx="9" cy="9" r="7" strokeWidth="2" />
+      <path className="spinner-arc" d="M9 2a7 7 0 0 1 7 7" strokeWidth="2" strokeLinecap="round" />
     </svg>
   );
 }

@@ -31,17 +31,6 @@ import { HOME_CHECKOUT } from "../project-config.ts";
 const HOOK = join(HOME_CHECKOUT, "scripts/git-hooks/reference-transaction");
 
 /**
- * Run git in `cwd`, returning `{code, stderr}` rather than throwing — the refusal IS the result here.
- * `spawnSync`, not `execFileSync`: the latter only hands back stderr when the process THREW (a nonzero
- * exit), so a warning the hook prints on a SUCCESSFUL pop/drop (#1872's whole point — it warns without
- * refusing) would be silently dropped by the exec-and-catch shape this helper used before.
- */
-function git(cwd: string, args: string[]): { code: number; stderr: string } {
-  const result = spawnSync("git", args, { cwd, encoding: "utf8", env: sandboxGitEnv() });
-  return { code: result.status ?? 1, stderr: result.stderr ?? "" };
-}
-
-/**
  * A real repository, a real second worktree, and the REAL hook — copied in rather than symlinked so the
  * test exercises the shipped file and not a path that happens to resolve.
  */
@@ -69,6 +58,17 @@ function twoWorktrees(): { main: string; second: string; cleanup: () => void } {
   const second = join(root, "second");
   git(main, ["worktree", "add", "-q", "-b", "other", second]);
   return { main, second, cleanup: () => rmSync(root, { recursive: true, force: true }) };
+}
+
+/**
+ * Run git in `cwd`, returning `{code, stderr}` rather than throwing — the refusal IS the result here.
+ * `spawnSync`, not `execFileSync`: the latter only hands back stderr when the process THREW (a nonzero
+ * exit), so a warning the hook prints on a SUCCESSFUL pop/drop (#1872's whole point — it warns without
+ * refusing) would be silently dropped by the exec-and-catch shape this helper used before.
+ */
+function git(cwd: string, args: string[]): { code: number; stderr: string } {
+  const result = spawnSync("git", args, { cwd, encoding: "utf8", env: sandboxGitEnv() });
+  return { code: result.status ?? 1, stderr: result.stderr ?? "" };
 }
 
 test("THE PREMISE: refs/stash is SHARED — a stash made in one worktree is visible in the other", () => {

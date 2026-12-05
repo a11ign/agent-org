@@ -36,32 +36,6 @@ const tipOf = (repo: string, run: (args: string[]) => string, branch: string): s
     return typeof sha === "string" && sha !== "" ? sha : null;
   });
 
-/** The facts of the comparison read through `run`, for a pull request of `repo` at `head`: the acceptance file comes from the contents API at that commit, not from a checkout. */
-function hostFacts(run: (args: string[]) => string, body: string, pull: PullFacts): ClosesFacts {
-  return {
-    resolved: () => lookupClosingIssues(pull.number, pull.repo, run),
-    claimed: {
-      head: () => ({ branch: pull.headRef, fork: false }),
-      rows: (repo) => lookupClaimedRowsOfTrackers(trackerReposFor(repo), (tracker) => lookupOpenClaimedRows(tracker, run)),
-    },
-    acceptance: () => {
-      let added: string[] | undefined;
-      try {
-        added = addedFilesTextOf(pull.repo, pull.number, run)
-          .split("\n").filter(Boolean);
-      } catch { /* an unread diff resolves the body's own block, which is what `resolveAcceptanceSource` does for an absent list */ }
-      const source = acceptanceSourceOf({
-        body, run: () => 0, diff: added === undefined ? { ok: false, why: "the changed files could not be read" } : { ok: true, files: added, added },
-        readFile: (path) => fileAtTextOf(pull.repo, path, pull.headSha, run),
-        author: pull.author ?? undefined,
-      });
-      return { text: source.kind === "file" || source.kind === "body" ? source.text : null, named: sourceLine(source) };
-    },
-    consumerFile: (repo, path) => lookup(() => defaultBranchFileTextOf(repo, path, run)),
-    recent: () => lookupRecentClosesPrs(run),
-  };
-}
-
 /**
  * WHAT a11ign's `deliberateRefusals` JOB REFUSED, ASKED OF ONE PULL REQUEST BEFORE THE HOST ARMS IT (agent-org#1501). That job ran two commands on every
  * pull request: `merge-guard --ci-gate` (the `hold:` label and the head GitHub recorded against the branch's real tip) and this file's comparison of the
@@ -113,4 +87,30 @@ export function deliberateRefusalVerdict({ number, repo, run, author: knownAutho
   const closes = closesVerdictOf(body, Number(number), repo, (reads.facts ?? ((text, facts) => hostFacts(run, text, facts)))(body, pullFacts));
   if (closes.exit === 0) return { kind: "clear" };
   return { kind: closes.exit === 1 ? "refused" : "cannot-ask", why: closes.lines.join("\n") };
+}
+
+/** The facts of the comparison read through `run`, for a pull request of `repo` at `head`: the acceptance file comes from the contents API at that commit, not from a checkout. */
+function hostFacts(run: (args: string[]) => string, body: string, pull: PullFacts): ClosesFacts {
+  return {
+    resolved: () => lookupClosingIssues(pull.number, pull.repo, run),
+    claimed: {
+      head: () => ({ branch: pull.headRef, fork: false }),
+      rows: (repo) => lookupClaimedRowsOfTrackers(trackerReposFor(repo), (tracker) => lookupOpenClaimedRows(tracker, run)),
+    },
+    acceptance: () => {
+      let added: string[] | undefined;
+      try {
+        added = addedFilesTextOf(pull.repo, pull.number, run)
+          .split("\n").filter(Boolean);
+      } catch { /* an unread diff resolves the body's own block, which is what `resolveAcceptanceSource` does for an absent list */ }
+      const source = acceptanceSourceOf({
+        body, run: () => 0, diff: added === undefined ? { ok: false, why: "the changed files could not be read" } : { ok: true, files: added, added },
+        readFile: (path) => fileAtTextOf(pull.repo, path, pull.headSha, run),
+        author: pull.author ?? undefined,
+      });
+      return { text: source.kind === "file" || source.kind === "body" ? source.text : null, named: sourceLine(source) };
+    },
+    consumerFile: (repo, path) => lookup(() => defaultBranchFileTextOf(repo, path, run)),
+    recent: () => lookupRecentClosesPrs(run),
+  };
 }

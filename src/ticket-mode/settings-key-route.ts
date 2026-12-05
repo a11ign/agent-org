@@ -65,6 +65,9 @@ const isEditFile = (file: string): file is EditFile => file === "host.json" || f
 const isMasked = (file: string, key: string): boolean =>
   SECRET_NAME.test(key.slice(key.lastIndexOf(".") + 1)) || (isEditFile(file) && describedEntry(file, key)?.secret !== undefined);
 
+/** What a preview's words of a masked key say: `not set` as they are, any value as {@link maskedSetWords}. */
+const maskedPreviewWords = (words: string, exists: (path: string) => boolean): string => (words === "not set" ? words : maskedSetWords(words, exists));
+
 /** A masked value that is set, in words: whether the file it names exists, from the page's own words or a stat of a path. Never the value. */
 function maskedSetWords(words: string, exists: (path: string) => boolean): string {
   const file = FILE_WORDS.exec(words)?.[1];
@@ -73,29 +76,43 @@ function maskedSetWords(words: string, exists: (path: string) => boolean): strin
   return "set (masked)";
 }
 
-/** What a preview's words of a masked key say: `not set` as they are, any value as {@link maskedSetWords}. */
-const maskedPreviewWords = (words: string, exists: (path: string) => boolean): string => (words === "not set" ? words : maskedSetWords(words, exists));
-
-/** A row of the view as the read answers it. PURE apart from the stat of a masked path. */
-function keyRowOf(row: Row, exists: (path: string) => boolean): KeyRow {
-  const masked = row.secret || isMasked(row.file, row.key);
-  const set = row.state === "enabled" || row.state === "disabled";
-  const maskedValue = set ? maskedSetWords(row.value, exists) : "not set";
-  const entry = row.editable && isEditFile(row.file) ? describedEntry(row.file, row.key) : undefined;
-  const applies = entry?.edit.editable === true ? entry.edit.applies : null;
-  return { key: row.key, file: row.file, value: masked ? maskedValue : row.value, source: row.source, state: row.state, masked, applies, inForce: row.inForce, why: row.why };
-}
-
 /** Whether `key` is `path` or sits under it. PURE. */
 const atOrUnder = (key: string, path: string): boolean => key === path || key.startsWith(`${path}.`);
 
-/** The rows of `view` at or under `path`, every row when it is null, and the near keys when none is. PURE apart from the stat of a masked path. */
-export function keysOf(view: View, path: string | null, exists: (path: string) => boolean): KeysRead {
-  const all = view.groups.flatMap(({ rows }) => rows);
-  const rows = (path === null ? all : all.filter(({ key }) => atOrUnder(key, path))).map((row) => keyRowOf(row, exists));
-  const first = path?.split(".")[0] ?? "";
-  const near = rows.length > 0 || path === null ? [] : all.map(({ key }) => key).filter((key) => key.split(".")[0] === first).slice(0, NEAR);
-  return { path, rows, near };
+/** The Decisions entry of a set: the key, its old and new value in the preview's words (masked for a secret), and the person's reason. PURE. */
+const decisionText = (key: string, old: string, now: string, reason: string | undefined): string =>
+  `Set \`${key}\` in host.json from \`${old}\` to \`${now}\`: ${reason === undefined || reason.trim() === "" ? "no reason given" : reason.trim()}`;
+
+/** The edit options of the host file the routes change: `plugins: true`, so a plugin's own setting is written as `agent-org plugin` writes it ({@link PLUGIN_ONLY} keeps what it alone sets). PURE. */
+const optionsOf = (deps: SettingsKeyDeps): EditOptions =>
+  ({ hostPath: deps.hostPath, plugins: true, ...(deps.queuePath === undefined ? {} : { queuePath: deps.queuePath }), ...(deps.fs === undefined ? {} : { fs: deps.fs }) });
+
+/** The setting routes, or undefined for any other request: `GET /api/settings/keys?path=` reads, `POST /api/settings/set` sets. A malformed or refused set is a 400, a decision that cannot be recorded the decision route's own status. */
+export async function settingsKeyRoute(deps: SettingsKeyDeps | undefined, method: string, path: string, body: Body, query: URLSearchParams): Promise<Answer | undefined> {
+  if (deps === undefined) return undefined;
+  if (method === "GET" && path === "/api/settings/keys") {
+    const named = query.get("path");
+    return [200, keysOf(await deps.view(), named === null || named.trim() === "" ? null : named.trim(), deps.exists)];
+  }
+  if (method === "POST" && path === "/api/settings/set") return setKey(deps, body);
+  return undefined;
+}
+
+/** `POST /api/settings/set` with `{ key, value, ticket, reason?, who?, confirm? }`: preview, then (with `confirm: true`, for a value that changes) the decision recorded, then the key saved. */
+async function setKey(deps: SettingsKeyDeps, body: Body): Promise<Answer> {
+  const refusal = setRefusal(body);
+  if (refusal !== null) return refuse(400, refusal);
+  const change = { key: body.key as string, value: body.value };
+  let preview: Awaited<ReturnType<typeof previewEdit>>;
+  try {
+    preview = await previewEdit(optionsOf(deps), "host.json", [change]);
+  } catch (err) {
+    if (!(err instanceof SettingsEditRefusal)) throw err;
+    return refuse(400, `${err.message}: nothing was written, and no decision was recorded`);
+  }
+  const answer = answerOf(preview.changes[0], body.ticket as string, deps.exists);
+  if (body.confirm !== true || !answer.changed) return [200, { ...answer, written: false } satisfies KeySet];
+  return recordThenSave(deps, body, change, preview.base, answer);
 }
 
 /** Why a set request is refused before anything is read, or null. PURE. */
@@ -108,14 +125,6 @@ function setRefusal(body: Body): string | null {
   if (PLUGIN_ONLY.test(body.key)) return `${body.key} is set by agent-org plugin, which takes the plugin's secret and tailnet steps: nothing was written, and no decision was recorded`;
   return null;
 }
-
-/** The Decisions entry of a set: the key, its old and new value in the preview's words (masked for a secret), and the person's reason. PURE. */
-const decisionText = (key: string, old: string, now: string, reason: string | undefined): string =>
-  `Set \`${key}\` in host.json from \`${old}\` to \`${now}\`: ${reason === undefined || reason.trim() === "" ? "no reason given" : reason.trim()}`;
-
-/** The edit options of the host file the routes change: `plugins: true`, so a plugin's own setting is written as `agent-org plugin` writes it ({@link PLUGIN_ONLY} keeps what it alone sets). PURE. */
-const optionsOf = (deps: SettingsKeyDeps): EditOptions =>
-  ({ hostPath: deps.hostPath, plugins: true, ...(deps.queuePath === undefined ? {} : { queuePath: deps.queuePath }), ...(deps.fs === undefined ? {} : { fs: deps.fs }) });
 
 /** The change as the set answers it and records it: the preview's words, masked for a secret, so a key path is never answered or written into a ticket. */
 function answerOf(shown: ChangeShown, ticket: string, exists: (path: string) => boolean): Omit<KeySet, "written"> {
@@ -140,30 +149,21 @@ async function recordThenSave(deps: SettingsKeyDeps, body: Body, change: Readonl
   }
 }
 
-/** `POST /api/settings/set` with `{ key, value, ticket, reason?, who?, confirm? }`: preview, then (with `confirm: true`, for a value that changes) the decision recorded, then the key saved. */
-async function setKey(deps: SettingsKeyDeps, body: Body): Promise<Answer> {
-  const refusal = setRefusal(body);
-  if (refusal !== null) return refuse(400, refusal);
-  const change = { key: body.key as string, value: body.value };
-  let preview: Awaited<ReturnType<typeof previewEdit>>;
-  try {
-    preview = await previewEdit(optionsOf(deps), "host.json", [change]);
-  } catch (err) {
-    if (!(err instanceof SettingsEditRefusal)) throw err;
-    return refuse(400, `${err.message}: nothing was written, and no decision was recorded`);
-  }
-  const answer = answerOf(preview.changes[0], body.ticket as string, deps.exists);
-  if (body.confirm !== true || !answer.changed) return [200, { ...answer, written: false } satisfies KeySet];
-  return recordThenSave(deps, body, change, preview.base, answer);
+/** The rows of `view` at or under `path`, every row when it is null, and the near keys when none is. PURE apart from the stat of a masked path. */
+export function keysOf(view: View, path: string | null, exists: (path: string) => boolean): KeysRead {
+  const all = view.groups.flatMap(({ rows }) => rows);
+  const rows = (path === null ? all : all.filter(({ key }) => atOrUnder(key, path))).map((row) => keyRowOf(row, exists));
+  const first = path?.split(".")[0] ?? "";
+  const near = rows.length > 0 || path === null ? [] : all.map(({ key }) => key).filter((key) => key.split(".")[0] === first).slice(0, NEAR);
+  return { path, rows, near };
 }
 
-/** The setting routes, or undefined for any other request: `GET /api/settings/keys?path=` reads, `POST /api/settings/set` sets. A malformed or refused set is a 400, a decision that cannot be recorded the decision route's own status. */
-export async function settingsKeyRoute(deps: SettingsKeyDeps | undefined, method: string, path: string, body: Body, query: URLSearchParams): Promise<Answer | undefined> {
-  if (deps === undefined) return undefined;
-  if (method === "GET" && path === "/api/settings/keys") {
-    const named = query.get("path");
-    return [200, keysOf(await deps.view(), named === null || named.trim() === "" ? null : named.trim(), deps.exists)];
-  }
-  if (method === "POST" && path === "/api/settings/set") return setKey(deps, body);
-  return undefined;
+/** A row of the view as the read answers it. PURE apart from the stat of a masked path. */
+function keyRowOf(row: Row, exists: (path: string) => boolean): KeyRow {
+  const masked = row.secret || isMasked(row.file, row.key);
+  const set = row.state === "enabled" || row.state === "disabled";
+  const maskedValue = set ? maskedSetWords(row.value, exists) : "not set";
+  const entry = row.editable && isEditFile(row.file) ? describedEntry(row.file, row.key) : undefined;
+  const applies = entry?.edit.editable === true ? entry.edit.applies : null;
+  return { key: row.key, file: row.file, value: masked ? maskedValue : row.value, source: row.source, state: row.state, masked, applies, inForce: row.inForce, why: row.why };
 }

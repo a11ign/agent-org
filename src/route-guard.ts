@@ -72,21 +72,6 @@ export type RouteStart = { row: number; tracker?: string; at: number; route: str
 /** A row's identity across trackers: `agent-org#7` and the first tracker's `#7` are two rows. */
 const rowKey = ({ row, tracker }: Pick<RouteStart, "row" | "tracker">): string => `${tracker ?? ""}#${row}`;
 
-/**
- * Every `model-routing` outcome line that names a route, for a row, in file order, at the outcome line's own time. A line that is not a route (`merged-first-pass`, `window too small`, a request
- * line) is not a start. Read here and not through `decision-provider.ts`'s `decisionsIn`, which resolves the host's checkout on import: this reading needs no pairing of requests to outcomes.
- */
-export function routeStartsIn(lines: readonly unknown[]): RouteStart[] {
-  return (lines as { use?: unknown; id?: unknown; outcome?: unknown; at?: unknown }[]).flatMap((line) => {
-    if (line?.use !== "model-routing" || typeof line.id !== "string") return [];
-    if (typeof line.outcome !== "string" || typeof line.at !== "number") return [];
-    const id = ROW_ID.exec(line.id);
-    const route = id === null ? null : ROUTE_LINE.exec(line.outcome);
-    if (id === null || route === null) return [];
-    return [{ row: Number(id[2]), ...(id[1] === undefined ? {} : { tracker: id[1] }), at: line.at, route: route[1], via: route[2] }];
-  });
-}
-
 const inWindow = (start: RouteStart, { now, windowMs }: Window): boolean => start.at >= now - windowMs && start.at <= now;
 
 // --- the starts by route ---
@@ -104,34 +89,11 @@ export type RouteShares = {
   apart: Readonly<Record<"fallback" | "refused" | "override" | "unrecognised", number>>;
 };
 
-/** THE STARTS BY ROUTE over the trailing window: the provider's by route and share, the fallback, refused and override starts counted apart. */
-export function routeShares(lines: readonly unknown[], window: Window): RouteShares {
-  const read = routeStartsIn(lines).filter((start) => inWindow(start, window));
-  const provider: Record<Route, number> = { "haiku/high": 0, "sonnet/medium": 0, "sonnet/high": 0 };
-  const apart = { fallback: 0, refused: 0, override: 0, unrecognised: 0 };
-  for (const { via, route } of read) {
-    if (via === "jev" && isRoute(route)) provider[route] += 1;
-    else if (via === "fallback" || via === "refused" || via === "override") apart[via] += 1;
-    else apart.unrecognised += 1;
-  }
-  const providerStarts = ROUTES.reduce((sum, route) => sum + provider[route], 0);
-  const shares = providerStarts === 0 ? null : (Object.fromEntries(ROUTES.map((route) => [route, provider[route] / providerStarts])) as Record<Route, number>);
-  return { since: window.now - window.windowMs, until: window.now, starts: read.length, rows: new Set(read.map(rowKey)).size,
-    otherTracker: read.filter((start) => start.tracker !== undefined).length, providerStarts, provider, shares, apart };
-}
-
 // --- first-pass merge by route ---
 
 /** What the caller read of a routed row once it closed: `merged` with its `CHANGES_REQUESTED` count, or not merged. `unresolved` is a closing pull request whose repository could not be read
  * (agent-org#689): not a row that did not merge, so it is counted apart and never in the merged or unmerged. */
 export type RowResult = { merged: boolean; rejections: number; unresolved?: boolean };
-
-/** The rows the provider routed in the window, each under its LAST route line (a row routed twice is one row); a row whose last line is not the provider's, or names no route this reading knows, is not one. */
-export function providerRoutedRows(lines: readonly unknown[], window: Window): (RouteStart & { route: Route })[] {
-  const last = new Map<string, RouteStart>();
-  for (const start of routeStartsIn(lines).filter((s) => inWindow(s, window))) last.set(rowKey(start), start);
-  return [...last.values()].filter((start): start is RouteStart & { route: Route } => start.via === "jev" && isRoute(start.route));
-}
 
 export type TierReading = {
   route: Route; routed: number; merged: number; firstPass: number;
@@ -142,50 +104,9 @@ export type TierReading = {
   readable: boolean;
 };
 
-/** FIRST-PASS MERGE BY ROUTE: each of the first tracker's routed rows joined to its result by number. A row with no entry in `results` has not closed. Another tracker's row is counted apart and
- * never joined, so it cannot take the result of the first tracker's row of the same number. `minRows` is the report's floor for a readable rate. */
-export function firstPassByRoute(routed: readonly RouteStart[], results: ReadonlyMap<number, RowResult>, minRows: number): Record<Route, TierReading> {
-  const reading = (route: Route): TierReading => {
-    const ofRoute = routed.filter((start) => start.route === route);
-    const rows = ofRoute.filter((start) => start.tracker === undefined);
-    const outcomes = rows.flatMap((start) => (results.has(start.row) ? [results.get(start.row) as RowResult] : []));
-    const unresolved = outcomes.filter((outcome) => outcome.unresolved === true).length;
-    const merged = outcomes.filter((outcome) => outcome.merged && outcome.unresolved !== true);
-    return { route, routed: rows.length, otherTracker: ofRoute.length - rows.length, merged: merged.length, firstPass: merged.filter((outcome) => outcome.rejections === 0).length, unresolved,
-      closedUnmerged: outcomes.length - merged.length - unresolved, open: rows.length - outcomes.length, readable: merged.length >= minRows };
-  };
-  return Object.fromEntries(ROUTES.map((route) => [route, reading(route)])) as Record<Route, TierReading>;
-}
-
 export type GuardVerdict =
   | { route: LowerTier; state: "ok" | "breach"; gapPoints: number }
   | { route: LowerTier; state: "not-readable"; why: string };
-
-/** The tier's gap under the baseline in points, exactly: `null` unless both are rates. `over` is whether it is MORE than {@link ROUTE_FIRST_PASS_GAP_POINTS}, decided on integers. */
-function gapOf(tier: TierReading, baseline: TierReading): { points: number; over: boolean } {
-  // baseline.firstPass/baseline.merged - tier.firstPass/tier.merged, over a common denominator
-  const numerator = baseline.firstPass * tier.merged - tier.firstPass * baseline.merged;
-  const denominator = baseline.merged * tier.merged;
-  return { points: (numerator * PERCENT) / denominator, over: numerator * PERCENT > ROUTE_FIRST_PASS_GAP_POINTS * denominator };
-}
-
-/** THE GUARD: one verdict per lower tier. A tier (or the baseline) under `minRows` merged rows is not readable and decides nothing. */
-export function guardVerdicts(readings: Record<Route, TierReading>, minRows: number): GuardVerdict[] {
-  const baseline = readings[BASELINE];
-  return LOWER_TIERS.map((route): GuardVerdict => {
-    const tier = readings[route];
-    if (!tier.readable) return { route, state: "not-readable", why: `${route} has ${tier.merged} merged rows, under ${minRows}` };
-    if (!baseline.readable) return { route, state: "not-readable", why: `${BASELINE}, the baseline, has ${baseline.merged} merged rows, under ${minRows}` };
-    const gap = gapOf(tier, baseline);
-    return { route, state: gap.over ? "breach" : "ok", gapPoints: gap.points };
-  });
-}
-
-/** The ledger events: one per breaching tier, its ref naming the tier and what to change. No day in the ref, so a standing breach is one line. */
-export function guardEvents(verdicts: readonly GuardVerdict[]): FailureEvent[] {
-  return verdicts.filter((verdict) => verdict.state === "breach").map(({ route }) => ({ classKey: ROUTE_FIRST_PASS_GAP,
-    ref: `${route} first-pass merge over ${ROUTE_FIRST_PASS_GAP_POINTS} points under ${BASELINE}: ${TUNING[route as LowerTier]} in engineer-route.ts` }));
-}
 
 // --- the reading as text ---
 
@@ -193,73 +114,10 @@ const percent = (share: number): string => `${Math.round(share * PERCENT)}%`;
 const minute = (at: number): string => `${new Date(at).toISOString().slice(0, MINUTE_LENGTH)}Z`;
 const utcDay = (at: number): string => new Date(at).toISOString().slice(0, DAY_LENGTH);
 
-function sharesText(reading: RouteShares): string[] {
-  const { providerStarts, provider, shares, apart } = reading;
-  const split = shares === null ? "the provider decided none" : ROUTES.map((route) => `${route} ${provider[route]} (${percent(shares[route])})`).join(", ");
-  const other = Object.entries(apart).filter(([, n]) => n > 0).map(([how, n]) => `${how} ${n}`);
-  return [`Engineer starts by route, ${minute(reading.since)} to ${minute(reading.until)}: ${reading.starts} route lines on ${reading.rows} rows${reading.otherTracker === 0 ? "" : `; ${reading.otherTracker} of the lines are another tracker's rows`}.`,
-    `  the provider's routes (via jev), ${providerStarts}: ${split}`,
-    `  not the provider's: ${other.length === 0 ? "none" : other.join(", ")}`];
-}
-
-function tierText(tier: TierReading): string {
-  const rate = tier.merged === 0 ? "none merged" : `${tier.firstPass} of ${tier.merged} merged first pass (${percent(tier.firstPass / tier.merged)})`;
-  return `  ${tier.route}: ${tier.routed} routed, ${rate}; ${tier.closedUnmerged} closed with no merged pull request, ${tier.unresolved} unresolved, ${tier.open} still open${tier.otherTracker === 0 ? "" : `; ${tier.otherTracker} of another tracker's rows not read`}`;
-}
-
-function verdictText(verdict: GuardVerdict): string {
-  if (verdict.state === "not-readable") return `  ${verdict.route}: not readable -- ${verdict.why}`;
-  const gap = `${verdict.gapPoints.toFixed(0)} points under ${BASELINE}`;
-  return verdict.state === "ok" ? `  ${verdict.route}: ok, ${gap} (the line is more than ${ROUTE_FIRST_PASS_GAP_POINTS})`
-    : `  ${verdict.route}: OVER THE LINE, ${gap}; ${TUNING[verdict.route]} in engineer-route.ts (nothing is edited here)`;
-}
-
-/** BOTH READINGS as lines. `results === null` is a reading whose rows could not be read (no store, no `gh`): it says so and shows no first-pass figure it did not see. */
-export function formatRouteGuard({ shares, tiers, verdicts, minRows, unread }: { shares: RouteShares; tiers: Record<Route, TierReading>; verdicts: readonly GuardVerdict[]; minRows: number; unread?: string }): string {
-  const firstPass = unread === undefined
-    ? [...ROUTES.map((route) => tierText(tiers[route])), `Guard (a tier is read at ${minRows} merged rows or more; over the line is more than ${ROUTE_FIRST_PASS_GAP_POINTS} points under ${BASELINE}):`, ...verdicts.map(verdictText)]
-    : [`  NOT READ: ${unread}`];
-  return [...sharesText(shares), "First-pass merge by route, rows the provider routed in the window (a pull request merged with no CHANGES_REQUESTED review):", ...firstPass].join("\n");
-}
-
 // --- the daily post ---
 
 const NOTHING_ASKED = "Told, not asked: nothing here needs an answer.";
 export const markerFor = (day: string): string => `<!-- route-guard-post: ${day} -->`;
-
-/** One short text per day, the same shape on a quiet day. Every `?` is removed at the end: this is an announcement and must ask nothing, whatever a row's route text carries. */
-export function renderRouteGuardPost(reading: Parameters<typeof formatRouteGuard>[0]): string {
-  return `${formatRouteGuard(reading)}\n${NOTHING_ASKED}`.replaceAll("?", "");
-}
-
-// COPIED FROM `decision-confidence-post.ts` (a11ign/a11ign#4755): its `postThroughMessenger` and `postToTracker` are not exported and that file is outside this row's Region. The only changes are the key,
-// the marker and that the text is handed in. When that file exports them, delete these two.
-async function postThroughMessenger({ delivery, key, text, now }: { delivery: Extract<Delivery, { via: "messenger" }>; key: string; text: string; now: number }): Promise<PostResult> {
-  const { provider, ledger, config = CONFIDENCE_CONFIG } = delivery;
-  const messenger = createMessenger({ provider, ledger, now: () => now, config });
-  const decisions = await messenger.tick([{ key, kind: POST_KIND, severity: "info", firstSeenAt: now, text }]);
-  const action = decisions.find((decision) => decision.key === key)?.action ?? "none";
-  if (action === "duplicate") return { posted: false, why: "already-posted" };
-  const line = ledger.read().filter((entry: Record<string, any>) => entry.key === key && entry.status === "sent").at(-1) as Record<string, any> | undefined;
-  if (action !== "sent" || line === undefined) return { posted: false, why: "not-sent", detail: action };
-  const toChannel = line.audience === AUDIENCE.announcement && (provider.capabilities.destinations ?? 1) >= 2;
-  return { posted: true, destination: toChannel ? "channel" : "chairman-chat", ref: String(line.providerMessageId), key, text };
-}
-
-function postToTracker({ delivery, text, day }: { delivery: Extract<Delivery, { via: "tracker" }>; text: string; day: string }): PostResult {
-  const { repo, run } = delivery;
-  const marker = markerFor(day);
-  const posted = rows().postMarkedIssueComment({ repo, issue: TRACKER_EPIC, marker, day, text, run });
-  return posted.posted ? { posted: true, destination: "tracker-comment", ref: posted.ref, key: marker, text } : { posted: false, why: "already-posted" };
-}
-
-/** THE POST: nothing without a provider; otherwise one announcement for the UTC day of `now`, wherever the delivery sends it. */
-export async function postRouteGuard({ text, providerDeclared, delivery, now }: { text: string; providerDeclared: boolean; delivery: Delivery; now: number }): Promise<PostResult> {
-  if (!providerDeclared) return { posted: false, why: "no-provider" };
-  const day = utcDay(now);
-  if (delivery.via === "tracker") return postToTracker({ delivery, text, day });
-  return postThroughMessenger({ delivery, key: `${POST_KIND}:route-guard:${day}`, text, now });
-}
 
 // --- the CLI ---
 //
@@ -269,75 +127,6 @@ const EXIT = { OK: 0, NOT_SENT: 1, CANNOT: 2 };
 const GH_TIMEOUT_MS = 60_000;
 /** What `execFileSync` let a program print before it cut it off (1 MiB), which the post has always been held to. */
 const EXEC_FILE_BUFFER = 1024 * 1024;
-
-function cannot(message: string): never {
-  process.stderr.write(`CANNOT READ: ${message}\n`);
-  process.exit(EXIT.CANNOT);
-}
-
-/** An absent log is the provider never having been asked; any other failure to read it is not that. */
-function readLog(path: string): unknown[] {
-  try {
-    return readFileSync(path, "utf8").split("\n").filter((line) => line !== "").map((line) => {
-      try {
-        return JSON.parse(line) as unknown;
-      } catch {
-        return undefined;
-      }
-    });
-  } catch (error) {
-    if ((error as { code?: string })?.code === "ENOENT") return [];
-    return cannot(`the decision log could not be read (${(error as { code?: string })?.code ?? "unknown error"}). That is a failed read, NOT a provider asked nothing.`);
-  }
-}
-
-/** The rows' results from `gh` (the rows closed since the earliest routing) and the trace store (their pull requests' reviews and merges). A row `gh` did not return has not closed. */
-async function readResults(rows: readonly RouteStart[], storePath: string | undefined): Promise<Map<number, RowResult>> {
-  const [{ readStore }, { defaultStore }, { readClosedRows, pullOutcome }] = await Promise.all([import("./trace/store.ts"), import("./trace/otel-receiver.ts"), import("./trace/haiku-tier-report.ts")]);
-  const wanted = new Set(rows.filter((start) => start.tracker === undefined).map((start) => start.row));
-  if (wanted.size === 0) return new Map();
-  const closed = readClosedRows(Math.min(...rows.filter((start) => start.tracker === undefined).map((start) => start.at)), Date.now()).filter((row) => wanted.has(row.number));
-  const pulls = readStore(storePath ?? defaultStore()).filter((event) => event.source === "github" && (event.kind === "merged" || event.kind === "reviewed"));
-  return new Map(closed.map((row) => [row.number, row.unresolved === true ? { merged: false, rejections: 0, unresolved: true } : pullOutcome(pulls, row.pr)] as const));
-}
-
-async function hostFacts(): Promise<{ providerDeclared: boolean; logPath: () => Promise<string> }> {
-  const logPath = async (): Promise<string> => {
-    const { stateEntryPath } = await import("./host-config.ts");
-    const { decisionLogPathFrom } = await import("./decision-provider.ts");
-    return decisionLogPathFrom(stateEntryPath("wake-ledger"));
-  };
-  try {
-    return { providerDeclared: (await import("./host-config.ts")).homeHostConfig().triage?.provider === "jev", logPath };
-  } catch (error) {
-    return cannot(`the host declaration could not be read (${(error as Error)?.name ?? "unknown error"}), so whether a provider is declared is not known and nothing was posted.`);
-  }
-}
-
-// COPIED FROM `decision-confidence-post.ts`'s `messengerDelivery` and `deliveryFromHost`, for the reason `postThroughMessenger` is.
-async function deliveryFromHost(now: number): Promise<Delivery> {
-  const { HOME_CHECKOUT } = await import("./project-config.ts");
-  const { MessagingConfigRefusal, readMessagingConfig } = await import("./messaging/config.ts");
-  const { trackerRepo, defaultLedgerPath } = await import("./messaging/state.ts");
-  let config;
-  try {
-    config = readMessagingConfig(HOME_CHECKOUT);
-  } catch (error) {
-    // A declaration that cannot be read is not "no messaging configured": the epic is for the second, and posting there would hide the first.
-    if (error instanceof MessagingConfigRefusal) return cannot(error.message);
-    throw error;
-  }
-  if (!config.enabled) return { via: "tracker", repo: trackerRepo(HOME_CHECKOUT), run: rows().runnerWith({ timeoutMs: GH_TIMEOUT_MS, maxBuffer: EXEC_FILE_BUFFER }) };
-  const { SecretFileRefusal } = await import("./messaging/secret.ts");
-  const { messagingProvider } = await import("./messaging/plugin.ts");
-  try {
-    const provider = await messagingProvider(config, { log: (line: string) => process.stderr.write(`${line}\n`) });
-    return { via: "messenger", provider, ledger: createLedger({ path: defaultLedgerPath(homedir()), now: () => now }) };
-  } catch (error) {
-    if (error instanceof SecretFileRefusal) return cannot(error.message);
-    throw error;
-  }
-}
 
 async function main(): Promise<void> {
   refuseUnknownFlags(["--log=", "--store=", "--since=", "--record", "--post"], { entry: import.meta.url, command: "node src/route-guard.ts" });
@@ -375,6 +164,217 @@ async function main(): Promise<void> {
     if (!result.posted && result.why !== "already-posted") exit = EXIT.NOT_SENT;
   }
   process.exit(exit);
+}
+
+function cannot(message: string): never {
+  process.stderr.write(`CANNOT READ: ${message}\n`);
+  process.exit(EXIT.CANNOT);
+}
+
+// COPIED FROM `decision-confidence-post.ts`'s `messengerDelivery` and `deliveryFromHost`, for the reason `postThroughMessenger` is.
+async function deliveryFromHost(now: number): Promise<Delivery> {
+  const { HOME_CHECKOUT } = await import("./project-config.ts");
+  const { MessagingConfigRefusal, readMessagingConfig } = await import("./messaging/config.ts");
+  const { trackerRepo, defaultLedgerPath } = await import("./messaging/state.ts");
+  let config;
+  try {
+    config = readMessagingConfig(HOME_CHECKOUT);
+  } catch (error) {
+    // A declaration that cannot be read is not "no messaging configured": the epic is for the second, and posting there would hide the first.
+    if (error instanceof MessagingConfigRefusal) return cannot(error.message);
+    throw error;
+  }
+  if (!config.enabled) return { via: "tracker", repo: trackerRepo(HOME_CHECKOUT), run: rows().runnerWith({ timeoutMs: GH_TIMEOUT_MS, maxBuffer: EXEC_FILE_BUFFER }) };
+  const { SecretFileRefusal } = await import("./messaging/secret.ts");
+  const { messagingProvider } = await import("./messaging/plugin.ts");
+  try {
+    const provider = await messagingProvider(config, { log: (line: string) => process.stderr.write(`${line}\n`) });
+    return { via: "messenger", provider, ledger: createLedger({ path: defaultLedgerPath(homedir()), now: () => now }) };
+  } catch (error) {
+    if (error instanceof SecretFileRefusal) return cannot(error.message);
+    throw error;
+  }
+}
+
+async function hostFacts(): Promise<{ providerDeclared: boolean; logPath: () => Promise<string> }> {
+  const logPath = async (): Promise<string> => {
+    const { stateEntryPath } = await import("./host-config.ts");
+    const { decisionLogPathFrom } = await import("./decision-provider.ts");
+    return decisionLogPathFrom(stateEntryPath("wake-ledger"));
+  };
+  try {
+    return { providerDeclared: (await import("./host-config.ts")).homeHostConfig().triage?.provider === "jev", logPath };
+  } catch (error) {
+    return cannot(`the host declaration could not be read (${(error as Error)?.name ?? "unknown error"}), so whether a provider is declared is not known and nothing was posted.`);
+  }
+}
+
+/** The rows' results from `gh` (the rows closed since the earliest routing) and the trace store (their pull requests' reviews and merges). A row `gh` did not return has not closed. */
+async function readResults(rows: readonly RouteStart[], storePath: string | undefined): Promise<Map<number, RowResult>> {
+  const [{ readStore }, { defaultStore }, { readClosedRows, pullOutcome }] = await Promise.all([import("./trace/store.ts"), import("./trace/otel-receiver.ts"), import("./trace/haiku-tier-report.ts")]);
+  const wanted = new Set(rows.filter((start) => start.tracker === undefined).map((start) => start.row));
+  if (wanted.size === 0) return new Map();
+  const closed = readClosedRows(Math.min(...rows.filter((start) => start.tracker === undefined).map((start) => start.at)), Date.now()).filter((row) => wanted.has(row.number));
+  const pulls = readStore(storePath ?? defaultStore()).filter((event) => event.source === "github" && (event.kind === "merged" || event.kind === "reviewed"));
+  return new Map(closed.map((row) => [row.number, row.unresolved === true ? { merged: false, rejections: 0, unresolved: true } : pullOutcome(pulls, row.pr)] as const));
+}
+
+/** An absent log is the provider never having been asked; any other failure to read it is not that. */
+function readLog(path: string): unknown[] {
+  try {
+    return readFileSync(path, "utf8").split("\n").filter((line) => line !== "").map((line) => {
+      try {
+        return JSON.parse(line) as unknown;
+      } catch {
+        return undefined;
+      }
+    });
+  } catch (error) {
+    if ((error as { code?: string })?.code === "ENOENT") return [];
+    return cannot(`the decision log could not be read (${(error as { code?: string })?.code ?? "unknown error"}). That is a failed read, NOT a provider asked nothing.`);
+  }
+}
+
+/** THE POST: nothing without a provider; otherwise one announcement for the UTC day of `now`, wherever the delivery sends it. */
+export async function postRouteGuard({ text, providerDeclared, delivery, now }: { text: string; providerDeclared: boolean; delivery: Delivery; now: number }): Promise<PostResult> {
+  if (!providerDeclared) return { posted: false, why: "no-provider" };
+  const day = utcDay(now);
+  if (delivery.via === "tracker") return postToTracker({ delivery, text, day });
+  return postThroughMessenger({ delivery, key: `${POST_KIND}:route-guard:${day}`, text, now });
+}
+
+// COPIED FROM `decision-confidence-post.ts` (a11ign/a11ign#4755): its `postThroughMessenger` and `postToTracker` are not exported and that file is outside this row's Region. The only changes are the key,
+// the marker and that the text is handed in. When that file exports them, delete these two.
+async function postThroughMessenger({ delivery, key, text, now }: { delivery: Extract<Delivery, { via: "messenger" }>; key: string; text: string; now: number }): Promise<PostResult> {
+  const { provider, ledger, config = CONFIDENCE_CONFIG } = delivery;
+  const messenger = createMessenger({ provider, ledger, now: () => now, config });
+  const decisions = await messenger.tick([{ key, kind: POST_KIND, severity: "info", firstSeenAt: now, text }]);
+  const action = decisions.find((decision) => decision.key === key)?.action ?? "none";
+  if (action === "duplicate") return { posted: false, why: "already-posted" };
+  const line = ledger.read().filter((entry: Record<string, any>) => entry.key === key && entry.status === "sent").at(-1) as Record<string, any> | undefined;
+  if (action !== "sent" || line === undefined) return { posted: false, why: "not-sent", detail: action };
+  const toChannel = line.audience === AUDIENCE.announcement && (provider.capabilities.destinations ?? 1) >= 2;
+  return { posted: true, destination: toChannel ? "channel" : "chairman-chat", ref: String(line.providerMessageId), key, text };
+}
+
+function postToTracker({ delivery, text, day }: { delivery: Extract<Delivery, { via: "tracker" }>; text: string; day: string }): PostResult {
+  const { repo, run } = delivery;
+  const marker = markerFor(day);
+  const posted = rows().postMarkedIssueComment({ repo, issue: TRACKER_EPIC, marker, day, text, run });
+  return posted.posted ? { posted: true, destination: "tracker-comment", ref: posted.ref, key: marker, text } : { posted: false, why: "already-posted" };
+}
+
+/** BOTH READINGS as lines. `results === null` is a reading whose rows could not be read (no store, no `gh`): it says so and shows no first-pass figure it did not see. */
+export function formatRouteGuard({ shares, tiers, verdicts, minRows, unread }: { shares: RouteShares; tiers: Record<Route, TierReading>; verdicts: readonly GuardVerdict[]; minRows: number; unread?: string }): string {
+  const firstPass = unread === undefined
+    ? [...ROUTES.map((route) => tierText(tiers[route])), `Guard (a tier is read at ${minRows} merged rows or more; over the line is more than ${ROUTE_FIRST_PASS_GAP_POINTS} points under ${BASELINE}):`, ...verdicts.map(verdictText)]
+    : [`  NOT READ: ${unread}`];
+  return [...sharesText(shares), "First-pass merge by route, rows the provider routed in the window (a pull request merged with no CHANGES_REQUESTED review):", ...firstPass].join("\n");
+}
+
+function verdictText(verdict: GuardVerdict): string {
+  if (verdict.state === "not-readable") return `  ${verdict.route}: not readable -- ${verdict.why}`;
+  const gap = `${verdict.gapPoints.toFixed(0)} points under ${BASELINE}`;
+  return verdict.state === "ok" ? `  ${verdict.route}: ok, ${gap} (the line is more than ${ROUTE_FIRST_PASS_GAP_POINTS})`
+    : `  ${verdict.route}: OVER THE LINE, ${gap}; ${TUNING[verdict.route]} in engineer-route.ts (nothing is edited here)`;
+}
+
+function tierText(tier: TierReading): string {
+  const rate = tier.merged === 0 ? "none merged" : `${tier.firstPass} of ${tier.merged} merged first pass (${percent(tier.firstPass / tier.merged)})`;
+  return `  ${tier.route}: ${tier.routed} routed, ${rate}; ${tier.closedUnmerged} closed with no merged pull request, ${tier.unresolved} unresolved, ${tier.open} still open${tier.otherTracker === 0 ? "" : `; ${tier.otherTracker} of another tracker's rows not read`}`;
+}
+
+function sharesText(reading: RouteShares): string[] {
+  const { providerStarts, provider, shares, apart } = reading;
+  const split = shares === null ? "the provider decided none" : ROUTES.map((route) => `${route} ${provider[route]} (${percent(shares[route])})`).join(", ");
+  const other = Object.entries(apart).filter(([, n]) => n > 0).map(([how, n]) => `${how} ${n}`);
+  return [`Engineer starts by route, ${minute(reading.since)} to ${minute(reading.until)}: ${reading.starts} route lines on ${reading.rows} rows${reading.otherTracker === 0 ? "" : `; ${reading.otherTracker} of the lines are another tracker's rows`}.`,
+    `  the provider's routes (via jev), ${providerStarts}: ${split}`,
+    `  not the provider's: ${other.length === 0 ? "none" : other.join(", ")}`];
+}
+
+/** One short text per day, the same shape on a quiet day. Every `?` is removed at the end: this is an announcement and must ask nothing, whatever a row's route text carries. */
+export function renderRouteGuardPost(reading: Parameters<typeof formatRouteGuard>[0]): string {
+  return `${formatRouteGuard(reading)}\n${NOTHING_ASKED}`.replaceAll("?", "");
+}
+
+/** The ledger events: one per breaching tier, its ref naming the tier and what to change. No day in the ref, so a standing breach is one line. */
+export function guardEvents(verdicts: readonly GuardVerdict[]): FailureEvent[] {
+  return verdicts.filter((verdict) => verdict.state === "breach").map(({ route }) => ({ classKey: ROUTE_FIRST_PASS_GAP,
+    ref: `${route} first-pass merge over ${ROUTE_FIRST_PASS_GAP_POINTS} points under ${BASELINE}: ${TUNING[route as LowerTier]} in engineer-route.ts` }));
+}
+
+/** THE GUARD: one verdict per lower tier. A tier (or the baseline) under `minRows` merged rows is not readable and decides nothing. */
+export function guardVerdicts(readings: Record<Route, TierReading>, minRows: number): GuardVerdict[] {
+  const baseline = readings[BASELINE];
+  return LOWER_TIERS.map((route): GuardVerdict => {
+    const tier = readings[route];
+    if (!tier.readable) return { route, state: "not-readable", why: `${route} has ${tier.merged} merged rows, under ${minRows}` };
+    if (!baseline.readable) return { route, state: "not-readable", why: `${BASELINE}, the baseline, has ${baseline.merged} merged rows, under ${minRows}` };
+    const gap = gapOf(tier, baseline);
+    return { route, state: gap.over ? "breach" : "ok", gapPoints: gap.points };
+  });
+}
+
+/** The tier's gap under the baseline in points, exactly: `null` unless both are rates. `over` is whether it is MORE than {@link ROUTE_FIRST_PASS_GAP_POINTS}, decided on integers. */
+function gapOf(tier: TierReading, baseline: TierReading): { points: number; over: boolean } {
+  // baseline.firstPass/baseline.merged - tier.firstPass/tier.merged, over a common denominator
+  const numerator = baseline.firstPass * tier.merged - tier.firstPass * baseline.merged;
+  const denominator = baseline.merged * tier.merged;
+  return { points: (numerator * PERCENT) / denominator, over: numerator * PERCENT > ROUTE_FIRST_PASS_GAP_POINTS * denominator };
+}
+
+/** FIRST-PASS MERGE BY ROUTE: each of the first tracker's routed rows joined to its result by number. A row with no entry in `results` has not closed. Another tracker's row is counted apart and
+ * never joined, so it cannot take the result of the first tracker's row of the same number. `minRows` is the report's floor for a readable rate. */
+export function firstPassByRoute(routed: readonly RouteStart[], results: ReadonlyMap<number, RowResult>, minRows: number): Record<Route, TierReading> {
+  const reading = (route: Route): TierReading => {
+    const ofRoute = routed.filter((start) => start.route === route);
+    const rows = ofRoute.filter((start) => start.tracker === undefined);
+    const outcomes = rows.flatMap((start) => (results.has(start.row) ? [results.get(start.row) as RowResult] : []));
+    const unresolved = outcomes.filter((outcome) => outcome.unresolved === true).length;
+    const merged = outcomes.filter((outcome) => outcome.merged && outcome.unresolved !== true);
+    return { route, routed: rows.length, otherTracker: ofRoute.length - rows.length, merged: merged.length, firstPass: merged.filter((outcome) => outcome.rejections === 0).length, unresolved,
+      closedUnmerged: outcomes.length - merged.length - unresolved, open: rows.length - outcomes.length, readable: merged.length >= minRows };
+  };
+  return Object.fromEntries(ROUTES.map((route) => [route, reading(route)])) as Record<Route, TierReading>;
+}
+
+/** The rows the provider routed in the window, each under its LAST route line (a row routed twice is one row); a row whose last line is not the provider's, or names no route this reading knows, is not one. */
+export function providerRoutedRows(lines: readonly unknown[], window: Window): (RouteStart & { route: Route })[] {
+  const last = new Map<string, RouteStart>();
+  for (const start of routeStartsIn(lines).filter((s) => inWindow(s, window))) last.set(rowKey(start), start);
+  return [...last.values()].filter((start): start is RouteStart & { route: Route } => start.via === "jev" && isRoute(start.route));
+}
+
+/**
+ * Every `model-routing` outcome line that names a route, for a row, in file order, at the outcome line's own time. A line that is not a route (`merged-first-pass`, `window too small`, a request
+ * line) is not a start. Read here and not through `decision-provider.ts`'s `decisionsIn`, which resolves the host's checkout on import: this reading needs no pairing of requests to outcomes.
+ */
+export function routeStartsIn(lines: readonly unknown[]): RouteStart[] {
+  return (lines as { use?: unknown; id?: unknown; outcome?: unknown; at?: unknown }[]).flatMap((line) => {
+    if (line?.use !== "model-routing" || typeof line.id !== "string") return [];
+    if (typeof line.outcome !== "string" || typeof line.at !== "number") return [];
+    const id = ROW_ID.exec(line.id);
+    const route = id === null ? null : ROUTE_LINE.exec(line.outcome);
+    if (id === null || route === null) return [];
+    return [{ row: Number(id[2]), ...(id[1] === undefined ? {} : { tracker: id[1] }), at: line.at, route: route[1], via: route[2] }];
+  });
+}
+
+/** THE STARTS BY ROUTE over the trailing window: the provider's by route and share, the fallback, refused and override starts counted apart. */
+export function routeShares(lines: readonly unknown[], window: Window): RouteShares {
+  const read = routeStartsIn(lines).filter((start) => inWindow(start, window));
+  const provider: Record<Route, number> = { "haiku/high": 0, "sonnet/medium": 0, "sonnet/high": 0 };
+  const apart = { fallback: 0, refused: 0, override: 0, unrecognised: 0 };
+  for (const { via, route } of read) {
+    if (via === "jev" && isRoute(route)) provider[route] += 1;
+    else if (via === "fallback" || via === "refused" || via === "override") apart[via] += 1;
+    else apart.unrecognised += 1;
+  }
+  const providerStarts = ROUTES.reduce((sum, route) => sum + provider[route], 0);
+  const shares = providerStarts === 0 ? null : (Object.fromEntries(ROUTES.map((route) => [route, provider[route] / providerStarts])) as Record<Route, number>);
+  return { since: window.now - window.windowMs, until: window.now, starts: read.length, rows: new Set(read.map(rowKey)).size,
+    otherTracker: read.filter((start) => start.tracker !== undefined).length, providerStarts, provider, shares, apart };
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ? realpathSync(process.argv[1]) : "").href) await main();

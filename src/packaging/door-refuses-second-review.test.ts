@@ -142,7 +142,7 @@ esac
 }
 
 // An abbreviated sha resolves in the stub as it does in `gh`, since the door now reads the commit a body names (a11ign/agent-org#3640).
-// --- done-when 1 and 2: a second review at an equal patch -----------------------------------------------------------------------
+// --- done-when 1 and 2: a second review at an equal patch
 
 test("2(a) the #3033 shape: reviews at f3879426 and c7764afb, whose commits differ only by a merge of main, refuse the next review", () => {
   const { status, calls, stderr } = runDoor({
@@ -247,7 +247,7 @@ test("a read that fails is COULD-NOT-TELL, not `no review`: nothing is posted an
   }
 });
 
-// --- a11ign#3199: A REFUSAL POSTED FOR A FAILING CHECK DOES NOT BAR A NEWER REVIEW ONCE THE CHECK IS GREEN AT AN EQUAL PATCH --------------
+// --- a11ign#3199: A REFUSAL POSTED FOR A FAILING CHECK DOES NOT BAR A NEWER REVIEW ONCE THE CHECK IS GREEN AT AN EQUAL PATCH
 //
 // #3154's shape: CHANGES_REQUESTED at FIRST (four check runs failed there, one a defect in `main`), then the same patch at AFTER_MERGE_OF_MAIN
 // with nothing failing. Each refusal below differs from this allowed case by exactly ONE fact.
@@ -346,7 +346,7 @@ test("3199 the door and the gate share ONE decider: every case of the table gets
   assert.equal(refusalLifted({ refused: true, failingThen: ["x"], failingNow: undefined }), false, "an unread head is not a green one");
 });
 
-// --- a11ign#3087: a review counts only when it opens as a verdict ---------------------------------------------------------------
+// --- a11ign#3087: a review counts only when it opens as a verdict
 
 test("3087: a code owner's scoped APPROVED at the head, which does not open as a verdict, lets the door post", () => {
   const { status, calls, stderr } = runDoor({
@@ -402,7 +402,7 @@ test("3087 CONTROL: a failing read is still exit 4 when the only review is a sco
   assert.equal(status, EXIT_UNDETERMINED);
 });
 
-// --- done-when 3: an environment failure is not a verdict -----------------------------------------------------------------------
+// --- done-when 3: an environment failure is not a verdict
 
 const ENVIRONMENT_REFUSAL = "**Review of #7 at `c7764afb`, by reviewer-7: not convinced (environment)**";
 
@@ -435,7 +435,7 @@ test("3: the first line only: (environment) in the BODY is not the opener's", ()
   assert.equal(status, 0);
 });
 
-// --- a11ign#4029 (from #4017): an APPROVED review the same account's LATER dismissal superseded no longer stands ------------------
+// --- a11ign#4029 (from #4017): an APPROVED review the same account's LATER dismissal superseded no longer stands
 // agent-org#358: the door posted APPROVED at head H, the reviewer then ran `gh pr review --approve` by hand (a duplicate) and dismissed it.
 // GitHub reads `reviewDecision` from each account's LATEST review, which was now the DISMISSED one: REVIEW_REQUIRED, BLOCKED. The door
 // still saw a standing approval at an equal patch and refused the one post that would clear it, so only a push could (which voids the verdict).
@@ -485,7 +485,7 @@ test("4029 (6) the same lift at an equal patch ON ANOTHER COMMIT (a merge of mai
   assert.equal(posted(calls).length, 1);
 });
 
-// --- agent-org#514 (from a11ign#4558): AN APPROVE SUPERSEDES THE SAME ACCOUNT'S STANDING CHANGES_REQUESTED, AND NOTHING ELSE ---------
+// --- agent-org#514 (from a11ign#4558): AN APPROVE SUPERSEDES THE SAME ACCOUNT'S STANDING CHANGES_REQUESTED, AND NOTHING ELSE
 //
 // #4558 at head a913994a: `reviewer` posted CHANGES_REQUESTED after reading the head commit's diff against its parent and not the pull request's
 // against `main`; the corrected verdict, at the SAME head, was refused at the door and the block stood until somebody with admin dismissed it.
@@ -615,7 +615,7 @@ test("514 cost: the common paths read no account; only a named, same-state-diffe
   assert.equal(READ_ACCOUNT(runDoor({ head: FIRST, reviews: [blockAt(FIRST)], body: NAMES_BY_ID }).calls).length, 1);
 });
 
-// --- A11-290: A REFUSED RE-REVIEW IS NOT LOST ----------------------------------------------------------------------------------------------------
+// --- A11-290: A REFUSED RE-REVIEW IS NOT LOST
 //
 // A re-review that stays not convinced at an unchanged head is refused here, and its reasons used to exist only in the reviewer's pane. The door keeps a copy of the file it refuses, which the board reads, logs and comments.
 

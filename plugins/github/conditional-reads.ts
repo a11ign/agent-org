@@ -19,29 +19,6 @@ type Kept = Readonly<{ etag: string; body: string }>;
 /** Whether `path` is a path to GET: not a flag, and not GraphQL's endpoint. */
 const isPath = (path: string | undefined): path is string => path !== undefined && !path.startsWith("-") && path !== "graphql";
 
-/** The arguments a conditional read may carry besides its path: header pairs. */
-function plainRead(args: readonly string[]): { headers: string[]; path: string } | null {
-  if (args[0] !== "api" || args.length < 2) return null;
-  const headers: string[] = [];
-  let at = 1;
-  while (args[at] === "-H" && args[at + 1] !== undefined) {
-    headers.push("-H", args[at + 1]);
-    at += 2;
-  }
-  const path = args[at];
-  return at === args.length - 1 && isPath(path) ? { headers, path } : null;
-}
-
-/** The status, the ETag and the body of what `gh api -i` printed, or null when it printed no status line. */
-export function parseReply(text: string): { status: number; etag: string | null; body: string } | null {
-  const split = /\r?\n\r?\n/.exec(text);
-  const head = split === null ? text : text.slice(0, split.index);
-  const status = /^HTTP\/\S+ (\d{3})/.exec(head)?.[1];
-  if (status === undefined) return null;
-  const etag = /^etag:\s*(.+?)\s*$/im.exec(head)?.[1] ?? null;
-  return { status: Number(status), etag, body: split === null ? "" : text.slice(split.index + split[0].length) };
-}
-
 /** `gh`, with the plain GET reads it is given sent with the ETag the last answer carried. `counter` is told of each read GitHub answered with 304. */
 export function conditionalReads(gh: AsyncGh, counter?: Pick<CallCounter, "notModified">): AsyncGh {
   const kept = new Map<string, Kept>();
@@ -73,4 +50,27 @@ export function conditionalReads(gh: AsyncGh, counter?: Pick<CallCounter, "notMo
     if (reply.etag !== null) keep(key, { etag: reply.etag, body: reply.body });
     return reply.body;
   };
+}
+
+/** The status, the ETag and the body of what `gh api -i` printed, or null when it printed no status line. */
+export function parseReply(text: string): { status: number; etag: string | null; body: string } | null {
+  const split = /\r?\n\r?\n/.exec(text);
+  const head = split === null ? text : text.slice(0, split.index);
+  const status = /^HTTP\/\S+ (\d{3})/.exec(head)?.[1];
+  if (status === undefined) return null;
+  const etag = /^etag:\s*(.+?)\s*$/im.exec(head)?.[1] ?? null;
+  return { status: Number(status), etag, body: split === null ? "" : text.slice(split.index + split[0].length) };
+}
+
+/** The arguments a conditional read may carry besides its path: header pairs. */
+function plainRead(args: readonly string[]): { headers: string[]; path: string } | null {
+  if (args[0] !== "api" || args.length < 2) return null;
+  const headers: string[] = [];
+  let at = 1;
+  while (args[at] === "-H" && args[at + 1] !== undefined) {
+    headers.push("-H", args[at + 1]);
+    at += 2;
+  }
+  const path = args[at];
+  return at === args.length - 1 && isPath(path) ? { headers, path } : null;
 }

@@ -9,6 +9,33 @@ import { SESSION_PREFIX } from "./project-vocabulary.ts";
 import { rows } from "./plugins/rows.ts";
 
 /**
+ * #754: strips the row's claim labels, and never throws -- it only reports. A label-removal failure must NEVER prevent or roll back a close (the close is the
+ * point; a row that closed with a stale label is strictly better than one left open because a label edit failed), and the work gate (#3883) is a tick that
+ * must keep going past one refused edit. The caller supplies the two things that differ between callers: `gh` (the close paths' own guarded spawn, or the
+ * gate's timed one) and `say` (`console.log` for a close, STDERR for the gate, whose stdout is its orders and nothing else).
+ *
+ * The result says which of the three happened, because "nothing to strip" and "could not strip" must not read the same to a caller that counts what it did.
+ * @param {number} n @param {string[]} labels @param {string} repo
+ * @param {{ gh: (args: string[]) => unknown, say: (line: string) => void, logPrefix?: string }} deps
+ *   `logPrefix`: the immediate path logs `CLOSE-ROWS:`, the sweep logs `SWEEP:`, the gate `GATE:` -- callers must stay distinguishable in the log, the same
+ *   reason close-rows-sweep.ts's own header gives for never reusing `CLOSE-ROWS:` itself: which path did the work is a fact about the pipeline's health.
+ * @returns {"nothing" | "stripped" | "failed"}
+ */
+export function stripClaimLabelsVia(n: number, labels: string[], repo: string, { gh, say, logPrefix = "CLOSE-ROWS" }: { gh: (args: string[]) => unknown; say: (line: string) => void; logPrefix?: string; }): "nothing" | "stripped" | "failed" {
+  const toStrip = labelsToStrip(labels);
+  if (toStrip.length === 0) return "nothing";
+  try {
+    rows().removeLabelsFromRow({ repo, number: n, labels: toStrip, run: (args) => String(gh(args)) });
+    say(`${logPrefix}: #${n} stripped ${toStrip.join(", ")}.`);
+    return "stripped";
+  } catch (cause) {
+    say(`${logPrefix}: #${n} closed but COULD NOT STRIP ${toStrip.join(", ")} -- `
+      + `${cause instanceof Error ? cause.message : cause}`);
+    return "failed";
+  }
+}
+
+/**
  * #754: which of a row's CURRENT labels a merge-driven close must strip, IN THE SAME ACT as the close --
  * `ready` (it is no longer pickable), `in-progress`/`started` and any `session:*` (the claim is over), so
  * `audit`'s recurring DEBRIS finding -- *"a closed row still carries a pickable/claimed label"* -- stops
@@ -36,31 +63,4 @@ import { rows } from "./plugins/rows.ts";
 export function labelsToStrip(currentLabels: string[]): string[] {
   return currentLabels.filter((label) => label === READY_LABEL || label === CLAIM_LABEL
     || label === STARTED_LABEL || label.startsWith(SESSION_PREFIX));
-}
-
-/**
- * #754: strips the row's claim labels, and never throws -- it only reports. A label-removal failure must NEVER prevent or roll back a close (the close is the
- * point; a row that closed with a stale label is strictly better than one left open because a label edit failed), and the work gate (#3883) is a tick that
- * must keep going past one refused edit. The caller supplies the two things that differ between callers: `gh` (the close paths' own guarded spawn, or the
- * gate's timed one) and `say` (`console.log` for a close, STDERR for the gate, whose stdout is its orders and nothing else).
- *
- * The result says which of the three happened, because "nothing to strip" and "could not strip" must not read the same to a caller that counts what it did.
- * @param {number} n @param {string[]} labels @param {string} repo
- * @param {{ gh: (args: string[]) => unknown, say: (line: string) => void, logPrefix?: string }} deps
- *   `logPrefix`: the immediate path logs `CLOSE-ROWS:`, the sweep logs `SWEEP:`, the gate `GATE:` -- callers must stay distinguishable in the log, the same
- *   reason close-rows-sweep.ts's own header gives for never reusing `CLOSE-ROWS:` itself: which path did the work is a fact about the pipeline's health.
- * @returns {"nothing" | "stripped" | "failed"}
- */
-export function stripClaimLabelsVia(n: number, labels: string[], repo: string, { gh, say, logPrefix = "CLOSE-ROWS" }: { gh: (args: string[]) => unknown; say: (line: string) => void; logPrefix?: string; }): "nothing" | "stripped" | "failed" {
-  const toStrip = labelsToStrip(labels);
-  if (toStrip.length === 0) return "nothing";
-  try {
-    rows().removeLabelsFromRow({ repo, number: n, labels: toStrip, run: (args) => String(gh(args)) });
-    say(`${logPrefix}: #${n} stripped ${toStrip.join(", ")}.`);
-    return "stripped";
-  } catch (cause) {
-    say(`${logPrefix}: #${n} closed but COULD NOT STRIP ${toStrip.join(", ")} -- `
-      + `${cause instanceof Error ? cause.message : cause}`);
-    return "failed";
-  }
 }

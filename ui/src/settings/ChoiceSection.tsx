@@ -19,19 +19,21 @@ const WRITER: Group = {
   words: "A new-ticket request is written on these. Until one is chosen here, the host file's is used, and a choice here wins until it is set back to the host default.",
 };
 
-/** One select that saves as it changes, with its quiet state beside it. The writer's first option clears the choice, so it names the host file's value that then applies. */
-function ChoiceSelect({ id, kind, part, options, hostDefault, choices, disabled }: Readonly<{ id: string; kind: Kind; part: ChoicePart; options: readonly string[]; hostDefault: string | null; choices: Choices; disabled: boolean }>) {
+/**
+ * "Defaults for new work": the model and effort of new runs, of planning (where a planner is configured) and of the ticket writer (where a writer is). They save as they change, through
+ * `/api/choice`, and never go through the review of the host file. `disabled` holds them while the config is not the instance's own answer yet.
+ */
+export function ChoiceSection({ config, choices, disabled = false }: Readonly<{ config: ConfigView; choices: Choices; disabled?: boolean }>) {
   return (
-    <div className="settings-card-row">
-      <label htmlFor={id} className="settings-label">{kind === "model" ? "Model" : "Effort"}</label>
-      <span className="settings-control">
-        <SaveStateText state={choices.state(part)} />
-        <select id={id} className="settings-select" value={choices.value(part)} disabled={disabled} onChange={(event) => choices.change(part, event.target.value)}>
-          {hostDefault === null ? null : <option value="">Host default: {hostDefault}</option>}
-          {options.map((option) => <option key={option} value={option}>{option}</option>)}
-        </select>
-      </span>
-    </div>
+    <>
+      <div className="settings-divider">
+        <h2 className="settings-heading">Defaults for new work</h2>
+        <p className="settings-section-words">These save as you change them. A run already on the queue keeps its own.</p>
+      </div>
+      <ChoiceGroup group={NEW_RUNS} config={config} choices={choices} writer={false} disabled={disabled} />
+      {config.planner ? <ChoiceGroup group={PLANNING} config={config} choices={choices} writer={false} disabled={disabled} /> : null}
+      {config.writer ? <ChoiceGroup group={WRITER} config={config} choices={choices} writer disabled={disabled} /> : null}
+    </>
   );
 }
 
@@ -51,20 +53,18 @@ function ChoiceGroup({ group, config, choices, writer, disabled }: Readonly<{ gr
   );
 }
 
-/**
- * "Defaults for new work": the model and effort of new runs, of planning (where a planner is configured) and of the ticket writer (where a writer is). They save as they change, through
- * `/api/choice`, and never go through the review of the host file. `disabled` holds them while the config is not the instance's own answer yet.
- */
-export function ChoiceSection({ config, choices, disabled = false }: Readonly<{ config: ConfigView; choices: Choices; disabled?: boolean }>) {
+/** One select that saves as it changes, with its quiet state beside it. The writer's first option clears the choice, so it names the host file's value that then applies. */
+function ChoiceSelect({ id, kind, part, options, hostDefault, choices, disabled }: Readonly<{ id: string; kind: Kind; part: ChoicePart; options: readonly string[]; hostDefault: string | null; choices: Choices; disabled: boolean }>) {
   return (
-    <>
-      <div className="settings-divider">
-        <h2 className="settings-heading">Defaults for new work</h2>
-        <p className="settings-section-words">These save as you change them. A run already on the queue keeps its own.</p>
-      </div>
-      <ChoiceGroup group={NEW_RUNS} config={config} choices={choices} writer={false} disabled={disabled} />
-      {config.planner ? <ChoiceGroup group={PLANNING} config={config} choices={choices} writer={false} disabled={disabled} /> : null}
-      {config.writer ? <ChoiceGroup group={WRITER} config={config} choices={choices} writer disabled={disabled} /> : null}
-    </>
+    <div className="settings-card-row">
+      <label htmlFor={id} className="settings-label">{kind === "model" ? "Model" : "Effort"}</label>
+      <span className="settings-control">
+        <SaveStateText state={choices.state(part)} />
+        <select id={id} className="settings-select" value={choices.value(part)} disabled={disabled} onChange={(event) => choices.change(part, event.target.value)}>
+          {hostDefault === null ? null : <option value="">Host default: {hostDefault}</option>}
+          {options.map((option) => <option key={option} value={option}>{option}</option>)}
+        </select>
+      </span>
+    </div>
   );
 }

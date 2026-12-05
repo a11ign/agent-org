@@ -12,22 +12,6 @@ import { batchShare, inputOutputOf, roundTokens, type TranscriptRead } from "./r
 /** What the end of a round records for one ticket of the run: its run with the round added, the tokens its Properties show, and its outcome record, or why there is none. */
 export type RoundEnd = Readonly<{ outcomeRun: OutcomeRun; tokens?: Readonly<{ input: number; output: number }> } & ({ record: OutcomeRecord } | { unread: string })>;
 
-/** The repositories a run's work is in: those its worker made worktrees in, or else the one it was planned for. PURE. */
-function reposOf(entry: Entry): readonly string[] {
-  if (entry.repos.length > 0) return entry.repos;
-  const planned = entry.plannedRepo ?? entry.projectRepo;
-  return typeof planned === "string" ? [planned] : [];
-}
-
-/**
- * What `entry`'s run is known by apart from its rounds (A11-430): its ticket, model and effort, repositories, labels and pull requests, those the queue holds and `pulls`, the ones this round's
- * outcome names. PURE.
- */
-export function outcomeSubjectOf(entry: Entry, pulls: readonly string[] = []): OutcomeSubject {
-  const prs = [...new Set([...pullsOf(entry).map(({ url }) => url), ...pulls])];
-  return { ticket: entry.ticket.key, model: entry.model, effort: entry.effort, repos: reposOf(entry), labels: (entry.ticket.labels ?? []).map(({ name }) => name), prs };
-}
-
 type RoundEndInput = Readonly<{
   /** The tickets of the run, in the batch's order: one for a run of one ticket. */
   members: readonly Entry[];
@@ -67,4 +51,20 @@ export function roundEndsOf({ members, watched, read, outcomeOf, pulls, session,
     const end: RoundEnd = unread === null ? { outcomeRun, ...shown, record } : { outcomeRun, ...shown, unread };
     return [member.ticket.key, end];
   }));
+}
+
+/**
+ * What `entry`'s run is known by apart from its rounds (A11-430): its ticket, model and effort, repositories, labels and pull requests, those the queue holds and `pulls`, the ones this round's
+ * outcome names. PURE.
+ */
+export function outcomeSubjectOf(entry: Entry, pulls: readonly string[] = []): OutcomeSubject {
+  const prs = [...new Set([...pullsOf(entry).map(({ url }) => url), ...pulls])];
+  return { ticket: entry.ticket.key, model: entry.model, effort: entry.effort, repos: reposOf(entry), labels: (entry.ticket.labels ?? []).map(({ name }) => name), prs };
+}
+
+/** The repositories a run's work is in: those its worker made worktrees in, or else the one it was planned for. PURE. */
+function reposOf(entry: Entry): readonly string[] {
+  if (entry.repos.length > 0) return entry.repos;
+  const planned = entry.plannedRepo ?? entry.projectRepo;
+  return typeof planned === "string" ? [planned] : [];
 }

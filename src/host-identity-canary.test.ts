@@ -41,7 +41,7 @@ const recorded = (root: string, readings: IdentityProofReading[] = []) => {
   return { host, file };
 };
 
-// ---- pin 1: no proof reading, so the canary is the whole of it and widening is refused -----------------------------------------------------
+// ---- pin 1: no proof reading, so the canary is the whole of it and widening is refused
 
 test("#1247 NEGATIVE: a new github-apps identity with no proof reading stays on the canary repository and widening names the missing proof", () => {
   const root = tmpDir("identity-canary-1247-none-");
@@ -76,7 +76,7 @@ test("#1247 NEGATIVE: a reading that is not this role's approval on the canary d
   assert.equal(countsAsProof(reading({ pr: 0 }), { canary: CANARY, identity }), false);
 });
 
-// ---- pin 2: a counting proof reading lets the identity widen ------------------------------------------------------------------------------
+// ---- pin 2: a counting proof reading lets the identity widen
 
 test("#1247 POSITIVE: with a reading that counts for that role, the identity widens", () => {
   const root = tmpDir("identity-canary-1247-proof-");
@@ -109,7 +109,7 @@ test("#1247 POSITIVE: a user-accounts role is not a new identity and widens with
   assert.deepEqual(widenIdentity("reviewer", { host, canary: CANARY, file: join(root, "none.json") }), { widen: true });
 });
 
-// ---- the record: written once, never rewritten, and an unreadable record is refused rather than overwritten ---------------------------
+// ---- the record: written once, never rewritten, and an unreadable record is refused rather than overwritten
 
 test("#1247 RECORD: a reading is written once; the same reading again is refused and the file keeps one entry", () => {
   const root = tmpDir("identity-canary-1247-once-");

@@ -52,6 +52,11 @@ export function startPolling<T>({ read, onAnswer, repeat = true, maxWaitMs }: Po
     if (!settled) scheduleNext();
     return answer;
   }
+  const readAfterWaking = () => {
+    if (hidden() || settled) return;
+    failuresInARow = 0;
+    void readNow();
+  };
   function readNow(): Promise<Answer<T> | null> {
     cancelTimer();
     if (inFlight !== undefined) return inFlight.answer;
@@ -60,11 +65,6 @@ export function startPolling<T>({ read, onAnswer, repeat = true, maxWaitMs }: Po
     inFlight = { controller, answer };
     return answer;
   }
-  const readAfterWaking = () => {
-    if (hidden() || settled) return;
-    failuresInARow = 0;
-    void readNow();
-  };
   /** "Check now": the backoff starts over, then the read is made now (or joins the one in flight, which then counts as the first failure). */
   const refresh = (): Promise<Answer<T> | null> => {
     failuresInARow = 0;

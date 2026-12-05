@@ -48,14 +48,20 @@ const pause = (ms: number): void => { Atomics.wait(new Int32Array(new SharedArra
 
 const removeTree = (dir: string): void => rmSync(dir, { recursive: true, force: true });
 
-/** What is in a directory that would not go, so the red names its writer's work and not only the directory. */
-export function describeSurvivor(dir: string): string {
-  try {
-    const names = readdirSync(dir, { recursive: true }).map(String).toSorted();
-    return `${dir} holds ${names.length} entr${names.length === 1 ? "y" : "ies"} after its removal: ${names.slice(0, ENTRIES_NAMED).join(", ")}${names.length > ENTRIES_NAMED ? ", ..." : ""}`;
-  } catch (error) {
-    return `${dir} could not be listed after its removal (${(error as NodeJS.ErrnoException).code ?? String(error)})`;
-  }
+/**
+ * `withGitSandbox` from the toolchain, over a repository that never maintains itself and whose removal waits for a late writer.
+ * `root` is the toolchain helper's own, and is left at its default unless a test points it at a decoy.
+ */
+export function withGitSandbox<T>(fn: (sandbox: GitSandbox) => T, root?: string, plan: RemovalPlan = {}): T {
+  return toolchainWithGitSandbox(
+    (sandbox) => {
+      sandbox.run(["config", "maintenance.auto", "false"]);
+      sandbox.run(["config", "gc.auto", "0"]);
+      return fn(sandbox);
+    },
+    root,
+    { remove: (dir) => removeUntilSettled(dir, plan) },
+  );
 }
 
 /**
@@ -84,18 +90,12 @@ export function removeUntilSettled(dir: string, {
   if (existsSync(dir)) report(`git-sandbox: ${describeSurvivor(dir)} (pid ${process.pid}, ${attempts} removals ${pauseMs}ms apart, last refusal: ${lastRefusal})`);
 }
 
-/**
- * `withGitSandbox` from the toolchain, over a repository that never maintains itself and whose removal waits for a late writer.
- * `root` is the toolchain helper's own, and is left at its default unless a test points it at a decoy.
- */
-export function withGitSandbox<T>(fn: (sandbox: GitSandbox) => T, root?: string, plan: RemovalPlan = {}): T {
-  return toolchainWithGitSandbox(
-    (sandbox) => {
-      sandbox.run(["config", "maintenance.auto", "false"]);
-      sandbox.run(["config", "gc.auto", "0"]);
-      return fn(sandbox);
-    },
-    root,
-    { remove: (dir) => removeUntilSettled(dir, plan) },
-  );
+/** What is in a directory that would not go, so the red names its writer's work and not only the directory. */
+export function describeSurvivor(dir: string): string {
+  try {
+    const names = readdirSync(dir, { recursive: true }).map(String).toSorted();
+    return `${dir} holds ${names.length} entr${names.length === 1 ? "y" : "ies"} after its removal: ${names.slice(0, ENTRIES_NAMED).join(", ")}${names.length > ENTRIES_NAMED ? ", ..." : ""}`;
+  } catch (error) {
+    return `${dir} could not be listed after its removal (${(error as NodeJS.ErrnoException).code ?? String(error)})`;
+  }
 }

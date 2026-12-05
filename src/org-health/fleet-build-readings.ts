@@ -38,117 +38,7 @@ const boxesBehindOf = (title: string): string => {
   return count ? `${count[1]} boxes behind` : "box count not in its title";
 };
 
-/**
- * SIGNAL 22 (#4405, the chairman's ruling): THE FLEET HAS STAYED ON MIXED WINDOWS BUILDS FOR `FLEET_BUILD_MIXED_HOURS`. An OPEN incident issue IS the stopped line: `fleet-watch` files it on the
- * first mismatch, and it is closed only when the fleet reads one build, so an open one over the bound is a fleet that did not move forward. `incident` is {@link readFleetBuildIncidents}' answer,
- * `null` for a refused read, which is unknown and NEVER clear. An incident with no creation time makes the answer unknown unless another trips, as the sibling readings do.
- */
-export function fleetBuildMixedReading({ now, incident }: { now: number; incident: FleetBuildIncident[] | null; }): Reading {
-  const signal = SIGNALS.FLEET_BUILD_MIXED;
-  if (incident === null) return unknown(signal, "the open incident issues could not be read, so whether the fleet is on one Windows build is not known");
-  if (incident.length === 0) return clear(signal);
-  const dated = incident.map((issue) => ({ issue, openedAt: Date.parse(issue.createdAt) }));
-  const over = dated.filter(({ openedAt }) => Number.isFinite(openedAt) && now - openedAt >= FLEET_BUILD_MIXED_HOURS * MS_PER_HOUR).sort((a, b) => a.openedAt - b.openedAt);
-  if (over.length === 0) {
-    const undated = dated.filter(({ openedAt }) => !Number.isFinite(openedAt));
-    return undated.length === 0 ? clear(signal)
-      : unknown(signal, `${undated.length} open incident(s) carry no creation time, so how long the fleet has been mixed is not known`);
-  }
-  const oldest = over[0];
-  const named = over.slice(0, MAX_NAMED).map(({ issue, openedAt }) => `#${issue.number} (${boxesBehindOf(issue.title)}, open ${ageText(openedAt, now)})`);
-  const more = over.length > MAX_NAMED ? `, and ${over.length - MAX_NAMED} more` : "";
-  return { signal, status: "tripped", firstTrippedAt: oldest.openedAt + FLEET_BUILD_MIXED_HOURS * MS_PER_HOUR,
-    discriminator: `${signal}@${oldest.issue.number}`,
-    detail: `${over.length} build incident(s) have stood open over ${FLEET_BUILD_MIXED_HOURS} h with the fleet still on mixed Windows builds: ${named.join("; ")}${more}` };
-}
-
-/**
- * SIGNAL 21 (#4128, class fix for a11ign/a11ign#4084): A DORA REPOSITORY'S `main` HOLDS A SHIPPED-PATH COMMIT THAT NO RELEASE CARRIES, AND THE OLDEST IS OVER 24 HOURS OLD. Beside
- * `release-run-failed` (signal 18), which sees a release that ran and failed; this sees one that never started. ONE READING PER TRIPPED REPOSITORY, each with its own discriminator
- * (`release-behind-main@<repo>@<oldest sha>`), so a later commit does not re-raise it and one repository's order does not re-key another's. The verdicts are `release-behind-main.ts`'s.
- * A repository whose read was refused is UNKNOWN, never clear, and its being unknown does not hide another's trip: a trip and the unknowns are both returned.
- */
-export function releaseBehindReadings({ now, behind }: { now: number; behind: import("../release-behind-main.ts").RepoFact[] | null; }): Reading[] {
-  const signal = SIGNALS.RELEASE_BEHIND_MAIN;
-  if (behind === null) return [unknown(signal, "the dora repositories could not be listed, so no repository is known to be level with its releases")];
-  const verdicts = behind.map((fact) => repoVerdict(fact, now));
-  const tripped = verdicts.flatMap((v) => (v.verdict === "tripped"
-    ? [{ signal, status: ("tripped" as const), firstTrippedAt: v.firstTrippedAt, discriminator: `${signal}@${v.discriminator}`, detail: v.detail }] : []));
-  const unread = verdicts.filter((v) => v.verdict === "unknown");
-  const unreadReading = unread.length === 0 ? [] : [unknown(signal, `${unread.map((v) => v.detail).join("; ")}, so those repositories are not known to be level with their releases`)];
-  return tripped.length === 0 && unread.length === 0 ? [{ ...clear(signal), detail: verdicts.map((v) => v.detail).join("; ") }] : [...tripped, ...unreadReading];
-}
-
-/**
- * SIGNAL 20 (#4126, child B of #4122): A SECOND CLOSED ROW UNDER ONE `class:<id>` LABEL, WHICH MEANS THE CLASS'S GUARD FAILED. One reading PER CLASS, so each class has its own
- * discriminator and a class whose offer lapses cannot re-key another's. THE DISCRIMINATOR IS THE CLASS AND ITS NEWEST ROW (`class-repeat/<id>@<number>`): the same newest row is the
- * same order, and a THIRD row is a new newest row and a new offer. A closed row stays closed, so the condition never clears on its own and an order for it would be re-sent every
- * two hours; it is therefore TRIPPED only while the newest instance closed within `CLASS_REPEAT_WINDOW_MS` (see there), and is `clear` after, which is what makes it one offer.
- *
- * WHAT IT WILL NOT DO. A label naming no class in the index is `unknown class`, reported by name and in no way a class (a typo must not invent a repeat, and must not hide one: the row
- * stays unread until relabelled). A refused read of the labels or the file is `unknown`, never "no repeats". An OPEN row is not an instance (`readClassRepeat` lists closed rows only).
- * The detail ends with the instance counts of every class read, so "which class has the most" is printed beside the offer.
- */
-export function classRepeatReadings({ now, classRepeat }: { now: number; classRepeat: import("../class-repeat.ts").ClassRepeatFact | null; }): Reading[] {
-  const signal = SIGNALS.CLASS_REPEAT;
-  if (classRepeat === null) return [unknown(signal, "the closed rows labelled class:<id> could not be read, so no class is known to be free of a repeat")];
-  if ("unreadable" in classRepeat) return [unknown(signal, `${classRepeat.unreadable}, so no class is known to be free of a repeat`)];
-  const ledger = classRepeat.ledger;
-  const groups = groupByClass(classRepeat.index, classRepeat.rows, Array.isArray(ledger) ? ledger : []);
-  const ledgerGap = ledger === undefined || Array.isArray(ledger) ? [] : [unknown(signal, `${ledger.unreadable}, so no event kind is known to be free of a repeat`)];
-  const undated = groups.flatMap((g) => g.rows).filter((row) => row.closedAt === null);
-  if (undated.length > 0) return [unknown(signal, `closed row(s) ${[...new Set(undated.map((r) => `#${r.number}`))].join(", ")} carry a class label and no close time, so their order cannot be read`), ...ledgerGap];
-  const strangers = groups.filter((g) => g.entry === null);
-  const fresh = groups.filter((g) => g.entry !== null && occurrencesOf(g) >= 2 && now - (newestOccurrence(g).at as number) <= CLASS_REPEAT_WINDOW_MS);
-  const covered = fresh.filter((g) => rowCovering(classRepeat, g) !== null);
-  const tripped = fresh.filter((g) => !covered.includes(g));
-  const counts = classCountsText(groups);
-  const strangerText = strangers.map((g) => `\`${CLASS_LABEL_PREFIX}${g.id}\` on ${rowsText(g.rows)}`).join("; ");
-  const unknownClass = `unknown class (in no way a class, tripping nothing): ${strangerText} (not in ${FAILURE_CLASSES_PATH}: fix the label or add the class)`;
-  const beside = [counts, ...(strangers.length > 0 ? [unknownClass] : [])].join("; ");
-  if (tripped.length > 0) return [...tripped.map((g) => classRepeatTripped(signal, g, beside, classRepeat.filings?.[g.id])), ...ledgerGap];
-  if (strangers.length > 0) return [unknown(signal, unknownClass), ...ledgerGap];
-  if (covered.length > 0) return [{ ...clear(signal), detail: covered.map((g) => `class \`${g.id}\` repeated and was filed as ${rowCovering(classRepeat, g)}`).join("; ") }, ...ledgerGap];
-  return [clear(signal), ...ledgerGap];
-}
-
-/** The row a repeating group's class was already filed as, when that row covers the group's NEWEST occurrence (a later occurrence is a new offer, not covered); else `null`. */
-function rowCovering(classRepeat: { filings?: Record<string, import("../class-repeat.ts").Filing> }, group: import("../class-repeat.ts").ClassGroup): string | null {
-  const filing = classRepeat.filings?.[group.id];
-  return filing !== undefined && "filed" in filing && filing.covers === newestOccurrence(group).key ? filing.filed : null;
-}
-
 const rowsText = (rows: import("../class-repeat.ts").ClassRow[]): string => rows.map((r) => `#${r.number}`).join(", ");
-
-/** @returns what the group holds: its closed rows, and its failure-ledger refs when it has any */
-function occurrencesText(group: import("../class-repeat.ts").ClassGroup): string {
-  if (group.events.length === 0) return `${group.rows.length} closed rows, ${rowsText(group.rows)}, newest first`;
-  const rows = group.rows.length === 0 ? "" : `${group.rows.length} closed rows ${rowsText(group.rows)}, newest first; `;
-  return `${occurrencesOf(group)} occurrences (${rows}${group.events.length} failure-ledger refs: ${group.events.join(", ")})`;
-}
-
-/** @returns every class read with its instance count, the most first */
-function classCountsText(groups: import("../class-repeat.ts").ClassGroup[]): string {
-  const counted = groups.filter((g) => g.entry !== null).sort((a, b) => occurrencesOf(b) - occurrencesOf(a) || a.id.localeCompare(b.id));
-  return `instances per class, most first: ${counted.map((g) => `${g.id} ${occurrencesOf(g)}`).join(", ")}`;
-}
-
-/** What the class row said about this offer: it was refused (and why, so `ceo` knows nothing was filed), or it exists for an EARLIER occurrence. Empty when nothing was tried. */
-function filingText(filing: import("../class-repeat.ts").Filing | undefined): string {
-  if (filing === undefined) return "";
-  return "refused" in filing
-    ? `THE CLASS ROW WAS NOT FILED: \`row-file\` refused (${filing.refused}), so nobody has it. `
-    : `A class row, ${filing.filed}, was filed for an earlier occurrence and does not cover this one. `;
-}
-
-function classRepeatTripped(signal: string, group: import("../class-repeat.ts").ClassGroup, beside: string, filing?: import("../class-repeat.ts").Filing): Reading {
-  const entry = (group.entry as import("../class-repeat.ts").FailureClass);
-  const guard = entry.guard ?? `NONE IN FORCE (${entry.guardNote ?? "the index says nothing more"}), so the first thing to fix is that there is no guard`;
-  const { at, key } = newestOccurrence(group);
-  return { signal, status: "tripped", firstTrippedAt: at, discriminator: `${signal}/${group.id}@${key}`,
-    detail: `THE GUARD FAILED: class \`${group.id}\` (${entry.name}) has ${occurrencesText(group)}, and a second occurrence under one class is a repeat. `
-      + `Its guard: ${guard}. ${filingText(filing)}${beside}` };
-}
 
 /**
  * One OPEN row of the primary milestone. `state` is why nobody is building it (`parked`, `date-held`, `blocked by #7`, `ready, unclaimed` ...) and `owes` who owes its next move.
@@ -158,128 +48,6 @@ export type ClockRow = { number: number, createdAt: number | null, claimed: bool
  * `primaries` are the milestones marked `Primary: yes` that the open rows name, `rows` the open rows of the one primary (empty unless there is exactly one), `prsClose` the row numbers open pull requests declare they close (`null`: the pull requests were not read), and `endedAt` when the last claim or pull request ended (`null`: not read).
  */
 export type MilestoneClockFact = { primaries: { number: number, title: string }[], rows: ClockRow[], prsClose: number[] | null, endedAt: number | null };
-
-/**
- * SIGNAL: THE PRIMARY MILESTONE HAS OPEN ROWS AND NOTHING CLAIMED OR IN A PULL REQUEST FOR `MILESTONE_CLOCK_MINUTES` (#4231). The outcome clock runs on open PRs and CLAIMED
- * rows, so a milestone whose rows are all unclaimed, parked or date-held had no clock at all: v3 sat that way for hours on 2026-10-08 and the chairman found it. THIS ONE
- * CLOCKS THE MILESTONE AND NOT AN ITEM, and names the oldest open row with its state and whose move it is: the oldest that is not an `epic`, and the oldest epic only when every open row is one (product-manager's ruling on #4231).
- *
- * THE CLOCK STARTS AT THE LATER OF the last claim or pull request ending (`endedAt`) and the milestone's newest row opening: a row filed ten minutes ago has not been idle.
- * EACH REFUSED READ IS TESTED ONLY WHEN IT COULD MATTER, as `noMergeReading` tests its gap first: a start that has not reached the bound is clear whatever the pull-request
- * read says, so a refusal cannot turn a healthy tick into an unknown. Past it, an unread `endedAt` or an unread pull-request list is UNKNOWN: either could be what restarts it.
- *
- * NO PRIMARY MILESTONE IS CLEAR AND SAYS SO, and so is a primary milestone with no open row (nothing to alarm about). TWO marked primary is UNKNOWN: the rule is one at a time,
- * and a clock that picked one would be answering for `ceo`. THE KEY IS THE MILESTONE AND THE NAMED ROW, so a changed named row re-asks and a later tick naming the same one does not.
- *
- * @param input `fact` is `null` for an open-row list that was not read
- */
-export function milestoneClockReading({ now, fact }: { now: number; fact: MilestoneClockFact | null; }): Reading {
-  const signal = SIGNALS.MILESTONE_CLOCK;
-  if (fact === null) return unknown(signal, "the open rows could not be read, so the primary milestone's rows are not known");
-  if (fact.primaries.length > 1) {
-    return unknown(signal, `milestones ${fact.primaries.map((m) => m.number).join(" and ")} are all marked \`Primary: yes\`: the rule is one at a time, so the clock does not choose`);
-  }
-  const [primary] = fact.primaries;
-  if (primary === undefined) {
-    return { signal, status: "clear", detail: "no open row belongs to a milestone marked `Primary: yes` (none is marked, or the marked one has no open row)" };
-  }
-  if (fact.rows.length === 0) return { signal, status: "clear", detail: `milestone ${primary.number} has no open row` };
-  if (fact.rows.some((r) => r.claimed)) return clear(signal);
-  if (fact.rows.some((r) => r.createdAt === null)) return unknown(signal, `a row of milestone ${primary.number} carries no creation time, so when it opened is not known`);
-  const rowsOpened = Math.max(...fact.rows.map((r) => (r.createdAt as number)));
-  const bound = MILESTONE_CLOCK_MINUTES * MS_PER_MINUTE;
-  if (now - rowsOpened < bound) return clear(signal);
-  if (fact.endedAt === null) return unknown(signal, `milestone ${primary.number} has been unclaimed since its newest row opened, but when the last claim or pull request ended was not read`);
-  const since = Math.max(rowsOpened, fact.endedAt);
-  if (now - since < bound) return clear(signal);
-  if (fact.prsClose === null) return unknown(signal, `milestone ${primary.number} looks idle, but the open pull requests could not be read`);
-  const owned = new Set(fact.rows.map((r) => r.number));
-  if (fact.prsClose.some((n) => owned.has(n))) return clear(signal);
-  const byAge = [...fact.rows].sort((a, b) => (a.createdAt as number) - (b.createdAt as number) || a.number - b.number);
-  const oldest = byAge.find((row) => row.epic !== true) ?? byAge[0]; // an epic is a container, not the next move: named only when every open row is one
-  const tripAt = since + bound;
-  return { signal, status: "tripped", firstTrippedAt: tripAt, discriminator: `${signal}/${primary.number}@${oldest.number}`,
-    detail: `milestone ${primary.number} (${primary.title}) has ${fact.rows.length} open row(s) and none is claimed or in a pull request for ${ageText(since, now)} (since ${isoOf(since)}, bound `
-      + `${MILESTONE_CLOCK_MINUTES} min). The oldest open row is #${oldest.number}, ${oldest.state}; the next move is owed by ${oldest.owes}` };
-}
-
-/**
- * THE READINGS, in a fixed order: the four of #2936, then the two of #2937 and the outcome clock (#3486, which replaced #2970's) WHEN ITS FACT IS GIVEN. An OMITTED fact (`undefined`) is
- * "this caller does not ask", which is silent; `null` is "asked and refused", which is a stated unknown. The two must not share a
- * value, or a gate that never wired the fleet read would log an unknown every tick for a fault nobody can fix from the log.
- * @param facts `claimRefusals` (agent-org#889) is `readClaimRefusals()`'s answer, which `orgHealthTick` reads itself when the caller gives none; `shelvedCircle` (#4401) is `shelvedCircles`' answer over the shelving list and pull requests the tick already read, `null` for a refused read and OMITTED when the caller does not ask; `milestoneClock` (#4231) is the primary milestone's rows and the pull requests that close them, `null` for a refused open-row read and OMITTED when the caller does not ask; `classRepeat` (#4126) is `readClassRepeat()`'s answer, `null` or `{ unreadable }` for a refused read and OMITTED when the caller does not ask; facts `boardTruth` (#4043) is `boardTruthAudit`'s answer over the rows the tick already read, `null` for a refused read and OMITTED when the caller does not ask; `releaseRuns` (#4001) is `readReleaseRuns()`'s answer, `null` for a refused read and OMITTED when the caller does not ask; `releaseFailures` (agent-org#887) is `readReleaseFailures()`'s answer, one entry per repository the org releases, `null` for a repository list that could not be made and OMITTED when the caller does not ask; WHEN GIVEN IT REPLACES `releaseRuns`' reading; `idle` (#3943) is `idleWithOpenRowsReading`'s answer over the rows the tick already read, OMITTED when the caller does not ask; `stateRows` (#3942) is the open rows the tick already read, `null` for a refused read and OMITTED when the caller does not ask; `autoOff` (#3853) is `readAutoOffRefusal()`'s answer, which `orgHealthTick` reads itself when the caller gives none; `teamAccess` (#3634) is `readTeamAccess()`'s answer, OMITTED when the project declares none; `toolAgreement` (#3533) is `readToolAgreement()`'s answer, OMITTED when the caller does not ask; `pools` (#3448) is the API budgets the tick read, `null` when none was; the order-stall reading is the WAKER's and rides `orderStallOrders`
- */
-export function orgHealthReadings(facts: {
-        now: number; lastMergedAt: number | null; lastMergedIn?: string | null; work: { greenPrs: number; claimableRows: number; } | null; redPrs: RedPr[] | null;
-        /** agent-org#1538: the review-gated red PRs and whether each was asked; OMITTED is "does not ask", `null` a refused read */
-        reviewGated?: ReviewGatedPr[] | null;
-        refusals: Record<string, { reason: string; ticks: number; }> | null;
-        drift: { behind: number; ahead: number; dirty: string[]; } | null; primarySince: number | null;
-        fleet?: FleetCaptures | null; waiting?: FleetWaiting | null; copies?: CopyPair[] | null; overdue?: { items: OverdueCandidate[] | null; unread?: string[]; };
-        waits?: { stale: Parameters<typeof staleWaitReading>[0]["stale"]; bare: Parameters<typeof waitWithoutReasonReading>[0]["bare"]; manual: number; } | null;
-        /** agent-org#1418: each declared repository's last whole read; OMITTED is "does not ask" (a poll host stamps nothing, so the live gate asks only on a webhook host) */
-        sweeps?: SweepFact;
-        pools?: PoolReading[] | null; toolAgreement?: { result: ToolAgreement; } | null; nodeStrips?: NodeStripFact | null; teamAccess?: TeamAccessFact; autoOff?: AutoOffFact; stateRows?: Parameters<typeof stateLabelReading>[0]["rows"]; idle?: import("../idle-with-open-rows.ts").IdleRows; shelvedCircle?: ShelvedCircle[] | null; releaseRuns?: ReleaseRuns | null; releaseFailures?: ReleaseFailureRead[] | null; fleetBuildIncident?: FleetBuildIncident[] | null; releaseBehind?: import("../release-behind-main.ts").RepoFact[] | null; boardTruth?: Parameters<typeof boardTruthTable>[0] | null; /** agent-org#1670: the pairs offered this tick when `BOARD_TRUTH_PAIR_FLAG` is on (`orgHealthTick` makes them); OMITTED keeps the set-keyed reading. */ boardTruthOffers?: BoardTruthOffer[] | null;
-        classRepeat?: import("../class-repeat.ts").ClassRepeatFact | null; milestoneClock?: Omit<MilestoneClockFact, "endedAt"> | null;
-        claimRefusals?: ClaimRefusal[] | null;
-        /** agent-org#1218: `readRerunsOn5xx()`'s answer, `null` for an unreadable ledger and OMITTED when the caller does not ask (a default read would put a signal into every tick test, #1073). */
-        rerunsOn5xx?: RerunOn5xx[] | null;
-        /** agent-org#1218: reruns the code host shows (`RerunSeen`), `null` for a refused read and OMITTED when the caller does not ask; read with `rerunsOn5xx`, whose absence makes it unknown. */
-        rerunsSeen?: RerunSeen[] | null;
-        /**
-         * agent-org#1135: `readFlagLedger()`'s answer, `null` for a refused read and OMITTED when the caller does not ask. THE TICK DOES NOT READ IT ITSELF, unlike the copies and the refusal ledger:
-         * a default read of the project's declarations put a signal into 25 tests that assert the exact orders of a tick (the shape of agent-org#1073), so the live gate hands it over (`work-gate.ts`).
-         */
-        flagSwitches?: FlagLedger | null;
-        /** agent-org#1208: the tick record's state file as `readTickRecordState` reads it; OMITTED when the caller does not ask, and handed over by the live gate for the reason `flagSwitches` is. */
-        tickRecord?: TickRecordState;
-        /** agent-org#1208: the tick wall's p50/p95 and the `tick-overran` wakes of the last 24 h (`tickHealthOf`); `null` is a cost file that could not be read, OMITTED is "does not ask". */
-        tickHealth?: TickHealth | null;
-        /** agent-org#1168: the approved-DIRTY readings. `enabled` is `health.approvedDirty`'s decision; OFF gives no reading, so the caller may always pass it. */
-        approvedDirty?: ApprovedDirtyFacts;
-        /** agent-org#1248: the approved-REVIEW_REQUIRED reading. `enabled` is `health.approvedRequired`'s decision; OFF gives no reading, so the caller may always pass it. */
-        approvedRequired?: ApprovedRequiredFacts;
-        /** agent-org#1667: the named classed-OUTSIDE pull requests. `enabled` is `reviews.outsideSessionPr`'s decision; OFF gives no reading, so the caller may always pass it. */
-        sessionPrOutside?: SessionPrOutsideFact;
-    }): Reading[] {
-  const readings = [noMergeReading(facts), redPrReading(facts), refusedRowReading(facts),
-    primaryReading({ now: facts.now, drift: facts.drift, since: facts.primarySince })];
-  if (facts.fleet !== undefined) readings.push(fleetIdleReading({ now: facts.now, fleet: facts.fleet, waiting: facts.waiting ?? null }));
-  if (facts.copies !== undefined) readings.push(copyDriftReading({ pairs: facts.copies }));
-  if (facts.overdue !== undefined) readings.push(overdueReading({ now: facts.now, ...facts.overdue }));
-  if (facts.reviewGated !== undefined) readings.push(reviewGatedUnaskedReading({ now: facts.now, prs: facts.reviewGated }));
-  if (facts.waits !== undefined) {
-    readings.push(staleWaitReading({ now: facts.now, stale: facts.waits?.stale ?? null }),
-      waitWithoutReasonReading({ now: facts.now, bare: facts.waits?.bare ?? null, manual: facts.waits?.manual }));
-  }
-  if (facts.pools !== undefined) readings.push(poolLowReading({ pools: facts.pools }));
-  if (facts.toolAgreement !== undefined) readings.push(toolVersionReading({ agreement: facts.toolAgreement }));
-  if (facts.nodeStrips !== undefined) readings.push(nodeCannotStripReading({ fact: facts.nodeStrips }));
-  if (facts.teamAccess !== undefined) readings.push(teamAccessReading({ access: facts.teamAccess }));
-  if (facts.sweeps !== undefined) readings.push(sweepOverdueReading({ now: facts.now, sweeps: facts.sweeps }));
-  if (facts.autoOff !== undefined) readings.push(autoOffRefusalReading({ now: facts.now, autoOff: facts.autoOff }));
-  if (facts.stateRows !== undefined) readings.push(stateLabelReading({ rows: facts.stateRows, now: facts.now }));
-  if (facts.boardTruth !== undefined) readings.push(...boardTruthReadings({ audit: facts.boardTruth, day: isoOf(facts.now).slice(0, 10), offers: facts.boardTruthOffers }));
-  if (facts.idle !== undefined) readings.push(idleWithOpenRowsSignal({ idle: facts.idle }));
-  if (facts.shelvedCircle !== undefined) readings.push(shelvedCircleReading({ circles: facts.shelvedCircle }));
-  // agent-org#887: the per-repository reading REPLACES the project-only one when the caller asks for it (the gate does); a caller that gives only `releaseRuns` still gets the old reading
-  if (facts.releaseFailures !== undefined) readings.push(...releaseFailureReadings({ failures: facts.releaseFailures }));
-  else if (facts.releaseRuns !== undefined) readings.push(releaseFailedReading({ releaseRuns: facts.releaseRuns }));
-  if (facts.fleetBuildIncident !== undefined) readings.push(fleetBuildMixedReading({ now: facts.now, incident: facts.fleetBuildIncident }));
-  if (facts.releaseBehind !== undefined) readings.push(...releaseBehindReadings({ now: facts.now, behind: facts.releaseBehind }));
-  if (facts.classRepeat !== undefined) readings.push(...classRepeatReadings({ now: facts.now, classRepeat: facts.classRepeat }));
-  if (facts.milestoneClock !== undefined) readings.push(milestoneClockReading({ now: facts.now, fact: facts.milestoneClock === null ? null : { ...facts.milestoneClock, endedAt: facts.lastMergedAt } }));
-  if (facts.claimRefusals !== undefined) readings.push(claimRefusalStormReading({ now: facts.now, refusals: facts.claimRefusals }));
-  if (facts.rerunsOn5xx !== undefined) readings.push(requiredRedOn5xxReading({ now: facts.now, reruns: facts.rerunsOn5xx }));
-  if (facts.rerunsSeen !== undefined) readings.push(manualRerunsReading({ now: facts.now, seen: facts.rerunsSeen, ledger: facts.rerunsOn5xx ?? null }));
-  if (facts.flagSwitches !== undefined) readings.push(flagSwitchReading({ day: isoOf(facts.now).slice(0, 10), ledger: facts.flagSwitches }));
-  if (facts.tickRecord !== undefined) readings.push(tickRecordReading({ now: facts.now, state: facts.tickRecord }));
-  if (facts.tickHealth !== undefined) readings.push(tickWallReading({ day: isoOf(facts.now).slice(0, 10), health: facts.tickHealth }));
-  if (facts.approvedDirty !== undefined) readings.push(...approvedDirtyReadings({ now: facts.now, ...facts.approvedDirty }));
-  if (facts.approvedRequired !== undefined) readings.push(...approvedRequiredReadings({ now: facts.now, ...facts.approvedRequired }));
-  if (facts.sessionPrOutside !== undefined) readings.push(...sessionPrOutsideReadings({ now: facts.now, ...facts.sessionPrOutside }));
-  return readings;
-}
 
 /** What a prompt says about each signal, in the chairman's words where they have them. */
 const REMEDY = (Object.freeze({
@@ -419,75 +187,44 @@ const REMEDY = (Object.freeze({
 /** @returns who is ordered: the signal's first reader if it has one, then `ceo`, who takes every signal */
 const readersOf = (signal: string): string[] => [...(FIRST_READERS[signal] ? [FIRST_READERS[signal]] : []), OFFERED_TO];
 
-/**
- * ONE ORDER PER TRIPPED SIGNAL, to `ceo` (and to the signal's first reader where `FIRST_READERS` names one), the numbers in the prompt. THE PROMPT CARRIES THE OTHER TRIPPED SIGNALS, because a
- * session is delivered one order per tick (`repeating-lines.ts`' reason). An unknown or clear reading emits nothing here.
- */
-export function orgHealthOrders(readings: Reading[]): { session: string; cause: string; subject: string; discriminator: string; prompt: string; causeKey: string; }[] {
-  const tripped = readings.filter((r) => r.status === "tripped" && r.incidentOnly !== true); // agent-org#887: an incident-only reading is raised as an incident and orders no one
-  return tripped.flatMap((r) => readersOf(r.signal).map((session) => {
-    const others = tripped.filter((o) => o !== r).map((o) => o.signal);
-    const when = r.firstTrippedAt ? ` It first tripped at ${isoOf(r.firstTrippedAt)}.` : "";
-    return {
-      session,
-      cause: "org-health",
-      subject: r.signal,
-      discriminator: (r.discriminator as string),
-      prompt: `ORG HEALTH: \`${r.signal}\` HAS TRIPPED. ${r.detail}.${when}\n${REMEDY[r.signal]}\n`
-        + "This is asked because the org fixes what it is told about and does not look (the chairman, 2026-10-01): leave the place "
-        + "better than you found it, and say on #928 what you found and did. It holds for two hours unchanged and stops when the "
-        + `condition clears.${others.length > 0 ? `\nALSO TRIPPED (${others.length}): ${others.join(", ")}.` : ""}`,
-      causeKey: `${session}/org-health/${r.discriminator}`,
-    };
-  }));
-}
-
-/**
- * A tree that holds copy headers but NONE of their originals is an extracted tool, not a product checkout, and there is nothing to
- * compare it against: no reading, which is not "clear" and not "unknown" (a stated unknown here would repeat every tick forever).
- */
-function copiesToCompare(pairs: CopyPair[] | null): CopyPair[] | null | undefined {
-  if (pairs !== null && pairs.length > 0 && pairs.every((pair) => pair.originalText === null)) return undefined;
-  return pairs;
-}
-
 /** agent-org#1670: the state the pair offers read and write: the canary's file, which holds the flag, and `BOARD_TRUTH_PAIRS_FILE`, both in the state directory. */
 export type BoardTruthPairIo = { readCanary: () => string | null; readPairs: () => string | null; writePairs: (text: string) => void; };
-
-/** @returns the IO of a real tick: an absent file is `null`, and a write goes through a rename so a killed tick leaves the old file whole (`realCanaryIo`'s rule). */
-export function realBoardTruthPairIo(): BoardTruthPairIo {
-  const read = (path: string) => (existsSync(path) ? readFileSync(path, "utf8") : null);
-  const pairsPath = () => stateEntryPath(BOARD_TRUTH_PAIRS_FILE);
-  return {
-    readCanary: () => read(stateEntryPath(CANARY_STATE_FILE)),
-    readPairs: () => read(pairsPath()),
-    writePairs: (text) => {
-      const path = pairsPath();
-      mkdirSync(dirname(path), { recursive: true });
-      writeFileSync(`${path}.tmp`, text);
-      renameSync(`${path}.tmp`, path);
-    },
-  };
-}
 
 /** A pair key is the row number then the question name, as `boardTruthPairOffers` builds it (`5577wait-already-true`). */
 const BOARD_TRUTH_PAIR_KEY = /^\d+[a-z][a-z-]*$/;
 
 /**
- * @returns the pairs file as it stands: `{}` when absent. A file that is not an object of pairs, or holds an entry that is not `{offers, lastSeen}` (a whole
- * count of at least 1, a finite clock), THROWS, because a pairs state read wrong would offer every standing pair again, or rewrite a NaN count that offers nothing.
+ * THE WHOLE TICK: say each unknown on stderr, return the orders. NEVER THROWS -- a detector that can crash the gate stops every
+ * order behind it (`repeatingLinesTick`'s rule). Only unknowns are written: a tripped signal's report is its order, and a
+ * line written every tick for a standing condition would be offered by `repeating-lines.ts` as a fault of its own.
+ * THE COPIES ARE READ HERE, from disk, when the caller gives none: they are files of the checkout the tick runs from, so no
+ * caller has them already, and a leaf that reads them keeps `work-gate.ts` out of it. In an extracted tree no original is
+ * found, so the reading is left out rather than stated unknown every tick (`copiesToCompare`).
  */
-function parseBoardTruthPairs(text: string | null): BoardTruthPairs {
-  if (text === null || text.trim() === "") return {};
-  const raw = JSON.parse(text) as unknown;
-  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) throw new Error(`${BOARD_TRUTH_PAIRS_FILE} is not an object of pairs`);
-  for (const [pair, seen] of Object.entries(raw)) {
-    const { offers, lastSeen } = (typeof seen === "object" && seen !== null ? seen : {}) as { offers?: unknown; lastSeen?: unknown; };
-    const wellFormed = BOARD_TRUTH_PAIR_KEY.test(pair) && typeof offers === "number" && Number.isInteger(offers) && offers >= 1
-      && typeof lastSeen === "number" && Number.isFinite(lastSeen);
-    if (!wellFormed) throw new Error(`${BOARD_TRUTH_PAIRS_FILE} entry "${pair}" is not {offers, lastSeen} for a row and question`);
+export function orgHealthTick(facts: Parameters<typeof orgHealthReadings>[0], { log = (line) => process.stderr.write(line), readCopies = () => readDeclaredCopies(), readAutoOff = () => readAutoOffRefusal(), readRefusals = () => readClaimRefusals(), boardTruthIo = realBoardTruthPairIo(), onBoardTruthOffers }: { log?: (line: string) => void; readCopies?: () => CopyPair[] | null; readAutoOff?: () => AutoOffFact; readRefusals?: () => ClaimRefusal[] | null; boardTruthIo?: BoardTruthPairIo; onBoardTruthOffers?: (count: number | null) => void; } = {}) {
+  try {
+    const copies = facts.copies !== undefined ? facts.copies : copiesToCompare(readCopies());
+    const autoOff = facts.autoOff !== undefined ? facts.autoOff : readAutoOff();
+    const claimRefusals = facts.claimRefusals !== undefined ? facts.claimRefusals : readRefusals();
+    const boardTruthOffers = facts.boardTruth === undefined ? undefined : boardTruthPairOffers({ audit: facts.boardTruth, now: facts.now, io: boardTruthIo, log }); // agent-org#1670
+    const readings = orgHealthReadings({ ...facts, autoOff, claimRefusals, ...(copies === undefined ? {} : { copies }), ...(boardTruthOffers === undefined ? {} : { boardTruthOffers }) });
+    for (const r of readings) if (r.status === "unknown") log(`org-health: ${r.signal} UNKNOWN -- ${r.detail}; it is not read as clear.\n`);
+    onBoardTruthOffers?.(boardTruthOfferCount(readings)); // a11ign#5681: the canary's count, handed up and not returned, so the orders stay what they were
+    return orgHealthOrders(readings);
+  } catch (err) {
+    log(`org-health: could not run (${String((err as any)?.message ?? err).split("\n")[0].slice(0, MAX_REASON_CHARS)}) -- no order this tick.\n`);
+    return [];
   }
-  return raw as BoardTruthPairs;
+}
+
+/**
+ * a11ign#5681 (agent-org#1716): THE OFFERS the board truth signal made this tick, for the canary: its tripped readings, one per offer (or one for the set-keyed order).
+ * `null` when the signal was not read at all or any of its readings is unknown -- an unread board is never zero offers.
+ */
+export function boardTruthOfferCount(readings: Reading[]): number | null {
+  const truth = readings.filter((r) => r.signal === SIGNALS.BOARD_TRUTH);
+  if (truth.length === 0 || truth.some((r) => r.status === "unknown")) return null;
+  return truth.filter((r) => r.status === "tripped").length;
 }
 
 /**
@@ -516,37 +253,300 @@ export function boardTruthPairOffers({ audit, now, io, log = (line) => process.s
 }
 
 /**
- * a11ign#5681 (agent-org#1716): THE OFFERS the board truth signal made this tick, for the canary: its tripped readings, one per offer (or one for the set-keyed order).
- * `null` when the signal was not read at all or any of its readings is unknown -- an unread board is never zero offers.
+ * @returns the pairs file as it stands: `{}` when absent. A file that is not an object of pairs, or holds an entry that is not `{offers, lastSeen}` (a whole
+ * count of at least 1, a finite clock), THROWS, because a pairs state read wrong would offer every standing pair again, or rewrite a NaN count that offers nothing.
  */
-export function boardTruthOfferCount(readings: Reading[]): number | null {
-  const truth = readings.filter((r) => r.signal === SIGNALS.BOARD_TRUTH);
-  if (truth.length === 0 || truth.some((r) => r.status === "unknown")) return null;
-  return truth.filter((r) => r.status === "tripped").length;
+function parseBoardTruthPairs(text: string | null): BoardTruthPairs {
+  if (text === null || text.trim() === "") return {};
+  const raw = JSON.parse(text) as unknown;
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) throw new Error(`${BOARD_TRUTH_PAIRS_FILE} is not an object of pairs`);
+  for (const [pair, seen] of Object.entries(raw)) {
+    const { offers, lastSeen } = (typeof seen === "object" && seen !== null ? seen : {}) as { offers?: unknown; lastSeen?: unknown; };
+    const wellFormed = BOARD_TRUTH_PAIR_KEY.test(pair) && typeof offers === "number" && Number.isInteger(offers) && offers >= 1
+      && typeof lastSeen === "number" && Number.isFinite(lastSeen);
+    if (!wellFormed) throw new Error(`${BOARD_TRUTH_PAIRS_FILE} entry "${pair}" is not {offers, lastSeen} for a row and question`);
+  }
+  return raw as BoardTruthPairs;
+}
+
+/** @returns the IO of a real tick: an absent file is `null`, and a write goes through a rename so a killed tick leaves the old file whole (`realCanaryIo`'s rule). */
+export function realBoardTruthPairIo(): BoardTruthPairIo {
+  const read = (path: string) => (existsSync(path) ? readFileSync(path, "utf8") : null);
+  const pairsPath = () => stateEntryPath(BOARD_TRUTH_PAIRS_FILE);
+  return {
+    readCanary: () => read(stateEntryPath(CANARY_STATE_FILE)),
+    readPairs: () => read(pairsPath()),
+    writePairs: (text) => {
+      const path = pairsPath();
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(`${path}.tmp`, text);
+      renameSync(`${path}.tmp`, path);
+    },
+  };
 }
 
 /**
- * THE WHOLE TICK: say each unknown on stderr, return the orders. NEVER THROWS -- a detector that can crash the gate stops every
- * order behind it (`repeatingLinesTick`'s rule). Only unknowns are written: a tripped signal's report is its order, and a
- * line written every tick for a standing condition would be offered by `repeating-lines.ts` as a fault of its own.
- * THE COPIES ARE READ HERE, from disk, when the caller gives none: they are files of the checkout the tick runs from, so no
- * caller has them already, and a leaf that reads them keeps `work-gate.ts` out of it. In an extracted tree no original is
- * found, so the reading is left out rather than stated unknown every tick (`copiesToCompare`).
+ * A tree that holds copy headers but NONE of their originals is an extracted tool, not a product checkout, and there is nothing to
+ * compare it against: no reading, which is not "clear" and not "unknown" (a stated unknown here would repeat every tick forever).
  */
-export function orgHealthTick(facts: Parameters<typeof orgHealthReadings>[0], { log = (line) => process.stderr.write(line), readCopies = () => readDeclaredCopies(), readAutoOff = () => readAutoOffRefusal(), readRefusals = () => readClaimRefusals(), boardTruthIo = realBoardTruthPairIo(), onBoardTruthOffers }: { log?: (line: string) => void; readCopies?: () => CopyPair[] | null; readAutoOff?: () => AutoOffFact; readRefusals?: () => ClaimRefusal[] | null; boardTruthIo?: BoardTruthPairIo; onBoardTruthOffers?: (count: number | null) => void; } = {}) {
-  try {
-    const copies = facts.copies !== undefined ? facts.copies : copiesToCompare(readCopies());
-    const autoOff = facts.autoOff !== undefined ? facts.autoOff : readAutoOff();
-    const claimRefusals = facts.claimRefusals !== undefined ? facts.claimRefusals : readRefusals();
-    const boardTruthOffers = facts.boardTruth === undefined ? undefined : boardTruthPairOffers({ audit: facts.boardTruth, now: facts.now, io: boardTruthIo, log }); // agent-org#1670
-    const readings = orgHealthReadings({ ...facts, autoOff, claimRefusals, ...(copies === undefined ? {} : { copies }), ...(boardTruthOffers === undefined ? {} : { boardTruthOffers }) });
-    for (const r of readings) if (r.status === "unknown") log(`org-health: ${r.signal} UNKNOWN -- ${r.detail}; it is not read as clear.\n`);
-    onBoardTruthOffers?.(boardTruthOfferCount(readings)); // a11ign#5681: the canary's count, handed up and not returned, so the orders stay what they were
-    return orgHealthOrders(readings);
-  } catch (err) {
-    log(`org-health: could not run (${String((err as any)?.message ?? err).split("\n")[0].slice(0, MAX_REASON_CHARS)}) -- no order this tick.\n`);
-    return [];
+function copiesToCompare(pairs: CopyPair[] | null): CopyPair[] | null | undefined {
+  if (pairs !== null && pairs.length > 0 && pairs.every((pair) => pair.originalText === null)) return undefined;
+  return pairs;
+}
+
+/**
+ * ONE ORDER PER TRIPPED SIGNAL, to `ceo` (and to the signal's first reader where `FIRST_READERS` names one), the numbers in the prompt. THE PROMPT CARRIES THE OTHER TRIPPED SIGNALS, because a
+ * session is delivered one order per tick (`repeating-lines.ts`' reason). An unknown or clear reading emits nothing here.
+ */
+export function orgHealthOrders(readings: Reading[]): { session: string; cause: string; subject: string; discriminator: string; prompt: string; causeKey: string; }[] {
+  const tripped = readings.filter((r) => r.status === "tripped" && r.incidentOnly !== true); // agent-org#887: an incident-only reading is raised as an incident and orders no one
+  return tripped.flatMap((r) => readersOf(r.signal).map((session) => {
+    const others = tripped.filter((o) => o !== r).map((o) => o.signal);
+    const when = r.firstTrippedAt ? ` It first tripped at ${isoOf(r.firstTrippedAt)}.` : "";
+    return {
+      session,
+      cause: "org-health",
+      subject: r.signal,
+      discriminator: (r.discriminator as string),
+      prompt: `ORG HEALTH: \`${r.signal}\` HAS TRIPPED. ${r.detail}.${when}\n${REMEDY[r.signal]}\n`
+        + "This is asked because the org fixes what it is told about and does not look (the chairman, 2026-10-01): leave the place "
+        + "better than you found it, and say on #928 what you found and did. It holds for two hours unchanged and stops when the "
+        + `condition clears.${others.length > 0 ? `\nALSO TRIPPED (${others.length}): ${others.join(", ")}.` : ""}`,
+      causeKey: `${session}/org-health/${r.discriminator}`,
+    };
+  }));
+}
+
+/**
+ * THE READINGS, in a fixed order: the four of #2936, then the two of #2937 and the outcome clock (#3486, which replaced #2970's) WHEN ITS FACT IS GIVEN. An OMITTED fact (`undefined`) is
+ * "this caller does not ask", which is silent; `null` is "asked and refused", which is a stated unknown. The two must not share a
+ * value, or a gate that never wired the fleet read would log an unknown every tick for a fault nobody can fix from the log.
+ * @param facts `claimRefusals` (agent-org#889) is `readClaimRefusals()`'s answer, which `orgHealthTick` reads itself when the caller gives none; `shelvedCircle` (#4401) is `shelvedCircles`' answer over the shelving list and pull requests the tick already read, `null` for a refused read and OMITTED when the caller does not ask; `milestoneClock` (#4231) is the primary milestone's rows and the pull requests that close them, `null` for a refused open-row read and OMITTED when the caller does not ask; `classRepeat` (#4126) is `readClassRepeat()`'s answer, `null` or `{ unreadable }` for a refused read and OMITTED when the caller does not ask; facts `boardTruth` (#4043) is `boardTruthAudit`'s answer over the rows the tick already read, `null` for a refused read and OMITTED when the caller does not ask; `releaseRuns` (#4001) is `readReleaseRuns()`'s answer, `null` for a refused read and OMITTED when the caller does not ask; `releaseFailures` (agent-org#887) is `readReleaseFailures()`'s answer, one entry per repository the org releases, `null` for a repository list that could not be made and OMITTED when the caller does not ask; WHEN GIVEN IT REPLACES `releaseRuns`' reading; `idle` (#3943) is `idleWithOpenRowsReading`'s answer over the rows the tick already read, OMITTED when the caller does not ask; `stateRows` (#3942) is the open rows the tick already read, `null` for a refused read and OMITTED when the caller does not ask; `autoOff` (#3853) is `readAutoOffRefusal()`'s answer, which `orgHealthTick` reads itself when the caller gives none; `teamAccess` (#3634) is `readTeamAccess()`'s answer, OMITTED when the project declares none; `toolAgreement` (#3533) is `readToolAgreement()`'s answer, OMITTED when the caller does not ask; `pools` (#3448) is the API budgets the tick read, `null` when none was; the order-stall reading is the WAKER's and rides `orderStallOrders`
+ */
+export function orgHealthReadings(facts: {
+        now: number; lastMergedAt: number | null; lastMergedIn?: string | null; work: { greenPrs: number; claimableRows: number; } | null; redPrs: RedPr[] | null;
+        /** agent-org#1538: the review-gated red PRs and whether each was asked; OMITTED is "does not ask", `null` a refused read */
+        reviewGated?: ReviewGatedPr[] | null;
+        refusals: Record<string, { reason: string; ticks: number; }> | null;
+        drift: { behind: number; ahead: number; dirty: string[]; } | null; primarySince: number | null;
+        fleet?: FleetCaptures | null; waiting?: FleetWaiting | null; copies?: CopyPair[] | null; overdue?: { items: OverdueCandidate[] | null; unread?: string[]; };
+        waits?: { stale: Parameters<typeof staleWaitReading>[0]["stale"]; bare: Parameters<typeof waitWithoutReasonReading>[0]["bare"]; manual: number; } | null;
+        /** agent-org#1418: each declared repository's last whole read; OMITTED is "does not ask" (a poll host stamps nothing, so the live gate asks only on a webhook host) */
+        sweeps?: SweepFact;
+        pools?: PoolReading[] | null; toolAgreement?: { result: ToolAgreement; } | null; nodeStrips?: NodeStripFact | null; teamAccess?: TeamAccessFact; autoOff?: AutoOffFact; stateRows?: Parameters<typeof stateLabelReading>[0]["rows"]; idle?: import("../idle-with-open-rows.ts").IdleRows; shelvedCircle?: ShelvedCircle[] | null; releaseRuns?: ReleaseRuns | null; releaseFailures?: ReleaseFailureRead[] | null; fleetBuildIncident?: FleetBuildIncident[] | null; releaseBehind?: import("../release-behind-main.ts").RepoFact[] | null; boardTruth?: Parameters<typeof boardTruthTable>[0] | null; /** agent-org#1670: the pairs offered this tick when `BOARD_TRUTH_PAIR_FLAG` is on (`orgHealthTick` makes them); OMITTED keeps the set-keyed reading. */ boardTruthOffers?: BoardTruthOffer[] | null;
+        classRepeat?: import("../class-repeat.ts").ClassRepeatFact | null; milestoneClock?: Omit<MilestoneClockFact, "endedAt"> | null;
+        claimRefusals?: ClaimRefusal[] | null;
+        /** agent-org#1218: `readRerunsOn5xx()`'s answer, `null` for an unreadable ledger and OMITTED when the caller does not ask (a default read would put a signal into every tick test, #1073). */
+        rerunsOn5xx?: RerunOn5xx[] | null;
+        /** agent-org#1218: reruns the code host shows (`RerunSeen`), `null` for a refused read and OMITTED when the caller does not ask; read with `rerunsOn5xx`, whose absence makes it unknown. */
+        rerunsSeen?: RerunSeen[] | null;
+        /**
+         * agent-org#1135: `readFlagLedger()`'s answer, `null` for a refused read and OMITTED when the caller does not ask. THE TICK DOES NOT READ IT ITSELF, unlike the copies and the refusal ledger:
+         * a default read of the project's declarations put a signal into 25 tests that assert the exact orders of a tick (the shape of agent-org#1073), so the live gate hands it over (`work-gate.ts`).
+         */
+        flagSwitches?: FlagLedger | null;
+        /** agent-org#1208: the tick record's state file as `readTickRecordState` reads it; OMITTED when the caller does not ask, and handed over by the live gate for the reason `flagSwitches` is. */
+        tickRecord?: TickRecordState;
+        /** agent-org#1208: the tick wall's p50/p95 and the `tick-overran` wakes of the last 24 h (`tickHealthOf`); `null` is a cost file that could not be read, OMITTED is "does not ask". */
+        tickHealth?: TickHealth | null;
+        /** agent-org#1168: the approved-DIRTY readings. `enabled` is `health.approvedDirty`'s decision; OFF gives no reading, so the caller may always pass it. */
+        approvedDirty?: ApprovedDirtyFacts;
+        /** agent-org#1248: the approved-REVIEW_REQUIRED reading. `enabled` is `health.approvedRequired`'s decision; OFF gives no reading, so the caller may always pass it. */
+        approvedRequired?: ApprovedRequiredFacts;
+        /** agent-org#1667: the named classed-OUTSIDE pull requests. `enabled` is `reviews.outsideSessionPr`'s decision; OFF gives no reading, so the caller may always pass it. */
+        sessionPrOutside?: SessionPrOutsideFact;
+    }): Reading[] {
+  const readings = [noMergeReading(facts), redPrReading(facts), refusedRowReading(facts),
+    primaryReading({ now: facts.now, drift: facts.drift, since: facts.primarySince })];
+  if (facts.fleet !== undefined) readings.push(fleetIdleReading({ now: facts.now, fleet: facts.fleet, waiting: facts.waiting ?? null }));
+  if (facts.copies !== undefined) readings.push(copyDriftReading({ pairs: facts.copies }));
+  if (facts.overdue !== undefined) readings.push(overdueReading({ now: facts.now, ...facts.overdue }));
+  if (facts.reviewGated !== undefined) readings.push(reviewGatedUnaskedReading({ now: facts.now, prs: facts.reviewGated }));
+  if (facts.waits !== undefined) {
+    readings.push(staleWaitReading({ now: facts.now, stale: facts.waits?.stale ?? null }),
+      waitWithoutReasonReading({ now: facts.now, bare: facts.waits?.bare ?? null, manual: facts.waits?.manual }));
   }
+  if (facts.pools !== undefined) readings.push(poolLowReading({ pools: facts.pools }));
+  if (facts.toolAgreement !== undefined) readings.push(toolVersionReading({ agreement: facts.toolAgreement }));
+  if (facts.nodeStrips !== undefined) readings.push(nodeCannotStripReading({ fact: facts.nodeStrips }));
+  if (facts.teamAccess !== undefined) readings.push(teamAccessReading({ access: facts.teamAccess }));
+  if (facts.sweeps !== undefined) readings.push(sweepOverdueReading({ now: facts.now, sweeps: facts.sweeps }));
+  if (facts.autoOff !== undefined) readings.push(autoOffRefusalReading({ now: facts.now, autoOff: facts.autoOff }));
+  if (facts.stateRows !== undefined) readings.push(stateLabelReading({ rows: facts.stateRows, now: facts.now }));
+  if (facts.boardTruth !== undefined) readings.push(...boardTruthReadings({ audit: facts.boardTruth, day: isoOf(facts.now).slice(0, 10), offers: facts.boardTruthOffers }));
+  if (facts.idle !== undefined) readings.push(idleWithOpenRowsSignal({ idle: facts.idle }));
+  if (facts.shelvedCircle !== undefined) readings.push(shelvedCircleReading({ circles: facts.shelvedCircle }));
+  // agent-org#887: the per-repository reading REPLACES the project-only one when the caller asks for it (the gate does); a caller that gives only `releaseRuns` still gets the old reading
+  if (facts.releaseFailures !== undefined) readings.push(...releaseFailureReadings({ failures: facts.releaseFailures }));
+  else if (facts.releaseRuns !== undefined) readings.push(releaseFailedReading({ releaseRuns: facts.releaseRuns }));
+  if (facts.fleetBuildIncident !== undefined) readings.push(fleetBuildMixedReading({ now: facts.now, incident: facts.fleetBuildIncident }));
+  if (facts.releaseBehind !== undefined) readings.push(...releaseBehindReadings({ now: facts.now, behind: facts.releaseBehind }));
+  if (facts.classRepeat !== undefined) readings.push(...classRepeatReadings({ now: facts.now, classRepeat: facts.classRepeat }));
+  if (facts.milestoneClock !== undefined) readings.push(milestoneClockReading({ now: facts.now, fact: facts.milestoneClock === null ? null : { ...facts.milestoneClock, endedAt: facts.lastMergedAt } }));
+  if (facts.claimRefusals !== undefined) readings.push(claimRefusalStormReading({ now: facts.now, refusals: facts.claimRefusals }));
+  if (facts.rerunsOn5xx !== undefined) readings.push(requiredRedOn5xxReading({ now: facts.now, reruns: facts.rerunsOn5xx }));
+  if (facts.rerunsSeen !== undefined) readings.push(manualRerunsReading({ now: facts.now, seen: facts.rerunsSeen, ledger: facts.rerunsOn5xx ?? null }));
+  if (facts.flagSwitches !== undefined) readings.push(flagSwitchReading({ day: isoOf(facts.now).slice(0, 10), ledger: facts.flagSwitches }));
+  if (facts.tickRecord !== undefined) readings.push(tickRecordReading({ now: facts.now, state: facts.tickRecord }));
+  if (facts.tickHealth !== undefined) readings.push(tickWallReading({ day: isoOf(facts.now).slice(0, 10), health: facts.tickHealth }));
+  if (facts.approvedDirty !== undefined) readings.push(...approvedDirtyReadings({ now: facts.now, ...facts.approvedDirty }));
+  if (facts.approvedRequired !== undefined) readings.push(...approvedRequiredReadings({ now: facts.now, ...facts.approvedRequired }));
+  if (facts.sessionPrOutside !== undefined) readings.push(...sessionPrOutsideReadings({ now: facts.now, ...facts.sessionPrOutside }));
+  return readings;
+}
+
+/**
+ * SIGNAL 22 (#4405, the chairman's ruling): THE FLEET HAS STAYED ON MIXED WINDOWS BUILDS FOR `FLEET_BUILD_MIXED_HOURS`. An OPEN incident issue IS the stopped line: `fleet-watch` files it on the
+ * first mismatch, and it is closed only when the fleet reads one build, so an open one over the bound is a fleet that did not move forward. `incident` is {@link readFleetBuildIncidents}' answer,
+ * `null` for a refused read, which is unknown and NEVER clear. An incident with no creation time makes the answer unknown unless another trips, as the sibling readings do.
+ */
+export function fleetBuildMixedReading({ now, incident }: { now: number; incident: FleetBuildIncident[] | null; }): Reading {
+  const signal = SIGNALS.FLEET_BUILD_MIXED;
+  if (incident === null) return unknown(signal, "the open incident issues could not be read, so whether the fleet is on one Windows build is not known");
+  if (incident.length === 0) return clear(signal);
+  const dated = incident.map((issue) => ({ issue, openedAt: Date.parse(issue.createdAt) }));
+  const over = dated.filter(({ openedAt }) => Number.isFinite(openedAt) && now - openedAt >= FLEET_BUILD_MIXED_HOURS * MS_PER_HOUR).sort((a, b) => a.openedAt - b.openedAt);
+  if (over.length === 0) {
+    const undated = dated.filter(({ openedAt }) => !Number.isFinite(openedAt));
+    return undated.length === 0 ? clear(signal)
+      : unknown(signal, `${undated.length} open incident(s) carry no creation time, so how long the fleet has been mixed is not known`);
+  }
+  const oldest = over[0];
+  const named = over.slice(0, MAX_NAMED).map(({ issue, openedAt }) => `#${issue.number} (${boxesBehindOf(issue.title)}, open ${ageText(openedAt, now)})`);
+  const more = over.length > MAX_NAMED ? `, and ${over.length - MAX_NAMED} more` : "";
+  return { signal, status: "tripped", firstTrippedAt: oldest.openedAt + FLEET_BUILD_MIXED_HOURS * MS_PER_HOUR,
+    discriminator: `${signal}@${oldest.issue.number}`,
+    detail: `${over.length} build incident(s) have stood open over ${FLEET_BUILD_MIXED_HOURS} h with the fleet still on mixed Windows builds: ${named.join("; ")}${more}` };
+}
+
+/**
+ * SIGNAL 21 (#4128, class fix for a11ign/a11ign#4084): A DORA REPOSITORY'S `main` HOLDS A SHIPPED-PATH COMMIT THAT NO RELEASE CARRIES, AND THE OLDEST IS OVER 24 HOURS OLD. Beside
+ * `release-run-failed` (signal 18), which sees a release that ran and failed; this sees one that never started. ONE READING PER TRIPPED REPOSITORY, each with its own discriminator
+ * (`release-behind-main@<repo>@<oldest sha>`), so a later commit does not re-raise it and one repository's order does not re-key another's. The verdicts are `release-behind-main.ts`'s.
+ * A repository whose read was refused is UNKNOWN, never clear, and its being unknown does not hide another's trip: a trip and the unknowns are both returned.
+ */
+export function releaseBehindReadings({ now, behind }: { now: number; behind: import("../release-behind-main.ts").RepoFact[] | null; }): Reading[] {
+  const signal = SIGNALS.RELEASE_BEHIND_MAIN;
+  if (behind === null) return [unknown(signal, "the dora repositories could not be listed, so no repository is known to be level with its releases")];
+  const verdicts = behind.map((fact) => repoVerdict(fact, now));
+  const tripped = verdicts.flatMap((v) => (v.verdict === "tripped"
+    ? [{ signal, status: ("tripped" as const), firstTrippedAt: v.firstTrippedAt, discriminator: `${signal}@${v.discriminator}`, detail: v.detail }] : []));
+  const unread = verdicts.filter((v) => v.verdict === "unknown");
+  const unreadReading = unread.length === 0 ? [] : [unknown(signal, `${unread.map((v) => v.detail).join("; ")}, so those repositories are not known to be level with their releases`)];
+  return tripped.length === 0 && unread.length === 0 ? [{ ...clear(signal), detail: verdicts.map((v) => v.detail).join("; ") }] : [...tripped, ...unreadReading];
+}
+
+/**
+ * SIGNAL 20 (#4126, child B of #4122): A SECOND CLOSED ROW UNDER ONE `class:<id>` LABEL, WHICH MEANS THE CLASS'S GUARD FAILED. One reading PER CLASS, so each class has its own
+ * discriminator and a class whose offer lapses cannot re-key another's. THE DISCRIMINATOR IS THE CLASS AND ITS NEWEST ROW (`class-repeat/<id>@<number>`): the same newest row is the
+ * same order, and a THIRD row is a new newest row and a new offer. A closed row stays closed, so the condition never clears on its own and an order for it would be re-sent every
+ * two hours; it is therefore TRIPPED only while the newest instance closed within `CLASS_REPEAT_WINDOW_MS` (see there), and is `clear` after, which is what makes it one offer.
+ *
+ * WHAT IT WILL NOT DO. A label naming no class in the index is `unknown class`, reported by name and in no way a class (a typo must not invent a repeat, and must not hide one: the row
+ * stays unread until relabelled). A refused read of the labels or the file is `unknown`, never "no repeats". An OPEN row is not an instance (`readClassRepeat` lists closed rows only).
+ * The detail ends with the instance counts of every class read, so "which class has the most" is printed beside the offer.
+ */
+export function classRepeatReadings({ now, classRepeat }: { now: number; classRepeat: import("../class-repeat.ts").ClassRepeatFact | null; }): Reading[] {
+  const signal = SIGNALS.CLASS_REPEAT;
+  if (classRepeat === null) return [unknown(signal, "the closed rows labelled class:<id> could not be read, so no class is known to be free of a repeat")];
+  if ("unreadable" in classRepeat) return [unknown(signal, `${classRepeat.unreadable}, so no class is known to be free of a repeat`)];
+  const ledger = classRepeat.ledger;
+  const groups = groupByClass(classRepeat.index, classRepeat.rows, Array.isArray(ledger) ? ledger : []);
+  const ledgerGap = ledger === undefined || Array.isArray(ledger) ? [] : [unknown(signal, `${ledger.unreadable}, so no event kind is known to be free of a repeat`)];
+  const undated = groups.flatMap((g) => g.rows).filter((row) => row.closedAt === null);
+  if (undated.length > 0) return [unknown(signal, `closed row(s) ${[...new Set(undated.map((r) => `#${r.number}`))].join(", ")} carry a class label and no close time, so their order cannot be read`), ...ledgerGap];
+  const strangers = groups.filter((g) => g.entry === null);
+  const fresh = groups.filter((g) => g.entry !== null && occurrencesOf(g) >= 2 && now - (newestOccurrence(g).at as number) <= CLASS_REPEAT_WINDOW_MS);
+  const covered = fresh.filter((g) => rowCovering(classRepeat, g) !== null);
+  const tripped = fresh.filter((g) => !covered.includes(g));
+  const counts = classCountsText(groups);
+  const strangerText = strangers.map((g) => `\`${CLASS_LABEL_PREFIX}${g.id}\` on ${rowsText(g.rows)}`).join("; ");
+  const unknownClass = `unknown class (in no way a class, tripping nothing): ${strangerText} (not in ${FAILURE_CLASSES_PATH}: fix the label or add the class)`;
+  const beside = [counts, ...(strangers.length > 0 ? [unknownClass] : [])].join("; ");
+  if (tripped.length > 0) return [...tripped.map((g) => classRepeatTripped(signal, g, beside, classRepeat.filings?.[g.id])), ...ledgerGap];
+  if (strangers.length > 0) return [unknown(signal, unknownClass), ...ledgerGap];
+  if (covered.length > 0) return [{ ...clear(signal), detail: covered.map((g) => `class \`${g.id}\` repeated and was filed as ${rowCovering(classRepeat, g)}`).join("; ") }, ...ledgerGap];
+  return [clear(signal), ...ledgerGap];
+}
+
+/** The row a repeating group's class was already filed as, when that row covers the group's NEWEST occurrence (a later occurrence is a new offer, not covered); else `null`. */
+function rowCovering(classRepeat: { filings?: Record<string, import("../class-repeat.ts").Filing> }, group: import("../class-repeat.ts").ClassGroup): string | null {
+  const filing = classRepeat.filings?.[group.id];
+  return filing !== undefined && "filed" in filing && filing.covers === newestOccurrence(group).key ? filing.filed : null;
+}
+
+/** @returns every class read with its instance count, the most first */
+function classCountsText(groups: import("../class-repeat.ts").ClassGroup[]): string {
+  const counted = groups.filter((g) => g.entry !== null).sort((a, b) => occurrencesOf(b) - occurrencesOf(a) || a.id.localeCompare(b.id));
+  return `instances per class, most first: ${counted.map((g) => `${g.id} ${occurrencesOf(g)}`).join(", ")}`;
+}
+
+function classRepeatTripped(signal: string, group: import("../class-repeat.ts").ClassGroup, beside: string, filing?: import("../class-repeat.ts").Filing): Reading {
+  const entry = (group.entry as import("../class-repeat.ts").FailureClass);
+  const guard = entry.guard ?? `NONE IN FORCE (${entry.guardNote ?? "the index says nothing more"}), so the first thing to fix is that there is no guard`;
+  const { at, key } = newestOccurrence(group);
+  return { signal, status: "tripped", firstTrippedAt: at, discriminator: `${signal}/${group.id}@${key}`,
+    detail: `THE GUARD FAILED: class \`${group.id}\` (${entry.name}) has ${occurrencesText(group)}, and a second occurrence under one class is a repeat. `
+      + `Its guard: ${guard}. ${filingText(filing)}${beside}` };
+}
+
+/** What the class row said about this offer: it was refused (and why, so `ceo` knows nothing was filed), or it exists for an EARLIER occurrence. Empty when nothing was tried. */
+function filingText(filing: import("../class-repeat.ts").Filing | undefined): string {
+  if (filing === undefined) return "";
+  return "refused" in filing
+    ? `THE CLASS ROW WAS NOT FILED: \`row-file\` refused (${filing.refused}), so nobody has it. `
+    : `A class row, ${filing.filed}, was filed for an earlier occurrence and does not cover this one. `;
+}
+
+/** @returns what the group holds: its closed rows, and its failure-ledger refs when it has any */
+function occurrencesText(group: import("../class-repeat.ts").ClassGroup): string {
+  if (group.events.length === 0) return `${group.rows.length} closed rows, ${rowsText(group.rows)}, newest first`;
+  const rows = group.rows.length === 0 ? "" : `${group.rows.length} closed rows ${rowsText(group.rows)}, newest first; `;
+  return `${occurrencesOf(group)} occurrences (${rows}${group.events.length} failure-ledger refs: ${group.events.join(", ")})`;
+}
+
+/**
+ * SIGNAL: THE PRIMARY MILESTONE HAS OPEN ROWS AND NOTHING CLAIMED OR IN A PULL REQUEST FOR `MILESTONE_CLOCK_MINUTES` (#4231). The outcome clock runs on open PRs and CLAIMED
+ * rows, so a milestone whose rows are all unclaimed, parked or date-held had no clock at all: v3 sat that way for hours on 2026-10-08 and the chairman found it. THIS ONE
+ * CLOCKS THE MILESTONE AND NOT AN ITEM, and names the oldest open row with its state and whose move it is: the oldest that is not an `epic`, and the oldest epic only when every open row is one (product-manager's ruling on #4231).
+ *
+ * THE CLOCK STARTS AT THE LATER OF the last claim or pull request ending (`endedAt`) and the milestone's newest row opening: a row filed ten minutes ago has not been idle.
+ * EACH REFUSED READ IS TESTED ONLY WHEN IT COULD MATTER, as `noMergeReading` tests its gap first: a start that has not reached the bound is clear whatever the pull-request
+ * read says, so a refusal cannot turn a healthy tick into an unknown. Past it, an unread `endedAt` or an unread pull-request list is UNKNOWN: either could be what restarts it.
+ *
+ * NO PRIMARY MILESTONE IS CLEAR AND SAYS SO, and so is a primary milestone with no open row (nothing to alarm about). TWO marked primary is UNKNOWN: the rule is one at a time,
+ * and a clock that picked one would be answering for `ceo`. THE KEY IS THE MILESTONE AND THE NAMED ROW, so a changed named row re-asks and a later tick naming the same one does not.
+ *
+ * @param input `fact` is `null` for an open-row list that was not read
+ */
+export function milestoneClockReading({ now, fact }: { now: number; fact: MilestoneClockFact | null; }): Reading {
+  const signal = SIGNALS.MILESTONE_CLOCK;
+  if (fact === null) return unknown(signal, "the open rows could not be read, so the primary milestone's rows are not known");
+  if (fact.primaries.length > 1) {
+    return unknown(signal, `milestones ${fact.primaries.map((m) => m.number).join(" and ")} are all marked \`Primary: yes\`: the rule is one at a time, so the clock does not choose`);
+  }
+  const [primary] = fact.primaries;
+  if (primary === undefined) {
+    return { signal, status: "clear", detail: "no open row belongs to a milestone marked `Primary: yes` (none is marked, or the marked one has no open row)" };
+  }
+  if (fact.rows.length === 0) return { signal, status: "clear", detail: `milestone ${primary.number} has no open row` };
+  if (fact.rows.some((r) => r.claimed)) return clear(signal);
+  if (fact.rows.some((r) => r.createdAt === null)) return unknown(signal, `a row of milestone ${primary.number} carries no creation time, so when it opened is not known`);
+  const rowsOpened = Math.max(...fact.rows.map((r) => (r.createdAt as number)));
+  const bound = MILESTONE_CLOCK_MINUTES * MS_PER_MINUTE;
+  if (now - rowsOpened < bound) return clear(signal);
+  if (fact.endedAt === null) return unknown(signal, `milestone ${primary.number} has been unclaimed since its newest row opened, but when the last claim or pull request ended was not read`);
+  const since = Math.max(rowsOpened, fact.endedAt);
+  if (now - since < bound) return clear(signal);
+  if (fact.prsClose === null) return unknown(signal, `milestone ${primary.number} looks idle, but the open pull requests could not be read`);
+  const owned = new Set(fact.rows.map((r) => r.number));
+  if (fact.prsClose.some((n) => owned.has(n))) return clear(signal);
+  const byAge = [...fact.rows].sort((a, b) => (a.createdAt as number) - (b.createdAt as number) || a.number - b.number);
+  const oldest = byAge.find((row) => row.epic !== true) ?? byAge[0]; // an epic is a container, not the next move: named only when every open row is one
+  const tripAt = since + bound;
+  return { signal, status: "tripped", firstTrippedAt: tripAt, discriminator: `${signal}/${primary.number}@${oldest.number}`,
+    detail: `milestone ${primary.number} (${primary.title}) has ${fact.rows.length} open row(s) and none is claimed or in a pull request for ${ageText(since, now)} (since ${isoOf(since)}, bound `
+      + `${MILESTONE_CLOCK_MINUTES} min). The oldest open row is #${oldest.number}, ${oldest.state}; the next move is owed by ${oldest.owes}` };
 }
 export const STANDARD_MACHINERY_SIGNALS: readonly string[] = Object.freeze(Object.values(MACHINERY_SIGNALS));
 /** The signals no source in this tool reads yet: recorded as `null` every tick, so a change that names one is told it is UNKNOWN and not that it passed. */

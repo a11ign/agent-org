@@ -19,61 +19,8 @@ export type ActionDeps = Readonly<{ board: BoardClient }>;
 
 const refused = (text: string): ToolAnswer => ({ text, isError: true });
 
-/** The run of `key` as a queue answer has it after an action: its phase and the card's status, or that it left the board. PURE. */
-function phaseAfter(queue: unknown, key: string): string {
-  const read = queue as QueueRead | null;
-  if (read === null || !Array.isArray(read?.entries)) return "";
-  const entry = entryOf(read, key);
-  return entry === undefined ? `; ${key} is no longer on the board` : `; ${key} is now ${entry.phase} (${runStatus(entry, read.entries)})`;
-}
-
-/** A run action the page's button sends: `POST /api/queue/<key>/<verb>`, answered with the run's phase after it. */
-async function runAction(deps: ActionDeps, key: string, verb: string, done: string): Promise<ToolAnswer> {
-  const queue = await deps.board.send(`/api/queue/${encodeURIComponent(key)}/${verb}`, {});
-  return { text: `${done} ${key}${phaseAfter(queue, key)}` };
-}
-
-/** `answer_session_ask(key, result, ask?)`: post what the session saw for the run's ask; the ask defaults to the one the board lists for the key. */
-async function answerSessionAsk(deps: ActionDeps, args: Args): Promise<ToolAnswer> {
-  const key = keyArg(args);
-  const result = textArg(args, "result");
-  let ask = optionalText(args, "ask");
-  if (ask === undefined) {
-    const listed = (await readAsks(deps.board)).asks.filter((each) => each.key === key);
-    if (listed.length === 0) return refused(`refused: the board lists no session ask for ${key}: needs_attention lists the open ones`);
-    if (listed.length > 1) return refused(`refused: ${key} has ${listed.length} session asks, so name the one you answer as ask: ${listed.map((each) => JSON.stringify(each.ask)).join(" or ")}`);
-    ask = listed[0].ask;
-  }
-  await deps.board.send(`/api/session-asks/${encodeURIComponent(key)}/answer`, { ask, result });
-  return { text: `answered ${key}'s session ask "${oneLine(ask, 120)}": the board wakes the run with the result` };
-}
-
-/** The model and effort to queue on: each as named, else the person's saved choice, which is read only when one is not named. */
-async function choiceFor(deps: ActionDeps, named: Readonly<{ model?: string; effort?: string }>): Promise<Readonly<{ model: string; effort: string }>> {
-  if (named.model !== undefined && named.effort !== undefined) return { model: named.model, effort: named.effort };
-  const saved = (await readConfig(deps.board)).choice;
-  return { model: named.model ?? saved.model, effort: named.effort ?? saved.effort };
-}
-
-/** `queue(keys, model?, effort?, plan?)`: queue tickets as the page's Queue does, on the person's saved choice unless named. */
-async function queueTickets(deps: ActionDeps, args: Args): Promise<ToolAnswer> {
-  const keys = keysArg(args);
-  const choice = await choiceFor(deps, { model: optionalText(args, "model"), effort: optionalText(args, "effort") });
-  const plan = optionalFlag(args, "plan") ?? true;
-  const queue = await deps.board.send("/api/queue", { keys, model: choice.model, effort: choice.effort, plan });
-  return { text: `queued ${keys.join(", ")} on ${choice.model} at ${choice.effort} effort${plan ? ", planned first where unplanned" : ""}${keys.map((key) => phaseAfter(queue, key)).join("")}` };
-}
-
-/** `remove(key, confirm)`: take a run off the queue; refused while its ticket has an open pull request, which remove would leave with no run to answer it. */
-async function remove(deps: ActionDeps, args: Args): Promise<ToolAnswer> {
-  const key = keyArg(args);
-  const unconfirmed = confirmRefusal(args, `removing ${key}`);
-  if (unconfirmed !== null) return unconfirmed;
-  const { entry } = await readEntry(deps.board, key);
-  const open = openPulls(entry);
-  if (open.length > 0) return refused(`refused: ${key} has an open pull request (${open.map(({ url }) => pullLabel(url)).join(", ")}), and removing the run would leave it with nothing to answer it: close or merge it first, or stop the run`);
-  return runAction(deps, key, "remove", "removed");
-}
+/** `pause(confirm)`: the board starts no new run while it holds. */
+const pauseBoard = (deps: ActionDeps): Promise<ToolAnswer> => sendPaused(deps, { paused: true }, (queued) => `paused the board: it starts no new run; ${queued} queued`);
 
 /** Send the board's pause as `body` says, and answer `said` of how many runs are queued after it. */
 async function sendPaused(deps: ActionDeps, body: Readonly<{ paused: boolean }>, said: (queued: number) => string): Promise<ToolAnswer> {
@@ -81,26 +28,8 @@ async function sendPaused(deps: ActionDeps, body: Readonly<{ paused: boolean }>,
   return { text: said(queue.entries?.filter(({ phase }) => phase === "queued").length ?? 0) };
 }
 
-/** `pause(confirm)`: the board starts no new run while it holds. */
-const pauseBoard = (deps: ActionDeps): Promise<ToolAnswer> => sendPaused(deps, { paused: true }, (queued) => `paused the board: it starts no new run; ${queued} queued`);
-
 /** `unpause()`: the board starts queued runs again. */
 const unpauseBoard = (deps: ActionDeps): Promise<ToolAnswer> => sendPaused(deps, { paused: false }, (queued) => `unpaused the board: it starts queued runs again; ${queued} queued`);
-
-/** `add_decision(key, text, who?)`: append a person's decision to the ticket's Decisions through the board's tracker, so it is recorded in the ticket first; the same decision twice in a row is written once. */
-async function addDecision(deps: ActionDeps, args: Args): Promise<ToolAnswer> {
-  const key = keyArg(args);
-  const text = textArg(args, "text");
-  const who = optionalText(args, "who");
-  const written = (await deps.board.send(`/api/queue/${encodeURIComponent(key)}/decision`, { text, ...(who === undefined ? {} : { who }) })) as Partial<DecisionWritten>;
-  const under = written.heading === undefined ? "" : ` under "${written.heading}"`;
-  return { text: written.added === false ? `${key}'s Decisions already end with that decision${under}: nothing was written again` : `recorded the decision in ${key}'s Decisions${under}` };
-}
-
-/** An action whose every failure is the board's own sentence, answered as a refusal. */
-export function actionTool(spec: Omit<Tool, "call">, run: (args: Args) => Promise<ToolAnswer>): Tool {
-  return { ...spec, call: (args) => answerOrRefusal(() => run(args)) };
-}
 
 /** MCP's hints for a tool that changes the board's state but stops and removes nothing. */
 export const CHANGES = { readOnlyHint: false, destructiveHint: false, openWorldHint: false } as const;
@@ -143,4 +72,75 @@ export function actionTools(deps: ActionDeps): Tool[] {
       description: "Append a person's decision to the ticket's Decisions section through the board's tracker, so it is recorded in the ticket before anything acts on it. Needs no run on the board; "
         + "a run whose pull requests are open is started on a round that answers it. Then retry or respond to act on it." }, (args) => addDecision(deps, args)),
   ];
+}
+
+/** An action whose every failure is the board's own sentence, answered as a refusal. */
+export function actionTool(spec: Omit<Tool, "call">, run: (args: Args) => Promise<ToolAnswer>): Tool {
+  return { ...spec, call: (args) => answerOrRefusal(() => run(args)) };
+}
+
+/** `add_decision(key, text, who?)`: append a person's decision to the ticket's Decisions through the board's tracker, so it is recorded in the ticket first; the same decision twice in a row is written once. */
+async function addDecision(deps: ActionDeps, args: Args): Promise<ToolAnswer> {
+  const key = keyArg(args);
+  const text = textArg(args, "text");
+  const who = optionalText(args, "who");
+  const written = (await deps.board.send(`/api/queue/${encodeURIComponent(key)}/decision`, { text, ...(who === undefined ? {} : { who }) })) as Partial<DecisionWritten>;
+  const under = written.heading === undefined ? "" : ` under "${written.heading}"`;
+  return { text: written.added === false ? `${key}'s Decisions already end with that decision${under}: nothing was written again` : `recorded the decision in ${key}'s Decisions${under}` };
+}
+
+/** A run action the page's button sends: `POST /api/queue/<key>/<verb>`, answered with the run's phase after it. */
+async function runAction(deps: ActionDeps, key: string, verb: string, done: string): Promise<ToolAnswer> {
+  const queue = await deps.board.send(`/api/queue/${encodeURIComponent(key)}/${verb}`, {});
+  return { text: `${done} ${key}${phaseAfter(queue, key)}` };
+}
+
+/** The run of `key` as a queue answer has it after an action: its phase and the card's status, or that it left the board. PURE. */
+function phaseAfter(queue: unknown, key: string): string {
+  const read = queue as QueueRead | null;
+  if (read === null || !Array.isArray(read?.entries)) return "";
+  const entry = entryOf(read, key);
+  return entry === undefined ? `; ${key} is no longer on the board` : `; ${key} is now ${entry.phase} (${runStatus(entry, read.entries)})`;
+}
+
+/** `remove(key, confirm)`: take a run off the queue; refused while its ticket has an open pull request, which remove would leave with no run to answer it. */
+async function remove(deps: ActionDeps, args: Args): Promise<ToolAnswer> {
+  const key = keyArg(args);
+  const unconfirmed = confirmRefusal(args, `removing ${key}`);
+  if (unconfirmed !== null) return unconfirmed;
+  const { entry } = await readEntry(deps.board, key);
+  const open = openPulls(entry);
+  if (open.length > 0) return refused(`refused: ${key} has an open pull request (${open.map(({ url }) => pullLabel(url)).join(", ")}), and removing the run would leave it with nothing to answer it: close or merge it first, or stop the run`);
+  return runAction(deps, key, "remove", "removed");
+}
+
+/** `queue(keys, model?, effort?, plan?)`: queue tickets as the page's Queue does, on the person's saved choice unless named. */
+async function queueTickets(deps: ActionDeps, args: Args): Promise<ToolAnswer> {
+  const keys = keysArg(args);
+  const choice = await choiceFor(deps, { model: optionalText(args, "model"), effort: optionalText(args, "effort") });
+  const plan = optionalFlag(args, "plan") ?? true;
+  const queue = await deps.board.send("/api/queue", { keys, model: choice.model, effort: choice.effort, plan });
+  return { text: `queued ${keys.join(", ")} on ${choice.model} at ${choice.effort} effort${plan ? ", planned first where unplanned" : ""}${keys.map((key) => phaseAfter(queue, key)).join("")}` };
+}
+
+/** The model and effort to queue on: each as named, else the person's saved choice, which is read only when one is not named. */
+async function choiceFor(deps: ActionDeps, named: Readonly<{ model?: string; effort?: string }>): Promise<Readonly<{ model: string; effort: string }>> {
+  if (named.model !== undefined && named.effort !== undefined) return { model: named.model, effort: named.effort };
+  const saved = (await readConfig(deps.board)).choice;
+  return { model: named.model ?? saved.model, effort: named.effort ?? saved.effort };
+}
+
+/** `answer_session_ask(key, result, ask?)`: post what the session saw for the run's ask; the ask defaults to the one the board lists for the key. */
+async function answerSessionAsk(deps: ActionDeps, args: Args): Promise<ToolAnswer> {
+  const key = keyArg(args);
+  const result = textArg(args, "result");
+  let ask = optionalText(args, "ask");
+  if (ask === undefined) {
+    const listed = (await readAsks(deps.board)).asks.filter((each) => each.key === key);
+    if (listed.length === 0) return refused(`refused: the board lists no session ask for ${key}: needs_attention lists the open ones`);
+    if (listed.length > 1) return refused(`refused: ${key} has ${listed.length} session asks, so name the one you answer as ask: ${listed.map((each) => JSON.stringify(each.ask)).join(" or ")}`);
+    ask = listed[0].ask;
+  }
+  await deps.board.send(`/api/session-asks/${encodeURIComponent(key)}/answer`, { ask, result });
+  return { text: `answered ${key}'s session ask "${oneLine(ask, 120)}": the board wakes the run with the result` };
 }

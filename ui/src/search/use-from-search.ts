@@ -20,39 +20,6 @@ export type FromSearchState = Readonly<{ banner: FromSearch; unreadable: string 
 /** Where the ticket is, as the banner says it: "in agent-org", or "in no project". */
 const whereOf = (handoff: Handoff): string => (handoff.project === null ? "in no project" : `in ${handoff.project}`);
 
-/** Whose the ticket is, as the banner says it. */
-function ownerOf(handoff: Handoff, viewer: Person | null): string {
-  if (handoff.assignee === null) return "unassigned";
-  return handoff.assignee.id === viewer?.id ? "assigned to you" : `assigned to ${handoff.assignee.name}`;
-}
-
-/** The banner's sentence after "Showing <key> from search.": where the ticket is and whose, that the scope the person came from would not have listed it (when it would not), and what the page shows now. */
-export function fromSearchSentence(handoff: Handoff, viewer: Person | null): string {
-  const outside = wasInScope(handoff, viewer) ? "" : `, so it sits outside ${handoff.fromScopeName}`;
-  return `It is ${whereOf(handoff)} and ${ownerOf(handoff, viewer)}${outside}. Everyone's tickets are shown here.`;
-}
-
-/**
- * Takes a handoff the palette left, on load and whenever the palette hands one over on this page, and why one it left could not be read. A browser that refuses its storage holds none (the
- * palette said so when it could not write it), and an expired one is none.
- */
-function useHandoff(): [Handoff | null, () => void, string | null] {
-  const [handoff, setHandoff] = useState<Handoff | null>(null);
-  const [unreadable, setUnreadable] = useState<string | null>(null);
-  useEffect(() => {
-    const take = () => {
-      const taken = takeHandoff(browserStorage(), Date.now());
-      if (taken.kind === "handoff") setHandoff(taken.handoff);
-      if (taken.kind === "handoff" || taken.kind === "unreadable") setUnreadable(taken.kind === "unreadable" ? taken.reason : null);
-    };
-    take();
-    globalThis.addEventListener(HANDOFF_EVENT, take);
-    return () => globalThis.removeEventListener(HANDOFF_EVENT, take);
-  }, []);
-  const done = useCallback(() => setHandoff(null), []);
-  return [handoff, done, unreadable];
-}
-
 /**
  * The Tickets page's side of the palette (A11-387). A ticket opened from search moves the page to the ticket's project (where the instance picks projects) and to Anyone, and ticks it alone, so
  * "Queue 1 ticket" is ready. The project is chosen first, because choosing a project resets the scope. Back to my tickets puts the project, the scope and the ticks back as they were.
@@ -101,4 +68,37 @@ export function useFromSearch(shell: ShellValue, selection: Selection, batch: Ba
     setShown(null);
   };
   return { banner: { key: handoff.key, sentence: fromSearchSentence(handoff, shell.config?.viewer ?? null), back }, unreadable };
+}
+
+/**
+ * Takes a handoff the palette left, on load and whenever the palette hands one over on this page, and why one it left could not be read. A browser that refuses its storage holds none (the
+ * palette said so when it could not write it), and an expired one is none.
+ */
+function useHandoff(): [Handoff | null, () => void, string | null] {
+  const [handoff, setHandoff] = useState<Handoff | null>(null);
+  const [unreadable, setUnreadable] = useState<string | null>(null);
+  useEffect(() => {
+    const take = () => {
+      const taken = takeHandoff(browserStorage(), Date.now());
+      if (taken.kind === "handoff") setHandoff(taken.handoff);
+      if (taken.kind === "handoff" || taken.kind === "unreadable") setUnreadable(taken.kind === "unreadable" ? taken.reason : null);
+    };
+    take();
+    globalThis.addEventListener(HANDOFF_EVENT, take);
+    return () => globalThis.removeEventListener(HANDOFF_EVENT, take);
+  }, []);
+  const done = useCallback(() => setHandoff(null), []);
+  return [handoff, done, unreadable];
+}
+
+/** The banner's sentence after "Showing <key> from search.": where the ticket is and whose, that the scope the person came from would not have listed it (when it would not), and what the page shows now. */
+export function fromSearchSentence(handoff: Handoff, viewer: Person | null): string {
+  const outside = wasInScope(handoff, viewer) ? "" : `, so it sits outside ${handoff.fromScopeName}`;
+  return `It is ${whereOf(handoff)} and ${ownerOf(handoff, viewer)}${outside}. Everyone's tickets are shown here.`;
+}
+
+/** Whose the ticket is, as the banner says it. */
+function ownerOf(handoff: Handoff, viewer: Person | null): string {
+  if (handoff.assignee === null) return "unassigned";
+  return handoff.assignee.id === viewer?.id ? "assigned to you" : `assigned to ${handoff.assignee.name}`;
 }

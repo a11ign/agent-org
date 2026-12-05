@@ -11,30 +11,11 @@ import type { ViewConnection } from "./types.ts";
 const ok = <T,>(data: T): Answer<T> => ({ ok: true, data });
 const fail = (refusal = "no", unreachable = false): Answer<never> => ({ ok: false, status: 500, refusal, unreachable });
 
-/** A `read` that answers from `script` in turn, repeating the last, and records when each call was made. */
-function scripted<T>(script: readonly Answer<T>[]) {
-  const calls: number[] = [];
-  const signals: AbortSignal[] = [];
-  const read = async (signal: AbortSignal): Promise<Answer<T>> => {
-    signals.push(signal);
-    calls.push(Date.now());
-    return script[Math.min(calls.length - 1, script.length - 1)];
-  };
-  return { read, calls, signals };
-}
-
 /** A `read` that stays in flight until `release` answers it, counting how many were started. */
 function held() {
   const state = { started: 0, release: (_answer: Answer<number[]>) => undefined as void };
   const read = () => new Promise<Answer<number[]>>((resolve) => { state.started += 1; state.release = resolve; });
   return { read, state };
-}
-
-/** Render the hook on `read` and let its first read settle. */
-async function polling<T>(read: (signal: AbortSignal) => Promise<Answer<T>>, options: Parameters<typeof usePoll<T>>[1] = { connection: LOCAL }) {
-  const rendered = renderHook(() => usePoll(read, options));
-  await advance(0);
-  return rendered;
 }
 
 /** Let the timers run for `ms` of fake time, and the reads they start settle. */
@@ -479,6 +460,25 @@ async function scriptedPoll<T>(script: readonly Answer<T>[]) {
   const start = Date.now();
   const { read, calls } = scripted(script);
   return { ...(await polling(read)), calls, start };
+}
+
+/** Render the hook on `read` and let its first read settle. */
+async function polling<T>(read: (signal: AbortSignal) => Promise<Answer<T>>, options: Parameters<typeof usePoll<T>>[1] = { connection: LOCAL }) {
+  const rendered = renderHook(() => usePoll(read, options));
+  await advance(0);
+  return rendered;
+}
+
+/** A `read` that answers from `script` in turn, repeating the last, and records when each call was made. */
+function scripted<T>(script: readonly Answer<T>[]) {
+  const calls: number[] = [];
+  const signals: AbortSignal[] = [];
+  const read = async (signal: AbortSignal): Promise<Answer<T>> => {
+    signals.push(signal);
+    calls.push(Date.now());
+    return script[Math.min(calls.length - 1, script.length - 1)];
+  };
+  return { read, calls, signals };
 }
 
 const answerWith = (status: number, refusal: string): Answer<never> => ({ ok: false, status, refusal, unreachable: false });

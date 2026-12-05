@@ -28,35 +28,6 @@ const NO_ACCEPTANCE_RUN = /no CI Acceptance run is available/i;
 const FINDING = /^\s*(?:[-*•]|\d+[.)])\s+/;
 
 /**
- * Whether a verdict body's ONLY findings are that no CI Acceptance run is available. Every finding (bullet or numbered line) must carry the
- * phrase, and there must be at least one: a body whose only mention is in prose is NOT said to have no other findings, so it is not woken on.
- * @param body the verdict's review text, as the reviewer wrote it
- */
-export function onlyNoAcceptanceRun(body: string): boolean {
-  const findings = body.split("\n").filter((line) => FINDING.test(line));
-  return findings.length > 0 && findings.every((line) => NO_ACCEPTANCE_RUN.test(line));
-}
-
-/**
- * The open, same-repository pull requests that carry a `session:` label and that `reviewTrustOf` classes OUTSIDE. A fork is not one (its head is
- * not in the repository), a pull request whose author is a declared identity is INSIDE, and an unlabelled one is nobody's session's.
- * @param prs the pull requests the gate reads, which are the open ones; a `state` that is not `OPEN` is dropped all the same
- * @param declared the identities the host declares
- */
-export function classedOutsideSessionPrs(prs: any[], declared: DeclaredIdentities): any[] {
-  return prs.filter((pr) => (pr?.state === undefined || pr.state === "OPEN")
-    && pr?.isCrossRepository === false
-    && sessionOf(pr) !== null
-    && reviewTrustOf(pr, declared) === OUTSIDE);
-}
-
-/** The pull request's verdict body, found by the id the verdict was read from. `""` when the id is not one of its bearers (a verdict with no id reads as bodiless). */
-function verdictBodyOf(pr: any, id: number | string | null): string {
-  if (id === null) return "";
-  return verdictBearers(pr).find((bearer) => bearer.id !== undefined && String(bearer.id) === String(id))?.body ?? "";
-}
-
-/**
  * agent-org#1667, the wake rule: the subjects (`pr-<ref>`) whose current-head verdict is NOT CONVINCED and whose only finding is that no CI
  * Acceptance run is available, on a same-repository pull request with a `session:` label that is classed OUTSIDE. Empty with the flag OFF,
  * because the caller passes nothing in. It reads the verdict at the head the pull request carries NOW, so a verdict written at an older
@@ -73,6 +44,35 @@ export function sessionPrVerdictWakes(prs: any[], declared: DeclaredIdentities):
     if (found.verdict === "not-convinced" && onlyNoAcceptanceRun(verdictBodyOf(pr, found.id))) wakes.add(`pr-${subjectRef(pr.repoKey, pr.number)}`);
   }
   return wakes;
+}
+
+/** The pull request's verdict body, found by the id the verdict was read from. `""` when the id is not one of its bearers (a verdict with no id reads as bodiless). */
+function verdictBodyOf(pr: any, id: number | string | null): string {
+  if (id === null) return "";
+  return verdictBearers(pr).find((bearer) => bearer.id !== undefined && String(bearer.id) === String(id))?.body ?? "";
+}
+
+/**
+ * The open, same-repository pull requests that carry a `session:` label and that `reviewTrustOf` classes OUTSIDE. A fork is not one (its head is
+ * not in the repository), a pull request whose author is a declared identity is INSIDE, and an unlabelled one is nobody's session's.
+ * @param prs the pull requests the gate reads, which are the open ones; a `state` that is not `OPEN` is dropped all the same
+ * @param declared the identities the host declares
+ */
+export function classedOutsideSessionPrs(prs: any[], declared: DeclaredIdentities): any[] {
+  return prs.filter((pr) => (pr?.state === undefined || pr.state === "OPEN")
+    && pr?.isCrossRepository === false
+    && sessionOf(pr) !== null
+    && reviewTrustOf(pr, declared) === OUTSIDE);
+}
+
+/**
+ * Whether a verdict body's ONLY findings are that no CI Acceptance run is available. Every finding (bullet or numbered line) must carry the
+ * phrase, and there must be at least one: a body whose only mention is in prose is NOT said to have no other findings, so it is not woken on.
+ * @param body the verdict's review text, as the reviewer wrote it
+ */
+export function onlyNoAcceptanceRun(body: string): boolean {
+  const findings = body.split("\n").filter((line) => FINDING.test(line));
+  return findings.length > 0 && findings.every((line) => NO_ACCEPTANCE_RUN.test(line));
 }
 
 /** A classed-OUTSIDE pull request as the signal and its named reading state it: the number, the author's login and the session its label names. */

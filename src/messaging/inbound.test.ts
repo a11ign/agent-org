@@ -36,28 +36,19 @@ const scratch = mkdtempSync(join(tmpdir(), "messaging-inbound-"));
 after(() => rmSync(scratch, { recursive: true, force: true }));
 let nextLedger = 0;
 
-/** @param {Record<string, any>} [more] a message from the chairman in their own private chat; `more` overrides fields */
-function message(more: Record<string, any> = {}) {
-  return { message_id: 7, from: { id: CHAIRMAN.userId, is_bot: false }, chat: { id: CHAIRMAN.chatId, type: "private" }, text: "why did the merge queue stall?", ...more };
-}
-
 /** @param {number} id @param {Record<string, any>} [more] */
 function update(id: number, more: Record<string, any> = {}) {
   return { update_id: id, message: message(more) };
 }
 
+/** @param {Record<string, any>} [more] a message from the chairman in their own private chat; `more` overrides fields */
+function message(more: Record<string, any> = {}) {
+  return { message_id: 7, from: { id: CHAIRMAN.userId, is_bot: false }, chat: { id: CHAIRMAN.chatId, type: "private" }, text: "why did the merge queue stall?", ...more };
+}
+
 /** @param {number} id @param {Record<string, any>} [more] a button press under one of the bot's messages */
 function press(id: number, more: Record<string, any> = {}) {
   return { update_id: id, callback_query: { id: "cbq-1", from: { id: CHAIRMAN.userId }, data: "ans:A", message: message({ text: "row 2885 needs you" }), ...more } };
-}
-
-/** An inbound over a fresh ledger file. `restart()` is a NEW process over the SAME file. */
-function harness() {
-  const path = join(scratch, `ledger-${nextLedger += 1}.jsonl`);
-  let at = Date.parse("2026-10-02T10:00:00Z");
-  const ledger = () => createLedger({ path, now: () => at += 1000 });
-  let inbound = createInbound({ ledger: ledger(), chairman: CHAIRMAN });
-  return { path, lines: () => readLedgerLines(path), raw: () => readFileSync(path, "utf8"), handle: (/** @type {unknown} */ u: unknown) => inbound.handle(u), restart() { inbound = createInbound({ ledger: ledger(), chairman: CHAIRMAN }); } };
 }
 
 /** The five cases of the done-when, each the clean update with one thing changed. */
@@ -207,6 +198,15 @@ function channelPost(id: number, more: Record<string, any> = {}) {
 
 /** @param {ReturnType<typeof harness>} run @returns {Record<string, any>[]} */
 const inboundLines = (run: ReturnType<typeof harness>): Record<string, any>[] => run.lines().filter((line) => line.direction === "in");
+
+/** An inbound over a fresh ledger file. `restart()` is a NEW process over the SAME file. */
+function harness() {
+  const path = join(scratch, `ledger-${nextLedger += 1}.jsonl`);
+  let at = Date.parse("2026-10-02T10:00:00Z");
+  const ledger = () => createLedger({ path, now: () => at += 1000 });
+  let inbound = createInbound({ ledger: ledger(), chairman: CHAIRMAN });
+  return { path, lines: () => readLedgerLines(path), raw: () => readFileSync(path, "utf8"), handle: (/** @type {unknown} */ u: unknown) => inbound.handle(u), restart() { inbound = createInbound({ ledger: ledger(), chairman: CHAIRMAN }); } };
+}
 
 describe("a chat notice is recorded once and never acted on (a11ign/a11ign#4743)", () => {
   test("a my_chat_member for a channel writes one chat-seen line, and no inbound message", () => {
@@ -563,7 +563,6 @@ describe("no other module can produce the branded value (done-when 5)", () => {
   });
 });
 
-// ---------------------------------------------------------------------------------------------------------------------------------------------
 // A BUTTON'S DATA IS A CLOSED VOCABULARY (a11ign/a11ign#3423 done-when 3). POSITIVE CONTROL: `ans:A` and every fixed word are forwarded in the same
 // harness, so "dropped" below is the vocabulary refusing and not a harness that refuses every button.
 

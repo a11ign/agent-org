@@ -72,19 +72,19 @@ export function heldText(view: SettingsView | null, key: string): string | null 
   return row?.raw === undefined || row.raw === "" ? null : row.raw;
 }
 
+/** The change that makes a job use `skill`: the review key is set to it, and the writer's instruction has the skill it names replaced, so its `{request}` and `{dir}` stay. */
+export function skillChange(job: SkillJob, text: string | null, plugin: ClaudePlugin, skill: string): Change {
+  if (job.point === "prReview") return { key: job.key, value: skill };
+  const current = chosenSkill(job, text, plugin);
+  return { key: job.key, value: current === null || text === null ? skill : text.replaceAll(current, skill) };
+}
+
 /** The skill a job names now, when it names exactly one of this plugin's: the writer's instruction names it inside its text, the review key is the skill. Null when the key is not set or names none or several. */
 export function chosenSkill(job: SkillJob, text: string | null, plugin: ClaudePlugin): string | null {
   if (text === null) return null;
   if (job.point === "prReview") return text;
   const named = skillsNamedIn(text, plugin.name);
   return named.length === 1 ? named[0] : null;
-}
-
-/** The change that makes a job use `skill`: the review key is set to it, and the writer's instruction has the skill it names replaced, so its `{request}` and `{dir}` stay. */
-export function skillChange(job: SkillJob, text: string | null, plugin: ClaudePlugin, skill: string): Change {
-  if (job.point === "prReview") return { key: job.key, value: skill };
-  const current = chosenSkill(job, text, plugin);
-  return { key: job.key, value: current === null || text === null ? skill : text.replaceAll(current, skill) };
 }
 
 /** The skills a plugin's contract provides for a job, which are the choices of its select. */

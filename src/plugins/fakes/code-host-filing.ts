@@ -32,19 +32,8 @@ export const emptyFiling = (): FakeFiling => ({ milestones: new Map(), rowMilest
 
 const keyOf = (repo: string, number: number): string => `${repo}#${number}`;
 
-function rowIn(world: FakeRowsWorld, repo: string, number: number): FakeRow {
-  const row = repo === world.repo ? world.rows.get(number) : world.foreignRows.get(keyOf(repo, number));
-  if (row === undefined) throw new Error(`the fake holds no row ${keyOf(repo, number)}`);
-  return row;
-}
-
 const rowsOf = (world: FakeRowsWorld, repo: string): FakeRow[] =>
   repo === world.repo ? [...world.rows.values()] : [...world.foreignRows].filter(([key]) => key.startsWith(`${repo}#`)).map(([, row]) => row);
-
-/** The value of `--name` in the arguments of a create, in either spelling; the last one given wins. */
-function flagValues(argv: string[], name: string): string[] {
-  return argv.flatMap((arg, index) => (arg === `--${name}` ? [argv[index + 1] ?? ""] : arg.startsWith(`--${name}=`) ? [arg.slice(name.length + 3)] : []));
-}
 
 const refused = (answer: unknown): void => {
   if (answer instanceof Error) throw answer;
@@ -115,4 +104,15 @@ export function filingOperations(world: FakeRowsWorld): Pick<CodeHostRows, "argu
       return held as RoadmapFieldRead | null;
     },
   };
+}
+
+/** The value of `--name` in the arguments of a create, in either spelling; the last one given wins. */
+function flagValues(argv: string[], name: string): string[] {
+  return argv.flatMap((arg, index) => (arg === `--${name}` ? [argv[index + 1] ?? ""] : arg.startsWith(`--${name}=`) ? [arg.slice(name.length + 3)] : []));
+}
+
+function rowIn(world: FakeRowsWorld, repo: string, number: number): FakeRow {
+  const row = repo === world.repo ? world.rows.get(number) : world.foreignRows.get(keyOf(repo, number));
+  if (row === undefined) throw new Error(`the fake holds no row ${keyOf(repo, number)}`);
+  return row;
 }

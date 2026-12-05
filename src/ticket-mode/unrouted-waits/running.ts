@@ -32,24 +32,8 @@ const realGit: Git = (cwd, args) => new Promise((resolve) => {
   });
 });
 
-/** The repository that holds the version at `root`, and the revision that is it; null for a version folder that is neither a release nor `main-<sha>`. */
-function versionAt(root: string): Readonly<{ repo: string; rev: string; name: string }> | null {
-  const folder = versionNameOf(root);
-  if (folder === null) return { repo: root, rev: "HEAD", name: root };
-  const mirror = mirrorPath(dirname(dirname(root)));
-  const main = MAIN_FOLDER.exec(folder)?.[1];
-  if (main !== undefined) return { repo: mirror, rev: main, name: folder };
-  return isReleaseTag(folder) ? { repo: mirror, rev: `refs/tags/${folder}`, name: folder } : null;
-}
-
 /** `owner/repo`, lowercased, so two spellings of one repository compare equal. */
 const repoName = (owner: string, repo: string): string => `${owner}/${repo}`.toLowerCase();
-
-/** The pull request a GitHub address names, or null when it names none. PURE. */
-export function pullOf(url: string): Readonly<{ repo: string; number: number }> | null {
-  const parts = PULL_URL.exec(url.trim())?.groups;
-  return parts === undefined ? null : { repo: repoName(parts.owner!, parts.repo!), number: Number(parts.number) };
-}
 
 /** Whether the board's version holds the merge of the pull request at `url`. `toolRoot` and `git` are seams for a test. */
 export async function fixRunning(url: string, { toolRoot = TOOL_ROOT, git = realGit }: Readonly<{ toolRoot?: string; git?: Git }> = {}): Promise<FixRunning> {
@@ -64,4 +48,20 @@ export async function fixRunning(url: string, { toolRoot = TOOL_ROOT, git = real
   const merges = await git(version.repo, ["log", "--format=%H", `--grep=^Merge pull request #${pull.number} from `, version.rev, "--"]);
   if (merges.status !== 0) return { unknown: `git cannot read the history of ${version.name} in ${version.repo}` };
   return merges.stdout.trim() === "" ? "not-running" : "running";
+}
+
+/** The pull request a GitHub address names, or null when it names none. PURE. */
+export function pullOf(url: string): Readonly<{ repo: string; number: number }> | null {
+  const parts = PULL_URL.exec(url.trim())?.groups;
+  return parts === undefined ? null : { repo: repoName(parts.owner!, parts.repo!), number: Number(parts.number) };
+}
+
+/** The repository that holds the version at `root`, and the revision that is it; null for a version folder that is neither a release nor `main-<sha>`. */
+function versionAt(root: string): Readonly<{ repo: string; rev: string; name: string }> | null {
+  const folder = versionNameOf(root);
+  if (folder === null) return { repo: root, rev: "HEAD", name: root };
+  const mirror = mirrorPath(dirname(dirname(root)));
+  const main = MAIN_FOLDER.exec(folder)?.[1];
+  if (main !== undefined) return { repo: mirror, rev: main, name: folder };
+  return isReleaseTag(folder) ? { repo: mirror, rev: `refs/tags/${folder}`, name: folder } : null;
 }

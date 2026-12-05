@@ -29,11 +29,6 @@ export type HostFile = Readonly<{
   clearOutcome: () => void;
 }>;
 
-/** What a failed preview or save comes to: the instance's refusal, or, when no answer came at all, only what the browser said, since nothing was refused. */
-function failure(file: EditFile, answer: Readonly<{ status: number; refusal: string }>): Outcome {
-  return answer.status === 0 ? { kind: "failed", sentence: answer.refusal } : { kind: "refused", file, sentence: answer.refusal };
-}
-
 type Inputs = Readonly<{
   client: Client;
   /** Reads the settings again, as a save and "Read the file again" do. */
@@ -114,4 +109,9 @@ export function useHostFile({ client, read, rows, drafts, discard }: Inputs): Ho
     },
     clearOutcome: () => setOutcome(null),
   };
+}
+
+/** What a failed preview or save comes to: the instance's refusal, or, when no answer came at all, only what the browser said, since nothing was refused. */
+function failure(file: EditFile, answer: Readonly<{ status: number; refusal: string }>): Outcome {
+  return answer.status === 0 ? { kind: "failed", sentence: answer.refusal } : { kind: "refused", file, sentence: answer.refusal };
 }

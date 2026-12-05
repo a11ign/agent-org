@@ -27,10 +27,8 @@ export function installedToolLink(tool: string): string | null {
   return existsSync(join(current, "src", "bin.ts")) ? current : null;
 }
 
-/** The version folder's name (`v0.273.0`, or `main-1a2b3c4`) when `root` is a folder under a `versions/` directory, else null. */
-export function versionNameOf(root: string): string | null {
-  return basename(dirname(root)) === "versions" ? basename(root) : null;
-}
+/** The version this process runs: {@link toolVersionAt} of `TOOL_ROOT`, which node sets to the real folder even when started through `current`. */
+export const runningToolVersion = (): string | null => toolVersionAt(TOOL_ROOT);
 
 /**
  * The version the code at `root` is: its folder's name when it is a version folder, else `v<package.json version>` (a checkout install). Null when neither can be read.
@@ -47,8 +45,10 @@ export function toolVersionAt(root: string, read: (path: string) => string = (pa
   }
 }
 
-/** The version this process runs: {@link toolVersionAt} of `TOOL_ROOT`, which node sets to the real folder even when started through `current`. */
-export const runningToolVersion = (): string | null => toolVersionAt(TOOL_ROOT);
+/** The version folder's name (`v0.273.0`, or `main-1a2b3c4`) when `root` is a folder under a `versions/` directory, else null. */
+export function versionNameOf(root: string): string | null {
+  return basename(dirname(root)) === "versions" ? basename(root) : null;
+}
 
 /**
  * The path a unit or the launcher runs the tool through: `<tool>/current` when `root` is a version folder (so an update moves what they run without rewriting either), else `root` itself,

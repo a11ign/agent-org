@@ -8,28 +8,6 @@ const endedText = (at: number): string => new Date(at).toLocaleString("en-GB", {
 /** The number a pull request's address ends in, as `#<n>`. */
 const pullText = (url: string): string => `#${url.split("/").pop() ?? ""}`;
 
-/** One run: its ticket, which opens the run's page, and its figures. */
-function RunLine({ run, pricedAt }: Readonly<{ run: OutcomeRunView; pricedAt: string }>) {
-  return (
-    <tr>
-      <th scope="row">
-        <a className="outcomes-run" href={runHref(run.ticket)} title={run.run}>{run.ticket}</a>
-      </th>
-      <td>{endedText(run.at)}</td>
-      <td>{`${run.model}/${run.effort}`}</td>
-      <td>{run.repos.join(", ") || "—"}</td>
-      <td className="outcomes-number">{run.rounds}</td>
-      <td>
-        {run.prs.length === 0 ? "—" : run.prs.map((url) => <a key={url} className="outcomes-pull" href={safeHref(url)} target="_blank" rel="noreferrer">{pullText(url)}</a>)}
-      </td>
-      <td className="outcomes-number" title={dollarsFull(run.cost, pricedAt)}>{dollarsText(run.cost)}</td>
-      <td>{firstPassText(run.firstPass)}</td>
-      <td className="outcomes-number">{run.needsYou}</td>
-      <td>{run.final}</td>
-    </tr>
-  );
-}
-
 /** The runs behind the figure chosen, or every run of the window, each linking to its own page. "Show every run" undoes a choice. */
 export function OutcomeRuns({ view, choice, onClear }: Readonly<{ view: OutcomesView; choice: Choice | null; onClear: () => void }>) {
   const runs = chosenRuns(view, choice);
@@ -62,5 +40,27 @@ export function OutcomeRuns({ view, choice, onClear }: Readonly<{ view: Outcomes
         </table>
       </div>
     </section>
+  );
+}
+
+/** One run: its ticket, which opens the run's page, and its figures. */
+function RunLine({ run, pricedAt }: Readonly<{ run: OutcomeRunView; pricedAt: string }>) {
+  return (
+    <tr>
+      <th scope="row">
+        <a className="outcomes-run" href={runHref(run.ticket)} title={run.run}>{run.ticket}</a>
+      </th>
+      <td>{endedText(run.at)}</td>
+      <td>{`${run.model}/${run.effort}`}</td>
+      <td>{run.repos.join(", ") || "—"}</td>
+      <td className="outcomes-number">{run.rounds}</td>
+      <td>
+        {run.prs.length === 0 ? "—" : run.prs.map((url) => <a key={url} className="outcomes-pull" href={safeHref(url)} target="_blank" rel="noreferrer">{pullText(url)}</a>)}
+      </td>
+      <td className="outcomes-number" title={dollarsFull(run.cost, pricedAt)}>{dollarsText(run.cost)}</td>
+      <td>{firstPassText(run.firstPass)}</td>
+      <td className="outcomes-number">{run.needsYou}</td>
+      <td>{run.final}</td>
+    </tr>
   );
 }

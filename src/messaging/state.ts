@@ -30,6 +30,15 @@ export function accountIsDeclared(env: Record<string, string | undefined>): bool
   return Boolean(env.GH_CONFIG_DIR) || Boolean(env.HERDR_WORKSPACE_ID);
 }
 
+/** The chairman's ids, from the file `messaging:pair` wrote. Permissions are checked before the content is read. */
+export function readChairman(path: string): { userId: number; chatId: number; } {
+  const problem = secretFileProblem(path);
+  if (problem !== null) throw new SecretFileRefusal(path, `the chairman file is not usable (${problem}); has \`messaging:pair\` been run?`);
+  const { userId, chatId } = parsedIds(path);
+  if (!Number.isSafeInteger(userId) || !Number.isSafeInteger(chatId)) throw new SecretFileRefusal(path, "it holds no integer userId and chatId; pair again");
+  return { userId: userId as number, chatId: chatId as number };
+}
+
 /** Returns the file's JSON object, or a refusal: a file that is not JSON is not mended by a restart */
 function parsedIds(path: string): Record<string, unknown> {
   try {
@@ -38,15 +47,6 @@ function parsedIds(path: string): Record<string, unknown> {
   } catch (cause) {
     throw new SecretFileRefusal(path, "it is not valid JSON; pair again", { cause });
   }
-}
-
-/** The chairman's ids, from the file `messaging:pair` wrote. Permissions are checked before the content is read. */
-export function readChairman(path: string): { userId: number; chatId: number; } {
-  const problem = secretFileProblem(path);
-  if (problem !== null) throw new SecretFileRefusal(path, `the chairman file is not usable (${problem}); has \`messaging:pair\` been run?`);
-  const { userId, chatId } = parsedIds(path);
-  if (!Number.isSafeInteger(userId) || !Number.isSafeInteger(chatId)) throw new SecretFileRefusal(path, "it holds no integer userId and chatId; pair again");
-  return { userId: userId as number, chatId: chatId as number };
 }
 
 /**

@@ -2,16 +2,6 @@ import { SidebarSkeleton } from "../lifecycle/Skeleton.tsx";
 import { useShell } from "./ShellProvider.tsx";
 import { projectLabel } from "./shell-model.ts";
 
-/** One row of the Projects or the Goals list: a button pressed when it is the one shown, with its count, or none for a project not read yet. */
-function FilterButton({ label, count, pressed, onPress }: Readonly<{ label: string; count: number | null; pressed: boolean; onPress: () => void }>) {
-  return (
-    <button type="button" className="filter-button" aria-pressed={pressed} onClick={onPress}>
-      <span className="filter-label">{label}</span>
-      {count === null ? null : <span className="filter-count">{count}</span>}
-    </button>
-  );
-}
-
 /**
  * The Tickets page's middle section: the projects the tickets are in, then the goals of the chosen project, read from the tracker through the API. While the tickets load it is
  * the boards' skeleton, and after a failure with nothing read it is nothing; with no tickets both headings stay, Projects lists nothing and Goals lists "All goals" at 0.
@@ -36,5 +26,15 @@ export function ProjectsAndGoals() {
         ))}
       </div>
     </>
+  );
+}
+
+/** One row of the Projects or the Goals list: a button pressed when it is the one shown, with its count, or none for a project not read yet. */
+function FilterButton({ label, count, pressed, onPress }: Readonly<{ label: string; count: number | null; pressed: boolean; onPress: () => void }>) {
+  return (
+    <button type="button" className="filter-button" aria-pressed={pressed} onClick={onPress}>
+      <span className="filter-label">{label}</span>
+      {count === null ? null : <span className="filter-count">{count}</span>}
+    </button>
   );
 }

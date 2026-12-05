@@ -46,7 +46,7 @@ const { createFakeCodeHost } = await import("../plugins/fakes/code-host.ts");
 
 afterEach(() => forgetActivation());
 
-// --- (1) THE DEPENDENCY REMEDY ----------------------------------------------------------------------------------------------------
+// --- (1) THE DEPENDENCY REMEDY
 
 /** The filesystem `linkKeyedDependencies` reads: file contents by path, and the directories that exist. Nothing is linked, so `symlinkSync` is never reached. */
 function linkFs(files: Record<string, string>, dirs: string[]) {
@@ -82,7 +82,7 @@ test("(1) a clone WITH a manifest still gets the old text, unchanged", () => {
   assert.doesNotMatch(String(linkKeyedDependencies({ path: "/t", repoRoot: "/c", fs: linkFs(TREE_MANIFEST, []), install: offline })), OLD_REMEDY);
 });
 
-// --- (2) THE TRUST NOTE -----------------------------------------------------------------------------------------------------------
+// --- (2) THE TRUST NOTE
 
 const GREEN = [{ name: "ci", status: "COMPLETED", conclusion: "SUCCESS" }];
 const HEAD = "abc12345deadbeefcafe000011112222";
@@ -93,17 +93,20 @@ type Readings = NonNullable<Parameters<typeof scopeTick>[3]>;
 const NO_READINGS = { code: (prs: unknown[]) => ({ prs, required: null, baseTip: null, unarmed: null }),
   tracker: () => ({ claimedComments: [], epics: [], closedRows: [], closings: null }) } as unknown as Readings;
 
-/** The reviewer order for pull request 6 of scope `key` (`""` is the primary), made the way `main` makes it. */
-function reviewerOrder(key: string) {
-  substituteCodeHost(createFakeCodeHost());
-  const scope = scopesOf([homeProjectDeclaration()]).find((s) => s.key === key)!;
-  // The gate's executor answers the open list under the arguments the code host builds for it (the fake's are a stand-in line), and nothing else.
-  const run = (args: string[]) => {
-    if (args[0] === "fake-open-pull-list") return JSON.stringify([readyPr(6)]);
-    throw new Error(`the fake code host acts on its own state: no gh is run for ${args.join(" ")}`);
+const NOT_READY = 'agent_not_ready: agent "reviewer-agent-org-6" is blocked during startup';
+/** The refusals `deliver` reports for the keyed (or primary) reviewer order when herdr refuses with `stderr` and the codex config reads `config`. */
+function refusedWith(stderr: string, config: string | null, key = "agent-org"): string {
+  const out = deliver([reviewerOrder(key)], [], [], { run: herdrRefusing(stderr), checkout: fakeGit(), reviewerEnv: {}, codexConfig: () => config });
+  assert.equal(out.refused.length, 1, "the order was refused (a delivery here would make every assertion below vacuous)");
+  return JSON.stringify(out.refused);
+}
+/** A herdr that opens the workspace and then refuses `agent start` with `stderr`, the way `execFileSync` throws it: the command on line one, herdr's own words on stderr. */
+function herdrRefusing(stderr: string) {
+  return (args: string[]) => {
+    if (args.includes("workspace") && args.includes("create")) return JSON.stringify({ result: { root_pane: { pane_id: "wB:p1" }, workspace: { workspace_id: "wB" } } });
+    if (args.includes("workspace") && args.includes("close")) return "";
+    throw Object.assign(new Error("Command failed: herdr agent start"), { stderr });
   };
-  const orders = scopeTick(scope, { drain: false }, readLanes(scope, run), NO_READINGS).orders as { session: string, cause: string, causeKey: string, prompt: string }[];
-  return orders.find((o) => o.cause === "draft-awaiting-verdict")!;
 }
 
 /** A `git` answering as a repository whose pull request 6 is at `HEAD`, with every tree it makes recorded. */
@@ -121,20 +124,17 @@ function fakeGit() {
   return { git, exists: (p: string) => trees.has(p), root: "/reviews-root", link: () => null };
 }
 
-const NOT_READY = 'agent_not_ready: agent "reviewer-agent-org-6" is blocked during startup';
-/** A herdr that opens the workspace and then refuses `agent start` with `stderr`, the way `execFileSync` throws it: the command on line one, herdr's own words on stderr. */
-function herdrRefusing(stderr: string) {
-  return (args: string[]) => {
-    if (args.includes("workspace") && args.includes("create")) return JSON.stringify({ result: { root_pane: { pane_id: "wB:p1" }, workspace: { workspace_id: "wB" } } });
-    if (args.includes("workspace") && args.includes("close")) return "";
-    throw Object.assign(new Error("Command failed: herdr agent start"), { stderr });
+/** The reviewer order for pull request 6 of scope `key` (`""` is the primary), made the way `main` makes it. */
+function reviewerOrder(key: string) {
+  substituteCodeHost(createFakeCodeHost());
+  const scope = scopesOf([homeProjectDeclaration()]).find((s) => s.key === key)!;
+  // The gate's executor answers the open list under the arguments the code host builds for it (the fake's are a stand-in line), and nothing else.
+  const run = (args: string[]) => {
+    if (args[0] === "fake-open-pull-list") return JSON.stringify([readyPr(6)]);
+    throw new Error(`the fake code host acts on its own state: no gh is run for ${args.join(" ")}`);
   };
-}
-/** The refusals `deliver` reports for the keyed (or primary) reviewer order when herdr refuses with `stderr` and the codex config reads `config`. */
-function refusedWith(stderr: string, config: string | null, key = "agent-org"): string {
-  const out = deliver([reviewerOrder(key)], [], [], { run: herdrRefusing(stderr), checkout: fakeGit(), reviewerEnv: {}, codexConfig: () => config });
-  assert.equal(out.refused.length, 1, "the order was refused (a delivery here would make every assertion below vacuous)");
-  return JSON.stringify(out.refused);
+  const orders = scopeTick(scope, { drain: false }, readLanes(scope, run), NO_READINGS).orders as { session: string, cause: string, causeKey: string, prompt: string }[];
+  return orders.find((o) => o.cause === "draft-awaiting-verdict")!;
 }
 
 const ENTRY = `[projects."${CLONE}"]`;

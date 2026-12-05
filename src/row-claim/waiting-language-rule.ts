@@ -53,6 +53,25 @@ const WAITING_LANGUAGE_PATTERNS = [
 const NATIVE_BLOCKER_FLAGS = ["--blocked-by", "--blocking"];
 
 /**
+ * THE VERDICT, PURE -- a warning string when `body` reads as waiting on something in prose and neither a
+ * `## Not-before:` field nor a valued `--blocked-by`/`--blocking` flag in `argv` (either spelling) gives
+ * that wait a machine-readable form; `null` otherwise.
+ * @param {string} body
+ * @param {string[]} argv
+ * @returns {string | null}
+ */
+export function waitingLanguageWarning(body: string, argv: string[]): string | null {
+  if (!WAITING_LANGUAGE_PATTERNS.some((pattern) => pattern.test(body))) return null;
+  if (notBeforeDate(body) !== null) return null;
+  if (declaresNativeBlocker(argv)) return null;
+  return "WARNING -- this row's body reads as waiting on something, but the filing declares no native "
+    + "blocking link. A sentence saying a row waits is not something anything else can act on -- if this "
+    + "row waits on ANOTHER ROW, refile with `--blocked-by=#N` (or add it after with `gh issue edit "
+    + "--add-blocked-by`); if it waits on a DATE, add a `## Not-before: YYYY-MM-DD` line to the body. If "
+    + "the prose is not actually a wait -- just discussing blockers, not stating one -- nothing to do.";
+}
+
+/**
  * Does `argv` declare a native blocking relationship for THIS filing? A body that waits in prose but
  * whose filing also carries one of these is not the gap this row is about: the wait is already recorded
  * in a form a machine can evaluate, alongside the sentence that explains it.
@@ -79,23 +98,4 @@ function declaresNativeBlocker(argv: string[]): boolean {
   return args.some((arg, index) => NATIVE_BLOCKER_FLAGS.some((flag) =>
     (arg.startsWith(`${flag}=`) && arg.length > `${flag}=`.length)
     || (arg === flag && (args[index + 1] ?? "").length > 0)));
-}
-
-/**
- * THE VERDICT, PURE -- a warning string when `body` reads as waiting on something in prose and neither a
- * `## Not-before:` field nor a valued `--blocked-by`/`--blocking` flag in `argv` (either spelling) gives
- * that wait a machine-readable form; `null` otherwise.
- * @param {string} body
- * @param {string[]} argv
- * @returns {string | null}
- */
-export function waitingLanguageWarning(body: string, argv: string[]): string | null {
-  if (!WAITING_LANGUAGE_PATTERNS.some((pattern) => pattern.test(body))) return null;
-  if (notBeforeDate(body) !== null) return null;
-  if (declaresNativeBlocker(argv)) return null;
-  return "WARNING -- this row's body reads as waiting on something, but the filing declares no native "
-    + "blocking link. A sentence saying a row waits is not something anything else can act on -- if this "
-    + "row waits on ANOTHER ROW, refile with `--blocked-by=#N` (or add it after with `gh issue edit "
-    + "--add-blocked-by`); if it waits on a DATE, add a `## Not-before: YYYY-MM-DD` line to the body. If "
-    + "the prose is not actually a wait -- just discussing blockers, not stating one -- nothing to do.";
 }

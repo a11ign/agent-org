@@ -334,13 +334,6 @@ test("A11-258: the pull requests a needs-human run ended with changes requested 
   assert.deepEqual(finish(blocked, "A", { kind: "needs-human", reason: "again" }, 9).entries[0].outcomeBlocks, undefined, "and so does a new end");
 });
 
-/** A queue whose one run, A, ended with `outcome` after a worker in session `s1`. */
-function endedWith(outcome: Parameters<typeof finish>[2], fields: Record<string, unknown> = {}): Queue {
-  const queue = markRunning(markStarting(enqueue(emptyQueue(3), [ticket("A"), ticket("B")], choice, 1), "A", 2), "A", "w1", "w1:p1");
-  const ended = finish(queue, "A", outcome, 3, { tokens: { input: 1, output: 2 }, session: "s1" });
-  return { ...ended, entries: ended.entries.map((e) => (e.ticket.key === "A" ? { ...e, ...fields } : e)) };
-}
-
 test("a run that ends records the Claude session its worker used, so a review run can resume it", () => {
   const [a] = endedWith({ kind: "draft-pr", prs: [pr] }).entries;
   assert.equal(a.session, "s1");
@@ -423,6 +416,13 @@ test("clearing a move drops the record and leaves the run as it was", () => {
 /** The head the watch read as ready to merge (A11-179): approved at it, no required check red or running. */
 const GREEN_HEAD = { head: "h1", approved: true, review: "approved", red: [], pending: [] } as const;
 const readyToMerge = (fields: Record<string, unknown> = {}) => endedWith({ kind: "reviewed", prs: [pr] }, { review: [pr], pullStates: { [pr.url]: "open" }, pullHeads: { [pr.url]: GREEN_HEAD }, ...fields });
+
+/** A queue whose one run, A, ended with `outcome` after a worker in session `s1`. */
+function endedWith(outcome: Parameters<typeof finish>[2], fields: Record<string, unknown> = {}): Queue {
+  const queue = markRunning(markStarting(enqueue(emptyQueue(3), [ticket("A"), ticket("B")], choice, 1), "A", 2), "A", "w1", "w1:p1");
+  const ended = finish(queue, "A", outcome, 3, { tokens: { input: 1, output: 2 }, session: "s1" });
+  return { ...ended, entries: ended.entries.map((e) => (e.ticket.key === "A" ? { ...e, ...fields } : e)) };
+}
 const a = (queue: Queue) => queue.entries.find((e) => e.ticket.key === "A")!;
 
 test("new feedback on a run Ready to merge queues a review round at the end that answers it, resuming the worker and keeping its Slack link", () => {

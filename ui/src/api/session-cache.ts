@@ -9,15 +9,6 @@ import type { ViewConnection } from "./types.ts";
 /** A kept answer, and when it was read (milliseconds since the epoch). */
 export type Kept<T> = Readonly<{ data: T; readAt: number }>;
 
-/** The browser's `sessionStorage`, or null where it is refused (a private window, a blocked site). */
-export function tabStorage(): Storage | null {
-  try {
-    return globalThis.sessionStorage;
-  } catch {
-    return null;
-  }
-}
-
 const PREFIX = "ticket-mode.read.";
 
 /** Where the answer to `path` from `connection` is kept: one instance's answers are never another's. The connections list is read at the root, as a null connection. */
@@ -32,6 +23,15 @@ export function readCached<T>(connection: ViewConnection | null, path: string): 
     if (stored === null || stored === undefined) return null;
     const kept: unknown = JSON.parse(stored);
     return isKept(kept) ? (kept as Kept<T>) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The browser's `sessionStorage`, or null where it is refused (a private window, a blocked site). */
+export function tabStorage(): Storage | null {
+  try {
+    return globalThis.sessionStorage;
   } catch {
     return null;
   }

@@ -64,7 +64,7 @@ const PENDING = ["the-release-guards-3991.md", "consumer-gate-yml-3992.md"];
 const failedWith = (runs: Run[] = THAT_DAY) => ({ runs, jobs: GUARDS, pending: PENDING });
 const reading = (releaseRuns: unknown) => releaseFailedReading({ releaseRuns: releaseRuns as never });
 
-// --- the reading -------------------------------------------------------------------------------------------------------------------
+// --- the reading
 
 test("POSITIVE CONTROL: the day's list, whose newest verdict is a failed dispatch, trips and names the job, the step, the run, the sha and what is pending", () => {
   const r = reading(failedWith());
@@ -122,7 +122,7 @@ test("a second failure is a NEW order: the discriminator is the run", () => {
   assert.equal(second.discriminator, `${SIGNAL}@37660000000`);
 });
 
-// --- the order ---------------------------------------------------------------------------------------------------------------------
+// --- the order
 
 const QUIET = { now: NOW, lastMergedAt: NOW - 60 * 60_000, work: { greenPrs: 0, claimableRows: 0 }, redPrs: [], refusals: {}, claimRefusals: [],
   drift: { behind: 0, ahead: 0, dirty: [] }, primarySince: null };
@@ -151,7 +151,7 @@ test("the tick says an unread release on stderr and offers nothing; a cleared on
   assert.deepEqual(silent, []);
 });
 
-// --- the reader ---------------------------------------------------------------------------------------------------------------------
+// --- the reader
 
 /**
  * The fake code host in place, watched, holding the repository's `release.yml` runs, the jobs of the runs it is given (`name`/`conclusion`, and for a failed one the steps that failed) and the files of
@@ -237,7 +237,7 @@ test("the reader's refusals are nulls, never an empty answer: the list, the jobs
   assert.deepEqual([half?.jobs, half?.pending], [failedJobsOf, null]);
 });
 
-// --- the gate: the signal is WIRED, which is what "within one tick" means ------------------------------------------------------------------
+// --- the gate: the signal is WIRED, which is what "within one tick" means
 
 test("orgHealthNow offers the order from the reader it is given, and nothing when the reader is not asked or the release is clean", () => {
   const decideArgs = { prs: [], required: [], readyRows: [], prFiles: new Map(), rowBranches: [], openRows: [], primaryDrift: null, claimRefusals: [] };

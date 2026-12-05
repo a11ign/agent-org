@@ -471,7 +471,6 @@ test("SUBJECT OF A NUMBER: only a 404 means 'this is a row'; any other failure t
   assert.throws(() => resolveSubject(9001, ROW_REPO, broken), /403/);
 });
 
-// ---------------------------------------------------------------------------------------------------------------------------------------------------------
 // a11ign/a11ign#3519 (slice 2b of #3494): a standing seat's turns land on the rows they were about. The product-manager transcript below is in the shape of the one whose
 // turns #3406's trace lacked: a wake whose ledger key names SEVERAL rows (`row-call-count-signal/9001,9002`, which `subjectOf` leaves unattributed because the first of
 // the list is a guess), a wake with no ledger line at all (an order typed by `prompt:session`) in which the seat nonetheless acts on a row, and a read of a row.

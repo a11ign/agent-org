@@ -75,7 +75,7 @@ function refusal(fn: () => unknown): HostConfigRefusal {
   throw new assert.AssertionError({ message: "expected a refusal, and nothing was refused" });
 }
 
-// --- 1. the reader: `tool`, `stateDir`, and a project's `beforeTick` ---------------------------------------------------------------
+// --- 1. the reader: `tool`, `stateDir`, and a project's `beforeTick`
 
 /** #1650: these subtests assert the tool-form units under a11ign's `a11ign-` prefix (docs/project-tree-dependency.md, row 1650). The fixture's `units.prefix` is `fixture-`, so no `a11ign-*` unit is shipped there and the rendered text is empty. */
 const SKIP_FIXTURE = trackedTopLevelDirs().includes("packages") ? false
@@ -132,7 +132,7 @@ test("#2793: a project's `beforeTick` is read, ABSENT is null, and a malformed o
   assert.equal((refusal(() => parseBeforeTick("{not json")) as any).field, "(file)");
 });
 
-// --- 2. the unit: today's text without `tool`, decision 3's three lines with it ------------------------------------------------------
+// --- 2. the unit: today's text without `tool`, decision 3's three lines with it
 
 /** Two project checkouts on disk, each with a declaration, the second asking for a command before each tick. */
 function withProjects<T>(fn: (dirs: { widgets: string; gadgets: string; tool: string }) => T): T {
@@ -232,7 +232,7 @@ test("#3464: a tool command in a beforeTick is for the host's PRIMARY project on
   });
 });
 
-// --- 2b. #2974: EVERY SERVICE THE TOOL SHIPS RUNS FROM THE TOOL, and the tool is told where its project is -----------------------------
+// --- 2b. #2974: EVERY SERVICE THE TOOL SHIPS RUNS FROM THE TOOL, and the tool is told where its project is
 
 /** The services the tool ships and a11ign installs (the work-tick, the worktree prune, the board report, the dormant shadow window). */
 const TOOL_SERVICES = ["work-tick", "worktree-prune", "board-report", "shadow-window"] as const;
@@ -273,7 +273,7 @@ test("#2974: the prune and the board report take their project from the checkout
   });
 });
 
-// --- 2c. #2974: THE TOOL AIMS EVERY AMBIENT `gh` AT ITS PROJECT, because its working directory is no longer the project's ---------------
+// --- 2c. #2974: THE TOOL AIMS EVERY AMBIENT `gh` AT ITS PROJECT, because its working directory is no longer the project's
 // Measured 2026-10-02 15:01Z, the first tick after the cut: `gh label list` run from the tool's checkout asked `a11ign/agent-org` and found no
 // `answer:` label, so the gate printed 1 order where the same gate from the project's directory printed 12. `GH_REPO` is the line that fixes it.
 
@@ -326,7 +326,7 @@ test("#2974: the gh-identity check still SEES a unit in tool form -- the populat
   assert.deepEqual(identityDrift({ host: toolHost }), [], "and every one of them still declares whose account it spends");
 });
 
-// --- 3. stateDir: a different one changes every path the readers use --------------------------------------------------------------
+// --- 3. stateDir: a different one changes every path the readers use
 
 test("#2793: a fixture host's `stateDir` moves every state path the readers derive, and a11ign's is not among them", () => {
   const host = parse(acmeHost({ stateDir: "/srv/acme/state" }));
@@ -349,7 +349,7 @@ test("#2793: a host with no `stateDir` gets a REFUSAL from `stateFilePath`, neve
   assert.equal((refusal(() => stateFilePath(homeHostConfig(), "wake-ledger")) as any).field, "stateDir", "and a11ign's own host.json, unedited, declares none");
 });
 
-// --- 4. `update-tool`: refuses a dirty tree and a linked worktree (what it moves TO is `update-tool.test.ts`'s, #3443) ---------------------------------
+// --- 4. `update-tool`: refuses a dirty tree and a linked worktree (what it moves TO is `update-tool.test.ts`'s, #3443)
 
 /** git in a directory, with every `GIT_*` variable stripped so a leaked one cannot reach a real repository. */
 const gitAt = (dir: string) => (args: string[]) => execFileSync("git", args, { cwd: dir, env: sandboxGitEnv(), encoding: "utf8" });

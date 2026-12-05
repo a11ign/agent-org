@@ -35,6 +35,45 @@ const NO_OPEN_CHECK = CLAIMABLE_BODY.replace(/## Open-check[\s\S]*$/, "");
 
 const LANES = () => ({ lanes: [{ lane: "ceo", owner: "ceo", branchPrefixes: [], paths: [] }] }) as never;
 
+test("#3330 ACCEPTANCE 1: an existing row NOT on the board is boarded -- item-add, then Status Ready, then "
+  + "`ready` and `lane:<owner>` ADDED to the labels it had, in that order, and the read-back confirms all three", () => {
+  const { row, deps } = fakeRow();
+  const r = board(["--board=3329", "--lane=ceo", "--session=worker-3328"], deps);
+  assert.equal(r.code, 0, r.err);
+  assert.deepEqual(row.writes, ["item-add", "status:Ready", "labels"],
+    "the label goes on LAST (#844): `ready` before a Status trips #747's floor on the row itself");
+  assert.deepEqual(row.labels, ["regression", "out-of-release", "ready", "lane:ceo"],
+    "the labels it already carried are kept: an additive edit, never the full-set PUT");
+  assert.equal(row.status, "Ready");
+  assert.match(r.out, /#3329 boarded/);
+});
+
+for (const status of ["Backlog", "Ready", "In progress"]) {
+  test(`#3330 ACCEPTANCE 2: a row already on the board in Status "${status}" is left alone -- no item-add, `
+    + "no Status write, no label write, exit 0, and it says so", () => {
+    const { row, deps } = fakeRow({ status, labels: ["regression", "in-progress"] });
+    const r = board(["--board=3329", "--lane=any"], deps);
+    assert.equal(r.code, 0, r.err);
+    assert.deepEqual(row.writes, []);
+    assert.equal(row.status, status);
+    assert.deepEqual(row.labels, ["regression", "in-progress"]);
+    assert.match(r.out, new RegExp(`already boarded .*Status "${status}"`));
+  });
+}
+
+test("#3330 ACCEPTANCE 2: a CLAIMED row that is already on the board is left alone, not refused", () => {
+  const { row, deps } = fakeRow({ status: "In progress", labels: [CLAIM_LABEL] });
+  assert.equal(board(["--board=3329", "--lane=any"], deps).code, 0);
+  assert.deepEqual(row.writes, []);
+});
+
+/** The fake row for `options` and the result of boarding it. */
+function runBoardOn(options: Parameters<typeof fakeRow>[0]) {
+  const { row, deps } = fakeRow(options);
+  const r = board(["--board=3329", "--lane=any"], deps);
+  return { row, r };
+}
+
 function fakeRow(options: {
   labels?: string[];
   state?: "OPEN" | "CLOSED";
@@ -98,45 +137,6 @@ function captured<T>(body: () => T): { code: T; out: string; err: string } {
     process.stdout.write = stdout;
     process.stderr.write = stderr;
   }
-}
-
-test("#3330 ACCEPTANCE 1: an existing row NOT on the board is boarded -- item-add, then Status Ready, then "
-  + "`ready` and `lane:<owner>` ADDED to the labels it had, in that order, and the read-back confirms all three", () => {
-  const { row, deps } = fakeRow();
-  const r = board(["--board=3329", "--lane=ceo", "--session=worker-3328"], deps);
-  assert.equal(r.code, 0, r.err);
-  assert.deepEqual(row.writes, ["item-add", "status:Ready", "labels"],
-    "the label goes on LAST (#844): `ready` before a Status trips #747's floor on the row itself");
-  assert.deepEqual(row.labels, ["regression", "out-of-release", "ready", "lane:ceo"],
-    "the labels it already carried are kept: an additive edit, never the full-set PUT");
-  assert.equal(row.status, "Ready");
-  assert.match(r.out, /#3329 boarded/);
-});
-
-for (const status of ["Backlog", "Ready", "In progress"]) {
-  test(`#3330 ACCEPTANCE 2: a row already on the board in Status "${status}" is left alone -- no item-add, `
-    + "no Status write, no label write, exit 0, and it says so", () => {
-    const { row, deps } = fakeRow({ status, labels: ["regression", "in-progress"] });
-    const r = board(["--board=3329", "--lane=any"], deps);
-    assert.equal(r.code, 0, r.err);
-    assert.deepEqual(row.writes, []);
-    assert.equal(row.status, status);
-    assert.deepEqual(row.labels, ["regression", "in-progress"]);
-    assert.match(r.out, new RegExp(`already boarded .*Status "${status}"`));
-  });
-}
-
-test("#3330 ACCEPTANCE 2: a CLAIMED row that is already on the board is left alone, not refused", () => {
-  const { row, deps } = fakeRow({ status: "In progress", labels: [CLAIM_LABEL] });
-  assert.equal(board(["--board=3329", "--lane=any"], deps).code, 0);
-  assert.deepEqual(row.writes, []);
-});
-
-/** The fake row for `options` and the result of boarding it. */
-function runBoardOn(options: Parameters<typeof fakeRow>[0]) {
-  const { row, deps } = fakeRow(options);
-  const r = board(["--board=3329", "--lane=any"], deps);
-  return { row, r };
 }
 
 const REFUSED_ROWS: [string, NonNullable<Parameters<typeof fakeRow>[0]>][] = [
@@ -223,6 +223,12 @@ const PRODUCT_ROW = rowBody("packages/cli/src/index.ts");
 const OUT_OF_RELEASE_FLAGS = ["--label", "out-of-release"];
 const CI_RESET = ["--milestone", "CI reset"];
 
+/** `createIssue` with stdout and stderr captured. */
+function fileRow(argv: string[], declaration: typeof TWO_TRACKERS | typeof ONE_TRACKER, github = fakeGitHub(), extra: Record<string, unknown> = {}) {
+  const { code, out, err } = captured(() => createIssue(argv, { ...github.deps(extra), declaration } as never));
+  return { code, out, err, ...github };
+}
+
 /**
  * The fake code host seen as a small state machine, so each assertion reads what the filing WROTE: adding the issue to a board puts it on the board that names it, setting a Status sets that board's Status, label creates and
  * edits are recorded per repository, and the row `spawnGh` files is the row in the world of the repository it names. What the filing asks of the code host is recorded in `gh` by the operations it makes; `createIssue`
@@ -297,12 +303,6 @@ function fakeGitHub(options: { itemAddLandsOn?: { owner: string; number: number 
     },
     milestones: ({ repo }: { repo: string }) => { gh.milestoneReads.push(`repos/${repo}/milestones`); return ["CI reset"]; } });
   return { gh, deps, labelsIn };
-}
-
-/** `createIssue` with stdout and stderr captured. */
-function fileRow(argv: string[], declaration: typeof TWO_TRACKERS | typeof ONE_TRACKER, github = fakeGitHub(), extra: Record<string, unknown> = {}) {
-  const { code, out, err } = captured(() => createIssue(argv, { ...github.deps(extra), declaration } as never));
-  return { code, out, err, ...github };
 }
 const filing = (body: string, ...more: string[]) => ["--title", "a row", "--body", body, "--session=worker-4078", ...more];
 

@@ -183,7 +183,7 @@ test("the primary milestone is read from the DESCRIPTION line, and an unreadable
   assert.equal(primaryMilestoneRefusal(["--milestone", PRIMARY], bodyOf(REGION[4360]), TRACKERS[0], TOOLING_FALSE as never, { primaryMilestones: () => [PRIMARY], run: () => "" }) !== null, true);
 });
 
-// --- the clock ------------------------------------------------------------------------------------------------------------------------------------
+// --- the clock
 
 const HOUR = 3_600_000;
 const NOW = Date.parse("2026-10-09T09:00:00Z");
@@ -253,7 +253,7 @@ test("(F, ceo's ruling) #4356 counts because the findings doc is releasable, NOT
   for (const number of ORG_ROWS) assert.equal(adopterRowKind(declaredRegionFiles(bodyOf(REGION[number]), { rootFiles: ROOT_FILES }), LAB_FALSE).kind, "org", `#${number} stays org`);
 });
 
-// --- the declaration ------------------------------------------------------------------------------------------------------------------------------
+// --- the declaration
 
 const PROJECT = { schema: 1, tracker: TRACKERS, code: [{ key: "", repo: "a11ign/a11ign" }, { key: "toolchain", repo: "a11ign/toolchain" }] };
 const withDora = (extra: object) => JSON.stringify({ ...PROJECT, dora: [{ repo: "a11ign/toolchain", release: { kind: "tag" }, releasablePaths: ["src/"], ...extra }] });

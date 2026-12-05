@@ -77,7 +77,7 @@ function recordingClaimer() {
   return { asked, claimer: claimer as never };
 }
 
-// --- Done-when 1: the pure decision ------------------------------------------------------------------------
+// --- Done-when 1: the pure decision
 
 test("#2508 (1): a reading AT or ABOVE the floor is no hold; one below it is a sentence naming the reading, the floor "
   + "and MemAvailable's source", () => {
@@ -101,7 +101,7 @@ test("#2508 (1b): MemAvailable is parsed from the line, not from MemFree -- and 
   assert.equal(parseMemAvailableKb(""), null);
 });
 
-// --- Done-when 2: the floor ---------------------------------------------------------------------------------
+// --- Done-when 2: the floor
 
 test("#2508 (2): the floor sits above the runaway's reading, well below the idle host, and not below M1's cap plus one instance", () => {
   assert.ok(RUNAWAY_KB < FLOOR_KB, "a reading during the runaway is held");
@@ -115,7 +115,7 @@ test("#2508 (2): the floor sits above the runaway's reading, well below the idle
     "a spawn that then starts a capped run must not begin with the cap already out of reach");
 });
 
-// --- Done-when 3: both ways, and no pane and no claim behind a hold -----------------------------------------
+// --- Done-when 3: both ways, and no pane and no claim behind a hold
 
 test("#2508 (3a): BELOW the floor the order is refused `no spawn:` naming MemAvailable, the floor and the reading -- and "
   + "NO pane is opened, NO claim is asked, NO precheck is run", () => {
@@ -158,7 +158,7 @@ test("#2508 (3c): a `deliver` given NO gate spawns as it did before -- the seam'
   assert.match(out.sent[0] ?? "", /STARTED/, `${out.refused.join(" | ")}`);
 });
 
-// --- Done-when 4: an unreadable reading is neither a hold nor a silent pass ----------------------------------
+// --- Done-when 4: an unreadable reading is neither a hold nor a silent pass
 
 test("#2508 (4): an unreadable /proc/meminfo spawns as today AND says the reading was unavailable -- and the two faults "
   + "(no file, no line) are told apart", () => {
@@ -182,7 +182,7 @@ test("#2508 (4): an unreadable /proc/meminfo spawns as today AND says the readin
   assert.ok("unavailable" in noFile && /could not be read/.test(noFile.unavailable), JSON.stringify(noFile));
 });
 
-// --- Done-when 5: the hold is offered again -----------------------------------------------------------------
+// --- Done-when 5: the hold is offered again
 
 test("#2508 (5): a held order is NOT consumed -- tick one is below the floor and writes nothing, tick two is above it and "
   + "spawns once", () => {
@@ -207,7 +207,7 @@ test("#2508 (5): a held order is NOT consumed -- tick one is below the floor and
   assert.equal(h.calls.filter((s) => s.includes("workspace create")).length, 1, "and one pane");
 });
 
-// --- The reviewer path: held too, and only when it would ADD a process ---------------------------------------
+// --- The reviewer path: held too, and only when it would ADD a process
 
 test("#2508 (reviewer): a NEW `reviewer-<n>` is held below the floor BEFORE its checkout or pane; a LIVE one is not asked", () => {
   const h = recordingHerdr();
@@ -231,7 +231,7 @@ test("#2508 (reviewer): a NEW `reviewer-<n>` is held below the floor BEFORE its 
   assert.equal(live.sent.length, 1);
 });
 
-// --- The wake ENTRY: the wiring in `main` is read, not assumed -----------------------------------------------
+// --- The wake ENTRY: the wiring in `main` is read, not assumed
 
 /** Run `wake.ts` with one order on stdin and `herdr`/`gh` as stubs; returns what the tick said and what herdr saw. */
 function tick(dir: string, meminfoText: string | null) {

@@ -6,17 +6,6 @@
 import { pullsOf, type RunStatus, type ViewEntry } from "./view-types-and-filters.ts";
 
 /**
- * A finished run's status from its pull requests alone, once each has merged or closed: completed when any merged, cancelled when every one
- * closed unmerged. `null` while one is still open, and for a run with none. The pull requests are the run's own ({@link pullsOf}), whatever its outcome
- * was: its result's, or the round's it answered. Never every pull request the ticket links, since an earlier run's merged one is not this run's work (A11-153).
- */
-export function settledByPulls(entry: ViewEntry): RunStatus | null {
-  const states = pullsOf(entry).map(({ url }) => entry.pullStates?.[url]);
-  if (states.length === 0 || !states.every((state) => state === "merged" || state === "closed")) return null;
-  return states.includes("merged") ? "completed" : "cancelled";
-}
-
-/**
  * Whether the tracker finished a ticket whose work is not finished (A11-178): the run is finished, the tracker reads Completed, and no person is known to have completed it, while the run's last merged
  * pull requests declared themselves partial (their bodies read, A11-181), or the run is a later plan step (`steps` is not empty) with pull requests of its own that have not all merged. The tracker's own integration does this on a merge
  * whose body carries a closing word beside the ticket's key, whatever else the body says; the board puts such a ticket back, and flags the run where it could not. A `Closes` merge, a run that never
@@ -29,4 +18,15 @@ export function completedEarly(entry: ViewEntry): boolean {
   const partialMerged = entry.partial !== undefined && entry.declared !== undefined && settled === "completed";
   const laterStepOpen = (entry.steps ?? []).length > 0 && pullsOf(entry).length > 0 && settled === null;
   return partialMerged || laterStepOpen;
+}
+
+/**
+ * A finished run's status from its pull requests alone, once each has merged or closed: completed when any merged, cancelled when every one
+ * closed unmerged. `null` while one is still open, and for a run with none. The pull requests are the run's own ({@link pullsOf}), whatever its outcome
+ * was: its result's, or the round's it answered. Never every pull request the ticket links, since an earlier run's merged one is not this run's work (A11-153).
+ */
+export function settledByPulls(entry: ViewEntry): RunStatus | null {
+  const states = pullsOf(entry).map(({ url }) => entry.pullStates?.[url]);
+  if (states.length === 0 || !states.every((state) => state === "merged" || state === "closed")) return null;
+  return states.includes("merged") ? "completed" : "cancelled";
 }

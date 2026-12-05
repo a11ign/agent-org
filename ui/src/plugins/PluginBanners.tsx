@@ -28,12 +28,6 @@ export function HostNote({ note }: Readonly<{ note: string }>) {
   );
 }
 
-/** What a stored secret's check found, row by row, in the plugin's words; or that none ran, since only an enabled plugin is checked. */
-function SecretCheckWords({ checks }: Readonly<{ checks: SecretChecks }>) {
-  if (checks.rows === null || checks.rows.length === 0) return <> No check of {checks.plugin} ran: it runs once {checks.plugin} is enabled.</>;
-  return <>{checks.rows.map((row) => <span key={`${row.name}|${row.detail}`}> {checks.plugin}'s check {row.name} {row.ok ? "passes" : "fails"}: <CodeWords text={row.detail} /></span>)}</>;
-}
-
 /**
  * How the last change came out, in the boards' banners: applied (the backend's words, when it is in force and the file it kept), refused with the server's sentence, or the file changed since the
  * page looked. A change that was refused or whose file changed made no change, and says so.
@@ -70,4 +64,10 @@ export function NoticeBanner({ notice, busy, onReadAgain }: Readonly<{ notice: N
         <div role="alert" className="notice notice-danger"><CodeWords text={notice.sentence} /></div>
       );
   }
+}
+
+/** What a stored secret's check found, row by row, in the plugin's words; or that none ran, since only an enabled plugin is checked. */
+function SecretCheckWords({ checks }: Readonly<{ checks: SecretChecks }>) {
+  if (checks.rows === null || checks.rows.length === 0) return <> No check of {checks.plugin} ran: it runs once {checks.plugin} is enabled.</>;
+  return <>{checks.rows.map((row) => <span key={`${row.name}|${row.detail}`}> {checks.plugin}'s check {row.name} {row.ok ? "passes" : "fails"}: <CodeWords text={row.detail} /></span>)}</>;
 }

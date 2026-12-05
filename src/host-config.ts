@@ -87,34 +87,78 @@ const isObject = (value: unknown): value is Record<string, unknown> => typeof va
 /** @param {unknown} value */
 const describe = (value: unknown) => (value === null ? "null" : Array.isArray(value) ? "a list" : typeof value);
 
-/** @param {Record<string, unknown>} from @param {string} name @param {string} at @param {string} source */
-function requiredString(from: Record<string, unknown>, name: string, at: string, source: string) {
-  const value = from[name];
-  if (typeof value !== "string") {
-    const why = Object.hasOwn(from, name) ? `it must be a string, not ${describe(value)}` : "it is missing";
-    throw new HostConfigRefusal(`${at}${name}`, why, source);
-  }
-  return value;
+const USER_ACCOUNTS: Readonly<RoleIdentity> = Object.freeze({ mode: "user-accounts" });
+/** An app id or installation id as GitHub writes it: digits (an App ID, an installation ID) or the `Iv1.…` client id. */
+const GITHUB_ID = /^[A-Za-z0-9._-]+$/;
+
+/**
+ * An app's slug: what `https://github.com/apps/<slug>` carries, and the login its writes are authored as is `<slug>[bot]`, which `plugins/github/wrapper/gh` answers
+ * `gh api user` with. REFUSED when written WITH the `[bot]` suffix (it would be appended twice, and the wrapper would then name a login nobody has).
+ */
+const APP_SLUG = /^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?$/;
+
+/**
+ * The identity a role authenticates as on this host. A hand-built `HostConfig` that leaves `github` out is a host with no apps.
+ * @param {HostConfig} host @param {GithubRole} role
+ */
+export function roleIdentity(host: HostConfig, role: GithubRole): Readonly<RoleIdentity> {
+  return host.github?.identity[role] ?? USER_ACCOUNTS;
+}
+
+const NONE: Readonly<TriageDeclaration> = Object.freeze({ provider: "none" });
+
+/** The providers `triage.provider` may name. `haiku` is refused by name below, not folded into "unknown", so the refusal says where it went. */
+const TRIAGE_PROVIDERS: readonly string[] = Object.freeze(["jev", "none"]);
+/** The confidence a `jev` provider needs before its label routes an order: the bar #4187 declared, used when `minConfidence` is left out. */
+export const DEFAULT_TRIAGE_MIN_CONFIDENCE = 0.9;
+
+const POLL: Readonly<EventsDeclaration> = Object.freeze({ source: "poll" });
+/** The reconcile interval a `webhook` host gets when it names none: the one stated default. A `poll` host has no default and reads none. */
+export const DEFAULT_RECONCILE_MINUTES = 20;
+
+const PUBLIC_URL_PATH = /^\/[A-Za-z0-9_.~-]+(?:\/[A-Za-z0-9_.~-]+)*$/;
+
+/** A path a unit line can carry as one argument: nothing systemd splits on, expands (`%`, `$`) or unquotes. */
+const UNIT_SAFE_PATH = /^[A-Za-z0-9_./@+:=,-]+$/;
+
+let homeHost: Readonly<HostConfig> | undefined;
+
+/**
+ * @param {string} [root] the project's checkout @param {(path: string, encoding: "utf8") => string} [read]
+ * @returns {Readonly<UnitsDeclaration>}
+ */
+export function readUnitsDeclaration(root: string = HOME_CHECKOUT, read: (path: string, encoding: "utf8") => string = readFileSync): Readonly<UnitsDeclaration> {
+  return readDeclaration(join(root, PROJECT_DECLARATION_PATH), read, parseUnitsDeclaration);
 }
 
 /**
- * An ABSOLUTE path with no trailing slash, so `${path}/gh` is one spelling.
- * @param {Record<string, unknown>} from @param {string} name @param {string} at @param {string} source
+ * The `units` block of a project's declaration: the prefix its unit names carry, the workflow the tool's board-report unit
+ * dispatches, and `own` -- the unit files the PROJECT keeps in `.agent-org/units/` (decision 9's partition). Read HERE and not in `project-config.ts` because this is the only reader of these two fields, and that module is
+ * imported by 31 files that need neither.
+ * @param {string} text @param {string} [source]
+ * @returns {Readonly<UnitsDeclaration>}
  */
-function requiredPath(from: Record<string, unknown>, name: string, at: string, source: string) {
-  const value = requiredString(from, name, at, source);
-  if (!isAbsolute(value) || (value.length > 1 && value.endsWith("/"))) {
-    throw new HostConfigRefusal(`${at}${name}`, `it must be an absolute path with no trailing slash, not ${JSON.stringify(value)}`, source);
+export function parseUnitsDeclaration(text: string, source: string = PROJECT_DECLARATION_PATH): Readonly<UnitsDeclaration> {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch (cause) {
+    throw new HostConfigRefusal("(file)", "it is not valid JSON", source, { cause });
   }
-  return value;
-}
-
-/**
- * A path that MAY be absent, and is refused like a required one when it is there: `null` or `""` is a mistake, not "absent".
- * @param {Record<string, unknown>} from @param {string} name @param {string} at @param {string} source @returns {string | undefined}
- */
-function optionalPath(from: Record<string, unknown>, name: string, at: string, source: string): string | undefined {
-  return Object.hasOwn(from, name) ? requiredPath(from, name, at, source) : undefined;
+  const units = requiredObject(requiredObject(parsed, "(file)", source).units, "units", source);
+  const prefix = requiredString(units, "prefix", "units.", source);
+  if (!/^[A-Za-z0-9._-]+$/.test(prefix)) {
+    throw new HostConfigRefusal("units.prefix", `it must be a non-empty unit-name prefix, not ${JSON.stringify(prefix)}`, source);
+  }
+  const boardReportWorkflow = requiredString(units, "boardReportWorkflow", "units.", source);
+  if (boardReportWorkflow === "") throw new HostConfigRefusal("units.boardReportWorkflow", "it is empty", source);
+  const own = requiredList(units, "own", "units.", source).map((name, index) => {
+    if (typeof name !== "string" || !/\.(service|timer)$/.test(name)) {
+      throw new HostConfigRefusal(`units.own[${index}]`, `it must be the file name of a .service or .timer, not ${JSON.stringify(name)}`, source);
+    }
+    return name;
+  });
+  return Object.freeze({ prefix, boardReportWorkflow, own });
 }
 
 /** @param {Record<string, unknown>} from @param {string} name @param {string} at @param {string} source @returns {unknown[]} */
@@ -127,77 +171,161 @@ function requiredList(from: Record<string, unknown>, name: string, at: string, s
   return value;
 }
 
+/** @param {Record<string, unknown>} from @param {string} name @param {string} at @param {string} source */
+function requiredString(from: Record<string, unknown>, name: string, at: string, source: string) {
+  const value = from[name];
+  if (typeof value !== "string") {
+    const why = Object.hasOwn(from, name) ? `it must be a string, not ${describe(value)}` : "it is missing";
+    throw new HostConfigRefusal(`${at}${name}`, why, source);
+  }
+  return value;
+}
+
 /** @param {unknown} entry @param {string} at @param {string} source @returns {Record<string, unknown>} */
 function requiredObject(entry: unknown, at: string, source: string): Record<string, unknown> {
   if (!isObject(entry)) throw new HostConfigRefusal(at, `it must be an object, not ${describe(entry)}`, source);
   return entry;
 }
 
-/** @param {Record<string, unknown>} host @param {string} source @returns {HostProject[]} */
-function readProjects(host: Record<string, unknown>, source: string): HostProject[] {
-  const list = requiredList(host, "projects", "", source);
-  if (list.length === 0) throw new HostConfigRefusal("projects", "it is empty; a host serves at least one project", source);
-  const seen = new Set();
-  return list.map((entry, index) => {
-    const at = `projects[${index}].`;
-    const project = requiredObject(entry, `projects[${index}]`, source);
-    const id = requiredString(project, "id", at, source);
-    if (id === "" || seen.has(id)) throw new HostConfigRefusal(`${at}id`, id === "" ? "it is empty" : `\`${id}\` is declared twice`, source);
-    seen.add(id);
-    return { id, checkout: requiredPath(project, "checkout", at, source) };
-  });
+/**
+ * Reads a declaration file and parses it. A file that cannot be read is REFUSED naming the path.
+ * @param {string} path @param {(path: string, encoding: "utf8") => string} read @param {(text: string, source: string) => T} parse
+ * @returns {T}
+ */
+function readDeclaration<T>(path: string, read: (path: string, encoding: "utf8") => string, parse: (text: string, source: string) => T): T {
+  let text: string;
+  try {
+    text = read(path, "utf8");
+  } catch (cause) {
+    throw new HostConfigRefusal("(file)", "the declaration cannot be read", path, { cause });
+  }
+  return parse(text, path);
 }
 
 /**
- * A code host setting, read through the provider blocks (A11-144): `tickets.providers.codeHost` first, then the top-level key it still stands for, which
- * the strict reader accepts for one release. A refusal the blocks raise is raised here under the same field, so it names the key the value came from.
- * @param {Record<string, unknown>} host @param {"gh" | "identity"} name @param {string} source
+ * A `beforeTick` is what systemd will run as one `ExecStartPre=` argument vector, so it is a COMMAND and not a shell line: the characters
+ * systemd itself reinterprets (`%` specifiers, `$` expansion, `;` command separators, `\` and quotes) and the ones that only a shell
+ * would honour (`|&<>` and a backtick) are REFUSED, because a line that looks like a pipeline and runs as arguments to its first word is
+ * a defect that fails silently at 2 a.m.
  */
-function codeHostSetting(host: Record<string, unknown>, name: "gh" | "identity", source: string): Setting {
-  // Only the code host's block is read, so a ticket setting this reader does not take cannot refuse a host file that machine runs without ticket mode.
-  const tickets = isObject(host.tickets) ? host.tickets : {};
-  const providers = isObject(tickets.providers) ? { codeHost: tickets.providers.codeHost } : undefined;
-  try {
-    return resolveProviders({ gh: host.gh, github: host.github, tickets: { providers } }).blocks.codeHost.settings[name] ?? { value: undefined, at: name };
-  } catch (cause) {
-    if (cause instanceof TicketSettingsRefusal) throw new HostConfigRefusal(cause.field, cause.reason, source);
-    throw cause;
-  }
+const NOT_A_COMMAND = /[\n\r%$;\\"'`|&<>]/;
+
+/**
+ * @param {string} checkout the project's checkout @param {(path: string, encoding: "utf8") => string} [read]
+ * @returns {string | null}
+ */
+export function readBeforeTick(checkout: string, read: (path: string, encoding: "utf8") => string = readFileSync): string | null {
+  return readDeclaration(join(checkout, PROJECT_DECLARATION_PATH), read, parseBeforeTick);
 }
 
-/** @param {Record<string, unknown>} host @param {string} source @returns {GhDirectories} */
-function readGh(host: Record<string, unknown>, source: string): GhDirectories {
-  const { value, at } = codeHostSetting(host, "gh", source);
-  const gh = requiredObject(value, at, source);
-  const header = requiredList(gh, "leadsHeader", `${at}.`, source).map((line, index) => {
-    if (typeof line !== "string") throw new HostConfigRefusal(`${at}.leadsHeader[${index}]`, `it must be a string, not ${describe(line)}`, source);
-    return line;
-  });
-  const workspaces = requiredList(gh, "leadsWorkspaces", `${at}.`, source).map((entry, index) => {
-    const entryAt = `${at}.leadsWorkspaces[${index}].`;
-    const workspace = requiredObject(entry, `${at}.leadsWorkspaces[${index}]`, source);
-    const id = requiredString(workspace, "id", entryAt, source);
-    if (!/^\S+$/.test(id)) throw new HostConfigRefusal(`${entryAt}id`, `it must be one word, not ${JSON.stringify(id)}`, source);
-    return { id, role: requiredString(workspace, "role", entryAt, source) };
-  });
+/**
+ * The command a project asks the host to run before each tick, from its declaration -- `pnpm run primary:update` for a11ign, so its
+ * primary keeps moving now the tool no longer lives in it (ADR 0040, decision 3). ABSENT reads as `null` (a project may need none),
+ * and a present value that is not a command is refused naming the field. PURE: the text is handed in.
+ * @param {string} text @param {string} [source] @returns {string | null}
+ */
+export function parseBeforeTick(text: string, source: string = PROJECT_DECLARATION_PATH): string | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch (cause) {
+    throw new HostConfigRefusal("(file)", "it is not valid JSON", source, { cause });
+  }
+  const declaration = requiredObject(parsed, "(file)", source);
+  if (!Object.hasOwn(declaration, "beforeTick")) return null;
+  const command = requiredString(declaration, "beforeTick", "", source);
+  if (command.trim() !== command || command === "" || NOT_A_COMMAND.test(command)) {
+    throw new HostConfigRefusal("beforeTick", `it must be one command with no shell syntax and no systemd specifier, not ${JSON.stringify(command)}`, source);
+  }
+  return command;
+}
+
+/**
+ * The state directory of a host whose `host.json` declares no `stateDir`: the one the running unit has always used (#2799, child 5c of
+ * #2623). It is the DOCUMENTED DEFAULT and the only spelling of it -- `stateFilePath` refuses without a `stateDir`, so the four readers
+ * that predate it (the drain marker, the reviewer state, the shadow gate's live directory, the wake ledger) reach it through
+ * `stateEntryPath`, which is the difference between "a host that says nothing keeps working" and "a host that says something is read".
+ */
+const UNDECLARED_STATE_DIR = ".cache/a11ign";
+
+/**
+ * Handed by the shadow-window runner (#2846) to the CANDIDATE gate it runs, naming the COPY of the state directory that candidate may read
+ * (`decide(args)` has no state-directory parameter, so an environment variable is the only way to give it one). The runner makes that
+ * directory and writes `SHADOW_COPY_MARKER` into it last.
+ */
+export const SHADOW_STATE_DIR_ENV = "A11IGN_SHADOW_STATE_DIR";
+export const SHADOW_COPY_MARKER = ".shadow-copy";
+
+/**
+ * The values a template's `@@name@@` placeholders are filled from. `checkout` is the PRIMARY project's, because every tool unit
+ * runs in it (`WorkingDirectory=`), and `prefix` is the project's, because the project names the units it installs.
+ * @param {HostConfig} host @param {UnitsDeclaration} units
+ * @returns {Record<string, string>}
+ */
+export function templateValues(host: HostConfig, units: UnitsDeclaration): Record<string, string> {
+  const primary = host.projects.find((project) => project.id === host.primary);
+  if (primary === undefined) throw new HostConfigRefusal("primary", `\`${host.primary}\` is not one of \`projects\``, HOST_DECLARATION_PATH);
   return {
-    workers: requiredPath(gh, "workers", `${at}.`, source),
-    leads: requiredPath(gh, "leads", `${at}.`, source),
-    leadsHeader: header,
-    leadsWorkspaces: workspaces,
+    home: host.home,
+    binDir: host.binDir,
+    checkout: primary.checkout,
+    workersDir: host.gh.workers,
+    leadsDir: host.gh.leads,
+    prefix: units.prefix,
+    ...eventReceiverValues(host),
   };
 }
 
+/** Where the receiver's queue is, under the host's state directory (agent-org#980). */
+export const EVENT_QUEUE_ENTRY = "events/queue.jsonl";
+
 /**
- * `clones` (#2969, read here by #2991 so `host.json` has one reader): where the clone of each KEYED code repository lives, by key. A
- * clone is a machine fact no repository can know, and it is not a `projects` entry. ABSENT is a host with no keyed repository; a
- * declared one is refused like any path, so a relative clone never reaches a `git -C`.
- * @param {Record<string, unknown>} host @param {string} source @returns {Readonly<Record<string, string>> | undefined}
+ * What `event-receiver.service.in` is rendered from (agent-org#980): the port and secret path of `host.events.receiver` (#977) and the queue under the state directory. A host
+ * that is not `webhook` has none of the three, so the template, which no such host ships, is REFUSED by `renderTemplate` if something renders it anyway. The values are written
+ * onto an `ExecStart=` line, where a space or a systemd specifier would change what runs, so a path that holds one is refused by field name, as `checkToolForm` does for `tool`.
+ * @param {HostConfig} host @returns {Record<string, string>}
  */
-function readClones(host: Record<string, unknown>, source: string): Readonly<Record<string, string>> | undefined {
-  if (!Object.hasOwn(host, "clones")) return undefined;
-  const clones = requiredObject(host.clones, "clones", source);
-  return Object.freeze(Object.fromEntries(Object.keys(clones).map((key) => [key, requiredPath(clones, key, "clones.", source)])));
+function eventReceiverValues(host: HostConfig): Record<string, string> {
+  const events = host.events;
+  if (events?.receiver === undefined) return {};
+  const { port, secretPath } = events.receiver;
+  const queue = stateEntryPath(EVENT_QUEUE_ENTRY, { host, home: host.home, env: {} });
+  for (const [field, path] of [["events.receiver.secretPath", secretPath], ["events.queue", queue]] as const) {
+    if (!UNIT_SAFE_PATH.test(path)) {
+      throw new HostConfigRefusal(field, `it is written into the receiver's unit line, so it may not hold a space or a systemd specifier, not ${JSON.stringify(path)}`, HOST_DECLARATION_PATH);
+    }
+  }
+  return { eventsPort: String(port), eventsSecretFile: secretPath, eventsQueue: queue };
+}
+
+/**
+ * Where one state entry lives on THIS host for a reader that ran before `stateDir` existed. A host that declares a `stateDir` gets
+ * `stateFilePath`'s answer; a host that declares none gets `${HOME}/.cache/a11ign`, BYTE-IDENTICAL to the string those readers spelled,
+ * so the running unit is unchanged until its `host.json` says otherwise (#2623's cut-over). `name` is `""` for the directory itself.
+ * UNDER `$A11IGN_SHADOW_STATE_DIR` (the candidate gate, #2623 done-when 6) the answer is the runner's COPY, ahead of both, and `host.json` is not read.
+ * @param {string} name @param {{ host?: HostConfig, home?: string | undefined, env?: Record<string, string | undefined> }} [where]
+ */
+export function stateEntryPath(name: string, { host, home = process.env.HOME, env = process.env }: { host?: HostConfig; home?: string | undefined; env?: Record<string, string | undefined>; } = {}) {
+  const copy = shadowStateDir(env);
+  if (copy !== undefined) return name === "" ? copy : join(copy, name);
+  const declared = host ?? (HOME_CHECKOUT === TICKET_ONLY_CHECKOUT ? undefined : homeHostConfig());
+  if (declared?.stateDir !== undefined) return name === "" ? declared.stateDir : stateFilePath(declared, name);
+  return name === "" ? `${home}/${UNDECLARED_STATE_DIR}` : `${home}/${UNDECLARED_STATE_DIR}/${name}`;
+}
+
+/** The host this tool is running on, read once. @returns {Readonly<HostConfig>} */
+export function homeHostConfig(): Readonly<HostConfig> {
+  homeHost ??= readHostConfig();
+  return homeHost;
+}
+
+/**
+ * Read the host's declaration. An absent file is REFUSED naming the path.
+ * @param {string} [path] @param {(path: string, encoding: "utf8") => string} [read]
+ * @returns {Readonly<HostConfig>}
+ */
+export function readHostConfig(path: string = hostConfigPath(), read: (path: string, encoding: "utf8") => string = readFileSync): Readonly<HostConfig> {
+  return readDeclaration(path, read, parseHostConfig);
 }
 
 /**
@@ -242,9 +370,84 @@ export function parseHostConfig(text: string, source: string = HOST_DECLARATION_
   });
 }
 
-const USER_ACCOUNTS: Readonly<RoleIdentity> = Object.freeze({ mode: "user-accounts" });
-/** An app id or installation id as GitHub writes it: digits (an App ID, an installation ID) or the `Iv1.…` client id. */
-const GITHUB_ID = /^[A-Za-z0-9._-]+$/;
+/**
+ * An ABSOLUTE path with no trailing slash, so `${path}/gh` is one spelling.
+ * @param {Record<string, unknown>} from @param {string} name @param {string} at @param {string} source
+ */
+function requiredPath(from: Record<string, unknown>, name: string, at: string, source: string) {
+  const value = requiredString(from, name, at, source);
+  if (!isAbsolute(value) || (value.length > 1 && value.endsWith("/"))) {
+    throw new HostConfigRefusal(`${at}${name}`, `it must be an absolute path with no trailing slash, not ${JSON.stringify(value)}`, source);
+  }
+  return value;
+}
+
+/**
+ * `clones` (#2969, read here by #2991 so `host.json` has one reader): where the clone of each KEYED code repository lives, by key. A
+ * clone is a machine fact no repository can know, and it is not a `projects` entry. ABSENT is a host with no keyed repository; a
+ * declared one is refused like any path, so a relative clone never reaches a `git -C`.
+ * @param {Record<string, unknown>} host @param {string} source @returns {Readonly<Record<string, string>> | undefined}
+ */
+function readClones(host: Record<string, unknown>, source: string): Readonly<Record<string, string>> | undefined {
+  if (!Object.hasOwn(host, "clones")) return undefined;
+  const clones = requiredObject(host.clones, "clones", source);
+  return Object.freeze(Object.fromEntries(Object.keys(clones).map((key) => [key, requiredPath(clones, key, "clones.", source)])));
+}
+
+/** @param {Record<string, unknown>} host @param {string} source @returns {GhDirectories} */
+function readGh(host: Record<string, unknown>, source: string): GhDirectories {
+  const { value, at } = codeHostSetting(host, "gh", source);
+  const gh = requiredObject(value, at, source);
+  const header = requiredList(gh, "leadsHeader", `${at}.`, source).map((line, index) => {
+    if (typeof line !== "string") throw new HostConfigRefusal(`${at}.leadsHeader[${index}]`, `it must be a string, not ${describe(line)}`, source);
+    return line;
+  });
+  const workspaces = requiredList(gh, "leadsWorkspaces", `${at}.`, source).map((entry, index) => {
+    const entryAt = `${at}.leadsWorkspaces[${index}].`;
+    const workspace = requiredObject(entry, `${at}.leadsWorkspaces[${index}]`, source);
+    const id = requiredString(workspace, "id", entryAt, source);
+    if (!/^\S+$/.test(id)) throw new HostConfigRefusal(`${entryAt}id`, `it must be one word, not ${JSON.stringify(id)}`, source);
+    return { id, role: requiredString(workspace, "role", entryAt, source) };
+  });
+  return {
+    workers: requiredPath(gh, "workers", `${at}.`, source),
+    leads: requiredPath(gh, "leads", `${at}.`, source),
+    leadsHeader: header,
+    leadsWorkspaces: workspaces,
+  };
+}
+
+/**
+ * A code host setting, read through the provider blocks (A11-144): `tickets.providers.codeHost` first, then the top-level key it still stands for, which
+ * the strict reader accepts for one release. A refusal the blocks raise is raised here under the same field, so it names the key the value came from.
+ * @param {Record<string, unknown>} host @param {"gh" | "identity"} name @param {string} source
+ */
+function codeHostSetting(host: Record<string, unknown>, name: "gh" | "identity", source: string): Setting {
+  // Only the code host's block is read, so a ticket setting this reader does not take cannot refuse a host file that machine runs without ticket mode.
+  const tickets = isObject(host.tickets) ? host.tickets : {};
+  const providers = isObject(tickets.providers) ? { codeHost: tickets.providers.codeHost } : undefined;
+  try {
+    return resolveProviders({ gh: host.gh, github: host.github, tickets: { providers } }).blocks.codeHost.settings[name] ?? { value: undefined, at: name };
+  } catch (cause) {
+    if (cause instanceof TicketSettingsRefusal) throw new HostConfigRefusal(cause.field, cause.reason, source);
+    throw cause;
+  }
+}
+
+/** @param {Record<string, unknown>} host @param {string} source @returns {HostProject[]} */
+function readProjects(host: Record<string, unknown>, source: string): HostProject[] {
+  const list = requiredList(host, "projects", "", source);
+  if (list.length === 0) throw new HostConfigRefusal("projects", "it is empty; a host serves at least one project", source);
+  const seen = new Set();
+  return list.map((entry, index) => {
+    const at = `projects[${index}].`;
+    const project = requiredObject(entry, `projects[${index}]`, source);
+    const id = requiredString(project, "id", at, source);
+    if (id === "" || seen.has(id)) throw new HostConfigRefusal(`${at}id`, id === "" ? "it is empty" : `\`${id}\` is declared twice`, source);
+    seen.add(id);
+    return { id, checkout: requiredPath(project, "checkout", at, source) };
+  });
+}
 
 /**
  * HOW EACH ROLE AUTHENTICATES (#4900, the chairman's direction on the row): `github.identity` names, per role, `user-accounts` (the personal
@@ -289,11 +492,6 @@ function readRoleIdentity(role: Record<string, unknown>, at: string, source: str
     ...(slug === undefined ? {} : { slug }) });
 }
 
-/**
- * An app's slug: what `https://github.com/apps/<slug>` carries, and the login its writes are authored as is `<slug>[bot]`, which `plugins/github/wrapper/gh` answers
- * `gh api user` with. REFUSED when written WITH the `[bot]` suffix (it would be appended twice, and the wrapper would then name a login nobody has).
- */
-const APP_SLUG = /^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?$/;
 function appSlug(from: Record<string, unknown>, at: string, source: string): string {
   const value = from.slug;
   if (typeof value !== "string" || !APP_SLUG.test(value)) {
@@ -314,19 +512,12 @@ function githubId(from: Record<string, unknown>, name: string, at: string, sourc
 }
 
 /**
- * The identity a role authenticates as on this host. A hand-built `HostConfig` that leaves `github` out is a host with no apps.
- * @param {HostConfig} host @param {GithubRole} role
+ * A path that MAY be absent, and is refused like a required one when it is there: `null` or `""` is a mistake, not "absent".
+ * @param {Record<string, unknown>} from @param {string} name @param {string} at @param {string} source @returns {string | undefined}
  */
-export function roleIdentity(host: HostConfig, role: GithubRole): Readonly<RoleIdentity> {
-  return host.github?.identity[role] ?? USER_ACCOUNTS;
+function optionalPath(from: Record<string, unknown>, name: string, at: string, source: string): string | undefined {
+  return Object.hasOwn(from, name) ? requiredPath(from, name, at, source) : undefined;
 }
-
-const NONE: Readonly<TriageDeclaration> = Object.freeze({ provider: "none" });
-
-/** The providers `triage.provider` may name. `haiku` is refused by name below, not folded into "unknown", so the refusal says where it went. */
-const TRIAGE_PROVIDERS: readonly string[] = Object.freeze(["jev", "none"]);
-/** The confidence a `jev` provider needs before its label routes an order: the bar #4187 declared, used when `minConfidence` is left out. */
-export const DEFAULT_TRIAGE_MIN_CONFIDENCE = 0.9;
 
 /**
  * OPTIONAL JEV TRIAGE (#4384): who, if anybody, reads a wake order's cause and says wake, digest or drop. Absent is `{ provider: "none" }` and so is `"none"`, and
@@ -360,10 +551,6 @@ function readMinConfidence(triage: Record<string, unknown>, source: string): num
   }
   return value;
 }
-
-const POLL: Readonly<EventsDeclaration> = Object.freeze({ source: "poll" });
-/** The reconcile interval a `webhook` host gets when it names none: the one stated default. A `poll` host has no default and reads none. */
-export const DEFAULT_RECONCILE_MINUTES = 20;
 
 /**
  * HOW THE GATE LEARNS OF CHANGES (#977, a11ign/a11ign#5043): `poll`, the default and today's behaviour, or `webhook`, which names the local receiver
@@ -401,6 +588,22 @@ function readDeclaredReceiver(events: Record<string, unknown>, source: string, w
   return readReceiver(requiredObject(events.receiver, "events.receiver", source), source);
 }
 
+/** @param {Record<string, unknown>} receiver @param {string} source @returns {Readonly<EventsReceiver>} */
+function readReceiver(receiver: Record<string, unknown>, source: string): Readonly<EventsReceiver> {
+  const port = receiver.port;
+  const isInvalidPort = typeof port !== "number" || !Number.isInteger(port) || port < 1024 || port > 65535;
+  if (isInvalidPort) {
+    const why = Object.hasOwn(receiver, "port") ? `it must be an integer from 1024 to 65535, not ${JSON.stringify(port)}` : "it is missing";
+    throw new HostConfigRefusal("events.receiver.port", why, source);
+  }
+  const secretPath = requiredPath(receiver, "secretPath", "events.receiver.", source);
+  const tunnel = requiredString(receiver, "tunnel", "events.receiver.", source);
+  if (tunnel !== "cloudflare" && tunnel !== "tailscale") {
+    throw new HostConfigRefusal("events.receiver.tunnel", `it must be "cloudflare" or "tailscale", not ${JSON.stringify(tunnel)}`, source);
+  }
+  return Object.freeze({ port, secretPath, tunnel });
+}
+
 /**
  * THE TUNNEL'S FACTS (a11ign/a11ign#5197): `tunnel` (`tailscale-funnel` or `none`; absent is `none`, and is left absent so a host that names neither reads as it always did) and `publicUrl`, the
  * address GitHub posts to. Funnel serves ONE https port (443) at a path, so `publicUrl` must be `https://<host>/<path>`: no port, no query, a path whose characters a unit line carries.
@@ -427,7 +630,6 @@ function readTunnelFacts(events: Record<string, unknown>, source: string): Event
   return facts;
 }
 
-const PUBLIC_URL_PATH = /^\/[A-Za-z0-9_.~-]+(?:\/[A-Za-z0-9_.~-]+)*$/;
 /** @param {unknown} value @param {string} source @returns {string} */
 function readPublicUrl(value: unknown, source: string): string {
   const refuse = (why: string) => new HostConfigRefusal("events.publicUrl", `${why}, not ${JSON.stringify(value)}`, source);
@@ -455,22 +657,6 @@ function readReconcileMinutes(events: Record<string, unknown>, source: string): 
   return value;
 }
 
-/** @param {Record<string, unknown>} receiver @param {string} source @returns {Readonly<EventsReceiver>} */
-function readReceiver(receiver: Record<string, unknown>, source: string): Readonly<EventsReceiver> {
-  const port = receiver.port;
-  const isInvalidPort = typeof port !== "number" || !Number.isInteger(port) || port < 1024 || port > 65535;
-  if (isInvalidPort) {
-    const why = Object.hasOwn(receiver, "port") ? `it must be an integer from 1024 to 65535, not ${JSON.stringify(port)}` : "it is missing";
-    throw new HostConfigRefusal("events.receiver.port", why, source);
-  }
-  const secretPath = requiredPath(receiver, "secretPath", "events.receiver.", source);
-  const tunnel = requiredString(receiver, "tunnel", "events.receiver.", source);
-  if (tunnel !== "cloudflare" && tunnel !== "tailscale") {
-    throw new HostConfigRefusal("events.receiver.tunnel", `it must be "cloudflare" or "tailscale", not ${JSON.stringify(tunnel)}`, source);
-  }
-  return Object.freeze({ port, secretPath, tunnel });
-}
-
 /**
  * WHICH RELEASE THE TOOL'S CHECKOUT FOLLOWS (#3443): `"latest"` (the newest release tag, and the default) or one `vX.Y.Z`, which pins the host there -- the whole
  * of a rollback. Anything else is REFUSED by name, a branch (`main`) and a bare `0.7.8` and `""` included, because `update-tool` would otherwise have to decide what
@@ -485,9 +671,6 @@ function readToolVersion(host: Record<string, unknown>, tool: string | undefined
   }
   return (host.toolVersion as string);
 }
-
-/** A path a unit line can carry as one argument: nothing systemd splits on, expands (`%`, `$`) or unquotes. */
-const UNIT_SAFE_PATH = /^[A-Za-z0-9_./@+:=,-]+$/;
 
 /**
  * WHAT DECISION 3'S INSTALLED FORM NEEDS OF THE PATHS, checked at the declaration and before any unit is rendered. The tool is "never
@@ -516,114 +699,6 @@ export function hostConfigPath({ env = process.env, root = HOME_CHECKOUT }: { en
 }
 
 /**
- * Reads a declaration file and parses it. A file that cannot be read is REFUSED naming the path.
- * @param {string} path @param {(path: string, encoding: "utf8") => string} read @param {(text: string, source: string) => T} parse
- * @returns {T}
- */
-function readDeclaration<T>(path: string, read: (path: string, encoding: "utf8") => string, parse: (text: string, source: string) => T): T {
-  let text: string;
-  try {
-    text = read(path, "utf8");
-  } catch (cause) {
-    throw new HostConfigRefusal("(file)", "the declaration cannot be read", path, { cause });
-  }
-  return parse(text, path);
-}
-
-/**
- * Read the host's declaration. An absent file is REFUSED naming the path.
- * @param {string} [path] @param {(path: string, encoding: "utf8") => string} [read]
- * @returns {Readonly<HostConfig>}
- */
-export function readHostConfig(path: string = hostConfigPath(), read: (path: string, encoding: "utf8") => string = readFileSync): Readonly<HostConfig> {
-  return readDeclaration(path, read, parseHostConfig);
-}
-
-let homeHost: Readonly<HostConfig> | undefined;
-
-/** The host this tool is running on, read once. @returns {Readonly<HostConfig>} */
-export function homeHostConfig(): Readonly<HostConfig> {
-  homeHost ??= readHostConfig();
-  return homeHost;
-}
-
-/**
- * The `units` block of a project's declaration: the prefix its unit names carry, the workflow the tool's board-report unit
- * dispatches, and `own` -- the unit files the PROJECT keeps in `.agent-org/units/` (decision 9's partition). Read HERE and not in `project-config.ts` because this is the only reader of these two fields, and that module is
- * imported by 31 files that need neither.
- * @param {string} text @param {string} [source]
- * @returns {Readonly<UnitsDeclaration>}
- */
-export function parseUnitsDeclaration(text: string, source: string = PROJECT_DECLARATION_PATH): Readonly<UnitsDeclaration> {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(text);
-  } catch (cause) {
-    throw new HostConfigRefusal("(file)", "it is not valid JSON", source, { cause });
-  }
-  const units = requiredObject(requiredObject(parsed, "(file)", source).units, "units", source);
-  const prefix = requiredString(units, "prefix", "units.", source);
-  if (!/^[A-Za-z0-9._-]+$/.test(prefix)) {
-    throw new HostConfigRefusal("units.prefix", `it must be a non-empty unit-name prefix, not ${JSON.stringify(prefix)}`, source);
-  }
-  const boardReportWorkflow = requiredString(units, "boardReportWorkflow", "units.", source);
-  if (boardReportWorkflow === "") throw new HostConfigRefusal("units.boardReportWorkflow", "it is empty", source);
-  const own = requiredList(units, "own", "units.", source).map((name, index) => {
-    if (typeof name !== "string" || !/\.(service|timer)$/.test(name)) {
-      throw new HostConfigRefusal(`units.own[${index}]`, `it must be the file name of a .service or .timer, not ${JSON.stringify(name)}`, source);
-    }
-    return name;
-  });
-  return Object.freeze({ prefix, boardReportWorkflow, own });
-}
-
-/**
- * @param {string} [root] the project's checkout @param {(path: string, encoding: "utf8") => string} [read]
- * @returns {Readonly<UnitsDeclaration>}
- */
-export function readUnitsDeclaration(root: string = HOME_CHECKOUT, read: (path: string, encoding: "utf8") => string = readFileSync): Readonly<UnitsDeclaration> {
-  return readDeclaration(join(root, PROJECT_DECLARATION_PATH), read, parseUnitsDeclaration);
-}
-
-/**
- * A `beforeTick` is what systemd will run as one `ExecStartPre=` argument vector, so it is a COMMAND and not a shell line: the characters
- * systemd itself reinterprets (`%` specifiers, `$` expansion, `;` command separators, `\` and quotes) and the ones that only a shell
- * would honour (`|&<>` and a backtick) are REFUSED, because a line that looks like a pipeline and runs as arguments to its first word is
- * a defect that fails silently at 2 a.m.
- */
-const NOT_A_COMMAND = /[\n\r%$;\\"'`|&<>]/;
-
-/**
- * The command a project asks the host to run before each tick, from its declaration -- `pnpm run primary:update` for a11ign, so its
- * primary keeps moving now the tool no longer lives in it (ADR 0040, decision 3). ABSENT reads as `null` (a project may need none),
- * and a present value that is not a command is refused naming the field. PURE: the text is handed in.
- * @param {string} text @param {string} [source] @returns {string | null}
- */
-export function parseBeforeTick(text: string, source: string = PROJECT_DECLARATION_PATH): string | null {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(text);
-  } catch (cause) {
-    throw new HostConfigRefusal("(file)", "it is not valid JSON", source, { cause });
-  }
-  const declaration = requiredObject(parsed, "(file)", source);
-  if (!Object.hasOwn(declaration, "beforeTick")) return null;
-  const command = requiredString(declaration, "beforeTick", "", source);
-  if (command.trim() !== command || command === "" || NOT_A_COMMAND.test(command)) {
-    throw new HostConfigRefusal("beforeTick", `it must be one command with no shell syntax and no systemd specifier, not ${JSON.stringify(command)}`, source);
-  }
-  return command;
-}
-
-/**
- * @param {string} checkout the project's checkout @param {(path: string, encoding: "utf8") => string} [read]
- * @returns {string | null}
- */
-export function readBeforeTick(checkout: string, read: (path: string, encoding: "utf8") => string = readFileSync): string | null {
-  return readDeclaration(join(checkout, PROJECT_DECLARATION_PATH), read, parseBeforeTick);
-}
-
-/**
  * Where one of the org's state entries lives on THIS host: under `host.json`'s `stateDir`. REFUSED when the host declares none, and
  * never answered with `~/.cache/a11ign` -- the directory a11ign's host uses is a value of its `host.json`, not a fact of the tool.
  * @param {HostConfig} host @param {string} name a file name in the state directory, as `wake.ts` and `work-gate.ts` spell it
@@ -632,22 +707,6 @@ export function stateFilePath(host: HostConfig, name: string) {
   if (host.stateDir === undefined) throw new HostConfigRefusal("stateDir", "it is missing; the host declares no state directory", HOST_DECLARATION_PATH);
   return join(host.stateDir, name);
 }
-
-/**
- * The state directory of a host whose `host.json` declares no `stateDir`: the one the running unit has always used (#2799, child 5c of
- * #2623). It is the DOCUMENTED DEFAULT and the only spelling of it -- `stateFilePath` refuses without a `stateDir`, so the four readers
- * that predate it (the drain marker, the reviewer state, the shadow gate's live directory, the wake ledger) reach it through
- * `stateEntryPath`, which is the difference between "a host that says nothing keeps working" and "a host that says something is read".
- */
-const UNDECLARED_STATE_DIR = ".cache/a11ign";
-
-/**
- * Handed by the shadow-window runner (#2846) to the CANDIDATE gate it runs, naming the COPY of the state directory that candidate may read
- * (`decide(args)` has no state-directory parameter, so an environment variable is the only way to give it one). The runner makes that
- * directory and writes `SHADOW_COPY_MARKER` into it last.
- */
-export const SHADOW_STATE_DIR_ENV = "A11IGN_SHADOW_STATE_DIR";
-export const SHADOW_COPY_MARKER = ".shadow-copy";
 
 /**
  * The directory `$A11IGN_SHADOW_STATE_DIR` names, or `undefined` when it is unset (today's behaviour, byte for byte). SET AND UNUSABLE REFUSES,
@@ -664,63 +723,6 @@ function shadowStateDir(env: Record<string, string | undefined>) {
     throw new HostConfigRefusal(SHADOW_STATE_DIR_ENV, `${dir} has no ${SHADOW_COPY_MARKER}, so the shadow-window runner did not make it; only a copy it made may stand in for the state directory`, "the environment");
   }
   return dir;
-}
-
-/**
- * Where one state entry lives on THIS host for a reader that ran before `stateDir` existed. A host that declares a `stateDir` gets
- * `stateFilePath`'s answer; a host that declares none gets `${HOME}/.cache/a11ign`, BYTE-IDENTICAL to the string those readers spelled,
- * so the running unit is unchanged until its `host.json` says otherwise (#2623's cut-over). `name` is `""` for the directory itself.
- * UNDER `$A11IGN_SHADOW_STATE_DIR` (the candidate gate, #2623 done-when 6) the answer is the runner's COPY, ahead of both, and `host.json` is not read.
- * @param {string} name @param {{ host?: HostConfig, home?: string | undefined, env?: Record<string, string | undefined> }} [where]
- */
-export function stateEntryPath(name: string, { host, home = process.env.HOME, env = process.env }: { host?: HostConfig; home?: string | undefined; env?: Record<string, string | undefined>; } = {}) {
-  const copy = shadowStateDir(env);
-  if (copy !== undefined) return name === "" ? copy : join(copy, name);
-  const declared = host ?? (HOME_CHECKOUT === TICKET_ONLY_CHECKOUT ? undefined : homeHostConfig());
-  if (declared?.stateDir !== undefined) return name === "" ? declared.stateDir : stateFilePath(declared, name);
-  return name === "" ? `${home}/${UNDECLARED_STATE_DIR}` : `${home}/${UNDECLARED_STATE_DIR}/${name}`;
-}
-
-/**
- * The values a template's `@@name@@` placeholders are filled from. `checkout` is the PRIMARY project's, because every tool unit
- * runs in it (`WorkingDirectory=`), and `prefix` is the project's, because the project names the units it installs.
- * @param {HostConfig} host @param {UnitsDeclaration} units
- * @returns {Record<string, string>}
- */
-export function templateValues(host: HostConfig, units: UnitsDeclaration): Record<string, string> {
-  const primary = host.projects.find((project) => project.id === host.primary);
-  if (primary === undefined) throw new HostConfigRefusal("primary", `\`${host.primary}\` is not one of \`projects\``, HOST_DECLARATION_PATH);
-  return {
-    home: host.home,
-    binDir: host.binDir,
-    checkout: primary.checkout,
-    workersDir: host.gh.workers,
-    leadsDir: host.gh.leads,
-    prefix: units.prefix,
-    ...eventReceiverValues(host),
-  };
-}
-
-/** Where the receiver's queue is, under the host's state directory (agent-org#980). */
-export const EVENT_QUEUE_ENTRY = "events/queue.jsonl";
-
-/**
- * What `event-receiver.service.in` is rendered from (agent-org#980): the port and secret path of `host.events.receiver` (#977) and the queue under the state directory. A host
- * that is not `webhook` has none of the three, so the template, which no such host ships, is REFUSED by `renderTemplate` if something renders it anyway. The values are written
- * onto an `ExecStart=` line, where a space or a systemd specifier would change what runs, so a path that holds one is refused by field name, as `checkToolForm` does for `tool`.
- * @param {HostConfig} host @returns {Record<string, string>}
- */
-function eventReceiverValues(host: HostConfig): Record<string, string> {
-  const events = host.events;
-  if (events?.receiver === undefined) return {};
-  const { port, secretPath } = events.receiver;
-  const queue = stateEntryPath(EVENT_QUEUE_ENTRY, { host, home: host.home, env: {} });
-  for (const [field, path] of [["events.receiver.secretPath", secretPath], ["events.queue", queue]] as const) {
-    if (!UNIT_SAFE_PATH.test(path)) {
-      throw new HostConfigRefusal(field, `it is written into the receiver's unit line, so it may not hold a space or a systemd specifier, not ${JSON.stringify(path)}`, HOST_DECLARATION_PATH);
-    }
-  }
-  return { eventsPort: String(port), eventsSecretFile: secretPath, eventsQueue: queue };
 }
 
 /** The canary state's file name in the state directory. `org-health.ts` re-exports it as `CANARY_STATE_FILE` (it imports this module, not the reverse). */

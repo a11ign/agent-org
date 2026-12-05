@@ -64,229 +64,14 @@ import { RESET, VOIDED, deliveryCounts, handoffQueuePath, isLeadSeat, ledgerPath
 import { WAKE_TTL_MS, deliverHandoffs, dropUnknownHandoffs, endedRuns, holderOf, ledgerLine, readLedger, sparePathsFrom } from "./wake/session-endings.ts";
 import { refreshLiveReviewerTokens, registerReviewer, reviewerPathsFrom, reviewerTokenMinter } from "./wake/reviewer-tokens-and-checkouts.ts";
 
-/**
- * WHICH OF THE LIVE HAIKU STARTS HAVE REACHED A CAP, from the claim-orders record and a read of each one's transcript. Pure given those reads: `counts` is the seam
- * ({@link instanceCounts}), `null` meaning no transcript names the session -- a figure that could not be read, which never escalates.
- */
-export function escalationsNow(recordText: string, live: readonly string[], counts: (label: string) => { turns: number | null; compactions: number | null; } | null, haikuDefault: HaikuDefaultEvidence = {}): Escalation[] {
-  const found: Escalation[] = [];
-  // `routing.haikuDefault` (a11ign#5110): a Haiku start is the default, so it is given a third failing head before it moves, and a refusal moves it at once. Off, both are as before.
-  const caps = haikuDefault.on === true ? { ...DEFAULT_CAPS, ciFailures: HAIKU_DEFAULT_CI_FAILURES } : DEFAULT_CAPS;
-  for (const { session, row } of haikuStarts(recordText, live)) {
-    const facts = claimFacts(recordText, row);
-    const read = counts(session);
-    const verdict = shouldEscalate({ model: facts.model, ciFailures: facts.ciFailures, turns: read?.turns ?? null, compactions: read?.compactions ?? null, escalated: facts.escalated }, caps);
-    if (verdict.action === "escalate") found.push({ row, session, reason: verdict.reason });
-    else {
-      const isRefusedHaiku = haikuDefault.on === true && !facts.escalated && isHaiku(facts.model) && haikuDefault.refused?.(session) === true;
-      if (isRefusedHaiku) found.push({ row, session, reason: "it was refused (its latest response ended in a refusal)" });
-    }
-  }
-  return found;
-}
-
 /** The evidence a Haiku-default start moves up on beyond the caps: the flag, and whether a session's transcript ends in a refusal. */
 export type HaikuDefaultEvidence = { on?: boolean; refused?: (label: string) => boolean };
-
-/** The `stop_reason` of the LATEST assistant response in a transcript: a refusal earlier in the session, followed by a normal end, is not a refusal now. `null` when none is named. */
-function latestStopReason(text: string): string | null {
-  let latest: string | null = null;
-  for (const line of text.split("\n")) {
-    const found = /"stop_reason"\s*:\s*"([^"]*)"/.exec(line);
-    if (found !== null) latest = found[1];
-  }
-  return latest;
-}
-
-/** A session's newest transcript, read for a refusal: the API's `stop_reason` of `refusal`. `false` is "none seen", and a transcript that cannot be read is no evidence either way. */
-export function instanceRefused(label: string, root: string = join(process.env.HOME ?? "", ".claude", "projects"), reader: { readText: (file: string) => string; readHead: (file: string) => string; } = TRANSCRIPT_READER): boolean {
-  return newestTranscriptRead(label, root, reader, (text) => latestStopReason(text) === "refusal" ? true : null) === true;
-}
 
 /** What {@link performEscalations} needs from the host, every one a seam so the whole of it is tested without one. */
 export type EscalationDeps = {
   run: (args: string[]) => string; gh: (args: string[]) => string; post: (args: string[]) => string; ledgerPath: string; worktreesDir: string;
   env?: Record<string, string>; now?: () => number; sleep?: (ms: number) => void; launch?: LaunchFacts; warn?: (line: string) => void;
 };
-
-/**
- * THE ESCALATION'S TWO RECORDS, written once the Haiku process is gone and BEFORE anything can fail after it: the `escalation` line in the claim-orders record (what makes
- * this once per row, and what routes any later start of the row to Sonnet), and the decision log's `model-escalation` line, `via: none` because nothing was asked of a
- * provider. A log that cannot be written says so and does not stop the restart, as `decision-provider.ts` does.
- */
-function recordTierEscalation({ row, session, reason }: Escalation, { ledgerPath, now = Date.now, warn = (line) => process.stderr.write(`${line}\n`) }: Pick<EscalationDeps, "ledgerPath" | "now" | "warn">) {
-  const at = now();
-  appendFileSync(claimOrdersPath(ledgerPath), `${JSON.stringify({ kind: ESCALATION_KIND, at, row, session, reason })}\n`);
-  try {
-    const log = decisionLogPathFrom(ledgerPath);
-    mkdirSync(dirname(log), { recursive: true });
-    appendFileSync(log, `${JSON.stringify(escalationLogLine({ row, reason, at }))}\n`);
-  } catch (err) {
-    warn(`escalation: the decision log could not be written for #${row} (${firstLine(err)})`);
-  }
-}
-
-/** The row's title and where its claim put the branch and the worktree, or `null` when the row or its claim record cannot be read. */
-function escalatedClaim(row: number, gh: (args: string[]) => string): { title: string; branch: string; worktree: string; } | null {
-  try {
-    const read = rows().titleAndCommentsOf({ repo: REPO, number: row, run: gh });
-    const record = claimRecordOf(read.comments);
-    return record?.branch && record.worktree ? { title: read.title, branch: record.branch, worktree: record.worktree } : null;
-  } catch {
-    return null;
-  }
-}
-
-/**
- * END ONE HAIKU WORKER AND START ITS REPLACEMENT, in the same worktree, under the same address, with the reason in its brief. The order of the steps is the point:
- * the workspace is closed FIRST and a refusal there writes nothing (retried next tick, the escalation still unspent); then the record, so that a restart that fails
- * AFTER it leaves a row the gate's ordinary release-and-respawn brings back on Sonnet ({@link escalatedRoutes}) and not on Haiku again.
- *
- * @returns the line the tick prints, and whether a process now runs under the label (only then is the label working)
- */
-function restartOnSonnet(escalation: Escalation, deps: EscalationDeps): { line: string; restarted: boolean; } {
-  const { row, session, reason } = escalation;
-  const { run, gh, post, env = spawnEnvironment(), worktreesDir, launch, sleep, ledgerPath, now = Date.now } = deps;
-  const id = workspaceIdOf(run, session);
-  const stopped = (line: string) => ({ line, restarted: false });
-  if (id === null) return stopped(`NOT ESCALATED #${row}: \`${session}\` has no single workspace to end -- retried next tick`);
-  try {
-    run(["--session", "org", "workspace", "close", id]);
-  } catch (err) {
-    return stopped(`NOT ESCALATED #${row}: \`${session}\` (${id}) could not be closed (${firstLine(err)}) -- retried next tick`);
-  }
-  recordTierEscalation(escalation, deps);
-  const claim = escalatedClaim(row, gh);
-  const said = `\`${session}\` started #${row} on Haiku and ${reason}: restarted on Sonnet/high (#4630), the claim, branch and worktree unchanged.`;
-  try {
-    rows().postRowComment({ repo: REPO, row, body: `${said} Decision log: \`use: ${ESCALATION_USE}\`, \`via: none\`.`, run: post });
-  } catch (err) {
-    deps.warn?.(`escalation: the row comment on #${row} could not be posted (${firstLine(err)})`);
-  }
-  if (claim === null) return stopped(`ESCALATED #${row}: ${said} NOT RESTARTED -- the claim record is unreadable, so the gate's release-and-respawn starts it on Sonnet`);
-  const claimed: ClaimedRow = { row, branch: claim.branch, worktree: claim.worktree, launchDir: join(worktreesDir, `role-${session}`), restart: { from: session, reason } };
-  const claimer: SpawnClaimer = { claim: () => claimed, release: () => "", tier: () => null };
-  const order = { session: "engineers", causeKey: `engineers/ready-row-unclaimed/${row}`, cause: SPAWN_CAUSES[0], title: claim.title, as: session, prompt: "" };
-  const spawn = spawnWorker(order, [], [], { run, env, claimer });
-  if ("refusal" in spawn) return stopped(`ESCALATED #${row}: ${said} NOT RESTARTED -- ${spawn.refusal}; the gate's release-and-respawn starts it on Sonnet`);
-  const failure = promptTarget(order, { label: spawn.label, profile: spawn.profile, claimed: spawn.claimed, workspace: spawn.workspace },
-    { run, sleep, launch, context: CONTEXT_ACTION.CLEARED, claimer, env, orderId: wakeIdOf(session, now()) });
-  return { line: failure === null ? `ESCALATED #${row}: ${said}` : `ESCALATED #${row}: ${said} NOT PROMPTED -- ${failure}`, restarted: true };
-}
-
-/**
- * THE ESCALATIONS THIS TICK OWES, PERFORMED. Reads the claim-orders record and the live labels, asks {@link escalationsNow}, and restarts each ({@link restartOnSonnet}).
- * One failed restart is a line and not a throw: the escalation is the cheaper half of the tier and must never take the tick's deliveries with it.
- *
- * @returns one line per escalation, and the labels it restarted: they are working NOW, so no order of this tick is routed to them
- */
-export function performEscalations(live: readonly string[], deps: EscalationDeps & { counts?: (label: string) => { turns: number | null; compactions: number | null; } | null; haikuDefault?: HaikuDefaultEvidence; accountPause?: AccountLimit | null; }): { lines: string[]; busied: string[]; } {
-  const lines: string[] = [];
-  const busied: string[] = [];
-  let recordText: string;
-  try {
-    recordText = claimOrdersText(deps.ledgerPath);
-  } catch (err) {
-    return { lines: [`escalation: the claim-orders record could not be read (${firstLine(err)}) -- nothing is escalated this tick`], busied };
-  }
-  // agent-org#1307: A RESTART ON SONNET IS A CLAUDE START, so none is made while the account's pause holds; the escalation stays due and is made after it.
-  if (deps.accountPause) return { lines, busied };
-  for (const escalation of escalationsNow(recordText, live, deps.counts ?? ((label) => instanceCounts(label)), deps.haikuDefault)) {
-    try {
-      const { line, restarted } = restartOnSonnet(escalation, deps);
-      lines.push(line);
-      if (restarted) busied.push(escalation.session);
-    } catch (err) {
-      lines.push(`NOT ESCALATED #${escalation.row}: ${firstLine(err)} -- retried next tick`);
-    }
-  }
-  return { lines, busied };
-}
-
-/** The claim-orders record's text; an absent file is an empty record and any other failure propagates. */
-function claimOrdersText(ledgerPath: string): string {
-  try {
-    return String(readFileSync(claimOrdersPath(ledgerPath), "utf8"));
-  } catch (err: any) {
-    if (err?.code === "ENOENT") return "";
-    throw err;
-  }
-}
-
-/**
- * #4630: THE ROWS WHOSE LATER START MUST BE SONNET, from the record: every row with an `escalation` line. Layered over the tick's routes so that the gate's own respawn of an
- * escalated row (a restart that failed, or a worker that ended later) does not read the row's `tier:haiku` label and start Haiku again -- the label is KEPT, on purpose.
- */
-export function escalatedRoutes(recordText: string, routes: ReadonlyMap<RouteKey, Routed>): Map<RouteKey, Routed> {
-  const layered = new Map(routes);
-  for (const line of recordText.split("\n").filter(Boolean)) {
-    try {
-      const entry = JSON.parse(line);
-      if (entry.kind === ESCALATION_KIND && Number.isInteger(entry.row)) {
-        layered.set(entry.row, { route: "sonnet/high", via: "override", why: `escalated off Haiku (#4630): ${entry.reason ?? "a cap was reached"}`, profile: null });
-      }
-    } catch {
-      continue;
-    }
-  }
-  return layered;
-}
-
-/**
- * The cause keys a restart or an interruption VOIDED in the last wake window: their re-send is a RESUME (a plain prompt, no `/clear`), because
- * the session still has the context the clear would wipe (#2470, done-when 11b). Read from the ledger, where the VOIDED line is the record.
- */
-export function recentlyVoidedKeys(ledgerPath: string, since: number): Set<string> {
-  const raw = readTextOrNull(ledgerPath, readFileSync) ?? "";
-  const keys = new Set<string>();
-  for (const line of raw.split("\n")) {
-    const fields = line.trim().split("\t");
-    if (fields[1] === VOIDED && Number(fields[0]) >= since) keys.add(fields[2]);
-  }
-  return keys;
-}
-
-/**
- * The spawner's claim, wired to the host: a worktree a release KEPT for the row is adopted, not refused (#2470), and forgotten once claimed.
- */
-function claimerFor(spares: ReturnType<typeof sparePathsFrom>, ledgerPath: string, hostLayout: ReturnType<typeof layoutUnder>, routes: ReadonlyMap<RouteKey, Routed>) {
-  const keptPath = keptClaimsPath(ledgerPath);
-  return spawnClaimer({ ...hostLayout, routes, settle: (role) => { settleAbsentInstance(spares, role); },
-    kept: (row) => readKeptClaims(keptPath)[row] ?? null,
-    forget: (row) => { const all = readKeptClaims(keptPath); delete all[row]; writeKeptClaims(keptPath, all); } });
-}
-
-/**
- * #3448: THE ONE `org-health` ORDER FOR AN ORDER THAT HAS WAITED ON A BUSY SESSION TOO LONG, built from what this tick holds, or none. Read BEFORE the
- * delivery, from the last tick's deferral record and this tick's queues, so it goes to `ceo` through the same door as every other health signal and is held
- * for the same two hours. EVERY READ IS A STATED UNKNOWN WHEN REFUSED, NEVER A CLEAR: an unreadable record or roster says so on stderr and raises nothing.
- */
-export function orderStallOrdersNow({ ledgerPath, emitted, backlog, now = Date.now(), log = (line) => process.stderr.write(line), standingSeats = () => persistentRoles() }: {
-        ledgerPath: string; emitted: Set<string>; backlog: ReturnType<typeof handoffBacklog>; now?: number; log?: (line: string) => void;
-        standingSeats?: () => string[];
-    }) {
-  try {
-    const deferredSince = readDeferralHistory(`${dirname(ledgerPath)}/wake-deferred`);
-    const stalled = stalledOrdersOf({ deferredSince, emitted, backlog, standing: new Set(standingSeats()), now });
-    return orgHealthOrders([orderStallReading({ now, stalled })]);
-  } catch (err) {
-    log(`org-health: ${SIGNALS.ORDER_STALLED} UNKNOWN -- ${String((err as any)?.message ?? err).split("\n")[0].slice(0, 160)}; it is not read as clear.\n`);
-    return [];
-  }
-}
-
-/**
- * #3465: THE DEFERRAL RECORD AND THE CLOCK {@link relaneTarget} READS, or `undefined` when the record cannot be read. An unreadable record says so on stderr and
- * re-lanes nothing (`orderStallOrdersNow`'s rule): a wrong age would hand an order to an engineer that its owner was about to take.
- */
-export function relaneFacts(ledgerPath: string, log: (line: string) => void = (line) => process.stderr.write(line)): { deferredSince: Map<string, number>; now: number; } | undefined {
-  try {
-    return { deferredSince: readDeferralHistory(`${dirname(ledgerPath)}/wake-deferred`), now: Date.now() };
-  } catch (err) {
-    log(`wake: re-laning UNKNOWN -- ${String((err as any)?.message ?? err).split("\n")[0].slice(0, 160)}; nothing is re-laned this tick.\n`);
-    return undefined;
-  }
-}
 
 /**
  * THE SCREENS THAT STOP A PANE UNTIL A PERSON ANSWERS (#3458), each as the words that must ALL be on the visible screen at once. One phrase alone is
@@ -298,178 +83,6 @@ export const PROMPT_SCREENS = Object.freeze([
   { name: "Codex's working-directory picker", all: [/working directory/i, /(?:use|resume)[^\n]*(?:session|current) directory/i] },
   { name: "a trust prompt", all: [/do you trust (?:the )?(?:files|contents)/i, /(?:yes,? (?:proceed|continue|trust))|(?:\b1\.\s*yes\b)/i] },
 ]);
-
-/** The name of the prompt `screen` shows, or `null` for a screen that shows none (an idle pane with no prompt is not raised). */
-export function promptOnScreen(screen: string): string | null {
-  return PROMPT_SCREENS.find((p) => p.all.every((pattern) => pattern.test(screen)))?.name ?? null;
-}
-
-/**
- * EVERY PANE THAT IS NOT WORKING AND SHOWS A PROMPT, read through herdr: `workspace list` for the labels, `pane list` for the panes, `pane read --source
- * visible` for the screen of each pane that is not `working` (a working pane is a session at its task, and the read is the expensive call). `null` when the
- * two listings could not be read -- never `[]`, which says "none stand at a prompt". A SCREEN THAT COULD NOT BE READ IS SKIPPED, not guessed: that pane is
- * unproven, and one flaky read must not blank the signal for the other panes.
- */
-export function readPromptPanes(run: (args: string[]) => string): { session: string; pane: string; prompt: string; }[] | null {
-  let labels;
-  let panes;
-  try {
-    labels = new Map(JSON.parse(run(["--session", "org", "workspace", "list"])).result.workspaces.map((w: any) => [w.workspace_id, String(w.label ?? "")]));
-    panes = JSON.parse(run(["--session", "org", "pane", "list"])).result.panes;
-  } catch {
-    return null;
-  }
-  const found: { session: string; pane: string; prompt: string; }[] = [];
-  for (const pane of panes) {
-    if (pane.agent_status === "working" || !labels.has(pane.workspace_id)) continue;
-    try {
-      const prompt = promptOnScreen(run(["--session", "org", "pane", "read", pane.pane_id, "--source", "visible"]));
-      if (prompt !== null) found.push({ session: String(labels.get(pane.workspace_id)), pane: pane.pane_id, prompt });
-    } catch {
-      continue;
-    }
-  }
-  return found;
-}
-
-/**
- * #3458: THE ONE `org-health` ORDER FOR A PANE STOPPED AT A PROMPT, or none. herdr stamps no time on a screen, so the FIRST tick that saw a prompt is kept in
- * `pane-prompts` beside the ledger, `{ "<session>/<pane>": firstSeenMs }`, and rewritten from what THIS tick saw: a pane that answered or closed drops out, and a
- * new prompt in the same pane starts its own clock. An unreadable file is no history (every prompt is first seen now), the safe side: it delays an order and never
- * raises one early. A refused read is a stated unknown and never a clear, as {@link orderStallOrdersNow}'s.
- */
-export function panePromptOrdersNow({ ledgerPath, now = Date.now(), run = defaultRun, log = (line) => process.stderr.write(line) }: { ledgerPath: string; now?: number; run?: (args: string[]) => string; log?: (line: string) => void; }) {
-  try {
-    const found = readPromptPanes(run);
-    const path = `${dirname(ledgerPath)}/pane-prompts`;
-    let prior: Record<string, number> = {};
-    try {
-      prior = JSON.parse(readFileSync(path, "utf8"));
-    } catch {
-      prior = {};
-    }
-    const panes = found === null ? null : found.map((f) => ({ ...f, since: prior[`${f.session}/${f.pane}`] ?? now }));
-    if (panes !== null) writeFileSync(path, `${JSON.stringify(Object.fromEntries(panes.map((p) => [`${p.session}/${p.pane}`, p.since])))}\n`);
-    const reading = panePromptReading({ now, panes });
-    if (reading.status === "unknown") log(`org-health: ${SIGNALS.PANE_AT_PROMPT} UNKNOWN -- ${reading.detail}; it is not read as clear.\n`);
-    return orgHealthOrders([reading]);
-  } catch (err) {
-    log(`org-health: ${SIGNALS.PANE_AT_PROMPT} UNKNOWN -- ${String((err as any)?.message ?? err).split("\n")[0].slice(0, 160)}; it is not read as clear.\n`);
-    return [];
-  }
-}
-
-/**
- * The tick's report and exit, after everything was delivered: the breaker's alarm for a cause offered `MAX_DELIVERIES` times and still true,
- * and the list of orders that had nowhere to go. THE BREAKER'S ALARM: printing `STUCK` and stopping is what let two of `ceo`'s causes go silent for
- * over half an hour with every session idle -- see `escalateStuck`.
- */
-export function finishTick({ handed, sent, gateRefused, stuck, outaged, ledgerPath, unavailable, settled = [] }: {
-        handed: ReturnType<typeof deliverHandoffs>; sent: string[]; gateRefused: string[]; stuck: string[];
-        outaged: string[]; ledgerPath: string; unavailable: (label: string) => string | null; settled?: string[];
-    }): never {
-  const refused = [...handed.refused, ...gateRefused];
-  for (const line of [...handed.sent, ...sent]) process.stdout.write(`WOKE ${line}\n`);
-  // #3568: an order for a seat that ended this tick is said, and is not "nowhere to go": the exit is not touched by it.
-  for (const line of [...(handed.settled ?? []), ...settled]) process.stderr.write(`${line}\n`);
-  for (const line of stuck) process.stderr.write(`STUCK ${line}\n`);
-  escalateStuck(stuck, undefined, undefined, escalationMemory(ledgerPath, unavailable));
-  if (stuck.length > 0) {
-    process.stderr.write(`${stuck.length} cause(s) have been offered ${MAX_DELIVERIES}+ times and are `
-      + "still true. They are NOT being retried: something about the row, the prompt or the session is "
-      + "wrong, and another delivery would only make the log busier.\n");
-    process.exit(EXIT.ATTENTION);
-  }
-  if (outaged.length > 0) {
-    // #2685: ONE OUTAGE, REPORTED ONCE, NEVER HANDED TO `escalateStuck` -- which would otherwise label as
-    // many rows `answer:ceo` as there are causes, blaming each one for what is really GitHub's reads
-    // failing this run. Not retried either, for `MAX_DELIVERIES`' own reason: the run ends and offers
-    // them fresh once the cause stops being emitted, or the reads succeed and the causeKey changes.
-    process.stderr.write(`OUTAGE: ${outaged.length} cause(s) reached the delivery cap while this tick's `
-      + `own GitHub reads were refused -- ONE shared outage, not ${outaged.length} stuck rows: `
-      + `${outaged.join(", ")}.\n`);
-    process.exit(EXIT.ATTENTION);
-  }
-  // #3029: A SEAT MID-TURN IS DEFERRED, NOT UNDELIVERED. Only what has no way to arrive makes the tick exit ATTENTION, and the summary counts only that.
-  const report = refusalReport(refused, (keys) => deferralAges(`${dirname(ledgerPath)}/wake-deferred`, keys, Date.now(), { ledgerPath }));
-  for (const line of report.deferred) process.stderr.write(`DEFERRED ${line}\n`);
-  // agent-org#1025: HOW MANY STARTS THE BUDGET PUSHED TO THE NEXT TICK, so a slow tick says why it started fewer than it was offered.
-  const startsDeferred = startBudgetDeferrals(refused);
-  if (startsDeferred > 0) process.stderr.write(`START BUDGET: ${startsDeferred} start(s) deferred to the next tick, the ${START_BUDGET_MS / 1000} s budget for \`herdr agent start\` being spent.\n`);
-  for (const line of report.undelivered) process.stderr.write(`UNDELIVERED ${line}\n`);
-  if (report.summary !== null) {
-    process.stderr.write(report.summary);
-    process.exit(EXIT.ATTENTION);
-  }
-  process.exit(EXIT.QUIET);
-}
-
-/** A session's role brief, or `null` when it has none on disk. */
-function readRoleBrief(session: string): string | null {
-  try {
-    return readFileSync(roleBriefPath(`${session}.md`).absolute, "utf8");
-  } catch {
-    return null;
-  }
-}
-
-/** Each run that ended is marked as a reset in the ledger, before the counts are read (see the caller). */
-function markEndedRuns(causeKeys: string[], emittedPath: string, ledgerPath: string) {
-  for (const key of endedRuns(causeKeys, emittedPath)) {
-    writeFileSync(ledgerPath, `${Date.now()}\t${RESET}\t${key}\n`, { flag: "a" });
-  }
-}
-
-/** A quiet tick ends here, with nothing to deliver and no digest item an hour old; otherwise this returns. */
-function exitIfNothingToDeliver(gateOrders: ReturnType<typeof parseOrders>, early: ReturnType<typeof foldFyis>, { ledgerPath, digestFile }: { ledgerPath: string; digestFile: string; }) {
-  // #3510: THE QUIET TICK IS WHERE A DEFERRAL THAT WENT AWAY ENDS (the order stopped being true, so the gate emits nothing), and `finishTick` is never reached from here: without this the span is
-  // logged by whichever later tick has orders, with ITS clock, and `wake-deferred` keeps a key nobody defers, which would give a re-deferral months on the old start. Nothing is deferred when nothing is offered.
-  if (nothingToDeliver(gateOrders, [...early.deliver, ...early.expired]) && !digestDue(readDigest(digestFile), Date.now())) {
-    deferralAges(`${dirname(ledgerPath)}/wake-deferred`, [], Date.now(), { ledgerPath });
-    process.exit(EXIT.QUIET);
-  }
-}
-
-/**
- * The handoffs still waiting to be delivered: the ones for a seat that has ended or is unknown are settled and dropped first, and the FYIs held
- * or expired are sorted out. The backlog is said here, before this tick delivers anything.
- */
-function queuedWorkOf(handoffs: ReturnType<typeof readHandoffs>, agents: NonNullable<ReturnType<typeof readAgents>>,
-  { roster, ledgerPath, queuePath, accountPause }: { roster: string[]; ledgerPath: string; queuePath: string; accountPause: AccountLimit | null; }) {
-  // agent-org#1416: AN ORDER FOR A SESSION THE ORG HAS NOT KNOWN FOR A BOUND IS DROPPED HERE, before it reaches the backlog, the stale report or the delivery,
-  // which is where it was named `UNDELIVERED` on every tick. Never while the account is paused (`accountPause`): a paused seat is waiting, not unknown.
-  const endedSettled = settleEndedOrders(handoffs, agents, { queuePath, ledgerPath });
-  const unknownDropped = dropUnknownHandoffs(endedSettled, { agents, roster, isLead: isLeadSeat, holder: holderOf, post: guardedGh, queuePath, paused: accountPause !== null });
-  for (const line of unknownDropped.lines) process.stderr.write(line);
-  const queued = unknownDropped.kept;
-  // #3562: AN FYI NEVER WAKES A LEAD SEAT. It is held until the seat's next real order and rides in it, and one past the bound is dropped here, before it
-  // can reach the backlog the tick reports to `ceo`: an order that waits BY DESIGN is not a stalled one.
-  const fyis = foldFyis(queued);
-  dropExpiredFyis(fyis.expired, queuePath);
-  const waiting = fyis.deliver;
-  const backlog = handoffBacklog(waiting);
-  for (const line of backlogReport(backlog, agents)) process.stderr.write(line);
-  return { waiting, fyis, backlog };
-}
-
-/**
- * The `record` a delivery writes through: its ledger line, the FYIs it rides retired, and a held digest item settled when the order carrying it is
- * delivered to the seat it was held for.
- */
-function deliveryRecorder({ ledgerPath, queuePath, digestFile, rides, digestRides }: {
-  ledgerPath: string; queuePath: string; digestFile: string;
-  rides: Awaited<ReturnType<typeof routedTodo>>["rides"]; digestRides: Awaited<ReturnType<typeof routedTodo>>["digestRides"];
-}) {
-  /** @param [at] the instant `deliver` named in the order's header (#4068) */
-  return (key: string, recipient?: string, { noClear = false }: { noClear?: boolean; } = {}, at: number = Date.now()) => {
-    writeFileSync(ledgerPath, ledgerLine(at, key, recipient, { noClear }), { flag: "a" });
-    retireRiddenFyis(rides.get(key), recipient, queuePath);
-    // A held order is delivered only when the order that carried it is, and only to the seat it was held for (a re-route carries nothing away).
-    if (recipient === undefined) {
-      settleRidden(key, digestRides.get(key), { digestPath: digestFile, ledgerAppend: (causeKey) => writeFileSync(ledgerPath, ledgerLine(at, causeKey), { flag: "a" }) });
-    }
-  };
-}
 
 async function main() {
   refuseUnknownFlags(["--ledger", "--roster", "--cycles", "--worktrees-dir"], {
@@ -588,6 +201,393 @@ async function main() {
     endRun: (causeKey, at) => writeFileSync(ledgerPath, `${at}\t${RESET}\t${causeKey}\n`, { flag: "a" }) });
   for (const why of tokenFailures) process.stderr.write(`wake: ${why}\n`);
   finishTick({ handed, sent, gateRefused: [...gateRefused, ...releasesNotDone], stuck, outaged, ledgerPath, unavailable, settled });
+}
+
+/**
+ * The `record` a delivery writes through: its ledger line, the FYIs it rides retired, and a held digest item settled when the order carrying it is
+ * delivered to the seat it was held for.
+ */
+function deliveryRecorder({ ledgerPath, queuePath, digestFile, rides, digestRides }: {
+  ledgerPath: string; queuePath: string; digestFile: string;
+  rides: Awaited<ReturnType<typeof routedTodo>>["rides"]; digestRides: Awaited<ReturnType<typeof routedTodo>>["digestRides"];
+}) {
+  /** @param [at] the instant `deliver` named in the order's header (#4068) */
+  return (key: string, recipient?: string, { noClear = false }: { noClear?: boolean; } = {}, at: number = Date.now()) => {
+    writeFileSync(ledgerPath, ledgerLine(at, key, recipient, { noClear }), { flag: "a" });
+    retireRiddenFyis(rides.get(key), recipient, queuePath);
+    // A held order is delivered only when the order that carried it is, and only to the seat it was held for (a re-route carries nothing away).
+    if (recipient === undefined) {
+      settleRidden(key, digestRides.get(key), { digestPath: digestFile, ledgerAppend: (causeKey) => writeFileSync(ledgerPath, ledgerLine(at, causeKey), { flag: "a" }) });
+    }
+  };
+}
+
+/**
+ * The handoffs still waiting to be delivered: the ones for a seat that has ended or is unknown are settled and dropped first, and the FYIs held
+ * or expired are sorted out. The backlog is said here, before this tick delivers anything.
+ */
+function queuedWorkOf(handoffs: ReturnType<typeof readHandoffs>, agents: NonNullable<ReturnType<typeof readAgents>>,
+  { roster, ledgerPath, queuePath, accountPause }: { roster: string[]; ledgerPath: string; queuePath: string; accountPause: AccountLimit | null; }) {
+  // agent-org#1416: AN ORDER FOR A SESSION THE ORG HAS NOT KNOWN FOR A BOUND IS DROPPED HERE, before it reaches the backlog, the stale report or the delivery,
+  // which is where it was named `UNDELIVERED` on every tick. Never while the account is paused (`accountPause`): a paused seat is waiting, not unknown.
+  const endedSettled = settleEndedOrders(handoffs, agents, { queuePath, ledgerPath });
+  const unknownDropped = dropUnknownHandoffs(endedSettled, { agents, roster, isLead: isLeadSeat, holder: holderOf, post: guardedGh, queuePath, paused: accountPause !== null });
+  for (const line of unknownDropped.lines) process.stderr.write(line);
+  const queued = unknownDropped.kept;
+  // #3562: AN FYI NEVER WAKES A LEAD SEAT. It is held until the seat's next real order and rides in it, and one past the bound is dropped here, before it
+  // can reach the backlog the tick reports to `ceo`: an order that waits BY DESIGN is not a stalled one.
+  const fyis = foldFyis(queued);
+  dropExpiredFyis(fyis.expired, queuePath);
+  const waiting = fyis.deliver;
+  const backlog = handoffBacklog(waiting);
+  for (const line of backlogReport(backlog, agents)) process.stderr.write(line);
+  return { waiting, fyis, backlog };
+}
+
+/** A quiet tick ends here, with nothing to deliver and no digest item an hour old; otherwise this returns. */
+function exitIfNothingToDeliver(gateOrders: ReturnType<typeof parseOrders>, early: ReturnType<typeof foldFyis>, { ledgerPath, digestFile }: { ledgerPath: string; digestFile: string; }) {
+  // #3510: THE QUIET TICK IS WHERE A DEFERRAL THAT WENT AWAY ENDS (the order stopped being true, so the gate emits nothing), and `finishTick` is never reached from here: without this the span is
+  // logged by whichever later tick has orders, with ITS clock, and `wake-deferred` keeps a key nobody defers, which would give a re-deferral months on the old start. Nothing is deferred when nothing is offered.
+  if (nothingToDeliver(gateOrders, [...early.deliver, ...early.expired]) && !digestDue(readDigest(digestFile), Date.now())) {
+    deferralAges(`${dirname(ledgerPath)}/wake-deferred`, [], Date.now(), { ledgerPath });
+    process.exit(EXIT.QUIET);
+  }
+}
+
+/** Each run that ended is marked as a reset in the ledger, before the counts are read (see the caller). */
+function markEndedRuns(causeKeys: string[], emittedPath: string, ledgerPath: string) {
+  for (const key of endedRuns(causeKeys, emittedPath)) {
+    writeFileSync(ledgerPath, `${Date.now()}\t${RESET}\t${key}\n`, { flag: "a" });
+  }
+}
+
+/** A session's role brief, or `null` when it has none on disk. */
+function readRoleBrief(session: string): string | null {
+  try {
+    return readFileSync(roleBriefPath(`${session}.md`).absolute, "utf8");
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The tick's report and exit, after everything was delivered: the breaker's alarm for a cause offered `MAX_DELIVERIES` times and still true,
+ * and the list of orders that had nowhere to go. THE BREAKER'S ALARM: printing `STUCK` and stopping is what let two of `ceo`'s causes go silent for
+ * over half an hour with every session idle -- see `escalateStuck`.
+ */
+export function finishTick({ handed, sent, gateRefused, stuck, outaged, ledgerPath, unavailable, settled = [] }: {
+        handed: ReturnType<typeof deliverHandoffs>; sent: string[]; gateRefused: string[]; stuck: string[];
+        outaged: string[]; ledgerPath: string; unavailable: (label: string) => string | null; settled?: string[];
+    }): never {
+  const refused = [...handed.refused, ...gateRefused];
+  for (const line of [...handed.sent, ...sent]) process.stdout.write(`WOKE ${line}\n`);
+  // #3568: an order for a seat that ended this tick is said, and is not "nowhere to go": the exit is not touched by it.
+  for (const line of [...(handed.settled ?? []), ...settled]) process.stderr.write(`${line}\n`);
+  for (const line of stuck) process.stderr.write(`STUCK ${line}\n`);
+  escalateStuck(stuck, undefined, undefined, escalationMemory(ledgerPath, unavailable));
+  if (stuck.length > 0) {
+    process.stderr.write(`${stuck.length} cause(s) have been offered ${MAX_DELIVERIES}+ times and are `
+      + "still true. They are NOT being retried: something about the row, the prompt or the session is "
+      + "wrong, and another delivery would only make the log busier.\n");
+    process.exit(EXIT.ATTENTION);
+  }
+  if (outaged.length > 0) {
+    // #2685: ONE OUTAGE, REPORTED ONCE, NEVER HANDED TO `escalateStuck` -- which would otherwise label as
+    // many rows `answer:ceo` as there are causes, blaming each one for what is really GitHub's reads
+    // failing this run. Not retried either, for `MAX_DELIVERIES`' own reason: the run ends and offers
+    // them fresh once the cause stops being emitted, or the reads succeed and the causeKey changes.
+    process.stderr.write(`OUTAGE: ${outaged.length} cause(s) reached the delivery cap while this tick's `
+      + `own GitHub reads were refused -- ONE shared outage, not ${outaged.length} stuck rows: `
+      + `${outaged.join(", ")}.\n`);
+    process.exit(EXIT.ATTENTION);
+  }
+  // #3029: A SEAT MID-TURN IS DEFERRED, NOT UNDELIVERED. Only what has no way to arrive makes the tick exit ATTENTION, and the summary counts only that.
+  const report = refusalReport(refused, (keys) => deferralAges(`${dirname(ledgerPath)}/wake-deferred`, keys, Date.now(), { ledgerPath }));
+  for (const line of report.deferred) process.stderr.write(`DEFERRED ${line}\n`);
+  // agent-org#1025: HOW MANY STARTS THE BUDGET PUSHED TO THE NEXT TICK, so a slow tick says why it started fewer than it was offered.
+  const startsDeferred = startBudgetDeferrals(refused);
+  if (startsDeferred > 0) process.stderr.write(`START BUDGET: ${startsDeferred} start(s) deferred to the next tick, the ${START_BUDGET_MS / 1000} s budget for \`herdr agent start\` being spent.\n`);
+  for (const line of report.undelivered) process.stderr.write(`UNDELIVERED ${line}\n`);
+  if (report.summary !== null) {
+    process.stderr.write(report.summary);
+    process.exit(EXIT.ATTENTION);
+  }
+  process.exit(EXIT.QUIET);
+}
+
+/**
+ * #3458: THE ONE `org-health` ORDER FOR A PANE STOPPED AT A PROMPT, or none. herdr stamps no time on a screen, so the FIRST tick that saw a prompt is kept in
+ * `pane-prompts` beside the ledger, `{ "<session>/<pane>": firstSeenMs }`, and rewritten from what THIS tick saw: a pane that answered or closed drops out, and a
+ * new prompt in the same pane starts its own clock. An unreadable file is no history (every prompt is first seen now), the safe side: it delays an order and never
+ * raises one early. A refused read is a stated unknown and never a clear, as {@link orderStallOrdersNow}'s.
+ */
+export function panePromptOrdersNow({ ledgerPath, now = Date.now(), run = defaultRun, log = (line) => process.stderr.write(line) }: { ledgerPath: string; now?: number; run?: (args: string[]) => string; log?: (line: string) => void; }) {
+  try {
+    const found = readPromptPanes(run);
+    const path = `${dirname(ledgerPath)}/pane-prompts`;
+    let prior: Record<string, number> = {};
+    try {
+      prior = JSON.parse(readFileSync(path, "utf8"));
+    } catch {
+      prior = {};
+    }
+    const panes = found === null ? null : found.map((f) => ({ ...f, since: prior[`${f.session}/${f.pane}`] ?? now }));
+    if (panes !== null) writeFileSync(path, `${JSON.stringify(Object.fromEntries(panes.map((p) => [`${p.session}/${p.pane}`, p.since])))}\n`);
+    const reading = panePromptReading({ now, panes });
+    if (reading.status === "unknown") log(`org-health: ${SIGNALS.PANE_AT_PROMPT} UNKNOWN -- ${reading.detail}; it is not read as clear.\n`);
+    return orgHealthOrders([reading]);
+  } catch (err) {
+    log(`org-health: ${SIGNALS.PANE_AT_PROMPT} UNKNOWN -- ${String((err as any)?.message ?? err).split("\n")[0].slice(0, 160)}; it is not read as clear.\n`);
+    return [];
+  }
+}
+
+/**
+ * EVERY PANE THAT IS NOT WORKING AND SHOWS A PROMPT, read through herdr: `workspace list` for the labels, `pane list` for the panes, `pane read --source
+ * visible` for the screen of each pane that is not `working` (a working pane is a session at its task, and the read is the expensive call). `null` when the
+ * two listings could not be read -- never `[]`, which says "none stand at a prompt". A SCREEN THAT COULD NOT BE READ IS SKIPPED, not guessed: that pane is
+ * unproven, and one flaky read must not blank the signal for the other panes.
+ */
+export function readPromptPanes(run: (args: string[]) => string): { session: string; pane: string; prompt: string; }[] | null {
+  let labels;
+  let panes;
+  try {
+    labels = new Map(JSON.parse(run(["--session", "org", "workspace", "list"])).result.workspaces.map((w: any) => [w.workspace_id, String(w.label ?? "")]));
+    panes = JSON.parse(run(["--session", "org", "pane", "list"])).result.panes;
+  } catch {
+    return null;
+  }
+  const found: { session: string; pane: string; prompt: string; }[] = [];
+  for (const pane of panes) {
+    if (pane.agent_status === "working" || !labels.has(pane.workspace_id)) continue;
+    try {
+      const prompt = promptOnScreen(run(["--session", "org", "pane", "read", pane.pane_id, "--source", "visible"]));
+      if (prompt !== null) found.push({ session: String(labels.get(pane.workspace_id)), pane: pane.pane_id, prompt });
+    } catch {
+      continue;
+    }
+  }
+  return found;
+}
+
+/** The name of the prompt `screen` shows, or `null` for a screen that shows none (an idle pane with no prompt is not raised). */
+export function promptOnScreen(screen: string): string | null {
+  return PROMPT_SCREENS.find((p) => p.all.every((pattern) => pattern.test(screen)))?.name ?? null;
+}
+
+/**
+ * #3465: THE DEFERRAL RECORD AND THE CLOCK {@link relaneTarget} READS, or `undefined` when the record cannot be read. An unreadable record says so on stderr and
+ * re-lanes nothing (`orderStallOrdersNow`'s rule): a wrong age would hand an order to an engineer that its owner was about to take.
+ */
+export function relaneFacts(ledgerPath: string, log: (line: string) => void = (line) => process.stderr.write(line)): { deferredSince: Map<string, number>; now: number; } | undefined {
+  try {
+    return { deferredSince: readDeferralHistory(`${dirname(ledgerPath)}/wake-deferred`), now: Date.now() };
+  } catch (err) {
+    log(`wake: re-laning UNKNOWN -- ${String((err as any)?.message ?? err).split("\n")[0].slice(0, 160)}; nothing is re-laned this tick.\n`);
+    return undefined;
+  }
+}
+
+/**
+ * #3448: THE ONE `org-health` ORDER FOR AN ORDER THAT HAS WAITED ON A BUSY SESSION TOO LONG, built from what this tick holds, or none. Read BEFORE the
+ * delivery, from the last tick's deferral record and this tick's queues, so it goes to `ceo` through the same door as every other health signal and is held
+ * for the same two hours. EVERY READ IS A STATED UNKNOWN WHEN REFUSED, NEVER A CLEAR: an unreadable record or roster says so on stderr and raises nothing.
+ */
+export function orderStallOrdersNow({ ledgerPath, emitted, backlog, now = Date.now(), log = (line) => process.stderr.write(line), standingSeats = () => persistentRoles() }: {
+        ledgerPath: string; emitted: Set<string>; backlog: ReturnType<typeof handoffBacklog>; now?: number; log?: (line: string) => void;
+        standingSeats?: () => string[];
+    }) {
+  try {
+    const deferredSince = readDeferralHistory(`${dirname(ledgerPath)}/wake-deferred`);
+    const stalled = stalledOrdersOf({ deferredSince, emitted, backlog, standing: new Set(standingSeats()), now });
+    return orgHealthOrders([orderStallReading({ now, stalled })]);
+  } catch (err) {
+    log(`org-health: ${SIGNALS.ORDER_STALLED} UNKNOWN -- ${String((err as any)?.message ?? err).split("\n")[0].slice(0, 160)}; it is not read as clear.\n`);
+    return [];
+  }
+}
+
+/**
+ * The spawner's claim, wired to the host: a worktree a release KEPT for the row is adopted, not refused (#2470), and forgotten once claimed.
+ */
+function claimerFor(spares: ReturnType<typeof sparePathsFrom>, ledgerPath: string, hostLayout: ReturnType<typeof layoutUnder>, routes: ReadonlyMap<RouteKey, Routed>) {
+  const keptPath = keptClaimsPath(ledgerPath);
+  return spawnClaimer({ ...hostLayout, routes, settle: (role) => { settleAbsentInstance(spares, role); },
+    kept: (row) => readKeptClaims(keptPath)[row] ?? null,
+    forget: (row) => { const all = readKeptClaims(keptPath); delete all[row]; writeKeptClaims(keptPath, all); } });
+}
+
+/**
+ * The cause keys a restart or an interruption VOIDED in the last wake window: their re-send is a RESUME (a plain prompt, no `/clear`), because
+ * the session still has the context the clear would wipe (#2470, done-when 11b). Read from the ledger, where the VOIDED line is the record.
+ */
+export function recentlyVoidedKeys(ledgerPath: string, since: number): Set<string> {
+  const raw = readTextOrNull(ledgerPath, readFileSync) ?? "";
+  const keys = new Set<string>();
+  for (const line of raw.split("\n")) {
+    const fields = line.trim().split("\t");
+    if (fields[1] === VOIDED && Number(fields[0]) >= since) keys.add(fields[2]);
+  }
+  return keys;
+}
+
+/**
+ * #4630: THE ROWS WHOSE LATER START MUST BE SONNET, from the record: every row with an `escalation` line. Layered over the tick's routes so that the gate's own respawn of an
+ * escalated row (a restart that failed, or a worker that ended later) does not read the row's `tier:haiku` label and start Haiku again -- the label is KEPT, on purpose.
+ */
+export function escalatedRoutes(recordText: string, routes: ReadonlyMap<RouteKey, Routed>): Map<RouteKey, Routed> {
+  const layered = new Map(routes);
+  for (const line of recordText.split("\n").filter(Boolean)) {
+    try {
+      const entry = JSON.parse(line);
+      if (entry.kind === ESCALATION_KIND && Number.isInteger(entry.row)) {
+        layered.set(entry.row, { route: "sonnet/high", via: "override", why: `escalated off Haiku (#4630): ${entry.reason ?? "a cap was reached"}`, profile: null });
+      }
+    } catch {
+      continue;
+    }
+  }
+  return layered;
+}
+
+/** The claim-orders record's text; an absent file is an empty record and any other failure propagates. */
+function claimOrdersText(ledgerPath: string): string {
+  try {
+    return String(readFileSync(claimOrdersPath(ledgerPath), "utf8"));
+  } catch (err: any) {
+    if (err?.code === "ENOENT") return "";
+    throw err;
+  }
+}
+
+/**
+ * THE ESCALATIONS THIS TICK OWES, PERFORMED. Reads the claim-orders record and the live labels, asks {@link escalationsNow}, and restarts each ({@link restartOnSonnet}).
+ * One failed restart is a line and not a throw: the escalation is the cheaper half of the tier and must never take the tick's deliveries with it.
+ *
+ * @returns one line per escalation, and the labels it restarted: they are working NOW, so no order of this tick is routed to them
+ */
+export function performEscalations(live: readonly string[], deps: EscalationDeps & { counts?: (label: string) => { turns: number | null; compactions: number | null; } | null; haikuDefault?: HaikuDefaultEvidence; accountPause?: AccountLimit | null; }): { lines: string[]; busied: string[]; } {
+  const lines: string[] = [];
+  const busied: string[] = [];
+  let recordText: string;
+  try {
+    recordText = claimOrdersText(deps.ledgerPath);
+  } catch (err) {
+    return { lines: [`escalation: the claim-orders record could not be read (${firstLine(err)}) -- nothing is escalated this tick`], busied };
+  }
+  // agent-org#1307: A RESTART ON SONNET IS A CLAUDE START, so none is made while the account's pause holds; the escalation stays due and is made after it.
+  if (deps.accountPause) return { lines, busied };
+  for (const escalation of escalationsNow(recordText, live, deps.counts ?? ((label) => instanceCounts(label)), deps.haikuDefault)) {
+    try {
+      const { line, restarted } = restartOnSonnet(escalation, deps);
+      lines.push(line);
+      if (restarted) busied.push(escalation.session);
+    } catch (err) {
+      lines.push(`NOT ESCALATED #${escalation.row}: ${firstLine(err)} -- retried next tick`);
+    }
+  }
+  return { lines, busied };
+}
+
+/**
+ * WHICH OF THE LIVE HAIKU STARTS HAVE REACHED A CAP, from the claim-orders record and a read of each one's transcript. Pure given those reads: `counts` is the seam
+ * ({@link instanceCounts}), `null` meaning no transcript names the session -- a figure that could not be read, which never escalates.
+ */
+export function escalationsNow(recordText: string, live: readonly string[], counts: (label: string) => { turns: number | null; compactions: number | null; } | null, haikuDefault: HaikuDefaultEvidence = {}): Escalation[] {
+  const found: Escalation[] = [];
+  // `routing.haikuDefault` (a11ign#5110): a Haiku start is the default, so it is given a third failing head before it moves, and a refusal moves it at once. Off, both are as before.
+  const caps = haikuDefault.on === true ? { ...DEFAULT_CAPS, ciFailures: HAIKU_DEFAULT_CI_FAILURES } : DEFAULT_CAPS;
+  for (const { session, row } of haikuStarts(recordText, live)) {
+    const facts = claimFacts(recordText, row);
+    const read = counts(session);
+    const verdict = shouldEscalate({ model: facts.model, ciFailures: facts.ciFailures, turns: read?.turns ?? null, compactions: read?.compactions ?? null, escalated: facts.escalated }, caps);
+    if (verdict.action === "escalate") found.push({ row, session, reason: verdict.reason });
+    else {
+      const isRefusedHaiku = haikuDefault.on === true && !facts.escalated && isHaiku(facts.model) && haikuDefault.refused?.(session) === true;
+      if (isRefusedHaiku) found.push({ row, session, reason: "it was refused (its latest response ended in a refusal)" });
+    }
+  }
+  return found;
+}
+
+/**
+ * END ONE HAIKU WORKER AND START ITS REPLACEMENT, in the same worktree, under the same address, with the reason in its brief. The order of the steps is the point:
+ * the workspace is closed FIRST and a refusal there writes nothing (retried next tick, the escalation still unspent); then the record, so that a restart that fails
+ * AFTER it leaves a row the gate's ordinary release-and-respawn brings back on Sonnet ({@link escalatedRoutes}) and not on Haiku again.
+ *
+ * @returns the line the tick prints, and whether a process now runs under the label (only then is the label working)
+ */
+function restartOnSonnet(escalation: Escalation, deps: EscalationDeps): { line: string; restarted: boolean; } {
+  const { row, session, reason } = escalation;
+  const { run, gh, post, env = spawnEnvironment(), worktreesDir, launch, sleep, ledgerPath, now = Date.now } = deps;
+  const id = workspaceIdOf(run, session);
+  const stopped = (line: string) => ({ line, restarted: false });
+  if (id === null) return stopped(`NOT ESCALATED #${row}: \`${session}\` has no single workspace to end -- retried next tick`);
+  try {
+    run(["--session", "org", "workspace", "close", id]);
+  } catch (err) {
+    return stopped(`NOT ESCALATED #${row}: \`${session}\` (${id}) could not be closed (${firstLine(err)}) -- retried next tick`);
+  }
+  recordTierEscalation(escalation, deps);
+  const claim = escalatedClaim(row, gh);
+  const said = `\`${session}\` started #${row} on Haiku and ${reason}: restarted on Sonnet/high (#4630), the claim, branch and worktree unchanged.`;
+  try {
+    rows().postRowComment({ repo: REPO, row, body: `${said} Decision log: \`use: ${ESCALATION_USE}\`, \`via: none\`.`, run: post });
+  } catch (err) {
+    deps.warn?.(`escalation: the row comment on #${row} could not be posted (${firstLine(err)})`);
+  }
+  if (claim === null) return stopped(`ESCALATED #${row}: ${said} NOT RESTARTED -- the claim record is unreadable, so the gate's release-and-respawn starts it on Sonnet`);
+  const claimed: ClaimedRow = { row, branch: claim.branch, worktree: claim.worktree, launchDir: join(worktreesDir, `role-${session}`), restart: { from: session, reason } };
+  const claimer: SpawnClaimer = { claim: () => claimed, release: () => "", tier: () => null };
+  const order = { session: "engineers", causeKey: `engineers/ready-row-unclaimed/${row}`, cause: SPAWN_CAUSES[0], title: claim.title, as: session, prompt: "" };
+  const spawn = spawnWorker(order, [], [], { run, env, claimer });
+  if ("refusal" in spawn) return stopped(`ESCALATED #${row}: ${said} NOT RESTARTED -- ${spawn.refusal}; the gate's release-and-respawn starts it on Sonnet`);
+  const failure = promptTarget(order, { label: spawn.label, profile: spawn.profile, claimed: spawn.claimed, workspace: spawn.workspace },
+    { run, sleep, launch, context: CONTEXT_ACTION.CLEARED, claimer, env, orderId: wakeIdOf(session, now()) });
+  return { line: failure === null ? `ESCALATED #${row}: ${said}` : `ESCALATED #${row}: ${said} NOT PROMPTED -- ${failure}`, restarted: true };
+}
+
+/** The row's title and where its claim put the branch and the worktree, or `null` when the row or its claim record cannot be read. */
+function escalatedClaim(row: number, gh: (args: string[]) => string): { title: string; branch: string; worktree: string; } | null {
+  try {
+    const read = rows().titleAndCommentsOf({ repo: REPO, number: row, run: gh });
+    const record = claimRecordOf(read.comments);
+    return record?.branch && record.worktree ? { title: read.title, branch: record.branch, worktree: record.worktree } : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * THE ESCALATION'S TWO RECORDS, written once the Haiku process is gone and BEFORE anything can fail after it: the `escalation` line in the claim-orders record (what makes
+ * this once per row, and what routes any later start of the row to Sonnet), and the decision log's `model-escalation` line, `via: none` because nothing was asked of a
+ * provider. A log that cannot be written says so and does not stop the restart, as `decision-provider.ts` does.
+ */
+function recordTierEscalation({ row, session, reason }: Escalation, { ledgerPath, now = Date.now, warn = (line) => process.stderr.write(`${line}\n`) }: Pick<EscalationDeps, "ledgerPath" | "now" | "warn">) {
+  const at = now();
+  appendFileSync(claimOrdersPath(ledgerPath), `${JSON.stringify({ kind: ESCALATION_KIND, at, row, session, reason })}\n`);
+  try {
+    const log = decisionLogPathFrom(ledgerPath);
+    mkdirSync(dirname(log), { recursive: true });
+    appendFileSync(log, `${JSON.stringify(escalationLogLine({ row, reason, at }))}\n`);
+  } catch (err) {
+    warn(`escalation: the decision log could not be written for #${row} (${firstLine(err)})`);
+  }
+}
+
+/** A session's newest transcript, read for a refusal: the API's `stop_reason` of `refusal`. `false` is "none seen", and a transcript that cannot be read is no evidence either way. */
+export function instanceRefused(label: string, root: string = join(process.env.HOME ?? "", ".claude", "projects"), reader: { readText: (file: string) => string; readHead: (file: string) => string; } = TRANSCRIPT_READER): boolean {
+  return newestTranscriptRead(label, root, reader, (text) => latestStopReason(text) === "refusal" ? true : null) === true;
+}
+
+/** The `stop_reason` of the LATEST assistant response in a transcript: a refusal earlier in the session, followed by a normal end, is not a refusal now. `null` when none is named. */
+function latestStopReason(text: string): string | null {
+  let latest: string | null = null;
+  for (const line of text.split("\n")) {
+    const found = /"stop_reason"\s*:\s*"([^"]*)"/.exec(line);
+    if (found !== null) latest = found[1];
+  }
+  return latest;
 }
 
 /** The host declaration, or an empty one that declares no provider: a host that cannot be read asks nobody, and every order and every start goes as before. */

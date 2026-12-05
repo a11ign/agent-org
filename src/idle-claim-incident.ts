@@ -36,23 +36,6 @@ export type IdleClaimIncident = { kind: "no-pr" | "pr-idle", row: number, sessio
 const isoSecond = (ms: number): string => `${new Date(ms).toISOString().slice(0, 19)}Z`;
 
 /**
- * THE REF NAMES THE EPISODE, NOT JUST THE ROW: `recordFailures` skips a (key, ref) already in the log for ever, so a ref of `#4642` would make a second idle run on the same row
- * invisible. The idle run's start is stable across ticks (the gate keeps it) and differs between runs, so one run is one line and a second is another.
- */
-function refOf({ pr, row, idleSince }: { pr: number | null, row: number, idleSince: number }): string {
-  return `${pr === null ? `#${row}` : `PR#${pr}`}@${isoSecond(idleSince)}`;
-}
-
-/** @returns the minutes this claim has been idle with nothing pending against `prs`, or null when it is not (or cannot be said to be) past M */
-function idleMinutesPastM({ claim, prs, agents, now }: { claim: IdleClaim, prs: IdlePr[], agents: Agent[] | null, now: number }): number | null {
-  if (claim.idleSince === null) return null;
-  const reading = idleClaimantReading({ session: claim.session, waitKinds: claim.waitKinds, prs }, { now, agents, idleSince: claim.idleSince });
-  // `stall` and `watching` are both "idle, no declared wait" (they differ by the 45-minute nudge clock); `waiting`, `not-idle` and `unknown` are not incidents.
-  if (reading.kind !== "stall" && reading.kind !== "watching") return null;
-  return reading.idleMs > IDLE_CLAIM_INCIDENT_MS ? Math.floor(reading.idleMs / MINUTE_MS) : null;
-}
-
-/**
  * THE INCIDENTS OF ONE READING. A claim with no open pull request that has been idle more than M minutes is one `no-pr` incident (ref: the row). A claim WITH open pull
  * requests is judged PER PULL REQUEST, each alone against the holder's row waits: one with nothing pending (no check running, no reviewer asked, not approved, no evidence
  * label, no hold) is a `pr-idle` incident (ref: the PR), even when the holder's other pull request is waiting on a check.
@@ -73,6 +56,23 @@ export function idleClaimIncidents({ claims, agents, now }: { claims: IdleClaim[
       return idleMinutes === null ? [] : [{ kind: "pr-idle", row, session, pr: number, idleMinutes, ref: refOf({ pr: number, row, idleSince }) }];
     });
   });
+}
+
+/** @returns the minutes this claim has been idle with nothing pending against `prs`, or null when it is not (or cannot be said to be) past M */
+function idleMinutesPastM({ claim, prs, agents, now }: { claim: IdleClaim, prs: IdlePr[], agents: Agent[] | null, now: number }): number | null {
+  if (claim.idleSince === null) return null;
+  const reading = idleClaimantReading({ session: claim.session, waitKinds: claim.waitKinds, prs }, { now, agents, idleSince: claim.idleSince });
+  // `stall` and `watching` are both "idle, no declared wait" (they differ by the 45-minute nudge clock); `waiting`, `not-idle` and `unknown` are not incidents.
+  if (reading.kind !== "stall" && reading.kind !== "watching") return null;
+  return reading.idleMs > IDLE_CLAIM_INCIDENT_MS ? Math.floor(reading.idleMs / MINUTE_MS) : null;
+}
+
+/**
+ * THE REF NAMES THE EPISODE, NOT JUST THE ROW: `recordFailures` skips a (key, ref) already in the log for ever, so a ref of `#4642` would make a second idle run on the same row
+ * invisible. The idle run's start is stable across ticks (the gate keeps it) and differs between runs, so one run is one line and a second is another.
+ */
+function refOf({ pr, row, idleSince }: { pr: number | null, row: number, idleSince: number }): string {
+  return `${pr === null ? `#${row}` : `PR#${pr}`}@${isoSecond(idleSince)}`;
 }
 
 /** The ledger events: one per incident, dated by the caller's `now` (`recordFailures` skips a (key, ref) already logged, so a standing episode is one line). */

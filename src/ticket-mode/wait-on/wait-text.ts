@@ -7,15 +7,10 @@ const MINUTE_MS = 60_000;
 const ROUND_TO_MINUTES = 5;
 const MINUTES_PER_HOUR = 60;
 
-/** The time left, rounded so the text changes rarely: to 5 minutes, at least 5, and to whole hours from an hour on. `null` when nothing is left. PURE. */
-export function roundedEta(remainingMs: number): string | null {
-  if (!(remainingMs > 0)) return null;
-  const minutes = remainingMs / MINUTE_MS;
-  const fiveMinutes = Math.max(ROUND_TO_MINUTES, Math.round(minutes / ROUND_TO_MINUTES) * ROUND_TO_MINUTES);
-  return fiveMinutes < MINUTES_PER_HOUR ? `about ${fiveMinutes} min` : `about ${Math.max(1, Math.round(minutes / MINUTES_PER_HOUR))} h`;
-}
-
 const countOf = ({ done, total }: Progress, unit: string): string => `${done} of ${total} ${unit}`;
+
+/** An item as the card spells it: its subject, then its detail in brackets. */
+const itemOf = (reading: Reading, now: number): string => `${subjectOf(reading.wait)} (${detailOf(reading, now)})`;
 
 /** What a reading says in brackets after its item. PURE. */
 function detailOf(reading: Reading, now: number): string {
@@ -43,8 +38,13 @@ function detailOf(reading: Reading, now: number): string {
   return reading.status === "finished" ? "done" : reading.status === "failed" ? failedWord(reading.stateType) : reading.stateType;
 }
 
-/** An item as the card spells it: its subject, then its detail in brackets. */
-const itemOf = (reading: Reading, now: number): string => `${subjectOf(reading.wait)} (${detailOf(reading, now)})`;
+/** The time left, rounded so the text changes rarely: to 5 minutes, at least 5, and to whole hours from an hour on. `null` when nothing is left. PURE. */
+export function roundedEta(remainingMs: number): string | null {
+  if (!(remainingMs > 0)) return null;
+  const minutes = remainingMs / MINUTE_MS;
+  const fiveMinutes = Math.max(ROUND_TO_MINUTES, Math.round(minutes / ROUND_TO_MINUTES) * ROUND_TO_MINUTES);
+  return fiveMinutes < MINUTES_PER_HOUR ? `about ${fiveMinutes} min` : `about ${Math.max(1, Math.round(minutes / MINUTES_PER_HOUR))} h`;
+}
 
 /** The card's line for a run waiting on declared events, from the latest reading of each: `Waiting on fleet job fj-1 (done); CI run a11ign/x#9 (running, 3 of 5 jobs)`. PURE. */
 export function waitText(readings: readonly Reading[], now: number): string {

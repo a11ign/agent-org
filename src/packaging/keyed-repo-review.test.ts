@@ -63,7 +63,7 @@ const refusalOf = (answer: { clone: string } | { refusal: string }) => ("refusal
 const hostFile = (extra: Record<string, unknown>) => JSON.stringify({ schema: 1, home: "/h", binDir: "/h/bin", primary: "p",
   projects: [{ id: "p", checkout: "/h/p" }], gh: { workers: "/h/w", leads: "/h/l", leadsHeader: [], leadsWorkspaces: [] }, ...extra });
 
-// --- (1) THE DECLARATION ---------------------------------------------------------------------------------------------------------
+// --- (1) THE DECLARATION
 
 test("(1) the declaration reads `agent-org` as a CODE scope with no tracker of its own, and the primary stays first", () => {
   const scopes = scopesOf([homeProjectDeclaration()]);
@@ -74,7 +74,7 @@ test("(1) the declaration reads `agent-org` as a CODE scope with no tracker of i
   assert.deepEqual(scopes.slice(1).map((s) => s.key), ["agent-org"], "and nothing else is declared");
 });
 
-// --- (2) THE ORDER, AND ITS CHECKOUT ----------------------------------------------------------------------------------------------
+// --- (2) THE ORDER, AND ITS CHECKOUT
 
 const GREEN = [{ name: "ci", status: "COMPLETED", conclusion: "SUCCESS" }];
 const HEAD = "abc12345deadbeefcafe000011112222";
@@ -103,24 +103,6 @@ function ordersOf(key: string, prs: unknown[]) {
   };
   const orders = scopeTick(scope, { drain: false }, readLanes(scope, run), NO_READINGS, DECLARED).orders as { session: string, cause: string, causeKey: string, prompt: string }[];
   return { orders, aimedAt };
-}
-
-/** A `git` that records every call, and answers as a repository whose pull request 6 is at `HEAD`. */
-function fakeGit() {
-  const calls: string[][] = [];
-  const trees = new Set<string>();
-  const git = (_cmd: string, args: string[]) => {
-    calls.push(args);
-    const line = args.join(" ");
-    if (line.includes(" fetch ")) return "";
-    if (line.includes("rev-parse --verify")) return `${HEAD}\n`;
-    if (line.includes("worktree add")) { trees.add(args[args.length - 2]); return ""; }
-    if (line.endsWith("rev-parse HEAD")) return `${HEAD}\n`;
-    if (line.includes("worktree remove")) { trees.delete(args[args.length - 1]); return ""; }
-    if (line.includes("update-ref -d")) return "";
-    throw new Error(`unexpected git ${line}`);
-  };
-  return { calls, trees, seams: { git, exists: (p: string) => trees.has(p), root: "/reviews-root", link: () => null } };
 }
 
 test("(2) a ready, green, unreviewed pull request in the `agent-org` scope yields a reviewer order to `reviewer-agent-org-<n>`", () => {
@@ -248,7 +230,7 @@ test("(2) `prepareReviewCheckout` hands a keyed reviewer no tree when the clone 
   }
 });
 
-// --- (#4321) A DECLARED PACKAGE NO REGISTRY HOLDS IS NOT A REASON TO LEAVE THE PULL REQUEST UNREVIEWED ---------------------------------
+// --- (#4321) A DECLARED PACKAGE NO REGISTRY HOLDS IS NOT A REASON TO LEAVE THE PULL REQUEST UNREVIEWED
 //
 // `a11ign/lab#38`'s reviewer was `UNDELIVERED` for 30 ticks: lab declares `@a11ign/control`, which is published nowhere, so `pnpm install` in its tree can
 // never succeed. THREE CONTROLS, each a different install: one that 404s on a declared package STARTS (with the note), one that fails any other way REFUSES,
@@ -281,6 +263,24 @@ function reviewWithInstall(install: ({ cwd }: { cwd: string }) => void) {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+}
+
+/** A `git` that records every call, and answers as a repository whose pull request 6 is at `HEAD`. */
+function fakeGit() {
+  const calls: string[][] = [];
+  const trees = new Set<string>();
+  const git = (_cmd: string, args: string[]) => {
+    calls.push(args);
+    const line = args.join(" ");
+    if (line.includes(" fetch ")) return "";
+    if (line.includes("rev-parse --verify")) return `${HEAD}\n`;
+    if (line.includes("worktree add")) { trees.add(args[args.length - 2]); return ""; }
+    if (line.endsWith("rev-parse HEAD")) return `${HEAD}\n`;
+    if (line.includes("worktree remove")) { trees.delete(args[args.length - 1]); return ""; }
+    if (line.includes("update-ref -d")) return "";
+    throw new Error(`unexpected git ${line}`);
+  };
+  return { calls, trees, seams: { git, exists: (p: string) => trees.has(p), root: "/reviews-root", link: () => null } };
 }
 
 test("#4321 (positive) an install that 404s on a declared package STARTS the reviewer, with the line that says to judge from `checks`", () => {
@@ -343,7 +343,7 @@ test("#2991: an UNDECLARED key is returned unchanged and nothing is fetched", ()
   assert.deepEqual(none.calls, [], "nothing is fetched for the wrong repository");
 });
 
-// --- (3) THE DOOR -----------------------------------------------------------------------------------------------------------------
+// --- (3) THE DOOR
 
 test("(3) the keyed reviewer's order and environment carry `GH_REPO=a11ign/agent-org`, the primary's carry none", () => {
   const checkout = { path: `/reviews-root/${SESSION}`, head: HEAD };
@@ -374,7 +374,7 @@ test("(3) end to end: `deliver` makes the keyed tree from the clone, starts the 
     "the order that was typed names the door with the repository");
 });
 
-// --- THE PRIMARY IS UNTOUCHED -----------------------------------------------------------------------------------------------------
+// --- THE PRIMARY IS UNTOUCHED
 
 test("the primary's instance is byte-identical to before: seat, fetch root, ref, prompt and environment", () => {
   const scopes = scopesOf([homeProjectDeclaration()]);
@@ -390,7 +390,7 @@ test("the primary's instance is byte-identical to before: seat, fetch root, ref,
     ["A11Y_APP_TOKEN_DIR", "A11Y_REVIEWER_SESSION", "AGENT_ORG_GH_ROLE", "GH_CONFIG_DIR", "npm_config_cache"]);
 });
 
-// --- (4) NOBODY OWNS IT -----------------------------------------------------------------------------------------------------------
+// --- (4) NOBODY OWNS IT
 
 test("(4) a keyed pull request with no `session:` label and no row falls to `ceo`, never to nobody", () => {
   const unowned = { ...readyPr(6), repoKey: "agent-org", repo: "a11ign/agent-org" };
@@ -398,7 +398,7 @@ test("(4) a keyed pull request with no `session:` label and no row falls to `ceo
   assert.deepEqual(ownerOfPr({ ...unowned, labels: [{ name: "session:worker-9" }] }), { session: "worker-9", source: "label" }, "POSITIVE CONTROL: a label still wins");
 });
 
-// --- THE CLAIM'S OVERLAP CHECK READS THE NEW REPOSITORY TOO ----------------------------------------------------------------------
+// --- THE CLAIM'S OVERLAP CHECK READS THE NEW REPOSITORY TOO
 
 test("a consequence of declaring it: a claim's file-overlap lookup reads the open pull requests of BOTH declared repositories (#2617)", () => {
   const host = createFakeCodeHost();

@@ -20,7 +20,7 @@ const CLOSED_PROJECTION = "[.[] | {number, state, closed_at, title, pull_request
 const TITLED_PROJECTION = "[.[] | {number, state, pull_request: (.pull_request != null), title, labels: [.labels[].name]}]";
 const entry = (number: number, over: object = {}) => ({ number, state: "closed", closed_at: "2026-10-08T13:00:00Z", title: `row ${number}`, pull_request: false, labels: ["class:x"], ...over });
 
-// --- class-repeat.ts: the closed rows that carry a class label ---------------------------------------------------------------------------------
+// --- class-repeat.ts: the closed rows that carry a class label
 
 test("the newest-updated closed rows are ONE REST call of the issues endpoint at the page it is given, projected to the fields the fact reads; a class narrows it by its label", () => {
   const all = recording([entry(11)]);
@@ -67,7 +67,7 @@ test("the titled listing is the same call with the fields the labelling reads, k
   assert.throws(() => closedRowsTitledOf({ repo: "o/r", perPage: 100, run: () => { throw new Error("HTTP 403 rate limited"); } }), /rate limited/);
 });
 
-// --- provider-low-confidence.ts: the rows of one class, in either state ---------------------------------------------------------------------------
+// --- provider-low-confidence.ts: the rows of one class, in either state
 
 test("the rows of a label are read as the by-label connection in BOTH states, the open ones first, with number, title, state and close time; a refusal throws", () => {
   const nodes = { OPEN: [{ number: 4800, title: "open one", state: "OPEN", closedAt: null }], CLOSED: [{ number: 4700, title: "closed one", state: "CLOSED", closedAt: "2026-10-09T08:00:00Z" }] };
@@ -83,7 +83,7 @@ test("the rows of a label are read as the by-label connection in BOTH states, th
   assert.throws(() => rows().labelledRowsOf({ repo: REPO, label: "x", run: () => "not json" }));
 });
 
-// --- hand-fix-ledger.ts: who authored what on main ----------------------------------------------------------------------------------------------
+// --- hand-fix-ledger.ts: who authored what on main
 
 test("the commits of main since a time: every page, one tab-separated line each, an empty login kept as none", () => {
   const seen = recording("aaa\tDanBeckDev\nbbb\t\n\nccc\ta11ign-ai-workers\n");
@@ -107,7 +107,7 @@ test("the merged pull requests since a day are the merged-window connection read
   assert.throws(() => rows().mergedPullsSince({ repo: "o/r", since: new Date(0), maxPages: 1, run: () => { throw new Error("HTTP 502"); } }), /HTTP 502/);
 });
 
-// --- fleet-gated-nightly.ts ----------------------------------------------------------------------------------------------------------------------
+// --- fleet-gated-nightly.ts
 
 test("the open rows of a label are ONE listing of the repository at the limit it is given, with number and comments, and the answer is handed back as parsed", () => {
   const seen = recording([{ number: 5, comments: [] }]);
@@ -118,7 +118,7 @@ test("the open rows of a label are ONE listing of the repository at the limit it
   assert.throws(() => openRowsCarryingLabel({ repo: REPO, label: "x", limit: 500, run: () => "not json" }), SyntaxError);
 });
 
-// --- the labels the class-repeat and low-confidence filings put on (operations of earlier steps, asked here with these callers' argument lists) ------------------------------
+// --- the labels the class-repeat and low-confidence filings put on (operations of earlier steps, asked here with these callers' argument lists)
 
 test("a class label is made in the repository with --force (a second create is harmless) and its description, and put on a row as one edit of it", () => {
   const made = recording("");

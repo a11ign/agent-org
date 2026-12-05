@@ -28,32 +28,12 @@ export const DEFAULT_TEXT: Readonly<Record<string, string>> = {
   exposure: "local, on loopback with ports 4747 and 4748",
 };
 
-/** What a block's settings came from, in the words a row gives: its block, the old keys it still reads, or the default it takes with no block. */
-export function sourceWords(providers: Providers, block: keyof Providers["blocks"]): string {
-  const report = providers.blocks[block];
-  if (report.from === "block") return `from tickets.providers.${block}`;
-  if (report.from === "default") return `no block: the default, ${DEFAULT_TEXT[block]}, applies`;
-  const aliases = providers.aliases.filter(({ new: place }) => place === `tickets.providers.${block}` || place.startsWith(`tickets.providers.${block}.`));
-  return `from aliases (${aliases.map(({ old }) => old).join(", ")})`;
-}
-
 /** Where a plugin's code lives, in the words `list` gives: its folder under `plugins/`, which is not always its name (`plugins/atomic-reviewer` is `atomic`). */
 export const whereOf = (plugin: CatalogPlugin): string => (plugin.dir === null ? "fake" : `plugins/${basename(plugin.dir)}`);
 
-function stateOf(plugin: CatalogPlugin, report: BlockReport): PluginState {
-  if (report.provider !== plugin.name) return "available";
-  return report.enabled ? "enabled" : "disabled";
-}
-
-function viewOfPlugin(plugin: CatalogPlugin, report: BlockReport, catalog: Catalog): PluginView {
-  return { name: plugin.name, state: stateOf(plugin, report), contract: plugin.contract, where: whereOf(plugin), description: plugin.description, refusal: enableRefusal(plugin) ?? fakeRefusal(plugin) };
-}
-
-function viewOfBlock(concern: Concern, providers: Providers, catalog: Catalog): ConcernView {
-  const block = blockOf(concern)!;
-  const report = providers.blocks[block];
-  return { concern, label: CONCERN_LABEL[concern], enabled: isActive(report) ? report.provider : null, source: sourceWords(providers, block),
-    plugins: pluginsOfConcern(catalog, concern).map((plugin) => viewOfPlugin(plugin, report, catalog)), note: null };
+/** One view per concern, in the order tracker, code host, publisher, reviewer, exposure, messaging. */
+export function viewConcerns(providers: Providers, catalog: Catalog, messaging: MessagingState): readonly ConcernView[] {
+  return CONCERNS.map((concern) => (concern === "messaging" ? viewOfMessaging(catalog, messaging) : viewOfBlock(concern, providers, catalog)));
 }
 
 function viewOfMessaging(catalog: Catalog, messaging: MessagingState): ConcernView {
@@ -67,9 +47,29 @@ function viewOfMessaging(catalog: Catalog, messaging: MessagingState): ConcernVi
   return { concern: "messaging", label: CONCERN_LABEL.messaging, enabled: enabled ? named : null, source, plugins, note: null };
 }
 
-/** One view per concern, in the order tracker, code host, publisher, reviewer, exposure, messaging. */
-export function viewConcerns(providers: Providers, catalog: Catalog, messaging: MessagingState): readonly ConcernView[] {
-  return CONCERNS.map((concern) => (concern === "messaging" ? viewOfMessaging(catalog, messaging) : viewOfBlock(concern, providers, catalog)));
+function viewOfBlock(concern: Concern, providers: Providers, catalog: Catalog): ConcernView {
+  const block = blockOf(concern)!;
+  const report = providers.blocks[block];
+  return { concern, label: CONCERN_LABEL[concern], enabled: isActive(report) ? report.provider : null, source: sourceWords(providers, block),
+    plugins: pluginsOfConcern(catalog, concern).map((plugin) => viewOfPlugin(plugin, report, catalog)), note: null };
+}
+
+/** What a block's settings came from, in the words a row gives: its block, the old keys it still reads, or the default it takes with no block. */
+export function sourceWords(providers: Providers, block: keyof Providers["blocks"]): string {
+  const report = providers.blocks[block];
+  if (report.from === "block") return `from tickets.providers.${block}`;
+  if (report.from === "default") return `no block: the default, ${DEFAULT_TEXT[block]}, applies`;
+  const aliases = providers.aliases.filter(({ new: place }) => place === `tickets.providers.${block}` || place.startsWith(`tickets.providers.${block}.`));
+  return `from aliases (${aliases.map(({ old }) => old).join(", ")})`;
+}
+
+function viewOfPlugin(plugin: CatalogPlugin, report: BlockReport, catalog: Catalog): PluginView {
+  return { name: plugin.name, state: stateOf(plugin, report), contract: plugin.contract, where: whereOf(plugin), description: plugin.description, refusal: enableRefusal(plugin) ?? fakeRefusal(plugin) };
+}
+
+function stateOf(plugin: CatalogPlugin, report: BlockReport): PluginState {
+  if (report.provider !== plugin.name) return "available";
+  return report.enabled ? "enabled" : "disabled";
 }
 
 const pad = (text: string, width: number): string => text.padEnd(width);

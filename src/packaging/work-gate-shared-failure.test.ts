@@ -99,6 +99,10 @@ const pr = (repoKey: string, number: number, checks: ReturnType<typeof failing>[
 const order = (repoKey: string, number: number, session: string) =>
   ({ cause: "pr-checks-failing", subject: `pr-${repoKey}#${number}`, session, discriminator: "red", prompt: "A CHECK IS RED." });
 
+const tick = (orders: object[], prs: object[], g: ReturnType<typeof fakeGh>) => {
+  g.seedFiles(prs as { repo: string; number: number }[]);
+  return sharedFailuresNow(orders, prs, { run: g.run, nowMs: NOW }) as { subject: string; prompt: string; session: string }[];
+};
 /**
  * The fake code host in place, its world holding: the jobs by id (the first failed step and the log), the files each pull request changes (`changed`, a `README.md` for one a test names nothing for), and the
  * incident rows. `run` is the `run` the caller is handed, which the fake code host never calls. What the gate wrote is the world's: rows filed, labels created, rows on the board.
@@ -122,10 +126,6 @@ function fakeGh({ jobs = {}, changed = {}, rows = [] }: { jobs?: Record<number, 
     ...[...world.rows.values()].filter((row) => row.onBoard).map((row) => `boarded #${row.number}`)];
   return { run, world, seedFiles, writes, seededRows: seeded };
 }
-const tick = (orders: object[], prs: object[], g: ReturnType<typeof fakeGh>) => {
-  g.seedFiles(prs as { repo: string; number: number }[]);
-  return sharedFailuresNow(orders, prs, { run: g.run, nowMs: NOW }) as { subject: string; prompt: string; session: string }[];
-};
 const subjects = (orders: { subject: string }[]) => orders.map((o) => o.subject);
 const filed = (g: ReturnType<typeof fakeGh>) => g.writes().filter((w) => w.startsWith("filed ")).length;
 

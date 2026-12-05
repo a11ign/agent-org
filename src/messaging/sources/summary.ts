@@ -24,106 +24,14 @@ const ISO_CLOCK = Object.freeze({ from: 11, to: 16 });
 /** More than this is read as "cut off" and refused, rather than counted as if it were the whole. */
 export const SUMMARY_LIST_LIMIT = 500;
 
-/**
- * Which instant the local clock reads. `hourCycle: "h23"` because `hour12: false` makes some runtimes print midnight as "24".
- * `ms` is epoch milliseconds and `timeZone` an IANA zone; returns the local calendar date as YYYY-MM-DD, and minutes since local midnight.
- */
-export function localClock(ms: number, timeZone: string): { date: string; minutes: number; } {
-  const parts = new Intl.DateTimeFormat("en-GB", {
-    timeZone, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
-  }).formatToParts(new Date(ms));
-  const part = (type: string) => parts.find((candidate) => candidate.type === type)?.value ?? "";
-  return { date: `${part("year")}-${part("month")}-${part("day")}`, minutes: Number(part("hour")) * MINUTES_PER_HOUR + Number(part("minute")) };
-}
-
-/** Minutes since midnight, from `at` as "HH:MM". */
-function minutesOf(at: string): number {
-  const [hour, minute] = at.split(":").map(Number);
-  return hour * MINUTES_PER_HOUR + minute;
-}
-
-/**
- * `at` has been reached TODAY, in the zone's own clock. `>=` and not `===`: a tick that arrives at 08:03 is on time, and one that arrives
- * at 14:00 after the machine was off still owes the day's summary. A time the zone skips (01:30 on a spring-forward day) is reached
- * at the first minute after the gap.
- */
-export function summaryDue({ nowMs, at, timeZone }: { nowMs: number; at: string; timeZone: string; }): { due: boolean; date: string; } {
-  const clock = localClock(nowMs, timeZone);
-  return { due: clock.minutes >= minutesOf(at), date: clock.date };
-}
-
-/** `date` is the LOCAL date, YYYY-MM-DD. */
-export function summaryKey(date: string): string {
-  return `summary:${date}`;
-}
-
 type Reading = { ok: true; count: number } | { ok: false; reason: string };
 export type SummaryCounts = { waiting: Reading; ready: Reading; merged: Reading; red: Reading; stalled: Reading };
-
-function reasonOf(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
-
-/**
- * `keep` says which of the rows count; the cut-off test is on the list as READ, before this.
- * The count is the LENGTH of what the reader returned, so a fixture returning three rows yields 3 and nothing here can type a number.
- */
-async function count<T>(read: () => Promise<T[]>, keep: (row: T) => boolean = () => true): Promise<Reading> {
-  try {
-    const rows = await read();
-    if (!Array.isArray(rows)) return { ok: false, reason: "the reader did not return a list" };
-    if (rows.length >= SUMMARY_LIST_LIMIT) return { ok: false, reason: `${rows.length} or more, the limit of the read` };
-    return { ok: true, count: rows.filter(keep).length };
-  } catch (error) {
-    return { ok: false, reason: reasonOf(error) };
-  }
-}
 
 export type SummaryReader = {
   issuesLabelled: (query: { repo: string; label: string; limit?: number }) => Promise<{ updatedAt?: string }[]>;
   mergedPullsSince: (query: { repo: string; sinceMs: number; limit?: number }) => Promise<unknown[]>;
   redPulls: (query: { repo: string; limit?: number }) => Promise<unknown[]>;
 };
-
-/**
- * "Stalled" here is the cheapest honest reading: a claimed row nobody has touched for a day. The work gate's own two-hour claim nudge
- * is a finer instrument and is not repeated here (the `stall:no-merge` event that was another is gone, A11-503).
- */
-export async function readSummaryCounts({ github, repo, nowMs }: { github: SummaryReader; repo: string; nowMs: number; }): Promise<SummaryCounts> {
-  const limit = SUMMARY_LIST_LIMIT;
-  const sinceMs = nowMs - DAY_MS;
-  const [waiting, ready, merged, red, stalled] = await Promise.all([
-    count(() => github.issuesLabelled({ repo, label: NEEDS_CHAIRMAN_LABEL, limit })),
-    count(() => github.issuesLabelled({ repo, label: READY_LABEL, limit })),
-    count(() => github.mergedPullsSince({ repo, sinceMs, limit })),
-    count(() => github.redPulls({ repo, limit })),
-    count(() => github.issuesLabelled({ repo, label: IN_PROGRESS_LABEL, limit }), (row) => Date.parse(String(row.updatedAt)) < sinceMs),
-  ]);
-  return { waiting, ready, merged, red, stalled };
-}
-
-function show(reading: Reading): string {
-  return reading.ok ? String(reading.count) : `unread (${reading.reason})`;
-}
-
-/** HH:MMZ, the stamp the design's "as of" uses. */
-function stamp(ms: number): string {
-  return `${new Date(ms).toISOString().slice(ISO_CLOCK.from, ISO_CLOCK.to)}Z`;
-}
-
-/**
- * Each line says what it counted, because "stalled" and "red" mean what a reader assumes unless told.
- */
-export function formatSummary({ date, asOfMs, counts }: { date: string; asOfMs: number; counts: SummaryCounts; }): string {
-  return [
-    `Daily summary ${date} (as of ${stamp(asOfMs)})`,
-    `Waiting on you: ${show(counts.waiting)}`,
-    `Ready rows: ${show(counts.ready)}`,
-    `Merged in the last 24 h: ${show(counts.merged)}`,
-    `Red (open pull requests with a failing check): ${show(counts.red)}`,
-    `Stalled (in-progress rows untouched for 24 h): ${show(counts.stalled)}`,
-  ].join("\n");
-}
 
 /**
  * Zero events before the time, one after it. THROWS nothing for a failed read (see the head of this file): all failed is zero events.
@@ -143,4 +51,96 @@ export async function observeSummary({ github, repo, now, summary }: { github: S
     }],
     unread,
   };
+}
+
+/**
+ * Each line says what it counted, because "stalled" and "red" mean what a reader assumes unless told.
+ */
+export function formatSummary({ date, asOfMs, counts }: { date: string; asOfMs: number; counts: SummaryCounts; }): string {
+  return [
+    `Daily summary ${date} (as of ${stamp(asOfMs)})`,
+    `Waiting on you: ${show(counts.waiting)}`,
+    `Ready rows: ${show(counts.ready)}`,
+    `Merged in the last 24 h: ${show(counts.merged)}`,
+    `Red (open pull requests with a failing check): ${show(counts.red)}`,
+    `Stalled (in-progress rows untouched for 24 h): ${show(counts.stalled)}`,
+  ].join("\n");
+}
+
+function show(reading: Reading): string {
+  return reading.ok ? String(reading.count) : `unread (${reading.reason})`;
+}
+
+/** HH:MMZ, the stamp the design's "as of" uses. */
+function stamp(ms: number): string {
+  return `${new Date(ms).toISOString().slice(ISO_CLOCK.from, ISO_CLOCK.to)}Z`;
+}
+
+/**
+ * "Stalled" here is the cheapest honest reading: a claimed row nobody has touched for a day. The work gate's own two-hour claim nudge
+ * is a finer instrument and is not repeated here (the `stall:no-merge` event that was another is gone, A11-503).
+ */
+export async function readSummaryCounts({ github, repo, nowMs }: { github: SummaryReader; repo: string; nowMs: number; }): Promise<SummaryCounts> {
+  const limit = SUMMARY_LIST_LIMIT;
+  const sinceMs = nowMs - DAY_MS;
+  const [waiting, ready, merged, red, stalled] = await Promise.all([
+    count(() => github.issuesLabelled({ repo, label: NEEDS_CHAIRMAN_LABEL, limit })),
+    count(() => github.issuesLabelled({ repo, label: READY_LABEL, limit })),
+    count(() => github.mergedPullsSince({ repo, sinceMs, limit })),
+    count(() => github.redPulls({ repo, limit })),
+    count(() => github.issuesLabelled({ repo, label: IN_PROGRESS_LABEL, limit }), (row) => Date.parse(String(row.updatedAt)) < sinceMs),
+  ]);
+  return { waiting, ready, merged, red, stalled };
+}
+
+/**
+ * `keep` says which of the rows count; the cut-off test is on the list as READ, before this.
+ * The count is the LENGTH of what the reader returned, so a fixture returning three rows yields 3 and nothing here can type a number.
+ */
+async function count<T>(read: () => Promise<T[]>, keep: (row: T) => boolean = () => true): Promise<Reading> {
+  try {
+    const rows = await read();
+    if (!Array.isArray(rows)) return { ok: false, reason: "the reader did not return a list" };
+    if (rows.length >= SUMMARY_LIST_LIMIT) return { ok: false, reason: `${rows.length} or more, the limit of the read` };
+    return { ok: true, count: rows.filter(keep).length };
+  } catch (error) {
+    return { ok: false, reason: reasonOf(error) };
+  }
+}
+
+function reasonOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+/** `date` is the LOCAL date, YYYY-MM-DD. */
+export function summaryKey(date: string): string {
+  return `summary:${date}`;
+}
+
+/**
+ * `at` has been reached TODAY, in the zone's own clock. `>=` and not `===`: a tick that arrives at 08:03 is on time, and one that arrives
+ * at 14:00 after the machine was off still owes the day's summary. A time the zone skips (01:30 on a spring-forward day) is reached
+ * at the first minute after the gap.
+ */
+export function summaryDue({ nowMs, at, timeZone }: { nowMs: number; at: string; timeZone: string; }): { due: boolean; date: string; } {
+  const clock = localClock(nowMs, timeZone);
+  return { due: clock.minutes >= minutesOf(at), date: clock.date };
+}
+
+/**
+ * Which instant the local clock reads. `hourCycle: "h23"` because `hour12: false` makes some runtimes print midnight as "24".
+ * `ms` is epoch milliseconds and `timeZone` an IANA zone; returns the local calendar date as YYYY-MM-DD, and minutes since local midnight.
+ */
+export function localClock(ms: number, timeZone: string): { date: string; minutes: number; } {
+  const parts = new Intl.DateTimeFormat("en-GB", {
+    timeZone, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+  }).formatToParts(new Date(ms));
+  const part = (type: string) => parts.find((candidate) => candidate.type === type)?.value ?? "";
+  return { date: `${part("year")}-${part("month")}-${part("day")}`, minutes: Number(part("hour")) * MINUTES_PER_HOUR + Number(part("minute")) };
+}
+
+/** Minutes since midnight, from `at` as "HH:MM". */
+function minutesOf(at: string): number {
+  const [hour, minute] = at.split(":").map(Number);
+  return hour * MINUTES_PER_HOUR + minute;
 }

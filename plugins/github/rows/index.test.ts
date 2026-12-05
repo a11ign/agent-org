@@ -19,7 +19,7 @@ import { createRows } from "./index.ts";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 
-// --- 1. the source test --------------------------------------------------------------------------------------------------------------
+// --- 1. the source test
 
 const SPAWNERS = new Set(["exec", "execSync", "execFile", "execFileSync", "spawn", "spawnSync", "fork"]);
 /** `exec` is also what a regular expression is run with (`/x/.exec(s)`), so it counts only as a bare call, which is how it is imported from `child_process`. */
@@ -56,7 +56,7 @@ test("NEGATIVE CONTROL: the source test reports a file that spawns, however it s
   assert.deepEqual(spawnFindings("export const id = (s: string) => /#(\\d+)/.exec(s)?.[1];\n"), [], "a regular expression's `exec` is not a spawn");
 });
 
-// --- 2. what core owns is asked when it is needed -------------------------------------------------------------------------------------
+// --- 2. what core owns is asked when it is needed
 
 test("the rows ask core's helpers when an operation needs them, and the operations that need none never ask", () => {
   let asked = 0;
@@ -76,7 +76,7 @@ test("the rows ask core's helpers when an operation needs them, and the operatio
   assert.ok(asked >= 2, "the operations that read the project asked for it, each when it was called");
 });
 
-// --- 3. the operations --------------------------------------------------------------------------------------------------------------
+// --- 3. the operations
 
 test("the rows hold the contract's operations and values, and the values are the ones a caller sizes its reads by", () => {
   const rows: CodeHostRows = createRows(() => { throw new Error("not asked"); });
@@ -89,7 +89,7 @@ test("the rows hold the contract's operations and values, and the values are the
   assert.deepEqual(Object.entries(rows).filter(([, value]) => typeof value !== "function").map(([name]) => name).sort(), ["acts", "command", "corePoolProbe", "openItemsQuery", "projectItemsPage", "sincePageSize", "tracker"]);
 });
 
-// --- 4. the runners the plugin gives an operation whose caller hands none (A11-160, step 5) -----------------------------------------------------------
+// --- 4. the runners the plugin gives an operation whose caller hands none (A11-160, step 5)
 
 
 test("an operation whose caller hands no `run` runs the plugin's own, and a caller's `run` is used instead when it hands one", () => {

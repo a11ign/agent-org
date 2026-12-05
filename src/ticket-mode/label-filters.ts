@@ -42,22 +42,53 @@ export type LabelRow = Readonly<{ group: string | null; name: string; chips: rea
  */
 export const labelChoice = (group: string | null, label: string | null): string => JSON.stringify([group, label]);
 
-/** The group a remembered choice belongs to, or `undefined` for a string that is not a choice. */
-function choiceGroup(choice: string): string | null | undefined {
-  try {
-    const parsed: unknown = JSON.parse(choice);
-    const isLabelPair = Array.isArray(parsed) && parsed.length === 2 && (parsed[0] === null || typeof parsed[0] === "string");
-    return isLabelPair ? parsed[0] : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
 /** The ticket's labels of one row: those of the group, or, for `null`, those in no group. */
 const labelsOf = (ticket: Labelled, group: string | null): string[] => (ticket.labels ?? []).filter((l) => l.group === group).map((l) => l.name);
 
 /** A row's chips in order: its labels, most tickets first and then by name, and the chip of the tickets with none of its labels last. */
 const chipOrder = (a: LabelChip, b: LabelChip): number => (a.label === null ? 1 : 0) - (b.label === null ? 1 : 0) || b.count - a.count || a.text.localeCompare(b.text);
+
+/**
+ * The tickets that meet the label filters chosen. The rows are made from `listed`, the tickets the page shows, and `universe`, the wider list
+ * that {@link labelRows} keeps a chosen chip for.
+ */
+export function withLabels<T extends Labelled>(tickets: readonly T[], chosen: ReadonlySet<string>, listed: readonly Labelled[] = tickets, universe: readonly Labelled[] = listed): T[] {
+  const rows = labelRows(listed, chosen, universe);
+  return tickets.filter((t) => meetsLabels(t, rows));
+}
+
+/**
+ * Whether a ticket meets every row with a chosen chip: it has one of that row's chosen labels, or, where "(no <name>)" is chosen, none of the
+ * row's labels. `rows` are the rows `labelRows` made for the listed tickets, so a remembered choice that names no chip filters nothing.
+ */
+export function meetsLabels(ticket: Labelled, rows: readonly LabelRow[]): boolean {
+  return rows.every((row) => {
+    const pressed = row.chips.filter((c) => c.pressed);
+    if (pressed.length === 0) return true;
+    const has = labelsOf(ticket, row.group);
+    return pressed.some((c) => (c.label === null ? has.length === 0 : has.includes(c.label)));
+  });
+}
+
+/**
+ * The label rows for the listed tickets and the remembered choices: a row for each group any ticket has a label of, by name, then the row of
+ * labels in no group when there are any. A row's chips are its labels, most tickets first and then by name, then "(no <name>)" when some
+ * tickets have none of them. A chosen chip that only `universe` (the wider list) has is kept, at 0, with its row.
+ */
+export function labelRows(tickets: readonly Labelled[], chosen: ReadonlySet<string>, universe: readonly Labelled[] = tickets): LabelRow[] {
+  const chips = new Map<string | null, LabelChip[]>(rowsOf(tickets, chosen).map((row) => [row.group, [...row.chips]]));
+  for (const row of rowsOf(universe, chosen)) {
+    for (const chip of row.chips) {
+      const have = chips.get(row.group) ?? [];
+      if (chip.pressed && !have.some((c) => c.choice === chip.choice)) chips.set(row.group, [...have, { ...chip, count: 0 }]);
+    }
+  }
+  const order = [...chips.keys()].sort((a, b) => (a === null ? 1 : b === null ? -1 : a.localeCompare(b)));
+  return order.map((group) => {
+    const ordered = [...(chips.get(group) ?? [])].sort(chipOrder);
+    return { group, name: group ?? UNGROUPED, chips: ordered, all: !ordered.some((c) => c.pressed) };
+  });
+}
 
 /** The rows of `tickets` alone, with their chips counted over them: see {@link labelRows}. */
 function rowsOf(tickets: readonly Labelled[], chosen: ReadonlySet<string>): LabelRow[] {
@@ -87,51 +118,20 @@ function rowsOf(tickets: readonly Labelled[], chosen: ReadonlySet<string>): Labe
   });
 }
 
-/**
- * The label rows for the listed tickets and the remembered choices: a row for each group any ticket has a label of, by name, then the row of
- * labels in no group when there are any. A row's chips are its labels, most tickets first and then by name, then "(no <name>)" when some
- * tickets have none of them. A chosen chip that only `universe` (the wider list) has is kept, at 0, with its row.
- */
-export function labelRows(tickets: readonly Labelled[], chosen: ReadonlySet<string>, universe: readonly Labelled[] = tickets): LabelRow[] {
-  const chips = new Map<string | null, LabelChip[]>(rowsOf(tickets, chosen).map((row) => [row.group, [...row.chips]]));
-  for (const row of rowsOf(universe, chosen)) {
-    for (const chip of row.chips) {
-      const have = chips.get(row.group) ?? [];
-      if (chip.pressed && !have.some((c) => c.choice === chip.choice)) chips.set(row.group, [...have, { ...chip, count: 0 }]);
-    }
-  }
-  const order = [...chips.keys()].sort((a, b) => (a === null ? 1 : b === null ? -1 : a.localeCompare(b)));
-  return order.map((group) => {
-    const ordered = [...(chips.get(group) ?? [])].sort(chipOrder);
-    return { group, name: group ?? UNGROUPED, chips: ordered, all: !ordered.some((c) => c.pressed) };
-  });
-}
-
-/**
- * Whether a ticket meets every row with a chosen chip: it has one of that row's chosen labels, or, where "(no <name>)" is chosen, none of the
- * row's labels. `rows` are the rows `labelRows` made for the listed tickets, so a remembered choice that names no chip filters nothing.
- */
-export function meetsLabels(ticket: Labelled, rows: readonly LabelRow[]): boolean {
-  return rows.every((row) => {
-    const pressed = row.chips.filter((c) => c.pressed);
-    if (pressed.length === 0) return true;
-    const has = labelsOf(ticket, row.group);
-    return pressed.some((c) => (c.label === null ? has.length === 0 : has.includes(c.label)));
-  });
-}
-
-/**
- * The tickets that meet the label filters chosen. The rows are made from `listed`, the tickets the page shows, and `universe`, the wider list
- * that {@link labelRows} keeps a chosen chip for.
- */
-export function withLabels<T extends Labelled>(tickets: readonly T[], chosen: ReadonlySet<string>, listed: readonly Labelled[] = tickets, universe: readonly Labelled[] = listed): T[] {
-  const rows = labelRows(listed, chosen, universe);
-  return tickets.filter((t) => meetsLabels(t, rows));
-}
-
 /** The choices with every one of `group`'s row dropped: that row's All chip. The other rows' choices stay. */
 export const clearedRow = (chosen: ReadonlySet<string>, group: string | null): Set<string> =>
   new Set([...chosen].filter((choice) => choiceGroup(choice) !== group));
+
+/** The group a remembered choice belongs to, or `undefined` for a string that is not a choice. */
+function choiceGroup(choice: string): string | null | undefined {
+  try {
+    const parsed: unknown = JSON.parse(choice);
+    const isLabelPair = Array.isArray(parsed) && parsed.length === 2 && (parsed[0] === null || typeof parsed[0] === "string");
+    return isLabelPair ? parsed[0] : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 /** The labels a ticket's row shows as tags: those in a group, by group and then by name. A label in no group is filtered by, but not tagged. */
 export const groupTags = (ticket: Labelled): ViewLabel[] =>

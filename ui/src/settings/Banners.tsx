@@ -31,15 +31,6 @@ export function Notes({ notes }: Readonly<{ notes: readonly string[] }>) {
   );
 }
 
-function SavedBanner({ children, action }: Readonly<{ children: ReactNode; action?: ReactNode }>) {
-  return (
-    <div role="status" className="success-banner">
-      <div className="success-banner-text">{children}</div>
-      {action}
-    </div>
-  );
-}
-
 type Actions = Readonly<{ busy: boolean; onRestore: () => void; onReadAgain: () => void }>;
 
 /** What the last save, restore or review came to, in the boards' banners: saved, refused by the readers, the file changed, or a restore the instance refused. */
@@ -78,4 +69,13 @@ export function OutcomeBanner({ outcome, actions }: Readonly<{ outcome: Outcome 
         </div>
       );
   }
+}
+
+function SavedBanner({ children, action }: Readonly<{ children: ReactNode; action?: ReactNode }>) {
+  return (
+    <div role="status" className="success-banner">
+      <div className="success-banner-text">{children}</div>
+      {action}
+    </div>
+  );
 }

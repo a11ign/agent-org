@@ -150,6 +150,12 @@ test("a store whose last line is not a line (no newline, never completed) is ref
 
 const ENV_HOST = "AGENT_ORG_HOST";
 
+/** `node src/trace/trace.ts compact-store ...`, as the host runs it. */
+function cli(dir: string, ...args: string[]) {
+  const run = spawnSync(process.execPath, ["src/trace/trace.ts", "compact-store", ...args], { cwd: ROOT, env: hostEnv(dir), encoding: "utf8" });
+  return { status: run.status, out: run.stdout, err: run.stderr };
+}
+
 /** What `trace.ts` refuses to import without: a declared project, which the caller's own wins over (`tmp-fixtures-are-removed.test.ts` does the same). */
 function hostEnv(dir: string): NodeJS.ProcessEnv {
   if (process.env[ENV_HOST]) return process.env;
@@ -159,12 +165,6 @@ function hostEnv(dir: string): NodeJS.ProcessEnv {
   writeFileSync(hostFile, JSON.stringify({ schema: 1, home: dir, binDir: join(dir, "bin"), primary: "fixture", projects: [{ id: "fixture", checkout: project }],
     gh: { workers: join(dir, "workers"), leads: join(dir, "leads"), leadsHeader: [], leadsWorkspaces: [] } }));
   return { ...process.env, [ENV_HOST]: hostFile };
-}
-
-/** `node src/trace/trace.ts compact-store ...`, as the host runs it. */
-function cli(dir: string, ...args: string[]) {
-  const run = spawnSync(process.execPath, ["src/trace/trace.ts", "compact-store", ...args], { cwd: ROOT, env: hostEnv(dir), encoding: "utf8" });
-  return { status: run.status, out: run.stdout, err: run.stderr };
 }
 
 const DIRTY = [event("x", { n: 1 }), event("y", { n: 1 }, "wake"), event("x", { n: 2 }), event("z", { n: 1 }, "gh_call"), event("y", { n: 2 }, "wake"), event("x", { n: 3 })];

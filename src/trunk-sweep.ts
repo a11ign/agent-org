@@ -47,20 +47,23 @@ import { rows } from "./plugins/rows.ts";
 
 export const EXIT = { DONE: 0, COULD_NOT_TRIGGER: 1, CANNOT_ASK: 2 };
 
-/**
- * PURE. Does main's tip need a gate run triggered for it?
- * @param {number} checkRunCount
- * @returns {boolean}
- */
-export function needsGateSweep(checkRunCount: number): boolean {
-  return checkRunCount === 0;
-}
-
 /** The code host's own runner (A11-160, step 9): `gh` as this process's account, with what it prints on stderr let through, as `execFileSync` let it. */
 const run: RowsRun = (args) => rows().runnerWith({})(args);
 
 /** Where the sweep says what it did and what it could not: the process's own stdout and stderr, and a test's lines. */
 export type SweepSay = { out: (line: string) => void; err: (line: string) => void };
+
+function main() {
+  refuseUnknownFlags([], { entry: import.meta.url, command: "node packages/agent-org/src/trunk-sweep.ts" });
+
+  const repo = process.env.GITHUB_REPOSITORY;
+  if (!repo) {
+    console.error("CANNOT ASK: GITHUB_REPOSITORY is unset, so there is no repo to sweep.");
+    process.exit(EXIT.CANNOT_ASK);
+  }
+
+  process.exit(sweepTrunk(repo, { out: (line) => console.log(line), err: (line) => console.error(line) }));
+}
 
 /**
  * One sweep of `repo`'s trunk, and the exit code it ends with: read the tip of `main` and its check runs, and dispatch `trunk.yml` when the tip carries none. Exported so the two actors of #1577 (the project's own
@@ -94,16 +97,13 @@ export function sweepTrunk(repo: string, say: SweepSay): number {
   return EXIT.DONE;
 }
 
-function main() {
-  refuseUnknownFlags([], { entry: import.meta.url, command: "node packages/agent-org/src/trunk-sweep.ts" });
-
-  const repo = process.env.GITHUB_REPOSITORY;
-  if (!repo) {
-    console.error("CANNOT ASK: GITHUB_REPOSITORY is unset, so there is no repo to sweep.");
-    process.exit(EXIT.CANNOT_ASK);
-  }
-
-  process.exit(sweepTrunk(repo, { out: (line) => console.log(line), err: (line) => console.error(line) }));
+/**
+ * PURE. Does main's tip need a gate run triggered for it?
+ * @param {number} checkRunCount
+ * @returns {boolean}
+ */
+export function needsGateSweep(checkRunCount: number): boolean {
+  return checkRunCount === 0;
 }
 
 // The entry guard `merge-guard.ts`/`auto-arm-sweep.ts` use.

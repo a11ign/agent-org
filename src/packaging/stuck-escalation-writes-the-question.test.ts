@@ -44,40 +44,6 @@ type Row = { events: Event[]; comments: { id: number; login: string; at: string;
 const rowOf = (events: Event[] = [], comments: Comment[] = []): Row =>
   ({ events, comments: comments.map(([id, login, at, marked]) => ({ id, login, at, body: "", marked })) });
 
-/**
- * One escalation over a fake code host holding row #3289 as `row` says: its label events and its comments. `row` is what a second tick shares: a posted comment is written back to it and a label that lands adds a
- * `labeled` event, as the label edit did when the row was a table. `failPost` refuses the asker's comment and `failLabel` the code host's label write.
- */
-function escalate(stuck: string[], { memory = {}, row = rowOf(), state = "idle", now = T0, failPost = false, failLabel = false }: {
-  memory?: Memory; row?: Row; state?: string; now?: number; failPost?: boolean; failLabel?: boolean } = {}) {
-  const host = createFakeCodeHost();
-  const { rowsWorld: world } = host;
-  world.now = () => now;
-  const held = fakeRow(world, ROW_NUMBER, { comments: row.comments.map((c) => ({ id: c.id, body: c.marked && c.body === "" ? REASK_MARKER : c.body, createdAt: c.at, author: c.login })) });
-  world.rows.set(ROW_NUMBER, held);
-  world.gate.events.set(ROW_NUMBER, row.events.map(([event, actor, at]) => ({ event: event as "labeled" | "unlabeled", label: ESCALATION, actor, at })));
-  if (failLabel) world.failures.set("addLabelToRow", new Error("HTTP 502 from gh (label)"));
-  substituteCodeHost(host);
-  const posted: { row: number; body: string }[] = [];
-  const order: string[] = [];
-  const recorded: string[] = [];
-  const log: string[] = [];
-  const ask = { post: (rowNumber: number, body: string) => {
-    if (failPost) throw new Error("HTTP 502 from gh");
-    posted.push({ row: rowNumber, body }); order.push(held.labels.includes(ESCALATION) ? "label-first" : "comment");
-    row.comments.push({ id: 7000 + row.comments.length, login: "a11ign-ai-workers", at: new Date(now).toISOString(), body, marked: false });
-    held.comments.push({ id: 7000 + held.comments.length, body, createdAt: new Date(now).toISOString(), author: "a11ign-ai-workers" });
-  }, stateOf: () => state, now: () => now };
-  const labelled = escalateStuck(stuck, noRun, (l: string) => log.push(l), { ask, record: (k: string) => recorded.push(k), ...memory });
-  /** The label calls that landed: the code host's label write, which adds the label to the row once. */
-  const edits = held.labels.includes(ESCALATION) ? [ESCALATION] : [];
-  if (edits.length > 0) {
-    order.push("label");
-    row.events.push(["labeled", "a11ign-ai-workers", new Date(now).toISOString()]);
-  }
-  return { edits, posted, order, recorded, labelled, row, log: log.join("") };
-}
-
 test("an escalation writes the question: the label AND exactly one comment naming the cause, the deliveries and that nobody acted", () => {
   const { edits, posted, labelled, recorded } = escalate(STUCK);
   assert.deepEqual(edits, [ESCALATION], "POSITIVE CONTROL: the label is put on the row");
@@ -128,6 +94,40 @@ const answer = (at: number): Comment => [4242, REMOVED_BY, new Date(at).toISOStr
 /** The same escalated key, `minutesAgo` after its label was removed, with `comments` on the row. */
 function reask(minutesAgo: number, comments: Comment[] = [answer(T0 - minutesAgo * MIN - 4_000)], events: Event[] = [labelled, removedAt(minutesAgo)]) {
   return escalate(STUCK, { memory: { escalated: new Set([KEY]) }, row: rowOf(events, comments) });
+}
+
+/**
+ * One escalation over a fake code host holding row #3289 as `row` says: its label events and its comments. `row` is what a second tick shares: a posted comment is written back to it and a label that lands adds a
+ * `labeled` event, as the label edit did when the row was a table. `failPost` refuses the asker's comment and `failLabel` the code host's label write.
+ */
+function escalate(stuck: string[], { memory = {}, row = rowOf(), state = "idle", now = T0, failPost = false, failLabel = false }: {
+  memory?: Memory; row?: Row; state?: string; now?: number; failPost?: boolean; failLabel?: boolean } = {}) {
+  const host = createFakeCodeHost();
+  const { rowsWorld: world } = host;
+  world.now = () => now;
+  const held = fakeRow(world, ROW_NUMBER, { comments: row.comments.map((c) => ({ id: c.id, body: c.marked && c.body === "" ? REASK_MARKER : c.body, createdAt: c.at, author: c.login })) });
+  world.rows.set(ROW_NUMBER, held);
+  world.gate.events.set(ROW_NUMBER, row.events.map(([event, actor, at]) => ({ event: event as "labeled" | "unlabeled", label: ESCALATION, actor, at })));
+  if (failLabel) world.failures.set("addLabelToRow", new Error("HTTP 502 from gh (label)"));
+  substituteCodeHost(host);
+  const posted: { row: number; body: string }[] = [];
+  const order: string[] = [];
+  const recorded: string[] = [];
+  const log: string[] = [];
+  const ask = { post: (rowNumber: number, body: string) => {
+    if (failPost) throw new Error("HTTP 502 from gh");
+    posted.push({ row: rowNumber, body }); order.push(held.labels.includes(ESCALATION) ? "label-first" : "comment");
+    row.comments.push({ id: 7000 + row.comments.length, login: "a11ign-ai-workers", at: new Date(now).toISOString(), body, marked: false });
+    held.comments.push({ id: 7000 + held.comments.length, body, createdAt: new Date(now).toISOString(), author: "a11ign-ai-workers" });
+  }, stateOf: () => state, now: () => now };
+  const labelled = escalateStuck(stuck, noRun, (l: string) => log.push(l), { ask, record: (k: string) => recorded.push(k), ...memory });
+  /** The label calls that landed: the code host's label write, which adds the label to the row once. */
+  const edits = held.labels.includes(ESCALATION) ? [ESCALATION] : [];
+  if (edits.length > 0) {
+    order.push("label");
+    row.events.push(["labeled", "a11ign-ai-workers", new Date(now).toISOString()]);
+  }
+  return { edits, posted, order, recorded, labelled, row, log: log.join("") };
 }
 
 test("a label removed an hour ago with the cause still true is asked again: one comment with the elapsed time and the earlier answer's id, and the label back", () => {

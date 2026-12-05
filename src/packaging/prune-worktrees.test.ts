@@ -64,6 +64,20 @@ const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd,
 // LIVE window is exercised by its own dedicated tests below, against real elapsed wall-clock time.
 const LONG_AFTER = () => Date.now() + ACTIVITY_WINDOW_MS + 60_000;
 
+const headOf = (dir: string): string => git(dir, "rev-parse", "HEAD").trim();
+
+/** A primary with one commit and NO `origin/main`, and a linked worktree `wt-unknown` cut at that commit. */
+function unknownStatusFixture(prefix: string): { root: string, wt: string } {
+  const root = initRepo(prefix);
+  commitFile(root, { file: "base.txt", content: "base\n", message: "base" });
+  const baseSha = headOf(root);
+  const wt = join(root, "wt-unknown");
+  // deliberately NO refs/remotes/origin/main -- merge-base --is-ancestor cannot even ask the question,
+  // which is the real-world shape of a missing/renamed remote-tracking ref, not a contrived error.
+  git(root, "worktree", "add", "--quiet", "-b", "agent/unknown-status", wt, baseSha);
+  return { root, wt };
+}
+
 /** A disposable repository on `main` with a committer set. Its root is REALPATH'd: on macOS `/var` is a symlink, and `git worktree list` reports resolved paths. */
 function initRepo(prefix: string): string {
   const root = realpathSync(mkdtempSync(join(tmpdir(), prefix)));
@@ -78,35 +92,6 @@ function commitFile(dir: string, spec: { file: string, content: string, message:
   writeFileSync(join(dir, spec.file), spec.content);
   git(dir, "add", spec.file);
   git(dir, "commit", "-q", "-m", spec.message);
-}
-
-const headOf = (dir: string): string => git(dir, "rev-parse", "HEAD").trim();
-
-/** A primary whose one commit, `file` with `content`, is `origin/main`. Returns its root. */
-function primaryAtOrigin(prefix: string, spec: { file: string, content: string, message: string }): string {
-  const root = initRepo(prefix);
-  commitFile(root, spec);
-  git(root, "update-ref", "refs/remotes/origin/main", headOf(root));
-  return root;
-}
-
-/** A primary with one commit and NO `origin/main`, and a linked worktree `wt-unknown` cut at that commit. */
-function unknownStatusFixture(prefix: string): { root: string, wt: string } {
-  const root = initRepo(prefix);
-  commitFile(root, { file: "base.txt", content: "base\n", message: "base" });
-  const baseSha = headOf(root);
-  const wt = join(root, "wt-unknown");
-  // deliberately NO refs/remotes/origin/main -- merge-base --is-ancestor cannot even ask the question,
-  // which is the real-world shape of a missing/renamed remote-tracking ref, not a contrived error.
-  git(root, "worktree", "add", "--quiet", "-b", "agent/unknown-status", wt, baseSha);
-  return { root, wt };
-}
-
-/** Adds a linked worktree of `root` at `spec.dir` on a new `spec.branch` from `spec.base`, commits one file in it, and returns that commit's SHA. */
-function committedWorktree(root: string, spec: { dir: string, branch: string, base: string, file: string, content: string, message: string }): string {
-  git(root, "worktree", "add", "--quiet", "-b", spec.branch, spec.dir, spec.base);
-  commitFile(spec.dir, spec);
-  return headOf(spec.dir);
 }
 
 /**
@@ -168,6 +153,13 @@ function buildFixtureRepo() {
   git(root, "update-ref", "refs/remotes/origin/main", cherryLandedSha);
 
   return { root, merged, dirtyUncommitted, dirtyUnmerged, standing, cherryPicked, baseSha, mergedSha };
+}
+
+/** Adds a linked worktree of `root` at `spec.dir` on a new `spec.branch` from `spec.base`, commits one file in it, and returns that commit's SHA. */
+function committedWorktree(root: string, spec: { dir: string, branch: string, base: string, file: string, content: string, message: string }): string {
+  git(root, "worktree", "add", "--quiet", "-b", spec.branch, spec.dir, spec.base);
+  commitFile(spec.dir, spec);
+  return headOf(spec.dir);
 }
 
 // --- parseWorktreeList: pure ---
@@ -578,6 +570,14 @@ function buildStrandedFixture() {
   return root;
 }
 
+/** A primary whose one commit, `file` with `content`, is `origin/main`. Returns its root. */
+function primaryAtOrigin(prefix: string, spec: { file: string, content: string, message: string }): string {
+  const root = initRepo(prefix);
+  commitFile(root, spec);
+  git(root, "update-ref", "refs/remotes/origin/main", headOf(root));
+  return root;
+}
+
 test("#933: the report names worktrees with MODIFIED TRACKED files and no others", () => {
   // The whole value is the narrowing. Measured on the live host 2026-09-12: 58 worktrees, 38 with
   // something uncommitted, 7 with modified tracked files — the other 31 carry `.metadata_never_index` and
@@ -722,11 +722,6 @@ test("#1058: a merge status nobody could read is NOT rendered as 'not an ancesto
 
 const RECORDS = ["runs/board-snapshots/a.json", "runs/board-snapshots/b.json", "runs/c.json"];
 
-function plantRecord(checkout: string, file: string) {
-  mkdirSync(dirname(join(checkout, file)), { recursive: true });
-  writeFileSync(join(checkout, file), `{"record":"${file}"}\n`);
-}
-
 /** A primary that ignores `/runs`, ONE merged and clean linked worktree, and `files` planted in its `runs/`. */
 function buildRecordsFixture(files: string[]) {
   const root = primaryAtOrigin("a11y-prune-records-", { file: ".gitignore", content: "/runs\n", message: "base" });
@@ -734,6 +729,11 @@ function buildRecordsFixture(files: string[]) {
   git(root, "worktree", "add", "--quiet", "-b", "agent/records", worktree);
   for (const file of files) plantRecord(worktree, file);
   return { root, worktree };
+}
+
+function plantRecord(checkout: string, file: string) {
+  mkdirSync(dirname(join(checkout, file)), { recursive: true });
+  writeFileSync(join(checkout, file), `{"record":"${file}"}\n`);
 }
 
 // Present in the primary AND identical, so nothing but the reading can refuse: the operator's chain whose
@@ -829,47 +829,6 @@ test("#1373: two of three records verified is NOT enough -- the verified count m
 // Both halves are asserted in every test that asserts either: an emptiness assertion about `held` is only
 // worth reading beside a tree that is still removed.
 
-/**
- * A primary ignoring what the real one ignores, with three linked worktrees that are all merged, clean
- * and inactive, and differ only in what #2020 asks about:
- *   - `delivered` -- STAMPED, its own commit merged into origin/main by a real merge commit: REMOVE
- *   - `held`      -- STAMPED, branched at origin/main's tip and never committed: REFUSED
- *   - `unstamped` -- the held shape with NO stamp: REMOVE, which is the named gap rather than an oversight
- */
-function buildHeldFixture() {
-  // The real `.gitignore`'s own entries, for the reason each is there: `.a11y-owner` (#1128) must be
-  // invisible to `git status` or every stamped tree reads DIRTY and never reaches this gate at all, and
-  // `node_modules` is the one untracked entry the row measured on all 82 trees.
-  const root = primaryAtOrigin("a11y-prune-held-", { file: ".gitignore", content: "node_modules\n.a11y-owner\n", message: "base" });
-
-  // DELIVERED: commit on the branch, then merge it with --no-ff, exactly as every PR here lands. The
-  // branch tip becomes the merge's SECOND parent -- reachable from origin/main, never on its own line.
-  const delivered = join(root, "wt-delivered");
-  git(root, "worktree", "add", "--quiet", "-b", "agent/delivered-1948", delivered);
-  writeFileSync(join(delivered, "shipped.txt"), "the work\n");
-  git(delivered, "add", "shipped.txt");
-  git(delivered, "commit", "-q", "-m", "work that lands");
-  git(root, "merge", "--no-ff", "--quiet", "-m", "Merge pull request #1948", "agent/delivered-1948");
-  const mainTip = git(root, "rev-parse", "HEAD").trim();
-  git(root, "update-ref", "refs/remotes/origin/main", mainTip);
-  assert.notEqual(git(delivered, "rev-parse", "HEAD").trim(), mainTip,
-    "the fixture is broken if the branch fast-forwarded: a delivered tip must be a second parent, or this "
-    + "fixture proves nothing about the line it is meant to be off");
-  stampWorktree(delivered, "worker-capture");
-
-  // HELD: branched at the tip main already had. No commit of its own, so `origin/main..HEAD` is 0 -- the
-  // same 0 the delivered tree reads, which is the whole reason that count cannot be the question.
-  const held = join(root, "wt-held");
-  git(root, "worktree", "add", "--quiet", "-b", "agent/held-1908", held, mainTip);
-  mkdirSync(join(held, "node_modules"), { recursive: true });
-  writeFileSync(join(held, "node_modules", "installed.txt"), "ignored by the primary\n");
-  stampWorktree(held, "worker-capture");
-
-  const unstamped = join(root, "wt-unstamped");
-  git(root, "worktree", "add", "--quiet", "-b", "agent/unstamped-1908", unstamped, mainTip);
-  return { root, delivered, held, unstamped, mainTip };
-}
-
 test("#2020: a STAMPED tree with no commit of its own is refused -- while a STAMPED delivered tree is still removed", () => {
   const { root, delivered, held } = buildHeldFixture();
   try {
@@ -944,7 +903,7 @@ test("#2020: the report prints the refusal and its owner under its own heading, 
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-// --- #2149: A STANDING TREE IS HELD ON WHAT IT IS, NOT ON WHERE ITS HEAD SITS. -------------------
+// --- #2149: A STANDING TREE IS HELD ON WHAT IT IS, NOT ON WHERE ITS HEAD SITS.
 // `wt-2121` (stamped) read `{"refused":false}` eleven minutes after its own work merged and went from
 // DIRTY to WOULD REMOVE. Standing trees (role and policy trees) are DETACHED and are reused across many rows.
 
@@ -962,6 +921,47 @@ function buildStandingFixture() {
   git(root, "update-ref", "refs/remotes/origin/main", git(root, "rev-parse", "HEAD").trim());
   stampWorktree(standing, "ceo");
   return { ...fixture, standing, standingTip: tip };
+}
+
+/**
+ * A primary ignoring what the real one ignores, with three linked worktrees that are all merged, clean
+ * and inactive, and differ only in what #2020 asks about:
+ *   - `delivered` -- STAMPED, its own commit merged into origin/main by a real merge commit: REMOVE
+ *   - `held`      -- STAMPED, branched at origin/main's tip and never committed: REFUSED
+ *   - `unstamped` -- the held shape with NO stamp: REMOVE, which is the named gap rather than an oversight
+ */
+function buildHeldFixture() {
+  // The real `.gitignore`'s own entries, for the reason each is there: `.a11y-owner` (#1128) must be
+  // invisible to `git status` or every stamped tree reads DIRTY and never reaches this gate at all, and
+  // `node_modules` is the one untracked entry the row measured on all 82 trees.
+  const root = primaryAtOrigin("a11y-prune-held-", { file: ".gitignore", content: "node_modules\n.a11y-owner\n", message: "base" });
+
+  // DELIVERED: commit on the branch, then merge it with --no-ff, exactly as every PR here lands. The
+  // branch tip becomes the merge's SECOND parent -- reachable from origin/main, never on its own line.
+  const delivered = join(root, "wt-delivered");
+  git(root, "worktree", "add", "--quiet", "-b", "agent/delivered-1948", delivered);
+  writeFileSync(join(delivered, "shipped.txt"), "the work\n");
+  git(delivered, "add", "shipped.txt");
+  git(delivered, "commit", "-q", "-m", "work that lands");
+  git(root, "merge", "--no-ff", "--quiet", "-m", "Merge pull request #1948", "agent/delivered-1948");
+  const mainTip = git(root, "rev-parse", "HEAD").trim();
+  git(root, "update-ref", "refs/remotes/origin/main", mainTip);
+  assert.notEqual(git(delivered, "rev-parse", "HEAD").trim(), mainTip,
+    "the fixture is broken if the branch fast-forwarded: a delivered tip must be a second parent, or this "
+    + "fixture proves nothing about the line it is meant to be off");
+  stampWorktree(delivered, "worker-capture");
+
+  // HELD: branched at the tip main already had. No commit of its own, so `origin/main..HEAD` is 0 -- the
+  // same 0 the delivered tree reads, which is the whole reason that count cannot be the question.
+  const held = join(root, "wt-held");
+  git(root, "worktree", "add", "--quiet", "-b", "agent/held-1908", held, mainTip);
+  mkdirSync(join(held, "node_modules"), { recursive: true });
+  writeFileSync(join(held, "node_modules", "installed.txt"), "ignored by the primary\n");
+  stampWorktree(held, "worker-capture");
+
+  const unstamped = join(root, "wt-unstamped");
+  git(root, "worktree", "add", "--quiet", "-b", "agent/unstamped-1908", unstamped, mainTip);
+  return { root, delivered, held, unstamped, mainTip };
 }
 
 test("#2149: a stamped DETACHED tree whose own work has merged is REFUSED -- while a delivered ROW tree and an unstamped tree are still removed", () => {
@@ -1008,7 +1008,7 @@ test("#2149: a stamped tree whose branch state cannot be read is REFUSED, never 
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-// --- #2012: A WORKTREE READS THE `.gitignore` AT ITS OWN CHECKED-OUT COMMIT. ---------------------
+// --- #2012: A WORKTREE READS THE `.gitignore` AT ITS OWN CHECKED-OUT COMMIT.
 // The first scheduled firing of `a11ign-worktree-prune.service` (2026-09-22) examined 128 worktrees and
 // refused 84 of them for a `git status --porcelain` reading exactly `?? node_modules` -- because
 // #1983/#1994 widened the rule from `node_modules/` (a directory) to `node_modules` (also a symlink)

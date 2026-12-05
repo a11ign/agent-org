@@ -48,23 +48,6 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
 type Manifest = { name: string; exports?: Record<string, string> };
 
-function readManifest(root: string): Manifest {
-  return JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as Manifest;
-}
-
-/**
- * The names `file` exports, READ and not run: importing `project-config.ts` resolves the project at import and refuses outside one, and this
- * file's job is the declaration, not any module's behaviour. `noResolve` keeps the program to the one file; a re-exported binding
- * (`export { REPO }`) is still an export of it. A module built on `export *` would under-read, which fails loudly rather than passing.
- */
-function exportedNames(file: string): Set<string> {
-  const program = ts.createProgram([file], { allowJs: true, noResolve: true, noEmit: true, skipLibCheck: true });
-  const checker = program.getTypeChecker();
-  const source = program.getSourceFile(file);
-  const moduleSymbol = source === undefined ? undefined : checker.getSymbolAtLocation(source);
-  return new Set((moduleSymbol === undefined ? [] : checker.getExportsOfModule(moduleSymbol)).map((symbol) => symbol.getName()));
-}
-
 /** Every way the declaration at `root` fails to deliver `declared`: the subpath missing, its file missing, or a name not exported. */
 function interfaceProblems(root: string, declared: Readonly<Record<string, readonly string[]>>): string[] {
   const problems: string[] = [];
@@ -83,6 +66,23 @@ function interfaceProblems(root: string, declared: Readonly<Record<string, reado
     for (const name of names) if (!exported.has(name)) problems.push(`${subpath}: ${target} does not export ${name}`);
   }
   return problems;
+}
+
+/**
+ * The names `file` exports, READ and not run: importing `project-config.ts` resolves the project at import and refuses outside one, and this
+ * file's job is the declaration, not any module's behaviour. `noResolve` keeps the program to the one file; a re-exported binding
+ * (`export { REPO }`) is still an export of it. A module built on `export *` would under-read, which fails loudly rather than passing.
+ */
+function exportedNames(file: string): Set<string> {
+  const program = ts.createProgram([file], { allowJs: true, noResolve: true, noEmit: true, skipLibCheck: true });
+  const checker = program.getTypeChecker();
+  const source = program.getSourceFile(file);
+  const moduleSymbol = source === undefined ? undefined : checker.getSymbolAtLocation(source);
+  return new Set((moduleSymbol === undefined ? [] : checker.getExportsOfModule(moduleSymbol)).map((symbol) => symbol.getName()));
+}
+
+function readManifest(root: string): Manifest {
+  return JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as Manifest;
 }
 
 test("the exports map holds exactly the declared subpaths", () => {
@@ -113,7 +113,7 @@ test("every declared subcommand is in the command table and names a program that
   }
 });
 
-// ---- the controls, on a fixture package, so that the real one is never mutated -------------------------------------------------
+// ---- the controls, on a fixture package, so that the real one is never mutated
 
 function fixture(): string {
   const root = mkdtempSync(join(tmpdir(), "public-interface-"));

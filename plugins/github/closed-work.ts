@@ -20,23 +20,6 @@ const COMPARE_PAGE = '"T \\(.total_commits)", (.commits[]? | "C " + ({ sha: .sha
 
 type Pull = { number?: unknown; state?: unknown; baseRefName?: unknown; headRefName?: unknown; headRefOid?: unknown };
 
-/** The compare's answer, line by line: its commits and files without repeats, and the total it counted. THROWS for a line that is none of the three kinds. */
-function readCompare(text: string): { commits: ClosedCommit[]; files: string[]; total: number } {
-  const commits = new Map<string, ClosedCommit>();
-  const files = new Set<string>();
-  let total = Number.NaN; // no total line is no reading: an empty answer must never read as "nothing is ahead"
-  for (const line of text.split("\n").filter((each) => each !== "")) {
-    const body = line.slice(2);
-    if (line.startsWith("T ")) total = Number(body);
-    else if (line.startsWith("C ")) {
-      const commit: ClosedCommit = JSON.parse(body);
-      commits.set(commit.sha, commit);
-    } else if (line.startsWith("F ")) files.add(JSON.parse(body));
-    else throw new Error(`a line of the compare is none of a total, a commit or a file: ${line}`);
-  }
-  return { commits: [...commits.values()], files: [...files], total };
-}
-
 /** Whether `value` is non-empty text. */
 const isText = (value: unknown): value is string => typeof value === "string" && value !== "";
 
@@ -59,19 +42,6 @@ const addressOf = (url: string): { repository: string; number: string } | null =
 const pullArgs = (url: string): string[] => ["pr", "view", url, "--json", "number,state,baseRefName,headRefName,headRefOid"];
 const compareArgs = (repository: string, base: string, head: string): string[] => ["api", "--paginate", `repos/${repository}/compare/${encodeURI(base)}...${head}?per_page=100`, "--jq", COMPARE_PAGE];
 
-/** The pull request `text` is, with its branch names and head, or null when it is not a pull request numbered `number`, in `state`, that names them. */
-function pullIn(text: string, number: string, state: WorkState): NamedPull | null {
-  const pull: Pull = JSON.parse(text);
-  return isPullIn(pull, number, state) ? pull : null;
-}
-
-/** What the pull request holds, from the text the compare printed, or null when the list is shorter than the compare's own total: a part is no reading of what the pull request held. */
-function workIn(compare: string, url: string, number: string, pull: { baseRefName: string; headRefName: string; headRefOid: string }): ClosedWork | null {
-  const compared = readCompare(compare);
-  if (!Number.isInteger(compared.total) || compared.commits.length !== compared.total) return null;
-  return { number: Number(number), url, base: pull.baseRefName, branch: pull.headRefName, head: pull.headRefOid, commits: compared.commits, files: compared.files, filesComplete: compared.files.length < COMPARE_FILE_CAP };
-}
-
 /**
  * WHAT THE CLOSED PULL REQUEST AT `url` STILL HELD, or `null` for "could not ask". A pull request that is open or merged is null, since what it holds is not final or is on its base. A pull request whose compare finds no commit ahead of its base is a
  * {@link ClosedWork} with none, which says "nothing is unique", and is never null. PURE over `gh`.
@@ -89,6 +59,39 @@ export function readClosedWork(url: string, gh: Gh): ClosedWork | null {
   }
 }
 
+/** What the pull request holds, from the text the compare printed, or null when the list is shorter than the compare's own total: a part is no reading of what the pull request held. */
+function workIn(compare: string, url: string, number: string, pull: { baseRefName: string; headRefName: string; headRefOid: string }): ClosedWork | null {
+  const compared = readCompare(compare);
+  if (!Number.isInteger(compared.total) || compared.commits.length !== compared.total) return null;
+  return { number: Number(number), url, base: pull.baseRefName, branch: pull.headRefName, head: pull.headRefOid, commits: compared.commits, files: compared.files, filesComplete: compared.files.length < COMPARE_FILE_CAP };
+}
+
+/** The compare's answer, line by line: its commits and files without repeats, and the total it counted. THROWS for a line that is none of the three kinds. */
+function readCompare(text: string): { commits: ClosedCommit[]; files: string[]; total: number } {
+  const commits = new Map<string, ClosedCommit>();
+  const files = new Set<string>();
+  let total = Number.NaN; // no total line is no reading: an empty answer must never read as "nothing is ahead"
+  for (const line of text.split("\n").filter((each) => each !== "")) {
+    const body = line.slice(2);
+    if (line.startsWith("T ")) total = Number(body);
+    else if (line.startsWith("C ")) {
+      const commit: ClosedCommit = JSON.parse(body);
+      commits.set(commit.sha, commit);
+    } else if (line.startsWith("F ")) files.add(JSON.parse(body));
+    else throw new Error(`a line of the compare is none of a total, a commit or a file: ${line}`);
+  }
+  return { commits: [...commits.values()], files: [...files], total };
+}
+
+/** The pull request `text` is, with its branch names and head, or null when it is not a pull request numbered `number`, in `state`, that names them. */
+function pullIn(text: string, number: string, state: WorkState): NamedPull | null {
+  const pull: Pull = JSON.parse(text);
+  return isPullIn(pull, number, state) ? pull : null;
+}
+
+/** {@link readClosedWork} without holding the process still (A11-395). */
+export const readClosedWorkAsync = (url: string, gh: AsyncGh): Promise<ClosedWork | null> => readWorkAsync(url, gh, "CLOSED");
+
 /** What the pull request at `url` holds over its base, when it is in `state`, without holding the process still; null for "could not ask" and for a pull request in another state. */
 async function readWorkAsync(url: string, gh: AsyncGh, state: WorkState): Promise<ClosedWork | null> {
   try {
@@ -102,9 +105,6 @@ async function readWorkAsync(url: string, gh: AsyncGh, state: WorkState): Promis
     return null;
   }
 }
-
-/** {@link readClosedWork} without holding the process still (A11-395). */
-export const readClosedWorkAsync = (url: string, gh: AsyncGh): Promise<ClosedWork | null> => readWorkAsync(url, gh, "CLOSED");
 
 /**
  * WHAT THE OPEN PULL REQUEST AT `url` HOLDS that its base does not (contract 4.4, A11-477), read as {@link readClosedWorkAsync} reads a closed one, or `null` for "could not ask": a pull request that is not open is null too. A pull request whose

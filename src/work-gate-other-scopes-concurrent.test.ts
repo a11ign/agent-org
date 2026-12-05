@@ -67,11 +67,6 @@ const OTHER_CODE = OTHERS.filter((scope) => scope.code !== null);
 const prOf = (repo: string) => ({ number: repo.length, isDraft: false, headRefOid: "abc", statusCheckRollup: [], author: { login: "x" }, comments: [], labels: [],
   files: [], changedFiles: 0, body: "", reviewDecision: "" });
 
-/** What the runner answers per call: the open list is one pull request named for its repository, so a lane that reads another repository's answer is visible; anything else is empty. */
-function answerOf({ args, repo }: Call): string {
-  if (args[0] === OPEN_LIST) return JSON.stringify([prOf(repo ?? "primary")]);
-  return "[]";
-}
 const OTHER_READ = "fake:other";
 const failingRepo = (repo: string) => (call: Call) => call.repo === repo && call.args[0] === OPEN_LIST;
 
@@ -82,6 +77,11 @@ function sequentialRun(seen: Call[], refuse: (call: Call) => boolean = () => fal
     if (refuse({ args, repo })) throw Object.assign(new Error("Command failed: gh"), { status: 1, stderr: "refused", stdout: "" });
     return answerOf({ args, repo });
   };
+}
+/** What the runner answers per call: the open list is one pull request named for its repository, so a lane that reads another repository's answer is visible; anything else is empty. */
+function answerOf({ args, repo }: Call): string {
+  if (args[0] === OPEN_LIST) return JSON.stringify([prOf(repo ?? "primary")]);
+  return "[]";
 }
 
 /** A batch that answers as `answerOf` does and notes every call it was handed, one entry per BATCH. */

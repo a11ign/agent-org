@@ -27,17 +27,6 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
 
 const LOOPBACK = new Set(["127.0.0.1", "localhost", "[::1]", "::1"]);
 
-/** The host a request is for, from the URL, the address or the options it was made with, or null when none is named. */
-function hostOf(first: unknown): { hostname: string; path: string } | null {
-  if (first instanceof URL || typeof first === "string") {
-    const url = first instanceof URL ? first : new URL(first);
-    return { hostname: url.hostname, path: `${url.pathname}${url.search}` };
-  }
-  const options = first as { hostname?: string; host?: string; path?: string } | null;
-  const hostname = options?.hostname ?? options?.host;
-  return typeof hostname === "string" ? { hostname, path: options?.path ?? "/" } : null;
-}
-
 /** A request made to refuse: for any host but loopback it is made to the stand-in server instead, whatever form the caller gave the address in. */
 function refusingRequest(real: typeof http.request): typeof http.request {
   return ((...args: Parameters<typeof http.request>) => {
@@ -47,6 +36,17 @@ function refusingRequest(real: typeof http.request): typeof http.request {
     const onResponse = args.find((argument): argument is (response: http.IncomingMessage) => void => typeof argument === "function");
     return http.request({ ...options, protocol: "http:", hostname: "127.0.0.1", host: undefined, port: refusalPort, path: target.path, agent: false }, ...(onResponse === undefined ? [] : [onResponse]));
   }) as typeof http.request;
+}
+
+/** The host a request is for, from the URL, the address or the options it was made with, or null when none is named. */
+function hostOf(first: unknown): { hostname: string; path: string } | null {
+  if (first instanceof URL || typeof first === "string") {
+    const url = first instanceof URL ? first : new URL(first);
+    return { hostname: url.hostname, path: `${url.pathname}${url.search}` };
+  }
+  const options = first as { hostname?: string; host?: string; path?: string } | null;
+  const hostname = options?.hostname ?? options?.host;
+  return typeof hostname === "string" ? { hostname, path: options?.path ?? "/" } : null;
 }
 
 const [realHttp, realHttps] = [http.request, https.request];

@@ -93,16 +93,63 @@ export const CANARY_ABSENT_MS = 2 * 60 * 60 * 1000;
 /** The labels of an open row that is still owed its switch: `ready` (not yet claimed) and `in-progress` (claimed). */
 const OWED_LABELS: readonly string[] = Object.freeze([READY_LABEL, CLAIM_LABEL]);
 
-/** @returns every non-test `.ts` or `.mjs` under `dir`, as paths relative to `root`; `node_modules` and `fixtures` are not source */
-function sourcesUnder(dir: string, root: string, list: (dir: string) => { name: string; directory: boolean; }[]): string[] {
-  return list(dir).flatMap(({ name, directory }) => {
-    const path = join(dir, name);
-    if (directory) return name === "node_modules" || name === "fixtures" ? [] : sourcesUnder(path, root, list);
-    return /\.(ts|mjs)$/.test(name) && !name.includes(".test.") ? [relative(root, path)] : [];
-  });
-}
-
 const listDirectory = (dir: string) => readdirSync(dir, { withFileTypes: true }).map((entry) => ({ name: entry.name, directory: entry.isDirectory() }));
+
+/** @returns whether a flag's other home is the canary state, by the reason `FLAGS_WITH_ANOTHER_HOME` gives for it (every entry says so today). */
+const canaryHomed = (key: string, anotherHome: Readonly<Record<string, string>>): boolean => Object.hasOwn(anotherHome, key) && /writes the canary state/.test(anotherHome[key]);
+
+/** @returns whether an open row names `key` in its title or body and is still owed its switch (`ready` or `in-progress`); the key is matched whole, so `rows.autoUnpark` is not `rows.autoUnparkX` */
+const namesOwedKey = (row: OpenRow, key: string): boolean => (row.labels ?? []).some(({ name }) => OWED_LABELS.includes(name))
+  && new RegExp(`(^|[^\\w.])${key.replace(/\./g, "\\.")}(?![\\w.])`).test(`${row.title}\n${row.body ?? ""}`);
+
+/**
+ * THE GATE'S READ OF THE LEDGER, named so a test can run it (agent-org#1324): the gate hands `orgHealthNow` this thunk with the open rows it read, so the canary half can
+ * tell an owed row from a missing one. The gate passes no `deps`; a test passes the reads `readFlagLedger` takes, and the thunk runs them the way the gate does.
+ */
+export const readFlagSwitchesFor = (openRows: readonly OpenRow[] | null, deps: Omit<Parameters<typeof readFlagLedger>[0] & object, "openRows"> = {}): (() => FlagLedger) => () => readFlagLedger({ ...deps, openRows });
+
+/**
+ * THE COUNT: the tool's shipped flags read against the declarations, and the canary-homed ones against the canary state. `unknown` names the file that could not be parsed, or that
+ * `src/` could not be listed. A tree that holds NO flag is `unknown` too, not clean: this registry has held seven or more since 2026-10-12, so none found is a walk that did not work
+ * (`copyDriftReading`'s rule for an empty discovery).
+ * @param projectRoot the checkout whose `.agent-org/` holds the project's declarations
+ * @param hostPath the host declaration, `$AGENT_ORG_HOST` or the file beside the checkout
+ * @param canary the canary state, or `{ unknown }` when it could not be read; by default the file `machinery-flag.ts` reads
+ * @param openRows the open rows (`readOpenRows`), or `null` when the read was refused
+ * @param now the time of the read, in epoch milliseconds
+ */
+export function readFlagLedger({ toolRoot = TOOL_ROOT, projectRoot = HOME_CHECKOUT, hostPath = hostConfigPath(), read = (path) => readFileSync(path, "utf8"), list = listDirectory, merge = (flag) => mergeOf(flag, { toolRoot }),
+  canary = () => readCanaryState(stateEntryPath(CANARY_STATE_FILE)), openRows = null, listOwed = liveOwedRows, now = Date.now() }:
+  { toolRoot?: string; projectRoot?: string; hostPath?: string; read?: (path: string) => string; list?: (dir: string) => { name: string; directory: boolean; }[]; merge?: (flag: ShippedFlag) => { mergedAt: string | null; pr: number | null; };
+    canary?: () => CanaryState | { unknown: string; }; openRows?: readonly OpenRow[] | null; listOwed?: (repo: string, label: string) => OpenRow[] | { refused: string; }; now?: number; } = {}): FlagLedger {
+  const shipped = discoverFlags({ toolRoot, read, list });
+  if (shipped === null) return { unknown: `${join(toolRoot, "src")} could not be listed, so no flag was found` };
+  if (shipped.length === 0) return { unknown: `no \`*_FLAG\` constant was found under ${join(toolRoot, "src")}, so none was compared` };
+  const paths = [...PROJECT_DECLARATIONS.map((file) => ({ path: join(projectRoot, ".agent-org", file), optional: OPTIONAL_DECLARATIONS.includes(file) })), { path: hostPath, optional: false }];
+  const declarations: unknown[] = [];
+  for (const { path, optional } of paths) {
+    let text: string;
+    try {
+      text = read(path);
+    } catch (cause) {
+      // An optional file that is not there holds no key. A REQUIRED one that is missing is a wrong path (`$AGENT_ORG_HOST` unset or stale), and reading it as "no key" would name every flag.
+      if (optional && (cause as NodeJS.ErrnoException)?.code === "ENOENT") continue;
+      return { unknown: `${path} could not be read (${String((cause as Error)?.message ?? cause).split("\n")[0].slice(0, 160)}), so no flag is known unset` };
+    }
+    try {
+      declarations.push(JSON.parse(text));
+    } catch (cause) {
+      return { unknown: `${path} is not valid JSON (${String((cause as Error)?.message ?? cause).split("\n")[0].slice(0, 160)}), so no flag is known unset` };
+    }
+  }
+  const state = canary();
+  if ("unknown" in state) return state;
+  // `project.json` is read first and is required, so `declarations[0]` is its document; the other trackers are read only when a flag needs them
+  const otherRepos = otherTrackerRepos(declarations[0]);
+  const canaryAbsent = canaryAbsentFlags({ shipped, state, openRows, otherOwedRows: () => owedRowsOf(otherRepos, listOwed), now, merge });
+  if ("unknown" in canaryAbsent) return canaryAbsent;
+  return { shipped: shipped.length, unset: unsetFlags({ shipped, declarations }).map((flag) => ({ ...flag, ...merge(flag) })), canaryAbsent };
+}
 
 /**
  * THE FLAGS THE CODE SHIPS: one per `*_FLAG` constant naming a dotted key, sorted by key. A key declared in two files is one flag, named for its first file in path order.
@@ -129,14 +176,13 @@ export function discoverFlags({ toolRoot = TOOL_ROOT, read = (path) => readFileS
   return [...byKey.values()].sort((a, b) => a.key.localeCompare(b.key));
 }
 
-/** @returns whether `doc` carries `key` as a boolean, nested (`workers` then `haikuBrief`) or flat (`"routing.haikuDefault"`) */
-export function declaresKey(doc: unknown, key: string): boolean {
-  if (typeof doc !== "object" || doc === null || Array.isArray(doc)) return false;
-  const top = doc as Record<string, unknown>;
-  if (typeof top[key] === "boolean") return true;
-  const [group, name] = key.split(".");
-  const nested = top[group];
-  return typeof nested === "object" && nested !== null && !Array.isArray(nested) && typeof (nested as Record<string, unknown>)[name] === "boolean";
+/** @returns every non-test `.ts` or `.mjs` under `dir`, as paths relative to `root`; `node_modules` and `fixtures` are not source */
+function sourcesUnder(dir: string, root: string, list: (dir: string) => { name: string; directory: boolean; }[]): string[] {
+  return list(dir).flatMap(({ name, directory }) => {
+    const path = join(dir, name);
+    if (directory) return name === "node_modules" || name === "fixtures" ? [] : sourcesUnder(path, root, list);
+    return /\.(ts|mjs)$/.test(name) && !name.includes(".test.") ? [relative(root, path)] : [];
+  });
 }
 
 /**
@@ -146,6 +192,16 @@ export function declaresKey(doc: unknown, key: string): boolean {
  */
 export function unsetFlags({ shipped, declarations, anotherHome = FLAGS_WITH_ANOTHER_HOME }: { shipped: readonly ShippedFlag[]; declarations: readonly unknown[]; anotherHome?: Readonly<Record<string, string>>; }): ShippedFlag[] {
   return shipped.filter(({ key }) => !Object.hasOwn(anotherHome, key) && !declarations.some((doc) => declaresKey(doc, key)));
+}
+
+/** @returns whether `doc` carries `key` as a boolean, nested (`workers` then `haikuBrief`) or flat (`"routing.haikuDefault"`) */
+export function declaresKey(doc: unknown, key: string): boolean {
+  if (typeof doc !== "object" || doc === null || Array.isArray(doc)) return false;
+  const top = doc as Record<string, unknown>;
+  if (typeof top[key] === "boolean") return true;
+  const [group, name] = key.split(".");
+  const nested = top[group];
+  return typeof nested === "object" && nested !== null && !Array.isArray(nested) && typeof (nested as Record<string, unknown>)[name] === "boolean";
 }
 
 /** The two git facts of a flag: when the pull request that added its key merged, and which one it was. `null` for both when history does not say. */
@@ -176,13 +232,6 @@ export function readCanaryState(path: string): CanaryState | { unknown: string; 
     return { unknown: `${path} could not be read (${String((cause as Error)?.message ?? cause).split("\n")[0].slice(0, 160)}), so no canary switch is known` };
   }
 }
-
-/** @returns whether a flag's other home is the canary state, by the reason `FLAGS_WITH_ANOTHER_HOME` gives for it (every entry says so today). */
-const canaryHomed = (key: string, anotherHome: Readonly<Record<string, string>>): boolean => Object.hasOwn(anotherHome, key) && /writes the canary state/.test(anotherHome[key]);
-
-/** @returns whether an open row names `key` in its title or body and is still owed its switch (`ready` or `in-progress`); the key is matched whole, so `rows.autoUnpark` is not `rows.autoUnparkX` */
-const namesOwedKey = (row: OpenRow, key: string): boolean => (row.labels ?? []).some(({ name }) => OWED_LABELS.includes(name))
-  && new RegExp(`(^|[^\\w.])${key.replace(/\./g, "\\.")}(?![\\w.])`).test(`${row.title}\n${row.body ?? ""}`);
 
 /**
  * THE OTHER TRACKERS, from a project declaration: each `tracker` entry's repository except the project's own, which is the one keyed `""`. A document with no list names none.
@@ -252,52 +301,3 @@ export function canaryAbsentFlags({ shipped, state, openRows, otherOwedRows = ()
   if ("unknown" in others) return others;
   return unnamed.filter((flag) => !others.some((row) => namesOwedKey(row, flag.key)));
 }
-
-/**
- * THE COUNT: the tool's shipped flags read against the declarations, and the canary-homed ones against the canary state. `unknown` names the file that could not be parsed, or that
- * `src/` could not be listed. A tree that holds NO flag is `unknown` too, not clean: this registry has held seven or more since 2026-10-12, so none found is a walk that did not work
- * (`copyDriftReading`'s rule for an empty discovery).
- * @param projectRoot the checkout whose `.agent-org/` holds the project's declarations
- * @param hostPath the host declaration, `$AGENT_ORG_HOST` or the file beside the checkout
- * @param canary the canary state, or `{ unknown }` when it could not be read; by default the file `machinery-flag.ts` reads
- * @param openRows the open rows (`readOpenRows`), or `null` when the read was refused
- * @param now the time of the read, in epoch milliseconds
- */
-export function readFlagLedger({ toolRoot = TOOL_ROOT, projectRoot = HOME_CHECKOUT, hostPath = hostConfigPath(), read = (path) => readFileSync(path, "utf8"), list = listDirectory, merge = (flag) => mergeOf(flag, { toolRoot }),
-  canary = () => readCanaryState(stateEntryPath(CANARY_STATE_FILE)), openRows = null, listOwed = liveOwedRows, now = Date.now() }:
-  { toolRoot?: string; projectRoot?: string; hostPath?: string; read?: (path: string) => string; list?: (dir: string) => { name: string; directory: boolean; }[]; merge?: (flag: ShippedFlag) => { mergedAt: string | null; pr: number | null; };
-    canary?: () => CanaryState | { unknown: string; }; openRows?: readonly OpenRow[] | null; listOwed?: (repo: string, label: string) => OpenRow[] | { refused: string; }; now?: number; } = {}): FlagLedger {
-  const shipped = discoverFlags({ toolRoot, read, list });
-  if (shipped === null) return { unknown: `${join(toolRoot, "src")} could not be listed, so no flag was found` };
-  if (shipped.length === 0) return { unknown: `no \`*_FLAG\` constant was found under ${join(toolRoot, "src")}, so none was compared` };
-  const paths = [...PROJECT_DECLARATIONS.map((file) => ({ path: join(projectRoot, ".agent-org", file), optional: OPTIONAL_DECLARATIONS.includes(file) })), { path: hostPath, optional: false }];
-  const declarations: unknown[] = [];
-  for (const { path, optional } of paths) {
-    let text: string;
-    try {
-      text = read(path);
-    } catch (cause) {
-      // An optional file that is not there holds no key. A REQUIRED one that is missing is a wrong path (`$AGENT_ORG_HOST` unset or stale), and reading it as "no key" would name every flag.
-      if (optional && (cause as NodeJS.ErrnoException)?.code === "ENOENT") continue;
-      return { unknown: `${path} could not be read (${String((cause as Error)?.message ?? cause).split("\n")[0].slice(0, 160)}), so no flag is known unset` };
-    }
-    try {
-      declarations.push(JSON.parse(text));
-    } catch (cause) {
-      return { unknown: `${path} is not valid JSON (${String((cause as Error)?.message ?? cause).split("\n")[0].slice(0, 160)}), so no flag is known unset` };
-    }
-  }
-  const state = canary();
-  if ("unknown" in state) return state;
-  // `project.json` is read first and is required, so `declarations[0]` is its document; the other trackers are read only when a flag needs them
-  const otherRepos = otherTrackerRepos(declarations[0]);
-  const canaryAbsent = canaryAbsentFlags({ shipped, state, openRows, otherOwedRows: () => owedRowsOf(otherRepos, listOwed), now, merge });
-  if ("unknown" in canaryAbsent) return canaryAbsent;
-  return { shipped: shipped.length, unset: unsetFlags({ shipped, declarations }).map((flag) => ({ ...flag, ...merge(flag) })), canaryAbsent };
-}
-
-/**
- * THE GATE'S READ OF THE LEDGER, named so a test can run it (agent-org#1324): the gate hands `orgHealthNow` this thunk with the open rows it read, so the canary half can
- * tell an owed row from a missing one. The gate passes no `deps`; a test passes the reads `readFlagLedger` takes, and the thunk runs them the way the gate does.
- */
-export const readFlagSwitchesFor = (openRows: readonly OpenRow[] | null, deps: Omit<Parameters<typeof readFlagLedger>[0] & object, "openRows"> = {}): (() => FlagLedger) => () => readFlagLedger({ ...deps, openRows });

@@ -11,23 +11,6 @@ const MAX_OUTPUT_BYTES = 64 * 1024 * 1024;
 
 type Child = ChildProcessByStdio<null, Readable, Readable>;
 
-/** What `child` prints on stdout and stderr, kept until together it passes {@link MAX_OUTPUT_BYTES}, as `spawnSync` bounded it; `overflowed` is called on a chunk past that, and the chunk is dropped. */
-function collectOutput(child: Child, overflowed: () => void): () => { stdout: string; stderr: string } {
-  let bytes = 0;
-  const keep = (stream: Readable) => {
-    const chunks: Buffer[] = [];
-    stream.on("data", (chunk: Buffer) => {
-      bytes += chunk.length;
-      if (bytes > MAX_OUTPUT_BYTES) overflowed();
-      else chunks.push(chunk);
-    });
-    return () => Buffer.concat(chunks).toString("utf8");
-  };
-  const stdout = keep(child.stdout);
-  const stderr = keep(child.stderr);
-  return () => ({ stdout: stdout(), stderr: stderr() });
-}
-
 /**
  * Runs a program for real, without holding the event loop: its status (null when it could not start, ran past `timeoutMs` or printed more than {@link MAX_OUTPUT_BYTES}, with the reason in stderr) and what
  * it printed. A program that a signal ended answers a null status and what it printed. Never rejects.
@@ -54,4 +37,21 @@ export function commandExecAsync(file: string, args: readonly string[], options:
       done({ status, ...printed() });
     });
   });
+}
+
+/** What `child` prints on stdout and stderr, kept until together it passes {@link MAX_OUTPUT_BYTES}, as `spawnSync` bounded it; `overflowed` is called on a chunk past that, and the chunk is dropped. */
+function collectOutput(child: Child, overflowed: () => void): () => { stdout: string; stderr: string } {
+  let bytes = 0;
+  const keep = (stream: Readable) => {
+    const chunks: Buffer[] = [];
+    stream.on("data", (chunk: Buffer) => {
+      bytes += chunk.length;
+      if (bytes > MAX_OUTPUT_BYTES) overflowed();
+      else chunks.push(chunk);
+    });
+    return () => Buffer.concat(chunks).toString("utf8");
+  };
+  const stdout = keep(child.stdout);
+  const stderr = keep(child.stderr);
+  return () => ({ stdout: stdout(), stderr: stderr() });
 }

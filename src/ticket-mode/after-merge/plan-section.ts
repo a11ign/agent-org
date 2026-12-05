@@ -95,6 +95,58 @@ const unquoted = (value: string): string => value.trim().replace(/^`+\s?(.*?)\s?
 /** How many characters of white space a line starts with. PURE. */
 const indentOf = (text: string): number => text.length - text.trimStart().length;
 
+/** The fields of one check as a plan writes them, before they are held to the rules: the values of `Runner:`, `Escalation:`, `Observe:`, `Pass:`, `Window:` and `Evidence:` by lower-case name. */
+export type CheckFields = ReadonlyMap<string, string>;
+
+/** The chairman's session, which no field of a check may name as who runs it (A11-302). */
+const CHAIRMAN_SESSION = /\bchairman(?:'s|\u2019s)?\s+session\b/i;
+
+/** A written check read as one the board can record, or why it is not. PURE. */
+const plannedOf = ({ line, fields, spilled }: Written): PlannedCheck | string => plannedFrom(line, fields, spilled);
+
+/**
+ * One check's fields read as a check the board can record, or why they are not (A11-302): the runner is `board`, `agent` or `person` (`session` is refused with the way to say it instead, and so is any field that names the
+ * chairman's session), a `person` needs an item of the escalation list, a `board` needs an observe spec that parses with its pass condition and window, and the evidence is one line of the length the board keeps. PURE.
+ */
+export function plannedFrom(line: string, fields: CheckFields, spilled: ReadonlySet<string> = new Set()): PlannedCheck | string {
+  const value = (name: string): string | undefined => (fields.has(name) ? unquoted(fields.get(name) ?? "") : undefined);
+  const named = [...fields.entries()].find(([, text]) => CHAIRMAN_SESSION.test(text));
+  if (named !== undefined) return `"${line}" names the chairman's session in its ${named[0]}, which runs no check: the org verifies its own work, so give the line the runner \`board\` or \`agent\``;
+  const runner = value("runner") ?? "";
+  if (runner.toLowerCase() === "session") return `"${line}" has the runner "${runner}", which is no runner: the person's session runs no check. Use \`board\` (with \`Observe:\`) for what the board can see, \`agent\` for a verifier run after release, or \`person\` with an \`Escalation:\` item`;
+  if (!RUNNERS.includes(runner)) return `"${line}" has the runner "${runner}", which is not \`board\`, \`agent\` or \`person\``;
+  const escalation = value("escalation");
+  if (escalation !== undefined && !ESCALATION_IDS.includes(escalation)) return `"${line}" names the escalation item "${escalation}", which is not on the list (${ESCALATION_IDS.join(", ")})`;
+  if (runner === "person" && escalation === undefined) return `"${line}" is the person's and names no escalation item: a check the person would run that is not on the list is an \`agent\` check`;
+  if (runner !== "person" && escalation !== undefined) return `"${line}" is the ${runner}'s and names an escalation item, which only a \`person\` runner does`;
+  const observeText = value("observe");
+  const givesObserve = observeText !== undefined || fields.has("pass") || (runner !== "agent" && fields.has("window"));
+  if (runner !== "board" && givesObserve) return `"${line}" is the ${runner}'s and names what the board observes (Observe, Pass or Window), which only a \`board\` runner does`;
+  const observe = observeText === undefined ? undefined : parseObserve(observeText, { pass: value("pass"), window: value("window") });
+  const unreadable = observe === undefined || typeof observe === "string";
+  if (runner === "board" && unreadable) return `"${line}" is the board's and its observe spec ${observe ?? "is missing"}`;
+  const evidence = fields.get("evidence") ?? "";
+  if (evidence === "" || spilled.has("evidence")) return `"${line}" needs its evidence on one line`;
+  if (evidence.length > PLANNED_EVIDENCE_CHARS) return `"${line}" gives evidence of ${evidence.length} characters, more than ${PLANNED_EVIDENCE_CHARS}: shorten it to one line of at most ${PLANNED_EVIDENCE_CHARS}`;
+  const delay = runner === "agent" && fields.has("window") ? parseWindow(value("window")) : undefined;
+  if (typeof delay === "string") return `"${line}" is the agent's and ${delay}`;
+  return { line, runner: runner as Runner, ...(escalation === undefined ? {} : { escalation }), ...(typeof observe === "object" ? { observe } : {}), evidence, ...(delay === undefined ? {} : { window: delay }) };
+}
+
+/**
+ * The checks the plans' sections name that the board can record, for a plan attached before the board held it to today's rules (A11-302): a bullet that is refused is left out and its line runs as an agent's, instead of the whole section being lost.
+ * A section whose bullets cannot be told apart names nothing. PURE.
+ */
+export function plannedChecksLeniently(plans: readonly string[]): PlannedCheck[] {
+  return plans.flatMap((plan) => {
+    const written = writtenChecks(sectionLines(plan));
+    return typeof written === "string" ? [] : written.flatMap((each) => {
+      const planned = plannedOf(each);
+      return typeof planned === "string" ? [] : [planned];
+    });
+  });
+}
+
 /** The lines under each `## After-merge checks` heading of a plan, outside a fence. PURE. */
 function sectionLines(plan: string): Line[] {
   const lines = linesOf(plan);
@@ -127,73 +179,6 @@ function writtenChecks(lines: readonly Line[]): Written[] | string {
   return written;
 }
 
-/** The fields of one check as a plan writes them, before they are held to the rules: the values of `Runner:`, `Escalation:`, `Observe:`, `Pass:`, `Window:` and `Evidence:` by lower-case name. */
-export type CheckFields = ReadonlyMap<string, string>;
-
-/** The chairman's session, which no field of a check may name as who runs it (A11-302). */
-const CHAIRMAN_SESSION = /\bchairman(?:'s|\u2019s)?\s+session\b/i;
-
-/**
- * One check's fields read as a check the board can record, or why they are not (A11-302): the runner is `board`, `agent` or `person` (`session` is refused with the way to say it instead, and so is any field that names the
- * chairman's session), a `person` needs an item of the escalation list, a `board` needs an observe spec that parses with its pass condition and window, and the evidence is one line of the length the board keeps. PURE.
- */
-export function plannedFrom(line: string, fields: CheckFields, spilled: ReadonlySet<string> = new Set()): PlannedCheck | string {
-  const value = (name: string): string | undefined => (fields.has(name) ? unquoted(fields.get(name) ?? "") : undefined);
-  const named = [...fields.entries()].find(([, text]) => CHAIRMAN_SESSION.test(text));
-  if (named !== undefined) return `"${line}" names the chairman's session in its ${named[0]}, which runs no check: the org verifies its own work, so give the line the runner \`board\` or \`agent\``;
-  const runner = value("runner") ?? "";
-  if (runner.toLowerCase() === "session") return `"${line}" has the runner "${runner}", which is no runner: the person's session runs no check. Use \`board\` (with \`Observe:\`) for what the board can see, \`agent\` for a verifier run after release, or \`person\` with an \`Escalation:\` item`;
-  if (!RUNNERS.includes(runner)) return `"${line}" has the runner "${runner}", which is not \`board\`, \`agent\` or \`person\``;
-  const escalation = value("escalation");
-  if (escalation !== undefined && !ESCALATION_IDS.includes(escalation)) return `"${line}" names the escalation item "${escalation}", which is not on the list (${ESCALATION_IDS.join(", ")})`;
-  if (runner === "person" && escalation === undefined) return `"${line}" is the person's and names no escalation item: a check the person would run that is not on the list is an \`agent\` check`;
-  if (runner !== "person" && escalation !== undefined) return `"${line}" is the ${runner}'s and names an escalation item, which only a \`person\` runner does`;
-  const observeText = value("observe");
-  const givesObserve = observeText !== undefined || fields.has("pass") || (runner !== "agent" && fields.has("window"));
-  if (runner !== "board" && givesObserve) return `"${line}" is the ${runner}'s and names what the board observes (Observe, Pass or Window), which only a \`board\` runner does`;
-  const observe = observeText === undefined ? undefined : parseObserve(observeText, { pass: value("pass"), window: value("window") });
-  const unreadable = observe === undefined || typeof observe === "string";
-  if (runner === "board" && unreadable) return `"${line}" is the board's and its observe spec ${observe ?? "is missing"}`;
-  const evidence = fields.get("evidence") ?? "";
-  if (evidence === "" || spilled.has("evidence")) return `"${line}" needs its evidence on one line`;
-  if (evidence.length > PLANNED_EVIDENCE_CHARS) return `"${line}" gives evidence of ${evidence.length} characters, more than ${PLANNED_EVIDENCE_CHARS}: shorten it to one line of at most ${PLANNED_EVIDENCE_CHARS}`;
-  const delay = runner === "agent" && fields.has("window") ? parseWindow(value("window")) : undefined;
-  if (typeof delay === "string") return `"${line}" is the agent's and ${delay}`;
-  return { line, runner: runner as Runner, ...(escalation === undefined ? {} : { escalation }), ...(typeof observe === "object" ? { observe } : {}), evidence, ...(delay === undefined ? {} : { window: delay }) };
-}
-
-/** A written check read as one the board can record, or why it is not. PURE. */
-const plannedOf = ({ line, fields, spilled }: Written): PlannedCheck | string => plannedFrom(line, fields, spilled);
-
-/** The checks the plans' `## After-merge checks` sections name, in order, or why one is not one the board can record. A line named twice is decided by its last bullet. PURE. */
-export function plannedChecks(plans: readonly string[]): { checks: PlannedCheck[] } | { refusal: string } {
-  const checks: PlannedCheck[] = [];
-  for (const plan of plans) {
-    const written = writtenChecks(sectionLines(plan));
-    if (typeof written === "string") return { refusal: `the plan's \`${AFTER_MERGE_CHECKS_HEADING}\` section is not one the board can read: ${written}` };
-    for (const each of written) {
-      const planned = plannedOf(each);
-      if (typeof planned === "string") return { refusal: `the plan's \`${AFTER_MERGE_CHECKS_HEADING}\` section is not one the board can record: ${planned}` };
-      checks.push(planned);
-    }
-  }
-  return { checks };
-}
-
-/**
- * The checks the plans' sections name that the board can record, for a plan attached before the board held it to today's rules (A11-302): a bullet that is refused is left out and its line runs as an agent's, instead of the whole section being lost.
- * A section whose bullets cannot be told apart names nothing. PURE.
- */
-export function plannedChecksLeniently(plans: readonly string[]): PlannedCheck[] {
-  return plans.flatMap((plan) => {
-    const written = writtenChecks(sectionLines(plan));
-    return typeof written === "string" ? [] : written.flatMap((each) => {
-      const planned = plannedOf(each);
-      return typeof planned === "string" ? [] : [planned];
-    });
-  });
-}
-
 /**
  * Why the plans' `## After-merge checks` sections are refused against the ticket's `description` as the planner read it and the lines the plan moves to After merge (A11-275), or null when they are not: a check
  * the board cannot record, a quoted line that is not one of the ticket's After-merge lines (compared by {@link lineKey}: quotes, backticks and white space aside), a moved one, or one the board moved already, or an
@@ -210,4 +195,19 @@ export function afterMergeChecksRefusal(plans: readonly string[], description: s
   const unlisted = ticketLines.find(({ line, owner }) => needsPlannedRunner(owner) && !isBoardMoved(line) && !read.checks.some((check) => namesLine(check.line, line)));
   return unlisted === undefined ? null
     : `the ticket's After-merge line "${unlisted.line}" has no runner in the plan: add it to the plan's \`${AFTER_MERGE_CHECKS_HEADING}\` section with its runner (\`board\`, \`agent\` or \`person\`)`;
+}
+
+/** The checks the plans' `## After-merge checks` sections name, in order, or why one is not one the board can record. A line named twice is decided by its last bullet. PURE. */
+export function plannedChecks(plans: readonly string[]): { checks: PlannedCheck[] } | { refusal: string } {
+  const checks: PlannedCheck[] = [];
+  for (const plan of plans) {
+    const written = writtenChecks(sectionLines(plan));
+    if (typeof written === "string") return { refusal: `the plan's \`${AFTER_MERGE_CHECKS_HEADING}\` section is not one the board can read: ${written}` };
+    for (const each of written) {
+      const planned = plannedOf(each);
+      if (typeof planned === "string") return { refusal: `the plan's \`${AFTER_MERGE_CHECKS_HEADING}\` section is not one the board can record: ${planned}` };
+      checks.push(planned);
+    }
+  }
+  return { checks };
 }

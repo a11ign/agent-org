@@ -50,41 +50,17 @@ export type Pool = {remaining: number, limit: number, used: number, resetInMinut
  * for a second request.
  */
 
-/**
- * One `gh ... -i` call's raw response, WHETHER OR NOT IT SUCCEEDED. `null` when there is no response at all.
- *
- * THE HEADERS COME BACK ON THE 403, AND THE CALL FAILS EXACTLY WHEN THE POOL IS EXHAUSTED. Measured
- * 2026-09-09: with graphql at 0 of 5000, `gh api graphql -i` exits non-zero -- so a plain `ask()` here
- * returned null and the line read `graphql UNREADABLE` during the one outage it exists to report.
- *
- * An instrument that fails precisely when its subject fails reports the alarming state as no state.
- * `execFileSync` puts the response on the thrown error's `stdout`, and GitHub sends `X-Ratelimit-*` on a
- * rate-limited response like any other, so the answer is there either way.
- *
- * @param {readonly string[]} args @param {(args: string[]) => string} run
- * @returns {string | null}
- */
-export function rawResponse(args: readonly string[], run: (args: string[]) => string): string | null {
-  try {
-    return run([...args]) || null;
-  } catch (error) {
-    return (error as {stdout?: string}).stdout || null;
-  }
-}
-
-/** @param {string} raw @param {string} name @returns {string | null} */
-function header(raw: string, name: string): string | null {
-  const found = new RegExp(`^${name}:[ \\t]*(.+?)[ \\t]*$`, "im").exec(raw);
-  return found ? found[1] : null;
-}
-
-/** @param {string} raw @param {string} name @returns {number | null} */
-function numericHeader(raw: string, name: string): number | null {
-  const value = header(raw, name);
-  return value !== null && /^\d+$/.test(value) ? Number(value) : null;
-}
-
 const MS_PER_MINUTE = 60_000;
+
+/**
+ * One pool, from a call made here. The spelling `queue-table.ts`'s `apiBudget` has always used.
+ *
+ * @param {string[]} args @param {(args: string[]) => string} run
+ * @returns {Pool | null}
+ */
+export function poolFromHeaders(args: string[], run: (args: string[]) => string): Pool | null {
+  return poolFromResponse(rawResponse(args, run));
+}
 
 /**
  * One pool, read from the `X-Ratelimit-*` headers of a real call. `null` when there is no response or the
@@ -113,14 +89,38 @@ export function poolFromResponse(raw: string | null, now: number = Date.now()): 
   };
 }
 
+/** @param {string} raw @param {string} name @returns {string | null} */
+function header(raw: string, name: string): string | null {
+  const found = new RegExp(`^${name}:[ \\t]*(.+?)[ \\t]*$`, "im").exec(raw);
+  return found ? found[1] : null;
+}
+
+/** @param {string} raw @param {string} name @returns {number | null} */
+function numericHeader(raw: string, name: string): number | null {
+  const value = header(raw, name);
+  return value !== null && /^\d+$/.test(value) ? Number(value) : null;
+}
+
 /**
- * One pool, from a call made here. The spelling `queue-table.ts`'s `apiBudget` has always used.
+ * One `gh ... -i` call's raw response, WHETHER OR NOT IT SUCCEEDED. `null` when there is no response at all.
  *
- * @param {string[]} args @param {(args: string[]) => string} run
- * @returns {Pool | null}
+ * THE HEADERS COME BACK ON THE 403, AND THE CALL FAILS EXACTLY WHEN THE POOL IS EXHAUSTED. Measured
+ * 2026-09-09: with graphql at 0 of 5000, `gh api graphql -i` exits non-zero -- so a plain `ask()` here
+ * returned null and the line read `graphql UNREADABLE` during the one outage it exists to report.
+ *
+ * An instrument that fails precisely when its subject fails reports the alarming state as no state.
+ * `execFileSync` puts the response on the thrown error's `stdout`, and GitHub sends `X-Ratelimit-*` on a
+ * rate-limited response like any other, so the answer is there either way.
+ *
+ * @param {readonly string[]} args @param {(args: string[]) => string} run
+ * @returns {string | null}
  */
-export function poolFromHeaders(args: string[], run: (args: string[]) => string): Pool | null {
-  return poolFromResponse(rawResponse(args, run));
+export function rawResponse(args: readonly string[], run: (args: string[]) => string): string | null {
+  try {
+    return run([...args]) || null;
+  } catch (error) {
+    return (error as {stdout?: string}).stdout || null;
+  }
 }
 
 /**
@@ -144,70 +144,6 @@ export function poolFromRateLimitField(data: any): { account: string | null; res
     limit: field.limit,
     resetAt: typeof field.resetAt === "string" ? field.resetAt : null,
   };
-}
-
-/**
- * The login a `gh ... -i` response names, or `null`.
- *
- * TWO SPELLINGS BECAUSE A RESPONSE MAY COME FROM EITHER API: GraphQL answers `{data:{viewer:{login}}}`
- * and REST answers `{login}`. Neither appears on a rate-limited response, which is exactly the case
- * `userIdFromResponse` covers -- so `null` here means "this response did not say", never "there is no
- * account".
- *
- * @param {string | null} raw
- * @returns {string | null}
- */
-export function loginFromResponse(raw: string | null): string | null {
-  const body = responseBody(raw);
-  if (body === null) return null;
-  try {
-    const parsed = JSON.parse(body);
-    const login = parsed?.data?.viewer?.login ?? parsed?.login;
-    return typeof login === "string" && login ? login : null;
-  } catch {
-    // NOT AN EMPTY CATCH: a body that is not JSON is a real answer -- "this response did not name an
-    // account" -- and the caller renders it as UNREADABLE. There is no diagnostic to lose here, because
-    // the response itself has already been written to stderr by the call that produced it.
-    return null;
-  }
-}
-
-/**
- * The response body, or `null` when there is no body to read.
- *
- * The body follows the blank line that ends the headers. Splitting on the FIRST one is what keeps a
- * `\r\n\r\n` inside a body from being read as the separator.
- *
- * @param {string | null} raw
- * @returns {string | null}
- */
-function responseBody(raw: string | null): string | null {
-  if (!raw) return null;
-  const separated = raw.split(/\r?\n\r?\n/);
-  return separated.length < 2 ? null : separated.slice(1).join("\n\n");
-}
-
-/**
- * THE ONLY NAME A DEAD POOL GIVES ITS ACCOUNT, and the reason the journal read `328832207` for eight
- * minutes on 2026-09-22.
- *
- * A rate-limited response says `API rate limit exceeded for user ID 328832207.` and nothing more. That is
- * NOT the login #2003 asked for, and it is not nothing either: it is the one identifier the refusing
- * response carries, so the refusal quotes it beside an explicit UNREADABLE rather than dropping it or
- * dressing it up as an account name.
- *
- * READ OFF THE MESSAGE TEXT, because that is where GitHub puts it -- there is no field and no header for
- * it. A prose match is a fingerprint, not a contract: if GitHub reworded the message this would return
- * `null` and the line would read a bare `account UNREADABLE`, which is the correct degradation and the
- * same one an unparseable body already gets.
- *
- * @param {string | null} raw
- * @returns {string | null}
- */
-export function userIdFromResponse(raw: string | null): string | null {
-  const body = responseBody(raw);
-  const found = body === null ? null : /\buser ID (\d+)/i.exec(body);
-  return found ? found[1] : null;
 }
 
 /**
@@ -243,44 +179,67 @@ export function poolDiagnosis({ run, probe }: { run: (args: string[]) => string;
 }
 
 /**
- * WHOSE POOL DIED, SAID AS PRECISELY AS THE ONE CALL ALLOWS.
+ * THE ONLY NAME A DEAD POOL GIVES ITS ACCOUNT, and the reason the journal read `328832207` for eight
+ * minutes on 2026-09-22.
  *
- * Three readings, and the middle one is the one #2003 argued about. A login is the answer. NO login and a
- * user ID is NOT the answer and not silence either -- `UNREADABLE (user ID 328832207)` says both that the
- * account was not named and what the refusing response did carry, so a reader can resolve it by hand and
- * is never left thinking `328832207` is an account name. Neither is a bare UNREADABLE.
+ * A rate-limited response says `API rate limit exceeded for user ID 328832207.` and nothing more. That is
+ * NOT the login #2003 asked for, and it is not nothing either: it is the one identifier the refusing
+ * response carries, so the refusal quotes it beside an explicit UNREADABLE rather than dropping it or
+ * dressing it up as an account name.
  *
- * The user ID is never printed WITHOUT the word UNREADABLE beside it: that pairing is the whole point, and
- * the journal line it replaces (`API rate limit already exceeded for user ID 328832207`) is what an
- * unqualified ID reads like to the session that has to act on it.
+ * READ OFF THE MESSAGE TEXT, because that is where GitHub puts it -- there is no field and no header for
+ * it. A prose match is a fingerprint, not a contract: if GitHub reworded the message this would return
+ * `null` and the line would read a bare `account UNREADABLE`, which is the correct degradation and the
+ * same one an unparseable body already gets.
  *
- * A LOGIN AND A USER ID CAN NOW BOTH ARRIVE (#1984), and neither may silently drop the other. `login` here
- * may be the DECLARED identity -- which config `gh` is routed to, bought at zero calls -- while `userId` is
- * who the refusing RESPONSE actually named; those are different questions, and printing only one throws
- * away the other's answer. When they disagree, that disagreement IS #1974/#1967's confusion made visible,
- * so both are kept rather than one replacing the other.
- *
- * @param {string | null} login @param {string | null} userId
- * @returns {string}
+ * @param {string | null} raw
+ * @returns {string | null}
  */
-function accountPhrase(login: string | null, userId: string | null): string {
-  if (login !== null && userId !== null) return `account ${login} (user ID ${userId})`;
-  if (login !== null) return `account ${login}`;
-  return userId === null ? "account UNREADABLE" : `account UNREADABLE (user ID ${userId})`;
+export function userIdFromResponse(raw: string | null): string | null {
+  const body = responseBody(raw);
+  const found = body === null ? null : /\buser ID (\d+)/i.exec(body);
+  return found ? found[1] : null;
 }
 
-/** @param {Pool} pool */
-function poolPhrase(pool: Pool) {
-  // `?? null` because `resetAt` is optional: an ABSENT reset and a null one are the same answer here --
-  // the window is unreadable -- and a bare `=== null` would print `undefined` for the first of them.
-  const window = (pool.resetAt ?? null) === null
-    ? "no reset header, so the window is UNREADABLE"
-    : `resets at ${pool.resetAt}`
-      + (pool.resetInMinutes === null ? "" : ` (${pool.resetInMinutes}m after this line was written)`);
-  // EVERY NUMBER CARRIES ITS WORD, AND A BARE FRACTION IS BANNED HERE -- `renderBudget`'s rule, for its
-  // reason: `4961/5000` reads as used-of-limit, and on 2026-09-09 that misreading froze eight sessions.
-  return `pool ${pool.resource ?? "UNNAMED"}, ${pool.used} used, ${pool.remaining} remaining `
-    + `of ${pool.limit}, ${window}`;
+/**
+ * The response body, or `null` when there is no body to read.
+ *
+ * The body follows the blank line that ends the headers. Splitting on the FIRST one is what keeps a
+ * `\r\n\r\n` inside a body from being read as the separator.
+ *
+ * @param {string | null} raw
+ * @returns {string | null}
+ */
+function responseBody(raw: string | null): string | null {
+  if (!raw) return null;
+  const separated = raw.split(/\r?\n\r?\n/);
+  return separated.length < 2 ? null : separated.slice(1).join("\n\n");
+}
+
+/**
+ * The login a `gh ... -i` response names, or `null`.
+ *
+ * TWO SPELLINGS BECAUSE A RESPONSE MAY COME FROM EITHER API: GraphQL answers `{data:{viewer:{login}}}`
+ * and REST answers `{login}`. Neither appears on a rate-limited response, which is exactly the case
+ * `userIdFromResponse` covers -- so `null` here means "this response did not say", never "there is no
+ * account".
+ *
+ * @param {string | null} raw
+ * @returns {string | null}
+ */
+export function loginFromResponse(raw: string | null): string | null {
+  const body = responseBody(raw);
+  if (body === null) return null;
+  try {
+    const parsed = JSON.parse(body);
+    const login = parsed?.data?.viewer?.login ?? parsed?.login;
+    return typeof login === "string" && login ? login : null;
+  } catch {
+    // NOT AN EMPTY CATCH: a body that is not JSON is a real answer -- "this response did not name an
+    // account" -- and the caller renders it as UNREADABLE. There is no diagnostic to lose here, because
+    // the response itself has already been written to stderr by the call that produced it.
+    return null;
+  }
 }
 
 /**
@@ -312,4 +271,45 @@ export function refusalPoolLine({ login, userId = null, pool }: { login: string 
       + "the one counter."
     : "THE POOL IS NOT THE CAUSE -- it has budget left, so something else refused both reads.";
   return `REFUSED ON: ${account}, ${poolPhrase(pool)}. ${verdict}`;
+}
+
+/** @param {Pool} pool */
+function poolPhrase(pool: Pool) {
+  // `?? null` because `resetAt` is optional: an ABSENT reset and a null one are the same answer here --
+  // the window is unreadable -- and a bare `=== null` would print `undefined` for the first of them.
+  const window = (pool.resetAt ?? null) === null
+    ? "no reset header, so the window is UNREADABLE"
+    : `resets at ${pool.resetAt}`
+      + (pool.resetInMinutes === null ? "" : ` (${pool.resetInMinutes}m after this line was written)`);
+  // EVERY NUMBER CARRIES ITS WORD, AND A BARE FRACTION IS BANNED HERE -- `renderBudget`'s rule, for its
+  // reason: `4961/5000` reads as used-of-limit, and on 2026-09-09 that misreading froze eight sessions.
+  return `pool ${pool.resource ?? "UNNAMED"}, ${pool.used} used, ${pool.remaining} remaining `
+    + `of ${pool.limit}, ${window}`;
+}
+
+/**
+ * WHOSE POOL DIED, SAID AS PRECISELY AS THE ONE CALL ALLOWS.
+ *
+ * Three readings, and the middle one is the one #2003 argued about. A login is the answer. NO login and a
+ * user ID is NOT the answer and not silence either -- `UNREADABLE (user ID 328832207)` says both that the
+ * account was not named and what the refusing response did carry, so a reader can resolve it by hand and
+ * is never left thinking `328832207` is an account name. Neither is a bare UNREADABLE.
+ *
+ * The user ID is never printed WITHOUT the word UNREADABLE beside it: that pairing is the whole point, and
+ * the journal line it replaces (`API rate limit already exceeded for user ID 328832207`) is what an
+ * unqualified ID reads like to the session that has to act on it.
+ *
+ * A LOGIN AND A USER ID CAN NOW BOTH ARRIVE (#1984), and neither may silently drop the other. `login` here
+ * may be the DECLARED identity -- which config `gh` is routed to, bought at zero calls -- while `userId` is
+ * who the refusing RESPONSE actually named; those are different questions, and printing only one throws
+ * away the other's answer. When they disagree, that disagreement IS #1974/#1967's confusion made visible,
+ * so both are kept rather than one replacing the other.
+ *
+ * @param {string | null} login @param {string | null} userId
+ * @returns {string}
+ */
+function accountPhrase(login: string | null, userId: string | null): string {
+  if (login !== null && userId !== null) return `account ${login} (user ID ${userId})`;
+  if (login !== null) return `account ${login}`;
+  return userId === null ? "account UNREADABLE" : `account UNREADABLE (user ID ${userId})`;
 }

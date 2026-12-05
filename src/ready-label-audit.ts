@@ -158,75 +158,62 @@ const codeRepo = (): string => activeScope?.codeRepo ?? REPO;
 const rowName = (number: number): string => (activeScope === null || activeScope.key === "" ? `#${number}` : `${activeScope.key}#${number}`);
 
 /**
- * A read of the code host, refused in this file's words: a read that throws is `${refusal} <its message>`, and an answer that is not the shape the operation reads (`{ unreadable }`) is its own words. Neither falls
- * through to an empty answer.
- * @template Answer
- * @param {() => Answer | { unreadable: string }} read @param {string} refusal
- * @returns {Answer}
+ * The most this walk will ask for before refusing to call a full page a total (#1090). A CEILING rather
+ * than a cap: it is reached only by doubling, and reaching it is REPORTED as a lower bound rather than
+ * treated as an answer -- which is the whole difference between this and the 500 it replaces.
  */
-function readRefusing<Answer extends object>(read: () => Answer | { unreadable: string; }, refusal: string): Answer {
-  let answer: Answer | { unreadable: string; };
-  try {
-    answer = read();
-  } catch (cause) {
-    throw new Error(`ready-label-audit: ${refusal} ${(cause as Error).message}`, { cause });
+const MAX_ISSUE_FETCH = 8000;
+
+/**
+ * Where a walk starts asking. Not a bound on anything: too low costs an extra round trip and too high
+ * costs a larger first response, and neither can make the answer wrong, because only a SHORT page ends
+ * the walk. Stated once so no caller has to pick a number that looks load-bearing and is not.
+ */
+const FIRST_ASK = 500;
+
+/** One page of the tracker's issues in `state`, as `listUntilShort` asks for it: `fields` of each, the rows of `milestone` alone when one is named. */
+const issuePages = ({ state, fields, milestone }: { state: "open" | "closed" | "all"; fields: readonly ListedIssueField[]; milestone?: string; }) =>
+  (limit: number, what: string) => hostRows().issueListingOf({ repo: trackerRepo(), state, limit, fields, what, ...(milestone === undefined ? {} : { milestone }), run: ghRun() });
+
+/** One page of the code repository's pull requests in `state`, as `listUntilShort` asks for it. */
+const pullPages = ({ state, fields }: { state: "open" | "closed"; fields: readonly ListedPullField[]; }) =>
+  (limit: number, what: string) => hostRows().pullListingOf({ repo: codeRepo(), state, limit, fields, what, run: ghRun() });
+
+type ClosingPrRef = { number: number, state: string, mergedAt: string | null };
+
+type AlreadyMergedRow = { number: number, title: string, state: "ALREADY-MERGED", closedBy: number, mergedAt: string } | { number: number, title: string, state: "REOPENED-AFTER-MERGE", closedBy: number, mergedAt: string, reopenedAt: string };
+
+/** Report the OPEN-row mutex check exactly as before #378 -- unchanged population, unchanged wording. */
+function reportMutexViolations() {
+  const { issues, reportedCount } = fetchOpenIssuesChecked();
+  const violations = mutexViolations(issues);
+  if (violations.length === 0) {
+    process.stdout.write(`OK  ${issues.length} of ${reportedCount} open issue(s) checked, none carry `
+      + `\`ready\` with a not-pickable label\n`);
+    return 0;
   }
-  if ("unreadable" in answer) throw new Error(`ready-label-audit: ${answer.unreadable}`);
-  return answer;
+  for (const { number, title, conflicting } of violations) {
+    process.stdout.write(`VIOLATION  ${rowName(number)} "${title}" -- ready + ${conflicting.join(", ")}\n`);
+  }
+  process.stderr.write(`\n${violations.length} row(s) carry \`ready\` alongside a label that already means `
+    + `not pickable. Remove one or the other.\n`);
+  return violations.length;
 }
 
 /**
- * Reads every OPEN issue's labels from the real board. Same discipline as `row-claim.ts`'s `fetchLabels`:
- * `gh` failing, or answering with a shape this function does not recognise, THROWS -- it never falls
- * through to an empty issue list, which would report "audited: 0 violations" having examined nothing. A
- * clean sweep and a broken query must never print the same thing.
+ * Pure: which open issues carry `ready` together with a label that already means "not pickable"?
  *
- * @returns {LabelledIssue[]}
+ * @param {LabelledIssue[]} issues
+ * @returns {Array<{ number: number, title: string, conflicting: string[] }>}
  */
-function fetchOpenIssues(): LabelledIssue[] {
-  return fetchIssues({ state: "open", limit: 200 });
-}
-
-/**
- * #788: THE ISSUE NUMBERS GITHUB ITSELF REPORTS OPEN, independent of `fetchIssues`'s own `gh issue list`
- * call -- GitHub's search index, asked the identical question a second way, so the two can be compared
- * rather than one trusted alone. `type:issue`/`is:open` (via `is:issue is:open`) deliberately does NOT
- * use the repository API's own `open_issues_count`: that field is the well-documented quirk of counting
- * open issues AND open pull requests together, so it would never equal `fetchIssues`'s issues-only count
- * even on a perfectly healthy tracker.
- *
- * #838: RETURNS THE NUMBERS, NOT JUST A COUNT -- the count-only version could say two reads disagreed,
- * never which row was the difference, so a genuine population shrink and an ordinary single-row race
- * (an issue opened or closed between two reads of a live tracker moving underneath it) printed the
- * identical "examined 66, search reports 65" and were refused identically. `openIssueSetSummary` below
- * needs the actual SET to tell them apart.
- *
- * THROWS on any failure or an unparseable number, same discipline as every other fetcher here: a silent
- * empty list would read as "no issues are open", the opposite of an honest "could not ask".
- *
- * @returns {number[]}
- */
-export function fetchReportedOpenIssueNumbers(): number[] {
-  return readRefusing(() => hostRows().reportedOpenIssueNumbersOf({ repo: trackerRepo(), run: ghRun() }),
-    `could not read GitHub's reported open-issue numbers -- refusing to guess whether the examined population is complete.`).numbers;
-}
-
-/**
- * Pure: do two SETS of open-issue numbers agree, and if not, which numbers are in one and not the
- * other? #838: named EXPLICITLY as "in one, not the other" rather than a bare count difference -- a
- * count of 66 vs 65 says nothing about WHICH row, and cannot distinguish a genuine population shrink
- * from the two sides each naming 65 of the same 66 rows plus one different straggler apiece (a count
- * that could, by coincidence, even agree while the sets do not).
- * @param {number[]} examined
- * @param {number[]} reported
- * @returns {{ agree: boolean, onlyExamined: number[], onlyReported: number[] }}
- */
-function openIssueSetSummary(examined: number[], reported: number[]): { agree: boolean; onlyExamined: number[]; onlyReported: number[]; } {
-  const examinedSet = new Set(examined);
-  const reportedSet = new Set(reported);
-  const onlyExamined = examined.filter((n) => !reportedSet.has(n));
-  const onlyReported = reported.filter((n) => !examinedSet.has(n));
-  return { agree: onlyExamined.length === 0 && onlyReported.length === 0, onlyExamined, onlyReported };
+function mutexViolations(issues: LabelledIssue[]): Array<{ number: number; title: string; conflicting: string[]; }> {
+  const violations = [];
+  for (const { number, title, labels } of issues) {
+    if (!labels.includes(READY_LABEL)) continue;
+    const conflicting = MUTEX_LABELS.filter((l) => labels.includes(l));
+    if (conflicting.length > 0) violations.push({ number, title, conflicting });
+  }
+  return violations;
 }
 
 /**
@@ -271,82 +258,16 @@ export function fetchOpenIssuesChecked(): { issues: LabelledIssue[]; reportedCou
 }
 
 /**
- * The most this walk will ask for before refusing to call a full page a total (#1090). A CEILING rather
- * than a cap: it is reached only by doubling, and reaching it is REPORTED as a lower bound rather than
- * treated as an answer -- which is the whole difference between this and the 500 it replaces.
- */
-const MAX_ISSUE_FETCH = 8000;
-
-/**
- * Where a walk starts asking. Not a bound on anything: too low costs an extra round trip and too high
- * costs a larger first response, and neither can make the answer wrong, because only a SHORT page ends
- * the walk. Stated once so no caller has to pick a number that looks load-bearing and is not.
- */
-const FIRST_ASK = 500;
-
-/**
- * How many asks it takes to double from `first` to the ceiling, inclusive -- DERIVED, so it cannot drift
- * from the two constants it is about.
+ * Reads every OPEN issue's labels from the real board. Same discipline as `row-claim.ts`'s `fetchLabels`:
+ * `gh` failing, or answering with a shape this function does not recognise, THROWS -- it never falls
+ * through to an empty issue list, which would report "audited: 0 violations" having examined nothing. A
+ * clean sweep and a broken query must never print the same thing.
  *
- * #1098 (worker-capture): the loop terminated because TWO expressions agreed -- `Math.min(limit * 2,
- * MAX_ISSUE_FETCH)` stopped growing and `limit >= MAX_ISSUE_FETCH` threw. Change that `>=` to `>` and it
- * asks for 8000 for ever: measured, `exit 124`, no output at all.
- *
- * **A hang is not a refusal.** This whole walk exists so a partial count is never reported as a total,
- * and a hang reports neither -- in the nightly it is a stuck job rather than a failing one, which is the
- * quietest of the three. So the iteration count is bounded independently of the value comparison, and
- * exhausting it throws and names itself. I had already met this shape and re-spelled the MUTATION around
- * it, which made the measurement possible and left the code able to hang.
- *
- * @param {number} first
- * @returns {number}
+ * @returns {LabelledIssue[]}
  */
-function asksToCeiling(first: number): number {
-  return Math.ceil(Math.log2(MAX_ISSUE_FETCH / Math.max(first, 1))) + 1;
+function fetchOpenIssues(): LabelledIssue[] {
+  return fetchIssues({ state: "open", limit: 200 });
 }
-
-/**
- * #1090: ASK FOR MORE UNTIL THE ANSWER IS SHORT -- the shared walk behind every list in this file.
- *
- * The two closed-list reads below had **no truncation guard at all**: a hand-set `--limit 1000` and no
- * check that the answer was shorter than it. Measured 2026-09-12, 555 closed PRs and 472 closed issues --
- * so they are under the cap today and will pass it silently, which is worse than the 500 cap that went
- * dark LOUDLY by refusing. **A guarded cap fails closed; an unguarded one fails quiet.**
- *
- * @template Row
- * @param {{ list: (limit: number, what: string) => { rows: Row[] } | { unreadable: string }, what: string,
- *           first?: number, repo?: string }} spec `repo` is only what a refusal NAMES (the tracker's by default; a pull-request list passes `codeRepo()`): `list` is what asks, one page of `limit` at a time, and is told `what`
- * @returns {Row[]}
- */
-function listUntilShort<Row>({ list, what, first = FIRST_ASK, repo = trackerRepo() }: {
-        list: (limit: number, what: string) => { rows: Row[] } | { unreadable: string }; what: string;
-        first?: number; repo?: string;
-    }): Row[] {
-  const maxAsks = asksToCeiling(first);
-  for (let limit = first, asks = 1; ; limit = Math.min(limit * 2, MAX_ISSUE_FETCH), asks++) {
-    if (asks > maxAsks) {
-      throw new Error(`ready-label-audit: asked gh for ${what} ${asks - 1} times without `
-        + `reaching either a short page or the ${MAX_ISSUE_FETCH} ceiling. That cannot happen `
-        + `while the doubling and the ceiling check agree, so one of them has been changed -- `
-        + `refusing to loop. A hang reports no count at all, which is worse than refusing.`);
-    }
-    const { rows: page } = readRefusing(() => list(limit, what), `could not list ${what} from ${repo} -- refusing to guess.`);
-    if (page.length < limit) return page;
-    if (limit >= MAX_ISSUE_FETCH) {
-      throw new Error(`ready-label-audit: gh returned exactly ${limit} ${what}, the ceiling this walk `
-        + `will ask for. That is indistinguishable from a truncated result and the count is a LOWER `
-        + `BOUND, not a total -- refusing to report it as one.`);
-    }
-  }
-}
-
-/** One page of the tracker's issues in `state`, as `listUntilShort` asks for it: `fields` of each, the rows of `milestone` alone when one is named. */
-const issuePages = ({ state, fields, milestone }: { state: "open" | "closed" | "all"; fields: readonly ListedIssueField[]; milestone?: string; }) =>
-  (limit: number, what: string) => hostRows().issueListingOf({ repo: trackerRepo(), state, limit, fields, what, ...(milestone === undefined ? {} : { milestone }), run: ghRun() });
-
-/** One page of the code repository's pull requests in `state`, as `listUntilShort` asks for it. */
-const pullPages = ({ state, fields }: { state: "open" | "closed"; fields: readonly ListedPullField[]; }) =>
-  (limit: number, what: string) => hostRows().pullListingOf({ repo: codeRepo(), state, limit, fields, what, run: ghRun() });
 
 /**
  * Reads issues from the real board, at the given `--state`. Shared by `fetchOpenIssues` (unchanged
@@ -397,28 +318,172 @@ function fetchIssues({ state, limit = FIRST_ASK }: { state: "open" | "all"; limi
 }
 
 /**
- * Every issue, open and closed, in ONE call -- `--state all`. #378's own population: `mutexViolations`
- * keeps reading only what `fetchOpenIssues` returns, unchanged; this is additive.
- * @returns {(LabelledIssue & { state?: "OPEN" | "CLOSED" })[]}
+ * #1090: ASK FOR MORE UNTIL THE ANSWER IS SHORT -- the shared walk behind every list in this file.
+ *
+ * The two closed-list reads below had **no truncation guard at all**: a hand-set `--limit 1000` and no
+ * check that the answer was shorter than it. Measured 2026-09-12, 555 closed PRs and 472 closed issues --
+ * so they are under the cap today and will pass it silently, which is worse than the 500 cap that went
+ * dark LOUDLY by refusing. **A guarded cap fails closed; an unguarded one fails quiet.**
+ *
+ * @template Row
+ * @param {{ list: (limit: number, what: string) => { rows: Row[] } | { unreadable: string }, what: string,
+ *           first?: number, repo?: string }} spec `repo` is only what a refusal NAMES (the tracker's by default; a pull-request list passes `codeRepo()`): `list` is what asks, one page of `limit` at a time, and is told `what`
+ * @returns {Row[]}
  */
-function fetchAllIssues(): (LabelledIssue & { state?: "OPEN" | "CLOSED"; })[] {
-  return fetchIssues({ state: "all" });
+function listUntilShort<Row>({ list, what, first = FIRST_ASK, repo = trackerRepo() }: {
+        list: (limit: number, what: string) => { rows: Row[] } | { unreadable: string }; what: string;
+        first?: number; repo?: string;
+    }): Row[] {
+  const maxAsks = asksToCeiling(first);
+  for (let limit = first, asks = 1; ; limit = Math.min(limit * 2, MAX_ISSUE_FETCH), asks++) {
+    if (asks > maxAsks) {
+      throw new Error(`ready-label-audit: asked gh for ${what} ${asks - 1} times without `
+        + `reaching either a short page or the ${MAX_ISSUE_FETCH} ceiling. That cannot happen `
+        + `while the doubling and the ceiling check agree, so one of them has been changed -- `
+        + `refusing to loop. A hang reports no count at all, which is worse than refusing.`);
+    }
+    const { rows: page } = readRefusing(() => list(limit, what), `could not list ${what} from ${repo} -- refusing to guess.`);
+    if (page.length < limit) return page;
+    if (limit >= MAX_ISSUE_FETCH) {
+      throw new Error(`ready-label-audit: gh returned exactly ${limit} ${what}, the ceiling this walk `
+        + `will ask for. That is indistinguishable from a truncated result and the count is a LOWER `
+        + `BOUND, not a total -- refusing to report it as one.`);
+    }
+  }
 }
 
 /**
- * Pure: which open issues carry `ready` together with a label that already means "not pickable"?
- *
- * @param {LabelledIssue[]} issues
- * @returns {Array<{ number: number, title: string, conflicting: string[] }>}
+ * A read of the code host, refused in this file's words: a read that throws is `${refusal} <its message>`, and an answer that is not the shape the operation reads (`{ unreadable }`) is its own words. Neither falls
+ * through to an empty answer.
+ * @template Answer
+ * @param {() => Answer | { unreadable: string }} read @param {string} refusal
+ * @returns {Answer}
  */
-function mutexViolations(issues: LabelledIssue[]): Array<{ number: number; title: string; conflicting: string[]; }> {
-  const violations = [];
-  for (const { number, title, labels } of issues) {
-    if (!labels.includes(READY_LABEL)) continue;
-    const conflicting = MUTEX_LABELS.filter((l) => labels.includes(l));
-    if (conflicting.length > 0) violations.push({ number, title, conflicting });
+function readRefusing<Answer extends object>(read: () => Answer | { unreadable: string; }, refusal: string): Answer {
+  let answer: Answer | { unreadable: string; };
+  try {
+    answer = read();
+  } catch (cause) {
+    throw new Error(`ready-label-audit: ${refusal} ${(cause as Error).message}`, { cause });
   }
-  return violations;
+  if ("unreadable" in answer) throw new Error(`ready-label-audit: ${answer.unreadable}`);
+  return answer;
+}
+
+/**
+ * How many asks it takes to double from `first` to the ceiling, inclusive -- DERIVED, so it cannot drift
+ * from the two constants it is about.
+ *
+ * #1098 (worker-capture): the loop terminated because TWO expressions agreed -- `Math.min(limit * 2,
+ * MAX_ISSUE_FETCH)` stopped growing and `limit >= MAX_ISSUE_FETCH` threw. Change that `>=` to `>` and it
+ * asks for 8000 for ever: measured, `exit 124`, no output at all.
+ *
+ * **A hang is not a refusal.** This whole walk exists so a partial count is never reported as a total,
+ * and a hang reports neither -- in the nightly it is a stuck job rather than a failing one, which is the
+ * quietest of the three. So the iteration count is bounded independently of the value comparison, and
+ * exhausting it throws and names itself. I had already met this shape and re-spelled the MUTATION around
+ * it, which made the measurement possible and left the code able to hang.
+ *
+ * @param {number} first
+ * @returns {number}
+ */
+function asksToCeiling(first: number): number {
+  return Math.ceil(Math.log2(MAX_ISSUE_FETCH / Math.max(first, 1))) + 1;
+}
+
+/**
+ * #788: THE ISSUE NUMBERS GITHUB ITSELF REPORTS OPEN, independent of `fetchIssues`'s own `gh issue list`
+ * call -- GitHub's search index, asked the identical question a second way, so the two can be compared
+ * rather than one trusted alone. `type:issue`/`is:open` (via `is:issue is:open`) deliberately does NOT
+ * use the repository API's own `open_issues_count`: that field is the well-documented quirk of counting
+ * open issues AND open pull requests together, so it would never equal `fetchIssues`'s issues-only count
+ * even on a perfectly healthy tracker.
+ *
+ * #838: RETURNS THE NUMBERS, NOT JUST A COUNT -- the count-only version could say two reads disagreed,
+ * never which row was the difference, so a genuine population shrink and an ordinary single-row race
+ * (an issue opened or closed between two reads of a live tracker moving underneath it) printed the
+ * identical "examined 66, search reports 65" and were refused identically. `openIssueSetSummary` below
+ * needs the actual SET to tell them apart.
+ *
+ * THROWS on any failure or an unparseable number, same discipline as every other fetcher here: a silent
+ * empty list would read as "no issues are open", the opposite of an honest "could not ask".
+ *
+ * @returns {number[]}
+ */
+export function fetchReportedOpenIssueNumbers(): number[] {
+  return readRefusing(() => hostRows().reportedOpenIssueNumbersOf({ repo: trackerRepo(), run: ghRun() }),
+    `could not read GitHub's reported open-issue numbers -- refusing to guess whether the examined population is complete.`).numbers;
+}
+
+/**
+ * Pure: do two SETS of open-issue numbers agree, and if not, which numbers are in one and not the
+ * other? #838: named EXPLICITLY as "in one, not the other" rather than a bare count difference -- a
+ * count of 66 vs 65 says nothing about WHICH row, and cannot distinguish a genuine population shrink
+ * from the two sides each naming 65 of the same 66 rows plus one different straggler apiece (a count
+ * that could, by coincidence, even agree while the sets do not).
+ * @param {number[]} examined
+ * @param {number[]} reported
+ * @returns {{ agree: boolean, onlyExamined: number[], onlyReported: number[] }}
+ */
+function openIssueSetSummary(examined: number[], reported: number[]): { agree: boolean; onlyExamined: number[]; onlyReported: number[]; } {
+  const examinedSet = new Set(examined);
+  const reportedSet = new Set(reported);
+  const onlyExamined = examined.filter((n) => !reportedSet.has(n));
+  const onlyReported = reported.filter((n) => !examinedSet.has(n));
+  return { agree: onlyExamined.length === 0 && onlyReported.length === 0, onlyExamined, onlyReported };
+}
+
+/**
+ * #2151: what `ready` + `in-progress` can still be, each with its own remedy, because `handClaims` reads
+ * the LABELS and two causes leave the same ones. Claiming through `row-claim.ts` is no longer one of them
+ * (one `PUT`, see `MUTEX_LABELS`' note), so the finding no longer has to hedge about it.
+ *
+ * The second is INFERRED, not measured: `declineRow` restores `ready` and removes `in-progress` in one
+ * combined `gh issue edit`, which is the call shape #677 measured half-applying. It is named so the
+ * remedy for it is not left to be rediscovered, and it is exactly the case where prescribing "route the
+ * claim through row-claim" would be wrong -- nobody is working the row.
+ */
+const HAND_CLAIM_CAUSES = [
+  { cause: "a claim made by hand (a label applied outside row-claim.ts)",
+    remedy: "route the claim through row-claim.ts: `row-claim.ts decline <n> --session=<holder>`, then "
+      + "claim or dispatch it properly" },
+  { cause: `a \`decline\` whose one combined edit half-applied (\`${READY_LABEL}\` came back, \`${CLAIM_LABEL}\` did not go)`,
+    remedy: "the holder has released it and nobody works it: `row-claim.ts decline <n> --session=<holder>` "
+      + "again finishes the release; do not re-claim on its behalf" },
+];
+
+/**
+ * #673: Report rows carrying `ready` + `in-progress`, which a COMPLETED claim through `row-claim.ts` does
+ * not leave behind. Named separately from `reportMutexViolations` because the two need different remedies:
+ * the fix is never to remove one of the two labels as `mutexViolations`' generic wording would suggest,
+ * and it depends on which cause left the pair (`HAND_CLAIM_CAUSES`).
+ */
+function reportHandClaims() {
+  const { issues, reportedCount } = fetchOpenIssuesChecked();
+  const claims = handClaims(issues);
+  if (claims.length === 0) {
+    process.stdout.write(`OK  ${issues.length} of ${reportedCount} open issue(s) checked, none carry `
+      + `ready + in-progress together -- the state a claim made outside row-claim.ts leaves\n`);
+    return 0;
+  }
+  for (const claim of claims) process.stdout.write(handClaimFinding(claim));
+  process.stderr.write(`\n${claims.length} row(s) carry \`ready\` beside \`in-progress\`. The remedy depends on `
+    + `the cause -- see each line; \`row-claim.ts decline <n> --session=<holder>\` is the release in both.\n`);
+  return claims.length;
+}
+
+/**
+ * #2151: the finding for one `ready` + `in-progress` row, naming every remaining cause and its remedy.
+ * Pure, so a test reads the sentence rather than a reporter's side effects.
+ * @param {{ number: number, title: string, sessions: string[] }} claim
+ * @returns {string}
+ */
+function handClaimFinding({ number, title, sessions }: { number: number; title: string; sessions: string[]; }): string {
+  const who = sessions.length > 0 ? sessions.join(", ") : "an unknown session";
+  const causes = HAND_CLAIM_CAUSES.map(({ cause, remedy }, i) => `(${i + 1}) ${cause} -- ${remedy}`).join("; ");
+  return `HAND CLAIM  ${rowName(number)} "${title}" -- \`ready\` and \`in-progress\` together, held by ${who}. A claim `
+    + `through row-claim.ts does not leave this pair (its label write is one request, #2151), so it is one of: `
+    + `${causes}\n`;
 }
 
 /**
@@ -443,334 +508,32 @@ function handClaims(issues: LabelledIssue[]): Array<{ number: number; title: str
 }
 
 /**
- * A label on a CLOSED row that means "pickable" or "claimed" -- not a contradiction to resolve, DEBRIS
- * nobody is going to act on.
- *
- * #782: DELEGATES TO `labelsToStrip` for `ready`/`in-progress`/`started`/`session:*`, rather than a
- * second, hand-rolled list -- found 2026-09-09 when a real sweep using `labelsToStrip` caught 52 closed
- * rows carrying only a stale `started` label that this function's own list (missing `started` entirely)
- * had never once flagged. That is the "a fact stated twice, and the copies drifted" shape: two
- * independent answers to "what counts as a stale claim label on a closed row", with nothing comparing
- * them. Delegating means there is exactly one list to drift FROM now.
- *
- * `runner:*` stays as this function's OWN addition, deliberately not folded into `labelsToStrip` (#444): a
- * reservation is the same family as `session:*` -- a claim on a row with nobody left to honour it once the
- * row is closed -- but `labelsToStrip` must never remove it (`row-claim.ts`'s own comment: it survives a
- * claim on purpose, recording WHO a row was reserved for). A closed, runner-reserved row is not a
- * contradiction (see `mutexViolations`'s own doc for why `runner:` must NOT join `MUTEX_LABELS` instead),
- * it is the identical stale-bookkeeping shape `session:*` debris already is -- reported here, never
- * stripped by either function.
- * @param {string} label
- * @returns {boolean}
+ * #2111: report every open row that carries BOTH board labels, naming the rows -- beside
+ * `reportInvisibleRows`, which catches the opposite defect (a row carrying NEITHER). One act writing
+ * three labels correctly and one check that says so when it did not are the same finding, which is why
+ * they shipped together: a fix with no detector is how the measured instance went 25 minutes unreported.
  */
-function isClosedDebrisLabel(label: string): boolean {
-  return labelsToStrip([label]).length > 0 || label.startsWith("runner:");
-}
-
-/**
- * Pure: which CLOSED issues still carry a label that means pickable/claimed? A SEPARATE population from
- * `mutexViolations`, reported with separate wording -- collapsing the two would bury the real open-row
- * contradictions under however many closed rows carry stale bookkeeping (measured 2026-09-07: 119).
- *
- * @param {(LabelledIssue & { state?: "OPEN" | "CLOSED" })[]} issues
- * @returns {Array<{ number: number, title: string, debris: string[] }>}
- */
-function closedDebris(issues: (LabelledIssue & { state?: "OPEN" | "CLOSED"; })[]): Array<{ number: number; title: string; debris: string[]; }> {
-  const found = [];
-  for (const { number, title, labels, state } of issues) {
-    if (state !== "CLOSED") continue;
-    const debris = labels.filter(isClosedDebrisLabel);
-    if (debris.length > 0) found.push({ number, title, debris });
-  }
-  return found;
-}
-
-/**
- * #788: Pure -- which open issues carry NO labels at all? Not `unclaimed`, not `not ready`, not
- * `blocked` -- ABSENT. Every check in this file, the Ready lane, the backlog view, the WIP count, the
- * dead-claim check, the hourly table and the section-backfill sweep are all keyed on labels, so a row
- * carrying none is invisible to all of them at once, not merely to one. Measured 2026-09-09: three open
- * rows (#623, #644, #600), fixed by hand -- #623 was the most irreversible row on the 15 September
- * transfer milestone and reachable by no label query at all. Nothing stops a fourth: filing requires no
- * label, and every check that would notice reads by label.
- * @param {LabelledIssue[]} openIssues
- * @returns {LabelledIssue[]}
- */
-export function labellessRows(openIssues: LabelledIssue[]): LabelledIssue[] {
-  return openIssues.filter((i) => i.labels.length === 0);
-}
-
-/**
- * Pure: which OPEN issues have NO item on the Project board at all? Neither a label check (the label is
- * correct) nor a Status check (there is no item to read a Status from) can see this on its own -- it is
- * visible only as a comparison between the two populations. Measured 2026-09-08: four `ready` rows
- * existed this way while the Ready lane read empty and idled a worker.
- *
- * #788: WIDENED FROM `ready` ROWS TO EVERY OPEN ROW -- ceo's ruling, 2026-09-09. The `ready`-only version
- * reported nothing while 24 open rows of every OTHER kind had no Project item; it was right to, since it
- * was only ever asked about the `ready` subset. Project 2 is the view the chairman reads, so a row off
- * it is invisible there exactly as a labelless row was invisible to the label-keyed checks -- the same
- * shape at a different layer, closed the same way: widen the population, not the label list.
- * @param {LabelledIssue[]} openIssues
- * @param {Set<number>} boardNumbers issue numbers that have an item on the Project
- * @returns {LabelledIssue[]}
- */
-export function openRowsAbsentFromBoard(openIssues: LabelledIssue[], boardNumbers: Set<number>): LabelledIssue[] {
-  return openIssues.filter((i) => !boardNumbers.has(i.number));
-}
-
-type ClosingPrRef = { number: number, state: string, mergedAt: string | null };
-
-type AlreadyMergedRow = { number: number, title: string, state: "ALREADY-MERGED", closedBy: number, mergedAt: string } | { number: number, title: string, state: "REOPENED-AFTER-MERGE", closedBy: number, mergedAt: string, reopenedAt: string };
-
-/**
- * Pure: which OPEN `ready`/`in-progress` issues does a MERGED PR already claim to close, and -- #550 --
- * was the row put back DELIBERATELY after that merge, rather than simply forgotten? #443 -- #438 was
- * merged as #440 at 02:31Z, never auto-closed (bot-attributed merges do not close a referenced issue --
- * see `close-rows-for-merged-pr.ts`'s own header), and sat `ready` until a worker claimed it and had to
- * revert. Every existing check misses this: the collision check asks "does anyone else hold this row",
- * the mutex check asks "is `ready` beside a not-pickable LABEL", `openRowsAbsentFromBoard` asks "is it on
- * the board" -- none of them ask "did the work already ship".
- *
- * DELIBERATELY KEYED ON A CLOSING REFERENCE, never a bare mention -- `closingIssuesReferences` (fed here
- * per issue as `closingRefsByIssue`) is GitHub's OWN resolution of a `Closes #N`-shaped keyword in a PR
- * body, so a PR that only MENTIONS this issue in prose never appears in the map at all. And deliberately
- * MERGED, not merely present: an OPEN PR that declares `Closes #N` is exactly the state a worker taking
- * this row would want to know about, not a reason to hide the row.
- *
- * #550: #492 was closed by #529 (18:37:31Z), reopened (18:51:57Z), closed again by #545 (19:00:41Z), and
- * reopened again (19:06:33Z) -- every clause of the old ALREADY-MERGED sentence was true and the
- * conclusion was not, because a row REOPENED after the merge that referenced it is a refuted fix, not a
- * forgotten one. So this compares the LATEST reopen against the MOST RECENT QUALIFYING MERGE, never the
- * first of either found: a row can cycle through this more than once (as #492 did, TWICE), and only the
- * latest events on each side are the ones actually in a race. Comparing against the first reopen or the
- * first merge is right by luck whenever there is only one of each, and wrong the moment there are two.
- *
- * @param {LabelledIssue[]} readyIssues open issues already filtered to a live-state label
- * @param {Map<number, ClosingPrRef[]>} closingRefsByIssue issue number -> the PRs that would close it
- * @param {Map<number, string | null>} [latestReopenByIssue] issue number -> its LATEST `reopened` event's
- *   timestamp, from the issue's own timeline (never from a label -- a label records what somebody SET,
- *   the timeline records WHEN the row actually came back, and this whole distinction is about ordering
- *   in time). Absent or null means the issue has never been reopened.
- * @returns {AlreadyMergedRow[]}
- */
-function readyRowsAlreadyMerged(readyIssues: LabelledIssue[], closingRefsByIssue: Map<number, ClosingPrRef[]>, latestReopenByIssue: Map<number, string | null> = new Map()): AlreadyMergedRow[] {
-  const flagged: AlreadyMergedRow[] = [];
-  for (const issue of readyIssues) {
-    const refs = closingRefsByIssue.get(issue.number) ?? [];
-    const merged = refs.filter((ref) => ref.state === "MERGED" && ref.mergedAt);
-    if (merged.length === 0) continue;
-    const mostRecentMerge = merged.reduce(
-      (a, b) => ((a.mergedAt as string) > (b.mergedAt as string) ? a : b),
-    );
-    const mergedAt = (mostRecentMerge.mergedAt as string);
-    const reopenedAt = latestReopenByIssue.get(issue.number);
-    if (reopenedAt && reopenedAt > mergedAt) {
-      flagged.push({ number: issue.number, title: issue.title, state: "REOPENED-AFTER-MERGE",
-        closedBy: mostRecentMerge.number, mergedAt, reopenedAt });
-    } else {
-      flagged.push({ number: issue.number, title: issue.title, state: "ALREADY-MERGED",
-        closedBy: mostRecentMerge.number, mergedAt });
-    }
-  }
-  return flagged;
-}
-
-
-/** A row that ADVERTISES A LIVE STATE -- pickable or claimed. Both are claims about the present, and both
- * are falsified the same way: by the work already being on main.
- * @param {string[]} labels */
-function livesStateLabels(labels: string[]) {
-  return labels.includes(READY_LABEL) || labels.includes(CLAIM_LABEL);
-}
-
-/**
- * Pure: which `in-progress` rows have no open pull request and no push behind them?
- *
- * THE CLAIM IS ABOUT THE PRESENT AND NOTHING CHECKED IT. `in-progress` says a session is working this
- * row right now. Measured 2026-09-08, after the chairman read the board: 24 open rows carried it and
- * 15 were finished or dead -- one claimed THIRTY HOURS earlier with no branch ever pushed. A claim
- * nobody can falsify is not a status, it is a decoration.
- *
- * WHY EACH SIGNAL, AND WHY NONE ALONE. An open PR is proof of work in flight. A recent push is proof of
- * work in progress that has not opened one yet. A recent COMMENT is proof of work that has produced no
- * commit at all -- a measurement posted, a plan written before the act, a deploy reported -- which is a
- * whole class of row on this tracker. Requiring a PR alone would flag every session in its first hour;
- * requiring a push alone flags a session whose only artefact so far is what it wrote on the row. A row is
- * stale only when NONE holds.
- *
- * THE COMMENT LEG IS #723's, AND THIS CHECK DISAGREED WITH IT UNTIL #756. `ceo`'s release rule reads a
- * claim as live on a push OR a comment; this read only the push, so on 2026-09-09 it reported #426 as a
- * DEAD-CLAIM while a comment 47 minutes old sat on it, and `tracker-auditor` had to overrule the tool to
- * follow the rule. A guard that disagrees with the rule it enforces trains its reader to overrule it, and
- * this one survived because it erred safe: nobody was harmed, so nobody fixed it, and what got built was
- * the habit of skipping its output.
- *
- * "BY THE CLAIMANT" IS NOT MEASURABLE HERE, AND SAYING SO IS PART OF THE FIX. `ceo`'s rule says a comment
- * BY THE CLAIMANT. Every session in this repository posts as the same GitHub user -- the identical
- * limitation `docs/board/reported/meta.json` records for the capacity metric ("two assignable accounts and
- * nine sessions") -- so `user.login` cannot name which session wrote a comment. Nor does the text: checked
- * against the live case, all three of #426's recent comments name NEITHER of its two claiming sessions.
- * So this counts any comment on the row, and the gap is filed rather than hidden. The error is toward NOT
- * releasing a claim, which is the safe direction for a release authority, and it is the reading
- * `tracker-auditor` was already applying.
- *
- * `behind` is deliberately NOT a signal here: during a drain every merge puts every branch behind, and
- * #406 sat at behind=55 while entirely healthy.
- *
- * @param {{ number: number, title: string, labels: string[] }[]} issues
- * @param {{ hasOpenPr: Map<number, boolean>, lastPushMinutes: Map<number, number>,
- *           claimedMinutes: Map<number, number>, lastCommentMinutes?: Map<number, number> }} activity
- *   the facts, which travel together. `lastCommentMinutes` is OPTIONAL so an older caller's three-fact
- *   shape still type-checks and still decides -- absent reads as "no comment seen", never as "fresh".
- * @param {number} staleAfterMinutes
- */
-function claimsNobodyIsWorking(issues: { number: number; title: string; labels: string[]; }[], activity: {
-        hasOpenPr: Map<number, boolean>; lastPushMinutes: Map<number, number>;
-        claimedMinutes: Map<number, number>; lastCommentMinutes?: Map<number, number>;
-    }, staleAfterMinutes: number = 240) {
-  const { hasOpenPr, lastPushMinutes, claimedMinutes, lastCommentMinutes } = activity;
-  const stale = [];
-  for (const issue of issues) {
-    if (!issue.labels.includes(CLAIM_LABEL)) continue;
-    if (hasOpenPr.get(issue.number)) continue;
-
-    // THE CLAIM'S OWN AGE IS THE CLOCK, not the branch's. A row claimed ten minutes ago has no branch
-    // because the session has not pushed yet, and a row claimed thirty hours ago has none because
-    // nobody ever started -- identical evidence, opposite meanings, and only the claim time separates
-    // them. MEASURED: the first live run of this check flagged five rows claimed within the hour,
-    // because "no branch at all" was treated as the strongest signal regardless of when the claim was
-    // made. It fired, and its first firing was five false positives, which is why it was wired before
-    // it was trusted.
-    const claimAge = claimedMinutes.get(issue.number);
-    if (claimAge !== undefined && claimAge < staleAfterMinutes) continue;
-
-    const age = lastPushMinutes.get(issue.number);
-    if (age !== undefined && age < staleAfterMinutes) continue;
-
-    // #723's leg, in the same window as the push. Read AFTER the push so the reported `minutes` still
-    // describes the branch: a row kept alive by a comment is a different situation from one kept alive by
-    // a push, and the line that names it should say which.
-    const commentAge = lastCommentMinutes?.get(issue.number);
-    if (commentAge !== undefined && commentAge < staleAfterMinutes) continue;
-
-    stale.push({ number: issue.number, title: issue.title,
-      sessions: issue.labels.filter((l) => l.startsWith(SESSION_PREFIX)),
-      minutes: age ?? null, claimedMinutesAgo: claimAge ?? null });
-  }
-  return stale;
-}
-
-/**
- * One GraphQL round trip for every `ready` issue's closing PR references, via aliased sub-queries rather
- * than one call per issue -- the Ready lane is small (single digits to low tens), but N separate `gh api`
- * invocations is still N processes for one answer. Empty input makes no call at all, since an empty alias
- * list is not valid GraphQL and "nothing to ask" needs no round trip to answer.
- *
- * THROWS on any failure or unrecognised shape, same discipline as every other fetcher in this file: a
- * silently empty map would read as "no row is already merged", the opposite of an honest "could not ask".
- *
- * @param {number[]} issueNumbers
- * @returns {Map<number, ClosingPrRef[]>}
- */
-function fetchClosingPrRefs(issueNumbers: number[]): Map<number, ClosingPrRef[]> {
-  return readRefusing(() => hostRows().closingReferencesOf({ repo: trackerRepo(), numbers: issueNumbers, run: ghRun() }),
-    "could not resolve closing PR references -- refusing to guess.").references;
-}
-
-/**
- * One GraphQL round trip for every issue's LATEST `reopened` timeline event -- #550. A separate call from
- * `fetchClosingPrRefs` rather than one field folded into it: the two are independent facts (closing PR
- * state, and the issue's own reopen history) and combining them into one richer return shape would have
- * meant restructuring that function's existing `Map<number, ClosingPrRef[]>` contract for every caller
- * and test, for a Ready lane small enough (single digits to low tens) that a second round trip costs
- * nothing worth avoiding that for.
- *
- * `last: 1` on the server side, not `.pop()` on the client -- GitHub returns timeline items OLDEST
- * first, so the LAST item in an unbounded page is the most recent one, and asking the server for exactly
- * that one item is both the correct answer and the cheaper query.
- *
- * THROWS on any failure or unrecognised shape, same discipline as `fetchClosingPrRefs`: a silently empty
- * map would read as "never reopened" for every issue, which turns every ALREADY-MERGED row into a
- * guaranteed false conclusion rather than an honest refusal.
- *
- * @param {number[]} issueNumbers
- * @returns {Map<number, string | null>} issue number -> its latest reopen's ISO timestamp, or null if
- *   the issue has never been reopened
- */
-function fetchLatestReopenedAt(issueNumbers: number[]): Map<number, string | null> {
-  return readRefusing(() => hostRows().latestReopenedAtOf({ repo: trackerRepo(), numbers: issueNumbers, run: ghRun() }),
-    "could not resolve reopen history -- refusing to guess.").reopenedAt;
-}
-
-/** Report the OPEN-row mutex check exactly as before #378 -- unchanged population, unchanged wording. */
-function reportMutexViolations() {
+function reportBothBoardLabels() {
   const { issues, reportedCount } = fetchOpenIssuesChecked();
-  const violations = mutexViolations(issues);
-  if (violations.length === 0) {
-    process.stdout.write(`OK  ${issues.length} of ${reportedCount} open issue(s) checked, none carry `
-      + `\`ready\` with a not-pickable label\n`);
+  const rows = bothBoardLabels(issues);
+  if (rows.length === 0) {
+    process.stdout.write(`OK  ${issues.length} of ${reportedCount} open issue(s) checked, none carry both `
+      + `\`${BACKLOG_LABEL}\` and \`${READY_LABEL}\`\n`);
     return 0;
   }
-  for (const { number, title, conflicting } of violations) {
-    process.stdout.write(`VIOLATION  ${rowName(number)} "${title}" -- ready + ${conflicting.join(", ")}\n`);
+  for (const { number, title, labels } of rows) {
+    process.stdout.write(`HALF-PROMOTED  ${rowName(number)} "${title}" -- [${labels.join(", ")}] -- carries BOTH `
+      + `\`${BACKLOG_LABEL}\` and \`${READY_LABEL}\`. It is not hidden -- \`${BACKLOG_LABEL}\` is not in `
+      + `work-gate's NOT_PICKABLE, so the row is still offered -- but \`readPromotableRows\` reads `
+      + `\`--label ${BACKLOG_LABEL}\` server-side and excludes neither \`${READY_LABEL}\` nor anything `
+      + `derived from it, so this row is counted as promotable stock WHILE ALSO BEING READY and the `
+      + `backlog reads deeper than it is\n`);
   }
-  process.stderr.write(`\n${violations.length} row(s) carry \`ready\` alongside a label that already means `
-    + `not pickable. Remove one or the other.\n`);
-  return violations.length;
-}
-
-/**
- * #2151: what `ready` + `in-progress` can still be, each with its own remedy, because `handClaims` reads
- * the LABELS and two causes leave the same ones. Claiming through `row-claim.ts` is no longer one of them
- * (one `PUT`, see `MUTEX_LABELS`' note), so the finding no longer has to hedge about it.
- *
- * The second is INFERRED, not measured: `declineRow` restores `ready` and removes `in-progress` in one
- * combined `gh issue edit`, which is the call shape #677 measured half-applying. It is named so the
- * remedy for it is not left to be rediscovered, and it is exactly the case where prescribing "route the
- * claim through row-claim" would be wrong -- nobody is working the row.
- */
-const HAND_CLAIM_CAUSES = [
-  { cause: "a claim made by hand (a label applied outside row-claim.ts)",
-    remedy: "route the claim through row-claim.ts: `row-claim.ts decline <n> --session=<holder>`, then "
-      + "claim or dispatch it properly" },
-  { cause: `a \`decline\` whose one combined edit half-applied (\`${READY_LABEL}\` came back, \`${CLAIM_LABEL}\` did not go)`,
-    remedy: "the holder has released it and nobody works it: `row-claim.ts decline <n> --session=<holder>` "
-      + "again finishes the release; do not re-claim on its behalf" },
-];
-
-/**
- * #2151: the finding for one `ready` + `in-progress` row, naming every remaining cause and its remedy.
- * Pure, so a test reads the sentence rather than a reporter's side effects.
- * @param {{ number: number, title: string, sessions: string[] }} claim
- * @returns {string}
- */
-function handClaimFinding({ number, title, sessions }: { number: number; title: string; sessions: string[]; }): string {
-  const who = sessions.length > 0 ? sessions.join(", ") : "an unknown session";
-  const causes = HAND_CLAIM_CAUSES.map(({ cause, remedy }, i) => `(${i + 1}) ${cause} -- ${remedy}`).join("; ");
-  return `HAND CLAIM  ${rowName(number)} "${title}" -- \`ready\` and \`in-progress\` together, held by ${who}. A claim `
-    + `through row-claim.ts does not leave this pair (its label write is one request, #2151), so it is one of: `
-    + `${causes}\n`;
-}
-
-/**
- * #673: Report rows carrying `ready` + `in-progress`, which a COMPLETED claim through `row-claim.ts` does
- * not leave behind. Named separately from `reportMutexViolations` because the two need different remedies:
- * the fix is never to remove one of the two labels as `mutexViolations`' generic wording would suggest,
- * and it depends on which cause left the pair (`HAND_CLAIM_CAUSES`).
- */
-function reportHandClaims() {
-  const { issues, reportedCount } = fetchOpenIssuesChecked();
-  const claims = handClaims(issues);
-  if (claims.length === 0) {
-    process.stdout.write(`OK  ${issues.length} of ${reportedCount} open issue(s) checked, none carry `
-      + `ready + in-progress together -- the state a claim made outside row-claim.ts leaves\n`);
-    return 0;
-  }
-  for (const claim of claims) process.stdout.write(handClaimFinding(claim));
-  process.stderr.write(`\n${claims.length} row(s) carry \`ready\` beside \`in-progress\`. The remedy depends on `
-    + `the cause -- see each line; \`row-claim.ts decline <n> --session=<holder>\` is the release in both.\n`);
-  return claims.length;
+  process.stderr.write(`\n${rows.length} row(s) were promoted without the \`${BACKLOG_LABEL}\` label being `
+    + `removed. Remove \`${BACKLOG_LABEL}\` -- never \`${READY_LABEL}\`: the promotion is the later, `
+    + `deliberate act. Then promote through the one act that writes all three together, which cannot leave `
+    + `this state: \`node packages/agent-org/src/row-file.ts --promote=<n> --session=<you>\`.\n`);
+  return rows.length;
 }
 
 /**
@@ -814,35 +577,6 @@ function bothBoardLabels(issues: LabelledIssue[]): Array<{ number: number; title
 }
 
 /**
- * #2111: report every open row that carries BOTH board labels, naming the rows -- beside
- * `reportInvisibleRows`, which catches the opposite defect (a row carrying NEITHER). One act writing
- * three labels correctly and one check that says so when it did not are the same finding, which is why
- * they shipped together: a fix with no detector is how the measured instance went 25 minutes unreported.
- */
-function reportBothBoardLabels() {
-  const { issues, reportedCount } = fetchOpenIssuesChecked();
-  const rows = bothBoardLabels(issues);
-  if (rows.length === 0) {
-    process.stdout.write(`OK  ${issues.length} of ${reportedCount} open issue(s) checked, none carry both `
-      + `\`${BACKLOG_LABEL}\` and \`${READY_LABEL}\`\n`);
-    return 0;
-  }
-  for (const { number, title, labels } of rows) {
-    process.stdout.write(`HALF-PROMOTED  ${rowName(number)} "${title}" -- [${labels.join(", ")}] -- carries BOTH `
-      + `\`${BACKLOG_LABEL}\` and \`${READY_LABEL}\`. It is not hidden -- \`${BACKLOG_LABEL}\` is not in `
-      + `work-gate's NOT_PICKABLE, so the row is still offered -- but \`readPromotableRows\` reads `
-      + `\`--label ${BACKLOG_LABEL}\` server-side and excludes neither \`${READY_LABEL}\` nor anything `
-      + `derived from it, so this row is counted as promotable stock WHILE ALSO BEING READY and the `
-      + `backlog reads deeper than it is\n`);
-  }
-  process.stderr.write(`\n${rows.length} row(s) were promoted without the \`${BACKLOG_LABEL}\` label being `
-    + `removed. Remove \`${BACKLOG_LABEL}\` -- never \`${READY_LABEL}\`: the promotion is the later, `
-    + `deliberate act. Then promote through the one act that writes all three together, which cannot leave `
-    + `this state: \`node packages/agent-org/src/row-file.ts --promote=<n> --session=<you>\`.\n`);
-  return rows.length;
-}
-
-/**
  * #2150: the three ways a row's board Status and its `ready` label can disagree, named so the report can
  * give each its own remedy. Two directions, and the first is split in two because its cause is known when
  * `backlog` is on the row and unknown when it is not.
@@ -857,18 +591,45 @@ const STATUS_LABEL_KINDS = Object.freeze({
 });
 
 /**
- * @param {string} status a non-null board Status @param {string[]} labels
- * @returns {string | null} one of `STATUS_LABEL_KINDS`, or `null` when the two agree
+ * #2150: report every open row whose Status and `ready` label disagree, beside `reportAbsentFromBoard`,
+ * which reads the same board items for the row with no item at all.
  */
-function statusLabelKind(status: string, labels: string[]): string | null {
-  const labelSaysReady = labels.includes(READY_LABEL);
-  const statusSaysReady = status === READY_STATUS;
-  if (statusSaysReady && !labelSaysReady) {
-    return labels.includes(BACKLOG_LABEL)
-      ? STATUS_LABEL_KINDS.INTERRUPTED_PROMOTION : STATUS_LABEL_KINDS.STATUS_READY_LABEL_ABSENT;
+function reportStatusLabelDisagreements() {
+  const { issues, reportedCount } = fetchOpenIssuesChecked();
+  const rows = statusLabelDisagreements(issues, fetchBoardItems());
+  if (rows.length === 0) {
+    process.stdout.write(`OK  ${issues.length} of ${reportedCount} open issue(s) checked, every board Status `
+      + `agrees with the \`${READY_LABEL}\` label\n`);
+    return 0;
   }
-  if (labelSaysReady && !statusSaysReady) return STATUS_LABEL_KINDS.LABEL_READY_STATUS_ELSEWHERE;
-  return null;
+  for (const { number, title, status, labels, kind } of rows) {
+    process.stdout.write(`STATUS/LABEL DISAGREE  #${number} "${title}" -- Status \`${status}\`, labels `
+      + `[${labels.join(", ")}] -- ${statusLabelRemedy(number, kind)}\n`);
+  }
+  process.stderr.write(`\n${rows.length} open row(s) have a board Status and a \`${READY_LABEL}\` label that `
+    + `say different things, so one of the two is wrong. The remedy for each row is printed with it.\n`);
+  return rows.length;
+}
+
+/**
+ * #2150: what to DO about each kind. The interrupted promotion has one right answer (finish it); the two
+ * hand-moved kinds have two readings and only whoever moved the field knows which is right, so both are
+ * printed and neither is picked. `--promote` is the repair whenever the row SHOULD be `Ready`: it writes
+ * the Status and every label together and is idempotent (`row-file.ts`), though it refuses a claimed row.
+ * @param {number} number @param {string} kind
+ */
+function statusLabelRemedy(number: number, kind: string) {
+  const promote = `\`pnpm run row-file --promote=${number} --session=<you>\``;
+  if (kind === STATUS_LABEL_KINDS.INTERRUPTED_PROMOTION) {
+    return `an INTERRUPTED PROMOTION -- the act moves the Status first and writes the labels second, and the `
+      + `label write did not land. Finish it: ${promote} (idempotent)`;
+  }
+  if (kind === STATUS_LABEL_KINDS.STATUS_READY_LABEL_ABSENT) {
+    return `a field moved by hand, and TWO READINGS: if the row IS ready, ${promote}; if it is NOT, move the `
+      + `Status back to the column its labels describe`;
+  }
+  return `a field moved by hand, and TWO READINGS: if the row IS ready, ${promote}; if it is NOT, remove `
+    + `\`${READY_LABEL}\` and put the labels back to what the Status says`;
 }
 
 /**
@@ -914,96 +675,46 @@ function statusLabelDisagreements(issues: LabelledIssue[], boardItems: Array<{ n
 }
 
 /**
- * #2150: what to DO about each kind. The interrupted promotion has one right answer (finish it); the two
- * hand-moved kinds have two readings and only whoever moved the field knows which is right, so both are
- * printed and neither is picked. `--promote` is the repair whenever the row SHOULD be `Ready`: it writes
- * the Status and every label together and is idempotent (`row-file.ts`), though it refuses a claimed row.
- * @param {number} number @param {string} kind
+ * @param {string} status a non-null board Status @param {string[]} labels
+ * @returns {string | null} one of `STATUS_LABEL_KINDS`, or `null` when the two agree
  */
-function statusLabelRemedy(number: number, kind: string) {
-  const promote = `\`pnpm run row-file --promote=${number} --session=<you>\``;
-  if (kind === STATUS_LABEL_KINDS.INTERRUPTED_PROMOTION) {
-    return `an INTERRUPTED PROMOTION -- the act moves the Status first and writes the labels second, and the `
-      + `label write did not land. Finish it: ${promote} (idempotent)`;
+function statusLabelKind(status: string, labels: string[]): string | null {
+  const labelSaysReady = labels.includes(READY_LABEL);
+  const statusSaysReady = status === READY_STATUS;
+  if (statusSaysReady && !labelSaysReady) {
+    return labels.includes(BACKLOG_LABEL)
+      ? STATUS_LABEL_KINDS.INTERRUPTED_PROMOTION : STATUS_LABEL_KINDS.STATUS_READY_LABEL_ABSENT;
   }
-  if (kind === STATUS_LABEL_KINDS.STATUS_READY_LABEL_ABSENT) {
-    return `a field moved by hand, and TWO READINGS: if the row IS ready, ${promote}; if it is NOT, move the `
-      + `Status back to the column its labels describe`;
-  }
-  return `a field moved by hand, and TWO READINGS: if the row IS ready, ${promote}; if it is NOT, remove `
-    + `\`${READY_LABEL}\` and put the labels back to what the Status says`;
-}
-
-/**
- * #2150: report every open row whose Status and `ready` label disagree, beside `reportAbsentFromBoard`,
- * which reads the same board items for the row with no item at all.
- */
-function reportStatusLabelDisagreements() {
-  const { issues, reportedCount } = fetchOpenIssuesChecked();
-  const rows = statusLabelDisagreements(issues, fetchBoardItems());
-  if (rows.length === 0) {
-    process.stdout.write(`OK  ${issues.length} of ${reportedCount} open issue(s) checked, every board Status `
-      + `agrees with the \`${READY_LABEL}\` label\n`);
-    return 0;
-  }
-  for (const { number, title, status, labels, kind } of rows) {
-    process.stdout.write(`STATUS/LABEL DISAGREE  #${number} "${title}" -- Status \`${status}\`, labels `
-      + `[${labels.join(", ")}] -- ${statusLabelRemedy(number, kind)}\n`);
-  }
-  process.stderr.write(`\n${rows.length} open row(s) have a board Status and a \`${READY_LABEL}\` label that `
-    + `say different things, so one of the two is wrong. The remedy for each row is printed with it.\n`);
-  return rows.length;
-}
-
-/**
- * #2190: OPEN `ready` ROWS THAT `row-claim` WOULD REFUSE FOR A MISSING TEMPLATE SECTION -- the shape of #75,
- * the incident this file's own header names ("no Region or Acceptance a worker could run") and the one
- * shape it never went on to check. #13's became the label mutex; #75's became nothing.
- *
- * THE QUESTION IS ALREADY OWNED, BY THE RULE AT THE FAR END, AND THIS CALLS IT. `templateFieldsReason` is
- * what `row-claim` and `promoteRefusalReason` (#2111) refuse by, so a `ready` row is reported here exactly
- * when a session's claim would bounce -- one round trip earlier, and before a claimant has spent a turn on
- * a defect in somebody else's filing. **Which sections are required is NOT restated in this file**: a
- * second copy of that list is a thing that drifts from the first, and the verdict AND the names both come
- * from the rule module. (`missingTemplateFields` is the same function `templateFieldsReason` is built on;
- * if the two ever disagree the row is still reported, with the rule's own sentence, rather than dropped.)
- *
- * A HAND PROMOTION IS WHAT THIS CATCHES. `row-file --promote=<n>` runs the rule at promotion time, but a
- * promotion by hand is three label writes no act mediates. Measured (from the timeline API): #1990 was
- * filed with no `## Open-check`, promoted `backlog` -> `ready` by hand 2026-09-23T07:51:47Z, and refused
- * at its claim about three minutes later (07:55:05Z).
- *
- * ITS OWN POPULATION, NEVER FOLDED INTO `mutexViolations` OR `closedDebris`: an unclaimable row is a
- * different state from `ready` beside `blocked`, and the remedy differs -- add the missing section, not
- * remove a label.
- *
- * @param {ReadyRowWithBody[]} rows
- * @returns {Array<{ number: number, title: string, missing: string[], reason: string }>}
- */
-function unclaimableReadyRows(rows: ReadyRowWithBody[]): Array<{ number: number; title: string; missing: string[]; reason: string; }> {
-  return (rows ?? [])
-    .filter((row) => (row.labels ?? []).includes(READY_LABEL))
-    .flatMap((row) => {
-      const number = Number(row.number);
-      const reason = templateFieldsReason(row.body ?? "", number);
-      if (reason === null) return [];
-      return [{ number, title: String(row.title ?? ""), missing: missingTemplateFields(row.body ?? ""), reason }];
-    });
+  if (labelSaysReady && !statusSaysReady) return STATUS_LABEL_KINDS.LABEL_READY_STATUS_ELSEWHERE;
+  return null;
 }
 
 type ReadyRowWithBody = { number: number, title: string, labels: string[], body: string };
 
 /**
- * The open rows of the tracker carrying `label`, as `readRowsByLabel` gives them, THROWN as this file's refusal when they could not be read.
- * @param {{ what: string, label: string, select: string }} spec
- * @returns {any[]}
+ * #2190: report every open `ready` row `row-claim` would refuse for a missing template section, by number
+ * and by section. Its own count, its own line -- see `unclaimableReadyRows`.
  */
-function readLabelledRows({ what, label, select }: { what: string; label: string; select: string; }): any[] {
-  try {
-    return readRowsByLabel({ label, state: "OPEN", select, repo: trackerRepo(), run: ghRun() });
-  } catch (cause) {
-    throw new Error(`ready-label-audit: could not list ${what} from ${trackerRepo()} -- refusing to guess. ${(cause as Error).message}`, { cause });
+function reportUnclaimableReadyRows() {
+  const rows = fetchReadyRowsWithBodies();
+  const found = unclaimableReadyRows(rows);
+  if (found.length === 0) {
+    process.stdout.write(`OK  ${rows.length} open \`${READY_LABEL}\` row(s) checked, every one states `
+      + `${REQUIRED_FIELDS.join(", ")} -- none would be refused at claim\n`);
+    return 0;
   }
+  for (const { number, title, missing, reason } of found) {
+    process.stdout.write(`UNCLAIMABLE  ${rowName(number)} "${title}" -- carries \`${READY_LABEL}\` and is missing `
+      + `${missing.length > 0 ? missing.join(", ") : `a section the rule refused for (${reason})`}, so the gate `
+      + `offers it and \`row-claim\` refuses it: the claimant pays a turn for a defect in somebody else's `
+      + `filing\n`);
+  }
+  process.stdout.write(`unclaimable ready rows: ${found.length} of ${rows.length} open \`${READY_LABEL}\` `
+    + `row(s)\n`);
+  process.stderr.write(`\n${found.length} \`${READY_LABEL}\` row(s) would be refused at claim. Add each `
+    + `missing \`## <Field>\` section with real content -- the row is not wrong to be Ready once it says what a `
+    + `worker would run, and removing \`${READY_LABEL}\` instead hides the defect rather than fixing it.\n`);
+  return found.length;
 }
 
 /**
@@ -1043,29 +754,52 @@ export function fetchReadyRowsWithBodies(): ReadyRowWithBody[] {
 }
 
 /**
- * #2190: report every open `ready` row `row-claim` would refuse for a missing template section, by number
- * and by section. Its own count, its own line -- see `unclaimableReadyRows`.
+ * The open rows of the tracker carrying `label`, as `readRowsByLabel` gives them, THROWN as this file's refusal when they could not be read.
+ * @param {{ what: string, label: string, select: string }} spec
+ * @returns {any[]}
  */
-function reportUnclaimableReadyRows() {
-  const rows = fetchReadyRowsWithBodies();
-  const found = unclaimableReadyRows(rows);
-  if (found.length === 0) {
-    process.stdout.write(`OK  ${rows.length} open \`${READY_LABEL}\` row(s) checked, every one states `
-      + `${REQUIRED_FIELDS.join(", ")} -- none would be refused at claim\n`);
-    return 0;
+function readLabelledRows({ what, label, select }: { what: string; label: string; select: string; }): any[] {
+  try {
+    return readRowsByLabel({ label, state: "OPEN", select, repo: trackerRepo(), run: ghRun() });
+  } catch (cause) {
+    throw new Error(`ready-label-audit: could not list ${what} from ${trackerRepo()} -- refusing to guess. ${(cause as Error).message}`, { cause });
   }
-  for (const { number, title, missing, reason } of found) {
-    process.stdout.write(`UNCLAIMABLE  ${rowName(number)} "${title}" -- carries \`${READY_LABEL}\` and is missing `
-      + `${missing.length > 0 ? missing.join(", ") : `a section the rule refused for (${reason})`}, so the gate `
-      + `offers it and \`row-claim\` refuses it: the claimant pays a turn for a defect in somebody else's `
-      + `filing\n`);
-  }
-  process.stdout.write(`unclaimable ready rows: ${found.length} of ${rows.length} open \`${READY_LABEL}\` `
-    + `row(s)\n`);
-  process.stderr.write(`\n${found.length} \`${READY_LABEL}\` row(s) would be refused at claim. Add each `
-    + `missing \`## <Field>\` section with real content -- the row is not wrong to be Ready once it says what a `
-    + `worker would run, and removing \`${READY_LABEL}\` instead hides the defect rather than fixing it.\n`);
-  return found.length;
+}
+
+/**
+ * #2190: OPEN `ready` ROWS THAT `row-claim` WOULD REFUSE FOR A MISSING TEMPLATE SECTION -- the shape of #75,
+ * the incident this file's own header names ("no Region or Acceptance a worker could run") and the one
+ * shape it never went on to check. #13's became the label mutex; #75's became nothing.
+ *
+ * THE QUESTION IS ALREADY OWNED, BY THE RULE AT THE FAR END, AND THIS CALLS IT. `templateFieldsReason` is
+ * what `row-claim` and `promoteRefusalReason` (#2111) refuse by, so a `ready` row is reported here exactly
+ * when a session's claim would bounce -- one round trip earlier, and before a claimant has spent a turn on
+ * a defect in somebody else's filing. **Which sections are required is NOT restated in this file**: a
+ * second copy of that list is a thing that drifts from the first, and the verdict AND the names both come
+ * from the rule module. (`missingTemplateFields` is the same function `templateFieldsReason` is built on;
+ * if the two ever disagree the row is still reported, with the rule's own sentence, rather than dropped.)
+ *
+ * A HAND PROMOTION IS WHAT THIS CATCHES. `row-file --promote=<n>` runs the rule at promotion time, but a
+ * promotion by hand is three label writes no act mediates. Measured (from the timeline API): #1990 was
+ * filed with no `## Open-check`, promoted `backlog` -> `ready` by hand 2026-09-23T07:51:47Z, and refused
+ * at its claim about three minutes later (07:55:05Z).
+ *
+ * ITS OWN POPULATION, NEVER FOLDED INTO `mutexViolations` OR `closedDebris`: an unclaimable row is a
+ * different state from `ready` beside `blocked`, and the remedy differs -- add the missing section, not
+ * remove a label.
+ *
+ * @param {ReadyRowWithBody[]} rows
+ * @returns {Array<{ number: number, title: string, missing: string[], reason: string }>}
+ */
+function unclaimableReadyRows(rows: ReadyRowWithBody[]): Array<{ number: number; title: string; missing: string[]; reason: string; }> {
+  return (rows ?? [])
+    .filter((row) => (row.labels ?? []).includes(READY_LABEL))
+    .flatMap((row) => {
+      const number = Number(row.number);
+      const reason = templateFieldsReason(row.body ?? "", number);
+      if (reason === null) return [];
+      return [{ number, title: String(row.title ?? ""), missing: missingTemplateFields(row.body ?? ""), reason }];
+    });
 }
 
 /**
@@ -1192,6 +926,21 @@ function reportLabelless() {
 }
 
 /**
+ * #788: Pure -- which open issues carry NO labels at all? Not `unclaimed`, not `not ready`, not
+ * `blocked` -- ABSENT. Every check in this file, the Ready lane, the backlog view, the WIP count, the
+ * dead-claim check, the hourly table and the section-backfill sweep are all keyed on labels, so a row
+ * carrying none is invisible to all of them at once, not merely to one. Measured 2026-09-09: three open
+ * rows (#623, #644, #600), fixed by hand -- #623 was the most irreversible row on the 15 September
+ * transfer milestone and reachable by no label query at all. Nothing stops a fourth: filing requires no
+ * label, and every check that would notice reads by label.
+ * @param {LabelledIssue[]} openIssues
+ * @returns {LabelledIssue[]}
+ */
+export function labellessRows(openIssues: LabelledIssue[]): LabelledIssue[] {
+  return openIssues.filter((i) => i.labels.length === 0);
+}
+
+/**
  * #3942: Report open rows in NO state or in MORE THAN ONE -- `reportLabelless`'s question, asked of the population that matters. Read
  * 2026-10-07: fifteen rows carried no state label and the check above passed every one, because each still held `out-of-release` or
  * `lane:any`: "no label" is a smaller population than "no STATE label". Eight more held two (`backlog` with `parked` or `epic`).
@@ -1216,29 +965,6 @@ export function reportStateLabels(): number {
   process.stderr.write(`\n${findings.length} of ${issues.length} open row(s) (GitHub reports ${reportedCount}) are not in exactly one of `
     + `${STATE_LABELS.join(", ")}. Promoting or migrating them is \`product-manager\`'s, by hand with the reason recorded -- never this tool's.\n`);
   return findings.length;
-}
-
-/**
- * #449: A ROW THAT SHOULD BE `ready` AND IS NOT -- the population no existing check here can see, since
- * `mutexViolations` only ever compares labels the row DOES carry against each other, and an absent label
- * has nothing to conflict with. `WAS_READY_LABEL` is the marker that makes this population expressible:
- * a row carrying it while neither `ready` nor `in-progress` is exactly #171's shape -- claimed, then
- * correctly declined, and the restore that should have put `ready` back silently did not happen.
- *
- * `declineRow` is the ONLY writer of `WAS_READY_LABEL`, and it always removes it in the same edit that
- * restores `ready` (or, on a `--blocked` decline, in the same edit that adds `blocked` instead --
- * deliberately, since a blocked row is a genuine finding and must not ALSO read as stranded). So a row
- * matching this filter is either a live instance of the restore failing, or a hand-edited label; either
- * way, worth a look rather than a silent gap.
- *
- * @param {LabelledIssue[]} issues open issues
- * @returns {LabelledIssue[]}
- */
-function strandedByIncompleteDecline(issues: LabelledIssue[]): LabelledIssue[] {
-  return issues.filter((issue) =>
-    issue.labels.includes(WAS_READY_LABEL)
-    && !issue.labels.includes(READY_LABEL)
-    && !issue.labels.includes(CLAIM_LABEL));
 }
 
 /**
@@ -1275,6 +1001,58 @@ function reportClosedDebris() {
 }
 
 /**
+ * Pure: which CLOSED issues still carry a label that means pickable/claimed? A SEPARATE population from
+ * `mutexViolations`, reported with separate wording -- collapsing the two would bury the real open-row
+ * contradictions under however many closed rows carry stale bookkeeping (measured 2026-09-07: 119).
+ *
+ * @param {(LabelledIssue & { state?: "OPEN" | "CLOSED" })[]} issues
+ * @returns {Array<{ number: number, title: string, debris: string[] }>}
+ */
+function closedDebris(issues: (LabelledIssue & { state?: "OPEN" | "CLOSED"; })[]): Array<{ number: number; title: string; debris: string[]; }> {
+  const found = [];
+  for (const { number, title, labels, state } of issues) {
+    if (state !== "CLOSED") continue;
+    const debris = labels.filter(isClosedDebrisLabel);
+    if (debris.length > 0) found.push({ number, title, debris });
+  }
+  return found;
+}
+
+/**
+ * A label on a CLOSED row that means "pickable" or "claimed" -- not a contradiction to resolve, DEBRIS
+ * nobody is going to act on.
+ *
+ * #782: DELEGATES TO `labelsToStrip` for `ready`/`in-progress`/`started`/`session:*`, rather than a
+ * second, hand-rolled list -- found 2026-09-09 when a real sweep using `labelsToStrip` caught 52 closed
+ * rows carrying only a stale `started` label that this function's own list (missing `started` entirely)
+ * had never once flagged. That is the "a fact stated twice, and the copies drifted" shape: two
+ * independent answers to "what counts as a stale claim label on a closed row", with nothing comparing
+ * them. Delegating means there is exactly one list to drift FROM now.
+ *
+ * `runner:*` stays as this function's OWN addition, deliberately not folded into `labelsToStrip` (#444): a
+ * reservation is the same family as `session:*` -- a claim on a row with nobody left to honour it once the
+ * row is closed -- but `labelsToStrip` must never remove it (`row-claim.ts`'s own comment: it survives a
+ * claim on purpose, recording WHO a row was reserved for). A closed, runner-reserved row is not a
+ * contradiction (see `mutexViolations`'s own doc for why `runner:` must NOT join `MUTEX_LABELS` instead),
+ * it is the identical stale-bookkeeping shape `session:*` debris already is -- reported here, never
+ * stripped by either function.
+ * @param {string} label
+ * @returns {boolean}
+ */
+function isClosedDebrisLabel(label: string): boolean {
+  return labelsToStrip([label]).length > 0 || label.startsWith("runner:");
+}
+
+/**
+ * Every issue, open and closed, in ONE call -- `--state all`. #378's own population: `mutexViolations`
+ * keeps reading only what `fetchOpenIssues` returns, unchanged; this is additive.
+ * @returns {(LabelledIssue & { state?: "OPEN" | "CLOSED" })[]}
+ */
+function fetchAllIssues(): (LabelledIssue & { state?: "OPEN" | "CLOSED"; })[] {
+  return fetchIssues({ state: "all" });
+}
+
+/**
  * Report the #449 population: an open row a correct decline should have made `ready` again, and did not.
  */
 function reportStrandedByIncompleteDecline() {
@@ -1292,6 +1070,29 @@ function reportStrandedByIncompleteDecline() {
   process.stderr.write(`\n${stranded.length} row(s) were ready, got claimed and correctly declined, and `
     + "the restore did not happen -- invisible to the Ready queue. See #449.\n");
   return stranded.length;
+}
+
+/**
+ * #449: A ROW THAT SHOULD BE `ready` AND IS NOT -- the population no existing check here can see, since
+ * `mutexViolations` only ever compares labels the row DOES carry against each other, and an absent label
+ * has nothing to conflict with. `WAS_READY_LABEL` is the marker that makes this population expressible:
+ * a row carrying it while neither `ready` nor `in-progress` is exactly #171's shape -- claimed, then
+ * correctly declined, and the restore that should have put `ready` back silently did not happen.
+ *
+ * `declineRow` is the ONLY writer of `WAS_READY_LABEL`, and it always removes it in the same edit that
+ * restores `ready` (or, on a `--blocked` decline, in the same edit that adds `blocked` instead --
+ * deliberately, since a blocked row is a genuine finding and must not ALSO read as stranded). So a row
+ * matching this filter is either a live instance of the restore failing, or a hand-edited label; either
+ * way, worth a look rather than a silent gap.
+ *
+ * @param {LabelledIssue[]} issues open issues
+ * @returns {LabelledIssue[]}
+ */
+function strandedByIncompleteDecline(issues: LabelledIssue[]): LabelledIssue[] {
+  return issues.filter((issue) =>
+    issue.labels.includes(WAS_READY_LABEL)
+    && !issue.labels.includes(READY_LABEL)
+    && !issue.labels.includes(CLAIM_LABEL));
 }
 
 /**
@@ -1323,10 +1124,63 @@ function reportAbsentFromBoard() {
 }
 
 /**
+ * Pure: which OPEN issues have NO item on the Project board at all? Neither a label check (the label is
+ * correct) nor a Status check (there is no item to read a Status from) can see this on its own -- it is
+ * visible only as a comparison between the two populations. Measured 2026-09-08: four `ready` rows
+ * existed this way while the Ready lane read empty and idled a worker.
+ *
+ * #788: WIDENED FROM `ready` ROWS TO EVERY OPEN ROW -- ceo's ruling, 2026-09-09. The `ready`-only version
+ * reported nothing while 24 open rows of every OTHER kind had no Project item; it was right to, since it
+ * was only ever asked about the `ready` subset. Project 2 is the view the chairman reads, so a row off
+ * it is invisible there exactly as a labelless row was invisible to the label-keyed checks -- the same
+ * shape at a different layer, closed the same way: widen the population, not the label list.
+ * @param {LabelledIssue[]} openIssues
+ * @param {Set<number>} boardNumbers issue numbers that have an item on the Project
+ * @returns {LabelledIssue[]}
+ */
+export function openRowsAbsentFromBoard(openIssues: LabelledIssue[], boardNumbers: Set<number>): LabelledIssue[] {
+  return openIssues.filter((i) => !boardNumbers.has(i.number));
+}
+
+/**
  * Report the `ready`-but-already-merged population #443 exists for -- a FOURTH population: the row
  * survives every earlier check (nobody holds it, no mutex label, it is on the board) and is still the
  * wrong thing to pick, because a merged PR already declares `Closes #N` on it.
  */
+
+/** Reports the claims nobody is working. Returns the count, so the caller decides severity. */
+function reportDeadClaims() {
+  const { issues, reportedCount } = fetchOpenIssuesChecked();
+  const claimed = issues.filter((i) => i.labels.includes(CLAIM_LABEL));
+  const stale = claimsNobodyIsWorking(claimed, fetchClaimActivity(claimed.map((i) => i.number)));
+  if (stale.length === 0) {
+    process.stdout.write(`OK  ${issues.length} of ${reportedCount} open issue(s) checked; every `
+      + `\`${CLAIM_LABEL}\` row has an open PR, a push, or a comment in the last four hours -- the same `
+      + "three legs as `ceo`'s release rule (#723)\n");
+    return 0;
+  }
+  for (const claim of stale) {
+    process.stdout.write(formatDeadClaimLine(claim));
+  }
+  process.stderr.write(`\n${stale.length} \`in-progress\` row(s) nobody is working. A claim with no `
+    + "holder is invisible to everyone reading the board.\n");
+  return stale.length;
+}
+
+/**
+ * #755: the line names the criterion it applied (#723), the same way the clean-path `OK` line already
+ * did -- so a reader who sees DEAD-CLAIM and later sees the row alive can tell "the rule changed" from
+ * "the row changed" without going to read `claimsNobodyIsWorking` itself. Pulled out to a pure formatter
+ * so the string is unit-testable without spawning `gh` the way `reportDeadClaims` itself would require.
+ *
+ * @param {{ number: number, title: string, sessions: string[], minutes: number | null }} claim
+ */
+function formatDeadClaimLine({ number, title, sessions, minutes }: { number: number; title: string; sessions: string[]; minutes: number | null; }) {
+  const held = sessions.length > 0 ? sessions.join(", ") : "nobody (no session label)";
+  const age = minutes === null ? "no branch at all" : `last push ${minutes} min ago`;
+  return `DEAD-CLAIM  ${rowName(number)} "${title}" -- held by ${held}, no open PR, ${age}, `
+    + "no comment in the window -- none of `ceo`'s three legs (#723)\n";
+}
 
 /**
  * The facts `claimsNobodyIsWorking` needs, read from the real repository.
@@ -1406,37 +1260,80 @@ function branchAges(numbers: number[], run: typeof defaultRun): Map<number, numb
 }
 
 /**
- * #755: the line names the criterion it applied (#723), the same way the clean-path `OK` line already
- * did -- so a reader who sees DEAD-CLAIM and later sees the row alive can tell "the rule changed" from
- * "the row changed" without going to read `claimsNobodyIsWorking` itself. Pulled out to a pure formatter
- * so the string is unit-testable without spawning `gh` the way `reportDeadClaims` itself would require.
+ * Pure: which `in-progress` rows have no open pull request and no push behind them?
  *
- * @param {{ number: number, title: string, sessions: string[], minutes: number | null }} claim
+ * THE CLAIM IS ABOUT THE PRESENT AND NOTHING CHECKED IT. `in-progress` says a session is working this
+ * row right now. Measured 2026-09-08, after the chairman read the board: 24 open rows carried it and
+ * 15 were finished or dead -- one claimed THIRTY HOURS earlier with no branch ever pushed. A claim
+ * nobody can falsify is not a status, it is a decoration.
+ *
+ * WHY EACH SIGNAL, AND WHY NONE ALONE. An open PR is proof of work in flight. A recent push is proof of
+ * work in progress that has not opened one yet. A recent COMMENT is proof of work that has produced no
+ * commit at all -- a measurement posted, a plan written before the act, a deploy reported -- which is a
+ * whole class of row on this tracker. Requiring a PR alone would flag every session in its first hour;
+ * requiring a push alone flags a session whose only artefact so far is what it wrote on the row. A row is
+ * stale only when NONE holds.
+ *
+ * THE COMMENT LEG IS #723's, AND THIS CHECK DISAGREED WITH IT UNTIL #756. `ceo`'s release rule reads a
+ * claim as live on a push OR a comment; this read only the push, so on 2026-09-09 it reported #426 as a
+ * DEAD-CLAIM while a comment 47 minutes old sat on it, and `tracker-auditor` had to overrule the tool to
+ * follow the rule. A guard that disagrees with the rule it enforces trains its reader to overrule it, and
+ * this one survived because it erred safe: nobody was harmed, so nobody fixed it, and what got built was
+ * the habit of skipping its output.
+ *
+ * "BY THE CLAIMANT" IS NOT MEASURABLE HERE, AND SAYING SO IS PART OF THE FIX. `ceo`'s rule says a comment
+ * BY THE CLAIMANT. Every session in this repository posts as the same GitHub user -- the identical
+ * limitation `docs/board/reported/meta.json` records for the capacity metric ("two assignable accounts and
+ * nine sessions") -- so `user.login` cannot name which session wrote a comment. Nor does the text: checked
+ * against the live case, all three of #426's recent comments name NEITHER of its two claiming sessions.
+ * So this counts any comment on the row, and the gap is filed rather than hidden. The error is toward NOT
+ * releasing a claim, which is the safe direction for a release authority, and it is the reading
+ * `tracker-auditor` was already applying.
+ *
+ * `behind` is deliberately NOT a signal here: during a drain every merge puts every branch behind, and
+ * #406 sat at behind=55 while entirely healthy.
+ *
+ * @param {{ number: number, title: string, labels: string[] }[]} issues
+ * @param {{ hasOpenPr: Map<number, boolean>, lastPushMinutes: Map<number, number>,
+ *           claimedMinutes: Map<number, number>, lastCommentMinutes?: Map<number, number> }} activity
+ *   the facts, which travel together. `lastCommentMinutes` is OPTIONAL so an older caller's three-fact
+ *   shape still type-checks and still decides -- absent reads as "no comment seen", never as "fresh".
+ * @param {number} staleAfterMinutes
  */
-function formatDeadClaimLine({ number, title, sessions, minutes }: { number: number; title: string; sessions: string[]; minutes: number | null; }) {
-  const held = sessions.length > 0 ? sessions.join(", ") : "nobody (no session label)";
-  const age = minutes === null ? "no branch at all" : `last push ${minutes} min ago`;
-  return `DEAD-CLAIM  ${rowName(number)} "${title}" -- held by ${held}, no open PR, ${age}, `
-    + "no comment in the window -- none of `ceo`'s three legs (#723)\n";
-}
+function claimsNobodyIsWorking(issues: { number: number; title: string; labels: string[]; }[], activity: {
+        hasOpenPr: Map<number, boolean>; lastPushMinutes: Map<number, number>;
+        claimedMinutes: Map<number, number>; lastCommentMinutes?: Map<number, number>;
+    }, staleAfterMinutes: number = 240) {
+  const { hasOpenPr, lastPushMinutes, claimedMinutes, lastCommentMinutes } = activity;
+  const stale = [];
+  for (const issue of issues) {
+    if (!issue.labels.includes(CLAIM_LABEL)) continue;
+    if (hasOpenPr.get(issue.number)) continue;
 
-/** Reports the claims nobody is working. Returns the count, so the caller decides severity. */
-function reportDeadClaims() {
-  const { issues, reportedCount } = fetchOpenIssuesChecked();
-  const claimed = issues.filter((i) => i.labels.includes(CLAIM_LABEL));
-  const stale = claimsNobodyIsWorking(claimed, fetchClaimActivity(claimed.map((i) => i.number)));
-  if (stale.length === 0) {
-    process.stdout.write(`OK  ${issues.length} of ${reportedCount} open issue(s) checked; every `
-      + `\`${CLAIM_LABEL}\` row has an open PR, a push, or a comment in the last four hours -- the same `
-      + "three legs as `ceo`'s release rule (#723)\n");
-    return 0;
+    // THE CLAIM'S OWN AGE IS THE CLOCK, not the branch's. A row claimed ten minutes ago has no branch
+    // because the session has not pushed yet, and a row claimed thirty hours ago has none because
+    // nobody ever started -- identical evidence, opposite meanings, and only the claim time separates
+    // them. MEASURED: the first live run of this check flagged five rows claimed within the hour,
+    // because "no branch at all" was treated as the strongest signal regardless of when the claim was
+    // made. It fired, and its first firing was five false positives, which is why it was wired before
+    // it was trusted.
+    const claimAge = claimedMinutes.get(issue.number);
+    if (claimAge !== undefined && claimAge < staleAfterMinutes) continue;
+
+    const age = lastPushMinutes.get(issue.number);
+    if (age !== undefined && age < staleAfterMinutes) continue;
+
+    // #723's leg, in the same window as the push. Read AFTER the push so the reported `minutes` still
+    // describes the branch: a row kept alive by a comment is a different situation from one kept alive by
+    // a push, and the line that names it should say which.
+    const commentAge = lastCommentMinutes?.get(issue.number);
+    if (commentAge !== undefined && commentAge < staleAfterMinutes) continue;
+
+    stale.push({ number: issue.number, title: issue.title,
+      sessions: issue.labels.filter((l) => l.startsWith(SESSION_PREFIX)),
+      minutes: age ?? null, claimedMinutesAgo: claimAge ?? null });
   }
-  for (const claim of stale) {
-    process.stdout.write(formatDeadClaimLine(claim));
-  }
-  process.stderr.write(`\n${stale.length} \`in-progress\` row(s) nobody is working. A claim with no `
-    + "holder is invisible to everyone reading the board.\n");
-  return stale.length;
+  return stale;
 }
 
 function reportAlreadyMerged() {
@@ -1475,6 +1372,108 @@ function reportAlreadyMerged() {
       + `credited with work that is done.\n`);
   }
   return alreadyMerged.length;
+}
+
+/**
+ * One GraphQL round trip for every issue's LATEST `reopened` timeline event -- #550. A separate call from
+ * `fetchClosingPrRefs` rather than one field folded into it: the two are independent facts (closing PR
+ * state, and the issue's own reopen history) and combining them into one richer return shape would have
+ * meant restructuring that function's existing `Map<number, ClosingPrRef[]>` contract for every caller
+ * and test, for a Ready lane small enough (single digits to low tens) that a second round trip costs
+ * nothing worth avoiding that for.
+ *
+ * `last: 1` on the server side, not `.pop()` on the client -- GitHub returns timeline items OLDEST
+ * first, so the LAST item in an unbounded page is the most recent one, and asking the server for exactly
+ * that one item is both the correct answer and the cheaper query.
+ *
+ * THROWS on any failure or unrecognised shape, same discipline as `fetchClosingPrRefs`: a silently empty
+ * map would read as "never reopened" for every issue, which turns every ALREADY-MERGED row into a
+ * guaranteed false conclusion rather than an honest refusal.
+ *
+ * @param {number[]} issueNumbers
+ * @returns {Map<number, string | null>} issue number -> its latest reopen's ISO timestamp, or null if
+ *   the issue has never been reopened
+ */
+function fetchLatestReopenedAt(issueNumbers: number[]): Map<number, string | null> {
+  return readRefusing(() => hostRows().latestReopenedAtOf({ repo: trackerRepo(), numbers: issueNumbers, run: ghRun() }),
+    "could not resolve reopen history -- refusing to guess.").reopenedAt;
+}
+
+/**
+ * One GraphQL round trip for every `ready` issue's closing PR references, via aliased sub-queries rather
+ * than one call per issue -- the Ready lane is small (single digits to low tens), but N separate `gh api`
+ * invocations is still N processes for one answer. Empty input makes no call at all, since an empty alias
+ * list is not valid GraphQL and "nothing to ask" needs no round trip to answer.
+ *
+ * THROWS on any failure or unrecognised shape, same discipline as every other fetcher in this file: a
+ * silently empty map would read as "no row is already merged", the opposite of an honest "could not ask".
+ *
+ * @param {number[]} issueNumbers
+ * @returns {Map<number, ClosingPrRef[]>}
+ */
+function fetchClosingPrRefs(issueNumbers: number[]): Map<number, ClosingPrRef[]> {
+  return readRefusing(() => hostRows().closingReferencesOf({ repo: trackerRepo(), numbers: issueNumbers, run: ghRun() }),
+    "could not resolve closing PR references -- refusing to guess.").references;
+}
+
+/** A row that ADVERTISES A LIVE STATE -- pickable or claimed. Both are claims about the present, and both
+ * are falsified the same way: by the work already being on main.
+ * @param {string[]} labels */
+function livesStateLabels(labels: string[]) {
+  return labels.includes(READY_LABEL) || labels.includes(CLAIM_LABEL);
+}
+
+/**
+ * Pure: which OPEN `ready`/`in-progress` issues does a MERGED PR already claim to close, and -- #550 --
+ * was the row put back DELIBERATELY after that merge, rather than simply forgotten? #443 -- #438 was
+ * merged as #440 at 02:31Z, never auto-closed (bot-attributed merges do not close a referenced issue --
+ * see `close-rows-for-merged-pr.ts`'s own header), and sat `ready` until a worker claimed it and had to
+ * revert. Every existing check misses this: the collision check asks "does anyone else hold this row",
+ * the mutex check asks "is `ready` beside a not-pickable LABEL", `openRowsAbsentFromBoard` asks "is it on
+ * the board" -- none of them ask "did the work already ship".
+ *
+ * DELIBERATELY KEYED ON A CLOSING REFERENCE, never a bare mention -- `closingIssuesReferences` (fed here
+ * per issue as `closingRefsByIssue`) is GitHub's OWN resolution of a `Closes #N`-shaped keyword in a PR
+ * body, so a PR that only MENTIONS this issue in prose never appears in the map at all. And deliberately
+ * MERGED, not merely present: an OPEN PR that declares `Closes #N` is exactly the state a worker taking
+ * this row would want to know about, not a reason to hide the row.
+ *
+ * #550: #492 was closed by #529 (18:37:31Z), reopened (18:51:57Z), closed again by #545 (19:00:41Z), and
+ * reopened again (19:06:33Z) -- every clause of the old ALREADY-MERGED sentence was true and the
+ * conclusion was not, because a row REOPENED after the merge that referenced it is a refuted fix, not a
+ * forgotten one. So this compares the LATEST reopen against the MOST RECENT QUALIFYING MERGE, never the
+ * first of either found: a row can cycle through this more than once (as #492 did, TWICE), and only the
+ * latest events on each side are the ones actually in a race. Comparing against the first reopen or the
+ * first merge is right by luck whenever there is only one of each, and wrong the moment there are two.
+ *
+ * @param {LabelledIssue[]} readyIssues open issues already filtered to a live-state label
+ * @param {Map<number, ClosingPrRef[]>} closingRefsByIssue issue number -> the PRs that would close it
+ * @param {Map<number, string | null>} [latestReopenByIssue] issue number -> its LATEST `reopened` event's
+ *   timestamp, from the issue's own timeline (never from a label -- a label records what somebody SET,
+ *   the timeline records WHEN the row actually came back, and this whole distinction is about ordering
+ *   in time). Absent or null means the issue has never been reopened.
+ * @returns {AlreadyMergedRow[]}
+ */
+function readyRowsAlreadyMerged(readyIssues: LabelledIssue[], closingRefsByIssue: Map<number, ClosingPrRef[]>, latestReopenByIssue: Map<number, string | null> = new Map()): AlreadyMergedRow[] {
+  const flagged: AlreadyMergedRow[] = [];
+  for (const issue of readyIssues) {
+    const refs = closingRefsByIssue.get(issue.number) ?? [];
+    const merged = refs.filter((ref) => ref.state === "MERGED" && ref.mergedAt);
+    if (merged.length === 0) continue;
+    const mostRecentMerge = merged.reduce(
+      (a, b) => ((a.mergedAt as string) > (b.mergedAt as string) ? a : b),
+    );
+    const mergedAt = (mostRecentMerge.mergedAt as string);
+    const reopenedAt = latestReopenByIssue.get(issue.number);
+    if (reopenedAt && reopenedAt > mergedAt) {
+      flagged.push({ number: issue.number, title: issue.title, state: "REOPENED-AFTER-MERGE",
+        closedBy: mostRecentMerge.number, mergedAt, reopenedAt });
+    } else {
+      flagged.push({ number: issue.number, title: issue.title, state: "ALREADY-MERGED",
+        closedBy: mostRecentMerge.number, mergedAt });
+    }
+  }
+  return flagged;
 }
 
 /**
@@ -1525,6 +1524,44 @@ function reportUnattributableClosedRows() {
 const PROVENANCE_MARK = { worker: "ATTRIBUTED", work: "WORK, NOT WORKER", undeclared: "NEEDS A PERSON" };
 
 /**
+ * The three verdicts, printed apart, because collapsing them is what made ten rows read as one
+ * population on 2026-09-09: five had been closed by a merged pull request that declared them, and
+ * calling those UNATTRIBUTABLE put work that shipped correctly beside a row whose history cannot be
+ * reconstructed at all. Only `undeclared` is returned as a finding.
+ *
+ * EXPORTED, AND ITS WRITERS INJECTED, BECAUSE THE HELPER BEING RIGHT IS NOT THE CLAIM. #1960's first
+ * version tested `provenanceRemedySummary` and left this -- its ONLY caller, and the function the row
+ * names -- unexported and untested. Reverting this one line to print the old unfollowable sentence
+ * directly left all 151 tests green: the audit said the wrong thing and the suite agreed. Proving a
+ * string is correct proves nothing about whether anything emits it, which is this repository's
+ * "second derivation that shares a source" shape one level down. The seam matches `provenanceVerdicts`'
+ * `closingPrFor`: a default that reaches the network, overridden in the test.
+ *
+ * @param {ReturnType<typeof reportableUnattributable>} gated
+ * @param {{ closingPrFor?: (number: number) => ReturnType<typeof fetchClosingPullRequest>,
+ *          out?: (text: string) => void, err?: (text: string) => void }} [deps]
+ * @returns {number}
+ */
+function reportProvenanceOf(gated: ReturnType<typeof reportableUnattributable>, { closingPrFor = fetchClosingPullRequest,
+  out = (text) => process.stdout.write(text), err = (text) => process.stderr.write(text) }: {
+        closingPrFor?: (number: number) => ReturnType<typeof fetchClosingPullRequest>;
+        out?: (text: string) => void; err?: (text: string) => void;
+    } = {}): number {
+  const verdicts = provenanceVerdicts(gated, closingPrFor);
+  for (const { number, title, closedAt, verdict, line } of verdicts) {
+    out(`${PROVENANCE_MARK[verdict]}  #${number} "${title}" -- closed ${closedAt}, ${line}\n`);
+  }
+  const undeclared = provenanceFindings(verdicts);
+  if (undeclared.length === 0) {
+    out(`OK  every row closed since ${PROVENANCE_REQUIRED_FROM} that was actually `
+      + `worked names its claimant or the pull request that declared it\n`);
+    return 0;
+  }
+  err(provenanceRemedySummary(verdicts));
+  return undeclared.length;
+}
+
+/**
  * Every reportable row with its verdict. PURE given `closingPrFor`, and exported so the finding count is
  * tested without the network -- the first version counted by `!attributed`, which put the middle verdict
  * in the finding, and nothing that ran it could see that.
@@ -1539,30 +1576,6 @@ function provenanceVerdicts(gated: ReturnType<typeof reportableUnattributable>, 
     const closingPr = closingPrFor(number);
     return { number, title, closedAt, closingPr, ...attributionFor(closingPr) };
   });
-}
-
-/**
- * The rows the provenance check returns as its FINDING: `undeclared` only. Its own function so the count the
- * audit exits with is the one the test reads -- a test that recomputed it would pass whatever the audit did.
- *
- * @param {ReturnType<typeof provenanceVerdicts>} verdicts @returns {number[]}
- */
-function provenanceFindings(verdicts: ReturnType<typeof provenanceVerdicts>): number[] {
-  return verdicts.filter((v) => v.verdict === "undeclared").map((v) => v.number);
-}
-
-/**
- * The closing pull request that COULD carry the label this check reads, or `null` when there is none.
- *
- * This asks `attributionFor`'s own first clause (`claim-provenance.ts`) a second time, and the second
- * copy is deliberate: the verdict it returns spells both `undeclared` sub-cases with one word, and the
- * repair differs between them. `ready-label-audit.test.ts` runs the two over the same fixtures and
- * asserts they agree, so the copy cannot drift in silence.
- *
- * @param {import("./claim-provenance.ts").ClosingPr | null} [pr]
- */
-function labellablePr(pr?: import("./claim-provenance.ts").ClosingPr | null) {
-  return pr && pr.merged ? pr : null;
 }
 
 /**
@@ -1604,41 +1617,27 @@ function provenanceRemedySummary(verdicts: ReturnType<typeof provenanceVerdicts>
 }
 
 /**
- * The three verdicts, printed apart, because collapsing them is what made ten rows read as one
- * population on 2026-09-09: five had been closed by a merged pull request that declared them, and
- * calling those UNATTRIBUTABLE put work that shipped correctly beside a row whose history cannot be
- * reconstructed at all. Only `undeclared` is returned as a finding.
+ * The closing pull request that COULD carry the label this check reads, or `null` when there is none.
  *
- * EXPORTED, AND ITS WRITERS INJECTED, BECAUSE THE HELPER BEING RIGHT IS NOT THE CLAIM. #1960's first
- * version tested `provenanceRemedySummary` and left this -- its ONLY caller, and the function the row
- * names -- unexported and untested. Reverting this one line to print the old unfollowable sentence
- * directly left all 151 tests green: the audit said the wrong thing and the suite agreed. Proving a
- * string is correct proves nothing about whether anything emits it, which is this repository's
- * "second derivation that shares a source" shape one level down. The seam matches `provenanceVerdicts`'
- * `closingPrFor`: a default that reaches the network, overridden in the test.
+ * This asks `attributionFor`'s own first clause (`claim-provenance.ts`) a second time, and the second
+ * copy is deliberate: the verdict it returns spells both `undeclared` sub-cases with one word, and the
+ * repair differs between them. `ready-label-audit.test.ts` runs the two over the same fixtures and
+ * asserts they agree, so the copy cannot drift in silence.
  *
- * @param {ReturnType<typeof reportableUnattributable>} gated
- * @param {{ closingPrFor?: (number: number) => ReturnType<typeof fetchClosingPullRequest>,
- *          out?: (text: string) => void, err?: (text: string) => void }} [deps]
- * @returns {number}
+ * @param {import("./claim-provenance.ts").ClosingPr | null} [pr]
  */
-function reportProvenanceOf(gated: ReturnType<typeof reportableUnattributable>, { closingPrFor = fetchClosingPullRequest,
-  out = (text) => process.stdout.write(text), err = (text) => process.stderr.write(text) }: {
-        closingPrFor?: (number: number) => ReturnType<typeof fetchClosingPullRequest>;
-        out?: (text: string) => void; err?: (text: string) => void;
-    } = {}): number {
-  const verdicts = provenanceVerdicts(gated, closingPrFor);
-  for (const { number, title, closedAt, verdict, line } of verdicts) {
-    out(`${PROVENANCE_MARK[verdict]}  #${number} "${title}" -- closed ${closedAt}, ${line}\n`);
-  }
-  const undeclared = provenanceFindings(verdicts);
-  if (undeclared.length === 0) {
-    out(`OK  every row closed since ${PROVENANCE_REQUIRED_FROM} that was actually `
-      + `worked names its claimant or the pull request that declared it\n`);
-    return 0;
-  }
-  err(provenanceRemedySummary(verdicts));
-  return undeclared.length;
+function labellablePr(pr?: import("./claim-provenance.ts").ClosingPr | null) {
+  return pr && pr.merged ? pr : null;
+}
+
+/**
+ * The rows the provenance check returns as its FINDING: `undeclared` only. Its own function so the count the
+ * audit exits with is the one the test reads -- a test that recomputed it would pass whatever the audit did.
+ *
+ * @param {ReturnType<typeof provenanceVerdicts>} verdicts @returns {number[]}
+ */
+function provenanceFindings(verdicts: ReturnType<typeof provenanceVerdicts>): number[] {
+  return verdicts.filter((v) => v.verdict === "undeclared").map((v) => v.number);
 }
 
 // #870: A ROW CAN READ `COMPLETED` WITH NOTHING BEHIND IT. #79 was closed 40 seconds after PR #89 --
@@ -1661,32 +1660,42 @@ function reportProvenanceOf(gated: ReturnType<typeof reportableUnattributable>, 
 type ClosedPr = { number: number, mergedAt: string | null };
 type ClosedIssue = { number: number, title: string, closedAt: string, stateReason: string | null };
 
-/**
- * Every CLOSED PR that never merged -- `mergedAt`, never `merge_commit_sha`, which is populated on both
- * states and would make this list indistinguishable from "every closed PR".
- * @returns {ClosedPr[]}
- */
-function fetchClosedUnmergedPrs(): ClosedPr[] {
-  const parsed = listUntilShort({ what: "closed PRs", repo: codeRepo(), list: pullPages({ state: "closed", fields: ["number", "mergedAt"] }) });
-  return parsed
-    .map((p) => ({ number: p.number as number, mergedAt: p.mergedAt ?? null }))
-    .filter((p) => p.mergedAt === null);
-}
-
-/**
- * The issues a closed, UNMERGED PR declares it would close, queried from the PR's OWN side --
- * `closingIssuesReferences`, never the issue-side `closedByPullRequestsReferences` this file's own
- * `fetchClosingPrRefs` reads for a DIFFERENT question (`readyRowsAlreadyMerged`'s "is a merge already
- * done"), which cannot see a reference from a PR that closed without merging.
- * @param {number[]} prNumbers
- * @returns {Map<number, number[]>} PR number -> the issue numbers it would have closed
- */
-function fetchClosingIssueRefs(prNumbers: number[]): Map<number, number[]> {
-  return readRefusing(() => hostRows().closingIssueReferencesOf({ repo: codeRepo(), numbers: prNumbers, run: ghRun() }),
-    "could not resolve closing issue references -- refusing to guess.").references;
-}
-
 type SoleUnmergedCloserRow = { number: number, title: string, closedAt: string, closedBy: number };
+
+function reportSoleUnmergedCloser() {
+  const unmergedPrs = fetchClosedUnmergedPrs();
+  const prNumbers = unmergedPrs.map((p) => p.number);
+  const closingRefsByPr = fetchClosingIssueRefs(prNumbers);
+  const referencedIssues = [...new Set([...closingRefsByPr.values()].flat())];
+  if (referencedIssues.length === 0) {
+    process.stdout.write(`OK  ${prNumbers.length} closed, unmerged PR(s) checked, none declares a `
+      + `closing issue\n`);
+    return 0;
+  }
+  const closedIssues = fetchClosedCompletedIssues().filter((i) => referencedIssues.includes(i.number));
+  const mergedRefsByIssue = fetchClosingPrRefs(referencedIssues);
+  const flagged = soleUnmergedCloserRows(closedIssues, closingRefsByPr, mergedRefsByIssue);
+  if (flagged.length === 0) {
+    process.stdout.write(`OK  ${referencedIssues.length} row(s) named by a closed-unmerged PR checked, `
+      + `every one is also recognised as closed by a merged PR\n`);
+    return 0;
+  }
+  for (const row of flagged) {
+    // The report states the FACT ("closed by a PR that never merged"), never the conclusion ("not
+    // done") -- the work may have shipped elsewhere, and twice in #870's own measured population it did.
+    // REOPEN is the ruling this row asks for; the mutation itself is left to whoever runs `gh issue
+    // reopen`, matching this whole file's own standing rule that it reports debris and does not act on
+    // the tracker.
+    process.stdout.write(`REOPEN  ${rowName(row.number)} "${row.title}" was closed by PR #${row.closedBy}, which `
+      + `never merged, and no other PR is currently recognised as closing it -- closed ${row.closedAt}. `
+      + `The work may have shipped elsewhere; this check cannot see that, only that this closing reference `
+      + `did not.\n`);
+  }
+  process.stderr.write(`\n${flagged.length} closed row(s) rest on a PR that never merged, with nothing `
+    + `else currently closing them -- \`gh issue reopen\` is the ruling, run by a person: this audit `
+    + `reports the debris, it does not act on the tracker.\n`);
+  return flagged.length;
+}
 
 /**
  * Pure: which CLOSED issues were declared closed by a PR that never merged, with no OTHER PR currently
@@ -1730,39 +1739,29 @@ function soleUnmergedCloserRows(closedIssues: ClosedIssue[], unmergedClosingRefs
   return flagged;
 }
 
-function reportSoleUnmergedCloser() {
-  const unmergedPrs = fetchClosedUnmergedPrs();
-  const prNumbers = unmergedPrs.map((p) => p.number);
-  const closingRefsByPr = fetchClosingIssueRefs(prNumbers);
-  const referencedIssues = [...new Set([...closingRefsByPr.values()].flat())];
-  if (referencedIssues.length === 0) {
-    process.stdout.write(`OK  ${prNumbers.length} closed, unmerged PR(s) checked, none declares a `
-      + `closing issue\n`);
-    return 0;
-  }
-  const closedIssues = fetchClosedCompletedIssues().filter((i) => referencedIssues.includes(i.number));
-  const mergedRefsByIssue = fetchClosingPrRefs(referencedIssues);
-  const flagged = soleUnmergedCloserRows(closedIssues, closingRefsByPr, mergedRefsByIssue);
-  if (flagged.length === 0) {
-    process.stdout.write(`OK  ${referencedIssues.length} row(s) named by a closed-unmerged PR checked, `
-      + `every one is also recognised as closed by a merged PR\n`);
-    return 0;
-  }
-  for (const row of flagged) {
-    // The report states the FACT ("closed by a PR that never merged"), never the conclusion ("not
-    // done") -- the work may have shipped elsewhere, and twice in #870's own measured population it did.
-    // REOPEN is the ruling this row asks for; the mutation itself is left to whoever runs `gh issue
-    // reopen`, matching this whole file's own standing rule that it reports debris and does not act on
-    // the tracker.
-    process.stdout.write(`REOPEN  ${rowName(row.number)} "${row.title}" was closed by PR #${row.closedBy}, which `
-      + `never merged, and no other PR is currently recognised as closing it -- closed ${row.closedAt}. `
-      + `The work may have shipped elsewhere; this check cannot see that, only that this closing reference `
-      + `did not.\n`);
-  }
-  process.stderr.write(`\n${flagged.length} closed row(s) rest on a PR that never merged, with nothing `
-    + `else currently closing them -- \`gh issue reopen\` is the ruling, run by a person: this audit `
-    + `reports the debris, it does not act on the tracker.\n`);
-  return flagged.length;
+/**
+ * The issues a closed, UNMERGED PR declares it would close, queried from the PR's OWN side --
+ * `closingIssuesReferences`, never the issue-side `closedByPullRequestsReferences` this file's own
+ * `fetchClosingPrRefs` reads for a DIFFERENT question (`readyRowsAlreadyMerged`'s "is a merge already
+ * done"), which cannot see a reference from a PR that closed without merging.
+ * @param {number[]} prNumbers
+ * @returns {Map<number, number[]>} PR number -> the issue numbers it would have closed
+ */
+function fetchClosingIssueRefs(prNumbers: number[]): Map<number, number[]> {
+  return readRefusing(() => hostRows().closingIssueReferencesOf({ repo: codeRepo(), numbers: prNumbers, run: ghRun() }),
+    "could not resolve closing issue references -- refusing to guess.").references;
+}
+
+/**
+ * Every CLOSED PR that never merged -- `mergedAt`, never `merge_commit_sha`, which is populated on both
+ * states and would make this list indistinguishable from "every closed PR".
+ * @returns {ClosedPr[]}
+ */
+function fetchClosedUnmergedPrs(): ClosedPr[] {
+  const parsed = listUntilShort({ what: "closed PRs", repo: codeRepo(), list: pullPages({ state: "closed", fields: ["number", "mergedAt"] }) });
+  return parsed
+    .map((p) => ({ number: p.number as number, mergedAt: p.mergedAt ?? null }))
+    .filter((p) => p.mergedAt === null);
 }
 
 // #870's SECOND CHECK, `ceo`'s ruling: `criterion-coverage.ts` and a closed row can disagree about
@@ -1779,81 +1778,7 @@ function reportSoleUnmergedCloser() {
 const CRITERION_COVERAGE_PATH =
   fileURLToPath(new URL("../../judge/src/criterion-coverage.ts", import.meta.url));
 
-/**
- * Pure: every `"N.N.N": { ... status: "word"` pair this file's own source declares, in source order.
- * Comments before `status:` are skipped (several entries carry a paragraph explaining the status before
- * the field itself), so this reads what a `tsc`-checked object literal actually assigns rather than the
- * first quoted word after the key.
- * @param {string} source
- * @returns {Map<string, string>}
- */
-function criterionStatusesFromSource(source: string): Map<string, string> {
-  const map: Map<string, string> = new Map();
-  const pattern = /"(\d+\.\d+\.\d+)":\s*\{\s*(?:\/\/[^\n]*\n\s*)*status:\s*"(\w[\w-]*)"/g;
-  for (const match of source.matchAll(pattern)) {
-    map.set(match[1], match[2]);
-  }
-  return map;
-}
-
-/**
- * Which CLOSED issue, if any, this criterion's own tracker row is -- by the convention #79 itself
- * establishes: a row's TITLE begins with the criterion number it is about. Not a field GitHub has, so
- * this names it as a convention rather than a fact and returns `undefined` when no title matches --
- * "no row found" and "found and it agrees" must never read the same, which is why the caller reports the
- * first explicitly rather than treating it as silence.
- * @param {string} criterion
- * @param {ClosedIssue[]} closedIssues
- * @returns {ClosedIssue | undefined}
- */
-function criterionOwningRow(criterion: string, closedIssues: ClosedIssue[]): ClosedIssue | undefined {
-  const prefix = new RegExp(`^${criterion.replace(/\./g, "\\.")}(?:\\s|$)`);
-  return closedIssues.find((i) => prefix.test(i.title));
-}
-
 type CoverageDisagreement = { criterion: string, status: string, row: ClosedIssue };
-
-/**
- * Pure: every `reachable` criterion whose owning row is closed `COMPLETED`.
- *
- * A FLOOR IS THE CALLER'S JOB, NOT THIS FUNCTION'S -- `reportCoverageTrackerDisagreement` asserts the
- * examined count itself, because a floor belongs beside the population it counts, not inside a function
- * that also has to stay pure and testable against a handful of synthetic statuses.
- * @param {Map<string, string>} statuses
- * @param {ClosedIssue[]} closedIssues
- * @returns {CoverageDisagreement[]}
- */
-function coverageTrackerDisagreements(statuses: Map<string, string>, closedIssues: ClosedIssue[]): CoverageDisagreement[] {
-  const disagreements: CoverageDisagreement[] = [];
-  for (const [criterion, status] of statuses) {
-    if (status !== "reachable") continue;
-    const row = criterionOwningRow(criterion, closedIssues);
-    if (!row || row.stateReason !== "COMPLETED") continue;
-    disagreements.push({ criterion, status, row });
-  }
-  return disagreements;
-}
-
-/**
- * Pure: every `reachable` criterion for which NO closed row matches the title convention at all -- a
- * THIRD state, distinct from both "agrees" and "disagrees". `coverageTrackerDisagreements` above folds
- * "no row found" into "no disagreement" by construction (`if (!row ...) continue`), which is correct for
- * COUNTING findings but would silently hide the case from a reader if nothing else ever named it -- the
- * title convention is not a GitHub field, and a criterion nobody filed a row for at all is not evidence
- * of anything, but a reader should be told the check could not look rather than assume it looked and
- * found nothing.
- * @param {Map<string, string>} statuses
- * @param {ClosedIssue[]} closedIssues
- * @returns {string[]}
- */
-function reachableCriteriaWithoutRow(statuses: Map<string, string>, closedIssues: ClosedIssue[]): string[] {
-  const without = [];
-  for (const [criterion, status] of statuses) {
-    if (status !== "reachable") continue;
-    if (!criterionOwningRow(criterion, closedIssues)) without.push(criterion);
-  }
-  return without;
-}
 
 /**
  * Every issue closed `COMPLETED` -- `stateReason`, never bare `state`, because a row closed
@@ -1904,6 +1829,111 @@ function reportCoverageTrackerDisagreement() {
   return disagreements.length;
 }
 
+/**
+ * Pure: every `reachable` criterion for which NO closed row matches the title convention at all -- a
+ * THIRD state, distinct from both "agrees" and "disagrees". `coverageTrackerDisagreements` above folds
+ * "no row found" into "no disagreement" by construction (`if (!row ...) continue`), which is correct for
+ * COUNTING findings but would silently hide the case from a reader if nothing else ever named it -- the
+ * title convention is not a GitHub field, and a criterion nobody filed a row for at all is not evidence
+ * of anything, but a reader should be told the check could not look rather than assume it looked and
+ * found nothing.
+ * @param {Map<string, string>} statuses
+ * @param {ClosedIssue[]} closedIssues
+ * @returns {string[]}
+ */
+function reachableCriteriaWithoutRow(statuses: Map<string, string>, closedIssues: ClosedIssue[]): string[] {
+  const without = [];
+  for (const [criterion, status] of statuses) {
+    if (status !== "reachable") continue;
+    if (!criterionOwningRow(criterion, closedIssues)) without.push(criterion);
+  }
+  return without;
+}
+
+/**
+ * Which CLOSED issue, if any, this criterion's own tracker row is -- by the convention #79 itself
+ * establishes: a row's TITLE begins with the criterion number it is about. Not a field GitHub has, so
+ * this names it as a convention rather than a fact and returns `undefined` when no title matches --
+ * "no row found" and "found and it agrees" must never read the same, which is why the caller reports the
+ * first explicitly rather than treating it as silence.
+ * @param {string} criterion
+ * @param {ClosedIssue[]} closedIssues
+ * @returns {ClosedIssue | undefined}
+ */
+function criterionOwningRow(criterion: string, closedIssues: ClosedIssue[]): ClosedIssue | undefined {
+  const prefix = new RegExp(`^${criterion.replace(/\./g, "\\.")}(?:\\s|$)`);
+  return closedIssues.find((i) => prefix.test(i.title));
+}
+
+/**
+ * Pure: every `reachable` criterion whose owning row is closed `COMPLETED`.
+ *
+ * A FLOOR IS THE CALLER'S JOB, NOT THIS FUNCTION'S -- `reportCoverageTrackerDisagreement` asserts the
+ * examined count itself, because a floor belongs beside the population it counts, not inside a function
+ * that also has to stay pure and testable against a handful of synthetic statuses.
+ * @param {Map<string, string>} statuses
+ * @param {ClosedIssue[]} closedIssues
+ * @returns {CoverageDisagreement[]}
+ */
+function coverageTrackerDisagreements(statuses: Map<string, string>, closedIssues: ClosedIssue[]): CoverageDisagreement[] {
+  const disagreements: CoverageDisagreement[] = [];
+  for (const [criterion, status] of statuses) {
+    if (status !== "reachable") continue;
+    const row = criterionOwningRow(criterion, closedIssues);
+    if (!row || row.stateReason !== "COMPLETED") continue;
+    disagreements.push({ criterion, status, row });
+  }
+  return disagreements;
+}
+
+/**
+ * Pure: every `"N.N.N": { ... status: "word"` pair this file's own source declares, in source order.
+ * Comments before `status:` are skipped (several entries carry a paragraph explaining the status before
+ * the field itself), so this reads what a `tsc`-checked object literal actually assigns rather than the
+ * first quoted word after the key.
+ * @param {string} source
+ * @returns {Map<string, string>}
+ */
+function criterionStatusesFromSource(source: string): Map<string, string> {
+  const map: Map<string, string> = new Map();
+  const pattern = /"(\d+\.\d+\.\d+)":\s*\{\s*(?:\/\/[^\n]*\n\s*)*status:\s*"(\w[\w-]*)"/g;
+  for (const match of source.matchAll(pattern)) {
+    map.set(match[1], match[2]);
+  }
+  return map;
+}
+
+function reportReleaseDrift() {
+  // THROUGH THE WALK, never a hand-set --limit. #1090's own guard caught the first version of this line
+  // carrying `--limit 500`, an hour after I removed the last four such caps from this file: a cap goes
+  // stale silently the day the population passes it, and this population only grows.
+  const inMilestone = (milestone: string) => listUntilShort({ what: `out-of-release rows`, list: issuePages({ state: "open", fields: ["number"], milestone }) }) as { number: number }[];
+  // #5076: the label side is a connection read (`--label` was a GitHub SEARCH); the milestone side is a plain filtered list, which is not.
+  const labelled: { number: number; }[] = readLabelledRows({ what: "out-of-release rows", label: OUT_OF_RELEASE_LABEL, select: "number" });
+  const milestoned = inMilestone(OUT_OF_RELEASE_MILESTONE);
+  const { labelOnly, milestoneOnly } = releaseDeclarationDrift(labelled, milestoned);
+
+  if (labelOnly.length === 0 && milestoneOnly.length === 0) {
+    process.stdout.write(`OK  ${labelled.length} row(s) carry \`${OUT_OF_RELEASE_LABEL}\` and `
+      + `${milestoned.length} are in "${OUT_OF_RELEASE_MILESTONE}" -- the same set\n`);
+    return 0;
+  }
+  for (const n of labelOnly) {
+    process.stdout.write(`RELEASE DRIFT  #${n} carries \`${OUT_OF_RELEASE_LABEL}\` and is NOT in the `
+      + `"${OUT_OF_RELEASE_MILESTONE}" milestone -- invisible to every milestone view, which is the `
+      + `state that milestone was created to end\n`);
+  }
+  for (const n of milestoneOnly) {
+    process.stdout.write(`RELEASE DRIFT  #${n} is in "${OUT_OF_RELEASE_MILESTONE}" and does NOT `
+      + `carry \`${OUT_OF_RELEASE_LABEL}\` -- invisible to \`board-data.ts\`'s \`outOfRelease()\`, which `
+      + `reads the label, so the board's out-of-release figure undercounts it\n`);
+  }
+  process.stderr.write(`\n${labelOnly.length + milestoneOnly.length} row(s) declare themselves out of `
+    + `release by one of two fields and not the other. Two expressions of one state with nothing `
+    + `comparing them is what let \`ready\` and Ready-Status drift across 16 rows unseen.\n`);
+  return 1;
+}
+
 /** @type {[string, () => number][]} */
 /**
  * #1130: THE LABEL AND THE MILESTONE SAY THE SAME THING, AND NOTHING COMPARED THEM.
@@ -1940,37 +1970,6 @@ function releaseDeclarationDrift(labelled: { number: number; }[], milestoned: { 
   };
 }
 
-function reportReleaseDrift() {
-  // THROUGH THE WALK, never a hand-set --limit. #1090's own guard caught the first version of this line
-  // carrying `--limit 500`, an hour after I removed the last four such caps from this file: a cap goes
-  // stale silently the day the population passes it, and this population only grows.
-  const inMilestone = (milestone: string) => listUntilShort({ what: `out-of-release rows`, list: issuePages({ state: "open", fields: ["number"], milestone }) }) as { number: number }[];
-  // #5076: the label side is a connection read (`--label` was a GitHub SEARCH); the milestone side is a plain filtered list, which is not.
-  const labelled: { number: number; }[] = readLabelledRows({ what: "out-of-release rows", label: OUT_OF_RELEASE_LABEL, select: "number" });
-  const milestoned = inMilestone(OUT_OF_RELEASE_MILESTONE);
-  const { labelOnly, milestoneOnly } = releaseDeclarationDrift(labelled, milestoned);
-
-  if (labelOnly.length === 0 && milestoneOnly.length === 0) {
-    process.stdout.write(`OK  ${labelled.length} row(s) carry \`${OUT_OF_RELEASE_LABEL}\` and `
-      + `${milestoned.length} are in "${OUT_OF_RELEASE_MILESTONE}" -- the same set\n`);
-    return 0;
-  }
-  for (const n of labelOnly) {
-    process.stdout.write(`RELEASE DRIFT  #${n} carries \`${OUT_OF_RELEASE_LABEL}\` and is NOT in the `
-      + `"${OUT_OF_RELEASE_MILESTONE}" milestone -- invisible to every milestone view, which is the `
-      + `state that milestone was created to end\n`);
-  }
-  for (const n of milestoneOnly) {
-    process.stdout.write(`RELEASE DRIFT  #${n} is in "${OUT_OF_RELEASE_MILESTONE}" and does NOT `
-      + `carry \`${OUT_OF_RELEASE_LABEL}\` -- invisible to \`board-data.ts\`'s \`outOfRelease()\`, which `
-      + `reads the label, so the board's out-of-release figure undercounts it\n`);
-  }
-  process.stderr.write(`\n${labelOnly.length + milestoneOnly.length} row(s) declare themselves out of `
-    + `release by one of two fields and not the other. Two expressions of one state with nothing `
-    + `comparing them is what let \`ready\` and Ready-Status drift across 16 rows unseen.\n`);
-  return 1;
-}
-
 /**
  * #1163: THE CLAIMS SENTENCE 2 IS MADE OF, MATCHED AGAINST BOTH COPIES rather than either spelled twice.
  *
@@ -1992,6 +1991,43 @@ const GUIDANCE_CLAIMS: [string, RegExp][] = [
   ["the spelling", /out of release, ready/i],
   ["where importance is said", /importance is said by the ready order/i],
 ];
+
+const ROW_FILING_DOC = "docs/row-filing.md";
+
+/** The live half: read both copies, compare them through `guidanceDrift`, print what drifted. */
+function reportGuidanceDrift() {
+  const doc = readRowFilingDoc();
+  let description = null;
+  try {
+    description = hostRows().milestoneDescriptionOf({ repo: trackerRepo(), title: OUT_OF_RELEASE_MILESTONE, run: ghRun() });
+  } catch (cause) {
+    void cause;
+  }
+  const drift = guidanceDrift(doc, description);
+  if (!drift.readable) {
+    process.stdout.write(`  the \`${OUT_OF_RELEASE_MILESTONE}\` milestone description could not be read, so whether it `
+      + `still carries ${ROW_FILING_DOC}'s rule is UNKNOWN -- not the same as agreeing with it\n`);
+    return 1;
+  }
+  for (const [where, gone] of [[ROW_FILING_DOC, drift.missingFromDoc],
+    [`the \`${OUT_OF_RELEASE_MILESTONE}\` milestone description`, drift.missingFromMilestone]]) {
+    for (const claim of gone) {
+      process.stdout.write(`  ${where} no longer states "${claim}" -- the other copy still does, so one of `
+        + `them has drifted and ${ROW_FILING_DOC} is the one a filer reads\n`);
+    }
+  }
+  return drift.missingFromDoc.length + drift.missingFromMilestone.length;
+}
+
+/**
+ * The project's filing guidance, read from the PROJECT's checkout. It read `../docs/row-filing.md` until 2026-09-18 and had been failing since the
+ * package split moved this file (#1641) -- `COULD NOT AUDIT filing guidance: ENOENT`, reported every night and read by nobody, because a partial
+ * audit still exits with its other twelve checks green. Counting directories up from `src` was the repair then, and is the HOME directory in
+ * this repository (#3074).
+ */
+export function readRowFilingDoc() {
+  return readFileSync(join(HOME_CHECKOUT, ROW_FILING_DOC), "utf8");
+}
 
 /**
  * WHICH CLAIMS EACH COPY IS MISSING -- pure, so the live fetch is the caller's problem and this is testable
@@ -2060,43 +2096,6 @@ function guidanceDrift(doc: string, description: string | null): { readable: boo
   };
 }
 
-const ROW_FILING_DOC = "docs/row-filing.md";
-
-/**
- * The project's filing guidance, read from the PROJECT's checkout. It read `../docs/row-filing.md` until 2026-09-18 and had been failing since the
- * package split moved this file (#1641) -- `COULD NOT AUDIT filing guidance: ENOENT`, reported every night and read by nobody, because a partial
- * audit still exits with its other twelve checks green. Counting directories up from `src` was the repair then, and is the HOME directory in
- * this repository (#3074).
- */
-export function readRowFilingDoc() {
-  return readFileSync(join(HOME_CHECKOUT, ROW_FILING_DOC), "utf8");
-}
-
-/** The live half: read both copies, compare them through `guidanceDrift`, print what drifted. */
-function reportGuidanceDrift() {
-  const doc = readRowFilingDoc();
-  let description = null;
-  try {
-    description = hostRows().milestoneDescriptionOf({ repo: trackerRepo(), title: OUT_OF_RELEASE_MILESTONE, run: ghRun() });
-  } catch (cause) {
-    void cause;
-  }
-  const drift = guidanceDrift(doc, description);
-  if (!drift.readable) {
-    process.stdout.write(`  the \`${OUT_OF_RELEASE_MILESTONE}\` milestone description could not be read, so whether it `
-      + `still carries ${ROW_FILING_DOC}'s rule is UNKNOWN -- not the same as agreeing with it\n`);
-    return 1;
-  }
-  for (const [where, gone] of [[ROW_FILING_DOC, drift.missingFromDoc],
-    [`the \`${OUT_OF_RELEASE_MILESTONE}\` milestone description`, drift.missingFromMilestone]]) {
-    for (const claim of gone) {
-      process.stdout.write(`  ${where} no longer states "${claim}" -- the other copy still does, so one of `
-        + `them has drifted and ${ROW_FILING_DOC} is the one a filer reads\n`);
-    }
-  }
-  return drift.missingFromDoc.length + drift.missingFromMilestone.length;
-}
-
 /**
  * Rows that state a wait in PROSE and nowhere a machine can read it.
  *
@@ -2140,6 +2139,24 @@ function fetchIssuesWithWaits() {
 export const UMBRELLA_EDGE_REFUSED_FROM = "2026-10-08T00:00:00Z";
 
 type RowWithEdges = { number: number, body?: string, labels?: ({ name?: string } | string)[], blockedBy?: { nodes?: { number?: number, state?: string }[] } };
+
+/** #4005: the edges onto a multi-done-when row that were added after the tool began to refuse them. NAMES THEM; the remedy is a `Waiting-for:` line or `Waits-on-done-when:`. */
+function reportNewUmbrellaEdges() {
+  const rows = listUntilShort({ what: "open rows with edges", list: issuePages({ state: "open", fields: ["number", "body", "labels", "blockedBy"] }) }) as RowWithEdges[];
+  const found = newUmbrellaEdges({ rows, addedAt: edgeAddedAt });
+  for (const { holder, blocker, doneWhens, addedAt } of found) {
+    process.stdout.write(`  ${rowName(holder)}: blocked-by ${rowName(blocker)} (${doneWhens} done-whens) added ${addedAt} names no done-when and no Waiting-for condition\n`);
+  }
+  return found.length;
+}
+
+/** @param {number} holder @param {number} blocker @returns {string} the newest `blocked_by_added` of this edge in the holder's timeline */
+function edgeAddedAt(holder: number, blocker: number): string {
+  const added = hostRows().blockedByAddedAtOf({ repo: trackerRepo(), holder, blocker, run: ghRun() });
+  if (added === null) throw new Error(`#${holder}'s timeline has no blocked_by_added event for #${blocker}, so when the edge was added is not known`);
+  return added;
+}
+
 /**
  * @param {{ rows: RowWithEdges[], addedAt: (holder: number, blocker: number) => string }} input `addedAt` is when the edge was added (it THROWS when it cannot be read: an unknown date is a check that did not answer, never a pass)
  * @returns {{ holder: number, blocker: number, doneWhens: number, addedAt: string }[]}
@@ -2154,23 +2171,6 @@ export function newUmbrellaEdges({ rows, addedAt }: { rows: RowWithEdges[]; adde
     const when = edge ? addedAt(row.number, blocker) : "";
     return edge && when >= UMBRELLA_EDGE_REFUSED_FROM ? [{ holder: row.number, blocker, doneWhens: edge.doneWhens, addedAt: when }] : [];
   }));
-}
-
-/** @param {number} holder @param {number} blocker @returns {string} the newest `blocked_by_added` of this edge in the holder's timeline */
-function edgeAddedAt(holder: number, blocker: number): string {
-  const added = hostRows().blockedByAddedAtOf({ repo: trackerRepo(), holder, blocker, run: ghRun() });
-  if (added === null) throw new Error(`#${holder}'s timeline has no blocked_by_added event for #${blocker}, so when the edge was added is not known`);
-  return added;
-}
-
-/** #4005: the edges onto a multi-done-when row that were added after the tool began to refuse them. NAMES THEM; the remedy is a `Waiting-for:` line or `Waits-on-done-when:`. */
-function reportNewUmbrellaEdges() {
-  const rows = listUntilShort({ what: "open rows with edges", list: issuePages({ state: "open", fields: ["number", "body", "labels", "blockedBy"] }) }) as RowWithEdges[];
-  const found = newUmbrellaEdges({ rows, addedAt: edgeAddedAt });
-  for (const { holder, blocker, doneWhens, addedAt } of found) {
-    process.stdout.write(`  ${rowName(holder)}: blocked-by ${rowName(blocker)} (${doneWhens} done-whens) added ${addedAt} names no done-when and no Waiting-for condition\n`);
-  }
-  return found.length;
 }
 
 /**
@@ -2203,6 +2203,108 @@ export const CHECKS: [string, () => number][] = [
   // #2150: every check above reads labels; this is the one that compares a label with the board Status.
   ["status vs ready label", reportStatusLabelDisagreements],
 ];
+
+/**
+ * #4080: THE CHECKS THAT READ THE PRIMARY PROJECT ONLY, each with the reason, so that skipping one for a keyed tracker is a SAID skip and never a quiet "none". Each reads a source
+ * this file does not choose: the Project board (`board-snapshot.ts` is aimed at the primary board), the closed-row event log (`claim-provenance.ts` names the primary repository),
+ * the product's criterion table and its release milestone. A keyed tracker gets them when those readers take a repository; until then they are not run for it.
+ * @type {ReadonlyMap<string, string>}
+ */
+const PRIMARY_ONLY: ReadonlyMap<string, string> = new Map([
+  ["board membership", "board-snapshot.ts reads the primary project's board only"],
+  ["status vs ready label", "board-snapshot.ts reads the primary project's board only"],
+  ["closed-row provenance", "claim-provenance.ts reads the primary repository's event log only"],
+  ["coverage vs tracker", "criterion-coverage.ts is the product's criterion table"],
+  ["release declaration", "the release milestone is the product's"],
+  ["filing guidance", "the release milestone is the product's"],
+]);
+
+function main() {
+  refuseUnknownFlags([], { entry: import.meta.url, command: "ready-label-audit" });
+  const { findings, refused, notRun, skipped, total } = auditTrackers(trackersOf());
+  const partial = refused.length + notRun.length;
+  if (partial > 0) {
+    const clauses: string[] = [];
+    if (notRun.length > 0) {
+      clauses.push(`${notRun.length} could not run for #546's one named, ungrantable credential gap: `
+        + `${notRun.join(", ")}`);
+    }
+    if (refused.length > 0) {
+      clauses.push(`${refused.length} refused for an unexplained reason: ${refused.join(", ")}`);
+    }
+    process.stderr.write(`\n${partial} of ${total} check(s) did not answer -- ${clauses.join("; ")}. `
+      + `The count above is a PARTIAL audit and must not be read as a clean one -- an unasked question `
+      + "and a question answered `none` are different states.\n");
+  }
+  if (skipped.length > 0) {
+    process.stderr.write(`\n${skipped.length} check(s) were NOT RUN for a keyed tracker, because the reader each one uses is aimed at the primary project: ${skipped.join(", ")}. `
+      + "They are not counted as clean for it.\n");
+  }
+  // ONLY an unexplained refusal fails the job (unchanged from before this ruling). #546's named gap is
+  // still stated as partial above, but the other checks' own findings are what decide exit 0 vs 1 --
+  // never a capability nobody here can grant.
+  if (refused.length > 0) {
+    process.exitCode = 2;
+    return;
+  }
+  if (findings > 0) process.exitCode = 1;
+}
+
+/**
+ * RUN THE CHECKS ONCE PER DECLARED TRACKER (#4080, row 2 of #4056). With ONE tracker nothing is added to the output: no heading, no suffix, the same separators. With several, each
+ * tracker's checks follow a heading and every check is named with its tracker (`COULD NOT AUDIT <what> (agent-org)`), so a read that fails on one is reported for THAT tracker and the
+ * others' findings still count. A check in `PRIMARY_ONLY` is said to be not run for a keyed tracker and listed in `skipped`.
+ * @param {AuditScope[]} scopes @param {{ checks?: [string, () => number][] }} [options]
+ * @returns {{ findings: number, refused: string[], notRun: string[], skipped: string[], total: number }}
+ */
+export function auditTrackers(scopes: AuditScope[], { checks = CHECKS }: { checks?: [string, () => number][]; } = {}): { findings: number; refused: string[]; notRun: string[]; skipped: string[]; total: number; } {
+  const several = scopes.length > 1;
+  const result: { findings: number; refused: string[]; notRun: string[]; skipped: string[]; total: number; } = { findings: 0, refused: [], notRun: [], skipped: [], total: checks.length * scopes.length };
+  for (const [position, scope] of scopes.entries()) {
+    const suffix = several || scope.key !== "" ? ` (${scope.key === "" ? scope.repo : scope.key})` : "";
+    if (several) process.stdout.write(`${position > 0 ? "\n" : ""}== tracker ${scope.key === "" ? "(primary)" : scope.key} -- ${scope.repo} ==\n`);
+    for (const [index, [what, check]] of checks.entries()) {
+      if (index > 0) process.stdout.write("\n");
+      const reason = scope.key === "" ? undefined : PRIMARY_ONLY.get(what);
+      if (reason !== undefined) {
+        process.stdout.write(`NOT RUN  ${what}${suffix}: ${reason}\n`);
+        result.skipped.push(`${what}${suffix}`);
+        continue;
+      }
+      result.findings += inScope(scope, () => runCheck(`${what}${suffix}`, check, result.refused, result.notRun));
+    }
+  }
+  return result;
+}
+
+/**
+ * Runs one check. A check that THREW could not ask its question, which is a different answer from
+ * "asked and found nothing" -- so it is recorded as a refusal and never counted as a clean zero.
+ *
+ * ceo's ruling, 2026-09-09: a throw that is #546's one NAMED, ungrantable-by-any-agent credential gap is
+ * recorded in `notRun`, never `refused` -- a job red on every commit for a capability the org cannot
+ * grant trains everyone to ignore the job (#706's own lesson). Every OTHER throw is still a `refused`
+ * refusal, unchanged: an unnamed, unexplained failure stays exactly as alarming as it always was. The
+ * moment the credential exists, this same code path throws nothing and the check's real findings fail
+ * the job again, unchanged.
+ * @param {string} what @param {() => number} check @param {string[]} refused @param {string[]} [notRun]
+ */
+function runCheck(what: string, check: () => number, refused: string[], notRun: string[] = []) {
+  try {
+    return check();
+  } catch (error) {
+    const message = (error as Error).message;
+    if (isProjectsCredentialGap(message)) {
+      process.stderr.write(`NOT RUN ${what}: ${message} -- a named credential is absent (#546); only a `
+        + "human can widen it, so this is counted apart from a genuine refusal.\n");
+      notRun.push(what);
+      return 0;
+    }
+    process.stderr.write(`COULD NOT AUDIT ${what}: ${message}\n`);
+    refused.push(what);
+    return 0;
+  }
+}
 
 /**
  * #546: GitHub returns the IDENTICAL "could not resolve" wording for "this ProjectV2 does not exist" and
@@ -2240,60 +2342,6 @@ function isProjectsCredentialGap(message: string): boolean {
   return /projectv2/i.test(message);
 }
 
-/**
- * Runs one check. A check that THREW could not ask its question, which is a different answer from
- * "asked and found nothing" -- so it is recorded as a refusal and never counted as a clean zero.
- *
- * ceo's ruling, 2026-09-09: a throw that is #546's one NAMED, ungrantable-by-any-agent credential gap is
- * recorded in `notRun`, never `refused` -- a job red on every commit for a capability the org cannot
- * grant trains everyone to ignore the job (#706's own lesson). Every OTHER throw is still a `refused`
- * refusal, unchanged: an unnamed, unexplained failure stays exactly as alarming as it always was. The
- * moment the credential exists, this same code path throws nothing and the check's real findings fail
- * the job again, unchanged.
- * @param {string} what @param {() => number} check @param {string[]} refused @param {string[]} [notRun]
- */
-function runCheck(what: string, check: () => number, refused: string[], notRun: string[] = []) {
-  try {
-    return check();
-  } catch (error) {
-    const message = (error as Error).message;
-    if (isProjectsCredentialGap(message)) {
-      process.stderr.write(`NOT RUN ${what}: ${message} -- a named credential is absent (#546); only a `
-        + "human can widen it, so this is counted apart from a genuine refusal.\n");
-      notRun.push(what);
-      return 0;
-    }
-    process.stderr.write(`COULD NOT AUDIT ${what}: ${message}\n`);
-    refused.push(what);
-    return 0;
-  }
-}
-
-/**
- * #4080: THE CHECKS THAT READ THE PRIMARY PROJECT ONLY, each with the reason, so that skipping one for a keyed tracker is a SAID skip and never a quiet "none". Each reads a source
- * this file does not choose: the Project board (`board-snapshot.ts` is aimed at the primary board), the closed-row event log (`claim-provenance.ts` names the primary repository),
- * the product's criterion table and its release milestone. A keyed tracker gets them when those readers take a repository; until then they are not run for it.
- * @type {ReadonlyMap<string, string>}
- */
-const PRIMARY_ONLY: ReadonlyMap<string, string> = new Map([
-  ["board membership", "board-snapshot.ts reads the primary project's board only"],
-  ["status vs ready label", "board-snapshot.ts reads the primary project's board only"],
-  ["closed-row provenance", "claim-provenance.ts reads the primary repository's event log only"],
-  ["coverage vs tracker", "criterion-coverage.ts is the product's criterion table"],
-  ["release declaration", "the release milestone is the product's"],
-  ["filing guidance", "the release milestone is the product's"],
-]);
-
-/**
- * The trackers this run audits: EVERY declared tracker, each with the code repository of the same key (its pull requests are read there; a tracker with no code repository of its
- * own is read for pull requests in its own repository, where its rows' closing references resolve). `declaration` is the seam a test injects; the default is the host's project.
- * @param {{ tracker: readonly { key: string, repo: string }[], code: readonly { key: string, repo: string }[] }} [declaration]
- * @returns {AuditScope[]}
- */
-export function trackersOf(declaration: { tracker: readonly { key: string; repo: string; }[]; code: readonly { key: string; repo: string; }[]; } = homeProjectDeclaration()): AuditScope[] {
-  return declaration.tracker.map(({ key, repo }) => ({ key, repo, codeRepo: declaration.code.find((code) => code.key === key)?.repo ?? repo }));
-}
-
 /** @template T @param {AuditScope} scope @param {() => T} read @returns {T} */
 function inScope<T>(scope: AuditScope, read: () => T): T {
   const outer = activeScope;
@@ -2306,61 +2354,13 @@ function inScope<T>(scope: AuditScope, read: () => T): T {
 }
 
 /**
- * RUN THE CHECKS ONCE PER DECLARED TRACKER (#4080, row 2 of #4056). With ONE tracker nothing is added to the output: no heading, no suffix, the same separators. With several, each
- * tracker's checks follow a heading and every check is named with its tracker (`COULD NOT AUDIT <what> (agent-org)`), so a read that fails on one is reported for THAT tracker and the
- * others' findings still count. A check in `PRIMARY_ONLY` is said to be not run for a keyed tracker and listed in `skipped`.
- * @param {AuditScope[]} scopes @param {{ checks?: [string, () => number][] }} [options]
- * @returns {{ findings: number, refused: string[], notRun: string[], skipped: string[], total: number }}
+ * The trackers this run audits: EVERY declared tracker, each with the code repository of the same key (its pull requests are read there; a tracker with no code repository of its
+ * own is read for pull requests in its own repository, where its rows' closing references resolve). `declaration` is the seam a test injects; the default is the host's project.
+ * @param {{ tracker: readonly { key: string, repo: string }[], code: readonly { key: string, repo: string }[] }} [declaration]
+ * @returns {AuditScope[]}
  */
-export function auditTrackers(scopes: AuditScope[], { checks = CHECKS }: { checks?: [string, () => number][]; } = {}): { findings: number; refused: string[]; notRun: string[]; skipped: string[]; total: number; } {
-  const several = scopes.length > 1;
-  const result: { findings: number; refused: string[]; notRun: string[]; skipped: string[]; total: number; } = { findings: 0, refused: [], notRun: [], skipped: [], total: checks.length * scopes.length };
-  for (const [position, scope] of scopes.entries()) {
-    const suffix = several || scope.key !== "" ? ` (${scope.key === "" ? scope.repo : scope.key})` : "";
-    if (several) process.stdout.write(`${position > 0 ? "\n" : ""}== tracker ${scope.key === "" ? "(primary)" : scope.key} -- ${scope.repo} ==\n`);
-    for (const [index, [what, check]] of checks.entries()) {
-      if (index > 0) process.stdout.write("\n");
-      const reason = scope.key === "" ? undefined : PRIMARY_ONLY.get(what);
-      if (reason !== undefined) {
-        process.stdout.write(`NOT RUN  ${what}${suffix}: ${reason}\n`);
-        result.skipped.push(`${what}${suffix}`);
-        continue;
-      }
-      result.findings += inScope(scope, () => runCheck(`${what}${suffix}`, check, result.refused, result.notRun));
-    }
-  }
-  return result;
-}
-
-function main() {
-  refuseUnknownFlags([], { entry: import.meta.url, command: "ready-label-audit" });
-  const { findings, refused, notRun, skipped, total } = auditTrackers(trackersOf());
-  const partial = refused.length + notRun.length;
-  if (partial > 0) {
-    const clauses: string[] = [];
-    if (notRun.length > 0) {
-      clauses.push(`${notRun.length} could not run for #546's one named, ungrantable credential gap: `
-        + `${notRun.join(", ")}`);
-    }
-    if (refused.length > 0) {
-      clauses.push(`${refused.length} refused for an unexplained reason: ${refused.join(", ")}`);
-    }
-    process.stderr.write(`\n${partial} of ${total} check(s) did not answer -- ${clauses.join("; ")}. `
-      + `The count above is a PARTIAL audit and must not be read as a clean one -- an unasked question `
-      + "and a question answered `none` are different states.\n");
-  }
-  if (skipped.length > 0) {
-    process.stderr.write(`\n${skipped.length} check(s) were NOT RUN for a keyed tracker, because the reader each one uses is aimed at the primary project: ${skipped.join(", ")}. `
-      + "They are not counted as clean for it.\n");
-  }
-  // ONLY an unexplained refusal fails the job (unchanged from before this ruling). #546's named gap is
-  // still stated as partial above, but the other checks' own findings are what decide exit 0 vs 1 --
-  // never a capability nobody here can grant.
-  if (refused.length > 0) {
-    process.exitCode = 2;
-    return;
-  }
-  if (findings > 0) process.exitCode = 1;
+export function trackersOf(declaration: { tracker: readonly { key: string; repo: string; }[]; code: readonly { key: string; repo: string; }[]; } = homeProjectDeclaration()): AuditScope[] {
+  return declaration.tracker.map(({ key, repo }) => ({ key, repo, codeRepo: declaration.code.find((code) => code.key === key)?.repo ?? repo }));
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ? realpathSync(process.argv[1]) : "").href) {

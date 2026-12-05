@@ -14,20 +14,6 @@ import type { PullState } from "./source.ts";
 /** The host's words for a pull request's state, as the board records it. */
 const STATES: Readonly<Record<string, PullState>> = { OPEN: "open", MERGED: "merged", CLOSED: "closed" };
 
-/** The state of each pull request the round names that the host could say, by URL. One it cannot say is left out, and the next watch asks again. */
-async function readStates(ctx: PoolContext, entry: Entry): Promise<Record<string, PullState>> {
-  const states: Record<string, PullState> = {};
-  for (const { url } of openPulls(entry)) {
-    try {
-      const state = STATES[(await ctx.codeHost.readPullState(url)) ?? ""];
-      if (state !== undefined) states[url] = state;
-    } catch (err) {
-      log(`${entry.ticket.key}: the state of ${url} could not be read (${messageOf(err).split("\n")[0]}), so its queued round keeps it; the next watch asks again`);
-    }
-  }
-  return states;
-}
-
 /**
  * Read the state of every pull request each queued review round names. A pull request that merged or closed is no longer open for the round and holds nothing; a round left with none is dropped, and its ticket goes back to the board as the
  * finished run it continued, which the tracker sweep completes or queues for its next step. Said in the log, once, when it happens.
@@ -47,4 +33,18 @@ export async function settleQueuedRounds(ctx: PoolContext): Promise<void> {
     const named = settled.left.map((url) => `${pullLabel(url)} ${states[url]}`).join(", ");
     log(`${key}: ${named}, so ${settled.dropped ? "its queued round was dropped and the ticket is back on the board for the next step" : "it is no longer open for the queued round, which goes on with the pull requests still open"}`);
   }
+}
+
+/** The state of each pull request the round names that the host could say, by URL. One it cannot say is left out, and the next watch asks again. */
+async function readStates(ctx: PoolContext, entry: Entry): Promise<Record<string, PullState>> {
+  const states: Record<string, PullState> = {};
+  for (const { url } of openPulls(entry)) {
+    try {
+      const state = STATES[(await ctx.codeHost.readPullState(url)) ?? ""];
+      if (state !== undefined) states[url] = state;
+    } catch (err) {
+      log(`${entry.ticket.key}: the state of ${url} could not be read (${messageOf(err).split("\n")[0]}), so its queued round keeps it; the next watch asks again`);
+    }
+  }
+  return states;
 }

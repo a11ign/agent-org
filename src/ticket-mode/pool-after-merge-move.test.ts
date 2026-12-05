@@ -41,21 +41,6 @@ const networkBlip = () => new TypeError("fetch failed", { cause: Object.assign(n
 /** How the tracker behaves: what it does with the nth attach (from 1) of ticket `key`, and whether it can edit a ticket's text. */
 type Tracking = Readonly<{ attempt?: (n: number, key: string) => void; writable?: boolean }>;
 
-/** A tracker that holds NBF-1, and OTHER beside it, wrapped to count its writes and attaches. */
-function trackerOf({ attempt = () => {}, writable = true }: Tracking) {
-  const tracker = createFakeTracker([fakeTicket(KEY, { description: DESCRIPTION }), fakeTicket(OTHER)]);
-  const writes: string[] = [];
-  const attached: string[][] = [];
-  /** Set to refuse every read from then on, as a tracker that signed the board out would. */
-  const reads = { refused: false };
-  const { updateTicketText: _cannot, ...readOnly } = tracker;
-  const source: TicketSource = { ...(writable ? tracker : readOnly),
-    attachPlan: async (key, files, state) => { attached.push([...files]); attempt(attached.length, key); return tracker.attachPlan!(key, files, state); },
-    read: async (key) => { if (reads.refused) throw Object.assign(new Error("Linear answered 401: not signed in"), { status: 401 }); return tracker.read(key); },
-    ...(writable ? { updateTicketText: async (key: string, text: { description?: string }) => { writes.push(text.description ?? ""); return tracker.updateTicketText!(key, text); } } : {}) };
-  return { tracker, source, writes, attached, reads };
-}
-
 /**
  * A pool over a planning run of NBF-1 that has written `plan` and `planned`, against a tracker that holds the ticket ({@link trackerOf}). With `batch`, the run plans NBF-1 and OTHER together, and OTHER's plan moves nothing.
  * Paused after its first tick, so a freed slot starts nothing.
@@ -86,6 +71,21 @@ async function planned(plan: string, { batch = false, ...tracking }: Tracking & 
   const tick = async (after = 0) => { clock.now += after; await pool.tick(); await settled(); };
   const entry = (key = KEY) => queue.entries.find((e) => e.ticket.key === key)!;
   return { tick, entry, writes, attached, reads, planFile: planOf(KEY), held: () => tracker.ticketOf(KEY)!.description, prompts: () => herdr.calls.filter((args) => args.includes("agent") && args.includes("prompt")).map((args) => String(args.at(-1))) };
+}
+
+/** A tracker that holds NBF-1, and OTHER beside it, wrapped to count its writes and attaches. */
+function trackerOf({ attempt = () => {}, writable = true }: Tracking) {
+  const tracker = createFakeTracker([fakeTicket(KEY, { description: DESCRIPTION }), fakeTicket(OTHER)]);
+  const writes: string[] = [];
+  const attached: string[][] = [];
+  /** Set to refuse every read from then on, as a tracker that signed the board out would. */
+  const reads = { refused: false };
+  const { updateTicketText: _cannot, ...readOnly } = tracker;
+  const source: TicketSource = { ...(writable ? tracker : readOnly),
+    attachPlan: async (key, files, state) => { attached.push([...files]); attempt(attached.length, key); return tracker.attachPlan!(key, files, state); },
+    read: async (key) => { if (reads.refused) throw Object.assign(new Error("Linear answered 401: not signed in"), { status: 401 }); return tracker.read(key); },
+    ...(writable ? { updateTicketText: async (key: string, text: { description?: string }) => { writes.push(text.description ?? ""); return tracker.updateTicketText!(key, text); } } : {}) };
+  return { tracker, source, writes, attached, reads };
 }
 
 test("A11-275: a plan that moves a release-only line has the ticket rewritten before the plan is attached: the line is under After merge with who runs it, and the Decisions entry is there", async () => {

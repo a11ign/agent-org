@@ -45,28 +45,6 @@ const isObject = (value: unknown): value is Record<string, unknown> => typeof va
 const firstLine = (result: RunResult) => (result.stderr || result.stdout).trim().split("\n")[0] || `exit ${result.status}`;
 const marketplaceOf = (plugin: string) => plugin.slice(plugin.indexOf("@") + 1);
 
-/** The marketplaces `claude plugin marketplace list --json` printed, or null when its text is not that list. */
-export function marketplacesOf(text: string): MarketplaceEntry[] | null {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(text);
-  } catch {
-    return null;
-  }
-  if (!Array.isArray(parsed)) return null;
-  return parsed.filter(isObject).map((entry) => ({
-    name: String(entry.name ?? ""),
-    source: String(entry.source ?? ""),
-    repo: typeof entry.repo === "string" ? entry.repo : null,
-  }));
-}
-
-/** The marketplaces listed now, or null when `claude` cannot list them. */
-function listed(run: Run): MarketplaceEntry[] | null {
-  const result = run("claude", ["plugin", "marketplace", "list", "--json"]);
-  return result.status === 0 ? marketplacesOf(result.stdout) : null;
-}
-
 /** The sentence for a marketplace that is listed with another source: it is left, and said. */
 const otherSource = (entry: MarketplaceEntry, repo: string) => `the marketplace ${entry.name} is listed from ${entry.repo ?? entry.source}, not from ${repo}: it is left as it is, and not replaced`;
 
@@ -108,15 +86,26 @@ export function installConventions({ plugin, repo }: Readonly<{ plugin: string; 
   return { lines: [...lines, `${plugin} loads for a worker's session`], installPath: read.installPath };
 }
 
-/** The version a plugin's manifest declares, or null when it has none it can read. */
-export function pluginVersion(installPath: string | null, read: (path: string) => string = (path) => readFileSync(path, "utf8")): string | null {
-  if (installPath === null) return null;
+/** The marketplaces listed now, or null when `claude` cannot list them. */
+function listed(run: Run): MarketplaceEntry[] | null {
+  const result = run("claude", ["plugin", "marketplace", "list", "--json"]);
+  return result.status === 0 ? marketplacesOf(result.stdout) : null;
+}
+
+/** The marketplaces `claude plugin marketplace list --json` printed, or null when its text is not that list. */
+export function marketplacesOf(text: string): MarketplaceEntry[] | null {
+  let parsed: unknown;
   try {
-    const manifest: unknown = JSON.parse(read(join(installPath, ".claude-plugin", "plugin.json")));
-    return isObject(manifest) && typeof manifest.version === "string" ? manifest.version : null;
+    parsed = JSON.parse(text);
   } catch {
     return null;
   }
+  if (!Array.isArray(parsed)) return null;
+  return parsed.filter(isObject).map((entry) => ({
+    name: String(entry.name ?? ""),
+    source: String(entry.source ?? ""),
+    repo: typeof entry.repo === "string" ? entry.repo : null,
+  }));
 }
 
 /** What updating the conventions plugins said: each line, and each step that failed (which never fails `agent-org update`). */
@@ -150,6 +139,17 @@ export function updateConventions(plugins: readonly string[], deps: ConventionsD
     if (before !== after) said.push(`updated ${plugin} from ${before ?? "an unknown version"} to ${after ?? "an unknown version"}`);
   }
   return { said, failed };
+}
+
+/** The version a plugin's manifest declares, or null when it has none it can read. */
+export function pluginVersion(installPath: string | null, read: (path: string) => string = (path) => readFileSync(path, "utf8")): string | null {
+  if (installPath === null) return null;
+  try {
+    const manifest: unknown = JSON.parse(read(join(installPath, ".claude-plugin", "plugin.json")));
+    return isObject(manifest) && typeof manifest.version === "string" ? manifest.version : null;
+  } catch {
+    return null;
+  }
 }
 
 /**

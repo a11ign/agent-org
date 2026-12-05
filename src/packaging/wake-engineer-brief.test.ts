@@ -35,7 +35,7 @@ const ROLES_DIR = ".agent-org/roles";
 const ORDER = { session: "engineers", prompt: "claim row 1 as `<you>`" };
 const BRIEF_LINE = new RegExp(ENGINEER_BRIEF.replaceAll(".", "\\."));
 
-// --- done-when 2: `addressed()` names the brief for every engineer role and for NO other --------------------------
+// --- done-when 2: `addressed()` names the brief for every engineer role and for NO other
 
 /** #1604: these subtests read a11ign's own engineer brief, its nested CLAUDE.md files and its live roster (docs/project-tree-dependency.md, row 1604). The fixture project has none of them, so they skip there and run wherever the tracked `packages/` tree is present. */
 const SKIP_FIXTURE = trackedTopLevelDirs().includes("packages") ? false
@@ -128,7 +128,7 @@ test("#2538 the brief line is the FIRST order's: a follow-up to a live instance 
   assert.match(addressed(engineerOrder, "worker-4"), BRIEF_LINE, "CONTROL: the full form for the same label DOES carry it");
 });
 
-// --- done-when 4: the ban is in the brief, DERIVED from the two briefs' own blocks, with no exception --------------
+// --- done-when 4: the ban is in the brief, DERIVED from the two briefs' own blocks, with no exception
 
 /** The `>`-quoted block that opens with the ban sentence: a brief's own words, not a list this file retypes. */
 function banBlock(text: string): string {
@@ -169,7 +169,7 @@ test("the engineer brief carries the ban with NO exception, and never the words 
   assert.ok(banBlock(brief).includes("`lab:*`"), "the family the exception lives in is banned whole");
 });
 
-// --- done-when 5: the `brief` field is honest ---------------------------------------------------------------------
+// --- done-when 5: the `brief` field is honest
 
 test("the family points at the engineer brief, and every live engineer's brief exists", { skip: SKIP_FIXTURE }, () => {
   const brief = (name: string) => SESSIONS.live.find((s) => s.name === name)?.brief;
@@ -184,7 +184,7 @@ test("the family points at the engineer brief, and every live engineer's brief e
   }
 });
 
-// --- done-when 6: the area rules are where the work is, and name no session --------------------------------------
+// --- done-when 6: the area rules are where the work is, and name no session
 
 const NESTED = [
   { file: "packages/lab/CLAUDE.md", heading: /^## Reading captures back/m,

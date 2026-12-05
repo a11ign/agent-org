@@ -62,19 +62,65 @@ export type QueueIo = { append: (path: string, data: string) => void, logPath: (
 
 const reads = delegates("openPullsForQueue", "mergeQueuedPull", "compareWithMain", "deleteBranchOf");
 
+// ENTRY-POINT GUARD, and this file learned why the hard way. Without it, importing this module to test
+// `refusalFor` RAN the queue listing and then `process.exit(0)` -- so the test file reported PASS having
+// executed none of its eight assertions. A test that imports a script with top-level side effects tests
+// nothing and says it passed, which is the vacuity defect this repo names most.
+//
+// `pathToFileURL(...).href` and not string concatenation: a path containing a space is not
+// percent-encoded by `+`, so the guard silently never matches and `main()` never runs. That is
+// `entry-points.test.ts`'s own rule, which this file also failed on its first draft.
+if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
+  main();
+}
+
+function main() {
+  // Guarded per #164: reads --merge; --json/--state go to gh.
+  refuseUnknownFlags(["--merge"], { entry: import.meta.url, command: "node packages/agent-org/src/merge-queue.ts" });
+  process.exitCode = runMergeQueue({ argv: process.argv });
+}
+
 /**
- * Each lookup returns null on failure rather than an empty answer -- "could not ask" is not "found nothing".
- * @template T
- * @param {() => T} fn
- * @returns {T | null}
+ * #1482: THE ENTRY POINT WITH ITS SEAMS INJECTED. `main` is this plus the unknown-flag refusal and `process.exitCode`,
+ * so a test drives the path `--merge` runs -- the order of the writes and the code the process exits with.
+ * @param {{ argv: string[] } & Partial<QueueIo>} args
+ * @returns {number} one of `EXIT`
  */
-function lookup<T>(fn: () => T): T | null {
+export function runMergeQueue({ argv, append = appendFileSync, logPath = orphanedBranchLogPath,
+  out = (text) => { process.stdout.write(text); }, err = (text) => { process.stderr.write(text); } }: { argv: string[]; } & Partial<QueueIo>): number {
+  const wanted = wantedPrNumber(argv);
+
+  let prs;
   try {
-    return fn();
+    prs = reads.openPullsForQueue();
   } catch (error) {
-    void error;
-    return null;
+    err(`could not ask GitHub for the queue: ${(error as Error).message}\n`);
+    return EXIT.CANNOT_TELL;
   }
+  if (prs.length === 0) {
+    err("INCONCLUSIVE: no open PRs. An empty queue and an unread one are different.\n");
+    return EXIT.CANNOT_TELL;
+  }
+
+  if (!wanted) {
+    for (const pr of prs) {
+      const why = refusalFor(pr);
+      out(`${why ? "HELD " : "READY"}  #${pr.number}  ${pr.headRefName}\n` + (why ? `        ${why}\n` : ""));
+    }
+    return EXIT.DONE;
+  }
+
+  const pr = prs.find((p: { number: number; }) => String(p.number) === wanted);
+  if (!pr) {
+    err(`#${wanted} is not an open PR. The queue is the open PRs; nothing else merges.\n`);
+    return EXIT.NOT_MERGEABLE;
+  }
+  const why = refusalFor(pr);
+  if (why) {
+    err(`REFUSING to merge #${pr.number}: ${why}\n`);
+    return EXIT.NOT_MERGEABLE;
+  }
+  return mergeAndCheckOrphans(pr, { append, logPath, out, err });
 }
 
 /**
@@ -110,18 +156,6 @@ export function refusalFor(pr: {
   return null;
 }
 
-// ENTRY-POINT GUARD, and this file learned why the hard way. Without it, importing this module to test
-// `refusalFor` RAN the queue listing and then `process.exit(0)` -- so the test file reported PASS having
-// executed none of its eight assertions. A test that imports a script with top-level side effects tests
-// nothing and says it passed, which is the vacuity defect this repo names most.
-//
-// `pathToFileURL(...).href` and not string concatenation: a path containing a space is not
-// percent-encoded by `+`, so the guard silently never matches and `main()` never runs. That is
-// `entry-points.test.ts`'s own rule, which this file also failed on its first draft.
-if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
-  main();
-}
-
 /**
  * `--merge=<n>` AND `--merge <n>` MUST DO THE SAME THING (#178).
  *
@@ -145,51 +179,6 @@ export function wantedPrNumber(argv: string[]): string | null {
   if (equalsForm) return equalsForm.slice("--merge=".length);
   const spaceIndex = argv.indexOf("--merge");
   return spaceIndex === -1 ? null : (argv[spaceIndex + 1] ?? null);
-}
-
-/**
- * A BRANCH'S POST-MERGE COMMITS ARE INVISIBLE, AND THE EVIDENCE THAT WOULD CATCH IT CAN ITSELF VANISH (#152).
- *
- * Found recovering #123: commit `23a2a3e2` on `agent/ci-rebuild` added real test coverage, but it landed
- * on that branch AFTER PR #109 had already merged an earlier point of it. Nobody decided against the
- * commit; it fell down the gap between "this branch's PR merged" and "this branch stopped moving". The
- * obvious after-the-fact check -- `git log origin/<branch> --not origin/main` -- caught nothing on a
- * second run, because the branch ref had ALREADY moved (a force-push, a reset, or `--delete-branch`
- * itself), erasing the exact evidence it needs. **The check is only useful run SOON after a merge, not as
- * a standing audit of history.**
- *
- * So this checks at THE ONE POINT the evidence is guaranteed reachable: right after `gh pr merge`, before
- * the branch is deleted. `main` now contains everything the PR's head had; if the LIVE branch ref still
- * has commits `main` does not, something landed on it that this merge never absorbed. `ahead_by` from
- * `compare/main...<branch>` is that fact, asked of GitHub directly -- no local fetch of an arbitrary
- * contributor's branch required.
- *
- * @param {{ahead_by?: number, commits?: {sha: string, commit?: {message?: string}}[]} | null} compareResult
- * @returns {{count: number, commits: {sha: string, message: string}[]} | null} null means INCONCLUSIVE
- */
-export function orphanedCommitsFrom(compareResult: { ahead_by?: number; commits?: { sha: string; commit?: { message?: string; }; }[]; } | null): { count: number; commits: { sha: string; message: string; }[]; } | null {
-  if (!compareResult || typeof compareResult.ahead_by !== "number") return null;
-  return {
-    count: compareResult.ahead_by,
-    commits: (compareResult.commits ?? []).map((c) => (
-      { sha: c.sha, message: String(c.commit?.message ?? "").split("\n")[0] }
-    )),
-  };
-}
-
-/**
- * Never a silent no-op -- the record is the point, exactly like #201's disagreement log.
- * @param {string} path
- * @param {object} entry
- * @param {(path: string, data: string) => void} [append]
- */
-function appendJsonl(path: string, entry: object, append: (path: string, data: string) => void = appendFileSync) {
-  try {
-    append(path, `${JSON.stringify(entry)}\n`);
-  } catch (error) {
-    throw new Error(`could not write the orphaned-branch log at ${path}: `
-      + `${(error as Error).message}`, { cause: error });
-  }
 }
 
 export function orphanedBranchLogPath() {
@@ -259,50 +248,61 @@ function checkOrphansAfterMerge(pr: { number: number; headRefName: string; }, { 
 }
 
 /**
- * #1482: THE ENTRY POINT WITH ITS SEAMS INJECTED. `main` is this plus the unknown-flag refusal and `process.exitCode`,
- * so a test drives the path `--merge` runs -- the order of the writes and the code the process exits with.
- * @param {{ argv: string[] } & Partial<QueueIo>} args
- * @returns {number} one of `EXIT`
+ * Never a silent no-op -- the record is the point, exactly like #201's disagreement log.
+ * @param {string} path
+ * @param {object} entry
+ * @param {(path: string, data: string) => void} [append]
  */
-export function runMergeQueue({ argv, append = appendFileSync, logPath = orphanedBranchLogPath,
-  out = (text) => { process.stdout.write(text); }, err = (text) => { process.stderr.write(text); } }: { argv: string[]; } & Partial<QueueIo>): number {
-  const wanted = wantedPrNumber(argv);
-
-  let prs;
+function appendJsonl(path: string, entry: object, append: (path: string, data: string) => void = appendFileSync) {
   try {
-    prs = reads.openPullsForQueue();
+    append(path, `${JSON.stringify(entry)}\n`);
   } catch (error) {
-    err(`could not ask GitHub for the queue: ${(error as Error).message}\n`);
-    return EXIT.CANNOT_TELL;
+    throw new Error(`could not write the orphaned-branch log at ${path}: `
+      + `${(error as Error).message}`, { cause: error });
   }
-  if (prs.length === 0) {
-    err("INCONCLUSIVE: no open PRs. An empty queue and an unread one are different.\n");
-    return EXIT.CANNOT_TELL;
-  }
-
-  if (!wanted) {
-    for (const pr of prs) {
-      const why = refusalFor(pr);
-      out(`${why ? "HELD " : "READY"}  #${pr.number}  ${pr.headRefName}\n` + (why ? `        ${why}\n` : ""));
-    }
-    return EXIT.DONE;
-  }
-
-  const pr = prs.find((p: { number: number; }) => String(p.number) === wanted);
-  if (!pr) {
-    err(`#${wanted} is not an open PR. The queue is the open PRs; nothing else merges.\n`);
-    return EXIT.NOT_MERGEABLE;
-  }
-  const why = refusalFor(pr);
-  if (why) {
-    err(`REFUSING to merge #${pr.number}: ${why}\n`);
-    return EXIT.NOT_MERGEABLE;
-  }
-  return mergeAndCheckOrphans(pr, { append, logPath, out, err });
 }
 
-function main() {
-  // Guarded per #164: reads --merge; --json/--state go to gh.
-  refuseUnknownFlags(["--merge"], { entry: import.meta.url, command: "node packages/agent-org/src/merge-queue.ts" });
-  process.exitCode = runMergeQueue({ argv: process.argv });
+/**
+ * A BRANCH'S POST-MERGE COMMITS ARE INVISIBLE, AND THE EVIDENCE THAT WOULD CATCH IT CAN ITSELF VANISH (#152).
+ *
+ * Found recovering #123: commit `23a2a3e2` on `agent/ci-rebuild` added real test coverage, but it landed
+ * on that branch AFTER PR #109 had already merged an earlier point of it. Nobody decided against the
+ * commit; it fell down the gap between "this branch's PR merged" and "this branch stopped moving". The
+ * obvious after-the-fact check -- `git log origin/<branch> --not origin/main` -- caught nothing on a
+ * second run, because the branch ref had ALREADY moved (a force-push, a reset, or `--delete-branch`
+ * itself), erasing the exact evidence it needs. **The check is only useful run SOON after a merge, not as
+ * a standing audit of history.**
+ *
+ * So this checks at THE ONE POINT the evidence is guaranteed reachable: right after `gh pr merge`, before
+ * the branch is deleted. `main` now contains everything the PR's head had; if the LIVE branch ref still
+ * has commits `main` does not, something landed on it that this merge never absorbed. `ahead_by` from
+ * `compare/main...<branch>` is that fact, asked of GitHub directly -- no local fetch of an arbitrary
+ * contributor's branch required.
+ *
+ * @param {{ahead_by?: number, commits?: {sha: string, commit?: {message?: string}}[]} | null} compareResult
+ * @returns {{count: number, commits: {sha: string, message: string}[]} | null} null means INCONCLUSIVE
+ */
+export function orphanedCommitsFrom(compareResult: { ahead_by?: number; commits?: { sha: string; commit?: { message?: string; }; }[]; } | null): { count: number; commits: { sha: string; message: string; }[]; } | null {
+  if (!compareResult || typeof compareResult.ahead_by !== "number") return null;
+  return {
+    count: compareResult.ahead_by,
+    commits: (compareResult.commits ?? []).map((c) => (
+      { sha: c.sha, message: String(c.commit?.message ?? "").split("\n")[0] }
+    )),
+  };
+}
+
+/**
+ * Each lookup returns null on failure rather than an empty answer -- "could not ask" is not "found nothing".
+ * @template T
+ * @param {() => T} fn
+ * @returns {T | null}
+ */
+function lookup<T>(fn: () => T): T | null {
+  try {
+    return fn();
+  } catch (error) {
+    void error;
+    return null;
+  }
 }

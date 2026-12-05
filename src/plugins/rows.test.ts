@@ -33,7 +33,7 @@ const noRows = () => ({ ...createFakeCodeHost(), rows: undefined });
 
 const hostText = (providers: Record<string, unknown>): string => JSON.stringify({ tickets: { providers } });
 
-// --- 1. loaded by require --------------------------------------------------------------------------------------------------------------
+// --- 1. loaded by require
 
 test("the GitHub plugin's module graph can be required, because it has no top-level `await`, and its rows are the ones a delegate calls", () => {
   const module = createRequire(import.meta.url)(join(SRC, "..", "plugins", "github", "index.ts"));
@@ -56,7 +56,7 @@ test("a code host that is a fake, or a plugin of a contract major this agent-org
   assert.throws(() => loadCodeHostSync(null, {}, DEPS, broken), /the code host plugin github was refused/, "an entry that is not a plugin's module is refused too, and by name");
 });
 
-// --- 2. what row mode uses, in order ----------------------------------------------------------------------------------------------------
+// --- 2. what row mode uses, in order
 
 test("row mode uses the substituted code host, then the activated one, then the host file's, each once, and forgetting starts over", () => {
   forgetActivation();
@@ -74,7 +74,7 @@ test("row mode uses the substituted code host, then the activated one, then the 
   }
 });
 
-// --- 3. a code host with no rows ---------------------------------------------------------------------------------------------------------
+// --- 3. a code host with no rows
 
 test("a code host with no rows refuses a row-mode program by name, and the real one serves it", () => {
   forgetActivation();
@@ -88,7 +88,7 @@ test("a code host with no rows refuses a row-mode program by name, and the real 
   forgetActivation();
 });
 
-// --- 4 and 5. what a program loads ----------------------------------------------------------------------------------------------------------
+// --- 4 and 5. what a program loads
 
 const PROJECT_FILES = ["project-config.ts", "board-snapshot-scope.ts", "project-vocabulary.ts", "wait-condition.ts"];
 

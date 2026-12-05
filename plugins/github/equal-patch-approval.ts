@@ -18,27 +18,11 @@ type ReadReview = Readonly<{ state: string; login: string; body: string; commit:
 /** The states the door counts: the two it posts, and the dismissal that lapses an account's verdict. A COMMENTED review is none of them. */
 const COUNTED = new Set(["APPROVED", "CHANGES_REQUESTED", "DISMISSED"]);
 
-/** The commit a verdict's first line names (`at \`<sha>\`` or `of \`<sha>\``), the door's own pattern, or null when it names none. */
-function namedCommit(body: string): string | null {
-  const match = /(^|[^A-Za-z0-9_])(at|of)\s+`([0-9a-fA-F]{7,40})`/.exec(body.split("\n")[0]);
-  return match === null ? null : match[3];
-}
-
 /** Whether two spellings of a commit are one commit: a full sha and its abbreviation, either way round. Empty is never a match. */
 const sameCommit = (a: string, b: string): boolean => a !== "" && b !== "" && (a.toLowerCase().startsWith(b.toLowerCase()) || b.toLowerCase().startsWith(a.toLowerCase()));
 
 /** Whether a review's REST login is the `reviewer` account's: REST spells an app's account `name[bot]`, where GraphQL and the board spell it `name`. */
 const isAccount = (login: string, reviewer: string): boolean => login === reviewer || login === `${reviewer}[bot]`;
-
-/** The reviews of pull request `number` of `owner/repo`, every page, one compact JSON object per line. */
-async function reviewsOf(gh: AsyncGh, repository: string, number: number): Promise<ReadReview[]> {
-  const out = await gh(["api", `repos/${repository}/pulls/${number}/reviews?per_page=100`, "--paginate",
-    "--jq", ".[] | {state, login: (.user.login // \"-\"), body: (.body // \"\"), commit: (.commit_id // \"\"), url: (.html_url // \"\"), at: (.submitted_at // \"\")} | tojson"]);
-  return out.split("\n").filter((line) => line.trim() !== "").map((line) => {
-    const read = JSON.parse(line) as { state: string; login: string; body: string; commit: string; url: string; at: string };
-    return { ...read, commit: namedCommit(read.body) ?? read.commit, at: Date.parse(read.at) };
-  }).filter(({ state, at }) => COUNTED.has(state) && Number.isFinite(at));
-}
 
 /**
  * The APPROVED verdict of `reviewer` at a commit other than `head` with the head's patch, when it is that account's newest verdict at an equal patch; "none" when the account's newest counted review was DISMISSED, its newest verdict at an equal
@@ -74,6 +58,22 @@ export async function readEqualPatchApproval(url: string, head: string, reviewer
     void err; // a read that failed is "could not ask", and the board asks again on its next look
     return null;
   }
+}
+
+/** The reviews of pull request `number` of `owner/repo`, every page, one compact JSON object per line. */
+async function reviewsOf(gh: AsyncGh, repository: string, number: number): Promise<ReadReview[]> {
+  const out = await gh(["api", `repos/${repository}/pulls/${number}/reviews?per_page=100`, "--paginate",
+    "--jq", ".[] | {state, login: (.user.login // \"-\"), body: (.body // \"\"), commit: (.commit_id // \"\"), url: (.html_url // \"\"), at: (.submitted_at // \"\")} | tojson"]);
+  return out.split("\n").filter((line) => line.trim() !== "").map((line) => {
+    const read = JSON.parse(line) as { state: string; login: string; body: string; commit: string; url: string; at: string };
+    return { ...read, commit: namedCommit(read.body) ?? read.commit, at: Date.parse(read.at) };
+  }).filter(({ state, at }) => COUNTED.has(state) && Number.isFinite(at));
+}
+
+/** The commit a verdict's first line names (`at \`<sha>\`` or `of \`<sha>\``), the door's own pattern, or null when it names none. */
+function namedCommit(body: string): string | null {
+  const match = /(^|[^A-Za-z0-9_])(at|of)\s+`([0-9a-fA-F]{7,40})`/.exec(body.split("\n")[0]);
+  return match === null ? null : match[3];
 }
 
 /** How long `git patch-id` may run on one diff: the same cut a `gh` call has. */

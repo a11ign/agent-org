@@ -70,42 +70,11 @@ export class UnreadableSource extends Error {}
 /** The first line of an error, for a message. PURE. */
 export const firstLine = (err: unknown): string => String((err as Error)?.message ?? err).split("\n")[0];
 
-/** The markdown files of a folder, by name; none when the folder is not there. Throws {@link UnreadableSource} when it is there and cannot be listed. */
-function markdownIn(dir: string): readonly string[] {
-  if (!existsSync(dir)) return [];
-  try {
-    return readdirSync(dir).filter((name) => name.endsWith(".md")).sort().map((name) => join(dir, name));
-  } catch (err) {
-    throw new UnreadableSource(`${dir} could not be listed (${firstLine(err)})`);
-  }
-}
-
-/** The text of a file. Throws {@link UnreadableSource} when it cannot be read. */
-function textOf(path: string): string {
-  try {
-    return readFileSync(path, "utf8");
-  } catch (err) {
-    throw new UnreadableSource(`${path} could not be read (${firstLine(err)})`);
-  }
-}
-
 /**
  * What {@link sourcesFor} reads from: the run, its parent ticket when it has one, the ticket's directory (its attachments, and the parent's under `parent/`), the run's folder (its worktrees, by the names in `entry.repos`),
  * and the other runs on the board.
  */
 export type SourceReads = Readonly<{ entry: Entry; parent: Readonly<{ key: string; description: string; url: string }> | null; ticketDir: string; folder: string; others: readonly Entry[] }>;
-
-/** The sources kept, in order, while their texts add up to no more than {@link SOURCES_CHARS}. PURE. */
-function withinBudget(sources: readonly Source[]): readonly Source[] {
-  const kept: Source[] = [];
-  let spent = 0;
-  for (const source of sources) {
-    spent += source.text.length;
-    if (spent > SOURCES_CHARS) break;
-    kept.push(source);
-  }
-  return kept;
-}
 
 /**
  * The sources the model is given, in the order it should trust them: the ticket, its parent, the files attached to each (the plan among them), the docs of each repository the run made a worktree in, and the Decisions
@@ -132,6 +101,37 @@ export function sourcesFor({ entry, parent, ticketDir, folder, others }: SourceR
   return withinBudget(all.filter(({ text }) => text.trim() !== "").map((source) => ({ ...source, text: cut(source.text, SOURCE_CHARS) })));
 }
 
+/** The sources kept, in order, while their texts add up to no more than {@link SOURCES_CHARS}. PURE. */
+function withinBudget(sources: readonly Source[]): readonly Source[] {
+  const kept: Source[] = [];
+  let spent = 0;
+  for (const source of sources) {
+    spent += source.text.length;
+    if (spent > SOURCES_CHARS) break;
+    kept.push(source);
+  }
+  return kept;
+}
+
+/** The text of a file. Throws {@link UnreadableSource} when it cannot be read. */
+function textOf(path: string): string {
+  try {
+    return readFileSync(path, "utf8");
+  } catch (err) {
+    throw new UnreadableSource(`${path} could not be read (${firstLine(err)})`);
+  }
+}
+
+/** The markdown files of a folder, by name; none when the folder is not there. Throws {@link UnreadableSource} when it is there and cannot be listed. */
+function markdownIn(dir: string): readonly string[] {
+  if (!existsSync(dir)) return [];
+  try {
+    return readdirSync(dir).filter((name) => name.endsWith(".md")).sort().map((name) => join(dir, name));
+  } catch (err) {
+    throw new UnreadableSource(`${dir} could not be listed (${firstLine(err)})`);
+  }
+}
+
 /** The prompt: the question, every source under its label, and the one JSON object the model answers with. PURE. */
 export function answerPrompt(question: string, sources: readonly Source[]): string {
   const quoted = sources.map(({ label, text }) => `<source label="${label}">\n${text}\n</source>`).join("\n\n");
@@ -144,27 +144,6 @@ export function answerPrompt(question: string, sources: readonly Source[]): stri
     "",
     quoted,
   ].join("\n");
-}
-
-/** The JSON object in a reply: the reply itself, or the first `{` to the last `}`, which drops a fence or a sentence around it. Null when there is none. PURE. */
-export function objectIn(text: string): unknown {
-  const from = text.indexOf("{");
-  const to = text.lastIndexOf("}");
-  if (from === -1 || to < from) return null;
-  try {
-    return JSON.parse(text.slice(from, to + 1));
-  } catch {
-    return null;
-  }
-}
-
-/** The reply read, or null when it is not the object the prompt asks for: a non-empty answer, a confidence from 0 to 1, and a list of labels. PURE. */
-export function replyOf(text: string): Reply | null {
-  const read = objectIn(text) as { answer?: unknown; confidence?: unknown; sources?: unknown } | null;
-  if (read === null || typeof read !== "object") return null;
-  const { answer, confidence, sources } = read;
-  if (!isAnswerText(answer) || !isConfidence(confidence) || !isLabelList(sources)) return null;
-  return { answer: answer.trim(), confidence, sources };
 }
 
 /** Whether a reply's answer is text with something in it. PURE. */
@@ -189,18 +168,29 @@ export function decide(text: string, sources: readonly Source[], threshold: numb
   return { answered: { answer: reply.answer, confidence: reply.confidence, sources: cited } };
 }
 
-/** A confidence from 0 to 1 as a whole percentage, such as `95%`. PURE. */
-export const percent = (confidence: number): string => `${Math.round(confidence * 100)}%`;
+/** The reply read, or null when it is not the object the prompt asks for: a non-empty answer, a confidence from 0 to 1, and a list of labels. PURE. */
+export function replyOf(text: string): Reply | null {
+  const read = objectIn(text) as { answer?: unknown; confidence?: unknown; sources?: unknown } | null;
+  if (read === null || typeof read !== "object") return null;
+  const { answer, confidence, sources } = read;
+  if (!isAnswerText(answer) || !isConfidence(confidence) || !isLabelList(sources)) return null;
+  return { answer: answer.trim(), confidence, sources };
+}
 
-/** The result text of a `claude -p --output-format json` run, or the output as it is when it is not that. PURE. */
-export function resultOf(stdout: string): string {
+/** The JSON object in a reply: the reply itself, or the first `{` to the last `}`, which drops a fence or a sentence around it. Null when there is none. PURE. */
+export function objectIn(text: string): unknown {
+  const from = text.indexOf("{");
+  const to = text.lastIndexOf("}");
+  if (from === -1 || to < from) return null;
   try {
-    const read = JSON.parse(stdout.trim().split("\n").pop() ?? "") as { result?: unknown };
-    return typeof read?.result === "string" ? read.result : stdout;
+    return JSON.parse(text.slice(from, to + 1));
   } catch {
-    return stdout;
+    return null;
   }
 }
+
+/** A confidence from 0 to 1 as a whole percentage, such as `95%`. PURE. */
+export const percent = (confidence: number): string => `${Math.round(confidence * 100)}%`;
 
 /**
  * Ask the model through the `claude` command: headless, with no tools and no MCP server, in an empty folder of its own so no project's settings or hooks apply, the prompt on its stdin. Throws when it fails or runs past
@@ -212,6 +202,16 @@ export const askClaude: Answerer = (prompt, model) => new Promise((resolve, reje
     (err, stdout) => (err === null ? resolve(resultOf(stdout)) : reject(err)));
   child.stdin?.end(prompt);
 });
+
+/** The result text of a `claude -p --output-format json` run, or the output as it is when it is not that. PURE. */
+export function resultOf(stdout: string): string {
+  try {
+    const read = JSON.parse(stdout.trim().split("\n").pop() ?? "") as { result?: unknown };
+    return typeof read?.result === "string" ? read.result : stdout;
+  } catch {
+    return stdout;
+  }
+}
 
 /** The message the run is sent: the question, the automatic answer with its sources, and what to do with it. PURE. */
 export function messageOf(question: string, { answer, confidence, sources }: Omit<AutoAnswer, "question" | "at">): string {

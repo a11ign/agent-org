@@ -32,36 +32,32 @@ export const TRANSCRIPT_TAIL_BYTES = 64 * 1024;
 /** What leads the message on a pane line: the reply glyph Claude Code draws (`⎿`) and the spaces around it, a no-break space among them (captured 2026-10-14). */
 const PANE_LEAD = /^[\s ⎿]+/u;
 
+/** A spent allowance as one session said it: the message, and when the allowance returns. */
+export type SpentAllowance = Readonly<{ text: string; until: number; }>;
+
+/**
+ * The allowance message a pane shows on a line of its own, or `null`. A pane has no time, so the reset is fixed from `seenAt`, the moment the pane was read:
+ * the message is on screen then, so it was written no later. PURE.
+ */
+export function spentOnPane(pane: string, seenAt: number): SpentAllowance | null {
+  const line = pane.split("\n").find(isLimitMessage);
+  return line === undefined ? null : spentIn({ text: line.replace(PANE_LEAD, ""), at: seenAt });
+}
+
 /** Whether `text` is the allowance message, as the whole of the session's reply or of one pane line. PURE. */
 export function isLimitMessage(text: string): boolean {
   return LIMIT_MESSAGE.test(String(text).replace(PANE_LEAD, "").trim());
 }
 
 /**
- * A zone's offset from UTC at an instant. `Intl` is the tz database the host already has; nothing here carries one.
- *   @returns milliseconds
+ * The allowance a session's reply says is spent, or `null` when the reply is not the message. A message whose reset cannot be read holds
+ * {@link LIMIT_UNREADABLE_HOLD_MS} from when it was said. PURE.
+ * @param said the session's last reply as an assistant, with when it was written
  */
-function zoneOffsetMs(instant: number, timeZone: string): number {
-  const parts = Object.fromEntries(new Intl.DateTimeFormat("en-US", { timeZone, hourCycle: "h23", year: "numeric",
-    month: "numeric", day: "numeric", hour: "numeric", minute: "numeric", second: "numeric" })
-    .formatToParts(new Date(instant)).map((part) => [part.type, part.value]));
-  const wall = Date.UTC(+parts.year, +parts.month - 1, +parts.day, +parts.hour, +parts.minute, +parts.second);
-  return wall - Math.floor(instant / 1000) * 1000;
-}
-
-/**
- * The instant a wall-clock time falls on in a zone. `day` may overflow (`Date.UTC` carries it), and the offset is read
- * a second time at the first answer, so a time either side of a clock change lands on the right side.
- * @param wall `month` is 0-based
- */
-function zonedInstant({ year, month, day, hour, minute }: { year: number; month: number; day: number; hour: number; minute: number; }, timeZone: string): number {
-  const asUtc = Date.UTC(year, month, day, hour, minute);
-  return asUtc - zoneOffsetMs(asUtc - zoneOffsetMs(asUtc, timeZone), timeZone);
-}
-
-function dateInZone(instant: number, timeZone: string): { year: number; month: number; day: number; } {
-  const shifted = new Date(instant + zoneOffsetMs(instant, timeZone));
-  return { year: shifted.getUTCFullYear(), month: shifted.getUTCMonth(), day: shifted.getUTCDate() };
+export function spentIn(said: Readonly<{ text: string; at: number; }>): SpentAllowance | null {
+  const text = said.text.trim();
+  if (!isLimitMessage(text)) return null;
+  return { text, until: limitResetAt(text, said.at) ?? (said.at + LIMIT_UNREADABLE_HOLD_MS) };
 }
 
 /**
@@ -95,27 +91,45 @@ export function limitResetAt(text: string, writtenAt: number): number | null {
   }
 }
 
-/** A spent allowance as one session said it: the message, and when the allowance returns. */
-export type SpentAllowance = Readonly<{ text: string; until: number; }>;
-
-/**
- * The allowance a session's reply says is spent, or `null` when the reply is not the message. A message whose reset cannot be read holds
- * {@link LIMIT_UNREADABLE_HOLD_MS} from when it was said. PURE.
- * @param said the session's last reply as an assistant, with when it was written
- */
-export function spentIn(said: Readonly<{ text: string; at: number; }>): SpentAllowance | null {
-  const text = said.text.trim();
-  if (!isLimitMessage(text)) return null;
-  return { text, until: limitResetAt(text, said.at) ?? (said.at + LIMIT_UNREADABLE_HOLD_MS) };
+function dateInZone(instant: number, timeZone: string): { year: number; month: number; day: number; } {
+  const shifted = new Date(instant + zoneOffsetMs(instant, timeZone));
+  return { year: shifted.getUTCFullYear(), month: shifted.getUTCMonth(), day: shifted.getUTCDate() };
 }
 
 /**
- * The allowance message a pane shows on a line of its own, or `null`. A pane has no time, so the reset is fixed from `seenAt`, the moment the pane was read:
- * the message is on screen then, so it was written no later. PURE.
+ * A zone's offset from UTC at an instant. `Intl` is the tz database the host already has; nothing here carries one.
+ *   @returns milliseconds
  */
-export function spentOnPane(pane: string, seenAt: number): SpentAllowance | null {
-  const line = pane.split("\n").find(isLimitMessage);
-  return line === undefined ? null : spentIn({ text: line.replace(PANE_LEAD, ""), at: seenAt });
+function zoneOffsetMs(instant: number, timeZone: string): number {
+  const parts = Object.fromEntries(new Intl.DateTimeFormat("en-US", { timeZone, hourCycle: "h23", year: "numeric",
+    month: "numeric", day: "numeric", hour: "numeric", minute: "numeric", second: "numeric" })
+    .formatToParts(new Date(instant)).map((part) => [part.type, part.value]));
+  const wall = Date.UTC(+parts.year, +parts.month - 1, +parts.day, +parts.hour, +parts.minute, +parts.second);
+  return wall - Math.floor(instant / 1000) * 1000;
+}
+
+/**
+ * The instant a wall-clock time falls on in a zone. `day` may overflow (`Date.UTC` carries it), and the offset is read
+ * a second time at the first answer, so a time either side of a clock change lands on the right side.
+ * @param wall `month` is 0-based
+ */
+function zonedInstant({ year, month, day, hour, minute }: { year: number; month: number; day: number; hour: number; minute: number; }, timeZone: string): number {
+  const asUtc = Date.UTC(year, month, day, hour, minute);
+  return asUtc - zoneOffsetMs(asUtc - zoneOffsetMs(asUtc, timeZone), timeZone);
+}
+
+/** The last thing said in a transcript, read from its last {@link TRANSCRIPT_TAIL_BYTES}. */
+export function lastSaidIn(path: string): { role: string; text: string; at: number; } | null {
+  const fd = openSync(path, "r");
+  try {
+    const size = fstatSync(fd).size;
+    const length = Math.min(size, TRANSCRIPT_TAIL_BYTES);
+    const buffer = Buffer.alloc(length);
+    readSync(fd, buffer, 0, length, size - length);
+    return lastSaidInTail(buffer.toString("utf8"));
+  } finally {
+    closeSync(fd);
+  }
 }
 
 /**
@@ -133,18 +147,4 @@ export function lastSaidInTail(tail: string): { role: string; text: string; at: 
     return { role: entry.type, text, at: Date.parse(entry.timestamp) };
   }
   return null;
-}
-
-/** The last thing said in a transcript, read from its last {@link TRANSCRIPT_TAIL_BYTES}. */
-export function lastSaidIn(path: string): { role: string; text: string; at: number; } | null {
-  const fd = openSync(path, "r");
-  try {
-    const size = fstatSync(fd).size;
-    const length = Math.min(size, TRANSCRIPT_TAIL_BYTES);
-    const buffer = Buffer.alloc(length);
-    readSync(fd, buffer, 0, length, size - length);
-    return lastSaidInTail(buffer.toString("utf8"));
-  } finally {
-    closeSync(fd);
-  }
 }

@@ -42,12 +42,6 @@ const isHome = (world: FakeRowsWorld, repo: string | undefined): boolean => [und
 const findRow = (world: FakeRowsWorld, repo: string | undefined, number: number): FakeRow | null =>
   (isHome(world, repo) ? world.rows.get(number) : world.foreignRows.get(`${repo}#${number}`)) ?? null;
 
-function rowIn(world: FakeRowsWorld, repo: string | undefined, number: number): FakeRow {
-  const row = findRow(world, repo, number);
-  if (row === null) throw new Error(`the fake holds no row ${repo ?? world.repo}#${number}`);
-  return row;
-}
-
 const iso = (world: FakeRowsWorld): string => new Date(world.now()).toISOString();
 
 const declaredOf = (world: FakeRowsWorld, row: FakeRow): DeclaredRow =>
@@ -62,34 +56,7 @@ const pullOf = (world: FakeRowsWorld, number: number | string) => {
   return pull;
 };
 
-/** The rows a pull request resolves as closing, each as the world holds it (the row the pull request's `closes` entry names, else that entry's own labels, open). */
-function closingRowsOf(world: FakeRowsWorld, number: number | string) {
-  const pull = pullOf(world, number);
-  return (pull.merged ? pull.closes ?? [] : []).map((entry) => {
-    const held = findRow(world, entry.repo, entry.number);
-    const row = held ?? { number: entry.number, title: entry.title ?? "", body: "", state: "OPEN" as const, labels: entry.labels, milestone: null } as unknown as FakeRow;
-    return { entry, row };
-  });
-}
-
-/** The world's next page of closed rows on the board: a seeded one in order, else every closed boarded row on one page. */
-function closedPage(world: FakeRowsWorld, after: string | null): ClosedRowPage {
-  const closing = world.tail.closing;
-  closing.pagesRead.push(after);
-  world.calls.push(`closedRowPageOf ${after ?? "(first)"}`);
-  if (closing.closedRowPages === null) return { numbers: [...world.rows.values()].filter((row) => row.state === "CLOSED" && row.onBoard).map((row) => row.number), hasNextPage: false, endCursor: null };
-  const page = closing.closedRowPages[closing.pagesRead.length - 1];
-  if (page === undefined) throw new Error("the fake holds no further page of closed rows");
-  if (page instanceof Error) throw page;
-  return page;
-}
-
-function mergedPull(world: FakeRowsWorld, number: number | string) {
-  const pull = pullOf(world, number);
-  const closing = world.tail.closing;
-  return { merged: pull.merged, baseRefName: closing.baseRefNames.get(pull.number) ?? pull.baseRefName ?? "main", mergedAt: pull.mergedAt, headRefName: pull.headRefName || null, body: pull.body,
-    mergeSha: closing.mergeShas.get(pull.number) ?? null };
-}
+export const closingOperations = (world: FakeRowsWorld): Pick<CodeHostRows, keyof RowsClosing> => ({ ...closingReads(world), ...closingWrites(world) });
 
 /** The writes: a close, a row filed, an edge made. */
 function closingWrites(world: FakeRowsWorld): Pick<CodeHostRows, "closeCompletedRow" | "fileRowInMilestone" | "addBlockedByEdge" | "addSubIssueTo"> {
@@ -119,6 +86,12 @@ function closingWrites(world: FakeRowsWorld): Pick<CodeHostRows, "closeCompleted
       world.tail.closing.subIssues.push([parent, child]);
     },
   };
+}
+
+function rowIn(world: FakeRowsWorld, repo: string | undefined, number: number): FakeRow {
+  const row = findRow(world, repo, number);
+  if (row === null) throw new Error(`the fake holds no row ${repo ?? world.repo}#${number}`);
+  return row;
 }
 
 /** The reads of a row, of a merged pull request's closing references and of the claim checks. */
@@ -178,4 +151,31 @@ function closingReads(world: FakeRowsWorld): Omit<Pick<CodeHostRows, keyof RowsC
   };
 }
 
-export const closingOperations = (world: FakeRowsWorld): Pick<CodeHostRows, keyof RowsClosing> => ({ ...closingReads(world), ...closingWrites(world) });
+/** The rows a pull request resolves as closing, each as the world holds it (the row the pull request's `closes` entry names, else that entry's own labels, open). */
+function closingRowsOf(world: FakeRowsWorld, number: number | string) {
+  const pull = pullOf(world, number);
+  return (pull.merged ? pull.closes ?? [] : []).map((entry) => {
+    const held = findRow(world, entry.repo, entry.number);
+    const row = held ?? { number: entry.number, title: entry.title ?? "", body: "", state: "OPEN" as const, labels: entry.labels, milestone: null } as unknown as FakeRow;
+    return { entry, row };
+  });
+}
+
+/** The world's next page of closed rows on the board: a seeded one in order, else every closed boarded row on one page. */
+function closedPage(world: FakeRowsWorld, after: string | null): ClosedRowPage {
+  const closing = world.tail.closing;
+  closing.pagesRead.push(after);
+  world.calls.push(`closedRowPageOf ${after ?? "(first)"}`);
+  if (closing.closedRowPages === null) return { numbers: [...world.rows.values()].filter((row) => row.state === "CLOSED" && row.onBoard).map((row) => row.number), hasNextPage: false, endCursor: null };
+  const page = closing.closedRowPages[closing.pagesRead.length - 1];
+  if (page === undefined) throw new Error("the fake holds no further page of closed rows");
+  if (page instanceof Error) throw page;
+  return page;
+}
+
+function mergedPull(world: FakeRowsWorld, number: number | string) {
+  const pull = pullOf(world, number);
+  const closing = world.tail.closing;
+  return { merged: pull.merged, baseRefName: closing.baseRefNames.get(pull.number) ?? pull.baseRefName ?? "main", mergedAt: pull.mergedAt, headRefName: pull.headRefName || null, body: pull.body,
+    mergeSha: closing.mergeShas.get(pull.number) ?? null };
+}

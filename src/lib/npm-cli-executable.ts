@@ -42,6 +42,37 @@ import { existsSync, realpathSync } from "node:fs";
 import { join, dirname, delimiter } from "node:path";
 
 /**
+ * The full `execFileSync`/`spawnSync`/`spawn` argv for running `npx <args>`/`npm <args>` WITHOUT spawning
+ * either binary at all: `process.execPath` as the command, npm's own resolved CLI script as the first
+ * argument, then the caller's original arguments unchanged -- exactly what the `npx`/`npm` executables do
+ * internally, one layer removed. There is no `.cmd`, no `.bat`, no shell, and therefore nothing for
+ * CVE-2024-27980 to refuse, on any platform.
+ * @param {"npx" | "npm"} name
+ * @param {string[]} args
+ * @returns {{ command: string, args: string[] }}
+ */
+export function npmCliInvocation(name: "npx" | "npm", args: string[]): { command: string; args: string[]; } {
+  return { command: process.execPath, args: [resolveNpmCliScript(name), ...args] };
+}
+
+/**
+ * Resolves npm's own CLI script to a real, existing path. Throws NAMING EVERY CANDIDATE TRIED -- "npm's
+ * CLI was not found" sends nobody anywhere; this repo's own rule is that a guard which stops a job and
+ * explains nothing gets bypassed.
+ * @param {"npx" | "npm"} name
+ * @returns {string}
+ */
+export function resolveNpmCliScript(name: "npx" | "npm"): string {
+  const candidates = npmCliScriptCandidates(name);
+  const found = candidates.find((path) => existsSync(path));
+  if (!found) {
+    throw new Error(`could not find npm's own ${cliScriptName(name)} beside this Node install -- tried:\n`
+      + candidates.map((path) => `  ${path}`).join("\n"));
+  }
+  return found;
+}
+
+/**
  * @param {"npx" | "npm"} name
  * @returns {string}
  */
@@ -86,37 +117,6 @@ function pathDerivedCandidate(name: "npx" | "npm", script: string): string | nul
     return real.endsWith(script) ? real : join(dirname(real), script);
   }
   return null;
-}
-
-/**
- * Resolves npm's own CLI script to a real, existing path. Throws NAMING EVERY CANDIDATE TRIED -- "npm's
- * CLI was not found" sends nobody anywhere; this repo's own rule is that a guard which stops a job and
- * explains nothing gets bypassed.
- * @param {"npx" | "npm"} name
- * @returns {string}
- */
-export function resolveNpmCliScript(name: "npx" | "npm"): string {
-  const candidates = npmCliScriptCandidates(name);
-  const found = candidates.find((path) => existsSync(path));
-  if (!found) {
-    throw new Error(`could not find npm's own ${cliScriptName(name)} beside this Node install -- tried:\n`
-      + candidates.map((path) => `  ${path}`).join("\n"));
-  }
-  return found;
-}
-
-/**
- * The full `execFileSync`/`spawnSync`/`spawn` argv for running `npx <args>`/`npm <args>` WITHOUT spawning
- * either binary at all: `process.execPath` as the command, npm's own resolved CLI script as the first
- * argument, then the caller's original arguments unchanged -- exactly what the `npx`/`npm` executables do
- * internally, one layer removed. There is no `.cmd`, no `.bat`, no shell, and therefore nothing for
- * CVE-2024-27980 to refuse, on any platform.
- * @param {"npx" | "npm"} name
- * @param {string[]} args
- * @returns {{ command: string, args: string[] }}
- */
-export function npmCliInvocation(name: "npx" | "npm", args: string[]): { command: string; args: string[]; } {
-  return { command: process.execPath, args: [resolveNpmCliScript(name), ...args] };
 }
 
 /**

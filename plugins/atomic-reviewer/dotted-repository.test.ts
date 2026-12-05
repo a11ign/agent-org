@@ -19,30 +19,6 @@ const PAGES = "a11ign.github.io";
 const PAGES_URL = `https://github.com/${OWNER}/${PAGES}/pull/3`;
 const PAGES_LABEL = "reviewer-a11ign-github-io-3";
 
-/** A code host that holds the pull request of each of `names` ready, green and inside the org, at head `h1`, and keeps the head's review claims. */
-function hostWithPulls(names: string[]): CodeHost {
-  const host = createFakeCodeHost("worker-bot");
-  for (const name of names) host.seedPull(`${OWNER}/${name}`, 3, { head: "h1", state: "open", trust: "inside", settled: true, reviews: [] });
-  const entries: { id: number; description: string; created: number }[] = [];
-  return {
-    ...host,
-    readReviewClaims: async () => ({ entries }),
-    writeReviewClaim: async ({ description }) => { entries.push({ id: entries.length + 1, description, created: Date.now() }); return null; },
-  };
-}
-
-/** A herdr that opens workspaces and starts agents, and lists each label of `listed` as an idle workspace. */
-function herdr(listed: string[] = []) {
-  const calls: string[][] = [];
-  const run = (args: string[]) => {
-    calls.push(args);
-    if (args.includes("create")) return JSON.stringify({ result: { root_pane: { pane_id: "w1:p1" }, workspace: { workspace_id: "w1" } } });
-    if (args.includes("workspace") && args.includes("list")) return JSON.stringify({ result: { workspaces: listed.map((label) => ({ label, workspace_id: "w1", agent_status: "idle" })) } });
-    return JSON.stringify({ type: "ok" });
-  };
-  return { run, calls };
-}
-
 /** A port over `clones`, which records the checkouts it makes, the removals and the reviewers it spawns, and holds a head for each of `heads`. */
 function portOver(clones: Record<string, string>, { listed = [], heads = [] }: { listed?: string[]; heads?: string[] } = {}) {
   const herd = herdr(listed);
@@ -59,6 +35,30 @@ function portOver(clones: Record<string, string>, { listed = [], heads = [] }: {
     spawn: async (order, _agents, options) => { spawned.push(options.env as Record<string, string>); return { label: order.session, workspace: "w1", profile: { kind: "codex", model: "m", effort: "e" } }; },
   });
   return { port, herd, checkouts, removed, spawned };
+}
+
+/** A herdr that opens workspaces and starts agents, and lists each label of `listed` as an idle workspace. */
+function herdr(listed: string[] = []) {
+  const calls: string[][] = [];
+  const run = (args: string[]) => {
+    calls.push(args);
+    if (args.includes("create")) return JSON.stringify({ result: { root_pane: { pane_id: "w1:p1" }, workspace: { workspace_id: "w1" } } });
+    if (args.includes("workspace") && args.includes("list")) return JSON.stringify({ result: { workspaces: listed.map((label) => ({ label, workspace_id: "w1", agent_status: "idle" })) } });
+    return JSON.stringify({ type: "ok" });
+  };
+  return { run, calls };
+}
+
+/** A code host that holds the pull request of each of `names` ready, green and inside the org, at head `h1`, and keeps the head's review claims. */
+function hostWithPulls(names: string[]): CodeHost {
+  const host = createFakeCodeHost("worker-bot");
+  for (const name of names) host.seedPull(`${OWNER}/${name}`, 3, { head: "h1", state: "open", trust: "inside", settled: true, reviews: [] });
+  const entries: { id: number; description: string; created: number }[] = [];
+  return {
+    ...host,
+    readReviewClaims: async () => ({ entries }),
+    writeReviewClaim: async ({ description }) => { entries.push({ id: entries.length + 1, description, created: Date.now() }); return null; },
+  };
 }
 
 test("A11-259: a pull request of a11ign.github.io is reviewed: its seat is reviewer-a11ign-github-io-3, in its clone, posting to the repository by its real name", async () => {

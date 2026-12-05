@@ -125,169 +125,26 @@ const SHELL_DIRECTORIES = ["host", "src", "plugins"] as const;
 /** A first line that names a shell: `#!/bin/sh`, `#!/usr/bin/env bash`. */
 const SHELL_SHEBANG = /^#!.*\b(?:ba|z|da)?sh\b/;
 
-/** The files under the directories `root` has among `directories`, as paths from `root` with forward slashes, that `wanted` accepts, sorted so the output does not depend on the directory order. */
-function filesUnder(root: string, directories: readonly string[], wanted: (path: string, name: string) => boolean): string[] {
-  const found: string[] = [];
-  const walk = (directory: string): void => {
-    for (const entry of readdirSync(directory, { withFileTypes: true })) {
-      const path = join(directory, entry.name);
-      if (entry.isDirectory()) {
-        if (!SKIPPED_DIRECTORIES.has(entry.name)) walk(path);
-      } else if (wanted(path, entry.name)) {
-        found.push(relative(root, path).split(sep).join("/"));
-      }
-    }
-  };
-  for (const directory of directories) if (existsSync(join(root, directory))) walk(join(root, directory));
-  return found.sort();
-}
-
-/** Every non-test source file under `root`'s `src/`, `scripts/` and `plugins/`, as paths from `root` with forward slashes, sorted so the output does not depend on the directory order. */
-export function sourceFiles(root: string): string[] {
-  return filesUnder(root, SOURCE_DIRECTORIES, (_path, name) => SOURCE_FILE.test(name) && !TEST_FILE.test(name));
-}
-
-/** Whether the file at `path` is a shell script: a `.sh` file, or one whose first line is a shell's shebang. */
-function isShellScript(path: string, name: string): boolean {
-  if (name.endsWith(".sh")) return true;
-  if (name.includes(".")) return false;
-  const [first = ""] = readFileSync(path, "utf8").split("\n", 1);
-  return SHELL_SHEBANG.test(first);
-}
-
-/** Every shell script under `root`'s `host/`, `src/` and `plugins/`, as paths from `root` with forward slashes, sorted. */
-export function shellFiles(root: string): string[] {
-  return filesUnder(root, SHELL_DIRECTORIES, isShellScript);
-}
-
-/** A shell script's entry: how many times it runs `gh` as a command word, by basename (`/usr/bin/gh` counts, `gh-real` does not). */
-function shellEntry(root: string, file: string): FileEntry {
-  const spawns = shellCommandWords(readFileSync(join(root, file), "utf8")).filter((word) => basename(word.replace(/^['"]|['"]$/g, "")) === GH_COMMAND).length;
-  return { spawns, calls: {}, labels: [], parsesCloses: false };
-}
-
-function parse(root: string, file: string): ts.SourceFile {
-  return ts.createSourceFile(file, readFileSync(join(root, file), "utf8"), ts.ScriptTarget.Latest, true);
-}
-
 const isString = (node: ts.Node): node is ts.StringLiteral | ts.NoSubstitutionTemplateLiteral =>
   ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node);
-
-/** `gh <command> <subcommand>` for an array literal that is one, else null. */
-function shapeOf(array: ts.ArrayLiteralExpression): string | null {
-  const [first, second] = array.elements;
-  if (first === undefined || !isString(first)) return null;
-  if (first.text === "api") {
-    const early = array.elements.slice(1, 4);
-    return early.some((element) => isString(element) && element.text === "graphql") ? "api graphql" : "api rest";
-  }
-  const known = SUBCOMMANDS[first.text];
-  const isUnlistedCall = known === undefined || second === undefined || !isString(second) || !known.includes(second.text);
-  if (isUnlistedCall) return null;
-  return `${first.text} ${second.text}`;
-}
-
-/** The label names this array names through a label flag, as literals; the `=` spelling in one element or the value in the next. */
-function flaggedLabels(array: ts.ArrayLiteralExpression): string[] {
-  const out: string[] = [];
-  const elements = array.elements;
-  elements.forEach((element, index) => {
-    if (!isString(element)) return;
-    const flag = LABEL_FLAG.exec(element.text);
-    if (flag === null) return;
-    if (flag[1] !== undefined) {
-      if (flag[1] !== "") out.push(flag[1]);
-      return;
-    }
-    const value = elements[index + 1];
-    const isPositional = value !== undefined && isString(value) && value.text !== "" && !value.text.startsWith("-");
-    if (isPositional) out.push(value.text);
-  });
-  return out;
-}
-
-/** The first argument is the literal command `gh`: a spawn, however the callee is spelled (`execFileSync`, `spawnSync`, `run`, `guardedRunner`). */
-function spawnsGh(call: ts.CallExpression): boolean {
-  const [first] = call.arguments;
-  return first !== undefined && isString(first) && first.text === GH_COMMAND;
-}
 
 /** A regular expression literal, or the source of a `RegExp`, that names `Closes`; and `project-vocabulary.ts`'s name for the field the declaration reads. */
 const NAMES_CLOSES = /\bcloses?\b|clos\(es\)/i;
 const CLOSES_FIELD = "CLOSES_FIELD";
 
-function readFile(root: string, file: string): FileEntry {
-  const source = parse(root, file);
-  const entry: FileEntry = { spawns: 0, calls: {}, labels: [], parsesCloses: false };
-  const labels = new Set<string>();
-  const visit = (node: ts.Node): void => {
-    if (ts.isCallExpression(node)) {
-      if (spawnsGh(node)) entry.spawns += 1;
-      const callee = node.expression;
-      if (ts.isIdentifier(callee) && callee.text === "RegExp") {
-        const [pattern] = node.arguments;
-        if (pattern !== undefined && NAMES_CLOSES.test(pattern.getText(source))) entry.parsesCloses = true;
-      }
-    } else if (ts.isNewExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === "RegExp") {
-      const [pattern] = node.arguments ?? [];
-      if (pattern !== undefined && NAMES_CLOSES.test(pattern.getText(source))) entry.parsesCloses = true;
-    } else if (ts.isArrayLiteralExpression(node)) {
-      const shape = shapeOf(node);
-      if (shape !== null) entry.calls[shape] = (entry.calls[shape] ?? 0) + 1;
-      for (const name of flaggedLabels(node)) labels.add(name);
-    } else if (ts.isRegularExpressionLiteral(node)) {
-      if (NAMES_CLOSES.test(node.text)) entry.parsesCloses = true;
-    } else if (ts.isIdentifier(node)) {
-      if (LABEL_CONSTANT.test(node.text)) labels.add(`$${node.text}`);
-      if (node.text === CLOSES_FIELD) entry.parsesCloses = true;
-    }
-    ts.forEachChild(node, visit);
-  };
-  visit(source);
-  entry.labels = [...labels].sort();
-  entry.calls = Object.fromEntries(Object.entries(entry.calls).sort(([a], [b]) => a.localeCompare(b)));
-  return entry;
-}
-
 /** A file makes `gh` calls when a spawn site names `gh`, or when it holds a shape: a runner injected from another file does the spawning there. */
 const makesGhCalls = (entry: FileEntry): boolean => entry.spawns > 0 || Object.keys(entry.calls).length > 0;
 
-/**
- * The causes `src/cause-declaration.ts` declares, by name and group, read off its `declareCause("name", GROUPS.X, ...)` calls rather than by importing
- * it: that module reads `.agent-org/project.json` and loads a plugin when it is evaluated, which a scan must not do. A declaration carries no event
- * field, so the lookup is the files that name the cause.
- */
-function declaredCauses(root: string): { cause: string; group: string }[] {
-  let source: ts.SourceFile;
-  try {
-    source = parse(root, "src/cause-declaration.ts");
-  } catch {
-    return [];
-  }
-  const found: { cause: string; group: string }[] = [];
-  const visit = (node: ts.Node): void => {
-    if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === "declareCause") {
-      const [name, group] = node.arguments;
-      const isNamedAccess = name !== undefined && isString(name) && group !== undefined && ts.isPropertyAccessExpression(group);
-      if (isNamedAccess) {
-        found.push({ cause: name.text, group: group.name.text });
-      }
-    }
-    ts.forEachChild(node, visit);
-  };
-  visit(source);
-  return found;
+/** Writes the (ignored, uncommitted) file from the tree this file sits in: a developer's action, in a checkout, so `AGENT_ORG_TOOL_REPO` is not read. */
+function main(): void {
+  const inventory = buildInventory(REPO_ROOT);
+  writeFileSync(join(REPO_ROOT, INVENTORY_PATH), render(inventory));
+  console.log(`${INVENTORY_PATH}: ${inventory.summary.files} files, ${inventory.summary.spawns} spawn sites, ${inventory.summary.calls} shapes counted`);
 }
 
-/** Every string literal in a file, as a set, for "does this file name that cause". */
-function literalsOf(root: string, file: string): Set<string> {
-  const out = new Set<string>();
-  const visit = (node: ts.Node): void => {
-    if (isString(node)) out.add(node.text);
-    ts.forEachChild(node, visit);
-  };
-  visit(parse(root, file));
-  return out;
+/** The file's text for an inventory: two-space JSON and a final newline, so two runs over one tree are byte-identical and a diff of two trees reads. */
+export function render(inventory: Inventory): string {
+  return `${JSON.stringify(inventory, null, 2)}\n`;
 }
 
 /** The inventory of the tree at `root`, built in memory. Pure in `root`: it reads files and writes none. */
@@ -329,16 +186,159 @@ export function buildInventory(root: string = REPO_ROOT): Inventory {
   };
 }
 
-/** The file's text for an inventory: two-space JSON and a final newline, so two runs over one tree are byte-identical and a diff of two trees reads. */
-export function render(inventory: Inventory): string {
-  return `${JSON.stringify(inventory, null, 2)}\n`;
+/** Every non-test source file under `root`'s `src/`, `scripts/` and `plugins/`, as paths from `root` with forward slashes, sorted so the output does not depend on the directory order. */
+export function sourceFiles(root: string): string[] {
+  return filesUnder(root, SOURCE_DIRECTORIES, (_path, name) => SOURCE_FILE.test(name) && !TEST_FILE.test(name));
 }
 
-/** Writes the (ignored, uncommitted) file from the tree this file sits in: a developer's action, in a checkout, so `AGENT_ORG_TOOL_REPO` is not read. */
-function main(): void {
-  const inventory = buildInventory(REPO_ROOT);
-  writeFileSync(join(REPO_ROOT, INVENTORY_PATH), render(inventory));
-  console.log(`${INVENTORY_PATH}: ${inventory.summary.files} files, ${inventory.summary.spawns} spawn sites, ${inventory.summary.calls} shapes counted`);
+/** The files under the directories `root` has among `directories`, as paths from `root` with forward slashes, that `wanted` accepts, sorted so the output does not depend on the directory order. */
+function filesUnder(root: string, directories: readonly string[], wanted: (path: string, name: string) => boolean): string[] {
+  const found: string[] = [];
+  const walk = (directory: string): void => {
+    for (const entry of readdirSync(directory, { withFileTypes: true })) {
+      const path = join(directory, entry.name);
+      if (entry.isDirectory()) {
+        if (!SKIPPED_DIRECTORIES.has(entry.name)) walk(path);
+      } else if (wanted(path, entry.name)) {
+        found.push(relative(root, path).split(sep).join("/"));
+      }
+    }
+  };
+  for (const directory of directories) if (existsSync(join(root, directory))) walk(join(root, directory));
+  return found.sort();
+}
+
+/** Every shell script under `root`'s `host/`, `src/` and `plugins/`, as paths from `root` with forward slashes, sorted. */
+export function shellFiles(root: string): string[] {
+  return filesUnder(root, SHELL_DIRECTORIES, isShellScript);
+}
+
+/** Whether the file at `path` is a shell script: a `.sh` file, or one whose first line is a shell's shebang. */
+function isShellScript(path: string, name: string): boolean {
+  if (name.endsWith(".sh")) return true;
+  if (name.includes(".")) return false;
+  const [first = ""] = readFileSync(path, "utf8").split("\n", 1);
+  return SHELL_SHEBANG.test(first);
+}
+
+/** A shell script's entry: how many times it runs `gh` as a command word, by basename (`/usr/bin/gh` counts, `gh-real` does not). */
+function shellEntry(root: string, file: string): FileEntry {
+  const spawns = shellCommandWords(readFileSync(join(root, file), "utf8")).filter((word) => basename(word.replace(/^['"]|['"]$/g, "")) === GH_COMMAND).length;
+  return { spawns, calls: {}, labels: [], parsesCloses: false };
+}
+
+function readFile(root: string, file: string): FileEntry {
+  const source = parse(root, file);
+  const entry: FileEntry = { spawns: 0, calls: {}, labels: [], parsesCloses: false };
+  const labels = new Set<string>();
+  const visit = (node: ts.Node): void => {
+    if (ts.isCallExpression(node)) {
+      if (spawnsGh(node)) entry.spawns += 1;
+      const callee = node.expression;
+      if (ts.isIdentifier(callee) && callee.text === "RegExp") {
+        const [pattern] = node.arguments;
+        if (pattern !== undefined && NAMES_CLOSES.test(pattern.getText(source))) entry.parsesCloses = true;
+      }
+    } else if (ts.isNewExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === "RegExp") {
+      const [pattern] = node.arguments ?? [];
+      if (pattern !== undefined && NAMES_CLOSES.test(pattern.getText(source))) entry.parsesCloses = true;
+    } else if (ts.isArrayLiteralExpression(node)) {
+      const shape = shapeOf(node);
+      if (shape !== null) entry.calls[shape] = (entry.calls[shape] ?? 0) + 1;
+      for (const name of flaggedLabels(node)) labels.add(name);
+    } else if (ts.isRegularExpressionLiteral(node)) {
+      if (NAMES_CLOSES.test(node.text)) entry.parsesCloses = true;
+    } else if (ts.isIdentifier(node)) {
+      if (LABEL_CONSTANT.test(node.text)) labels.add(`$${node.text}`);
+      if (node.text === CLOSES_FIELD) entry.parsesCloses = true;
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+  entry.labels = [...labels].sort();
+  entry.calls = Object.fromEntries(Object.entries(entry.calls).sort(([a], [b]) => a.localeCompare(b)));
+  return entry;
+}
+
+/** The first argument is the literal command `gh`: a spawn, however the callee is spelled (`execFileSync`, `spawnSync`, `run`, `guardedRunner`). */
+function spawnsGh(call: ts.CallExpression): boolean {
+  const [first] = call.arguments;
+  return first !== undefined && isString(first) && first.text === GH_COMMAND;
+}
+
+/** The label names this array names through a label flag, as literals; the `=` spelling in one element or the value in the next. */
+function flaggedLabels(array: ts.ArrayLiteralExpression): string[] {
+  const out: string[] = [];
+  const elements = array.elements;
+  elements.forEach((element, index) => {
+    if (!isString(element)) return;
+    const flag = LABEL_FLAG.exec(element.text);
+    if (flag === null) return;
+    if (flag[1] !== undefined) {
+      if (flag[1] !== "") out.push(flag[1]);
+      return;
+    }
+    const value = elements[index + 1];
+    const isPositional = value !== undefined && isString(value) && value.text !== "" && !value.text.startsWith("-");
+    if (isPositional) out.push(value.text);
+  });
+  return out;
+}
+
+/** `gh <command> <subcommand>` for an array literal that is one, else null. */
+function shapeOf(array: ts.ArrayLiteralExpression): string | null {
+  const [first, second] = array.elements;
+  if (first === undefined || !isString(first)) return null;
+  if (first.text === "api") {
+    const early = array.elements.slice(1, 4);
+    return early.some((element) => isString(element) && element.text === "graphql") ? "api graphql" : "api rest";
+  }
+  const known = SUBCOMMANDS[first.text];
+  const isUnlistedCall = known === undefined || second === undefined || !isString(second) || !known.includes(second.text);
+  if (isUnlistedCall) return null;
+  return `${first.text} ${second.text}`;
+}
+
+function parse(root: string, file: string): ts.SourceFile {
+  return ts.createSourceFile(file, readFileSync(join(root, file), "utf8"), ts.ScriptTarget.Latest, true);
+}
+
+/**
+ * The causes `src/cause-declaration.ts` declares, by name and group, read off its `declareCause("name", GROUPS.X, ...)` calls rather than by importing
+ * it: that module reads `.agent-org/project.json` and loads a plugin when it is evaluated, which a scan must not do. A declaration carries no event
+ * field, so the lookup is the files that name the cause.
+ */
+function declaredCauses(root: string): { cause: string; group: string }[] {
+  let source: ts.SourceFile;
+  try {
+    source = parse(root, "src/cause-declaration.ts");
+  } catch {
+    return [];
+  }
+  const found: { cause: string; group: string }[] = [];
+  const visit = (node: ts.Node): void => {
+    if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === "declareCause") {
+      const [name, group] = node.arguments;
+      const isNamedAccess = name !== undefined && isString(name) && group !== undefined && ts.isPropertyAccessExpression(group);
+      if (isNamedAccess) {
+        found.push({ cause: name.text, group: group.name.text });
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+  return found;
+}
+
+/** Every string literal in a file, as a set, for "does this file name that cause". */
+function literalsOf(root: string, file: string): Set<string> {
+  const out = new Set<string>();
+  const visit = (node: ts.Node): void => {
+    if (isString(node)) out.add(node.text);
+    ts.forEachChild(node, visit);
+  };
+  visit(parse(root, file));
+  return out;
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ? realpathSync(process.argv[1]) : "").href) main();

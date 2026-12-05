@@ -36,17 +36,6 @@ const noRun = (args: string[]): string => { throw new Error(`the fake code host 
 
 const declared = (key: string): string | null => (key === "agent-org" ? "a11ign/agent-org" : null);
 
-/** A fake code host holding the named rows open and unlabelled, and `open` as the rows already waiting on ceo; the next row it files is #3101. */
-function hostHolding(open: { number: number, title: string }[] = []) {
-  const host = createFakeCodeHost();
-  const { rowsWorld: world } = host;
-  world.nextNumber = FILED;
-  for (const number of NAMED_ROWS) world.rows.set(number, fakeRow(world, number));
-  for (const held of open) world.rows.set(held.number, fakeRow(world, held.number, { title: held.title, labels: [ESCALATION_LABEL] }));
-  substituteCodeHost(host);
-  return { world, held: new Set([...NAMED_ROWS, ...open.map((row) => row.number)]) };
-}
-
 /**
  * One escalation. `edits` are the rows that were already there and now wait on ceo (the label edits), `filed` the rows it created (their title, body and labels, in the order they were written),
  * and `written` whether it wrote anything at all. `open` are the rows already waiting on ceo.
@@ -59,6 +48,17 @@ function escalate(keys: string[], { open = [] as { number: number, title: string
   const edits = NAMED_ROWS.filter((number) => world.rows.get(number)!.labels.includes(ESCALATION_LABEL));
   const filed = [...world.rows.values()].filter((row) => !held.has(row.number));
   return { world, filed, edits, written: JSON.stringify([...world.rows.values()]) !== before, log: log.join(""), labelled };
+}
+
+/** A fake code host holding the named rows open and unlabelled, and `open` as the rows already waiting on ceo; the next row it files is #3101. */
+function hostHolding(open: { number: number, title: string }[] = []) {
+  const host = createFakeCodeHost();
+  const { rowsWorld: world } = host;
+  world.nextNumber = FILED;
+  for (const number of NAMED_ROWS) world.rows.set(number, fakeRow(world, number));
+  for (const held of open) world.rows.set(held.number, fakeRow(world, held.number, { title: held.title, labels: [ESCALATION_LABEL] }));
+  substituteCodeHost(host);
+  return { world, held: new Set([...NAMED_ROWS, ...open.map((row) => row.number)]) };
 }
 
 test("a stuck red of a declared code repository is FILED as an answer:ceo row, whichever subject it carries", () => {

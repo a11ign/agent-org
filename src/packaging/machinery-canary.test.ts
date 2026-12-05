@@ -38,6 +38,10 @@ const facts = (over: Partial<CanaryFacts> & { refusalsAt?: number[] } = {}): Can
   unread: [], deferredWakes: 0, unarmed: [], releaseRuns: { runs: [] } as any, ...over,
 });
 
+/** One tick `minutes` after T0. */
+const tickAt = (h: ReturnType<typeof memoryIo>, minutes: number, f: CanaryFacts, suppressed: Suppression[] = []) =>
+  machineryCanaryTick({ now: T0 + minutes * MINUTE, facts: f, suppressed, dir: "/state", options: OPTIONS, io: h.io });
+
 /** The IO of a tick on a state held in memory; `filed` collects incidents, `logs` what it said. */
 function memoryIo(initial: string | null = null, { refuseIncident = false }: { refuseIncident?: boolean } = {}) {
   const store = { text: initial };
@@ -55,10 +59,6 @@ function memoryIo(initial: string | null = null, { refuseIncident = false }: { r
   };
   return { io, store, filed, logs, state: () => parseCanaryState(store.text) };
 }
-
-/** One tick `minutes` after T0. */
-const tickAt = (h: ReturnType<typeof memoryIo>, minutes: number, f: CanaryFacts, suppressed: Suppression[] = []) =>
-  machineryCanaryTick({ now: T0 + minutes * MINUTE, facts: f, suppressed, dir: "/state", options: OPTIONS, io: h.io });
 
 /** The hour before the flag: a tick every 10 minutes from -60 to 0 with `perTick` refusals each, then the flag is turned on, and its first tick starts the hour. */
 function withHourBefore({ perTick }: { perTick: number }) {
@@ -156,13 +156,6 @@ test("#5100 (2c) A BASELINE FROM TEN MINUTES IS NOT A BASELINE: a flag turned on
 const writePause = (dir: string, until: number) =>
   writeFileSync(join(dir, ACCOUNT_LIMIT_FILE), JSON.stringify({ [homedir()]: { limitedUntil: until, seenOn: "2026-10-15", text: "usage limit reached" } }));
 
-/** Ticks the quiet hour before T0, then turns the `wakes-held` reading on in the flag and takes the tick that starts the hour. */
-function watchWakesHeld(h: ReturnType<typeof memoryIo>, tickWith: (minute: number, deferredWakes: number) => unknown) {
-  for (let minute = -60; minute <= -10; minute += 10) tickWith(minute, 0);
-  h.store.text = JSON.stringify(withMachineryFlag(h.state(), { name: FLAG, on: true, signals: [MACHINERY_SIGNALS.WAKES_HELD] }));
-  tickWith(0, 0); // the tick that finds the flag on starts the hour
-}
-
 /**
  * a11ign#5497: `wakes-held` on a flag turned on at T0. The account pause is recorded over the hour before it (`pausedBefore`), so every tick there is HELD; then the flag is on and
  * `wakes-held` reads 23 in its first ten minutes, which is the surge the first hour after a pause read as a regression.
@@ -176,6 +169,13 @@ function wakesHeldCanary({ pausedBefore }: { pausedBefore: boolean; }) {
   tickWith(10, 23);
   for (let minute = 20; minute <= 60 && machineryFlagOn(h.state(), FLAG); minute += 10) tickWith(minute, 0);
   return h;
+}
+
+/** Ticks the quiet hour before T0, then turns the `wakes-held` reading on in the flag and takes the tick that starts the hour. */
+function watchWakesHeld(h: ReturnType<typeof memoryIo>, tickWith: (minute: number, deferredWakes: number) => unknown) {
+  for (let minute = -60; minute <= -10; minute += 10) tickWith(minute, 0);
+  h.store.text = JSON.stringify(withMachineryFlag(h.state(), { name: FLAG, on: true, signals: [MACHINERY_SIGNALS.WAKES_HELD] }));
+  tickWith(0, 0); // the tick that finds the flag on starts the hour
 }
 
 test("#5497 (1) A HELD HOUR IS NO BASELINE: the first hour after an account pause does not revert a flag on a steady stock; it reads UNKNOWN and stays ON, and is not PASSED", () => {
@@ -316,9 +316,7 @@ test("#5100 THE STATE LANDS IN THE STATE DIRECTORY through the real IO, whole", 
   assert.equal(state.samples[0].values[MACHINERY_SIGNALS.BLIND_TICKS], 0);
 });
 
-// ---------------------------------------------------------------------------------------------------------------------
 // (4) `pr:open`
-// ---------------------------------------------------------------------------------------------------------------------
 
 const ACCEPTANCE_FILE = ".acceptance/agent~x.md";
 const WHOLE = ["Acceptance: node -e \"process.exit(0)\"", "Closes: none — a test", "Flag: claim-offer-order", "Health-signals: claims-refused, wakes-held", "Revert: turn the flag off, or revert this PR"].join("\n\n");
@@ -418,9 +416,7 @@ test("#1329 A REFUSED LANE IS BLIND, AND A PACED ONE IS NOT: a refused pull-requ
   assert.deepEqual(pacedTick.unread, paced.flatMap((skip) => skip.refused), "PARTIAL still names the paced lanes, so they are never reported clean");
 });
 
-// ---------------------------------------------------------------------------------------------------------------------
 // (6) #1332: a tick that could not read still owes the canary its sample
-// ---------------------------------------------------------------------------------------------------------------------
 
 /** Who the tick says it is, for the report `cannotAskExit` writes. */
 const ACCOUNT = () => ({ login: "worker-agent-org-1332", source: "test" });

@@ -61,17 +61,17 @@ export const closedWorkTitle = (work: Pick<ClosedWork, "number" | "base">): stri
 /** The identity of the pull request in the comment and the record: its address, its branch and its head. PURE. */
 const identity = (work: ClosedWork): string => `${work.url}\n\nBranch: \`${work.branch}\` (kept: the board never deletes it)\nHead: \`${work.head}\`\nTo fetch the commits even if the branch is deleted: \`${fetchLine(work)}\``;
 
-/** The comment that lists a closed pull request's unique work on its ticket: every commit by its full SHA, then the files, at most {@link COMMENT_FILES}. PURE. */
-export function closedWorkComment(work: ClosedWork): string {
-  return `${closedWorkTitle(work)}\n\n${identity(work)}\n\n### Commits not on ${work.base} (${work.commits.length})\n\n${work.commits.map(commitLine).join("\n")}\n\n### Files they change (${work.files.length})\n\n${fileLines(work.files, COMMENT_FILES).join("\n")}${partial(work)}\n`;
-}
-
 /** The comment for a closed pull request whose compare finds nothing ahead of its base. PURE. */
 export const noUniqueWorkComment = (work: ClosedWork): string => `Closed pull request #${work.number}: no unique work, everything it held is on ${work.base}\n\n${work.url}\n\nBranch: \`${work.branch}\` (kept)\nHead: \`${work.head}\`\n`;
 
 /** The comment a record is posted as. PURE. */
 export const commentOf = (record: ClosedWorkRecord): string => (record.kind === "unique" ? closedWorkComment(record)
   : noUniqueWorkComment({ ...record, commits: [], files: [], filesComplete: true }));
+
+/** The comment that lists a closed pull request's unique work on its ticket: every commit by its full SHA, then the files, at most {@link COMMENT_FILES}. PURE. */
+export function closedWorkComment(work: ClosedWork): string {
+  return `${closedWorkTitle(work)}\n\n${identity(work)}\n\n### Commits not on ${work.base} (${work.commits.length})\n\n${work.commits.map(commitLine).join("\n")}\n\n### Files they change (${work.files.length})\n\n${fileLines(work.files, COMMENT_FILES).join("\n")}${partial(work)}\n`;
+}
 
 /** The record's `.md`: what a person and the next run's brief read, with every file, whatever the comment cut. PURE. */
 export function closedWorkMarkdown(record: ClosedWorkRecord): string {

@@ -159,31 +159,6 @@ export const READ_MEMO_MAX_BYTES = 64 * 1024 * 1024;
 /** `gh` verbs that only read, beside `pr|issue list|view` and `api`, which `readOnlyGh` tells by their flags. A verb that is not named here is a write. */
 const READ_VERBS = new Set(["run list", "run view", "label list", "pr checks", "pr diff", "repo view"]);
 
-/** The `--method` an `api` call names, in any of `--method M`, `--method=M`, `-X M` and `-XM`; `undefined` when it names none. */
-function methodOf(args: string[]): string | undefined {
-  for (const [at, arg] of args.entries()) {
-    if (arg === "--method" || arg === "-X") return args[at + 1];
-    const joined = /^(?:--method=|-X)(.+)$/.exec(arg);
-    if (joined !== null) return joined[1];
-  }
-  return undefined;
-}
-
-/**
- * Does this `gh` call only READ? Anything that cannot be shown to is a write: the cost of a wrong "write" is one repeated read, and of a wrong "read" a stale
- * answer after a change. A GraphQL query is a read and a mutation is not (`graphqlReadOf`); a REST call is a read when it is a GET, and `gh api` makes it a
- * POST by itself when it is given a field or a body without a method.
- */
-export function readOnlyGh(args: string[]): boolean {
-  if (graphqlReadOf(args)) return true;
-  const [head, verb] = args;
-  if (head !== "api") return READ_VERBS.has(`${head} ${verb}`);
-  if (verb === "graphql") return false;
-  const method = methodOf(args);
-  if (method !== undefined) return method.toUpperCase() === "GET";
-  return !args.some((arg) => /^(-[fF]|--field|--raw-field|--input)/.test(arg));
-}
-
 /** Is this process the gate (`work-gate.ts`)? The same test `tick.ts` makes (`runningAsGate`) and `work-gate.ts` makes of itself: importing this file is not running a tick. */
 export function isGateProcess(): boolean {
   if (process.argv[1] === undefined) return false;
@@ -217,12 +192,6 @@ export const readMemoReading = () => ({ hits: readMemo.hits, held: readMemo.answ
 
 export const forgetReads = () => { readMemo.answers.clear(); readMemo.bytes = 0; };
 
-function rememberRead(key: string, answer: string): void {
-  if (readMemo.bytes + answer.length > READ_MEMO_MAX_BYTES) return;
-  readMemo.answers.set(key, answer);
-  readMemo.bytes += answer.length;
-}
-
 /**
  * `run`, answering a read it has answered before from memory. Outside `metered` on purpose: an answer from memory is not a GraphQL read and spends no point of the
  * tick's budget. The key resolves the repository as `ghWithin` does (`repo = activeRepo`), so one argv aimed at two repositories is two reads.
@@ -243,6 +212,37 @@ const memoised = (run: (args: string[], repo?: string) => string) => (args: stri
   return answer;
 };
 
+function rememberRead(key: string, answer: string): void {
+  if (readMemo.bytes + answer.length > READ_MEMO_MAX_BYTES) return;
+  readMemo.answers.set(key, answer);
+  readMemo.bytes += answer.length;
+}
+
+/**
+ * Does this `gh` call only READ? Anything that cannot be shown to is a write: the cost of a wrong "write" is one repeated read, and of a wrong "read" a stale
+ * answer after a change. A GraphQL query is a read and a mutation is not (`graphqlReadOf`); a REST call is a read when it is a GET, and `gh api` makes it a
+ * POST by itself when it is given a field or a body without a method.
+ */
+export function readOnlyGh(args: string[]): boolean {
+  if (graphqlReadOf(args)) return true;
+  const [head, verb] = args;
+  if (head !== "api") return READ_VERBS.has(`${head} ${verb}`);
+  if (verb === "graphql") return false;
+  const method = methodOf(args);
+  if (method !== undefined) return method.toUpperCase() === "GET";
+  return !args.some((arg) => /^(-[fF]|--field|--raw-field|--input)/.test(arg));
+}
+
+/** The `--method` an `api` call names, in any of `--method M`, `--method=M`, `-X M` and `-XM`; `undefined` when it names none. */
+function methodOf(args: string[]): string | undefined {
+  for (const [at, arg] of args.entries()) {
+    if (arg === "--method" || arg === "-X") return args[at + 1];
+    const joined = /^(?:--method=|-X)(.+)$/.exec(arg);
+    if (joined !== null) return joined[1];
+  }
+  return undefined;
+}
+
 /** @param [repo] the repository to aim at; the ambient one when omitted */
 export const defaultRun = memoised(metered(ghWithin(GH_READ_TIMEOUT_MS)));
 
@@ -254,10 +254,6 @@ export const defaultRun = memoised(metered(ghWithin(GH_READ_TIMEOUT_MS)));
  */
 const standsForGh = new WeakSet<object>([defaultRun]);
 export const isGhRun = (run: object): boolean => standsForGh.has(run);
-export function standingFor<W extends object>(run: object, wrapper: W): W {
-  if (standsForGh.has(run)) standsForGh.add(wrapper);
-  return wrapper;
-}
 
 /**
  * WHICH `run` READS THE CHECKOUT'S OWN REPOSITORY, with no repository aimed (a11ign/a11ign#5043, agent-org#1093). The narrowing and the due-index are keyed by the
@@ -266,10 +262,6 @@ export function standingFor<W extends object>(run: object, wrapper: W): W {
  */
 const ambientRuns = new WeakSet<object>([defaultRun]);
 export const isAmbientRun = (run: object): boolean => ambientRuns.has(run);
-function ambientStandingFor<W extends object>(run: object, wrapper: W): W {
-  if (ambientRuns.has(run)) ambientRuns.add(wrapper);
-  return standingFor(run, wrapper);
-}
 
 /**
  * #4128: THE RELEASE-BEHIND-MAIN FACTS, at most once an hour (see the comment in `GH_READS`). Through `defaultRun`, the identity the tick already reads as and never another config.
@@ -301,6 +293,112 @@ const BATCH_MAX_BUFFER = 256 * 1024 * 1024;
 
 /** How long past a call's own bound the batch's outer wait is held, so the worker reports a call it cut before `execFileSync` kills the worker itself. */
 export const BATCH_OUTER_GRACE_MS = 5_000;
+
+const callKey = (args: string[], repo: string | undefined) => JSON.stringify([repo ?? "", args]);
+
+/** How many open rows `readOpenRows` asks the code host for (`openRowsOf`, once: `packaging/work-gate.test.ts` pins that the gate asks at this limit and asks once); a list that comes back this long may have been cut, and answers nothing a narrower list could be taken from. A drift between the two turns the fold off, which `work-gate.test.ts` (1a) reads. */
+export const OPEN_ROWS_LIMIT = 500;
+
+type OpenRowsList = { label: string | null; limit: number; fields: string[] };
+
+const openRowsListOf = (args: string[]): OpenRowsList | null => wholeOpenListOf(args) ?? labelledOpenListOf(args);
+
+/**
+ * @returns what a FIRST PAGE of `ticket-port/rows-by-label.ts`'s read of OPEN rows carrying a label asks, or `null` for any other call -- a later page (`after=`), a closed
+ * read, or text that is not that reader's query. `limit` is the page size: a label with more rows than that is not answered from the open list (`answerFromOpenRows`).
+ */
+function labelledOpenListOf(args: string[]): OpenRowsList | null {
+  if (!isRowsByLabelRead(args) || args.some((arg) => arg.startsWith("after="))) return null;
+  const query = args.find((arg) => arg.startsWith("query=")) ?? "";
+  const asked = /issues\(states:OPEN,labels:\[\$label\],first:(\d+),after:\$after[^)]*\)\{pageInfo\{hasNextPage endCursor\} nodes\{(.*)\}\}\}\}$/.exec(query);
+  const label = args.find((arg) => arg.startsWith("label="))?.slice("label=".length);
+  return asked === null || label === undefined ? null : { label, limit: Number(asked[1]), fields: topLevelFields(asked[2]) };
+}
+
+/** The names a GraphQL selection asks of the row itself, nested selections and their arguments left out: `number labels(first:50){nodes{name}}` is `number`, `labels`. */
+function topLevelFields(select: string): string[] {
+  const names: string[] = [];
+  let depth = 0;
+  let word = "";
+  for (const char of select) {
+    if (depth === 0 && /\w/.test(char)) { word += char; continue; }
+    if (word !== "") names.push(word);
+    word = "";
+    if (char === "(" || char === "{") depth += 1;
+    else if (char === ")" || char === "}") depth -= 1;
+  }
+  return word === "" ? names : [...names, word];
+}
+
+/** @returns what `issue list --state open --limit N --json F` asks (the whole open list, which is no search), or `null` for any other call (an extra flag is a different question, and is never folded) */
+function wholeOpenListOf(args: string[]): OpenRowsList | null {
+  const rest = args.slice(4);
+  const shaped = args.slice(0, 4).join(" ") === "issue list --state open" && rest.length === 4 && rest[0] === "--limit" && rest[2] === "--json" && /^\d+$/.test(rest[1]);
+  return shaped ? { label: null, limit: Number(rest[1]), fields: rest[3].split(",") } : null;
+}
+
+/**
+ * `read`, with the `gh` calls it makes FIRST asked together. A rehearsal runs `read` against a `run` that answers every call `[]` and notes it; those
+ * calls go out as one batch; then `read` runs for real against the answers. So the commands, their parsing and every verdict are the reader's own, and
+ * only WHEN the waiting happens moves. A call the rehearsal did not foresee (the widened page after a full first one) runs on its own as it always did,
+ * and an answer is handed out ONCE: asking again is a new read, as it was. A refusal replays as the throw `execFileSync` made.
+ *
+ * Only for `defaultRun` unless a `batch` is handed in: a test's `run` stands for `gh` and must see its calls one at a time, and `batch` is the seam
+ * that shows them arriving together.
+ */
+export function readWithFirstWaveTogether<T>(read: (run: (args: string[], repo?: string) => string) => T, run: (args: string[], repo?: string) => string = defaultRun, batch: typeof runBatch | undefined = run === defaultRun ? runBatch : undefined, log: (line: string) => void = (line) => process.stderr.write(line)): T {
+  if (batch === undefined) return read(run);
+  const asked: Map<string, { args: string[]; repo: string | undefined; }> = new Map();
+  try {
+    read(ambientStandingFor(run, (args: string[], repo = activeRepo) => { asked.set(callKey(args, repo), { args, repo }); return "[]"; }));
+  } catch (err) {
+    log(`NOTE: a reader threw on the rehearsal's empty answers, so its calls run one by one: ${err instanceof Error ? err.message : String(err)}\n`);
+    return read(run);
+  }
+  const calls = [...asked.values()];
+  if (calls.length < 2) return read(run);
+  const { send, derived } = foldIntoOpenRows(calls);
+  let answers;
+  try {
+    answers = batch(send);
+  } catch (err) {
+    log(`NOTE: ${calls.length} gh calls could not be batched, so they run one by one: ${err instanceof Error ? err.message : String(err)}\n`);
+    return read(run);
+  }
+  const waiting = new Map(send.map((call, at) => [callKey(call.args, call.repo), answers[at]]));
+  const notFolded: typeof calls = [];
+  for (const [key, { from, list, call }] of derived) {
+    const whole = waiting.get(from);
+    const answer = whole !== undefined && !("failed" in whole) ? answerFromOpenRows(whole.stdout, list) : undefined;
+    if (answer !== undefined) waiting.set(key, { stdout: answer });
+    else notFolded.push(call);
+  }
+  askTogether({ calls: notFolded, batch, waiting, log });
+  return read(ambientStandingFor(run, (args: string[], repo = activeRepo) => {
+    const key = callKey(args, repo);
+    const answer = waiting.get(key);
+    if (answer === undefined) return run(args, repo);
+    waiting.delete(key);
+    if (!("failed" in answer)) return answer.stdout;
+    throw Object.assign(new Error(`Command failed: gh ${args.join(" ")}\n${answer.stderr}`),
+      { status: answer.status, stdout: answer.stdout, stderr: answer.stderr, ...(answer.code === undefined ? {} : { code: answer.code }) });
+  }));
+}
+
+/**
+ * @returns the folded call's answer made from the whole list's, in the CONNECTION's shape the by-label reader parses (`labels` as `{ nodes }`), or `undefined` when that list is
+ * not a complete array of rows or the label has more rows than one page of the connection holds (a first page that is not the whole answer is never made here)
+ */
+function answerFromOpenRows(whole: string, { label, limit, fields }: OpenRowsList): string | undefined {
+  let rows: any;
+  try { rows = JSON.parse(whole); } catch { return undefined; }
+  if (!Array.isArray(rows) || rows.length >= OPEN_ROWS_LIMIT) return undefined;
+  const hasLabel = (row: any) => Array.isArray(row?.labels) && row.labels.some((l: any) => l?.name === label);
+  const matched = rows.filter(hasLabel);
+  if (matched.length > limit) return undefined;
+  const node = (row: any) => Object.fromEntries(fields.map((field) => [field, field === "labels" ? { nodes: row.labels } : row[field]]));
+  return JSON.stringify({ data: { repository: { issues: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: matched.map(node) } } } });
+}
 
 /**
  * (#3566, slice 2) `gh` CALLS ASKED TOGETHER WAIT TOGETHER. The gate is synchronous, so each of the eight repositories' reads waited for the one before it:
@@ -366,48 +464,20 @@ function runUnmetered(calls: { args: string[]; repo: string | undefined; }[], en
   return answers;
 }
 
-const callKey = (args: string[], repo: string | undefined) => JSON.stringify([repo ?? "", args]);
-
-/** How many open rows `readOpenRows` asks the code host for (`openRowsOf`, once: `packaging/work-gate.test.ts` pins that the gate asks at this limit and asks once); a list that comes back this long may have been cut, and answers nothing a narrower list could be taken from. A drift between the two turns the fold off, which `work-gate.test.ts` (1a) reads. */
-export const OPEN_ROWS_LIMIT = 500;
-
-type OpenRowsList = { label: string | null; limit: number; fields: string[] };
-
-/** @returns what `issue list --state open --limit N --json F` asks (the whole open list, which is no search), or `null` for any other call (an extra flag is a different question, and is never folded) */
-function wholeOpenListOf(args: string[]): OpenRowsList | null {
-  const rest = args.slice(4);
-  const shaped = args.slice(0, 4).join(" ") === "issue list --state open" && rest.length === 4 && rest[0] === "--limit" && rest[2] === "--json" && /^\d+$/.test(rest[1]);
-  return shaped ? { label: null, limit: Number(rest[1]), fields: rest[3].split(",") } : null;
-}
-
-/** The names a GraphQL selection asks of the row itself, nested selections and their arguments left out: `number labels(first:50){nodes{name}}` is `number`, `labels`. */
-function topLevelFields(select: string): string[] {
-  const names: string[] = [];
-  let depth = 0;
-  let word = "";
-  for (const char of select) {
-    if (depth === 0 && /\w/.test(char)) { word += char; continue; }
-    if (word !== "") names.push(word);
-    word = "";
-    if (char === "(" || char === "{") depth += 1;
-    else if (char === ")" || char === "}") depth -= 1;
-  }
-  return word === "" ? names : [...names, word];
-}
-
 /**
- * @returns what a FIRST PAGE of `ticket-port/rows-by-label.ts`'s read of OPEN rows carrying a label asks, or `null` for any other call -- a later page (`after=`), a closed
- * read, or text that is not that reader's query. `limit` is the page size: a label with more rows than that is not answered from the open list (`answerFromOpenRows`).
+ * A folded call whose list could not answer it (the page came back full, or was refused) is asked as it always was: together with the others like it, in
+ * ONE more batch, and never one by one -- those reads were in the first wave before the fold. A single call is left to `run`, which is what a batch of one is.
+ * A batch that cannot be made leaves them to `run` too.
  */
-function labelledOpenListOf(args: string[]): OpenRowsList | null {
-  if (!isRowsByLabelRead(args) || args.some((arg) => arg.startsWith("after="))) return null;
-  const query = args.find((arg) => arg.startsWith("query=")) ?? "";
-  const asked = /issues\(states:OPEN,labels:\[\$label\],first:(\d+),after:\$after[^)]*\)\{pageInfo\{hasNextPage endCursor\} nodes\{(.*)\}\}\}\}$/.exec(query);
-  const label = args.find((arg) => arg.startsWith("label="))?.slice("label=".length);
-  return asked === null || label === undefined ? null : { label, limit: Number(asked[1]), fields: topLevelFields(asked[2]) };
+function askTogether({ calls, batch, waiting, log }: { calls: { args: string[]; repo: string | undefined }[]; batch: typeof runBatch; waiting: Map<string, unknown>; log: (line: string) => void }): void {
+  if (calls.length < 2) return;
+  try {
+    const answers = batch(calls);
+    calls.forEach((call, at) => waiting.set(callKey(call.args, call.repo), answers[at]));
+  } catch (err) {
+    log(`NOTE: ${calls.length} folded gh calls could not be batched, so they run one by one: ${err instanceof Error ? err.message : String(err)}\n`);
+  }
 }
-
-const openRowsListOf = (args: string[]): OpenRowsList | null => wholeOpenListOf(args) ?? labelledOpenListOf(args);
 
 /**
  * #4899: ONE LIST OF THE OPEN ROWS, ASKED ONCE, ANSWERS THE LISTS OF ITS LABELS. The wave asks `issue list --state open --limit 500` for every open row
@@ -432,82 +502,14 @@ function foldIntoOpenRows(calls: { args: string[]; repo: string | undefined }[])
   return { send: calls.filter((call) => !derived.has(callKey(call.args, call.repo))), derived };
 }
 
-/**
- * A folded call whose list could not answer it (the page came back full, or was refused) is asked as it always was: together with the others like it, in
- * ONE more batch, and never one by one -- those reads were in the first wave before the fold. A single call is left to `run`, which is what a batch of one is.
- * A batch that cannot be made leaves them to `run` too.
- */
-function askTogether({ calls, batch, waiting, log }: { calls: { args: string[]; repo: string | undefined }[]; batch: typeof runBatch; waiting: Map<string, unknown>; log: (line: string) => void }): void {
-  if (calls.length < 2) return;
-  try {
-    const answers = batch(calls);
-    calls.forEach((call, at) => waiting.set(callKey(call.args, call.repo), answers[at]));
-  } catch (err) {
-    log(`NOTE: ${calls.length} folded gh calls could not be batched, so they run one by one: ${err instanceof Error ? err.message : String(err)}\n`);
-  }
+function ambientStandingFor<W extends object>(run: object, wrapper: W): W {
+  if (ambientRuns.has(run)) ambientRuns.add(wrapper);
+  return standingFor(run, wrapper);
 }
 
-/**
- * @returns the folded call's answer made from the whole list's, in the CONNECTION's shape the by-label reader parses (`labels` as `{ nodes }`), or `undefined` when that list is
- * not a complete array of rows or the label has more rows than one page of the connection holds (a first page that is not the whole answer is never made here)
- */
-function answerFromOpenRows(whole: string, { label, limit, fields }: OpenRowsList): string | undefined {
-  let rows: any;
-  try { rows = JSON.parse(whole); } catch { return undefined; }
-  if (!Array.isArray(rows) || rows.length >= OPEN_ROWS_LIMIT) return undefined;
-  const hasLabel = (row: any) => Array.isArray(row?.labels) && row.labels.some((l: any) => l?.name === label);
-  const matched = rows.filter(hasLabel);
-  if (matched.length > limit) return undefined;
-  const node = (row: any) => Object.fromEntries(fields.map((field) => [field, field === "labels" ? { nodes: row.labels } : row[field]]));
-  return JSON.stringify({ data: { repository: { issues: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: matched.map(node) } } } });
-}
-
-/**
- * `read`, with the `gh` calls it makes FIRST asked together. A rehearsal runs `read` against a `run` that answers every call `[]` and notes it; those
- * calls go out as one batch; then `read` runs for real against the answers. So the commands, their parsing and every verdict are the reader's own, and
- * only WHEN the waiting happens moves. A call the rehearsal did not foresee (the widened page after a full first one) runs on its own as it always did,
- * and an answer is handed out ONCE: asking again is a new read, as it was. A refusal replays as the throw `execFileSync` made.
- *
- * Only for `defaultRun` unless a `batch` is handed in: a test's `run` stands for `gh` and must see its calls one at a time, and `batch` is the seam
- * that shows them arriving together.
- */
-export function readWithFirstWaveTogether<T>(read: (run: (args: string[], repo?: string) => string) => T, run: (args: string[], repo?: string) => string = defaultRun, batch: typeof runBatch | undefined = run === defaultRun ? runBatch : undefined, log: (line: string) => void = (line) => process.stderr.write(line)): T {
-  if (batch === undefined) return read(run);
-  const asked: Map<string, { args: string[]; repo: string | undefined; }> = new Map();
-  try {
-    read(ambientStandingFor(run, (args: string[], repo = activeRepo) => { asked.set(callKey(args, repo), { args, repo }); return "[]"; }));
-  } catch (err) {
-    log(`NOTE: a reader threw on the rehearsal's empty answers, so its calls run one by one: ${err instanceof Error ? err.message : String(err)}\n`);
-    return read(run);
-  }
-  const calls = [...asked.values()];
-  if (calls.length < 2) return read(run);
-  const { send, derived } = foldIntoOpenRows(calls);
-  let answers;
-  try {
-    answers = batch(send);
-  } catch (err) {
-    log(`NOTE: ${calls.length} gh calls could not be batched, so they run one by one: ${err instanceof Error ? err.message : String(err)}\n`);
-    return read(run);
-  }
-  const waiting = new Map(send.map((call, at) => [callKey(call.args, call.repo), answers[at]]));
-  const notFolded: typeof calls = [];
-  for (const [key, { from, list, call }] of derived) {
-    const whole = waiting.get(from);
-    const answer = whole !== undefined && !("failed" in whole) ? answerFromOpenRows(whole.stdout, list) : undefined;
-    if (answer !== undefined) waiting.set(key, { stdout: answer });
-    else notFolded.push(call);
-  }
-  askTogether({ calls: notFolded, batch, waiting, log });
-  return read(ambientStandingFor(run, (args: string[], repo = activeRepo) => {
-    const key = callKey(args, repo);
-    const answer = waiting.get(key);
-    if (answer === undefined) return run(args, repo);
-    waiting.delete(key);
-    if (!("failed" in answer)) return answer.stdout;
-    throw Object.assign(new Error(`Command failed: gh ${args.join(" ")}\n${answer.stderr}`),
-      { status: answer.status, stdout: answer.stdout, stderr: answer.stderr, ...(answer.code === undefined ? {} : { code: answer.code }) });
-  }));
+export function standingFor<W extends object>(run: object, wrapper: W): W {
+  if (standsForGh.has(run)) standsForGh.add(wrapper);
+  return wrapper;
 }
 
 /**
@@ -523,6 +525,37 @@ export const OPEN_PRS_FIRST_PAGE = 20;
 
 /** How many open pull requests one repository's list can hold before the gate stops seeing the oldest (as it always has: `gh`'s own `--limit`). */
 export const OPEN_PRS_LIMIT = 100;
+
+/**
+ * Open PRs with everything the draft lane needs: ONE call, and a second only for a list that filled its first page (`OPEN_PRS_FIRST_PAGE`).
+ *
+ * `null` MEANS REFUSED, NEVER EMPTY -- `queueReport`'s rule (#1286), and for its reason: a refused `gh`
+ * exits non-zero with empty stdout, so a reader that returns `[]` for it reports "nothing is queued" and
+ * the org acts on it. Every caller below must keep the two apart. A refused SECOND read is `null` too: the first page alone is a list that may
+ * be cut, which is the one answer a caller cannot tell from a whole one.
+ */
+export function readPrs(run: (args: string[]) => string = defaultRun, conditional: ConditionalReads | null = isGhRun(run) ? conditionalFor(undefined) : null, { home = isAmbientRun(run), tickScopesPath = process.env[TICK_SCOPES_VARIABLE], memoryPath, nowMs = Date.now() }: { home?: boolean; tickScopesPath?: string; memoryPath?: string; nowMs?: number; } = {}): any[] | null {
+  const scopes = home && tickScopesPath !== undefined ? readTickScopes(tickScopesPath) : null;
+  if (scopes === null) return readPrsWhole(run, conditional);
+  // resolved here and not as a default: poll mode never asks the host declaration for a path, so one it cannot read changes nothing there
+  memoryPath ??= stateEntryPath(OPEN_PRS_MEMORY);
+  const repo = repoNow();
+  const memory = readPrList({ path: memoryPath, repo, nowMs, maxAgeMs: MAX_UNCHANGED_SECONDS * 1000 });
+  const narrowed = narrowedPrList({ repo, memory, scopes, view: (number) => JSON.parse(run(pullViewArgs(number, `${prFields()},state`))) });
+  if (narrowed.mode === "narrowed") {
+    rememberOpenPrs({ memoryPath, repo, prs: narrowed.prs, readAtMs: narrowed.readAtMs });
+    return withPagedFiles(narrowed.prs, { run });
+  }
+  const whole = readPrsWhole(run, conditional);
+  // A repository with NO open pull requests is never remembered (below), so its list reads whole every tick and its old entry ages for as long as it
+  // stays empty: the line would repeat each tick about a state that is not a fault (2026-10-13: one repository was empty for 2 h 20 min, 60 ticks).
+  // Said only when there was something to patch, or a list that was not empty.
+  if (whole === null || whole.length > 0) process.stderr.write(`work-gate: the open list is read whole (${narrowed.reason}: ${narrowed.detail})\n`);
+  // An EMPTY list is never remembered: the first-wave rehearsal answers every call `[]`, and a remembered `[]` would be served as the repository's list
+  // (every pull request but the named ones gone). A repository with no open pull requests reads whole each tick, which is one cheap call.
+  if (whole !== null && whole.length > 0) rememberOpenPrs({ memoryPath, repo, prs: whole, readAtMs: nowMs });
+  return whole;
+}
 
 /** @returns the `--json` fields of a pull request: the open list's, and one pull request's alike */
 function prFields(): string {
@@ -570,42 +603,6 @@ function prFields(): string {
       + "closingIssuesReferences,createdAt,updatedAt";
 }
 
-/** @returns `gh`'s arguments for the open list, newest `limit` first */
-function openPrsArgs(limit: number): string[] {
-  return rows().openPullListArgs(limit, prFields());
-}
-
-/**
- * Open PRs with everything the draft lane needs: ONE call, and a second only for a list that filled its first page (`OPEN_PRS_FIRST_PAGE`).
- *
- * `null` MEANS REFUSED, NEVER EMPTY -- `queueReport`'s rule (#1286), and for its reason: a refused `gh`
- * exits non-zero with empty stdout, so a reader that returns `[]` for it reports "nothing is queued" and
- * the org acts on it. Every caller below must keep the two apart. A refused SECOND read is `null` too: the first page alone is a list that may
- * be cut, which is the one answer a caller cannot tell from a whole one.
- */
-export function readPrs(run: (args: string[]) => string = defaultRun, conditional: ConditionalReads | null = isGhRun(run) ? conditionalFor(undefined) : null, { home = isAmbientRun(run), tickScopesPath = process.env[TICK_SCOPES_VARIABLE], memoryPath, nowMs = Date.now() }: { home?: boolean; tickScopesPath?: string; memoryPath?: string; nowMs?: number; } = {}): any[] | null {
-  const scopes = home && tickScopesPath !== undefined ? readTickScopes(tickScopesPath) : null;
-  if (scopes === null) return readPrsWhole(run, conditional);
-  // resolved here and not as a default: poll mode never asks the host declaration for a path, so one it cannot read changes nothing there
-  memoryPath ??= stateEntryPath(OPEN_PRS_MEMORY);
-  const repo = repoNow();
-  const memory = readPrList({ path: memoryPath, repo, nowMs, maxAgeMs: MAX_UNCHANGED_SECONDS * 1000 });
-  const narrowed = narrowedPrList({ repo, memory, scopes, view: (number) => JSON.parse(run(pullViewArgs(number, `${prFields()},state`))) });
-  if (narrowed.mode === "narrowed") {
-    rememberOpenPrs({ memoryPath, repo, prs: narrowed.prs, readAtMs: narrowed.readAtMs });
-    return withPagedFiles(narrowed.prs, { run });
-  }
-  const whole = readPrsWhole(run, conditional);
-  // A repository with NO open pull requests is never remembered (below), so its list reads whole every tick and its old entry ages for as long as it
-  // stays empty: the line would repeat each tick about a state that is not a fault (2026-10-13: one repository was empty for 2 h 20 min, 60 ticks).
-  // Said only when there was something to patch, or a list that was not empty.
-  if (whole === null || whole.length > 0) process.stderr.write(`work-gate: the open list is read whole (${narrowed.reason}: ${narrowed.detail})\n`);
-  // An EMPTY list is never remembered: the first-wave rehearsal answers every call `[]`, and a remembered `[]` would be served as the repository's list
-  // (every pull request but the named ones gone). A repository with no open pull requests reads whole each tick, which is one cheap call.
-  if (whole !== null && whole.length > 0) rememberOpenPrs({ memoryPath, repo, prs: whole, readAtMs: nowMs });
-  return whole;
-}
-
 /** The open list read whole: through the conditional reader when it is on, and as `readPrsAsListed` asks it when it is not or it fell back. `null` when refused. */
 function readPrsWhole(run: (args: string[]) => string, conditional: ConditionalReads | null): any[] | null {
   const answered = conditional === null ? undefined : conditionalPrs({ run, conditional });
@@ -621,6 +618,11 @@ function readPrsAsListed(run: (args: string[]) => string): any[] | null {
   } catch {
     return null;
   }
+}
+
+/** @returns `gh`'s arguments for the open list, newest `limit` first */
+function openPrsArgs(limit: number): string[] {
+  return rows().openPullListArgs(limit, prFields());
 }
 
 /**
@@ -702,67 +704,13 @@ type KeptRepo = { prs?: Record<string, KeptPr>; rows?: { signature: string; read
 
 const said = (cause: unknown) => String((cause as { message?: string; })?.message ?? cause).split("\n")[0];
 
-/** The kept details. Absent, unreadable or ill-shaped is NONE, said on stderr when it was there: the worst a bad store does is cost the reads it would have saved. */
-function readKept(dir: string): Record<string, KeptRepo> {
-  const path = join(dir, KEPT_READS_FILE);
-  if (!existsSync(path)) return {};
-  try {
-    const kept = JSON.parse(readFileSync(path, "utf8"));
-    return kept !== null && typeof kept === "object" && !Array.isArray(kept) ? kept : {};
-  } catch (cause) {
-    process.stderr.write(`NOTE: ${path} is unreadable (${said(cause)}); the gate reads as it always has\n`);
-    return {};
-  }
-}
-
-/** A temporary file and a rename, so a tick killed mid-write leaves the old store and never half of one. */
-function saveKept(dir: string, kept: Record<string, KeptRepo>): void {
-  const path = join(dir, KEPT_READS_FILE);
-  mkdirSync(dir, { recursive: true });
-  writeFileSync(`${path}.tmp`, JSON.stringify(kept));
-  renameSync(`${path}.tmp`, path);
-}
-
-/** Runs `read` with a conditional GET over the kept validators, and writes them back (and counts the 304s) whether `read` finished or threw. */
-function restPages({ ask, dir, now }: ConditionalReads, read: (get: (path: string, reduce: (body: any) => any) => any) => void): void {
-  const held = readValidators(dir);
-  const reader = conditionalGate({ held, ask, now });
-  try {
-    read(reader.read);
-  } finally {
-    restReads.asked += reader.reads.asked;
-    restReads.notModified += reader.reads.notModified;
-    saveValidators({ out: dir, held, now });
-  }
-}
-
 type Listed = { number: number; headRefOid: string; updatedAt: string; };
-
-/** The open pull requests' head and `updatedAt`, from ONE REST page; `null` when the page is full, which may be a cut one. */
-function listOpenPrs(conditional: ConditionalReads): Listed[] | null {
-  let listed: Listed[] = [];
-  restPages(conditional, (get) => {
-    listed = get(`repos/${conditional.repo}/pulls?state=open&per_page=${REST_PAGE}`, (body) => {
-      if (!Array.isArray(body)) throw new Error("the pull request list was not a list");
-      return body.map((pr) => ({ number: pr.number, headRefOid: pr.head.sha, updatedAt: pr.updated_at }));
-    });
-  });
-  return listed.length >= OPEN_PRS_LIMIT ? null : listed;
-}
 
 /** `true` when a kept detail can no longer be trusted: a check still running, or old enough that nothing but time could have changed it. */
 const stillMoving = (kept: KeptPr, now: number): boolean => now - kept.readAt >= KEPT_READ_MAX_AGE_MS || withChecksPending([kept.pr])[0].checksPending;
 
 const isDetailOf = (kept: KeptPr | undefined): kept is KeptPr =>
   kept !== undefined && typeof kept.pr?.number === "number" && typeof kept.pr.headRefOid === "string" && typeof kept.pr.updatedAt === "string" && Number.isFinite(kept.readAt);
-
-/** One pull request's detail, with the fields the open list asks (so a view and a list can never disagree about shape). */
-function viewPr(number: number, run: (args: string[]) => string): any {
-  const pr = JSON.parse(run(pullViewArgs(number, prFields())));
-  if (Array.isArray(pr)) return null; // `gh pr view` answers an object: a list is a stand-in (the first wave's `[]`), and says so
-  if (pr?.number !== number) throw new Error(`gh pr view ${number} answered something else`);
-  return pr;
-}
 
 /**
  * The open pull requests, asked of GraphQL only for those that CHANGED. `undefined` is "could not, ask as always"; `null` is REFUSED, never empty (#1286).
@@ -777,6 +725,31 @@ function conditionalPrs({ run, conditional }: { run: (args: string[]) => string;
   } catch (cause) {
     process.stderr.write(`NOTE: the conditional read of ${conditional.repo}'s pull requests failed (${said(cause)}); read as the gate always has\n`);
     return undefined;
+  }
+}
+
+/** The open pull requests' head and `updatedAt`, from ONE REST page; `null` when the page is full, which may be a cut one. */
+function listOpenPrs(conditional: ConditionalReads): Listed[] | null {
+  let listed: Listed[] = [];
+  restPages(conditional, (get) => {
+    listed = get(`repos/${conditional.repo}/pulls?state=open&per_page=${REST_PAGE}`, (body) => {
+      if (!Array.isArray(body)) throw new Error("the pull request list was not a list");
+      return body.map((pr) => ({ number: pr.number, headRefOid: pr.head.sha, updatedAt: pr.updated_at }));
+    });
+  });
+  return listed.length >= OPEN_PRS_LIMIT ? null : listed;
+}
+
+/** Runs `read` with a conditional GET over the kept validators, and writes them back (and counts the 304s) whether `read` finished or threw. */
+function restPages({ ask, dir, now }: ConditionalReads, read: (get: (path: string, reduce: (body: any) => any) => any) => void): void {
+  const held = readValidators(dir);
+  const reader = conditionalGate({ held, ask, now });
+  try {
+    read(reader.read);
+  } finally {
+    restReads.asked += reader.reads.asked;
+    restReads.notModified += reader.reads.notModified;
+    saveValidators({ out: dir, held, now });
   }
 }
 
@@ -796,6 +769,35 @@ function keptOrAsked({ run, conditional, listed }: { run: (args: string[]) => st
   return withPagedFiles(prs, { run });
 }
 
+/** One pull request's detail, with the fields the open list asks (so a view and a list can never disagree about shape). */
+function viewPr(number: number, run: (args: string[]) => string): any {
+  const pr = JSON.parse(run(pullViewArgs(number, prFields())));
+  if (Array.isArray(pr)) return null; // `gh pr view` answers an object: a list is a stand-in (the first wave's `[]`), and says so
+  if (pr?.number !== number) throw new Error(`gh pr view ${number} answered something else`);
+  return pr;
+}
+
+/** A temporary file and a rename, so a tick killed mid-write leaves the old store and never half of one. */
+function saveKept(dir: string, kept: Record<string, KeptRepo>): void {
+  const path = join(dir, KEPT_READS_FILE);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(`${path}.tmp`, JSON.stringify(kept));
+  renameSync(`${path}.tmp`, path);
+}
+
+/** The kept details. Absent, unreadable or ill-shaped is NONE, said on stderr when it was there: the worst a bad store does is cost the reads it would have saved. */
+function readKept(dir: string): Record<string, KeptRepo> {
+  const path = join(dir, KEPT_READS_FILE);
+  if (!existsSync(path)) return {};
+  try {
+    const kept = JSON.parse(readFileSync(path, "utf8"));
+    return kept !== null && typeof kept === "object" && !Array.isArray(kept) ? kept : {};
+  } catch (cause) {
+    process.stderr.write(`NOTE: ${path} is unreadable (${said(cause)}); the gate reads as it always has\n`);
+    return {};
+  }
+}
+
 /**
  * The whole list, as always asked, and kept unless it came back EMPTY: it is reached only when the REST listing named pull requests, so an empty answer
  * is a refusal's cousin or the rehearsal's `[]`, and keeping it would erase every detail already held. A partial one is safe to keep, because each kept
@@ -807,23 +809,6 @@ function readWholeAndKeep({ run, conditional: { dir, now, repo }, all }: { run: 
     saveKept(dir, { ...all, [repo]: { ...all[repo], prs: Object.fromEntries(whole.map((pr) => [pr.number, { readAt: now, pr }])) } });
   }
   return whole;
-}
-
-/** The open ISSUES' numbers and `updated_at`, read page by page (pull requests, which this list also carries, are left out); `null` when every page was full, which may be a cut one. */
-function listOpenIssues(conditional: ConditionalReads): { numbers: number[]; signature: string; } | null {
-  const stamps: string[] = [];
-  let whole = false;
-  restPages(conditional, (get) => {
-    for (let page = 1; page <= OPEN_ROWS_LIMIT / REST_PAGE && !whole; page += 1) {
-      const answer = get(`repos/${conditional.repo}/issues?state=open&per_page=${REST_PAGE}&page=${page}`, (body) => {
-        if (!Array.isArray(body)) throw new Error("the issue list was not a list");
-        return { count: body.length, stamps: body.filter((issue) => issue.pull_request === undefined).map((issue) => `${issue.number}@${issue.updated_at}`) };
-      });
-      stamps.push(...answer.stamps);
-      whole = answer.count < REST_PAGE;
-    }
-  });
-  return whole ? { numbers: stamps.map((stamp) => Number(stamp.split("@")[0])), signature: stamps.join(",") } : null;
 }
 
 /**
@@ -848,6 +833,23 @@ export function conditionalOpenRows({ run, conditional }: { run: (args: string[]
     if (listing.numbers.every((number) => named.has(number))) saveKept(dir, { ...all, [repo]: { ...all[repo], rows: { signature: listing.signature, readAt: now, rows } } });
   }
   return rows;
+}
+
+/** The open ISSUES' numbers and `updated_at`, read page by page (pull requests, which this list also carries, are left out); `null` when every page was full, which may be a cut one. */
+function listOpenIssues(conditional: ConditionalReads): { numbers: number[]; signature: string; } | null {
+  const stamps: string[] = [];
+  let whole = false;
+  restPages(conditional, (get) => {
+    for (let page = 1; page <= OPEN_ROWS_LIMIT / REST_PAGE && !whole; page += 1) {
+      const answer = get(`repos/${conditional.repo}/issues?state=open&per_page=${REST_PAGE}&page=${page}`, (body) => {
+        if (!Array.isArray(body)) throw new Error("the issue list was not a list");
+        return { count: body.length, stamps: body.filter((issue) => issue.pull_request === undefined).map((issue) => `${issue.number}@${issue.updated_at}`) };
+      });
+      stamps.push(...answer.stamps);
+      whole = answer.count < REST_PAGE;
+    }
+  });
+  return whole ? { numbers: stamps.map((stamp) => Number(stamp.split("@")[0])), signature: stamps.join(",") } : null;
 }
 
 /**

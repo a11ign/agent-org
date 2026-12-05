@@ -39,18 +39,6 @@ process.env[REMOVAL_LOG_ENV] = join(tmpDirForFile("carry-removal-log-"), "worktr
 // population must be derived from a real import, never from scanning source text.
 declareTreeWideGuard();
 
-/** One git call, GIT_* always scrubbed -- `cwd` is not isolation, see this file's own header. */
-function git(cwd: string, args: string[]): string {
-  return execFileSync("git", args, { cwd, encoding: "utf8", env: sandboxGitEnv() });
-}
-
-function commit(cwd: string, path: string, content: string, message: string): void {
-  execFileSync("bash", ["-c", `printf '%s' ${JSON.stringify(content)} > ${JSON.stringify(path)}`], { cwd });
-  git(cwd, ["add", path]);
-  git(cwd, ["-c", "user.name=Carry Test", "-c", "user.email=carry-test@example.invalid",
-    "commit", "-q", "-m", message]);
-}
-
 type Topology = {
   root: string; origin: string; primary: string; owner: string; branch: string;
   mainSha: string; branchSha: string;
@@ -90,6 +78,18 @@ function buildTopology(): Topology {
   // exact fatal error #656's own header quotes when a second `worktree add` names the same branch.
   git(primary, ["worktree", "add", "-q", owner, branch]);
   return { root, origin, primary, owner, branch, mainSha, branchSha };
+}
+
+/** One git call, GIT_* always scrubbed -- `cwd` is not isolation, see this file's own header. */
+function git(cwd: string, args: string[]): string {
+  return execFileSync("git", args, { cwd, encoding: "utf8", env: sandboxGitEnv() });
+}
+
+function commit(cwd: string, path: string, content: string, message: string): void {
+  execFileSync("bash", ["-c", `printf '%s' ${JSON.stringify(content)} > ${JSON.stringify(path)}`], { cwd });
+  git(cwd, ["add", path]);
+  git(cwd, ["-c", "user.name=Carry Test", "-c", "user.email=carry-test@example.invalid",
+    "commit", "-q", "-m", message]);
 }
 
 /**

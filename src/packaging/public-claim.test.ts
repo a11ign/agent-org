@@ -70,6 +70,10 @@ const CLAIM_FILES = ["README.md", "docs/try-it.md", "docs/github-action.md", "ex
  * artefacts" pins its RULE-OWNERSHIP figures against `rule-ownership.json`. No other CLAUDE.md figure is
  * guarded. */
 
+function claimText(): string {
+  return CLAIM_FILES.map(claimBlockIn).join("\n");
+}
+
 function claimBlockIn(file: string): string {
   const text = readFileSync(path.join(REPO, file), "utf8");
   const begin = text.indexOf("<!-- CLAIM:BEGIN");
@@ -79,8 +83,11 @@ function claimBlockIn(file: string): string {
   return text.slice(begin, end);
 }
 
-function claimText(): string {
-  return CLAIM_FILES.map(claimBlockIn).join("\n");
+function recordedGateOutput(): string {
+  // ONE FILE PER GATE ENTRY since #159 -- the single JSON file conflicted whenever two agents recorded
+  // into it. The QUESTION is unchanged: every figure in the claim must appear in some gate's verbatim
+  // output, so this reads the directory and joins what it finds rather than trusting one file's shape.
+  return recordedGateEntries().join("\n");
 }
 
 /** Every recorded gate entry's own verbatim output, ONE STRING PER ENTRY -- never pre-joined. #1599: the
@@ -96,11 +103,35 @@ function recordedGateEntries(): string[] {
     .map((f) => JSON.parse(readFileSync(path.join(dir, f), "utf8")).output ?? "");
 }
 
-function recordedGateOutput(): string {
-  // ONE FILE PER GATE ENTRY since #159 -- the single JSON file conflicted whenever two agents recorded
-  // into it. The QUESTION is unchanged: every figure in the claim must appear in some gate's verbatim
-  // output, so this reads the directory and joins what it finds rather than trusting one file's shape.
-  return recordedGateEntries().join("\n");
+/** A MEASUREMENT RECORD a claim may cite instead of a gate entry (a11ign#4531, seen at the a11ign#4960 pin).
+ *
+ * The project replaced "under re-measurement" with the per-page capture time, dated and linked to
+ * `docs/capture-cost.md`, a document that names each run and is itself headed "Measured <date>". A figure there
+ * is sourced from a recorded measurement, which is what this file asks of every figure; what it does NOT accept
+ * is a link to any page, so a record counts only when (1) the link resolves to a file that exists in the
+ * project, and (2) that file's own opening lines say "Measured <ISO date>". The figure must then appear in the
+ * record's text, so a figure the record does not hold is still refused (the controls below). */
+const MEASURED_HEADING = /^Measured\s+\d{4}-\d{2}-\d{2}/m;
+
+const readProjectFile = (rel: string): string | undefined =>
+  existsSync(path.join(REPO, rel)) ? readFileSync(path.join(REPO, rel), "utf8") : undefined;
+
+/** The figures of `block` that no gate output and no record the block cites holds. */
+function unsourcedFigures(file: string, block: string, gates: string, read = readProjectFile): string[] {
+  const records = citedMeasurementRecords(file, block, read).join("\n");
+  const sourced = (n: string) => [gates, records].some((src) => src.includes(n) || src.includes(n.replace(/,/g, "")));
+  return figuresIn(block).filter((n) => !sourced(n));
+}
+
+function citedMeasurementRecords(fromFile: string, text: string, read: (rel: string) => string | undefined): string[] {
+  const dir = path.posix.dirname(fromFile);
+  const records: string[] = [];
+  for (const m of text.matchAll(/\]\(([^)#\s]+\.md)(?:#[^)]*)?\)/g)) {
+    const rel = path.posix.normalize(path.posix.join(dir, m[1]));
+    const body = read(rel);
+    if (body !== undefined && MEASURED_HEADING.test(body.split("\n").slice(0, 8).join("\n"))) records.push(body);
+  }
+  return records;
 }
 
 /** Figures a reader would act on. Years and version-like tokens are not claims about measurement. */
@@ -115,37 +146,6 @@ function figuresIn(text: string): string[] {
     .replace(/\b\d{4}-\d{2}-\d{2}\b/g, " ");
   return [...new Set((body.match(/\b\d[\d,]*\b/g) ?? [])
     .filter((n) => !/^(19|20)\d\d$/.test(n.replace(/,/g, ""))))];
-}
-
-/** A MEASUREMENT RECORD a claim may cite instead of a gate entry (a11ign#4531, seen at the a11ign#4960 pin).
- *
- * The project replaced "under re-measurement" with the per-page capture time, dated and linked to
- * `docs/capture-cost.md`, a document that names each run and is itself headed "Measured <date>". A figure there
- * is sourced from a recorded measurement, which is what this file asks of every figure; what it does NOT accept
- * is a link to any page, so a record counts only when (1) the link resolves to a file that exists in the
- * project, and (2) that file's own opening lines say "Measured <ISO date>". The figure must then appear in the
- * record's text, so a figure the record does not hold is still refused (the controls below). */
-const MEASURED_HEADING = /^Measured\s+\d{4}-\d{2}-\d{2}/m;
-
-function citedMeasurementRecords(fromFile: string, text: string, read: (rel: string) => string | undefined): string[] {
-  const dir = path.posix.dirname(fromFile);
-  const records: string[] = [];
-  for (const m of text.matchAll(/\]\(([^)#\s]+\.md)(?:#[^)]*)?\)/g)) {
-    const rel = path.posix.normalize(path.posix.join(dir, m[1]));
-    const body = read(rel);
-    if (body !== undefined && MEASURED_HEADING.test(body.split("\n").slice(0, 8).join("\n"))) records.push(body);
-  }
-  return records;
-}
-
-const readProjectFile = (rel: string): string | undefined =>
-  existsSync(path.join(REPO, rel)) ? readFileSync(path.join(REPO, rel), "utf8") : undefined;
-
-/** The figures of `block` that no gate output and no record the block cites holds. */
-function unsourcedFigures(file: string, block: string, gates: string, read = readProjectFile): string[] {
-  const records = citedMeasurementRecords(file, block, read).join("\n");
-  const sourced = (n: string) => [gates, records].some((src) => src.includes(n) || src.includes(n.replace(/,/g, "")));
-  return figuresIn(block).filter((n) => !sourced(n));
 }
 
 /** #1604: these subtests read a11ign's own public claim block, README, CLAUDE.md and docs/board/reported records (docs/project-tree-dependency.md, row 1604). The fixture project carries none of them, so they skip there and run wherever the tracked `packages/` tree is present. */
@@ -456,11 +456,6 @@ test("the claim block is reachable from the README a stranger opens", { skip: SK
 const READING_PAIR = /\b(\d[\d,]*)\s+criteria\s+asserted\s+wrongly,\s+(\d[\d,]*)\s+referred\b/g;
 const RECORD_READING_HEADING = "## What ASSERTED versus REFERRED was measured at";
 
-function readingPairsIn(text: string): string[] {
-  return [...text.matchAll(READING_PAIR)]
-    .map(([, wrong, referred]) => `${wrong.replace(/,/g, "")} asserted wrongly, ${referred.replace(/,/g, "")} referred`);
-}
-
 function recordReadingSection(): string {
   const text = readFileSync(path.join(REPO, "docs/operational-lessons.md"), "utf8");
   const begin = text.indexOf(`\n${RECORD_READING_HEADING}\n`);
@@ -493,6 +488,11 @@ function assertReadingCopies(copies: { readme: string; claude: string; record: s
   assert.ok(readingPairsIn(copies.record).includes(anchor[0]),
     `docs/operational-lessons.md's "${RECORD_READING_HEADING}" section does not state README's calibration `
     + `reading (${anchor[0]}) as its current one. Move it in the same change that moved the README's.`);
+}
+
+function readingPairsIn(text: string): string[] {
+  return [...text.matchAll(READING_PAIR)]
+    .map(([, wrong, referred]) => `${wrong.replace(/,/g, "")} asserted wrongly, ${referred.replace(/,/g, "")} referred`);
 }
 
 test("the calibration reading is the same pair in README, CLAUDE.md and the record", { skip: SKIP_FIXTURE }, () => {
@@ -541,7 +541,7 @@ test("PROOF (#2451): a withdrawn README reading must be withdrawn everywhere, an
     claude: "", record: "" }), /states the calibration reading 2 times/);
 });
 
-/* ------------------------------------------------------------------------------------------------ *
+/* *
  * THE GUARD COVERED A BLOCK, NOT A FILE — and README.md stated the measurement four hundred lines
  * above its own guarded block, with a figure no gate has ever printed.
  *
@@ -576,7 +576,7 @@ test("PROOF (#2451): a withdrawn README reading must be withdrawn everywhere, an
  *
  * A discovered sentence passes if EITHER every figure in it is sourceable from a recorded gate, OR it is
  * classified below with a reason. Nothing passes by being outside a block.
- * ------------------------------------------------------------------------------------------------ */
+ */
 
 const OUTCOME =
   /\b(false positives?|false negatives?|true positives?|asserted wrongly|conformant records?|conformant pages?)\b/i;
@@ -607,45 +607,6 @@ const OUTCOME_HINTS: readonly RegExp[] = [
   /\bpages?\b/i,
   /\breferred\b/i,
 ];
-
-/** Which of `OUTCOME_HINTS` a claim-like sentence actually uses -- only those are asked of a gate entry,
- * so a figure is never sourced by a hint the sentence never made. */
-function outcomeHintsIn(text: string): RegExp[] {
-  return OUTCOME_HINTS.filter((hint) => hint.test(text));
-}
-
-/** A figure token, bounded so it cannot match as a FRAGMENT of a longer number, a hash, or a timestamp --
- * `41` must not match inside `41c41` or `2026-09-08T17:17:14Z`'s digits either side of it. */
-function figureToken(digits: string): RegExp {
-  return new RegExp(`(?<![\\w.])${digits}(?![\\w.])`);
-}
-
-/** True if SOME recorded gate entry contains this figure as its own token AND, in that same entry, at
- * least one of the sentence's own outcome words -- the two facts have to come from the same run, not
- * merely from the same multi-megabyte pile of everything ever recorded. */
-function figureSourcedByPhrase(digits: string, hints: RegExp[], entries: string[]): boolean {
-  if (hints.length === 0) return false; // no outcome word at all -- nothing for this figure to sit beside
-  const token = figureToken(digits);
-  return entries.some((entry) => token.test(entry) && hints.some((hint) => hint.test(entry)));
-}
-
-/** Sentences outside every claim block that read as a measured result. */
-function claimLikeLinesOutsideBlocks(file: string): { line: number; text: string }[] {
-  const src = readFileSync(path.join(REPO, file), "utf8");
-  const begin = src.indexOf("<!-- CLAIM:BEGIN");
-  const end = src.indexOf("CLAIM:END");
-  const found: { line: number; text: string }[] = [];
-  let offset = 0;
-  src.split("\n").forEach((text, index) => {
-    const at = offset;
-    offset += text.length + 1;
-    const isInsideBlock = begin >= 0 && end > begin && at > begin && at < end;
-    if (isInsideBlock) return;
-    const isMeasuredClaim = (OUTCOME.test(text) && FIGURE.test(text)) || NUMERIC_TRANSITION.test(text);
-    if (isMeasuredClaim) found.push({ line: index + 1, text: text.trim() });
-  });
-  return found;
-}
 
 /**
  * Reads like a measured claim and is not one. A REASON, never a bare line number — the discipline every
@@ -764,6 +725,45 @@ function assertMeasuredClaimSourced(file: string): void {
     + "\n\nThe claim block is not the boundary of what a reader acts on. Either source the figure from a "
     + "recorded gate in docs/board/reported/, move the sentence inside the block, or classify it in "
     + "NOT_A_MEASURED_CLAIM with a reason.");
+}
+
+/** Sentences outside every claim block that read as a measured result. */
+function claimLikeLinesOutsideBlocks(file: string): { line: number; text: string }[] {
+  const src = readFileSync(path.join(REPO, file), "utf8");
+  const begin = src.indexOf("<!-- CLAIM:BEGIN");
+  const end = src.indexOf("CLAIM:END");
+  const found: { line: number; text: string }[] = [];
+  let offset = 0;
+  src.split("\n").forEach((text, index) => {
+    const at = offset;
+    offset += text.length + 1;
+    const isInsideBlock = begin >= 0 && end > begin && at > begin && at < end;
+    if (isInsideBlock) return;
+    const isMeasuredClaim = (OUTCOME.test(text) && FIGURE.test(text)) || NUMERIC_TRANSITION.test(text);
+    if (isMeasuredClaim) found.push({ line: index + 1, text: text.trim() });
+  });
+  return found;
+}
+
+/** True if SOME recorded gate entry contains this figure as its own token AND, in that same entry, at
+ * least one of the sentence's own outcome words -- the two facts have to come from the same run, not
+ * merely from the same multi-megabyte pile of everything ever recorded. */
+function figureSourcedByPhrase(digits: string, hints: RegExp[], entries: string[]): boolean {
+  if (hints.length === 0) return false; // no outcome word at all -- nothing for this figure to sit beside
+  const token = figureToken(digits);
+  return entries.some((entry) => token.test(entry) && hints.some((hint) => hint.test(entry)));
+}
+
+/** A figure token, bounded so it cannot match as a FRAGMENT of a longer number, a hash, or a timestamp --
+ * `41` must not match inside `41c41` or `2026-09-08T17:17:14Z`'s digits either side of it. */
+function figureToken(digits: string): RegExp {
+  return new RegExp(`(?<![\\w.])${digits}(?![\\w.])`);
+}
+
+/** Which of `OUTCOME_HINTS` a claim-like sentence actually uses -- only those are asked of a gate entry,
+ * so a figure is never sourced by a hint the sentence never made. */
+function outcomeHintsIn(text: string): RegExp[] {
+  return OUTCOME_HINTS.filter((hint) => hint.test(text));
 }
 
 test("every claim-like sentence OUTSIDE the block is sourceable, or classified with a reason", { skip: SKIP_FIXTURE }, () => {
@@ -892,51 +892,6 @@ test("every file carrying a CLAIM block is IN the list, so one cannot be added u
 const DURATION_PROMISE = /\b(?:takes?|took|expect(?:s|ed)?|costs?)\b/i;
 const DURATION_UNIT = /\b(?:minutes?|seconds?|hours?)\b/i;
 
-/** Paragraphs (outside every claim block) that promise a duration, keyed by the line their text starts on. */
-function durationClaimParagraphsOutsideBlocks(file: string): { line: number; text: string }[] {
-  return durationClaimParagraphsIn(readFileSync(path.join(REPO, file), "utf8"));
-}
-
-/** The pure half of `durationClaimParagraphsOutsideBlocks`, so the paragraph/list-boundary logic itself
- * is testable on synthetic text and cannot drift out of sync with whatever the real docs say today. */
-function durationClaimParagraphsIn(src: string): { line: number; text: string }[] {
-  const lines = src.split("\n");
-  const found: { line: number; text: string }[] = [];
-  let inClaimBlock = false;
-  let para: string[] = [];
-  let paraStartLine = 1;
-  let paraTouchedBlock = false;
-  const flush = () => {
-    if (para.length > 0 && !paraTouchedBlock) {
-      const text = para.join(" ");
-      if (DURATION_PROMISE.test(text) && DURATION_UNIT.test(text)) {
-        found.push({ line: paraStartLine, text });
-      }
-    }
-    para = [];
-    paraTouchedBlock = false;
-  };
-  // A markdown LIST has no blank line between items, so a blank-line-only paragraph boundary joins every
-  // bullet in a list into one "paragraph" -- which is how a duration promise in one bullet and unrelated
-  // prose three bullets later ended up read as a single claim. Each list item starts its own paragraph.
-  const LIST_ITEM = /^(?:[-*]|\d+\.)\s/;
-  lines.forEach((rawLine, index) => {
-    const line = rawLine.trim();
-    if (line.includes("CLAIM:BEGIN")) inClaimBlock = true;
-    if (inClaimBlock) paraTouchedBlock = true; // a paragraph straddling the block is never "outside" it
-    if (line.includes("CLAIM:END")) inClaimBlock = false;
-    if (line === "") {
-      flush();
-      return;
-    }
-    if (LIST_ITEM.test(line)) flush(); // a new bullet/numbered item is never a continuation
-    if (para.length === 0) paraStartLine = index + 1;
-    para.push(line);
-  });
-  flush();
-  return found;
-}
-
 const UNDER_REMEASUREMENT = /under\s+re-measurement\s+since\s+\d{4}-\d{2}-\d{2}/i;
 
 /**
@@ -991,12 +946,6 @@ const NOT_A_DURATION_CLAIM: Record<string, string> = {
     + "reason: no capture gate has ever measured, or should measure, a one-time Windows setup step.",
 };
 
-/** A duration promise that dates its measurement ("Measured 2026-09-24 ...") and links the record it came from
- * (a11ign#4531): sourced by the same rule as a figure above, so the record must exist and be headed 'Measured <date>'. */
-function citesMeasurementRecord(file: string, text: string, read = readProjectFile): boolean {
-  return /\bMeasured\s+\d{4}-\d{2}-\d{2}\b/.test(text) && citedMeasurementRecords(file, text, read).length > 0;
-}
-
 function assertDurationClaimSourced(file: string): void {
   const discovered = durationClaimParagraphsOutsideBlocks(file);
   const offenders = discovered
@@ -1011,6 +960,57 @@ function assertDurationClaimSourced(file: string): void {
     + "\n\nEither cite a recorded gate's timing inside a CLAIM block, say the timing is 'under "
     + "re-measurement since <date>', classify the sentence in NOT_A_DURATION_CLAIM with a reason, or "
     + "do not promise a duration at all.");
+}
+
+/** A duration promise that dates its measurement ("Measured 2026-09-24 ...") and links the record it came from
+ * (a11ign#4531): sourced by the same rule as a figure above, so the record must exist and be headed 'Measured <date>'. */
+function citesMeasurementRecord(file: string, text: string, read = readProjectFile): boolean {
+  return /\bMeasured\s+\d{4}-\d{2}-\d{2}\b/.test(text) && citedMeasurementRecords(file, text, read).length > 0;
+}
+
+/** Paragraphs (outside every claim block) that promise a duration, keyed by the line their text starts on. */
+function durationClaimParagraphsOutsideBlocks(file: string): { line: number; text: string }[] {
+  return durationClaimParagraphsIn(readFileSync(path.join(REPO, file), "utf8"));
+}
+
+/** The pure half of `durationClaimParagraphsOutsideBlocks`, so the paragraph/list-boundary logic itself
+ * is testable on synthetic text and cannot drift out of sync with whatever the real docs say today. */
+function durationClaimParagraphsIn(src: string): { line: number; text: string }[] {
+  const lines = src.split("\n");
+  const found: { line: number; text: string }[] = [];
+  let inClaimBlock = false;
+  let para: string[] = [];
+  let paraStartLine = 1;
+  let paraTouchedBlock = false;
+  const flush = () => {
+    if (para.length > 0 && !paraTouchedBlock) {
+      const text = para.join(" ");
+      if (DURATION_PROMISE.test(text) && DURATION_UNIT.test(text)) {
+        found.push({ line: paraStartLine, text });
+      }
+    }
+    para = [];
+    paraTouchedBlock = false;
+  };
+  // A markdown LIST has no blank line between items, so a blank-line-only paragraph boundary joins every
+  // bullet in a list into one "paragraph" -- which is how a duration promise in one bullet and unrelated
+  // prose three bullets later ended up read as a single claim. Each list item starts its own paragraph.
+  const LIST_ITEM = /^(?:[-*]|\d+\.)\s/;
+  lines.forEach((rawLine, index) => {
+    const line = rawLine.trim();
+    if (line.includes("CLAIM:BEGIN")) inClaimBlock = true;
+    if (inClaimBlock) paraTouchedBlock = true; // a paragraph straddling the block is never "outside" it
+    if (line.includes("CLAIM:END")) inClaimBlock = false;
+    if (line === "") {
+      flush();
+      return;
+    }
+    if (LIST_ITEM.test(line)) flush(); // a new bullet/numbered item is never a continuation
+    if (para.length === 0) paraStartLine = index + 1;
+    para.push(line);
+  });
+  flush();
+  return found;
 }
 
 test("every time/duration promise outside the claim block is sourced, disclosed, or classified", { skip: SKIP_FIXTURE }, () => {

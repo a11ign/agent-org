@@ -21,12 +21,6 @@ export type TicketActions = Readonly<{
   grill: (ticket: TicketView) => void;
 }>;
 
-/** The sentence a Queue its children answers with: what was queued, and the note on any it left out or ordered by identifier. */
-export function childrenSentence(key: string, queued: readonly string[], note: string | null): string {
-  const sentence = queued.length === 0 ? `None of ${key}'s sub-issues could be queued.` : `Queued ${key}'s children: ${queued.join(", ")}.`;
-  return note === null || note === "" ? sentence : `${sentence} Note: ${note}.`;
-}
-
 /** What the actions read and change: the selection, the next batch, what its options come to, and how the page learns of the queue an answer gives. */
 export type ActionInputs = Readonly<{ selection: Selection; batch: BatchState; options: QueueOptions; learn: QueueNow["learn"] }>;
 
@@ -79,4 +73,10 @@ export function useTicketActions({ selection, batch, options, learn }: ActionInp
   };
 
   return { busy, refusal, clearRefusal: () => setRefusal(null), notice, queueSelected: () => void queueSelected(), queueChildren: (ticket) => void queueChildren(ticket), grill: (ticket) => void grill(ticket) };
+}
+
+/** The sentence a Queue its children answers with: what was queued, and the note on any it left out or ordered by identifier. */
+export function childrenSentence(key: string, queued: readonly string[], note: string | null): string {
+  const sentence = queued.length === 0 ? `None of ${key}'s sub-issues could be queued.` : `Queued ${key}'s children: ${queued.join(", ")}.`;
+  return note === null || note === "" ? sentence : `${sentence} Note: ${note}.`;
 }

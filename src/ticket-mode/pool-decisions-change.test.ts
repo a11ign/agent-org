@@ -31,22 +31,13 @@ const AFTER = `${BEFORE}\n## Decisions (the chairman, 2026-10-26)\n\n${NEW_LINE}
 
 const clock = { ms: 0 };
 
-/** A tracker that holds NBF-1 as `text.description`, the way Linear gives its text, for one call and for many keys. */
-function trackerOf(text: { description: string }): { tracker: TicketSource; asked: string[][] } {
-  const fake = createFakeTracker([fakeTicket("NBF-1", { description: BEFORE })]);
-  const asked: string[][] = [];
-  const tracker: TicketSource = {
-    ...fake,
-    read: async (key) => { const held = await fake.read(key); return held === null ? null : { ...held, description: text.description }; },
-    texts: async (keys) => { asked.push([...keys]); return new Map(keys.map((key) => [key, { description: text.description, updatedAt: "2026-10-26T21:30:34.076Z" }])); },
-  };
-  return { tracker, asked };
-}
-
-/** The pool's run NBF-1 made a finished one that ended on `outcome` and was briefed with `BEFORE`; `over` changes it. */
-function endRun(fixture: ReturnType<typeof poolFixture>, outcome: Outcome, over: Partial<Entry> = {}): void {
-  const queue = fixture.store.get();
-  fixture.store.set({ ...queue, entries: [{ ...queue.entries[0], phase: "finished", finishedAt: 15 * MIN, outcome, briefedAgainst: ticketReadOf({ description: BEFORE }, 0), ...over }] });
+/** A person presses Respond on the run, its round starts, and the brief the worker is given is read. */
+async function respondAndRead({ fixture, pool, dir }: Pick<ReturnType<typeof finishedRun>, "fixture" | "pool" | "dir">): Promise<string> {
+  fixture.store.set(respond(fixture.store.get(), "NBF-1", clock.ms));
+  clock.ms += MIN;
+  await pool.tick();
+  await settled();
+  return readFileSync(join(dir, "brief.md"), "utf8");
 }
 
 /** A finished run NBF-1 holding pull request 1 and briefed with `BEFORE`, over a tracker whose ticket reads `text.description`. `over` changes the run. */
@@ -63,13 +54,22 @@ function finishedRun({ over = {}, description = AFTER }: { over?: Partial<Entry>
   return { fixture, host, pool, entry, url, text, asked, dir: ticketDir(fixture.settings, "NBF-1") };
 }
 
-/** A person presses Respond on the run, its round starts, and the brief the worker is given is read. */
-async function respondAndRead({ fixture, pool, dir }: Pick<ReturnType<typeof finishedRun>, "fixture" | "pool" | "dir">): Promise<string> {
-  fixture.store.set(respond(fixture.store.get(), "NBF-1", clock.ms));
-  clock.ms += MIN;
-  await pool.tick();
-  await settled();
-  return readFileSync(join(dir, "brief.md"), "utf8");
+/** A tracker that holds NBF-1 as `text.description`, the way Linear gives its text, for one call and for many keys. */
+function trackerOf(text: { description: string }): { tracker: TicketSource; asked: string[][] } {
+  const fake = createFakeTracker([fakeTicket("NBF-1", { description: BEFORE })]);
+  const asked: string[][] = [];
+  const tracker: TicketSource = {
+    ...fake,
+    read: async (key) => { const held = await fake.read(key); return held === null ? null : { ...held, description: text.description }; },
+    texts: async (keys) => { asked.push([...keys]); return new Map(keys.map((key) => [key, { description: text.description, updatedAt: "2026-10-26T21:30:34.076Z" }])); },
+  };
+  return { tracker, asked };
+}
+
+/** The pool's run NBF-1 made a finished one that ended on `outcome` and was briefed with `BEFORE`; `over` changes it. */
+function endRun(fixture: ReturnType<typeof poolFixture>, outcome: Outcome, over: Partial<Entry> = {}): void {
+  const queue = fixture.store.get();
+  fixture.store.set({ ...queue, entries: [{ ...queue.entries[0], phase: "finished", finishedAt: 15 * MIN, outcome, briefedAgainst: ticketReadOf({ description: BEFORE }, 0), ...over }] });
 }
 
 /** The first `## ` heading of a brief. */

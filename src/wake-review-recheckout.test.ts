@@ -31,6 +31,9 @@ const PRIMARY = "/primary";
 const headOf = (pr: number, gen = 1) => `${String(gen).padStart(8, "d")}${String(pr).padStart(32, "0")}`;
 const agents = (spec: Record<string, string>) => Object.entries(spec).map(([label, status]) => ({ label, status }));
 
+/** The tree `reviewer-<n>` holds, as the head it is detached at. */
+const treeOf = (co: ReturnType<typeof fakeCheckout>, pr: number) => co.trees.get(`${REVIEW_ROOT}/reviewer-${pr}`);
+
 /** A `git` that keeps the head each tree is at, and the head each pull request is at (`push` moves it). */
 function fakeCheckout({ failFetch = false } = {}) {
   const trees = new Map<string, string>();
@@ -54,9 +57,6 @@ function fakeCheckout({ failFetch = false } = {}) {
   return { trees, events, push: (pr: number) => gen.set(pr, (gen.get(pr) ?? 1) + 1),
     seams: { git, link, exists: (path: string) => trees.has(path), root: REVIEW_ROOT, repoRoot: PRIMARY } };
 }
-
-/** The tree `reviewer-<n>` holds, as the head it is detached at. */
-const treeOf = (co: ReturnType<typeof fakeCheckout>, pr: number) => co.trees.get(`${REVIEW_ROOT}/reviewer-${pr}`);
 
 /** The first order, as the tick generates it, brings the instance up at the FIRST head. */
 /** A fake checkout with the reviewer of `pr` at its first head, and the pull request's head pushed. */

@@ -20,6 +20,16 @@ function machine(terminal: string | null = TERMINAL): TicketSettings {
   return parseTicketSettings({ clones: { "nbl-ui-netbox": "/r/netbox" }, stateDir: tmpDir("ticket-terminal-pair-"), tickets: terminal === null ? {} : { terminal } });
 }
 
+/** Deps for `mintTerminalCode`: a temporary HOME whose plugin config directory holds the files given, and the fake terminal. */
+function deps(files: Record<string, string> = {}, over: Partial<MintDeps> & { request?: typeof fetch } = {}) {
+  const home = tmpDir("ticket-terminal-home-");
+  const config = join(home, ".config", "herdr-web-ui-tickets");
+  mkdirSync(config, { recursive: true });
+  for (const [name, text] of Object.entries(files)) writeFileSync(join(config, name), text);
+  const fake = terminal();
+  return { home, config, fake, mint: { home, read: (path: string) => { try { return readFileSync(path, "utf8"); } catch { return null; } }, request: fake.request, timeoutMs: 5_000, ...over } as MintDeps };
+}
+
 /** A fake terminal: it records each call, and answers with `answer` (a status and a body) or fails with `fail`. */
 function terminal(answer: { status?: number; body?: string } | { fail: Error } | "hang" = {}) {
   const calls: { url: string; init: RequestInit }[] = [];
@@ -30,16 +40,6 @@ function terminal(answer: { status?: number; body?: string } | { fail: Error } |
     return new Response(answer.body ?? JSON.stringify({ code: "123456", expires_at: "2026-10-18T12:00:00Z" }), { status: answer.status ?? 200 });
   }) as typeof fetch;
   return { calls, request };
-}
-
-/** Deps for `mintTerminalCode`: a temporary HOME whose plugin config directory holds the files given, and the fake terminal. */
-function deps(files: Record<string, string> = {}, over: Partial<MintDeps> & { request?: typeof fetch } = {}) {
-  const home = tmpDir("ticket-terminal-home-");
-  const config = join(home, ".config", "herdr-web-ui-tickets");
-  mkdirSync(config, { recursive: true });
-  for (const [name, text] of Object.entries(files)) writeFileSync(join(config, name), text);
-  const fake = terminal();
-  return { home, config, fake, mint: { home, read: (path: string) => { try { return readFileSync(path, "utf8"); } catch { return null; } }, request: fake.request, timeoutMs: 5_000, ...over } as MintDeps };
 }
 
 test("a worker's terminal code is asked from this machine's terminal, over loopback with the pairing header and no token when none is set", async () => {

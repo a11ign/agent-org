@@ -15,21 +15,6 @@ export function baseTipWhenRed(prs: any[], run: (args: string[]) => string = def
 export type RequiredContexts = import("../../plugins/contracts/code-host-rows.ts").RequiredContexts;
 
 /**
- * THE ONE READER OF "WHICH CHECKS CAN BLOCK A MERGE ON `main`" (#5020), shared by this gate's `requiredCheckNames` and `queue-table.ts`'s `requiredContexts`. It is the code host's: rulesets first, classic branch
- * protection only when they give nothing (`plugins/github/rows/gate-pull-reads.ts`). Neither -> `null`, which is still UNKNOWN and still fails open at every caller -- never `[]`, which would read as "nothing blocks".
- *
- * `repo` is `owner/name`, or gh's own `{owner}/{repo}` placeholder (the gate's default). Never throws: a refusal becomes part of `diagnosis`.
- */
-export function readRequiredContexts(run: (args: string[]) => string, repo = "{owner}/{repo}"): RequiredContexts {
-  try {
-    return rows().readRequiredContexts({ run, repo });
-  } catch (error) {
-    // No code host to ask (it cannot be loaded, or serves no row mode) is a read that failed, said as one: the caller fails open and tells why.
-    return { contexts: null, diagnosis: `the code host could not be asked (${String((error as Error)?.message ?? error).split("\n")[0]}).` };
-  }
-}
-
-/**
  * The checks that can actually BLOCK A MERGE, or `null` when that could not be read.
  *
  * MEASURED 2026-09-19: `main`'s branch protection requires exactly one check --
@@ -68,6 +53,21 @@ export function requiredCheckNames(run: (args: string[]) => string = defaultRun,
   const read = readRequiredContexts(run);
   if (read.contexts === null) log(cannotReadRequiredChecks(read.diagnosis));
   return read.contexts;
+}
+
+/**
+ * THE ONE READER OF "WHICH CHECKS CAN BLOCK A MERGE ON `main`" (#5020), shared by this gate's `requiredCheckNames` and `queue-table.ts`'s `requiredContexts`. It is the code host's: rulesets first, classic branch
+ * protection only when they give nothing (`plugins/github/rows/gate-pull-reads.ts`). Neither -> `null`, which is still UNKNOWN and still fails open at every caller -- never `[]`, which would read as "nothing blocks".
+ *
+ * `repo` is `owner/name`, or gh's own `{owner}/{repo}` placeholder (the gate's default). Never throws: a refusal becomes part of `diagnosis`.
+ */
+export function readRequiredContexts(run: (args: string[]) => string, repo = "{owner}/{repo}"): RequiredContexts {
+  try {
+    return rows().readRequiredContexts({ run, repo });
+  } catch (error) {
+    // No code host to ask (it cannot be loaded, or serves no row mode) is a read that failed, said as one: the caller fails open and tells why.
+    return { contexts: null, diagnosis: `the code host could not be asked (${String((error as Error)?.message ?? error).split("\n")[0]}).` };
+  }
 }
 
 /**

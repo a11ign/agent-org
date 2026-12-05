@@ -19,32 +19,8 @@ const ROUTE_CLOSERS: readonly unknown[] = ["agent", "person"];
 /** What the routes need of the board: where its state is, and its clock. */
 export type CheckRouteBoard = Readonly<{ stateDir: string; now: () => number }>;
 
-/** The close a request names. A malformed one THROWS, which the board answers with 400 and the sentence. */
-function closeOf(body: Json): { result: CheckResult; evidence: string; by: Runner } {
-  if (!RESULTS.includes(body.result)) throw new Error("result must be passed, failed or superseded");
-  if (typeof body.evidence !== "string") throw new Error("evidence must be one line saying what was seen, or why the check is superseded");
-  if (!ROUTE_CLOSERS.includes(body.by)) throw new Error("by must be agent or person: the person's session runs no check, and the board closes its own");
-  return { result: body.result as CheckResult, evidence: body.evidence, by: body.by as Runner };
-}
-
-/** The writer request a follow-up names, or null for none. A malformed one THROWS. */
-function writerOf(body: Json): string | null {
-  if (body.writer === null || (typeof body.writer === "string" && body.writer !== "")) return body.writer;
-  throw new Error("writer must be the writer request the follow-up was filed by, or null for none");
-}
-
 /** What a close and a follow-up answer: the check as it now is, and a failed check's follow-up request pre-filled while its follow-up is undecided. */
 export type CheckAnswer = Readonly<{ check: CheckRecord; followUpText: string | null }>;
-
-/** Apply a transition to the file, read and written back with nothing awaited in between: the changed check and, for a failed close, its follow-up request pre-filled; or the refusal. */
-function answerOf(path: string, transition: (file: ChecksFile) => Transition): [number, unknown] {
-  const answer = transition(loadChecks(path));
-  if (!answer.ok) return [answer.status, { error: answer.error }];
-  saveChecks(path, answer.file);
-  const { check } = answer;
-  const answered: CheckAnswer = { check, followUpText: check.state === "failed" && check.followUp === undefined ? followUpText(check) : null };
-  return [200, answered];
-}
 
 /** The After-merge routes, or undefined when the request names none of them. */
 export function afterMergeRoute(board: CheckRouteBoard, method: string, path: string, body: Json): [number, unknown] | undefined {
@@ -60,6 +36,30 @@ export function afterMergeRoute(board: CheckRouteBoard, method: string, path: st
   }
   const close = closeOf(body);
   return answerOf(file, (checks) => closeCheck(checks, id, close, board.now()));
+}
+
+/** Apply a transition to the file, read and written back with nothing awaited in between: the changed check and, for a failed close, its follow-up request pre-filled; or the refusal. */
+function answerOf(path: string, transition: (file: ChecksFile) => Transition): [number, unknown] {
+  const answer = transition(loadChecks(path));
+  if (!answer.ok) return [answer.status, { error: answer.error }];
+  saveChecks(path, answer.file);
+  const { check } = answer;
+  const answered: CheckAnswer = { check, followUpText: check.state === "failed" && check.followUp === undefined ? followUpText(check) : null };
+  return [200, answered];
+}
+
+/** The writer request a follow-up names, or null for none. A malformed one THROWS. */
+function writerOf(body: Json): string | null {
+  if (body.writer === null || (typeof body.writer === "string" && body.writer !== "")) return body.writer;
+  throw new Error("writer must be the writer request the follow-up was filed by, or null for none");
+}
+
+/** The close a request names. A malformed one THROWS, which the board answers with 400 and the sentence. */
+function closeOf(body: Json): { result: CheckResult; evidence: string; by: Runner } {
+  if (!RESULTS.includes(body.result)) throw new Error("result must be passed, failed or superseded");
+  if (typeof body.evidence !== "string") throw new Error("evidence must be one line saying what was seen, or why the check is superseded");
+  if (!ROUTE_CLOSERS.includes(body.by)) throw new Error("by must be agent or person: the person's session runs no check, and the board closes its own");
+  return { result: body.result as CheckResult, evidence: body.evidence, by: body.by as Runner };
 }
 
 /** Why the checks file cannot be read, in a sentence the page shows: a file that cannot be read is said, never shown as empty (A11-302). */

@@ -21,14 +21,6 @@ const REASON_LINE = /^Emergency-reason:[ \t]*(\S.*?)[ \t]*$/m;
 
 export type EmergencyUse = { repo: string; number: number; incident: string; at: number; };
 
-/** The uses the failure ledger holds, oldest first. A line of another class, and a ref this does not recognise, is not a use. */
-export function usesIn(ledgerText: string): EmergencyUse[] {
-  return parseFailureLedger(ledgerText).filter((entry) => entry.classKey === EMERGENCY_PRIORITY_USED_KIND).flatMap(({ ref, at }) => {
-    const found = USED_REF.exec(ref)?.groups;
-    return found === undefined ? [] : [{ repo: found.repo, number: Number(found.number), incident: found.incident, at }];
-  }).sort((a, b) => a.at - b.at);
-}
-
 /** `ceo`'s one line, or the sentence that says there was none: the chairman is told the label was used either way. */
 const reasonOf = (body: string): string => REASON_LINE.exec(body)?.[1] ?? "none given on the row";
 
@@ -56,4 +48,12 @@ export async function observeEmergencyUses({ readLedger, readRow, now, log = () 
     log,
   )));
   return { events: parts.flatMap((part) => part.events), cannotAsk: [...ledger.cannotAsk, ...parts.flatMap((part) => part.cannotAsk)] };
+}
+
+/** The uses the failure ledger holds, oldest first. A line of another class, and a ref this does not recognise, is not a use. */
+export function usesIn(ledgerText: string): EmergencyUse[] {
+  return parseFailureLedger(ledgerText).filter((entry) => entry.classKey === EMERGENCY_PRIORITY_USED_KIND).flatMap(({ ref, at }) => {
+    const found = USED_REF.exec(ref)?.groups;
+    return found === undefined ? [] : [{ repo: found.repo, number: Number(found.number), incident: found.incident, at }];
+  }).sort((a, b) => a.at - b.at);
 }

@@ -196,7 +196,7 @@ test("(d) a manager's own issue list with a limit of 30 and the default fields i
   assert.equal(h.calls().split("ARGS").length - 1, 1, "one call reached gh-real");
 });
 
-// ---- (e) the alarm: one session's points in ten minutes -----------------------------------------------------------------------------
+// ---- (e) the alarm: one session's points in ten minutes
 
 const NOW = Date.parse("2026-10-15T20:10:00Z");
 const at = (minutesAgo: number) => new Date(NOW - minutesAgo * 60_000).toISOString().replace(/\.\d{3}Z$/, "Z");

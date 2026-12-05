@@ -25,29 +25,6 @@ const REPO = workTreeOf(TOOL_ROOT) as string;
 const PREFIX = relative(REPO, TOOL_ROOT).split(sep).join("/");
 const at = (path: string) => (PREFIX === "" ? path : `${PREFIX}/${path}`);
 
-/**
- * A REAL GIT REPOSITORY, not a stubbed `run`. The thing under test is a claim about what `git rev-list`
- * and `git diff` say over a pathspec, and a hand-written stub of git is a second copy of the predicate
- * wearing git's name -- it would agree with whatever I believed while writing it. `-c user.name=` is
- * per-invocation: a CI runner has no global identity and `commit` refuses without one.
- */
-function syntheticRepo(): { root: string; commit: (path: string, text: string) => string } {
-  const root = mkdtempSync(join(tmpdir(), "a11y-stale-rule-"));
-  const env = sandboxGitEnv();
-  const git = (args: string[]) =>
-    execFileSync("git", ["-c", "user.name=stale-rule-fixture", "-c", "user.email=fixture@example.invalid",
-      ...args], { cwd: root, encoding: "utf8", env, stdio: ["ignore", "pipe", "pipe"] }).trim();
-  git(["init", "--quiet", "-b", "main"]);
-  const commit = (path: string, text: string) => {
-    mkdirSync(dirname(join(root, path)), { recursive: true });
-    writeFileSync(join(root, path), text);
-    git(["add", path]);
-    git(["commit", "--quiet", "-m", `touch ${path}`]);
-    return git(["rev-parse", "HEAD"]);
-  };
-  return { root, commit };
-}
-
 const setRef = (root: string, ref: string, sha: string) =>
   execFileSync("git", ["update-ref", ref, sha], { cwd: root, env: sandboxGitEnv(), stdio: "pipe" });
 /** A release the host can run: the tag `update-tool` selects by, cut at `sha`. */
@@ -312,14 +289,6 @@ test("#1014: a BLINDED closure walker still refuses -- the one tree this guard i
 });
 
 /**
- * An import of a path built at run time, which rstest cannot resolve as a bare absolute path (it looks for the module under its own dist) but imports as a `file:` URL.
- * The query keeps one fixture's copy from being another's (`import.meta.url` is the point of these tests).
- */
-function importFresh(path: string, query: string) {
-  return import(`${pathToFileURL(path).href}?${query}`);
-}
-
-/**
  * THE GUARD, AS IT LIVES IN A TOOL CHECKOUT: this repository's own `stale-rule-guard.ts` (and the three leaf modules it imports) committed into a
  * throwaway repository at `<prefix>src/row-claim/`, then IMPORTED FROM THERE, so `import.meta.url` is the fixture's and `staleRuleReason()` is
  * called with no options -- exactly how `row-claim.ts` calls it. A test that passes `repoRoot` or `files` never reaches the layout decision, which
@@ -334,6 +303,37 @@ async function guardInTool(prefix: string) {
   setRef(root, "refs/remotes/origin/main", base);
   const guard = await importFresh(join(root, prefix, "src/row-claim/stale-rule-guard.ts"), `fixture=${encodeURIComponent(root)}`);
   return { root, commit, base, guard, rule: `${prefix}src/row-claim/own-pr-health-rule.ts` };
+}
+
+/**
+ * An import of a path built at run time, which rstest cannot resolve as a bare absolute path (it looks for the module under its own dist) but imports as a `file:` URL.
+ * The query keeps one fixture's copy from being another's (`import.meta.url` is the point of these tests).
+ */
+function importFresh(path: string, query: string) {
+  return import(`${pathToFileURL(path).href}?${query}`);
+}
+
+/**
+ * A REAL GIT REPOSITORY, not a stubbed `run`. The thing under test is a claim about what `git rev-list`
+ * and `git diff` say over a pathspec, and a hand-written stub of git is a second copy of the predicate
+ * wearing git's name -- it would agree with whatever I believed while writing it. `-c user.name=` is
+ * per-invocation: a CI runner has no global identity and `commit` refuses without one.
+ */
+function syntheticRepo(): { root: string; commit: (path: string, text: string) => string } {
+  const root = mkdtempSync(join(tmpdir(), "a11y-stale-rule-"));
+  const env = sandboxGitEnv();
+  const git = (args: string[]) =>
+    execFileSync("git", ["-c", "user.name=stale-rule-fixture", "-c", "user.email=fixture@example.invalid",
+      ...args], { cwd: root, encoding: "utf8", env, stdio: ["ignore", "pipe", "pipe"] }).trim();
+  git(["init", "--quiet", "-b", "main"]);
+  const commit = (path: string, text: string) => {
+    mkdirSync(dirname(join(root, path)), { recursive: true });
+    writeFileSync(join(root, path), text);
+    git(["add", path]);
+    git(["commit", "--quiet", "-m", `touch ${path}`]);
+    return git(["rev-parse", "HEAD"]);
+  };
+  return { root, commit };
 }
 
 test("#3041: a guard in the STANDALONE layout (`<root>/src/row-claim/`) derives its own root and refuses BEHIND, never an ENOENT", async () => {

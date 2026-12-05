@@ -106,7 +106,7 @@ test("#4148: the batch worker NAMES ITSELF to the ledger (the 852 calls that rea
   assert.equal(callerScript("/usr/bin/node -e const { execFile } = require(\"node:child_process\"); const one"), "/usr/bin/node", "the control: without the name it IS the unnamed caller");
 });
 
-// --- over a stub gh that really sleeps ----------------------------------------------------------------------------------------------------
+// --- over a stub gh that really sleeps
 
 const BOUND_MS = 400;
 const SLACK_MS = 5_000;

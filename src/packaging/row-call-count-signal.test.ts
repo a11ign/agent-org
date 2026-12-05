@@ -21,19 +21,19 @@ import { claudeTurns } from "../token-audit.ts";
 import { claimedRowSession, rowCallCountSignals, rowCallCountOrders, ROW_CALL_COUNT_SPLIT_THRESHOLD, ROW_CALL_COUNT_ASSESSED_MARKER, formatRowCallCountAssessment, rowCallCountAssessedCalls } from "../work-gate/row-call-count-orders.ts";
 import { CLAIM_RECORD_MARKER } from "../claim-labels.ts";
 
-/** One usage line, with a unique `id` so `claudeTurns`'s dedup (`message.id`) counts it once. */
-function callLine(id: string, ts: string) {
-  return JSON.stringify({ timestamp: ts, message: { id, model: "m", usage: {
-    input_tokens: 1, cache_read_input_tokens: 1, cache_creation_input_tokens: 1, output_tokens: 1,
-  } } });
-}
-
 /** A transcript naming `session` (via the wake prompt's own words), one call per given timestamp. */
 function transcriptOf(session: string, timestamps: string[]) {
   const wake = JSON.stringify({ type: "user", message: { role: "user",
     content: `You are \`${session}\`, an org session in this repository.` } });
   const calls = timestamps.map((ts, i) => callLine(`${session}-${i}`, ts));
   return [wake, ...calls].join("\n");
+}
+
+/** One usage line, with a unique `id` so `claudeTurns`'s dedup (`message.id`) counts it once. */
+function callLine(id: string, ts: string) {
+  return JSON.stringify({ timestamp: ts, message: { id, model: "m", usage: {
+    input_tokens: 1, cache_read_input_tokens: 1, cache_creation_input_tokens: 1, output_tokens: 1,
+  } } });
 }
 
 /** `n` distinct calls, all at the same instant -- close enough for a case that only counts them. */

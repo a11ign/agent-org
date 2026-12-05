@@ -30,39 +30,6 @@ export { type Dialog, readDialog };
 /** Which dialog each session was last raised for, by label. Beside the blocked-told memory in the state directory. */
 export const PANE_DIALOG_RAISED_FILE = "pane-dialog-raised.json";
 
-/** What a dialog IS, for "has the text changed": the question and the choices, never the rest of the pane (a clock or a spinner elsewhere on the screen is not a new dialog). */
-export function dialogSignature(dialog: Dialog): string {
-  return createHash("sha1").update(`${dialog.question}\n${dialog.choices.join("\n")}`).digest("hex").slice(0, 12);
-}
-
-/**
- * THE SEAT THAT OWNS A SESSION, which is the seat the org already names for it: a `reviewer-<n>` and a `worker-<n>` are re-prompted by the first reader for rows
- * (`DEFAULT_ANSWERER`, `product-manager`), and a standing seat owns its own pane.
- * @param {string} label @returns {string}
- */
-export function dialogOwner(label: string): string {
-  return isWorkerSession(label) || /^reviewer-/.test(label) ? DEFAULT_ANSWERER : label;
-}
-
-/**
- * The order. `Class:` alone on its first line is the token `prompt:session` records the order under in the failure ledger, so the incident is one `recordFailure` line of kind
- * `tool-drift-interactive-prompt` when the order is accepted (delivered or queued) and none when it is refused, which the tick retries. It quotes the question and the choices
- * and says which pane to read, and for a seat that owns its own pane it says so rather than telling it to message itself.
- * @param {{ label: string, owner: string, dialog: Dialog }} what @returns {string}
- */
-export function dialogOrder({ label, owner, dialog }: { label: string; owner: string; dialog: Dialog }): string {
-  const read = `\`herdr --session org agent read ${herdrAgentName(label)} --source recent\``;
-  return `Class: ${TOOL_DRIFT_KIND}\n\n`
-    + `INCIDENT: ${label} is showing a menu or dialog that is waiting for a choice, and nobody is answering it (${homeProjectDeclaration().tracker[0].repo}#4437: an agent session never meets a dialog).\n`
-    + `Question: ${dialog.question}\n`
-    + `Choices:\n${dialog.choices.map((choice, i) => `  ${i + 1}. ${choice}`).join("\n")}\n`
-    + `Pane: ${label}; read it with ${read}.\n`
-    + (owner === label
-      ? "This is your own pane and you own it: answer the dialog, then say on the row what chose it and why.\n"
-      : `Owner: you (${owner}). Answer the dialog in ${label}'s pane (or re-prompt or restart that session), and say on the row what chose it. `
-        + "This is raised once for this text and again only if the text changes.\n");
-}
-
 export type Memory = Record<string, string>;
 
 /** The memory, or `{}` for a file that is absent or unreadable: an unread memory is "raised nothing", and a repeat order is a nuisance where a lost one is the stall this ends. */
@@ -143,4 +110,37 @@ export function raisePaneDialogs({ roster, read, memory, order, report = () => {
     }
   }
   return raising;
+}
+
+/**
+ * The order. `Class:` alone on its first line is the token `prompt:session` records the order under in the failure ledger, so the incident is one `recordFailure` line of kind
+ * `tool-drift-interactive-prompt` when the order is accepted (delivered or queued) and none when it is refused, which the tick retries. It quotes the question and the choices
+ * and says which pane to read, and for a seat that owns its own pane it says so rather than telling it to message itself.
+ * @param {{ label: string, owner: string, dialog: Dialog }} what @returns {string}
+ */
+export function dialogOrder({ label, owner, dialog }: { label: string; owner: string; dialog: Dialog }): string {
+  const read = `\`herdr --session org agent read ${herdrAgentName(label)} --source recent\``;
+  return `Class: ${TOOL_DRIFT_KIND}\n\n`
+    + `INCIDENT: ${label} is showing a menu or dialog that is waiting for a choice, and nobody is answering it (${homeProjectDeclaration().tracker[0].repo}#4437: an agent session never meets a dialog).\n`
+    + `Question: ${dialog.question}\n`
+    + `Choices:\n${dialog.choices.map((choice, i) => `  ${i + 1}. ${choice}`).join("\n")}\n`
+    + `Pane: ${label}; read it with ${read}.\n`
+    + (owner === label
+      ? "This is your own pane and you own it: answer the dialog, then say on the row what chose it and why.\n"
+      : `Owner: you (${owner}). Answer the dialog in ${label}'s pane (or re-prompt or restart that session), and say on the row what chose it. `
+        + "This is raised once for this text and again only if the text changes.\n");
+}
+
+/**
+ * THE SEAT THAT OWNS A SESSION, which is the seat the org already names for it: a `reviewer-<n>` and a `worker-<n>` are re-prompted by the first reader for rows
+ * (`DEFAULT_ANSWERER`, `product-manager`), and a standing seat owns its own pane.
+ * @param {string} label @returns {string}
+ */
+export function dialogOwner(label: string): string {
+  return isWorkerSession(label) || /^reviewer-/.test(label) ? DEFAULT_ANSWERER : label;
+}
+
+/** What a dialog IS, for "has the text changed": the question and the choices, never the rest of the pane (a clock or a spinner elsewhere on the screen is not a new dialog). */
+export function dialogSignature(dialog: Dialog): string {
+  return createHash("sha1").update(`${dialog.question}\n${dialog.choices.join("\n")}`).digest("hex").slice(0, 12);
 }

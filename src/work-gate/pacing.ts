@@ -131,17 +131,6 @@ export function scopesToRead({ scopes, named, lastReadAt, nowMs }: { scopes: rea
   });
 }
 
-/** Each repository's last whole read, by key. A file that cannot be read is `{}`: every repository is then due, which reads whole. */
-export function readOtherScopesMemory(path: string): Record<string, number> {
-  try {
-    const parsed = JSON.parse(readFileSync(path, "utf8"));
-    if (parsed?.version !== VERSION || typeof parsed.readAtMs !== "object" || parsed.readAtMs === null) return {};
-    return Object.fromEntries(Object.entries(parsed.readAtMs as Record<string, unknown>).filter((entry): entry is [string, number] => typeof entry[1] === "number" && Number.isFinite(entry[1])));
-  } catch {
-    return {};
-  }
-}
-
 /**
  * Stamps `keys` as read at `nowMs` and keeps every other key's stamp. Written whole to a sibling and renamed over, so a reader sees the old file
  * or the new one. Throws on a disk that refuses the write: the caller says so, and the next webhook tick then finds the repositories due.
@@ -153,4 +142,15 @@ export function rememberOtherScopes({ path, keys, nowMs }: { path: string; keys:
   const partial = `${path}.${process.pid}.tmp`;
   writeFileSync(partial, `${JSON.stringify({ version: VERSION, readAtMs })}\n`);
   renameSync(partial, path);
+}
+
+/** Each repository's last whole read, by key. A file that cannot be read is `{}`: every repository is then due, which reads whole. */
+export function readOtherScopesMemory(path: string): Record<string, number> {
+  try {
+    const parsed = JSON.parse(readFileSync(path, "utf8"));
+    if (parsed?.version !== VERSION || typeof parsed.readAtMs !== "object" || parsed.readAtMs === null) return {};
+    return Object.fromEntries(Object.entries(parsed.readAtMs as Record<string, unknown>).filter((entry): entry is [string, number] => typeof entry[1] === "number" && Number.isFinite(entry[1])));
+  } catch {
+    return {};
+  }
 }

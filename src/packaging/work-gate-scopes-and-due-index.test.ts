@@ -57,21 +57,6 @@ const pr = (number: number, extra: Record<string, unknown> = {}): PrEntry => ({
   number, isDraft: false, headRefOid: `sha${number}`, title: `PR ${number}`, files: [], changedFiles: 0, ...extra,
 });
 
-/** A recorder: the open list answers `list`, the view of pull request N answers `views[N]`, and anything else is a failure the test would see. The arguments are the code host's (the fake's are stand-in lines). */
-function recorder({ list, views }: { list: PrEntry[]; views: Record<number, unknown>; }) {
-  const calls: string[][] = [];
-  const run = (args: string[]): string => {
-    calls.push(args);
-    if (args[0] === "fake-open-pull-list") return JSON.stringify(list);
-    if (args[0] === "fake-pull-view") {
-      if (!(Number(args[1]) in views)) throw new Error(`no view for #${args[1]}`);
-      return JSON.stringify(views[Number(args[1])]);
-    }
-    throw new Error(`unexpected call ${args.join(" ")}`);
-  };
-  return { run, calls };
-}
-
 const seeded = (root: string, prs: PrEntry[], readAtMs = READ_AT) => {
   const memoryPath = join(root, "open-prs.json");
   writePrList({ path: memoryPath, repo: REPO, prs, readAtMs });
@@ -90,6 +75,21 @@ const scopedRead = (scope: Parameters<typeof writeTickScopes>[0]["scopes"][numbe
   const tickScopesPath = scopesFile(root, [scope]);
   return { ...recorder({ list: [pr(7)], views: {} }), memoryPath, tickScopesPath };
 };
+
+/** A recorder: the open list answers `list`, the view of pull request N answers `views[N]`, and anything else is a failure the test would see. The arguments are the code host's (the fake's are stand-in lines). */
+function recorder({ list, views }: { list: PrEntry[]; views: Record<number, unknown>; }) {
+  const calls: string[][] = [];
+  const run = (args: string[]): string => {
+    calls.push(args);
+    if (args[0] === "fake-open-pull-list") return JSON.stringify(list);
+    if (args[0] === "fake-pull-view") {
+      if (!(Number(args[1]) in views)) throw new Error(`no view for #${args[1]}`);
+      return JSON.stringify(views[Number(args[1])]);
+    }
+    throw new Error(`unexpected call ${args.join(" ")}`);
+  };
+  return { run, calls };
+}
 
 test("POSITIVE CONTROL: a webhook tick naming one remembered pull request views that one and lists nothing", () => {
   const root = dir();

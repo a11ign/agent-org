@@ -42,27 +42,6 @@ export const ALL_FINISHED = "*";
 
 const holds = (runs: Runs, id: string): boolean => runs.some((run) => run.id === id);
 
-/** The keys of every ticket the runs made, and the ids of the Grill runs on a ticket that have finished: what the tickets list is read again for. */
-function newnessOf(runs: Runs): Readonly<{ made: ReadonlySet<string>; grilled: ReadonlySet<string> }> {
-  return {
-    made: new Set(runs.flatMap((run) => run.tickets.map((ticket) => ticket.key))),
-    grilled: new Set(runs.filter((run) => run.ticket !== undefined && run.phase === "finished").map((run) => run.id)),
-  };
-}
-
-/** Reads the tickets list again when the runs hold a ticket they did not, or a Grill of a row has finished, as `ui.html` reads Pick again. The first read only sets the baseline. */
-function useRefreshTicketsOnNew(runs: Runs | null, tickets: Readonly<{ refresh: () => void }>): void {
-  const seen = useRef<ReturnType<typeof newnessOf> | null>(null);
-  useEffect(() => {
-    if (runs === null) return;
-    const now = newnessOf(runs);
-    const before = seen.current;
-    seen.current = now;
-    if (before === null) return;
-    if ([...now.made].some((key) => !before.made.has(key)) || [...now.grilled].some((id) => !before.grilled.has(id))) tickets.refresh();
-  }, [runs, tickets]);
-}
-
 /**
  * The new-ticket requests of the instance: `/api/writer`, polled every 5s as the shell's reads are, with Stop, Dismiss and Clear all. The shell owns it, so every page has the same runs: the
  * Tickets page draws those under way and the notification centre those finished. An accepted request is answered with its run, and the poll's own read may be one already in flight that says
@@ -115,5 +94,26 @@ export function useWriterRuns({ client, connection, tickets, enabled }: Readonly
     dismiss: (id) => void act(id, () => client.dismissWriterRun(id), () => leave([id])),
     dismissFinished: () => void act(ALL_FINISHED, () => client.dismissFinishedWriterRuns(finishedIds), () => leave(finishedIds)),
     learn,
+  };
+}
+
+/** Reads the tickets list again when the runs hold a ticket they did not, or a Grill of a row has finished, as `ui.html` reads Pick again. The first read only sets the baseline. */
+function useRefreshTicketsOnNew(runs: Runs | null, tickets: Readonly<{ refresh: () => void }>): void {
+  const seen = useRef<ReturnType<typeof newnessOf> | null>(null);
+  useEffect(() => {
+    if (runs === null) return;
+    const now = newnessOf(runs);
+    const before = seen.current;
+    seen.current = now;
+    if (before === null) return;
+    if ([...now.made].some((key) => !before.made.has(key)) || [...now.grilled].some((id) => !before.grilled.has(id))) tickets.refresh();
+  }, [runs, tickets]);
+}
+
+/** The keys of every ticket the runs made, and the ids of the Grill runs on a ticket that have finished: what the tickets list is read again for. */
+function newnessOf(runs: Runs): Readonly<{ made: ReadonlySet<string>; grilled: ReadonlySet<string> }> {
+  return {
+    made: new Set(runs.flatMap((run) => run.tickets.map((ticket) => ticket.key))),
+    grilled: new Set(runs.filter((run) => run.ticket !== undefined && run.phase === "finished").map((run) => run.id)),
   };
 }

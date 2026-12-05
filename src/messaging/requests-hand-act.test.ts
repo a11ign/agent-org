@@ -22,9 +22,9 @@ const NOT_HIS_CLAUDE = "Not the chairman's Claude session because: the button is
 const REQUIRED = [WHAT, ONLY_YOU, CHECKED, HOW_LONG, UNBLOCKS, NOT_HIS_CLAUDE];
 const ANSIBLE = "Ansible tried: patch.yml -l a11y-worker-15, failed: https://github.com/a11ign/agent-org/issues/4405#issuecomment-1";
 
-/** A brief from an org account whose lines are `lines`, in the order given. */
-function brief(...lines: string[]) {
-  return { body: ["**ceo — BRIEF for the chairman: bring worker 15 back.**", ...lines].join("\n"), createdAt: "2026-10-16T08:30:00Z", authorAssociation: "MEMBER" };
+/** The event for one brief, through `requestEvent` (what the watcher and `correct.ts` both call). */
+function decide(...lines: string[]) {
+  return requestEvent({ repo: REPO, row: row([brief(...lines)]), now: NOW });
 }
 
 /** The row a brief sits on, numbered 1566 so the test reads like the row it proves. */
@@ -32,9 +32,9 @@ function row(comments: { body: string; createdAt: string; authorAssociation: str
   return { number: 1566, title: "a brief", url: `https://github.com/${REPO}/issues/1566`, comments };
 }
 
-/** The event for one brief, through `requestEvent` (what the watcher and `correct.ts` both call). */
-function decide(...lines: string[]) {
-  return requestEvent({ repo: REPO, row: row([brief(...lines)]), now: NOW });
+/** A brief from an org account whose lines are `lines`, in the order given. */
+function brief(...lines: string[]) {
+  return { body: ["**ceo — BRIEF for the chairman: bring worker 15 back.**", ...lines].join("\n"), createdAt: "2026-10-16T08:30:00Z", authorAssociation: "MEMBER" };
 }
 
 describe("(a) an Ask that sends him to a worker by hand, with no Ansible route, is refused and not sent", () => {

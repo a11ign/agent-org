@@ -40,49 +40,8 @@ export type Crew = Readonly<{
   endWith: (key: string, outcome: Readonly<Record<string, unknown>>) => void;
 }>;
 
-/** The crew of `fixture`'s runs. */
-function crewOf(fixture: FixtureInstance): Crew {
-  const states = new Map<string, WorkerState>();
-  const outcomes = new Map<string, Readonly<Record<string, unknown>>>();
-  const stepOne = (key: string, prompted: ReadonlySet<string>): void => {
-    const entry = fixture.entry(key);
-    if (entry?.pane === undefined || entry.phase === "finished") return;
-    const state = states.get(entry.pane) ?? "fresh";
-    if (state === "fresh" || (state === "interrupted" && prompted.has(key))) {
-      fixture.working(key);
-      states.set(entry.pane, "working");
-    } else if (state === "working") {
-      fixture.finish(key, outcomes.get(key) ?? CHECKED);
-      states.set(entry.pane, "done");
-    }
-  };
-  return {
-    step: () => {
-      const prompted = new Set(fixture.prompted());
-      for (const key of KEYS) stepOne(key, prompted);
-    },
-    interrupt: () => {
-      for (const [pane, state] of states) if (state === "working") states.set(pane, "interrupted");
-    },
-    wedge: (key) => {
-      const pane = fixture.entry(key)?.pane;
-      if (pane !== undefined) states.set(pane, "wedged");
-    },
-    endWith: (key, outcome) => { outcomes.set(key, outcome); },
-  };
-}
-
 /** Whether every run of the fixture has finished and every pull request it opened has merged. */
 const allSettled = (fixture: FixtureInstance): boolean => fixture.queue().entries.every((entry) => entry.phase === "finished") && fixture.pulls.allMerged();
-
-/** Passes, each followed by the workers' step, until every run has finished and every pull request has merged, or `SETTLE_MS` has gone by. */
-async function settle(fixture: FixtureInstance, crew: Crew): Promise<void> {
-  const until = fixture.now() + SETTLE_MS;
-  while (!allSettled(fixture) && fixture.now() < until) {
-    await fixture.pass(PASS_MS);
-    crew.step();
-  }
-}
 
 /** Passes for `ms` of the fixture's clock, as the board runs while a fault is on; the workers step after each when `crew` is given, and are gone (herdr's server with them) when it is not. */
 async function passFor(fixture: FixtureInstance, ms: number, crew?: Crew): Promise<void> {
@@ -171,6 +130,22 @@ export const SCENARIOS: readonly Scenario[] = [
   },
 ];
 
+/** Runs `scenario` on a fixture instance of its own, which is removed afterwards whatever happens, and reads every run as its card shows it. */
+export async function runScenario(scenario: Scenario): Promise<ScenarioResult> {
+  const fixture = fixtureInstance({ keys: KEYS });
+  try {
+    const { value: runs, journal } = await journalDuring(async () => {
+      const crew = crewOf(fixture);
+      await scenario.inject(fixture, crew);
+      await settle(fixture, crew);
+      return verdicts(fixture.queue(), fixture.now());
+    });
+    return { name: scenario.name, faults: scenario.faults, runs, journal };
+  } finally {
+    fixture.dispose();
+  }
+}
+
 /** What the process writes to stderr while `run` runs, kept as lines and not written; stderr is put back however `run` ends. */
 async function journalDuring<T>(run: () => Promise<T>): Promise<Readonly<{ value: T; journal: string[] }>> {
   const journal: string[] = [];
@@ -186,18 +161,43 @@ async function journalDuring<T>(run: () => Promise<T>): Promise<Readonly<{ value
   }
 }
 
-/** Runs `scenario` on a fixture instance of its own, which is removed afterwards whatever happens, and reads every run as its card shows it. */
-export async function runScenario(scenario: Scenario): Promise<ScenarioResult> {
-  const fixture = fixtureInstance({ keys: KEYS });
-  try {
-    const { value: runs, journal } = await journalDuring(async () => {
-      const crew = crewOf(fixture);
-      await scenario.inject(fixture, crew);
-      await settle(fixture, crew);
-      return verdicts(fixture.queue(), fixture.now());
-    });
-    return { name: scenario.name, faults: scenario.faults, runs, journal };
-  } finally {
-    fixture.dispose();
+/** Passes, each followed by the workers' step, until every run has finished and every pull request has merged, or `SETTLE_MS` has gone by. */
+async function settle(fixture: FixtureInstance, crew: Crew): Promise<void> {
+  const until = fixture.now() + SETTLE_MS;
+  while (!allSettled(fixture) && fixture.now() < until) {
+    await fixture.pass(PASS_MS);
+    crew.step();
   }
+}
+
+/** The crew of `fixture`'s runs. */
+function crewOf(fixture: FixtureInstance): Crew {
+  const states = new Map<string, WorkerState>();
+  const outcomes = new Map<string, Readonly<Record<string, unknown>>>();
+  const stepOne = (key: string, prompted: ReadonlySet<string>): void => {
+    const entry = fixture.entry(key);
+    if (entry?.pane === undefined || entry.phase === "finished") return;
+    const state = states.get(entry.pane) ?? "fresh";
+    if (state === "fresh" || (state === "interrupted" && prompted.has(key))) {
+      fixture.working(key);
+      states.set(entry.pane, "working");
+    } else if (state === "working") {
+      fixture.finish(key, outcomes.get(key) ?? CHECKED);
+      states.set(entry.pane, "done");
+    }
+  };
+  return {
+    step: () => {
+      const prompted = new Set(fixture.prompted());
+      for (const key of KEYS) stepOne(key, prompted);
+    },
+    interrupt: () => {
+      for (const [pane, state] of states) if (state === "working") states.set(pane, "interrupted");
+    },
+    wedge: (key) => {
+      const pane = fixture.entry(key)?.pane;
+      if (pane !== undefined) states.set(pane, "wedged");
+    },
+    endWith: (key, outcome) => { outcomes.set(key, outcome); },
+  };
 }

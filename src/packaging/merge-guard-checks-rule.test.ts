@@ -89,7 +89,7 @@ test("MUTATION target: multiple independent faults are reported as multiple sent
   assert.equal(reasons.length, 2, "missing-context and failing must stay two sentences");
 });
 
-// --- #902: THE NEWEST RUN PER NAME. A superseded attempt must not speak for a name that has since -----
+// --- #902: THE NEWEST RUN PER NAME. A superseded attempt must not speak for a name that has since
 // concluded differently. Measured 2026-09-11: two sessions read PR #996 as red, twenty minutes apart,
 // from a `gate` job belonging to a run cancelled 22 seconds after it started. Both readings were of a
 // real check run with a real failure conclusion -- it was simply not the one that decided.
@@ -244,7 +244,6 @@ test("#1007: an OLDER cancelled run beside a newer conclusion is still #902's ca
  * pin from here.
  */
 
-// ---------------------------------------------------------------------------------------------------
 // #1009: the two never-rans. "That job was deleted" and "that job has not started" were one sentence.
 //
 // `gate` on this repository `needs: [changed, ts, python, ansible, changeset, rulesFitness]`, so it
@@ -254,7 +253,6 @@ test("#1007: an OLDER cancelled run beside a newer conclusion is still #902's ca
 //
 // Sibling of #1007, same function, the other branch: that one is a `cancelled` conclusion, this is no
 // conclusion at all.
-// ---------------------------------------------------------------------------------------------------
 
 
 test("#1009 ACCEPTANCE: a required context with no run, while something else is UNFINISHED, is a WAIT", () => {

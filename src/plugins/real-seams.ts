@@ -27,22 +27,6 @@ export const TAILSCALE_OPT_IN_ENV = "A11Y_TESTS_MAY_RUN_TAILSCALE";
 /** What a `tailscale` refused under the test runner answers. */
 export const TAILSCALE_UNDER_TESTS = `refused: a test never runs the real tailscale (A11-279); inject a stand-in exec, or set ${TAILSCALE_OPT_IN_ENV}=1 on purpose`;
 
-/**
- * Why `file` must not run in an environment of `env`, or null when it may: `tailscale` is refused while the test runner's run root is set (only rstest's globalSetup sets `A11Y_PRIVATE_TMP_RUN`),
- * unless the test opted in. The run root and not the base is the marker, because a base may be set in any shell, where `agent-org doctor` must still read the machine's real serves.
- */
-export function refuseUnderTests(file: string, env: Readonly<Record<string, string | undefined>>): string | null {
-  if (basename(file) !== "tailscale" || !env[RUN_ROOT_ENV] || env[TAILSCALE_OPT_IN_ENV] === "1") return null;
-  return TAILSCALE_UNDER_TESTS;
-}
-
-/** The environment a program runs in: this process's, with `env` laid over it and `withoutEnv` taken out. */
-function envOf(options: ExecOptions): NodeJS.ProcessEnv {
-  const env = { ...process.env, ...options.env };
-  for (const name of options.withoutEnv ?? []) delete env[name];
-  return env;
-}
-
 /** The answer of a program that was never started, with the reason. */
 const notStarted = (why: string): ExecResult => ({ status: null, stdout: "", stderr: why, spawnError: why, signal: null });
 
@@ -67,6 +51,22 @@ function execOnce(file: string, args: readonly string[], options: ExecOptions): 
       ...(options.cwd === undefined ? {} : { cwd: options.cwd }), ...(options.killSignal === undefined ? {} : { killSignal: options.killSignal }) });
   if (result.error !== undefined) return { status: null, stdout: "", stderr: result.error.message, spawnError: result.error.message, signal: result.signal };
   return { status: result.status, stdout: result.stdout ?? "", stderr: result.stderr ?? "", signal: result.signal };
+}
+
+/** The environment a program runs in: this process's, with `env` laid over it and `withoutEnv` taken out. */
+function envOf(options: ExecOptions): NodeJS.ProcessEnv {
+  const env = { ...process.env, ...options.env };
+  for (const name of options.withoutEnv ?? []) delete env[name];
+  return env;
+}
+
+/**
+ * Why `file` must not run in an environment of `env`, or null when it may: `tailscale` is refused while the test runner's run root is set (only rstest's globalSetup sets `A11Y_PRIVATE_TMP_RUN`),
+ * unless the test opted in. The run root and not the base is the marker, because a base may be set in any shell, where `agent-org doctor` must still read the machine's real serves.
+ */
+export function refuseUnderTests(file: string, env: Readonly<Record<string, string | undefined>>): string | null {
+  if (basename(file) !== "tailscale" || !env[RUN_ROOT_ENV] || env[TAILSCALE_OPT_IN_ENV] === "1") return null;
+  return TAILSCALE_UNDER_TESTS;
 }
 
 /**

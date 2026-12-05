@@ -24,7 +24,7 @@ import { watchedRows } from "../plugins/fakes/watched-rows.test.support.ts";
 const SKIP_NO_PACKAGES = trackedTopLevelDirs().includes("packages") ? false
   : "the project checkout has no tracked packages/ tree: this reader is agent-org's own product tree and belongs to row 5 of this series";
 
-// --- the fake code host for the tests that go through `claimRow` (A11-160, step 7) ---------------------------------------------------------------------------------------------
+// --- the fake code host for the tests that go through `claimRow` (A11-160, step 7)
 
 /** `run` for a claim whose `gh` is the code host's: it is for `git` and the board snapshot, which `moveStatus` stands in for. */
 const noGh = (cmd: string): string => { throw new Error(`a claim reached \`${cmd}\` through its run: GitHub is the code host's`); };
@@ -33,30 +33,6 @@ const noGh = (cmd: string): string => { throw new Error(`a claim reached \`${cmd
 const HELD_BODY = "## Region\n\n```\nscripts/held.mjs\n```\n";
 
 type World = ReturnType<typeof createFakeCodeHost>["rowsWorld"];
-
-/**
- * The fake code host holding `rows` (a claimed row is `{ number, labels }`; `body` absent is a row whose answer carries no `body` key, so the template check is skipped as it was before #989) and the open pull
- * requests `pulls`, each closing the rows it names. The host is watched: `calls` are the operations asked, in order.
- */
-function claimWorld({ rows = [], pulls = [], setup }: { rows?: { number: number; labels?: string[]; body?: string; blockedBy?: number[] }[]; pulls?: { number: number; closes?: number[]; body?: string; files?: string[]; headRefName?: string }[]; setup?: (world: World) => void }) {
-  const host = createFakeCodeHost();
-  const { rowsWorld: world } = host;
-  world.repo = REPO;
-  for (const row of rows) {
-    world.rows.set(row.number, fakeRow(world, row.number, { title: "A row", labels: row.labels ?? [], body: row.body ?? "", blockedBy: row.blockedBy ?? [] }));
-    if (row.body === undefined) world.rules.bodyless.add(row.number);
-  }
-  for (const pull of pulls) {
-    world.pulls.set(pull.number, { number: pull.number, body: pull.body ?? "", headRefName: pull.headRefName ?? `agent/x-${pull.number}`, labels: [], isDraft: false, armed: false, merged: false, mergedAt: null,
-      createdAt: "2026-10-04T00:00:00Z", comments: [], files: pull.files ?? [], closes: (pull.closes ?? []).map((number) => ({ number, labels: [] })), headRefOid: "abc" });
-  }
-  setup?.(world);
-  const watched = watchedRows(host);
-  substituteCodeHost(watched.host);
-  const ops = () => watched.calls.map((call) => call.op);
-  const writes = () => ops().filter((op) => ["setRowLabels", "editRowLabels", "postRowComment"].includes(op));
-  return { world, ops, writes, host: watched.host };
-}
 
 afterEach(() => forgetActivation());
 
@@ -69,23 +45,6 @@ type Scene = {
   session?: string; claimedBody?: string; held?: number[]; blockers?: { number: number; state: "OPEN" | "CLOSED" }[];
   pulls?: { number: number; closes?: number[]; files?: string[]; merged?: boolean; headRefOid?: string; reviewDecision?: string | null; reviews?: object[] }[];
 };
-
-function scene({ session = "worker-judge", claimedBody = "", held = [], blockers = [], pulls = [] }: Scene = {}) {
-  const claimed = claimWorld({ rows: [{ number: 455, body: claimedBody, blockedBy: blockers.map((blocker) => blocker.number) },
-    ...held.map((number) => ({ number, labels: [CLAIM_LABEL, `session:${session}`], body: HELD_BODY }))],
-  pulls: pulls.map(({ number, closes, files }) => ({ number, closes, files })),
-  setup: (world) => {
-    for (const blocker of blockers) world.rows.set(blocker.number, fakeRow(world, blocker.number, { state: blocker.state, closedAt: blocker.state === "CLOSED" ? "2026-10-04T00:00:00Z" : null }));
-    for (const { number, merged, headRefOid, reviewDecision, reviews } of pulls) {
-      const pull = world.pulls.get(number)!;
-      Object.assign(pull, { merged: merged === true, mergedAt: merged === true ? "2026-10-04T01:00:00Z" : null, ...(headRefOid === undefined ? {} : { headRefOid }), ...(reviewDecision === undefined ? {} : { reviewDecision }) });
-      if (reviews !== undefined) world.rules.reviews.set(number, { reviews });
-    }
-  } });
-  /** What `session` is told when it asks to start row #455 now, or `null` when it may. */
-  const reason = (deps: { adoptedBranch?: string } = {}) => sessionEligibilityReason(455, session, { ghRun: noGh as never, ...deps });
-  return { ...claimed, reason, asked: (...names: string[]) => claimed.ops().filter((op) => names.includes(op)) };
-}
 
 /** The lookups B4 makes, and the review-health read of B2: none of them is asked once B2's other clause (a row in build) or the row's own blockedBy edge has decided. */
 const PULL_LOOKUPS = ["openPullsWithFilesOf", "openPullReviewsOf"];
@@ -295,7 +254,7 @@ test("MUTATION TARGET: --blocked-by given while the refusal is B4 (file overlap)
   assert.doesNotMatch((result as { reason: string }).reason, /blocked-by/i);
 });
 
-// --- #2126: AN UNANSWERED REFUSAL IS WORK NEEDING ACTION, THROUGH `sessionEligibilityReason` -----------
+// --- #2126: AN UNANSWERED REFUSAL IS WORK NEEDING ACTION, THROUGH `sessionEligibilityReason`
 
 /**
  * B2 caps WORK NEEDING THIS SESSION'S ACTION, and a pull request whose reviewer has asked for changes is
@@ -312,6 +271,47 @@ const VERDICT_HEAD = "dfe72936b50f0e6cb8a3d5f1a9c0e2b7d4f61a83";
 /** The session of every case below, holding row #472 whose commits ARE proposed by an open pull request (#900, which closes it) -- #989 clears it. `decision` and `reviews` are #900's, as the review-health read finds them. */
 const tooling = (decision: string | null, reviews: object[] = [], { held = [472] }: { held?: number[] } = {}) =>
   scene({ session: "worker-tooling", held, pulls: [{ number: 900, closes: held, headRefOid: REFUSED_HEAD, reviewDecision: decision, reviews }] });
+
+function scene({ session = "worker-judge", claimedBody = "", held = [], blockers = [], pulls = [] }: Scene = {}) {
+  const claimed = claimWorld({ rows: [{ number: 455, body: claimedBody, blockedBy: blockers.map((blocker) => blocker.number) },
+    ...held.map((number) => ({ number, labels: [CLAIM_LABEL, `session:${session}`], body: HELD_BODY }))],
+  pulls: pulls.map(({ number, closes, files }) => ({ number, closes, files })),
+  setup: (world) => {
+    for (const blocker of blockers) world.rows.set(blocker.number, fakeRow(world, blocker.number, { state: blocker.state, closedAt: blocker.state === "CLOSED" ? "2026-10-04T00:00:00Z" : null }));
+    for (const { number, merged, headRefOid, reviewDecision, reviews } of pulls) {
+      const pull = world.pulls.get(number)!;
+      Object.assign(pull, { merged: merged === true, mergedAt: merged === true ? "2026-10-04T01:00:00Z" : null, ...(headRefOid === undefined ? {} : { headRefOid }), ...(reviewDecision === undefined ? {} : { reviewDecision }) });
+      if (reviews !== undefined) world.rules.reviews.set(number, { reviews });
+    }
+  } });
+  /** What `session` is told when it asks to start row #455 now, or `null` when it may. */
+  const reason = (deps: { adoptedBranch?: string } = {}) => sessionEligibilityReason(455, session, { ghRun: noGh as never, ...deps });
+  return { ...claimed, reason, asked: (...names: string[]) => claimed.ops().filter((op) => names.includes(op)) };
+}
+
+/**
+ * The fake code host holding `rows` (a claimed row is `{ number, labels }`; `body` absent is a row whose answer carries no `body` key, so the template check is skipped as it was before #989) and the open pull
+ * requests `pulls`, each closing the rows it names. The host is watched: `calls` are the operations asked, in order.
+ */
+function claimWorld({ rows = [], pulls = [], setup }: { rows?: { number: number; labels?: string[]; body?: string; blockedBy?: number[] }[]; pulls?: { number: number; closes?: number[]; body?: string; files?: string[]; headRefName?: string }[]; setup?: (world: World) => void }) {
+  const host = createFakeCodeHost();
+  const { rowsWorld: world } = host;
+  world.repo = REPO;
+  for (const row of rows) {
+    world.rows.set(row.number, fakeRow(world, row.number, { title: "A row", labels: row.labels ?? [], body: row.body ?? "", blockedBy: row.blockedBy ?? [] }));
+    if (row.body === undefined) world.rules.bodyless.add(row.number);
+  }
+  for (const pull of pulls) {
+    world.pulls.set(pull.number, { number: pull.number, body: pull.body ?? "", headRefName: pull.headRefName ?? `agent/x-${pull.number}`, labels: [], isDraft: false, armed: false, merged: false, mergedAt: null,
+      createdAt: "2026-10-04T00:00:00Z", comments: [], files: pull.files ?? [], closes: (pull.closes ?? []).map((number) => ({ number, labels: [] })), headRefOid: "abc" });
+  }
+  setup?.(world);
+  const watched = watchedRows(host);
+  substituteCodeHost(watched.host);
+  const ops = () => watched.calls.map((call) => call.op);
+  const writes = () => ops().filter((op) => ["setRowLabels", "editRowLabels", "postRowComment"].includes(op));
+  return { world, ops, writes, host: watched.host };
+}
 
 const verdict = (state: string, oid: string, by: string) => ({ state, commit: { oid },
   body: `**Review of #900 at \`${oid.slice(0, 8)}\`, by ${by}: `

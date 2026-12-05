@@ -20,14 +20,6 @@ export type Serving = Readonly<{ stand?: Stand; hold?: boolean }>;
 
 const isInstanceCall = (pathname: string): boolean => pathname === "/api/connections" || /^\/(c\/[^/]+\/)?api\//.test(pathname);
 
-/** Answers a page of the build: `/runs/<key>` with the runs page, as `ticket:ui` does, and any other document as the preview serves it, with the page's policy. */
-async function sendPage(route: Route, pathname: string): Promise<void> {
-  const page = pathname.startsWith(RUNS) ? locate(DIST, pathname) : null;
-  if (page !== null) return route.fulfill({ path: page.file, contentType: "text/html; charset=utf-8", headers: { "content-security-policy": PAGE_CSP } });
-  const response = await route.fetch();
-  return route.fulfill({ response, headers: { ...response.headers(), "content-security-policy": PAGE_CSP } });
-}
-
 /** The paths of the calls a stand-in was asked, in order, and each with its method and body in `requests`. */
 export type Asked = string[] & { requests: Request[] };
 
@@ -63,4 +55,12 @@ export async function serveInstance(context: BrowserContext, { stand = {}, hold 
     return route.continue();
   });
   return asked;
+}
+
+/** Answers a page of the build: `/runs/<key>` with the runs page, as `ticket:ui` does, and any other document as the preview serves it, with the page's policy. */
+async function sendPage(route: Route, pathname: string): Promise<void> {
+  const page = pathname.startsWith(RUNS) ? locate(DIST, pathname) : null;
+  if (page !== null) return route.fulfill({ path: page.file, contentType: "text/html; charset=utf-8", headers: { "content-security-policy": PAGE_CSP } });
+  const response = await route.fetch();
+  return route.fulfill({ response, headers: { ...response.headers(), "content-security-policy": PAGE_CSP } });
 }

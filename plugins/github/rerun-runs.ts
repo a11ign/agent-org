@@ -40,16 +40,6 @@ type ListedRun = Readonly<{ id: number; workflow_id: number; status: string }>;
 const isRunList = (value: unknown): value is readonly ListedRun[] =>
   Array.isArray(value) && value.every((run) => Number.isInteger(run?.id) && Number.isInteger(run?.workflow_id) && typeof run?.status === "string");
 
-/** The runs listed at `head`, or null when the answer is not a list of runs. */
-function parseRuns(text: string): readonly ListedRun[] | null {
-  try {
-    const parsed: unknown = JSON.parse(text);
-    return isRunList(parsed) ? parsed : null;
-  } catch {
-    return null;
-  }
-}
-
 /**
  * Whether a run of the workflow of any cancelled run `detailsUrls` name has not completed at `head` (contract 4.1): its status is anything but `completed`, so a run that is queued with no job yet counts, and a `gate` that `needs` other jobs and has no check run
  * until they finish is still seen. Only runs of the same workflow count. Null when a list cannot be read, or does not hold a run the address names, since the workflow of that run is then unknown, and when no address names a run.
@@ -76,4 +66,14 @@ export async function runsInProgressAsync(detailsUrls: readonly string[], head: 
     if (listed.some(({ workflow_id, status }) => workflows.has(workflow_id) && status !== "completed")) running = true;
   }
   return running;
+}
+
+/** The runs listed at `head`, or null when the answer is not a list of runs. */
+function parseRuns(text: string): readonly ListedRun[] | null {
+  try {
+    const parsed: unknown = JSON.parse(text);
+    return isRunList(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
 }

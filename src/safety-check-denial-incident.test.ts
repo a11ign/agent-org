@@ -165,7 +165,6 @@ test("the summary: denials, session-days, the first three refs and the unreadabl
   assert.equal(safetyCheckDenialSummary(undefined), null);
 });
 
-// ---------------------------------------------------------------------------------------------------------------------
 // The live read and the daily pass.
 
 test("readSafetyCheckDenials: reads each transcript touched in the window, counts an unparseable one apart, skips a stale one, and is null for a root that cannot be listed", () => {

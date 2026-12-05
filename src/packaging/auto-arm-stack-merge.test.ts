@@ -64,6 +64,13 @@ exit "$(jq -r '.exit // 0' <<<"$answer")"
 
 type Outcome = { status: number | null, out: string, calls: string[], outputs: string };
 
+const armApproved = () => stepRunning("arm-approved", "gh pr merge");
+const STACKED = { [`GET ${STACK_PATH}`]: { stdout: { stack: { number: 1874 } } } };
+const NOT_STACKED = { [`GET ${STACK_PATH}`]: { stdout: {} } };
+const withPr = (pr: object) => ({ "pr view": { stdout: pr } });
+/** `arm-approved` for an approved stacked pull request, with these answers on top. */
+const runStacked = (answers: Table, env: Record<string, string> = {}) => run(armApproved(), { ...withPr(APPROVED_PR), ...STACKED, ...answers }, env);
+
 function run(step: Step, table: Table, extraEnv: Record<string, string> = {}): Outcome {
   const dir = mkdtempSync(join(tmpdir(), "auto-arm-stack-"));
   try {
@@ -97,13 +104,6 @@ function run(step: Step, table: Table, extraEnv: Record<string, string> = {}): O
     rmSync(dir, { recursive: true, force: true });
   }
 }
-
-const armApproved = () => stepRunning("arm-approved", "gh pr merge");
-const STACKED = { [`GET ${STACK_PATH}`]: { stdout: { stack: { number: 1874 } } } };
-const NOT_STACKED = { [`GET ${STACK_PATH}`]: { stdout: {} } };
-const withPr = (pr: object) => ({ "pr view": { stdout: pr } });
-/** `arm-approved` for an approved stacked pull request, with these answers on top. */
-const runStacked = (answers: Table, env: Record<string, string> = {}) => run(armApproved(), { ...withPr(APPROVED_PR), ...STACKED, ...answers }, env);
 const putCalls = (calls: string[]) => calls.filter((c) => c.includes("-X PUT"));
 /** The one comment the run posted, or a failure when it posted none or several. */
 const onlyPost = (out: Outcome): string => {

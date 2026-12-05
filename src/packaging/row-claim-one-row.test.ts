@@ -56,6 +56,11 @@ test("#2407 (3) POSITIVE CONTROLS: the same fixture is not refused with no other
 
 afterEach(() => forgetActivation());
 
+const noGh = (cmd: string): string => { throw new Error(`a claim reached \`${cmd}\` through its run: GitHub is the code host's`); };
+const claimAs = (session: string, instance: { spare: boolean; rows: number[] }, alreadyMine = false) => {
+  claimFake(session, { alreadyMine });
+  return claimRow(ROW, session, { run: noGh as never, moveStatus: () => ({ moved: true }), instance });
+};
 /**
  * The fake code host holding one row that is `ready` (or already the session's), which carries the claiming session's labels once the claim has written them. Its body and `blockedBy` reads fail: those
  * lookups return null and the claim's checks fail OPEN, which is what lets this fixture reach the one check under test without a seeded answer for each. `noGh` is the claim's `run`: it is for `git` and the
@@ -71,11 +76,6 @@ function claimFake(session: string, { alreadyMine = false } = {}) {
   substituteCodeHost(watched.host);
   return { world, writes: () => watched.calls.filter((call) => ["setRowLabels", "editRowLabels", "postRowComment"].includes(call.op)) };
 }
-const noGh = (cmd: string): string => { throw new Error(`a claim reached \`${cmd}\` through its run: GitHub is the code host's`); };
-const claimAs = (session: string, instance: { spare: boolean; rows: number[] }, alreadyMine = false) => {
-  claimFake(session, { alreadyMine });
-  return claimRow(ROW, session, { run: noGh as never, moveStatus: () => ({ moved: true }), instance });
-};
 
 test("#2407 (3) ACCEPTANCE: `claimRow` refuses a spare's second row, naming the rule, and NOTHING is written", () => {
   const fake = claimFake("worker-4");
@@ -124,56 +124,6 @@ esac
 // (10 retries, 5.5s, then the same error). Only running the whole removal again sees the new entry.
 const TEARDOWN_ATTEMPTS = 20;
 const TEARDOWN_PAUSE_MS = 100;
-function removeFixture(dir: string): void {
-  for (let attempt = 1; ; attempt++) {
-    try {
-      rmSync(dir, { recursive: true, force: true });
-      return;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOTEMPTY" || attempt === TEARDOWN_ATTEMPTS) throw error;
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, TEARDOWN_PAUSE_MS);
-    }
-  }
-}
-
-function copyClosureAsRepo(copyRoot: string): { entry: string; env: Record<string, string> } {
-  // The rule directory is reached by a string `localImports` cannot read (see `copied-tool-fixture.ts` for the project's side).
-  const rules = readdirSync(toolFile("src/row-claim")).map((name) => toolFile(`src/row-claim/${name}`));
-  const copy = copyToolAndProject(ROW_CLAIM_ENTRY, importClosure(ROW_CLAIM_ENTRY, rules), copyRoot);
-  // The roster is the project's (a copy of its real one): the CLI reads it, and the project declaration and host come from the helper.
-  mkdirSync(join(copyRoot, dirname(SESSIONS_JSON)), { recursive: true });
-  copyFileSync(join(HOME_CHECKOUT, SESSIONS_JSON), join(copyRoot, SESSIONS_JSON));
-  const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args],
-    { cwd: copyRoot, env: sandboxGitEnv(), stdio: "pipe" });
-  git("init", "--quiet");
-  git("config", "maintenance.auto", "false");
-  git("config", "gc.auto", "0");
-  git("add", "-A");
-  git("commit", "--quiet", "-m", "copy");
-  git("update-ref", "refs/remotes/origin/main", "HEAD");
-  return copy;
-}
-
-/** `row-claim claim 2407` as `session`, with the registry beside a wake ledger under HOME and `held` labelled on GitHub. */
-function claimProcess(session: string, { registry = null, held = [] }: { registry?: Record<string, unknown> | null; held?: number[] }) {
-  const dir = mkdtempSync(join(tmpdir(), "row-claim-one-row-"));
-  try {
-    writeFileSync(join(dir, "gh"), GH_READY_ROW);
-    chmodSync(join(dir, "gh"), 0o755);
-    if (registry !== null) {
-      mkdirSync(join(dir, ".cache/a11ign"), { recursive: true });
-      writeFileSync(sparePathsFrom(join(dir, ".cache/a11ign/wake-ledger")).registry, `${JSON.stringify(registry)}\n`);
-    }
-    const { entry, env } = copyClosureAsRepo(join(dir, "checkout"));
-    return spawnSync(process.execPath, [entry, "claim", String(ROW), `--session=${session}`], {
-      encoding: "utf8",
-      env: { ...sandboxGitEnv(), ...env, HOME: dir, PATH: `${dir}:${process.env.PATH ?? ""}`, A11Y_POLICY_LAUNCH_REASON: "#2407 drives the CLI",
-        HELD_ROWS: connectionOf(held.map((number) => ({ number, labels: [`session:${session}`, "in-progress"] }))) },
-    });
-  } finally {
-    removeFixture(dir);
-  }
-}
 
 // The writer is a separate process that keeps creating files under the fixture's `.git` for a while, which is the shape
 // of the detached maintenance child without depending on git's threshold. WITHOUT the whole-removal retry the bare `rmSync` throws ENOTEMPTY.
@@ -222,6 +172,57 @@ test("#2606: the fixture repo is created with auto-maintenance OFF, so no detach
 });
 
 const refusedFor = (ran: ReturnType<typeof claimProcess>) => REFUSAL.test(ran.stdout);
+
+/** `row-claim claim 2407` as `session`, with the registry beside a wake ledger under HOME and `held` labelled on GitHub. */
+function claimProcess(session: string, { registry = null, held = [] }: { registry?: Record<string, unknown> | null; held?: number[] }) {
+  const dir = mkdtempSync(join(tmpdir(), "row-claim-one-row-"));
+  try {
+    writeFileSync(join(dir, "gh"), GH_READY_ROW);
+    chmodSync(join(dir, "gh"), 0o755);
+    if (registry !== null) {
+      mkdirSync(join(dir, ".cache/a11ign"), { recursive: true });
+      writeFileSync(sparePathsFrom(join(dir, ".cache/a11ign/wake-ledger")).registry, `${JSON.stringify(registry)}\n`);
+    }
+    const { entry, env } = copyClosureAsRepo(join(dir, "checkout"));
+    return spawnSync(process.execPath, [entry, "claim", String(ROW), `--session=${session}`], {
+      encoding: "utf8",
+      env: { ...sandboxGitEnv(), ...env, HOME: dir, PATH: `${dir}:${process.env.PATH ?? ""}`, A11Y_POLICY_LAUNCH_REASON: "#2407 drives the CLI",
+        HELD_ROWS: connectionOf(held.map((number) => ({ number, labels: [`session:${session}`, "in-progress"] }))) },
+    });
+  } finally {
+    removeFixture(dir);
+  }
+}
+
+function removeFixture(dir: string): void {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      rmSync(dir, { recursive: true, force: true });
+      return;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOTEMPTY" || attempt === TEARDOWN_ATTEMPTS) throw error;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, TEARDOWN_PAUSE_MS);
+    }
+  }
+}
+
+function copyClosureAsRepo(copyRoot: string): { entry: string; env: Record<string, string> } {
+  // The rule directory is reached by a string `localImports` cannot read (see `copied-tool-fixture.ts` for the project's side).
+  const rules = readdirSync(toolFile("src/row-claim")).map((name) => toolFile(`src/row-claim/${name}`));
+  const copy = copyToolAndProject(ROW_CLAIM_ENTRY, importClosure(ROW_CLAIM_ENTRY, rules), copyRoot);
+  // The roster is the project's (a copy of its real one): the CLI reads it, and the project declaration and host come from the helper.
+  mkdirSync(join(copyRoot, dirname(SESSIONS_JSON)), { recursive: true });
+  copyFileSync(join(HOME_CHECKOUT, SESSIONS_JSON), join(copyRoot, SESSIONS_JSON));
+  const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args],
+    { cwd: copyRoot, env: sandboxGitEnv(), stdio: "pipe" });
+  git("init", "--quiet");
+  git("config", "maintenance.auto", "false");
+  git("config", "gc.auto", "0");
+  git("add", "-A");
+  git("commit", "--quiet", "-m", "copy");
+  git("update-ref", "refs/remotes/origin/main", "HEAD");
+  return copy;
+}
 
 test("#2407 (1) THE COMMAND: an instance through claim, review and close is refused a second claim -- from the labels AND from the registry", () => {
   // IN REVIEW: the first row is still labelled `session:worker-9`, and no tick has recorded it yet.

@@ -38,7 +38,7 @@ const reading = (over: { waitKinds?: string[]; prs?: object[]; agents?: unknown;
   idleClaimantReading({ session: "worker-9", waitKinds: over.waitKinds ?? [], prs: (over.prs ?? []) as never },
     { now: NOW, agents: (over.agents === undefined ? listing("idle") : over.agents) as never, idleSince: over.idleSince === undefined ? ago(50) : over.idleSince });
 
-// --- Acceptance 1: the instance --------------------------------------------------------------------------------------------------------
+// --- Acceptance 1: the instance
 
 test("#2999 (1) a holder idle 50 min whose PR is green with a reviewer requested is NOT a stall -- and the same holder with NO reviewer IS", () => {
   const withReviewer = reading({ prs: [GREEN_PR], agents: listing("idle", [{ label: "reviewer-2968", status: "working" }]) });
@@ -71,7 +71,7 @@ test("#2999 an idle holder short of N is `watching`, and N itself is the stall (
   assert.equal(IDLE_CLAIMANT_MINUTES, 30);
 });
 
-// --- Acceptance 2: each wait kind clears it, one case per entry of the exported set --------------------------------------------------------
+// --- Acceptance 2: each wait kind clears it, one case per entry of the exported set
 
 const PR_WITH_REVIEWER = { prs: [GREEN_PR], agents: listing("idle", [{ label: "reviewer-2968", status: "idle" }]) };
 const CASE: Record<string, Parameters<typeof reading>[0]> = {
@@ -109,7 +109,7 @@ test("#2999 `awaiting-evidence` is the gate's own label, and `blocked` (a claim 
   assert.equal(Object.hasOwn(WAIT_FIELDS, "blocked"), false);
 });
 
-// --- Acceptance 3: working / blocked never trip it, a partial listing is `unknown` -----------------------------------------------------------
+// --- Acceptance 3: working / blocked never trip it, a partial listing is `unknown`
 
 test("#2999 (3) a `working` or `blocked` session never trips it, and the same holder `idle` does", () => {
   assert.equal(reading({ agents: listing("idle") }).kind, "stall");
@@ -127,7 +127,7 @@ test("#2999 (3) a PARTIAL listing is `unknown`, never a stall (#2465) -- even wh
   assert.equal(reading({ agents: listing("idle") }).kind, "stall", "the control: the complete listing of the same holder stalls");
 });
 
-// --- Acceptance 4: the text names the field spellings ---------------------------------------------------------------------------------------
+// --- Acceptance 4: the text names the field spellings
 
 test("#2999 (4) the nudge names every row-field spelling and the pull-request waits, so `name your wait` never means `write it in the terminal`", () => {
   const text = idleNudgePrompt({ row: 2999, branch: "agent/x-2999", idleMinutes: 50, releaseMinutes: 120, canRelease: true });
@@ -142,7 +142,7 @@ test("#2999 (4) the nudge names every row-field spelling and the pull-request wa
     "and one holding a pull request is not told a threat that will not be carried out");
 });
 
-// --- the nudge and the second reading, through `claimReading` ------------------------------------------------------------------------------
+// --- the nudge and the second reading, through `claimReading`
 
 const facts = (over: object = {}) => ({ row: 2999, session: "worker-9", claimedAt: ago(60), branch: "agent/x-2999", worktree: null,
   comment: null, commit: () => null, push: () => null, file: () => null, work: () => ({ state: "none", dirty: 0, unpushed: 0 }),
@@ -215,7 +215,7 @@ test("#2999 a holder with an open PR is NEVER released by the idle reading (agen
   assert.equal(claimReading(facts({ claimedAt: ago(500) }), ctx({ nudge: told })).kind, "release", "the control: the same memory on a holder with no PR releases");
 });
 
-// --- agent-org#743 (a11ign#4437): A RED PULL REQUEST IS TOLD WITHIN M, WHATEVER WAS DECLARED, AND THREE UNANSWERED NUDGES RELEASE --------------------------------
+// --- agent-org#743 (a11ign#4437): A RED PULL REQUEST IS TOLD WITHIN M, WHATEVER WAS DECLARED, AND THREE UNANSWERED NUDGES RELEASE
 //
 // THE CONTROL FOR EVERY "NOT NUDGED" IS THE SAME FIXTURE WITH ONE THING CHANGED: a `waiting-review` holder is excused only because the same holder with a red check is not,
 // the count releases only at the third because the second is a nudge, and a commit resets it only because the same nudge with none is counted on.
@@ -403,7 +403,7 @@ test("#743 (2) a holder with a RED pull request is counted, a GREEN one is not n
     /RED: agent-org#38 \(`gate`, `ts`\)/, "a pull request in another tracked repository is named by its key");
 });
 
-// --- the gate wiring: one decider for "has a wait field" ----------------------------------------------------------------------------------
+// --- the gate wiring: one decider for "has a wait field"
 
 const BRANCH = "agent/x-2999";
 const claimRow = (body: string, labels: string[] = []) => ({ number: 2999, title: "row", body, blockedBy: { nodes: [] },
@@ -411,12 +411,6 @@ const claimRow = (body: string, labels: string[] = []) => ({ number: 2999, title
 const claimComment = { body: claimRecordComment({ session: "worker-9", branch: BRANCH, worktree: "../wt-2999" }), createdAt: new Date(ago(200)).toISOString(),
   author: { login: "a11ign-ai-workers" } };
 const noGit = { git: () => ({ status: 0, out: "" }), exists: () => false, mtime: () => null };
-
-function gateTick(row: object, { prs = [] as object[], agents = listing("idle"), memory = { 2999: { session: "worker-9", idleSince: ago(50) } } as Record<string, unknown>, stateDir = "/state" } = {}) {
-  return claimStallTick({ rows: [row], claimedComments: [{ number: 2999, comments: [claimComment] }], openPrs: prs, mergedPrs: null, io: noGit,
-    repo: "/repo", now: NOW, restartAt: null, agents, stateDir, ledger: () => "", log: () => undefined,
-    read: () => JSON.parse(JSON.stringify(memory)), write: () => undefined } as never) as { prompt: string; cause: string; release?: { why: string } }[];
-}
 
 /** #460: `gateTick` over a state directory in which `worker-9` declared `declaration` 100 minutes ago (the claim is 200 old, so it is fresh). */
 function declaredTick(row: object, declaration: Omit<Declaration, "session" | "at">, options: Omit<Parameters<typeof gateTick>[1], "stateDir"> = {}) {
@@ -427,6 +421,12 @@ function declaredTick(row: object, declaration: Omit<Declaration, "session" | "a
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+}
+
+function gateTick(row: object, { prs = [] as object[], agents = listing("idle"), memory = { 2999: { session: "worker-9", idleSince: ago(50) } } as Record<string, unknown>, stateDir = "/state" } = {}) {
+  return claimStallTick({ rows: [row], claimedComments: [{ number: 2999, comments: [claimComment] }], openPrs: prs, mergedPrs: null, io: noGit,
+    repo: "/repo", now: NOW, restartAt: null, agents, stateDir, ledger: () => "", log: () => undefined,
+    read: () => JSON.parse(JSON.stringify(memory)), write: () => undefined } as never) as { prompt: string; cause: string; release?: { why: string } }[];
 }
 
 /** the orders that ASK the holder something: #4637 releases a holder holding nothing on a declared wait, and a release is not a nudge */

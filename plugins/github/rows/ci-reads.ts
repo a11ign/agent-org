@@ -19,13 +19,6 @@ export function headOfChange(repo: string, number: string | number, run: Run): s
   return head;
 }
 
-/** The newest check run of each name on `head`, and how many exist (`total`, which is more than `checks.length` when a page was not read). */
-export function checkRunsOfHead(repo: string, head: string, run: Run): { checks: CiJob[]; total: number } {
-  const body = parse(run(["api", `repos/${repo}/commits/${head}/check-runs?per_page=100`]), "check-run list");
-  if (!Array.isArray(body.check_runs)) throw new Error("the API returned no check-run list");
-  return { checks: body.check_runs, total: typeof body.total_count === "number" ? body.total_count : body.check_runs.length };
-}
-
 /** The runs of `workflow` on `main` for one `event=<name>` filter, as the REST body carries them. */
 export function workflowRunsOf(repo: string, workflow: string, eventFilter: string, run: Run): any[] {
   const body = parse(run(["api", "--method", "GET", `repos/${repo}/actions/workflows/${workflow}/runs`, "-f", "branch=main", "-f", eventFilter, "-f", "per_page=10"]), "run list");
@@ -66,6 +59,13 @@ export function redRunOfHead(repo: string, number: string | number, head8: strin
   const red = reds.find((check) => !ROLL_UP_CHECK.test(String(check.name ?? ""))) ?? reds[0];
   const ids = RUN_AND_JOB.exec(String(red?.details_url ?? ""));
   return red === undefined || ids === null ? null : { runId: Number(ids[1]), conclusion: red.conclusion ?? null };
+}
+
+/** The newest check run of each name on `head`, and how many exist (`total`, which is more than `checks.length` when a page was not read). */
+export function checkRunsOfHead(repo: string, head: string, run: Run): { checks: CiJob[]; total: number } {
+  const body = parse(run(["api", `repos/${repo}/commits/${head}/check-runs?per_page=100`]), "check-run list");
+  if (!Array.isArray(body.check_runs)) throw new Error("the API returned no check-run list");
+  return { checks: body.check_runs, total: typeof body.total_count === "number" ? body.total_count : body.check_runs.length };
 }
 
 /** THE WRITE (agent-org#1217): rerun the failed jobs of one workflow run. A refused rerun THROWS, so a caller cannot read it as done. */

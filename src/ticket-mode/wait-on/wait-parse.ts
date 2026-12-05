@@ -27,6 +27,23 @@ const isObject = (value: unknown): value is Record<string, unknown> => value !==
 /** The longest string a refusal quotes back. */
 const QUOTED_CHARS = 80;
 
+/**
+ * The items a `working` outcome's `waitingOn` declares, in the order written with a repeat dropped, or why the value is not a declared wait: it must be a list of 1 to {@link MAX_WAITS} items, each with exactly one of `fleetJob`,
+ * `ciRun`, `pullRequest`, `ticket` and `session`, and `until` on `pullRequest` and `ticket` only. A string `waitingOn` is not a declared wait (it names background work the worker's own shell holds), so the caller never hands one here. PURE.
+ */
+export function parseWaits(value: unknown): readonly Wait[] | string {
+  if (!Array.isArray(value)) return `waitingOn needs a list of events to wait on, you wrote ${wrote(value)}`;
+  if (value.length === 0) return "waitingOn needs at least one event, you wrote an empty list";
+  if (value.length > MAX_WAITS) return `waitingOn takes up to ${MAX_WAITS} events, you wrote ${value.length}`;
+  const waits = new Map<string, Wait>();
+  for (const [index, item] of value.entries()) {
+    const wait = itemOf(item, `waitingOn[${index}]`);
+    if (typeof wait === "string") return wait;
+    waits.set(waitKey(wait), wait);
+  }
+  return [...waits.values()];
+}
+
 /** What a value is, as a refusal names it. */
 function wrote(value: unknown): string {
   if (value === undefined) return "nothing";
@@ -34,6 +51,24 @@ function wrote(value: unknown): string {
   if (Array.isArray(value)) return value.length === 0 ? "an empty list" : "a list";
   if (typeof value === "string") return value.trim() === "" ? "an empty string" : JSON.stringify(value.length > QUOTED_CHARS ? `${value.slice(0, QUOTED_CHARS)}...` : value);
   return typeof value === "object" ? "an object" : `a ${typeof value}`;
+}
+
+/** One declared item as a {@link Wait}, or why it is not one. */
+function itemOf(item: unknown, at: string): Wait | string {
+  if (!isObject(item)) return `${at} needs an object with one of ${SUBJECTS.join(", ")}, you wrote ${wrote(item)}`;
+  const subject = subjectKeyOf(item, at);
+  if (!(SUBJECTS as readonly string[]).includes(subject)) return subject;
+  const value = item[subject];
+  if (typeof value !== "string") return `${at} ${subject} needs a string, you wrote ${wrote(value)}`;
+  const until = item.until;
+  if (subject in UNTIL_VALUES && (typeof until !== "string" || !UNTIL_VALUES[subject].includes(until))) return `${at} ${subject} needs until: one of ${UNTIL_VALUES[subject].join(" or ")}, you wrote ${wrote(until)}`;
+  const wait = waitOf(subject, value, until, at);
+  return typeof wait === "string" || wait.kind !== "session" || item.escalation === undefined ? wait : sessionEscalation(wait, item.escalation, at);
+}
+
+/** A `session` wait with the escalation id it names (A11-460), as written: a string. Whether it is on the list is the Stop hook's to say, as it is for a `needs-human`. */
+function sessionEscalation(wait: SessionWait, escalation: unknown, at: string): Wait | string {
+  return typeof escalation === "string" && escalation.trim() !== "" ? { ...wait, escalation: escalation.trim() } : `${at} session escalation needs the id of an item of the escalation list, a string, you wrote ${wrote(escalation)}`;
 }
 
 /** The subject key an item names (exactly one of {@link SUBJECTS}, and no key it does not take), or why it names none. */
@@ -65,41 +100,6 @@ function waitOf(subject: string, value: string, until: unknown, at: string): Wai
     default:
       return TICKET_KEY.test(value) ? { kind: "ticket", key: value, until: "done" } : `${at} ticket needs a ticket key such as A11-1, you wrote ${wrote(value)}`;
   }
-}
-
-/** One declared item as a {@link Wait}, or why it is not one. */
-function itemOf(item: unknown, at: string): Wait | string {
-  if (!isObject(item)) return `${at} needs an object with one of ${SUBJECTS.join(", ")}, you wrote ${wrote(item)}`;
-  const subject = subjectKeyOf(item, at);
-  if (!(SUBJECTS as readonly string[]).includes(subject)) return subject;
-  const value = item[subject];
-  if (typeof value !== "string") return `${at} ${subject} needs a string, you wrote ${wrote(value)}`;
-  const until = item.until;
-  if (subject in UNTIL_VALUES && (typeof until !== "string" || !UNTIL_VALUES[subject].includes(until))) return `${at} ${subject} needs until: one of ${UNTIL_VALUES[subject].join(" or ")}, you wrote ${wrote(until)}`;
-  const wait = waitOf(subject, value, until, at);
-  return typeof wait === "string" || wait.kind !== "session" || item.escalation === undefined ? wait : sessionEscalation(wait, item.escalation, at);
-}
-
-/** A `session` wait with the escalation id it names (A11-460), as written: a string. Whether it is on the list is the Stop hook's to say, as it is for a `needs-human`. */
-function sessionEscalation(wait: SessionWait, escalation: unknown, at: string): Wait | string {
-  return typeof escalation === "string" && escalation.trim() !== "" ? { ...wait, escalation: escalation.trim() } : `${at} session escalation needs the id of an item of the escalation list, a string, you wrote ${wrote(escalation)}`;
-}
-
-/**
- * The items a `working` outcome's `waitingOn` declares, in the order written with a repeat dropped, or why the value is not a declared wait: it must be a list of 1 to {@link MAX_WAITS} items, each with exactly one of `fleetJob`,
- * `ciRun`, `pullRequest`, `ticket` and `session`, and `until` on `pullRequest` and `ticket` only. A string `waitingOn` is not a declared wait (it names background work the worker's own shell holds), so the caller never hands one here. PURE.
- */
-export function parseWaits(value: unknown): readonly Wait[] | string {
-  if (!Array.isArray(value)) return `waitingOn needs a list of events to wait on, you wrote ${wrote(value)}`;
-  if (value.length === 0) return "waitingOn needs at least one event, you wrote an empty list";
-  if (value.length > MAX_WAITS) return `waitingOn takes up to ${MAX_WAITS} events, you wrote ${value.length}`;
-  const waits = new Map<string, Wait>();
-  for (const [index, item] of value.entries()) {
-    const wait = itemOf(item, `waitingOn[${index}]`);
-    if (typeof wait === "string") return wait;
-    waits.set(waitKey(wait), wait);
-  }
-  return [...waits.values()];
 }
 
 /** An ISO time written the way a worker writes one: a date, a `T`, a time and a zone or none. */

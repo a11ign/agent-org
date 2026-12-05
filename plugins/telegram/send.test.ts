@@ -27,6 +27,23 @@ const NOT_MODIFIED_BODY = { ok: false, error_code: 400, description: "Bad Reques
 /** @typedef {{ url: string, body: Record<string, any> }} Request */
 /** @typedef {{ status?: number, body?: Record<string, any>, headers?: Record<string, string> } | Error | "hang"} Reply `"hang"` never answers, and rejects only when the request's own signal aborts, as a real fetch does */
 
+/** @param {{ script?: Reply[], token?: string }} [options] */
+function harness({ script, token = TOKEN }: { script?: Reply[]; token?: string; } = {}) {
+  const telegram = fakeTelegram(script);
+  /** @type {number[]} */
+  const sleeps: number[] = [];
+  /** @type {string[]} */
+  const logged: string[] = [];
+  /** The injected request clock: one controller per request, each aborted by the test when it wants that request's time to be up. @type {{ ms: number, controller: AbortController }[]} */
+  const deadlines: { ms: number; controller: AbortController; }[] = [];
+  const provider = createTelegramProvider({
+    token: createSecret(token), chatId: CHAT_ID, fetch: telegram.fetch,
+    sleep: async (ms) => { sleeps.push(ms); }, log: (line) => { logged.push(line); },
+    deadline: (ms) => { const controller = new AbortController(); deadlines.push({ ms, controller }); return controller.signal; },
+  });
+  return { provider, requests: telegram.requests, sleeps, logged, deadlines };
+}
+
 /**
  * A fetch that answers from a script, then with success. `requests` is what was sent; each success carries a fresh message id.
  * @param {Reply[]} [script]
@@ -46,23 +63,6 @@ function fakeTelegram(script: Reply[] = []) {
     return { ok: status >= 200 && status < 300, status, json: async () => body, headers: { get: (/** @type {string} */ name: string) => headers[name.toLowerCase()] ?? null } };
   }));
   return { fetch: fetchImpl, requests };
-}
-
-/** @param {{ script?: Reply[], token?: string }} [options] */
-function harness({ script, token = TOKEN }: { script?: Reply[]; token?: string; } = {}) {
-  const telegram = fakeTelegram(script);
-  /** @type {number[]} */
-  const sleeps: number[] = [];
-  /** @type {string[]} */
-  const logged: string[] = [];
-  /** The injected request clock: one controller per request, each aborted by the test when it wants that request's time to be up. @type {{ ms: number, controller: AbortController }[]} */
-  const deadlines: { ms: number; controller: AbortController; }[] = [];
-  const provider = createTelegramProvider({
-    token: createSecret(token), chatId: CHAT_ID, fetch: telegram.fetch,
-    sleep: async (ms) => { sleeps.push(ms); }, log: (line) => { logged.push(line); },
-    deadline: (ms) => { const controller = new AbortController(); deadlines.push({ ms, controller }); return controller.signal; },
-  });
-  return { provider, requests: telegram.requests, sleeps, logged, deadlines };
 }
 
 /** @param {() => Promise<unknown>} action @returns {Promise<any>} what it rejected with, failing if it did not */
@@ -295,7 +295,6 @@ test("a provider is built from a Secret and a chat, and refuses a bare string to
   assert.throws(() => createTelegramProvider({ token: createSecret(TOKEN), chatId: /** @type {any} */ (undefined) }), /chatId/);
 });
 
-// ---------------------------------------------------------------------------------------------------------------------------------------------
 // BUTTONS ARE DRAWN (a11ign/a11ign#3423 done-whens 1, 2 and 7): the WIRE is asserted, which the conformance suite does not look at.
 
 const ACTIONS = [{ label: "A: publish now", data: "ans:A" }, { label: "Later", data: "act:later" }];

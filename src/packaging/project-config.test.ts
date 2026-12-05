@@ -53,6 +53,13 @@ function mutated(mutate: (declaration: Loose) => void): string {
   return JSON.stringify(copy);
 }
 
+/** @param {string} text @param {string} field the field the refusal must name, and the message must repeat it */
+function assertRefusedFor(text: string, field: string): void {
+  const refusal = refusalOf(text);
+  assert.equal((refusal as any).field, field, refusal.message);
+  assert.ok(refusal.message.includes(`\`${field}\``), `the message must name the field: ${refusal.message}`);
+}
+
 /** Run `text` through the reader and return the refusal it must produce. */
 function refusalOf(text: string): ProjectDeclarationRefusal {
   try {
@@ -62,13 +69,6 @@ function refusalOf(text: string): ProjectDeclarationRefusal {
     return error;
   }
   return assert.fail("the declaration was ACCEPTED where a refusal was required");
-}
-
-/** @param {string} text @param {string} field the field the refusal must name, and the message must repeat it */
-function assertRefusedFor(text: string, field: string): void {
-  const refusal = refusalOf(text);
-  assert.equal((refusal as any).field, field, refusal.message);
-  assert.ok(refusal.message.includes(`\`${field}\``), `the message must name the field: ${refusal.message}`);
 }
 
 /** A declaration shaped like a11ign's (two code repositories, one tracker with a board) and owned by this file, so no other repository's change can move it. */
@@ -254,10 +254,6 @@ const NOT_THE_TOOL_DIRECTORIES = ["node_modules", "fixtures"];
  */
 const TRACKER_REFERENCE = /a11ign\/a11ign#\d+/g;
 
-function namesTheRepository(text: string): boolean {
-  return text.replace(TRACKER_REFERENCE, "").includes(A11IGN_LITERAL);
-}
-
 /**
  * The non-test files under `srcDir` that carry the repository's name literally, as paths relative to it. A directory walk rather than
  * `git ls-files`, so the test spawns nothing and counts a file added in this very change before it is tracked.
@@ -276,6 +272,10 @@ function filesCarryingTheLiteral(srcDir: string): string[] {
   };
   walk(srcDir);
   return found.sort();
+}
+
+function namesTheRepository(text: string): boolean {
+  return text.replace(TRACKER_REFERENCE, "").includes(A11IGN_LITERAL);
 }
 
 /**

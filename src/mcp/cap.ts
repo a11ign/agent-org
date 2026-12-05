@@ -17,16 +17,6 @@ export const FINISHED_PAGE = 50;
 
 const bytesOf = (text: string): number => Buffer.byteLength(text, "utf8");
 
-/** `text` cut to `limit` UTF-8 bytes, never inside a character, with a closing line that says it was cut and by how much; `text` itself when it fits. PURE. */
-export function capText(text: string, limit: number): string {
-  const size = bytesOf(text);
-  if (size <= limit) return text;
-  const closing = `\n[cut: ${size} bytes, shown up to ${limit}]`;
-  let kept = text.slice(0, Math.max(0, limit - bytesOf(closing)));
-  while (bytesOf(kept) + bytesOf(closing) > limit) kept = kept.slice(0, -1);
-  return `${kept}${closing}`;
-}
-
 /**
  * A head line and as many of `lines` as fit in `limit` bytes, one per line, then "and N more" with the way to all of them when some are left out. `fromEnd` keeps the last lines rather than the first, for a log read
  * newest last. The head is always kept; a head over the limit is cut by {@link capText}. PURE.
@@ -47,6 +37,16 @@ export function fitLines(head: string, lines: readonly string[], limit: number =
   const tail = dropped === 0 ? [] : [moreLine(dropped)];
   const parts = fromEnd ? [head, ...tail, ...shown] : [head, ...shown, ...tail];
   return capText(parts.join("\n"), limit);
+}
+
+/** `text` cut to `limit` UTF-8 bytes, never inside a character, with a closing line that says it was cut and by how much; `text` itself when it fits. PURE. */
+export function capText(text: string, limit: number): string {
+  const size = bytesOf(text);
+  if (size <= limit) return text;
+  const closing = `\n[cut: ${size} bytes, shown up to ${limit}]`;
+  let kept = text.slice(0, Math.max(0, limit - bytesOf(closing)));
+  while (bytesOf(kept) + bytesOf(closing) > limit) kept = kept.slice(0, -1);
+  return `${kept}${closing}`;
 }
 
 const moreLine = (count: number): string => `and ${count} more: call again with detail: true for all of them`;
@@ -91,52 +91,9 @@ const fits = (text: string): boolean => bytesOf(text) <= DETAIL_BYTES;
 const valueAt = (record: unknown, path: readonly string[]): unknown =>
   path.reduce<unknown>((value, name) => (value !== null && typeof value === "object" ? (value as Record<string, unknown>)[name] : undefined), record);
 
-/** `record` with `value` at `path`, copying each object on the way so `record` is unchanged. PURE. */
-function withValueAt(record: unknown, path: readonly string[], value: unknown): unknown {
-  if (path.length === 0) return value;
-  const [name, ...rest] = path;
-  const object = record as Readonly<Record<string, unknown>>;
-  return { ...object, [name]: withValueAt(object[name], rest, value) };
-}
-
-/** `items` split into what is kept, in its own order, and the first `count` to drop by `drop`. PURE. */
-function splitDropped(items: readonly unknown[], count: number, drop: TrimmableList["drop"]): Readonly<{ kept: unknown[]; dropped: unknown[] }> {
-  if (drop === "front") return { kept: items.slice(count), dropped: items.slice(0, count) };
-  if (drop === "back") return { kept: items.slice(0, items.length - count), dropped: items.slice(items.length - count) };
-  const order = items.map((item, index) => ({ item, index })).sort((first, second) => drop(first.item, second.item) || first.index - second.index);
-  const droppedAt = new Set(order.slice(0, count).map(({ index }) => index));
-  return { kept: items.filter((_, index) => !droppedAt.has(index)), dropped: order.slice(0, count).map(({ item }) => item) };
-}
-
-/** What one list's note says of `dropped`. PURE. */
-function omittedOf(list: TrimmableList, dropped: readonly unknown[]): OmittedList {
-  const keys = list.keyOf === undefined ? [] : dropped.map(list.keyOf).filter((key): key is string => key !== undefined);
-  return { dropped: dropped.length, get: list.get(dropped), ...(keys.length === 0 ? {} : { keys }) };
-}
-
 /** The answer's text: the record with its `omitted` note when anything was dropped. PURE. */
 const answerOf = ({ record, omitted }: Trimmed): string =>
   pretty(Object.keys(omitted).length === 0 ? record : { ...(record as Readonly<Record<string, unknown>>), omitted });
-
-/** `trimmed` with `count` items dropped from `list`, noted under the list's name. PURE. */
-function dropping(trimmed: Trimmed, list: TrimmableList, count: number): Trimmed {
-  const { kept, dropped } = splitDropped(valueAt(trimmed.record, list.path) as readonly unknown[], count, list.drop);
-  const omitted = count === 0 ? trimmed.omitted : { ...trimmed.omitted, [list.path.join(".")]: omittedOf(list, dropped) };
-  return { record: withValueAt(trimmed.record, list.path, kept), omitted };
-}
-
-/** `trimmed` with the fewest items of `list` dropped that bring its answer within the cap, found by a binary search over the count; every item dropped when none does. PURE. */
-function trimList(trimmed: Trimmed, list: TrimmableList): Trimmed {
-  const items = valueAt(trimmed.record, list.path);
-  if (!Array.isArray(items) || items.length === 0) return trimmed;
-  let [low, high] = [1, items.length];
-  while (low < high) {
-    const middle = Math.floor((low + high) / 2);
-    if (fits(answerOf(dropping(trimmed, list, middle)))) high = middle;
-    else low = middle + 1;
-  }
-  return dropping(trimmed, list, low);
-}
 
 /**
  * The full record as a `detail: true` answer: pretty JSON of at most {@link DETAIL_BYTES}, which always parses. A record over the cap drops whole items of `lists`, in their order, as few as fit, and says
@@ -154,4 +111,47 @@ export function detailText(record: unknown, lists: readonly TrimmableList[] = []
     if (fits(answerOf(trimmed))) return answerOf(trimmed);
   }
   return pretty({ omitted: { record: { bytes: bytesOf(full), limit: DETAIL_BYTES, get: whole } } });
+}
+
+/** `trimmed` with the fewest items of `list` dropped that bring its answer within the cap, found by a binary search over the count; every item dropped when none does. PURE. */
+function trimList(trimmed: Trimmed, list: TrimmableList): Trimmed {
+  const items = valueAt(trimmed.record, list.path);
+  if (!Array.isArray(items) || items.length === 0) return trimmed;
+  let [low, high] = [1, items.length];
+  while (low < high) {
+    const middle = Math.floor((low + high) / 2);
+    if (fits(answerOf(dropping(trimmed, list, middle)))) high = middle;
+    else low = middle + 1;
+  }
+  return dropping(trimmed, list, low);
+}
+
+/** `trimmed` with `count` items dropped from `list`, noted under the list's name. PURE. */
+function dropping(trimmed: Trimmed, list: TrimmableList, count: number): Trimmed {
+  const { kept, dropped } = splitDropped(valueAt(trimmed.record, list.path) as readonly unknown[], count, list.drop);
+  const omitted = count === 0 ? trimmed.omitted : { ...trimmed.omitted, [list.path.join(".")]: omittedOf(list, dropped) };
+  return { record: withValueAt(trimmed.record, list.path, kept), omitted };
+}
+
+/** What one list's note says of `dropped`. PURE. */
+function omittedOf(list: TrimmableList, dropped: readonly unknown[]): OmittedList {
+  const keys = list.keyOf === undefined ? [] : dropped.map(list.keyOf).filter((key): key is string => key !== undefined);
+  return { dropped: dropped.length, get: list.get(dropped), ...(keys.length === 0 ? {} : { keys }) };
+}
+
+/** `items` split into what is kept, in its own order, and the first `count` to drop by `drop`. PURE. */
+function splitDropped(items: readonly unknown[], count: number, drop: TrimmableList["drop"]): Readonly<{ kept: unknown[]; dropped: unknown[] }> {
+  if (drop === "front") return { kept: items.slice(count), dropped: items.slice(0, count) };
+  if (drop === "back") return { kept: items.slice(0, items.length - count), dropped: items.slice(items.length - count) };
+  const order = items.map((item, index) => ({ item, index })).sort((first, second) => drop(first.item, second.item) || first.index - second.index);
+  const droppedAt = new Set(order.slice(0, count).map(({ index }) => index));
+  return { kept: items.filter((_, index) => !droppedAt.has(index)), dropped: order.slice(0, count).map(({ item }) => item) };
+}
+
+/** `record` with `value` at `path`, copying each object on the way so `record` is unchanged. PURE. */
+function withValueAt(record: unknown, path: readonly string[], value: unknown): unknown {
+  if (path.length === 0) return value;
+  const [name, ...rest] = path;
+  const object = record as Readonly<Record<string, unknown>>;
+  return { ...object, [name]: withValueAt(object[name], rest, value) };
 }

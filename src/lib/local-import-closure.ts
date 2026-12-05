@@ -21,6 +21,27 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
 /**
+ * Every local (relative) import/dynamic-import a module names, resolved to absolute file paths that
+ * exist on disk. Bare specifiers (package imports) are out of scope -- they are not part of a repo-local
+ * closure walk, and `.mjs`/`.ts`/`.js`/`index.ts` are tried in that order for an extensionless specifier.
+ * Comments are stripped before scanning -- see `stripComments`'s own header for why that is load-bearing
+ * here, not merely tidy.
+ * @param {string} file
+ * @returns {string[]}
+ */
+export function localImports(file: string): string[] {
+  const src = stripComments(readFileSync(file, "utf8"));
+  const out = /** @type {string[]} */ ([]);
+  for (const m of src.matchAll(/(?:from|import)\s*\(?\s*['"](\.[^'"]+)['"]/g)) {
+    const raw = resolve(dirname(file), m[1]);
+    for (const cand of [raw, `${raw}.ts`, `${raw}.mjs`, `${raw}.js`, join(raw, "index.ts")]) {
+      if (existsSync(cand) && !cand.endsWith("/")) { out.push(cand); break; }
+    }
+  }
+  return out;
+}
+
+/**
  * `text` with every `//` line comment and every slash-star block comment blanked to whitespace of the
  * IDENTICAL length -- never removed, so a caller computing a line/column against the result still
  * describes the real file. Naive (a `//` inside a string literal is blanked too, the same tradeoff this
@@ -76,50 +97,6 @@ export function stripComments(text: string): string {
 }
 
 /**
- * Every local (relative) import/dynamic-import a module names, resolved to absolute file paths that
- * exist on disk. Bare specifiers (package imports) are out of scope -- they are not part of a repo-local
- * closure walk, and `.mjs`/`.ts`/`.js`/`index.ts` are tried in that order for an extensionless specifier.
- * Comments are stripped before scanning -- see `stripComments`'s own header for why that is load-bearing
- * here, not merely tidy.
- * @param {string} file
- * @returns {string[]}
- */
-export function localImports(file: string): string[] {
-  const src = stripComments(readFileSync(file, "utf8"));
-  const out = /** @type {string[]} */ ([]);
-  for (const m of src.matchAll(/(?:from|import)\s*\(?\s*['"](\.[^'"]+)['"]/g)) {
-    const raw = resolve(dirname(file), m[1]);
-    for (const cand of [raw, `${raw}.ts`, `${raw}.mjs`, `${raw}.js`, join(raw, "index.ts")]) {
-      if (existsSync(cand) && !cand.endsWith("/")) { out.push(cand); break; }
-    }
-  }
-  return out;
-}
-
-/**
- * The bound name(s) an import CLAUSE (the text between `import` and `from`) introduces -- pulled out of
- * `importedNamesFor` to keep that function's own nesting shallow.
- * @param {string} clause
- * @returns {string[]}
- */
-function namesFromClause(clause: string): string[] {
-  const names = /** @type {string[]} */ ([]);
-  const braceMatch = /\{([^}]*)\}/.exec(clause);
-  for (const part of (braceMatch ? braceMatch[1].split(",") : [])) {
-    const trimmed = part.trim();
-    if (!trimmed) continue;
-    const asMatch = /\bas\s+(\S+)/.exec(trimmed);
-    names.push(asMatch ? asMatch[1] : trimmed.split(/\s+/)[0]);
-  }
-  const beforeBrace = clause.split("{")[0].replace(/,\s*$/, "").trim();
-  if (beforeBrace) {
-    const nsMatch = /^\*\s+as\s+(\S+)/.exec(beforeBrace);
-    names.push(nsMatch ? nsMatch[1] : beforeBrace);
-  }
-  return names;
-}
-
-/**
  * The LOCAL NAMES `file` binds to an import whose specifier resolves to `target` -- `["collect"]` for
  * `import { collect } from "../../agent-org/src/board-data.mjs"`, `[]` for a side-effect `import "./x.mjs"` (nothing is
  * bound, so nothing can be named). Handles named (`{ a, b as c }`), default and namespace (`* as ns`)
@@ -146,6 +123,29 @@ export function importedNamesFor(file: string, target: string): string[] {
       .find((cand) => existsSync(cand) && !cand.endsWith("/"));
     if (resolved !== target) continue;
     names.push(...namesFromClause(m[1]));
+  }
+  return names;
+}
+
+/**
+ * The bound name(s) an import CLAUSE (the text between `import` and `from`) introduces -- pulled out of
+ * `importedNamesFor` to keep that function's own nesting shallow.
+ * @param {string} clause
+ * @returns {string[]}
+ */
+function namesFromClause(clause: string): string[] {
+  const names = /** @type {string[]} */ ([]);
+  const braceMatch = /\{([^}]*)\}/.exec(clause);
+  for (const part of (braceMatch ? braceMatch[1].split(",") : [])) {
+    const trimmed = part.trim();
+    if (!trimmed) continue;
+    const asMatch = /\bas\s+(\S+)/.exec(trimmed);
+    names.push(asMatch ? asMatch[1] : trimmed.split(/\s+/)[0]);
+  }
+  const beforeBrace = clause.split("{")[0].replace(/,\s*$/, "").trim();
+  if (beforeBrace) {
+    const nsMatch = /^\*\s+as\s+(\S+)/.exec(beforeBrace);
+    names.push(nsMatch ? nsMatch[1] : beforeBrace);
   }
   return names;
 }

@@ -48,6 +48,34 @@ const STUBS: Readonly<Record<string, string>> = {
 const MACHINE_WIDE = ["tailscale", "systemctl", "launchctl", "herdr"] as const;
 const spy = (name: string, log: string): string => `#!/bin/sh\necho "${name} $*" >> "${log}"\nexit 1\n`;
 
+/** A board over the scratch host file on a free port, asked for its plugins over the socket as the page asks. */
+async function askPlugins(machine: ReturnType<typeof scratchMachine>): Promise<PluginsAnswer> {
+  const probe = createServer();
+  await new Promise<void>((done) => probe.listen(0, "127.0.0.1", done));
+  const port = (probe.address() as { port: number }).port;
+  await new Promise<void>((done) => probe.close(() => done()));
+  const settings = parseTicketSettings({ clones: { "demo-app": join(machine.home, "repos", "demo-app") }, stateDir: join(machine.home, "state"), tickets: { port } });
+  const deps: BoardDeps = { settings, source: createFakeTracker([]), codeHost: createFakeCodeHost(), key: TOKEN, hostPath: machine.env.AGENT_ORG_HOST,
+    queuePath: join(machine.home, "queue.json"), choicePath: join(machine.home, "choice.json"), plugins: { version: "v-demo" } };
+  const board = createBoard(deps);
+  const server = createServer((request, response) => { void board.handle(request, response); });
+  await new Promise<void>((done) => server.listen(port, "127.0.0.1", done));
+  const saved = { PATH: process.env.PATH, HOME: process.env.HOME };
+  Object.assign(process.env, { PATH: machine.env.PATH, HOME: machine.home, AGENT_ORG_HOME: machine.state, AGENT_ORG_HOST: machine.env.AGENT_ORG_HOST });
+  try {
+    const ask = () => fetch(`http://127.0.0.1:${port}/api/plugins`, { headers: { "x-ticket-token": TOKEN } });
+    assert.equal((await ask()).status, 200);
+    // The read started the plugins' checks behind it (A11-270): they end on the scratch machine, and the answer read after them holds their rows.
+    await board.plugins.check();
+    const answer = await ask();
+    assert.equal(answer.status, 200);
+    return await answer.json() as PluginsAnswer;
+  } finally {
+    Object.assign(process.env, saved);
+    await new Promise<void>((done) => server.close(() => done()));
+  }
+}
+
 function scratchMachine() {
   const home = tmpDir("onboard-demo-");
   const bin = join(home, "stubs");
@@ -78,34 +106,6 @@ function scratchMachine() {
   /** The machine-wide calls the scratch run made, one per line. */
   const calls = () => readFileSync(log, "utf8").split("\n").filter((line) => line !== "");
   return { home, state, keyFile, env, run, calls };
-}
-
-/** A board over the scratch host file on a free port, asked for its plugins over the socket as the page asks. */
-async function askPlugins(machine: ReturnType<typeof scratchMachine>): Promise<PluginsAnswer> {
-  const probe = createServer();
-  await new Promise<void>((done) => probe.listen(0, "127.0.0.1", done));
-  const port = (probe.address() as { port: number }).port;
-  await new Promise<void>((done) => probe.close(() => done()));
-  const settings = parseTicketSettings({ clones: { "demo-app": join(machine.home, "repos", "demo-app") }, stateDir: join(machine.home, "state"), tickets: { port } });
-  const deps: BoardDeps = { settings, source: createFakeTracker([]), codeHost: createFakeCodeHost(), key: TOKEN, hostPath: machine.env.AGENT_ORG_HOST,
-    queuePath: join(machine.home, "queue.json"), choicePath: join(machine.home, "choice.json"), plugins: { version: "v-demo" } };
-  const board = createBoard(deps);
-  const server = createServer((request, response) => { void board.handle(request, response); });
-  await new Promise<void>((done) => server.listen(port, "127.0.0.1", done));
-  const saved = { PATH: process.env.PATH, HOME: process.env.HOME };
-  Object.assign(process.env, { PATH: machine.env.PATH, HOME: machine.home, AGENT_ORG_HOME: machine.state, AGENT_ORG_HOST: machine.env.AGENT_ORG_HOST });
-  try {
-    const ask = () => fetch(`http://127.0.0.1:${port}/api/plugins`, { headers: { "x-ticket-token": TOKEN } });
-    assert.equal((await ask()).status, 200);
-    // The read started the plugins' checks behind it (A11-270): they end on the scratch machine, and the answer read after them holds their rows.
-    await board.plugins.check();
-    const answer = await ask();
-    assert.equal(answer.status, 200);
-    return await answer.json() as PluginsAnswer;
-  } finally {
-    Object.assign(process.env, saved);
-    await new Promise<void>((done) => server.close(() => done()));
-  }
 }
 
 test("A11-163 done-when: a fresh machine's onboard enables the Linear and GitHub plugins, `plugin list` reads both from their blocks, and the board's /api/plugins shows them under Tracker and Code host", async () => {

@@ -40,60 +40,6 @@ const withWho = (args: Args, body: Readonly<Record<string, unknown>>): Readonly<
 /** The tracker path of `key`'s write `verb`. */
 const pathOf = (key: string, verb: string): string => `/api/tracker/${encodeURIComponent(key)}/${verb}`;
 
-/** `args[name]` when it is one of `names`, else `fallback` when it is not given. THROWS a sentence naming the choices otherwise. */
-function choiceArg<T extends string>(args: Args, name: string, names: readonly T[], fallback?: T): T {
-  const value = args[name];
-  if (value === undefined && fallback !== undefined) return fallback;
-  if (typeof value !== "string" || !(names as readonly string[]).includes(value)) throw new Error(`${name} must be one of ${names.join(", ")}`);
-  return value as T;
-}
-
-/** `file_ticket(title, description, priority?, parent?, who?, confirm)`: a ticket filed in the instance's team with its ticket label. */
-async function fileTicket(deps: TrackerToolDeps, args: Args): Promise<ToolAnswer> {
-  const title = textArg(args, "title");
-  const description = textArg(args, "description");
-  const priority = choiceArg(args, "priority", PRIORITIES, "none");
-  const parent = args.parent === undefined ? undefined : keyArg(args, "parent");
-  const unconfirmed = confirmRefusal(args, `filing "${oneLine(title, 80)}"`);
-  if (unconfirmed !== null) return unconfirmed;
-  const filed = (await deps.board.send("/api/tracker/tickets", withWho(args, { title, description, priority, ...(parent === undefined ? {} : { parent }), confirm: true }))) as Filed;
-  return { text: `filed ${filed.key} "${oneLine(filed.title, 90)}" in ${filed.team} with label ${filed.label}: ${filed.url}` };
-}
-
-/** `comment(key, body, confirm)`: one comment posted on the ticket. */
-async function commentOn(deps: TrackerToolDeps, args: Args): Promise<ToolAnswer> {
-  const key = keyArg(args);
-  const body = textArg(args, "body");
-  const unconfirmed = confirmRefusal(args, `commenting on ${key}`);
-  if (unconfirmed !== null) return unconfirmed;
-  await deps.board.send(pathOf(key, "comment"), { body, confirm: true });
-  return { text: `commented on ${key}` };
-}
-
-/** `set_state(key, state, reason, who?, confirm)`: the decision recorded, then the ticket moved to the state of that name. */
-async function setState(deps: TrackerToolDeps, args: Args): Promise<ToolAnswer> {
-  const key = keyArg(args);
-  const state = textArg(args, "state");
-  const reason = textArg(args, "reason");
-  const unconfirmed = confirmRefusal(args, `moving ${key} to ${oneLine(state, 40)}`);
-  if (unconfirmed !== null) return unconfirmed;
-  const moved = (await deps.board.send(pathOf(key, "state"), withWho(args, { state, reason, confirm: true }))) as Moved;
-  return { text: moved.from === moved.to ? `${key} is already in ${moved.to}: nothing was moved; recorded the decision` : `moved ${key} from ${moved.from} to ${moved.to}; recorded the decision` };
-}
-
-/** `link(key, other, kind, reason, who?, confirm)`: the decision recorded, then the relation made, unless the tracker has it already. */
-async function link(deps: TrackerToolDeps, args: Args): Promise<ToolAnswer> {
-  const key = keyArg(args);
-  const other = keyArg(args, "other");
-  const kind = choiceArg(args, "kind", LINK_KINDS);
-  const reason = textArg(args, "reason");
-  const said = `${key} ${LINK_WORDS[kind]} ${other}`;
-  const unconfirmed = confirmRefusal(args, `recording that ${said}`);
-  if (unconfirmed !== null) return unconfirmed;
-  const linked = (await deps.board.send(pathOf(key, "link"), withWho(args, { other, kind, reason, confirm: true }))) as Linked;
-  return { text: linked.added ? `${said}; recorded the decision` : `already linked: ${said}; recorded the decision` };
-}
-
 /** The tracker tools, over `deps`. */
 export function trackerTools(deps: TrackerToolDeps): Tool[] {
   return [
@@ -118,4 +64,58 @@ export function trackerTools(deps: TrackerToolDeps): Tool[] {
       description: "Relate two tickets through the board's tracker adapter: key blocks other, they are related, or key is a duplicate of other. Records the relation and the reason in key's Decisions first; "
         + "a relation the tracker already has is not written again. Needs confirm: true." }, (args) => link(deps, args)),
   ];
+}
+
+/** `link(key, other, kind, reason, who?, confirm)`: the decision recorded, then the relation made, unless the tracker has it already. */
+async function link(deps: TrackerToolDeps, args: Args): Promise<ToolAnswer> {
+  const key = keyArg(args);
+  const other = keyArg(args, "other");
+  const kind = choiceArg(args, "kind", LINK_KINDS);
+  const reason = textArg(args, "reason");
+  const said = `${key} ${LINK_WORDS[kind]} ${other}`;
+  const unconfirmed = confirmRefusal(args, `recording that ${said}`);
+  if (unconfirmed !== null) return unconfirmed;
+  const linked = (await deps.board.send(pathOf(key, "link"), withWho(args, { other, kind, reason, confirm: true }))) as Linked;
+  return { text: linked.added ? `${said}; recorded the decision` : `already linked: ${said}; recorded the decision` };
+}
+
+/** `args[name]` when it is one of `names`, else `fallback` when it is not given. THROWS a sentence naming the choices otherwise. */
+function choiceArg<T extends string>(args: Args, name: string, names: readonly T[], fallback?: T): T {
+  const value = args[name];
+  if (value === undefined && fallback !== undefined) return fallback;
+  if (typeof value !== "string" || !(names as readonly string[]).includes(value)) throw new Error(`${name} must be one of ${names.join(", ")}`);
+  return value as T;
+}
+
+/** `set_state(key, state, reason, who?, confirm)`: the decision recorded, then the ticket moved to the state of that name. */
+async function setState(deps: TrackerToolDeps, args: Args): Promise<ToolAnswer> {
+  const key = keyArg(args);
+  const state = textArg(args, "state");
+  const reason = textArg(args, "reason");
+  const unconfirmed = confirmRefusal(args, `moving ${key} to ${oneLine(state, 40)}`);
+  if (unconfirmed !== null) return unconfirmed;
+  const moved = (await deps.board.send(pathOf(key, "state"), withWho(args, { state, reason, confirm: true }))) as Moved;
+  return { text: moved.from === moved.to ? `${key} is already in ${moved.to}: nothing was moved; recorded the decision` : `moved ${key} from ${moved.from} to ${moved.to}; recorded the decision` };
+}
+
+/** `comment(key, body, confirm)`: one comment posted on the ticket. */
+async function commentOn(deps: TrackerToolDeps, args: Args): Promise<ToolAnswer> {
+  const key = keyArg(args);
+  const body = textArg(args, "body");
+  const unconfirmed = confirmRefusal(args, `commenting on ${key}`);
+  if (unconfirmed !== null) return unconfirmed;
+  await deps.board.send(pathOf(key, "comment"), { body, confirm: true });
+  return { text: `commented on ${key}` };
+}
+
+/** `file_ticket(title, description, priority?, parent?, who?, confirm)`: a ticket filed in the instance's team with its ticket label. */
+async function fileTicket(deps: TrackerToolDeps, args: Args): Promise<ToolAnswer> {
+  const title = textArg(args, "title");
+  const description = textArg(args, "description");
+  const priority = choiceArg(args, "priority", PRIORITIES, "none");
+  const parent = args.parent === undefined ? undefined : keyArg(args, "parent");
+  const unconfirmed = confirmRefusal(args, `filing "${oneLine(title, 80)}"`);
+  if (unconfirmed !== null) return unconfirmed;
+  const filed = (await deps.board.send("/api/tracker/tickets", withWho(args, { title, description, priority, ...(parent === undefined ? {} : { parent }), confirm: true }))) as Filed;
+  return { text: `filed ${filed.key} "${oneLine(filed.title, 90)}" in ${filed.team} with label ${filed.label}: ${filed.url}` };
 }

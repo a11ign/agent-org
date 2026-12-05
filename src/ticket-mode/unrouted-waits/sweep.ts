@@ -42,20 +42,6 @@ export type WaitSweepDeps = Readonly<{
 /** The sweep and the requests it hands the dependency sweep. */
 export type WaitSweep = Readonly<{ sweep: () => Promise<void>; requests: (tickets: Readonly<Record<string, DependencyEntry>>) => readonly TicketRequest[] }>;
 
-/** The cases of each kind, in the order of {@link WAIT_KINDS}, leaving out a kind with none. */
-function byKind(firing: readonly FiringWait[]): [WaitKind, FiringWait[]][] {
-  return WAIT_KINDS.flatMap((kind): [WaitKind, FiringWait[]][] => {
-    const cases = firing.filter((each) => each.kind === kind);
-    return cases.length === 0 ? [] : [[kind, cases]];
-  });
-}
-
-/** The kinds' records with each case that is no longer firing forgotten, so a case that comes back while its ticket is open is told again, and the lists do not grow without bound. PURE. */
-function forgetEnded(kinds: WaitsState["kinds"], firing: readonly FiringWait[]): WaitsState["kinds"] {
-  const ids = new Set(firing.map(({ id }) => id));
-  return Object.fromEntries(Object.entries(kinds).map(([kind, record]) => [kind, { ...record, reported: record.reported.filter((id) => ids.has(id)) }]));
-}
-
 /** The sweep over the queue's unrouted waits. Call it on the feedback cadence, and give `requests` to the dependency sweep. */
 export function unroutedWaitSweep(deps: WaitSweepDeps): WaitSweep {
   // The requests the last tick found due, by key; the dependency sweep asks for each once.
@@ -113,4 +99,18 @@ export function unroutedWaitSweep(deps: WaitSweepDeps): WaitSweep {
     },
     requests: () => pending,
   };
+}
+
+/** The kinds' records with each case that is no longer firing forgotten, so a case that comes back while its ticket is open is told again, and the lists do not grow without bound. PURE. */
+function forgetEnded(kinds: WaitsState["kinds"], firing: readonly FiringWait[]): WaitsState["kinds"] {
+  const ids = new Set(firing.map(({ id }) => id));
+  return Object.fromEntries(Object.entries(kinds).map(([kind, record]) => [kind, { ...record, reported: record.reported.filter((id) => ids.has(id)) }]));
+}
+
+/** The cases of each kind, in the order of {@link WAIT_KINDS}, leaving out a kind with none. */
+function byKind(firing: readonly FiringWait[]): [WaitKind, FiringWait[]][] {
+  return WAIT_KINDS.flatMap((kind): [WaitKind, FiringWait[]][] => {
+    const cases = firing.filter((each) => each.kind === kind);
+    return cases.length === 0 ? [] : [[kind, cases]];
+  });
 }

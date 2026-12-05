@@ -28,18 +28,6 @@ const FIELDS: Readonly<Record<"repo" | "ticket" | "baseSha" | "mergedPr", { vali
   mergedPr: { valid: (value) => Number.isInteger(value) && (value as number) > 0, wants: "a pull request number" },
 };
 
-/** One entry, or a throw naming its position and the field that is wrong. PURE. */
-function entryOf(value: unknown, at: number): EvalEntry {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) throw new Error(`entry ${at + 1} is not an object`);
-  const record = value as Record<string, unknown>;
-  for (const [field, { valid, wants }] of Object.entries(FIELDS)) {
-    if (!valid(record[field])) throw new Error(`entry ${at + 1}'s ${field} is ${JSON.stringify(record[field])}, and wants ${wants}`);
-  }
-  if (record.test !== undefined && (typeof record.test !== "string" || record.test.trim() === "")) throw new Error(`entry ${at + 1}'s test is not a command`);
-  const { repo, ticket, baseSha, mergedPr, test } = record as EvalEntry;
-  return { repo, ticket, baseSha, mergedPr, ...(test === undefined ? {} : { test }) };
-}
-
 /**
  * The entries of a set's JSON text. THROWS naming what is wrong: text that is not JSON, a value that is not a list, an empty list, more than `MAX_SET_SIZE` entries, a malformed
  * entry, or a ticket listed twice (its two results would be one row of the table). PURE.
@@ -61,4 +49,16 @@ export function parseSet(text: string): readonly EvalEntry[] {
     seen.add(ticket);
   }
   return entries;
+}
+
+/** One entry, or a throw naming its position and the field that is wrong. PURE. */
+function entryOf(value: unknown, at: number): EvalEntry {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) throw new Error(`entry ${at + 1} is not an object`);
+  const record = value as Record<string, unknown>;
+  for (const [field, { valid, wants }] of Object.entries(FIELDS)) {
+    if (!valid(record[field])) throw new Error(`entry ${at + 1}'s ${field} is ${JSON.stringify(record[field])}, and wants ${wants}`);
+  }
+  if (record.test !== undefined && (typeof record.test !== "string" || record.test.trim() === "")) throw new Error(`entry ${at + 1}'s test is not a command`);
+  const { repo, ticket, baseSha, mergedPr, test } = record as EvalEntry;
+  return { repo, ticket, baseSha, mergedPr, ...(test === undefined ? {} : { test }) };
 }

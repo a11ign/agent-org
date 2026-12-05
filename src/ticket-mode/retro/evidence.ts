@@ -34,21 +34,6 @@ const UNREAD_ENDS: ReadonlySet<string> = new Set(["ready-pr", "done", "checked",
 /** The cap's steps that say something went wrong: the run reached the cap, and what the planner decided. Waiting on a ticket and resuming are not. */
 const CAP_STEPS: ReadonlySet<string> = new Set(["planner", "decided"]);
 
-/** The source and text `event` gives the retro, or null when it is not one the retro reads. PURE. */
-export function itemOf(event: RunEvent): Readonly<{ source: string; text: string }> | null {
-  switch (event.kind) {
-    case "needs-you": return { source: "needs-you", text: event.reason };
-    case "auto-answered": return { source: "needs-you:answered", text: `a question the answerer settled from what is written down: ${event.answer}` };
-    case "round": return FIX_ROUNDS.has(event.cause) && event.reason !== null ? { source: `round:${event.cause}`, text: event.reason } : null;
-    case "verdict": return event.review === "changes-requested" ? { source: "review", text: `the reviewer requested changes on ${event.url}` } : null;
-    case "rereview": return event.verdict === "not-convinced" ? { source: "rereview", text: event.reasons } : null;
-    case "cap": return CAP_STEPS.has(event.step) ? { source: "cap", text: event.detail === null ? `the run reached the round cap (${event.step})` : `cap ${event.step}: ${event.detail}` } : null;
-    case "standoff": return event.step === "settled" ? null : { source: "standoff", text: event.detail === null ? `stand-off on ${event.url} (${event.step})` : `stand-off ${event.step}: ${event.detail}` };
-    case "finished": return UNREAD_ENDS.has(event.outcome) || event.reason === undefined ? null : { source: `finished:${event.outcome}`, text: event.reason };
-    default: return null;
-  }
-}
-
 /** The first start of run `run` (`<key>@<ms>`). PURE. */
 const startOf = (run: string): number => Number(run.slice(run.lastIndexOf("@") + 1));
 
@@ -70,6 +55,21 @@ export function retroEvidence({ records, runLog, since }: { records: readonly Ou
     }
   }
   return new Map([...byRepo].map(([repo, items]) => [repo, items.sort((a, b) => a.at - b.at).slice(-ITEMS_MAX)]));
+}
+
+/** The source and text `event` gives the retro, or null when it is not one the retro reads. PURE. */
+export function itemOf(event: RunEvent): Readonly<{ source: string; text: string }> | null {
+  switch (event.kind) {
+    case "needs-you": return { source: "needs-you", text: event.reason };
+    case "auto-answered": return { source: "needs-you:answered", text: `a question the answerer settled from what is written down: ${event.answer}` };
+    case "round": return FIX_ROUNDS.has(event.cause) && event.reason !== null ? { source: `round:${event.cause}`, text: event.reason } : null;
+    case "verdict": return event.review === "changes-requested" ? { source: "review", text: `the reviewer requested changes on ${event.url}` } : null;
+    case "rereview": return event.verdict === "not-convinced" ? { source: "rereview", text: event.reasons } : null;
+    case "cap": return CAP_STEPS.has(event.step) ? { source: "cap", text: event.detail === null ? `the run reached the round cap (${event.step})` : `cap ${event.step}: ${event.detail}` } : null;
+    case "standoff": return event.step === "settled" ? null : { source: "standoff", text: event.detail === null ? `stand-off on ${event.url} (${event.step})` : `stand-off ${event.step}: ${event.detail}` };
+    case "finished": return UNREAD_ENDS.has(event.outcome) || event.reason === undefined ? null : { source: `finished:${event.outcome}`, text: event.reason };
+    default: return null;
+  }
 }
 
 /** Of one ticket's `runs`, the one that started last at or before `at`, when its record reaches `at`; undefined when none does. PURE. */

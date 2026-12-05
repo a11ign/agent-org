@@ -52,6 +52,25 @@ const REMOVAL_CALL = /\b(?:rmSync|rmdirSync|rmdir|removeSync|rimraf|rm)\s*\(/;
 const TEARDOWN_OPEN = /\b(?:afterEach|afterAll|after)\s*\(|\.after\s*\(|\bfinally\s*\{/g;
 const NAMED_FUNCTION = /\bfunction\s+(\w+)\s*\(|\b(?:const|let)\s+(\w+)\s*=\s*(?:async\s*)?(?:function\b|\([^)]*\)\s*=>|\w+\s*=>)|\b(\w+)\s*:\s*(?:async\s*)?\([^)]*\)\s*=>/g;
 
+/** Why this file's temporary directories are not reliably removed, or undefined when it makes none or does remove them. */
+function unremovedReason(source: string): string | undefined {
+  const code = stripComments(source);
+  if (!MAKES_A_DIRECTORY.test(code)) return undefined;
+  const removing = removingFunctions(code);
+  if (teardownRegions(code).some((region) => removes(region, removing))) return undefined;
+  return "makes a temporary directory and holds no removal reachable from an after/afterEach/afterAll/.after/finally";
+}
+
+function teardownRegions(code: string): string[] {
+  const regions: string[] = [];
+  for (const match of code.matchAll(TEARDOWN_OPEN)) {
+    const open = match.index + match[0].length - 1;
+    const end = closeOf(code, open);
+    if (end !== undefined) regions.push(code.slice(open, end));
+  }
+  return regions;
+}
+
 /** The index just past the bracket that closes the one at `open`, reading past string and template literals. Undefined when unbalanced. */
 function closeOf(code: string, open: number): number | undefined {
   const closer: Record<string, string> = { "(": ")", "{": "}" };
@@ -80,15 +99,9 @@ function endOfLiteral(code: string, start: number): number {
   return code.length;
 }
 
-/** The text a named function stands for, read from just after its match: braces after any parameter list, or for an arrow the rest of its line. */
-function bodyOf(code: string, from: number, matched: string): string {
-  const rest = code.slice(from);
-  const arrow = matched.endsWith("=>");
-  const start = arrow ? rest.search(/\S/) : rest.search(/\{/);
-  if (start === -1) return "";
-  if (rest[start] !== "{") return rest.slice(start).split("\n")[0];
-  const end = closeOf(code, from + start);
-  return end === undefined ? "" : code.slice(from + start, end);
+function removes(text: string, removingNames: Set<string>): boolean {
+  if (REMOVAL_CALL.test(text)) return true;
+  return [...removingNames].some((name) => new RegExp(`\\b${name}\\s*\\(`).test(text));
 }
 
 /** The functions of this file that remove something, directly or by calling one that does. */
@@ -106,28 +119,15 @@ function removingFunctions(code: string): Set<string> {
   return removing;
 }
 
-function removes(text: string, removingNames: Set<string>): boolean {
-  if (REMOVAL_CALL.test(text)) return true;
-  return [...removingNames].some((name) => new RegExp(`\\b${name}\\s*\\(`).test(text));
-}
-
-function teardownRegions(code: string): string[] {
-  const regions: string[] = [];
-  for (const match of code.matchAll(TEARDOWN_OPEN)) {
-    const open = match.index + match[0].length - 1;
-    const end = closeOf(code, open);
-    if (end !== undefined) regions.push(code.slice(open, end));
-  }
-  return regions;
-}
-
-/** Why this file's temporary directories are not reliably removed, or undefined when it makes none or does remove them. */
-function unremovedReason(source: string): string | undefined {
-  const code = stripComments(source);
-  if (!MAKES_A_DIRECTORY.test(code)) return undefined;
-  const removing = removingFunctions(code);
-  if (teardownRegions(code).some((region) => removes(region, removing))) return undefined;
-  return "makes a temporary directory and holds no removal reachable from an after/afterEach/afterAll/.after/finally";
+/** The text a named function stands for, read from just after its match: braces after any parameter list, or for an arrow the rest of its line. */
+function bodyOf(code: string, from: number, matched: string): string {
+  const rest = code.slice(from);
+  const arrow = matched.endsWith("=>");
+  const start = arrow ? rest.search(/\S/) : rest.search(/\{/);
+  if (start === -1) return "";
+  if (rest[start] !== "{") return rest.slice(start).split("\n")[0];
+  const end = closeOf(code, from + start);
+  return end === undefined ? "" : code.slice(from + start, end);
 }
 
 function sourceFiles(): string[] {
@@ -204,6 +204,18 @@ const TSX_CACHE = /^tsx-\d+$/;
 /** What a run left in `dir`: the names, sorted, so a failure says which prefix leaked. */
 const leftIn = (dir: string) => readdirSync(dir).filter((name) => !TSX_CACHE.test(name)).sort();
 
+function runUnderOwnTmp(args: string[]): { left: string[], status: number | null, output: string } {
+  const own = mkdtempSync(join(tmpdir(), "tmp-fixtures-live-"));
+  const scratch = mkdtempSync(join(tmpdir(), "tmp-fixtures-host-"));
+  try {
+    const run = spawnSync(process.execPath, args, { cwd: TOOL_ROOT, env: envWithHost(scratch, own), encoding: "utf8" });
+    return { left: leftIn(own), status: run.status, output: `${run.stdout}${run.stderr}` };
+  } finally {
+    rmSync(own, { recursive: true, force: true });
+    rmSync(scratch, { recursive: true, force: true });
+  }
+}
+
 /**
  * The environment the fixed files run in. They import tool modules that REFUSE at import when `AGENT_ORG_HOST` names no project (#3233), so a checkout
  * whose caller exports none -- a reviewer's, or the bare Acceptance command -- failed the live reading on `ingest-state.test.ts` and not on a leak.
@@ -218,18 +230,6 @@ function envWithHost(scratch: string, own: string): NodeJS.ProcessEnv {
   writeFileSync(hostFile, JSON.stringify({ schema: 1, home: scratch, binDir: join(scratch, "bin"), primary: "fixture", projects: [{ id: "fixture", checkout: project }],
     gh: { workers: join(scratch, "workers"), leads: join(scratch, "leads"), leadsHeader: [], leadsWorkspaces: [] } }));
   return { ...env, AGENT_ORG_HOST: hostFile };
-}
-
-function runUnderOwnTmp(args: string[]): { left: string[], status: number | null, output: string } {
-  const own = mkdtempSync(join(tmpdir(), "tmp-fixtures-live-"));
-  const scratch = mkdtempSync(join(tmpdir(), "tmp-fixtures-host-"));
-  try {
-    const run = spawnSync(process.execPath, args, { cwd: TOOL_ROOT, env: envWithHost(scratch, own), encoding: "utf8" });
-    return { left: leftIn(own), status: run.status, output: `${run.stdout}${run.stderr}` };
-  } finally {
-    rmSync(own, { recursive: true, force: true });
-    rmSync(scratch, { recursive: true, force: true });
-  }
 }
 
 /** The families that leaked on 2026-10-06 and are fixed by this row: each is run for real, so a regression to a bare `mkdtempSync` shows as a name. */

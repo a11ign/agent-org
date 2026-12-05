@@ -99,14 +99,14 @@ export function segmentsOf(source: SegmentSource): Segment[] {
   }));
 }
 
+/** The header's count: how many tickets the project holds in the scope, and what they are. PURE. */
+export const countText = (tickets: number, source: SegmentSource): string => `${tickets} ${scopeWords(source)}`;
+
 /** What the tickets in the scope are called: "assigned to you", "unassigned", "assigned to <name>", or what the instance calls them all ("open"). An instance that names no assignees words it as it always has. PURE. */
 export function scopeWords(source: SegmentSource): string {
   const { config, scope } = source;
   return config.viewer === undefined ? (config.pick ?? "assigned to you") : scopeWord(scope, chipsOf(source), config.pickOpen ?? "open");
 }
-
-/** The header's count: how many tickets the project holds in the scope, and what they are. PURE. */
-export const countText = (tickets: number, source: SegmentSource): string => `${tickets} ${scopeWords(source)}`;
 
 /** The words under the board's empty title, for the signed-in person's own tickets. */
 export const NOTHING_ASSIGNED_TEXT = "Describe what you need and the ticket writer will file it. Or look at tickets assigned to anyone, or to no one.";

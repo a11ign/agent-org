@@ -36,63 +36,8 @@ import { stateEntryPath } from "./host-config.ts"; // #2799
  */
 export const LIVE_STATE_DIR = stateEntryPath("");
 
-/**
- * `dir`'s resolved real path, or its plain resolved (unresolved-symlink) path when it does not exist.
- *
- * A directory that is not there yet cannot be a symlink to the live one, but a LITERAL path match must
- * still be caught before anything is created -- so absence falls back to a normalised compare rather than
- * throwing, the same shape `worktree-resolution.ts`'s `realOrNull` uses one level up (there returning
- * `null` for the caller to classify; here the caller is a single equality check, so the fallback value
- * itself is the answer).
- * @param {string} dir @param {typeof realpathSync} realpath
- */
-function resolvedOrLiteral(dir: string, realpath: typeof realpathSync) {
-  try {
-    return realpath(dir);
-  } catch {
-    return resolve(dir);
-  }
-}
-
-/**
- * REFUSES before any read: `dir` (or a symlink chain from it) must not resolve to the live state
- * directory. Throws rather than returning a verdict, because every caller here has exactly one thing to
- * do with a positive answer -- stop.
- * @param {string} dir @param {{ liveStateDir?: string, realpath?: typeof realpathSync }} [opts]
- */
-export function refuseLiveStateDir(dir: string, { liveStateDir = LIVE_STATE_DIR, realpath = realpathSync }: { liveStateDir?: string; realpath?: typeof realpathSync; } = {}) {
-  const resolvedDir = resolvedOrLiteral(dir, realpath);
-  const resolvedLive = resolvedOrLiteral(liveStateDir, realpath);
-  if (resolvedDir === resolvedLive) {
-    throw new Error(`REFUSING: ${dir} resolves to the live state directory (${liveStateDir}). `
-      + "The shadow instrument operates only on a COPY, never the live directory or a symlink to it "
-      + "(ADR 0040 decision 5).");
-  }
-}
-
 /** the shape `work-gate.ts`'s `decide()` returns. */
 export type Order = { causeKey: string, session?: string, cause?: string, subject?: string, discriminator?: string, prompt?: string };
-
-/**
- * Two order arrays for ONE tick, compared by `causeKey` -- the same identity `wake.ts`'s `undelivered()`
- * dedupes by and the ledger keys on, so a difference reported here is a difference a real delivery would
- * also see. An order present on only one side, or present on both with any other field different, is a
- * difference; the same orders in a different array order are not.
- * @param {Order[]} liveOrders @param {Order[]} candidateOrders
- * @returns {{ causeKey: string, live: Order | null, candidate: Order | null }[]}
- */
-export function diffOrders(liveOrders: Order[], candidateOrders: Order[]): { causeKey: string; live: Order | null; candidate: Order | null; }[] {
-  const live = new Map(liveOrders.map((order) => [order.causeKey, order]));
-  const candidate = new Map(candidateOrders.map((order) => [order.causeKey, order]));
-  const causeKeys = new Set([...live.keys(), ...candidate.keys()]);
-  const differences: { causeKey: string; live: Order | null; candidate: Order | null; }[] = [];
-  for (const causeKey of causeKeys) {
-    const liveOrder = live.get(causeKey) ?? null;
-    const candidateOrder = candidate.get(causeKey) ?? null;
-    if (JSON.stringify(liveOrder) !== JSON.stringify(candidateOrder)) differences.push({ causeKey, live: liveOrder, candidate: candidateOrder });
-  }
-  return differences;
-}
 
 /**
  * Every file directly under `dir`, by name, with its bytes -- so a caller can prove a run touched none of
@@ -134,6 +79,61 @@ export function shadowRun({ ticks, liveGate, candidateGate, stateDir, liveStateD
   });
   const differences = perTick.flatMap((t) => t.differences.map((d) => ({ tick: t.tick, ...d })));
   return { perTick, differences, firstDifference: differences[0] ?? null };
+}
+
+/**
+ * Two order arrays for ONE tick, compared by `causeKey` -- the same identity `wake.ts`'s `undelivered()`
+ * dedupes by and the ledger keys on, so a difference reported here is a difference a real delivery would
+ * also see. An order present on only one side, or present on both with any other field different, is a
+ * difference; the same orders in a different array order are not.
+ * @param {Order[]} liveOrders @param {Order[]} candidateOrders
+ * @returns {{ causeKey: string, live: Order | null, candidate: Order | null }[]}
+ */
+export function diffOrders(liveOrders: Order[], candidateOrders: Order[]): { causeKey: string; live: Order | null; candidate: Order | null; }[] {
+  const live = new Map(liveOrders.map((order) => [order.causeKey, order]));
+  const candidate = new Map(candidateOrders.map((order) => [order.causeKey, order]));
+  const causeKeys = new Set([...live.keys(), ...candidate.keys()]);
+  const differences: { causeKey: string; live: Order | null; candidate: Order | null; }[] = [];
+  for (const causeKey of causeKeys) {
+    const liveOrder = live.get(causeKey) ?? null;
+    const candidateOrder = candidate.get(causeKey) ?? null;
+    if (JSON.stringify(liveOrder) !== JSON.stringify(candidateOrder)) differences.push({ causeKey, live: liveOrder, candidate: candidateOrder });
+  }
+  return differences;
+}
+
+/**
+ * REFUSES before any read: `dir` (or a symlink chain from it) must not resolve to the live state
+ * directory. Throws rather than returning a verdict, because every caller here has exactly one thing to
+ * do with a positive answer -- stop.
+ * @param {string} dir @param {{ liveStateDir?: string, realpath?: typeof realpathSync }} [opts]
+ */
+export function refuseLiveStateDir(dir: string, { liveStateDir = LIVE_STATE_DIR, realpath = realpathSync }: { liveStateDir?: string; realpath?: typeof realpathSync; } = {}) {
+  const resolvedDir = resolvedOrLiteral(dir, realpath);
+  const resolvedLive = resolvedOrLiteral(liveStateDir, realpath);
+  if (resolvedDir === resolvedLive) {
+    throw new Error(`REFUSING: ${dir} resolves to the live state directory (${liveStateDir}). `
+      + "The shadow instrument operates only on a COPY, never the live directory or a symlink to it "
+      + "(ADR 0040 decision 5).");
+  }
+}
+
+/**
+ * `dir`'s resolved real path, or its plain resolved (unresolved-symlink) path when it does not exist.
+ *
+ * A directory that is not there yet cannot be a symlink to the live one, but a LITERAL path match must
+ * still be caught before anything is created -- so absence falls back to a normalised compare rather than
+ * throwing, the same shape `worktree-resolution.ts`'s `realOrNull` uses one level up (there returning
+ * `null` for the caller to classify; here the caller is a single equality check, so the fallback value
+ * itself is the answer).
+ * @param {string} dir @param {typeof realpathSync} realpath
+ */
+function resolvedOrLiteral(dir: string, realpath: typeof realpathSync) {
+  try {
+    return realpath(dir);
+  } catch {
+    return resolve(dir);
+  }
 }
 
 /**

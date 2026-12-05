@@ -23,6 +23,12 @@ export type OverlapStackRecord = Readonly<{
 /** What a queued run starts stacked on: the run it stacks on, and the other runs it overlaps that it could have stacked on instead. */
 export type OverlapStack = Readonly<{ base: StackBase; others: readonly StackBase[]; shared: string | null }>;
 
+/** When a run last moved: the latest of when it finished, started and was queued, all fields the queue already holds, so no read gates a start. A round queues and restarts a run, so these move with its activity. PURE. */
+const updatedAt = (entry: ViewEntry): number => Math.max(entry.finishedAt ?? 0, entry.startedAt ?? 0, entry.queuedAt ?? 0);
+
+/** Whether the queued run could stack on `holder`: it has a branch with an open pull request in the run's repository, or one read as pushed there (the one rule of what is stackable, {@link stackBaseOf}). PURE. */
+const stackableOn = (entry: ViewEntry, holder: ViewEntry, repo: string | null): boolean => repo !== null && stackBaseOf(entry, holderAsBlocker(holder, repo)) !== null;
+
 /**
  * The run `holder` as a blocker the queued run could stack on: its ticket's branch, the commit that branch is at in the run's repository once the board read it pushed there (`pushed`), and each pull request it has by its state. The one rule of
  * what is stackable stays {@link stackBaseOf}'s: a branch with an open pull request in the run's repository, or a pushed head. PURE.
@@ -33,22 +39,6 @@ function holderAsBlocker(holder: ViewEntry, repo: string): ViewBlocker {
     key: holder.ticket.key, state: holder.trackerState ?? "started", status: "", ...(holder.ticket.branch === undefined ? {} : { branch: holder.ticket.branch }), ...(pushed === undefined ? {} : { head: pushed }),
     pulls: Object.fromEntries(pullsOf(holder).map(({ url }) => [url, holder.pullStates?.[url] ?? "open"])),
   };
-}
-
-/** When a run last moved: the latest of when it finished, started and was queued, all fields the queue already holds, so no read gates a start. A round queues and restarts a run, so these move with its activity. PURE. */
-const updatedAt = (entry: ViewEntry): number => Math.max(entry.finishedAt ?? 0, entry.startedAt ?? 0, entry.queuedAt ?? 0);
-
-/** Whether the queued run could stack on `holder`: it has a branch with an open pull request in the run's repository, or one read as pushed there (the one rule of what is stackable, {@link stackBaseOf}). PURE. */
-const stackableOn = (entry: ViewEntry, holder: ViewEntry, repo: string | null): boolean => repo !== null && stackBaseOf(entry, holderAsBlocker(holder, repo)) !== null;
-
-/**
- * The runs a queued run waits for among `hits`, the runs its claim overlaps (A11-374), or none when it starts. OVERLAP MEANS STACK, NOT WAIT: a run waits for none while it can stack on one of them. It still waits for a run that is at work with no branch to build on
- * yet, since it would otherwise run beside it off the same base, and that conflicts as the runs it stacks on do: it is stacked on that run in a later pass, once the run has pushed. With nothing to stack on, it waits for all of them, as it did. PURE.
- */
-export function blockingHits(entry: ViewEntry, hits: readonly OverlapHit[]): OverlapHit[] {
-  const repo = repoOf(entry);
-  const lacking = hits.filter(({ holder }) => !stackableOn(entry, holder, repo));
-  return lacking.length < hits.length ? lacking.filter(({ holder }) => isLive(holder)) : lacking;
 }
 
 /**
@@ -66,6 +56,16 @@ export function overlapStackOf(entry: ViewEntry, entries: readonly ViewEntry[], 
   if (candidates.length === 0) return null;
   const [chosen, ...rest] = [...candidates].sort((a, b) => b.at - a.at || b.place - a.place);
   return { base: chosen.base, others: rest.map(({ base }) => base), shared: chosen.shared };
+}
+
+/**
+ * The runs a queued run waits for among `hits`, the runs its claim overlaps (A11-374), or none when it starts. OVERLAP MEANS STACK, NOT WAIT: a run waits for none while it can stack on one of them. It still waits for a run that is at work with no branch to build on
+ * yet, since it would otherwise run beside it off the same base, and that conflicts as the runs it stacks on do: it is stacked on that run in a later pass, once the run has pushed. With nothing to stack on, it waits for all of them, as it did. PURE.
+ */
+export function blockingHits(entry: ViewEntry, hits: readonly OverlapHit[]): OverlapHit[] {
+  const repo = repoOf(entry);
+  const lacking = hits.filter(({ holder }) => !stackableOn(entry, holder, repo));
+  return lacking.length < hits.length ? lacking.filter(({ holder }) => isLive(holder)) : lacking;
 }
 
 /** The record of what a run stacks on, as the queue keeps it. PURE. */

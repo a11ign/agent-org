@@ -75,6 +75,10 @@ const runtimeFields = ["workspace", "pane", "startedAt", "finishedAt", "seenWork
  */
 type Stop = Readonly<{ why: RequeueWhy; record: Partial<Entry>; drops?: readonly (keyof Entry)[]; session?: string }>;
 
+/** A live run is stopped for a breaking update and queued again (A11-169), with `stoppedForUpdate` saying when and for which release: see {@link requeueStopped}. PURE. */
+export const requeueForUpdate = (queue: Queue, key: string, target: string, now: number, session?: string): Queue =>
+  requeueStopped(queue, key, now, { why: "update", record: { stoppedForUpdate: { at: now, target } }, session });
+
 /**
  * A live run the board stopped is queued again where it was (A11-169, A11-272): the same ticket, plan, review round, branch records and worktrees, without what its live agent held, with `session` as the Claude
  * session its next round resumes and `record` saying why. It goes to the end of the queue, as a retry does, and the log says why it was queued again. Only a live entry is changed. PURE.
@@ -87,7 +91,3 @@ export function requeueStopped(queue: Queue, key: string, now: number, { why, re
   const requeued = { ...kept, ...(session !== undefined ? { session } : {}), ...record, phase: "queued", queuedAt: now } as Entry;
   return logEvent({ ...queue, entries: queue.entries.map((e) => (e.ticket.key === key ? requeued : e)) }, key, now, { kind: "requeued", why });
 }
-
-/** A live run is stopped for a breaking update and queued again (A11-169), with `stoppedForUpdate` saying when and for which release: see {@link requeueStopped}. PURE. */
-export const requeueForUpdate = (queue: Queue, key: string, target: string, now: number, session?: string): Queue =>
-  requeueStopped(queue, key, now, { why: "update", record: { stoppedForUpdate: { at: now, target } }, session });

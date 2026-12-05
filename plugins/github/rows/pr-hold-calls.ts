@@ -16,12 +16,6 @@ export function heldPullLabelsOf({ repo, number, run }: { repo: string; number: 
   }
 }
 
-/** Whether `gh` said THIS label does not exist. */
-function isLabelNotFound(error: unknown, label: string): boolean {
-  const stderr = (error as { stderr?: unknown })?.stderr;
-  return typeof stderr === "string" && stderr.includes(`'${label}' not found`);
-}
-
 export function editHeldPullLabel({ repo, number, label, how, createdWith, run }: { repo: string; number: number; label: string; how: "add" | "remove"; createdWith?: string; run: RowsRun }): void {
   const edit = () => run(["pr", "edit", String(number), "--repo", repo, `--${how}-label`, label]);
   try {
@@ -32,6 +26,12 @@ export function editHeldPullLabel({ repo, number, label, how, createdWith, run }
     run(["label", "create", label, "--repo", repo, "--force", "--description", createdWith]);
     edit();
   }
+}
+
+/** Whether `gh` said THIS label does not exist. */
+function isLabelNotFound(error: unknown, label: string): boolean {
+  const stderr = (error as { stderr?: unknown })?.stderr;
+  return typeof stderr === "string" && stderr.includes(`'${label}' not found`);
 }
 
 export function autoMergeOfHeldPull({ repo, number, run }: { repo: string; number: number; run: RowsRun }): AutoMergeRead | null {

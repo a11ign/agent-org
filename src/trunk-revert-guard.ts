@@ -80,58 +80,6 @@ import { sandboxGitEnv } from "./lib/git-env.ts";
 
 export const EXIT = { PASS: 0, REFUSE: 1, CANNOT_ASK: 2 };
 
-/**
- * PURE. Which deleted paths are unexplained by the branch's own non-merge commits.
- * @param {{ deletedPaths: string[], branchTouchedPaths: Set<string> }} input
- * @returns {string[]}
- */
-export function unexplainedDeletions({ deletedPaths, branchTouchedPaths }: { deletedPaths: string[]; branchTouchedPaths: Set<string>; }): string[] {
-  return deletedPaths.filter((p) => !branchTouchedPaths.has(p));
-}
-
-/** @param {string[]} args */
-function git(args: string[]) {
-  return execFileSync("git", args, { encoding: "utf8", env: sandboxGitEnv() }).trim();
-}
-
-/**
- * The merge's parents, or null when `sha` is not a two-parent merge commit (an ordinary, non-merge push
- * to main -- nothing to check; this guard is about CONFLICT RESOLUTION, which only a merge can have).
- * @param {string} sha
- * @returns {{ p1: string, p2: string } | null}
- */
-export function mergeParents(sha: string, git_ = git): { p1: string; p2: string; } | null {
-  const parents = git_(["log", "-1", "--format=%P", sha]).split(/\s+/).filter(Boolean);
-  if (parents.length !== 2) return null;
-  return { p1: parents[0], p2: parents[1] };
-}
-
-/**
- * Deleted paths: present in `p1`, absent from `merge` -- the D lines of `git diff --name-status p1 merge`.
- * @param {string} p1
- * @param {string} merge
- */
-export function deletedPaths(p1: string, merge: string, git_ = git) {
-  return git_(["diff", "--name-status", p1, merge]).split("\n").filter(Boolean)
-    .filter((line) => line.startsWith("D\t"))
-    .map((line) => line.slice(2));
-}
-
-/**
- * Paths any NON-MERGE commit unique to the branch (reachable from `p2`, not from `p1`) actually touched.
- * @param {string} p1
- * @param {string} p2
- * @param {string[]} paths
- */
-export function branchTouchedPaths(p1: string, p2: string, paths: string[], git_ = git) {
-  const touched = new Set<string>();
-  for (const path of paths) {
-    const log = git_(["log", "--no-merges", "--oneline", `${p1}..${p2}`, "--", path]);
-    if (log.length > 0) touched.add(path);
-  }
-  return touched;
-}
-
 function main() {
   refuseUnknownFlags(["--merge"], { entry: import.meta.url, command: "node packages/agent-org/src/trunk-revert-guard.ts" });
 
@@ -200,6 +148,58 @@ function main() {
     + `(\`git checkout ${merge}^1 -- <path>\` for each) and say so on the merged one. If it was `
     + "deliberate, no action is needed here.");
   process.exit(EXIT.REFUSE);
+}
+
+/**
+ * Paths any NON-MERGE commit unique to the branch (reachable from `p2`, not from `p1`) actually touched.
+ * @param {string} p1
+ * @param {string} p2
+ * @param {string[]} paths
+ */
+export function branchTouchedPaths(p1: string, p2: string, paths: string[], git_ = git) {
+  const touched = new Set<string>();
+  for (const path of paths) {
+    const log = git_(["log", "--no-merges", "--oneline", `${p1}..${p2}`, "--", path]);
+    if (log.length > 0) touched.add(path);
+  }
+  return touched;
+}
+
+/** @param {string[]} args */
+function git(args: string[]) {
+  return execFileSync("git", args, { encoding: "utf8", env: sandboxGitEnv() }).trim();
+}
+
+/**
+ * Deleted paths: present in `p1`, absent from `merge` -- the D lines of `git diff --name-status p1 merge`.
+ * @param {string} p1
+ * @param {string} merge
+ */
+export function deletedPaths(p1: string, merge: string, git_ = git) {
+  return git_(["diff", "--name-status", p1, merge]).split("\n").filter(Boolean)
+    .filter((line) => line.startsWith("D\t"))
+    .map((line) => line.slice(2));
+}
+
+/**
+ * The merge's parents, or null when `sha` is not a two-parent merge commit (an ordinary, non-merge push
+ * to main -- nothing to check; this guard is about CONFLICT RESOLUTION, which only a merge can have).
+ * @param {string} sha
+ * @returns {{ p1: string, p2: string } | null}
+ */
+export function mergeParents(sha: string, git_ = git): { p1: string; p2: string; } | null {
+  const parents = git_(["log", "-1", "--format=%P", sha]).split(/\s+/).filter(Boolean);
+  if (parents.length !== 2) return null;
+  return { p1: parents[0], p2: parents[1] };
+}
+
+/**
+ * PURE. Which deleted paths are unexplained by the branch's own non-merge commits.
+ * @param {{ deletedPaths: string[], branchTouchedPaths: Set<string> }} input
+ * @returns {string[]}
+ */
+export function unexplainedDeletions({ deletedPaths, branchTouchedPaths }: { deletedPaths: string[]; branchTouchedPaths: Set<string>; }): string[] {
+  return deletedPaths.filter((p) => !branchTouchedPaths.has(p));
 }
 
 // The entry guard `merge-guard.ts`/`auto-arm-sweep.ts` use.

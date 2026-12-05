@@ -66,6 +66,11 @@ const CLI = fileURLToPath(new URL("../row-file.ts", import.meta.url));
  */
 const CLI_ENV = { ...process.env, A11Y_POLICY_LAUNCH_REASON: "a test driving the real CLI from CI's plain clone" };
 
+/** `test`, run inside `inScratchProject(files, ...)`. */
+function testInProject(name: string, files: Record<string, string>, body: () => void): void {
+  test(name, () => inScratchProject(files, body));
+}
+
 /**
  * A PROJECT TO RUN IN, built here. These tests read the working directory the way the tool does (`git ls-files`, `statSync`, the closure
  * walk), and the files they name are the PROJECT'S (`packages/lab/...`, `docs/adr/`), which sit in its checkout and not in the tool's own.
@@ -84,11 +89,6 @@ function inScratchProject<T>(files: Record<string, string>, body: () => T): T {
     process.chdir(box.dir);
     try { return body(); } finally { process.chdir(before); }
   });
-}
-
-/** `test`, run inside `inScratchProject(files, ...)`. */
-function testInProject(name: string, files: Record<string, string>, body: () => void): void {
-  test(name, () => inScratchProject(files, body));
 }
 
 /** The corpus resolver's name, never contiguous in this file's own text: this file is itself a test the closure walk reads. */
@@ -430,41 +430,8 @@ test("filedByLine is null on a body with no Filed-by line at all", () => {
 
 const FILED_URL = "https://github.com/a11ign/a11ign/issues/900";
 
-/**
- * The fake code host AFTER a filing: row #900 of the tracker carries `body` and the `milestone` it reads back as (#1011: the read-back asks for the milestone as well as the body -- `gh` ACCEPTING `--milestone` is
- * not evidence the field is set, so a fixture that answers only the body would report the row unverified). The writes the filing makes to it are recorded in `log`, in order. The `run` answers only the claimed rows'
- * by-label read, which is the blast radius's (another step); nothing else of the filing asks `run` anything.
- */
-function afterFiling(body: string, milestone = "CI reset") {
-  const host = createFakeCodeHost();
-  const world = host.rowsWorld;
-  world.repo = REPO;
-  const row = worldRow(world, 900, { body });
-  world.rows.set(900, row);
-  // The tracker a filing lands in is the one its Region names (#4078), and a scratch project declares its own: the row is #900 of each repository a test may file into.
-  for (const repo of new Set([REPO, "a11ign/a11ign", "a11ign/agent-org"])) {
-    if (repo !== world.repo) world.foreignRows.set(`${repo}#900`, row);
-    world.filing.rowMilestones.set(`${repo}#900`, milestone);
-  }
-  substituteCodeHost(host);
-  const log = { order: [] as string[], itemAdds: [] as { owner: string; number: number; url: string }[], edits: [] as string[][] };
-  const code = host.rows!;
-  const addToProject = code.addRowToProject;
-  code.addRowToProject = (request) => { log.order.push("board"); log.itemAdds.push({ owner: request.owner, number: request.projectNumber, url: request.url }); addToProject(request); };
-  const addLabels = code.addLabelsToRowIn;
-  code.addLabelsToRowIn = (request) => { log.order.push(`label:${request.labels[0]}`); log.edits.push([...request.labels]); addLabels(request); };
-  const run = (_cmd: string, args: string[]) => (readsRowsByLabel(args) !== null ? connectionOf([]) : ""); // #5039: the claimed rows' by-label read (the sweep window's, the blast radius's) -- none held
-  return { host, world, log, run };
-}
-
 /** The fake code host the last {@link afterRun} made: a test reads what the filing wrote to it. */
 let filed = afterFiling("");
-
-/** The `run` of the fake code host after a filing (see {@link afterFiling}); `filed` is that host. */
-function afterRun(body: string, milestone = "CI reset") {
-  filed = afterFiling(body, milestone);
-  return filed.run;
-}
 
 /** The full set of happy-path dependencies, so each test overrides only what it means to test. */
 /**
@@ -478,23 +445,6 @@ const RELEASE = ["--milestone", "CI reset"];
 
 /** The milestone reader, injected everywhere so no test reaches GitHub for the suggestion list. */
 const MILESTONES = () => ["CI reset", "Road to version one"];
-
-function happyDeps(session: string, label: string, { readBackBody, readBackMilestone, ...overrides }: Record<string, unknown> & { readBackBody?: string; readBackMilestone?: string } = {}) {
-  return {
-    spawnGh: () => FILED_URL,
-    run: ("run" in overrides ? overrides.run : afterRun(readBackBody ?? appendFiledBy(COMPLETE_BODY, session), readBackMilestone)) as ReturnType<typeof afterRun>, // a caller that hands its own `run` made its own fake code host
-    fetchBoardStatus: () => (label === "ready" ? "Ready" : "Backlog"),
-    fetchLabels: () => ({ number: 900, title: "a real row", labels: [label, "lane:any"] }),
-    moveStatus: () => ({ moved: true as const }),
-    milestones: MILESTONES,
-    // #883: an EMPTY lane list -- no lane's `paths` can match anything, so `laneLabelsFor` always derives
-    // `lane:any` regardless of COMPLETE_BODY's own Region content, keeping these tests independent of
-    // docs/lane-ownership.json's real, changeable contents.
-    loadLanesConfig: () => ({ lanes: [] }),
-    ensureLabels: () => {},
-    ...overrides,
-  };
-}
 
 test("ACCEPTANCE: a complete body with --session= files -- spawnGh receives the body WITH Filed-by "
   + "appended and --session stripped, but NO --label at all: the board label is added later, never at "
@@ -633,6 +583,56 @@ function filingReportingStderr(overrides: Record<string, unknown> = {}, failure?
   return { code, stderr };
 }
 
+function happyDeps(session: string, label: string, { readBackBody, readBackMilestone, ...overrides }: Record<string, unknown> & { readBackBody?: string; readBackMilestone?: string } = {}) {
+  return {
+    spawnGh: () => FILED_URL,
+    run: ("run" in overrides ? overrides.run : afterRun(readBackBody ?? appendFiledBy(COMPLETE_BODY, session), readBackMilestone)) as ReturnType<typeof afterRun>, // a caller that hands its own `run` made its own fake code host
+    fetchBoardStatus: () => (label === "ready" ? "Ready" : "Backlog"),
+    fetchLabels: () => ({ number: 900, title: "a real row", labels: [label, "lane:any"] }),
+    moveStatus: () => ({ moved: true as const }),
+    milestones: MILESTONES,
+    // #883: an EMPTY lane list -- no lane's `paths` can match anything, so `laneLabelsFor` always derives
+    // `lane:any` regardless of COMPLETE_BODY's own Region content, keeping these tests independent of
+    // docs/lane-ownership.json's real, changeable contents.
+    loadLanesConfig: () => ({ lanes: [] }),
+    ensureLabels: () => {},
+    ...overrides,
+  };
+}
+
+/** The `run` of the fake code host after a filing (see {@link afterFiling}); `filed` is that host. */
+function afterRun(body: string, milestone = "CI reset") {
+  filed = afterFiling(body, milestone);
+  return filed.run;
+}
+
+/**
+ * The fake code host AFTER a filing: row #900 of the tracker carries `body` and the `milestone` it reads back as (#1011: the read-back asks for the milestone as well as the body -- `gh` ACCEPTING `--milestone` is
+ * not evidence the field is set, so a fixture that answers only the body would report the row unverified). The writes the filing makes to it are recorded in `log`, in order. The `run` answers only the claimed rows'
+ * by-label read, which is the blast radius's (another step); nothing else of the filing asks `run` anything.
+ */
+function afterFiling(body: string, milestone = "CI reset") {
+  const host = createFakeCodeHost();
+  const world = host.rowsWorld;
+  world.repo = REPO;
+  const row = worldRow(world, 900, { body });
+  world.rows.set(900, row);
+  // The tracker a filing lands in is the one its Region names (#4078), and a scratch project declares its own: the row is #900 of each repository a test may file into.
+  for (const repo of new Set([REPO, "a11ign/a11ign", "a11ign/agent-org"])) {
+    if (repo !== world.repo) world.foreignRows.set(`${repo}#900`, row);
+    world.filing.rowMilestones.set(`${repo}#900`, milestone);
+  }
+  substituteCodeHost(host);
+  const log = { order: [] as string[], itemAdds: [] as { owner: string; number: number; url: string }[], edits: [] as string[][] };
+  const code = host.rows!;
+  const addToProject = code.addRowToProject;
+  code.addRowToProject = (request) => { log.order.push("board"); log.itemAdds.push({ owner: request.owner, number: request.projectNumber, url: request.url }); addToProject(request); };
+  const addLabels = code.addLabelsToRowIn;
+  code.addLabelsToRowIn = (request) => { log.order.push(`label:${request.labels[0]}`); log.edits.push([...request.labels]); addLabels(request); };
+  const run = (_cmd: string, args: string[]) => (readsRowsByLabel(args) !== null ? connectionOf([]) : ""); // #5039: the claimed rows' by-label read (the sweep window's, the blast radius's) -- none held
+  return { host, world, log, run };
+}
+
 test("#844 ACCEPTANCE: a failure adding the issue to Project 2 is refused distinctly (exit 2), naming "
   + "the issue number and the hand-recovery command -- it is NOT reported as a plain success", { skip: SKIP_NO_PACKAGES }, () => {
   const { code, stderr } = filingReportingStderr({}, { operation: "addRowToProject", message: "gh: could not add item" });
@@ -728,24 +728,13 @@ test("REAL CLI: no --session= at all refuses with its own message, distinct from
   );
 });
 
-// --- #1011: A ROW DECLARES A RELEASE, OR IT IS NOT FILED --------------------------------------------
+// --- #1011: A ROW DECLARES A RELEASE, OR IT IS NOT FILED
 //
 // `--milestone` sat in the passthrough allowlist and nowhere else: this tool accepted one, never asked for
 // one, and never confirmed one -- while the org's health check reads a row with neither a milestone nor
 // `out-of-release` as a finding every thirty minutes. Two rules about the same row with nothing comparing
 // them. Three rows landed that way on 2026-09-11; #1003 also reached the tracker off Project 2 and blocked
 // every Status move in the org until it was boarded by hand.
-
-/** Files with `argv`, answering every lookup from fixtures -- nothing here reaches GitHub. */
-function fileWith(argv: string[], overrides: Record<string, unknown> = {}) {
-  let created: string[] | null = null;
-  const code = createIssue(argv, {
-    ...happyDeps("worker-contracts", "backlog", overrides),
-    spawnGh: (a: string[]) => { created = a; return FILED_URL; },
-    ...overrides,
-  });
-  return { code, created };
-}
 
 /**
  * #1962: the read-back of a row that declared itself out of release. It comes back carrying the
@@ -829,7 +818,6 @@ test("#1011: nothing INFERS a milestone -- labels, a parent and a Region do not 
   assert.equal(code, 1, "a row rich in signals is still refused -- none of them names a release");
 });
 
-// ---------------------------------------------------------------------------------------------------
 // #1117: A REGION THAT NAMES NO PATH MUST SAY IT MEANS TO.
 //
 // The row's premise was that a non-commit row CANNOT BE FILED without a false Region. Measured: it can.
@@ -840,7 +828,6 @@ test("#1011: nothing INFERS a milestone -- labels, a parent and a Region do not 
 // indistinguishable from one that has none. Both file cleanly and both reserve nothing under B4 — so the
 // first is a row nobody can route work around, which is the same over-blocking harm the row describes,
 // arrived at from the side nobody was looking at.
-// ---------------------------------------------------------------------------------------------------
 
 const rowWith = (region: string) =>
   `## What it is\nx\n\n## Region\n${region}\n\n## Acceptance\nNot a test.\n\n## Open-check\nn/a\n`;
@@ -919,7 +906,6 @@ test("#1117: the declaration counts only inside the Region section", () => {
 });
 
 
-// ---------------------------------------------------------------------------------------------------
 // #1130: TWO FACTS SAY "OUTSIDE EVERY RELEASE" -- the `out-of-release` LABEL and the `Out of release`
 // MILESTONE, created 2026-09-12 so the board can see that population rather than meet it as nine
 // unmilestoned rows. Nothing compared them.
@@ -928,7 +914,6 @@ test("#1117: the declaration counts only inside the Region section", () => {
 // clause 1 passed before this row and I say so rather than count it as delivered. The gap was the other
 // direction -- the LABEL alone was accepted and left the row OUT of the milestone, recreating one row at
 // a time exactly the state the milestone was made to end.
-// ---------------------------------------------------------------------------------------------------
 
 test("#1130: `--milestone \"Out of release\"` alone is accepted -- ALREADY TRUE, asserted so it stays", () => {
   assert.equal(declaresRelease(["--milestone", OUT_OF_RELEASE_MILESTONE]), true);
@@ -959,7 +944,6 @@ test("#1130: neither is still REFUSED, and a row declaring no release is untouch
     + "filing would put `out-of-release` on rows that are squarely in the release");
 });
 
-// ---------------------------------------------------------------------------------------------------
 // #1962: THE HALF #1130 LEFT OPEN, WHICH THEN FILED ITS OWN FINDING.
 //
 // #1130's own test asserted that `--milestone "Out of release"` alone was "left alone", reasoning that
@@ -969,7 +953,6 @@ test("#1130: neither is still REFUSED, and a row declaring no release is untouch
 // that row out of the board's own out-of-release figure. The mirror case, #1740, came from the same run.
 // Both were repaired by hand. One fact, written to both fields the org reads, at the one moment a row is
 // created -- and the read-back confirms the half this tool added, not only the half the filer typed.
-// ---------------------------------------------------------------------------------------------------
 
 test("#1962 ACCEPTANCE: the MILESTONE alone gets the label, in every spelling gh takes", () => {
   for (const argv of [["-m", OUT_OF_RELEASE_MILESTONE], ["--milestone", OUT_OF_RELEASE_MILESTONE],
@@ -1440,7 +1423,7 @@ testEach("#1912: createIssue files a fleet-Acceptance row with lane:orchestrator
   for (const s of c.notSays) assert.doesNotMatch(stderr, s.pattern);
 }, { skip: SKIP_NO_PACKAGES });
 
-// --- #1249: a Status failure must name the labels it skipped ------------------------------------
+// --- #1249: a Status failure must name the labels it skipped
 //
 // #1248 was filed with NO LABELS AT ALL. `boardAndVerify` returns early on the Status failure so the
 // label step never runs, and the message named only the Status — so an operator following the refusal
@@ -1527,14 +1510,12 @@ test("#1250: the item-add rung names BOTH steps it skips, and repairs all three"
   assert.deepEqual(edits, [], "neither later step ran, which is what the message reports");
 });
 
-// ---------------------------------------------------------------------------------------------------
 // #1322: ROW-FILE COMPOSED ITS OWN LABELS BESIDE THE FILER'S WITHOUT READING THEM.
 //
 // Three rows on 2026-09-13, two sessions: #1313 `--label lane:orchestrator` came out `backlog, lane:any,
 // lane:orchestrator`; #1306 `--label=lane:any` came out `lane:any, lane:ceo`; #1315 `--label=ready
 // --label=lane:any` came out `backlog, ready, lane:any`. Every filer who said what they meant got both meanings.
 // Driven through `createIssue` with injected `spawnGh`/`run`, asserting what reaches `gh`.
-// ---------------------------------------------------------------------------------------------------
 
 /** `fileWith`, plus stderr and every label a `gh issue edit --add-label` call applied. */
 /**
@@ -1560,6 +1541,17 @@ function fileWatching(argv: string[], overrides: Record<string, unknown> = {},
   } finally {
     (process.stderr as { write: unknown }).write = write;
   }
+}
+
+/** Files with `argv`, answering every lookup from fixtures -- nothing here reaches GitHub. */
+function fileWith(argv: string[], overrides: Record<string, unknown> = {}) {
+  let created: string[] | null = null;
+  const code = createIssue(argv, {
+    ...happyDeps("worker-contracts", "backlog", overrides),
+    spawnGh: (a: string[]) => { created = a; return FILED_URL; },
+    ...overrides,
+  });
+  return { code, created };
 }
 
 const FILER = ["--title", "a real row", "--body", COMPLETE_BODY, "--session=worker-contracts", ...RELEASE];
@@ -1641,7 +1633,6 @@ test("#1322: labelValuesFromArgv reads every spelling gh takes; withoutLabels dr
     "a typed lane that is one of several derived lanes is not a contradiction");
 });
 
-// ---------------------------------------------------------------------------------------------------
 // #2147: #2059 CAME OUT `backlog, lane:any, lane:orchestrator` -- AN ANSWER AND ITS NEGATION -- and the
 // composing functions (`laneLabelsFor`, `withAcceptanceLane`, `labelRefusal`) are each correct today, so a
 // test of any one of them would have passed on 2026-09-23. This one asserts the SET THE FILER APPLIES: what
@@ -1651,7 +1642,6 @@ test("#1322: labelValuesFromArgv reads every spelling gh takes; withoutLabels dr
 // Not reproduced at `28196cb02` or `4121f9be8` (the last main before the filing). Reproduced EXACTLY -- the same
 // labels, the same silent stderr, `lane:any` stripped from the create call and applied at the board step -- by
 // any tree before `6a1c41ad9` (#1912), where `withAcceptanceLane` did not yet drop `lane:any`.
-// ---------------------------------------------------------------------------------------------------
 
 /** What each Region x Acceptance cell must derive, written out by hand so the test is not the code it checks. */
 const LANE_CELLS = [
@@ -1711,7 +1701,6 @@ test("#2147: the lanes a filing applies are the derived set exactly, and never `
     + "(`lane:any` in 1 cell, `lane:orchestrator` in 2, `lane:ceo` in 2), still files");
 });
 
-// ---------------------------------------------------------------------------------------------------
 // #1393: `out-of-release` WAS READ BY EXACT SPELLING, IN TWO COPIES.
 //
 // `declaresRelease` made the refusal and `outOfReleaseArgv` added the milestone, and both matched only
@@ -1719,7 +1708,6 @@ test("#2147: the lanes a filing applies are the derived set exactly, and never `
 // any other spelling `gh` accepts was refused as declaring "no release" -- untrue, and not followable. Fixing
 // one copy alone would file the row with no milestone, the state #1011 exists to end. Driven through
 // `createIssue`, asserting the argv that reaches `gh`.
-// ---------------------------------------------------------------------------------------------------
 
 const UNRELEASED = FILER.slice(0, FILER.length - RELEASE.length);
 const milestoneIn = (argv: readonly string[] | null) => {
