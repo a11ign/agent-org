@@ -31,6 +31,18 @@ test("A11-272: two queued tickets that block each other are a cycle of blockers 
   assert.deepEqual(cycle.edges.map(({ kind }) => kind), ["blocked-by", "blocked-by"]);
 });
 
+test("A11-497: a blocker the planner broke adds no edge, so the cycle of blockers alone is gone, though the tracker still lists it", () => {
+  const entries = [entry("A-1", { blockers: [blocker("B-1")] }), entry("B-1", { blockers: [blocker("A-1")], brokenBlockers: [{ key: "A-1", reason: "B-1 needs nothing of A-1", since: 1 }] })];
+  assert.deepEqual(waitCycles(entries), []);
+  const otherKey = [entry("A-1", { blockers: [blocker("B-1")] }), entry("B-1", { blockers: [blocker("A-1")], brokenBlockers: [{ key: "C-1", reason: "elsewhere", since: 1 }] })];
+  assert.equal(waitCycles(otherKey).length, 1, "a break at another blocker leaves this cycle as it is");
+});
+
+test("A11-497: the planner's round for a cycle waits on nothing, so its blockers read again do not form the cycle again", () => {
+  const entries = [entry("A-1", { blockers: [blocker("B-1")], cycleRound: { id: "A-1,B-1" } }), entry("B-1", { blockers: [blocker("A-1")] })];
+  assert.deepEqual(waitCycles(entries), []);
+});
+
 test("A11-272: a cycle of three tickets is one cycle, its loop starting at the smallest key; a ticket outside it is not in it", () => {
   const entries = [
     entry("C-1", { blockers: [blocker("A-1")] }), entry("A-1", { blockers: [blocker("B-1")] }), entry("B-1", { blockers: [blocker("C-1")] }),

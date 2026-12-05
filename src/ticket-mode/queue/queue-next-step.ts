@@ -20,8 +20,8 @@ import { logEvent } from "./run-log.ts";
  * request must not put it back in Todo. PURE.
  */
 function nextStepRun(entry: Entry, step: MergedStep, now: number): Entry {
-  const { ticket, repos, model, effort, planned, paths, stepPaths, plannedRepo, projectRepo, planSteps, steps = [] } = entry;
-  return { ticket, repos, model, effort, ...(planned ? { planned } : {}), ...(paths ? { paths } : {}), ...(stepPaths ? { stepPaths } : {}), ...(plannedRepo !== undefined ? { plannedRepo } : {}),
+  const { ticket, repos, model, effort, planned, paths, stepPaths, plannedRepo, projectRepo, planSteps, brokenBlockers, steps = [] } = entry;
+  return { ticket, repos, model, effort, ...(planned ? { planned } : {}), ...(brokenBlockers ? { brokenBlockers } : {}), ...(paths ? { paths } : {}), ...(stepPaths ? { stepPaths } : {}), ...(plannedRepo !== undefined ? { plannedRepo } : {}),
     ...(projectRepo !== undefined ? { projectRepo } : {}), ...(planSteps !== undefined ? { planSteps } : {}), steps: [...steps, step], phase: "queued", queuedAt: now };
 }
 
