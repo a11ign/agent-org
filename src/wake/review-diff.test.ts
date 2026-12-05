@@ -16,7 +16,7 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpDir } from "../lib/tmp-fixture.ts";
 import { sandboxGitEnv } from "../lib/git-env.ts";
-import { reviewDiffAsync } from "./reviewer-start-async.ts";
+import { reviewDiffAsync, type GitAsync } from "./reviewer-start-async.ts";
 import { REVIEW_GIT, baseNameRefusal } from "./reviewer-start-steps.ts";
 import { reviewBaseRef, reviewRef } from "./reviewer-tokens-and-checkouts.ts";
 
@@ -51,8 +51,17 @@ function commit(tree: string, message: string, files: readonly string[]): void {
 /** `git` in `cwd` with `args`, as a person at a terminal runs it, with a fixed identity and no signing, answering its stdout. */
 function git(cwd: string, ...args: string[]): string {
   return execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "-c", "init.defaultBranch=main", ...args],
-    { cwd, encoding: "utf8", env: { ...sandboxGitEnv(), GIT_CONFIG_NOSYSTEM: "1" } });
+    { cwd, encoding: "utf8", env: gitEnv() });
 }
+
+/** The environment every `git` here runs in: the sandboxed one, with no system config. */
+const gitEnv = (): NodeJS.ProcessEnv => ({ ...sandboxGitEnv(), GIT_CONFIG_NOSYSTEM: "1" });
+
+/**
+ * The `git` every `reviewDiffAsync` here is given (#1401: no test reaches a live default seam): it runs program `cmd` with `args`, the real `git` over this test's own temporary repositories, in the sandboxed
+ * environment, answering its stdout and rejecting when it exits non-zero, as the gate's own `git` does.
+ */
+const localGit: GitAsync = async (cmd, args) => execFileSync(cmd, args, { encoding: "utf8", env: gitEnv() });
 
 /** What the code host, the repository `origin`, lists for the pull request: its files against the merge base with `main` as it has it, and that merge base. */
 function codeHostList(origin: string): { files: string[]; mergeBase: string } {
@@ -81,7 +90,7 @@ test("A11-375: a branch that merged a newer main (agent-org#1970) is reviewed on
   const head = fetchHead(clone);
   assert.deepEqual(staleList(clone, head).sort(), ["a.ts", "other.ts", "queue.ts"], "POSITIVE CONTROL: the clone's own origin/main...HEAD carries main's files, so this case hits the stale base");
 
-  const diff = await reviewDiffAsync({ pr: PR, session: SESSION, base: "main", head, repoRoot: clone });
+  const diff = await reviewDiffAsync({ git: localGit, pr: PR, session: SESSION, base: "main", head, repoRoot: clone });
   assert.ok(!("refusal" in diff), "refusal" in diff ? diff.refusal : "");
   const host = codeHostList(origin);
   assert.deepEqual(diff.files, ["a.ts"], "the files main brought in are not the pull request's own");
@@ -103,7 +112,7 @@ test("A11-375: a branch 1 ahead and 0 behind a main newer than the clone's (a11i
   const head = fetchHead(clone);
   assert.deepEqual(staleList(clone, head).sort(), ["README.md", "consumer-gate.yml", "sweep-1.md", "sweep-2.md"], "POSITIVE CONTROL: the stale base carries main's files");
 
-  const diff = await reviewDiffAsync({ pr: PR, session: SESSION, base: "main", head, repoRoot: clone });
+  const diff = await reviewDiffAsync({ git: localGit, pr: PR, session: SESSION, base: "main", head, repoRoot: clone });
   assert.ok(!("refusal" in diff), "refusal" in diff ? diff.refusal : "");
   assert.deepEqual(diff.files, ["sweep-1.md", "sweep-2.md"]);
   assert.deepEqual(diff.files, codeHostList(origin).files);
@@ -115,7 +124,7 @@ test("A11-375: a rename is listed on both sides, as the code host's own set hold
   git(author, "mv", "base.ts", "moved.ts");
   git(author, "commit", "--quiet", "-m", "move");
   git(author, "push", "--quiet", "origin", `HEAD:${PULL_REF}`);
-  const diff = await reviewDiffAsync({ pr: PR, session: SESSION, base: "main", head: fetchHead(clone), repoRoot: clone });
+  const diff = await reviewDiffAsync({ git: localGit, pr: PR, session: SESSION, base: "main", head: fetchHead(clone), repoRoot: clone });
   assert.ok(!("refusal" in diff), "refusal" in diff ? diff.refusal : "");
   assert.deepEqual(diff.files, ["base.ts", "moved.ts"]);
   assert.deepEqual(diff.files, codeHostList(origin).files);
@@ -126,7 +135,7 @@ test("A11-375: no base name, a base the origin does not have, or one a refspec w
   commit(author, "change", ["a.ts"]);
   git(author, "push", "--quiet", "origin", `HEAD:${PULL_REF}`);
   const head = fetchHead(clone);
-  const ask = (base: string) => reviewDiffAsync({ pr: PR, session: SESSION, base, head, repoRoot: clone });
+  const ask = (base: string) => reviewDiffAsync({ git: localGit, pr: PR, session: SESSION, base, head, repoRoot: clone });
   assert.deepEqual(await ask(""), { refusal: "no review diff for PR #7: the code host gave no base branch for it, so its own diff cannot be worked out" });
   const missing = await ask("gone");
   assert.ok("refusal" in missing, "a base the origin does not have is refused");
@@ -144,7 +153,7 @@ test("A11-375: every name git takes as a branch is fetched, release+1 and feat/@
   git(author, "push", "--quiet", "origin", `HEAD:${PULL_REF}`);
   const head = fetchHead(clone);
   for (const odd of ["release+1", "feat/@x"]) {
-    assert.deepEqual(await reviewDiffAsync({ pr: PR, session: SESSION, base: odd, head, repoRoot: clone }).then((diff) => ("files" in diff ? diff.files : diff)), ["a.ts"], odd);
+    assert.deepEqual(await reviewDiffAsync({ git: localGit, pr: PR, session: SESSION, base: odd, head, repoRoot: clone }).then((diff) => ("files" in diff ? diff.files : diff)), ["a.ts"], odd);
   }
   for (const name of ["main", "a/b", "x+y", "v1.2", "feat/@x", "émoji", "-x", ".x", "x.", "x/", "x.lock", "a//b", "a/.b", "a..b", "a@{1}", "a b", "a~1", "a^", "a:b", "a?", "a*", "a[", "a\\b"]) {
     const gitTakes = spawnSync("git", ["check-ref-format", "--branch", name], { env: sandboxGitEnv() }).status === 0;
