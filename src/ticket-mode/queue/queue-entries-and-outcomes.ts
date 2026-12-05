@@ -547,6 +547,8 @@ export type PublishRun = Readonly<{
   toolVersion?: string;
   /** The After-merge checks a `verify` run (one) or a `migrate` pass (up to ten) is for, by id (A11-302). */
   checks?: readonly string[];
+  /** The board started this run again by itself once after it failed (A11-494): why it failed, and when it was queued again. A run with it is not retried again. */
+  retried?: Readonly<{ failure: string; at: number }>;
 }>;
 
 /**
@@ -628,6 +630,8 @@ export type WriterRun = Readonly<{
   queueAfter?: QueueAfter;
   /** How the queueing went once a run with `queueAfter` ended (A11-420). Absent on a run without it, and on one still under way. */
   afterWriting?: AfterWriting;
+  /** The failed run this one is the board's one automatic retry of (A11-494): its id, and why it failed. A run with it is not retried again. */
+  retryOf?: Readonly<{ id: string; failure: string }>;
 }>;
 
 /** The most new-ticket requests that are not finished at once: a fourth is refused until one ends. */

@@ -39,6 +39,7 @@ import { parsePaths } from "./overlap.ts";
 import { stepPathsOf } from "./plan-step-sections.ts";
 import { availableParallelism, loadavg } from "node:os";
 import { talk, talkFailed } from "./queue/talk.ts";
+import { retryPublishOnce, retryWriterOnce } from "./pool-board-runs.ts";
 import { allowanceHolds, markWriterRunning, markWriterStarting, nextStarts, recordWriterPin, writerFailed, writerOf, writerToStart } from "./queue.ts";
 import { toolPinOf } from "./pool-pin.ts";
 import { recordPublishPin, recordToolPin } from "./queue/queue-pins.ts";
@@ -948,6 +949,7 @@ async function startWriter(ctx: PoolContext): Promise<void> {
     await settleStart(ctx, place);
   } catch (err) {
     update(ctx, (queue) => writerFailed(queue, queued.id, messageOf(err).split("\n")[0], now()));
+    retryWriterOnce(ctx, queued.id, null);
   }
 }
 
@@ -983,6 +985,7 @@ async function startPublish(ctx: PoolContext): Promise<void> {
     await settleStart(ctx, place);
   } catch (err) {
     update(ctx, (queue) => publishFailed(queue, messageOf(err).split("\n")[0], now()));
+    retryPublishOnce(ctx);
   }
 }
 

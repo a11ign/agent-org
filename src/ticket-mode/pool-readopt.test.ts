@@ -134,7 +134,7 @@ test("a run lost in a restart once and caught `starting` by the next is queued a
   assert.equal(lostBeforeThisStart(queued), queued.queuedAt);
 });
 
-test("a restart with the pane gone ends a run that had an agent `lost in a restart` and queues it again once; lost again, it ends", async () => {
+test("a restart with the pane gone ends a run that had an agent `lost in a restart` and queues it again once; lost again, it is queued once more as its one automatic retry (A11-494); lost a third time, it ends", async () => {
   const made = poolFixture();
   await made.pool.tick();
   await made.restart({}).reconcile();
@@ -143,8 +143,13 @@ test("a restart with the pane gone ends a run that had an agent `lost in a resta
   assert.equal(made.entry("NBF-1").phase, "running", "it starts again");
   assert.equal(made.entry("NBF-1").lostInRestart?.at, 100, "the mark rides the second start");
   await made.restart({}).reconcile();
+  assert.deepEqual([made.entry("NBF-1").phase, made.entry("NBF-1").fallbacks], ["queued", ["failed-retry"]], "lost a second time: queued again once, the retry recorded as taken");
+  assert.deepEqual(logOf(made.store.get(), "NBF-1").filter((event) => event.kind === "requeued").map((event) => event.kind === "requeued" && event.why), ["retry", "fallback"], "the second requeue is logged as a fallback");
+  await made.restart({}).tick();
+  assert.equal(made.entry("NBF-1").phase, "running", "it starts a third time");
+  await made.restart({}).reconcile();
   const entry = made.entry("NBF-1");
-  assert.deepEqual([entry.phase, entry.outcome], ["finished", LOST], "lost a second time in the same chain: it ends, and is not queued");
+  assert.deepEqual([entry.phase, entry.outcome], ["finished", LOST], "lost a third time in the same chain: it ends, and is not queued");
 });
 
 test("a running run herdr no longer lists is lost the same way", async () => {
@@ -232,14 +237,14 @@ test("a run re-adopted from crashed is lost for good if its worker goes: it ends
   assert.deepEqual([made.entry("NBF-1").phase, made.entry("NBF-1").outcome?.kind], ["finished", "crashed"]);
 });
 
-test("a publish run and a new-ticket run caught `starting` are adopted when herdr lists them, and fail when it does not", async () => {
+test("a publish run and a new-ticket run caught `starting` are adopted when herdr lists them, and fail when it does not (their one automatic retry spent, A11-494)", async () => {
   const made = poolFixture({ keys: [] });
   const publish = (phase: "starting" | "running") => ({ id: "p1", keys: ["NBF-1"], prs: [pr], phase, queuedAt: 0, startedAt: 1 });
   made.store.set({ ...made.store.get(), publish: publish("starting") });
   made.status.set(herdrName("publish-p1"), "working");
   await made.restart({}).reconcile();
   assert.deepEqual([made.store.get().publish?.phase, made.store.get().publish?.workspace], ["running", "w1"]);
-  made.store.set({ ...made.store.get(), publish: publish("starting") });
+  made.store.set({ ...made.store.get(), publish: { ...publish("starting"), retried: { failure: "earlier", at: 0 } } });
   made.status.delete(herdrName("publish-p1"));
   await made.restart({}).reconcile();
   assert.deepEqual([made.store.get().publish?.phase, made.store.get().publish?.failure], ["finished", "the pool restarted while it was running"]);
@@ -249,7 +254,7 @@ test("a publish run and a new-ticket run caught `starting` are adopted when herd
   made.status.set(herdrName("writer-w5"), "working");
   await made.restart({}).reconcile();
   assert.deepEqual([made.store.get().writers?.[0]?.phase, made.store.get().writers?.[0]?.workspace], ["running", "w5"]);
-  made.store.set({ ...made.store.get(), writers: [writer("starting")] });
+  made.store.set({ ...made.store.get(), writers: [{ ...writer("starting"), retryOf: { id: "w4", failure: "earlier" } }] });
   made.status.delete(herdrName("writer-w5"));
   await made.restart({}).reconcile();
   assert.deepEqual([made.store.get().writers?.[0]?.phase, made.store.get().writers?.[0]?.failure], ["finished", "the pool restarted while it was running"]);

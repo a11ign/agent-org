@@ -20,6 +20,8 @@ import type { DrainRecord } from "../install/update-drain.ts";
 /** 2026-10-21 at `hour:minute` in the viewer's zone, as the banner words a time of day. */
 const at = (hour: number, minute: number): number => new Date(2026, 9, 21, hour, minute).getTime();
 const record = (over: Partial<DrainRecord> = {}): DrainRecord => ({ target: "v0.280.0", since: new Date(at(12, 30)).toISOString(), deadline: new Date(at(14, 30)).toISOString(), stopped: [], ...over });
+/** A publish run that has had its one automatic retry (A11-494), so a stop for the update is its end. */
+const RETRY_SPENT = { retried: { failure: "earlier", at: 0 } };
 const starts = (calls: readonly string[][]) => calls.filter((args) => args.includes("agent") && args.includes("start"));
 
 test("A11-169: with a drain record, fill starts no run and no round, and a record that cannot be read holds them as well", async () => {
@@ -110,7 +112,7 @@ test("A11-169: the publish run and a new-ticket run that are live at the deadlin
   const drain = memoryDrain();
   let clock = at(13, 0);
   const made = poolFixture({ keys: [], drain, now: () => clock, startUpdate: () => {} });
-  made.store.set({ ...made.store.get(), publish: { id: "p1", keys: [], prs: [], phase: "running", queuedAt: 1, workspace: "w9", pane: "w9:p1" } });
+  made.store.set({ ...made.store.get(), publish: { id: "p1", keys: [], prs: [], phase: "running", queuedAt: 1, workspace: "w9", pane: "w9:p1", ...RETRY_SPENT } });
   drain.current = { kind: "draining", record: record() };
   clock = at(14, 31);
   await made.pool.tick();

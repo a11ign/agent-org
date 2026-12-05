@@ -1520,7 +1520,7 @@ test("a run a restart crashes puts its ticket back at the next tracker refresh, 
   await pool.tick();
   await settled();
   // A11-240: a run a restart lost once is queued again; lost a second time it ends crashed, and its ticket is put back.
-  store.set(replace(store.get(), "NBF-1", (e) => ({ ...e, lostInRestart: { at: 1 } })));
+  store.set(replace(store.get(), "NBF-1", (e) => ({ ...e, lostInRestart: { at: 1 }, fallbacks: ["failed-retry"] })));
   status.delete(herdrName("NBF-1"));
   const restarted = restart();
   await restarted.reconcile();
@@ -3000,6 +3000,9 @@ test("A11-125: overlapping runs still never start in one pass while another tick
   assert.equal(entry("NBF-3").phase, "queued", "NBF-3 still waits for NBF-2");
 });
 
+/** A publish run that has had its one automatic retry (A11-494), so its next failure is its end. */
+const RETRY_SPENT = { retried: { failure: "earlier", at: 0 } };
+
 const PUBLISH = { publish: { run: "Run the post-pr-to-slack skill on these pull requests, all in one go: {prs}. Then write {dir}/published.json",
   connectors: ["^mcp__plugin_slack_slack__slack_send_message$"] } };
 
@@ -3108,6 +3111,7 @@ test("Respond to review resumes the worker, told a person asked it to answer the
 
 test("a publish run that never ends is failed after 30 minutes, so it does not hold its slot and every later Publish for ever", async () => {
   const { pool, status, entry, store, name, publish } = await publishing();
+  store.set({ ...store.get(), publish: { ...store.get().publish!, ...RETRY_SPENT } });
   status.set(name, "idle");
   await pool.tick();
   assert.equal(store.get().publish?.phase, "running", "idle before it ever worked is not an end");
@@ -3126,6 +3130,7 @@ test("a publish run that stops without an outcome, or whose workspace is gone, f
   await stopped.pool.tick();
   assert.equal(stopped.store.get().publish?.failure, "it stopped without writing an outcome");
   const gone = await publishing();
+  gone.store.set({ ...gone.store.get(), publish: { ...gone.store.get().publish!, ...RETRY_SPENT } });
   gone.status.delete(gone.name);
   await gone.pool.tick();
   await gone.pool.tick();
@@ -3148,7 +3153,8 @@ test("a drafts-off run's ticket dir carries the ready mark and a brief that open
 test("with no tickets.publish, Publish starts no run and posts nothing: the request fails saying so, and the runs stay Ready to merge", async () => {
   const gh = ghFor({});
   const ctx = await readyRun(gh);
-  ctx.store.set(pauseQueue(queuePublish(readRatherReady(ctx.store.get()), ["NBF-1"], 300)));
+  const queued = pauseQueue(queuePublish(readRatherReady(ctx.store.get()), ["NBF-1"], 300));
+  ctx.store.set({ ...queued, publish: { ...queued.publish!, ...RETRY_SPENT } });
   ctx.h.calls.length = 0;
   gh.host.calls.length = 0;
   await ctx.pool.tick();

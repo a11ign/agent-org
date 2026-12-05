@@ -1,0 +1,12 @@
+A run that ends Failed gets one automatic retry, whatever the cause, before it waits for a person's Retry (A11-494, F6 of `docs/human-waits.md`). Ticket runs: `crashRetryAfter` (`src/ticket-mode/crash-retry.ts`) schedules the one retry for a crash that is not transient while the ticket has the `failed-retry` fallback left, keeping the transient count; `finishCrashed` and `retryClosedRun` (`src/ticket-mode/pool-crash-retry.ts`) pass it, so a start crash (single and batch) and a reseat failure get it; `retryCrashed` queues it with why `fallback` and records the site. `loseInRestart` (`src/ticket-mode/queue/queue-readopt.ts`) queues a run lost a second time once more, at the front, and keeps the ticket's `fallbacks` on a first loss. New-ticket and publish runs: `src/ticket-mode/failed-retry.ts` (PURE) decides and builds the retry (`<id>-retry` with `retryOf`; the publish run with `retried`), called from `endWriter`, `finishWriter`, `endPublish` (`pool-board-runs.ts`), the restart reconcile (`pool-readopt.ts`), the update drain (`pool-drain.ts`) and a failed start (`pool-start.ts`). A writer run that filed a ticket or whose record cannot be read, a grill or check run, a publish run seen working or with a links file, and a run already retried are not retried.
+
+Acceptance:
+```bash
+npx rstest run --config scripts/rstest/rstest.config.ts src/ticket-mode/failed-retry.test.ts src/ticket-mode/crash-retry.test.ts src/ticket-mode/pool-crash-retry.test.ts src/ticket-mode/pool-readopt.test.ts src/ticket-mode/update-drain.test.ts src/ticket-mode/queue.test.ts src/ticket-mode/pool.test.ts src/ticket-mode/fallback-once.test.ts
+npm run typecheck
+npx eslint src/ticket-mode/failed-retry.ts src/ticket-mode/failed-retry.test.ts src/ticket-mode/fallback-once.ts src/ticket-mode/crash-retry.ts src/ticket-mode/pool-crash-retry.ts src/ticket-mode/queue/queue-readopt.ts src/ticket-mode/pool-board-runs.ts src/ticket-mode/pool-readopt.ts src/ticket-mode/pool-drain.ts src/ticket-mode/pool-start.ts src/ticket-mode/queue.ts src/ticket-mode/queue/queue-entries-and-outcomes.ts
+test "$(grep -cF '| fixed (A11-494) |' docs/human-waits.md)" = 7
+grep -F 'then the existing recovery schedule. **Fallback in place: A11-494.**' docs/human-waits.md
+```
+
+Mutation: call `crashRetryAfter` with `fallback` false in `finishCrashed`, or make `writerRetryable` and `publishRetryable` return `false`. The A11-494 cases in `failed-retry.test.ts` for that cause then fail: the run stays Failed on its first failure.

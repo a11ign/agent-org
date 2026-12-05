@@ -13,11 +13,11 @@
 import { readAgentsAsync, rootPaneOf, type ListedAgent } from "../herdr-agents.ts";
 import { closeWorkspaceLater } from "./pool-close.ts";
 import { type PoolContext } from "./pool-context.ts";
-import { filedOf } from "./pool-board-runs.ts";
+import { filedOf, retryPublishOnce, retryWriterOnce } from "./pool-board-runs.ts";
 import { log, messageOf, publishPlace, runMembers, runPlace, update, updateEach, writerPlace } from "./pool-state.ts";
 import { takeTicket } from "./pool-start.ts";
 import { isParked } from "./board-view/pull-status-and-notes.ts";
-import { isLive, type Entry } from "./queue/queue-entries-and-outcomes.ts";
+import { isLive, type Entry, type WriterRun } from "./queue/queue-entries-and-outcomes.ts";
 import { markPublishRunning, publishFailed, unpark } from "./queue/queue-transitions.ts";
 import { adoptCrashed, adoptStarting, loseInRestart, requeueStarting, agentNotOpened } from "./queue/queue-readopt.ts";
 import { joined, markWriterRunning, writerEnded } from "./queue.ts";
@@ -101,9 +101,9 @@ function closeLeftover(ctx: PoolContext, leftover: ListedAgent | undefined): voi
   if (leftover?.workspace !== undefined) closeWorkspaceLater(ctx, leftover.workspace);
 }
 
-/** A publish run caught `starting` is adopted when herdr lists its pane, and one herdr no longer has fails. */
+/** A publish run caught `starting` is adopted when herdr lists its pane, and one herdr no longer has fails, and is started again once when it posted nothing (A11-494). */
 function reconcilePublish(ctx: PoolContext, withPane: (name: string) => ListedAgent | undefined, listed: ReadonlyMap<string, ListedAgent>): void {
-  const { now, store } = ctx;
+  const { store } = ctx;
   const publish = store.get().publish;
   if (publish === undefined) return;
   const name = publishPlace(ctx, publish).name;
@@ -113,12 +113,18 @@ function reconcilePublish(ctx: PoolContext, withPane: (name: string) => ListedAg
     if (seat === null) return;
     return update(ctx, (queue) => markPublishRunning(queue, seat.workspace, seat.pane));
   }
-  if (publish.phase === "starting" || (publish.phase === "running" && !listed.has(name))) update(ctx, (queue) => publishFailed(queue, RESTARTED, now()));
+  if (publish.phase === "starting" || (publish.phase === "running" && !listed.has(name))) failPublish(ctx);
 }
 
-/** Each new-ticket run caught `starting` is adopted when herdr lists its pane, and one herdr no longer has fails, with the tickets it filed. */
+/** The publish run of the pool `ctx` failed in the restart, and is started again once when it posted nothing (A11-494). */
+function failPublish(ctx: PoolContext): void {
+  update(ctx, (queue) => publishFailed(queue, RESTARTED, ctx.now()));
+  retryPublishOnce(ctx);
+}
+
+/** Each new-ticket run caught `starting` is adopted when herdr lists its pane, and one herdr no longer has fails, with the tickets it filed, and is queued again once when it filed none (A11-494). */
 function reconcileWriters(ctx: PoolContext, withPane: (name: string) => ListedAgent | undefined, listed: ReadonlyMap<string, ListedAgent>): void {
-  const { now, store } = ctx;
+  const { store } = ctx;
   for (const run of store.get().writers ?? []) {
     const name = writerPlace(ctx, run).name;
     const agent = withPane(name);
@@ -127,11 +133,15 @@ function reconcileWriters(ctx: PoolContext, withPane: (name: string) => ListedAg
       if (seat !== null) update(ctx, (queue) => markWriterRunning(queue, run.id, seat.workspace, seat.pane));
       continue;
     }
-    if (run.phase === "starting" || (run.phase === "running" && !listed.has(name))) {
-      const filed = filedOf(ctx, run);
-      update(ctx, (queue) => writerEnded(queue, run.id, { tickets: filed.tickets, failure: joined(RESTARTED, filed.problem) }, now()));
-    }
+    if (run.phase === "starting" || (run.phase === "running" && !listed.has(name))) failWriter(ctx, run);
   }
+}
+
+/** The new-ticket run `run` of the pool `ctx` failed in the restart, with the tickets it filed, and is queued again once when it filed none (A11-494). */
+function failWriter(ctx: PoolContext, run: WriterRun): void {
+  const filed = filedOf(ctx, run);
+  update(ctx, (queue) => writerEnded(queue, run.id, { tickets: filed.tickets, failure: joined(RESTARTED, filed.problem) }, ctx.now()));
+  retryWriterOnce(ctx, run.id, filed.problem);
 }
 
 /** A finished run the board marked crashed that holds no workspace: the kind {@link readoptCrashed} looks for. */

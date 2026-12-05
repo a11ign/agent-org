@@ -23315,6 +23315,11 @@
       "count": 4
     }
   },
+  "src/ticket-mode/failed-retry.test.ts": {
+    "clean-code-book/ai-no-inline-comments": {
+      "count": 1
+    }
+  },
   "src/ticket-mode/failure-words.ts": {
     "clean-code-book/ai-no-inline-comments": {
       "count": 1
@@ -25478,7 +25483,7 @@
   },
   "src/ticket-mode/pool-crash-retry.ts": {
     "clean-code-book/ai-no-inline-comments": {
-      "count": 3
+      "count": 2
     },
     "clean-code-book/jsdoc-names-every-parameter": {
       "count": 8
@@ -26203,7 +26208,7 @@
       "count": 2
     },
     "clean-code-book/jsdoc-names-every-parameter": {
-      "count": 5
+      "count": 4
     },
     "clean-code-book/max-block-statements": {
       "count": 2

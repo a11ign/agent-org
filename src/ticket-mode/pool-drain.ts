@@ -14,7 +14,7 @@ import { liveRunCount } from "./queue/live-runs.ts";
 import { isLive, LIVE, writerLive, type Entry, type Queue } from "./queue/queue-entries-and-outcomes.ts";
 import { requeueForUpdate } from "./queue/queue-pins.ts";
 import { writerFailed } from "./queue.ts";
-import { endPublish, endWriter } from "./pool-board-runs.ts";
+import { endPublish, endWriter, retryWriterOnce } from "./pool-board-runs.ts";
 import { forgetRun, log, messageOf, publishPlace, runPlace, update } from "./pool-state.ts";
 import { clockOf, type UpdateNote } from "./board-view/update-banner.ts";
 import { type PoolContext } from "./pool-context.ts";
@@ -84,7 +84,10 @@ async function stopLiveRuns(ctx: PoolContext, target: string, at: string): Promi
   for (const run of (store.get().writers ?? []).filter(writerLive)) {
     const failure = `stopped for the update to ${target} at ${at}: ask again`;
     if (run.phase === "running") endWriter(ctx, run, failure);
-    else update(ctx, (queue) => writerFailed(queue, run.id, failure, ctx.now()));
+    else {
+      update(ctx, (queue) => writerFailed(queue, run.id, failure, ctx.now()));
+      retryWriterOnce(ctx, run.id, null);
+    }
     stopped.push(`new-ticket run ${run.id}`);
   }
   return stopped;

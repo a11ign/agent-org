@@ -17,7 +17,7 @@ import { lostText } from "./brief-ticket-text.ts";
 import { replacedLine } from "./fallback-once.ts";
 import { logOf } from "./queue/run-log.ts";
 import { runEnvOf } from "./run-env.ts";
-import type { Entry } from "./queue/queue-entries-and-outcomes.ts";
+import { replace, type Entry } from "./queue/queue-entries-and-outcomes.ts";
 import type { PoolDeps } from "./pool-context.ts";
 import { herdrThroughClient, type ExecAsync } from "./pool-herdr.ts";
 import { createOutsideClient } from "./outside-client.ts";
@@ -470,9 +470,10 @@ const NEXT_PASS_MS = 1_000;
 
 /**
  * One live run whose herdr calls go through the one outside client, over the fixture's fake herdr, with each `workspace create` answered as `create.answer` says: by the fake, cut at its bound as a herdr that
- * never answers is, or refused by herdr for a reason that is not transient. Then herdr restarts and restores its pane without its environment, its agent idle at its prompt, and one pass runs.
+ * never answers is, or refused by herdr for a reason that is not transient, as `answer` says after the first. The run has taken the `fallbacks` given (A11-494). Then herdr restarts and restores its pane without its
+ * environment, its agent idle at its prompt, and one pass runs.
  */
-async function reseatWithCreate(answer: "fake" | "cut" | "refused") {
+async function reseatWithCreate(answer: "fake" | "cut" | "refused", fallbacks?: Entry["fallbacks"]) {
   const create = { answer: "fake" as typeof answer };
   const fake: { run: (args: string[]) => string } = { run: () => assert.fail("herdr called before the fixture") };
   const exec: ExecAsync = async (_file, args) => {
@@ -488,6 +489,7 @@ async function reseatWithCreate(answer: "fake" | "cut" | "refused") {
   const herdrAsync = herdrThroughClient({ outside: createOutsideClient({ ledger: createCallLedger(() => T0), sleep: async () => undefined }), exec, echo: false });
   const run = await liveRuns(["NBF-1"], { herdrAsync }, (herdr) => { fake.run = herdr.run; });
   const before = createdWith(run.herdr.calls).length;
+  if (fallbacks !== undefined) run.store.set(replace(run.store.get(), "NBF-1", (entry) => ({ ...entry, fallbacks })));
   create.answer = answer;
   await restartIdle(run);
   return { run, before, create };
@@ -513,8 +515,10 @@ test("A11-436: a reseat whose new workspace herdr never answers ends crashed wit
   assert.notEqual(run.entry("NBF-1").outcome?.kind, "crashed");
 });
 
-test("A11-436: a reseat whose new workspace herdr refuses for a reason that is not transient stays crashed for a person, with no retry", async () => {
-  const { run } = await reseatWithCreate("refused");
+test("A11-436, A11-494: a reseat whose new workspace herdr refuses for a reason that is not transient gets the ticket's one automatic retry; with it used, it stays crashed for a person", async () => {
+  const fresh = (await reseatWithCreate("refused")).run.entry("NBF-1");
+  assert.deepEqual([fresh.outcome?.kind, fresh.crashRetry?.fallback, fresh.crashRetry?.count], ["crashed", true, 0]);
+  const { run } = await reseatWithCreate("refused", ["failed-retry"]);
   assert.deepEqual([run.entry("NBF-1").outcome?.kind, run.entry("NBF-1").crashRetry], ["crashed", undefined]);
 });
 
