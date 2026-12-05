@@ -93,9 +93,7 @@ export function installSpawnCensus(path: string) {
   // NOT `exec`: Node's `exec` starts its child through `module.exports.execFile`, which is patched here, so wrapping it too records every `exec` twice.
   for (const name of ["spawn", "execFile"]) {
     const original = target[name];
-    const counted = countedBefore(path, original);
-    target[name] = counted;
-    carryPromisified(original, counted, path);
+    target[name] = countedWithPromisified(path, original);
   }
   syncBuiltinESMExports();
 }
@@ -163,6 +161,19 @@ function subcommandOf(cmd: string, words: unknown[]): string | undefined {
 }
 
 /**
+ * `original` counted as `countedBefore` counts it into `path`, with its `util.promisify.custom` counted too when it has one.
+ * `execFile` carries its own `util.promisify.custom`, which is what makes `promisify(execFile)` resolve `{ stdout, stderr }`. A wrapper
+ * without it falls back to the generic promisify and resolves a bare string, so callers destructuring the result silently get `undefined`
+ * (ceo's review of agent-org#208). Node's custom function starts the child through its own internal `execFile`, not the patched one, so it is
+ * counted here rather than relied on to reach the wrapper. (`exec` needs none of this: it is not wrapped, and reaches the patched `execFile`.)
+ */
+function countedWithPromisified(path: string, original: any) {
+  const counted = countedBefore(path, original);
+  const custom = original[promisify.custom];
+  return typeof custom === "function" ? Object.assign(counted, { [promisify.custom]: countedBefore(path, custom) }) : counted;
+}
+
+/**
  * `original` wrapped so each call leaves one untimed line first. Untimed: the call returns before the child does.
  */
 function countedBefore(path: string, original: Function) {
@@ -171,18 +182,6 @@ function countedBefore(path: string, original: Function) {
     // @ts-ignore -- `this` is whatever the caller bound, passed through untouched
     return original.apply(this, args);
   };
-}
-
-/**
- * `execFile` carries its own `util.promisify.custom`, which is what makes `promisify(execFile)` resolve `{ stdout, stderr }`. A wrapper
- * without it falls back to the generic promisify and resolves a bare string, so callers destructuring the result silently get `undefined`
- * (ceo's review of agent-org#208). Node's custom function starts the child through its own internal `execFile`, not the patched one, so it is
- * counted here rather than relied on to reach the wrapper. (`exec` needs none of this: it is not wrapped, and reaches the patched `execFile`.)
- */
-function carryPromisified(original: any, wrapper: any, path: string) {
-  const custom = original[promisify.custom];
-  if (typeof custom !== "function") return;
-  wrapper[promisify.custom] = countedBefore(path, custom);
 }
 
 /**

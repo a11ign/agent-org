@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { emptyQueue } from "../queue.ts";
 import { firingWaits, unroutedWaits, UNROUTED_WAIT_SIGNAL, WAIT_LIMIT_MS, type WaitCase } from "./detect.ts";
 import { verdictNote } from "../board-view/pull-status-and-notes.ts";
+import { holderMove } from "../board-view/long-waits.ts";
 import { enqueue, type Entry, type Queue, type WorkingNote } from "../queue/queue-entries-and-outcomes.ts";
 import { unansweredRuns } from "../session-answers.ts";
 import { waitingRunAsks } from "../session-asks.ts";
@@ -152,6 +153,43 @@ test("A11-510: a queued ticket held 35 min by the files of a run with no pushed 
     waitingOnTicket: { key: "A11-9", reason: "its pull request changes the same module", since: NOW - 40 * MIN } };
   assert.deepEqual(firingWaits(only([waiterOnA11_14, marked]), {}, NOW).map(({ why }) => why),
     ["A11-14's run holds the files and has no pushed branch: A11-14 is Waiting on A11-9, so it cannot move by itself"], "and so is one the planner marked as waiting on that ticket");
+});
+
+/** A11-493, queued 41 min on the files of A11-508, whose run has no pushed branch and is `holder`, as the board held them on 2026-12-05 from 12:11:44 UTC. */
+function heldBehindA11_508(holder: object): Queue {
+  const waiter = { ticket: { key: "A11-493", url: "https://linear.app/a11ign/issue/A11-493" }, phase: "queued", paths: ["agent-org:src/a.ts"], waitSince: { on: "A11-508", since: NOW - 41 * MIN } };
+  return queueOf(waiter, { ticket: { key: "A11-508", url: "https://linear.app/a11ign/issue/A11-508" }, paths: ["agent-org:src/a.ts"], ...holder });
+}
+
+/** A11-508 working on a wait on the person's session that names `escalation` (none when undefined), declared 41 minutes ago with `until` a day ahead. */
+const onSessionAsk = (escalation: string | undefined): object => ({ phase: "running", working: { kind: "working", reason: "needs the host's crontab", waiting: true, at: NOW - 41 * MIN, until: NOW + 24 * 60 * MIN,
+  waits: [{ kind: "session", ask: "On the agents host run `crontab -l` and quote it", ...(escalation === undefined ? {} : { escalation }) }] } });
+
+/**
+ * A11-508 as a Needs-you card for a stop that names `escalation` (none when undefined), finished 41 minutes ago: a round on its open pull request whose branch the board has not read pushed, so it still holds its files.
+ */
+const onNeedsYou = (escalation: string | undefined): object => ({ phase: "finished", finishedAt: NOW - 41 * MIN, review: [{ repo: "agent-org", url: PULL }], pullStates: { [PULL]: "open" },
+  outcome: { kind: "needs-human", reason: "the crontab is the chairman's", ...(escalation === undefined ? {} : { escalation }) } });
+
+const HELD = "held-by-unpushed-run:A11-493:A11-508";
+
+test("A11-521: a queued ticket held 41 min on the files of a run with no pushed branch that waits on the person's session is no wait when the ask names an item, and still one when it names none or an id not on the list", () => {
+  const queue = heldBehindA11_508(onSessionAsk("access"));
+  assert.deepEqual(firedFor(queue), [], "the holder's ask names `access`: it is routed, and it owns the ticket queued behind it");
+  assert.deepEqual(waitingRunAsks(queue, { answers: [] }).map(({ key, sentAt }) => [key, sentAt]), [["A11-508", NOW - 41 * MIN]], "GET /api/session-asks still lists the ask");
+  assert.deepEqual(holderMove("A11-508", queue.entries), { moves: false, words: "A11-508 is Waiting on the person's session, so it cannot move by itself" }, "the long-wait list and `doctor` still say the holder cannot move");
+  assert.deepEqual([undefined, "frobnicate"].map((escalation) => firedFor(heldBehindA11_508(onSessionAsk(escalation))).includes(HELD)), [true, true], "an ask that names no item, or an id not on the list, still fires");
+});
+
+test("A11-521: a queued ticket held 41 min on the files of a run with no pushed branch that is a Needs-you card is no wait when its stop names an item, and still one when it names none, an id not on the list, or is not the holder's current run", () => {
+  const queue = heldBehindA11_508(onNeedsYou("access"));
+  assert.deepEqual(firedFor(queue), [], "the holder's stop names `access`: the card routes it");
+  assert.deepEqual(holderMove("A11-508", queue.entries), { moves: false, words: "A11-508 is Needs you, so it cannot move by itself" }, "the long-wait list and `doctor` still say the holder cannot move");
+  assert.deepEqual([undefined, "frobnicate"].map((escalation) => firedFor(heldBehindA11_508(onNeedsYou(escalation))).includes(HELD)), [true, true], "a stop that names no item, or an id not on the list, still fires");
+  const earlier = { ticket: { key: "A11-508" }, paths: ["agent-org:src/a.ts"], ...onNeedsYou("access") };
+  const behind = heldBehindA11_508({ phase: "running", working: { kind: "working", reason: "r", waiting: true, waits: [{ kind: "ticket", key: "A11-9" }] } });
+  assert.deepEqual(firedFor({ ...behind, entries: [behind.entries[0], earlier as unknown as Entry, behind.entries[1]] }), [HELD],
+    "an earlier routed stop does not route a current run that waits on another ticket: the run the long-wait list reads is the one that counts");
 });
 
 test("A11-461: a Needs-you card whose stop names no escalation item is a wait; one that names an item is routed and is not", () => {

@@ -14,11 +14,15 @@ import { createTailscale, freshState, type TailscaleState } from "./stub.ts";
 const NAME = "agents.tail1234.ts.net";
 const SETTINGS = { port: 4800, uiPort: 4801, terminal: "http://127.0.0.1:7318/?ws={workspace}&pane={pane}" };
 
-/** This board's entries on 9443 and 9444 and Funnel off for both, as `tailscale serve status` prints them. */
-function served(state: TailscaleState): TailscaleState {
-  state.web[`${NAME}:9443`] = { Handlers: { "/": { Proxy: "http://127.0.0.1:4801" } } };
-  state.web[`${NAME}:9444`] = { Handlers: { "/": { Proxy: "http://127.0.0.1:7318" } } };
-  return state;
+/** A fresh stand-in, changed by `over`, serving this board's entries on 9443 and 9444 with Funnel off for both, as `tailscale serve status` prints them. */
+function served(over: Partial<TailscaleState> = {}): TailscaleState {
+  return freshState({
+    ...over,
+    web: {
+      [`${NAME}:9443`]: { Handlers: { "/": { Proxy: "http://127.0.0.1:4801" } } },
+      [`${NAME}:9444`]: { Handlers: { "/": { Proxy: "http://127.0.0.1:7318" } } },
+    },
+  });
 }
 
 /** Deps whose `tailscale` is the stand-in over `state`, and whose probe answers `status` (null: nothing answers) and records what it was asked. */
@@ -38,7 +42,7 @@ test("the terminal's default port is the one core starts the terminal service on
 });
 
 test("with the board served, each port's entry, that it is not on Funnel, and that it answers under the machine's name are checked", async () => {
-  const { deps, probed } = depsOf(served(freshState()));
+  const { deps, probed } = depsOf(served());
   const checks = byName(await tailnetChecks(SETTINGS, deps));
   for (const name of ["tailscale", "ui tailnet entry", "ui tailnet only", "ui tailnet answering", "terminal tailnet entry", "terminal tailnet only", "terminal tailnet answering"]) assert.equal(checks[name]?.ok, true, name);
   assert.equal(checks["ui tailnet entry"].detail, `https://${NAME}:9443/ serves 127.0.0.1:4801`);
@@ -50,7 +54,7 @@ test("a served port with no entry, another entry, or Funnel on it fails with its
   const none = byName(await tailnetChecks(SETTINGS, depsOf(freshState()).deps));
   assert.equal(none["ui tailnet entry"].ok, false);
   assert.equal(none["ui tailnet entry"].fix, "run `agent-org start ui`");
-  const open = served(freshState());
+  const open = served();
   open.funnel[`${NAME}:9443`] = true;
   const funnel = byName(await tailnetChecks(SETTINGS, depsOf(open).deps));
   assert.equal(funnel["ui tailnet only"].ok, false);
@@ -64,7 +68,7 @@ test("a served port with no entry, another entry, or Funnel on it fails with its
 });
 
 test("a node that is not Running, or no tailscale at all, is the one tailscale failure, with its fix", async () => {
-  const stopped = byName(await tailnetChecks(SETTINGS, depsOf(served(freshState({ backend: "Stopped" }))).deps));
+  const stopped = byName(await tailnetChecks(SETTINGS, depsOf(served({ backend: "Stopped" })).deps));
   assert.equal(stopped.tailscale.ok, false);
   assert.equal(stopped.tailscale.detail, "Tailscale is Stopped, not Running");
   assert.equal(stopped.tailscale.fix, "run `sudo tailscale up`, and turn MagicDNS on in the admin console");
@@ -77,13 +81,13 @@ test("a node that is not Running, or no tailscale at all, is the one tailscale f
 });
 
 test("a served port that does not answer under the machine's name fails", async () => {
-  const silent = byName(await tailnetChecks(SETTINGS, depsOf(served(freshState()), null).deps));
+  const silent = byName(await tailnetChecks(SETTINGS, depsOf(served(), null).deps));
   assert.equal(silent["terminal tailnet answering"].ok, false);
   assert.equal(silent["ui tailnet answering"].detail, `nothing answers https://${NAME}:9443/`);
   assert.equal(silent["ui tailnet answering"].fix, "read the service's log, then run `agent-org start ui` to restart it");
-  const broken = byName(await tailnetChecks(SETTINGS, depsOf(served(freshState()), 502).deps));
+  const broken = byName(await tailnetChecks(SETTINGS, depsOf(served(), 502).deps));
   assert.equal(broken["ui tailnet answering"].ok, false, "a service that is down behind serve answers 502, which is not an answer");
-  const answered = byName(await tailnetChecks(SETTINGS, depsOf(served(freshState()), 404).deps));
+  const answered = byName(await tailnetChecks(SETTINGS, depsOf(served(), 404).deps));
   assert.equal(answered["ui tailnet answering"].ok, true, "any status under 500 is an answer");
 });
 
@@ -113,19 +117,19 @@ test("the terminal's loopback port is the one tickets.terminal names, else the d
 });
 
 test("A11-279: doctor fails the row of each configured tailnet port that is not served, the other port's row staying green, and the fix names its service", async () => {
-  const noTerminal = served(freshState());
+  const noTerminal = served();
   delete noTerminal.web[`${NAME}:9444`];
   const terminalGone = byName(await tailnetChecks(SETTINGS, depsOf(noTerminal).deps));
   assert.equal(terminalGone["terminal tailnet entry"].ok, false);
   assert.equal(terminalGone["terminal tailnet entry"].detail, "nothing serves port 9444 on the tailnet");
   assert.equal(terminalGone["terminal tailnet entry"].fix, "run `agent-org start terminal`");
   assert.equal(terminalGone["ui tailnet entry"].ok, true, "the board's entry is still there");
-  const noBoard = served(freshState());
+  const noBoard = served();
   delete noBoard.web[`${NAME}:9443`];
   const boardGone = byName(await tailnetChecks(SETTINGS, depsOf(noBoard).deps));
   assert.deepEqual([boardGone["ui tailnet entry"].ok, boardGone["terminal tailnet entry"].ok], [false, true]);
   const ports = { ...SETTINGS, tailnetPorts: { ui: 9500, terminal: 9501 } };
-  const moved = byName(await tailnetChecks(ports, depsOf(served(freshState())).deps));
+  const moved = byName(await tailnetChecks(ports, depsOf(served()).deps));
   assert.equal(moved["ui tailnet entry"].detail, "nothing serves port 9500 on the tailnet", "a configured port other than the default is the one that is checked");
   assert.equal(moved["terminal tailnet entry"].detail, "nothing serves port 9501 on the tailnet");
 });
@@ -141,17 +145,17 @@ test("A11-500: a lost entry or a silent port is repaired by core's start of the 
   assert.deepEqual([none["terminal tailnet answering"].repair?.says, holdOf(none["terminal tailnet answering"])], ["run `agent-org start terminal`", "start"]);
   assert.deepEqual(await (none["ui tailnet entry"].repair as Runnable).run(), { ok: true, line: "`agent-org start ui` ran" });
   assert.deepEqual(repairs.record.ran, [["start", "ui"]]);
-  const silent = byName(await tailnetChecks(SETTINGS, withRepairs(served(freshState()), null)));
+  const silent = byName(await tailnetChecks(SETTINGS, withRepairs(served(), null)));
   assert.equal(silent["ui tailnet answering"].repair?.says, "run `agent-org start ui`");
   assert.equal(silent["ui tailnet entry"].repair, undefined, "a passing row carries none");
   const taken = freshState();
   taken.web[`${NAME}:9443`] = { Handlers: { "/": { Proxy: "http://127.0.0.1:9999" } } };
   const foreign = byName(await tailnetChecks(SETTINGS, withRepairs(taken, null)));
   assert.deepEqual([foreign["ui tailnet entry"].repair, foreign["ui tailnet answering"].repair], [undefined, undefined], "a port another entry holds needs a port chosen, which no command knows");
-  const open = served(freshState());
+  const open = served();
   open.funnel[`${NAME}:9443`] = true;
   assert.equal(holdOf(byName(await tailnetChecks(SETTINGS, withRepairs(open)))["ui tailnet only"]), "access");
-  const stopped = byName(await tailnetChecks(SETTINGS, withRepairs(served(freshState({ backend: "Stopped" })))));
+  const stopped = byName(await tailnetChecks(SETTINGS, withRepairs(served({ backend: "Stopped" }))));
   assert.equal(holdOf(stopped.tailscale), "access");
   const absent = byName(await tailnetChecks(SETTINGS, fakePluginDeps({ exec: () => ({ status: null, stdout: "", stderr: "ENOENT" }), repairs })));
   assert.equal(holdOf(absent.tailscale), "access");

@@ -331,7 +331,10 @@ test("A11-184: the production wiring moves the web UI, rewrites the terminal's u
   assert.match(unit.text, /\/h\/herdr\/plugins\/old/);
   const herdr = (args: string[], env?: Record<string, string | undefined>): RunResult => {
     calls.push(`herdr ${args.join(" ")}${env?.PATH === undefined ? "" : ` [PATH ${env.PATH}]`}`);
-    if (args[0] === "plugin") stub.files.set(plugins, entry("/h/herdr/plugins/new", args[args.indexOf("--ref") + 1]));
+    if (args[0] === "plugin") {
+      stub.files.set(plugins, entry("/h/herdr/plugins/new", args[args.indexOf("--ref") + 1]));
+      for (const folder of ["node_modules", "dist"]) stub.files.set(`/h/herdr/plugins/new/${folder}`, "");
+    }
     return { status: 0, stdout: "", stderr: "" };
   };
   const remoteTags = () => `${"a".repeat(40)}\trefs/tags/v0.4.12\n${"b".repeat(40)}\trefs/tags/v0.4.13\n`;

@@ -172,7 +172,8 @@ test("A11-379: starting a reviewer through the real port makes no synchronous sp
 
 test("A11-379: live, settled, close, retire and listedPulls through the real port make no synchronous spawn either", async () => {
   const { scenario, calls, treesRoot } = await runScenario("calls");
-  assert.deepEqual(scenario.answers, { live: true, settled: "ended", listedPulls: [PR], close: { state: "closed" }, retire: { retired: true, report: null } });
+  assert.deepEqual(scenario.answers, { live: true, settled: "working", listedPulls: [PR], close: { state: "closed" }, retire: { retired: true, report: null } },
+    "the listing shows the seat idle once: a pause in a turn, not its end, so it is still working (A11-519)");
   assert.deepEqual(scenario.worst, [], "the blocking ledger counted no synchronous spawn");
   for (const [program, text] of [["herdr", "workspace list"], ["herdr", "workspace close"], ["git", "status"], ["git", "worktree remove"], ["git", "update-ref -d"]]) {
     assert.ok(reached(calls, program, text), `${program} ${text} ran: ${calls.join(" | ")}`);

@@ -19,16 +19,27 @@ export async function runLiveCheck({ repo, runId, gh, log }: { repo: string; run
   const names = liveCheckNames(runId);
   const branches: string[] = [];
   const pulls: string[] = [];
-  let held = false;
-  try {
-    held = await chain({ repo, names, gh, log, branches, pulls });
-    log(held ? "PASS: the stacked pull request's base is the scratch branch after its base merged, and its head did not move" : "FAIL: the retarget did not leave the stacked pull request on the scratch branch with its head unmoved");
-  } catch (err) {
-    log(`FAIL: ${firstLine(err)}`);
-  }
+  const held = await chainSaid({ repo, names, gh, log, branches, pulls });
   const clean = await cleanUp({ repo, branches, pulls, gh, log });
   log(clean ? `cleaned up ${branches.length} branches and ${pulls.length} pull requests` : "FAIL: cleanup was incomplete; see the lines above");
   return held && clean;
+}
+
+/** Runs the chain (see `chain`, which `step` is handed to) and says how it ended: PASS, FAIL, or the first thing that failed. Returns whether it held; a chain that threw did not. */
+async function chainSaid(step: Parameters<typeof chain>[0]): Promise<boolean> {
+  try {
+    return await chainVerdict(step);
+  } catch (err) {
+    step.log(`FAIL: ${firstLine(err)}`);
+    return false;
+  }
+}
+
+/** Runs the chain `step` describes, says PASS when it held and FAIL when it did not, and returns whether it held. */
+async function chainVerdict(step: Parameters<typeof chain>[0]): Promise<boolean> {
+  const held = await chain(step);
+  step.log(held ? "PASS: the stacked pull request's base is the scratch branch after its base merged, and its head did not move" : "FAIL: the retarget did not leave the stacked pull request on the scratch branch with its head unmoved");
+  return held;
 }
 
 /**

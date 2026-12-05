@@ -35,7 +35,11 @@ type PullAnswer = { stack?: { number?: unknown } | null; base?: { ref?: unknown;
 type Opening = Readonly<{ facts: StackMergeFacts | null; open: Omit<StackMergeFacts, "settled" | "refusal"> | null }>;
 
 /** What the queue's node says of a stacked, open pull request: merged, queued, or neither. */
-const settledBy = (queued: NonNullable<ArmedNode>): StackMergeFacts["settled"] => (queued.merged === true ? "merged" : queued.mergeQueueEntry != null || queued.autoMergeRequest != null ? "queued" : null);
+const settledBy = (queued: NonNullable<ArmedNode>): StackMergeFacts["settled"] => {
+  if (queued.merged === true) return "merged";
+  const waiting = [queued.mergeQueueEntry, queued.autoMergeRequest].some((entry) => entry !== null && entry !== undefined);
+  return waiting ? "queued" : null;
+};
 
 /**
  * What the pull request at `url` is, as the stack merge sees it, or `null` for "could not ask": an address that is not a GitHub pull request, a refused read, and an answer that names no base, default branch or head. Null is never "not in a stack".
@@ -65,7 +69,7 @@ function openingOf(text: string): Opening {
   const defaultBranch = answer.base?.repo?.default_branch;
   const head = answer.head?.sha;
   if (typeof base !== "string" || typeof defaultBranch !== "string" || typeof head !== "string") return { facts: null, open: null };
-  const stacked = answer.stack?.number != null;
+  const stacked = answer.stack?.number !== null && answer.stack?.number !== undefined;
   const facts = { stacked, base, defaultBranch, head };
   if (answer.merged === true) return { facts: { ...facts, settled: "merged", refusal: null }, open: null };
   if (!stacked) return { facts: { ...facts, settled: null, refusal: null }, open: null };

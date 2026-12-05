@@ -25,6 +25,9 @@ import type { ListenOptions } from "../../src/messaging/provider-contract.ts";
 import type { Secret } from "../../src/messaging/secret.ts";
 import type { RedactingFetch } from "../../src/plugins/manifest.ts";
 import { createTelegramProvider, TELEGRAM_API } from "./send.ts";
+import { TelegramApiError } from "./telegram-api-error.ts";
+
+export { TelegramApiError };
 
 /** How long Telegram holds one `getUpdates` open when nothing arrives. */
 export const LONG_POLL_SECONDS = 50;
@@ -38,16 +41,6 @@ const CONFLICT = 409;
 const GROUP_CHAT_TYPES = new Set(["group", "supergroup", "channel"]);
 /** `my_chat_member` and `channel_post` are for `chat-seen` (a11ign/a11ign#4743): inbound.ts records them and acts on neither. */
 export const ALLOWED_UPDATES = Object.freeze(["message", "callback_query", "my_chat_member", "channel_post"]);
-
-export class TelegramApiError extends Error {
-  declare status?: number;
-  /** `message` is already scrubbed. */
-  constructor(message: string, { status }: { status?: number; } = {}) {
-    super(message);
-    this.name = "TelegramApiError";
-    this.status = status;
-  }
-}
 
 /**
  * Telegram answered 409: somebody else is polling this bot (or a webhook is set on it). The listener refuses to run and says so. It carries `refusal: true`, which is how the messaging
@@ -208,23 +201,25 @@ function performerFor({ provider, chairman, onForward, log }: {
         provider: PollingProvider; chairman: { userId: number; chatId: number; }; onForward: (accepted: Readonly<Record<string, any>>) => Promise<void> | void;
         log: (line: string) => void;
     }): (action: Handled) => Promise<void> {
-  const attempt = async (what: string, step: () => Promise<unknown> | unknown) => {
+  const bestEffort = async (what: string, step: () => Promise<unknown> | unknown): Promise<boolean> => {
     try {
       await step();
+      return true;
     } catch (error) {
       log(`${what} failed: ${error instanceof Error ? error.message : String(error)}`);
+      return false;
     }
   };
   return async (action) => {
     const leaving = chatToLeave(action, chairman.chatId);
-    if (leaving !== null) await attempt(`leaveChat ${leaving}`, () => provider.leaveChat(leaving));
+    if (leaving !== null) await bestEffort(`leaveChat ${leaving}`, () => provider.leaveChat(leaving));
     if (action.action === "reply") {
       // The deletion first: the longer a credential sits in the chat, the longer it is there.
       const doomed = action.deleteMessage; // a local, so the null check still holds inside the closure
-      if (doomed !== null) await attempt("deleteMessage", () => provider.deleteMessage(doomed));
-      await attempt("reply", () => provider.send({ text: action.text }));
+      if (doomed !== null) await bestEffort("deleteMessage", () => provider.deleteMessage(doomed));
+      await bestEffort("reply", () => provider.send({ text: action.text }));
     }
-    if (action.action === "forward") await attempt("forward", () => onForward(action.accepted));
+    if (action.action === "forward") await bestEffort("forward", () => onForward(action.accepted));
   };
 }
 
