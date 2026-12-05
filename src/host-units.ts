@@ -55,6 +55,7 @@ import { activateCodeHost } from "./plugins/activate-host.ts";
 import { rows } from "./plugins/rows.ts";
 import { HOST_DATA_ENTRIES, HOST_VARIABLE, INSTALLED_DIR, PROJECT_UNITS_DIR, REPO_ROOT, SHIPPED_DIR, TOOL_ENTRIES, execCommands, isUnit, namesIn, packageScripts, programCandidates, shippedContext, shippedUnitNames, shippedUnitText, startedByEnable, textOf, type ShippedDeps, type UnitsDeclaration, unitPrefix } from "./host-units/shipped-unit-texts-and-declarations.ts";
 import { keepPrevious, textIfThere, type KeepDeps } from "./host-units/keep-previous.ts";
+import { repairFlagsRefusal, repairHostFindings, withoutRepair } from "./host-units/host-finding-repairs.ts";
 import { ROW_REVIEW_SKILL_FILES, ROW_REVIEW_SKILL_SOURCE, hostIdentityInstall, hostNotes, readSeats, readSessionModels, reviewerDoorDrift, reviewerDoorInstall, tickAppRoleSilent, tickRerenderGhWrapper, toolVersionNotes, type SeatDeps, type SessionModelDeps, writeOwnedFile } from "./host-units/gh-wrapper-and-notes.ts";
 import { codexTrustDrift, defaultGit, defaultSystemctl, endedOnPurpose, hostIdentityDrift, humanLoginOnHost, identityDrift, orphanedUnits, readToolVersionAgreement, remedy, supersededHostScripts, systemdUserAvailable, toolVersionFindings, type Finding, type InstalledCopyState, type WindowEnd, unitDrift, unitState } from "./host-units/host-drift-findings-and-notes.ts";
 
@@ -129,7 +130,9 @@ type ExpectedModels =
 type UpkeepStep = Readonly<{ name: string; run: () => unknown }>;
 
 async function main() {
-  refuseUnknownFlags(["--install", "--json", "--allow-no-apps", "--unattended"], { entry: import.meta.url, command: "pnpm run host:check" });
+  refuseUnknownFlags(["--install", "--json", "--allow-no-apps", "--unattended", "--fix", "--dry-run"], { entry: import.meta.url, command: "pnpm run host:check" });
+  const refusal = repairFlagsRefusal(process.argv.slice(2));
+  if (refusal !== null) throw new Error(refusal);
   // The routing wrapper is the code host plugin's (A11-160): the plugin the host file names is activated once, and the checks below ask it for the wrapper's text and rules.
   await activateCodeHost();
   if (process.argv.slice(2).includes("--json")) {
@@ -153,10 +156,21 @@ async function main() {
     process.stdout.write(asked ? driftReport(findings, hostNotes()) : hostUnitsNotChecked());
     return;
   }
+  if (process.argv.slice(2).includes("--fix")) await fixHostFindings({ dryRun: process.argv.slice(2).includes("--dry-run"), asked });
   const versions = readToolVersionAgreement();
   const drift = [...hostFindings(), ...toolVersionFindings(versions)];
   process.stdout.write(projectUnitsLine(projectUnitsDirOf()) + (asked ? driftReport(drift, [...hostNotes(), ...toolVersionNotes(versions)]) : hostUnitsNotChecked()));
   if (drift.length > 0) process.exitCode = 1;
+}
+
+/**
+ * `host:check --fix` (A11-500): runs the repair each finding carries, one line each, before the check diagnoses again and prints what is left. A finding whose fix is a person's (`access`, `frozen`) is said
+ * as left for one, and `dryRun` says what would run and runs nothing. A machine that is not an agent host (`asked` false: systemd was not there to ask) has no findings to repair.
+ */
+async function fixHostFindings({ dryRun, asked }: Readonly<{ dryRun: boolean; asked: boolean }>): Promise<void> {
+  if (!asked) return;
+  const lines = await repairHostFindings(hostFindings(), { dryRun });
+  process.stdout.write(lines.length === 0 ? "host repairs: no finding carries a repair.\n" : lines.map((line) => `host repairs: ${line}\n`).join(""));
 }
 
 /** Whether this machine is an agents host the install is for: a systemd user manager, and a host declaration the tool can read. Said, on each run, when it is not: an update on any other machine installs nothing. */
@@ -1054,7 +1068,7 @@ function jsonReport() {
   if (asked) tickAppRoleSilent();
   // `notes` ARE NOT `findings`: the gate wakes a session on any finding, and a global `user.name` is not
   // something to wake anybody for (#2332).
-  return `${JSON.stringify({ asked, findings: asked ? hostFindings() : [],
+  return `${JSON.stringify({ asked, findings: asked ? hostFindings().map(withoutRepair) : [],
     notes: asked ? [...rerendered, ...hostNotes()] : [] })}\n`;
 }
 

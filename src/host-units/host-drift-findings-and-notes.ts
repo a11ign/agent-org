@@ -9,6 +9,7 @@ import { homeProjectDeclaration } from "../project-config.ts";
 import { homeHostConfig, stateEntryPath } from "../host-config.ts";
 import { activeCodeHost } from "../plugins/active.ts";
 import type { CodeHostWrapper } from "../plugins/contracts/code-host.ts";
+import type { Repair } from "../plugins/manifest.ts";
 import { wrapperInputsOf } from "../plugins/host-place.ts";
 import { INSTALLED_DIR, PLUGIN_HOST_DIR, REPO_ROOT, RUNS_PACKAGE_SCRIPT, SHIPPED_DIR, binDirectory, entriesFromCommand, environmentDeclarations, execCommands, identityDeclarations, leadsDirectory, leadsListText, opaqueCommands, packageScripts, shellSpawnsGh, shippedContext, shippedHostScripts, shippedScriptDir, shippedScriptText, shippedUnitNames, shippedUnitText, startedByEnable, textOf, type HostConfig, type ShippedDeps, unitEntryPoints, unitPrefix, workersDirectory } from "./shipped-unit-texts-and-declarations.ts";
 
@@ -190,7 +191,7 @@ export function humanLoginOnHost(deps: { host?: HostConfig; readGhHosts?: typeof
   const humans = [...found.logins].filter((login) => !botLogins.has(login));
   if (humans.length === 0) return [];
   const unknown = bots.filter((bot) => bot.state !== "read").map((bot) => `${bot.dir}/gh`);
-  return [{ unit: personal, problem: HUMAN_LOGIN_ON_HOST, manualFix: true,
+  return [{ unit: personal, problem: HUMAN_LOGIN_ON_HOST, manualFix: true, repair: { item: "access", says: "log the person's account out with `gh auth logout`, as that person" },
     detail: `it is logged in as ${humans.map((l) => `\`${l}\``).join(", ")}, which is not an org account${unknown.length === 0 ? ""
       : ` (${unknown.join(" and ")} could not be read, so the bot logins are incomplete)`}. The \`gh\` wrapper sends every shell with no `
       + "`HERDR_WORKSPACE_ID` and no `GH_CONFIG_DIR` here, so each plain ssh shell and each unit that declares none acts as that person "
@@ -371,7 +372,7 @@ export function declaredCompileCache(unitText: string | null): string | null {
   return declared.length === 0 ? null : declared[declared.length - 1].value;
 }
 
-export type Finding = {unit: string, problem: string, detail: string, revertsIdentity?: boolean, runnerVersions?: boolean, manualFix?: boolean, hostProgram?: boolean, seatAbsent?: boolean, removesUnit?: boolean, noProjectUnits?: boolean, unitsUnreadable?: boolean, shippedOnRef?: string, supersededScript?: string, missingProgram?: string, installedCopy?: InstalledCopyState};
+export type Finding = {unit: string, problem: string, detail: string, revertsIdentity?: boolean, runnerVersions?: boolean, manualFix?: boolean, hostProgram?: boolean, seatAbsent?: boolean, removesUnit?: boolean, noProjectUnits?: boolean, unitsUnreadable?: boolean, shippedOnRef?: string, supersededScript?: string, missingProgram?: string, installedCopy?: InstalledCopyState, repair?: Repair};
 
 /**
  * HOW THE INSTALLED UNIT STANDS AGAINST THE REPOSITORY, carried on a `missingProgram` finding as the MEASURED FACT rather than as an assumption baked into its prose. It decides both the sentence the finding prints and whether `uncovered` says the shared remedy cannot fix it.
@@ -919,7 +920,7 @@ const wrapperHelper = (scriptDir: string) => `!${scriptDir}/gh auth git-credenti
  * @param {{ scriptDir?: string, gitConfigPath?: string, gitConfig?: typeof defaultGitConfig, host?: HostConfig }} [deps]
  * @returns {Finding[]}
  */
-function credentialHelperDrift(deps: { scriptDir?: string; gitConfigPath?: string; gitConfig?: typeof defaultGitConfig; host?: HostConfig; } = {}): Finding[] {
+export function credentialHelperDrift(deps: { scriptDir?: string; gitConfigPath?: string; gitConfig?: typeof defaultGitConfig; host?: HostConfig; } = {}): Finding[] {
   const { scriptDir = binDirectory(deps), gitConfigPath = GLOBAL_GITCONFIG, gitConfig = defaultGitConfig } = deps;
   const values = gitConfig(gitConfigPath, "credential.https://github.com.helper");
   const remedy = `The helper must be exactly \`${wrapperHelper(scriptDir)}\`; \`git config --global --unset-all `
@@ -931,7 +932,7 @@ function credentialHelperDrift(deps: { scriptDir?: string; gitConfigPath?: strin
   }
   const effective = values.slice(values.lastIndexOf("") + 1);
   if (effective.length === 1 && effective[0] === wrapperHelper(scriptDir)) return [];
-  return [{ unit: gitConfigPath, problem: "DIVERGED", manualFix: true,
+  return [{ unit: gitConfigPath, problem: "DIVERGED", manualFix: true, repair: { item: "access", says: `set the github.com credential helper to exactly \`${wrapperHelper(scriptDir)}\`` },
     detail: `the github.com credential helper is ${effective.length === 0 ? "unset" : effective.map((h) => `\`${h}\``).join(" then ")}, `
       + "so `git push` may authenticate as an account the `gh` wrapper would not have chosen -- the chairman's, "
       + `when the real binary is named and \`GH_CONFIG_DIR\` is unset (#1950). ${remedy}` }];
