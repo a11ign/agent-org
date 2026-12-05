@@ -20,8 +20,11 @@ export const QUESTION_CHARS = 500;
  * The comment the board posts on a ticket it completes on its worker's `done` (A11-91): the reason, the evidence as a list, and whose verdict the
  * completion is. PURE.
  */
-export const doneComment = ({ reason, evidence }: Readonly<{ reason: string; evidence: readonly string[] }>): string =>
-  [reason, `Evidence:\n${evidence.map((line) => `- ${line}`).join("\n")}`, "Completed by the ticket board on the worker's verified outcome."].join("\n\n");
+export const doneComment = (outcome: Readonly<{ reason: string; evidence: readonly string[] }>): string => resultComment(outcome, "Completed by the ticket board on the worker's verified outcome.");
+
+/** The worker's reason and evidence as a list, then `signOff`: what the board did with the result. PURE. */
+export const resultComment = ({ reason, evidence }: Readonly<{ reason: string; evidence: readonly string[] }>, signOff: string): string =>
+  [reason, `Evidence:\n${evidence.map((line) => `- ${line}`).join("\n")}`, signOff].join("\n\n");
 
 /**
  * The outcome a worker wrote, or `needs-human` saying why the file is not one: the field the contract wants and what the file holds in its place (the
