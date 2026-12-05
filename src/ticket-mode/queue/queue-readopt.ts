@@ -70,19 +70,19 @@ const freshAgentAgain = (entry: Entry, now: number): Pick<Entry, "freshAgent"> =
 /**
  * A live run's herdr workspace is gone after a restart: it ends `crashed`, "lost in a restart", and goes back on the queue once when {@link requeuesOnLoss}, at its FRONT (A11-279): it was running, so it starts again before
  * any run that was only waiting, and its brief says its worktree holds the earlier run's work. The fallbacks the ticket has taken stay taken (A11-494): only a person's Retry gives them back. A run lost a second time is
- * queued again the same way once more, as the ticket's one automatic retry after a failure ({@link lostAgainRetries}), and a third loss ends it. PURE.
+ * queued again the same way once more, as the ticket's one automatic retry after a failure ({@link requeuesOnSecondLoss}), and a third loss ends it. PURE.
  */
 export function loseInRestart(queue: Queue, key: string, now: number): Queue {
   const entry = find(queue, key);
   if (entry === undefined) return queue;
   const ended = finish(queue, key, LOST_IN_RESTART, now);
   if (requeuesOnLoss(entry)) return requeueLost(ended, { key, now, why: "retry", fallbacks: entry.fallbacks });
-  if (lostAgainRetries(entry)) return requeueLost(ended, { key, now, why: "fallback", fallbacks: withFallback({ fallbacks: entry.fallbacks }, FAILED_RETRY).fallbacks });
+  if (requeuesOnSecondLoss(entry)) return requeueLost(ended, { key, now, why: "fallback", fallbacks: withFallback({ fallbacks: entry.fallbacks }, FAILED_RETRY).fallbacks });
   return ended;
 }
 
 /** Whether the run of `entry`, lost in a restart a second time, is queued again as the ticket's one automatic retry after a failure (A11-494): it would have been on its first loss, and the ticket has not used that retry. PURE. */
-export const lostAgainRetries = (entry: Entry): boolean =>
+export const requeuesOnSecondLoss = (entry: Entry): boolean =>
   entry.lostInRestart !== undefined && requeuesOnLoss({ ...entry, lostInRestart: undefined }) && fallbackLeft(entry, FAILED_RETRY);
 
 /** How a lost run is queued again: ticket `key`, at `now`, for `why`, keeping the `fallbacks` the ticket has taken. */

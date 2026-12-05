@@ -14,12 +14,12 @@ import { queueWriter, STOPPED_ON_THE_BOARD, writerOf } from "./queue.ts";
 export const retryIdOf = (id: string): string => `${id}-retry`;
 
 /**
- * Whether the finished writer run `run` is retried once by the board: a `quick` run that failed for any reason but a person's stop, made no ticket, is not itself a retry, and whose record of the tickets it made was
- * read (`filedProblem` is null). PURE.
+ * Whether the finished writer run `run` may be retried once by the board: a `quick` run that failed for any reason but a person's stop, made no ticket, and is not itself a retry. The caller also checks that the record
+ * of the tickets it made was read: a run whose record cannot be read may have filed some. PURE.
  */
-export function writerRetryable(run: WriterRun, filedProblem: string | null): boolean {
+export function writerRetryable(run: WriterRun): boolean {
   const failed = run.failure !== undefined && !run.failure.startsWith(STOPPED_ON_THE_BOARD);
-  return run.phase === "finished" && run.mode === "quick" && failed && run.tickets.length === 0 && filedProblem === null && run.retryOf === undefined;
+  return run.phase === "finished" && run.mode === "quick" && failed && run.tickets.length === 0 && run.retryOf === undefined;
 }
 
 /**

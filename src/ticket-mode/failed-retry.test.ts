@@ -31,8 +31,8 @@ const WRITER = { writer: { run: "Run the a11ign:create-ticket skill for this req
 const REQUEST = { id: "w1", request: "Show the requests a person made", mode: "quick" as const, placement: "manual" as const, form: {} };
 
 /** A queue with `KEY` starting, at 0. */
-const starting = (): Queue => markStarting(loseless(), KEY, 0);
-const loseless = (): Queue => ({ ...emptyQueue(2), entries: [{ ticket: { key: KEY }, repos: ["a"], model: "sonnet", effort: "high", phase: "queued", queuedAt: 0 } as unknown as Queue["entries"][number]] });
+const starting = (): Queue => markStarting(queuedOne(), KEY, 0);
+const queuedOne = (): Queue => ({ ...emptyQueue(2), entries: [{ ticket: { key: KEY }, repos: ["a"], model: "sonnet", effort: "high", phase: "queued", queuedAt: 0 } as unknown as Queue["entries"][number]] });
 
 /** NBF-1 queued over a tracker whose read of the ticket throws what `failure` makes while `failing.on`: the run's start reads the ticket first, so it crashes. `tick(after)` moves the clock and runs a pass. */
 function crashing(failure: () => unknown) {
@@ -102,8 +102,8 @@ function reseatFailed(fallbacks: readonly "failed-retry"[] | undefined): Queue["
 
 test("A11-494: a run lost in a restart a second time is queued again once at the front, as a fallback; a third loss ends it", () => {
   const running = (queue: Queue): Queue => replace(queue, KEY, (entry) => ({ ...entry, phase: "running" }));
-  const other: Queue["entries"][number] = { ...find(loseless(), KEY)!, ticket: { key: "NBF-9" } as never };
-  const once = loseInRestart(running({ ...loseless(), entries: [other, ...loseless().entries] }), KEY, 10);
+  const other: Queue["entries"][number] = { ...find(queuedOne(), KEY)!, ticket: { key: "NBF-9" } as never };
+  const once = loseInRestart(running({ ...queuedOne(), entries: [other, ...queuedOne().entries] }), KEY, 10);
   assert.deepEqual([find(once, KEY)?.phase, find(once, KEY)?.lostInRestart], ["queued", { at: 10 }]);
   const twice = loseInRestart(running(once), KEY, 20);
   assert.deepEqual([twice.entries[0]?.ticket.key, find(twice, KEY)?.phase, find(twice, KEY)?.lostInRestart, find(twice, KEY)?.fallbacks], [KEY, "queued", { at: 20 }, ["failed-retry"]], "at the front, its worktree's earlier work still named");
@@ -113,7 +113,7 @@ test("A11-494: a run lost in a restart a second time is queued again once at the
 });
 
 test("A11-494: a first loss in a restart keeps the fallbacks the ticket has taken, so a restart never gives one back", () => {
-  const taken = replace(loseless(), KEY, (entry) => ({ ...entry, phase: "running", fallbacks: ["no-outcome"] }));
+  const taken = replace(queuedOne(), KEY, (entry) => ({ ...entry, phase: "running", fallbacks: ["no-outcome"] }));
   assert.deepEqual(find(loseInRestart(taken, KEY, 10), KEY)?.fallbacks, ["no-outcome"]);
 });
 
@@ -157,7 +157,12 @@ test("A11-494: a writer run that filed a ticket, or whose record of what it file
   filed.clock.now += 30 * 60_000 + 1;
   await filed.pool.tick();
   assert.deepEqual([filed.run()?.failure, filed.writers().length], ["it did not finish within 30 minutes", 1]);
-  assert.equal(writerRetryable({ ...filed.run()!, tickets: [] }, "created.jsonl cannot be read"), false, "an unreadable record");
+  const unread = await working();
+  mkdirSync(join(unread.dir, CREATED_FILE));
+  unread.clock.now += 30 * 60_000 + 1;
+  await unread.pool.tick();
+  assert.match(unread.run()?.failure ?? "", /cannot be read/);
+  assert.equal(unread.writers().length, 1, "an unreadable record");
 });
 
 test("A11-494: a grill run's needs-human is still its question, and no grill run is retried", async () => {
@@ -168,9 +173,9 @@ test("A11-494: a grill run's needs-human is still its question, and no grill run
   await settle();
   assert.deepEqual([made.run()?.phase, made.run()?.waiting?.question, made.writers().length], ["running", "Which goal does it serve?", 1]);
   const failedGrill: WriterRun = { ...made.run()!, phase: "finished", failure: "x" };
-  assert.equal(writerRetryable(failedGrill, null), false);
-  assert.equal(writerRetryable({ ...failedGrill, mode: "verify" }, null), false, "nor a check run");
-  assert.equal(writerRetryable({ ...failedGrill, mode: "quick", failure: "stopped on the board" }, null), false, "nor a run a person stopped");
+  assert.equal(writerRetryable(failedGrill), false);
+  assert.equal(writerRetryable({ ...failedGrill, mode: "verify" }), false, "nor a check run");
+  assert.equal(writerRetryable({ ...failedGrill, mode: "quick", failure: "stopped on the board" }), false, "nor a run a person stopped");
 });
 
 test("A11-494: a failed writer run is not retried past the cap on unfinished requests, and the failed run stays as it was", () => {

@@ -214,7 +214,7 @@ export function endWriter(ctx: PoolContext, run: WriterRun, failure: string): vo
  */
 export function retryWriterOnce(ctx: PoolContext, id: string, filedProblem: string | null): void {
   const run = writerOf(ctx.store.get(), id);
-  if (run === undefined || !writerRetryable(run, filedProblem)) return;
+  if (run === undefined || filedProblem !== null || !writerRetryable(run)) return;
   let refused: string | undefined;
   update(ctx, (queue) => {
     const retried = retryWriter(queue, id, ctx.now());
