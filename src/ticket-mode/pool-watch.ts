@@ -4,7 +4,7 @@
 import { readAgentsAsync } from "../herdr-agents.ts";
 import { herdrRefusal } from "./pool-herdr.ts";
 import { log, messageOf, missedAgain, publishPlace, runMembers, runPlace, sameRun, update, updateEach, writerPlace } from "./pool-state.ts";
-import { close, end, headCommitsOf, pullFilesOf, pullHeadsOf, recordWrittenStep, settle } from "./pool-settle.ts";
+import { close, end, headCommitsOf, pullFilesOf, pullHeadsOf, recordWrittenStep, resettleRefusedPlans, settle } from "./pool-settle.ts";
 import { type RunPlace, worktreesIn } from "./pool-paths.ts";
 import { checkRound, conflictRound, feedbackRound, markResumed, observe, observePublish, recordCheckHeads, recordPullFiles, recordRepos, recordStackBase, roundsLeft, unpark, watchWorking } from "./queue/queue-transitions.ts";
 import { conflictRoundLeft, type ConflictOn } from "./queue/queue-conflict-rounds.ts";
@@ -141,6 +141,9 @@ async function watch(ctx: PoolContext): Promise<void> {
   await watchRunning(ctx, status, resumed instanceof Promise ? await resumed : resumed);
   watchParked(ctx, status);
   rereadUnreadable(ctx);
+  // A card parked on a plan refusal is checked again with this release's checks, before the unrouted-human-wait signal counts it (A11-487); awaited only when one is due.
+  const resettling = resettleRefusedPlans(ctx);
+  if (resettling !== null) await resettling;
   if (ctx.store.get().publish?.phase === "running") await watchPublish(ctx, status);
   if ((ctx.store.get().writers ?? []).some((run) => run.phase === "running")) await watchWriters(ctx, status);
 }

@@ -1,5 +1,5 @@
 // @ts-check
-// module: what the unrouted-wait sweep does for one kind of wait that is firing (A11-461) -- ask for its ticket, comment its new cases on the open one, or move to the next generation after a closed one
+// module: what the unrouted-wait sweep does for one kind of wait that is firing (A11-461) -- ask for its ticket, comment its new cases on the open one, or move to the next generation when a case the closed one was never told of fires
 import { loadState as loadDependencyState } from "../dependency-updates/filed.ts";
 import type { TicketRequest } from "../dependency-updates/request.ts";
 import type { Ticket } from "../source.ts";
@@ -34,9 +34,9 @@ export function kindSettler({ deps, ask, sayOnce }: Settling): (kind: WaitKind, 
     saveWaitsState(deps.statePath, { ...current, kinds: { ...current.kinds, [kind]: record } });
   };
 
-  /** The request for `kind` at `generation`, which records the cases its text names when the text is built. */
-  const requestFor = (kind: WaitKind, generation: number, cases: readonly FiringWait[]): TicketRequest =>
-    waitTicketRequest(waitKey(kind, generation), kind, cases, deps.now, (ids) => { if (recordOf(kind).generation === generation) setRecord(kind, { generation, reported: ids }); });
+  /** The request for `kind` at `generation`, which records the cases its text names when the text is built, after `told`: the cases a closed ticket of the kind was told of, which the new one is not told of again (A11-487). */
+  const requestFor = (kind: WaitKind, generation: number, cases: readonly FiringWait[], told: readonly string[] = []): TicketRequest =>
+    waitTicketRequest(waitKey(kind, generation), kind, cases, deps.now, (ids) => { if (recordOf(kind).generation === generation) setRecord(kind, { generation, reported: [...told, ...ids] }); });
 
   async function settleKind(kind: WaitKind, cases: readonly FiringWait[]): Promise<void> {
     const record = recordOf(kind);
@@ -52,13 +52,26 @@ export function kindSettler({ deps, ask, sayOnce }: Settling): (kind: WaitKind, 
         return;
       }
       if (isOver(ticket)) {
-        // The kind recurred after its ticket was closed: the next generation's key is asked for, with the cases that fire now.
-        setRecord(kind, { generation: record.generation + 1, reported: [] });
-        ask(requestFor(kind, record.generation + 1, cases));
+        recurAfter(kind, record, entry.ticket, cases);
       } else {
         await commentNew(kind, record, entry.ticket, cases);
       }
     }
+  }
+
+  /**
+   * After `kind`'s ticket is over, only a case that ticket was never told of is a recurrence (A11-487): the next generation's key is asked for, naming only those cases, and the generation carries the cases already told, so the
+   * new ticket is not told of them again. A case the closed ticket named stays on the signal's reading and is logged once, but files nothing.
+   */
+  function recurAfter(kind: WaitKind, record: KindRecord, closed: string, cases: readonly FiringWait[]): void {
+    const fresh = cases.filter(({ id }) => !record.reported.includes(id));
+    if (fresh.length === 0) {
+      sayOnce(`${UNROUTED_WAIT_SIGNAL}: ${closed} is closed and was told of every case of ${KIND_WORDS[kind]} that fires now (${cases.map(({ id }) => id).join(", ")}), so no new ticket is filed for them`);
+      return;
+    }
+    const next = record.generation + 1;
+    setRecord(kind, { generation: next, reported: record.reported });
+    ask(requestFor(kind, next, fresh, record.reported));
   }
 
   /** The cases the open ticket has not been told of, as one comment. A comment that fails is not recorded, so the next tick posts it. */

@@ -2,13 +2,13 @@
 // module: ending a run -- how it ended and what that does to its ticket, its plan, its proposed edit, and its ticket's state
 
 import { readEach } from "./pool-reads.ts";
-import { clearMove, type Entry, type Outcome, type ProposedEdit, type Queue, type WorkingOutcome, type WrittenOutcome } from "./queue/queue-entries-and-outcomes.ts";
+import { clearMove, type Entry, replace, retry, type Outcome, type ProposedEdit, type Queue, type WorkingOutcome, type WrittenOutcome } from "./queue/queue-entries-and-outcomes.ts";
 import { type PlannedAgainst, recordStampedPlan } from "./queue/queue-ticket-text.ts";
 import { join } from "node:path";
 import { forgetRun, isPlanning, log, messageOf, runMembers, runPlace, sameRun, update, updateEach } from "./pool-state.ts";
 import { FINDINGS_RETRIED_FILE, ORDER_FILE, OUTCOME_FILE, PLAN_DIR, QUESTION_FILE } from "./worker-files.ts";
 import { ATTACH_TRIES, ATTACH_WAITS_MS, isTransient, MS_PER_SECOND } from "./attach-retry.ts";
-import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename } from "node:path";
 import { findingsMiss, findingsRefusal, retriedUrls } from "./blocker-findings-check.ts";
 import { accountRefusal, closedWorkOf, type KeptClosedWork } from "./closed-work-account.ts";
@@ -17,13 +17,15 @@ import { type PlanStamp, stampedPlan, urlsNamedIn } from "./plan-stamp.ts";
 import { descriptionHash, ticketReadOf, type TicketRead } from "./ticket-read.ts";
 import { type Move, plannedMoves, withMoves } from "./after-merge-move.ts";
 import { afterMergeChecksRefusal } from "./after-merge/plan-section.ts";
-import { type FormatRefusal, formatRefusalOf, ofAfterMerge, pastSendBacks, sendBack, toSendBack } from "./pool-plan-send-back.ts";
+import { type FormatRefusal, formatRefusalOf, ofAfterMerge, pastSendBacks, sendBack, sendBacksLeft, toSendBack } from "./pool-plan-send-back.ts";
 import { dateOf } from "./pool-answer.ts";
 import { recordAnswer } from "./queue/queue-answer.ts";
 import { blockersOfPlan, writePlanBlockers } from "./pool-plan-blockers.ts";
 import { recordPlanBlockers } from "./queue/queue-plan-blockers.ts";
 import { batchPlanDone, finish, noteWorking, park, planDone, recordPullFiles, recordPullStates, unpark } from "./queue/queue-transitions.ts";
-import { doneComment, outcomeWritten, PLAN_FILE_BYTES, QUESTION_CHARS } from "./pool-outcome.ts";
+import { doneComment, outcomeWritten, parseOutcome, PLAN_FILE_BYTES, QUESTION_CHARS } from "./pool-outcome.ts";
+import { PREVIOUS_PLAN_DIR } from "./brief-ticket-text.ts";
+import { toolPinOf } from "./pool-pin.ts";
 import { writtenStep } from "./outcome.ts";
 import { escalationItem, escalationReason, questionEscalation, questionText } from "./escalation.ts";
 import { mayAnswer } from "./auto-answer.ts";
@@ -629,32 +631,45 @@ async function attachPlan(ctx: PoolContext, entry: Entry): Promise<void> {
     const found = planFiles(planDir, checksFor(runPlace(ctx, entry).dir, key, entry.findingsGiven, entry.briefedAgainst, entry.ticket, closedWorkOf(ticketDir(settings, key))));
     // `await`, not a bare return: the run stays in `attaching` until the send-back's herdr prompt is answered, so no pass settles the same `planned` meanwhile (A11-433).
     if ("refusal" in found) return await settleRefusedPlan(ctx, entry, found);
-    if (source.attachPlan === undefined) return end(ctx, entry, { kind: "needs-human", reason: `this tracker takes no plans: attach the files in ${planDir} by hand` });
-    const moving = { key, moves: found.moves, briefed: entry.briefedAgainst };
-    // A plan that moves nothing awaits nothing before its attach, so the slot it frees is filled in this same pass.
-    const stamped = found.moves.length === 0 ? moving.briefed : await writeMoves(ctx, moving);
-    const stamp = stampPlan(ctx, found.files, stamped);
-    const note = await source.attachPlan(key, found.files, settings.planner?.state ?? null);
-    if (note !== null) log(note);
+    if (source.attachPlan === undefined) return end(ctx, entry, { kind: "needs-human", reason: `${NO_PLANS}: attach the files in ${planDir} by hand` });
     // Stopped, or stopped and started again, while its plan was attached: the person's last word stands, and a newer run is not touched.
-    if (!sameRun(ctx, entry)) return;
-    // The tickets the plan's work waits on are the tracker's blockers before the ticket is queued again, so no run of it starts before they are there to be read (A11-272).
-    const named = blockersOfPlan(found.files, key);
-    const blockers = named.length === 0 ? named : await writePlanBlockers(ctx, key, named);
-    if (!sameRun(ctx, entry)) return;
     // The planning run is a run of its own: its record is written as it ends, and the ticket is queued again without it, to be worked by a fresh worker.
-    const ends = roundEndsAt(ctx, entry, [entry], () => "planned");
-    if (entry.workspace) closeWorkspaceLater(ctx, entry.workspace);
-    forgetRun(ctx, name);
-    update(ctx, (queue) => recordPlanBlockers(planDone(reportedUnread(recordedOf(moving, stamped, stamp)?.(queue) ?? queue, ends, key, ctx.now()), key, { now: ctx.now() }), key, blockers));
-    appendOutcomes(ctx, ends);
-    // The ticket is queued again after the pass that saw the outcome decided, so a pass is asked for: the run starts at once, not at the next interval (A11-364).
-    ctx.wake.run();
+    await attachTaken(ctx, entry, found, { current: () => sameRun(ctx, entry), ends: () => roundEndsAt(ctx, entry, [entry], () => "planned") });
   } catch (err) {
-    attachFailed(ctx, entry, { err, failed: "the plan could not be attached", files: `its files are in ${planDir}` });
+    attachFailed(ctx, entry, { err, failed: ATTACH_FAILED, files: `its files are in ${planDir}` });
   } finally {
     attaching.delete(name);
   }
+}
+
+/** What {@link attachTaken} asks of its caller: whether the run is still the one whose plan is attached, and the record of the round that ends with it. */
+type Taking = Readonly<{ current: () => boolean; ends: () => Map<string, RoundEnd> }>;
+
+/**
+ * Attach the plan `found` the board takes for the single-ticket planning run `entry`, close its workspace, and queue the ticket again to be worked: the Before-merge lines it moves are written into the ticket first, and the
+ * tickets its work waits on are the tracker's blockers before the ticket is queued again, so no run of it starts before they are there to be read (A11-272). Nothing more is done once `current` says the run is no longer
+ * the one whose plan this is. A plan that moves nothing awaits nothing before its attach, so the slot it frees is filled in this same pass.
+ */
+async function attachTaken(ctx: PoolContext, entry: Entry, found: Readonly<{ files: string[]; moves: Move[] }>, { current, ends: endsOf }: Taking): Promise<void> {
+  const { settings, source } = ctx;
+  const key = entry.ticket.key;
+  if (!current()) return;
+  const moving = { key, moves: found.moves, briefed: entry.briefedAgainst };
+  const stamped = found.moves.length === 0 ? moving.briefed : await writeMoves(ctx, moving);
+  const stamp = stampPlan(ctx, found.files, stamped);
+  const note = await source.attachPlan!(key, found.files, settings.planner?.state ?? null);
+  if (note !== null) log(note);
+  if (!current()) return;
+  const named = blockersOfPlan(found.files, key);
+  const blockers = named.length === 0 ? named : await writePlanBlockers(ctx, key, named);
+  if (!current()) return;
+  const ends = endsOf();
+  if (entry.workspace) closeWorkspaceLater(ctx, entry.workspace);
+  forgetRun(ctx, runPlace(ctx, entry).name);
+  update(ctx, (queue) => recordPlanBlockers(planDone(reportedUnread(recordedOf(moving, stamped, stamp)?.(queue) ?? queue, ends, key, ctx.now()), key, { now: ctx.now() }), key, blockers));
+  appendOutcomes(ctx, ends);
+  // The ticket is queued again after the pass that saw the outcome decided, so a pass is asked for: the run starts at once, not at the next interval (A11-364).
+  ctx.wake.run();
 }
 
 /**
@@ -675,6 +690,118 @@ async function settleRefusedPlan(ctx: PoolContext, entry: Entry, found: Refused)
  * still does when it cannot, so a pane that is gone never leaves the run retrying for ever (A11-484). PURE.
  */
 const endsWhenUnsent = (back: readonly FormatRefusal[]): boolean => !ofAfterMerge(back);
+
+/**
+ * A PLAN REFUSAL PARKED BEFORE THE BOARD COULD ROUTE IT IS SETTLED AGAIN (A11-487). {@link settleRefusedPlan} decides once, as the plan is settled, so a card it parked on older code (A11-473's, before A11-484 sent a fixable
+ * refusal back to the planner) waited on a person for ever, naming no item of the escalation list. Each pass reads the finished single-ticket planning runs whose `needs-human` names no item, whose outcome file still says the
+ * planner wrote `planned` (so the board, not the planner, ended the run) and whose plan folder still holds files, and checks the plan again with this release's checks, once per release ({@link releaseOf}): a plan the board
+ * now takes is attached and the ticket queued to be worked; one refused for a reason the planner can fix, with send-backs left, queues a fresh planning run with the refusal in its brief ({@link replanRefused}); any other stays as
+ * it is. Returns null when no card is due, so a quiet pass takes no turn of the event loop (A11-282).
+ */
+export function resettleRefusedPlans(ctx: PoolContext): Promise<void> | null {
+  const release = releaseOf(ctx);
+  const due = ctx.store.get().entries.filter((entry) => entry.resettledOn !== release && isParkedRefusal(ctx, entry, release));
+  if (due.length === 0) return null;
+  return Promise.all(due.map((entry) => resettle(ctx, entry, release).catch(settleFailed(entry)))).then(() => undefined);
+}
+
+/** The board release this instance runs: its version folder's name, else the folder itself, as a run's pin names the release it started on. */
+const releaseOf = (ctx: PoolContext): string => {
+  const pin = toolPinOf(ctx);
+  return pin.toolVersion ?? pin.toolRoot;
+};
+
+/** The plan folder of ticket `key`. */
+const planDirOf = (ctx: PoolContext, key: string): string => join(ticketDir(ctx.settings, key), PLAN_DIR);
+
+/** Whether the outcome file in `dir` says `planned`: the planner's own last word, which the board then ended the run over. */
+function wrotePlanned(dir: string): boolean {
+  const path = join(dir, OUTCOME_FILE);
+  return existsSync(path) && parseOutcome(readFileSync(path, "utf8")).kind === "planned";
+}
+
+/** How a single-ticket planning run ends when the tracker refused or failed the attach of its plan ({@link attachFailed}). */
+const ATTACH_FAILED = "the plan could not be attached";
+/** How a planning run ends on a tracker that takes no plans. */
+const NO_PLANS = "this tracker takes no plans";
+
+/** Whether `entry` is a finished planning run of one ticket, neither a batch's nor a talk session a person holds. */
+const isSingleFinishedPlanning = (ctx: PoolContext, entry: Entry): boolean => entry.phase === "finished" && entry.batch === undefined && entry.talk !== true && isPlanning(ctx, entry);
+
+/** The words of the two ends of a planning run that are not a refusal of its plan: the tracker refused or failed the attach ({@link attachFailed}), or takes no plans. Neither is checked again. */
+const NOT_A_REFUSAL = [ATTACH_FAILED, NO_PLANS];
+
+/**
+ * Whether `entry` is a single-ticket planning run the board ended on a refusal of its plan, as a Needs-you card naming no item of the escalation list, with its plan files still there, and not being settled now. A card
+ * that still holds its workspace is left to whoever may be answering it there, unless an older release parked it (A11-473's); a talk session is a person's.
+ */
+function isParkedRefusal(ctx: PoolContext, entry: Entry, release: string): boolean {
+  const { outcome } = entry;
+  if (!isSingleFinishedPlanning(ctx, entry)) return false;
+  if (outcome?.kind !== "needs-human" || outcome.unreadable === true || escalationItem(outcome.escalation) !== undefined) return false;
+  if (NOT_A_REFUSAL.some((words) => outcome.reason.startsWith(words))) return false;
+  if (entry.workspace !== undefined && (entry.toolVersion ?? entry.toolRoot) === release) return false;
+  const { name, dir } = runPlace(ctx, entry);
+  const planDir = planDirOf(ctx, entry.ticket.key);
+  return !ctx.attaching.has(name) && wrotePlanned(dir) && existsSync(planDir) && readdirSync(planDir).length > 0;
+}
+
+/** Whether the card `entry` is still the one parked: nobody retried, dismissed or answered it meanwhile. */
+const stillParked = (ctx: PoolContext, entry: Entry): boolean => {
+  const now = entryOf(ctx, entry.ticket.key);
+  return now?.phase === "finished" && now.finishedAt === entry.finishedAt;
+};
+
+/** Check the parked card `entry`'s plan again on `release`, recorded first, so the card is checked once per release whatever the check finds. */
+async function resettle(ctx: PoolContext, entry: Entry, release: string): Promise<void> {
+  const key = entry.ticket.key;
+  update(ctx, (queue) => replace(queue, key, (each) => ({ ...each, resettledOn: release })));
+  await whileHolding(ctx, entry, async () => {
+    const found = planFiles(planDirOf(ctx, key), checksFor(runPlace(ctx, entry).dir, key, entry.findingsGiven, entry.briefedAgainst, entry.ticket, closedWorkOf(ticketDir(ctx.settings, key))));
+    if (!("refusal" in found)) return attachParked(ctx, entry, found);
+    if (sentBackRefusal(entry, found) === null || !sendBacksLeft(ctx, entry)) return log(`${key}'s parked plan is still refused on ${release} (${found.refusal}), so its card stays as it is`);
+    replanRefused(ctx, entry, found.refusal, release);
+  });
+}
+
+/** Attach the parked card `entry`'s plan, which the board takes now. A tracker that fails the attach leaves the card as it is until the next release: it is never asked again on every pass. */
+async function attachParked(ctx: PoolContext, entry: Entry, found: Readonly<{ files: string[]; moves: Move[] }>): Promise<void> {
+  const key = entry.ticket.key;
+  if (ctx.source.attachPlan === undefined) return log(`${key}'s parked plan passes the board's checks, but this tracker takes no plans: its card stays as it is`);
+  try {
+    await attachTaken(ctx, entry, found, { current: () => stillParked(ctx, entry), ends: () => new Map() });
+    log(`${key}'s parked plan passes this release's checks: it is attached and the ticket queued to be worked`);
+  } catch (err) {
+    log(`${key}'s parked plan could not be attached (${messageOf(err)}), so its card stays as it is until the next release`);
+  }
+}
+
+/** The files of ticket `key`'s plan folder, copied into its `previous-plan` folder (emptied first), where the fresh planner reads them: its own plan folder is emptied as it starts. Returns the copies. */
+function copyRefusedPlan(ctx: PoolContext, key: string): string[] {
+  const from = planDirOf(ctx, key);
+  const to = join(ticketDir(ctx.settings, key), PREVIOUS_PLAN_DIR);
+  rmSync(to, { recursive: true, force: true });
+  mkdirSync(to, { recursive: true });
+  return readdirSync(from).sort().map((name) => {
+    copyFileSync(join(from, name), join(to, name));
+    return join(to, name);
+  });
+}
+
+/**
+ * Queue a fresh planning run of the parked card `entry`'s ticket, whose plan the board refuses for a reason the planner can fix (A11-487): its plan files are copied for the planner, who is briefed with `refusal`, and a
+ * workspace the card still holds is closed, since its planner finished long ago and a fresh one reads the same plan and the same words. The fresh run carries `release`, so a card it parks on again in this release stays as
+ * it is: a pane that never takes a prompt gets one fresh planner per release, never one per pass.
+ */
+function replanRefused(ctx: PoolContext, entry: Entry, refusal: string, release: string): void {
+  const key = entry.ticket.key;
+  const copies = copyRefusedPlan(ctx, key);
+  if (entry.workspace !== undefined) closeWorkspaceLater(ctx, entry.workspace);
+  forgetRun(ctx, runPlace(ctx, entry).name);
+  update(ctx, (queue) => replace(retry(unpark(queue, key), key, ctx.now(), "replan"), key, (each) => ({ ...each, previousPlan: copies, planRefused: refusal, resettledOn: release })));
+  log(`${key}'s parked plan is refused for a reason its planner can fix (${refusal}), so a fresh planning run is queued with the refusal in its brief`);
+  ctx.wake.run();
+}
 
 /**
  * Attach the plan files in `dir` to the ticket `key`. Null once they are attached, or else the outcome that hands the ticket to a person. A network or server failure is thrown on, for the batch to try again as a

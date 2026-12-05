@@ -17,7 +17,7 @@ export const BLOCKERS_DIR = "blockers";
 export type Finding = Readonly<{ key: string; number: number; url: string; title: string; file: string }>;
 
 /** Why a planning run plans a ticket again (A11-167): the plan files the board copied, what changed in the description, and whether a blocker's findings reached it after the plan was written. */
-export type Replan = Readonly<{ files: readonly string[]; change?: Readonly<{ from: string; to: string }>; findings: boolean }>;
+export type Replan = Readonly<{ files: readonly string[]; change?: Readonly<{ from: string; to: string }>; findings: boolean; refused?: string }>;
 
 /** The sentence that tells a reader which text of the ticket a brief carries: when the board read it, and when the tracker last changed it (A11-167). */
 export function readLine(read: TicketRead | undefined): string {
@@ -101,6 +101,10 @@ ${rule}
 `;
 }
 
+/** Why a re-plan is asked when the board refused the earlier plan (A11-487): its words, quoted as they were written, and that the new plan must not be refused for them. PURE. */
+const refusedText = (refusal: string): string =>
+  `An earlier planning run of this ticket wrote a plan the board refused, and it was never attached. The board's words:\n\n> ${refusal.replace(/\s+/g, " ").trim()}\n\nWrite the plan again so that the board does not refuse it for this.`;
+
 /**
  * The section of a re-plan planning brief: the plan the board detached, copied into files the planner reads, what changed in the ticket's description, and that the new text above is the one to plan
  * from (A11-167). Nothing for a first plan.
@@ -113,7 +117,7 @@ export function replanText(replan: Replan | undefined): string {
   return `
 ## This is a re-plan
 
-An earlier plan for this ticket was attached, and the board has detached it so that you can write a new one.${files}${change}${findings}
+${replan.refused === undefined ? "An earlier plan for this ticket was attached, and the board has detached it so that you can write a new one." : refusedText(replan.refused)}${files}${change}${findings}
 Plan from the ticket's text above, which is the latest. Keep what still holds from the earlier plan, change what the new text changes, and say in the plan what you changed and why. The board writes a \`## Planned against\` section into your plan before \`## Paths\`: do not write one.
 `;
 }
