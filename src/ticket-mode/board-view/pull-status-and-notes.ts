@@ -334,7 +334,7 @@ export function workingNote(entry: ViewEntry, now?: number): Readonly<{ text: st
 }
 
 /** When a waiting note's wait ends, as the card says it, `, until 16:30` (A11-272): the `until` its outcome gave, else three hours after it ({@link deadlineOf}); nothing when the note has no time. A wait past its deadline still says when it was due. PURE. */
-function untilOf(note: NonNullable<ViewEntry["working"]>): string {
+export function untilOf(note: NonNullable<ViewEntry["working"]>): string {
   if (note.at === undefined && note.until === undefined) return "";
   return `, until ${clockOf(deadlineOf({ at: note.at ?? 0, until: note.until }))}`;
 }

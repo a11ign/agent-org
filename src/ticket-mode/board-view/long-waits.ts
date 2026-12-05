@@ -6,8 +6,13 @@
 // Runs page and by `doctor`, with the state of the ticket waited on and whether it can move by itself. Like the rest of `board-view/`, it is sent to the browser as one script with its relative imports dropped.
 import { idleBlockerOf, idleWords } from "./idle-blocker.ts";
 import { overlapWait } from "./overlap-hold.ts";
-import { waitsOn, workStatus } from "./pull-status-and-notes.ts";
-import { RUN_STATUSES, type RunStatus, type ViewEntry } from "./view-types-and-filters.ts";
+import { untilOf, waitsOn, workStatus } from "./pull-status-and-notes.ts";
+import { clockOf } from "./update-banner.ts";
+import { dayOf } from "./run-reason.ts";
+import { openPulls, RUN_STATUSES, type RunStatus, type ViewEntry } from "./view-types-and-filters.ts";
+
+/** One wait a run's worker declared, as the board reads it. */
+type DeclaredWait = NonNullable<NonNullable<ViewEntry["working"]>["waits"]>[number];
 
 /** How long a queued run may wait on the same ticket before the board and `doctor` list the wait: two hours. */
 export const LONG_WAIT_MS = 2 * 60 * 60_000;
@@ -24,16 +29,52 @@ export function waitTarget(entry: ViewEntry, entries: readonly ViewEntry[]): Wai
   return holder === null ? null : { key: holder.key, kind: "files" };
 }
 
-/** The statuses of a run that moves on its own, or when a pull request is reviewed or merged: something is at work on it, or it is only waiting for GitHub. Any other status needs a person or another ticket first. */
+/** The statuses of a run that moves on its own, or when a pull request is reviewed or merged: something is at work on it, or it is only waiting for GitHub. Waiting is read by why it waits ({@link waitingMove}). Any other status needs a person or another ticket first. */
 const MOVES: ReadonlySet<RunStatus> = new Set(["working", "planning", "reviewing", "queued", "awaiting-review", "ready-to-merge", "publishing"]);
 
-/** Whether a ticket's run can move by itself, and the sentence that says why: the status the board shows for it, and what it waits on when it is Blocked. */
+/** Whether a ticket's run can move by itself, and the sentence that says why: the status the board shows for it, and what it waits on when it is Blocked or Waiting. */
 export type HolderMove = Readonly<{ moves: boolean; words: string }>;
+
+/** Whether a run moves with no person, and what the sentence names after its status: what it waits on, or what a queued one waits behind. */
+type RunMove = Readonly<{ moves: boolean; on: string }>;
+
+/** What a declared wait the run's worker sits in waits on that only a person or another ticket ends: the person's session, a ticket, or a pull request (named by the ticket whose run has it open, else by its address); null when nothing does. PURE. */
+function waitedOnOthers(waits: readonly DeclaredWait[], entries: readonly ViewEntry[]): string | null {
+  if (waits.some(({ kind }) => kind === "session")) return "the person's session";
+  for (const wait of waits) {
+    if (wait.kind === "ticket") return wait.key;
+    if (wait.kind === "pullRequest") return entries.find((entry) => openPulls(entry).some(({ url }) => url === wait.url))?.ticket.key ?? wait.url;
+  }
+  return null;
+}
+
+/**
+ * Why a Waiting run waits, read as {@link workStatus} reads it (A11-510): a running run out of Claude allowance resumes at the reset (A11-434), and one parked on background work, a fleet job or a CI run its worker declared is
+ * woken by the pool, at the deadline at the latest (A11-272), so both move by themselves, past their deadline too, which is the stall detection's case. A declared wait on the person's session waits on a person, and one on
+ * another ticket or a pull request, like a finished run the planner marked as waiting on a ticket (`waitingOnTicket`, A11-343), moves only when that ticket does, as a Blocked run does. PURE.
+ */
+function waitingMove(run: ViewEntry, entries: readonly ViewEntry[]): RunMove {
+  const held = run.allowance;
+  if (run.phase !== "finished" && held !== undefined) return { moves: true, on: ` for its Claude allowance, until ${dayOf(held.until, held.since)}${clockOf(held.until)}` };
+  const note = run.working;
+  if (run.phase !== "finished" && note?.waiting === true) {
+    const others = waitedOnOthers(note.waits ?? [], entries);
+    return others === null ? { moves: true, on: ` on background work${untilOf(note)}` } : { moves: false, on: ` on ${others}` };
+  }
+  return { moves: false, on: run.waitingOnTicket === undefined ? "" : ` on ${run.waitingOnTicket.key}` };
+}
 
 /** The label the board shows for a status. */
 const labelOf = (status: RunStatus): string => RUN_STATUSES.find((each) => each.status === status)?.label ?? status;
 
-/** Where the ticket `on` stands on the board and whether it can move: a ticket with no run is worked by nobody, so the sentence says what the board does about it (A11-347); a Blocked one waits on another ticket itself. PURE. */
+/** Whether a run with the status the board shows can move by itself, and what the sentence names after the status: what it waits on, or the files or ticket a queued one waits behind. PURE. */
+function runMove(run: ViewEntry, status: RunStatus, entries: readonly ViewEntry[]): RunMove {
+  if (status === "waiting") return waitingMove(run, entries);
+  const itself = waitTarget(run, entries);
+  return { moves: MOVES.has(status), on: itself === null ? "" : `, waiting on ${itself.key}${itself.kind === "files" ? "'s files" : ""}` };
+}
+
+/** Where the ticket `on` stands on the board and whether it can move: a ticket with no run is worked by nobody, so the sentence says what the board does about it (A11-347); a Blocked one waits on another ticket itself, and a Waiting one is read by what it waits on. PURE. */
 export function holderMove(on: string, entries: readonly ViewEntry[]): HolderMove {
   const runs = entries.filter(({ ticket }) => ticket.key === on);
   const run = runs.find(({ phase }) => phase !== "finished") ?? runs[0];
@@ -42,10 +83,8 @@ export function holderMove(on: string, entries: readonly ViewEntry[]): HolderMov
     return { moves: idle !== null, words: idleWords(on, idle) };
   }
   const status = workStatus(run, entries);
-  const itself = waitTarget(run, entries);
-  const behind = itself === null ? "" : `, waiting on ${itself.key}${itself.kind === "files" ? "'s files" : ""}`;
-  const moves = MOVES.has(status);
-  return { moves, words: `${on} is ${labelOf(status)}${behind}, so it ${moves ? "can" : "cannot"} move by itself` };
+  const move = runMove(run, status, entries);
+  return { moves: move.moves, words: `${on} is ${labelOf(status)}${move.on}, so it ${move.moves ? "can" : "cannot"} move by itself` };
 }
 
 /** A queued run that has waited longer than {@link LONG_WAIT_MS} on the same ticket. */
