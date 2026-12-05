@@ -58,12 +58,12 @@ test("the prompt is read before redaction, and its fields are redacted the same 
 });
 
 test("A11-496: an unrecognised prompt's text is redacted like its first line", () => {
-  const pane = ["● Reading the worker log at http://10.0.0.7:8765/capture", "", "Which worker should the capture use?", "❯ 1. The one at 10.0.0.7", "  2. Another", "Enter to confirm"].join("\n");
+  const pane = [`● Reading the worker log at http://${PRIVATE_ADDRESS}:8765/capture`, "", "Which worker should the capture use?", `❯ 1. The one at ${PRIVATE_ADDRESS}`, "  2. Another", "Enter to confirm"].join("\n");
   const prompt = panePrompt(pane, GENERIC_LEAK_PATTERNS);
   assert.equal(prompt?.kind, "unrecognised");
   const text = prompt?.kind === "unrecognised" ? prompt.text : "";
   assert.ok(text.includes("Which worker should the capture use?"));
-  assert.ok(!text.includes("10.0.0.7"), "no address is left in the text");
+  assert.ok(!text.includes(PRIVATE_ADDRESS), "no address is left in the text");
   assert.match(text, /\[redacted: private LAN IPv4 address\]/);
 });
 

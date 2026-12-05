@@ -8,6 +8,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { boardLogOf } from "./board-log-capture.ts";
+import { PRIVATE_ADDRESS } from "./fixtures/pane/pane-fixtures.ts";
 import { poolFixture } from "./pool-fixture.ts";
 import { herdrName } from "./pool.ts";
 import { ticketDir } from "./ticket-paths.ts";
@@ -133,8 +134,8 @@ test("A11-496: a dialog whose first line changes from pass to pass, such as one 
 });
 
 test("A11-496: the dialog's text is logged with private addresses redacted", async () => {
-  const made = await blockedOn(BOX("Capture from the worker at 10.0.0.7?", "❯ 1. Yes", "  2. Pick another"));
+  const made = await blockedOn(BOX(`Capture from the worker at ${PRIVATE_ADDRESS}?`, "❯ 1. Yes", "  2. Pick another"));
   const lines = await boardLogOf(() => made.pool.tick());
   assert.ok(dialogLogged(lines, "Capture from the worker at [redacted: private LAN IPv4 address]?"));
-  assert.ok(!lines.some((line) => line.includes("10.0.0.7")));
+  assert.ok(!lines.some((line) => line.includes(PRIVATE_ADDRESS)));
 });
