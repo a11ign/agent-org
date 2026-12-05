@@ -12,8 +12,8 @@ export const MCP_SERVER_NAME = "agent-org";
 
 /** Every tool the server offers, read tools first. */
 export const MCP_TOOL_NAMES = [
-  "board_status", "needs_attention", "ticket", "search_tickets", "run_log", "board_log", "pane",
-  "answer_session_ask", "queue", "retry", "respond", "approve", "stop", "remove", "pause", "unpause", "add_decision",
+  "board_status", "needs_attention", "ticket", "search_tickets", "run_log", "board_log", "pane", "config", "doctor",
+  "answer_session_ask", "queue", "retry", "respond", "approve", "stop", "remove", "pause", "unpause", "add_decision", "restart_board",
   "file_ticket", "comment", "set_state", "link",
   "pr", "close_pr", "pair_code",
 ] as const;
@@ -21,7 +21,7 @@ export const MCP_TOOL_NAMES = [
 export type McpToolName = (typeof MCP_TOOL_NAMES)[number];
 
 /** The tools no other server is likely to offer under these names: a call of one, under any server name, is this server's. */
-export const OWN_TOOL_NAMES: readonly McpToolName[] = ["board_status", "needs_attention", "answer_session_ask", "file_ticket", "close_pr", "pair_code", "board_log"];
+export const OWN_TOOL_NAMES: readonly McpToolName[] = ["board_status", "needs_attention", "answer_session_ask", "file_ticket", "close_pr", "pair_code", "board_log", "restart_board"];
 
 /** Whether `toolName`, as Claude Code names a connector's tool (`mcp__<server>__<tool>`), is this server's: any tool of a server named `agent-org`, or one of {@link OWN_TOOL_NAMES} under any server. PURE. */
 export function isBoardMcpTool(toolName: string): boolean {

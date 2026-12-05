@@ -21,14 +21,17 @@ export class BoardRefusal extends Error {
 /** A call that never reached the board, or that it did not answer in time: why, with the address. */
 export class BoardUnreachable extends Error {}
 
+/** How long a read may take, when it is not {@link CALL_MS}: the doctor's read waits for the doctor, which takes minutes (A11-504). */
+export type ReadOptions = Readonly<{ timeoutMs?: number }>;
+
 /** What the tools ask of the board: a read, and a write with a JSON body. Each answers the route's JSON, or throws {@link BoardRefusal} or {@link BoardUnreachable}. */
 export type BoardClient = Readonly<{
-  read(path: string): Promise<unknown>;
+  read(path: string, options?: ReadOptions): Promise<unknown>;
   send(path: string, body: Readonly<Record<string, unknown>>): Promise<unknown>;
 }>;
 
-/** How long one call may take before it is given up as not answering. */
-const CALL_MS = 20_000;
+/** How long one call may take before it is given up as not answering, unless the read names its own. */
+export const CALL_MS = 20_000;
 
 type Fetch = (url: string, init: RequestInit) => Promise<Response>;
 
@@ -60,11 +63,11 @@ export type ClientOptions = Readonly<{ request?: Fetch; service?: Service }>;
 /** A client of the instance's service on `port` that sends `key`, as `options` say. */
 export function boardClientOf(port: number, key: string, { request = fetch, service = BOARD_SERVICE }: ClientOptions = {}): BoardClient {
   const base = `http://127.0.0.1:${port}`;
-  async function call(method: "GET" | "POST", path: string, body?: Readonly<Record<string, unknown>>): Promise<unknown> {
+  async function call(method: "GET" | "POST", path: string, body?: Readonly<Record<string, unknown>>, timeoutMs: number = CALL_MS): Promise<unknown> {
     let response: Response;
     try {
       response = await request(`${base}${path}`, {
-        method, signal: AbortSignal.timeout(CALL_MS),
+        method, signal: AbortSignal.timeout(timeoutMs),
         headers: { "x-ticket-token": key, ...(body === undefined ? {} : { "content-type": "application/json" }) },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       });
@@ -75,7 +78,7 @@ export function boardClientOf(port: number, key: string, { request = fetch, serv
     if (!response.ok) throw await refusalOf(response);
     return response.json();
   }
-  return { read: (path) => call("GET", path), send: (path, body) => call("POST", path, body) };
+  return { read: (path, options) => call("GET", path, undefined, options?.timeoutMs), send: (path, body) => call("POST", path, body) };
 }
 
 /** The clients this machine's instance is called through, each with the same key: its board's API, and its page (A11-480). */
