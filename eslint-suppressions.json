@@ -26234,6 +26234,11 @@
       "count": 1
     }
   },
+  "src/ticket-mode/pool-replan-once.test.ts": {
+    "clean-code-book/ai-no-inline-comments": {
+      "count": 1
+    }
+  },
   "src/ticket-mode/pool-rereview-decisions.test.ts": {
     "@typescript-eslint/no-unused-vars": {
       "count": 4
@@ -26582,7 +26587,7 @@
       "count": 35
     },
     "clean-code-book/jsdoc-names-every-parameter": {
-      "count": 153
+      "count": 152
     },
     "clean-code-book/max-block-statements": {
       "count": 12

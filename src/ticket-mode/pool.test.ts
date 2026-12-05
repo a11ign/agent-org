@@ -1119,6 +1119,11 @@ async function endedOn(outcome: Record<string, unknown> | null, max = 1, keys = 
   return made;
 }
 
+/** Every run on the queue in `store` with its one fresh planner already spent (A11-492), so a plan that cannot be attached parks it as every such plan did before. */
+function spendFreshPlanner(store: { get: () => Queue; set: (queue: Queue) => void }): void {
+  store.set({ ...store.get(), entries: store.get().entries.map((entry) => ({ ...entry, fallbacks: ["fresh-planner" as const] })) });
+}
+
 /** Every run on the queue in `store` with its one fresh agent for stopping with no outcome already spent (A11-490), so the next such stop parks it as `no-outcome`, as every stop did before. */
 function spendNoOutcomeFallback(store: { get: () => Queue; set: (queue: Queue) => void }): void {
   store.set({ ...store.get(), entries: store.get().entries.map((entry) => ({ ...entry, fallbacks: ["no-outcome" as const] })) });
@@ -1281,8 +1286,9 @@ test("a plan the tracker will not take, a planning run that wrote no plan, and a
     { name: "not planning", tracker: planTracker().tracker, files: false, planFirst: [], reason: /wrote a planned outcome, but its run was not a planning run/ },
   ];
   for (const c of cases) {
-    const { pool, status, entry, settings } = setup(1, ["NBF-1"], PLANNER, { source: c.tracker, planFirst: c.planFirst });
+    const { pool, status, entry, settings, store } = setup(1, ["NBF-1"], PLANNER, { source: c.tracker, planFirst: c.planFirst });
     await pool.tick();
+    spendFreshPlanner(store);
     const dir = ticketDir(settings, "NBF-1");
     spendSendBack(dir);
     if (c.files) writeFileSync(join(dir, "plan", "NBF-1-0001-plan-fit.md"), "# Fit\n");
@@ -1379,8 +1385,9 @@ test("a plan folder holding a link or a file too big to be a plan attaches nothi
     (dir: string) => writeFileSync(join(dir, "diagram.png"), "png"),
   ]) {
     const { tracker, attached } = planTracker();
-    const { pool, status, entry, settings } = setup(1, ["NBF-1"], PLANNER, { source: tracker, planFirst: ["NBF-1"] });
+    const { pool, status, entry, settings, store } = setup(1, ["NBF-1"], PLANNER, { source: tracker, planFirst: ["NBF-1"] });
     await pool.tick();
+    spendFreshPlanner(store);
     write(join(ticketDir(settings, "NBF-1"), "plan"));
     await endWith({ pool, status }, ticketDir(settings, "NBF-1"), herdrName("NBF-1"), { kind: "planned" });
     await settled();
@@ -1727,6 +1734,7 @@ test("a batch's planned outcome attaches each ticket's plan, hands back the one 
   const keys = ["NBF-1", "NBF-2", "NBF-3", "NBF-4", "NBF-5"];
   const { pool, h, status, entry, settings, store } = setup(1, keys, BATCH_PLANNER, { source: tracker, planFirst: keys, batch: true, now: Date.now });
   await pool.tick();
+  spendFreshPlanner(store);
   const plan = join(batchDir(settings, BATCH), "plan");
   put(join(plan, "NBF-1", "NBF-1-0001-plan-libs.md"), "# Libs\n");
   put(join(plan, "NBF-2", "NBF-2-0001-plan-netbox.md"), "# Netbox\n");
@@ -1940,8 +1948,9 @@ test("a machine whose planner names only {key} plans each ticket of a batch alon
 
 test("a batch's run is answered at its own folder's trust dialog, and a QUESTION.md that is a link is not read", async () => {
   const { tracker } = batchTracker();
-  const { pool, status, entry, settings, h, screen } = setup(1, ["NBF-1", "NBF-2"], BATCH_PLANNER, { source: tracker, planFirst: ["NBF-1", "NBF-2"], batch: true });
+  const { pool, status, entry, settings, h, screen, store } = setup(1, ["NBF-1", "NBF-2"], BATCH_PLANNER, { source: tracker, planFirst: ["NBF-1", "NBF-2"], batch: true });
   await pool.tick();
+  spendFreshPlanner(store);
   status.set(herdrName(BATCH), "blocked");
   screen.text = TRUST(batchFolder(settings, BATCH));
   await pool.tick();
@@ -2063,7 +2072,8 @@ test("a relation the tracker refuses is logged and the plans stand, and a tracke
 
 test("a ticket's folder that is a link is not read, and a folder the board cannot read hands every ticket of the batch back", async () => {
   const { tracker, attached } = batchTracker();
-  const linked = await plannedBatch(tracker, (plan) => {
+  const linked = await plannedBatch(tracker, (plan, { store }) => {
+    spendFreshPlanner(store);
     const elsewhere = join(plan, "..", "..", "elsewhere");
     put(join(elsewhere, "NBF-1-0001-plan-secret.md"), "lin_api_secret");
     mkdirSync(plan, { recursive: true });
@@ -2073,7 +2083,8 @@ test("a ticket's folder that is a link is not read, and a folder the board canno
   const outcome = linked.entry("NBF-1").outcome;
   assert.match(outcome?.kind === "needs-human" ? outcome.reason : "", /NBF-1, which is not a plain folder/);
   assert.deepEqual(attached, ["NBF-2"], "nothing behind the link is uploaded");
-  const locked = await plannedBatch(batchTracker().tracker, (plan) => {
+  const locked = await plannedBatch(batchTracker().tracker, (plan, { store }) => {
+    spendFreshPlanner(store);
     put(join(plan, "NBF-1", "NBF-1-0001-plan-a.md"), "# A\n");
     chmodSync(join(plan, "NBF-1"), 0o000);
   });

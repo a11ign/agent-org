@@ -1,0 +1,12 @@
+A planning run whose plan could not be attached no longer parks for a person at once (A11-492, F4 of `docs/human-waits.md`). At each site, `replanOnce` in `src/ticket-mode/pool-replan-once.ts` copies the plan the run left (plain markdown files only) into the ticket's `previous-plan` folder, closes the planner's workspace, and queues the ticket again as a planning run with no session to resume, whose brief quotes why (`planRefused`): the tracker's refusal or an attach out of tries (`attachFailed` in `src/ticket-mode/pool-settle.ts`), a planner that wrote no plan, a refusal the planner cannot fix, a fixable refusal past the send-back cap, and a planner that could not be prompted (`settleRefusedPlan`). A batch member that wrote nothing, left a folder or file that is not plain, or whose plan the board or the tracker refused gets its own fresh planning run (`attachBatch`), and so does each member left when a batch's attach runs out of tries (`giveUpBatch`); a member attached in that pass, or one the pass never reached whose folder holds a question or a stated conflict, is handed to a person as before, since the batch's order was never recorded and a question is a person's. Each ticket takes this once (`fresh-planner` in `Entry.fallbacks`, carried by the board's requeues and cleared by a person's Retry); the second time, the run parks as before. A plan that states a conflict with a person's decision ends `needs-human` naming `contradicts`, with no fresh planner.
+
+Acceptance:
+```bash
+npx rstest run --config scripts/rstest/rstest.config.ts src/ticket-mode/pool-replan-once.test.ts src/ticket-mode/fallback-once.test.ts src/ticket-mode/pool-attach-retry.test.ts src/ticket-mode/pool-plan-send-back.test.ts src/ticket-mode/plan-claims-settle.test.ts src/ticket-mode/plan-ticket-decisions.test.ts src/ticket-mode/pool.test.ts
+npm run typecheck
+npx eslint src/ticket-mode/pool-replan-once.ts src/ticket-mode/pool-replan-once.test.ts src/ticket-mode/pool-settle.ts src/ticket-mode/pool-fresh-agent.ts src/ticket-mode/fallback-once.ts src/ticket-mode/fallback-once.test.ts src/ticket-mode/brief-ticket-text.ts
+test "$(grep -cF '| fixed (A11-492) |' docs/human-waits.md)" = 3
+grep -F '**Fallback in place: A11-492.**' docs/human-waits.md
+```
+
+Mutation: make `replanOnce` return `false` at once. The single-ticket A11-492 cases in `pool-replan-once.test.ts` then fail: each run parks for a person on the first refusal.

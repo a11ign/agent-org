@@ -83,11 +83,12 @@ test("A11-250: a plan with no Ticket decisions section for a ticket that has Dec
   assert.deepEqual(refused.attached, []);
 });
 
-test("A11-250: a plan that states a conflict with a decision is refused with the conflict as the question, and nothing is attached", async () => {
+test("A11-250, A11-492: a plan that states a conflict with a decision is refused with the conflict as the question, naming the contradicts item, and nothing is attached", async () => {
   const refused = await settledPlan(DECIDED, plan("- Conflicts: the round cap: the chairman said keep the wording, and step 2 rewords it."));
   assert.equal(refused.outcome?.kind, "needs-human");
   assert.deepEqual(refused.prompts, [], "a conflict with a person's decision is not sent back to the planner (A11-484)");
-  assert.match(refused.reason, /^the plan does not follow the ticket's Decisions: the plan conflicts with a decision of the ticket: - Conflicts: the round cap: the chairman said keep the wording, and step 2 rewords it\./);
+  assert.equal(refused.outcome?.kind === "needs-human" ? refused.outcome.escalation : "none", "contradicts", "the card names the item of the escalation list (A11-492)");
+  assert.match(refused.reason, /^contradicts a recorded decision — the plan does not follow the ticket's Decisions: the plan conflicts with a decision of the ticket: - Conflicts: the round cap: the chairman said keep the wording, and step 2 rewords it\./);
   assert.deepEqual(refused.attached, []);
 });
 
