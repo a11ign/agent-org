@@ -41,6 +41,7 @@ import { ticketDir } from "./ticket-paths.ts";
 import { missingBehaviour } from "./open-decisions.ts";
 import { statesConflict, ticketDecisionsDefect } from "./plan-ticket-decisions.ts";
 import { closeWorkspaceLater } from "./pool-close.ts";
+import { freshAgentOnce } from "./pool-fresh-agent.ts";
 import { cloneRefusal, mergeWaits, type Order, parseOrder, unknownRepos } from "./batch-order.ts";
 import { CONCLUDED, HANDED_BACK, RESULT_KINDS, pullsOf, type PullHead } from "./board-view/view-types-and-filters.ts";
 import { findTranscript } from "./pool-transcripts.ts";
@@ -175,7 +176,7 @@ const settleStandoffPlanner = (ctx: PoolContext, entry: Entry): Promise<void> =>
 
 /**
  * A planner's round ended `reviewed`: `decide` reads its decision and attaches an amended plan first; the round then ends as any review round does, and `record` writes the decision on the run. A decision that cannot be taken (none written, or an amended plan
- * the board refuses or cannot attach) ends the round for a person with `what` and the reason.
+ * the board refuses or cannot attach) starts the same planner's round once more with a fresh agent (A11-490), and the second time ends the round for a person with `what` and the reason.
  */
 async function settlePlannerOf<Decided>(ctx: PoolContext, entry: Entry, { what, decide, record }: Readonly<{
   what: string; decide: () => Promise<Readonly<{ decided: Decided } | { refused: string }>>; record: (key: string, decided: Decided) => void;
@@ -183,10 +184,18 @@ async function settlePlannerOf<Decided>(ctx: PoolContext, entry: Entry, { what, 
   return whileHolding(ctx, entry, async () => {
     const settled = await decide();
     if (!sameRun(ctx, entry)) return;
-    if ("refused" in settled) return end(ctx, entry, { kind: "needs-human", reason: `${what}: ${settled.refused}` });
+    if ("refused" in settled) return endUndecided(ctx, entry, { what, refused: settled.refused });
     end(ctx, entry, { kind: "reviewed", prs: entry.review ?? [] });
     record(entry.ticket.key, settled.decided);
   });
+}
+
+/**
+ * The planner's round `entry` (`what` names it) left no decision the board can take, for the reason `refused`: the same round starts once more with a fresh agent, told why (A11-490), and the second time it ends for a
+ * person with `what` and the reason. `ctx` is the pool's.
+ */
+function endUndecided(ctx: PoolContext, entry: Entry, { what, refused }: Readonly<{ what: string; refused: string }>): void {
+  if (!freshAgentOnce(ctx, entry, { site: "planner-no-decision", why: `${what} left no usable decision (${refused})` })) end(ctx, entry, { kind: "needs-human", reason: `${what}: ${refused}` });
 }
 
 /**
@@ -1097,6 +1106,17 @@ function roundEndsAt(ctx: PoolContext, entry: Entry, members: readonly Entry[], 
   const id = ctx.claudeSessions.get(entry.workspace);
   const read = id === undefined ? { unreadable: `herdr reported no Claude session for its workspace ${entry.workspace}` } : readTurns(findTranscript(ctx.transcripts, id));
   return roundEndsOf({ members, watched: entry, read, outcomeOf, pulls, ...(id === undefined ? {} : { session: id }), now: ctx.now() });
+}
+
+/**
+ * Record the round of the running `entry`, whose agent the board is replacing with a fresh one (A11-490), as any round's end is recorded: its turns go in the outcome log, and the run carries the round, so the fresh
+ * agent's round counts only its own turns. `ctx` is the pool's. Called before the run is queued again, while herdr's session of its workspace is still known.
+ */
+export function recordReplacedRound(ctx: PoolContext, entry: Entry): void {
+  const key = entry.ticket.key;
+  const ends = roundEndsAt(ctx, entry, [entry], () => "replaced");
+  update(ctx, (queue) => replace(reportedUnread(queue, ends, key, ctx.now()), key, (each) => ({ ...each, ...recordedRound(ends, key) })));
+  appendOutcomes(ctx, ends);
 }
 
 /** The run of `key` with this round added, for the queue: its tokens and its outcome record so far (A11-430). Nothing when the round recorded nothing. PURE. */

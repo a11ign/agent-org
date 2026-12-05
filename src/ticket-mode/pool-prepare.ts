@@ -38,6 +38,7 @@ import { pluginCopiesOf } from "./pool-pin.ts";
 import { recordPluginCopy } from "./queue/queue-pins.ts";
 import { resumesStoppedSession } from "./queue/queue-blocker-wait.ts";
 import { lostBeforeThisStart } from "./queue/queue-readopt.ts";
+import { feedbackAfterReplaced, replacedThisStart } from "./fallback-once.ts";
 import { type FindingsGiven } from "./blocker-findings-check.ts";
 import { CLAIMS_GIVEN_FILE, CLAIMS_RETRIED_FILE, type HeldClaim } from "./path-claims.ts";
 import { SENT_BACK_FILE } from "./pool-plan-send-back.ts";
@@ -65,7 +66,7 @@ export function talkSession(ctx: PoolContext, entry: Entry): string | undefined 
 /**
  * The ticket's folder, its brief, its copy of this machine's refusals and its settings file. The folder sits among the person's repositories
  * (under `worktreeRoot`), so the worker starts with the workspace's own `CLAUDE.md` around it, and it is no repository itself: the worker makes
- * its worktrees inside it with `ticket:worktree` once it has decided where the work lands. Throws, with the reason, when any of it cannot be made, and before making any of it when a plugin the worker needs would not load in that folder.
+ * its worktrees inside it with `ticket:worktree` once it has decided where the work lands. A fresh agent the board put in place of a stuck one (A11-490) resumes no session, not the run's nor the folder's last one, and its brief or its planner's feedback says why. Throws, with the reason, when any of it cannot be made, and before making any of it when a plugin the worker needs would not load in that folder.
  */
 export async function prepare(ctx: PoolContext, entry: Entry): Promise<{ folder: string; dir: string; resume?: string }> {
   const { hook, settings, source, store } = ctx;
@@ -82,6 +83,7 @@ export async function prepare(ctx: PoolContext, entry: Entry): Promise<{ folder:
   const parent = await parentOf(ctx, ticket, dir);
   const notes = notesFile(settings.brief, "tickets.brief");
   const connectors = settings.connectors;
+  const replaced = replacedThisStart(entry);
   // A run the board stopped resumes its own Claude session, whatever kind of run it was: on the new version after an update (A11-169), or once the tickets its worker waited on are done (A11-272).
   let resume: string | undefined = resumesStoppedSession(entry) ? sessionToResume(ctx, entry) : undefined;
   if (entry.cycleRound !== undefined) {
@@ -99,9 +101,9 @@ export async function prepare(ctx: PoolContext, entry: Entry): Promise<{ folder:
     await writeStandoffPlanBrief(ctx, entry, { ticket, folder, dir, read, notes, connectors });
     writeFileSync(join(dir, REVIEW_FILE), `${JSON.stringify(entry.review)}\n`);
   } else if (entry.review !== undefined) {
-    resume = sessionToResume(ctx, entry);
+    resume = replaced === undefined ? sessionToResume(ctx, entry) : undefined;
     writeFileSync(join(dir, BRIEF_FILE), reviewBriefText({ ticket, folder, ticketDir: dir, prs: openPulls(entry), notes, reviewNotes: notesFile(settings.review, "tickets.review"),
-      connectors, resumed: resume !== undefined, feedback: entry.feedback, asked: entry.asked === true, decisions: entry.decisions === true, standoff: entry.standoff?.stage === "worker", conflict: entry.conflict, prReview: settings.prReview, read, previous: entry.briefedAgainst, held: entry.ciHold?.reason ?? entry.ciTold }));
+      connectors, resumed: resume !== undefined, feedback: entry.feedback, asked: entry.asked === true, decisions: entry.decisions === true, standoff: entry.standoff?.stage === "worker", conflict: entry.conflict, prReview: settings.prReview, read, previous: entry.briefedAgainst, held: entry.ciHold?.reason ?? entry.ciTold, replaced }));
     await writeDecisionsMark(ctx, entry, dir, { briefed: entry.briefedAgainst, read });
     writeFileSync(join(dir, REVIEW_FILE), `${JSON.stringify(listedOpenPulls(entry))}\n`);
   } else if (isPlanning(ctx, entry) && settings.planner) {
@@ -109,7 +111,7 @@ export async function prepare(ctx: PoolContext, entry: Entry): Promise<{ folder:
     const replan = entry.previousPlan === undefined ? undefined : { files: entry.previousPlan, ...(entry.ticketChange ? { change: entry.ticketChange } : {}), ...(entry.planRefused === undefined ? {} : { refused: entry.planRefused }), findings: findings.length > 0 };
     const claims = heldClaims(store.get().entries, [entry]);
     writeFileSync(join(dir, BRIEF_FILE), planBriefText({ ticket, ticketDir: dir, planDir, attachments, parent, clones: settings.clones, uncloned: await unclonedNames(ctx), run: settings.planner.run,
-      notes, connectors, read, comments: await readTicketComments(source, ticket.key), blockers: entry.blockers, findings, closed, claims, ...(replan ? { replan } : {}), lessons: lessonsFor(ctx, [repoOf(entry)]) }));
+      notes, connectors, read, comments: await readTicketComments(source, ticket.key), blockers: entry.blockers, findings, closed, claims, ...(replan ? { replan } : {}), replaced, lessons: lessonsFor(ctx, [repoOf(entry)]) }));
     writeClaimsGiven(dir, claims);
     const urls = findings.map(({ url }) => url);
     writeFindingsGiven(dir, [{ key: ticket.key, planDir, urls }]);
@@ -122,7 +124,7 @@ export async function prepare(ctx: PoolContext, entry: Entry): Promise<{ folder:
     writeFileSync(join(dir, BRIEF_FILE), briefText({ ticket, folder, ticketDir: dir, attachments, parent, blockers: entry.blockers,
       stackedOn: stackedOn(entry, store.get().entries), ...(entry.overlapStack === undefined ? {} : { overlapStack: entry.overlapStack }), steps: entry.steps, clones: settings.clones, worktreeCommand, prOpenCommand, repo: repoOf(entry),
       notes, connectors, planned: entry.planned === true, drafts: settings.drafts, designTools: settings.designTools, capture: settings.capture, prReview: settings.prReview, keywords: source.keywords ?? DEFAULT_KEYWORDS,
-      read, comments: await readTicketComments(source, ticket.key), findings, closed, numberedSteps: startedSteps(store.get().entries, entry), opened: await openedPullsOf(ctx, entry), held: entry.ciHold?.reason ?? entry.ciTold, lost: lostBeforeThisStart(entry), ...localReviewCommand,
+      read, comments: await readTicketComments(source, ticket.key), findings, closed, numberedSteps: startedSteps(store.get().entries, entry), opened: await openedPullsOf(ctx, entry), held: entry.ciHold?.reason ?? entry.ciTold, lost: lostBeforeThisStart(entry), replaced, ...localReviewCommand,
       lessons: lessonsFor(ctx, [repoOf(entry), ...entry.repos]) }));
   }
   update(ctx, (queue) => recordBriefed(queue, [ticket.key], read));
@@ -230,7 +232,7 @@ export const isStandoffPlanner = (entry: Entry): boolean => entry.standoff?.stag
 async function writeStandoffPlanBrief(ctx: PoolContext, entry: Entry, { ticket, folder, dir, read, notes, connectors }: Readonly<{ ticket: Ticket; folder: string; dir: string; read: TicketRead; notes: string | undefined; connectors: readonly string[] }>): Promise<void> {
   await planDownloadedAgain(ctx, ticket, "stand-off");
   const pathsDir = join(dir, "paths");
-  writeFileSync(join(dir, BRIEF_FILE), standoffPlanBriefText({ ticket, folder, ticketDir: dir, planDir: emptyPlanDir(dir), pathsDir, planNames: planNamesIn(ctx, pathsDir), prs: entry.review ?? [], feedback: entry.feedback ?? "", notes, connectors, read }));
+  writeFileSync(join(dir, BRIEF_FILE), standoffPlanBriefText({ ticket, folder, ticketDir: dir, planDir: emptyPlanDir(dir), pathsDir, planNames: planNamesIn(ctx, pathsDir), prs: entry.review ?? [], feedback: feedbackAfterReplaced(entry, entry.feedback ?? ""), notes, connectors, read }));
 }
 
 /** The plan files the board last downloaded, by name: the plain files that match the machine's plan pattern. None when this machine names no plan or none is there. */
@@ -257,7 +259,7 @@ async function writeCapPlanBrief(ctx: PoolContext, entry: Entry, { ticket, folde
   const pathsDir = join(dir, "paths");
   const rounds = logOf(ctx.store.get(), ticket.key).flatMap((event) => (event.kind === "round" ? [`${event.cause}${event.reason === null ? "" : `: ${event.reason}`}`] : []));
   const blockers = (entry.blockers ?? []).filter(({ state }) => !waitEndsIn(state)).map(({ key, state }) => `${key} (${state})`);
-  writeFileSync(join(dir, BRIEF_FILE), capPlanBriefText({ ticket, folder, ticketDir: dir, planDir: emptyPlanDir(dir), pathsDir, planNames: planNamesIn(ctx, pathsDir), prs: entry.review ?? [], feedback: entry.capRound?.latest ?? entry.feedback ?? "", facts: { rounds, blockers, asked: entry.capPlans ?? 1 }, notes, connectors, read }));
+  writeFileSync(join(dir, BRIEF_FILE), capPlanBriefText({ ticket, folder, ticketDir: dir, planDir: emptyPlanDir(dir), pathsDir, planNames: planNamesIn(ctx, pathsDir), prs: entry.review ?? [], feedback: feedbackAfterReplaced(entry, entry.capRound?.latest ?? entry.feedback ?? ""), facts: { rounds, blockers, asked: entry.capPlans ?? 1 }, notes, connectors, read }));
 }
 
 /**

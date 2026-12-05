@@ -24,6 +24,7 @@ import { type PoolContext } from "./pool-context.ts";
 import { type RunPlace } from "./pool-paths.ts";
 import { log, runMembers, runPlace, updateEach } from "./pool-state.ts";
 import { end } from "./pool-settle.ts";
+import { freshAgentOnce } from "./pool-fresh-agent.ts";
 import { outcomeWritten, parseOutcome } from "./pool-outcome.ts";
 import { untoldDecline } from "./pool-decline.ts";
 import { OUTCOME_FILE } from "./worker-files.ts";
@@ -329,7 +330,7 @@ const spentResume = (resume: ResumeNote | undefined): resume is ResumeNote => re
 
 /**
  * The idle watch of one running run, on the status this pass read: its idle clock starts when it is first seen idle with no outcome but a `working` note, and stops when it works. Idle for {@link IDLE_RESUME_MS}, it is
- * resumed once; idle as long again after the board's resume, with no outcome written since, it ends `needs-human`, its pane kept. A resume is spent by a newer outcome file, or by the run working on for
+ * resumed once; idle as long again after the board's resume, with no outcome written since, its agent is replaced by a fresh one once ({@link freshAgentOnce}, A11-490), and after that it ends `needs-human`, its pane kept. A resume is spent by a newer outcome file, or by the run working on for
  * {@link IDLE_RESUME_MS} after it, so a run that went on is resumed again the next time it sits idle. A resume herdr refused is not one: it is tried again, at most once a minute. A run on a declared wait inside its
  * `until`, or one the board already woke for its wait, with background work running, or with a safety prompt's decline it was not yet told of, is not idle.
  */
@@ -355,6 +356,7 @@ export async function watchIdle(ctx: PoolContext, entry: Entry, seen: string): P
   // The pane was read without holding the loop (A11-282): the run may have ended or been stopped while herdr answered.
   if (!stillResumable(ctx, current)) return;
   if (!spent) return resumeOrReseat(ctx, current, place, { at: now, after: "idle", idleSince: since });
+  if (freshAgentOnce(ctx, current, { site: "idle-after-resume", why: "it sat idle at a prompt after the board's resume prompt" })) return;
   end(ctx, current, { kind: "needs-human", reason: escalationReason(undefined, `idle at a prompt since ${utcClock(since)}; the board's resume prompt at ${utcClock(resume.at)} did not start it`) });
 }
 

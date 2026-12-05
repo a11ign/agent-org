@@ -89,8 +89,9 @@ test("A11-290: the planner AMENDS the decision: the amended plan is attached, th
   await settled();
 });
 
-test("A11-290: a planner round that decides nothing, or whose amended plan the board refuses, is handed to a person with the reason, never lost", async () => {
+test("A11-290: a planner round that decides nothing, or whose amended plan the board refuses, once its fresh planner is spent, is handed to a person with the reason, never lost", async () => {
   const none = await plannerRound();
+  none.fixture.store.set({ ...none.fixture.store.get(), entries: none.fixture.store.get().entries.map((entry) => ({ ...entry, fallbacks: ["planner-no-decision"] })) });
   // The clock is a stand-in far older than the file it is compared with: a run that ended after the file was written must not read it again as the outcome written after it ended, however many passes run (A11-282).
   clock.ms = Date.now() + MINUTE;
   writeFileSync(join(none.dir, "outcome.json"), JSON.stringify({ kind: "reviewed" }));
@@ -101,6 +102,7 @@ test("A11-290: a planner round that decides nothing, or whose amended plan the b
   const outcome = none.entry().outcome;
   assert.match(outcome?.kind === "needs-human" ? outcome.reason : "", /the planner's round for a stand-off: the planner's round wrote no standoff-decision\.json/);
   const empty = await plannerRound();
+  empty.fixture.store.set({ ...empty.fixture.store.get(), entries: empty.fixture.store.get().entries.map((entry) => ({ ...entry, fallbacks: ["planner-no-decision"] })) });
   await empty.decide("amended");
   assert.equal(empty.entry().outcome?.kind, "needs-human", "an amended decision with no plan files is refused by the board's plan check");
   assert.deepEqual(empty.attached, []);

@@ -5,13 +5,14 @@
 // the run, which read running and working. The feedback watch (`watchFeedback`) reads the pull requests of FINISHED runs, so a run that had not finished had none. Two things are added here.
 //   1. The pull requests a run opened while it ran, which the hook records (`opened-record.ts`), are kept on the run (`Entry.opened`) and so are its pull requests, whatever its outcome lists.
 //   2. A run whose worker sits idle on a `working` note has the pull requests it waits on (`waitingOn` a pull request) and those it opened read as a run's own are, once a minute: a review asking for changes at the head, a red required check
-//      or a conflict is told to the worker at once with one prompt, for each head, and not at its `until`. A changes-requested review that stands for an hour with the worker idle ends the run `needs-human`, naming why, so it reads Needs you.
+//      or a conflict is told to the worker at once with one prompt, for each head, and not at its `until`. A changes-requested review that stands for an hour with the worker idle first gets the run one fresh agent, told of it (A11-490); the second time, it ends the run `needs-human`, naming why, so it reads Needs you.
 import { readOpenedRecord } from "./opened-record.ts";
 import { type PoolContext } from "./pool-context.ts";
 import { readFeedbackOf } from "./read-feedback.ts";
 import { log, messageOf, runMembers, runPlace, sameRun, updateEach } from "./pool-state.ts";
 import { sendToAgentAsync, utcClock } from "./pool-resume.ts";
 import { end } from "./pool-settle.ts";
+import { freshAgentOnce } from "./pool-fresh-agent.ts";
 import { escalationReason } from "./escalation.ts";
 import { pullLabel } from "./board-view/pull-label.ts";
 import { openPulls } from "./board-view/view-types-and-filters.ts";
@@ -57,7 +58,7 @@ const idleOnWorkingNote = (entry: Entry, seen: string): boolean => entry.phase =
 
 /**
  * Watch the pull requests an idle run waits on or opened (A11-358). Called for a running run on each pass that finds its agent idle or done with a `working` note; at most one read a minute. The worker is told, with one prompt for all of them, of every
- * pull request that has trouble at a head it has not been told of; a prompt herdr refuses is offered again on the next read. A review asking for changes that has stood for {@link WAITED_BLOCK_MINUTES} minutes ends the run `needs-human`, naming
+ * pull request that has trouble at a head it has not been told of; a prompt herdr refuses is offered again on the next read. A review asking for changes that has stood for {@link WAITED_BLOCK_MINUTES} minutes gets the run one fresh agent (A11-490), and after that ends the run `needs-human`, naming
  * the pull request and what was done, so it reads Needs you. A pull request that is clear of its trouble drops its record.
  */
 export function watchWaitedPulls(ctx: PoolContext, entry: Entry, seen: string): void {
@@ -96,7 +97,8 @@ async function readAndTell(ctx: PoolContext, started: Entry): Promise<void> {
   const block = standingBlock(troubles, fed, now());
   // The prompt was asked of herdr without holding the loop, so the run may have been stopped, ended or started again while it answered: only the run that was read is ended, and only while it is running.
   const current = ctx.store.get().entries.find((each) => each.ticket.key === entry.ticket.key);
-  if (block !== null && current !== undefined && sameRun(ctx, entry)) end(ctx, current, { kind: "needs-human", reason: escalationReason(undefined, block) });
+  if (block === null || current === undefined || !sameRun(ctx, entry)) return;
+  if (!freshAgentOnce(ctx, current, { site: "standing-block", why: block })) end(ctx, current, { kind: "needs-human", reason: escalationReason(undefined, block) });
 }
 
 /** Tell the worker, with one prompt, of the pull requests in `fresh`, and say so in the log. Returns herdr's refusal, or null when it took the prompt or there was nothing to tell. */

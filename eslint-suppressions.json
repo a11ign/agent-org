@@ -23685,6 +23685,11 @@
       "count": 2
     }
   },
+  "src/ticket-mode/fallback-once.test.ts": {
+    "clean-code-book/ai-no-inline-comments": {
+      "count": 1
+    }
+  },
   "src/ticket-mode/fault-injection/command.ts": {
     "clean-code-book/ai-no-inline-comments": {
       "count": 5
@@ -26005,6 +26010,11 @@
       "count": 1
     },
     "max-lines-per-function": {
+      "count": 1
+    }
+  },
+  "src/ticket-mode/pool-fresh-agent.test.ts": {
+    "clean-code-book/ai-no-inline-comments": {
       "count": 1
     }
   },
