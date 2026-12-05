@@ -23,7 +23,7 @@ import { fileURLToPath } from "node:url";
 const HOST_FILE = join(homedir(), "repos", "a11y-witness", ".agent-org", "host.json");
 if (!process.env.AGENT_ORG_HOST && existsSync(HOST_FILE)) process.env.AGENT_ORG_HOST = HOST_FILE;
 
-const { clearKeyboardOf, createForwarder, tellingWhenUndelivered, main, verifyingReaders, EXIT, USAGE } = await import("./listen.ts");
+const { clearKeyboardOf, createForwarder, tellingWhenUndelivered, retryUndeliveredNotices, startNoticeRetries, NOTICE_MAX_TRIES, main, verifyingReaders, EXIT, USAGE } = await import("./listen.ts");
 const { createConverse, notReached } = await import("./converse.ts");
 const { createInbound } = await import("./inbound.ts");
 const { createLedger, readLedgerLines } = await import("./ledger.ts");
@@ -173,6 +173,123 @@ describe("a queue that cannot load is told, not dropped (done-when 2)", () => {
     const forward = tellingWhenUndelivered({ ledger, send: async () => { throw new Error("telegram is down"); }, converse: unqueueable });
     await assert.rejects(forward(accepted), (error) => /could not be told/.test(/** @type {Error} */ (error).message) && /telegram is down/.test(String(/** @type {Error} */ (error).cause)));
     assert.equal(readLedgerLines(ledger.path).find((entry) => entry.origin === "converse")?.verdict, "refused");
+  });
+});
+
+const NOTICE_HOUR = 60 * 60_000;
+const NOTICE_START = Date.parse("2026-12-05T10:00:00Z");
+const queueWillNotLoad = async () => { throw new Error("the queue would not load"); };
+
+/** A ledger on a clock the test moves, holding the `refused` line `tellingWhenUndelivered` writes when the notice cannot be sent either (A11-502). */
+async function refusedUnsent() {
+  nextDir += 1;
+  let at = NOTICE_START;
+  const ledger = createLedger({ path: join(scratch, `notice-${nextDir}.jsonl`), now: () => at });
+  const inbound = createInbound({ ledger, chairman: CHAIRMAN });
+  const accepted = mint(inbound, messageUpdate(40, "hello"));
+  await assert.rejects(tellingWhenUndelivered({ ledger, send: async () => { throw new Error("telegram is down"); }, converse: queueWillNotLoad })(accepted), /could not be told/);
+  return { ledger, accepted, advance: (ms: number) => { at += ms; }, now: () => at, notices: () => readLedgerLines(ledger.path).filter((line) => line.origin === "converse-notice") };
+}
+
+/** A send that fails `failures` times, then answers; `sent` holds what it was asked to send. */
+function flakySend(failures: number) {
+  const sent: { text: string; replyTo?: string; }[] = [];
+  let left = failures;
+  const send = async (message: { text: string; replyTo?: string; }) => {
+    sent.push(message);
+    if (left > 0) { left -= 1; throw new Error("telegram is down"); }
+    return { messageRef: String(800 + sent.length) };
+  };
+  return { send, sent };
+}
+
+describe("A11-502: a notice that could not be sent is sent again", () => {
+  test("A11-502: a notice that could not be sent is sent again on the next tick, and recorded once it is", async () => {
+    const world = await refusedUnsent();
+    const { send, sent } = flakySend(0);
+    world.advance(60_000);
+    await retryUndeliveredNotices({ ledger: world.ledger, send, now: world.now, log: () => {} });
+    assert.deepEqual(sent, [{ text: notReached(), replyTo: String(world.accepted.messageId) }], "the notice, as a reply to the chairman's message");
+    assert.deepEqual(world.notices().map(({ updateId, ackRef, attempt }) => ({ updateId, ackRef, attempt })), [{ updateId: world.accepted.updateId, ackRef: "801", attempt: 1 }]);
+    world.advance(60_000);
+    await retryUndeliveredNotices({ ledger: world.ledger, send, now: world.now, log: () => {} });
+    assert.equal(sent.length, 1, "a notice that was sent is not sent again");
+  });
+
+  test("A11-502: a notice is tried at most three times, and a ledger line over a day old is not retried", async () => {
+    const world = await refusedUnsent();
+    const { send, sent } = flakySend(Number.POSITIVE_INFINITY);
+    const logged: string[] = [];
+    for (let tick = 0; tick < NOTICE_MAX_TRIES + 2; tick += 1) {
+      world.advance(60_000);
+      await retryUndeliveredNotices({ ledger: world.ledger, send, now: world.now, log: (line) => logged.push(line) });
+    }
+    assert.equal(sent.length, NOTICE_MAX_TRIES, "three tries, then none");
+    assert.deepEqual(world.notices().map((line) => line.attempt), [1, 2, 3]);
+    assert.ok(world.notices().every((line) => line.ackRef === null && /telegram is down/.test(String(line.error))));
+    assert.deepEqual(logged, [`messaging:listen: the chairman's message ${world.accepted.updateId} was not delivered and could not be acknowledged after 3 tries`], "said once, after the third");
+
+    const stale = await refusedUnsent();
+    const late = flakySend(0);
+    stale.advance(24 * NOTICE_HOUR + 60_000);
+    await retryUndeliveredNotices({ ledger: stale.ledger, send: late.send, now: stale.now, log: () => {} });
+    assert.deepEqual(late.sent, [], "a refusal over a day old is not replayed");
+    stale.advance(-2 * 60_000);
+    await retryUndeliveredNotices({ ledger: stale.ledger, send: late.send, now: stale.now, log: () => {} });
+    assert.equal(late.sent.length, 1, "POSITIVE CONTROL: the same line inside the day is retried");
+  });
+
+  test("A11-502: a refused message whose notice was sent at the time is not sent again", async () => {
+    const { ledger, inbound } = core();
+    const told = createFakeProvider();
+    await assert.rejects(tellingWhenUndelivered({ ledger, send: (message) => told.send(message), converse: queueWillNotLoad })(mint(inbound, messageUpdate(41, "hello"))), /queue could not be reached/);
+    const { send, sent } = flakySend(0);
+    await retryUndeliveredNotices({ ledger, send, now: () => 1_700_000_060_000, log: () => {} });
+    assert.deepEqual(sent, []);
+    assert.equal(told.sent.length, 1, "POSITIVE CONTROL: the notice was sent at the time");
+  });
+
+  test("A11-502: converse's own refused line, whose ackRef is its \"Got it\" and not the notice, is not sent a notice again", async () => {
+    const world = await refusedUnsent();
+    world.ledger.append({ direction: "in", origin: "converse", updateId: 77, messageRef: "977", verdict: "refused", delivery: null, refusals: ["full", "full"], ackRef: null, error: "telegram is down" });
+    const { send, sent } = flakySend(0);
+    await retryUndeliveredNotices({ ledger: world.ledger, send, now: world.now, log: () => {} });
+    assert.deepEqual(sent.map((message) => message.replyTo), [String(world.accepted.messageId)], "only tellingWhenUndelivered's line is retried; converse.ts sends its own notice apart from its ackRef");
+  });
+});
+
+describe("A11-502: the listener retries on a timer", () => {
+  test("A11-502: the listener runs the retry at start and on its timer, and stops it when told to", async () => {
+    const world = await refusedUnsent();
+    const { send, sent } = flakySend(Number.POSITIVE_INFINITY);
+    const controller = new AbortController();
+    const stop = startNoticeRetries({ ledger: world.ledger, send, now: world.now, log: () => {}, signal: controller.signal, every: 5 });
+    // Bounded wait on the condition, not a fixed sleep: a loaded runner fires the timer later, never less often in the end.
+    for (let waited = 0; sent.length < NOTICE_MAX_TRIES && waited < 400; waited += 1) await new Promise((resolve) => { setTimeout(resolve, 5); });
+    controller.abort();
+    const atStop = sent.length;
+    assert.equal(atStop, NOTICE_MAX_TRIES, "the first pass at start and the timer's after it, up to the bound");
+    await new Promise((resolve) => { setTimeout(resolve, 30); });
+    assert.equal(sent.length, atStop);
+    await stop();
+    assert.match(SOURCE, /startNoticeRetries\(\{ ledger, send, now, log: err, signal: stopping \}\)/, "the listener starts the retry beside its poll");
+    assert.match(SOURCE, /await stopRetries\(\);\n\s*lock\.release\(\);/, "the listener waits for a pass under way before it releases its lock");
+  });
+
+  test("A11-502: stopping waits for a pass already under way, so its line is written before the stop returns", async () => {
+    const world = await refusedUnsent();
+    let release = () => {};
+    const slow = async () => { await new Promise<void>((resolve) => { release = resolve; }); return { messageRef: "900" }; };
+    const controller = new AbortController();
+    const stop = startNoticeRetries({ ledger: world.ledger, send: slow, now: world.now, log: () => {}, signal: controller.signal, every: 60_000 });
+    controller.abort();
+    let stopped = false;
+    const stopping = stop().then(() => { stopped = true; });
+    await new Promise((resolve) => { setTimeout(resolve, 10); });
+    assert.equal(stopped, false, "the stop waits while the send is under way");
+    release();
+    await stopping;
+    assert.deepEqual(world.notices().map((line) => line.ackRef), ["900"], "the line is on the ledger when the stop returns");
   });
 });
 

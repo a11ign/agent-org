@@ -976,6 +976,7 @@ export function sendsOfLogs(texts: string[]): Send[] {
 
 /** The UTC hour of a time, as the ledger's rollup writes it (`2026-10-08T13`). */
 export const hourOf = (ms: number) => new Date(ms).toISOString().slice(0, HOUR_CHARS);
+const MS_PER_HOUR_OF = 60 * 60 * 1000;
 
 /**
  * The hours the ledger's own count does NOT show the store short of, per ACCOUNT: for each account with a call in the hour, in the store or in the ledger, the ledger has a count for it (the
@@ -987,7 +988,16 @@ export const hourOf = (ms: number) => new Date(ms).toISOString().slice(0, HOUR_C
  */
 export function countedHours({ ledgerCalls, events }: { ledgerCalls: Map<string, number>; events: TraceEvent[]; }): Set<string> {
   const stored: Map<string, number> = new Map();
-  for (const event of events) if (event.kind === "gh_call") stored.set(`${hourOf(event.at)}\t${event.account}`, (stored.get(`${hourOf(event.at)}\t${event.account}`) ?? 0) + 1);
+  // One `hourOf` per distinct hour, not two per call: four million calls made it 22 s of every ingest run (A11-514).
+  const hourNames: Map<number, string> = new Map();
+  for (const event of events) {
+    if (event.kind !== "gh_call") continue;
+    const bucket = Math.floor(event.at / MS_PER_HOUR_OF);
+    let hour = hourNames.get(bucket);
+    if (hour === undefined) hourNames.set(bucket, (hour = hourOf(event.at)));
+    const key = `${hour}\t${event.account}`;
+    stored.set(key, (stored.get(key) ?? 0) + 1);
+  }
   const hours = new Set([...ledgerCalls.keys(), ...stored.keys()].map((key) => key.split("\t")[0]));
   const short = new Set([...stored].filter(([key, calls]) => calls > 0 && !ledgerCalls.has(key)).map(([key]) => key.split("\t")[0]));
   for (const [key, calls] of ledgerCalls) if ((stored.get(key) ?? 0) < calls) short.add(key.split("\t")[0]);

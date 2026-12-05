@@ -1,51 +1,38 @@
-// THE REAL READS FOR THE STALL AND INCIDENT SOURCES (a11ign/a11ign#3008, row 5b of 13; design #2899). `stall.ts` and `incidents.ts` take every read
+// THE REAL READS FOR THE INCIDENT SOURCES (a11ign/a11ign#3008, row 5b of 13; design #2899). `incidents.ts` takes every read
 // INJECTED and say so; this file is what the host injects. The readers below, each returning what its source's own typedef names, and each a
 // read that THROWS on failure: the source turns the throw into `cannot-ask`, never into "all clear" and never into an event.
 //
-//   readLastMerge   the newest merge into `main`, from GitHub                           -> stall:no-merge
 //   readTrunkRuns   the runs of `trunk.yml` on `main`                                    -> incident:trunk-red
 //   readCiRuns      recent completed runs of every workflow, with their annotations      -> incident:ci-permission
 //   readGateUnit    the work-tick unit's failed state, and when its last run ended       -> incident:gate-crash
 //   readFleetState  the state file `fleet-watch` writes, and when it was written         -> incident:fleet-down
 //   readFleetDrift  control's hourly drift record, as `fleet-watch` mirrors it            -> incident:fleet-drift
 //
-// AND TWO MORE FOR THE LIAISON'S CHECKED FACTS (a11ign/a11ign#3420), which `placeholders.ts` calls rather than a source:
+// AND THREE MORE FOR THE LIAISON'S CHECKED FACTS (a11ign/a11ign#3420), which `placeholders.ts` calls rather than a source:
 //   readFleetRoster who `fleet-watch` last saw answer, and who it did not                 -> {{fleet.workers-up}}, {{fleet.workers-down}}
 //   readLastTick    when the gate last COMPLETED a tick, from the same record as above     -> {{gate.last-tick.age}}
-//   readTicks       THIS WATCHER'S OWN SAMPLES, newest first                             -> stall:all-idle
-//   readFixRow      the open row that holds the fix for an event, and the org's newest word on it -> the `Being done` line of every incident and stall
-//   readEpisodeStart when the chairman was told of the open episode, from the ledger     -> the `Lasted` line of every cleared incident and stall
+//   readLastMerge   the newest merge into `main`, from GitHub                           -> the `lastMerge` placeholder
+//   readFixRow      the open row that holds the fix for an event, and the org's newest word on it -> the `Being done` line of every incident
+//   readEpisodeStart when the chairman was told of the open episode, from the ledger     -> the `Lasted` line of every cleared incident
 //
-// A LEAF: node's own modules only (and `lib/tick-completion.ts` and `../ledger.ts`, which are the same; `hand-fix-ledger.ts` imports `ORG_LOGINS` from here). Everything that reaches outside the process is a dependency a test replaces (`github.api`, `systemctl`,
-// `readSeats`), and the files it keeps are under a directory the caller names, so a test gives it a temporary one.
+// A LEAF: node's own modules only (and `lib/tick-completion.ts` and `../ledger.ts`, which are the same; `hand-fix-ledger.ts` imports `ORG_LOGINS` from here). Everything that reaches outside the process is a dependency a test replaces (`github.api`,
+// `systemctl`), and the files it keeps are under a directory the caller names, so a test gives it a temporary one.
 //
 // **THE GATE'S LAST COMPLETED TICK IS A RECORD THE TICK WRITES (#3040), NOT THE UNIT'S TIMESTAMP.** `InactiveEnterTimestamp` answers "did the unit run" and a tick
 // that died at import moves it as surely as a good one (2026-10-02: 63 crashed ticks). `work-tick.ts` writes `lib/tick-completion.ts`'s record only when
 // it reaches the end of `main()`; `readGateUnit` takes `lastRecordAt` from it and keeps the unit's timestamp as `lastRunAt`, so the incident can say the ticks
 // are still starting and not finishing. `failed` is the unit's `ActiveState`.
 //
-// **`readTicks` NEEDS A HISTORY AND NO SOURCE HOLDS ONE**, so each run appends a SAMPLE (`takeSample`) to a bounded file (a week): the time, every seat's
-// state, and the rows waiting. One sample alone never makes `stall:all-idle` (it fires only after a streak of `allIdleAfterMs`), which is why
-// the sample is a file and not the last tick. The period is the timer's: it must stay shorter than `allIdleAfterMs`, and a run that missed
-// one leaves a gap `maxTickAgeMs` then reports as `cannot-ask`.
-//
 // WAITING ROWS ARE `ready` ROWS WITH NO HOLD ON THEM: the label the gate itself reads, less the labels that mean "do not start this" (`blocked`,
 // `hold*`, `answer:*`). It is an approximation of the gate's own order list, which this file may not call: a row held by a `Not-before` date
-// still counts, and a pull request awaiting a reviewer does not. Row 13's first week reads how many `stall:all-idle` events that produced.
+// still counts, and a pull request awaiting a reviewer does not. `placeholders.ts` counts them.
 
-import { appendFileSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 import { readCompletion } from "../../lib/tick-completion.ts";
 import { readLedgerLines } from "../ledger.ts";
 
-/**
- * Kept: a week at the timer's five minutes. The streak the stall source needs is ten minutes, so the rest is for the READING: row 13 counts how many
- * `stall:no-merge` events fired while the queue was empty, and the queue at each moment is on the sample, not anywhere else.
- */
-export const SAMPLE_LIMIT = 2016;
-/** The file is appended to and compacted only this far past the limit, so a run rewrites it about once a day rather than every five minutes. */
-const COMPACT_SLACK = 288;
 const MERGED_PULLS_WINDOW = 30;
 const TRUNK_RUNS_WINDOW = 20;
 const CI_RUNS_WINDOW = 20;
@@ -59,10 +46,9 @@ const NOT_WAITING = /^(blocked|hold(:.*)?|answer:.*)$/;
 const POLL_SLACK_MS = 2 * MS_PER_MINUTE;
 /** `fleet-watch` runs hourly (`OnCalendar=*:47`): two missed firings and a margin is what a stopped watcher looks like (`watch.ts`'s `FLEET_STATE_MAX_AGE_MS`, the same figure). */
 export const FLEET_READING_MAX_AGE_MS = 130 * MS_PER_MINUTE;
-/** The events a fix row can be named for: the keys `incidents.ts` and `stall.ts` emit, and the only ones whose message carries a `Doing` line. */
-const FIX_ROW_KEY = /^(incident|stall):[a-z][a-z-]*$/;
-const SAMPLES_FILE = "samples.jsonl";
-/** The delivery ledger beside the samples (`defaultLedgerPath`'s own file name, in the directory `watch.ts` passes as `stateDir`). */
+/** The events a fix row can be named for: the keys `incidents.ts` emits, and the only ones whose message carries a `Doing` line. */
+const FIX_ROW_KEY = /^incident:[a-z][a-z-]*$/;
+/** The delivery ledger in the state directory (`defaultLedgerPath`'s own file name, in the directory `watch.ts` passes as `stateDir`). */
 const LEDGER_FILE = "ledger.jsonl";
 const ANNOTATIONS_FILE = "ci-annotations.json";
 export const SYSTEMD_PROPERTIES = "ActiveState,StateChangeTimestamp,InactiveEnterTimestamp";
@@ -344,7 +330,7 @@ async function newestOrgComment({ github, repo, number, count }: Repo & { number
 }
 
 /**
- * The open row that holds the fix for one incident or stall, and what the org last said on it: **a row labelled `incident` whose body carries an
+ * The open row that holds the fix for one incident, and what the org last said on it: **a row labelled `incident` whose body carries an
  * `Incident: <key>` line** (`Incident: incident:trunk-red`), the shape the chairman's row 3419 names. The listing filters on the label and returns bodies, so
  * the key is matched here and no search call is made. What is being done is the newest comment from an ORG account (`ORG_LOGINS`) on that row: a comment from
  * anyone else is not the org's word.
@@ -352,12 +338,12 @@ async function newestOrgComment({ github, repo, number, count }: Repo & { number
  * **An open pull request carrying the same label and line counts (#3449).** The trunk-red order tells the fixer to open a PULL REQUEST, and the issues listing
  * returns both kinds, so skipping pull requests made the fix invisible exactly while it was open. `holder` is the `session:` label's name when one is on it.
  *
- * Returns `null` ONLY when GitHub answered and no open item names the key; a failed call, or a key that is not an incident or stall key, THROWS, because "could
+ * Returns `null` ONLY when GitHub answered and no open item names the key; a failed call, or a key that is not an incident key, THROWS, because "could
  * not ask" and "nobody has picked it up" are different readings and the message tells the chairman which. Several: the oldest, the one first opened for it. An item
  * with no org comment is `{ number }`.
  */
 export async function readFixRow({ github, repo, key }: Repo & { key: string; }): Promise<(import("./stall.ts").FixRow & { holder?: string; }) | null> {
-  if (!FIX_ROW_KEY.test(key)) throw new TypeError(`readFixRow: ${JSON.stringify(key)} is not an incident or stall key`);
+  if (!FIX_ROW_KEY.test(key)) throw new TypeError(`readFixRow: ${JSON.stringify(key)} is not an incident key`);
   const issues = asArray(await github.api(`repos/${repo}/issues?labels=${INCIDENT_LABEL}&state=open&per_page=100`), "issues");
   const named = incidentLine(key);
   const rows = issues.filter((issue) => Number.isInteger(issue?.number) && named.test(String(issue.body ?? "")));
@@ -395,53 +381,6 @@ export function readEpisodeStart({ ledgerPath, key }: { ledgerPath: string; key:
   return told;
 }
 
-/**
- * Append ONE sample: now, every seat's state, the rows waiting. Either read failing throws and NOTHING is appended: a sample with no seats would read as
- * "every seat idle" for an empty roster. A torn last line (a crash mid-append) costs one sample, and `readTicks` says so.
- */
-export async function takeSample({ github, repo, stateDir, now, readSeats, limit = SAMPLE_LIMIT }: Repo & { stateDir: string; now: () => number; readSeats: () => { label: string; status: string; }[] | null; limit?: number; }): Promise<void> {
-  const seats = readSeats();
-  if (seats === null) throw new Error("herdr could not be asked for the seats, so no sample was taken");
-  const orders = await readWaitingRows({ github, repo });
-  const path = join(stateDir, SAMPLES_FILE);
-  const line = `${JSON.stringify({ at: now(), seats: seats.map(({ label, status }) => ({ session: label, state: status })), orders })}\n`;
-  const held = readSampleLines(path);
-  if (held.length < limit + COMPACT_SLACK) {
-    mkdirSync(stateDir, { recursive: true });
-    appendFileSync(path, line);
-  } else {
-    replaceFile(path, [...held.slice(-(limit - 1)).map((kept) => `${kept}\n`), line].join(""));
-  }
-}
-
-/** Returns the lines of the samples file, oldest first; none when it does not exist yet */
-function readSampleLines(path: string): string[] {
-  try {
-    return readFileSync(path, "utf8").split("\n").filter((line) => line.trim() !== "");
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException)?.code === "ENOENT") return [];
-    throw error;
-  }
-}
-
-/**
- * The newest `limit` samples, NEWEST FIRST, as `stall.ts` reads them. A line that is not JSON is dropped and `log` says how many: it is a torn append or a
- * hand edit, and one bad line must not blind the source for as long as the file holds it.
- */
-export function readTicks({ stateDir, log = () => {}, limit = SAMPLE_LIMIT }: { stateDir: string; log?: (line: string) => void; limit?: number; }): import("./stall.ts").TickRecord[] {
-  const records = [];
-  let unreadable = 0;
-  for (const line of readSampleLines(join(stateDir, SAMPLES_FILE))) {
-    try {
-      records.push(JSON.parse(line));
-    } catch {
-      unreadable += 1;
-    }
-  }
-  if (unreadable > 0) log(`readTicks: ${unreadable} line(s) of ${SAMPLES_FILE} are not JSON and were skipped`);
-  return records.slice(-limit).reverse() as import("./stall.ts").TickRecord[];
-}
-
 /** The failure ledger's text, or `null` when the file does not exist (nothing has been recorded). Any other failure to read it throws: that is not "nothing recorded". */
 function readFailureLedgerText(path: string): string | null {
   try {
@@ -453,12 +392,12 @@ function readFailureLedgerText(path: string): string | null {
 }
 
 /**
- * The readers, bound to one repository, one state directory and one set of outside reads, plus `takeSample`, which the stall source runs first.
+ * The readers, bound to one repository, one state directory and one set of outside reads.
  * `completionPath` is where `work-tick.ts` records a completed tick
  */
-export function createReaders({ github, repo, stateDir, fleetStatePath, unit, now, systemctl, readSeats, log, completionPath, ledgerPath = join(stateDir, LEDGER_FILE), failureLedgerPath, fleetDriftPath }: {
-        github: Github; repo: string; stateDir: string; fleetStatePath: string; fleetDriftPath: string; unit: string | undefined; now: () => number;
-        systemctl: (argv: string[]) => Promise<string>; readSeats: () => { label: string; status: string; }[] | null; log?: (line: string) => void;
+export function createReaders({ github, repo, stateDir, fleetStatePath, unit, systemctl, completionPath, ledgerPath = join(stateDir, LEDGER_FILE), failureLedgerPath, fleetDriftPath }: {
+        github: Github; repo: string; stateDir: string; fleetStatePath: string; fleetDriftPath: string; unit: string | undefined;
+        systemctl: (argv: string[]) => Promise<string>;
         completionPath: string; ledgerPath?: string; failureLedgerPath?: string;
     }) {
   return {
@@ -468,10 +407,8 @@ export function createReaders({ github, repo, stateDir, fleetStatePath, unit, no
     readGateUnit: () => readGateUnit({ unit, systemctl, recordPath: completionPath }),
     readFleetState: () => readFleetState({ path: fleetStatePath }),
     readFleetDrift: () => readFleetDrift({ path: fleetDriftPath }),
-    readTicks: () => readTicks({ stateDir, log }),
     readFixRow: (key: string) => readFixRow({ github, repo, key }),
     readEpisodeStart: (key: string) => readEpisodeStart({ ledgerPath, key }),
-    takeSample: () => takeSample({ github, repo, stateDir, now, readSeats }),
     // #5032: the gate's failure ledger, for the emergency-priority source. Absent when no path is given, so a caller that names none is never read for it.
     ...(failureLedgerPath === undefined ? {} : { readFailureLedger: () => readFailureLedgerText(failureLedgerPath) }),
   };

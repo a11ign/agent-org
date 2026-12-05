@@ -75,7 +75,7 @@ const READ_THROUGH_OWN_FLAG = [
   { name: "messaging.refuseAskingAnnouncements", flag: REFUSE_ASKING_ANNOUNCEMENTS_FLAG, message: "messaging.refuseAskingAnnouncements is switched by the command, which `canaryFlagOn` in watch.ts then reads (agent-org#1222)" },
   { name: "review.rowReviewSkill", flag: ROW_REVIEW_SKILL_FLAG, message: "review.rowReviewSkill is switched by the command, which `rowReviewSkillFlagOn` then reads (agent-org#1268)" },
   { name: "checks.sameHeadRefail", flag: SAME_HEAD_REFAIL_FLAG, message: "checks.sameHeadRefail is switched by the command, which `sameHeadRefailFlagOn` then reads (agent-org#1185)" },
-  { name: "chairman.refusedOnce", flag: CHAIRMAN_REFUSAL_FLAG, message: "chairman.refusedOnce is switched by the command, which `offerHierarchyNow` then reads (agent-org#1456)" },
+  { name: "chairman.refusedOnce", flag: CHAIRMAN_REFUSAL_FLAG, message: "chairman.refusedOnce is switched by the command (agent-org#1456); since A11-499 nothing reads it, and the name stays in the registry until row mode is removed" },
   { name: "prs.ownerlessAsk", flag: OWNERLESS_ASK_FLAG, message: "prs.ownerlessAsk is switched by the command, which `ownerlessAskFlagOn` then reads (agent-org#1648)" },
   { name: "queue.reenqueueInfra", flag: REENQUEUE_INFRA_FLAG, message: "queue.reenqueueInfra is switched by the command, which `requeueEjected` then reads (agent-org#1647)" },
   { name: "gh.refuseFallbackAuthor", flag: REFUSE_AUTHOR_FALLBACK_FLAG, message: "gh.refuseFallbackAuthor is switched by the command, which the wrapper's `author_refusal_on` then reads (agent-org#1666)" },

@@ -42,9 +42,14 @@ const ISO_MINUTE_END = 16;
 /** `<kind>:<repo>#<number>`, as `requestKey` spells it (`sources/requests.ts`); `asks.test.ts` pins the two together, because this leaf may not import it. */
 const ROW_KEY = /^[a-z]+:([^#\s]+)#(\d+)$/;
 const NO_OPEN_ASKS = "No open asks.";
+/**
+ * A11-503: the keys of a kind that is no longer sent. A stall was an ask, and nothing will ever send its clear, so a stall still open on an old ledger is not
+ * folded as an ask: kept, it would sit in the open-asks list for ever.
+ */
+const RETIRED_ASK_KEY = /^stall:/;
 
 export type Message = { ref: string; firstLine: string };
-/** `rowLess` is the reason a kind with no row declared (`stall`), `null` for an ask that belongs to a row. */
+/** `rowLess` is the reason a kind with no row declared (a stall's, on a ledger from before A11-503), `null` for an ask that belongs to a row. */
 export type Ask = {
   askId: string; key: string; row: string | null; rowLess: string | null; state: "open" | "resolved"; outcome: string | null;
   /** In the order sent: the first is the ask's own, the rest are changed briefs. Empty for an ask told only by a digest. */
@@ -61,7 +66,7 @@ type Line = Record<string, any>;
 /** What a key's kind says its audience is: what a line written before `audience` existed is classified by. */
 export type AudienceOf = (key: string) => string | undefined;
 
-/** Returns `repo#number` for a key that names a row, or null: a stall is the whole org's, not one row's */
+/** Returns `repo#number` for a key that names a row, or null: an incident is the whole org's, not one row's */
 export function rowOf(key: string): string | null {
   const match = ROW_KEY.exec(key);
   return match === null ? null : `${match[1]}#${match[2]}`;
@@ -87,6 +92,7 @@ function emptyState(): AsksState {
 }
 
 function isAskLine(line: Line, audienceOf: AudienceOf): boolean {
+  if (RETIRED_ASK_KEY.test(line.key)) return false;
   return (line.audience ?? audienceOf(line.key)) === AUDIENCE.ask;
 }
 

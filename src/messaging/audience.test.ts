@@ -18,9 +18,10 @@ import { EVENT_KINDS } from "./event.ts";
 import { createFakeProvider } from "./fake-provider.ts";
 import { createLedger, readLedgerLines } from "./ledger.ts";
 import { AUDIENCE, ConformanceError, runProviderConformance } from "./provider-contract.ts";
+import { HOST_SOURCES } from "./watch.ts";
 
 const START = Date.parse("2026-10-10T09:00:00Z");
-const EVERY_ASK_KIND = ["request", "stall"];
+const EVERY_ASK_KIND = ["request"];
 
 const scratch = mkdtempSync(join(tmpdir(), "messaging-audience-"));
 after(() => rmSync(scratch, { recursive: true, force: true }));
@@ -43,11 +44,11 @@ function event(kind: string, more: Record<string, unknown> = {}) {
 }
 
 describe("each kind declares its audience, and the plan carries it", () => {
-  test("request and stall are asks; every other kind is an announcement -- and no kind is left undeclared", () => {
+  test("request is the only ask; every other kind is an announcement -- and no kind is left undeclared", () => {
     const declared: Record<string, string | undefined> = Object.fromEntries(Object.entries(DEFAULT_CONFIG.kinds).map(([kind, policy]) => [kind, (policy as { audience?: string }).audience]));
     const asks = Object.keys(declared).filter((kind) => declared[kind] === "ask").sort();
     assert.deepEqual(declared, {
-      request: "ask", incident: "announcement", stall: "ask", summary: "announcement", release: "announcement", milestone: "announcement", watch: "announcement",
+      request: "ask", incident: "announcement", summary: "announcement", release: "announcement", milestone: "announcement", watch: "announcement",
     });
     // The positive control for the line above AND the population check: every kind the event door admits has an entry, so a kind added to
     // EVENT_KINDS without an audience is a red test here and not a refusal found in production.
@@ -62,6 +63,23 @@ describe("each kind declares its audience, and the plan carries it", () => {
     assert.deepEqual(plan("request"), { action: "send", kind: "first", audience: "ask" });
     assert.deepEqual(plan("release"), { action: "send", kind: "first", audience: "announcement" });
     assert.deepEqual(plan("request", true), { action: "none", why: "resolved-before-sent" }, "a plan that sends nothing names no audience");
+  });
+});
+
+describe("A11-503: a stall is not a message kind, and the watch has no stall source", () => {
+  test("EVENT_KINDS has no stall, the core declares no stall audience, and no host source is the stall source", () => {
+    assert.equal(EVENT_KINDS.includes("stall"), false);
+    assert.equal(Object.hasOwn(DEFAULT_CONFIG.kinds, "stall"), false);
+    assert.deepEqual(HOST_SOURCES.map((source) => source.name), ["incidents", "emergency-priority"]);
+  });
+
+  test("a stall event is refused at the event door, so nothing is sent and a release beside it still goes (the positive control)", async () => {
+    const provider = createFakeProvider({ capabilities: { edit: false, pin: false } });
+    const run = messengerOver(provider);
+    const decisions = await run.tick([event("stall", { key: "stall:no-merge" }), event("release")]);
+    assert.deepEqual(decisions.map((decision) => decision.action), ["invalid", "sent"]);
+    assert.deepEqual(provider.sent.map((message) => message.audience), ["announcement"], "only the release reached the chairman");
+    assert.match(run.lines()[0].error, /event\.kind: "stall" is not one of/);
   });
 });
 
@@ -80,11 +98,11 @@ describe("a kind with no audience is refused at send, never defaulted", () => {
 
   test("an audience that is neither ask nor announcement is refused the same way, not passed through", async () => {
     const provider = createFakeProvider({ capabilities: { edit: false, pin: false } });
-    const run = messengerOver(provider, { kinds: { stall: { audience: "everyone" } } });
-    const [decision] = await run.tick([event("stall")]);
+    const run = messengerOver(provider, { kinds: { release: { audience: "everyone" } } });
+    const [decision] = await run.tick([event("release")]);
     assert.equal(decision.action, "invalid");
     assert.deepEqual(provider.sent, []);
-    assert.match(run.lines()[0].error, /kind "stall" declares no audience/);
+    assert.match(run.lines()[0].error, /kind "release" declares no audience/);
   });
 });
 

@@ -127,6 +127,7 @@ export function updateFixture(options: { states?: Partial<Record<ServiceName, Se
     herdr: () => ({ said: [], failed: [], newFailures: 0 }),
     hostInstall: () => ({ said: [], failed: [] }),
     watchdog: () => ({ said: [], failed: [] }),
+    repair: { diagnose: () => Promise.resolve([]), runsLive: () => false },
     out: { log: (line: string) => { said.push(line); }, error: (line: string) => { errors.push(line); } },
     ...over,
   });

@@ -10,12 +10,17 @@
 // account through the `gh` routing wrapper by its workspace id. With neither, `gh` would fall back to a person's stored credentials, so
 // `main` refuses to start rather than spend them.
 //
-// **A SOURCE THAT FAILS IS SKIPPED FOR THE TICK, AND THE OTHERS RUN.** Its events are not partly emitted: a request source that could not
-// read the labelled rows must emit no "resolved" event (see requests.ts), and a summary that could read nothing sends nothing. The
-// failure is logged and the exit code is 1, so the unit shows failed; the next tick starts clean.
+// **A SOURCE THAT FAILS IS SKIPPED FOR THE TICK, AND THE OTHERS RUN.** Its events are not partly emitted: a summary that could read nothing
+// sends nothing. The failure is logged and the exit code is 1, so the unit shows failed; the next tick starts clean.
 //
-// **THE STALL AND INCIDENT SOURCES RUN HERE TOO (a11ign/a11ign#3008)**, over the readers in `sources/readers.ts`: `main` builds them for a real host (GitHub on
-// the core pool through `gh api`, systemd, herdr and the fleet-watch state file) and `runWatch` asks them after the two label sources. The `gh api` calls a
+// **IT SENDS NO REQUESTS (A11-502).** The request source that turned `needs:chairman` rows into alerts is gone: this timer is disabled on the
+// agents host, ticket mode labels no row `needs:chairman`, and a brief it refused left the row labelled and told nobody.
+//
+// **IT SENDS NO STALLS (A11-503).** The stall source (`stall:all-idle`, `stall:no-merge`) asked the chairman when the org stood still. Only this disabled
+// watch ran it, and ticket mode reports its own holds (`deliberateHold`, A11-472; `board_status` and `needs_attention`, A11-473).
+//
+// **THE INCIDENT SOURCES RUN HERE TOO (a11ign/a11ign#3008)**, over the readers in `sources/readers.ts`: `main` builds them for a real host (GitHub on
+// the core pool through `gh api`, systemd and the fleet-watch state file) and `runWatch` asks them after the label sources. The `gh api` calls a
 // run makes are listed in `docs/messaging.md`; the allowlist admits only a GET of the REST paths they use.
 //
 // **THE DEFAULT REGISTRY HOLDS THE REAL PROVIDER, AND A TEST MAY STILL INJECT ITS OWN (a11ign/a11ign#3164).** It was written and never registered:
@@ -43,10 +48,9 @@ import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 
 import { MessagingConfigRefusal, type MessagingOn, PROJECT_FILE, readMessagingConfig } from "./config.ts";
-import { requestActions, snoozedUntil, walkActions } from "./answers.ts";
 import { REFUSE_ASKING_ANNOUNCEMENTS_FLAG, createMessenger } from "./core.ts";
-import { createLedger, describeError, foldLedger } from "./ledger.ts";
-import type { KeyRecord } from "./ledger.ts";
+// eslint-disable-next-line clean-code/no-duplication -- import list: the rule matches statement shape, and imports are not duplicated logic
+import { createLedger, describeError } from "./ledger.ts";
 import type { Readers } from "./placeholders.ts";
 import { accountIsDeclared, defaultLedgerPath, trackerRepo } from "./state.ts";
 import { SecretFileRefusal } from "./secret.ts";
@@ -56,19 +60,14 @@ import { observeIncidents } from "./sources/incidents.ts";
 import { createReaders } from "./sources/readers.ts";
 import { observeMilestones, readMilestonesFile, seenMilestoneKeys } from "./sources/milestones.ts";
 import { observeReleases, seenKeys } from "./sources/releases.ts";
-import { observeStalls } from "./sources/stall.ts";
 import { observeWatched } from "./sources/watched.ts";
 import { observeSummary } from "./sources/summary.ts";
-import { parseRequestKey, readRequests } from "./sources/requests.ts";
 import { createWatchReaders, hostFiles } from "./watch-list.ts";
-// eslint-disable-next-line clean-code/no-duplication -- import list: the rule matches statement shape, and imports are not duplicated logic
-import { walkPosition } from "./walk.ts";
 import { FAILURE_LEDGER_FILE, recordFailures, type FailureEvent } from "../failure-ledger.ts";
 import { readUnitsDeclaration, stateEntryPath } from "../host-config.ts";
 import { CANARY_STATE_FILE } from "../org-health/claim-and-tick-readings.ts";
 import { machineryFlagOn, parseCanaryState } from "../org-health/fleet-build-readings.ts";
 import { HOME_CHECKOUT, homeProjectDeclaration } from "../project-config.ts";
-import { readAgents } from "../herdr-agents.ts";
 import { completionPath } from "../lib/tick-completion.ts";
 import { isBrokenRed } from "../red-pr.ts";
 import type { AsyncRowsRun } from "../plugins/contracts/code-host-rows-facts.ts";
@@ -152,11 +151,11 @@ export function createGhReader({ run = runGh }: { run?: AsyncRowsRun; } = {}) {
   const connection = (ask: SinceRead): Promise<any[]> => rows().readRowsSinceAsync({ ask, run: readOnly });
   return {
     async issuesLabelled({ repo, label, comments = false, limit = 100 }: { repo: string; label: string; comments?: boolean; limit?: number; }) {
-      // The oldest hundred comments, as `gh issue list --json comments` gave (see requests.ts); the fields are what `RowComment` reads.
+      // The oldest hundred comments, as `gh issue list --json comments` gave; the fields are what `RowComment` (requests.ts) reads.
       const select = `number title url updatedAt${comments ? " comments(first:100){nodes{body createdAt authorAssociation}}" : ""}`;
       return connection({ kind: "issues", states: ["OPEN"], label, orderBy: "CREATED_AT", repo, select, newest: limit });
     },
-    /** All of one row's comments: the list returns only the oldest hundred (see requests.ts). */
+    /** All of one row's comments: the list returns only the oldest hundred. */
     async issueComments({ repo, number }: { repo: string; number: number; }) {
       return rows().issueCommentsAsync({ repo, number, run: readOnly });
     },
@@ -176,7 +175,7 @@ export function createGhReader({ run = runGh }: { run?: AsyncRowsRun; } = {}) {
     async redPulls({ repo, limit = 100 }: { repo: string; limit?: number; }) {
       return (await rows().openPullChecksAsync({ repo, limit, run: readOnly })).filter(isBrokenRed);
     },
-    /** One REST GET, on the CORE pool (the lists above spend GraphQL): what the stall and incident readers use. */
+    /** One REST GET, on the CORE pool (the lists above spend GraphQL): what the incident readers use. */
     async api(path: string) {
       return rows().restGetAsync({ path, run: readOnly });
     },
@@ -187,40 +186,11 @@ export function createGhReader({ run = runGh }: { run?: AsyncRowsRun; } = {}) {
 export type Note = { reason: string; key?: string };
 
 export type SourceContext = {
-  github: any; repo: string; now: number; openKeys: string[]; summary: { at: string; timezone: string } | null; readers: Record<string, any>;
+  github: any; repo: string; now: number; summary: { at: string; timezone: string } | null; readers: Record<string, any>;
   history: Record<string, any>[]; releaseRepos: readonly string[]; milestonesPath: string | null;
   watchReaders: Readers | undefined;
 };
 export type Source = { name: string; observe: (context: SourceContext) => Promise<{ events: Record<string, unknown>[]; notes: Note[] }> };
-
-/**
- * A request that still asks carries the buttons the chairman may press under it (a11ign/a11ign#3423): its options, or Approve, then Explain more and Later.
- * A request that no longer asks (`resolved`) carries none: it becomes a cleared notice, and a button under one would answer a request that is gone.
- *
- * A procedure brief (`walks`, a11ign/a11ign#3425) carries a walk's own: Done, Stuck and Explain more.
- *
- * A brief that names an act (`acts`, a11ign/a11ign#3982) adds "Do it for me" to its keyboard; one that names none does not.
- *
- * `offered` is keyed by event key.
- */
-function withButtons(events: Record<string, unknown>[], { options, walks, acts }: { options: Record<string, { id: string; label: string; }[]>; walks: Record<string, true>; acts: Record<string, string>; }): Record<string, unknown>[] {
-  return events.map((event) => {
-    if (event.kind !== "request" || event.resolved === true) return event;
-    const key = event.key as string;
-    const actions = walks[key] === true ? walkActions() : requestActions(options[key] ?? [], acts[key] ?? null);
-    return actions.length === 0 ? event : { ...event, actions };
-  });
-}
-
-const REQUESTS: Source = {
-  name: "requests",
-  async observe({ github, repo, now, openKeys, history }) {
-    // A walk's first message and its reminders show the step the LEDGER says it is on (`walk.ts`), so the watcher hands the source that one question.
-    const { events, options, walks, acts, problems } = await readRequests({ github, repo, openKeys, now, positionOf: (key) => walkPosition(history, key) });
-    // Each problem names itself (`requests.ts`): a refused alert is not an options-block problem, and a prefix added here would say it was.
-    return { events: withButtons(events, { options, walks, acts }), notes: problems };
-  },
-};
 
 const SUMMARY: Source = {
   name: "summary",
@@ -240,24 +210,6 @@ const FLEET_STATE_MAX_AGE_MS = 130 * 60_000;
 function observed({ events, cannotAsk }: { events: Record<string, unknown>[]; cannotAsk: { source: string; reason: string; }[]; }): { events: Record<string, unknown>[]; notes: Note[]; } {
   return { events, notes: cannotAsk.map(({ source, reason }) => ({ reason: `cannot-ask ${source}: ${reason}` })) };
 }
-
-/**
- * The stall kinds. THE SAMPLE IS TAKEN FIRST, so the history `readTicks` returns includes this run. A sample that could not be taken is a note and
- * the source still runs: it then reads the history it has, and a history that stopped growing is `cannot-ask` by its own age.
- */
-const STALLS: Source = {
-  name: "stalls",
-  async observe({ now, readers }) {
-    const notes: Note[] = [];
-    try {
-      await readers.takeSample?.();
-    } catch (error) {
-      notes.push({ reason: `stall sample not taken: ${describeError(error)}` });
-    }
-    const result = observed(await observeStalls({ now: () => now, readers, log: () => {} }));
-    return { events: result.events, notes: [...notes, ...result.notes] };
-  },
-};
 
 const INCIDENTS: Source = {
   name: "incidents",
@@ -320,11 +272,16 @@ export const EMERGENCY_PRIORITY: Source = {
   },
 };
 
-/** The sources this program asks, in order. `summary` is not among them: it is added only for a configuration that declares one (`sourcesFor`). */
-export const DEFAULT_SOURCES = Object.freeze([REQUESTS]);
+/**
+ * The sources this program asks, in order. `summary` is not among them: it is added only for a configuration that declares one (`sourcesFor`).
+ * EMPTY SINCE A11-502: the request source (`needs:chairman` rows) is gone. Only this disabled watch sent requests, and ticket mode labels no row
+ * `needs:chairman`, so a brief it refused ("alert not sent") stayed on a labelled row and nobody was told. `requests.ts` keeps `requestEvent` for
+ * `chairman:correct`, which still validates a brief.
+ */
+export const DEFAULT_SOURCES: readonly Source[] = Object.freeze([]);
 
-/** The sources that read the host (systemd, herdr, files) as well as GitHub, asked only when the caller hands over the `readers` they need. */
-export const HOST_SOURCES = Object.freeze([STALLS, INCIDENTS, EMERGENCY_PRIORITY]);
+/** The sources that read the host (systemd, files) as well as GitHub, asked only when the caller hands over the `readers` they need. */
+export const HOST_SOURCES = Object.freeze([INCIDENTS, EMERGENCY_PRIORITY]);
 
 /** The most one `gh api` call returns (GitHub's own cap), so a first read of a repository with a long history records all of it in one call. */
 const RELEASES_PER_PAGE = 100;
@@ -345,20 +302,6 @@ function sourcesFor({ summary, readers, releaseRepos, milestonesPath, watchReade
   const withMilestones = milestonesPath === null ? withReleases : [...withReleases, MILESTONES];
   const withWatched = watchReaders === undefined ? withMilestones : [...withMilestones, WATCHED];
   return readers === undefined ? withWatched : [...withWatched, ...HOST_SOURCES];
-}
-
-/** The request keys the chairman has been told about and not told cleared */
-function openRequestKeys(state: Map<string, KeyRecord>): string[] {
-  return [...state].filter(([key, record]) => record.open && parseRequestKey(key) !== null).map(([key]) => key);
-}
-
-/**
- * THE SNOOZE (`later`, a11ign/a11ign#3423): a request the chairman pressed Later on is not observed for 24 hours, so the core sends it nothing, a reminder or
- * a changed ask included (the core has no notion of a snooze, and the watcher is where an event is chosen). A request that stopped asking is never held back:
- * its cleared notice is how the chairman learns it is gone. `snoozedUntil` ends a snooze at the answer or the clearing, so a re-ask is not swallowed.
- */
-function withoutSnoozed(events: Record<string, unknown>[], { history, nowMs }: { history: Record<string, any>[]; nowMs: number; }): Record<string, unknown>[] {
-  return events.filter((event) => event.kind !== "request" || event.resolved === true || typeof event.key !== "string" || snoozedUntil(history, event.key, nowMs) === null);
 }
 
 /** Whether this exact note about this key is already on the record */
@@ -401,7 +344,7 @@ async function gather(context: SourceContext, sources: readonly Source[]): Promi
  * One pass: observe, then tell. Everything it touches comes in as an argument, so a test owns the clock, the ledger, the reader and the
  * provider.
  *
- * `readers` is what the stall and incident sources read through (`sources/readers.ts`). Given, they are asked after the label sources; absent, they are
+ * `readers` is what the incident sources read through (`sources/readers.ts`). Given, they are asked after the label sources; absent, they are
  * NOT asked, which is a caller that has no host to read (a test's), never a production run: `main` always hands them over.
  */
 export async function runWatch({
@@ -414,15 +357,14 @@ export async function runWatch({
         coreConfig?: object; refusesAskingAnnouncements?: boolean; failureLogPath?: string | null;
     }): Promise<{ decisions: { key: string; action: string; }[]; failures: string[]; }> {
   const history = ledger.read();
-  const openKeys = openRequestKeys(foldLedger(history));
-  const { events, notes, failures } = await gather({ github, repo, now: now(), openKeys, summary, readers: readers ?? {}, history, releaseRepos, milestonesPath, watchReaders }, sources);
+  const { events, notes, failures } = await gather({ github, repo, now: now(), summary, readers: readers ?? {}, history, releaseRepos, milestonesPath, watchReaders }, sources);
   recordNotes({ notes, ledger, history, log });
   // A refused announcement is also a failure-ledger entry under the audit's kind (agent-org#1222). The ledger path is null when the guard is off, and nothing is written then.
   const onMisuse = (event: FailureEvent) => { if (failureLogPath !== null) recordFailures({ logPath: failureLogPath, events: [event], now: now(), report: log }); };
   const messenger = createMessenger({
     provider, ledger, now, config: coreConfig as Parameters<typeof createMessenger>[0]["config"], refusesAskingAnnouncements, onMisuse,
   });
-  const decisions = await messenger.tick(withoutSnoozed(events, { history, nowMs: now() }));
+  const decisions = await messenger.tick(events);
   for (const failure of failures) log(failure);
   return { decisions, failures };
 }
@@ -480,13 +422,13 @@ function workTickUnit(root: string, err: (line: string) => void): string | undef
 }
 
 /**
- * The reads the stall and incident sources run on, for a real host. An INJECTED `github` is a test's, and these reach systemd, herdr and files a test
+ * The reads the incident sources run on, for a real host. An INJECTED `github` is a test's, and these reach systemd and files a test
  * must not touch, so there are none for it unless the test brings its own.
  */
-function hostReaders({ root, home, now, err, github }: { root: string; home: string; now: () => number; err: (line: string) => void; github: any; }): ReturnType<typeof createReaders> {
+function hostReaders({ root, home, err, github }: { root: string; home: string; err: (line: string) => void; github: any; }): ReturnType<typeof createReaders> {
   return createReaders({
     github, repo: trackerRepo(root), stateDir: dirname(defaultLedgerPath(home)), fleetStatePath: join(root, FLEET_WATCH_STATE), fleetDriftPath: join(root, FLEET_DRIFT_MIRROR),
-    unit: workTickUnit(root, err), now, systemctl: runSystemctl, readSeats: readAgents, log: err,
+    unit: workTickUnit(root, err), systemctl: runSystemctl,
     // Where the tick writes its record: beside the wake ledger, which with no `--ledger` (as the unit runs) is `wake.ts`'s `ledgerPathFrom` default. NOT imported
     // from `wake.ts`: that module reads the project declaration at import, and a watcher that cannot import is the outage this row exists to see.
     completionPath: completionPath(stateEntryPath("wake-ledger")),
@@ -554,7 +496,7 @@ export async function main(deps: {
   const result = await runWatch({
     refusesAskingAnnouncements: refuses, failureLogPath: refuses ? stateEntryPath(FAILURE_LEDGER_FILE) : null,
     github: reader, provider, repo: trackerRepo(root), summary: config.summary, releaseRepos: github === undefined ? declaredCodeRepos(root) : [], milestonesPath: config.milestones,
-    readers: readers ?? (github === undefined ? hostReaders({ root, home, now, err, github: reader }) : undefined),
+    readers: readers ?? (github === undefined ? hostReaders({ root, home, err, github: reader }) : undefined),
     watchReaders: watchReaders ?? (github === undefined ? createWatchReaders(trackerRepo(root), now, await hostFiles({ root, err: (line) => err(`messaging:watch: ${line}`) })) : undefined),
     ledger: createLedger({ path: defaultLedgerPath(home), now }), now, log: err,
   });

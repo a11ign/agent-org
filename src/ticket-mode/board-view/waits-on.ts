@@ -48,25 +48,31 @@ export function sequencedBlockers(entry: ViewEntry): readonly ViewBlocker[] {
 export const unlistedStops = (entry: ViewEntry): string[] =>
   (entry.stoppedForBlocker?.keys ?? []).filter((key) => !(entry.blockers ?? []).some((blocker) => blocker.key === key));
 
-/** The tracker's states that end a ticket wait, as its reading judges one (A11-245): `completed` finishes it and `canceled` fails it. */
-const TICKET_WAIT_ENDS: ReadonlySet<string> = new Set(["completed", "canceled"]);
+/**
+ * The tracker's states of a ticket that a wait on it ends in (A11-497): `completed`, because its work is done, and `canceled` and `duplicate`, because it will never finish. One set, read by the queue's start gate
+ * (`isDoneFor`), a stopped run's ticket wait ({@link ticketWaitEnded}), the wait edges ({@link stillAhead}) and a worker's brief, so no reader holds a run for a ticket another lets go of.
+ */
+const WAIT_ENDS: ReadonlySet<string> = new Set(["completed", "canceled", "duplicate"]);
+
+/** Whether a ticket in the tracker's `state` ends every wait on it: done, or never to finish ({@link WAIT_ENDS}). PURE. */
+export const waitEndsIn = (state: string): boolean => WAIT_ENDS.has(state);
+
+/** Whether a ticket in the tracker's `state` will never finish: canceled, or marked a duplicate (A11-497). It holds nothing, and a card says why. PURE. */
+export const neverFinishes = (state: string): boolean => state === "canceled" || state === "duplicate";
 
 /** Whether the board stopped the run for a wait on this blocker (A11-272). PURE. */
 export const isStoppedFor = (entry: ViewEntry, blocker: ViewBlocker): boolean => (entry.stoppedForBlocker?.keys ?? []).includes(blocker.key);
 
 /**
- * Whether the wait a run was stopped for has ended for a blocker in the tracker's `state`: completed or canceled, as the wait's own reading judges it. Merged pull requests do not end it, as they let an ordinary
+ * Whether the wait a run was stopped for has ended for a blocker in the tracker's `state`: completed, canceled or a duplicate ({@link waitEndsIn}), as the wait's own reading judges it. Merged pull requests do not end it, as they let an ordinary
  * blocker go, since the worker asked for the ticket to be done: a run let go on a merge that leaves its ticket open would declare the same wait again, and be stopped again. PURE.
  */
-export const ticketWaitEnded = (state: string): boolean => TICKET_WAIT_ENDS.has(state);
+export const ticketWaitEnded = (state: string): boolean => waitEndsIn(state);
 
-/** The tracker's states of a ticket whose work is over: a blocker in one is waited on no longer. */
-const SETTLED_STATES: ReadonlySet<string> = new Set(["completed", "canceled", "duplicate"]);
-
-/** Whether a blocker may still hold the run it blocks: the tracker has not settled it, and its pull requests have not all merged. PURE. */
+/** Whether a blocker may still hold the run it blocks: the tracker has not settled it ({@link waitEndsIn}), and its pull requests have not all merged. PURE. */
 function stillAhead({ state, pulls }: ViewBlocker): boolean {
   const states = Object.values(pulls ?? {});
-  return !SETTLED_STATES.has(state) && !(states.includes("merged") && !states.includes("open"));
+  return !waitEndsIn(state) && !(states.includes("merged") && !states.includes("open"));
 }
 
 /** The ticket of each open pull request on the board: what {@link declaredIn} reads a pull request wait by, built once for a walk. */

@@ -53,9 +53,13 @@ export function sayOnce({ deps, memory }: Pick<SweepContext, "deps" | "memory">,
   deps.log(line);
 }
 
-/** Whether a key is to be asked for now: it has no entry, or its last run made no ticket, an hour ago while it has runs left at that pace, and a day ago after that. */
+/**
+ * Whether a key is to be asked for now: it has no entry; or the board could not queue the ticket its run made and has not yet asked again with the refusal, at once (A11-498); or its last run made no ticket, an hour ago while it has
+ * runs left at that pace, and a day ago after that.
+ */
 export function due(entry: Entry | undefined, now: number): boolean {
   if (entry === undefined) return true;
+  if (entry.state === "filed") return !entry.queue && entry.refusal !== undefined && entry.reasked !== true;
   if (entry.state !== "failed") return false;
   return now - entry.at >= (entry.attempts < MAX_ATTEMPTS ? RETRY_MS : SLOW_RETRY_MS);
 }

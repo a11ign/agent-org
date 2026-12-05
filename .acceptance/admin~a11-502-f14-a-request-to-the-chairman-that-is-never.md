@@ -1,0 +1,8 @@
+`messaging:watch` sends no request any more: the request source (`readRequests`, `observeRequests`), its buttons, its open-request keys and its snooze filter are removed, so a `needs:chairman` row whose brief is refused no longer sits labelled with nobody told (A11-502, F14 of `docs/human-waits.md`). `requestEvent` stays for `chairman:correct`. `messaging:listen` sends the "not delivered" notice again when it could not send it at the time: `retryUndeliveredNotices` runs at start and every 60 s (`startNoticeRetries`), sends `notReached()` as a reply to the chairman's message, writes one `converse-notice` line per try, stops after three tries and logs the third failure once, and skips refusals more than 24 hours old.
+
+Acceptance:
+```bash
+npx rstest run --config scripts/rstest/rstest.config.ts src/messaging/listen.test.ts src/messaging/sources/requests.test.ts src/messaging/asks.test.ts src/messaging/walk.test.ts src/messaging/watch-buttons.test.ts src/messaging/forme-button.test.ts src/messaging/watch-provider.test.ts src/messaging/requests-hand-act.test.ts src/messaging/sources/emergency-priority.test.ts src/messaging/correct.test.ts
+npm run typecheck
+npx eslint src/messaging/watch.ts src/messaging/listen.ts src/messaging/sources/requests.ts src/messaging/brief-source.test.support.ts src/messaging/listen.test.ts src/messaging/sources/requests.test.ts src/messaging/asks.test.ts src/messaging/walk.test.ts src/messaging/watch-buttons.test.ts src/messaging/forme-button.test.ts src/messaging/watch-provider.test.ts src/messaging/requests-hand-act.test.ts src/messaging/sources/emergency-priority.test.ts
+```

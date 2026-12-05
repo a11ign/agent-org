@@ -22,6 +22,10 @@
 //
 // A RELEASE COUNTS AS RELEASED ONLY ONCE ITS UI BUILD IS ATTACHED (A11-284). The tag exists minutes before CI attaches `agent-org-ui-<tag>.tar.gz`, so following the newest release walks the tags newest first and skips
 // one that declares a UI build and answers 404 for its checksum: it is said in a line, `current` stays, nothing restarts, and the update exits 0. The walk stops at the installed version. A named version is not walked.
+//
+// THEN IT RUNS THE DOCTOR'S REPAIRS (A11-500, `doctor-repair.ts`): each failing doctor row that carries a repair has it run, as `doctor --fix` would, once the update's lock is released. A row whose fix is a person's
+// (`access`, `frozen`) is left and said, the update's own repair is not run again, a restart waits while a run is live, and a service that is not running is left as it is: it may be a person's choice. They wait for
+// the next cycle when `current` moved, since the code running is the old release, and they never run while another update holds the lock. A repair that fails is a log line.
 import { execFileSync } from "node:child_process";
 import { existsSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
@@ -55,6 +59,7 @@ import { findBun } from "./bun.ts";
 import { gitRemoteTags, fetchHerdrNewest, herdrStatusPath, herdrUpkeep, readHerdrStatus, runHerdr, writeHerdrStatus, type HerdrNewest, type HerdrRun, type HerdrUpkeep } from "./herdr-upkeep.ts";
 import { herdrConfigDir } from "./terminal.ts";
 import { hostInstallUpkeep } from "./host-install.ts";
+import { messageOf, repairAll, type RepairableRow } from "./doctor-repair.ts";
 
 export type Channel = "release" | "main";
 
@@ -111,6 +116,11 @@ export type UpdateDeps = Readonly<{
   hostInstall: () => ConventionsUpdate;
   /** The watchdog service (A11-363): registered on a machine that runs the instance and has none, so every board is watched without a person remembering to start it. Never throws. */
   watchdog: () => ConventionsUpdate;
+  /**
+   * The doctor's rows read now, and whether a run is live (A11-500): after its keep steps the update runs the repair each failing row carries, as `doctor --fix` does, through the same runner. `diagnose` may
+   * throw; the update says so and goes on.
+   */
+  repair: Readonly<{ diagnose: () => Promise<readonly RepairableRow[]>; runsLive: () => boolean }>;
   out: Pick<Console, "log" | "error">;
 }>;
 
@@ -188,14 +198,46 @@ export function update(options: { version: string | undefined; channel: Channel;
   }
 }
 
+/** Runs `work` holding the update's lock, and THROWS without running it when another update holds it. The repairs run after it is released, since a repair may take the lock itself (the UI build's fetch). */
+export type UpdateLock = (work: () => void) => void;
+
 /**
- * `update`, and the exit status of the run: 1 when herdr's upkeep met a plugin step that failed for the first time (A11-287), so the person or the service manager sees the update fail once. The
- * move of the tool, if any, stays applied; the same failure on a later run is held and exits 0.
+ * `update` under `lock`, then the doctor's repairs (A11-500), and the exit status of the run: 1 when herdr's upkeep met a plugin step that failed for the first time (A11-287), so the person or the service manager
+ * sees the update fail once. The move of the tool, if any, stays applied; the same failure on a later run is held and exits 0. The repairs run after a refused or failed move too, and a repair that fails is a line
+ * in the log: it never fails the update. They do not run when another update holds the lock, nor when `current` moved: the code running now is the old release, and the next cycle runs them on the new one.
  */
-export function runUpdate(options: Parameters<typeof update>[0], deps: UpdateDeps): number {
+export async function runUpdate(options: Parameters<typeof update>[0], deps: UpdateDeps, lock: UpdateLock = (work) => work()): Promise<number> {
   let newFailures = 0;
-  update(options, { ...deps, herdr: () => { const upkeep = deps.herdr(); newFailures = upkeep.newFailures; return upkeep; } });
+  // `held` stays false when the lock is refused: another update is moving the tool now.
+  const locked = { held: false, current: null as string | null };
+  try {
+    lock(() => {
+      Object.assign(locked, { held: true, current: deps.current() });
+      update(options, { ...deps, herdr: () => { const upkeep = deps.herdr(); newFailures = upkeep.newFailures; return upkeep; } });
+    });
+  } finally {
+    if (locked.held) await keepRepaired(deps, locked.current);
+  }
   return newFailures > 0 ? 1 : 0;
+}
+
+/**
+ * The repair each failing doctor row carries, run as `doctor --fix` runs it (A11-500), with the update's own rules: a row whose fix is a person's (`access`, `frozen`) is left and said, a repair that runs
+ * `agent-org update` is not run again, a restart waits while a run is live, and a service that is not running is left as it is. One line in the log for each row it looked at. When `current` is no longer what
+ * it was before the move, nothing runs: one line says the next update repairs. Never throws.
+ */
+async function keepRepaired(deps: UpdateDeps, before: string | null): Promise<void> {
+  try {
+    const now = deps.current();
+    if (now !== before) {
+      deps.out.log(`agent-org update: the doctor's repairs wait for the next update, which runs ${now ?? "the new install"}: this one runs the release it moved from`);
+      return;
+    }
+    const lines = await repairAll(await deps.repair.diagnose(), { context: "update", dryRun: false, runsLive: deps.repair.runsLive });
+    for (const line of lines) deps.out.log(`agent-org update: ${line}`);
+  } catch (err) {
+    deps.out.error(`agent-org update: the doctor's repairs stopped: ${messageOf(err)}`);
+  }
 }
 
 /** What the plugins keep true, said as each says it: an error for one that failed, and nothing for one with nothing to say. */
@@ -467,6 +509,20 @@ export function pinnedVersion(env: NodeJS.ProcessEnv = process.env): string | un
   return String(value);
 }
 
+/**
+ * The production wiring of the update's repairs (A11-500): the doctor's own rows and repairs, read as `agent-org doctor` reads them. `doctor.ts` is loaded only when the repairs run, so the move is not slowed by
+ * its imports. A queue that cannot be read is taken as live, as `doctor --fix` takes it, so a restart waits.
+ */
+function doctorRepairWiring(): UpdateDeps["repair"] {
+  return {
+    diagnose: async () => {
+      const { defaultDoctorDeps, diagnose } = await import("./doctor.ts");
+      return diagnose(defaultDoctorDeps());
+    },
+    runsLive: () => (readLiveRuns() ?? 1) > 0,
+  };
+}
+
 function defaultUpdateDeps(upkeep: UpdateDeps["upkeep"], newestHerdr: HerdrNewest): UpdateDeps {
   // Corepack fetches the pinned pnpm the first time; with no person at a prompt, it must not ask.
   process.env.COREPACK_ENABLE_DOWNLOAD_PROMPT = "0";
@@ -512,6 +568,7 @@ function defaultUpdateDeps(upkeep: UpdateDeps["upkeep"], newestHerdr: HerdrNewes
     ...herdrWiring(newestHerdr, services),
     ...watchdogWiring(services),
     hostInstall: () => hostInstallUpkeep(tool),
+    repair: doctorRepairWiring(),
     out: console,
   };
 }
@@ -524,7 +581,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ? realpathSync(process.arg
       const { channel } = values;
       const upkeep = await pluginUpkeep(hostSettings(), process.env, { hostText: readOrNull(hostFilePath(process.env)) });
       const newestHerdr = await fetchHerdrNewest(runHerdr);
-      return withUpdateLock(toolDir(process.env, homedir()), () => runUpdate({ version: values.version, channel, force: values.force }, defaultUpdateDeps(upkeep, newestHerdr)));
+      return await runUpdate({ version: values.version, channel, force: values.force }, defaultUpdateDeps(upkeep, newestHerdr), (work) => withUpdateLock(toolDir(process.env, homedir()), work));
     } catch (err) {
       console.error(`agent-org update: ${(err as Error).message}`);
       return 2;

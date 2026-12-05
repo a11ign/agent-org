@@ -24,13 +24,12 @@ import { REPO } from "../project-identity.ts";
 import { approvedSince, UNQUEUED_MINUTES } from "../approved-unqueued.ts";
 import { equivalentHeads } from "../review-verdict.ts";
 import { INSIDE, OUTSIDE, declaredIdentities, outsidePrompt, reviewTrustOf, type DeclaredIdentities, type ReviewTrust } from "../review-trust.ts";
-import { SESSION_PREFIX, BLOCKED_LABEL, BACKLOG_LABEL, OUT_OF_RELEASE_LABEL, NEEDS_CHAIRMAN_LABEL } from "../project-vocabulary.ts";
+import { SESSION_PREFIX, BLOCKED_LABEL, BACKLOG_LABEL, OUT_OF_RELEASE_LABEL } from "../project-vocabulary.ts";
 import { PROJECT_NUMBER, PROJECT_OWNER } from "../board-snapshot-scope.ts";
 import { createRow } from "../ticket-port/approved-unqueued-reads.ts";
 import { readRowsByLabel } from "../ticket-port/rows-by-label.ts";
 import { ensureTriageLabel } from "../ticket-port/outside-idle-writes.ts";
 import { boardFiledRow } from "../ticket-port/board-filed-row.ts";
-import { briefChairmanOnPull } from "../ticket-port/chairman-brief.ts";
 import { labelsOf, HOUR_MS } from "./vocabulary.ts";
 import { conflictStateOf, CONFLICT_STATE, reviewStateOf, checksSettledGreen, blockingChecks, conclusionOf, REVIEW_STATE } from "./pr-state.ts";
 import { reviewableHead, reviewWait, awaitingEvidence, AWAITING_EVIDENCE_LABEL, AWAITING_EVIDENCE_QUIET_HOURS, AWAITING_EVIDENCE_QUIET_MS } from "./causes/pr-reviews.ts";
@@ -307,49 +306,6 @@ export function fileOutsideIdleTriage(prs: any[], { declared, nowMs, run, log, e
 }
 
 /**
- * a11ign#5528, agent-org#1538: THE BRIEF A HUMAN-GATED RED RAISES. The check names a person's act as its remedy, so no reviewer is ordered (`draftOrder`)
- * and the chairman is asked instead: the brief carries the changed files, the reason, and the marker that makes filing once per head.
- */
-export function reviewGatedHumanBrief(pr: any): { marker: string; body: string } {
-  const ref = subjectRef(pr.repoKey, pr.number);
-  const marker = `<!-- review-gated-human:${ref}@${String(pr.headRefOid ?? "").slice(0, 8)} -->`;
-  const names = Object.entries(pr.checkMarkers ?? {}).filter(([, act]) => act === "human").map(([name]) => `\`${name}\``);
-  const files = Array.isArray(pr.files) ? pr.files : [];
-  const diff = files.length === 0 ? "The changed files could not be read." : files.map((f: any) => `- \`${f.path}\` (+${f.additions ?? 0} -${f.deletions ?? 0})`).join("\n");
-  return { marker, body: [
-    marker,
-    `BRIEF for the chairman: pull request ${ref} (https://github.com/${pr.repo}/pull/${pr.number}) is red, and what clears it is a person's act: ${names.join(", ")} says \`Cleared-by: human\`.`,
-    "",
-    "The diff:",
-    diff,
-    "",
-    "No reviewer was ordered for it, because a reviewer cannot clear this. Filing this brief woke no session.",
-  ].join("\n") };
-}
-
-/**
- * Files the chairman's brief for each human-gated red pull request that has none at its head, and returns how many it filed. The label goes
- * on before the comment, so a comment that fails leaves the label to be tried again on the next tick under the same marker.
- */
-export function fileReviewGatedHuman(prs: any[], { required, run, log }: {
-  required: string[] | null; run: GhRun; log: (line: string) => void;
-}): number {
-  let count = 0;
-  for (const pr of prs) {
-    if (reviewGateOf(pr, required) !== "human") continue;
-    const brief = reviewGatedHumanBrief(pr);
-    if ((pr.comments ?? []).some((c: any) => String(c?.body ?? "").includes(brief.marker))) continue;
-    try {
-      briefChairmanOnPull({ repo: pr.repo, number: pr.number, label: NEEDS_CHAIRMAN_LABEL, body: brief.body, run });
-      count++;
-    } catch (error) {
-      log(`review-gated-human: could not brief #${pr.number} (${String((error as Error).message).split("\n")[0]}); the next tick retries\n`);
-    }
-  }
-  return count;
-}
-
-/**
  * The key a pull request's review orders carry, and the heads a verdict may sit at (#3045). A VERDICT IS VALID FOR A PATCH, NOT A SHA:
  * `key` is the patch id when `withPatchIds` read it and the head otherwise, which is this gate's behaviour before #2176.
  */
@@ -469,7 +425,7 @@ function draftOrder(pr: any, required: string[] | null = null, baseTip: { sha: s
   // never reach the reviewer lane below, which requires green.
   const red = failingChecksOrder(pr, required, baseTip, { sameHeadRefail: flags.sameHeadRefail });
   if (red) return red;
-  // a11ign#5528: a check that a PERSON clears is the chairman's, so no reviewer is ordered for it. `fileReviewGatedHuman` files the brief.
+  // a11ign#5528: a check that a PERSON clears is the chairman's, so no reviewer is ordered for it.
   if (reviewGateOf(pr, required) === "human") return null;
   const wait = reviewWait(pr, required);
   const head = wait === "settled" ? reviewableHead(pr, required) : unchangedRunningHead(pr, wait);

@@ -1,6 +1,6 @@
 // A leaf of ticket mode, run by no command: the words the card shows for a run that waits, and the rounding of the time left (A11-245, folding in A11-236). PURE. The board builds the text at each poll and stores it on the note, so the view needs no
 // clock: `Waiting on fleet job 123 (4 of 6 pages, about 20 min)`, never Stalled.
-import { type Progress, type Reading, type Wait, subjectOf } from "./wait-types.ts";
+import { type Progress, type Reading, type Wait, failedWord, subjectOf } from "./wait-types.ts";
 
 const MINUTE_MS = 60_000;
 /** The time left is rounded to this many minutes, and to whole hours from {@link MINUTES_PER_HOUR} on. */
@@ -40,7 +40,7 @@ function detailOf(reading: Reading, now: number): string {
     return reading.wait.until === "reviewed" ? "open, not reviewed yet" : "open";
   }
   if ("result" in reading) return reading.result === null ? "asked, no answer yet" : "answered";
-  return reading.status === "finished" ? "done" : reading.status === "failed" ? "canceled" : reading.stateType;
+  return reading.status === "finished" ? "done" : reading.status === "failed" ? failedWord(reading.stateType) : reading.stateType;
 }
 
 /** An item as the card spells it: its subject, then its detail in brackets. */

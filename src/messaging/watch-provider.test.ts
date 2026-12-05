@@ -63,7 +63,7 @@ function host({ tokenMode = OWNER_ONLY, paired = true, summary = undefined, anno
   return { root, home };
 }
 
-/** A GitHub reader with one row waiting on the chairman: the same rows `requests.test.ts` sends for, so exactly one request is due. */
+/** A GitHub reader with one row labelled for the chairman, which the watch no longer turns into a request (A11-502): the summary is what these runs send. */
 const github = /** @type {any} */ ({
   issuesLabelled: async (/** @type {{ label: string }} */ query: { label: string; }) => (query.label === "needs:chairman"
     ? [{ number: 2885, title: "Row 2885 needs a decision", url: `https://github.com/${REPO}/issues/2885`, comments: [] }] : []),
@@ -178,8 +178,8 @@ function summaryKeys(home: string): string[] {
   return readLedgerLines(defaultLedgerPath(home)).map((line) => String(line.key)).filter((key) => key.startsWith("summary:"));
 }
 
-// NOW is 10:00 London on 2026-10-02: past 08:00, so a summary that was going to be sent is due. The `github` fixture's request is NOT sendable (the row
-// has no brief from an org account), so before #3410 the summary was the one thing these runs sent, and it is what the first test above now declares.
+// NOW is 10:00 London on 2026-10-02: past 08:00, so a summary that was going to be sent is due. The watch sends no request (A11-502), so the summary is the
+// one thing these runs send, and it is what the first test above declares.
 describe("the daily summary is opt-in: absent means off (#3410, chairman 2026-10-04)", () => {
   test("a config with no `summary` key sends NO summary, though 08:00 London has passed (fails on the code that defaulted to it)", async () => {
     const world = host();
@@ -188,7 +188,10 @@ describe("the daily summary is opt-in: absent means off (#3410, chairman 2026-10
     assert.equal(result.code, EXIT.ok, result.lines);
     assert.deepEqual(telegram.requests, [], "nothing at all was sent");
     assert.deepEqual(summaryKeys(world.home), []);
-    assert.ok(readLedgerLines(defaultLedgerPath(world.home)).length >= 1, "the run did read and write the ledger (the fixture's unsendable request is noted), so the empty list above is not an unrun watcher");
+    const declared = host({ summary: {} });
+    const control = fakeTelegram();
+    assert.equal((await run(declared, control.fetchImpl)).code, EXIT.ok);
+    assert.equal(control.requests.length, 1, "POSITIVE CONTROL: the same run with a summary declared sends it, so the empty list above is not an unrun watcher");
   });
 
   test("a config WITH `summary` sends exactly one per local date, and it is silent (the control that keeps the opt-in from being deleted)", async () => {

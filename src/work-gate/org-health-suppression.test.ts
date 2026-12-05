@@ -195,7 +195,7 @@ test("EVERY class an org-health order can carry is declared in the table, so a n
 
 test("POSITIVE CONTROL for the discovery: it finds the classes it is known to hold, and the observed list is the 18 the row names", () => {
   const literal = literalClasses();
-  for (const known of ["github-incident", "ruling-not-taken", "chairman-ask-raised-order", "stale-wait-order"]) assert.ok(literal.has(known), `the scan finds ${known}`);
+  for (const known of ["github-incident", "ruling-not-taken", "umbrella-edge-order", "stale-wait-order"]) assert.ok(literal.has(known), `the scan finds ${known}`);
   assert.equal(OBSERVED_CLASSES.length, 18);
   assert.equal(new Set(OBSERVED_CLASSES).size, 18);
   assert.ok(Object.values(SIGNALS).length >= 20, "SIGNALS is not empty");

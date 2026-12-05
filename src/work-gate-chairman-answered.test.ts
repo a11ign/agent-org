@@ -67,7 +67,9 @@ test("(1) POSITIVE CONTROL: the #3228 shape -- a chairman comment after the labe
   assert.match(orders[0].prompt, /#3228/);
   assert.ok(orders[0].prompt.includes(T0) && orders[0].prompt.includes(T1), "the two timestamps the check compared are in the order");
   assert.match(orders[0].prompt, /--remove-label/, "the remedy is a command, not a sentence");
-  assert.match(orders[0].prompt, /re-ask|apply it again/i, "and so is the other branch: the label applied again after the answer");
+  // A11-499: what is still owed becomes a wait the gate reads, never the chairman's label applied again.
+  assert.match(orders[0].prompt, /a `Waiting-for:` or `Not-before:` line/);
+  assert.doesNotMatch(orders[0].prompt, /apply it again|remove the label and apply/i);
 });
 
 test("(2) the same row relabelled AFTER the chairman's comment yields none -- the label's newest event wins", () => {

@@ -12,7 +12,7 @@
 import { afterEach, test } from "node:test";
 import assert from "node:assert/strict";
 import { stallReasonOf, reviewGateOf } from "./pr-orders/pr-gate-readings.ts";
-import { perPullRequestOrders, fileReviewGatedHuman, reviewGatedHumanBrief, settledGreenOf, unrequiredRedOf } from "./pr-orders.ts";
+import { perPullRequestOrders, settledGreenOf, unrequiredRedOf } from "./pr-orders.ts";
 import { clearedByOf, checkMarkersOf } from "./review-gate.ts";
 import { subjectRef } from "../review-attribution.ts";
 import { reviewGatedUnaskedReading, REVIEW_GATED_MINUTES } from "../org-health/overdue-readings.ts";
@@ -63,35 +63,6 @@ test("(c) one failing marked review and one failing unmarked check is red and pr
   assert.equal(reviewGateOf(pr, REQUIRED), null);
   assert.equal(stallReasonOf(pr, REQUIRED, NOW), "red");
   assert.equal(checksFailingOrderFor(perPullRequestOrders([pr], REQUIRED, null, NOW)), true);
-});
-
-test("(d) a failing check that says Cleared-by: human files the chairman's brief, and orders no reviewer", () => {
-  const pr = pullRequest({ markers: { changeset: "review", gate: "human" } });
-  assert.equal(reviewGateOf(pr, REQUIRED), "human");
-  const orders = perPullRequestOrders([pr], REQUIRED, null, NOW);
-  assert.equal(reviewerOrderFor(pr, orders), false);
-  assert.equal(checksFailingOrderFor(orders), false);
-
-  const host = createFakeCodeHost();
-  host.rowsWorld.pulls.set(5528, { number: 5528, body: "", headRefName: "agent/x", labels: [], isDraft: false, armed: false, merged: false, mergedAt: null, createdAt: "2026-10-16T00:00:00Z", comments: [] });
-  substituteCodeHost(host);
-  const logged: string[] = [];
-  const noRun = (): string => { throw new Error("the fake code host acts on its own state: no run is made"); };
-  const filed = fileReviewGatedHuman([pr], { required: REQUIRED, run: noRun, log: (line: string) => logged.push(line) });
-  assert.equal(filed, 1);
-  // The argument lists of the two writes are the plugin's (`plugins/github/rows/chairman-brief-wire.test.ts`); here they are the world's label and comment.
-  const filedOn = host.rowsWorld.pulls.get(5528)!;
-  assert.ok(filedOn.labels.includes("needs:chairman"), "the brief carries the chairman's label");
-  assert.equal(filedOn.comments.length, 1, "and is ONE comment");
-  const body = filedOn.comments[0];
-  assert.ok(body.includes("`src/a.ts` (+3 -1)"), "the brief names the diff");
-  assert.ok(body.includes("`gate`"), "the brief names the check that asks for the human");
-  assert.deepEqual(logged, []);
-
-  // The same brief is not filed twice: its marker is on a comment already.
-  const again = fileReviewGatedHuman([{ ...pr, comments: [{ body: reviewGatedHumanBrief(pr).marker }] }], { required: REQUIRED, run: noRun, log: () => {} });
-  assert.equal(again, 0);
-  assert.equal(filedOn.comments.length, 1, "and nothing more was written");
 });
 
 test("(e) a head that moved since the review is unmarked at the new head, so it is red again", () => {

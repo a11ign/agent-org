@@ -23,7 +23,7 @@ import { recordAnswer } from "./queue/queue-answer.ts";
 import { blockersOfPlan, writePlanBlockers } from "./pool-plan-blockers.ts";
 import { recordPlanBlockers } from "./queue/queue-plan-blockers.ts";
 import { batchPlanDone, finish, noteWorking, park, planDone, recordPullFiles, recordPullStates, unpark } from "./queue/queue-transitions.ts";
-import { doneComment, outcomeWritten, parseOutcome, PLAN_FILE_BYTES, QUESTION_CHARS } from "./pool-outcome.ts";
+import { doneComment, outcomeWritten, resultComment, parseOutcome, PLAN_FILE_BYTES, QUESTION_CHARS } from "./pool-outcome.ts";
 import { PREVIOUS_PLAN_DIR } from "./brief-ticket-text.ts";
 import { toolPinOf } from "./pool-pin.ts";
 import { writtenStep } from "./outcome.ts";
@@ -257,7 +257,8 @@ async function settleLostPush(ctx: PoolContext, entry: Entry, outcome: Extract<O
  * The board's completion of a worker's `done` (A11-91): the ticket moves to its team's completed state and the reason and evidence are posted on it,
  * through the tracker's own `complete`. The ticket's record of its move is cleared once it is complete, so nothing puts it back. A refusal, by the
  * board's rules or by the tracker, ends the run for a person, and the ticket is left where it is. A write that fails on the network or on the tracker's side is tried again on later ticks, and the
- * run's outcome stays as the worker wrote it ({@link resultWriteFailed}, A11-304). A review round's `done` is judged by its pull requests first (A11-173).
+ * run's outcome stays as the worker wrote it ({@link resultWriteFailed}, A11-304). A review round's `done` is judged by its pull requests first (A11-173). A tracker with no `complete` gets the result as a comment, and the run ends
+ * `done` in the board's record ({@link recordDoneWithoutCompletion}, A11-491).
  */
 async function completeDone(ctx: PoolContext, entry: Entry, outcome: Extract<Outcome, { kind: "done" }>): Promise<void> {
   const { attaching, source } = ctx;
@@ -270,20 +271,67 @@ async function completeDone(ctx: PoolContext, entry: Entry, outcome: Extract<Out
   try {
     const mergedStates = entry.review === undefined ? {} : await settleReviewDone(ctx, entry, outcome);
     if (mergedStates === null) return;
-    if (source.complete === undefined) return end(ctx, entry, { kind: "needs-human", reason: `this tracker cannot complete ${key}: ${outcome.reason}` });
-    const note = await completeOrComment(ctx, entry, outcome);
-    // Stopped, or stopped and started again, while the tracker was asked: the person's last word stands, and a newer run is not touched.
-    if (!sameRun(ctx, entry)) return;
-    if (note !== null) return end(ctx, entry, handedBackForWrite(`${key} was not completed (${note.trim()}): ${outcome.reason}`));
-    update(ctx, (queue) => clearMove(queue, key));
-    end(ctx, entry, outcome);
+    const endedDone = source.complete === undefined ? await recordDoneWithoutCompletion(ctx, entry, outcome) : await completeInTracker(ctx, entry, outcome);
+    if (!endedDone) return;
     // Recorded once the run is finished, which is when the card reads them: it says what completed the ticket without waiting for the next refresh.
     if (Object.keys(mergedStates).length > 0) update(ctx, (queue) => recordPullStates(queue, new Map([[key, mergedStates]]), ctx.now()));
   } catch (err) {
-    resultWriteFailed(ctx, entry, { err, reasonFor: (error) => `${key} could not be completed (${error}): ${outcome.reason}`, handBack: handedBackForWrite });
+    const failed = source.complete === undefined ? `the result of ${key} could not be posted on it` : `${key} could not be completed`;
+    resultWriteFailed(ctx, entry, { err, reasonFor: (error) => `${failed} (${error}): ${outcome.reason}`, handBack: handedBackForWrite });
   } finally {
     attaching.delete(name);
   }
+}
+
+/**
+ * The ticket completed through the tracker's own `complete`, its record of its move cleared so nothing puts it back, and the run ended on the worker's `done`. The tracker's note, when it will not complete the ticket, hands the run to a
+ * person under the access item. A run stopped meanwhile is left as it is. Whether the run ended `done` here.
+ */
+async function completeInTracker(ctx: PoolContext, entry: Entry, outcome: Extract<Outcome, { kind: "done" }>): Promise<boolean> {
+  const key = entry.ticket.key;
+  const note = await completeOrComment(ctx, entry, outcome);
+  // Stopped, or stopped and started again, while the tracker was asked: the person's last word stands, and a newer run is not touched.
+  if (!sameRun(ctx, entry)) return false;
+  if (note !== null) {
+    end(ctx, entry, handedBackForWrite(`${key} was not completed (${note.trim()}): ${outcome.reason}`));
+    return false;
+  }
+  update(ctx, (queue) => clearMove(queue, key));
+  end(ctx, entry, outcome);
+  return true;
+}
+
+/** The sign-off of the worker's result when the board records a `done` that its tracker cannot complete (A11-491), in place of the completion's. */
+export const NOT_COMPLETED_NOTE = "Recorded as done by the ticket board on the worker's verified outcome. This tracker cannot move a ticket to its completed state, so the ticket's state is unchanged.";
+
+/**
+ * A worker's `done` on a tracker with no `complete` (A11-491, F3 of `docs/human-waits.md`): the work is finished and verified, and nothing is left for a person to decide. The worker's reason and evidence are posted on the ticket as a comment,
+ * and the run ends on the worker's own `done` once the comment is posted, so the card reads Completed in the board's record. The ticket's state is not moved and its recorded move is not cleared, since the board did not complete it. A tracker
+ * with no `comment` either has nothing to post to: the run ends `done` all the same, and the log says no comment was posted. A comment that throws is the caller's, as a failed completion is. A run stopped meanwhile is left as it is. Whether the run ended `done` here.
+ */
+async function recordDoneWithoutCompletion(ctx: PoolContext, entry: Entry, outcome: Extract<Outcome, { kind: "done" }>): Promise<boolean> {
+  const { source } = ctx;
+  const key = entry.ticket.key;
+  if (source.comment === undefined) log(`${key}: this tracker can neither complete a ticket nor comment on one, so the worker's done is recorded in the board's record only, and no comment was posted`);
+  else await commentOnce(ctx, entry, resultComment(outcome, NOT_COMPLETED_NOTE));
+  // Stopped, or stopped and started again, while the tracker was asked: the person's last word stands, and a newer run is not touched.
+  if (!sameRun(ctx, entry)) return false;
+  end(ctx, entry, outcome);
+  return true;
+}
+
+/**
+ * Post `text` on the run's ticket. After a try that failed, the comment may already be there (a response lost after the tracker took it): on a retry it is posted only when the ticket's comments, read in full, do not hold it, so it is never
+ * posted twice. A tracker that cannot read comments, or reads only some, gets it again rather than lose it.
+ */
+async function commentOnce(ctx: PoolContext, entry: Entry, text: string): Promise<void> {
+  const { source, writeRetries } = ctx;
+  const key = entry.ticket.key;
+  if (writeRetries.has(runPlace(ctx, entry).name) && source.readComments !== undefined) {
+    const read = await source.readComments(key);
+    if (read.complete && read.comments.some(({ body }) => body === text)) return;
+  }
+  await source.comment!(key, text);
 }
 
 /**

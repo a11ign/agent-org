@@ -129,11 +129,17 @@ export type GhCallsReport = { read: number; unchanged: number; absent: string[];
  * Ingest the ledgers, and key. The new calls are appended to the open store as ONE batch together with the calls already in it that are still unkeyed and could be: one that names a session (its next turn
  * may have been ingested since: a message is held back for five minutes), and one the time rule left as `ambiguous` or `no-turn` before #3589, which is now `script`. A call keyed once is not asked again. The state returned is to be saved AFTER the append. A ledger that cannot be
  * read is listed, never skipped quietly; one that is absent (an account that never called) is listed apart.
+ *
+ * RE-KEYING IS `rekey`'s, NOT EVERY RUN'S (A11-514). A stored call that is keyed now is a SUPERSEDE, and a supersede rewrites the whole store (`rewriteStore`, 1.6 GB on 2026-12-05): done on every
+ * five-minute run it was 40 s of the run's 157 s. With `rekey` false the stored unkeyed calls are left as they are and only calls the store does not hold are appended; the next run with `rekey`
+ * set finds the unkeyed ones in the store again, so a call is keyed late, never lost.
  */
-export function ingestGhCalls({ ledgers, store, state, now }: { ledgers: string[]; store: ReturnType<typeof openStore>; state: IngestState; now: number; }): { report: GhCallsReport; state: IngestState; } {
+export function ingestGhCalls({ ledgers, store, state, now, rekey = true }: { ledgers: string[]; store: ReturnType<typeof openStore>; state: IngestState; now: number; rekey?: boolean; }): { report: GhCallsReport; state: IngestState; } {
   const files = { ...state.files };
   const report: GhCallsReport = { read: 0, unchanged: 0, absent: [], failed: [], calls: 0, skippedLines: 0, heldBack: 0, bytes: 0, reread: [], added: 0, rekeyed: 0 };
-  const batch: Map<string, TraceEvent> = new Map(store.events.filter((event) => event.kind === "gh_call" && event.keyedBy === null && (event.sessionId || event.unkeyed !== "script")).map((event) => [event.id, event]));
+  const batch: Map<string, TraceEvent> = new Map(rekey
+    ? store.events.filter((event) => event.kind === "gh_call" && event.keyedBy === null && (event.sessionId || event.unkeyed !== "script")).map((event) => [event.id, event])
+    : []);
   for (const file of ledgers) {
     if (!existsSync(file)) {
       report.absent.push(file);
@@ -154,7 +160,8 @@ export function ingestGhCalls({ ledgers, store, state, now }: { ledgers: string[
       report.failed.push(`${file}: ${(cause as Error).message}`);
     }
   }
-  const { added, superseded } = appendToStore(store, keyed([...batch.values()], store.events));
+  const fresh = rekey ? [...batch.values()] : [...batch.values()].filter((call) => !store.at.has(call.id));
+  const { added, superseded } = appendToStore(store, keyed(fresh, store.events));
   return { report: { ...report, added, rekeyed: superseded }, state: { ...state, files } };
 }
 

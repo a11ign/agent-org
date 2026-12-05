@@ -130,6 +130,7 @@ test("#2163: the order goes to `ceo`, is keyed on WHICH resource of WHICH filesy
   assert.match(order.prompt, /FREE INODES: 0 of 1,000 \(0\.0%\)/);
   assert.match(order.prompt, /df -i \/ \/tmp/, "the inode reading is named -- `df -h` alone cannot see this outage");
   assert.match(order.prompt, /prune-tmp\.ts/);
+  assert.doesNotMatch(order.prompt, /needs:chairman|@-mention/, "A11-499: a full disk is not parked on a person");
   assert.deepEqual(diskHeadroomOrders([]), [], "nothing low, no order");
 });
 

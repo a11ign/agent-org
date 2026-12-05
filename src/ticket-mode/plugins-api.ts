@@ -112,8 +112,11 @@ async function storeScrubbed(request: SecretRequest, deps: SecretDeps): Promise<
   }
 }
 
-/** A check row with the value scrubbed out of what it says, since a plugin's check may quote what it read. */
-const scrubbedRow = (row: PluginCheck, scrub: (text: string) => string): PluginCheck => ({ ...row, detail: scrub(row.detail), ...(typeof row.fix === "string" ? { fix: scrub(row.fix) } : {}) });
+/**
+ * A check row with the value scrubbed out of what it says, since a plugin's check may quote what it read. Its repair is dropped (A11-500): it is something to run in the process that diagnosed, never a field
+ * the page is sent.
+ */
+const scrubbedRow = ({ repair: _repair, ...row }: PluginCheck, scrub: (text: string) => string): PluginCheck => ({ ...row, detail: scrub(row.detail), ...(typeof row.fix === "string" ? { fix: scrub(row.fix) } : {}) });
 
 /** How long the last checks are answered before a read starts them again. A page left open does not run them more than once a minute. */
 export const FRESH_MS = 60_000;

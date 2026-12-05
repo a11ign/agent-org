@@ -1,6 +1,5 @@
 import { poolDiagnosis, refusalPoolLine } from "../../api-pool.ts";
 import { graphqlPoolProbe } from "../../ticket-port/graphql-pool-probe.ts";
-import { NEEDS_CHAIRMAN_LABEL as CHAIRMAN_LABEL } from "../../project-vocabulary.ts";
 import { diskHeadroom, MIN_FREE_FRACTION } from "../../disk-headroom.ts";
 import { openRowState, stalledOrder, workingClaims } from "../orders.ts";
 
@@ -50,8 +49,6 @@ export function diskHeadroomOrders(low: import("../../disk-headroom.ts").LowFind
       + "`~/repos/wt-*` worktrees (each with a `node_modules`), and npm caches. `node "
       + "packages/agent-org/src/prune-tmp.ts` classifies `/tmp` and removes NOTHING without `--apply`, and "
       + "`--apply` waits for a named list one cycle first (#2243). `pnpm run worktrees:prune` is the worktree half.\n"
-      + "IF YOUR OWN SHELL IS FAILING WITH ENOSPC you cannot fix this from here: label a row `" + CHAIRMAN_LABEL + "` and "
-      + "@-mention `@DanBeckDev` in its brief (a GitHub write, and the label is what the gate reads). "
       + "The same reading is written on the tick's stderr before `wake` runs (`journalctl --user -u "
       + "a11ign-work-tick.service | grep 'DISK LOW'`), though that journal sits on this same filesystem.",
     causeKey: `ceo/disk-headroom-low/${key}`,

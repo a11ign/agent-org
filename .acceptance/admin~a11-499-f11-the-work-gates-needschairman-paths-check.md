@@ -1,0 +1,9 @@
+The row-mode work gate's `needs:chairman` paths are removed (A11-499, step 1 of 2), because nothing in ticket mode reaches them: `a11ign-work-tick.timer` is disabled on the agents host and only the tick called each one. Removed: `fileReviewGatedHuman` and its brief (`src/work-gate/pr-orders.ts`), `src/work-gate/chairman-ask-orders.ts` with its callers, the refused `priority:chairman` row order and its ledger (`src/work-gate/causes/rows-offer.ts`, `src/work-gate/tick.ts`), the `parked-on-the-chairman` question (`src/board-truth-audit.ts`), and the order wording that told a seat to add the label (`rows-answers.ts`, `rows-blocker-cleared.ts`, `org-health-host.ts`, `board-truth-audit.ts`, `unsplit-done-when.ts`, and the re-apply option of `rows-chairman.ts`'s `chairman-answered` order). `src/packaging/needs-chairman-writers.test.ts` reads `src/` and `plugins/` and fails on any label write, `briefChairmanOnPull` call or order text that adds the label outside the rows contract; run on `origin/main` it fails naming seven files.
+
+Acceptance:
+```bash
+npx rstest run --config scripts/rstest/rstest.config.ts src/packaging/needs-chairman-writers.test.ts src/work-gate/pr-orders.test.ts src/work-gate-offer-hierarchy.test.ts src/board-truth-audit.test.ts src/unsplit-done-when.test.ts src/disk-headroom.test.ts src/work-gate/org-health-suppression.test.ts src/work-gate/ready-when-unblocked.test.ts src/packaging/work-gate.test.ts src/work-gate-chairman-answered.test.ts src/work-gate-chairman-claimed-holder.test.ts src/wait-condition-version-floor.test.ts src/ticket-port/ticket-port.test.ts
+test ! -e src/work-gate/chairman-ask-orders.ts && test ! -e src/ticket-port/chairman-brief.ts
+```
+
+Consumer-declaration: none -- every removed path ran only from the row-mode tick (`src/work-gate.ts`), which no running unit starts; the rows contract's `briefChairmanOnPull` and the `chairman.refusedOnce` flag name are kept.
