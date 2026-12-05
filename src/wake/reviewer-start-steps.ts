@@ -44,12 +44,6 @@ export const REVIEW_GIT = {
 };
 
 /**
- * A pull request's own diff, as the code host lists its files (A11-375): `head` against the merge base of `head` with `base` as it is NOW, fetched by the tick, so a `main` the branch merged in is not
- * this pull request's. `baseTip` is the base branch's commit it was worked out against, and `files` every path it changes, both sides of a rename.
- */
-export type ReviewDiff = Readonly<{ base: string; baseTip: string; mergeBase: string; head: string; files: readonly string[] }>;
-
-/**
  * The refusal for pull request `pr` when `base` cannot name a branch to fetch, else `null`. PURE. None given, or a name git would refuse as a branch (`git check-ref-format`'s rules: no control character, space,
  * `~ ^ : ? * [ \`, `..` or `@{`, no leading `-` or `.`, no trailing `/`, `.` or `.lock`), since only such a name could make the refspec `+refs/heads/<base>:<ref>` mean more than one branch. Every name a code host can
  * give a branch passes, `release+1` and `feat/@x` among them.

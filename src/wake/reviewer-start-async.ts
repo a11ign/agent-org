@@ -22,7 +22,8 @@ import { APP_TOKEN_MINT_TIMEOUT_MS, APP_TOKEN_SCRIPT, REVIEW_CHECKOUT_ROOT, revi
 import { uncommittedPathsIn, UNCOMMITTED_STATUS } from "./ci-class-and-spares.ts";
 import { closeReviewerAsync } from "./seat-reset.ts";
 import { GIT_TIMEOUT_MS, OUTSIDE_CHECKOUT_NOTE, REVIEW_GIT, TREE_INSTALL_TIMEOUT_MS, baseNameRefusal, changedPathsOf, checkoutMismatch, checkoutRefusal, linkedCheckout, mintEnvironment, mintRefusal, mintedRefusal, removalLine, reviewDiffRefusal,
-  tokenCacheRefusal, tokenIsStale, type ReviewDiff } from "./reviewer-start-steps.ts";
+  tokenCacheRefusal, tokenIsStale } from "./reviewer-start-steps.ts";
+import type { ReviewDiff } from "./review-diff.ts";
 import { REAL_LINK_FS, clearedBeforeInstall, installArgs, installFailed, installFinished, keyedPlan, linkCloneEntries, linkReviewDependencies, paneEnvironment, reviewRefsOf, reviewRepoRootOf, reviewTreeLocation, reviewerToStart, uiStepFailed, uiSteps,
   startInvocation, startRefusal, type CheckoutDeps, type LinkFs, type LinkResult } from "./reviewer-tokens-and-checkouts.ts";
 

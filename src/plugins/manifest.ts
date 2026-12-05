@@ -19,7 +19,7 @@ import type { PublishResult, PublishedPull } from "./contracts/publisher.ts";
 import type { TrackerWriting } from "./contracts/tracker.ts";
 import type { EscalationId } from "../ticket-mode/escalation.ts";
 import type { Edit } from "../ticket-mode/json-edit.ts";
-import type { ReviewDiff } from "../wake/reviewer-start-steps.ts";
+import type { ReviewDiff } from "../wake/review-diff.ts";
 
 export type { ReviewDiff };
 
