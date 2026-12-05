@@ -23,7 +23,7 @@ import { answerOrRefusal, type Tool, type ToolAnswer } from "./protocol.ts";
 /** What the read tools need: the board, and the clock their "ago" and "since" are read against. */
 export type ReadDeps = Readonly<{ board: BoardClient; now: () => number }>;
 
-const READ_ONLY = { readOnlyHint: true, openWorldHint: false } as const;
+export const READ_ONLY = { readOnlyHint: true, openWorldHint: false } as const;
 const MINUTE_MS = 60_000;
 const LOG_TAIL = 10;
 

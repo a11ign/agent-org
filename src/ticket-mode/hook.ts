@@ -183,6 +183,12 @@ const BOARD_HOST_ROUTE_REFUSAL: Refusal = { pattern: calledRoute("board-log|host
 const BOARD_PAIR_ROUTE_REFUSAL: Refusal = { pattern: calledRoute("page-address|pair-code"),
   why: "the board's page address and pairing code routes are the person's: a code pairs a browser as the person, and only they mint one" };
 /**
+ * A host setting's read and set and the host's doctor (A11-504), called at an address as above: the settings name the host's key paths and a set rewrites `host.json`, so they are the person's. A repository's own
+ * `api/doctor.ts` or `api/settings/` files, and a commit message that names a path, are let through.
+ */
+const BOARD_SETTINGS_ROUTE_REFUSAL: Refusal = { pattern: calledRoute("settings/(?:keys|set)|doctor"),
+  why: "the board's setting and doctor routes are the person's: a run never reads or changes the host's settings through the person's key" };
+/**
  * `agent-org mcp` (A11-467) is the person's: it drives the board with their key. A run may not START it: the launcher (`agent-org mcp`, also behind `env`, `exec`, `npx`, `pnpm exec`, `timeout` or `ssh <host>`),
  * `bin.ts mcp`, or its file run by node or tsx, each where a command begins (the start of a line, or after `;`, `&`, `|`, `(`, a backquote or `$(`). A command that only NAMES it (a commit message, a pull request title, a
  * grep of the README, `git add src/mcp/server.ts`) is let through. Nor may a run call its tools ({@link isBoardMcpTool}). The server also refuses to start under `AGENT_ORG_TICKET`; these are the hook's two locks of three.
@@ -399,7 +405,7 @@ export function toolVerdict(toolName: string, input: Record<string, unknown>, op
   if (/\bgh\s+pr\s+create\b/.test(command) && !/--draft\b/.test(command) && !ready) return refuse("open the pull request as a draft: `gh pr create --draft`");
   const waiting = ciWaitRefusal(command);
   if (waiting !== null) return refuse(`refused, because ${waiting}: ${command.split("\n")[0].slice(0, 120)}`);
-  const hit = [...BASH_REFUSALS, HOST_INSTALL_REFUSAL, protectedWriteRefusal(hostPrograms), ready ? ownReadyRefusal(approved, opened) : readyRefusal(approved), MARK_REFUSAL, BOARD_KEY_REFUSAL, BOARD_ROUTE_REFUSAL, BOARD_PULL_ROUTE_REFUSAL, BOARD_HOST_ROUTE_REFUSAL, BOARD_PAIR_ROUTE_REFUSAL, BOARD_MCP_COMMAND_REFUSAL, ...machine]
+  const hit = [...BASH_REFUSALS, HOST_INSTALL_REFUSAL, protectedWriteRefusal(hostPrograms), ready ? ownReadyRefusal(approved, opened) : readyRefusal(approved), MARK_REFUSAL, BOARD_KEY_REFUSAL, BOARD_ROUTE_REFUSAL, BOARD_PULL_ROUTE_REFUSAL, BOARD_HOST_ROUTE_REFUSAL, BOARD_PAIR_ROUTE_REFUSAL, BOARD_SETTINGS_ROUTE_REFUSAL, BOARD_MCP_COMMAND_REFUSAL, ...machine]
     .find(({ pattern }) => pattern.test(command));
   return hit ? refuse(`refused, because ${hit.why}: ${command.split("\n")[0].slice(0, 120)}`) : ALLOW;
 }

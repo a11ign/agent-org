@@ -14,12 +14,15 @@ import { refuseUnknownFlags } from "../lib/cli-flags.ts";
 import { runningToolVersion } from "../install/tool-versions.ts";
 import { actionTools } from "./action-tools.ts";
 import { type BoardClient, type BoardClients, readBoardClients } from "./board-client.ts";
+import { configTools } from "./config-tools.ts";
+import { doctorTools } from "./doctor-tool.ts";
 import { serveStdio, type Tool } from "./protocol.ts";
 import { logTools } from "./log-tools.ts";
 import { pairTools } from "./pair-tool.ts";
 import { paneTools } from "./pane-tool.ts";
 import { readTools } from "./read-tools.ts";
 import { pullTools } from "./pull-tools.ts";
+import { hostServices, restartTools, type ServiceControl } from "./restart-tool.ts";
 import { MCP_SERVER_NAME } from "./tool-names.ts";
 import { trackerTools } from "./tracker-tools.ts";
 
@@ -27,12 +30,16 @@ import { trackerTools } from "./tracker-tools.ts";
 const refuseNoPage = async (): Promise<never> => { throw new Error("this server was given no client of the board's page"); };
 const NO_PAGE: BoardClient = { read: refuseNoPage, send: refuseNoPage };
 
+/** A wait of `ms`, for the restart's wait on the board. */
+const sleep = (ms: number): Promise<void> => new Promise((done) => setTimeout(done, ms));
+
 /**
- * Every tool, read tools first (the board's log and a run's pane among them), then the board's actions, the tracker's writes, the pull request tools and the pairing code, over `board`, with `now` as the clock.
- * `page` is the client of the board's page, which only `pair_code` calls (A11-480).
+ * Every tool, read tools first (the board's log, a run's pane, a host setting and the doctor among them), then the board's actions with its restart, the tracker's writes, the pull request tools and the pairing code,
+ * over `board`, with `now` as the clock. `page` is the client of the board's page, which only `pair_code` calls (A11-480). `services` are the host's services, which only `restart_board` restarts (A11-504).
  */
-export const boardTools = (board: BoardClient, now: () => number = Date.now, page: BoardClient = NO_PAGE): Tool[] =>
-  [...readTools({ board, now }), ...logTools({ board, now }), ...paneTools({ board, now }), ...actionTools({ board }), ...trackerTools({ board }), ...pullTools({ board }), ...pairTools({ board, page, now })];
+export const boardTools = (board: BoardClient, now: () => number = Date.now, page: BoardClient = NO_PAGE, services: ServiceControl = hostServices()): Tool[] =>
+  [...readTools({ board, now }), ...logTools({ board, now }), ...paneTools({ board, now }), ...configTools({ board }), ...doctorTools({ board }), ...actionTools({ board }),
+    ...restartTools({ board, services, sleep, now }), ...trackerTools({ board }), ...pullTools({ board }), ...pairTools({ board, page, now })];
 
 /** The version `initialize` answers: the release this runs from, or `checkout` for a checkout, which has no tool folder. */
 function versionWords(): string {

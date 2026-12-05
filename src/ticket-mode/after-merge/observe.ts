@@ -220,8 +220,8 @@ export type ObserveFacts = Readonly<{
 /** One thing a source showed that a windowed spec looks for: a stable `id`, its `text` as the evidence quotes it, and when it happened when the source says (`at`). A sighting with no time is judged against what was there when the window began. */
 export type Sighting = Readonly<{ id: string; text: string; at?: number }>;
 
-/** One line of a host's doctor: the name of the check, whether it is ok, and what it says. */
-export type DoctorLine = Readonly<{ name: string; ok: boolean; detail: string }>;
+/** One line of a host's doctor: the name of the check, whether it is ok, and what it says; and, when the doctor gives them, whether a failing check is only a warning, and the command that fixes it (A11-504). */
+export type DoctorLine = Readonly<{ name: string; ok: boolean; detail: string; warning?: true; fix?: string | null }>;
 
 /** A release of a repository: its tag, when it was published (epoch milliseconds) and the names of its assets. */
 export type Release = Readonly<{ tag: string; at: number; assets: readonly string[] }>;

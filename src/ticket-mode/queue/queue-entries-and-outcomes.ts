@@ -640,14 +640,27 @@ export const LIVE: ReadonlySet<Phase> = new Set(["starting", "running"]);
 
 export const isLive = (entry: Entry): boolean => LIVE.has(entry.phase);
 
+/** A live run, named for a person: a ticket's key (a batch by its tickets' keys), the publish run, or a writer run by its id, with its phase. */
+export type LiveRun = Readonly<{ run: string; phase: Phase | WriterPhase }>;
+
 /**
- * How many runs are live (starting or running): a batch's tickets are one run, and the publish run counts while it is under way. `update` reads
- * it to leave the instance alone while a worker is mid-turn (A11-78). PURE.
+ * The runs that are live (starting or running), each once: a batch's tickets are one run, the publish run counts while it is under way, and so does each writer run, whatever its mode. `agent-org mcp`'s
+ * `restart_board` reads it to refuse a restart under a live run (A11-504). PURE.
  */
-export function liveRunCount(queue: Queue): number {
-  const runs = new Set(queue.entries.filter(isLive).map((entry) => entry.batch === undefined ? `ticket:${entry.ticket.key}` : `batch:${entry.batch}`));
-  return runs.size + (queue.publish !== undefined && LIVE.has(queue.publish.phase) ? 1 : 0) + (queue.writers ?? []).filter(writerLive).length;
+export function liveRunsOf(queue: Queue): LiveRun[] {
+  const tickets = new Map<string, LiveRun>();
+  for (const entry of queue.entries.filter(isLive)) {
+    const id = entry.batch === undefined ? `ticket:${entry.ticket.key}` : `batch:${entry.batch}`;
+    const held = tickets.get(id);
+    tickets.set(id, { run: held === undefined ? entry.ticket.key : `${held.run}+${entry.ticket.key}`, phase: held?.phase ?? entry.phase });
+  }
+  const publish = queue.publish !== undefined && LIVE.has(queue.publish.phase) ? [{ run: `publish ${queue.publish.id}`, phase: queue.publish.phase }] : [];
+  const writers = (queue.writers ?? []).filter(writerLive).map((writer) => ({ run: `writer ${writer.id}`, phase: writer.phase }));
+  return [...tickets.values(), ...publish, ...writers];
 }
+
+/** How many runs are live, by {@link liveRunsOf}'s rule. `update` reads it to leave the instance alone while a worker is mid-turn (A11-78). PURE. */
+export const liveRunCount = (queue: Queue): number => liveRunsOf(queue).length;
 
 export function replace(queue: Queue, key: string, change: (entry: Entry) => Entry): Queue {
   return { ...queue, entries: queue.entries.map((entry) => (entry.ticket.key === key ? change(entry) : entry)) };
