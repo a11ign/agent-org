@@ -5,7 +5,7 @@
 // so a tool says less of an older board rather than fails on it.
 import type { BoardClient } from "./board-client.ts";
 import type { ViewEntry } from "../ticket-mode/board-view/view-types-and-filters.ts";
-import type { LiveRun } from "../ticket-mode/queue/queue-entries-and-outcomes.ts";
+import type { LiveRun } from "../ticket-mode/queue/live-runs.ts";
 import type { LogKind } from "../ticket-mode/board-log-kinds.ts";
 import type { BoardLogRead } from "../ticket-mode/board-log.ts";
 import type { HostRead } from "../ticket-mode/host-route.ts";

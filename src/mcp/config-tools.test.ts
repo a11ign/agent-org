@@ -9,6 +9,7 @@ import { createFakeTracker, fakeTicket } from "../plugins/fakes/tracker.ts";
 import type { KeyRow, KeysRead } from "../ticket-mode/settings-key-route.ts";
 import { settingsKeyRoute } from "../ticket-mode/settings-key-route.ts";
 import type { TicketSource } from "../ticket-mode/source.ts";
+// eslint-disable-next-line clean-code/no-duplication -- import list: the rule matches statement shape, and imports are not duplicated logic
 import { decisionsOf } from "../ticket-mode/ticket-decisions.ts";
 import { CONCISE_BYTES } from "./cap.ts";
 import { BOARD_START, configTools } from "./config-tools.ts";

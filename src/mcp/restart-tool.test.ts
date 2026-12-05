@@ -2,8 +2,10 @@
 // A11-504: restart_board needs confirm: true, is refused while any run is live (naming each), restarts the instance and then the page, and waits for the board to answer again
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { testEach } from "../lib/test-each.ts";
 import type { ServiceState } from "../install/service.ts";
-import { type Entry, liveRunsOf, type PublishRun, type Queue, type WriterRun } from "../ticket-mode/queue/queue-entries-and-outcomes.ts";
+import { liveRunsOf } from "../ticket-mode/queue/live-runs.ts";
+import type { Entry, PublishRun, Queue, WriterRun } from "../ticket-mode/queue/queue-entries-and-outcomes.ts";
 import { fakeBoard, type Routes } from "./fake-board.test.support.ts";
 import { HEALTH_EVERY_MS, HEALTH_WAIT_MS, restartTools, type ServiceControl } from "./restart-tool.ts";
 
@@ -53,14 +55,6 @@ test("a writer run of any mode and a publish run under way are live too, and a b
   assert.deepEqual(host.restarted, []);
 });
 
-test("a board that does not list its live runs (an older one) refuses the restart: its entries alone do not show writer or publish runs", async () => {
-  const host = services();
-  const { text, isError } = await restartWith({ "GET /api/queue": { entries: [], max: 3 } }, host).tool.call({ confirm: true });
-  assert.equal(isError, true);
-  assert.match(text, /^refused: the board's queue does not list its live runs \(it runs an agent-org older than this one\), so it cannot be told that no run is live\. Nothing was restarted\.$/);
-  assert.deepEqual(host.restarted, []);
-});
-
 test("without confirm: true it is refused before the queue is read", async () => {
   const host = services();
   const { tool, board } = restartWith({ "GET /api/queue": queue() }, host);
@@ -68,12 +62,15 @@ test("without confirm: true it is refused before the queue is read", async () =>
   assert.deepEqual([board.calls, host.restarted], [[], []]);
 });
 
-test("a queue that cannot be read refuses the restart: it cannot be told that no run is live", async () => {
+testEach("a board whose live runs cannot be told refuses the restart, and restarts nothing", [
+  { name: "a queue that cannot be read", routes: {}, why: "the board's queue cannot be read \\(no route GET \\/api\\/queue\\)" },
+  { name: "an older board, whose entries alone do not show writer or publish runs", routes: { "GET /api/queue": { entries: [], max: 3 } },
+    why: "the board's queue does not list its live runs \\(it runs an agent-org older than this one\\)" },
+], async ({ routes, why }) => {
   const host = services();
-  const { tool } = restartWith({}, host);
-  const { text, isError } = await tool.call({ confirm: true });
+  const { text, isError } = await restartWith(routes, host).tool.call({ confirm: true });
   assert.equal(isError, true);
-  assert.match(text, /^refused: the board's queue cannot be read \(no route GET \/api\/queue\), so it cannot be told that no run is live\. Nothing was restarted\.$/);
+  assert.match(text, new RegExp(`^refused: ${why}, so it cannot be told that no run is live\\. Nothing was restarted\\.$`));
   assert.deepEqual(host.restarted, []);
 });
 

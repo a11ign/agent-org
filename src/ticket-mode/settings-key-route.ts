@@ -61,22 +61,25 @@ const isEditFile = (file: string): file is EditFile => file === "host.json" || f
 const isMasked = (file: string, key: string): boolean =>
   SECRET_NAME.test(key.slice(key.lastIndexOf(".") + 1)) || (isEditFile(file) && describedEntry(file, key)?.secret !== undefined);
 
-/** A masked value, in words: whether it is set and, for a file, whether the file exists, from the page's own words or a stat of a path. Never the value. */
-function maskedWords(words: string, set: boolean, exists: (path: string) => boolean): string {
-  if (!set) return "not set";
+/** A masked value that is set, in words: whether the file it names exists, from the page's own words or a stat of a path. Never the value. */
+function maskedSetWords(words: string, exists: (path: string) => boolean): string {
   const file = FILE_WORDS.exec(words)?.[1];
   if (file !== undefined) return `set (masked; the file ${file})`;
   if (/^[/~]/.test(words)) return `set (masked; the file ${exists(words) ? "exists" : "is missing"})`;
   return "set (masked)";
 }
 
+/** What a preview's words of a masked key say: `not set` as they are, any value as {@link maskedSetWords}. */
+const maskedPreviewWords = (words: string, exists: (path: string) => boolean): string => (words === "not set" ? words : maskedSetWords(words, exists));
+
 /** A row of the view as the read answers it. PURE apart from the stat of a masked path. */
 function keyRowOf(row: Row, exists: (path: string) => boolean): KeyRow {
   const masked = row.secret || isMasked(row.file, row.key);
   const set = row.state === "enabled" || row.state === "disabled";
+  const maskedValue = set ? maskedSetWords(row.value, exists) : "not set";
   const entry = row.editable && isEditFile(row.file) ? describedEntry(row.file, row.key) : undefined;
   const applies = entry?.edit.editable === true ? entry.edit.applies : null;
-  return { key: row.key, file: row.file, value: masked ? maskedWords(row.value, set, exists) : row.value, source: row.source, state: row.state, masked, applies, inForce: row.inForce, why: row.why };
+  return { key: row.key, file: row.file, value: masked ? maskedValue : row.value, source: row.source, state: row.state, masked, applies, inForce: row.inForce, why: row.why };
 }
 
 /** Whether `key` is `path` or sits under it. PURE. */
@@ -112,8 +115,8 @@ const optionsOf = (deps: SettingsKeyDeps): EditOptions =>
 /** The change as the set answers it and records it: the preview's words, masked for a secret, so a key path is never answered or written into a ticket. */
 function answerOf(shown: ChangeShown, ticket: string, exists: (path: string) => boolean): Omit<KeySet, "written"> {
   const masked = isMasked("host.json", shown.key);
-  const old = masked ? maskedWords(shown.old, shown.old !== "not set", exists) : shown.old;
-  const now = masked ? maskedWords(shown.new, true, exists) : shown.new;
+  const old = masked ? maskedPreviewWords(shown.old, exists) : shown.old;
+  const now = masked ? maskedPreviewWords(shown.new, exists) : shown.new;
   return { key: shown.key, old, new: now, changed: shown.changed, applies: shown.applies, inForce: shown.inForce, dangerous: shown.dangerous, ticket };
 }
 

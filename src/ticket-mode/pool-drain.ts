@@ -10,7 +10,8 @@ import { drainPath, readDrain, writeDrain, type Drain, type DrainRecord } from "
 import { defaultServiceDeps, runAutoUpdateNow } from "../install/service.ts";
 import { herdrReason } from "../herdr-agents.ts";
 import { HERDR_CALL_MS, herdrRefusal } from "./pool-herdr.ts";
-import { isLive, liveRunCount, LIVE, writerLive, type Entry, type Queue } from "./queue/queue-entries-and-outcomes.ts";
+import { liveRunCount } from "./queue/live-runs.ts";
+import { isLive, LIVE, writerLive, type Entry, type Queue } from "./queue/queue-entries-and-outcomes.ts";
 import { requeueForUpdate } from "./queue/queue-pins.ts";
 import { writerFailed } from "./queue.ts";
 import { endPublish, endWriter } from "./pool-board-runs.ts";

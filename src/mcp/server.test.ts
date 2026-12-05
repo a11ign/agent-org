@@ -46,6 +46,13 @@ function hostOn(port: number): Readonly<{ host: string; key: string }> {
 
 const rpc = (id: number, method: string, params: Record<string, unknown> = {}) => ({ jsonrpc: "2.0", id, method, params });
 
+/** One tool called through `agent-org mcp` against the board `host` names: its result, from a server that exited 0. */
+async function callTool(host: string, name: string, args: Record<string, unknown> = {}): Promise<Readonly<{ isError: boolean; content: readonly { text: string }[] }>> {
+  const { code, stdout, stderr } = await runMcp(childEnv(host), [rpc(1, "tools/call", { name, arguments: args })]);
+  assert.equal(code, 0, stderr);
+  return (JSON.parse(stdout.trim()) as { result: { isError: boolean; content: { text: string }[] } }).result;
+}
+
 test("agent-org mcp starts, lists its tools, and answers board_status and needs_attention from the board, sending the key", async () => {
   const routes = { "GET /api/queue": queueOf(REAL_CASES), "GET /api/config": { choice: { model: "sonnet", effort: "high" }, version: "v0.360.0" },
     "GET /api/health": healthOf(), "GET /api/session-asks": { at: NOW, asks: [A11_256_ASK] } };
@@ -85,11 +92,9 @@ test("A11-480: agent-org mcp's pair_code reads the page's address from the board
   try {
     const host = join(stateDir, "host.json");
     writeFileSync(host, JSON.stringify({ clones: { "agent-org": "/r/agent-org" }, stateDir, tickets: { port: board.port, uiPort: page.port } }));
-    const { code, stdout, stderr } = await runMcp(childEnv(host), [rpc(1, "tools/call", { name: "pair_code", arguments: {} })]);
-    assert.equal(code, 0, stderr);
-    const reply = JSON.parse(stdout.trim()) as { result: { isError: boolean; content: { text: string }[] } };
-    assert.equal(reply.result.isError, false);
-    assert.match(reply.result.content[0].text, /^483920\nType it into https:\/\/agents\.tail1234\.ts\.net:9443\/ within 10 minutes\./);
+    const result = await callTool(host, "pair_code");
+    assert.equal(result.isError, false);
+    assert.match(result.content[0].text, /^483920\nType it into https:\/\/agents\.tail1234\.ts\.net:9443\/ within 10 minutes\./);
     assert.deepEqual(board.calls.map(({ method, path }) => `${method} ${path}`), ["GET /api/page-address"]);
     assert.deepEqual(page.calls.map(({ method, path }) => `${method} ${path}`), ["POST /api/pair-code"]);
   } finally {
@@ -154,11 +159,9 @@ test("A11-504: agent-org mcp's config reads a setting from the board with the ke
   try {
     const host = join(stateDir, "host.json");
     writeFileSync(host, JSON.stringify({ clones: { "agent-org": "/r/agent-org" }, stateDir, tickets: { port: board.port } }));
-    const { code, stdout, stderr } = await runMcp(childEnv(host), [rpc(1, "tools/call", { name: "config", arguments: { path: row.key } })]);
-    assert.equal(code, 0, stderr);
-    const reply = JSON.parse(stdout.trim()) as { result: { isError: boolean; content: { text: string }[] } };
-    assert.equal(reply.result.isError, false);
-    assert.equal(reply.result.content[0].text, "1 setting at tickets.providers.tracker.ticketLabel:\ntickets.providers.tracker.ticketLabel = Ticket mode (host.json)\nread only when the board starts: restart_board puts a change in force");
+    const result = await callTool(host, "config", { path: row.key });
+    assert.equal(result.isError, false);
+    assert.equal(result.content[0].text, "1 setting at tickets.providers.tracker.ticketLabel:\ntickets.providers.tracker.ticketLabel = Ticket mode (host.json)\nread only when the board starts: restart_board puts a change in force");
   } finally {
     await board.close();
   }
