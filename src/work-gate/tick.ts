@@ -3,7 +3,6 @@ import { READY_LABEL, CLAIM_LABEL } from "../claim-labels.ts";
 import { todayIso } from "../waiting-condition.ts";
 import { subjectRef } from "../review-attribution.ts";
 import { REPEAT_TICKS, normaliseLine, type RepeatingGroup } from "../repeating-lines.ts";
-import { machineryFlagOn } from "../org-health/fleet-build-readings.ts";
 import { redSinceOf } from "../org-health/overdue-readings.ts";
 import { ghQueueTick } from "../gh-ledger.ts";
 import { isBrokenRed } from "../red-pr.ts";
@@ -25,14 +24,13 @@ import { classAndKeyOf as orgHealthClassAndKey } from "./org-health-suppression.
 import { TABLE_ROW as STANDING_ROW } from "../board-truth-audit.ts";
 import { claimStallsNow, closedClaimsNow } from "./claim-stall-tick.ts";
 import { familyMember, undeclaredFamilyKey } from "../arm-pr.ts";
-import { readReenqueueState } from "./causes/pr-ejected.ts";
 import { defaultRun, holdTickBudget, isGateProcess, readWithFirstWaveTogether, repoNow, restReadsOfTick, runBatch } from "./reads/read-memo-and-exit.ts";
 import { readClaimedRowComments, readElsewherePrs, readOpenRows, readPromotableRows } from "./reads.ts";
 import { readChairmanBlocked } from "./causes/rows-chairman.ts";
 import { type KeyedClosedClaimedRow, readClosedClaimedRows } from "./causes/rows-claims-closed.ts";
 import { EPIC_LABEL } from "./causes/rows-epics.ts";
 import { type BoardFacts, rowsOffBoard } from "./causes/rows-off-board.ts";
-import { type EmergencyPriorityOption, type OfferHierarchy, CHAIRMAN_REFUSAL_FLAG, chairmanRowAnsweredByCeo, emergencyHierarchyNow, readChairmanPriority, readEmergencyPriorityOption } from "./causes/rows-offer.ts";
+import { type EmergencyPriorityOption, type OfferHierarchy, emergencyHierarchyNow, readChairmanPriority, readEmergencyPriorityOption } from "./causes/rows-offer.ts";
 import { readOtherScopes } from "../work-gate.ts";
 import { REVIEWER_STATE_DIR, labelsOf } from "./vocabulary.ts";
 import { blockerClearedReading, cutBackFirst, decide, tickReadingLines } from "./tick/tick-decisions-and-flags.ts";
@@ -231,13 +229,10 @@ export function readChairmanPriorityOfOffer(rows: any[], openRows: any[] = [], r
 }
 
 /** #4524: `main`'s one call for the hierarchy -- the verified chairman rows (a read per labelled row, none when no row is) and the project's declared ranking. @param {any[]} rows @param {any[]} openRows #4800: the claimed rows are read too */
-export function offerHierarchyNow(rows: any[], openRows: any[], { run, stateDir = REVIEWER_STATE_DIR, now = Date.now(), emergency = readEmergencyPriorityOption(), refusedOnce }: { run?: (args: string[]) => string; stateDir?: string; now?: number; emergency?: EmergencyPriorityOption; refusedOnce?: boolean; } = {}): OfferHierarchy {
+export function offerHierarchyNow(rows: any[], openRows: any[], { run, stateDir = REVIEWER_STATE_DIR, now = Date.now(), emergency = readEmergencyPriorityOption() }: { run?: (args: string[]) => string; stateDir?: string; now?: number; emergency?: EmergencyPriorityOption; } = {}): OfferHierarchy {
   const { chairmanRows, ignored } = readChairmanPriorityOfOffer(rows, openRows, run);
-  // #1456: `CHAIRMAN_REFUSAL_FLAG` is a machinery flag: off, `hierarchyOrders` gets no ledger and tells each refusal as it did; `refusedOnce` is a caller's reading (a test passes it)
-  const refusalsOn = refusedOnce ?? machineryFlagOn(readReenqueueState(stateDir, () => undefined), CHAIRMAN_REFUSAL_FLAG);
   // #730: a label the chairman did not add is a ledger incident, written HERE, where the tick builds `ignored`, and not in `readChairmanPriority`, which the claim reads too
-  return { chairmanRows, ignored: recordIgnoredChairmanLabels({ ignored, repo: REPO, stateDir, now }), milestoneRanking: homeProjectDeclaration().offerMilestones, ...emergencyHierarchyNow(rows, openRows, { emergency, run, stateDir, now }),
-    refusals: refusalsOn ? { stateDir, now, answeredAt: (row, since) => chairmanRowAnsweredByCeo(row, since, run) } : undefined }; // #1456: read only for a row the gate refuses, by `hierarchyOrders`
+  return { chairmanRows, ignored: recordIgnoredChairmanLabels({ ignored, repo: REPO, stateDir, now }), milestoneRanking: homeProjectDeclaration().offerMilestones, ...emergencyHierarchyNow(rows, openRows, { emergency, run, stateDir, now }) };
 }
 
 /**

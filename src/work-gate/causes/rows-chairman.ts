@@ -1,9 +1,7 @@
 import { subjectMention, subjectRef } from "../../review-attribution.ts";
 import { PROVENANCE as CHAIRMAN_ANSWER_PROVENANCE } from "../../messaging/answers.ts";
 import { NEEDS_CHAIRMAN_LABEL as CHAIRMAN_LABEL } from "../../project-vocabulary.ts";
-import { readWaitFacts } from "../org-health.ts";
-import { chairmanAskOrders } from "../chairman-ask-orders.ts";
-import { defaultRun, repoNow } from "../reads/read-memo-and-exit.ts";
+import { defaultRun } from "../reads/read-memo-and-exit.ts";
 import { rows } from "../../plugins/rows.ts";
 import { CHAIRMAN_LOGINS, MAX_ROW_ORDERS_PER_TICK, labelledRows } from "../vocabulary.ts";
 
@@ -91,8 +89,7 @@ export function chairmanReadsRefused(rows: any[]): number[] {
  *
  * #3228 was labelled 2026-10-03T14:05:56Z, the chairman's session commented 2026-10-04T10:17:05Z, and the label stood for hours:
  * the daily reminder covers the whole set and cannot tell an answered row from an unanswered one. THE GATE WRITES NO LABELS, so it
- * orders the session whose job it is: take the label off, or take it off and apply it again after stating the new act (a newer label
- * event ends the order, so re-asking is data and not prose).
+ * orders the session whose job it is to take the label off. A11-499: it no longer offers re-applying the label as a re-ask.
  *
  * KEYED ON THE ROW AND THE CHAIRMAN EVENT'S TIME: a new event is a new question, the same one is not asked as new. A row without both
  * times (never read, or refused) is skipped here and reported by {@link chairmanReadsRefused}; `NaN > NaN` is false, so absence is not "answered".
@@ -110,10 +107,8 @@ export function chairmanAnsweredOrders(rows: any[]): { session: string; cause: s
       prompt: `${subjectMention(row)} STILL CARRIES \`${CHAIRMAN_LABEL}\` AND THE CHAIRMAN HAS ACTED ON IT SINCE: the label was last `
         + `applied at ${row.labelledAt}, and the chairman-side event (their own comment, or the answer comment carrying the messaging `
         + `provenance line) is at ${row.chairmanEventAt}.\n`
-        + "Read the row and do ONE of two things:\n"
-        + `- it was answered: \`gh issue edit ${row.number} --remove-label ${CHAIRMAN_LABEL}\`, and record what you will do about it;\n`
-        + "- it was NOT answered and something is still owed: remove the label and apply it again, after stating the NEW act the chairman "
-        + "must take. The label's newer event is what ends this order, so re-asking is a field and not a sentence.\n"
+        + `Read the row, take the label off (\`gh issue edit ${row.number} --remove-label ${CHAIRMAN_LABEL}\`), and record what you will do about it. `
+        + "If something is still owed, record it as a wait the gate reads (a `Waiting-for:` or `Not-before:` line), never by applying the label again (A11-499).\n"
         + "A stale label re-alerts the chairman and makes the count meaningless (#3228 held it for hours).",
       causeKey: `ceo/chairman-answered/row-${ref}/${stamp}`,
     };
@@ -128,9 +123,3 @@ export function daysSince(iso: string, now: number = Date.now()) {
   if (!Number.isFinite(at)) return 0;
   return Math.max(0, Math.floor((now - at) / 86_400_000));
 }
-
-/**
- * #4020: THE TICK'S DECLARED-ASK STEP over the open rows, with the gate's own runner and reader. It reads nothing for an org in which no row declares an ask.
- */
-export const chairmanAsksNow = (openRowsRead: any[] | null): any[] => chairmanAskOrders({ rows: openRowsRead, now: Date.now() },
-  { run: defaultRun, repo: repoNow, readItemFacts: readWaitFacts, limit: MAX_ROW_ORDERS_PER_TICK });
