@@ -13,11 +13,6 @@ import { offerHierarchyNow } from "./work-gate/tick.ts";
 import { partitionUnclaimed } from "./work-gate/causes/rows-claims.ts";
 import { CHAIRMAN_PRIORITY_LABEL } from "./work-gate/vocabulary.ts";
 import { parseProjectDeclaration } from "./project-config.ts";
-import { tmpDir } from "./lib/tmp-fixture.ts";
-import { chairmanRowAnsweredByCeo } from "./work-gate/causes/rows-offer.ts";
-import { stuckSubjectOf } from "./wake/merge-queue-wait.ts";
-import { writeFileSync } from "node:fs";
-import { join } from "node:path";
 import { forgetActivation, substituteCodeHost } from "./plugins/active.ts";
 import { createFakeCodeHost } from "./plugins/fakes/code-host.ts";
 import { seedLabelHistory } from "./plugins/fakes/code-host-gate.ts";
@@ -96,7 +91,7 @@ test("the label from a non-chairman actor is ignored, logged, and reported to ce
   assert.deepEqual([...read.chairmanRows], [21], "the chairman's label counts; the bot's does not");
   assert.deepEqual(read.ignored, [{ number: 20, actor: "a11ign-bot" }]);
   assert.match(lines.join(""), /IGNORED the `priority:chairman` on #20: a11ign-bot added it/);
-  const told = hierarchyOrders({ chairmanRows: read.chairmanRows, ignored: read.ignored }, { blocked: [], yielding: [], openRows: [], prs: [] });
+  const told = hierarchyOrders({ chairmanRows: read.chairmanRows, ignored: read.ignored }, { yielding: [], openRows: [], prs: [] });
   assert.deepEqual(told.map((o) => [o.session, o.causeKey]), [["ceo", "ceo/chairman-label-ignored/20-a11ign-bot"]]);
   assert.deepEqual(offered(rows, { offerHierarchy: read }).subjects, ["row-21", "row-20"], "row 21 first, and 20 offered as a plain row");
 });
@@ -111,7 +106,7 @@ test("a label whose history cannot be read, or shows no labeller, is not the cha
   assert.equal(reading(() => `${CHAIRMAN}\nsomebody-else\n`).chairmanRows.size, 0, "the NEWEST labeller decides");
 });
 
-test("a B4-shelved chairman row is reported to ceo, not offered; against a plain holder it is offered and the holder is told to rebase", () => {
+test("a B4-shelved chairman row is not offered, and A11-499: nobody is told to pass the refusal to the chairman; against a plain holder it is offered and the holder is told to rebase", () => {
   const region = ["packages/guards/src/shared.ts"];
   const chairmanRow = ready(20, { region, labels: [LABEL] });
   const rivalChairman = claimed(40, "worker-40", region);
@@ -120,9 +115,8 @@ test("a B4-shelved chairman row is reported to ceo, not offered; against a plain
 
   const refused = offered([chairmanRow], { offerHierarchy: hierarchy, openRows: [rivalChairman] });
   assert.deepEqual(refused.subjects, [], "another chairman row holds the file, so B4 binds");
-  const report = refused.orders.find((o) => o.causeKey.startsWith("ceo/chairman-row-refused/"));
-  assert.match(report?.prompt ?? "", /CHAIRMAN ROW REFUSED: #20/);
-  assert.match(report?.prompt ?? "", /#40/, "the reason names the holder");
+  assert.equal(refused.orders.some((o) => o.causeKey.startsWith("ceo/chairman-row-refused/") || /CHAIRMAN ROW REFUSED/.test(o.prompt)), false,
+    "A11-499: the refusal is not an order to the retired `ceo` seat to tell the chairman");
 
   const walked = offered([chairmanRow], { offerHierarchy: chairmanOf(20), openRows: [plainHolder] });
   assert.deepEqual(walked.subjects, ["row-20"], "control: a holder that is not a chairman row does not shelve it");
@@ -132,97 +126,6 @@ test("a B4-shelved chairman row is reported to ceo, not offered; against a plain
 
   const plain = offered([ready(20, { region })], { openRows: [plainHolder] });
   assert.deepEqual(plain.subjects, [], "control: the same row, not the chairman's, is shelved by the same holder");
-});
-
-test("#1456: a refused chairman row is told once per reason; a ceo answer since that telling silences it; a changed reason, or a closed blocker, tells again", () => {
-  const dir = tmpDir("chairman-refusals-");
-  const T0 = Date.parse("2026-10-15T10:00:00Z");
-  const MIN = 60_000;
-  const refusal = (reason: string, answeredAt: string | null, now: number, openRows: { number: number; }[]) => hierarchyOrders(
-    { chairmanRows: new Set([20]), refusals: { stateDir: dir, now, answeredAt: () => answeredAt } },
-    { blocked: [{ number: 20, reason }], yielding: [], openRows, prs: [] });
-  const told = (orders: { causeKey: string; }[]) => orders.filter((o) => o.causeKey.startsWith("ceo/chairman-row-refused/")).length;
-  const reason = "blocked by #5311 -- declared on the row, and it clears itself";
-  const open = [{ number: 5311 }];
-
-  assert.equal(told(refusal(reason, null, T0, open)), 1, "the first refusal is told");
-  assert.equal(told(refusal(reason, null, T0 + 23 * MIN, open)), 1, "control: no ceo comment, the same reason is told again as it always was");
-  assert.equal(told(refusal(reason, String(new Date(T0 + 25 * MIN).toISOString()), T0 + 30 * MIN, open)), 0, "a ceo comment newer than the first telling silences the same reason");
-  assert.equal(told(refusal(reason, String(new Date(T0 + 25 * MIN).toISOString()), T0 + 46 * MIN, open)), 0, "and keeps silencing it on the next wake");
-  assert.equal(told(refusal("blocked by #5312 -- declared on the row, and it clears itself", String(new Date(T0 + 25 * MIN).toISOString()), T0 + 50 * MIN, [...open, { number: 5312 }])), 1, "a changed reason is a new telling");
-  assert.equal(told(refusal("blocked by #5312 -- declared on the row, and it clears itself", String(new Date(T0 + 55 * MIN).toISOString()), T0 + 56 * MIN, open)), 1, "a blocker the reason names that has closed, on a row still refused, is told again");
-
-  const keyed = hierarchyOrders({ chairmanRows: new Set([1456]), refusals: { stateDir: dir, now: T0, answeredAt: () => null } }, { blocked: [{ number: 1456, repoKey: "agent-org", repo: "a11ign/agent-org", reason }], yielding: [], openRows: [], prs: [] });
-  const [order] = keyed.filter((o) => o.causeKey.startsWith("ceo/chairman-row-refused/"));
-  assert.equal(order?.subject, "row-agent-org#1456", "the subject names the repository");
-  assert.match(order?.prompt ?? "", /agent-org#1456/);
-  assert.equal(stuckSubjectOf(order?.causeKey ?? "")?.repoKey, "agent-org", "the stuck path reads the repository from the key");
-  assert.equal(stuckSubjectOf(order?.causeKey ?? "")?.number, 1456);
-});
-
-test("#1456: the ceo answer is read from the repository's comments since the first telling: the newest decided-by ceo comment on THIS issue; a refused read is no answer", () => {
-  const since = "2026-10-15T10:00:00.000Z";
-  const comment = (number: number, at: string, body: string) => ({ created_at: at, body, issue_url: `https://api.github.com/repos/a11ign/a11ign/issues/${number}` });
-  const pages = [[comment(20, "2026-10-15T10:30:00Z", "answered <!-- decided-by: ceo -->"), comment(20, "2026-10-15T10:40:00Z", "<!-- decided-by: worker-3 -->"), comment(21, "2026-10-15T10:50:00Z", "<!-- decided-by: ceo -->")]];
-  const asked: string[][] = [];
-  const run = (args: string[]) => { asked.push(args); return JSON.stringify(pages); };
-  assert.equal(chairmanRowAnsweredByCeo({ number: 20, repo: "a11ign/a11ign" }, since, run), "2026-10-15T10:30:00.000Z", "the newest ceo comment on #20, not #21's and not the worker's");
-  assert.match(asked[0]?.join(" ") ?? "", /repos\/a11ign\/a11ign\/issues\/comments\?since=2026-10-15T10:00:00\.000Z/, "one repository-wide list since the first telling");
-  assert.equal(chairmanRowAnsweredByCeo({ number: 20, repo: "a11ign/a11ign" }, since, () => "not json"), null, "an unreadable answer is no answer, so the refusal is told again");
-});
-
-test("#1456: with CHAIRMAN_REFUSAL_FLAG off there is no ledger and the refusal is the order main gives; the flag reads from the state directory", () => {
-  const dir = tmpDir("chairman-refusal-flag-");
-  const reason = "blocked by #5311 -- declared on the row, and it clears itself";
-  const off = hierarchyOrders({ chairmanRows: new Set([20]) }, { blocked: [{ number: 20, reason }], yielding: [], openRows: [], prs: [] });
-  assert.equal(off.length, 1);
-  assert.equal(off[0]?.subject, "row-20", "the subject is main's");
-  assert.ok(off[0]?.causeKey.startsWith("ceo/chairman-row-refused/20-"), "the key is main's, with no repository segment");
-  assert.equal(offerHierarchyNow([], [], { run: () => "", stateDir: dir, now: 0, refusedOnce: false }).refusals, undefined, "off: nothing reads the answer");
-  assert.notEqual(offerHierarchyNow([], [], { run: () => "", stateDir: dir, now: 0, refusedOnce: true }).refusals, undefined, "on: the ledger is wired");
-});
-
-test("#4405: a tick that did not read the primary's lanes keeps the refusal ledger; only a read tick that does not refuse the row forgets it", () => {
-  const T0 = Date.parse("2026-10-15T22:00:00Z");
-  const MIN = 60_000;
-  const reason = "blocked by #5311 -- declared on the row, and it clears itself";
-  const open = [{ number: 5311 }];
-  const ceoAt = (minutes: number) => new Date(T0 + minutes * MIN).toISOString();
-  // `laneUnread` is the tick saying it did not read the primary's lanes (`decide`'s `primaryUnread`, from a refused Ready-rows read or a paced open-rows read): its `blocked` is not the shelf.
-  const tickIn = (stateDir: string, { refused = true, laneUnread = false, why = reason, answeredAt = null, openRows = open, now }: { refused?: boolean; laneUnread?: boolean; why?: string; answeredAt?: string | null; openRows?: { number: number; }[]; now: number; }) => hierarchyOrders(
-    { chairmanRows: new Set([20]), refusals: { stateDir, now, answeredAt: () => answeredAt } },
-    { blocked: refused ? [{ number: 20, reason: why }] : [], yielding: [], openRows, prs: [], laneUnread });
-  const told = (orders: { causeKey: string; }[]) => orders.filter((o) => o.causeKey.startsWith("ceo/chairman-row-refused/")).length;
-
-  // (a) tick 1 refuses row 20; tick 2 did not read the lane, so row 20 is not in `blocked`; tick 3 refuses it again for the same reason, and ceo has answered since tick 1: NO order.
-  const dirA = tmpDir("chairman-refusal-unread-");
-  assert.equal(told(tickIn(dirA, { now: T0 })), 1, "tick 1: the first refusal is told");
-  assert.equal(told(tickIn(dirA, { refused: false, laneUnread: true, now: T0 + 10 * MIN })), 0, "tick 2: the lane was not read, so nothing is told");
-  assert.equal(told(tickIn(dirA, { now: T0 + 20 * MIN, answeredAt: ceoAt(5) })), 0, "tick 3: refused again, ceo answered since tick 1 -- no order, because tick 2's silence was not a clearing");
-
-  // (a') an unread tick that still lists row 20 refused, with no open rows read, cannot say the blocker closed: the ceo-answered row is not told on it.
-  const dirE = tmpDir("chairman-refusal-blocker-");
-  assert.equal(told(tickIn(dirE, { now: T0 })), 1, "tick 1: the first refusal is told");
-  assert.equal(told(tickIn(dirE, { laneUnread: true, openRows: [], now: T0 + 10 * MIN, answeredAt: ceoAt(5) })), 0, "tick 2: refused on an unread tick with no open rows read -- the blocker reads closed only because nothing was read, so nothing is told");
-
-  // (b) the same, but tick 2 READ the lane and did not refuse row 20: the entry is forgotten, so tick 3 is a first telling.
-  const dirB = tmpDir("chairman-refusal-read-");
-  assert.equal(told(tickIn(dirB, { now: T0 })), 1, "tick 1: the first refusal is told");
-  assert.equal(told(tickIn(dirB, { refused: false, now: T0 + 10 * MIN })), 0, "tick 2: the lane was read and row 20 is not refused");
-  assert.equal(told(tickIn(dirB, { now: T0 + 20 * MIN, answeredAt: ceoAt(5) })), 1, "tick 3: a first telling, as it always was");
-
-  // (c) an unread tick in between does not hide a changed reason: tick 3 is told.
-  const dirC = tmpDir("chairman-refusal-digest-");
-  assert.equal(told(tickIn(dirC, { now: T0 })), 1, "tick 1: the first refusal is told");
-  assert.equal(told(tickIn(dirC, { refused: false, laneUnread: true, now: T0 + 10 * MIN })), 0, "tick 2: the lane was not read");
-  assert.equal(told(tickIn(dirC, { why: "blocked by #5312 -- declared on the row, and it clears itself", now: T0 + 20 * MIN, answeredAt: ceoAt(5) })), 1, "tick 3: a changed reason is told");
-
-  // (d) a ledger that cannot be written (its directory is a file) re-tells on every tick, as it always did.
-  const dirD = tmpDir("chairman-refusal-unwritable-");
-  const notADir = join(dirD, "not-a-dir");
-  writeFileSync(notADir, "");
-  assert.equal(told(tickIn(notADir, { now: T0 })), 1, "tick 1: told");
-  assert.equal(told(tickIn(notADir, { now: T0 + 10 * MIN, answeredAt: ceoAt(5) })), 1, "tick 2: told again, because nothing was remembered");
 });
 
 test("a chairman row is offered over an open pull request that closes no chairman row, and not over one that does", () => {

@@ -231,7 +231,7 @@ function carriedData(item: UnfinishableItem): string {
     return `a \`Not-before: ${stamp}\` line (seconds and the \`Z\` are required)`;
   }
   if (item.kind === "seat-act") {
-    return `the owner label: \`${ANSWER_PREFIX}<session>\` for a seat's act (removing it IS the answer), or \`${NEEDS_CHAIRMAN_LABEL}\` with a \`BRIEF for the chairman\` for the chairman's`;
+    return `the owner label: \`${ANSWER_PREFIX}<session>\` for a seat's act (removing it IS the answer)`;
   }
   if (item.kind === "post-merge-act") {
     return "`--blocked-by <the build row>` (and `Waits-on-done-when: <build>.<k>` when it has several done-whens): file the build row, with the code and without this item; "

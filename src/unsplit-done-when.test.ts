@@ -28,7 +28,7 @@ const ROW = ["1. Once #4438 merges, the reading is re-run.", "1. After #4441 clo
 
 test("1. THE FAILING CASE: each of the three classes is refused, and the refusal OFFERS THE SPLIT (the second row's Done-when and the data it carries)", () => {
   const cases: [string[], string, RegExp][] = [
-    [FUTURE, "future-time", /Not-before: /], [SEAT, "seat-act", /answer:<session>.*needs:chairman|needs:chairman/s], [ROW, "row-outcome", /--blocked-by \d+/],
+    [FUTURE, "future-time", /Not-before: /], [SEAT, "seat-act", /answer:<session>/], [ROW, "row-outcome", /--blocked-by \d+/],
   ];
   for (const [lines, kind, carries] of cases) {
     for (const line of lines) {
@@ -37,6 +37,7 @@ test("1. THE FAILING CASE: each of the three classes is refused, and the refusal
       assert.match(refusal, /REFUSING to file/, line);
       assert.ok(refusal.includes(`SECOND ROW's Done-when: "${line.replace(/^1\. /, "")}"`), `the refusal gives the second row's Done-when: ${refusal}`);
       assert.match(refusal, carries, `${kind} names the data the second row carries: ${line}`);
+      assert.doesNotMatch(refusal, /needs:chairman|BRIEF for the chairman/, `A11-499: the split never asks for the chairman's label: ${line}`);
       assert.match(refusal, /Nothing was filed/);
     }
   }

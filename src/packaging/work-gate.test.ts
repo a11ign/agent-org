@@ -2250,7 +2250,7 @@ test("`blocked` is NOT banned -- a wait neither mechanism can express is real", 
   // #1520 waits on a hosted-runner behaviour: not a row, not a date. What is refused is a `blocked` that
   // says NOTHING, not the label itself -- so the prompt offers a third answer.
   const [order] = blockedReferentOrders([staleBlocked(1520)], [], "2026-09-20") as { prompt: string }[];
-  assert.match(order.prompt, /if the wait is real and none of those three can express it/);
+  assert.match(order.prompt, /if the wait is real and neither of those two can express it/);
   assert.match(order.prompt, /what\s+would clear it and who would notice/);
 });
 
@@ -2332,13 +2332,14 @@ test("`needs:chairman` satisfies the cause, because it names a person a machine 
     "a wait on a person is named, routed by `chairman-blocked`, and cleared by removing the label");
 });
 
-test("the prompt offers the person-shaped answer, and admits the comment-only one does not silence it", () => {
+test("A11-499: the prompt offers no person-shaped answer, and its comment-only one carries a horizon", () => {
   // A prompt that offers an escape without saying it does not work teaches a session to take it and be
   // asked again -- which is what happened on #72.
   const [order] = blockedReferentOrders([{ number: 72, title: "npm",
     labels: [{ name: "blocked" }] }], [], "2026-09-20") as { prompt: string }[];
-  assert.match(order.prompt, /ONE of four things/);
-  assert.match(order.prompt, /IF IT WAITS ON A PERSON, label it `needs:chairman`/);
+  assert.match(order.prompt, /ONE of three things/);
+  // A11-499: the order no longer tells a seat to label the row `needs:chairman`: row mode's chairman seat is retired.
+  assert.doesNotMatch(order.prompt, /needs:chairman/);
   // SUPERSEDED 2026-09-21, and the replacement is the opposite instruction. This asserted that the
   // comment-only option must WARN it does not silence the question. That warning was honest about the
   // behaviour and the behaviour was wrong: #1520 was correctly re-answered four times in nine hours
@@ -3278,6 +3279,9 @@ test("#2139: a row hidden by a NOT_PICKABLE label is REPORTED with the label nam
   assert.match(order?.prompt ?? "", /IT STILL CARRIES `blocked`/,
     "the order must not report a row that nothing will pick up as free");
   assert.match(order?.prompt ?? "", /Take the label off if its condition has become true/, "and it names the one edit that answers it");
+  // A11-499: the hidden row's wait goes in a field that clears itself, never to "a person re-reading the row".
+  assert.match(order?.prompt ?? "", /if the wait is real, record it in\s+one of the three fields above, so that it clears itself/);
+  assert.doesNotMatch(order?.prompt ?? "", /a person/);
   assert.doesNotMatch(order?.prompt ?? "", /4h30m|2026-09-23/, "the cost of the 2026-09-23 incident lives in the builder's comment, not the order (#3444)");
   const clean = unclaimedBlockerClearedOrders([backlogRow(1998, blockedByClosed)], TODAY);
   assert.doesNotMatch(clean[0]?.prompt ?? "", /IT STILL CARRIES/,
