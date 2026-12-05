@@ -110,11 +110,6 @@ test("guidance is refused for a route the project did not configure, for a missi
  * repository still refuses without a path.
  */
 const scratchDirs: string[] = [];
-function scratch(): string {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), "project-config-clone-")));
-  scratchDirs.push(dir);
-  return dir;
-}
 test.after(() => {
   for (const dir of scratchDirs) rmSync(dir, { recursive: true, force: true });
 });
@@ -134,6 +129,11 @@ function cloneWithWorktree(declares: (clone: string) => Record<string, string>) 
   mkdirSync(dirname(host), { recursive: true });
   writeFileSync(host, JSON.stringify({ schema: 1, primary: "a11ign", projects: [{ id: "a11ign", checkout: dirname(dirname(host)) }], clones: declares(clone) }));
   return { root, clone, worktree, host };
+}
+function scratch(): string {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "project-config-clone-")));
+  scratchDirs.push(dir);
+  return dir;
 }
 
 /** The standalone layout with the variable unset: a tool that is not installed, and nothing declared beside it. */

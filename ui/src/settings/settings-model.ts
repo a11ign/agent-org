@@ -34,13 +34,6 @@ export const pageOf = (row: Row): SettingsPage => (row.page as SettingsPage | un
 /** One group of rows as a page draws it. */
 export type RowGroup = Readonly<{ group: string; rows: readonly Row[] }>;
 
-/** The groups of the page's rows, in the view's order, without the rows its controls stand for. A group with no row of this page is left out. */
-export function pageGroups(view: SettingsView, page: SettingsPage): RowGroup[] {
-  return view.groups
-    .map(({ group, rows }) => ({ group, rows: rows.filter((row) => pageOf(row) === page && !isControlRow(row)) }))
-    .filter(({ rows }) => rows.length > 0);
-}
-
 /** A setting is set when the file holds it, or it is a provider's line, which every group shows. A default is what the page shows only when asked. */
 const isSet = (row: Row): boolean => row.state === "enabled" || row.state === "disabled" || row.key.endsWith(".provider");
 
@@ -67,17 +60,18 @@ export function searchWords(query: string, matching: number): string {
 /** How many rows a search matches, not counting the rows brought along for context. */
 export const matchCount = (view: SettingsView, page: SettingsPage, query: string): number => searchGroups(pageGroups(view, page), query).reduce((count, { rows }) => count + rows.length, 0);
 
+/** The groups of the page's rows, in the view's order, without the rows its controls stand for. A group with no row of this page is left out. */
+export function pageGroups(view: SettingsView, page: SettingsPage): RowGroup[] {
+  return view.groups
+    .map(({ group, rows }) => ({ group, rows: rows.filter((row) => pageOf(row) === page && !isControlRow(row)) }))
+    .filter(({ rows }) => rows.length > 0);
+}
+
 /** The id a row's draft and staged change are kept under: a key is one file's. */
 export const idOf = (row: Pick<Row, "file" | "key">): string => `${row.file}|${row.key}`;
 
 /** What a person has typed, by row id. A row with no entry shows what the file holds. */
 export type Drafts = Readonly<Record<string, string>>;
-
-/** The text a row's input shows when nothing has been typed: a switch's `true` or `false` (its default while the file does not hold it), else the file's value as the input takes it. */
-export function baselineOf(row: Row): string {
-  if (row.input === "boolean") return (row.raw ?? row.default) === "true" ? "true" : "false";
-  return row.raw ?? "";
-}
 
 /** A change staged on a row: the row it is on, and the request that would make it. */
 export type Staged = Readonly<{ id: string; file: EditFile; row: Row; change: Change; draft: string }>;
@@ -86,6 +80,24 @@ export type Staged = Readonly<{ id: string; file: EditFile; row: Row; change: Ch
 export type Staging = Readonly<{ staged: readonly Staged[]; problems: Readonly<Record<string, string>> }>;
 
 type Read = Readonly<{ change: Change }> | Readonly<{ problem: string }>;
+
+/**
+ * The staged changes: every row whose draft differs from what the file holds. `settled` are the drafts a save has just sent, by id: while a row's draft is still that text it is not staged, though
+ * the page has not yet read the file it was saved to. Typing in the row again stages it as any other.
+ */
+export function stagingOf(rows: readonly Row[], drafts: Drafts, settled: Drafts): Staging {
+  const staged: Staged[] = [];
+  const problems: Record<string, string> = {};
+  for (const row of rows) {
+    const id = idOf(row);
+    const draft = drafts[id];
+    if (draft === undefined || sameAsFile(row, draft) || settled[id] === draft) continue;
+    const read = readDraft(row, draft);
+    if ("problem" in read) problems[id] = read.problem;
+    else if (row.file !== "choice.json") staged.push({ id, file: row.file, row, change: read.change, draft });
+  }
+  return { staged, problems };
+}
 
 /** What a draft of a row comes to: the change it makes, or why it does not read. An emptied field, or a switch returned to its default, returns the key to its default (`remove`). */
 function readDraft(row: Row, draft: string): Read {
@@ -110,22 +122,10 @@ export function sameAsFile(row: Row, text: string): boolean {
   return text === file || JSON.stringify(readDraft(row, text)) === JSON.stringify(readDraft(row, file));
 }
 
-/**
- * The staged changes: every row whose draft differs from what the file holds. `settled` are the drafts a save has just sent, by id: while a row's draft is still that text it is not staged, though
- * the page has not yet read the file it was saved to. Typing in the row again stages it as any other.
- */
-export function stagingOf(rows: readonly Row[], drafts: Drafts, settled: Drafts): Staging {
-  const staged: Staged[] = [];
-  const problems: Record<string, string> = {};
-  for (const row of rows) {
-    const id = idOf(row);
-    const draft = drafts[id];
-    if (draft === undefined || sameAsFile(row, draft) || settled[id] === draft) continue;
-    const read = readDraft(row, draft);
-    if ("problem" in read) problems[id] = read.problem;
-    else if (row.file !== "choice.json") staged.push({ id, file: row.file, row, change: read.change, draft });
-  }
-  return { staged, problems };
+/** The text a row's input shows when nothing has been typed: a switch's `true` or `false` (its default while the file does not hold it), else the file's value as the input takes it. */
+export function baselineOf(row: Row): string {
+  if (row.input === "boolean") return (row.raw ?? row.default) === "true" ? "true" : "false";
+  return row.raw ?? "";
 }
 
 /** The staged changes of one file. */

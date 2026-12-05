@@ -24,6 +24,32 @@ const BRANCH = "agent/the-claim-time-cap-agent-org-1036";
 
 const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8", env: sandboxGitEnv(), stdio: ["ignore", "pipe", "pipe"] });
 
+/** Claims row 1036 in `fx`'s checkout with `count` live worktrees; `order` records each call that would write. */
+function claimIn(fx: ReturnType<typeof repository>, { count, order = [] as string[], listing }: { count?: number; order?: string[]; listing?: () => string }) {
+  const claim = ((_n: number, _s: string, deps: { worktree?: string }) => {
+    order.push("claim");
+    return { claimed: true, statusMoved: true, seen: deps.worktree };
+  }) as never;
+  return claimWithWorktree(ROW, SESSION, {
+    branch: BRANCH, worktree: fx.tree, clone: fx.checkout, claim,
+    run: runWithListing(listing ?? (() => listingOf(count ?? 0))),
+    exists: () => false, stamp: () => {}, exec: () => "",
+  });
+}
+
+/** The real `git` of the scratch checkout, except that `git worktree list` answers `listing()` -- a fixture count, not N real trees. */
+function runWithListing(listing: () => string) {
+  return (cmd: string, args: string[]): string => {
+    if (cmd === "git" && args.includes("worktree") && args.includes("list")) return listing();
+    return execFileSync(cmd, args, { encoding: "utf8", env: sandboxGitEnv(), stdio: ["ignore", "pipe", "pipe"] });
+  };
+}
+
+/** `git worktree list --porcelain` for `count` worktrees: one `worktree` entry each, the blank line between entries as git prints it. */
+function listingOf(count: number): string {
+  return Array.from({ length: count }, (_, i) => `worktree /scratch/wt-${i}\nHEAD ${"0".repeat(40)}\nbranch refs/heads/agent/x-${i}\n`).join("\n");
+}
+
 /** A checkout with a bare origin holding `main`. */
 function repository() {
   const dir = mkdtempSync(resolve(tmpdir(), "row-claim-cap-"));
@@ -37,32 +63,6 @@ function repository() {
   git(checkout, "commit", "--quiet", "-m", "probe");
   git(checkout, "push", "--quiet", "origin", "main");
   return { dir, checkout, tree: resolve(dir, "wt-1036") };
-}
-
-/** `git worktree list --porcelain` for `count` worktrees: one `worktree` entry each, the blank line between entries as git prints it. */
-function listingOf(count: number): string {
-  return Array.from({ length: count }, (_, i) => `worktree /scratch/wt-${i}\nHEAD ${"0".repeat(40)}\nbranch refs/heads/agent/x-${i}\n`).join("\n");
-}
-
-/** The real `git` of the scratch checkout, except that `git worktree list` answers `listing()` -- a fixture count, not N real trees. */
-function runWithListing(listing: () => string) {
-  return (cmd: string, args: string[]): string => {
-    if (cmd === "git" && args.includes("worktree") && args.includes("list")) return listing();
-    return execFileSync(cmd, args, { encoding: "utf8", env: sandboxGitEnv(), stdio: ["ignore", "pipe", "pipe"] });
-  };
-}
-
-/** Claims row 1036 in `fx`'s checkout with `count` live worktrees; `order` records each call that would write. */
-function claimIn(fx: ReturnType<typeof repository>, { count, order = [] as string[], listing }: { count?: number; order?: string[]; listing?: () => string }) {
-  const claim = ((_n: number, _s: string, deps: { worktree?: string }) => {
-    order.push("claim");
-    return { claimed: true, statusMoved: true, seen: deps.worktree };
-  }) as never;
-  return claimWithWorktree(ROW, SESSION, {
-    branch: BRANCH, worktree: fx.tree, clone: fx.checkout, claim,
-    run: runWithListing(listing ?? (() => listingOf(count ?? 0))),
-    exists: () => false, stamp: () => {}, exec: () => "",
-  });
 }
 
 test("NEGATIVE CONTROL: a checkout one under the cap is claimed as before -- the tree is made and the claim runs", () => {

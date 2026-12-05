@@ -183,7 +183,6 @@ test("the summary is the count and the first three refs; an unread population is
   assert.equal(mergedRowOpenSummary(undefined), null);
 });
 
-// ---------------------------------------------------------------------------------------------------------------------
 // The daily pass: `org-retro.ts` reads the lists, prints the count and records what the detector finds.
 
 const DECLARATION: any = { tracker: [{ key: "", repo: TRACKER }], code: [{ key: "", repo: CODE }, { key: "other", repo: "o/other" }] };

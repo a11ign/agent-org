@@ -32,6 +32,14 @@ const attachment = (at: number) => JSON.stringify({ type: "attachment", timestam
 const bookkeeping = () => [JSON.stringify({ type: "last-prompt", lastPrompt: "x", sessionId: "s" }), JSON.stringify({ type: "cost-state", sessionId: "s", totalCostUSD: 1 })];
 const setMtime = (path: string, at: number) => utimesSync(path, new Date(at), new Date(at));
 
+/** The store's reading in a fresh home whose one turn is `storeAge` old and whose transcript was last written `touchAge` ago. */
+function readingAfter(storeAge: number, touchAge: number) {
+  const h = home();
+  writeStore(h.storePath, [turn("t1", NOW - storeAge)]);
+  h.touch(touchAge);
+  return h.read();
+}
+
 /** A scratch home with one transcript (`session.jsonl`, so its turns are keyed `session`), and a store beside the cache directory the tool names. */
 function home() {
   const dir = tmpDir("freshness-");
@@ -44,14 +52,6 @@ function home() {
   const working = (now = NOW) => sessionsWorking({ roots: transcriptRoots(dir), now });
   const read = (now = NOW) => storeFreshness({ storePath, now, roots: transcriptRoots(dir) });
   return { dir, claude, transcript, storePath, touch, working, read };
-}
-
-/** The store's reading in a fresh home whose one turn is `storeAge` old and whose transcript was last written `touchAge` ago. */
-function readingAfter(storeAge: number, touchAge: number) {
-  const h = home();
-  writeStore(h.storePath, [turn("t1", NOW - storeAge)]);
-  h.touch(touchAge);
-  return h.read();
 }
 
 test("FRESH: the newest turn is 3 minutes old and a message was written 6 minutes ago -- not stale", () => {
@@ -287,17 +287,6 @@ test("readStore streams in chunks: lines spanning chunk edges, multibyte text, t
   assert.deepEqual(readStore(join(h.dir, "absent.ndjson")), []);
 });
 
-/** The effects as a recorder, each of which can be made to refuse. */
-function recorder(refuse: { comment?: boolean; order?: boolean } = {}) {
-  const sent: { comment: string[]; order: string[]; log: string[] } = { comment: [], order: [], log: [] };
-  const effects: Effects = {
-    comment: (body) => { if (refuse.comment) throw new Error("gh: HTTP 502"); sent.comment.push(body); },
-    order: (text) => { if (refuse.order) throw new Error("prompt:session refused"); sent.order.push(text); },
-    log: (line) => sent.log.push(line),
-  };
-  return { sent, effects, refuse };
-}
-
 test("the incident is raised ONCE over three consecutive stale checks, and again after a recovery", async () => {
   const h = home();
   const { sent, effects } = recorder();
@@ -370,6 +359,17 @@ async function runUnit(h: ReturnType<typeof home>, messageAgeAtIngestStart: numb
     ingest: () => { clock += INGEST_TOOK; return "ingested"; },
   });
   return { ...ran, sent, reads, checkedAt: clock };
+}
+
+/** The effects as a recorder, each of which can be made to refuse. */
+function recorder(refuse: { comment?: boolean; order?: boolean } = {}) {
+  const sent: { comment: string[]; order: string[]; log: string[] } = { comment: [], order: [], log: [] };
+  const effects: Effects = {
+    comment: (body) => { if (refuse.comment) throw new Error("gh: HTTP 502"); sent.comment.push(body); },
+    order: (text) => { if (refuse.order) throw new Error("prompt:session refused"); sent.order.push(text); },
+    log: (line) => sent.log.push(line),
+  };
+  return { sent, effects, refuse };
 }
 
 test("a11ign/agent-org#1091: a message 9:59 old when the ingest STARTED is not owed; the ingest moved the clock past ten minutes, so a reading taken after it would have owed one, and this one does not", async () => {
@@ -529,7 +529,7 @@ test("`--freshness` exits 1 for a stale store and 0 for a fresh one, and 0 for a
   assert.equal(existsSync(GH_CALLS), false, "no `gh` was called");
 });
 
-// --- the incident's comment goes through the code host (A11-160, step 8) ---------------------------------------------------------------
+// --- the incident's comment goes through the code host (A11-160, step 8)
 
 afterEach(() => forgetActivation());
 

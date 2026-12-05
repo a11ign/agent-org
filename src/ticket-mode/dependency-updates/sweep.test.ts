@@ -31,80 +31,6 @@ type Overrides = Partial<{ repositories: () => readonly string[]; writer: { mode
   /** What the tracker answers for the epic the requests' team is read from: its ticket (the default, in team A11), none, or a failed read. */
   epic: Ticket | null | "throws" }>;
 
-/** The sweep over a fake code host, an in-memory queue, a stub tracker and a state file in a temporary directory. `again` is a restart: a new sweep over the same file and queue. */
-function board(over: Overrides = {}) {
-  const host = createFakeCodeHost("fake-worker");
-  host.seedRepository(REPO);
-  let queue: Queue = { ...emptyQueue(2), paused: false };
-  const store = { get: () => queue, set: (next: Queue) => { queue = next; } };
-  const statePath = join(tmpDir("dependency-updates-"), "dependency-tickets.json");
-  const queued: { keys: string[]; choice: RunChoice; plan: boolean }[] = [];
-  const logs: string[] = [];
-  const clock = { at: 1_700_000_000_000 };
-  let epic = over.epic === undefined ? ({ key: DEPENDENCY_EPIC, title: "Dependencies", team: "A11" } as Ticket) : over.epic;
-  const read = (key: string): Promise<Ticket | null> => {
-    if (key !== DEPENDENCY_EPIC) return Promise.resolve(over.sourceHas === false ? null : ({ key, title: key } as Ticket));
-    return epic === "throws" ? Promise.reject(new Error("the tracker is down\nat somewhere")) : Promise.resolve(epic);
-  };
-  const make = () => dependencyUpdateSweep({
-    codeHost: host, source: { read }, store, statePath, repositories: over.repositories ?? (() => [REPO]), clones: over.clones ?? {}, ...(over.cloneKeyOf === undefined ? {} : { cloneKeyOf: over.cloneKeyOf }),
-    writer: () => (over.writer === undefined ? { model: "opus", effort: "high" } : over.writer), runChoice: () => ({ model: "sonnet", effort: "medium" }),
-    queueTickets: (tickets, choice, options) => {
-      if (over.queueRefuses === true) throw new Error("A11-300 is a parent");
-      if (over.queueSaveFails === true) {
-        store.set({ ...queue, entries: [...queue.entries, ...tickets.map((ticket) => ({ ticket }) as Queue["entries"][number])] });
-        throw new Error("ENOSPC: no space left on device");
-      }
-      queued.push({ keys: tickets.map(({ key }) => key), choice, plan: options.plan });
-    },
-    wake: () => {}, now: () => clock.at, log: (line) => logs.push(line),
-  });
-  return {
-    host, store, queued, logs, clock, statePath, sweep: make(), again: make,
-    /** What the tracker answers for the epic from now on. */
-    setEpic(next: Ticket | null | "throws") { epic = next; },
-    writers: () => store.get().writers ?? [],
-    state: (): DependencyState => JSON.parse(readFileSync(statePath, "utf8")),
-    /** The writer run `n` ends, having made `keys` (and failed with `failure`). */
-    finish(n: number, keys: readonly string[], failure?: string) {
-      const id = store.get().writers![n]!.id;
-      store.set(writerEnded(store.get(), id, { tickets: keys.map((key) => ({ key, url: `https://linear.app/x/${key}`, inPick: true })), ...(failure === undefined ? {} : { failure }) }, clock.at));
-    },
-    /** A pull request the bot opened, open. */
-    major(number = 9, title = MAJOR_TITLE, body = `Release notes\n${CHANGELOG}`, headRefName = MAJOR_BRANCH) {
-      return host.seedPull(REPO, number, { body, dependency: { title, headRefName, ...BOT } });
-    },
-    group(number = 7) {
-      return host.seedPull(REPO, number, { dependency: { title: GROUP_TITLE, headRefName: GROUP_BRANCH, ...BOT } });
-    },
-    /** A group the bot opened that is red, and a first sweep of it. */
-    async redGroup(names: readonly string[] = ["test (ubuntu)"]) {
-      const { url } = this.group();
-      this.red(url, names);
-      return url;
-    },
-    /** A major and a red group, and the two sweeps that ask for both. */
-    async majorAndGroup() {
-      this.major(9);
-      await this.redGroup();
-      await this.sweep();
-      await this.sweep();
-    },
-    /** A major asked for, its writer run ended having made `keys` (and failed with `failure`), and two sweeps after. */
-    async filed(keys: readonly string[], failure?: string) {
-      this.major();
-      await this.sweep();
-      this.finish(0, keys, failure);
-      await this.sweep();
-      await this.sweep();
-    },
-    red(url: string, names: readonly string[] = ["test (ubuntu)"], over: object = {}) {
-      host.pullAt(url)!.feedback = { failing: ["gate"], failures: names.map((name) => ({ name, detailsUrl: JOB_URL })), ...over };
-      host.checksAndClaims.logs.set(JOB_URL, "2026-10-25T10:00:00Z ##[group]Run npm test\n2026-10-25T10:00:01Z Error: expected 1 to equal 2\n2026-10-25T10:00:02Z npm ERR! Test failed\n");
-    },
-  };
-}
-
 test("A11-255: a major creates one ticket: one writer run, whose request names the package, from, to, the repository, the pull request and the changelog", async () => {
   const b = board();
   const { url } = b.major();
@@ -269,6 +195,80 @@ async function reaskMade(b: ReturnType<typeof board>, refusal: string): Promise<
   b.finish(1, ["A11-301"]);
   await b.sweep();
   await b.sweep();
+}
+
+/** The sweep over a fake code host, an in-memory queue, a stub tracker and a state file in a temporary directory. `again` is a restart: a new sweep over the same file and queue. */
+function board(over: Overrides = {}) {
+  const host = createFakeCodeHost("fake-worker");
+  host.seedRepository(REPO);
+  let queue: Queue = { ...emptyQueue(2), paused: false };
+  const store = { get: () => queue, set: (next: Queue) => { queue = next; } };
+  const statePath = join(tmpDir("dependency-updates-"), "dependency-tickets.json");
+  const queued: { keys: string[]; choice: RunChoice; plan: boolean }[] = [];
+  const logs: string[] = [];
+  const clock = { at: 1_700_000_000_000 };
+  let epic = over.epic === undefined ? ({ key: DEPENDENCY_EPIC, title: "Dependencies", team: "A11" } as Ticket) : over.epic;
+  const read = (key: string): Promise<Ticket | null> => {
+    if (key !== DEPENDENCY_EPIC) return Promise.resolve(over.sourceHas === false ? null : ({ key, title: key } as Ticket));
+    return epic === "throws" ? Promise.reject(new Error("the tracker is down\nat somewhere")) : Promise.resolve(epic);
+  };
+  const make = () => dependencyUpdateSweep({
+    codeHost: host, source: { read }, store, statePath, repositories: over.repositories ?? (() => [REPO]), clones: over.clones ?? {}, ...(over.cloneKeyOf === undefined ? {} : { cloneKeyOf: over.cloneKeyOf }),
+    writer: () => (over.writer === undefined ? { model: "opus", effort: "high" } : over.writer), runChoice: () => ({ model: "sonnet", effort: "medium" }),
+    queueTickets: (tickets, choice, options) => {
+      if (over.queueRefuses === true) throw new Error("A11-300 is a parent");
+      if (over.queueSaveFails === true) {
+        store.set({ ...queue, entries: [...queue.entries, ...tickets.map((ticket) => ({ ticket }) as Queue["entries"][number])] });
+        throw new Error("ENOSPC: no space left on device");
+      }
+      queued.push({ keys: tickets.map(({ key }) => key), choice, plan: options.plan });
+    },
+    wake: () => {}, now: () => clock.at, log: (line) => logs.push(line),
+  });
+  return {
+    host, store, queued, logs, clock, statePath, sweep: make(), again: make,
+    /** What the tracker answers for the epic from now on. */
+    setEpic(next: Ticket | null | "throws") { epic = next; },
+    writers: () => store.get().writers ?? [],
+    state: (): DependencyState => JSON.parse(readFileSync(statePath, "utf8")),
+    /** The writer run `n` ends, having made `keys` (and failed with `failure`). */
+    finish(n: number, keys: readonly string[], failure?: string) {
+      const id = store.get().writers![n]!.id;
+      store.set(writerEnded(store.get(), id, { tickets: keys.map((key) => ({ key, url: `https://linear.app/x/${key}`, inPick: true })), ...(failure === undefined ? {} : { failure }) }, clock.at));
+    },
+    /** A pull request the bot opened, open. */
+    major(number = 9, title = MAJOR_TITLE, body = `Release notes\n${CHANGELOG}`, headRefName = MAJOR_BRANCH) {
+      return host.seedPull(REPO, number, { body, dependency: { title, headRefName, ...BOT } });
+    },
+    group(number = 7) {
+      return host.seedPull(REPO, number, { dependency: { title: GROUP_TITLE, headRefName: GROUP_BRANCH, ...BOT } });
+    },
+    /** A group the bot opened that is red, and a first sweep of it. */
+    async redGroup(names: readonly string[] = ["test (ubuntu)"]) {
+      const { url } = this.group();
+      this.red(url, names);
+      return url;
+    },
+    /** A major and a red group, and the two sweeps that ask for both. */
+    async majorAndGroup() {
+      this.major(9);
+      await this.redGroup();
+      await this.sweep();
+      await this.sweep();
+    },
+    /** A major asked for, its writer run ended having made `keys` (and failed with `failure`), and two sweeps after. */
+    async filed(keys: readonly string[], failure?: string) {
+      this.major();
+      await this.sweep();
+      this.finish(0, keys, failure);
+      await this.sweep();
+      await this.sweep();
+    },
+    red(url: string, names: readonly string[] = ["test (ubuntu)"], over: object = {}) {
+      host.pullAt(url)!.feedback = { failing: ["gate"], failures: names.map((name) => ({ name, detailsUrl: JOB_URL })), ...over };
+      host.checksAndClaims.logs.set(JOB_URL, "2026-10-25T10:00:00Z ##[group]Run npm test\n2026-10-25T10:00:01Z Error: expected 1 to equal 2\n2026-10-25T10:00:02Z npm ERR! Test failed\n");
+    },
+  };
 }
 
 test("A11-498: a run that made one ticket and ended with a failure is asked again once, with the failure's words in its request, and its re-ask's one ticket is queued", async () => {

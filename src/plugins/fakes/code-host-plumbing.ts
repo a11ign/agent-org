@@ -35,13 +35,6 @@ const rowOf = (world: FakeRowsWorld, repo: string, number: number): FakeRow => {
   return row;
 };
 
-/** The seeded answer, or the refusal a seeded `Error` is, or the refusal of a read the world holds nothing for. */
-function seeded<Value>(kind: string, held: Value | Error | undefined, name: string): Value {
-  if (held instanceof Error) throw held;
-  if (held === undefined) throw new Error(`the fake holds no ${kind} for ${name}`);
-  return held;
-}
-
 /** Records the read in the world's calls, then makes it. */
 const noted = <T>(world: FakeRowsWorld, line: string, read: () => T): T => {
   world.calls.push(line);
@@ -63,4 +56,11 @@ export function plumbingOperations(world: FakeRowsWorld): Pick<CodeHostRows, key
       return { title, body };
     }),
   };
+}
+
+/** The seeded answer, or the refusal a seeded `Error` is, or the refusal of a read the world holds nothing for. */
+function seeded<Value>(kind: string, held: Value | Error | undefined, name: string): Value {
+  if (held instanceof Error) throw held;
+  if (held === undefined) throw new Error(`the fake holds no ${kind} for ${name}`);
+  return held;
 }

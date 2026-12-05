@@ -22,27 +22,6 @@ const CLAIM = { kind: "needs-human", escalation: "access", reason: "The workers 
 const REMOTE = "remote: Permission to a11ign/announcement-emulator.git denied to the-workers[bot].\nfatal: unable to access 'https://github.com/a11ign/announcement-emulator.git/': The requested URL returned error: 403";
 const settled = async () => { for (let i = 0; i < 5; i += 1) await new Promise((resolve) => setImmediate(resolve)); };
 
-/** A git whose pushes are answered by `push` (the nth push, from 1: undefined takes it, a string refuses it with those words), recording every call. */
-function pushingGit(push: (n: number) => string | undefined = () => undefined) {
-  const calls: { cwd: string; args: string[] }[] = [];
-  let pushes = 0;
-  /** The branch every checkout is on, as `git rev-parse --abbrev-ref HEAD` says; set to the ticket's once the run exists. */
-  const head: { branch: string; broken?: string } = { branch: "" };
-  const git: Git = async (cwd, args) => {
-    calls.push({ cwd, args });
-    if (args[0] === "rev-parse") {
-      if (head.broken !== undefined) throw Object.assign(new Error("Command failed: git rev-parse"), { stderr: head.broken });
-      return `${head.branch}\n`;
-    }
-    if (args[0] !== "push") return "";
-    pushes += 1;
-    const refusal = push(pushes);
-    if (refusal !== undefined) throw Object.assign(new Error("Command failed: git push"), { stderr: refusal });
-    return "";
-  };
-  return { git, head, calls, pushes: () => calls.filter(({ args }) => args[0] === "push") };
-}
-
 /** NBF-1's run with a checkout of `REPO`, whose worker ends `needs-human` on `outcome`, over a git that pushes as `push` says. */
 async function handedBack(push?: (n: number) => string | undefined, outcome: Record<string, unknown> = CLAIM, { checkout = true, branch, broken, promptAsync }: { checkout?: boolean; branch?: string; broken?: string; promptAsync?: (args: string[]) => Promise<string> } = {}) {
   const made = poolFixture({ keys: [KEY], max: 1 });
@@ -66,6 +45,27 @@ async function handedBack(push?: (n: number) => string | undefined, outcome: Rec
   const log = () => logOf(made.store.get(), KEY);
   const prompts = () => made.herdr.calls.filter((args) => args.includes("prompt"));
   return { ...made, pool, fake, log, prompts };
+}
+
+/** A git whose pushes are answered by `push` (the nth push, from 1: undefined takes it, a string refuses it with those words), recording every call. */
+function pushingGit(push: (n: number) => string | undefined = () => undefined) {
+  const calls: { cwd: string; args: string[] }[] = [];
+  let pushes = 0;
+  /** The branch every checkout is on, as `git rev-parse --abbrev-ref HEAD` says; set to the ticket's once the run exists. */
+  const head: { branch: string; broken?: string } = { branch: "" };
+  const git: Git = async (cwd, args) => {
+    calls.push({ cwd, args });
+    if (args[0] === "rev-parse") {
+      if (head.broken !== undefined) throw Object.assign(new Error("Command failed: git rev-parse"), { stderr: head.broken });
+      return `${head.branch}\n`;
+    }
+    if (args[0] !== "push") return "";
+    pushes += 1;
+    const refusal = push(pushes);
+    if (refusal !== undefined) throw Object.assign(new Error("Command failed: git push"), { stderr: refusal });
+    return "";
+  };
+  return { git, head, calls, pushes: () => calls.filter(({ args }) => args[0] === "push") };
 }
 
 test("a hand-back on lost push access whose push the board makes work raises no card: the worker is woken with 'access is fine', the check is logged, and the board pushed the ticket's branch (dry run first)", async () => {

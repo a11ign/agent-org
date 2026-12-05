@@ -60,6 +60,14 @@ const issueRow = (number: number, state: IssueRow["state"], session: string, rep
 /** What the closed-claim read asked of the code host: the tracker it was aimed at (`undefined`: the home one) and the row numbers. */
 type Asked = { aim: string | undefined; numbers: number[] };
 
+/** The orders the gate hands the stall pass for one tick's closed claims, decided as `main` decides them. */
+function ordersOf(agents: Agent[], rows: IssueRow[], { log = () => {}, ...options }: { log?: (line: string) => void; refuse?: (string | undefined)[]; unasked?: boolean } = {}) {
+  const { run, asked } = trackers(rows, options);
+  const read = closedClaimsWhenWorkerListed(agents, run, log);
+  const stalls = withClosedClaims({ claimStalls: [] } as never, read) as unknown as { claimStalls: Order[] };
+  return { orders: stalls.claimStalls, read, asked };
+}
+
 /**
  * The fake code host in place with `rows` seeded (the home tracker's in the world's rows, a keyed tracker's among its foreign rows), `refuse` naming the trackers whose read is refused, and every
  * closed-claim read noted in `asked`. `run` is the `run` the caller is handed, which the fake never calls.
@@ -84,14 +92,6 @@ function trackers(rows: IssueRow[], { refuse = [], unasked = false }: { refuse?:
   substituteCodeHost(host);
   const run = (): string => { throw new Error("the fake code host acts on its own state: no run is made"); };
   return { asked, run };
-}
-
-/** The orders the gate hands the stall pass for one tick's closed claims, decided as `main` decides them. */
-function ordersOf(agents: Agent[], rows: IssueRow[], { log = () => {}, ...options }: { log?: (line: string) => void; refuse?: (string | undefined)[]; unasked?: boolean } = {}) {
-  const { run, asked } = trackers(rows, options);
-  const read = closedClaimsWhenWorkerListed(agents, run, log);
-  const stalls = withClosedClaims({ claimStalls: [] } as never, read) as unknown as { claimStalls: Order[] };
-  return { orders: stalls.claimStalls, read, asked };
 }
 
 test("positive control: the fixture project DECLARES agent-org, so a keyed pane names a row and not a stranger", () => {

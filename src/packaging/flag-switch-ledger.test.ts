@@ -57,15 +57,6 @@ const { ORG_HEALTH_CLASSES } = await import("../work-gate/org-health-suppression
 const { orgHealthNow } = await import("../work-gate/org-health.ts");
 
 const FLAG = (name: string, key: string, file = "src/x.ts") => ({ name, key, file });
-/** Writes `files` (path to text) under a fresh directory and returns it. */
-function tree(label: string, files: Record<string, string>): string {
-  const root = mkdtempSync(join(SCRATCH, `${label}-`));
-  for (const [path, text] of Object.entries(files)) {
-    mkdirSync(join(root, path, ".."), { recursive: true });
-    writeFileSync(join(root, path), text);
-  }
-  return root;
-}
 
 test("(1) POSITIVE CONTROL: the registry finds the nine keys of the rows' open-checks in this tree, and the registry is not a list typed here", () => {
   const found = discoverFlags();
@@ -140,10 +131,6 @@ function canaryDecided(names: readonly string[] = Object.keys(FLAGS_WITH_ANOTHER
   return names.reduce((state, name) => withMachineryFlag(state, { name, on: false }), emptyCanaryState());
 }
 const DECIDED = { canary: () => canaryDecided(), openRows: [], now: NOW };
-function project(label: string, files: Record<string, string>) {
-  const root = tree(label, Object.fromEntries(Object.entries(files).map(([name, text]) => [name === "host.json" ? "host/host.json" : `.agent-org/${name}`, text])));
-  return { projectRoot: root, hostPath: join(root, "host", "host.json") };
-}
 
 test("(3) the ledger reads every declaration file: decided in host.json or decisions.json, an absent seats.json is no fault, and what is left is named with its merge", () => {
   const where = project("decided", { "project.json": "{}", "decisions.json": '{ "rows.autoUnpark": false }', "host.json": '{ "workers": { "haikuBrief": true } }' });
@@ -292,6 +279,21 @@ function canaryLedger({ state = emptyCanaryState(), openRows = [] as Row[] | nul
   return readFlagLedger({ toolRoot: PACING_TREE, ...project(`canary-${hours}`, { "project.json": "{}", "host.json": "{}" }), canary: () => state, openRows, now: NOW, merge: pacingMergedHoursAgo(hours) });
 }
 
+function project(label: string, files: Record<string, string>) {
+  const root = tree(label, Object.fromEntries(Object.entries(files).map(([name, text]) => [name === "host.json" ? "host/host.json" : `.agent-org/${name}`, text])));
+  return { projectRoot: root, hostPath: join(root, "host", "host.json") };
+}
+
+/** Writes `files` (path to text) under a fresh directory and returns it. */
+function tree(label: string, files: Record<string, string>): string {
+  const root = mkdtempSync(join(SCRATCH, `${label}-`));
+  for (const [path, text] of Object.entries(files)) {
+    mkdirSync(join(root, path, ".."), { recursive: true });
+    writeFileSync(join(root, path), text);
+  }
+  return root;
+}
+
 test("(7) agent-org#1324 POSITIVE CONTROL: a canary-homed flag absent from the canary state, merged three hours before the read and named by no open row, is one finding", () => {
   const answer = canaryLedger({ hours: 3, openRows: [] });
   assert.ok(!("unknown" in answer), `the read is made: ${JSON.stringify(answer)}`);
@@ -356,6 +358,12 @@ test("(7) agent-org#1324: an unreadable canary state is UNKNOWN, a missing one i
 
 // agent-org#1372: A SWITCH ROW FOR CODE THAT LIVES IN ANOTHER TRACKER IS FILED THERE, so the owed rows of every declared tracker are read before a flag is counted absent.
 const OTHER_TRACKER = project("other-tracker", { "project.json": JSON.stringify({ tracker: [{ key: "", repo: "a11ign/a11ign" }, { key: "agent-org", repo: "a11ign/agent-org" }] }), "host.json": "{}" });
+/** The gate's canary half on `gate.graphqlPacing` with the other trackers' lists the case gives, and the home rows it was given. */
+function otherLedger(lists: Record<string, Row[] | { refused: string; }>, { openRows = [] as Row[] | null, hours = 3 } = {}) {
+  const { asked, listOwed } = otherLists(lists);
+  const answer = readFlagLedger({ toolRoot: PACING_TREE, ...OTHER_TRACKER, canary: () => emptyCanaryState(), openRows, now: NOW, merge: pacingMergedHoursAgo(hours), listOwed });
+  return { answer, asked };
+}
 /** A fake `gh` list: the rows a `repo label` pair holds, `{ refused }` for a refused list. A pair the case does not name holds no rows. Records every pair asked for. */
 function otherLists(lists: Record<string, Row[] | { refused: string; }>) {
   const asked: string[] = [];
@@ -365,12 +373,6 @@ function otherLists(lists: Record<string, Row[] | { refused: string; }>) {
     return pair in lists ? lists[pair] : [];
   };
   return { asked, listOwed };
-}
-/** The gate's canary half on `gate.graphqlPacing` with the other trackers' lists the case gives, and the home rows it was given. */
-function otherLedger(lists: Record<string, Row[] | { refused: string; }>, { openRows = [] as Row[] | null, hours = 3 } = {}) {
-  const { asked, listOwed } = otherLists(lists);
-  const answer = readFlagLedger({ toolRoot: PACING_TREE, ...OTHER_TRACKER, canary: () => emptyCanaryState(), openRows, now: NOW, merge: pacingMergedHoursAgo(hours), listOwed });
-  return { answer, asked };
 }
 /** The canary-absent count of a read that must not be unknown; an unknown answer fails the assertion. */
 function absentCount(answer: ReturnType<typeof readFlagLedger>): number {

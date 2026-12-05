@@ -103,30 +103,25 @@ import { ALLOW_SAME_TITLE_FLAG, KIND_FLAG, KNOWN_GH_ISSUE_CREATE_FLAGS, READY_FL
 import { fetchIssueBoardStatus } from "./row-file/title-kind-and-label-refusals.ts";
 import { BOARD_FLAG, PROMOTE_FLAG, boardArgvRefusal, boardExisting, chooseTracker, createIssue, ensureLabelsOn, moveTrackerStatus, promoteAndReviewRow } from "./row-file/roadmap-and-milestone-checks.ts";
 
-/**
- * #3330: the CLI's board path. Exit 1 is REFUSED with nothing changed; exit 2 is something written and not
- * confirmed (`promoteRow`'s own two codes); exit 0 is boarded OR already boarded, which the line says.
- * @param {string[]} argv
- * @param {{ run?: typeof defaultRun, fetchBoardStatus?: typeof fetchIssueBoardStatus,
- *   fetchLabels?: typeof fetchIssueLabels, moveStatus?: typeof moveTrackerStatus,
- *   ensureLabels?: typeof ensureLabelsOn, loadLanesConfig?: typeof loadLanes }} [deps]
- * @returns {number} the process exit code
- */
-export function boardRow(argv: string[], deps: {
-    run?: typeof defaultRun; fetchBoardStatus?: typeof fetchIssueBoardStatus;
-    fetchLabels?: typeof fetchIssueLabels; moveStatus?: typeof moveTrackerStatus;
-    ensureLabels?: typeof ensureLabelsOn; loadLanesConfig?: typeof loadLanes;
-} = {}): number {
-  const merged = { run: defaultRun, fetchBoardStatus: fetchIssueBoardStatus, fetchLabels: fetchIssueLabels,
-    moveStatus: moveTrackerStatus, ensureLabels: ensureLabelsOn, loadLanesConfig: loadLanes, ...deps };
-  const stray = boardArgvRefusal(argv);
-  const result = stray ? { ok: false, code: 1, message: stray } : boardExisting(argv, merged);
-  if (!result.ok) {
-    process.stderr.write(`${result.message}\n`);
-    return (result.code as number);
+async function main() {
+  refuseUnknownFlags([...KNOWN_GH_ISSUE_CREATE_FLAGS, "--session=", READY_FLAG, PROMOTE_FLAG, BOARD_FLAG, "--lane=", TRACKER_FLAG, ROADMAP_FLAG, KIND_FLAG, `${KIND_FLAG}=`, ALLOW_SAME_TITLE_FLAG, DISTINCT_FROM_FLAG],
+    { entry: import.meta.url, command: "pnpm run row-file" });
+  // #1352: from the primary checkout or a plain clone, refuse before filing anything -- exit 1, createIssue's own
+  // "refused, nothing filed" code.
+  if (launchGate("row-file")) {
+    process.exitCode = 1;
+    return;
   }
-  process.stdout.write(`${result.message}\n`);
-  return 0;
+  // #2111: routed on the flag's PRESENCE, never on its value -- a `--promote=` naming something unusable
+  // must reach `promoteRow`'s own refusal rather than fall through and try to FILE a row. `--board=` (#3330)
+  // routes the same way, and first: it is the act that takes an existing number AND a lane.
+  const argv = process.argv.slice(2);
+  const present = (flag: string) => argv.some((a) => a.startsWith(flag));
+  if (present(BOARD_FLAG)) process.exitCode = boardRow(argv);
+  else if (present(PROMOTE_FLAG)) {
+    process.exitCode = await promoteAndReviewRow(argv);
+  }
+  else process.exitCode = (await semanticDuplicateExit(argv)) ?? createIssue(argv);
 }
 
 /**
@@ -154,25 +149,30 @@ async function semanticDuplicateExit(argv: string[]): Promise<number | null> {
   return 1;
 }
 
-async function main() {
-  refuseUnknownFlags([...KNOWN_GH_ISSUE_CREATE_FLAGS, "--session=", READY_FLAG, PROMOTE_FLAG, BOARD_FLAG, "--lane=", TRACKER_FLAG, ROADMAP_FLAG, KIND_FLAG, `${KIND_FLAG}=`, ALLOW_SAME_TITLE_FLAG, DISTINCT_FROM_FLAG],
-    { entry: import.meta.url, command: "pnpm run row-file" });
-  // #1352: from the primary checkout or a plain clone, refuse before filing anything -- exit 1, createIssue's own
-  // "refused, nothing filed" code.
-  if (launchGate("row-file")) {
-    process.exitCode = 1;
-    return;
+/**
+ * #3330: the CLI's board path. Exit 1 is REFUSED with nothing changed; exit 2 is something written and not
+ * confirmed (`promoteRow`'s own two codes); exit 0 is boarded OR already boarded, which the line says.
+ * @param {string[]} argv
+ * @param {{ run?: typeof defaultRun, fetchBoardStatus?: typeof fetchIssueBoardStatus,
+ *   fetchLabels?: typeof fetchIssueLabels, moveStatus?: typeof moveTrackerStatus,
+ *   ensureLabels?: typeof ensureLabelsOn, loadLanesConfig?: typeof loadLanes }} [deps]
+ * @returns {number} the process exit code
+ */
+export function boardRow(argv: string[], deps: {
+    run?: typeof defaultRun; fetchBoardStatus?: typeof fetchIssueBoardStatus;
+    fetchLabels?: typeof fetchIssueLabels; moveStatus?: typeof moveTrackerStatus;
+    ensureLabels?: typeof ensureLabelsOn; loadLanesConfig?: typeof loadLanes;
+} = {}): number {
+  const merged = { run: defaultRun, fetchBoardStatus: fetchIssueBoardStatus, fetchLabels: fetchIssueLabels,
+    moveStatus: moveTrackerStatus, ensureLabels: ensureLabelsOn, loadLanesConfig: loadLanes, ...deps };
+  const stray = boardArgvRefusal(argv);
+  const result = stray ? { ok: false, code: 1, message: stray } : boardExisting(argv, merged);
+  if (!result.ok) {
+    process.stderr.write(`${result.message}\n`);
+    return (result.code as number);
   }
-  // #2111: routed on the flag's PRESENCE, never on its value -- a `--promote=` naming something unusable
-  // must reach `promoteRow`'s own refusal rather than fall through and try to FILE a row. `--board=` (#3330)
-  // routes the same way, and first: it is the act that takes an existing number AND a lane.
-  const argv = process.argv.slice(2);
-  const present = (flag: string) => argv.some((a) => a.startsWith(flag));
-  if (present(BOARD_FLAG)) process.exitCode = boardRow(argv);
-  else if (present(PROMOTE_FLAG)) {
-    process.exitCode = await promoteAndReviewRow(argv);
-  }
-  else process.exitCode = (await semanticDuplicateExit(argv)) ?? createIssue(argv);
+  process.stdout.write(`${result.message}\n`);
+  return 0;
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ? realpathSync(process.argv[1]) : "").href) {

@@ -25,6 +25,17 @@ const OWN_KEY: KeyRemedies = {
   remake: "delete it, and the instance makes a new one at its next start",
 };
 
+/** The key in `path`, made first, with mode 600, when there is none. */
+export function boardKey(path: string): string {
+  mkdirSync(dirname(path), { recursive: true });
+  try {
+    writeFileSync(path, `${randomBytes(KEY_BYTES).toString("hex")}\n`, { mode: 0o600, flag: "wx" });
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+  }
+  return readBoardKey(path);
+}
+
 /** The key in `path`. REFUSES a missing file, a file a user other than `owner` owns or can read, and one that is not a key. */
 export function readBoardKey(path: string, owner: number | undefined = process.getuid?.(), remedies: KeyRemedies = OWN_KEY): string {
   let fd: number;
@@ -43,15 +54,4 @@ export function readBoardKey(path: string, owner: number | undefined = process.g
   } finally {
     closeSync(fd);
   }
-}
-
-/** The key in `path`, made first, with mode 600, when there is none. */
-export function boardKey(path: string): string {
-  mkdirSync(dirname(path), { recursive: true });
-  try {
-    writeFileSync(path, `${randomBytes(KEY_BYTES).toString("hex")}\n`, { mode: 0o600, flag: "wx" });
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
-  }
-  return readBoardKey(path);
 }

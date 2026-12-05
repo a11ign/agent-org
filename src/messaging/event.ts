@@ -28,43 +28,6 @@ export type MessagingEvent = {
   links: string[]; resolved: boolean; state: string; actions: readonly { label: string; data: string }[];
 };
 
-function requireText(value: unknown, field: string): string {
-  if (typeof value !== "string" || value.trim() === "") throw new TypeError(`event.${field}: a non-empty string is required`);
-  return value;
-}
-
-function requireOneOf(value: unknown, field: string, allowed: readonly string[]): string {
-  if (typeof value !== "string" || !allowed.includes(value)) {
-    throw new TypeError(`event.${field}: ${JSON.stringify(value)} is not one of ${allowed.join(", ")}`);
-  }
-  return value;
-}
-
-function toEpochMs(value: unknown): number {
-  const ms = typeof value === "number" ? value : typeof value === "string" ? Date.parse(value) : NaN;
-  if (!Number.isFinite(ms)) throw new TypeError(`event.firstSeenAt: ${JSON.stringify(value)} is not a time (epoch ms or an ISO string)`);
-  return ms;
-}
-
-function toLinks(value: unknown): string[] {
-  if (value === undefined) return [];
-  if (!Array.isArray(value) || value.some((link) => typeof link !== "string")) throw new TypeError("event.links: an array of strings is required");
-  return [...value];
-}
-
-function toActions(value: unknown): { label: string; data: string; }[] {
-  if (value === undefined) return [];
-  const valid = Array.isArray(value) && value.every((action) => action !== null && typeof action === "object" && typeof action.label === "string" && typeof action.data === "string");
-  if (!valid) throw new TypeError("event.actions: an array of {label, data} strings is required");
-  return value.map(({ label, data }) => Object.freeze({ label, data }));
-}
-
-function toKey(key: unknown): string {
-  const text = requireText(key, "key");
-  if (text.length > MAX_KEY_LENGTH || /\s/.test(text)) throw new TypeError(`event.key: at most ${MAX_KEY_LENGTH} characters and no whitespace`);
-  return text;
-}
-
 /**
  * The one door an event comes in through. It throws a TypeError naming the field rather than coercing, because a watcher that
  * emits a malformed event has a bug, and a coerced one would dedupe under a key nobody chose.
@@ -83,6 +46,43 @@ export function normalizeEvent(raw: unknown): MessagingEvent {
     state: typeof candidate.state === "string" ? candidate.state : "",
     actions: Object.freeze(toActions(candidate.actions)),
   });
+}
+
+function requireText(value: unknown, field: string): string {
+  if (typeof value !== "string" || value.trim() === "") throw new TypeError(`event.${field}: a non-empty string is required`);
+  return value;
+}
+
+function toKey(key: unknown): string {
+  const text = requireText(key, "key");
+  if (text.length > MAX_KEY_LENGTH || /\s/.test(text)) throw new TypeError(`event.key: at most ${MAX_KEY_LENGTH} characters and no whitespace`);
+  return text;
+}
+
+function toActions(value: unknown): { label: string; data: string; }[] {
+  if (value === undefined) return [];
+  const valid = Array.isArray(value) && value.every((action) => action !== null && typeof action === "object" && typeof action.label === "string" && typeof action.data === "string");
+  if (!valid) throw new TypeError("event.actions: an array of {label, data} strings is required");
+  return value.map(({ label, data }) => Object.freeze({ label, data }));
+}
+
+function toLinks(value: unknown): string[] {
+  if (value === undefined) return [];
+  if (!Array.isArray(value) || value.some((link) => typeof link !== "string")) throw new TypeError("event.links: an array of strings is required");
+  return [...value];
+}
+
+function toEpochMs(value: unknown): number {
+  const ms = typeof value === "number" ? value : typeof value === "string" ? Date.parse(value) : NaN;
+  if (!Number.isFinite(ms)) throw new TypeError(`event.firstSeenAt: ${JSON.stringify(value)} is not a time (epoch ms or an ISO string)`);
+  return ms;
+}
+
+function requireOneOf(value: unknown, field: string, allowed: readonly string[]): string {
+  if (typeof value !== "string" || !allowed.includes(value)) {
+    throw new TypeError(`event.${field}: ${JSON.stringify(value)} is not one of ${allowed.join(", ")}`);
+  }
+  return value;
 }
 
 /** A short fingerprint of the declared state, comparable and safe to log. */

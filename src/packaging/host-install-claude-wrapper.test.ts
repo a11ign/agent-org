@@ -28,11 +28,6 @@ const SETTINGS = '{"autoMemoryEnabled":false}';
 const SEATS = "product-manager orchestrator liaison";
 
 const scratchDirs: string[] = [];
-function scratch(): string {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), "agent-org-claude-wrapper-")));
-  scratchDirs.push(dir);
-  return dir;
-}
 test.after(() => {
   for (const dir of scratchDirs) rmSync(dir, { recursive: true, force: true });
 });
@@ -64,8 +59,13 @@ function world() {
   const herdrAsked = () => existsSync(join(root, "herdr-asked"));
   return { run, received, herdrAsked, real };
 }
+function scratch(): string {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "agent-org-claude-wrapper-")));
+  scratchDirs.push(dir);
+  return dir;
+}
 
-// --- 1. running it -----------------------------------------------------------------------------------------------------------------------
+// --- 1. running it
 
 test("1. a standing seat other than ceo is resumed with exactly one --settings, and it holds autoMemoryEnabled:false", () => {
   const w = world();
@@ -99,7 +99,7 @@ test("1. a workspace labelled worker-<n> is not a seat, so the flag is never add
   assert.deepEqual(w.received(), ["--model", "sonnet"]);
 });
 
-// --- 2. what it leaves alone -------------------------------------------------------------------------------------------------------------
+// --- 2. what it leaves alone
 
 test("2. a call that does not open with a flag, or holds `--`, is exec'd unchanged and herdr is not asked", () => {
   const w = world();

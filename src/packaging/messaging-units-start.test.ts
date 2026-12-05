@@ -28,11 +28,6 @@ const CHILD_TIMEOUT_MS = 30_000;
 const REFUSED = 2;
 
 const scratchDirs: string[] = [];
-function scratch(): string {
-  const dir = mkdtempSync(join(tmpdir(), "messaging-units-start-"));
-  scratchDirs.push(dir);
-  return dir;
-}
 test.after(() => {
   for (const dir of scratchDirs) rmSync(dir, { recursive: true, force: true });
 });
@@ -71,6 +66,11 @@ function scratchHost(): Scratch {
   }));
   return { home, project, hostFile };
 }
+function scratch(): string {
+  const dir = mkdtempSync(join(tmpdir(), "messaging-units-start-"));
+  scratchDirs.push(dir);
+  return dir;
+}
 
 const { localImports } = await import("../lib/local-import-closure.ts");
 
@@ -107,6 +107,18 @@ function renderedToolForm(name: string, host: Scratch, tool: string): string {
 
 type Started = { workingDirectory: string; execStart: string; env: Record<string, string>; status: number | null; stdout: string; stderr: string };
 
+/** Starts the unit's `ExecStart` as a child from the unit's `WorkingDirectory` with the unit's environment. `%h/.local/bin/node` is the unit's; it is run as the node of this process. */
+function startUnit(unit: string, home: string): Started {
+  const [workingDirectory] = directiveOf(unit, "WorkingDirectory");
+  const [execStart, ...extra] = directiveOf(unit, "ExecStart");
+  assert.equal(extra.length, 0, "a unit with two ExecStart= lines is not one a test can start");
+  const [program, ...args] = execStart.split(" ");
+  assert.equal(program, NODE, `the unit runs ${NODE} directly, as the tool form does (it was \`pnpm run\` from the project before #3443)`);
+  const env = environmentOf(unit, home);
+  const run = spawnSync(process.execPath, args, { cwd: workingDirectory, env, encoding: "utf8", timeout: CHILD_TIMEOUT_MS });
+  return { workingDirectory, execStart, env, status: run.status, stdout: run.stdout, stderr: run.stderr };
+}
+
 /** The unit's single value for `directive`: the test's own reading of the unit, so a unit with two (or none) is a failure of the rendering and says so. */
 function directiveOf(unit: string, directive: string): string[] {
   return unit.split("\n").filter((line) => line.startsWith(`${directive}=`)).map((line) => line.slice(directive.length + 1));
@@ -122,35 +134,11 @@ function environmentOf(unit: string, home: string): Record<string, string> {
   return env;
 }
 
-/** Starts the unit's `ExecStart` as a child from the unit's `WorkingDirectory` with the unit's environment. `%h/.local/bin/node` is the unit's; it is run as the node of this process. */
-function startUnit(unit: string, home: string): Started {
-  const [workingDirectory] = directiveOf(unit, "WorkingDirectory");
-  const [execStart, ...extra] = directiveOf(unit, "ExecStart");
-  assert.equal(extra.length, 0, "a unit with two ExecStart= lines is not one a test can start");
-  const [program, ...args] = execStart.split(" ");
-  assert.equal(program, NODE, `the unit runs ${NODE} directly, as the tool form does (it was \`pnpm run\` from the project before #3443)`);
-  const env = environmentOf(unit, home);
-  const run = spawnSync(process.execPath, args, { cwd: workingDirectory, env, encoding: "utf8", timeout: CHILD_TIMEOUT_MS });
-  return { workingDirectory, execStart, env, status: run.status, stdout: run.stdout, stderr: run.stderr };
-}
-
 /** What each unit does when it starts for a project with messaging off: the next real step after the declaration is read. */
 const UNITS = [
   { name: "chairman-listen", entry: "src/messaging/listen.ts", stdout: /messaging: OFF/ },
   { name: "chairman-watch", entry: "src/messaging/watch.ts", stdout: /^$/ },
 ];
-
-/** The tool's own files this entry imports, so a copy of the tool can run it (the files; `preFixTool` adds `node_modules`). */
-function closureOf(entry: string): Set<string> {
-  const files = new Set<string>();
-  const visit = (file: string): void => {
-    if (files.has(file)) return;
-    files.add(file);
-    for (const next of localImports(file)) visit(next);
-  };
-  visit(entry);
-  return files;
-}
 
 /** A copy of the tool whose messaging root is `process.cwd()` again: the shape `v0.13.0` shipped, made by undoing this row's one line in the copy. */
 function preFixTool(entry: string): string {
@@ -169,6 +157,18 @@ function preFixTool(entry: string): string {
   assert.notEqual(mutated, fixed, `the copy of ${entry} must carry the line this row changed, or the mutant is not the pre-fix tool`);
   writeFileSync(copied, mutated);
   return tool;
+}
+
+/** The tool's own files this entry imports, so a copy of the tool can run it (the files; `preFixTool` adds `node_modules`). */
+function closureOf(entry: string): Set<string> {
+  const files = new Set<string>();
+  const visit = (file: string): void => {
+    if (files.has(file)) return;
+    files.add(file);
+    for (const next of localImports(file)) visit(next);
+  };
+  visit(entry);
+  return files;
 }
 
 for (const { name, entry, stdout } of UNITS) {

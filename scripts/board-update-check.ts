@@ -52,39 +52,6 @@ const sleepSync = (ms: number): void => { Atomics.wait(new Int32Array(new Shared
 const GIT_ENV = sandboxGitEnv({ GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" });
 const gitIn = (cwd: string) => (args: string[]): string => String(spawnSync("git", args, { cwd, env: GIT_ENV, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).stdout);
 
-/** A free port on 127.0.0.1, found by binding port 0 and letting it go. */
-function freePort(): Promise<number> {
-  return new Promise((done, fail) => {
-    const server = createServer().once("error", fail).listen(0, "127.0.0.1", () => {
-      const address = server.address();
-      server.close(() => (typeof address === "object" && address !== null ? done(address.port) : fail(new Error("no port was bound"))));
-    });
-  });
-}
-
-/** The throwaway remote: this checkout's tracked files, committed and tagged as the first release; `release` cuts the next, whose changelog line starts with `summary` (`Breaking: ` marks a breaking release). */
-function makeRemote(layout: Layout): (version: string, summary?: "Breaking: ") => void {
-  const git = gitIn(layout.remote);
-  mkdirSync(layout.remote, { recursive: true });
-  git(["init", "--quiet", "--initial-branch=main"]);
-  const files = gitIn(CHECKOUT)(["ls-files", "-z", "--cached", "--others", "--exclude-standard"]).split("\0").filter((file) => file !== "" && !file.startsWith("ui/captures/") && existsSync(join(CHECKOUT, file)));
-  for (const file of files) cpSync(join(CHECKOUT, file), join(layout.remote, file), { recursive: true });
-  // The UI build is linked in by the install stand-in below, not fetched from a GitHub Release.
-  const manifest = join(layout.remote, "package.json");
-  const { agentOrg: _ships, ...rest } = JSON.parse(readFileSync(manifest, "utf8")) as Record<string, unknown>;
-  writeFileSync(manifest, `${JSON.stringify(rest, null, 2)}\n`);
-  const commit = (message: string) => { git(["add", "-A"]); git(["-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", "commit", "--quiet", "-m", message]); };
-  const release = (version: string, summary = "") => {
-    const changelog = join(layout.remote, "CHANGELOG.md");
-    writeFileSync(changelog, readFileSync(changelog, "utf8").replace("# agent-org\n", `# agent-org\n\n## ${version}\n\n### Minor Changes\n\n- 1a2b3c4: ${summary}release ${version}\n`));
-    writeFileSync(join(layout.remote, "RELEASE"), `${version}\n`);
-    commit(`v${version}`);
-    git(["tag", `v${version}`]);
-  };
-  release("0.273.0");
-  return release;
-}
-
 /** The dependency install, as a stand-in: it takes a while (the build holds `update.lock` and `<name>.partial` meanwhile), links this checkout's `node_modules`, and gives the release its UI build. */
 const install: Exec = (_file, _args, options) => {
   const folder = (options as { cwd: string }).cwd;
@@ -95,45 +62,11 @@ const install: Exec = (_file, _args, options) => {
 
 const OFFLINE = { releases: () => null, exec: () => { throw new Error("no network in this check"); } };
 
-/** The herdr the services use: it lists the run's workspace for as long as the worker's process (`pane.pid`) is alive, and starts and stops nothing. */
-function writeHerdr(layout: Layout): void {
-  mkdirSync(layout.stub, { recursive: true });
-  const listing = JSON.stringify({ result: { workspaces: [{ label: "t-t-1", workspace_id: "w1", agent_status: "working" }] } });
-  writeFileSync(join(layout.stub, "herdr"), [
-    "#!/bin/sh",
-    `case "$*" in *"workspace list"*) if kill -0 "$(cat ${layout.panePid} 2>/dev/null)" 2>/dev/null; then echo '${listing}'; else echo '{"result":{"workspaces":[]}}'; fi ;; esac`,
-    "exit 0", "",
-  ].join("\n"));
-  chmodSync(join(layout.stub, "herdr"), 0o755);
-}
-
 const servicesEnv = (layout: Layout): NodeJS.ProcessEnv => ({
   ...process.env, AGENT_ORG_HOME: layout.org, [HOST_FILE_ENV]: layout.hostPath, HOME: join(layout.dir, "home"), XDG_CONFIG_HOME: join(layout.dir, "xdg"), PATH: `${layout.stub}${delimiter}${process.env.PATH ?? ""}`,
 });
 
-/** Starts `ticket:serve` and `ticket:ui` through `current`, so each runs on the folder `current` names now, and records their pids. */
-function startServices(layout: Layout): ChildProcess[] {
-  const bin = join(layout.tool, "current", "src", "bin.ts");
-  const children = ["ticket:serve", "ticket:ui"].map((command) => spawn(process.execPath, [bin, command, ...(command === "ticket:ui" ? ["--no-open"] : [])], { env: servicesEnv(layout), stdio: "ignore", detached: true }));
-  for (const child of children) child.unref();
-  writeFileSync(layout.pids, JSON.stringify(children.map((child) => child.pid)));
-  return children;
-}
-
-function stopServices(layout: Layout): void {
-  if (!existsSync(layout.pids)) return;
-  for (const pid of JSON.parse(readFileSync(layout.pids, "utf8")) as number[]) {
-    try { process.kill(pid, "SIGTERM"); } catch { /* already gone */ }
-  }
-}
-
 const portsOf = (layout: Layout): { port: number; uiPort: number } => JSON.parse(readFileSync(layout.ports, "utf8")) as { port: number; uiPort: number };
-
-/** The live runs of the throwaway queue, which `update` reads to decide whether a breaking release drains. */
-function liveRuns(layout: Layout): number {
-  const queue = JSON.parse(readFileSync(layout.queuePath, "utf8")) as { entries: { phase: string }[] };
-  return queue.entries.filter((entry) => entry.phase === "running" || entry.phase === "starting").length;
-}
 
 /** `update()` as the command runs it: under the update lock, with the real build, swap and drain, and the services restarted by stopping both, holding them down, and starting both on `current`. */
 function applyUpdate(layout: Layout, downMs: number): void {
@@ -175,21 +108,31 @@ function applyUpdate(layout: Layout, downMs: number): void {
   }
 }
 
+/** The live runs of the throwaway queue, which `update` reads to decide whether a breaking release drains. */
+function liveRuns(layout: Layout): number {
+  const queue = JSON.parse(readFileSync(layout.queuePath, "utf8")) as { entries: { phase: string }[] };
+  return queue.entries.filter((entry) => entry.phase === "running" || entry.phase === "starting").length;
+}
+
+function stopServices(layout: Layout): void {
+  if (!existsSync(layout.pids)) return;
+  for (const pid of JSON.parse(readFileSync(layout.pids, "utf8")) as number[]) {
+    try { process.kill(pid, "SIGTERM"); } catch { /* already gone */ }
+  }
+}
+
+/** Starts `ticket:serve` and `ticket:ui` through `current`, so each runs on the folder `current` names now, and records their pids. */
+function startServices(layout: Layout): ChildProcess[] {
+  const bin = join(layout.tool, "current", "src", "bin.ts");
+  const children = ["ticket:serve", "ticket:ui"].map((command) => spawn(process.execPath, [bin, command, ...(command === "ticket:ui" ? ["--no-open"] : [])], { env: servicesEnv(layout), stdio: "ignore", detached: true }));
+  for (const child of children) child.unref();
+  writeFileSync(layout.pids, JSON.stringify(children.map((child) => child.pid)));
+  return children;
+}
+
 const readlinkName = (link: string): string => basename(readlinkSync(link));
 
-/** Runs `applyUpdate` in a child of this script, so the browser is driven while the update builds and the services are down. Resolves with the child's exit code. */
-function updateInChild(layout: Layout, downMs: number): Promise<number> {
-  const child = spawn(process.execPath, [fileURLToPath(import.meta.url), "--update", layout.dir, String(downMs)], { env: process.env, stdio: "inherit" });
-  return new Promise((done) => { child.once("exit", (code) => done(code ?? 1)); });
-}
-
 const checks: string[] = [];
-function expectThat<T>(label: string, got: T, holds: (value: T) => boolean): void {
-  const ok = holds(got);
-  checks.push(`${ok ? "PASS" : "FAIL"}: ${label}${ok ? "" : ` (got ${JSON.stringify(got)})`}`);
-  process.stdout.write(`${checks.at(-1)}\n`);
-  if (!ok) throw new Error(`${label}: got ${JSON.stringify(got)}`);
-}
 
 const textOf = (page: Page, selector: string): Promise<string> => page.locator(selector).first().textContent({ timeout: WAIT_MS }).then((text) => text ?? "");
 const queueOf = async (layout: Layout): Promise<{ entries: { ticket: { key: string }; phase: string; toolVersion?: string }[]; update: { version: string | null; note: unknown; next: string | null } }> => {
@@ -199,76 +142,31 @@ const queueOf = async (layout: Layout): Promise<{ entries: { ticket: { key: stri
 };
 const paneAlive = (layout: Layout): boolean => { try { process.kill(Number(readFileSync(layout.panePid, "utf8")), 0); return true; } catch { return false; } };
 
-/** The services answer, on the version `expected` when given. */
-async function waitForInstance(layout: Layout, expected?: string): Promise<void> {
-  const until = Date.now() + 90 * SECOND_MS;
-  while (Date.now() < until) {
-    const read = await queueOf(layout).catch(() => null);
-    if (read !== null && (expected === undefined || read.update.version === expected)) return;
-    await sleep(500);
+async function main(layout: Layout): Promise<void> {
+  const release = makeRemote(layout);
+  const ports = { port: await freePort(), uiPort: await freePort() };
+  writeFileSync(layout.ports, JSON.stringify(ports));
+  const pane = installFirst(layout, ports);
+  startServices(layout);
+  const browser = await chromium.launch({ headless: true });
+  try {
+    await waitForInstance(layout, "v0.273.0");
+    const page = await openRuns(browser, layout, ports.uiPort);
+    expectThat("the Runs page shows the run, no card, and the pill says Connected", [await page.locator(".updating-card").count(), await textOf(page, ".pill")], ([cards, pill]) => cards === 0 && pill === "Connected");
+    await normalUpdate(layout, page, release);
+    await breakingUpdate(layout, page, pane, release);
+  } finally {
+    await browser.close();
+    pane.kill("SIGTERM");
+    stopServices(layout);
   }
-  throw new Error(`the instance did not answer${expected === undefined ? "" : ` on ${expected}`}`);
 }
 
-/** The first install, as `update` makes one: the mirror, `versions/v0.273.0`, `current`, a herdr stub, the host file, and a queue holding one live run whose worker is a real process. Returns that process. */
-function installFirst(layout: Layout, { port, uiPort }: { port: number; uiPort: number }): ChildProcess {
-  const git = mirrorGit(layout.tool);
-  seedMirror(layout.tool, layout.remote);
-  fetchMirror(git, "release");
-  const built = buildVersion({ tool: layout.tool, name: "v0.273.0", ref: "refs/tags/v0.273.0", exec: install, pnpm: (args) => ({ command: "pnpm", args }), ui: OFFLINE });
-  if (built.state === "failed") throw new Error(built.reason);
-  swapCurrent(layout.tool, "v0.273.0");
-  writeHerdr(layout);
-  mkdirSync(join(layout.state, "tickets"), { recursive: true });
-  writeFileSync(join(layout.dir, "linear-key"), "placeholder\n", { mode: 0o600 });
-  writeFileSync(join(layout.state, "tickets", "board.key"), `${BOARD_KEY}\n`, { mode: 0o600 });
-  writeFileSync(layout.hostPath, JSON.stringify(captureHost({ checkout: join(layout.tool, "current"), stateDir: layout.state, binDir: join(layout.dir, "bin"), port, uiPort, keyPath: join(layout.dir, "linear-key") })), { mode: 0o600 });
-  const pane = spawn("sleep", ["3600"], { stdio: "ignore" });
-  writeFileSync(layout.panePid, String(pane.pid));
-  const run = { ticket: { key: "T-1", title: "A worker at work, held by herdr", url: "" }, repos: [], model: "opus", effort: "high", planned: true, queuedAt: Date.now() - 60_000, phase: "running", startedAt: Date.now() - 30_000, workspace: "w1", pane: "w1:p1", toolVersion: "v0.273.0", toolRoot: join(layout.tool, "versions", "v0.273.0") };
-  writeFileSync(layout.queuePath, JSON.stringify({ paused: true, max: 3, entries: [run] }));
-  return pane;
-}
-
-/** A paired Chromium on the Runs page of the throwaway board, once it shows the run. */
-async function openRuns(browser: Browser, layout: Layout, uiPort: number): Promise<Page> {
-  const { code } = await pairingCode(readTicketSettings({ [HOST_FILE_ENV]: layout.hostPath }, undefined, dirname(layout.hostPath)));
-  const paired = await fetch(`http://127.0.0.1:${uiPort}/pair`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ code }) });
-  const session = /^(ticket_session)=([^;]+)/.exec(paired.headers.getSetCookie()[0] ?? "");
-  if (!paired.ok || session === null) throw new Error(`the throwaway board did not pair (${paired.status})`);
-  const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
-  await context.addCookies([{ name: session[1], value: session[2], url: `http://127.0.0.1:${uiPort}` }]);
-  const page = await context.newPage();
-  await page.goto(`http://127.0.0.1:${uiPort}/runs`);
-  await page.locator("#run-T-1").waitFor({ timeout: WAIT_MS });
-  return page;
-}
-
-/** The page reloaded itself onto the new version, and shows the Runs page again. */
-async function reloaded(page: Page): Promise<void> {
-  await page.waitForEvent("load", { timeout: RELOAD_MS });
-  await page.locator("#run-T-1").waitFor({ timeout: WAIT_MS });
-}
-
-/** (1) A normal update with the run live: Updating, Slow, Back, a reload; the run and its worker carry on. */
-async function normalUpdate(layout: Layout, page: Page, release: (version: string) => void): Promise<void> {
-  release("0.280.0");
-  const normal = updateInChild(layout, SLOW_DOWN_MS);
-  await page.locator(".updating-card").waitFor({ timeout: BUILD_MS + SLOW_DOWN_MS });
-  expectThat("a normal update: the page left open shows Updating Atomaut, from v0.273 to v0.280", [await textOf(page, ".updating-title"), await textOf(page, ".updating-sub")], ([title, sub]) => title === "Updating Atomaut" && sub === "Moving this instance from v0.273 to v0.280. This page reconnects by itself.");
-  expectThat("and the pill is amber Updating, the sidebar kept, and the runs sentence is the normal one", [await textOf(page, ".pill"), await page.locator(".sidebar").count(), await textOf(page, ".updating-runs")], ([pill, sidebar, runs]) => pill === "Updating" && sidebar === 1 && runs === "Runs already working keep going. Each stays on the version it started on, and new runs start on v0.280.");
-  expectThat("the worker's process is alive while the board is down", paneAlive(layout), Boolean);
-  await page.getByRole("heading", { name: "Still updating" }).waitFor({ timeout: SLOW_DOWN_MS });
-  expectThat("after a minute of failed polls it is Still updating, with the agent-org doctor note", await textOf(page, ".updating-slow"), (note) => note.includes("agent-org doctor"));
-  await page.getByRole("heading", { name: "Updated to v0.280" }).waitFor({ timeout: SLOW_DOWN_MS });
-  expectThat("when the board answers on v0.280 the page shows Updated to v0.280 with Back to Tickets, and the pill is Connected", [await page.getByRole("link", { name: "Back to Tickets" }).getAttribute("href"), await textOf(page, ".pill")], ([href, pill]) => href === "/tickets" && pill === "Connected");
-  await reloaded(page);
-  expectThat("five seconds later the page reloads onto the new version, and shows the Runs page again", await page.locator(".updating-card").count(), (cards) => cards === 0);
-  expectThat("the update finished (exit 0)", await normal, (status) => status === 0);
-  const after = await queueOf(layout);
-  const run = after.entries.find((entry) => entry.ticket.key === "T-1");
-  expectThat("the run kept going through the normal update: still running, on v0.273, while the instance runs v0.280", [run?.phase, run?.toolVersion, after.update.version], ([phase, tool, version]) => phase === "running" && tool === "v0.273.0" && version === "v0.280.0");
-  expectThat("and the worker's process is the same live process", paneAlive(layout), Boolean);
+function expectThat<T>(label: string, got: T, holds: (value: T) => boolean): void {
+  const ok = holds(got);
+  checks.push(`${ok ? "PASS" : "FAIL"}: ${label}${ok ? "" : ` (got ${JSON.stringify(got)})`}`);
+  process.stdout.write(`${checks.at(-1)}\n`);
+  if (!ok) throw new Error(`${label}: got ${JSON.stringify(got)}`);
 }
 
 /** (2) A breaking release, drained while the run is live: the banner and the run's line; then the worker ends and the update applies: Updating, Back, a reload, no banner. */
@@ -294,24 +192,127 @@ async function breakingUpdate(layout: Layout, page: Page, pane: ChildProcess, re
   expectThat("the breaking update finished (exit 0), and the instance runs v0.281", [await applying, (await queueOf(layout)).update.version], ([status, version]) => status === 0 && version === "v0.281.0");
 }
 
-async function main(layout: Layout): Promise<void> {
-  const release = makeRemote(layout);
-  const ports = { port: await freePort(), uiPort: await freePort() };
-  writeFileSync(layout.ports, JSON.stringify(ports));
-  const pane = installFirst(layout, ports);
-  startServices(layout);
-  const browser = await chromium.launch({ headless: true });
-  try {
-    await waitForInstance(layout, "v0.273.0");
-    const page = await openRuns(browser, layout, ports.uiPort);
-    expectThat("the Runs page shows the run, no card, and the pill says Connected", [await page.locator(".updating-card").count(), await textOf(page, ".pill")], ([cards, pill]) => cards === 0 && pill === "Connected");
-    await normalUpdate(layout, page, release);
-    await breakingUpdate(layout, page, pane, release);
-  } finally {
-    await browser.close();
-    pane.kill("SIGTERM");
-    stopServices(layout);
+/** The page reloaded itself onto the new version, and shows the Runs page again. */
+async function reloaded(page: Page): Promise<void> {
+  await page.waitForEvent("load", { timeout: RELOAD_MS });
+  await page.locator("#run-T-1").waitFor({ timeout: WAIT_MS });
+}
+
+/** Runs `applyUpdate` in a child of this script, so the browser is driven while the update builds and the services are down. Resolves with the child's exit code. */
+function updateInChild(layout: Layout, downMs: number): Promise<number> {
+  const child = spawn(process.execPath, [fileURLToPath(import.meta.url), "--update", layout.dir, String(downMs)], { env: process.env, stdio: "inherit" });
+  return new Promise((done) => { child.once("exit", (code) => done(code ?? 1)); });
+}
+
+/** (1) A normal update with the run live: Updating, Slow, Back, a reload; the run and its worker carry on. */
+async function normalUpdate(layout: Layout, page: Page, release: (version: string) => void): Promise<void> {
+  release("0.280.0");
+  const normal = updateInChild(layout, SLOW_DOWN_MS);
+  await page.locator(".updating-card").waitFor({ timeout: BUILD_MS + SLOW_DOWN_MS });
+  expectThat("a normal update: the page left open shows Updating Atomaut, from v0.273 to v0.280", [await textOf(page, ".updating-title"), await textOf(page, ".updating-sub")], ([title, sub]) => title === "Updating Atomaut" && sub === "Moving this instance from v0.273 to v0.280. This page reconnects by itself.");
+  expectThat("and the pill is amber Updating, the sidebar kept, and the runs sentence is the normal one", [await textOf(page, ".pill"), await page.locator(".sidebar").count(), await textOf(page, ".updating-runs")], ([pill, sidebar, runs]) => pill === "Updating" && sidebar === 1 && runs === "Runs already working keep going. Each stays on the version it started on, and new runs start on v0.280.");
+  expectThat("the worker's process is alive while the board is down", paneAlive(layout), Boolean);
+  await page.getByRole("heading", { name: "Still updating" }).waitFor({ timeout: SLOW_DOWN_MS });
+  expectThat("after a minute of failed polls it is Still updating, with the agent-org doctor note", await textOf(page, ".updating-slow"), (note) => note.includes("agent-org doctor"));
+  await page.getByRole("heading", { name: "Updated to v0.280" }).waitFor({ timeout: SLOW_DOWN_MS });
+  expectThat("when the board answers on v0.280 the page shows Updated to v0.280 with Back to Tickets, and the pill is Connected", [await page.getByRole("link", { name: "Back to Tickets" }).getAttribute("href"), await textOf(page, ".pill")], ([href, pill]) => href === "/tickets" && pill === "Connected");
+  await reloaded(page);
+  expectThat("five seconds later the page reloads onto the new version, and shows the Runs page again", await page.locator(".updating-card").count(), (cards) => cards === 0);
+  expectThat("the update finished (exit 0)", await normal, (status) => status === 0);
+  const after = await queueOf(layout);
+  const run = after.entries.find((entry) => entry.ticket.key === "T-1");
+  expectThat("the run kept going through the normal update: still running, on v0.273, while the instance runs v0.280", [run?.phase, run?.toolVersion, after.update.version], ([phase, tool, version]) => phase === "running" && tool === "v0.273.0" && version === "v0.280.0");
+  expectThat("and the worker's process is the same live process", paneAlive(layout), Boolean);
+}
+
+/** A paired Chromium on the Runs page of the throwaway board, once it shows the run. */
+async function openRuns(browser: Browser, layout: Layout, uiPort: number): Promise<Page> {
+  const { code } = await pairingCode(readTicketSettings({ [HOST_FILE_ENV]: layout.hostPath }, undefined, dirname(layout.hostPath)));
+  const paired = await fetch(`http://127.0.0.1:${uiPort}/pair`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ code }) });
+  const session = /^(ticket_session)=([^;]+)/.exec(paired.headers.getSetCookie()[0] ?? "");
+  if (!paired.ok || session === null) throw new Error(`the throwaway board did not pair (${paired.status})`);
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  await context.addCookies([{ name: session[1], value: session[2], url: `http://127.0.0.1:${uiPort}` }]);
+  const page = await context.newPage();
+  await page.goto(`http://127.0.0.1:${uiPort}/runs`);
+  await page.locator("#run-T-1").waitFor({ timeout: WAIT_MS });
+  return page;
+}
+
+/** The first install, as `update` makes one: the mirror, `versions/v0.273.0`, `current`, a herdr stub, the host file, and a queue holding one live run whose worker is a real process. Returns that process. */
+function installFirst(layout: Layout, { port, uiPort }: { port: number; uiPort: number }): ChildProcess {
+  const git = mirrorGit(layout.tool);
+  seedMirror(layout.tool, layout.remote);
+  fetchMirror(git, "release");
+  const built = buildVersion({ tool: layout.tool, name: "v0.273.0", ref: "refs/tags/v0.273.0", exec: install, pnpm: (args) => ({ command: "pnpm", args }), ui: OFFLINE });
+  if (built.state === "failed") throw new Error(built.reason);
+  swapCurrent(layout.tool, "v0.273.0");
+  writeHerdr(layout);
+  mkdirSync(join(layout.state, "tickets"), { recursive: true });
+  writeFileSync(join(layout.dir, "linear-key"), "placeholder\n", { mode: 0o600 });
+  writeFileSync(join(layout.state, "tickets", "board.key"), `${BOARD_KEY}\n`, { mode: 0o600 });
+  writeFileSync(layout.hostPath, JSON.stringify(captureHost({ checkout: join(layout.tool, "current"), stateDir: layout.state, binDir: join(layout.dir, "bin"), port, uiPort, keyPath: join(layout.dir, "linear-key") })), { mode: 0o600 });
+  const pane = spawn("sleep", ["3600"], { stdio: "ignore" });
+  writeFileSync(layout.panePid, String(pane.pid));
+  const run = { ticket: { key: "T-1", title: "A worker at work, held by herdr", url: "" }, repos: [], model: "opus", effort: "high", planned: true, queuedAt: Date.now() - 60_000, phase: "running", startedAt: Date.now() - 30_000, workspace: "w1", pane: "w1:p1", toolVersion: "v0.273.0", toolRoot: join(layout.tool, "versions", "v0.273.0") };
+  writeFileSync(layout.queuePath, JSON.stringify({ paused: true, max: 3, entries: [run] }));
+  return pane;
+}
+
+/** The herdr the services use: it lists the run's workspace for as long as the worker's process (`pane.pid`) is alive, and starts and stops nothing. */
+function writeHerdr(layout: Layout): void {
+  mkdirSync(layout.stub, { recursive: true });
+  const listing = JSON.stringify({ result: { workspaces: [{ label: "t-t-1", workspace_id: "w1", agent_status: "working" }] } });
+  writeFileSync(join(layout.stub, "herdr"), [
+    "#!/bin/sh",
+    `case "$*" in *"workspace list"*) if kill -0 "$(cat ${layout.panePid} 2>/dev/null)" 2>/dev/null; then echo '${listing}'; else echo '{"result":{"workspaces":[]}}'; fi ;; esac`,
+    "exit 0", "",
+  ].join("\n"));
+  chmodSync(join(layout.stub, "herdr"), 0o755);
+}
+
+/** The services answer, on the version `expected` when given. */
+async function waitForInstance(layout: Layout, expected?: string): Promise<void> {
+  const until = Date.now() + 90 * SECOND_MS;
+  while (Date.now() < until) {
+    const read = await queueOf(layout).catch(() => null);
+    if (read !== null && (expected === undefined || read.update.version === expected)) return;
+    await sleep(500);
   }
+  throw new Error(`the instance did not answer${expected === undefined ? "" : ` on ${expected}`}`);
+}
+
+/** The throwaway remote: this checkout's tracked files, committed and tagged as the first release; `release` cuts the next, whose changelog line starts with `summary` (`Breaking: ` marks a breaking release). */
+function makeRemote(layout: Layout): (version: string, summary?: "Breaking: ") => void {
+  const git = gitIn(layout.remote);
+  mkdirSync(layout.remote, { recursive: true });
+  git(["init", "--quiet", "--initial-branch=main"]);
+  const files = gitIn(CHECKOUT)(["ls-files", "-z", "--cached", "--others", "--exclude-standard"]).split("\0").filter((file) => file !== "" && !file.startsWith("ui/captures/") && existsSync(join(CHECKOUT, file)));
+  for (const file of files) cpSync(join(CHECKOUT, file), join(layout.remote, file), { recursive: true });
+  // The UI build is linked in by the install stand-in below, not fetched from a GitHub Release.
+  const manifest = join(layout.remote, "package.json");
+  const { agentOrg: _ships, ...rest } = JSON.parse(readFileSync(manifest, "utf8")) as Record<string, unknown>;
+  writeFileSync(manifest, `${JSON.stringify(rest, null, 2)}\n`);
+  const commit = (message: string) => { git(["add", "-A"]); git(["-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", "commit", "--quiet", "-m", message]); };
+  const release = (version: string, summary = "") => {
+    const changelog = join(layout.remote, "CHANGELOG.md");
+    writeFileSync(changelog, readFileSync(changelog, "utf8").replace("# agent-org\n", `# agent-org\n\n## ${version}\n\n### Minor Changes\n\n- 1a2b3c4: ${summary}release ${version}\n`));
+    writeFileSync(join(layout.remote, "RELEASE"), `${version}\n`);
+    commit(`v${version}`);
+    git(["tag", `v${version}`]);
+  };
+  release("0.273.0");
+  return release;
+}
+
+/** A free port on 127.0.0.1, found by binding port 0 and letting it go. */
+function freePort(): Promise<number> {
+  return new Promise((done, fail) => {
+    const server = createServer().once("error", fail).listen(0, "127.0.0.1", () => {
+      const address = server.address();
+      server.close(() => (typeof address === "object" && address !== null ? done(address.port) : fail(new Error("no port was bound"))));
+    });
+  });
 }
 
 if (process.argv[2] === "--update") {

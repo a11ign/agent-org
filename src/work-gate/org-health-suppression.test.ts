@@ -162,12 +162,20 @@ test("the A11IGN_ORG_HEALTH_SUPPRESSION=off switch restores the old behaviour: t
   assert.deepEqual(quietOrgHealth(orders, { now: T0, dir, env: {} }), [], "CONTROL: without it the same call holds the order");
 });
 
-// ---- every class is declared -------------------------------------------------------------------------------------------------------------------------------------------------------------
+// ---- every class is declared
 
 /** The 18 classes the trace store showed `ceo` for 2026-10-01T08:40Z..10-08T08:40Z (`cause: org-health`, class = the causeKey text before its first `@`, `/` or `:`): the Open-check's own command. */
 const OBSERVED_CLASSES = ["overdue", "runner-behind-newest-release", "order-deferred-too-long", "stale-wait", "idle-with-open-rows", "row-without-exactly-one-state", "stale-wait-order", "api-pool-low",
   "wait-without-reason", "release-run-failed", "board-disagrees-with-reality", "red-pr-unattended", "fleet-idle-while-work-waits", "no-merge-while-work-exists", "team-access-drifted", "copies-drifted",
   "fleet-auto-off-refusing", "github-incident"];
+
+/** Every `org-health/<class>` a source spells as a literal causeKey: the three order sources that do not go through `SIGNALS`. */
+const literalClasses = () => {
+  const src = fileURLToPath(new URL("..", import.meta.url));
+  const found = new Set<string>();
+  for (const file of sourcesUnder(src)) for (const m of readFileSync(file, "utf8").matchAll(/org-health\/([a-z][a-z-]*[a-z])(?=[@/:`"'$])/g)) found.add(m[1]);
+  return found;
+};
 
 /** @param {string} dir @returns {string[]} every non-test `.mjs` or `.ts` under `dir` */
 function sourcesUnder(dir: string): string[] {
@@ -177,14 +185,6 @@ function sourcesUnder(dir: string): string[] {
     return /\.(mjs|ts)$/.test(name) && !name.includes(".test.") ? [path] : [];
   });
 }
-
-/** Every `org-health/<class>` a source spells as a literal causeKey: the three order sources that do not go through `SIGNALS`. */
-const literalClasses = () => {
-  const src = fileURLToPath(new URL("..", import.meta.url));
-  const found = new Set<string>();
-  for (const file of sourcesUnder(src)) for (const m of readFileSync(file, "utf8").matchAll(/org-health\/([a-z][a-z-]*[a-z])(?=[@/:`"'$])/g)) found.add(m[1]);
-  return found;
-};
 
 test("EVERY class an org-health order can carry is declared in the table, so a new detector cannot page (or stay silent) by accident", () => {
   const declared = new Set(Object.keys(ORG_HEALTH_CLASSES));

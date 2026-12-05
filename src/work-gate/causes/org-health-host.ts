@@ -6,11 +6,32 @@ import { openRowState, stalledOrder, workingClaims } from "../orders.ts";
 const BYTES_PER_GIB = 1_073_741_824;
 
 /**
- * `/` and `/tmp` -> `root+tmp`: a mount as a word a causeKey can carry. `/` is `root`, any other loses its leading
- * slash and turns the rest into `-`.
+ * The detector's whole tick: read `/` and `/tmp`, say on stderr what is low, return the incident order.
+ *
+ * NEVER THROWS, for `reviewerAuthTick`'s reason -- a detector that can crash the gate stops every order behind it.
+ * A mount that cannot be READ is said on stderr and is neither reported low nor counted healthy: `statfs` failing
+ * is not the disk being full, and silence about it would read as a clean bill.
+ *
+ * THE STDERR LINE IS THE CHANNEL THAT DOES NOT NEED THE DISK (#2163 done-when 4). `work-tick` relays the gate's
+ * stderr BEFORE it runs `wake`, and `wake`'s writes (`wake-emitted`, the ledger) are what a full disk breaks: a
+ * throwing write to `wake-emitted` ends `wake` with an uncaught exception, exit 1, BEFORE any delivery, and one to
+ * the ledger ends it AFTER the first delivery and before the rest (both measured -- `disk-headroom.test.ts`). The
+ * line is written whether or not the order is ever delivered. THE JOURNAL IT LANDS IN IS ON THE SAME FILESYSTEM
+ * (`/var/log/journal`, persistent), so this is a channel that does not depend on a write BY THE ORG, not one proven
+ * to survive an exhausted disk: journald's own free-space rules decide that, and nothing here has run it to zero.
  */
-function mountsLabel(mounts: string[]) {
-  return mounts.map((m) => (m === "/" ? "root" : m.replace(/^\//, "").replaceAll("/", "-"))).join("+");
+export function diskHeadroomTick({ read = diskHeadroom, log = (line) => process.stderr.write(line) }: { read?: typeof diskHeadroom; log?: (line: string) => void; } = {}) {
+  try {
+    const { low, unreadable } = read();
+    for (const u of unreadable) {
+      log(`disk-headroom: could not read ${u.mount} (${u.reason}) -- neither reported low nor counted healthy.\n`);
+    }
+    for (const f of low) log(`DISK LOW: ${describeLow(f)}\n`);
+    return diskHeadroomOrders(low);
+  } catch (err) {
+    log(`disk-headroom: could not run (${String((err as any)?.message ?? err).split("\n")[0]}) -- no order this tick.\n`);
+    return [];
+  }
 }
 
 function describeLow(f: import("../../disk-headroom.ts").LowFinding) {
@@ -56,32 +77,11 @@ export function diskHeadroomOrders(low: import("../../disk-headroom.ts").LowFind
 }
 
 /**
- * The detector's whole tick: read `/` and `/tmp`, say on stderr what is low, return the incident order.
- *
- * NEVER THROWS, for `reviewerAuthTick`'s reason -- a detector that can crash the gate stops every order behind it.
- * A mount that cannot be READ is said on stderr and is neither reported low nor counted healthy: `statfs` failing
- * is not the disk being full, and silence about it would read as a clean bill.
- *
- * THE STDERR LINE IS THE CHANNEL THAT DOES NOT NEED THE DISK (#2163 done-when 4). `work-tick` relays the gate's
- * stderr BEFORE it runs `wake`, and `wake`'s writes (`wake-emitted`, the ledger) are what a full disk breaks: a
- * throwing write to `wake-emitted` ends `wake` with an uncaught exception, exit 1, BEFORE any delivery, and one to
- * the ledger ends it AFTER the first delivery and before the rest (both measured -- `disk-headroom.test.ts`). The
- * line is written whether or not the order is ever delivered. THE JOURNAL IT LANDS IN IS ON THE SAME FILESYSTEM
- * (`/var/log/journal`, persistent), so this is a channel that does not depend on a write BY THE ORG, not one proven
- * to survive an exhausted disk: journald's own free-space rules decide that, and nothing here has run it to zero.
+ * `/` and `/tmp` -> `root+tmp`: a mount as a word a causeKey can carry. `/` is `root`, any other loses its leading
+ * slash and turns the rest into `-`.
  */
-export function diskHeadroomTick({ read = diskHeadroom, log = (line) => process.stderr.write(line) }: { read?: typeof diskHeadroom; log?: (line: string) => void; } = {}) {
-  try {
-    const { low, unreadable } = read();
-    for (const u of unreadable) {
-      log(`disk-headroom: could not read ${u.mount} (${u.reason}) -- neither reported low nor counted healthy.\n`);
-    }
-    for (const f of low) log(`DISK LOW: ${describeLow(f)}\n`);
-    return diskHeadroomOrders(low);
-  } catch (err) {
-    log(`disk-headroom: could not run (${String((err as any)?.message ?? err).split("\n")[0]}) -- no order this tick.\n`);
-    return [];
-  }
+function mountsLabel(mounts: string[]) {
+  return mounts.map((m) => (m === "/" ? "root" : m.replace(/^\//, "").replaceAll("/", "-"))).join("+");
 }
 
 /**

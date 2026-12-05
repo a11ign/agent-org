@@ -103,7 +103,7 @@ test("#3266: a seat mid-turn keeps its own limit and wording (#3029, fifteen min
   assert.equal(refusalReport([busy, ALLOWED], at(35)).undelivered.length, 2, "past the half hour both are overdue");
 });
 
-// --- a gone author's order, reached through `routeWithFallback` (a11ign/a11ign#3814) ----------------------------------------------
+// --- a gone author's order, reached through `routeWithFallback` (a11ign/a11ign#3814)
 
 const TRUNK_KEY = "worker-3776/trunk-red/pr-3795/eae7806c";
 const GONE = `no workspace labelled "worker-3776"; and the fallback "engineers": `;
@@ -135,7 +135,7 @@ test("#3814 POSITIVE CONTROL: the same line with a seat idle, a `; no spawn:` ta
   assert.deepEqual(faults, faulty);
 });
 
-// --- the retro reads the same journal --------------------------------------------------------------------------------
+// --- the retro reads the same journal
 
 test("#3266 DONE-WHEN 3: `idleStats` counts a `ready-row-unclaimed` offer in both forms, so the idle-minutes figure is the same on the same journal", () => {
   const tick = (...messages: string[]) => ["Starting a11ign-work-tick.service - tick", ...messages];
@@ -151,11 +151,17 @@ test("#3266 DONE-WHEN 3: `idleStats` counts a `ready-row-unclaimed` offer in bot
   assert.deepEqual(now, old);
 });
 
-// --- the whole tick, as a process: the exit code is part of the claim ----------------------------------------------
+// --- the whole tick, as a process: the exit code is part of the claim
 
 function inTmp<T>(body: (dir: string) => T): T {
   const dir = mkdtempSync(join(tmpdir(), "wake-capacity-"));
   try { return body(dir); } finally { rmSync(dir, { recursive: true, force: true }); }
+}
+
+/** `tick` with the refusal already remembered as first deferred `minutes` ago, the way the ledger keeps it. */
+function tickAfterDeferral(dir: string, minutes: number) {
+  writeFileSync(join(dir, "wake-deferred"), `${KEY}\t${Date.now() - minutes * MINUTE}\n`);
+  return tick(dir, [ALLOWED]);
 }
 
 /** `finishTick` over the given refusals in a child process (it ends with `process.exit`), against a ledger in `dir`. */
@@ -165,12 +171,6 @@ function tick(dir: string, gateRefused: string[]) {
       gateRefused: ${JSON.stringify(gateRefused)}, stuck: [], outaged: [], ledgerPath: ${JSON.stringify(join(dir, "wake-ledger"))}, unavailable: () => null });`;
   const ran = spawnSync(process.execPath, ["--input-type=module", "-e", code], { encoding: "utf8" });
   return { status: ran.status, stderr: ran.stderr };
-}
-
-/** `tick` with the refusal already remembered as first deferred `minutes` ago, the way the ledger keeps it. */
-function tickAfterDeferral(dir: string, minutes: number) {
-  writeFileSync(join(dir, "wake-deferred"), `${KEY}\t${Date.now() - minutes * MINUTE}\n`);
-  return tick(dir, [ALLOWED]);
 }
 
 test("#3266: a tick whose only refusal is a capacity wait writes DEFERRED, no `nowhere to go`, and exits 0", () => {

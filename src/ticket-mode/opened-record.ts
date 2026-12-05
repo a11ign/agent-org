@@ -16,18 +16,18 @@ const CREATING = /(?:^|[;&|(\n])\s*(?:\w+=\S*\s+)*(?:gh\s+pr\s+create\b|(?:\S+\s
 /** A pull request's address in some text, and the repository it names. */
 const PULL_ADDRESS = /https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)(?![\w/])/g;
 
-/** The text a Bash tool response holds: its `stdout` when it is an object, else the response itself when it is a string. PURE. */
-function outputOf(response: unknown): string {
-  if (typeof response === "string") return response;
-  const stdout = (response as { stdout?: unknown } | null)?.stdout;
-  return typeof stdout === "string" ? stdout : "";
-}
-
 /** The pull request a creating command made, read from what it printed (the last address, which is the new pull request's), or null when the command creates none or printed none. PURE. */
 export function createdPullOf(command: string, response: unknown): OpenedPull | null {
   if (!CREATING.test(command)) return null;
   const found = [...outputOf(response).matchAll(PULL_ADDRESS)].at(-1);
   return found === undefined ? null : { repo: found[1], url: found[0] };
+}
+
+/** The text a Bash tool response holds: its `stdout` when it is an object, else the response itself when it is a string. PURE. */
+function outputOf(response: unknown): string {
+  if (typeof response === "string") return response;
+  const stdout = (response as { stdout?: unknown } | null)?.stdout;
+  return typeof stdout === "string" ? stdout : "";
 }
 
 /** Append `pull` to the record in `ticketDir`, once: an address already there is not written again. Throws when the record cannot be written. */
@@ -41,6 +41,9 @@ export function recordOpenedPull(ticketDir: string, pull: OpenedPull): void {
  * read at all holds no pulls, and a line it cannot parse is left out; neither is read as "the run opened none".
  */
 export type OpenedRecord = Readonly<{ pulls: readonly OpenedPull[]; problem: string | null }>;
+
+/** The pull requests the record in `ticketDir` holds, for a caller that has nowhere to say what is wrong with it (the hook, which only lets a URL through when it is on the record). */
+export const readOpenedPulls = (ticketDir: string): readonly OpenedPull[] => readOpenedRecord(ticketDir).pulls;
 
 /** The pull requests the record in `ticketDir` holds, and the problem reading it had, if any. */
 export function readOpenedRecord(ticketDir: string): OpenedRecord {
@@ -66,6 +69,3 @@ function pullOf(line: string): readonly OpenedPull[] {
     return [];
   }
 }
-
-/** The pull requests the record in `ticketDir` holds, for a caller that has nowhere to say what is wrong with it (the hook, which only lets a URL through when it is on the record). */
-export const readOpenedPulls = (ticketDir: string): readonly OpenedPull[] => readOpenedRecord(ticketDir).pulls;

@@ -55,18 +55,6 @@ export type OutcomesView = Readonly<{
 /** The group of a run with no label, or no repository. */
 export const NONE = "(none)";
 
-/** `tokens` priced at `prices`, model by model. A model with no price there makes the dollars a floor. PURE. */
-function priced(prices: readonly PriceRow[], tokens: ModelTokens): Dollars {
-  let usd = 0;
-  let floor = false;
-  for (const [model, each] of Object.entries(tokens)) {
-    const cost = costAt(prices, model, each);
-    if (cost === null) floor = true;
-    else usd += cost;
-  }
-  return { usd, floor };
-}
-
 const plus = (a: Dollars, b: Dollars): Dollars => ({ usd: a.usd + b.usd, floor: a.floor || b.floor });
 
 const NO_DOLLARS: Dollars = { usd: 0, floor: false };
@@ -75,29 +63,28 @@ const NO_DOLLARS: Dollars = { usd: 0, floor: false };
 const flooredByUnread = (dollars: Dollars, spends: readonly Readonly<{ unread?: string }>[]): Dollars =>
   ({ ...dollars, floor: dollars.floor || spends.some(({ unread }) => unread !== undefined) });
 
-/** Whether the reviewer approved each of the run's reviewed pull requests at its first review; null when it reviewed none. The queue footer's suggestion (A11-435) counts runs by it too. PURE. */
-export function firstPassOf(record: OutcomeRecord): boolean | null {
-  const reviews = record.reviews ?? [];
-  if (reviews.length === 0) return null;
-  const first = new Map<string, string>();
-  for (const { pr, verdict } of reviews) if (!first.has(pr)) first.set(pr, verdict);
-  return [...first.values()].every((verdict) => verdict === "convinced");
-}
-
-/** One run's figures, at `prices`. PURE. */
-export function runViewOf(record: OutcomeRecord, prices: readonly PriceRow[]): OutcomeRunView {
-  const reviewerCost = flooredByUnread(priced(prices, record.reviewerTokens ?? {}), record.reviews ?? []);
-  const cost = plus(flooredByUnread(priced(prices, record.tokens), record.rounds), reviewerCost);
-  const { run, ticket, at, model, effort, repos, labels, needsYou, final } = record;
-  return { run, ticket, at, model, effort, repos, labels, prs: record.prs ?? [], rounds: record.rounds.length, needsYou, final, cost, reviewerCost, firstPass: firstPassOf(record) };
-}
-
 const ids = (runs: readonly OutcomeRunView[]): string[] => runs.map(({ run }) => run);
 
-/** A rate over `of`, made by the runs `holds` accepts. PURE. */
-function rateOf(of: readonly OutcomeRunView[], holds: (run: OutcomeRunView) => boolean): Rate {
-  const made = of.filter(holds);
-  return { value: of.length === 0 ? null : made.length / of.length, runs: ids(made), of: ids(of) };
+/** The rollups of `records`, each run's latest, over `window`, at `prices`, labelled with what they are priced at. PURE. */
+export function rollupOf(records: readonly OutcomeRecord[], window: OutcomeWindow, prices: readonly PriceRow[], pricedAt: string): OutcomesView {
+  const runs = records.filter(({ at }) => at >= window.from && at < window.to).map((record) => runViewOf(record, prices));
+  return {
+    window, pricedAt,
+    byModel: groupsBy(runs, ({ model, effort }) => [`${model}/${effort}`]),
+    byRepo: groupsBy(runs, ({ repos }) => repos),
+    byLabel: groupsBy(runs, ({ labels }) => labels),
+    runs,
+  };
+}
+
+/** The groups `keysOf` puts each run in, by key in order of first appearance. PURE. */
+function groupsBy(runs: readonly OutcomeRunView[], keysOf: (run: OutcomeRunView) => readonly string[]): OutcomeGroup[] {
+  const groups = new Map<string, OutcomeRunView[]>();
+  for (const run of runs) {
+    const keys = keysOf(run);
+    for (const key of keys.length === 0 ? [NONE] : keys) groups.set(key, [...(groups.get(key) ?? []), run]);
+  }
+  return [...groups].map(([key, members]) => groupOf(key, members));
 }
 
 /** One group's figures over its runs. PURE. */
@@ -115,24 +102,37 @@ function groupOf(key: string, runs: readonly OutcomeRunView[]): OutcomeGroup {
   };
 }
 
-/** The groups `keysOf` puts each run in, by key in order of first appearance. PURE. */
-function groupsBy(runs: readonly OutcomeRunView[], keysOf: (run: OutcomeRunView) => readonly string[]): OutcomeGroup[] {
-  const groups = new Map<string, OutcomeRunView[]>();
-  for (const run of runs) {
-    const keys = keysOf(run);
-    for (const key of keys.length === 0 ? [NONE] : keys) groups.set(key, [...(groups.get(key) ?? []), run]);
-  }
-  return [...groups].map(([key, members]) => groupOf(key, members));
+/** A rate over `of`, made by the runs `holds` accepts. PURE. */
+function rateOf(of: readonly OutcomeRunView[], holds: (run: OutcomeRunView) => boolean): Rate {
+  const made = of.filter(holds);
+  return { value: of.length === 0 ? null : made.length / of.length, runs: ids(made), of: ids(of) };
 }
 
-/** The rollups of `records`, each run's latest, over `window`, at `prices`, labelled with what they are priced at. PURE. */
-export function rollupOf(records: readonly OutcomeRecord[], window: OutcomeWindow, prices: readonly PriceRow[], pricedAt: string): OutcomesView {
-  const runs = records.filter(({ at }) => at >= window.from && at < window.to).map((record) => runViewOf(record, prices));
-  return {
-    window, pricedAt,
-    byModel: groupsBy(runs, ({ model, effort }) => [`${model}/${effort}`]),
-    byRepo: groupsBy(runs, ({ repos }) => repos),
-    byLabel: groupsBy(runs, ({ labels }) => labels),
-    runs,
-  };
+/** One run's figures, at `prices`. PURE. */
+export function runViewOf(record: OutcomeRecord, prices: readonly PriceRow[]): OutcomeRunView {
+  const reviewerCost = flooredByUnread(priced(prices, record.reviewerTokens ?? {}), record.reviews ?? []);
+  const cost = plus(flooredByUnread(priced(prices, record.tokens), record.rounds), reviewerCost);
+  const { run, ticket, at, model, effort, repos, labels, needsYou, final } = record;
+  return { run, ticket, at, model, effort, repos, labels, prs: record.prs ?? [], rounds: record.rounds.length, needsYou, final, cost, reviewerCost, firstPass: firstPassOf(record) };
+}
+
+/** `tokens` priced at `prices`, model by model. A model with no price there makes the dollars a floor. PURE. */
+function priced(prices: readonly PriceRow[], tokens: ModelTokens): Dollars {
+  let usd = 0;
+  let floor = false;
+  for (const [model, each] of Object.entries(tokens)) {
+    const cost = costAt(prices, model, each);
+    if (cost === null) floor = true;
+    else usd += cost;
+  }
+  return { usd, floor };
+}
+
+/** Whether the reviewer approved each of the run's reviewed pull requests at its first review; null when it reviewed none. The queue footer's suggestion (A11-435) counts runs by it too. PURE. */
+export function firstPassOf(record: OutcomeRecord): boolean | null {
+  const reviews = record.reviews ?? [];
+  if (reviews.length === 0) return null;
+  const first = new Map<string, string>();
+  for (const { pr, verdict } of reviews) if (!first.has(pr)) first.set(pr, verdict);
+  return [...first.values()].every((verdict) => verdict === "convinced");
 }

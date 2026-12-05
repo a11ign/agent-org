@@ -38,12 +38,6 @@ export const isProviderLine = (key: string): boolean => /^tickets\.providers\.[^
 
 const escaped = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-/** Whether a row's key is one a schema key stands for: its `<name>` takes one segment, and a list's `[]` takes the same marker the row carries. */
-export function keyMatches(pattern: string, key: string): boolean {
-  const source = pattern.split(/(<[a-z]+>)/).map((part, index) => (index % 2 === 1 ? "[^.]+" : escaped(part))).join("");
-  return new RegExp(`^${source}$`).test(key);
-}
-
 /** The slice of a plugin's entry that says which settings are its own and whether it runs. */
 export type Owner = Readonly<{ installed: boolean; enabled: boolean; settingKeys: readonly string[] }>;
 
@@ -55,6 +49,12 @@ export type Owner = Readonly<{ installed: boolean; enabled: boolean; settingKeys
 export function ofAnotherPlugin(plugins: readonly Owner[], key: string): boolean {
   const owners = plugins.filter(({ settingKeys }) => settingKeys.some((pattern) => keyMatches(pattern, key)));
   return owners.length > 0 && !owners.some(({ installed, enabled }) => installed || enabled);
+}
+
+/** Whether a row's key is one a schema key stands for: its `<name>` takes one segment, and a list's `[]` takes the same marker the row carries. */
+export function keyMatches(pattern: string, key: string): boolean {
+  const source = pattern.split(/(<[a-z]+>)/).map((part, index) => (index % 2 === 1 ? "[^.]+" : escaped(part))).join("");
+  return new RegExp(`^${source}$`).test(key);
 }
 
 /** The words a concern with no plugin running shows: the sentence, then how to add or enable one. */

@@ -65,7 +65,7 @@ function recordingHerdr() {
   return { run, said: (verb: string) => calls.map((c) => c.join(" ")).filter((s) => s.includes(verb)) };
 }
 
-// --- Done-when 1: the name is the row's ------------------------------------------------------------------------
+// --- Done-when 1: the name is the row's
 
 test("#2469 ACCEPTANCE (1): spawning for two different rows names two instances worker-<row>, and the names differ", () => {
   const names = [2469, 2470].map((row) => {
@@ -110,7 +110,7 @@ test("#2469 (1): an order that names no row gets a refusal that says so, and sta
   assert.deepEqual(h.said("workspace create"), []);
 });
 
-// --- Done-when 5(b): no reader of a `session:` name assumes a small family --------------------------------------
+// --- Done-when 5(b): no reader of a `session:` name assumes a small family
 
 test("#2469 ACCEPTANCE (5b): every reader of a family name gives the same answer at 2407 as at 9, and refuses what is outside", () => {
   const big = "worker-2407";
@@ -133,7 +133,7 @@ test("#2469 ACCEPTANCE (5b): every reader of a family name gives the same answer
   }
 });
 
-// --- Done-when 2: a counter-named instance is never renamed and still routes ---------------------------------------
+// --- Done-when 2: a counter-named instance is never renamed and still routes
 
 test("#2469 ACCEPTANCE (2): an instance running as worker-4 is not renamed, and an order naming it is still delivered", () => {
   const running = agents({ ...Object.fromEntries(STANDING.map((r) => [r, "working"])), "worker-4": "idle" });
@@ -157,7 +157,7 @@ test("#2469 ACCEPTANCE (2): an instance running as worker-4 is not renamed, and 
     ["worker-2469 <- engineers/ready-row-unclaimed/2469 (STARTED sonnet/high)"]);
 });
 
-// --- Done-when 3: the ledger's role is the row-named address, and the count is by lines ---------------------------
+// --- Done-when 3: the ledger's role is the row-named address, and the count is by lines
 
 const T0 = Date.UTC(2026, 8, 25, 12, 0, 0);
 const HOUR = 3_600_000;
@@ -203,7 +203,7 @@ test("#2469 ACCEPTANCE (3): the ledger line's role is worker-<row>, and consecut
   }
 });
 
-// --- Done-when 4: an address that holds a process is never spawned into --------------------------------------------
+// --- Done-when 4: an address that holds a process is never spawned into
 
 test("#2469 ACCEPTANCE (4): a taken address is refused with the reason, for every status but the one route already offers", () => {
   for (const status of ["working", "blocked", "unknown"]) {
@@ -237,7 +237,7 @@ test("#2469 (4b): a drained address is not spawned into either, and an IDLE hold
   assert.deepEqual(h.said("workspace create"), []);
 });
 
-// --- Done-when 7: a reopened row gets the same name ---------------------------------------------------------------
+// --- Done-when 7: a reopened row gets the same name
 
 test("#2469 ACCEPTANCE (7): a row reopened after its instance ended is given worker-<row> again, with a fresh registry entry", () => {
   const dir = mkdtempSync(join(tmpdir(), "wake-rownamed-"));

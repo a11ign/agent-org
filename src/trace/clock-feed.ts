@@ -19,26 +19,16 @@ import type { TraceEvent } from "./store.ts";
 export type RowClock = { bornAt: number | null; since: number | null; stoppedAt: number | null };
 export type ClockSubject = { repo: string; kind: "pr" | "row"; number: number };
 
-/**
- * The store's github records of ONE item, in the order GitHub wrote them. The id prefix names the repository: `eventsForRow` finds a number in any repository, and a
- * row and a pull request of another repository with the same number would otherwise date this one.
- */
-function recordsOf(events: TraceEvent[], { repo, kind, number }: ClockSubject): TraceEvent[] {
-  const ofItem = eventsForRow(events, kind === "pr" ? { rows: [], prs: [number] } : { rows: [number], prs: [] });
-  return ofItem.filter((event) => event.source === "github" && event.id.startsWith(`gh:${repo}#${number}:`));
-}
-
 /** When the row was filed or the pull request opened. */
 const bornOf = (records: TraceEvent[]): number | null => records.find((event) => event.kind === "filed" || event.kind === "opened")?.at ?? null;
 
 /**
- * When the clock starts. A pull request's is when it was OPENED. A row's is its NEWEST claim record, as the clock's own `claimRecordOf` reads it: a newest record that
- * is a RELEASE is no claim, so the row has no age (`null`) and is not read as young.
+ * THE CLOCK OF ONE ROW OR PULL REQUEST, from the store's records alone.
+ * @param events the store's events (`readStore`), any number of items
  */
-function startOf(records: TraceEvent[], kind: "pr" | "row"): number | null {
-  if (kind === "pr") return bornOf(records);
-  const newest = records.filter((event) => event.kind === "claimed" || event.kind === "released").at(-1);
-  return newest?.kind === "claimed" ? newest.at : null;
+export function clockFeedOf(events: TraceEvent[], subject: ClockSubject): RowClock {
+  const records = recordsOf(events, subject);
+  return { bornAt: bornOf(records), since: startOf(records, subject.kind), stoppedAt: stopOf(records) };
 }
 
 /**
@@ -51,12 +41,22 @@ function stopOf(records: TraceEvent[]): number | null {
 }
 
 /**
- * THE CLOCK OF ONE ROW OR PULL REQUEST, from the store's records alone.
- * @param events the store's events (`readStore`), any number of items
+ * When the clock starts. A pull request's is when it was OPENED. A row's is its NEWEST claim record, as the clock's own `claimRecordOf` reads it: a newest record that
+ * is a RELEASE is no claim, so the row has no age (`null`) and is not read as young.
  */
-export function clockFeedOf(events: TraceEvent[], subject: ClockSubject): RowClock {
-  const records = recordsOf(events, subject);
-  return { bornAt: bornOf(records), since: startOf(records, subject.kind), stoppedAt: stopOf(records) };
+function startOf(records: TraceEvent[], kind: "pr" | "row"): number | null {
+  if (kind === "pr") return bornOf(records);
+  const newest = records.filter((event) => event.kind === "claimed" || event.kind === "released").at(-1);
+  return newest?.kind === "claimed" ? newest.at : null;
+}
+
+/**
+ * The store's github records of ONE item, in the order GitHub wrote them. The id prefix names the repository: `eventsForRow` finds a number in any repository, and a
+ * row and a pull request of another repository with the same number would otherwise date this one.
+ */
+function recordsOf(events: TraceEvent[], { repo, kind, number }: ClockSubject): TraceEvent[] {
+  const ofItem = eventsForRow(events, kind === "pr" ? { rows: [], prs: [number] } : { rows: [number], prs: [] });
+  return ofItem.filter((event) => event.source === "github" && event.id.startsWith(`gh:${repo}#${number}:`));
 }
 
 /**

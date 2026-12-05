@@ -18,15 +18,15 @@ const REPO = "agent-org";
 const SLUG = `a11ign/${REPO}`;
 const pullOf = (number: number): string => fakePullUrl(SLUG, number);
 
+/** A finished run with one open pull request, which changes `files`. */
+const finishedWith = (key: string, number: number, files: readonly string[], over: Record<string, unknown> = {}): Entry =>
+  run(key, { phase: "finished", finishedAt: 5, outcome: { kind: "ready-pr", prs: [{ repo: REPO, url: pullOf(number) }] }, pullStates: { [pullOf(number)]: "open" }, pullFiles: { [pullOf(number)]: files }, ...over });
+
 /** A run on the queue: queued, for the project's repository, unless `over` says more. */
 function run(key: string, over: Record<string, unknown> = {}): Entry {
   return ({ ticket: { key, title: key, description: "", url: `https://linear.app/a11ign/issue/${key}`, branch: `admin/${key.toLowerCase()}` }, repos: [], model: "opus", effort: "high", phase: "queued", queuedAt: 1,
     projectRepo: REPO, ...over }) as unknown as Entry;
 }
-
-/** A finished run with one open pull request, which changes `files`. */
-const finishedWith = (key: string, number: number, files: readonly string[], over: Record<string, unknown> = {}): Entry =>
-  run(key, { phase: "finished", finishedAt: 5, outcome: { kind: "ready-pr", prs: [{ repo: REPO, url: pullOf(number) }] }, pullStates: { [pullOf(number)]: "open" }, pullFiles: { [pullOf(number)]: files }, ...over });
 
 /** A queued run that has an open pull request of its own, which changes `files`: a later step of a plan, or a requeued run. */
 const queuedWith = (key: string, number: number, files: readonly string[], over: Record<string, unknown> = {}): Entry =>

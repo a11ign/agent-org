@@ -20,12 +20,6 @@ const URL_REMOTE = new RegExp(`^(?:git\\+)?(?:https?|ssh|git)://(?:[^@/]+@)?gith
 /** `git@github.com:o/n`. */
 const SCP_REMOTE = new RegExp(`^(?:[^@/\\s]+@)?github\\.com:(${SEGMENT})/(${SEGMENT}?)(?:\\.git)?/?$`, "i");
 
-/** The repository a git remote URL names, as written in it, or null for another host's URL. */
-export function repositoryOfRemote(url: string): HostRepository | null {
-  const match = URL_REMOTE.exec(url.trim()) ?? SCP_REMOTE.exec(url.trim());
-  return match === null ? null : { name: match[2], fullName: `${match[1]}/${match[2]}` };
-}
-
 /** A word of a command as a person would type it: quoted when a shell would split or expand it. */
 const shellWord = (word: string): string => (/^[A-Za-z0-9_@%+=:,./~-]+$/.test(word) ? word : `'${word.replaceAll("'", "'\\''")}'`);
 
@@ -35,22 +29,47 @@ export const cloneCommand = (fullName: string, path: string): string => ["gh", .
 /** The first line of `text` that says something, or "". */
 const firstLineOf = (text: string): string => text.split("\n").map((line) => line.trim()).find((line) => line !== "") ?? "";
 
-/** The signed-in account first, then the organisations it belongs to, by login; null when either call fails. */
-export function readOwners(gh: Gh): readonly RepositoryOwner[] | null {
-  try {
-    const login = readOwnLogin(gh);
-    if (login === null) return null;
-    const organisations = gh(["api", "user/orgs", "--paginate", "--jq", ".[].login"]).split("\n").map((line) => line.trim()).filter((line) => line !== "").sort();
-    return [{ login, kind: "account" }, ...organisations.map((org): RepositoryOwner => ({ login: org, kind: "organisation" }))];
-  } catch (error) {
-    void error; // "could not ask": the caller says so, and acts on nothing
-    return null;
-  }
-}
-
 /** The arguments that list the owner's repositories. With no owner, `gh repo list` lists the signed-in account's own repositories, private ones included. */
 const listArgs = (owner: RepositoryOwner): string[] =>
   ["repo", "list", ...(owner.kind === "account" ? [] : [owner.login]), "--no-archived", "--limit", String(REPOSITORY_LIST_LIMIT), "--json", "name,nameWithOwner"];
+
+/** The `repositories` group of the GitHub code host (contract 1.14). */
+export function createRepositories(deps: Pick<PluginDeps, "exec"> & Partial<Pick<PluginDeps, "execAsync">>): CodeHostRepositories {
+  const gh = ghRunner(deps);
+  // A caller that gives no asynchronous exec (a CLI command's) gets no asynchronous read, and its caller reads through the synchronous one.
+  const { execAsync } = deps;
+  const asking = execAsync === undefined ? undefined : asyncGhRunner({ execAsync });
+  const cloning = ghRunner(deps, {}, { timeoutMs: CLONE_TIMEOUT_MS });
+  return {
+    readOwners: () => readOwners(gh),
+    readRepositories: (owner) => readRepositories(owner, gh),
+    ...(asking === undefined ? {} : { readRepositoriesAsync: (owner: RepositoryOwner) => readRepositoriesAsync(owner, asking) }),
+    repositoryOfRemote,
+    cloneCommand,
+    cloneRepository: (fullName, path) => cloneAs(cloning, fullName, path),
+  };
+}
+
+/** Clones `fullName` to `path`: null once cloned, else the first line of why not. `gh repo clone` hands git its own credential helper, so a private repository clones with the same login. */
+function cloneAs(gh: Gh, fullName: string, path: string): string | null {
+  try {
+    gh(repoCloneArgs(fullName, path));
+    return null;
+  } catch (error) {
+    const said = error instanceof GhFailure ? firstLineOf(error.stderr) : "";
+    return said !== "" ? said : firstLineOf((error as Error).message) || "gh failed";
+  }
+}
+
+/** {@link readRepositories} without holding the process still (A11-282): the board's clone sweep lists the organisation on its own thread, where a synchronous `gh` of a second held every write. */
+export async function readRepositoriesAsync(owner: RepositoryOwner, gh: AsyncGh): Promise<readonly HostRepository[] | null> {
+  try {
+    return repositoriesOf(await gh(listArgs(owner)));
+  } catch (error) {
+    void error; // "could not ask"
+    return null;
+  }
+}
 
 /** The repositories `gh repo list` printed, by name; null when it answers another shape or is cut off at its limit. */
 function repositoriesOf(printed: string): readonly HostRepository[] | null {
@@ -71,40 +90,21 @@ export function readRepositories(owner: RepositoryOwner, gh: Gh): readonly HostR
   }
 }
 
-/** {@link readRepositories} without holding the process still (A11-282): the board's clone sweep lists the organisation on its own thread, where a synchronous `gh` of a second held every write. */
-export async function readRepositoriesAsync(owner: RepositoryOwner, gh: AsyncGh): Promise<readonly HostRepository[] | null> {
+/** The signed-in account first, then the organisations it belongs to, by login; null when either call fails. */
+export function readOwners(gh: Gh): readonly RepositoryOwner[] | null {
   try {
-    return repositoriesOf(await gh(listArgs(owner)));
+    const login = readOwnLogin(gh);
+    if (login === null) return null;
+    const organisations = gh(["api", "user/orgs", "--paginate", "--jq", ".[].login"]).split("\n").map((line) => line.trim()).filter((line) => line !== "").sort();
+    return [{ login, kind: "account" }, ...organisations.map((org): RepositoryOwner => ({ login: org, kind: "organisation" }))];
   } catch (error) {
-    void error; // "could not ask"
+    void error; // "could not ask": the caller says so, and acts on nothing
     return null;
   }
 }
 
-/** Clones `fullName` to `path`: null once cloned, else the first line of why not. `gh repo clone` hands git its own credential helper, so a private repository clones with the same login. */
-function cloneAs(gh: Gh, fullName: string, path: string): string | null {
-  try {
-    gh(repoCloneArgs(fullName, path));
-    return null;
-  } catch (error) {
-    const said = error instanceof GhFailure ? firstLineOf(error.stderr) : "";
-    return said !== "" ? said : firstLineOf((error as Error).message) || "gh failed";
-  }
-}
-
-/** The `repositories` group of the GitHub code host (contract 1.14). */
-export function createRepositories(deps: Pick<PluginDeps, "exec"> & Partial<Pick<PluginDeps, "execAsync">>): CodeHostRepositories {
-  const gh = ghRunner(deps);
-  // A caller that gives no asynchronous exec (a CLI command's) gets no asynchronous read, and its caller reads through the synchronous one.
-  const { execAsync } = deps;
-  const asking = execAsync === undefined ? undefined : asyncGhRunner({ execAsync });
-  const cloning = ghRunner(deps, {}, { timeoutMs: CLONE_TIMEOUT_MS });
-  return {
-    readOwners: () => readOwners(gh),
-    readRepositories: (owner) => readRepositories(owner, gh),
-    ...(asking === undefined ? {} : { readRepositoriesAsync: (owner: RepositoryOwner) => readRepositoriesAsync(owner, asking) }),
-    repositoryOfRemote,
-    cloneCommand,
-    cloneRepository: (fullName, path) => cloneAs(cloning, fullName, path),
-  };
+/** The repository a git remote URL names, as written in it, or null for another host's URL. */
+export function repositoryOfRemote(url: string): HostRepository | null {
+  const match = URL_REMOTE.exec(url.trim()) ?? SCP_REMOTE.exec(url.trim());
+  return match === null ? null : { name: match[2], fullName: `${match[1]}/${match[2]}` };
 }

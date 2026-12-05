@@ -69,45 +69,6 @@ const PART_LEVEL = 3;
 /** Where a `### <part>` heading of the ticket's Done-when is (the `## Done-when` heading itself for a Done-when with no parts, `partless`), and the index past its part's last line. */
 type Part = Readonly<{ heading: number; end: number; partless?: true }>;
 
-/** Where the `### <part>` heading of the ticket's Done-when is, and where its part ends; null when the ticket has no such part. PURE. */
-function partOf(lines: readonly Line[], part: RegExp): Part | null {
-  const doneWhen = headingAt(lines, DONE_WHEN);
-  if (doneWhen === -1) return null;
-  const heading = headingAt(lines, part, { from: doneWhen + 1, to: sectionEnd(lines, doneWhen, SECTION_LEVEL) });
-  return heading === -1 ? null : { heading, end: sectionEnd(lines, heading, PART_LEVEL) };
-}
-
-/**
- * The ticket's Before-merge part: its `### Before merge` part, or, when its Done-when has neither that nor an `### After merge` part, the whole Done-when up to its next heading or a collapsible block (A11-484). Null when
- * the ticket has no Done-when, or has only an After-merge part. PURE.
- */
-function beforeMergeOf(lines: readonly Line[]): Part | null {
-  const before = partOf(lines, BEFORE_MERGE);
-  if (before !== null || partOf(lines, AFTER_MERGE) !== null) return before;
-  const heading = headingAt(lines, DONE_WHEN);
-  if (heading === -1) return null;
-  const to = sectionEnd(lines, heading, SECTION_LEVEL);
-  const collapsible = lines.findIndex(({ text, fenced }, at) => at > heading && at < to && !fenced && COLLAPSIBLE.test(text));
-  return { heading, end: collapsible === -1 ? to : collapsible, partless: true };
-}
-
-/** The bullets of a part, each with where it starts, where it ends (its indented lines go with it), and its text, trimmed. In a Done-when with no parts, every other line that is neither blank nor a heading is one too. PURE. */
-function bulletsOf(lines: readonly Line[], part: Part | null): { start: number; end: number; text: string }[] {
-  if (part === null) return [];
-  const bullets: { start: number; end: number; text: string; indent: number }[] = [];
-  for (let at = part.heading + 1; at < part.end; at++) {
-    const { text, fenced } = lines[at];
-    const bullet = fenced ? null : BULLET.exec(text);
-    const last = bullets.at(-1);
-    // A line indented past the bullet above it, a nested bullet among them, goes on with that bullet.
-    const goesOn = last !== undefined && last.end === at && text.trim() !== "" && indentOf(text) > last.indent;
-    if (goesOn) last.end = at + 1;
-    else if (bullet !== null) bullets.push({ start: at, end: at + 1, text: bullet[2].trim(), indent: indentOf(text) });
-    else if (part.partless === true && isPlainLine(lines[at])) bullets.push({ start: at, end: at + 1, text: text.trim(), indent: indentOf(text) });
-  }
-  return bullets.map(({ start, end, text }) => ({ start, end, text }));
-}
-
 /** Whether a line of a Done-when with no parts is one of its lines: not blank, fenced or a heading. PURE. */
 const isPlainLine = ({ text, fenced }: Line): boolean => !fenced && text.trim() !== "" && !/^#{1,6}\s/.test(text);
 
@@ -126,25 +87,29 @@ export const isMovedLine = (afterMerge: string, line: string): boolean => afterM
 /** Whether the ticket's After-merge part holds `line` as the board moves one. PURE. */
 const alreadyMoved = (lines: readonly Line[], line: string): boolean => bulletsOf(lines, partOf(lines, AFTER_MERGE)).some(({ text }) => isMovedLine(text, line));
 
-/** One bullet of the plan's section read as a move, or why it is not one. PURE. */
-function moveOf(bullet: string): Move | string {
-  const parts = MOVE_BULLET.exec(bullet);
-  if (parts === null) return `its \`${MOVED_HEADING}\` bullet "${bullet.trim()}" is not \`\` - \`<line>\` — <reason> — <who runs it> \`\``;
-  const [, , line, reason, who] = parts;
-  if (!(reason in MOVE_REASONS)) return `it moves "${line.trim()}" for the reason "${reason}", which is not one of ${Object.keys(MOVE_REASONS).map((id) => `\`${id}\``).join(", ")}`;
-  if (who === "") return `it moves "${line.trim()}" and names nobody to run it`;
-  if (who.length > WHO_CHARS) return `it moves "${line.trim()}" for someone named in more than ${WHO_CHARS} characters`;
-  return { line: line.trim(), reason: reason as MoveReason, who };
+/** The bullets of a part, each with where it starts, where it ends (its indented lines go with it), and its text, trimmed. In a Done-when with no parts, every other line that is neither blank nor a heading is one too. PURE. */
+function bulletsOf(lines: readonly Line[], part: Part | null): { start: number; end: number; text: string }[] {
+  if (part === null) return [];
+  const bullets: { start: number; end: number; text: string; indent: number }[] = [];
+  for (let at = part.heading + 1; at < part.end; at++) {
+    const { text, fenced } = lines[at];
+    const bullet = fenced ? null : BULLET.exec(text);
+    const last = bullets.at(-1);
+    // A line indented past the bullet above it, a nested bullet among them, goes on with that bullet.
+    const goesOn = last !== undefined && last.end === at && text.trim() !== "" && indentOf(text) > last.indent;
+    if (goesOn) last.end = at + 1;
+    else if (bullet !== null) bullets.push({ start: at, end: at + 1, text: bullet[2].trim(), indent: indentOf(text) });
+    else if (part.partless === true && isPlainLine(lines[at])) bullets.push({ start: at, end: at + 1, text: text.trim(), indent: indentOf(text) });
+  }
+  return bullets.map(({ start, end, text }) => ({ start, end, text }));
 }
 
-/** Every bullet under a `## Moved to After merge` heading in `plan`, outside a fence. PURE. */
-function movedBullets(plan: string): string[] {
-  const lines = linesOf(plan);
-  const bullets: string[] = [];
-  for (let at = headingAt(lines, MOVED); at !== -1; at = headingAt(lines, MOVED, { from: at + 1, to: lines.length })) {
-    bullets.push(...lines.slice(at + 1, sectionEnd(lines, at, SECTION_LEVEL)).filter(({ text, fenced }) => !fenced && BULLET.test(text)).map(({ text }) => text));
-  }
-  return bullets;
+/** Where the `### <part>` heading of the ticket's Done-when is, and where its part ends; null when the ticket has no such part. PURE. */
+function partOf(lines: readonly Line[], part: RegExp): Part | null {
+  const doneWhen = headingAt(lines, DONE_WHEN);
+  if (doneWhen === -1) return null;
+  const heading = headingAt(lines, part, { from: doneWhen + 1, to: sectionEnd(lines, doneWhen, SECTION_LEVEL) });
+  return heading === -1 ? null : { heading, end: sectionEnd(lines, heading, PART_LEVEL) };
 }
 
 /**
@@ -167,17 +132,46 @@ export function plannedMoves(plans: readonly string[], description: string): { m
   return { moves };
 }
 
+/** Every bullet under a `## Moved to After merge` heading in `plan`, outside a fence. PURE. */
+function movedBullets(plan: string): string[] {
+  const lines = linesOf(plan);
+  const bullets: string[] = [];
+  for (let at = headingAt(lines, MOVED); at !== -1; at = headingAt(lines, MOVED, { from: at + 1, to: lines.length })) {
+    bullets.push(...lines.slice(at + 1, sectionEnd(lines, at, SECTION_LEVEL)).filter(({ text, fenced }) => !fenced && BULLET.test(text)).map(({ text }) => text));
+  }
+  return bullets;
+}
+
+/** One bullet of the plan's section read as a move, or why it is not one. PURE. */
+function moveOf(bullet: string): Move | string {
+  const parts = MOVE_BULLET.exec(bullet);
+  if (parts === null) return `its \`${MOVED_HEADING}\` bullet "${bullet.trim()}" is not \`\` - \`<line>\` — <reason> — <who runs it> \`\``;
+  const [, , line, reason, who] = parts;
+  if (!(reason in MOVE_REASONS)) return `it moves "${line.trim()}" for the reason "${reason}", which is not one of ${Object.keys(MOVE_REASONS).map((id) => `\`${id}\``).join(", ")}`;
+  if (who === "") return `it moves "${line.trim()}" and names nobody to run it`;
+  if (who.length > WHO_CHARS) return `it moves "${line.trim()}" for someone named in more than ${WHO_CHARS} characters`;
+  return { line: line.trim(), reason: reason as MoveReason, who };
+}
+
+/**
+ * The ticket's Before-merge part: its `### Before merge` part, or, when its Done-when has neither that nor an `### After merge` part, the whole Done-when up to its next heading or a collapsible block (A11-484). Null when
+ * the ticket has no Done-when, or has only an After-merge part. PURE.
+ */
+function beforeMergeOf(lines: readonly Line[]): Part | null {
+  const before = partOf(lines, BEFORE_MERGE);
+  if (before !== null || partOf(lines, AFTER_MERGE) !== null) return before;
+  const heading = headingAt(lines, DONE_WHEN);
+  if (heading === -1) return null;
+  const to = sectionEnd(lines, heading, SECTION_LEVEL);
+  const collapsible = lines.findIndex(({ text, fenced }, at) => at > heading && at < to && !fenced && COLLAPSIBLE.test(text));
+  return { heading, end: collapsible === -1 ? to : collapsible, partless: true };
+}
+
 /** A moved line as the ticket's After-merge part holds it: in A11-173's form, `<line>. <who>, after merge ...`, so the After-merge checks list reads who runs it. PURE. */
 const movedLine = ({ line, reason, who }: Move): string => `${sentenceOf(line)}. ${who}, ${MOVED_MARK} it ${MOVE_REASONS[reason]}).`;
 
 /** The Decisions bullet that records a move. PURE. */
 const decisionLine = ({ line, reason, who }: Move): string => `* **${line}** is an After-merge check, run by ${who}: it ${MOVE_REASONS[reason]}. Reviewers do not block a pull request on it.`;
-
-/** The text with `added` appended as the description's last section headed `heading`, or under that heading when it is the last one already. PURE. */
-function withEntry(text: string, heading: string, added: readonly string[]): string {
-  const body = text.trimEnd();
-  return `${body}\n\n${lastHeading(body) === heading ? "" : `${heading}\n\n`}${added.join("\n")}\n`;
-}
 
 /**
  * The ticket's `description` with each of `moves` still under `### Before merge` (or in a Done-when with no parts, which is then written with a `### Before merge` part holding the lines that stay) moved under
@@ -196,6 +190,12 @@ export function withMoves(description: string, moves: readonly Move[], date: str
   const into = before.partless === true ? { ...before, end: sectionEnd(lines, before.heading, SECTION_LEVEL) } : before;
   const rewritten = withAfterMerge(kept, { before: into, after: partOf(lines, AFTER_MERGE) }, moving.flatMap((bullet) => movedBullet(lines, bullet)));
   return withEntry(rewritten, `## Decisions (the planner, ${date})`, [...new Set(moving.map(({ move }) => decisionLine(move)))]);
+}
+
+/** The text with `added` appended as the description's last section headed `heading`, or under that heading when it is the last one already. PURE. */
+function withEntry(text: string, heading: string, added: readonly string[]): string {
+  const body = text.trimEnd();
+  return `${body}\n\n${lastHeading(body) === heading ? "" : `${heading}\n\n`}${added.join("\n")}\n`;
 }
 
 /**

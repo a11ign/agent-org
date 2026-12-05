@@ -85,7 +85,7 @@ const toolFiles = () => [...TOOL_SOURCES.map((name) => join(TOOL_SRC, name)), ..
 
 const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");
 
-// --- 1. no home literal in the tool's own files ------------------------------------------------------------------------------------
+// --- 1. no home literal in the tool's own files
 
 test("#2620: no home-directory literal remains in the tool's sources, its templates or its scripts", () => {
   const files = toolFiles();
@@ -102,7 +102,7 @@ test("#2620: the scan CAN see the literal -- the matcher matches a plain path, a
   assert.doesNotMatch("Environment=HOME=%h\nWorkingDirectory=@@checkout@@", HOME_LITERAL, "a template that names no host is not flagged");
 });
 
-// --- 2. a host's values are what the templates render from, and the rendered text is today's ----------------------------------------
+// --- 2. a host's values are what the templates render from, and the rendered text is today's
 
 test("#2620: a host.json's values are what `templateValues` hands the templates, and the recorded a11ign host reproduces every path the tool used to hard-code", () => {
   assert.deepEqual(templateValues(host, units), {
@@ -211,7 +211,7 @@ test("#2620: NO UNIT IS RENAMED -- the tool's units carry the names they had, an
   ]);
 });
 
-// --- 3. the tool's own entries are classified ---------------------------------------------------------------------------------------
+// --- 3. the tool's own entries are classified
 
 /** The entries the tool's directory holds beyond the original eight: what files each one, and how many there are. */
 const CLASSIFIED_BEYOND_THE_EIGHT: { name: string; matches: (name: string) => boolean; count: number; message: string }[] = [
@@ -290,7 +290,7 @@ test("#2620: `host:check` carries the refusal -- an unclassified entry is a FIND
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-// --- 4. a project with different paths changes what the readers use -----------------------------------------------------------------
+// --- 4. a project with different paths changes what the readers use
 
 const ACME_HOST = parseHostConfig(JSON.stringify({
   schema: 1, home: "/srv/ci", binDir: "/srv/ci/bin", primary: "acme",
@@ -329,7 +329,7 @@ test("#2620: which spelling of the home is 'the person's' comes from host.json, 
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-// --- 5. host-config's own refusals -----------------------------------------------------------------------------------------------------
+// --- 5. host-config's own refusals
 
 const VALID_HOST = JSON.parse(A11IGN_TEXT);
 const refusalOf = (change: (h: Record<string, unknown>) => void) => {
@@ -363,7 +363,7 @@ test("#2620: the declaration is found through $AGENT_ORG_HOST, else beside the p
   assert.equal(renderedName("work-tick.service.in", "acme-"), "acme-work-tick.service");
 });
 
-// --- 6. the board dispatcher reads the project, not a11ign ---------------------------------------------------------------------
+// --- 6. the board dispatcher reads the project, not a11ign
 
 const DISPATCH = join(PLUGIN_HOST_DIR, "board-report-dispatch.sh");
 

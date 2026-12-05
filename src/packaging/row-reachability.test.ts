@@ -292,6 +292,18 @@ test("a row that named nothing at all still gets the original sentence", () => {
 });
 
 /**
+ * Checked at RUN time and reported, never as a `{ skip }` option: a skipped test is invisible in an
+ * ordinary run and reads as "not applicable", and this one is skipped for a reason a reader needs — the
+ * checkout has no `origin/main`, so the real-object-database tests below cannot be asked at all.
+ */
+function skipsWithoutOriginMain(): boolean {
+  if (originMainReadable()) return false;
+  console.error("SKIPPED (no `origin/main` in this checkout, as CI's acceptance job has none): this test "
+    + "drives the real object database, and a ref it cannot read is not a result it can assert on.");
+  return true;
+}
+
+/**
  * #719: `row-reachability` asked "is this symbol in the files the row NAMES" and reported the answer as
  * "is this symbol on `main`" — a different question its own Region cannot always answer, because a row's
  * extracted Region can miss a real file (a bare filename after a full path, a glob) without the row being
@@ -331,18 +343,6 @@ function originMainReadable(): boolean {
   } catch {
     return false;
   }
-}
-
-/**
- * Checked at RUN time and reported, never as a `{ skip }` option: a skipped test is invisible in an
- * ordinary run and reads as "not applicable", and this one is skipped for a reason a reader needs — the
- * checkout has no `origin/main`, so the real-object-database tests below cannot be asked at all.
- */
-function skipsWithoutOriginMain(): boolean {
-  if (originMainReadable()) return false;
-  console.error("SKIPPED (no `origin/main` in this checkout, as CI's acceptance job has none): this test "
-    + "drives the real object database, and a ref it cannot read is not a result it can assert on.");
-  return true;
 }
 
 /**
@@ -682,7 +682,6 @@ test("#772: proving `origin/main` is DRIVEN -- a `rev-parse` that fails must rea
 });
 
 
-// ---------------------------------------------------------------------------------------------------
 // #1054: THE CONTENTION HALF READS THE DECLARED REGION, AND A DIRECTORY PREFIX IS SEARCHED
 //
 // Measured on #907 at 2026-09-12T05:40Z, through these exact functions, from the row's real body:
@@ -972,13 +971,11 @@ test("#1064: the environment read takes a DIFFERENT ROUTE, held by the route's o
     + `both see zero and the floor would skip saying the checkout cannot hold a population. First line: ${JSON.stringify(lines[0])}`);
 });
 
-// ---------------------------------------------------------------------------------------------------
 // #2177: THREE REGION STATES, THREE SENTENCES. `row-file` demands `its deliverable is not a commit` from a
 // row with no files; this reader used to branch on the COUNT alone, so a row that had declared it got told
 // to "check the section names files" -- advice that would have `row-file` reserve paths that do not exist.
 // Driven from the body through `subjectAndRegionFacts`, the seam that sees both, never from a hand-built
 // `examined`, so a fix that only reached `startability` would leave these red.
-// ---------------------------------------------------------------------------------------------------
 const DECLARATION = "Its deliverable is not a commit: a host action. Nothing in this tree changes.";
 const regionBody = (region: string | null) => (region === null
   ? "## What it is\nx\n\n## Acceptance\nn/a\n"

@@ -70,13 +70,6 @@ function turnOf(line: string): Turn | null | "not-json" {
 /** `a` and `b` added field by field. PURE. */
 export const addTokens = (a: Tokens, b: Tokens): Tokens => Object.fromEntries(TOKEN_FIELDS.map((field) => [field, a[field] + b[field]])) as Tokens;
 
-/** Each model's tokens of `parts`, added up. PURE. */
-export function addModelTokens(parts: readonly ModelTokens[]): ModelTokens {
-  const sum: Record<string, Tokens> = {};
-  for (const part of parts) for (const [model, tokens] of Object.entries(part)) sum[model] = addTokens(sum[model] ?? NO_TOKENS, tokens);
-  return sum;
-}
-
 /**
  * The tokens of the turns a round made: those stamped after `after`, the time the run's previous round ended, or every turn for a run's first round (`after` undefined). A turn with no
  * readable time belongs to the first round only, so a later round never takes one an earlier round counted. PURE.
@@ -84,6 +77,13 @@ export function addModelTokens(parts: readonly ModelTokens[]): ModelTokens {
 export function roundTokens(turns: readonly Turn[], after: number | undefined): ModelTokens {
   const own = turns.filter(({ at }) => (after === undefined ? true : at > after));
   return addModelTokens(own.map(({ model, tokens }) => ({ [model]: tokens })));
+}
+
+/** Each model's tokens of `parts`, added up. PURE. */
+export function addModelTokens(parts: readonly ModelTokens[]): ModelTokens {
+  const sum: Record<string, Tokens> = {};
+  for (const part of parts) for (const [model, tokens] of Object.entries(part)) sum[model] = addTokens(sum[model] ?? NO_TOKENS, tokens);
+  return sum;
 }
 
 /**

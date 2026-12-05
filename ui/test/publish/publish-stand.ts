@@ -52,11 +52,6 @@ const DETAIL: Readonly<Record<Exclude<Board, "select">, Readonly<{ run?: RunFiel
  */
 export type Machine = Readonly<{ publisher?: boolean; post?: InstanceAnswers["post"]; queueFails?: InstanceAnswers["queueFails"]; publishWhen?: PublishWhen }>;
 
-function standOf(queue: QueueView, { publisher = true, post, publishWhen }: Machine): Stand {
-  const read = publishWhen === undefined ? queue : ({ ...queue, publishWhen } as QueueView);
-  return { connections: [PERSONAL], instances: { personal: { config: queueingConfig({ terminal: TERMINAL, publish: publisher } as never), queue: read, ...(post === undefined ? {} : { post }) } } };
-}
-
 /** A queue with `publish` as the publish run the board shows. */
 const withPublish = (queue: QueueView, publish: PublishRun | undefined): QueueView => ({ ...queue, ...(publish === undefined ? {} : { publish }) }) as unknown as QueueView;
 
@@ -68,6 +63,11 @@ export function detailOf(board: Exclude<Board, "select">, machine: Machine = {})
   return standOf(withPublish(detailQueue([{ ...READY_RUN, ...run }], { [RUN_KEY]: log }), publish), machine);
 }
 
+function standOf(queue: QueueView, { publisher = true, post, publishWhen }: Machine): Stand {
+  const read = publishWhen === undefined ? queue : ({ ...queue, publishWhen } as QueueView);
+  return { connections: [PERSONAL], instances: { personal: { config: queueingConfig({ terminal: TERMINAL, publish: publisher } as never), queue: read, ...(post === undefined ? {} : { post }) } } };
+}
+
 /** The Run detail stand of the same run A11-180 out of draft and awaiting only its review: read at its head with its checks green, and approved by no one. */
 export function detailAwaitingOf(machine: Machine = {}): Stand {
   const unreviewed = Object.fromEntries(Object.entries(READY_RUN.pullHeads ?? {}).map(([url, head]) => [url, { ...head, approved: false, review: "none" as const }]));
@@ -77,10 +77,9 @@ export function detailAwaitingOf(machine: Machine = {}): Stand {
 /** Run detail's address for the board. */
 export const detailAddress = `/runs/${RUN_KEY}`;
 
-/** The Ready to merge run of the Runs board that opens `repo`'s pull request `number`, approved at `head`. */
-function readyRun({ key, title, repo, number, startedAgo, ...more }: Readonly<{ key: string; title: string; repo: string; number: number; startedAgo: number }> & RunFields): RunFields {
-  const url = pullUrl(repo, number);
-  return ready({ key, title, startedAgo, repos: [repo.split("/")[1]], outcome: { kind: "reviewed", prs: [{ repo, url }] }, pullHeads: { [url]: { head: "9c2e1b4a3d70", approved: true, review: "approved", red: [], pending: [] } }, ...more });
+/** The Runs page's stand: the board's runs, A11-32 held by the publish run under way, on a machine with a publisher unless `machine` says none. */
+export function selectOf(machine: Machine = {}, runs: readonly RunFields[] = selectRuns(), publish: PublishRun | undefined = underway(["A11-32"])): Stand {
+  return standOf(withPublish(queueWith(runs), publish), machine);
 }
 
 /** The runs the Runs publish board draws: three Ready to merge, one Publishing, one Published, with the running and Completed runs round them. */
@@ -98,9 +97,10 @@ export function selectRuns(): RunFields[] {
   ];
 }
 
-/** The Runs page's stand: the board's runs, A11-32 held by the publish run under way, on a machine with a publisher unless `machine` says none. */
-export function selectOf(machine: Machine = {}, runs: readonly RunFields[] = selectRuns(), publish: PublishRun | undefined = underway(["A11-32"])): Stand {
-  return standOf(withPublish(queueWith(runs), publish), machine);
+/** The Ready to merge run of the Runs board that opens `repo`'s pull request `number`, approved at `head`. */
+function readyRun({ key, title, repo, number, startedAgo, ...more }: Readonly<{ key: string; title: string; repo: string; number: number; startedAgo: number }> & RunFields): RunFields {
+  const url = pullUrl(repo, number);
+  return ready({ key, title, startedAgo, repos: [repo.split("/")[1]], outcome: { kind: "reviewed", prs: [{ repo, url }] }, pullHeads: { [url]: { head: "9c2e1b4a3d70", approved: true, review: "approved", red: [], pending: [] } }, ...more });
 }
 
 /** The run out of draft whose pull request waits on its review alone, read at its head with its checks green: what a machine that publishes before review lets a person tick. */

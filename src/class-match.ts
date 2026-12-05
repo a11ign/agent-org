@@ -37,12 +37,6 @@ export const incidentState = (incident: Incident): Record<string, string> =>
 const offered = (index: readonly MatchableClass[]): MatchableClass[] => index.filter((c) => c.id !== NONE_OF_THESE);
 const guardKey = (entry: MatchableClass): string => (entry.guard === null ? NO_GUARD : entry.guard.trim().slice(0, GUARD_KEY_CHARS) || NO_GUARD);
 
-/** THE DETERMINISTIC RULE: the first class declared for this exact kind, or `undefined`. */
-export function classOfKind(kind: string, index: readonly MatchableClass[]): MatchableClass | undefined {
-  const wanted = kind.trim();
-  return wanted === "" ? undefined : offered(index).find((c) => c.id === wanted || c.kinds?.includes(wanted));
-}
-
 const describe = (entry: MatchableClass): string => `${entry.name} [guard: ${entry.guard ?? "none"}]`;
 const NONE_CHOICE = "the incident is none of the known failure classes";
 const asChoices = (entries: readonly MatchableClass[]): Record<string, string> =>
@@ -53,12 +47,6 @@ const INSTRUCTIONS = "Which known failure class is this incident an occurrence o
 type Step = { state: Record<string, string>, criteria: Record<string, string>, fallback: string, instructions: string };
 type Settled = { value: string, answer: Answer, via: "jev" | "none" };
 
-async function ask({ state, instructions, criteria, fallback }: Step, deps: DecisionDeps): Promise<Settled> {
-  const decision = await decide(USE, state, { [QUESTION]: { type: "choice", instructions, criteria, fallback } }, deps);
-  const answer = decision.answers[QUESTION];
-  return { value: String(answer.value), answer, via: decision.via };
-}
-
 const groupsOf = (entries: readonly MatchableClass[]): Map<string, MatchableClass[]> => {
   const groups = new Map<string, MatchableClass[]>();
   for (const entry of entries) groups.set(guardKey(entry), [...(groups.get(guardKey(entry)) ?? []), entry]);
@@ -67,6 +55,25 @@ const groupsOf = (entries: readonly MatchableClass[]): Map<string, MatchableClas
 
 const result = (classId: string, settled: Settled): ClassMatch =>
   ({ classId: classId === NONE_OF_THESE ? null : classId, via: settled.via, ...(settled.answer.reason === undefined ? {} : { reason: settled.answer.reason }) });
+
+/**
+ * WHICH CLASS IS THIS INCIDENT? `classId` is the class id, or `null` when the answer is none-of-these (or nothing cleared the floor and the kind names no class): then NO label is written.
+ * Never throws (`decide` does not). Pass `deps.id` (the incident's ref) so the decision log can be given its outcome later with {@link recordLabelOutcome}.
+ */
+export async function matchFailureClass(incident: Incident, index: readonly MatchableClass[], deps: DecisionDeps): Promise<ClassMatch> {
+  const entries = offered(index);
+  const expected = classOfKind(incident.kind, entries);
+  const state = incidentState(incident);
+  if (entries.length > FLAT_CLASS_LIMIT) return matchByGuard(state, entries, expected, deps);
+  const settled = await ask({ state, criteria: asChoices(entries), fallback: expected?.id ?? NONE_OF_THESE, instructions: INSTRUCTIONS }, deps);
+  return result(settled.value, settled);
+}
+
+async function ask({ state, instructions, criteria, fallback }: Step, deps: DecisionDeps): Promise<Settled> {
+  const decision = await decide(USE, state, { [QUESTION]: { type: "choice", instructions, criteria, fallback } }, deps);
+  const answer = decision.answers[QUESTION];
+  return { value: String(answer.value), answer, via: decision.via };
+}
 
 /** The guard group first (a cheap, short question), then the id within it. A group answered none-of-these ends the match. */
 async function matchByGuard(state: Record<string, string>, entries: MatchableClass[], expected: MatchableClass | undefined, deps: DecisionDeps): Promise<ClassMatch> {
@@ -81,17 +88,10 @@ async function matchByGuard(state: Record<string, string>, entries: MatchableCla
   return result(within.value, { ...within, via: within.answer.fellBack ? "none" : within.via });
 }
 
-/**
- * WHICH CLASS IS THIS INCIDENT? `classId` is the class id, or `null` when the answer is none-of-these (or nothing cleared the floor and the kind names no class): then NO label is written.
- * Never throws (`decide` does not). Pass `deps.id` (the incident's ref) so the decision log can be given its outcome later with {@link recordLabelOutcome}.
- */
-export async function matchFailureClass(incident: Incident, index: readonly MatchableClass[], deps: DecisionDeps): Promise<ClassMatch> {
-  const entries = offered(index);
-  const expected = classOfKind(incident.kind, entries);
-  const state = incidentState(incident);
-  if (entries.length > FLAT_CLASS_LIMIT) return matchByGuard(state, entries, expected, deps);
-  const settled = await ask({ state, criteria: asChoices(entries), fallback: expected?.id ?? NONE_OF_THESE, instructions: INSTRUCTIONS }, deps);
-  return result(settled.value, settled);
+/** THE DETERMINISTIC RULE: the first class declared for this exact kind, or `undefined`. */
+export function classOfKind(kind: string, index: readonly MatchableClass[]): MatchableClass | undefined {
+  const wanted = kind.trim();
+  return wanted === "" ? undefined : offered(index).find((c) => c.id === wanted || c.kinds?.includes(wanted));
 }
 
 /**

@@ -53,6 +53,20 @@ type World = {
   merged?: boolean;               // the pull request merged between the pass's list and `arm-pr`'s read of it
 };
 
+const arms = (out: ReturnType<typeof drive>) => out.world.calls.filter((call) => call.startsWith("armPullAuto"));
+
+/** One pass over the pull request #7 with the real `arm-pr` under it. The lanes are empty unless a case brings its own. */
+function drive(w: World = {}, lanes: { lanes: Lane[] } = NO_LANES) {
+  const { world, pull } = seeded(w);
+  const lines: string[] = [];
+  const prs: OutsideArmPr[] = [{ ...LIST, ...w.list }];
+  const run = (args: string[]): string => {
+    throw new Error(`unexpected gh ${args.join(" ")}`);
+  };
+  const result = outsideArmPass({ repo: REPO, switchesPath: "", on: true, prs, run, log: (line) => lines.push(line), lanes });
+  return { result, lines, world, pull };
+}
+
 /** The fake code host holding pull request #7, which closes row #1, with `arm-pr`'s reads of it counted in `world.calls`. */
 function seeded(w: World) {
   const host = createFakeCodeHost();
@@ -73,20 +87,6 @@ function seeded(w: World) {
   substituteCodeHost(host);
   return { world, pull };
 }
-
-/** One pass over the pull request #7 with the real `arm-pr` under it. The lanes are empty unless a case brings its own. */
-function drive(w: World = {}, lanes: { lanes: Lane[] } = NO_LANES) {
-  const { world, pull } = seeded(w);
-  const lines: string[] = [];
-  const prs: OutsideArmPr[] = [{ ...LIST, ...w.list }];
-  const run = (args: string[]): string => {
-    throw new Error(`unexpected gh ${args.join(" ")}`);
-  };
-  const result = outsideArmPass({ repo: REPO, switchesPath: "", on: true, prs, run, log: (line) => lines.push(line), lanes });
-  return { result, lines, world, pull };
-}
-
-const arms = (out: ReturnType<typeof drive>) => out.world.calls.filter((call) => call.startsWith("armPullAuto"));
 const armPrWasReached = (out: ReturnType<typeof drive>) => out.world.calls.some((call) => call.startsWith("readPullForArming"));
 
 /** The four things every refusal must hold, and the reason it is named by. */
@@ -99,7 +99,7 @@ function assertRefused(name: string, out: ReturnType<typeof drive>, why: RegExp)
   for (const line of out.lines) assert.doesNotMatch(line, /\barmed\b/, `${name}: no log line says armed: ${line}`);
 }
 
-// --- the refusals, in arm-pr's own order, ejection first ----------------------------------------------------------------------------------
+// --- the refusals, in arm-pr's own order, ejection first
 
 test("#1622 (1) ejected without a push: the merge queue's ejection is named as the ejection, and nothing is armed", () => {
   const out = drive({ pull: { ejectedAt: EJECTED_AT } });
@@ -128,7 +128,7 @@ test("#1622 (5) open blocker: a closing row that an OPEN row blocks is named as 
   assert.ok(out.pull.comments.some((body) => body.includes("<!-- arm-refused: open-blocker 9 -->")), "the refusal is said once, on the pull request");
 });
 
-// --- the two the pass's verdict refuses before `arm-pr` is reached ------------------------------------------------------------------------
+// --- the two the pass's verdict refuses before `arm-pr` is reached
 
 test("#1622 (8) draft not approved: the pass leaves it, and `arm-pr` is never called for it", () => {
   const out = drive({ list: { isDraft: true, reviewDecision: "REVIEW_REQUIRED" } });
@@ -166,7 +166,7 @@ test("#1622 (13) base not main in the list: the pass leaves it, and `arm-pr` is 
   assert.equal(armPrWasReached(out), false, "no arm-pr read");
 });
 
-// --- agent-org#1628: an approved draft is readied before `arm-pr` can refuse it ---------------------------------------------------------
+// --- agent-org#1628: an approved draft is readied before `arm-pr` can refuse it
 
 test("#1628 an approved draft that `arm-pr` refuses (a hold only it reads) is not left ready: it is put back to a draft", () => {
   const out = drive({ list: { isDraft: true, reviewDecision: "APPROVED" }, pull: { labels: ["hold:ceo"] } });
@@ -185,7 +185,7 @@ test("#1628 CONTROL: an approved draft that `arm-pr` arms stays ready and is not
   assert.equal(out.pull.isDraft, false, "it is ready");
 });
 
-// --- the positive control -------------------------------------------------------------------------------------------------------------------
+// --- the positive control
 
 test("#1622 CONTROL: an armable pull request IS armed, and only after its read-back says so", () => {
   const out = drive({});

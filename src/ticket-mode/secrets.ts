@@ -84,11 +84,37 @@ export function secretRequestOf(body: Json): SecretRequest {
   return { name, setting, value: createSecret(trimmed), base: base ?? "" };
 }
 
-/** `place` with `~` as the home folder, made absolute and normal so a `..` in it cannot leave the folder it names. */
-function absolutePlace(place: string, home: string): string {
-  const expanded = place === "~" || place.startsWith("~/") ? join(home, place.slice(1)) : place;
-  if (!isAbsolute(expanded)) return refuse(`${place} is not an absolute path`);
-  return resolve(expanded);
+/** The place in words: what the page and the answer say, never the value. */
+const placeWords = (found: SecretPlace, absolute: string): string => (found.kind === "path" ? `the file ${absolute}` : `the Keychain service ${found.place}`);
+
+/** Stores the secret where the plugin reads it, and points the setting at that place when the file named none. REFUSES, storing nothing, what this page may not store. */
+export async function storeSecret(request: SecretRequest, deps: SecretDeps): Promise<Stored> {
+  const context = await planContextOf(deps);
+  const { plugin, report } = targetOf(request.name, context);
+  if (report.provider !== plugin.name || report.from !== "block") refuse(`${plugin.name} is not installed: install it first, then set its secret`);
+  const found = secretPlace(plugin, request.setting, report, deps.platform);
+  if (!isPlace(found)) return refuse(found.why);
+  const place = found.kind === "path" ? absolutePlace(found.place, deps.home) : found.place;
+  const plan = await pointerPlan(request, plugin, found, place, context, deps);
+  await putSecret(found, place, request.value, deps);
+  const stored = `stored ${request.setting} of ${plugin.name} in ${placeWords(found, place)}`;
+  if (plan === null) return { said: stored, inForce: [], backup: null };
+  // Saving the field is the person's confirmation of the one key it names, which the field said it would set.
+  const { key } = pointerOf(plugin, request.setting, place);
+  let written;
+  try {
+    written = await writePlan(plan, { ...deps, log: () => undefined, error: () => undefined }, [key], request.base);
+  } catch (error) {
+    return refuse(`${stored}, but ${key} was not pointed at it, so ${plugin.name} does not read it yet: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  return { said: `${stored}, and pointed ${key} at it`, ...written };
+}
+
+/** Puts the value in the place: a mode-600 file, or the Keychain. */
+async function putSecret(found: SecretPlace, place: string, value: Secret, deps: SecretDeps): Promise<void> {
+  if (found.kind === "keychain") return storeInKeychain(place, value, deps);
+  refuseUnsafeFile(place, deps);
+  writeSecretFile(place, value);
 }
 
 /** Refuses a file the page may not write: outside the secret folders, not named as a secret file, or one already there that is not this user's mode-600 regular file. */
@@ -137,17 +163,6 @@ async function storeInKeychain(service: string, value: Secret, deps: SecretDeps)
   if (ran.status !== 0) refuse(`the macOS Keychain did not take it: ${withoutValue(value)((ran.stderr || ran.stdout).trim().split("\n")[0] || `exit ${ran.status}`)}`);
 }
 
-/** The plugin named, and the place it is configured in as the files are now. */
-function targetOf(name: string, context: PlanContext): Readonly<{ plugin: CatalogPlugin; report: BlockReport }> {
-  const plugin = context.catalog.plugins.find((candidate) => candidate.name === name && candidate.where !== "fake");
-  if (plugin === undefined) return refuse(`no plugin is named ${name}`);
-  const block = blockOf(plugin.concern);
-  return { plugin, report: block === null ? messagingReport(context.messaging) : context.providers.blocks[block] };
-}
-
-/** The place in words: what the page and the answer say, never the value. */
-const placeWords = (found: SecretPlace, absolute: string): string => (found.kind === "path" ? `the file ${absolute}` : `the Keychain service ${found.place}`);
-
 /**
  * The change that points the setting at the place, when the file names none yet, planned and previewed so a plan the CLI or the readers refuse, or a file changed since the page read
  * it, refuses before anything is stored. Null when the setting already names the place.
@@ -161,32 +176,17 @@ async function pointerPlan(request: SecretRequest, plugin: CatalogPlugin, found:
   return plan;
 }
 
-/** Puts the value in the place: a mode-600 file, or the Keychain. */
-async function putSecret(found: SecretPlace, place: string, value: Secret, deps: SecretDeps): Promise<void> {
-  if (found.kind === "keychain") return storeInKeychain(place, value, deps);
-  refuseUnsafeFile(place, deps);
-  writeSecretFile(place, value);
+/** The plugin named, and the place it is configured in as the files are now. */
+function targetOf(name: string, context: PlanContext): Readonly<{ plugin: CatalogPlugin; report: BlockReport }> {
+  const plugin = context.catalog.plugins.find((candidate) => candidate.name === name && candidate.where !== "fake");
+  if (plugin === undefined) return refuse(`no plugin is named ${name}`);
+  const block = blockOf(plugin.concern);
+  return { plugin, report: block === null ? messagingReport(context.messaging) : context.providers.blocks[block] };
 }
 
-/** Stores the secret where the plugin reads it, and points the setting at that place when the file named none. REFUSES, storing nothing, what this page may not store. */
-export async function storeSecret(request: SecretRequest, deps: SecretDeps): Promise<Stored> {
-  const context = await planContextOf(deps);
-  const { plugin, report } = targetOf(request.name, context);
-  if (report.provider !== plugin.name || report.from !== "block") refuse(`${plugin.name} is not installed: install it first, then set its secret`);
-  const found = secretPlace(plugin, request.setting, report, deps.platform);
-  if (!isPlace(found)) return refuse(found.why);
-  const place = found.kind === "path" ? absolutePlace(found.place, deps.home) : found.place;
-  const plan = await pointerPlan(request, plugin, found, place, context, deps);
-  await putSecret(found, place, request.value, deps);
-  const stored = `stored ${request.setting} of ${plugin.name} in ${placeWords(found, place)}`;
-  if (plan === null) return { said: stored, inForce: [], backup: null };
-  // Saving the field is the person's confirmation of the one key it names, which the field said it would set.
-  const { key } = pointerOf(plugin, request.setting, place);
-  let written;
-  try {
-    written = await writePlan(plan, { ...deps, log: () => undefined, error: () => undefined }, [key], request.base);
-  } catch (error) {
-    return refuse(`${stored}, but ${key} was not pointed at it, so ${plugin.name} does not read it yet: ${error instanceof Error ? error.message : String(error)}`);
-  }
-  return { said: `${stored}, and pointed ${key} at it`, ...written };
+/** `place` with `~` as the home folder, made absolute and normal so a `..` in it cannot leave the folder it names. */
+function absolutePlace(place: string, home: string): string {
+  const expanded = place === "~" || place.startsWith("~/") ? join(home, place.slice(1)) : place;
+  if (!isAbsolute(expanded)) return refuse(`${place} is not an absolute path`);
+  return resolve(expanded);
 }

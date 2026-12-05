@@ -10,17 +10,6 @@ import type { PullFeedback } from "../plugins/contracts/code-host.ts";
 const SEQUENCES = 400;
 const EVENTS_PER_SEQUENCE = 40;
 
-/** A seeded generator (mulberry32): a failing sequence is found again from its seed. */
-function generator(seed: number): () => number {
-  let state = seed >>> 0;
-  return () => {
-    state = (state + 0x6d2b79f5) >>> 0;
-    let mixed = Math.imul(state ^ (state >>> 15), 1 | state);
-    mixed ^= mixed + Math.imul(mixed ^ (mixed >>> 7), 61 | mixed);
-    return ((mixed ^ (mixed >>> 14)) >>> 0) / 4_294_967_296;
-  };
-}
-
 /** What can happen to one of the run's pull requests between two reads of the tracker: the check and queue events leave its state open, `unread` is a read the tracker could not make. */
 const EVENTS = ["red", "cancelled", "rerun", "ejected", "push", "approval", "unread", "read", "merged", "closed"] as const;
 type Event = (typeof EVENTS)[number];
@@ -45,20 +34,16 @@ function start(count: number, opened: boolean, states: Record<string, PullState>
 
 const pullsOfWorld = (world: World): string[] => [...(world.entry.review ?? []), ...(world.entry.opened ?? [])].map(({ url }) => url);
 
-/** One event, on one of the run's pull requests chosen at random. A merged or closed pull request stays so: GitHub reopens none the board answers. */
-function happen(world: World, event: Event, url: string): void {
-  const state = world.states[url];
-  if (state === "merged" || state === "closed") return;
-  if (event === "unread") delete world.states[url];
-  else if (event === "read") world.states[url] = "open";
-  else if (event === "merged" || event === "closed") world.states[url] = event;
-}
-
-/** What the settle should be, from the states alone: the model the machine is held to. */
-function expected(world: World): SettleStep["do"] {
-  const states = pullsOfWorld(world).map((url) => world.states[url]);
-  if (!states.every((state) => state === "merged" || state === "closed")) return "wait";
-  return states.includes("merged") ? "complete" : "ask";
+function runSequence(seed: number, from: World): World["ends"] {
+  const random = generator(seed);
+  const world: World = { ...from, states: { ...from.states }, ends: new Set() };
+  const pulls = pullsOfWorld(world);
+  for (let n = 0; n < EVENTS_PER_SEQUENCE; n += 1) {
+    const event = EVENTS[Math.floor(random() * EVENTS.length)];
+    happen(world, event, pulls[Math.floor(random() * pulls.length)]);
+    settleOnce(world, `seed ${seed}, event ${n} (${event})`);
+  }
+  return world.ends;
 }
 
 /** One read of the tracker, settled by the machine: checked against the model, a wait or an ask shows its reason, and a wait names each pull request it waits on. */
@@ -72,16 +57,31 @@ function settleOnce(world: World, where: string): void {
   if (pullsOfWorld(world).every((url) => world.states[url] === "closed")) world.ends.add("closed");
 }
 
-function runSequence(seed: number, from: World): World["ends"] {
-  const random = generator(seed);
-  const world: World = { ...from, states: { ...from.states }, ends: new Set() };
-  const pulls = pullsOfWorld(world);
-  for (let n = 0; n < EVENTS_PER_SEQUENCE; n += 1) {
-    const event = EVENTS[Math.floor(random() * EVENTS.length)];
-    happen(world, event, pulls[Math.floor(random() * pulls.length)]);
-    settleOnce(world, `seed ${seed}, event ${n} (${event})`);
-  }
-  return world.ends;
+/** What the settle should be, from the states alone: the model the machine is held to. */
+function expected(world: World): SettleStep["do"] {
+  const states = pullsOfWorld(world).map((url) => world.states[url]);
+  if (!states.every((state) => state === "merged" || state === "closed")) return "wait";
+  return states.includes("merged") ? "complete" : "ask";
+}
+
+/** One event, on one of the run's pull requests chosen at random. A merged or closed pull request stays so: GitHub reopens none the board answers. */
+function happen(world: World, event: Event, url: string): void {
+  const state = world.states[url];
+  if (state === "merged" || state === "closed") return;
+  if (event === "unread") delete world.states[url];
+  else if (event === "read") world.states[url] = "open";
+  else if (event === "merged" || event === "closed") world.states[url] = event;
+}
+
+/** A seeded generator (mulberry32): a failing sequence is found again from its seed. */
+function generator(seed: number): () => number {
+  let state = seed >>> 0;
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let mixed = Math.imul(state ^ (state >>> 15), 1 | state);
+    mixed ^= mixed + Math.imul(mixed ^ (mixed >>> 7), 61 | mixed);
+    return ((mixed ^ (mixed >>> 14)) >>> 0) / 4_294_967_296;
+  };
 }
 
 /** The start states of a run's settle the property enumerates: how many pull requests it has, whether one is only in what it opened, and any already merged, closed or unread. */

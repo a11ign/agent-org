@@ -57,35 +57,8 @@ export type UnwaitedStock = { status: "read", count: number, rows: UnwaitedRow[]
 
 const labelNames = (row: StockRow) => (row.labels ?? []).map((l) => (typeof l === "string" ? l : String(l?.name)));
 
-/**
- * Whether anything declares a wait that can end, or the row is a standing one. `waitingOn` is the reader for an OPEN `blockedBy` edge, a FUTURE `Not-before:` (a past one is none) and an
- * `answer:*` label; the two lines are `parseWaits`'s `Waiting-for:` and `namedDoneWhens`'s `Waits-on-done-when:`, both read outside code fences. An
- * `unreadable` `Waiting-for:` is `parseWaits` KEEPING a sentence as a wait that says nothing, so it is not one here (#4237).
- * @param {StockRow} row @param {number} now @returns {boolean}
- */
-function waits(row: StockRow, now: number): boolean {
-  return labelNames(row).some((l) => STANDING_WAIT_LABELS.includes(l))
-    || waitingOn({ ...row, blockedBy: row.blockedBy ?? undefined }, new Date(now).toISOString().slice(0, 10), now) !== null
-    || parseWaits(row.body).some((wait) => wait.state !== "unreadable")
-    || namedDoneWhens(String(row.body ?? "")).length > 0;
-}
-
 /** @param {StockRow} row @returns {boolean} the row carries a `Waiting-for:` line outside the grammar; only asked of a row that `waits` found no wait for */
 const hasUnreadableWait = (row: StockRow): boolean => parseWaits(row.body).some((wait) => wait.state === "unreadable");
-
-/**
- * WHEN THE ROW'S STOCK LABEL WAS APPLIED: the newest `labeled` event among the stock labels it still carries, so a row that left `backlog` and came back
- * is aged from the return. `null` when the timeline holds no such event (absence is not proof, so the caller says `unknown`, not "old").
- * @param {StockRow} row @param {TimelineEvent[]} events @returns {number | null}
- */
-function stockLabelledAt(row: StockRow, events: TimelineEvent[]): number | null {
-  const carried = labelNames(row).filter((l) => STOCK_LABELS.includes(l));
-  const times = events
-    .filter((e) => e.event === "labeled" && carried.includes(String(e.label?.name)))
-    .map((e) => Date.parse(String(e.created_at)))
-    .filter(Number.isFinite);
-  return times.length === 0 ? null : Math.max(...times);
-}
 
 /** @param {unknown} err @returns {string} the first line, so a refusal is named and a stack is not printed */
 const firstLine = (err: unknown): string => String((err as any)?.message ?? err).split("\n")[0];
@@ -109,6 +82,19 @@ export function unwaitedStockRows({ reader, now }: { reader: TrackerReader; now:
   if (unreadEdges.length > 0) return { status: "unknown", reads: unreadEdges };
   const candidates = stock.filter((row) => !waits(row, now));
   return ageCandidates({ candidates, reader, now });
+}
+
+/**
+ * Whether anything declares a wait that can end, or the row is a standing one. `waitingOn` is the reader for an OPEN `blockedBy` edge, a FUTURE `Not-before:` (a past one is none) and an
+ * `answer:*` label; the two lines are `parseWaits`'s `Waiting-for:` and `namedDoneWhens`'s `Waits-on-done-when:`, both read outside code fences. An
+ * `unreadable` `Waiting-for:` is `parseWaits` KEEPING a sentence as a wait that says nothing, so it is not one here (#4237).
+ * @param {StockRow} row @param {number} now @returns {boolean}
+ */
+function waits(row: StockRow, now: number): boolean {
+  return labelNames(row).some((l) => STANDING_WAIT_LABELS.includes(l))
+    || waitingOn({ ...row, blockedBy: row.blockedBy ?? undefined }, new Date(now).toISOString().slice(0, 10), now) !== null
+    || parseWaits(row.body).some((wait) => wait.state !== "unreadable")
+    || namedDoneWhens(String(row.body ?? "")).length > 0;
 }
 
 /**
@@ -136,6 +122,20 @@ function ageOf(row: StockRow, reader: TrackerReader): number | string {
   } catch (err) {
     return `the timeline of #${row.number} (${firstLine(err)})`;
   }
+}
+
+/**
+ * WHEN THE ROW'S STOCK LABEL WAS APPLIED: the newest `labeled` event among the stock labels it still carries, so a row that left `backlog` and came back
+ * is aged from the return. `null` when the timeline holds no such event (absence is not proof, so the caller says `unknown`, not "old").
+ * @param {StockRow} row @param {TimelineEvent[]} events @returns {number | null}
+ */
+function stockLabelledAt(row: StockRow, events: TimelineEvent[]): number | null {
+  const carried = labelNames(row).filter((l) => STOCK_LABELS.includes(l));
+  const times = events
+    .filter((e) => e.event === "labeled" && carried.includes(String(e.label?.name)))
+    .map((e) => Date.parse(String(e.created_at)))
+    .filter(Number.isFinite);
+  return times.length === 0 ? null : Math.max(...times);
 }
 
 /**

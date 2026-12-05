@@ -26,16 +26,6 @@ import { extractAcceptanceSection, runsTheWholeSuite } from "../acceptance-comma
 export const REQUIRED_FIELDS = ["Region", "Acceptance", "Open-check"];
 
 /**
- * THE VERDICT, PURE -- every required field this body does NOT state a non-empty value for, in
- * `REQUIRED_FIELDS` order. `[]` means the row is complete.
- * @param {string} body
- * @returns {string[]}
- */
-export function missingTemplateFields(body: string): string[] {
-  return REQUIRED_FIELDS.filter((field) => !hasTemplateField(body, field));
-}
-
-/**
  * DOES THIS ROW'S ACCEPTANCE NAME A COMMAND THE ACCEPTANCE JOB CANNOT RUN? -- #879.
  *
  * `pr-open` already refuses `pnpm test` in a PR body, and it caught the only instance: *"needs `corpus`,
@@ -96,33 +86,6 @@ const CD_TARGET = /\bcd\s+("[^"]+"|'[^']+'|[^\s;&|'"]+)/g;
 const CONFIG_FLAG = /(?:^|\s)(?:--config|-c)(?:[=\s]|$)/;
 
 /**
- * IS THIS COMMAND RUN FROM AGENT-ORG'S CHECKOUT? `true`, `false`, or `null` for "the string does not say".
- * A `cd` before the `rstest run` decides, and only by the directory's own name: `~/repos/agent-org`, `/home/agent/repos/agent-org`
- * and `$HOME/repos/agent-org` are the same repository and `~/repos/lab` is not. A worktree (`cd ../wt-775`) names neither, so it is
- * `false`: the rule stays silent rather than guess, which is how every refusal in this file fails.
- * @param {string} command @param {number} at where `rstest run` starts in it
- */
-function cdIsAgentOrg(command: string, at: number): boolean | null {
-  const targets = [...command.slice(0, at).matchAll(CD_TARGET)];
-  const last = targets.at(-1)?.[1];
-  if (last === undefined) return null;
-  const dir = last.replace(/^["']|["']$/g, "").replace(/\/+$/, "");
-  return dir.split("/").at(-1) === AGENT_ORG_KEY;
-}
-
-/**
- * #775: DOES THE ROW'S OWN REGION PUT A COMMAND THAT HAS NO `cd` IN AGENT-ORG? The `agent-org:` key is the row saying so, and it is
- * read two ways: a test file the command names that an `agent-org:` entry covers, or a Region every entry of which is `agent-org:`.
- * A Region of both repositories whose command names no file is not read: either could be where it runs.
- * @param {string} command @param {string[]} region the Region's entries, keys kept
- */
-function regionIsAgentOrg(command: string, region: string[]): boolean {
-  const files = command.split(/[\s'"]+/).filter((token) => /\.test\.m?ts$/.test(token));
-  if (files.some((file) => region.some((entry) => regionCoversIn(entry, AGENT_ORG_KEY, file)))) return true;
-  return region.length > 0 && region.every((entry) => splitRegionEntry(entry).key === AGENT_ORG_KEY);
-}
-
-/**
  * A ROW WHOSE ACCEPTANCE RUNS `rstest run` AGAINST AGENT-ORG WITHOUT A CONFIG CAN NEVER PASS -- #775. The `node:test` shim lives only in
  * `scripts/rstest/rstest.config.ts` and a bare `rstest run <file>` prints "No test suites found" for every test file there. Three rows
  * carried it inside an hour (a11ign#4900, #4902, #4904); two workers hit it and reported it on the pull request, because the row text is
@@ -168,6 +131,33 @@ export function bareRstestRunReason(body: string, tool: string): string | null {
 }
 
 /**
+ * #775: DOES THE ROW'S OWN REGION PUT A COMMAND THAT HAS NO `cd` IN AGENT-ORG? The `agent-org:` key is the row saying so, and it is
+ * read two ways: a test file the command names that an `agent-org:` entry covers, or a Region every entry of which is `agent-org:`.
+ * A Region of both repositories whose command names no file is not read: either could be where it runs.
+ * @param {string} command @param {string[]} region the Region's entries, keys kept
+ */
+function regionIsAgentOrg(command: string, region: string[]): boolean {
+  const files = command.split(/[\s'"]+/).filter((token) => /\.test\.m?ts$/.test(token));
+  if (files.some((file) => region.some((entry) => regionCoversIn(entry, AGENT_ORG_KEY, file)))) return true;
+  return region.length > 0 && region.every((entry) => splitRegionEntry(entry).key === AGENT_ORG_KEY);
+}
+
+/**
+ * IS THIS COMMAND RUN FROM AGENT-ORG'S CHECKOUT? `true`, `false`, or `null` for "the string does not say".
+ * A `cd` before the `rstest run` decides, and only by the directory's own name: `~/repos/agent-org`, `/home/agent/repos/agent-org`
+ * and `$HOME/repos/agent-org` are the same repository and `~/repos/lab` is not. A worktree (`cd ../wt-775`) names neither, so it is
+ * `false`: the rule stays silent rather than guess, which is how every refusal in this file fails.
+ * @param {string} command @param {number} at where `rstest run` starts in it
+ */
+function cdIsAgentOrg(command: string, at: number): boolean | null {
+  const targets = [...command.slice(0, at).matchAll(CD_TARGET)];
+  const last = targets.at(-1)?.[1];
+  if (last === undefined) return null;
+  const dir = last.replace(/^["']|["']$/g, "").replace(/\/+$/, "");
+  return dir.split("/").at(-1) === AGENT_ORG_KEY;
+}
+
+/**
  * The refusal reason for `sessionEligibilityReason`, or `null` when the row is complete. Named fields,
  * not a count -- see this file's own header.
  * @param {string} body @param {number} issueNumber
@@ -180,6 +170,16 @@ export function templateFieldsReason(body: string, issueNumber: number): string 
     + "(Region, Acceptance, Open-check) but the web form that enforces that does not apply to a row filed "
     + "with `gh issue create`. Add the missing section(s) as a `## <Field>` heading with real content "
     + "under it, then claim again.";
+}
+
+/**
+ * THE VERDICT, PURE -- every required field this body does NOT state a non-empty value for, in
+ * `REQUIRED_FIELDS` order. `[]` means the row is complete.
+ * @param {string} body
+ * @returns {string[]}
+ */
+export function missingTemplateFields(body: string): string[] {
+  return REQUIRED_FIELDS.filter((field) => !hasTemplateField(body, field));
 }
 
 /**

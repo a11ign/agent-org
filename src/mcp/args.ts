@@ -20,14 +20,14 @@ export const DETAIL_SCHEMA = {
 export const KEY_SCHEMA = { type: "string", description: "the ticket's key, such as A11-467" } as const;
 export const CONFIRM_SCHEMA = { type: "boolean", description: "must be true: this changes work that is under way, so it is never done on a default" } as const;
 
+/** `args[name]` as a ticket key. THROWS when it is missing or not a key. */
+export const keyArg = (args: Args, name = "key"): string => checkedKey(args[name], name);
+
 /** `value` as a ticket key, named `name` in the refusal. THROWS when it is not a key. */
 function checkedKey(value: unknown, name: string): string {
   if (typeof value !== "string" || !TICKET_KEY.test(value)) throw new Error(`${name} must be a ticket's key, such as A11-467`);
   return value;
 }
-
-/** `args[name]` as a ticket key. THROWS when it is missing or not a key. */
-export const keyArg = (args: Args, name = "key"): string => checkedKey(args[name], name);
 
 /** `args[name]` as a non-empty string. THROWS when it is missing or empty. */
 export function textArg(args: Args, name: string): string {
@@ -36,6 +36,12 @@ export function textArg(args: Args, name: string): string {
   return value;
 }
 
+const isString = (value: unknown): value is string => typeof value === "string";
+const isBoolean = (value: unknown): value is boolean => typeof value === "boolean";
+
+/** `args[name]` as a string, or undefined when it is not given. THROWS when it is given and is not a string. */
+export const optionalText = (args: Args, name: string): string | undefined => optionalOf(args, name, isString, "a string");
+
 /** `args[name]` when it is given and is a `what` (by `check`), undefined when it is not given. THROWS when it is given and is not one. */
 function optionalOf<T>(args: Args, name: string, check: (value: unknown) => value is T, what: string): T | undefined {
   const value = args[name];
@@ -43,12 +49,6 @@ function optionalOf<T>(args: Args, name: string, check: (value: unknown) => valu
   if (!check(value)) throw new Error(`${name} must be ${what}`);
   return value;
 }
-
-const isString = (value: unknown): value is string => typeof value === "string";
-const isBoolean = (value: unknown): value is boolean => typeof value === "boolean";
-
-/** `args[name]` as a string, or undefined when it is not given. THROWS when it is given and is not a string. */
-export const optionalText = (args: Args, name: string): string | undefined => optionalOf(args, name, isString, "a string");
 
 /** `args[name]` as true or false, or undefined when it is not given. THROWS when it is given and is neither. */
 export const optionalFlag = (args: Args, name: string): boolean | undefined => optionalOf(args, name, isBoolean, "true or false");

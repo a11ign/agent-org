@@ -36,34 +36,32 @@ const mayCarry = (state: ReviewState): boolean =>
   !reviewPostedAt(state.reviews, state.head) && state.reviews.some((review) => review.author === REVIEWER_LOGIN && review.state === "APPROVED" && review.commit !== state.head);
 
 /**
- * The approval at an equal patch the code host reads for the head, or null when it has none, cannot say, has said before that there is none, or could not answer less than {@link UNREAD_ASK_AGAIN_MS} ago. Never throws.
+ * Whether the head of `state` carries the reviewer's approval from an earlier commit with an equal patch, recording the carry when the code host says one stands and asking the arm bot once for it (see the module's header). A head
+ * whose checks have not settled is not asked about before a reviewer was started for it, as no reviewer would start for it either. `remember` writes the reviewer memory.
  */
-async function standingApproval(ctx: PoolContext, url: string, head: string, key: string): Promise<Carried | null> {
-  const read = ctx.codeHost.readEqualPatchApproval;
-  const { none, unreadAt } = askedOf(ctx);
-  const unread = unreadAt.get(key);
-  const askedLately = unread !== undefined && ctx.now() - unread < UNREAD_ASK_AGAIN_MS;
-  if (read === undefined || none.has(key) || askedLately) return null;
-  let answer: Awaited<ReturnType<typeof read>>;
-  try {
-    answer = await read(url, head, REVIEWER_LOGIN);
-  } catch (err) {
-    log(`${url}: whether an approval stands at an equal patch of ${head.slice(0, 8)} could not be read (${messageOf(err)}); a later look asks again`);
-    answer = null;
+export async function carryEqualPatchApproval(ctx: PoolContext, url: string, state: ReviewState, remember: () => void): Promise<boolean> {
+  const { head } = state;
+  const key = `${url}@${head}`;
+  const { carried, reposts } = ctx.reviewerMemory;
+  let held = carried.get(key);
+  if (held !== undefined && !stillStands(state)) {
+    carried.delete(key);
+    remember();
+    log(`${url}: the approval at ${held.from.slice(0, 8)} carried to ${head.slice(0, 8)} no longer stands, so the head is reviewed`);
+    return false;
   }
-  if (answer === null) unreadAt.set(key, ctx.now());
-  else unreadAt.delete(key);
-  if (answer === "none") none.add(key);
-  return answer === null || answer === "none" ? null : { from: answer.commit, review: answer.review, at: ctx.now() };
-}
-
-/**
- * Whether the carried approval still stands in what the host read: the reviewer's newest review is not a dismissal, and an approval of its still sits at a commit other than the head (`mayCarry`'s own test, since the commit GitHub attached a
- * review to need not be the one its opener named). A person who dismissed it, or a ruleset that did, takes the carry back, so the head is reviewed as any head with no verdict is.
- */
-function stillStands(state: ReviewState): boolean {
-  const own = state.reviews.filter((review) => review.author === REVIEWER_LOGIN && review.state !== "COMMENTED").sort((a, b) => b.at - a.at);
-  return own[0]?.state !== "DISMISSED" && mayCarry(state);
+  if (held === undefined) {
+    if (!mayCarry(state) || (!state.settled && !ctx.reviewerStarted.has(key))) return false;
+    const standing = await standingApproval(ctx, url, head, key);
+    if (standing === null) return false;
+    held = standing;
+    carried.set(key, held);
+    // What an ended reviewer's verdict was owed is over: the head's verdict is the carried approval, so nothing is re-posted, prompted or said as not posted.
+    reposts.delete(key);
+    remember();
+  }
+  if (await armCarriedHead(ctx, url, head, held)) remember();
+  return true;
 }
 
 /**
@@ -94,30 +92,32 @@ async function armCarriedHead(ctx: PoolContext, url: string, head: string, carri
 }
 
 /**
- * Whether the head of `state` carries the reviewer's approval from an earlier commit with an equal patch, recording the carry when the code host says one stands and asking the arm bot once for it (see the module's header). A head
- * whose checks have not settled is not asked about before a reviewer was started for it, as no reviewer would start for it either. `remember` writes the reviewer memory.
+ * Whether the carried approval still stands in what the host read: the reviewer's newest review is not a dismissal, and an approval of its still sits at a commit other than the head (`mayCarry`'s own test, since the commit GitHub attached a
+ * review to need not be the one its opener named). A person who dismissed it, or a ruleset that did, takes the carry back, so the head is reviewed as any head with no verdict is.
  */
-export async function carryEqualPatchApproval(ctx: PoolContext, url: string, state: ReviewState, remember: () => void): Promise<boolean> {
-  const { head } = state;
-  const key = `${url}@${head}`;
-  const { carried, reposts } = ctx.reviewerMemory;
-  let held = carried.get(key);
-  if (held !== undefined && !stillStands(state)) {
-    carried.delete(key);
-    remember();
-    log(`${url}: the approval at ${held.from.slice(0, 8)} carried to ${head.slice(0, 8)} no longer stands, so the head is reviewed`);
-    return false;
+function stillStands(state: ReviewState): boolean {
+  const own = state.reviews.filter((review) => review.author === REVIEWER_LOGIN && review.state !== "COMMENTED").sort((a, b) => b.at - a.at);
+  return own[0]?.state !== "DISMISSED" && mayCarry(state);
+}
+
+/**
+ * The approval at an equal patch the code host reads for the head, or null when it has none, cannot say, has said before that there is none, or could not answer less than {@link UNREAD_ASK_AGAIN_MS} ago. Never throws.
+ */
+async function standingApproval(ctx: PoolContext, url: string, head: string, key: string): Promise<Carried | null> {
+  const read = ctx.codeHost.readEqualPatchApproval;
+  const { none, unreadAt } = askedOf(ctx);
+  const unread = unreadAt.get(key);
+  const askedLately = unread !== undefined && ctx.now() - unread < UNREAD_ASK_AGAIN_MS;
+  if (read === undefined || none.has(key) || askedLately) return null;
+  let answer: Awaited<ReturnType<typeof read>>;
+  try {
+    answer = await read(url, head, REVIEWER_LOGIN);
+  } catch (err) {
+    log(`${url}: whether an approval stands at an equal patch of ${head.slice(0, 8)} could not be read (${messageOf(err)}); a later look asks again`);
+    answer = null;
   }
-  if (held === undefined) {
-    if (!mayCarry(state) || (!state.settled && !ctx.reviewerStarted.has(key))) return false;
-    const standing = await standingApproval(ctx, url, head, key);
-    if (standing === null) return false;
-    held = standing;
-    carried.set(key, held);
-    // What an ended reviewer's verdict was owed is over: the head's verdict is the carried approval, so nothing is re-posted, prompted or said as not posted.
-    reposts.delete(key);
-    remember();
-  }
-  if (await armCarriedHead(ctx, url, head, held)) remember();
-  return true;
+  if (answer === null) unreadAt.set(key, ctx.now());
+  else unreadAt.delete(key);
+  if (answer === "none") none.add(key);
+  return answer === null || answer === "none" ? null : { from: answer.commit, review: answer.review, at: ctx.now() };
 }

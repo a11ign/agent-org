@@ -64,22 +64,7 @@ const SHELVED = new Set<TicketItem["state"]>(["backlog", null]);
 type Read = Readonly<{ ref: ItemRef | null; gap: boolean; head: string | null; promotable: boolean }>;
 const read = new Map<string, Read>();
 
-export function itemOf(order: Pick<DecisionOrder, "subject" | "causeKey">): ItemRef | null {
-  const found = [order.causeKey, `${order.subject ?? ""}`].map((text) => /(?:^|\/)row-(?:([a-z0-9-]+)#)?(\d+)(?:\/|$)/.exec(text)).find((m) => m !== null);
-  const scope = found == null ? undefined : scopeOf(found[1] ?? "");
-  return found == null || scope === undefined ? null : { tracker: "github", scope, id: Number(found[2]) };
-}
-
 const headOf = (order: DecisionOrder): string | null => HEAD_PATTERN.exec(order.prompt ?? "")?.[1]?.toLowerCase() ?? null;
-
-/** Whether the item's edges are all closed. The adapter lists only OPEN `blockedBy`, so an entry there is an edge that holds. */
-function edgesClosed(item: TicketItem, nowMs: number): boolean {
-  const r = item.relations;
-  if (r.blockedBy.length > 0 || r.waitingFor.length > 0) return false;
-  if (r.notBefore === null) return true;
-  const at = Date.parse(r.notBefore);
-  return !Number.isNaN(at) && at <= nowMs;
-}
 
 export function buildQuestion(order: DecisionOrder, port: Parameters<DecisionClass["buildQuestion"]>[1], nowMs: number = Date.now()): BriefQuestion {
   const ref = itemOf(order);
@@ -101,6 +86,21 @@ export function buildQuestion(order: DecisionOrder, port: Parameters<DecisionCla
   ].join("\n");
   const allowed: readonly string[] = promotable ? ALLOWED : gap ? [HOLD, ESCALATE] : [ESCALATE];
   return { text, default: HOLD, allowed };
+}
+
+/** Whether the item's edges are all closed. The adapter lists only OPEN `blockedBy`, so an entry there is an edge that holds. */
+function edgesClosed(item: TicketItem, nowMs: number): boolean {
+  const r = item.relations;
+  if (r.blockedBy.length > 0 || r.waitingFor.length > 0) return false;
+  if (r.notBefore === null) return true;
+  const at = Date.parse(r.notBefore);
+  return !Number.isNaN(at) && at <= nowMs;
+}
+
+export function itemOf(order: Pick<DecisionOrder, "subject" | "causeKey">): ItemRef | null {
+  const found = [order.causeKey, `${order.subject ?? ""}`].map((text) => /(?:^|\/)row-(?:([a-z0-9-]+)#)?(\d+)(?:\/|$)/.exec(text)).find((m) => m !== null);
+  const scope = found == null ? undefined : scopeOf(found[1] ?? "");
+  return found == null || scope === undefined ? null : { tracker: "github", scope, id: Number(found[2]) };
 }
 
 /** The question that picks the tier. The default is Haiku; `serveByRun` moves to Sonnet when the provider picks it or answers under its confidence floor. */

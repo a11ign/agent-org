@@ -18,31 +18,8 @@ type Flow = Readonly<{ autoMerge: boolean; workflow: boolean; queue?: boolean; g
 /** What each repository (by `owner/name`) answers, or `null` for a repository whose answer says nothing. */
 type Flows = Readonly<Record<string, Flow | null>>;
 
-/** A repository's node as GitHub answers it, named `name`. */
-function nodeOf(name: string, flow: Flow | null): unknown {
-  if (flow === null) return { name };
-  const rules = [...(flow.queue === true ? [{ type: "MERGE_QUEUE", parameters: null }] : []), ...(flow.gate === true ? [{ type: "REQUIRED_STATUS_CHECKS", parameters: { requiredStatusChecks: [{ context: "gate" }] } }] : [])];
-  return {
-    name, isArchived: flow.archived === true, autoMergeAllowed: flow.autoMerge, isPrivate: flow.isPrivate === true, defaultBranchRef: { name: "main" }, object: flow.workflow ? { __typename: "Blob" } : null,
-    bot: flow.bot === true ? { __typename: "Blob" } : null, rulesets: { nodes: rules.length === 0 ? [] : [{ enforcement: flow.enforcement ?? "ACTIVE", rules: { nodes: rules } }] },
-  };
-}
-
 /** Who answers how, besides `flows`: the owners that are a user's account, the organisations whose listing fails, and the repositories a listing does not hold (moved to another owner). */
 type Answers = Readonly<{ people: ReadonlySet<string>; unlistable: ReadonlySet<string>; moved: ReadonlySet<string> }>;
-
-/** GitHub's answer to a query: an organisation's listing, `null` for an owner in `people` (a user's account), or the repositories it names by alias (`r0`, `r1`, ...). */
-function answerOf(query: string, flows: Flows, { people, unlistable, moved }: Answers): ExecResult {
-  const organisation = /organization\(login: "([^"]+)"\)/.exec(query)?.[1];
-  if (organisation !== undefined) {
-    if (people.has(organisation)) return { status: 1, stdout: JSON.stringify({ data: { organization: null }, errors: [{ type: "NOT_FOUND" }] }), stderr: "gh: Could not resolve to an Organization" };
-    if (unlistable.has(organisation)) return { status: 1, stdout: "", stderr: "gh: HTTP 502" };
-    const nodes = Object.entries(flows).filter(([repo]) => repo.startsWith(`${organisation}/`) && !moved.has(repo)).map(([repo, flow]) => nodeOf(repo.split("/")[1], flow));
-    return { status: 0, stdout: JSON.stringify({ data: { organization: { repositories: { pageInfo: { hasNextPage: false, endCursor: null }, nodes } } } }), stderr: "" };
-  }
-  const asked = [...query.matchAll(/repository\(owner: "([^"]+)", name: "([^"]+)"\)/g)].map(([, owner, name]) => `${owner}/${name}`);
-  return { status: 0, stdout: JSON.stringify({ data: Object.fromEntries(asked.map((repo, n) => [`r${n}`, nodeOf(repo.split("/")[1], flows[repo] ?? null)])) }), stderr: "" };
-}
 
 /** A machine whose clones (name to `owner/name` remote) answer `flows`, the owners in `people` being user accounts, those in `unlistable` failing to list, and those in `moved` not listed; and the calls it was asked. */
 function machine(flows: Flows, { clones = Object.fromEntries(Object.keys(flows).map((repo) => [repo.split("/")[1], repo])), refusal, people = [], unlistable = [], moved = [] }: Readonly<{
@@ -64,6 +41,29 @@ function machine(flows: Flows, { clones = Object.fromEntries(Object.keys(flows).
     return { status: 1, stdout: "", stderr: "stand-in: deps.exec is not for the row" };
   };
   return { asked, synchronous, deps: fakePluginDeps({ exec, execAsync, clones: Object.fromEntries(Object.keys(clones).map((name) => [name, `/src/${name}`])) }) };
+}
+
+/** GitHub's answer to a query: an organisation's listing, `null` for an owner in `people` (a user's account), or the repositories it names by alias (`r0`, `r1`, ...). */
+function answerOf(query: string, flows: Flows, { people, unlistable, moved }: Answers): ExecResult {
+  const organisation = /organization\(login: "([^"]+)"\)/.exec(query)?.[1];
+  if (organisation !== undefined) {
+    if (people.has(organisation)) return { status: 1, stdout: JSON.stringify({ data: { organization: null }, errors: [{ type: "NOT_FOUND" }] }), stderr: "gh: Could not resolve to an Organization" };
+    if (unlistable.has(organisation)) return { status: 1, stdout: "", stderr: "gh: HTTP 502" };
+    const nodes = Object.entries(flows).filter(([repo]) => repo.startsWith(`${organisation}/`) && !moved.has(repo)).map(([repo, flow]) => nodeOf(repo.split("/")[1], flow));
+    return { status: 0, stdout: JSON.stringify({ data: { organization: { repositories: { pageInfo: { hasNextPage: false, endCursor: null }, nodes } } } }), stderr: "" };
+  }
+  const asked = [...query.matchAll(/repository\(owner: "([^"]+)", name: "([^"]+)"\)/g)].map(([, owner, name]) => `${owner}/${name}`);
+  return { status: 0, stdout: JSON.stringify({ data: Object.fromEntries(asked.map((repo, n) => [`r${n}`, nodeOf(repo.split("/")[1], flows[repo] ?? null)])) }), stderr: "" };
+}
+
+/** A repository's node as GitHub answers it, named `name`. */
+function nodeOf(name: string, flow: Flow | null): unknown {
+  if (flow === null) return { name };
+  const rules = [...(flow.queue === true ? [{ type: "MERGE_QUEUE", parameters: null }] : []), ...(flow.gate === true ? [{ type: "REQUIRED_STATUS_CHECKS", parameters: { requiredStatusChecks: [{ context: "gate" }] } }] : [])];
+  return {
+    name, isArchived: flow.archived === true, autoMergeAllowed: flow.autoMerge, isPrivate: flow.isPrivate === true, defaultBranchRef: { name: "main" }, object: flow.workflow ? { __typename: "Blob" } : null,
+    bot: flow.bot === true ? { __typename: "Blob" } : null, rulesets: { nodes: rules.length === 0 ? [] : [{ enforcement: flow.enforcement ?? "ACTIVE", rules: { nodes: rules } }] },
+  };
 }
 
 const WITH_FLOW: Flow = { autoMerge: true, workflow: true, queue: true, gate: true };

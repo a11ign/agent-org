@@ -18,33 +18,12 @@ export const SCREENSHOT_DIR = join(UI_ROOT, "screenshots");
 /** What a page measured at a width: the document's `scrollWidth` and the viewport's `clientWidth`. */
 export type Fit = Readonly<{ route: string; width: number; scrollWidth: number; clientWidth: number }>;
 
-/** The failure for a document wider than the viewport, naming the route, the width, `scrollWidth` and `clientWidth`, or null when it fits. PURE. */
-export function overflowProblem({ route, width, scrollWidth, clientWidth }: Fit): string | null {
-  if (scrollWidth <= clientWidth) return null;
-  return `${route} overflows horizontally at ${width}px: scrollWidth ${scrollWidth} is wider than clientWidth ${clientWidth}`;
-}
-
 
 /** A route of the site at an address: `url` is what is opened, `route` is how it is named in a file and in a failure. */
 export type Page = Readonly<{ route: string; url: string }>;
 
 /** Set up before the page is opened: the requests a page makes are answered here, for a page that reads an instance. */
 export type Prepare = (context: BrowserContext) => Promise<void>;
-
-/** Opens `page` at `screen`, and measures it and takes a full-page PNG once the network is idle. `prepare` runs on the new context first. */
-export async function look(browser: Browser, { route, url }: Page, screen: Size, prepare?: Prepare): Promise<{ fit: Fit; png: Buffer }> {
-  const context = await browser.newContext({ viewport: screen, deviceScaleFactor: 1 });
-  try {
-    await prepare?.(context);
-    const page = await context.newPage();
-    await page.goto(url);
-    await page.waitForLoadState("networkidle");
-    const { scrollWidth, clientWidth } = await page.evaluate(() => ({ scrollWidth: document.documentElement.scrollWidth, clientWidth: document.documentElement.clientWidth }));
-    return { fit: { route, width: screen.width, scrollWidth, clientWidth }, png: await page.screenshot({ fullPage: true }) };
-  } finally {
-    await context.close();
-  }
-}
 
 /** Captures `route` of the site at `origin` at each screen, writes `<route>-<W>x<H>.png` into `outDir`, and REFUSES a page wider than a screen or a PNG not as wide as asked. @returns the files written. */
 export async function captureScreens(browser: Browser, { origin, route, prepare }: Readonly<{ origin: string; route: string; prepare?: Prepare }>, outDir: string = SCREENSHOT_DIR): Promise<string[]> {
@@ -61,4 +40,25 @@ export async function captureScreens(browser: Browser, { origin, route, prepare 
     written.push(path);
   }
   return written;
+}
+
+/** Opens `page` at `screen`, and measures it and takes a full-page PNG once the network is idle. `prepare` runs on the new context first. */
+export async function look(browser: Browser, { route, url }: Page, screen: Size, prepare?: Prepare): Promise<{ fit: Fit; png: Buffer }> {
+  const context = await browser.newContext({ viewport: screen, deviceScaleFactor: 1 });
+  try {
+    await prepare?.(context);
+    const page = await context.newPage();
+    await page.goto(url);
+    await page.waitForLoadState("networkidle");
+    const { scrollWidth, clientWidth } = await page.evaluate(() => ({ scrollWidth: document.documentElement.scrollWidth, clientWidth: document.documentElement.clientWidth }));
+    return { fit: { route, width: screen.width, scrollWidth, clientWidth }, png: await page.screenshot({ fullPage: true }) };
+  } finally {
+    await context.close();
+  }
+}
+
+/** The failure for a document wider than the viewport, naming the route, the width, `scrollWidth` and `clientWidth`, or null when it fits. PURE. */
+export function overflowProblem({ route, width, scrollWidth, clientWidth }: Fit): string | null {
+  if (scrollWidth <= clientWidth) return null;
+  return `${route} overflows horizontally at ${width}px: scrollWidth ${scrollWidth} is wider than clientWidth ${clientWidth}`;
 }

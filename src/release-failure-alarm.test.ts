@@ -93,7 +93,7 @@ const LINE = { line: QUOTE };
 const readings = (reads: unknown[] | null) => releaseFailureReadings({ failures: reads as never });
 const tripped = (reads: unknown[]) => readings(reads).filter((r) => r.status === "tripped");
 
-// --- the first error line ----------------------------------------------------------------------------------------------------------
+// --- the first error line
 
 test("the first error line is the failing step's own, not the `##[error]` marker, not an earlier step's retry notice, and not the command echoed above its output", () => {
   assert.deepEqual(firstErrorLine(LOG), { line: QUOTE });
@@ -106,7 +106,7 @@ test("a log with nothing to quote says why, and a marker with no line before it 
   assert.ok("line" in long && long.line.length === 240, "a line of any length is quoted at 240 characters");
 });
 
-// --- one reading per repository ----------------------------------------------------------------------------------------------------
+// --- one reading per repository
 
 test("POSITIVE CONTROL: agent-org's streak trips under agent-org's own discriminator, names the run and quotes the first error line; the project, released fine, is silent", () => {
   const r = tripped([read(PROJECT_REPO, PROJECT_GREEN), read(AGENT_ORG, AGENT_ORG_STREAK, LINE)]);
@@ -141,7 +141,7 @@ test("no repository failing is `clear`; a cancelled, skipped or running run neit
   }
 });
 
-// --- a status run's success is a promotion, not a release (a11ign/agent-org#1273) -----------------------------------------------------
+// --- a status run's success is a promotion, not a release (a11ign/agent-org#1273)
 
 /** The 2026-10-12 sequence, NEWEST FIRST as the API returns it: two failed push runs, a successful `status` run between them and two around them. The streak is TWO. */
 const AGENT_ORG_2026_10_12: Run[] = [
@@ -198,7 +198,7 @@ test("a first error line that could not be read is said, and the failure is STIL
   assert.match(r[1].detail, /its first error line was not read/);
 });
 
-// --- one failure is an incident, the second wakes ceo ----------------------------------------------------------------------------------
+// --- one failure is an incident, the second wakes ceo
 
 const QUIET = { now: NOW, lastMergedAt: NOW - 60 * 60_000, work: { greenPrs: 0, claimableRows: 0 }, redPrs: [], refusals: {},
   drift: { behind: 0, ahead: 0, dirty: [] }, primarySince: null };
@@ -242,7 +242,7 @@ test("the signal is `release-run-failed` still, and a caller that gives only `re
   assert.deepEqual(viaFacts.map((r) => r.discriminator), [`${SIGNAL}@7003`]);
 });
 
-// --- the reader --------------------------------------------------------------------------------------------------------------------
+// --- the reader
 
 /**
  * The fake code host in place, watched, holding each repository's runs, the jobs of the runs it is given and its `.changeset/`; what it is not given it cannot answer (a refused read). The fake does not model a
@@ -294,7 +294,7 @@ test("the reader reuses runs the tick already read, and says what it could not r
   assert.deepEqual(noJobs[0].firstError, { unread: "the failed job could not be read" });
 });
 
-// --- the incident ------------------------------------------------------------------------------------------------------------------
+// --- the incident
 
 type Item = { number: number; title: string; createdAt: string; body: string };
 /**
@@ -386,7 +386,7 @@ test("a tracker that cannot be read files and closes NOTHING and says so; a tick
   assert.deepEqual([unread, idle.asked()], [{ filed: [], closed: [] }, []]);
 });
 
-// --- the gate: the reading is WIRED, which is what "within one tick" means ------------------------------------------------------------------
+// --- the gate: the reading is WIRED, which is what "within one tick" means
 
 const decideArgs = { prs: [], required: [], readyRows: [], prFiles: new Map(), rowBranches: [], openRows: [], primaryDrift: null, claimRefusals: [] };
 const tick = (io: Record<string, unknown>) => orgHealthNow({ prsRead: [], readyRead: [], openRowsRead: [], decideArgs, decided: [] } as never,

@@ -27,24 +27,6 @@ export const uiAssetName = (tag: string): string => `agent-org-ui-${tag}.tar.gz`
 /** Longer than a slow link needs for a build of a few megabytes, and inside what an update run waits for. */
 const DOWNLOAD_TIMEOUT_MS = 120_000;
 
-/** Whether the `package.json` text `manifest` says `agentOrg.shipsUiBuild` is true. Text that is not a manifest declares nothing. */
-export function declaresUiBuildIn(manifest: string): boolean {
-  try {
-    return (JSON.parse(manifest) as { agentOrg?: { shipsUiBuild?: unknown } }).agentOrg?.shipsUiBuild === true;
-  } catch {
-    return false;
-  }
-}
-
-/** Whether the release unpacked in `folder` ships a UI build: its `package.json` says `agentOrg.shipsUiBuild` is true. */
-export function declaresUiBuild(folder: string): boolean {
-  try {
-    return declaresUiBuildIn(readFileSync(join(folder, "package.json"), "utf8"));
-  } catch {
-    return false;
-  }
-}
-
 /** Whether `folder` holds its UI build: `ui-build/index.html`, the file A11-190 counts a build by. */
 export const hasUiBuild = (folder: string): boolean => existsSync(join(folder, UI_BUILD_DIR, "index.html"));
 
@@ -70,30 +52,7 @@ type Answer = Readonly<{ status: number }> | Readonly<{ status: null; why: strin
 
 const lastLine = (text: string): string => text.split("\n").map((line) => line.trim()).filter((line) => line !== "").at(-1) ?? "no output";
 
-/** GET `url` into `file`, following redirects (GitHub serves an asset from a CDN), retrying what curl calls transient. */
-function download(source: UiSource, url: string, file: string): Answer {
-  try {
-    const printed = source.exec("curl", ["-sSL", "--retry", "3", "-o", file, "-w", "%{http_code}", url], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: DOWNLOAD_TIMEOUT_MS });
-    return { status: Number(String(printed).trim()) };
-  } catch (err) {
-    const failure = err as { stderr?: unknown; message?: string };
-    return { status: null, why: lastLine(String(failure.stderr || failure.message || err)) };
-  }
-}
-
 const sha256 = (file: string): string => createHash("sha256").update(readFileSync(file)).digest("hex");
-
-/** Whether the checksum file's first word is the tarball's SHA-256. A file that holds no digest is a mismatch. */
-function matches(tarball: string, checksum: string): boolean {
-  const want = readFileSync(checksum, "utf8").trim().split(/\s+/)[0]?.toLowerCase() ?? "";
-  return /^[0-9a-f]{64}$/.test(want) && want === sha256(tarball);
-}
-
-/** The reason a file is not there to download: nothing attached yet for a 404, else the status or curl's own words. */
-function unavailable(tag: string, url: string, answer: Answer): string {
-  if (answer.status === 404) return `${tag} has not attached its UI build yet (CI attaches it a few minutes after the release), so it is not installed; the next update tries again`;
-  return `${url} could not be downloaded (${answer.status === null ? answer.why : `HTTP ${answer.status}`})`;
-}
 
 /** Whether a release has its UI build attached: it has (`attached`), CI has not got to it (`not-yet`, an HTTP 404), or the answer is not known (no releases address, no network, any other status). */
 export type UiAttached = "attached" | "not-yet" | "unknown";
@@ -111,53 +70,35 @@ export function uiBuildAttached(source: UiSource, tag: string): UiAttached {
   return status === 404 ? "not-yet" : "unknown";
 }
 
+/** GET `url` into `file`, following redirects (GitHub serves an asset from a CDN), retrying what curl calls transient. */
+function download(source: UiSource, url: string, file: string): Answer {
+  try {
+    const printed = source.exec("curl", ["-sSL", "--retry", "3", "-o", file, "-w", "%{http_code}", url], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: DOWNLOAD_TIMEOUT_MS });
+    return { status: Number(String(printed).trim()) };
+  } catch (err) {
+    const failure = err as { stderr?: unknown; message?: string };
+    return { status: null, why: lastLine(String(failure.stderr || failure.message || err)) };
+  }
+}
+
 /** The steps of fetching a build, which a failure names (A11-266): a person reads which one broke, and the error that broke it. */
 type FetchStep = "stage" | "download" | "checksum" | "unpack" | "rename";
 
 const failedAt = (step: FetchStep, error: string): UiStep => ({ state: "failed", reason: `UI build ${step} failed: ${error}` });
 
-/** Download `tag`'s checksum and tarball into `staging`, and the reason when either is not there. */
-function downloadAsset(source: UiSource, { releases, tag, staging }: { releases: string; tag: string; staging: string }): string | null {
-  for (const file of [`${uiAssetName(tag)}.sha256`, uiAssetName(tag)]) {
-    const url = `${releases}/${tag}/${file}`;
-    const answer = download(source, url, join(staging, file));
-    if (answer.status !== 200) return unavailable(tag, url, answer);
-  }
-  return null;
-}
-
 /** How many regular files `directory` holds, at any depth. */
 const countFiles = (directory: string): number => readdirSync(directory, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile()).length;
 
-/** Unpack `tarball` into `unpacked`, and the reason when it does not leave a build there: `tar` failing (bsdtar's words as it prints them) or no `index.html`. */
-function unpack(source: UiSource, { tarball, unpacked }: { tarball: string; unpacked: string }): string | null {
-  try {
-    mkdirSync(unpacked, { recursive: true });
-    // Only the short options bsdtar (macOS) and GNU tar share: a GNU-only long option fails on a Mac.
-    source.exec("tar", ["-xzf", tarball, "-C", unpacked], { stdio: ["ignore", "pipe", "pipe"] });
-  } catch (err) {
-    return `tar could not unpack it (${lastLine(String((err as { stderr?: unknown }).stderr || (err as Error).message))})`;
-  }
-  return existsSync(join(unpacked, "index.html")) ? null : "the tarball holds no index.html, so it is not a build of the board UI";
-}
-
 /**
- * Rename `unpacked` into `folder/ui-build`, and the reason when the filesystem refuses. A whole build already there (another fetch placed it meanwhile) is kept and `unpacked` is left for the caller's
- * cleanup; a broken one is moved aside first and removed only once the new one is in place, so `folder` is never left without a build that it had.
+ * Give the version folder `folder`, named `name`, the UI build its release ships, when it should have one and does not. A folder of a release before the marker, or one that has its build, is left alone
+ * with no network call. The main channel's folder has no Release to fetch from, so it says so and succeeds: `doctor` fails on it until a release is installed.
  */
-function place(folder: string, unpacked: string, id: string): string | null {
-  const target = join(folder, UI_BUILD_DIR);
-  if (hasUiBuild(folder)) return null;
-  const aside = join(folder, `${UI_BUILD_DIR}.${id}.old`);
-  try {
-    if (existsSync(target)) renameSync(target, aside);
-    renameSync(unpacked, target);
-  } catch (err) {
-    if (!existsSync(target) && existsSync(aside)) renameSync(aside, target);
-    return `it could not be moved into ${target} (${lastLine(String((err as Error).message))})`;
-  }
-  rmSync(aside, { recursive: true, force: true });
-  return null;
+export function ensureUiBuild({ folder, name, source }: { folder: string; name: string; source: UiSource }): UiStep {
+  if (!declaresUiBuild(folder)) return { state: "ok" };
+  // Said, not silent (2026-10-26): an update log with no UI line could not tell a build in place from a step that never ran.
+  if (hasUiBuild(folder)) return { state: "ok", said: `the UI build of ${name} is in place` };
+  if (!isReleaseTag(name)) return { state: "ok", said: `${name} is not a release, so it has no UI build to fetch; / shows the missing-build page until a release is installed` };
+  return fetchUiBuild(source, folder, name);
 }
 
 /**
@@ -201,14 +142,73 @@ function fetchUiBuild(source: UiSource, folder: string, tag: string): UiStep {
   }
 }
 
+/** Whether the checksum file's first word is the tarball's SHA-256. A file that holds no digest is a mismatch. */
+function matches(tarball: string, checksum: string): boolean {
+  const want = readFileSync(checksum, "utf8").trim().split(/\s+/)[0]?.toLowerCase() ?? "";
+  return /^[0-9a-f]{64}$/.test(want) && want === sha256(tarball);
+}
+
+/** Download `tag`'s checksum and tarball into `staging`, and the reason when either is not there. */
+function downloadAsset(source: UiSource, { releases, tag, staging }: { releases: string; tag: string; staging: string }): string | null {
+  for (const file of [`${uiAssetName(tag)}.sha256`, uiAssetName(tag)]) {
+    const url = `${releases}/${tag}/${file}`;
+    const answer = download(source, url, join(staging, file));
+    if (answer.status !== 200) return unavailable(tag, url, answer);
+  }
+  return null;
+}
+
+/** The reason a file is not there to download: nothing attached yet for a 404, else the status or curl's own words. */
+function unavailable(tag: string, url: string, answer: Answer): string {
+  if (answer.status === 404) return `${tag} has not attached its UI build yet (CI attaches it a few minutes after the release), so it is not installed; the next update tries again`;
+  return `${url} could not be downloaded (${answer.status === null ? answer.why : `HTTP ${answer.status}`})`;
+}
+
+/** Unpack `tarball` into `unpacked`, and the reason when it does not leave a build there: `tar` failing (bsdtar's words as it prints them) or no `index.html`. */
+function unpack(source: UiSource, { tarball, unpacked }: { tarball: string; unpacked: string }): string | null {
+  try {
+    mkdirSync(unpacked, { recursive: true });
+    // Only the short options bsdtar (macOS) and GNU tar share: a GNU-only long option fails on a Mac.
+    source.exec("tar", ["-xzf", tarball, "-C", unpacked], { stdio: ["ignore", "pipe", "pipe"] });
+  } catch (err) {
+    return `tar could not unpack it (${lastLine(String((err as { stderr?: unknown }).stderr || (err as Error).message))})`;
+  }
+  return existsSync(join(unpacked, "index.html")) ? null : "the tarball holds no index.html, so it is not a build of the board UI";
+}
+
 /**
- * Give the version folder `folder`, named `name`, the UI build its release ships, when it should have one and does not. A folder of a release before the marker, or one that has its build, is left alone
- * with no network call. The main channel's folder has no Release to fetch from, so it says so and succeeds: `doctor` fails on it until a release is installed.
+ * Rename `unpacked` into `folder/ui-build`, and the reason when the filesystem refuses. A whole build already there (another fetch placed it meanwhile) is kept and `unpacked` is left for the caller's
+ * cleanup; a broken one is moved aside first and removed only once the new one is in place, so `folder` is never left without a build that it had.
  */
-export function ensureUiBuild({ folder, name, source }: { folder: string; name: string; source: UiSource }): UiStep {
-  if (!declaresUiBuild(folder)) return { state: "ok" };
-  // Said, not silent (2026-10-26): an update log with no UI line could not tell a build in place from a step that never ran.
-  if (hasUiBuild(folder)) return { state: "ok", said: `the UI build of ${name} is in place` };
-  if (!isReleaseTag(name)) return { state: "ok", said: `${name} is not a release, so it has no UI build to fetch; / shows the missing-build page until a release is installed` };
-  return fetchUiBuild(source, folder, name);
+function place(folder: string, unpacked: string, id: string): string | null {
+  const target = join(folder, UI_BUILD_DIR);
+  if (hasUiBuild(folder)) return null;
+  const aside = join(folder, `${UI_BUILD_DIR}.${id}.old`);
+  try {
+    if (existsSync(target)) renameSync(target, aside);
+    renameSync(unpacked, target);
+  } catch (err) {
+    if (!existsSync(target) && existsSync(aside)) renameSync(aside, target);
+    return `it could not be moved into ${target} (${lastLine(String((err as Error).message))})`;
+  }
+  rmSync(aside, { recursive: true, force: true });
+  return null;
+}
+
+/** Whether the release unpacked in `folder` ships a UI build: its `package.json` says `agentOrg.shipsUiBuild` is true. */
+export function declaresUiBuild(folder: string): boolean {
+  try {
+    return declaresUiBuildIn(readFileSync(join(folder, "package.json"), "utf8"));
+  } catch {
+    return false;
+  }
+}
+
+/** Whether the `package.json` text `manifest` says `agentOrg.shipsUiBuild` is true. Text that is not a manifest declares nothing. */
+export function declaresUiBuildIn(manifest: string): boolean {
+  try {
+    return (JSON.parse(manifest) as { agentOrg?: { shipsUiBuild?: unknown } }).agentOrg?.shipsUiBuild === true;
+  } catch {
+    return false;
+  }
 }

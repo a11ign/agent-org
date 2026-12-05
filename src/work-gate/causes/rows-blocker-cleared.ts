@@ -38,51 +38,6 @@ export const BLOCKER_CLEARED_DROP_REASONS = Object.freeze(["claimed-after-cleari
 const isoOf = (ms: number): string => new Date(ms).toISOString();
 
 /**
- * WHY NO `blocker-cleared` ORDER IS NEEDED, or `null` when the holder still has to be told -- from facts the same tick already read (#3451).
- * #3390 was told "PICK IT BACK UP" 91 minutes after its blocker closed, 1 min 46 s after it had opened its pull request, having CLAIMED 101 s after the clearing.
- * In the order asked: (1) the claim post-dates the clearing, which the claim itself refused to be made before; (2) a pull request of the claim's own
- * (`ownsPr`, in ANY tracked repository) is open and not held (#2493: a held PR is a declared wait, whose owner must hear the last edge close) or merged since the
- * claim; (3) the holder commented, committed or pushed AFTER the clearing. A holder who claimed before and has done none of that (#1908) is not here.
- */
-function whyNotNeeded(moves: import("../../work-gate/claim-stall-tick.ts").ClaimMoves, clearedAtMs: number, nowMs: number): { reason: BlockerClearedDropReason; at: number; } | null {
-  if (moves.claimedAt >= clearedAtMs) return { reason: "claimed-after-clearing", at: moves.claimedAt };
-  const opened = moves.openPrs.filter((pr) => holdersOf(labelsOf(pr)).length === 0).map((pr) => Date.parse(String(pr.createdAt)));
-  const acts = [...opened.map((at) => (Number.isFinite(at) ? at : nowMs)), ...(moves.mergedAt === null ? [] : [moves.mergedAt])];
-  if (acts.length > 0) return { reason: "own-pull-request", at: Math.min(...acts) };
-  const moved = Math.max(...[moves.comment, moves.commit, moves.push].filter((t) => t !== null));
-  return moved > clearedAtMs ? { reason: "moved-since-clearing", at: moved } : null;
-}
-
-/**
- * The read that was REFUSED, as a phrase, or `null` when every read the drop needs was made. FAILING TOWARD TELLING THE HOLDER: a refusal drops nothing, because
- * an order that should not have gone costs a wake and a drop that should not have happened strands a row (this function's own header).
- * A blocker ABSENT from a map that was read is a refusal only when the map carries no `closedNoLaterThan` (#3706): with one, the absent blocker is bounded, not unread.
- */
-function refusedRead({ row, cleared, closings, claimFacts }: { row: any; cleared: number[]; closings: Closings | null; claimFacts: import("../../work-gate/claim-stall-tick.ts").ClaimFactsOfTick | null; }): string | null {
-  if (claimFacts === null) return "the claim-stall tick read no claim";
-  if (closings === null) return "the closing times were not read";
-  if (closings.size === 0) return "the closing list was empty, so no bound exists for any blocker";
-  const unclosed = cleared.find((n) => !closings.has(n));
-  if (unclosed !== undefined && closings.closedNoLaterThan === undefined) return `the closing time of #${unclosed} was not read`;
-  if (claimFacts.moves.has(Number(row.number))) return null;
-  return `the claim read was refused (${claimFacts.skipped.get(Number(row.number)) ?? "the claim-stall tick did not evaluate this row"})`;
-}
-
-/**
- * The time the drop compares the claim against: the newest of the listed closings and, when a cleared blocker is ABSENT from the list, `closedNoLaterThan` (#3706).
- * `boundedBy` is that bound only when it decided the answer, so the log names it exactly when it was relied on. SOUND IN BOTH DIRECTIONS: the result is `>=` every blocker's
- * real closing, so a claim at or after it came after all of them, and a bound smaller than a listed closing changes nothing.
- */
-function newestClosing(cleared: number[], closings: Closings): { at: number; boundedBy: { blocker: number; at: number; } | null; } {
-  const listed = cleared.filter((n) => closings.has(n)).map((n) => (closings.get(n) as number));
-  const absent = cleared.find((n) => !closings.has(n));
-  const bound = closings.closedNoLaterThan;
-  const newestListed = listed.length === 0 ? -Infinity : Math.max(...listed);
-  if (absent === undefined || bound === undefined || bound <= newestListed) return { at: newestListed, boundedBy: null };
-  return { at: bound, boundedBy: { blocker: absent, at: bound } };
-}
-
-/**
  * `blockerClearedReading`'s drop for ONE row about to be ordered, with the lines to print. `claimFacts` undefined is a caller that did not ask: no drop, no line.
  */
 export function staleClearing({ row, cleared, causeKey, closings, claimFacts, nowMs }: {
@@ -104,6 +59,51 @@ export function staleClearing({ row, cleared, causeKey, closings, claimFacts, no
   }
   return { drop: { causeKey, ...why },
     log: [`SHELVED row ${subjectMention(row)}: blocker-cleared order dropped, ${why.reason} (claimed ${isoOf(moves.claimedAt)}, ${closed}, decided ${isoOf(why.at)})\n`] };
+}
+
+/**
+ * The time the drop compares the claim against: the newest of the listed closings and, when a cleared blocker is ABSENT from the list, `closedNoLaterThan` (#3706).
+ * `boundedBy` is that bound only when it decided the answer, so the log names it exactly when it was relied on. SOUND IN BOTH DIRECTIONS: the result is `>=` every blocker's
+ * real closing, so a claim at or after it came after all of them, and a bound smaller than a listed closing changes nothing.
+ */
+function newestClosing(cleared: number[], closings: Closings): { at: number; boundedBy: { blocker: number; at: number; } | null; } {
+  const listed = cleared.filter((n) => closings.has(n)).map((n) => (closings.get(n) as number));
+  const absent = cleared.find((n) => !closings.has(n));
+  const bound = closings.closedNoLaterThan;
+  const newestListed = listed.length === 0 ? -Infinity : Math.max(...listed);
+  if (absent === undefined || bound === undefined || bound <= newestListed) return { at: newestListed, boundedBy: null };
+  return { at: bound, boundedBy: { blocker: absent, at: bound } };
+}
+
+/**
+ * The read that was REFUSED, as a phrase, or `null` when every read the drop needs was made. FAILING TOWARD TELLING THE HOLDER: a refusal drops nothing, because
+ * an order that should not have gone costs a wake and a drop that should not have happened strands a row (this function's own header).
+ * A blocker ABSENT from a map that was read is a refusal only when the map carries no `closedNoLaterThan` (#3706): with one, the absent blocker is bounded, not unread.
+ */
+function refusedRead({ row, cleared, closings, claimFacts }: { row: any; cleared: number[]; closings: Closings | null; claimFacts: import("../../work-gate/claim-stall-tick.ts").ClaimFactsOfTick | null; }): string | null {
+  if (claimFacts === null) return "the claim-stall tick read no claim";
+  if (closings === null) return "the closing times were not read";
+  if (closings.size === 0) return "the closing list was empty, so no bound exists for any blocker";
+  const unclosed = cleared.find((n) => !closings.has(n));
+  if (unclosed !== undefined && closings.closedNoLaterThan === undefined) return `the closing time of #${unclosed} was not read`;
+  if (claimFacts.moves.has(Number(row.number))) return null;
+  return `the claim read was refused (${claimFacts.skipped.get(Number(row.number)) ?? "the claim-stall tick did not evaluate this row"})`;
+}
+
+/**
+ * WHY NO `blocker-cleared` ORDER IS NEEDED, or `null` when the holder still has to be told -- from facts the same tick already read (#3451).
+ * #3390 was told "PICK IT BACK UP" 91 minutes after its blocker closed, 1 min 46 s after it had opened its pull request, having CLAIMED 101 s after the clearing.
+ * In the order asked: (1) the claim post-dates the clearing, which the claim itself refused to be made before; (2) a pull request of the claim's own
+ * (`ownsPr`, in ANY tracked repository) is open and not held (#2493: a held PR is a declared wait, whose owner must hear the last edge close) or merged since the
+ * claim; (3) the holder commented, committed or pushed AFTER the clearing. A holder who claimed before and has done none of that (#1908) is not here.
+ */
+function whyNotNeeded(moves: import("../../work-gate/claim-stall-tick.ts").ClaimMoves, clearedAtMs: number, nowMs: number): { reason: BlockerClearedDropReason; at: number; } | null {
+  if (moves.claimedAt >= clearedAtMs) return { reason: "claimed-after-clearing", at: moves.claimedAt };
+  const opened = moves.openPrs.filter((pr) => holdersOf(labelsOf(pr)).length === 0).map((pr) => Date.parse(String(pr.createdAt)));
+  const acts = [...opened.map((at) => (Number.isFinite(at) ? at : nowMs)), ...(moves.mergedAt === null ? [] : [moves.mergedAt])];
+  if (acts.length > 0) return { reason: "own-pull-request", at: Math.min(...acts) };
+  const moved = Math.max(...[moves.comment, moves.commit, moves.push].filter((t) => t !== null));
+  return moved > clearedAtMs ? { reason: "moved-since-clearing", at: moved } : null;
 }
 
 /**
@@ -149,39 +149,6 @@ export const PROMOTION_ASK_OFFSETS_MS = Object.freeze([0, 6 * HOUR_MS, 24 * HOUR
 /** The interval of the tail: an ask at every multiple of this after the ladder, for ever. */
 export const PROMOTION_ASK_PERIOD_MS = 72 * HOUR_MS;
 
-/**
- * PURE. The ask a row is in, `age` after its last blocker closed -- or `null` between asks.
- *
- * @param age milliseconds since the clearing; a future stamp (clock skew) reads as zero
- * @returns `suffix` is `""` for the first ask, else `@<hours>h`, and it is
- *          part of the causeKey so each window is a NEW question to `wake`'s ledger
- */
-export function promotionAskWindow(age: number): { suffix: string; } | null {
-  const at = Math.max(0, age);
-  const tail = Math.floor(at / PROMOTION_ASK_PERIOD_MS) * PROMOTION_ASK_PERIOD_MS;
-  const start = Math.max(tail, ...PROMOTION_ASK_OFFSETS_MS.filter((o) => o <= at));
-  if (at - start >= PROMOTION_ASK_WINDOW_MS) return null;
-  return { suffix: start === 0 ? "" : `@${start / HOUR_MS}h` };
-}
-
-/**
- * When the last of `cleared` closed, in epoch ms. A blocker missing from `closings` closed before the
- * window that read covers, so it counts as the epoch: the row lands on the wall-clock 72-hour grid
- * (`promotionAskWindow`'s tail) rather than being anchored to a moment nobody can name.
- */
-function clearedAt(cleared: number[], closings: Map<number, number>) {
-  return Math.max(...cleared.map((n) => closings.get(n) ?? 0));
-}
-
-/**
- * The backoff window a clearing is in, shared by `blockerClearedOrders` and `unclaimedBlockerClearedOrders`
- * (#2741) so the "no `closings`, no backoff" fallback is written once rather than as two ternaries that
- * could drift. `null` `closings` (not asked or refused) is the unstaged first ask, forever.
- */
-export function clearingAskWindow(cleared: number[], nowMs: number, closings: Map<number, number> | null): { suffix: string; } | null {
-  return closings ? promotionAskWindow(nowMs - clearedAt(cleared, closings)) : { suffix: "" };
-}
-
 /** How many rows `readRecentlyClosed` asks for. */
 const RECENTLY_CLOSED_LIMIT = 100;
 /** A commit sha the `Head:` line may carry: the same 7-40 lowercase hex the class's `HEAD_PATTERN` reads back. */
@@ -191,17 +158,6 @@ const HEAD_SHA = /^[0-9a-f]{7,40}$/;
  * When each listed row closed. `closedNoLaterThan` is set only by `readRecentlyClosed` and only when its list is PROVEN ordered by `updatedAt`: every row ABSENT from the map then closed no later than it (#3706). A plain `Map` -- a test's, an old caller's -- carries none, and an absent blocker is then a read that was not made.
  */
 export type Closings = Map<number, number> & { closedNoLaterThan?: number };
-
-/**
- * `closedNoLaterThan` of a listing, or `undefined` when the listing cannot prove one: a row without a readable `updatedAt`, or an order that is not `updatedAt` descending.
- * THE ORDER IS CHECKED, NOT TRUSTED: `gh` silently ignores a sort key it does not know (`sort:closed-desc` returns the creation order, measured 2026-10-06), and the oldest
- * `updatedAt` of a list sorted by anything else bounds nothing.
- */
-function oldestUpdatedWhenOrdered(listed: any[]): number | undefined {
-  const updated = listed.map((r) => Date.parse(r?.updatedAt));
-  const ordered = updated.length > 0 && updated.every((at, i) => Number.isFinite(at) && (i === 0 || updated[i - 1] >= at));
-  return ordered ? updated[updated.length - 1] : undefined;
-}
 
 /**
  * When each row of the listing closed, or `null` when the read is refused.
@@ -237,6 +193,17 @@ export function readRecentlyClosed(run: (args: string[]) => string = defaultRun)
   } catch {
     return null;
   }
+}
+
+/**
+ * `closedNoLaterThan` of a listing, or `undefined` when the listing cannot prove one: a row without a readable `updatedAt`, or an order that is not `updatedAt` descending.
+ * THE ORDER IS CHECKED, NOT TRUSTED: `gh` silently ignores a sort key it does not know (`sort:closed-desc` returns the creation order, measured 2026-10-06), and the oldest
+ * `updatedAt` of a list sorted by anything else bounds nothing.
+ */
+function oldestUpdatedWhenOrdered(listed: any[]): number | undefined {
+  const updated = listed.map((r) => Date.parse(r?.updatedAt));
+  const ordered = updated.length > 0 && updated.every((at, i) => Number.isFinite(at) && (i === 0 || updated[i - 1] >= at));
+  return ordered ? updated[updated.length - 1] : undefined;
 }
 
 /**
@@ -301,6 +268,39 @@ export function unclaimedBlockerClearedOrders(rows: any[], today: string = today
     if (orders.length >= MAX_ROW_ORDERS_PER_TICK) break;
   }
   return orders;
+}
+
+/**
+ * The backoff window a clearing is in, shared by `blockerClearedOrders` and `unclaimedBlockerClearedOrders`
+ * (#2741) so the "no `closings`, no backoff" fallback is written once rather than as two ternaries that
+ * could drift. `null` `closings` (not asked or refused) is the unstaged first ask, forever.
+ */
+export function clearingAskWindow(cleared: number[], nowMs: number, closings: Map<number, number> | null): { suffix: string; } | null {
+  return closings ? promotionAskWindow(nowMs - clearedAt(cleared, closings)) : { suffix: "" };
+}
+
+/**
+ * PURE. The ask a row is in, `age` after its last blocker closed -- or `null` between asks.
+ *
+ * @param age milliseconds since the clearing; a future stamp (clock skew) reads as zero
+ * @returns `suffix` is `""` for the first ask, else `@<hours>h`, and it is
+ *          part of the causeKey so each window is a NEW question to `wake`'s ledger
+ */
+export function promotionAskWindow(age: number): { suffix: string; } | null {
+  const at = Math.max(0, age);
+  const tail = Math.floor(at / PROMOTION_ASK_PERIOD_MS) * PROMOTION_ASK_PERIOD_MS;
+  const start = Math.max(tail, ...PROMOTION_ASK_OFFSETS_MS.filter((o) => o <= at));
+  if (at - start >= PROMOTION_ASK_WINDOW_MS) return null;
+  return { suffix: start === 0 ? "" : `@${start / HOUR_MS}h` };
+}
+
+/**
+ * When the last of `cleared` closed, in epoch ms. A blocker missing from `closings` closed before the
+ * window that read covers, so it counts as the epoch: the row lands on the wall-clock 72-hour grid
+ * (`promotionAskWindow`'s tail) rather than being anchored to a moment nobody can name.
+ */
+function clearedAt(cleared: number[], closings: Map<number, number>) {
+  return Math.max(...cleared.map((n) => closings.get(n) ?? 0));
 }
 
 /**

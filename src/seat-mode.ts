@@ -41,6 +41,20 @@ const processWarned = new Set<string>();
 const printLine = (line: string): void => { process.stderr.write(`${line}\n`); };
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 
+/** How `cause` is served: `run` only when the registry holds it AND the file says exactly `run`; every other state is `seat`. */
+export function seatModeOf(cause: string, deps: SeatModeDeps): SeatMode {
+  if (!deps.known.has(cause)) return "seat";
+  const seats = readSeats(deps);
+  // An own property only: `__proto__`, `constructor` and the rest of `Object.prototype` are not causes the file named.
+  if (seats === null || !Object.hasOwn(seats, cause)) return "seat";
+  const value = seats[cause];
+  if (value === "run") return "run";
+  if (value !== "seat") {
+    say(deps, `${deps.path}\0${cause}`, `${deps.path} gives the cause ${JSON.stringify(cause)} a value that is not "seat" or "run", so it is served by its standing seat`);
+  }
+  return "seat";
+}
+
 function say(deps: SeatModeDeps, key: string, what: string): void {
   const warned = deps.warned ?? processWarned;
   if (warned.has(key)) return;
@@ -63,18 +77,4 @@ function readSeats(deps: SeatModeDeps): Record<string, unknown> | null {
     return null;
   }
   return parsed;
-}
-
-/** How `cause` is served: `run` only when the registry holds it AND the file says exactly `run`; every other state is `seat`. */
-export function seatModeOf(cause: string, deps: SeatModeDeps): SeatMode {
-  if (!deps.known.has(cause)) return "seat";
-  const seats = readSeats(deps);
-  // An own property only: `__proto__`, `constructor` and the rest of `Object.prototype` are not causes the file named.
-  if (seats === null || !Object.hasOwn(seats, cause)) return "seat";
-  const value = seats[cause];
-  if (value === "run") return "run";
-  if (value !== "seat") {
-    say(deps, `${deps.path}\0${cause}`, `${deps.path} gives the cause ${JSON.stringify(cause)} a value that is not "seat" or "run", so it is served by its standing seat`);
-  }
-  return "seat";
 }

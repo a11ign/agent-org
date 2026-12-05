@@ -43,6 +43,42 @@ export type FilesystemReading = { mounts: string[], bytesFree: number, bytesTota
 export type LowFinding = { mounts: string[], resource: Resource, free: number, total: number, fraction: number };
 
 /**
+ * Every low resource on every watched filesystem, plus the mounts that could not be read.
+ * @param {Parameters<typeof readFilesystems>[0]} [io] @param {number} [minFraction]
+ * @returns {{ low: LowFinding[], unreadable: { mount: string, reason: string }[] }}
+ */
+export function diskHeadroom(io?: Parameters<typeof readFilesystems>[0], minFraction: number = MIN_FREE_FRACTION): { low: LowFinding[]; unreadable: { mount: string; reason: string; }[]; } {
+  const { readings, unreadable } = readFilesystems(io);
+  return { low: readings.flatMap((r) => lowResources(r, minFraction)), unreadable };
+}
+
+/**
+ * The resources of one filesystem that are below `minFraction` free -- each named, none combined.
+ *
+ * A filesystem REPORTING ZERO TOTAL INODES has no inode limit (some do), and is not one with none free; read
+ * naively that is a permanent false alarm, so `inodesTotal: null` is never low. The same goes for zero
+ * total bytes. A figure that is not a finite number is unknowable, so it is not low either -- the caller's
+ * `unreadable` is where a failed read is said, and a NaN must not page on a comparison JavaScript lets it fail.
+ *
+ * The comparison is strict: exactly `minFraction` free is not low.
+ *
+ * @param {FilesystemReading} reading @param {number} [minFraction]
+ * @returns {LowFinding[]}
+ */
+export function lowResources(reading: FilesystemReading, minFraction: number = MIN_FREE_FRACTION): LowFinding[] {
+  const found: LowFinding[] = [];
+  for (const [resource, free, total] of ([
+    ["bytes", reading.bytesFree, reading.bytesTotal],
+    ["inodes", reading.inodesFree, reading.inodesTotal]] as [Resource, number, number | null][])) {
+    const isUnreadable = total === null || !Number.isFinite(free) || !Number.isFinite(total) || total <= 0;
+    if (isUnreadable) continue;
+    const fraction = free / total;
+    if (fraction < minFraction) found.push({ mounts: reading.mounts, resource, free, total, fraction });
+  }
+  return found;
+}
+
+/**
  * Read every watched mount ONCE PER FILESYSTEM. Two mounts with the same `st_dev` are one filesystem, and
  * reporting it twice would page twice for one fact.
  *
@@ -78,40 +114,4 @@ export function readFilesystems({ mounts = WATCHED_MOUNTS, statfs = statfsSync,
     }
   }
   return { readings: [...byDevice.values()], unreadable };
-}
-
-/**
- * The resources of one filesystem that are below `minFraction` free -- each named, none combined.
- *
- * A filesystem REPORTING ZERO TOTAL INODES has no inode limit (some do), and is not one with none free; read
- * naively that is a permanent false alarm, so `inodesTotal: null` is never low. The same goes for zero
- * total bytes. A figure that is not a finite number is unknowable, so it is not low either -- the caller's
- * `unreadable` is where a failed read is said, and a NaN must not page on a comparison JavaScript lets it fail.
- *
- * The comparison is strict: exactly `minFraction` free is not low.
- *
- * @param {FilesystemReading} reading @param {number} [minFraction]
- * @returns {LowFinding[]}
- */
-export function lowResources(reading: FilesystemReading, minFraction: number = MIN_FREE_FRACTION): LowFinding[] {
-  const found: LowFinding[] = [];
-  for (const [resource, free, total] of ([
-    ["bytes", reading.bytesFree, reading.bytesTotal],
-    ["inodes", reading.inodesFree, reading.inodesTotal]] as [Resource, number, number | null][])) {
-    const isUnreadable = total === null || !Number.isFinite(free) || !Number.isFinite(total) || total <= 0;
-    if (isUnreadable) continue;
-    const fraction = free / total;
-    if (fraction < minFraction) found.push({ mounts: reading.mounts, resource, free, total, fraction });
-  }
-  return found;
-}
-
-/**
- * Every low resource on every watched filesystem, plus the mounts that could not be read.
- * @param {Parameters<typeof readFilesystems>[0]} [io] @param {number} [minFraction]
- * @returns {{ low: LowFinding[], unreadable: { mount: string, reason: string }[] }}
- */
-export function diskHeadroom(io?: Parameters<typeof readFilesystems>[0], minFraction: number = MIN_FREE_FRACTION): { low: LowFinding[]; unreadable: { mount: string; reason: string; }[]; } {
-  const { readings, unreadable } = readFilesystems(io);
-  return { low: readings.flatMap((r) => lowResources(r, minFraction)), unreadable };
 }

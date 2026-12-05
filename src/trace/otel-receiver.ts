@@ -58,6 +58,9 @@ export type OtelEvent = {
   querySource: string | null;
 };
 
+/** @param list an OTLP `KeyValue[]` */
+const attributesOf = (list: any): Record<string, any> => Object.fromEntries((Array.isArray(list) ? list : []).map((pair) => [pair?.key, anyValue(pair?.value)]));
+
 /** An OTLP `AnyValue` as a JS value; `undefined` for a kind this reader does not use (arrays, maps). */
 function anyValue(value: any) {
   if (value === null || typeof value !== "object") return undefined;
@@ -66,71 +69,9 @@ function anyValue(value: any) {
   return value.doubleValue ?? value.boolValue;
 }
 
-/** @param list an OTLP `KeyValue[]` */
-const attributesOf = (list: any): Record<string, any> => Object.fromEntries((Array.isArray(list) ? list : []).map((pair) => [pair?.key, anyValue(pair?.value)]));
-
 /** A finite number or `null`, never 0 for an absent field: a request that reports no `cost_usd` is unknown, not free. */
 const numberOrNull = (value: any) => (typeof value === "number" && Number.isFinite(value) ? value : null);
 const textOrNull = (value: any) => (typeof value === "string" && value !== "" ? value : null);
-
-/** @param record one OTLP log record @returns epoch ms */
-function timeOf(record: any, attributes: Record<string, any>): number | null {
-  const stamped = Date.parse(attributes["event.timestamp"] ?? "");
-  if (Number.isFinite(stamped)) return stamped;
-  return /^\d+$/.test(String(record?.timeUnixNano ?? "")) ? Number(BigInt(record.timeUnixNano) / NANOS_PER_MS) : null;
-}
-
-/**
- * One `api_request` log record as a store event, or the reason it cannot be one. The record's own attributes win over the resource's (the exporter writes `org.role` on both).
- */
-function eventOf(record: any, resource: Record<string, any>): { event: OtelEvent; } | { rejected: string; } {
-  const attributes = { ...resource, ...attributesOf(record.attributes) };
-  const requestId = textOrNull(attributes.request_id);
-  if (requestId === null) return { rejected: "api_request with no request_id" };
-  const at = timeOf(record, attributes);
-  if (at === null) return { rejected: `api_request ${requestId} with no time` };
-  const role = textOrNull(attributes["org.role"]) ?? UNATTRIBUTED;
-  return { event: {
-    id: `otel:${requestId}`, kind: "api_request", source: "otel", at, session: role, role, pane: textOrNull(attributes["org.pane"]),
-    row: null, pr: null, repo: null, cause: null, causeKey: null, wakeId: null,
-    requestId, promptId: textOrNull(attributes["prompt.id"]), sessionId: textOrNull(attributes["session.id"]), model: textOrNull(attributes.model),
-    usage: { input: numberOrNull(attributes.input_tokens), output: numberOrNull(attributes.output_tokens), cacheRead: numberOrNull(attributes.cache_read_tokens), cacheCreation: numberOrNull(attributes.cache_creation_tokens) },
-    clientCostUsd: numberOrNull(attributes.cost_usd), durationMs: numberOrNull(attributes.duration_ms), effort: textOrNull(attributes.effort),
-    querySource: textOrNull(attributes.query_source),
-  } };
-}
-
-/**
- * The `api_request` events of one OTLP/JSON logs export (`ExportLogsServiceRequest`). Every other event Claude Code exports (a hook, a plugin, a prompt) is not this store's and is skipped.
- * @throws {TypeError} when the body is not an OTLP logs export at all
- */
-export function eventsOfOtlpLogs(payload: any): { events: OtelEvent[]; rejected: string[]; } {
-  if (payload === null || typeof payload !== "object" || !Array.isArray(payload.resourceLogs)) throw new TypeError("not an OTLP logs export: no resourceLogs array");
-  const events: OtelEvent[] = [];
-  const rejected: string[] = [];
-  for (const resourceLog of payload.resourceLogs) {
-    const resource = attributesOf(resourceLog?.resource?.attributes);
-    const records = (resourceLog?.scopeLogs ?? []).flatMap((scope: any) => scope?.logRecords ?? []);
-    for (const record of records.filter((one: any) => one?.body?.stringValue === API_REQUEST)) {
-      const made = eventOf(record, resource);
-      if ("event" in made) events.push(made.event);
-      else rejected.push(made.rejected);
-    }
-  }
-  return { events, rejected };
-}
-
-/**
- * The ids of the `source: "otel"` lines already in a store file: a stream, not a parse of the file. A missing file holds none.
- */
-export async function loadSeenIds(path: string): Promise<Set<string>> {
-  const seen = new Set<string>();
-  if (!existsSync(path)) return seen;
-  for await (const line of createInterface({ input: createReadStream(path, "utf8"), crlfDelay: Infinity })) {
-    if (line.includes('"source":"otel"')) seen.add(JSON.parse(line).id);
-  }
-  return seen;
-}
 
 /** Why a request was refused: the HTTP status and what to tell the exporter's operator. */
 class Refusal extends Error {
@@ -141,24 +82,21 @@ class Refusal extends Error {
   }
 }
 
-async function bodyOf(request: IncomingMessage, limit: number): Promise<string> {
-  const chunks = [];
-  let size = 0;
-  for await (const chunk of request) {
-    size += chunk.length;
-    if (size > limit) throw new Refusal(HTTP.tooLarge, `body over ${limit} bytes`);
-    chunks.push(chunk);
-  }
-  return Buffer.concat(chunks).toString("utf8");
+async function main() {
+  const { port, store } = parseArgs(process.argv.slice(2));
+  const server = await createReceiver({ storePath: store });
+  server.listen(port, LOOPBACK, () => process.stdout.write(`otel-receiver: listening on http://${LOOPBACK}:${port}/v1/logs, appending to ${store}\n`));
 }
 
-function checkRequest(request: IncomingMessage) {
-  if (request.url !== "/v1/logs") throw new Refusal(HTTP.notFound, "only POST /v1/logs is received (set OTEL_METRICS_EXPORTER=none)");
-  if (request.method !== "POST") throw new Refusal(HTTP.methodNotAllowed, "POST only");
-  const type = String(request.headers["content-type"] ?? "");
-  if (!/^application\/json\b/i.test(type)) throw new Refusal(HTTP.unsupported, `content-type "${type}" is not application/json: set OTEL_EXPORTER_OTLP_PROTOCOL=http/json`);
-  const encoding = String(request.headers["content-encoding"] ?? "identity");
-  if (encoding !== "identity") throw new Refusal(HTTP.unsupported, `content-encoding "${encoding}" is not read: send the body uncompressed`);
+export function parseArgs(argv: string[]): { port: number; store: string; } {
+  const flags = new Map(argv.map((arg) => [arg, /^--(port|store)=(.*)$/.exec(arg)]).map(([arg, match]) => {
+    // an unknown flag is refused, not ignored: there is deliberately no `--host`, and `--host=0.0.0.0` must not look accepted
+    if (match === null) throw new Error(`unknown argument ${arg}: node src/trace/otel-receiver.ts [--port=<n>] [--store=<path>]`);
+    return [match[1], match[2]];
+  }));
+  const port = flags.has("port") ? Number(flags.get("port")) : DEFAULT_PORT;
+  if (!Number.isInteger(port) || port < 0 || port > 65_535) throw new Error(`--port=${flags.get("port")} is not a port`);
+  return { port, store: flags.get("store") ?? defaultStore() };
 }
 
 /**
@@ -206,21 +144,83 @@ function parseExport(text: string): ReturnType<typeof eventsOfOtlpLogs> {
   }
 }
 
-export function parseArgs(argv: string[]): { port: number; store: string; } {
-  const flags = new Map(argv.map((arg) => [arg, /^--(port|store)=(.*)$/.exec(arg)]).map(([arg, match]) => {
-    // an unknown flag is refused, not ignored: there is deliberately no `--host`, and `--host=0.0.0.0` must not look accepted
-    if (match === null) throw new Error(`unknown argument ${arg}: node src/trace/otel-receiver.ts [--port=<n>] [--store=<path>]`);
-    return [match[1], match[2]];
-  }));
-  const port = flags.has("port") ? Number(flags.get("port")) : DEFAULT_PORT;
-  if (!Number.isInteger(port) || port < 0 || port > 65_535) throw new Error(`--port=${flags.get("port")} is not a port`);
-  return { port, store: flags.get("store") ?? defaultStore() };
+/**
+ * The `api_request` events of one OTLP/JSON logs export (`ExportLogsServiceRequest`). Every other event Claude Code exports (a hook, a plugin, a prompt) is not this store's and is skipped.
+ * @throws {TypeError} when the body is not an OTLP logs export at all
+ */
+export function eventsOfOtlpLogs(payload: any): { events: OtelEvent[]; rejected: string[]; } {
+  if (payload === null || typeof payload !== "object" || !Array.isArray(payload.resourceLogs)) throw new TypeError("not an OTLP logs export: no resourceLogs array");
+  const events: OtelEvent[] = [];
+  const rejected: string[] = [];
+  for (const resourceLog of payload.resourceLogs) {
+    const resource = attributesOf(resourceLog?.resource?.attributes);
+    const records = (resourceLog?.scopeLogs ?? []).flatMap((scope: any) => scope?.logRecords ?? []);
+    for (const record of records.filter((one: any) => one?.body?.stringValue === API_REQUEST)) {
+      const made = eventOf(record, resource);
+      if ("event" in made) events.push(made.event);
+      else rejected.push(made.rejected);
+    }
+  }
+  return { events, rejected };
 }
 
-async function main() {
-  const { port, store } = parseArgs(process.argv.slice(2));
-  const server = await createReceiver({ storePath: store });
-  server.listen(port, LOOPBACK, () => process.stdout.write(`otel-receiver: listening on http://${LOOPBACK}:${port}/v1/logs, appending to ${store}\n`));
+/**
+ * One `api_request` log record as a store event, or the reason it cannot be one. The record's own attributes win over the resource's (the exporter writes `org.role` on both).
+ */
+function eventOf(record: any, resource: Record<string, any>): { event: OtelEvent; } | { rejected: string; } {
+  const attributes = { ...resource, ...attributesOf(record.attributes) };
+  const requestId = textOrNull(attributes.request_id);
+  if (requestId === null) return { rejected: "api_request with no request_id" };
+  const at = timeOf(record, attributes);
+  if (at === null) return { rejected: `api_request ${requestId} with no time` };
+  const role = textOrNull(attributes["org.role"]) ?? UNATTRIBUTED;
+  return { event: {
+    id: `otel:${requestId}`, kind: "api_request", source: "otel", at, session: role, role, pane: textOrNull(attributes["org.pane"]),
+    row: null, pr: null, repo: null, cause: null, causeKey: null, wakeId: null,
+    requestId, promptId: textOrNull(attributes["prompt.id"]), sessionId: textOrNull(attributes["session.id"]), model: textOrNull(attributes.model),
+    usage: { input: numberOrNull(attributes.input_tokens), output: numberOrNull(attributes.output_tokens), cacheRead: numberOrNull(attributes.cache_read_tokens), cacheCreation: numberOrNull(attributes.cache_creation_tokens) },
+    clientCostUsd: numberOrNull(attributes.cost_usd), durationMs: numberOrNull(attributes.duration_ms), effort: textOrNull(attributes.effort),
+    querySource: textOrNull(attributes.query_source),
+  } };
+}
+
+/** @param record one OTLP log record @returns epoch ms */
+function timeOf(record: any, attributes: Record<string, any>): number | null {
+  const stamped = Date.parse(attributes["event.timestamp"] ?? "");
+  if (Number.isFinite(stamped)) return stamped;
+  return /^\d+$/.test(String(record?.timeUnixNano ?? "")) ? Number(BigInt(record.timeUnixNano) / NANOS_PER_MS) : null;
+}
+
+/**
+ * The ids of the `source: "otel"` lines already in a store file: a stream, not a parse of the file. A missing file holds none.
+ */
+export async function loadSeenIds(path: string): Promise<Set<string>> {
+  const seen = new Set<string>();
+  if (!existsSync(path)) return seen;
+  for await (const line of createInterface({ input: createReadStream(path, "utf8"), crlfDelay: Infinity })) {
+    if (line.includes('"source":"otel"')) seen.add(JSON.parse(line).id);
+  }
+  return seen;
+}
+
+async function bodyOf(request: IncomingMessage, limit: number): Promise<string> {
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of request) {
+    size += chunk.length;
+    if (size > limit) throw new Refusal(HTTP.tooLarge, `body over ${limit} bytes`);
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks).toString("utf8");
+}
+
+function checkRequest(request: IncomingMessage) {
+  if (request.url !== "/v1/logs") throw new Refusal(HTTP.notFound, "only POST /v1/logs is received (set OTEL_METRICS_EXPORTER=none)");
+  if (request.method !== "POST") throw new Refusal(HTTP.methodNotAllowed, "POST only");
+  const type = String(request.headers["content-type"] ?? "");
+  if (!/^application\/json\b/i.test(type)) throw new Refusal(HTTP.unsupported, `content-type "${type}" is not application/json: set OTEL_EXPORTER_OTLP_PROTOCOL=http/json`);
+  const encoding = String(request.headers["content-encoding"] ?? "identity");
+  if (encoding !== "identity") throw new Refusal(HTTP.unsupported, `content-encoding "${encoding}" is not read: send the body uncompressed`);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) await main();

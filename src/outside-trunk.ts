@@ -65,72 +65,25 @@ export type OutsideTrunkDeps = {
   say: (line: string) => void;
 };
 
-/** Whether the flag is on. Anything but the boolean `true` is off. */
-export function outsideTrunkOn(switches: Readonly<Record<string, boolean | undefined>>): boolean {
-  return switches[OUTSIDE_TRUNK_SWITCH] === true;
-}
-
-/** How far back the sweep and the commit list look: since the last run, with ten minutes over, bounded both ways. No last run is the default. */
-export function windowMinutes(lastAt: number | null, now: number): number {
-  if (lastAt === null || lastAt > now) return DEFAULT_WINDOW_MINUTES;
-  return Math.min(MAX_WINDOW_MINUTES, Math.max(MIN_WINDOW_MINUTES, Math.ceil((now - lastAt) / 60_000) + 10));
-}
-
 /** The commit checks, in the order the job runs them: the revert guard first (pure git), then whether the pull request that produced the commit was tested. */
 export const commitChecks = (sha: string): Check[] => [
   { name: `trunk-revert-guard ${sha.slice(0, 10)}`, script: "trunk-revert-guard.ts", args: [`--merge=${sha}`] },
   { name: `workflow:liveness ${sha.slice(0, 10)}`, script: "workflow-run-liveness.ts", args: [`--sha=${sha}`] },
 ];
 
-/**
- * One run of the home. Never throws for a check that fails: each outcome is returned and said, and a commit is marked answered only when every one of its checks gave a verdict.
- * @returns what ran, or why nothing did
- */
-export function outsideTrunk(deps: OutsideTrunkDeps): OutsideTrunkResult {
-  if (!outsideTrunkOn(deps.switches)) return { ran: false, why: "off" };
-  const state = deps.readState();
-  const isPaced = deps.force !== true && state !== null && deps.now - state.at >= 0 && deps.now - state.at < INTERVAL_MS;
-  if (isPaced) return { ran: false, why: "paced" };
-  const window = windowMinutes(state?.at ?? null, deps.now);
-  const commits = deps.commits(window);
-  if (commits === null) {
-    deps.say(`outside-trunk: the commits of the last ${window}m could not be read, so nothing ran and nothing was marked answered`);
-    return { ran: false, why: "commits-unreadable" };
-  }
-  // The commits owed from earlier runs come first and are asked whether or not the window still reaches them: `at` moves on every run, so a commit left out of `checked` would
-  // otherwise fall out of `git log --since` and never be asked again.
-  const checked: Record<string, true> = {};
-  for (const sha of commits) if (state?.checked[sha] === true) checked[sha] = true;
-  const everyone = [...new Set([...(state?.owed ?? []), ...commits])];
-  const owed = everyone.filter((sha) => checked[sha] !== true);
-  const asked = owed.slice(0, MAX_SHAS_PER_RUN);
-  const outcomes: Outcome[] = [];
-  const note = (outcome: Outcome): Outcome => { deps.say(`outside-trunk: ${outcome.line}`); outcomes.push(outcome); return outcome; };
-  note(deps.run({ name: "close-rows-sweep", script: "close-rows-sweep.ts", args: [`--window=${window}`] }));
-  for (const sha of asked) {
-    const answered = commitChecks(sha).map((check) => note(deps.run(check)));
-    if (answered.every((o) => o.code === 0 || o.code === 1)) checked[sha] = true;
-  }
-  // NONE IS DROPPED: a commit stays owed until a verdict answers it. The ones asked and not answered go to the back, so a commit that cannot be asked does not take the slots of the
-  // ones behind it run after run.
-  const kept = [...owed.slice(asked.length), ...asked.filter((sha) => checked[sha] !== true)];
-  note(deps.run({ name: "board:liveness", script: "board-schedule-liveness.ts", args: ["--post"] }));
-  deps.writeState({ at: deps.now, checked, owed: kept });
-  return { ran: true, outcomes, skipped: owed.length - asked.length };
-}
-
-/** The process exit for a run: 0 when every check passed, 1 when one gave a refusing verdict or could not close, 2 when one could not ask. A run that did not happen is 0. */
-export function exitCodeOf(result: OutsideTrunkResult): number {
-  if (!result.ran) return 0;
-  const codes = result.outcomes.map((o) => o.code);
-  if (codes.some((code) => code === null || code === CANNOT_ASK)) return CANNOT_ASK;
-  return codes.some((code) => code !== 0) ? 1 : 0;
-}
-
 const here = (script: string): string => fileURLToPath(new URL(`./${script}`, import.meta.url));
 
 /** The first line a child printed, stderr before stdout (a refusal is on stderr), so the line says the verdict and the log keeps the rest. */
 const firstLine = (text: string): string => text.split("\n").map((line) => line.trim()).find((line) => line !== "") ?? "";
+
+/** The host gate's call: paced, never throws (a tick that failed here would hold every other order), and silent when the flag is off. */
+export function outsideTrunkOnHost(switches: Readonly<Record<string, boolean | undefined>>): void {
+  try {
+    if (outsideTrunkOn(switches)) outsideTrunk(liveDeps({ switches }));
+  } catch (err) {
+    printDiagnostic(`agent-org: outside-trunk: not run (${firstLine(String(err))})`);
+  }
+}
 
 /** The live reads: the project's checkout, its repository from the home declaration, and the state file beside the wake ledger. */
 export function liveDeps(over: Partial<Pick<OutsideTrunkDeps, "switches" | "force" | "say">> = {}): OutsideTrunkDeps {
@@ -187,13 +140,52 @@ export function liveDeps(over: Partial<Pick<OutsideTrunkDeps, "switches" | "forc
   };
 }
 
-/** The host gate's call: paced, never throws (a tick that failed here would hold every other order), and silent when the flag is off. */
-export function outsideTrunkOnHost(switches: Readonly<Record<string, boolean | undefined>>): void {
-  try {
-    if (outsideTrunkOn(switches)) outsideTrunk(liveDeps({ switches }));
-  } catch (err) {
-    printDiagnostic(`agent-org: outside-trunk: not run (${firstLine(String(err))})`);
+/** Whether the flag is on. Anything but the boolean `true` is off. */
+export function outsideTrunkOn(switches: Readonly<Record<string, boolean | undefined>>): boolean {
+  return switches[OUTSIDE_TRUNK_SWITCH] === true;
+}
+
+/**
+ * One run of the home. Never throws for a check that fails: each outcome is returned and said, and a commit is marked answered only when every one of its checks gave a verdict.
+ * @returns what ran, or why nothing did
+ */
+export function outsideTrunk(deps: OutsideTrunkDeps): OutsideTrunkResult {
+  if (!outsideTrunkOn(deps.switches)) return { ran: false, why: "off" };
+  const state = deps.readState();
+  const isPaced = deps.force !== true && state !== null && deps.now - state.at >= 0 && deps.now - state.at < INTERVAL_MS;
+  if (isPaced) return { ran: false, why: "paced" };
+  const window = windowMinutes(state?.at ?? null, deps.now);
+  const commits = deps.commits(window);
+  if (commits === null) {
+    deps.say(`outside-trunk: the commits of the last ${window}m could not be read, so nothing ran and nothing was marked answered`);
+    return { ran: false, why: "commits-unreadable" };
   }
+  // The commits owed from earlier runs come first and are asked whether or not the window still reaches them: `at` moves on every run, so a commit left out of `checked` would
+  // otherwise fall out of `git log --since` and never be asked again.
+  const checked: Record<string, true> = {};
+  for (const sha of commits) if (state?.checked[sha] === true) checked[sha] = true;
+  const everyone = [...new Set([...(state?.owed ?? []), ...commits])];
+  const owed = everyone.filter((sha) => checked[sha] !== true);
+  const asked = owed.slice(0, MAX_SHAS_PER_RUN);
+  const outcomes: Outcome[] = [];
+  const note = (outcome: Outcome): Outcome => { deps.say(`outside-trunk: ${outcome.line}`); outcomes.push(outcome); return outcome; };
+  note(deps.run({ name: "close-rows-sweep", script: "close-rows-sweep.ts", args: [`--window=${window}`] }));
+  for (const sha of asked) {
+    const answered = commitChecks(sha).map((check) => note(deps.run(check)));
+    if (answered.every((o) => o.code === 0 || o.code === 1)) checked[sha] = true;
+  }
+  // NONE IS DROPPED: a commit stays owed until a verdict answers it. The ones asked and not answered go to the back, so a commit that cannot be asked does not take the slots of the
+  // ones behind it run after run.
+  const kept = [...owed.slice(asked.length), ...asked.filter((sha) => checked[sha] !== true)];
+  note(deps.run({ name: "board:liveness", script: "board-schedule-liveness.ts", args: ["--post"] }));
+  deps.writeState({ at: deps.now, checked, owed: kept });
+  return { ran: true, outcomes, skipped: owed.length - asked.length };
+}
+
+/** How far back the sweep and the commit list look: since the last run, with ten minutes over, bounded both ways. No last run is the default. */
+export function windowMinutes(lastAt: number | null, now: number): number {
+  if (lastAt === null || lastAt > now) return DEFAULT_WINDOW_MINUTES;
+  return Math.min(MAX_WINDOW_MINUTES, Math.max(MIN_WINDOW_MINUTES, Math.ceil((now - lastAt) / 60_000) + 10));
 }
 
 function main(): void {
@@ -202,6 +194,14 @@ function main(): void {
   const result = outsideTrunk(deps);
   if (!result.ran) console.log(`outside-trunk: nothing ran (${result.why}${result.why === "off" ? `: ${OUTSIDE_TRUNK_SWITCH} is not true in ${decisionSwitchesPath(HOME_CHECKOUT)}` : ""})`);
   process.exit(exitCodeOf(result));
+}
+
+/** The process exit for a run: 0 when every check passed, 1 when one gave a refusing verdict or could not close, 2 when one could not ask. A run that did not happen is 0. */
+export function exitCodeOf(result: OutsideTrunkResult): number {
+  if (!result.ran) return 0;
+  const codes = result.outcomes.map((o) => o.code);
+  if (codes.some((code) => code === null || code === CANNOT_ASK)) return CANNOT_ASK;
+  return codes.some((code) => code !== 0) ? 1 : 0;
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ? realpathSync(process.argv[1]) : "").href) main();

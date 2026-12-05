@@ -11,22 +11,6 @@ export type Stop = Readonly<{ name: string; ringed: boolean }>;
 const MAX_TABS = 800;
 
 /**
- * Puts the focus before the first element, as a page just opened has it. A browser tabs on from the last place a person pressed or focused, even once that element is blurred, and focusing the page
- * itself is what sends the next Tab to the first element.
- */
-export async function fromTop(page: Page, within = "body"): Promise<void> {
-  await page.evaluate((scope) => {
-    (document.activeElement as HTMLElement | null)?.blur();
-    const start = (document.querySelector(scope) ?? document.body) as HTMLElement;
-    const had = start.getAttribute("tabindex");
-    start.setAttribute("tabindex", "-1");
-    start.focus();
-    if (had === null) start.removeAttribute("tabindex");
-    window.scrollTo(0, 0);
-  }, within);
-}
-
-/**
  * Presses Tab from the top until the focus comes round, and returns each stop in order. Every element it stops on is marked, for `unreached`. `within` is where the walk starts and ends: a dialog,
  * which takes the focus when it opens, is walked from itself and not from the page behind it.
  */
@@ -53,6 +37,22 @@ export async function tabThrough(page: Page, within = "body"): Promise<Stop[]> {
     stops.push(stop);
   }
   throw new Error(`the focus never came round in ${MAX_TABS} Tabs: ${stops.slice(-3).map(({ name }) => name).join(" | ")}`);
+}
+
+/**
+ * Puts the focus before the first element, as a page just opened has it. A browser tabs on from the last place a person pressed or focused, even once that element is blurred, and focusing the page
+ * itself is what sends the next Tab to the first element.
+ */
+export async function fromTop(page: Page, within = "body"): Promise<void> {
+  await page.evaluate((scope) => {
+    (document.activeElement as HTMLElement | null)?.blur();
+    const start = (document.querySelector(scope) ?? document.body) as HTMLElement;
+    const had = start.getAttribute("tabindex");
+    start.setAttribute("tabindex", "-1");
+    start.focus();
+    if (had === null) start.removeAttribute("tabindex");
+    window.scrollTo(0, 0);
+  }, within);
 }
 
 /** The controls inside `scope` (a selector; the whole page by default) that the walk never stopped on, by name. */

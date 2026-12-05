@@ -27,52 +27,6 @@ const OFFLINE: UiSource = { releases: () => null, exec: () => { throw new Error(
 export const NOW = Date.parse("2026-10-21T10:00:00.000Z");
 export const HOUR = 3600e3;
 
-/** A remote repository that cuts releases: each `release` commits `src/bin.ts`, a `package.json` that declares a dependency, and the changelog, and tags it. */
-export function releaseRemote() {
-  const root = tmpDir("update-");
-  const work = join(root, "remote");
-  mkdirSync(work);
-  const git = gitIn(work);
-  git(["init", "--quiet", "--initial-branch=main"]);
-  git(["config", "gc.auto", "0"]);
-  let changelog = "# agent-org\n";
-  const commit = (message: string) => {
-    git(["add", "-A"]);
-    git(["-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", "commit", "--quiet", "-m", message]);
-  };
-  /** Cut `version`: a summary starting `Breaking: ` marks it breaking, `shipsUiBuild` declares that CI attaches a UI build to its Release (A11-191), and `files` are the other files it ships, by path (A11-354: the host's units). */
-  const release = (version: string, summary = "a fix", { shipsUiBuild = false, files = {} }: { shipsUiBuild?: boolean; files?: Readonly<Record<string, string>> } = {}) => {
-    mkdirSync(join(work, "src"), { recursive: true });
-    for (const [path, text] of Object.entries(files)) {
-      mkdirSync(dirname(join(work, path)), { recursive: true });
-      writeFileSync(join(work, path), text);
-    }
-    writeFileSync(join(work, "src", "bin.ts"), `// agent-org ${version}\n`);
-    writeFileSync(join(work, "package.json"), `${JSON.stringify({ name: "agent-org", version, dependencies: { "left-pad": "1.0.0" }, ...(shipsUiBuild ? { agentOrg: { shipsUiBuild: true } } : {}) })}\n`);
-    changelog = changelog.replace("# agent-org\n", `# agent-org\n\n## ${version}\n\n### Minor Changes\n\n- 1a2b3c4: ${summary}\n`);
-    writeFileSync(join(work, "CHANGELOG.md"), changelog);
-    commit(`v${version}`);
-    git(["tag", `v${version}`]);
-  };
-  const onMain = (label: string) => {
-    writeFileSync(join(work, "src", "main.txt"), `${label}\n`);
-    commit(label);
-  };
-  return { root, work, release, onMain };
-}
-
-/** The services as a machine has them: units on disk (a map), `systemctl` recorded, and a state for each service. */
-export function stubServices(home: string, states: Partial<Record<ServiceName, ServiceState>> = {}, platform: "linux" | "darwin" = "linux") {
-  const files = new Map<string, string>([[join(home, ".agent-org", "host.json"), "{}"], ["/opt/bin/herdr", ""]]);
-  const calls: string[] = [];
-  const services: ServiceDeps = {
-    platform, env: { PATH: "/opt/bin:/usr/bin" }, home, uid: 1000, node: "/opt/node/bin/node", toolRoot: "/unset", commands: COMMANDS, user: "alice",
-    exists: (path) => files.has(path), read: (path) => files.get(path) ?? null, write: (path, text) => { files.set(path, text); },
-    run: (file, args): RunResult => { calls.push([file, ...args].join(" ")); return { status: 0, stdout: "", stderr: "" }; },
-  };
-  return { services, files, calls, states };
-}
-
 /** Everything `update` is given, real where it touches files and git, with the machine-wide parts stubbed. */
 export function updateFixture(options: { states?: Partial<Record<ServiceName, ServiceState>>; live?: number | null; inUse?: readonly string[] | null; platform?: "linux" | "darwin" } = {}) {
   const remote = releaseRemote();
@@ -134,4 +88,50 @@ export function updateFixture(options: { states?: Partial<Record<ServiceName, Se
   /** Pretend the code now runs from a version folder, as the instance restarted on `current` does. */
   const runFromVersion = (name: string) => { state.root = join(tool, "versions", name); };
   return { ...remote, ...stub, home, tool, checkout, deps, restarted, said, errors, statuses, installs, state, drainFile, hostPath, binDir, env, runFromVersion, fetchUiFrom, mainName: () => mainVersionName(git), versionOf: toolVersionAt, versionNameOf };
+}
+
+/** The services as a machine has them: units on disk (a map), `systemctl` recorded, and a state for each service. */
+export function stubServices(home: string, states: Partial<Record<ServiceName, ServiceState>> = {}, platform: "linux" | "darwin" = "linux") {
+  const files = new Map<string, string>([[join(home, ".agent-org", "host.json"), "{}"], ["/opt/bin/herdr", ""]]);
+  const calls: string[] = [];
+  const services: ServiceDeps = {
+    platform, env: { PATH: "/opt/bin:/usr/bin" }, home, uid: 1000, node: "/opt/node/bin/node", toolRoot: "/unset", commands: COMMANDS, user: "alice",
+    exists: (path) => files.has(path), read: (path) => files.get(path) ?? null, write: (path, text) => { files.set(path, text); },
+    run: (file, args): RunResult => { calls.push([file, ...args].join(" ")); return { status: 0, stdout: "", stderr: "" }; },
+  };
+  return { services, files, calls, states };
+}
+
+/** A remote repository that cuts releases: each `release` commits `src/bin.ts`, a `package.json` that declares a dependency, and the changelog, and tags it. */
+export function releaseRemote() {
+  const root = tmpDir("update-");
+  const work = join(root, "remote");
+  mkdirSync(work);
+  const git = gitIn(work);
+  git(["init", "--quiet", "--initial-branch=main"]);
+  git(["config", "gc.auto", "0"]);
+  let changelog = "# agent-org\n";
+  const commit = (message: string) => {
+    git(["add", "-A"]);
+    git(["-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", "commit", "--quiet", "-m", message]);
+  };
+  /** Cut `version`: a summary starting `Breaking: ` marks it breaking, `shipsUiBuild` declares that CI attaches a UI build to its Release (A11-191), and `files` are the other files it ships, by path (A11-354: the host's units). */
+  const release = (version: string, summary = "a fix", { shipsUiBuild = false, files = {} }: { shipsUiBuild?: boolean; files?: Readonly<Record<string, string>> } = {}) => {
+    mkdirSync(join(work, "src"), { recursive: true });
+    for (const [path, text] of Object.entries(files)) {
+      mkdirSync(dirname(join(work, path)), { recursive: true });
+      writeFileSync(join(work, path), text);
+    }
+    writeFileSync(join(work, "src", "bin.ts"), `// agent-org ${version}\n`);
+    writeFileSync(join(work, "package.json"), `${JSON.stringify({ name: "agent-org", version, dependencies: { "left-pad": "1.0.0" }, ...(shipsUiBuild ? { agentOrg: { shipsUiBuild: true } } : {}) })}\n`);
+    changelog = changelog.replace("# agent-org\n", `# agent-org\n\n## ${version}\n\n### Minor Changes\n\n- 1a2b3c4: ${summary}\n`);
+    writeFileSync(join(work, "CHANGELOG.md"), changelog);
+    commit(`v${version}`);
+    git(["tag", `v${version}`]);
+  };
+  const onMain = (label: string) => {
+    writeFileSync(join(work, "src", "main.txt"), `${label}\n`);
+    commit(label);
+  };
+  return { root, work, release, onMain };
 }

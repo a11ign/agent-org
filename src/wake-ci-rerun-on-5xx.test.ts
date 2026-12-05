@@ -39,6 +39,21 @@ const RERUN_CALL = `run rerun 555 --failed -R ${REPO}`;
 type Check = { name: string; conclusion: string; details_url: string };
 const check = (name: string, run: number, job: number, conclusion = "failure"): Check => ({ name, conclusion, details_url: `https://github.com/${REPO}/actions/runs/${run}/job/${job}` });
 
+const ledgerIn = (dir: string) => join(dir, "ledger");
+const freshDir = (name: string) => {
+  const dir = join(SCRATCH, name);
+  mkdirSync(dir, { recursive: true });
+  return dir;
+};
+const rerunFileIn = (dir: string) => join(dir, CI_RERUN_LEDGER_FILE);
+/** A classifier that must not be reached (a rerun asks no provider) or, with `reached`, one that says so and answers the rule's own class. */
+const classifier = (reached: string[] = []) => (failure: CiFailure) => {
+  reached.push("classify");
+  return Promise.resolve({ klass: "own-defect", route: "owner", via: "none", fellBack: false } as never);
+};
+const tick = (world: ReturnType<typeof host>, dir: string, enabled: boolean, reached: string[] = []) =>
+  withCiFailureClass([ORDER], { host: {}, ledgerPath: ledgerIn(dir), gh: world.gh, now: NOW, classify: classifier(reached) as never, rerunFlags: { enabled } });
+
 /** A fake `gh`: answers by the first key its arguments contain, records every call, and throws what `refuse` says for a call it contains. */
 function host({ log = LOG_5XX, attempt = 1, checks = [check("ts", 555, 666)], refuse }: { log?: string; attempt?: number; checks?: Check[]; refuse?: string } = {}) {
   const asked: string[] = [];
@@ -61,21 +76,6 @@ function host({ log = LOG_5XX, attempt = 1, checks = [check("ts", 555, 666)], re
   };
   return { gh, asked };
 }
-
-const ledgerIn = (dir: string) => join(dir, "ledger");
-const freshDir = (name: string) => {
-  const dir = join(SCRATCH, name);
-  mkdirSync(dir, { recursive: true });
-  return dir;
-};
-const rerunFileIn = (dir: string) => join(dir, CI_RERUN_LEDGER_FILE);
-/** A classifier that must not be reached (a rerun asks no provider) or, with `reached`, one that says so and answers the rule's own class. */
-const classifier = (reached: string[] = []) => (failure: CiFailure) => {
-  reached.push("classify");
-  return Promise.resolve({ klass: "own-defect", route: "owner", via: "none", fellBack: false } as never);
-};
-const tick = (world: ReturnType<typeof host>, dir: string, enabled: boolean, reached: string[] = []) =>
-  withCiFailureClass([ORDER], { host: {}, ledgerPath: ledgerIn(dir), gh: world.gh, now: NOW, classify: classifier(reached) as never, rerunFlags: { enabled } });
 
 test("ON: a red whose last error is a GitHub 5xx is rerun once through the port, recorded on one ledger line, and the order says change nothing", async () => {
   const dir = freshDir("on");

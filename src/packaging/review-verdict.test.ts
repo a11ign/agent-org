@@ -177,7 +177,7 @@ test("#1324: the FIRST `, by <name>:` is the author when the opener line quotes 
     "the second `, by <name>:` belongs to the verdict this one supersedes");
 });
 
-// --- #3030: A VERDICT LIVES IN A REVIEW BODY AS WELL AS A COMMENT -------------------------------------
+// --- #3030: A VERDICT LIVES IN A REVIEW BODY AS WELL AS A COMMENT
 //
 // The door posts the whole verdict as the review and no comment. `verdictAmong` used to read `pr.comments` alone, so a
 // PR carrying its verdict in the review read as ABSENT and the gate re-summoned a reviewer who had answered.
@@ -258,7 +258,7 @@ test("#3030: a review with no body (a bare approval) is not a verdict, and a PR 
   "a pull request read without `reviews` keeps working off its comments");
 });
 
-// --- agent-org#586: A DISMISSED REVIEW IS A VERDICT SOMEBODY RULED OUT ---------------------------------
+// --- agent-org#586: A DISMISSED REVIEW IS A VERDICT SOMEBODY RULED OUT
 //
 // agent-org#579's only review ("not convinced" at its head) was ruled wrong and dismissed, and the gate kept reading it as the
 // standing verdict, so `settledVerdictOrder` kept sending the author `verdict-not-convinced` for rework that was not owed.
@@ -299,7 +299,7 @@ test("agent-org#586: a dismissed review does not hide a verdict comment, and the
   assert.equal(found.examined, 1, "only the comment was read");
 });
 
-// --- agent-org#1381: A REPLY THAT QUOTES A REFUSAL IS NOT THE REFUSAL ----------------------------------------
+// --- agent-org#1381: A REPLY THAT QUOTES A REFUSAL IS NOT THE REFUSAL
 //
 // On agent-org#1352 the PR author's reply ("Reply to the NOT CONVINCED review at `c84ce2fc`: ...") was read as the verdict at
 // the head, so the gate ordered `verdict-not-convinced` six times and never summoned a reviewer.

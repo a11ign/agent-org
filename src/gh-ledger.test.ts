@@ -68,7 +68,7 @@ const inOneHour = () => Math.floor(Date.now() / 1000) + 1800;
 // name (the unit's `--import` preload is taken out before the 160-character cut), and the hourly rollup carries that script, so `--per-hour --top` can say
 // which caller spent an hour the raw ledger no longer holds.
 
-// ---- 1. a refused write is queued, not failed -----------------------------------------------------------------------------
+// ---- 1. a refused write is queued, not failed
 
 test("#4898: a primary rate-limit refusal of a WRITE exits 75, says QUEUED, keeps the refusal text, and holds the call whole", () => {
   const reset = inOneHour();
@@ -189,7 +189,7 @@ test("#4898: a queue that cannot be written, `A11Y_GH_QUEUE=off` and the gate's 
   }
 });
 
-// ---- 2. the gate's retry after the reset completes it ------------------------------------------------------------------------
+// ---- 2. the gate's retry after the reset completes it
 
 const entryIn = (dir: string, over: Partial<QueuedCall> & { id: string }): QueuedCall => {
   mkdirSync(dir, { recursive: true });
@@ -321,7 +321,7 @@ test("#4898 END TO END: a refused `gh` write is queued by the wrapper, the gate'
   assert.equal(ghQueueTick({ home, nowMs: (reset + 600) * 1000 }).length, 0, "and it is made once");
 });
 
-// ---- 3. the 70% alarm ---------------------------------------------------------------------------------------------------------
+// ---- 3. the 70% alarm
 
 const NOW = Date.parse("2026-10-10T22:00:00Z");
 const ledgerLine = (minutesAgo: number, over: Partial<{ account: string; resource: string; cost: number | ""; status: number; command: string; caller: string }> = {}) => {
@@ -392,7 +392,7 @@ function appendLine(path: string, _line: string, at: number) {
   writeFileSync(path, `${existing}${[time, "a11ign-ai-workers", "graphql", 3600, 0, "pr list", "w1", "node /x/src/work-gate.ts", "-"].join("\t")}\n`);
 }
 
-// ---- 4. (#4148 residual) the ledger names WHO spent the pool, and the hourly rollup keeps the name --------------------------------------
+// ---- 4. (#4148 residual) the ledger names WHO spent the pool, and the hourly rollup keeps the name
 
 const LEDGER_CLI = fileURLToPath(new URL("./gh-ledger.ts", import.meta.url));
 const ACCOUNT = "a11ign-ai-workers";
@@ -559,7 +559,7 @@ test("#4148 residual: renderByRead prints the header with the window and the sco
   assert.equal(renderByRead(readGroups([]), { account: ACCOUNT }), `gh ledger: no reads recorded, account ${ACCOUNT}; 0 calls the cache did not look at\n`);
 });
 
-// ---- (a11ign#4777) the app-token mint, run through the wrapper -------------------------------------------------------------------------
+// ---- (a11ign#4777) the app-token mint, run through the wrapper
 // The wrapper is rendered with a `managers` App declared, and the minter is a stub the test writes; `gh-real` prints the `GH_TOKEN` it was
 // handed, so the test sees which token the call went out on, and the incident line is read back from the ledger.
 const APP_WRAPPER = (() => {
@@ -654,7 +654,7 @@ test("#1482: another window's BASELINE between a counter-less line and the next 
   assert.deepEqual(settled.map((e) => e.settled), [undefined, "shared", undefined, "shared", "read"]);
 });
 
-// ---- agent-org#1618: a ledger line names the read -------------------------------------------------------------------------------------------------------------------------------
+// ---- agent-org#1618: a ledger line names the read
 
 const ISSUE_CLOSERS = '{ repository(owner: "a11ign", name: "agent-org") { issue(number: 7) { closedByPullRequestsReferences(first: 20) { nodes { number state mergedAt } } } } }';
 const commandsOf = (ledger: string) => parseLedger(readFileSync(ledger, "utf8")).map((e) => e.command);

@@ -36,6 +36,12 @@ const LEAD_2 = [toolResult("2026-10-04T10:31:00.000Z"), block("2026-10-04T10:31:
 const LEAD_3 = [wake("2026-10-04T10:40:00.000Z", "orchestrator"), block("2026-10-04T10:40:12.000Z", "msg_d")];
 const WORKER = [wake("2026-10-04T10:00:00.000Z", "worker-9001", "row 9001 has been claimed for you."), block("2026-10-04T10:00:04.000Z", "msg_w", 20)];
 
+/** A world whose transcripts are written, in the order given, before the first run. */
+function worldWith(files: Record<string, any[]>) {
+  const w = world();
+  for (const [name, lines] of Object.entries(files)) w.write(name, lines);
+  return w;
+}
 /** A scratch world: a projects directory, a store and (beside it) a state, all under one temporary directory. */
 function world() {
   const dir = tmpDir("ingest-state-");
@@ -47,12 +53,6 @@ function world() {
   const append = (name: any, lines: any[]) => appendFileSync(file(name), `${lines.join("\n")}\n`);
   const run = (now = NOW, ledger = LEDGER) => ingestTranscripts({ root, since: 0, ledger, rowRepo: ROW_REPO, storePath, now }).report;
   return { dir, root, storePath, file, write, append, run, statePath: stateFileFor(storePath), stored: () => readStore(storePath) };
-}
-/** A world whose transcripts are written, in the order given, before the first run. */
-function worldWith(files: Record<string, any[]>) {
-  const w = world();
-  for (const [name, lines] of Object.entries(files)) w.write(name, lines);
-  return w;
 }
 const byId = (events: TraceEvent[]) => [...events].sort((a, b) => a.id.localeCompare(b.id));
 const size = (lines: any[]) => Buffer.byteLength(`${lines.join("\n")}\n`);

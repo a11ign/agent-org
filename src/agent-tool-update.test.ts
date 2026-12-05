@@ -22,6 +22,7 @@ const TRUST = "Do you trust the files in this folder?\n\n  1. Yes, proceed\n  2.
 
 type Log = { moves: string[], reverts: string[], smokes: SmokeKind[], recorded: FailureEvent[][], sleeps: number[] };
 
+const run = (h: ReturnType<typeof host>, options: Options = {}) => updateAgentTools(h.deps, options);
 /**
  * A host in which `installed` is a mutable record the fake installer and the fake revert write, so a read-back reads what the calls did. `behaviour` overrides each road.
  * `working` is a list per call (the last one repeats), so a seat can finish between two polls.
@@ -67,7 +68,6 @@ function host({ start = OLD, target = NEW, working = [[]], screens = {}, moveBeh
   };
   return { deps, versions, log };
 }
-const run = (h: ReturnType<typeof host>, options: Options = {}) => updateAgentTools(h.deps, options);
 // The dialog drill: the reviewer's smoke start shows a trust prompt, so the move is reverted. The cases differ only in how the revert behaves.
 function dialogRevert(revertBehaviour: Partial<Record<Tool, "throws" | "no-effect">> = {}) {
   const h = host({ screens: { reviewer: { opened: true, started: true, pane: TRUST } }, revertBehaviour });

@@ -18,6 +18,20 @@ const PARENT = { key: "NBF-0", description: "Epic: every child of this epic land
 const ON = { autoAnswer: true };
 const SURE = JSON.stringify({ answer: "agent-org", confidence: 0.97, sources: ["the parent ticket NBF-0"] });
 
+/** A run of NBF-1, with `reply` as the model's, that ends on `outcome` and is let settle. */
+async function asking(reply: string | Error, { tickets = ON as Readonly<Record<string, unknown>>, outcome = ASKED as Record<string, unknown>, beforeSettle = (_made: ReturnType<typeof answerFixture>) => {} } = {}) {
+  const model = answering(reply);
+  const made = answerFixture({ parent: PARENT, tickets, answerer: model.answerer });
+  await made.endsOn(outcome, () => beforeSettle(made));
+  await settled();
+  return { ...made, ...model };
+}
+
+/** Let the answer the pool started in the background settle. */
+async function settled(): Promise<void> {
+  for (let turn = 0; turn < 20; turn++) await new Promise((resolve) => setImmediate(resolve));
+}
+
 /** An answerer that answers `reply` and records each prompt and model it was asked with. */
 function answering(reply: string | Error) {
   const asked: { prompt: string; model: string }[] = [];
@@ -27,20 +41,6 @@ function answering(reply: string | Error) {
     return reply;
   };
   return { asked, answerer };
-}
-
-/** Let the answer the pool started in the background settle. */
-async function settled(): Promise<void> {
-  for (let turn = 0; turn < 20; turn++) await new Promise((resolve) => setImmediate(resolve));
-}
-
-/** A run of NBF-1, with `reply` as the model's, that ends on `outcome` and is let settle. */
-async function asking(reply: string | Error, { tickets = ON as Readonly<Record<string, unknown>>, outcome = ASKED as Record<string, unknown>, beforeSettle = (_made: ReturnType<typeof answerFixture>) => {} } = {}) {
-  const model = answering(reply);
-  const made = answerFixture({ parent: PARENT, tickets, answerer: model.answerer });
-  await made.endsOn(outcome, () => beforeSettle(made));
-  await settled();
-  return { ...made, ...model };
 }
 
 test("A11-438: with the key on, a question the parent ticket settles is answered from it above the threshold, and the run carries on with the parent ticket shown as its source", async () => {

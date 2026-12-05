@@ -54,50 +54,6 @@ const scratch = mkdtempSync(join(tmpdir(), "messaging-walk-"));
 after(() => rmSync(scratch, { recursive: true, force: true }));
 let nextLedger = 0;
 
-/** @param {string} body @returns {any} a row as `gh issue list` returns it, labelled and holding one org brief */
-function row(body: string = BRIEF): any {
-  return { number: ROW, title: "worker-6 is off", url: `https://github.com/${REPO}/issues/${ROW}`, comments: [{ body, createdAt: "2026-10-05T08:00:00Z", authorAssociation: "OWNER" }] };
-}
-
-/** @param {number} id @param {string} data @param {number} messageId a button press under bot message `messageId` */
-function press(id: number, data: string, messageId: number) {
-  return { update_id: id, callback_query: { id: `cbq-${id}`, from: { id: CHAIRMAN.userId }, data, message: { message_id: messageId, chat: { id: CHAIRMAN.chatId, type: "private" } } } };
-}
-
-/** The readers: each fact is what the test says it is NOW, and every other kind of read throws, so a verify that read something it did not name fails loudly. */
-function fixtureReaders() {
-  const facts = { unit: /** @type {string | Error} */ ("active"), up: ["worker-6", "worker-2"] };
-  const refuse = (/** @type {string} */ kind: string) => async () => { throw new Error(`the fixture has no reader for ${kind}`); };
-  return {
-    facts,
-    readers: /** @type {any} */ ({
-      issue: refuse("issue"), pr: refuse("pr"), run: refuse("run"), ready: refuse("ready"), lastMerge: refuse("last-merge"), comment: refuse("comment"), gate: refuse("gate"), release: refuse("release"),
-      async unit() { if (facts.unit instanceof Error) throw facts.unit; return { state: facts.unit }; },
-      async fleet() { return { up: facts.up, down: [], polledAt: Date.parse("2026-10-05T09:55:00Z") }; },
-    }),
-  };
-}
-
-/** The writer: records each write and applies it to the one row. `failOnce` names a write that throws on its next call. */
-function fixtureGithub(/** @type {string} */ body: string) {
-  const labels = ["ready", NEEDS_CHAIRMAN];
-  /** @type {string[]} */
-  const writes: string[] = [];
-  /** @type {Set<string>} */
-  const failOnce: Set<string> = new Set();
-  const attempt = (/** @type {string} */ op: string) => {
-    if (failOnce.delete(op)) throw new Error(`${op} failed (503)`);
-    writes.push(op);
-  };
-  return {
-    labels, writes, failOnce,
-    async readRow() { return { state: "OPEN", labels: [...labels], comments: row(body).comments }; },
-    async comment() { attempt("comment"); },
-    async removeLabel(/** @type {any} */ _row: any, /** @type {string} */ label: string) { attempt("remove-label"); labels.splice(0, labels.length, ...labels.filter((name) => name !== label)); },
-    async addLabel(/** @type {any} */ _row: any, /** @type {string} */ label: string) { attempt("set-answer"); labels.push(label); },
-  };
-}
-
 /**
  * The listener as it stands: a ledger, a provider that records what the chairman would have received, the real inbound, answers and forwarder. The first message is sent by the REAL watcher over a
  * fixture reader, so it is the message the chairman gets. `restart()` is a new process over the same ledger file; `failSendOnce()` makes the provider's next send throw.
@@ -169,6 +125,50 @@ async function harness({ body = BRIEF, readers }: { body?: string; readers?: any
     },
     last: () => /** @type {{ messageRef: string, text: string, actions: any[] | undefined }} */ (sent.at(-1)),
   };
+}
+
+/** @param {string} body @returns {any} a row as `gh issue list` returns it, labelled and holding one org brief */
+function row(body: string = BRIEF): any {
+  return { number: ROW, title: "worker-6 is off", url: `https://github.com/${REPO}/issues/${ROW}`, comments: [{ body, createdAt: "2026-10-05T08:00:00Z", authorAssociation: "OWNER" }] };
+}
+
+/** The writer: records each write and applies it to the one row. `failOnce` names a write that throws on its next call. */
+function fixtureGithub(/** @type {string} */ body: string) {
+  const labels = ["ready", NEEDS_CHAIRMAN];
+  /** @type {string[]} */
+  const writes: string[] = [];
+  /** @type {Set<string>} */
+  const failOnce: Set<string> = new Set();
+  const attempt = (/** @type {string} */ op: string) => {
+    if (failOnce.delete(op)) throw new Error(`${op} failed (503)`);
+    writes.push(op);
+  };
+  return {
+    labels, writes, failOnce,
+    async readRow() { return { state: "OPEN", labels: [...labels], comments: row(body).comments }; },
+    async comment() { attempt("comment"); },
+    async removeLabel(/** @type {any} */ _row: any, /** @type {string} */ label: string) { attempt("remove-label"); labels.splice(0, labels.length, ...labels.filter((name) => name !== label)); },
+    async addLabel(/** @type {any} */ _row: any, /** @type {string} */ label: string) { attempt("set-answer"); labels.push(label); },
+  };
+}
+
+/** The readers: each fact is what the test says it is NOW, and every other kind of read throws, so a verify that read something it did not name fails loudly. */
+function fixtureReaders() {
+  const facts = { unit: /** @type {string | Error} */ ("active"), up: ["worker-6", "worker-2"] };
+  const refuse = (/** @type {string} */ kind: string) => async () => { throw new Error(`the fixture has no reader for ${kind}`); };
+  return {
+    facts,
+    readers: /** @type {any} */ ({
+      issue: refuse("issue"), pr: refuse("pr"), run: refuse("run"), ready: refuse("ready"), lastMerge: refuse("last-merge"), comment: refuse("comment"), gate: refuse("gate"), release: refuse("release"),
+      async unit() { if (facts.unit instanceof Error) throw facts.unit; return { state: facts.unit }; },
+      async fleet() { return { up: facts.up, down: [], polledAt: Date.parse("2026-10-05T09:55:00Z") }; },
+    }),
+  };
+}
+
+/** @param {number} id @param {string} data @param {number} messageId a button press under bot message `messageId` */
+function press(id: number, data: string, messageId: number) {
+  return { update_id: id, callback_query: { id: `cbq-${id}`, from: { id: CHAIRMAN.userId }, data, message: { message_id: messageId, chat: { id: CHAIRMAN.chatId, type: "private" } } } };
 }
 
 /** @param {any[] | undefined} actions @returns {string[]} the words of a keyboard, in order */

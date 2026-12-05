@@ -30,26 +30,26 @@ export const SELF_EXPLAINED: ReadonlySet<RunStatus> = new Set<RunStatus>(["compl
 /** One run as the scenario left it: its key, its status, whether that status says by itself where the run is, the reason its card shows (null for none), and its run log. */
 export type RunVerdict = Readonly<{ key: string; status: RunStatus; explained: boolean; reason: string | null; log: readonly RunEvent[] }>;
 
+/** Whether `status` says by itself where the run is: one of {@link SELF_EXPLAINED}, except Awaiting review over pull requests already approved at their heads. PURE. */
+const explainsItself = (entry: Entry, status: RunStatus): boolean => SELF_EXPLAINED.has(status) && !(status === "awaiting-review" && approvedAtHeads(entry));
+
 /** Whether every open pull request of the run was last read approved at its head. False for a run with none. PURE. */
 function approvedAtHeads(entry: Entry): boolean {
   const heads = openPulls(entry).map(({ url }) => entry.pullHeads?.[url]);
   return heads.length > 0 && heads.every((head) => head?.approved === true || head?.review === "approved");
 }
 
-/** Whether `status` says by itself where the run is: one of {@link SELF_EXPLAINED}, except Awaiting review over pull requests already approved at their heads. PURE. */
-const explainsItself = (entry: Entry, status: RunStatus): boolean => SELF_EXPLAINED.has(status) && !(status === "awaiting-review" && approvedAtHeads(entry));
-
-/** The keys of the queued runs that wait on `entry` while it is a crashed run, as the card counts them for its line on the crash (A11-399). PURE. */
-function waitingOnCrash(entry: Entry, entries: readonly Entry[]): string[] {
-  const key = entry.ticket.key;
-  if (crashedRunOf(key, entries) === null) return [];
-  return entries.filter((other) => other.phase === "queued" && waitsOn(other, entries).some((blocker) => blocker.key === key && isCrashedBlocker(other, blocker, entries))).map((other) => other.ticket.key);
+/** Every run of `queue`, as its card reads at `now`, with its run log. PURE. */
+export function verdicts(queue: Queue, now: number): RunVerdict[] {
+  return queue.entries.map((entry) => {
+    const status = runStatus(entry, queue.entries);
+    return { key: entry.ticket.key, status, explained: explainsItself(entry, status), reason: shownReason(entry, queue.entries, now), log: logOf(queue, entry.ticket.key) };
+  });
 }
 
-/** The blockers a run waits on, as the card names them: "Waits on FIX-1 (crashed)". Null when it waits on none. PURE. */
-function blockersLine(entry: Entry, entries: readonly Entry[]): string | null {
-  const waits = waitsOn(entry, entries);
-  return waits.length === 0 ? null : `Waits on ${waits.map((blocker) => `${blocker.key} (${isCrashedBlocker(entry, blocker, entries) ? "crashed" : blocker.status})`).join(", ")}`;
+/** The first line the card shows that says why the run is where it is, or null when it shows none. PURE. */
+export function shownReason(entry: Entry, entries: readonly Entry[], now: number): string | null {
+  return cardLines(entry, entries, now)[0] ?? null;
 }
 
 /** Every line the card's note shows that says where the run is, in the page's order. PURE. */
@@ -65,17 +65,17 @@ export function cardLines(entry: Entry, entries: readonly Entry[], now: number):
   return lines.filter((line): line is string => typeof line === "string" && line !== "");
 }
 
-/** The first line the card shows that says why the run is where it is, or null when it shows none. PURE. */
-export function shownReason(entry: Entry, entries: readonly Entry[], now: number): string | null {
-  return cardLines(entry, entries, now)[0] ?? null;
+/** The blockers a run waits on, as the card names them: "Waits on FIX-1 (crashed)". Null when it waits on none. PURE. */
+function blockersLine(entry: Entry, entries: readonly Entry[]): string | null {
+  const waits = waitsOn(entry, entries);
+  return waits.length === 0 ? null : `Waits on ${waits.map((blocker) => `${blocker.key} (${isCrashedBlocker(entry, blocker, entries) ? "crashed" : blocker.status})`).join(", ")}`;
 }
 
-/** Every run of `queue`, as its card reads at `now`, with its run log. PURE. */
-export function verdicts(queue: Queue, now: number): RunVerdict[] {
-  return queue.entries.map((entry) => {
-    const status = runStatus(entry, queue.entries);
-    return { key: entry.ticket.key, status, explained: explainsItself(entry, status), reason: shownReason(entry, queue.entries, now), log: logOf(queue, entry.ticket.key) };
-  });
+/** The keys of the queued runs that wait on `entry` while it is a crashed run, as the card counts them for its line on the crash (A11-399). PURE. */
+function waitingOnCrash(entry: Entry, entries: readonly Entry[]): string[] {
+  const key = entry.ticket.key;
+  if (crashedRunOf(key, entries) === null) return [];
+  return entries.filter((other) => other.phase === "queued" && waitsOn(other, entries).some((blocker) => blocker.key === key && isCrashedBlocker(other, blocker, entries))).map((other) => other.ticket.key);
 }
 
 /** Whether a run is stuck with no reason shown: a status that does not say why by itself, and no line that does. PURE. */
@@ -87,23 +87,8 @@ export type ScenarioResult = Readonly<{ name: string; faults: string; runs: read
 /** The runs a scenario left stuck with no reason shown. PURE. */
 export const stuckOf = (result: ScenarioResult): RunVerdict[] => result.runs.filter(isStuck);
 
-/** A log event as one line: its time (UTC) and kind, then its other fields as JSON. PURE. */
-export function eventLine({ at, kind, ...rest }: RunEvent): string {
-  const fields = Object.keys(rest).length === 0 ? "" : ` ${JSON.stringify(rest)}`;
-  return `${new Date(at).toISOString()} ${kind}${fields}`;
-}
-
 /** A run's line in the report: its key, its status and the reason its card shows. PURE. */
 const runLine = ({ key, status, reason }: RunVerdict): string => `${key}: ${status}${reason === null ? ", no reason shown" : `: ${reason}`}`;
-
-/** What the report says of a stuck run beyond its line: its run log, and the lines of the board's journal that name it. PURE. */
-function stuckRunLines(run: RunVerdict, journal: readonly string[]): string[] {
-  const named = journal.filter((line) => line.includes(run.key));
-  return [
-    `  run log of ${run.key}:`, ...(run.log.length === 0 ? ["    (empty)"] : run.log.map((event) => `    ${eventLine(event)}`)),
-    ...(named.length === 0 ? [] : [`  the board's journal on ${run.key}:`, ...named.map((line) => `    ${line}`)]),
-  ];
-}
 
 /** The report of every scenario: each run's status and reason, and the run log of each stuck one. Ends with the count of stuck runs. PURE. */
 export function report(results: readonly ScenarioResult[]): string {
@@ -117,4 +102,19 @@ export function report(results: readonly ScenarioResult[]): string {
   const total = results.reduce((sum, result) => sum + stuckOf(result).length, 0);
   lines.push(total === 0 ? "No run was left stuck with no reason shown." : `${total} run${total === 1 ? "" : "s"} left stuck with no reason shown.`);
   return `${lines.join("\n")}\n`;
+}
+
+/** What the report says of a stuck run beyond its line: its run log, and the lines of the board's journal that name it. PURE. */
+function stuckRunLines(run: RunVerdict, journal: readonly string[]): string[] {
+  const named = journal.filter((line) => line.includes(run.key));
+  return [
+    `  run log of ${run.key}:`, ...(run.log.length === 0 ? ["    (empty)"] : run.log.map((event) => `    ${eventLine(event)}`)),
+    ...(named.length === 0 ? [] : [`  the board's journal on ${run.key}:`, ...named.map((line) => `    ${line}`)]),
+  ];
+}
+
+/** A log event as one line: its time (UTC) and kind, then its other fields as JSON. PURE. */
+export function eventLine({ at, kind, ...rest }: RunEvent): string {
+  const fields = Object.keys(rest).length === 0 ? "" : ` ${JSON.stringify(rest)}`;
+  return `${new Date(at).toISOString()} ${kind}${fields}`;
 }

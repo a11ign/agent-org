@@ -33,33 +33,6 @@ const CI = parse(read(".github/workflows/ci.yml")) as Workflow;
 const RELEASE = parse(read(".github/workflows/release.yml")) as Workflow;
 const GIT_ENV = sandboxGitEnv({ GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" });
 
-/** A repository with `git` run in it. */
-function repository() {
-  const dir = tmpDir("ui-asset-git-");
-  const git = (...args: string[]): string => execFileSync("git", ["-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", ...args], { cwd: dir, env: GIT_ENV, encoding: "utf8" }).trim();
-  git("init", "--quiet", "--initial-branch=main");
-  let n = 0;
-  /** A commit on the current HEAD, and its sha. */
-  const commit = (label: string): string => {
-    n += 1;
-    writeFileSync(join(dir, "file.txt"), `${label} ${n}\n`);
-    git("add", "-A");
-    git("commit", "--quiet", "-m", label);
-    return git("rev-parse", "HEAD");
-  };
-  return { dir, git, commit };
-}
-
-/** The shape the shared workflow leaves: a merge on main, a release commit on top of it that is on no branch, and the tag on the release commit. */
-function releaseOnTopOf(repo: ReturnType<typeof repository>, merge: string, tag: string, { annotated = false } = {}): string {
-  repo.git("checkout", "--quiet", "--detach", merge);
-  const release = repo.commit(`release ${tag}`);
-  if (annotated) repo.git("tag", "-a", tag, "-m", tag);
-  else repo.git("tag", tag);
-  repo.git("checkout", "--quiet", "main");
-  return release;
-}
-
 test("released-tag finds the release tag cut on top of the push, whether the tag is lightweight or annotated, and nothing for a push that released nothing", () => {
   const repo = repository();
   const first = repo.commit("first merge");
@@ -95,6 +68,33 @@ function mergeReleasedAsV010() {
   const merge = repo.commit("the merge");
   releaseOnTopOf(repo, merge, "v0.1.0");
   return { repo, merge };
+}
+
+/** A repository with `git` run in it. */
+function repository() {
+  const dir = tmpDir("ui-asset-git-");
+  const git = (...args: string[]): string => execFileSync("git", ["-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", ...args], { cwd: dir, env: GIT_ENV, encoding: "utf8" }).trim();
+  git("init", "--quiet", "--initial-branch=main");
+  let n = 0;
+  /** A commit on the current HEAD, and its sha. */
+  const commit = (label: string): string => {
+    n += 1;
+    writeFileSync(join(dir, "file.txt"), `${label} ${n}\n`);
+    git("add", "-A");
+    git("commit", "--quiet", "-m", label);
+    return git("rev-parse", "HEAD");
+  };
+  return { dir, git, commit };
+}
+
+/** The shape the shared workflow leaves: a merge on main, a release commit on top of it that is on no branch, and the tag on the release commit. */
+function releaseOnTopOf(repo: ReturnType<typeof repository>, merge: string, tag: string, { annotated = false } = {}): string {
+  repo.git("checkout", "--quiet", "--detach", merge);
+  const release = repo.commit(`release ${tag}`);
+  if (annotated) repo.git("tag", "-a", tag, "-m", tag);
+  else repo.git("tag", tag);
+  repo.git("checkout", "--quiet", "main");
+  return release;
 }
 
 test("released-tag refuses two release tags on top of one push: the Release the build belongs to would be a guess", () => {
@@ -170,7 +170,7 @@ test("pack refuses a folder with no index.html, a tag that is not a release, and
   assert.equal(spawnSync(process.execPath, [SCRIPT, "frobnicate"], { encoding: "utf8" }).status, 1);
 });
 
-// ---- the workflows ------------------------------------------------------------------------------------------------------------------------------------
+// ---- the workflows
 
 const runs = (job: Job): string[] => (job.steps ?? []).flatMap((step) => (step.run === undefined ? [] : [step.run]));
 const INSTALL = "pnpm --dir ui install --frozen-lockfile --ignore-scripts";

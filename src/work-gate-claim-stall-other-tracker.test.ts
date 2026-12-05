@@ -48,17 +48,6 @@ const trackerOf = (rows: object[] | null, comments: object[] | null, { key, repo
 type World = { home?: { rows: object[]; comments: object[] }; trackers?: TrackerClaims[]; workers?: Record<string, string>; stateDir?: string; ledger?: string;
   io?: object; labelEventsOf?: (row: number, repo: string) => null; agentSessions?: Map<string, string> | null };
 
-/** One tick `minutes` after T0, with the nudge memory in `memory`, which survives between calls as the state file does. */
-function tickAt(minutes: number, w: World, memory: Record<string, unknown>, log: string[] = []): Order[] {
-  const home = w.home ?? { rows: [], comments: [] };
-  return claimStallTick({ rows: home.rows, claimedComments: home.comments, openPrs: [], mergedPrs: null, io: w.io ?? noGit, repo: "/repo",
-    now: T0 + minutes * MIN, restartAt: null, agents: listing(w.workers ?? {}), agentSessions: w.agentSessions ?? null, stateDir: w.stateDir ?? "/state",
-    ledger: () => w.ledger ?? "", log: (line: string) => log.push(line), trackers: w.trackers ?? [],
-    ...(w.labelEventsOf === undefined ? {} : { labelEventsOf: w.labelEventsOf }),
-    read: () => JSON.parse(JSON.stringify(memory)), write: (_path: string, state: object) => { for (const k of Object.keys(memory)) delete memory[k]; Object.assign(memory, state); },
-  } as never) as unknown as Order[];
-}
-
 /** The minutes, one tick a minute apart from 0 to `until`, at which a fixture orders a nudge (releases are not nudges). */
 function nudgedAt(w: World, until = 30): { at: number[]; first: Order | undefined; memory: Record<string, any> } {
   const memory: Record<string, any> = {};
@@ -69,6 +58,17 @@ function nudgedAt(w: World, until = 30): { at: number[]; first: Order | undefine
     if (orders.length > 0) { at.push(m); first ??= orders[0]; }
   }
   return { at, first, memory };
+}
+
+/** One tick `minutes` after T0, with the nudge memory in `memory`, which survives between calls as the state file does. */
+function tickAt(minutes: number, w: World, memory: Record<string, unknown>, log: string[] = []): Order[] {
+  const home = w.home ?? { rows: [], comments: [] };
+  return claimStallTick({ rows: home.rows, claimedComments: home.comments, openPrs: [], mergedPrs: null, io: w.io ?? noGit, repo: "/repo",
+    now: T0 + minutes * MIN, restartAt: null, agents: listing(w.workers ?? {}), agentSessions: w.agentSessions ?? null, stateDir: w.stateDir ?? "/state",
+    ledger: () => w.ledger ?? "", log: (line: string) => log.push(line), trackers: w.trackers ?? [],
+    ...(w.labelEventsOf === undefined ? {} : { labelEventsOf: w.labelEventsOf }),
+    read: () => JSON.parse(JSON.stringify(memory)), write: (_path: string, state: object) => { for (const k of Object.keys(memory)) delete memory[k]; Object.assign(memory, state); },
+  } as never) as unknown as Order[];
 }
 
 const agentOrgRow = (over: Partial<World> = {}): World => ({ trackers: [trackerOf([rowOf(476, "worker-agent-org-476")], [claimed(476, "worker-agent-org-476")])],
@@ -215,7 +215,7 @@ test("a restart notice for a second tracker's holder is namespaced the same way:
   }
 });
 
-// --- the reads `work-gate.ts` makes for the pass -----------------------------------------------------------------------------------------
+// --- the reads `work-gate.ts` makes for the pass
 
 const scopeOf = (key: string, repo: string | null, openRows: object[] | null): { scope: Scope; read: ReturnType<typeof readOtherScopes>[number]["read"] } => ({
   scope: { key, code: null, tracker: repo === null ? null : { repo } },

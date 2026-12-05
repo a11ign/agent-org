@@ -89,11 +89,12 @@ const NOTHING_LIVE = {
 /** A disposable tmp root, removed after the test that made it (a `process.on("exit")` removal left 4,309 of them in `/tmp`, #3848). */
 const makeRoot = (): string => tmpDir("prune-tmp-fixture-");
 
-function scratchpad(root: string, session: string): string {
-  const path = join(root, SCRATCHPAD_ROOT, PROJECT, session);
-  mkdirSync(join(path, "scratchpad"), { recursive: true });
-  writeFileSync(join(path, "scratchpad", "notes.txt"), "work in progress\n");
-  return path;
+/** A root holding one dead session's scratchpad, aged past the prune threshold. */
+function rootWithDeadScratchpad(): { root: string, dead: string } {
+  const root = makeRoot();
+  const dead = scratchpad(root, DEAD_SESSION);
+  age(dead, 100);
+  return { root, dead };
 }
 
 /**
@@ -110,12 +111,11 @@ function age(path: string, hours: number): void {
   walk(path, 2);
 }
 
-/** A root holding one dead session's scratchpad, aged past the prune threshold. */
-function rootWithDeadScratchpad(): { root: string, dead: string } {
-  const root = makeRoot();
-  const dead = scratchpad(root, DEAD_SESSION);
-  age(dead, 100);
-  return { root, dead };
+function scratchpad(root: string, session: string): string {
+  const path = join(root, SCRATCHPAD_ROOT, PROJECT, session);
+  mkdirSync(join(path, "scratchpad"), { recursive: true });
+  writeFileSync(join(path, "scratchpad", "notes.txt"), "work in progress\n");
+  return path;
 }
 
 function childrenOf(dir: string): string[] {
@@ -129,7 +129,7 @@ function leftover(root: string, name: string): string {
   return path;
 }
 
-// --- 1. the names themselves -------------------------------------------------------------------
+// --- 1. the names themselves
 
 test("familyOf reads the pull request number out of every spelling the host actually uses", () => {
   // Read off `/tmp` on the agents host at `d9521699e`, not imagined: six prefixes, 297 entries.
@@ -174,7 +174,7 @@ test("a prefix with no number behind it names no pull request, so it is unrecogn
   }
 });
 
-// --- 2. REMOVABLE, by name, with the reason ----------------------------------------------------
+// --- 2. REMOVABLE, by name, with the reason
 
 test("a scratchpad whose session is dead classifies REMOVE, and says why", () => {
   const root = makeRoot();
@@ -195,7 +195,7 @@ test("a review leftover whose pull request is CLOSED classifies REMOVE, naming t
   assert.match(verdict.reason, /pull request #2087 is closed/);
 });
 
-// --- 3. REFUSED, by name, with the reason quoted -- the half that matters -----------------------
+// --- 3. REFUSED, by name, with the reason quoted -- the half that matters
 
 test("REFUSED: the sweeping session's OWN scratchpad, named by CLAUDE_CODE_SESSION_ID", () => {
   // The failure this whole file exists to prevent. A session's CURRENT uuid appears in NO process argv
@@ -290,7 +290,7 @@ test("REFUSED: a name no family owns, and anything outside the root that was wal
   assert.equal(classifyEntry(join(root, "..", "elsewhere"), root, NOTHING_LIVE).verdict, "refuse");
 });
 
-// --- 4. the blind spot the row is named after --------------------------------------------------
+// --- 4. the blind spot the row is named after
 
 test("an `rv-*` glob sees a fraction of what the classifier does -- the row's own finding, as a control", () => {
   // The shape measured on the host: 3 of 240. Reproduced here over one fixture read in one moment, so the
@@ -309,7 +309,7 @@ test("an `rv-*` glob sees a fraction of what the classifier does -- the row's ow
     "no `/tmp/rv-*` pattern reaches a session scratchpad");
 });
 
-// --- 5. the authorities themselves -------------------------------------------------------------
+// --- 5. the authorities themselves
 
 test("openPullRequests answers `unknown` for every way of failing to read the list, never a short one", () => {
   // ABSENCE FROM THIS SET AUTHORISES A REMOVAL, so a listing that came back short must not look empty.
@@ -372,7 +372,7 @@ test("newestMtimeMs reads INSIDE the directory, because the top-level mtime unde
   assert.equal(newestMtimeMs(join(root, "gone")), "unknown");
 });
 
-// --- 6. the whole flow, and what --apply actually does ------------------------------------------
+// --- 6. the whole flow, and what --apply actually does
 
 test("pruneTmp's dry run removes NOTHING and its --apply removes only what it classified removable", () => {
   const root = makeRoot();
@@ -467,7 +467,7 @@ test("formatReport prints the examined count and every refusal's reason, rather 
   assert.ok(!/removed 1 of/.test(printed), "a dry run must never print the word the applied run prints");
 });
 
-// --- 7. the CLI, spawned for real --------------------------------------------------------------
+// --- 7. the CLI, spawned for real
 
 /** A `gh` on PATH that answers a fixed open-pull-request listing, so the CLI test spends no API pool. */
 function fakeGh(root: string, json: string): string {

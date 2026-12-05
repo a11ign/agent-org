@@ -65,40 +65,45 @@ export const writeOf = (turn: TraceEvent) => (turn.tokens?.cacheWrite5m ?? 0) + 
 /** The one order every pick in this file uses, so a tie breaks the same way twice. */
 const inTimeOrder = (a: TraceEvent, b: TraceEvent) => a.at - b.at || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 
+type WakeTurns = { first: TraceEvent; previous: TraceEvent | null; turns: TraceEvent[] };
+
+/** Returns whether the write is MORE than half of input + read + write */
+export const isCold = ({ input, read, write }: { input: number; read: number; write: number; }): boolean => HALF * write > input + read + write;
+
+type FirstTurn = { session: string; wakeId: string; at: number; action: string; gap: string; gapMs: number | null; input: number; write: number; read: number; cold: boolean; costUsd: number | null; wakeDollars: number | null };
+
+// Rendering
+
+const count = (value: number | string | null) => (typeof value === "number" ? Math.round(value).toLocaleString("en-US") : (value ?? "-"));
+const money = (dollars: number | typeof NOT_DERIVABLE, { floor }: { floor: boolean; }) => (dollars === NOT_DERIVABLE ? NOT_DERIVABLE : `${floor ? ">= " : ""}$${dollars.toFixed(COST_DECIMALS)}`);
+
+const coldText = (cold: ReturnType<typeof coldFigures>) => (typeof cold.rate === "number" ? `${cold.cold} of ${cold.wakes} cold (${(cold.rate * PERCENT).toFixed(SHARE_DECIMALS)}%)` : `cold ${NOT_DERIVABLE}`);
+
+/** Returns the cold first requests, and their share: `not derivable` with no first request, never 0 */
+function coldFigures(firstTurns: FirstTurn[]): { wakes: number; cold: number; rate: number | typeof NOT_DERIVABLE; } {
+  const cold = firstTurns.filter((turn) => turn.cold).length;
+  return { wakes: firstTurns.length, cold, rate: firstTurns.length === 0 ? NOT_DERIVABLE : cold / firstTurns.length };
+}
+
+const reviewerLine = (codex: ReturnType<typeof wakeCache>["codexReviewers"]) => `${REVIEWERS}: ${NOT_DERIVABLE}: no wake of a Claude-run reviewer is in the store; ${codex.requests} Codex requests of ${codex.sessions} reviewer sessions are, and a Codex request has no cache-write field`;
+
+/** THE REPORT. `events` is the whole store (a previous turn before the window is still the previous turn); `window` is the wakes it counts. */
+export function wakeCache({ events, window }: { events: TraceEvent[]; window: { from: number; to: number; }; }) {
+  const turns = bySession(events, "turn");
+  const compactions = bySession(events, "compaction");
+  const wakes = events.filter((event) => event.kind === "wake" && event.at >= window.from && event.at <= window.to).toSorted(inTimeOrder);
+  const seats = [...STANDING_SEATS, REVIEWERS].map((seat) => {
+    const sessions = [...new Set(wakes.map((wake) => wake.session))].filter((session) => seatOf(session) === seat).toSorted();
+    return seatReport({ seat, sessions, wakes: wakes.filter((wake) => sessions.includes(wake.session)), turns, compactions, window });
+  });
+  const codex = events.filter((event) => event.kind === "turn" && event.harness === "codex" && seatOf(event.session) === REVIEWERS && event.at >= window.from && event.at <= window.to);
+  return { window, wakes: seats.reduce((sum, seat) => sum + seat.wakes, 0), seats, codexReviewers: { requests: codex.length, sessions: new Set(codex.map((event) => event.session)).size } };
+}
+
 /** Returns the seat a session is read as, or null for one this report does not cover */
 export function seatOf(session: string): string | null {
   if (STANDING_SEATS.includes(session)) return session;
   return REVIEWER_SESSION.test(session) ? REVIEWERS : null;
-}
-
-export function gapClass(gapMs: number | null) {
-  if (gapMs === null) return GAP.UNKNOWN;
-  if (gapMs <= SHORT_CACHE_MS) return GAP.SHORT;
-  return gapMs <= LONG_CACHE_MS ? GAP.LONG : GAP.LAPSED;
-}
-
-export function windowAction({ previous, first, compactions }: { previous: TraceEvent | null; first: TraceEvent; compactions: TraceEvent[]; }) {
-  if (previous === null) return ACTION.UNKNOWN;
-  if (compactions.some((event) => event.at > previous.at && event.at <= first.at)) return ACTION.COMPACTED;
-  if (!previous.transcript || !first.transcript) return ACTION.UNKNOWN;
-  return previous.transcript === first.transcript ? ACTION.KEPT : ACTION.CLEARED;
-}
-
-type WakeTurns = { first: TraceEvent; previous: TraceEvent | null; turns: TraceEvent[] };
-
-/**
- * Each wake id's turns in order, the first of them with the turn before it.
- * `turns`: one session's own, sorted
- */
-function firstTurnsOf(turns: TraceEvent[]): Map<string, WakeTurns> {
-  const firsts: Map<string, WakeTurns> = new Map();
-  turns.forEach((turn, index) => {
-    if (!turn.wakeId) return;
-    const known = firsts.get(turn.wakeId);
-    if (known) known.turns.push(turn);
-    else firsts.set(turn.wakeId, { first: turn, previous: turns[index - 1] ?? null, turns: [turn] });
-  });
-  return firsts;
 }
 
 /** Returns the events of one kind by session, each list in time order */
@@ -108,62 +113,6 @@ function bySession(events: TraceEvent[], kind: TraceEvent["kind"]): Map<string, 
     sessions.set(event.session, [...(sessions.get(event.session) ?? []), event]);
   }
   return sessions;
-}
-
-/** Returns whether the write is MORE than half of input + read + write */
-export const isCold = ({ input, read, write }: { input: number; read: number; write: number; }): boolean => HALF * write > input + read + write;
-
-type FirstTurn = { session: string; wakeId: string; at: number; action: string; gap: string; gapMs: number | null; input: number; write: number; read: number; cold: boolean; costUsd: number | null; wakeDollars: number | null };
-
-/** Returns null for a wake with no turn */
-function readWake({ wake, firsts, compactions }: { wake: TraceEvent; firsts: ReturnType<typeof firstTurnsOf>; compactions: TraceEvent[]; }): FirstTurn | null {
-  const found = firsts.get(wake.id);
-  if (!found) return null;
-  const { first, previous, turns } = found;
-  const gapMs = previous === null ? null : wake.at - previous.at;
-  const request = { input: first.tokens?.input ?? 0, read: first.tokens?.cacheRead ?? 0, write: writeOf(first) };
-  return {
-    session: wake.session, wakeId: wake.id, at: wake.at, action: windowAction({ previous, first, compactions }), gap: gapClass(gapMs), gapMs,
-    ...request, cold: isCold(request), costUsd: first.costUsd ?? null,
-    wakeDollars: turns.some((turn) => turn.costUsd == null) ? null : turns.reduce((sum, turn) => sum + (turn.costUsd ?? 0), 0),
-  };
-}
-
-/** Returns the cold first requests, and their share: `not derivable` with no first request, never 0 */
-function coldFigures(firstTurns: FirstTurn[]): { wakes: number; cold: number; rate: number | typeof NOT_DERIVABLE; } {
-  const cold = firstTurns.filter((turn) => turn.cold).length;
-  return { wakes: firstTurns.length, cold, rate: firstTurns.length === 0 ? NOT_DERIVABLE : cold / firstTurns.length };
-}
-
-function figures(firstTurns: FirstTurn[]): { write: { p50: number | null; p90: number | null; total: number; }; read: { p50: number | null; }; cold: ReturnType<typeof coldFigures>; dollars: number | typeof NOT_DERIVABLE; floor: boolean; wake: { p50: number | typeof NOT_DERIVABLE; priced: number; }; } {
-  const writes = firstTurns.map((turn) => turn.write);
-  const priced = firstTurns.filter((turn) => turn.costUsd !== null);
-  const wholeWakes = firstTurns.flatMap((turn) => (turn.wakeDollars === null ? [] : [turn.wakeDollars]));
-  return {
-    write: { p50: nearestRank(writes, MEDIAN), p90: nearestRank(writes, NINETIETH), total: writes.reduce((sum, value) => sum + value, 0) },
-    read: { p50: nearestRank(firstTurns.map((turn) => turn.read), MEDIAN) },
-    cold: coldFigures(firstTurns),
-    dollars: priced.length === 0 ? NOT_DERIVABLE : priced.reduce((sum, turn) => sum + (turn.costUsd ?? 0), 0),
-    floor: priced.length < firstTurns.length,
-    wake: { p50: nearestRank(wholeWakes, MEDIAN) ?? NOT_DERIVABLE, priced: wholeWakes.length },
-  };
-}
-
-/** One window action's wakes: its figures, and the same figures by gap. `placed` is whether ANY wake of the seat could be classed, which decides between `0 wakes` and `not derivable`. */
-function actionFigures({ action, firstTurns, placed }: { action: string; firstTurns: FirstTurn[]; placed: boolean; }) {
-  const own = firstTurns.filter((turn) => turn.action === action);
-  const gapsPlaced = firstTurns.length === 0 || firstTurns.some((turn) => turn.gap !== GAP.UNKNOWN);
-  return {
-    action, wakes: placed || action === ACTION.UNKNOWN ? own.length : NOT_DERIVABLE, ...figures(own),
-    byGap: GAPS.map((gap) => ({ gap, wakes: gapsPlaced || gap === GAP.UNKNOWN ? own.filter((turn) => turn.gap === gap).length : NOT_DERIVABLE, ...figures(own.filter((turn) => turn.gap === gap)) })),
-  };
-}
-
-/** `turns`: the seat's own turns in the window */
-function writesByTtl(turns: TraceEvent[]): { fiveMinute: number | typeof NOT_DERIVABLE; oneHour: number | typeof NOT_DERIVABLE; } {
-  if (turns.length === 0) return { fiveMinute: NOT_DERIVABLE, oneHour: NOT_DERIVABLE };
-  const total = (field: "cacheWrite5m" | "cacheWrite1h") => turns.reduce((sum, turn) => sum + (turn.tokens?.[field] ?? 0), 0);
-  return { fiveMinute: total("cacheWrite5m"), oneHour: total("cacheWrite1h") };
 }
 
 function seatReport({ seat, sessions, wakes, turns, compactions, window }: { seat: string; sessions: string[]; wakes: TraceEvent[]; turns: Map<string, TraceEvent[]>; compactions: Map<string, TraceEvent[]>; window: { from: number; to: number; }; }) {
@@ -188,34 +137,85 @@ function seatReport({ seat, sessions, wakes, turns, compactions, window }: { sea
   };
 }
 
-/** THE REPORT. `events` is the whole store (a previous turn before the window is still the previous turn); `window` is the wakes it counts. */
-export function wakeCache({ events, window }: { events: TraceEvent[]; window: { from: number; to: number; }; }) {
-  const turns = bySession(events, "turn");
-  const compactions = bySession(events, "compaction");
-  const wakes = events.filter((event) => event.kind === "wake" && event.at >= window.from && event.at <= window.to).toSorted(inTimeOrder);
-  const seats = [...STANDING_SEATS, REVIEWERS].map((seat) => {
-    const sessions = [...new Set(wakes.map((wake) => wake.session))].filter((session) => seatOf(session) === seat).toSorted();
-    return seatReport({ seat, sessions, wakes: wakes.filter((wake) => sessions.includes(wake.session)), turns, compactions, window });
+/** One window action's wakes: its figures, and the same figures by gap. `placed` is whether ANY wake of the seat could be classed, which decides between `0 wakes` and `not derivable`. */
+function actionFigures({ action, firstTurns, placed }: { action: string; firstTurns: FirstTurn[]; placed: boolean; }) {
+  const own = firstTurns.filter((turn) => turn.action === action);
+  const gapsPlaced = firstTurns.length === 0 || firstTurns.some((turn) => turn.gap !== GAP.UNKNOWN);
+  return {
+    action, wakes: placed || action === ACTION.UNKNOWN ? own.length : NOT_DERIVABLE, ...figures(own),
+    byGap: GAPS.map((gap) => ({ gap, wakes: gapsPlaced || gap === GAP.UNKNOWN ? own.filter((turn) => turn.gap === gap).length : NOT_DERIVABLE, ...figures(own.filter((turn) => turn.gap === gap)) })),
+  };
+}
+
+function figures(firstTurns: FirstTurn[]): { write: { p50: number | null; p90: number | null; total: number; }; read: { p50: number | null; }; cold: ReturnType<typeof coldFigures>; dollars: number | typeof NOT_DERIVABLE; floor: boolean; wake: { p50: number | typeof NOT_DERIVABLE; priced: number; }; } {
+  const writes = firstTurns.map((turn) => turn.write);
+  const priced = firstTurns.filter((turn) => turn.costUsd !== null);
+  const wholeWakes = firstTurns.flatMap((turn) => (turn.wakeDollars === null ? [] : [turn.wakeDollars]));
+  return {
+    write: { p50: nearestRank(writes, MEDIAN), p90: nearestRank(writes, NINETIETH), total: writes.reduce((sum, value) => sum + value, 0) },
+    read: { p50: nearestRank(firstTurns.map((turn) => turn.read), MEDIAN) },
+    cold: coldFigures(firstTurns),
+    dollars: priced.length === 0 ? NOT_DERIVABLE : priced.reduce((sum, turn) => sum + (turn.costUsd ?? 0), 0),
+    floor: priced.length < firstTurns.length,
+    wake: { p50: nearestRank(wholeWakes, MEDIAN) ?? NOT_DERIVABLE, priced: wholeWakes.length },
+  };
+}
+
+/** `turns`: the seat's own turns in the window */
+function writesByTtl(turns: TraceEvent[]): { fiveMinute: number | typeof NOT_DERIVABLE; oneHour: number | typeof NOT_DERIVABLE; } {
+  if (turns.length === 0) return { fiveMinute: NOT_DERIVABLE, oneHour: NOT_DERIVABLE };
+  const total = (field: "cacheWrite5m" | "cacheWrite1h") => turns.reduce((sum, turn) => sum + (turn.tokens?.[field] ?? 0), 0);
+  return { fiveMinute: total("cacheWrite5m"), oneHour: total("cacheWrite1h") };
+}
+
+/**
+ * Each wake id's turns in order, the first of them with the turn before it.
+ * `turns`: one session's own, sorted
+ */
+function firstTurnsOf(turns: TraceEvent[]): Map<string, WakeTurns> {
+  const firsts: Map<string, WakeTurns> = new Map();
+  turns.forEach((turn, index) => {
+    if (!turn.wakeId) return;
+    const known = firsts.get(turn.wakeId);
+    if (known) known.turns.push(turn);
+    else firsts.set(turn.wakeId, { first: turn, previous: turns[index - 1] ?? null, turns: [turn] });
   });
-  const codex = events.filter((event) => event.kind === "turn" && event.harness === "codex" && seatOf(event.session) === REVIEWERS && event.at >= window.from && event.at <= window.to);
-  return { window, wakes: seats.reduce((sum, seat) => sum + seat.wakes, 0), seats, codexReviewers: { requests: codex.length, sessions: new Set(codex.map((event) => event.session)).size } };
+  return firsts;
 }
 
-// ---------------------------------------------------------------------------------------------------------------------------------------------------------
-// Rendering
-
-const count = (value: number | string | null) => (typeof value === "number" ? Math.round(value).toLocaleString("en-US") : (value ?? "-"));
-const money = (dollars: number | typeof NOT_DERIVABLE, { floor }: { floor: boolean; }) => (dollars === NOT_DERIVABLE ? NOT_DERIVABLE : `${floor ? ">= " : ""}$${dollars.toFixed(COST_DECIMALS)}`);
-
-const coldText = (cold: ReturnType<typeof coldFigures>) => (typeof cold.rate === "number" ? `${cold.cold} of ${cold.wakes} cold (${(cold.rate * PERCENT).toFixed(SHARE_DECIMALS)}%)` : `cold ${NOT_DERIVABLE}`);
-
-function figureLine(entry: ReturnType<typeof actionFigures>["byGap"][number] | ReturnType<typeof actionFigures>) {
-  if (entry.wakes === NOT_DERIVABLE) return NOT_DERIVABLE;
-  if (entry.wakes === 0) return "0 wakes";
-  return `${entry.wakes} wakes  write p50 ${count(entry.write.p50)} p90 ${count(entry.write.p90)} total ${count(entry.write.total)}  read p50 ${count(entry.read.p50)}  ${coldText(entry.cold)}  ${money(entry.dollars, { floor: entry.floor })}  whole wake p50 ${typeof entry.wake.p50 === "number" ? money(entry.wake.p50, { floor: false }) : NOT_DERIVABLE} (${entry.wake.priced} fully priced)`;
+/** Returns null for a wake with no turn */
+function readWake({ wake, firsts, compactions }: { wake: TraceEvent; firsts: ReturnType<typeof firstTurnsOf>; compactions: TraceEvent[]; }): FirstTurn | null {
+  const found = firsts.get(wake.id);
+  if (!found) return null;
+  const { first, previous, turns } = found;
+  const gapMs = previous === null ? null : wake.at - previous.at;
+  const request = { input: first.tokens?.input ?? 0, read: first.tokens?.cacheRead ?? 0, write: writeOf(first) };
+  return {
+    session: wake.session, wakeId: wake.id, at: wake.at, action: windowAction({ previous, first, compactions }), gap: gapClass(gapMs), gapMs,
+    ...request, cold: isCold(request), costUsd: first.costUsd ?? null,
+    wakeDollars: turns.some((turn) => turn.costUsd == null) ? null : turns.reduce((sum, turn) => sum + (turn.costUsd ?? 0), 0),
+  };
 }
 
-const reviewerLine = (codex: ReturnType<typeof wakeCache>["codexReviewers"]) => `${REVIEWERS}: ${NOT_DERIVABLE}: no wake of a Claude-run reviewer is in the store; ${codex.requests} Codex requests of ${codex.sessions} reviewer sessions are, and a Codex request has no cache-write field`;
+export function gapClass(gapMs: number | null) {
+  if (gapMs === null) return GAP.UNKNOWN;
+  if (gapMs <= SHORT_CACHE_MS) return GAP.SHORT;
+  return gapMs <= LONG_CACHE_MS ? GAP.LONG : GAP.LAPSED;
+}
+
+export function windowAction({ previous, first, compactions }: { previous: TraceEvent | null; first: TraceEvent; compactions: TraceEvent[]; }) {
+  if (previous === null) return ACTION.UNKNOWN;
+  if (compactions.some((event) => event.at > previous.at && event.at <= first.at)) return ACTION.COMPACTED;
+  if (!previous.transcript || !first.transcript) return ACTION.UNKNOWN;
+  return previous.transcript === first.transcript ? ACTION.KEPT : ACTION.CLEARED;
+}
+
+export function renderWakeCache(report: ReturnType<typeof wakeCache>, extra: { footer?: string[]; } = {}) {
+  const lines = ["TRACE --WAKE-CACHE (a reading at a moment: re-run it, do not quote it)", "", "DEFINITIONS", ...DEFINITIONS.map((line) => `- ${line}`), "",
+    `window ${new Date(report.window.from).toISOString()} to ${new Date(report.window.to).toISOString()}: ${report.wakes} wakes of the seats below and of no other session`, ""];
+  for (const seat of report.seats) lines.push(...(seat.seat === REVIEWERS && seat.wakes === 0 ? [reviewerLine(report.codexReviewers)] : seatLines(seat)), "");
+  return [...lines, ...(extra.footer ?? [])].join("\n");
+}
 
 function seatLines(seat: ReturnType<typeof seatReport>) {
   const share = typeof seat.share === "number" ? `${(seat.share * PERCENT).toFixed(SHARE_DECIMALS)}%` : NOT_DERIVABLE;
@@ -232,9 +232,8 @@ function seatLines(seat: ReturnType<typeof seatReport>) {
   return lines;
 }
 
-export function renderWakeCache(report: ReturnType<typeof wakeCache>, extra: { footer?: string[]; } = {}) {
-  const lines = ["TRACE --WAKE-CACHE (a reading at a moment: re-run it, do not quote it)", "", "DEFINITIONS", ...DEFINITIONS.map((line) => `- ${line}`), "",
-    `window ${new Date(report.window.from).toISOString()} to ${new Date(report.window.to).toISOString()}: ${report.wakes} wakes of the seats below and of no other session`, ""];
-  for (const seat of report.seats) lines.push(...(seat.seat === REVIEWERS && seat.wakes === 0 ? [reviewerLine(report.codexReviewers)] : seatLines(seat)), "");
-  return [...lines, ...(extra.footer ?? [])].join("\n");
+function figureLine(entry: ReturnType<typeof actionFigures>["byGap"][number] | ReturnType<typeof actionFigures>) {
+  if (entry.wakes === NOT_DERIVABLE) return NOT_DERIVABLE;
+  if (entry.wakes === 0) return "0 wakes";
+  return `${entry.wakes} wakes  write p50 ${count(entry.write.p50)} p90 ${count(entry.write.p90)} total ${count(entry.write.total)}  read p50 ${count(entry.read.p50)}  ${coldText(entry.cold)}  ${money(entry.dollars, { floor: entry.floor })}  whole wake p50 ${typeof entry.wake.p50 === "number" ? money(entry.wake.p50, { floor: false }) : NOT_DERIVABLE} (${entry.wake.priced} fully priced)`;
 }

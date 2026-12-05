@@ -24,19 +24,19 @@ function accepting(listed: boolean) {
 /** The server turns the request down with `sentence`. */
 const refusing = (sentence: string) => () => ({ post: () => ({ status: 400, error: sentence }) });
 
+async function overHeld(more: Parameters<typeof writerBoard>[1]) {
+  const board = writerBoard([], more);
+  const gate = held();
+  const page = await pageWith(standOn(board), { wrap: gate.wrap });
+  return { ...page, board, release: gate.release };
+}
+
 /** Holds `POST /api/writer` until `release` is called, so the request can be looked at while it is out. */
 function held() {
   let release = () => undefined as void;
   const gate = new Promise<void>((resolve) => { release = resolve; });
   const wrap = (base: ReturnType<typeof import("../../test/fixtures.ts").standFetch>): Fetch => Object.assign(((input: RequestInfo | URL, init?: RequestInit) => (init?.method === "POST" && String(input).endsWith("/api/writer") ? gate.then(() => base(input, init)) : base(input, init))) as Fetch, base);
   return { wrap, release };
-}
-
-async function overHeld(more: Parameters<typeof writerBoard>[1]) {
-  const board = writerBoard([], more);
-  const gate = held();
-  const page = await pageWith(standOn(board), { wrap: gate.wrap });
-  return { ...page, board, release: gate.release };
 }
 
 const click = (name: string | RegExp) => fireEvent.click(inDialog().getByRole("button", { name }));

@@ -216,7 +216,7 @@ test("#1858: every unit this repository ships is discovered -- against the real 
     "nothing but units -- a README dropped in that directory must not become a finding");
 });
 
-// --- #1863: the org silently reverts to auto mode every time herdr restarts ---------------------------
+// --- #1863: the org silently reverts to auto mode every time herdr restarts
 //
 // Measured 2026-09-21. `orchestrator` did every step of the corpus backup, reached the upload, and
 // stopped: its permission classifier refused the publish as "Modify Shared Resources". It could not ask
@@ -260,13 +260,11 @@ test("#1863: an ABSENT key and an absent FILE are both findings, neither silentl
   assert.equal(absent.problem, "NO SETTINGS FILE");
 });
 
-// ---------------------------------------------------------------------------------------------------------------------
 // #2783: A MODEL CHANGE REACHES ONLY FRESH SESSIONS, AND THE EFFORT THAT GOES WITH IT IS HOST STATE.
 //
 // 2026-09-29: the chairman moved the org to Sonnet 5.5. `ceo`, `product-manager` and `orchestrator`, restarted with
 // `--resume`, came back on Sonnet 5 (a resume keeps the SAVED model; herdr resumes as a bare `claude --resume <uuid>`, so
 // no flag holds it), and `modelSettings.claude-sonnet-5-5.effortLevel: high` existed only because it was added by hand.
-// ---------------------------------------------------------------------------------------------------------------------
 
 const withEffort = (entries: Record<string, { effortLevel: string }>) =>
   settings(JSON.stringify({ permissions: { defaultMode: "bypassPermissions" }, modelSettings: entries }));
@@ -593,7 +591,7 @@ test("#1863: a machine with no user systemd is not told its permissions are wron
   assert.deepEqual(hostUnitDrift({ systemctl: NO_SYSTEMD as never }), []);
 });
 
-// --- #2458: the compile cache is written under the system temp directory unless a unit says otherwise -----
+// --- #2458: the compile cache is written under the system temp directory unless a unit says otherwise
 //
 // MEASURED 2026-09-25 (worker-15), each under a private TMPDIR so only that command's writes were counted:
 // `npm run lint` left 895 files in `<TMPDIR>/node-compile-cache`, `eslint --version` 194, `rstest --version` 28,
@@ -649,7 +647,7 @@ test("#2458: the last declaration wins, as in systemd, and a cache in a differen
   assert.equal(declaredCompileCache("Environment=GH_CONFIG_DIR=/x\n"), null);
 });
 
-// --- #1951: a unit the repo stopped shipping keeps firing, and nothing said so ------------------------
+// --- #1951: a unit the repo stopped shipping keeps firing, and nothing said so
 //
 // MEASURED 2026-09-22. #1941 retired `a11ign-fleet-gated-nightly.{service,timer}` -- the 01:00 batch
 // became work-gate's `fleet-batch-due` cause, and the unit files were DELETED precisely so `host:install`
@@ -742,7 +740,7 @@ testEach("#1951: a unit the repository RETIRED is ORPHANED, and the message says
   c.check(f);
 });
 
-// --- #1993: "not shipped" has two causes and the check used to know only one ------------------------
+// --- #1993: "not shipped" has two causes and the check used to know only one
 //
 // MEASURED 2026-09-22. `a11ign-board-report.{service,timer}` -- the LIVE daily board dispatch, firing at
 // 07:10 every morning since at least 2026-09-19 -- were hand-installed on 2026-09-18 and never
@@ -813,7 +811,7 @@ test("#1993: a SHALLOW clone cannot say `never`, and must not answer as though i
     + "the answer `null` for everything and the RETIRED finding unreachable");
 });
 
-// --- #2013: "no commit deleted it" was being read as "no commit ever shipped it" --------------------
+// --- #2013: "no commit deleted it" was being read as "no commit ever shipped it"
 //
 // MEASURED 2026-09-22 21:05Z from the primary checkout, with `agent/worktree-prune-unit-2000` pushed and
 // unmerged. `host:check` said `a11ign-worktree-prune.service` was ORPHANED -- NEVER SHIPPED HERE, "so it
@@ -1001,7 +999,7 @@ test("#1951: the installer REMOVES an orphan, disabling the timer before deletin
     "and the shipped timer is still enabled afterwards -- removal must not skip the install");
 });
 
-// --- #1974: a unit that spawns `gh` and never says as whom gets a person's account -------------------
+// --- #1974: a unit that spawns `gh` and never says as whom gets a person's account
 //
 // MEASURED 2026-09-22. `a11ign-work-tick.service` ran with no `GH_CONFIG_DIR`, so the work gate
 // authenticated as `DanBeckDev` -- a PERSON -- and spent that human account's 5,000 GraphQL requests.
@@ -1130,7 +1128,7 @@ test("#1974: the `npm run` edge inside CODE is followed -- an import walk alone 
     "POSITIVE CONTROL: a unit entry point that does NOT touch `gh` is not charged for one");
 });
 
-// --- #1974, the trap: the remedy every finding names is the thing that re-breaks it ------------------
+// --- #1974, the trap: the remedy every finding names is the thing that re-breaks it
 //
 // The units are COPIES, so `host:install` writes the repository over the host. On 2026-09-22 the host
 // carried the identity fix and the repository did not, while two unrelated ORPHANED units sat in the
@@ -1191,7 +1189,7 @@ test("#1974 POSITIVE CONTROL: ordinary findings still get the plain one-line rem
     "a warning on every report is a warning on no report");
 });
 
-// --- #1993: an ExecStart this repository cannot read, and the two units it was about to delete -------
+// --- #1993: an ExecStart this repository cannot read, and the two units it was about to delete
 //
 // MEASURED 2026-09-22 on the agent host. `a11ign-board-report.{service,timer}` fired at 07:10 that
 // morning and every morning back to at least 2026-09-19, dispatching the board edition `ceo` reads --
@@ -1302,7 +1300,7 @@ test("#1993: the board dispatch declares the PATH that reaches this host's `gh`,
     + "permissions block, so the edition does not depend on who dispatched it");
 });
 
-// --- #2000: the prune existed for 13 days and no clock ever called it --------------------------------
+// --- #2000: the prune existed for 13 days and no clock ever called it
 //
 // MEASURED ON THE AGENT HOST 2026-09-22. `prune-worktrees.ts` shipped 2026-09-09 with 45k of measured
 // refusals, and `crontab -l`, `systemctl --user list-timers` and a grep of `.github/` and `work-gate.ts`
@@ -1431,7 +1429,7 @@ test("#2000: the prune timer is a CALENDAR timer, so `Persistent=` is not inert"
     "and the catch-up the comment claims, which only a calendar timer can actually perform");
 });
 
-// --- #2011's review, generalised: THE DIRECTIVE WAS INERT AND THE TEST ASSERTED ITS TEXT ----------------
+// --- #2011's review, generalised: THE DIRECTIVE WAS INERT AND THE TEST ASSERTED ITS TEXT
 //
 // `reviewer` on #2011: "`Persistent=true` has effect for `OnCalendar` timers, not these monotonic
 // triggers ... The new test only checks the directive's text and therefore passes while the behavior is
@@ -1470,7 +1468,7 @@ test("#2000: no shipped timer pairs `Persistent=` with monotonic-only triggers",
     "and does NOT flag a calendar timer, or every nightly in this directory would be a finding");
 });
 
-// --- #2011's review, round two: THE UNIT NAMED A CAUSE IT HAD NOT DISTINGUISHED -----------------------
+// --- #2011's review, round two: THE UNIT NAMED A CAUSE IT HAD NOT DISTINGUISHED
 //
 // The first answer to this blocker said the prune that ran the instant `enable --now` was issued was
 // `OnBootSec=` counting from a boot 9 days earlier. Forty minutes later the same unit -- now a calendar
@@ -1551,7 +1549,7 @@ test("#2000: which shipped timers run their service at `host:install`, and which
 // (#3233) The #2230 tests -- a11ign's two watcher units ship as pairs, run with `--post`, fire hourly off the org-watch minute, and every script
 // exporting `ORG_READING_ISSUE` has a caller in a unit or a workflow -- asserted a11ign's own units, scripts and workflows, and left this file.
 
-// --- #1998: the unit shipped here and the program it starts did not ----------------------------------
+// --- #1998: the unit shipped here and the program it starts did not
 //
 // MEASURED ON THE AGENT HOST 2026-09-22, at `874948280`. #1993 put the two board-dispatch units under
 // `packages/agent-org/host/` so the daily edition stopped being invisible to this repository, and scoped
@@ -2101,7 +2099,7 @@ test("#2174: a unit that is listed but cannot be READ yields no finding and does
     + "fault for one cause");
 });
 
-// --- #2332: THE `gh` IDENTITY WRAPPER, ITS LEADS LIST AND THE CREDENTIAL HELPER ----------------------
+// --- #2332: THE `gh` IDENTITY WRAPPER, ITS LEADS LIST AND THE CREDENTIAL HELPER
 //
 // THE WRAPPER IS RUN, NOT READ. A regex over `packages/agent-org/plugins/github/wrapper/gh` would pass on a file whose
 // branches were in the wrong order; these tests put a stub `gh-real` behind it and ask which account the
@@ -2404,7 +2402,7 @@ test("#2332: a person's global user.name/user.email is a NOTE -- reported, never
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-// --- #2552: THE INTERACTIVE HALF OF THE COMPILE CACHE, which `compileCacheDrift` cannot see ------------
+// --- #2552: THE INTERACTIVE HALF OF THE COMPILE CACHE, which `compileCacheDrift` cannot see
 
 const ZSHENV_HOME = "/home/agent";
 const zshenvNotes = (zshenv: string | null) => compileCacheNotes({ home: ZSHENV_HOME, zshenvPath: `${ZSHENV_HOME}/.zshenv`,
@@ -2514,7 +2512,7 @@ test("#2332: END TO END -- `host:install` then `host:check --json` on a temp HOM
   } finally { rmSync(home, { recursive: true, force: true }); }
 });
 
-// --- #2332 / #2333: NO UNIT ACTS AS THE HUMAN ACCOUNT, AND `host:check` SAYS SO -----------------------
+// --- #2332 / #2333: NO UNIT ACTS AS THE HUMAN ACCOUNT, AND `host:check` SAYS SO
 //
 // The corpus release was the last thing that did, by a comment that called it "the right answer": the
 // workers account could not push to `a11ign/corpus-backups`. `a11ign-ai-leads` can (`push: true, admin:
@@ -2625,7 +2623,7 @@ test("#2332: `host:check` REFUSES an undeclared gh unit and a human-declaring on
   }
 });
 
-// --- #3643: A UNIT THAT SPAWNS NOTHING STILL HAS TO SAY WHOSE ACCOUNT IT IS, AND THE HOST MUST NOT HOLD A PERSON'S LOGIN ---------------
+// --- #3643: A UNIT THAT SPAWNS NOTHING STILL HAS TO SAY WHOSE ACCOUNT IT IS, AND THE HOST MUST NOT HOLD A PERSON'S LOGIN
 //
 // Reach analysis answers "does this unit spend a rate limit TODAY". `a11ign-corpus-snapshot.service` reached no `gh` spawn and declared
 // nothing, so it passed both checks while the wrapper's rule 5 sent it to `~/.config/gh`, logged in as the org owner with admin.
@@ -2732,7 +2730,7 @@ test("#2332: a shipped unit that changes the account is a reviewed change, NOT '
   assert.deepEqual(staleWithIdentity().identityRevert, ["Environment=GH_CONFIG_DIR=/home/agent/workers/gh"]);
 });
 
-// --- #2901: THE CHAIRMAN-MESSAGING WATCHER IS OPTIONAL, AND OFF BY DEFAULT ----------------------------------------------------------
+// --- #2901: THE CHAIRMAN-MESSAGING WATCHER IS OPTIONAL, AND OFF BY DEFAULT
 //
 // A template that ships only when `.agent-org/project.json` carries the key that asks for it. Absent, `host:check` is silent about it and
 // `host:install` writes nothing; present, it is installed like any other. EVERY TEST BELOW HANDS `declaredKeys` RATHER THAN READING THE PROJECT,
@@ -2808,7 +2806,7 @@ test("#2901: an installed pair is an ORPHAN once the key is removed, so deleting
   assert.deepEqual(orphans(WITH_MESSAGING), [], "CONTROL: declared, the same installed pair is the shipped one and not an orphan");
 });
 
-// --- #3025: THE LISTENER IS A SERVICE NO CLOCK STARTS, SO `host:install` ENABLES THE SERVICE AND `host:check` ASKS IT BOTH QUESTIONS ----------
+// --- #3025: THE LISTENER IS A SERVICE NO CLOCK STARTS, SO `host:install` ENABLES THE SERVICE AND `host:check` ASKS IT BOTH QUESTIONS
 //
 // Every case runs on a TEMP HOME (a shipped directory, an installed directory) and a `systemctl` that REMEMBERS what it was told, so "started" is
 // something the fake answers for afterwards and not a call count. The template here is a stand-in: the real one ships from `a11ign/agent-org`
@@ -2818,6 +2816,24 @@ const LISTENER = "a11ign-chairman-listen.service";
 const LISTENER_TEMPLATE = "[Unit]\nDescription=stand-in listener\n[Service]\nType=simple\nExecStart=/bin/true\nRestart=on-failure\n[Install]\nWantedBy=default.target\n";
 const PRUNE_TIMER = "a11ign-worktree-prune.timer";
 const PRUNE_TIMER_TEMPLATE = "[Unit]\nDescription=stand-in timer\n[Timer]\nOnCalendar=daily\n[Install]\nWantedBy=timers.target\n";
+
+function withListenerHome(body: (home: { shippedDir: string, installedDir: string, install: (keys: Set<string>) => string[],
+  deps: (keys: Set<string>) => Record<string, unknown>, systemctl: ReturnType<typeof rememberingSystemctl> }) => void) {
+  const root = tmpDir("host-units-3025-");
+  try {
+    const shippedDir = join(root, "host");
+    const installedDir = join(root, ".config/systemd/user");
+    mkdirSync(shippedDir, { recursive: true });
+    writeFileSync(join(shippedDir, "chairman-listen.service.in"), LISTENER_TEMPLATE);
+    writeFileSync(join(shippedDir, "worktree-prune.timer.in"), PRUNE_TIMER_TEMPLATE);
+    const systemctl = rememberingSystemctl();
+    const deps = (declaredKeys: Set<string>) => ({ shippedDir, installedDir, declaredKeys, projectUnitsDir: null, systemctl: systemctl.run as never,
+      git: (() => "") as never, out: () => undefined });
+    body({ shippedDir, installedDir, systemctl, deps, install: (keys) => hostUnitsInstall(deps(keys) as never) });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
 
 /** A `systemctl` that keeps what `enable`/`disable` did, and answers `is-enabled` and `is-active` from it the way the real one does (non-zero, word on stdout). */
 function rememberingSystemctl() {
@@ -2836,24 +2852,6 @@ function rememberingSystemctl() {
     return systemctlStub({ "is-enabled": answers(enabled, "enabled"), "is-active": answers(active, "active") })(args);
   };
   return { run, calls, enabled, active };
-}
-
-function withListenerHome(body: (home: { shippedDir: string, installedDir: string, install: (keys: Set<string>) => string[],
-  deps: (keys: Set<string>) => Record<string, unknown>, systemctl: ReturnType<typeof rememberingSystemctl> }) => void) {
-  const root = tmpDir("host-units-3025-");
-  try {
-    const shippedDir = join(root, "host");
-    const installedDir = join(root, ".config/systemd/user");
-    mkdirSync(shippedDir, { recursive: true });
-    writeFileSync(join(shippedDir, "chairman-listen.service.in"), LISTENER_TEMPLATE);
-    writeFileSync(join(shippedDir, "worktree-prune.timer.in"), PRUNE_TIMER_TEMPLATE);
-    const systemctl = rememberingSystemctl();
-    const deps = (declaredKeys: Set<string>) => ({ shippedDir, installedDir, declaredKeys, projectUnitsDir: null, systemctl: systemctl.run as never,
-      git: (() => "") as never, out: () => undefined });
-    body({ shippedDir, installedDir, systemctl, deps, install: (keys) => hostUnitsInstall(deps(keys) as never) });
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
 }
 
 test("#3025: the listener's template is classified as the tool's and optional on `messaging`, so it is never UNCLASSIFIED", () => {
@@ -2939,7 +2937,7 @@ test("#2901: the rendered pair holds the properties every other shipped unit is 
   assert.doesNotMatch(service + timer, /@@/, "every placeholder was rendered");
 });
 
-// --- #2971: a timer that ENDED ITSELF is expected-disabled, read from the window's own record -------------------------------------------
+// --- #2971: a timer that ENDED ITSELF is expected-disabled, read from the window's own record
 
 const WINDOW_TIMER = "a11ign-shadow-window.timer";
 const STOP_ROW = '{"kind":"stop","cause":"cancelled-by-chairman-ruling","ticks":355,"at":"2026-10-02T06:52:12.000Z"}';
@@ -2990,7 +2988,7 @@ test("#2971: it is NAMED, not silent -- the ended window is a note with its caus
     "a timer that is enabled has nothing to explain");
 });
 
-// --- #3484: the installer declines the one timer whose window ended on purpose, exactly as the checker above excuses it ---------------
+// --- #3484: the installer declines the one timer whose window ended on purpose, exactly as the checker above excuses it
 
 /** `hostUnitsInstall` over the REAL shipped directory, the window timer's state and record faked, every systemctl call kept and every line it printed. */
 const installOver = (host: { record: string | null; marker: string | null; enabled: "enabled" | "disabled" }) => {
@@ -3055,7 +3053,7 @@ test("#2971: no other timer is excused -- one that names no record reads NOT ENA
   assert.match(shippedText("a11ign-shadow-window.service"), /--record=\S+diff-record\.jsonl/, "and the service is where the record is named");
 });
 
-// --- #3443: THE HOST RUNS ONE AGENT-ORG VERSION -- `toolVersion` pins it, and every unit that runs agent-org code runs the one tool checkout ---------------
+// --- #3443: THE HOST RUNS ONE AGENT-ORG VERSION -- `toolVersion` pins it, and every unit that runs agent-org code runs the one tool checkout
 // The tool checkout follows release TAGS (`update-tool.test.ts` is that half). This half is the host's declaration of which one, and the units: the chairman
 // listener and watcher ran `pnpm run messaging:*` from the PROJECT's checkout, which is the version its lockfile pins, so the host ran two versions at once.
 
@@ -3317,7 +3315,7 @@ testEach("#4071: installed as the tool, the OTel receiver's unit runs its progra
   c.check(installedAsTool("otel-receiver.service.in"));
 });
 
-// --- #3702: A CLONE `host.json` DECLARES MUST BE ONE THE REVIEWER'S CODEX TRUSTS -----------------------------------------------------------
+// --- #3702: A CLONE `host.json` DECLARES MUST BE ONE THE REVIEWER'S CODEX TRUSTS
 //
 // `toolchain`'s clone was declared by #3578 and `~/.codex/config.toml` had no entry for it, so `reviewer-toolchain-1` was refused at startup
 // on 30 consecutive ticks and a pull request had no reviewer. Nothing said a new clone needs the entry; `host:check` now does, and writes nothing.
@@ -3382,19 +3380,10 @@ test("#4437: `host:check` REPORTS a CLI and a daemon that disagree -- the check 
   assert.match(flagged("0.157.0")[0].detail, /the CLI is 0\.157\.0 and the daemon it talks to is 0\.162\.0/);
 });
 
-// --- a11ign#4823: THE `claude` SEAT WRAPPER'S ROSTER, INSTALL AND SHADOWING --------------------------------------------------------------
+// --- a11ign#4823: THE `claude` SEAT WRAPPER'S ROSTER, INSTALL AND SHADOWING
 //
 // The wrapper RUNNING is `host-install-claude-wrapper.test.ts`; what is here is what needs `host-units.ts`. THE SEAT LIST IS THE ROSTER'S, the file is
 // installed into the first PATH directory and compared by `host:check`, and a wrapper that is installed and shadowed is a note.
-
-/** A project root whose declaration names `.agent-org/roles` and whose roster holds `live`: what `roleBriefPath` resolves, not a path handed in. */
-function roster(live: object[]): string {
-  const root = tmpDir("claude-wrapper-");
-  mkdirSync(join(root, ".agent-org/roles"), { recursive: true });
-  writeFileSync(join(root, ".agent-org/project.json"), JSON.stringify({ roles: { dir: ".agent-org/roles" } }));
-  writeFileSync(join(root, ".agent-org/roles/sessions.json"), JSON.stringify({ live, retired: [] }));
-  return root;
-}
 
 test("#4823: the seats are the roster's standing entries minus ceo: not spare, not a family, and a name herdr could label", () => {
   const projectRoot = roster([
@@ -3435,6 +3424,15 @@ function where(projectRoot = roster([{ name: "ceo" }, { name: "product-manager" 
   writeFileSync(gitConfigPath, `[credential "https://github.com"]\n\thelper = \n\thelper = !${binDir}/gh auth git-credential\n`);
   return { host: { ...homeHostConfig(), binDir }, projectRoot, scriptDir: binDir, seatDir: join(root, "seat"), workersDir: join(root, "workers"),
     leadsDir: join(root, "leads"), gitConfigPath, out: () => {} };
+}
+
+/** A project root whose declaration names `.agent-org/roles` and whose roster holds `live`: what `roleBriefPath` resolves, not a path handed in. */
+function roster(live: object[]): string {
+  const root = tmpDir("claude-wrapper-");
+  mkdirSync(join(root, ".agent-org/roles"), { recursive: true });
+  writeFileSync(join(root, ".agent-org/project.json"), JSON.stringify({ roles: { dir: ".agent-org/roles" } }));
+  writeFileSync(join(root, ".agent-org/roles/sessions.json"), JSON.stringify({ live, retired: [] }));
+  return root;
 }
 
 test("#4823: the wrapper is shipped by the tool and rendered with the host's binDir and the roster's seats, no placeholder left", () => {
@@ -3491,7 +3489,7 @@ test("#4823: a pane that resolves claude to the symlink is reported; one that re
   assert.doesNotMatch(unknown[0].detail, /resolves `claude` to/);
 });
 
-// --- agent-org#1268: THE REVIEWER'S row-review SKILL IS SHIPPED, INSTALLED BY `host:install` AND NAMED BY `host:check` ----------------------------------------
+// --- agent-org#1268: THE REVIEWER'S row-review SKILL IS SHIPPED, INSTALLED BY `host:install` AND NAMED BY `host:check`
 // The order that names it, behind `review.rowReviewSkill`, is held in `row-review-skill-order.test.ts`. These tests live HERE, not in a file of their own, because a
 // new file that imports `host-units.ts` joins the gate's history-requirement population (#2174) and is taxed with `History: full`; this file is already in it.
 
@@ -3503,7 +3501,7 @@ const skillHostOf = (home: string) => ({ host: { home } }) as unknown as Paramet
 const skillPlacedAt = (home: string) => ({ skillDir: join(home, ".codex", "skills", "row-review") });
 const skillQuiet = { out: () => {} };
 
-// --- the file the repository ships --------------------------------------------------------------------------------------
+// --- the file the repository ships
 
 test("the shipped skill is the one the order names: its frontmatter says `row-review`, it has the three axes, and the licence is upstream's MIT", () => {
   const skill = readFileSync(join(ROW_REVIEW_SKILL_SOURCE, "SKILL.md"), "utf8");
@@ -3513,7 +3511,7 @@ test("the shipped skill is the one the order names: its frontmatter says `row-re
   assert.deepEqual([...ROW_REVIEW_SKILL_FILES], ["SKILL.md", "LICENSE"]);
 });
 
-// --- `host:check` -------------------------------------------------------------------------------------------------------
+// --- `host:check`
 
 test("the skill is read from where Codex reads it: under the host's home, `.codex/skills/row-review`", () => {
   assert.equal(rowReviewSkillPath({ host: { home: "/home/somebody" } } as never), "/home/somebody/.codex/skills/row-review");

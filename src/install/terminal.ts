@@ -22,14 +22,14 @@ export const TERMINAL_PLUGIN = "devswha/herdr-web-ui";
 export const DEFAULT_TERMINAL_PORT = 7318;
 export const DEFAULT_HERDR_SESSION = "tickets";
 
+/** The socket of the herdr session `session`: `<herdr>/sessions/<session>/herdr.sock`. */
+export const herdrSocket = (env: Env, home: string, session: string) => join(herdrConfigDir(env, home), "sessions", session, "herdr.sock");
+
 /** herdr's own directory: `$XDG_CONFIG_HOME/herdr` when that is absolute, `~/.config/herdr` otherwise, on macOS as on Linux. */
 export function herdrConfigDir(env: Env, home: string): string {
   const xdg = env.XDG_CONFIG_HOME;
   return join(xdg !== undefined && isAbsolute(xdg) ? xdg : join(home, ".config"), "herdr");
 }
-
-/** The socket of the herdr session `session`: `<herdr>/sessions/<session>/herdr.sock`. */
-export const herdrSocket = (env: Env, home: string, session: string) => join(herdrConfigDir(env, home), "sessions", session, "herdr.sock");
 
 /**
  * The plugin's installed directory, from the text of herdr's `plugins.json`: the root of the current copy of `TERMINAL_PLUGIN` (the newest release when a renamed id left two), or null when it is
@@ -39,13 +39,6 @@ export const pluginRoot = (pluginsJson: string | null): string | null => pluginE
 
 /** The `tickets.terminal` onboard writes for a terminal service on `port`. */
 export const terminalAddress = (port: number) => `http://127.0.0.1:${port}/?ws={workspace}&pane={pane}&view=terminal`;
-
-/** The port of a `tickets.terminal` on this machine's loopback, or null for one served anywhere else (or not a web address at all). */
-export function loopbackPort(template: unknown): number | null {
-  if (typeof template !== "string") return null;
-  const match = /^http:\/\/(?:127\.0\.0\.1|localhost):(\d+)(?:[/?]|$)/.exec(template.replace(/\{[a-z]+\}/g, "x"));
-  return match ? Number(match[1]) : null;
-}
 
 /**
  * The port of the worker terminal this machine serves, as its service listens on it, or null when another machine serves the address `terminal`
@@ -61,6 +54,13 @@ export function localTerminalPort(terminal: string | null, tailnetName: string |
   } catch {
     return null;
   }
+}
+
+/** The port of a `tickets.terminal` on this machine's loopback, or null for one served anywhere else (or not a web address at all). */
+export function loopbackPort(template: unknown): number | null {
+  if (typeof template !== "string") return null;
+  const match = /^http:\/\/(?:127\.0\.0\.1|localhost):(\d+)(?:[/?]|$)/.exec(template.replace(/\{[a-z]+\}/g, "x"));
+  return match ? Number(match[1]) : null;
 }
 
 /**
@@ -97,6 +97,14 @@ export const PAIRING_STEPS = "to pair a new device, run `agent-org ticket:pair` 
 
 export type TerminalProgram = Readonly<{ argv: string[]; environment: Record<string, string>; workingDirectory: string }>;
 
+/**
+ * The plugin's own `pair` command, run under the terminal service's environment, so the plugin reads the same directories, token and port the
+ * service runs with and no path is typed (A11-93). PURE: its environment is `terminalProgram`'s, so the two cannot drift.
+ */
+export function terminalPairProgram(options: Parameters<typeof terminalProgram>[0]): TerminalProgram {
+  return { argv: [options.bun, join(options.root, "scripts", "plugin.ts"), "pair"], workingDirectory: options.root, environment: terminalProgram(options).environment };
+}
+
 /** What the terminal service runs: the plugin's supervisor under bun, on loopback, attached to `session`'s socket. PURE. */
 export function terminalProgram({ env, home, session, port, root, bun, path }: {
   env: Env; home: string; session: string; port: number; root: string; bun: string; path: string;
@@ -118,12 +126,4 @@ export function terminalProgram({ env, home, session, port, root, bun, path }: {
       PATH: path.split(":").includes(bunDir) ? path : `${bunDir}:${path}`,
     },
   };
-}
-
-/**
- * The plugin's own `pair` command, run under the terminal service's environment, so the plugin reads the same directories, token and port the
- * service runs with and no path is typed (A11-93). PURE: its environment is `terminalProgram`'s, so the two cannot drift.
- */
-export function terminalPairProgram(options: Parameters<typeof terminalProgram>[0]): TerminalProgram {
-  return { argv: [options.bun, join(options.root, "scripts", "plugin.ts"), "pair"], workingDirectory: options.root, environment: terminalProgram(options).environment };
 }

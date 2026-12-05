@@ -13,15 +13,6 @@ export const CLEARED_BY = Object.freeze({ REVIEW: "review", HUMAN: "human" });
 const MARKER_LINE = /^Cleared-by: (review|human)$/m;
 
 /**
- * @param summary a check run's `output.summary`, as the REST API gives it (`null` for a run that wrote none)
- * @returns `review` or `human` when the summary carries the marker line, else `null`
- */
-export function clearedByOf(summary: unknown): "review" | "human" | null {
-  const found = MARKER_LINE.exec(String(summary ?? ""));
-  return found === null ? null : found[1] as "review" | "human";
-}
-
-/**
  * The marker of each check NAME, read from its NEWEST run only: a re-run that dropped the marker clears it, as the newest run decides every other
  * question about a check (`newestPerName`). A name whose newest run carries no marker is absent from the answer, which is what makes it red.
  *
@@ -42,4 +33,13 @@ export function checkMarkersOf(runs: { id?: number; name?: string; summary?: unk
     if (by !== null) markers[name] = by;
   }
   return markers;
+}
+
+/**
+ * @param summary a check run's `output.summary`, as the REST API gives it (`null` for a run that wrote none)
+ * @returns `review` or `human` when the summary carries the marker line, else `null`
+ */
+export function clearedByOf(summary: unknown): "review" | "human" | null {
+  const found = MARKER_LINE.exec(String(summary ?? ""));
+  return found === null ? null : found[1] as "review" | "human";
 }

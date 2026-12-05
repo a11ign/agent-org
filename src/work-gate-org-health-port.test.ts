@@ -24,7 +24,7 @@ const HOME = "a11ign/a11ign";
 const NOW = Date.parse("2026-10-10T12:00:00Z");
 const MIN = 60_000;
 
-// --- the orders ---------------------------------------------------------------------------------------------------------------------
+// --- the orders
 
 /** An item open for `ageMinutes`, which is over the 100-minute bound of a PR. */
 const pr = (number: number, reason = "red", ageMinutes = 240): OverdueCandidate =>
@@ -39,7 +39,21 @@ const STUCK_LINKS: Reading[] = [
   { signal: SIGNALS.REFUSED_ROW, status: "tripped", detail: "#4002 has been refused for 160 min", discriminator: `${SIGNALS.REFUSED_ROW}@4002`, firstTrippedAt: NOW - 160 * MIN },
 ];
 
-// --- the fake port and the state directory ---------------------------------------------------------------------------------------------
+// --- the fake port and the state directory
+
+/** A fresh state directory per scenario; the one thing that survives between its ticks is the last key written, as in the gate. */
+function scenario(env: Record<string, string | undefined> = {}) {
+  const dir = mkdtempSync(join(tmpdir(), "overdue-list-"));
+  const said: string[] = [];
+  return {
+    dir, said,
+    tick(orders: any[], { port = fakePort(), at = NOW }: { port?: ReturnType<typeof fakePort>; at?: number } = {}) {
+      const delivered = settleOverdueLists(orders, { portFor: port.portFor, dir, env, log: (line) => said.push(line), now: at, scope: HOME });
+      return { delivered, ...port };
+    },
+    done: () => rmSync(dir, { recursive: true, force: true }),
+  };
+}
 
 function fakePort({ failWrites = false }: { failWrites?: boolean } = {}) {
   const writes: { ref: ItemRef; decision: Decision; }[] = [];
@@ -60,21 +74,7 @@ function fakePort({ failWrites = false }: { failWrites?: boolean } = {}) {
   return { portFor, writes, scopesAsked };
 }
 
-/** A fresh state directory per scenario; the one thing that survives between its ticks is the last key written, as in the gate. */
-function scenario(env: Record<string, string | undefined> = {}) {
-  const dir = mkdtempSync(join(tmpdir(), "overdue-list-"));
-  const said: string[] = [];
-  return {
-    dir, said,
-    tick(orders: any[], { port = fakePort(), at = NOW }: { port?: ReturnType<typeof fakePort>; at?: number } = {}) {
-      const delivered = settleOverdueLists(orders, { portFor: port.portFor, dir, env, log: (line) => said.push(line), now: at, scope: HOME });
-      return { delivered, ...port };
-    },
-    done: () => rmSync(dir, { recursive: true, force: true }),
-  };
-}
-
-// --- the row's Acceptance, one test per named case ---------------------------------------------------------------------------------------
+// --- the row's Acceptance, one test per named case
 
 test("an overdue list that has not changed since the last write produces no order and no write", () => {
   const s = scenario();
@@ -155,7 +155,7 @@ test("negative control: with the switch off, the overdue list produces today's o
   } finally { s.done(); }
 });
 
-// --- what the four cases do not say -------------------------------------------------------------------------------------------------
+// --- what the four cases do not say
 
 test("a write that fails keeps the order and records nothing, so the next tick writes the list", () => {
   const s = scenario();

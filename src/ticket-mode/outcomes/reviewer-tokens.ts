@@ -22,50 +22,6 @@ const HEAD_BYTES = 256 * 1024;
 /** Where Codex keeps its session rollouts: `$CODEX_HOME/sessions`, else `~/.codex/sessions`. */
 export const codexSessionsDir = (env: Record<string, string | undefined> = process.env, home: string = homedir()): string => join(env.CODEX_HOME || join(home, ".codex"), "sessions");
 
-/** The date folders, `YYYY/MM/DD` in local time as Codex names them, from the day before `after` to the day after `now`, so a session that crossed midnight in any zone is in one. PURE. */
-export function dayFolders(after: number, now: number): string[] {
-  const folders: string[] = [];
-  for (let at = after - DAY_MS; at <= now + DAY_MS; at += DAY_MS) {
-    const day = new Date(at);
-    folders.push(join(String(day.getFullYear()), String(day.getMonth() + 1).padStart(2, "0"), String(day.getDate()).padStart(2, "0")));
-  }
-  return [...new Set(folders)];
-}
-
-/** The folder name the rollout at `file` ran in, from its first record, or null when its first record names none. */
-async function sessionFolderOf(file: string): Promise<string | null> {
-  const handle = await open(file, "r");
-  try {
-    const buffer = Buffer.alloc(HEAD_BYTES);
-    const { bytesRead } = await handle.read(buffer, 0, HEAD_BYTES, 0);
-    const first = buffer.subarray(0, bytesRead).toString("utf8").split("\n", 1)[0];
-    const record = JSON.parse(first) as { type?: string; payload?: { cwd?: unknown } };
-    return record.type === "session_meta" && typeof record.payload?.cwd === "string" ? basename(record.payload.cwd) : null;
-  } catch {
-    return null;
-  } finally {
-    await handle.close();
-  }
-}
-
-/** The rollouts in one date folder, by path; none when the folder does not exist. */
-async function rolloutsIn(dir: string): Promise<string[]> {
-  try {
-    return (await readdir(dir)).filter((name) => name.startsWith("rollout-") && name.endsWith(".jsonl")).map((name) => join(dir, name));
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "ENOENT") return [];
-    throw err;
-  }
-}
-
-/** The turns of one rollout, or why it cannot be read: a line that is not JSON anywhere but at its end (a live session's last line may be half written) makes it unreadable. */
-function turnsOfRollout(text: string, file: string): readonly Turn[] | string {
-  const read = eventsOfCodexSession({ text, file, rowRepo: "" });
-  const halfWritten = read.consumed < Buffer.byteLength(text) ? 1 : 0;
-  if (read.unreadable > halfWritten) return `the reviewer's Codex session ${file} has a line that is not JSON`;
-  return read.events.flatMap(({ id, at, model, tokens }) => (tokens === undefined ? [] : [{ id, at, model: model ?? "unknown", tokens }]));
-}
-
 export type ReviewerSessions = Readonly<{ dir: string; label: string; after: number; now: number }>;
 
 /**
@@ -87,4 +43,48 @@ export async function reviewerTurns({ dir, label, after, now }: ReviewerSessions
     return { unreadable: `the reviewer's Codex sessions under ${dir} could not be read (${(err as Error).message})` };
   }
   return turns.length === 0 ? { unreadable: `no Codex turn of ${label} was found under ${dir} after ${new Date(after).toISOString()}` } : { turns };
+}
+
+/** The turns of one rollout, or why it cannot be read: a line that is not JSON anywhere but at its end (a live session's last line may be half written) makes it unreadable. */
+function turnsOfRollout(text: string, file: string): readonly Turn[] | string {
+  const read = eventsOfCodexSession({ text, file, rowRepo: "" });
+  const halfWritten = read.consumed < Buffer.byteLength(text) ? 1 : 0;
+  if (read.unreadable > halfWritten) return `the reviewer's Codex session ${file} has a line that is not JSON`;
+  return read.events.flatMap(({ id, at, model, tokens }) => (tokens === undefined ? [] : [{ id, at, model: model ?? "unknown", tokens }]));
+}
+
+/** The rollouts in one date folder, by path; none when the folder does not exist. */
+async function rolloutsIn(dir: string): Promise<string[]> {
+  try {
+    return (await readdir(dir)).filter((name) => name.startsWith("rollout-") && name.endsWith(".jsonl")).map((name) => join(dir, name));
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return [];
+    throw err;
+  }
+}
+
+/** The folder name the rollout at `file` ran in, from its first record, or null when its first record names none. */
+async function sessionFolderOf(file: string): Promise<string | null> {
+  const handle = await open(file, "r");
+  try {
+    const buffer = Buffer.alloc(HEAD_BYTES);
+    const { bytesRead } = await handle.read(buffer, 0, HEAD_BYTES, 0);
+    const first = buffer.subarray(0, bytesRead).toString("utf8").split("\n", 1)[0];
+    const record = JSON.parse(first) as { type?: string; payload?: { cwd?: unknown } };
+    return record.type === "session_meta" && typeof record.payload?.cwd === "string" ? basename(record.payload.cwd) : null;
+  } catch {
+    return null;
+  } finally {
+    await handle.close();
+  }
+}
+
+/** The date folders, `YYYY/MM/DD` in local time as Codex names them, from the day before `after` to the day after `now`, so a session that crossed midnight in any zone is in one. PURE. */
+export function dayFolders(after: number, now: number): string[] {
+  const folders: string[] = [];
+  for (let at = after - DAY_MS; at <= now + DAY_MS; at += DAY_MS) {
+    const day = new Date(at);
+    folders.push(join(String(day.getFullYear()), String(day.getMonth() + 1).padStart(2, "0"), String(day.getDate()).padStart(2, "0")));
+  }
+  return [...new Set(folders)];
 }

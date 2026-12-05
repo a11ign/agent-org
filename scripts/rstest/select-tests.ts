@@ -59,11 +59,6 @@ const LINT_FALLBACK_PATHS = ["eslint.config.ts", "blocking-calls.baseline.json",
 const isUnder = (path: string, roots: readonly string[]): boolean => roots.some((root) => path.startsWith(root));
 const isNotReadByRootSuite = (path: string): boolean => NOT_READ_BY_ROOT_SUITE.some((pattern) => pattern.test(path));
 
-/** Why `path` makes the whole suite run, or null when the graph can judge it. */
-export function fallbackReasonFor(path: string): string | null {
-  return FALLBACK_RULES.find((rule) => rule.matches(path))?.why ?? null;
-}
-
 /**
  * A changed path no import and no test naming it can account for, and that the suite may still read at run time: a non-module file under the source roots.
  * Notes and the UI package are not that (nothing in the root suite reads them by a built path), so they select nothing and say so.
@@ -117,6 +112,11 @@ export function selectTests(args: { changed: readonly string[]; testFiles: reado
   }
   const unreached = changed.filter((path) => !suite.has(path) && !reachedFrom.has(path));
   return { kind: "selected", tests: tests.sort((a, b) => a.file.localeCompare(b.file)), unreached };
+}
+
+/** Why `path` makes the whole suite run, or null when the graph can judge it. */
+export function fallbackReasonFor(path: string): string | null {
+  return FALLBACK_RULES.find((rule) => rule.matches(path))?.why ?? null;
 }
 
 /** The tests that read the tree rather than import what they judge: those that import a tree-walking helper directly (a transitive importer is most of the suite), and those that list a directory or the tracked files themselves. */

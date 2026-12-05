@@ -9,13 +9,6 @@ import { createFakeCodeHost } from "../plugins/fakes/code-host.ts";
 import { addCloneToHostFile, cloneKeyOf, cloneRoot, ensureCloned, namedIn, ownersOf, readOrganisation, readOrganisationAsync, unclonedOf } from "./org-repos.ts";
 import type { Git } from "./worktree.ts";
 
-/** A checkout of `fullName` at `path`: a folder whose `.git/config` names its origin, which is all the board reads of a clone. */
-function checkout(path: string, fullName: string): string {
-  mkdirSync(join(path, ".git"), { recursive: true });
-  writeFileSync(join(path, ".git", "config"), `[core]\n\tbare = false\n[remote "origin"]\n\turl = https://github.com/${fullName}.git\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n`);
-  return path;
-}
-
 /** A machine with clones of acme/web (held as `main-app`) and acme/tools, and an organisation that also holds acme/corpus, acme/.github and an archived repository the listing leaves out. */
 function machine() {
   const root = tmpDir("org-repos-");
@@ -31,6 +24,13 @@ function machine() {
     return "";
   };
   return { root, clones, host, hostFile, git, calls };
+}
+
+/** A checkout of `fullName` at `path`: a folder whose `.git/config` names its origin, which is all the board reads of a clone. */
+function checkout(path: string, fullName: string): string {
+  mkdirSync(join(path, ".git"), { recursive: true });
+  writeFileSync(join(path, ".git", "config"), `[core]\n\tbare = false\n[remote "origin"]\n\turl = https://github.com/${fullName}.git\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n`);
+  return path;
 }
 
 test("the organisation is the owner of the clones' origins, listed live: every repository the code host gives", () => {

@@ -40,20 +40,6 @@ const IMPORT = /^\s*(?:import|export)\s+(?!type\b)([^'"]*?)from\s+["'](\.[^"']+\
 const SIDE_EFFECT = /^\s*import\s+["'](\.[^"']+\.ts)["']/gm;
 const DYNAMIC = /import\(\s*["'](\.[^"']+\.ts)["']\s*\)/g;
 
-/** Whether an import clause names only types: `{ type A, type B }`. */
-function typesOnly(clause: string): boolean {
-  const names = /^\{([^}]*)\}\s*$/.exec(clause.trim());
-  return names !== null && names[1].split(",").map((name) => name.trim()).filter(Boolean).every((name) => name.startsWith("type "));
-}
-
-/** The modules `file` loads at run time, as paths from the checkout's root. */
-function importsOf(file: string): string[] {
-  const text = readFileSync(join(CHECKOUT, file), "utf8");
-  const specifiers = [...[...text.matchAll(IMPORT)].filter((match) => !typesOnly(match[1])).map((match) => match[2]),
-    ...[...text.matchAll(SIDE_EFFECT)].map((match) => match[1]), ...[...text.matchAll(DYNAMIC)].map((match) => match[1])];
-  return [...new Set(specifiers.map((specifier) => relative(CHECKOUT, resolve(CHECKOUT, dirname(file), specifier))))];
-}
-
 /** Every module reached from `seeds`, and the edges cut on the way. */
 function walk(seeds: readonly string[]): Readonly<{ reached: Set<string>; cut: Set<string> }> {
   const reached = new Set<string>();
@@ -70,6 +56,20 @@ function walk(seeds: readonly string[]): Readonly<{ reached: Set<string>; cut: S
     }
   }
   return { reached, cut };
+}
+
+/** The modules `file` loads at run time, as paths from the checkout's root. */
+function importsOf(file: string): string[] {
+  const text = readFileSync(join(CHECKOUT, file), "utf8");
+  const specifiers = [...[...text.matchAll(IMPORT)].filter((match) => !typesOnly(match[1])).map((match) => match[2]),
+    ...[...text.matchAll(SIDE_EFFECT)].map((match) => match[1]), ...[...text.matchAll(DYNAMIC)].map((match) => match[1])];
+  return [...new Set(specifiers.map((specifier) => relative(CHECKOUT, resolve(CHECKOUT, dirname(file), specifier))))];
+}
+
+/** Whether an import clause names only types: `{ type A, type B }`. */
+function typesOnly(clause: string): boolean {
+  const names = /^\{([^}]*)\}\s*$/.exec(clause.trim());
+  return names !== null && names[1].split(",").map((name) => name.trim()).filter(Boolean).every((name) => name.startsWith("type "));
 }
 
 const spawnsSynchronously = (file: string): boolean => SYNC_SPAWN.test(readFileSync(join(CHECKOUT, file), "utf8"));

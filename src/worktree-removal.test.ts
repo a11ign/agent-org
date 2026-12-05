@@ -96,7 +96,7 @@ test("a closed primary row does not close an open agent-org row of the same numb
     "the primary's #1159 is closed: only agent-org's open one can have answered");
 });
 
-// --- `defaultGh`: the runner the removers use when they are handed none ------------------------------------------------------------------------
+// --- `defaultGh`: the runner the removers use when they are handed none
 
 /** Installs a code host whose runner (the one `defaultGh` asks for) is `runner`, and records the policy it was asked for. */
 function withRunner(runner: (args: string[]) => string) {

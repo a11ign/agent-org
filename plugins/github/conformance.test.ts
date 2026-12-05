@@ -51,51 +51,6 @@ const REFUSED = { status: 1, stdout: "", stderr: "gh: Could not resolve to a Pul
 
 type Answer = { status: number; stdout: string; stderr: string };
 
-/** The gh calls of the merge queue's failure read and the hold (contract 1.21), or null for any other: the `merge_group` run on the group's commit, its jobs, and the labels of pull request 7, which `labels` keeps. */
-function queueCalls(args: readonly string[], labels: string[]): Answer | null {
-  const ok = (stdout: string): Answer => ({ status: 0, stdout, stderr: "" });
-  const labelPath = `repos/${REPOSITORY}/issues/7/labels`;
-  if (args[0] === "api" && args.includes(`repos/${REPOSITORY}/actions/runs?event=merge_group&head_sha=${QUEUE_GROUP}&per_page=100`)) {
-    return ok(JSON.stringify({ workflow_runs: [{ id: QUEUE_RUN_ID, html_url: `https://github.com/${REPOSITORY}/actions/runs/${QUEUE_RUN_ID}`, conclusion: "failure" }] }));
-  }
-  if (args[0] === "api" && args.some((arg) => arg.startsWith(`repos/${REPOSITORY}/actions/runs?event=merge_group`))) return ok(JSON.stringify({ workflow_runs: [] }));
-  if (args[0] === "api" && args.includes(`repos/${REPOSITORY}/actions/runs/${QUEUE_RUN_ID}/jobs?filter=latest&per_page=100`)) {
-    return ok(JSON.stringify({ jobs: [
-      { id: 56, name: QUEUE_JOB, conclusion: "failure", steps: [{ name: "Set up job", number: 1, conclusion: "success" }, { name: "The Dependabot config is what the toolchain generates", number: 2, conclusion: "failure" }] },
-      { id: 57, name: "lint", conclusion: "success", steps: [] },
-    ] }));
-  }
-  if (args[0] === "label" && args[1] === "create") return args.includes(REPOSITORY) ? ok("") : { status: 1, stdout: "", stderr: "gh: Not Found (HTTP 404)\n" };
-  if (args[0] === "api" && args.includes(`${labelPath}?per_page=100`)) return ok(JSON.stringify(labels.map((name) => ({ name }))));
-  if (args[0] === "api" && args.includes("POST") && args.includes(labelPath)) {
-    labels.push(...args.filter((arg) => arg.startsWith("labels[]=")).map((arg) => arg.slice("labels[]=".length)));
-    return ok("[]");
-  }
-  const lifted = args.find((arg) => arg.startsWith(`${labelPath}/`));
-  if (args[0] === "api" && args.includes("DELETE") && lifted !== undefined) {
-    const at = labels.indexOf(decodeURIComponent(lifted.slice(labelPath.length + 1)));
-    if (at === -1) return { status: 1, stdout: "", stderr: "gh: Label does not exist (HTTP 404)\n" };
-    labels.splice(at, 1);
-    return ok("[]");
-  }
-  return null;
-}
-
-/** The gh calls of the runs on a branch and their jobs (contract 1.22), or null for any other: two runs, the newer still going, each with one job. */
-function branchCalls(args: readonly string[]): Answer | null {
-  const ok = (stdout: string): Answer => ({ status: 0, stdout, stderr: "" });
-  if (args[0] !== "api") return null;
-  if (args.includes(`repos/${REPOSITORY}/actions/runs?branch=${encodeURIComponent(CI_BRANCH)}&per_page=100&page=1`)) {
-    return ok(JSON.stringify({ total_count: 2, workflow_runs: [
-      { id: 91, head_sha: "a".repeat(40), head_branch: CI_BRANCH, created_at: "2026-10-25T10:00:00Z", status: "in_progress" },
-      { id: 90, head_sha: "9".repeat(40), head_branch: CI_BRANCH, created_at: "2026-10-25T09:00:00Z", status: "completed" },
-    ] }));
-  }
-  if (args.includes(`repos/${REPOSITORY}/actions/runs/91/jobs?filter=all&per_page=100&page=1`)) return ok(JSON.stringify({ total_count: 1, jobs: [{ labels: ["ubuntu-latest"], started_at: "2026-10-25T10:00:05Z", completed_at: null }] }));
-  if (args.includes(`repos/${REPOSITORY}/actions/runs/90/jobs?filter=all&per_page=100&page=1`)) return ok(JSON.stringify({ total_count: 1, jobs: [{ labels: ["macos-latest"], started_at: "2026-10-25T09:00:05Z", completed_at: "2026-10-25T09:03:00Z" }] }));
-  return null;
-}
-
 /** An open pull request as the snapshot's query answers it: GraphQL's shape, with the fields the plugin reads. */
 const openPull = (number: number, over: Record<string, unknown> = {}) => ({
   number, state: "OPEN", url: `https://github.com/${REPOSITORY}/pull/${number}`, title: "feat: x", body: "", isDraft: false, isCrossRepository: false, headRefName: "admin/x", headRefOid: HEAD, baseRefName: "main",
@@ -116,6 +71,15 @@ const CLOSED_PULLS = [
   openPull(8, { state: "MERGED", title: "feat: replay", body: "What it found" }),
   openPull(13, { state: "CLOSED", headRefName: "admin/a11-229-x", headRefOid: CLOSED_HEAD }),
 ];
+
+/** What the wrapper is asked about: a host whose tool is installed outside any temporary directory, with the workers' role an App. */
+export const WRAPPER_INPUTS: WrapperInputs = {
+  place: { binDir: "/opt/host/bin", tool: "/opt/agent-org", checkout: "/opt/project", stateEntry: (name) => `/opt/state/${name}` }, accounts: { workers: "/opt/workers", leads: "/opt/leads" },
+  identity: { scheduler: { mode: "user-accounts" }, workers: { mode: "github-apps", appId: "1", keyPath: "/opt/workers.pem" }, managers: { mode: "user-accounts" }, reviewer: { mode: "user-accounts" } },
+};
+
+/** Plugin deps whose `gh` is the emulator, run either way. */
+const emulating = (exec: ReturnType<typeof github>, over: Partial<PluginDeps> = {}) => fakePluginDeps({ ...over, exec, execAsync: (file, args) => Promise.resolve(exec(file, args)) });
 
 /** The gh calls the plugin makes, answered from pull request 7: its feedback, its fields, its state and the list it is in. */
 function github(calls: string[][] = []) {
@@ -178,14 +142,50 @@ function github(calls: string[][] = []) {
   };
 }
 
-/** What the wrapper is asked about: a host whose tool is installed outside any temporary directory, with the workers' role an App. */
-export const WRAPPER_INPUTS: WrapperInputs = {
-  place: { binDir: "/opt/host/bin", tool: "/opt/agent-org", checkout: "/opt/project", stateEntry: (name) => `/opt/state/${name}` }, accounts: { workers: "/opt/workers", leads: "/opt/leads" },
-  identity: { scheduler: { mode: "user-accounts" }, workers: { mode: "github-apps", appId: "1", keyPath: "/opt/workers.pem" }, managers: { mode: "user-accounts" }, reviewer: { mode: "user-accounts" } },
-};
+/** The gh calls of the merge queue's failure read and the hold (contract 1.21), or null for any other: the `merge_group` run on the group's commit, its jobs, and the labels of pull request 7, which `labels` keeps. */
+function queueCalls(args: readonly string[], labels: string[]): Answer | null {
+  const ok = (stdout: string): Answer => ({ status: 0, stdout, stderr: "" });
+  const labelPath = `repos/${REPOSITORY}/issues/7/labels`;
+  if (args[0] === "api" && args.includes(`repos/${REPOSITORY}/actions/runs?event=merge_group&head_sha=${QUEUE_GROUP}&per_page=100`)) {
+    return ok(JSON.stringify({ workflow_runs: [{ id: QUEUE_RUN_ID, html_url: `https://github.com/${REPOSITORY}/actions/runs/${QUEUE_RUN_ID}`, conclusion: "failure" }] }));
+  }
+  if (args[0] === "api" && args.some((arg) => arg.startsWith(`repos/${REPOSITORY}/actions/runs?event=merge_group`))) return ok(JSON.stringify({ workflow_runs: [] }));
+  if (args[0] === "api" && args.includes(`repos/${REPOSITORY}/actions/runs/${QUEUE_RUN_ID}/jobs?filter=latest&per_page=100`)) {
+    return ok(JSON.stringify({ jobs: [
+      { id: 56, name: QUEUE_JOB, conclusion: "failure", steps: [{ name: "Set up job", number: 1, conclusion: "success" }, { name: "The Dependabot config is what the toolchain generates", number: 2, conclusion: "failure" }] },
+      { id: 57, name: "lint", conclusion: "success", steps: [] },
+    ] }));
+  }
+  if (args[0] === "label" && args[1] === "create") return args.includes(REPOSITORY) ? ok("") : { status: 1, stdout: "", stderr: "gh: Not Found (HTTP 404)\n" };
+  if (args[0] === "api" && args.includes(`${labelPath}?per_page=100`)) return ok(JSON.stringify(labels.map((name) => ({ name }))));
+  if (args[0] === "api" && args.includes("POST") && args.includes(labelPath)) {
+    labels.push(...args.filter((arg) => arg.startsWith("labels[]=")).map((arg) => arg.slice("labels[]=".length)));
+    return ok("[]");
+  }
+  const lifted = args.find((arg) => arg.startsWith(`${labelPath}/`));
+  if (args[0] === "api" && args.includes("DELETE") && lifted !== undefined) {
+    const at = labels.indexOf(decodeURIComponent(lifted.slice(labelPath.length + 1)));
+    if (at === -1) return { status: 1, stdout: "", stderr: "gh: Label does not exist (HTTP 404)\n" };
+    labels.splice(at, 1);
+    return ok("[]");
+  }
+  return null;
+}
 
-/** Plugin deps whose `gh` is the emulator, run either way. */
-const emulating = (exec: ReturnType<typeof github>, over: Partial<PluginDeps> = {}) => fakePluginDeps({ ...over, exec, execAsync: (file, args) => Promise.resolve(exec(file, args)) });
+/** The gh calls of the runs on a branch and their jobs (contract 1.22), or null for any other: two runs, the newer still going, each with one job. */
+function branchCalls(args: readonly string[]): Answer | null {
+  const ok = (stdout: string): Answer => ({ status: 0, stdout, stderr: "" });
+  if (args[0] !== "api") return null;
+  if (args.includes(`repos/${REPOSITORY}/actions/runs?branch=${encodeURIComponent(CI_BRANCH)}&per_page=100&page=1`)) {
+    return ok(JSON.stringify({ total_count: 2, workflow_runs: [
+      { id: 91, head_sha: "a".repeat(40), head_branch: CI_BRANCH, created_at: "2026-10-25T10:00:00Z", status: "in_progress" },
+      { id: 90, head_sha: "9".repeat(40), head_branch: CI_BRANCH, created_at: "2026-10-25T09:00:00Z", status: "completed" },
+    ] }));
+  }
+  if (args.includes(`repos/${REPOSITORY}/actions/runs/91/jobs?filter=all&per_page=100&page=1`)) return ok(JSON.stringify({ total_count: 1, jobs: [{ labels: ["ubuntu-latest"], started_at: "2026-10-25T10:00:05Z", completed_at: null }] }));
+  if (args.includes(`repos/${REPOSITORY}/actions/runs/90/jobs?filter=all&per_page=100&page=1`)) return ok(JSON.stringify({ total_count: 1, jobs: [{ labels: ["macos-latest"], started_at: "2026-10-25T09:00:05Z", completed_at: "2026-10-25T09:03:00Z" }] }));
+  return null;
+}
 
 /** The policy a host with a loaded reviewer gate gives: the author is the org's own, and the checks have settled. */
 const policy = corePolicy(() => ({ fields: "headRefOid,reviews,author,isCrossRepository", trustOf: () => "inside", settledOf: () => true, unrequiredRedOf: () => [] }));

@@ -41,16 +41,6 @@ export function nextVersion(running: string | null, reads: UpdateReads): string 
   return current !== null && current !== running ? current : null;
 }
 
-/** The lock's process id, or null when the file is absent or does not hold one. */
-function lockHolderIn(tool: string): number | null {
-  try {
-    const holder = Number(readFileSync(join(tool, "update.lock"), "utf8").trim());
-    return Number.isInteger(holder) && holder > 0 ? holder : null;
-  } catch {
-    return null;
-  }
-}
-
 /** The reads of the tool folder `<agent-org home>/tool`. A folder that is not there (a checkout install) reads as no update. */
 export function toolFolderReads(tool: string): UpdateReads {
   const dir = versionsDir(tool);
@@ -60,4 +50,14 @@ export function toolFolderReads(tool: string): UpdateReads {
     building: () => (existsSync(dir) ? readdirSync(dir).filter(isBuild).map((name) => name.slice(0, -PARTIAL.length)) : []),
     current: () => currentVersionName(tool),
   };
+}
+
+/** The lock's process id, or null when the file is absent or does not hold one. */
+function lockHolderIn(tool: string): number | null {
+  try {
+    const holder = Number(readFileSync(join(tool, "update.lock"), "utf8").trim());
+    return Number.isInteger(holder) && holder > 0 ? holder : null;
+  } catch {
+    return null;
+  }
 }

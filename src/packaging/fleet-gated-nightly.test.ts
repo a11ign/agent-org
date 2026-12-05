@@ -29,6 +29,7 @@ import { fakeRow } from "../plugins/fakes/code-host-rows.ts";
 
 afterEach(() => forgetActivation());
 
+const standingComments = (world: ReturnType<typeof worldWith>) => world.rows.get(Number(STANDING_ROW))!.comments;
 /** The fake code host in place with the standing row #914 and one open row per number in `gated` carrying the fleet-gated label. */
 function worldWith(gated: number[]) {
   const host = createFakeCodeHost();
@@ -38,7 +39,6 @@ function worldWith(gated: number[]) {
   for (const number of gated) world.rows.set(number, fakeRow(world, number, { labels: [FLEET_GATED_SELECTOR.label] }));
   return world;
 }
-const standingComments = (world: ReturnType<typeof worldWith>) => world.rows.get(Number(STANDING_ROW))!.comments;
 /** #2546: a test that is not ABOUT the clear's five-second settle does not wait it; `wake-clear-settle.test.ts` pins the delay. */
 const noSettle = () => {};
 const performFiring: typeof settlingPerformFiring = (deps) => settlingPerformFiring({ ...deps, sleep: noSettle });
@@ -125,6 +125,14 @@ test("a listing one row under the limit is trusted as complete, at the boundary"
   assert.equal(fleetGatedRows().length, limit - 1);
 });
 
+/** One firing with the open row #1768 in the fake code host's world, and the session in `status`; returns the world and what the `herdr` stub recorded. */
+function firingWithOpenRow(status: string) {
+  const world = worldWith([1768]);
+  const herdrCalls: string[][] = [];
+  const result = performFiring({ herdrRun: herdrStub(status, herdrCalls), now: () => FIRED_AT });
+  return { world, herdrCalls, result };
+}
+
 /** A `herdrRun` stub that reports `SESSION` at `status` to `readAgents`, and records every call it sees. */
 function herdrStub(status: string, calls: string[][]) {
   return (args: string[]) => {
@@ -134,14 +142,6 @@ function herdrStub(status: string, calls: string[][]) {
     }
     return "";
   };
-}
-
-/** One firing with the open row #1768 in the fake code host's world, and the session in `status`; returns the world and what the `herdr` stub recorded. */
-function firingWithOpenRow(status: string) {
-  const world = worldWith([1768]);
-  const herdrCalls: string[][] = [];
-  const result = performFiring({ herdrRun: herdrStub(status, herdrCalls), now: () => FIRED_AT });
-  return { world, herdrCalls, result };
 }
 
 test("performFiring posts the #914 comment AND wakes the session when rows are open", () => {

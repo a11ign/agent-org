@@ -14,9 +14,25 @@
 import { moduleSource } from "./source-text-reads.ts";
 
 /**
+ * The text of the gate's own tick in `source`: `main` and the two functions it runs, `readGateTick` and `emitTick`, each from its declaration to
+ * its closing brace. A test that pins what the tick calls reads this, not "everything after `main`", which also holds the definitions of the
+ * functions the tick calls once each function stands below its caller (clean-code-book's `stepdown-order`).
+ */
+export function gateTickSource(source: string = workGateSource()): string {
+  return ["main", "readGateTick", "emitTick"].map((name) => topLevelFunctionText(source, name)).join("\n");
+}
+
+/**
  * `src/work-gate.ts`, then each file under `src/work-gate/`, joined with a newline. `srcDir` is for a test that builds a fixture tree; every
  * caller of the real gate passes nothing.
  */
 export function workGateSource(srcDir?: string): string {
   return moduleSource("work-gate.ts", srcDir);
+}
+
+/** The text of the top-level function `name` in `source`, from `function name(` to the first line that is only `}`; a name with no such function throws. */
+function topLevelFunctionText(source: string, name: string): string {
+  const start = source.indexOf(`\nfunction ${name}(`);
+  if (start < 0) throw new Error(`the gate's source has no top-level function ${name}`);
+  return source.slice(start, source.indexOf("\n}\n", start) + 3);
 }

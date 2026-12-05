@@ -39,6 +39,10 @@ const closed = (number: number, labels: string[], agoMs: number, over: Partial<F
 /** The runner the live tool hands the code host's operations. The fake acts on its world and never calls it. */
 const NO_GH = (): string => { throw new Error("the fake code host runs nothing"); };
 
+/** @param {object[]} issues @param {object} [io] */
+const factOf = (issues: Partial<FakeRow>[], { how = {}, index = INDEX, now = NOW }: { how?: any; index?: any; now?: any } = {}) =>
+  readClassRepeat(tracker(issues, how).run, REPO, { root: "/project", read: () => index, now });
+
 /**
  * The fake code host in place with `issues` as the rows of its world, newest-updated first as the tracker lists them. `calls()` is every listing of closed rows it was asked for, by the class label it narrowed to.
  * @param {object[]} issues @param {{ notAListing?: boolean, fail?: string }} [how] `notAListing` makes the listing something that is not a list of rows; `fail` is the message every listing throws
@@ -52,10 +56,6 @@ function tracker(issues: Partial<FakeRow>[], { notAListing = false, fail = "" }:
   if (notAListing) world.tail.classes.notAListing = ["class-rows", "titled-rows"];
   return { run: NO_GH, world, calls: () => world.calls.filter((call) => call.startsWith("closedClassRowsOf")) };
 }
-
-/** @param {object[]} issues @param {object} [io] */
-const factOf = (issues: Partial<FakeRow>[], { how = {}, index = INDEX, now = NOW }: { how?: any; index?: any; now?: any } = {}) =>
-  readClassRepeat(tracker(issues, how).run, REPO, { root: "/project", read: () => index, now });
 /** @param {object[]} issues @param {object} [io] */
 const readingsOf = (issues: Partial<FakeRow>[], io: object = {}) => classRepeatReadings({ now: NOW, classRepeat: factOf(issues, io) });
 /** @param {import("./org-health.ts").Reading[]} readings */

@@ -11,25 +11,6 @@ import { UpdatingScreen } from "../updating/UpdatingScreen.tsx";
 /** The padding and spacing of a page's main column: a list page, the run's, or Settings', as the boards have them. */
 export type Layout = "list" | "detail" | "settings";
 
-/** Which layout a page has. */
-export function layoutOf(page: Page): Layout {
-  if (page === "run") return "detail";
-  return isSettingsPage(page) ? "settings" : "list";
-}
-
-/** The sidebar's middle section of each page: the projects and goals on Tickets, the Settings sub-nav on Settings and Plugins, and nothing on a run. The Runs page gives its own (the status rail). */
-function MiddleSection({ page }: Readonly<{ page: Page }>) {
-  if (page === "tickets") return <ProjectsAndGoals />;
-  if (isSettingsPage(page)) return <SettingsNav page={page} />;
-  return null;
-}
-
-/** A connections file the service refused: its own sentence in the shared error banner, with Retry reading the connections again, as today's page says it. */
-function ConnectionsRefusal() {
-  const { connectionsRefusal, retryConnections } = useShell();
-  return connectionsRefusal === null ? null : <ErrorState refusal={connectionsRefusal} onRetry={retryConnections} />;
-}
-
 /** The pages that carry the drain banner: the two the Draining boards draw. */
 const hasDrainBanner = (page: Page): boolean => page === "tickets" || page === "runs";
 
@@ -58,4 +39,23 @@ export function ShellFrame({ page, middle, children }: Readonly<{ page: Page; mi
       </main>
     </div>
   );
+}
+
+/** A connections file the service refused: its own sentence in the shared error banner, with Retry reading the connections again, as today's page says it. */
+function ConnectionsRefusal() {
+  const { connectionsRefusal, retryConnections } = useShell();
+  return connectionsRefusal === null ? null : <ErrorState refusal={connectionsRefusal} onRetry={retryConnections} />;
+}
+
+/** The sidebar's middle section of each page: the projects and goals on Tickets, the Settings sub-nav on Settings and Plugins, and nothing on a run. The Runs page gives its own (the status rail). */
+function MiddleSection({ page }: Readonly<{ page: Page }>) {
+  if (page === "tickets") return <ProjectsAndGoals />;
+  if (isSettingsPage(page)) return <SettingsNav page={page} />;
+  return null;
+}
+
+/** Which layout a page has. */
+export function layoutOf(page: Page): Layout {
+  if (page === "run") return "detail";
+  return isSettingsPage(page) ? "settings" : "list";
 }

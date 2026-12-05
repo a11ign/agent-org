@@ -62,89 +62,23 @@ export type TrackerRef = { key: string, repo: string };
 export type RowRef = number | string;
 export type Instance = { session: string, rows: RowRef[], spawnedAt: number | null, endedAt: number | null };
 
-// ---------------------------------------------------------------------------------------------------------------------------------------------------------
 // Reading a transcript: what is a wake
 
-/**
- * @param {any} record
- * @returns {boolean}
- */
-export function isWake(record: any): boolean {
-  const content = record?.message?.content;
-  return record?.type === "user" && !record.isCompactSummary && !record.isMeta && typeof content === "string" && WAKE_WRAPPER.test(content);
-}
-
-/**
- * Parse one transcript. ANY line that is not JSON makes the whole file unreadable: a wake count read off half a file is a lower bound wearing a count's clothes.
- * @param {string} text
- * @param {string} file
- * @returns {Transcript}
- */
-export function parseTranscript(text: string, file: string): Transcript {
-  const wakes: Wake[] = [];
-  let compactions = 0;
-  const lines = text.split("\n");
-  for (const [index, line] of lines.entries()) {
-    if (!line.trim()) continue;
-    let record;
-    try {
-      record = JSON.parse(line);
-    } catch (cause) {
-      return { ok: false, file, session: sessionOfOrder(text), reason: `line ${index + 1} is not JSON (${(cause as Error).message})` };
-    }
-    if (record?.isCompactSummary === true) compactions += 1;
-    if (!isWake(record)) continue;
-    const at = Date.parse(record.timestamp);
-    if (Number.isNaN(at)) return { ok: false, file, session: sessionOfOrder(text), reason: `a wake at line ${index + 1} has no readable timestamp` };
-    wakes.push({ at, bytes: Buffer.byteLength(record.message.content), session: sessionOfOrder(record.message.content) });
-  }
-  const session = wakes.map((wake) => wake.session).find(Boolean) ?? null;
-  return { ok: true, file, session, wakes, compactions };
-}
-
-// ---------------------------------------------------------------------------------------------------------------------------------------------------------
 // The ledger: the cross-check and the cause
 
-/**
- * `ts<TAB>key[<TAB>session...]`. `RESET` and `ESCALATED` lines are bookkeeping about an earlier line, not a delivery. A key under the `engineers` group names its
- * session in the third field (the first order of a row).
- * @param {string} text
- * @returns {LedgerEntry[]}
- */
-export function parseLedger(text: string): LedgerEntry[] {
-  const entries: LedgerEntry[] = [];
-  for (const line of text.split("\n")) {
-    const [stamp, key, third] = line.split("\t");
-    const at = Number(stamp);
-    const isUnusableKey = !key || key === "RESET" || key === "ESCALATED" || !Number.isFinite(at);
-    if (isUnusableKey) continue;
-    const [group, cause = ""] = key.split("/");
-    const session = group === "engineers" ? third : group;
-    if (session) entries.push({ at, key, session, cause });
-  }
-  return entries;
-}
-
-/**
- * Pair each wake of ONE session with the nearest unused ledger line typed at or before it. A paired line is the same wake, so it is consumed and never counted
- * again; a line left over is reported by the caller as ledger-only (emitted, not seen delivered).
- * @param {Wake[]} wakes
- * @param {LedgerEntry[]} entries
- * @returns {{ wakes: (Wake & { cause: string, typedAt: number })[], unmatched: LedgerEntry[] }}
- */
-export function matchLedger(wakes: Wake[], entries: LedgerEntry[]): { wakes: (Wake & { cause: string; typedAt: number; })[]; unmatched: LedgerEntry[]; } {
-  const free = [...entries].sort((a, b) => a.at - b.at);
-  const labelled = [...wakes].sort((a, b) => a.at - b.at).map((wake) => {
-    const found = free.findLastIndex((entry) => entry.at <= wake.at + LEDGER_SKEW_MS && entry.at >= wake.at - LEDGER_LEAD_MS);
-    if (found < 0) return { ...wake, cause: "unknown", typedAt: wake.at };
-    const [entry] = free.splice(found, 1);
-    return { ...wake, cause: entry.cause, typedAt: entry.at };
-  });
-  return { wakes: labelled, unmatched: free };
-}
-
-// ---------------------------------------------------------------------------------------------------------------------------------------------------------
 // Merged rows
+
+/**
+ * The rows a pull request body closes. `Closes: none -- ...` closes nothing, and a reference to another repository's issue is not a row.
+ * @param {string} body
+ * @param {string} rowRepo the repository rows live in (the project's own tracker): a bare `#n` is one of ITS rows
+ * @returns {number[]}
+ */
+export function rowsClosedBy(body: string, rowRepo: string): number[] {
+  const rows = new Set<number>();
+  for (const ref of closingReferences(body)) if (!ref.repo || ref.repo === rowRepo) rows.add(ref.number);
+  return [...rows];
+}
 
 /**
  * Every `#n` or `owner/repo#n` a body's `Closes` lines name, `repo` absent for a bare one. `Closes: none -- ...` closes nothing.
@@ -161,18 +95,6 @@ function closingReferences(body: string): { repo: string | undefined; number: nu
   return found;
 }
 
-/**
- * The rows a pull request body closes. `Closes: none -- ...` closes nothing, and a reference to another repository's issue is not a row.
- * @param {string} body
- * @param {string} rowRepo the repository rows live in (the project's own tracker): a bare `#n` is one of ITS rows
- * @returns {number[]}
- */
-export function rowsClosedBy(body: string, rowRepo: string): number[] {
-  const rows = new Set<number>();
-  for (const ref of closingReferences(body)) if (!ref.repo || ref.repo === rowRepo) rows.add(ref.number);
-  return [...rows];
-}
-
 /** How a row is written wherever two trackers' rows share one table: `#7`, and `agent-org#7` beside it (#4080). @param {string} key @param {number} row */
 export const rowName = (key: string, row: number) => `${key}#${row}`;
 
@@ -181,23 +103,6 @@ const rowRef = (key: string, row: number): RowRef => (key === "" ? row : rowName
 
 /** @param {{ key?: string, row: number }} entry */
 const refOf = (entry: { key?: string; row: number; }) => rowRef(entry.key ?? "", entry.row);
-
-/**
- * The rows a pull request body closes in ANY declared tracker (#4080), each as `{ key, row }`. A bare `#n` is the project's own tracker's row (the empty key), as
- * `pr-open` reads it; `owner/repo#n` is the row of the tracker declared at that repository, and an `owner/repo` that is no declared tracker is not a row.
- * @param {string} body
- * @param {TrackerRef[]} trackers
- * @returns {{ key: string, row: number }[]}
- */
-export function rowsClosedInTrackers(body: string, trackers: TrackerRef[]): { key: string; row: number; }[] {
-  const own = trackers.find((tracker) => tracker.key === "");
-  const rows: Map<RowRef, { key: string; row: number; }> = new Map();
-  for (const ref of closingReferences(body)) {
-    const tracker = ref.repo ? trackers.find((candidate) => candidate.repo === ref.repo) : own;
-    if (tracker) rows.set(rowRef(tracker.key, ref.number), { key: tracker.key, row: ref.number });
-  }
-  return [...rows.values()];
-}
 
 /**
  * One entry per row closed by a merged pull request. A row two pull requests close is read at its LAST merge, in that pull request's repository, and its
@@ -234,6 +139,23 @@ export function mergedTrackerRows(pulls: PullRequest[], window: { from: number; 
 }
 
 /**
+ * The rows a pull request body closes in ANY declared tracker (#4080), each as `{ key, row }`. A bare `#n` is the project's own tracker's row (the empty key), as
+ * `pr-open` reads it; `owner/repo#n` is the row of the tracker declared at that repository, and an `owner/repo` that is no declared tracker is not a row.
+ * @param {string} body
+ * @param {TrackerRef[]} trackers
+ * @returns {{ key: string, row: number }[]}
+ */
+export function rowsClosedInTrackers(body: string, trackers: TrackerRef[]): { key: string; row: number; }[] {
+  const own = trackers.find((tracker) => tracker.key === "");
+  const rows: Map<RowRef, { key: string; row: number; }> = new Map();
+  for (const ref of closingReferences(body)) {
+    const tracker = ref.repo ? trackers.find((candidate) => candidate.repo === ref.repo) : own;
+    if (tracker) rows.set(rowRef(tracker.key, ref.number), { key: tracker.key, row: ref.number });
+  }
+  return [...rows.values()];
+}
+
+/**
  * @param {{ repo: string, pulls: number[], firstOpenedAt: number, lastOpenedAt: number, mergedAt: number, row: number, key?: string }} known
  * @param {{ repo: string, number: number, openedAt: number, mergedAt: number }} next
  */
@@ -249,52 +171,7 @@ function laterMerge(known: { repo: string; pulls: number[]; firstOpenedAt: numbe
   };
 }
 
-// ---------------------------------------------------------------------------------------------------------------------------------------------------------
 // Attribution
-
-/**
- * `reviewer-3402` is pull request 3402 of the primary repository, `reviewer-agent-org-141` is agent-org#141.
- * @param {string} session
- * @param {string} rowRepo the primary repository; a keyed reviewer's repository is named in the same organisation
- * @returns {{ repo: string, number: number } | null}
- */
-export function reviewerTarget(session: string, rowRepo: string): { repo: string; number: number; } | null {
-  const named = /^reviewer-(?:([a-z0-9-]+?)-)?(\d+)$/.exec(session);
-  // A key ending in -<digits> cannot be declared (project-config.ts), because the name would parse two ways: `reviewer-tool-2-9` is no reviewer.
-  if (!named || (named[1] && /-[0-9]+$/.test(named[1]))) return null;
-  return { repo: named[1] ? `${rowRepo.split("/")[0]}/${named[1]}` : rowRepo, number: Number(named[2]) };
-}
-
-/**
- * The row a worker wake belongs to: the latest-claimed row at or before it, among the rows of an instance that had not yet ended.
- * @param {Wake} wake
- * @param {Instance[]} instances every instance of this session
- * @param {Map<RowRef, number | null>} claimedAt row -> claim time, null when unread
- * @returns {{ row: RowRef } | { reason: string }}
- */
-export function workerRowFor(wake: Wake, instances: Instance[], claimedAt: Map<RowRef, number | null>): { row: RowRef; } | { reason: string; } {
-  const live = instances.filter((instance) => instance.endedAt === null || wake.at < instance.endedAt);
-  if (live.length === 0) return { reason: "after-instance-ended" };
-  const candidates = live.flatMap((instance) => instance.rows.map((row) => ({ row, start: claimedAt.get(row) ?? instance.spawnedAt ?? -Infinity })));
-  const started = candidates.filter((candidate) => candidate.start <= wake.at).sort((a, b) => b.start - a.start);
-  return started.length > 0 ? { row: started[0].row } : { reason: "before-any-claim" };
-}
-
-/**
- * The org records a row of a keyed tracker's worker as the BARE number (`worker-agent-org-804` has `rows: [804]`), because the instance's name already says which
- * tracker it works in. A bare number reads as the project's own tracker's row, so the join to `agent-org#804` found no claimant and 83 of 176 rows read UNMEASURED
- * (agent-org#804). A `worker-<key>-<n>` instance of a declared key therefore has its bare numbers keyed; an already keyed ref is left as it is.
- * @param {Instance[]} instances
- * @param {TrackerRef[]} trackers
- */
-export function keyInstanceRows(instances: Instance[], trackers: TrackerRef[]): Instance[] {
-  const keys = trackers.map((tracker) => tracker.key).filter((key) => key !== "");
-  return instances.map((instance) => {
-    const key = keys.find((candidate) => new RegExp(`^worker-${candidate}-[0-9]+$`).test(instance.session));
-    if (key === undefined) return instance;
-    return { ...instance, rows: instance.rows.map((row) => (typeof row === "number" ? rowName(key, row) : row)) };
-  });
-}
 
 export type MergedRow = { row: number, key?: string, repo: string, firstOpenedAt: number, lastOpenedAt: number, mergedAt: number, pulls: number[] };
 export type SessionWake = Wake & { cause: string, typedAt: number, session: string };
@@ -303,6 +180,234 @@ export type SessionWake = Wake & { cause: string, typedAt: number, session: stri
  */
 export type UnreadClaims = { tracker: string, reason: string };
 export type RowReading = { row: number, key?: string, repo: string, measured: boolean, unmeasured?: string, wakes: number, workerWakes: number, reviewerWakes: number, afterOpened: number, afterMerged: number, stale: number, bytes: number, causes: Record<string, number>, mergedAt: number };
+
+// The report
+
+/**
+ * The difference in wakes per row, called a change only when it is bigger than the day-to-day spread of the before window.
+ * @param {{ wakesPerRow: { mean: number | null }, bytesPerWake: number | null, daily: { mean: number }[] }} before
+ * @param {{ wakesPerRow: { mean: number | null }, bytesPerWake: number | null }} after
+ */
+export function compareReadings(before: { wakesPerRow: { mean: number | null; }; bytesPerWake: number | null; daily: { mean: number; }[]; }, after: { wakesPerRow: { mean: number | null; }; bytesPerWake: number | null; }) {
+  const spreadValues = before.daily.map((day) => day.mean);
+  const spread = spreadValues.length < 2 ? null : Math.max(...spreadValues) - Math.min(...spreadValues);
+  if (before.wakesPerRow.mean === null || after.wakesPerRow.mean === null) return { verdict: "unmeasured", wakesDelta: null, bytesDelta: null, spread };
+  const wakesDelta = after.wakesPerRow.mean - before.wakesPerRow.mean;
+  const bytesDelta = before.bytesPerWake === null || after.bytesPerWake === null ? null : after.bytesPerWake - before.bytesPerWake;
+  if (spread === null) return { verdict: "no spread to read it against (fewer than two days)", wakesDelta, bytesDelta, spread };
+  return { verdict: Math.abs(wakesDelta) <= spread ? "no measurable change" : wakesDelta < 0 ? "improved" : "worse", wakesDelta, bytesDelta, spread };
+}
+
+/** @param {number | null} value */
+const fixed = (value: number | null) => (value === null ? "n/a" : value.toFixed(DECIMALS));
+
+// The host: where the sources are
+
+/** The repositories to read and the trackers rows live in come from the project's declaration: this tool names no project. */
+async function main() {
+  const { window, repos: flagged, json } = parseArgs(process.argv.slice(2));
+  const { homeProjectDeclaration } = await import("./project-config.ts");
+  const declaration = homeProjectDeclaration();
+  const trackers = declaration.tracker.map(({ key, repo }) => ({ key, repo }));
+  const rowRepo = (trackers.find((tracker) => tracker.key === "") as TrackerRef).repo;
+  const repos = flagged ?? declaration.code.map((code) => code.repo);
+  const cache = join(homedir(), ".cache", "a11ign");
+  const pulls = (await Promise.all(repos.map((repo) => readMergedPulls(repo, window)))).flat();
+  const { claimedAt, unreadClaims } = readClaims(mergedTrackerRows(pulls, window, trackers), trackers);
+  const { instances, skipped } = readInstances(cache);
+  const reading = measure({
+    window, pulls, claimedAt, rowRepo, trackers, unreadClaims,
+    transcripts: readTranscripts(join(homedir(), ".claude", "projects"), window.from),
+    ledger: parseLedger(readFileSync(join(cache, "wake-ledger"), "utf8")),
+    instances, unreadInstances: skipped,
+    codexRollouts: countCodexRollouts(join(homedir(), ".codex", "sessions"), window),
+  });
+  console.log(json ? JSON.stringify(reading, null, 2) : renderReading(reading));
+}
+
+/** @param {string[]} argv */
+export function parseArgs(argv: string[]) {
+  const flags: Record<string, string> = {};
+  for (let index = 0; index < argv.length; index += 2) flags[argv[index].replace(/^--/, "")] = argv[index + 1];
+  if (!flags.from || !flags.to) throw new Error("usage: wakes-per-row --from <ISO> --to <ISO> [--repos a/b,c/d] [--json 1]");
+  const from = Date.parse(flags.from);
+  const to = Date.parse(flags.to);
+  if (Number.isNaN(from) || Number.isNaN(to) || from >= to) throw new Error(`--from and --to must be ISO times with from < to (got ${flags.from} .. ${flags.to})`);
+  return { window: { from, to }, repos: flags.repos ? flags.repos.split(",") : null, json: flags.json === "1" };
+}
+
+/**
+ * Codex reviewer rollouts delivered in the window, counted by the date in their path: they carry no org session name, so they are a line of their own.
+ * @param {string} root
+ * @param {{ from: number, to: number }} window
+ */
+export function countCodexRollouts(root: string, window: { from: number; to: number; }) {
+  let count = 0;
+  for (let day = Math.floor(window.from / MS_PER_DAY) * MS_PER_DAY; day < window.to; day += MS_PER_DAY) {
+    const [year, month, date] = new Date(day).toISOString().slice(0, "YYYY-MM-DD".length).split("-");
+    try {
+      count += readdirSync(join(root, year, month, date)).filter((name) => name.startsWith("rollout-")).length;
+    } catch (cause) {
+      if ((cause as NodeJS.ErrnoException).code !== "ENOENT") throw cause;
+    }
+  }
+  return count;
+}
+
+/**
+ * Instances from the two org records: `spare-cycles` (one line per ending) and `spare-instances.json` (the live ones).
+ * @param {string} cache
+ * A `spare-cycles` line that does not parse (a torn or concurrent append leaves a run of NUL bytes, agent-org#1122) is SKIPPED and COUNTED in `skipped`, so one bad line
+ * does not abort the whole aggregate; the reading names the count.
+ * @returns {{ instances: Instance[], skipped: number }} `rows` are what the org recorded: bare numbers of the project's own tracker today, and `key#n` for a keyed one the day it records them
+ */
+export function readInstances(cache: string): { instances: Instance[], skipped: number } {
+  const instances: Instance[] = [];
+  let skipped = 0;
+  for (const line of readFileSync(join(cache, "spare-cycles"), "utf8").split("\n").filter(Boolean)) {
+    let ended;
+    try {
+      ended = JSON.parse(line);
+    } catch {
+      skipped += 1;
+      continue;
+    }
+    const rows = ended.rows ?? (ended.row ? [ended.row] : []);
+    instances.push({ session: ended.role, rows, spawnedAt: null, endedAt: ended.at });
+  }
+  const live = JSON.parse(readFileSync(join(cache, "spare-instances.json"), "utf8"));
+  for (const [session, instance] of Object.entries((live as Record<string, { spawnedAt: number, rows: RowRef[] }>))) {
+    instances.push({ session, rows: instance.rows, spawnedAt: instance.spawnedAt, endedAt: null });
+  }
+  return { instances, skipped };
+}
+
+/**
+ * Every Claude transcript touched since the window opened, subagent transcripts excluded (a subagent is not woken by the org).
+ * @param {string} root
+ * @param {number} since
+ * @returns {Transcript[]}
+ */
+export function readTranscripts(root: string, since: number): Transcript[] {
+  const found: Transcript[] = [];
+  for (const dir of readdirSync(root, { withFileTypes: true }).filter((entry) => entry.isDirectory())) {
+    for (const name of readdirSync(join(root, dir.name)).filter((file) => file.endsWith(".jsonl"))) {
+      const file = join(root, dir.name, name);
+      if (statSync(file).mtimeMs < since) continue;
+      found.push(readOneTranscript(file));
+    }
+  }
+  return found;
+}
+
+/** @param {string} file @returns {Transcript} */
+function readOneTranscript(file: string): Transcript {
+  try {
+    return parseTranscript(readFileSync(file, "utf8"), file);
+  } catch (cause) {
+    return { ok: false, file, session: null, reason: `could not be read (${(cause as Error).message})` };
+  }
+}
+
+/**
+ * Parse one transcript. ANY line that is not JSON makes the whole file unreadable: a wake count read off half a file is a lower bound wearing a count's clothes.
+ * @param {string} text
+ * @param {string} file
+ * @returns {Transcript}
+ */
+export function parseTranscript(text: string, file: string): Transcript {
+  const wakes: Wake[] = [];
+  let compactions = 0;
+  const lines = text.split("\n");
+  for (const [index, line] of lines.entries()) {
+    if (!line.trim()) continue;
+    let record;
+    try {
+      record = JSON.parse(line);
+    } catch (cause) {
+      return { ok: false, file, session: sessionOfOrder(text), reason: `line ${index + 1} is not JSON (${(cause as Error).message})` };
+    }
+    if (record?.isCompactSummary === true) compactions += 1;
+    if (!isWake(record)) continue;
+    const at = Date.parse(record.timestamp);
+    if (Number.isNaN(at)) return { ok: false, file, session: sessionOfOrder(text), reason: `a wake at line ${index + 1} has no readable timestamp` };
+    wakes.push({ at, bytes: Buffer.byteLength(record.message.content), session: sessionOfOrder(record.message.content) });
+  }
+  const session = wakes.map((wake) => wake.session).find(Boolean) ?? null;
+  return { ok: true, file, session, wakes, compactions };
+}
+
+/**
+ * @param {any} record
+ * @returns {boolean}
+ */
+export function isWake(record: any): boolean {
+  const content = record?.message?.content;
+  return record?.type === "user" && !record.isCompactSummary && !record.isMeta && typeof content === "string" && WAKE_WRAPPER.test(content);
+}
+
+/**
+ * The claim time of every merged row, each read from ITS OWN tracker's repository (#4080). A read that fails is recorded once per tracker, naming it, and leaves the
+ * row `null` ("from the instance's start", as a failed read always did), so one tracker's refusal never hides the other's rows.
+ * @param {{ row: number, key?: string }[]} rows
+ * @param {TrackerRef[]} trackers
+ * @param {(row: number, repo: string) => number | null} [read]
+ * @returns {{ claimedAt: Map<RowRef, number | null>, unreadClaims: UnreadClaims[] }}
+ */
+export function readClaims(rows: { row: number; key?: string; }[], trackers: TrackerRef[], read: (row: number, repo: string) => number | null = readClaimedAt): { claimedAt: Map<RowRef, number | null>; unreadClaims: UnreadClaims[]; } {
+  const claimedAt: Map<RowRef, number | null> = new Map();
+  const unread: Map<string, UnreadClaims> = new Map();
+  for (const entry of rows) {
+    const tracker = trackers.find((candidate) => candidate.key === (entry.key ?? ""));
+    if (!tracker) continue;
+    try {
+      claimedAt.set(refOf(entry), read(entry.row, tracker.repo));
+    } catch (cause) {
+      claimedAt.set(refOf(entry), null);
+      const name = tracker.key === "" ? tracker.repo : `${tracker.key} (${tracker.repo})`;
+      if (!unread.has(name)) unread.set(name, { tracker: name, reason: (cause instanceof Error ? cause.message : String(cause)).split("\n")[0] });
+    }
+  }
+  return { claimedAt, unreadClaims: [...unread.values()] };
+}
+
+/**
+ * When a row was claimed: the claim record the claim writes. `null` when the row has no claim record; a read that FAILS throws, because "no record" and "could not
+ * read it" are different answers (`readClaims` records the second against the tracker it came from).
+ * @param {number} row
+ * @param {string} rowRepo
+ * @returns {number | null}
+ */
+export function readClaimedAt(row: number, rowRepo: string): number | null {
+  const first = rows().firstCommentTimeStartingWith({ repo: rowRepo, number: row, prefix: CLAIM_MARKER, pageSize: SEARCH_PAGE, run: gh });
+  return first ? Date.parse(first) : null;
+}
+
+/**
+ * @param {string[]} args
+ * @returns {string}
+ */
+function gh(args: string[]): string {
+  return rows().ownRunWithin(GH_TIMEOUT_MS)(args);
+}
+
+/**
+ * Merged pull requests of one repository in the window, from the pull-requests LIST (`core` pool), through the one reader `trace` uses. Not the search API (30 calls a minute per user,
+ * 1,000 results at most, cut short without saying so): a window the list cannot finish in its page limit is REFUSED rather than read part way. The list is newest-update first and the
+ * limit counts every pull request updated since `from`, not only those merged before `to`, so the remedy is a LATER `--from`, which the reader's own message calls `--since`.
+ * @param {string} repo
+ * @param {{ from: number, to: number }} window
+ * @param {(args: string[]) => any} [ghJson] one `gh api` call, parsed; injected so a test reads no GitHub
+ * @returns {Promise<PullRequest[]>}
+ */
+export async function readMergedPulls(repo: string, window: { from: number; to: number; }, ghJson: (args: string[]) => any = (args) => rows().readRestJson({ args, run: gh })): Promise<PullRequest[]> {
+  const { listMergedPulls } = await import("./trace/trace.ts"); // at the call, not at load: `trace` and the modules it loads import this one, and a static import back is a cycle that crashed `aggregate.test.mjs` and `map.test.ts` (`NOT_DERIVABLE` read before it was initialised)
+  try {
+    return listMergedPulls({ repo, window, gh: ghJson });
+  } catch (cause) {
+    throw cause instanceof Error ? new Error(cause.message.replace("narrow --since", "start --from later"), { cause }) : cause;
+  }
+}
 
 /**
  * @param {{ window: { from: number, to: number }, pulls: PullRequest[], transcripts: Transcript[], ledger: LedgerEntry[], instances: Instance[],
@@ -334,6 +439,22 @@ export function measure(input: {
 }
 
 /**
+ * The org records a row of a keyed tracker's worker as the BARE number (`worker-agent-org-804` has `rows: [804]`), because the instance's name already says which
+ * tracker it works in. A bare number reads as the project's own tracker's row, so the join to `agent-org#804` found no claimant and 83 of 176 rows read UNMEASURED
+ * (agent-org#804). A `worker-<key>-<n>` instance of a declared key therefore has its bare numbers keyed; an already keyed ref is left as it is.
+ * @param {Instance[]} instances
+ * @param {TrackerRef[]} trackers
+ */
+export function keyInstanceRows(instances: Instance[], trackers: TrackerRef[]): Instance[] {
+  const keys = trackers.map((tracker) => tracker.key).filter((key) => key !== "");
+  return instances.map((instance) => {
+    const key = keys.find((candidate) => new RegExp(`^worker-${candidate}-[0-9]+$`).test(instance.session));
+    if (key === undefined) return instance;
+    return { ...instance, rows: instance.rows.map((row) => (typeof row === "number" ? rowName(key, row) : row)) };
+  });
+}
+
+/**
  * @param {Transcript[]} transcripts
  * @param {LedgerEntry[]} ledger
  */
@@ -356,6 +477,24 @@ function wakesBySession(transcripts: Transcript[], ledger: LedgerEntry[]) {
 }
 
 /**
+ * Pair each wake of ONE session with the nearest unused ledger line typed at or before it. A paired line is the same wake, so it is consumed and never counted
+ * again; a line left over is reported by the caller as ledger-only (emitted, not seen delivered).
+ * @param {Wake[]} wakes
+ * @param {LedgerEntry[]} entries
+ * @returns {{ wakes: (Wake & { cause: string, typedAt: number })[], unmatched: LedgerEntry[] }}
+ */
+export function matchLedger(wakes: Wake[], entries: LedgerEntry[]): { wakes: (Wake & { cause: string; typedAt: number; })[]; unmatched: LedgerEntry[]; } {
+  const free = [...entries].sort((a, b) => a.at - b.at);
+  const labelled = [...wakes].sort((a, b) => a.at - b.at).map((wake) => {
+    const found = free.findLastIndex((entry) => entry.at <= wake.at + LEDGER_SKEW_MS && entry.at >= wake.at - LEDGER_LEAD_MS);
+    if (found < 0) return { ...wake, cause: "unknown", typedAt: wake.at };
+    const [entry] = free.splice(found, 1);
+    return { ...wake, cause: entry.cause, typedAt: entry.at };
+  });
+  return { wakes: labelled, unmatched: free };
+}
+
+/**
  * @param {SessionWake} wake
  * @param {{ session: string, instances: Instance[], claimedAt: Map<RowRef, number | null>, rows: MergedRow[], pulls: PullRequest[], rowRepo: string, trackers: TrackerRef[] }} context
  * @returns {{ row: RowRef, as: "worker" | "reviewer" } | { reason: string }}
@@ -368,6 +507,34 @@ function place(wake: SessionWake, context: { session: string; instances: Instanc
   const chosen = workerRowFor(wake, mine, context.claimedAt);
   if ("reason" in chosen) return chosen;
   return context.rows.some((row) => refOf(row) === chosen.row) ? { row: chosen.row, as: "worker" } : { reason: "on-a-row-not-merged-in-the-window" };
+}
+
+/**
+ * The row a worker wake belongs to: the latest-claimed row at or before it, among the rows of an instance that had not yet ended.
+ * @param {Wake} wake
+ * @param {Instance[]} instances every instance of this session
+ * @param {Map<RowRef, number | null>} claimedAt row -> claim time, null when unread
+ * @returns {{ row: RowRef } | { reason: string }}
+ */
+export function workerRowFor(wake: Wake, instances: Instance[], claimedAt: Map<RowRef, number | null>): { row: RowRef; } | { reason: string; } {
+  const live = instances.filter((instance) => instance.endedAt === null || wake.at < instance.endedAt);
+  if (live.length === 0) return { reason: "after-instance-ended" };
+  const candidates = live.flatMap((instance) => instance.rows.map((row) => ({ row, start: claimedAt.get(row) ?? instance.spawnedAt ?? -Infinity })));
+  const started = candidates.filter((candidate) => candidate.start <= wake.at).sort((a, b) => b.start - a.start);
+  return started.length > 0 ? { row: started[0].row } : { reason: "before-any-claim" };
+}
+
+/**
+ * `reviewer-3402` is pull request 3402 of the primary repository, `reviewer-agent-org-141` is agent-org#141.
+ * @param {string} session
+ * @param {string} rowRepo the primary repository; a keyed reviewer's repository is named in the same organisation
+ * @returns {{ repo: string, number: number } | null}
+ */
+export function reviewerTarget(session: string, rowRepo: string): { repo: string; number: number; } | null {
+  const named = /^reviewer-(?:([a-z0-9-]+?)-)?(\d+)$/.exec(session);
+  // A key ending in -<digits> cannot be declared (project-config.ts), because the name would parse two ways: `reviewer-tool-2-9` is no reviewer.
+  if (!named || (named[1] && /-[0-9]+$/.test(named[1]))) return null;
+  return { repo: named[1] ? `${rowRepo.split("/")[0]}/${named[1]}` : rowRepo, number: Number(named[2]) };
 }
 
 /**
@@ -419,22 +586,6 @@ function addWake(reading: RowReading, wake: SessionWake, row: MergedRow | undefi
   if (STALE_WHEN_PR_OPEN.has(wake.cause) && wake.typedAt > row.firstOpenedAt) reading.stale += 1;
 }
 
-// ---------------------------------------------------------------------------------------------------------------------------------------------------------
-// The report
-
-/** @param {number[]} values */
-export function mean(values: number[]) {
-  return values.length === 0 ? null : values.reduce((sum, value) => sum + value, 0) / values.length;
-}
-
-/** @param {number[]} values */
-export function median(values: number[]) {
-  if (values.length === 0) return null;
-  const sorted = [...values].sort((a, b) => a - b);
-  const middle = Math.floor(sorted.length / MIDPOINT_DIVISOR);
-  return sorted.length % MIDPOINT_DIVISOR ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / MIDPOINT_DIVISOR;
-}
-
 /**
  * @param {{ window: { from: number, to: number }, readings: RowReading[], remainder: { wake: SessionWake, reason: string }[], transcripts: Transcript[],
  *   bySession: { ledgerOnly: number }, codexRollouts: number | null, unreadClaims: UnreadClaims[], unreadInstances: number }} input
@@ -480,11 +631,24 @@ function report(input: {
   };
 }
 
+/** @param {number[]} values */
+export function median(values: number[]) {
+  if (values.length === 0) return null;
+  const sorted = [...values].sort((a, b) => a - b);
+  const middle = Math.floor(sorted.length / MIDPOINT_DIVISOR);
+  return sorted.length % MIDPOINT_DIVISOR ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / MIDPOINT_DIVISOR;
+}
+
 /** @param {string[]} items */
 function tally(items: string[]) {
   const counts: Record<string, number> = {};
   for (const item of items) counts[item] = (counts[item] ?? 0) + 1;
   return counts;
+}
+
+/** @param {number[]} values */
+export function mean(values: number[]) {
+  return values.length === 0 ? null : values.reduce((sum, value) => sum + value, 0) / values.length;
 }
 
 /**
@@ -500,24 +664,6 @@ export function dailyMeans(measured: RowReading[]): { day: string; rows: number;
   }
   return [...days].sort(([a], [b]) => a.localeCompare(b)).map(([day, values]) => ({ day, rows: values.length, mean: (mean(values) as number) }));
 }
-
-/**
- * The difference in wakes per row, called a change only when it is bigger than the day-to-day spread of the before window.
- * @param {{ wakesPerRow: { mean: number | null }, bytesPerWake: number | null, daily: { mean: number }[] }} before
- * @param {{ wakesPerRow: { mean: number | null }, bytesPerWake: number | null }} after
- */
-export function compareReadings(before: { wakesPerRow: { mean: number | null; }; bytesPerWake: number | null; daily: { mean: number; }[]; }, after: { wakesPerRow: { mean: number | null; }; bytesPerWake: number | null; }) {
-  const spreadValues = before.daily.map((day) => day.mean);
-  const spread = spreadValues.length < 2 ? null : Math.max(...spreadValues) - Math.min(...spreadValues);
-  if (before.wakesPerRow.mean === null || after.wakesPerRow.mean === null) return { verdict: "unmeasured", wakesDelta: null, bytesDelta: null, spread };
-  const wakesDelta = after.wakesPerRow.mean - before.wakesPerRow.mean;
-  const bytesDelta = before.bytesPerWake === null || after.bytesPerWake === null ? null : after.bytesPerWake - before.bytesPerWake;
-  if (spread === null) return { verdict: "no spread to read it against (fewer than two days)", wakesDelta, bytesDelta, spread };
-  return { verdict: Math.abs(wakesDelta) <= spread ? "no measurable change" : wakesDelta < 0 ? "improved" : "worse", wakesDelta, bytesDelta, spread };
-}
-
-/** @param {number | null} value */
-const fixed = (value: number | null) => (value === null ? "n/a" : value.toFixed(DECIMALS));
 
 /** @param {ReturnType<typeof measure>} reading */
 export function renderReading(reading: ReturnType<typeof measure>) {
@@ -541,176 +687,24 @@ export function renderReading(reading: ReturnType<typeof measure>) {
   return lines.join("\n");
 }
 
-// ---------------------------------------------------------------------------------------------------------------------------------------------------------
-// The host: where the sources are
-
 /**
- * @param {string[]} args
- * @returns {string}
+ * `ts<TAB>key[<TAB>session...]`. `RESET` and `ESCALATED` lines are bookkeeping about an earlier line, not a delivery. A key under the `engineers` group names its
+ * session in the third field (the first order of a row).
+ * @param {string} text
+ * @returns {LedgerEntry[]}
  */
-function gh(args: string[]): string {
-  return rows().ownRunWithin(GH_TIMEOUT_MS)(args);
-}
-
-/**
- * Merged pull requests of one repository in the window, from the pull-requests LIST (`core` pool), through the one reader `trace` uses. Not the search API (30 calls a minute per user,
- * 1,000 results at most, cut short without saying so): a window the list cannot finish in its page limit is REFUSED rather than read part way. The list is newest-update first and the
- * limit counts every pull request updated since `from`, not only those merged before `to`, so the remedy is a LATER `--from`, which the reader's own message calls `--since`.
- * @param {string} repo
- * @param {{ from: number, to: number }} window
- * @param {(args: string[]) => any} [ghJson] one `gh api` call, parsed; injected so a test reads no GitHub
- * @returns {Promise<PullRequest[]>}
- */
-export async function readMergedPulls(repo: string, window: { from: number; to: number; }, ghJson: (args: string[]) => any = (args) => rows().readRestJson({ args, run: gh })): Promise<PullRequest[]> {
-  const { listMergedPulls } = await import("./trace/trace.ts"); // at the call, not at load: `trace` and the modules it loads import this one, and a static import back is a cycle that crashed `aggregate.test.mjs` and `map.test.ts` (`NOT_DERIVABLE` read before it was initialised)
-  try {
-    return listMergedPulls({ repo, window, gh: ghJson });
-  } catch (cause) {
-    throw cause instanceof Error ? new Error(cause.message.replace("narrow --since", "start --from later"), { cause }) : cause;
+export function parseLedger(text: string): LedgerEntry[] {
+  const entries: LedgerEntry[] = [];
+  for (const line of text.split("\n")) {
+    const [stamp, key, third] = line.split("\t");
+    const at = Number(stamp);
+    const isUnusableKey = !key || key === "RESET" || key === "ESCALATED" || !Number.isFinite(at);
+    if (isUnusableKey) continue;
+    const [group, cause = ""] = key.split("/");
+    const session = group === "engineers" ? third : group;
+    if (session) entries.push({ at, key, session, cause });
   }
-}
-
-/**
- * When a row was claimed: the claim record the claim writes. `null` when the row has no claim record; a read that FAILS throws, because "no record" and "could not
- * read it" are different answers (`readClaims` records the second against the tracker it came from).
- * @param {number} row
- * @param {string} rowRepo
- * @returns {number | null}
- */
-export function readClaimedAt(row: number, rowRepo: string): number | null {
-  const first = rows().firstCommentTimeStartingWith({ repo: rowRepo, number: row, prefix: CLAIM_MARKER, pageSize: SEARCH_PAGE, run: gh });
-  return first ? Date.parse(first) : null;
-}
-
-/**
- * The claim time of every merged row, each read from ITS OWN tracker's repository (#4080). A read that fails is recorded once per tracker, naming it, and leaves the
- * row `null` ("from the instance's start", as a failed read always did), so one tracker's refusal never hides the other's rows.
- * @param {{ row: number, key?: string }[]} rows
- * @param {TrackerRef[]} trackers
- * @param {(row: number, repo: string) => number | null} [read]
- * @returns {{ claimedAt: Map<RowRef, number | null>, unreadClaims: UnreadClaims[] }}
- */
-export function readClaims(rows: { row: number; key?: string; }[], trackers: TrackerRef[], read: (row: number, repo: string) => number | null = readClaimedAt): { claimedAt: Map<RowRef, number | null>; unreadClaims: UnreadClaims[]; } {
-  const claimedAt: Map<RowRef, number | null> = new Map();
-  const unread: Map<string, UnreadClaims> = new Map();
-  for (const entry of rows) {
-    const tracker = trackers.find((candidate) => candidate.key === (entry.key ?? ""));
-    if (!tracker) continue;
-    try {
-      claimedAt.set(refOf(entry), read(entry.row, tracker.repo));
-    } catch (cause) {
-      claimedAt.set(refOf(entry), null);
-      const name = tracker.key === "" ? tracker.repo : `${tracker.key} (${tracker.repo})`;
-      if (!unread.has(name)) unread.set(name, { tracker: name, reason: (cause instanceof Error ? cause.message : String(cause)).split("\n")[0] });
-    }
-  }
-  return { claimedAt, unreadClaims: [...unread.values()] };
-}
-
-/**
- * Every Claude transcript touched since the window opened, subagent transcripts excluded (a subagent is not woken by the org).
- * @param {string} root
- * @param {number} since
- * @returns {Transcript[]}
- */
-export function readTranscripts(root: string, since: number): Transcript[] {
-  const found: Transcript[] = [];
-  for (const dir of readdirSync(root, { withFileTypes: true }).filter((entry) => entry.isDirectory())) {
-    for (const name of readdirSync(join(root, dir.name)).filter((file) => file.endsWith(".jsonl"))) {
-      const file = join(root, dir.name, name);
-      if (statSync(file).mtimeMs < since) continue;
-      found.push(readOneTranscript(file));
-    }
-  }
-  return found;
-}
-
-/** @param {string} file @returns {Transcript} */
-function readOneTranscript(file: string): Transcript {
-  try {
-    return parseTranscript(readFileSync(file, "utf8"), file);
-  } catch (cause) {
-    return { ok: false, file, session: null, reason: `could not be read (${(cause as Error).message})` };
-  }
-}
-
-/**
- * Instances from the two org records: `spare-cycles` (one line per ending) and `spare-instances.json` (the live ones).
- * @param {string} cache
- * A `spare-cycles` line that does not parse (a torn or concurrent append leaves a run of NUL bytes, agent-org#1122) is SKIPPED and COUNTED in `skipped`, so one bad line
- * does not abort the whole aggregate; the reading names the count.
- * @returns {{ instances: Instance[], skipped: number }} `rows` are what the org recorded: bare numbers of the project's own tracker today, and `key#n` for a keyed one the day it records them
- */
-export function readInstances(cache: string): { instances: Instance[], skipped: number } {
-  const instances: Instance[] = [];
-  let skipped = 0;
-  for (const line of readFileSync(join(cache, "spare-cycles"), "utf8").split("\n").filter(Boolean)) {
-    let ended;
-    try {
-      ended = JSON.parse(line);
-    } catch {
-      skipped += 1;
-      continue;
-    }
-    const rows = ended.rows ?? (ended.row ? [ended.row] : []);
-    instances.push({ session: ended.role, rows, spawnedAt: null, endedAt: ended.at });
-  }
-  const live = JSON.parse(readFileSync(join(cache, "spare-instances.json"), "utf8"));
-  for (const [session, instance] of Object.entries((live as Record<string, { spawnedAt: number, rows: RowRef[] }>))) {
-    instances.push({ session, rows: instance.rows, spawnedAt: instance.spawnedAt, endedAt: null });
-  }
-  return { instances, skipped };
-}
-
-/**
- * Codex reviewer rollouts delivered in the window, counted by the date in their path: they carry no org session name, so they are a line of their own.
- * @param {string} root
- * @param {{ from: number, to: number }} window
- */
-export function countCodexRollouts(root: string, window: { from: number; to: number; }) {
-  let count = 0;
-  for (let day = Math.floor(window.from / MS_PER_DAY) * MS_PER_DAY; day < window.to; day += MS_PER_DAY) {
-    const [year, month, date] = new Date(day).toISOString().slice(0, "YYYY-MM-DD".length).split("-");
-    try {
-      count += readdirSync(join(root, year, month, date)).filter((name) => name.startsWith("rollout-")).length;
-    } catch (cause) {
-      if ((cause as NodeJS.ErrnoException).code !== "ENOENT") throw cause;
-    }
-  }
-  return count;
-}
-
-/** @param {string[]} argv */
-export function parseArgs(argv: string[]) {
-  const flags: Record<string, string> = {};
-  for (let index = 0; index < argv.length; index += 2) flags[argv[index].replace(/^--/, "")] = argv[index + 1];
-  if (!flags.from || !flags.to) throw new Error("usage: wakes-per-row --from <ISO> --to <ISO> [--repos a/b,c/d] [--json 1]");
-  const from = Date.parse(flags.from);
-  const to = Date.parse(flags.to);
-  if (Number.isNaN(from) || Number.isNaN(to) || from >= to) throw new Error(`--from and --to must be ISO times with from < to (got ${flags.from} .. ${flags.to})`);
-  return { window: { from, to }, repos: flags.repos ? flags.repos.split(",") : null, json: flags.json === "1" };
-}
-
-/** The repositories to read and the trackers rows live in come from the project's declaration: this tool names no project. */
-async function main() {
-  const { window, repos: flagged, json } = parseArgs(process.argv.slice(2));
-  const { homeProjectDeclaration } = await import("./project-config.ts");
-  const declaration = homeProjectDeclaration();
-  const trackers = declaration.tracker.map(({ key, repo }) => ({ key, repo }));
-  const rowRepo = (trackers.find((tracker) => tracker.key === "") as TrackerRef).repo;
-  const repos = flagged ?? declaration.code.map((code) => code.repo);
-  const cache = join(homedir(), ".cache", "a11ign");
-  const pulls = (await Promise.all(repos.map((repo) => readMergedPulls(repo, window)))).flat();
-  const { claimedAt, unreadClaims } = readClaims(mergedTrackerRows(pulls, window, trackers), trackers);
-  const { instances, skipped } = readInstances(cache);
-  const reading = measure({
-    window, pulls, claimedAt, rowRepo, trackers, unreadClaims,
-    transcripts: readTranscripts(join(homedir(), ".claude", "projects"), window.from),
-    ledger: parseLedger(readFileSync(join(cache, "wake-ledger"), "utf8")),
-    instances, unreadInstances: skipped,
-    codexRollouts: countCodexRollouts(join(homedir(), ".codex", "sessions"), window),
-  });
-  console.log(json ? JSON.stringify(reading, null, 2) : renderReading(reading));
+  return entries;
 }
 
 // Not `await main()`: a top-level await keeps this module "evaluating", and `main` imports `trace`, which imports this module back, so the import waits on a module that waits on it and node exits 13 with nothing printed.

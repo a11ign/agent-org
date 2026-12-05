@@ -79,7 +79,7 @@ test("A11-106: update keeps the extension whatever the stack setting says, as it
   assert.deepEqual(calls.map(({ command }) => command), ["extension list"]);
 });
 
-// ---- the Apps' keys (A11-145, moved here from `install/onboard.ts`'s `reviewerIdentity` by A11-160) ----------------------------------------------
+// ---- the Apps' keys (A11-145, moved here from `install/onboard.ts`'s `reviewerIdentity` by A11-160)
 
 const KEY_TEXT = "-----BEGIN RSA PRIVATE KEY-----\nSECRET-KEY-BYTES\n-----END RSA PRIVATE KEY-----\n";
 const REVIEWER_APP = { slug: "acme-reviewer", appId: 4242, installationId: 77 };

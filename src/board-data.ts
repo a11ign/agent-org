@@ -76,69 +76,6 @@ export const P90 = 0.9;
 const REPORT_SOURCE = path.relative(ROOT, fileURLToPath(new URL("./board-report.ts", import.meta.url)));
 export const READ_SET = ["docs/board/reported", ...(REPORT_SOURCE.startsWith("..") ? [] : [REPORT_SOURCE])];
 
-// EVERY SPAWN SCRUBS `GIT_*`, and this file is the one where getting it wrong is worst.
-//
-// git exports `GIT_DIR`/`GIT_WORK_TREE` into any hook environment, and a spawned git with an inherited
-// env obeys `GIT_DIR` over `cwd` -- that is not a hypothetical, it redirected fifteen real commits in this
-// repo on 2026-09-06. The board report READS LOCAL BRANCHES AND THE PUSH STATE; those are the two lines it
-// exists to produce, and the two nothing else can check. Under a leaked `GIT_DIR` it would report a merge
-// count and a push state from a different repository entirely, confidently and with a source line
-// attached. A report that is wrong about which repository it read is worse than no report.
-//
-// `gh` is scrubbed too. Every call here passes `--repo` explicitly so it does not resolve from git
-// remotes, but `gh` shells git internally and the scrub costs nothing -- the defence should not depend on
-// knowing which subprocess reads which variable.
-/** @param {string[]} args */
-export function gh(args: string[]) {
-  // #1053: the leak check lives in the SPAWN HELPER, so every consumer of this `gh` is covered and so is
-  // every call somebody adds to one tomorrow. Four of the eight writers #1053 names reach GitHub through
-  // this one function. (A11-160, step 8: the process is the code host's, started in `ROOT` with the git
-  // variables of a hook taken off and the 32 MiB this file has always allowed; the guard is this file's.)
-  return rows().runnerWith({ cwd: ROOT, withoutGitEnv: true, maxBuffer: 32 * 1024 * 1024, guard: (argv) => assertNoLeakInArgv(rows().command, [...argv]) })(args);
-}
-/** @param {string[]} args */
-export function git(args: string[]) {
-  return execFileSync("git", args,
-    { encoding: "utf8", cwd: ROOT, env: sandboxGitEnv(), maxBuffer: 32 * 1024 * 1024 }).trim();
-}
-
-/** Merges are read from git, and the PUSH STATE is read with them.
- *
- * Reporting merges from GitHub alone would have been wrong on the first day this ran: pushes were held
- * while a git-identity defect was fixed, so `origin/main` sat still while real work merged locally. A
- * report saying "0 merges" would have been a correct reading of the wrong ref. So the count comes from
- * local `main` and the divergence is stated rather than hidden — a flat origin/main is a hold, not a stall,
- * and the two look identical from GitHub.
- * @param {string} since
- */
-export function mergeState(since: string) {
-  const log = git(["log", "main", "--merges", `--since=${since}`, "--format=%h\t%aI\t%s"]);
-  const merges = log ? log.split("\n").map((l: string) => {
-    const [sha, at, ...rest] = l.split("\t");
-    return { sha, at, subject: rest.join("\t") };
-  }) : [];
-  let unpushed;
-  try {
-    unpushed = Number(git(["rev-list", "--count", "origin/main..main"]));
-  } catch {
-    // No origin/main to compare against (a fresh clone, a detached mirror). Reported as unknown rather
-    // than as zero: "nothing is waiting to push" and "we could not ask" must never be the same line.
-    unpushed = null;
-  }
-  return { merges, unpushed };
-}
-
-/** Commits whose author is not the repository owner — a KNOWN DEFECT, printed so the board reads it as
- * one rather than discovering it. Issue #7 carries the cause and the decision (history stays).
- * @param {string} since */
-export function misAuthored(since: string) {
-  const log = git(["log", "main", `--since=${since}`, "--format=%h\t%ae"]);
-  if (!log) return [];
-  return log.split("\n").map((l) => l.split("\t"))
-    .filter(([, email]) => !email.endsWith("@users.noreply.github.com") && email !== "")
-    .map(([sha, email]) => ({ sha, email }));
-}
-
 // PAGED TO EXHAUSTION, AND COMPLETENESS IS PROVED RATHER THAN ASSUMED (#2435).
 //
 // This read `--limit 200`, then `--limit 1000` and refused a listing of exactly the limit. On 2026-09-24
@@ -150,61 +87,6 @@ export function misAuthored(since: string) {
 // the pages that were read. That refusal is the part that cannot rot.
 // A backstop against a cursor that never ends, not a cap on the tracker: 500 pages is 50,000 issues.
 const MAX_ISSUE_PAGES = 500;
-
-/** @param {(args: string[]) => string} run @param {string | null} after @param {string} repo `owner/name` */
-function issuePage(run: (args: string[]) => string, after: string | null, repo: string) {
-  const body = rows().issuePageOf({ repo, after, run });
-  const page = body?.data?.repository?.issues;
-  // `pageInfo` is part of the shape: an absent one must not read as "this was the last page".
-  const isMalformedPage = !page || !Array.isArray(page.nodes) || !Number.isInteger(page.totalCount)
-    || typeof page.pageInfo?.hasNextPage !== "boolean";
-  if (isMalformedPage) {
-    throw new Error(`unexpected response shape: ${JSON.stringify(body).slice(0, 200)}`);
-  }
-  return page;
-}
-
-/** One issue in the shape `gh issue list --json` returned, which is what every consumer reads.
- * `closedAt` is `null` for an open issue where `gh issue list` printed the zero date; every reader
- * gates it on `state === "CLOSED"` or takes `?? null`, so the two read the same.
- * @param {any} node */
-function issueRow(node: any) {
-  if (node.labels.totalCount > node.labels.nodes.length) {
-    throw new Error(`#${node.number} carries ${node.labels.totalCount} labels and only ${node.labels.nodes.length} were read`);
-  }
-  const { labels, ...rest } = node;
-  return { ...rest, labels: labels.nodes, labelNames: labels.nodes.map((l: any) => l.name) };
-}
-
-/** Every issue in the repository, open and closed, or a thrown refusal that names why it could not prove
- * the listing complete.
- * @param {{run?: (args: string[]) => string, repo?: string}} [deps] `run` is the `gh` call; a test hands in recorded pages. `repo` (#4080) is the tracker
- * asked, `owner/name`: the edition reads every declared tracker, and left out it is `REPO`, the home tracker, exactly as before. */
-export function issues({ run = gh, repo = REPO }: { run?: (args: string[]) => string; repo?: string; } = {}) {
-  const nodes: any[] = [];
-  let after = null;
-  let totalCount = 0;
-  try {
-    for (let n = 0; n < MAX_ISSUE_PAGES; n++) {
-      const page = issuePage(run, after, repo);
-      totalCount = page.totalCount;
-      nodes.push(...page.nodes);
-      if (!page.pageInfo.hasNextPage) break;
-      if (!page.pageInfo.endCursor || page.pageInfo.endCursor === after) throw new Error("the cursor did not advance");
-      after = page.pageInfo.endCursor;
-    }
-  } catch (cause) {
-    throw new Error(`board-data: the issue listing failed after ${nodes.length} rows, so it could not be proved `
-      + `complete and this document would report on part of the tracker: ${(cause as Error).message}`, { cause });
-  }
-  const numbers = new Set(nodes.map((n) => n.number));
-  if (nodes.length !== totalCount || numbers.size !== nodes.length) {
-    throw new Error(`board-data: the issue listing holds ${nodes.length} rows (${numbers.size} distinct) against the `
-      + `${totalCount} the tracker reports, so it could not be proved complete and this document would report on `
-      + "part of the tracker. Re-run; do not read a partial listing as the whole.");
-  }
-  return nodes.map(issueRow);
-}
 
 /** A row that is not work: a container, or a process row. NOT counted, and the document says so.
  *
@@ -279,17 +161,6 @@ export function readyRows(list: any[]) {
   return list.filter((i) => labelsOf(i).includes(READY_LABEL));
 }
 
-/** The rows the document COUNTS. `issues()` stays complete -- a meta row still needs its state resolved.
- * @param {any[]} list */
-export function countable(list: any[]) {
-  return list.filter((i) => !(i.labelNames ?? i.labels?.map((l: any) => l.name) ?? []).includes(META_LABEL));
-}
-
-export function milestone() {
-  const all = rows().allMilestonesOf({ repo: REPO, run: gh });
-  return all.find((m: any) => m.title === MILESTONE) ?? null;
-}
-
 /** The two numbers this report cannot compute, and how it refuses to invent them. */
 /** The recorded numbers, ONE FILE PER ENTRY (#159).
  *
@@ -313,45 +184,6 @@ const REPORTED_DIR = "docs/board/reported";
  * that this very migration's commit message cites, reintroduced by the migration itself.
  */
 export const REPORTED_KINDS = ["gates", "achievements"];
-
-/** @param {string} kind */
-function readEntries(kind: string) {
-  const dir = path.join(ROOT, REPORTED_DIR, kind);
-  if (!existsSync(dir)) return [];
-  // ORDERED BY AN EXPLICIT SPARSE KEY, never by filename and never by date. The authored order is not
-  // chronological -- checked, not assumed -- and the document renders in it, so filename order silently
-  // reordered what the board reads. `order` is spaced by tens: inserting between two entries picks a
-  // value between them and re-labels nothing, which is the property this whole change is for.
-  const entries = readdirSync(dir).filter((f) => f.endsWith(".json"))
-    .map((f) => ({ file: f, body: JSON.parse(readFileSync(path.join(dir, f), "utf8")) }));
-  return entries
-    .sort((a, b) => (a.body.order ?? Infinity) - (b.body.order ?? Infinity)
-      || a.file.localeCompare(b.file))
-    .map((e) => e.body);
-}
-
-
-export function reported() {
-  const metaPath = path.join(ROOT, REPORTED_DIR, "meta.json");
-  // DERIVED FROM `REPORTED_KINDS`, not repeated. This line read `gates: readEntries("gates"),
-  // achievements: readEntries("achievements")` until 2026-09-07 -- so the constant governed one call site
-  // and this one restated it, which is the fact-stated-twice shape the constant was introduced to remove.
-  // Caught by mutation: shrinking `REPORTED_KINDS` changed nothing here, because nothing here read it.
-  const raw = { ...(existsSync(metaPath) ? JSON.parse(readFileSync(metaPath, "utf8")) : {}),
-    ...Object.fromEntries(REPORTED_KINDS.map((kind) => [kind, readEntries(kind)])) };
-  const staleMs = (raw.staleAfterHours ?? 24) * HOURS_MS;
-  /** @param {any} entry */
-  const fresh = (entry: any) => Date.now() - Date.parse(entry.at) < staleMs;
-  const gates = (raw.gates ?? []).filter((g: any) => g.at && Number.isFinite(Date.parse(g.at)));
-  // #429: THE VERDICT SLOT, not the newest of any kind -- see `latestVerdictGate`'s own header.
-  const latest = latestVerdictGate(gates);
-  // EVERY GATE, not just the newest. Section five recommended "buying nothing yet" while the record held
-  // the measurement that answered it, because the document could not SEE any gate but the latest -- so
-  // the prose was hand-written and went stale the moment the re-run landed. A section that states a
-  // figure is absent while `reported.json` carries it is the failure this file exists to prevent.
-  return { latestGate: latest, gateIsFresh: latest ? fresh(latest) : false, fleetHours: raw.fleetHours,
-    gates, achievements: raw.achievements ?? [] };
-}
 
 
 /**
@@ -501,6 +333,56 @@ export function daysUntil(iso: string) {
 export const PR_WINDOW_LIMIT = 500;
 
 /**
+ * The LIVE entry, the one `board-report.ts` calls for every edition: the composition above, reading GitHub
+ * through `gh`. No test calls it (#1407).
+ * @param {string} since
+ */
+export function conflictMetrics(since: string) {
+  return composeConflictMetrics(since, { run: gh });
+}
+
+/**
+ * THE FOUR FIGURES #466 EXISTS FOR, in one call. Every count states the window it was read over; the
+ * conflict count separates "did not need to reconcile" from "could not tell" rather than folding an
+ * uninspectable PR into a clean zero.
+ *
+ * #1407: the `gh` listing is handed in as `run`, and it is REQUIRED. `conflictMetrics` below hands in the live one;
+ * a test hands in recorded listings, so the whole composition runs without reaching GitHub.
+ * @param {string} since
+ * @param {{run?: (args: string[]) => string}} [deps]
+ */
+export function composeConflictMetrics(since: string, { run }: { run?: (args: string[]) => string; } = {}) {
+  const opened = prsOpened(since, { run });
+  const merged = prsMerged(since, { run });
+  const closedUnmerged = prsClosedUnmerged(since, { run });
+  const lifetimeMinutes = mergeLifetimeMinutes(merged);
+  const reconciliation = merged.map((pr) => mergedPRNeededReconciliation(pr));
+  const population = new Map([...opened, ...merged, ...closedUnmerged]
+    .map((pr: any) => [pr.number, pr]));
+  return {
+    since,
+    method: "opened/merged/closed via the `pullRequests` connection read newest-first by createdAt (opened) or updatedAt (merged, "
+      + "closed) back to <since>, each kept by its own createdAt/mergedAt/closedAt >= <since>, deduped by PR number for the hotspot table; lifetime is mergedAt-createdAt in "
+      + "minutes over PRs merged in the window; the conflict signal walks each merged PR's own merge "
+      + "commit (`git show --format=%P`, `git merge-base`, `git log --merges base..branchTip`) for a merge "
+      + "commit inside its own branch history -- a proxy for 'needed to reconcile with a diverged main', "
+      + "never a textual-conflict proof, since GitHub's mergeable/mergeStateStatus is a live snapshot and "
+      + "reports UNKNOWN for anything already merged or closed.",
+    opened: opened.length,
+    merged: merged.length,
+    closedUnmerged: closedUnmerged.length,
+    lifetimeMinutes: { count: lifetimeMinutes.length, medianMinutes: percentile(lifetimeMinutes, MEDIAN),
+      p90Minutes: percentile(lifetimeMinutes, P90) },
+    reconciliation: { neededReconciliation: reconciliation.filter((r) => r === true).length,
+      of: merged.length, unresolvable: reconciliation.filter((r) => r === null).length },
+    hotspotFiles: hotspotFiles([...population.values()]),
+  };
+}
+
+/** PRs OPENED in the window, by `createdAt`. @param {string} since @param {{run?: (args: string[]) => string}} [deps] */
+export function prsOpened(since: string, { run }: { run?: (args: string[]) => string; } = {}) { return prsBy("created", since, run); }
+
+/**
  * #5076: a CONNECTION read, not `gh pr list --search <qualifier>:>=<since>` (a GitHub SEARCH, whose allowance the installation spent). A connection cannot filter by
  * `merged:` or `closed:`, so the window is read by `createdAt` (for `created`) or `updatedAt` (the others) and each row is kept by its own time; see `rows-since.ts`.
  * `closed` reads the CLOSED state alone: GitHub's `closed:` also returned merged pull requests, and the one caller keeps only those that were not.
@@ -523,9 +405,6 @@ function prsBy(qualifier: "created" | "merged" | "closed", since: string, run: (
     orderBy: qualifier === "created" ? "CREATED_AT" : "UPDATED_AT", maxPages: PR_WINDOW_LIMIT / sincePageSize() } })
     .filter((pr) => Date.parse(pr[field[qualifier]]) >= from).map(asListJson);
 }
-
-/** PRs OPENED in the window, by `createdAt`. @param {string} since @param {{run?: (args: string[]) => string}} [deps] */
-export function prsOpened(since: string, { run }: { run?: (args: string[]) => string; } = {}) { return prsBy("created", since, run); }
 
 /** PRs MERGED in the window, by `mergedAt`. @param {string} since @param {{run?: (args: string[]) => string}} [deps] */
 export function prsMerged(since: string, { run }: { run?: (args: string[]) => string; } = {}) { return prsBy("merged", since, run); }
@@ -622,51 +501,30 @@ export function mergedPRNeededReconciliation(pr: { number: number; mergeCommit?:
   }
 }
 
-/**
- * THE FOUR FIGURES #466 EXISTS FOR, in one call. Every count states the window it was read over; the
- * conflict count separates "did not need to reconcile" from "could not tell" rather than folding an
- * uninspectable PR into a clean zero.
- *
- * #1407: the `gh` listing is handed in as `run`, and it is REQUIRED. `conflictMetrics` below hands in the live one;
- * a test hands in recorded listings, so the whole composition runs without reaching GitHub.
- * @param {string} since
- * @param {{run?: (args: string[]) => string}} [deps]
- */
-export function composeConflictMetrics(since: string, { run }: { run?: (args: string[]) => string; } = {}) {
-  const opened = prsOpened(since, { run });
-  const merged = prsMerged(since, { run });
-  const closedUnmerged = prsClosedUnmerged(since, { run });
-  const lifetimeMinutes = mergeLifetimeMinutes(merged);
-  const reconciliation = merged.map((pr) => mergedPRNeededReconciliation(pr));
-  const population = new Map([...opened, ...merged, ...closedUnmerged]
-    .map((pr: any) => [pr.number, pr]));
-  return {
-    since,
-    method: "opened/merged/closed via the `pullRequests` connection read newest-first by createdAt (opened) or updatedAt (merged, "
-      + "closed) back to <since>, each kept by its own createdAt/mergedAt/closedAt >= <since>, deduped by PR number for the hotspot table; lifetime is mergedAt-createdAt in "
-      + "minutes over PRs merged in the window; the conflict signal walks each merged PR's own merge "
-      + "commit (`git show --format=%P`, `git merge-base`, `git log --merges base..branchTip`) for a merge "
-      + "commit inside its own branch history -- a proxy for 'needed to reconcile with a diverged main', "
-      + "never a textual-conflict proof, since GitHub's mergeable/mergeStateStatus is a live snapshot and "
-      + "reports UNKNOWN for anything already merged or closed.",
-    opened: opened.length,
-    merged: merged.length,
-    closedUnmerged: closedUnmerged.length,
-    lifetimeMinutes: { count: lifetimeMinutes.length, medianMinutes: percentile(lifetimeMinutes, MEDIAN),
-      p90Minutes: percentile(lifetimeMinutes, P90) },
-    reconciliation: { neededReconciliation: reconciliation.filter((r) => r === true).length,
-      of: merged.length, unresolvable: reconciliation.filter((r) => r === null).length },
-    hotspotFiles: hotspotFiles([...population.values()]),
-  };
+/** @param {string[]} args */
+export function git(args: string[]) {
+  return execFileSync("git", args,
+    { encoding: "utf8", cwd: ROOT, env: sandboxGitEnv(), maxBuffer: 32 * 1024 * 1024 }).trim();
 }
-
-/**
- * The LIVE entry, the one `board-report.ts` calls for every edition: the composition above, reading GitHub
- * through `gh`. No test calls it (#1407).
- * @param {string} since
- */
-export function conflictMetrics(since: string) {
-  return composeConflictMetrics(since, { run: gh });
+// EVERY SPAWN SCRUBS `GIT_*`, and this file is the one where getting it wrong is worst.
+//
+// git exports `GIT_DIR`/`GIT_WORK_TREE` into any hook environment, and a spawned git with an inherited
+// env obeys `GIT_DIR` over `cwd` -- that is not a hypothetical, it redirected fifteen real commits in this
+// repo on 2026-09-06. The board report READS LOCAL BRANCHES AND THE PUSH STATE; those are the two lines it
+// exists to produce, and the two nothing else can check. Under a leaked `GIT_DIR` it would report a merge
+// count and a push state from a different repository entirely, confidently and with a source line
+// attached. A report that is wrong about which repository it read is worse than no report.
+//
+// `gh` is scrubbed too. Every call here passes `--repo` explicitly so it does not resolve from git
+// remotes, but `gh` shells git internally and the scrub costs nothing -- the defence should not depend on
+// knowing which subprocess reads which variable.
+/** @param {string[]} args */
+export function gh(args: string[]) {
+  // #1053: the leak check lives in the SPAWN HELPER, so every consumer of this `gh` is covered and so is
+  // every call somebody adds to one tomorrow. Four of the eight writers #1053 names reach GitHub through
+  // this one function. (A11-160, step 8: the process is the code host's, started in `ROOT` with the git
+  // variables of a hook taken off and the 32 MiB this file has always allowed; the guard is this file's.)
+  return rows().runnerWith({ cwd: ROOT, withoutGitEnv: true, maxBuffer: 32 * 1024 * 1024, guard: (argv) => assertNoLeakInArgv(rows().command, [...argv]) })(args);
 }
 
 /** Refuse to publish anything assembled from a read set that is not `main`'s.
@@ -709,4 +567,145 @@ export function collect(since: string) {
     foundByChairman: foundByChairman(all, new Date()),
     ...reported(),
   };
+}
+
+export function reported() {
+  const metaPath = path.join(ROOT, REPORTED_DIR, "meta.json");
+  // DERIVED FROM `REPORTED_KINDS`, not repeated. This line read `gates: readEntries("gates"),
+  // achievements: readEntries("achievements")` until 2026-09-07 -- so the constant governed one call site
+  // and this one restated it, which is the fact-stated-twice shape the constant was introduced to remove.
+  // Caught by mutation: shrinking `REPORTED_KINDS` changed nothing here, because nothing here read it.
+  const raw = { ...(existsSync(metaPath) ? JSON.parse(readFileSync(metaPath, "utf8")) : {}),
+    ...Object.fromEntries(REPORTED_KINDS.map((kind) => [kind, readEntries(kind)])) };
+  const staleMs = (raw.staleAfterHours ?? 24) * HOURS_MS;
+  /** @param {any} entry */
+  const fresh = (entry: any) => Date.now() - Date.parse(entry.at) < staleMs;
+  const gates = (raw.gates ?? []).filter((g: any) => g.at && Number.isFinite(Date.parse(g.at)));
+  // #429: THE VERDICT SLOT, not the newest of any kind -- see `latestVerdictGate`'s own header.
+  const latest = latestVerdictGate(gates);
+  // EVERY GATE, not just the newest. Section five recommended "buying nothing yet" while the record held
+  // the measurement that answered it, because the document could not SEE any gate but the latest -- so
+  // the prose was hand-written and went stale the moment the re-run landed. A section that states a
+  // figure is absent while `reported.json` carries it is the failure this file exists to prevent.
+  return { latestGate: latest, gateIsFresh: latest ? fresh(latest) : false, fleetHours: raw.fleetHours,
+    gates, achievements: raw.achievements ?? [] };
+}
+
+/** @param {string} kind */
+function readEntries(kind: string) {
+  const dir = path.join(ROOT, REPORTED_DIR, kind);
+  if (!existsSync(dir)) return [];
+  // ORDERED BY AN EXPLICIT SPARSE KEY, never by filename and never by date. The authored order is not
+  // chronological -- checked, not assumed -- and the document renders in it, so filename order silently
+  // reordered what the board reads. `order` is spaced by tens: inserting between two entries picks a
+  // value between them and re-labels nothing, which is the property this whole change is for.
+  const entries = readdirSync(dir).filter((f) => f.endsWith(".json"))
+    .map((f) => ({ file: f, body: JSON.parse(readFileSync(path.join(dir, f), "utf8")) }));
+  return entries
+    .sort((a, b) => (a.body.order ?? Infinity) - (b.body.order ?? Infinity)
+      || a.file.localeCompare(b.file))
+    .map((e) => e.body);
+}
+
+export function milestone() {
+  const all = rows().allMilestonesOf({ repo: REPO, run: gh });
+  return all.find((m: any) => m.title === MILESTONE) ?? null;
+}
+
+/** The rows the document COUNTS. `issues()` stays complete -- a meta row still needs its state resolved.
+ * @param {any[]} list */
+export function countable(list: any[]) {
+  return list.filter((i) => !(i.labelNames ?? i.labels?.map((l: any) => l.name) ?? []).includes(META_LABEL));
+}
+
+/** Every issue in the repository, open and closed, or a thrown refusal that names why it could not prove
+ * the listing complete.
+ * @param {{run?: (args: string[]) => string, repo?: string}} [deps] `run` is the `gh` call; a test hands in recorded pages. `repo` (#4080) is the tracker
+ * asked, `owner/name`: the edition reads every declared tracker, and left out it is `REPO`, the home tracker, exactly as before. */
+export function issues({ run = gh, repo = REPO }: { run?: (args: string[]) => string; repo?: string; } = {}) {
+  const nodes: any[] = [];
+  let after = null;
+  let totalCount = 0;
+  try {
+    for (let n = 0; n < MAX_ISSUE_PAGES; n++) {
+      const page = issuePage(run, after, repo);
+      totalCount = page.totalCount;
+      nodes.push(...page.nodes);
+      if (!page.pageInfo.hasNextPage) break;
+      if (!page.pageInfo.endCursor || page.pageInfo.endCursor === after) throw new Error("the cursor did not advance");
+      after = page.pageInfo.endCursor;
+    }
+  } catch (cause) {
+    throw new Error(`board-data: the issue listing failed after ${nodes.length} rows, so it could not be proved `
+      + `complete and this document would report on part of the tracker: ${(cause as Error).message}`, { cause });
+  }
+  const numbers = new Set(nodes.map((n) => n.number));
+  if (nodes.length !== totalCount || numbers.size !== nodes.length) {
+    throw new Error(`board-data: the issue listing holds ${nodes.length} rows (${numbers.size} distinct) against the `
+      + `${totalCount} the tracker reports, so it could not be proved complete and this document would report on `
+      + "part of the tracker. Re-run; do not read a partial listing as the whole.");
+  }
+  return nodes.map(issueRow);
+}
+
+/** @param {(args: string[]) => string} run @param {string | null} after @param {string} repo `owner/name` */
+function issuePage(run: (args: string[]) => string, after: string | null, repo: string) {
+  const body = rows().issuePageOf({ repo, after, run });
+  const page = body?.data?.repository?.issues;
+  // `pageInfo` is part of the shape: an absent one must not read as "this was the last page".
+  const isMalformedPage = !page || !Array.isArray(page.nodes) || !Number.isInteger(page.totalCount)
+    || typeof page.pageInfo?.hasNextPage !== "boolean";
+  if (isMalformedPage) {
+    throw new Error(`unexpected response shape: ${JSON.stringify(body).slice(0, 200)}`);
+  }
+  return page;
+}
+
+/** One issue in the shape `gh issue list --json` returned, which is what every consumer reads.
+ * `closedAt` is `null` for an open issue where `gh issue list` printed the zero date; every reader
+ * gates it on `state === "CLOSED"` or takes `?? null`, so the two read the same.
+ * @param {any} node */
+function issueRow(node: any) {
+  if (node.labels.totalCount > node.labels.nodes.length) {
+    throw new Error(`#${node.number} carries ${node.labels.totalCount} labels and only ${node.labels.nodes.length} were read`);
+  }
+  const { labels, ...rest } = node;
+  return { ...rest, labels: labels.nodes, labelNames: labels.nodes.map((l: any) => l.name) };
+}
+
+/** Commits whose author is not the repository owner — a KNOWN DEFECT, printed so the board reads it as
+ * one rather than discovering it. Issue #7 carries the cause and the decision (history stays).
+ * @param {string} since */
+export function misAuthored(since: string) {
+  const log = git(["log", "main", `--since=${since}`, "--format=%h\t%ae"]);
+  if (!log) return [];
+  return log.split("\n").map((l) => l.split("\t"))
+    .filter(([, email]) => !email.endsWith("@users.noreply.github.com") && email !== "")
+    .map(([sha, email]) => ({ sha, email }));
+}
+
+/** Merges are read from git, and the PUSH STATE is read with them.
+ *
+ * Reporting merges from GitHub alone would have been wrong on the first day this ran: pushes were held
+ * while a git-identity defect was fixed, so `origin/main` sat still while real work merged locally. A
+ * report saying "0 merges" would have been a correct reading of the wrong ref. So the count comes from
+ * local `main` and the divergence is stated rather than hidden — a flat origin/main is a hold, not a stall,
+ * and the two look identical from GitHub.
+ * @param {string} since
+ */
+export function mergeState(since: string) {
+  const log = git(["log", "main", "--merges", `--since=${since}`, "--format=%h\t%aI\t%s"]);
+  const merges = log ? log.split("\n").map((l: string) => {
+    const [sha, at, ...rest] = l.split("\t");
+    return { sha, at, subject: rest.join("\t") };
+  }) : [];
+  let unpushed;
+  try {
+    unpushed = Number(git(["rev-list", "--count", "origin/main..main"]));
+  } catch {
+    // No origin/main to compare against (a fresh clone, a detached mirror). Reported as unknown rather
+    // than as zero: "nothing is waiting to push" and "we could not ask" must never be the same line.
+    unpushed = null;
+  }
+  return { merges, unpushed };
 }

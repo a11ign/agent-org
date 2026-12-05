@@ -37,12 +37,6 @@ export const recordRepo: { read: () => string | null } = {
   },
 };
 
-/** The record issue, in the repository the project declares for its first tracker (`key: ""`). `null` when none is declared: no item, and so no action (#2616). */
-export function recordItem(): ItemRef | null {
-  const repo = recordRepo.read();
-  return repo === null ? null : { tracker: "github", scope: repo, id: RECORD_ID };
-}
-
 /** Haiku unless the provider's pick or its confidence says otherwise; Sonnet is never a standing seat. `serveByRun` moves to Sonnet on a pick or an answer under the floor. */
 export const TIER_DEFAULT = "haiku";
 export const TIER_LARGER = "sonnet";
@@ -86,6 +80,12 @@ const flagOf = (order: DecisionOrder): string | null =>
 /** The item an `org-health` order is served on: always the record issue. An order that is not this cause's is no item. */
 export function itemOf(order: Pick<DecisionOrder, "causeKey">): ItemRef | null {
   return /(?:^|\/)org-health\//.test(order.causeKey) ? recordItem() : null;
+}
+
+/** The record issue, in the repository the project declares for its first tracker (`key: ""`). `null` when none is declared: no item, and so no action (#2616). */
+export function recordItem(): ItemRef | null {
+  const repo = recordRepo.read();
+  return repo === null ? null : { tracker: "github", scope: repo, id: RECORD_ID };
 }
 
 export function buildQuestion(order: DecisionOrder, port: Parameters<DecisionClass["buildQuestion"]>[1]): BriefQuestion {

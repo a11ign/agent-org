@@ -18,15 +18,6 @@ export type RunActions = Readonly<{
 
 export type ActionInputs = Readonly<{ client: Client; connection: ViewConnection | null; config: ConfigView | null; refresh: () => void }>;
 
-/** Whether a tab is still the blank one this page opened, so one that already shows a terminal is never closed by a press that failed. */
-export function isBlank(tab: Window): boolean {
-  try {
-    return tab.location.href === "about:blank" || tab.location.href === "";
-  } catch {
-    return false;
-  }
-}
-
 /** Looks at a run on the queue again: its terminal link while it is live or parked, and over once it has ended with no workspace, as `ui.html`'s `ticketTerminal` does (A11-171). */
 export const lookAtRun = (client: Client, template: string | null, key: string) => async (): Promise<TerminalLook> => {
   const answer = await client.queue();
@@ -69,4 +60,13 @@ export function useRunActions({ client, connection, config, refresh }: ActionInp
   };
 
   return { busy, refusal, clearRefusal: () => setRefusal(null), press: (entry, verb) => void run(entry, verb) };
+}
+
+/** Whether a tab is still the blank one this page opened, so one that already shows a terminal is never closed by a press that failed. */
+export function isBlank(tab: Window): boolean {
+  try {
+    return tab.location.href === "about:blank" || tab.location.href === "";
+  } catch {
+    return false;
+  }
 }

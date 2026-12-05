@@ -22,12 +22,6 @@ import { reviewerOver } from "../../src/plugins/fakes/reviewer.ts";
 import { reviewingHelpers } from "../../src/plugins/reviewing-helpers.ts";
 import { atomicReviewerPort as portOver, type Seams } from "./port.ts";
 
-/** The port a board makes: over the real helpers of core, with the board's collaborators these options name. */
-function atomicReviewerPort({ session, run, codeHost, clones, instance, seen = new Map<string, number>(), heads = new Map<string, string>(), ...seams }: Seams & Readonly<{ session: string; run: (args: string[]) => string; codeHost: ReturnType<typeof createFakeCodeHost>;
-  clones: Record<string, string>; instance: string; seen?: Map<string, number>; heads?: Map<string, string> }>) {
-  return portOver(reviewingHelpers({ session, run, runAsync: async (args) => run(args), codeHost: () => codeHost, clones, instance, heads, seen }), seams);
-}
-
 const PR_URL = `https://github.com/${REPO}/pull/7`;
 const HEAD = "h1";
 /** The head of the pull request a second instance, `RIVAL`, holds in the tests of a refused claim (A11-172). */
@@ -38,6 +32,16 @@ const LEASE = REVIEW_LEASE_MINUTES * 60_000;
 /** The tracker a pool is built over by default: the tracker contract's in-memory fake, holding no ticket (A11-159). */
 const source: TicketSource = createFakeTracker();
 const store = { get: () => emptyQueue(1), set: () => {} };
+
+/** Two instances' pools on one GitHub, one herdr, and one clock that starts at a fixed time, with the spawns each pool's reviewer makes. */
+function twoPoolsOf(root: string) {
+  const clock = { now: Date.UTC(2026, 9, 20, 12) };
+  const github = githubOf(clock);
+  const status = new Map<string, string>();
+  const spawns: string[] = [];
+  const pool = (instance: string) => poolOf({ instance, github, status, spawns, clock, root });
+  return { clock, github, status, spawns, a: pool("pool-a"), b: pool("pool-b") };
+}
 
 /**
  * One fake GitHub for every pool: a pull request on `REPO` at `HEAD` with green checks, as the code host holds it (the fake), and the statuses on each head, which its claim operations read and write.
@@ -66,16 +70,6 @@ function githubOf(clock: { now: number }, { rival = false }: { rival?: boolean }
   return { statuses, host, state };
 }
 
-/** A herdr that lists each label in `status` as a running agent, and answers the workspace calls a close makes. */
-function herdrOf(status: Map<string, string>) {
-  const run = (args: string[]) => {
-    if (args.includes("agent") && args.includes("list")) return JSON.stringify({ result: { agents: [...status].map(([label]) => ({ name: null, workspace_id: `w${label.replace(/\D/g, "")}`, agent_session: { value: `session-${label}` } })) } });
-    if (args.includes("list")) return JSON.stringify({ result: { workspaces: [...status].map(([label, s]) => ({ label, workspace_id: `w${label.replace(/\D/g, "")}`, agent_status: s })) } });
-    return JSON.stringify({ type: "ok" });
-  };
-  return run;
-}
-
 /** One instance's pool on the shared GitHub and herdr: its own memory, its own name, and a reviewer port that starts into the shared herdr and counts starts. */
 function poolOf({ instance, github, status, spawns, clock, root, refuseSpawn }: {
   instance: string; github: ReturnType<typeof githubOf>; status: Map<string, string>; spawns: string[]; clock: { now: number }; root: string;
@@ -97,14 +91,20 @@ function poolOf({ instance, github, status, spawns, clock, root, refuseSpawn }: 
   return newPoolContext(store, { settings, source, codeHost: github.host, hook: { node: "/node", bin: "/tool/src/bin.ts" }, herdr: herdrOf(status), now: () => clock.now, reviewer: reviewerOver(reviewerPort), reviewerSeen: seen, reviewerHeads: heads });
 }
 
-/** Two instances' pools on one GitHub, one herdr, and one clock that starts at a fixed time, with the spawns each pool's reviewer makes. */
-function twoPoolsOf(root: string) {
-  const clock = { now: Date.UTC(2026, 9, 20, 12) };
-  const github = githubOf(clock);
-  const status = new Map<string, string>();
-  const spawns: string[] = [];
-  const pool = (instance: string) => poolOf({ instance, github, status, spawns, clock, root });
-  return { clock, github, status, spawns, a: pool("pool-a"), b: pool("pool-b") };
+/** The port a board makes: over the real helpers of core, with the board's collaborators these options name. */
+function atomicReviewerPort({ session, run, codeHost, clones, instance, seen = new Map<string, number>(), heads = new Map<string, string>(), ...seams }: Seams & Readonly<{ session: string; run: (args: string[]) => string; codeHost: ReturnType<typeof createFakeCodeHost>;
+  clones: Record<string, string>; instance: string; seen?: Map<string, number>; heads?: Map<string, string> }>) {
+  return portOver(reviewingHelpers({ session, run, runAsync: async (args) => run(args), codeHost: () => codeHost, clones, instance, heads, seen }), seams);
+}
+
+/** A herdr that lists each label in `status` as a running agent, and answers the workspace calls a close makes. */
+function herdrOf(status: Map<string, string>) {
+  const run = (args: string[]) => {
+    if (args.includes("agent") && args.includes("list")) return JSON.stringify({ result: { agents: [...status].map(([label]) => ({ name: null, workspace_id: `w${label.replace(/\D/g, "")}`, agent_session: { value: `session-${label}` } })) } });
+    if (args.includes("list")) return JSON.stringify({ result: { workspaces: [...status].map(([label, s]) => ({ label, workspace_id: `w${label.replace(/\D/g, "")}`, agent_status: s })) } });
+    return JSON.stringify({ type: "ok" });
+  };
+  return run;
 }
 
 test("A11-149: two pools against one fake pull request start one reviewer, and the second says which instance holds the head", async () => {

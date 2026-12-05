@@ -64,7 +64,7 @@ const linesOf = (text: string, kind: string) => text.split("\n").filter((line) =
 // A sweep whose box is spent: claimed 200 minutes ago, no pull request, so the box started at the deadline for opening one (15 minutes after the claim).
 const overrunSweep = (number: number) => ({ number, session: "worker-4389", files: ["agent-org:src/"], claimedAt: NOW - 200 * MIN, prOpenedAt: null, reported: { stalled: false, overrun: false } });
 
-// --- the release: `reportSweepWindows` writes `sweep-window-released`, never `sweep-overrun` -------------------------------------------------------------------------
+// --- the release: `reportSweepWindows` writes `sweep-window-released`, never `sweep-overrun`
 
 test("(1) an overrun that released its lock writes NO sweep-overrun line; it writes sweep-window-released, read back from the ledger", () => {
   const path = ledgerPath();
@@ -97,7 +97,7 @@ test("(1) three released overruns make NO sweep-overrun group in class-repeat, w
   assert.deepEqual(groupByClass([], [], repeatsOf(asFailures)).map(({ id }) => id), [SWEEP_OVERRUN_KIND], "control: the same three lines as failures repeat");
 });
 
-// --- the failure: a claim REFUSED on a swept Region after the notice writes one sweep-overrun line -----------------------------------------------------------
+// --- the failure: a claim REFUSED on a swept Region after the notice writes one sweep-overrun line
 
 const rowBody = (...files: string[]) => `## Region\n\n\`\`\`\n${files.join("\n")}\n\`\`\`\n\nSweep: one rename, or concurrent edits conflict\n`;
 const plainBody = (...files: string[]) => `## Region\n\n\`\`\`\n${files.join("\n")}\n\`\`\`\n`;
@@ -164,7 +164,7 @@ test("(2) a read that throws records nothing and never throws into the claim tha
   assert.equal(lines.length, 0, "an unread holder is inconclusive: nothing is recorded, and nothing is reported as an error");
 });
 
-// --- the claim itself: `claimRow` refuses, and the call at row-claim.ts:1298 writes the line to the DEFAULT ledger (agent-org#1314's verdict) ------------------
+// --- the claim itself: `claimRow` refuses, and the call at row-claim.ts:1298 writes the line to the DEFAULT ledger (agent-org#1314's verdict)
 
 // `claimRow` reads the real clock, so the sweep's claim and its notice are placed against `Date.now()`, not the fixed NOW above.
 const live = (minutesAgo: number) => new Date(Date.now() - minutesAgo * MIN).toISOString();
@@ -176,6 +176,12 @@ const notice = (minutesAgo: number) => ({ body: `${OVERRUN_MARKER}\nnotice`, cre
 const LEDGER = stateEntryPath(FAILURE_LEDGER_FILE);
 const freshLedger = () => { assert.ok(LEDGER.startsWith(SCRATCH), `the default ledger is the scratch one: ${LEDGER}`); rmSync(LEDGER, { force: true }); };
 
+afterEach(() => forgetActivation());
+
+const claimLive = (comments: { body: string; createdAt: string; author?: { login: string } }[], { chairman = false, noticeRefused = false } = {}) => claimRow(ASKER, `worker-${ASKER}`, {
+  run: ((held) => { if (noticeRefused) held.world.failures.set("commentOnIssue", new Error("HTTP 502")); return held.run; })(claimGhWorld(comments, { chairman })) as never, moveStatus: () => ({ moved: true }), drained: [], instance: { spare: false, rows: [] }, persistent: false,
+  tracker: { key: "", repo: TRACKER },
+} as never) as { claimed: boolean; reason?: string };
 /**
  * The world a claim reads: the asker's Region and labels, the sweep row and its comments. A chairman asker carries the label, put there by the chairman. The code host is the fake (A11-160, step 9): the claim's own `run`
  * is for `git` alone, and a claim that reaches `gh` through it is a defect this test names.
@@ -191,12 +197,6 @@ function claimGhWorld(comments: { body: string; createdAt: string; author?: { lo
   substituteCodeHost(host);
   return { world, run: (cmd: string): string => { throw new Error(`a claim reached \`${cmd}\` through its run: GitHub is the code host's`); } };
 }
-afterEach(() => forgetActivation());
-
-const claimLive = (comments: { body: string; createdAt: string; author?: { login: string } }[], { chairman = false, noticeRefused = false } = {}) => claimRow(ASKER, `worker-${ASKER}`, {
-  run: ((held) => { if (noticeRefused) held.world.failures.set("commentOnIssue", new Error("HTTP 502")); return held.run; })(claimGhWorld(comments, { chairman })) as never, moveStatus: () => ({ moved: true }), drained: [], instance: { spare: false, rows: [] }, persistent: false,
-  tracker: { key: "", repo: TRACKER },
-} as never) as { claimed: boolean; reason?: string };
 /** The claim on the swept Region, on a cleared default ledger: its verdict, and the ledger text it left. */
 function claimOnSweep(comments: { body: string; createdAt: string; author?: { login: string } }[], noticeRefused = false) {
   freshLedger();

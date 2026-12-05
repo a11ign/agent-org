@@ -12,39 +12,10 @@
  */
 import type { ChildProcess } from "node:child_process";
 
-/** Stops `child` and resolves once it has exited: at once when it already has, else after SIGTERM, or SIGKILL when it outlives `graceMs`. */
-export function stopChild(child: ChildProcess, graceMs: number): Promise<void> {
-  if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve();
-  return new Promise<void>((done) => {
-    const killer = setTimeout(() => { child.kill("SIGKILL"); }, graceMs);
-    child.once("exit", () => { clearTimeout(killer); done(); });
-    child.kill("SIGTERM");
-  });
-}
-
 /** How often `stopGroup` looks whether the group is gone. */
 const GROUP_POLL_MS = 20;
 /** How long `stopGroup` waits for a killed group to be gone (reaped) before it says what is left. */
 const GROUP_GONE_MS = 5_000;
-
-/** Whether the process `pid` is still there (not yet reaped), or, for a negative `pid`, any process of the group `-pid` leads. */
-export function isRunning(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code !== "ESRCH";
-  }
-}
-
-/** Sends `signal` to every process of the group `pgid` leads; a group that is gone already is not an error. */
-export function signalGroup(pgid: number, signal: NodeJS.Signals): void {
-  try {
-    process.kill(-pgid, signal);
-  } catch {
-    // the group has ended already
-  }
-}
 
 /**
  * Stops `child`, which leads a process group of its own (started with `detached: true`), and every process of that group: the child as `stopChild` does, so
@@ -62,4 +33,33 @@ export async function stopGroup(child: ChildProcess, graceMs: number, goneMs: nu
     await new Promise((done) => setTimeout(done, GROUP_POLL_MS));
   }
   return true;
+}
+
+/** Sends `signal` to every process of the group `pgid` leads; a group that is gone already is not an error. */
+export function signalGroup(pgid: number, signal: NodeJS.Signals): void {
+  try {
+    process.kill(-pgid, signal);
+  } catch {
+    // the group has ended already
+  }
+}
+
+/** Whether the process `pid` is still there (not yet reaped), or, for a negative `pid`, any process of the group `-pid` leads. */
+export function isRunning(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code !== "ESRCH";
+  }
+}
+
+/** Stops `child` and resolves once it has exited: at once when it already has, else after SIGTERM, or SIGKILL when it outlives `graceMs`. */
+export function stopChild(child: ChildProcess, graceMs: number): Promise<void> {
+  if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve();
+  return new Promise<void>((done) => {
+    const killer = setTimeout(() => { child.kill("SIGKILL"); }, graceMs);
+    child.once("exit", () => { clearTimeout(killer); done(); });
+    child.kill("SIGTERM");
+  });
 }

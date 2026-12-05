@@ -24,14 +24,14 @@ export type Env = Readonly<Record<string, string | undefined>>;
 /** The checkout this module runs from: `update` moves it, and the services run its `src/bin.ts`. */
 export const TOOL_ROOT = dirname(dirname(dirname(fileURLToPath(import.meta.url))));
 
+/** The file onboard writes the host file's path into, so a shell with no `AGENT_ORG_HOST` finds the same one. */
+export const hostPointerPath = (env: Env = process.env, home: string = homedir()) => join(agentOrgHome(env, home), "host-file");
+
 /** `$AGENT_ORG_HOME` when it is an absolute path, `~/.agent-org` otherwise. */
 export function agentOrgHome(env: Env = process.env, home: string = homedir()): string {
   const named = env.AGENT_ORG_HOME;
   return named !== undefined && isAbsolute(named) ? named : join(home, ".agent-org");
 }
-
-/** The file onboard writes the host file's path into, so a shell with no `AGENT_ORG_HOST` finds the same one. */
-export const hostPointerPath = (env: Env = process.env, home: string = homedir()) => join(agentOrgHome(env, home), "host-file");
 
 /** A file's text, or null when it cannot be read: the reader the host file's fallbacks are asked through. */
 export type ReadOrNull = (path: string) => string | null;
@@ -50,13 +50,6 @@ export const instanceUnitPaths = (home: string) => [
 ];
 
 const unescapeXml = (text: string) => text.replace(/&quot;/g, "\"").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
-/** The `AGENT_ORG_HOST` a unit `service.ts` wrote carries, or null. It reads both spellings: systemd's quoted `Environment=` and a plist's key. */
-export function unitHostFile(text: string): string | null {
-  const systemd = /^Environment="AGENT_ORG_HOST=((?:[^"\\]|\\.)*)"$/m.exec(text);
-  if (systemd) return systemd[1].replace(/\\(.)/g, "$1").replace(/%%/g, "%").replace(/\$\$/g, "$");
-  const launchd = /<key>AGENT_ORG_HOST<\/key>\s*<string>([^<]*)<\/string>/.exec(text);
-  return launchd ? unescapeXml(launchd[1]) : null;
-}
 
 /**
  * The host file: `$AGENT_ORG_HOST` when set; else the path onboard recorded in `<home>/host-file`; else the `AGENT_ORG_HOST` of the instance
@@ -73,6 +66,14 @@ export function hostFilePath(env: Env = process.env, home: string = homedir(), r
     if (fromUnit && isAbsolute(fromUnit)) return fromUnit;
   }
   return join(agentOrgHome(env, home), "host.json");
+}
+
+/** The `AGENT_ORG_HOST` a unit `service.ts` wrote carries, or null. It reads both spellings: systemd's quoted `Environment=` and a plist's key. */
+export function unitHostFile(text: string): string | null {
+  const systemd = /^Environment="AGENT_ORG_HOST=((?:[^"\\]|\\.)*)"$/m.exec(text);
+  if (systemd) return systemd[1].replace(/\\(.)/g, "$1").replace(/%%/g, "%").replace(/\$\$/g, "$");
+  const launchd = /<key>AGENT_ORG_HOST<\/key>\s*<string>([^<]*)<\/string>/.exec(text);
+  return launchd ? unescapeXml(launchd[1]) : null;
 }
 
 /**

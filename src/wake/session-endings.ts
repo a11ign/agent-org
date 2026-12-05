@@ -15,6 +15,20 @@ import { ESCALATED, HANDOFF_STALE_MS, JUDGMENT_TTL_MS, RESET, VOIDED, declaresDe
 import { defaultGh, defaultRun } from "./exit-and-limits.ts";
 
 /**
+ * The ended labels, read from the state beside the ledger. THROWS on an unreadable file, and the tick treats that
+ * as "no evidence": nothing is dropped on a reading that could not be made.
+ */
+export function endedSessionsAt(ledgerPath: string, read: typeof readFileSync = readFileSync): Map<string, number> {
+  const spares = sparePathsFrom(ledgerPath);
+  const reviewers = reviewerPathsFrom(ledgerPath);
+  return endedSessions({
+    cycles: readSpareCycles(spares.cycles, read),
+    endings: readReviewerEndings(reviewers.endings, read),
+    registries: [readSpareRegistry(spares.registry, read), readReviewerRegistry(reviewers.registry)],
+  });
+}
+
+/**
  * WHICH LABELS ARE KNOWN TO HAVE ENDED, and when -- the signal this row names: a TORN-DOWN INSTANCE'S RECORD.
  * `cycles` is the spare ledger (one line per engineer instance {@link endFinishedSpares} closed) and `endings` is
  * the reviewer ledger; each is written by the teardown at the moment it closes a workspace, so a line is a fact
@@ -51,89 +65,8 @@ export function endedSessions({ cycles, endings, registries }: {
   return ended;
 }
 
-/**
- * The ended labels, read from the state beside the ledger. THROWS on an unreadable file, and the tick treats that
- * as "no evidence": nothing is dropped on a reading that could not be made.
- */
-export function endedSessionsAt(ledgerPath: string, read: typeof readFileSync = readFileSync): Map<string, number> {
-  const spares = sparePathsFrom(ledgerPath);
-  const reviewers = reviewerPathsFrom(ledgerPath);
-  return endedSessions({
-    cycles: readSpareCycles(spares.cycles, read),
-    endings: readReviewerEndings(reviewers.endings, read),
-    registries: [readSpareRegistry(spares.registry, read), readReviewerRegistry(reviewers.registry)],
-  });
-}
-
-/**
- * ABSENT IS NOT ENDED, and this is the whole trap (#2459 done-when 4). `live`: the workspace exists, so
- * {@link route} decides -- delivered between tasks, refused while busy, exactly as before. `ended`: it does not
- * exist AND a teardown recorded that it was closed. `absent`: it does not exist and nothing says it ever did --
- * `reviewer-<n>` is started by the gate AFTER an order for it may already be queued, so treating every missing
- * label as ended would drop a reviewer's first order.
- *
- * `engineers` is the pool, never a label of its own, and `route` resolves it.
- */
-export function targetState(session: string, agents: readonly { label: string; }[], ended: ReadonlyMap<string, number>): "live" | "ended" | "absent" {
-  if (!isAbsent(session, agents)) return "live";
-  return ended.has(session) ? "ended" : "absent";
-}
-
-/**
- * The rows and pull requests an order names, as `#<n>`, first appearance first. A bare `#<n>` only: a hash inside a
- * word, a path or a URL fragment is not a reference.
- */
-export function namedRefs(prompt: string): number[] {
-  return [...new Set([...prompt.matchAll(/(?<![\w/&#])#([1-9][0-9]*)\b/g)].map((m) => Number(m[1])))];
-}
-
 /** How many of an order's references are looked up: the order names its subject early, and every lookup is an API call. */
 const MAX_REFS_LOOKED_UP = 3;
-
-/**
- * WHO NOW HOLDS WHAT THE ORDER IS ABOUT, or why nobody does. The order's first references are asked of
- * `holder` -- an OPEN row or pull request carrying a `session:` label naming a session that is live -- and the first
- * to have one is where the order goes. A reference that is closed, or held by nobody live, is skipped.
- *
- * A LOOKUP THAT CANNOT ASK ENDS NOTHING: `holder` answers `null` for a GitHub that would not say, and that is
- * `unknown`, never `none` -- an order is dropped only when GitHub said nobody holds what it names.
- *
- * THE AUTHOR IS NOT AN ADDRESSEE (#2853): an order whose only live holder is the session that WROTE it is `author`,
- * and is dropped -- `worker-2783` wrote an order for `reviewer-2826`, the reviewer ended, and the "holder of #2783"
- * was `worker-2783` itself, so the order was queued back to its author for ever. An author does not need to be told
- * what it wrote; another live holder, on this reference or a LATER one, still wins.
- */
-function readdress(order: { session: string; prompt: string; }, agents: readonly { label: string; }[], holder: (ref: number) => { open: boolean; sessions: string[]; } | null): { to: string; ref: number; } | { author: string; ref: number; } | { none: true; looked: number[]; } |
-{ unknown: string; } {
-  const refs = namedRefs(order.prompt).slice(0, MAX_REFS_LOOKED_UP);
-  const author = authorOf(order.prompt);
-  let authorOnly: { author: string; ref: number; } | undefined;
-  for (const ref of refs) {
-    const facts = holder(ref);
-    if (facts === null) return { unknown: `could not read who holds #${ref}` };
-    const live = facts.open ? facts.sessions.filter((s) => s !== order.session && !isAbsent(s, agents)) : [];
-    const to = live.find((s) => s !== author);
-    if (to !== undefined) return { to, ref };
-    // ONLY THE AUTHOR HOLDS THIS REFERENCE: remembered, not returned -- a later reference may have another live holder.
-    if (live.length > 0 && authorOnly === undefined) authorOnly = { author: (author as string), ref };
-  }
-  return authorOnly ?? { none: true, looked: refs };
-}
-
-/**
- * Retire one order as DROPPED, by APPENDING that it was -- never a `delivered` line, because nothing was delivered,
- * and never a rewrite of the log (see {@link dropHandoffs}: no writer removes a line another writer wrote).
- * The record carries what a later reader needs to tell it from a delivery and to act on it: the order id, the
- * target, the age, the reason, the author when the order names one, where it went, and -- when it went nowhere --
- * THE PROMPT ITSELF, so a drop loses no text. {@link readHandoffs} folds it, so the order stops counting as waiting.
- */
-export function recordDrop(path: string, order: { id: string; session: string; prompt: string; queuedAt?: number; }, { reason, reroutedTo }: { reason: string; reroutedTo?: string; }, { write = writeFileSync, now = Date.now() }: { write?: typeof writeFileSync; now?: number; } = {}) {
-  const queuedAt = Number(order.queuedAt ?? now);
-  const record = { dropped: order.id, session: order.session, author: authorOf(order.prompt), queuedAt,
-    ageMs: Math.max(0, now - queuedAt), at: now, reason, reroutedTo: reroutedTo ?? null,
-    prompt: reroutedTo === undefined ? order.prompt : null };
-  write(path, `${JSON.stringify(record)}\n`, { flag: "a" });
-}
 
 export type EndedDeps = {agents: readonly {label: string}[], ended: ReadonlyMap<string, number>, holder: (ref: number) => {open: boolean, sessions: string[]} | null, queuePath: string, write?: typeof writeFileSync, now?: number};
 
@@ -172,6 +105,58 @@ export function resolveEndedHandoffs(handoffs: readonly { id: string; session: s
 }
 
 /**
+ * WHO NOW HOLDS WHAT THE ORDER IS ABOUT, or why nobody does. The order's first references are asked of
+ * `holder` -- an OPEN row or pull request carrying a `session:` label naming a session that is live -- and the first
+ * to have one is where the order goes. A reference that is closed, or held by nobody live, is skipped.
+ *
+ * A LOOKUP THAT CANNOT ASK ENDS NOTHING: `holder` answers `null` for a GitHub that would not say, and that is
+ * `unknown`, never `none` -- an order is dropped only when GitHub said nobody holds what it names.
+ *
+ * THE AUTHOR IS NOT AN ADDRESSEE (#2853): an order whose only live holder is the session that WROTE it is `author`,
+ * and is dropped -- `worker-2783` wrote an order for `reviewer-2826`, the reviewer ended, and the "holder of #2783"
+ * was `worker-2783` itself, so the order was queued back to its author for ever. An author does not need to be told
+ * what it wrote; another live holder, on this reference or a LATER one, still wins.
+ */
+function readdress(order: { session: string; prompt: string; }, agents: readonly { label: string; }[], holder: (ref: number) => { open: boolean; sessions: string[]; } | null): { to: string; ref: number; } | { author: string; ref: number; } | { none: true; looked: number[]; } |
+{ unknown: string; } {
+  const refs = namedRefs(order.prompt).slice(0, MAX_REFS_LOOKED_UP);
+  const author = authorOf(order.prompt);
+  let authorOnly: { author: string; ref: number; } | undefined;
+  for (const ref of refs) {
+    const facts = holder(ref);
+    if (facts === null) return { unknown: `could not read who holds #${ref}` };
+    const live = facts.open ? facts.sessions.filter((s) => s !== order.session && !isAbsent(s, agents)) : [];
+    const to = live.find((s) => s !== author);
+    if (to !== undefined) return { to, ref };
+    // ONLY THE AUTHOR HOLDS THIS REFERENCE: remembered, not returned -- a later reference may have another live holder.
+    if (live.length > 0 && authorOnly === undefined) authorOnly = { author: (author as string), ref };
+  }
+  return authorOnly ?? { none: true, looked: refs };
+}
+
+/**
+ * The rows and pull requests an order names, as `#<n>`, first appearance first. A bare `#<n>` only: a hash inside a
+ * word, a path or a URL fragment is not a reference.
+ */
+export function namedRefs(prompt: string): number[] {
+  return [...new Set([...prompt.matchAll(/(?<![\w/&#])#([1-9][0-9]*)\b/g)].map((m) => Number(m[1])))];
+}
+
+/**
+ * ABSENT IS NOT ENDED, and this is the whole trap (#2459 done-when 4). `live`: the workspace exists, so
+ * {@link route} decides -- delivered between tasks, refused while busy, exactly as before. `ended`: it does not
+ * exist AND a teardown recorded that it was closed. `absent`: it does not exist and nothing says it ever did --
+ * `reviewer-<n>` is started by the gate AFTER an order for it may already be queued, so treating every missing
+ * label as ended would drop a reviewer's first order.
+ *
+ * `engineers` is the pool, never a label of its own, and `route` resolves it.
+ */
+export function targetState(session: string, agents: readonly { label: string; }[], ended: ReadonlyMap<string, number>): "live" | "ended" | "absent" {
+  if (!isAbsent(session, agents)) return "live";
+  return ended.has(session) ? "ended" : "absent";
+}
+
+/**
  * HOW LONG A QUEUED ORDER'S SESSION MAY BE UNKNOWN TO THE ORG before the order is dropped (agent-org#1416). `unknown` is what herdr reports for a
  * workspace whose pane has no agent: `worker-agent-org-1325` was written for a row that closed, its worktree went, and the order was `UNDELIVERED`
  * on 593 ticks in 26 hours with nothing to drop it. Two hours is the bound a waiting order already has ({@link HANDOFF_STALE_MS}): a session that comes
@@ -182,23 +167,6 @@ export const UNKNOWN_SESSION_MS = HANDOFF_STALE_MS;
 
 /** Where each waiting order's first unknown tick is kept, in milliseconds by order id, beside the queue. */
 export const UNKNOWN_SINCE_FILE = "handoff-unknown-since.json";
-
-/**
- * IS THIS ORDER'S SESSION UNKNOWN TO THE ORG RIGHT NOW: no standing seat, no reviewer instance, no pane that has an agent. An engineer instance
- * (`worker-<n>`) is unknown only when its row is CLOSED, the same reading {@link settleOrphan} takes -- an open row may yet start its instance.
- */
-function sessionUnknown(session: string, deps: { agents: readonly { label: string; status: string; paneless?: boolean; }[]; roster: readonly string[]; isLead: (label: string) => boolean; holder: (ref: number) => { open: boolean; sessions: string[]; } | null; }): boolean {
-  const isOrgSession = session === "engineers" || deps.roster.includes(session) || reviewerInstance(session) !== null || deps.isLead(session);
-  if (isOrgSession) return false;
-  const seat = deps.agents.find((a) => a.label === session);
-  // agent-org#1413: A LISTED SEAT WHOSE PANE IS GONE IS NOT A SEAT THE ORG CAN DELIVER TO, WHATEVER ITS ROW SAYS: it is unknown, and its orders age out like any other's.
-  if (seat?.paneless === true) return true;
-  if (seat !== undefined && seat.status !== "unknown") return false;
-  const row = engineerRow(session);
-  if (row === null) return true;
-  const facts = deps.holder(row);
-  return facts !== null && !facts.open;
-}
 
 /**
  * DROP AN ORDER WHOSE SESSION THE ORG HAS NOT KNOWN FOR A BOUND (agent-org#1416). The order is retired with a record that carries its text, as
@@ -240,6 +208,38 @@ export function dropUnknownHandoffs(handoffs: readonly { id: string; session: st
   }
   if (JSON.stringify(next) !== JSON.stringify(since)) writeFileSync(statePath, JSON.stringify(next));
   return { kept: handoffs.filter((h) => !dropped.has(h.id)), lines };
+}
+
+/**
+ * IS THIS ORDER'S SESSION UNKNOWN TO THE ORG RIGHT NOW: no standing seat, no reviewer instance, no pane that has an agent. An engineer instance
+ * (`worker-<n>`) is unknown only when its row is CLOSED, the same reading {@link settleOrphan} takes -- an open row may yet start its instance.
+ */
+function sessionUnknown(session: string, deps: { agents: readonly { label: string; status: string; paneless?: boolean; }[]; roster: readonly string[]; isLead: (label: string) => boolean; holder: (ref: number) => { open: boolean; sessions: string[]; } | null; }): boolean {
+  const isOrgSession = session === "engineers" || deps.roster.includes(session) || reviewerInstance(session) !== null || deps.isLead(session);
+  if (isOrgSession) return false;
+  const seat = deps.agents.find((a) => a.label === session);
+  // agent-org#1413: A LISTED SEAT WHOSE PANE IS GONE IS NOT A SEAT THE ORG CAN DELIVER TO, WHATEVER ITS ROW SAYS: it is unknown, and its orders age out like any other's.
+  if (seat?.paneless === true) return true;
+  if (seat !== undefined && seat.status !== "unknown") return false;
+  const row = engineerRow(session);
+  if (row === null) return true;
+  const facts = deps.holder(row);
+  return facts !== null && !facts.open;
+}
+
+/**
+ * Retire one order as DROPPED, by APPENDING that it was -- never a `delivered` line, because nothing was delivered,
+ * and never a rewrite of the log (see {@link dropHandoffs}: no writer removes a line another writer wrote).
+ * The record carries what a later reader needs to tell it from a delivery and to act on it: the order id, the
+ * target, the age, the reason, the author when the order names one, where it went, and -- when it went nowhere --
+ * THE PROMPT ITSELF, so a drop loses no text. {@link readHandoffs} folds it, so the order stops counting as waiting.
+ */
+export function recordDrop(path: string, order: { id: string; session: string; prompt: string; queuedAt?: number; }, { reason, reroutedTo }: { reason: string; reroutedTo?: string; }, { write = writeFileSync, now = Date.now() }: { write?: typeof writeFileSync; now?: number; } = {}) {
+  const queuedAt = Number(order.queuedAt ?? now);
+  const record = { dropped: order.id, session: order.session, author: authorOf(order.prompt), queuedAt,
+    ageMs: Math.max(0, now - queuedAt), at: now, reason, reroutedTo: reroutedTo ?? null,
+    prompt: reroutedTo === undefined ? order.prompt : null };
+  write(path, `${JSON.stringify(record)}\n`, { flag: "a" });
 }
 
 /** The row an engineer instance is named for: `worker-2783` -> 2783. Anything else is `null`. */
@@ -324,25 +324,6 @@ export function holderOf(ref: number, run: (args: string[]) => string = defaultG
 }
 
 /**
- * A queued order as `deliver` takes one -- AND THE TEXT SAYS IT WAITED.
- *
- * A reviewer woken with a prompt written 40 minutes ago must be able to tell that from a fresh one: the
- * head it names may have moved, and `update-branch` invalidates a verdict sha. Silently handing over a
- * stale order would trade one invisible failure for another.
- */
-export function handoffOrder(handoff: { id: string; session: string; prompt: string; queuedAt?: number; resume?: boolean; }, now: number = Date.now()) {
-  const waited = waitedFor(now - Number(handoff.queuedAt ?? now));
-  return {
-    session: handoff.session,
-    causeKey: handoff.id,
-    ...(handoff.resume === true ? { resume: true } : {}),
-    prompt: `${handoff.prompt}\n\n(Queued ${waited} ago: \`prompt:session\` could not deliver `
-      + "this when it was written, because you were mid-turn, so the gate held it until you were between "
-      + "tasks. Re-read anything it names -- a head may have moved since.)",
-  };
-}
-
-/**
  * THE KERNEL'S CEILING ON ONE ARGUMENT, and the reason a batch is bounded rather than unbounded.
  *
  * `deliver` hands the prompt to `execFileSync` as a single argv entry, and Linux caps one entry at
@@ -371,21 +352,55 @@ export const PROMPT_ARG_MAX = 131_072;
 export const HANDOFF_BATCH_BYTES = 64 * 1024;
 
 /**
- * The WIDEST name {@link route} could substitute into this target's batch.
- *
- * EXACT FOR A NAMED SESSION AND WORST-CASE FOR THE POOL, because those are the two things `route` can
- * do. An order addressed to `reviewer-2` renders `reviewer-2` and nothing else; an order addressed to
- * `engineers` renders whichever roster member is free at delivery time, which this cannot know and must
- * not guess low -- the batch is built before the routing decision, so the charge has to hold for every
- * label the decision could produce.
- *
- * AN EMPTY ROSTER CHARGES THE PLACEHOLDER, i.e. nothing: with no engineer to route to, `deliver` refuses
- * the batch and no argv is ever built, so there is nothing to over-charge for.
+ * HOW MANY ORDER NUMBERS THE HEADER LISTS before it says "and N more". The list rides inside
+ * {@link BATCH_WRAPPER_BYTES}'s reserve, which is a fixed size, so it cannot grow with the batch: a batch
+ * can hold over a thousand orders, and every one of them being a declared decision must not spend the
+ * reserve. Each order past the cap is still tagged `(DECISION)` at its own heading ({@link orderHeading}).
  */
-export function targetLabelBytes(session: string, roster: readonly string[] = []): number {
-  if (session !== "engineers") return Buffer.byteLength(session, "utf8");
-  const widths = roster.map((label) => Buffer.byteLength(label, "utf8"));
-  return widths.length === 0 ? YOU_PLACEHOLDER_BYTES : Math.max(...widths);
+export const MAX_LISTED_DECISIONS = 40;
+
+/**
+ * Deliver what is queued, drop what landed, and say which sessions are now busy.
+ *
+ * REUSES `deliver` WHOLE, AND `record` IS THE SEAM THAT MAKES THAT HONEST. `deliver` calls `record` only
+ * after herdr has accepted the prompt -- it is the ledger hook -- so passing a collector instead of the
+ * ledger writer gets exactly the ids that landed, with the report-before-record rule already applied and
+ * no second copy of the route/clear/prompt loop to drift from the first.
+ *
+ * NO LEDGER AND NO `counts`: an authored order has no causeKey to dedupe on and no cause that can stay
+ * true after it is answered, so `undelivered` and `MAX_DELIVERIES` would both be answering a question
+ * nobody is asking here. See {@link handoffId}.
+ *
+ *
+ *
+ *
+ * @param [deps] `goneSeats` is `deliver`'s (#3568), passed straight through; `clock` is
+ *   `deliver`'s last-order record (#3440), passed straight through; `sleep` is `deliver`'s clear settle,
+ *   passed straight through (#2546); `contextRoot` is `deliver`'s compact-check transcript root, the same way (#2688);
+ *   `checkout` is the seam a live reviewer's re-point reads, the same way (#3031: a handoff now reaches one)
+ * @returns `ids` is every
+ *   order a delivery CARRIED, which is what the caller subtracts before calling anything still stale; `settled` and `goneSeats` are `deliver`'s (#3568)
+ */
+export function deliverHandoffs(handoffs: { id: string; session: string; prompt: string; queuedAt?: number; decision?: boolean; }[], agents: { label: string; status: string; }[], roster: string[],
+  { run = defaultRun, queuePath, drop = dropHandoffs, now = Date.now(),
+    budget = HANDOFF_BATCH_BYTES, unavailable, sleep, contextRoot, checkout, clock, goneSeats }: {
+          run?: (args: string[]) => string; queuePath?: string; drop?: typeof dropHandoffs;
+          now?: number; budget?: number; unavailable?: (label: string) => string | null;
+          sleep?: (ms: number) => void; contextRoot?: string; checkout?: CheckoutDeps; clock?: OrderClock;
+          goneSeats?: ReadonlyMap<string, string>;
+      } = {}): { sent: string[]; refused: string[]; settled: string[]; goneSeats: Map<string, string>; ids: string[]; busied: Set<string>; } {
+  const batches = handoffBatches(handoffs, { now, budget, roster });
+  const landed: string[] = [];
+  const { sent, refused, settled, goneSeats: gone } = deliver(batches, agents, roster,
+    { run, record: (key) => landed.push(key), unavailable, sleep, contextRoot, checkout, clock, goneSeats });
+  // THE BATCH IS WHAT WAS ACCEPTED; THE IDS ARE WHAT IT COVERED. `record` fires on the causeKey, because
+  // that is the seam `deliver` offers, so the ids to retire come back through the batch that carried
+  // them -- and a batch nobody accepted retires nothing, which is the assertion this whole queue is for.
+  const done = new Set(landed);
+  const delivered = batches.filter((b) => done.has(b.causeKey));
+  const ids = delivered.flatMap((b) => b.ids);
+  if (queuePath) drop(queuePath, ids);
+  return { sent, refused, settled, goneSeats: gone, ids, busied: new Set(delivered.map((b) => b.session)) };
 }
 
 /**
@@ -432,46 +447,6 @@ export function handoffBatches(handoffs: readonly {
 }
 
 /**
- * HOW MANY ORDER NUMBERS THE HEADER LISTS before it says "and N more". The list rides inside
- * {@link BATCH_WRAPPER_BYTES}'s reserve, which is a fixed size, so it cannot grow with the batch: a batch
- * can hold over a thousand orders, and every one of them being a declared decision must not spend the
- * reserve. Each order past the cap is still tagged `(DECISION)` at its own heading ({@link orderHeading}).
- */
-export const MAX_LISTED_DECISIONS = 40;
-
-/**
- * WHICH OF THESE ORDERS THEIR SENDERS SAID ASK FOR AN ANSWER -- the line a reader triages by (#2222).
- *
- * THE SENDER KNOWS AND NOBODY ELSE CAN COMPUTE IT. Measured on the 27-order delivery this row was filed
- * on: 22 of the 30 orders that opened as a routine report also asked for a decision, so a classifier on
- * the opening line demotes exactly the messages that need an answer. The fact is therefore DECLARED at
- * `prompt:session` and only READ here -- there is no inference in this function, and adding one would
- * rebuild the classifier the measurement rules out.
- *
- * THE NUMBERS ARE THOSE OF THE HEADINGS BELOW, oldest first, because a list a reader must translate is
- * one they will not use.
- *
- * WHEN NONE IS DECLARED IT SAYS SO AND SAYS WHAT THAT MEANS: an order with no flag is FYI, so silence
- * here is a reading of what senders DECLARED, not a finding that nothing asks. Printing nothing instead
- * would look identical to a queue whose senders had never heard of the flag. A question attached to a
- * ROW is not this line's business -- that stays on the row's `answer:` label, which is the place to look
- * for it.
- */
-export function decisionHeader(take: readonly { decision?: boolean; }[]): string {
-  const numbers = take.flatMap((h, i) => (declaresDecision(h) ? [i + 1] : []));
-  if (numbers.length === 0) {
-    return `DECISIONS DECLARED: none of these ${take.length} orders. A sender that gave no flag is counted `
-      + "as FYI, so this is what was DECLARED, not proof that nothing here asks -- an ask that belongs to "
-      + `a row is on that row's \`${ANSWER_PREFIX}\` label.`;
-  }
-  const listed = numbers.slice(0, MAX_LISTED_DECISIONS).map((n) => `ORDER ${n}`).join(", ");
-  const more = numbers.length > MAX_LISTED_DECISIONS
-    ? `, and ${numbers.length - MAX_LISTED_DECISIONS} more (each is tagged (DECISION) at its own heading)` : "";
-  return `DECISIONS DECLARED: ${numbers.length} of ${take.length} orders ask you for an answer -- ${listed}`
-    + `${more}. Read those first. The rest are FYI, or gave no flag and are counted as FYI.`;
-}
-
-/**
  * The batch body: the header that explains why it is a batch, then every order, oldest first.
  *
  * THE HEADER IS NOT DECORATION. A session handed 30 reports in one turn will otherwise read them as one
@@ -506,47 +481,72 @@ function batchedOrder(take: readonly { session: string; prompt: string; queuedAt
 }
 
 /**
- * Deliver what is queued, drop what landed, and say which sessions are now busy.
+ * WHICH OF THESE ORDERS THEIR SENDERS SAID ASK FOR AN ANSWER -- the line a reader triages by (#2222).
  *
- * REUSES `deliver` WHOLE, AND `record` IS THE SEAM THAT MAKES THAT HONEST. `deliver` calls `record` only
- * after herdr has accepted the prompt -- it is the ledger hook -- so passing a collector instead of the
- * ledger writer gets exactly the ids that landed, with the report-before-record rule already applied and
- * no second copy of the route/clear/prompt loop to drift from the first.
+ * THE SENDER KNOWS AND NOBODY ELSE CAN COMPUTE IT. Measured on the 27-order delivery this row was filed
+ * on: 22 of the 30 orders that opened as a routine report also asked for a decision, so a classifier on
+ * the opening line demotes exactly the messages that need an answer. The fact is therefore DECLARED at
+ * `prompt:session` and only READ here -- there is no inference in this function, and adding one would
+ * rebuild the classifier the measurement rules out.
  *
- * NO LEDGER AND NO `counts`: an authored order has no causeKey to dedupe on and no cause that can stay
- * true after it is answered, so `undelivered` and `MAX_DELIVERIES` would both be answering a question
- * nobody is asking here. See {@link handoffId}.
+ * THE NUMBERS ARE THOSE OF THE HEADINGS BELOW, oldest first, because a list a reader must translate is
+ * one they will not use.
  *
- *
- *
- *
- * @param [deps] `goneSeats` is `deliver`'s (#3568), passed straight through; `clock` is
- *   `deliver`'s last-order record (#3440), passed straight through; `sleep` is `deliver`'s clear settle,
- *   passed straight through (#2546); `contextRoot` is `deliver`'s compact-check transcript root, the same way (#2688);
- *   `checkout` is the seam a live reviewer's re-point reads, the same way (#3031: a handoff now reaches one)
- * @returns `ids` is every
- *   order a delivery CARRIED, which is what the caller subtracts before calling anything still stale; `settled` and `goneSeats` are `deliver`'s (#3568)
+ * WHEN NONE IS DECLARED IT SAYS SO AND SAYS WHAT THAT MEANS: an order with no flag is FYI, so silence
+ * here is a reading of what senders DECLARED, not a finding that nothing asks. Printing nothing instead
+ * would look identical to a queue whose senders had never heard of the flag. A question attached to a
+ * ROW is not this line's business -- that stays on the row's `answer:` label, which is the place to look
+ * for it.
  */
-export function deliverHandoffs(handoffs: { id: string; session: string; prompt: string; queuedAt?: number; decision?: boolean; }[], agents: { label: string; status: string; }[], roster: string[],
-  { run = defaultRun, queuePath, drop = dropHandoffs, now = Date.now(),
-    budget = HANDOFF_BATCH_BYTES, unavailable, sleep, contextRoot, checkout, clock, goneSeats }: {
-          run?: (args: string[]) => string; queuePath?: string; drop?: typeof dropHandoffs;
-          now?: number; budget?: number; unavailable?: (label: string) => string | null;
-          sleep?: (ms: number) => void; contextRoot?: string; checkout?: CheckoutDeps; clock?: OrderClock;
-          goneSeats?: ReadonlyMap<string, string>;
-      } = {}): { sent: string[]; refused: string[]; settled: string[]; goneSeats: Map<string, string>; ids: string[]; busied: Set<string>; } {
-  const batches = handoffBatches(handoffs, { now, budget, roster });
-  const landed: string[] = [];
-  const { sent, refused, settled, goneSeats: gone } = deliver(batches, agents, roster,
-    { run, record: (key) => landed.push(key), unavailable, sleep, contextRoot, checkout, clock, goneSeats });
-  // THE BATCH IS WHAT WAS ACCEPTED; THE IDS ARE WHAT IT COVERED. `record` fires on the causeKey, because
-  // that is the seam `deliver` offers, so the ids to retire come back through the batch that carried
-  // them -- and a batch nobody accepted retires nothing, which is the assertion this whole queue is for.
-  const done = new Set(landed);
-  const delivered = batches.filter((b) => done.has(b.causeKey));
-  const ids = delivered.flatMap((b) => b.ids);
-  if (queuePath) drop(queuePath, ids);
-  return { sent, refused, settled, goneSeats: gone, ids, busied: new Set(delivered.map((b) => b.session)) };
+export function decisionHeader(take: readonly { decision?: boolean; }[]): string {
+  const numbers = take.flatMap((h, i) => (declaresDecision(h) ? [i + 1] : []));
+  if (numbers.length === 0) {
+    return `DECISIONS DECLARED: none of these ${take.length} orders. A sender that gave no flag is counted `
+      + "as FYI, so this is what was DECLARED, not proof that nothing here asks -- an ask that belongs to "
+      + `a row is on that row's \`${ANSWER_PREFIX}\` label.`;
+  }
+  const listed = numbers.slice(0, MAX_LISTED_DECISIONS).map((n) => `ORDER ${n}`).join(", ");
+  const more = numbers.length > MAX_LISTED_DECISIONS
+    ? `, and ${numbers.length - MAX_LISTED_DECISIONS} more (each is tagged (DECISION) at its own heading)` : "";
+  return `DECISIONS DECLARED: ${numbers.length} of ${take.length} orders ask you for an answer -- ${listed}`
+    + `${more}. Read those first. The rest are FYI, or gave no flag and are counted as FYI.`;
+}
+
+/**
+ * A queued order as `deliver` takes one -- AND THE TEXT SAYS IT WAITED.
+ *
+ * A reviewer woken with a prompt written 40 minutes ago must be able to tell that from a fresh one: the
+ * head it names may have moved, and `update-branch` invalidates a verdict sha. Silently handing over a
+ * stale order would trade one invisible failure for another.
+ */
+export function handoffOrder(handoff: { id: string; session: string; prompt: string; queuedAt?: number; resume?: boolean; }, now: number = Date.now()) {
+  const waited = waitedFor(now - Number(handoff.queuedAt ?? now));
+  return {
+    session: handoff.session,
+    causeKey: handoff.id,
+    ...(handoff.resume === true ? { resume: true } : {}),
+    prompt: `${handoff.prompt}\n\n(Queued ${waited} ago: \`prompt:session\` could not deliver `
+      + "this when it was written, because you were mid-turn, so the gate held it until you were between "
+      + "tasks. Re-read anything it names -- a head may have moved since.)",
+  };
+}
+
+/**
+ * The WIDEST name {@link route} could substitute into this target's batch.
+ *
+ * EXACT FOR A NAMED SESSION AND WORST-CASE FOR THE POOL, because those are the two things `route` can
+ * do. An order addressed to `reviewer-2` renders `reviewer-2` and nothing else; an order addressed to
+ * `engineers` renders whichever roster member is free at delivery time, which this cannot know and must
+ * not guess low -- the batch is built before the routing decision, so the charge has to hold for every
+ * label the decision could produce.
+ *
+ * AN EMPTY ROSTER CHARGES THE PLACEHOLDER, i.e. nothing: with no engineer to route to, `deliver` refuses
+ * the batch and no argv is ever built, so there is nothing to over-charge for.
+ */
+export function targetLabelBytes(session: string, roster: readonly string[] = []): number {
+  if (session !== "engineers") return Buffer.byteLength(session, "utf8");
+  const widths = roster.map((label) => Buffer.byteLength(label, "utf8"));
+  return widths.length === 0 ? YOU_PLACEHOLDER_BYTES : Math.max(...widths);
 }
 
 /**

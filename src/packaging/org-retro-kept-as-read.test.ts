@@ -52,29 +52,6 @@ const FIXTURE = Array.from({ length: FILES }, (_, i) => merged(i + 1));
 
 afterEach(() => forgetActivation());
 
-/** The fake code host the inert read asks (A11-160, step 8): the merged pull requests of the look-back, all of `CODE`'s; no other list is held. */
-function forge() {
-  const host = withRepositoryReads(createFakeCodeHost());
-  holdRepository(host.rowsWorld, TRACKER);
-  holdRepository(host.rowsWorld, CODE, { pulls: FIXTURE });
-  substituteCodeHost(host);
-}
-
-/**
- * The consumer's file and each acceptance file at its merge commit. A call with a `ref` is an acceptance read: `onRead` runs first (it may cost the clock, or throw as the
- * gate's SIGTERM does), and the count is the reads made.
- */
-function acceptanceFile(onRead: (count: number) => void = () => {}) {
-  let reads = 0;
-  const readFile = (_repo: string, _path: string, ref?: string): string | null => {
-    if (ref === undefined) return "";
-    reads += 1;
-    onRead(reads);
-    return ACCEPTANCE_TEXT;
-  };
-  return { readFile, reads: () => reads };
-}
-
 /** The memory the state entry holds after a run, as the next tick reads it. */
 const keptContents = (dir: string) => Object.keys(JSON.parse(readFileSync(join(dir, retro_0.RETRO_READS_FILE), "utf8")).contents);
 
@@ -127,6 +104,29 @@ function tickWith(stateDir: string, now: number, { clock, costMs }: { clock: { m
     }),
   });
   return { orders: orders.filter((order) => order.cause === "org-retrospective"), said };
+}
+
+/**
+ * The consumer's file and each acceptance file at its merge commit. A call with a `ref` is an acceptance read: `onRead` runs first (it may cost the clock, or throw as the
+ * gate's SIGTERM does), and the count is the reads made.
+ */
+function acceptanceFile(onRead: (count: number) => void = () => {}) {
+  let reads = 0;
+  const readFile = (_repo: string, _path: string, ref?: string): string | null => {
+    if (ref === undefined) return "";
+    reads += 1;
+    onRead(reads);
+    return ACCEPTANCE_TEXT;
+  };
+  return { readFile, reads: () => reads };
+}
+
+/** The fake code host the inert read asks (A11-160, step 8): the merged pull requests of the look-back, all of `CODE`'s; no other list is held. */
+function forge() {
+  const host = withRepositoryReads(createFakeCodeHost());
+  holdRepository(host.rowsWorld, TRACKER);
+  holdRepository(host.rowsWorld, CODE, { pulls: FIXTURE });
+  substituteCodeHost(host);
 }
 
 test("A CLASS PAST THE BUDGET STOPS INSIDE ITSELF: six files are read, the class is named with its count, and nothing is offered", () => {

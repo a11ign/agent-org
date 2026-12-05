@@ -22,40 +22,8 @@ const referencesTicket = (body: string, key: string, keywords: Keywords): boolea
 
 const keywordsOf = ({ source }: PoolContext): Keywords => source.keywords ?? DEFAULT_KEYWORDS;
 
-/**
- * The pull requests of the repositories the board reviews that are `key`'s, in any state, as the code host lists them. None when the host cannot be asked, and the reason is said in the log: the board must not
- * stop a start or a Respond for it.
- */
-async function ticketPullsOf(ctx: PoolContext, key: string): Promise<readonly NamingPull[]> {
-  const { codeHost, settings } = ctx;
-  if (codeHost.pullsNaming === undefined) return [];
-  try {
-    const found = await codeHost.pullsNaming(key, reviewedRepositoriesOf(settings.clones, await warmOrigins(settings.clones)));
-    if (found === null) {
-      log(`${key}: the pull requests that name it could not be listed, so none is told to its worker or answered by Respond`);
-      return [];
-    }
-    return found.filter(({ body }) => referencesTicket(body, key, keywordsOf(ctx)));
-  } catch (err) {
-    log(`${key}: the pull requests that name it could not be listed: ${messageOf(err).split("\n")[0]}`);
-    return [];
-  }
-}
-
 /** A pull request the lookup is about, before the board reads the open ones: its state and body as the host listed them, or as the board recorded them (`body` is unknown then). */
 type Candidate = Readonly<{ url: string; repo: string; state: OpenedPull["state"]; body: string | null }>;
-
-/** The host's list and the entry's own record, each pull request once, by address. The pull requests of the plan steps already merged are left out: the brief lists the steps itself. */
-function candidatesOf(entry: Entry, listed: readonly NamingPull[]): Candidate[] {
-  const steps = new Set((entry.steps ?? []).flatMap(({ prs }) => prs));
-  const fromHost = listed.filter(({ url }) => !steps.has(url)).map(({ url, repo, state, body }): Candidate => ({ url, repo, state, body }));
-  const seen = new Set([...steps, ...fromHost.map(({ url }) => url)]);
-  const recorded = pullsOf(entry).filter(({ url }) => !seen.has(url)).map(({ url, repo }): Candidate => {
-    const state = entry.pullStates?.[url];
-    return { url, repo, state: state === "merged" || state === "closed" ? state : "open", body: null };
-  });
-  return [...fromHost, ...recorded];
-}
 
 /**
  * Every pull request `entry`'s ticket has that the brief of a work run should name (A11-240): the host's list (narrowed to the ticket's) and the board's own record, each once, by address. An open one is read for its head and
@@ -85,6 +53,38 @@ async function readOpened(ctx: PoolContext, entry: Entry): Promise<readonly Open
     const text = read?.body ?? body ?? "";
     return { url, repo, state: read?.state ?? state, head: read?.head ?? null, failing: read?.failing ?? [], declared: declarationOf(text, key, keywords) };
   }));
+}
+
+/** The host's list and the entry's own record, each pull request once, by address. The pull requests of the plan steps already merged are left out: the brief lists the steps itself. */
+function candidatesOf(entry: Entry, listed: readonly NamingPull[]): Candidate[] {
+  const steps = new Set((entry.steps ?? []).flatMap(({ prs }) => prs));
+  const fromHost = listed.filter(({ url }) => !steps.has(url)).map(({ url, repo, state, body }): Candidate => ({ url, repo, state, body }));
+  const seen = new Set([...steps, ...fromHost.map(({ url }) => url)]);
+  const recorded = pullsOf(entry).filter(({ url }) => !seen.has(url)).map(({ url, repo }): Candidate => {
+    const state = entry.pullStates?.[url];
+    return { url, repo, state: state === "merged" || state === "closed" ? state : "open", body: null };
+  });
+  return [...fromHost, ...recorded];
+}
+
+/**
+ * The pull requests of the repositories the board reviews that are `key`'s, in any state, as the code host lists them. None when the host cannot be asked, and the reason is said in the log: the board must not
+ * stop a start or a Respond for it.
+ */
+async function ticketPullsOf(ctx: PoolContext, key: string): Promise<readonly NamingPull[]> {
+  const { codeHost, settings } = ctx;
+  if (codeHost.pullsNaming === undefined) return [];
+  try {
+    const found = await codeHost.pullsNaming(key, reviewedRepositoriesOf(settings.clones, await warmOrigins(settings.clones)));
+    if (found === null) {
+      log(`${key}: the pull requests that name it could not be listed, so none is told to its worker or answered by Respond`);
+      return [];
+    }
+    return found.filter(({ body }) => referencesTicket(body, key, keywordsOf(ctx)));
+  } catch (err) {
+    log(`${key}: the pull requests that name it could not be listed: ${messageOf(err).split("\n")[0]}`);
+    return [];
+  }
 }
 
 /**

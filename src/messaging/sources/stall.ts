@@ -21,21 +21,6 @@ export type CannotAsk = { source: string; reason: string };
 export type Observation = { events: Record<string, unknown>[]; cannotAsk: CannotAsk[] };
 
 /**
- * Anything a reader hands over as a time, as epoch milliseconds. A reader that cannot give one is a reader that could not ask.
- */
-export function instant(value: unknown, field: string): number {
-  const ms = typeof value === "number" ? value : typeof value === "string" ? Date.parse(value) : NaN;
-  if (!Number.isFinite(ms)) throw new TypeError(`${field}: ${JSON.stringify(value)} is not a time (epoch ms or an ISO string)`);
-  return ms;
-}
-
-/** `6h 01m`, `42m`: how long a thing has stood, for a line a person reads. */
-export function span(ms: number): string {
-  const minutes = Math.floor(ms / MINUTE_MS);
-  return minutes < MINUTES_PER_HOUR ? `${minutes}m` : `${Math.floor(minutes / MINUTES_PER_HOUR)}h ${String(minutes % MINUTES_PER_HOUR).padStart(2, "0")}m`;
-}
-
-/**
  * Run ONE reader. A throw is `cannot-ask`: no event, one log line, and the result says which source and why.
  */
 export async function observe(source: string, read: () => Promise<Record<string, unknown>[]> | Record<string, unknown>[], log: (line: string) => void): Promise<Observation> {
@@ -77,46 +62,16 @@ export type FixRowReader = (key: string) => Promise<FixRow | null> | FixRow | nu
 export type FixReading = { status: "row"; row: FixRow } | { status: "none" } | { status: "unknown" };
 
 /**
- * What the org has done about an event, read once from the row the incident points at. `null` from the reader is the ONLY thing that says no row is
- * open: a reader that is not wired, throws or hands back something that is not a row is `unknown`, because absence is not proof.
- *
- * `readers.readFixRow(key)` is optional.
+ * Append Impact and Being done to every event that says something STARTED, and Lasted to every one that says it ENDED. The key, `firstSeenAt` and
+ * everything else the core reads are not touched, so the hold-down and the dedupe see the same event as before. A failed read is said on its own line
+ * (`I could not read it`, `not known`) and never costs the event.
  */
-async function readFix(readers: Record<string, unknown>, key: string, log: (line: string) => void): Promise<FixReading> {
-  if (typeof readers.readFixRow !== "function") return { status: "unknown" };
-  try {
-    const row = await readers.readFixRow(key);
-    if (row === null) return { status: "none" };
-    const isMalformedRow = row === undefined || typeof row !== "object" || !Number.isInteger(row.number) || row.number <= 0;
-    if (isMalformedRow) throw new TypeError(`not a row: ${JSON.stringify(row)?.slice(0, 80)}`);
-    if (row.comment === undefined) return { status: "row", row: { number: row.number } };
-    const { author, at, text } = row.comment;
-    return { status: "row", row: { number: row.number, comment: { author: String(author), at: instant(at, "comment.at"), text: String(text) } } };
-  } catch (error) {
-    log(`cannot-ask fix-row ${key}: ${describeError(error)}`);
-    return { status: "unknown" };
-  }
-}
-
-/** The comment on one line, cut where a message must stop: a quote, not the comment. */
-function quoted(text: string): string {
-  const line = text.replace(/\s+/g, " ").trim();
-  return line.length <= QUOTE_LIMIT ? line : `${line.slice(0, QUOTE_LIMIT - 1)}\u2026`;
-}
-
-function beingDoneLine(fix: FixReading, now: number): string {
-  if (fix.status === "none") return "nobody has picked this up yet";
-  if (fix.status === "unknown") return "I could not read it";
-  const { number, comment } = fix.row;
-  if (comment === undefined) return `row #${number} is open for this and the org has not commented on it yet`;
-  return `row #${number}, ${comment.author} ${span(now - (comment.at as number))} ago: "${quoted(comment.text)}"`;
-}
-
-/**
- * The two lines a SENT event carries beyond what started. A pure function of the key, one reading and the clock, so a test hands it a fixture.
- */
-export function meaningLines(key: string, fix: FixReading, now: number): string {
-  return `Impact: ${IMPACT[key as keyof typeof IMPACT] ?? NOT_KNOWN}\nBeing done: ${beingDoneLine(fix, now)}.`;
+export async function withMeaning(events: Record<string, unknown>[], readers: Record<string, unknown>, log: (line: string) => void, now: number): Promise<Record<string, unknown>[]> {
+  return Promise.all(events.map(async (event) => {
+    const key = String(event.key);
+    const more = event.resolved === true ? await lastedLine(readers, key, now, log) : meaningLines(key, await readFix(readers, key, log), now);
+    return { ...event, text: `${event.text}\n${more}` };
+  }));
 }
 
 /**
@@ -137,14 +92,59 @@ async function lastedLine(readers: Record<string, unknown>, key: string, now: nu
 }
 
 /**
- * Append Impact and Being done to every event that says something STARTED, and Lasted to every one that says it ENDED. The key, `firstSeenAt` and
- * everything else the core reads are not touched, so the hold-down and the dedupe see the same event as before. A failed read is said on its own line
- * (`I could not read it`, `not known`) and never costs the event.
+ * Anything a reader hands over as a time, as epoch milliseconds. A reader that cannot give one is a reader that could not ask.
  */
-export async function withMeaning(events: Record<string, unknown>[], readers: Record<string, unknown>, log: (line: string) => void, now: number): Promise<Record<string, unknown>[]> {
-  return Promise.all(events.map(async (event) => {
-    const key = String(event.key);
-    const more = event.resolved === true ? await lastedLine(readers, key, now, log) : meaningLines(key, await readFix(readers, key, log), now);
-    return { ...event, text: `${event.text}\n${more}` };
-  }));
+export function instant(value: unknown, field: string): number {
+  const ms = typeof value === "number" ? value : typeof value === "string" ? Date.parse(value) : NaN;
+  if (!Number.isFinite(ms)) throw new TypeError(`${field}: ${JSON.stringify(value)} is not a time (epoch ms or an ISO string)`);
+  return ms;
+}
+
+/** `6h 01m`, `42m`: how long a thing has stood, for a line a person reads. */
+export function span(ms: number): string {
+  const minutes = Math.floor(ms / MINUTE_MS);
+  return minutes < MINUTES_PER_HOUR ? `${minutes}m` : `${Math.floor(minutes / MINUTES_PER_HOUR)}h ${String(minutes % MINUTES_PER_HOUR).padStart(2, "0")}m`;
+}
+
+/**
+ * The two lines a SENT event carries beyond what started. A pure function of the key, one reading and the clock, so a test hands it a fixture.
+ */
+export function meaningLines(key: string, fix: FixReading, now: number): string {
+  return `Impact: ${IMPACT[key as keyof typeof IMPACT] ?? NOT_KNOWN}\nBeing done: ${beingDoneLine(fix, now)}.`;
+}
+
+function beingDoneLine(fix: FixReading, now: number): string {
+  if (fix.status === "none") return "nobody has picked this up yet";
+  if (fix.status === "unknown") return "I could not read it";
+  const { number, comment } = fix.row;
+  if (comment === undefined) return `row #${number} is open for this and the org has not commented on it yet`;
+  return `row #${number}, ${comment.author} ${span(now - (comment.at as number))} ago: "${quoted(comment.text)}"`;
+}
+
+/** The comment on one line, cut where a message must stop: a quote, not the comment. */
+function quoted(text: string): string {
+  const line = text.replace(/\s+/g, " ").trim();
+  return line.length <= QUOTE_LIMIT ? line : `${line.slice(0, QUOTE_LIMIT - 1)}\u2026`;
+}
+
+/**
+ * What the org has done about an event, read once from the row the incident points at. `null` from the reader is the ONLY thing that says no row is
+ * open: a reader that is not wired, throws or hands back something that is not a row is `unknown`, because absence is not proof.
+ *
+ * `readers.readFixRow(key)` is optional.
+ */
+async function readFix(readers: Record<string, unknown>, key: string, log: (line: string) => void): Promise<FixReading> {
+  if (typeof readers.readFixRow !== "function") return { status: "unknown" };
+  try {
+    const row = await readers.readFixRow(key);
+    if (row === null) return { status: "none" };
+    const isMalformedRow = row === undefined || typeof row !== "object" || !Number.isInteger(row.number) || row.number <= 0;
+    if (isMalformedRow) throw new TypeError(`not a row: ${JSON.stringify(row)?.slice(0, 80)}`);
+    if (row.comment === undefined) return { status: "row", row: { number: row.number } };
+    const { author, at, text } = row.comment;
+    return { status: "row", row: { number: row.number, comment: { author: String(author), at: instant(at, "comment.at"), text: String(text) } } };
+  } catch (error) {
+    log(`cannot-ask fix-row ${key}: ${describeError(error)}`);
+    return { status: "unknown" };
+  }
 }

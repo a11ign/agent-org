@@ -7,18 +7,6 @@
 /** What the drain record and the queue say, as the board is sent it: the release waited for, when the wait ends (ms), the runs still live, whether the wait has ended, and how many runs it stopped. */
 export type UpdateNote = Readonly<{ target: string; deadline: number; finishing: number; forced: boolean; stopped: number }>;
 
-/** The time of day in the viewer's zone, `14:30`. */
-export function clockOf(ms: number): string {
-  const at = new Date(ms);
-  return `${String(at.getHours()).padStart(2, "0")}:${String(at.getMinutes()).padStart(2, "0")}`;
-}
-
-/** A release as the board names it: `v0.280.0` is `v0.280`. Anything that is not a release tag (a `main-<sha>` folder) is named as it is. */
-export function shortVersion(version: string): string {
-  const release = /^(v\d+\.\d+)\.\d+$/.exec(version);
-  return release === null ? version : release[1];
-}
-
 /** `count` and its noun: `1 run`, `2 runs`. */
 const runCount = (count: number): string => `${count} ${count === 1 ? "run" : "runs"}`;
 
@@ -31,6 +19,18 @@ export function updateBanner(note: UpdateNote | null | undefined): string | null
   const head = `Updating to ${shortVersion(note.target)} (breaking): no new runs start`;
   if (note.forced) return `${head}; ${runCount(note.stopped)} stopped at ${clockOf(note.deadline)} and queued again; applying now`;
   return `${head}; ${note.finishing === 0 ? "no run is live" : `${runCount(note.finishing)} finishing`}; forced at ${clockOf(note.deadline)}`;
+}
+
+/** A release as the board names it: `v0.280.0` is `v0.280`. Anything that is not a release tag (a `main-<sha>` folder) is named as it is. */
+export function shortVersion(version: string): string {
+  const release = /^(v\d+\.\d+)\.\d+$/.exec(version);
+  return release === null ? version : release[1];
+}
+
+/** The time of day in the viewer's zone, `14:30`. */
+export function clockOf(ms: number): string {
+  const at = new Date(ms);
+  return `${String(at.getHours()).padStart(2, "0")}:${String(at.getMinutes()).padStart(2, "0")}`;
 }
 
 /** What the board knows of the update when it words a run's lines: the drain, and the version the instance runs. */

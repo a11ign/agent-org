@@ -4,29 +4,6 @@ import { Skeleton, SkeletonBlock } from "../lifecycle/Skeleton.tsx";
 import { useShell } from "../shell/ShellProvider.tsx";
 import { railOf, type RailItem } from "./runs-model.ts";
 
-/** One status of the rail: a toggle pressed when it is the one shown, dimmed when no run has it. */
-function RailButton({ label, count, pressed, onPress }: Readonly<{ label: string; count: number; pressed: boolean; onPress: () => void }>) {
-  return (
-    <button type="button" className={count === 0 ? "rail-button rail-button-empty" : "rail-button"} aria-pressed={pressed} onClick={onPress}>
-      <span className="rail-label">{label}</span>
-      <span className="rail-count">{count}</span>
-    </button>
-  );
-}
-
-/** The rail while the queue is read: the board's skeleton, heard as one status. */
-function RailSkeleton() {
-  return (
-    <Skeleton label="Loading run statuses" className="skeleton-rail">
-      <SkeletonBlock shape="line" />
-      <SkeletonBlock shape="heading-short" />
-      <SkeletonBlock shape="line" width="80%" />
-      <SkeletonBlock shape="line" width="70%" />
-      <SkeletonBlock shape="line" width="85%" />
-    </Skeleton>
-  );
-}
-
 export type RailProps = Readonly<{ filter: RunStatus | null; onChoose: (status: RunStatus | null) => void }>;
 
 /**
@@ -51,5 +28,28 @@ export function StatusRail({ filter, onChoose }: RailProps) {
         </Fragment>
       ))}
     </nav>
+  );
+}
+
+/** The rail while the queue is read: the board's skeleton, heard as one status. */
+function RailSkeleton() {
+  return (
+    <Skeleton label="Loading run statuses" className="skeleton-rail">
+      <SkeletonBlock shape="line" />
+      <SkeletonBlock shape="heading-short" />
+      <SkeletonBlock shape="line" width="80%" />
+      <SkeletonBlock shape="line" width="70%" />
+      <SkeletonBlock shape="line" width="85%" />
+    </Skeleton>
+  );
+}
+
+/** One status of the rail: a toggle pressed when it is the one shown, dimmed when no run has it. */
+function RailButton({ label, count, pressed, onPress }: Readonly<{ label: string; count: number; pressed: boolean; onPress: () => void }>) {
+  return (
+    <button type="button" className={count === 0 ? "rail-button rail-button-empty" : "rail-button"} aria-pressed={pressed} onClick={onPress}>
+      <span className="rail-label">{label}</span>
+      <span className="rail-count">{count}</span>
+    </button>
   );
 }

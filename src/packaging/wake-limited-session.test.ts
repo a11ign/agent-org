@@ -45,27 +45,10 @@ const HOUR = 3_600_000;
 const SESSION = "5f0c8e3a-1b2d-4c6e-9a7f-0123456789ab";
 const OTHER = "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d";
 
-// --- fixtures -----------------------------------------------------------------------------------------------------
-
-function scratch<T>(body: (dir: string) => T): T {
-  const dir = mkdtempSync(join(tmpdir(), "limited-session-"));
-  try {
-    return body(dir);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-}
+// --- fixtures
 
 const say = (role: "assistant" | "user", text: string, at: number, extra: object = {}) => JSON.stringify(
   { type: role, timestamp: new Date(at).toISOString(), message: { role, content: role === "user" ? text : [{ type: "text", text }] }, ...extra });
-
-/** A home directory whose `.claude/projects/<dir>/<id>.jsonl` holds these lines. */
-function homeWith(dir: string, lines: string[], id = SESSION) {
-  const project = join(dir, ".claude", "projects", "-home-agent-repos-a11y-witness");
-  mkdirSync(project, { recursive: true });
-  writeFileSync(join(project, `${id}.jsonl`), `${lines.join("\n")}\n`);
-  return dir;
-}
 
 /** `herdr agent get` for one session, as the real CLI shapes it. */
 const agentGet = (label: string, over: object = {}) => JSON.stringify({ result: { agent: {
@@ -76,7 +59,7 @@ const SHORT = "You've hit your weekly limit · resets 8am (Europe/London)";
 const RESETS = Date.parse("2026-09-24T07:00:00Z");       // 8am BST, the next one after WRITTEN
 const at = (iso: string) => Date.parse(iso);
 
-// --- the reset time -----------------------------------------------------------------------------------------------
+// --- the reset time
 
 test("limitResetAt reads BOTH measured forms to the instant the allowance returns", () => {
   assert.equal(limitResetAt(SHORT, WRITTEN), RESETS, "short form, written at 22:58 London: the NEXT 8am");
@@ -98,7 +81,7 @@ test("limitResetAt says null for what is not a reading, and never a wrong instan
   assert.equal(limitResetAt("You've hit your weekly limit · resets 8am (Mars/Olympus)", WRITTEN), null, "a zone the host does not know");
 });
 
-// --- the state of a session ---------------------------------------------------------------------------------------
+// --- the state of a session
 
 function allowance(lines: string[], now: number, over: { get?: string | Error; id?: string } = {}) {
   return scratch((dir) => {
@@ -107,6 +90,23 @@ function allowance(lines: string[], now: number, over: { get?: string | Error; i
     const run = () => { if (get instanceof Error) throw get; return get; };
     return sessionAllowance("worker-capture", { run, home, now });
   });
+}
+
+/** A home directory whose `.claude/projects/<dir>/<id>.jsonl` holds these lines. */
+function homeWith(dir: string, lines: string[], id = SESSION) {
+  const project = join(dir, ".claude", "projects", "-home-agent-repos-a11y-witness");
+  mkdirSync(project, { recursive: true });
+  writeFileSync(join(project, `${id}.jsonl`), `${lines.join("\n")}\n`);
+  return dir;
+}
+
+function scratch<T>(body: (dir: string) => T): T {
+  const dir = mkdtempSync(join(tmpdir(), "limited-session-"));
+  try {
+    return body(dir);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 }
 
 test("a session whose LAST word is the limit message is limited, until the reset", () => {
@@ -164,21 +164,10 @@ test("CANNOT TELL is never CLEAR: herdr, the id and the JSON that fail are `unkn
     "and `unknown` reaches the deliverer as today's behaviour, not as a refusal");
 });
 
-// --- delivery -----------------------------------------------------------------------------------------------------
+// --- delivery
 
 const CAUSE = "worker-capture/verdict-not-convinced/pr-2253/a308b8b6";
 const orderTo = (session: string, causeKey = CAUSE) => ({ session, causeKey, prompt: "PR #2253 has a Region line to correct" });
-
-/** A `run` that records every herdr call and answers `agent get` from `states`. */
-function herdrRun(states: Record<string, string>) {
-  const calls: string[][] = [];
-  const run = (args: string[]) => {
-    calls.push(args);
-    const i = args.indexOf("get");
-    return i >= 0 && args[i - 1] === "agent" ? (states[args[i + 1]] ?? agentGet(args[i + 1])) : "";
-  };
-  return { run, calls, prompts: () => calls.filter((c) => c.includes("prompt") && !c.includes("/clear")) };
-}
 
 /**
  * Six ticks of the outage: the same cause offered, its counts re-read from the ledger each time. A standing seat is
@@ -197,6 +186,17 @@ function outage(dir: string, home: string, now: number, seat = "worker-capture")
     seen.sent.push(...out.sent); seen.refused.push(...out.refused); seen.stuck.push(...out.stuck);
   }
   return { ...seen, herdr, ledger: existsSync(ledger) ? readFileSync(ledger, "utf8") : "" };
+}
+
+/** A `run` that records every herdr call and answers `agent get` from `states`. */
+function herdrRun(states: Record<string, string>) {
+  const calls: string[][] = [];
+  const run = (args: string[]) => {
+    calls.push(args);
+    const i = args.indexOf("get");
+    return i >= 0 && args[i - 1] === "agent" ? (states[args[i + 1]] ?? agentGet(args[i + 1])) : "";
+  };
+  return { run, calls, prompts: () => calls.filter((c) => c.includes("prompt") && !c.includes("/clear")) };
 }
 
 /** #3549: a transcript under `$HOME/.claude/projects` that says `label`'s last turn read more than the compact threshold. */
@@ -290,7 +290,7 @@ test("an AUTHORED order to a limited session stays queued, and lands once the se
   assert.equal(landed.ids.length, 1, "POSITIVE CONTROL: after the reset the same order is carried");
 }));
 
-// --- the escalation -----------------------------------------------------------------------------------------------
+// --- the escalation
 
 afterEach(() => forgetActivation());
 
@@ -336,22 +336,10 @@ test("a stuck cause addressed to the POOL is not asked about", () => {
   assert.deepEqual(world.rows.get(1433)!.labels, ["answer:ceo"], "and the row carries the label");
 });
 
-// --- THE TICK ITSELF, RUN AS A PROCESS ----------------------------------------------------------------------------
+// --- THE TICK ITSELF, RUN AS A PROCESS
 
 const WAKE_ENTRY = fileURLToPath(new URL("../wake.ts", import.meta.url));
 const STUB_MODE = 0o755;
-
-/** `herdr` on a PATH that holds nothing else: lists `worker-capture` idle, answers `agent get`, logs every prompt. */
-function stubHerdr(dir: string) {
-  const list = JSON.stringify({ result: { workspaces: [{ label: "worker-capture", agent_status: "idle" }] } });
-  // `printf` is a shell builtin; `cat` is not on a PATH that holds only this directory.
-  writeFileSync(join(dir, "herdr"), "#!/bin/sh\ncase \"$*\" in\n"
-    + `  *'workspace list') printf '%s' '${list}' ;;\n`
-    + `  *'agent get'*) printf '%s' '${agentGet("worker-capture")}' ;;\n`
-    + `  *'agent prompt'*) echo "$1 $2 $3 $4 $5 $6" >> '${dir}/prompts' ;;\n`
-    + "  *) : ;;\nesac\n");
-  chmodSync(join(dir, "herdr"), STUB_MODE);
-}
 
 /** One real tick over one named order. `seed` lines are written to the ledger first (epoch ms, key). */
 function tick(transcript: string[], seed: Array<[number, string]> = []) {
@@ -367,6 +355,18 @@ function tick(transcript: string[], seed: Array<[number, string]> = []) {
     const prompts = existsSync(join(dir, "prompts")) ? readFileSync(join(dir, "prompts"), "utf8") : "";
     return { ...ran, ledger: existsSync(ledger) ? readFileSync(ledger, "utf8") : "", prompts };
   });
+}
+
+/** `herdr` on a PATH that holds nothing else: lists `worker-capture` idle, answers `agent get`, logs every prompt. */
+function stubHerdr(dir: string) {
+  const list = JSON.stringify({ result: { workspaces: [{ label: "worker-capture", agent_status: "idle" }] } });
+  // `printf` is a shell builtin; `cat` is not on a PATH that holds only this directory.
+  writeFileSync(join(dir, "herdr"), "#!/bin/sh\ncase \"$*\" in\n"
+    + `  *'workspace list') printf '%s' '${list}' ;;\n`
+    + `  *'agent get'*) printf '%s' '${agentGet("worker-capture")}' ;;\n`
+    + `  *'agent prompt'*) echo "$1 $2 $3 $4 $5 $6" >> '${dir}/prompts' ;;\n`
+    + "  *) : ;;\nesac\n");
+  chmodSync(join(dir, "herdr"), STUB_MODE);
 }
 
 // The dated form, three days ahead: a reset that is in the future whatever hour the suite runs at.

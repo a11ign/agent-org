@@ -97,7 +97,7 @@ test("#4916: an ordinary account is read as it always was, and an unreadable hos
   assert.match(ledgerSpender("a11ign-ai-workers", refused) ?? "", /^a11ign-ai-workers's last hour \(2 floor points\)/, "CONTROL: an account needs no declaration");
 });
 
-// --- agent-org#1395: THE SENTENCE ACCOUNTS FOR THE POOL, WITHIN 10% --------------------------------------------------------------------------------------------------------
+// --- agent-org#1395: THE SENTENCE ACCOUNTS FOR THE POOL, WITHIN 10%
 //
 // MEASURED 2026-10-13 (`a11ign-scheduler[bot]`, tripped at 20:08Z): the pool read 5 of 5000 and this sentence read 1,557 floor points, 30%, because no line carried a `cost`.
 // The lines now carry the pool's own counter (`plugins/github/wrapper/gh`, 11th and 12th fields), and the sentence names the points the counter moved, by whom it could say.
@@ -140,7 +140,7 @@ test("agent-org#1395: a movement no ledgered call accounts for is said, and is n
   assert.match(detail, /\(4 points by the pool's own counter: 3 read off it, 0 shared between calls it was not read for, 1 floor, and 7 more that no ledgered call accounts for, read from app:scheduler ledger lines; the pool's own used points are 4900 and the ledger accounts for 0% of them, under 90%, so 4896 points were spent by calls this ledger does not hold\): top caller work-gate\.ts \[api graphql\], 4 points \(100%\)$/);
 });
 
-// --- agent-org#1420: THE SENTENCE STATES THE POOL'S OWN USED POINTS BESIDE THE LEDGER'S TOTAL ------------------------------------------------------------------------------
+// --- agent-org#1420: THE SENTENCE STATES THE POOL'S OWN USED POINTS BESIDE THE LEDGER'S TOTAL
 
 test("agent-org#1420: a pool of 4,900 used points is stated beside a ledger accounting for 4,900, and for 3,000 it says 61% and that it is under 90%", () => {
   const POOL = { account: SCHEDULER_BOT, resource: "graphql", remaining: 100, limit: 5000, resetAt: "2026-10-13T21:00:00Z" };

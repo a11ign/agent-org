@@ -34,6 +34,16 @@ const programPath = (name: string) => execFileSync("/bin/sh", ["-c", `command -v
 
 const gitIn = (cwd: string) => (args: string[]) => execFileSync("git", args, { cwd, env: GIT_ENV, stdio: "pipe" });
 
+/** A release, v0.12.0, whose package.json declares a dependency, pushed to the bare repository. */
+const dependencyRelease = (root: string, repo: string): void => pushRelease(root, repo, "v0.12.0", { dependencies: { leftpad: "^1.0.0" } });
+
+/** A further release `tag`, whose package.json is `manifest` and whose `src/bin.ts` prints the tag, pushed to the bare repository. */
+function pushRelease(root: string, repo: string, tag: string, manifest: Record<string, unknown>): void {
+  const work = join(root, "work");
+  commitRelease(work, tag, manifest, `console.log("fixture ${tag}");\n`);
+  gitIn(work)(["push", "--quiet", repo, tag]);
+}
+
 /** Commit and tag `tag` in the working repository `work`, with `manifest` as its package.json and `bin` as its `src/bin.ts`. */
 function commitRelease(work: string, tag: string, manifest: Record<string, unknown>, bin: string): void {
   const git = gitIn(work);
@@ -44,87 +54,12 @@ function commitRelease(work: string, tag: string, manifest: Record<string, unkno
   git(["tag", tag]);
 }
 
-/** A bare repository holding one commit per tag. */
-function releaseRepo(root: string): string {
-  const work = join(root, "work");
-  const bare = join(root, "agent-org.git");
-  mkdirSync(join(work, "src"), { recursive: true });
-  gitIn(work)(["init", "--quiet", "--initial-branch=main"]);
-  for (const tag of TAGS) commitRelease(work, tag, {}, `console.log("fixture ${tag}", process.env.AGENT_ORG_HOME, process.argv.slice(2).join(" "));\n`);
-  gitIn(root)(["clone", "--quiet", "--bare", work, bare]);
-  return bare;
-}
-
-/** A further release `tag`, whose package.json is `manifest` and whose `src/bin.ts` prints the tag, pushed to the bare repository. */
-function pushRelease(root: string, repo: string, tag: string, manifest: Record<string, unknown>): void {
-  const work = join(root, "work");
-  commitRelease(work, tag, manifest, `console.log("fixture ${tag}");\n`);
-  gitIn(work)(["push", "--quiet", repo, tag]);
-}
-
-/** A release, v0.12.0, whose package.json declares a dependency, pushed to the bare repository. */
-const dependencyRelease = (root: string, repo: string): void => pushRelease(root, repo, "v0.12.0", { dependencies: { leftpad: "^1.0.0" } });
-
-/** A folder holding only the programs install.sh runs, linked in, so a PATH made of it finds no npm and no corepack. */
-function toolsDir(root: string): string {
-  const dir = join(root, "tools");
-  if (!existsSync(dir)) {
-    mkdirSync(dir);
-    for (const name of TOOLS) symlinkSync(programPath(name), join(dir, name));
-  }
-  return dir;
-}
-
-/** A folder holding `node`, a link to the node running this test. */
-function nodeDir(root: string): string {
-  const bin = join(root, "path-bin");
-  mkdirSync(bin, { recursive: true });
-  symlinkSync(process.execPath, join(bin, "node"));
-  return bin;
-}
-
-/** A folder holding one stub program that records its arguments in `<root>/<name>-args`, and makes `node_modules` when it is not told to fail. */
-function stub(root: string, folder: string, name: "npm" | "corepack", fails = false): string {
-  const dir = join(root, folder);
-  mkdirSync(dir, { recursive: true });
-  writeFileSync(join(dir, name), `#!/bin/sh\necho "$@" > "${join(root, `${name}-args`)}"\n${fails ? "exit 1\n" : "mkdir -p node_modules\nexit 0\n"}`, { mode: 0o755 });
-  return dir;
-}
-
 /** A folder holding a `node` that says it is v22.11.0. */
 function oldNodeDir(root: string): string {
   const dir = join(root, "old-node");
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, "node"), "#!/bin/sh\necho v22.11.0\n", { mode: 0o755 });
   return dir;
-}
-
-/** A folder holding a `herdr` that prints the version it is told to (A11-223). */
-function herdrDir(root: string, version = "0.9.3"): string {
-  const dir = join(root, "herdr-bin");
-  mkdirSync(dir, { recursive: true });
-  writeFileSync(join(dir, "herdr"), `#!/bin/sh\necho "herdr ${version}"\n`, { mode: 0o755 });
-  return dir;
-}
-
-function install(home: string, path: string, repo: string, args: string[] = [], extra: Record<string, string> = {}) {
-  return spawnSync(BASH, [INSTALL_SH, ...args], {
-    encoding: "utf8",
-    env: { ...GIT_ENV, ...NO_VERSION_MANAGER, HOME: home, PATH: path, AGENT_ORG_REPO: repo, AGENT_ORG_HOME: "", AGENT_ORG_HOST: "", ...extra },
-  });
-}
-
-/**
- * `AGENT_ORG_HOME: ""` above is the variable unset as far as `${AGENT_ORG_HOME:-...}` reads it, so the default home is what is tested.
- * `path` holds node, the tools and an `npm` (so preflight finds a way to run pnpm); `bare` holds node and the tools only, with no way to run pnpm.
- */
-function fixture({ herdr = true }: { herdr?: boolean } = {}) {
-  const root = tmpDir("install-sh-");
-  const home = join(root, "home");
-  mkdirSync(home);
-  // herdr is on every PATH but the ones that test it missing (A11-223): without it install.sh ends with a note, which the exact-output cases are not about.
-  const bare = `${nodeDir(root)}:${toolsDir(root)}${herdr ? `:${herdrDir(root)}` : ""}`;
-  return { root, home, repo: releaseRepo(root), bare, path: `${stub(root, "default-npm", "npm")}:${bare}` };
 }
 
 const launch = (home: string, path: string, args: string[] = []) =>
@@ -438,6 +373,14 @@ function uiDist(root: string, label: string): string {
   return dist;
 }
 
+/** `withGithub()` with v0.2.0 installed and current, and the UI-declaring release v0.13.0 cut after it. */
+async function withEarlierInstall() {
+  const github = await withGithub();
+  assert.equal(install(github.home, github.path, github.repo, ["--version", "v0.2.0"], github.env).status, 0);
+  uiRelease(github.root, github.repo);
+  return github;
+}
+
 /** The fixture with the stub GitHub running, and curl on the PATH. */
 async function withGithub() {
   const f = fixture();
@@ -445,12 +388,69 @@ async function withGithub() {
   return { ...f, server, env: { AGENT_ORG_RELEASES_URL: server.url } };
 }
 
-/** `withGithub()` with v0.2.0 installed and current, and the UI-declaring release v0.13.0 cut after it. */
-async function withEarlierInstall() {
-  const github = await withGithub();
-  assert.equal(install(github.home, github.path, github.repo, ["--version", "v0.2.0"], github.env).status, 0);
-  uiRelease(github.root, github.repo);
-  return github;
+/**
+ * `AGENT_ORG_HOME: ""` above is the variable unset as far as `${AGENT_ORG_HOME:-...}` reads it, so the default home is what is tested.
+ * `path` holds node, the tools and an `npm` (so preflight finds a way to run pnpm); `bare` holds node and the tools only, with no way to run pnpm.
+ */
+function fixture({ herdr = true }: { herdr?: boolean } = {}) {
+  const root = tmpDir("install-sh-");
+  const home = join(root, "home");
+  mkdirSync(home);
+  // herdr is on every PATH but the ones that test it missing (A11-223): without it install.sh ends with a note, which the exact-output cases are not about.
+  const bare = `${nodeDir(root)}:${toolsDir(root)}${herdr ? `:${herdrDir(root)}` : ""}`;
+  return { root, home, repo: releaseRepo(root), bare, path: `${stub(root, "default-npm", "npm")}:${bare}` };
+}
+
+/** A folder holding a `herdr` that prints the version it is told to (A11-223). */
+function herdrDir(root: string, version = "0.9.3"): string {
+  const dir = join(root, "herdr-bin");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "herdr"), `#!/bin/sh\necho "herdr ${version}"\n`, { mode: 0o755 });
+  return dir;
+}
+
+/** A folder holding one stub program that records its arguments in `<root>/<name>-args`, and makes `node_modules` when it is not told to fail. */
+function stub(root: string, folder: string, name: "npm" | "corepack", fails = false): string {
+  const dir = join(root, folder);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, name), `#!/bin/sh\necho "$@" > "${join(root, `${name}-args`)}"\n${fails ? "exit 1\n" : "mkdir -p node_modules\nexit 0\n"}`, { mode: 0o755 });
+  return dir;
+}
+
+/** A folder holding `node`, a link to the node running this test. */
+function nodeDir(root: string): string {
+  const bin = join(root, "path-bin");
+  mkdirSync(bin, { recursive: true });
+  symlinkSync(process.execPath, join(bin, "node"));
+  return bin;
+}
+
+/** A folder holding only the programs install.sh runs, linked in, so a PATH made of it finds no npm and no corepack. */
+function toolsDir(root: string): string {
+  const dir = join(root, "tools");
+  if (!existsSync(dir)) {
+    mkdirSync(dir);
+    for (const name of TOOLS) symlinkSync(programPath(name), join(dir, name));
+  }
+  return dir;
+}
+
+/** A bare repository holding one commit per tag. */
+function releaseRepo(root: string): string {
+  const work = join(root, "work");
+  const bare = join(root, "agent-org.git");
+  mkdirSync(join(work, "src"), { recursive: true });
+  gitIn(work)(["init", "--quiet", "--initial-branch=main"]);
+  for (const tag of TAGS) commitRelease(work, tag, {}, `console.log("fixture ${tag}", process.env.AGENT_ORG_HOME, process.argv.slice(2).join(" "));\n`);
+  gitIn(root)(["clone", "--quiet", "--bare", work, bare]);
+  return bare;
+}
+
+function install(home: string, path: string, repo: string, args: string[] = [], extra: Record<string, string> = {}) {
+  return spawnSync(BASH, [INSTALL_SH, ...args], {
+    encoding: "utf8",
+    env: { ...GIT_ENV, ...NO_VERSION_MANAGER, HOME: home, PATH: path, AGENT_ORG_REPO: repo, AGENT_ORG_HOME: "", AGENT_ORG_HOST: "", ...extra },
+  });
 }
 
 const versionsOf = (home: string) => readdirSync(join(home, ".agent-org", "tool", "versions")).toSorted();

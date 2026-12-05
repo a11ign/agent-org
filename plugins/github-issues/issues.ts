@@ -44,6 +44,29 @@ export function attachmentIn(comment: CommentJson): { name: string; text: string
 /** The names of an issue's labels, whichever shape GitHub gives each in. */
 export const labelNames = (issue: IssueJson): string[] => issue.labels.map((label) => (typeof label === "string" ? label : label.name));
 
+/** GitHub answers these for an issue it has none of: never made, or deleted or moved. */
+const NOT_FOUND = 404;
+const GONE = 410;
+/** How many issues are read at once by key. */
+const READ_BATCH = 10;
+
+/** Every comment on an issue, oldest first. */
+export const fetchComments = (at: Repository, number: number): Promise<CommentJson[]> => fetchAllPages<CommentJson>(at.client, `${repoPath(at)}/issues/${number}/comments`);
+
+/** The tickets of a list of issues, pull requests left out, each with its open sub-issues. */
+export async function fetchTicketsOf(at: Repository, issues: readonly IssueJson[]): Promise<Ticket[]> {
+  const only = issues.filter((issue) => issue.pull_request === undefined);
+  return Promise.all(only.map(async (issue) => ticketOf(at, issue, { children: await fetchOpenChildren(at, issue) })));
+}
+
+/** The keys of an issue's open sub-issues: asked only of an issue whose summary says it has one still open, so an ordinary issue costs no request. */
+export async function fetchOpenChildren(at: Repository, issue: IssueJson): Promise<string[]> {
+  const summary = issue.sub_issues_summary;
+  if (summary === undefined || summary.total <= summary.completed) return [];
+  const children = await fetchAllPages<IssueJson>(at.client, `${repoPath(at)}/issues/${issue.number}/sub_issues`);
+  return children.filter((child) => child.state === "open").map((child) => keyOf(at.prefix, child.number));
+}
+
 /** An issue as the board shows it. `children` and `uploads` are given only by a read that read them. */
 export function ticketOf(at: Repository, issue: IssueJson, extra: Readonly<{ children?: readonly string[]; uploads?: readonly string[] }> = {}): Ticket {
   const labels = labelNames(issue);
@@ -55,40 +78,6 @@ export function ticketOf(at: Repository, issue: IssueJson, extra: Readonly<{ chi
     priority: priorityOf(labels), parent: parent === null ? null : keyOf(at.prefix, parent),
     assignee: issue.assignee === null ? null : { id: issue.assignee.login, name: issue.assignee.login }, labels: ticketLabelsOf(labels), ...extra,
   });
-}
-
-/** GitHub answers these for an issue it has none of: never made, or deleted or moved. */
-const NOT_FOUND = 404;
-const GONE = 410;
-/** How many issues are read at once by key. */
-const READ_BATCH = 10;
-
-/** The issue numbered `number`, or null when the repository has none by it or it is a pull request. Throws on any other failure. */
-export async function fetchIssue(at: Repository, number: number): Promise<IssueJson | null> {
-  try {
-    const issue = await callGitHub<IssueJson>(at.client, "GET", `${repoPath(at)}/issues/${number}`);
-    return issue.pull_request === undefined ? issue : null;
-  } catch (err) {
-    if (isStatus(err, NOT_FOUND) || isStatus(err, GONE)) return null;
-    throw err;
-  }
-}
-
-/** The keys of an issue's open sub-issues: asked only of an issue whose summary says it has one still open, so an ordinary issue costs no request. */
-export async function fetchOpenChildren(at: Repository, issue: IssueJson): Promise<string[]> {
-  const summary = issue.sub_issues_summary;
-  if (summary === undefined || summary.total <= summary.completed) return [];
-  const children = await fetchAllPages<IssueJson>(at.client, `${repoPath(at)}/issues/${issue.number}/sub_issues`);
-  return children.filter((child) => child.state === "open").map((child) => keyOf(at.prefix, child.number));
-}
-
-/** Every comment on an issue, oldest first. */
-export const fetchComments = (at: Repository, number: number): Promise<CommentJson[]> => fetchAllPages<CommentJson>(at.client, `${repoPath(at)}/issues/${number}/comments`);
-
-/** The tickets of a list of issues, pull requests left out, each with its open sub-issues. */
-export async function fetchTicketsOf(at: Repository, issues: readonly IssueJson[]): Promise<Ticket[]> {
-  const only = issues.filter((issue) => issue.pull_request === undefined);
-  return Promise.all(only.map(async (issue) => ticketOf(at, issue, { children: await fetchOpenChildren(at, issue) })));
 }
 
 /** One event of an issue's timeline, as far as a cross-reference from a pull request goes. */
@@ -127,4 +116,15 @@ export async function fetchEachIssue(at: Repository, keys: readonly string[], nu
     });
   }
   return found;
+}
+
+/** The issue numbered `number`, or null when the repository has none by it or it is a pull request. Throws on any other failure. */
+export async function fetchIssue(at: Repository, number: number): Promise<IssueJson | null> {
+  try {
+    const issue = await callGitHub<IssueJson>(at.client, "GET", `${repoPath(at)}/issues/${number}`);
+    return issue.pull_request === undefined ? issue : null;
+  } catch (err) {
+    if (isStatus(err, NOT_FOUND) || isStatus(err, GONE)) return null;
+    throw err;
+  }
 }

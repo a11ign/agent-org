@@ -21,31 +21,11 @@ export type FakeClaim = {
 
 export const emptyClaim = (): FakeClaim => ({ unreadable: new Map(), commentsUnreadable: new Map(), dropEdits: false, dropAdds: false });
 
-/** `gh`'s refusal, in the shape `execFileSync` threw it: the message, then stderr, which the claim quotes. */
-export function refusal(args: string, stderr: string): Error {
-  return Object.assign(new Error(`Command failed: gh ${args}\n${stderr}`), { status: 1, stderr, stdout: "" });
-}
-
 /** Whether `repo` names the world's own repository: by name, by `gh`'s own placeholder, or by naming none. */
 const isHome = (world: FakeRowsWorld, repo: string | undefined): boolean => [undefined, "", "{owner}/{repo}", world.repo].includes(repo);
 
-/** The row `repo#number`, in this repository's world or among the foreign rows; a row that is not there is the 404 `gh` answers. */
-function rowIn(world: FakeRowsWorld, repo: string, number: number): FakeRow {
-  const row = isHome(world, repo) ? world.rows.get(number) : world.foreignRows.get(`${repo}#${number}`);
-  if (row === undefined) throw refusal(`api repos/${repo}/issues/${number}`, "gh: Not Found (HTTP 404)");
-  return row;
-}
-
 /** Whether a label exists in the world: created by an operation, or carried by a row. */
 export const labelExists = (world: FakeRowsWorld, label: string): boolean => world.labelsCreated.includes(label) || [...world.rows.values()].some((row) => row.labels.includes(label));
-
-/** One REST read of a row: the call is recorded, a row `unreadable` says why, and any other is read into the answer. */
-function restRead<Answer>(world: FakeRowsWorld, name: string, { repo, number }: { repo: string; number: number }, unreadable: Map<number, string>, read: (row: FakeRow) => Answer): Answer | { unreadable: string } {
-  world.calls.push(`${name} ${repo}#${number}`);
-  const row = rowIn(world, repo, number);
-  const why = unreadable.get(number);
-  return why === undefined ? read(row) : { unreadable: why };
-}
 
 export function claimOperations(world: FakeRowsWorld): Pick<CodeHostRows, "ensureLabelArgs" | "readRestRow" | "readRestComments" | "setRowLabels" | "editRowLabels"> {
   return {
@@ -67,4 +47,24 @@ export function claimOperations(world: FakeRowsWorld): Pick<CodeHostRows, "ensur
       for (const label of add) if (!row.labels.includes(label)) row.labels.push(label);
     },
   };
+}
+
+/** `gh`'s refusal, in the shape `execFileSync` threw it: the message, then stderr, which the claim quotes. */
+export function refusal(args: string, stderr: string): Error {
+  return Object.assign(new Error(`Command failed: gh ${args}\n${stderr}`), { status: 1, stderr, stdout: "" });
+}
+
+/** The row `repo#number`, in this repository's world or among the foreign rows; a row that is not there is the 404 `gh` answers. */
+function rowIn(world: FakeRowsWorld, repo: string, number: number): FakeRow {
+  const row = isHome(world, repo) ? world.rows.get(number) : world.foreignRows.get(`${repo}#${number}`);
+  if (row === undefined) throw refusal(`api repos/${repo}/issues/${number}`, "gh: Not Found (HTTP 404)");
+  return row;
+}
+
+/** One REST read of a row: the call is recorded, a row `unreadable` says why, and any other is read into the answer. */
+function restRead<Answer>(world: FakeRowsWorld, name: string, { repo, number }: { repo: string; number: number }, unreadable: Map<number, string>, read: (row: FakeRow) => Answer): Answer | { unreadable: string } {
+  world.calls.push(`${name} ${repo}#${number}`);
+  const row = rowIn(world, repo, number);
+  const why = unreadable.get(number);
+  return why === undefined ? read(row) : { unreadable: why };
 }

@@ -83,118 +83,81 @@ const AUTHOR = /\bby\s+`?([A-Za-z][\w-]*)`?/;
 const HEAD_AFTER_AT = /\b(?:at|of)\s+`([0-9a-f]{7,40})`/i;
 const AUTHOR_IN_CONVENTION = /,\s*by\s+`?([A-Za-z][\w-]*)`?:/;
 
-/** @param {string} line @param {RegExp[]} patterns @returns {string | null} the first pattern's capture that matches */
-function firstCapture(line: string, patterns: RegExp[]): string | null {
-  for (const pattern of patterns) {
-    const m = pattern.exec(line);
-    if (m) return m[1];
+/**
+ * The verdict this pull request carries, looked for at EVERY head whose patch equals the current one's
+ * (`equivalentHeads`, #3045). A reviewer who wrote `at <head8>` before an update-branch or a rebase wrote it at
+ * THAT sha, so reading only the current one would re-summon a reviewer who had answered.
+ *
+ * A REFUSAL AT AN OLDER HEAD THAT `refusalLifted` says no longer applies IS NOT A VERDICT HERE (a11ign#3199): the pull request is then
+ * as unreviewed as at a head nobody answered, so the reviewer is asked for a fresh look instead of the author being told the work is theirs.
+ * @param {any} pr @param {string[]} heads
+ */
+export function verdictAmong(pr: any, heads: string[]) {
+  // #3030: comments AND review bodies, since the door posts the verdict as a review alone.
+  const bearers = verdictBearers(pr);
+  const at = (head: string) => verdictAtHead({ comments: bearers, head, prAuthor: pr.author?.login ?? null });
+  let found = at(heads[0]);
+  for (const head of heads.slice(1)) {
+    if (found.verdict !== null) break;
+    const here = at(head);
+    if (here.verdict === "not-convinced" && refusalLiftedAt(pr, head)) continue;
+    found = here;
   }
-  return null;
-}
-
-/** @param {string} text @returns {string | null} the first line that opens like a verdict */
-function openerLine(text: string): string | null {
-  return text.split("\n").find((line) => OPENER.test(line)) ?? null;
+  return found;
 }
 
 /**
- * The verdict a comment carries.
- *
- * `unrecognised` is a RETURNED VALUE, never a silent null: a comment that opens like a verdict and whose
- * word matches nothing known is the next drift arriving, and a parser that answers `null` for it says the
- * same thing it says for a comment that is not a verdict at all. Those are different facts.
- *
- * THIS ANSWERS "WHAT VERDICT DOES THIS COMMENT CARRY", NEVER "IS THIS COMMENT A VERDICT". `OPENER` is
- * consulted only when no word matched, so it can RESCUE an unknown word and can never REJECT a mention:
- * over the same 64-comment corpus the parser calls 4 non-verdicts `convinced`. Gating on the opener would
- * fail worse -- a verdict written without a header would go invisible -- so the limit is stated here
- * rather than closed.
- *
- * `head` and `author` come from the opener line only (#1259) and are `null` when that line does not carry them.
- *
- * @param {string} body
- * @returns {{ verdict: "convinced" | "not-convinced" | "unrecognised" | "none", word: string | null,
- *             head: string | null, author: string | null }}
+ * a11ign#3199: whether the refusal posted at `oid` is lifted at this pull request's current head, from `pr.failingChecks` (oid -> the names
+ * of the check runs that concluded `failure` there, attached by `withFailingChecks` for the equal-patch refusals only). A commit nobody read
+ * is absent from it, and absent is not green (`refusalLifted`).
+ * @param {any} pr @param {string | null | undefined} oid @returns {boolean}
  */
-export function reviewVerdict(body: string): {
-    verdict: "convinced" | "not-convinced" | "unrecognised" | "none"; word: string | null;
-    head: string | null; author: string | null;
-} {
-  const text = typeof body === "string" ? body : "";
-  const opener = openerLine(text);
-  const head = opener ? firstCapture(opener, [HEAD_AFTER_AT, HEAD]) : null;
-  const author = opener ? firstCapture(opener, [AUTHOR_IN_CONVENTION, AUTHOR]) : null;
-  const m = WORDS.exec(text);
-  if (m) {
-    const word = m[0].toLowerCase().replace(/\s+/g, " ");
-    // NEGATION IS A SEPARATE MECHANISM FROM THE BOUNDARY, and conflating them is how one gets fixed by
-    // breaking the other. `\bconvinced\b` is TRUE for "not convinced yet" and correctly so -- the word IS
-    // present. What decides the verdict is which of the three alternatives above matched.
-    return { verdict: word === "convinced" ? "convinced" : "not-convinced", word: m[0], head, author };
-  }
-  return OPENER.test(text)
-    ? { verdict: "unrecognised", word: null, head, author }
-    : { verdict: "none", word: null, head, author };
-}
-
-/** A login compared the way GitHub compares them: case-insensitively. An absent login on either side is not a match. */
-function sameAccount(a: string | null | undefined, b: string | null | undefined) {
-  return !!a && !!b && a.toLowerCase() === b.toLowerCase();
+export function refusalLiftedAt(pr: any, oid: string | null | undefined): boolean {
+  const checks = pr?.failingChecks ?? {};
+  // BY PREFIX, as heads compare everywhere here: a verdict's `at <head8>` and a review's full oid are one commit, and the read was made at one of them.
+  const at = (sha: string | null | undefined) => {
+    const key = sha ? Object.keys(checks).find((k) => headMatches(k, sha)) : undefined;
+    return key === undefined ? null : checks[key];
+  };
+  return refusalLifted({ refused: true, failingThen: at(oid), failingNow: at(String(pr?.headRefOid ?? "")) });
 }
 
 /**
- * Whether this comment carries a real verdict at `head`. Extracted so `verdictAtHead` stays under the
- * complexity ceiling -- the loop was doing the finding and the judging in one function.
- *
- * agent-org#1381: a REVIEW BODY is a verdict as it stands. A COMMENT is one only when it opens in the reviewer's form
- * (`CONVENTION_OPENER`) and was not written by the PR's own author, because a reply quoting a refusal is not the refusal.
- * An author the read did not name is NOT treated as the PR's author: a comment with no `author` still counts, as it did.
+ * Whether a verdict's head names the PR's head. PREFIX, EITHER WAY ROUND -- see the header.
+ * @param {string | null} stated @param {string} actual
  */
-function verdictHereAt(comment: any, head: string, prAuthor: string | null) {
-  const parsed = reviewVerdict(comment?.body ?? "");
-  if (parsed.verdict !== "convinced" && parsed.verdict !== "not-convinced") return null;
-  if (!headMatches(parsed.head, head)) return null;
-  if (comment?.review === true) return parsed;
-  const opener = openerLine(comment?.body ?? "") ?? "";
-  if (!CONVENTION_OPENER.test(opener) || sameAccount(comment?.author, prAuthor)) return null;
-  return parsed;
+export function headMatches(stated: string | null, actual: string) {
+  if (!stated || !actual) return false;
+  const a = stated.toLowerCase();
+  const b = actual.toLowerCase();
+  return a.startsWith(b) || b.startsWith(a);
 }
 
 /**
- * #3030: THE PLACES A VERDICT LIVES, as ONE list oldest first -- the PR's comments AND its review bodies.
+ * a11ign#3199: DOES A REFUSAL STILL APPLY -- the one decider the door (`plugins/github/reviewer/pr-review-verdict.sh`) and the gate (`verdictAmong`,
+ * `refusedPrompt`) both ask, so they cannot disagree about whether a refusal stands.
  *
- * The door (`plugins/github/reviewer/pr-review-verdict.sh`) now posts the verdict file's whole text as the review body and
- * no comment, so a gate reading `comments` alone would call every such PR verdictless and re-summon a
- * reviewer who had answered. Comments stay in the list: every PR already open carries its verdict there,
- * and a PR carrying it in both places still reads as ONE verdict, because `verdictAtHead` returns the
- * newest match and never counts.
+ * A VERDICT IS VALID FOR A PATCH ON A BASE, NOT FOR A PATCH ALONE. `patchIdOfDiff` hashes only what a pull request adds and removes, so
+ * it cannot see that what a review refused lay somewhere else: a11ign#3154 was refused for `ts / run` failing on a defect in `main`, `main`
+ * was fixed, Dependabot rebased, the patch was byte-for-byte the same, and both the door ("a second review at an equal patch") and the gate
+ * ("the PATCH is unchanged ... the rework is yours") held the refusal in place for 18 minutes, until a human dismissed it.
  *
- * ORDER IS BY TIME, NOT BY SOURCE: a `not convinced` review followed by a `convinced` comment (or the
- * reverse) is a reviewer changing their mind, and "newest wins" has to hold across the two. An item with
- * no readable time sorts OLDEST and keeps its place among its peers (the sort is stable), so a list with
- * no times at all reads in the order it was given, as `verdictAtHead` did before.
+ * THE DISCRIMINATING FACT IS A CHECK RUN, NEVER THE REVIEW'S PROSE: a refusal is LIFTED when it is a refusal, at least one check run
+ * concluded `failure` at the commit it was posted at, and none does at the current head. Nothing here reads comments, and a reviewer's
+ * word "blocker" is not a field. The #3033 shape (a merge of `main`, every check green at both commits) stays refused, so does a head that
+ * still fails, and so does an APPROVAL however red the older commit was: a second approval is exactly what #3050 exists to stop.
  *
- * @param {{ comments?: any[] | null, reviews?: any[] | null }} pr
- * @returns {{ body: string, id?: number | string }[]}
+ * AN UNREAD CHECK IS NOT A GREEN ONE. `null`/`undefined` (the read was refused, or never made) is never an empty list, so a lift needs both
+ * lists READ: absence of a reading is not a reading of change.
+ *
+ * @param {{ refused: boolean, failingThen: readonly string[] | null | undefined, failingNow: readonly string[] | null | undefined }} q
+ *   `failingThen`: the names of the check runs that concluded `failure` at the commit the refusal was posted at; `failingNow`: at the head.
+ * @returns {boolean}
  */
-export function verdictBearers(pr: { comments?: any[] | null; reviews?: any[] | null; }): { body: string; id?: number | string; author: string | null; review: boolean; }[] {
-  // agent-org#1381: `author` is the login (`gh` gives `{ login }`, a test may give the string), and `review` marks a review body,
-  // which `verdictHereAt` takes as a verdict as it stands. A comment is judged by its opener and its author there.
-  const login = (author: any): string | null => (typeof author === "string" ? author : author?.login ?? null);
-  const timed = (item: any, field: string, { review }: { review: boolean; }) =>
-    ({ at: Date.parse(item?.[field] ?? ""), body: item?.body ?? "", id: item?.id, author: login(item?.author), review });
-  // A DISMISSED review is a verdict somebody ruled out (agent-org#586): left in, the gate acted on it for as long as
-  // it was the newest, ordering rework the ruling said was not owed. Only the state `DISMISSED` leaves; a review with
-  // no `state` field (the shape older callers and tests pass) still counts.
-  const standing = (r: any) => r?.state !== "DISMISSED";
-  const items = [
-    ...(pr?.comments ?? []).map((c: any) => timed(c, "createdAt", { review: false })),
-    ...(pr?.reviews ?? []).filter(standing).map((r: any) => timed(r, "submittedAt", { review: true })),
-  ];
-  const key = (item: { at: number; }) => (Number.isFinite(item.at) ? item.at : -Infinity);
-  return items
-    .sort((a, b) => (key(a) === key(b) ? 0 : key(a) < key(b) ? -1 : 1))
-    .map(({ body, id, author, review }) => ({ body, id, author, review }));
+export function refusalLifted({ refused, failingThen, failingNow }: { refused: boolean; failingThen: readonly string[] | null | undefined; failingNow: readonly string[] | null | undefined; }): boolean {
+  return refused === true
+    && Array.isArray(failingThen) && failingThen.length > 0
+    && Array.isArray(failingNow) && failingNow.length === 0;
 }
 
 /**
@@ -257,80 +220,117 @@ export function verdictAtHead({ comments, head, prAuthor = null }: { comments: {
 }
 
 /**
- * Whether a verdict's head names the PR's head. PREFIX, EITHER WAY ROUND -- see the header.
- * @param {string | null} stated @param {string} actual
+ * Whether this comment carries a real verdict at `head`. Extracted so `verdictAtHead` stays under the
+ * complexity ceiling -- the loop was doing the finding and the judging in one function.
+ *
+ * agent-org#1381: a REVIEW BODY is a verdict as it stands. A COMMENT is one only when it opens in the reviewer's form
+ * (`CONVENTION_OPENER`) and was not written by the PR's own author, because a reply quoting a refusal is not the refusal.
+ * An author the read did not name is NOT treated as the PR's author: a comment with no `author` still counts, as it did.
  */
-export function headMatches(stated: string | null, actual: string) {
-  if (!stated || !actual) return false;
-  const a = stated.toLowerCase();
-  const b = actual.toLowerCase();
-  return a.startsWith(b) || b.startsWith(a);
+function verdictHereAt(comment: any, head: string, prAuthor: string | null) {
+  const parsed = reviewVerdict(comment?.body ?? "");
+  if (parsed.verdict !== "convinced" && parsed.verdict !== "not-convinced") return null;
+  if (!headMatches(parsed.head, head)) return null;
+  if (comment?.review === true) return parsed;
+  const opener = openerLine(comment?.body ?? "") ?? "";
+  if (!CONVENTION_OPENER.test(opener) || sameAccount(comment?.author, prAuthor)) return null;
+  return parsed;
+}
+
+/** A login compared the way GitHub compares them: case-insensitively. An absent login on either side is not a match. */
+function sameAccount(a: string | null | undefined, b: string | null | undefined) {
+  return !!a && !!b && a.toLowerCase() === b.toLowerCase();
+}
+
+/** @param {string} text @returns {string | null} the first line that opens like a verdict */
+function openerLine(text: string): string | null {
+  return text.split("\n").find((line) => OPENER.test(line)) ?? null;
 }
 
 /**
- * a11ign#3199: DOES A REFUSAL STILL APPLY -- the one decider the door (`plugins/github/reviewer/pr-review-verdict.sh`) and the gate (`verdictAmong`,
- * `refusedPrompt`) both ask, so they cannot disagree about whether a refusal stands.
+ * The verdict a comment carries.
  *
- * A VERDICT IS VALID FOR A PATCH ON A BASE, NOT FOR A PATCH ALONE. `patchIdOfDiff` hashes only what a pull request adds and removes, so
- * it cannot see that what a review refused lay somewhere else: a11ign#3154 was refused for `ts / run` failing on a defect in `main`, `main`
- * was fixed, Dependabot rebased, the patch was byte-for-byte the same, and both the door ("a second review at an equal patch") and the gate
- * ("the PATCH is unchanged ... the rework is yours") held the refusal in place for 18 minutes, until a human dismissed it.
+ * `unrecognised` is a RETURNED VALUE, never a silent null: a comment that opens like a verdict and whose
+ * word matches nothing known is the next drift arriving, and a parser that answers `null` for it says the
+ * same thing it says for a comment that is not a verdict at all. Those are different facts.
  *
- * THE DISCRIMINATING FACT IS A CHECK RUN, NEVER THE REVIEW'S PROSE: a refusal is LIFTED when it is a refusal, at least one check run
- * concluded `failure` at the commit it was posted at, and none does at the current head. Nothing here reads comments, and a reviewer's
- * word "blocker" is not a field. The #3033 shape (a merge of `main`, every check green at both commits) stays refused, so does a head that
- * still fails, and so does an APPROVAL however red the older commit was: a second approval is exactly what #3050 exists to stop.
+ * THIS ANSWERS "WHAT VERDICT DOES THIS COMMENT CARRY", NEVER "IS THIS COMMENT A VERDICT". `OPENER` is
+ * consulted only when no word matched, so it can RESCUE an unknown word and can never REJECT a mention:
+ * over the same 64-comment corpus the parser calls 4 non-verdicts `convinced`. Gating on the opener would
+ * fail worse -- a verdict written without a header would go invisible -- so the limit is stated here
+ * rather than closed.
  *
- * AN UNREAD CHECK IS NOT A GREEN ONE. `null`/`undefined` (the read was refused, or never made) is never an empty list, so a lift needs both
- * lists READ: absence of a reading is not a reading of change.
+ * `head` and `author` come from the opener line only (#1259) and are `null` when that line does not carry them.
  *
- * @param {{ refused: boolean, failingThen: readonly string[] | null | undefined, failingNow: readonly string[] | null | undefined }} q
- *   `failingThen`: the names of the check runs that concluded `failure` at the commit the refusal was posted at; `failingNow`: at the head.
- * @returns {boolean}
+ * @param {string} body
+ * @returns {{ verdict: "convinced" | "not-convinced" | "unrecognised" | "none", word: string | null,
+ *             head: string | null, author: string | null }}
  */
-export function refusalLifted({ refused, failingThen, failingNow }: { refused: boolean; failingThen: readonly string[] | null | undefined; failingNow: readonly string[] | null | undefined; }): boolean {
-  return refused === true
-    && Array.isArray(failingThen) && failingThen.length > 0
-    && Array.isArray(failingNow) && failingNow.length === 0;
-}
-
-/**
- * a11ign#3199: whether the refusal posted at `oid` is lifted at this pull request's current head, from `pr.failingChecks` (oid -> the names
- * of the check runs that concluded `failure` there, attached by `withFailingChecks` for the equal-patch refusals only). A commit nobody read
- * is absent from it, and absent is not green (`refusalLifted`).
- * @param {any} pr @param {string | null | undefined} oid @returns {boolean}
- */
-export function refusalLiftedAt(pr: any, oid: string | null | undefined): boolean {
-  const checks = pr?.failingChecks ?? {};
-  // BY PREFIX, as heads compare everywhere here: a verdict's `at <head8>` and a review's full oid are one commit, and the read was made at one of them.
-  const at = (sha: string | null | undefined) => {
-    const key = sha ? Object.keys(checks).find((k) => headMatches(k, sha)) : undefined;
-    return key === undefined ? null : checks[key];
-  };
-  return refusalLifted({ refused: true, failingThen: at(oid), failingNow: at(String(pr?.headRefOid ?? "")) });
-}
-
-/**
- * The verdict this pull request carries, looked for at EVERY head whose patch equals the current one's
- * (`equivalentHeads`, #3045). A reviewer who wrote `at <head8>` before an update-branch or a rebase wrote it at
- * THAT sha, so reading only the current one would re-summon a reviewer who had answered.
- *
- * A REFUSAL AT AN OLDER HEAD THAT `refusalLifted` says no longer applies IS NOT A VERDICT HERE (a11ign#3199): the pull request is then
- * as unreviewed as at a head nobody answered, so the reviewer is asked for a fresh look instead of the author being told the work is theirs.
- * @param {any} pr @param {string[]} heads
- */
-export function verdictAmong(pr: any, heads: string[]) {
-  // #3030: comments AND review bodies, since the door posts the verdict as a review alone.
-  const bearers = verdictBearers(pr);
-  const at = (head: string) => verdictAtHead({ comments: bearers, head, prAuthor: pr.author?.login ?? null });
-  let found = at(heads[0]);
-  for (const head of heads.slice(1)) {
-    if (found.verdict !== null) break;
-    const here = at(head);
-    if (here.verdict === "not-convinced" && refusalLiftedAt(pr, head)) continue;
-    found = here;
+export function reviewVerdict(body: string): {
+    verdict: "convinced" | "not-convinced" | "unrecognised" | "none"; word: string | null;
+    head: string | null; author: string | null;
+} {
+  const text = typeof body === "string" ? body : "";
+  const opener = openerLine(text);
+  const head = opener ? firstCapture(opener, [HEAD_AFTER_AT, HEAD]) : null;
+  const author = opener ? firstCapture(opener, [AUTHOR_IN_CONVENTION, AUTHOR]) : null;
+  const m = WORDS.exec(text);
+  if (m) {
+    const word = m[0].toLowerCase().replace(/\s+/g, " ");
+    // NEGATION IS A SEPARATE MECHANISM FROM THE BOUNDARY, and conflating them is how one gets fixed by
+    // breaking the other. `\bconvinced\b` is TRUE for "not convinced yet" and correctly so -- the word IS
+    // present. What decides the verdict is which of the three alternatives above matched.
+    return { verdict: word === "convinced" ? "convinced" : "not-convinced", word: m[0], head, author };
   }
-  return found;
+  return OPENER.test(text)
+    ? { verdict: "unrecognised", word: null, head, author }
+    : { verdict: "none", word: null, head, author };
+}
+
+/** @param {string} line @param {RegExp[]} patterns @returns {string | null} the first pattern's capture that matches */
+function firstCapture(line: string, patterns: RegExp[]): string | null {
+  for (const pattern of patterns) {
+    const m = pattern.exec(line);
+    if (m) return m[1];
+  }
+  return null;
+}
+
+/**
+ * #3030: THE PLACES A VERDICT LIVES, as ONE list oldest first -- the PR's comments AND its review bodies.
+ *
+ * The door (`plugins/github/reviewer/pr-review-verdict.sh`) now posts the verdict file's whole text as the review body and
+ * no comment, so a gate reading `comments` alone would call every such PR verdictless and re-summon a
+ * reviewer who had answered. Comments stay in the list: every PR already open carries its verdict there,
+ * and a PR carrying it in both places still reads as ONE verdict, because `verdictAtHead` returns the
+ * newest match and never counts.
+ *
+ * ORDER IS BY TIME, NOT BY SOURCE: a `not convinced` review followed by a `convinced` comment (or the
+ * reverse) is a reviewer changing their mind, and "newest wins" has to hold across the two. An item with
+ * no readable time sorts OLDEST and keeps its place among its peers (the sort is stable), so a list with
+ * no times at all reads in the order it was given, as `verdictAtHead` did before.
+ *
+ * @param {{ comments?: any[] | null, reviews?: any[] | null }} pr
+ * @returns {{ body: string, id?: number | string }[]}
+ */
+export function verdictBearers(pr: { comments?: any[] | null; reviews?: any[] | null; }): { body: string; id?: number | string; author: string | null; review: boolean; }[] {
+  // agent-org#1381: `author` is the login (`gh` gives `{ login }`, a test may give the string), and `review` marks a review body,
+  // which `verdictHereAt` takes as a verdict as it stands. A comment is judged by its opener and its author there.
+  const login = (author: any): string | null => (typeof author === "string" ? author : author?.login ?? null);
+  const timed = (item: any, field: string, { review }: { review: boolean; }) =>
+    ({ at: Date.parse(item?.[field] ?? ""), body: item?.body ?? "", id: item?.id, author: login(item?.author), review });
+  // A DISMISSED review is a verdict somebody ruled out (agent-org#586): left in, the gate acted on it for as long as
+  // it was the newest, ordering rework the ruling said was not owed. Only the state `DISMISSED` leaves; a review with
+  // no `state` field (the shape older callers and tests pass) still counts.
+  const standing = (r: any) => r?.state !== "DISMISSED";
+  const items = [
+    ...(pr?.comments ?? []).map((c: any) => timed(c, "createdAt", { review: false })),
+    ...(pr?.reviews ?? []).filter(standing).map((r: any) => timed(r, "submittedAt", { review: true })),
+  ];
+  const key = (item: { at: number; }) => (Number.isFinite(item.at) ? item.at : -Infinity);
+  return items
+    .sort((a, b) => (key(a) === key(b) ? 0 : key(a) < key(b) ? -1 : 1))
+    .map(({ body, id, author, review }) => ({ body, id, author, review }));
 }
 
 /**

@@ -466,7 +466,6 @@ test("SPLIT: the table prints a column for each part and a closing row for the c
 });
 
 
-// ---------------------------------------------------------------------------------------------------------------------------------------------------------
 // #3511: the phase share and each dear row's dearest phase, from the rows' waterfalls
 
 const MIN = 60 * 1000;
@@ -603,7 +602,6 @@ test("REPRICED: a changed price in PRICES moves a turn that was stored at the ol
 });
 
 
-// ---------------------------------------------------------------------------------------------------------------------------------------------------------
 // #3967: by repository, before and after the move, the first turn and the tokens read through tools
 
 const AGENT_ORG = "a11ign/agent-org";

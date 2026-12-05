@@ -41,37 +41,23 @@ const VOCABULARIES: readonly Readonly<{ pattern: RegExp; names: string }>[] = [
 
 type Found = Readonly<{ specifier: string; typeOnly: boolean; at: string }>;
 
-/** Every module `source` imports, re-exports or imports dynamically: its specifier, and whether it is a type-only import. */
-function importsOf(source: string): Found[] {
-  const out: Found[] = [];
-  const file = ts.createSourceFile("x.ts", source, ts.ScriptTarget.Latest, true);
-  const visit = (node: ts.Node) => {
-    const at = `line ${file.getLineAndCharacterOfPosition(node.getStart()).line + 1}`;
-    if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier)) out.push({ specifier: node.moduleSpecifier.text, typeOnly: node.importClause?.isTypeOnly === true, at });
-    if (ts.isExportDeclaration(node) && node.moduleSpecifier !== undefined && ts.isStringLiteral(node.moduleSpecifier)) out.push({ specifier: node.moduleSpecifier.text, typeOnly: node.isTypeOnly, at });
-    if (ts.isCallExpression(node) && node.arguments.length > 0 && ts.isStringLiteralLike(node.arguments[0])) {
-      const isLoad = node.expression.kind === ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(node.expression) && node.expression.text === "require");
-      if (isLoad) out.push({ specifier: node.arguments[0].text, typeOnly: false, at });
-    }
-    ts.forEachChild(node, visit);
-  };
-  visit(file);
-  return out;
+/** What is wrong with a CORE file (under `src/` or `scripts/`): it imports a file of `plugins/`, names a plugin's vocabulary (Linear's API or MCP, a tailnet host, Telegram's API) or runs `tailscale`. `path` is absolute. */
+export function coreFindings(path: string, source: string): string[] {
+  const reachesPlugins = (specifier: string) => specifier.startsWith(".") && `${resolve(dirname(path), specifier)}${sep}`.startsWith(`${PLUGINS}${sep}`);
+  const imports = importsOf(source).filter(({ specifier }) => reachesPlugins(specifier)).map(({ specifier, at }) => `${at}: imports ${specifier}, a plugin's code`);
+  const vocabulary = VOCABULARIES.flatMap(({ pattern, names }) => literalsMatching(source, pattern).map((literal) => `names ${names} at ${literal}`));
+  return [...imports, ...vocabulary, ...tailscaleSpawns(source).map((call) => `runs the tailscale command at ${call}`)];
 }
 
-/** The text of a string, template or regular-expression literal, or null for any other node. */
-function literalText(node: ts.Node): string | null {
-  if (ts.isStringLiteralLike(node) || ts.isRegularExpressionLiteral(node)) return node.text;
-  return ts.isTemplateHead(node) || ts.isTemplateMiddle(node) || ts.isTemplateTail(node) ? node.text : null;
-}
-
-/** Every string, template and regular-expression literal of `source` that matches `pattern`. Comments are not read. */
-function literalsMatching(source: string, pattern: RegExp): string[] {
+/** The calls that run a program whose first argument is the `tailscale` command: `spawnSync("tailscale", ...)`, `execFileSync(...)`, `run(...)`, `which(...)`. A name used as a value is not one. */
+function tailscaleSpawns(source: string): string[] {
   const out: string[] = [];
   const file = ts.createSourceFile("x.ts", source, ts.ScriptTarget.Latest, true);
   const visit = (node: ts.Node) => {
-    const text = literalText(node);
-    if (text !== null && pattern.test(text)) out.push(`line ${file.getLineAndCharacterOfPosition(node.getStart()).line + 1}: ${text.slice(0, 60)}`);
+    if (callsWithFirstArgument(node, "tailscale")) {
+      const callee = calleeName(node);
+      if (callee !== null && /spawn|exec|run|which/i.test(callee)) out.push(`line ${file.getLineAndCharacterOfPosition(node.getStart()).line + 1}: ${callee}("tailscale", ...)`);
+    }
     ts.forEachChild(node, visit);
   };
   visit(file);
@@ -91,27 +77,41 @@ function callsWithFirstArgument(node: ts.Node, text: string): node is ts.CallExp
   return ts.isStringLiteralLike(first) && first.text === text;
 }
 
-/** The calls that run a program whose first argument is the `tailscale` command: `spawnSync("tailscale", ...)`, `execFileSync(...)`, `run(...)`, `which(...)`. A name used as a value is not one. */
-function tailscaleSpawns(source: string): string[] {
+/** Every string, template and regular-expression literal of `source` that matches `pattern`. Comments are not read. */
+function literalsMatching(source: string, pattern: RegExp): string[] {
   const out: string[] = [];
   const file = ts.createSourceFile("x.ts", source, ts.ScriptTarget.Latest, true);
   const visit = (node: ts.Node) => {
-    if (callsWithFirstArgument(node, "tailscale")) {
-      const callee = calleeName(node);
-      if (callee !== null && /spawn|exec|run|which/i.test(callee)) out.push(`line ${file.getLineAndCharacterOfPosition(node.getStart()).line + 1}: ${callee}("tailscale", ...)`);
-    }
+    const text = literalText(node);
+    if (text !== null && pattern.test(text)) out.push(`line ${file.getLineAndCharacterOfPosition(node.getStart()).line + 1}: ${text.slice(0, 60)}`);
     ts.forEachChild(node, visit);
   };
   visit(file);
   return out;
 }
 
-/** What is wrong with a CORE file (under `src/` or `scripts/`): it imports a file of `plugins/`, names a plugin's vocabulary (Linear's API or MCP, a tailnet host, Telegram's API) or runs `tailscale`. `path` is absolute. */
-export function coreFindings(path: string, source: string): string[] {
-  const reachesPlugins = (specifier: string) => specifier.startsWith(".") && `${resolve(dirname(path), specifier)}${sep}`.startsWith(`${PLUGINS}${sep}`);
-  const imports = importsOf(source).filter(({ specifier }) => reachesPlugins(specifier)).map(({ specifier, at }) => `${at}: imports ${specifier}, a plugin's code`);
-  const vocabulary = VOCABULARIES.flatMap(({ pattern, names }) => literalsMatching(source, pattern).map((literal) => `names ${names} at ${literal}`));
-  return [...imports, ...vocabulary, ...tailscaleSpawns(source).map((call) => `runs the tailscale command at ${call}`)];
+/** The text of a string, template or regular-expression literal, or null for any other node. */
+function literalText(node: ts.Node): string | null {
+  if (ts.isStringLiteralLike(node) || ts.isRegularExpressionLiteral(node)) return node.text;
+  return ts.isTemplateHead(node) || ts.isTemplateMiddle(node) || ts.isTemplateTail(node) ? node.text : null;
+}
+
+/** Every module `source` imports, re-exports or imports dynamically: its specifier, and whether it is a type-only import. */
+function importsOf(source: string): Found[] {
+  const out: Found[] = [];
+  const file = ts.createSourceFile("x.ts", source, ts.ScriptTarget.Latest, true);
+  const visit = (node: ts.Node) => {
+    const at = `line ${file.getLineAndCharacterOfPosition(node.getStart()).line + 1}`;
+    if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier)) out.push({ specifier: node.moduleSpecifier.text, typeOnly: node.importClause?.isTypeOnly === true, at });
+    if (ts.isExportDeclaration(node) && node.moduleSpecifier !== undefined && ts.isStringLiteral(node.moduleSpecifier)) out.push({ specifier: node.moduleSpecifier.text, typeOnly: node.isTypeOnly, at });
+    if (ts.isCallExpression(node) && node.arguments.length > 0 && ts.isStringLiteralLike(node.arguments[0])) {
+      const isLoad = node.expression.kind === ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(node.expression) && node.expression.text === "require");
+      if (isLoad) out.push({ specifier: node.arguments[0].text, typeOnly: false, at });
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(file);
+  return out;
 }
 
 /** What is wrong with a PLUGIN file: it imports, at run time, a file outside its own folder. `path` is absolute. */

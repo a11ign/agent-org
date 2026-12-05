@@ -23,12 +23,6 @@ const made: string[] = [];
 const digestFile = () => { const dir = mkdtempSync(join(tmpdir(), "triage-route-")); made.push(dir); return join(dir, "state", "triage-digest"); };
 after(() => { for (const dir of made) rmSync(dir, { recursive: true, force: true }); });
 
-/** A provider that answers `route` for everything and counts what it was asked. */
-function fakeProvider(route: Triage["route"], confidence = 0.95) {
-  const asked: string[] = [];
-  const triage = (async (o: { causeKey?: string }) => { asked.push(String(o.causeKey)); return { route, via: "jev", confidence, reason: "fake" }; }) as unknown as RouteDeps["triage"];
-  return { triage, asked };
-}
 const deps = (path: string, extra: Partial<RouteDeps> = {}): RouteDeps => ({ host: hostWith(JEV), digestPath: path, now: () => T0, ...extra });
 
 /** A digest that one order is offered to twice, three hours apart, by a seat whose triage answers `mode`. */
@@ -37,6 +31,12 @@ async function offeredTwice(mode: Triage["route"]): Promise<string> {
   await routeOrders([order(1)], deps(path, { triage: fakeProvider(mode).triage }));
   await routeOrders([order(1)], deps(path, { triage: fakeProvider(mode).triage, now: () => T0 + 3 * HOUR }));
   return path;
+}
+/** A provider that answers `route` for everything and counts what it was asked. */
+function fakeProvider(route: Triage["route"], confidence = 0.95) {
+  const asked: string[] = [];
+  const triage = (async (o: { causeKey?: string }) => { asked.push(String(o.causeKey)); return { route, via: "jev", confidence, reason: "fake" }; }) as unknown as RouteDeps["triage"];
+  return { triage, asked };
 }
 const keys = (orders: readonly GateOrder[]) => orders.map((o) => o.causeKey);
 
@@ -55,14 +55,6 @@ const QUESTION_NAMES = ["asks-this-seat", "repeat", "names-red-main", "names-cha
 const answersFor = (say: Record<string, string>, confidence: number) => ({
   answers: Object.fromEntries(QUESTION_NAMES.map((name) => [name, { type: "choice", choice: say[name] ?? (name === "asks-this-seat" ? "yes" : "no"), probabilities: {}, confidence }])),
 });
-/** The real provider over a fake `fetch`: every request body is kept, and `reply` decides the answer. */
-function realProvider(reply: () => unknown) {
-  const bodies: { state: Record<string, unknown>; questions: Record<string, unknown> }[] = [];
-  const fetchFn = (async (_url: string, init: { body: string }) => { bodies.push(JSON.parse(init.body)); return reply(); }) as unknown as typeof fetch;
-  const lines: string[] = [];
-  const triageDeps = { fetch: fetchFn, readKey: () => "k", state: freshState(), diagnostic: (line: string) => lines.push(line) };
-  return { triageDeps, bodies, lines };
-}
 const ok = (body: unknown) => ({ ok: true, status: 200, json: async () => body });
 /** Informational only, and asking nothing of this seat. */
 const INFORMATIONAL = { "informational-only": "yes", "asks-this-seat": "no" };
@@ -321,6 +313,14 @@ async function askedLine(reply: () => unknown, extra: Partial<RouteDeps["triageD
   const real = realProvider(reply);
   await routeOrders([order(1)], deps(path, { triage: undefined, triageDeps: { ...real.triageDeps, ...extra } }));
   return JSON.parse(readFileSync(path, "utf8").trim().split("\n")[0]).asked;
+}
+/** The real provider over a fake `fetch`: every request body is kept, and `reply` decides the answer. */
+function realProvider(reply: () => unknown) {
+  const bodies: { state: Record<string, unknown>; questions: Record<string, unknown> }[] = [];
+  const fetchFn = (async (_url: string, init: { body: string }) => { bodies.push(JSON.parse(init.body)); return reply(); }) as unknown as typeof fetch;
+  const lines: string[] = [];
+  const triageDeps = { fetch: fetchFn, readKey: () => "k", state: freshState(), diagnostic: (line: string) => lines.push(line) };
+  return { triageDeps, bodies, lines };
 }
 
 test("an order that took via none keeps WHY: a refusal, a timeout, a thrown fetch and a key that could not be read each name themselves, and a via jev line carries no reason", async () => {

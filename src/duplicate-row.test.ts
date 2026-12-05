@@ -32,15 +32,21 @@ const JEV = { provider: "jev", keyPath: KEY_PATH, minConfidence: 0.9 };
 type Open = { number: number; title: string };
 type Says = Partial<Record<"sameChange" | "sameDefect" | "supersedes", [string, number]>>;
 
-/** The fake code host holding the open rows, each with the Region body; `outage` refuses the listing as GitHub's 502 would. `calls` records the reads the code host was asked for. */
-function fakeGh(open: Open[], { outage = false } = {}) {
-  const host = createFakeCodeHost();
-  const { rowsWorld: world } = host;
-  world.repo = "a11ign/a11ign";
-  for (const { number, title } of open) world.rows.set(number, fakeRow(world, number, { title, body: REGION_BODY }));
-  if (outage) world.failures.set("openRestListingOf", new Error("HTTP 502"));
-  substituteCodeHost(host);
-  return { calls: world.calls, world };
+function rig({ triage = JEV as unknown, absent = false, on = true, open = [{ number: 4535, title: TWIN }], says = {} as Says | ((n: number) => Says), keyReadable = true, argv = [] as string[], title = TITLE, ledger = false } = {}) {
+  const gh = fakeGh(open);
+  const net = fakeFetch(says);
+  const lines: string[] = [];
+  const keyReads: string[] = [];
+  const dir = ledger ? mkdtempSync(join(tmpdir(), "duplicate-row-")) : undefined;
+  const input = {
+    argv, title, body: REGION_BODY, repo: "a11ign/a11ign", host: host(absent ? undefined : triage),
+    ...(dir === undefined ? {} : { ledgerPath: join(dir, "wake-ledger") }),
+    deps: {
+      fetch: net.fn, state: freshState(), timeoutMs: 50, diagnostic: (line: string) => lines.push(line), switches: { "duplicate-row": on } as const,
+      readKey: (path: string) => { keyReads.push(path); if (!keyReadable) throw new Error("no key"); return "tsk-FAKE"; },
+    },
+  };
+  return { input, gh, net, lines, keyReads, dir, log: () => (dir === undefined ? [] : readLog(join(dir, "decisions"))) };
 }
 
 /** A fake `fetch` that answers each question by name from `says` (default `no` at 1.0) and records the request bodies. */
@@ -59,21 +65,15 @@ function fakeFetch(says: Says | ((n: number) => Says) = {}) {
   return { fn, requests };
 }
 
-function rig({ triage = JEV as unknown, absent = false, on = true, open = [{ number: 4535, title: TWIN }], says = {} as Says | ((n: number) => Says), keyReadable = true, argv = [] as string[], title = TITLE, ledger = false } = {}) {
-  const gh = fakeGh(open);
-  const net = fakeFetch(says);
-  const lines: string[] = [];
-  const keyReads: string[] = [];
-  const dir = ledger ? mkdtempSync(join(tmpdir(), "duplicate-row-")) : undefined;
-  const input = {
-    argv, title, body: REGION_BODY, repo: "a11ign/a11ign", host: host(absent ? undefined : triage),
-    ...(dir === undefined ? {} : { ledgerPath: join(dir, "wake-ledger") }),
-    deps: {
-      fetch: net.fn, state: freshState(), timeoutMs: 50, diagnostic: (line: string) => lines.push(line), switches: { "duplicate-row": on } as const,
-      readKey: (path: string) => { keyReads.push(path); if (!keyReadable) throw new Error("no key"); return "tsk-FAKE"; },
-    },
-  };
-  return { input, gh, net, lines, keyReads, dir, log: () => (dir === undefined ? [] : readLog(join(dir, "decisions"))) };
+/** The fake code host holding the open rows, each with the Region body; `outage` refuses the listing as GitHub's 502 would. `calls` records the reads the code host was asked for. */
+function fakeGh(open: Open[], { outage = false } = {}) {
+  const host = createFakeCodeHost();
+  const { rowsWorld: world } = host;
+  world.repo = "a11ign/a11ign";
+  for (const { number, title } of open) world.rows.set(number, fakeRow(world, number, { title, body: REGION_BODY }));
+  if (outage) world.failures.set("openRestListingOf", new Error("HTTP 502"));
+  substituteCodeHost(host);
+  return { calls: world.calls, world };
 }
 const readLog = (path: string): Record<string, unknown>[] => {
   try { return readFileSync(path, "utf8").trim().split("\n").map((l) => JSON.parse(l)); } catch { return []; }

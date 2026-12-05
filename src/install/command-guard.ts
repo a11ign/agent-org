@@ -19,13 +19,6 @@ export const isGuarded = (command: string): boolean => (GUARDED as readonly stri
 
 export type Guarded = Readonly<{ command: string; argv: readonly string[]; copyRoot: string; tool: string; binDir: string; compare: (copyRoot: string) => CopyComparison }>;
 
-/** The words that say which copy ran, set against the installed one. */
-function whichCopy(copyRoot: string, comparison: CopyComparison): string {
-  if (comparison.kind === "unknown") return `${copyRoot} (${comparison.copy}), whose age against the installed ${comparison.installed} cannot be told: ${comparison.reason}. \`${comparison.fix}\` settles it`;
-  if (comparison.kind === "older") return `${copyRoot} (${comparison.copy}), which is not the installed tool and is older than it (${comparison.installed})`;
-  return copyRoot;
-}
-
 /**
  * Whether `command` may run from this copy. PURE over `compare`.
  * @returns `run` with the arguments the program should get (the override flag removed), or a `refusal` to print with exit 2
@@ -42,4 +35,11 @@ export function guardCopy({ command, argv, copyRoot, tool, binDir, compare }: Gu
   return {
     refusal: `agent-org ${command}: refused: this ran ${whichCopy(copyRoot, comparison)}. Run \`${binDir}/agent-org ${invocation}\`, or \`node ${currentLink(tool)}/src/bin.ts ${invocation}\`; \`agent-org doctor\` shows what your \`agent-org\` runs. \`${OVERRIDE_FLAG}\` runs it from this copy anyway.`,
   };
+}
+
+/** The words that say which copy ran, set against the installed one. */
+function whichCopy(copyRoot: string, comparison: CopyComparison): string {
+  if (comparison.kind === "unknown") return `${copyRoot} (${comparison.copy}), whose age against the installed ${comparison.installed} cannot be told: ${comparison.reason}. \`${comparison.fix}\` settles it`;
+  if (comparison.kind === "older") return `${copyRoot} (${comparison.copy}), which is not the installed tool and is older than it (${comparison.installed})`;
+  return copyRoot;
 }

@@ -33,103 +33,12 @@ const mergedAtHead = ({ heads, branchHead }: { heads: readonly HeadPull[]; branc
 export const ancestryDecides = ({ heads, branchHead }: { heads: readonly HeadPull[]; branchHead: string | undefined }): boolean =>
   branchHead !== undefined && heads.some(({ state }) => state === "MERGED") && !mergedAtHead({ heads, branchHead });
 
-/**
- * The kind of a base, from its name, the pull requests whose head it is, the commit its branch is at now (undefined once deleted), and whether that commit is on the default branch.
- * A base merged only when its pull request merged AND the branch has nothing since: an earlier pull request from the same branch name says nothing about the work pushed after it (A11-466). PURE.
- */
-export function baseKindOf({ base, defaultBranch, heads, branchHead, headOnDefault }: { base: string; defaultBranch: string; heads: readonly HeadPull[]; branchHead: string | undefined; headOnDefault: () => boolean }): BaseKind {
-  if (base === defaultBranch || heads.some(({ state }) => state === "OPEN")) return "current";
-  const merged = heads.some(({ state }) => state === "MERGED");
-  if (branchHead === undefined) return merged ? "merged" : "gone";
-  if (!merged) return "kept";
-  return mergedAtHead({ heads, branchHead }) || headOnDefault() ? "merged" : "ahead";
-}
-
 const firstLine = (err: unknown): string => String((err as Error)?.message ?? err).split("\n")[0];
 
 // THE SWEEP IS WRITTEN ONCE, AS STEPS THAT ASK `gh` AND ARE TOLD ITS ANSWER (A11-282). A step is a generator: it yields the arguments of a `gh` call, receives what `gh` printed (or has the failure thrown into it, where
 // it can catch it), and returns its result. `sweepRetargets` drives the steps with the synchronous runner, as it always has; `sweepRetargetsAsync` drives the same steps with the asynchronous one, so the instance's loop
 // is not held while GitHub answers. One body of rules, two ways to ask.
 type Step<T> = Generator<string[], T, string>;
-
-/** Runs `steps` against a synchronous `gh`. */
-function driven<T>(steps: Step<T>, gh: Gh): T {
-  let next = steps.next();
-  while (!next.done) {
-    let printed: string;
-    try {
-      printed = gh(next.value);
-    } catch (err) {
-      next = steps.throw(err);
-      continue;
-    }
-    next = steps.next(printed);
-  }
-  return next.value;
-}
-
-/** Runs `steps` against an asynchronous `gh`, so the process is not held still while it runs. */
-async function drivenAsync<T>(steps: Step<T>, gh: AsyncGh): Promise<T> {
-  let next = steps.next();
-  while (!next.done) {
-    let printed: string;
-    try {
-      printed = await gh(next.value);
-    } catch (err) {
-      next = steps.throw(err);
-      continue;
-    }
-    next = steps.next(printed);
-  }
-  return next.value;
-}
-
-/** The pull request's base and state as GitHub gives them. Throws when GitHub does not name a base. */
-function* readPull(url: string): Step<{ base: string; state: string }> {
-  const answer = JSON.parse(yield ["pr", "view", url, "--json", "baseRefName,state"]);
-  if (typeof answer?.baseRefName !== "string") throw new Error("its base could not be read");
-  return { base: answer.baseRefName, state: String(answer.state) };
-}
-
-/** The repository's default branch, which a stacked pull request is retargeted to. Throws when GitHub does not name one. */
-function* defaultBranchOf(repo: string): Step<string> {
-  const branch = (yield ["repo", "view", repo, "--json", "defaultBranchRef", "--jq", ".defaultBranchRef.name"]).trim();
-  if (branch === "") throw new Error(`${repo} names no default branch`);
-  return branch;
-}
-
-/** The pull requests in `repo` whose head is `branch`, all of them, with the commit each head was at. */
-function* headPulls(repo: string, branch: string): Step<HeadPull[]> {
-  const pulls: { state: string; headRefOid: string }[] = JSON.parse(yield ["pr", "list", "--repo", repo, "--head", branch, "--state", "all", "--json", "state,headRefOid"]);
-  return pulls.map(({ state, headRefOid }) => ({ state, oid: headRefOid }));
-}
-
-/** The commit `branch` is at in `repo`: undefined on GitHub's 404 (the branch is deleted), and an error for any other answer, so the pull request is asked again. */
-function* branchHeadOf(repo: string, branch: string): Step<string | undefined> {
-  try {
-    return (yield ["api", `repos/${repo}/branches/${encodeURIComponent(branch)}`, "--jq", ".commit.sha"]).trim();
-  } catch (err) {
-    if (/HTTP 404/.test(String((err as Error)?.message ?? err))) return undefined;
-    throw err;
-  }
-}
-
-/** Whether `commit` is on `defaultBranch` in `repo`: GitHub's comparison says `behind` or `identical`. Any other status is not "on it"; a failed call throws, so the pull request is asked again on the next sweep. */
-function* onDefaultBranch(repo: string, defaultBranch: string, commit: string): Step<boolean> {
-  const status = (yield ["api", `repos/${repo}/compare/${defaultBranch.split("/").map(encodeURIComponent).join("/")}...${commit}`, "--jq", ".status"]).trim();
-  return status === "behind" || status === "identical";
-}
-
-/** Moves the pull request's base to `branch`, and reads it back. @returns the reason it did not move, or undefined when it did. */
-function* retarget(url: string, branch: string): Step<string | undefined> {
-  try {
-    yield ["pr", "edit", url, "--base", branch];
-    const after = (yield* readPull(url)).base;
-    return after === branch ? undefined : `GitHub still says the base is ${after}`;
-  } catch (err) {
-    return firstLine(err);
-  }
-}
 
 export type RetargetSweep = Readonly<{
   urls: readonly string[];
@@ -145,6 +54,11 @@ export type RetargetSweep = Readonly<{
 export type SyncRetargetSweep = RetargetSweep & Readonly<{ gh: Gh }>;
 
 
+
+/** The sweep against a synchronous `gh`: the note each open pull request in `urls` needs (see {@link retargetSteps}). */
+export function sweepRetargets({ gh, ...sweep }: SyncRetargetSweep): Record<string, string> {
+  return driven(retargetSteps(sweep), gh);
+}
 
 /**
  * The steps of one sweep (see the note above): the note each open pull request in `urls` needs, by URL, after the retargets that are due are made. A merged base is moved to the default branch, and a base
@@ -187,12 +101,98 @@ function* retargetSteps({ urls, previous, stacked, defaults, log }: RetargetSwee
   return notes;
 }
 
-/** The sweep against a synchronous `gh`: the note each open pull request in `urls` needs (see {@link retargetSteps}). */
-export function sweepRetargets({ gh, ...sweep }: SyncRetargetSweep): Record<string, string> {
-  return driven(retargetSteps(sweep), gh);
+/**
+ * The kind of a base, from its name, the pull requests whose head it is, the commit its branch is at now (undefined once deleted), and whether that commit is on the default branch.
+ * A base merged only when its pull request merged AND the branch has nothing since: an earlier pull request from the same branch name says nothing about the work pushed after it (A11-466). PURE.
+ */
+export function baseKindOf({ base, defaultBranch, heads, branchHead, headOnDefault }: { base: string; defaultBranch: string; heads: readonly HeadPull[]; branchHead: string | undefined; headOnDefault: () => boolean }): BaseKind {
+  if (base === defaultBranch || heads.some(({ state }) => state === "OPEN")) return "current";
+  const merged = heads.some(({ state }) => state === "MERGED");
+  if (branchHead === undefined) return merged ? "merged" : "gone";
+  if (!merged) return "kept";
+  return mergedAtHead({ heads, branchHead }) || headOnDefault() ? "merged" : "ahead";
+}
+
+/** The repository's default branch, which a stacked pull request is retargeted to. Throws when GitHub does not name one. */
+function* defaultBranchOf(repo: string): Step<string> {
+  const branch = (yield ["repo", "view", repo, "--json", "defaultBranchRef", "--jq", ".defaultBranchRef.name"]).trim();
+  if (branch === "") throw new Error(`${repo} names no default branch`);
+  return branch;
+}
+
+/** The pull requests in `repo` whose head is `branch`, all of them, with the commit each head was at. */
+function* headPulls(repo: string, branch: string): Step<HeadPull[]> {
+  const pulls: { state: string; headRefOid: string }[] = JSON.parse(yield ["pr", "list", "--repo", repo, "--head", branch, "--state", "all", "--json", "state,headRefOid"]);
+  return pulls.map(({ state, headRefOid }) => ({ state, oid: headRefOid }));
+}
+
+/** The commit `branch` is at in `repo`: undefined on GitHub's 404 (the branch is deleted), and an error for any other answer, so the pull request is asked again. */
+function* branchHeadOf(repo: string, branch: string): Step<string | undefined> {
+  try {
+    return (yield ["api", `repos/${repo}/branches/${encodeURIComponent(branch)}`, "--jq", ".commit.sha"]).trim();
+  } catch (err) {
+    if (/HTTP 404/.test(String((err as Error)?.message ?? err))) return undefined;
+    throw err;
+  }
+}
+
+/** Whether `commit` is on `defaultBranch` in `repo`: GitHub's comparison says `behind` or `identical`. Any other status is not "on it"; a failed call throws, so the pull request is asked again on the next sweep. */
+function* onDefaultBranch(repo: string, defaultBranch: string, commit: string): Step<boolean> {
+  const status = (yield ["api", `repos/${repo}/compare/${defaultBranch.split("/").map(encodeURIComponent).join("/")}...${commit}`, "--jq", ".status"]).trim();
+  return status === "behind" || status === "identical";
+}
+
+/** The pull request's base and state as GitHub gives them. Throws when GitHub does not name a base. */
+function* readPull(url: string): Step<{ base: string; state: string }> {
+  const answer = JSON.parse(yield ["pr", "view", url, "--json", "baseRefName,state"]);
+  if (typeof answer?.baseRefName !== "string") throw new Error("its base could not be read");
+  return { base: answer.baseRefName, state: String(answer.state) };
+}
+
+/** Moves the pull request's base to `branch`, and reads it back. @returns the reason it did not move, or undefined when it did. */
+function* retarget(url: string, branch: string): Step<string | undefined> {
+  try {
+    yield ["pr", "edit", url, "--base", branch];
+    const after = (yield* readPull(url)).base;
+    return after === branch ? undefined : `GitHub still says the base is ${after}`;
+  } catch (err) {
+    return firstLine(err);
+  }
+}
+
+/** Runs `steps` against a synchronous `gh`. */
+function driven<T>(steps: Step<T>, gh: Gh): T {
+  let next = steps.next();
+  while (!next.done) {
+    let printed: string;
+    try {
+      printed = gh(next.value);
+    } catch (err) {
+      next = steps.throw(err);
+      continue;
+    }
+    next = steps.next(printed);
+  }
+  return next.value;
 }
 
 /** {@link sweepRetargets} without holding the process still (A11-282): the same rules, asked of GitHub through an asynchronous `gh`. */
 export function sweepRetargetsAsync(sweep: RetargetSweep, gh: AsyncGh): Promise<Record<string, string>> {
   return drivenAsync(retargetSteps(sweep), gh);
+}
+
+/** Runs `steps` against an asynchronous `gh`, so the process is not held still while it runs. */
+async function drivenAsync<T>(steps: Step<T>, gh: AsyncGh): Promise<T> {
+  let next = steps.next();
+  while (!next.done) {
+    let printed: string;
+    try {
+      printed = await gh(next.value);
+    } catch (err) {
+      next = steps.throw(err);
+      continue;
+    }
+    next = steps.next(printed);
+  }
+  return next.value;
 }

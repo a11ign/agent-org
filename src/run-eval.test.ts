@@ -233,7 +233,7 @@ test("an entry's own test command is the one run", async () => {
   assert.equal(calls.tests[0].command, "npm test");
 });
 
-// --- the table ----------------------------------------------------------------------------------------------------------
+// --- the table
 
 const row = (ticket: string, scores: Partial<TicketResult["scores"]>, notes: string[] = []): TicketResult => ({
   entry: { repo: "a11ign/agent-org", ticket, baseSha: "0".repeat(40), mergedPr: 1 }, dir: `/eval/${ticket}`, notes,
@@ -257,7 +257,7 @@ test("the table shows tests, verdict, similarity, files outside, tokens and wall
   ].join("\n"));
 });
 
-// --- the command --------------------------------------------------------------------------------------------------------
+// --- the command
 
 /** A sha the fakes run from: what `scripts/run-eval.ts` reads with `git rev-parse HEAD`. */
 const SHA = "0d450e9".padEnd(40, "0");
@@ -305,7 +305,7 @@ test("a set named without a path is the checked-in one in evals/sets", () => {
   assert.equal(setFile("other.json", "/repo/evals/sets"), "other.json");
 });
 
-// --- step 2: stored runs, the key, the token cap and the comparison ----------------------------------------------------
+// --- step 2: stored runs, the key, the token cap and the comparison
 
 /** A set of `count` tickets, each the world's one ticket under another key, written to `root/set.json`. */
 function setOf(root: string, entry: EvalEntry, count: number): string {

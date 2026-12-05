@@ -47,7 +47,7 @@ function staleOf(raw: Record<string, unknown>, facts: Record<string, Fact>) {
   return staleWaits({ items: [waitItemOf(raw, "pr")], facts: { items: facts }, now: NOW });
 }
 
-// --- the watched code host -----------------------------------------------------------------------------------------------------
+// --- the watched code host
 
 /** The operations of the code host's rows that WRITE (a comment, a label, a Discussion, a release): a read step may call none of them. */
 const WRITES = new Set(["commentOnIssue", "addLabelToRowByApi", "addLabelToRow", "removeLabelFromRow", "setRowBody", "createDiscussion", "updateDiscussion", "createDraftRelease", "uploadReleaseAsset", "closeRowWithComment", "createRow"]);
@@ -64,7 +64,7 @@ function recorder() {
   return { calls: watched.calls, writes: () => watched.calls.filter((call) => WRITES.has(call.op)), world: () => JSON.stringify([...host.rowsWorld.rows.values()]), host: watched.host };
 }
 
-// --- the lift: the read step names what may be lifted, the effect step releases it ----------------------------------------------
+// --- the lift: the read step names what may be lifted, the effect step releases it
 
 test("the lift's READ STEP performs no release: it names the lifts from the waits alone, and the same reading twice is the same reading", () => {
   const stale = staleOf(heldPr(["hold:ceo"], ["closed #3220"]), { "#3220": resolved("closed") });
@@ -118,7 +118,7 @@ test("`liftResolvedHolds` is the read step then the effect step, the same calls,
   assert.deepEqual(composed, split);
 });
 
-// --- the board truth: the read step performs no effect, the effect step posts ----------------------------------------------------
+// --- the board truth: the read step performs no effect, the effect step posts
 
 const OPEN_ROW = { number: 4001, title: "a row", labels: [], body: "", comments: [], updatedAt: ISO(NOW - HOUR_MS) };
 const noRunner = () => assert.fail("the code host's rows are asked, not a runner");

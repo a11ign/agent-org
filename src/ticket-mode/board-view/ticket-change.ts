@@ -22,6 +22,9 @@ export const STALE_PLAN_LINE = "ticket changed since plan, re-planning first";
 /** The words a planning run says when it plans again because the ticket changed. */
 export const REPLANNING_LINE = "planning (ticket changed)";
 
+/** The line that says a run's ticket changed, or null. PURE. */
+export const ticketChangeLine = (entry: TicketChangeView): string | null => ticketChangeOf(entry)?.line ?? null;
+
 /**
  * What changed in a run's ticket, and the line that says so: a queued run whose plan is stale, a planning run re-planning, or a live run the change was sent to. Null for a run with no change to show, and for a finished
  * one, whose next round's brief carries the new text. PURE.
@@ -34,19 +37,16 @@ export function ticketChangeOf(entry: TicketChangeView): Readonly<{ line: string
   return { line: `ticket changed: sent to the worker at ${clockOf(sent.at)}`, change: sent };
 }
 
-/** The line that says a run's ticket changed, or null. PURE. */
-export const ticketChangeLine = (entry: TicketChangeView): string | null => ticketChangeOf(entry)?.line ?? null;
+/** The one line a queued run shows for what it learns from its blockers, or null: "learns from A11-165 (#3 merged), A11-166 (#4 merged)". PURE. */
+export function learnsLine(entry: TicketChangeView): string | null {
+  const pulls = learnsFrom(entry);
+  return pulls.length === 0 ? null : `learns from ${pulls.map(({ text }) => text).join(", ")}`;
+}
 
 /** The pull requests a queued run's planner learns from, each with the words that name it (`A11-165 (#3 merged)`) and its address, in the order they were learned. PURE. */
 export function learnsFrom(entry: TicketChangeView): readonly Readonly<{ text: string; url: string }>[] {
   if (entry.phase !== "queued") return [];
   return Object.entries(entry.learned ?? {}).map(([url, { key, number }]) => ({ text: `${key} (#${number} merged)`, url }));
-}
-
-/** The one line a queued run shows for what it learns from its blockers, or null: "learns from A11-165 (#3 merged), A11-166 (#4 merged)". PURE. */
-export function learnsLine(entry: TicketChangeView): string | null {
-  const pulls = learnsFrom(entry);
-  return pulls.length === 0 ? null : `learns from ${pulls.map(({ text }) => text).join(", ")}`;
 }
 
 /** One line of a diff: shared by both texts, only in the old (struck) or only in the new (added). */

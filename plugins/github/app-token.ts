@@ -68,21 +68,123 @@ export class AppTokenFailure extends Error {
 
 const base64url = (input: Buffer | string) => Buffer.from(input).toString("base64url");
 
+/** The file's format, which the wrapper reads in shell: `<expiry epoch seconds> <token>`. */
+export const formatTokenFile = ({ token, expiresAt }: InstallationToken) => `${expiresAt} ${token}\n`;
+
+/** What an App's installation grants (A11-172): the permissions it holds by name (`statuses: "write"`), the App's slug, and the page where its owner changes and accepts them. */
+export type InstallationGrant = { permissions: Record<string, string>, appSlug: string | null, htmlUrl: string | null };
+
+/** `now` is in epoch SECONDS, the unit GitHub's `expires_at` and a JWT's `exp` use. */
+export type AppTokenDeps = {
+  now?: () => number, fetch?: Fetch, readKey?: (path: string) => string, apiBase?: string,
+};
+
+/** The cache path for a role: beside the other roles', one file each, so a role's refresh never races another's. */
+export const tokenPath = (cacheDir: string, role: GithubRole) => join(cacheDir, `${role}.token`);
+
+/**
+ * Is the role's cached token missing, or with no more than `marginSeconds` left at `now` (epoch seconds)? A caller that refreshes ahead of a use
+ * asks this, and the cache file is read here with the rest of the cache, so no other module reads it or holds the token it contains.
+ */
+export function tokenNeedsRefresh({ cacheDir, role, now, marginSeconds = REFRESH_MARGIN_SECONDS }: {
+  cacheDir: string, role: GithubRole, now: number, marginSeconds?: number,
+}): boolean {
+  const cached = readCached(tokenPath(cacheDir, role));
+  return cached === null || cached.expiresAt - now <= marginSeconds;
+}
+
+function readCached(path: string): InstallationToken | null {
+  try {
+    return parseTokenFile(readFileSync(path, "utf8"));
+  } catch {
+    // an absent or unreadable file is a miss; the mint that follows is the thing that reports a real fault
+    return null;
+  }
+}
+
+/** A cached token, or `null` for a file that is not the format: a torn or foreign file is a miss, never a token. */
+export function parseTokenFile(text: string): InstallationToken | null {
+  const match = /^(\d{1,12}) (\S+)\n?$/.exec(text);
+  return match === null ? null : { expiresAt: Number(match[1]), token: match[2] };
+}
+
+/**
+ * `node app-token.ts <role>`: print the role's token and exit 0, or say why not on stderr and exit 1. The wrapper runs it only for a role
+ * `host.json` declares `github-apps`, handing the app in `A11Y_APP_ID`, `A11Y_APP_KEY_PATH` and `A11Y_APP_INSTALLATION_ID` (optional) and the
+ * cache directory in `A11Y_APP_TOKEN_DIR`; any of the first two or the directory missing is exit 2, never a mint for something nobody configured.
+ */
+export async function main(argv: string[], env: Record<string, string | undefined>, deps: AppTokenDeps = {}): Promise<number> {
+  if (argv[0] === "permissions") return permissionsMain(argv.slice(1), env, deps);
+  const role = argv[0] as GithubRole;
+  if (!(GITHUB_ROLES as readonly string[]).includes(role)) {
+    console.error(`app token: usage: app-token.ts <${GITHUB_ROLES.join("|")}>`);
+    return 2;
+  }
+  const { A11Y_APP_ID: appId, A11Y_APP_KEY_PATH: keyPath, A11Y_APP_TOKEN_DIR: cacheDir, A11Y_APP_INSTALLATION_ID: installationId } = env;
+  if (!appId || !keyPath || !cacheDir) {
+    console.error("app token: A11Y_APP_ID, A11Y_APP_KEY_PATH and A11Y_APP_TOKEN_DIR must all be set; the wrapper sets them from the host's declaration");
+    return 2;
+  }
+  try {
+    const app = { appId, keyPath, ...(installationId ? { installationId } : {}) };
+    process.stdout.write((await appToken({ role, app, cacheDir, deps })).token);
+    return 0;
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : String(error));
+    return 1;
+  }
+}
+
+/**
+ * The role's token: the cached one while it has more than `REFRESH_MARGIN_SECONDS` left, else a freshly minted one, which is cached. The
+ * key is read only on a mint, so a cache hit touches nothing but the one file. `source` says which, for a caller that records it.
+ */
+export async function appToken({ role, app, cacheDir, deps = {} }: {
+  role: GithubRole, app: AppIdentity, cacheDir: string, deps?: AppTokenDeps,
+}): Promise<InstallationToken & { source: "cache" | "minted" }> {
+  const now = (deps.now ?? (() => Math.floor(Date.now() / 1000)))();
+  const path = tokenPath(cacheDir, role);
+  const cached = readCached(path);
+  if (cached !== null && cached.expiresAt - now > REFRESH_MARGIN_SECONDS) return { ...cached, source: "cache" };
+  const readKey = deps.readKey ?? ((keyPath: string) => readFileSync(keyPath, "utf8"));
+  let privateKey: string;
+  try {
+    privateKey = readKey(app.keyPath);
+  } catch (cause) {
+    throw new AppTokenFailure("key", `${app.keyPath} cannot be read`, { cause });
+  }
+  const fetch = deps.fetch ?? ((url, init) => globalThis.fetch(url, { ...init, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) }));
+  const minted = await mintInstallationToken({ app, privateKey, fetch, now, apiBase: deps.apiBase });
+  writeSecret(path, formatTokenFile(minted));
+  return { ...minted, source: "minted" };
+}
+
+/** Trade the app's key for an installation token. NOT cached here: `appToken` is the one that keeps it. */
+export async function mintInstallationToken({ app, privateKey, fetch, now, apiBase = GITHUB_API }: {
+  app: AppIdentity, privateKey: string, fetch: Fetch, now: number, apiBase?: string,
+}): Promise<InstallationToken> {
+  let jwt: string;
+  try {
+    jwt = appJwt({ appId: app.appId, privateKey, now });
+  } catch (cause) {
+    throw new AppTokenFailure("key", `${app.keyPath} is not a private key that can sign`, { cause });
+  }
+  const installation = await installationFor(app, { fetch, jwt, apiBase });
+  const url = `${apiBase}/app/installations/${installation}/access_tokens`;
+  const granted = await callGithub(fetch, { url, method: "POST", jwt, expect: HTTP_CREATED, stage: "token" }) as { token?: unknown, expires_at?: unknown };
+  const expiresAt = typeof granted.expires_at === "string" ? Math.floor(Date.parse(granted.expires_at) / 1000) : Number.NaN;
+  if (typeof granted.token !== "string" || granted.token === "" || !Number.isFinite(expiresAt)) {
+    throw new AppTokenFailure("token", "the reply carried no token and expiry");
+  }
+  return { token: granted.token, expiresAt };
+}
+
 /** The app's RS256 JWT, which authenticates it (not an installation) for the two calls that trade it for a token. */
 export function appJwt({ appId, privateKey, now }: { appId: string, privateKey: string, now: number }): string {
   const header = base64url(JSON.stringify({ alg: "RS256", typ: "JWT" }));
   const claims = base64url(JSON.stringify({ iat: now - JWT_BACKDATE_SECONDS, exp: now + JWT_LIFETIME_SECONDS, iss: appId }));
   const signature = createSign("RSA-SHA256").update(`${header}.${claims}`).sign(privateKey);
   return `${header}.${claims}.${base64url(signature)}`;
-}
-
-/** The file's format, which the wrapper reads in shell: `<expiry epoch seconds> <token>`. */
-export const formatTokenFile = ({ token, expiresAt }: InstallationToken) => `${expiresAt} ${token}\n`;
-
-/** A cached token, or `null` for a file that is not the format: a torn or foreign file is a miss, never a token. */
-export function parseTokenFile(text: string): InstallationToken | null {
-  const match = /^(\d{1,12}) (\S+)\n?$/.exec(text);
-  return match === null ? null : { expiresAt: Number(match[1]), token: match[2] };
 }
 
 async function callGithub(fetch: Fetch, { url, method, jwt, expect, stage }: { url: string, method: string, jwt: string, expect: number, stage: MintStage }) {
@@ -114,133 +216,12 @@ async function installationFor(app: AppIdentity, { fetch, jwt, apiBase }: { fetc
   return String(ids[0]);
 }
 
-/** Trade the app's key for an installation token. NOT cached here: `appToken` is the one that keeps it. */
-export async function mintInstallationToken({ app, privateKey, fetch, now, apiBase = GITHUB_API }: {
-  app: AppIdentity, privateKey: string, fetch: Fetch, now: number, apiBase?: string,
-}): Promise<InstallationToken> {
-  let jwt: string;
-  try {
-    jwt = appJwt({ appId: app.appId, privateKey, now });
-  } catch (cause) {
-    throw new AppTokenFailure("key", `${app.keyPath} is not a private key that can sign`, { cause });
-  }
-  const installation = await installationFor(app, { fetch, jwt, apiBase });
-  const url = `${apiBase}/app/installations/${installation}/access_tokens`;
-  const granted = await callGithub(fetch, { url, method: "POST", jwt, expect: HTTP_CREATED, stage: "token" }) as { token?: unknown, expires_at?: unknown };
-  const expiresAt = typeof granted.expires_at === "string" ? Math.floor(Date.parse(granted.expires_at) / 1000) : Number.NaN;
-  if (typeof granted.token !== "string" || granted.token === "" || !Number.isFinite(expiresAt)) {
-    throw new AppTokenFailure("token", "the reply carried no token and expiry");
-  }
-  return { token: granted.token, expiresAt };
-}
-
-/** What an App's installation grants (A11-172): the permissions it holds by name (`statuses: "write"`), the App's slug, and the page where its owner changes and accepts them. */
-export type InstallationGrant = { permissions: Record<string, string>, appSlug: string | null, htmlUrl: string | null };
-
-/**
- * The permissions the App's installation holds, read with the App's JWT: `GET /app/installations/{id}` writes nothing and mints no token, so a doctor row can ask it as often as it likes. A permission
- * the owner changed but the organisation has not accepted is not in the answer, which is what a caller must act on.
- */
-export async function installationGrant({ app, privateKey, fetch, now, apiBase = GITHUB_API }: {
-  app: AppIdentity, privateKey: string, fetch: Fetch, now: number, apiBase?: string,
-}): Promise<InstallationGrant> {
-  let jwt: string;
-  try {
-    jwt = appJwt({ appId: app.appId, privateKey, now });
-  } catch (cause) {
-    throw new AppTokenFailure("key", `${app.keyPath} is not a private key that can sign`, { cause });
-  }
-  const installation = await installationFor(app, { fetch, jwt, apiBase });
-  const body = await callGithub(fetch, { url: `${apiBase}/app/installations/${installation}`, method: "GET", jwt, expect: HTTP_OK, stage: "installation" }) as { permissions?: unknown, app_slug?: unknown, html_url?: unknown };
-  const held = typeof body.permissions === "object" && body.permissions !== null ? Object.entries(body.permissions).filter((entry): entry is [string, string] => typeof entry[1] === "string") : [];
-  return { permissions: Object.fromEntries(held), appSlug: typeof body.app_slug === "string" ? body.app_slug : null, htmlUrl: typeof body.html_url === "string" ? body.html_url : null };
-}
-
 /** Atomic (rename), so a call reading while another writes sees the old file or the new one and never half of either. */
 function writeSecret(path: string, text: string) {
   mkdirSync(dirname(path), { recursive: true, mode: SECRET_DIR_MODE });
   const scratch = `${path}.${process.pid}`;
   writeFileSync(scratch, text, { mode: SECRET_FILE_MODE });
   renameSync(scratch, path);
-}
-
-/** `now` is in epoch SECONDS, the unit GitHub's `expires_at` and a JWT's `exp` use. */
-export type AppTokenDeps = {
-  now?: () => number, fetch?: Fetch, readKey?: (path: string) => string, apiBase?: string,
-};
-
-/** The cache path for a role: beside the other roles', one file each, so a role's refresh never races another's. */
-export const tokenPath = (cacheDir: string, role: GithubRole) => join(cacheDir, `${role}.token`);
-
-/**
- * The role's token: the cached one while it has more than `REFRESH_MARGIN_SECONDS` left, else a freshly minted one, which is cached. The
- * key is read only on a mint, so a cache hit touches nothing but the one file. `source` says which, for a caller that records it.
- */
-export async function appToken({ role, app, cacheDir, deps = {} }: {
-  role: GithubRole, app: AppIdentity, cacheDir: string, deps?: AppTokenDeps,
-}): Promise<InstallationToken & { source: "cache" | "minted" }> {
-  const now = (deps.now ?? (() => Math.floor(Date.now() / 1000)))();
-  const path = tokenPath(cacheDir, role);
-  const cached = readCached(path);
-  if (cached !== null && cached.expiresAt - now > REFRESH_MARGIN_SECONDS) return { ...cached, source: "cache" };
-  const readKey = deps.readKey ?? ((keyPath: string) => readFileSync(keyPath, "utf8"));
-  let privateKey: string;
-  try {
-    privateKey = readKey(app.keyPath);
-  } catch (cause) {
-    throw new AppTokenFailure("key", `${app.keyPath} cannot be read`, { cause });
-  }
-  const fetch = deps.fetch ?? ((url, init) => globalThis.fetch(url, { ...init, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) }));
-  const minted = await mintInstallationToken({ app, privateKey, fetch, now, apiBase: deps.apiBase });
-  writeSecret(path, formatTokenFile(minted));
-  return { ...minted, source: "minted" };
-}
-
-function readCached(path: string): InstallationToken | null {
-  try {
-    return parseTokenFile(readFileSync(path, "utf8"));
-  } catch {
-    // an absent or unreadable file is a miss; the mint that follows is the thing that reports a real fault
-    return null;
-  }
-}
-
-/**
- * Is the role's cached token missing, or with no more than `marginSeconds` left at `now` (epoch seconds)? A caller that refreshes ahead of a use
- * asks this, and the cache file is read here with the rest of the cache, so no other module reads it or holds the token it contains.
- */
-export function tokenNeedsRefresh({ cacheDir, role, now, marginSeconds = REFRESH_MARGIN_SECONDS }: {
-  cacheDir: string, role: GithubRole, now: number, marginSeconds?: number,
-}): boolean {
-  const cached = readCached(tokenPath(cacheDir, role));
-  return cached === null || cached.expiresAt - now <= marginSeconds;
-}
-
-/**
- * `node app-token.ts <role>`: print the role's token and exit 0, or say why not on stderr and exit 1. The wrapper runs it only for a role
- * `host.json` declares `github-apps`, handing the app in `A11Y_APP_ID`, `A11Y_APP_KEY_PATH` and `A11Y_APP_INSTALLATION_ID` (optional) and the
- * cache directory in `A11Y_APP_TOKEN_DIR`; any of the first two or the directory missing is exit 2, never a mint for something nobody configured.
- */
-export async function main(argv: string[], env: Record<string, string | undefined>, deps: AppTokenDeps = {}): Promise<number> {
-  if (argv[0] === "permissions") return permissionsMain(argv.slice(1), env, deps);
-  const role = argv[0] as GithubRole;
-  if (!(GITHUB_ROLES as readonly string[]).includes(role)) {
-    console.error(`app token: usage: app-token.ts <${GITHUB_ROLES.join("|")}>`);
-    return 2;
-  }
-  const { A11Y_APP_ID: appId, A11Y_APP_KEY_PATH: keyPath, A11Y_APP_TOKEN_DIR: cacheDir, A11Y_APP_INSTALLATION_ID: installationId } = env;
-  if (!appId || !keyPath || !cacheDir) {
-    console.error("app token: A11Y_APP_ID, A11Y_APP_KEY_PATH and A11Y_APP_TOKEN_DIR must all be set; the wrapper sets them from the host's declaration");
-    return 2;
-  }
-  try {
-    const app = { appId, keyPath, ...(installationId ? { installationId } : {}) };
-    process.stdout.write((await appToken({ role, app, cacheDir, deps })).token);
-    return 0;
-  } catch (error) {
-    console.error(error instanceof Error ? error.message : String(error));
-    return 1;
-  }
 }
 
 /**
@@ -275,6 +256,25 @@ export async function permissionsMain(argv: string[], env: Record<string, string
     console.error(error instanceof Error ? error.message : String(error));
     return 1;
   }
+}
+
+/**
+ * The permissions the App's installation holds, read with the App's JWT: `GET /app/installations/{id}` writes nothing and mints no token, so a doctor row can ask it as often as it likes. A permission
+ * the owner changed but the organisation has not accepted is not in the answer, which is what a caller must act on.
+ */
+export async function installationGrant({ app, privateKey, fetch, now, apiBase = GITHUB_API }: {
+  app: AppIdentity, privateKey: string, fetch: Fetch, now: number, apiBase?: string,
+}): Promise<InstallationGrant> {
+  let jwt: string;
+  try {
+    jwt = appJwt({ appId: app.appId, privateKey, now });
+  } catch (cause) {
+    throw new AppTokenFailure("key", `${app.keyPath} is not a private key that can sign`, { cause });
+  }
+  const installation = await installationFor(app, { fetch, jwt, apiBase });
+  const body = await callGithub(fetch, { url: `${apiBase}/app/installations/${installation}`, method: "GET", jwt, expect: HTTP_OK, stage: "installation" }) as { permissions?: unknown, app_slug?: unknown, html_url?: unknown };
+  const held = typeof body.permissions === "object" && body.permissions !== null ? Object.entries(body.permissions).filter((entry): entry is [string, string] => typeof entry[1] === "string") : [];
+  return { permissions: Object.fromEntries(held), appSlug: typeof body.app_slug === "string" ? body.app_slug : null, htmlUrl: typeof body.html_url === "string" ? body.html_url : null };
 }
 
 // NO TOP-LEVEL `await`: a module graph that has one cannot be `require`d, and this file is in the code host plugin's, which core loads synchronously for row mode (`src/plugins/activate-host-sync.ts`).

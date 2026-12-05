@@ -98,43 +98,7 @@ const PLAIN_DIALOGS: readonly { name: string, any: RegExp[] }[] = [
   { name: "a permission or onboarding dialog", any: [/bypass permissions mode[\s\S]*(?:accept|yes)/i, /choose the text style|select (?:a )?(?:login|theme)|let'?s get started/i] },
 ];
 
-/** @returns the dialog `screen` shows, or `null`. */
-export function plainDialogOnScreen(screen: string): string | null {
-  return PLAIN_DIALOGS.find((d) => d.any.some((pattern) => pattern.test(screen)))?.name ?? null;
-}
-
 const oneLine = (text: string, max = 200): string => text.split("\n").map((l) => l.trim()).filter((l) => l !== "").slice(-3).join(" | ").replace(/[\t\r]/g, " ").slice(0, max);
-
-/** @returns the smoke's verdict from what the seam saw. A dialog on the screen outranks a start that reported ready. */
-export function judgeSmoke(kind: SmokeKind, raw: SmokeRaw, dialogOf: (screen: string) => string | null): SmokeResult {
-  if (!raw.opened) return { kind, status: "unrun", pane: "", detail: `no scratch pane could be opened (${oneLine(raw.why, 120)})` };
-  const dialog = raw.pane === null ? null : (dialogOf(raw.pane) ?? plainDialogOnScreen(raw.pane));
-  const pane = raw.pane === null ? "" : oneLine(raw.pane);
-  if (dialog !== null) return { kind, status: "dialog", pane, detail: `a dialog is on the screen: ${dialog}` };
-  if (!raw.started) return { kind, status: "not-ready", pane, detail: `it never reached its first prompt${raw.why ? ` (${oneLine(raw.why, 120)})` : ""}` };
-  if (raw.pane === null) return { kind, status: "unread", pane, detail: "it reported ready but its screen could not be read, so no dialog is ruled out" };
-  return { kind, status: "prompt", pane, detail: "reached its first prompt with no dialog" };
-}
-
-/**
- * WHICH PRODUCT A SEAT RUNS, from its herdr label (agent-org#665). This is the ONE place a label becomes a product, so a third product is one edit here and a line in
- * {@link SMOKES}. A reviewer is Codex; the seats the org runs on Claude Code are the persistent `ceo`, `orchestrator` and `product-manager` and every `worker-…`. Anything else
- * (a scratch `smoke-…` pane, a role added later) is `null`: its product is NOT KNOWN, and {@link toolsHeldBy} holds it for every tool being moved rather than guess it idle.
- * @returns the product the seat runs, or `null` when the label names neither rule.
- */
-export function productOfSeat(label: string): "codex" | "claude" | null {
-  if (label === "reviewer" || label.startsWith("reviewer-")) return "codex";
-  if (["ceo", "orchestrator", "product-manager"].includes(label) || label.startsWith("worker-")) return "claude";
-  return null;
-}
-
-/** @returns the tools in `toMove` that a mid-turn `label` runs, so the ones this run would disturb under it; every one of them when its product is not known. */
-export function toolsHeldBy(label: string, toMove: readonly Tool[]): Tool[] {
-  const product = productOfSeat(label);
-  if (product === null) return [...toMove];
-  const run = SMOKES.filter((s) => s.product === product).flatMap((s) => s.tools);
-  return toMove.filter((t) => run.includes(t));
-}
 
 const failed = (smoke: SmokeResult): boolean => smoke.status === "dialog" || smoke.status === "not-ready";
 const describe = (cause: unknown): string => String((cause as Error)?.message ?? cause).split("\n")[0].slice(0, 160);
@@ -143,187 +107,7 @@ const pairs = (tools: readonly Tool[], from: Versions, to: Versions): string => 
 /** What a run moves: each tool's version now (`before`), the version it should read (`target`), and the tools that differ (`toMove`). */
 type Plan = { toMove: readonly Tool[], before: Versions, target: Versions };
 
-/**
- * A MID-TURN SEAT THAT RUNS A TOOL TO BE MOVED HOLDS THE MOVE (#665): unnamed refuses at once, named is waited for (bounded). A seat outside `toMove`'s products is neither
- * named in the refusal nor waited for.
- * @returns the refusal's words when the move must not run, or `null` when every seat it would disturb is idle or was let finish.
- */
-function awaitIdleSeats(deps: Deps, toMove: readonly Tool[], wait: { session: string | null, letFinish: string[], waitMs: number, pollMs: number }): string | null {
-  const { session, letFinish, waitMs, pollMs } = wait;
-  const holds = (name: string): string => {
-    const tools = toolsHeldBy(name, toMove).join(", ");
-    const product = productOfSeat(name);
-    return product === null ? `${name} (product unknown, so held for ${tools})` : `${name} (runs ${product}, held for ${tools})`;
-  };
-  const deadline = deps.now() + waitMs;
-  for (;;) {
-    const seen = deps.working();
-    if (seen === null) return "NOT READ: herdr's seat listing, so whether a reviewer or worker is mid-turn is unknown and nothing was moved.";
-    const mid = seen.filter((name) => name !== session && toolsHeldBy(name, toMove).length > 0);
-    const unnamed = mid.filter((name) => !letFinish.includes(name));
-    if (unnamed.length > 0) {
-      return `REFUSED: ${unnamed.map(holds).join(", ")} ${unnamed.length === 1 ? "is" : "are"} mid-turn and ${unnamed.length === 1 ? "was" : "were"} not named in --let-finish; nothing was moved. `
-        + "Name a seat to let it finish first, or run again when it is idle.";
-    }
-    if (mid.length === 0) return null;
-    if (deps.now() >= deadline) {
-      return `REFUSED: ${mid.join(", ")} still mid-turn after ${Math.round(waitMs / 60_000)} min of letting ${mid.length === 1 ? "it" : "them"} finish; nothing was moved.`;
-    }
-    deps.sleep(pollMs);
-  }
-}
-
-/**
- * MOVE, tool by tool, then READ BACK. The tools that were TOUCHED are the ones a revert undoes, a failed install included: a half-written install is not the version it was.
- * `touched` collects them as the move goes.
- * @returns what went wrong, or `null` when every moved tool reads its target back, and the tools that were touched.
- */
-function moveAndReadBack(deps: Deps, plan: Plan): { moveError: string | null, touched: Tool[] } {
-  const { toMove, before, target } = plan;
-  const touched: Tool[] = [];
-  let moveError: string | null = null;
-  for (const tool of toMove) {
-    touched.push(tool);
-    try {
-      deps.move(tool, target[tool], before[tool]);
-    } catch (cause) {
-      moveError = `${tool} did not install ${target[tool]} (${describe(cause)})`;
-      break;
-    }
-  }
-  if (moveError === null) {
-    try {
-      const now = deps.installed();
-      const wrong = toMove.filter((t) => now[t] !== target[t]);
-      if (wrong.length > 0) moveError = `${wrong.map((t) => `${t} reads ${now[t]}, not ${target[t]}`).join("; ")} after the installer said it was done`;
-    } catch (cause) {
-      moveError = `the versions could not be read back (${describe(cause)})`;
-    }
-  }
-  return { moveError, touched };
-}
-
-/** Smoke-starts each kind in {@link SMOKES}, in order, and judges what each one saw. */
-function smokeEachKind(deps: Deps): SmokeResult[] {
-  const smokes: SmokeResult[] = [];
-  for (const { kind } of SMOKES) {
-    let raw: SmokeRaw;
-    try {
-      raw = deps.smoke(kind);
-    } catch (cause) {
-      raw = { opened: false, why: describe(cause) };
-    }
-    smokes.push(judgeSmoke(kind, raw, deps.dialogOf));
-  }
-  return smokes;
-}
-
-/**
- * REVERT every touched tool, newest first, then READ BACK.
- * @returns the reverts the installer refused, and the tools that still do not read their old version.
- */
-function revertAndReadBack(deps: Deps, touched: readonly Tool[], before: Versions): { refused: string[], still: string[] } {
-  const refused: string[] = [];
-  for (const tool of [...touched].reverse()) {
-    try {
-      deps.revert(tool, before[tool]);
-    } catch (cause) {
-      refused.push(`${tool} (${describe(cause)})`);
-    }
-  }
-  let still: string[] = [];
-  try {
-    const after = deps.installed();
-    still = touched.filter((t) => after[t] !== before[t] && !refused.some((r) => r.startsWith(t))).map((t) => `${t} reads ${after[t]}, not ${before[t]}`);
-  } catch (cause) {
-    still = [`the versions could not be read back after the revert (${describe(cause)})`];
-  }
-  return { refused, still };
-}
-
-/**
- * THE INCIDENTS: one per failed smoke, naming the tools, both versions and the pane text. A failed install is not a prompt drift and records none.
- * @returns the sentence the run's line carries about the ledger, or `""` when nothing was recorded or refused.
- */
-function recordIncidents(deps: Deps, bad: SmokeResult[], plan: Plan): string {
-  const { before, target } = plan;
-  const day = new Date(deps.now()).toISOString().slice(0, 10);
-  const events: FailureEvent[] = bad.map((s) => {
-    const entry = SMOKES.find((x) => x.kind === s.kind)!;
-    return { classKey: TOOL_DRIFT_KIND, ref: `${day} ${s.kind} smoke ${s.status}: ${pairs(entry.tools, before, target)} | pane: ${s.pane || s.detail}`.replace(/[\t\r\n]+/g, " ") };
-  });
-  const recorded = events.length === 0 ? null : deps.record(events);
-  return recorded === null ? "" : recorded.refused === null ? ` ${events.length} ${TOOL_DRIFT_KIND} incident${events.length === 1 ? "" : "s"} recorded.` : ` INCIDENT NOT RECORDED (${recorded.refused}).`;
-}
-
-/**
- * THE RUN. Never throws: every road ends in a {@link Result} whose `line` is what the command prints and whose `exitCode` is what it exits with.
- * @param {Deps} deps @param {Options} [options]
- */
-export function updateAgentTools(deps: Deps, options: Options = {}): Result {
-  const { check = false, session = null, letFinish = [], waitMs = DEFAULT_WAIT_MS, pollMs = DEFAULT_POLL_MS } = options;
-  const out = (outcome: Outcome, line: string, exitCode: number, smokes: SmokeResult[] = []): Result => ({ outcome, line: `${PREFIX} ${line}`, exitCode, smokes });
-
-  let before: Versions;
-  try {
-    before = deps.installed();
-  } catch (cause) {
-    return out("not-read", `NOT READ: ${describe(cause)}; nothing was moved.`, 1);
-  }
-  const wanted = deps.targets();
-  const unresolved = TOOLS.filter((t) => wanted[t] === undefined);
-  if (unresolved.length > 0) {
-    return out("not-read", `NO TARGET for ${unresolved.join(", ")} (installed: ${TOOLS.map((t) => `${t} ${before[t]}`).join(", ")}); nothing was moved.`, 1);
-  }
-  const target = wanted as Versions;
-  const toMove = TOOLS.filter((t) => before[t] !== target[t]);
-
-  if (check) {
-    const plan = toMove.length === 0 ? "every tool is at its target" : `would move ${pairs(toMove, before, target)}`;
-    let loop: string;
-    try { loop = deps.pinDaemonReading(); } catch (cause) { loop = `NOT READ (${describe(cause)})`; }
-    return out("check", `${plan} (read only; the daemon's own update loop: ${loop}).`, 0);
-  }
-
-  // THE DAEMON'S OWN LOOP IS SWITCHED OFF ON EVERY RUN, a move or not: "already at target" with a loop still free to move the daemon is a host that drifts on the next tick.
-  let pinned: string;
-  try {
-    pinned = deps.pinDaemon();
-  } catch (cause) {
-    pinned = `NOT SWITCHED OFF (${describe(cause)}): the daemon can still move itself, so this command can only detect`;
-  }
-  if (toMove.length === 0) {
-    return out("at-target", `already at target, nothing moved: ${TOOLS.map((t) => `${t} ${before[t]}`).join(", ")}. Daemon update loop: ${pinned}.`, pinned.startsWith("NOT SWITCHED OFF") ? 1 : 0);
-  }
-
-  const refusal = awaitIdleSeats(deps, toMove, { session, letFinish, waitMs, pollMs });
-  if (refusal !== null) return out("busy", refusal, 1);
-
-  const { moveError, touched } = moveAndReadBack(deps, { toMove, before, target });
-  const smokes = moveError === null ? smokeEachKind(deps) : [];
-  const smokeText = smokes.map((s) => `${s.kind} ${s.status === "prompt" ? "ok" : s.status.toUpperCase()}${s.status === "prompt" ? "" : ` (${s.detail}${s.pane ? `: ${s.pane}` : ""})`}`).join(", ");
-  const bad = smokes.filter(failed);
-  const unproven = smokes.filter((s) => !failed(s) && s.status !== "prompt");
-
-  if (moveError === null && bad.length === 0) {
-    const moved = pairs(toMove, before, target);
-    if (unproven.length > 0) {
-      return out("unproven", `moved ${moved}; smoke start NOT PROVEN, so the move was KEPT but is unverified: ${smokeText}. Daemon update loop: ${pinned}.`, 1, smokes);
-    }
-    return out("kept", `moved ${moved}; smoke start ok (${smokeText}), kept. Daemon update loop: ${pinned}.`, 0, smokes);
-  }
-
-  const { refused, still } = revertAndReadBack(deps, touched, before);
-  const ledger = recordIncidents(deps, bad, { toMove, before, target });
-  const why = moveError !== null ? moveError : `smoke start failed: ${smokeText}`;
-  const back = pairs(touched, target, before).split(", ").reverse().join(", ");
-  if (refused.length > 0 || still.length > 0) {
-    return out("revert-failed", `${why}. REVERT FAILED, host left half-moved: ${[...refused, ...still].join("; ")}. Wanted back: ${back}.${ledger}`, 1, smokes);
-  }
-  return out(moveError !== null ? "move-failed" : "reverted", `${why}. REVERTED ${back}, read back ok.${ledger}`, 1, smokes);
-}
-
-// ===== the live seams =====
+// the live seams
 
 /** The registry's answer for the newest Claude Code release (the package the native installer's `claude` is built from). */
 const CLAUDE_REGISTRY_LATEST = "https://registry.npmjs.org/@anthropic-ai/claude-code/latest";
@@ -342,92 +126,55 @@ const newer = (a: string, b: string): string => {
 };
 const versionOfRelease = (name: string): string => name.replace(/-(?:x86_64|aarch64|arm64)[\w-]*$/, "");
 
-/** The daemon's settings file as an object, `{}` when it is missing. Throws when the file is not a JSON object. */
-function readDaemonSettings(file: string): Record<string, any> {
-  if (!existsSync(file)) return {};
-  const parsed = JSON.parse(readFileSync(file, "utf8"));
-  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error(`${file} is not a JSON object`);
-  return parsed;
+async function main() {
+  refuseUnknownFlags(["--check", "--session=", "--let-finish=", "--wait-minutes=", "--claude=", "--ledger="],
+    { entry: import.meta.url, command: "agent-org agent-tool:update" });
+  const argv = process.argv.slice(2);
+  const waitMinutes = Number(flagValue(argv, "wait-minutes") ?? "");
+  const result = updateAgentTools(await liveDeps(argv), {
+    check: argv.includes("--check"),
+    session: flagValue(argv, "session") ?? null,
+    letFinish: (flagValue(argv, "let-finish") ?? "").split(",").map((s) => s.trim()).filter((s) => s !== ""),
+    ...(Number.isFinite(waitMinutes) && waitMinutes > 0 ? { waitMs: waitMinutes * 60_000 } : {}),
+  });
+  process.stdout.write(`${result.line}\n`);
+  process.exitCode = result.exitCode;
 }
 
-/** The `codex` seam for `home`: the CLI on PATH, or the one the standalone installer leaves in `~/.local/bin`. */
-function codexCaller(home: string, runProgram: typeof run): (args: string[], timeout?: number) => string {
-  return (args: string[], timeout?: number) => {
-    for (const candidate of ["codex", join(home, ".local", "bin", "codex")]) {
-      try {
-        return runProgram(candidate, args, timeout);
-      } catch (cause) {
-        if ((cause as NodeJS.ErrnoException).code !== "ENOENT") throw cause;
-      }
-    }
-    throw new Error("no `codex` on PATH or in ~/.local/bin");
+/** The real {@link Deps}: the profile's own launch arguments, the wake ledger's directory and the pane-prompt reader come from the modules that own them, loaded here. */
+async function liveDeps(argv: string[]): Promise<Deps> {
+  const seams = hostSeams();
+  const worker = await import("./worker-profile.ts");
+  const wake_0 = await import("./wake/seat-reset.ts");
+const wake_1 = await import("./wake.ts");
+  // THE LAUNCH ARGUMENTS ARE A REAL SEAT'S: the first cause whose profile is this product's, `ready-row-unclaimed` first for the worker (the headless pilot's), so a dialog the
+  // posture flags raise is the dialog a spawned seat meets.
+  const argsFor = (product: "codex" | "claude"): string[] => {
+    const profiles = worker.PROFILES as Record<string, { kind: string }>;
+    const cause = (product === "claude" && profiles["ready-row-unclaimed"]?.kind === "claude" ? "ready-row-unclaimed" : undefined)
+      ?? Object.keys(profiles).find((name) => profiles[name].kind === product);
+    if (cause === undefined) throw new Error(`no cause declares a ${product} profile, so there is no launch to smoke-start`);
+    const profile = worker.profileFor(cause);
+    if ("refusal" in profile) throw new Error(profile.refusal);
+    return worker.agentArgs(profile);
   };
-}
-
-/** Point `link` at `to`, atomically: a symlink made beside it and renamed over it, so there is never an instant with no link. */
-function flip(link: string, to: string): void {
-  const next = `${link}.agent-tool-update`;
-  try { renameSync(next, `${next}.old`); } catch { /* none left behind */ }
-  symlinkSync(to, next);
-  renameSync(next, link);
-}
-
-/** The release directory of `version` under a package's `releases`, named by its version. Throws when there is none. */
-function releaseDir(packages: string, version: string): string {
-  const name = readdirSync(join(packages, "releases")).find((entry) => versionOfRelease(entry) === version);
-  if (name === undefined) throw new Error(`no release directory for ${version} under ${join(packages, "releases")}`);
-  return join(packages, "releases", name);
-}
-
-/** The version a target file names, or `undefined` when the file is missing or empty. */
-function readTarget(file: string): string | undefined {
-  try { return versionOfRelease(readFileSync(file, "utf8").trim()) || undefined; } catch { return undefined; }
-}
-
-/** The three installed versions, read from the three programs. Throws, naming the tool, when one cannot be read. */
-function readInstalledVersions(codex: (args: string[], timeout?: number) => string, runProgram: typeof run): Versions {
-  const read = (tool: Tool, fn: () => string): string => {
-    try { return fn(); } catch (cause) { throw new Error(`${tool}: ${causeOf(cause)}`); }
-  };
+  const ledger = join(dirname(wake_0.ledgerPathFrom(argv)), FAILURE_LEDGER_FILE);
   return {
-    "codex-cli": read("codex-cli", () => /codex-cli (\S+)/.exec(codex(["--version"]))?.[1] ?? (() => { throw new Error("no version in `codex --version`"); })()),
-    "codex-daemon": read("codex-daemon", () => {
-      const reported = JSON.parse(codex(["app-server", "daemon", "version"])).appServerVersion;
-      if (typeof reported !== "string") throw new Error("`codex app-server daemon version` names no appServerVersion (is the daemon running?)");
-      return reported;
-    }),
-    "claude-code": read("claude-code", () => /^(\S+) \(Claude Code\)/.exec(runProgram("claude", ["--version"]).trim())?.[1] ?? (() => { throw new Error("no version in `claude --version`"); })()),
+    installed: seams.installed,
+    targets: () => seams.targets(flagValue(argv, "claude") ?? undefined),
+    working: seams.working,
+    pinDaemonReading: seams.pinDaemonReading,
+    pinDaemon: seams.pinDaemon,
+    move: (tool, to) => seams.move(tool, to),
+    revert: seams.revert,
+    smoke: (kind) => {
+      try { return seams.smoke(kind, argsFor(SMOKES.find((s) => s.kind === kind)!.product)); } catch (cause) { return { opened: false, why: describe(cause) }; }
+    },
+    dialogOf: wake_1.promptOnScreen,
+    record: (events) => recordFailures({ logPath: ledger, events, now: Date.now() }),
+    now: Date.now,
+    sleep: (ms) => { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); },
   };
-}
-
-/** One scratch workspace in herdr's `org` session, started the way the org starts a seat, read, and CLOSED on every road. */
-function smokeScratchPane(herdr: (args: string[]) => string, kind: SmokeKind, startArgs: string[]): SmokeRaw {
-  const product = SMOKES.find((s) => s.kind === kind)!.product;
-  const name = herdrAgentName(`smoke-${kind}-${Date.now().toString(36)}`);
-  let workspace: string | undefined;
-  try {
-    const created = JSON.parse(herdr(["--session", "org", "workspace", "create", "--label", name, "--no-focus"]));
-    workspace = created?.result?.workspace?.workspace_id;
-    const pane = created?.result?.root_pane?.pane_id;
-    if (typeof workspace !== "string" || typeof pane !== "string") return { opened: false, why: "herdr's workspace answer names no pane" };
-    let started = true;
-    let why: string | undefined;
-    try {
-      herdr(["--session", "org", "agent", "start", name, "--kind", product, "--pane", pane, "--timeout", "90000", "--", ...startArgs]);
-    } catch (cause) {
-      started = false;
-      why = causeOf(cause);
-    }
-    let screen: string | null;
-    try { screen = herdr(["--session", "org", "agent", "read", name, "--source", "recent", "--lines", "40"]); } catch { screen = null; }
-    return { opened: true, started, pane: screen, ...(why === undefined ? {} : { why }) };
-  } catch (cause) {
-    return { opened: false, why: causeOf(cause) };
-  } finally {
-    if (workspace !== undefined) {
-      try { herdr(["--session", "org", "workspace", "close", workspace]); } catch { /* reported by the next run's `unknown` seat; nothing to add here */ }
-    }
-  }
 }
 
 /**
@@ -500,55 +247,308 @@ export function hostSeams({ home = homedir(), runProgram = run, herdr = (args) =
   };
 }
 
-/** The real {@link Deps}: the profile's own launch arguments, the wake ledger's directory and the pane-prompt reader come from the modules that own them, loaded here. */
-async function liveDeps(argv: string[]): Promise<Deps> {
-  const seams = hostSeams();
-  const worker = await import("./worker-profile.ts");
-  const wake_0 = await import("./wake/seat-reset.ts");
-const wake_1 = await import("./wake.ts");
-  // THE LAUNCH ARGUMENTS ARE A REAL SEAT'S: the first cause whose profile is this product's, `ready-row-unclaimed` first for the worker (the headless pilot's), so a dialog the
-  // posture flags raise is the dialog a spawned seat meets.
-  const argsFor = (product: "codex" | "claude"): string[] => {
-    const profiles = worker.PROFILES as Record<string, { kind: string }>;
-    const cause = (product === "claude" && profiles["ready-row-unclaimed"]?.kind === "claude" ? "ready-row-unclaimed" : undefined)
-      ?? Object.keys(profiles).find((name) => profiles[name].kind === product);
-    if (cause === undefined) throw new Error(`no cause declares a ${product} profile, so there is no launch to smoke-start`);
-    const profile = worker.profileFor(cause);
-    if ("refusal" in profile) throw new Error(profile.refusal);
-    return worker.agentArgs(profile);
+/** One scratch workspace in herdr's `org` session, started the way the org starts a seat, read, and CLOSED on every road. */
+function smokeScratchPane(herdr: (args: string[]) => string, kind: SmokeKind, startArgs: string[]): SmokeRaw {
+  const product = SMOKES.find((s) => s.kind === kind)!.product;
+  const name = herdrAgentName(`smoke-${kind}-${Date.now().toString(36)}`);
+  let workspace: string | undefined;
+  try {
+    const created = JSON.parse(herdr(["--session", "org", "workspace", "create", "--label", name, "--no-focus"]));
+    workspace = created?.result?.workspace?.workspace_id;
+    const pane = created?.result?.root_pane?.pane_id;
+    if (typeof workspace !== "string" || typeof pane !== "string") return { opened: false, why: "herdr's workspace answer names no pane" };
+    let started = true;
+    let why: string | undefined;
+    try {
+      herdr(["--session", "org", "agent", "start", name, "--kind", product, "--pane", pane, "--timeout", "90000", "--", ...startArgs]);
+    } catch (cause) {
+      started = false;
+      why = causeOf(cause);
+    }
+    let screen: string | null;
+    try { screen = herdr(["--session", "org", "agent", "read", name, "--source", "recent", "--lines", "40"]); } catch { screen = null; }
+    return { opened: true, started, pane: screen, ...(why === undefined ? {} : { why }) };
+  } catch (cause) {
+    return { opened: false, why: causeOf(cause) };
+  } finally {
+    if (workspace !== undefined) {
+      try { herdr(["--session", "org", "workspace", "close", workspace]); } catch { /* reported by the next run's `unknown` seat; nothing to add here */ }
+    }
+  }
+}
+
+/** The three installed versions, read from the three programs. Throws, naming the tool, when one cannot be read. */
+function readInstalledVersions(codex: (args: string[], timeout?: number) => string, runProgram: typeof run): Versions {
+  const read = (tool: Tool, fn: () => string): string => {
+    try { return fn(); } catch (cause) { throw new Error(`${tool}: ${causeOf(cause)}`); }
   };
-  const ledger = join(dirname(wake_0.ledgerPathFrom(argv)), FAILURE_LEDGER_FILE);
   return {
-    installed: seams.installed,
-    targets: () => seams.targets(flagValue(argv, "claude") ?? undefined),
-    working: seams.working,
-    pinDaemonReading: seams.pinDaemonReading,
-    pinDaemon: seams.pinDaemon,
-    move: (tool, to) => seams.move(tool, to),
-    revert: seams.revert,
-    smoke: (kind) => {
-      try { return seams.smoke(kind, argsFor(SMOKES.find((s) => s.kind === kind)!.product)); } catch (cause) { return { opened: false, why: describe(cause) }; }
-    },
-    dialogOf: wake_1.promptOnScreen,
-    record: (events) => recordFailures({ logPath: ledger, events, now: Date.now() }),
-    now: Date.now,
-    sleep: (ms) => { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); },
+    "codex-cli": read("codex-cli", () => /codex-cli (\S+)/.exec(codex(["--version"]))?.[1] ?? (() => { throw new Error("no version in `codex --version`"); })()),
+    "codex-daemon": read("codex-daemon", () => {
+      const reported = JSON.parse(codex(["app-server", "daemon", "version"])).appServerVersion;
+      if (typeof reported !== "string") throw new Error("`codex app-server daemon version` names no appServerVersion (is the daemon running?)");
+      return reported;
+    }),
+    "claude-code": read("claude-code", () => /^(\S+) \(Claude Code\)/.exec(runProgram("claude", ["--version"]).trim())?.[1] ?? (() => { throw new Error("no version in `claude --version`"); })()),
   };
 }
 
-async function main() {
-  refuseUnknownFlags(["--check", "--session=", "--let-finish=", "--wait-minutes=", "--claude=", "--ledger="],
-    { entry: import.meta.url, command: "agent-org agent-tool:update" });
-  const argv = process.argv.slice(2);
-  const waitMinutes = Number(flagValue(argv, "wait-minutes") ?? "");
-  const result = updateAgentTools(await liveDeps(argv), {
-    check: argv.includes("--check"),
-    session: flagValue(argv, "session") ?? null,
-    letFinish: (flagValue(argv, "let-finish") ?? "").split(",").map((s) => s.trim()).filter((s) => s !== ""),
-    ...(Number.isFinite(waitMinutes) && waitMinutes > 0 ? { waitMs: waitMinutes * 60_000 } : {}),
+/** The version a target file names, or `undefined` when the file is missing or empty. */
+function readTarget(file: string): string | undefined {
+  try { return versionOfRelease(readFileSync(file, "utf8").trim()) || undefined; } catch { return undefined; }
+}
+
+/** The release directory of `version` under a package's `releases`, named by its version. Throws when there is none. */
+function releaseDir(packages: string, version: string): string {
+  const name = readdirSync(join(packages, "releases")).find((entry) => versionOfRelease(entry) === version);
+  if (name === undefined) throw new Error(`no release directory for ${version} under ${join(packages, "releases")}`);
+  return join(packages, "releases", name);
+}
+
+/** Point `link` at `to`, atomically: a symlink made beside it and renamed over it, so there is never an instant with no link. */
+function flip(link: string, to: string): void {
+  const next = `${link}.agent-tool-update`;
+  try { renameSync(next, `${next}.old`); } catch { /* none left behind */ }
+  symlinkSync(to, next);
+  renameSync(next, link);
+}
+
+/** The `codex` seam for `home`: the CLI on PATH, or the one the standalone installer leaves in `~/.local/bin`. */
+function codexCaller(home: string, runProgram: typeof run): (args: string[], timeout?: number) => string {
+  return (args: string[], timeout?: number) => {
+    for (const candidate of ["codex", join(home, ".local", "bin", "codex")]) {
+      try {
+        return runProgram(candidate, args, timeout);
+      } catch (cause) {
+        if ((cause as NodeJS.ErrnoException).code !== "ENOENT") throw cause;
+      }
+    }
+    throw new Error("no `codex` on PATH or in ~/.local/bin");
+  };
+}
+
+/** The daemon's settings file as an object, `{}` when it is missing. Throws when the file is not a JSON object. */
+function readDaemonSettings(file: string): Record<string, any> {
+  if (!existsSync(file)) return {};
+  const parsed = JSON.parse(readFileSync(file, "utf8"));
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error(`${file} is not a JSON object`);
+  return parsed;
+}
+
+/**
+ * THE RUN. Never throws: every road ends in a {@link Result} whose `line` is what the command prints and whose `exitCode` is what it exits with.
+ * @param {Deps} deps @param {Options} [options]
+ */
+export function updateAgentTools(deps: Deps, options: Options = {}): Result {
+  const { check = false, session = null, letFinish = [], waitMs = DEFAULT_WAIT_MS, pollMs = DEFAULT_POLL_MS } = options;
+  const out = (outcome: Outcome, line: string, exitCode: number, smokes: SmokeResult[] = []): Result => ({ outcome, line: `${PREFIX} ${line}`, exitCode, smokes });
+
+  let before: Versions;
+  try {
+    before = deps.installed();
+  } catch (cause) {
+    return out("not-read", `NOT READ: ${describe(cause)}; nothing was moved.`, 1);
+  }
+  const wanted = deps.targets();
+  const unresolved = TOOLS.filter((t) => wanted[t] === undefined);
+  if (unresolved.length > 0) {
+    return out("not-read", `NO TARGET for ${unresolved.join(", ")} (installed: ${TOOLS.map((t) => `${t} ${before[t]}`).join(", ")}); nothing was moved.`, 1);
+  }
+  const target = wanted as Versions;
+  const toMove = TOOLS.filter((t) => before[t] !== target[t]);
+
+  if (check) {
+    const plan = toMove.length === 0 ? "every tool is at its target" : `would move ${pairs(toMove, before, target)}`;
+    let loop: string;
+    try { loop = deps.pinDaemonReading(); } catch (cause) { loop = `NOT READ (${describe(cause)})`; }
+    return out("check", `${plan} (read only; the daemon's own update loop: ${loop}).`, 0);
+  }
+
+  // THE DAEMON'S OWN LOOP IS SWITCHED OFF ON EVERY RUN, a move or not: "already at target" with a loop still free to move the daemon is a host that drifts on the next tick.
+  let pinned: string;
+  try {
+    pinned = deps.pinDaemon();
+  } catch (cause) {
+    pinned = `NOT SWITCHED OFF (${describe(cause)}): the daemon can still move itself, so this command can only detect`;
+  }
+  if (toMove.length === 0) {
+    return out("at-target", `already at target, nothing moved: ${TOOLS.map((t) => `${t} ${before[t]}`).join(", ")}. Daemon update loop: ${pinned}.`, pinned.startsWith("NOT SWITCHED OFF") ? 1 : 0);
+  }
+
+  const refusal = awaitIdleSeats(deps, toMove, { session, letFinish, waitMs, pollMs });
+  if (refusal !== null) return out("busy", refusal, 1);
+
+  const { moveError, touched } = moveAndReadBack(deps, { toMove, before, target });
+  const smokes = moveError === null ? smokeEachKind(deps) : [];
+  const smokeText = smokes.map((s) => `${s.kind} ${s.status === "prompt" ? "ok" : s.status.toUpperCase()}${s.status === "prompt" ? "" : ` (${s.detail}${s.pane ? `: ${s.pane}` : ""})`}`).join(", ");
+  const bad = smokes.filter(failed);
+  const unproven = smokes.filter((s) => !failed(s) && s.status !== "prompt");
+
+  if (moveError === null && bad.length === 0) {
+    const moved = pairs(toMove, before, target);
+    if (unproven.length > 0) {
+      return out("unproven", `moved ${moved}; smoke start NOT PROVEN, so the move was KEPT but is unverified: ${smokeText}. Daemon update loop: ${pinned}.`, 1, smokes);
+    }
+    return out("kept", `moved ${moved}; smoke start ok (${smokeText}), kept. Daemon update loop: ${pinned}.`, 0, smokes);
+  }
+
+  const { refused, still } = revertAndReadBack(deps, touched, before);
+  const ledger = recordIncidents(deps, bad, { toMove, before, target });
+  const why = moveError !== null ? moveError : `smoke start failed: ${smokeText}`;
+  const back = pairs(touched, target, before).split(", ").reverse().join(", ");
+  if (refused.length > 0 || still.length > 0) {
+    return out("revert-failed", `${why}. REVERT FAILED, host left half-moved: ${[...refused, ...still].join("; ")}. Wanted back: ${back}.${ledger}`, 1, smokes);
+  }
+  return out(moveError !== null ? "move-failed" : "reverted", `${why}. REVERTED ${back}, read back ok.${ledger}`, 1, smokes);
+}
+
+/**
+ * A MID-TURN SEAT THAT RUNS A TOOL TO BE MOVED HOLDS THE MOVE (#665): unnamed refuses at once, named is waited for (bounded). A seat outside `toMove`'s products is neither
+ * named in the refusal nor waited for.
+ * @returns the refusal's words when the move must not run, or `null` when every seat it would disturb is idle or was let finish.
+ */
+function awaitIdleSeats(deps: Deps, toMove: readonly Tool[], wait: { session: string | null, letFinish: string[], waitMs: number, pollMs: number }): string | null {
+  const { session, letFinish, waitMs, pollMs } = wait;
+  const holds = (name: string): string => {
+    const tools = toolsHeldBy(name, toMove).join(", ");
+    const product = productOfSeat(name);
+    return product === null ? `${name} (product unknown, so held for ${tools})` : `${name} (runs ${product}, held for ${tools})`;
+  };
+  const deadline = deps.now() + waitMs;
+  for (;;) {
+    const seen = deps.working();
+    if (seen === null) return "NOT READ: herdr's seat listing, so whether a reviewer or worker is mid-turn is unknown and nothing was moved.";
+    const mid = seen.filter((name) => name !== session && toolsHeldBy(name, toMove).length > 0);
+    const unnamed = mid.filter((name) => !letFinish.includes(name));
+    if (unnamed.length > 0) {
+      return `REFUSED: ${unnamed.map(holds).join(", ")} ${unnamed.length === 1 ? "is" : "are"} mid-turn and ${unnamed.length === 1 ? "was" : "were"} not named in --let-finish; nothing was moved. `
+        + "Name a seat to let it finish first, or run again when it is idle.";
+    }
+    if (mid.length === 0) return null;
+    if (deps.now() >= deadline) {
+      return `REFUSED: ${mid.join(", ")} still mid-turn after ${Math.round(waitMs / 60_000)} min of letting ${mid.length === 1 ? "it" : "them"} finish; nothing was moved.`;
+    }
+    deps.sleep(pollMs);
+  }
+}
+
+/**
+ * WHICH PRODUCT A SEAT RUNS, from its herdr label (agent-org#665). This is the ONE place a label becomes a product, so a third product is one edit here and a line in
+ * {@link SMOKES}. A reviewer is Codex; the seats the org runs on Claude Code are the persistent `ceo`, `orchestrator` and `product-manager` and every `worker-…`. Anything else
+ * (a scratch `smoke-…` pane, a role added later) is `null`: its product is NOT KNOWN, and {@link toolsHeldBy} holds it for every tool being moved rather than guess it idle.
+ * @returns the product the seat runs, or `null` when the label names neither rule.
+ */
+export function productOfSeat(label: string): "codex" | "claude" | null {
+  if (label === "reviewer" || label.startsWith("reviewer-")) return "codex";
+  if (["ceo", "orchestrator", "product-manager"].includes(label) || label.startsWith("worker-")) return "claude";
+  return null;
+}
+
+/** @returns the tools in `toMove` that a mid-turn `label` runs, so the ones this run would disturb under it; every one of them when its product is not known. */
+export function toolsHeldBy(label: string, toMove: readonly Tool[]): Tool[] {
+  const product = productOfSeat(label);
+  if (product === null) return [...toMove];
+  const run = SMOKES.filter((s) => s.product === product).flatMap((s) => s.tools);
+  return toMove.filter((t) => run.includes(t));
+}
+
+/**
+ * MOVE, tool by tool, then READ BACK. The tools that were TOUCHED are the ones a revert undoes, a failed install included: a half-written install is not the version it was.
+ * `touched` collects them as the move goes.
+ * @returns what went wrong, or `null` when every moved tool reads its target back, and the tools that were touched.
+ */
+function moveAndReadBack(deps: Deps, plan: Plan): { moveError: string | null, touched: Tool[] } {
+  const { toMove, before, target } = plan;
+  const touched: Tool[] = [];
+  let moveError: string | null = null;
+  for (const tool of toMove) {
+    touched.push(tool);
+    try {
+      deps.move(tool, target[tool], before[tool]);
+    } catch (cause) {
+      moveError = `${tool} did not install ${target[tool]} (${describe(cause)})`;
+      break;
+    }
+  }
+  if (moveError === null) {
+    try {
+      const now = deps.installed();
+      const wrong = toMove.filter((t) => now[t] !== target[t]);
+      if (wrong.length > 0) moveError = `${wrong.map((t) => `${t} reads ${now[t]}, not ${target[t]}`).join("; ")} after the installer said it was done`;
+    } catch (cause) {
+      moveError = `the versions could not be read back (${describe(cause)})`;
+    }
+  }
+  return { moveError, touched };
+}
+
+/** Smoke-starts each kind in {@link SMOKES}, in order, and judges what each one saw. */
+function smokeEachKind(deps: Deps): SmokeResult[] {
+  const smokes: SmokeResult[] = [];
+  for (const { kind } of SMOKES) {
+    let raw: SmokeRaw;
+    try {
+      raw = deps.smoke(kind);
+    } catch (cause) {
+      raw = { opened: false, why: describe(cause) };
+    }
+    smokes.push(judgeSmoke(kind, raw, deps.dialogOf));
+  }
+  return smokes;
+}
+
+/** @returns the smoke's verdict from what the seam saw. A dialog on the screen outranks a start that reported ready. */
+export function judgeSmoke(kind: SmokeKind, raw: SmokeRaw, dialogOf: (screen: string) => string | null): SmokeResult {
+  if (!raw.opened) return { kind, status: "unrun", pane: "", detail: `no scratch pane could be opened (${oneLine(raw.why, 120)})` };
+  const dialog = raw.pane === null ? null : (dialogOf(raw.pane) ?? plainDialogOnScreen(raw.pane));
+  const pane = raw.pane === null ? "" : oneLine(raw.pane);
+  if (dialog !== null) return { kind, status: "dialog", pane, detail: `a dialog is on the screen: ${dialog}` };
+  if (!raw.started) return { kind, status: "not-ready", pane, detail: `it never reached its first prompt${raw.why ? ` (${oneLine(raw.why, 120)})` : ""}` };
+  if (raw.pane === null) return { kind, status: "unread", pane, detail: "it reported ready but its screen could not be read, so no dialog is ruled out" };
+  return { kind, status: "prompt", pane, detail: "reached its first prompt with no dialog" };
+}
+
+/** @returns the dialog `screen` shows, or `null`. */
+export function plainDialogOnScreen(screen: string): string | null {
+  return PLAIN_DIALOGS.find((d) => d.any.some((pattern) => pattern.test(screen)))?.name ?? null;
+}
+
+/**
+ * REVERT every touched tool, newest first, then READ BACK.
+ * @returns the reverts the installer refused, and the tools that still do not read their old version.
+ */
+function revertAndReadBack(deps: Deps, touched: readonly Tool[], before: Versions): { refused: string[], still: string[] } {
+  const refused: string[] = [];
+  for (const tool of [...touched].reverse()) {
+    try {
+      deps.revert(tool, before[tool]);
+    } catch (cause) {
+      refused.push(`${tool} (${describe(cause)})`);
+    }
+  }
+  let still: string[] = [];
+  try {
+    const after = deps.installed();
+    still = touched.filter((t) => after[t] !== before[t] && !refused.some((r) => r.startsWith(t))).map((t) => `${t} reads ${after[t]}, not ${before[t]}`);
+  } catch (cause) {
+    still = [`the versions could not be read back after the revert (${describe(cause)})`];
+  }
+  return { refused, still };
+}
+
+/**
+ * THE INCIDENTS: one per failed smoke, naming the tools, both versions and the pane text. A failed install is not a prompt drift and records none.
+ * @returns the sentence the run's line carries about the ledger, or `""` when nothing was recorded or refused.
+ */
+function recordIncidents(deps: Deps, bad: SmokeResult[], plan: Plan): string {
+  const { before, target } = plan;
+  const day = new Date(deps.now()).toISOString().slice(0, 10);
+  const events: FailureEvent[] = bad.map((s) => {
+    const entry = SMOKES.find((x) => x.kind === s.kind)!;
+    return { classKey: TOOL_DRIFT_KIND, ref: `${day} ${s.kind} smoke ${s.status}: ${pairs(entry.tools, before, target)} | pane: ${s.pane || s.detail}`.replace(/[\t\r\n]+/g, " ") };
   });
-  process.stdout.write(`${result.line}\n`);
-  process.exitCode = result.exitCode;
+  const recorded = events.length === 0 ? null : deps.record(events);
+  return recorded === null ? "" : recorded.refused === null ? ` ${events.length} ${TOOL_DRIFT_KIND} incident${events.length === 1 ? "" : "s"} recorded.` : ` INCIDENT NOT RECORDED (${recorded.refused}).`;
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ? realpathSync(process.argv[1]) : "").href) await main();

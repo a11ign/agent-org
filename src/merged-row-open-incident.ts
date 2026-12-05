@@ -39,17 +39,12 @@ const keyOf = ({ repo, number }: { repo: string, number: number }): string => `$
 /** `owner/repo#7` or a bare `#7`: the shapes a `Closes: none` reason can name a row in. */
 const NAMED_IN_REASON = /(?:([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+))?#(\d+)/g;
 
-export function referencesInReason(reason: string): RowRef[] {
-  return [...reason.matchAll(NAMED_IN_REASON)].map((match) => ({ repo: match[1] ?? null, number: Number(match[2]) }));
-}
-
 /** A `Part of <ref>` or `Refs <ref>` line: the form a step writes beside its `Closes: none` to say it advances a row and does not finish it (#1550). */
 const STEP_LINE = /^[ \t]*(?:part of|refs)\b([^\n]*)/gim;
 
-/** The rows a body names as a step of, not as its finish: the references on its `Part of` and `Refs` lines. */
-function stepReferences(body: string): RowRef[] {
-  return [...body.matchAll(STEP_LINE)].flatMap((match) => referencesInReason(match[1]));
-}
+type ReadPr = { pr: NamingPr, keys: Set<string> };
+
+const readPr = (pr: NamingPr): ReadPr => ({ pr, keys: deliverableKeys(pr) });
 
 /**
  * THE ROWS A PULL REQUEST NAMES AS ITS DELIVERABLE: the `Closes` list, or a `Closes: none` line that names a row in its reason. Nothing else is read: `Refs #7`, `Part of #7`,
@@ -67,26 +62,13 @@ function deliverableKeys(pr: NamingPr): Set<string> {
   return new Set(keyed(referencesInReason(declaration.reason)).filter((key) => !steps.has(key)));
 }
 
-type ReadPr = { pr: NamingPr, keys: Set<string> };
-
-const readPr = (pr: NamingPr): ReadPr => ({ pr, keys: deliverableKeys(pr) });
-
-/** The pull request is the row's deliverable: it declares the row, or it is the branch the row's claim record names. */
-function namesRow({ pr, keys }: ReadPr, row: OpenRow): boolean {
-  if (keys.has(keyOf(row))) return true;
-  return typeof row.claimedBranch === "string" && row.claimedBranch !== "" && pr.headRefName === row.claimedBranch;
+export function referencesInReason(reason: string): RowRef[] {
+  return [...reason.matchAll(NAMED_IN_REASON)].map((match) => ({ repo: match[1] ?? null, number: Number(match[2]) }));
 }
 
-/**
- * The newest merge among the pull requests that name `row`, with when it merged. A `mergedAt` that is absent or does not parse is NOT a merge time: absence is not proof, so
- * such a pull request is never the one that decides (it neither makes an incident nor hides one).
- */
-function latestMerge({ merged, row }: { merged: ReadPr[], row: OpenRow }): { pr: NamingPr, at: number } | null {
-  const named = merged.filter((candidate) => namesRow(candidate, row))
-    .map(({ pr }) => ({ pr, at: Date.parse(pr.mergedAt ?? "") }))
-    .filter(({ at }) => Number.isFinite(at));
-  if (named.length === 0) return null;
-  return named.reduce((newest, next) => (next.at > newest.at || (next.at === newest.at && next.pr.number > newest.pr.number) ? next : newest));
+/** The rows a body names as a step of, not as its finish: the references on its `Part of` and `Refs` lines. */
+function stepReferences(body: string): RowRef[] {
+  return [...body.matchAll(STEP_LINE)].flatMap((match) => referencesInReason(match[1]));
 }
 
 /**
@@ -107,6 +89,24 @@ export function mergedRowOpenIncidents({ rows, mergedPrs, openPrs = [], now }: {
     if (landed === null || now - landed.at <= MERGED_ROW_OPEN_MS) return [];
     return [{ row, pr: landed.pr, openMinutes: Math.floor((now - landed.at) / MINUTE_MS), ref: `${keyOf(row)}@${keyOf(landed.pr)}` }];
   });
+}
+
+/** The pull request is the row's deliverable: it declares the row, or it is the branch the row's claim record names. */
+function namesRow({ pr, keys }: ReadPr, row: OpenRow): boolean {
+  if (keys.has(keyOf(row))) return true;
+  return typeof row.claimedBranch === "string" && row.claimedBranch !== "" && pr.headRefName === row.claimedBranch;
+}
+
+/**
+ * The newest merge among the pull requests that name `row`, with when it merged. A `mergedAt` that is absent or does not parse is NOT a merge time: absence is not proof, so
+ * such a pull request is never the one that decides (it neither makes an incident nor hides one).
+ */
+function latestMerge({ merged, row }: { merged: ReadPr[], row: OpenRow }): { pr: NamingPr, at: number } | null {
+  const named = merged.filter((candidate) => namesRow(candidate, row))
+    .map(({ pr }) => ({ pr, at: Date.parse(pr.mergedAt ?? "") }))
+    .filter(({ at }) => Number.isFinite(at));
+  if (named.length === 0) return null;
+  return named.reduce((newest, next) => (next.at > newest.at || (next.at === newest.at && next.pr.number > newest.pr.number) ? next : newest));
 }
 
 /** The ledger events: one per incident (`recordFailures` skips a (key, ref) already logged, and the ref names the row AND the merge, so one episode is one line). */

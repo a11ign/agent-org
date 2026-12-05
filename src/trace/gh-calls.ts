@@ -28,100 +28,6 @@ const TOP_UNKEYED = 5;
 /** What `keyed` decides, so a record that is keyed again starts from none of it. */
 const PLACEMENT = ["session", "row", "pr", "repo", "rows", "prs", "keyedBy", "unkeyed", "candidates", "viaShell"]; // the last two are the time rule's, which a record of before #3589 still holds
 
-/** Each transcript's turns, by its id, oldest first: what a call's session id is looked up in. */
-export function turnsByTranscript(events: TraceEvent[]): Map<string, TraceEvent[]> {
-  const byTranscript: Map<string, TraceEvent[]> = new Map();
-  for (const event of events) if (event.kind === "turn" && event.transcript) byTranscript.set(event.transcript, [...(byTranscript.get(event.transcript) ?? []), event]);
-  for (const turns of byTranscript.values()) turns.sort((a, b) => a.at - b.at);
-  return byTranscript;
-}
-
-/**
- * The turn that FOLLOWS a call: the first of `turns` (oldest first) that ended in a later second than the call's. The ledger's time is to the second, so a call logged at 10:00:20 finished at some point in 10:00:20.xxx, and
- * the turn that ISSUED it ended before it began, so it is in that second or earlier: starting from the next second can never pick it. The cost is a following turn that ended inside the same second, which is skipped for
- * the one after it, in the same wake and so on the same row.
- */
-function turnAfter(turns: TraceEvent[], at: number) {
-  const from = at + MS_PER_SECOND;
-  let low = 0;
-  let high = turns.length;
-  while (low < high) {
-    const middle = (low + high) >> 1;
-    if (turns[middle].at < from) low = middle + 1;
-    else high = middle;
-  }
-  return turns[low];
-}
-
-/**
- * Put the keys on records, from the turns among `events`. A call whose line names a session is keyed to that session's next turn and so to its ROW, which `eventsForRow` finds; every other call is `session: "gh-ledger"`
- * with no row and says why (`unkeyed`): `script` for a line with no id, `no-turn` for one whose session has no later turn in `events` (yet).
- */
-export function keyed(calls: TraceEvent[], events: TraceEvent[]): TraceEvent[] {
-  const turns = turnsByTranscript(events);
-  return calls.map((call) => {
-    const bare = { ...call };
-    for (const field of PLACEMENT) delete bare[field as keyof TraceEvent];
-    const turn = call.sessionId ? turnAfter(turns.get(call.sessionId) ?? [], call.at) : undefined;
-    if (!turn) return { ...bare, session: "gh-ledger", row: null, pr: null, repo: null, keyedBy: null, unkeyed: call.sessionId ? "no-turn" : "script" };
-    return { ...bare, session: turn.session, row: turn.row, pr: turn.pr, repo: turn.repo, ...(turn.rows ? { rows: turn.rows } : {}), ...(turn.prs ? { prs: turn.prs } : {}), keyedBy: "session" as const };
-  });
-}
-
-/**
- * The records of one read of a ledger's lines, not yet keyed, and how many lines were no call (a half line left by a trim or a crash is skipped as `parseLine` skips it, never guessed at). A
- * record's id is made of the line and of how many identical lines (one call, three times, one second) came before it, so three identical calls are three records and a line read again is the
- * record already held.
- */
-export function callsOfLedgerText(text: string): { calls: TraceEvent[]; skipped: number; } {
-  const seen: Map<string, number> = new Map();
-  const calls: TraceEvent[] = [];
-  let skipped = 0;
-  for (const line of text.split("\n").filter((each) => each !== "")) {
-    const entry = parseLine(line);
-    if (entry === null) {
-      skipped += 1;
-      continue;
-    }
-    const nth = seen.get(line) ?? 0;
-    seen.set(line, nth + 1);
-    calls.push({
-      id: `gh-call:${fingerprint(Buffer.from(line)).slice(0, ID_HASH_CHARS)}:${nth}`, kind: "gh_call", source: "gh-ledger", at: Date.parse(entry.time), session: "gh-ledger", row: null, pr: null, repo: null,
-      cause: null, causeKey: null, wakeId: null, account: entry.account, resource: entry.resource, cost: entry.cost, exit: entry.status, command: entry.command, workspace: entry.workspace,
-      script: callerScript(entry.caller), ...(entry.sessionId ? { sessionId: entry.sessionId } : {}), keyedBy: null,
-    });
-  }
-  return { calls, skipped };
-}
-
-/**
- * Read one ledger from where the state says to; `null` when nothing is to be read. The file is read whole (it is bounded at 2 MiB) and parsed from the offset, up to the last whole line that is
- * older than `SETTLE_MS`: the lines after it are left for the next run and counted in `heldBack`.
- */
-function readLedger({ file, entry, now }: { file: string; entry: FileState | undefined; now: number; }) {
-  const stat = statSync(file);
-  const bytes = readFileSync(file);
-  const plan = planRead({ entry, stat: { size: bytes.length, mtimeMs: stat.mtimeMs }, now, headMatches: () => !entry || fingerprint(bytes.subarray(0, entry.headBytes)) === entry.headHash });
-  if (plan.action === "skip") return null;
-  const start = plan.action === "resume" && entry ? entry.offset : 0;
-  const lines = bytes.subarray(start, bytes.lastIndexOf(NEWLINE) + 1).toString("utf8").split("\n").slice(0, -1);
-  let heldBack = 0;
-  let settleAt: number | null = null;
-  while (lines.length > 0 && Date.parse(parseLine(lines[lines.length - 1])?.time ?? "") > now - SETTLE_MS) {
-    settleAt ??= Date.parse(parseLine(lines[lines.length - 1])?.time as string) + SETTLE_MS; // the newest held line, and a quiet ledger is read again from then
-    lines.pop();
-    heldBack += 1;
-  }
-  const text = lines.map((line) => `${line}\n`).join("");
-  const consumed = Buffer.byteLength(text);
-  const head = start === 0 ? bytes.subarray(0, Math.min(HEAD_BYTES, consumed)) : null;
-  const next: FileState = {
-    offset: start + consumed, size: bytes.length, mtimeMs: stat.mtimeMs, firstReadAt: entry?.firstReadAt ?? now, settleAt, carry: NO_CARRY,
-    headBytes: head ? head.length : (entry?.headBytes ?? 0), headHash: head ? fingerprint(head) : (entry?.headHash ?? fingerprint(Buffer.alloc(0))),
-  };
-  return { text, next, heldBack, reread: plan.reason, bytes: consumed };
-}
-
 export type GhCallsReport = { read: number; unchanged: number; absent: string[]; failed: string[]; calls: number; skippedLines: number; heldBack: number; bytes: number; reread: string[];
   added: number; rekeyed: number; };
 
@@ -165,8 +71,105 @@ export function ingestGhCalls({ ledgers, store, state, now, rekey = true }: { le
   return { report: { ...report, added, rekeyed: superseded }, state: { ...state, files } };
 }
 
+/**
+ * Read one ledger from where the state says to; `null` when nothing is to be read. The file is read whole (it is bounded at 2 MiB) and parsed from the offset, up to the last whole line that is
+ * older than `SETTLE_MS`: the lines after it are left for the next run and counted in `heldBack`.
+ */
+function readLedger({ file, entry, now }: { file: string; entry: FileState | undefined; now: number; }) {
+  const stat = statSync(file);
+  const bytes = readFileSync(file);
+  const plan = planRead({ entry, stat: { size: bytes.length, mtimeMs: stat.mtimeMs }, now, headMatches: () => !entry || fingerprint(bytes.subarray(0, entry.headBytes)) === entry.headHash });
+  if (plan.action === "skip") return null;
+  const start = plan.action === "resume" && entry ? entry.offset : 0;
+  const lines = bytes.subarray(start, bytes.lastIndexOf(NEWLINE) + 1).toString("utf8").split("\n").slice(0, -1);
+  let heldBack = 0;
+  let settleAt: number | null = null;
+  while (lines.length > 0 && Date.parse(parseLine(lines[lines.length - 1])?.time ?? "") > now - SETTLE_MS) {
+    settleAt ??= Date.parse(parseLine(lines[lines.length - 1])?.time as string) + SETTLE_MS; // the newest held line, and a quiet ledger is read again from then
+    lines.pop();
+    heldBack += 1;
+  }
+  const text = lines.map((line) => `${line}\n`).join("");
+  const consumed = Buffer.byteLength(text);
+  const head = start === 0 ? bytes.subarray(0, Math.min(HEAD_BYTES, consumed)) : null;
+  const next: FileState = {
+    offset: start + consumed, size: bytes.length, mtimeMs: stat.mtimeMs, firstReadAt: entry?.firstReadAt ?? now, settleAt, carry: NO_CARRY,
+    headBytes: head ? head.length : (entry?.headBytes ?? 0), headHash: head ? fingerprint(head) : (entry?.headHash ?? fingerprint(Buffer.alloc(0))),
+  };
+  return { text, next, heldBack, reread: plan.reason, bytes: consumed };
+}
+
+/**
+ * The records of one read of a ledger's lines, not yet keyed, and how many lines were no call (a half line left by a trim or a crash is skipped as `parseLine` skips it, never guessed at). A
+ * record's id is made of the line and of how many identical lines (one call, three times, one second) came before it, so three identical calls are three records and a line read again is the
+ * record already held.
+ */
+export function callsOfLedgerText(text: string): { calls: TraceEvent[]; skipped: number; } {
+  const seen: Map<string, number> = new Map();
+  const calls: TraceEvent[] = [];
+  let skipped = 0;
+  for (const line of text.split("\n").filter((each) => each !== "")) {
+    const entry = parseLine(line);
+    if (entry === null) {
+      skipped += 1;
+      continue;
+    }
+    const nth = seen.get(line) ?? 0;
+    seen.set(line, nth + 1);
+    calls.push({
+      id: `gh-call:${fingerprint(Buffer.from(line)).slice(0, ID_HASH_CHARS)}:${nth}`, kind: "gh_call", source: "gh-ledger", at: Date.parse(entry.time), session: "gh-ledger", row: null, pr: null, repo: null,
+      cause: null, causeKey: null, wakeId: null, account: entry.account, resource: entry.resource, cost: entry.cost, exit: entry.status, command: entry.command, workspace: entry.workspace,
+      script: callerScript(entry.caller), ...(entry.sessionId ? { sessionId: entry.sessionId } : {}), keyedBy: null,
+    });
+  }
+  return { calls, skipped };
+}
+
+/**
+ * Put the keys on records, from the turns among `events`. A call whose line names a session is keyed to that session's next turn and so to its ROW, which `eventsForRow` finds; every other call is `session: "gh-ledger"`
+ * with no row and says why (`unkeyed`): `script` for a line with no id, `no-turn` for one whose session has no later turn in `events` (yet).
+ */
+export function keyed(calls: TraceEvent[], events: TraceEvent[]): TraceEvent[] {
+  const turns = turnsByTranscript(events);
+  return calls.map((call) => {
+    const bare = { ...call };
+    for (const field of PLACEMENT) delete bare[field as keyof TraceEvent];
+    const turn = call.sessionId ? turnAfter(turns.get(call.sessionId) ?? [], call.at) : undefined;
+    if (!turn) return { ...bare, session: "gh-ledger", row: null, pr: null, repo: null, keyedBy: null, unkeyed: call.sessionId ? "no-turn" : "script" };
+    return { ...bare, session: turn.session, row: turn.row, pr: turn.pr, repo: turn.repo, ...(turn.rows ? { rows: turn.rows } : {}), ...(turn.prs ? { prs: turn.prs } : {}), keyedBy: "session" as const };
+  });
+}
+
+/** Each transcript's turns, by its id, oldest first: what a call's session id is looked up in. */
+export function turnsByTranscript(events: TraceEvent[]): Map<string, TraceEvent[]> {
+  const byTranscript: Map<string, TraceEvent[]> = new Map();
+  for (const event of events) if (event.kind === "turn" && event.transcript) byTranscript.set(event.transcript, [...(byTranscript.get(event.transcript) ?? []), event]);
+  for (const turns of byTranscript.values()) turns.sort((a, b) => a.at - b.at);
+  return byTranscript;
+}
+
+/**
+ * The turn that FOLLOWS a call: the first of `turns` (oldest first) that ended in a later second than the call's. The ledger's time is to the second, so a call logged at 10:00:20 finished at some point in 10:00:20.xxx, and
+ * the turn that ISSUED it ended before it began, so it is in that second or earlier: starting from the next second can never pick it. The cost is a following turn that ended inside the same second, which is skipped for
+ * the one after it, in the same wake and so on the same row.
+ */
+function turnAfter(turns: TraceEvent[], at: number) {
+  const from = at + MS_PER_SECOND;
+  let low = 0;
+  let high = turns.length;
+  while (low < high) {
+    const middle = (low + high) >> 1;
+    if (turns[middle].at < from) low = middle + 1;
+    else high = middle;
+  }
+  return turns[low];
+}
+
 /** A call's GraphQL points: what its response carried, else ONE for a call known (`graphql`) or inferred (`graphql?`) to spend that pool: the floor `../gh-ledger.ts` reads it with */
 const pointsOf = (call: TraceEvent) => call.cost ?? (call.resource?.startsWith("graphql") ? 1 : 0);
+
+const summaryText = (s: ReturnType<typeof summarize>) => `${s.calls} calls: ${s.graphql} on the GraphQL pool = ${s.points} points (${s.read} read from responses, ${s.floorCalls} calls FLOOR at 1 point each because the response carried no cost; `
+  + `${s.inferredPool} of the pool assignments only inferred, \`graphql?\`), ${s.core} on core, ${s.other} other`;
 
 /**
  * The calls' own account of themselves: how many, which pool, and how many points were READ from a response against how many are the floor of one per call whose response carried none.
@@ -178,25 +181,6 @@ export function summarize(calls: TraceEvent[]) {
     points: graphql.reduce((sum, call) => sum + pointsOf(call), 0), read: graphql.reduce((sum, call) => sum + (call.cost ?? 0), 0), floorCalls: graphql.filter((call) => call.cost === null || call.cost === undefined).length,
     inferredPool: graphql.filter((call) => call.resource === "graphql?").length,
   };
-}
-
-const summaryText = (s: ReturnType<typeof summarize>) => `${s.calls} calls: ${s.graphql} on the GraphQL pool = ${s.points} points (${s.read} read from responses, ${s.floorCalls} calls FLOOR at 1 point each because the response carried no cost; `
-  + `${s.inferredPool} of the pool assignments only inferred, \`graphql?\`), ${s.core} on core, ${s.other} other`;
-
-/** The earliest call per account the store holds: a ledger is bounded, so a call older than its trim is gone and an absence before it is not "nothing was called". */
-function heldFromLines(everything: TraceEvent[]) {
-  const first: Map<string, number> = new Map();
-  for (const call of everything) if (call.kind === "gh_call") first.set(call.account ?? "?", Math.min(first.get(call.account ?? "?") ?? Number.POSITIVE_INFINITY, call.at));
-  const iso = (ms: number) => new Date(ms).toISOString().slice(0, "YYYY-MM-DDTHH:MM".length);
-  return [...first].sort(([, a], [, b]) => a - b).map(([account, at]) => `  ${account.padEnd(22)} held from ${iso(at)}Z`);
-}
-
-/** `unkeyed` is the calls of no row, ranked by points then calls: who burns the pool, by account and script */
-function topCallers(unkeyed: TraceEvent[]) {
-  const byCaller: Map<string, TraceEvent[]> = new Map();
-  for (const call of unkeyed) byCaller.set(`${call.account} ${call.script}`, [...(byCaller.get(`${call.account} ${call.script}`) ?? []), call]);
-  return [...byCaller].map(([caller, calls]) => ({ caller, ...summarize(calls) })).sort((a, b) => b.points - a.points || b.calls - a.calls).slice(0, TOP_UNKEYED)
-    .map((top) => `    ${String(top.points).padStart(7)} pts ${String(top.calls).padStart(6)} calls  ${top.caller}`);
 }
 
 /**
@@ -215,6 +199,22 @@ export function ghCallLines({ events, held }: { events: TraceEvent[]; held?: Tra
   if (unkeyed.length > 0) out.push("  the callers spending most of them, by account and script:", ...topCallers(unkeyed));
   out.push("GH CALLS HELD, per account (the earliest call the store holds; a ledger keeps 2 MiB, the newest half past it, so a call older than that is GONE):", ...heldFromLines(held));
   return out;
+}
+
+/** `unkeyed` is the calls of no row, ranked by points then calls: who burns the pool, by account and script */
+function topCallers(unkeyed: TraceEvent[]) {
+  const byCaller: Map<string, TraceEvent[]> = new Map();
+  for (const call of unkeyed) byCaller.set(`${call.account} ${call.script}`, [...(byCaller.get(`${call.account} ${call.script}`) ?? []), call]);
+  return [...byCaller].map(([caller, calls]) => ({ caller, ...summarize(calls) })).sort((a, b) => b.points - a.points || b.calls - a.calls).slice(0, TOP_UNKEYED)
+    .map((top) => `    ${String(top.points).padStart(7)} pts ${String(top.calls).padStart(6)} calls  ${top.caller}`);
+}
+
+/** The earliest call per account the store holds: a ledger is bounded, so a call older than its trim is gone and an absence before it is not "nothing was called". */
+function heldFromLines(everything: TraceEvent[]) {
+  const first: Map<string, number> = new Map();
+  for (const call of everything) if (call.kind === "gh_call") first.set(call.account ?? "?", Math.min(first.get(call.account ?? "?") ?? Number.POSITIVE_INFINITY, call.at));
+  const iso = (ms: number) => new Date(ms).toISOString().slice(0, "YYYY-MM-DDTHH:MM".length);
+  return [...first].sort(([, a], [, b]) => a - b).map(([account, at]) => `  ${account.padEnd(22)} held from ${iso(at)}Z`);
 }
 
 /** The ledger half of the ingest footer. */

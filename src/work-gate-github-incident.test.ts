@@ -57,6 +57,12 @@ const CLEAR = githubIncidentOf({ status: 200, body: summary("operational", { inc
 const NEVER_STARTED = { conclusion: "cancelled", runner_name: "", steps: 0 };
 const RAN = { conclusion: "failure", runner_name: "GitHub Actions 1000051907", steps: 12 };
 
+const hold = (orders: Order[], incident: Incident, answers: Record<string, unknown>, extra: Record<string, unknown> = {}, asked: string[] = []) => {
+  const world = hostHolding(answers);
+  const held = holdForGithubIncident(orders, incident, { prs: seen, nowMs: NOW, ...extra }) as { orders: Order[], held: { subject: string, session: string, why: string }[] };
+  asked.push(...world.calls.filter((call) => call.startsWith("actionsJobOf ")).map((call) => call.slice("actionsJobOf ".length)));
+  return held;
+};
 /**
  * Puts the fake code host in place of GitHub, holding `answers`: `actions/jobs/<id>` is an Actions job, `actions/runs?event=merge_group` the queue's runs and `actions/runs/<id>/jobs` the jobs of one run.
  * `asked` lists each Actions job read by id.
@@ -74,12 +80,6 @@ function hostHolding(answers: Record<string, unknown>) {
   substituteCodeHost(host);
   return host.rowsWorld;
 }
-const hold = (orders: Order[], incident: Incident, answers: Record<string, unknown>, extra: Record<string, unknown> = {}, asked: string[] = []) => {
-  const world = hostHolding(answers);
-  const held = holdForGithubIncident(orders, incident, { prs: seen, nowMs: NOW, ...extra }) as { orders: Order[], held: { subject: string, session: string, why: string }[] };
-  asked.push(...world.calls.filter((call) => call.startsWith("actionsJobOf ")).map((call) => call.slice("actionsJobOf ".length)));
-  return held;
-};
 
 const cancelledRed = () => prOf({ statusCheckRollup: [check("gate", { conclusion: "CANCELLED", detailsUrl: `${RUN}/job/111` })] });
 const timedOutRed = () => prOf({ number: 3710, headRefOid: "4444abcd00000000",
@@ -208,7 +208,7 @@ test("a held order is classified once per job per tick, however many orders name
   assert.deepEqual(calls, ["111"], "one read of job 111, though two orders name it");
 });
 
-// ---- THE FETCH: bounded, off the critical path, fails open --------------------------------------------------------------------------------
+// ---- THE FETCH: bounded, off the critical path, fails open
 
 /**
  * The status page, as a CHILD process: `settle()` blocks the gate's own thread until the bound, so a server in the test's process could never answer it.

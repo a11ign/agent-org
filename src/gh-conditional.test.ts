@@ -208,6 +208,16 @@ const detailOf = (pr: World) => ({
 });
 const worldOf = (count: number): World[] => Array.from({ length: count }, (_, at) => ({ number: at + 1, sha: `sha${at + 1}`, updated: "2026-10-12T05:00:00Z" }));
 
+const withStore = <T>(body: (dir: string) => T): T => {
+  const dir = scratch();
+  try {
+    return body(dir);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+};
+const via = (world: { ask: ReturnType<typeof github>["ask"]; }, dir: string, now: number) => ({ ask: world.ask, dir, now, repo: REPO });
+
 /** GitHub as the gate sees it: REST by validator, `gh` by arguments. `issues` are `[number, updated, isPullRequest]`. */
 function github(prs: World[], issues: [number, string, boolean?][] = []) {
   const asked: { path: string; etag: string | null; }[] = [];
@@ -230,16 +240,6 @@ function github(prs: World[], issues: [number, string, boolean?][] = []) {
   };
   return { prs, issues, ask, run, asked, calls };
 }
-
-const withStore = <T>(body: (dir: string) => T): T => {
-  const dir = scratch();
-  try {
-    return body(dir);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-};
-const via = (world: { ask: ReturnType<typeof github>["ask"]; }, dir: string, now: number) => ({ ask: world.ask, dir, now, repo: REPO });
 const viewed = (calls: string[][]) => calls.filter((call) => call[1] === "view").map((call) => Number(call[2]));
 
 test("(d) readPrs with the flag on sends the stored ETag, and a 304 reads nothing from GraphQL", () => withStore((dir) => {

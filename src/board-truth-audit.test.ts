@@ -29,15 +29,6 @@ import { watchedRows } from "./plugins/fakes/watched-rows.test.support.ts";
 
 afterEach(() => forgetActivation());
 
-/** The fake code host in place, serving the tracker `repo`, with the clock at `NOW`; `watched.calls` is every operation of its rows that was called, with the request. */
-function tracker(repo = "a/b") {
-  const host = createFakeCodeHost();
-  host.rowsWorld.repo = repo;
-  host.rowsWorld.now = () => NOW;
-  const watched = watchedRows(host);
-  substituteCodeHost(watched.host);
-  return { world: host.rowsWorld, host: watched.host, calls: watched.calls };
-}
 type Tracker = ReturnType<typeof tracker>;
 /** A row of the world, open, with the labels given. */
 const held = (world: FakeRowsWorld, number: number, labels: string[], over: Partial<FakeRow> = {}) => { world.rows.set(number, fakeRow(world, number, { labels, ...over })); };
@@ -445,7 +436,7 @@ test("the reader: a failed closed-row or merged-PR read is UNREAD (null), a part
   assert.throws(() => readBoardFacts("a/b", { agents: () => null }), /502/);
 });
 
-// --- #4045: the tick passes `boardTruth`, and one table a day is posted on #928 ---------------------------------------------------
+// --- #4045: the tick passes `boardTruth`, and one table a day is posted on #928
 
 // A RECORDING `gh`, first on PATH and failing every call, so a call the tick makes through ANY seam (`defaultRun` is `execFileSync("gh", ...)`) is counted and the last test asserts none.
 const SCRATCH = mkdtempSync(join(tmpdir(), "board-truth-tick-"));
@@ -635,10 +626,16 @@ test("the standalone read asks for blockedBy, so the seventh question is read th
     "and the edges it came back with are read: a parked row with none is a finding, not an unread question");
 });
 
-// --- #4080 (row 2 of #4056): the audit reads EVERY declared tracker --------------------------------------------------------------
+// --- #4080 (row 2 of #4056): the audit reads EVERY declared tracker
 
 const HOME_TRACKER = { key: "", repo: "a/home" };
 const ORG_TRACKER = { key: "agent-org", repo: "a/org", codeRepo: "a/org-code" };
+/** A complete herdr listing (standing panes present), so the live sessions are READ and a test of another question is not muddied by that one being unread. */
+const ORG_SEATS = [{ label: "ceo", status: "idle" }, { label: "orchestrator", status: "idle" }, { label: "worker-11", status: "working" }];
+const twoTrackers = (rowsOf: Record<string, any[]>, refuse = ([] as string[])) => {
+  trackersHolding(rowsOf, refuse);
+  return readBoardFacts("a/home", { agents: () => ORG_SEATS, now: NOW, trackers: [HOME_TRACKER, ORG_TRACKER], openRows: rowsOf["a/home"] ?? [], waitFacts: { items: {} } });
+};
 /** The fake code host with each tracker's open rows (`rowsOf` maps a repository to them: the home tracker's are the world's, another's are held in its repository), and a repository in `refuse` refusing every read. */
 function trackersHolding(rowsOf: Record<string, any[]>, refuse: string[] = []): Tracker {
   const t = tracker("a/home");
@@ -651,12 +648,15 @@ function trackersHolding(rowsOf: Record<string, any[]>, refuse: string[] = []): 
   for (const repo of refuse) t.world.reports.board.refusals.set(repo, new Error(`HTTP 502 from ${repo}`));
   return t;
 }
-/** A complete herdr listing (standing panes present), so the live sessions are READ and a test of another question is not muddied by that one being unread. */
-const ORG_SEATS = [{ label: "ceo", status: "idle" }, { label: "orchestrator", status: "idle" }, { label: "worker-11", status: "working" }];
-const twoTrackers = (rowsOf: Record<string, any[]>, refuse = ([] as string[])) => {
-  trackersHolding(rowsOf, refuse);
-  return readBoardFacts("a/home", { agents: () => ORG_SEATS, now: NOW, trackers: [HOME_TRACKER, ORG_TRACKER], openRows: rowsOf["a/home"] ?? [], waitFacts: { items: {} } });
-};
+/** The fake code host in place, serving the tracker `repo`, with the clock at `NOW`; `watched.calls` is every operation of its rows that was called, with the request. */
+function tracker(repo = "a/b") {
+  const host = createFakeCodeHost();
+  host.rowsWorld.repo = repo;
+  host.rowsWorld.now = () => NOW;
+  const watched = watchedRows(host);
+  substituteCodeHost(watched.host);
+  return { world: host.rowsWorld, host: watched.host, calls: watched.calls };
+}
 
 test("#4080 CONTROL: with ONE declared tracker the table is the one it always printed (a recorded snapshot), and no other tracker is asked", () => {
   const audit = boardTruthAudit(facts({ openRows: [row(10, ["ready"], { body: "the work" }), row(13, []), row(12, ["parked"], { body: "Waiting-for: closed #50" })],
@@ -711,7 +711,7 @@ test("A11-499: the audit asks no question that tells a seat to add needs:chairma
   assert.equal((Object.values(QUESTIONS) as string[]).includes("parked-on-the-chairman"), false);
 });
 
-// --- #881: an epic closed by redefining its children into non-build rows --------------------------------------------------------
+// --- #881: an epic closed by redefining its children into non-build rows
 
 const EPIC_881 = row(900, ["epic", "out-of-release", "lane:any"], { subIssuesSummary: { total: 3, completed: 3 } });
 const SPIKE_881 = row(901, [], { title: "SPIKE: does the outcome hold", state: "CLOSED", body: "" });
@@ -768,6 +768,10 @@ test("#881 (5) an epic not asked is not judged, and a failed read is UNREAD, nev
   assert.deepEqual(failed.findings.filter((f) => f.question === CHILD_QUESTIONS.OUTCOME_CLOSED), []);
 });
 
+const readEpics881 = (children: any[], authors: Record<string, string> = {}, openRows: any[] = [EPIC_881]) => {
+  const t = epicTracker881(children, authors);
+  return { t, epicChildren: readBoardFacts("a/b", { agents: () => ORG_SEATS, now: NOW, trackers: [HOME_TRACKER], openRows, waitFacts: { items: {} } }).epicChildren };
+};
 /**
  * The fake code host with EPIC_881 and its children held as rows: the epic names `children` as its sub-issues, each in the repository `scopeOf` gives it (`a/b` when it gives none), and a comment is held on the row it
  * was posted on with its author (`authors` maps a comment's id to its login). The fake's ticket port holds no sub-issues of its own, so the epic's children are added to the items it reads, and the repositories the port was
@@ -795,10 +799,6 @@ function epicTracker881(children: any[], authors: Record<string, string> = {}, s
   };
   return { ...t, scopes };
 }
-const readEpics881 = (children: any[], authors: Record<string, string> = {}, openRows: any[] = [EPIC_881]) => {
-  const t = epicTracker881(children, authors);
-  return { t, epicChildren: readBoardFacts("a/b", { agents: () => ORG_SEATS, now: NOW, trackers: [HOME_TRACKER], openRows, waitFacts: { items: {} } }).epicChildren };
-};
 
 test("#881 (6) the reader: a ruling is verified by its comment's author, and a build row's ruling line is never read", () => {
   const buildRuled = { ...BUILD_881, body: `Chairman-ruling: ${COMMENT_881(903)}\n\n${BUILD_881.body}` };
@@ -825,7 +825,7 @@ test("#881 (7) the reader asks only an all-closed open epic, and a refused or cu
   assert.notEqual(readEpics881([ruledSpike], { "9010": "DanBeckDev" }).epicChildren, null, "CONTROL: the same child with its comment readable is read");
 });
 
-// --- #1564: an epic's children are read in their own repository, and an UNREAD question names its cause ------------------------
+// --- #1564: an epic's children are read in their own repository, and an UNREAD question names its cause
 
 const boardOf1564 = (t: Tracker) => readBoardFacts("a/b", { agents: () => ORG_SEATS, now: NOW, trackers: [HOME_TRACKER], openRows: [EPIC_881], waitFacts: { items: {} } });
 

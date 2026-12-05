@@ -24,16 +24,6 @@ const projectName = (folder: string): string => folder.replace(/[^A-Za-z0-9]/g, 
 /** The bytes of a transcript read to find the folder its session ran in, which Claude Code records on its first messages. */
 const TRANSCRIPT_HEAD_BYTES = 65_536;
 
-function headOf(file: string): string {
-  const fd = openSync(file, "r");
-  try {
-    const buffer = Buffer.alloc(TRANSCRIPT_HEAD_BYTES);
-    return buffer.toString("utf8", 0, readSync(fd, buffer, 0, buffer.length, 0));
-  } finally {
-    closeSync(fd);
-  }
-}
-
 /**
  * The id of the newest Claude session that ran in `folder`, or null. A worker starts in its ticket's folder, and Claude Code files its session
  * under that folder's own project (seen 2026-10-16: `-Users-…-work--tickets-NBF-1463`, each transcript recording that folder as its `cwd`).
@@ -50,4 +40,14 @@ export function findFolderSession(root: string, folder: string): string | null {
     if ((newest === null || at > newest.at) && headOf(file).includes(cwd)) newest = { id: name.slice(0, -".jsonl".length), at };
   }
   return newest?.id ?? null;
+}
+
+function headOf(file: string): string {
+  const fd = openSync(file, "r");
+  try {
+    const buffer = Buffer.alloc(TRANSCRIPT_HEAD_BYTES);
+    return buffer.toString("utf8", 0, readSync(fd, buffer, 0, buffer.length, 0));
+  } finally {
+    closeSync(fd);
+  }
 }

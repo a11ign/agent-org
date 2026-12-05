@@ -17,13 +17,6 @@ const B4_PR = (n: number) => `overlaps #${n} in ${KEYED}, which already touches:
 const SHELVED = (...rows: number[]): Shelved[] => rows.map((number) => ({ number, reason: B4_PR(878), repo: KEYED }));
 const edge = (...blockers: number[]) => ({ blockedBy: { nodes: blockers.map((number) => ({ number, state: "OPEN" })) } });
 
-/** PR #878 closes #862. `waits` is what #862 waits on: `[884]` is the #878 shape, `[]` is a plain shelf. `session` is who holds the pull request. */
-function resolverFor({ waits, session = HOLDER }: { waits: number[]; session?: string | null }) {
-  const trackers = { [KEYED]: [{ number: 862, ...edge(...waits) }, { number: 884 }, { number: 874 }, { number: 888 }] };
-  const prs = [{ number: 878, repo: KEYED, session, closes: [862] }];
-  return resolverOf({ rows: [], prs, trackers, sessionOf: (item) => item.session ?? null, closesOf: (pr) => pr.closes });
-}
-
 /** The gate's seams in memory: one record file, the ledger, the row writes and the log, across as many ticks as the test runs. */
 function world({ unwritable = false }: { unwritable?: boolean } = {}) {
   let stored: string | null = null;
@@ -38,6 +31,13 @@ function world({ unwritable = false }: { unwritable?: boolean } = {}) {
   const tick = (resolve: ReturnType<typeof resolverFor>, { at, blocked = SHELVED(884, 874, 888) }: { at: number; blocked?: Shelved[] }): BlockingOrder[] =>
     blockingImpactTick({ blocked, resolve, stateDir: "/unused", now: at, ...io } as Parameters<typeof blockingImpactTick>[0]);
   return { seen, tick, record: () => parseRecord(stored ?? "") };
+}
+
+/** PR #878 closes #862. `waits` is what #862 waits on: `[884]` is the #878 shape, `[]` is a plain shelf. `session` is who holds the pull request. */
+function resolverFor({ waits, session = HOLDER }: { waits: number[]; session?: string | null }) {
+  const trackers = { [KEYED]: [{ number: 862, ...edge(...waits) }, { number: 884 }, { number: 874 }, { number: 888 }] };
+  const prs = [{ number: 878, repo: KEYED, session, closes: [862] }];
+  return resolverOf({ rows: [], prs, trackers, sessionOf: (item) => item.session ?? null, closesOf: (pr) => pr.closes });
 }
 const CYCLE = resolverFor({ waits: [884] });
 const PLAIN = resolverFor({ waits: [] });

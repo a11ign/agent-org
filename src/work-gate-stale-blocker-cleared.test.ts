@@ -176,7 +176,6 @@ test("#3451 `decide` carries it: the order is absent with the facts and present 
   }
 });
 
-// ---------------------------------------------------------------------------------------------------------------------------------------------------------------
 // #3706: A BLOCKER ABSENT FROM THE CLOSING LIST IS BOUNDED, NOT UNREAD.
 //
 // `gh issue list --state closed --limit 100` is the 100 most recently CREATED closed rows, so #3534's blocker #3509 (closed 2026-10-04T20:56:24Z, created long before) was absent and the
@@ -184,7 +183,6 @@ test("#3451 `decide` carries it: the order is absent with the facts and present 
 // `issues(states: CLOSED, orderBy: UPDATED_AT)` connection, which is no search), and `closedAt <= updatedAt` makes the OLDEST LISTED
 // `updatedAt` an upper bound on every absent row's closing. THE FIXTURE PINS BOTH SORTS: its oldest listed closing (3538, 2026-10-04T20:31:42Z) is NOT its oldest listed `updatedAt`
 // (3532, 2026-10-05T02:02:42Z), so a bound taken from the oldest closing -- the refuted one -- fails (3).
-// ---------------------------------------------------------------------------------------------------------------------------------------------------------------
 
 const D = (iso: string) => T(iso, "2026-10-05");
 const BOUND = D("02:02:42");
@@ -198,6 +196,7 @@ const listing = [
   { number: 3538, closedAt: "2026-10-04T20:31:42Z", updatedAt: "2026-10-05T03:00:00Z" },
   { number: 3532, closedAt: "2026-10-05T00:38:59Z", updatedAt: "2026-10-05T02:02:42Z" },
 ];
+const closingsOf = (rows: object[] = listing) => recentlyClosedOver(rows).closings;
 /**
  * The recently-closed read over the fake code host (A11-160, step 6), answering `rows` as the connection's nodes (or `null`, an answer that carries none, or an `Error`, a refused read). `reads` counts
  * the reads made of it. What the read SENDS (one connection, newest update first, no search) is the plugin's: `plugins/github/rows/gate-reads.test.ts` and `gate-stale-blocker.test.ts`.
@@ -211,7 +210,6 @@ function recentlyClosedOver(rows: readonly object[] | null | Error) {
   substituteCodeHost(host);
   return { closings: readRecentlyClosed(), reads: () => reads };
 }
-const closingsOf = (rows: object[] = listing) => recentlyClosedOver(rows).closings;
 
 const rowOf = (blockers: number[]) => ({ number: NUMBER, title: "a row", body: "", labels: [{ name: "in-progress" }, { name: `session:${HOLDER}` }],
   blockedBy: { nodes: blockers.map((number) => ({ number, state: "CLOSED" })) } });
@@ -303,7 +301,7 @@ test("#3706 (4) an EMPTY listing, a refused read and a list that bounds nothing 
   assert.equal(readBounded({ ...T3534, claimed, closings: closingsOf() }).drops.length, 1, "CONTROL: with the sorted listing the same row drops");
 });
 
-// --- agent-org#805: THE POPULATION. Every order the gate can type for a HELD row, with the holder's pull request OPEN, in either tracker -------------------------
+// --- agent-org#805: THE POPULATION. Every order the gate can type for a HELD row, with the holder's pull request OPEN, in either tracker
 // The population is what the gate ACTUALLY types: `claimStallTick` every five minutes for four hours (claim-stalled, and a release of it) and `blockerClearedReading`
 // (blocker-cleared: the home tracker's rows with the claim facts, and the other tracker's rows with their own pull requests and no claim facts, as `scopeTick` asks them). Three placements of the pull request: in the home repository, in another tracked repository
 // with the row in the home tracker, and a row of the other tracker with its pull request in its own repository. THE TWIN is the same placement with NO pull request.

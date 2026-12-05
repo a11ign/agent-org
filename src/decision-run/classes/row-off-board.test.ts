@@ -27,7 +27,7 @@ after(() => rmSync(ROOT, { recursive: true, force: true }));
 let made = 0;
 const fresh = (): string => { const dir = join(ROOT, `case-${made += 1}`); mkdirSync(dir, { recursive: true }); return dir; };
 
-// --- fixtures ------------------------------------------------------------------------------------------------------------------------
+// --- fixtures
 
 const NOW = Date.parse("2026-10-12T10:00:00.000Z");
 const SCOPE = "a11ign/agent-org";
@@ -56,7 +56,7 @@ const decided = (choice: string, text = "The body says so.") => ({ answer: choic
 const post = (text: string) => ({ type: "post", item: REF, kind: DECISION_KIND, text });
 const change = (to: object) => ({ type: "change", item: REF, change: to });
 
-// --- POSITIVE CONTROL ----------------------------------------------------------------------------------------------------------------
+// --- POSITIVE CONTROL
 
 test("POSITIVE CONTROL: the question holds the default and the allowed answers, and the class is a valid registry row", () => {
   const question = classUnderTest.buildQuestion({ ...ORDER }, portOf(itemOf()));
@@ -101,7 +101,7 @@ test("POSITIVE CONTROL: a `parked` row (the gate leaves it) still has its gap, a
   assert.equal(actionsOf(itemOf({}, { notBefore: "2026-10-01" }), decided("ready")).length, 2);
 });
 
-// --- NEGATIVE CONTROL ----------------------------------------------------------------------------------------------------------------
+// --- NEGATIVE CONTROL
 
 test("NEGATIVE CONTROL: an answer outside `allowed`, or not an answer at all, yields no action", () => {
   for (const bad of [decided("merge"), decided(""), { answer: 3, text: "x" }, { text: "no answer" }, null, "backlog", undefined]) {
@@ -146,7 +146,7 @@ test("the role excerpt is under its named cap, and names every allowed answer", 
   for (const answer of ALLOWED) assert.ok(ROLE_EXCERPT.includes(`- ${answer}:`), answer);
 });
 
-// --- the real file, loaded and served -------------------------------------------------------------------------------------------------
+// --- the real file, loaded and served
 
 test("POSITIVE CONTROL: the file in `classes/` loads through the registry, by its cause", async () => {
   const loaded = await loadClasses(HERE);

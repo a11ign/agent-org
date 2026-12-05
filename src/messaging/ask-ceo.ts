@@ -42,6 +42,56 @@ type Ran = { status: number | null; stdout: string; stderr: string; error?: Erro
 /** `wait-condition.ts`'s `parseWaits`. */
 type ParseWaits = (text: string) => { state: string }[];
 
+/** Returns the exit code. */
+export function main(argv: string[], deps: Partial<Parameters<typeof runCommand>[0]["deps"]> & { parseWaits?: ParseWaits; run?: (invocation: Invocation) => Ran; } = {}): Promise<number> {
+  return runCommand({
+    name: "chairman:ask-ceo", argv, deps,
+    perform: async ({ row, ref, text, ledger }) => createAsker({
+      ledger, parseWaits: deps.parseWaits ?? await gateParser(), run: deps.run ?? runPnpm,
+      cwd: deps.root ?? process.cwd(), env: deps.env ?? process.env,
+    }).ask({ row, ref, text }),
+  });
+}
+
+/** The gate's own parser: imported when asked, as `correct.mjs` does the vocabulary, so this file loads outside a configured host */
+async function gateParser(): Promise<ParseWaits> {
+  return (await import("../wait-condition.ts")).parseWaits;
+}
+
+/**
+ * `pnpm run prompt:session` in the project's checkout, with the caller's environment so the sender is the caller's workspace.
+ *   pnpm is reached through `pnpmCliInvocation` and never spawned by name (`pnpm.cmd` on Windows is refused by CVE-2024-27980; `no-npm-spawn.test.ts` holds the tree to it). The helper throws when
+ *   it finds no pnpm, and that is a value here, `error`, so the outcome is `failed` and says nothing was sent.
+ */
+function runPnpm({ args, input, cwd, env }: Invocation): Ran {
+  try {
+    const pnpm = pnpmCliInvocation(args);
+    const { status, stdout, stderr, error } = spawnSync(pnpm.command, pnpm.args, { input, cwd, env, encoding: "utf8" });
+    return { status, stdout, stderr, ...(error ? { error } : {}) };
+  } catch (cause) {
+    return { status: null, stdout: "", stderr: "", error: cause instanceof Error ? cause : new Error(String(cause)) };
+  }
+}
+
+/**
+ * `run` is the command's one effect; a test passes one that records what it was given.
+ */
+export function createAsker({ ledger, parseWaits, run, cwd, env }: { ledger: Ledger; parseWaits: ParseWaits; run: (invocation: Invocation) => Ran; cwd: string; env: Record<string, string | undefined>; }) {
+  return {
+    /** `text` is the liaison's own question. Never throws for a refusal: it is a value. */
+    async ask({ row, ref, text }: { row: RowRef; ref: string; text: string; }): Promise<Outcome> {
+      const checked = checkMessage(ledger.read(), { ref, text: null });
+      if (!checked.ok) return { outcome: "refused", say: checked.why };
+      if (text.trim() === "") return { outcome: "refused", say: "no question was given on stdin; nothing was sent" };
+      if (!namesWhatClearsIt(text, parseWaits)) {
+        return { outcome: "refused", say: `the question names nothing that clears it, so nothing was sent: add a \`Waiting-for:\` line the gate reads (e.g. \`Waiting-for: unlabelled <the answer label> #${row.number}\`, the label coming off the row being the answer)` };
+      }
+      const args = ["run", "prompt:session", "--", RECIPIENT, DECISION_FLAG];
+      return outcomeOf(run({ args, input: orderText({ ref, row, text }), cwd, env }));
+    },
+  };
+}
+
 /** Does the text carry a `Waiting-for:` line the gate reads as a condition on a row. */
 export function namesWhatClearsIt(text: string, parseWaits: ParseWaits): boolean {
   return parseWaits(text).some((wait: { state: string; }) => READABLE_WAITS.includes(wait.state));
@@ -64,56 +114,6 @@ function outcomeOf(ran: Ran): Outcome {
   if (ran.status === PROMPT_EXIT.queued) return { outcome: "done", say: `queued for ${RECIPIENT} (prompt:session exit 2 is QUEUED, not a failure; do not retry): ${said}` };
   if (ran.status === PROMPT_EXIT.delivered) return { outcome: "done", say: `delivered to ${RECIPIENT}: ${said}` };
   return { outcome: "refused", say: `prompt:session refused it, and nothing was sent: ${said}` };
-}
-
-/**
- * `run` is the command's one effect; a test passes one that records what it was given.
- */
-export function createAsker({ ledger, parseWaits, run, cwd, env }: { ledger: Ledger; parseWaits: ParseWaits; run: (invocation: Invocation) => Ran; cwd: string; env: Record<string, string | undefined>; }) {
-  return {
-    /** `text` is the liaison's own question. Never throws for a refusal: it is a value. */
-    async ask({ row, ref, text }: { row: RowRef; ref: string; text: string; }): Promise<Outcome> {
-      const checked = checkMessage(ledger.read(), { ref, text: null });
-      if (!checked.ok) return { outcome: "refused", say: checked.why };
-      if (text.trim() === "") return { outcome: "refused", say: "no question was given on stdin; nothing was sent" };
-      if (!namesWhatClearsIt(text, parseWaits)) {
-        return { outcome: "refused", say: `the question names nothing that clears it, so nothing was sent: add a \`Waiting-for:\` line the gate reads (e.g. \`Waiting-for: unlabelled <the answer label> #${row.number}\`, the label coming off the row being the answer)` };
-      }
-      const args = ["run", "prompt:session", "--", RECIPIENT, DECISION_FLAG];
-      return outcomeOf(run({ args, input: orderText({ ref, row, text }), cwd, env }));
-    },
-  };
-}
-
-/**
- * `pnpm run prompt:session` in the project's checkout, with the caller's environment so the sender is the caller's workspace.
- *   pnpm is reached through `pnpmCliInvocation` and never spawned by name (`pnpm.cmd` on Windows is refused by CVE-2024-27980; `no-npm-spawn.test.ts` holds the tree to it). The helper throws when
- *   it finds no pnpm, and that is a value here, `error`, so the outcome is `failed` and says nothing was sent.
- */
-function runPnpm({ args, input, cwd, env }: Invocation): Ran {
-  try {
-    const pnpm = pnpmCliInvocation(args);
-    const { status, stdout, stderr, error } = spawnSync(pnpm.command, pnpm.args, { input, cwd, env, encoding: "utf8" });
-    return { status, stdout, stderr, ...(error ? { error } : {}) };
-  } catch (cause) {
-    return { status: null, stdout: "", stderr: "", error: cause instanceof Error ? cause : new Error(String(cause)) };
-  }
-}
-
-/** The gate's own parser: imported when asked, as `correct.mjs` does the vocabulary, so this file loads outside a configured host */
-async function gateParser(): Promise<ParseWaits> {
-  return (await import("../wait-condition.ts")).parseWaits;
-}
-
-/** Returns the exit code. */
-export function main(argv: string[], deps: Partial<Parameters<typeof runCommand>[0]["deps"]> & { parseWaits?: ParseWaits; run?: (invocation: Invocation) => Ran; } = {}): Promise<number> {
-  return runCommand({
-    name: "chairman:ask-ceo", argv, deps,
-    perform: async ({ row, ref, text, ledger }) => createAsker({
-      ledger, parseWaits: deps.parseWaits ?? await gateParser(), run: deps.run ?? runPnpm,
-      cwd: deps.root ?? process.cwd(), env: deps.env ?? process.env,
-    }).ask({ row, ref, text }),
-  });
 }
 
 if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) {

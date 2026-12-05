@@ -29,23 +29,6 @@ const feedback = (failing: readonly string[], over: Partial<PullFeedback> = {}):
 const RED = feedback(["suite (2)"]);
 const GREEN = feedback([]);
 
-function world(description = "") {
-  const host = createFakeCodeHost();
-  host.checksAndClaims.logs.set(SUITE_JOB, SANDBOX);
-  host.seedPull("a11ign/agent-org", 1946, { head: HEAD });
-  const recorded: Flake[] = [];
-  const clock = { at: NOW };
-  const ctx = { codeHost: host, now: () => clock.at, flakes: { record: (found: readonly Flake[]) => void recorded.push(...found), view: () => flakesView(recorded, clock.at) }, repliesRead: new Set<string>(), ownLogin: { value: WORKERS } } as unknown as PoolContext;
-  const entry = (checkHeads?: Readonly<Record<string, CheckHead>>): Entry =>
-    ({ ticket: { key: "A11-294", description }, paths: [], phase: "finished", startedAt: NOW - 30 * MINUTE, outcome: { kind: "reviewed", prs: [{ repo: "agent-org", url: URL_1 }] }, pullStates: { [URL_1]: "open" }, ...(checkHeads === undefined ? {} : { checkHeads }) }) as unknown as Entry;
-  /** One watch of the pull request: the answer, and the record the next watch starts from. */
-  const watch = async (read: PullFeedback, known?: Readonly<Record<string, CheckHead>>) => {
-    const answer = await answerChecks(ctx, entry(known), [{ url: URL_1, read }]);
-    return { ...answer, record: answer.heads };
-  };
-  return { host, ctx, recorded, clock, watch, entry };
-}
-
 test("A11-300: a required job red at a head is rerun once, before any worker is asked, and the card says so", async () => {
   const { host, watch } = world();
   const first = await watch(RED);
@@ -139,6 +122,23 @@ test("A11-300: the round's brief tells the worker how to say a failure is not it
 const ROUND: Readonly<Record<string, CheckHead>> = { [URL_1]: { head: HEAD, step: "round" } };
 const reply = (host: ReturnType<typeof world>["host"], text: string, over: Partial<{ author: string; at: number }> = {}) =>
   host.pullAt(URL_1)!.replies = [{ author: WORKERS, at: NOW - 5 * MINUTE, url: `${URL_1}#issuecomment-1`, text, ...over }];
+
+function world(description = "") {
+  const host = createFakeCodeHost();
+  host.checksAndClaims.logs.set(SUITE_JOB, SANDBOX);
+  host.seedPull("a11ign/agent-org", 1946, { head: HEAD });
+  const recorded: Flake[] = [];
+  const clock = { at: NOW };
+  const ctx = { codeHost: host, now: () => clock.at, flakes: { record: (found: readonly Flake[]) => void recorded.push(...found), view: () => flakesView(recorded, clock.at) }, repliesRead: new Set<string>(), ownLogin: { value: WORKERS } } as unknown as PoolContext;
+  const entry = (checkHeads?: Readonly<Record<string, CheckHead>>): Entry =>
+    ({ ticket: { key: "A11-294", description }, paths: [], phase: "finished", startedAt: NOW - 30 * MINUTE, outcome: { kind: "reviewed", prs: [{ repo: "agent-org", url: URL_1 }] }, pullStates: { [URL_1]: "open" }, ...(checkHeads === undefined ? {} : { checkHeads }) }) as unknown as Entry;
+  /** One watch of the pull request: the answer, and the record the next watch starts from. */
+  const watch = async (read: PullFeedback, known?: Readonly<Record<string, CheckHead>>) => {
+    const answer = await answerChecks(ctx, entry(known), [{ url: URL_1, read }]);
+    return { ...answer, record: answer.heads };
+  };
+  return { host, ctx, recorded, clock, watch, entry };
+}
 
 /** A round that ended with no push, a reply that says the failure is unrelated, the rerun it asks for, and the check red again ten minutes later: the rerun's record and the answer to the second look. */
 async function redAgainAfterReply({ watch, clock, host }: Pick<ReturnType<typeof world>, "watch" | "clock" | "host">) {

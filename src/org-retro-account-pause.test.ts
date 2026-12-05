@@ -40,6 +40,11 @@ function madeDir(): string {
 const enter = (at: number) => JSON.stringify({ kind: "enter", account: "/home/agent", at: iso(at), limitedUntil: at + 1, seenOn: "ceo", text: "limit", line: "entered" });
 const leave = (at: number) => JSON.stringify({ kind: "leave", account: "/home/agent", at: iso(at), limitedUntil: at + 1, seenOn: "ceo", text: "limit", line: "left" });
 
+/** The report's inputs for the journal and a pause log; every other read is nobody's, which the report says `unknown`. */
+function reportWith(accountLimitLog: string | null | undefined, text: string = journal()) {
+  return buildReport({ merged: null, openPrs: null, journal: text, ledger: null, turns: null, handFixes: null, accountLimitLog }, NOW);
+}
+
 /** The 20-tick journal: every tick starts, and offers a Ready row that nobody takes (UNDELIVERED), one minute into the tick. */
 function journal(ticks: number = TICKS): string {
   const out: string[] = [];
@@ -49,11 +54,6 @@ function journal(ticks: number = TICKS): string {
     out.push(`${stamp(at + MINUTE)} host a11ign-work-tick[1]: UNDELIVERED engineers/ready-row-unclaimed/${2000 + i}`);
   }
   return out.join("\n") + "\n";
-}
-
-/** The report's inputs for the journal and a pause log; every other read is nobody's, which the report says `unknown`. */
-function reportWith(accountLimitLog: string | null | undefined, text: string = journal()) {
-  return buildReport({ merged: null, openPrs: null, journal: text, ledger: null, turns: null, handFixes: null, accountLimitLog }, NOW);
 }
 
 // THE PAUSE LOG'S READER

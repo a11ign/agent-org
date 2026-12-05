@@ -48,16 +48,8 @@ const WORK_TICK_TIMER = fileURLToPath(new URL("../../host/work-tick.timer.in", i
 
 const DURATION_UNITS: Readonly<Record<string, number>> = { s: MS_PER_SECOND, sec: MS_PER_SECOND, m: MS_PER_MINUTE, min: MS_PER_MINUTE, h: MINUTES_PER_HOUR * MS_PER_MINUTE };
 
-/**
- * THE INTERVAL A `work-tick.timer` FIRES AT, read from its `OnUnitActiveSec=` (`2min` is 120000 ms). Refuses a unit with none: the cycle derives from it, so a guess would be a
- * constant typed in again.
- * @returns milliseconds
- */
-export function tickIntervalMs(timerText: string): number {
-  const match = /^OnUnitActiveSec=\s*(\d+)\s*(s|sec|m|min|h)\s*$/m.exec(timerText);
-  if (match === null) throw new Error("the work-tick timer carries no `OnUnitActiveSec=` in a unit this reads (s, sec, m, min, h), so the release cycle cannot be derived from it");
-  return Number(match[1]) * DURATION_UNITS[match[2]];
-}
+/** The cycle from the timer unit that ships with this tool. */
+export const shippedReleaseCycleMs = (read: (path: string) => string = (path) => readFileSync(path, "utf8")): number => releaseCycleMs(read(WORK_TICK_TIMER));
 
 /**
  * THE RELEASE CYCLE: THE TICK'S INTERVAL, PLUS THE TAG LAG, PLUS ONE MORE TICK. A tag is cut {@link TAG_LAG_MINUTES} after its merge; the work-tick runs `update-tool` first on its
@@ -70,8 +62,16 @@ export function releaseCycleMs(timerText: string): number {
   return tick + TAG_LAG_MINUTES * MS_PER_MINUTE + tick;
 }
 
-/** The cycle from the timer unit that ships with this tool. */
-export const shippedReleaseCycleMs = (read: (path: string) => string = (path) => readFileSync(path, "utf8")): number => releaseCycleMs(read(WORK_TICK_TIMER));
+/**
+ * THE INTERVAL A `work-tick.timer` FIRES AT, read from its `OnUnitActiveSec=` (`2min` is 120000 ms). Refuses a unit with none: the cycle derives from it, so a guess would be a
+ * constant typed in again.
+ * @returns milliseconds
+ */
+export function tickIntervalMs(timerText: string): number {
+  const match = /^OnUnitActiveSec=\s*(\d+)\s*(s|sec|m|min|h)\s*$/m.exec(timerText);
+  if (match === null) throw new Error("the work-tick timer carries no `OnUnitActiveSec=` in a unit this reads (s, sec, m, min, h), so the release cycle cannot be derived from it");
+  return Number(match[1]) * DURATION_UNITS[match[2]];
+}
 
 /**
  * A RUNNER'S FACTS, one of:
@@ -109,66 +109,6 @@ const versionWords = (fact: RunnerFact): string => {
   return fact.version;
 };
 
-/**
- * ONE RUNNER, against the newest tag. `stale` is whether the newest tag is older than one cycle: only then does a difference become a signal, and when its age could not be read a
- * difference is `unknown` (never a signal on a guess, never agreement).
- */
-function readingOf(fact: RunnerFact, { newest, stale }: { newest: string; stale: boolean | null; }): RunnerReading {
-  const base = { kind: fact.kind, runner: fact.runner };
-  if (fact.unreadable !== undefined) return { ...base, version: null, verdict: "unread", detail: `UNREAD -- ${fact.unreadable}` };
-  if (fact.kind === "worktree" && fact.resolved === null) return { ...base, version: null, verdict: "none", detail: "none resolved" };
-  if (fact.kind === "worktree" && fact.declared === false) {
-    return { ...base, version: fact.resolved ?? null, verdict: "returned", detail: `a copy (${fact.resolved}) is resolved although the project no longer declares the dependency` };
-  }
-  const version = fact.kind === "worktree" ? fact.resolved ?? null : fact.version ?? null;
-  if (version === null && fact.kind !== "tool") return { ...base, version, verdict: "unknown", detail: "UNKNOWN -- the run names no version" };
-  if (fact.resolvesNewest === true) return { ...base, version, verdict: "current", detail: `${version} was the newest stable tag when the run took it, and every run takes the newest` };
-  if (version !== null && !isReleaseTag(asTag(version))) return { ...base, version, verdict: "unknown", detail: `UNKNOWN -- \`${version}\` is not a release version` };
-  if (version !== null && compareReleaseTags(asTag(version), newest) === 0) return { ...base, version, verdict: "current", detail: `${version} is the newest` };
-  if (stale === null) return { ...base, version, verdict: "unknown", detail: `UNKNOWN -- differs from ${newest}, but when ${newest} was cut could not be read` };
-  if (!stale) return { ...base, version, verdict: "current", detail: `${versionWords(fact)}, ${newest} is not yet a cycle old` };
-  return { ...base, version, verdict: "behind", detail: `BEHIND -- runs ${versionWords(fact)}, the newest release is ${newest}` };
-}
-
-/**
- * THE COMPARISON, pure: every fact is handed in. `tags` is the tool's REMOTE tag list (`null` or no stable tag in it is UNREADABLE, reported and never read as agreement);
- * `newestCutAt` is when the newest stable tag was cut, epoch ms (`null` when unread).
- */
-export function agreement({ now, tags, newestCutAt, runners, cycleMs }: { now: number; tags: string[] | null; newestCutAt: number | null; runners: RunnerFact[]; cycleMs: number; }): Agreement {
-  const newest = tags === null ? null : chooseReleaseTag(tags, LATEST);
-  if (newest === null) {
-    const why = tags === null ? "the tool's remote tag list could not be read" : "the tool's remote holds no stable release tag (`vX.Y.Z`)";
-    const readings = runners.map((fact) => ({ kind: fact.kind, runner: fact.runner, version: null, verdict: "unread", detail: `UNREAD -- ${why}, so there is nothing to compare it to` }) as RunnerReading);
-    return { newest: null, newestCutAt: null, cycleMs, unreadable: why, readings, signals: [] };
-  }
-  const stale = newestCutAt === null ? null : now - newestCutAt > cycleMs;
-  const readings = runners.map((fact) => readingOf(fact, { newest, stale }));
-  const signals = readings.filter((r) => r.verdict === "behind" || r.verdict === "returned")
-    .map((r) => ({ runner: r.runner, kind: r.kind, version: r.version, newest, detail: r.detail }));
-  return { newest, newestCutAt, cycleMs, unreadable: null, readings, signals };
-}
-
-/** The one-line account of the newest tag. */
-function newestLine(result: Agreement, now: number): string {
-  if (result.newest === null) return `agent-org versions: UNREADABLE -- ${result.unreadable}.`;
-  const cut = result.newestCutAt === null ? "cut at an unread time" : `cut ${new Date(result.newestCutAt).toISOString().replace(/\.\d+Z$/, "Z")}, ${minutesText(now - result.newestCutAt)} ago`;
-  return `agent-org versions: the newest release is ${result.newest} (${cut}; one release cycle is ${minutesText(result.cycleMs)}).`;
-}
-
-/** THE REPORT BOTH `host:check` AND THE ORG-HEALTH TICK PRINT: one result, one text, so the two cannot say different things about the same facts. */
-export function agreementReport(result: Agreement, now: number): string {
-  const quiet = (r: RunnerReading) => r.verdict === "current" || r.verdict === "none";
-  const named = result.readings.filter((r) => !quiet(r)).toSorted((a, b) => PRINT_ORDER.indexOf(a.verdict) - PRINT_ORDER.indexOf(b.verdict));
-  const shown = named.slice(0, MAX_ROWS_PRINTED);
-  const rows = shown.map((r) => `  ${r.kind.padEnd("worktree".length)}  ${r.runner}: ${r.detail}\n`).join("");
-  const counted = result.readings.length - named.length;
-  const elided = named.length - shown.length;
-  const rest = (elided === 0 ? "" : `  ... and ${elided} more named runner(s) in the same state (all of them are in \`--json\`).\n`)
-    + (counted === 0 ? "" : `  ${counted} more read as current or as none resolved.\n`);
-  const verdict = result.signals.length === 0 ? "no runner is behind." : `${result.signals.length} runner(s) NOT on the newest release for longer than one cycle.`;
-  return `${newestLine(result, now)}\n${rows}${rest}  ${verdict}\n`;
-}
-
 const why = (err: unknown): string => String((err as { message?: unknown } | null | undefined)?.message ?? err).split("\n")[0];
 
 /**
@@ -180,37 +120,6 @@ const quietGit = (cwd: string): (args: string[]) => string => (args) => execFile
 // ---- THE READERS: each fact above, from the machine. Every one takes its IO so a test hands it a fixture, and every failure is a NAMED unread fact, never a throw. ----
 
 /**
- * The tool's REMOTE tag names and when the newest was cut. The list is `git ls-remote --tags --refs origin` in the tool's checkout; the time is the tag's own date when the
- * checkout holds it (release tags are lightweight tags on the release commit, so its commit date IS the cut: measured on v0.23.0, commit 20:15:26Z, GitHub Release 20:15:29Z), else
- * the GitHub Release's `published_at`.
- */
-export function readRemoteTags({ tool }: { tool: string; }, { git = quietGit(tool), repo = "a11ign/agent-org" }: { git?: (args: string[]) => string; repo?: string; } = {}): { tags: string[] | null; newestCutAt: number | null; } {
-  let tags: string[];
-  try {
-    tags = git(["ls-remote", "--tags", "--refs", "origin"]).split("\n").map((line) => line.split("\trefs/tags/")[1]).filter(Boolean);
-  } catch {
-    return { tags: null, newestCutAt: null };
-  }
-  const newest = chooseReleaseTag(tags, LATEST);
-  return { tags, newestCutAt: newest === null ? null : tagCutAt(newest, { git, repo }) };
-}
-
-/** When a tag was cut, epoch ms, or `null` when neither source could say. */
-function tagCutAt(tag: string, { git, repo }: { git: (args: string[]) => string; repo: string; }): number | null {
-  try {
-    const local = git(["for-each-ref", "--format=%(creatordate:unix)", `refs/tags/${tag}`]).trim();
-    if (local !== "") return Number(local) * MS_PER_SECOND;
-  } catch {
-    // the checkout cannot say: the release below is the second source, and its own refusal is the `null`
-  }
-  try {
-    return rows().releasePublishedAtOf({ repo, tag, run: defaultGh });
-  } catch {
-    return null;
-  }
-}
-
-/**
  * The code host's program run with `env` laid over this process's environment, with a 30 s cut and a 64 MiB buffer, its output as text and its stderr kept to the failure (`echo: false`: the spawn this replaces named its
  * stdio, so nothing `gh` printed reached the terminal, where a `host:check` run and a tick's journal would carry it as a line that is not a fault). The process is the code host's (A11-160, step 9); the cut, the buffer and the environment are this
  * module's. A reviewer's role environment (A11-149) runs through it, so a call writes as that role. The runner is asked for when the call is made, so a module that imports this starts nothing.
@@ -220,50 +129,6 @@ export const ghWith = (env: Readonly<Record<string, string>> = {}) => (args: str
 
 /** The code host's program with no environment of its own, as `ghWith` runs it with none. */
 export const defaultGh = ghWith();
-
-/** READING 1, THE TOOL CHECKOUT: the release tag it sits at (`liveToolVersion`, which is the board line's reader and is CALLED, not rewritten), else "at no release" and its commit. */
-export function readToolCheckout({ tool }: { tool: string; }, { git = gitIn(tool) }: { git?: (args: string[]) => string; } = {}): RunnerFact {
-  const runner = `tool checkout ${tool}`;
-  try {
-    const version = liveToolVersion(git);
-    return version !== null ? { kind: "tool", runner, version } : { kind: "tool", runner, version: null, commit: git(["rev-parse", "--short", "HEAD"]).trim() };
-  } catch (err) {
-    return { kind: "tool", runner, unreadable: why(err) };
-  }
-}
-
-/** The worktrees of one checkout, from `git worktree list --porcelain`, those whose directory is gone (`prunable`) left out: they run nothing. */
-export function worktreePaths(checkout: string, git: (args: string[]) => string = quietGit(checkout)): string[] {
-  return git(["worktree", "list", "--porcelain"]).split("\n\n").filter((block) => block.trim() !== "" && !/^prunable\b/m.test(block))
-    .map((block) => (/^worktree (.+)$/m.exec(block) as RegExpExecArray)[1]);
-}
-
-/**
- * WHETHER THE PROJECT'S `main` STILL DEPENDS ON `agent-org`, in any group of its `package.json`, as `origin/main` holds it: that is what says "the removal row (#3534) has merged", and it is read
- * ONCE for the project because a worktree's own `package.json` is whatever branch it is on (a worktree cut before the pin existed declares none and still resolves the shared copy). An unreadable
- * `main` is `true`: the answer then is the version comparison, which signals on any copy that is not the newest, and not a silence.
- */
-export function mainDeclaresAgentOrg(checkout: string, git: (args: string[]) => string = quietGit(checkout)): boolean {
-  try {
-    const manifest = JSON.parse(git(["show", "origin/main:package.json"]));
-    return ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"].some((group) => manifest[group]?.["agent-org"] !== undefined);
-  } catch {
-    return true;
-  }
-}
-
-/**
- * READING 2, ONE WORKTREE: the `version` of `node_modules/agent-org/package.json` (read THROUGH the symlink a worktree's `node_modules` is), `null` when it resolves to nothing. `declared` is
- * the PROJECT's ({@link mainDeclaresAgentOrg}) and rides on the fact.
- */
-export function readWorktree(path: string, { declared = true, read = (file) => readFileSync(file, "utf8") }: { declared?: boolean; read?: (file: string) => string; } = {}): RunnerFact {
-  try {
-    return { kind: "worktree", runner: path, resolved: JSON.parse(read(join(path, "node_modules", "agent-org", "package.json"))).version ?? null, declared };
-  } catch (err) {
-    if ((err as { code?: unknown } | null | undefined)?.code === "ENOENT") return { kind: "worktree", runner: path, resolved: null, declared };
-    return { kind: "worktree", runner: path, unreadable: why(err) };
-  }
-}
 
 /**
  * What a CI resolver step prints, which the detector reads. Two forms: `agent-org resolved vX.Y.Z` (a tag the project named) and, since #3534, the notice `scripts/agent-org-newest-tag.mjs`
@@ -279,25 +144,48 @@ export const lockedCommit = (lockfile: string): string | null => /agent-org\/tar
 
 export type RunMemo = { get: (runId: number) => string | null | undefined; set: (runId: number, version: string | null) => void };
 
+/** The `owner/name` an origin URL names. */
+export const repoOfOrigin = (url: string): string | null => /github\.com[:/]([^/]+\/[^/]+?)(?:\.git)?\s*$/.exec(url.trim())?.[1] ?? null;
+
 /**
- * A MEMO OF WHAT A FINISHED RUN'S LOG SAID, by run id: a completed run's log never changes, and reading one is a download the tick would repeat every two minutes. It is not state of the
- * signal (the signal is recomputed from the readings every time); deleting the file costs one download.
+ * THE CLI, `node src/lib/tool-version-agreement.ts [--json]`: the whole reading for the host this runs on. `--json` is what the gate's org-health read calls in a CHILD, so the
+ * history readers stay out of the gate's import closure (`host-units.mjs`'s `jsonReport` is the precedent), and it prints the RESULT, not the text, so the tick formats it with the
+ * same {@link agreementReport}.
  */
-export function memoFile(path: string): RunMemo {
-  const load = () => {
-    try {
-      return JSON.parse(readFileSync(path, "utf8")) as Record<string, string | null>;
-    } catch {
-      return {};
-    }
-  };
-  return {
-    get: (runId: number) => load()[runId],
-    set: (runId: number, version: string | null) => {
-      mkdirSync(dirname(path), { recursive: true });
-      writeFileSync(path, JSON.stringify({ ...load(), [runId]: version }));
-    },
-  };
+async function main() {
+  const { homeHostConfig, stateEntryPath } = await import("../host-config.ts");
+  const host = homeHostConfig();
+  if (host.tool === undefined) {
+    // a host that declares no tool has no tool checkout to compare: not asked, which `--json` says so the tick does not read it as a clear
+    process.stdout.write(process.argv.includes("--json") ? `${JSON.stringify({ asked: false })}\n` : "agent-org versions: NOT CHECKED -- this host declares no `tool`.\n");
+    return;
+  }
+  const now = Date.now();
+  const memo = memoFile(stateEntryPath("tool-version-ci-logs.json", { host }));
+  const result = agreement(readFacts({ tool: host.tool, primary: host.primary, projects: host.projects }, { now, memo }));
+  process.stdout.write(process.argv.includes("--json") ? `${JSON.stringify({ now, result })}\n` : agreementReport(result, now));
+}
+
+/**
+ * EVERY FACT, FROM THE MACHINE: the host's tool, each worktree of each declared project, and the last CI run of the PRIMARY project. A project's repository that cannot be named is
+ * an unread CI reading, never an omitted one.
+ */
+export function readFacts(host: { tool: string; primary?: string; projects: { id: string; checkout: string; }[]; }, { now = Date.now(), cycle = shippedReleaseCycleMs, memo }: { now?: number; cycle?: () => number; memo?: RunMemo; } = {}): { now: number; tags: string[] | null; newestCutAt: number | null; runners: RunnerFact[]; cycleMs: number; } {
+  const { tags, newestCutAt } = readRemoteTags(host);
+  const runners = [readToolCheckout(host), ...host.projects.flatMap((project) => worktreeFacts(project.checkout))];
+  const primary = host.projects.find((project) => project.id === host.primary) ?? host.projects[0];
+  if (primary !== undefined) runners.push(ciFact(primary.checkout, host.tool, memo));
+  return { now, tags, newestCutAt, runners, cycleMs: cycle() };
+}
+
+function ciFact(checkout: string, tool: string, memo: RunMemo | undefined): RunnerFact {
+  try {
+    const repo = repoOfOrigin(quietGit(checkout)(["remote", "get-url", "origin"]));
+    if (repo !== null) return readLastCiRun({ checkout, tool, repo }, { memo });
+    return { kind: "ci", runner: `last completed ci.yml run on ${checkout}`, unreadable: "the checkout's origin names no GitHub repository" };
+  } catch (err) {
+    return { kind: "ci", runner: `last completed ci.yml run on ${checkout}`, unreadable: why(err) };
+  }
 }
 
 /**
@@ -351,21 +239,6 @@ function lockfileAt(sha: string, git: (args: string[]) => string): string {
   }
 }
 
-/** The `owner/name` an origin URL names. */
-export const repoOfOrigin = (url: string): string | null => /github\.com[:/]([^/]+\/[^/]+?)(?:\.git)?\s*$/.exec(url.trim())?.[1] ?? null;
-
-/**
- * EVERY FACT, FROM THE MACHINE: the host's tool, each worktree of each declared project, and the last CI run of the PRIMARY project. A project's repository that cannot be named is
- * an unread CI reading, never an omitted one.
- */
-export function readFacts(host: { tool: string; primary?: string; projects: { id: string; checkout: string; }[]; }, { now = Date.now(), cycle = shippedReleaseCycleMs, memo }: { now?: number; cycle?: () => number; memo?: RunMemo; } = {}): { now: number; tags: string[] | null; newestCutAt: number | null; runners: RunnerFact[]; cycleMs: number; } {
-  const { tags, newestCutAt } = readRemoteTags(host);
-  const runners = [readToolCheckout(host), ...host.projects.flatMap((project) => worktreeFacts(project.checkout))];
-  const primary = host.projects.find((project) => project.id === host.primary) ?? host.projects[0];
-  if (primary !== undefined) runners.push(ciFact(primary.checkout, host.tool, memo));
-  return { now, tags, newestCutAt, runners, cycleMs: cycle() };
-}
-
 function worktreeFacts(checkout: string): RunnerFact[] {
   try {
     const declared = mainDeclaresAgentOrg(checkout);
@@ -375,33 +248,160 @@ function worktreeFacts(checkout: string): RunnerFact[] {
   }
 }
 
-function ciFact(checkout: string, tool: string, memo: RunMemo | undefined): RunnerFact {
+/** The worktrees of one checkout, from `git worktree list --porcelain`, those whose directory is gone (`prunable`) left out: they run nothing. */
+export function worktreePaths(checkout: string, git: (args: string[]) => string = quietGit(checkout)): string[] {
+  return git(["worktree", "list", "--porcelain"]).split("\n\n").filter((block) => block.trim() !== "" && !/^prunable\b/m.test(block))
+    .map((block) => (/^worktree (.+)$/m.exec(block) as RegExpExecArray)[1]);
+}
+
+/**
+ * WHETHER THE PROJECT'S `main` STILL DEPENDS ON `agent-org`, in any group of its `package.json`, as `origin/main` holds it: that is what says "the removal row (#3534) has merged", and it is read
+ * ONCE for the project because a worktree's own `package.json` is whatever branch it is on (a worktree cut before the pin existed declares none and still resolves the shared copy). An unreadable
+ * `main` is `true`: the answer then is the version comparison, which signals on any copy that is not the newest, and not a silence.
+ */
+export function mainDeclaresAgentOrg(checkout: string, git: (args: string[]) => string = quietGit(checkout)): boolean {
   try {
-    const repo = repoOfOrigin(quietGit(checkout)(["remote", "get-url", "origin"]));
-    if (repo !== null) return readLastCiRun({ checkout, tool, repo }, { memo });
-    return { kind: "ci", runner: `last completed ci.yml run on ${checkout}`, unreadable: "the checkout's origin names no GitHub repository" };
-  } catch (err) {
-    return { kind: "ci", runner: `last completed ci.yml run on ${checkout}`, unreadable: why(err) };
+    const manifest = JSON.parse(git(["show", "origin/main:package.json"]));
+    return ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"].some((group) => manifest[group]?.["agent-org"] !== undefined);
+  } catch {
+    return true;
   }
 }
 
 /**
- * THE CLI, `node src/lib/tool-version-agreement.ts [--json]`: the whole reading for the host this runs on. `--json` is what the gate's org-health read calls in a CHILD, so the
- * history readers stay out of the gate's import closure (`host-units.mjs`'s `jsonReport` is the precedent), and it prints the RESULT, not the text, so the tick formats it with the
- * same {@link agreementReport}.
+ * READING 2, ONE WORKTREE: the `version` of `node_modules/agent-org/package.json` (read THROUGH the symlink a worktree's `node_modules` is), `null` when it resolves to nothing. `declared` is
+ * the PROJECT's ({@link mainDeclaresAgentOrg}) and rides on the fact.
  */
-async function main() {
-  const { homeHostConfig, stateEntryPath } = await import("../host-config.ts");
-  const host = homeHostConfig();
-  if (host.tool === undefined) {
-    // a host that declares no tool has no tool checkout to compare: not asked, which `--json` says so the tick does not read it as a clear
-    process.stdout.write(process.argv.includes("--json") ? `${JSON.stringify({ asked: false })}\n` : "agent-org versions: NOT CHECKED -- this host declares no `tool`.\n");
-    return;
+export function readWorktree(path: string, { declared = true, read = (file) => readFileSync(file, "utf8") }: { declared?: boolean; read?: (file: string) => string; } = {}): RunnerFact {
+  try {
+    return { kind: "worktree", runner: path, resolved: JSON.parse(read(join(path, "node_modules", "agent-org", "package.json"))).version ?? null, declared };
+  } catch (err) {
+    if ((err as { code?: unknown } | null | undefined)?.code === "ENOENT") return { kind: "worktree", runner: path, resolved: null, declared };
+    return { kind: "worktree", runner: path, unreadable: why(err) };
   }
-  const now = Date.now();
-  const memo = memoFile(stateEntryPath("tool-version-ci-logs.json", { host }));
-  const result = agreement(readFacts({ tool: host.tool, primary: host.primary, projects: host.projects }, { now, memo }));
-  process.stdout.write(process.argv.includes("--json") ? `${JSON.stringify({ now, result })}\n` : agreementReport(result, now));
+}
+
+/**
+ * The tool's REMOTE tag names and when the newest was cut. The list is `git ls-remote --tags --refs origin` in the tool's checkout; the time is the tag's own date when the
+ * checkout holds it (release tags are lightweight tags on the release commit, so its commit date IS the cut: measured on v0.23.0, commit 20:15:26Z, GitHub Release 20:15:29Z), else
+ * the GitHub Release's `published_at`.
+ */
+export function readRemoteTags({ tool }: { tool: string; }, { git = quietGit(tool), repo = "a11ign/agent-org" }: { git?: (args: string[]) => string; repo?: string; } = {}): { tags: string[] | null; newestCutAt: number | null; } {
+  let tags: string[];
+  try {
+    tags = git(["ls-remote", "--tags", "--refs", "origin"]).split("\n").map((line) => line.split("\trefs/tags/")[1]).filter(Boolean);
+  } catch {
+    return { tags: null, newestCutAt: null };
+  }
+  const newest = chooseReleaseTag(tags, LATEST);
+  return { tags, newestCutAt: newest === null ? null : tagCutAt(newest, { git, repo }) };
+}
+
+/** When a tag was cut, epoch ms, or `null` when neither source could say. */
+function tagCutAt(tag: string, { git, repo }: { git: (args: string[]) => string; repo: string; }): number | null {
+  try {
+    const local = git(["for-each-ref", "--format=%(creatordate:unix)", `refs/tags/${tag}`]).trim();
+    if (local !== "") return Number(local) * MS_PER_SECOND;
+  } catch {
+    // the checkout cannot say: the release below is the second source, and its own refusal is the `null`
+  }
+  try {
+    return rows().releasePublishedAtOf({ repo, tag, run: defaultGh });
+  } catch {
+    return null;
+  }
+}
+
+/** READING 1, THE TOOL CHECKOUT: the release tag it sits at (`liveToolVersion`, which is the board line's reader and is CALLED, not rewritten), else "at no release" and its commit. */
+export function readToolCheckout({ tool }: { tool: string; }, { git = gitIn(tool) }: { git?: (args: string[]) => string; } = {}): RunnerFact {
+  const runner = `tool checkout ${tool}`;
+  try {
+    const version = liveToolVersion(git);
+    return version !== null ? { kind: "tool", runner, version } : { kind: "tool", runner, version: null, commit: git(["rev-parse", "--short", "HEAD"]).trim() };
+  } catch (err) {
+    return { kind: "tool", runner, unreadable: why(err) };
+  }
+}
+
+/**
+ * A MEMO OF WHAT A FINISHED RUN'S LOG SAID, by run id: a completed run's log never changes, and reading one is a download the tick would repeat every two minutes. It is not state of the
+ * signal (the signal is recomputed from the readings every time); deleting the file costs one download.
+ */
+export function memoFile(path: string): RunMemo {
+  const load = () => {
+    try {
+      return JSON.parse(readFileSync(path, "utf8")) as Record<string, string | null>;
+    } catch {
+      return {};
+    }
+  };
+  return {
+    get: (runId: number) => load()[runId],
+    set: (runId: number, version: string | null) => {
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, JSON.stringify({ ...load(), [runId]: version }));
+    },
+  };
+}
+
+/** THE REPORT BOTH `host:check` AND THE ORG-HEALTH TICK PRINT: one result, one text, so the two cannot say different things about the same facts. */
+export function agreementReport(result: Agreement, now: number): string {
+  const quiet = (r: RunnerReading) => r.verdict === "current" || r.verdict === "none";
+  const named = result.readings.filter((r) => !quiet(r)).toSorted((a, b) => PRINT_ORDER.indexOf(a.verdict) - PRINT_ORDER.indexOf(b.verdict));
+  const shown = named.slice(0, MAX_ROWS_PRINTED);
+  const rows = shown.map((r) => `  ${r.kind.padEnd("worktree".length)}  ${r.runner}: ${r.detail}\n`).join("");
+  const counted = result.readings.length - named.length;
+  const elided = named.length - shown.length;
+  const rest = (elided === 0 ? "" : `  ... and ${elided} more named runner(s) in the same state (all of them are in \`--json\`).\n`)
+    + (counted === 0 ? "" : `  ${counted} more read as current or as none resolved.\n`);
+  const verdict = result.signals.length === 0 ? "no runner is behind." : `${result.signals.length} runner(s) NOT on the newest release for longer than one cycle.`;
+  return `${newestLine(result, now)}\n${rows}${rest}  ${verdict}\n`;
+}
+
+/** The one-line account of the newest tag. */
+function newestLine(result: Agreement, now: number): string {
+  if (result.newest === null) return `agent-org versions: UNREADABLE -- ${result.unreadable}.`;
+  const cut = result.newestCutAt === null ? "cut at an unread time" : `cut ${new Date(result.newestCutAt).toISOString().replace(/\.\d+Z$/, "Z")}, ${minutesText(now - result.newestCutAt)} ago`;
+  return `agent-org versions: the newest release is ${result.newest} (${cut}; one release cycle is ${minutesText(result.cycleMs)}).`;
+}
+
+/**
+ * THE COMPARISON, pure: every fact is handed in. `tags` is the tool's REMOTE tag list (`null` or no stable tag in it is UNREADABLE, reported and never read as agreement);
+ * `newestCutAt` is when the newest stable tag was cut, epoch ms (`null` when unread).
+ */
+export function agreement({ now, tags, newestCutAt, runners, cycleMs }: { now: number; tags: string[] | null; newestCutAt: number | null; runners: RunnerFact[]; cycleMs: number; }): Agreement {
+  const newest = tags === null ? null : chooseReleaseTag(tags, LATEST);
+  if (newest === null) {
+    const why = tags === null ? "the tool's remote tag list could not be read" : "the tool's remote holds no stable release tag (`vX.Y.Z`)";
+    const readings = runners.map((fact) => ({ kind: fact.kind, runner: fact.runner, version: null, verdict: "unread", detail: `UNREAD -- ${why}, so there is nothing to compare it to` }) as RunnerReading);
+    return { newest: null, newestCutAt: null, cycleMs, unreadable: why, readings, signals: [] };
+  }
+  const stale = newestCutAt === null ? null : now - newestCutAt > cycleMs;
+  const readings = runners.map((fact) => readingOf(fact, { newest, stale }));
+  const signals = readings.filter((r) => r.verdict === "behind" || r.verdict === "returned")
+    .map((r) => ({ runner: r.runner, kind: r.kind, version: r.version, newest, detail: r.detail }));
+  return { newest, newestCutAt, cycleMs, unreadable: null, readings, signals };
+}
+
+/**
+ * ONE RUNNER, against the newest tag. `stale` is whether the newest tag is older than one cycle: only then does a difference become a signal, and when its age could not be read a
+ * difference is `unknown` (never a signal on a guess, never agreement).
+ */
+function readingOf(fact: RunnerFact, { newest, stale }: { newest: string; stale: boolean | null; }): RunnerReading {
+  const base = { kind: fact.kind, runner: fact.runner };
+  if (fact.unreadable !== undefined) return { ...base, version: null, verdict: "unread", detail: `UNREAD -- ${fact.unreadable}` };
+  if (fact.kind === "worktree" && fact.resolved === null) return { ...base, version: null, verdict: "none", detail: "none resolved" };
+  if (fact.kind === "worktree" && fact.declared === false) {
+    return { ...base, version: fact.resolved ?? null, verdict: "returned", detail: `a copy (${fact.resolved}) is resolved although the project no longer declares the dependency` };
+  }
+  const version = fact.kind === "worktree" ? fact.resolved ?? null : fact.version ?? null;
+  if (version === null && fact.kind !== "tool") return { ...base, version, verdict: "unknown", detail: "UNKNOWN -- the run names no version" };
+  if (fact.resolvesNewest === true) return { ...base, version, verdict: "current", detail: `${version} was the newest stable tag when the run took it, and every run takes the newest` };
+  if (version !== null && !isReleaseTag(asTag(version))) return { ...base, version, verdict: "unknown", detail: `UNKNOWN -- \`${version}\` is not a release version` };
+  if (version !== null && compareReleaseTags(asTag(version), newest) === 0) return { ...base, version, verdict: "current", detail: `${version} is the newest` };
+  if (stale === null) return { ...base, version, verdict: "unknown", detail: `UNKNOWN -- differs from ${newest}, but when ${newest} was cut could not be read` };
+  if (!stale) return { ...base, version, verdict: "current", detail: `${versionWords(fact)}, ${newest} is not yet a cycle old` };
+  return { ...base, version, verdict: "behind", detail: `BEHIND -- runs ${versionWords(fact)}, the newest release is ${newest}` };
 }
 
 if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) await main();

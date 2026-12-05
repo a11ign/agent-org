@@ -37,129 +37,13 @@ const git = (root: string, args: readonly string[]): string => {
 };
 const lines = (text: string): string[] => text.split("\n").filter(Boolean);
 
-/** The merge base of HEAD with the default branch (`origin/main`, else `main`), or with `base` when the caller names one. */
-export function mergeBaseOf(root: string, base?: string): string {
-  const candidates = base === undefined ? DEFAULT_BRANCHES : [base];
-  for (const candidate of candidates) {
-    const result = spawnSync("git", ["merge-base", "HEAD", candidate], { cwd: root, env: sandboxGitEnv(), encoding: "utf8" });
-    if (result.status === 0) return result.stdout.trim();
-  }
-  throw new Error(`no merge base: none of ${candidates.join(", ")} is a commit here. Pass --base <ref>.`);
-}
-
-/** Every path changed since `base`: committed, staged and unstaged (a rename counts both sides), plus untracked files. Sorted, once each. */
-export function changedSince(root: string, base: string): string[] {
-  const tracked = lines(git(root, ["diff", "--name-only", "--no-renames", base]));
-  const untracked = lines(git(root, ["ls-files", "--others", "--exclude-standard"]));
-  return [...new Set([...tracked, ...untracked])].sort();
-}
-
-/** The lint scope: the changed files, or the whole tree when a lint input changed or the suite fell back (a whole-tree lint with a warm cache re-lints only what changed). */
-function lintScopeFor(changed: string[], present: ReadonlySet<string>, tests: TestSelection): LintScope {
-  const scope = selectLintScope(changed, present);
-  return scope.kind === "files" && tests.kind === "fallback" ? { kind: "fallback", fallbacks: tests.fallbacks } : scope;
-}
-
-/** Decide what to run for `changed` (repo-relative) in the repository at `root`. */
-export function planChecks(root: string, base: string, changed: string[]): CheckPlan {
-  const present = lines(git(root, ["ls-files", "--cached", "--others", "--exclude-standard"]));
-  const sources = loadSources(root, present.filter((path) => SOURCE_FILE.test(path) && GRAPH_ROOTS.some((dir) => path.startsWith(dir))));
-  const tests = selectTests({ changed, testFiles: suiteTestFiles(present), importers: buildImporterMap(root, sources), sources });
-  return { base, changed, lint: lintScopeFor(changed, new Set(present), tests), tests };
-}
-
 const plural = (count: number, noun: string): string => `${count} ${noun}${count === 1 ? "" : "s"}`;
-
-/** The lines that say what will run and why. */
-export function describePlan(plan: CheckPlan, root: string): string[] {
-  const out = [`check:changed against ${plan.base.slice(0, 10)}: ${plural(plan.changed.length, "changed file")}`];
-  if (plan.lint.kind === "fallback") {
-    out.push("lint: FALLBACK, the whole tree", ...plan.lint.fallbacks.map((fallback) => `  ${fallback.path}: ${fallback.why}`));
-  } else {
-    out.push(`lint: ${plural(plan.lint.files.length, "changed file")}, cache ${lintCacheDirectory(".", lintCacheKey(root))}`);
-  }
-  out.push("typecheck: the whole program (tsc --noEmit, incremental in node_modules/.cache/tsc)");
-  if (plan.tests.kind === "fallback") {
-    out.push("tests: FALLBACK, the whole suite", ...plan.tests.fallbacks.map((fallback) => `  ${fallback.path}: ${fallback.why}`));
-  } else {
-    out.push(`tests: ${plan.tests.tests.length} selected`, ...plan.tests.tests.map((test) => `  ${test.file}: ${test.why}`));
-    out.push(...plan.tests.unreached.map((path) => `  (no test imports or names ${path})`));
-  }
-  return out;
-}
-
-/** The project CI's `suite` job runs the suite against: the committed fixture copied out, `git init`ed and committed, its host declaration naming the copy. Returns the host file's path. */
-export function layFixtureProject(root: string, into: string): string {
-  cpSync(join(root, FIXTURE_PROJECT), into, { recursive: true });
-  const hostFile = join(into, ".agent-org", "host.json");
-  writeFileSync(hostFile, readFileSync(hostFile, "utf8").replaceAll("@@PROJECT@@", into));
-  git(into, ["init", "-q"]);
-  git(into, ["add", "-A"]);
-  git(into, ["-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", "commit", "-q", "-m", "the fixture project"]);
-  return hostFile;
-}
 
 const spawnInherit = (root: string, command: string, args: readonly string[], env: NodeJS.ProcessEnv = process.env): number =>
   spawnSync(command, args, { cwd: root, env, stdio: "inherit" }).status ?? 1;
 
-function runLint(root: string, scope: LintScope): number {
-  if (scope.kind === "files" && scope.files.length === 0) return 0;
-  const targets = scope.kind === "fallback" ? LINT_TARGETS : scope.files;
-  return runKeyedEslint({ root, eslintEntry: eslintEntryOf(root), targets }).status;
-}
-
 /** The variables `npm run` adds to a script's environment. CI runs rstest outside npm, so the suite is not run with them. */
 const NPM_RUN_VARIABLE = /^(npm_|INIT_CWD$)/;
-
-/** The environment the suite runs in: the caller's without what `npm run` adds, and with `AGENT_ORG_HOST` naming `host`, whatever the caller had. */
-export function suiteEnvironment(env: NodeJS.ProcessEnv, host: string): NodeJS.ProcessEnv {
-  const kept = Object.fromEntries(Object.entries(env).filter(([name]) => !NPM_RUN_VARIABLE.test(name)));
-  return { ...kept, AGENT_ORG_HOST: host };
-}
-
-/**
- * Run the selected tests (or the whole suite) against the fixture project, which is removed afterwards. ALWAYS the fixture, whatever `AGENT_ORG_HOST` the caller has: a worker's environment
- * names the live project's host file, and the suite run against it is not the suite CI runs (tests that skip against the fixture run, against the project's own tree, and fail).
- */
-function runTests(root: string, selection: TestSelection): number {
-  const files = selection.kind === "selected" ? selection.tests.map((test) => test.file) : [];
-  if (selection.kind === "selected" && files.length === 0) return 0;
-  const scratch = mkdtempSync(join(tmpdir(), "check-changed-"));
-  try {
-    const env = suiteEnvironment(process.env, layFixtureProject(root, join(scratch, "project")));
-    return spawnInherit(root, join(root, "node_modules", ".bin", "rstest"), ["run", "--config", RSTEST_CONFIG, ...files], env);
-  } finally {
-    rmSync(scratch, { recursive: true, force: true });
-  }
-}
-
-/** Run every stage whatever the one before it did, so a single run reports every failure. Returns the failed stages. */
-export function executePlan(root: string, plan: CheckPlan): string[] {
-  const stages: Array<[string, () => number]> = [
-    ["lint", () => runLint(root, plan.lint)],
-    ["typecheck", () => spawnInherit(root, "npm", ["run", "--silent", "typecheck"])],
-    ["tests", () => runTests(root, plan.tests)],
-  ];
-  const failed: string[] = [];
-  for (const [name, run] of stages) {
-    console.log(`\n== ${name} ==`);
-    if (run() !== 0) failed.push(name);
-  }
-  return failed;
-}
-
-/** The arguments the CLI takes: `--plan`, and `--base <ref>`. Returns null for anything else, including a `--base` with no ref. */
-export function parseArguments(argv: readonly string[]): { plan: boolean; base?: string } | null {
-  let base: string | undefined;
-  let plan = false;
-  for (let at = 0; at < argv.length; at += 1) {
-    if (argv[at] === "--") continue; // pnpm hands the script a literal `--`
-    if (argv[at] === "--plan") plan = true;
-    else if (argv[at] === "--base" && argv[at + 1] !== undefined) base = argv[++at];
-    else return null;
-  }
-  return { plan, base };
-}
 
 /** Run `check:changed` with `argv` in the checkout at `root`: inside one of the host's suite slots when {@link needsSlot} says one is needed, and as it is otherwise. */
 async function entry(argv: readonly string[], root: string): Promise<number> {
@@ -177,6 +61,19 @@ async function entry(argv: readonly string[], root: string): Promise<number> {
  */
 export function needsSlot(argv: readonly string[], env: NodeJS.ProcessEnv, platform: NodeJS.Platform): boolean {
   return platform === "linux" && !insideSlot(env) && parseArguments(argv)?.plan !== true;
+}
+
+/** The arguments the CLI takes: `--plan`, and `--base <ref>`. Returns null for anything else, including a `--base` with no ref. */
+export function parseArguments(argv: readonly string[]): { plan: boolean; base?: string } | null {
+  let base: string | undefined;
+  let plan = false;
+  for (let at = 0; at < argv.length; at += 1) {
+    if (argv[at] === "--") continue; // pnpm hands the script a literal `--`
+    if (argv[at] === "--plan") plan = true;
+    else if (argv[at] === "--base" && argv[at + 1] !== undefined) base = argv[++at];
+    else return null;
+  }
+  return { plan, base };
 }
 
 /** Start this same run again under a suite slot, in the checkout at `root`, and answer its exit code. */
@@ -209,6 +106,109 @@ export function main(argv: readonly string[], root: string): number {
   const failed = executePlan(root, plan);
   console.log(failed.length === 0 ? "\ncheck:changed: passed" : `\ncheck:changed: FAILED: ${failed.join(", ")}`);
   return failed.length === 0 ? 0 : 1;
+}
+
+/** Run every stage whatever the one before it did, so a single run reports every failure. Returns the failed stages. */
+export function executePlan(root: string, plan: CheckPlan): string[] {
+  const stages: Array<[string, () => number]> = [
+    ["lint", () => runLint(root, plan.lint)],
+    ["typecheck", () => spawnInherit(root, "npm", ["run", "--silent", "typecheck"])],
+    ["tests", () => runTests(root, plan.tests)],
+  ];
+  const failed: string[] = [];
+  for (const [name, run] of stages) {
+    console.log(`\n== ${name} ==`);
+    if (run() !== 0) failed.push(name);
+  }
+  return failed;
+}
+
+function runLint(root: string, scope: LintScope): number {
+  if (scope.kind === "files" && scope.files.length === 0) return 0;
+  const targets = scope.kind === "fallback" ? LINT_TARGETS : scope.files;
+  return runKeyedEslint({ root, eslintEntry: eslintEntryOf(root), targets }).status;
+}
+
+/**
+ * Run the selected tests (or the whole suite) against the fixture project, which is removed afterwards. ALWAYS the fixture, whatever `AGENT_ORG_HOST` the caller has: a worker's environment
+ * names the live project's host file, and the suite run against it is not the suite CI runs (tests that skip against the fixture run, against the project's own tree, and fail).
+ */
+function runTests(root: string, selection: TestSelection): number {
+  const files = selection.kind === "selected" ? selection.tests.map((test) => test.file) : [];
+  if (selection.kind === "selected" && files.length === 0) return 0;
+  const scratch = mkdtempSync(join(tmpdir(), "check-changed-"));
+  try {
+    const env = suiteEnvironment(process.env, layFixtureProject(root, join(scratch, "project")));
+    return spawnInherit(root, join(root, "node_modules", ".bin", "rstest"), ["run", "--config", RSTEST_CONFIG, ...files], env);
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+}
+
+/** The environment the suite runs in: the caller's without what `npm run` adds, and with `AGENT_ORG_HOST` naming `host`, whatever the caller had. */
+export function suiteEnvironment(env: NodeJS.ProcessEnv, host: string): NodeJS.ProcessEnv {
+  const kept = Object.fromEntries(Object.entries(env).filter(([name]) => !NPM_RUN_VARIABLE.test(name)));
+  return { ...kept, AGENT_ORG_HOST: host };
+}
+
+/** The project CI's `suite` job runs the suite against: the committed fixture copied out, `git init`ed and committed, its host declaration naming the copy. Returns the host file's path. */
+export function layFixtureProject(root: string, into: string): string {
+  cpSync(join(root, FIXTURE_PROJECT), into, { recursive: true });
+  const hostFile = join(into, ".agent-org", "host.json");
+  writeFileSync(hostFile, readFileSync(hostFile, "utf8").replaceAll("@@PROJECT@@", into));
+  git(into, ["init", "-q"]);
+  git(into, ["add", "-A"]);
+  git(into, ["-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", "commit", "-q", "-m", "the fixture project"]);
+  return hostFile;
+}
+
+/** The lines that say what will run and why. */
+export function describePlan(plan: CheckPlan, root: string): string[] {
+  const out = [`check:changed against ${plan.base.slice(0, 10)}: ${plural(plan.changed.length, "changed file")}`];
+  if (plan.lint.kind === "fallback") {
+    out.push("lint: FALLBACK, the whole tree", ...plan.lint.fallbacks.map((fallback) => `  ${fallback.path}: ${fallback.why}`));
+  } else {
+    out.push(`lint: ${plural(plan.lint.files.length, "changed file")}, cache ${lintCacheDirectory(".", lintCacheKey(root))}`);
+  }
+  out.push("typecheck: the whole program (tsc --noEmit, incremental in node_modules/.cache/tsc)");
+  if (plan.tests.kind === "fallback") {
+    out.push("tests: FALLBACK, the whole suite", ...plan.tests.fallbacks.map((fallback) => `  ${fallback.path}: ${fallback.why}`));
+  } else {
+    out.push(`tests: ${plan.tests.tests.length} selected`, ...plan.tests.tests.map((test) => `  ${test.file}: ${test.why}`));
+    out.push(...plan.tests.unreached.map((path) => `  (no test imports or names ${path})`));
+  }
+  return out;
+}
+
+/** Decide what to run for `changed` (repo-relative) in the repository at `root`. */
+export function planChecks(root: string, base: string, changed: string[]): CheckPlan {
+  const present = lines(git(root, ["ls-files", "--cached", "--others", "--exclude-standard"]));
+  const sources = loadSources(root, present.filter((path) => SOURCE_FILE.test(path) && GRAPH_ROOTS.some((dir) => path.startsWith(dir))));
+  const tests = selectTests({ changed, testFiles: suiteTestFiles(present), importers: buildImporterMap(root, sources), sources });
+  return { base, changed, lint: lintScopeFor(changed, new Set(present), tests), tests };
+}
+
+/** The lint scope: the changed files, or the whole tree when a lint input changed or the suite fell back (a whole-tree lint with a warm cache re-lints only what changed). */
+function lintScopeFor(changed: string[], present: ReadonlySet<string>, tests: TestSelection): LintScope {
+  const scope = selectLintScope(changed, present);
+  return scope.kind === "files" && tests.kind === "fallback" ? { kind: "fallback", fallbacks: tests.fallbacks } : scope;
+}
+
+/** Every path changed since `base`: committed, staged and unstaged (a rename counts both sides), plus untracked files. Sorted, once each. */
+export function changedSince(root: string, base: string): string[] {
+  const tracked = lines(git(root, ["diff", "--name-only", "--no-renames", base]));
+  const untracked = lines(git(root, ["ls-files", "--others", "--exclude-standard"]));
+  return [...new Set([...tracked, ...untracked])].sort();
+}
+
+/** The merge base of HEAD with the default branch (`origin/main`, else `main`), or with `base` when the caller names one. */
+export function mergeBaseOf(root: string, base?: string): string {
+  const candidates = base === undefined ? DEFAULT_BRANCHES : [base];
+  for (const candidate of candidates) {
+    const result = spawnSync("git", ["merge-base", "HEAD", candidate], { cwd: root, env: sandboxGitEnv(), encoding: "utf8" });
+    if (result.status === 0) return result.stdout.trim();
+  }
+  throw new Error(`no merge base: none of ${candidates.join(", ")} is a commit here. Pass --base <ref>.`);
 }
 
 if (isEntryScript(import.meta.url)) {

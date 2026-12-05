@@ -16,6 +16,45 @@ import { worktreeOwner } from "../../worktree-owner.ts";
 import { REPO_CHECKOUT, branchesToReplace } from "../reads.ts";
 import { MAX_ROW_ORDERS_PER_TICK, REVIEWER_STATE_DIR, type Yielding, digestOf, isChairmanRow, labelsOf, laneOwnerOf, sessionOf, standingText } from "../vocabulary.ts";
 
+const templateGapText = (missing: string[]): string => `its body has no ${missing.map((f) => `\`## ${f}\``).join(", ")}`;
+
+/**
+ * #4524: B4's verdict for one row, and for a CHAIRMAN row the holders it walked past. The chairman's amendment of 2026-10-09 ("trumps everything else ... I don't want
+ * to wait"): an overlap with a holder that is not itself a chairman row does not shelve the row; the holder rebases onto it, and the merge queue already serialises the
+ * merges. TWO CHAIRMAN ROWS STILL EXCLUDE EACH OTHER -- the same file edited by two sessions at once is a conflict whichever of them is the chairman's. A holder is a
+ * chairman row's own when it is a claimed chairman row, or a pull request declaring `Closes` on one.
+ * @param {any} row @param {{ prFiles: Parameters<typeof partitionUnclaimed>[1], claimed: { number: number, files: string[] }[], options: Parameters<typeof blockedOnClaimedRow>[2] }} ask
+ * @returns {{ reason: string | null, yielded: Yielding["holders"] }}
+ */
+function overlapVerdict(row: any, { prFiles, claimed, options }: { prFiles: Parameters<typeof partitionUnclaimed>[1]; claimed: { number: number; files: string[]; }[]; options: Parameters<typeof blockedOnClaimedRow>[2] & { chairmanRows?: ReadonlySet<number>; }; }): { reason: string | null; yielded: Yielding["holders"]; } {
+  const refusal = (prs: typeof prFiles, rows: typeof claimed) => blockedOnOpenPr(row, prs, options) ?? blockedOnClaimedRow(row, rows, { ...options, openPrs: prs });
+  const full = refusal(prFiles, claimed);
+  if (full === null || !isChairmanRow(row, options.chairmanRows)) return { reason: full, yielded: [] };
+  const holdsChairmanRow = (n: number) => options.chairmanRows?.has(n) === true;
+  const remaining = refusal(prFiles.filter((pr) => (pr.closes ?? []).some(holdsChairmanRow)), claimed.filter((holder) => holdsChairmanRow(holder.number)));
+  if (remaining !== null) return { reason: remaining, yielded: [] };
+  return { reason: null, yielded: [
+    ...claimed.filter((holder) => refusal([], [holder]) !== null).map((holder) => ({ kind: "row" as const, number: holder.number })),
+    ...prFiles.filter((pr) => refusal([pr], []) !== null).map((pr) => ({ kind: "pr" as const, number: pr.number })),
+  ] };
+}
+
+/**
+ * #3475: why B4 would refuse this row RIGHT NOW because of a row somebody has ALREADY CLAIMED, or `null`. A claimed row holds its Region's
+ * files from its claim, and has no open pull request until its first push, so `blockedOnOpenPr` cannot see it -- #3414 was offered and
+ * claimed over three files #3423 had held for 27 minutes. The reason names the holder, and it clears when that row closes or is released:
+ * the shelving is derived each tick from the `openRows` the gate already read, and writes nothing.
+ *
+ * FAILS THE WAY THE PULL-REQUEST HALF DOES: no `openRows` read, or a row with no Region section, is "cannot ask" and shelves nothing,
+ * and the claim still asks (and refuses on a failed read). `claimed` is {@link claimedRegionsOf}'s output, computed once per call.
+ */
+export function blockedOnClaimedRow(row: any, claimed: { number: number; files: string[]; }[], options: { rootFiles?: Set<string>; blockersOf?: (row: number) => number[] | null; openPrs?: { closes?: number[]; }[]; }): string | null {
+  if (claimed.length === 0) return null;
+  const mine = declaredRegionFiles(String(row?.body ?? ""), options);
+  if (mine === null) return null;
+  return claimedRegionOverlapReason(mine, claimed, { rowNumber: Number(row?.number), blockersOf: options.blockersOf, openPrs: options.openPrs });
+}
+
 /**
  * Why B4 would refuse this row RIGHT NOW, or `null` when it would not -- and `null` whenever the question
  * cannot be answered from what the gate has already read.
@@ -50,77 +89,99 @@ export function blockedOnOpenPr(row: any, prFiles: { number: number; files: stri
   return fileOverlapReason(mine, prFiles, { rowNumber: Number(row?.number), blockersOf: options?.blockersOf }).reason;
 }
 
+// --- #2845: A READY ROW THE CLAIM REFUSES, TICK AFTER TICK
+//
+// MEASURED 2026-10-01 from `a11ign-work-tick.service`'s journal: #2824 was offered every tick for 7.5 hours and refused at the
+// claim every time (`--worktree=../wt-2824 ALREADY EXISTS`) -- 211 `UNDELIVERED` lines, and `product-manager` was never
+// woken, because `ready-queue-empty` fires only on an EMPTY pool and the pool held that one row. A refusal that only logs
+// is read by nobody. THE GATE CANNOT SEE THE SPAWNER'S REFUSAL (a derived cause is not in the ledger and `wake.ts` prints
+// it to stderr), so it asks the claim's own question itself and keeps its own streak: not a new "everyone is idle" probe, which
+// would have fired on a legitimately empty org too.
+
 /**
- * #3475: why B4 would refuse this row RIGHT NOW because of a row somebody has ALREADY CLAIMED, or `null`. A claimed row holds its Region's
- * files from its claim, and has no open pull request until its first push, so `blockedOnOpenPr` cannot see it -- #3414 was offered and
- * claimed over three files #3423 had held for 27 minutes. The reason names the holder, and it clears when that row closes or is released:
- * the shelving is derived each tick from the `openRows` the gate already read, and writes nothing.
- *
- * FAILS THE WAY THE PULL-REQUEST HALF DOES: no `openRows` read, or a row with no Region section, is "cannot ask" and shelves nothing,
- * and the claim still asks (and refuses on a failed read). `claimed` is {@link claimedRegionsOf}'s output, computed once per call.
+ * N, THE TICKS A REFUSAL MUST REPEAT BEFORE IT IS REPORTED: 15, which is about 30 minutes at the tick's 2-minute cadence (the
+ * 211 lines over 7.5 hours above are ~28 a tick-hour). Long enough that the ordinary transient -- a claim that has just
+ * been declined and whose tree is on its way out, a release whose kept tree is about to be adopted -- clears first; short
+ * enough that a stuck row costs half an hour rather than the 7.5 it did.
  */
-export function blockedOnClaimedRow(row: any, claimed: { number: number; files: string[]; }[], options: { rootFiles?: Set<string>; blockersOf?: (row: number) => number[] | null; openPrs?: { closes?: number[]; }[]; }): string | null {
-  if (claimed.length === 0) return null;
-  const mine = declaredRegionFiles(String(row?.body ?? ""), options);
-  if (mine === null) return null;
-  return claimedRegionOverlapReason(mine, claimed, { rowNumber: Number(row?.number), blockersOf: options.blockersOf, openPrs: options.openPrs });
+export const UNCLAIMABLE_AFTER_TICKS = 15;
+
+/** The streak memory, beside `claim-stalls.json` and the wake ledger: `{ "<row>": { reason, ticks } }`. */
+export const CLAIM_REFUSALS_FILE = "claim-refusals.json";
+
+/**
+ * `claimRefusalStreaksNow` over the rows `decide` will OFFER -- the same `partitionUnclaimed` reading, so the streaks advance on
+ * those rows and on no others (a row shelved for B4 or a branch on `origin` is not being refused by the claim, it is not offered).
+ */
+export function offeredRefusalStreaks(rows: Parameters<typeof partitionUnclaimed>[0], prFiles: Parameters<typeof partitionUnclaimed>[1], options: Parameters<typeof partitionUnclaimed>[2]) {
+  return claimRefusalStreaksNow(partitionUnclaimed(rows, prFiles, options).offerable);
 }
 
 /**
- * #2493: what blocks a row, answered from the open rows the gate has ALREADY READ -- `blockedBy` rides
- * `readOpenRows`'s call -- so the exclusion costs the gate nothing. `null` for a row not among them (closed, or
- * beyond the read's limit), which the rule reads as "not excluded".
+ * THE WHOLE OF THIS CAUSE'S MEMORY FOR ONE TICK: read each offered row's refusal, advance the streaks on disk, and return them.
+ * NEVER THROWS, and says so on stderr: a broken detector must not stop the orders behind it, and it returns NO streaks rather
+ * than stale ones, so nothing is reported on a tick that could not be read.
+ * @param offerable the rows `partitionUnclaimed` judged offerable this tick
+ * @param [host] every one a seam
  */
-export function blockersFromRows(openRows: any[] | null | undefined): (row: number) => number[] | null {
-  const byNumber = new Map((openRows ?? []).map((r) => [Number(r?.number), r]));
-  return (number) => {
-    const found = byNumber.get(number);
-    return found ? (found.blockedBy?.nodes ?? []).map((n: any) => Number(n.number)) : null;
-  };
-}
-
-/**
- * PURE. `readRowBranches`'s flat listing, indexed by row number.
- *
- * An ABSENT or `null` listing yields an EMPTY index, and every caller then behaves exactly as it did
- * before #2031 -- that is the degradation `readRowBranches`'s `null` is for, expressed once here rather
- * than as a branch at each of the two call sites.
- */
-function branchIndex(rowBranches: { branch: string; head: string; row: number; }[] | null | undefined): Map<number, { branch: string; head: string; }[]> {
-  const byRow: Map<number, { branch: string; head: string; }[]> = new Map();
-  for (const found of rowBranches ?? []) {
-    const list = byRow.get(found.row) ?? [];
-    list.push({ branch: found.branch, head: found.head });
-    byRow.set(found.row, list);
+export function claimRefusalStreaksNow(offerable: any[], { stateDir = REVIEWER_STATE_DIR, worktreesDir = dirname(REPO_CHECKOUT),
+  log = (line) => process.stderr.write(line), ...seams }: {
+        stateDir?: string; worktreesDir?: string; log?: (line: string) => void; exists?: (path: string) => boolean;
+        owner?: typeof worktreeOwner;
+    } = {}): Record<string, { reason: string; ticks: number; }> {
+  try {
+    const path = `${stateDir}/${CLAIM_REFUSALS_FILE}`;
+    const before = readJsonObject(path);
+    const kept = readJsonObject(`${stateDir}/${KEPT_CLAIMS_FILE}`);
+    const readings: Record<string, string | null> = {};
+    for (const row of offerable) readings[subjectRef(row.repoKey, row.number)] = claimRefusalOf(row, { worktreesDir, kept, ...seams });
+    const after = nextRefusalStreaks(before, readings);
+    if (JSON.stringify(after) !== JSON.stringify(before)) writeJsonObject(path, after);
+    return after;
+  } catch (err: any) {
+    log(`claim-refusals: could not run (${String(err?.message ?? err).split("\n")[0]}) -- no ready-row-unclaimable order this tick.\n`);
+    return {};
   }
-  return byRow;
 }
 
 /**
- * PURE. What the tick log says about a row whose branches `origin` already holds.
+ * The refusal the claim would give this row for a reason that does NOT depend on who claims: its target worktree already
+ * exists. The words are `row-claim.ts`'s `worktreeTargetReason`, which this file cannot import (`row-claim` imports
+ * `wake`, which imports this), so a test pins the two to the same text. WHAT IT DOES NOT PREDICT: the exact-branch and
+ * origin-branch refusals (the second is `rowBranchOrders`' already) -- a row refused for one of those is not reported
+ * here, and says so by being offered without ever being reported.
  *
- * IT STATES THE BRANCH AND ITS SHA AND CONCLUDES NOTHING, which is #2031's own "what this will NOT fix":
- * a branch on `origin` for a `ready` row means only that a branch exists. Whether it is finished work
- * awaiting a pull request, or abandoned work, is a reading of the branch -- so this must not assert the
- * row is done, and the wording is the guard against a reader inferring it from a cause that fired.
+ * A TREE A RELEASE KEPT FOR THIS ROW IS NOT A REFUSAL: the spawner adopts it (`--adopt`, #2470), so the claim lands.
  */
-function branchesText(pushed: { branch: string; head: string; }[]): string {
-  const named = pushed.map(({ branch, head }) => `\`${branch}\` at ${head.slice(0, 12)}`).join("; ");
-  return `origin already holds ${pushed.length === 1 ? "a branch" : `${pushed.length} branches`} carrying `
-    + `this row's number: ${named}. That is NOT a claim that the work is finished -- only that it EXISTS `
-    + "and nothing on the board says so";
+export function claimRefusalOf(row: { number: number; repoKey?: string; }, { worktreesDir, kept = {}, exists = existsSync, owner = worktreeOwner }: {
+        worktreesDir: string; kept?: Record<string, { worktree?: string; }>; exists?: (path: string) => boolean;
+        owner?: typeof worktreeOwner;
+    }): string | null {
+  const keptTree = kept[String(row.number)]?.worktree;
+  if (keptTree !== undefined && exists(keptTree)) return null;
+  // agent-org#819: a KEYED row is claimed into `wt-<key>-<n>` (`claimNames`, `row-claim.ts`), which this file cannot import; a test pins the two.
+  const tree = `wt-${row.repoKey ? `${row.repoKey}-` : ""}${row.number}`;
+  const path = join(worktreesDir, tree);
+  if (!exists(path)) return null;
+  const who = owner(path);
+  return `--worktree=../${tree} ALREADY EXISTS, ${who ? `stamped by \`${who}\`` : "UNSTAMPED (nobody recorded an owner, which is not the same as free)"}. `
+    + "Refusing before any write: a claim that went on would act inside a tree it did not create.";
 }
 
 /**
- * The template sections this row's body does not state, `[]` when it is complete OR WHEN THE BODY WAS NOT READ.
- * A row with no string `body` is "not asked", never "asked and empty": `readReadyRows` always requests it, so a
- * caller that lacks it (a fixture, a future read) must not shelve the whole queue on an absence.
+ * The streaks after one more tick. KEYED ON THE ROW AND THE REFUSAL TEXT: the same refusal extends the streak, a CHANGED
+ * one starts it again at 1, and a row with no refusal this tick (claimed, withdrawn, or its tree gone) is simply not carried.
+ *
+ * @param readings row -> this tick's refusal, or `null` for none
  */
-function missingFieldsOf(row: any): string[] {
-  return typeof row?.body === "string" ? missingTemplateFields(row.body) : [];
+export function nextRefusalStreaks(before: Record<string, { reason: string; ticks: number; }>, readings: Record<string, string | null>): Record<string, { reason: string; ticks: number; }> {
+  const after: Record<string, { reason: string; ticks: number; }> = {};
+  for (const [row, reason] of Object.entries(readings)) {
+    if (reason === null) continue;
+    after[row] = { reason, ticks: before[row]?.reason === reason ? before[row].ticks + 1 : 1 };
+  }
+  return after;
 }
-
-const templateGapText = (missing: string[]): string => `its body has no ${missing.map((f) => `\`## ${f}\``).join(", ")}`;
 
 /**
  * The unclaimed Ready rows, split into what a session could actually claim right now and what B4 would
@@ -244,118 +305,57 @@ export function partitionUnclaimed(readyRows: any[], prFiles: { number: number; 
 }
 
 /**
- * #4524: B4's verdict for one row, and for a CHAIRMAN row the holders it walked past. The chairman's amendment of 2026-10-09 ("trumps everything else ... I don't want
- * to wait"): an overlap with a holder that is not itself a chairman row does not shelve the row; the holder rebases onto it, and the merge queue already serialises the
- * merges. TWO CHAIRMAN ROWS STILL EXCLUDE EACH OTHER -- the same file edited by two sessions at once is a conflict whichever of them is the chairman's. A holder is a
- * chairman row's own when it is a claimed chairman row, or a pull request declaring `Closes` on one.
- * @param {any} row @param {{ prFiles: Parameters<typeof partitionUnclaimed>[1], claimed: { number: number, files: string[] }[], options: Parameters<typeof blockedOnClaimedRow>[2] }} ask
- * @returns {{ reason: string | null, yielded: Yielding["holders"] }}
+ * #2493: what blocks a row, answered from the open rows the gate has ALREADY READ -- `blockedBy` rides
+ * `readOpenRows`'s call -- so the exclusion costs the gate nothing. `null` for a row not among them (closed, or
+ * beyond the read's limit), which the rule reads as "not excluded".
  */
-function overlapVerdict(row: any, { prFiles, claimed, options }: { prFiles: Parameters<typeof partitionUnclaimed>[1]; claimed: { number: number; files: string[]; }[]; options: Parameters<typeof blockedOnClaimedRow>[2] & { chairmanRows?: ReadonlySet<number>; }; }): { reason: string | null; yielded: Yielding["holders"]; } {
-  const refusal = (prs: typeof prFiles, rows: typeof claimed) => blockedOnOpenPr(row, prs, options) ?? blockedOnClaimedRow(row, rows, { ...options, openPrs: prs });
-  const full = refusal(prFiles, claimed);
-  if (full === null || !isChairmanRow(row, options.chairmanRows)) return { reason: full, yielded: [] };
-  const holdsChairmanRow = (n: number) => options.chairmanRows?.has(n) === true;
-  const remaining = refusal(prFiles.filter((pr) => (pr.closes ?? []).some(holdsChairmanRow)), claimed.filter((holder) => holdsChairmanRow(holder.number)));
-  if (remaining !== null) return { reason: remaining, yielded: [] };
-  return { reason: null, yielded: [
-    ...claimed.filter((holder) => refusal([], [holder]) !== null).map((holder) => ({ kind: "row" as const, number: holder.number })),
-    ...prFiles.filter((pr) => refusal([pr], []) !== null).map((pr) => ({ kind: "pr" as const, number: pr.number })),
-  ] };
+export function blockersFromRows(openRows: any[] | null | undefined): (row: number) => number[] | null {
+  const byNumber = new Map((openRows ?? []).map((r) => [Number(r?.number), r]));
+  return (number) => {
+    const found = byNumber.get(number);
+    return found ? (found.blockedBy?.nodes ?? []).map((n: any) => Number(n.number)) : null;
+  };
 }
 
-// --- #2845: A READY ROW THE CLAIM REFUSES, TICK AFTER TICK -------------------------------------------------------------------
-//
-// MEASURED 2026-10-01 from `a11ign-work-tick.service`'s journal: #2824 was offered every tick for 7.5 hours and refused at the
-// claim every time (`--worktree=../wt-2824 ALREADY EXISTS`) -- 211 `UNDELIVERED` lines, and `product-manager` was never
-// woken, because `ready-queue-empty` fires only on an EMPTY pool and the pool held that one row. A refusal that only logs
-// is read by nobody. THE GATE CANNOT SEE THE SPAWNER'S REFUSAL (a derived cause is not in the ledger and `wake.ts` prints
-// it to stderr), so it asks the claim's own question itself and keeps its own streak: not a new "everyone is idle" probe, which
-// would have fired on a legitimately empty org too.
-
 /**
- * N, THE TICKS A REFUSAL MUST REPEAT BEFORE IT IS REPORTED: 15, which is about 30 minutes at the tick's 2-minute cadence (the
- * 211 lines over 7.5 hours above are ~28 a tick-hour). Long enough that the ordinary transient -- a claim that has just
- * been declined and whose tree is on its way out, a release whose kept tree is about to be adopted -- clears first; short
- * enough that a stuck row costs half an hour rather than the 7.5 it did.
- */
-export const UNCLAIMABLE_AFTER_TICKS = 15;
-
-/** The streak memory, beside `claim-stalls.json` and the wake ledger: `{ "<row>": { reason, ticks } }`. */
-export const CLAIM_REFUSALS_FILE = "claim-refusals.json";
-
-/**
- * The refusal the claim would give this row for a reason that does NOT depend on who claims: its target worktree already
- * exists. The words are `row-claim.ts`'s `worktreeTargetReason`, which this file cannot import (`row-claim` imports
- * `wake`, which imports this), so a test pins the two to the same text. WHAT IT DOES NOT PREDICT: the exact-branch and
- * origin-branch refusals (the second is `rowBranchOrders`' already) -- a row refused for one of those is not reported
- * here, and says so by being offered without ever being reported.
+ * PURE. `readRowBranches`'s flat listing, indexed by row number.
  *
- * A TREE A RELEASE KEPT FOR THIS ROW IS NOT A REFUSAL: the spawner adopts it (`--adopt`, #2470), so the claim lands.
+ * An ABSENT or `null` listing yields an EMPTY index, and every caller then behaves exactly as it did
+ * before #2031 -- that is the degradation `readRowBranches`'s `null` is for, expressed once here rather
+ * than as a branch at each of the two call sites.
  */
-export function claimRefusalOf(row: { number: number; repoKey?: string; }, { worktreesDir, kept = {}, exists = existsSync, owner = worktreeOwner }: {
-        worktreesDir: string; kept?: Record<string, { worktree?: string; }>; exists?: (path: string) => boolean;
-        owner?: typeof worktreeOwner;
-    }): string | null {
-  const keptTree = kept[String(row.number)]?.worktree;
-  if (keptTree !== undefined && exists(keptTree)) return null;
-  // agent-org#819: a KEYED row is claimed into `wt-<key>-<n>` (`claimNames`, `row-claim.ts`), which this file cannot import; a test pins the two.
-  const tree = `wt-${row.repoKey ? `${row.repoKey}-` : ""}${row.number}`;
-  const path = join(worktreesDir, tree);
-  if (!exists(path)) return null;
-  const who = owner(path);
-  return `--worktree=../${tree} ALREADY EXISTS, ${who ? `stamped by \`${who}\`` : "UNSTAMPED (nobody recorded an owner, which is not the same as free)"}. `
-    + "Refusing before any write: a claim that went on would act inside a tree it did not create.";
+function branchIndex(rowBranches: { branch: string; head: string; row: number; }[] | null | undefined): Map<number, { branch: string; head: string; }[]> {
+  const byRow: Map<number, { branch: string; head: string; }[]> = new Map();
+  for (const found of rowBranches ?? []) {
+    const list = byRow.get(found.row) ?? [];
+    list.push({ branch: found.branch, head: found.head });
+    byRow.set(found.row, list);
+  }
+  return byRow;
 }
 
 /**
- * The streaks after one more tick. KEYED ON THE ROW AND THE REFUSAL TEXT: the same refusal extends the streak, a CHANGED
- * one starts it again at 1, and a row with no refusal this tick (claimed, withdrawn, or its tree gone) is simply not carried.
+ * PURE. What the tick log says about a row whose branches `origin` already holds.
  *
- * @param readings row -> this tick's refusal, or `null` for none
+ * IT STATES THE BRANCH AND ITS SHA AND CONCLUDES NOTHING, which is #2031's own "what this will NOT fix":
+ * a branch on `origin` for a `ready` row means only that a branch exists. Whether it is finished work
+ * awaiting a pull request, or abandoned work, is a reading of the branch -- so this must not assert the
+ * row is done, and the wording is the guard against a reader inferring it from a cause that fired.
  */
-export function nextRefusalStreaks(before: Record<string, { reason: string; ticks: number; }>, readings: Record<string, string | null>): Record<string, { reason: string; ticks: number; }> {
-  const after: Record<string, { reason: string; ticks: number; }> = {};
-  for (const [row, reason] of Object.entries(readings)) {
-    if (reason === null) continue;
-    after[row] = { reason, ticks: before[row]?.reason === reason ? before[row].ticks + 1 : 1 };
-  }
-  return after;
+function branchesText(pushed: { branch: string; head: string; }[]): string {
+  const named = pushed.map(({ branch, head }) => `\`${branch}\` at ${head.slice(0, 12)}`).join("; ");
+  return `origin already holds ${pushed.length === 1 ? "a branch" : `${pushed.length} branches`} carrying `
+    + `this row's number: ${named}. That is NOT a claim that the work is finished -- only that it EXISTS `
+    + "and nothing on the board says so";
 }
 
 /**
- * THE WHOLE OF THIS CAUSE'S MEMORY FOR ONE TICK: read each offered row's refusal, advance the streaks on disk, and return them.
- * NEVER THROWS, and says so on stderr: a broken detector must not stop the orders behind it, and it returns NO streaks rather
- * than stale ones, so nothing is reported on a tick that could not be read.
- * @param offerable the rows `partitionUnclaimed` judged offerable this tick
- * @param [host] every one a seam
+ * The template sections this row's body does not state, `[]` when it is complete OR WHEN THE BODY WAS NOT READ.
+ * A row with no string `body` is "not asked", never "asked and empty": `readReadyRows` always requests it, so a
+ * caller that lacks it (a fixture, a future read) must not shelve the whole queue on an absence.
  */
-export function claimRefusalStreaksNow(offerable: any[], { stateDir = REVIEWER_STATE_DIR, worktreesDir = dirname(REPO_CHECKOUT),
-  log = (line) => process.stderr.write(line), ...seams }: {
-        stateDir?: string; worktreesDir?: string; log?: (line: string) => void; exists?: (path: string) => boolean;
-        owner?: typeof worktreeOwner;
-    } = {}): Record<string, { reason: string; ticks: number; }> {
-  try {
-    const path = `${stateDir}/${CLAIM_REFUSALS_FILE}`;
-    const before = readJsonObject(path);
-    const kept = readJsonObject(`${stateDir}/${KEPT_CLAIMS_FILE}`);
-    const readings: Record<string, string | null> = {};
-    for (const row of offerable) readings[subjectRef(row.repoKey, row.number)] = claimRefusalOf(row, { worktreesDir, kept, ...seams });
-    const after = nextRefusalStreaks(before, readings);
-    if (JSON.stringify(after) !== JSON.stringify(before)) writeJsonObject(path, after);
-    return after;
-  } catch (err: any) {
-    log(`claim-refusals: could not run (${String(err?.message ?? err).split("\n")[0]}) -- no ready-row-unclaimable order this tick.\n`);
-    return {};
-  }
-}
-
-/**
- * `claimRefusalStreaksNow` over the rows `decide` will OFFER -- the same `partitionUnclaimed` reading, so the streaks advance on
- * those rows and on no others (a row shelved for B4 or a branch on `origin` is not being refused by the claim, it is not offered).
- */
-export function offeredRefusalStreaks(rows: Parameters<typeof partitionUnclaimed>[0], prFiles: Parameters<typeof partitionUnclaimed>[1], options: Parameters<typeof partitionUnclaimed>[2]) {
-  return claimRefusalStreaksNow(partitionUnclaimed(rows, prFiles, options).offerable);
+function missingFieldsOf(row: any): string[] {
+  return typeof row?.body === "string" ? missingTemplateFields(row.body) : [];
 }
 
 /**
@@ -571,27 +571,6 @@ export function incompleteRowOrders(readyRows: any[]): {
 }
 
 /**
- * The open pull requests that declare a `Closes` number and that GitHub resolved NOTHING for -- but only while that is
- * REPO-WIDE, by `isRepoWideResolutionFault`'s own three-sibling rule (#2823). `[]` when the condition does not hold,
- * and a PR whose `closingIssuesReferences` was not read (a fixture, a refused field) is neither declared-and-unresolved
- * nor a sibling: an absent field is "not asked", never "resolved nothing".
- */
-export function closesUnresolvedPrs(prs: any[] | null): any[] {
-  const candidates = (prs ?? [])
-    .filter((pr) => Array.isArray(pr.closingIssuesReferences) && typeof pr.body === "string")
-    .map((pr) => ({ pr, declaration: extractClosesDeclaration(pr.body) }))
-    .flatMap(({ pr, declaration }) => declaration.kind === "closes" && declaration.numbers.length > 0
-      ? [{ pr, declared: declaration.numbers,
-        resolved: pr.closingIssuesReferences.map((issue: { number: number; }) => Number(issue.number)) }]
-      : []);
-  const newestFirst = [...candidates].sort((a, b) => Number(b.pr.number) - Number(a.pr.number));
-  const asLookup = newestFirst.map(({ pr, resolved }) => ({ number: Number(pr.number), body: pr.body, resolved }));
-  const held = newestFirst.filter(({ pr, declared, resolved }) =>
-    isRepoWideResolutionFault({ declared, resolved }, recentClosesSiblings(asLookup, Number(pr.number))));
-  return held.map(({ pr }) => pr).sort((a, b) => Number(a.number) - Number(b.number));
-}
-
-/**
  * ONE order, to `product-manager`, while GitHub resolves no closing reference for the open pull requests that declare one
  * (#2823). `closes-mismatch-check.ts` used to print "Tell `product-manager`" into a CI log for this and nothing reads a
  * CI log for an instruction: all 8 open PRs failed `gate` for ~2h on 2026-09-30 before the chairman noticed idle agents.
@@ -626,4 +605,25 @@ export function closesUnresolvedOrders(prs: any[] | null, now: number = Date.now
       + "resolves.",
     causeKey: `product-manager/closes-unresolved-repo-wide/${discriminator}`,
   }];
+}
+
+/**
+ * The open pull requests that declare a `Closes` number and that GitHub resolved NOTHING for -- but only while that is
+ * REPO-WIDE, by `isRepoWideResolutionFault`'s own three-sibling rule (#2823). `[]` when the condition does not hold,
+ * and a PR whose `closingIssuesReferences` was not read (a fixture, a refused field) is neither declared-and-unresolved
+ * nor a sibling: an absent field is "not asked", never "resolved nothing".
+ */
+export function closesUnresolvedPrs(prs: any[] | null): any[] {
+  const candidates = (prs ?? [])
+    .filter((pr) => Array.isArray(pr.closingIssuesReferences) && typeof pr.body === "string")
+    .map((pr) => ({ pr, declaration: extractClosesDeclaration(pr.body) }))
+    .flatMap(({ pr, declaration }) => declaration.kind === "closes" && declaration.numbers.length > 0
+      ? [{ pr, declared: declaration.numbers,
+        resolved: pr.closingIssuesReferences.map((issue: { number: number; }) => Number(issue.number)) }]
+      : []);
+  const newestFirst = [...candidates].sort((a, b) => Number(b.pr.number) - Number(a.pr.number));
+  const asLookup = newestFirst.map(({ pr, resolved }) => ({ number: Number(pr.number), body: pr.body, resolved }));
+  const held = newestFirst.filter(({ pr, declared, resolved }) =>
+    isRepoWideResolutionFault({ declared, resolved }, recentClosesSiblings(asLookup, Number(pr.number))));
+  return held.map(({ pr }) => pr).sort((a, b) => Number(a.number) - Number(b.number));
 }

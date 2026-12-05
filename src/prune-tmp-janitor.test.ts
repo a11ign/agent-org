@@ -95,17 +95,17 @@ function emptyProc(): string {
 
 const UNIX_TABLE_HEADER = "Num       RefCount Protocol Flags    Type St Inode Path\n";
 
-/** A fake `/proc` with one process directory, `4242`, and nothing in it. */
-function procWithProcess(): string {
-  const proc = emptyProc();
-  mkdirSync(join(proc, "4242"));
-  return proc;
-}
-
 /** A fake `/proc` in which one process names `held` in its argv, which is what `heldEntries` reads. */
 function procHolding(held: string): string {
   const proc = procWithProcess();
   writeFileSync(join(proc, "4242", "cmdline"), `node\0${held}\0`);
+  return proc;
+}
+
+/** A fake `/proc` with one process directory, `4242`, and nothing in it. */
+function procWithProcess(): string {
+  const proc = emptyProc();
+  mkdirSync(join(proc, "4242"));
   return proc;
 }
 
@@ -121,7 +121,7 @@ function fixture(root: string, name: string, { hoursOld = 5, files = 0 }: { hour
 
 const names = (dir: string): string[] => readdirSync(dir).sort();
 
-// --- THE THIRD FAMILY -----------------------------------------------------------------------------------------------------------------
+// --- THE THIRD FAMILY
 
 test("#3849: a directory carrying a fixture prefix is the `fixture` family, and a near miss is not", () => {
   assert.deepEqual(familyOf("verify-stamp-test-Ab12Cd"), { family: "fixture", prefix: "verify-stamp-test-" });
@@ -245,7 +245,7 @@ test("#3849: a symlink INSIDE a fixture is unlinked and never followed", () => {
   assert.equal(readFileSync(join(outside, "keep"), "utf8"), "do not delete", "the tree behind the link is the primary checkout's, in the real case");
 });
 
-// --- THE SHAPE OF A RUN: SMALL, PAUSED, AND FINISHABLE -------------------------------------------------------------------------------------
+// --- THE SHAPE OF A RUN: SMALL, PAUSED, AND FINISHABLE
 
 test("#3849: a /tmp of 3N fixtures needs three runs, each removing N and no more", () => {
   const root = fresh("threeN");
@@ -398,7 +398,7 @@ test("#3849: the CLI over a fixture root, dry by default and removing under --ap
   assert.equal(existsSync(dir), false);
 });
 
-// --- THE AGED FAMILY (A11-348) --------------------------------------------------------------------------------------------------------
+// --- THE AGED FAMILY (A11-348)
 //
 // The board asked a person "/tmp holds 1,738 entries" because the named families (fixtures, review leftovers, scratchpads) were the whole of what
 // the janitor could call dead, and the pile was the workers' own logs, body files and `a11-<n>-*` scratch directories. An entry the agent user owns
@@ -636,7 +636,7 @@ test("A11-348: the report tallies thousands of young aged entries by reason inst
   assert.match(report, /\.\.\.and 15 more \[aged\] -- written less than 24\.0h ago, so a run may still be using it/);
 });
 
-// --- THE UNITS ------------------------------------------------------------------------------------------------------------------------
+// --- THE UNITS
 
 const shipped = (name: string): string => readFileSync(join(SHIPPED, name), "utf8");
 const directives = (text: string): string => text.split("\n").filter((line) => !line.startsWith("#")).join("\n");
@@ -676,7 +676,7 @@ test("#3849: host:install copies the shipped tmpfiles rule verbatim into the use
   assert.equal(existsSync(none), false);
 });
 
-// --- THE USER TMPFILES RULE -----------------------------------------------------------------------------------------------------------
+// --- THE USER TMPFILES RULE
 
 const haveTmpfiles = spawnSync("systemd-tmpfiles", ["--version"], { encoding: "utf8" }).status === 0;
 

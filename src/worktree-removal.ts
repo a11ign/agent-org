@@ -37,11 +37,6 @@ const NESTED_DEPTH = 3;
 
 export type RemovalRecord = { path: string, caller: string, reason: string, event: "removing" | "removed" | "refused" | "failed", branch?: string | null, owner?: string | null, detail?: string };
 
-/** @param {NodeJS.ProcessEnv} [env] @returns {string} */
-export function removalLogPath(env: NodeJS.ProcessEnv = process.env): string {
-  return env[REMOVAL_LOG_ENV] ?? DEFAULT_LOG;
-}
-
 /**
  * APPEND one line saying who asked for a removal, and what the tree's own owner file read at that moment.
  * THROWS when the line cannot be written: the caller refuses the removal, because a delete nobody can see in
@@ -58,6 +53,11 @@ export function recordRemoval(record: RemovalRecord, { env = process.env, now = 
   append(file, `${JSON.stringify(line)}\n`);
 }
 
+/** @param {NodeJS.ProcessEnv} [env] @returns {string} */
+export function removalLogPath(env: NodeJS.ProcessEnv = process.env): string {
+  return env[REMOVAL_LOG_ENV] ?? DEFAULT_LOG;
+}
+
 /**
  * The owner file's content, or `null` when it is gone. A failed read must not stop the LOG: the line is most
  * valuable exactly when the tree is already in an odd state.
@@ -69,17 +69,6 @@ function safeOwner(path: string, owner: typeof worktreeOwner): string | null {
   } catch {
     return null;
   }
-}
-
-/**
- * The rows a tree could belong to, read off its name and its branch: `agent/<slug>-<n>`, the older
- * `agent/<n>-<slug>`, and the directory `wt-<n>`. More than one is possible and any claimed one refuses.
- * @param {{ path: string, branch?: string | null }} tree @returns {number[]}
- */
-export function rowCandidates({ path, branch }: { path: string; branch?: string | null; }): number[] {
-  const name = (branch ?? "").replace(/^refs\/heads\//, "");
-  const found = [/-(\d+)$/.exec(name)?.[1], /^agent\/(\d+)-/.exec(name)?.[1], ROW_FROM_DIRECTORY.exec(basename(path))?.[1]];
-  return [...new Set(found.filter((n) => n !== undefined).map(Number))];
 }
 
 /** One `gh` argument list in, its text out, throwing as the command fails: the removers' reads go through one of these. */
@@ -98,32 +87,6 @@ export const defaultGh: Gh = (args) => {
     throw new Error(`gh ${args.slice(0, 3).join(" ")} exited ${failed.status}: ${(failed.stderr ?? "").trim()}`);
   }
 };
-
-/**
- * The repository a tree's row lives in (#1216). A `wt-<key>-<n>` directory is row `<n>` of the tracker `<key>`; a `wt-<n>` directory,
- * or one that names no row this way, is the first tracker's (key `""`). A key no tracker declares is `undetermined`: the number
- * alone names a different row in every repository that has one, so reading the primary's would answer for the wrong row.
- * @param {{ path: string }} tree @param {readonly Tracker[]} trackers @returns {{ repo: string } | { undetermined: string }}
- */
-export function treeRepo(tree: { path: string; }, trackers: readonly Tracker[]): { repo: string; } | { undetermined: string; } {
-  const key = KEYED_DIRECTORY.exec(basename(tree.path))?.[1];
-  const tracker = trackers.find((t) => t.key === (key ?? ""));
-  if (tracker !== undefined) return { repo: tracker.repo };
-  return { undetermined: `${tree.path} names tracker \`${key}\`, which no tracker declares, so its row's repository could not be determined` };
-}
-
-/**
- * The `session:` claims on one row: `[]` when it is open and unclaimed or closed, else the sessions. Throws when the row
- * cannot be read -- the caller turns that into a refusal, never into "unclaimed".
- * @param {number} row @param {string} repo @param {Gh} gh @returns {string[]}
- */
-function sessionsHolding(row: number, repo: string, gh: Gh): string[] {
-  const read = rows().rowStateAndLabelsOf({ repo, number: row, run: gh });
-  if (read.state === "CLOSED") return [];
-  return read.labels
-    .filter((name: string) => name.startsWith(SESSION_PREFIX))
-    .map((name: string) => name.slice(SESSION_PREFIX.length));
-}
 
 /**
  * #2782 DONE-WHEN 3: is this tree's row still CLAIMED? Refuses when any row it could belong to is open and carries a
@@ -155,6 +118,43 @@ export function claimRefusal(tree: { path: string; branch?: string | null; }, { 
     }
   }
   return { refused: false };
+}
+
+/**
+ * The `session:` claims on one row: `[]` when it is open and unclaimed or closed, else the sessions. Throws when the row
+ * cannot be read -- the caller turns that into a refusal, never into "unclaimed".
+ * @param {number} row @param {string} repo @param {Gh} gh @returns {string[]}
+ */
+function sessionsHolding(row: number, repo: string, gh: Gh): string[] {
+  const read = rows().rowStateAndLabelsOf({ repo, number: row, run: gh });
+  if (read.state === "CLOSED") return [];
+  return read.labels
+    .filter((name: string) => name.startsWith(SESSION_PREFIX))
+    .map((name: string) => name.slice(SESSION_PREFIX.length));
+}
+
+/**
+ * The repository a tree's row lives in (#1216). A `wt-<key>-<n>` directory is row `<n>` of the tracker `<key>`; a `wt-<n>` directory,
+ * or one that names no row this way, is the first tracker's (key `""`). A key no tracker declares is `undetermined`: the number
+ * alone names a different row in every repository that has one, so reading the primary's would answer for the wrong row.
+ * @param {{ path: string }} tree @param {readonly Tracker[]} trackers @returns {{ repo: string } | { undetermined: string }}
+ */
+export function treeRepo(tree: { path: string; }, trackers: readonly Tracker[]): { repo: string; } | { undetermined: string; } {
+  const key = KEYED_DIRECTORY.exec(basename(tree.path))?.[1];
+  const tracker = trackers.find((t) => t.key === (key ?? ""));
+  if (tracker !== undefined) return { repo: tracker.repo };
+  return { undetermined: `${tree.path} names tracker \`${key}\`, which no tracker declares, so its row's repository could not be determined` };
+}
+
+/**
+ * The rows a tree could belong to, read off its name and its branch: `agent/<slug>-<n>`, the older
+ * `agent/<n>-<slug>`, and the directory `wt-<n>`. More than one is possible and any claimed one refuses.
+ * @param {{ path: string, branch?: string | null }} tree @returns {number[]}
+ */
+export function rowCandidates({ path, branch }: { path: string; branch?: string | null; }): number[] {
+  const name = (branch ?? "").replace(/^refs\/heads\//, "");
+  const found = [/-(\d+)$/.exec(name)?.[1], /^agent\/(\d+)-/.exec(name)?.[1], ROW_FROM_DIRECTORY.exec(basename(path))?.[1]];
+  return [...new Set(found.filter((n) => n !== undefined).map(Number))];
 }
 
 /**

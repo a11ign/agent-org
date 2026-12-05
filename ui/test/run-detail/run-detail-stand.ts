@@ -91,19 +91,6 @@ const LOG_OF: Readonly<Partial<Record<State, (run: RunFields) => readonly RunEve
   cancelled: (run) => [STARTED(run), FINISHED(run, "stopped")],
 };
 
-/** The log of the run each board opens, under its ticket's key, or none for a board whose run has none. */
-export function runLogOf(state: State): Readonly<Record<string, readonly RunEvent[]>> | undefined {
-  const { key, runs } = RUNS_OF[state];
-  const run = runs.find((candidate) => (candidate.ticket as { key: string }).key === key);
-  const log = run === undefined ? undefined : LOG_OF[state]?.(run);
-  return log === undefined ? undefined : { [key]: log };
-}
-
-/** The queue the page reads: `runs` on it, ten workers, started, and the pool's review line of the Ready to merge run's pull request. The instance runs v0.286.1. `runLog` is what the board recorded of the runs. */
-export function queueOf(runs: readonly RunFields[], runLog?: Readonly<Record<string, readonly RunEvent[]>>): QueueView {
-  return { entries: runs as unknown as ViewEntry[], max: 10, paused: false, pulls: { [LAB_PULL.url]: "approved at 1f6009d" }, update: { note: null, version: "v0.286.1" }, writers: [], held: null, claimWarning: null, ...(runLog === undefined ? {} : { runLog }) } as unknown as QueueView;
-}
-
 /** The terminal the stand's machine names when a check asks for one. */
 export const TERMINAL = "https://worker.example/{workspace}/{pane}";
 
@@ -114,6 +101,19 @@ export function detailStand(state: State, { runs, terminal = null, post, queueFa
     ...(state === "loading" ? { holdInstance: true } : {}),
     instances: { personal: { config: queueingConfig({ terminal } as never), queue: queueOf(runs ?? RUNS_OF[state].runs, runs === undefined ? runLogOf(state) : undefined), ...(post === undefined ? {} : { post }), ...(queueFails === undefined ? {} : { queueFails }) } },
   };
+}
+
+/** The queue the page reads: `runs` on it, ten workers, started, and the pool's review line of the Ready to merge run's pull request. The instance runs v0.286.1. `runLog` is what the board recorded of the runs. */
+export function queueOf(runs: readonly RunFields[], runLog?: Readonly<Record<string, readonly RunEvent[]>>): QueueView {
+  return { entries: runs as unknown as ViewEntry[], max: 10, paused: false, pulls: { [LAB_PULL.url]: "approved at 1f6009d" }, update: { note: null, version: "v0.286.1" }, writers: [], held: null, claimWarning: null, ...(runLog === undefined ? {} : { runLog }) } as unknown as QueueView;
+}
+
+/** The log of the run each board opens, under its ticket's key, or none for a board whose run has none. */
+export function runLogOf(state: State): Readonly<Record<string, readonly RunEvent[]>> | undefined {
+  const { key, runs } = RUNS_OF[state];
+  const run = runs.find((candidate) => (candidate.ticket as { key: string }).key === key);
+  const log = run === undefined ? undefined : LOG_OF[state]?.(run);
+  return log === undefined ? undefined : { [key]: log };
 }
 
 /** The address a board is opened at. */

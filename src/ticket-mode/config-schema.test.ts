@@ -116,6 +116,28 @@ const isIndex = (name: string) => /^\d+$/.test(name);
 /** Names every object has, or every array has, which a reader touches for its own reasons and no key of the file is. */
 const NOT_A_KEY = new Set([...Object.getOwnPropertyNames(Object.prototype), ...Object.getOwnPropertyNames(Array.prototype), "length"]);
 
+/** The keys one file's readers read, in the notation the schema uses. */
+/** A tracker block that names GitHub Issues (A11-447), whose settings only its plugin reads. */
+const GITHUB_ISSUES_TRACKER = { provider: "github-issues", repo: "acme/tracker", prefix: "GH", token: { path: "/home/a/.config/github-issues.token" } };
+
+function hostReads(): Set<string> {
+  const reads = new Set<string>();
+  const text = JSON.stringify(HOST);
+  const quiet = { path: "/host.json", log: () => {} };
+  readsOf(reads, () => parseHostConfig(text, "host.json"));
+  // The ticket block's reader takes the parsed object, so it is recorded here rather than through `JSON.parse`.
+  parseTicketSettings(recording(HOST, "", reads) as typeof HOST, "/home/a");
+  // The tracker's key is the Linear plugin's to read (A11-159): core hands the block's value over, and the plugin's own reader is what asks it for `keychain` and `path`.
+  keySource(recording(HOST.tickets.providers.tracker.key, "tickets.providers.tracker.key", reads));
+  // A11-447: the GitHub Issues tracker's own settings are its plugin's to read, from a block that names it.
+  issuesSettings(recording(GITHUB_ISSUES_TRACKER, "tickets.providers.tracker", reads) as typeof GITHUB_ISSUES_TRACKER);
+  readsOf(reads, () => haikuBriefEnabled({ ...quiet, read: () => text }));
+  readsOf(reads, () => ceoOneShotEnabled({ ...quiet, read: () => text }));
+  readsOf(reads, () => orchestratorOneShotEnabled({ ...quiet, read: () => text }));
+  readsOf(reads, () => parseEmergencyPriorityOption(text));
+  return reads;
+}
+
 /**
  * `value`, wrapped so that each key a reader asks of it is recorded under its path: `tickets.deny[].pattern`, `clones.nbl-ui-netbox`. A key the
  * object does not hold is recorded all the same, because the reader asked for it. The reader sees the same value, so nothing is validated differently.
@@ -152,28 +174,6 @@ function readsOf(into: Set<string>, run: () => void, path = ""): void {
   } finally {
     JSON.parse = parse;
   }
-}
-
-/** The keys one file's readers read, in the notation the schema uses. */
-/** A tracker block that names GitHub Issues (A11-447), whose settings only its plugin reads. */
-const GITHUB_ISSUES_TRACKER = { provider: "github-issues", repo: "acme/tracker", prefix: "GH", token: { path: "/home/a/.config/github-issues.token" } };
-
-function hostReads(): Set<string> {
-  const reads = new Set<string>();
-  const text = JSON.stringify(HOST);
-  const quiet = { path: "/host.json", log: () => {} };
-  readsOf(reads, () => parseHostConfig(text, "host.json"));
-  // The ticket block's reader takes the parsed object, so it is recorded here rather than through `JSON.parse`.
-  parseTicketSettings(recording(HOST, "", reads) as typeof HOST, "/home/a");
-  // The tracker's key is the Linear plugin's to read (A11-159): core hands the block's value over, and the plugin's own reader is what asks it for `keychain` and `path`.
-  keySource(recording(HOST.tickets.providers.tracker.key, "tickets.providers.tracker.key", reads));
-  // A11-447: the GitHub Issues tracker's own settings are its plugin's to read, from a block that names it.
-  issuesSettings(recording(GITHUB_ISSUES_TRACKER, "tickets.providers.tracker", reads) as typeof GITHUB_ISSUES_TRACKER);
-  readsOf(reads, () => haikuBriefEnabled({ ...quiet, read: () => text }));
-  readsOf(reads, () => ceoOneShotEnabled({ ...quiet, read: () => text }));
-  readsOf(reads, () => orchestratorOneShotEnabled({ ...quiet, read: () => text }));
-  readsOf(reads, () => parseEmergencyPriorityOption(text));
-  return reads;
 }
 
 function projectReads(): Set<string> {

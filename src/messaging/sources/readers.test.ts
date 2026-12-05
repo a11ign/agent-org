@@ -61,7 +61,7 @@ const commentsPath = (/** @type {number} */ number: number, /** @type {number} *
 
 const DOWN = new Error("HTTP 502: Bad Gateway");
 
-// ---- recordings --------------------------------------------------------------------------------------------------------------------------
+// ---- recordings
 
 const closedPulls = (/** @type {(string | null)[]} */ ...mergedAt: (string | null)[]) => mergedAt.map((merged_at, index) => ({ number: 900 - index, merged_at, updated_at: merged_at ?? "2026-10-01T00:00:00Z" }));
 
@@ -86,13 +86,6 @@ function healthy(more: Partial<{ merged: string | null; trunk: unknown; waiting:
 }
 
 
-/** `fleet-watch`'s mirror of control's hourly record: `{ readAt, record }`. `differences` is a list of [box, field, has, wants]. */
-function mirrorOf(differences: [string, string, string | null, string][], record: Record<string, unknown> = {}, readAt: number = NOW - 5 * MINUTE) {
-  return { readAt, record: { checkedAt: iso(NOW - 10 * MINUTE), firstSeenAt: differences.length === 0 ? null : iso(NOW - 3 * 60 * MINUTE), expected: { Windows: "26300.9711" }, unreadable: null,
-    reachable: 14, total: 15, unreachable: ["a11y-worker-6"], freeze: null, carryLost: [],
-    differences: differences.map(([box, field, has, wants]) => ({ box, field, has, wants, carried: false })), ...record } };
-}
-
 /** @param {{ github: any, stateDir?: string, unitText?: string | Error, fleetStatePath?: string, completedAt?: number | null }} input  `completedAt` is the tick record's time, `null` for none */
 function readersFor({ github, stateDir = freshDirectory(), unitText, fleetStatePath = join(stateDir, "fleet.json"), fleetDriftPath = join(stateDir, "fleet-drift-mirror.json"), completedAt = NOW - MINUTE }: { github: any; stateDir?: string; unitText?: string | Error; fleetStatePath?: string; fleetDriftPath?: string; completedAt?: number | null; }) {
   const systemctlCalls: string[][] = /** @type {string[][]} */ ([]);
@@ -112,7 +105,14 @@ function readersFor({ github, stateDir = freshDirectory(), unitText, fleetStateP
   return { readers, stateDir, systemctlCalls };
 }
 
-// ---- readLastMerge -----------------------------------------------------------------------------------------------------------------------
+/** `fleet-watch`'s mirror of control's hourly record: `{ readAt, record }`. `differences` is a list of [box, field, has, wants]. */
+function mirrorOf(differences: [string, string, string | null, string][], record: Record<string, unknown> = {}, readAt: number = NOW - 5 * MINUTE) {
+  return { readAt, record: { checkedAt: iso(NOW - 10 * MINUTE), firstSeenAt: differences.length === 0 ? null : iso(NOW - 3 * 60 * MINUTE), expected: { Windows: "26300.9711" }, unreadable: null,
+    reachable: 14, total: 15, unreachable: ["a11y-worker-6"], freeze: null, carryLost: [],
+    differences: differences.map(([box, field, has, wants]) => ({ box, field, has, wants, carried: false })), ...record } };
+}
+
+// ---- readLastMerge
 
 describe("readLastMerge", () => {
   test("is the newest merged_at, ignoring a closed-unmerged pull request that was updated more recently", async () => {
@@ -128,7 +128,7 @@ describe("readLastMerge", () => {
   });
 });
 
-// ---- readWaitingRows -----------------------------------------------------------------------------------------------------------------------
+// ---- readWaitingRows
 
 describe("readWaitingRows (the `ready` placeholder's count)", () => {
   test("a ready row with no hold is waiting; a held, blocked or answer-awaiting row and a pull request are not", async () => {
@@ -144,7 +144,7 @@ describe("readWaitingRows (the `ready` placeholder's count)", () => {
   });
 });
 
-// ---- readTrunkRuns -----------------------------------------------------------------------------------------------------------------------
+// ---- readTrunkRuns
 
 describe("readTrunkRuns", () => {
   test("is the workflow's runs on main, as the source reads them", async () => {
@@ -179,7 +179,7 @@ describe("readTrunkRuns", () => {
   });
 });
 
-// ---- readCiRuns --------------------------------------------------------------------------------------------------------------------------
+// ---- readCiRuns
 
 describe("readCiRuns", () => {
   const failedRun = (/** @type {number} */ id: number, /** @type {string} */ name: string) => ({ ...trunkRun({ id, name, conclusion: "failure", updated_at: iso(NOW - id * MINUTE) }) });
@@ -231,7 +231,7 @@ describe("readCiRuns", () => {
   });
 });
 
-// ---- readGateUnit ------------------------------------------------------------------------------------------------------------------------
+// ---- readGateUnit
 
 describe("readGateUnit", () => {
   const RAN = 1790950909;
@@ -309,7 +309,7 @@ describe("readGateUnit", () => {
   });
 });
 
-// ---- readFixRow --------------------------------------------------------------------------------------------------------------------------
+// ---- readFixRow
 
 /** What `issues?labels=incident&state=open` answers: the REST listing WITH bodies, which returns pull requests too. */
 const fixRowIssue = (/** @type {number} */ number: number, /** @type {string | null} */ key: string | null, /** @type {Record<string, unknown>} */ more: Record<string, unknown> = {}) =>
@@ -420,7 +420,7 @@ describe("readFixRow", () => {
   });
 });
 
-// ---- readEpisodeStart --------------------------------------------------------------------------------------------------------------------
+// ---- readEpisodeStart
 
 describe("readEpisodeStart", () => {
   const ledgerOf = (/** @type {Record<string, unknown>[]} */ ...lines: Record<string, unknown>[]) => {
@@ -596,7 +596,7 @@ describe("readFleetDrift: a record that is not whole is not a reading", () => {
 });
 
 
-// ---- the allowlist, the account's calls, and `main` --------------------------------------------------------------------------------------
+// ---- the allowlist, the account's calls, and `main`
 
 describe("the read-only gh allowlist covers `gh api`", () => {
   const READS = [
@@ -706,7 +706,7 @@ describe("what one run costs and what `main` does with the readers", () => {
   });
 });
 
-// ---- the liaison's checked facts (a11ign/a11ign#3420) ------------------------------------------------------------------------------------
+// ---- the liaison's checked facts (a11ign/a11ign#3420)
 describe("readFleetRoster: who fleet-watch last saw answer, by name, from the two files it writes", () => {
   /**
    * Both files, written at `wroteAt`. `workers` is name -> how long before the write the worker last ANSWERED (0 = the last poll); `notReady` is the state file.

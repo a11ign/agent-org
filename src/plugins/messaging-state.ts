@@ -14,6 +14,17 @@ import type { MessagingState } from "./view.ts";
 
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 
+/** The messaging state for the host file at `hostPath`: a host file that cannot be read says so. */
+export async function messagingStateOfFile(hostPath: string, projectPath?: string): Promise<MessagingState> {
+  try {
+    const host: unknown = JSON.parse(readFileSync(hostPath, "utf8"));
+    if (isObject(host)) return await messagingStateOf(host, projectPath);
+  } catch {
+    // falls through to the state below
+  }
+  return { provider: null, why: `the host file ${hostPath} cannot be read, so project.json is not found` };
+}
+
 /** The messaging state of the primary project (or `projectPath`, a test's) for a parsed host file. */
 export async function messagingStateOf(host: Record<string, unknown>, projectPath?: string): Promise<MessagingState> {
   try {
@@ -27,17 +38,6 @@ export async function messagingStateOf(host: Record<string, unknown>, projectPat
   } catch (error) {
     return { provider: null, why: `project.json could not be read: ${error instanceof Error ? error.message : String(error)}` };
   }
-}
-
-/** The messaging state for the host file at `hostPath`: a host file that cannot be read says so. */
-export async function messagingStateOfFile(hostPath: string, projectPath?: string): Promise<MessagingState> {
-  try {
-    const host: unknown = JSON.parse(readFileSync(hostPath, "utf8"));
-    if (isObject(host)) return await messagingStateOf(host, projectPath);
-  } catch {
-    // falls through to the state below
-  }
-  return { provider: null, why: `the host file ${hostPath} cannot be read, so project.json is not found` };
 }
 
 /**

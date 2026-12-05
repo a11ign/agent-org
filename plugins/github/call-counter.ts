@@ -20,12 +20,6 @@ export const MINUTE_MS = 60_000;
 /** The kinds a call is counted under. */
 export type CallKind = "graphql" | "rest" | "cli";
 
-/** The kind of a `gh` call, from its arguments. */
-export function kindOf(args: readonly string[]): CallKind {
-  if (args[0] !== "api") return "cli";
-  return args.includes("graphql") ? "graphql" : "rest";
-}
-
 export type CallCounter = Readonly<{
   /** Counts one call that is about to be made. */
   record(args: readonly string[]): void;
@@ -88,6 +82,12 @@ export function createCallCounter({ now = Date.now, log = () => undefined }: Cal
         currentSweep: sweepStart === null ? null : { at: new Date(sweepStart).toISOString(), calls: sweepCalls }, lastSweep };
     },
   };
+}
+
+/** The kind of a `gh` call, from its arguments. */
+export function kindOf(args: readonly string[]): CallKind {
+  if (args[0] !== "api") return "cli";
+  return args.includes("graphql") ? "graphql" : "rest";
 }
 
 /** `deps` with `gh` counted: `exec` and `execAsync` tell `counter` of every `gh` they start. Any other program is not a call to GitHub. */

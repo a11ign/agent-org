@@ -51,13 +51,55 @@ export function withRunTmpMade(ctx: PoolContext, env: Record<string, string>, ru
   return rest;
 }
 
+/** The names of the run directories of every run in the queue, held or not: a directory with one of these names is a run's, and is known to be over when the run holds nothing. PURE. */
+const queuedNames = (ctx: PoolContext): Set<string> => new Set(ctx.store.get().entries.map((entry) => runTmpName(entry.batch ?? entry.ticket.key)));
+
+/** What is known of a directory no held run owns: its queue run is over or its session is gone (`ended`), its session is listed (`listed`), or herdr could not be asked and so nothing is known (`unknown`). */
+type Fate = "ended" | "listed" | "unknown";
+
+/**
+ * Remove the run directories no held run or listed session owns, within {@link MAX_REMOVALS_PER_PASS} entries, and then the legacy entries in `/tmp` with what is left of them (`legacy-tmp.ts`). Does nothing for a run
+ * directory when the pool gives runs no private directory (`ctx.runTmpBase` unset: every test, and an instance started without one), and nothing in `/tmp` when it names none. A directory that cannot be read or removed
+ * is said, and tried at the next pass. Never throws.
+ */
+export function sweepRunTmp(ctx: PoolContext): Promise<void> | void {
+  const budget: Budget = { left: MAX_REMOVALS_PER_PASS };
+  // A pool with no private base has no run directory to list herdr for: its pass takes no turn of the event loop for this (A11-282).
+  if (ctx.runTmpBase === undefined) return sweepLegacyTmp(ctx, budget);
+  return sweepRunDirs(ctx, ctx.runTmpBase, budget).then(() => sweepLegacyTmp(ctx, budget));
+}
+
+/** The run directories under the base nobody holds any more, removed within `budget`. */
+async function sweepRunDirs(ctx: PoolContext, base: string, budget: Budget): Promise<void> {
+  let names: string[];
+  try {
+    names = readdirSync(base).filter((name) => name.startsWith(RUN_TMP_PREFIX));
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "ENOENT") log(`the private temp directories under ${base} could not be listed: ${(err as Error).message.split("\n")[0]}`);
+    return;
+  }
+  // herdr is asked once a pass, and only when a directory is there that no queue entry owns. The queue is read again after the answer: it moved while herdr listed.
+  const sessions = names.some((name) => !queuedNames(ctx).has(name)) ? await liveSessionNames(ctx) : null;
+  const held = heldNames(ctx);
+  for (const name of held) keepHeld(ctx, base, name);
+  const queued = queuedNames(ctx);
+  for (const name of names.filter((each) => !held.has(each))) {
+    const fate = fateOf(name, queued, sessions);
+    if (fate === "listed") keepHeld(ctx, base, name);
+    if (fate !== "ended") continue;
+    if (budget.left === 0) return;
+    try {
+      removeEnded(ctx, base, name, budget);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "ENOENT") log(`the private temp directory ${join(base, name)} of a run that has ended could not be removed: ${(err as Error).message.split("\n")[0]}`);
+    }
+  }
+}
+
 /** The names of the run directories the runs the board holds own. PURE. */
 function heldNames(ctx: PoolContext): Set<string> {
   return new Set(ctx.store.get().entries.filter((entry) => isLive(entry) || entry.workspace !== undefined).map((entry) => runTmpName(entry.batch ?? entry.ticket.key)));
 }
-
-/** The names of the run directories of every run in the queue, held or not: a directory with one of these names is a run's, and is known to be over when the run holds nothing. PURE. */
-const queuedNames = (ctx: PoolContext): Set<string> => new Set(ctx.store.get().entries.map((entry) => runTmpName(entry.batch ?? entry.ticket.key)));
 
 /**
  * The names of the directories of the sessions herdr lists in the board's session (A11-303): a reviewer, a new-ticket run or a publish run is no queue entry, and its workspace is what says it is still there. Null when herdr
@@ -98,51 +140,9 @@ function removeEnded(ctx: PoolContext, base: string, name: string, budget: Budge
   }
 }
 
-/** What is known of a directory no held run owns: its queue run is over or its session is gone (`ended`), its session is listed (`listed`), or herdr could not be asked and so nothing is known (`unknown`). */
-type Fate = "ended" | "listed" | "unknown";
-
 /** The fate of the directory `name`: a queue entry that holds nothing is over without asking herdr; any other name is a session, and herdr's listing says whether it is still there. */
 function fateOf(name: string, queued: ReadonlySet<string>, listed: ReadonlySet<string> | null): Fate {
   if (queued.has(name)) return "ended";
   if (listed === null) return "unknown";
   return listed.has(name) ? "listed" : "ended";
-}
-
-/** The run directories under the base nobody holds any more, removed within `budget`. */
-async function sweepRunDirs(ctx: PoolContext, base: string, budget: Budget): Promise<void> {
-  let names: string[];
-  try {
-    names = readdirSync(base).filter((name) => name.startsWith(RUN_TMP_PREFIX));
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code !== "ENOENT") log(`the private temp directories under ${base} could not be listed: ${(err as Error).message.split("\n")[0]}`);
-    return;
-  }
-  // herdr is asked once a pass, and only when a directory is there that no queue entry owns. The queue is read again after the answer: it moved while herdr listed.
-  const sessions = names.some((name) => !queuedNames(ctx).has(name)) ? await liveSessionNames(ctx) : null;
-  const held = heldNames(ctx);
-  for (const name of held) keepHeld(ctx, base, name);
-  const queued = queuedNames(ctx);
-  for (const name of names.filter((each) => !held.has(each))) {
-    const fate = fateOf(name, queued, sessions);
-    if (fate === "listed") keepHeld(ctx, base, name);
-    if (fate !== "ended") continue;
-    if (budget.left === 0) return;
-    try {
-      removeEnded(ctx, base, name, budget);
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== "ENOENT") log(`the private temp directory ${join(base, name)} of a run that has ended could not be removed: ${(err as Error).message.split("\n")[0]}`);
-    }
-  }
-}
-
-/**
- * Remove the run directories no held run or listed session owns, within {@link MAX_REMOVALS_PER_PASS} entries, and then the legacy entries in `/tmp` with what is left of them (`legacy-tmp.ts`). Does nothing for a run
- * directory when the pool gives runs no private directory (`ctx.runTmpBase` unset: every test, and an instance started without one), and nothing in `/tmp` when it names none. A directory that cannot be read or removed
- * is said, and tried at the next pass. Never throws.
- */
-export function sweepRunTmp(ctx: PoolContext): Promise<void> | void {
-  const budget: Budget = { left: MAX_REMOVALS_PER_PASS };
-  // A pool with no private base has no run directory to list herdr for: its pass takes no turn of the event loop for this (A11-282).
-  if (ctx.runTmpBase === undefined) return sweepLegacyTmp(ctx, budget);
-  return sweepRunDirs(ctx, ctx.runTmpBase, budget).then(() => sweepLegacyTmp(ctx, budget));
 }

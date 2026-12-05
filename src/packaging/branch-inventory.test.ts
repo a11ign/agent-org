@@ -31,13 +31,6 @@ import { fakeRow } from "../plugins/fakes/code-host-rows.ts";
 
 afterEach(() => forgetActivation());
 
-/** The fake code host (installed as the active one) the report reads the pull requests, rows and timelines of: nothing is open until a test seeds it. */
-function codeHost() {
-  const host = createFakeCodeHost();
-  substituteCodeHost(host);
-  return host.rowsWorld;
-}
-
 const tip = { sha: "abc1234", at: "2026-09-09T08:35:00Z" };
 
 test("#623: the row number is the TRAILING number, and a name without one says so", () => {
@@ -206,7 +199,7 @@ test("#623: the rendered table carries all four facts AND the owner's source", (
   }
 });
 
-// --- #1278: the TWO reads are pinned, so a single-read regression cannot pass quietly ----------------
+// --- #1278: the TWO reads are pinned, so a single-read regression cannot pass quietly
 //
 // worker-judge's note on #1273, after the verdict: `reconcile` was called with correctly-bracketed
 // arguments and nothing asserted there were two reads. Mutating `reconcile(start, end)` to
@@ -233,6 +226,13 @@ const runWithDriftAfter = (firstCallsBeforeDrift: number) => {
     return "";
   };
 };
+
+/** The fake code host (installed as the active one) the report reads the pull requests, rows and timelines of: nothing is open until a test seeds it. */
+function codeHost() {
+  const host = createFakeCodeHost();
+  substituteCodeHost(host);
+  return host.rowsWorld;
+}
 
 test("#1278: a branch that lands BETWEEN the two sweeps is reported as drift", () => {
   const { reconciliation, counts } = inventory({ run: runWithDriftAfter(1) as never });
@@ -275,7 +275,7 @@ test("#1278: ownerOfBranch tolerates `row: undefined` rather than throwing", () 
     { owner: null, source: "unknown" });
 });
 
-// --- #1282: every branch read is PRUNED first, pinned on the argv --------------------------------------
+// --- #1282: every branch read is PRUNED first, pinned on the argv
 //
 // worker-capture, 2026-09-13T12:40Z: this report read 208 remote-tracking refs where `git fetch --prune`
 // left 202; the six were branches already deleted on origin. The list `branchesWithTips` returns is
@@ -318,7 +318,7 @@ test("#1282: in a whole inventory, EVERY branch read is immediately preceded by 
   }
 });
 
-// --- A11-160 step 9: what the report asks of the code host, and what it makes of the answers --------------------------------------------
+// --- A11-160 step 9: what the report asks of the code host, and what it makes of the answers
 
 test("the inventory leaves out a branch with an open pull request, and names the owner of a closed row from its claim history", () => {
   const world = codeHost();

@@ -21,14 +21,6 @@ const printedBy = (err: unknown): string => {
 /** The first line of a message that says something, with the command `execFileSync`-style messages begin with left out. */
 const firstLine = (text: string): string => text.split("\n").map((line) => line.trim()).find((line) => line !== "" && !line.startsWith("Command failed:")) ?? "GitHub refused the update";
 
-/** What the board does with a refusal `err` of the update: GitHub's 422 told a conflict from a branch that has nothing to take, and anything else is a refusal in its first line. */
-function refusalOf(err: unknown): UpdateBranchResult {
-  const printed = printedBy(err);
-  if (CONFLICT.test(printed)) return { kind: "conflict" };
-  if (UP_TO_DATE.test(printed)) return { kind: "up-to-date" };
-  return { kind: "refused", reason: firstLine(printed) };
-}
-
 /** The `gh` arguments that update the branch of the pull request `pull`, provided its head is still `expectedHead`. */
 const updateArgs = (pull: { owner: string; repo: string; number: number }, expectedHead: string): string[] =>
   ["api", "-X", "PUT", `repos/${pull.owner}/${pull.repo}/pulls/${pull.number}/update-branch`, "-f", `expected_head_sha=${expectedHead}`];
@@ -49,6 +41,14 @@ export function updateBranch(url: string, expectedHead: string, gh: Gh): UpdateB
   } catch (err) {
     return refusalOf(err);
   }
+}
+
+/** What the board does with a refusal `err` of the update: GitHub's 422 told a conflict from a branch that has nothing to take, and anything else is a refusal in its first line. */
+function refusalOf(err: unknown): UpdateBranchResult {
+  const printed = printedBy(err);
+  if (CONFLICT.test(printed)) return { kind: "conflict" };
+  if (UP_TO_DATE.test(printed)) return { kind: "up-to-date" };
+  return { kind: "refused", reason: firstLine(printed) };
 }
 
 /** {@link updateBranch} without holding the process still (A11-395). */

@@ -42,6 +42,34 @@ export type Row = { number: number, createdAt?: string, labelNames: string[] };
 /** @param {Date} date @returns {string} `YYYY-MM-DDT00:00:00Z` */
 const midnight = (date: Date): string => `${date.toISOString().slice(0, DAY_LENGTH)}T00:00:00Z`;
 
+/** @param {Week} week @returns {string} `2026-10-01 to 2026-10-07`: the last day INCLUDED, not the exclusive bound */
+const spanOf = ({ since, until }: Week): string => `${since.slice(0, DAY_LENGTH)} to ${new Date(Date.parse(until) - MS_PER_DAY).toISOString().slice(0, DAY_LENGTH)}`;
+
+/** @param {ReturnType<typeof foundByChairman>} report @returns {string} one line: the count, the target beside it, the rows, and the previous week with its direction word */
+export function foundByChairmanLine(report: ReturnType<typeof foundByChairman>): string {
+  const shown = report.count === null ? "unknown" : String(report.count);
+  const rows = report.numbers.length === 0 ? "" : ` (${report.numbers.map((n) => `#${n}`).join(", ")})`;
+  const was = report.verdict === "no baseline" ? "no baseline" : `${report.previousCount ?? "unknown"} (${report.verdict})`;
+  return `week ${spanOf(report.week)}: ${shown} (target ${TARGET})${rows}; previous week ${spanOf(report.previousWeek)}: ${was}`;
+}
+
+/**
+ * @param {Row[]} rows every issue of the tracker, the listing `issues()` proved complete
+ * @param {Date} now
+ * @returns {{ week: Week, previousWeek: Week, count: number | null, numbers: number[], previousCount: number | null, verdict: string }}
+ */
+export function foundByChairman(rows: Row[], now: Date): { week: Week; previousWeek: Week; count: number | null; numbers: number[]; previousCount: number | null; verdict: string; } {
+  const { current, previous } = weeksBefore(now);
+  const numbers = opened(rows, current);
+  const previousNumbers = opened(rows, previous);
+  const count = numbers === null ? null : numbers.length;
+  // A week that began before the first labelling is not a baseline, whatever it counts.
+  const previousCount = previousNumbers === null || previous.since < LABELLED_FROM ? null : previousNumbers.length;
+  const prior = { status: previous.since < LABELLED_FROM ? "none" : "read", numbers: { [COUNT_ID]: previousCount } };
+  const verdict = verdictFor({ better: "lower", previous: previousNumbers === null ? { status: "unreadable" } : prior, id: COUNT_ID, current: count });
+  return { week: current, previousWeek: previous, count, numbers: numbers ?? [], previousCount, verdict };
+}
+
 /**
  * The seven whole UTC days before `now`'s day (`scripts/ci-health.mjs`'s `weeklyWindow`, so a Monday run reads Monday to Sunday), and the seven before those.
  * @param {Date} now @returns {{ current: Week, previous: Week }}
@@ -63,40 +91,18 @@ function opened(rows: Row[], week: Week): number[] | null {
   return labelled.filter((_, i) => times[i] >= Date.parse(week.since) && times[i] < Date.parse(week.until)).map((r) => r.number).sort((a, b) => a - b);
 }
 
-/**
- * @param {Row[]} rows every issue of the tracker, the listing `issues()` proved complete
- * @param {Date} now
- * @returns {{ week: Week, previousWeek: Week, count: number | null, numbers: number[], previousCount: number | null, verdict: string }}
- */
-export function foundByChairman(rows: Row[], now: Date): { week: Week; previousWeek: Week; count: number | null; numbers: number[]; previousCount: number | null; verdict: string; } {
-  const { current, previous } = weeksBefore(now);
-  const numbers = opened(rows, current);
-  const previousNumbers = opened(rows, previous);
-  const count = numbers === null ? null : numbers.length;
-  // A week that began before the first labelling is not a baseline, whatever it counts.
-  const previousCount = previousNumbers === null || previous.since < LABELLED_FROM ? null : previousNumbers.length;
-  const prior = { status: previous.since < LABELLED_FROM ? "none" : "read", numbers: { [COUNT_ID]: previousCount } };
-  const verdict = verdictFor({ better: "lower", previous: previousNumbers === null ? { status: "unreadable" } : prior, id: COUNT_ID, current: count });
-  return { week: current, previousWeek: previous, count, numbers: numbers ?? [], previousCount, verdict };
-}
-
-/** @param {Week} week @returns {string} `2026-10-01 to 2026-10-07`: the last day INCLUDED, not the exclusive bound */
-const spanOf = ({ since, until }: Week): string => `${since.slice(0, DAY_LENGTH)} to ${new Date(Date.parse(until) - MS_PER_DAY).toISOString().slice(0, DAY_LENGTH)}`;
-
-/** @param {ReturnType<typeof foundByChairman>} report @returns {string} one line: the count, the target beside it, the rows, and the previous week with its direction word */
-export function foundByChairmanLine(report: ReturnType<typeof foundByChairman>): string {
-  const shown = report.count === null ? "unknown" : String(report.count);
-  const rows = report.numbers.length === 0 ? "" : ` (${report.numbers.map((n) => `#${n}`).join(", ")})`;
-  const was = report.verdict === "no baseline" ? "no baseline" : `${report.previousCount ?? "unknown"} (${report.verdict})`;
-  return `week ${spanOf(report.week)}: ${shown} (target ${TARGET})${rows}; previous week ${spanOf(report.previousWeek)}: ${was}`;
-}
-
 /** What a day's count can be besides a number: the ledger could not be read, or the day is before the ledger's first line. */
 export type DayCount = number | "unknown" | "no baseline";
 export type Day = { day: string, count: DayCount };
 
 /** The ledger key this metric counts, and only this one. */
 export const CORRECTION_KIND = "chairman-correction";
+
+/** @param {ReturnType<typeof correctionsPerDay>} report @returns {string} one line: each day with its date, the target, the trend, and what is counted */
+export function correctionsLine({ days, verdict }: ReturnType<typeof correctionsPerDay>): string {
+  const perDay = days.map(({ day, count }) => `${day.slice(DAY_LENGTH - "MM-DD".length)} ${count}`).join(", ");
+  return `Chairman corrections per UTC day (target ${TARGET}): ${perDay}; last day against the one before: ${verdict} (counts \`${CORRECTION_KIND}\` ledger entries; \`unidentified-caller-order\` is not a correction)`;
+}
 
 /**
  * Corrections per UTC day for the seven whole days before `now`'s day, oldest first, and the day-over-day trend of the last two.
@@ -125,10 +131,4 @@ function dayOverDay(days: Day[]): string {
   if (last === "unknown" || before === "unknown") return "unknown";
   if (typeof last !== "number" || typeof before !== "number") return "no baseline";
   return verdictFor({ better: "lower", previous: { status: "read", numbers: { [COUNT_ID]: before } }, id: COUNT_ID, current: last });
-}
-
-/** @param {ReturnType<typeof correctionsPerDay>} report @returns {string} one line: each day with its date, the target, the trend, and what is counted */
-export function correctionsLine({ days, verdict }: ReturnType<typeof correctionsPerDay>): string {
-  const perDay = days.map(({ day, count }) => `${day.slice(DAY_LENGTH - "MM-DD".length)} ${count}`).join(", ");
-  return `Chairman corrections per UTC day (target ${TARGET}): ${perDay}; last day against the one before: ${verdict} (counts \`${CORRECTION_KIND}\` ledger entries; \`unidentified-caller-order\` is not a correction)`;
 }

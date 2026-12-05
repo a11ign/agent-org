@@ -21,6 +21,8 @@ const real = (number: number, agoMs: number) => closed(number, ["defect", "class
 /** the repeat row as it can reach the listing: labelled by the classifier (#4633) or by hand, though `classRowArgv` no longer labels it */
 const repeatRow = (number: number, agoMs: number, title = REPEAT_TITLE) => closed(number, ["defect", "class:x"], agoMs, title);
 
+const factOf = (issues: object[]): ClassRepeatFact => readClassRepeat(tracker(issues), REPO, { root: "/project", read: () => INDEX, now: NOW });
+
 /** A tracker that answers the issue listing as GitHub does for `state` and `labels`, and refuses any other call. */
 function tracker(issues: object[]) {
   return (args: string[]) => {
@@ -32,8 +34,6 @@ function tracker(issues: object[]) {
     return JSON.stringify(rows.slice(0, Number(param("per_page"))));
   };
 }
-
-const factOf = (issues: object[]): ClassRepeatFact => readClassRepeat(tracker(issues), REPO, { root: "/project", read: () => INDEX, now: NOW });
 const groupsOf = (fact: ClassRepeatFact): ClassGroup[] => {
   assert.ok(!("unreadable" in fact), "the fake tracker is readable");
   return groupByClass(fact.index, fact.rows);

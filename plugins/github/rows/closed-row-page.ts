@@ -6,39 +6,6 @@ import type { RowsRun } from "../../../src/plugins/contracts/code-host-rows.ts";
 import type { ClosedRowPage } from "../../../src/plugins/contracts/code-host-rows-closing.ts";
 
 /**
- * #2081, ADDED ON REVIEW; #2719, REPLACED THE SEARCH ENTIRELY: THE FLOOR'S OWN POPULATION READ, AS THE
- * GRAPHQL `gh` IS GIVEN.
- *
- * **The first version of this floor sampled, and called the sample a population.** It asked for the 100
- * most recently closed issues and filtered them by `projectItems` being non-empty, then checked those ids
- * against the board read. `reviewer-2` (09:17Z) and `reviewer` (14:39Z) landed on it independently, five
- * and a half hours and one push apart: a boarded closed row ranked 101st or older is not in the sample, so
- * the pass reports a complete read over a row it never saw -- which is the defect the floor exists to
- * catch, arriving through the floor itself.
- *
- * **The second version fixed the sampling and reintroduced the same shape of ceiling one layer up (#2719).**
- * `gh issue list --search "project:<owner>/<number>"` is a SEARCH, and every GitHub search is capped at
- * 1,000 results whatever `--limit` asks for -- so `FLOOR_LIMIT` was a number this floor's own population
- * would eventually cross, exactly as it crossed 500 four days after being measured at 201. Raising the
- * number only moved the day it would fire again.
- *
- * **So the read is now a cursor walk of `repository.issues(states: CLOSED)`, which GitHub does not cap.**
- * A `project:<owner>/<number>` qualifier does not exist on this connection, so membership is read PER
- * ISSUE instead, the same way `readRowsOffBoard` (`work-gate.ts`, #2075) already reads it for OPEN rows:
- * each node carries its own `projectItems`, and `closedRowsPageFromRead` keeps only the ones naming this
- * Project. **It is `gh issue list`'s replacement, never `gh pr list`** -- this pass's population must not
- * depend on any PR existing, which is the whole of #2081.
- *
- * @param {{ owner: string, name: string, after: string | null }} repo
- * @returns {string[]} the argv, so the identity that names the repository is asserted rather than described
- */
-export function closedRowsPageQuery({ owner, name, after }: { owner: string; name: string; after: string | null; }): string[] {
-  const args = ["api", "graphql", "-f", `query=${CLOSED_ROWS_QUERY}`, "-F", `owner=${owner}`, "-F", `name=${name}`];
-  if (after !== null) args.push("-f", `after=${after}`);
-  return args;
-}
-
-/**
  * #2719: the GraphQL query `closedRowsPageQuery` sends. `projectItems(first: 10)` is `readRowsOffBoard`'s
  * own page size for the same question ("has this row ever carried more than ten Project memberships" is
  * not a case this repo has), and `closedRowsPageFromRead` refuses rather than guesses when it is not enough.
@@ -56,6 +23,11 @@ export const CLOSED_ROWS_QUERY = `
     }
   }
 `;
+
+/** One page of the closed rows on project `projectNumber` of `owner/name`, from the cursor `after` (`null` for the first). */
+export function closedRowPageOf({ owner, name, after, projectNumber, run }: { owner: string; name: string; after: string | null; projectNumber: number; run: RowsRun }): ClosedRowPage {
+  return closedRowsPageFromRead(run(closedRowsPageQuery({ owner, name, after })), projectNumber);
+}
 
 /**
  * #2719: `closedRowsPageQuery`'s response, parsed -- ONE PAGE, filtered to this Project and never trusted
@@ -123,7 +95,35 @@ export function closedRowsPageFromRead(raw: string, projectNumber: number): Clos
   };
 }
 
-/** One page of the closed rows on project `projectNumber` of `owner/name`, from the cursor `after` (`null` for the first). */
-export function closedRowPageOf({ owner, name, after, projectNumber, run }: { owner: string; name: string; after: string | null; projectNumber: number; run: RowsRun }): ClosedRowPage {
-  return closedRowsPageFromRead(run(closedRowsPageQuery({ owner, name, after })), projectNumber);
+/**
+ * #2081, ADDED ON REVIEW; #2719, REPLACED THE SEARCH ENTIRELY: THE FLOOR'S OWN POPULATION READ, AS THE
+ * GRAPHQL `gh` IS GIVEN.
+ *
+ * **The first version of this floor sampled, and called the sample a population.** It asked for the 100
+ * most recently closed issues and filtered them by `projectItems` being non-empty, then checked those ids
+ * against the board read. `reviewer-2` (09:17Z) and `reviewer` (14:39Z) landed on it independently, five
+ * and a half hours and one push apart: a boarded closed row ranked 101st or older is not in the sample, so
+ * the pass reports a complete read over a row it never saw -- which is the defect the floor exists to
+ * catch, arriving through the floor itself.
+ *
+ * **The second version fixed the sampling and reintroduced the same shape of ceiling one layer up (#2719).**
+ * `gh issue list --search "project:<owner>/<number>"` is a SEARCH, and every GitHub search is capped at
+ * 1,000 results whatever `--limit` asks for -- so `FLOOR_LIMIT` was a number this floor's own population
+ * would eventually cross, exactly as it crossed 500 four days after being measured at 201. Raising the
+ * number only moved the day it would fire again.
+ *
+ * **So the read is now a cursor walk of `repository.issues(states: CLOSED)`, which GitHub does not cap.**
+ * A `project:<owner>/<number>` qualifier does not exist on this connection, so membership is read PER
+ * ISSUE instead, the same way `readRowsOffBoard` (`work-gate.ts`, #2075) already reads it for OPEN rows:
+ * each node carries its own `projectItems`, and `closedRowsPageFromRead` keeps only the ones naming this
+ * Project. **It is `gh issue list`'s replacement, never `gh pr list`** -- this pass's population must not
+ * depend on any PR existing, which is the whole of #2081.
+ *
+ * @param {{ owner: string, name: string, after: string | null }} repo
+ * @returns {string[]} the argv, so the identity that names the repository is asserted rather than described
+ */
+export function closedRowsPageQuery({ owner, name, after }: { owner: string; name: string; after: string | null; }): string[] {
+  const args = ["api", "graphql", "-f", `query=${CLOSED_ROWS_QUERY}`, "-F", `owner=${owner}`, "-F", `name=${name}`];
+  if (after !== null) args.push("-f", `after=${after}`);
+  return args;
 }

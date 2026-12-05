@@ -28,24 +28,6 @@ export function runEnvOf({ hostFile, runTmpBase }: Readonly<{ hostFile: string |
 /** The environment of the Claude process in a pane, or null when it cannot be read: herdr names no Claude process there, or `/proc` refuses it. A read that fails says nothing about the run. The machine's own read asks herdr without holding the loop (A11-282). */
 export type PaneEnv = (pane: string) => Readonly<Record<string, string>> | null | Promise<Readonly<Record<string, string>> | null>;
 
-/** The pid of the foreground `claude` process herdr reports for a pane, or null. PURE. */
-export function claudePidOf(processInfo: string): number | null {
-  try {
-    const processes = JSON.parse(processInfo)?.result?.process_info?.foreground_processes;
-    if (!Array.isArray(processes)) return null;
-    const claude = processes.find((p) => p?.name === "claude" && Number.isInteger(p?.pid));
-    return claude === undefined ? null : Number(claude.pid);
-  } catch {
-    return null;
-  }
-}
-
-/** The `KEY=value` pairs of a `/proc/<pid>/environ` text, which separates them by NUL. PURE. */
-export function parseEnviron(text: string): Record<string, string> {
-  const pairs = text.split("\0").filter((pair) => pair.includes("="));
-  return Object.fromEntries(pairs.map((pair) => [pair.slice(0, pair.indexOf("=")), pair.slice(pair.indexOf("=") + 1)]));
-}
-
 /**
  * The machine's own read of a pane's environment: herdr names the pane's foreground `claude` process (`pane process-info`), and `/proc/<pid>/environ` (the same user's) holds the variables it started with.
  * Only reads. `readEnviron` is the seam for `/proc`.
@@ -59,6 +41,24 @@ export function livePaneEnv(herdr: HerdrAsync, herdrSession: string, readEnviron
       return null;
     }
   };
+}
+
+/** The `KEY=value` pairs of a `/proc/<pid>/environ` text, which separates them by NUL. PURE. */
+export function parseEnviron(text: string): Record<string, string> {
+  const pairs = text.split("\0").filter((pair) => pair.includes("="));
+  return Object.fromEntries(pairs.map((pair) => [pair.slice(0, pair.indexOf("=")), pair.slice(pair.indexOf("=") + 1)]));
+}
+
+/** The pid of the foreground `claude` process herdr reports for a pane, or null. PURE. */
+export function claudePidOf(processInfo: string): number | null {
+  try {
+    const processes = JSON.parse(processInfo)?.result?.process_info?.foreground_processes;
+    if (!Array.isArray(processes)) return null;
+    const claude = processes.find((p) => p?.name === "claude" && Number.isInteger(p?.pid));
+    return claude === undefined ? null : Number(claude.pid);
+  } catch {
+    return null;
+  }
 }
 
 /**

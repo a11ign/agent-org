@@ -25,7 +25,7 @@ const TICK = 5 * MINUTE;
 const ON = withMachineryFlag(emptyCanaryState(), { name: CHAIN_WAIT_FLAG, on: true });
 const OFF = emptyCanaryState();
 
-// --- the world: pull requests as `readPrs` hands them over --------------------------------------------------------------------------------------
+// --- the world: pull requests as `readPrs` hands them over
 
 type Pr = Record<string, unknown>;
 
@@ -54,13 +54,6 @@ after(() => {
   }
 });
 
-/** One tick of the real entry point, `minutes` after the first. Lines the gate printed are collected. */
-function tick({ prs, rows = [], stateDir, minutes, state = ON }: { prs: Pr[]; rows?: Pr[]; stateDir: string; minutes: number; state?: ReturnType<typeof emptyCanaryState> }) {
-  const lines: string[] = [];
-  const orders = chainWaitOrders({ prs, rows, stateDir, state, now: T0 + minutes * MINUTE, log: (line) => lines.push(line) });
-  return { orders, lines };
-}
-
 /** Ticks every five minutes from 0 to `through` inclusive; returns each tick's orders by minute. */
 function run({ prs, stateDir, through, rows = [], from = 0, state = ON }: { prs: Pr[]; stateDir: string; through: number; rows?: Pr[]; from?: number; state?: typeof ON }) {
   const byMinute: Record<number, ReturnType<typeof tick>["orders"]> = {};
@@ -68,9 +61,16 @@ function run({ prs, stateDir, through, rows = [], from = 0, state = ON }: { prs:
   return byMinute;
 }
 
+/** One tick of the real entry point, `minutes` after the first. Lines the gate printed are collected. */
+function tick({ prs, rows = [], stateDir, minutes, state = ON }: { prs: Pr[]; rows?: Pr[]; stateDir: string; minutes: number; state?: ReturnType<typeof emptyCanaryState> }) {
+  const lines: string[] = [];
+  const orders = chainWaitOrders({ prs, rows, stateDir, state, now: T0 + minutes * MINUTE, log: (line) => lines.push(line) });
+  return { orders, lines };
+}
+
 const ordersOf = (byMinute: Record<number, ReturnType<typeof tick>["orders"]>) => Object.entries(byMinute).flatMap(([minute, orders]) => orders.map((order) => ({ minute: Number(minute), order })));
 
-// --- the named case --------------------------------------------------------------------------------------------------------------------------
+// --- the named case
 
 test("the #1016 -> #1014 chain wakes #1016's holder after 30 minutes, once, and a second period escalates to orchestrator (a11ign/a11ign#5126)", () => {
   const stateDir = dir();
@@ -101,7 +101,7 @@ test("nothing is sent before the period has run: every tick of the first thirty 
   assert.equal(Object.keys(written.episodes).length, 1, "the clock IS running: the chain is on record, so the silence is the period and not a miss");
 });
 
-// --- what is and is not a chain ------------------------------------------------------------------------------------------------------------
+// --- what is and is not a chain
 
 test("a blocked pull request is one that changes were requested on, that conflicts, or that is red; one still running its checks is not", () => {
   assert.equal(blockedReasonOf(BLOCKED_1014), "a reviewer requested changes");
@@ -170,7 +170,7 @@ test("the order's subject is the established `pr-<ref>` spelling: `pr-1014` for 
   assert.doesNotMatch(String(keyed[0].order.subject), /pr--|a11ign/, "the display name's `#` and `/` are not slugged into the subject");
 });
 
-// --- the moves -----------------------------------------------------------------------------------------------------------------------------
+// --- the moves
 
 test("a holder no session is known for goes straight to the escalation, because nobody could take the choice", () => {
   const nobody = clean(1016, { body: "Waiting-for: merged #1014\n" });
@@ -211,7 +211,7 @@ test("the wake's discriminator carries the episode's start, so two chains of the
   assert.equal(woken.moves[0].since, T0);
 });
 
-// --- the flag, and the record --------------------------------------------------------------------------------------------------------------
+// --- the flag, and the record
 
 test("flag OFF is today's gate: no order, and nothing read or written", () => {
   const stateDir = dir();

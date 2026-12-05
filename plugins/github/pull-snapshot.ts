@@ -116,37 +116,7 @@ export type PullSnapshots = Readonly<{
 /** `ttlMs` is how long a repository's snapshot is kept (`SNAPSHOT_TTL_MS` when absent; the live check of the stacked retarget keeps none, because it reads what it just changed). */
 export type PullSnapshotDeps = Readonly<{ gh: AsyncGh; now?: () => number; ttlMs?: number }>;
 
-/** The owner and name of a repository written `owner/name`, or null for any other text. */
-function repositoryOf(repository: string): { owner: string; name: string } | null {
-  const match = /^([^/\s"\\]+)\/([^/\s"\\]+)$/.exec(repository);
-  return match === null ? null : { owner: match[1], name: match[2] };
-}
-
 const holds = (file: unknown): boolean => file !== null && typeof file === "object";
-
-/** The names of the checks the base branch requires: those of its rulesets (`REQUIRED_STATUS_CHECKS`) and of its branch protection. */
-function requiredNamesOf(baseRef: any): Set<string> {
-  const names = new Set<string>();
-  for (const rule of baseRef?.rules?.nodes ?? []) {
-    if (rule?.type !== "REQUIRED_STATUS_CHECKS") continue;
-    for (const check of rule.parameters?.requiredStatusChecks ?? []) if (typeof check?.context === "string") names.add(check.context);
-  }
-  for (const check of baseRef?.branchProtectionRule?.requiredStatusChecks ?? []) if (typeof check?.context === "string") names.add(check.context);
-  return names;
-}
-
-/** The checks of the head commit's rollup as the query answers them: the first page of contexts, and whether more follow (the rollup is then not all seen). Absent contexts are an empty page. */
-export function rollupOf(node: PullNode): Readonly<{ checks: readonly Record<string, any>[]; cut: boolean }> {
-  const contexts = node.commits?.nodes?.[0]?.commit?.statusCheckRollup?.contexts;
-  return { checks: Array.isArray(contexts?.nodes) ? contexts.nodes : [], cut: contexts?.pageInfo?.hasNextPage === true };
-}
-
-/** Sets `isRequired` on each check of `node`'s rollup, true when the base requires the check's name, and answers `node`. It is the only change made to what GitHub answered. */
-function markRequired(node: PullNode): PullNode {
-  const required = requiredNamesOf(node.baseRef);
-  for (const check of rollupOf(node).checks) if (check !== null && typeof check === "object") check.isRequired = required.has(String(check.name ?? check.context ?? ""));
-  return node;
-}
 
 /**
  * The checks the pull request waits on where GitHub names none: `gate` in a repository whose flow is the merge bot (A11-341), the default branch holding it or, for the pull request that adds it, the head (A11-344, asked of `snapshots` once per head);
@@ -159,11 +129,106 @@ export async function flowGateOf(snapshots: Pick<PullSnapshots, "headHoldsMergeB
 
 const isPullNode = (node: unknown): node is PullNode => node !== null && typeof node === "object" && Number.isInteger((node as PullNode).number) && typeof (node as PullNode).state === "string";
 
+/**
+ * The snapshots of a plugin's repositories, read through `gh`. A read in flight is shared: callers that ask for a repository while it is being read wait for that one read, and a write that drops a repository while its read is in
+ * flight keeps that read from being kept, so what is kept was always read after the last write.
+ */
+export function createPullSnapshots({ gh, now = Date.now, ttlMs = SNAPSHOT_TTL_MS }: PullSnapshotDeps): PullSnapshots {
+  type Entry = { snapshot: RepoSnapshot; opened: Map<number, PullNode>; expires: number };
+  const reads = readsOf(gh, now);
+  const entries = new Map<string, Entry>();
+  const loading = new Map<string, Promise<Entry | null>>();
+  const oneLoading = new Map<string, Promise<PullRead | null>>();
+  const dropped = new Map<string, number>();
+  const failedUntil = new Map<string, number>();
+  const notOpen = new Map<string, { read: PullRead; until: number }>();
+  const headHolds = headBotReader(gh, now);
+
+  async function entryOf(repository: string): Promise<Entry | null> {
+    const kept = entries.get(repository);
+    if (kept !== undefined && now() < kept.expires) return kept;
+    const until = failedUntil.get(repository);
+    if (until !== undefined && now() < until) return staleOf(repository, kept);
+    failedUntil.delete(repository);
+    return once(loading, repository, () => load(repository, kept));
+  }
+  /** The snapshot that has run out, while it is still young enough to serve a repository that cannot be read; none after that. */
+  function staleOf(repository: string, kept: Entry | undefined): Entry | null {
+    if (kept !== undefined && now() < kept.snapshot.at + STALE_TTL_MS) return kept;
+    entries.delete(repository);
+    return null;
+  }
+  /** Reads `repository` and keeps what was read, unless a write dropped the repository meanwhile. */
+  async function load(repository: string, kept: Entry | undefined): Promise<Entry | null> {
+    const generation = dropped.get(repository) ?? 0;
+    const snapshot = await reads.repository(repository);
+    const written = (dropped.get(repository) ?? 0) !== generation;
+    if (snapshot === null) {
+      if (!written) failedUntil.set(repository, now() + FAILURE_TTL_MS);
+      return staleOf(repository, written ? undefined : kept);
+    }
+    const entry = { snapshot, opened: new Map<number, PullNode>(), expires: snapshot.at + ttlMs };
+    if (!written) entries.set(repository, entry);
+    return entry;
+  }
+  /** The pull request by its number, once for the callers that ask while it is read. */
+  function oneOf(repository: string, number: number): Promise<PullRead | null> {
+    return once(oneLoading, `${repository}#${number}`, () => reads.one(repository, number));
+  }
+  return {
+    snapshot: async (repository) => (await entryOf(repository))?.snapshot ?? null,
+    async pull(repository, number) {
+      const entry = await entryOf(repository);
+      if (entry === null) return null;
+      const listed = entry.snapshot.pulls.get(number) ?? entry.opened.get(number);
+      if (listed !== undefined) return { node: listed, flow: entry.snapshot.flow };
+      const key = `${repository}#${number}`;
+      const remembered = notOpen.get(key);
+      if (remembered !== undefined && now() < remembered.until) return remembered.read;
+      const read = await oneOf(repository, number);
+      if (read === null) return null;
+      if (read.node.state === "OPEN") entry.opened.set(number, read.node);
+      else remember(notOpen, key, { read, until: now() + TERMINAL_TTL_MS });
+      return read;
+    },
+    invalidate(repository) {
+      entries.delete(repository);
+      failedUntil.delete(repository);
+      loading.delete(repository);
+      dropped.set(repository, (dropped.get(repository) ?? 0) + 1);
+    },
+    headHoldsMergeBot: headHolds,
+    moreFiles: reads.files,
+  };
+}
+
 /** A map that forgets its oldest entry for a new one past `REMEMBERED`. */
 function remember<V>(map: Map<string, V>, key: string, value: V): void {
   map.delete(key);
   map.set(key, value);
   if (map.size > REMEMBERED) map.delete(map.keys().next().value as string);
+}
+
+/** Whether a head holds the merge bot, read once for a head that does (it always does) and again after a sweep for one that does not (that may be a reading that failed). */
+function headBotReader(gh: AsyncGh, now: () => number): PullSnapshots["headHoldsMergeBot"] {
+  const heads = new Map<string, { holds: boolean; until: number }>();
+  return async (repository, number, head) => {
+    const key = `${repository}#${number}@${head}`;
+    const kept = heads.get(key);
+    if (kept !== undefined && now() < kept.until) return kept.holds;
+    const holdsBot = await readHeadHoldsMergeBotAsync(repository, number, gh);
+    remember(heads, key, { holds: holdsBot, until: holdsBot ? Number.POSITIVE_INFINITY : now() + SNAPSHOT_TTL_MS });
+    return holdsBot;
+  };
+}
+
+/** `load`, started once for `key` however many callers ask while it runs: they all get its answer. The entry is let go when it settles, unless a newer one took its place. */
+function once<T>(running: Map<string, Promise<T>>, key: string, load: () => Promise<T>): Promise<T> {
+  const held = running.get(key);
+  if (held !== undefined) return held;
+  const reading: Promise<T> = load().finally(() => { if (running.get(key) === reading) running.delete(key); });
+  running.set(key, reading);
+  return reading;
 }
 
 /** What is read of GitHub, through `gh`: a repository's open pull requests, one pull request by its number, and a page of a pull request's changed files. Each answers null (the last rejects) for what GitHub does not say. */
@@ -233,97 +298,32 @@ function nextCursorOf(pageInfo: unknown): string | null {
   return endCursor;
 }
 
-/** `load`, started once for `key` however many callers ask while it runs: they all get its answer. The entry is let go when it settles, unless a newer one took its place. */
-function once<T>(running: Map<string, Promise<T>>, key: string, load: () => Promise<T>): Promise<T> {
-  const held = running.get(key);
-  if (held !== undefined) return held;
-  const reading: Promise<T> = load().finally(() => { if (running.get(key) === reading) running.delete(key); });
-  running.set(key, reading);
-  return reading;
+/** The owner and name of a repository written `owner/name`, or null for any other text. */
+function repositoryOf(repository: string): { owner: string; name: string } | null {
+  const match = /^([^/\s"\\]+)\/([^/\s"\\]+)$/.exec(repository);
+  return match === null ? null : { owner: match[1], name: match[2] };
 }
 
-/** Whether a head holds the merge bot, read once for a head that does (it always does) and again after a sweep for one that does not (that may be a reading that failed). */
-function headBotReader(gh: AsyncGh, now: () => number): PullSnapshots["headHoldsMergeBot"] {
-  const heads = new Map<string, { holds: boolean; until: number }>();
-  return async (repository, number, head) => {
-    const key = `${repository}#${number}@${head}`;
-    const kept = heads.get(key);
-    if (kept !== undefined && now() < kept.until) return kept.holds;
-    const holdsBot = await readHeadHoldsMergeBotAsync(repository, number, gh);
-    remember(heads, key, { holds: holdsBot, until: holdsBot ? Number.POSITIVE_INFINITY : now() + SNAPSHOT_TTL_MS });
-    return holdsBot;
-  };
+/** Sets `isRequired` on each check of `node`'s rollup, true when the base requires the check's name, and answers `node`. It is the only change made to what GitHub answered. */
+function markRequired(node: PullNode): PullNode {
+  const required = requiredNamesOf(node.baseRef);
+  for (const check of rollupOf(node).checks) if (check !== null && typeof check === "object") check.isRequired = required.has(String(check.name ?? check.context ?? ""));
+  return node;
 }
 
-/**
- * The snapshots of a plugin's repositories, read through `gh`. A read in flight is shared: callers that ask for a repository while it is being read wait for that one read, and a write that drops a repository while its read is in
- * flight keeps that read from being kept, so what is kept was always read after the last write.
- */
-export function createPullSnapshots({ gh, now = Date.now, ttlMs = SNAPSHOT_TTL_MS }: PullSnapshotDeps): PullSnapshots {
-  type Entry = { snapshot: RepoSnapshot; opened: Map<number, PullNode>; expires: number };
-  const reads = readsOf(gh, now);
-  const entries = new Map<string, Entry>();
-  const loading = new Map<string, Promise<Entry | null>>();
-  const oneLoading = new Map<string, Promise<PullRead | null>>();
-  const dropped = new Map<string, number>();
-  const failedUntil = new Map<string, number>();
-  const notOpen = new Map<string, { read: PullRead; until: number }>();
-  const headHolds = headBotReader(gh, now);
+/** The checks of the head commit's rollup as the query answers them: the first page of contexts, and whether more follow (the rollup is then not all seen). Absent contexts are an empty page. */
+export function rollupOf(node: PullNode): Readonly<{ checks: readonly Record<string, any>[]; cut: boolean }> {
+  const contexts = node.commits?.nodes?.[0]?.commit?.statusCheckRollup?.contexts;
+  return { checks: Array.isArray(contexts?.nodes) ? contexts.nodes : [], cut: contexts?.pageInfo?.hasNextPage === true };
+}
 
-  /** The snapshot that has run out, while it is still young enough to serve a repository that cannot be read; none after that. */
-  function staleOf(repository: string, kept: Entry | undefined): Entry | null {
-    if (kept !== undefined && now() < kept.snapshot.at + STALE_TTL_MS) return kept;
-    entries.delete(repository);
-    return null;
+/** The names of the checks the base branch requires: those of its rulesets (`REQUIRED_STATUS_CHECKS`) and of its branch protection. */
+function requiredNamesOf(baseRef: any): Set<string> {
+  const names = new Set<string>();
+  for (const rule of baseRef?.rules?.nodes ?? []) {
+    if (rule?.type !== "REQUIRED_STATUS_CHECKS") continue;
+    for (const check of rule.parameters?.requiredStatusChecks ?? []) if (typeof check?.context === "string") names.add(check.context);
   }
-  /** Reads `repository` and keeps what was read, unless a write dropped the repository meanwhile. */
-  async function load(repository: string, kept: Entry | undefined): Promise<Entry | null> {
-    const generation = dropped.get(repository) ?? 0;
-    const snapshot = await reads.repository(repository);
-    const written = (dropped.get(repository) ?? 0) !== generation;
-    if (snapshot === null) {
-      if (!written) failedUntil.set(repository, now() + FAILURE_TTL_MS);
-      return staleOf(repository, written ? undefined : kept);
-    }
-    const entry = { snapshot, opened: new Map<number, PullNode>(), expires: snapshot.at + ttlMs };
-    if (!written) entries.set(repository, entry);
-    return entry;
-  }
-  async function entryOf(repository: string): Promise<Entry | null> {
-    const kept = entries.get(repository);
-    if (kept !== undefined && now() < kept.expires) return kept;
-    const until = failedUntil.get(repository);
-    if (until !== undefined && now() < until) return staleOf(repository, kept);
-    failedUntil.delete(repository);
-    return once(loading, repository, () => load(repository, kept));
-  }
-  /** The pull request by its number, once for the callers that ask while it is read. */
-  function oneOf(repository: string, number: number): Promise<PullRead | null> {
-    return once(oneLoading, `${repository}#${number}`, () => reads.one(repository, number));
-  }
-  return {
-    snapshot: async (repository) => (await entryOf(repository))?.snapshot ?? null,
-    async pull(repository, number) {
-      const entry = await entryOf(repository);
-      if (entry === null) return null;
-      const listed = entry.snapshot.pulls.get(number) ?? entry.opened.get(number);
-      if (listed !== undefined) return { node: listed, flow: entry.snapshot.flow };
-      const key = `${repository}#${number}`;
-      const remembered = notOpen.get(key);
-      if (remembered !== undefined && now() < remembered.until) return remembered.read;
-      const read = await oneOf(repository, number);
-      if (read === null) return null;
-      if (read.node.state === "OPEN") entry.opened.set(number, read.node);
-      else remember(notOpen, key, { read, until: now() + TERMINAL_TTL_MS });
-      return read;
-    },
-    invalidate(repository) {
-      entries.delete(repository);
-      failedUntil.delete(repository);
-      loading.delete(repository);
-      dropped.set(repository, (dropped.get(repository) ?? 0) + 1);
-    },
-    headHoldsMergeBot: headHolds,
-    moreFiles: reads.files,
-  };
+  for (const check of baseRef?.branchProtectionRule?.requiredStatusChecks ?? []) if (typeof check?.context === "string") names.add(check.context);
+  return names;
 }

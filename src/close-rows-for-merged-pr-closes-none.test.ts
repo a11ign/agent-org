@@ -37,6 +37,8 @@ const row = (over: Partial<RowState> = {}): RowState => ({ ...ROW_560, state: "O
 
 afterEach(() => forgetActivation());
 
+const closedIn = (world: ReturnType<typeof fakeWorld>): number[] => world.calls.filter((c) => c.startsWith("closeCompletedRow #")).map((c) => Number(c.slice("closeCompletedRow #".length)));
+
 /**
  * The fake code host for one merged PR: the rows are the world's, the pull request is the world's merged one with the rows GitHub resolved as its `closes`, and a close flips the world's row, which is what a
  * second merge of the same PR then reads. `unreadable` rows are refused when the sweep reads them as a declared row.
@@ -56,8 +58,6 @@ function fakeWorld(pr: { body: string; headRefName: string; resolved?: number[] 
   return world;
 }
 
-const closedIn = (world: ReturnType<typeof fakeWorld>): number[] => world.calls.filter((c) => c.startsWith("closeCompletedRow #")).map((c) => Number(c.slice("closeCompletedRow #".length)));
-
 /** Verify effects over a store keyed by the build, so a second filing finds the first: `creates` is what reached the tracker. */
 function store() {
   const filed = new Map<number, number>();
@@ -73,6 +73,9 @@ function store() {
   return { effects, plans, calls };
 }
 
+/** One sweep of PR 716 over a world seeded from `pr` and `rows`. */
+const sweepPr = (pr: Parameters<typeof fakeWorld>[0], rows: RowState[], effects: VerifyEffects, opts: Parameters<typeof fakeWorld>[2] = {}) => sweepIn(fakeWorld(pr, rows, opts), effects);
+
 /** One sweep of PR 716 over `world`, with the strip and the settle as fixtures; what it printed comes back with the result, and the rows THIS sweep asked the world to close. */
 function sweepIn(world: ReturnType<typeof fakeWorld>, effects: VerifyEffects) {
   const before = closedIn(world).length;
@@ -86,9 +89,6 @@ function sweepIn(world: ReturnType<typeof fakeWorld>, effects: VerifyEffects) {
     console.log = log;
   }
 }
-
-/** One sweep of PR 716 over a world seeded from `pr` and `rows`. */
-const sweepPr = (pr: Parameters<typeof fakeWorld>[0], rows: RowState[], effects: VerifyEffects, opts: Parameters<typeof fakeWorld>[2] = {}) => sweepIn(fakeWorld(pr, rows, opts), effects);
 
 const PR = { body: BODY_716, headRefName: BRANCH };
 

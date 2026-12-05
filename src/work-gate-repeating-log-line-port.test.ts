@@ -21,9 +21,12 @@ const KEYED = "a11ign/agent-org";
 const LINE = (n: number) => `NOT RELEASED decline of #${n} as worker-${n} did not land (Refusing rather than ignoring it: an ignored flag runs the default and reports success.)`;
 const OTHER = (n: number) => `claim-stall: #${n} carries session:orchestrator but no claim record names when or where the claim was made`;
 
-// --- the journal the detector reads ---------------------------------------------------------------------------------------------------
+// --- the journal the detector reads
 
 const pad = (n: number) => String(n).padStart(2, "0");
+/** `count` complete ticks, then the one still running (which the detector does not count), each carrying `make(i)`. */
+const journalOf = (count: number, make: (i: number) => string[]) =>
+  Array.from({ length: count + 1 }, (_, i) => tickText(i, make(i))).join("\n").replace(/\n[^\n]*Finished a11ign-work-tick[^\n]*$/, "");
 function tickText(index: number, lines: string[]) {
   const at = `2026-10-01T${pad(Math.floor((index * 2) / 60))}:${pad((index * 2) % 60)}:00+01:00`;
   const row = (unit: string, message: string) => `${at} agents ${unit}[1]: ${message}`;
@@ -31,16 +34,29 @@ function tickText(index: number, lines: string[]) {
     ...lines.map((l) => row("node", l)),
     row("systemd", "Finished a11ign-work-tick.service - a11ign: ask work-gate whether there is work.")].join("\n");
 }
-/** `count` complete ticks, then the one still running (which the detector does not count), each carrying `make(i)`. */
-const journalOf = (count: number, make: (i: number) => string[]) =>
-  Array.from({ length: count + 1 }, (_, i) => tickText(i, make(i))).join("\n").replace(/\n[^\n]*Finished a11ign-work-tick[^\n]*$/, "");
 
-// --- the fake port -------------------------------------------------------------------------------------------------------------------
+// --- the fake port
 
 type Row = { number: number; title?: string; body?: string; repo?: string; };
 /** What the fake tracker holds, by `scope#id`; an id it does not hold reads `null`, which is "could not ask". */
 type Held = Map<string, { item: Partial<TicketItem> & { title: string; body: string; }; }>;
 const keyOf = (scope: string, id: number) => `${scope}#${id}`;
+
+/** A row that cites LINE with different numbers, as a row filed by `orchestrator` quotes it. */
+const CITING_BODY = `The gate repeats this line:\n\n    ${LINE(2500)}\n\nFix: the flag guard rejects the gate's own flag.`;
+const heldRow = (id: number, item: { title?: string; body?: string; state?: TicketItem["state"]; } = {}, scope = HOME): [string, { item: any; }] =>
+  [keyOf(scope, id), { item: { title: `a row about #${id}`, body: CITING_BODY, ...item } }];
+
+/** One tick of the detector: the journal has `count` complete ticks of `lines`, the open rows are `openRows`, and the port is the fake. */
+function tick({ count = 30, lines = LINE, rows, held, env = {} }: { count?: number; lines?: (n: number) => string; rows: Row[]; held: Held; env?: Record<string, string | undefined>; }) {
+  const ports = fakePorts(held);
+  const said: string[] = [];
+  const orders = repeatingLinesTick({
+    run: () => journalOf(count, (i) => [lines(2600 + i)]), allow: [], log: (l) => said.push(l),
+    settle: (groups) => settleCitedRepeatingLines(groups, { openRows: rows, portFor: ports.portFor, env, log: (l) => said.push(l), now: 1_790_000_000_000 }),
+  });
+  return { orders, said, ...ports };
+}
 
 function fakePorts(held: Held) {
   const reads: ItemRef[] = [];
@@ -62,26 +78,10 @@ function fakePorts(held: Held) {
   return { portFor, reads, writes, scopesAsked };
 }
 
-/** A row that cites LINE with different numbers, as a row filed by `orchestrator` quotes it. */
-const CITING_BODY = `The gate repeats this line:\n\n    ${LINE(2500)}\n\nFix: the flag guard rejects the gate's own flag.`;
-const heldRow = (id: number, item: { title?: string; body?: string; state?: TicketItem["state"]; } = {}, scope = HOME): [string, { item: any; }] =>
-  [keyOf(scope, id), { item: { title: `a row about #${id}`, body: CITING_BODY, ...item } }];
-
-/** One tick of the detector: the journal has `count` complete ticks of `lines`, the open rows are `openRows`, and the port is the fake. */
-function tick({ count = 30, lines = LINE, rows, held, env = {} }: { count?: number; lines?: (n: number) => string; rows: Row[]; held: Held; env?: Record<string, string | undefined>; }) {
-  const ports = fakePorts(held);
-  const said: string[] = [];
-  const orders = repeatingLinesTick({
-    run: () => journalOf(count, (i) => [lines(2600 + i)]), allow: [], log: (l) => said.push(l),
-    settle: (groups) => settleCitedRepeatingLines(groups, { openRows: rows, portFor: ports.portFor, env, log: (l) => said.push(l), now: 1_790_000_000_000 }),
-  });
-  return { orders, said, ...ports };
-}
-
 const CITING: Row[] = [{ number: 4001, title: "a row about #4001", body: CITING_BODY, repo: HOME }];
 const NOT_CITING: Row[] = [{ number: 4002, title: "an unrelated row", body: "Nothing about any log line.", repo: HOME }];
 
-// --- the row's Acceptance, one test per named case ------------------------------------------------------------------------------------
+// --- the row's Acceptance, one test per named case
 
 test("a repeating line cited by an open row produces no order and one row write", () => {
   const { orders, writes, said } = tick({ count: 30, rows: CITING, held: new Map([heldRow(4001)]) });
@@ -146,7 +146,7 @@ test("negative control: with the switch off, the cited line produces today's ord
   assert.deepEqual(unrelated.orders, [], "only `off` turns it off");
 });
 
-// --- what makes the suppression safe: every doubt is a wake ---------------------------------------------------------------------------
+// --- what makes the suppression safe: every doubt is a wake
 
 test("a candidate the port cannot read, or reads closed, or reads without the line, does not suppress", () => {
   const unreadable = tick({ rows: CITING, held: new Map() });

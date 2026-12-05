@@ -36,6 +36,19 @@ export function stateLabelReading({ rows, now }: { rows: { number: number; state
 }
 
 /**
+ * agent-org#1670: THE READINGS OF THE BOARD TRUTH SIGNAL. `offers` OMITTED (or `null`, a pair state that could not be read) is `boardTruthReading`, byte for byte: the
+ * flag `BOARD_TRUTH_PAIR_FLAG` is OFF. With `offers` given, one tripped reading per pair OFFERED this tick (`boardTruthPairStep`), each keyed on its own pair, so
+ * `orgHealthOrders` makes one order per pair; a tick whose disagreeing pairs were all offered already reads CLEAR, because they were said and are not new.
+ */
+export function boardTruthReadings({ audit, day = "today", offers }: { audit: Parameters<typeof boardTruthTable>[0] | null; day?: string; offers?: BoardTruthOffer[] | null; }): Reading[] {
+  const isWithoutFindings = offers === undefined || offers === null || audit === null || audit.findings.length === 0;
+  if (isWithoutFindings) return [boardTruthReading({ audit, day })];
+  if (offers.length === 0) return [clear(SIGNALS.BOARD_TRUTH)];
+  return offers.map((offer) => ({ signal: SIGNALS.BOARD_TRUTH, status: "tripped", firstTrippedAt: null,
+    discriminator: offer.discriminator, detail: `\n${boardTruthTable(audit, day)}\n` }));
+}
+
+/**
  * SIGNAL: THE BOARD DISAGREES WITH REALITY (#4043, the chairman, 2026-10-08): an open epic whose children are all closed, a row a merged PR closes, a claim with nobody
  * holding it, a wait already true, a row in no state or two, a duplicate. `audit` is `boardTruthAudit`'s answer over rows the caller already read; `null` is a refused read,
  * which is unknown and never clear. The detail IS the day's table, count first (`boardTruthTable`), so the order carries each row and the field to fix. It trips the tick a
@@ -51,19 +64,6 @@ export function boardTruthReading({ audit, day = "today" }: { audit: { findings:
   return { signal: SIGNALS.BOARD_TRUTH, status: "tripped", firstTrippedAt: null,
     discriminator: `${SIGNALS.BOARD_TRUTH}@${audit.findings.map((f) => `${f.number}${f.question}`).join(",")}`,
     detail: `\n${boardTruthTable((audit as any), day)}\n` };
-}
-
-/**
- * agent-org#1670: THE READINGS OF THE BOARD TRUTH SIGNAL. `offers` OMITTED (or `null`, a pair state that could not be read) is `boardTruthReading`, byte for byte: the
- * flag `BOARD_TRUTH_PAIR_FLAG` is OFF. With `offers` given, one tripped reading per pair OFFERED this tick (`boardTruthPairStep`), each keyed on its own pair, so
- * `orgHealthOrders` makes one order per pair; a tick whose disagreeing pairs were all offered already reads CLEAR, because they were said and are not new.
- */
-export function boardTruthReadings({ audit, day = "today", offers }: { audit: Parameters<typeof boardTruthTable>[0] | null; day?: string; offers?: BoardTruthOffer[] | null; }): Reading[] {
-  const isWithoutFindings = offers === undefined || offers === null || audit === null || audit.findings.length === 0;
-  if (isWithoutFindings) return [boardTruthReading({ audit, day })];
-  if (offers.length === 0) return [clear(SIGNALS.BOARD_TRUTH)];
-  return offers.map((offer) => ({ signal: SIGNALS.BOARD_TRUTH, status: "tripped", firstTrippedAt: null,
-    discriminator: offer.discriminator, detail: `\n${boardTruthTable(audit, day)}\n` }));
 }
 
 /** agent-org#1670: the flag that keys the board-disagrees offer on each (row, question) pair. OFF is the set-keyed order `boardTruthReading` has always made. */
@@ -123,30 +123,6 @@ export type CirclePr = { number: number, repo?: string, labels?: (string | { nam
 export type CircleRow = { number: number, body?: string, blockedBy?: { nodes?: { number?: number }[] } };
 export type ShelvedCircle = { row: number, pr: string, waits: string, declared: string };
 
-/** How a PR's `Closes` line reads for the row: why B4's own-PR exemption (`isOwnPrOf`) stayed off. */
-function whyNotOwnPr({ pr, row, trackerRepo }: { pr: CirclePr; row: number; trackerRepo: string; }): string {
-  const declaration = extractClosesDeclaration(pr.body);
-  if (declaration.kind === "none") return "it declares `Closes: none`, which closes nothing";
-  if (declaration.kind !== "closes") return `its \`Closes\` is ${declaration.kind}`;
-  const bare = closesReferences(declaration).some((ref) => ref.repo === null && ref.number === row);
-  if (bare && pr.repo !== undefined && pr.repo !== trackerRepo) {
-    return `its bare \`#${row}\` names ${pr.repo}'s own issue, not the tracker's row (write \`${trackerRepo}#${row}\`)`;
-  }
-  return `its \`Closes\` names other rows than #${row}`;
-}
-
-/** The route from the PR back to the row -- a `Waiting-for`, a closed row's `blockedBy` edge, or its `Waits-on-done-when` -- or `null` when none leads there. */
-function routeBack({ pr, closed, rows, row, trackerRepo }: { pr: CirclePr; closed: number[]; rows: CircleRow[]; row: number; trackerRepo: string; }): string | null {
-  const wait = parseWaits(pr.body).find((w) => isItemWait(w) && w.number === row && (w.repo ?? trackerRepo) === trackerRepo);
-  if (wait) return `\`Waiting-for: ${wait.text}\``;
-  for (const number of closed) {
-    const closing = rows.find((r) => r.number === number);
-    if ((closing?.blockedBy?.nodes ?? []).some((n) => Number(n.number) === row)) return `the row it closes, #${number}, is blockedBy #${row}`;
-    if (namedDoneWhens(String(closing?.body ?? "")).some((n) => n.row === row)) return `the row it closes, #${number}, \`Waits-on-done-when: ${row}.*\``;
-  }
-  return null;
-}
-
 const nameOf = (pr: CirclePr) => (pr.repo === undefined ? `#${pr.number}` : `#${pr.number} in ${pr.repo}`);
 const labelNames = (pr: CirclePr) => (pr.labels ?? []).map((l) => (typeof l === "string" ? l : String(l?.name)));
 
@@ -172,6 +148,30 @@ export function shelvedCircles({ shelved, prs, rows, trackerRepo = homeProjectDe
     }
   }
   return circles;
+}
+
+/** The route from the PR back to the row -- a `Waiting-for`, a closed row's `blockedBy` edge, or its `Waits-on-done-when` -- or `null` when none leads there. */
+function routeBack({ pr, closed, rows, row, trackerRepo }: { pr: CirclePr; closed: number[]; rows: CircleRow[]; row: number; trackerRepo: string; }): string | null {
+  const wait = parseWaits(pr.body).find((w) => isItemWait(w) && w.number === row && (w.repo ?? trackerRepo) === trackerRepo);
+  if (wait) return `\`Waiting-for: ${wait.text}\``;
+  for (const number of closed) {
+    const closing = rows.find((r) => r.number === number);
+    if ((closing?.blockedBy?.nodes ?? []).some((n) => Number(n.number) === row)) return `the row it closes, #${number}, is blockedBy #${row}`;
+    if (namedDoneWhens(String(closing?.body ?? "")).some((n) => n.row === row)) return `the row it closes, #${number}, \`Waits-on-done-when: ${row}.*\``;
+  }
+  return null;
+}
+
+/** How a PR's `Closes` line reads for the row: why B4's own-PR exemption (`isOwnPrOf`) stayed off. */
+function whyNotOwnPr({ pr, row, trackerRepo }: { pr: CirclePr; row: number; trackerRepo: string; }): string {
+  const declaration = extractClosesDeclaration(pr.body);
+  if (declaration.kind === "none") return "it declares `Closes: none`, which closes nothing";
+  if (declaration.kind !== "closes") return `its \`Closes\` is ${declaration.kind}`;
+  const bare = closesReferences(declaration).some((ref) => ref.repo === null && ref.number === row);
+  if (bare && pr.repo !== undefined && pr.repo !== trackerRepo) {
+    return `its bare \`#${row}\` names ${pr.repo}'s own issue, not the tracker's row (write \`${trackerRepo}#${row}\`)`;
+  }
+  return `its \`Closes\` names other rows than #${row}`;
 }
 
 /**

@@ -28,17 +28,6 @@ const BODY = "#2537 at `b778b0cb` has FAILING checks and is blocked.";
 const NO_TRANSCRIPTS = join(tmpdir(), "a11y-4068-no-transcripts");
 const order = (session: any, extra = {}) => ({ session, cause: "pr-checks-failing", causeKey: `${session}/pr-checks-failing/pr-2537/b778b0cb`, prompt: BODY, ...extra });
 
-/** A `run` that records every herdr call; `ordered(label)` is what was TYPED to `label` as the order, the `/clear` not being one. */
-function recorder() {
-  const calls: any[] = [];
-  const run = (args: any) => {
-    calls.push(args);
-    return "{}";
-  };
-  const ordered = (label: any) => calls.filter((c) => c[2] === "agent" && c[3] === "prompt" && c[4] === label && c[5] !== "/clear").map((c) => c[5]);
-  return { run, ordered };
-}
-
 /** One delivery through `deliver`, with the clock fixed and every ledger write collected rather than made. */
 function delivered(orderToSend: any, label: any, { now = () => AT } = {}) {
   const r = recorder();
@@ -51,7 +40,18 @@ function delivered(orderToSend: any, label: any, { now = () => AT } = {}) {
   return { typed, recorded };
 }
 
-// --- (1) the follow-up opens on the order header, restates no identity, and its id is the ledger's -------------------------------------------
+/** A `run` that records every herdr call; `ordered(label)` is what was TYPED to `label` as the order, the `/clear` not being one. */
+function recorder() {
+  const calls: any[] = [];
+  const run = (args: any) => {
+    calls.push(args);
+    return "{}";
+  };
+  const ordered = (label: any) => calls.filter((c) => c[2] === "agent" && c[3] === "prompt" && c[4] === label && c[5] !== "/clear").map((c) => c[5]);
+  return { run, ordered };
+}
+
+// --- (1) the follow-up opens on the order header, restates no identity, and its id is the ledger's
 
 test("#4068 a standing seat's follow-up begins with the order header and contains no `You are` sentence", () => {
   const { typed } = delivered(order(SEAT, { resume: true }), SEAT);
@@ -77,7 +77,7 @@ test("#4068 a per-row instance's follow-up carries the same header (the instance
   assert.equal(recorded[0].at, AT);
 });
 
-// --- (2) sessionOf, both directions -------------------------------------------------------------------------------------------------------
+// --- (2) sessionOf, both directions
 
 test("#4068 sessionOf attributes a transcript opening on the new header AND one opening on the old phrase", () => {
   const { typed } = delivered(order(SEAT, { resume: true }), SEAT);
@@ -96,7 +96,7 @@ test("#4068 sessionOf: a text with neither form is null, and the earlier of two 
   assert.equal(sessionOf(`You are \`worker-2\`, an org session.\n\nquoting: [session:worker-1 cause:none]`), "worker-2", "and so does the sentence");
 });
 
-// --- (3) the staleness clause is a fact about the delivery, and is untouched -----------------------------------------------------------------
+// --- (3) the staleness clause is a fact about the delivery, and is untouched
 
 const STALE = " Your window was NOT cleared, so what it holds from earlier turns is a reading at a moment: re-read the row, the PR and the API before acting on it.";
 
@@ -114,7 +114,7 @@ test("#4068 the clause is still absent where it was: a per-row instance, and a s
   assert.ok(!cleared.includes("Your window was NOT cleared"));
 });
 
-// --- (4) a first-contact order is unchanged -------------------------------------------------------------------------------------------------
+// --- (4) a first-contact order is unchanged
 
 test("#4068 a first-contact order (the preamble form) still opens on the identity sentence and carries no order header", () => {
   const { typed } = delivered(order(SEAT), SEAT);

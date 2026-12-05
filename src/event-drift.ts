@@ -63,31 +63,6 @@ export function driftOf({ repo, probes, namedSince, windowStartS, nowS }: { repo
 
 const iso = (seconds: number): string => new Date(seconds * MS).toISOString().replace(/\.\d+Z$/, "Z");
 
-/**
- * The group `recordIncident` files for one pass. Its key is the SET of drifted repositories, with no window (agent-org#1330): a repository set that drifts again joins its
- * OPEN row, and {@link fileDrift} folds it into a row that CLOSED recently. The window the row first named stays in its `Step:`, because a join never rewrites the body of a group with no PRs.
- */
-export function groupOf(drifts: readonly Drift[]): SharedGroup {
-  const windowStartS = Math.min(...drifts.map((d) => d.windowStartS));
-  const nowS = Math.max(...drifts.map((d) => d.nowS));
-  const window = `${iso(windowStartS)} to ${iso(nowS)}`;
-  const moved = drifts.map((d) => `${d.repo}: ${d.probe}`).join("; ");
-  return {
-    key: `event-drift:${drifts.map((d) => d.repo).sort().join(",")}`,
-    signature: {
-      check: `missed delivery: ${moved} moved`,
-      step: `reconcile window ${window}`,
-      line: `The probes that moved in ${window} with no event queued for their repositories were: ${moved}. `
-        + "Each moved the probe's tag AND the content it read (the newest updated_at or the item count). The event is INFERRED from the probe, not seen. "
-        + "Not drift when the change is one GitHub sends no event for in the subscribed set (a Project board edit), or an event that arrived after this probe within the same tick. "
-        + "Filed by the webhook reconcile (agent-org#982, content check agent-org#1207); `\"source\": \"poll\"` in host.json is the revert.",
-      file: null,
-    },
-    prs: [],
-    noted: [],
-  };
-}
-
 /** One pass's drifts, filed as one incident. `true` when a row exists, `false` when the filing was refused. */
 export type FileDrift = (drifts: readonly Drift[]) => boolean;
 
@@ -114,17 +89,33 @@ export function fileDrift(drifts: readonly Drift[], { run, log = (line: string) 
   return record(group, { run, log }) !== null;
 }
 
+/**
+ * The group `recordIncident` files for one pass. Its key is the SET of drifted repositories, with no window (agent-org#1330): a repository set that drifts again joins its
+ * OPEN row, and {@link fileDrift} folds it into a row that CLOSED recently. The window the row first named stays in its `Step:`, because a join never rewrites the body of a group with no PRs.
+ */
+export function groupOf(drifts: readonly Drift[]): SharedGroup {
+  const windowStartS = Math.min(...drifts.map((d) => d.windowStartS));
+  const nowS = Math.max(...drifts.map((d) => d.nowS));
+  const window = `${iso(windowStartS)} to ${iso(nowS)}`;
+  const moved = drifts.map((d) => `${d.repo}: ${d.probe}`).join("; ");
+  return {
+    key: `event-drift:${drifts.map((d) => d.repo).sort().join(",")}`,
+    signature: {
+      check: `missed delivery: ${moved} moved`,
+      step: `reconcile window ${window}`,
+      line: `The probes that moved in ${window} with no event queued for their repositories were: ${moved}. `
+        + "Each moved the probe's tag AND the content it read (the newest updated_at or the item count). The event is INFERRED from the probe, not seen. "
+        + "Not drift when the change is one GitHub sends no event for in the subscribed set (a Project board edit), or an event that arrived after this probe within the same tick. "
+        + "Filed by the webhook reconcile (agent-org#982, content check agent-org#1207); `\"source\": \"poll\"` in host.json is the revert.",
+      file: null,
+    },
+    prs: [],
+    noted: [],
+  };
+}
+
 /** Where the per-day count of reconciles whose tag moved over the same content is kept, under the read cache (`read-cache/`). */
 export const suppressedPath = (root: string): string => join(root, "event-drift-suppressed.json");
-
-/** The count per UTC day, newest first in the file. A file that cannot be read counts as empty: the count is a signal, never a gate. */
-export function readSuppressed(path: string): Record<string, number> {
-  try {
-    return JSON.parse(readFileSync(path, "utf8"));
-  } catch {
-    return {};
-  }
-}
 
 /** Add `n` to today's count and keep the last `KEEP_DAYS` days. Written through a rename, as the generations are. */
 export function countSuppressed(path: string, nowMs: number, n: number): void {
@@ -135,4 +126,13 @@ export function countSuppressed(path: string, nowMs: number, n: number): void {
   const tmp = `${path}.${process.pid}`;
   writeFileSync(tmp, JSON.stringify(kept));
   renameSync(tmp, path);
+}
+
+/** The count per UTC day, newest first in the file. A file that cannot be read counts as empty: the count is a signal, never a gate. */
+export function readSuppressed(path: string): Record<string, number> {
+  try {
+    return JSON.parse(readFileSync(path, "utf8"));
+  } catch {
+    return {};
+  }
 }

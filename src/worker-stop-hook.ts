@@ -71,87 +71,10 @@ export type Seams = { session: string | null; trackers: readonly TrackerRef[]; s
 
 export type HookResult = { code: 0 | 2; say: string[] };
 
-/**
- * PURE. The tracker key and row a worker's NAME stands for: `worker-<n>` for the first tracker's row (key `""`) and `worker-<key>-<n>` for a declared tracker's,
- * the grammar `row-claim`'s `claimNames` writes. A key that ends in `-<digits>` cannot be one (a name must parse one way) and an undeclared key names no row.
- * @param {string} session @param {readonly TrackerRef[]} trackers
- */
-export function claimedRowOf(session: string, trackers: readonly TrackerRef[]): { key: string; row: number; repo: string } | null {
-  const found = /^worker-(?:([a-z0-9-]+)-)?([1-9][0-9]*)$/.exec(session);
-  if (found === null) return null;
-  const key = found[1] ?? "";
-  if (key !== "" && /-[0-9]+$/.test(key)) return null;
-  const tracker = trackers.find((candidate) => candidate.key === key);
-  return tracker === undefined ? null : { key, row: Number(found[2]), repo: tracker.repo };
-}
-
 /** The row as `worker:state blocked <row>` and the ledger spell it: `853` for the first tracker's, `agent-org#853` for another's. */
 const rowWord = (key: string, row: number): string => (key === "" ? String(row) : `${key}#${row}`);
 
 type Count = { row: string; refusals: number };
-
-/** The refusals so far for `row`: 0 for no file or another row's (a new claim starts again), `null` for a file that is there and cannot be read. */
-function readRefusals(path: string, row: string): number | null {
-  let raw: string;
-  try {
-    raw = readFileSync(path, "utf8");
-  } catch (err: any) {
-    return err?.code === "ENOENT" ? 0 : null;
-  }
-  try {
-    const parsed = JSON.parse(raw) as Partial<Count>;
-    const isMalformedRecord = !Number.isInteger(parsed.refusals) || typeof parsed.row !== "string";
-    if (typeof parsed.refusals !== "number" || parsed.refusals < 0 || isMalformedRecord) return null;
-    return parsed.row === row ? parsed.refusals : 0;
-  } catch {
-    return null;
-  }
-}
-
-/** @returns the reason the count could not be written, or null. A refusal that cannot be counted is never issued. */
-function writeRefusals(path: string, count: Count): string | null {
-  try {
-    mkdirSync(path.slice(0, path.lastIndexOf("/")), { recursive: true });
-    writeFileSync(`${path}.tmp`, `${JSON.stringify(count)}\n`);
-    // a rename, so a hook reading while another writes sees the previous count and never half of this one
-    renameSync(`${path}.tmp`, path);
-    return null;
-  } catch (err: any) {
-    return String(err?.message ?? err).split("\n")[0];
-  }
-}
-
-/** The wake ledger's text, `""` when it cannot be read: with no delivery on record any declaration counts as fresh, which errs toward allowing. */
-function wakeLedgerText(path: string): string {
-  try {
-    return readFileSync(path, "utf8");
-  } catch {
-    return "";
-  }
-}
-
-/**
- * THE BLOCK THIS SESSION ALREADY DECLARED AND THE ANSWER HAS SINCE CLEARED (class stop-hook-bound, agent-org#1687): the newest `BLOCKED` comment the worker left
- * on the row that owes an answer (`Owed by \`<to>\``), when `answer:<to>` is no longer on the row. Its reason is the FIRST line of that comment, so a long reason is
- * quoted by its first line only. `null` when there is no such comment, when the label is still there (no answer has come), or when the comment's time cannot be
- * read (the bound then says what it always said: it cannot tell which block is newest).
- * @param {RowComment[]} comments @param {string} session @param {string[]} labels the row's labels @param {string} answerPrefix
- * @returns {{ reason: string, to: string } | null}
- */
-export function answeredBlockOf(comments: RowComment[], session: string, labels: string[], answerPrefix: string): { reason: string; to: string } | null {
-  const header = `BLOCKED (\`${session}\`, declared with \`worker:state\`): `;
-  let newest: { at: number; reason: string; to: string } | null = null;
-  for (const comment of comments) {
-    const owed = /\n\nOwed by `([^`]+)`; the row carries `/.exec(comment.body);
-    const first = comment.body.split("\n")[0];
-    if (owed === null || !first.startsWith(header)) continue;
-    const at = Date.parse(comment.createdAt);
-    if (Number.isNaN(at)) return null;
-    if (newest === null || at > newest.at) newest = { at, reason: first.slice(header.length), to: owed[1] };
-  }
-  if (newest === null || labels.includes(`${answerPrefix}${newest.to}`)) return null;
-  return { reason: newest.reason, to: newest.to };
-}
 
 /** The reason the bound declares: today's text, or, after a block that was answered, that block's first line named (agent-org#1687). */
 const boundReason = (answered: { reason: string } | null): string =>
@@ -160,51 +83,84 @@ const boundReason = (answered: { reason: string } | null): string =>
     : `second bound after an answered block (${answered.reason}); the turn ended again with no pull request and no declaration`;
 
 /**
- * The `blocked` declaration the bound makes for the worker, through the path `worker:state blocked` takes: the row is read (refused when it is closed or cannot be
- * read), the answer label and the reason are written by `applyBlocked`, and the declaration is written last. Returns the reason it could not be made, or null.
- * Never throws: a failure is a said allowance, as every other read in this file.
+ * The hook. Exit 0 allows the stop (and may say why on stderr); exit 2 refuses it with the reason on stderr; anything else Claude Code treats as a failed hook that
+ * does not block, so a crash here fails open and a throw is turned into a said allowance below rather than left to be one.
+ * @param {string} stdin the payload @param {string[]} argv @param {NodeJS.ProcessEnv} env @param {(env) => Promise<Seams>} [seams]
  */
-function declareAtBound(session: string, claim: { key: string; row: number }, seams: Seams): string | null {
-  // the row's labels come from the same read as its comments: whether the earlier block was answered is a label question
-  let labels: string[] = [];
-  const look: RowLook = (repo, number) => {
-    const fact = ghRowLook(seams.gh)(repo, number);
-    labels = fact?.labels ?? [];
-    return fact;
-  };
-  const declaration: Declaration = { session, state: "blocked", at: seams.now, row: claim.row, rowKey: claim.key, to: DEFAULT_ANSWERER };
+export async function main(stdin: string, argv: string[] = process.argv.slice(2), env: NodeJS.ProcessEnv = process.env, seams: (argv: string[], env: NodeJS.ProcessEnv) => Promise<Seams> = liveSeams): Promise<HookResult> {
+  const parsed = parsePayload(stdin);
+  if ("unreadable" in parsed) return { code: 0, say: [`worker:stop-hook: the hook payload could not be read (${parsed.unreadable}), so the stop is ALLOWED.`] };
+  if (isContinuing(parsed.payload)) return { code: 0, say: [] };
   try {
-    const resolved = resolveBlockedRow(declaration, { trackers: seams.trackers, look, sessionLabel: `${seams.sessionPrefix}${session}` });
-    if ("refused" in resolved) return resolved.refused.why;
-    const tracker = resolved.declaration.repo as string;
-    const answered = answeredBlockOf(resolved.comments, session, labels, seams.answerPrefix);
-    const written: Declaration = { ...resolved.declaration, reason: boundReason(answered) };
-    // A ruling on the block the repeat restates is not answered by the repeat (agent-org#1493). `applyBlocked` checks the ruling against the NEW reason, which no
-    // manager has seen, so the check against the reason the earlier block gave is made here: a ruled repeat writes the declaration and no label and no comment.
-    if (answered !== null && rulingOn(resolved.comments, { ...written, reason: answered.reason }) !== null) {
-      writeDeclaration(`${seams.stateDir}/${WORKER_STATE_DIR}`, written);
-      return null;
-    }
-    const writer = githubTicketAdapter({ run: seams.gh, scope: tracker });
-    const applied = applyBlocked(written, { gh: seams.gh, tracker, answerPrefix: seams.answerPrefix, writer, comments: resolved.comments });
-    writeDeclaration(`${seams.stateDir}/${WORKER_STATE_DIR}`, applied.declaration);
-    return null;
+    return runHook(parsed.payload, await seams(argv, env));
   } catch (err: any) {
-    return String(err?.stderr ?? err?.message ?? err).split("\n")[0];
+    return { code: 0, say: [`worker:stop-hook: could not ask (${String(err?.message ?? err).split("\n")[0]}), so the stop is ALLOWED.`] };
   }
 }
 
-/** The reason a refused turn is told, naming BOTH commands: the pull request when the work is pushed, a `blocked` declaration when it cannot go on. */
-function refusal(key: string, row: number, repo: string, refusals: number): string {
-  const word = rowWord(key, row);
-  return [
-    `STOP REFUSED (${refusals} of ${MAX_REFUSALS}): you hold ${repo}#${row} and it has no open pull request, and you have declared no state since this turn began.`,
-    "Nobody is at this terminal: a turn that ends on a question or an offer ends on no one, and the gate has nothing to read until the row says what you are waiting for.",
-    "Do ONE of these, then end the turn:",
-    `  - the work is pushed:        agent-org pr:open   (opens the pull request; then \`agent-org worker:state waiting-ci <pr>\`)`,
-    `  - you cannot go on:          agent-org worker:state blocked ${word} <reason>   (puts the answer label on the row, so the gate routes the question)`,
-    "  - the work is not finished:  finish it; a decision that is yours is made and recorded on the row, never asked at the prompt.",
-  ].join("\n");
+/**
+ * The seams the real hook runs with, each imported when it is first needed (`worker-state.ts`'s rule): a hook that is allowed on `stop_hook_active` pays for none.
+ * @param {string[]} argv @param {NodeJS.ProcessEnv} env
+ */
+async function liveSeams(argv: string[], env: NodeJS.ProcessEnv): Promise<Seams> {
+  let session = sessionFlag(argv);
+  if (session === null) {
+    const { resolveSender, defaultRun } = await import("./prompt-session.ts");
+    session = resolveSender(defaultRun, env.HERDR_WORKSPACE_ID);
+  }
+  const { stateEntryPath } = await import("./host-config.ts");
+  const { homeProjectDeclaration } = await import("./project-config.ts");
+  const { ownsPr } = await import("./pr-ownership.ts");
+  const { closedRefsOf } = await import("./board-truth-audit.ts");
+  const { declaredRegionFiles, splitRegionEntry } = await import("./region-paths.ts");
+  const { ANSWER_PREFIX, SESSION_PREFIX } = await import("./project-vocabulary.ts");
+  // the code host starts `gh`, with the bound this hook has always had, the 1 MiB `execFileSync` allowed, and `gh`'s stderr kept to the failure (it is a hook: nothing but its own lines is printed). Made when a call is
+  // made, so a code host that cannot be loaded is a call that failed, which every read below allows the stop on, and not a hook that failed before it asked.
+  const gh: Gh = (args) => rows().runnerWith({ timeoutMs: 20_000, maxBuffer: 1024 * 1024, echo: false })(args);
+  const { code } = homeProjectDeclaration();
+  return {
+    session, stateDir: stateEntryPath(""), now: Date.now(), trackers: homeProjectDeclaration().tracker,
+    prs: (repo) => pullsOfRepository(repo, gh),
+    // the rungs `ownsPr` reads, and the `Closes` rung it does not: a pull request whose body closes the row by its reference (`Closes a11ign/agent-org#1713`), a bare
+    // `#1713` naming the repository the pull request is listed in
+    owns: (claim, pr) => ownsPr(claim, pr) !== null || closedRefsOf(pr.body).some((ref) => ref.number === claim.row && (ref.repo ?? pr.repo) === claim.trackerRepo),
+    regionRepos: (claim) => {
+      const fact = ghRowLook(gh)(claim.repo, claim.row);
+      if (fact === null) throw new Error(`${claim.repo} has no row ${claim.row}`);
+      // a bare path belongs to the first code repository (`key ""`), as `region-paths.ts` reads it; a key the declaration does not list names no repository here
+      const repos = (declaredRegionFiles(fact.body ?? "") ?? []).map((entry) => code.find((repository) => repository.key === splitRegionEntry(entry).key)?.repo);
+      return [...new Set(repos.filter((repo): repo is string => repo !== undefined))];
+    },
+    gh, answerPrefix: ANSWER_PREFIX, sessionPrefix: SESSION_PREFIX,
+  };
+}
+
+/** `--session=<label>`, the one flag, for a caller outside a herdr workspace (the same flag `worker:state` takes). */
+function sessionFlag(argv: string[]): string | null {
+  const flag = argv.find((arg) => arg.startsWith("--session="));
+  return flag === undefined ? null : flag.slice("--session=".length);
+}
+
+/**
+ * The newest hundred pull requests of `repo`, in any state, each with the repository it was listed from. The code host lists them; THROWS when it cannot, which is not "no pull requests" (the hook allows the stop and
+ * says it could not read them).
+ */
+export function pullsOfRepository(repo: string, gh: Gh): StopPr[] {
+  return (rows().pullsListedForStop({ repo, limit: 100, run: gh }) as StopPr[]).map((pr) => ({ ...pr, repo }));
+}
+
+/**
+ * The payload as the hook receives it. A body that is not a JSON object is NOT a refusal's licence and not a crash: the stop is allowed and the body is said.
+ * @param {string} text @returns {{ payload: HookPayload } | { unreadable: string }}
+ */
+export function parsePayload(text: string): { payload: HookPayload } | { unreadable: string } {
+  try {
+    const parsed = JSON.parse(text);
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return { unreadable: "it is not a JSON object" };
+    return { payload: { stop_hook_active: (parsed as HookPayload).stop_hook_active === true } };
+  } catch (err: any) {
+    return { unreadable: String(err?.message ?? err).split("\n")[0] };
+  }
 }
 
 /**
@@ -280,84 +236,128 @@ export function runHook(payload: HookPayload, seams: Seams): HookResult {
 }
 
 /**
- * The payload as the hook receives it. A body that is not a JSON object is NOT a refusal's licence and not a crash: the stop is allowed and the body is said.
- * @param {string} text @returns {{ payload: HookPayload } | { unreadable: string }}
+ * PURE. The tracker key and row a worker's NAME stands for: `worker-<n>` for the first tracker's row (key `""`) and `worker-<key>-<n>` for a declared tracker's,
+ * the grammar `row-claim`'s `claimNames` writes. A key that ends in `-<digits>` cannot be one (a name must parse one way) and an undeclared key names no row.
+ * @param {string} session @param {readonly TrackerRef[]} trackers
  */
-export function parsePayload(text: string): { payload: HookPayload } | { unreadable: string } {
+export function claimedRowOf(session: string, trackers: readonly TrackerRef[]): { key: string; row: number; repo: string } | null {
+  const found = /^worker-(?:([a-z0-9-]+)-)?([1-9][0-9]*)$/.exec(session);
+  if (found === null) return null;
+  const key = found[1] ?? "";
+  if (key !== "" && /-[0-9]+$/.test(key)) return null;
+  const tracker = trackers.find((candidate) => candidate.key === key);
+  return tracker === undefined ? null : { key, row: Number(found[2]), repo: tracker.repo };
+}
+
+/** The refusals so far for `row`: 0 for no file or another row's (a new claim starts again), `null` for a file that is there and cannot be read. */
+function readRefusals(path: string, row: string): number | null {
+  let raw: string;
   try {
-    const parsed = JSON.parse(text);
-    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return { unreadable: "it is not a JSON object" };
-    return { payload: { stop_hook_active: (parsed as HookPayload).stop_hook_active === true } };
+    raw = readFileSync(path, "utf8");
   } catch (err: any) {
-    return { unreadable: String(err?.message ?? err).split("\n")[0] };
+    return err?.code === "ENOENT" ? 0 : null;
+  }
+  try {
+    const parsed = JSON.parse(raw) as Partial<Count>;
+    const isMalformedRecord = !Number.isInteger(parsed.refusals) || typeof parsed.row !== "string";
+    if (typeof parsed.refusals !== "number" || parsed.refusals < 0 || isMalformedRecord) return null;
+    return parsed.row === row ? parsed.refusals : 0;
+  } catch {
+    return null;
   }
 }
 
-/** `--session=<label>`, the one flag, for a caller outside a herdr workspace (the same flag `worker:state` takes). */
-function sessionFlag(argv: string[]): string | null {
-  const flag = argv.find((arg) => arg.startsWith("--session="));
-  return flag === undefined ? null : flag.slice("--session=".length);
-}
-
-/**
- * The newest hundred pull requests of `repo`, in any state, each with the repository it was listed from. The code host lists them; THROWS when it cannot, which is not "no pull requests" (the hook allows the stop and
- * says it could not read them).
- */
-export function pullsOfRepository(repo: string, gh: Gh): StopPr[] {
-  return (rows().pullsListedForStop({ repo, limit: 100, run: gh }) as StopPr[]).map((pr) => ({ ...pr, repo }));
-}
-
-/**
- * The seams the real hook runs with, each imported when it is first needed (`worker-state.ts`'s rule): a hook that is allowed on `stop_hook_active` pays for none.
- * @param {string[]} argv @param {NodeJS.ProcessEnv} env
- */
-async function liveSeams(argv: string[], env: NodeJS.ProcessEnv): Promise<Seams> {
-  let session = sessionFlag(argv);
-  if (session === null) {
-    const { resolveSender, defaultRun } = await import("./prompt-session.ts");
-    session = resolveSender(defaultRun, env.HERDR_WORKSPACE_ID);
+/** @returns the reason the count could not be written, or null. A refusal that cannot be counted is never issued. */
+function writeRefusals(path: string, count: Count): string | null {
+  try {
+    mkdirSync(path.slice(0, path.lastIndexOf("/")), { recursive: true });
+    writeFileSync(`${path}.tmp`, `${JSON.stringify(count)}\n`);
+    // a rename, so a hook reading while another writes sees the previous count and never half of this one
+    renameSync(`${path}.tmp`, path);
+    return null;
+  } catch (err: any) {
+    return String(err?.message ?? err).split("\n")[0];
   }
-  const { stateEntryPath } = await import("./host-config.ts");
-  const { homeProjectDeclaration } = await import("./project-config.ts");
-  const { ownsPr } = await import("./pr-ownership.ts");
-  const { closedRefsOf } = await import("./board-truth-audit.ts");
-  const { declaredRegionFiles, splitRegionEntry } = await import("./region-paths.ts");
-  const { ANSWER_PREFIX, SESSION_PREFIX } = await import("./project-vocabulary.ts");
-  // the code host starts `gh`, with the bound this hook has always had, the 1 MiB `execFileSync` allowed, and `gh`'s stderr kept to the failure (it is a hook: nothing but its own lines is printed). Made when a call is
-  // made, so a code host that cannot be loaded is a call that failed, which every read below allows the stop on, and not a hook that failed before it asked.
-  const gh: Gh = (args) => rows().runnerWith({ timeoutMs: 20_000, maxBuffer: 1024 * 1024, echo: false })(args);
-  const { code } = homeProjectDeclaration();
-  return {
-    session, stateDir: stateEntryPath(""), now: Date.now(), trackers: homeProjectDeclaration().tracker,
-    prs: (repo) => pullsOfRepository(repo, gh),
-    // the rungs `ownsPr` reads, and the `Closes` rung it does not: a pull request whose body closes the row by its reference (`Closes a11ign/agent-org#1713`), a bare
-    // `#1713` naming the repository the pull request is listed in
-    owns: (claim, pr) => ownsPr(claim, pr) !== null || closedRefsOf(pr.body).some((ref) => ref.number === claim.row && (ref.repo ?? pr.repo) === claim.trackerRepo),
-    regionRepos: (claim) => {
-      const fact = ghRowLook(gh)(claim.repo, claim.row);
-      if (fact === null) throw new Error(`${claim.repo} has no row ${claim.row}`);
-      // a bare path belongs to the first code repository (`key ""`), as `region-paths.ts` reads it; a key the declaration does not list names no repository here
-      const repos = (declaredRegionFiles(fact.body ?? "") ?? []).map((entry) => code.find((repository) => repository.key === splitRegionEntry(entry).key)?.repo);
-      return [...new Set(repos.filter((repo): repo is string => repo !== undefined))];
-    },
-    gh, answerPrefix: ANSWER_PREFIX, sessionPrefix: SESSION_PREFIX,
+}
+
+/** The wake ledger's text, `""` when it cannot be read: with no delivery on record any declaration counts as fresh, which errs toward allowing. */
+function wakeLedgerText(path: string): string {
+  try {
+    return readFileSync(path, "utf8");
+  } catch {
+    return "";
+  }
+}
+
+/**
+ * The `blocked` declaration the bound makes for the worker, through the path `worker:state blocked` takes: the row is read (refused when it is closed or cannot be
+ * read), the answer label and the reason are written by `applyBlocked`, and the declaration is written last. Returns the reason it could not be made, or null.
+ * Never throws: a failure is a said allowance, as every other read in this file.
+ */
+function declareAtBound(session: string, claim: { key: string; row: number }, seams: Seams): string | null {
+  // the row's labels come from the same read as its comments: whether the earlier block was answered is a label question
+  let labels: string[] = [];
+  const look: RowLook = (repo, number) => {
+    const fact = ghRowLook(seams.gh)(repo, number);
+    labels = fact?.labels ?? [];
+    return fact;
   };
+  const declaration: Declaration = { session, state: "blocked", at: seams.now, row: claim.row, rowKey: claim.key, to: DEFAULT_ANSWERER };
+  try {
+    const resolved = resolveBlockedRow(declaration, { trackers: seams.trackers, look, sessionLabel: `${seams.sessionPrefix}${session}` });
+    if ("refused" in resolved) return resolved.refused.why;
+    const tracker = resolved.declaration.repo as string;
+    const answered = answeredBlockOf(resolved.comments, session, labels, seams.answerPrefix);
+    const written: Declaration = { ...resolved.declaration, reason: boundReason(answered) };
+    // A ruling on the block the repeat restates is not answered by the repeat (agent-org#1493). `applyBlocked` checks the ruling against the NEW reason, which no
+    // manager has seen, so the check against the reason the earlier block gave is made here: a ruled repeat writes the declaration and no label and no comment.
+    if (answered !== null && rulingOn(resolved.comments, { ...written, reason: answered.reason }) !== null) {
+      writeDeclaration(`${seams.stateDir}/${WORKER_STATE_DIR}`, written);
+      return null;
+    }
+    const writer = githubTicketAdapter({ run: seams.gh, scope: tracker });
+    const applied = applyBlocked(written, { gh: seams.gh, tracker, answerPrefix: seams.answerPrefix, writer, comments: resolved.comments });
+    writeDeclaration(`${seams.stateDir}/${WORKER_STATE_DIR}`, applied.declaration);
+    return null;
+  } catch (err: any) {
+    return String(err?.stderr ?? err?.message ?? err).split("\n")[0];
+  }
 }
 
 /**
- * The hook. Exit 0 allows the stop (and may say why on stderr); exit 2 refuses it with the reason on stderr; anything else Claude Code treats as a failed hook that
- * does not block, so a crash here fails open and a throw is turned into a said allowance below rather than left to be one.
- * @param {string} stdin the payload @param {string[]} argv @param {NodeJS.ProcessEnv} env @param {(env) => Promise<Seams>} [seams]
+ * THE BLOCK THIS SESSION ALREADY DECLARED AND THE ANSWER HAS SINCE CLEARED (class stop-hook-bound, agent-org#1687): the newest `BLOCKED` comment the worker left
+ * on the row that owes an answer (`Owed by \`<to>\``), when `answer:<to>` is no longer on the row. Its reason is the FIRST line of that comment, so a long reason is
+ * quoted by its first line only. `null` when there is no such comment, when the label is still there (no answer has come), or when the comment's time cannot be
+ * read (the bound then says what it always said: it cannot tell which block is newest).
+ * @param {RowComment[]} comments @param {string} session @param {string[]} labels the row's labels @param {string} answerPrefix
+ * @returns {{ reason: string, to: string } | null}
  */
-export async function main(stdin: string, argv: string[] = process.argv.slice(2), env: NodeJS.ProcessEnv = process.env, seams: (argv: string[], env: NodeJS.ProcessEnv) => Promise<Seams> = liveSeams): Promise<HookResult> {
-  const parsed = parsePayload(stdin);
-  if ("unreadable" in parsed) return { code: 0, say: [`worker:stop-hook: the hook payload could not be read (${parsed.unreadable}), so the stop is ALLOWED.`] };
-  if (isContinuing(parsed.payload)) return { code: 0, say: [] };
-  try {
-    return runHook(parsed.payload, await seams(argv, env));
-  } catch (err: any) {
-    return { code: 0, say: [`worker:stop-hook: could not ask (${String(err?.message ?? err).split("\n")[0]}), so the stop is ALLOWED.`] };
+export function answeredBlockOf(comments: RowComment[], session: string, labels: string[], answerPrefix: string): { reason: string; to: string } | null {
+  const header = `BLOCKED (\`${session}\`, declared with \`worker:state\`): `;
+  let newest: { at: number; reason: string; to: string } | null = null;
+  for (const comment of comments) {
+    const owed = /\n\nOwed by `([^`]+)`; the row carries `/.exec(comment.body);
+    const first = comment.body.split("\n")[0];
+    if (owed === null || !first.startsWith(header)) continue;
+    const at = Date.parse(comment.createdAt);
+    if (Number.isNaN(at)) return null;
+    if (newest === null || at > newest.at) newest = { at, reason: first.slice(header.length), to: owed[1] };
   }
+  if (newest === null || labels.includes(`${answerPrefix}${newest.to}`)) return null;
+  return { reason: newest.reason, to: newest.to };
+}
+
+/** The reason a refused turn is told, naming BOTH commands: the pull request when the work is pushed, a `blocked` declaration when it cannot go on. */
+function refusal(key: string, row: number, repo: string, refusals: number): string {
+  const word = rowWord(key, row);
+  return [
+    `STOP REFUSED (${refusals} of ${MAX_REFUSALS}): you hold ${repo}#${row} and it has no open pull request, and you have declared no state since this turn began.`,
+    "Nobody is at this terminal: a turn that ends on a question or an offer ends on no one, and the gate has nothing to read until the row says what you are waiting for.",
+    "Do ONE of these, then end the turn:",
+    `  - the work is pushed:        agent-org pr:open   (opens the pull request; then \`agent-org worker:state waiting-ci <pr>\`)`,
+    `  - you cannot go on:          agent-org worker:state blocked ${word} <reason>   (puts the answer label on the row, so the gate routes the question)`,
+    "  - the work is not finished:  finish it; a decision that is yours is made and recorded on the row, never asked at the prompt.",
+  ].join("\n");
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ? realpathSync(process.argv[1]) : "").href) {

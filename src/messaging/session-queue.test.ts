@@ -211,7 +211,6 @@ describe("(6) the file is created 0600", () => {
   });
 });
 
-// ---------------------------------------------------------------------------------------------------------------------------------------------
 // (7) THE "NO EXECUTOR" SCAN: no module under `src/messaging/` that touches the queue file may spawn a process.
 
 const MESSAGING = fileURLToPath(new URL(".", import.meta.url));
@@ -220,13 +219,10 @@ const TOUCHES_QUEUE = /chairman-session-queue|session-queue\.ts|\bQUEUE_FILE\b|\
 /** What spawns a process, or runs code the module did not contain: every way into one that Node offers. */
 const SPAWNS = /\b(?:node:)?child_process\b|\b(?:spawn|spawnSync|exec|execSync|execFile|execFileSync|fork)\s*\(|\bworker_threads\b|\bprocess\.binding\b|\bnew Worker\b/;
 
-/** @param {string} dir @param {string} [base] @returns {string[]} every non-test `.ts` under `dir`, relative to `base` */
-function sourceFiles(dir: string, base: string = dir): string[] {
-  return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
-    const path = join(dir, entry.name);
-    if (entry.isDirectory()) return sourceFiles(path, base);
-    return entry.name.endsWith(".ts") && !entry.name.includes(".test.") ? [relative(base, path)] : [];
-  });
+/** @param {string} dir @returns {{touching: string[], executors: string[]}} the modules that touch the queue file, and those of them that spawn */
+function scan(dir: string): { touching: string[]; executors: string[]; } {
+  const touching = sourceFiles(dir).filter((file) => TOUCHES_QUEUE.test(withoutComments(readFileSync(join(dir, file), "utf8"))));
+  return { touching, executors: touching.filter((file) => SPAWNS.test(withoutComments(readFileSync(join(dir, file), "utf8")))) };
 }
 
 /** @param {string} source @returns {string} the code with comment lines removed: a module is judged by what it does and not by what its header says */
@@ -234,10 +230,13 @@ function withoutComments(source: string): string {
   return source.split("\n").filter((line) => !/^\s*(\/\/|\/?\*)/.test(line)).join("\n");
 }
 
-/** @param {string} dir @returns {{touching: string[], executors: string[]}} the modules that touch the queue file, and those of them that spawn */
-function scan(dir: string): { touching: string[]; executors: string[]; } {
-  const touching = sourceFiles(dir).filter((file) => TOUCHES_QUEUE.test(withoutComments(readFileSync(join(dir, file), "utf8"))));
-  return { touching, executors: touching.filter((file) => SPAWNS.test(withoutComments(readFileSync(join(dir, file), "utf8")))) };
+/** @param {string} dir @param {string} [base] @returns {string[]} every non-test `.ts` under `dir`, relative to `base` */
+function sourceFiles(dir: string, base: string = dir): string[] {
+  return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+    const path = join(dir, entry.name);
+    if (entry.isDirectory()) return sourceFiles(path, base);
+    return entry.name.endsWith(".ts") && !entry.name.includes(".test.") ? [relative(base, path)] : [];
+  });
 }
 
 describe("(7) no executor: nothing under src/messaging/ that touches the queue file spawns a process", () => {

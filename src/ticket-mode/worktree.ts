@@ -24,13 +24,6 @@ export const defaultGit: Git = (cwd, args) => new Promise((resolve, reject) => {
 /** A worktree made or reused: its repository, path and base branch, and, when it was made from a stacked branch (`from`), the commit it was branched at. */
 export type Prepared = Readonly<{ repo: string; path: string; base: string; sha?: string }>;
 
-/** The remote's default branch, e.g. `develop`, from `ls-remote --symref origin HEAD`. PURE over that command's output. */
-export function parseDefaultBranch(lsRemote: string): string {
-  const match = /^ref: refs\/heads\/(\S+)\s+HEAD$/m.exec(lsRemote);
-  if (match === null) throw new Error(`the remote named no default branch: ${JSON.stringify(lsRemote.split("\n")[0])}`);
-  return match[1];
-}
-
 /**
  * A worktree of `clone` at `path` on a new `branch`, from the remote's default branch, freshly fetched, or from the remote's branch `from`, such
  * as the branch of a ticket this one is stacked on. REFUSES, starting nothing, when the branch already exists in the clone or the path is taken.
@@ -49,6 +42,13 @@ export async function addWorktree({ repo, clone, path, branch, from }: { repo: s
   return { repo, path, base, sha };
 }
 
+/** The remote's default branch, e.g. `develop`, from `ls-remote --symref origin HEAD`. PURE over that command's output. */
+export function parseDefaultBranch(lsRemote: string): string {
+  const match = /^ref: refs\/heads\/(\S+)\s+HEAD$/m.exec(lsRemote);
+  if (match === null) throw new Error(`the remote named no default branch: ${JSON.stringify(lsRemote.split("\n")[0])}`);
+  return match[1];
+}
+
 /**
  * The worktree an earlier run of the same ticket left, to continue in on a retry: it must be at `path` and on `branch`. Throws when it is not,
  * because then it is not that run's.
@@ -64,18 +64,18 @@ export function worktreePath(root: string, ticket: string, repo: string): string
   return join(root, ticket, repo);
 }
 
-/** Add `line` to an exclude file, on a line of its own, once. */
-function appendLine(path: string, line: string): void {
-  mkdirSync(dirname(path), { recursive: true });
-  const text = existsSync(path) ? readFileSync(path, "utf8") : "";
-  if (text.split("\n").includes(line)) return;
-  appendFileSync(path, `${text === "" || text.endsWith("\n") ? "" : "\n"}${line}\n`);
-}
-
 /** Keep a generated file out of the repository: add it to the clone's shared `info/exclude`, unless git already ignores it. */
 export async function excludeFromGit(worktree: string, relative: string, { git = defaultGit, append = appendLine }: { git?: Git; append?: (path: string, line: string) => void } = {}): Promise<void> {
   const ignored = await git(worktree, ["check-ignore", "--quiet", relative]).then(() => true, () => false);
   if (ignored) return;
   const commonDir = (await git(worktree, ["rev-parse", "--path-format=absolute", "--git-common-dir"])).trim();
   append(join(commonDir, "info", "exclude"), relative);
+}
+
+/** Add `line` to an exclude file, on a line of its own, once. */
+function appendLine(path: string, line: string): void {
+  mkdirSync(dirname(path), { recursive: true });
+  const text = existsSync(path) ? readFileSync(path, "utf8") : "";
+  if (text.split("\n").includes(line)) return;
+  appendFileSync(path, `${text === "" || text.endsWith("\n") ? "" : "\n"}${line}\n`);
 }

@@ -48,29 +48,35 @@ const whyOf = (error: unknown): string => firstLine((error as Error)?.message ??
 const isObject = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === "object" && !Array.isArray(value);
 const isCount = (value: unknown): value is Progress => isObject(value) && Number.isFinite(value.done) && Number.isFinite(value.total) && (value.done as number) >= 0 && (value.total as number) >= 0;
 
-/** A job's progress: `{ done, total }`, or the sum of per-box `{ done, total }` given as a list or as an object by box name. Null when the answer holds neither. */
-function progressOf(answer: Record<string, unknown>): Progress | null {
-  for (const field of [answer.progress, answer.boxes]) {
-    if (isCount(field)) return { done: field.done, total: field.total };
-    const parts = Array.isArray(field) ? field : isObject(field) ? Object.values(field) : [];
-    if (parts.length > 0 && parts.every(isCount)) return { done: parts.reduce((sum, part) => sum + part.done, 0), total: parts.reduce((sum, part) => sum + part.total, 0) };
-  }
-  return null;
-}
-
 const textOf = (value: unknown): string | null => (typeof value === "string" && value.trim() !== "" ? value.trim() : null);
 
-/** The job service's status, read as far as it is understood: fields it does not know are ignored (A11-243 had not fixed their names when this was written). Null when the text is not a status with a state. */
-function jobFactsOf(text: string): JobFacts | null {
-  let answer: unknown;
+/** A CI conclusion that is a pass. */
+const PASSING = new Set(["success", "skipped", "neutral"]);
+
+/**
+ * Every item, in the order declared: one read for each that has not finished, and the earlier reading kept for each that has. A failed item is kept too, since the wait it fails is over. The items are read together, so a slow one does not
+ * hold the others, and none throws.
+ */
+export function readWaits(waits: readonly Wait[], earlier: ReadonlyMap<string, Reading>, seams: WaitSeams): Promise<Reading[]> {
+  return Promise.all(waits.map((wait) => {
+    const kept = earlier.get(waitKey(wait));
+    return kept !== undefined && (kept.status === "finished" || kept.status === "failed") ? Promise.resolve(kept) : readWait(wait, seams);
+  }));
+}
+
+/** One item, read once. Never throws: a host that answers in a shape the contract does not allow is an item that could not be read. */
+export async function readWait(wait: Wait, seams: WaitSeams): Promise<Reading> {
   try {
-    answer = JSON.parse(text);
-  } catch {
-    return null;
+    switch (wait.kind) {
+      case "fleetJob": return await readFleetJob(wait, seams);
+      case "ciRun": return await readCiRun(wait, seams);
+      case "pullRequest": return await readPullRequest(wait, seams);
+      case "ticket": return await readTicket(wait, seams);
+      case "session": return readSession(wait, seams);
+    }
+  } catch (error) {
+    return unreadable(wait, whyOf(error));
   }
-  if (!isObject(answer) || textOf(answer.state) === null) return null;
-  const finish = typeof answer.estimatedFinish === "string" ? Date.parse(answer.estimatedFinish) : Number.NaN;
-  return { state: textOf(answer.state)!, reason: textOf(answer.reason), results: textOf(answer.results) ?? textOf(answer.resultsPath), progress: progressOf(answer), estimatedFinish: Number.isFinite(finish) ? finish : null };
 }
 
 async function readFleetJob(wait: FleetJobWait, seams: WaitSeams): Promise<Reading> {
@@ -93,8 +99,28 @@ async function readFleetJob(wait: FleetJobWait, seams: WaitSeams): Promise<Readi
   }
 }
 
-/** A CI conclusion that is a pass. */
-const PASSING = new Set(["success", "skipped", "neutral"]);
+/** The job service's status, read as far as it is understood: fields it does not know are ignored (A11-243 had not fixed their names when this was written). Null when the text is not a status with a state. */
+function jobFactsOf(text: string): JobFacts | null {
+  let answer: unknown;
+  try {
+    answer = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  if (!isObject(answer) || textOf(answer.state) === null) return null;
+  const finish = typeof answer.estimatedFinish === "string" ? Date.parse(answer.estimatedFinish) : Number.NaN;
+  return { state: textOf(answer.state)!, reason: textOf(answer.reason), results: textOf(answer.results) ?? textOf(answer.resultsPath), progress: progressOf(answer), estimatedFinish: Number.isFinite(finish) ? finish : null };
+}
+
+/** A job's progress: `{ done, total }`, or the sum of per-box `{ done, total }` given as a list or as an object by box name. Null when the answer holds neither. */
+function progressOf(answer: Record<string, unknown>): Progress | null {
+  for (const field of [answer.progress, answer.boxes]) {
+    if (isCount(field)) return { done: field.done, total: field.total };
+    const parts = Array.isArray(field) ? field : isObject(field) ? Object.values(field) : [];
+    if (parts.length > 0 && parts.every(isCount)) return { done: parts.reduce((sum, part) => sum + part.done, 0), total: parts.reduce((sum, part) => sum + part.total, 0) };
+  }
+  return null;
+}
 
 async function readCiRun(wait: CiRunWait, seams: WaitSeams): Promise<Reading> {
   if (seams.codeHost.readCiRun === undefined) return unreadable(wait, "the code host cannot read a CI run (it is older than contract 1.17)");
@@ -107,24 +133,6 @@ async function readCiRun(wait: CiRunWait, seams: WaitSeams): Promise<Reading> {
   if (run === null) return unreadable(wait, "the code host could not read the run");
   if (run.status !== "completed") return { wait, status: "pending", run };
   return { wait, status: run.conclusion !== null && PASSING.has(run.conclusion) ? "finished" : "failed", run };
-}
-
-/** The newest approving or change-requesting review on the head the state names, or null when there is none. A review of an older head is not a review of this one. */
-export function reviewOnHead(state: ReviewState): PullFacts["review"] {
-  const onHead = state.reviews.filter((review) => review.commit === state.head && (review.state === "APPROVED" || review.state === "CHANGES_REQUESTED")).sort((a, b) => b.at - a.at);
-  return (onHead[0]?.state as PullFacts["review"]) ?? null;
-}
-
-/** An open pull request waited on until reviewed: finished once a review stands on its head. Unreadable when the code host does not say what reviews it has, or throws (the reviewer's gate does not load). */
-async function readReview(wait: PullRequestWait, seams: WaitSeams): Promise<Reading> {
-  try {
-    const state = await seams.codeHost.readReviewState(wait.url);
-    if (state === null) return unreadable(wait, "the code host does not say what reviews the pull request has");
-    const review = reviewOnHead(state);
-    return { wait, status: review === null ? "pending" : "finished", pull: { state: "OPEN", review } };
-  } catch (error) {
-    return unreadable(wait, whyOf(error));
-  }
 }
 
 async function readPullRequest(wait: PullRequestWait, seams: WaitSeams): Promise<Reading> {
@@ -140,15 +148,22 @@ async function readPullRequest(wait: PullRequestWait, seams: WaitSeams): Promise
   return wait.until === "merged" ? { wait, status: "pending", pull: { state, review: null } } : readReview(wait, seams);
 }
 
-/** The promise's answer, or a rejection saying `what` once `ms` have passed. The timer is cleared either way. */
-async function within<T>(promise: Promise<T>, ms: number, what: string): Promise<T> {
-  let timer: NodeJS.Timeout | undefined;
-  const late = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`${what} in ${ms / MS_PER_SECOND} s`)), ms); });
+/** An open pull request waited on until reviewed: finished once a review stands on its head. Unreadable when the code host does not say what reviews it has, or throws (the reviewer's gate does not load). */
+async function readReview(wait: PullRequestWait, seams: WaitSeams): Promise<Reading> {
   try {
-    return await Promise.race([promise, late]);
-  } finally {
-    clearTimeout(timer);
+    const state = await seams.codeHost.readReviewState(wait.url);
+    if (state === null) return unreadable(wait, "the code host does not say what reviews the pull request has");
+    const review = reviewOnHead(state);
+    return { wait, status: review === null ? "pending" : "finished", pull: { state: "OPEN", review } };
+  } catch (error) {
+    return unreadable(wait, whyOf(error));
   }
+}
+
+/** The newest approving or change-requesting review on the head the state names, or null when there is none. A review of an older head is not a review of this one. */
+export function reviewOnHead(state: ReviewState): PullFacts["review"] {
+  const onHead = state.reviews.filter((review) => review.commit === state.head && (review.state === "APPROVED" || review.state === "CHANGES_REQUESTED")).sort((a, b) => b.at - a.at);
+  return (onHead[0]?.state as PullFacts["review"]) ?? null;
 }
 
 async function readTicket(wait: TicketWait, seams: WaitSeams): Promise<Reading> {
@@ -163,6 +178,17 @@ async function readTicket(wait: TicketWait, seams: WaitSeams): Promise<Reading> 
   }
 }
 
+/** The promise's answer, or a rejection saying `what` once `ms` have passed. The timer is cleared either way. */
+async function within<T>(promise: Promise<T>, ms: number, what: string): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`${what} in ${ms / MS_PER_SECOND} s`)), ms); });
+  try {
+    return await Promise.race([promise, late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /** An ask for the person's session: finished once the board holds the session's result, pending until then. It is never failed (nobody can fail an ask) and never late on its own: the worker's `until` bounds it. */
 function readSession(wait: SessionWait, seams: WaitSeams): Reading {
   if (seams.sessionResult === undefined) return unreadable(wait, "the board keeps no answers from the person's session here");
@@ -172,30 +198,4 @@ function readSession(wait: SessionWait, seams: WaitSeams): Reading {
   } catch (error) {
     return unreadable(wait, whyOf(error));
   }
-}
-
-/** One item, read once. Never throws: a host that answers in a shape the contract does not allow is an item that could not be read. */
-export async function readWait(wait: Wait, seams: WaitSeams): Promise<Reading> {
-  try {
-    switch (wait.kind) {
-      case "fleetJob": return await readFleetJob(wait, seams);
-      case "ciRun": return await readCiRun(wait, seams);
-      case "pullRequest": return await readPullRequest(wait, seams);
-      case "ticket": return await readTicket(wait, seams);
-      case "session": return readSession(wait, seams);
-    }
-  } catch (error) {
-    return unreadable(wait, whyOf(error));
-  }
-}
-
-/**
- * Every item, in the order declared: one read for each that has not finished, and the earlier reading kept for each that has. A failed item is kept too, since the wait it fails is over. The items are read together, so a slow one does not
- * hold the others, and none throws.
- */
-export function readWaits(waits: readonly Wait[], earlier: ReadonlyMap<string, Reading>, seams: WaitSeams): Promise<Reading[]> {
-  return Promise.all(waits.map((wait) => {
-    const kept = earlier.get(waitKey(wait));
-    return kept !== undefined && (kept.status === "finished" || kept.status === "failed") ? Promise.resolve(kept) : readWait(wait, seams);
-  }));
 }

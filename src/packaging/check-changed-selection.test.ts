@@ -25,6 +25,14 @@ import { changedSince, describePlan, layFixtureProject, mergeBaseOf, needsSlot, 
 
 type Tree = Record<string, string>;
 
+/** Select the tests for `changed` over a tree of `files`; a path in `changed` that is not in `files` is a deleted file. */
+function select(files: Tree, changed: string[]): TestSelection {
+  const root = writeTree(files);
+  const paths = Object.keys(files).filter((path) => /\.(ts|mjs)$/.test(path));
+  const sources = loadSources(root, paths);
+  return selectTests({ changed, testFiles: suiteTestFiles(paths), importers: buildImporterMap(root, sources), sources });
+}
+
 /** Write `files` under a new temporary directory and return it. */
 function writeTree(files: Tree): string {
   const root = tmpDir("check-changed-tree-");
@@ -33,14 +41,6 @@ function writeTree(files: Tree): string {
     writeFileSync(join(root, path), text);
   }
   return root;
-}
-
-/** Select the tests for `changed` over a tree of `files`; a path in `changed` that is not in `files` is a deleted file. */
-function select(files: Tree, changed: string[]): TestSelection {
-  const root = writeTree(files);
-  const paths = Object.keys(files).filter((path) => /\.(ts|mjs)$/.test(path));
-  const sources = loadSources(root, paths);
-  return selectTests({ changed, testFiles: suiteTestFiles(paths), importers: buildImporterMap(root, sources), sources });
 }
 
 const selectedFiles = (selection: TestSelection): string[] => {

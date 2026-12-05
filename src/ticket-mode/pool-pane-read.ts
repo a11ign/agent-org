@@ -18,13 +18,6 @@ export type PaneTail = Readonly<{ key: string; phase: Phase; workspace: string |
 /** herdr could not read a run's pane: the message names herdr, and its reason is redacted. */
 export class PaneReadFailure extends Error {}
 
-/** Why a run that holds no workspace has no pane to read. PURE. */
-function noPaneWhy(key: string, phase: Phase): string {
-  if (phase === "queued") return `${key} is queued: its run has no terminal yet`;
-  if (phase === "starting") return `${key} is starting: its terminal is not open yet`;
-  return `${key}'s run has ended and its workspace is closed, so there is no terminal to read`;
-}
-
 /** The arguments of the one read: the last `lines` lines of the agent at `target`, in the board's session. PURE. */
 export const paneReadArgs = (session: string, target: string, lines: number): string[] => ["--session", session, "agent", "read", target, "--source", "recent", "--lines", String(lines)];
 
@@ -43,4 +36,11 @@ export async function readPaneTail(ctx: PoolContext, key: string, lines: number)
   } catch (err) {
     throw new PaneReadFailure(`herdr could not read ${key}'s pane: ${redact(herdrReason(err))}`);
   }
+}
+
+/** Why a run that holds no workspace has no pane to read. PURE. */
+function noPaneWhy(key: string, phase: Phase): string {
+  if (phase === "queued") return `${key} is queued: its run has no terminal yet`;
+  if (phase === "starting") return `${key} is starting: its terminal is not open yet`;
+  return `${key}'s run has ended and its workspace is closed, so there is no terminal to read`;
 }

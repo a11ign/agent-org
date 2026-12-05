@@ -54,11 +54,21 @@ const placeOf = (block: ProviderBlock): Place => ({ file: "host.json", block: `t
 
 const keyOf = (place: Place, setting?: string): string => (setting === undefined ? place.block : `${place.block}.${setting}`);
 
-/** What the project's `messaging` key holds, shaped as a block the other concerns have: the plugin it names, whether it is enabled, and its settings. */
-export function messagingReport(state: MessagingState): BlockReport {
-  if (state.provider === null) return { provider: "none", enabled: false, from: "default", settings: {} };
-  const settings = Object.fromEntries(Object.entries(state.settings).map(([name, value]) => [name, { value, at: `messaging.${name}` }]));
-  return { provider: state.provider, enabled: state.enabled, from: "block", settings };
+/** Whether the place names this plugin, whether or not it is enabled: the plugin is installed. */
+const isInstalled = ({ plugin, report }: Target): boolean => report.from === "block" && report.provider === plugin.name;
+
+/** The settings the place holds, by name: what the file holds, and not what a setting defaults to. */
+const heldSettings = (report: BlockReport): [string, unknown][] => Object.entries(report.settings).filter(([, setting]) => setting.value !== undefined).map(([name, setting]) => [name, setting.value]);
+
+/**
+ * What the Settings page's Install does (A11-163): a plugin of a concern whose block names ANOTHER plugin replaces it through the switch (`enable`), which keeps the settings both declare;
+ * a concern that names none, or only its default, is installed (`install`, replacing that default). The CLI's `install --replace` drops the old plugin's settings and the page does not.
+ */
+export function planInstallOrSwitch(name: string, context: PlanContext): Plan {
+  const { report } = targetOf(name, context);
+  const another = report.provider !== "none" && report.provider !== name;
+  if (another && report.from === "block") return planEnable(name, context);
+  return planInstall(name, { sets: [], replace: another }, context);
 }
 
 /** The plugin named, the place it is configured in and that place as the reader found it; refused by name for a plugin the registry does not hold. */
@@ -73,61 +83,11 @@ function targetOf(name: string, { providers, catalog, messaging }: PlanContext):
   return { plugin, place: placeOf(block), report: providers.blocks[block] };
 }
 
-/** Refuses a fake, which the reader accepts (core's tests enable one) and which has no code to run on a host: unless the reader refuses it first, with its own, kinder, sentence. */
-function refuseFake(plugin: CatalogPlugin, catalog: Catalog): void {
-  const fake = enableRefusal(plugin) === null ? fakeRefusal(plugin) : null;
-  if (fake !== null) refuse(fake);
-}
-
-/** Refuses while any old key still stands for a setting of the block: the block would be written beside it, and the reader refuses a block and an alias that disagree. */
-function refuseWhileAliased({ plugin, place }: Target, providers: Providers): void {
-  if (place.file !== "host.json") return;
-  if (providers.aliases.some(({ new: at }) => at === place.block || at.startsWith(`${place.block}.`))) {
-    refuse(`${CONCERN_LABEL[plugin.concern]} settings are still read from old keys: run \`agent-org doctor --fix\` to move them to ${place.block}, then try again`);
-  }
-}
-
-/** Whether the place names this plugin, whether or not it is enabled: the plugin is installed. */
-const isInstalled = ({ plugin, report }: Target): boolean => report.from === "block" && report.provider === plugin.name;
-
-function refuseUnlessInstalled(target: Target): void {
-  if (!isInstalled(target)) refuse(`${target.plugin.name} is not installed: run \`agent-org plugin install ${target.plugin.name}\``);
-}
-
-/** A `key=value` setting, the value read as JSON where it is JSON (a number, a list, an object) and as text otherwise. */
-export function settingOf(item: string): readonly [string, unknown] {
-  const at = item.indexOf("=");
-  if (at <= 0) return refuse(`${JSON.stringify(item)} is not key=value`);
-  const raw = item.slice(at + 1);
-  try {
-    return [item.slice(0, at), JSON.parse(raw)];
-  } catch {
-    return [item.slice(0, at), raw];
-  }
-}
-
-function settingChanges(place: Place, sets: readonly string[]): Change[] {
-  return sets.map(settingOf).map(([name, value]) => {
-    if (name === "provider" || name === "enabled") return refuse(`${name} is not a setting to set here: \`agent-org plugin install\` names the plugin and \`enable\` and \`disable\` switch it`);
-    return { key: keyOf(place, name), value };
-  });
-}
-
-/** The settings a plugin's block takes: its own, and its concern's (the reviewer's `required`), which belong to the machine and move with the block from one plugin to another. */
-function takenSettings(plugin: CatalogPlugin): string[] {
-  const block = blockOf(plugin.concern);
-  return [...blockSettings(plugin), ...(block === null ? [] : concernSettingsOf(block))];
-}
-
-/** The settings the place holds, by name: what the file holds, and not what a setting defaults to. */
-const heldSettings = (report: BlockReport): [string, unknown][] => Object.entries(report.settings).filter(([, setting]) => setting.value !== undefined).map(([name, setting]) => [name, setting.value]);
-
-/** The plugin the place leaves when it stops naming it, with the settings it has, or nothing when it was not the enabled one. */
-function leavingOf(target: Target, catalog: Catalog): Plan["leaves"] {
-  const { report } = target;
-  const outgoing = report.provider === "none" ? undefined : pluginNamed(catalog, report.provider);
-  if (!report.enabled || outgoing === undefined || outgoing.where !== "bundled") return undefined;
-  return { plugin: outgoing, settings: Object.fromEntries(heldSettings(report).filter(([name]) => blockSettings(outgoing).includes(name))) };
+/** What the project's `messaging` key holds, shaped as a block the other concerns have: the plugin it names, whether it is enabled, and its settings. */
+export function messagingReport(state: MessagingState): BlockReport {
+  if (state.provider === null) return { provider: "none", enabled: false, from: "default", settings: {} };
+  const settings = Object.fromEntries(Object.entries(state.settings).map(([name, value]) => [name, { value, at: `messaging.${name}` }]));
+  return { provider: state.provider, enabled: state.enabled, from: "block", settings };
 }
 
 /**
@@ -151,6 +111,76 @@ export function planInstall(name: string, options: Readonly<{ sets: readonly str
   return { changes, said, file: place.file, ...(replaced === null ? {} : { leaves: leavingOf(target, context.catalog) }) };
 }
 
+/** The plugin the place leaves when it stops naming it, with the settings it has, or nothing when it was not the enabled one. */
+function leavingOf(target: Target, catalog: Catalog): Plan["leaves"] {
+  const { report } = target;
+  const outgoing = report.provider === "none" ? undefined : pluginNamed(catalog, report.provider);
+  if (!report.enabled || outgoing === undefined || outgoing.where !== "bundled") return undefined;
+  return { plugin: outgoing, settings: Object.fromEntries(heldSettings(report).filter(([name]) => blockSettings(outgoing).includes(name))) };
+}
+
+/** Refuses a fake, which the reader accepts (core's tests enable one) and which has no code to run on a host: unless the reader refuses it first, with its own, kinder, sentence. */
+function refuseFake(plugin: CatalogPlugin, catalog: Catalog): void {
+  const fake = enableRefusal(plugin) === null ? fakeRefusal(plugin) : null;
+  if (fake !== null) refuse(fake);
+}
+
+/** Refuses while any old key still stands for a setting of the block: the block would be written beside it, and the reader refuses a block and an alias that disagree. */
+function refuseWhileAliased({ plugin, place }: Target, providers: Providers): void {
+  if (place.file !== "host.json") return;
+  if (providers.aliases.some(({ new: at }) => at === place.block || at.startsWith(`${place.block}.`))) {
+    refuse(`${CONCERN_LABEL[plugin.concern]} settings are still read from old keys: run \`agent-org doctor --fix\` to move them to ${place.block}, then try again`);
+  }
+}
+
+function settingChanges(place: Place, sets: readonly string[]): Change[] {
+  return sets.map(settingOf).map(([name, value]) => {
+    if (name === "provider" || name === "enabled") return refuse(`${name} is not a setting to set here: \`agent-org plugin install\` names the plugin and \`enable\` and \`disable\` switch it`);
+    return { key: keyOf(place, name), value };
+  });
+}
+
+/** A `key=value` setting, the value read as JSON where it is JSON (a number, a list, an object) and as text otherwise. */
+export function settingOf(item: string): readonly [string, unknown] {
+  const at = item.indexOf("=");
+  if (at <= 0) return refuse(`${JSON.stringify(item)} is not key=value`);
+  const raw = item.slice(at + 1);
+  try {
+    return [item.slice(0, at), JSON.parse(raw)];
+  } catch {
+    return [item.slice(0, at), raw];
+  }
+}
+
+/**
+ * The plugin that installing `name` replaces on the page, and the settings of it that `name` does not declare and the switch drops, or null when it replaces none: the words of the
+ * confirmation the page asks before it installs (A11-163).
+ */
+export function replacementOf(name: string, context: PlanContext): Readonly<{ replaced: string; dropped: readonly string[] }> | null {
+  const { plugin, report } = targetOf(name, context);
+  if (report.provider === "none" || report.provider === name || report.from !== "block") return null;
+  const declared = takenSettings(plugin);
+  return { replaced: report.provider, dropped: heldSettings(report).map(([setting]) => setting).filter((setting) => !declared.includes(setting)) };
+}
+
+/** The settings a plugin's block takes: its own, and its concern's (the reviewer's `required`), which belong to the machine and move with the block from one plugin to another. */
+function takenSettings(plugin: CatalogPlugin): string[] {
+  const block = blockOf(plugin.concern);
+  return [...blockSettings(plugin), ...(block === null ? [] : concernSettingsOf(block))];
+}
+
+/** Switches an installed plugin on. One that is on is left as it is. A plugin of the concern that the place does not name replaces the one it does (A11-162). */
+export function planEnable(name: string, context: PlanContext): Plan {
+  const target = targetOf(name, context);
+  refuseFake(target.plugin, context.catalog);
+  refuseWhileAliased(target, context.providers);
+  if (!isInstalled(target) && target.report.from === "block" && target.report.provider !== "none") return planSwitch(target, context);
+  refuseUnlessInstalled(target);
+  const { place, plugin } = target;
+  if (target.report.enabled) return { changes: [], said: `${name} is already enabled` };
+  return { changes: [{ key: keyOf(place, "enabled"), value: true }], said: `enabled ${name}: it is the ${CONCERN_LABEL[plugin.concern]} again, with the settings it kept`, file: place.file };
+}
+
 /**
  * Switches the place from the plugin it names to `plugin` of the same concern (A11-162): the block is written again with the new plugin enabled, keeping each setting both declare and
  * dropping the rest, which are the outgoing plugin's. A `terminal` that names the outgoing plugin's own machine is dropped too, once the CLI has asked the plugin for its name.
@@ -170,38 +200,8 @@ function planSwitch(target: Target, context: PlanContext): Plan {
     ...(typeof terminal === "string" && declared.includes("terminal") ? { ownTerminal: { key: keyOf(place, "terminal"), address: terminal } } : {}) };
 }
 
-/**
- * What the Settings page's Install does (A11-163): a plugin of a concern whose block names ANOTHER plugin replaces it through the switch (`enable`), which keeps the settings both declare;
- * a concern that names none, or only its default, is installed (`install`, replacing that default). The CLI's `install --replace` drops the old plugin's settings and the page does not.
- */
-export function planInstallOrSwitch(name: string, context: PlanContext): Plan {
-  const { report } = targetOf(name, context);
-  const another = report.provider !== "none" && report.provider !== name;
-  if (another && report.from === "block") return planEnable(name, context);
-  return planInstall(name, { sets: [], replace: another }, context);
-}
-
-/**
- * The plugin that installing `name` replaces on the page, and the settings of it that `name` does not declare and the switch drops, or null when it replaces none: the words of the
- * confirmation the page asks before it installs (A11-163).
- */
-export function replacementOf(name: string, context: PlanContext): Readonly<{ replaced: string; dropped: readonly string[] }> | null {
-  const { plugin, report } = targetOf(name, context);
-  if (report.provider === "none" || report.provider === name || report.from !== "block") return null;
-  const declared = takenSettings(plugin);
-  return { replaced: report.provider, dropped: heldSettings(report).map(([setting]) => setting).filter((setting) => !declared.includes(setting)) };
-}
-
-/** Switches an installed plugin on. One that is on is left as it is. A plugin of the concern that the place does not name replaces the one it does (A11-162). */
-export function planEnable(name: string, context: PlanContext): Plan {
-  const target = targetOf(name, context);
-  refuseFake(target.plugin, context.catalog);
-  refuseWhileAliased(target, context.providers);
-  if (!isInstalled(target) && target.report.from === "block" && target.report.provider !== "none") return planSwitch(target, context);
-  refuseUnlessInstalled(target);
-  const { place, plugin } = target;
-  if (target.report.enabled) return { changes: [], said: `${name} is already enabled` };
-  return { changes: [{ key: keyOf(place, "enabled"), value: true }], said: `enabled ${name}: it is the ${CONCERN_LABEL[plugin.concern]} again, with the settings it kept`, file: place.file };
+function refuseUnlessInstalled(target: Target): void {
+  if (!isInstalled(target)) refuse(`${target.plugin.name} is not installed: run \`agent-org plugin install ${target.plugin.name}\``);
 }
 
 /** What a concern does with no plugin: the board publishes nothing, starts no reviewer, serves on loopback only, or tells the chairman nothing. */

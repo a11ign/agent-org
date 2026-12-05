@@ -12,6 +12,8 @@ const repository = ({ autoMerge = true, isPrivate = false, arm = true, bot = fal
   autoMergeAllowed: autoMerge, isPrivate, defaultBranchRef: { name: branch }, object: arm ? { __typename: "Blob" } : null, bot: bot ? { __typename: "Blob" } : null,
 });
 
+const flowOf = (answer: Record<string, unknown>) => readMergeFlow("a11ign/plugin", answering({ r0: answer }).run);
+
 /** A `run` that answers the one query with `data` (its aliases `r0`, `r1`, ...), and records each call. `failing` makes `gh` exit non-zero WITH the answer, as it does when GitHub could not read one repository. */
 function answering(data: Record<string, unknown>, failing = false) {
   const calls: string[][] = [];
@@ -23,8 +25,6 @@ function answering(data: Record<string, unknown>, failing = false) {
   };
   return { calls, run };
 }
-
-const flowOf = (answer: Record<string, unknown>) => readMergeFlow("a11ign/plugin", answering({ r0: answer }).run);
 
 test("A11-291: a repository that allows auto-merge and holds the arm workflow has a merge flow, read with one query for the setting, privacy, default branch and both files", () => {
   const { run, calls } = answering({ r0: repository() });

@@ -24,6 +24,15 @@ export type HostDeps = Readonly<{ load: () => readonly number[]; cores: () => nu
 /** The longest one service's state call may take before it is answered as failed. */
 const STATE_MS = 5_000;
 
+/** What the route reads through: the host reader (the real one when absent). */
+export type HostRouteDeps = Readonly<{ host?: () => Promise<HostRead> }>;
+
+/** `GET /api/host`: the host's health. Undefined for any other request. */
+export async function hostRoute(deps: HostRouteDeps, method: string, path: string): Promise<[number, unknown] | undefined> {
+  if (method !== "GET" || path !== "/api/host") return undefined;
+  return [200, await (deps.host ?? readHost)()];
+}
+
 /** The host as it stands, through `deps`, every service's state read at once. */
 export async function readHost(deps: HostDeps = defaultHostDeps()): Promise<HostRead> {
   const services = await Promise.all(SERVICE_NAMES.map(async (name): Promise<ServiceRow> => {
@@ -36,12 +45,10 @@ export async function readHost(deps: HostDeps = defaultHostDeps()): Promise<Host
   return { load: deps.load(), cores: deps.cores(), services, update: deps.update() };
 }
 
-/** A result as `runWithin` gives it, from an asynchronous call's outcome. PURE. */
-function resultOf(err: (Error & { code?: unknown; killed?: boolean }) | null, stdout: string, stderr: string): RunResult {
-  if (err === null) return { status: 0, stdout, stderr };
-  if (err.killed === true) throw new Error(`did not answer within ${STATE_MS / 1000} s`);
-  if (typeof err.code !== "number") throw err;
-  return { status: err.code, stdout, stderr };
+/** This machine's load, cores, services and update status file. */
+export function defaultHostDeps(): HostDeps {
+  const service = defaultServiceDeps();
+  return { load: loadavg, cores: availableParallelism, state: (name) => serviceStateAsync(name, service, stateCall), update: () => readUpdateStatus(updateStatusPath(process.env, homedir())) };
 }
 
 /** `launchctl` or `systemctl` run asynchronously within {@link STATE_MS}; a call that cannot start, or does not finish, THROWS. Each command is named literally. */
@@ -60,17 +67,10 @@ function stateCall(file: "launchctl" | "systemctl", args: readonly string[]): Pr
   });
 }
 
-/** This machine's load, cores, services and update status file. */
-export function defaultHostDeps(): HostDeps {
-  const service = defaultServiceDeps();
-  return { load: loadavg, cores: availableParallelism, state: (name) => serviceStateAsync(name, service, stateCall), update: () => readUpdateStatus(updateStatusPath(process.env, homedir())) };
-}
-
-/** What the route reads through: the host reader (the real one when absent). */
-export type HostRouteDeps = Readonly<{ host?: () => Promise<HostRead> }>;
-
-/** `GET /api/host`: the host's health. Undefined for any other request. */
-export async function hostRoute(deps: HostRouteDeps, method: string, path: string): Promise<[number, unknown] | undefined> {
-  if (method !== "GET" || path !== "/api/host") return undefined;
-  return [200, await (deps.host ?? readHost)()];
+/** A result as `runWithin` gives it, from an asynchronous call's outcome. PURE. */
+function resultOf(err: (Error & { code?: unknown; killed?: boolean }) | null, stdout: string, stderr: string): RunResult {
+  if (err === null) return { status: 0, stdout, stderr };
+  if (err.killed === true) throw new Error(`did not answer within ${STATE_MS / 1000} s`);
+  if (typeof err.code !== "number") throw err;
+  return { status: err.code, stdout, stderr };
 }

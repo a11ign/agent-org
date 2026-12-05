@@ -32,7 +32,7 @@ test("the async reader rejects such a page and does not answer the rows so far: 
   assert.deepEqual(rows.map((row) => row.number), [3, 2]);
 });
 
-// --- the sync and the async reader walk the same pages (review of #1834: one page loop, not two) ----------------------------------
+// --- the sync and the async reader walk the same pages (review of #1834: one page loop, not two)
 
 const POOL = { fromResponse: () => null, rawResponse: () => null, fromRateLimitField: () => null };
 const THREE_PAGES = [page({ hasNextPage: true, endCursor: "c1" }, [5, 4]), page({ hasNextPage: true, endCursor: "c2" }, [3, 2]), page({ hasNextPage: false }, [1])];

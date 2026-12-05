@@ -34,31 +34,6 @@ const CHANGED_FILES_QUERY = "query($owner:String!,$name:String!,$number:Int!,$af
   + "repository(owner:$owner,name:$name){pullRequest(number:$number){"
   + `files(first:${PAGE_SIZE},after:$after){pageInfo{hasNextPage endCursor}nodes{path}}}}}`;
 
-/**
- * ONE PAGE of a GraphQL connection. `$after` is DECLARED by both queries but only SENT once there is a cursor: an unsupplied nullable variable is `null`, which is where a connection starts, and `-f after=`
- * would send the empty STRING instead, which is a cursor GitHub rejects.
- */
-function graphqlPage({ run, repo }: { run: RowsRun; repo: string }, query: string, number: number, cursor: string | null): any {
-  const [owner, name] = repo.split("/");
-  const args = ["api", "graphql", "-f", `query=${query}`, "-F", `owner=${owner}`, "-F", `name=${name}`, "-F", `number=${number}`];
-  if (cursor) args.push("-f", `after=${cursor}`);
-  return JSON.parse(run(args));
-}
-
-/** EVERY node of a paged connection, in page order, so the LAST node is still the most recent one. */
-function everyNodeOf(page: (cursor: string | null) => { nodes?: any[]; pageInfo?: { hasNextPage?: boolean; endCursor?: string | null } }): any[] {
-  const all: any[] = [];
-  let cursor: string | null = null;
-  for (let read = 0; read < MAX_PAGES; read += 1) {
-    const { nodes, pageInfo } = page(cursor);
-    all.push(...(nodes ?? []));
-    if (!pageInfo) throw new Error("a connection page carried no `pageInfo`, so its end cannot be read");
-    if (!pageInfo.hasNextPage) return all;
-    cursor = pageInfo.endCursor ?? null;
-  }
-  throw new Error(`a connection did not end within ${MAX_PAGES} pages`);
-}
-
 /** The pull requests GitHub resolves as closing row `number`, oldest first, resolved server-side (never a `Closes #N` regex over a body). */
 export function closingPullsOf({ repo, number, run }: { repo: string; number: number; run: RowsRun }): ClosingPullRead[] {
   const [owner, name] = repo.split("/");
@@ -76,6 +51,31 @@ export function closingPullsOf({ repo, number, run }: { repo: string; number: nu
 export function crossReferencingPullsOf({ repo, number, run }: { repo: string; number: number; run: RowsRun }): CrossReferencingPull[] {
   return everyNodeOf((cursor) => graphqlPage({ run, repo }, CROSS_REFERENCE_QUERY, number, cursor).data.repository.issue.timelineItems)
     .map((node: { source?: object }) => node.source ?? {});
+}
+
+/** EVERY node of a paged connection, in page order, so the LAST node is still the most recent one. */
+function everyNodeOf(page: (cursor: string | null) => { nodes?: any[]; pageInfo?: { hasNextPage?: boolean; endCursor?: string | null } }): any[] {
+  const all: any[] = [];
+  let cursor: string | null = null;
+  for (let read = 0; read < MAX_PAGES; read += 1) {
+    const { nodes, pageInfo } = page(cursor);
+    all.push(...(nodes ?? []));
+    if (!pageInfo) throw new Error("a connection page carried no `pageInfo`, so its end cannot be read");
+    if (!pageInfo.hasNextPage) return all;
+    cursor = pageInfo.endCursor ?? null;
+  }
+  throw new Error(`a connection did not end within ${MAX_PAGES} pages`);
+}
+
+/**
+ * ONE PAGE of a GraphQL connection. `$after` is DECLARED by both queries but only SENT once there is a cursor: an unsupplied nullable variable is `null`, which is where a connection starts, and `-f after=`
+ * would send the empty STRING instead, which is a cursor GitHub rejects.
+ */
+function graphqlPage({ run, repo }: { run: RowsRun; repo: string }, query: string, number: number, cursor: string | null): any {
+  const [owner, name] = repo.split("/");
+  const args = ["api", "graphql", "-f", `query=${query}`, "-F", `owner=${owner}`, "-F", `name=${name}`, "-F", `number=${number}`];
+  if (cursor) args.push("-f", `after=${cursor}`);
+  return JSON.parse(run(args));
 }
 
 /** EVERY path one pull request changes, to the end of its file list: a wide rename runs past a hundred files, and a truncated list would refuse the delivery that proves the point. */

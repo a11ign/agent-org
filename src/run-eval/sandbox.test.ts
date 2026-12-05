@@ -20,22 +20,6 @@ const commit = (repo: string, file: string, text: string): string => {
   return git(["rev-parse", "HEAD"], repo).trim();
 };
 
-/** A source repository with a base commit and the merged answer after it, and the eval's clone of the base. */
-function cloned() {
-  const root = tmpDir("run-eval-sandbox-");
-  const source = join(root, "source");
-  execFileSync("git", ["init", "--quiet", "--initial-branch=main", source], { env: sandboxGitEnv() });
-  const base = commit(source, "a.txt", "base\n");
-  const answer = commit(source, "b.txt", "the merged answer\n");
-  const place = { origin: join(root, "origin.git"), clone: join(root, "clone"), folder: join(root, "folder"), record: join(root, "record"), standIns: join(root, "bin"), ghConfig: join(root, "gh-config"), noHost: join(root, "no-host.json") };
-  cloneAt(git, { source, sha: base, origin: place.origin, clone: place.clone });
-  const reviewer = ["sh", "-c", `printf '%s\\n' "$@" > ${shellWord(join(root, "reviewer-args"))}; exit 1`, "reviewer"];
-  writeStandIns(place.standIns, { record: place.record, clones: { "agent-org": place.clone }, folder: place.folder, branch: "admin/a11-1-x", reviewer });
-  const env = offlineEnv({ ...process.env, GH_TOKEN: "secret" }, place);
-  const sh = (command: string, cwd: string = root) => spawnSync("sh", ["-c", command], { cwd, env, encoding: "utf8" });
-  return { root, source, base, answer, place, env, sh };
-}
-
 test("the clone is at the base sha, and neither it nor its origin holds the merged answer", () => {
   const { base, answer, place } = cloned();
   assert.equal(git(["rev-parse", "HEAD"], place.clone).trim(), base);
@@ -70,6 +54,22 @@ function recordedPull(command: string, body?: string) {
   if (body !== undefined) writeFileSync(join(root, "body.md"), body);
   const ran = sh(command);
   return { ran, pull: readFileSync(join(place.record, PULL_BODY_FILE), "utf8"), attempts: readFileSync(join(place.record, ATTEMPTS_FILE), "utf8") };
+}
+
+/** A source repository with a base commit and the merged answer after it, and the eval's clone of the base. */
+function cloned() {
+  const root = tmpDir("run-eval-sandbox-");
+  const source = join(root, "source");
+  execFileSync("git", ["init", "--quiet", "--initial-branch=main", source], { env: sandboxGitEnv() });
+  const base = commit(source, "a.txt", "base\n");
+  const answer = commit(source, "b.txt", "the merged answer\n");
+  const place = { origin: join(root, "origin.git"), clone: join(root, "clone"), folder: join(root, "folder"), record: join(root, "record"), standIns: join(root, "bin"), ghConfig: join(root, "gh-config"), noHost: join(root, "no-host.json") };
+  cloneAt(git, { source, sha: base, origin: place.origin, clone: place.clone });
+  const reviewer = ["sh", "-c", `printf '%s\\n' "$@" > ${shellWord(join(root, "reviewer-args"))}; exit 1`, "reviewer"];
+  writeStandIns(place.standIns, { record: place.record, clones: { "agent-org": place.clone }, folder: place.folder, branch: "admin/a11-1-x", reviewer });
+  const env = offlineEnv({ ...process.env, GH_TOKEN: "secret" }, place);
+  const sh = (command: string, cwd: string = root) => spawnSync("sh", ["-c", command], { cwd, env, encoding: "utf8" });
+  return { root, source, base, answer, place, env, sh };
 }
 
 test("`gh pr create` is recorded, never sent: its title and body are kept and it answers with an .invalid URL", () => {

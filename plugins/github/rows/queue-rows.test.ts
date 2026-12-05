@@ -19,7 +19,7 @@ const REPO = "a11ign/a11ign";
 const SHA = "a".repeat(40);
 const refusal = (stderr: string) => Object.assign(new Error(`Command failed: gh\n${stderr}`), { status: 1, stderr });
 
-// --- the trunk sweep and the table's trunk line -------------------------------------------------------------------------------------------
+// --- the trunk sweep and the table's trunk line
 
 test("mainShaOf: the tip of `main` through `--jq .sha`, trimmed; a refusal throws", () => {
   const { run, asked } = recording("abc1234\n");
@@ -54,7 +54,7 @@ test("checkoutWorkflowRunsOf: the newest runs of a workflow in the repository of
   assert.throws(() => rows().checkoutWorkflowRunsOf({ workflow: "trunk.yml", limit: 20, run: recording(refusal("HTTP 502")).run }), /HTTP 502/);
 });
 
-// --- the stalled-queue report and the org watch -------------------------------------------------------------------------------------------
+// --- the stalled-queue report and the org watch
 
 test("openMainPullRollupsOf: the open pull requests against main, the newest hundred, with the fields the report reads, parsed as the listing answers them", () => {
   const listing = [{ number: 5, headRefOid: SHA, autoMergeRequest: { enabledAt: "2026-10-01T00:00:00Z" }, statusCheckRollup: [], isDraft: false }];
@@ -75,7 +75,7 @@ test("workflowRunsOnMain: the page of runs on main of the workflow FILE, as `wor
   assert.throws(() => rows().workflowRunsOnMain({ repo: REPO, workflow: "trunk.yml", perPage: 20, run: recording(refusal("HTTP 502")).run }), /HTTP 502/);
 });
 
-// --- the red-trunk reading ---------------------------------------------------------------------------------------------------------------
+// --- the red-trunk reading
 
 test("trunkRunsOf: a GET of the workflow's runs on main with ONE `-f` per filter and ten to a page; the primary's asks no event at all", () => {
   const runs = [{ id: 1, head_sha: SHA, status: "completed", conclusion: "success" }];
@@ -117,7 +117,7 @@ test("originPullOfCommit: the first pull request GitHub associates with the comm
   assert.throws(() => rows().originPullOfCommit({ repo: REPO, sha: SHA, run: recording(refusal("HTTP 502")).run }), /HTTP 502/);
 });
 
-// --- the queue table -----------------------------------------------------------------------------------------------------------------------
+// --- the queue table
 
 const restPull = (over: Record<string, unknown> = {}) => ({ number: 2239, head: { ref: "agent/x-2239", sha: "b".repeat(40) }, updated_at: "2026-09-23T21:03:00Z", auto_merge: null, draft: false, labels: [], ...over });
 
@@ -165,7 +165,7 @@ test("checkRunBriefsOf: every page of the commit's check runs, cut to a line eac
   assert.throws(() => rows().checkRunBriefsOf({ repo: REPO, sha: SHA, run: recording(refusal("check-runs refused")).run }), /check-runs refused/);
 });
 
-// --- the API budget (moved from `src/packaging/queue-table.test.ts`, #1405) -------------------------------------------------------------------
+// --- the API budget (moved from `src/packaging/queue-table.test.ts`, #1405)
 
 /** A `gh api ... -i` response: the rate-limit headers, a blank line, then the body. */
 const headers = (remaining: number, limit = 5000) => `HTTP/2.0 200 OK\nX-Ratelimit-Limit: ${limit}\nX-Ratelimit-Remaining: ${remaining}\n\n{}`;
@@ -204,7 +204,7 @@ test("#1405 a call that fails with no headers is UNREADABLE, and both failing is
   assert.equal(oneOnly?.core?.remaining, 4000, "the positive control: the readable pool beside it is still read");
 });
 
-// --- the runner a caller that hands none gets ----------------------------------------------------------------------------------------------
+// --- the runner a caller that hands none gets
 
 test("an operation whose caller hands no run asks the plugin's own `gh`, with the same argument list; one that hands a run never touches it", () => {
   const own = recording("abc1234\n");

@@ -27,6 +27,24 @@ const NOT_HERDRS = "another instance (`pool-b`) holds the review of the pull req
 /** What the reviewer plugin reports when herdr refuses the start: the workspace it opened is closed after, and its id differs every time. */
 const refusedWith = (reason: string, workspace: string): string => `herdr refused to start "${NAME}" (${reason}) -- the workspace it opened (${workspace}) was closed`;
 
+type Run = Pick<Awaited<ReturnType<typeof refusedRun>>, "reviewer" | "pool">;
+
+let workspaces = 0;
+
+/** Two sweeps in a row over which herdr refuses for the same reason: the run reads Needs you. */
+async function refusedTwice(run: Run & Pick<Awaited<ReturnType<typeof refusedRun>>, "view">): Promise<void> {
+  await sweepRefused(run);
+  await sweepRefused(run);
+  assert.equal(runStatus(run.view()), "needs-you");
+}
+
+/** One sweep over which herdr refuses the start for `reason`, and closes a workspace of its own, as it does each time. */
+async function sweepRefused({ reviewer, pool }: Run, reason: string = HERDR_SAYS): Promise<void> {
+  workspaces += 1;
+  reviewer.refuseWith(refusedWith(reason, `w${workspaces}`));
+  await pool.reviewNewHeads();
+}
+
 /** The finished run NBF-1 holding pull request 11 of `REPO`, over a code host whose reviewer is asked to start for it. */
 async function refusedRun() {
   await loadReviewerGate();
@@ -44,23 +62,6 @@ async function refusedRun() {
   const needsYouEvents = () => logOf(fixture.store.get(), "NBF-1").filter((event) => event.kind === "needs-you").length;
   const memory = () => readReviewerMemory(reviewerMemoryPath(fixture.settings.stateDir)).memory;
   return { fixture, host, reviewer, pool, url, entry, view, memory, needsYouEvents, pull: host.pullAt(url)! };
-}
-
-type Run = Pick<Awaited<ReturnType<typeof refusedRun>>, "reviewer" | "pool">;
-
-let workspaces = 0;
-/** One sweep over which herdr refuses the start for `reason`, and closes a workspace of its own, as it does each time. */
-async function sweepRefused({ reviewer, pool }: Run, reason: string = HERDR_SAYS): Promise<void> {
-  workspaces += 1;
-  reviewer.refuseWith(refusedWith(reason, `w${workspaces}`));
-  await pool.reviewNewHeads();
-}
-
-/** Two sweeps in a row over which herdr refuses for the same reason: the run reads Needs you. */
-async function refusedTwice(run: Run & Pick<Awaited<ReturnType<typeof refusedRun>>, "view">): Promise<void> {
-  await sweepRefused(run);
-  await sweepRefused(run);
-  assert.equal(runStatus(run.view()), "needs-you");
 }
 
 /** One sweep over which the start is refused for a reason that is not herdr's. */

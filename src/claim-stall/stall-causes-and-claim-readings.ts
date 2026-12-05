@@ -147,37 +147,7 @@ export const THRASH_TEXT = "Autocompact is thrashing:";
  */
 export const DONE_FOOTER = /\bdone \d{1,2}:\d{2}\b/;
 
-/**
- * When the claimant last commented on the row after the claim: a comment newer than the record that is not itself a record, and that is
- * EITHER by the claim record's own account OR marked `decided-by` the holder's own session. `null` for none.
- *
- * THE MARKER IS HOW A HOLDER'S COMMENT IS RECOGNISED WHEN THE ACCOUNTS DIFFER (agent-org#913, class `claimed-worker-stalled`, a11ign#4892): the claim
- * record is posted by the scheduler's account and the worker comments as the workers' account (#793), so the account test alone read no worker
- * comment as a move, and a worker whose whole deliverable was a comment was nudged and then released for work that had finished.
- *
- * KNOWN LIMIT, STATED: two sessions on one account (the workers' account, the leads' account) are one author. A comment by `product-manager`
- * on a row held by a leads-account seat therefore counts as a move by the ACCOUNT test, marker or not. That reads MORE movement than there is,
- * which fires the nudge later and never earlier -- the direction `STALL_INTERVAL_MS` already chose. A marker naming another session does not
- * COUNT by itself (it is not this holder's) but is not subtracted from the account test either: the role is a herdr workspace label and
- * need not be the session's name, so subtracting it could read a holder's own comment as silence.
- *
- * @param {RowComment[]} comments @param {ClaimRecord} record @param {string} session the claimant's session, the one the marker must name
- * @returns {number | null}
- */
-export function commentMove(comments: RowComment[], record: ClaimRecord, session: string): number | null {
-  let newest = null;
-  for (const c of comments) {
-    const ownAccount = record.author !== null && c.author?.login === record.author;
-    if (!ownAccount && decidedBy(c.body) !== session) continue;
-    if (String(c.body ?? "").includes(CLAIM_RECORD_MARKER)) continue;
-    const at = Date.parse(String(c.createdAt ?? ""));
-    const isLaterRecord = !Number.isNaN(at) && at > record.at && (newest === null || at > newest);
-    if (isLaterRecord) newest = at;
-  }
-  return newest;
-}
-
-// --- GIT AND THE FILESYSTEM, THROUGH SEAMS --------------------------------------------------------------------------
+// --- GIT AND THE FILESYSTEM, THROUGH SEAMS
 
 /**
  * One process run, WITHOUT a throw: the status decides what an answer MEANS (`rev-parse --verify` exits 1 for "no such ref", which is an answer, and anything else is "could not ask", which is not one).
@@ -218,204 +188,18 @@ export function gitInvocation(dir: string, args: string[]): string[] {
 const GIT_TIMEOUT_MS = 20_000;
 const GIT_MAX_BUFFER = 8 * 1024 * 1024;
 
-/** @param {GitRun} git @param {string} dir @param {string[]} args @returns {string} */
-function mustGit(git: GitRun, dir: string, args: string[]): string {
-  const ran = git(dir, args);
-  if (ran.status !== 0) throw new Unreadable(`git ${args.slice(0, 2).join(" ")} in ${dir} exited ${ran.status}`);
-  return ran.out;
-}
-
-/**
- * The commit time (ms) of the newest commit `ref` holds that `origin/main` does not, `null` when it holds none or `ref`
- * does not exist. A branch that is not ahead of main has no commit of its own, and its tip's date is main's, not a move.
- * @param {GitRun} git @param {string} dir @param {string} ref @returns {number | null}
- */
-export function newestOwnCommit(git: GitRun, dir: string, ref: string): number | null {
-  const exists = git(dir, ["rev-parse", "--verify", "--quiet", ref]);
-  if (exists.status === 1) return null;
-  if (exists.status !== 0) throw new Unreadable(`git rev-parse ${ref} in ${dir} exited ${exists.status}`);
-  const out = mustGit(git, dir, ["log", "-1", "--format=%ct", `origin/main..${ref}`]).trim();
-  return out === "" ? null : Number(out) * 1000;
-}
-
 /** How many changed paths a worktree's mtime reading looks at: an untracked build directory must not cost the tick. */
 const MAX_PATHS_STAT = 400;
 
-/**
- * The newest mtime (ms) among the paths a worktree has CHANGED, or `null` for a clean one or none that still exists.
- * {@link gitInvocation} is why it is safe to ask every tick: it never takes the index lock, so this read cannot manufacture the
- * "file change" it looks for.
- * @param {HostReads} io @param {string} dir @returns {number | null}
- */
-export function fileMove({ git, mtime }: HostReads, dir: string): number | null {
-  const out = mustGit(git, dir, ["status", "--porcelain", "--untracked-files=all", "-z"]);
-  const entries = out.split("\0").filter((e) => e !== "");
-  let newest = null;
-  for (const entry of entries.slice(0, MAX_PATHS_STAT)) {
-    // A rename's second token is the OLD name, which is not a path that exists; a token without a status is skipped.
-    if (!/^[ MADRCU?!]{2} /.test(entry)) continue;
-    const at = mtime(`${dir}/${entry.slice(3)}`);
-    if (at !== null && (newest === null || at > newest)) newest = at;
-  }
-  return newest;
-}
+// --- THE PULL REQUEST'S OWN REPOSITORY (#3453)
 
-/**
- * WHETHER THE HOLDER HOLDS WORK THAT EXISTS NOWHERE ELSE -- one predicate for the stall's keep-work (7), the blocked
- * release (8) and the merged release (10), because "the same reading" was the row's own instruction.
- *
- *   dirty     a file in the worktree that git would not lose to a checkout
- *   unpushed  a commit reachable from HEAD and from NO remote-tracking ref -- exactly "exists nowhere else", where "ahead
- *             of origin/main" would call a pushed branch unpushed
- *
- * `unknown` is a third answer and never `none`: git that will not answer is not a clean tree, and the callers that RELEASE
- * refuse on it. No worktree and no local branch is `none` -- there is nothing on this host to lose.
- *
- * IT ASSUMES A MERGE KEEPS THE BRANCH'S COMMITS reachable from `origin/main` (a MERGE COMMIT, which is what this repository's merge queue
- * makes -- read live at the first run: the merged branches of #2220 and #2188 both read `none`). A SQUASH-merging repository would leave the
- * branch's commits on no remote once its remote branch is pruned, and the merged release would read `at-risk` and never fire.
- *
- * @param {HostReads} io
- * @param {{ worktree: string | null, branch: string | null, repo: string }} where `repo` is any checkout of the repository
- * @returns {{ state: "none" | "at-risk" | "unknown", dirty: number, unpushed: number, why?: string, trees?: string[] }}
- */
-export function workAtRisk(io: HostReads, { worktree, branch, repo }: { worktree: string | null; branch: string | null; repo: string; }): { state: "none" | "at-risk" | "unknown"; dirty: number; unpushed: number; why?: string; trees?: string[]; } {
-  try {
-    if (worktree !== null && io.exists(worktree)) {
-      const dirty = mustGit(io.git, worktree, ["status", "--porcelain", "--untracked-files=all"])
-        .split("\n").filter((l) => l.trim() !== "").length;
-      const unpushed = Number(mustGit(io.git, worktree, ["rev-list", "--count", "HEAD", "--not", "--remotes"]).trim());
-      return { state: dirty > 0 || unpushed > 0 ? "at-risk" : "none", dirty, unpushed };
-    }
-    if (branch === null) return { state: "none", dirty: 0, unpushed: 0 };
-    const ref = io.git(repo, ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`]);
-    if (ref.status === 1) return { state: "none", dirty: 0, unpushed: 0 };
-    if (ref.status !== 0) throw new Unreadable(`git rev-parse refs/heads/${branch} exited ${ref.status}`);
-    const unpushed = Number(mustGit(io.git, repo, ["rev-list", "--count", `refs/heads/${branch}`, "--not", "--remotes"]).trim());
-    return { state: unpushed > 0 ? "at-risk" : "none", dirty: 0, unpushed };
-  } catch (err) {
-    if (!(err instanceof Unreadable)) throw err;
-    return { state: "unknown", dirty: 0, unpushed: 0, why: err.message };
-  }
-}
-
-// --- THE PULL REQUEST'S OWN REPOSITORY (#3453) -------------------------------------------------------------------------
-
-/**
- * #2969: WHERE A DECLARED KEY'S CLONE LIVES, from `host.json`'s `clones` (`{ "<key>": "<absolute path>" }`), or why it cannot be said. A clone is a
- * machine fact no repository can know (ADR 0040, decision 3). EVERY failure is a refusal naming the host file and what is wrong -- an unreadable file
- * is never read as "no clone declared", and a clone is never defaulted to the primary's checkout, whose `origin` is the wrong repository's. The reading
- * is `host-config.ts`'s (#2991), so a relative clone is refused with the whole file, naming `clones.<key>`. MOVED HERE from `wake.ts`'s
- * `reviewCloneOf` (which now calls it), because the merged release reads the same clones and this file cannot import `wake.ts`.
- * @param {string} key @param {{ path?: string, read?: typeof readFileSync, declared?: () => readonly { key: string, repo: string }[] }} [from] @returns {CloneAnswer}
- */
-export function cloneOfKey(key: string, { path = hostConfigPath(), read = readFileSync, declared = declaredCodeOrNone }: { path?: string; read?: typeof readFileSync; declared?: () => readonly { key: string; repo: string; }[]; } = {}): CloneAnswer {
-  let host: Readonly<import("../host-config.ts").HostConfig>;
-  try {
-    host = readHostConfig(path, read);
-  } catch (err) {
-    return { refusal: `${path} cannot be read as the host declaration (${String((err as any)?.message ?? err).split("\n")[0]})` };
-  }
-  const found = cloneOfDeclared(host.clones, key, declared());
-  if ("clone" in found) return found;
-  const [, name] = found.tried;
-  return { refusal: `${path} declares no absolute \`clones.${key}\` path${name === undefined ? "" : ` (nor \`clones.${name}\`, the name of the declared repository)`}` };
-}
-
-/**
- * The worktrees `git worktree list --porcelain` names, each with its branch (`null` for a detached or bare one: a detached HEAD names no pull request,
- * so no test can say whose it is, and it is not read).
- * @param {string} out @returns {{ path: string, branch: string | null }[]}
- */
-function worktreesListed(out: string): { path: string; branch: string | null; }[] {
-  return out.split(/\n\s*\n/).flatMap((block) => {
-    const lines = block.split("\n");
-    const path = lines.find((l) => l.startsWith("worktree "))?.slice("worktree ".length);
-    if (path === undefined || lines.includes("bare")) return [];
-    const ref = lines.find((l) => l.startsWith("branch "))?.slice("branch ".length) ?? null;
-    return [{ path, branch: ref === null ? null : ref.replace(/^refs\/heads\//, "") }];
-  });
-}
-
-/**
- * THE WORK THE HOLDER HOLDS IN THE REPOSITORY A MERGED PULL REQUEST WAS IN. #3390's claim named a branch in THIS repository and its work was a
- * worktree of the `a11ign/agent-org` clone on another branch, so a read of the claim record's tree alone saw a clean, untouched one and would have
- * released a holder with a follow-up dirty or unpushed THERE. The trees read are the clone's worktrees on a branch `ownsPr` says is the holder's (the
- * claimed branch, one ending `-<row>`) or on the merged pull request's own head: the test the pull request itself was found by, not a naming convention.
- *
- * FAILS TOWARD REFUSING, as {@link workAtRisk} does: no declared clone, a clone that cannot be listed, or a tree that cannot be read is `unknown`, never
- * "no worktree, so nothing to lose". A clone that LISTED and holds no tree of the holder's is `none`, which is an answer.
- * @param {HostReads} io
- * @param {{ repoKey: string, head?: string, claimant: import("./pr-ownership.ts").Claim }} merged
- * @returns {ReturnType<typeof workAtRisk>}
- */
-export function workAtRiskInPrRepo(io: HostReads, { repoKey, head, claimant }: { repoKey: string; head?: string; claimant: import("../pr-ownership.ts").Claim; }): ReturnType<typeof workAtRisk> {
-  const found = (io.cloneOf ?? cloneOfKey)(repoKey);
-  if ("refusal" in found) return { state: "unknown", dirty: 0, unpushed: 0, why: `no clone of \`${repoKey}\` to read (${found.refusal})`, trees: [] };
-  const listed = io.git(found.clone, ["worktree", "list", "--porcelain"]);
-  if (listed.status !== 0) {
-    return { state: "unknown", dirty: 0, unpushed: 0, why: `\`git worktree list\` in ${found.clone} exited ${listed.status}`, trees: [] };
-  }
-  const holders = worktreesListed(listed.out)
-    .filter((t) => t.branch !== null && ((head !== undefined && t.branch === head) || ownsPr(claimant, { headRefName: t.branch }) !== null));
-  const reads = holders.map((t) => ({ path: t.path, ...workAtRisk(io, { worktree: t.path, branch: t.branch, repo: found.clone }) }));
-  return combined(reads.map((r) => ({ ...r, why: r.why === undefined ? undefined : `${r.path}: ${r.why}` })), holders.map((t) => t.path));
-}
-
-/**
- * Several readings as one: `unknown` outranks `at-risk` outranks `none`, the counts add, and the trees that were READ ride along so a live reading can
- * name them.
- * @param {ReturnType<typeof workAtRisk>[]} readings @param {string[]} [trees] @returns {ReturnType<typeof workAtRisk>}
- */
-function combined(readings: ReturnType<typeof workAtRisk>[], trees: string[] = []): ReturnType<typeof workAtRisk> {
-  const unknown = readings.find((r) => r.state === "unknown");
-  const dirty = readings.reduce((n, r) => n + r.dirty, 0);
-  const unpushed = readings.reduce((n, r) => n + r.unpushed, 0);
-  if (unknown !== undefined) return { state: "unknown", dirty, unpushed, ...(unknown.why === undefined ? {} : { why: unknown.why }), trees };
-  return { state: dirty > 0 || unpushed > 0 ? "at-risk" : "none", dirty, unpushed, trees };
-}
-
-/**
- * THE ONE PREDICATE for whether the holder holds work that exists nowhere else, for the gate's readings AND `performRelease`'s fresh re-read (which
- * would otherwise be blind in the same place, and so could not catch what the gate missed): {@link workAtRisk} on the claim record's tree, and, when
- * the merged pull request is in ANOTHER tracked repository, {@link workAtRiskInPrRepo} too.
- * @param {HostReads} io
- * @param {{ worktree: string | null, branch: string | null, repo: string,
- *   merged?: { repoKey: string, head?: string, claimant: import("./pr-ownership.ts").Claim } }} where
- * @returns {ReturnType<typeof workAtRisk>}
- */
-export function holderWorkAtRisk(io: HostReads, { merged, ...home }: {
-        worktree: string | null; branch: string | null; repo: string;
-        merged?: { repoKey: string; head?: string; claimant: import("../pr-ownership.ts").Claim; };
-    }): ReturnType<typeof workAtRisk> {
-  const here = workAtRisk(io, home);
-  if (merged === undefined) return here;
-  const there = workAtRiskInPrRepo(io, merged);
-  return combined([here, there], there.trees);
-}
-
-// --- THE READING ----------------------------------------------------------------------------------------------------
+// --- THE READING
 
 /**
  * Everything the reading knows about ONE claimed row. The four git facts (`commit`, `push`, `file`, `work`) are THUNKS that {@link claimFactsFrom} MEMOISES, so a row costs only the reads its reading asks for, each at most once per tick (agent-org#1083): a row an open pull request owns costs no git at all, a row that is plainly moving (a comment or a commit inside N) costs no `git status`, and a tick pays for a worktree only when the cheap signals already say it has been quiet. A thunk that throws {@link Unreadable} is not cached, and {@link readClaim} turns it into `holding`. `nothing` (#3407): the claim names no git object on purpose, so it can be nudged and never released
  */
 export type ClaimFacts = { row: number, title?: string, session: string, claimedAt: number, branch: string | null, worktree: string | null, comment: number | null, commit: () => number | null, push: () => number | null, file: () => number | null, work: () => ReturnType<typeof workAtRisk>, openPrs: number, mergedPr: { number: number, mergedAt: number, repoKey?: string, head?: string } | null, waiting: string | null, blockedBy: number[], waitKind?: string | null, ownPrs?: import("../idle-claimant.ts").IdlePr[], nothing?: boolean, declared?: DeclarationReading, mergedHeld?: string, clockHeld?: string, };
 export type Reading = { kind: "moving", lastMoveAt: number } | { kind: "pr-owned" } | { kind: "waiting", waiting: string } | { kind: "nudge", lastMoveAt: number, idleMs: number, idle?: boolean, count?: number, unanswered?: number } | { kind: "nudged", nudgedAt: number, deliveredAt: number | null, lastMoveAt: number, idle?: boolean, idleSince?: number, idleAgain?: true, count?: number } | { kind: "idle-watch", since: number } | { kind: "vacating", since: number } | { kind: "release", why: "stalled" | "blocked" | "merged" | "gone" | "closed" | "wait", lastMoveAt: number | null, idleMs: number | null, nudgedAt: number | null, edges?: number[], waiting?: string, mergedPr?: number, mergedPrRepoKey?: string, mergedPrHead?: string, openPrs?: number[], openPrRepoKeys?: (string | undefined)[], since?: number, idle?: boolean, interrupt?: boolean, count?: number, idleSince?: number } | { kind: "holding", why: string, expected?: boolean };
-
-/** @param {(number | null)[]} times @returns {number | null} */
-function latest(times: (number | null)[]): number | null {
-  const known = times.filter((t) => t !== null);
-  return known.length === 0 ? null : Math.max(...(known as number[]));
-}
-
-/**
- * (agent-org#743) A HOLDER'S OWN PULL REQUESTS, each with `failingChecks`: the names `red-pr.ts`'s `brokenChecks` finds on its rollup (the newest run of each name, a
- * `hold:`'s own two jobs left out). `idleClaimantReading`, `idleLimitMs` and `redOwnPrs` read that field and nothing of the rollup.
- * @param {any[] | undefined} prs @returns {any[]}
- */
-export function withRedChecks<T extends object>(prs: T[] | undefined): (T & { failingChecks: string[] })[] {
-  return (prs ?? []).map((pr) => ({ ...pr, failingChecks: [...new Set(brokenChecks(pr as never).map((check) => check.name))] }));
-}
 
 /**
  * The reading of one claim, or why it is left alone: {@link clockReading}'s, and then -- for a claim it called `pr-owned` or `moving` -- the
@@ -464,6 +248,15 @@ function overlayReading(facts: ClaimFacts, ctx: {
   if (idle.kind === "watching") return { kind: "idle-watch", since: idle.since };
   if (idle.kind === "unknown" && ctx.idleSince != null) return { kind: "idle-watch", since: ctx.idleSince };
   return base;
+}
+
+/**
+ * (agent-org#743) A HOLDER'S OWN PULL REQUESTS, each with `failingChecks`: the names `red-pr.ts`'s `brokenChecks` finds on its rollup (the newest run of each name, a
+ * `hold:`'s own two jobs left out). `idleClaimantReading`, `idleLimitMs` and `redOwnPrs` read that field and nothing of the rollup.
+ * @param {any[] | undefined} prs @returns {any[]}
+ */
+export function withRedChecks<T extends object>(prs: T[] | undefined): (T & { failingChecks: string[] })[] {
+  return (prs ?? []).map((pr) => ({ ...pr, failingChecks: [...new Set(brokenChecks(pr as never).map((check) => check.name))] }));
 }
 
 /**
@@ -516,21 +309,10 @@ function unansweredNudges(facts: ClaimFacts, idle: IdleReading, ctx: Parameters<
   return { kind: "nudge", idle: true, lastMoveAt: ctx.now - idle.idleMs, idleMs: idle.idleMs, count: count + 1, unanswered: nudge.nudgedAt };
 }
 
-/**
- * (#3407) THE READING OF ONE CLAIM, with the one thing no reading may do to a `Claimed-nothing:` claim taken off it: RELEASE it. A claim that names no
- * git object (a host act, a fleet or lab reading, a hand-claim) holds nothing the release's "holds nothing built" can be said of, because its work is not
- * a commit; the clock can only ask its holder, so a stalled one stays `nudged` (the nudge is sent once, and its memory kept) and every other release
- * is `holding`, EXPECTED and so silent -- a line said every tick about it is the defect this row removes. Releasing one is a ruling for `product-manager`.
- * @param {ClaimFacts} facts @param {Parameters<typeof overlayReading>[1]} ctx @returns {Reading}
- */
-export function claimReading(facts: ClaimFacts, ctx: Parameters<typeof overlayReading>[1]): Reading {
-  const reading = overlayReading(facts, ctx);
-  if (facts.nothing !== true || reading.kind !== "release") return reading;
-  if (reading.why === "stalled" && reading.nudgedAt !== null) {
-    return { kind: "nudged", nudgedAt: reading.nudgedAt, deliveredAt: ctx.nudge?.deliveredAt ?? null, lastMoveAt: (reading.lastMoveAt as number),
-      ...(reading.idle ? { idle: true } : {}) };
-  }
-  return { kind: "holding", expected: true, why: `a claim that names no branch or worktree is never released (${reading.why})` };
+/** @param {(number | null)[]} times @returns {number | null} */
+function latest(times: (number | null)[]): number | null {
+  const known = times.filter((t) => t !== null);
+  return known.length === 0 ? null : Math.max(...(known as number[]));
 }
 
 /**
@@ -630,11 +412,6 @@ function goneWithOpenPrReading(facts: ClaimFacts, ctx: Parameters<typeof claimRe
   return { ...gone, openPrs: (own.map((pr) => pr.number) as number[]), ...(own.some((pr) => pr.repoKey) ? { openPrRepoKeys: own.map((pr) => pr.repoKey || undefined) } : {}) };
 }
 
-/** @param {{ trees?: string[] }} work @returns {string} the worktrees of the pull request's repository that were read, for a line naming where the work is */
-function treesRead(work: { trees?: string[]; }): string {
-  return work.trees === undefined || work.trees.length === 0 ? "" : `, in ${work.trees.join(", ")}`;
-}
-
 /**
  * (10) A merged pull request on the claimed branch, no open one, nothing at risk: the work LANDED and the row stayed open
  * (`Closes: none`), so the instance is done and the ruling about the row is `product-manager`'s. A merge that WOULD count from the claim record but whose
@@ -655,12 +432,9 @@ function mergedReading(facts: ClaimFacts): Reading | null {
     ...(facts.mergedPr.repoKey && facts.mergedPr.head ? { mergedPrHead: facts.mergedPr.head } : {}) };
 }
 
-/**
- * herdr's word for a workspace with no agent detected in it (#2534, `wake.ts`'s `hasNoAgent`, which this leaf cannot import).
- * @param {{status?: string}} agent
- */
-function holdsNoAgent(agent: { status?: string; }) {
-  return agent.status === "unknown";
+/** @param {{ trees?: string[] }} work @returns {string} the worktrees of the pull request's repository that were read, for a line naming where the work is */
+function treesRead(work: { trees?: string[]; }): string {
+  return work.trees === undefined || work.trees.length === 0 ? "" : `, in ${work.trees.join(", ")}`;
 }
 
 /**
@@ -700,6 +474,14 @@ function goneReading(facts: ClaimFacts, ctx: { now: number; agents?: { label: st
     return { kind: "release", why: "gone", lastMoveAt: null, idleMs: null, nudgedAt: null, since };
   }
   return { kind: "vacating", since };
+}
+
+/**
+ * herdr's word for a workspace with no agent detected in it (#2534, `wake.ts`'s `hasNoAgent`, which this leaf cannot import).
+ * @param {{status?: string}} agent
+ */
+function holdsNoAgent(agent: { status?: string; }) {
+  return agent.status === "unknown";
 }
 
 /**
@@ -755,7 +537,7 @@ export function unmetWaitingFor(body: string | null, repo: string, readRef: (ref
   return null;
 }
 
-// --- THE FACTS OF ONE ROW ---------------------------------------------------------------------------------------------
+// --- THE FACTS OF ONE ROW
 
 export type OpenPr = import("../idle-claimant.ts").IdlePr & { headRefName?: string, title?: string };
 export type MergedPr = { number: number, headRefName?: string, mergedAt?: string, title?: string, labels?: ({ name?: string } | string)[] };
@@ -769,36 +551,6 @@ export type ElsewherePrs = { open: OpenPr[] | null, merged: MergedPr[] | null };
  * the later start: absent, the caller does not date the clock and `claimedAt` is the record's, as it was before.
  */
 export type ClaimInput = { row: number, title?: string, session: string, waiting: string | null, blockedBy: number[], comments: RowComment[], openPrs: OpenPr[], mergedPrs: MergedPr[] | null, elsewhere?: ElsewherePrs, repo: string, trackerRepo?: string, sessionRows?: number, waitKind?: string | null, now?: number, intervalMs?: number };
-
-/**
- * (#3075) THE PULL REQUESTS A ROW'S WORK CAN BE IN, from every tracked code repository, by the ONE function every reader of "has this row got a pull
- * request" goes through: (8)'s `canRelease`, `pr-owned`, the second reading's guard, the gone-holder release and the merged release (10) all read
- * `facts.openPrs`, `facts.ownPrs` and `facts.mergedPr`, and all three are built from what this returns. `#3039`'s code was in `a11ign/agent-org`, its pull
- * request approved there, and the claim was released as "holds nothing built" because only THIS repository's list was read.
- *
- * `null` when an OPEN list could not be read, and the caller skips the claim: a read that could not be made is not a count of zero, and "zero" is what
- * (8) and the stalled release act on. A MERGED list only ever supplies positive evidence (the release (10) needs a hit), so one that is missing costs a
- * release and cannot cause one: the lists that WERE read are used, and it is `null` only when none was.
- * @param {ClaimInput} input @returns {{ open: OpenPr[], merged: MergedPr[] | null } | null}
- */
-function pullRequestsAcrossRepos(input: ClaimInput): { open: OpenPr[]; merged: MergedPr[] | null; } | null {
-  const { elsewhere } = input;
-  if (elsewhere === undefined) return { open: input.openPrs, merged: input.mergedPrs };
-  if (elsewhere.open === null) return null;
-  const merged = input.mergedPrs === null && elsewhere.merged === null ? null : [...(input.mergedPrs ?? []), ...(elsewhere.merged ?? [])];
-  return { open: [...input.openPrs, ...elsewhere.open], merged };
-}
-
-/**
- * `read`, run at most once: the second ask is the first's answer. A read that THROWS is not remembered (the next ask runs it again), so a refused
- * read is never mistaken for an answer. Scoped to ONE row's facts and so to one tick: `performRelease`'s fresh re-read goes through
- * {@link holderWorkAtRisk} itself and never through a memo, which is what makes it a re-read.
- * @template T @param {() => T} read @returns {() => T}
- */
-export function once<T>(read: () => T): () => T {
-  let held: { value: T } | undefined;
-  return () => (held ??= { value: read() }).value;
-}
 
 /**
  * One claimed row's facts, or `{ skip }` saying why it is NOT EVALUATED this tick -- a row with no claim record cannot say
@@ -844,6 +596,237 @@ export function claimFactsFrom(input: ClaimInput, io: HostReads): ClaimFacts | {
     ...(input.waitKind === undefined ? {} : { waitKind: input.waitKind }),
     ownPrs, ...(record.nothing ? { nothing: true } : {}), ...(held === null ? {} : { mergedHeld: held }),
     ...(clock.held === null ? {} : { clockHeld: clock.held }) };
+}
+
+/**
+ * `read`, run at most once: the second ask is the first's answer. A read that THROWS is not remembered (the next ask runs it again), so a refused
+ * read is never mistaken for an answer. Scoped to ONE row's facts and so to one tick: `performRelease`'s fresh re-read goes through
+ * {@link holderWorkAtRisk} itself and never through a memo, which is what makes it a re-read.
+ * @template T @param {() => T} read @returns {() => T}
+ */
+export function once<T>(read: () => T): () => T {
+  let held: { value: T } | undefined;
+  return () => (held ??= { value: read() }).value;
+}
+
+/**
+ * (#3075) THE PULL REQUESTS A ROW'S WORK CAN BE IN, from every tracked code repository, by the ONE function every reader of "has this row got a pull
+ * request" goes through: (8)'s `canRelease`, `pr-owned`, the second reading's guard, the gone-holder release and the merged release (10) all read
+ * `facts.openPrs`, `facts.ownPrs` and `facts.mergedPr`, and all three are built from what this returns. `#3039`'s code was in `a11ign/agent-org`, its pull
+ * request approved there, and the claim was released as "holds nothing built" because only THIS repository's list was read.
+ *
+ * `null` when an OPEN list could not be read, and the caller skips the claim: a read that could not be made is not a count of zero, and "zero" is what
+ * (8) and the stalled release act on. A MERGED list only ever supplies positive evidence (the release (10) needs a hit), so one that is missing costs a
+ * release and cannot cause one: the lists that WERE read are used, and it is `null` only when none was.
+ * @param {ClaimInput} input @returns {{ open: OpenPr[], merged: MergedPr[] | null } | null}
+ */
+function pullRequestsAcrossRepos(input: ClaimInput): { open: OpenPr[]; merged: MergedPr[] | null; } | null {
+  const { elsewhere } = input;
+  if (elsewhere === undefined) return { open: input.openPrs, merged: input.mergedPrs };
+  if (elsewhere.open === null) return null;
+  const merged = input.mergedPrs === null && elsewhere.merged === null ? null : [...(input.mergedPrs ?? []), ...(elsewhere.merged ?? [])];
+  return { open: [...input.openPrs, ...elsewhere.open], merged };
+}
+
+/**
+ * THE ONE PREDICATE for whether the holder holds work that exists nowhere else, for the gate's readings AND `performRelease`'s fresh re-read (which
+ * would otherwise be blind in the same place, and so could not catch what the gate missed): {@link workAtRisk} on the claim record's tree, and, when
+ * the merged pull request is in ANOTHER tracked repository, {@link workAtRiskInPrRepo} too.
+ * @param {HostReads} io
+ * @param {{ worktree: string | null, branch: string | null, repo: string,
+ *   merged?: { repoKey: string, head?: string, claimant: import("./pr-ownership.ts").Claim } }} where
+ * @returns {ReturnType<typeof workAtRisk>}
+ */
+export function holderWorkAtRisk(io: HostReads, { merged, ...home }: {
+        worktree: string | null; branch: string | null; repo: string;
+        merged?: { repoKey: string; head?: string; claimant: import("../pr-ownership.ts").Claim; };
+    }): ReturnType<typeof workAtRisk> {
+  const here = workAtRisk(io, home);
+  if (merged === undefined) return here;
+  const there = workAtRiskInPrRepo(io, merged);
+  return combined([here, there], there.trees);
+}
+
+/**
+ * WHETHER THE HOLDER HOLDS WORK THAT EXISTS NOWHERE ELSE -- one predicate for the stall's keep-work (7), the blocked
+ * release (8) and the merged release (10), because "the same reading" was the row's own instruction.
+ *
+ *   dirty     a file in the worktree that git would not lose to a checkout
+ *   unpushed  a commit reachable from HEAD and from NO remote-tracking ref -- exactly "exists nowhere else", where "ahead
+ *             of origin/main" would call a pushed branch unpushed
+ *
+ * `unknown` is a third answer and never `none`: git that will not answer is not a clean tree, and the callers that RELEASE
+ * refuse on it. No worktree and no local branch is `none` -- there is nothing on this host to lose.
+ *
+ * IT ASSUMES A MERGE KEEPS THE BRANCH'S COMMITS reachable from `origin/main` (a MERGE COMMIT, which is what this repository's merge queue
+ * makes -- read live at the first run: the merged branches of #2220 and #2188 both read `none`). A SQUASH-merging repository would leave the
+ * branch's commits on no remote once its remote branch is pruned, and the merged release would read `at-risk` and never fire.
+ *
+ * @param {HostReads} io
+ * @param {{ worktree: string | null, branch: string | null, repo: string }} where `repo` is any checkout of the repository
+ * @returns {{ state: "none" | "at-risk" | "unknown", dirty: number, unpushed: number, why?: string, trees?: string[] }}
+ */
+export function workAtRisk(io: HostReads, { worktree, branch, repo }: { worktree: string | null; branch: string | null; repo: string; }): { state: "none" | "at-risk" | "unknown"; dirty: number; unpushed: number; why?: string; trees?: string[]; } {
+  try {
+    if (worktree !== null && io.exists(worktree)) {
+      const dirty = mustGit(io.git, worktree, ["status", "--porcelain", "--untracked-files=all"])
+        .split("\n").filter((l) => l.trim() !== "").length;
+      const unpushed = Number(mustGit(io.git, worktree, ["rev-list", "--count", "HEAD", "--not", "--remotes"]).trim());
+      return { state: dirty > 0 || unpushed > 0 ? "at-risk" : "none", dirty, unpushed };
+    }
+    if (branch === null) return { state: "none", dirty: 0, unpushed: 0 };
+    const ref = io.git(repo, ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`]);
+    if (ref.status === 1) return { state: "none", dirty: 0, unpushed: 0 };
+    if (ref.status !== 0) throw new Unreadable(`git rev-parse refs/heads/${branch} exited ${ref.status}`);
+    const unpushed = Number(mustGit(io.git, repo, ["rev-list", "--count", `refs/heads/${branch}`, "--not", "--remotes"]).trim());
+    return { state: unpushed > 0 ? "at-risk" : "none", dirty: 0, unpushed };
+  } catch (err) {
+    if (!(err instanceof Unreadable)) throw err;
+    return { state: "unknown", dirty: 0, unpushed: 0, why: err.message };
+  }
+}
+
+/** @param {GitRun} git @param {string} dir @param {string[]} args @returns {string} */
+function mustGit(git: GitRun, dir: string, args: string[]): string {
+  const ran = git(dir, args);
+  if (ran.status !== 0) throw new Unreadable(`git ${args.slice(0, 2).join(" ")} in ${dir} exited ${ran.status}`);
+  return ran.out;
+}
+
+/**
+ * Several readings as one: `unknown` outranks `at-risk` outranks `none`, the counts add, and the trees that were READ ride along so a live reading can
+ * name them.
+ * @param {ReturnType<typeof workAtRisk>[]} readings @param {string[]} [trees] @returns {ReturnType<typeof workAtRisk>}
+ */
+function combined(readings: ReturnType<typeof workAtRisk>[], trees: string[] = []): ReturnType<typeof workAtRisk> {
+  const unknown = readings.find((r) => r.state === "unknown");
+  const dirty = readings.reduce((n, r) => n + r.dirty, 0);
+  const unpushed = readings.reduce((n, r) => n + r.unpushed, 0);
+  if (unknown !== undefined) return { state: "unknown", dirty, unpushed, ...(unknown.why === undefined ? {} : { why: unknown.why }), trees };
+  return { state: dirty > 0 || unpushed > 0 ? "at-risk" : "none", dirty, unpushed, trees };
+}
+
+/**
+ * THE WORK THE HOLDER HOLDS IN THE REPOSITORY A MERGED PULL REQUEST WAS IN. #3390's claim named a branch in THIS repository and its work was a
+ * worktree of the `a11ign/agent-org` clone on another branch, so a read of the claim record's tree alone saw a clean, untouched one and would have
+ * released a holder with a follow-up dirty or unpushed THERE. The trees read are the clone's worktrees on a branch `ownsPr` says is the holder's (the
+ * claimed branch, one ending `-<row>`) or on the merged pull request's own head: the test the pull request itself was found by, not a naming convention.
+ *
+ * FAILS TOWARD REFUSING, as {@link workAtRisk} does: no declared clone, a clone that cannot be listed, or a tree that cannot be read is `unknown`, never
+ * "no worktree, so nothing to lose". A clone that LISTED and holds no tree of the holder's is `none`, which is an answer.
+ * @param {HostReads} io
+ * @param {{ repoKey: string, head?: string, claimant: import("./pr-ownership.ts").Claim }} merged
+ * @returns {ReturnType<typeof workAtRisk>}
+ */
+export function workAtRiskInPrRepo(io: HostReads, { repoKey, head, claimant }: { repoKey: string; head?: string; claimant: import("../pr-ownership.ts").Claim; }): ReturnType<typeof workAtRisk> {
+  const found = (io.cloneOf ?? cloneOfKey)(repoKey);
+  if ("refusal" in found) return { state: "unknown", dirty: 0, unpushed: 0, why: `no clone of \`${repoKey}\` to read (${found.refusal})`, trees: [] };
+  const listed = io.git(found.clone, ["worktree", "list", "--porcelain"]);
+  if (listed.status !== 0) {
+    return { state: "unknown", dirty: 0, unpushed: 0, why: `\`git worktree list\` in ${found.clone} exited ${listed.status}`, trees: [] };
+  }
+  const holders = worktreesListed(listed.out)
+    .filter((t) => t.branch !== null && ((head !== undefined && t.branch === head) || ownsPr(claimant, { headRefName: t.branch }) !== null));
+  const reads = holders.map((t) => ({ path: t.path, ...workAtRisk(io, { worktree: t.path, branch: t.branch, repo: found.clone }) }));
+  return combined(reads.map((r) => ({ ...r, why: r.why === undefined ? undefined : `${r.path}: ${r.why}` })), holders.map((t) => t.path));
+}
+
+/**
+ * The worktrees `git worktree list --porcelain` names, each with its branch (`null` for a detached or bare one: a detached HEAD names no pull request,
+ * so no test can say whose it is, and it is not read).
+ * @param {string} out @returns {{ path: string, branch: string | null }[]}
+ */
+function worktreesListed(out: string): { path: string; branch: string | null; }[] {
+  return out.split(/\n\s*\n/).flatMap((block) => {
+    const lines = block.split("\n");
+    const path = lines.find((l) => l.startsWith("worktree "))?.slice("worktree ".length);
+    if (path === undefined || lines.includes("bare")) return [];
+    const ref = lines.find((l) => l.startsWith("branch "))?.slice("branch ".length) ?? null;
+    return [{ path, branch: ref === null ? null : ref.replace(/^refs\/heads\//, "") }];
+  });
+}
+
+/**
+ * #2969: WHERE A DECLARED KEY'S CLONE LIVES, from `host.json`'s `clones` (`{ "<key>": "<absolute path>" }`), or why it cannot be said. A clone is a
+ * machine fact no repository can know (ADR 0040, decision 3). EVERY failure is a refusal naming the host file and what is wrong -- an unreadable file
+ * is never read as "no clone declared", and a clone is never defaulted to the primary's checkout, whose `origin` is the wrong repository's. The reading
+ * is `host-config.ts`'s (#2991), so a relative clone is refused with the whole file, naming `clones.<key>`. MOVED HERE from `wake.ts`'s
+ * `reviewCloneOf` (which now calls it), because the merged release reads the same clones and this file cannot import `wake.ts`.
+ * @param {string} key @param {{ path?: string, read?: typeof readFileSync, declared?: () => readonly { key: string, repo: string }[] }} [from] @returns {CloneAnswer}
+ */
+export function cloneOfKey(key: string, { path = hostConfigPath(), read = readFileSync, declared = declaredCodeOrNone }: { path?: string; read?: typeof readFileSync; declared?: () => readonly { key: string; repo: string; }[]; } = {}): CloneAnswer {
+  let host: Readonly<import("../host-config.ts").HostConfig>;
+  try {
+    host = readHostConfig(path, read);
+  } catch (err) {
+    return { refusal: `${path} cannot be read as the host declaration (${String((err as any)?.message ?? err).split("\n")[0]})` };
+  }
+  const found = cloneOfDeclared(host.clones, key, declared());
+  if ("clone" in found) return found;
+  const [, name] = found.tried;
+  return { refusal: `${path} declares no absolute \`clones.${key}\` path${name === undefined ? "" : ` (nor \`clones.${name}\`, the name of the declared repository)`}` };
+}
+
+/**
+ * The newest mtime (ms) among the paths a worktree has CHANGED, or `null` for a clean one or none that still exists.
+ * {@link gitInvocation} is why it is safe to ask every tick: it never takes the index lock, so this read cannot manufacture the
+ * "file change" it looks for.
+ * @param {HostReads} io @param {string} dir @returns {number | null}
+ */
+export function fileMove({ git, mtime }: HostReads, dir: string): number | null {
+  const out = mustGit(git, dir, ["status", "--porcelain", "--untracked-files=all", "-z"]);
+  const entries = out.split("\0").filter((e) => e !== "");
+  let newest = null;
+  for (const entry of entries.slice(0, MAX_PATHS_STAT)) {
+    // A rename's second token is the OLD name, which is not a path that exists; a token without a status is skipped.
+    if (!/^[ MADRCU?!]{2} /.test(entry)) continue;
+    const at = mtime(`${dir}/${entry.slice(3)}`);
+    if (at !== null && (newest === null || at > newest)) newest = at;
+  }
+  return newest;
+}
+
+/**
+ * The commit time (ms) of the newest commit `ref` holds that `origin/main` does not, `null` when it holds none or `ref`
+ * does not exist. A branch that is not ahead of main has no commit of its own, and its tip's date is main's, not a move.
+ * @param {GitRun} git @param {string} dir @param {string} ref @returns {number | null}
+ */
+export function newestOwnCommit(git: GitRun, dir: string, ref: string): number | null {
+  const exists = git(dir, ["rev-parse", "--verify", "--quiet", ref]);
+  if (exists.status === 1) return null;
+  if (exists.status !== 0) throw new Unreadable(`git rev-parse ${ref} in ${dir} exited ${exists.status}`);
+  const out = mustGit(git, dir, ["log", "-1", "--format=%ct", `origin/main..${ref}`]).trim();
+  return out === "" ? null : Number(out) * 1000;
+}
+
+/**
+ * When the claimant last commented on the row after the claim: a comment newer than the record that is not itself a record, and that is
+ * EITHER by the claim record's own account OR marked `decided-by` the holder's own session. `null` for none.
+ *
+ * THE MARKER IS HOW A HOLDER'S COMMENT IS RECOGNISED WHEN THE ACCOUNTS DIFFER (agent-org#913, class `claimed-worker-stalled`, a11ign#4892): the claim
+ * record is posted by the scheduler's account and the worker comments as the workers' account (#793), so the account test alone read no worker
+ * comment as a move, and a worker whose whole deliverable was a comment was nudged and then released for work that had finished.
+ *
+ * KNOWN LIMIT, STATED: two sessions on one account (the workers' account, the leads' account) are one author. A comment by `product-manager`
+ * on a row held by a leads-account seat therefore counts as a move by the ACCOUNT test, marker or not. That reads MORE movement than there is,
+ * which fires the nudge later and never earlier -- the direction `STALL_INTERVAL_MS` already chose. A marker naming another session does not
+ * COUNT by itself (it is not this holder's) but is not subtracted from the account test either: the role is a herdr workspace label and
+ * need not be the session's name, so subtracting it could read a holder's own comment as silence.
+ *
+ * @param {RowComment[]} comments @param {ClaimRecord} record @param {string} session the claimant's session, the one the marker must name
+ * @returns {number | null}
+ */
+export function commentMove(comments: RowComment[], record: ClaimRecord, session: string): number | null {
+  let newest = null;
+  for (const c of comments) {
+    const ownAccount = record.author !== null && c.author?.login === record.author;
+    if (!ownAccount && decidedBy(c.body) !== session) continue;
+    if (String(c.body ?? "").includes(CLAIM_RECORD_MARKER)) continue;
+    const at = Date.parse(String(c.createdAt ?? ""));
+    const isLaterRecord = !Number.isNaN(at) && at > record.at && (newest === null || at > newest);
+    if (isLaterRecord) newest = at;
+  }
+  return newest;
 }
 
 /**
@@ -947,7 +930,24 @@ export function readClaim(facts: ClaimFacts, ctx: Parameters<typeof claimReading
   }
 }
 
-// --- THE NUDGE MEMORY -----------------------------------------------------------------------------------------------
+/**
+ * (#3407) THE READING OF ONE CLAIM, with the one thing no reading may do to a `Claimed-nothing:` claim taken off it: RELEASE it. A claim that names no
+ * git object (a host act, a fleet or lab reading, a hand-claim) holds nothing the release's "holds nothing built" can be said of, because its work is not
+ * a commit; the clock can only ask its holder, so a stalled one stays `nudged` (the nudge is sent once, and its memory kept) and every other release
+ * is `holding`, EXPECTED and so silent -- a line said every tick about it is the defect this row removes. Releasing one is a ruling for `product-manager`.
+ * @param {ClaimFacts} facts @param {Parameters<typeof overlayReading>[1]} ctx @returns {Reading}
+ */
+export function claimReading(facts: ClaimFacts, ctx: Parameters<typeof overlayReading>[1]): Reading {
+  const reading = overlayReading(facts, ctx);
+  if (facts.nothing !== true || reading.kind !== "release") return reading;
+  if (reading.why === "stalled" && reading.nudgedAt !== null) {
+    return { kind: "nudged", nudgedAt: reading.nudgedAt, deliveredAt: ctx.nudge?.deliveredAt ?? null, lastMoveAt: (reading.lastMoveAt as number),
+      ...(reading.idle ? { idle: true } : {}) };
+  }
+  return { kind: "holding", expected: true, why: `a claim that names no branch or worktree is never released (${reading.why})` };
+}
+
+// --- THE NUDGE MEMORY
 
 /**
  * keyed by row number, one memory or the other per row: a nudge (`idle` when it was the idle-claimant's, #2999), the tick a session was first found gone, or the tick a holder was first found idle.

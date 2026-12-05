@@ -34,6 +34,18 @@ type Reply = Say | { status: number } | { throws: true };
 /** The `state` a request carried, parsed from its body: the fake answers by the row's `causeKey`, so the answer does not depend on the order the pool sent them in. */
 type Call = { url: string; init: any; body: any };
 
+/** Everything one run can leak through is collected here, so the key's text is searched for in ALL of it. */
+function rig(answer: (causeKey: string) => Reply, options: { delayMs?: number; readKey?: (path: string) => string } = {}) {
+  const net = fakeFetch(answer, options);
+  const lines: string[] = [];
+  const reads: string[] = [];
+  const deps = {
+    host: HOST, fetch: net.fn, state: freshState(), diagnostic: (line: string) => lines.push(line),
+    readKey: options.readKey ?? ((path: string) => { reads.push(path); return FAKE_KEY; }),
+  };
+  return { deps, net, lines, reads };
+}
+
 function fakeFetch(answer: (causeKey: string) => Reply, { delayMs = 0 }: { delayMs?: number } = {}) {
   const calls: Call[] = [];
   const flight = { now: 0, max: 0 };
@@ -54,18 +66,6 @@ function fakeFetch(answer: (causeKey: string) => Reply, { delayMs = 0 }: { delay
     }
   }) as unknown as typeof fetch;
   return { fn, calls, flight };
-}
-
-/** Everything one run can leak through is collected here, so the key's text is searched for in ALL of it. */
-function rig(answer: (causeKey: string) => Reply, options: { delayMs?: number; readKey?: (path: string) => string } = {}) {
-  const net = fakeFetch(answer, options);
-  const lines: string[] = [];
-  const reads: string[] = [];
-  const deps = {
-    host: HOST, fetch: net.fn, state: freshState(), diagnostic: (line: string) => lines.push(line),
-    readKey: options.readKey ?? ((path: string) => { reads.push(path); return FAKE_KEY; }),
-  };
-  return { deps, net, lines, reads };
 }
 const by = (readings: Reading[], position: number) => readings.find((r) => r.position === position) as Reading;
 const say = (choice: string, confidence: number): Say => ({ choice, confidence });

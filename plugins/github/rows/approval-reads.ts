@@ -3,16 +3,6 @@
 // spawn stays with whoever owns the runner.
 import type { ApprovalFacts, ApprovalReview as Review, RowsRun } from "../../../src/plugins/contracts/code-host-rows.ts";
 
-/** The state each reviewer's NEWEST opinionated review leaves them in: only APPROVED survives as an approval. */
-export function latestApprovals(reviews: Review[]): Review[] {
-  const opinions = reviews
-    .filter((r) => ["APPROVED", "CHANGES_REQUESTED", "DISMISSED"].includes(r.state))
-    .sort((a, b) => a.submittedAt.localeCompare(b.submittedAt));
-  const latest = new Map<string, Review>();
-  for (const review of opinions) latest.set(review.reviewer, review);
-  return [...latest.values()].filter((r) => r.state === "APPROVED");
-}
-
 
 /**
  * WHAT `approvalHeadReasons` NEEDS for pull request `number` of `repo`, or `null` for "could not ask": a refused `run` or an answer that does not
@@ -39,4 +29,14 @@ export function approvalFactsOf(
     void error; // an unread review list is "cannot say", which the gate reports as CANNOT_ASK
     return null;
   }
+}
+
+/** The state each reviewer's NEWEST opinionated review leaves them in: only APPROVED survives as an approval. */
+export function latestApprovals(reviews: Review[]): Review[] {
+  const opinions = reviews
+    .filter((r) => ["APPROVED", "CHANGES_REQUESTED", "DISMISSED"].includes(r.state))
+    .sort((a, b) => a.submittedAt.localeCompare(b.submittedAt));
+  const latest = new Map<string, Review>();
+  for (const review of opinions) latest.set(review.reviewer, review);
+  return [...latest.values()].filter((r) => r.state === "APPROVED");
 }

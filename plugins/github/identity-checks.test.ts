@@ -20,17 +20,6 @@ const INSTALLED = "/opt/host/bin/gh";
 const renderedFor = (...roles: string[]): string => createWrapper({ exec: () => ({ status: null, stdout: "", stderr: "" }), readFile: (path) => readFileSync(path, "utf8"), env: {} })
   .file(inputsOfSettings(settingsOf(...roles), PLACE) as WrapperInputs).expected as string;
 
-/** Deps whose disk holds the template and, at the installed path, `installed` (a file that is not there when `null`); the minter answers `mint`. */
-function deps(place: HostPlaceReading, installed: string | null, mint: (role: string) => { status: number | null; stdout: string; stderr: string } = () => ({ status: 0, stdout: "ghs_token\n", stderr: "" })): PluginDeps {
-  return fakePluginDeps({
-    place: async () => place,
-    readFile: (path) => {
-      if (path === INSTALLED) { if (installed === null) throw new Error(`ENOENT: ${path}`); return installed; }
-      return readFileSync(path, "utf8");
-    },
-    exec: (_file, args) => mint(args[1] ?? ""),
-  });
-}
 const PLACED: HostPlaceReading = { kind: "place", place: PLACE };
 const byName = async (...args: Parameters<typeof wrapperChecks>) => Object.fromEntries((await wrapperChecks(...args)).map((check) => [check.name, check]));
 
@@ -125,6 +114,17 @@ function claimDeps(place: HostPlaceReading, installed: string | null, permission
     return args[1] === "permissions" ? permissions(args[2] ?? "") : { status: 0, stdout: "ghs_token\n", stderr: "" };
   } });
   return { deps: fake, ran };
+}
+/** Deps whose disk holds the template and, at the installed path, `installed` (a file that is not there when `null`); the minter answers `mint`. */
+function deps(place: HostPlaceReading, installed: string | null, mint: (role: string) => { status: number | null; stdout: string; stderr: string } = () => ({ status: 0, stdout: "ghs_token\n", stderr: "" })): PluginDeps {
+  return fakePluginDeps({
+    place: async () => place,
+    readFile: (path) => {
+      if (path === INSTALLED) { if (installed === null) throw new Error(`ENOENT: ${path}`); return installed; }
+      return readFileSync(path, "utf8");
+    },
+    exec: (_file, args) => mint(args[1] ?? ""),
+  });
 }
 
 test("A11-172: the reviewer App's installation without Commit statuses write fails `commit statuses reviewer`, naming the App and the exact permission to grant", async () => {

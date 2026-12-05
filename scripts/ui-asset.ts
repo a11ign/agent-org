@@ -23,31 +23,20 @@ export const assetName = (tag: string): string => `agent-org-ui-${tag}.tar.gz`;
 
 const git = (args: string[], cwd: string): string => execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
 
-/** The release tags (`vX.Y.Z`) cut on top of `sha` in the repository at `cwd`: a tag whose commit has `sha` as its first parent. A tag on another parent, or on `sha` itself, is not one. */
-export function releasedTags(sha: string, cwd: string = process.cwd()): string[] {
-  const full = git(["rev-parse", "--verify", `${sha}^{commit}`], cwd).trim();
-  const tagged = git(["rev-list", "--no-walk", "--parents", "--tags=v*"], cwd).split("\n").filter((line) => line !== "");
-  const onTop = tagged.map((line) => line.split(" ")).filter(([, firstParent]) => firstParent === full).map(([commit]) => commit);
-  return onTop.flatMap((commit) => git(["tag", "--points-at", commit], cwd).split("\n")).filter((tag) => RELEASE_TAG.test(tag)).toSorted();
-}
-
-/**
- * The tag a push of `sha` released, or null when it released nothing. More than one is refused: the Release these files go to would be a guess.
- * @throws when the push released more than one tag
- */
-export function releasedTag(sha: string, cwd: string = process.cwd()): string | null {
-  const tags = releasedTags(sha, cwd);
-  if (tags.length > 1) throw new Error(`${sha} has more than one release tag on top of it (${tags.join(", ")}), so the Release the UI build belongs to is not known`);
-  return tags[0] ?? null;
-}
-
 /** `sha256sum`'s format: the hex digest, two spaces, the file's name. */
 export const checksumLine = (bytes: Uint8Array, name: string): string => `${createHash("sha256").update(bytes).digest("hex")}  ${name}\n`;
 
-/** The build at `dist` as a deterministic tar.gz: sorted entries, owner 0, mtime 0, modes 644 and 755 whatever the umask. GNU tar, which a CI runner has. */
-function tarball(dist: string): Buffer {
-  const tar = execFileSync("tar", ["--sort=name", "--owner=0", "--group=0", "--numeric-owner", "--mtime=@0", "--mode=u=rwX,go=rX", "-cf", "-", "-C", dist, "."], { maxBuffer: 1024 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] });
-  return gzipSync(tar, { level: 9 });
+function main(args: readonly string[]): void {
+  const [command, ...rest] = args;
+  if (command === "released-tag" && rest.length === 1) {
+    const tag = releasedTag(rest[0]);
+    if (tag !== null) console.log(tag);
+  } else if (command === "pack" && rest.length === 3) {
+    const files = pack(rest[0], rest[1], rest[2]);
+    console.log(`${files.tarball}\n${files.checksum}`);
+  } else {
+    throw new Error("usage: ui-asset.ts released-tag <sha> | ui-asset.ts pack <dist> <tag> <out>");
+  }
 }
 
 /**
@@ -65,17 +54,28 @@ export function pack(dist: string, tag: string, out: string): { tarball: string;
   return { tarball: file, checksum: `${file}.sha256` };
 }
 
-function main(args: readonly string[]): void {
-  const [command, ...rest] = args;
-  if (command === "released-tag" && rest.length === 1) {
-    const tag = releasedTag(rest[0]);
-    if (tag !== null) console.log(tag);
-  } else if (command === "pack" && rest.length === 3) {
-    const files = pack(rest[0], rest[1], rest[2]);
-    console.log(`${files.tarball}\n${files.checksum}`);
-  } else {
-    throw new Error("usage: ui-asset.ts released-tag <sha> | ui-asset.ts pack <dist> <tag> <out>");
-  }
+/** The build at `dist` as a deterministic tar.gz: sorted entries, owner 0, mtime 0, modes 644 and 755 whatever the umask. GNU tar, which a CI runner has. */
+function tarball(dist: string): Buffer {
+  const tar = execFileSync("tar", ["--sort=name", "--owner=0", "--group=0", "--numeric-owner", "--mtime=@0", "--mode=u=rwX,go=rX", "-cf", "-", "-C", dist, "."], { maxBuffer: 1024 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] });
+  return gzipSync(tar, { level: 9 });
+}
+
+/**
+ * The tag a push of `sha` released, or null when it released nothing. More than one is refused: the Release these files go to would be a guess.
+ * @throws when the push released more than one tag
+ */
+export function releasedTag(sha: string, cwd: string = process.cwd()): string | null {
+  const tags = releasedTags(sha, cwd);
+  if (tags.length > 1) throw new Error(`${sha} has more than one release tag on top of it (${tags.join(", ")}), so the Release the UI build belongs to is not known`);
+  return tags[0] ?? null;
+}
+
+/** The release tags (`vX.Y.Z`) cut on top of `sha` in the repository at `cwd`: a tag whose commit has `sha` as its first parent. A tag on another parent, or on `sha` itself, is not one. */
+export function releasedTags(sha: string, cwd: string = process.cwd()): string[] {
+  const full = git(["rev-parse", "--verify", `${sha}^{commit}`], cwd).trim();
+  const tagged = git(["rev-list", "--no-walk", "--parents", "--tags=v*"], cwd).split("\n").filter((line) => line !== "");
+  const onTop = tagged.map((line) => line.split(" ")).filter(([, firstParent]) => firstParent === full).map(([commit]) => commit);
+  return onTop.flatMap((commit) => git(["tag", "--points-at", commit], cwd).split("\n")).filter((tag) => RELEASE_TAG.test(tag)).toSorted();
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {

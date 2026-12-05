@@ -55,6 +55,15 @@ export function reportClearingDrops({ openRows, prs, closings, claimFacts }: Par
 }
 
 /**
+ * #3535: A CLOSED ROW'S CLAIM RIDES THE SAME ORDERS as the open claims': the release (and the interrupt) is one more `claim-stalled` order. The read was made with the
+ * follow-ups (`closedClaimsWhenWorkerListed`), so this costs no call; `claimFacts` is untouched, because it describes the OPEN claims the blocker-cleared reading is about.
+ */
+export function withClosedClaims(stalls: ReturnType<typeof claimStallsWithFacts>, read: ReturnType<typeof closedClaimsWhenWorkerListed>): ReturnType<typeof claimStallsWithFacts> {
+  const { home: closedClaims, keyed } = splitClosedClaimsByTracker(read);
+  return { ...stalls, claimStalls: [...stalls.claimStalls, ...closedClaimsNow(closedClaims, { trackerRepo: repoNow(), stateDir: REVIEWER_STATE_DIR }), ...keyedClosedClaimOrders(keyed)] };
+}
+
+/**
  * `claimStallsNow`'s orders beside the facts it built them from, as the two arguments `decide` takes: the facts reach `blockerClearedOrders` and the orders reach
  * `claim-stalled`. `claimFacts` stays `undefined` when the tick never reported one, which `blockerClearedReading` reads as "not asked".
  *
@@ -87,15 +96,6 @@ export function otherTrackerClaims(otherScopes: ReturnType<typeof readOtherScope
     const claimed = read.openRows !== null && read.openRows.some((row) => labelsOf(row).includes(CLAIM_LABEL));
     return [{ key: scope.key, repo, rows: read.openRows, claimedComments: claimed ? readClaimedRowComments((args) => run(args, repo), repo) : null }];
   });
-}
-
-/**
- * #3535: A CLOSED ROW'S CLAIM RIDES THE SAME ORDERS as the open claims': the release (and the interrupt) is one more `claim-stalled` order. The read was made with the
- * follow-ups (`closedClaimsWhenWorkerListed`), so this costs no call; `claimFacts` is untouched, because it describes the OPEN claims the blocker-cleared reading is about.
- */
-export function withClosedClaims(stalls: ReturnType<typeof claimStallsWithFacts>, read: ReturnType<typeof closedClaimsWhenWorkerListed>): ReturnType<typeof claimStallsWithFacts> {
-  const { home: closedClaims, keyed } = splitClosedClaimsByTracker(read);
-  return { ...stalls, claimStalls: [...stalls.claimStalls, ...closedClaimsNow(closedClaims, { trackerRepo: repoNow(), stateDir: REVIEWER_STATE_DIR }), ...keyedClosedClaimOrders(keyed)] };
 }
 
 /**
@@ -214,6 +214,13 @@ export function closedClaimsWhenWorkerListed(agents: { label: string; status: st
   return { rows: answered === 0 ? null : rows, agents };
 }
 
+/** #4524: `main`'s one call for the hierarchy -- the verified chairman rows (a read per labelled row, none when no row is) and the project's declared ranking. @param {any[]} rows @param {any[]} openRows #4800: the claimed rows are read too */
+export function offerHierarchyNow(rows: any[], openRows: any[], { run, stateDir = REVIEWER_STATE_DIR, now = Date.now(), emergency = readEmergencyPriorityOption() }: { run?: (args: string[]) => string; stateDir?: string; now?: number; emergency?: EmergencyPriorityOption; } = {}): OfferHierarchy {
+  const { chairmanRows, ignored } = readChairmanPriorityOfOffer(rows, openRows, run);
+  // #730: a label the chairman did not add is a ledger incident, written HERE, where the tick builds `ignored`, and not in `readChairmanPriority`, which the claim reads too
+  return { chairmanRows, ignored: recordIgnoredChairmanLabels({ ignored, repo: REPO, stateDir, now }), milestoneRanking: homeProjectDeclaration().offerMilestones, ...emergencyHierarchyNow(rows, openRows, { emergency, run, stateDir, now }) };
+}
+
 /**
  * #4800: THE ROWS WHOSE `priority:chairman` IS VERIFIED -- the Ready rows AND the claimed ones. A claimed row has left `ready`, so verifying only the Ready rows
  * left a claimed chairman HOLDER out of `chairmanRows`, and `overlapVerdict` walked past it: two chairman rows over one file were both offered and the claim
@@ -225,13 +232,6 @@ export function readChairmanPriorityOfOffer(rows: any[], openRows: any[] = [], r
   const readyNumbers = new Set(rows.map((row) => Number(row.number)));
   const claimedRows = openRows.filter((row) => labelsOf(row).includes(CLAIM_LABEL) && !readyNumbers.has(Number(row.number)));
   return run === undefined ? readChairmanPriority([...rows, ...claimedRows]) : readChairmanPriority([...rows, ...claimedRows], run);
-}
-
-/** #4524: `main`'s one call for the hierarchy -- the verified chairman rows (a read per labelled row, none when no row is) and the project's declared ranking. @param {any[]} rows @param {any[]} openRows #4800: the claimed rows are read too */
-export function offerHierarchyNow(rows: any[], openRows: any[], { run, stateDir = REVIEWER_STATE_DIR, now = Date.now(), emergency = readEmergencyPriorityOption() }: { run?: (args: string[]) => string; stateDir?: string; now?: number; emergency?: EmergencyPriorityOption; } = {}): OfferHierarchy {
-  const { chairmanRows, ignored } = readChairmanPriorityOfOffer(rows, openRows, run);
-  // #730: a label the chairman did not add is a ledger incident, written HERE, where the tick builds `ignored`, and not in `readChairmanPriority`, which the claim reads too
-  return { chairmanRows, ignored: recordIgnoredChairmanLabels({ ignored, repo: REPO, stateDir, now }), milestoneRanking: homeProjectDeclaration().offerMilestones, ...emergencyHierarchyNow(rows, openRows, { emergency, run, stateDir, now }) };
 }
 
 /**
@@ -277,12 +277,6 @@ export const isCountMilestone = (count: number): boolean => count >= REPEAT_TICK
 /** The text a line is searched for in, normalised the way the line is. */
 const citeText = (item: { title?: string; body?: string; }): string => normaliseLine(`${item.title ?? ""}\n${item.body ?? ""}`);
 
-/** The needle a headline is searched for by, or `null` when it is too short to cite anything. */
-export function citeNeedle(headline: string): string | null {
-  const needle = normaliseLine(headline).trim().slice(0, CITE_PREFIX_CHARS).trim();
-  return needle.length >= CITE_MIN_CHARS ? needle : null;
-}
-
 /**
  * The groups that STILL need `orchestrator`: those no open row cites. A cited group is said on stderr (`repeating-lines:` is the detector's own prefix, which it
  * does not count) and, at a milestone, written to the row. A port that cannot answer is "not cited", and a write that fails is said and the suppression
@@ -325,6 +319,12 @@ export function settleCitedRepeatingLines(groups: RepeatingGroup[], { openRows, 
     }
     return true;
   });
+}
+
+/** The needle a headline is searched for by, or `null` when it is too short to cite anything. */
+export function citeNeedle(headline: string): string | null {
+  const needle = normaliseLine(headline).trim().slice(0, CITE_PREFIX_CHARS).trim();
+  return needle.length >= CITE_MIN_CHARS ? needle : null;
 }
 
 /** The ticket port of the repository `scope` names, through the gate's own `gh`. */
@@ -418,14 +418,6 @@ const BOARDED_STATE_OF_LABEL: Readonly<Record<string, BoardedState>> = Object.fr
 /** The port's own state labels (`ready`, `backlog`, `in-progress`, `parked`): a row carrying two of them is one the port would strip a label from. */
 const PORT_STATE_LABELS: readonly string[] = [READY_LABEL, BACKLOG_LABEL, CLAIM_LABEL, "parked"];
 
-/** @returns the state and Status a row's labels name, or `null` for a row that is not a lookup: none, two, `parked` beside one, or an `epic` */
-function statusNamedBy(row: any): BoardedState | null {
-  const labels = labelsOf(row);
-  if (labels.includes(EPIC_LABEL)) return null;
-  const states = PORT_STATE_LABELS.filter((label) => labels.includes(label));
-  return states.length === 1 ? BOARDED_STATE_OF_LABEL[states[0]] ?? null : null;
-}
-
 /** A row's release declaration, by `row-file`'s rule: a milestone, or the `out-of-release` label. */
 const declaresRelease = (row: any): boolean => Boolean(row?.milestone) || labelsOf(row).includes(OUT_OF_RELEASE_LABEL);
 
@@ -485,6 +477,14 @@ export function settleOffBoardRows(facts: BoardFacts[] | null, { openRows, portF
     log(`row-off-board: boarded #${fact.number} at ${named.status}${recorded}${declaresRelease(row) ? " -- no order" : " -- no release declared, the order asks for it"}.\n`);
   }
   return left;
+}
+
+/** @returns the state and Status a row's labels name, or `null` for a row that is not a lookup: none, two, `parked` beside one, or an `epic` */
+function statusNamedBy(row: any): BoardedState | null {
+  const labels = labelsOf(row);
+  if (labels.includes(EPIC_LABEL)) return null;
+  const states = PORT_STATE_LABELS.filter((label) => labels.includes(label));
+  return states.length === 1 ? BOARDED_STATE_OF_LABEL[states[0]] ?? null : null;
 }
 
 /**

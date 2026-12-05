@@ -9,6 +9,9 @@ import { currentLink } from "./tool-versions.ts";
 
 const LAUNCHER_MODE = 0o755;
 
+/** The shim for an install whose tool folder is `tool` (`<agent-org home>/tool`). */
+export const shimTextFor = (tool: string): string => launcherText({ agentOrgHome: dirname(tool), current: currentLink(tool) });
+
 /** The shim's text for an install at `agentOrgHome`: it runs `current`, and exports the host file when `host.json` is there and none is set. */
 export function launcherText({ agentOrgHome, current }: Readonly<{ agentOrgHome: string; current: string }>): string {
   return `#!/bin/sh
@@ -22,9 +25,6 @@ fi
 exec node '${current}/src/bin.ts' "$@"
 `;
 }
-
-/** The shim for an install whose tool folder is `tool` (`<agent-org home>/tool`). */
-export const shimTextFor = (tool: string): string => launcherText({ agentOrgHome: dirname(tool), current: currentLink(tool) });
 
 /** Writes the shim at `path`, through a temporary file and a rename, executable. */
 export const writeLauncher = (path: string, text: string): void => writeAtomic(path, text, LAUNCHER_MODE);

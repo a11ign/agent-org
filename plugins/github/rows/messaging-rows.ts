@@ -6,18 +6,6 @@ import type { AsyncRowsRun } from "../../../src/plugins/contracts/code-host-rows
 
 const LABEL_ABSENT = /Label does not exist/i;
 
-/** The REST path of the row's issue; a row is a pair a program was configured with, but a path is only built from a well-formed one. */
-function issuePath({ repo, number }: { repo: string; number: number }): string {
-  if (!/^[\w.-]+\/[\w.-]+$/.test(repo) || !Number.isSafeInteger(number) || number < 1) throw new TypeError(`github writer: ${repo}#${number} is not a row`);
-  return `repos/${repo}/issues/${number}`;
-}
-
-/** What `gh` said on stderr, else the message. */
-function saidBy(error: unknown): string {
-  const failure = (error ?? {}) as { stderr?: unknown; message?: unknown };
-  return `${typeof failure.stderr === "string" ? failure.stderr : ""} ${typeof failure.message === "string" ? failure.message : ""}`;
-}
-
 export async function readRowAsync({ repo, number, run }: { repo: string; number: number; run: AsyncRowsRun }): Promise<{ state: string; labels: string[]; comments: { body: string; createdAt: string; authorAssociation: string }[] }> {
   const path = issuePath({ repo, number });
   const issue = JSON.parse(await run(["api", path, "--jq", "{state: .state, labels: [.labels[].name]}"]));
@@ -25,6 +13,12 @@ export async function readRowAsync({ repo, number, run }: { repo: string; number
   const lines = (await run(["api", "--paginate", `${path}/comments`, "--jq", ".[] | {body, createdAt: .created_at, authorAssociation: .author_association} | tojson"])).split("\n");
   const comments = lines.filter((line) => line.trim() !== "").map((line) => JSON.parse(line));
   return { state: String(issue.state), labels: issue.labels, comments };
+}
+
+/** The REST path of the row's issue; a row is a pair a program was configured with, but a path is only built from a well-formed one. */
+function issuePath({ repo, number }: { repo: string; number: number }): string {
+  if (!/^[\w.-]+\/[\w.-]+$/.test(repo) || !Number.isSafeInteger(number) || number < 1) throw new TypeError(`github writer: ${repo}#${number} is not a row`);
+  return `repos/${repo}/issues/${number}`;
 }
 
 export async function commentOnRowAsync({ repo, number, body, run }: { repo: string; number: number; body: string; run: AsyncRowsRun }): Promise<void> {
@@ -38,6 +32,12 @@ export async function removeLabelAsync({ repo, number, label, run }: { repo: str
   } catch (error) {
     if (!LABEL_ABSENT.test(saidBy(error))) throw error;
   }
+}
+
+/** What `gh` said on stderr, else the message. */
+function saidBy(error: unknown): string {
+  const failure = (error ?? {}) as { stderr?: unknown; message?: unknown };
+  return `${typeof failure.stderr === "string" ? failure.stderr : ""} ${typeof failure.message === "string" ? failure.message : ""}`;
 }
 
 export async function addLabelAsync({ repo, number, label, run }: { repo: string; number: number; label: string; run: AsyncRowsRun }): Promise<void> {

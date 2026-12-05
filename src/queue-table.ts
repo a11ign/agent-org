@@ -79,15 +79,6 @@ export const EXIT = { EXAMINED: 0, INCOMPLETE: 2 };
  */
 export const NOT_RED = ["SUCCESS", "SKIPPED", "NEUTRAL", "CANCELLED", ""];
 
-/**
- * SECTION 4's decider only (merged commits on `main`, which carry no `hold:` label). Section 2's open-PR `red` is `brokenCheckNames` since
- * #2981: a hold turns two jobs red on purpose, and this predicate cannot say so.
- * @param {{conclusion?: string | null}} check
- */
-export function isRed(check: { conclusion?: string | null; }) {
-  return !NOT_RED.includes((check.conclusion ?? "").toUpperCase());
-}
-
 /** How many commits on main section 4 examines. Ten is what the chairman's own list shows. */
 export const MERGED_HEADS_EXAMINED = 10;
 
@@ -98,9 +89,6 @@ export const STALL_MINUTES = 90;
  *  attached rather than only a level -- "4200 left" and "4200 left, and this table spent 40" are
  *  different facts, and only the second says whether we are the reason. */
 let ghCalls = 0;
-
-/** @returns {number} */
-export function ghCallsMade(): number { return ghCalls; }
 
 /**
  * The code host's own runner (A11-160, step 9), with its stderr kept to the failure's message (a refused read here is a `?`, never a line in the journal), counted. Every call the table's reads make goes through it, so the
@@ -129,6 +117,71 @@ const ask = <T>(fn: () => T): T | null => { try { return fn(); } catch { return 
  * @type {(args: string[]) => string}
  */
 const defaultRunGit: (args: string[]) => string = (args): string => execFileSync("git", args, { encoding: "utf8", env: sandboxGitEnv() });
+
+/**
+ * `load` and `gitProcesses` are declared NULLABLE even though `os.loadavg()` cannot fail today. The type is what stops the next reader writing `host.load > LOAD_CEILING` and getting `false` from a missing reading -- the exact expression this commit removes. A type that forbids the absent case is how the absent case stops being handled.
+ */
+export type HostState = {compressedMb: number, inactiveMb: number, freeMb: number, pageouts: number, load: number | null, gitProcesses: number | null, worktrees: number, topConsumers?: {pid: string, cpu: number, command: string}[] | null};
+
+/**
+ * The live `run` that `collect()` hands `apiBudget`. Not counted in `ghCalls`, as it never was: the table's own
+ * cost is what it spent learning the queue, and reading the meter is reported beside it, not inside it.
+ *
+ * @param {string[]} args
+ * @returns {string}
+ */
+export const ghHeaders: RowsRun = (args) => rows().runnerWith({ echo: false })(args);
+
+/** How many processes to name. Enough to see a pattern, few enough to read in a table. */
+const CONSUMERS_SHOWN = 5;
+
+/** Concurrent git processes above which a carry is contending rather than working. */
+export const GIT_PROCESS_CEILING = 10;
+
+/** Load average above which the gate is slow because the host is, not because anything is wrong. */
+export const LOAD_CEILING = 12;
+
+/** Processes that are this org's own work, so the relief advice can tell ours from everyone else's. */
+const OURS = /^(node|npm|git|tsc|tsx|esbuild|Claude|claude)/;
+
+/** A user application whose presence means a person is USING this machine, not just sharing it. */
+const A_PERSON_IS_USING_THIS_MACHINE = /^(zoom\.us|Google Chrome|Safari|Firefox|Slack|Teams|obs|QuickTime)/i;
+
+function main() {
+  refuseUnknownFlags(["--json"], { entry: import.meta.url, command: "node packages/agent-org/src/queue-table.ts" });
+  const data = collect();
+  if (flagValue(process.argv, "json") !== undefined || process.argv.includes("--json")) {
+    process.stdout.write(`${JSON.stringify({
+      trunk: data.trunk, prs: data.prs,
+      merged: data.merged && [...nonSuccessByName(data.merged).byName.entries()]
+        .map(([name, prs]) => ({ name, prs })),
+    }, null, 2)}\n`);
+    process.exit(data.prs && data.merged && data.trunk ? EXIT.EXAMINED : EXIT.INCOMPLETE);
+  }
+  const { text, code } = render(data);
+  process.stdout.write(`${text}\n`);
+  process.exit(code);
+}
+
+export function collect(now = new Date()) {
+  const fetched = fetchRefs(git);
+  const trunk = trunkState();
+  const raw = openPRs();
+  const base = trunk?.sha ?? "origin/main";
+  const prs = raw === null ? null : raw.map((pr) => {
+    const behind = git(["rev-list", "--count", `${pr.headRefOid}..${base}`]).status === 0
+      ? behindByCount(base, pr.headRefOid, git)
+      : null;
+    return prRow(pr, behind, now);
+  });
+  const data = { trunk, prs, merged: recentlyMerged(), now, fetched, required: requiredContexts(),
+    host: hostState(), branchCensus: ask(() => fetchRemoteBranchesChecked()) };
+  // The budget is read LAST, so `spent` counts every call above it -- as it did when render() read it.
+  return { ...data, budget: apiBudget({ run: ghHeaders }), spent: ghCallsMade() };
+}
+
+/** @returns {number} */
+export function ghCallsMade(): number { return ghCalls; }
 
 /**
  * #790: every remote branch's SHORT name (no `origin/`), examined against an INDEPENDENT second read of
@@ -178,45 +231,6 @@ export function fetchRemoteBranchesChecked({ run = defaultRunGit }: { run?: type
       + `the two reads. Run \`git fetch --prune origin\` and retry.`);
   }
   return { branches, remoteCount };
-}
-
-/**
- * PURE. #790: which of these branch names carry NO owner prefix at all -- the presence/absence question,
- * never which prefix is the "right" one (that is a judgement this row deliberately does not make; see its
- * own "What this row is NOT"). `main` is the one name this project's own convention allows without one --
- * it is the trunk, not an unattributed stray -- so it is the sole accepted exception rather than a second
- * unnamed rule living beside the real one.
- *
- * @param {string[]} branchNames
- * @returns {{ total: number, noPrefix: string[] }}
- */
-export function branchPrefixCensus(branchNames: string[]): { total: number; noPrefix: string[]; } {
-  const noPrefix = branchNames.filter((name) => name !== "main" && !name.includes("/"));
-  return { total: branchNames.length, noPrefix };
-}
-
-/**
- * @param {{ branches: string[], remoteCount: number } | null} census
- * @returns {{ lines: string[], incomplete: boolean }}
- */
-export function renderBranchPrefixes(census: { branches: string[]; remoteCount: number; } | null): { lines: string[]; incomplete: boolean; } {
-  // NOT `incomplete: true` -- unlike a section this table's own job is to examine every run (trunk, open
-  // PRs), a branch has no owner to page over a red result, so a read that failed once is worth a line,
-  // never worth failing the whole table's exit code over. `withBudget`'s own comment states the identical
-  // trade for section 5's API-cost footer.
-  if (!census) return { lines: ["   ? could not census remote branches"], incomplete: false };
-  const { total, noPrefix } = branchPrefixCensus(census.branches);
-  if (noPrefix.length === 0) {
-    return {
-      lines: [`   OK  ${total} of ${census.remoteCount} remote branch(es) checked (symbolic refs `
-        + "excluded), every one but `main` carries an owner prefix"],
-      incomplete: false,
-    };
-  }
-  return {
-    lines: noPrefix.map((name) => `   NO PREFIX  ${name} -- not attributable to any session by name`),
-    incomplete: false,
-  };
 }
 
 /**
@@ -278,32 +292,6 @@ export function prRow(pr: {
   };
 }
 
-/**
- * PURE. Section 4's tally: which check names were non-success on these merged PRs' heads.
- *
- * Counted BY NAME rather than by PR, because the question is "which check is red on the list" -- one
- * check red on ten PRs and ten checks red on one PR are different faults and must not print the same.
- *
- * A commit's `number` is NULL when nothing merged it -- a direct push to main is a real thing and its red
- * check is exactly the kind this section exists to surface, so it is carried rather than dropped.
- *
- * @param {{number: number | null, sha?: string, checks: {name: string, conclusion: string}[] | null}[]} merged
- * @returns {{byName: Map<string, (number | null)[]>, unreadable: (number | null)[]}}
- */
-export function nonSuccessByName(merged: { number: number | null; sha?: string; checks: { name: string; conclusion: string; }[] | null; }[]): { byName: Map<string, (number | null)[]>; unreadable: (number | null)[]; } {
-  const byName = new Map();
-  const unreadable = [];
-  for (const pr of merged) {
-    if (pr.checks === null) { unreadable.push(pr.number); continue; }
-    for (const check of pr.checks) {
-      if (!isRed(check)) continue;  // NOT_RED above states why.
-      if (!byName.has(check.name)) byName.set(check.name, []);
-      byName.get(check.name).push(pr.number);
-    }
-  }
-  return { byName, unreadable };
-}
-
 /** @returns {{sha: string, runId: string, conclusion: string, status: string} | null} */
 export function trunkState(): { sha: string; runId: string; conclusion: string; status: string; } | null {
   const sha = ask(() => rows().mainShaOf({ repo: REPO, run: gh }));
@@ -314,41 +302,6 @@ export function trunkState(): { sha: string; runId: string; conclusion: string; 
   return mine
     ? { sha, runId: String(mine.databaseId), conclusion: mine.conclusion || "(none yet)", status: mine.status }
     : { sha, runId: "(no run)", conclusion: "(none)", status: "(none)" };
-}
-
-/**
- * Each open PR's queue reading by number, or `null` when the queue could not be asked. NULL, NEVER AN EMPTY
- * MAP: an empty map says "read it, nobody is queued", and a GraphQL outage must not produce that answer.
- *
- * The reading is the queue field REST cannot carry (`mergeQueueEntry` is a GraphQL-only object), for every open
- * pull request in ONE call -- the code host's `pullQueueStatesOf` asks it -- and `autoMergeRequest` rides along so
- * a single node answers `armedFromApi`'s whole question. First 100, matching the REST page of `openPRs`.
- * @returns {Map<number, {autoMergeRequest?: unknown, mergeQueueEntry?: {state?: string, position?: number} | null}> | null}
- */
-export function queueEntries(): Map<number, PullQueueNode> | null {
-  const nodes = ask(() => rows().pullQueueStatesOf({ repo: REPO, run: gh }));
-  if (!Array.isArray(nodes)) return null;
-  return new Map(nodes.map((node) => [node.number, node]));
-}
-
-/**
- * PURE. Is this listed pull request armed, and where in the queue is it? One question, put to
- * `armedFromApi` and to nothing else in this file (#2245).
- *
- * `merged: false` is a fact about the population, not a guess: this is the OPEN list. `armed` is `null`
- * when the queue reading is missing for this PR (unreadable, or the PR was past the first 100) and REST
- * alone shows no auto-merge -- the state in which "not armed" would be an answer nobody had made.
- *
- * @param {{ number: number, auto_merge?: unknown }} pr one element of the REST pulls list
- * @param {ReturnType<typeof queueEntries>} queue
- * @returns {{ armed: boolean | null, queue: { state?: string, position?: number } | null }}
- */
-export function armedState(pr: { number: number; auto_merge?: unknown; }, queue: ReturnType<typeof queueEntries>): { armed: boolean | null; queue: { state?: string; position?: number; } | null; } {
-  const node = queue?.get(pr.number);
-  const view = { merged: false, autoMergeRequest: pr.auto_merge ?? node?.autoMergeRequest ?? null,
-    mergeQueueEntry: node?.mergeQueueEntry ?? null };
-  const armed = armedFromApi(view);
-  return { armed: armed || node ? armed : null, queue: view.mergeQueueEntry };
 }
 
 /**
@@ -449,6 +402,41 @@ export function openPRs() {
 }
 
 /**
+ * Each open PR's queue reading by number, or `null` when the queue could not be asked. NULL, NEVER AN EMPTY
+ * MAP: an empty map says "read it, nobody is queued", and a GraphQL outage must not produce that answer.
+ *
+ * The reading is the queue field REST cannot carry (`mergeQueueEntry` is a GraphQL-only object), for every open
+ * pull request in ONE call -- the code host's `pullQueueStatesOf` asks it -- and `autoMergeRequest` rides along so
+ * a single node answers `armedFromApi`'s whole question. First 100, matching the REST page of `openPRs`.
+ * @returns {Map<number, {autoMergeRequest?: unknown, mergeQueueEntry?: {state?: string, position?: number} | null}> | null}
+ */
+export function queueEntries(): Map<number, PullQueueNode> | null {
+  const nodes = ask(() => rows().pullQueueStatesOf({ repo: REPO, run: gh }));
+  if (!Array.isArray(nodes)) return null;
+  return new Map(nodes.map((node) => [node.number, node]));
+}
+
+/**
+ * PURE. Is this listed pull request armed, and where in the queue is it? One question, put to
+ * `armedFromApi` and to nothing else in this file (#2245).
+ *
+ * `merged: false` is a fact about the population, not a guess: this is the OPEN list. `armed` is `null`
+ * when the queue reading is missing for this PR (unreadable, or the PR was past the first 100) and REST
+ * alone shows no auto-merge -- the state in which "not armed" would be an answer nobody had made.
+ *
+ * @param {{ number: number, auto_merge?: unknown }} pr one element of the REST pulls list
+ * @param {ReturnType<typeof queueEntries>} queue
+ * @returns {{ armed: boolean | null, queue: { state?: string, position?: number } | null }}
+ */
+export function armedState(pr: { number: number; auto_merge?: unknown; }, queue: ReturnType<typeof queueEntries>): { armed: boolean | null; queue: { state?: string; position?: number; } | null; } {
+  const node = queue?.get(pr.number);
+  const view = { merged: false, autoMergeRequest: pr.auto_merge ?? node?.autoMergeRequest ?? null,
+    mergeQueueEntry: node?.mergeQueueEntry ?? null };
+  const armed = armedFromApi(view);
+  return { armed: armed || node ? armed : null, queue: view.mergeQueueEntry };
+}
+
+/**
  * THE TABLE'S `red` AND `absorbed` ARE DECIDED BY `red-pr.ts`, NOT BY `isRed` (#2981, the fourth consumer #2956's scan found). A PR held
  * with `hold:*` is red in `deliberateRefusals` and `gate` BY DESIGN (#2883, #2954), so `isRed` over its check runs read a hold as a
  * breakage and called a held, behind PR "absorbed" -- a state that says its owner is fixing a red nobody is fixing. `brokenChecks` leaves a
@@ -468,6 +456,18 @@ export function brokenCheckNames(labels: { name?: string; }[] | undefined, check
   return brokenChecks({ labels, statusCheckRollup }).map((c) => c.name);
 }
 
+/**
+ * Every check-run on one sha, newest per name. `null` when the lookup fails, never an empty list -- an
+ * unreadable sha and a sha with no checks are different facts and the caller reports them differently.
+ *
+ * @param {string} sha
+ * @returns {{name: string, conclusion: string}[] | null}
+ */
+export function checksOnSha(sha: string): { name: string; conclusion: string; }[] | null {
+  const runs = ask(() => rows().checkRunBriefsOf({ repo: REPO, sha, run: gh }));
+  if (runs === null) return null;
+  return newestPerName([...runs] as Parameters<typeof newestPerName>[0]).map((c) => ({ name: c.name, conclusion: c.conclusion ?? "" }));
+}
 
 /**
  * The last N merged PRs, each head's checks, and WHEN THE OLDEST OF THEM MERGED.
@@ -524,19 +524,6 @@ function defaultGitLog(limit: number) {
 }
 
 /**
- * Every check-run on one sha, newest per name. `null` when the lookup fails, never an empty list -- an
- * unreadable sha and a sha with no checks are different facts and the caller reports them differently.
- *
- * @param {string} sha
- * @returns {{name: string, conclusion: string}[] | null}
- */
-export function checksOnSha(sha: string): { name: string; conclusion: string; }[] | null {
-  const runs = ask(() => rows().checkRunBriefsOf({ repo: REPO, sha, run: gh }));
-  if (runs === null) return null;
-  return newestPerName([...runs] as Parameters<typeof newestPerName>[0]).map((c) => ({ name: c.name, conclusion: c.conclusion ?? "" }));
-}
-
-/**
  * The required status-check contexts on `main`, or `null` if the lookup failed.
  *
  * A check that is NOT in this list blocks nothing, and that is the whole reason a red one is tolerable
@@ -550,6 +537,311 @@ export function requiredContexts() {
   // rulesets, so a private copy of the classic read printed "unknown" here exactly as `requiredCheckNames`
   // failed open there. `branches/main`, never `branches/main/protection`, is still the classic fallback (#2331).
   return readRequiredContexts(gh, REPO).contexts;
+}
+
+/**
+ * The API budget this table is spending, and what is left.
+ *
+ * On 2026-09-09 the GraphQL limit reached 0 of 5000 and every `gh` call in one session failed, with the
+ * cause given as nine sessions polling one account. **Measured from this session at the same moment:
+ * 5000 remaining, 0 used, on every resource — and a reset time forty minutes later than the exhausted
+ * one.** Two reset times are two windows, and a rate-limit window is per TOKEN rather than per account.
+ *
+ * So the interesting number is not only "how much is left" but **whether it falls when this session is
+ * idle** — a shared window does, a private one does not. Printing it every table answers that by
+ * measurement, in an hour, instead of by asking nine sessions what their environment holds.
+ *
+ * `gh api rate_limit` DOES NOT COUNT against the limit, which is the only reason this is free to print.
+ *
+ * `run` is REQUIRED (#1405). It was a plain `execFileSync("gh", ...)` and `render()` called this on every table
+ * it drew, so each of `queue-table.test.ts`'s twelve renders made two live calls -- 24 per local run, spending the
+ * shared pools this line reports. A defaulted `run` would be those two calls again, so none is given; `collect()`
+ * hands in `ghHeaders`, and a test hands in its own.
+ *
+ * @param {{run?: (args: string[]) => string}} [deps] `run` returns a `gh ... -i` call's raw output, and throws with
+ *   the response on `error.stdout` when gh exits non-zero, as `execFileSync` does
+ * @returns {{core: Pool | null, graphql: Pool | null} | null}
+ */
+export function apiBudget({ run }: { run?: RowsRun; } = {}): { core: Pool | null; graphql: Pool | null; } | null {
+  if (typeof run !== "function") {
+    throw new Error("apiBudget: no run given -- it is required, because a defaulted one is two live gh calls "
+      + "(#1405: render() reached them on every run of queue-table.test.ts, 24 calls a run).");
+  }
+  // TWO POOLS, BOTH SHARED, AND ONLY THE HEADERS TELL THE TRUTH.
+  //
+  // `gh api rate_limit` reports zero used, always, for these tokens. Measured 2026-09-09: after five real
+  // calls it still read `core used 0, remaining 5000` on every resource while the same call's headers read
+  // `X-Ratelimit-Used: 2109`. The first version of this function used that endpoint and would have printed
+  // `5000/5000` on every table while the budget ran to zero -- a meter reading full as the tank empties,
+  // the exact failure it was written to catch.
+  //
+  // CORE AND GRAPHQL ARE SEPARATE POOLS WITH SEPARATE RESETS, and both are shared across every session
+  // authenticating as the same user. `gh pr list`, `gh issue list` and `gh pr view` spend GRAPHQL; `gh api`
+  // spends CORE. On 2026-09-09 graphql reached 0 of 5000 while core sat at 2110 -- so a table reading only
+  // one pool reports a healthy budget during an outage of the other. Comparing one pool's reset against the
+  // other's is what produced "our windows are separate", which was wrong: they are separate POOLS, not
+  // separate windows, and the counter is shared within each.
+  //
+  // Each read costs one call of its own kind, which is the cheapest honest price: the headers come back on
+  // a request that has to be made to learn anything at all. The code host's `apiBudgetOf` makes both, through
+  // `run` -- the calls and their parsing are the plugin's now (A11-160, step 9).
+  return rows().apiBudgetOf({ repo: REPO, run });
+}
+
+export function hostState() {
+  const stat = ask(() => execFileSync("vm_stat", [], { encoding: "utf8" }));
+  if (stat === null) return null;
+  const pageSize = Number((/page size of (\d+)/.exec(stat) ?? [])[1] ?? 16384);
+  // LABELLED, never positional: the compressor's label is four words long and a positional read of it
+  // returns the word "by" as a number, which is 0, which reads as good news.
+  const mb = (label: string) => {
+    const m = new RegExp(`${label}:\\s+(\\d+)`).exec(stat);
+    return m ? Math.round((Number(m[1]) * pageSize) / 1048576) : 0;
+  };
+  const count = (label: string) => {
+    const m = new RegExp(`${label}:\\s+(\\d+)`).exec(stat);
+    return m ? Number(m[1]) : 0;
+  };
+  return {
+    compressedMb: mb("Pages occupied by compressor"),
+    inactiveMb: mb("Pages inactive"),
+    freeMb: mb("Pages free"),
+    pageouts: count("Pageouts"),
+    // NO SUBPROCESS FOR THE LOAD. This asked `sysctl`, which lives in /usr/sbin -- not on the PATH a
+    // node script inherits from a shell that exported a minimal one. It returned null for ninety
+    // minutes on a host whose real load was 15.08 against a ceiling of 12, and the table printed
+    // `load ?` beside "the host is fine". `os.loadavg()` is the same number from the same kernel with
+    // nothing between, so there is no failure mode left to swallow.
+    load: loadavg()[0],
+    // UNREADABLE IS NOT ZERO. `pgrep` exits 1 when nothing matches AND when it cannot run, so `?? 0`
+    // folded "I could not ask" into "there are none" -- and none is the reassuring answer. Kept
+    // separate, and `hostContention` below refuses to call a host uncontended on a count it does not
+    // have.
+    gitProcesses: gitProcessCount(),
+    worktrees: ask(() => execFileSync("git", ["worktree", "list"],
+      { encoding: "utf8", env: sandboxGitEnv() }).trim().split("\n").length) ?? 0,
+    topConsumers: topConsumers(),
+  };
+}
+
+/**
+ * The five processes actually using the CPU, because **"contended" without the consumer is a verdict
+ * without a cause** -- and the remedy differs completely depending on the answer. Nine sessions running
+ * `pnpm test` at once is fixed by serialising pushes; Spotlight indexing 107 worktrees is fixed by pruning
+ * and an exclusion file, and serialising pushes would do nothing at all.
+ *
+ * `ps -r`, NOT `top -l 1`. A single `top` sample has no interval to measure a percentage against, so it
+ * reports `0.0` for every process on a host at load 35 -- measured 2026-09-09T11:07Z, five processes all
+ * reading 0.0% while `ps` put `mds_stores` at 52%. That is this file's own defect class arriving through
+ * a sampling window instead of a missing PATH: **an unmeasurable value printed as a small number reads as
+ * good news.** `top -l 2` and discarding the first sample works, and costs a second of wall clock for a
+ * number `ps` already has.
+ *
+ * @returns {{pid: string, cpu: number, command: string}[] | null}
+ */
+export function topConsumers(): { pid: string; cpu: number; command: string; }[] | null {
+  const out = ask(() => execFileSync("ps", ["-Ao", "pid,pcpu,comm", "-r"], { encoding: "utf8" }));
+  if (out === null) return null;
+  return out.split("\n").slice(1, CONSUMERS_SHOWN + 1).flatMap((line) => {
+    const m = /^\s*(\d+)\s+([\d.]+)\s+(.+)$/.exec(line);
+    // The command is a full path; the basename is what a reader recognises, and `mds_stores` says more
+    // than the 96 characters of framework path in front of it.
+    return m ? [{ pid: m[1], cpu: Number(m[2]), command: m[3].split("/").pop() ?? m[3] }] : [];
+  });
+}
+
+/**
+ * THE HOST ITSELF, because on 2026-09-09 it was the bottleneck and nothing said so.
+ *
+ * At 08:57Z this machine had four PRs reading as "not carried by their owners" for twenty minutes. Every
+ * one of those carries is a `git merge` plus a pre-push gate running lint and typecheck, and there were
+ * 58 concurrent git processes on one repository and 164 worktrees for Spotlight to index. The table named
+ * four idle owners and the truth was one contended machine -- **attributing a machine fault to people,
+ * which is the worst thing a status table can do.**
+ *
+ * WHICH NUMBER, AND THIS TOOK TWO WRONG ANSWERS TO SETTLE.
+ *
+ * NOT `free`. macOS keeps it small by design and inactive pages are reclaimable, so a low free figure is
+ * the normal state of a working machine. The first version of this section keyed its threshold on free --
+ * quoting CLAUDE.md's warning not to trust it, in the same comment.
+ *
+ * AND `Pages occupied by compressor` IS FOUR WORDS BEFORE ITS NUMBER. An awk taking `$3` gets the word
+ * "by" and prints 0, which reads as "no memory pressure at all" on a host holding 12 GB compressed. Two
+ * sessions measured this host minutes apart and got 0 MB and 12,344 MB; the difference was the field
+ * index. **A parse error in a metric is indistinguishable from good news** -- so this counts pages by a
+ * labelled regex and multiplies by the page size `vm_stat` itself reports, never by a hard-coded 4096 or
+ * a positional field.
+ *
+ * THE THRESHOLD KEYS ON LOAD AND THE GIT COUNT, not on memory. Both are unambiguous, neither needs a
+ * baseline, and they are what actually made the carries slow: git contention on one repository, and a
+ * load average of 15 on 14 cores. The compressor is REPORTED beside them because 12 GB of it is a real
+ * finding, and it becomes a threshold only once its delta has a baseline -- CLAUDE.md's own rule that
+ * paging must be read as a delta, since the counters are since-boot and 6.6 GB left from an incident
+ * hours ago is indistinguishable from a host swapping right now.
+ * @returns {HostState | null}
+ */
+/**
+ * Concurrent `git` processes, or null when `pgrep` could not be ASKED -- and the two are told apart by
+ * pgrep's own exit status rather than by a second probe.
+ *
+ * `pgrep` exits 1 for "no process matched" and 2+ (or ENOENT) for "I could not look", so a plain
+ * try/catch folds a real count of none into a failure, and `?? 0` folds a failure into a count of none.
+ * The first draft of this asked a control question instead -- `pgrep -x <a name nothing has>` -- which
+ * has the identical exit status as the real query and so answered nothing at all. **A control that
+ * shares the failure mode of the thing it controls for is not a control**, which is the same shape as a
+ * verification sharing a failure mode with its action (#645).
+ *
+ * @returns {number | null}
+ */
+function gitProcessCount(): number | null {
+  try {
+    return execFileSync("pgrep", ["-x", "git"], { encoding: "utf8" })
+      .trim().split("\n").filter(Boolean).length;
+  } catch (err) {
+    // Exit 1 is pgrep's documented "nothing matched" -- a real measurement of zero.
+    return (err as {status?: number}).status === 1 ? 0 : null;
+  }
+}
+
+/**
+ * FETCH FIRST, or every count is `?`. Found by running it: the checkout this command happens to be in has
+ * no objects for a sha pushed one minute ago, so `git rev-list --count <head>..<base>` exits 128 with
+ * `Invalid revision range` and every row reports unknown. The API knows what the shas ARE; only the local
+ * repository can say how far apart they are, and it can only do that for objects it holds.
+ *
+ * It is the local repository as a source bounded to a window nobody chose -- the same shape as reading a
+ * journal with no bound, or a check-run rollup that unions superseded runs. Ask the source, and first
+ * make sure it has been told.
+ *
+ * @param {(args: string[]) => {status: number, stdout: string}} runGit
+ * @returns {boolean} whether the fetch succeeded; a failed fetch is reported, never silently tolerated
+ */
+export function fetchRefs(runGit: (args: string[]) => { status: number; stdout: string; }): boolean {
+  return runGit(["fetch", "--quiet", "origin", "+refs/heads/*:refs/remotes/origin/*"]).status === 0;
+}
+
+/**
+ * PURE. Section 4's tally: which check names were non-success on these merged PRs' heads.
+ *
+ * Counted BY NAME rather than by PR, because the question is "which check is red on the list" -- one
+ * check red on ten PRs and ten checks red on one PR are different faults and must not print the same.
+ *
+ * A commit's `number` is NULL when nothing merged it -- a direct push to main is a real thing and its red
+ * check is exactly the kind this section exists to surface, so it is carried rather than dropped.
+ *
+ * @param {{number: number | null, sha?: string, checks: {name: string, conclusion: string}[] | null}[]} merged
+ * @returns {{byName: Map<string, (number | null)[]>, unreadable: (number | null)[]}}
+ */
+export function nonSuccessByName(merged: { number: number | null; sha?: string; checks: { name: string; conclusion: string; }[] | null; }[]): { byName: Map<string, (number | null)[]>; unreadable: (number | null)[]; } {
+  const byName = new Map();
+  const unreadable = [];
+  for (const pr of merged) {
+    if (pr.checks === null) { unreadable.push(pr.number); continue; }
+    for (const check of pr.checks) {
+      if (!isRed(check)) continue;  // NOT_RED above states why.
+      if (!byName.has(check.name)) byName.set(check.name, []);
+      byName.get(check.name).push(pr.number);
+    }
+  }
+  return { byName, unreadable };
+}
+
+/**
+ * SECTION 4's decider only (merged commits on `main`, which carry no `hold:` label). Section 2's open-PR `red` is `brokenCheckNames` since
+ * #2981: a hold turns two jobs red on purpose, and this predicate cannot say so.
+ * @param {{conclusion?: string | null}} check
+ */
+export function isRed(check: { conclusion?: string | null; }) {
+  return !NOT_RED.includes((check.conclusion ?? "").toUpperCase());
+}
+
+/** @param {{trunk: any, prs: any[] | null, merged: any[] | null, now: Date, fetched?: boolean,
+ *   required?: string[] | null, host?: ReturnType<typeof hostState> | null,
+ *   branchCensus?: { branches: string[], remoteCount: number } | null,
+ *   budget?: ReturnType<typeof apiBudget>, spent?: number}} data */
+export function render({ trunk, prs, merged, now, fetched = true, required = null, host = null,
+  branchCensus = null, budget = null, spent = 0 }: {
+        trunk: any; prs: any[] | null; merged: any[] | null; now: Date; fetched?: boolean;
+        required?: string[] | null; host?: ReturnType<typeof hostState> | null;
+        branchCensus?: { branches: string[]; remoteCount: number; } | null;
+        budget?: ReturnType<typeof apiBudget>; spent?: number;
+    }) {
+  const sections = [
+    { heading: "1. TRUNK", body: renderTrunk(trunk) },
+    { heading: "2. OPEN PRs  (behind is COUNTED, never read off mergeStateStatus)", body: renderOpenPRs(prs) },
+    {
+      heading: `3. STALLED OR ABSORBED  (behind and untouched for ${STALL_MINUTES}+ minutes, OR behind`
+        + " and red -- the train carries only green PRs, so a red one can never catch up however hard its"
+        + " owner pushes, #600)",
+      body: { lines: renderStalled(prs ?? []), incomplete: false },
+    },
+    {
+      heading: [`4. NON-SUCCESS CHECKS ON THE LAST ${MERGED_HEADS_EXAMINED} COMMITS ON MAIN, BY NAME`,
+        "   (the view the chairman reads. A check red here blocks nothing and is therefore the red people",
+        "    stop reading -- which is exactly how one sat on seven merged PRs for ninety minutes.)"].join("\n"),
+      body: renderMergedChecks(merged, required),
+    },
+    {
+      heading: "5. THIS HOST  (it was the bottleneck on 2026-09-09 and nothing said so)",
+      body: withBudget(renderHost(host), budget, spent),
+    },
+    {
+      heading: "6. BRANCH PREFIXES  (#790 -- a REAL branch can exist with no owner prefix at all, and only "
+        + "naming it, never assuming one, tells it apart from a normal role branch. `origin/HEAD`, a "
+        + "symbolic ref rather than a branch, is excluded by `%(symref)`, not by name -- its short form "
+        + "collapses to the bare string `origin`, which would otherwise read exactly like the anomaly "
+        + "this section exists to catch)",
+      body: renderBranchPrefixes(branchCensus),
+    },
+  ];
+  // EVERY SECTION IS PRINTED, including the empty ones. A section that vanishes when it has nothing to
+  // say is indistinguishable from one that was dropped, and this table exists because a missing thing was
+  // invisible.
+  const header = [`QUEUE TABLE  ${now.toISOString()}`];
+  if (!fetched) header.push("   ! git fetch FAILED -- every 'behind' below is unknown, not zero");
+  const text = [...header, "",
+    ...sections.flatMap((s) => [s.heading, ...s.body.lines, ""])].join("\n").trimEnd();
+  const incomplete = !fetched || sections.some((s) => s.body.incomplete);
+  return { text, code: incomplete ? EXIT.INCOMPLETE : EXIT.EXAMINED };
+}
+
+/**
+ * @param {{ branches: string[], remoteCount: number } | null} census
+ * @returns {{ lines: string[], incomplete: boolean }}
+ */
+export function renderBranchPrefixes(census: { branches: string[]; remoteCount: number; } | null): { lines: string[]; incomplete: boolean; } {
+  // NOT `incomplete: true` -- unlike a section this table's own job is to examine every run (trunk, open
+  // PRs), a branch has no owner to page over a red result, so a read that failed once is worth a line,
+  // never worth failing the whole table's exit code over. `withBudget`'s own comment states the identical
+  // trade for section 5's API-cost footer.
+  if (!census) return { lines: ["   ? could not census remote branches"], incomplete: false };
+  const { total, noPrefix } = branchPrefixCensus(census.branches);
+  if (noPrefix.length === 0) {
+    return {
+      lines: [`   OK  ${total} of ${census.remoteCount} remote branch(es) checked (symbolic refs `
+        + "excluded), every one but `main` carries an owner prefix"],
+      incomplete: false,
+    };
+  }
+  return {
+    lines: noPrefix.map((name) => `   NO PREFIX  ${name} -- not attributable to any session by name`),
+    incomplete: false,
+  };
+}
+
+/**
+ * PURE. #790: which of these branch names carry NO owner prefix at all -- the presence/absence question,
+ * never which prefix is the "right" one (that is a judgement this row deliberately does not make; see its
+ * own "What this row is NOT"). `main` is the one name this project's own convention allows without one --
+ * it is the trunk, not an unattributed stray -- so it is the sole accepted exception rather than a second
+ * unnamed rule living beside the real one.
+ *
+ * @param {string[]} branchNames
+ * @returns {{ total: number, noPrefix: string[] }}
+ */
+export function branchPrefixCensus(branchNames: string[]): { total: number; noPrefix: string[]; } {
+  const noPrefix = branchNames.filter((name) => name !== "main" && !name.includes("/"));
+  return { total: branchNames.length, noPrefix };
 }
 
 /**
@@ -617,15 +909,6 @@ export function renderStalled(prs: any[]): string[] {
 }
 
 /**
- * The window these merged PRs span: the oldest merge time among them.
- * @param {{mergedAt?: string | null}[]} merged
- */
-export function windowOf(merged: { mergedAt?: string | null; }[]) {
-  const stamps = merged.map((pr) => pr.mergedAt).filter((t: any) => typeof t === "string");
-  return stamps.length === 0 ? null : stamps.sort()[0];
-}
-
-/**
  * @param {any[] | null} merged @param {string[] | null} required
  * @returns {{lines: string[], incomplete: boolean}}
  */
@@ -654,119 +937,136 @@ export function renderMergedChecks(merged: any[] | null, required: string[] | nu
 }
 
 /**
- * `load` and `gitProcesses` are declared NULLABLE even though `os.loadavg()` cannot fail today. The type is what stops the next reader writing `host.load > LOAD_CEILING` and getting `false` from a missing reading -- the exact expression this commit removes. A type that forbids the absent case is how the absent case stops being handled.
+ * The window these merged PRs span: the oldest merge time among them.
+ * @param {{mergedAt?: string | null}[]} merged
  */
-export type HostState = {compressedMb: number, inactiveMb: number, freeMb: number, pageouts: number, load: number | null, gitProcesses: number | null, worktrees: number, topConsumers?: {pid: string, cpu: number, command: string}[] | null};
-/**
- * THE HOST ITSELF, because on 2026-09-09 it was the bottleneck and nothing said so.
- *
- * At 08:57Z this machine had four PRs reading as "not carried by their owners" for twenty minutes. Every
- * one of those carries is a `git merge` plus a pre-push gate running lint and typecheck, and there were
- * 58 concurrent git processes on one repository and 164 worktrees for Spotlight to index. The table named
- * four idle owners and the truth was one contended machine -- **attributing a machine fault to people,
- * which is the worst thing a status table can do.**
- *
- * WHICH NUMBER, AND THIS TOOK TWO WRONG ANSWERS TO SETTLE.
- *
- * NOT `free`. macOS keeps it small by design and inactive pages are reclaimable, so a low free figure is
- * the normal state of a working machine. The first version of this section keyed its threshold on free --
- * quoting CLAUDE.md's warning not to trust it, in the same comment.
- *
- * AND `Pages occupied by compressor` IS FOUR WORDS BEFORE ITS NUMBER. An awk taking `$3` gets the word
- * "by" and prints 0, which reads as "no memory pressure at all" on a host holding 12 GB compressed. Two
- * sessions measured this host minutes apart and got 0 MB and 12,344 MB; the difference was the field
- * index. **A parse error in a metric is indistinguishable from good news** -- so this counts pages by a
- * labelled regex and multiplies by the page size `vm_stat` itself reports, never by a hard-coded 4096 or
- * a positional field.
- *
- * THE THRESHOLD KEYS ON LOAD AND THE GIT COUNT, not on memory. Both are unambiguous, neither needs a
- * baseline, and they are what actually made the carries slow: git contention on one repository, and a
- * load average of 15 on 14 cores. The compressor is REPORTED beside them because 12 GB of it is a real
- * finding, and it becomes a threshold only once its delta has a baseline -- CLAUDE.md's own rule that
- * paging must be read as a delta, since the counters are since-boot and 6.6 GB left from an incident
- * hours ago is indistinguishable from a host swapping right now.
- * @returns {HostState | null}
- */
-/**
- * Concurrent `git` processes, or null when `pgrep` could not be ASKED -- and the two are told apart by
- * pgrep's own exit status rather than by a second probe.
- *
- * `pgrep` exits 1 for "no process matched" and 2+ (or ENOENT) for "I could not look", so a plain
- * try/catch folds a real count of none into a failure, and `?? 0` folds a failure into a count of none.
- * The first draft of this asked a control question instead -- `pgrep -x <a name nothing has>` -- which
- * has the identical exit status as the real query and so answered nothing at all. **A control that
- * shares the failure mode of the thing it controls for is not a control**, which is the same shape as a
- * verification sharing a failure mode with its action (#645).
- *
- * @returns {number | null}
- */
-function gitProcessCount(): number | null {
-  try {
-    return execFileSync("pgrep", ["-x", "git"], { encoding: "utf8" })
-      .trim().split("\n").filter(Boolean).length;
-  } catch (err) {
-    // Exit 1 is pgrep's documented "nothing matched" -- a real measurement of zero.
-    return (err as {status?: number}).status === 1 ? 0 : null;
-  }
+export function windowOf(merged: { mergedAt?: string | null; }[]) {
+  const stamps = merged.map((pr) => pr.mergedAt).filter((t: any) => typeof t === "string");
+  return stamps.length === 0 ? null : stamps.sort()[0];
 }
 
 /**
- * The API budget this table is spending, and what is left.
- *
- * On 2026-09-09 the GraphQL limit reached 0 of 5000 and every `gh` call in one session failed, with the
- * cause given as nine sessions polling one account. **Measured from this session at the same moment:
- * 5000 remaining, 0 used, on every resource — and a reset time forty minutes later than the exhausted
- * one.** Two reset times are two windows, and a rate-limit window is per TOKEN rather than per account.
- *
- * So the interesting number is not only "how much is left" but **whether it falls when this session is
- * idle** — a shared window does, a private one does not. Printing it every table answers that by
- * measurement, in an hour, instead of by asking nine sessions what their environment holds.
- *
- * `gh api rate_limit` DOES NOT COUNT against the limit, which is the only reason this is free to print.
- *
- * `run` is REQUIRED (#1405). It was a plain `execFileSync("gh", ...)` and `render()` called this on every table
- * it drew, so each of `queue-table.test.ts`'s twelve renders made two live calls -- 24 per local run, spending the
- * shared pools this line reports. A defaulted `run` would be those two calls again, so none is given; `collect()`
- * hands in `ghHeaders`, and a test hands in its own.
- *
- * @param {{run?: (args: string[]) => string}} [deps] `run` returns a `gh ... -i` call's raw output, and throws with
- *   the response on `error.stdout` when gh exits non-zero, as `execFileSync` does
- * @returns {{core: Pool | null, graphql: Pool | null} | null}
+ * @param {HostState | null} host
+ * @param {number | null} previousPageouts a prior table's reading, so paging reads as a DELTA
+ * @returns {{lines: string[], incomplete: boolean}}
  */
-export function apiBudget({ run }: { run?: RowsRun; } = {}): { core: Pool | null; graphql: Pool | null; } | null {
-  if (typeof run !== "function") {
-    throw new Error("apiBudget: no run given -- it is required, because a defaulted one is two live gh calls "
-      + "(#1405: render() reached them on every run of queue-table.test.ts, 24 calls a run).");
+export function renderHost(host: HostState | null, previousPageouts: number | null = null): { lines: string[]; incomplete: boolean; } {
+  if (!host) return { lines: ["   ? could not read the host"], incomplete: true };
+  const delta = previousPageouts === null
+    ? "(no baseline yet)"
+    : `+${host.pageouts - previousPageouts} since the last table`;
+  const lines = [
+    `   compressed ${host.compressedMb} MB   inactive ${host.inactiveMb} MB   free ${host.freeMb} MB`,
+    `   pageouts ${delta}   load ${host.load === null ? "?" : host.load.toFixed(2)}   `
+      + `git ${host.gitProcesses ?? "?"}   `
+      + `worktrees ${host.worktrees}`,
+  ];
+  const consumers = host.topConsumers ?? null;
+  if (consumers === null) {
+    lines.push("   ? could not read the CPU consumers -- contention below is a verdict without a cause");
+  } else if (consumers.length > 0) {
+    lines.push("   using the CPU: "
+      + consumers.map((c) => `${c.command} ${c.cpu.toFixed(0)}%`).join("   "));
   }
-  // TWO POOLS, BOTH SHARED, AND ONLY THE HEADERS TELL THE TRUTH.
-  //
-  // `gh api rate_limit` reports zero used, always, for these tokens. Measured 2026-09-09: after five real
-  // calls it still read `core used 0, remaining 5000` on every resource while the same call's headers read
-  // `X-Ratelimit-Used: 2109`. The first version of this function used that endpoint and would have printed
-  // `5000/5000` on every table while the budget ran to zero -- a meter reading full as the tank empties,
-  // the exact failure it was written to catch.
-  //
-  // CORE AND GRAPHQL ARE SEPARATE POOLS WITH SEPARATE RESETS, and both are shared across every session
-  // authenticating as the same user. `gh pr list`, `gh issue list` and `gh pr view` spend GRAPHQL; `gh api`
-  // spends CORE. On 2026-09-09 graphql reached 0 of 5000 while core sat at 2110 -- so a table reading only
-  // one pool reports a healthy budget during an outage of the other. Comparing one pool's reset against the
-  // other's is what produced "our windows are separate", which was wrong: they are separate POOLS, not
-  // separate windows, and the counter is shared within each.
-  //
-  // Each read costs one call of its own kind, which is the cheapest honest price: the headers come back on
-  // a request that has to be made to learn anything at all. The code host's `apiBudgetOf` makes both, through
-  // `run` -- the calls and their parsing are the plugin's now (A11-160, step 9).
-  return rows().apiBudgetOf({ repo: REPO, run });
+  const { contended, unknown } = hostContention(host);
+  if (unknown.length > 0) {
+    lines.push(`   ^ COULD NOT READ: ${unknown.join(", ")} -- not a reading of zero, and not a`,
+      "     verdict that the host is fine. Every threshold below is answered on what was read.");
+  }
+  if (contended) {
+    lines.push("   ^ THE HOST IS CONTENDED. A carry is a merge plus a pre-push gate running lint and",
+      "     typecheck; at this load those are minutes rather than seconds. A PR that is not carried",
+      "     right now is a busy machine, NOT an idle owner -- do not name people for it.");
+    lines.push(...reliefFor(consumers));
+  }
+  return { lines, incomplete: false };
 }
 
 /**
- * The live `run` that `collect()` hands `apiBudget`. Not counted in `ghCalls`, as it never was: the table's own
- * cost is what it spent learning the queue, and reading the meter is reported beside it, not inside it.
+ * Whether the host is contended, and -- the part a boolean alone destroys -- WHICH readings are missing.
  *
- * @param {string[]} args
- * @returns {string}
+ * THE ABSENCE OF A MEASUREMENT IS NOT THE MEASUREMENT ZERO. This was `(host.load ?? 0) > LOAD_CEILING`,
+ * which answers "is the load above 12" with "no" when the load could not be read at all -- and `no`
+ * here means "the host is fine", printed under a heading that exists because this host was the
+ * bottleneck and nothing said so. A metric that fails into the reassuring answer is worse than no
+ * metric, because it is believed.
+ *
+ * @param {{load: number | null, gitProcesses: number | null}} host
+ * @returns {{contended: boolean, unknown: string[]}}
  */
-export const ghHeaders: RowsRun = (args) => rows().runnerWith({ echo: false })(args);
+export function hostContention(host: { load: number | null; gitProcesses: number | null; }): { contended: boolean; unknown: string[]; } {
+  const unknown = [];
+  if (host.load === null || Number.isNaN(host.load)) unknown.push("load");
+  if (host.gitProcesses === null) unknown.push("git process count");
+  const contended = (host.load !== null && !Number.isNaN(host.load) && host.load > LOAD_CEILING)
+    || (host.gitProcesses !== null && host.gitProcesses > GIT_PROCESS_CEILING);
+  return { contended, unknown };
+}
+
+/**
+ * WHAT TO ACTUALLY DO, derived from WHO IS USING THE CPU -- because the remedies are disjoint and
+ * picking the wrong one costs the whole cycle. Nine sessions running `pnpm test` at once is fixed by
+ * serialising pushes. `mds_stores` indexing 106 worktrees is fixed by pruning, and serialising pushes
+ * would do nothing whatever. A virtual machine somebody else started is not ours to fix at all.
+ *
+ * Measured 2026-09-09T11:30Z, which is why this stopped being one fixed paragraph: the table said
+ * "stop running `pnpm test` locally" while the top five were Docker's VM at 134%, Spotlight at 61%,
+ * WindowServer at 51% and Zoom at 39% -- **not one of them ours**. Advice that names the wrong cause is
+ * worse than none, because sessions act on it and the load does not move.
+ *
+ * @param {{command: string, cpu: number}[] | null} consumers
+ * @returns {string[]}
+ */
+export function reliefFor(consumers: { command: string; cpu: number; }[] | null): string[] {
+  if (consumers === null) return ["     No CPU reading, so no cause -- do not guess at a remedy."];
+  const ours = consumers.filter((c) => OURS.test(c.command));
+  const person = consumers.filter((c) => A_PERSON_IS_USING_THIS_MACHINE.test(c.command));
+  const spotlight = consumers.filter((c) => c.command.startsWith("mds"));
+  const lines = [];
+  if (person.length > 0) {
+    lines.push(`     THROTTLED -- SOMEBODY IS USING THIS MACHINE (${person.map((c) => c.command).join(", ")}).`,
+      "     Our load is competing with their session, not just with itself: carries serialise,",
+      "     one push at a time across all sessions, no parallel suites from any session, sweeps",
+      "     paused -- until this line is gone. The word is here so a reader can SEE the state.");
+  }
+  if (spotlight.length > 0) {
+    // THE MARKER DOES NOT WORK, MEASURED. This line used to recommend `.metadata_never_index` in a
+    // worktree root. Placed on all 68 worktrees at 12:47Z and verified present; `mds_stores` read 54.8%
+    // at 12:45Z and 80% at 12:52Z. On current macOS it is honoured at a VOLUME ROOT only, and
+    // per-directory exclusion is the Spotlight Privacy list -- a machine-owner action. #734 corrected
+    // that claim in `.gitignore` and `scripts/spotlight-exclude.mjs` and MISSED THIS COPY AND
+    // `docs/pipeline.md`'s, which are the two a reader actually reaches. Four copies of one fact.
+    lines.push("     Spotlight is indexing the worktrees. Prune every one whose PR has merged. The",
+      "     `.metadata_never_index` marker does NOT help -- measured, no effect; it is honoured at a",
+      "     volume root only, and per-directory exclusion is the Privacy list, a machine-owner action.");
+  }
+  if (ours.length > 0) {
+    lines.push(`     Ours, and stoppable now: ${ours.map((c) => `${c.command} ${c.cpu.toFixed(0)}%`)
+      .join(", ")}. A full local suite belongs in CI -- the pre-push gate is enough.`);
+  } else {
+    lines.push("     NONE of the top five is ours. Serialising our own work will not move this load;",
+      "     the cost is being paid by something we do not control, so wait rather than throttle harder.");
+  }
+  return lines;
+}
+
+/**
+ * Section 5's own lines plus the API budget, appended LAST so it reads as a footer on the host section
+ * rather than as another host metric -- it is a fact about this table's cost, not about the machine.
+ *
+ * Its `incomplete` is section 5's unchanged: a budget we could not read is reported in the line itself
+ * and does not make the host section incomplete, because the host was read fine.
+ *
+ * The budget is HANDED in, never read here (#1405): `collect()` reads it, so drawing a table calls no `gh`.
+ *
+ * @param {{lines: string[], incomplete: boolean}} host
+ * @param {ReturnType<typeof apiBudget>} budget
+ * @param {number} spent
+ * @returns {{lines: string[], incomplete: boolean}}
+ */
+function withBudget(host: { lines: string[]; incomplete: boolean; }, budget: ReturnType<typeof apiBudget>, spent: number): { lines: string[]; incomplete: boolean; } {
+  return { lines: [...host.lines, renderBudget(budget, spent)], incomplete: host.incomplete };
+}
 
 /**
  * How the budget line reads. A remaining count with no window is not a measurement -- 4000 left with
@@ -817,306 +1117,6 @@ export function renderBudget(budget: { core: Pool | null; graphql: Pool | null; 
     }
   }
   return lines.join("\n");
-}
-
-export function hostState() {
-  const stat = ask(() => execFileSync("vm_stat", [], { encoding: "utf8" }));
-  if (stat === null) return null;
-  const pageSize = Number((/page size of (\d+)/.exec(stat) ?? [])[1] ?? 16384);
-  // LABELLED, never positional: the compressor's label is four words long and a positional read of it
-  // returns the word "by" as a number, which is 0, which reads as good news.
-  const mb = (label: string) => {
-    const m = new RegExp(`${label}:\\s+(\\d+)`).exec(stat);
-    return m ? Math.round((Number(m[1]) * pageSize) / 1048576) : 0;
-  };
-  const count = (label: string) => {
-    const m = new RegExp(`${label}:\\s+(\\d+)`).exec(stat);
-    return m ? Number(m[1]) : 0;
-  };
-  return {
-    compressedMb: mb("Pages occupied by compressor"),
-    inactiveMb: mb("Pages inactive"),
-    freeMb: mb("Pages free"),
-    pageouts: count("Pageouts"),
-    // NO SUBPROCESS FOR THE LOAD. This asked `sysctl`, which lives in /usr/sbin -- not on the PATH a
-    // node script inherits from a shell that exported a minimal one. It returned null for ninety
-    // minutes on a host whose real load was 15.08 against a ceiling of 12, and the table printed
-    // `load ?` beside "the host is fine". `os.loadavg()` is the same number from the same kernel with
-    // nothing between, so there is no failure mode left to swallow.
-    load: loadavg()[0],
-    // UNREADABLE IS NOT ZERO. `pgrep` exits 1 when nothing matches AND when it cannot run, so `?? 0`
-    // folded "I could not ask" into "there are none" -- and none is the reassuring answer. Kept
-    // separate, and `hostContention` below refuses to call a host uncontended on a count it does not
-    // have.
-    gitProcesses: gitProcessCount(),
-    worktrees: ask(() => execFileSync("git", ["worktree", "list"],
-      { encoding: "utf8", env: sandboxGitEnv() }).trim().split("\n").length) ?? 0,
-    topConsumers: topConsumers(),
-  };
-}
-
-/** How many processes to name. Enough to see a pattern, few enough to read in a table. */
-const CONSUMERS_SHOWN = 5;
-
-/**
- * The five processes actually using the CPU, because **"contended" without the consumer is a verdict
- * without a cause** -- and the remedy differs completely depending on the answer. Nine sessions running
- * `pnpm test` at once is fixed by serialising pushes; Spotlight indexing 107 worktrees is fixed by pruning
- * and an exclusion file, and serialising pushes would do nothing at all.
- *
- * `ps -r`, NOT `top -l 1`. A single `top` sample has no interval to measure a percentage against, so it
- * reports `0.0` for every process on a host at load 35 -- measured 2026-09-09T11:07Z, five processes all
- * reading 0.0% while `ps` put `mds_stores` at 52%. That is this file's own defect class arriving through
- * a sampling window instead of a missing PATH: **an unmeasurable value printed as a small number reads as
- * good news.** `top -l 2` and discarding the first sample works, and costs a second of wall clock for a
- * number `ps` already has.
- *
- * @returns {{pid: string, cpu: number, command: string}[] | null}
- */
-export function topConsumers(): { pid: string; cpu: number; command: string; }[] | null {
-  const out = ask(() => execFileSync("ps", ["-Ao", "pid,pcpu,comm", "-r"], { encoding: "utf8" }));
-  if (out === null) return null;
-  return out.split("\n").slice(1, CONSUMERS_SHOWN + 1).flatMap((line) => {
-    const m = /^\s*(\d+)\s+([\d.]+)\s+(.+)$/.exec(line);
-    // The command is a full path; the basename is what a reader recognises, and `mds_stores` says more
-    // than the 96 characters of framework path in front of it.
-    return m ? [{ pid: m[1], cpu: Number(m[2]), command: m[3].split("/").pop() ?? m[3] }] : [];
-  });
-}
-
-/** Concurrent git processes above which a carry is contending rather than working. */
-export const GIT_PROCESS_CEILING = 10;
-
-/** Load average above which the gate is slow because the host is, not because anything is wrong. */
-export const LOAD_CEILING = 12;
-
-/** Processes that are this org's own work, so the relief advice can tell ours from everyone else's. */
-const OURS = /^(node|npm|git|tsc|tsx|esbuild|Claude|claude)/;
-
-/** A user application whose presence means a person is USING this machine, not just sharing it. */
-const A_PERSON_IS_USING_THIS_MACHINE = /^(zoom\.us|Google Chrome|Safari|Firefox|Slack|Teams|obs|QuickTime)/i;
-
-/**
- * WHAT TO ACTUALLY DO, derived from WHO IS USING THE CPU -- because the remedies are disjoint and
- * picking the wrong one costs the whole cycle. Nine sessions running `pnpm test` at once is fixed by
- * serialising pushes. `mds_stores` indexing 106 worktrees is fixed by pruning, and serialising pushes
- * would do nothing whatever. A virtual machine somebody else started is not ours to fix at all.
- *
- * Measured 2026-09-09T11:30Z, which is why this stopped being one fixed paragraph: the table said
- * "stop running `pnpm test` locally" while the top five were Docker's VM at 134%, Spotlight at 61%,
- * WindowServer at 51% and Zoom at 39% -- **not one of them ours**. Advice that names the wrong cause is
- * worse than none, because sessions act on it and the load does not move.
- *
- * @param {{command: string, cpu: number}[] | null} consumers
- * @returns {string[]}
- */
-export function reliefFor(consumers: { command: string; cpu: number; }[] | null): string[] {
-  if (consumers === null) return ["     No CPU reading, so no cause -- do not guess at a remedy."];
-  const ours = consumers.filter((c) => OURS.test(c.command));
-  const person = consumers.filter((c) => A_PERSON_IS_USING_THIS_MACHINE.test(c.command));
-  const spotlight = consumers.filter((c) => c.command.startsWith("mds"));
-  const lines = [];
-  if (person.length > 0) {
-    lines.push(`     THROTTLED -- SOMEBODY IS USING THIS MACHINE (${person.map((c) => c.command).join(", ")}).`,
-      "     Our load is competing with their session, not just with itself: carries serialise,",
-      "     one push at a time across all sessions, no parallel suites from any session, sweeps",
-      "     paused -- until this line is gone. The word is here so a reader can SEE the state.");
-  }
-  if (spotlight.length > 0) {
-    // THE MARKER DOES NOT WORK, MEASURED. This line used to recommend `.metadata_never_index` in a
-    // worktree root. Placed on all 68 worktrees at 12:47Z and verified present; `mds_stores` read 54.8%
-    // at 12:45Z and 80% at 12:52Z. On current macOS it is honoured at a VOLUME ROOT only, and
-    // per-directory exclusion is the Spotlight Privacy list -- a machine-owner action. #734 corrected
-    // that claim in `.gitignore` and `scripts/spotlight-exclude.mjs` and MISSED THIS COPY AND
-    // `docs/pipeline.md`'s, which are the two a reader actually reaches. Four copies of one fact.
-    lines.push("     Spotlight is indexing the worktrees. Prune every one whose PR has merged. The",
-      "     `.metadata_never_index` marker does NOT help -- measured, no effect; it is honoured at a",
-      "     volume root only, and per-directory exclusion is the Privacy list, a machine-owner action.");
-  }
-  if (ours.length > 0) {
-    lines.push(`     Ours, and stoppable now: ${ours.map((c) => `${c.command} ${c.cpu.toFixed(0)}%`)
-      .join(", ")}. A full local suite belongs in CI -- the pre-push gate is enough.`);
-  } else {
-    lines.push("     NONE of the top five is ours. Serialising our own work will not move this load;",
-      "     the cost is being paid by something we do not control, so wait rather than throttle harder.");
-  }
-  return lines;
-}
-
-/**
- * Whether the host is contended, and -- the part a boolean alone destroys -- WHICH readings are missing.
- *
- * THE ABSENCE OF A MEASUREMENT IS NOT THE MEASUREMENT ZERO. This was `(host.load ?? 0) > LOAD_CEILING`,
- * which answers "is the load above 12" with "no" when the load could not be read at all -- and `no`
- * here means "the host is fine", printed under a heading that exists because this host was the
- * bottleneck and nothing said so. A metric that fails into the reassuring answer is worse than no
- * metric, because it is believed.
- *
- * @param {{load: number | null, gitProcesses: number | null}} host
- * @returns {{contended: boolean, unknown: string[]}}
- */
-export function hostContention(host: { load: number | null; gitProcesses: number | null; }): { contended: boolean; unknown: string[]; } {
-  const unknown = [];
-  if (host.load === null || Number.isNaN(host.load)) unknown.push("load");
-  if (host.gitProcesses === null) unknown.push("git process count");
-  const contended = (host.load !== null && !Number.isNaN(host.load) && host.load > LOAD_CEILING)
-    || (host.gitProcesses !== null && host.gitProcesses > GIT_PROCESS_CEILING);
-  return { contended, unknown };
-}
-
-/**
- * @param {HostState | null} host
- * @param {number | null} previousPageouts a prior table's reading, so paging reads as a DELTA
- * @returns {{lines: string[], incomplete: boolean}}
- */
-export function renderHost(host: HostState | null, previousPageouts: number | null = null): { lines: string[]; incomplete: boolean; } {
-  if (!host) return { lines: ["   ? could not read the host"], incomplete: true };
-  const delta = previousPageouts === null
-    ? "(no baseline yet)"
-    : `+${host.pageouts - previousPageouts} since the last table`;
-  const lines = [
-    `   compressed ${host.compressedMb} MB   inactive ${host.inactiveMb} MB   free ${host.freeMb} MB`,
-    `   pageouts ${delta}   load ${host.load === null ? "?" : host.load.toFixed(2)}   `
-      + `git ${host.gitProcesses ?? "?"}   `
-      + `worktrees ${host.worktrees}`,
-  ];
-  const consumers = host.topConsumers ?? null;
-  if (consumers === null) {
-    lines.push("   ? could not read the CPU consumers -- contention below is a verdict without a cause");
-  } else if (consumers.length > 0) {
-    lines.push("   using the CPU: "
-      + consumers.map((c) => `${c.command} ${c.cpu.toFixed(0)}%`).join("   "));
-  }
-  const { contended, unknown } = hostContention(host);
-  if (unknown.length > 0) {
-    lines.push(`   ^ COULD NOT READ: ${unknown.join(", ")} -- not a reading of zero, and not a`,
-      "     verdict that the host is fine. Every threshold below is answered on what was read.");
-  }
-  if (contended) {
-    lines.push("   ^ THE HOST IS CONTENDED. A carry is a merge plus a pre-push gate running lint and",
-      "     typecheck; at this load those are minutes rather than seconds. A PR that is not carried",
-      "     right now is a busy machine, NOT an idle owner -- do not name people for it.");
-    lines.push(...reliefFor(consumers));
-  }
-  return { lines, incomplete: false };
-}
-
-/**
- * Section 5's own lines plus the API budget, appended LAST so it reads as a footer on the host section
- * rather than as another host metric -- it is a fact about this table's cost, not about the machine.
- *
- * Its `incomplete` is section 5's unchanged: a budget we could not read is reported in the line itself
- * and does not make the host section incomplete, because the host was read fine.
- *
- * The budget is HANDED in, never read here (#1405): `collect()` reads it, so drawing a table calls no `gh`.
- *
- * @param {{lines: string[], incomplete: boolean}} host
- * @param {ReturnType<typeof apiBudget>} budget
- * @param {number} spent
- * @returns {{lines: string[], incomplete: boolean}}
- */
-function withBudget(host: { lines: string[]; incomplete: boolean; }, budget: ReturnType<typeof apiBudget>, spent: number): { lines: string[]; incomplete: boolean; } {
-  return { lines: [...host.lines, renderBudget(budget, spent)], incomplete: host.incomplete };
-}
-
-/** @param {{trunk: any, prs: any[] | null, merged: any[] | null, now: Date, fetched?: boolean,
- *   required?: string[] | null, host?: ReturnType<typeof hostState> | null,
- *   branchCensus?: { branches: string[], remoteCount: number } | null,
- *   budget?: ReturnType<typeof apiBudget>, spent?: number}} data */
-export function render({ trunk, prs, merged, now, fetched = true, required = null, host = null,
-  branchCensus = null, budget = null, spent = 0 }: {
-        trunk: any; prs: any[] | null; merged: any[] | null; now: Date; fetched?: boolean;
-        required?: string[] | null; host?: ReturnType<typeof hostState> | null;
-        branchCensus?: { branches: string[]; remoteCount: number; } | null;
-        budget?: ReturnType<typeof apiBudget>; spent?: number;
-    }) {
-  const sections = [
-    { heading: "1. TRUNK", body: renderTrunk(trunk) },
-    { heading: "2. OPEN PRs  (behind is COUNTED, never read off mergeStateStatus)", body: renderOpenPRs(prs) },
-    {
-      heading: `3. STALLED OR ABSORBED  (behind and untouched for ${STALL_MINUTES}+ minutes, OR behind`
-        + " and red -- the train carries only green PRs, so a red one can never catch up however hard its"
-        + " owner pushes, #600)",
-      body: { lines: renderStalled(prs ?? []), incomplete: false },
-    },
-    {
-      heading: [`4. NON-SUCCESS CHECKS ON THE LAST ${MERGED_HEADS_EXAMINED} COMMITS ON MAIN, BY NAME`,
-        "   (the view the chairman reads. A check red here blocks nothing and is therefore the red people",
-        "    stop reading -- which is exactly how one sat on seven merged PRs for ninety minutes.)"].join("\n"),
-      body: renderMergedChecks(merged, required),
-    },
-    {
-      heading: "5. THIS HOST  (it was the bottleneck on 2026-09-09 and nothing said so)",
-      body: withBudget(renderHost(host), budget, spent),
-    },
-    {
-      heading: "6. BRANCH PREFIXES  (#790 -- a REAL branch can exist with no owner prefix at all, and only "
-        + "naming it, never assuming one, tells it apart from a normal role branch. `origin/HEAD`, a "
-        + "symbolic ref rather than a branch, is excluded by `%(symref)`, not by name -- its short form "
-        + "collapses to the bare string `origin`, which would otherwise read exactly like the anomaly "
-        + "this section exists to catch)",
-      body: renderBranchPrefixes(branchCensus),
-    },
-  ];
-  // EVERY SECTION IS PRINTED, including the empty ones. A section that vanishes when it has nothing to
-  // say is indistinguishable from one that was dropped, and this table exists because a missing thing was
-  // invisible.
-  const header = [`QUEUE TABLE  ${now.toISOString()}`];
-  if (!fetched) header.push("   ! git fetch FAILED -- every 'behind' below is unknown, not zero");
-  const text = [...header, "",
-    ...sections.flatMap((s) => [s.heading, ...s.body.lines, ""])].join("\n").trimEnd();
-  const incomplete = !fetched || sections.some((s) => s.body.incomplete);
-  return { text, code: incomplete ? EXIT.INCOMPLETE : EXIT.EXAMINED };
-}
-
-/**
- * FETCH FIRST, or every count is `?`. Found by running it: the checkout this command happens to be in has
- * no objects for a sha pushed one minute ago, so `git rev-list --count <head>..<base>` exits 128 with
- * `Invalid revision range` and every row reports unknown. The API knows what the shas ARE; only the local
- * repository can say how far apart they are, and it can only do that for objects it holds.
- *
- * It is the local repository as a source bounded to a window nobody chose -- the same shape as reading a
- * journal with no bound, or a check-run rollup that unions superseded runs. Ask the source, and first
- * make sure it has been told.
- *
- * @param {(args: string[]) => {status: number, stdout: string}} runGit
- * @returns {boolean} whether the fetch succeeded; a failed fetch is reported, never silently tolerated
- */
-export function fetchRefs(runGit: (args: string[]) => { status: number; stdout: string; }): boolean {
-  return runGit(["fetch", "--quiet", "origin", "+refs/heads/*:refs/remotes/origin/*"]).status === 0;
-}
-
-export function collect(now = new Date()) {
-  const fetched = fetchRefs(git);
-  const trunk = trunkState();
-  const raw = openPRs();
-  const base = trunk?.sha ?? "origin/main";
-  const prs = raw === null ? null : raw.map((pr) => {
-    const behind = git(["rev-list", "--count", `${pr.headRefOid}..${base}`]).status === 0
-      ? behindByCount(base, pr.headRefOid, git)
-      : null;
-    return prRow(pr, behind, now);
-  });
-  const data = { trunk, prs, merged: recentlyMerged(), now, fetched, required: requiredContexts(),
-    host: hostState(), branchCensus: ask(() => fetchRemoteBranchesChecked()) };
-  // The budget is read LAST, so `spent` counts every call above it -- as it did when render() read it.
-  return { ...data, budget: apiBudget({ run: ghHeaders }), spent: ghCallsMade() };
-}
-
-function main() {
-  refuseUnknownFlags(["--json"], { entry: import.meta.url, command: "node packages/agent-org/src/queue-table.ts" });
-  const data = collect();
-  if (flagValue(process.argv, "json") !== undefined || process.argv.includes("--json")) {
-    process.stdout.write(`${JSON.stringify({
-      trunk: data.trunk, prs: data.prs,
-      merged: data.merged && [...nonSuccessByName(data.merged).byName.entries()]
-        .map(([name, prs]) => ({ name, prs })),
-    }, null, 2)}\n`);
-    process.exit(data.prs && data.merged && data.trunk ? EXIT.EXAMINED : EXIT.INCOMPLETE);
-  }
-  const { text, code } = render(data);
-  process.stdout.write(`${text}\n`);
-  process.exit(code);
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ? realpathSync(process.argv[1]) : "").href) main();

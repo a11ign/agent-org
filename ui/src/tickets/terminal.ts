@@ -14,18 +14,18 @@ const LOOK_AGAIN_MS = 1000;
 /** Where a run's terminal is, or null while it has none, and whether the run is over, which means it never will. */
 export type TerminalLook = Readonly<{ link: string | null; over: boolean }>;
 
-/** The terminal link of a new-ticket run (a Grill is one) that is running with a workspace, or null. */
-export function runLink(template: string | null, run: Readonly<{ id: string; phase: string; workspace?: string; pane?: string }>): string | null {
-  if (run.phase !== "running" || run.workspace === undefined) return null;
-  return terminalLink(template, { ticket: { key: run.id }, phase: run.phase, workspace: run.workspace, ...(run.pane === undefined ? {} : { pane: run.pane }) });
-}
-
 /** Looks at run `id` again on the board: its terminal link while it runs, and over once it has finished or is gone. */
 export const lookAtWriterRun = (client: Client, template: string | null, id: string) => async (): Promise<TerminalLook> => {
   const answer = await client.writer();
   const run = answer.ok ? answer.data.runs.find((candidate) => candidate.id === id) : undefined;
   return { link: run === undefined ? null : runLink(template, run), over: run === undefined || run.phase === "finished" };
 };
+
+/** The terminal link of a new-ticket run (a Grill is one) that is running with a workspace, or null. */
+export function runLink(template: string | null, run: Readonly<{ id: string; phase: string; workspace?: string; pane?: string }>): string | null {
+  if (run.phase !== "running" || run.workspace === undefined) return null;
+  return terminalLink(template, { ticket: { key: run.id }, phase: run.phase, workspace: run.workspace, ...(run.pane === undefined ? {} : { pane: run.pane }) });
+}
 
 /** Points `tab` at the terminal `look` finds, looking once a second; closes it when the run is over or the wait is. A tab the person closed is left alone. */
 export function openTerminalWhenReady(tab: Window, connection: ViewConnection | null, look: () => Promise<TerminalLook>): void {

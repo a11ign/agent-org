@@ -36,7 +36,7 @@ import type { RowsPlumbing } from "./code-host-rows-plumbing.ts";
 /** One `gh` command line in, its text out, throwing as the command fails. The caller's: see the head of this file. */
 export type RowsRun = (args: string[]) => string;
 
-// --- the board, the labels and the helpers core hands the plugin ----------------------------------------------------------------------
+// --- the board, the labels and the helpers core hands the plugin
 
 /** The project's board, as the tracker block of its declaration names it. */
 export type RowsTracker = Readonly<{ repo: string; board: Readonly<{ number: number; owner: string }> }>;
@@ -68,7 +68,7 @@ export type RowsProjectHelpers = Readonly<{
   waits: Readonly<{ parse(body: string | null | undefined): readonly Readonly<{ text: string }>[]; notBeforeDate(body: string | null | undefined): string | null }>;
 }>;
 
-// --- the ticket port's adapter -------------------------------------------------------------------------------------------------------
+// --- the ticket port's adapter
 
 export type GithubAdapterOptions = {
   /** `gh`, as the gate runs it: one argument list in, stdout out, throwing on a refusal. */
@@ -83,7 +83,7 @@ export type GithubAdapterOptions = {
 
 export type GithubTicketAdapter = TicketPort & OpenItemsReader & BlockerWriter & { publish(event: PortEvent): void };
 
-// --- the reads and writes, by what they are about --------------------------------------------------------------------------------------
+// --- the reads and writes, by what they are about
 
 /** What the merge guard's approval rule reads off a pull request. */
 export type ApprovalFacts = {
@@ -183,7 +183,7 @@ export type SinceRead = {
 
 export type Page = { nodes: any[]; hasNextPage: boolean; endCursor: string | null; };
 
-// --- merging and arming (A11-160, step 5) ----------------------------------------------------------------------------------------------
+// --- merging and arming (A11-160, step 5)
 
 /** A request about one pull request or row of `repo`. `run` is the caller's own executor while the caller has not moved, or absent: the code host runs `gh` itself. */
 export type At<Request> = Request & { run?: RowsRun };
@@ -239,7 +239,7 @@ export type QueuePull = {
 /** The seams of the arm: the sleep between reads of a pull request that may have settled, how many reads, how far apart, and where a read that failed is said. */
 export type ArmMergeSeams = { sleep?: (ms: number) => unknown; attempts?: number; intervalMs?: number; error?: (line: string) => void };
 
-// --- the work gate (A11-160, step 6) ---------------------------------------------------------------------------------------------------
+// --- the work gate (A11-160, step 6)
 
 /** The gate's executor: one `gh` command line in, stdout out, throwing as the command fails, and aimed at `repo` (`GH_REPO`) when it names one. */
 export type AimedRun = (args: string[], repo?: string) => string;
@@ -263,7 +263,7 @@ export type ActionsJob = { conclusion: string | null; runner_name: string; steps
 /** A closed row or pull request that carries an answer label, in the shape `gh` gave (`labels` an array). */
 export type ClosedLabelledRow = { number: number; title: string; state: string; isDraft?: boolean; labels: { name: string }[] };
 
-// --- the group ----------------------------------------------------------------------------------------------------------------------
+// --- the group
 
 /**
  * Row mode's GitHub operations (contract 1.7). Each is the function `src/ticket-port/<file>.ts` held, with its file named in its comment; `src/ticket-port/` keeps a delegating copy of each so a caller's import

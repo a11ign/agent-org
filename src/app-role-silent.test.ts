@@ -30,7 +30,7 @@ const tickRerenderGhWrapper = (deps: Parameters<typeof core.tickRerenderGhWrappe
 /** The wrapper as the plugin renders it for a host. */
 const wrapperText = (host: ReturnType<typeof parseHostConfig>) => githubWrapper().file(wrapperInputsOf(host)).expected;
 
-// ---- the detector ---------------------------------------------------------------------------------------------------------------
+// ---- the detector
 
 const NOW = Date.parse("2026-10-10T22:30:00Z");
 const ago = (ms: number) => new Date(NOW - ms).toISOString().replace(/\.\d{3}Z$/, "Z");
@@ -109,7 +109,7 @@ test("#790: THE LEDGER REF NAMES THE EPISODE: stable while the role stays silent
   assert.notDeepEqual(second, first, "an episode after the app worked is another line");
 });
 
-// ---- the tick's caller ------------------------------------------------------------------------------------------------------------
+// ---- the tick's caller
 
 const baseHost = () => JSON.parse(readFileSync(join(PROJECT_ROOT, ".agent-org/host.json"), "utf8")) as Record<string, unknown>;
 const APPS = (roles: string[]) => ({ identity: Object.fromEntries(roles.map((role) => [role, {
@@ -161,7 +161,7 @@ test("#790 tick: a ledger that does not exist is no call, one that cannot be rea
   assert.match(said.join(""), /could not read .*workers\/gh\/gh-calls\.tsv: EACCES/);
 });
 
-// ---- the mint's reason (agent-org#1682) -------------------------------------------------------------------------------------------
+// ---- the mint's reason (agent-org#1682)
 
 const MINT_CALLER = "app-token workers failed, fell back to the account: could not read the key /scratch/workers.pem (exit 2)";
 const mintLine = (at: string, { command = "app-token workers", caller = MINT_CALLER } = {}) => line(at, WORKER_LOGIN, { resource: "incident", command, caller });
@@ -204,7 +204,7 @@ test("a silent role's report carries the mint's reason", () => {
     [{ classKey: APP_ROLE_SILENT, ref: `workers@${ago(50 * MIN)}` }]);
 });
 
-// ---- the re-render ----------------------------------------------------------------------------------------------------------------
+// ---- the re-render
 
 /** A host's bin directory holding the wrapper as `host:install` rendered it for `roles`, plus sentinels in the other places an install writes, to prove they are left alone. */
 function installed(roles: string[]) {

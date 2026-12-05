@@ -25,21 +25,31 @@ const isObject = (value: unknown): value is Record<string, unknown> => typeof va
 const describe = (value: unknown) => (value === null ? "null" : Array.isArray(value) ? "an array" : `a ${typeof value}`);
 
 /**
- * Parse `.agent-org/project.json`'s `roles` key, PURE: a test drives every refusal with a plain object,
- * `project-vocabulary.ts`'s `parseVocabulary` discipline.
- * @param {unknown} parsed the whole parsed JSON document
- * @returns {string} the role-briefs directory, relative to the project root
+ * The roles `sessions.json` MARKS `persistent` (#3415), in file order: a seat that is never cleared, whatever its `role`.
+ * READ, NOT TYPED, and a ROLE fact like `drain` and `spare` (`_rolesNotProcesses`): it names no pane, pid or workspace.
+ * An unreadable roster throws -- a caller that can fail open says so itself.
+ *
+ * @param {string | URL} [path] the roster file; a parameter so a test can hand it a fixture
+ * @returns {string[]}
  */
-export function parseRolesDir(parsed: unknown): string {
-  if (!isObject(parsed)) throw new ProjectDeclarationRefusal("(file)", `it must be a JSON object, not ${describe(parsed)}`, SOURCE);
-  if (!Object.hasOwn(parsed, "roles")) throw new ProjectDeclarationRefusal("roles", "it is missing", SOURCE);
-  const roles = parsed.roles;
-  if (!isObject(roles)) throw new ProjectDeclarationRefusal("roles", `it must be an object, not ${describe(roles)}`, SOURCE);
-  const dir = roles.dir;
-  if (typeof dir !== "string" || dir === "") {
-    throw new ProjectDeclarationRefusal("roles.dir", `it must be a non-empty string, not ${describe(dir)}`, SOURCE);
+export function persistentRoles(path: string | URL = roleBriefPath("sessions.json").absolute): string[] {
+  return persistentEntries(path).map((s) => s.name);
+}
+
+/**
+ * A named role brief's path, repo-relative and absolute: `join`ed against the declared directory, never a
+ * literal `packages/agent-org/...` one.
+ * @param {string} name e.g. `"engineer.md"` or `"sessions.json"`
+ * @param {string} root
+ * @returns {{ relative: string, absolute: string }}
+ */
+export function roleBriefPath(name: string, root: string = HOME_CHECKOUT): { relative: string; absolute: string; } {
+  const dir = homeRolesDir(root);
+  const absoluteDir = join(root, dir);
+  if (!existsSync(absoluteDir)) {
+    throw new ProjectDeclarationRefusal("roles.dir", `\`${dir}\` does not exist at ${root}`, `${root}/${SOURCE}`);
   }
-  return dir;
+  return { relative: `${dir}/${name}`, absolute: join(absoluteDir, name) };
 }
 
 /**
@@ -64,31 +74,21 @@ export function homeRolesDir(root: string = HOME_CHECKOUT): string {
 }
 
 /**
- * A named role brief's path, repo-relative and absolute: `join`ed against the declared directory, never a
- * literal `packages/agent-org/...` one.
- * @param {string} name e.g. `"engineer.md"` or `"sessions.json"`
- * @param {string} root
- * @returns {{ relative: string, absolute: string }}
+ * Parse `.agent-org/project.json`'s `roles` key, PURE: a test drives every refusal with a plain object,
+ * `project-vocabulary.ts`'s `parseVocabulary` discipline.
+ * @param {unknown} parsed the whole parsed JSON document
+ * @returns {string} the role-briefs directory, relative to the project root
  */
-export function roleBriefPath(name: string, root: string = HOME_CHECKOUT): { relative: string; absolute: string; } {
-  const dir = homeRolesDir(root);
-  const absoluteDir = join(root, dir);
-  if (!existsSync(absoluteDir)) {
-    throw new ProjectDeclarationRefusal("roles.dir", `\`${dir}\` does not exist at ${root}`, `${root}/${SOURCE}`);
+export function parseRolesDir(parsed: unknown): string {
+  if (!isObject(parsed)) throw new ProjectDeclarationRefusal("(file)", `it must be a JSON object, not ${describe(parsed)}`, SOURCE);
+  if (!Object.hasOwn(parsed, "roles")) throw new ProjectDeclarationRefusal("roles", "it is missing", SOURCE);
+  const roles = parsed.roles;
+  if (!isObject(roles)) throw new ProjectDeclarationRefusal("roles", `it must be an object, not ${describe(roles)}`, SOURCE);
+  const dir = roles.dir;
+  if (typeof dir !== "string" || dir === "") {
+    throw new ProjectDeclarationRefusal("roles.dir", `it must be a non-empty string, not ${describe(dir)}`, SOURCE);
   }
-  return { relative: `${dir}/${name}`, absolute: join(absoluteDir, name) };
-}
-
-/**
- * The roles `sessions.json` MARKS `persistent` (#3415), in file order: a seat that is never cleared, whatever its `role`.
- * READ, NOT TYPED, and a ROLE fact like `drain` and `spare` (`_rolesNotProcesses`): it names no pane, pid or workspace.
- * An unreadable roster throws -- a caller that can fail open says so itself.
- *
- * @param {string | URL} [path] the roster file; a parameter so a test can hand it a fixture
- * @returns {string[]}
- */
-export function persistentRoles(path: string | URL = roleBriefPath("sessions.json").absolute): string[] {
-  return persistentEntries(path).map((s) => s.name);
+  return dir;
 }
 
 /** A persistent seat's roster entry: its name and brief, the launch fields it MAY declare (#4740), and why one of them was refused. */
@@ -108,23 +108,6 @@ export type PersistentEntry = {
 /** A model id or alias as `--model` takes one (`sonnet`, `claude-haiku-5-5`, `opus[1m]`): no whitespace, and never a leading `-`, which would be read as a flag. */
 const MODEL_VALUE = /^[A-Za-z0-9][A-Za-z0-9._[\]:-]*$/;
 
-/** Why a declared launch field is malformed, or `null` when it is absent or well-formed. An absent field is the seat's default and never a refusal. */
-function launchFieldRefusal(entry: { name: string; model?: unknown; effort?: unknown; autocompact?: unknown }): string | null {
-  const where = `roster entry \`${entry.name}\``;
-  const { model, effort, autocompact } = entry;
-  if (model !== undefined && !(typeof model === "string" && MODEL_VALUE.test(model))) {
-    return `${where}: \`model\` must be a model id such as \`claude-haiku-5-5\`, not ${JSON.stringify(model)}.`;
-  }
-  if (effort !== undefined && !(typeof effort === "string" && CLAUDE_EFFORTS.includes(effort))) {
-    return `${where}: \`effort\` must be one of ${CLAUDE_EFFORTS.join(", ")}, not ${JSON.stringify(effort)}.`;
-  }
-  const isInvalidAutocompact = autocompact !== undefined && !(typeof autocompact === "number" && Number.isInteger(autocompact) && autocompact > 0);
-  if (isInvalidAutocompact) {
-    return `${where}: \`autocompact\` must be a positive whole number of tokens (the window \`--autocompact\` takes), not ${JSON.stringify(autocompact)}.`;
-  }
-  return null;
-}
-
 /**
  * The persistent entries with the brief each names and the launch fields each declares, for the step that STARTS a seat from it.
  *
@@ -143,4 +126,21 @@ export function persistentEntries(path: string | URL = roleBriefPath("sessions.j
     const { model, effort, autocompact } = entry as { model?: string; effort?: string; autocompact?: number };
     return { name, brief, ...(model !== undefined && { model }), ...(effort !== undefined && { effort }), ...(autocompact !== undefined && { autocompact }) };
   });
+}
+
+/** Why a declared launch field is malformed, or `null` when it is absent or well-formed. An absent field is the seat's default and never a refusal. */
+function launchFieldRefusal(entry: { name: string; model?: unknown; effort?: unknown; autocompact?: unknown }): string | null {
+  const where = `roster entry \`${entry.name}\``;
+  const { model, effort, autocompact } = entry;
+  if (model !== undefined && !(typeof model === "string" && MODEL_VALUE.test(model))) {
+    return `${where}: \`model\` must be a model id such as \`claude-haiku-5-5\`, not ${JSON.stringify(model)}.`;
+  }
+  if (effort !== undefined && !(typeof effort === "string" && CLAUDE_EFFORTS.includes(effort))) {
+    return `${where}: \`effort\` must be one of ${CLAUDE_EFFORTS.join(", ")}, not ${JSON.stringify(effort)}.`;
+  }
+  const isInvalidAutocompact = autocompact !== undefined && !(typeof autocompact === "number" && Number.isInteger(autocompact) && autocompact > 0);
+  if (isInvalidAutocompact) {
+    return `${where}: \`autocompact\` must be a positive whole number of tokens (the window \`--autocompact\` takes), not ${JSON.stringify(autocompact)}.`;
+  }
+  return null;
 }

@@ -69,7 +69,7 @@ const verdict = (world: World, calls?: WatchedCall[][]) => {
   return sessionEligibility(ASKER, `worker-${ASKER}`, { repo: TRACKER, repos: [AGENT_ORG] });
 };
 
-// --- (1) a chairman row over a plain claimed row ------------------------------------------------------------------------------------
+// --- (1) a chairman row over a plain claimed row
 
 test("(1) a chairman row overlapping a plain CLAIMED row is not refused, and the holder is named", () => {
   const world: World = { labelled: { [ASKER]: CHAIRMAN }, claimed: [{ number: HOLDER, files: [SHARED] }] };
@@ -84,7 +84,7 @@ test("(1) the control: the SAME overlap on a row nobody labelled is refused with
   assert.deepEqual(walked, []);
 });
 
-// --- (2) a chairman row over a plain open pull request --------------------------------------------------------------------------------
+// --- (2) a chairman row over a plain open pull request
 
 test("(2) a chairman row overlapping a plain open PULL REQUEST is not refused, and the pull request is named", () => {
   const world: World = { labelled: { [ASKER]: CHAIRMAN }, prs: [{ number: 900, path: "src/row-claim.ts", closes: 4800 }] };
@@ -98,7 +98,7 @@ test("(2) the control: the SAME pull request refuses a row nobody labelled", () 
   assert.match(reason ?? "", /overlaps #900 in a11ign\/agent-org/);
 });
 
-// --- (3), (4), (5) two chairman rows still exclude each other ------------------------------------------------------------------------
+// --- (3), (4), (5) two chairman rows still exclude each other
 
 test("(3) a chairman row overlapping a claimed CHAIRMAN row is refused, naming it", () => {
   const { reason, walked } = verdict({ labelled: { [ASKER]: CHAIRMAN, [HOLDER]: CHAIRMAN }, claimed: [{ number: HOLDER, files: [SHARED] }] });
@@ -118,7 +118,7 @@ test("(5) a plain holder beside a chairman one does not make the chairman row's 
   assert.doesNotMatch(reason ?? "", /#4500/);
 });
 
-// --- (6) every other check still applies ----------------------------------------------------------------------------------------------
+// --- (6) every other check still applies
 
 test("(6) a chairman row with an open `blockedBy` edge is refused for the edge, whatever it overlaps", () => {
   const world: World = { labelled: { [ASKER]: CHAIRMAN }, claimed: [{ number: HOLDER, files: [SHARED] }], blockedBy: [4001] };
@@ -133,7 +133,7 @@ test("(6) a claimed-row list that could not be read refuses a chairman row, as i
   assert.match(reason ?? "", /COULD NOT BE ASKED which rows are already claimed/);
 });
 
-// --- (7) the label is the chairman's or it is nothing -----------------------------------------------------------------------------------
+// --- (7) the label is the chairman's or it is nothing
 
 test("(7) a `priority:chairman` somebody else added buys nothing", () => {
   const { reason } = verdict({ labelled: { [ASKER]: "a11ign-ai-workers" }, claimed: [{ number: HOLDER, files: [SHARED] }] });
@@ -145,7 +145,7 @@ test("(7) a history that cannot be read FAILS CLOSED: the row is refused, and sa
   assert.match(reason ?? "", new RegExp(`overlaps the Region of #${HOLDER}`));
 });
 
-// --- (8) a claim that overlaps nothing asks nothing new --------------------------------------------------------------------------------
+// --- (8) a claim that overlaps nothing asks nothing new
 
 test("(8) with no overlap the claim does not read the chairman's rows at all", () => {
   const calls: WatchedCall[][] = [];
@@ -167,7 +167,7 @@ test("(8) `sessionEligibilityReason` is the same verdict as `sessionEligibility`
   assert.notEqual(sessionEligibilityReason(ASKER, `worker-${ASKER}`, { repo: TRACKER, repos: [AGENT_ORG] }), null);
 });
 
-// --- (9) THE CLAIM ITSELF: the seam above is driven, and so is the call site that says so on the row ------------------------------------
+// --- (9) THE CLAIM ITSELF: the seam above is driven, and so is the call site that says so on the row
 
 const claimWith = (world: World, calls: WatchedCall[][]) => {
   calls.push(fakeGh(world));

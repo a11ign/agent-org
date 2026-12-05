@@ -70,10 +70,15 @@ const rowOf = (order: Pick<DecisionOrder, "causeKey">): ItemRef | null => {
   return found === null ? null : { tracker: ROW_TRACKER, scope: ROW_SCOPE, id: Number(found[1]) };
 };
 
-/** The count the order's prompt names for its one row (`#908 (worker-x, 143 calls)`), or `null`: a count that cannot be read is never guessed. */
-export function callsNamedIn(order: Pick<DecisionOrder, "prompt">): number | null {
-  const found = /\((?:[^,()]+), (\d+) calls\)/.exec(order.prompt ?? "");
-  return found === null ? null : Number(found[1]);
+function buildQuestion(order: DecisionOrder, port: Pick<TicketPort, "readItem">): BriefQuestion {
+  const item = claimedRow(order, port);
+  const calls = callsNamedIn(order);
+  return {
+    text: `${item.ref.scope}#${item.ref.id} is claimed and its session has made ${calls ?? "more than the threshold of"} calls. Is it ONE UNIT that cannot reasonably be split smaller, `
+      + "or should it be SPLIT? Read the row's Region and Acceptance in the body above. Answer `one-unit`, `split` or `escalate` and give the reason in one or two sentences.",
+    default: DEFAULT_ANSWER,
+    allowed: ALLOWED,
+  };
 }
 
 function claimedRow(order: DecisionOrder, port: Pick<TicketPort, "readItem">): TicketItem {
@@ -85,15 +90,10 @@ function claimedRow(order: DecisionOrder, port: Pick<TicketPort, "readItem">): T
   return item;
 }
 
-function buildQuestion(order: DecisionOrder, port: Pick<TicketPort, "readItem">): BriefQuestion {
-  const item = claimedRow(order, port);
-  const calls = callsNamedIn(order);
-  return {
-    text: `${item.ref.scope}#${item.ref.id} is claimed and its session has made ${calls ?? "more than the threshold of"} calls. Is it ONE UNIT that cannot reasonably be split smaller, `
-      + "or should it be SPLIT? Read the row's Region and Acceptance in the body above. Answer `one-unit`, `split` or `escalate` and give the reason in one or two sentences.",
-    default: DEFAULT_ANSWER,
-    allowed: ALLOWED,
-  };
+/** The count the order's prompt names for its one row (`#908 (worker-x, 143 calls)`), or `null`: a count that cannot be read is never guessed. */
+export function callsNamedIn(order: Pick<DecisionOrder, "prompt">): number | null {
+  const found = /\((?:[^,()]+), (\d+) calls\)/.exec(order.prompt ?? "");
+  return found === null ? null : Number(found[1]);
 }
 
 /** The tier question: Haiku unless the provider picks Sonnet or answers under its floor (`serve-by-run`'s `tierFor`). */

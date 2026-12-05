@@ -61,11 +61,6 @@ export function afterTextOf(after: AfterWriting, queue: Pick<QueueView, "paused"
   return `Each ticket the writer files is added to the queue once the writer has finished${waits}. They run on the queue defaults, shown below.`;
 }
 
-/** A queue choice as the boards write it (A11-420): "sonnet · high · plan first", the plan part only when its tickets are planned first. */
-export function queueChoiceLabel({ model, effort, plan }: Readonly<{ model: string; effort: string; plan: boolean }>): string {
-  return [model, effort, ...(plan ? ["plan first"] : [])].join(" · ");
-}
-
 /**
  * The Queue pill's words (A11-420): the queue defaults a request that queues its tickets is stamped with (the saved choice's model and effort), "plan first" only when the board
  * plans, where to change them, and how it is named to a screen reader.
@@ -73,6 +68,11 @@ export function queueChoiceLabel({ model, effort, plan }: Readonly<{ model: stri
 export function queuePillOf({ choice, planner }: Pick<ConfigView, "choice" | "planner">): Readonly<{ choice: string; title: string; label: string }> {
   const words = [choice.model, `${choice.effort} effort`, ...(planner ? ["plan first"] : [])].join(", ");
   return { choice: queueChoiceLabel({ ...choice, plan: planner }), title: "Model and effort the queued tickets run on. Change in Settings", label: `Queue: ${words}. Change in Settings` };
+}
+
+/** A queue choice as the boards write it (A11-420): "sonnet · high · plan first", the plan part only when its tickets are planned first. */
+export function queueChoiceLabel({ model, effort, plan }: Readonly<{ model: string; effort: string; plan: boolean }>): string {
+  return [model, effort, ...(plan ? ["plan first"] : [])].join(" · ");
 }
 
 /**

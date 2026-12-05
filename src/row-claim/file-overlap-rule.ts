@@ -110,83 +110,6 @@ const isExcludedFromOverlap = (path: string): boolean => isChangeset(path) || is
 const primaryTrackerRepo = () => homeProjectDeclaration().tracker[0].repo;
 
 /**
- * #2101: THE ROWS A PULL REQUEST DECLARES IT CLOSES, as numbers -- `[]` for a body that declares nothing,
- * a `Closes: none` opt-out, or a malformed one. NO SECOND PARSER: `extractClosesDeclaration` is B7's own,
- * and a divergence between what B4 excludes and what the merge gate reads is exactly the drift that would
- * let a PR be its own row here and somebody else's row there.
- *
- * #2617: ONLY THE ROWS OF `trackerRepo`. A bare `#7` names an issue of the PULL REQUEST'S OWN repository (`prRepo`) and
- * `owner/repo#7` names that repository's, so a pull request of a layer repository that says `Closes #7` closes ITS #7 -- not the
- * tracker's row 7 -- and must not be excused from a claim on that row. Both default to the project's first, so a body that names
- * no repository, read for the first repository, returns what it always did.
- *
- *
- * @param [where] the repository the body is on, and the tracker whose rows are asked about
- */
-export function declaredClosedRows(body: string | null | undefined, { prRepo = REPO, trackerRepo = primaryTrackerRepo() }: { prRepo?: string; trackerRepo?: string; } = {}): number[] {
-  const declaration = extractClosesDeclaration(body);
-  if (declaration.kind !== "closes") return [];
-  return closesReferences(declaration)
-    .filter((reference) => (reference.repo ?? prRepo) === trackerRepo)
-    .map((reference) => reference.number);
-}
-
-/**
- * The rows a listed PR declares it closes. `closes` is a LIST because a PR may declare several rows; a
- * caller holding one may write it bare, which is how the hand-run fixtures and Open-checks in the rows
- * themselves are written.
- */
-function closedRowsOf(other: { closes?: number[] | number | null; }): number[] {
-  if (Array.isArray(other.closes)) return other.closes;
-  return Number.isInteger(other.closes) ? [Number(other.closes)] : [];
-}
-
-/**
- * #2101: is this open PR the row's OWN work? A declaration says so, and only about a row we were
- * actually told the number of -- an absent `rowNumber` excludes nothing, which is what keeps every caller
- * that does not know its row (and every existing test) refusing exactly as it did.
- *
- * #2769: OR its head branch is the one `--adopt` is re-stamping (`adoptedBranch`), which a `Closes: none` split PR needs because it
- * declares no row at all. Absent `adoptedBranch` excludes nothing, and a PR of another repository is never matched: a branch NAME
- * is not unique across repositories.
- */
-function isOwnPrOf(other: { number: number; closes?: number[] | number | null; branch?: string; repo?: string; }, rowNumber: number | null | undefined, adoptedBranch?: string | null | undefined): boolean {
-  const isAdoptedBranch = typeof adoptedBranch === "string" && adoptedBranch !== "" && other.repo === undefined && other.branch === adoptedBranch;
-  if (isAdoptedBranch) return true;
-  if (!Number.isInteger(rowNumber)) return false;
-  return closedRowsOf(other).includes(Number(rowNumber));
-}
-
-/**
- * #2493: is this overlapping PR HELD AND WAITING ON THE ASKING ROW -- so it cannot merge first, and B4's
- * "sequence with that PR's author" would name somebody who is waiting on you?
- *
- * BOTH FACTS, NEVER ONE (`ceo`, #2400 section 2): (a) a `hold:` label, so `deliberateRefusals` will not let
- * it merge, AND (b) every row it closes is `blockedBy` the asking row, the edge being the data GitHub already
- * has and the thing `blocker-cleared` wakes the holder on. An unheld PR on the same file is a real collision.
- *
- * `every` IS VACUOUSLY TRUE OF AN EMPTY LIST, and a held PR declaring `Closes: none` closes nothing and so
- * waits on nothing: the empty case is refused HERE, by name, rather than left to fall out of `every`.
- * `blockersOf` answers `null` when the lookup failed, and a failed lookup reads as NOT excluded -- the
- * refusal stands -- because the exclusion is the one thing here that lets a claim through.
- *
- * WHO ANSWERS "WHAT BLOCKS THAT ROW": the caller's `blockersOf` option (the gate, from the rows it already read), else
- * the PR's own `blockersOf` (a held PR out of `lookupOpenPrFiles` carries a lazy one over the same `run`, so the claim,
- * `check` and the spawn filter get the exclusion without each having to be edited to ask for it).
- *
- *
- *
- * @param blockersOf the rows blocking a given row, or `null`
- */
-function isHeldPrWaitingOn(other: { held?: boolean; closes?: number[] | number | null; blockersOf?: (row: number) => number[] | null; }, rowNumber: number | null | undefined, blockersOf: ((row: number) => number[] | null) | undefined): boolean {
-  const resolve = blockersOf ?? other.blockersOf;
-  if (other.held !== true || !Number.isInteger(rowNumber) || typeof resolve !== "function") return false;
-  const closed = closedRowsOf(other);
-  if (closed.length === 0) return false;
-  return closed.every((row) => resolve(row)?.includes(Number(rowNumber)) === true);
-}
-
-/**
  * THE VERDICT, PURE.
  *
  * @param myFiles this row's own declared Region paths -- files, and (#941) directory prefixes
@@ -244,6 +167,61 @@ export function fileOverlapReason(myFiles: string[], otherPrFiles: {
     }
   }
   return { reason: null, emptyOtherPrs };
+}
+
+/**
+ * #2493: is this overlapping PR HELD AND WAITING ON THE ASKING ROW -- so it cannot merge first, and B4's
+ * "sequence with that PR's author" would name somebody who is waiting on you?
+ *
+ * BOTH FACTS, NEVER ONE (`ceo`, #2400 section 2): (a) a `hold:` label, so `deliberateRefusals` will not let
+ * it merge, AND (b) every row it closes is `blockedBy` the asking row, the edge being the data GitHub already
+ * has and the thing `blocker-cleared` wakes the holder on. An unheld PR on the same file is a real collision.
+ *
+ * `every` IS VACUOUSLY TRUE OF AN EMPTY LIST, and a held PR declaring `Closes: none` closes nothing and so
+ * waits on nothing: the empty case is refused HERE, by name, rather than left to fall out of `every`.
+ * `blockersOf` answers `null` when the lookup failed, and a failed lookup reads as NOT excluded -- the
+ * refusal stands -- because the exclusion is the one thing here that lets a claim through.
+ *
+ * WHO ANSWERS "WHAT BLOCKS THAT ROW": the caller's `blockersOf` option (the gate, from the rows it already read), else
+ * the PR's own `blockersOf` (a held PR out of `lookupOpenPrFiles` carries a lazy one over the same `run`, so the claim,
+ * `check` and the spawn filter get the exclusion without each having to be edited to ask for it).
+ *
+ *
+ *
+ * @param blockersOf the rows blocking a given row, or `null`
+ */
+function isHeldPrWaitingOn(other: { held?: boolean; closes?: number[] | number | null; blockersOf?: (row: number) => number[] | null; }, rowNumber: number | null | undefined, blockersOf: ((row: number) => number[] | null) | undefined): boolean {
+  const resolve = blockersOf ?? other.blockersOf;
+  if (other.held !== true || !Number.isInteger(rowNumber) || typeof resolve !== "function") return false;
+  const closed = closedRowsOf(other);
+  if (closed.length === 0) return false;
+  return closed.every((row) => resolve(row)?.includes(Number(rowNumber)) === true);
+}
+
+/**
+ * The rows a listed PR declares it closes. `closes` is a LIST because a PR may declare several rows; a
+ * caller holding one may write it bare, which is how the hand-run fixtures and Open-checks in the rows
+ * themselves are written.
+ */
+function closedRowsOf(other: { closes?: number[] | number | null; }): number[] {
+  if (Array.isArray(other.closes)) return other.closes;
+  return Number.isInteger(other.closes) ? [Number(other.closes)] : [];
+}
+
+/**
+ * #2101: is this open PR the row's OWN work? A declaration says so, and only about a row we were
+ * actually told the number of -- an absent `rowNumber` excludes nothing, which is what keeps every caller
+ * that does not know its row (and every existing test) refusing exactly as it did.
+ *
+ * #2769: OR its head branch is the one `--adopt` is re-stamping (`adoptedBranch`), which a `Closes: none` split PR needs because it
+ * declares no row at all. Absent `adoptedBranch` excludes nothing, and a PR of another repository is never matched: a branch NAME
+ * is not unique across repositories.
+ */
+function isOwnPrOf(other: { number: number; closes?: number[] | number | null; branch?: string; repo?: string; }, rowNumber: number | null | undefined, adoptedBranch?: string | null | undefined): boolean {
+  const isAdoptedBranch = typeof adoptedBranch === "string" && adoptedBranch !== "" && other.repo === undefined && other.branch === adoptedBranch;
+  if (isAdoptedBranch) return true;
+  if (!Number.isInteger(rowNumber)) return false;
+  return closedRowsOf(other).includes(Number(rowNumber));
 }
 
 /**
@@ -347,6 +325,42 @@ const hasLabel = (row: any, name: string) => (row?.labels ?? []).some((l: any) =
 const FENCE_LINE = /^\s*(?:```|~~~)/;
 
 /**
+ * #3475: THE CLAIM'S READ OF WHO HOLDS WHAT -- the tracker's open `in-progress` rows, bodies and `blockedBy` edges included. `null` on a
+ * failed read, which is INCONCLUSIVE and NEVER "nobody holds a file": the caller refuses on it, because a comparison that cannot be made
+ * must not pass as a comparison that found nothing.
+ *
+ * #5039: READ WITHOUT SEARCH. This was `gh issue list --label in-progress`, which `gh` sends as a GraphQL SEARCH, whose allowance the
+ * scheduler App's installation spent on 2026-10-11 and refused every claim for it. {@link readClaimedRows} reads the connection instead.
+ *
+ * @param [deps] `repo` is the TRACKER whose rows are listed
+ */
+export function lookupClaimedRegions({ run = gh, repo = REPO, rootFiles }: { run?: (args: string[]) => string; repo?: string; rootFiles?: Set<string>; } = {}): { number: number; files: string[]; blockedBy: number[]; }[] | null {
+  return lookup(() => claimedRegionsOf(readClaimedRows({ run, repo }), rootFiles === undefined ? undefined : { rootFiles }));
+}
+
+/**
+ * #3475: THE OTHER ROWS THAT ARE CLAIMED, in the shape {@link claimedRegionOverlapReason} reads, from open rows that carry `in-progress`
+ * and a body -- the gate's `openRows` (which already carry `labels`, `body` and `blockedBy`), so the gate makes no call of its own for
+ * this. A row whose body has no Region section declares no file and is dropped: it can collide with nothing.
+ *
+ * #3541: a row labelled {@link NO_CODE_LEFT_LABEL} holds no file and is dropped too, and a row's Region is read by its fence
+ * ({@link claimedRegionFiles}). The label is read from the same list, so it costs no call.
+ *
+ * @param rows `null`/absent is "not read", and yields `null` -- NEVER `[]`, which would say nobody holds a file
+ * @param [options] passed to `declaredRegionFiles`, so a test can name its own tree
+ */
+export function claimedRegionsOf(rows: any[] | null | undefined, options?: { rootFiles?: Set<string>; }): { number: number; files: string[]; blockedBy: number[]; }[] | null {
+  if (!Array.isArray(rows)) return null;
+  return rows
+    .filter((row) => hasLabel(row, CLAIM_LABEL) && !hasLabel(row, NO_CODE_LEFT_LABEL))
+    .flatMap((row) => {
+      const files = claimedRegionFiles(String(row?.body ?? ""), options) ?? [];
+      const blockedBy = (row?.blockedBy?.nodes ?? []).map((n: any) => Number(n.number));
+      return files.length === 0 ? [] : [{ number: Number(row.number), files, blockedBy }];
+    });
+}
+
+/**
  * #3541: A CLAIMED ROW'S REGION, WHERE THE FENCE IS THE DECLARATION. A Region section that holds a fenced block declares what is
  * inside the fence and nothing around it: the prose beside a fence is where a row says what it does NOT edit, and the Region reader
  * declares a root-level file named anywhere in the section, so that sentence reserved the file (#3418's `package.json`). A section
@@ -376,42 +390,6 @@ function fencedLinesOf(section: string): string[] | null {
     if (isFence || inFence) kept.push(line);
   }
   return kept.length === 0 ? null : kept;
-}
-
-/**
- * #3475: THE OTHER ROWS THAT ARE CLAIMED, in the shape {@link claimedRegionOverlapReason} reads, from open rows that carry `in-progress`
- * and a body -- the gate's `openRows` (which already carry `labels`, `body` and `blockedBy`), so the gate makes no call of its own for
- * this. A row whose body has no Region section declares no file and is dropped: it can collide with nothing.
- *
- * #3541: a row labelled {@link NO_CODE_LEFT_LABEL} holds no file and is dropped too, and a row's Region is read by its fence
- * ({@link claimedRegionFiles}). The label is read from the same list, so it costs no call.
- *
- * @param rows `null`/absent is "not read", and yields `null` -- NEVER `[]`, which would say nobody holds a file
- * @param [options] passed to `declaredRegionFiles`, so a test can name its own tree
- */
-export function claimedRegionsOf(rows: any[] | null | undefined, options?: { rootFiles?: Set<string>; }): { number: number; files: string[]; blockedBy: number[]; }[] | null {
-  if (!Array.isArray(rows)) return null;
-  return rows
-    .filter((row) => hasLabel(row, CLAIM_LABEL) && !hasLabel(row, NO_CODE_LEFT_LABEL))
-    .flatMap((row) => {
-      const files = claimedRegionFiles(String(row?.body ?? ""), options) ?? [];
-      const blockedBy = (row?.blockedBy?.nodes ?? []).map((n: any) => Number(n.number));
-      return files.length === 0 ? [] : [{ number: Number(row.number), files, blockedBy }];
-    });
-}
-
-/**
- * #3475: THE CLAIM'S READ OF WHO HOLDS WHAT -- the tracker's open `in-progress` rows, bodies and `blockedBy` edges included. `null` on a
- * failed read, which is INCONCLUSIVE and NEVER "nobody holds a file": the caller refuses on it, because a comparison that cannot be made
- * must not pass as a comparison that found nothing.
- *
- * #5039: READ WITHOUT SEARCH. This was `gh issue list --label in-progress`, which `gh` sends as a GraphQL SEARCH, whose allowance the
- * scheduler App's installation spent on 2026-10-11 and refused every claim for it. {@link readClaimedRows} reads the connection instead.
- *
- * @param [deps] `repo` is the TRACKER whose rows are listed
- */
-export function lookupClaimedRegions({ run = gh, repo = REPO, rootFiles }: { run?: (args: string[]) => string; repo?: string; rootFiles?: Set<string>; } = {}): { number: number; files: string[]; blockedBy: number[]; }[] | null {
-  return lookup(() => claimedRegionsOf(readClaimedRows({ run, repo }), rootFiles === undefined ? undefined : { rootFiles }));
 }
 
 /**
@@ -518,6 +496,28 @@ function openPrsOf({ key, repo }: { key: string; repo: string; }, { run, log, tr
     const located = key === "" ? entry : { ...entry, repo, repoKey: key };
     return held ? { ...located, blockersOf: lookupBlockersOf({ run, repo: trackerRepo }) } : located;
   });
+}
+
+/**
+ * #2101: THE ROWS A PULL REQUEST DECLARES IT CLOSES, as numbers -- `[]` for a body that declares nothing,
+ * a `Closes: none` opt-out, or a malformed one. NO SECOND PARSER: `extractClosesDeclaration` is B7's own,
+ * and a divergence between what B4 excludes and what the merge gate reads is exactly the drift that would
+ * let a PR be its own row here and somebody else's row there.
+ *
+ * #2617: ONLY THE ROWS OF `trackerRepo`. A bare `#7` names an issue of the PULL REQUEST'S OWN repository (`prRepo`) and
+ * `owner/repo#7` names that repository's, so a pull request of a layer repository that says `Closes #7` closes ITS #7 -- not the
+ * tracker's row 7 -- and must not be excused from a claim on that row. Both default to the project's first, so a body that names
+ * no repository, read for the first repository, returns what it always did.
+ *
+ *
+ * @param [where] the repository the body is on, and the tracker whose rows are asked about
+ */
+export function declaredClosedRows(body: string | null | undefined, { prRepo = REPO, trackerRepo = primaryTrackerRepo() }: { prRepo?: string; trackerRepo?: string; } = {}): number[] {
+  const declaration = extractClosesDeclaration(body);
+  if (declaration.kind !== "closes") return [];
+  return closesReferences(declaration)
+    .filter((reference) => (reference.repo ?? prRepo) === trackerRepo)
+    .map((reference) => reference.number);
 }
 
 /**

@@ -58,6 +58,10 @@ afterEach(() => forgetActivation());
 
 const GH_OPERATIONS = ["publishedReleasesOf", "pathCommitsPageOf", "commitFilesOf", "commitPullsOf"];
 
+const WORKER_REPOSITORY = { repo: WORKER, release: { kind: "npm" as const, package: PACKAGE }, releasablePaths: WORKER_PATHS };
+const replayWorld = (over: Partial<World> = {}): World => ({ commits: REPLAY_COMMITS, time: NPM_TIMES, ...over });
+const factOf = (world: World, repository: any = WORKER_REPOSITORY) => readRepoFact(fakes({ [repository.repo]: world }), repository);
+
 /**
  * The fake code host holding `worlds` (one history per repository: its releases and the commits of `main` with their files and pull requests), installed as the active one, and a fake registry. `refuse` repositories
  * answer every read with a 403. The `gh` handed to the reader is one that must never run: the code host answers from its world, and `calls` are the reads it was asked, by operation and subject.
@@ -82,13 +86,9 @@ function fakes(worlds: Record<string, World>, { refuse = [] as string[] } = {}) 
   };
   return { gh, registry, calls: host.rowsWorld.calls, registryCalls, world: host.rowsWorld };
 }
-
-const WORKER_REPOSITORY = { repo: WORKER, release: { kind: "npm" as const, package: PACKAGE }, releasablePaths: WORKER_PATHS };
-const replayWorld = (over: Partial<World> = {}): World => ({ commits: REPLAY_COMMITS, time: NPM_TIMES, ...over });
-const factOf = (world: World, repository: any = WORKER_REPOSITORY) => readRepoFact(fakes({ [repository.repo]: world }), repository);
 const readingsAt = (now: string, world: World) => releaseBehindReadings({ now: at(now), behind: [factOf(world)] });
 
-// --- the reading -------------------------------------------------------------------------------------------------------------------
+// --- the reading
 
 test("the worker replay: a release older than the oldest unreleased commit by over 24 hours trips, naming 0.3.0 and 6a943efd3", () => {
   const [r, ...rest] = readingsAt("2026-10-09T10:00:00Z", replayWorld());
@@ -149,7 +149,7 @@ test("a merge commit is not counted: its own commits carry the pull request", ()
   assert.equal(readingsAt("2026-10-10T00:00:00Z", replayWorld({ commits: [merge] }))[0].status, "clear");
 });
 
-// --- the declared line -------------------------------------------------------------------------------------------------------------
+// --- the declared line
 
 test("a commit whose pull request body has `no-release: a refactor` is clear and named declared; `no-release:` with no reason trips", () => {
   const declared = replayWorld({ commits: [{ sha: sha("eee555555"), at: "2026-10-08T09:00:00Z", files: [{ filename: "src/x.ts" }], pr: 5, body: "Tidy.\n\nno-release: a refactor\n" }] });
@@ -187,7 +187,7 @@ test("the predicate agrees with the gate's: a11ign/toolchain scripts/changeset-r
   for (const [body, expected] of reasons) assert.equal(noReleaseReason(body), expected, JSON.stringify(body));
 });
 
-// --- never released, the budget on the commits ------------------------------------------------------------------------------------
+// --- never released, the budget on the commits
 
 test("a repository that never released says `never released` and trips on the same 24 h clock; one under 24 h is clear", () => {
   const never = (kind: "npm" | "tag"): [World, any] => kind === "npm"
@@ -214,7 +214,7 @@ test("a long unreleased tail is bounded to the oldest 20: found in them it trips
   assert.match(unread.detail, /5 newer commit\(s\) not examined/);
 });
 
-// --- the reader: tag against npm, a refusal ---------------------------------------------------------------------------------------
+// --- the reader: tag against npm, a refusal
 
 test("a `tag` repository reads the latest GitHub Release and never the registry", () => {
   const repository = { repo: "a11ign/agent-org", release: { kind: "tag" as const }, releasablePaths: ["src/"] };
@@ -263,7 +263,7 @@ test("an answer that is not a list is a stated gap, and so is a listing that can
   assert.equal(releaseBehindReadings({ now: at("2026-10-10T00:00:00Z"), behind: null })[0].status, "unknown");
 });
 
-// --- the price: one read an hour -------------------------------------------------------------------------------------------------
+// --- the price: one read an hour
 
 test("two calls inside one hour make ONE read (the cache), a call an hour later makes another", () => {
   const dir = mkdtempSync(join(SCRATCH, "state-"));
@@ -317,7 +317,7 @@ test("the calls one read spends: a release, one listing per releasable path, and
   assert.equal(io.calls.length, 2 + 3 + 3);
 });
 
-// --- the signal through the org-health path ------------------------------------------------------------------------------------
+// --- the signal through the org-health path
 
 const QUIET = { now: at("2026-10-09T10:00:00Z"), lastMergedAt: at("2026-10-09T09:00:00Z"), work: { greenPrs: 0, claimableRows: 0 }, redPrs: [], refusals: {}, claimRefusals: [],
   drift: { behind: 0, ahead: 0, dirty: [] }, primarySince: null };

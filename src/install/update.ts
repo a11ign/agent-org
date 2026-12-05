@@ -123,78 +123,6 @@ export type UpdateDeps = Readonly<{
 
 export class UpdateRefusal extends Error {}
 
-/**
- * The production wiring of the conventions refresh (A11-145): the plugins of `settings` are refreshed through `claude`. It runs at every update (A11-169): a new run or round loads the new
- * copy, and a running session keeps the one it started with, since Claude Code keeps each version of a plugin in a folder of its own. Exported so the wiring is tested with a fake `claude`.
- */
-export function conventionsWiring(settings: Pick<TicketSettings, "plugins"> | null, home: string, run: Run = runProgram): Pick<UpdateDeps, "conventions"> {
-  return {
-    conventions: () => (settings === null ? { said: [], failed: [] } : updateConventions(settings.plugins, { run, stateOf: stateOfRecord(home, { record: join(home, ".claude", "plugins", "installed_plugins.json") }) })),
-  };
-}
-
-/**
- * The production wiring of the watchdog's upkeep (A11-363): a machine whose instance service is registered and whose watchdog service is not, gets the watchdog registered and started. A watchdog that is registered and stopped
- * is a person's `agent-org stop watchdog`, and is left stopped. Exported so the wiring is tested with stand-in services.
- */
-export function watchdogWiring(services: ServiceDeps): Pick<UpdateDeps, "watchdog"> {
-  return {
-    watchdog: () => {
-      try {
-        if (serviceState("instance", services) === "not-registered" || serviceState("watchdog", services) !== "not-registered") return { said: [], failed: [] };
-        registerService("watchdog", services);
-        return { said: ["registered the watchdog service, which restarts the instance when it stalls: `agent-org stop watchdog` turns it off"], failed: [] };
-      } catch (err) {
-        return { said: [], failed: [`the watchdog service could not be registered: ${String((err as Error)?.message ?? err).split("\n")[0]}. Run \`agent-org start watchdog\``] };
-      }
-    },
-  };
-}
-
-/**
- * The production wiring of herdr's upkeep (A11-184): `herdr` is run as the person, the newest release tags are read with `git ls-remote`, the terminal's unit is rewritten and restarted through the
- * service manager, and the newest versions are written to `herdr-status.json` for `doctor`. `newestHerdr` is read before the update's lock, since it is an HTTP read. Exported so the wiring is tested
- * with stand-in services, a stand-in `herdr` and a stand-in git.
- */
-export function herdrWiring(newestHerdr: HerdrNewest, services: ServiceDeps, seams: { herdr?: HerdrRun; remoteTags?: (repo: string) => string } = {}): Pick<UpdateDeps, "herdr"> {
-  const { env, home } = services;
-  return {
-    herdr: () => herdrUpkeep({
-      herdr: seams.herdr ?? runHerdr,
-      pluginsJson: () => services.read(join(herdrConfigDir(env, home), "plugins.json")),
-      remoteTags: seams.remoteTags ?? gitRemoteTags,
-      bunDir: () => {
-        const bun = findBun(home, env.PATH, services.exists);
-        return bun === null ? null : dirname(bun);
-      },
-      path: env.PATH ?? "/usr/bin:/bin",
-      lastStatus: () => readHerdrStatus(herdrStatusPath(env, home)),
-      terminalState: () => serviceState("terminal", services),
-      restartTerminal: () => reloadService("terminal", services),
-      newestHerdr,
-      writeStatus: (status) => writeHerdrStatus(herdrStatusPath(env, home), status),
-      now: () => Date.now(),
-    }),
-  };
-}
-
-/**
- * Move to the newest release and restart what ran, unless the release is breaking and a run is live and `force` is not given: then the folder is built, the drain record written, and nothing
- * else changes. What the plugins keep true is kept whatever the move did (the code host's stacking extension, A11-106), and the conventions plugins are refreshed: a failure to do either is said, never raised.
- * @returns whether `current` moved
- */
-export function update(options: { version: string | undefined; channel: Channel; force?: boolean }, deps: UpdateDeps): boolean {
-  try {
-    return moveTool(options, deps);
-  } finally {
-    keepPlugins(deps);
-    keepConventions(deps);
-    keepHost(deps);
-    keepHerdr(deps);
-    sayUpkeep(deps, deps.watchdog());
-  }
-}
-
 /** Runs `work` holding the update's lock, and THROWS without running it when another update holds it. The repairs run after it is released, since a repair may take the lock itself (the UI build's fetch). */
 export type UpdateLock = (work: () => void) => void;
 
@@ -216,6 +144,23 @@ export async function runUpdate(options: Parameters<typeof update>[0], deps: Upd
     if (locked.held) await keepRepaired(deps, locked.current);
   }
   return newFailures > 0 ? 1 : 0;
+}
+
+/**
+ * Move to the newest release and restart what ran, unless the release is breaking and a run is live and `force` is not given: then the folder is built, the drain record written, and nothing
+ * else changes. What the plugins keep true is kept whatever the move did (the code host's stacking extension, A11-106), and the conventions plugins are refreshed: a failure to do either is said, never raised.
+ * @returns whether `current` moved
+ */
+export function update(options: { version: string | undefined; channel: Channel; force?: boolean }, deps: UpdateDeps): boolean {
+  try {
+    return moveTool(options, deps);
+  } finally {
+    keepPlugins(deps);
+    keepConventions(deps);
+    keepHost(deps);
+    keepHerdr(deps);
+    sayUpkeep(deps, deps.watchdog());
+  }
 }
 
 /**
@@ -281,60 +226,8 @@ const refuseNoRelease = (tags: readonly string[], wanted: string): never => {
   throw new UpdateRefusal(`agent-org was not moved: ${why}. It stays where it is and does not fall back to main.`);
 };
 
-/**
- * Whether the release `tag` is yet to be released (A11-284): it declares a UI build (`agentOrg.shipsUiBuild` in its `package.json`) and CI has not attached it. A manifest that cannot be read and a probe that cannot tell are not "not yet": the tag is targeted and the build reports the real failure.
- */
-function awaitsUiBuild(deps: UpdateDeps, tag: string): boolean {
-  let manifest: string;
-  try {
-    manifest = deps.git(["show", `refs/tags/${tag}:package.json`]);
-  } catch {
-    return false;
-  }
-  return declaresUiBuildIn(manifest) && deps.released(tag) === "not-yet";
-}
-
-/**
- * The newest RELEASED release (A11-284). A tag exists minutes before CI attaches its UI build, and a release counts as released only once the build it declares is attached, so the tags are walked
- * newest first, each one that awaits its build is skipped, and the walk stops at the installed version, which is never asked about and never gone below. An installed version that is not one of the
- * tags (a main build, a checkout) gives the walk nothing to stop at, so it is not walked: the newest tag is the answer and the build reports why it cannot be had.
- */
-function newestReleased(deps: UpdateDeps, newestFirst: readonly string[], installed: string | null): Readonly<{ tag: string; notReleased: string[] }> {
-  const [newest = ""] = newestFirst;
-  if (installed === null || !newestFirst.includes(installed)) return { tag: newest, notReleased: [] };
-  const tag = newestFirst.find((candidate) => candidate === installed || !awaitsUiBuild(deps, candidate)) ?? newest;
-  return { tag, notReleased: newestFirst.slice(0, newestFirst.indexOf(tag)) };
-}
-
-/**
- * The release the move is to, or the main build. REFUSES when the mirror holds no such release: no fallback to `origin/main`, the host runs a release or the last one it ran. A named version (`--version`
- * or the host file's `toolVersion`) is the person's choice and is targeted as it is; following the newest targets the newest released one.
- */
-function choose(deps: UpdateDeps, version: string | undefined, channel: Channel): Choice {
-  if (channel === "main") return { target: { name: mainVersionName(deps.git), ref: "refs/heads/main" }, latest: "main", notReleased: [] };
-  const wanted = version ?? deps.pinned() ?? LATEST;
-  const tags = mirrorTags(deps.git);
-  const tag = chooseReleaseTag(tags, wanted);
-  if (tag === null) return refuseNoRelease(tags, wanted);
-  const newestFirst = tags.filter(isReleaseTag).toSorted((a, b) => compareReleaseTags(b, a));
-  if (wanted !== LATEST) return { target: { name: tag, ref: `refs/tags/${tag}` }, latest: newestFirst[0], notReleased: [] };
-  const released = newestReleased(deps, newestFirst, installedName(deps));
-  return { target: { name: released.tag, ref: `refs/tags/${released.tag}` }, latest: released.tag, notReleased: released.notReleased };
-}
-
 /** The version this install is at: the folder `current` names, else the version of the code running this (an install that has not migrated). */
 const installedName = (deps: UpdateDeps): string | null => deps.current() ?? toolVersionAt(deps.root);
-
-/** The breaking lines between what is installed and `target`, read from the target tag's changelog; none on the main channel or when the changelog cannot be read. */
-function breakingTo(deps: UpdateDeps, target: Target, installed: string | null, channel: Channel): ReturnType<typeof breakingLines> {
-  if (channel === "main") return [];
-  try {
-    return breakingLines(deps.git(["show", `${target.ref}:CHANGELOG.md`]), installed, target.name);
-  } catch (err) {
-    // Not known not to be breaking, so it is treated as breaking: with runs live it waits, and a wait is bounded.
-    return [{ release: target.name, summary: `Breaking: its changelog could not be read (${String((err as Error).message).split("\n")[0]})` }];
-  }
-}
 
 function moveTool({ version, channel, force = false }: { version: string | undefined; channel: Channel; force?: boolean }, deps: UpdateDeps): boolean {
   if (version !== undefined && channel === "main") throw new UpdateRefusal("--version picks a release, and --channel main follows main: give one of them");
@@ -374,6 +267,58 @@ function moveTool({ version, channel, force = false }: { version: string | undef
   const live = running.includes("instance") ? deps.liveRuns() : null;
   if (mustDrain({ breaking: breaking.length > 0, force, live })) return drain(deps, { target, latest, installed, channel, live: live ?? 0, lines: breaking.map((line) => `${line.release}: ${line.summary}`) });
   return apply(deps, { target, latest, installed, running, channel, holdForStarts: !force });
+}
+
+/** The breaking lines between what is installed and `target`, read from the target tag's changelog; none on the main channel or when the changelog cannot be read. */
+function breakingTo(deps: UpdateDeps, target: Target, installed: string | null, channel: Channel): ReturnType<typeof breakingLines> {
+  if (channel === "main") return [];
+  try {
+    return breakingLines(deps.git(["show", `${target.ref}:CHANGELOG.md`]), installed, target.name);
+  } catch (err) {
+    // Not known not to be breaking, so it is treated as breaking: with runs live it waits, and a wait is bounded.
+    return [{ release: target.name, summary: `Breaking: its changelog could not be read (${String((err as Error).message).split("\n")[0]})` }];
+  }
+}
+
+/**
+ * The release the move is to, or the main build. REFUSES when the mirror holds no such release: no fallback to `origin/main`, the host runs a release or the last one it ran. A named version (`--version`
+ * or the host file's `toolVersion`) is the person's choice and is targeted as it is; following the newest targets the newest released one.
+ */
+function choose(deps: UpdateDeps, version: string | undefined, channel: Channel): Choice {
+  if (channel === "main") return { target: { name: mainVersionName(deps.git), ref: "refs/heads/main" }, latest: "main", notReleased: [] };
+  const wanted = version ?? deps.pinned() ?? LATEST;
+  const tags = mirrorTags(deps.git);
+  const tag = chooseReleaseTag(tags, wanted);
+  if (tag === null) return refuseNoRelease(tags, wanted);
+  const newestFirst = tags.filter(isReleaseTag).toSorted((a, b) => compareReleaseTags(b, a));
+  if (wanted !== LATEST) return { target: { name: tag, ref: `refs/tags/${tag}` }, latest: newestFirst[0], notReleased: [] };
+  const released = newestReleased(deps, newestFirst, installedName(deps));
+  return { target: { name: released.tag, ref: `refs/tags/${released.tag}` }, latest: released.tag, notReleased: released.notReleased };
+}
+
+/**
+ * The newest RELEASED release (A11-284). A tag exists minutes before CI attaches its UI build, and a release counts as released only once the build it declares is attached, so the tags are walked
+ * newest first, each one that awaits its build is skipped, and the walk stops at the installed version, which is never asked about and never gone below. An installed version that is not one of the
+ * tags (a main build, a checkout) gives the walk nothing to stop at, so it is not walked: the newest tag is the answer and the build reports why it cannot be had.
+ */
+function newestReleased(deps: UpdateDeps, newestFirst: readonly string[], installed: string | null): Readonly<{ tag: string; notReleased: string[] }> {
+  const [newest = ""] = newestFirst;
+  if (installed === null || !newestFirst.includes(installed)) return { tag: newest, notReleased: [] };
+  const tag = newestFirst.find((candidate) => candidate === installed || !awaitsUiBuild(deps, candidate)) ?? newest;
+  return { tag, notReleased: newestFirst.slice(0, newestFirst.indexOf(tag)) };
+}
+
+/**
+ * Whether the release `tag` is yet to be released (A11-284): it declares a UI build (`agentOrg.shipsUiBuild` in its `package.json`) and CI has not attached it. A manifest that cannot be read and a probe that cannot tell are not "not yet": the tag is targeted and the build reports the real failure.
+ */
+function awaitsUiBuild(deps: UpdateDeps, tag: string): boolean {
+  let manifest: string;
+  try {
+    manifest = deps.git(["show", `refs/tags/${tag}:package.json`]);
+  } catch {
+    return false;
+  }
+  return declaresUiBuildIn(manifest) && deps.released(tag) === "not-yet";
 }
 
 /** Whether a breaking release waits on live runs: it is breaking, `--force` is not given, and the instance has a live run (a queue that cannot be read has none to wait for). */
@@ -491,35 +436,6 @@ function recordStatus(deps: UpdateDeps, channel: Channel, { latest, installed }:
   deps.status.write({ checkedAt: new Date(deps.now()).toISOString(), channel, installed, latest, latestSince: date(channel === "main" ? "refs/heads/main" : `refs/tags/${latest}`) });
 }
 
-/** The `toolVersion` the host file pins, when it is a release tag (`latest` is no pin). */
-export function pinnedVersion(env: NodeJS.ProcessEnv = process.env): string | undefined {
-  const text = readOrNull(hostFilePath(env));
-  if (text === null) return undefined;
-  let value: unknown;
-  try {
-    value = (JSON.parse(text) as { toolVersion?: unknown }).toolVersion;
-  } catch {
-    return undefined;
-  }
-  if (value === undefined || value === LATEST) return undefined;
-  if (!isToolVersion(value)) throw new UpdateRefusal(`the host file's toolVersion is ${JSON.stringify(value)}, which is neither "latest" nor a release tag such as v0.3.0: fix it, and the update will not follow the newest release meanwhile`);
-  return String(value);
-}
-
-/**
- * The production wiring of the update's repairs (A11-500): the doctor's own rows and repairs, read as `agent-org doctor` reads them. `doctor.ts` is loaded only when the repairs run, so the move is not slowed by
- * its imports. A queue that cannot be read is taken as live, as `doctor --fix` takes it, so a restart waits.
- */
-function doctorRepairWiring(): UpdateDeps["repair"] {
-  return {
-    diagnose: async () => {
-      const { defaultDoctorDeps, diagnose } = await import("./doctor.ts");
-      return diagnose(defaultDoctorDeps());
-    },
-    runsLive: () => (readLiveRuns() ?? 1) > 0,
-  };
-}
-
 function defaultUpdateDeps(upkeep: UpdateDeps["upkeep"], newestHerdr: HerdrNewest): UpdateDeps {
   // Corepack fetches the pinned pnpm the first time; with no person at a prompt, it must not ask.
   process.env.COREPACK_ENABLE_DOWNLOAD_PROMPT = "0";
@@ -567,6 +483,90 @@ function defaultUpdateDeps(upkeep: UpdateDeps["upkeep"], newestHerdr: HerdrNewes
     hostInstall: () => hostInstallUpkeep(tool),
     repair: doctorRepairWiring(),
     out: console,
+  };
+}
+
+/**
+ * The production wiring of the update's repairs (A11-500): the doctor's own rows and repairs, read as `agent-org doctor` reads them. `doctor.ts` is loaded only when the repairs run, so the move is not slowed by
+ * its imports. A queue that cannot be read is taken as live, as `doctor --fix` takes it, so a restart waits.
+ */
+function doctorRepairWiring(): UpdateDeps["repair"] {
+  return {
+    diagnose: async () => {
+      const { defaultDoctorDeps, diagnose } = await import("./doctor.ts");
+      return diagnose(defaultDoctorDeps());
+    },
+    runsLive: () => (readLiveRuns() ?? 1) > 0,
+  };
+}
+
+/** The `toolVersion` the host file pins, when it is a release tag (`latest` is no pin). */
+export function pinnedVersion(env: NodeJS.ProcessEnv = process.env): string | undefined {
+  const text = readOrNull(hostFilePath(env));
+  if (text === null) return undefined;
+  let value: unknown;
+  try {
+    value = (JSON.parse(text) as { toolVersion?: unknown }).toolVersion;
+  } catch {
+    return undefined;
+  }
+  if (value === undefined || value === LATEST) return undefined;
+  if (!isToolVersion(value)) throw new UpdateRefusal(`the host file's toolVersion is ${JSON.stringify(value)}, which is neither "latest" nor a release tag such as v0.3.0: fix it, and the update will not follow the newest release meanwhile`);
+  return String(value);
+}
+
+/**
+ * The production wiring of herdr's upkeep (A11-184): `herdr` is run as the person, the newest release tags are read with `git ls-remote`, the terminal's unit is rewritten and restarted through the
+ * service manager, and the newest versions are written to `herdr-status.json` for `doctor`. `newestHerdr` is read before the update's lock, since it is an HTTP read. Exported so the wiring is tested
+ * with stand-in services, a stand-in `herdr` and a stand-in git.
+ */
+export function herdrWiring(newestHerdr: HerdrNewest, services: ServiceDeps, seams: { herdr?: HerdrRun; remoteTags?: (repo: string) => string } = {}): Pick<UpdateDeps, "herdr"> {
+  const { env, home } = services;
+  return {
+    herdr: () => herdrUpkeep({
+      herdr: seams.herdr ?? runHerdr,
+      pluginsJson: () => services.read(join(herdrConfigDir(env, home), "plugins.json")),
+      remoteTags: seams.remoteTags ?? gitRemoteTags,
+      bunDir: () => {
+        const bun = findBun(home, env.PATH, services.exists);
+        return bun === null ? null : dirname(bun);
+      },
+      path: env.PATH ?? "/usr/bin:/bin",
+      lastStatus: () => readHerdrStatus(herdrStatusPath(env, home)),
+      terminalState: () => serviceState("terminal", services),
+      restartTerminal: () => reloadService("terminal", services),
+      newestHerdr,
+      writeStatus: (status) => writeHerdrStatus(herdrStatusPath(env, home), status),
+      now: () => Date.now(),
+    }),
+  };
+}
+
+/**
+ * The production wiring of the watchdog's upkeep (A11-363): a machine whose instance service is registered and whose watchdog service is not, gets the watchdog registered and started. A watchdog that is registered and stopped
+ * is a person's `agent-org stop watchdog`, and is left stopped. Exported so the wiring is tested with stand-in services.
+ */
+export function watchdogWiring(services: ServiceDeps): Pick<UpdateDeps, "watchdog"> {
+  return {
+    watchdog: () => {
+      try {
+        if (serviceState("instance", services) === "not-registered" || serviceState("watchdog", services) !== "not-registered") return { said: [], failed: [] };
+        registerService("watchdog", services);
+        return { said: ["registered the watchdog service, which restarts the instance when it stalls: `agent-org stop watchdog` turns it off"], failed: [] };
+      } catch (err) {
+        return { said: [], failed: [`the watchdog service could not be registered: ${String((err as Error)?.message ?? err).split("\n")[0]}. Run \`agent-org start watchdog\``] };
+      }
+    },
+  };
+}
+
+/**
+ * The production wiring of the conventions refresh (A11-145): the plugins of `settings` are refreshed through `claude`. It runs at every update (A11-169): a new run or round loads the new
+ * copy, and a running session keeps the one it started with, since Claude Code keeps each version of a plugin in a folder of its own. Exported so the wiring is tested with a fake `claude`.
+ */
+export function conventionsWiring(settings: Pick<TicketSettings, "plugins"> | null, home: string, run: Run = runProgram): Pick<UpdateDeps, "conventions"> {
+  return {
+    conventions: () => (settings === null ? { said: [], failed: [] } : updateConventions(settings.plugins, { run, stateOf: stateOfRecord(home, { record: join(home, ".claude", "plugins", "installed_plugins.json") }) })),
   };
 }
 

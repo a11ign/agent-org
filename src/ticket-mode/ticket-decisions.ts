@@ -15,23 +15,6 @@ const CHAIRMAN_DECISION = /chairman['’]s decision|the chairman decided|decided
 /** One line of a description, and whether a code fence holds it (a fence's own opening and closing lines are held). */
 export type Line = Readonly<{ text: string; fenced: boolean }>;
 
-/** The lines of `description`, each marked with whether a code fence holds it. PURE. */
-export function linesOf(description: string): Line[] {
-  let inFence = false;
-  return description.split("\n").map((text) => {
-    const edge = FENCE.test(text);
-    const fenced = inFence || edge;
-    if (edge) inFence = !inFence;
-    return { text, fenced };
-  });
-}
-
-/** The index past the last line of the section whose heading is at `from`: the next heading of its own level or a higher one, outside a fence. PURE. */
-export function sectionEnd(lines: readonly Line[], from: number, level: number): number {
-  const next = lines.findIndex(({ text, fenced }, at) => at > from && !fenced && (ANY_HEADING.exec(text)?.[1].length ?? Infinity) <= level);
-  return next === -1 ? lines.length : next;
-}
-
 /**
  * The ticket's explicit decisions, as the ticket words them, or null when it has none (or no description): every `Decisions` or `Behaviour` section, heading included and running to the next heading of its own
  * level or a higher one, and every other line that marks a chairman's decision. Each comes once, in the order the ticket has them, apart by a blank line. PURE.
@@ -55,6 +38,23 @@ export function decisionsOf(description: string | null | undefined): string | nu
   }
   const once = [...new Set(quoted)];
   return once.length === 0 ? null : once.join("\n\n");
+}
+
+/** The index past the last line of the section whose heading is at `from`: the next heading of its own level or a higher one, outside a fence. PURE. */
+export function sectionEnd(lines: readonly Line[], from: number, level: number): number {
+  const next = lines.findIndex(({ text, fenced }, at) => at > from && !fenced && (ANY_HEADING.exec(text)?.[1].length ?? Infinity) <= level);
+  return next === -1 ? lines.length : next;
+}
+
+/** The lines of `description`, each marked with whether a code fence holds it. PURE. */
+export function linesOf(description: string): Line[] {
+  let inFence = false;
+  return description.split("\n").map((text) => {
+    const edge = FENCE.test(text);
+    const fenced = inFence || edge;
+    if (edge) inFence = !inFence;
+    return { text, fenced };
+  });
 }
 
 /** Whether the description has a section headed `Decisions`, outside a code fence: the heading form {@link decisionsOf} reads, without `Behaviour` and the chairman's one-line decisions (A11-250). PURE. */

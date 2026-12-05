@@ -37,6 +37,16 @@ export type LimitEvent = { kind: "enter" | "leave"; account: string; at: number;
 export type FlagReading = "on" | "off" | "unknown";
 
 /**
+ * The gate's pause for the tick that asks, or `null`. A flag that reads OFF holds nothing whatever the record says, so switching it off is the revert.
+ * Otherwise (on, or unknown) the record for `account` decides, and a record that cannot be read holds {@link UNREADABLE_PAUSE}.
+ * `dir` is the state directory the canary is read from, so a test points it at a fixture; `state` is given by a test to skip that read.
+ */
+export function pausedNow(now: number, dir: string = REVIEWER_STATE_DIR, state?: CanaryState, account: string = homedir()): AccountLimit | null {
+  if (accountLimitFlag(dir, state) === "off") return null;
+  return pauseRecorded(now, dir, account);
+}
+
+/**
  * The flag, read from the canary state at `dir` (or the `state` a test gives). `unknown` when that state cannot be read, which the flag's own reader reports
  * and reads OFF; an unknown flag is not a switched-off one.
  */
@@ -49,29 +59,6 @@ export function accountLimitFlag(dir: string = REVIEWER_STATE_DIR, state?: Canar
   } catch {
     return "unknown";
   }
-}
-
-/** Written whole, to a sibling file renamed into place, so a reader never sees half a record. */
-export function writeAccountLimits(path: string, limits: AccountLimits): void {
-  mkdirSync(dirname(path), { recursive: true });
-  const tmp = `${path}.tmp`;
-  writeFileSync(tmp, `${JSON.stringify(limits, null, 2)}\n`);
-  renameSync(tmp, path);
-}
-
-/**
- * The gate's pause for the tick that asks, or `null`. A flag that reads OFF holds nothing whatever the record says, so switching it off is the revert.
- * Otherwise (on, or unknown) the record for `account` decides, and a record that cannot be read holds {@link UNREADABLE_PAUSE}.
- * `dir` is the state directory the canary is read from, so a test points it at a fixture; `state` is given by a test to skip that read.
- */
-export function pausedNow(now: number, dir: string = REVIEWER_STATE_DIR, state?: CanaryState, account: string = homedir()): AccountLimit | null {
-  if (accountLimitFlag(dir, state) === "off") return null;
-  return pauseRecorded(now, dir, account);
-}
-
-/** The state directory's log of entering and leaving, appended to by the tick. */
-export function accountLimitLogPath(dir: string = REVIEWER_STATE_DIR): string {
-  return join(dir, ACCOUNT_LIMIT_LOG);
 }
 
 /**
@@ -99,6 +86,19 @@ export function tickAccountLimit(seen: AccountLimit | null, now: number, say: (l
   return next ?? null;
 }
 
+/** The state directory's log of entering and leaving, appended to by the tick. */
+export function accountLimitLogPath(dir: string = REVIEWER_STATE_DIR): string {
+  return join(dir, ACCOUNT_LIMIT_LOG);
+}
+
+/** Written whole, to a sibling file renamed into place, so a reader never sees half a record. */
+export function writeAccountLimits(path: string, limits: AccountLimits): void {
+  mkdirSync(dirname(path), { recursive: true });
+  const tmp = `${path}.tmp`;
+  writeFileSync(tmp, `${JSON.stringify(limits, null, 2)}\n`);
+  renameSync(tmp, path);
+}
+
 /** The line a refused order is given, naming the session that spent the allowance and when the pause ends. */
 export function pauseRefusal(limit: AccountLimit): string {
   if (limit.seenOn === UNREADABLE_RECORD) {
@@ -107,17 +107,6 @@ export function pauseRefusal(limit: AccountLimit): string {
   }
   return `the account's Claude allowance is spent on "${limit.seenOn}" until ${new Date(limit.limitedUntil).toISOString()} `
     + `(${ACCOUNT_LIMIT_FLAG}): no Claude seat is started or prompted, and no row is claimed, until then`;
-}
-
-function enterEvent(limit: AccountLimit, account: string, at: number): LimitEvent {
-  const line = `Claude allowance spent on "${limit.seenOn}" until ${new Date(limit.limitedUntil).toISOString()}: Claude work is paused `
-    + "account-wide; Codex reviews and merges go on, and Claude work resumes by itself at that reset.";
-  return { kind: "enter", account, at, limitedUntil: limit.limitedUntil, seenOn: limit.seenOn, text: limit.text, line };
-}
-
-function leaveEvent(limit: AccountLimit, account: string, at: number): LimitEvent {
-  const line = `Claude allowance is back (the pause that began on "${limit.seenOn}" ended at ${new Date(limit.limitedUntil).toISOString()}): Claude work resumes.`;
-  return { kind: "leave", account, at, limitedUntil: limit.limitedUntil, seenOn: limit.seenOn, text: limit.text, line };
 }
 
 /**
@@ -140,4 +129,15 @@ export function nextLimit(prev: AccountLimit | undefined, seen: AccountLimit | n
   if (prev === undefined) return { next: undefined, events: [] };
   if (holding) return { next: prev, events: [] };
   return { next: undefined, events: [leaveEvent(prev, account, now)] };
+}
+
+function leaveEvent(limit: AccountLimit, account: string, at: number): LimitEvent {
+  const line = `Claude allowance is back (the pause that began on "${limit.seenOn}" ended at ${new Date(limit.limitedUntil).toISOString()}): Claude work resumes.`;
+  return { kind: "leave", account, at, limitedUntil: limit.limitedUntil, seenOn: limit.seenOn, text: limit.text, line };
+}
+
+function enterEvent(limit: AccountLimit, account: string, at: number): LimitEvent {
+  const line = `Claude allowance spent on "${limit.seenOn}" until ${new Date(limit.limitedUntil).toISOString()}: Claude work is paused `
+    + "account-wide; Codex reviews and merges go on, and Claude work resumes by itself at that reset.";
+  return { kind: "enter", account, at, limitedUntil: limit.limitedUntil, seenOn: limit.seenOn, text: limit.text, line };
 }

@@ -37,6 +37,9 @@ const TRAILING_NUMBER = /-[0-9]+$/;
 
 const sha256 = (text: string): string => createHash("sha256").update(text).digest("hex");
 
+/** Whether `key` is a reviewer's repository key (`""`, the primary's, is none). */
+export const isReviewerKey = (key: string): boolean => isName(key, REVIEWER_KEY_RULE);
+
 /** Whether `name` is one `rule` accepts as it is. */
 export function isName(name: string, rule: NameRule): boolean {
   return name !== ""
@@ -46,8 +49,22 @@ export function isName(name: string, rule: NameRule): boolean {
     && (rule.maxLength === undefined || name.length <= rule.maxLength);
 }
 
-/** Whether `key` is a reviewer's repository key (`""`, the primary's, is none). */
-export const isReviewerKey = (key: string): boolean => isName(key, REVIEWER_KEY_RULE);
+/**
+ * The reviewer key of each of the host's clones, by the clone's name (`host.json`'s `clones`) (PURE, deterministic, the same in any order of `clones`). A key is `derivedName(name, REVIEWER_KEY_RULE)`
+ * (`a11ign.github.io` is `a11ign-github-io`), and a key two clones or a clone and a declared key (`declared`, the project's) would share is made distinct: a declared key keeps it, then a clone whose real
+ * name IS the key (it was valid already, so its running seats keep their names), and every other clone takes `<key>-h<7 hex of SHA-256 of its real name>`. The `h` means the suffix never reads as `-<digits>`.
+ */
+export function cloneKeys(clones: Readonly<Record<string, unknown>>, declared: readonly string[]): ReadonlyMap<string, string> {
+  const names = Object.keys(clones);
+  const bases = new Map(names.map((name) => [name, derivedName(name, REVIEWER_KEY_RULE)]));
+  const makers = new Map<string, number>();
+  for (const base of bases.values()) makers.set(base, (makers.get(base) ?? 0) + 1);
+  return new Map(names.map((name) => {
+    const base = bases.get(name)!;
+    const keepsBase = !declared.includes(base) && (name === base || makers.get(base) === 1);
+    return [name, keepsBase ? base : `${base}-h${sha256(name).slice(0, COLLISION_HASH_LENGTH)}`];
+  }));
+}
 
 /**
  * The name `rule` accepts for `real` (PURE, deterministic). A name the rule already accepts, after lowercasing, comes back unchanged, so nothing that works today is renamed. Any other has its disallowed characters
@@ -66,21 +83,4 @@ export function derivedName(real: string, rule: NameRule): string {
   const tail = number.length > TAIL_MAX ? "" : number;
   const head = name.slice(0, rule.maxLength - tail.length - 1 - HASH_LENGTH).replace(/[-_]+$/, "");
   return `${head}${tail}-${sha256(real).slice(0, HASH_LENGTH)}`;
-}
-
-/**
- * The reviewer key of each of the host's clones, by the clone's name (`host.json`'s `clones`) (PURE, deterministic, the same in any order of `clones`). A key is `derivedName(name, REVIEWER_KEY_RULE)`
- * (`a11ign.github.io` is `a11ign-github-io`), and a key two clones or a clone and a declared key (`declared`, the project's) would share is made distinct: a declared key keeps it, then a clone whose real
- * name IS the key (it was valid already, so its running seats keep their names), and every other clone takes `<key>-h<7 hex of SHA-256 of its real name>`. The `h` means the suffix never reads as `-<digits>`.
- */
-export function cloneKeys(clones: Readonly<Record<string, unknown>>, declared: readonly string[]): ReadonlyMap<string, string> {
-  const names = Object.keys(clones);
-  const bases = new Map(names.map((name) => [name, derivedName(name, REVIEWER_KEY_RULE)]));
-  const makers = new Map<string, number>();
-  for (const base of bases.values()) makers.set(base, (makers.get(base) ?? 0) + 1);
-  return new Map(names.map((name) => {
-    const base = bases.get(name)!;
-    const keepsBase = !declared.includes(base) && (name === base || makers.get(base) === 1);
-    return [name, keepsBase ? base : `${base}-h${sha256(name).slice(0, COLLISION_HASH_LENGTH)}`];
-  }));
 }

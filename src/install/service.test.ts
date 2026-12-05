@@ -15,22 +15,6 @@ type Answer = (args: string[]) => RunResult;
 const done = (stdout = ""): RunResult => ({ status: 0, stdout, stderr: "" });
 const absent: RunResult = { status: 113, stdout: "", stderr: "Could not find service" };
 
-function deps(platform: NodeJS.Platform, answers: Record<string, Answer> = {}, overrides: Partial<ServiceDeps> = {}) {
-  const home = tmpDir("service-");
-  const files = new Map<string, string>([[join(home, ".agent-org", "host.json"), "{}"]]);
-  const calls: string[] = [];
-  const value: ServiceDeps = {
-    platform, env: { PATH: "/opt/bin:/usr/bin" }, home, uid: 501, node: "/opt/node/bin/node", toolRoot: "/opt/agent-org", commands: COMMANDS, user: "alice",
-    exists: (path) => files.has(path), read: (path) => files.get(path) ?? null, write: (path, text) => { files.set(path, text); },
-    run: (file, args) => {
-      calls.push([file, ...args].join(" "));
-      return (answers[`${file} ${args[0]}`] ?? (() => done()))(args);
-    },
-    ...overrides,
-  };
-  return { deps: value, files, calls, home };
-}
-
 test("the instance service's systemd unit runs ticket:serve with the host file, from this node", () => {
   const { deps: d, home } = deps("linux");
   const unit = unitFor("instance", d);
@@ -201,6 +185,22 @@ function withTerminal(platform: NodeJS.Platform, host: Record<string, unknown> =
   made.files.set(join(made.home, ".config", "herdr", "plugins.json"), JSON.stringify([{ plugin_id: "devswha.herdr-web-ui", plugin_root: ROOT }]));
   made.files.set(join(made.home, ".bun", "bin", "bun"), "");
   return made;
+}
+
+function deps(platform: NodeJS.Platform, answers: Record<string, Answer> = {}, overrides: Partial<ServiceDeps> = {}) {
+  const home = tmpDir("service-");
+  const files = new Map<string, string>([[join(home, ".agent-org", "host.json"), "{}"]]);
+  const calls: string[] = [];
+  const value: ServiceDeps = {
+    platform, env: { PATH: "/opt/bin:/usr/bin" }, home, uid: 501, node: "/opt/node/bin/node", toolRoot: "/opt/agent-org", commands: COMMANDS, user: "alice",
+    exists: (path) => files.has(path), read: (path) => files.get(path) ?? null, write: (path, text) => { files.set(path, text); },
+    run: (file, args) => {
+      calls.push([file, ...args].join(" "));
+      return (answers[`${file} ${args[0]}`] ?? (() => done()))(args);
+    },
+    ...overrides,
+  };
+  return { deps: value, files, calls, home };
 }
 
 test("the terminal unit runs the plugin's supervisor with bun, on 127.0.0.1:7318, attached by HERDR_SOCKET to the tickets session", () => {
@@ -404,24 +404,6 @@ const AGENTS_HOST = JSON.stringify({
   AllowFunnel: { "agents.tail1234.ts.net:443": true },
 });
 
-/** A machine on a tailnet: its `tailscale` answers as `answers` says, a host file with `tickets`, and every call made, in order. */
-function onTailnet(tickets: Record<string, unknown>, answers: { status?: RunResult; serve?: string; put?: RunResult; remove?: RunResult } = {}) {
-  const calls: string[] = [];
-  const run = (file: string, args: string[]): RunResult => {
-    calls.push([file, ...args].join(" "));
-    if (file !== "tailscale") return done();
-    if (args[0] === "status") return answers.status ?? done(STATUS);
-    if (args[1] === "status") return done(answers.serve ?? "{}");
-    if (args.includes("off")) return answers.remove ?? done();
-    return answers.put ?? done();
-  };
-  const made = deps("linux", {}, { run });
-  made.files.set(join(made.home, ".agent-org", "host.json"), JSON.stringify({ clones: { a: "/src/a" }, tickets }));
-  made.files.set(join(made.home, ".config", "herdr", "plugins.json"), JSON.stringify([{ plugin_id: "devswha.herdr-web-ui", plugin_root: ROOT }]));
-  made.files.set(join(made.home, ".bun", "bin", "bun"), "");
-  return { ...made, calls, tailscale: () => calls.filter((call) => call.startsWith("tailscale")) };
-}
-
 const SERVED = { serve: "tailscale", uiPort: 4748 };
 
 test("start ui with tickets.serve checks the tailnet, starts the unit, then serves its loopback port on the tailnet's 9443", async () => {
@@ -614,6 +596,24 @@ function registered(serve: string, tickets: Record<string, unknown> = TERMINAL_T
   const run = t.deps.run;
   const deps: ServiceDeps = { ...t.deps, run: (file, args) => (file === "systemctl" && args[1] === "is-active" ? done(running ? "active\n" : "inactive\n") : run(file, args)) };
   return { ...t, deps };
+}
+
+/** A machine on a tailnet: its `tailscale` answers as `answers` says, a host file with `tickets`, and every call made, in order. */
+function onTailnet(tickets: Record<string, unknown>, answers: { status?: RunResult; serve?: string; put?: RunResult; remove?: RunResult } = {}) {
+  const calls: string[] = [];
+  const run = (file: string, args: string[]): RunResult => {
+    calls.push([file, ...args].join(" "));
+    if (file !== "tailscale") return done();
+    if (args[0] === "status") return answers.status ?? done(STATUS);
+    if (args[1] === "status") return done(answers.serve ?? "{}");
+    if (args.includes("off")) return answers.remove ?? done();
+    return answers.put ?? done();
+  };
+  const made = deps("linux", {}, { run });
+  made.files.set(join(made.home, ".agent-org", "host.json"), JSON.stringify({ clones: { a: "/src/a" }, tickets }));
+  made.files.set(join(made.home, ".config", "herdr", "plugins.json"), JSON.stringify([{ plugin_id: "devswha.herdr-web-ui", plugin_root: ROOT }]));
+  made.files.set(join(made.home, ".bun", "bin", "bun"), "");
+  return { ...made, calls, tailscale: () => calls.filter((call) => call.startsWith("tailscale")) };
 }
 const serveCalls = (t: ReturnType<typeof onTailnet>) => t.tailscale().filter((call) => call.includes("--bg") || call.includes(" off") || call.includes("reset"));
 

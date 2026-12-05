@@ -32,13 +32,13 @@ const NOT_READ = "I can't see it: I couldn't read it just now.";
 export const STEP_BUTTONS = Object.freeze(["done", "stuck", "explain"]);
 export const RETRY_BUTTONS = Object.freeze(["done", "stuck", "later"]);
 
-/** The key every line of one request's walk carries, from `request:<repo>#<n>`. */
-export function walkKey(request: string): string {
-  return `walk:${request}`;
-}
-
 /** `position` is the step awaiting Done (1-based; one past the last once every step is confirmed). `shown` is by message ref. */
 export type Progress = { position: number; shown: Map<string, { step: number; text: string; request: string }>; shownSteps: Set<number> };
+
+/** The step the walk is on, for the watcher's first message and its reminders. */
+export function walkPosition(lines: Record<string, any>[], request: string): number {
+  return walkProgress(lines, request).position;
+}
 
 /** Where one request's walk is, read from the ledger and nowhere else. */
 export function walkProgress(lines: Record<string, any>[], request: string): Progress {
@@ -52,20 +52,9 @@ export function walkProgress(lines: Record<string, any>[], request: string): Pro
   };
 }
 
-/**
- * The step a message shows. A step message the listener sent says so itself (`shown`); a message the CORE sent (the ask, an update, a reminder) showed the step the walk was on WHEN IT WENT, which the
- * ledger's order answers: one past the highest step confirmed before its line. Null for a message that is neither, which the caller takes to be the step the walk is on now.
- */
-export function stepOf(lines: Record<string, any>[], request: string, ref: string): number | null {
-  const shown = lines.find((line) => line.direction === WALK_DIRECTION && line.event === "shown" && String(line.messageRef) === ref);
-  if (shown !== undefined) return Number(shown.step);
-  const at = lines.findIndex((line) => line.key === request && line.status === "sent" && String(line.providerMessageId) === ref);
-  return at === -1 ? null : walkProgress(lines.slice(0, at), request).position;
-}
-
-/** The step the walk is on, for the watcher's first message and its reminders. */
-export function walkPosition(lines: Record<string, any>[], request: string): number {
-  return walkProgress(lines, request).position;
+/** The key every line of one request's walk carries, from `request:<repo>#<n>`. */
+export function walkKey(request: string): string {
+  return `walk:${request}`;
 }
 
 /**
@@ -77,34 +66,8 @@ export function stepMessageOf(lines: Record<string, any>[], ref: string): { key:
   return shown === undefined ? null : { key: String(shown.request), text: String(shown.text ?? "") };
 }
 
-/** Whether what was read is what the brief said it should be (case is not a difference). */
-function matches({ compare, expected }: Verify, value: string): boolean {
-  const [read, wanted] = [value.trim().toLowerCase(), expected.toLowerCase()];
-  return compare === "is" ? read === wanted : read.includes(wanted);
-}
-
-/**
- * Why a read could not be made, as the chairman may be told it: the "could not check" form is passed through the checker that refused, as it was written to be, and states nothing.
- */
-async function unreadable(prepared: Prepared, deps: { readers: Readers; now: () => number; }): Promise<string> {
-  if (prepared.outcome === "checked") return "";
-  if (prepared.sendable === undefined) return prepared.problems.map((problem) => problem.reason).join("; ");
-  const told = await prepareReply(prepared.sendable, deps);
-  return told.outcome === "checked" ? told.text : prepared.sendable;
-}
-
 /** `verified` is whether a read decided it (false for a step with no `Verify:`); `checked` is what the read said. */
 export type Verdict = { advance: boolean; words: string; checked: string | null; verified: boolean };
-
-async function judge({ verify }: Step, { readers, now }: { readers: Readers; now: () => number; }): Promise<Verdict> {
-  if (verify === null) return { advance: true, words: CANNOT_CHECK, checked: null, verified: false };
-  // ONE read, and the words are built from it: the value that was compared is the value that is shown. The text around the placeholder holds no claim for the checker to refuse.
-  const prepared = await prepareReply(`I read: ${verify.read}`, { readers, now });
-  if (prepared.outcome !== "checked") return { advance: false, words: `${NOT_READ}\n${await unreadable(prepared, { readers, now })}`, checked: null, verified: true };
-  const value = prepared.values[verify.read];
-  const shows = matches(verify, value);
-  return { advance: shows, words: `${shows ? SEEN : NOT_SEEN}\n${prepared.text}`, checked: value, verified: true };
-}
 
 /** What the listener sends. `recordSent` is called with the sent message's ref, and writes the `shown` line that makes a press under it known. */
 export type WalkReply = { reason: string; text: string; buttons?: readonly string[]; recordSent?: (messageRef: string) => void; clearKeyboard?: string | null };
@@ -113,19 +76,20 @@ export function createWalk({ ledger, readers, now }: {
         ledger: { append: (entry: Record<string, unknown>) => Record<string, any>; read: () => Record<string, any>[]; };
         readers: Readers; now: () => number;
     }) {
-  function record(request: string, event: string, fields: Record<string, unknown>) {
-    ledger.append({ direction: WALK_DIRECTION, walk: walkKey(request), request, event, ...fields });
-  }
-
-  function shownWhenSent({ request, step, text }: { request: string; step: number; text: string; }): (messageRef: string) => void {
-    return (messageRef) => record(request, "shown", { step, messageRef, text });
-  }
 
   /** The next step, with what was just confirmed above it. */
   function advanced({ request, total, step, text, words }: { request: string; total: number; step: number; text: string; words: string; }): WalkReply {
     return {
       reason: "advanced", text: `${words}\n\n${stepLine({ position: step, total, text })}`, buttons: STEP_BUTTONS, recordSent: shownWhenSent({ request, step, text }),
     };
+  }
+
+  function shownWhenSent({ request, step, text }: { request: string; step: number; text: string; }): (messageRef: string) => void {
+    return (messageRef) => record(request, "shown", { step, messageRef, text });
+  }
+
+  function record(request: string, event: string, fields: Record<string, unknown>) {
+    ledger.append({ direction: WALK_DIRECTION, walk: walkKey(request), request, event, ...fields });
   }
 
   return {
@@ -148,6 +112,43 @@ export function createWalk({ ledger, readers, now }: {
       return { ...advanced({ request, total, step: step + 1, text: walk.steps[step].text, words: verdict.words }), clearKeyboard: ref };
     },
   };
+}
+
+async function judge({ verify }: Step, { readers, now }: { readers: Readers; now: () => number; }): Promise<Verdict> {
+  if (verify === null) return { advance: true, words: CANNOT_CHECK, checked: null, verified: false };
+  // ONE read, and the words are built from it: the value that was compared is the value that is shown. The text around the placeholder holds no claim for the checker to refuse.
+  const prepared = await prepareReply(`I read: ${verify.read}`, { readers, now });
+  if (prepared.outcome !== "checked") return { advance: false, words: `${NOT_READ}\n${await unreadable(prepared, { readers, now })}`, checked: null, verified: true };
+  const value = prepared.values[verify.read];
+  const shows = matches(verify, value);
+  return { advance: shows, words: `${shows ? SEEN : NOT_SEEN}\n${prepared.text}`, checked: value, verified: true };
+}
+
+/** Whether what was read is what the brief said it should be (case is not a difference). */
+function matches({ compare, expected }: Verify, value: string): boolean {
+  const [read, wanted] = [value.trim().toLowerCase(), expected.toLowerCase()];
+  return compare === "is" ? read === wanted : read.includes(wanted);
+}
+
+/**
+ * Why a read could not be made, as the chairman may be told it: the "could not check" form is passed through the checker that refused, as it was written to be, and states nothing.
+ */
+async function unreadable(prepared: Prepared, deps: { readers: Readers; now: () => number; }): Promise<string> {
+  if (prepared.outcome === "checked") return "";
+  if (prepared.sendable === undefined) return prepared.problems.map((problem) => problem.reason).join("; ");
+  const told = await prepareReply(prepared.sendable, deps);
+  return told.outcome === "checked" ? told.text : prepared.sendable;
+}
+
+/**
+ * The step a message shows. A step message the listener sent says so itself (`shown`); a message the CORE sent (the ask, an update, a reminder) showed the step the walk was on WHEN IT WENT, which the
+ * ledger's order answers: one past the highest step confirmed before its line. Null for a message that is neither, which the caller takes to be the step the walk is on now.
+ */
+export function stepOf(lines: Record<string, any>[], request: string, ref: string): number | null {
+  const shown = lines.find((line) => line.direction === WALK_DIRECTION && line.event === "shown" && String(line.messageRef) === ref);
+  if (shown !== undefined) return Number(shown.step);
+  const at = lines.findIndex((line) => line.key === request && line.status === "sent" && String(line.providerMessageId) === ref);
+  return at === -1 ? null : walkProgress(lines.slice(0, at), request).position;
 }
 
 /**

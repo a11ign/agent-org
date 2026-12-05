@@ -45,57 +45,7 @@ const isPositive = (n: unknown): n is number => typeof n === "number" && Number.
 const capsValid = (input: DecisionRunInput): boolean =>
   isPositive(input.maxTurns) && Number.isInteger(input.maxTurns) && isPositive(input.maxBudgetUsd) && isPositive(input.timeoutMs);
 
-/** The argv of the headless call, without the executable. Throws on a cap that is missing or not positive, as `headlessClaudeArgs` does. */
-export function decisionRunArgv(input: DecisionRunInput): string[] {
-  if (!capsValid(input)) throw new Error(`decision run caps must be positive (maxTurns a whole number): maxTurns=${input.maxTurns} maxBudgetUsd=${input.maxBudgetUsd} timeoutMs=${input.timeoutMs}`);
-  return ["-p", "--model", input.tier,
-    "--append-system-prompt", input.brief.prefix,
-    "--json-schema", JSON.stringify(input.schema),
-    "--output-format", "json",
-    "--max-turns", String(input.maxTurns), "--max-budget-usd", String(input.maxBudgetUsd),
-    "--permission-prompts", "none",
-    "--exclude-dynamic-system-prompt-sections",
-    "--disallowedTools", "AskUserQuestion"];
-}
-
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
-
-function typeMatches(type: string, value: unknown): boolean {
-  switch (type) {
-    case "string": return typeof value === "string";
-    case "number": return typeof value === "number" && Number.isFinite(value);
-    case "integer": return typeof value === "number" && Number.isInteger(value);
-    case "boolean": return typeof value === "boolean";
-    case "null": return value === null;
-    case "array": return Array.isArray(value);
-    case "object": return isRecord(value);
-    default: return false; // an unknown type name is not satisfied: a schema this check cannot read must not pass a decision
-  }
-}
-
-/** A small structural check of `value` against `schema`. Returns the first problem, or null when it conforms. */
-export function checkAgainstSchema(schema: unknown, value: unknown, path = "$"): string | null {
-  if (!isRecord(schema)) return null;
-  const { type, enum: allowed, const: constant, required, properties, items, additionalProperties } = schema;
-  if (type !== undefined) {
-    const types = Array.isArray(type) ? type : [type];
-    if (!types.some((t) => typeof t === "string" && typeMatches(t, value))) return `${path}: expected ${types.join("|")}`;
-  }
-  if (Array.isArray(allowed) && !allowed.some((a) => JSON.stringify(a) === JSON.stringify(value))) return `${path}: not one of the allowed values`;
-  if ("const" in schema && JSON.stringify(constant) !== JSON.stringify(value)) return `${path}: not the const value`;
-  if (isRecord(value)) {
-    if (Array.isArray(required)) for (const key of required) if (typeof key === "string" && !(key in value)) return `${path}.${key}: required and missing`;
-    const props = isRecord(properties) ? properties : {};
-    for (const [key, sub] of Object.entries(props)) {
-      if (key in value) { const bad = checkAgainstSchema(sub, value[key], `${path}.${key}`); if (bad) return bad; }
-    }
-    if (additionalProperties === false) for (const key of Object.keys(value)) if (!(key in props)) return `${path}.${key}: not an allowed property`;
-  }
-  if (Array.isArray(value) && isRecord(items)) {
-    for (let i = 0; i < value.length; i += 1) { const bad = checkAgainstSchema(items, value[i], `${path}[${i}]`); if (bad) return bad; }
-  }
-  return null;
-}
 
 const failure = (reason: DecisionFailure): DecisionRunResult => ({ ok: false, reason });
 const count = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : 0);
@@ -132,4 +82,54 @@ export async function runDecision(input: DecisionRunInput, deps: DecisionRunDeps
   } finally {
     if (timer !== undefined) clearTimeout(timer);
   }
+}
+
+/** A small structural check of `value` against `schema`. Returns the first problem, or null when it conforms. */
+export function checkAgainstSchema(schema: unknown, value: unknown, path = "$"): string | null {
+  if (!isRecord(schema)) return null;
+  const { type, enum: allowed, const: constant, required, properties, items, additionalProperties } = schema;
+  if (type !== undefined) {
+    const types = Array.isArray(type) ? type : [type];
+    if (!types.some((t) => typeof t === "string" && typeMatches(t, value))) return `${path}: expected ${types.join("|")}`;
+  }
+  if (Array.isArray(allowed) && !allowed.some((a) => JSON.stringify(a) === JSON.stringify(value))) return `${path}: not one of the allowed values`;
+  if ("const" in schema && JSON.stringify(constant) !== JSON.stringify(value)) return `${path}: not the const value`;
+  if (isRecord(value)) {
+    if (Array.isArray(required)) for (const key of required) if (typeof key === "string" && !(key in value)) return `${path}.${key}: required and missing`;
+    const props = isRecord(properties) ? properties : {};
+    for (const [key, sub] of Object.entries(props)) {
+      if (key in value) { const bad = checkAgainstSchema(sub, value[key], `${path}.${key}`); if (bad) return bad; }
+    }
+    if (additionalProperties === false) for (const key of Object.keys(value)) if (!(key in props)) return `${path}.${key}: not an allowed property`;
+  }
+  if (Array.isArray(value) && isRecord(items)) {
+    for (let i = 0; i < value.length; i += 1) { const bad = checkAgainstSchema(items, value[i], `${path}[${i}]`); if (bad) return bad; }
+  }
+  return null;
+}
+
+function typeMatches(type: string, value: unknown): boolean {
+  switch (type) {
+    case "string": return typeof value === "string";
+    case "number": return typeof value === "number" && Number.isFinite(value);
+    case "integer": return typeof value === "number" && Number.isInteger(value);
+    case "boolean": return typeof value === "boolean";
+    case "null": return value === null;
+    case "array": return Array.isArray(value);
+    case "object": return isRecord(value);
+    default: return false; // an unknown type name is not satisfied: a schema this check cannot read must not pass a decision
+  }
+}
+
+/** The argv of the headless call, without the executable. Throws on a cap that is missing or not positive, as `headlessClaudeArgs` does. */
+export function decisionRunArgv(input: DecisionRunInput): string[] {
+  if (!capsValid(input)) throw new Error(`decision run caps must be positive (maxTurns a whole number): maxTurns=${input.maxTurns} maxBudgetUsd=${input.maxBudgetUsd} timeoutMs=${input.timeoutMs}`);
+  return ["-p", "--model", input.tier,
+    "--append-system-prompt", input.brief.prefix,
+    "--json-schema", JSON.stringify(input.schema),
+    "--output-format", "json",
+    "--max-turns", String(input.maxTurns), "--max-budget-usd", String(input.maxBudgetUsd),
+    "--permission-prompts", "none",
+    "--exclude-dynamic-system-prompt-sections",
+    "--disallowedTools", "AskUserQuestion"];
 }

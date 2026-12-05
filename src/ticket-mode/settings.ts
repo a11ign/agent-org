@@ -225,132 +225,14 @@ export const ticketsBlock = (host: unknown): Record<string, unknown> => (isObjec
 /** A setting of a block by its name; one the block holds no key of has no value, at its own name. */
 const settingOf = (report: BlockReport, name: string): Setting => report.settings[name] ?? { value: undefined, at: name };
 
-function absolutePath(value: unknown, field: string): string {
-  if (typeof value !== "string" || !isAbsolute(value)) throw new TicketSettingsRefusal(field, `must be an absolute path, not ${JSON.stringify(value)}`);
-  return value;
-}
-
-/**
- * A part of a plugin's setting that names a file of secret content (`secret: "path"` on a dotted entry, such as the tracker's `key.path`) must be an absolute path: refused by the name it was
- * read under, as the tracker key's path was before the key moved into its plugin (A11-159). The rest of a key's shape is the plugin's to judge, when it is created at start.
- */
-function refuseRelativeSecretPaths(providers: Providers, catalog: Catalog): void {
-  for (const block of PROVIDER_BLOCKS) {
-    const report = providers.blocks[block];
-    for (const [name, entry] of Object.entries(pluginNamed(catalog, report.provider)?.settings ?? {})) {
-      if (!name.includes(".") || entry.secret !== "path") continue;
-      const parent = report.settings[name.slice(0, name.lastIndexOf("."))];
-      const part = name.slice(name.lastIndexOf(".") + 1);
-      const value = parent !== undefined && isObject(parent.value) ? parent.value[part] : undefined;
-      if (value !== undefined) absolutePath(value, `${parent.at}.${part}`);
-    }
-  }
-}
-
-function positiveInteger(value: unknown, field: string, fallback: number): number {
-  if (value === undefined) return fallback;
-  if (!Number.isInteger(value) || (value as number) < 1) throw new TicketSettingsRefusal(field, `must be a whole number of 1 or more, not ${JSON.stringify(value)}`);
-  return value as number;
-}
-
-/** A whole number of 0 or more read from the host file, or `fallback` when the key is absent: for a setting where 0 is "off". */
-function nonNegativeInteger(value: unknown, field: string, fallback: number): number {
-  if (value === undefined) return fallback;
-  if (!Number.isInteger(value) || (value as number) < 0) throw new TicketSettingsRefusal(field, `must be a whole number of 0 or more, not ${JSON.stringify(value)}`);
-  return value as number;
-}
-
 const DENY_RULE_SHAPE = "{ \"pattern\": \"<regular expression>\", \"reason\": \"<why>\" }";
-
-function pluginList(value: unknown): readonly string[] {
-  if (value === undefined) return [];
-  if (!Array.isArray(value) || !value.every((name) => typeof name === "string" && /^[\w.-]+@[\w.-]+$/.test(name))) {
-    throw new TicketSettingsRefusal("tickets.plugins", "must be a list of installed plugins as \"name@marketplace\", such as [\"nbl-ui@applied-ai\"]");
-  }
-  return Object.freeze([...value]);
-}
-
-/** The live terminal's web address, read from `field`, or null when none is named. */
-function terminalTemplate(value: unknown, field: string): string | null {
-  if (value === undefined) return null;
-  if (typeof value !== "string" || !/^https?:\/\/[^\s]+$/.test(value) || !/\{(workspace|pane)\}/.test(value)) {
-    throw new TicketSettingsRefusal(field, "must be a web address that names the run's {workspace} or {pane}, such as \"http://127.0.0.1:7318/?ws={workspace}&pane={pane}&view=terminal\"");
-  }
-  return value;
-}
-
-/** Refuses `field` unless `pattern` compiles as a regular expression. */
-function refuseUnlessRegularExpression(pattern: string, field: string): void {
-  try {
-    new RegExp(pattern);
-  } catch {
-    throw new TicketSettingsRefusal(field, `is not a regular expression: ${JSON.stringify(pattern)}`);
-  }
-}
-
-function planPattern(value: unknown): string | null {
-  if (value === undefined) return null;
-  const shape = "must be a regular expression that the name of a ticket's uploaded plan matches, such as \"-plan-[^/]*\\\\.md$\"";
-  if (typeof value !== "string" || value === "") throw new TicketSettingsRefusal("tickets.plan", shape);
-  refuseUnlessRegularExpression(value, "tickets.plan");
-  return value;
-}
 
 const PLANNER_SHAPE = "must be { \"run\": \"<the planning worker's instruction, naming {key} or {keys}, and {dir}>\", \"state\": \"<optional: the state a planned ticket moves to>\" }";
 
 /** Whether the planner plans the tickets queued together in one run: its instruction names `{keys}`. One that names only `{key}` plans each alone. */
 export const plansInBatches = (planner: Planner | null): boolean => planner?.run.includes("{keys}") === true;
 
-/**
- * A planner needs the plan pattern, which is how the board knows which tickets already have a plan. This is the `planner` extension point's host key: whether
- * the skill it names is one a plugin provides is checked by `contractRows` (A11-139), not here, so this reader asks only the shape. Its state is the
- * tracker's `plannedState`, read from its own key (A11-144).
- */
-function plannerOf(value: unknown, plan: string | null, state: Setting): Planner | null {
-  if (value === undefined) return null;
-  const isKeysRun = (candidate: unknown): candidate is Record<string, unknown> & { run: string } => isObject(candidate) && typeof candidate.run === "string"
-    && /\{keys?\}/.test(candidate.run) && candidate.run.includes("{dir}");
-  if (!isKeysRun(value)) {
-    throw new TicketSettingsRefusal("tickets.planner", PLANNER_SHAPE);
-  }
-  const planned = stateName(state.value, state.at);
-  if (plan === null) throw new TicketSettingsRefusal("tickets.planner", "needs tickets.plan, which says which tickets have a plan already");
-  return Object.freeze({ run: value.run, state: planned });
-}
-
-/** The states a list names as taken, each a state's name: refused by name when one is not. */
-function takenStatesOf(value: unknown, at: string, fallback: readonly string[]): readonly string[] {
-  if (value === undefined) return Object.freeze([...fallback]);
-  if (!Array.isArray(value)) throw new TicketSettingsRefusal(at, `must be a list of state names, such as ["In Progress", "Planned"], not ${JSON.stringify(value)}`);
-  return Object.freeze(value.map((name: unknown, index) => {
-    if (typeof name !== "string" || name.trim() === "") throw new TicketSettingsRefusal(`${at}[${index}]`, `must be a state's name, not ${JSON.stringify(name)}`);
-    return name.trim();
-  }));
-}
-
-/** A state's name, without the spaces around it, which a state's name in the tracker never has; null when the host file names none. */
-function stateName(value: unknown, field: string): string | null {
-  if (value === undefined) return null;
-  if (typeof value !== "string" || value.trim() === "") throw new TicketSettingsRefusal(field, "must be a state's name, such as \"In Progress\"");
-  return value.trim();
-}
-
 const CONNECTOR_SHAPE = "a regular expression anchored at the tool's name, such as \"^mcp__server__(get|list|search)_\"";
-
-/**
- * Each pattern must start `^mcp__`, so it is read from the start of a connector tool's name. An unanchored one, such as `Linear`, would also let
- * through any other connector whose tool name happens to contain it.
- */
-function connectorPatterns(value: unknown, list = "tickets.connectors"): readonly string[] {
-  if (value === undefined) return [];
-  if (!Array.isArray(value)) throw new TicketSettingsRefusal(list, `must be a list, each ${CONNECTOR_SHAPE}`);
-  return Object.freeze(value.map((pattern: unknown, i) => {
-    const field = `${list}[${i}]`;
-    if (typeof pattern !== "string" || !pattern.startsWith("^mcp__")) throw new TicketSettingsRefusal(field, `must be ${CONNECTOR_SHAPE}, not ${JSON.stringify(pattern)}`);
-    refuseUnlessRegularExpression(pattern, field);
-    return pattern;
-  }));
-}
 
 const WRITER_SHAPE = "must be { \"run\": \"<the ticket writer's instruction, naming {request} and {dir}>\", \"model\": \"<optional, opus>\", \"effort\": \"<optional, high>\" }";
 
@@ -359,119 +241,7 @@ const PREFLIGHT_SHAPE = `must be a list of { "name": "<shown on the board>", "ru
 /** Whether `value` is a whole number of seconds a preflight command may be given. */
 const isTimeLimit = (value: unknown): boolean => Number.isInteger(value) && (value as number) >= 1 && (value as number) <= MAX_TIMEOUT_SECONDS;
 
-/** `tickets.preflight`: a list of named shell commands, each of which must exit 0 before a run starts. Absent is none. Anything else is refused by name and place. */
-function preflightOf(value: unknown): readonly Preflight[] {
-  if (value === undefined) return Object.freeze([]);
-  if (!Array.isArray(value)) throw new TicketSettingsRefusal("tickets.preflight", `${PREFLIGHT_SHAPE}, not ${JSON.stringify(value)}`);
-  const names = new Set<string>();
-  return Object.freeze(value.map((entry, index) => {
-    const at = `tickets.preflight[${index}]`;
-    if (!isObject(entry)) throw new TicketSettingsRefusal(at, `${PREFLIGHT_SHAPE}, not ${JSON.stringify(entry)}`);
-    const { name, run, timeoutSeconds } = entry;
-    if (typeof name !== "string" || name.trim() === "") throw new TicketSettingsRefusal(`${at}.name`, "must be a non-empty string, the name the board shows");
-    if (names.has(name)) throw new TicketSettingsRefusal(`${at}.name`, `\`${name}\` is named twice`);
-    names.add(name);
-    if (typeof run !== "string" || run.trim() === "") throw new TicketSettingsRefusal(`${at}.run`, "must be a non-empty shell command");
-    if (timeoutSeconds !== undefined && !isTimeLimit(timeoutSeconds)) {
-      throw new TicketSettingsRefusal(`${at}.timeoutSeconds`, `must be a whole number from 1 to ${MAX_TIMEOUT_SECONDS}, not ${JSON.stringify(timeoutSeconds)}`);
-    }
-    return Object.freeze({ name, run, timeoutSeconds: (timeoutSeconds as number | undefined) ?? DEFAULT_TIMEOUT_SECONDS });
-  }));
-}
-
-/**
- * `tickets.writer`: the ticket writer's instruction names both `{request}` and `{dir}`; its model and effort are one word each. Absent is null. This is the
- * `writer` extension point's host key: the skill it names is checked against a plugin's contract by `contractRows` and the doctor (A11-139), not here.
- */
-function writerOf(value: unknown): Writer | null {
-  if (value === undefined) return null;
-  const isRequestRun = (candidate: unknown): candidate is Record<string, unknown> & { run: string } => isObject(candidate) && typeof candidate.run === "string"
-    && candidate.run.includes("{request}") && candidate.run.includes("{dir}");
-  if (!isRequestRun(value)) {
-    throw new TicketSettingsRefusal("tickets.writer", WRITER_SHAPE);
-  }
-  return Object.freeze({ run: value.run, model: word(value.model, "tickets.writer.model", "opus"), effort: word(value.effort, "tickets.writer.effort", "high") });
-}
-
-/** A model's or an effort's name: one word. */
-function word(value: unknown, field: string, fallback: string): string {
-  if (value === undefined) return fallback;
-  if (typeof value !== "string" || !/^[\w.-]+$/.test(value)) throw new TicketSettingsRefusal(field, `must be one word, such as "${fallback}", not ${JSON.stringify(value)}`);
-  return value;
-}
-
-/**
- * The publisher of a block: its run, which names {prs} and {dir}, with its model, effort and connectors. A `none` block publishes nothing (null); a `slack`
- * block's run is refused by name at the key it was read from (A11-144).
- */
-function publisherOf(publish: BlockReport): Publisher | null {
-  if (publish.provider === "none") return null;
-  const publisher = publisherSettingsOf(publish);
-  // A disabled publisher still has its settings validated, and kept in the file, so `enable` restores them; it publishes nothing, so the board has none.
-  return isActive(publish) ? publisher : null;
-}
-
-/** Whether this machine's pull requests wait for the reviewer: the block's `required` (already checked to be true or false), else whether the block names a reviewer plugin at all. */
-function reviewerRequiredOf(reviewer: BlockReport): boolean {
-  const { value } = settingOf(reviewer, "required");
-  return typeof value === "boolean" ? value : reviewer.provider !== "none";
-}
-
-/** When this machine's runs can be published: the block's `when` (already checked to be one of {@link PUBLISH_WHEN}), else Ready to merge. */
-function publishWhenOf(publish: BlockReport): PublishWhen {
-  const { value } = settingOf(publish, "when");
-  return PUBLISH_WHEN.find((when) => when === value) ?? DEFAULT_PUBLISH_WHEN;
-}
-
-/** The settings of a publisher that names a plugin, refused by name when its run is not one. */
-function publisherSettingsOf(publish: BlockReport): Publisher {
-  const run = settingOf(publish, "run");
-  if (typeof run.value !== "string" || !run.value.includes("{prs}") || !run.value.includes("{dir}")) {
-    throw new TicketSettingsRefusal(run.at, PUBLISHER_SHAPE);
-  }
-  const model = settingOf(publish, "model");
-  const effort = settingOf(publish, "effort");
-  const connectors = settingOf(publish, "connectors");
-  return Object.freeze({ run: run.value, model: word(model.value, model.at, "haiku"), effort: word(effort.value, effort.at, "low"),
-    connectors: connectorPatterns(connectors.value, connectors.at) });
-}
-
 const REVIEW_COMMENT_SHAPE = "{ \"author\": \"<login>\", \"startsWith\": \"<text>\" }";
-
-/** `tickets.reviewComments`: a list of {@link REVIEW_COMMENT_SHAPE}, each with a login and a text that is not blank. Absent is none. Anything else is refused by name and place. */
-function reviewCommentsOf(value: unknown): readonly ReviewCommentMatcher[] {
-  if (value === undefined) return [];
-  if (!Array.isArray(value)) throw new TicketSettingsRefusal("tickets.reviewComments", `must be a list of ${REVIEW_COMMENT_SHAPE}, not ${JSON.stringify(value)}`);
-  return Object.freeze(value.map((matcher: unknown, i) => {
-    const field = `tickets.reviewComments[${i}]`;
-    if (!isObject(matcher)) throw new TicketSettingsRefusal(field, `must be ${REVIEW_COMMENT_SHAPE}`);
-    if (typeof matcher.author !== "string" || matcher.author.trim() === "") throw new TicketSettingsRefusal(`${field}.author`, "must be the login of the account that posts the review comment");
-    if (typeof matcher.startsWith !== "string" || matcher.startsWith.trim() === "") throw new TicketSettingsRefusal(`${field}.startsWith`, "must be the text the review comment's body starts with, not blank");
-    return Object.freeze({ author: matcher.author.trim(), startsWith: matcher.startsWith.trim() });
-  }));
-}
-
-function denyRules(value: unknown): readonly DenyRule[] {
-  if (value === undefined) return [];
-  if (!Array.isArray(value)) throw new TicketSettingsRefusal("tickets.deny", `must be a list of ${DENY_RULE_SHAPE}`);
-  return Object.freeze(value.map((rule: unknown, i) => {
-    const field = `tickets.deny[${i}]`;
-    const isDenyRule = (candidate: unknown): candidate is { pattern: string; reason: string } => isObject(candidate) && typeof candidate.pattern === "string"
-      && candidate.pattern !== "" && typeof candidate.reason === "string" && candidate.reason !== "";
-    if (!isDenyRule(rule)) {
-      throw new TicketSettingsRefusal(field, `must be ${DENY_RULE_SHAPE}`);
-    }
-    refuseUnlessRegularExpression(rule.pattern, `${field}.pattern`);
-    return Object.freeze({ pattern: rule.pattern, reason: rule.reason });
-  }));
-}
-
-/** `tickets.designTools`: true when workers have a design tool, so a design gate's check is done. Absent is false. Any other value is refused by name. */
-function designToolsOf(value: unknown): boolean {
-  if (value === undefined) return false;
-  if (typeof value !== "boolean") throw new TicketSettingsRefusal("tickets.designTools", `must be true or false, not ${JSON.stringify(value)}`);
-  return value;
-}
 
 /** What the answerer is set to (A11-438): see `TicketSettings.autoAnswer`. */
 export type AutoAnswerSettings = Readonly<{ on: boolean; threshold: number; model: string }>;
@@ -486,125 +256,37 @@ export const DEFAULT_AUTO_ANSWER = false;
 export const DEFAULT_AUTO_ANSWER_THRESHOLD = 0.9;
 
 /**
- * `tickets.autoAnswer`, `tickets.autoAnswerThreshold` and `tickets.autoAnswerModel` (A11-438): off, 0.9 and `haiku` when absent. A switch that is not true or false, a threshold that is not a number above 0 and at most 1, and a
- * model that is not a word are each refused by name.
- */
-function autoAnswerOf(tickets: Readonly<Record<string, unknown>>): AutoAnswerSettings {
-  const { autoAnswer: on = DEFAULT_AUTO_ANSWER, autoAnswerThreshold: threshold = DEFAULT_AUTO_ANSWER_THRESHOLD, autoAnswerModel: model = "haiku" } = tickets;
-  if (typeof on !== "boolean") throw new TicketSettingsRefusal("tickets.autoAnswer", `must be true or false, not ${JSON.stringify(on)}`);
-  if (typeof threshold !== "number" || !(threshold > 0 && threshold <= 1)) throw new TicketSettingsRefusal("tickets.autoAnswerThreshold", `must be a number above 0 and at most 1, not ${JSON.stringify(threshold)}`);
-  if (typeof model !== "string" || !/^[\w.[\]-]+$/.test(model)) throw new TicketSettingsRefusal("tickets.autoAnswerModel", `must be a model name, such as "haiku", not ${JSON.stringify(model)}`);
-  return { on, threshold, model };
-}
-
-/** `tickets.fixRedMain`: false for the board not to file fix tickets for checks red on main (A11-428). Absent is true. Any other value is refused by name. */
-function fixRedMainOf(value: unknown): boolean {
-  if (value === undefined) return true;
-  if (typeof value !== "boolean") throw new TicketSettingsRefusal("tickets.fixRedMain", `must be true or false, not ${JSON.stringify(value)}`);
-  return value;
-}
-
-/**
- * `tickets.lessons`: true for the board to run the daily retro and write each repository's lessons (A11-432). Absent is true, since the offline eval showed no drop with lessons on (step 3);
- * false turns them off. Any other value is refused by name.
- */
-function lessonsOf(value: unknown): boolean {
-  if (value === undefined) return true;
-  if (typeof value !== "boolean") throw new TicketSettingsRefusal("tickets.lessons", `must be true or false, not ${JSON.stringify(value)}`);
-  return value;
-}
-
-/**
  * Whether the readiness score is on when `tickets.readiness` is absent (A11-443). It turns on only by evidence: true only when the stored check of past tickets against their runs
  * (`evals/readiness/result.json`) shows a clear link (`readiness-check.ts`), and a test holds the two together.
  */
 export const DEFAULT_READINESS = false;
 
-/** `tickets.readiness`: true for the Tickets page to show each ticket's readiness score (A11-443). Absent is {@link DEFAULT_READINESS}. Any other value is refused by name. */
-function readinessOf(value: unknown): boolean {
-  if (value === undefined) return DEFAULT_READINESS;
-  if (typeof value !== "boolean") throw new TicketSettingsRefusal("tickets.readiness", `must be true or false, not ${JSON.stringify(value)}`);
-  return value;
-}
-
-/** `tickets.localReview`: true for a worker to run the reviewer on its local diff before it opens a pull request (A11-440). Absent is false. Any other value is refused by name. */
-function localReviewOf(value: unknown): boolean {
-  if (value === undefined) return false;
-  if (typeof value !== "boolean") throw new TicketSettingsRefusal("tickets.localReview", `must be true or false, not ${JSON.stringify(value)}`);
-  return value;
-}
-
-/** `tickets.capture`: true when this machine can capture the board for a worker. Absent is false. Any other value is refused by name. */
-function captureOf(value: unknown): boolean {
-  if (value === undefined) return false;
-  if (typeof value !== "boolean") throw new TicketSettingsRefusal("tickets.capture", `must be true or false, not ${JSON.stringify(value)}`);
-  return value;
-}
-
-/** `tickets.drafts`: true, or false for a worker to open its pull request ready. Absent is true. Any other value is refused by name. */
-function draftsOf(value: unknown): boolean {
-  if (value === undefined) return true;
-  if (typeof value !== "boolean") throw new TicketSettingsRefusal("tickets.drafts", `must be true or false, not ${JSON.stringify(value)}`);
-  return value;
-}
-
 const PR_REVIEW_SHAPE = "must be a skill's name, `name` or `plugin:name`, such as \"a11ign:clean-code-review\"";
-
-/**
- * `tickets.prReview`: the pre-PR review skill's name, or absent for none. Any other value is refused by name. This is the `prReview` extension point's host
- * key: whether a plugin provides the name is checked by `contractRows` (A11-139), not here.
- */
-function prReviewOf(value: unknown): string | null {
-  if (value === undefined) return null;
-  if (typeof value !== "string" || !/^[\w.-]+(:[\w.-]+)?$/.test(value)) throw new TicketSettingsRefusal("tickets.prReview", `${PR_REVIEW_SHAPE}, not ${JSON.stringify(value)}`);
-  return value;
-}
 
 const PICK_SHAPE = "must be \"assigned\", { \"team\": \"<team key, such as A11>\" } or { \"project\": \"<project name>\" }";
 /** A team's key as Linear spells one: a letter, then letters and digits. */
 const TEAM_KEY = /^[A-Za-z][A-Za-z0-9]*$/;
 
-/**
- * `tickets.pick`: absent or `"assigned"` is the key's own tickets; one object naming exactly one team key or one project name lists every open
- * ticket of it. A team key is upper-cased, as Linear stores it; a project name has its outer spaces dropped. Anything else is refused by name.
- */
-function pickOf(value: unknown): PickScope {
-  if (value === undefined || value === "assigned") return "assigned";
-  const isTeamPick = (candidate: unknown): candidate is { team: string } => isObject(candidate) && Object.keys(candidate).length === 1
-    && typeof candidate.team === "string" && TEAM_KEY.test(candidate.team);
-  const isProjectPick = (candidate: unknown): candidate is { project: string } => isObject(candidate) && Object.keys(candidate).length === 1
-    && typeof candidate.project === "string" && candidate.project.trim() !== "";
-  if (isTeamPick(value)) return Object.freeze({ team: value.team.toUpperCase() });
-  if (isProjectPick(value)) return Object.freeze({ project: value.project.trim() });
-  throw new TicketSettingsRefusal("tickets.pick", `${PICK_SHAPE}, not ${JSON.stringify(value)}`);
-}
-
 const SERVE_PORTS_SHAPE = "must be { \"ui\": <port>, \"terminal\": <port> }, each optional, each a port from 1 to 65535";
-
-/** A tailnet HTTPS port: a whole number from 1 to 65535. */
-function servePort(value: unknown, field: string, fallback: number): number {
-  if (value === undefined) return fallback;
-  if (!Number.isInteger(value) || (value as number) < 1 || (value as number) > 65535) throw new TicketSettingsRefusal(field, `must be a port from 1 to 65535, not ${JSON.stringify(value)}`);
-  return value as number;
-}
-
-/**
- * The ports an exposure that serves on a network names for the page and the terminal (`tailnetPorts`, or the old `tickets.servePorts`): a setting is checked when the file holds
- * one, so a value no exposure could serve on is refused by name, at the key it was read from, even while the exposure is switched off. Any other key, a port that is not a port, and
- * two equal ports are each refused. The plugin that serves reads the same setting for the ports, and checks it again at start (`plugins/tailscale`).
- */
-function refuseUnservablePorts({ value, at }: Setting): Record<string, never> {
-  if (value === undefined) return {};
-  if (!isObject(value) || Object.keys(value).some((key) => key !== "ui" && key !== "terminal")) throw new TicketSettingsRefusal(at, SERVE_PORTS_SHAPE);
-  const ports = { ui: servePort(value.ui, `${at}.ui`, 9443), terminal: servePort(value.terminal, `${at}.terminal`, 9444) };
-  if (ports.ui === ports.terminal) throw new TicketSettingsRefusal(at, `ui and terminal must be different ports, and both are ${ports.ui}`);
-  return {};
-}
 
 /** `tickets.uiPort`, read from a `tickets` block as the settings read it: the loopback port the page listens on, 4748 by default. */
 export function uiPortOf(tickets: Record<string, unknown>): number {
   const uiPort = settingOf(resolveProviders({ tickets }).blocks.exposure, "uiPort");
   return positiveInteger(uiPort.value, uiPort.at, 4748);
+}
+
+function positiveInteger(value: unknown, field: string, fallback: number): number {
+  if (value === undefined) return fallback;
+  if (!Number.isInteger(value) || (value as number) < 1) throw new TicketSettingsRefusal(field, `must be a whole number of 1 or more, not ${JSON.stringify(value)}`);
+  return value as number;
+}
+
+/**
+ * The name a claim on a head names its instance by: `tickets.instance`, then the install id, so two installs that share a name are two claimants and a claim
+ * by one is never taken as the other's own (A11-149).
+ */
+export function claimantOf(settings: Pick<TicketSettings, "instance" | "stateDir">): string {
+  return `${settings.instance}.${instanceIdOf(settings.stateDir)}`;
 }
 
 /**
@@ -625,30 +307,8 @@ export function instanceIdOf(stateDir: string): string {
   return id;
 }
 
-/**
- * The name a claim on a head names its instance by: `tickets.instance`, then the install id, so two installs that share a name are two claimants and a claim
- * by one is never taken as the other's own (A11-149).
- */
-export function claimantOf(settings: Pick<TicketSettings, "instance" | "stateDir">): string {
-  return `${settings.instance}.${instanceIdOf(settings.stateDir)}`;
-}
-
 /** The longest `tickets.instance` name: a reviewer's claim description names it, and GitHub's status descriptions are 140 characters. */
 const INSTANCE_NAME_LIMIT = 40;
-
-/** The name a machine's instance goes by when `tickets.instance` names none: its host name, with each character a claim may not hold made a hyphen (A11-149). */
-export function defaultInstance(machine: string = hostname()): string {
-  return machine.replace(/[^A-Za-z0-9._-]/g, "-").slice(0, INSTANCE_NAME_LIMIT) || "machine";
-}
-
-/** `tickets.instance` as set, or the machine's default name. A name that is not letters, digits, dots, underscores or hyphens, or is too long, is refused. */
-function instanceOf(value: unknown, machine: string): string {
-  if (value === undefined) return defaultInstance(machine);
-  if (typeof value !== "string" || !new RegExp(`^[A-Za-z0-9._-]{1,${INSTANCE_NAME_LIMIT}}$`).test(value)) {
-    throw new TicketSettingsRefusal("tickets.instance", `must be a name of letters, digits, dots, underscores or hyphens, at most ${INSTANCE_NAME_LIMIT} characters`);
-  }
-  return value;
-}
 
 /**
  * The tokens a worker eval run spends before it stops (A11-431): ten tickets at the 90th percentile of a first round on this board's outcome log on 2026-11-16 (29M tokens, cache
@@ -656,30 +316,26 @@ function instanceOf(value: unknown, machine: string): string {
  */
 export const DEFAULT_EVAL_TOKEN_CAP = 300_000_000;
 
-/** The whole-number limits on a worker's run, in the order they are checked: its idle time, the runs a suggestion needs (A11-435), an eval run's tokens (A11-431), its CI budget and how long an update may wait for it. */
-function workerLimitsOf(tickets: Readonly<Record<string, unknown>>): Pick<TicketSettings, "stallMinutes" | "suggestMinSample" | "evalTokenCap" | "ciBudgetMinutes" | "updateMaxDeferHours"> {
-  return {
-    stallMinutes: positiveInteger(tickets.stallMinutes, "tickets.stallMinutes", 30),
-    suggestMinSample: positiveInteger(tickets.suggestMinSample, "tickets.suggestMinSample", 20),
-    evalTokenCap: positiveInteger(tickets.evalTokenCap, "tickets.evalTokenCap", DEFAULT_EVAL_TOKEN_CAP),
-    ciBudgetMinutes: nonNegativeInteger(tickets.ciBudgetMinutes, "tickets.ciBudgetMinutes", DEFAULT_CI_BUDGET_MINUTES),
-    updateMaxDeferHours: positiveInteger(tickets.updateMaxDeferHours, "tickets.updateMaxDeferHours", 2),
-  };
+/** The settings from the file `$AGENT_ORG_HOST` names, or from `~/.agent-org/host.json` when it is unset or empty. REFUSES naming the file when it cannot be read. */
+export function readTicketSettings(env: Record<string, string | undefined> = process.env, read: (path: string) => string = (path) => readFileSync(path, "utf8"), home: string = homedir()): TicketSettings {
+  const path = hostFilePath(env, home);
+  let text: string;
+  try {
+    text = read(path);
+  } catch {
+    throw new TicketSettingsRefusal(HOST_FILE_ENV, `names ${path}, which cannot be read`);
+  }
+  try {
+    return parseTicketSettings(JSON.parse(text));
+  } catch (err) {
+    if (err instanceof TicketSettingsRefusal) throw err;
+    throw new TicketSettingsRefusal(HOST_FILE_ENV, `names ${path}, which is not valid JSON`);
+  }
 }
 
-/**
- * The settings, from the host file's parsed JSON. PURE: the caller reads the file.
- * @param home the user's home directory, for the default state directory
- * @param machine the machine's host name, which `tickets.instance` defaults to
- */
-/** The instance's loopback port and the page's, from the exposure block. REFUSES naming the field when either is not a port, or they are equal. */
-function portsOf(exposure: BlockReport): Readonly<{ port: number; uiPort: number }> {
-  const port = settingOf(exposure, "port");
-  const uiPort = settingOf(exposure, "uiPort");
-  const portNumber = positiveInteger(port.value, port.at, 4747);
-  const uiPortNumber = positiveInteger(uiPort.value, uiPort.at, 4748);
-  if (uiPortNumber === portNumber) throw new TicketSettingsRefusal(uiPort.at, `must differ from ${port.at}, which is ${portNumber} too`);
-  return { port: portNumber, uiPort: uiPortNumber };
+/** The host file the settings are read from: the one `$AGENT_ORG_HOST` names, or `~/.agent-org/host.json` when it is unset or empty. */
+export function hostFilePath(env: Record<string, string | undefined> = process.env, home: string = homedir()): string {
+  return env[HOST_FILE_ENV] || join(home, ".agent-org", "host.json");
 }
 
 export function parseTicketSettings(host: unknown, home: string = homedir(), machine: string = hostname(), catalog: Catalog = defaultCatalog()): TicketSettings {
@@ -757,24 +413,368 @@ export function parseTicketSettings(host: unknown, home: string = homedir(), mac
   });
 }
 
-/** The host file the settings are read from: the one `$AGENT_ORG_HOST` names, or `~/.agent-org/host.json` when it is unset or empty. */
-export function hostFilePath(env: Record<string, string | undefined> = process.env, home: string = homedir()): string {
-  return env[HOST_FILE_ENV] || join(home, ".agent-org", "host.json");
+function absolutePath(value: unknown, field: string): string {
+  if (typeof value !== "string" || !isAbsolute(value)) throw new TicketSettingsRefusal(field, `must be an absolute path, not ${JSON.stringify(value)}`);
+  return value;
 }
 
-/** The settings from the file `$AGENT_ORG_HOST` names, or from `~/.agent-org/host.json` when it is unset or empty. REFUSES naming the file when it cannot be read. */
-export function readTicketSettings(env: Record<string, string | undefined> = process.env, read: (path: string) => string = (path) => readFileSync(path, "utf8"), home: string = homedir()): TicketSettings {
-  const path = hostFilePath(env, home);
-  let text: string;
+/**
+ * A part of a plugin's setting that names a file of secret content (`secret: "path"` on a dotted entry, such as the tracker's `key.path`) must be an absolute path: refused by the name it was
+ * read under, as the tracker key's path was before the key moved into its plugin (A11-159). The rest of a key's shape is the plugin's to judge, when it is created at start.
+ */
+function refuseRelativeSecretPaths(providers: Providers, catalog: Catalog): void {
+  for (const block of PROVIDER_BLOCKS) {
+    const report = providers.blocks[block];
+    for (const [name, entry] of Object.entries(pluginNamed(catalog, report.provider)?.settings ?? {})) {
+      if (!name.includes(".") || entry.secret !== "path") continue;
+      const parent = report.settings[name.slice(0, name.lastIndexOf("."))];
+      const part = name.slice(name.lastIndexOf(".") + 1);
+      const value = parent !== undefined && isObject(parent.value) ? parent.value[part] : undefined;
+      if (value !== undefined) absolutePath(value, `${parent.at}.${part}`);
+    }
+  }
+}
+
+function pluginList(value: unknown): readonly string[] {
+  if (value === undefined) return [];
+  if (!Array.isArray(value) || !value.every((name) => typeof name === "string" && /^[\w.-]+@[\w.-]+$/.test(name))) {
+    throw new TicketSettingsRefusal("tickets.plugins", "must be a list of installed plugins as \"name@marketplace\", such as [\"nbl-ui@applied-ai\"]");
+  }
+  return Object.freeze([...value]);
+}
+
+/** The live terminal's web address, read from `field`, or null when none is named. */
+function terminalTemplate(value: unknown, field: string): string | null {
+  if (value === undefined) return null;
+  if (typeof value !== "string" || !/^https?:\/\/[^\s]+$/.test(value) || !/\{(workspace|pane)\}/.test(value)) {
+    throw new TicketSettingsRefusal(field, "must be a web address that names the run's {workspace} or {pane}, such as \"http://127.0.0.1:7318/?ws={workspace}&pane={pane}&view=terminal\"");
+  }
+  return value;
+}
+
+function planPattern(value: unknown): string | null {
+  if (value === undefined) return null;
+  const shape = "must be a regular expression that the name of a ticket's uploaded plan matches, such as \"-plan-[^/]*\\\\.md$\"";
+  if (typeof value !== "string" || value === "") throw new TicketSettingsRefusal("tickets.plan", shape);
+  refuseUnlessRegularExpression(value, "tickets.plan");
+  return value;
+}
+
+/** Refuses `field` unless `pattern` compiles as a regular expression. */
+function refuseUnlessRegularExpression(pattern: string, field: string): void {
   try {
-    text = read(path);
+    new RegExp(pattern);
   } catch {
-    throw new TicketSettingsRefusal(HOST_FILE_ENV, `names ${path}, which cannot be read`);
+    throw new TicketSettingsRefusal(field, `is not a regular expression: ${JSON.stringify(pattern)}`);
   }
-  try {
-    return parseTicketSettings(JSON.parse(text));
-  } catch (err) {
-    if (err instanceof TicketSettingsRefusal) throw err;
-    throw new TicketSettingsRefusal(HOST_FILE_ENV, `names ${path}, which is not valid JSON`);
+}
+
+/** A state's name, without the spaces around it, which a state's name in the tracker never has; null when the host file names none. */
+function stateName(value: unknown, field: string): string | null {
+  if (value === undefined) return null;
+  if (typeof value !== "string" || value.trim() === "") throw new TicketSettingsRefusal(field, "must be a state's name, such as \"In Progress\"");
+  return value.trim();
+}
+
+/**
+ * A planner needs the plan pattern, which is how the board knows which tickets already have a plan. This is the `planner` extension point's host key: whether
+ * the skill it names is one a plugin provides is checked by `contractRows` (A11-139), not here, so this reader asks only the shape. Its state is the
+ * tracker's `plannedState`, read from its own key (A11-144).
+ */
+function plannerOf(value: unknown, plan: string | null, state: Setting): Planner | null {
+  if (value === undefined) return null;
+  const isKeysRun = (candidate: unknown): candidate is Record<string, unknown> & { run: string } => isObject(candidate) && typeof candidate.run === "string"
+    && /\{keys?\}/.test(candidate.run) && candidate.run.includes("{dir}");
+  if (!isKeysRun(value)) {
+    throw new TicketSettingsRefusal("tickets.planner", PLANNER_SHAPE);
   }
+  const planned = stateName(state.value, state.at);
+  if (plan === null) throw new TicketSettingsRefusal("tickets.planner", "needs tickets.plan, which says which tickets have a plan already");
+  return Object.freeze({ run: value.run, state: planned });
+}
+
+/** The states a list names as taken, each a state's name: refused by name when one is not. */
+function takenStatesOf(value: unknown, at: string, fallback: readonly string[]): readonly string[] {
+  if (value === undefined) return Object.freeze([...fallback]);
+  if (!Array.isArray(value)) throw new TicketSettingsRefusal(at, `must be a list of state names, such as ["In Progress", "Planned"], not ${JSON.stringify(value)}`);
+  return Object.freeze(value.map((name: unknown, index) => {
+    if (typeof name !== "string" || name.trim() === "") throw new TicketSettingsRefusal(`${at}[${index}]`, `must be a state's name, not ${JSON.stringify(name)}`);
+    return name.trim();
+  }));
+}
+
+/** `tickets.preflight`: a list of named shell commands, each of which must exit 0 before a run starts. Absent is none. Anything else is refused by name and place. */
+function preflightOf(value: unknown): readonly Preflight[] {
+  if (value === undefined) return Object.freeze([]);
+  if (!Array.isArray(value)) throw new TicketSettingsRefusal("tickets.preflight", `${PREFLIGHT_SHAPE}, not ${JSON.stringify(value)}`);
+  const names = new Set<string>();
+  return Object.freeze(value.map((entry, index) => {
+    const at = `tickets.preflight[${index}]`;
+    if (!isObject(entry)) throw new TicketSettingsRefusal(at, `${PREFLIGHT_SHAPE}, not ${JSON.stringify(entry)}`);
+    const { name, run, timeoutSeconds } = entry;
+    if (typeof name !== "string" || name.trim() === "") throw new TicketSettingsRefusal(`${at}.name`, "must be a non-empty string, the name the board shows");
+    if (names.has(name)) throw new TicketSettingsRefusal(`${at}.name`, `\`${name}\` is named twice`);
+    names.add(name);
+    if (typeof run !== "string" || run.trim() === "") throw new TicketSettingsRefusal(`${at}.run`, "must be a non-empty shell command");
+    if (timeoutSeconds !== undefined && !isTimeLimit(timeoutSeconds)) {
+      throw new TicketSettingsRefusal(`${at}.timeoutSeconds`, `must be a whole number from 1 to ${MAX_TIMEOUT_SECONDS}, not ${JSON.stringify(timeoutSeconds)}`);
+    }
+    return Object.freeze({ name, run, timeoutSeconds: (timeoutSeconds as number | undefined) ?? DEFAULT_TIMEOUT_SECONDS });
+  }));
+}
+
+/**
+ * `tickets.writer`: the ticket writer's instruction names both `{request}` and `{dir}`; its model and effort are one word each. Absent is null. This is the
+ * `writer` extension point's host key: the skill it names is checked against a plugin's contract by `contractRows` and the doctor (A11-139), not here.
+ */
+function writerOf(value: unknown): Writer | null {
+  if (value === undefined) return null;
+  const isRequestRun = (candidate: unknown): candidate is Record<string, unknown> & { run: string } => isObject(candidate) && typeof candidate.run === "string"
+    && candidate.run.includes("{request}") && candidate.run.includes("{dir}");
+  if (!isRequestRun(value)) {
+    throw new TicketSettingsRefusal("tickets.writer", WRITER_SHAPE);
+  }
+  return Object.freeze({ run: value.run, model: word(value.model, "tickets.writer.model", "opus"), effort: word(value.effort, "tickets.writer.effort", "high") });
+}
+
+/** A model's or an effort's name: one word. */
+function word(value: unknown, field: string, fallback: string): string {
+  if (value === undefined) return fallback;
+  if (typeof value !== "string" || !/^[\w.-]+$/.test(value)) throw new TicketSettingsRefusal(field, `must be one word, such as "${fallback}", not ${JSON.stringify(value)}`);
+  return value;
+}
+
+/**
+ * Each pattern must start `^mcp__`, so it is read from the start of a connector tool's name. An unanchored one, such as `Linear`, would also let
+ * through any other connector whose tool name happens to contain it.
+ */
+function connectorPatterns(value: unknown, list = "tickets.connectors"): readonly string[] {
+  if (value === undefined) return [];
+  if (!Array.isArray(value)) throw new TicketSettingsRefusal(list, `must be a list, each ${CONNECTOR_SHAPE}`);
+  return Object.freeze(value.map((pattern: unknown, i) => {
+    const field = `${list}[${i}]`;
+    if (typeof pattern !== "string" || !pattern.startsWith("^mcp__")) throw new TicketSettingsRefusal(field, `must be ${CONNECTOR_SHAPE}, not ${JSON.stringify(pattern)}`);
+    refuseUnlessRegularExpression(pattern, field);
+    return pattern;
+  }));
+}
+
+/**
+ * The publisher of a block: its run, which names {prs} and {dir}, with its model, effort and connectors. A `none` block publishes nothing (null); a `slack`
+ * block's run is refused by name at the key it was read from (A11-144).
+ */
+function publisherOf(publish: BlockReport): Publisher | null {
+  if (publish.provider === "none") return null;
+  const publisher = publisherSettingsOf(publish);
+  // A disabled publisher still has its settings validated, and kept in the file, so `enable` restores them; it publishes nothing, so the board has none.
+  return isActive(publish) ? publisher : null;
+}
+
+/** The settings of a publisher that names a plugin, refused by name when its run is not one. */
+function publisherSettingsOf(publish: BlockReport): Publisher {
+  const run = settingOf(publish, "run");
+  if (typeof run.value !== "string" || !run.value.includes("{prs}") || !run.value.includes("{dir}")) {
+    throw new TicketSettingsRefusal(run.at, PUBLISHER_SHAPE);
+  }
+  const model = settingOf(publish, "model");
+  const effort = settingOf(publish, "effort");
+  const connectors = settingOf(publish, "connectors");
+  return Object.freeze({ run: run.value, model: word(model.value, model.at, "haiku"), effort: word(effort.value, effort.at, "low"),
+    connectors: connectorPatterns(connectors.value, connectors.at) });
+}
+
+/** Whether this machine's pull requests wait for the reviewer: the block's `required` (already checked to be true or false), else whether the block names a reviewer plugin at all. */
+function reviewerRequiredOf(reviewer: BlockReport): boolean {
+  const { value } = settingOf(reviewer, "required");
+  return typeof value === "boolean" ? value : reviewer.provider !== "none";
+}
+
+/** When this machine's runs can be published: the block's `when` (already checked to be one of {@link PUBLISH_WHEN}), else Ready to merge. */
+function publishWhenOf(publish: BlockReport): PublishWhen {
+  const { value } = settingOf(publish, "when");
+  return PUBLISH_WHEN.find((when) => when === value) ?? DEFAULT_PUBLISH_WHEN;
+}
+
+/** `tickets.reviewComments`: a list of {@link REVIEW_COMMENT_SHAPE}, each with a login and a text that is not blank. Absent is none. Anything else is refused by name and place. */
+function reviewCommentsOf(value: unknown): readonly ReviewCommentMatcher[] {
+  if (value === undefined) return [];
+  if (!Array.isArray(value)) throw new TicketSettingsRefusal("tickets.reviewComments", `must be a list of ${REVIEW_COMMENT_SHAPE}, not ${JSON.stringify(value)}`);
+  return Object.freeze(value.map((matcher: unknown, i) => {
+    const field = `tickets.reviewComments[${i}]`;
+    if (!isObject(matcher)) throw new TicketSettingsRefusal(field, `must be ${REVIEW_COMMENT_SHAPE}`);
+    if (typeof matcher.author !== "string" || matcher.author.trim() === "") throw new TicketSettingsRefusal(`${field}.author`, "must be the login of the account that posts the review comment");
+    if (typeof matcher.startsWith !== "string" || matcher.startsWith.trim() === "") throw new TicketSettingsRefusal(`${field}.startsWith`, "must be the text the review comment's body starts with, not blank");
+    return Object.freeze({ author: matcher.author.trim(), startsWith: matcher.startsWith.trim() });
+  }));
+}
+
+function denyRules(value: unknown): readonly DenyRule[] {
+  if (value === undefined) return [];
+  if (!Array.isArray(value)) throw new TicketSettingsRefusal("tickets.deny", `must be a list of ${DENY_RULE_SHAPE}`);
+  return Object.freeze(value.map((rule: unknown, i) => {
+    const field = `tickets.deny[${i}]`;
+    const isDenyRule = (candidate: unknown): candidate is { pattern: string; reason: string } => isObject(candidate) && typeof candidate.pattern === "string"
+      && candidate.pattern !== "" && typeof candidate.reason === "string" && candidate.reason !== "";
+    if (!isDenyRule(rule)) {
+      throw new TicketSettingsRefusal(field, `must be ${DENY_RULE_SHAPE}`);
+    }
+    refuseUnlessRegularExpression(rule.pattern, `${field}.pattern`);
+    return Object.freeze({ pattern: rule.pattern, reason: rule.reason });
+  }));
+}
+
+/** `tickets.designTools`: true when workers have a design tool, so a design gate's check is done. Absent is false. Any other value is refused by name. */
+function designToolsOf(value: unknown): boolean {
+  if (value === undefined) return false;
+  if (typeof value !== "boolean") throw new TicketSettingsRefusal("tickets.designTools", `must be true or false, not ${JSON.stringify(value)}`);
+  return value;
+}
+
+/**
+ * `tickets.autoAnswer`, `tickets.autoAnswerThreshold` and `tickets.autoAnswerModel` (A11-438): off, 0.9 and `haiku` when absent. A switch that is not true or false, a threshold that is not a number above 0 and at most 1, and a
+ * model that is not a word are each refused by name.
+ */
+function autoAnswerOf(tickets: Readonly<Record<string, unknown>>): AutoAnswerSettings {
+  const { autoAnswer: on = DEFAULT_AUTO_ANSWER, autoAnswerThreshold: threshold = DEFAULT_AUTO_ANSWER_THRESHOLD, autoAnswerModel: model = "haiku" } = tickets;
+  if (typeof on !== "boolean") throw new TicketSettingsRefusal("tickets.autoAnswer", `must be true or false, not ${JSON.stringify(on)}`);
+  if (typeof threshold !== "number" || !(threshold > 0 && threshold <= 1)) throw new TicketSettingsRefusal("tickets.autoAnswerThreshold", `must be a number above 0 and at most 1, not ${JSON.stringify(threshold)}`);
+  if (typeof model !== "string" || !/^[\w.[\]-]+$/.test(model)) throw new TicketSettingsRefusal("tickets.autoAnswerModel", `must be a model name, such as "haiku", not ${JSON.stringify(model)}`);
+  return { on, threshold, model };
+}
+
+/** `tickets.fixRedMain`: false for the board not to file fix tickets for checks red on main (A11-428). Absent is true. Any other value is refused by name. */
+function fixRedMainOf(value: unknown): boolean {
+  if (value === undefined) return true;
+  if (typeof value !== "boolean") throw new TicketSettingsRefusal("tickets.fixRedMain", `must be true or false, not ${JSON.stringify(value)}`);
+  return value;
+}
+
+/**
+ * `tickets.lessons`: true for the board to run the daily retro and write each repository's lessons (A11-432). Absent is true, since the offline eval showed no drop with lessons on (step 3);
+ * false turns them off. Any other value is refused by name.
+ */
+function lessonsOf(value: unknown): boolean {
+  if (value === undefined) return true;
+  if (typeof value !== "boolean") throw new TicketSettingsRefusal("tickets.lessons", `must be true or false, not ${JSON.stringify(value)}`);
+  return value;
+}
+
+/** `tickets.readiness`: true for the Tickets page to show each ticket's readiness score (A11-443). Absent is {@link DEFAULT_READINESS}. Any other value is refused by name. */
+function readinessOf(value: unknown): boolean {
+  if (value === undefined) return DEFAULT_READINESS;
+  if (typeof value !== "boolean") throw new TicketSettingsRefusal("tickets.readiness", `must be true or false, not ${JSON.stringify(value)}`);
+  return value;
+}
+
+/** `tickets.localReview`: true for a worker to run the reviewer on its local diff before it opens a pull request (A11-440). Absent is false. Any other value is refused by name. */
+function localReviewOf(value: unknown): boolean {
+  if (value === undefined) return false;
+  if (typeof value !== "boolean") throw new TicketSettingsRefusal("tickets.localReview", `must be true or false, not ${JSON.stringify(value)}`);
+  return value;
+}
+
+/** `tickets.capture`: true when this machine can capture the board for a worker. Absent is false. Any other value is refused by name. */
+function captureOf(value: unknown): boolean {
+  if (value === undefined) return false;
+  if (typeof value !== "boolean") throw new TicketSettingsRefusal("tickets.capture", `must be true or false, not ${JSON.stringify(value)}`);
+  return value;
+}
+
+/** `tickets.drafts`: true, or false for a worker to open its pull request ready. Absent is true. Any other value is refused by name. */
+function draftsOf(value: unknown): boolean {
+  if (value === undefined) return true;
+  if (typeof value !== "boolean") throw new TicketSettingsRefusal("tickets.drafts", `must be true or false, not ${JSON.stringify(value)}`);
+  return value;
+}
+
+/**
+ * `tickets.prReview`: the pre-PR review skill's name, or absent for none. Any other value is refused by name. This is the `prReview` extension point's host
+ * key: whether a plugin provides the name is checked by `contractRows` (A11-139), not here.
+ */
+function prReviewOf(value: unknown): string | null {
+  if (value === undefined) return null;
+  if (typeof value !== "string" || !/^[\w.-]+(:[\w.-]+)?$/.test(value)) throw new TicketSettingsRefusal("tickets.prReview", `${PR_REVIEW_SHAPE}, not ${JSON.stringify(value)}`);
+  return value;
+}
+
+/**
+ * `tickets.pick`: absent or `"assigned"` is the key's own tickets; one object naming exactly one team key or one project name lists every open
+ * ticket of it. A team key is upper-cased, as Linear stores it; a project name has its outer spaces dropped. Anything else is refused by name.
+ */
+function pickOf(value: unknown): PickScope {
+  if (value === undefined || value === "assigned") return "assigned";
+  const isTeamPick = (candidate: unknown): candidate is { team: string } => isObject(candidate) && Object.keys(candidate).length === 1
+    && typeof candidate.team === "string" && TEAM_KEY.test(candidate.team);
+  const isProjectPick = (candidate: unknown): candidate is { project: string } => isObject(candidate) && Object.keys(candidate).length === 1
+    && typeof candidate.project === "string" && candidate.project.trim() !== "";
+  if (isTeamPick(value)) return Object.freeze({ team: value.team.toUpperCase() });
+  if (isProjectPick(value)) return Object.freeze({ project: value.project.trim() });
+  throw new TicketSettingsRefusal("tickets.pick", `${PICK_SHAPE}, not ${JSON.stringify(value)}`);
+}
+
+/**
+ * The ports an exposure that serves on a network names for the page and the terminal (`tailnetPorts`, or the old `tickets.servePorts`): a setting is checked when the file holds
+ * one, so a value no exposure could serve on is refused by name, at the key it was read from, even while the exposure is switched off. Any other key, a port that is not a port, and
+ * two equal ports are each refused. The plugin that serves reads the same setting for the ports, and checks it again at start (`plugins/tailscale`).
+ */
+function refuseUnservablePorts({ value, at }: Setting): Record<string, never> {
+  if (value === undefined) return {};
+  if (!isObject(value) || Object.keys(value).some((key) => key !== "ui" && key !== "terminal")) throw new TicketSettingsRefusal(at, SERVE_PORTS_SHAPE);
+  const ports = { ui: servePort(value.ui, `${at}.ui`, 9443), terminal: servePort(value.terminal, `${at}.terminal`, 9444) };
+  if (ports.ui === ports.terminal) throw new TicketSettingsRefusal(at, `ui and terminal must be different ports, and both are ${ports.ui}`);
+  return {};
+}
+
+/** A tailnet HTTPS port: a whole number from 1 to 65535. */
+function servePort(value: unknown, field: string, fallback: number): number {
+  if (value === undefined) return fallback;
+  if (!Number.isInteger(value) || (value as number) < 1 || (value as number) > 65535) throw new TicketSettingsRefusal(field, `must be a port from 1 to 65535, not ${JSON.stringify(value)}`);
+  return value as number;
+}
+
+/** `tickets.instance` as set, or the machine's default name. A name that is not letters, digits, dots, underscores or hyphens, or is too long, is refused. */
+function instanceOf(value: unknown, machine: string): string {
+  if (value === undefined) return defaultInstance(machine);
+  if (typeof value !== "string" || !new RegExp(`^[A-Za-z0-9._-]{1,${INSTANCE_NAME_LIMIT}}$`).test(value)) {
+    throw new TicketSettingsRefusal("tickets.instance", `must be a name of letters, digits, dots, underscores or hyphens, at most ${INSTANCE_NAME_LIMIT} characters`);
+  }
+  return value;
+}
+
+/** The name a machine's instance goes by when `tickets.instance` names none: its host name, with each character a claim may not hold made a hyphen (A11-149). */
+export function defaultInstance(machine: string = hostname()): string {
+  return machine.replace(/[^A-Za-z0-9._-]/g, "-").slice(0, INSTANCE_NAME_LIMIT) || "machine";
+}
+
+/** The whole-number limits on a worker's run, in the order they are checked: its idle time, the runs a suggestion needs (A11-435), an eval run's tokens (A11-431), its CI budget and how long an update may wait for it. */
+function workerLimitsOf(tickets: Readonly<Record<string, unknown>>): Pick<TicketSettings, "stallMinutes" | "suggestMinSample" | "evalTokenCap" | "ciBudgetMinutes" | "updateMaxDeferHours"> {
+  return {
+    stallMinutes: positiveInteger(tickets.stallMinutes, "tickets.stallMinutes", 30),
+    suggestMinSample: positiveInteger(tickets.suggestMinSample, "tickets.suggestMinSample", 20),
+    evalTokenCap: positiveInteger(tickets.evalTokenCap, "tickets.evalTokenCap", DEFAULT_EVAL_TOKEN_CAP),
+    ciBudgetMinutes: nonNegativeInteger(tickets.ciBudgetMinutes, "tickets.ciBudgetMinutes", DEFAULT_CI_BUDGET_MINUTES),
+    updateMaxDeferHours: positiveInteger(tickets.updateMaxDeferHours, "tickets.updateMaxDeferHours", 2),
+  };
+}
+
+/** A whole number of 0 or more read from the host file, or `fallback` when the key is absent: for a setting where 0 is "off". */
+function nonNegativeInteger(value: unknown, field: string, fallback: number): number {
+  if (value === undefined) return fallback;
+  if (!Number.isInteger(value) || (value as number) < 0) throw new TicketSettingsRefusal(field, `must be a whole number of 0 or more, not ${JSON.stringify(value)}`);
+  return value as number;
+}
+
+/**
+ * The settings, from the host file's parsed JSON. PURE: the caller reads the file.
+ * @param home the user's home directory, for the default state directory
+ * @param machine the machine's host name, which `tickets.instance` defaults to
+ */
+/** The instance's loopback port and the page's, from the exposure block. REFUSES naming the field when either is not a port, or they are equal. */
+function portsOf(exposure: BlockReport): Readonly<{ port: number; uiPort: number }> {
+  const port = settingOf(exposure, "port");
+  const uiPort = settingOf(exposure, "uiPort");
+  const portNumber = positiveInteger(port.value, port.at, 4747);
+  const uiPortNumber = positiveInteger(uiPort.value, uiPort.at, 4748);
+  if (uiPortNumber === portNumber) throw new TicketSettingsRefusal(uiPort.at, `must differ from ${port.at}, which is ${portNumber} too`);
+  return { port: portNumber, uiPort: uiPortNumber };
 }

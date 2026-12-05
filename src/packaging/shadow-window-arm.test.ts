@@ -55,7 +55,7 @@ const shippedUnitText = (unit: string, deps: Record<string, unknown> = {}): stri
 /** What systemd reads out of a unit's non-comment lines. */
 const directives = (unit: string) => unit.split("\n").filter((line) => line.trim() !== "" && !line.trimStart().startsWith("#"));
 
-// --- 1. the unit pair ---------------------------------------------------------------------------------------------------------------
+// --- 1. the unit pair
 
 /** #1650: these subtests assert the shadow pair and the live work-tick pair under a11ign's `a11ign-` unit prefix (docs/project-tree-dependency.md, row 1650). The fixture's `units.prefix` is `fixture-`, so the shipped units are `fixture-*` and no `a11ign-*` unit exists to read or install. */
 const SKIP_FIXTURE = trackedTopLevelDirs().includes("packages") ? false
@@ -140,11 +140,20 @@ test("the rendered service carries memory and CPU caps, the swap cap that makes 
   assert.doesNotMatch(without, /^MemoryMax=/m, "POSITIVE CONTROL: removing the line is noticed by the same reader");
 });
 
-// --- 2. the window ------------------------------------------------------------------------------------------------------------------
+// --- 2. the window
 
 const DECIDE = "(args) => args.rows.map((r) => ({ causeKey: `row:${r}`, cause: 'ready-row', session: 's', subject: r, discriminator: 'd', prompt: 'p' }))";
 
 type Rig = { root: string; live: string; copy: string; record: string; candidate: string; tool: string; stopped: string[] };
+
+function withRig(body: (r: Rig) => void) {
+  const r = rig();
+  try {
+    body(r);
+  } finally {
+    rmSync(r.root, { recursive: true, force: true });
+  }
+}
 
 /** A live state directory, a candidate checkout and a tool whose gate closure matches it, and a stub `disableTimer` that records its calls. */
 function rig(): Rig {
@@ -161,15 +170,6 @@ function rig(): Rig {
   }
   return { root, live, copy: join(root, "copy"), record: join(root, "out", "diff.jsonl"), candidate: join(root, "candidate", "src", "work-gate.ts"),
     tool: join(root, "runner"), stopped: [] };
-}
-
-function withRig(body: (r: Rig) => void) {
-  const r = rig();
-  try {
-    body(r);
-  } finally {
-    rmSync(r.root, { recursive: true, force: true });
-  }
 }
 
 const arm = (r: Rig, now = new Date(T0)) => armWindow({ liveDir: r.live, copyDir: r.copy, recordPath: r.record, candidate: r.candidate, toolRoot: r.tool, now,
@@ -328,7 +328,7 @@ test("a stop whose timer could not be disabled is retried, not forgotten: the st
   });
 });
 
-// --- 3. a gap is a row -------------------------------------------------------------------------------------------------------------
+// --- 3. a gap is a row
 
 const lastTwo = (record: string) => readRecordRows(record).slice(-2);
 
@@ -457,7 +457,7 @@ test("an ordinary windowed tick leaves the live directory's bytes alone, apart f
   });
 });
 
-// --- 4. the command line ------------------------------------------------------------------------------------------------------------
+// --- 4. the command line
 
 /** The runner inherits `AGENT_ORG_HOST`: blanking it made the child resolve its project by counting directories up from `src`, which standalone is the home directory (#3098). */
 function cli(r: Rig, ...flags: string[]) {

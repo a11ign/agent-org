@@ -30,6 +30,31 @@ const isObject = (value: unknown): value is Record<string, unknown> => typeof va
 
 const sourceRepo = (source: unknown): string | null => (isObject(source) && typeof source.owner === "string" && typeof source.repo === "string" ? `${source.owner}/${source.repo}`.toLowerCase() : null);
 
+/** Whether the entry was installed from `wanted` (`owner/repo`, lower case) by its `source`. */
+const installedFrom = (entry: unknown, wanted: string): boolean => isObject(entry) && sourceRepo(entry.source) === wanted;
+
+/** Whether the entry has no `source` and its id is the repository's (`owner.repo`): linked by hand, or an old fixture. */
+const namedFor = (entry: unknown, wanted: string): boolean =>
+  isObject(entry) && sourceRepo(entry.source) === null && typeof entry.plugin_id === "string" && entry.plugin_id.toLowerCase() === wanted.replace("/", ".");
+
+const tagOf = (candidate: Candidate): string | null => (candidate.plugin.ref !== null && isReleaseTag(candidate.plugin.ref) ? candidate.plugin.ref : null);
+
+/** The copy of `repo` that counts, or null when it is not installed or the file is not herdr's. */
+export const installedPlugin = (pluginsJson: string | null, repo: string): InstalledPlugin | null => pluginEntries(pluginsJson, repo)?.current ?? null;
+
+/** The copies of `repo` (`owner/repo`, any case) in the text of herdr's `plugins.json`, or null when it is not installed or the file is not herdr's. */
+export function pluginEntries(pluginsJson: string | null, repo: string): PluginEntries | null {
+  const plugins = listed(pluginsJson);
+  if (plugins === null) return null;
+  const wanted = repo.toLowerCase();
+  // Copies herdr installed from the repository are the ones that can be stale. An entry with no source is matched by its id only when nothing was installed from the repository: it is a copy a person
+  // linked, or a fixture, and it is never uninstalled in favour of another.
+  const bySource = plugins.flatMap((entry, index) => (installedFrom(entry, wanted) ? (candidateOf(entry, index, wanted) ?? []) : []));
+  const found = (bySource.length > 0 ? bySource : plugins.flatMap((entry, index) => (namedFor(entry, wanted) ? (candidateOf(entry, index, wanted) ?? []) : []))).toSorted(compareCandidates);
+  const current = found.at(-1);
+  return current === undefined ? null : { current: current.plugin, stale: found.slice(0, -1).map(({ plugin }) => plugin) };
+}
+
 /** The plugins `plugins.json` lists, or null when the text is not a list of them. */
 function listed(pluginsJson: string | null): unknown[] | null {
   if (pluginsJson === null) return null;
@@ -54,15 +79,6 @@ function candidateOf(entry: unknown, index: number, wanted: string): Candidate |
   return { plugin, installedAt: typeof source.installed_unix_ms === "number" ? source.installed_unix_ms : 0, index };
 }
 
-/** Whether the entry was installed from `wanted` (`owner/repo`, lower case) by its `source`. */
-const installedFrom = (entry: unknown, wanted: string): boolean => isObject(entry) && sourceRepo(entry.source) === wanted;
-
-/** Whether the entry has no `source` and its id is the repository's (`owner.repo`): linked by hand, or an old fixture. */
-const namedFor = (entry: unknown, wanted: string): boolean =>
-  isObject(entry) && sourceRepo(entry.source) === null && typeof entry.plugin_id === "string" && entry.plugin_id.toLowerCase() === wanted.replace("/", ".");
-
-const tagOf = (candidate: Candidate): string | null => (candidate.plugin.ref !== null && isReleaseTag(candidate.plugin.ref) ? candidate.plugin.ref : null);
-
 /** Orders copies so the CURRENT one sorts last: the highest release tag, then the latest install, then the last in the file. A copy on no release tag sorts below any copy on one. */
 function compareCandidates(a: Candidate, b: Candidate): number {
   const [left, right] = [tagOf(a), tagOf(b)];
@@ -70,19 +86,3 @@ function compareCandidates(a: Candidate, b: Candidate): number {
   if ((left === null) !== (right === null)) return left === null ? -1 : 1;
   return a.installedAt - b.installedAt || a.index - b.index;
 }
-
-/** The copies of `repo` (`owner/repo`, any case) in the text of herdr's `plugins.json`, or null when it is not installed or the file is not herdr's. */
-export function pluginEntries(pluginsJson: string | null, repo: string): PluginEntries | null {
-  const plugins = listed(pluginsJson);
-  if (plugins === null) return null;
-  const wanted = repo.toLowerCase();
-  // Copies herdr installed from the repository are the ones that can be stale. An entry with no source is matched by its id only when nothing was installed from the repository: it is a copy a person
-  // linked, or a fixture, and it is never uninstalled in favour of another.
-  const bySource = plugins.flatMap((entry, index) => (installedFrom(entry, wanted) ? (candidateOf(entry, index, wanted) ?? []) : []));
-  const found = (bySource.length > 0 ? bySource : plugins.flatMap((entry, index) => (namedFor(entry, wanted) ? (candidateOf(entry, index, wanted) ?? []) : []))).toSorted(compareCandidates);
-  const current = found.at(-1);
-  return current === undefined ? null : { current: current.plugin, stale: found.slice(0, -1).map(({ plugin }) => plugin) };
-}
-
-/** The copy of `repo` that counts, or null when it is not installed or the file is not herdr's. */
-export const installedPlugin = (pluginsJson: string | null, repo: string): InstalledPlugin | null => pluginEntries(pluginsJson, repo)?.current ?? null;

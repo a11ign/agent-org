@@ -304,6 +304,18 @@ export { ticketClosesReport };
 const PRE_REVIEW_LINE = /^\s*(?:[-*]\s+)?(?:\*\*|__)?Pre-PR review:(?:\*\*|__)?\s*(\S.*)$/gm;
 
 /**
+ * The body reports `checkBody` runs for a ticket: CI's own list, with its `closes` report replaced by the ticket's. Every other report, the acceptance
+ * one first, is CI's unchanged; `class` prints NOT CHECKED, since a ticket has no labels a row would. When the machine names a pre-PR review skill, the body
+ * must record that it ran, last; with none, the list is exactly the one without it. `acceptance: false` leaves the acceptance report out: a host that
+ * declares no project has no CI that reads an acceptance file, so a body is not refused for lacking one.
+ * @param {string} key @param {string | null} prReview @param {Keywords} keywords the tracker's two words @param {{ acceptance?: boolean }} [only] @returns {BodyReport[]}
+ */
+export function ticketBodyReports(key: string, prReview: string | null, keywords: Keywords, { acceptance = true }: { acceptance?: boolean } = {}): BodyReport[] {
+  const reports: BodyReport[] = CI_BODY_REPORTS.filter((report) => acceptance || report.name !== "acceptance").map((report) => (report.name === "closes" ? { name: report.name, report: ({ body }) => ticketClosesReport(body, key, keywords) } : report));
+  return prReview === null ? reports : [...reports, { name: "pr-review", report: ({ body }) => preReviewReport(body, prReview) }];
+}
+
+/**
  * THE PRE-PR REVIEW, recorded: the body says the machine's pre-PR review skill ran on the whole diff, in a `Pre-PR review:` line that names it (A11-86).
  * A line that names another skill, or none, is no record of this one, so the create is refused and nothing is sent.
  * @param {string} body @param {string} skill the skill the machine names
@@ -315,16 +327,4 @@ export function preReviewReport(body: string, skill: string): { ok: boolean; lin
   if (named) return { ok: true, lines: [`PR-REVIEW: ${skill} -- the body records that it ran`] };
   return refuse(`PR-REVIEW: MISSING -- the body needs a \`Pre-PR review: ${skill} ran on the whole diff; it changed: <what, or nothing>\` line, since this machine `
     + `requires that review before a pull request (A11-86). Nothing was sent to GitHub.`);
-}
-
-/**
- * The body reports `checkBody` runs for a ticket: CI's own list, with its `closes` report replaced by the ticket's. Every other report, the acceptance
- * one first, is CI's unchanged; `class` prints NOT CHECKED, since a ticket has no labels a row would. When the machine names a pre-PR review skill, the body
- * must record that it ran, last; with none, the list is exactly the one without it. `acceptance: false` leaves the acceptance report out: a host that
- * declares no project has no CI that reads an acceptance file, so a body is not refused for lacking one.
- * @param {string} key @param {string | null} prReview @param {Keywords} keywords the tracker's two words @param {{ acceptance?: boolean }} [only] @returns {BodyReport[]}
- */
-export function ticketBodyReports(key: string, prReview: string | null, keywords: Keywords, { acceptance = true }: { acceptance?: boolean } = {}): BodyReport[] {
-  const reports: BodyReport[] = CI_BODY_REPORTS.filter((report) => acceptance || report.name !== "acceptance").map((report) => (report.name === "closes" ? { name: report.name, report: ({ body }) => ticketClosesReport(body, key, keywords) } : report));
-  return prReview === null ? reports : [...reports, { name: "pr-review", report: ({ body }) => preReviewReport(body, prReview) }];
 }

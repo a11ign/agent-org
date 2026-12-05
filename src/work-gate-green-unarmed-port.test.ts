@@ -18,13 +18,22 @@ import { workGateSource } from "./lib/work-gate-source.ts";
 const HOME = "a11ign/a11ign";
 const NOW = Date.parse("2026-10-10T12:00:00Z");
 
-// --- the arming read, as the API answers it ------------------------------------------------------------------------------------------------
+// --- the arming read, as the API answers it
 
 const unarmedNode = (number: number) => ({ number, isDraft: false, merged: false, autoMergeRequest: null, mergeQueueEntry: null });
 const armedNode = (number: number) => ({ number, isDraft: false, merged: false, autoMergeRequest: { enabledAt: "2026-10-10T11:00:00Z" }, mergeQueueEntry: null });
 const queuedNode = (number: number) => ({ number, isDraft: false, merged: false, autoMergeRequest: null, mergeQueueEntry: { state: "AWAITING_CHECKS" } });
 
-// --- the fake port ----------------------------------------------------------------------------------------------------------------------
+// --- the fake port
+
+/** One tick: the API's answer read, the unarmed ones settled through the fake port, and the orders `decide` would make from what is left. */
+function tick(nodes: object[], candidates: number[], { port = fakePort(), env = {} }: { port?: ReturnType<typeof fakePort>; env?: Record<string, string | undefined> } = {}) {
+  const said: string[] = [];
+  const reading = readArming(candidates, () => JSON.stringify(nodes));
+  assert.ok(reading !== null, "the stubbed read answers");
+  const settled = settleUnarmedPrs(reading.unarmed, { armed: reading.armed.length, of: candidates.length, portFor: port.portFor, env, log: (line) => said.push(line), now: NOW, scope: HOME });
+  return { reading, settled, orders: greenUnarmedOrders(settled, { key: "", repo: HOME }), said, ...port };
+}
 
 /** `refuse` maps a pull request to the message its arm throws; `notArmed` lists the ones whose arm runs and reads back "not armed". */
 function fakePort({ refuse = {}, notArmed = [], failComment = false }: { refuse?: Record<number, string>; notArmed?: number[]; failComment?: boolean } = {}) {
@@ -50,16 +59,7 @@ function fakePort({ refuse = {}, notArmed = [], failComment = false }: { refuse?
   return { portFor, arms, comments, scopesAsked };
 }
 
-/** One tick: the API's answer read, the unarmed ones settled through the fake port, and the orders `decide` would make from what is left. */
-function tick(nodes: object[], candidates: number[], { port = fakePort(), env = {} }: { port?: ReturnType<typeof fakePort>; env?: Record<string, string | undefined> } = {}) {
-  const said: string[] = [];
-  const reading = readArming(candidates, () => JSON.stringify(nodes));
-  assert.ok(reading !== null, "the stubbed read answers");
-  const settled = settleUnarmedPrs(reading.unarmed, { armed: reading.armed.length, of: candidates.length, portFor: port.portFor, env, log: (line) => said.push(line), now: NOW, scope: HOME });
-  return { reading, settled, orders: greenUnarmedOrders(settled, { key: "", repo: HOME }), said, ...port };
-}
-
-// --- the row's Acceptance, one test per named case ---------------------------------------------------------------------------------------
+// --- the row's Acceptance, one test per named case
 
 test("one unarmed candidate among armed ones is armed by the gate and no order is produced", () => {
   const { orders, settled, arms, comments, said, reading } = tick([armedNode(7001), unarmedNode(7002), queuedNode(7003)], [7001, 7002, 7003]);
@@ -128,7 +128,7 @@ test("negative control: with the switch off, one unarmed candidate produces toda
   assert.equal(tick(nodes, [7001, 7002], { env: { [GREEN_UNARMED_SWITCH_ENV]: "on" } }).arms.length, 1);
 });
 
-// --- the fork, and what is not armed stays an order -----------------------------------------------------------------------------------------
+// --- the fork, and what is not armed stays an order
 
 test("exactly one candidate in the queue, and it is unarmed: the gate arms it (the credential is asked, and the outage answers for itself)", () => {
   const { arms, orders } = tick([unarmedNode(7001)], [7001]);
@@ -191,7 +191,7 @@ test("a bare list makes the order it always made: the gate's words are added onl
   assert.deepEqual(greenUnarmedOrders({ numbers: [], of: 4, armed: 4 }), []);
 });
 
-// --- the tick's own wiring: `readArmingOf` is the function both call sites of the gate make ----------------------------------------------------
+// --- the tick's own wiring: `readArmingOf` is the function both call sites of the gate make
 
 /** A green, unheld, non-draft pull request as `readPrs` returns it. */
 const green = (number: number) => ({ number, isDraft: false, labels: [], statusCheckRollup: [{ name: "gate", status: "COMPLETED", conclusion: "SUCCESS" }] });

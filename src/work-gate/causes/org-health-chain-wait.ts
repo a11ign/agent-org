@@ -8,7 +8,6 @@ import { writeJsonObject } from "../../claim-stall.ts";
 import { CONFLICT_STATE, conflictStateOf } from "../pr-state.ts";
 import { sessionOf } from "../vocabulary.ts";
 
-// =====================================================================================================================
 // a11ign#5126: A HOLDER WAITING ON A PULL REQUEST THAT IS ITSELF BLOCKED IS WOKEN WITH THE CHOICE, AND A SECOND PERIOD GOES TO ORCHESTRATOR.
 //
 // Measured 2026-10-11: #946 (worker-5020) and #1016 (worker-5117) each waited for another pull request to merge ("then rebase once"), and the one they waited on was blocked itself (#1016 sat DIRTY behind
@@ -22,7 +21,6 @@ import { sessionOf } from "../vocabulary.ts";
 //   escalates to `orchestrator`, once. A holder no session is known for goes straight to the escalation, because nobody could take the choice. A chain not read on the next tick is forgotten.
 //   THE ORDERS reuse `ready-row-unclaimable`, as #5009's do: a new cause is a change to the closed vocabulary.
 //   THE FLAG `queue.chainWaitWake` (`machinery-canary.json`, default OFF): off reads and writes nothing and makes no order, which is today's gate.
-// =====================================================================================================================
 
 /** The machinery flag that lets the gate wake a holder waiting on a blocked pull request. */
 export const CHAIN_WAIT_FLAG = "queue.chainWaitWake";
@@ -49,39 +47,53 @@ const repoOf = (raw: any): string => (raw?.repoKey && raw?.repo ? String(raw.rep
 
 const refOf = (raw: any): string => `${repoOf(raw)}#${Number(raw?.number)}`;
 
-/** PURE. Why a pull request is not moving, or `null` when it is not blocked. The three are the states a person must act on; a pull request still waiting for its checks is not one. */
-export function blockedReasonOf(pr: any): string | null {
-  if (pr?.reviewDecision === "CHANGES_REQUESTED") return "a reviewer requested changes";
-  if (conflictStateOf(pr) === CONFLICT_STATE.CONFLICTING) return "it conflicts with its base";
-  const red = brokenChecks(pr).map((check) => check.name); // a hold's own two red jobs are the hold speaking, not a pull request nobody is working
-  return red.length === 0 ? null : `its checks are red (${red.slice(0, 3).join(", ")})`;
+/**
+ * THE ONE PLACE THE GATE ASKS FOR CHAIN WAITS: the orders this tick owes. FLAG OFF reads nothing, writes nothing and returns none. Never throws. A record that cannot be written returns NO order, because a wake
+ * whose memory was lost would be sent again on the next tick, which is the repeat this exists to stop.
+ */
+export function chainWaitOrders({ prs, rows, stateDir, state, now, log }: { prs: readonly any[]; rows: readonly any[]; stateDir: string; state: CanaryState; now: number; log: (line: string) => void }): BlockingOrder[] {
+  if (!machineryFlagOn(state, CHAIN_WAIT_FLAG)) return [];
+  const path = `${stateDir}/${CHAIN_WAIT_FILE}`;
+  try {
+    const recorded = readJsonObject(path);
+    const continuous = typeof recorded.at === "number" && now >= recorded.at && now - recorded.at <= MAX_TICK_GAP_MS;
+    const { episodes, moves, broken } = advanceChainWaits(continuous ? recorded.episodes ?? {} : {}, chainWaitsOf({ prs, rows }), now);
+    writeJsonObject(path, { at: now, episodes });
+    for (const { key, minutes } of broken) log(`chain-wait: ${key} is no longer standing after ${minutes} minutes.\n`);
+    return moves.map((move) => chainWaitOrder(move, now));
+  } catch (error) {
+    log(`chain-wait: no order this tick, the record was not kept (${String((error as Error).message).split("\n")[0]}).\n`);
+    return [];
+  }
 }
 
-/**
- * PURE. Every holder, among the pull requests and rows handed over, waiting on a blocked pull request. One chain per (holder session, target): a pull request and the row it closes that
- * declare the same wait are one chain. A holder waiting on itself is not one.
- */
-export function chainWaitsOf({ prs, rows }: { prs: readonly any[]; rows: readonly any[] }): ChainWait[] {
-  const blocked = new Map<string, { raw: any; reason: string }>();
-  for (const raw of prs) {
-    const reason = blockedReasonOf(raw);
-    if (reason !== null) blocked.set(refOf(raw), { raw, reason });
+/** The order for one move. The discriminator carries the episode's start, so a chain that stands again later is a new order and one that stands on is the same. */
+export function chainWaitOrder(move: ChainMove, now: number): BlockingOrder {
+  const { wait, since } = move;
+  const minutes = Math.max(0, Math.round((now - since) / 60000));
+  const slug = `${wait.key.replace(/[^\w.-]+/g, "-")}-${since}`;
+  const subject = `pr-${wait.targetRef}`; // the established spelling (`pr-1014`, `pr-agent-org#1037`), which the ledger's subject parser reads
+  if (move.kind === "wake-holder") {
+    const session = wait.session as string;
+    return { session, cause: "ready-row-unclaimable", subject, discriminator: slug, prompt: chainWaitWakeText(wait, minutes), causeKey: `${session}/chain-wait/${slug}` };
   }
-  const found = new Map<string, ChainWait>();
-  const holders = [...prs.map((raw) => ({ raw, kind: "pr" as const })), ...rows.map((raw) => ({ raw, kind: "row" as const }))];
-  for (const { raw, kind } of holders) {
-    for (const wait of declaredWaitsOf(waitItemOf(raw, kind)).waits) {
-      if (!isItemWait(wait) || (wait.state !== "merged" && wait.state !== "closed")) continue;
-      const target = blocked.get(`${wait.repo ?? ""}#${wait.number}`);
-      if (target === undefined || target.raw === raw) continue;
-      const session = sessionOf(raw);
-      const key = `${session ?? `${kind}:${refOf(raw)}`}->${refOf(target.raw)}`;
-      if (found.has(key)) continue;
-      const display = (item: any) => `${repoOf(item) === "" ? "" : repoOf(item)}#${Number(item.number)}`;
-      found.set(key, { key, holder: display(raw), holderKind: kind === "pr" ? "pull request" : "row", session, target: display(target.raw), targetRef: subjectRef(target.raw.repoKey, target.raw.number), reason: target.reason });
-    }
-  }
-  return [...found.values()];
+  return { session: CHAIN_WAIT_ESCALATION_SESSION, cause: "ready-row-unclaimable", subject, discriminator: `${slug}-escalated`,
+    prompt: chainWaitEscalationText(wait, { minutes, woken: move.woken }), causeKey: `${CHAIN_WAIT_ESCALATION_SESSION}/chain-wait/${slug}-escalated` };
+}
+
+/** What the holder is woken with, once: the chain in a sentence, and the two ways out, the cheaper first. */
+export function chainWaitWakeText({ holder, holderKind, target, reason }: ChainWait, minutes: number): string {
+  return `your ${holderKind} ${holder} has waited ${minutes} minutes on ${target}, and ${target} is itself blocked: ${reason}. Nothing in this chain moves by itself, because the change you wait on is not being worked. `
+    + `Choose now: (1) rebase ${holder} onto its base, regenerate whatever generated file conflicts, and carry on without ${target}; or (2) take ${target}'s change into ${holder} if it is inside your Region, and say on ${target} that you did. `
+    + `If the chain is still standing ${CHAIN_WAIT_MINUTES} minutes after this, the gate puts it to ${CHAIN_WAIT_ESCALATION_SESSION}.`;
+}
+
+/** What the escalation is woken with: both items named, why the target is blocked, and whether the holder was woken before it. */
+export function chainWaitEscalationText({ holder, holderKind, target, reason, session }: ChainWait, { minutes, woken }: { minutes: number; woken: boolean }): string {
+  const before = woken ? `${session} was woken ${CHAIN_WAIT_MINUTES} minutes ago with the choice to rebase or take ${target}'s change in, and the chain is still standing.`
+    : "No session is known to hold it, so nobody could be woken with the choice.";
+  return `chain wait: ${holderKind} ${holder} has waited ${minutes} minutes on ${target}, which is blocked (${reason}). ${before} `
+    + `Decide the direction: have ${holder} rebase and go on without ${target}, take ${target}'s change into ${holder}, or put ${target} to its owner.`;
 }
 
 /**
@@ -113,51 +125,37 @@ function nextChainMove(prior: ChainEpisode, wait: ChainWait, now: number): { epi
   return null;
 }
 
-/** What the holder is woken with, once: the chain in a sentence, and the two ways out, the cheaper first. */
-export function chainWaitWakeText({ holder, holderKind, target, reason }: ChainWait, minutes: number): string {
-  return `your ${holderKind} ${holder} has waited ${minutes} minutes on ${target}, and ${target} is itself blocked: ${reason}. Nothing in this chain moves by itself, because the change you wait on is not being worked. `
-    + `Choose now: (1) rebase ${holder} onto its base, regenerate whatever generated file conflicts, and carry on without ${target}; or (2) take ${target}'s change into ${holder} if it is inside your Region, and say on ${target} that you did. `
-    + `If the chain is still standing ${CHAIN_WAIT_MINUTES} minutes after this, the gate puts it to ${CHAIN_WAIT_ESCALATION_SESSION}.`;
-}
-
-/** What the escalation is woken with: both items named, why the target is blocked, and whether the holder was woken before it. */
-export function chainWaitEscalationText({ holder, holderKind, target, reason, session }: ChainWait, { minutes, woken }: { minutes: number; woken: boolean }): string {
-  const before = woken ? `${session} was woken ${CHAIN_WAIT_MINUTES} minutes ago with the choice to rebase or take ${target}'s change in, and the chain is still standing.`
-    : "No session is known to hold it, so nobody could be woken with the choice.";
-  return `chain wait: ${holderKind} ${holder} has waited ${minutes} minutes on ${target}, which is blocked (${reason}). ${before} `
-    + `Decide the direction: have ${holder} rebase and go on without ${target}, take ${target}'s change into ${holder}, or put ${target} to its owner.`;
-}
-
-/** The order for one move. The discriminator carries the episode's start, so a chain that stands again later is a new order and one that stands on is the same. */
-export function chainWaitOrder(move: ChainMove, now: number): BlockingOrder {
-  const { wait, since } = move;
-  const minutes = Math.max(0, Math.round((now - since) / 60000));
-  const slug = `${wait.key.replace(/[^\w.-]+/g, "-")}-${since}`;
-  const subject = `pr-${wait.targetRef}`; // the established spelling (`pr-1014`, `pr-agent-org#1037`), which the ledger's subject parser reads
-  if (move.kind === "wake-holder") {
-    const session = wait.session as string;
-    return { session, cause: "ready-row-unclaimable", subject, discriminator: slug, prompt: chainWaitWakeText(wait, minutes), causeKey: `${session}/chain-wait/${slug}` };
-  }
-  return { session: CHAIN_WAIT_ESCALATION_SESSION, cause: "ready-row-unclaimable", subject, discriminator: `${slug}-escalated`,
-    prompt: chainWaitEscalationText(wait, { minutes, woken: move.woken }), causeKey: `${CHAIN_WAIT_ESCALATION_SESSION}/chain-wait/${slug}-escalated` };
-}
-
 /**
- * THE ONE PLACE THE GATE ASKS FOR CHAIN WAITS: the orders this tick owes. FLAG OFF reads nothing, writes nothing and returns none. Never throws. A record that cannot be written returns NO order, because a wake
- * whose memory was lost would be sent again on the next tick, which is the repeat this exists to stop.
+ * PURE. Every holder, among the pull requests and rows handed over, waiting on a blocked pull request. One chain per (holder session, target): a pull request and the row it closes that
+ * declare the same wait are one chain. A holder waiting on itself is not one.
  */
-export function chainWaitOrders({ prs, rows, stateDir, state, now, log }: { prs: readonly any[]; rows: readonly any[]; stateDir: string; state: CanaryState; now: number; log: (line: string) => void }): BlockingOrder[] {
-  if (!machineryFlagOn(state, CHAIN_WAIT_FLAG)) return [];
-  const path = `${stateDir}/${CHAIN_WAIT_FILE}`;
-  try {
-    const recorded = readJsonObject(path);
-    const continuous = typeof recorded.at === "number" && now >= recorded.at && now - recorded.at <= MAX_TICK_GAP_MS;
-    const { episodes, moves, broken } = advanceChainWaits(continuous ? recorded.episodes ?? {} : {}, chainWaitsOf({ prs, rows }), now);
-    writeJsonObject(path, { at: now, episodes });
-    for (const { key, minutes } of broken) log(`chain-wait: ${key} is no longer standing after ${minutes} minutes.\n`);
-    return moves.map((move) => chainWaitOrder(move, now));
-  } catch (error) {
-    log(`chain-wait: no order this tick, the record was not kept (${String((error as Error).message).split("\n")[0]}).\n`);
-    return [];
+export function chainWaitsOf({ prs, rows }: { prs: readonly any[]; rows: readonly any[] }): ChainWait[] {
+  const blocked = new Map<string, { raw: any; reason: string }>();
+  for (const raw of prs) {
+    const reason = blockedReasonOf(raw);
+    if (reason !== null) blocked.set(refOf(raw), { raw, reason });
   }
+  const found = new Map<string, ChainWait>();
+  const holders = [...prs.map((raw) => ({ raw, kind: "pr" as const })), ...rows.map((raw) => ({ raw, kind: "row" as const }))];
+  for (const { raw, kind } of holders) {
+    for (const wait of declaredWaitsOf(waitItemOf(raw, kind)).waits) {
+      if (!isItemWait(wait) || (wait.state !== "merged" && wait.state !== "closed")) continue;
+      const target = blocked.get(`${wait.repo ?? ""}#${wait.number}`);
+      if (target === undefined || target.raw === raw) continue;
+      const session = sessionOf(raw);
+      const key = `${session ?? `${kind}:${refOf(raw)}`}->${refOf(target.raw)}`;
+      if (found.has(key)) continue;
+      const display = (item: any) => `${repoOf(item) === "" ? "" : repoOf(item)}#${Number(item.number)}`;
+      found.set(key, { key, holder: display(raw), holderKind: kind === "pr" ? "pull request" : "row", session, target: display(target.raw), targetRef: subjectRef(target.raw.repoKey, target.raw.number), reason: target.reason });
+    }
+  }
+  return [...found.values()];
+}
+
+/** PURE. Why a pull request is not moving, or `null` when it is not blocked. The three are the states a person must act on; a pull request still waiting for its checks is not one. */
+export function blockedReasonOf(pr: any): string | null {
+  if (pr?.reviewDecision === "CHANGES_REQUESTED") return "a reviewer requested changes";
+  if (conflictStateOf(pr) === CONFLICT_STATE.CONFLICTING) return "it conflicts with its base";
+  const red = brokenChecks(pr).map((check) => check.name); // a hold's own two red jobs are the hold speaking, not a pull request nobody is working
+  return red.length === 0 ? null : `its checks are red (${red.slice(0, 3).join(", ")})`;
 }

@@ -36,6 +36,9 @@ const NOT_RELEASED = (n: number) => `NOT RELEASED decline of #${n} as worker-${n
 const UNDELIVERED = (n: number) => `UNDELIVERED claim release not done -- decline of #${n} as worker-${n} did not land (Refusing rather than ignoring it: an ignored flag runs the default and reports success.)`;
 
 const pad = (n: number) => String(n).padStart(2, "0");
+/** A journal of `perTick` entries, one array of raw lines per tick. */
+const journal = (perTick: string[][], opts?: { lastFinished?: boolean }) =>
+  perTick.map((lines, i) => tickText(i, lines, { finished: i < perTick.length - 1 || opts?.lastFinished !== false })).join("\n");
 /** One tick's `journalctl -o short-iso` text: systemd's start line, the lines, systemd's finish line. `finished: false` is the tick still running. */
 function tickText(index: number, lines: string[], { finished = true } = {}) {
   const at = `2026-10-01T${pad(Math.floor((index * TICK_MINUTES) / 60))}:${pad((index * TICK_MINUTES) % 60)}:00+01:00`;
@@ -44,15 +47,12 @@ function tickText(index: number, lines: string[], { finished = true } = {}) {
     ...lines.map((l) => row("node", l)),
     ...(finished ? [row("systemd", "Finished a11ign-work-tick.service - a11ign: ask work-gate whether there is work.")] : [])].join("\n");
 }
-/** A journal of `perTick` entries, one array of raw lines per tick. */
-const journal = (perTick: string[][], opts?: { lastFinished?: boolean }) =>
-  perTick.map((lines, i) => tickText(i, lines, { finished: i < perTick.length - 1 || opts?.lastFinished !== false })).join("\n");
 const ticksOf = (perTick: string[][]) => parseTicks(journal(perTick));
 /** `count` ticks each carrying `make(i)`, so every copy of the line has different numbers in it. */
 const run = (count: number, make: (i: number) => string[]) => Array.from({ length: count }, (_, i) => make(i));
 const OWN_ALLOW = [{ pattern: /^SHELVED row #N: /, reason: "expected" }];
 
-// --- the row's Acceptance, one test per sentence ----------------------------------------------------------------
+// --- the row's Acceptance, one test per sentence
 
 test("#2848 THE POSITIVE CONTROL: the two measured lines, repeating 30 ticks with a different number each tick, are BOTH offered", () => {
   const ticks = ticksOf(run(30, (i) => [NOT_RELEASED(2600 + i), UNDELIVERED(2600 + i)]));
@@ -139,7 +139,7 @@ test("#2848: several faults are several orders, each carrying the others, capped
   assert.equal(repeatingLineOrders(repeatingLines({ ticks: ticksOf(many) })).length, 5, "a cap on the report");
 });
 
-// --- the reader: what a tick is, and what is not one -------------------------------------------------------------
+// --- the reader: what a tick is, and what is not one
 
 test("#2848: the NEWEST tick is dropped when it has not finished -- the gate runs inside it, and a half-written tick must not break a run", () => {
   const perTick = run(31, () => ["a fault line"]);
@@ -154,7 +154,7 @@ test("#2848: systemd's own lines and the detector's OWN output are never lines; 
   assert.ok(![...ticks[0].lines.keys()].some((l) => /Starting|Finished/.test(l)), "the start and finish markers are not lines");
 });
 
-// --- the allowlist file ------------------------------------------------------------------------------------------
+// --- the allowlist file
 
 test("#2848: the SHIPPED allowlist loads, every entry has a reason, and it names the row's own SHELVED example", () => {
   const allow = loadAllowlist();
@@ -187,7 +187,7 @@ test("a11ign/a11ign#3723: the gate's `github-status: operational` reading repeat
   }
 });
 
-// --- #3029: the lines `wake.ts` writes for a refusal, run through the detector as the journal would hold them ------
+// --- #3029: the lines `wake.ts` writes for a refusal, run through the detector as the journal would hold them
 
 /** The stderr lines `finishTick` writes for these refusals at this wait, which is what the journal carries. */
 const refusalLines = (refused: string[], waitMinutes: number) => {
@@ -225,7 +225,7 @@ test("#2848: an allowlist entry with NO REASON, or no pattern, is refused at loa
   assert.equal(parseAllowlist({ allow: [{ pattern: "^x", reason: "because" }] }).length, 1, "the control: a complete entry loads");
 });
 
-// --- the tick: never throws, says what it found on stderr ----------------------------------------------------------
+// --- the tick: never throws, says what it found on stderr
 
 test("#2848: the tick reads the unit's journal, says each group on stderr, returns the orders, and says nothing when quiet", () => {
   const said: string[] = [];
@@ -251,7 +251,7 @@ test("#2848: a journal that cannot be read is SAID and yields no order -- and th
   assert.deepEqual(repeatingLines({ ticks }), [], "its own failure line, repeated for ever, is excluded in code");
 });
 
-// --- the causes exist, are judgment causes, and the gate runs the question ------------------------------------------
+// --- the causes exist, are judgment causes, and the gate runs the question
 
 test("#2848: both causes are declared as JUDGMENT causes and neither is a START cause", () => {
   for (const cause of ["repeating-log-line", "backlog-aged-unpromoted"]) {
@@ -294,7 +294,7 @@ test("#2848: THE GATE AS A PROCESS wakes `orchestrator` with the two measured li
   assert.deepEqual(short.orders.filter((o) => o.cause === "repeating-log-line"), [], "the control: 29 ticks, same gate, same stubs");
 });
 
-// --- the second question: backlog rows older than 24 hours with no promotion decision ------------------------------------
+// --- the second question: backlog rows older than 24 hours with no promotion decision
 
 const NOW = Date.parse("2026-10-01T12:00:00Z");
 const backlogRow = (number: number, ageHours: number, extra: object = {}) =>

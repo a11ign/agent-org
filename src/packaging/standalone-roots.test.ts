@@ -89,11 +89,6 @@ test("no non-test packages/agent-org/src/*.mjs or src/lib/*.mjs resolves import.
 });
 
 const scratchDirs: string[] = [];
-function scratch(): string {
-  const dir = mkdtempSync(join(tmpdir(), "standalone-roots-"));
-  scratchDirs.push(dir);
-  return dir;
-}
 test.after(() => {
   for (const dir of scratchDirs) rmSync(dir, { recursive: true, force: true });
 });
@@ -130,6 +125,11 @@ function fixtureProject(): string {
   git("add", "-A");
   git("commit", "-q", "-m", "fixture");
   return checkout;
+}
+function scratch(): string {
+  const dir = mkdtempSync(join(tmpdir(), "standalone-roots-"));
+  scratchDirs.push(dir);
+  return dir;
 }
 
 /** `src` copied as the standalone repository lays it out, tests left behind: `<scratch>/tool/src`. */

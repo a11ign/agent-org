@@ -74,16 +74,6 @@ export type Incident = { holder: string; since: number; minutes: number; rows: n
 export type TopBlocker = { holder: string; row: number | null; rows: number; minutes: number; rowMinutes: number };
 
 /**
- * The row or pull request a B4 reason names, or `null` for any other shelving (a template gap, a branch on `origin`, a declared wait). The two B4 texts are
- * `overlaps the Region of #N, a row already claimed ...` and `overlaps #N[ in repo], which already touches ...` (`file-overlap-rule.ts`).
- * @param {string} reason
- */
-export function heldRefOf(reason: string): Ref | null {
-  const found = /^overlaps (?:the Region of )?#(\d+)(?: in (\S+?),)?/.exec(reason);
-  return found ? { number: Number(found[1]), ...(found[2] === undefined ? {} : { repo: found[2] }) } : null;
-}
-
-/**
  * WHO HOLDS THE THING A REASON NAMES. A bare `#N` is a claimed ROW first (its own `session:` label, and it stands for itself), then an open pull request of the home repository (its label, and the row
  * its body `Closes`); `#N in <repo>` is a pull request of that repository only. `null` is a thing nobody is known to hold, which `holdingsOf` counts as unattributed.
  * A ref with a `tracker` is a keyed tracker's bare row number: the row is looked for in THAT tracker's open rows (`trackers`, keyed by repository) and never the home tracker's, then in that repository's pull requests.
@@ -125,123 +115,11 @@ function openBlockersOf(row: any): number[] {
 /** The Region text of a B4 reason: its bare `#N` is a row of the tracker the shelved row is in. The pull-request text's is not (`refOfShelving`). */
 const REGION_REASON = /^overlaps the Region of #/;
 
-/**
- * THE REF A SHELVING NAMES. A keyed tracker's shelving (`repo` set) names ITS rows by bare number in the Region text (`overlaps the Region of #469`), so that ref carries the repository and resolves
- * against that tracker's rows. The pull-request text (`overlaps #12, which already touches`) is left bare: a keyed repository's own pull requests are named `#12 in <repo>`
- * (`file-overlap-rule.ts`'s `prName`), so a bare number there is the home repository's pull request, as it always was.
- */
-function refOfShelving({ reason, repo }: Shelved): Ref | null {
-  const ref = heldRefOf(reason);
-  const keepsRef = ref === null || repo === undefined || ref.repo !== undefined || !REGION_REASON.test(reason);
-  return keepsRef ? ref : { ...ref, tracker: repo };
-}
-
 /** A row's identity across trackers, which `holdingsOf`'s `named` is a set of: the bare number for the home tracker's, `<repo>#<number>` for a keyed tracker's. */
 const rowKey = (number: number, repo?: string): number | string => (repo === undefined ? number : `${repo}#${number}`);
 
-/**
- * THE DEADLOCKS AMONG THIS TICK'S SHELVINGS (#4625): a row shelved by a pull request that closes a row waiting on it. A shelving whose reason names no open pull request the resolver can read (a
- * claimed row, a template gap, a pull request outside the open list) is not one, because no path was read. Each tracker's shelvings are walked over THAT tracker's `blockedBy` edges, so two
- * trackers' row numbers never meet; a keyed one's deadlock carries its `repo`.
- * @param {Shelved[]} blocked @param {Resolver} resolve
- */
-export function deadlocksAmong(blocked: Shelved[], resolve: Resolver): (Deadlock & { repo?: string })[] {
-  const waits = resolve.waits;
-  if (waits === undefined) return [];
-  const byTracker = new Map<string | undefined, Shelving[]>();
-  for (const shelving of blocked) {
-    const ref = refOfShelving(shelving);
-    const named = ref === null ? null : waits.prOf(ref);
-    if (named !== null) byTracker.set(shelving.repo, [...(byTracker.get(shelving.repo) ?? []), { shelved: shelving.number, ...named }]);
-  }
-  return [...byTracker].flatMap(([repo, shelvings]) => deadlocksOf(shelvings, (row) => waits.blockersOf(row, repo))
-    .map((deadlock) => (repo === undefined ? deadlock : { ...deadlock, repo })));
-}
-
 /** The overlap B4 named in a pull-request reason: `overlaps #878 in a11ign/agent-org, which already touches: .github/workflows/ci.yml, package.json. B4: ...` gives `.github/workflows/ci.yml, package.json`. */
 const TOUCHED_FILES = /which already touches: (.+?)\. B4:/;
-
-/**
- * THE CYCLES THIS TICK, EACH WITH WHO TO PUT IT TO: `deadlocksAmong`'s, plus the session holding the pull request that shelves (`null` when the resolver knows none) and the overlap B4 named, which is
- * what the holder is told to narrow away.
- * @param {Shelved[]} blocked @param {Resolver} resolve
- */
-export function sightingsAmong(blocked: Shelved[], resolve: Resolver): Sighting[] {
-  return deadlocksAmong(blocked, resolve).map((deadlock) => {
-    const shelving = blocked.find((b) => b.number === deadlock.shelved && b.repo === deadlock.repo);
-    const ref = shelving === undefined ? null : refOfShelving(shelving);
-    const files = shelving === undefined ? undefined : TOUCHED_FILES.exec(shelving.reason)?.[1];
-    return { ...deadlock, holder: ref === null ? null : (resolve(ref)?.holder ?? null), ...(files === undefined ? {} : { files }) };
-  });
-}
-
-/**
- * Per holder, the rows the gate shelves behind it THIS tick. A shelving whose reason names no held thing, or names one nobody is known to hold, belongs to no holder and is
- * COUNTED in `unattributed` rather than dropped, so a resolver that cannot place anything shows as a number and not as an empty gridlock. `named` is the shelved rows another line already
- * names (a DEADLOCK, #4625, as `rowKey` strings), which are not counted again as unattributed.
- * A shelving of a keyed tracker's row (`repo`) is a row of that tracker: the holdings are per holder across trackers, and `rows` are the shelved rows' numbers in their own trackers.
- * @param {Shelved[]} blocked @param {(ref: Ref) => Held | null} resolve
- */
-export function holdingsOf(blocked: Shelved[], resolve: (ref: Ref) => Held | null, named: ReadonlySet<number | string> = new Set()): { holdings: Map<string, Holding>; unattributed: number } {
-  const holdings = new Map<string, Holding>();
-  let unattributed = 0;
-  for (const shelving of blocked) {
-    const { number } = shelving;
-    const ref = refOfShelving(shelving);
-    const held = ref === null ? null : resolve(ref);
-    if (held === null) { if (ref !== null && !named.has(rowKey(number, shelving.repo))) unattributed += 1; continue; }
-    const prior = holdings.get(held.holder);
-    const heldIn = prior === undefined || prior.heldIn === held.repo ? held.repo : null;
-    const heldRows = prior?.heldRows ?? [];
-    holdings.set(held.holder, {
-      rows: [...(prior?.rows ?? []), number].sort((a, b) => a - b),
-      heldRows: held.row === null || heldRows.includes(held.row) ? heldRows : [...heldRows, held.row].sort((a, b) => a - b),
-      ...(heldIn === undefined ? {} : { heldIn }),
-    });
-  }
-  return { holdings, unattributed };
-}
-
-/** The episodes that carry on from the previous tick, and the new ones. Fired episodes stay fired for as long as they last. */
-function nextEpisodes(previous: BlockingRecord | null, { now, holdings, continuous }: { now: number; holdings: Map<string, Holding>; continuous: boolean }): Record<string, Episode> {
-  const episodes: Record<string, Episode> = {};
-  for (const [holder, holding] of holdings) {
-    if (holding.rows.length < BLOCKING_MIN_ROWS) continue;
-    const prior = continuous ? previous?.episodes[holder] : undefined;
-    episodes[holder] = { since: prior?.since ?? now, rows: holding.rows, heldRows: holding.heldRows, fired: prior?.fired ?? false, escalated: prior?.escalated ?? false, ...(holding.heldIn === undefined ? {} : { heldIn: holding.heldIn }) };
-  }
-  return episodes;
-}
-
-/**
- * ONE TICK: the next record, the incidents newly due, and the escalations newly due. An incident is due the first tick an episode has lasted `BLOCKING_MIN_MINUTES`, and not again until the episode has
- * ended and a new one has lasted as long. An escalation (agent-org#1426) is due the first tick a FIRED episode has lasted `BLOCKING_ESCALATE_MINUTES`, once per episode: the holder was woken and the
- * shelving still stands. `samples` accrue for EVERY holder shelving anything, below the incident threshold too, so the daily top blocker is not limited to
- * holders that were ever an incident; they are kept for 24 hours.
- * @param {BlockingRecord | null} previous `null` for a record nobody could read, which starts every episode afresh
- * @param {{ now: number, holdings: Map<string, Holding> }} tick
- */
-export function advance(previous: BlockingRecord | null, { now, holdings }: { now: number; holdings: Map<string, Holding> }): { record: BlockingRecord; incidents: Incident[]; escalations: Incident[] } {
-  const continuous = previous !== null && now >= previous.at && now - previous.at <= MAX_TICK_GAP_MS;
-  const episodes = nextEpisodes(previous, { now, holdings, continuous });
-  const incidents: Incident[] = [];
-  const escalations: Incident[] = [];
-  for (const [holder, episode] of Object.entries(episodes)) {
-    const lasted = now - episode.since;
-    const incident: Incident = { holder, since: episode.since, minutes: Math.floor(lasted / MS_PER_MINUTE), rows: episode.rows, heldRows: episode.heldRows, ...(episode.heldIn === undefined ? {} : { heldIn: episode.heldIn }) };
-    if (!episode.fired && lasted >= BLOCKING_MIN_MINUTES * MS_PER_MINUTE) {
-      episode.fired = true;
-      incidents.push(incident);
-    } else if (episode.fired && !episode.escalated && lasted >= BLOCKING_ESCALATE_MINUTES * MS_PER_MINUTE) {
-      episode.escalated = true;
-      escalations.push(incident);
-    }
-  }
-  const minutes = previous !== null && continuous ? (now - previous.at) / MS_PER_MINUTE : 0;
-  const fresh: Sample[] = minutes === 0 ? [] : [...holdings].map(([holder, holding]) => ({ at: now, holder, row: holding.heldRows[0] ?? null, rows: holding.rows.length, minutes }));
-  const kept = (previous?.samples ?? []).filter((sample) => sample.at > now - DAY_MS);
-  return { record: { at: now, episodes, samples: [...kept, ...fresh], holdings: Object.fromEntries(holdings) }, incidents, escalations };
-}
 
 /**
  * THE DAILY PASS'S LINE: the holder with the most ROW-MINUTES (rows shelved times minutes shelved) in the 24 hours to `now`, with the row it holds, the most rows it shelved at a
@@ -261,107 +139,15 @@ export function topBlocker(record: BlockingRecord, now: number): TopBlocker | nu
   return ranked[0] ?? null;
 }
 
-/** @param {number[]} numbers `#1 #2 ...`, cut after `NAMED_ROWS` with the count of the rest */
-function rowList(numbers: number[]): string {
-  const named = numbers.slice(0, NAMED_ROWS).map((n) => `#${n}`).join(" ");
-  return numbers.length > NAMED_ROWS ? `${named} +${numbers.length - NAMED_ROWS} more` : named;
-}
-
-/** What the holder is woken with: the count, the minutes and the rows, and the three ways out. */
-export function wakeText(incident: Incident): string {
-  const held = incident.heldRows.length > 0 ? ` behind ${rowList(incident.heldRows)}` : "";
-  return `you are blocking ${incident.rows.length} rows; land, split or release. These ready rows have been shelved${held} for ${incident.minutes} minutes `
-    + `(B4: no two rows are worked on the same file at once): ${rowList(incident.rows)}. Land the work, split the Region so the rows stop overlapping it, or release the claim.`;
-}
-
-/** The row write on a held row: the same fact for the seat that owns it, with no turn spent (a report that needs no decision is a row write). */
-export function rowComment(incident: Incident): string {
-  return `<!-- lock-gridlock: ${incident.holder} since ${new Date(incident.since).toISOString()} -->\n`
-    + `**This row shelves ${incident.rows.length} ready rows** (${rowList(incident.rows)}) and has for ${incident.minutes} minutes: the gate cannot offer them while \`${incident.holder}\` holds this Region. `
-    + "Land, split or release.";
-}
-
-/** The ledger ref of an episode: the holder and when it began, so a second episode is a second event and `repeatsIn` can see the class repeat. */
-export function episodeRef(incident: Pick<Incident, "holder" | "since">): string {
-  return `${incident.holder}@${new Date(incident.since).toISOString()}`;
-}
-
 export type BlockingOrder = { session: string; cause: string; subject: string; discriminator: string; prompt: string; causeKey: string };
-
-/** The wake order. `ready-row-unclaimable` is the existing judgment cause for "whose tree is it, and should it be released"; a new cause would be a change to the closed vocabulary. */
-export function wakeOrder(incident: Incident): BlockingOrder {
-  const discriminator = `${incident.holder}-${incident.since}`;
-  return { session: incident.holder, cause: "ready-row-unclaimable", subject: incident.heldRows[0] === undefined ? `holder-${incident.holder}` : `row-${incident.heldRows[0]}`,
-    discriminator, prompt: wakeText(incident), causeKey: `${incident.holder}/lock-gridlock/${discriminator}` };
-}
 
 /** A holder's pull request among the shelvings: its name, and its `reviewDecision` (`null` when none is recorded). */
 export type PullRequestState = { pr: string; review: string | null };
-
-/** What product-manager is told when the holder's wake has not cleared a standing shelving (agent-org#1426): the holder, its row, the shelved rows, the minutes, and the three ways out, in order. */
-export function escalationText(incident: Incident, pullRequest: PullRequestState | undefined): string {
-  const { holder, rows, heldRows, minutes } = incident;
-  const held = heldRows.length === 0 ? "no row the gate can name" : `row ${rowList(heldRows)}`;
-  const state = pullRequest === undefined ? `${holder} has no open pull request the gate could read` : `${holder}'s pull request ${pullRequest.pr} has review decision ${pullRequest.review ?? "none"}`;
-  return `escalation of the wake already sent to ${holder}: ${holder} holds ${held} and has shelved ${rows.length} ready rows behind it for ${minutes} minutes (${rowList(rows)}), `
-    + `and it has not landed, split or released. Three ways out, in this order: (1) ${holder} lands its change on ${held} (${state}); `
-    + `(2) ${holder}'s Region splits or narrows, a row amendment for you to make; (3) the shelved rows are re-sequenced behind ${held} by blocked-by. This order releases no claim.`;
-}
-
-/** The row write on each held row of an escalated episode. The marker keeps a later tick from reading it as new. */
-export function escalationRowComment(incident: Incident): string {
-  return `<!-- lock-gridlock-escalated: ${incident.holder} since ${new Date(incident.since).toISOString()} -->\n`
-    + `**Escalated to ${BLOCKING_ESCALATION_SESSION}:** \`${incident.holder}\` was woken at ${BLOCKING_MIN_MINUTES} minutes and this row still holds ${incident.rows.length} shelved rows at ${incident.minutes} minutes. `
-    + "The queue is theirs to decide: narrow, split or re-sequence.";
-}
-
-/** The escalation order (agent-org#1426). It reuses `ready-row-unclaimable`, as the wake does, and no ledger line is written for it: an escalation is not a new failure. */
-export function escalationOrder(incident: Incident, pullRequest: PullRequestState | undefined): BlockingOrder {
-  const discriminator = `${incident.holder}-${incident.since}-escalated`;
-  return { session: BLOCKING_ESCALATION_SESSION, cause: "ready-row-unclaimable", subject: incident.heldRows[0] === undefined ? `holder-${incident.holder}` : `row-${incident.heldRows[0]}`,
-    discriminator, prompt: escalationText(incident, pullRequest), causeKey: `${BLOCKING_ESCALATION_SESSION}/lock-gridlock/${discriminator}` };
-}
-
-/** What the holder of a cycle's pull request is woken with, once: the cycle in one sentence and the two ways out, the cheaper first by the chairman's word (agent-org#5009). */
-export function deadlockWakeText({ pr, shelved, path, files }: Sighting): string {
-  const overlap = files === undefined ? "" : ` (the overlap B4 read: ${files})`;
-  return `your pull request ${pr} is in a circular wait no tick will clear: it closes ${pathText(path)}, and B4 shelves #${shelved} behind ${pr} because ${pr} touches its files${overlap}, `
-    + `so ${pr} cannot merge before #${shelved} is done and #${shelved} cannot be offered before ${pr} is gone. Break it now, in whichever direction is cheaper: `
-    + `(1) narrow ${pr} to drop the overlapping file, so B4 stops shelving #${shelved}; or (2) if #${shelved}'s change is small and inside your Region, take it into ${pr} and close it there. `
-    + `If the cycle is still standing on the next tick, the gate files an incident naming #${shelved} and ${pr} and wakes ${DEADLOCK_ESCALATION_SESSION}.`;
-}
-
-/** What the escalation is woken with, and what the two rows are told: both rows named, the cycle, and whom it was put to before. */
-export function deadlockEscalationText({ pr, shelved, path }: Sighting, { woke, minutes }: { woke: string | null; minutes: number }): string {
-  const before = woke === null
-    ? `No session is known to hold ${pr}, so nobody was woken before this.`
-    : `${woke} was woken once with the instruction to narrow ${pr} or take #${shelved}'s change in, and the cycle was still standing on the next tick.`;
-  return `circular wait: ${pr} closes ${pathText(path)}, and B4 shelves #${shelved} behind ${pr}: neither can move, and it has stood for ${minutes} minutes (first read to now). ${before} `
-    + `Decide the direction: narrow ${pr} off the overlapping file, take #${shelved}'s change into ${pr}, or release one of the two claims.`;
-}
-
-/** The row write on each of the two rows an escalated cycle names. The marker keeps a second tick from reading it as new. */
-export function deadlockRowComment(deadlock: Sighting, { woke, minutes, since }: { woke: string | null; minutes: number; since: number }): string {
-  return `<!-- b4-deadlock: ${deadlockKey(deadlock)} since ${new Date(since).toISOString()} -->\n**${deadlockEscalationText(deadlock, { woke, minutes })}**`;
-}
 
 const minutesSince = (since: number, now: number): number => Math.max(0, Math.round((now - since) / MS_PER_MINUTE));
 
 /** Strip what a discriminator or cause key should not carry: a pull request's `#` and a repository's `/`. */
 const slug = (text: string): string => text.replace(/[^\w.-]+/g, "-");
-
-/** The order for one move: the holder's wake, or the escalation. Both reuse `ready-row-unclaimable`, as the gridlock wake does: a new cause is a change to the closed vocabulary. */
-export function deadlockOrder(move: DeadlockMove, now: number): BlockingOrder {
-  const { deadlock, since } = move;
-  const discriminator = `${slug(deadlockKey(deadlock))}-${since}`;
-  const subject = `row-${deadlock.shelved}`;
-  if (move.kind === "wake-holder") {
-    return { session: move.holder, cause: "ready-row-unclaimable", subject, discriminator, prompt: deadlockWakeText(deadlock), causeKey: `${move.holder}/b4-deadlock/${discriminator}` };
-  }
-  const minutes = minutesSince(since, now);
-  return { session: DEADLOCK_ESCALATION_SESSION, cause: "ready-row-unclaimable", subject, discriminator: `${discriminator}-escalated`,
-    prompt: deadlockEscalationText(deadlock, { woke: move.woke, minutes }), causeKey: `${DEADLOCK_ESCALATION_SESSION}/b4-deadlock/${discriminator}-escalated` };
-}
 
 /** What the daily pass counts: the cycles read in the window, and how long each stood. `minutes` of a standing one is its age at `now`. */
 export type DeadlockSummary = { found: number; standing: { key: string; minutes: number }[]; broken: { key: string; minutes: number; escalated: boolean }[] };
@@ -373,22 +159,6 @@ export function deadlockSummary(record: BlockingRecord, now: number): DeadlockSu
   return { found: standing.length + broken.length, standing, broken };
 }
 
-/** @returns the record; throws for text that is not one (the caller tells an absent file, ENOENT, from a corrupt one) */
-export function parseRecord(text: string): BlockingRecord {
-  const parsed = JSON.parse(text);
-  const isMalformed = typeof parsed?.at !== "number" || typeof parsed.episodes !== "object" || parsed.episodes === null || !Array.isArray(parsed.samples);
-  if (isMalformed) {
-    throw new Error(`${BLOCKING_FILE} is not a blocking record: ${text.slice(0, 120)}`);
-  }
-  return parsed as BlockingRecord;
-}
-
-/** The one line per holder a tick logs, so `work:tick` prints each holder's shelved count (the row's Done-when 2). */
-export function holdingLines(holdings: Map<string, Holding>, { episodes, unattributed }: { episodes: Record<string, Episode>; unattributed: number }): string[] {
-  const lines = [...holdings].map(([holder, h]) => `blocking-impact: ${holder} shelves ${h.rows.length} rows${h.heldRows.length > 0 ? ` behind ${rowList(h.heldRows)}` : ""}: ${rowList(h.rows)}${episodes[holder] ? " (episode open)" : ""}`);
-  return unattributed > 0 ? [...lines, `blocking-impact: ${unattributed} B4 shelvings name a row or pull request nobody is known to hold`] : lines;
-}
-
 export type BlockingIo = {
   read?: (path: string) => string; write?: (path: string, text: string) => void;
   /** `repo` is the keyed tracker the row is in; absent for the home tracker's. */
@@ -396,63 +166,8 @@ export type BlockingIo = {
 };
 
 const readText = (path: string) => readFileSync(path, "utf8");
-function writeAtomic(path: string, text: string) {
-  mkdirSync(dirname(path), { recursive: true });
-  writeFileSync(`${path}.tmp`, text);
-  renameSync(`${path}.tmp`, path);
-}
 const logToStderr = (line: string) => process.stderr.write(`${line}\n`);
 const firstLine = (cause: unknown): string => String((cause as Error)?.message ?? cause).split("\n")[0].slice(0, 160);
-
-/** @returns the previous record, or `null` for none or one that cannot be read; an unreadable one is REPORTED, so a corrupt file is not mistaken for a first tick */
-function previousRecord(path: string, { read, log }: Required<Pick<BlockingIo, "read" | "log">>): BlockingRecord | null {
-  try {
-    return parseRecord(read(path));
-  } catch (cause) {
-    if ((cause as NodeJS.ErrnoException)?.code !== "ENOENT") log(`blocking-impact: ${path} could not be read (${firstLine(cause)}); every episode starts afresh`);
-    return null;
-  }
-}
-
-/** The row write on each held row of an incident or an escalation, in the tracker the held rows are in. A refusal is reported and stops nothing. */
-function writeHeldRows(incident: Incident, body: string, io: Required<BlockingIo>) {
-  const { heldIn } = incident;
-  for (const row of heldIn === null ? [] : incident.heldRows) {
-    try {
-      io.comment(row, body, heldIn ?? undefined);
-    } catch (cause) {
-      io.log(`blocking-impact: the row write on #${row} was refused (${firstLine(cause)})`);
-    }
-  }
-}
-
-/** Raise an incident: the ledger event, the row writes, and the wake order. Each effect reports its own refusal and none stops the others. */
-function raise(incident: Incident, { logPath, now, io }: { logPath: string; now: number; io: Required<BlockingIo> }): BlockingOrder {
-  io.record({ logPath, classKey: LOCK_GRIDLOCK_KIND, ref: episodeRef(incident), now, report: io.log });
-  writeHeldRows(incident, rowComment(incident), io);
-  return wakeOrder(incident);
-}
-
-/** Raise an escalation (agent-org#1426): the row writes and the product-manager order. No ledger event, which would count as another occurrence of the class. */
-function raiseEscalation(incident: Incident, { io, pullRequest }: { io: Required<BlockingIo>; pullRequest: PullRequestState | undefined }): BlockingOrder {
-  writeHeldRows(incident, escalationRowComment(incident), io);
-  return escalationOrder(incident, pullRequest);
-}
-
-/** The pull request each holder shelves behind, read from its shelvings (`prOf`), with its review decision. The first shelving of a holder that names one is the one kept. */
-function pullRequestsOf(blocked: Shelved[], resolve: Resolver): Map<string, PullRequestState> {
-  const found = new Map<string, PullRequestState>();
-  const { waits } = resolve;
-  if (waits === undefined) return found;
-  for (const shelving of blocked) {
-    const ref = refOfShelving(shelving);
-    const held = ref === null ? null : resolve(ref);
-    if (held === null || held.row === null || found.has(held.holder)) continue;
-    const pullRequest = waits.closingPrOf(held.row, held.holder, held.repo);
-    if (pullRequest !== null) found.set(held.holder, pullRequest);
-  }
-  return found;
-}
 
 /**
  * THE ONE CALL THE GATE MAKES. Sums this tick's `blocked` per holder, advances the record in `stateDir`, and for each incident newly due records it, writes the held rows and
@@ -487,6 +202,255 @@ export function blockingImpactTick({ blocked, resolve, stateDir, now, ...seams }
   }
 }
 
+/** The pull request each holder shelves behind, read from its shelvings (`prOf`), with its review decision. The first shelving of a holder that names one is the one kept. */
+function pullRequestsOf(blocked: Shelved[], resolve: Resolver): Map<string, PullRequestState> {
+  const found = new Map<string, PullRequestState>();
+  const { waits } = resolve;
+  if (waits === undefined) return found;
+  for (const shelving of blocked) {
+    const ref = refOfShelving(shelving);
+    const held = ref === null ? null : resolve(ref);
+    if (held === null || held.row === null || found.has(held.holder)) continue;
+    const pullRequest = waits.closingPrOf(held.row, held.holder, held.repo);
+    if (pullRequest !== null) found.set(held.holder, pullRequest);
+  }
+  return found;
+}
+
+/**
+ * THE REF A SHELVING NAMES. A keyed tracker's shelving (`repo` set) names ITS rows by bare number in the Region text (`overlaps the Region of #469`), so that ref carries the repository and resolves
+ * against that tracker's rows. The pull-request text (`overlaps #12, which already touches`) is left bare: a keyed repository's own pull requests are named `#12 in <repo>`
+ * (`file-overlap-rule.ts`'s `prName`), so a bare number there is the home repository's pull request, as it always was.
+ */
+function refOfShelving({ reason, repo }: Shelved): Ref | null {
+  const ref = heldRefOf(reason);
+  const keepsRef = ref === null || repo === undefined || ref.repo !== undefined || !REGION_REASON.test(reason);
+  return keepsRef ? ref : { ...ref, tracker: repo };
+}
+
+/**
+ * The row or pull request a B4 reason names, or `null` for any other shelving (a template gap, a branch on `origin`, a declared wait). The two B4 texts are
+ * `overlaps the Region of #N, a row already claimed ...` and `overlaps #N[ in repo], which already touches ...` (`file-overlap-rule.ts`).
+ * @param {string} reason
+ */
+export function heldRefOf(reason: string): Ref | null {
+  const found = /^overlaps (?:the Region of )?#(\d+)(?: in (\S+?),)?/.exec(reason);
+  return found ? { number: Number(found[1]), ...(found[2] === undefined ? {} : { repo: found[2] }) } : null;
+}
+
+/** Raise an escalation (agent-org#1426): the row writes and the product-manager order. No ledger event, which would count as another occurrence of the class. */
+function raiseEscalation(incident: Incident, { io, pullRequest }: { io: Required<BlockingIo>; pullRequest: PullRequestState | undefined }): BlockingOrder {
+  writeHeldRows(incident, escalationRowComment(incident), io);
+  return escalationOrder(incident, pullRequest);
+}
+
+/** The row write on each held row of an escalated episode. The marker keeps a later tick from reading it as new. */
+export function escalationRowComment(incident: Incident): string {
+  return `<!-- lock-gridlock-escalated: ${incident.holder} since ${new Date(incident.since).toISOString()} -->\n`
+    + `**Escalated to ${BLOCKING_ESCALATION_SESSION}:** \`${incident.holder}\` was woken at ${BLOCKING_MIN_MINUTES} minutes and this row still holds ${incident.rows.length} shelved rows at ${incident.minutes} minutes. `
+    + "The queue is theirs to decide: narrow, split or re-sequence.";
+}
+
+/** The escalation order (agent-org#1426). It reuses `ready-row-unclaimable`, as the wake does, and no ledger line is written for it: an escalation is not a new failure. */
+export function escalationOrder(incident: Incident, pullRequest: PullRequestState | undefined): BlockingOrder {
+  const discriminator = `${incident.holder}-${incident.since}-escalated`;
+  return { session: BLOCKING_ESCALATION_SESSION, cause: "ready-row-unclaimable", subject: incident.heldRows[0] === undefined ? `holder-${incident.holder}` : `row-${incident.heldRows[0]}`,
+    discriminator, prompt: escalationText(incident, pullRequest), causeKey: `${BLOCKING_ESCALATION_SESSION}/lock-gridlock/${discriminator}` };
+}
+
+/** What product-manager is told when the holder's wake has not cleared a standing shelving (agent-org#1426): the holder, its row, the shelved rows, the minutes, and the three ways out, in order. */
+export function escalationText(incident: Incident, pullRequest: PullRequestState | undefined): string {
+  const { holder, rows, heldRows, minutes } = incident;
+  const held = heldRows.length === 0 ? "no row the gate can name" : `row ${rowList(heldRows)}`;
+  const state = pullRequest === undefined ? `${holder} has no open pull request the gate could read` : `${holder}'s pull request ${pullRequest.pr} has review decision ${pullRequest.review ?? "none"}`;
+  return `escalation of the wake already sent to ${holder}: ${holder} holds ${held} and has shelved ${rows.length} ready rows behind it for ${minutes} minutes (${rowList(rows)}), `
+    + `and it has not landed, split or released. Three ways out, in this order: (1) ${holder} lands its change on ${held} (${state}); `
+    + `(2) ${holder}'s Region splits or narrows, a row amendment for you to make; (3) the shelved rows are re-sequenced behind ${held} by blocked-by. This order releases no claim.`;
+}
+
+/** @param {number[]} numbers `#1 #2 ...`, cut after `NAMED_ROWS` with the count of the rest */
+function rowList(numbers: number[]): string {
+  const named = numbers.slice(0, NAMED_ROWS).map((n) => `#${n}`).join(" ");
+  return numbers.length > NAMED_ROWS ? `${named} +${numbers.length - NAMED_ROWS} more` : named;
+}
+
+/** The row write on each held row of an incident or an escalation, in the tracker the held rows are in. A refusal is reported and stops nothing. */
+function writeHeldRows(incident: Incident, body: string, io: Required<BlockingIo>) {
+  const { heldIn } = incident;
+  for (const row of heldIn === null ? [] : incident.heldRows) {
+    try {
+      io.comment(row, body, heldIn ?? undefined);
+    } catch (cause) {
+      io.log(`blocking-impact: the row write on #${row} was refused (${firstLine(cause)})`);
+    }
+  }
+}
+
+/** Raise an incident: the ledger event, the row writes, and the wake order. Each effect reports its own refusal and none stops the others. */
+function raise(incident: Incident, { logPath, now, io }: { logPath: string; now: number; io: Required<BlockingIo> }): BlockingOrder {
+  io.record({ logPath, classKey: LOCK_GRIDLOCK_KIND, ref: episodeRef(incident), now, report: io.log });
+  writeHeldRows(incident, rowComment(incident), io);
+  return wakeOrder(incident);
+}
+
+/** The row write on a held row: the same fact for the seat that owns it, with no turn spent (a report that needs no decision is a row write). */
+export function rowComment(incident: Incident): string {
+  return `<!-- lock-gridlock: ${incident.holder} since ${new Date(incident.since).toISOString()} -->\n`
+    + `**This row shelves ${incident.rows.length} ready rows** (${rowList(incident.rows)}) and has for ${incident.minutes} minutes: the gate cannot offer them while \`${incident.holder}\` holds this Region. `
+    + "Land, split or release.";
+}
+
+/** The ledger ref of an episode: the holder and when it began, so a second episode is a second event and `repeatsIn` can see the class repeat. */
+export function episodeRef(incident: Pick<Incident, "holder" | "since">): string {
+  return `${incident.holder}@${new Date(incident.since).toISOString()}`;
+}
+
+/** The wake order. `ready-row-unclaimable` is the existing judgment cause for "whose tree is it, and should it be released"; a new cause would be a change to the closed vocabulary. */
+export function wakeOrder(incident: Incident): BlockingOrder {
+  const discriminator = `${incident.holder}-${incident.since}`;
+  return { session: incident.holder, cause: "ready-row-unclaimable", subject: incident.heldRows[0] === undefined ? `holder-${incident.holder}` : `row-${incident.heldRows[0]}`,
+    discriminator, prompt: wakeText(incident), causeKey: `${incident.holder}/lock-gridlock/${discriminator}` };
+}
+
+/** What the holder is woken with: the count, the minutes and the rows, and the three ways out. */
+export function wakeText(incident: Incident): string {
+  const held = incident.heldRows.length > 0 ? ` behind ${rowList(incident.heldRows)}` : "";
+  return `you are blocking ${incident.rows.length} rows; land, split or release. These ready rows have been shelved${held} for ${incident.minutes} minutes `
+    + `(B4: no two rows are worked on the same file at once): ${rowList(incident.rows)}. Land the work, split the Region so the rows stop overlapping it, or release the claim.`;
+}
+
+/** @returns the previous record, or `null` for none or one that cannot be read; an unreadable one is REPORTED, so a corrupt file is not mistaken for a first tick */
+function previousRecord(path: string, { read, log }: Required<Pick<BlockingIo, "read" | "log">>): BlockingRecord | null {
+  try {
+    return parseRecord(read(path));
+  } catch (cause) {
+    if ((cause as NodeJS.ErrnoException)?.code !== "ENOENT") log(`blocking-impact: ${path} could not be read (${firstLine(cause)}); every episode starts afresh`);
+    return null;
+  }
+}
+
+/** @returns the record; throws for text that is not one (the caller tells an absent file, ENOENT, from a corrupt one) */
+export function parseRecord(text: string): BlockingRecord {
+  const parsed = JSON.parse(text);
+  const isMalformed = typeof parsed?.at !== "number" || typeof parsed.episodes !== "object" || parsed.episodes === null || !Array.isArray(parsed.samples);
+  if (isMalformed) {
+    throw new Error(`${BLOCKING_FILE} is not a blocking record: ${text.slice(0, 120)}`);
+  }
+  return parsed as BlockingRecord;
+}
+function writeAtomic(path: string, text: string) {
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(`${path}.tmp`, text);
+  renameSync(`${path}.tmp`, path);
+}
+
+/** The one line per holder a tick logs, so `work:tick` prints each holder's shelved count (the row's Done-when 2). */
+export function holdingLines(holdings: Map<string, Holding>, { episodes, unattributed }: { episodes: Record<string, Episode>; unattributed: number }): string[] {
+  const lines = [...holdings].map(([holder, h]) => `blocking-impact: ${holder} shelves ${h.rows.length} rows${h.heldRows.length > 0 ? ` behind ${rowList(h.heldRows)}` : ""}: ${rowList(h.rows)}${episodes[holder] ? " (episode open)" : ""}`);
+  return unattributed > 0 ? [...lines, `blocking-impact: ${unattributed} B4 shelvings name a row or pull request nobody is known to hold`] : lines;
+}
+
+/**
+ * ONE TICK: the next record, the incidents newly due, and the escalations newly due. An incident is due the first tick an episode has lasted `BLOCKING_MIN_MINUTES`, and not again until the episode has
+ * ended and a new one has lasted as long. An escalation (agent-org#1426) is due the first tick a FIRED episode has lasted `BLOCKING_ESCALATE_MINUTES`, once per episode: the holder was woken and the
+ * shelving still stands. `samples` accrue for EVERY holder shelving anything, below the incident threshold too, so the daily top blocker is not limited to
+ * holders that were ever an incident; they are kept for 24 hours.
+ * @param {BlockingRecord | null} previous `null` for a record nobody could read, which starts every episode afresh
+ * @param {{ now: number, holdings: Map<string, Holding> }} tick
+ */
+export function advance(previous: BlockingRecord | null, { now, holdings }: { now: number; holdings: Map<string, Holding> }): { record: BlockingRecord; incidents: Incident[]; escalations: Incident[] } {
+  const continuous = previous !== null && now >= previous.at && now - previous.at <= MAX_TICK_GAP_MS;
+  const episodes = nextEpisodes(previous, { now, holdings, continuous });
+  const incidents: Incident[] = [];
+  const escalations: Incident[] = [];
+  for (const [holder, episode] of Object.entries(episodes)) {
+    const lasted = now - episode.since;
+    const incident: Incident = { holder, since: episode.since, minutes: Math.floor(lasted / MS_PER_MINUTE), rows: episode.rows, heldRows: episode.heldRows, ...(episode.heldIn === undefined ? {} : { heldIn: episode.heldIn }) };
+    if (!episode.fired && lasted >= BLOCKING_MIN_MINUTES * MS_PER_MINUTE) {
+      episode.fired = true;
+      incidents.push(incident);
+    } else if (episode.fired && !episode.escalated && lasted >= BLOCKING_ESCALATE_MINUTES * MS_PER_MINUTE) {
+      episode.escalated = true;
+      escalations.push(incident);
+    }
+  }
+  const minutes = previous !== null && continuous ? (now - previous.at) / MS_PER_MINUTE : 0;
+  const fresh: Sample[] = minutes === 0 ? [] : [...holdings].map(([holder, holding]) => ({ at: now, holder, row: holding.heldRows[0] ?? null, rows: holding.rows.length, minutes }));
+  const kept = (previous?.samples ?? []).filter((sample) => sample.at > now - DAY_MS);
+  return { record: { at: now, episodes, samples: [...kept, ...fresh], holdings: Object.fromEntries(holdings) }, incidents, escalations };
+}
+
+/** The episodes that carry on from the previous tick, and the new ones. Fired episodes stay fired for as long as they last. */
+function nextEpisodes(previous: BlockingRecord | null, { now, holdings, continuous }: { now: number; holdings: Map<string, Holding>; continuous: boolean }): Record<string, Episode> {
+  const episodes: Record<string, Episode> = {};
+  for (const [holder, holding] of holdings) {
+    if (holding.rows.length < BLOCKING_MIN_ROWS) continue;
+    const prior = continuous ? previous?.episodes[holder] : undefined;
+    episodes[holder] = { since: prior?.since ?? now, rows: holding.rows, heldRows: holding.heldRows, fired: prior?.fired ?? false, escalated: prior?.escalated ?? false, ...(holding.heldIn === undefined ? {} : { heldIn: holding.heldIn }) };
+  }
+  return episodes;
+}
+
+/**
+ * Per holder, the rows the gate shelves behind it THIS tick. A shelving whose reason names no held thing, or names one nobody is known to hold, belongs to no holder and is
+ * COUNTED in `unattributed` rather than dropped, so a resolver that cannot place anything shows as a number and not as an empty gridlock. `named` is the shelved rows another line already
+ * names (a DEADLOCK, #4625, as `rowKey` strings), which are not counted again as unattributed.
+ * A shelving of a keyed tracker's row (`repo`) is a row of that tracker: the holdings are per holder across trackers, and `rows` are the shelved rows' numbers in their own trackers.
+ * @param {Shelved[]} blocked @param {(ref: Ref) => Held | null} resolve
+ */
+export function holdingsOf(blocked: Shelved[], resolve: (ref: Ref) => Held | null, named: ReadonlySet<number | string> = new Set()): { holdings: Map<string, Holding>; unattributed: number } {
+  const holdings = new Map<string, Holding>();
+  let unattributed = 0;
+  for (const shelving of blocked) {
+    const { number } = shelving;
+    const ref = refOfShelving(shelving);
+    const held = ref === null ? null : resolve(ref);
+    if (held === null) { if (ref !== null && !named.has(rowKey(number, shelving.repo))) unattributed += 1; continue; }
+    const prior = holdings.get(held.holder);
+    const heldIn = prior === undefined || prior.heldIn === held.repo ? held.repo : null;
+    const heldRows = prior?.heldRows ?? [];
+    holdings.set(held.holder, {
+      rows: [...(prior?.rows ?? []), number].sort((a, b) => a - b),
+      heldRows: held.row === null || heldRows.includes(held.row) ? heldRows : [...heldRows, held.row].sort((a, b) => a - b),
+      ...(heldIn === undefined ? {} : { heldIn }),
+    });
+  }
+  return { holdings, unattributed };
+}
+
+/**
+ * THE CYCLES THIS TICK, EACH WITH WHO TO PUT IT TO: `deadlocksAmong`'s, plus the session holding the pull request that shelves (`null` when the resolver knows none) and the overlap B4 named, which is
+ * what the holder is told to narrow away.
+ * @param {Shelved[]} blocked @param {Resolver} resolve
+ */
+export function sightingsAmong(blocked: Shelved[], resolve: Resolver): Sighting[] {
+  return deadlocksAmong(blocked, resolve).map((deadlock) => {
+    const shelving = blocked.find((b) => b.number === deadlock.shelved && b.repo === deadlock.repo);
+    const ref = shelving === undefined ? null : refOfShelving(shelving);
+    const files = shelving === undefined ? undefined : TOUCHED_FILES.exec(shelving.reason)?.[1];
+    return { ...deadlock, holder: ref === null ? null : (resolve(ref)?.holder ?? null), ...(files === undefined ? {} : { files }) };
+  });
+}
+
+/**
+ * THE DEADLOCKS AMONG THIS TICK'S SHELVINGS (#4625): a row shelved by a pull request that closes a row waiting on it. A shelving whose reason names no open pull request the resolver can read (a
+ * claimed row, a template gap, a pull request outside the open list) is not one, because no path was read. Each tracker's shelvings are walked over THAT tracker's `blockedBy` edges, so two
+ * trackers' row numbers never meet; a keyed one's deadlock carries its `repo`.
+ * @param {Shelved[]} blocked @param {Resolver} resolve
+ */
+export function deadlocksAmong(blocked: Shelved[], resolve: Resolver): (Deadlock & { repo?: string })[] {
+  const waits = resolve.waits;
+  if (waits === undefined) return [];
+  const byTracker = new Map<string | undefined, Shelving[]>();
+  for (const shelving of blocked) {
+    const ref = refOfShelving(shelving);
+    const named = ref === null ? null : waits.prOf(ref);
+    if (named !== null) byTracker.set(shelving.repo, [...(byTracker.get(shelving.repo) ?? []), { shelved: shelving.number, ...named }]);
+  }
+  return [...byTracker].flatMap(([repo, shelvings]) => deadlocksOf(shelvings, (row) => waits.blockersOf(row, repo))
+    .map((deadlock) => (repo === undefined ? deadlock : { ...deadlock, repo })));
+}
+
 /** The cycles the last tick read, or none when the tick before this one is older than a gap in observation: minutes nobody observed are not counted as a cycle standing. */
 function previousDeadlocks(previous: BlockingRecord | null, now: number): Record<string, DeadlockEpisode> {
   const continuous = previous !== null && now >= previous.at && now - previous.at <= MAX_TICK_GAP_MS;
@@ -517,6 +481,42 @@ function raiseDeadlock(move: DeadlockMove, { logPath, now, io }: { logPath: stri
     }
   }
   return deadlockOrder(move, now);
+}
+
+/** The order for one move: the holder's wake, or the escalation. Both reuse `ready-row-unclaimable`, as the gridlock wake does: a new cause is a change to the closed vocabulary. */
+export function deadlockOrder(move: DeadlockMove, now: number): BlockingOrder {
+  const { deadlock, since } = move;
+  const discriminator = `${slug(deadlockKey(deadlock))}-${since}`;
+  const subject = `row-${deadlock.shelved}`;
+  if (move.kind === "wake-holder") {
+    return { session: move.holder, cause: "ready-row-unclaimable", subject, discriminator, prompt: deadlockWakeText(deadlock), causeKey: `${move.holder}/b4-deadlock/${discriminator}` };
+  }
+  const minutes = minutesSince(since, now);
+  return { session: DEADLOCK_ESCALATION_SESSION, cause: "ready-row-unclaimable", subject, discriminator: `${discriminator}-escalated`,
+    prompt: deadlockEscalationText(deadlock, { woke: move.woke, minutes }), causeKey: `${DEADLOCK_ESCALATION_SESSION}/b4-deadlock/${discriminator}-escalated` };
+}
+
+/** What the holder of a cycle's pull request is woken with, once: the cycle in one sentence and the two ways out, the cheaper first by the chairman's word (agent-org#5009). */
+export function deadlockWakeText({ pr, shelved, path, files }: Sighting): string {
+  const overlap = files === undefined ? "" : ` (the overlap B4 read: ${files})`;
+  return `your pull request ${pr} is in a circular wait no tick will clear: it closes ${pathText(path)}, and B4 shelves #${shelved} behind ${pr} because ${pr} touches its files${overlap}, `
+    + `so ${pr} cannot merge before #${shelved} is done and #${shelved} cannot be offered before ${pr} is gone. Break it now, in whichever direction is cheaper: `
+    + `(1) narrow ${pr} to drop the overlapping file, so B4 stops shelving #${shelved}; or (2) if #${shelved}'s change is small and inside your Region, take it into ${pr} and close it there. `
+    + `If the cycle is still standing on the next tick, the gate files an incident naming #${shelved} and ${pr} and wakes ${DEADLOCK_ESCALATION_SESSION}.`;
+}
+
+/** What the escalation is woken with, and what the two rows are told: both rows named, the cycle, and whom it was put to before. */
+export function deadlockEscalationText({ pr, shelved, path }: Sighting, { woke, minutes }: { woke: string | null; minutes: number }): string {
+  const before = woke === null
+    ? `No session is known to hold ${pr}, so nobody was woken before this.`
+    : `${woke} was woken once with the instruction to narrow ${pr} or take #${shelved}'s change in, and the cycle was still standing on the next tick.`;
+  return `circular wait: ${pr} closes ${pathText(path)}, and B4 shelves #${shelved} behind ${pr}: neither can move, and it has stood for ${minutes} minutes (first read to now). ${before} `
+    + `Decide the direction: narrow ${pr} off the overlapping file, take #${shelved}'s change into ${pr}, or release one of the two claims.`;
+}
+
+/** The row write on each of the two rows an escalated cycle names. The marker keeps a second tick from reading it as new. */
+export function deadlockRowComment(deadlock: Sighting, { woke, minutes, since }: { woke: string | null; minutes: number; since: number }): string {
+  return `<!-- b4-deadlock: ${deadlockKey(deadlock)} since ${new Date(since).toISOString()} -->\n**${deadlockEscalationText(deadlock, { woke, minutes })}**`;
 }
 
 /** @returns whether the record was kept; a refusal is reported */

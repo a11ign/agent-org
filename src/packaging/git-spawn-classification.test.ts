@@ -266,12 +266,6 @@ function spawnsGit(executable: string): boolean {
   return SPAWNS_GIT_DIRECTLY.test(executable) || SPAWNS_GIT_THROUGH_EXPRESSION.test(executable) || /\bwithGitSandbox\(/.test(executable);
 }
 
-/** Imports one of the canonical helpers (by the specifier's last segment, so the package's and a relative one both count) AND actually calls it. */
-function usesCanonicalHelper(executable: string): boolean {
-  if (!CANONICAL_HELPER_IMPORT.test(executable)) return false;
-  return /\bsandboxGitEnv\(/.test(executable) || /\bwithGitSandbox\(/.test(executable);
-}
-
 /**
  * What a spawn's command can be, as far as its file shows: a literal, `process.execPath`, a `git` name, or a name the file binds.
  * `unresolved` is not a verdict of git. It is the admission that the guard cannot tell, and such a file must scrub or be exempted.
@@ -292,36 +286,6 @@ const NAMES_GIT = /["'`]git["'`]|\bGIT(?:_\w+)?\b/;
 /** A name is followed through `const|let|var` at most this many times: `const a = "git"; const b = a; spawnSync(b)` resolves, a longer chain does not. */
 const BINDING_HOPS = 2;
 
-/** The text of a call's first argument, from `start` to the comma or closing bracket at depth zero. */
-function firstArgument(text: string, start: number): string {
-  let depth = 0;
-  let end = start;
-  for (; end < text.length; end++) {
-    const c = text[end];
-    if (c === "(" || c === "[" || c === "{") depth++;
-    else if (c === ")" || c === "]" || c === "}") {
-      if (depth === 0) break;
-      depth--;
-    } else if (c === "," && depth === 0) break;
-  }
-  return text.slice(start, end).trim();
-}
-
-/** A literal names git by its last path segment; an escape can spell git in a way the text does not show, so it is not proven. */
-function literalVerdict(value: string): CommandVerdict {
-  if (value.includes("\\")) return "unresolved";
-  return value.split("/").pop() === "git" ? "git" : "not-git";
-}
-
-function commandVerdict(command: string, executable: string, hops: number): CommandVerdict {
-  const literal = /^(["'`])([^"'`$]*)\1$/.exec(command);
-  if (literal) return literalVerdict(literal[2]);
-  if (/^process\.(?:execPath|argv0)$/.test(command)) return "not-git";
-  if (NAMES_GIT.test(command)) return "git";
-  if (/^[A-Za-z_$][\w$]*$/.test(command)) return bindingVerdict(command, executable, hops);
-  return "unresolved";
-}
-
 /**
  * A bound name's verdict, from its declarations in the same file. "Not git" is proven only when every use of the name is one of those
  * declarations or the command of a spawn: a parameter, a reassignment or a read the file does not show would be a use this cannot see.
@@ -340,15 +304,6 @@ function bindingVerdict(name: string, executable: string, hops: number): Command
   return onlyDeclaredAndSpawned && verdicts.every((verdict) => verdict === "not-git") ? "not-git" : "unresolved";
 }
 
-/** Each spawn call in a file that can spawn, with the verdict for its command. */
-function spawnCommands(executable: string): { argument: string; verdict: CommandVerdict }[] {
-  if (!SPAWN_CAPABILITY.test(executable)) return [];
-  return [...executable.matchAll(SPAWN_CALL)].map((match) => {
-    const argument = firstArgument(executable, (match.index ?? 0) + match[0].length);
-    return { argument, verdict: commandVerdict(argument, executable, 0) };
-  });
-}
-
 const REASON: Record<"git" | "unresolved", string> = {
   git: "resolves to git, and its file does not import and call a canonical scrubbing helper",
   unresolved: "command is not a string literal and cannot be shown not to be git: scrub it through a canonical helper, or exempt it in COMMAND_IS_NOT_GIT with a reason",
@@ -364,6 +319,51 @@ function unscrubbedCommands(file: string, executable: string): string[] {
     problems.push(`${file}: spawn(${argument}, ...) ${REASON[verdict]}`);
   }
   return problems;
+}
+
+/** Each spawn call in a file that can spawn, with the verdict for its command. */
+function spawnCommands(executable: string): { argument: string; verdict: CommandVerdict }[] {
+  if (!SPAWN_CAPABILITY.test(executable)) return [];
+  return [...executable.matchAll(SPAWN_CALL)].map((match) => {
+    const argument = firstArgument(executable, (match.index ?? 0) + match[0].length);
+    return { argument, verdict: commandVerdict(argument, executable, 0) };
+  });
+}
+
+/** The text of a call's first argument, from `start` to the comma or closing bracket at depth zero. */
+function firstArgument(text: string, start: number): string {
+  let depth = 0;
+  let end = start;
+  for (; end < text.length; end++) {
+    const c = text[end];
+    if (c === "(" || c === "[" || c === "{") depth++;
+    else if (c === ")" || c === "]" || c === "}") {
+      if (depth === 0) break;
+      depth--;
+    } else if (c === "," && depth === 0) break;
+  }
+  return text.slice(start, end).trim();
+}
+
+function commandVerdict(command: string, executable: string, hops: number): CommandVerdict {
+  const literal = /^(["'`])([^"'`$]*)\1$/.exec(command);
+  if (literal) return literalVerdict(literal[2]);
+  if (/^process\.(?:execPath|argv0)$/.test(command)) return "not-git";
+  if (NAMES_GIT.test(command)) return "git";
+  if (/^[A-Za-z_$][\w$]*$/.test(command)) return bindingVerdict(command, executable, hops);
+  return "unresolved";
+}
+
+/** A literal names git by its last path segment; an escape can spell git in a way the text does not show, so it is not proven. */
+function literalVerdict(value: string): CommandVerdict {
+  if (value.includes("\\")) return "unresolved";
+  return value.split("/").pop() === "git" ? "git" : "not-git";
+}
+
+/** Imports one of the canonical helpers (by the specifier's last segment, so the package's and a relative one both count) AND actually calls it. */
+function usesCanonicalHelper(executable: string): boolean {
+  if (!CANONICAL_HELPER_IMPORT.test(executable)) return false;
+  return /\bsandboxGitEnv\(/.test(executable) || /\bwithGitSandbox\(/.test(executable);
 }
 
 test("the discovery finds a non-trivial population -- vacuity guard for the walk itself", () => {

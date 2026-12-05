@@ -59,6 +59,15 @@ const baselineIn = (root: string): BlockingBaseline => JSON.parse(readFileSync(j
 /** The files `current` lists that `earlier` did not: what a change added to the baseline, which nothing excuses. */
 const grownFrom = (current: readonly string[], earlier: readonly string[]): string[] => current.filter((file) => !earlier.includes(file));
 
+/** One line per file the baseline gained against `repo`'s base; empty when it held or shrank. A base with no baseline yet is judged against the first one. */
+function growthAgainstBase(repo: string, env: NodeJS.ProcessEnv = process.env): { grown: string[]; judged: string } {
+  const atBase = filesAtBase(repo, env);
+  const current = baselineIn(repo).files;
+  if ("unreadable" in atBase) return { grown: grownFrom(current, FIRST_BASELINE), judged: `against the first baseline only (${atBase.unreadable})` };
+  const earlier = atBase.files.length === 0 ? FIRST_BASELINE : atBase.files;
+  return { grown: grownFrom(current, earlier), judged: "against the base" };
+}
+
 /** The baseline's files at the base `repo`'s change merges into, `[]` where the base has no baseline yet, or why the base cannot be read. */
 function filesAtBase(repo: string, env: NodeJS.ProcessEnv): { files: string[] } | { unreadable: string } {
   const base = resolveBase(repo, env);
@@ -68,15 +77,6 @@ function filesAtBase(repo: string, env: NodeJS.ProcessEnv): { files: string[] } 
   const listed = git(["ls-tree", "--name-only", base.ref, "--", BASELINE_FILE]).trim();
   if (listed === "") return { files: [] };
   return { files: (JSON.parse(git(["show", `${base.ref}:${BASELINE_FILE}`])) as BlockingBaseline).files };
-}
-
-/** One line per file the baseline gained against `repo`'s base; empty when it held or shrank. A base with no baseline yet is judged against the first one. */
-function growthAgainstBase(repo: string, env: NodeJS.ProcessEnv = process.env): { grown: string[]; judged: string } {
-  const atBase = filesAtBase(repo, env);
-  const current = baselineIn(repo).files;
-  if ("unreadable" in atBase) return { grown: grownFrom(current, FIRST_BASELINE), judged: `against the first baseline only (${atBase.unreadable})` };
-  const earlier = atBase.files.length === 0 ? FIRST_BASELINE : atBase.files;
-  return { grown: grownFrom(current, earlier), judged: "against the base" };
 }
 
 type LintCase = { filePath: string; text: string };

@@ -45,37 +45,13 @@ export function ownRowOnly(order: { session: string; causeKey: string; cause?: s
 }
 
 /**
- * The herdr invocation that starts a FRESH worker for this order, or a refusal.
+ * The roster this run offers work to: `--roster=a,b` when given, otherwise every engineer role in `sessions.json`.
  *
- * WHY SPAWN RATHER THAN PROMPT A STANDING SESSION. A standing session is pinned to whatever model and
- * effort it happened to be started with -- that is how six sessions ended up on Opus at xhigh with
- * nobody able to say who chose it. A worker started per cause takes the profile the cause deserves, and
- * its context is the prefix plus one task rather than hours of accumulated history it re-sends every
- * turn. Measured in this repository, that prefix is about 6,400 tokens of repo context for a judge
- * worker (CLAUDE.md + agent-practices + the role brief), it caches across workers sharing a role, and it
- * is roughly one xhigh reasoning turn -- so the spawn pays for itself the first time it avoids one.
- *
- * STATELESSNESS IS THE FIT, NOT THE COST. `agent-practices.md` already rules that "the row is the state.
- * Read the row, the PR and the API before acting" -- a session is not supposed to be carrying anything
- * worth keeping. A fresh worker makes that true rather than aspirational.
- *
- *
- * @param name the worker's herdr name
- * @param pane an existing pane at an interactive shell prompt
- *
- * @param [tier] the Haiku profile of a `tier:haiku` row (a11ign/a11ign#4382), which replaces the cause's profile; the cause must still HAVE one
+ * @param [path] the roster file, for a test
  */
-export function spawnInvocation(order: { cause: string; }, name: string, pane: string, override: { model?: string; effort?: string; } = {}, tier: TierProfile | null = null): { args: string[]; profile: { kind: string; model: string; effort: string; }; } | { refusal: string; } {
-  const base = profileFor(order.cause, override);
-  if ("refusal" in base) return { refusal: `cannot choose a worker for this order: ${base.refusal}` };
-  const profile = tier ?? base;
-  return {
-    profile,
-    // `--` separates herdr's own flags from the agent's, so everything after it reaches `claude`.
-    // THE KIND COMES FROM THE PROFILE. The reviewers are codex and the engineers are claude; a
-    // hardcoded "claude" here would start the wrong product for half the org's causes.
-    args: agentStartArgs(name, profile.kind, pane, agentArgs(profile)),
-  };
+export function rosterFrom(argv: string[], path?: string | URL): string[] {
+  const flagged = flagValue(argv, "roster");
+  return flagged === undefined ? engineerRoles(path) : flagged.split(",").map((s) => s.trim()).filter(Boolean);
 }
 
 /**
@@ -98,16 +74,6 @@ export function engineerRoles(path: string | URL = roleBriefPath("sessions.json"
   const { live } = (
     JSON.parse(readFileSync(path, "utf8")) as { live: { name: string, role: string, family?: object }[] });
   return live.filter((s) => s.role === "engineer" && s.family === undefined).map((s) => s.name);
-}
-
-/**
- * The roster this run offers work to: `--roster=a,b` when given, otherwise every engineer role in `sessions.json`.
- *
- * @param [path] the roster file, for a test
- */
-export function rosterFrom(argv: string[], path?: string | URL): string[] {
-  const flagged = flagValue(argv, "roster");
-  return flagged === undefined ? engineerRoles(path) : flagged.split(",").map((s) => s.trim()).filter(Boolean);
 }
 
 /**
@@ -206,6 +172,154 @@ export function startsFresh(order: { session: string; cause?: string; startFresh
 }
 
 /**
+ * The address a spare engineer for `row` answers to: the family's prefix and the ROW's number -- `worker-2469` for
+ * row #2469 -- or `null` when there is no row to name it for, the roster declares no family, or the number falls
+ * below the family's `from` (a name {@link familyNumber} would not recognise, so nothing could route to it) (#2469).
+ *
+ * A ROW OF ANOTHER TRACKER IS NAMED WITH ITS KEY (#4685): `worker-agent-org-481` for agent-org#481, the name `row-claim`'s `claimNames`
+ * gives it, because `worker-481` already means the first tracker's row 481 and one name for two rows is one `session:` label on two
+ * issues (and one B2 budget). The key is the repository's, so the name is a pure function of (key, row) and never equals a first-tracker
+ * row's. The family's `from` floors the first tracker's numbers only ({@link familyMember}). A name that {@link familyMember} would not
+ * read back as the same (key, row) is `null`, so no spare is named that the roster, `withSpareInstances` and the teardown could not see.
+ *
+ * NAMED FOR THE ROW, NEVER COUNTED (`ceo`'s ruling on #2407, section 2). A counter name was reused across unrelated
+ * rows (`worker-4` held six), so nobody reading the ledger or a herdr list could tell which row a name meant; a
+ * spare holds ONE row (#2407), so the row is the name and it stays true. A pure function of the row: whether the
+ * address is already held is {@link spawnableRole}'s to answer, because that needs the agents and this does not.
+ * ONE family is declared, and the first is the one named from.
+ */
+export function spareLabelForRow({ row, key = "", families = SPARE_FAMILIES }: { row: number | null; key?: string; families?: readonly { prefix: string; from: number; }[]; }): string | null {
+  const family = families[0];
+  if (family === undefined || row === null) return null;
+  const label = `${family.prefix}${key === "" ? "" : `${key}-`}${row}`;
+  const member = familyMember(label, families);
+  return member !== null && member.key === key && member.number === row ? label : null;
+}
+
+
+/**
+ * Start a fresh process for an engineer role that has none, and return the address it answers to.
+ *
+ * THE CALLER `spawnInvocation` NEVER HAD. Everything it needs beyond the invocation itself is here: the
+ * name (a roster role, per `spawnableRole`), the claim (`claimer`), the pane (`openPane`), and the teardown
+ * (`closedNote`, `SpawnClaimer.release`).
+ *
+ * THE ROW IS CLAIMED BEFORE ANY PANE EXISTS (#2405, `ceo`'s ruling on the chairman's message). The claim creates
+ * the row's worktree, and the pane starts in it -- so the engineer's first directory is the one it builds in. A
+ * REFUSED CLAIM IS AN ANSWER, NOT A FAILURE: someone took the row first, no pane is opened, nothing is registered
+ * and no `spare-cycles` line is written, and the next tick offers the next row. A FAILURE AFTER THE CLAIM landed
+ * (the workspace will not open, the agent will not start) RELEASES IT, or the row would sit claimed by a role with
+ * no process, which nothing reads as a fault.
+ *
+ * IT DOES NOT PROMPT. `deliver` does, through the same `addressed(...)` call every other delivery uses, so
+ * a spawned session is told who it is by the same line that tells a standing one -- and a spawn whose
+ * prompt is refused leaves a live, idle session the next tick routes to normally.
+ *
+ *
+ *
+ *
+ *
+ *   `memory` says why a NEW process must not start on this host now, or `null` -- see {@link spawnMemoryGate} (#2508);
+ *   `claimable` says why the CLAIM would refuse this order's row, or `null` -- see {@link spawnClaimability};
+ *   `claimer` claims the row for the role about to start -- see {@link spawnClaimer}. With none, the pane opens
+ *   in herdr's default directory and nothing is claimed (the pre-#2405 spawn, kept for a caller that has no claim)
+ */
+export function spawnWorker(order: { session: string; causeKey: string; cause?: string; title?: string; replaces?: { branch: string; }[]; as?: string; startFresh?: boolean; }, agents: { label: string; status: string; }[], roster: string[], { run = defaultRun, env = spawnEnvironment(), drained = [],
+  claimable, claimer, memory, claimRefused, toolchain, isFile = isRegularFile }: {
+        run?: (args: string[]) => string; env?: Record<string, string>; drained?: readonly string[]; isFile?: (path: string) => boolean;
+        claimable?: (order: { causeKey: string; startFresh?: boolean; }) => string | null; claimer?: SpawnClaimer;
+        memory?: () => string | null; claimRefused?: ClaimRefused; toolchain?: ToolchainGate;
+    } = {}): {
+    label: string; workspace: string; profile: { kind: string; model: string; effort: string; };
+    claimed?: ClaimedRow;
+} | { refusal: string; } {
+  // `as` (#4630) is a RESTART: the address is the ended worker's own, which no roster pick may change, and the claim is its existing one (see {@link restartWorker}).
+  const role = order.as === undefined ? spawnableRole(order, agents, roster, drained) : { role: order.as };
+  if ("refusal" in role) return role;
+  // AFTER THE ROLE AND BEFORE THE PANE: a pane is the first thing this opens, and "no instance is created to be
+  // refused and sit idle" (#2324) means the answer is known before it exists.
+  const unspawnable = whyNoSpawn(order, { memory, claimable });
+  if (unspawnable !== null) return { refusal: `no spawn: ${unspawnable}` };
+  const unhosted = whyNoHost(env, isFile);
+  if (unhosted !== null) return { refusal: `no spawn: ${unhosted}` };
+  const unbriefed = whyNoBrief(isFile);
+  if (unbriefed !== null) return { refusal: `no spawn: ${unbriefed}` };
+  const claimed = claimer?.claim(order, role.role, env);
+  if (claimed !== undefined && "refusal" in claimed) {
+    // THE PRECHECK ABOVE READS OPEN PULL REQUESTS ONLY; THE CLAIM ALSO REFUSES FOR A ROW ALREADY `in-progress` (#4524, third reopening), which only it can say.
+    claimRefused?.(order, claimed.refusal);
+    return { refusal: `no spawn: ${claimed.refusal}` };
+  }
+  /** @param [workspace] a workspace this call opened, to close with it */
+  const unwound = (refusal: string, workspace?: string) => `${refusal}${workspace ? closedNote(run, workspace) : ""}`
+    + `${claimed && claimer ? claimer.release(claimed, role.role, env) : ""}`;
+  // agent-org#1169: A CLAIMED TREE IS NOT HANDED TO ITS WORKER UNTIL `typescript` RESOLVES FROM IT. Only a caller that passes a gate asks (`worktree.rebuildCheck`, ON);
+  // a refusal here is undone like every refusal after the claim, so the row is free again and the next tick asks once more.
+  const unready = toolchain !== undefined && claimed !== undefined ? toolchain.reason(claimed.worktree, claimed.install) : null;
+  if (toolchain !== undefined && unready !== null) {
+    toolchain.refused(order, unready);
+    return { refusal: unwound(`no spawn: ${unready}`) };
+  }
+  const pane = openPane(run, role.role, env, claimed?.worktree);
+  // `openPane` closes a workspace it opened and could not use, so only the claim is left to undo here.
+  if ("refusal" in pane) return { refusal: unwound(pane.refusal) };
+  // `spawnableRole` has already refused anything whose cause is not in `SPAWN_CAUSES` or the one-shot sibling, so by here the
+  // cause is one of those strings -- narrowed for the type rather than re-checked.
+  const tier = claimed === undefined ? null : claimer?.tier?.(claimed) ?? null;
+  // #832: A ONE-SHOT RUN IS STARTED ON THE ENGINEER PILOT'S PROFILE (`ready-row-unclaimed`: sonnet/high, the row's `Tier: sonnet`). Its own cause is a spawn address and not a gate cause,
+  // so `cause-declaration.ts` (not this row's file) declares no profile for it, and a declaration there would also make the gate expect to emit it.
+  const profileCause = isOneShotOrder(order) || isCeoOneShotOrder(order) ? SPAWN_CAUSES[0] : String(order.cause);
+  const invocation = spawnInvocation({ ...order, cause: profileCause }, role.role, pane.pane, {}, tier);
+  if ("refusal" in invocation) return { refusal: unwound(invocation.refusal, pane.workspace) };
+  try {
+    run(invocation.args);
+  } catch (err) {
+    return { refusal: unwound(`herdr refused to start "${role.role}" (${herdrReason(err)})`, pane.workspace) };
+  }
+  return { label: role.role, workspace: pane.workspace, profile: invocation.profile, claimed };
+}
+
+/** Is `path` a regular file (a symlink to one counts); a path that cannot be read is not. */
+function isRegularFile(path: string): boolean {
+  return statSync(path, { throwIfNoEntry: false })?.isFile() === true;
+}
+
+/**
+ * Why a pane started now would be sent to read a brief that is not there, or `null` (#869, `ceo`'s addition 2 on #850). The pane is
+ * told to read {@link ENGINEER_BRIEF_ABSOLUTE} before anything else; a path that is not a file leaves it idle on a read that
+ * cannot succeed, so the spawn is refused before the claim, with the path named.
+ * @param [isFile] a parameter so a test can hand it a fixture; a DIRECTORY at the path is not a brief, as it is not a host declaration ({@link whyNoHost})
+ */
+export function whyNoBrief(isFile: (path: string) => boolean = isRegularFile): string | null {
+  return isFile(ENGINEER_BRIEF_ABSOLUTE) ? null : `the engineer brief is not at ${ENGINEER_BRIEF_ABSOLUTE}`;
+}
+
+/**
+ * Why a pane started now could not declare, or `null` (#850, `ceo`'s addition 1): its environment names a host declaration that is
+ * not a file. A PANE THAT CANNOT DECLARE IS WORSE THAN NONE: it sits idle on a refusal nobody reads, so the spawn is refused before
+ * the claim, with the value named. An environment that names none is not this refusal: the gate's own never lacks one
+ * ({@link spawnEnvironment} resolves {@link hostConfigPath}, which falls back to the declaration in the checkout the tool runs from),
+ * and a caller that built its own has decided something, as an `override` does.
+ * @param [isFile] a parameter so a test can hand it a fixture; a DIRECTORY is not a file (`existsSync` says it is, and `readHostConfig` cannot read it)
+ */
+export function whyNoHost(env: Record<string, string>, isFile: (path: string) => boolean = isRegularFile): string | null {
+  const host = env[HOST_CONFIG_ENV];
+  if (host === undefined) return null;
+  if (host === "" || !isFile(host)) return `${HOST_CONFIG_ENV} names ${JSON.stringify(host)}, which is not a file, so the pane could not run \`worker:state\` or \`pr:open\``;
+  return null;
+}
+
+/**
+ * Why a NEW engineer process must not start for this order, or `null`: the host's memory first (#2508), then the claim's
+ * own refusal. BOTH ARE ASKED BEFORE THE CLAIM IS MADE, because a claim creates a worktree and a spawn refused for either
+ * reason must leave nothing behind; the memory first because it is one file read where the claim's precheck reaches
+ * `gh`. A refusal here is offered again next tick. An absent seam is no refusal (a caller with no claim, a test).
+ */
+function whyNoSpawn(order: { causeKey: string; startFresh?: boolean; }, { memory, claimable }: { memory?: () => string | null; claimable?: (order: { causeKey: string; startFresh?: boolean; }) => string | null; }): string | null {
+  return memory?.() ?? claimable?.(order) ?? null;
+}
+
+/**
  * Which engineer ROLE a refused order may be given a fresh process for, or why none may.
  *
  * A ROLE, NOT AN INSTANCE NAME, AND THAT IS #1951's RULING RATHER THAN A SHORTCUT HERE. `session:<name>` is
@@ -299,151 +413,37 @@ export function spawnableRole(order: { session: string; causeKey: string; cause?
 }
 
 /**
- * The address a spare engineer for `row` answers to: the family's prefix and the ROW's number -- `worker-2469` for
- * row #2469 -- or `null` when there is no row to name it for, the roster declares no family, or the number falls
- * below the family's `from` (a name {@link familyNumber} would not recognise, so nothing could route to it) (#2469).
+ * The herdr invocation that starts a FRESH worker for this order, or a refusal.
  *
- * A ROW OF ANOTHER TRACKER IS NAMED WITH ITS KEY (#4685): `worker-agent-org-481` for agent-org#481, the name `row-claim`'s `claimNames`
- * gives it, because `worker-481` already means the first tracker's row 481 and one name for two rows is one `session:` label on two
- * issues (and one B2 budget). The key is the repository's, so the name is a pure function of (key, row) and never equals a first-tracker
- * row's. The family's `from` floors the first tracker's numbers only ({@link familyMember}). A name that {@link familyMember} would not
- * read back as the same (key, row) is `null`, so no spare is named that the roster, `withSpareInstances` and the teardown could not see.
+ * WHY SPAWN RATHER THAN PROMPT A STANDING SESSION. A standing session is pinned to whatever model and
+ * effort it happened to be started with -- that is how six sessions ended up on Opus at xhigh with
+ * nobody able to say who chose it. A worker started per cause takes the profile the cause deserves, and
+ * its context is the prefix plus one task rather than hours of accumulated history it re-sends every
+ * turn. Measured in this repository, that prefix is about 6,400 tokens of repo context for a judge
+ * worker (CLAUDE.md + agent-practices + the role brief), it caches across workers sharing a role, and it
+ * is roughly one xhigh reasoning turn -- so the spawn pays for itself the first time it avoids one.
  *
- * NAMED FOR THE ROW, NEVER COUNTED (`ceo`'s ruling on #2407, section 2). A counter name was reused across unrelated
- * rows (`worker-4` held six), so nobody reading the ledger or a herdr list could tell which row a name meant; a
- * spare holds ONE row (#2407), so the row is the name and it stays true. A pure function of the row: whether the
- * address is already held is {@link spawnableRole}'s to answer, because that needs the agents and this does not.
- * ONE family is declared, and the first is the one named from.
+ * STATELESSNESS IS THE FIT, NOT THE COST. `agent-practices.md` already rules that "the row is the state.
+ * Read the row, the PR and the API before acting" -- a session is not supposed to be carrying anything
+ * worth keeping. A fresh worker makes that true rather than aspirational.
+ *
+ *
+ * @param name the worker's herdr name
+ * @param pane an existing pane at an interactive shell prompt
+ *
+ * @param [tier] the Haiku profile of a `tier:haiku` row (a11ign/a11ign#4382), which replaces the cause's profile; the cause must still HAVE one
  */
-export function spareLabelForRow({ row, key = "", families = SPARE_FAMILIES }: { row: number | null; key?: string; families?: readonly { prefix: string; from: number; }[]; }): string | null {
-  const family = families[0];
-  if (family === undefined || row === null) return null;
-  const label = `${family.prefix}${key === "" ? "" : `${key}-`}${row}`;
-  const member = familyMember(label, families);
-  return member !== null && member.key === key && member.number === row ? label : null;
-}
-
-
-/**
- * Why a NEW engineer process must not start for this order, or `null`: the host's memory first (#2508), then the claim's
- * own refusal. BOTH ARE ASKED BEFORE THE CLAIM IS MADE, because a claim creates a worktree and a spawn refused for either
- * reason must leave nothing behind; the memory first because it is one file read where the claim's precheck reaches
- * `gh`. A refusal here is offered again next tick. An absent seam is no refusal (a caller with no claim, a test).
- */
-function whyNoSpawn(order: { causeKey: string; startFresh?: boolean; }, { memory, claimable }: { memory?: () => string | null; claimable?: (order: { causeKey: string; startFresh?: boolean; }) => string | null; }): string | null {
-  return memory?.() ?? claimable?.(order) ?? null;
-}
-
-/** Is `path` a regular file (a symlink to one counts); a path that cannot be read is not. */
-function isRegularFile(path: string): boolean {
-  return statSync(path, { throwIfNoEntry: false })?.isFile() === true;
-}
-
-/**
- * Why a pane started now could not declare, or `null` (#850, `ceo`'s addition 1): its environment names a host declaration that is
- * not a file. A PANE THAT CANNOT DECLARE IS WORSE THAN NONE: it sits idle on a refusal nobody reads, so the spawn is refused before
- * the claim, with the value named. An environment that names none is not this refusal: the gate's own never lacks one
- * ({@link spawnEnvironment} resolves {@link hostConfigPath}, which falls back to the declaration in the checkout the tool runs from),
- * and a caller that built its own has decided something, as an `override` does.
- * @param [isFile] a parameter so a test can hand it a fixture; a DIRECTORY is not a file (`existsSync` says it is, and `readHostConfig` cannot read it)
- */
-export function whyNoHost(env: Record<string, string>, isFile: (path: string) => boolean = isRegularFile): string | null {
-  const host = env[HOST_CONFIG_ENV];
-  if (host === undefined) return null;
-  if (host === "" || !isFile(host)) return `${HOST_CONFIG_ENV} names ${JSON.stringify(host)}, which is not a file, so the pane could not run \`worker:state\` or \`pr:open\``;
-  return null;
-}
-
-/**
- * Why a pane started now would be sent to read a brief that is not there, or `null` (#869, `ceo`'s addition 2 on #850). The pane is
- * told to read {@link ENGINEER_BRIEF_ABSOLUTE} before anything else; a path that is not a file leaves it idle on a read that
- * cannot succeed, so the spawn is refused before the claim, with the path named.
- * @param [isFile] a parameter so a test can hand it a fixture; a DIRECTORY at the path is not a brief, as it is not a host declaration ({@link whyNoHost})
- */
-export function whyNoBrief(isFile: (path: string) => boolean = isRegularFile): string | null {
-  return isFile(ENGINEER_BRIEF_ABSOLUTE) ? null : `the engineer brief is not at ${ENGINEER_BRIEF_ABSOLUTE}`;
-}
-
-/**
- * Start a fresh process for an engineer role that has none, and return the address it answers to.
- *
- * THE CALLER `spawnInvocation` NEVER HAD. Everything it needs beyond the invocation itself is here: the
- * name (a roster role, per `spawnableRole`), the claim (`claimer`), the pane (`openPane`), and the teardown
- * (`closedNote`, `SpawnClaimer.release`).
- *
- * THE ROW IS CLAIMED BEFORE ANY PANE EXISTS (#2405, `ceo`'s ruling on the chairman's message). The claim creates
- * the row's worktree, and the pane starts in it -- so the engineer's first directory is the one it builds in. A
- * REFUSED CLAIM IS AN ANSWER, NOT A FAILURE: someone took the row first, no pane is opened, nothing is registered
- * and no `spare-cycles` line is written, and the next tick offers the next row. A FAILURE AFTER THE CLAIM landed
- * (the workspace will not open, the agent will not start) RELEASES IT, or the row would sit claimed by a role with
- * no process, which nothing reads as a fault.
- *
- * IT DOES NOT PROMPT. `deliver` does, through the same `addressed(...)` call every other delivery uses, so
- * a spawned session is told who it is by the same line that tells a standing one -- and a spawn whose
- * prompt is refused leaves a live, idle session the next tick routes to normally.
- *
- *
- *
- *
- *
- *   `memory` says why a NEW process must not start on this host now, or `null` -- see {@link spawnMemoryGate} (#2508);
- *   `claimable` says why the CLAIM would refuse this order's row, or `null` -- see {@link spawnClaimability};
- *   `claimer` claims the row for the role about to start -- see {@link spawnClaimer}. With none, the pane opens
- *   in herdr's default directory and nothing is claimed (the pre-#2405 spawn, kept for a caller that has no claim)
- */
-export function spawnWorker(order: { session: string; causeKey: string; cause?: string; title?: string; replaces?: { branch: string; }[]; as?: string; startFresh?: boolean; }, agents: { label: string; status: string; }[], roster: string[], { run = defaultRun, env = spawnEnvironment(), drained = [],
-  claimable, claimer, memory, claimRefused, toolchain, isFile = isRegularFile }: {
-        run?: (args: string[]) => string; env?: Record<string, string>; drained?: readonly string[]; isFile?: (path: string) => boolean;
-        claimable?: (order: { causeKey: string; startFresh?: boolean; }) => string | null; claimer?: SpawnClaimer;
-        memory?: () => string | null; claimRefused?: ClaimRefused; toolchain?: ToolchainGate;
-    } = {}): {
-    label: string; workspace: string; profile: { kind: string; model: string; effort: string; };
-    claimed?: ClaimedRow;
-} | { refusal: string; } {
-  // `as` (#4630) is a RESTART: the address is the ended worker's own, which no roster pick may change, and the claim is its existing one (see {@link restartWorker}).
-  const role = order.as === undefined ? spawnableRole(order, agents, roster, drained) : { role: order.as };
-  if ("refusal" in role) return role;
-  // AFTER THE ROLE AND BEFORE THE PANE: a pane is the first thing this opens, and "no instance is created to be
-  // refused and sit idle" (#2324) means the answer is known before it exists.
-  const unspawnable = whyNoSpawn(order, { memory, claimable });
-  if (unspawnable !== null) return { refusal: `no spawn: ${unspawnable}` };
-  const unhosted = whyNoHost(env, isFile);
-  if (unhosted !== null) return { refusal: `no spawn: ${unhosted}` };
-  const unbriefed = whyNoBrief(isFile);
-  if (unbriefed !== null) return { refusal: `no spawn: ${unbriefed}` };
-  const claimed = claimer?.claim(order, role.role, env);
-  if (claimed !== undefined && "refusal" in claimed) {
-    // THE PRECHECK ABOVE READS OPEN PULL REQUESTS ONLY; THE CLAIM ALSO REFUSES FOR A ROW ALREADY `in-progress` (#4524, third reopening), which only it can say.
-    claimRefused?.(order, claimed.refusal);
-    return { refusal: `no spawn: ${claimed.refusal}` };
-  }
-  /** @param [workspace] a workspace this call opened, to close with it */
-  const unwound = (refusal: string, workspace?: string) => `${refusal}${workspace ? closedNote(run, workspace) : ""}`
-    + `${claimed && claimer ? claimer.release(claimed, role.role, env) : ""}`;
-  // agent-org#1169: A CLAIMED TREE IS NOT HANDED TO ITS WORKER UNTIL `typescript` RESOLVES FROM IT. Only a caller that passes a gate asks (`worktree.rebuildCheck`, ON);
-  // a refusal here is undone like every refusal after the claim, so the row is free again and the next tick asks once more.
-  const unready = toolchain !== undefined && claimed !== undefined ? toolchain.reason(claimed.worktree, claimed.install) : null;
-  if (toolchain !== undefined && unready !== null) {
-    toolchain.refused(order, unready);
-    return { refusal: unwound(`no spawn: ${unready}`) };
-  }
-  const pane = openPane(run, role.role, env, claimed?.worktree);
-  // `openPane` closes a workspace it opened and could not use, so only the claim is left to undo here.
-  if ("refusal" in pane) return { refusal: unwound(pane.refusal) };
-  // `spawnableRole` has already refused anything whose cause is not in `SPAWN_CAUSES` or the one-shot sibling, so by here the
-  // cause is one of those strings -- narrowed for the type rather than re-checked.
-  const tier = claimed === undefined ? null : claimer?.tier?.(claimed) ?? null;
-  // #832: A ONE-SHOT RUN IS STARTED ON THE ENGINEER PILOT'S PROFILE (`ready-row-unclaimed`: sonnet/high, the row's `Tier: sonnet`). Its own cause is a spawn address and not a gate cause,
-  // so `cause-declaration.ts` (not this row's file) declares no profile for it, and a declaration there would also make the gate expect to emit it.
-  const profileCause = isOneShotOrder(order) || isCeoOneShotOrder(order) ? SPAWN_CAUSES[0] : String(order.cause);
-  const invocation = spawnInvocation({ ...order, cause: profileCause }, role.role, pane.pane, {}, tier);
-  if ("refusal" in invocation) return { refusal: unwound(invocation.refusal, pane.workspace) };
-  try {
-    run(invocation.args);
-  } catch (err) {
-    return { refusal: unwound(`herdr refused to start "${role.role}" (${herdrReason(err)})`, pane.workspace) };
-  }
-  return { label: role.role, workspace: pane.workspace, profile: invocation.profile, claimed };
+export function spawnInvocation(order: { cause: string; }, name: string, pane: string, override: { model?: string; effort?: string; } = {}, tier: TierProfile | null = null): { args: string[]; profile: { kind: string; model: string; effort: string; }; } | { refusal: string; } {
+  const base = profileFor(order.cause, override);
+  if ("refusal" in base) return { refusal: `cannot choose a worker for this order: ${base.refusal}` };
+  const profile = tier ?? base;
+  return {
+    profile,
+    // `--` separates herdr's own flags from the agent's, so everything after it reaches `claude`.
+    // THE KIND COMES FROM THE PROFILE. The reviewers are codex and the engineers are claude; a
+    // hardcoded "claude" here would start the wrong product for half the org's causes.
+    args: agentStartArgs(name, profile.kind, pane, agentArgs(profile)),
+  };
 }
 
 // --- #2401: ONE REVIEWER INSTANCE PER PULL REQUEST, ADDRESSED BY HERDR NAME ---

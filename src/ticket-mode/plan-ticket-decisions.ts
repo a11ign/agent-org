@@ -16,6 +16,18 @@ export const statesConflict = (defect: string): boolean => defect.startsWith(CON
 /** A bullet that states a conflict: `Conflicts:` followed by something other than "none". */
 const CONFLICTS_BULLET = /^\s*[-*]\s+(?:\*\*)?conflicts:\**\s*(?!(?:none|no|n\/a|nothing)\b)[^\s*]/i;
 
+/**
+ * What is wrong with the plan's files, written against the ticket's `description` as the planner read it, or null: the first `Conflicts:` bullet of the plan's `## Ticket decisions`, or that it has no such section. A
+ * ticket with no `## Decisions` section has nothing to follow, so any plan passes. `plans` are the texts of the plan's files. PURE.
+ */
+export function ticketDecisionsDefect(plans: readonly string[], description: string): string | null {
+  if (!hasDecisionsSection(description)) return null;
+  const sections = plans.map(sectionLinesOf).filter((lines): lines is string[] => lines !== null);
+  if (sections.length === 0) return "the plan has no `## Ticket decisions` section, which the ticket's Decisions require: one bullet for each decision, `Follows:` or `Conflicts:`";
+  const conflict = sections.flat().find((line) => CONFLICTS_BULLET.test(line));
+  return conflict === undefined ? null : `${CONFLICT_DEFECT}: ${conflict.trim()}`;
+}
+
 /** The lines of every `## Ticket decisions` section in `plan`, or null when it has none. PURE. */
 function sectionLinesOf(plan: string): string[] | null {
   const lines = linesOf(plan);
@@ -30,16 +42,4 @@ function sectionLinesOf(plan: string): string[] | null {
     at = end;
   }
   return any ? found : null;
-}
-
-/**
- * What is wrong with the plan's files, written against the ticket's `description` as the planner read it, or null: the first `Conflicts:` bullet of the plan's `## Ticket decisions`, or that it has no such section. A
- * ticket with no `## Decisions` section has nothing to follow, so any plan passes. `plans` are the texts of the plan's files. PURE.
- */
-export function ticketDecisionsDefect(plans: readonly string[], description: string): string | null {
-  if (!hasDecisionsSection(description)) return null;
-  const sections = plans.map(sectionLinesOf).filter((lines): lines is string[] => lines !== null);
-  if (sections.length === 0) return "the plan has no `## Ticket decisions` section, which the ticket's Decisions require: one bullet for each decision, `Follows:` or `Conflicts:`";
-  const conflict = sections.flat().find((line) => CONFLICTS_BULLET.test(line));
-  return conflict === undefined ? null : `${CONFLICT_DEFECT}: ${conflict.trim()}`;
 }

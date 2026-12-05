@@ -30,13 +30,48 @@ export type KeepDeps = Readonly<{
 /** `20261027T211500Z`: the stamp `install-reviewer-bin.sh` puts on its copies. */
 export const stampOf = (when: Date): string => when.toISOString().replace(/\.\d+Z$/, "Z").replace(/[-:]/g, "");
 
-/** The text of `path`, or null when it is not there or cannot be read. */
-export function textIfThere(path: string, read: typeof readFileSync = readFileSync): string | null {
-  try {
-    return String(read(path, "utf8"));
-  } catch {
+/**
+ * KEEP `previous`, the text `target` holds now, beside `target` before `next` replaces it, and say what changes. Nothing for a target that held nothing or already holds `next`.
+ * @param {string} target the file that is about to be replaced
+ * @param {{ previous: string | null, next: string }} change `previous` is what it holds now, read by the caller before it writes, and `next` what will replace it
+ * @param {number} [mode] the mode of the copy kept: the target's own, so a kept program is still one
+ * @returns the path of the copy kept, or null when none was needed or one is already there
+ */
+export function keepPrevious(target: string, { previous, next }: { previous: string | null; next: string }, deps: KeepDeps & { mode?: number } = {}): string | null {
+  const { read = readFileSync, readDir = readdirSync, write = writeFileSync, now = () => new Date(), out = (line: string) => process.stdout.write(`${line}\n`), mode = PRIVATE } = deps;
+  if (previous === null || previous === next) return null;
+  for (const line of describeChange(previous, next)) out(`  ${target}: ${line}`);
+  const taken = keptBeside(target, readDir);
+  if (taken.some((name) => textIfThere(join(dirname(target), name), read) === previous)) {
+    out(`kept nothing new beside ${target}: a copy of the previous text is already there`);
     return null;
   }
+  const kept = uniqueName(target, stampOf(now()), taken);
+  write(kept, previous, { mode });
+  out(`kept the previous ${target} at ${kept}`);
+  return kept;
+}
+
+/** `<target>.bak-<stamp>`, or with `-2`, `-3` ... when two different texts are kept within the same second: a copy kept is never overwritten. */
+function uniqueName(target: string, stamp: string, taken: readonly string[]): string {
+  const base = `${basename(target)}.bak-${stamp}`;
+  const name = [base, ...Array.from({ length: taken.length + 1 }, (_, i) => `${base}-${i + 2}`)].find((candidate) => !taken.includes(candidate)) ?? base;
+  return join(dirname(target), name);
+}
+
+/** The names beside `target` that are copies kept of it, `<target>.bak-<stamp>`; none when the directory cannot be listed. */
+function keptBeside(target: string, readDir: typeof readdirSync): string[] {
+  try {
+    return (readDir(dirname(target)) as unknown[]).map(String).filter((name) => name.startsWith(`${basename(target)}.bak-`));
+  } catch {
+    return [];
+  }
+}
+
+/** The diff as the lines to say: the first {@link MAX_DIFF_LINES}, and a count of the rest. */
+function describeChange(previous: string, next: string): string[] {
+  const lines = changedLines(previous, next).map((line) => line.replace(SECRET_ASSIGNMENT, "$1<not logged>"));
+  return lines.length <= MAX_DIFF_LINES ? lines : [...lines.slice(0, MAX_DIFF_LINES), `(${lines.length - MAX_DIFF_LINES} more changed lines)`];
 }
 
 /**
@@ -63,46 +98,11 @@ export function changedLines(previous: string, next: string): string[] {
   return lines;
 }
 
-/** The diff as the lines to say: the first {@link MAX_DIFF_LINES}, and a count of the rest. */
-function describeChange(previous: string, next: string): string[] {
-  const lines = changedLines(previous, next).map((line) => line.replace(SECRET_ASSIGNMENT, "$1<not logged>"));
-  return lines.length <= MAX_DIFF_LINES ? lines : [...lines.slice(0, MAX_DIFF_LINES), `(${lines.length - MAX_DIFF_LINES} more changed lines)`];
-}
-
-/** The names beside `target` that are copies kept of it, `<target>.bak-<stamp>`; none when the directory cannot be listed. */
-function keptBeside(target: string, readDir: typeof readdirSync): string[] {
+/** The text of `path`, or null when it is not there or cannot be read. */
+export function textIfThere(path: string, read: typeof readFileSync = readFileSync): string | null {
   try {
-    return (readDir(dirname(target)) as unknown[]).map(String).filter((name) => name.startsWith(`${basename(target)}.bak-`));
+    return String(read(path, "utf8"));
   } catch {
-    return [];
-  }
-}
-
-/** `<target>.bak-<stamp>`, or with `-2`, `-3` ... when two different texts are kept within the same second: a copy kept is never overwritten. */
-function uniqueName(target: string, stamp: string, taken: readonly string[]): string {
-  const base = `${basename(target)}.bak-${stamp}`;
-  const name = [base, ...Array.from({ length: taken.length + 1 }, (_, i) => `${base}-${i + 2}`)].find((candidate) => !taken.includes(candidate)) ?? base;
-  return join(dirname(target), name);
-}
-
-/**
- * KEEP `previous`, the text `target` holds now, beside `target` before `next` replaces it, and say what changes. Nothing for a target that held nothing or already holds `next`.
- * @param {string} target the file that is about to be replaced
- * @param {{ previous: string | null, next: string }} change `previous` is what it holds now, read by the caller before it writes, and `next` what will replace it
- * @param {number} [mode] the mode of the copy kept: the target's own, so a kept program is still one
- * @returns the path of the copy kept, or null when none was needed or one is already there
- */
-export function keepPrevious(target: string, { previous, next }: { previous: string | null; next: string }, deps: KeepDeps & { mode?: number } = {}): string | null {
-  const { read = readFileSync, readDir = readdirSync, write = writeFileSync, now = () => new Date(), out = (line: string) => process.stdout.write(`${line}\n`), mode = PRIVATE } = deps;
-  if (previous === null || previous === next) return null;
-  for (const line of describeChange(previous, next)) out(`  ${target}: ${line}`);
-  const taken = keptBeside(target, readDir);
-  if (taken.some((name) => textIfThere(join(dirname(target), name), read) === previous)) {
-    out(`kept nothing new beside ${target}: a copy of the previous text is already there`);
     return null;
   }
-  const kept = uniqueName(target, stampOf(now()), taken);
-  write(kept, previous, { mode });
-  out(`kept the previous ${target} at ${kept}`);
-  return kept;
 }

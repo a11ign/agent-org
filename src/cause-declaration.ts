@@ -42,30 +42,6 @@ const SOURCE = ".agent-org/project.json";
 const require = createRequire(import.meta.url);
 
 /**
- * Read `.agent-org/project.json`'s `causes` key, PURE: a test drives every refusal with a plain object,
- * `project-vocabulary.ts`'s `parseVocabulary` discipline. ABSENT reads as no plugin -- a project with no
- * fleet, lab or corpus has no causes of its own and loses no other rule, `readResources`'s own reason.
- * @param {unknown} parsed the whole parsed JSON document
- * @returns {string | undefined} the plugin module's path, relative to `.agent-org/`
- */
-export function parseProjectCauseModule(parsed: unknown): string | undefined {
-  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-    throw new ProjectDeclarationRefusal("(file)", "it must be a JSON object", SOURCE);
-  }
-  const holder = (parsed as Record<string, unknown>);
-  if (!Object.hasOwn(holder, "causes")) return undefined;
-  const causes = holder.causes;
-  if (typeof causes !== "object" || causes === null || Array.isArray(causes)) {
-    throw new ProjectDeclarationRefusal("causes", `it must be an object, not ${Array.isArray(causes) ? "an array" : typeof causes}`, SOURCE);
-  }
-  const module = (causes as Record<string, unknown>).module;
-  if (typeof module !== "string" || module === "") {
-    throw new ProjectDeclarationRefusal("causes.module", "it must be a non-empty string", SOURCE);
-  }
-  return module;
-}
-
-/**
  * The project's own cause declarations -- a PLUGIN, because deciding when `fleet-batch-due` fires runs
  * project code (`fleetBatchOrders`, unmoved by this row). Loaded by the path the declaration names, via
  * `require` (not `import`, see this file's own header), so the tool's own code never spells a project's
@@ -100,6 +76,30 @@ export function projectCauseDeclarations(root: string = HOME_CHECKOUT): ReturnTy
     throw new ProjectDeclarationRefusal("causes.module", `${resolved} must export a \`causeDeclarations\` array`, path);
   }
   return imported.causeDeclarations;
+}
+
+/**
+ * Read `.agent-org/project.json`'s `causes` key, PURE: a test drives every refusal with a plain object,
+ * `project-vocabulary.ts`'s `parseVocabulary` discipline. ABSENT reads as no plugin -- a project with no
+ * fleet, lab or corpus has no causes of its own and loses no other rule, `readResources`'s own reason.
+ * @param {unknown} parsed the whole parsed JSON document
+ * @returns {string | undefined} the plugin module's path, relative to `.agent-org/`
+ */
+export function parseProjectCauseModule(parsed: unknown): string | undefined {
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    throw new ProjectDeclarationRefusal("(file)", "it must be a JSON object", SOURCE);
+  }
+  const holder = (parsed as Record<string, unknown>);
+  if (!Object.hasOwn(holder, "causes")) return undefined;
+  const causes = holder.causes;
+  if (typeof causes !== "object" || causes === null || Array.isArray(causes)) {
+    throw new ProjectDeclarationRefusal("causes", `it must be an object, not ${Array.isArray(causes) ? "an array" : typeof causes}`, SOURCE);
+  }
+  const module = (causes as Record<string, unknown>).module;
+  if (typeof module !== "string" || module === "") {
+    throw new ProjectDeclarationRefusal("causes.module", "it must be a non-empty string", SOURCE);
+  }
+  return module;
 }
 
 /**

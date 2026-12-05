@@ -38,7 +38,6 @@ const REPOSITORY = { repo: "a11ign/frequent", release: { kind: "tag" as const },
 const scratch = tmpDirForFile("dora-budget-");
 const releaseRows = (count: number) => Array.from({ length: count }, (_, index) => ({ tag_name: `v${index}`, published_at: new Date(FIRST_RELEASE_AT + index * MS_PER_MINUTE).toISOString(), draft: false }));
 
-// ---------------------------------------------------------------------------------------------------------------------
 // PART ONE: the fixture
 
 afterEach(() => forgetActivation());
@@ -65,7 +64,6 @@ test("the fixture is a repository that releases on every merge: at least 100 tag
   assert.deepEqual(asked, releaseRows(TAGS).map((row) => row.tag_name), "the commit of every tag is asked of the code host, once, in the order the releases are listed");
 });
 
-// ---------------------------------------------------------------------------------------------------------------------
 // PART TWO: the tags are read from the clone
 
 const gitEnv = sandboxGitEnv({ GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null" });
@@ -156,7 +154,6 @@ test("a tag the clone does NOT hold, even after the fetch, is asked of GitHub: t
   assert.deepEqual(placed.slice(0, TAGS).map((release) => release.commit), chain);
 });
 
-// ---------------------------------------------------------------------------------------------------------------------
 // PART THREE (#987): THE DIRECTORY THIS FILE MAKES IS REMOVED, OR THIS FILE FAILS. The merge-queue run 38150393779 left `dora-budget-*` holding 4 of its 5 entries
 // with all ten cases green, which ejected an unrelated pull request. These two are the helper's two halves, kept in the file that leaked.
 

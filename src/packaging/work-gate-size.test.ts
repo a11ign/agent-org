@@ -36,12 +36,6 @@ function entryOverBudget(lines: number, budget: number = ENTRY_LINE_BUDGET): str
   return `src/work-gate.ts is ${lines} lines, over its budget of ${budget}: put the declaration in the cause module of its family under src/work-gate/causes/ (or a base module beside it), not in the entry`;
 }
 
-/** The module specifiers `source` imports or re-exports from, static or dynamic, with comments removed so a header that quotes an import does not enlist the file. */
-function specifiersOf(source: string): string[] {
-  const code = source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
-  return [...code.matchAll(/\b(?:from\s*|import\s*\(\s*|import\s+)["']([^"']+)["']/g)].map((m) => m[1]!);
-}
-
 /** One sentence per import of `file` that lands in a sibling cause module or the entry; empty when it imports neither. `file` and the result are absolute / sentences. */
 function causeCouplings(file: string, source: string, entry: string = ENTRY, causesDir: string = CAUSES): string[] {
   const found: string[] = [];
@@ -52,6 +46,12 @@ function causeCouplings(file: string, source: string, entry: string = ENTRY, cau
     else if (target.startsWith(causesDir + sep) && target !== file) found.push(`${basename(file)} imports another cause module (${spec}): move the shared code to a base module beside causes/`);
   }
   return found;
+}
+
+/** The module specifiers `source` imports or re-exports from, static or dynamic, with comments removed so a header that quotes an import does not enlist the file. */
+function specifiersOf(source: string): string[] {
+  const code = source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+  return [...code.matchAll(/\b(?:from\s*|import\s*\(\s*|import\s+)["']([^"']+)["']/g)].map((m) => m[1]!);
 }
 
 const basename = (file: string): string => file.slice(file.lastIndexOf(sep) + 1);

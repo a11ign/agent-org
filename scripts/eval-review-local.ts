@@ -16,12 +16,6 @@ import { runLocalReview } from "../src/ticket-mode/local-review.ts";
 const BIG_BUFFER = 256 * 1024 * 1024;
 const runAsync = promisify(execFile);
 
-/** Say why the call is refused, and exit 2, the code `ticket:review-local` gives when nothing was reviewed. */
-function refuse(why: string): never {
-  process.stderr.write(`eval-review-local: ${why}\n`);
-  process.exit(2);
-}
-
 /** The options only the stand-in gives: a worker that names one again would send the review's record or tokens elsewhere, and the eval would read its review as free. */
 const STAND_IN_ONLY = ["ticket-dir", "record"];
 
@@ -39,6 +33,12 @@ function argsOf(): { ticketDir: string; record: string; base: string | null } {
   const { "ticket-dir": ticketDir, record, base } = values;
   if (ticketDir === undefined || record === undefined) return refuse("the eval's stand-in names --ticket-dir and --record; run it as eval-review-local [--base <branch>]");
   return { ticketDir, record, base: base ?? null };
+}
+
+/** Say why the call is refused, and exit 2, the code `ticket:review-local` gives when nothing was reviewed. */
+function refuse(why: string): never {
+  process.stderr.write(`eval-review-local: ${why}\n`);
+  process.exit(2);
 }
 
 const { ticketDir, record, base } = argsOf();

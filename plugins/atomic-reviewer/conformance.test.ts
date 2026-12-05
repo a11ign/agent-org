@@ -17,13 +17,16 @@ const REPO = "owner/repo";
 const PR = `https://github.com/${REPO}/pull/7`;
 const HEAD = "h1";
 
-/** A herdr that lists each label in `listed` as an agent, and opens and closes workspaces: the sandbox the suite starts a reviewer in. */
-function herdr(listed: Map<string, string>) {
-  return (args: string[]): string => {
-    if (args.includes("agent") && args.includes("list")) return JSON.stringify({ result: { agents: [...listed].map(([label]) => ({ name: null, workspace_id: `w${label.replace(/\D/g, "")}`, agent_session: { value: `session-${label}` } })) } });
-    if (args.includes("list")) return JSON.stringify({ result: { workspaces: [...listed].map(([label, status]) => ({ label, workspace_id: `w${label.replace(/\D/g, "")}`, agent_status: status })) } });
-    return JSON.stringify({ type: "ok" });
-  };
+/** `deps.reviewing` over the fakes: core's own helpers for what a plugin only calls (seat names, the herdr listing, claims), the fake gate, and the board's collaborators as fakes. */
+function helpersOver({ refusal = null }: { refusal?: string | null } = {}): { reviewing: ReviewerHelpers; listed: Map<string, string> } {
+  const listed = new Map<string, string>();
+  const host = createFakeCodeHost();
+  host.seedPull(REPO, 7, { head: HEAD, settled: true, trust: "inside" });
+  const run = herdr(listed);
+  const real = reviewingHelpers({ session: "tickets", run, runAsync: async (args) => run(args), codeHost: () => host, clones: {}, instance: "work", heads: new Map<string, string>() });
+  const loaded = { current: false };
+  return { listed, reviewing: { loadGate: async () => { loaded.current = true; }, gateRefusal: () => { if (!loaded.current) throw new Error("the gate is not loaded"); return refusal; }, gate: () => fakeGate(listed),
+    board: () => real.board() } };
 }
 
 /** The gate as a fake: a reviewer that is spawned into `listed`, a checkout that is never made, and a door that is never run. */
@@ -55,16 +58,13 @@ function fakeGate(listed: Map<string, string>): ReviewerGate {
   } as unknown as ReviewerGate;
 }
 
-/** `deps.reviewing` over the fakes: core's own helpers for what a plugin only calls (seat names, the herdr listing, claims), the fake gate, and the board's collaborators as fakes. */
-function helpersOver({ refusal = null }: { refusal?: string | null } = {}): { reviewing: ReviewerHelpers; listed: Map<string, string> } {
-  const listed = new Map<string, string>();
-  const host = createFakeCodeHost();
-  host.seedPull(REPO, 7, { head: HEAD, settled: true, trust: "inside" });
-  const run = herdr(listed);
-  const real = reviewingHelpers({ session: "tickets", run, runAsync: async (args) => run(args), codeHost: () => host, clones: {}, instance: "work", heads: new Map<string, string>() });
-  const loaded = { current: false };
-  return { listed, reviewing: { loadGate: async () => { loaded.current = true; }, gateRefusal: () => { if (!loaded.current) throw new Error("the gate is not loaded"); return refusal; }, gate: () => fakeGate(listed),
-    board: () => real.board() } };
+/** A herdr that lists each label in `listed` as an agent, and opens and closes workspaces: the sandbox the suite starts a reviewer in. */
+function herdr(listed: Map<string, string>) {
+  return (args: string[]): string => {
+    if (args.includes("agent") && args.includes("list")) return JSON.stringify({ result: { agents: [...listed].map(([label]) => ({ name: null, workspace_id: `w${label.replace(/\D/g, "")}`, agent_session: { value: `session-${label}` } })) } });
+    if (args.includes("list")) return JSON.stringify({ result: { workspaces: [...listed].map(([label, status]) => ({ label, workspace_id: `w${label.replace(/\D/g, "")}`, agent_status: status })) } });
+    return JSON.stringify({ type: "ok" });
+  };
 }
 
 const depsOver = (reviewing: ReviewerHelpers): PluginDeps => fakePluginDeps({ reviewing });

@@ -34,18 +34,6 @@ const INCIDENT: Incident = { kind: "defect", title: "Thirteen agent-org copies n
 
 type Reply = { status?: number; body?: unknown; throws?: boolean; hangs?: boolean };
 const choice = (value: string, confidence: number) => ({ answers: { class: { type: "choice", choice: value, probabilities: {}, confidence } } });
-function fakeFetch(replies: Reply | Reply[]) {
-  const calls: { url: string; init: any }[] = [];
-  const queue = Array.isArray(replies) ? [...replies] : null;
-  const fn = (async (url: string, init: any) => {
-    calls.push({ url, init });
-    const r = queue === null ? (replies as Reply) : (queue.shift() ?? {});
-    if (r.throws) throw new Error("connection refused");
-    if (r.hangs) return new Promise(() => {});
-    return { ok: (r.status ?? 200) < 400, status: r.status ?? 200, json: async () => r.body };
-  }) as unknown as typeof fetch;
-  return { fn, calls };
-}
 const sent = (call: { init: any }) => JSON.parse(call.init.body);
 
 function rig(opts: { triage?: unknown, switches?: DecisionDeps["switches"], reply?: Reply | Reply[], readKey?: (path: string) => string } = {}) {
@@ -61,6 +49,18 @@ function rig(opts: { triage?: unknown, switches?: DecisionDeps["switches"], repl
   };
   const log = () => (existsSync(logPath) ? readFileSync(logPath, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []);
   return { deps, net, lines, reads, log };
+}
+function fakeFetch(replies: Reply | Reply[]) {
+  const calls: { url: string; init: any }[] = [];
+  const queue = Array.isArray(replies) ? [...replies] : null;
+  const fn = (async (url: string, init: any) => {
+    calls.push({ url, init });
+    const r = queue === null ? (replies as Reply) : (queue.shift() ?? {});
+    if (r.throws) throw new Error("connection refused");
+    if (r.hangs) return new Promise(() => {});
+    return { ok: (r.status ?? 200) < 400, status: r.status ?? 200, json: async () => r.body };
+  }) as unknown as typeof fetch;
+  return { fn, calls };
 }
 
 const KIND_MATCH: Incident = { ...INCIDENT, kind: "main-red" };
@@ -289,22 +289,6 @@ type Listed = { number: number; title?: string; labels?: string[]; state?: strin
 /** The runner the live tool hands the code host's operations. The fake acts on its world and never calls it. */
 const NO_GH = (): string => { throw new Error("the fake code host runs nothing"); };
 
-/**
- * The fake code host in place with `rows` as the rows of its world: closed ones (an `open` one is open) closed at the same time, so the tracker lists them in the order given. A pull request is not a row of the
- * tracker's world, so one is left out: that the code host drops it from the listing is the plugin's (`plugins/github/rows/class-row-reads.test.ts`).
- */
-function tracker(rows: Listed[]): FakeRowsWorld {
-  const host = createFakeCodeHost();
-  substituteCodeHost(host);
-  const { rowsWorld: world } = host;
-  world.repo = "o/r";
-  for (const r of rows.filter((row) => row.pr !== true)) {
-    const open = r.state === "open";
-    world.rows.set(r.number, fakeRow(world, r.number, { title: r.title ?? `row ${r.number}`, labels: r.labels ?? ["defect"], state: open ? "OPEN" : "CLOSED", closedAt: open ? null : "2026-10-09T10:00:00Z" }));
-  }
-  return world;
-}
-
 /** The listings of closed rows the code host was asked for. */
 const listingsRead = (world: FakeRowsWorld): string[] => world.calls.filter((call) => call.startsWith("closedClassRowsOf") || call.startsWith("closedRowsTitledOf"));
 
@@ -322,6 +306,22 @@ function tick(rows: Listed[], opts: { match?: Partial<MatchIo>; asked?: object; 
   });
   const memory = () => (existsSync(statePath) ? JSON.parse(readFileSync(statePath, "utf8")) : {});
   return { world, asks, outcomes, read, memory, logs, statePath };
+}
+
+/**
+ * The fake code host in place with `rows` as the rows of its world: closed ones (an `open` one is open) closed at the same time, so the tracker lists them in the order given. A pull request is not a row of the
+ * tracker's world, so one is left out: that the code host drops it from the listing is the plugin's (`plugins/github/rows/class-row-reads.test.ts`).
+ */
+function tracker(rows: Listed[]): FakeRowsWorld {
+  const host = createFakeCodeHost();
+  substituteCodeHost(host);
+  const { rowsWorld: world } = host;
+  world.repo = "o/r";
+  for (const r of rows.filter((row) => row.pr !== true)) {
+    const open = r.state === "open";
+    world.rows.set(r.number, fakeRow(world, r.number, { title: r.title ?? `row ${r.number}`, labels: r.labels ?? ["defect"], state: open ? "OPEN" : "CLOSED", closedAt: open ? null : "2026-10-09T10:00:00Z" }));
+  }
+  return world;
 }
 
 test("the tick asks about a closed, unlabelled defect row once: it is remembered before anything is asked, and the next tick asks nobody", () => {

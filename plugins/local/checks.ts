@@ -14,13 +14,6 @@ export const ANSWER_MS = 2000;
 const DEFAULT_PORT = 4747;
 const DEFAULT_UI_PORT = 4748;
 
-/** The port of a `terminal` template on this machine's loopback, or null for one served anywhere else. */
-export function loopbackPort(template: unknown): number | null {
-  if (typeof template !== "string") return null;
-  const match = /^http:\/\/(?:127\.0\.0\.1|localhost):(\d+)(?:[/?]|$)/.exec(template.replace(/\{[a-z]+\}/g, "x"));
-  return match ? Number(match[1]) : null;
-}
-
 const portOf = (value: unknown, fallback: number): number => (typeof value === "number" ? value : fallback);
 
 type Service = "instance" | "ui";
@@ -32,16 +25,9 @@ type Service = "instance" | "ui";
  */
 const startRepair = (repairs: PluginRepairs, service: Service): Repair => repairs.agentOrg(["start", service], service === "instance" ? "restart" : "start");
 
-/** The instance's port and the page's both answer on 127.0.0.1: a service that is registered but crashed does not. */
-async function portsCheck(settings: PluginSettings, deps: PluginDeps): Promise<PluginCheck> {
-  const ports: { service: Service; port: number }[] = [{ service: "instance", port: portOf(settings.port, DEFAULT_PORT) }, { service: "ui", port: portOf(settings.uiPort, DEFAULT_UI_PORT) }];
-  const silent: { service: Service; port: number }[] = [];
-  for (const entry of ports) {
-    if (await deps.probe({ host: "127.0.0.1", port: entry.port, tls: false, timeoutMs: ANSWER_MS }) === null) silent.push(entry);
-  }
-  if (silent.length === 0) return ok("local ports", ports.map(({ service, port }) => `${service} answers on 127.0.0.1:${port}`).join(", "));
-  const row = failed("local ports", `nothing answers on 127.0.0.1 for the ${silent.map(({ service, port }) => `${service} (port ${port})`).join(" and the ")}`, `run \`agent-org start ${silent[0].service}\``);
-  return deps.repairs === undefined ? row : { ...row, repair: startRepair(deps.repairs, silent[0].service) };
+/** The rows of the local exposure. */
+export async function localChecks(settings: PluginSettings, deps: PluginDeps): Promise<PluginCheck[]> {
+  return [await portsCheck(settings, deps), terminalCheck(settings)];
 }
 
 /** The terminal address is this machine's loopback (the board links a run to it), unset (nothing to link, which the terminal rows say), or another machine's (that machine's to serve). */
@@ -52,7 +38,21 @@ function terminalCheck(settings: PluginSettings): PluginCheck {
     : ok("local terminal", `the terminal address is on this machine's loopback, port ${loopbackPort(address)}`);
 }
 
-/** The rows of the local exposure. */
-export async function localChecks(settings: PluginSettings, deps: PluginDeps): Promise<PluginCheck[]> {
-  return [await portsCheck(settings, deps), terminalCheck(settings)];
+/** The port of a `terminal` template on this machine's loopback, or null for one served anywhere else. */
+export function loopbackPort(template: unknown): number | null {
+  if (typeof template !== "string") return null;
+  const match = /^http:\/\/(?:127\.0\.0\.1|localhost):(\d+)(?:[/?]|$)/.exec(template.replace(/\{[a-z]+\}/g, "x"));
+  return match ? Number(match[1]) : null;
+}
+
+/** The instance's port and the page's both answer on 127.0.0.1: a service that is registered but crashed does not. */
+async function portsCheck(settings: PluginSettings, deps: PluginDeps): Promise<PluginCheck> {
+  const ports: { service: Service; port: number }[] = [{ service: "instance", port: portOf(settings.port, DEFAULT_PORT) }, { service: "ui", port: portOf(settings.uiPort, DEFAULT_UI_PORT) }];
+  const silent: { service: Service; port: number }[] = [];
+  for (const entry of ports) {
+    if (await deps.probe({ host: "127.0.0.1", port: entry.port, tls: false, timeoutMs: ANSWER_MS }) === null) silent.push(entry);
+  }
+  if (silent.length === 0) return ok("local ports", ports.map(({ service, port }) => `${service} answers on 127.0.0.1:${port}`).join(", "));
+  const row = failed("local ports", `nothing answers on 127.0.0.1 for the ${silent.map(({ service, port }) => `${service} (port ${port})`).join(" and the ")}`, `run \`agent-org start ${silent[0].service}\``);
+  return deps.repairs === undefined ? row : { ...row, repair: startRepair(deps.repairs, silent[0].service) };
 }

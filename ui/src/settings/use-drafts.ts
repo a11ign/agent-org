@@ -7,34 +7,6 @@ import type { Drafts } from "./settings-model.ts";
 /** What a tab remembers of the changes staged for one instance, so moving between Models, Workers and Machine (a page load each) does not lose them. */
 export const draftsKey = (connection: string): string => `ticket-mode.settings-drafts.${connection}`;
 
-function recalled(key: string): Drafts {
-  try {
-    const stored: unknown = JSON.parse(tabStorage()?.getItem(key) ?? "{}");
-    return typeof stored === "object" && stored !== null && !Array.isArray(stored) ? Object.fromEntries(Object.entries(stored).filter((entry): entry is [string, string] => typeof entry[1] === "string")) : {};
-  } catch {
-    return {};
-  }
-}
-
-function store(key: string, drafts: Drafts): void {
-  if (Object.keys(drafts).length === 0) tabStorage()?.removeItem(key);
-  else tabStorage()?.setItem(key, JSON.stringify(drafts));
-}
-
-/** What is typed comes before the answers the tab kept (A11-270): when the storage is full, those are dropped to make room, and a page reads them again. */
-function remembered(key: string, drafts: Drafts): void {
-  try {
-    store(key, drafts);
-  } catch {
-    try {
-      clearCached();
-      store(key, drafts);
-    } catch {
-      // The drafts are still held by the page; only moving to another page forgets them.
-    }
-  }
-}
-
 export type DraftState = Readonly<{
   drafts: Drafts;
   /** Sets what a row's input says. */
@@ -54,4 +26,32 @@ export function useDrafts(connection: string): DraftState {
     type: (id, text) => setDrafts((before) => ({ ...before, [id]: text })),
     discard: (ids) => setDrafts((before) => Object.fromEntries(Object.entries(before).filter(([id]) => !ids.includes(id)))),
   };
+}
+
+/** What is typed comes before the answers the tab kept (A11-270): when the storage is full, those are dropped to make room, and a page reads them again. */
+function remembered(key: string, drafts: Drafts): void {
+  try {
+    store(key, drafts);
+  } catch {
+    try {
+      clearCached();
+      store(key, drafts);
+    } catch {
+      // The drafts are still held by the page; only moving to another page forgets them.
+    }
+  }
+}
+
+function store(key: string, drafts: Drafts): void {
+  if (Object.keys(drafts).length === 0) tabStorage()?.removeItem(key);
+  else tabStorage()?.setItem(key, JSON.stringify(drafts));
+}
+
+function recalled(key: string): Drafts {
+  try {
+    const stored: unknown = JSON.parse(tabStorage()?.getItem(key) ?? "{}");
+    return typeof stored === "object" && stored !== null && !Array.isArray(stored) ? Object.fromEntries(Object.entries(stored).filter((entry): entry is [string, string] => typeof entry[1] === "string")) : {};
+  } catch {
+    return {};
+  }
 }

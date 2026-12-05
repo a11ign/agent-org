@@ -18,6 +18,10 @@ const CLAIM = ["in-progress", "started", "session:worker-5011"];
 
 afterEach(() => forgetActivation());
 
+const row = (w: ReturnType<typeof world>["world"], number: number, state: FakeRow["state"], labels: string[], comments: string[] = []) => {
+  w.rows.set(number, fakeRow(w, number, { state, labels, closedAt: state === "CLOSED" ? "2026-10-12T19:00:00Z" : null,
+    comments: comments.map((body, at) => ({ id: at + 1, body, createdAt: "2026-10-12T19:30:00Z", author: "a11ign-ai-workers" })) }));
+};
 /** The fake code host in place, and its world; `request` records what each closed-claim read was asked. */
 function world() {
   const host = createFakeCodeHost();
@@ -27,10 +31,6 @@ function world() {
   substituteCodeHost(host);
   return { world: host.rowsWorld, asked };
 }
-const row = (w: ReturnType<typeof world>["world"], number: number, state: FakeRow["state"], labels: string[], comments: string[] = []) => {
-  w.rows.set(number, fakeRow(w, number, { state, labels, closedAt: state === "CLOSED" ? "2026-10-12T19:00:00Z" : null,
-    comments: comments.map((body, at) => ({ id: at + 1, body, createdAt: "2026-10-12T19:30:00Z", author: "a11ign-ai-workers" })) }));
-};
 const refusal = (stderr: string) => Object.assign(new Error("Command failed: gh api"), { status: 1, stderr });
 
 test("#1113 (1) a closed claimed row comes back with its labels, its last comments and the pull request that cross-referenced it", () => {

@@ -28,9 +28,22 @@ let nextLedger = 0;
 /** @param {string} iso */
 const at = (iso: string) => Date.parse(iso);
 
-/** @param {number} count @param {Record<string, unknown>} [more] @returns {Record<string, unknown>[]} */
-function rows(count: number, more: Record<string, unknown> = {}): Record<string, unknown>[] {
-  return Array.from({ length: count }, (_, index) => ({ number: index + 1, ...more }));
+/** @param {number} startMs */
+function world(startMs: number) {
+  let now = startMs;
+  const path = join(scratch, `ledger-${nextLedger += 1}.jsonl`);
+  const provider = createFakeProvider();
+  const messenger = createMessenger({ provider, ledger: createLedger({ path, now: () => now }), now: () => now });
+  return {
+    provider,
+    set: (/** @type {number} */ ms: number) => { now = ms; },
+    /** @param {number} ms @param {ReturnType<typeof reader>} [github] */
+    async tick(ms: number, github: ReturnType<typeof reader> = reader({}, ms)) {
+      now = ms;
+      const { events } = await observeSummary({ github: github.github, repo: REPO, now: ms, summary: LONDON });
+      return { events, decisions: await messenger.tick(events) };
+    },
+  };
 }
 
 /**
@@ -58,22 +71,9 @@ function reader(overrides: Partial<Record<"issuesLabelled" | "mergedPullsSince" 
   return { github: /** @type {any} */ (wrapped), calls };
 }
 
-/** @param {number} startMs */
-function world(startMs: number) {
-  let now = startMs;
-  const path = join(scratch, `ledger-${nextLedger += 1}.jsonl`);
-  const provider = createFakeProvider();
-  const messenger = createMessenger({ provider, ledger: createLedger({ path, now: () => now }), now: () => now });
-  return {
-    provider,
-    set: (/** @type {number} */ ms: number) => { now = ms; },
-    /** @param {number} ms @param {ReturnType<typeof reader>} [github] */
-    async tick(ms: number, github: ReturnType<typeof reader> = reader({}, ms)) {
-      now = ms;
-      const { events } = await observeSummary({ github: github.github, repo: REPO, now: ms, summary: LONDON });
-      return { events, decisions: await messenger.tick(events) };
-    },
-  };
+/** @param {number} count @param {Record<string, unknown>} [more] @returns {Record<string, unknown>[]} */
+function rows(count: number, more: Record<string, unknown> = {}): Record<string, unknown>[] {
+  return Array.from({ length: count }, (_, index) => ({ number: index + 1, ...more }));
 }
 
 describe("the clock reads the zone's own rules (done-when 3)", () => {

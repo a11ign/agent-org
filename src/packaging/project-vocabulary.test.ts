@@ -112,29 +112,6 @@ test("POSITIVE CONTROL: a11ign's declaration file on disk carries the vocabulary
 const VOCAB_HIT_PATTERN =
   /["'`](ready|backlog|in-progress|started|was-ready|needs:chairman|out-of-release|blocked)["'`]|["'`](lane|session|answer):|Road to version one|Out of release/g;
 
-/** Every CODE (never comment) hit of the scan pattern in one file's text. */
-function vocabularyHitsIn(text: string): string[] {
-  return [...stripComments(text).matchAll(VOCAB_HIT_PATTERN)].map((m) => m[0]);
-}
-
-/** Walk `dir` for `.mjs` files (never `.test.`), absolute path -> its hits; `exclude`d filenames are skipped whole. */
-function walkForVocabularyHits(dir: string, exclude: Set<string>): Record<string, string[]> {
-  const found: Record<string, string[]> = {};
-  const walk = (at: string): void => {
-    for (const entry of readdirSync(at, { withFileTypes: true })) {
-      const path = join(at, entry.name);
-      if (entry.isDirectory()) {
-        if (entry.name !== "node_modules") walk(path);
-      } else if (/\.(mjs|ts)$/.test(entry.name) && !/\.test\./.test(entry.name) && !exclude.has(entry.name)) {
-        const hits = vocabularyHitsIn(readFileSync(path, "utf8"));
-        if (hits.length > 0) found[path] = hits;
-      }
-    }
-  };
-  walk(dir);
-  return found;
-}
-
 test("POSITIVE CONTROL: the walk finds a planted literal in a fixture file", () => {
   const dir = mkdtempSync(join(tmpdir(), "project-vocabulary-walk-"));
   try {
@@ -292,6 +269,29 @@ function vocabularyEntries(srcDir: string): string[] {
   return Object.entries(found).flatMap(([path, hits]) => [...new Set(hits)].map((hit) => hitName(relative(srcDir, path), hit))).sort();
 }
 
+/** Walk `dir` for `.mjs` files (never `.test.`), absolute path -> its hits; `exclude`d filenames are skipped whole. */
+function walkForVocabularyHits(dir: string, exclude: Set<string>): Record<string, string[]> {
+  const found: Record<string, string[]> = {};
+  const walk = (at: string): void => {
+    for (const entry of readdirSync(at, { withFileTypes: true })) {
+      const path = join(at, entry.name);
+      if (entry.isDirectory()) {
+        if (entry.name !== "node_modules") walk(path);
+      } else if (/\.(mjs|ts)$/.test(entry.name) && !/\.test\./.test(entry.name) && !exclude.has(entry.name)) {
+        const hits = vocabularyHitsIn(readFileSync(path, "utf8"));
+        if (hits.length > 0) found[path] = hits;
+      }
+    }
+  };
+  walk(dir);
+  return found;
+}
+
+/** Every CODE (never comment) hit of the scan pattern in one file's text. */
+function vocabularyHitsIn(text: string): string[] {
+  return [...stripComments(text).matchAll(VOCAB_HIT_PATTERN)].map((m) => m[0]);
+}
+
 test("#2619 ACCEPTANCE, MUTATION TARGET: a walk of the tool's src finds no vocabulary literal in "
   + "CODE outside project-vocabulary.ts that this change ADDED without a declaration above", () => {
   const current = vocabularyEntries(join(TOOL_ROOT, "src"));
@@ -397,6 +397,13 @@ function deleteAt(document: Loose, path: string): void {
   delete keys.reduce((node, key) => node[key], document)[last];
 }
 
+/** @param field the field the refusal must name, and the message must repeat it */
+function assertRefusedFor(parsed: unknown, field: string): void {
+  const refusal = refusalOf(parsed);
+  assert.equal((refusal as any).field, field, refusal.message);
+  assert.ok(refusal.message.includes(`\`${field}\``), `the message must name the field: ${refusal.message}`);
+}
+
 /** Run `parsed` through `parseVocabulary` and return the refusal it must produce. */
 function refusalOf(parsed: unknown): ProjectDeclarationRefusal {
   try {
@@ -406,13 +413,6 @@ function refusalOf(parsed: unknown): ProjectDeclarationRefusal {
     return error as ProjectDeclarationRefusal;
   }
   return assert.fail("the declaration was ACCEPTED where a refusal was required");
-}
-
-/** @param field the field the refusal must name, and the message must repeat it */
-function assertRefusedFor(parsed: unknown, field: string): void {
-  const refusal = refusalOf(parsed);
-  assert.equal((refusal as any).field, field, refusal.message);
-  assert.ok(refusal.message.includes(`\`${field}\``), `the message must name the field: ${refusal.message}`);
 }
 
 test("POSITIVE CONTROL: the unmutated base of every refusal below is ACCEPTED", () => {

@@ -51,16 +51,6 @@ const COMMON = [WHAT, ACT, ONLY_YOU, CHECKED, HOW_LONG, UNBLOCKS];
 const LINES = [...COMMON, NOT_HIS_CLAUDE].join("\n");
 const OPTION_LINES = [...COMMON, RECOMMEND, TRADE_OFF].join("\n");
 
-/** @param {string} body @param {{ lines?: string } & Record<string, unknown>} [more] `lines` replaces the required lines; `""` writes a brief with none */
-function brief(body: string, { lines = /chairman-options/.test(body) ? OPTION_LINES : LINES, ...more }: { lines?: string; } & Record<string, unknown> = {}) {
-  return { body: lines === "" ? body : `${body}\n${lines}`, createdAt: "2026-10-01T18:00:00Z", authorAssociation: "MEMBER", ...more };
-}
-
-/** @param {number} number @param {Record<string, unknown>} [more] a labelled row whose newest brief is complete, unless `comments` says otherwise */
-function row(number: number, more: Record<string, unknown> = {}) {
-  return { number, title: `Row ${number} needs a decision`, url: `https://github.com/${REPO}/issues/${number}`, comments: [brief("**ceo — BRIEF for the chairman: decide.**")], ...more };
-}
-
 describe("the options block (done-when 2)", () => {
   test("a well-formed block is parsed into ids and labels", () => {
     const parsed = parseChairmanOptions("**BRIEF for the chairman.**\n<!-- chairman-options: A=first-publish token; B=publish by hand -->");
@@ -115,6 +105,16 @@ describe("the options block (done-when 2)", () => {
 function observeOne({ number = 7, comments, ...more }: any): { events: Record<string, unknown>[]; options: { id: string; label: string; }[]; problems: string[]; } {
   const { event, options, problem } = requestEvent({ repo: REPO, row: row(number, comments === undefined ? more : { comments, ...more }), now: START });
   return { events: event === null ? [] : [event], options, problems: problem === null ? [] : [problem] };
+}
+
+/** @param {number} number @param {Record<string, unknown>} [more] a labelled row whose newest brief is complete, unless `comments` says otherwise */
+function row(number: number, more: Record<string, unknown> = {}) {
+  return { number, title: `Row ${number} needs a decision`, url: `https://github.com/${REPO}/issues/${number}`, comments: [brief("**ceo — BRIEF for the chairman: decide.**")], ...more };
+}
+
+/** @param {string} body @param {{ lines?: string } & Record<string, unknown>} [more] `lines` replaces the required lines; `""` writes a brief with none */
+function brief(body: string, { lines = /chairman-options/.test(body) ? OPTION_LINES : LINES, ...more }: { lines?: string; } & Record<string, unknown> = {}) {
+  return { body: lines === "" ? body : `${body}\n${lines}`, createdAt: "2026-10-01T18:00:00Z", authorAssociation: "MEMBER", ...more };
 }
 
 describe("what is quoted from the row", () => {
@@ -263,7 +263,7 @@ describe("keys", () => {
   });
 });
 
-// ---- `watch.ts` (done-when 5) ------------------------------------------------------------------------------------------------------
+// ---- `watch.ts` (done-when 5)
 // These live here because the row's Region names two test files and the acceptance command runs exactly those two; `watch.test.ts` would
 // be their natural home.
 

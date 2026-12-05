@@ -69,6 +69,22 @@ const IDLE_PAST_AGE = () => Date.now() + CLOSED_ROW_RELEASE_AGE_MS + 60_000;
 const QUIET_BUT_NOT_LONG = () => Date.now() + ACTIVITY_WINDOW_MS + 60_000;
 
 let counter = 0;
+
+/** A fresh primary checkout with one held tree under `name`: the arrange every case below starts from. */
+function primaryWithHeld(name: string) {
+  const primary = buildPrimary();
+  const tree = heldTree(primary, name);
+  return { primary, tree };
+}
+
+/** A tree a session CLAIMED and delivered nothing from: branched at main's tip, stamped, merged, clean -- HELD by `heldByOwner`. */
+function heldTree(primary: { root: string, tip: string }, name: string, { stamped = true } = {}) {
+  const path = join(primary.root, name);
+  git(primary.root, "worktree", "add", "--quiet", "-b", `agent/${name}`, path, primary.tip);
+  if (stamped) stampWorktree(path, "worker-gone");
+  return path;
+}
+
 /** A primary with `origin/main` at its one commit; the `.gitignore` is the real one's, so a stamp does not make a tree read dirty. */
 function buildPrimary() {
   counter += 1;
@@ -83,21 +99,6 @@ function buildPrimary() {
   const tip = git(root, "rev-parse", "HEAD").trim();
   git(root, "update-ref", "refs/remotes/origin/main", tip);
   return { root, tip };
-}
-
-/** A tree a session CLAIMED and delivered nothing from: branched at main's tip, stamped, merged, clean -- HELD by `heldByOwner`. */
-function heldTree(primary: { root: string, tip: string }, name: string, { stamped = true } = {}) {
-  const path = join(primary.root, name);
-  git(primary.root, "worktree", "add", "--quiet", "-b", `agent/${name}`, path, primary.tip);
-  if (stamped) stampWorktree(path, "worker-gone");
-  return path;
-}
-
-/** A fresh primary checkout with one held tree under `name`: the arrange every case below starts from. */
-function primaryWithHeld(name: string) {
-  const primary = buildPrimary();
-  const tree = heldTree(primary, name);
-  return { primary, tree };
 }
 
 test("#3850: a HELD tree whose row is closed, clean, nothing unpushed and idle past the age is REMOVED", () => {

@@ -22,17 +22,6 @@ const TOOL_DIR = "packages/agent-org";
 
 const PROJECT_DECLARATION = ".agent-org/project.json";
 
-/**
- * The project's files a copied tool reads at import: its declaration, and the plugin that declaration names (imported DYNAMICALLY, so
- * `localImports` cannot see it). The plugin is READ from the declaration rather than listed by name, so the project renaming it
- * (`causes.ts` to `causes.ts`, a11ign/a11ign#4393) cannot break a test here before this list moves.
- */
-function projectFiles(): string[] {
-  const declaration = JSON.parse(readFileSync(join(HOME_CHECKOUT, PROJECT_DECLARATION), "utf8")) as { causes?: { module?: string } };
-  const plugin = declaration.causes?.module;
-  return plugin === undefined ? [PROJECT_DECLARATION] : [PROJECT_DECLARATION, join(".agent-org", plugin)];
-}
-
 export const toolFile = (relativePath: string): string => join(TOOL_ROOT, relativePath);
 
 /** Every file `entry` imports, itself included, plus `also` (files reached by a string the static walk cannot read). */
@@ -45,22 +34,6 @@ export function importClosure(entry: string, also: string[] = []): Set<string> {
   };
   for (const file of [entry, ...also]) visit(file);
   return files;
-}
-
-/**
- * The tool's one declared dependency (`@a11ign/toolchain`, a11ign/agent-org#522), linked where a bare specifier in a copy under `root` finds it.
- * It is ALL a copy gets: the closure copied above follows relative imports only, so a copy is still a tree with no other `node_modules`.
- */
-export function linkToolchain(root: string): void {
-  const link = join(root, "node_modules/@a11ign/toolchain");
-  if (existsSync(link)) return;
-  mkdirSync(dirname(link), { recursive: true });
-  symlinkSync(installedToolchain(), link);
-}
-
-/** The directory of the `@a11ign/toolchain` this checkout resolves: the one a staged tree or an offline install is given, so no test reaches a registry. */
-export function installedToolchain(): string {
-  return realpathSync(join(dirname(createRequire(import.meta.url).resolve("@a11ign/toolchain/lib/git-env")), "..", ".."));
 }
 
 /** The directory of the `playwright-core` this checkout resolves: an offline install of the tool is given it, as it is given the toolchain (ticket A11-151). */
@@ -81,22 +54,8 @@ export function installedSmolToml(): string {
   return realpathSync(folder);
 }
 
-function copyInto(target: string, source: string): void {
-  mkdirSync(dirname(target), { recursive: true });
-  copyFileSync(source, target);
-}
-
 /** The file that loads the code host's `rows` (A11-160): a program whose closure holds it reads the GitHub plugin from disk when it runs, so the copy must hold the plugin. */
 const LOADS_CODE_HOST_ROWS = join("src", "plugins", "rows.ts");
-
-/** Every non-test file under `directory`, as paths from `TOOL_ROOT`. */
-function pluginFilesUnder(directory: string): string[] {
-  return readdirSync(join(TOOL_ROOT, directory), { withFileTypes: true }).flatMap((entry) => {
-    const path = join(directory, entry.name);
-    if (entry.isDirectory()) return pluginFilesUnder(path);
-    return entry.name.endsWith(".test.ts") ? [] : [path];
-  });
-}
 
 /**
  * Copies `files` (absolute paths in this checkout) and the project's declaration under `copyRoot`.
@@ -120,4 +79,45 @@ export function copyToolAndProject(entry: string, files: Iterable<string>, copyR
   // the premise of its test; one that does gets the one dependency and nothing else.
   if (copied.some((file) => /\b(?:from|import)\s*\(?\s*["']@a11ign\/toolchain\//.test(readFileSync(file, "utf8")))) linkToolchain(copyRoot);
   return { entry: join(copyRoot, TOOL_DIR, relative(TOOL_ROOT, entry)), env: { [HOST_ENV]: hostPath } };
+}
+
+/** Every non-test file under `directory`, as paths from `TOOL_ROOT`. */
+function pluginFilesUnder(directory: string): string[] {
+  return readdirSync(join(TOOL_ROOT, directory), { withFileTypes: true }).flatMap((entry) => {
+    const path = join(directory, entry.name);
+    if (entry.isDirectory()) return pluginFilesUnder(path);
+    return entry.name.endsWith(".test.ts") ? [] : [path];
+  });
+}
+
+function copyInto(target: string, source: string): void {
+  mkdirSync(dirname(target), { recursive: true });
+  copyFileSync(source, target);
+}
+
+/**
+ * The tool's one declared dependency (`@a11ign/toolchain`, a11ign/agent-org#522), linked where a bare specifier in a copy under `root` finds it.
+ * It is ALL a copy gets: the closure copied above follows relative imports only, so a copy is still a tree with no other `node_modules`.
+ */
+export function linkToolchain(root: string): void {
+  const link = join(root, "node_modules/@a11ign/toolchain");
+  if (existsSync(link)) return;
+  mkdirSync(dirname(link), { recursive: true });
+  symlinkSync(installedToolchain(), link);
+}
+
+/** The directory of the `@a11ign/toolchain` this checkout resolves: the one a staged tree or an offline install is given, so no test reaches a registry. */
+export function installedToolchain(): string {
+  return realpathSync(join(dirname(createRequire(import.meta.url).resolve("@a11ign/toolchain/lib/git-env")), "..", ".."));
+}
+
+/**
+ * The project's files a copied tool reads at import: its declaration, and the plugin that declaration names (imported DYNAMICALLY, so
+ * `localImports` cannot see it). The plugin is READ from the declaration rather than listed by name, so the project renaming it
+ * (`causes.ts` to `causes.ts`, a11ign/a11ign#4393) cannot break a test here before this list moves.
+ */
+function projectFiles(): string[] {
+  const declaration = JSON.parse(readFileSync(join(HOME_CHECKOUT, PROJECT_DECLARATION), "utf8")) as { causes?: { module?: string } };
+  const plugin = declaration.causes?.module;
+  return plugin === undefined ? [PROJECT_DECLARATION] : [PROJECT_DECLARATION, join(".agent-org", plugin)];
 }

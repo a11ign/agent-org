@@ -70,17 +70,6 @@ export function createCallLedger(now: () => number = Date.now): CallLedger {
 /** This thread's ledger, which the seams count into and `/api/health` reads. */
 export const callOutcomes: CallLedger = createCallLedger();
 
-/** The service a request's address names: GitHub's API, or null. The tracker's calls are counted by the fetch the loader gives it, not by address. PURE. */
-export function serviceOfUrl(input: string | URL | Request): CallService | null {
-  let host: string;
-  try {
-    host = new URL(typeof input === "string" || input instanceof URL ? input : input.url).hostname;
-  } catch {
-    return null;
-  }
-  return host === "api.github.com" ? "github" : null;
-}
-
 /** Whether an HTTP status is the service failing the call: too many requests, or its own error. PURE. */
 export const statusFailed = (status: number): boolean => status === 429 || status >= 500;
 
@@ -101,6 +90,17 @@ export function countedFetch<F extends typeof fetch>(fetchImpl: F, ledger: CallL
       throw err;
     }
   }) as F;
+}
+
+/** The service a request's address names: GitHub's API, or null. The tracker's calls are counted by the fetch the loader gives it, not by address. PURE. */
+export function serviceOfUrl(input: string | URL | Request): CallService | null {
+  let host: string;
+  try {
+    host = new URL(typeof input === "string" || input instanceof URL ? input : input.url).hostname;
+  } catch {
+    return null;
+  }
+  return host === "api.github.com" ? "github" : null;
 }
 
 /** Every service's calls as one figure: the calls and the failures summed, and the failures per 100 worked out again from the sums (A11-436, the one failure figure `/api/health` serves). PURE. */

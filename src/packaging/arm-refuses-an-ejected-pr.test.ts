@@ -34,19 +34,6 @@ afterEach(() => forgetActivation());
 type Case = { ejectedAt?: string | null; queued?: boolean; unread?: boolean; refuse?: Error };
 const EJECTED_3460: Case = { ejectedAt: LAST_REMOVAL };
 
-/** The fake code host with pull request #3460 (an org-less author, the row it closes unblocked) in the state `c` says. */
-function world3460(c: Case) {
-  const host = createFakeCodeHost();
-  const { rowsWorld: world } = host;
-  world.repo = REPO;
-  world.rows.set(1, fakeRow(world, 1));
-  const pull = fakePull(world, 3460, { body: "Closes #1", author: "worker-1", ejectedAt: c.ejectedAt ?? null, ejectionUnread: c.unread });
-  if (c.queued === true) world.queue.entries = [{ state: "QUEUED", enqueuedAt: LAST_REMOVAL, position: 1, headSha: null, pull: 3460, pullId: "PR_3460" }];
-  if (c.refuse !== undefined) world.failures.set("readQueueEjection", c.refuse);
-  substituteCodeHost(host);
-  return { world, pull };
-}
-
 // --- the shared decision ---
 
 test("#3487 (1): #3460's ejection reads EJECTED, and the reason carries the ejection time and the remedy", () => {
@@ -92,6 +79,19 @@ function driveArm(c: Case) {
   const code = runArmPr({ argv: ["--pr=3460", `--repo=${REPO}`], env: {}, sleep: () => "ok" as const,
     log: (l: string) => said.push(l), error: (l: string) => said.push(l), lanes: { lanes: [] } });
   return { code, said: said.join("\n"), merged: pull.armed };
+}
+
+/** The fake code host with pull request #3460 (an org-less author, the row it closes unblocked) in the state `c` says. */
+function world3460(c: Case) {
+  const host = createFakeCodeHost();
+  const { rowsWorld: world } = host;
+  world.repo = REPO;
+  world.rows.set(1, fakeRow(world, 1));
+  const pull = fakePull(world, 3460, { body: "Closes #1", author: "worker-1", ejectedAt: c.ejectedAt ?? null, ejectionUnread: c.unread });
+  if (c.queued === true) world.queue.entries = [{ state: "QUEUED", enqueuedAt: LAST_REMOVAL, position: 1, headSha: null, pull: 3460, pullId: "PR_3460" }];
+  if (c.refuse !== undefined) world.failures.set("readQueueEjection", c.refuse);
+  substituteCodeHost(host);
+  return { world, pull };
 }
 
 test("#3487 (1) arm-pr: #3460's ejection is NOT armed -- no arm, exit DONE, the line carries the ejection time", () => {

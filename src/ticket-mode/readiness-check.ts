@@ -75,16 +75,6 @@ export function pickSet(records: readonly OutcomeRecord[], max: number = MAX_SET
 /** The mean of `values`, or null for none. PURE. */
 const mean = (values: readonly number[]): number | null => (values.length === 0 ? null : values.reduce((total, value) => total + value, 0) / values.length);
 
-/** One side's means. PURE. */
-function meansOf(tickets: readonly CheckedTicket[]): GroupMeans {
-  return {
-    tickets: tickets.length,
-    roundsPerRun: mean(tickets.map(({ rounds, runs }) => rounds / runs)),
-    replans: mean(tickets.map(({ replans }) => replans)),
-    needsYou: mean(tickets.map(({ needsYou }) => needsYou)),
-  };
-}
-
 /** Whether the low side's mean on `measure` is at least {@link LINK_RATIO} times the rest's, and above 0. PURE. */
 const showsLink = (low: GroupMeans, rest: GroupMeans, measure: Measure): boolean => {
   const [lowMean, restMean] = [low[measure], rest[measure]];
@@ -114,6 +104,16 @@ export function linkOf(checked: readonly CheckedTicket[]): LinkScore {
   return { checked: checked.length, scored: scored.length, low, rest, linked, against, meetsBar: meetsBar(low, rest, linked, against) };
 }
 
+/** One side's means. PURE. */
+function meansOf(tickets: readonly CheckedTicket[]): GroupMeans {
+  return {
+    tickets: tickets.length,
+    roundsPerRun: mean(tickets.map(({ rounds, runs }) => rounds / runs)),
+    replans: mean(tickets.map(({ replans }) => replans)),
+    needsYou: mean(tickets.map(({ needsYou }) => needsYou)),
+  };
+}
+
 /** What each measure is called in the verdict. */
 const MEASURE_NAMES: Readonly<Record<Measure, string>> = { roundsPerRun: "rounds per run", replans: "re-plans", needsYou: "Needs-you rounds" };
 
@@ -122,6 +122,14 @@ const shown = (value: number | null): string => (value === null ? "none" : Strin
 
 /** Both sides' means on every measure, in one clause. PURE. */
 const meansText = ({ low, rest }: LinkScore): string => MEASURES.map((measure) => `${MEASURE_NAMES[measure]} ${shown(low[measure])} against ${shown(rest[measure])}`).join(", ");
+
+/** The score in one line, for the pull request and the docs: the sample, both sides' means, and why the key is on or stays off. PURE. */
+export function verdictOf(score: LinkScore): string {
+  const sample = `${score.scored} scored of ${score.checked} past tickets: ${score.low.tickets} under ${LOW_READINESS}, ${score.rest.tickets} at ${LOW_READINESS} or more.`;
+  const means = score.low.tickets > 0 && score.rest.tickets > 0 ? ` Low against the rest, per ticket: ${meansText(score)}.` : "";
+  if (score.meetsBar) return `${sample}${means} A clear link on ${score.linked.map((measure) => MEASURE_NAMES[measure]).join(" and ")}, so the key is on by default.`;
+  return `${sample}${means} No clear link, so the key stays off: ${missesOf(score).join("; ")}.`;
+}
 
 /** Why a score misses the bar, each reason a clause. PURE. */
 function missesOf(score: LinkScore): string[] {
@@ -132,14 +140,6 @@ function missesOf(score: LinkScore): string[] {
     ...(linked.length === 0 ? [`no measure is ${LINK_RATIO} times as high for the low tickets`] : []),
     ...(against.length > 0 ? [`the low tickets did better on ${against.map((measure) => MEASURE_NAMES[measure]).join(" and ")}`] : []),
   ];
-}
-
-/** The score in one line, for the pull request and the docs: the sample, both sides' means, and why the key is on or stays off. PURE. */
-export function verdictOf(score: LinkScore): string {
-  const sample = `${score.scored} scored of ${score.checked} past tickets: ${score.low.tickets} under ${LOW_READINESS}, ${score.rest.tickets} at ${LOW_READINESS} or more.`;
-  const means = score.low.tickets > 0 && score.rest.tickets > 0 ? ` Low against the rest, per ticket: ${meansText(score)}.` : "";
-  if (score.meetsBar) return `${sample}${means} A clear link on ${score.linked.map((measure) => MEASURE_NAMES[measure]).join(" and ")}, so the key is on by default.`;
-  return `${sample}${means} No clear link, so the key stays off: ${missesOf(score).join("; ")}.`;
 }
 
 /**

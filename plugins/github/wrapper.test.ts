@@ -79,7 +79,7 @@ test("the identity block is the roles line and the app_declared() body, and it m
   assert.equal(wrapper.identityStale(inputsOf([]), textFor([], { ...PLACE, tool: "/opt/older-tool" })), false, "but a host with no App runs none of them, so a moved tool is nothing to mend");
 });
 
-// ---- the writing rules, each with its control -------------------------------------------------------------------------------------------
+// ---- the writing rules, each with its control
 
 /** A write of `text` the wrapper is asked about, outside a test run's rules unless `under` says so. */
 const refusal = (inputs: WrapperInputs, text: string, extra: { installed?: string | null; allowNoApps?: boolean; under?: boolean; realBin?: string; target?: string } = {}) =>
@@ -123,7 +123,7 @@ test("a text with no role table at all is refused: it is no rendering of this te
   assert.equal(refusal(inputsOf([]), "#!/bin/sh\nexec /usr/bin/gh \"$@\"\n"), "the rendered text has no App role table to check");
 });
 
-// ---- the installed copy -----------------------------------------------------------------------------------------------------------
+// ---- the installed copy
 
 test("A11-84: the detector says what is wrong with the installed wrapper, and nothing when it is the one the inputs declare", () => {
   const wrapper = wrapperWith();
@@ -139,7 +139,7 @@ test("A11-84: the detector says what is wrong with the installed wrapper, and no
   assert.equal(wrapperWith(NO_PROGRAM, () => { throw new Error("ENOENT"); }).divergence(inputs, { target, installed: expected }), "the repository's gh wrapper could not be read, so this host cannot be compared to it");
 });
 
-// ---- the mint probe ---------------------------------------------------------------------------------------------------------------
+// ---- the mint probe
 
 test("A11-84: the mint probe runs the minter the wrapper names with the declared App and a token directory of its own, and names the first line the minter printed", () => {
   const calls: { file: string; args: readonly string[]; env: Readonly<Record<string, string>> | undefined }[] = [];
@@ -158,7 +158,7 @@ test("A11-84: the mint probe runs the minter the wrapper names with the declared
   assert.equal(calls.at(-1)?.file, "sh", "the interpreter is the one the wrapper's own `A11Y_APP_NODE` names");
 });
 
-// ---- the plugin's settings as the inputs ------------------------------------------------------------------------------------------
+// ---- the plugin's settings as the inputs
 
 test("the settings are read into inputs leniently: the host file's reader has refused what is malformed, so an entry that is no App is the person's account", () => {
   const settings = { gh: { workers: "/w", leads: "/l" }, identity: { workers: { mode: "github-apps", appId: 99, keyPath: "/k.pem", installationId: 5, slug: "s" }, reviewer: { mode: "github-apps", appId: "1" }, managers: "nonsense", extra: { mode: "github-apps", appId: "1", keyPath: "/k" } } };

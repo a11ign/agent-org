@@ -30,6 +30,14 @@ let nextLedger = 0;
 
 type Wire = { url: string; body: Record<string, any> };
 
+function telegram({ announcementsChatId }: { announcementsChatId?: number } = {}) {
+  const wire = fakeTelegram();
+  const real = createTelegramProvider({ token: createSecret(TOKEN), chatId: ASK_CHAT, announcementsChatId, fetch: wire.fetch, sleep: async () => {}, log: () => {} });
+  // These tests pin where each message goes, so they run the lifecycle without the asks' record (a11ign/a11ign#4745): the pinned list is a message of its own.
+  const provider = { ...real, capabilities: { ...real.capabilities, edit: false, pin: false } };
+  return { provider, requests: wire.requests };
+}
+
 /** A fetch that records each request and answers every one with a fresh message id. */
 function fakeTelegram() {
   const requests: Wire[] = [];
@@ -39,14 +47,6 @@ function fakeTelegram() {
     return { ok: true, status: 200, json: async () => ({ ok: true, result: { message_id: nextMessageId += 1 } }), headers: { get: () => null } };
   }) as unknown as typeof fetch;
   return { fetch: fetchImpl, requests };
-}
-
-function telegram({ announcementsChatId }: { announcementsChatId?: number } = {}) {
-  const wire = fakeTelegram();
-  const real = createTelegramProvider({ token: createSecret(TOKEN), chatId: ASK_CHAT, announcementsChatId, fetch: wire.fetch, sleep: async () => {}, log: () => {} });
-  // These tests pin where each message goes, so they run the lifecycle without the asks' record (a11ign/a11ign#4745): the pinned list is a message of its own.
-  const provider = { ...real, capabilities: { ...real.capabilities, edit: false, pin: false } };
-  return { provider, requests: wire.requests };
 }
 
 /** A messenger over `provider`, with the clock fixed at START so a kind's hold-down is the only thing that can delay a send. */

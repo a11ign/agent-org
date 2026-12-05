@@ -13,24 +13,6 @@ type Question = { kind: "pickMany" | "confirm" | "text"; message: string; choice
 /** What a scripted answer is given: the question, and the values it offers. */
 type Answer = (question: Question) => readonly string[] | boolean | string;
 
-/** Prompts that answer from a script, one answer for each question in order, and record what was asked. */
-function scripted(answers: Answer[]) {
-  const asked: Question[] = [];
-  const next = (question: Question): readonly string[] | boolean | string => {
-    asked.push(question);
-    const answer = answers.shift();
-    if (answer === undefined) throw new Error(`unexpected question: ${question.message}`);
-    return answer(question);
-  };
-  const blank = { choices: [], ticked: [], filter: false, required: false };
-  const prompts: Prompts = {
-    pickMany: async (q) => next({ kind: "pickMany", ...q, initial: false }) as never,
-    confirm: async (q) => next({ kind: "confirm", ...blank, message: q.message, initial: q.initial }) as boolean,
-    text: async (q) => next({ kind: "text", ...blank, message: q.message, initial: q.initial }) as string,
-  };
-  return { prompts, asked };
-}
-
 /** Keeps every choice that was offered ticked, as a person who presses enter does. */
 const accept: Answer = (question) => question.ticked;
 /** Presses enter on a line that starts filled in. */
@@ -39,13 +21,6 @@ const yes: Answer = () => true;
 const no: Answer = () => false;
 const pick = (...values: string[]): Answer => () => values;
 const line = (text: string): Answer => () => text;
-
-/** Makes a main checkout at `path` whose `origin` is `url`. */
-function checkout(path: string, url: string, extraRemotes: Record<string, string> = {}): void {
-  mkdirSync(join(path, ".git"), { recursive: true });
-  const remotes = Object.entries({ origin: url, ...extraRemotes }).map(([name, remote]) => `[remote "${name}"]\n\turl = ${remote}\n\tfetch = +refs/heads/*:refs/remotes/${name}/*\n`).join("");
-  writeFileSync(join(path, ".git", "config"), `[core]\n\tbare = false\n${remotes}[branch "main"]\n\tremote = origin\n`);
-}
 
 /** A folder like `~/repos` on a laptop: three checkouts of the code host's repositories, and four things the scan must leave out. */
 function repos(): { cwd: string; home: string } {
@@ -63,21 +38,18 @@ function repos(): { cwd: string; home: string } {
   return { cwd, home };
 }
 
+/** Makes a main checkout at `path` whose `origin` is `url`. */
+function checkout(path: string, url: string, extraRemotes: Record<string, string> = {}): void {
+  mkdirSync(join(path, ".git"), { recursive: true });
+  const remotes = Object.entries({ origin: url, ...extraRemotes }).map(([name, remote]) => `[remote "${name}"]\n\turl = ${remote}\n\tfetch = +refs/heads/*:refs/remotes/${name}/*\n`).join("");
+  writeFileSync(join(path, ".git", "config"), `[core]\n\tbare = false\n${remotes}[branch "main"]\n\tremote = origin\n`);
+}
+
 /** A folder that holds a checkout for each entry (a path inside it, or "." for the folder itself, and the remote), and a home folder beside it. */
 function folderOf(remotes: Record<string, string>): { cwd: string; home: string } {
   const cwd = tmpDir("onboard-repos-folder-");
   for (const [path, url] of Object.entries(remotes)) checkout(join(cwd, path), url);
   return { cwd, home: tmpDir("onboard-repos-home-") };
-}
-
-/** `readdirSync`, with a folder that is not there holding nothing; any other failure throws, as the production seam does. */
-function listDirectory(path: string): string[] {
-  try {
-    return readdirSync(path);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
-    throw error;
-  }
 }
 
 function pickerOver(cwd: string, home: string, answers: Answer[], verbose = false) {
@@ -91,6 +63,34 @@ function pickerOver(cwd: string, home: string, answers: Answer[], verbose = fals
     listDir: (path) => listDirectory(path),
   };
   return { host, deps, asked, printed };
+}
+
+/** `readdirSync`, with a folder that is not there holding nothing; any other failure throws, as the production seam does. */
+function listDirectory(path: string): string[] {
+  try {
+    return readdirSync(path);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+    throw error;
+  }
+}
+
+/** Prompts that answer from a script, one answer for each question in order, and record what was asked. */
+function scripted(answers: Answer[]) {
+  const asked: Question[] = [];
+  const next = (question: Question): readonly string[] | boolean | string => {
+    asked.push(question);
+    const answer = answers.shift();
+    if (answer === undefined) throw new Error(`unexpected question: ${question.message}`);
+    return answer(question);
+  };
+  const blank = { choices: [], ticked: [], filter: false, required: false };
+  const prompts: Prompts = {
+    pickMany: async (q) => next({ kind: "pickMany", ...q, initial: false }) as never,
+    confirm: async (q) => next({ kind: "confirm", ...blank, message: q.message, initial: q.initial }) as boolean,
+    text: async (q) => next({ kind: "text", ...blank, message: q.message, initial: q.initial }) as string,
+  };
+  return { prompts, asked };
 }
 
 const labels = (question: Question) => question.choices.map(({ label }) => label);

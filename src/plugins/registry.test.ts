@@ -10,6 +10,9 @@ import { blockSettings, buildCatalog, defaultCatalog, isTrackerConnector, ownsCo
 
 const ROOT = "/checkout";
 
+const manifest = (over: Record<string, unknown> = {}) => ({ name: "@agent-org/plugin-example", private: true, agentOrg: { concern: "tracker", contract: "1.0", description: "An example tracker.", entry: "index.ts", ...over } });
+const catalogOf = (packages: Record<string, unknown>, files?: readonly string[]) => buildCatalog({ root: ROOT, files: checkout(packages, files) });
+
 /** An in-memory checkout: `packages` maps a plugin's directory to its package.json (an object, or text for one that is not JSON); `files` lists the other files in it. */
 function checkout(packages: Readonly<Record<string, unknown>>, files: readonly string[] = ["index.ts"]): PackageFiles {
   const texts = new Map(Object.entries(packages).map(([name, manifest]) => [`${ROOT}/plugins/${name}/package.json`, typeof manifest === "string" ? manifest : JSON.stringify(manifest)]));
@@ -19,9 +22,6 @@ function checkout(packages: Readonly<Record<string, unknown>>, files: readonly s
     isFile: (path) => files.some((file) => Object.keys(packages).some((name) => path === `${ROOT}/plugins/${name}/${file}`)),
   };
 }
-
-const manifest = (over: Record<string, unknown> = {}) => ({ name: "@agent-org/plugin-example", private: true, agentOrg: { concern: "tracker", contract: "1.0", description: "An example tracker.", entry: "index.ts", ...over } });
-const catalogOf = (packages: Record<string, unknown>, files?: readonly string[]) => buildCatalog({ root: ROOT, files: checkout(packages, files) });
 const refusalOf = (catalog: ReturnType<typeof buildCatalog>, plugin: string) => catalog.refusals.find((refusal) => refusal.plugin === plugin)?.why;
 
 test("with no bundled plugin the catalog is the fakes alone, each tagged with where its code lives", () => {

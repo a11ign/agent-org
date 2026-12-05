@@ -52,167 +52,8 @@ const gitIn = (repoRoot: string): (args: string[]) => string => (args) =>
   execFileSync("git", args,
     { cwd: repoRoot, encoding: "utf8", env: sandboxGitEnv(), stdio: ["ignore", "pipe", "pipe"] });
 
-/**
- * Where the rule modules live, repo-relative with a trailing slash: the `row-claim/` directory BESIDE `entry`.
- *
- * DERIVED FROM THE ENTRY'S OWN PATH, never typed (#3041). This was the literal `packages/agent-org/src/row-claim/`, the monorepo's layout, and in the
- * standalone `agent-org` checkout (`src/row-claim/`) it named a directory that does not exist: the guard then asked git about a pathspec that
- * matches nothing and read "0 commits behind" off it, which is the other way to be wrong and the quieter one.
- * @param entry absolute path to `row-claim.ts`
- */
-export function ruleDirOf(entry: string, repoRoot: string): string {
-  return `${relative(repoRoot, join(dirname(entry), "row-claim")).split(sep).join("/")}/`;
-}
-
-/**
- * The work tree this module lives in, by asking git from the module's own directory -- NOT by counting directories up, which is a statement
- * about ONE layout (#3041: four up from `packages/agent-org/src/row-claim/` is the product root; from `src/row-claim/` it is the parent of the
- * checkout, `/home/agent`). `null` when the module is not inside a git work tree.
- */
-export function workTreeOf(dir: string): string | null {
-  try {
-    return gitIn(dir)(["rev-parse", "--show-toplevel"]).trim() || null;
-  } catch (error) {
-    void error; // not a work tree: the caller says so by name
-    return null;
-  }
-}
-
-/**
- * The files this tool's VERDICT is computed from, repo-relative and sorted.
- *
- * Derived from `entry`'s own local-import closure and narrowed to the `row-claim/` directory beside it plus the entry
- * itself. Narrowed rather than taken whole because the closure reaches `merge-guard.ts`,
- * `board-snapshot.ts` and more -- real dependencies of the TOOL whose movement says nothing about whether
- * the RULE changed, and folding them in would turn this into the blanket refusal the row rules out.
- * @param entry absolute path to `row-claim.ts`
- *
- * @param [deps] `imports` is injectable so a test can drive the
- *   case this function cannot survive on its own -- see `rulePathspec`.
- */
-export function ruleFiles(entry: string, repoRoot: string, deps?: { imports?: (file: string) => string[]; }): string[] {
-  const imports = deps?.imports ?? localImports;
-  const seen = new Set<string>();
-  const visit = (file: string) => {
-    if (seen.has(file)) return;
-    seen.add(file);
-    for (const next of imports(file)) visit(next);
-  };
-  visit(entry);
-  return [...seen]
-    .map((file) => relative(repoRoot, file))
-    .filter((rel) => rel.startsWith(ruleDirOf(entry, repoRoot)) || rel === relative(repoRoot, entry))
-    .sort();
-}
-
-/**
- * WHAT THE COMPARISON ACTUALLY RUNS OVER: the derived closure, UNIONED with the rule directory itself.
- *
- * The union is not belt-and-braces, it is the whole point, and it was earned. **The derivation reads THIS
- * checkout's copy of the closure walker, and a stale checkout's walker is stale too** -- so the one tree
- * this guard exists for is the one tree whose file list cannot be trusted. Measured 2026-09-12 in a
- * throwaway worktree at `6dee44a4`, a main from before #1019 landed:
- *
- *     localImports("packages/agent-org/src/row-claim.ts")  ->  0     (the pre-#1019 `stripComments` defect)
- *     ruleFiles(...)                         ->  ["packages/agent-org/src/row-claim.ts"]
- *
- * Five rule modules missing, and the error runs toward NOT refusing: had only `own-pr-health-rule.ts`
- * moved, that checkout would have answered "up to date" with a retired rule in its hands -- this row's own
- * defect, inside this row's own fix.
- *
- * The rule directory is derived from the entry's PATH and not from the tree's contents, so it cannot go stale with the tree, and `git` resolves a trailing-slash
- * pathspec as a directory prefix -- covering every rule module including ones the walker never saw. The
- * derivation is kept beside it because the prefix has the opposite gap: a rule module that lands OUTSIDE
- * this directory tomorrow is invisible to the prefix and obvious to the closure. Neither alone holds it.
- */
-export function rulePathspec(entry: string, repoRoot: string, deps?: { imports?: (file: string) => string[]; }): string[] {
-  return [...new Set([...ruleFiles(entry, repoRoot, deps), ruleDirOf(entry, repoRoot)])].sort();
-}
-
-/**
- * How many commits `against` has that this checkout does not, TOUCHING THE FILES GIVEN -- or `null` when the comparison cannot be made at all. `against` is the
- * newest release tag when one is held (see `releaseRefOf`) and `origin/main` only when none is, where the answer is logged and never a refusal.
- *
- * `null` is CANNOT_ASK and is deliberately NOT folded into zero: a checkout with no `origin/main` ref (a
- * fresh clone mid-fetch, a detached tree) cannot say whether its rule is current, and "could not ask" and
- * "up to date" are the two answers this repository has most often seen conflated.
- */
-export function commitsBehindOn({ repoRoot, files, run, against = MAIN_REF }: { repoRoot: string; files: string[]; run?: (args: string[]) => string; against?: string; }): number | null {
-  const git = run ?? gitIn(repoRoot);
-  try {
-    const count = Number(git(["rev-list", "--count", `HEAD..${against}`, "--", ...files]).trim());
-    // A NUMBER THIS DID NOT PARSE IS NOT A ZERO. `Number("")` is 0 and `Number("fatal: …")` is NaN, and a
-    // guard that reads either as "up to date" is the defect it exists to prevent, one layer in.
-    return Number.isInteger(count) ? count : null;
-  } catch (error) {
-    void error; // no such ref here, or not a work tree: CANNOT_ASK, never "up to date"
-    return null;
-  }
-}
-
 /** The ref a checkout is compared with when it holds no release tag, and the one the unreleased files are read off. */
 const MAIN_REF = "origin/main";
-
-/**
- * THE RELEASE THE HOST CAN RUN, as a ref this checkout holds: the newest `vX.Y.Z` tag, ordered numerically as `update-tool` selects (`chooseReleaseTag`), spelled
- * `refs/tags/<tag>` so a branch of the same name cannot be read for it. `null` when the checkout holds no release tag or git cannot list them, which is "cannot tell the
- * release from main" and not "the release is main".
- */
-export function releaseRefOf({ repoRoot, run }: { repoRoot: string; run?: (args: string[]) => string; }): string | null {
-  const git = run ?? gitIn(repoRoot);
-  try {
-    const tag = chooseReleaseTag(git(["tag", "--list"]).split("\n").map((line) => line.trim()).filter(Boolean), LATEST);
-    return tag === null ? null : `refs/tags/${tag}`;
-  } catch (error) {
-    void error; // no tags to read: the caller says "no release known" by name
-    return null;
-  }
-}
-
-/**
- * The rule files `origin/main` holds that `release` does not -- the unreleased merges, repo-relative -- or `[]` when the question cannot be asked. Three-dot: what main
- * changed since the release, which is empty (and right to be) when the local `origin/main` is behind the release rather than a list of the release's own files.
- * Used only to word a log line, never to decide.
- */
-export function unreleasedFiles({ repoRoot, files, release, run }: { repoRoot: string; files: string[]; release: string; run?: (args: string[]) => string; }): string[] {
-  const git = run ?? gitIn(repoRoot);
-  try {
-    return git(["diff", "--no-renames", "--name-only", `${release}...${MAIN_REF}`, "--", ...files]).split("\n").filter(Boolean);
-  } catch (error) {
-    void error; // no origin/main here: nothing is claimed about it
-    return [];
-  }
-}
-
-/**
- * How many tracked files at HEAD the pathspec matches, or `null` when git cannot say (the next step then reports that, by its own name).
- */
-export function trackedFileCount({ repoRoot, files, run }: { repoRoot: string; files: string[]; run?: (args: string[]) => string; }): number | null {
-  const git = run ?? gitIn(repoRoot);
-  try {
-    return git(["ls-files", "--", ...files]).split("\n").filter(Boolean).length;
-  } catch (error) {
-    void error; // not a work tree, or git is absent: `commitsBehindOn` is asked next and says CANNOT ASK itself
-    return null;
-  }
-}
-
-/**
- * The commit an INSTALLED copy of this tool was built from, read off the package manager's own directory name -- or `null` when `entry` is not in
- * an installed layout, or is but names no commit (#3188).
- *
- * pnpm installs a GitHub dependency at `node_modules/.pnpm/agent-org@https+++codeload.github.com+a11ign+agent-org+tar.gz+<sha>_<peers>/node_modules/agent-org/`,
- * and the module's real path is that one. The sha is the answer to "which pin is this", and no file inside the package carries it.
- * @param entry absolute real path to `row-claim.ts`
- */
-export function installedLayoutOf(entry: string): { installed: boolean; sha: string | null; packageRoot: string | null; } {
-  const parts = entry.split(sep);
-  const at = parts.lastIndexOf("node_modules");
-  if (at === -1) return { installed: false, sha: null, packageRoot: null };
-  const packageRoot = parts.slice(0, at + 2).join(sep);
-  const sha = /\+tar\.gz\+([0-9a-f]{40})(?:_|\/|$)/.exec(entry)?.[1] ?? null;
-  return { installed: true, sha, packageRoot };
-}
 
 /** The repository an installed copy of the rule was made from: the one `compare` is asked about. */
 export const REPOSITORY = "a11ign/agent-org";
@@ -227,33 +68,6 @@ const underPathspec = (file: string, spec: string[]) => spec.some((entry) => (en
 
 const cannotAskInstalled = (entry: string, why: string) => `CANNOT ASK whether the INSTALLED copy of the rule (${entry}) is current: ${why}\n`
   + "  This refuses rather than assuming it is up to date.";
-
-/**
- * THE INSTALLED LAYOUT (#3188): the tool lives under `node_modules/`, so the consumer's repository holds no copy of the rule and `git rev-list HEAD..origin/main`
- * there asks about a path it does not contain. The question is the same one -- has the rule moved since this copy was made -- put to the repository the copy
- * came from: the commit pnpm installed against `a11ign/agent-org` `main`, narrowed to the rule files exactly as the other layouts are.
- *
- * Not a blanket refusal either: `main` moving on anything but the rule leaves the installed copy current, which is why this compares files and not tips.
- *
- * STILL COMPARED WITH `main`, NOT WITH THE NEWEST RELEASE (agent-org#889 moved the checkout layouts only): naming the release takes a second GitHub call in a pre-install
- * leaf, which `gh-call-baseline.json` counts, and an installed copy under `node_modules/` is no longer how the host runs the tool (#4389, the tool runs from a checkout).
- * So an installed pin is still refused for a rule file that `main` holds and no release does: the same defect, left in the one layout nobody is meant to run.
- */
-export function installedStaleReason({ entry, sha, packageRoot, compare }: { entry: string; sha: string | null; packageRoot: string; compare?: (sha: string) => { status: string; files: string[]; } | null; }): string | null {
-  if (sha === null) return cannotAskInstalled(entry, "the install directory names no commit, so there is nothing to compare with `main`.");
-  // THE GUARD IS A LEAF AND SPAWNS NO `gh`: the caller hands it the question for GitHub (the code host's `compareShaWithMain`, aimed at {@link REPOSITORY}), and a caller that hands none cannot ask.
-  if (compare === undefined) return cannotAskInstalled(entry, "nothing was given to ask GitHub with, so there is nothing to compare with `main`.");
-  const result = compare(sha);
-  if (result === null) return cannotAskInstalled(entry, `GitHub could not compare ${sha.slice(0, 12)} with ${REPOSITORY}'s main (offline, no \`gh\` token, or an unknown commit).`);
-  if (result.status === "identical" || result.status === "behind") return null; // installed IS main, or is ahead of it
-  const spec = rulePathspec(entry, packageRoot);
-  const moved = result.files.filter((file) => underPathspec(file, spec));
-  if (moved.length === 0 && result.files.length < COMPARE_FILE_CAP) return null;
-  return `THE INSTALLED COPY OF THE RULE (${REPOSITORY}@${sha.slice(0, 12)}) IS BEHIND \`main\`.\n`
-    + `  Moved: ${moved.length > 0 ? moved.join(", ") : `${COMPARE_FILE_CAP}+ files, too many to tell which are rule files`}\n`
-    + "  The pin in `package.json` resolved to this commit and `main` has changed the rule since. Bump the pin\n"
-    + "  (`pnpm update agent-org`) and ask again.";
-}
 
 const cannotAskNoTree = (dir: string) => `CANNOT ASK whether this checkout's copy of the rule is current: ${dir} is not inside a git work tree, so there is\n`
   + "  no repository to compare against `origin/main`. This refuses rather than assuming it is up to date.";
@@ -307,6 +121,192 @@ export function staleRuleReason({ repoRoot, entry, run, files, compare, log = lo
     + "  A refusal printed from a retired rule names a policy the org no longer has -- measured on\n"
     + "  2026-09-12, when a claim was refused by BOTH halves of a sentence describing rules that had been\n"
     + "  replaced four minutes apart. Update this checkout and ask again.";
+}
+
+/**
+ * WHAT THE COMPARISON ACTUALLY RUNS OVER: the derived closure, UNIONED with the rule directory itself.
+ *
+ * The union is not belt-and-braces, it is the whole point, and it was earned. **The derivation reads THIS
+ * checkout's copy of the closure walker, and a stale checkout's walker is stale too** -- so the one tree
+ * this guard exists for is the one tree whose file list cannot be trusted. Measured 2026-09-12 in a
+ * throwaway worktree at `6dee44a4`, a main from before #1019 landed:
+ *
+ *     localImports("packages/agent-org/src/row-claim.ts")  ->  0     (the pre-#1019 `stripComments` defect)
+ *     ruleFiles(...)                         ->  ["packages/agent-org/src/row-claim.ts"]
+ *
+ * Five rule modules missing, and the error runs toward NOT refusing: had only `own-pr-health-rule.ts`
+ * moved, that checkout would have answered "up to date" with a retired rule in its hands -- this row's own
+ * defect, inside this row's own fix.
+ *
+ * The rule directory is derived from the entry's PATH and not from the tree's contents, so it cannot go stale with the tree, and `git` resolves a trailing-slash
+ * pathspec as a directory prefix -- covering every rule module including ones the walker never saw. The
+ * derivation is kept beside it because the prefix has the opposite gap: a rule module that lands OUTSIDE
+ * this directory tomorrow is invisible to the prefix and obvious to the closure. Neither alone holds it.
+ */
+export function rulePathspec(entry: string, repoRoot: string, deps?: { imports?: (file: string) => string[]; }): string[] {
+  return [...new Set([...ruleFiles(entry, repoRoot, deps), ruleDirOf(entry, repoRoot)])].sort();
+}
+
+/**
+ * Where the rule modules live, repo-relative with a trailing slash: the `row-claim/` directory BESIDE `entry`.
+ *
+ * DERIVED FROM THE ENTRY'S OWN PATH, never typed (#3041). This was the literal `packages/agent-org/src/row-claim/`, the monorepo's layout, and in the
+ * standalone `agent-org` checkout (`src/row-claim/`) it named a directory that does not exist: the guard then asked git about a pathspec that
+ * matches nothing and read "0 commits behind" off it, which is the other way to be wrong and the quieter one.
+ * @param entry absolute path to `row-claim.ts`
+ */
+export function ruleDirOf(entry: string, repoRoot: string): string {
+  return `${relative(repoRoot, join(dirname(entry), "row-claim")).split(sep).join("/")}/`;
+}
+
+/**
+ * The files this tool's VERDICT is computed from, repo-relative and sorted.
+ *
+ * Derived from `entry`'s own local-import closure and narrowed to the `row-claim/` directory beside it plus the entry
+ * itself. Narrowed rather than taken whole because the closure reaches `merge-guard.ts`,
+ * `board-snapshot.ts` and more -- real dependencies of the TOOL whose movement says nothing about whether
+ * the RULE changed, and folding them in would turn this into the blanket refusal the row rules out.
+ * @param entry absolute path to `row-claim.ts`
+ *
+ * @param [deps] `imports` is injectable so a test can drive the
+ *   case this function cannot survive on its own -- see `rulePathspec`.
+ */
+export function ruleFiles(entry: string, repoRoot: string, deps?: { imports?: (file: string) => string[]; }): string[] {
+  const imports = deps?.imports ?? localImports;
+  const seen = new Set<string>();
+  const visit = (file: string) => {
+    if (seen.has(file)) return;
+    seen.add(file);
+    for (const next of imports(file)) visit(next);
+  };
+  visit(entry);
+  return [...seen]
+    .map((file) => relative(repoRoot, file))
+    .filter((rel) => rel.startsWith(ruleDirOf(entry, repoRoot)) || rel === relative(repoRoot, entry))
+    .sort();
+}
+
+/**
+ * THE INSTALLED LAYOUT (#3188): the tool lives under `node_modules/`, so the consumer's repository holds no copy of the rule and `git rev-list HEAD..origin/main`
+ * there asks about a path it does not contain. The question is the same one -- has the rule moved since this copy was made -- put to the repository the copy
+ * came from: the commit pnpm installed against `a11ign/agent-org` `main`, narrowed to the rule files exactly as the other layouts are.
+ *
+ * Not a blanket refusal either: `main` moving on anything but the rule leaves the installed copy current, which is why this compares files and not tips.
+ *
+ * STILL COMPARED WITH `main`, NOT WITH THE NEWEST RELEASE (agent-org#889 moved the checkout layouts only): naming the release takes a second GitHub call in a pre-install
+ * leaf, which `gh-call-baseline.json` counts, and an installed copy under `node_modules/` is no longer how the host runs the tool (#4389, the tool runs from a checkout).
+ * So an installed pin is still refused for a rule file that `main` holds and no release does: the same defect, left in the one layout nobody is meant to run.
+ */
+export function installedStaleReason({ entry, sha, packageRoot, compare }: { entry: string; sha: string | null; packageRoot: string; compare?: (sha: string) => { status: string; files: string[]; } | null; }): string | null {
+  if (sha === null) return cannotAskInstalled(entry, "the install directory names no commit, so there is nothing to compare with `main`.");
+  // THE GUARD IS A LEAF AND SPAWNS NO `gh`: the caller hands it the question for GitHub (the code host's `compareShaWithMain`, aimed at {@link REPOSITORY}), and a caller that hands none cannot ask.
+  if (compare === undefined) return cannotAskInstalled(entry, "nothing was given to ask GitHub with, so there is nothing to compare with `main`.");
+  const result = compare(sha);
+  if (result === null) return cannotAskInstalled(entry, `GitHub could not compare ${sha.slice(0, 12)} with ${REPOSITORY}'s main (offline, no \`gh\` token, or an unknown commit).`);
+  if (result.status === "identical" || result.status === "behind") return null; // installed IS main, or is ahead of it
+  const spec = rulePathspec(entry, packageRoot);
+  const moved = result.files.filter((file) => underPathspec(file, spec));
+  if (moved.length === 0 && result.files.length < COMPARE_FILE_CAP) return null;
+  return `THE INSTALLED COPY OF THE RULE (${REPOSITORY}@${sha.slice(0, 12)}) IS BEHIND \`main\`.\n`
+    + `  Moved: ${moved.length > 0 ? moved.join(", ") : `${COMPARE_FILE_CAP}+ files, too many to tell which are rule files`}\n`
+    + "  The pin in `package.json` resolved to this commit and `main` has changed the rule since. Bump the pin\n"
+    + "  (`pnpm update agent-org`) and ask again.";
+}
+
+/**
+ * The commit an INSTALLED copy of this tool was built from, read off the package manager's own directory name -- or `null` when `entry` is not in
+ * an installed layout, or is but names no commit (#3188).
+ *
+ * pnpm installs a GitHub dependency at `node_modules/.pnpm/agent-org@https+++codeload.github.com+a11ign+agent-org+tar.gz+<sha>_<peers>/node_modules/agent-org/`,
+ * and the module's real path is that one. The sha is the answer to "which pin is this", and no file inside the package carries it.
+ * @param entry absolute real path to `row-claim.ts`
+ */
+export function installedLayoutOf(entry: string): { installed: boolean; sha: string | null; packageRoot: string | null; } {
+  const parts = entry.split(sep);
+  const at = parts.lastIndexOf("node_modules");
+  if (at === -1) return { installed: false, sha: null, packageRoot: null };
+  const packageRoot = parts.slice(0, at + 2).join(sep);
+  const sha = /\+tar\.gz\+([0-9a-f]{40})(?:_|\/|$)/.exec(entry)?.[1] ?? null;
+  return { installed: true, sha, packageRoot };
+}
+
+/**
+ * How many tracked files at HEAD the pathspec matches, or `null` when git cannot say (the next step then reports that, by its own name).
+ */
+export function trackedFileCount({ repoRoot, files, run }: { repoRoot: string; files: string[]; run?: (args: string[]) => string; }): number | null {
+  const git = run ?? gitIn(repoRoot);
+  try {
+    return git(["ls-files", "--", ...files]).split("\n").filter(Boolean).length;
+  } catch (error) {
+    void error; // not a work tree, or git is absent: `commitsBehindOn` is asked next and says CANNOT ASK itself
+    return null;
+  }
+}
+
+/**
+ * The rule files `origin/main` holds that `release` does not -- the unreleased merges, repo-relative -- or `[]` when the question cannot be asked. Three-dot: what main
+ * changed since the release, which is empty (and right to be) when the local `origin/main` is behind the release rather than a list of the release's own files.
+ * Used only to word a log line, never to decide.
+ */
+export function unreleasedFiles({ repoRoot, files, release, run }: { repoRoot: string; files: string[]; release: string; run?: (args: string[]) => string; }): string[] {
+  const git = run ?? gitIn(repoRoot);
+  try {
+    return git(["diff", "--no-renames", "--name-only", `${release}...${MAIN_REF}`, "--", ...files]).split("\n").filter(Boolean);
+  } catch (error) {
+    void error; // no origin/main here: nothing is claimed about it
+    return [];
+  }
+}
+
+/**
+ * THE RELEASE THE HOST CAN RUN, as a ref this checkout holds: the newest `vX.Y.Z` tag, ordered numerically as `update-tool` selects (`chooseReleaseTag`), spelled
+ * `refs/tags/<tag>` so a branch of the same name cannot be read for it. `null` when the checkout holds no release tag or git cannot list them, which is "cannot tell the
+ * release from main" and not "the release is main".
+ */
+export function releaseRefOf({ repoRoot, run }: { repoRoot: string; run?: (args: string[]) => string; }): string | null {
+  const git = run ?? gitIn(repoRoot);
+  try {
+    const tag = chooseReleaseTag(git(["tag", "--list"]).split("\n").map((line) => line.trim()).filter(Boolean), LATEST);
+    return tag === null ? null : `refs/tags/${tag}`;
+  } catch (error) {
+    void error; // no tags to read: the caller says "no release known" by name
+    return null;
+  }
+}
+
+/**
+ * How many commits `against` has that this checkout does not, TOUCHING THE FILES GIVEN -- or `null` when the comparison cannot be made at all. `against` is the
+ * newest release tag when one is held (see `releaseRefOf`) and `origin/main` only when none is, where the answer is logged and never a refusal.
+ *
+ * `null` is CANNOT_ASK and is deliberately NOT folded into zero: a checkout with no `origin/main` ref (a
+ * fresh clone mid-fetch, a detached tree) cannot say whether its rule is current, and "could not ask" and
+ * "up to date" are the two answers this repository has most often seen conflated.
+ */
+export function commitsBehindOn({ repoRoot, files, run, against = MAIN_REF }: { repoRoot: string; files: string[]; run?: (args: string[]) => string; against?: string; }): number | null {
+  const git = run ?? gitIn(repoRoot);
+  try {
+    const count = Number(git(["rev-list", "--count", `HEAD..${against}`, "--", ...files]).trim());
+    // A NUMBER THIS DID NOT PARSE IS NOT A ZERO. `Number("")` is 0 and `Number("fatal: …")` is NaN, and a
+    // guard that reads either as "up to date" is the defect it exists to prevent, one layer in.
+    return Number.isInteger(count) ? count : null;
+  } catch (error) {
+    void error; // no such ref here, or not a work tree: CANNOT_ASK, never "up to date"
+    return null;
+  }
+}
+
+/**
+ * The work tree this module lives in, by asking git from the module's own directory -- NOT by counting directories up, which is a statement
+ * about ONE layout (#3041: four up from `packages/agent-org/src/row-claim/` is the product root; from `src/row-claim/` it is the parent of the
+ * checkout, `/home/agent`). `null` when the module is not inside a git work tree.
+ */
+export function workTreeOf(dir: string): string | null {
+  try {
+    return gitIn(dir)(["rev-parse", "--show-toplevel"]).trim() || null;
+  } catch (error) {
+    void error; // not a work tree: the caller says so by name
+    return null;
+  }
 }
 
 const logToStderr = (line: string) => { process.stderr.write(`${line}\n`); };

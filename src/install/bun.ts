@@ -14,24 +14,10 @@ import type { Env } from "./paths.ts";
 
 export class BunRefusal extends Error {}
 
-/** The release asset for this machine, named as bun names them: `bun-darwin-aarch64`, `bun-linux-x64`. REFUSES any other platform. */
-export function bunAsset(platform: NodeJS.Platform, arch: string): string {
-  const os = platform === "darwin" ? "darwin" : platform === "linux" ? "linux" : null;
-  const cpu = arch === "arm64" ? "aarch64" : arch === "x64" ? "x64" : null;
-  if (os === null || cpu === null) throw new BunRefusal(`bun publishes no build for ${platform} on ${arch}: install bun yourself, then run onboard again`);
-  return `bun-${os}-${cpu}`;
-}
-
 export const bunReleaseUrl = (asset: string) => `https://github.com/oven-sh/bun/releases/latest/download/${asset}.zip`;
 
 /** Where onboard puts bun, and where the terminal service looks first. */
 export const bunHomePath = (home: string) => join(home, ".bun", "bin", "bun");
-
-/** The `bun` the terminal service runs: `~/.bun/bin/bun`, else the first on `path`, else null. */
-export function findBun(home: string, path: string | undefined, exists: (path: string) => boolean): string | null {
-  const candidates = [bunHomePath(home), ...(path ?? "").split(delimiter).filter((dir) => dir.startsWith("/")).map((dir) => join(dir, "bun"))];
-  return candidates.find((candidate) => exists(candidate)) ?? null;
-}
 
 const EOCD = 0x06054b50;
 const CENTRAL = 0x02014b50;
@@ -40,6 +26,29 @@ const STORED = 0;
 const DEFLATED = 8;
 /** The end record is 22 bytes and may be followed by a comment of up to 65535. */
 const EOCD_SEARCH = 22 + 0xffff;
+
+export type BunDeps = Readonly<{
+  home: string;
+  env: Env;
+  platform: NodeJS.Platform;
+  arch: string;
+  exists: (path: string) => boolean;
+  /** The body at `url`, following redirects. */
+  download: (url: string) => Promise<Buffer>;
+  /** Write an executable file, mode 755. */
+  writeExecutable: (path: string, data: Buffer) => void;
+}>;
+
+/** The `bun` this machine has, installing it into `~/.bun/bin` when it has none. @returns its path, and whether this call installed it */
+export async function ensureBun(deps: BunDeps): Promise<{ path: string; installed: boolean }> {
+  const found = findBun(deps.home, deps.env.PATH, deps.exists);
+  if (found !== null) return { path: found, installed: false };
+  const asset = bunAsset(deps.platform, deps.arch);
+  const zip = await deps.download(bunReleaseUrl(asset));
+  const path = bunHomePath(deps.home);
+  deps.writeExecutable(path, zipEntry(zip, "bun"));
+  return { path, installed: true };
+}
 
 /**
  * The bytes of the entry whose name is `name` or ends `/<name>`, from a zip held in memory. PURE. REFUSES a buffer that is not a zip, an absent
@@ -76,25 +85,16 @@ export function zipEntry(zip: Buffer, name: string): Buffer {
   throw new BunRefusal(`the zip holds no ${name}`);
 }
 
-export type BunDeps = Readonly<{
-  home: string;
-  env: Env;
-  platform: NodeJS.Platform;
-  arch: string;
-  exists: (path: string) => boolean;
-  /** The body at `url`, following redirects. */
-  download: (url: string) => Promise<Buffer>;
-  /** Write an executable file, mode 755. */
-  writeExecutable: (path: string, data: Buffer) => void;
-}>;
+/** The `bun` the terminal service runs: `~/.bun/bin/bun`, else the first on `path`, else null. */
+export function findBun(home: string, path: string | undefined, exists: (path: string) => boolean): string | null {
+  const candidates = [bunHomePath(home), ...(path ?? "").split(delimiter).filter((dir) => dir.startsWith("/")).map((dir) => join(dir, "bun"))];
+  return candidates.find((candidate) => exists(candidate)) ?? null;
+}
 
-/** The `bun` this machine has, installing it into `~/.bun/bin` when it has none. @returns its path, and whether this call installed it */
-export async function ensureBun(deps: BunDeps): Promise<{ path: string; installed: boolean }> {
-  const found = findBun(deps.home, deps.env.PATH, deps.exists);
-  if (found !== null) return { path: found, installed: false };
-  const asset = bunAsset(deps.platform, deps.arch);
-  const zip = await deps.download(bunReleaseUrl(asset));
-  const path = bunHomePath(deps.home);
-  deps.writeExecutable(path, zipEntry(zip, "bun"));
-  return { path, installed: true };
+/** The release asset for this machine, named as bun names them: `bun-darwin-aarch64`, `bun-linux-x64`. REFUSES any other platform. */
+export function bunAsset(platform: NodeJS.Platform, arch: string): string {
+  const os = platform === "darwin" ? "darwin" : platform === "linux" ? "linux" : null;
+  const cpu = arch === "arm64" ? "aarch64" : arch === "x64" ? "x64" : null;
+  if (os === null || cpu === null) throw new BunRefusal(`bun publishes no build for ${platform} on ${arch}: install bun yourself, then run onboard again`);
+  return `bun-${os}-${cpu}`;
 }

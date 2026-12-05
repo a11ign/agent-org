@@ -30,6 +30,94 @@ import { sandboxGitEnv } from "./lib/git-env.ts";
 const README_REL = ".agent-org/roles/README.md";
 const MEMORY_INDEX_REL = ".agent-org/roles/memory/MEMORY.md";
 
+function main() {
+  refuseUnknownFlags(["--checkout", "--clone", "--repo-url", "--json", "--out-dir"],
+    { entry: import.meta.url, command: "node packages/agent-org/src/reconstitution-drill.ts" });
+  const argv = process.argv.slice(2);
+  const flag: (name: string) => string | undefined = (name): string | undefined => argv.find((a) => a.startsWith(`${name}=`))?.split("=").slice(1).join("=");
+  /** @param {string} name */
+  const has = (name: string) => argv.includes(name);
+
+  let checkoutPath = flag("--checkout") ?? process.cwd();
+  if (has("--clone")) {
+    const repoUrl = flag("--repo-url")
+      ?? execFileSync("git", ["remote", "get-url", "origin"], { cwd: process.cwd(), env: sandboxGitEnv(), encoding: "utf8" }).trim();
+    console.log(`cloning ${repoUrl} fresh...`);
+    checkoutPath = cloneFresh(repoUrl);
+    console.log(`cloned to ${checkoutPath}`);
+  }
+
+  const report = runDrill(checkoutPath);
+  if (!report.ok) {
+    console.error(`REFUSING: ${report.gap}`);
+    process.exit(1);
+  }
+
+  const outDir = flag("--out-dir");
+  if (outDir) {
+    mkdirSync(outDir, { recursive: true });
+    for (const a of report.agents) {
+      if (a.message) writeFileSync(join(outDir, `first-message-${a.agent}.md`), a.message + "\n");
+    }
+  }
+
+  if (has("--json")) {
+    console.log(JSON.stringify(report, null, 2));
+  } else {
+    for (const a of report.agents) {
+      console.log(`\n${"=".repeat(60)}\n${a.agent}\n${"=".repeat(60)}`);
+      if (a.gaps.length) console.log(`GAPS: ${a.gaps.join("; ")}`);
+      if (a.message) console.log(a.message);
+    }
+  }
+
+  const anyGaps = report.agents.some((a) => a.gaps.length > 0);
+  process.exit(anyGaps ? 1 : 0);
+}
+
+/** @param {string} repoUrl */
+function cloneFresh(repoUrl: string) {
+  const dir = mkdtempSync(join(tmpdir(), "a11y-reconstitution-drill-"));
+  const target = join(dir, "checkout");
+  execFileSync("git", ["clone", repoUrl, target], { env: sandboxGitEnv(), stdio: "pipe" });
+  return target;
+}
+
+/**
+ * Runs the drill against one checkout path, returning a report -- gaps included, never thrown past.
+ * @param {string} checkoutPath
+ */
+export function runDrill(checkoutPath: string) {
+  const readmePath = resolve(checkoutPath, README_REL);
+  const memoryIndexPath = resolve(checkoutPath, MEMORY_INDEX_REL);
+
+  if (!existsSync(readmePath)) {
+    return { ok: false, gap: `${README_REL} does not exist at ${checkoutPath} -- the drill cannot start`, agents: [] };
+  }
+
+  const readmeSource = readFileSync(readmePath, "utf8");
+  const roster = parseRoster(readmeSource);
+  const messages = firstMessages(readmeSource);
+  const memory = existsSync(memoryIndexPath) ? memoryEntries(readFileSync(memoryIndexPath, "utf8")) : [];
+  const memorySection = composeMemorySection(memory);
+
+  const agents = roster.map(({ agent, filePath }) => {
+    const roleFileExists = existsSync(resolve(checkoutPath, filePath));
+    const baseMessage = messages.get(agent);
+    const gaps = [];
+    if (!roleFileExists) gaps.push(`role file missing: ${filePath}`);
+    if (!baseMessage) gaps.push(`no "first message" block found for \`${agent}\` in ${README_REL}`);
+    return {
+      agent,
+      filePath,
+      gaps,
+      message: baseMessage ? baseMessage + memorySection : null,
+    };
+  });
+
+  return { ok: true, memoryEntryCount: memory.length, agents };
+}
+
 /**
  * DUPLICATES `roster()` in `packages/lab/src/packaging/roles-readme.test.ts` rather than importing it --
  * that file is not a module (no `export`) and lives on a branch under active review by another agent at
@@ -116,94 +204,6 @@ function composeMemorySection(entries: { title: string; hook: string; }[]) {
   const lines = entries.map((e) => `  - ${e.title} -- ${e.hook}`);
   return `\n\nBefore anything else, skim ${MEMORY_INDEX_REL} (${entries.length} entr${entries.length === 1 ? "y" : "ies"}) `
     + `for lessons already learned; do not re-derive them:\n${lines.join("\n")}`;
-}
-
-/**
- * Runs the drill against one checkout path, returning a report -- gaps included, never thrown past.
- * @param {string} checkoutPath
- */
-export function runDrill(checkoutPath: string) {
-  const readmePath = resolve(checkoutPath, README_REL);
-  const memoryIndexPath = resolve(checkoutPath, MEMORY_INDEX_REL);
-
-  if (!existsSync(readmePath)) {
-    return { ok: false, gap: `${README_REL} does not exist at ${checkoutPath} -- the drill cannot start`, agents: [] };
-  }
-
-  const readmeSource = readFileSync(readmePath, "utf8");
-  const roster = parseRoster(readmeSource);
-  const messages = firstMessages(readmeSource);
-  const memory = existsSync(memoryIndexPath) ? memoryEntries(readFileSync(memoryIndexPath, "utf8")) : [];
-  const memorySection = composeMemorySection(memory);
-
-  const agents = roster.map(({ agent, filePath }) => {
-    const roleFileExists = existsSync(resolve(checkoutPath, filePath));
-    const baseMessage = messages.get(agent);
-    const gaps = [];
-    if (!roleFileExists) gaps.push(`role file missing: ${filePath}`);
-    if (!baseMessage) gaps.push(`no "first message" block found for \`${agent}\` in ${README_REL}`);
-    return {
-      agent,
-      filePath,
-      gaps,
-      message: baseMessage ? baseMessage + memorySection : null,
-    };
-  });
-
-  return { ok: true, memoryEntryCount: memory.length, agents };
-}
-
-/** @param {string} repoUrl */
-function cloneFresh(repoUrl: string) {
-  const dir = mkdtempSync(join(tmpdir(), "a11y-reconstitution-drill-"));
-  const target = join(dir, "checkout");
-  execFileSync("git", ["clone", repoUrl, target], { env: sandboxGitEnv(), stdio: "pipe" });
-  return target;
-}
-
-function main() {
-  refuseUnknownFlags(["--checkout", "--clone", "--repo-url", "--json", "--out-dir"],
-    { entry: import.meta.url, command: "node packages/agent-org/src/reconstitution-drill.ts" });
-  const argv = process.argv.slice(2);
-  const flag: (name: string) => string | undefined = (name): string | undefined => argv.find((a) => a.startsWith(`${name}=`))?.split("=").slice(1).join("=");
-  /** @param {string} name */
-  const has = (name: string) => argv.includes(name);
-
-  let checkoutPath = flag("--checkout") ?? process.cwd();
-  if (has("--clone")) {
-    const repoUrl = flag("--repo-url")
-      ?? execFileSync("git", ["remote", "get-url", "origin"], { cwd: process.cwd(), env: sandboxGitEnv(), encoding: "utf8" }).trim();
-    console.log(`cloning ${repoUrl} fresh...`);
-    checkoutPath = cloneFresh(repoUrl);
-    console.log(`cloned to ${checkoutPath}`);
-  }
-
-  const report = runDrill(checkoutPath);
-  if (!report.ok) {
-    console.error(`REFUSING: ${report.gap}`);
-    process.exit(1);
-  }
-
-  const outDir = flag("--out-dir");
-  if (outDir) {
-    mkdirSync(outDir, { recursive: true });
-    for (const a of report.agents) {
-      if (a.message) writeFileSync(join(outDir, `first-message-${a.agent}.md`), a.message + "\n");
-    }
-  }
-
-  if (has("--json")) {
-    console.log(JSON.stringify(report, null, 2));
-  } else {
-    for (const a of report.agents) {
-      console.log(`\n${"=".repeat(60)}\n${a.agent}\n${"=".repeat(60)}`);
-      if (a.gaps.length) console.log(`GAPS: ${a.gaps.join("; ")}`);
-      if (a.message) console.log(a.message);
-    }
-  }
-
-  const anyGaps = report.agents.some((a) => a.gaps.length > 0);
-  process.exit(anyGaps ? 1 : 0);
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ? realpathSync(process.argv[1]) : "").href) {

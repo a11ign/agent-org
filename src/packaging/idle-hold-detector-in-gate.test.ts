@@ -61,7 +61,7 @@ function tick({ prs, rows, at = NOW }: { prs: Record<string, unknown>[]; rows: R
   return { idle, calls, released };
 }
 
-// --- (1) the signal, and its two controls -------------------------------------------------------------------------------------
+// --- (1) the signal, and its two controls
 
 test("POSITIVE CONTROL: a pull request held `--until closed #N` for 16 minutes, #N open, unclaimed, with no open pull request closing it, is raised to `ceo` as `hold-on-idle-row`", () => {
   const { idle, released } = tick({ prs: [heldPr({ minutes: 16 })], rows: [targetRow()] });
@@ -107,7 +107,7 @@ test("a hold on a target that is already closed, or on a condition that is not `
   assert.deepEqual(tick({ prs: [heldPr({ condition: "manual" })], rows: [targetRow()] }).idle, [], "`manual` is counted and expires elsewhere");
 });
 
-// --- (2) one hold is one key ----------------------------------------------------------------------------------------------------
+// --- (2) one hold is one key
 
 test("the same hold seen on two consecutive ticks yields ONE signal key, whatever the minutes say", () => {
   const first = tick({ prs: [heldPr({ minutes: 16 })], rows: [targetRow()], at: NOW });
@@ -133,7 +133,7 @@ test("two held pull requests on one idle target are two incidents, and the same 
   assert.equal(idleHoldOrders([incident, incident], { limit: 10 }).length, 1);
 });
 
-// --- (3) an unknown is silence ---------------------------------------------------------------------------------------------------
+// --- (3) an unknown is silence
 
 test("a target the tick could not read yields no signal and no throw", () => {
   // the target is not in the open rows and the tick's own read of it is refused (`run` throws): `facts.items` has no entry for it
@@ -159,7 +159,7 @@ test("a hold whose target is itself an open pull request is silent: it has no cl
   assert.deepEqual(tick({ prs: [heldPr({ minutes: 60 }), targetPr], rows: [] }).idle, []);
 });
 
-// --- (4) what it costs and what it does not do ------------------------------------------------------------------------------------
+// --- (4) what it costs and what it does not do
 
 test("it costs the tick NO API CALL: the target is read from the lists the wait read already holds, and the hold is never released", () => {
   const { idle, calls, released } = tick({ prs: [heldPr({ minutes: 60 })], rows: [targetRow()] });

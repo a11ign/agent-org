@@ -42,13 +42,6 @@ const FIGURES: readonly FigureDef[] = [
 /** Every figure the board serves, in the order a comment lists them. */
 export const FIGURE_IDS: readonly FigureId[] = FIGURES.map(({ id }) => id);
 
-/** The figure `id` names. */
-export function figureOf(id: FigureId): FigureDef {
-  const found = FIGURES.find((each) => each.id === id);
-  if (found === undefined) throw new Error(`no board-reliability figure is called ${id}`);
-  return found;
-}
-
 /** The figures a ticket may name, as its line writes them, for a refusal to list. */
 export const FIGURE_NAMES: readonly string[] = FIGURES.map(({ name }) => name);
 
@@ -61,23 +54,30 @@ export const DEFAULT_WINDOW_MS = 7 * 24 * 60 * 60_000;
 /** The figure's reading in `figures`, or null when it has none yet. PURE. */
 export const readFigure = (figure: FigureId, figures: HealthFigures): number | null => figureOf(figure).read(figures);
 
+/** The figure `id` names. */
+export function figureOf(id: FigureId): FigureDef {
+  const found = FIGURES.find((each) => each.id === id);
+  if (found === undefined) throw new Error(`no board-reliability figure is called ${id}`);
+  return found;
+}
+
 /** Whether a reading has reached the threshold its figure must stay under. PURE. */
 export const breaches = (reading: number, { threshold }: Pick<FigureSpec, "threshold">): boolean => reading >= threshold;
 
 const NUMBER_WORDS = /^(.+?)\s+under\s+(\d+(?:\.\d+)?)\s*(%|ms|an?\s+hour|\/\s*h|per\s+hour)?\s*(?:,?\s*for\s+(\S+))?$/i;
 const FIGURE_LINE = /^\s*(?:[-*]\s+)?(?:\*\*)?figure(?:\*\*)?\s*:\s*(?:\*\*)?\s*(.*?)\s*$/im;
 
-/** The unit a line wrote, as the board's {@link Unit}, or null when it wrote none. */
-function unitOf(written: string | undefined): Unit | null {
-  if (written === undefined || written === "") return null;
-  if (written === "%" || written === "ms") return written;
-  return "an hour";
-}
-
 /** What a ticket's `Figure:` line gave: a spec, no line at all, or why the line the board found is refused. */
 export type Parsed = Readonly<{ kind: "figure"; spec: FigureSpec }> | Readonly<{ kind: "none" }> | Readonly<{ kind: "refused"; why: string }>;
 
 const refused = (why: string): Parsed => ({ kind: "refused", why });
+
+/** The measurement a ticket's description names in its `## Done-when`: the first `Figure:` line there, or none. PURE. */
+export function figureOfDescription(description: string | null | undefined): Parsed {
+  const section = doneWhenOf(description);
+  const line = section === null ? null : FIGURE_LINE.exec(section);
+  return line === null ? { kind: "none" } : parseFigureText(line[1]);
+}
 
 /** The spec one line's text gives (the words after `Figure:`), or why not. PURE. */
 export function parseFigureText(text: string): Parsed {
@@ -93,11 +93,11 @@ export function parseFigureText(text: string): Parsed {
   return { kind: "figure", spec: { figure: def.id, threshold: Number(number), windowMs: window } };
 }
 
-/** The measurement a ticket's description names in its `## Done-when`: the first `Figure:` line there, or none. PURE. */
-export function figureOfDescription(description: string | null | undefined): Parsed {
-  const section = doneWhenOf(description);
-  const line = section === null ? null : FIGURE_LINE.exec(section);
-  return line === null ? { kind: "none" } : parseFigureText(line[1]);
+/** The unit a line wrote, as the board's {@link Unit}, or null when it wrote none. */
+function unitOf(written: string | undefined): Unit | null {
+  if (written === undefined || written === "") return null;
+  if (written === "%" || written === "ms") return written;
+  return "an hour";
 }
 
 /** A number with its figure's unit: `10 an hour`, `100 ms`, `1%`. */

@@ -26,13 +26,6 @@ const ESLINT_TIMEOUT_MS = 60_000;
 
 type Tree = Record<string, string>;
 
-function write(root: string, files: Tree): void {
-  for (const [path, text] of Object.entries(files)) {
-    mkdirSync(dirname(join(root, path)), { recursive: true });
-    writeFileSync(join(root, path), text);
-  }
-}
-
 const configWith = (rule: string): string => `export default [{ files: ["**/*.ts"], rules: { "no-debugger": ${JSON.stringify(rule)} } }];\n`;
 
 /** A project whose only lint input is `eslint.config.ts`, and one file that fails `no-debugger` when the rule is on. */
@@ -46,6 +39,13 @@ function lintProject(config: string): string {
     "src/a.ts": "debugger;\n",
   });
   return root;
+}
+
+function write(root: string, files: Tree): void {
+  for (const [path, text] of Object.entries(files)) {
+    mkdirSync(dirname(join(root, path)), { recursive: true });
+    writeFileSync(join(root, path), text);
+  }
 }
 
 /** ESLint's config loader (jiti) writes its transpile cache to TMPDIR, so each run gets one of this test's own, which the runner removes. */
@@ -130,13 +130,6 @@ test("a change to the lockfile removes the cache of the old key and lints the fi
   assert.ok(existsSync(lintCacheDirectory(root, lintCacheKey(root))));
 });
 
-/** The flags of this repository's `typecheck` script, which the cases below run as written. */
-function typecheckFlags(): string[] {
-  const script = (JSON.parse(readFileSync(join(REPO, "package.json"), "utf8")) as { scripts: Record<string, string> }).scripts.typecheck;
-  assert.match(script, /^tsc /);
-  return script.split(" ").slice(1);
-}
-
 function typecheckProject(files: Tree): string {
   const root = tmpDir("check-changed-tsc-");
   write(root, { "tsconfig.json": JSON.stringify({ compilerOptions: { strict: true, module: "NodeNext", moduleResolution: "NodeNext", allowImportingTsExtensions: true, skipLibCheck: true }, include: ["*.ts"] }), ...files });
@@ -144,6 +137,13 @@ function typecheckProject(files: Tree): string {
 }
 
 const typecheck = (root: string) => spawnSync("node", [TSC_ENTRY, ...typecheckFlags()], { cwd: root, encoding: "utf8" });
+
+/** The flags of this repository's `typecheck` script, which the cases below run as written. */
+function typecheckFlags(): string[] {
+  const script = (JSON.parse(readFileSync(join(REPO, "package.json"), "utf8")) as { scripts: Record<string, string> }).scripts.typecheck;
+  assert.match(script, /^tsc /);
+  return script.split(" ").slice(1);
+}
 
 test("the typecheck script runs incrementally and keeps its build info under node_modules/.cache", () => {
   const flags = typecheckFlags();

@@ -30,15 +30,15 @@ const BOARD_OF_STATUS: Readonly<Record<RunStatus, RunBoard | "needs-you">> = {
   "awaiting-review": "awaiting", "not-merging": "awaiting", "ready-to-merge": "ready", publishing: "publishing", published: "published", checked: "done", completed: "done", failed: "failed", cancelled: "cancelled",
 };
 
+/** The board a run is drawn as: its shown status's. PURE. */
+export const boardOf = (entry: RunEntry, queue: Pick<QueueView, "publish" | "entries">): RunBoard => boardOfStatus(shownStatus(entry, queue.publish, queue.entries), entry.phase);
+
 /** The board a status is drawn as, and for Needs you the Needs board while the run is live and Handed back once it has finished. PURE. */
 export function boardOfStatus(status: RunStatus, phase: string): RunBoard {
   const board = BOARD_OF_STATUS[status];
   if (board !== "needs-you") return board;
   return phase === "finished" ? "handback" : "needs";
 }
-
-/** The board a run is drawn as: its shown status's. PURE. */
-export const boardOf = (entry: RunEntry, queue: Pick<QueueView, "publish" | "entries">): RunBoard => boardOfStatus(shownStatus(entry, queue.publish, queue.entries), entry.phase);
 
 // ---- The callout ----
 
@@ -73,27 +73,6 @@ const pullNames = (entry: RunEntry): string => (openPulls(entry).length > 0 ? op
 /** What the Publishing board says: the publish run is posting these pull requests, and merges none. */
 const publishingBody = (entry: RunEntry): string => `A publish run is posting ${pullNames(entry) || "this run's pull requests"}. Nothing is merged: a person still merges.`;
 
-/** What the Published board says: what was posted and, when the backend recorded it, when. The channel is not named: the backend holds none. */
-function publishedBody(entry: RunEntry): string {
-  const at = entry.published?.at;
-  return `Posted ${pullNames(entry) || "this run's pull requests"}${at === undefined ? "" : ` at ${clockOf(at)}`}. Nothing was merged: a person still merges.`;
-}
-
-/** The first paragraph of the callout, which is the backend's string for the board: null draws none. */
-function bodyOf(entry: RunEntry, queue: QueueView, board: RunBoard): string | null {
-  const { line } = reasonOf(entry);
-  switch (board) {
-    case "running": return workingNote(entry)?.text ?? line;
-    case "needs": return promptNote(entry) ?? line;
-    case "queued":
-    case "blocked": return waitNote(entry, queue.entries) ?? line;
-    case "ready": return line ?? reviewText(entry, queue);
-    case "publishing": return publishingBody(entry);
-    case "published": return publishedBody(entry);
-    default: return line;
-  }
-}
-
 /** Whether a run is Waiting on the running board: parked on a wait, with nothing at work in it (A11-272). */
 const isWaitingOnRunning = (entry: RunEntry, queue: Pick<QueueView, "publish" | "entries">, board: RunBoard): boolean =>
   board === "running" && shownStatus(entry, queue.publish, queue.entries) === "waiting";
@@ -116,11 +95,25 @@ export function calloutOf(entry: RunEntry, queue: QueueView, board: RunBoard): C
   return { title: titleOf(entry, queue, board), paragraphs, help: HELP[board] ?? null };
 }
 
-/** The pull request the Ready board's button opens: the run's first open one, else its first, with the address safe to link. Null when it has none or its address is not http or https. PURE. */
-export function readyPullOf(entry: RunEntry): Readonly<{ href: string; label: string }> | null {
-  const [first] = openPulls(entry).length > 0 ? openPulls(entry) : pullsOf(entry);
-  if (first === undefined || safeHref(first.url) === "") return null;
-  return { href: first.url, label: `Open #${first.url.split("/").pop() ?? ""} on GitHub` };
+/** The first paragraph of the callout, which is the backend's string for the board: null draws none. */
+function bodyOf(entry: RunEntry, queue: QueueView, board: RunBoard): string | null {
+  const { line } = reasonOf(entry);
+  switch (board) {
+    case "running": return workingNote(entry)?.text ?? line;
+    case "needs": return promptNote(entry) ?? line;
+    case "queued":
+    case "blocked": return waitNote(entry, queue.entries) ?? line;
+    case "ready": return line ?? reviewText(entry, queue);
+    case "publishing": return publishingBody(entry);
+    case "published": return publishedBody(entry);
+    default: return line;
+  }
+}
+
+/** What the Published board says: what was posted and, when the backend recorded it, when. The channel is not named: the backend holds none. */
+function publishedBody(entry: RunEntry): string {
+  const at = entry.published?.at;
+  return `Posted ${pullNames(entry) || "this run's pull requests"}${at === undefined ? "" : ` at ${clockOf(at)}`}. Nothing was merged: a person still merges.`;
 }
 
 /** The row beneath the callout's words on the Ready, Publishing and Published boards: the publish run's terminal while it posts, the pull request a person merges, the posted message, and what the board says of merging. */
@@ -128,12 +121,6 @@ export type MergeRow = Readonly<{ terminalHref: string | null; open: Readonly<{ 
 
 /** What the page knows of the machine that decides the merge row: whether it has a publisher, the terminal it names and the instance the links open on. */
 export type MergeMachine = Readonly<{ publishes: boolean; terminal: string | null; connection: ViewConnection | null }>;
-
-/** The address of the publish run's session, opened through the instance's connection, or null: the run is not being published, the publish run has no pane yet, the machine names no terminal, or the address is not safe to link. */
-function publishTerminalHref(entry: RunEntry, queue: QueueView, { terminal, connection }: MergeMachine): string | null {
-  const link = publishTerminalLink(terminal, entry, queue.publish);
-  return link === null || connection === null || safeHref(link) === "" ? null : terminalOpenHref(connection, link);
-}
 
 /**
  * The merge row of a board, or null for a board that has none. On the Ready board a machine with a publisher says what Publish does, and any other says nothing is published from here; the Publishing and Published
@@ -147,6 +134,19 @@ export function mergeRowOf(entry: RunEntry, queue: QueueView, machine: MergeMach
     case "published": return { terminalHref: null, open, messageHref: safeHref(entry.published?.link ?? "") || null, note: PUBLISHED_MERGE_NOTE };
     default: return null;
   }
+}
+
+/** The address of the publish run's session, opened through the instance's connection, or null: the run is not being published, the publish run has no pane yet, the machine names no terminal, or the address is not safe to link. */
+function publishTerminalHref(entry: RunEntry, queue: QueueView, { terminal, connection }: MergeMachine): string | null {
+  const link = publishTerminalLink(terminal, entry, queue.publish);
+  return link === null || connection === null || safeHref(link) === "" ? null : terminalOpenHref(connection, link);
+}
+
+/** The pull request the Ready board's button opens: the run's first open one, else its first, with the address safe to link. Null when it has none or its address is not http or https. PURE. */
+export function readyPullOf(entry: RunEntry): Readonly<{ href: string; label: string }> | null {
+  const [first] = openPulls(entry).length > 0 ? openPulls(entry) : pullsOf(entry);
+  if (first === undefined || safeHref(first.url) === "") return null;
+  return { href: first.url, label: `Open #${first.url.split("/").pop() ?? ""} on GitHub` };
 }
 
 // ---- The header ----
@@ -220,16 +220,6 @@ export function logOf(queue: object, full: QueueEntryView | null, key: string): 
 /** How far a run has got: the last step it has passed, and the step it is working on now, if any. */
 type Progress = Readonly<{ passed: number; working: number | undefined }>;
 
-/**
- * While a run is being worked the step its worker says it is on is the board's spinner and the ones before it are passed. A run that has finished is working on none, so the steps it reached, the one it ended on
- * among them, have the Completed check and the rest the ring. The board has no third mark, so this is the smallest reading and can be overturned without touching anything else.
- */
-function progressOf(entry: Pick<RunDetailEntry, "phase" | "currentStep">): Progress {
-  const current = entry.currentStep;
-  if (current === undefined) return { passed: 0, working: undefined };
-  return entry.phase === "finished" ? { passed: current, working: undefined } : { passed: current - 1, working: current };
-}
-
 const markOf = (n: number, { passed, working }: Progress): StepMark => {
   if (n === working) return "now";
   return n <= passed ? "done" : "next";
@@ -242,6 +232,16 @@ export function stepsOf(entry: RunDetailEntry): StepRow[] {
   return steps.map(({ n, title }) => ({ n, text: title, mark: markOf(n, progress) }));
 }
 
+/**
+ * While a run is being worked the step its worker says it is on is the board's spinner and the ones before it are passed. A run that has finished is working on none, so the steps it reached, the one it ended on
+ * among them, have the Completed check and the rest the ring. The board has no third mark, so this is the smallest reading and can be overturned without touching anything else.
+ */
+function progressOf(entry: Pick<RunDetailEntry, "phase" | "currentStep">): Progress {
+  const current = entry.currentStep;
+  if (current === undefined) return { passed: 0, working: undefined };
+  return entry.phase === "finished" ? { passed: current, working: undefined } : { passed: current - 1, working: current };
+}
+
 // ---- The pull requests ----
 
 /** The tone of a pull request's state word. */
@@ -251,6 +251,9 @@ export type PullRow = Readonly<{ url: string; href: string; label: string; detai
 
 /** How many characters of a commit the board names: `1f6009d`. */
 const SHORT_HEAD = 7;
+
+/** The rows of "Pull requests": each of the run's pull requests, named as the board names it. PURE. */
+export const pullRowsOf = (entry: RunEntry): PullRow[] => pullsOf(entry).map(({ url }) => ({ url, href: safeHref(url), label: pullLabel(url), ...pullState(entry, url) }));
 
 /** The state of one pull request: Merged or Closed as the pool last read it, Approved by a reviewer at its head, Draft for a draft the run opened, else Open. */
 function pullState(entry: RunEntry, url: string): Readonly<{ state: string; tone: PullTone; detail: string }> {
@@ -262,9 +265,6 @@ function pullState(entry: RunEntry, url: string): Readonly<{ state: string; tone
   if (entry.outcome?.kind === "draft-pr") return { state: "Draft", tone: "draft", detail: "Draft" };
   return { state: "Open", tone: "open", detail: "" };
 }
-
-/** The rows of "Pull requests": each of the run's pull requests, named as the board names it. PURE. */
-export const pullRowsOf = (entry: RunEntry): PullRow[] => pullsOf(entry).map(({ url }) => ({ url, href: safeHref(url), label: pullLabel(url), ...pullState(entry, url) }));
 
 /** The boards on which a run has not opened its pull requests yet, so the empty panel says the worker will. */
 const WORKING_BOARDS: ReadonlySet<RunBoard> = new Set(["running", "queued", "blocked"]);
@@ -286,15 +286,6 @@ const holdsItsVersion = (entry: RunEntry): boolean => entry.phase === "starting"
 /** The version a run was started on when it is not the instance's, else null. */
 const otherVersion = (entry: RunEntry, instance: string | null): string | null => (instance === null || entry.toolVersion === instance ? null : (entry.toolVersion ?? null));
 
-/** A run that holds its copy of agent-org and was started on a version that is not the instance's says which, as `updateLines` decides it. */
-function versionOf(entry: RunEntry, queue: QueueView): string | null {
-  const instance = queue.update?.version ?? null;
-  const own = otherVersion(entry, instance);
-  if (own === null || instance === null || !holdsItsVersion(entry)) return null;
-  const line = versionLine(own, instance);
-  return `${line.charAt(0).toUpperCase()}${line.slice(1)}`;
-}
-
 /** The worker's instance, and its host when that is not the same word. */
 const workerOf = (entry: RunEntry): string | null => {
   if (entry.worker === undefined) return null;
@@ -305,6 +296,15 @@ const workerOf = (entry: RunEntry): string | null => {
 export const propertiesOf = (entry: RunEntry, queue: QueueView): Properties => ({
   repos: repoLabel(entry), model: `${entry.model}/${entry.effort}`, plan: planOf(entry), worker: workerOf(entry), tokens: tokensOf(entry), version: versionOf(entry, queue),
 });
+
+/** A run that holds its copy of agent-org and was started on a version that is not the instance's says which, as `updateLines` decides it. */
+function versionOf(entry: RunEntry, queue: QueueView): string | null {
+  const instance = queue.update?.version ?? null;
+  const own = otherVersion(entry, instance);
+  if (own === null || instance === null || !holdsItsVersion(entry)) return null;
+  const line = versionLine(own, instance);
+  return `${line.charAt(0).toUpperCase()}${line.slice(1)}`;
+}
 
 // ---- What the callout leaves out: the disclosures ----
 
@@ -326,20 +326,6 @@ export type Disclosures = Readonly<{
 /** The text of a title and a description as `ui.html` shows a ticket's text: the title, a blank line, the description. */
 const ticketText = (title: string, description: string): string => `${title}\n\n${description}`;
 
-function proposalOf(entry: RunEntry): Proposal | null {
-  const outcome = entry.outcome;
-  const edit = outcome !== undefined && "edit" in outcome ? outcome.edit : undefined;
-  if (edit === undefined) return null;
-  const now = edit.base ?? { title: "", description: "" };
-  return { summary: `Proposed edit to the ticket: ${edit.why}`, now: ticketText(now.title, now.description), proposed: ticketText(edit.title ?? now.title, edit.description ?? now.description) };
-}
-
-function changeOf(entry: RunEntry): TicketChange | null {
-  const change = ticketChangeOf(entry);
-  if (change === null) return null;
-  return { summary: change.line, heading: `What changed in ${entry.ticket.key}`, lines: diffLines(change.change.from, change.change.to) };
-}
-
 /**
  * What `ui.html` shows of a run beyond the callout: what changed in its ticket's text, the pull requests its planner learns from, the proposed edit's text, and every line of its note. The
  * Runs page clamps the note to two lines with the whole only in a tooltip, so the full text is here, where a keyboard and a screen reader reach it. PURE.
@@ -347,6 +333,20 @@ function changeOf(entry: RunEntry): TicketChange | null {
 export const disclosuresOf = (entry: RunEntry, context: NoteContext): Disclosures => ({
   changed: changeOf(entry), learns: learnsFrom(entry), proposal: proposalOf(entry), noted: noteLines(entry, context),
 });
+
+function changeOf(entry: RunEntry): TicketChange | null {
+  const change = ticketChangeOf(entry);
+  if (change === null) return null;
+  return { summary: change.line, heading: `What changed in ${entry.ticket.key}`, lines: diffLines(change.change.from, change.change.to) };
+}
+
+function proposalOf(entry: RunEntry): Proposal | null {
+  const outcome = entry.outcome;
+  const edit = outcome !== undefined && "edit" in outcome ? outcome.edit : undefined;
+  if (edit === undefined) return null;
+  const now = edit.base ?? { title: "", description: "" };
+  return { summary: `Proposed edit to the ticket: ${edit.why}`, now: ticketText(now.title, now.description), proposed: ticketText(edit.title ?? now.title, edit.description ?? now.description) };
+}
 
 /** A ticket's After-merge check as the Run detail draws a row (A11-302): its line, who runs it, where it stands, and what is known of it. */
 export type CheckRow = Readonly<{ id: string; line: string; runner: string; state: string; tone: "passed" | "failed" | "open" | "superseded"; detail: string }>;
@@ -360,6 +360,10 @@ const CLOSED_BY: Readonly<Record<NonNullable<TicketCheck["closedBy"]>, string>> 
 /** A day and a minute in UTC, as a row says when a window closes. */
 const stampOf = (at: number): string => new Date(at).toISOString().slice(0, 16).replace("T", " ");
 
+/** The rows of a ticket's After-merge checks, oldest first; none when the instance sent none (an instance from before A11-302 sends no `afterMergeChecks`). PURE. */
+export const checkRowsOf = (checks: readonly TicketCheck[] | undefined, now: number): CheckRow[] =>
+  (checks ?? []).map((check) => ({ id: check.id, line: check.line, runner: CHECK_RUNNER[check.runner], ...CHECK_STATE[check.state], detail: checkDetail(check, now) }));
+
 /** What a row says beyond its state: an open check's watch and window, or why it was handed to an agent; a closed one's evidence and who closed it, and what became of a failure. PURE. */
 function checkDetail(check: TicketCheck, now: number): string {
   if (check.state === "open") {
@@ -372,7 +376,3 @@ function checkDetail(check: TicketCheck, now: number): string {
   const followUp = check.state !== "failed" || check.followUp === undefined ? [] : [check.followUp === null ? "no follow-up" : `follow-up filed (${check.followUp})`];
   return [check.result ?? "", check.closedBy === undefined ? "" : `closed by ${CLOSED_BY[check.closedBy]}`, ...followUp].filter((part) => part !== "").join(" · ");
 }
-
-/** The rows of a ticket's After-merge checks, oldest first; none when the instance sent none (an instance from before A11-302 sends no `afterMergeChecks`). PURE. */
-export const checkRowsOf = (checks: readonly TicketCheck[] | undefined, now: number): CheckRow[] =>
-  (checks ?? []).map((check) => ({ id: check.id, line: check.line, runner: CHECK_RUNNER[check.runner], ...CHECK_STATE[check.state], detail: checkDetail(check, now) }));

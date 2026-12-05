@@ -40,25 +40,34 @@ export const REFUSAL = Object.freeze({
   malformed: "the update names no sender or chat",
 });
 
-/** A fresh code from the system's randomness. */
-export function generateCode(): string {
-  return Array.from({ length: CODE_LENGTH }, () => CODE_ALPHABET[randomInt(CODE_ALPHABET.length)]).join("");
-}
+/** Whole seconds to long-poll for: the pairing window may end sooner than a full poll. */
+const pollSeconds = (untilMs: number, nowMs: number): number => Math.max(1, Math.min(LONG_POLL_SECONDS, Math.ceil((untilMs - nowMs) / MS_PER_SECOND)));
 
-/** Equal, without the time telling how many leading characters matched. */
-function sameCode(left: string, right: string): boolean {
-  const a = Buffer.from(left);
-  const b = Buffer.from(right);
-  return a.length === b.length && timingSafeEqual(a, b);
-}
-
-/** The parts pairing reads, or null when it is not a message. */
-function messageParts(update: any): { userId: number; chatId: number; chatType: string; text: string; } | null {
-  const message = update?.message;
-  const userId = message?.from?.id;
-  const chatId = message?.chat?.id;
-  if (!Number.isSafeInteger(userId) || !Number.isSafeInteger(chatId)) return null;
-  return { userId, chatId, chatType: String(message.chat.type), text: typeof message.text === "string" ? message.text : "" };
+export async function runPairing(options: {
+        token: Secret; chairmanFile: string; fetch?: typeof fetch; now?: () => number;
+        sleep?: (ms: number) => Promise<void>; print?: (line: string) => void; code?: string; ttlMs?: number; apiBase?: string; signal?: AbortSignal; redactingFetch: RedactingFetch;
+    }): Promise<{ paired: true; userId: number; chatId: number; } | { paired: false; reason: string; }> {
+  const { token, chairmanFile, fetch: fetchImpl = globalThis.fetch, now = Date.now, sleep = defaultSleep, print = defaultPrint,
+    code = generateCode(), ttlMs = PAIRING_TTL_MS, apiBase = TELEGRAM_API, signal, redactingFetch } = options;
+  const session = createPairingSession({ code, now, ttlMs });
+  const getUpdates = updatesFrom({ token, fetch: fetchImpl, apiBase, signal, redactingFetch });
+  print(`Send this to your bot within ${Math.round(ttlMs / (MS_PER_SECOND * 60))} minutes, from your own private chat with it:\n\n  /pair ${code}\n`);
+  let offset: number | undefined;
+  while (!session.expired() && signal?.aborted !== true) {
+    const batch = await getUpdates(offset, pollSeconds(session.expiresAt, now()));
+    if (batch.length === 0) await sleep(EMPTY_BATCH_PAUSE_MS);
+    offset = nextOffset(batch, offset);
+    const paired = judgeBatch(batch, session, print);
+    if (paired === null) continue;
+    writeChairmanFile(chairmanFile, paired, { now });
+    // Confirm the batch with Telegram, so the `/pair` message is not handed again to the listener that polls this bot next.
+    await getUpdates(offset, 0);
+    print(`paired: ${chairmanFile} written (mode 0600)`);
+    return { paired: true, ...paired };
+  }
+  const reason = session.expired() ? REFUSAL.expired : "pairing was cancelled";
+  print(`pairing ended: ${reason}; nothing was written`);
+  return { paired: false, reason };
 }
 
 /**
@@ -87,6 +96,56 @@ export function createPairingSession({ code, now, ttlMs = PAIRING_TTL_MS }: { co
   };
 }
 
+/** The parts pairing reads, or null when it is not a message. */
+function messageParts(update: any): { userId: number; chatId: number; chatType: string; text: string; } | null {
+  const message = update?.message;
+  const userId = message?.from?.id;
+  const chatId = message?.chat?.id;
+  if (!Number.isSafeInteger(userId) || !Number.isSafeInteger(chatId)) return null;
+  return { userId, chatId, chatType: String(message.chat.type), text: typeof message.text === "string" ? message.text : "" };
+}
+
+/** Equal, without the time telling how many leading characters matched. */
+function sameCode(left: string, right: string): boolean {
+  const a = Buffer.from(left);
+  const b = Buffer.from(right);
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
+/**
+ * Hands each update of a batch to the session, in order, so two correct codes in one batch pair the first and refuse the second.
+ * Returns who proved the code, if anyone did.
+ */
+function judgeBatch(batch: any[], session: ReturnType<typeof createPairingSession>, print: (line: string) => void): { userId: number; chatId: number; } | null {
+  let paired: { userId: number; chatId: number; } | null = null;
+  for (const update of batch) {
+    const verdict = session.attempt(update);
+    if (verdict.outcome === "refused") print(`pairing refused: ${verdict.reason}; nothing was written`);
+    if (verdict.outcome === "paired") paired = { userId: verdict.userId, chatId: verdict.chatId };
+  }
+  return paired;
+}
+
+/** The offset that confirms everything seen so far. */
+function nextOffset(batch: any[], offset: number | undefined): number | undefined {
+  return batch.reduce((next, update) => Math.max(next ?? 0, Number(update.update_id) + 1), offset);
+}
+
+/** One `getUpdates` call. */
+function updatesFrom({ token, fetch: fetchImpl, apiBase, signal, redactingFetch }: { token: Secret; fetch: typeof fetch; apiBase: string; signal?: AbortSignal; redactingFetch: RedactingFetch; }): (offset: number | undefined, timeoutSeconds: number) => Promise<any[]> {
+  const guarded = redactingFetch(fetchImpl, token);
+  return async (offset, timeoutSeconds) => {
+    const body = { timeout: timeoutSeconds, allowed_updates: ["message"], ...(offset === undefined ? {} : { offset }) };
+    const response = await guarded(`${apiBase}/bot${token.reveal()}/getUpdates`, {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body), signal,
+    });
+    const parsed = await response.json().catch(() => ({}));
+    if (response.ok && parsed.ok === true && Array.isArray(parsed.result)) return parsed.result;
+    const hint = response.status === 409 ? " (another process is polling this bot: stop the listener first)" : "";
+    throw new Error(token.scrub(`telegram getUpdates failed: ${parsed.error_code ?? response.status} ${parsed.description ?? "no description"}${hint}`));
+  };
+}
+
 /**
  * Writes the chairman file at mode 0600 from its first byte.
  */
@@ -106,68 +165,9 @@ export function writeChairmanFile(path: string, { userId, chatId }: { userId: nu
   renameSync(temporary, path);
 }
 
-/** One `getUpdates` call. */
-function updatesFrom({ token, fetch: fetchImpl, apiBase, signal, redactingFetch }: { token: Secret; fetch: typeof fetch; apiBase: string; signal?: AbortSignal; redactingFetch: RedactingFetch; }): (offset: number | undefined, timeoutSeconds: number) => Promise<any[]> {
-  const guarded = redactingFetch(fetchImpl, token);
-  return async (offset, timeoutSeconds) => {
-    const body = { timeout: timeoutSeconds, allowed_updates: ["message"], ...(offset === undefined ? {} : { offset }) };
-    const response = await guarded(`${apiBase}/bot${token.reveal()}/getUpdates`, {
-      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body), signal,
-    });
-    const parsed = await response.json().catch(() => ({}));
-    if (response.ok && parsed.ok === true && Array.isArray(parsed.result)) return parsed.result;
-    const hint = response.status === 409 ? " (another process is polling this bot: stop the listener first)" : "";
-    throw new Error(token.scrub(`telegram getUpdates failed: ${parsed.error_code ?? response.status} ${parsed.description ?? "no description"}${hint}`));
-  };
-}
-
-/** Whole seconds to long-poll for: the pairing window may end sooner than a full poll. */
-const pollSeconds = (untilMs: number, nowMs: number): number => Math.max(1, Math.min(LONG_POLL_SECONDS, Math.ceil((untilMs - nowMs) / MS_PER_SECOND)));
-
-/** The offset that confirms everything seen so far. */
-function nextOffset(batch: any[], offset: number | undefined): number | undefined {
-  return batch.reduce((next, update) => Math.max(next ?? 0, Number(update.update_id) + 1), offset);
-}
-
-/**
- * Hands each update of a batch to the session, in order, so two correct codes in one batch pair the first and refuse the second.
- * Returns who proved the code, if anyone did.
- */
-function judgeBatch(batch: any[], session: ReturnType<typeof createPairingSession>, print: (line: string) => void): { userId: number; chatId: number; } | null {
-  let paired: { userId: number; chatId: number; } | null = null;
-  for (const update of batch) {
-    const verdict = session.attempt(update);
-    if (verdict.outcome === "refused") print(`pairing refused: ${verdict.reason}; nothing was written`);
-    if (verdict.outcome === "paired") paired = { userId: verdict.userId, chatId: verdict.chatId };
-  }
-  return paired;
-}
-
-export async function runPairing(options: {
-        token: Secret; chairmanFile: string; fetch?: typeof fetch; now?: () => number;
-        sleep?: (ms: number) => Promise<void>; print?: (line: string) => void; code?: string; ttlMs?: number; apiBase?: string; signal?: AbortSignal; redactingFetch: RedactingFetch;
-    }): Promise<{ paired: true; userId: number; chatId: number; } | { paired: false; reason: string; }> {
-  const { token, chairmanFile, fetch: fetchImpl = globalThis.fetch, now = Date.now, sleep = defaultSleep, print = defaultPrint,
-    code = generateCode(), ttlMs = PAIRING_TTL_MS, apiBase = TELEGRAM_API, signal, redactingFetch } = options;
-  const session = createPairingSession({ code, now, ttlMs });
-  const getUpdates = updatesFrom({ token, fetch: fetchImpl, apiBase, signal, redactingFetch });
-  print(`Send this to your bot within ${Math.round(ttlMs / (MS_PER_SECOND * 60))} minutes, from your own private chat with it:\n\n  /pair ${code}\n`);
-  let offset: number | undefined;
-  while (!session.expired() && signal?.aborted !== true) {
-    const batch = await getUpdates(offset, pollSeconds(session.expiresAt, now()));
-    if (batch.length === 0) await sleep(EMPTY_BATCH_PAUSE_MS);
-    offset = nextOffset(batch, offset);
-    const paired = judgeBatch(batch, session, print);
-    if (paired === null) continue;
-    writeChairmanFile(chairmanFile, paired, { now });
-    // Confirm the batch with Telegram, so the `/pair` message is not handed again to the listener that polls this bot next.
-    await getUpdates(offset, 0);
-    print(`paired: ${chairmanFile} written (mode 0600)`);
-    return { paired: true, ...paired };
-  }
-  const reason = session.expired() ? REFUSAL.expired : "pairing was cancelled";
-  print(`pairing ended: ${reason}; nothing was written`);
-  return { paired: false, reason };
+/** A fresh code from the system's randomness. */
+export function generateCode(): string {
+  return Array.from({ length: CODE_LENGTH }, () => CODE_ALPHABET[randomInt(CODE_ALPHABET.length)]).join("");
 }
 
 function defaultSleep(ms: number): Promise<void> {

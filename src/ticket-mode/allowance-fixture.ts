@@ -23,6 +23,29 @@ const line = (role: "user" | "assistant", text: string, at: number): string =>
 
 type Role = "user" | "assistant";
 
+/** NBF-1 refused at 13:00 with the reset at 14:00 as its last reply, its agent idle, and the board's next pass made. */
+export async function refusedIdle() {
+  const run = await liveRun();
+  run.set(T0);
+  run.say("assistant", SAID);
+  run.status("idle");
+  await run.advance(MIN);
+  return run;
+}
+
+/** NBF-1 started and seen working, alone on a board of one slot. */
+export async function liveRun() {
+  const runs = await liveRuns(["NBF-1"], 1);
+  return {
+    ...runs,
+    name: herdrName("NBF-1"),
+    say: (role: Role, text: string, at?: number) => runs.say("NBF-1", role, text, at),
+    status: (value: string) => runs.status("NBF-1", value),
+    /** The transcript's tail as nothing can read it: a line cut or half-written, with no whole entry after the last one the board read. */
+    garble: (text: string) => runs.write("NBF-1", text),
+  };
+}
+
 /**
  * The runs of `keys`, as many started as `max` allows and each started one seen working, on a clock the test moves, from half an hour before {@link T0}. Each started run has a transcript the test writes to with
  * `say(key, …)`; `advance` moves the clock and makes the board's next pass.
@@ -57,27 +80,4 @@ export async function liveRuns(keys: readonly string[], max: number) {
   const prompts = () => made.herdr.calls.filter((args) => args[3] === "prompt" || args[3] === "send-keys");
   const status = (key: string, value: string) => made.status.set(herdrName(key), value);
   return { ...made, say, write, status, advance, prompts, now: () => clock, set: (at: number) => { clock = at; } };
-}
-
-/** NBF-1 started and seen working, alone on a board of one slot. */
-export async function liveRun() {
-  const runs = await liveRuns(["NBF-1"], 1);
-  return {
-    ...runs,
-    name: herdrName("NBF-1"),
-    say: (role: Role, text: string, at?: number) => runs.say("NBF-1", role, text, at),
-    status: (value: string) => runs.status("NBF-1", value),
-    /** The transcript's tail as nothing can read it: a line cut or half-written, with no whole entry after the last one the board read. */
-    garble: (text: string) => runs.write("NBF-1", text),
-  };
-}
-
-/** NBF-1 refused at 13:00 with the reset at 14:00 as its last reply, its agent idle, and the board's next pass made. */
-export async function refusedIdle() {
-  const run = await liveRun();
-  run.set(T0);
-  run.say("assistant", SAID);
-  run.status("idle");
-  await run.advance(MIN);
-  return run;
 }

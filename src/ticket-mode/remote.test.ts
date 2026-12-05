@@ -14,6 +14,35 @@ const SSH = ["-T", "-a", "-x", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
 
 type Tunnel = { argv: readonly string[]; stopped: boolean; drop(exit: Exit): void };
 
+const settle = async () => { for (let i = 0; i < 3; i++) await new Promise((resolve) => setImmediate(resolve)); };
+
+/** Open `r`'s tunnel, then drop it with `stderr` as ssh's last words, and let the drop be seen. */
+async function openThenDrop(r: Pick<ReturnType<typeof remotes>, "remotes" | "tunnels">, stderr: string): Promise<void> {
+  await r.remotes.reach("personal");
+  r.tunnels[0].drop({ code: 255, stderr });
+  await settle();
+}
+
+function remotes(options: Parameters<typeof fakeRunner>[0] = {}, upMs?: number) {
+  const fake = fakeRunner(options);
+  const clock = fakeTimers();
+  const logs: string[] = [];
+  const made = createRemotes([PERSONAL], { runner: fake.runner, log: (line) => logs.push(line), schedule: clock.schedule, now: clock.now, upMs });
+  return { ...fake, ...clock, logs, remotes: made };
+}
+
+/** Timers the test fires by hand: what is scheduled, after how long, and whether it was cancelled, against a clock the test moves. */
+function fakeTimers() {
+  const timers: { fn: () => void; ms: number; cancelled: boolean }[] = [];
+  const clock = { ms: 0 };
+  const schedule = (fn: () => void, ms: number) => {
+    const timer = { fn, ms, cancelled: false };
+    timers.push(timer);
+    return () => { timer.cancelled = true; };
+  };
+  return { timers, schedule, clock, now: () => clock.ms };
+}
+
 /** A runner that runs nothing: it records every argv, answers the info read with `info`, and hands each tunnel to the test to drop. */
 function fakeRunner({ info = { code: 0, stdout: INFO, stderr: "" } as Exit & { stdout: string }, up = true as boolean | (() => boolean) } = {}) {
   const runs: (readonly string[])[] = [];
@@ -35,35 +64,6 @@ function fakeRunner({ info = { code: 0, stdout: INFO, stderr: "" } as Exit & { s
     listening: async () => (typeof up === "function" ? up() : up),
   };
   return { runner, runs, tunnels, removed };
-}
-
-/** Timers the test fires by hand: what is scheduled, after how long, and whether it was cancelled, against a clock the test moves. */
-function fakeTimers() {
-  const timers: { fn: () => void; ms: number; cancelled: boolean }[] = [];
-  const clock = { ms: 0 };
-  const schedule = (fn: () => void, ms: number) => {
-    const timer = { fn, ms, cancelled: false };
-    timers.push(timer);
-    return () => { timer.cancelled = true; };
-  };
-  return { timers, schedule, clock, now: () => clock.ms };
-}
-
-const settle = async () => { for (let i = 0; i < 3; i++) await new Promise((resolve) => setImmediate(resolve)); };
-
-/** Open `r`'s tunnel, then drop it with `stderr` as ssh's last words, and let the drop be seen. */
-async function openThenDrop(r: Pick<ReturnType<typeof remotes>, "remotes" | "tunnels">, stderr: string): Promise<void> {
-  await r.remotes.reach("personal");
-  r.tunnels[0].drop({ code: 255, stderr });
-  await settle();
-}
-
-function remotes(options: Parameters<typeof fakeRunner>[0] = {}, upMs?: number) {
-  const fake = fakeRunner(options);
-  const clock = fakeTimers();
-  const logs: string[] = [];
-  const made = createRemotes([PERSONAL], { runner: fake.runner, log: (line) => logs.push(line), schedule: clock.schedule, now: clock.now, upMs });
-  return { ...fake, ...clock, logs, remotes: made };
 }
 
 test("a remote is reached by reading its port, key and terminal over ssh once, then forwarding a private socket to the board and a port to its terminal", async () => {

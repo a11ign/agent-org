@@ -22,7 +22,7 @@ function answering(answer: RunAnswer) {
 }
 const ok: RunAnswer = { status: 0, stdout: "", stderr: "" };
 
-// --- the view of a row, and `gh api` ------------------------------------------------------------------------------------------------
+// --- the view of a row, and `gh api`
 
 test("a row is viewed with one `issue view` of its repository asking exactly the five fields, and the answer is parsed", () => {
   const seen: string[][] = [];
@@ -41,7 +41,7 @@ test("`gh api` runs the caller's arguments after the verb, and answers the text 
   assert.throws(() => apiTextOf({ args: ["x"], run: () => { throw new Error("HTTP 502"); } }), /HTTP 502/);
 });
 
-// --- the conditional GET ------------------------------------------------------------------------------------------------------------
+// --- the conditional GET
 
 test("a conditional GET puts `-H If-None-Match` FIRST (the ledger keeps the first two words, `api -H`), then `-i`, then the path; an unconditional one is `api -i <path>`", () => {
   const { called, run } = answering({ status: 0, stdout: "HTTP/2.0 200 OK\r\nEtag: W/\"a\"\r\n\r\n{}", stderr: "" });
@@ -71,7 +71,7 @@ test("through the code host, the conditional GET asks its runner for the caller'
   assert.deepEqual(called.map((call) => call.args), [["api", "-H", 'If-None-Match: W/"q"', "-i", "repos/a/b/pulls/3"]]);
 });
 
-// --- the comment on the standing row ------------------------------------------------------------------------------------------------
+// --- the comment on the standing row
 
 test("a comment goes to the row of its repository with the BODY ON STANDARD INPUT (`--body-file -`) and not in an argument", () => {
   const { called, run } = answering(ok);
@@ -104,7 +104,7 @@ test("through the code host, the comment is cut at the bound the caller names an
   assert.deepEqual(called, [{ args: ["issue", "comment", "928", "--repo", "a11ign/agent-org", "--body-file", "-"], input: "b" }]);
 });
 
-// --- the window of closed rows the Haiku report reads (moved from src/packaging/haiku-tier.test.ts, agent-org#707, #5076) ----------------
+// --- the window of closed rows the Haiku report reads (moved from src/packaging/haiku-tier.test.ts, agent-org#707, #5076)
 
 const REPO = "a11ign/agent-org";
 const CLOSED_WINDOW = (since: string, maxPages: number): SinceRead => ({ kind: "issues", states: ["CLOSED"], orderBy: "UPDATED_AT", repo: REPO, select: "number closedAt", since, maxPages });

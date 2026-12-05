@@ -61,12 +61,6 @@ const scopeOf = (key: string): string | null => homeProjectDeclaration().tracker
 type Read = Readonly<{ ref: ItemRef | null; flagHeld: boolean; ruling: boolean }>;
 const read = new Map<string, Read>();
 
-export function itemOf(order: Pick<DecisionOrder, "causeKey">): ItemRef | null {
-  const found = /(?:^|\/)row-(?:([a-z0-9-]+)#)?(\d+)$/.exec(order.causeKey);
-  const scope = found === null ? null : scopeOf(found[1] ?? "");
-  return found === null || scope === null ? null : { tracker: "github", scope, id: Number(found[2]) };
-}
-
 const flagOf = (order: DecisionOrder): `answer-owed:${string}` | null =>
   order.session === undefined || order.session === "" ? null : `answer-owed:${order.session}`;
 
@@ -87,6 +81,12 @@ export function buildQuestion(order: DecisionOrder, port: Parameters<DecisionCla
     ...(forced ? ["This item must be `escalate`: " + (flagHeld ? "its text asks for a ruling or an admin step." : "the order's flag is no longer on it, so there is nothing to decide.")] : []),
   ].join("\n");
   return { text, default: ESCALATE, allowed: forced ? [ESCALATE] : [...ALLOWED] };
+}
+
+export function itemOf(order: Pick<DecisionOrder, "causeKey">): ItemRef | null {
+  const found = /(?:^|\/)row-(?:([a-z0-9-]+)#)?(\d+)$/.exec(order.causeKey);
+  const scope = found === null ? null : scopeOf(found[1] ?? "");
+  return found === null || scope === null ? null : { tracker: "github", scope, id: Number(found[2]) };
 }
 
 /** The question that picks the tier. The default is Haiku; `serveByRun` moves to Sonnet when the provider picks it or answers under its confidence floor. */

@@ -19,19 +19,6 @@ export const BEFORE_WORK: ReadonlySet<string> = new Set(["backlog", "unstarted"]
 /** The workflow state an issue is in. */
 export const currentState = (issue: IssueJson): WorkflowState => stateOf(issue, labelNames(issue));
 
-/** Puts `issue` in `target`: its labels for an open state, its open or closed state for every one. */
-export async function writeState(at: Repository, issue: IssueJson, target: WorkflowState): Promise<void> {
-  const path = `${repoPath(at)}/issues/${issue.number}`;
-  if (!isOpenState(target)) {
-    await callGitHub(at.client, "PATCH", path, { state: "closed", state_reason: CLOSE_REASONS[target.type] });
-    return;
-  }
-  for (const label of labelNames(issue).filter(isStateLabel)) await callGitHub(at.client, "DELETE", `${path}/labels/${encodeURIComponent(label)}`);
-  const label = labelOfState(target);
-  if (label !== null) await callGitHub(at.client, "POST", `${path}/labels`, { labels: [label] });
-  if (issue.state !== "open") await callGitHub(at.client, "PATCH", path, { state: "open" });
-}
-
 /** The issue a key names, or a thrown refusal naming the key: a write to a ticket the repository has none of is an error. */
 export async function fetchIssueOrThrow(at: Repository, number: number | null, key: string): Promise<IssueJson> {
   const issue = number === null ? null : await fetchIssue(at, number);
@@ -52,6 +39,19 @@ export async function moveIssueFrom(at: Repository, issue: IssueJson, name: stri
   if (!from.has(current.type) || current.name === target.name) return { moved: null, note: null };
   await writeState(at, issue, target);
   return { moved: { from: current.name, to: target.name }, note: null };
+}
+
+/** Puts `issue` in `target`: its labels for an open state, its open or closed state for every one. */
+export async function writeState(at: Repository, issue: IssueJson, target: WorkflowState): Promise<void> {
+  const path = `${repoPath(at)}/issues/${issue.number}`;
+  if (!isOpenState(target)) {
+    await callGitHub(at.client, "PATCH", path, { state: "closed", state_reason: CLOSE_REASONS[target.type] });
+    return;
+  }
+  for (const label of labelNames(issue).filter(isStateLabel)) await callGitHub(at.client, "DELETE", `${path}/labels/${encodeURIComponent(label)}`);
+  const label = labelOfState(target);
+  if (label !== null) await callGitHub(at.client, "POST", `${path}/labels`, { labels: [label] });
+  if (issue.state !== "open") await callGitHub(at.client, "PATCH", path, { state: "open" });
 }
 
 /** Puts the issue back in `move.from` while it is still in `move.to`, and answers a note when the workflow has no state `move.from`. */

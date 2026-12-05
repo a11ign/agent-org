@@ -33,16 +33,6 @@ const reply = (tier: [string, number], size: [number, number]) => ({
 });
 
 type Reply = { status?: number; body?: unknown; throws?: boolean; hangs?: boolean };
-function fakeFetch(r: Reply) {
-  const calls: { url: string; init: any }[] = [];
-  const fn = (async (url: string, init: any) => {
-    calls.push({ url, init });
-    if (r.throws) throw new Error("connection refused");
-    if (r.hangs) return new Promise(() => {});
-    return { ok: (r.status ?? 200) < 400, status: r.status ?? 200, json: async () => r.body };
-  }) as unknown as typeof fetch;
-  return { fn, calls };
-}
 
 /** A project directory, a host, a fake network and everything one run can leak through. `switches` is the text of `.agent-org/decisions.json`, absent when `undefined`; `floors` is the text of `.agent-org/confidence-floors.json`, the same. */
 function rig(opts: { triage?: unknown; switches?: string; floors?: string; reply?: Reply; readKey?: (path: string) => string } = {}) {
@@ -67,6 +57,17 @@ function rig(opts: { triage?: unknown; switches?: string; floors?: string; reply
   };
   const log = () => (existsSync(logPath) ? readFileSync(logPath, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []);
   return { deps, net, lines, reads, log, logPath, floorsPath };
+}
+
+function fakeFetch(r: Reply) {
+  const calls: { url: string; init: any }[] = [];
+  const fn = (async (url: string, init: any) => {
+    calls.push({ url, init });
+    if (r.throws) throw new Error("connection refused");
+    if (r.hangs) return new Promise(() => {});
+    return { ok: (r.status ?? 200) < 400, status: r.status ?? 200, json: async () => r.body };
+  }) as unknown as typeof fetch;
+  return { fn, calls };
 }
 const ON = JSON.stringify({ "model-routing": true });
 const FALLBACKS = { tier: "sonnet", size: 3 };

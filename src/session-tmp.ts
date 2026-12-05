@@ -24,16 +24,6 @@ export const runTmpName = (label: string): string => `${RUN_TMP_PREFIX}${label.r
 /** A session's private `TMPDIR` under `base`. PURE. */
 export const runTmpDir = (base: string, label: string): string => join(base, runTmpName(label));
 
-/** Make a session's directory, or say why it could not be made. A session whose directory cannot be made is started without a `TMPDIR` and not refused: the shared `/tmp` is the old behaviour, and a stopped session is worse. */
-export function makeRunTmp(base: string, dir: string): string | null {
-  try {
-    mkdirSync(requirePrivate(dir, base), { recursive: true });
-    return null;
-  } catch (err) {
-    return err instanceof Error ? err.message.split("\n")[0]! : String(err);
-  }
-}
-
 /** What {@link privateTmpEnv} answers: the variable to start the session with, or why it starts without one. */
 export type PrivateTmp = Readonly<{ env: Record<string, string>; refusal?: undefined }> | Readonly<{ env: Record<string, never>; refusal: string }>;
 
@@ -46,4 +36,14 @@ export function privateTmpEnv(base: string | undefined, label: string): PrivateT
   const dir = runTmpDir(base, label);
   const refusal = makeRunTmp(base, dir);
   return refusal === null ? { env: { [TMPDIR_ENV]: dir } } : { env: {}, refusal };
+}
+
+/** Make a session's directory, or say why it could not be made. A session whose directory cannot be made is started without a `TMPDIR` and not refused: the shared `/tmp` is the old behaviour, and a stopped session is worse. */
+export function makeRunTmp(base: string, dir: string): string | null {
+  try {
+    mkdirSync(requirePrivate(dir, base), { recursive: true });
+    return null;
+  } catch (err) {
+    return err instanceof Error ? err.message.split("\n")[0]! : String(err);
+  }
 }

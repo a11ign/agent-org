@@ -11,23 +11,6 @@ export type PaneBackgroundWork = Readonly<{ shells: number; monitors: number }>;
 
 type Kind = "shell" | "monitor";
 
-/** The text of a message's content: a string, or the text blocks of a list. */
-function textOf(content: unknown): string {
-  if (typeof content === "string") return content;
-  if (!Array.isArray(content)) return "";
-  return content.map((block) => (block as { text?: unknown })?.text).filter((text): text is string => typeof text === "string").join("\n");
-}
-
-/** A line's JSON record, or null when the line is not JSON: such a line is skipped, never fatal. */
-function recordOf(line: string): Record<string, unknown> | null {
-  try {
-    const record = JSON.parse(line) as unknown;
-    return record !== null && typeof record === "object" ? record as Record<string, unknown> : null;
-  } catch {
-    return null;
-  }
-}
-
 /**
  * The background work a session's transcript shows as live. A Bash call with `run_in_background: true`, answered `Command running in background with
  * ID: <id>`, is a shell; a Monitor, answered `Monitor started (task <id>, ...`, is a monitor. Each ends on its `<task-notification>` (in a user message or
@@ -68,6 +51,23 @@ export function liveBackgroundWork(transcript: string): LiveBackgroundWork {
   }
   const live = [...started].filter(([id]) => !ended.has(id));
   return { shells: live.filter(([, kind]) => kind === "shell").map(([id]) => id), monitors: live.filter(([, kind]) => kind === "monitor").map(([id]) => id) };
+}
+
+/** A line's JSON record, or null when the line is not JSON: such a line is skipped, never fatal. */
+function recordOf(line: string): Record<string, unknown> | null {
+  try {
+    const record = JSON.parse(line) as unknown;
+    return record !== null && typeof record === "object" ? record as Record<string, unknown> : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The text of a message's content: a string, or the text blocks of a list. */
+function textOf(content: unknown): string {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  return content.map((block) => (block as { text?: unknown })?.text).filter((text): text is string => typeof text === "string").join("\n");
 }
 
 /**

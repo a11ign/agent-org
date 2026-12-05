@@ -23,18 +23,6 @@ export type Release = "normal" | "breaking";
 /** An update the page has reason to think is under way: which kind, the version the instance ran and the one it is moving to. */
 export type Underway = Readonly<{ release: Release; from: string; to: string }>;
 
-/**
- * The update an instance's answer says is under way, or null: the target is the drain note's, else `next`, and the version the instance runs is where it moves from. Without both, or when they
- * are the same version (a drain record that outlives the swap), there is nothing to show "from vX to vY" for. PURE.
- */
-export function underwayOf(update: UpdateInfo | null | undefined): Underway | null {
-  const note = update?.note ?? null;
-  const from = update?.version ?? null;
-  const to = note?.target ?? update?.next ?? null;
-  if (from === null || to === null || from === to) return null;
-  return { release: note === null ? "normal" : "breaking", from, to };
-}
-
 /** The run of failed polls the page is in, from when the first one failed, with what the last good read said of the update. */
 export type Outage = Readonly<{ since: number; known: UpdateInfo | null }>;
 
@@ -49,13 +37,6 @@ export const IDLE: Track = { outage: null, back: null };
 /** One queue poll as the model sees it: its state, the `update` of its (last good) data, and when it was seen. */
 export type Read = Readonly<{ state: PollState; update: UpdateInfo | null; at: number }>;
 
-/** The Back a first good read makes, or null: the version it reports is not the one the page knew, which is the page's proof that the instance moved. PURE. */
-function backAfter(known: UpdateInfo | null, update: UpdateInfo | null): Back | null {
-  const [before, after] = [known?.version ?? null, update?.version ?? null];
-  if (before === null || after === null || before === after) return null;
-  return { to: after, release: known?.note == null ? "normal" : "breaking" };
-}
-
 /**
  * What the page remembers after a poll. A `reconnecting` poll starts an outage, or continues the one it is in; a good read ends it, and is a Back when the version changed; any other state (loading, an error
  * the server answered with, an unreachable SSH connection) ends it with no screen. Back stays until a new outage starts. Returns `track` itself when nothing changed. PURE.
@@ -67,6 +48,13 @@ export function trackAfter(track: Track, { state, update, at }: Read): Track {
     return { outage: null, back: backAfter(track.outage.known, update) ?? track.back };
   }
   return track.outage === null ? track : { ...track, outage: null };
+}
+
+/** The Back a first good read makes, or null: the version it reports is not the one the page knew, which is the page's proof that the instance moved. PURE. */
+function backAfter(known: UpdateInfo | null, update: UpdateInfo | null): Back | null {
+  const [before, after] = [known?.version ?? null, update?.version ?? null];
+  if (before === null || after === null || before === after) return null;
+  return { to: after, release: known?.note == null ? "normal" : "breaking" };
 }
 
 /** Whether an outage has lasted long enough to be Slow, at `now`. PURE. */
@@ -85,4 +73,16 @@ export function viewOf({ outage, back }: Track, now: number): UpdateView {
   if (back !== null) return { kind: "back", ...back };
   const underway = outage === null ? null : underwayOf(outage.known);
   return outage === null || underway === null ? NO_UPDATE : { kind: "updating", ...underway, slow: isSlow(outage, now) };
+}
+
+/**
+ * The update an instance's answer says is under way, or null: the target is the drain note's, else `next`, and the version the instance runs is where it moves from. Without both, or when they
+ * are the same version (a drain record that outlives the swap), there is nothing to show "from vX to vY" for. PURE.
+ */
+export function underwayOf(update: UpdateInfo | null | undefined): Underway | null {
+  const note = update?.note ?? null;
+  const from = update?.version ?? null;
+  const to = note?.target ?? update?.next ?? null;
+  if (from === null || to === null || from === to) return null;
+  return { release: note === null ? "normal" : "breaking", from, to };
 }

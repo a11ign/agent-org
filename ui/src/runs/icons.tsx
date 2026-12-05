@@ -15,16 +15,6 @@ export const STATUS_TONE: Readonly<Record<RunStatus, string>> = {
   "awaiting-review": "tone-planning", "not-merging": "tone-warn", "ready-to-merge": "tone-success", publishing: "tone-warn", published: "tone-published", checked: "tone-success", completed: "tone-success", failed: "tone-danger", cancelled: "tone-muted",
 };
 
-/** The board's spinner: a ring in the status colour with its track, turning (`.spin` stops for reduced motion). */
-function Spinner({ track }: Readonly<{ track: string }>) {
-  return (
-    <>
-      <circle className={track} cx="9" cy="9" r="7" strokeWidth="2" fill="none" />
-      <path className="spinner-arc" d="M9 2a7 7 0 0 1 7 7" strokeWidth="2" strokeLinecap="round" fill="none" />
-    </>
-  );
-}
-
 /** The ring of Queued, which Waiting takes as well (A11-272): a run parked on a wait has nothing at work in it, so its icon does not turn, and no new design is made for it. */
 const RING = <circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" strokeWidth="2" />;
 
@@ -114,6 +104,16 @@ export function StatusIcon({ status }: Readonly<{ status: RunStatus }>) {
     <svg {...common} viewBox="0 0 16 16" fill="none">
       {OWN_SHAPES[status]}
     </svg>
+  );
+}
+
+/** The board's spinner: a ring in the status colour with its track, turning (`.spin` stops for reduced motion). */
+function Spinner({ track }: Readonly<{ track: string }>) {
+  return (
+    <>
+      <circle className={track} cx="9" cy="9" r="7" strokeWidth="2" fill="none" />
+      <path className="spinner-arc" d="M9 2a7 7 0 0 1 7 7" strokeWidth="2" strokeLinecap="round" fill="none" />
+    </>
   );
 }
 

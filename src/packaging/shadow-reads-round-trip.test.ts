@@ -48,7 +48,7 @@ test("the JSON round trip of `args` leaves `decide`'s answer unchanged on a fixt
   assert.throws(() => survives(withDate), "and so does a Date");
 });
 
-// --- #2858: the tap must write what `decide` NEEDS, and not only something that parses ---------------------------------------------
+// --- #2858: the tap must write what `decide` NEEDS, and not only something that parses
 // `decide`'s `closings` is a `Map`, and `blockerClearedOrders` backs off on its CONTENT. Reviving only the type (an empty Map) replays 1 order against 2,
 // so the equality below is made on a fixture in which a blocker is clearing and the order depends on what is in the map.
 const CLOSED_AN_HOUR_AGO = FIRST_TICK - 3_600_000;

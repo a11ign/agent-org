@@ -28,6 +28,13 @@ const SUITE_LOG = stamped(["not ok 3 - the push is the end of the round", "Asser
 /** Lets what the pool started and did not wait for (the round a watch queued and the tick it kicked) finish. */
 const settled = async (): Promise<void> => { for (let turn = 0; turn < 50; turn += 1) await new Promise((resolve) => setImmediate(resolve)); };
 
+/** The full sweep `later` ms after the host stopped refusing to start a reviewer: the lines it logged. */
+async function sweptAfterRefusal(run: Awaited<ReturnType<typeof refusedAtFirstLook>>, later: number): Promise<string[]> {
+  run.reviewer.refuseWith(null);
+  run.clock.ms += later;
+  return captured(async () => { await run.pool.reviewNewHeads(); });
+}
+
 /** Run `act` with the board's log captured, and return the lines it wrote. */
 async function captured(act: () => Promise<void>): Promise<string[]> {
   const written: string[] = [];
@@ -39,6 +46,14 @@ async function captured(act: () => Promise<void>): Promise<string[]> {
     process.stderr.write = write;
   }
   return written;
+}
+
+/** A green head whose first look found the host refusing to start a reviewer, so the head stays green and unreviewed. */
+async function refusedAtFirstLook() {
+  const run = await endedRun({ withRun: false });
+  run.reviewer.refuseWith("no seat is free for a reviewer");
+  await captured(async () => { await run.pool.reviewNewHeads(); });
+  return run;
 }
 
 /**
@@ -62,21 +77,6 @@ async function endedRun({ settled: green = true, feedback = {}, withRun = true }
   const pull = host.pullAt(url)!;
   const entry = () => fixture.store.get().entries[0];
   return { clock, fixture, host, reviewer, pool, pull, url, entry };
-}
-
-/** A green head whose first look found the host refusing to start a reviewer, so the head stays green and unreviewed. */
-async function refusedAtFirstLook() {
-  const run = await endedRun({ withRun: false });
-  run.reviewer.refuseWith("no seat is free for a reviewer");
-  await captured(async () => { await run.pool.reviewNewHeads(); });
-  return run;
-}
-
-/** The full sweep `later` ms after the host stopped refusing to start a reviewer: the lines it logged. */
-async function sweptAfterRefusal(run: Awaited<ReturnType<typeof refusedAtFirstLook>>, later: number): Promise<string[]> {
-  run.reviewer.refuseWith(null);
-  run.clock.ms += later;
-  return captured(async () => { await run.pool.reviewNewHeads(); });
 }
 
 /** The feedback of a pull request whose required check `suite (1)` is red at `HEAD`. */

@@ -42,33 +42,6 @@ const SCORE_LEVELS = [1, 2, 3, 4, 5];
 /** TypeSafe's own formula, `confidence = (p_max - 1/n) / (1 - 1/n)` (docs.typesafe.ai/confidence): what a reply's confidence is of the distribution it carries. */
 const confidenceOf = (pMax: number, n: number): number => (pMax - 1 / n) / (1 - 1 / n);
 
-/** A yes/no reply: the chosen answer at `confidence` (its probability follows from the formula), or P(yes) set outright, in which case the confidence follows from IT. */
-function choiceReply(chosen: string, confidence: number, pYes?: number) {
-  if (pYes !== undefined) return { type: "choice", choice: pYes >= 0.5 ? "yes" : "no", confidence: confidenceOf(Math.max(pYes, 1 - pYes), 2), probabilities: { yes: pYes, no: 1 - pYes } };
-  const pChosen = 0.5 + confidence / 2;
-  return { type: "choice", choice: chosen, confidence, probabilities: { [chosen]: pChosen, [chosen === "yes" ? "no" : "yes"]: 1 - pChosen } };
-}
-
-/** A score reply, its probabilities keyed by zero-based position as the API's are: the level at `confidence` with the rest spread evenly, or the levels set outright. */
-function scoreReply(level: number, confidence: number, levels?: Record<number, number>) {
-  const pMax = levels === undefined ? 0.2 + 0.8 * confidence : Math.max(...Object.values(levels));
-  const by = Object.fromEntries(SCORE_LEVELS.map((at) => [at, levels === undefined ? (at === level ? pMax : (1 - pMax) / (SCORE_LEVELS.length - 1)) : levels[at] ?? 0]));
-  const top = Number(Object.entries(by).sort(([, a], [, b]) => b - a)[0][0]);
-  const probabilities = Object.fromEntries(Object.entries(by).map(([at, p]) => [String(Number(at) - 1), p]));
-  return { type: "score", score: positionOf(top), confidence: levels === undefined ? confidence : confidenceOf(pMax, SCORE_LEVELS.length), probabilities };
-}
-
-/** The provider's reply for a set of answers; `low` names the one question answered under the floor, and `p` sets a question's probabilities outright. */
-function reply(given: Given) {
-  const base = { ...CLEAN_HAIKU, ...given };
-  const answers = Object.fromEntries((Object.keys(QUESTIONS) as (keyof Answers)[]).map((name) => {
-    const confidence = name === given.low ? 0.5 : given.confidence ?? 0.95;
-    if (name === "score") return [name, scoreReply(base.score as number, confidence, given.p?.score)];
-    return [name, choiceReply(base[name] as string, confidence, given.p?.[name])];
-  }));
-  return { answers };
-}
-
 /**
  * WHAT THE API'S OPENAPI DOCUMENT REQUIRES OF A QUESTION, copied from `components.schemas.ChoiceQuestion` and `ScoreQuestion` of https://api.typesafe.ai/openapi.json (read 2026-10-10,
  * version 0.2.0), the parts a request can break: `criteria` is required; a choice's is an OBJECT of descriptions by choice, a score's an ORDERED ARRAY of at least one level; a
@@ -86,65 +59,6 @@ const OPENAPI_QUESTIONS: Readonly<Record<"choice" | "score", Schema>> = {
 
 const kindOf = (value: unknown): string => (value === null ? "null" : Array.isArray(value) ? "array" : typeof value);
 
-/** The first way `value` is not what `schema` says, or `null`: the subset of JSON Schema the two question schemas use, nothing more. */
-function mismatch(value: unknown, schema: Schema, at: string): string | null {
-  if (schema.anyOf !== undefined) return schema.anyOf.some((alternative) => mismatch(value, alternative, at) === null) ? null : `${at}: ${kindOf(value)} is none of ${schema.anyOf.map((a) => a.type).join(", ")}`;
-  if (schema.type !== undefined && kindOf(value) !== schema.type) return `${at}: ${kindOf(value)} is not ${schema.type}`;
-  if ("const" in schema && value !== schema.const) return `${at}: not ${JSON.stringify(schema.const)}`;
-  if (Array.isArray(value)) {
-    if (value.length < (schema.minItems ?? 0)) return `${at}: needs at least ${schema.minItems} items`;
-    return value.map((item, i) => mismatch(item, schema.items ?? {}, `${at}[${i}]`)).find((found) => found !== null) ?? null;
-  }
-  if (typeof value !== "object" || value === null) return null;
-  const record = value as Record<string, unknown>;
-  const missing = (schema.required ?? []).find((name) => record[name] === undefined);
-  if (missing !== undefined) return `${at}.${missing}: required`;
-  const each = typeof schema.additionalProperties === "object" ? schema.additionalProperties : undefined;
-  return Object.entries(record).map(([name, v]) => { const sub = schema.properties?.[name] ?? each; return sub === undefined ? null : mismatch(v, sub, `${at}.${name}`); }).find((found) => found !== null) ?? null;
-}
-
-function violation(sent: unknown): string | null {
-  const questions = (sent as { questions?: Record<string, { type?: string; instructions?: unknown }> } | null)?.questions;
-  if (typeof questions !== "object" || questions === null) return "questions: required";
-  for (const [name, q] of Object.entries(questions)) {
-    if (typeof q?.instructions !== "string") return `${name}.instructions: required`;
-    if (q.type !== "score" && q.type !== "choice") return `${name}.type: not a question type`;
-    const found = mismatch(q, OPENAPI_QUESTIONS[q.type], name);
-    if (found !== null) return found;
-  }
-  return null;
-}
-
-function rig(opts: { triage?: unknown; switches?: string; body?: unknown; haikuSwitch?: string; throws?: boolean; validates?: boolean } = {}) {
-  const dir = tmpDir("engineer-route-");
-  if (opts.switches !== undefined) {
-    mkdirSync(join(dir, ".agent-org"));
-    writeFileSync(decisionSwitchesPath(dir), opts.switches);
-  }
-  const haikuSwitch = join(dir, "haiku-tier.json");
-  writeFileSync(haikuSwitch, opts.haikuSwitch ?? '{ "enabled": true }');
-  let calls = 0;
-  const sent: unknown[] = [];
-  const fn = (async (_url: string, init: { body: string }) => {
-    calls += 1;
-    if (opts.throws) throw new Error("connection refused");
-    sent.push(JSON.parse(init.body));
-    // A fake that accepts any body is what let a request the API rejected pass every test: with `validates`, a body the API would refuse is its HTTP 422.
-    if (opts.validates && violation(sent.at(-1)) !== null) return { ok: false, status: 422, json: async () => ({ detail: [{ type: "missing", msg: violation(sent.at(-1)) }] }) };
-    return { ok: true, status: 200, json: async () => opts.body ?? reply({}) };
-  }) as unknown as typeof fetch;
-  const logPath = decisionLogPathFrom(join(dir, "state", "wake-ledger"));
-  const reads: string[] = [];
-  // `routing` is PINNED to the absent declaration (the four traits, composed): left out, `routeEngineer` reads the HOME project's `routing` block, and a11ign/a11ign set
-  // `routing: { question: "choice" }` in the #4953 ruling, so every test here that drives the four traits was reading a project fact and not the thing it names. A test
-  // that means the one-question form spreads `CHOICE` over these deps, as the `choose` helper below does.
-  const deps: DecisionDeps & { haikuSwitchPath: string; routing: RoutingDeclaration } = {
-    host: withTriage(opts.triage), fetch: fn, state: freshState(), timeoutMs: 50, diagnostic: () => {}, switchesPath: decisionSwitchesPath(dir), logPath, now: () => 1_000,
-    readKey: (path) => { reads.push(path); return "tsk-FAKE"; }, haikuSwitchPath: haikuSwitch, routing: ABSENT_ROUTING,
-  };
-  const log = () => (existsSync(logPath) ? readFileSync(logPath, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []);
-  return { deps, calls: () => calls, sent, reads, log, logPath };
-}
 const ON = JSON.stringify({ "model-routing": true });
 
 // --- composeRoute: pure, on the provider's probabilities (#4875 on #4764) ---
@@ -635,6 +549,92 @@ test("spawnClaimer.tier: a routed row gets its route's profile; a row with no ro
 
 /** The outcome line `routeEngineer` appended for the row, as a person reads it. */
 const outcomeOf = (r: ReturnType<typeof rig>): string => r.log().filter(isOutcomeLine).at(-1).outcome;
+function rig(opts: { triage?: unknown; switches?: string; body?: unknown; haikuSwitch?: string; throws?: boolean; validates?: boolean } = {}) {
+  const dir = tmpDir("engineer-route-");
+  if (opts.switches !== undefined) {
+    mkdirSync(join(dir, ".agent-org"));
+    writeFileSync(decisionSwitchesPath(dir), opts.switches);
+  }
+  const haikuSwitch = join(dir, "haiku-tier.json");
+  writeFileSync(haikuSwitch, opts.haikuSwitch ?? '{ "enabled": true }');
+  let calls = 0;
+  const sent: unknown[] = [];
+  const fn = (async (_url: string, init: { body: string }) => {
+    calls += 1;
+    if (opts.throws) throw new Error("connection refused");
+    sent.push(JSON.parse(init.body));
+    // A fake that accepts any body is what let a request the API rejected pass every test: with `validates`, a body the API would refuse is its HTTP 422.
+    if (opts.validates && violation(sent.at(-1)) !== null) return { ok: false, status: 422, json: async () => ({ detail: [{ type: "missing", msg: violation(sent.at(-1)) }] }) };
+    return { ok: true, status: 200, json: async () => opts.body ?? reply({}) };
+  }) as unknown as typeof fetch;
+  const logPath = decisionLogPathFrom(join(dir, "state", "wake-ledger"));
+  const reads: string[] = [];
+  // `routing` is PINNED to the absent declaration (the four traits, composed): left out, `routeEngineer` reads the HOME project's `routing` block, and a11ign/a11ign set
+  // `routing: { question: "choice" }` in the #4953 ruling, so every test here that drives the four traits was reading a project fact and not the thing it names. A test
+  // that means the one-question form spreads `CHOICE` over these deps, as the `choose` helper below does.
+  const deps: DecisionDeps & { haikuSwitchPath: string; routing: RoutingDeclaration } = {
+    host: withTriage(opts.triage), fetch: fn, state: freshState(), timeoutMs: 50, diagnostic: () => {}, switchesPath: decisionSwitchesPath(dir), logPath, now: () => 1_000,
+    readKey: (path) => { reads.push(path); return "tsk-FAKE"; }, haikuSwitchPath: haikuSwitch, routing: ABSENT_ROUTING,
+  };
+  const log = () => (existsSync(logPath) ? readFileSync(logPath, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []);
+  return { deps, calls: () => calls, sent, reads, log, logPath };
+}
+
+/** The provider's reply for a set of answers; `low` names the one question answered under the floor, and `p` sets a question's probabilities outright. */
+function reply(given: Given) {
+  const base = { ...CLEAN_HAIKU, ...given };
+  const answers = Object.fromEntries((Object.keys(QUESTIONS) as (keyof Answers)[]).map((name) => {
+    const confidence = name === given.low ? 0.5 : given.confidence ?? 0.95;
+    if (name === "score") return [name, scoreReply(base.score as number, confidence, given.p?.score)];
+    return [name, choiceReply(base[name] as string, confidence, given.p?.[name])];
+  }));
+  return { answers };
+}
+
+/** A score reply, its probabilities keyed by zero-based position as the API's are: the level at `confidence` with the rest spread evenly, or the levels set outright. */
+function scoreReply(level: number, confidence: number, levels?: Record<number, number>) {
+  const pMax = levels === undefined ? 0.2 + 0.8 * confidence : Math.max(...Object.values(levels));
+  const by = Object.fromEntries(SCORE_LEVELS.map((at) => [at, levels === undefined ? (at === level ? pMax : (1 - pMax) / (SCORE_LEVELS.length - 1)) : levels[at] ?? 0]));
+  const top = Number(Object.entries(by).sort(([, a], [, b]) => b - a)[0][0]);
+  const probabilities = Object.fromEntries(Object.entries(by).map(([at, p]) => [String(Number(at) - 1), p]));
+  return { type: "score", score: positionOf(top), confidence: levels === undefined ? confidence : confidenceOf(pMax, SCORE_LEVELS.length), probabilities };
+}
+
+/** A yes/no reply: the chosen answer at `confidence` (its probability follows from the formula), or P(yes) set outright, in which case the confidence follows from IT. */
+function choiceReply(chosen: string, confidence: number, pYes?: number) {
+  if (pYes !== undefined) return { type: "choice", choice: pYes >= 0.5 ? "yes" : "no", confidence: confidenceOf(Math.max(pYes, 1 - pYes), 2), probabilities: { yes: pYes, no: 1 - pYes } };
+  const pChosen = 0.5 + confidence / 2;
+  return { type: "choice", choice: chosen, confidence, probabilities: { [chosen]: pChosen, [chosen === "yes" ? "no" : "yes"]: 1 - pChosen } };
+}
+
+function violation(sent: unknown): string | null {
+  const questions = (sent as { questions?: Record<string, { type?: string; instructions?: unknown }> } | null)?.questions;
+  if (typeof questions !== "object" || questions === null) return "questions: required";
+  for (const [name, q] of Object.entries(questions)) {
+    if (typeof q?.instructions !== "string") return `${name}.instructions: required`;
+    if (q.type !== "score" && q.type !== "choice") return `${name}.type: not a question type`;
+    const found = mismatch(q, OPENAPI_QUESTIONS[q.type], name);
+    if (found !== null) return found;
+  }
+  return null;
+}
+
+/** The first way `value` is not what `schema` says, or `null`: the subset of JSON Schema the two question schemas use, nothing more. */
+function mismatch(value: unknown, schema: Schema, at: string): string | null {
+  if (schema.anyOf !== undefined) return schema.anyOf.some((alternative) => mismatch(value, alternative, at) === null) ? null : `${at}: ${kindOf(value)} is none of ${schema.anyOf.map((a) => a.type).join(", ")}`;
+  if (schema.type !== undefined && kindOf(value) !== schema.type) return `${at}: ${kindOf(value)} is not ${schema.type}`;
+  if ("const" in schema && value !== schema.const) return `${at}: not ${JSON.stringify(schema.const)}`;
+  if (Array.isArray(value)) {
+    if (value.length < (schema.minItems ?? 0)) return `${at}: needs at least ${schema.minItems} items`;
+    return value.map((item, i) => mismatch(item, schema.items ?? {}, `${at}[${i}]`)).find((found) => found !== null) ?? null;
+  }
+  if (typeof value !== "object" || value === null) return null;
+  const record = value as Record<string, unknown>;
+  const missing = (schema.required ?? []).find((name) => record[name] === undefined);
+  if (missing !== undefined) return `${at}.${missing}: required`;
+  const each = typeof schema.additionalProperties === "object" ? schema.additionalProperties : undefined;
+  return Object.entries(record).map(([name, v]) => { const sub = schema.properties?.[name] ?? each; return sub === undefined ? null : mismatch(v, sub, `${at}.${name}`); }).find((found) => found !== null) ?? null;
+}
 
 test("the outcome line reads `route <route> via <via> (<why>)`, and what <why> says is the reason for each via: jev, fallback, refused, override", async () => {
   // jev, every answer given: the answers that composed the route.

@@ -30,10 +30,6 @@ export interface PnpmSearch { node: string; path: string; exists: (path: string)
 /** The commands that give a machine a runner, shown first on a Homebrew Node. Both are what the ticket (A11-185) names. */
 export const COREPACK_FIXES = ["brew install corepack", "npm install -g corepack"];
 
-function realSearch(): PnpmSearch {
-  return { node: process.execPath, path: process.env.PATH ?? "", exists: existsSync };
-}
-
 /** Run the pinned pnpm with `args` through the first runner that exists, and say which. Throws, naming both fixes, when none does. */
 export function pinnedPnpm(args: readonly string[], search: PnpmSearch = realSearch()): { command: string; args: string[]; via: PnpmRunner } {
   const pinned = `pnpm@${TOOL_PNPM_VERSION}`;
@@ -44,4 +40,8 @@ export function pinnedPnpm(args: readonly string[], search: PnpmSearch = realSea
   const npm = npmCliScriptCandidates("npm").find(search.exists);
   if (npm !== undefined) return { command: search.node, args: [npm, "exec", "--yes", pinned, "--", ...args], via: "npm exec" };
   throw new Error(`pnpm ${TOOL_PNPM_VERSION} cannot run: there is no corepack beside node or on PATH, and no npm to run \`npm exec\` with. To fix it, run one of: ${COREPACK_FIXES.join(" ; ")}`);
+}
+
+function realSearch(): PnpmSearch {
+  return { node: process.execPath, path: process.env.PATH ?? "", exists: existsSync };
 }

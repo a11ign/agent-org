@@ -36,22 +36,6 @@ function seedPulls(count: number, offset = 0, over: (index: number) => Parameter
 
 const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, env: sandboxGitEnv(), encoding: "utf8" });
 
-/**
- * A disposable repo with THREE remote-tracking branches: `agent/no-pr-stranded` (genuinely ahead of main,
- * the shape this tool must catch), `agent/no-pr-empty` (no PR either, but ZERO commits ahead -- not a
- * candidate), and `agent/squash-merged` (represents a branch this repo's own `gh pr list` would report a
- * PR for -- the caller supplies that via the mocked `run`, not from this fixture, since PR state lives on
- * GitHub, not in git).
- */
-/** Cuts `branch` at `baseSha`, commits `file` on it and pushes it to origin. */
-function pushedWork(root: string, baseSha: string, spec: { branch: string, file: string, text: string, message: string }): void {
-  git(root, "checkout", "-q", "-b", spec.branch, baseSha);
-  writeFileSync(join(root, spec.file), spec.text);
-  git(root, "add", spec.file);
-  git(root, "commit", "-q", "-m", spec.message);
-  git(root, "push", "-q", "origin", spec.branch);
-}
-
 function buildFixtureRepo() {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "a11y-stranded-fixture-")));
   git(root, "init", "--quiet", "-b", "main");
@@ -84,13 +68,28 @@ function buildFixtureRepo() {
   return { root, bareRoot, strandedBranch, emptyBranch, squashBranch };
 }
 
+/**
+ * A disposable repo with THREE remote-tracking branches: `agent/no-pr-stranded` (genuinely ahead of main,
+ * the shape this tool must catch), `agent/no-pr-empty` (no PR either, but ZERO commits ahead -- not a
+ * candidate), and `agent/squash-merged` (represents a branch this repo's own `gh pr list` would report a
+ * PR for -- the caller supplies that via the mocked `run`, not from this fixture, since PR state lives on
+ * GitHub, not in git).
+ */
+/** Cuts `branch` at `baseSha`, commits `file` on it and pushes it to origin. */
+function pushedWork(root: string, baseSha: string, spec: { branch: string, file: string, text: string, message: string }): void {
+  git(root, "checkout", "-q", "-b", spec.branch, baseSha);
+  writeFileSync(join(root, spec.file), spec.text);
+  git(root, "add", spec.file);
+  git(root, "commit", "-q", "-m", spec.message);
+  git(root, "push", "-q", "origin", spec.branch);
+}
+
 function cleanup(root: string, bareRoot: string) {
   rmSync(root, { recursive: true, force: true });
   rmSync(bareRoot, { recursive: true, force: true });
 }
 
 
-// ---------------------------------------------------------------------------------------------------------
 // #1643: THE FIXTURE'S OUTPUT, RECORDED -- so a test of the PARSING does not pay to rebuild the repository.
 //
 // `buildFixtureRepo` is a real `git init` + bare remote + three pushed branches: 264ms measured, and eight
@@ -561,7 +560,7 @@ test("the fixture says which rows are RECORDED and which are CONSTRUCTED", () =>
   assert.match(fixture._recordedAt, /^\d{4}-\d{2}-\d{2}T/, "a recording without a date cannot be aged");
 });
 
-// --- #1480: a --close that fails part-way exits with its own code, naming what had already landed ------------------
+// --- #1480: a --close that fails part-way exits with its own code, naming what had already landed
 //
 // The closure comment and the close were two unguarded calls in a loop, so a throw on either escaped `main` and Node
 // exited 1, this script's CANDIDATE(S), with PRs already commented on or closed. Driven through `main` in-process

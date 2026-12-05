@@ -129,31 +129,28 @@ const ENABLE_FIX = "fix the check it summarises";
 /** A value as one word of a shell command: bare when it holds only characters a shell leaves alone (a path with `~` stays one a shell expands), else in single quotes, so a space or a metacharacter in it is text. */
 const shellWord = (value: string): string => (/^[A-Za-z0-9_@%+=:,./~-]+$/.test(value) ? value : `'${value.replace(/'/g, "'\\''")}'`);
 
-/**
- * The command a template becomes: `{value}` is the setting's value, quoted for the shell, and `{value|fallback}` takes the template's own fallback when the file holds none (`<value>` when there
- * is none either).
- */
-export function fillCommand(template: string, value: unknown): string {
-  const held = typeof value === "string" && value !== "" ? shellWord(value) : null;
-  return template.replace(/\{value(?:\|([^}]*))?\}/g, (_match, fallback: string | undefined) => held ?? fallback ?? "<value>");
-}
-
 /** Whether two dotted settings are parts of one setting (`key.path` and `key.keychain`): alternative places of the same secret. */
 const sameParent = (one: string, other: string): boolean => one.includes(".") && one.slice(0, one.lastIndexOf(".")) === other.slice(0, other.lastIndexOf("."));
 
 const isSecret = (entry: SchemaEntry): boolean => entry.secret !== undefined && typeof entry.setCommand === "string";
 
-/** The write-only field of a secret, or null when the page does not take it. */
-function fieldOf(plugin: CatalogPlugin, setting: string, report: BlockReport, platform: string): SecretField | null {
-  const found = secretPlace(plugin, setting, report, platform);
-  if (!isPlace(found)) return null;
-  const place = found.kind === "path" ? `the file ${found.place}` : `the Keychain service ${found.place}`;
-  return { place, sets: found.held ? null : pointerOf(plugin, setting, found.place).key };
+/** One account per concern, in the order tracker, code host, publisher, reviewer, exposure, messaging, then the packages the registry refused. */
+export function pluginHealth(input: HealthInput): PluginHealth {
+  const context: PlanContext = { providers: input.providers, catalog: input.catalog, messaging: input.messaging };
+  return {
+    version: input.version,
+    messaging: input.messaging.provider === null ? input.messaging : { ...input.messaging, settings: {} },
+    messagingFailure: input.messagingFailure ?? null,
+    concerns: CONCERNS.map((concern) => concernEntry(concern, input, context)),
+    refused: input.catalog.refusals.map(({ plugin, why }) => ({ plugin, failure: { why, fix: REFUSED_PACKAGE_FIX } })),
+  };
 }
 
-function secretsOf(plugin: CatalogPlugin, report: BlockReport, platform: string): readonly SecretCommand[] {
-  return Object.entries(plugin.settings).filter(([, entry]) => isSecret(entry))
-    .map(([setting, entry]) => ({ setting, command: fillCommand(entry.setCommand!, report.provider === plugin.name ? heldValue(setting, report) : undefined), field: fieldOf(plugin, setting, report, platform) }));
+function concernEntry(concern: Concern, input: HealthInput, context: PlanContext): ConcernEntry {
+  const plugins = pluginsOfConcern(input.catalog, concern).filter(({ where }) => where !== "fake").map((plugin) => entryOf(plugin, input, context));
+  const report = reportOf(concern, context);
+  const running = isActive(report) && report.provider !== "none" ? report.provider : null;
+  return { concern, label: CONCERN_LABEL[concern], file: blockOf(concern) === null ? "project.json" : "host.json", required: REQUIRED_CONCERNS.includes(concern), enabled: running, empty: running === null ? emptyOf(concern, plugins) : null, plugins };
 }
 
 function reportOf(concern: Concern, { providers, messaging }: PlanContext): BlockReport {
@@ -161,27 +158,22 @@ function reportOf(concern: Concern, { providers, messaging }: PlanContext): Bloc
   return block === null ? messagingReport(messaging) : providers.blocks[block];
 }
 
-/** The sentence a plan refuses with, or null when it would go ahead. */
-function refusalOf(plan: () => Plan): string | null {
-  try {
-    plan();
-    return null;
-  } catch (error) {
-    if (error instanceof PluginCommandRefusal) return error.message;
-    throw error;
-  }
-}
-
-/** The failure of a plugin the loader refused: its own failing check says why when `create` threw (a key that cannot be read), else the loader's words. */
-function loaderFailure(why: string, checks: readonly PluginCheck[]): Failure {
-  const failing = checks.find((check) => !check.ok);
-  return failing === undefined ? { why, fix: LOADER_FIX } : { why: failing.detail, fix: failing.fix ?? ENABLE_FIX };
-}
-
-function failureOf(plugin: CatalogPlugin, input: HealthInput, checks: readonly PluginCheck[]): Failure | null {
-  if (!readsConcernContract(plugin.concern, plugin.contract)) return { why: unreadMajorRefusal(plugin.name, plugin.concern, plugin.contract), fix: UNREAD_FIX };
-  const refusal = input.load.refusals.find((candidate) => candidate.plugin === plugin.name);
-  return refusal === undefined ? null : loaderFailure(refusal.why, checks);
+function entryOf(plugin: CatalogPlugin, input: HealthInput, context: PlanContext): PluginEntry {
+  const report = reportOf(plugin.concern, context);
+  const named = report.provider === plugin.name;
+  const installed = named && report.from === "block";
+  const enabled = named && report.enabled;
+  const checks = input.checks[plugin.name] ?? [];
+  // The messaging key the reader or the loader refused fails the plugin it names, in the words doctor's row has.
+  const refusedKey = plugin.concern === "messaging" && enabled ? input.messagingFailure : null;
+  const failure = refusedKey ?? failureOf(plugin, input, checks);
+  const secrets = secretsOf(plugin, report, input.platform ?? process.platform);
+  // The page installs a plugin only when it can give it every secret it needs (A11-445): a secret with no field, and no sibling with one (the Linear key's Keychain service off a Mac has
+  // `key.path`), is set on the host, so such a plugin is installed from the CLI or onboard.
+  const commandOnly = secrets.some((secret) => secret.field === null && !secrets.some((other) => other.field !== null && sameParent(other.setting, secret.setting)));
+  const state: HealthState = failure !== null ? "failed" : enabled ? "enabled" : named ? "disabled" : "not installed";
+  return { name: plugin.name, concern: plugin.concern, version: input.version, contract: plugin.contract, where: whereOf(plugin), description: plugin.description, state, installed, enabled,
+    checks, failure, controls: controlsOf(plugin, { installed, enabled, secrets: commandOnly }, context), installCommand: `agent-org plugin install ${plugin.name}`, secrets, settingKeys: Object.values(plugin.settings).map((entry) => entry.key) };
 }
 
 /** `secrets`: whether the plugin needs a secret the page cannot take, so it is installed from the CLI. */
@@ -211,22 +203,49 @@ function controlsOf(plugin: CatalogPlugin, flags: Readonly<{ installed: boolean;
   return { offered, refused, confirm };
 }
 
-function entryOf(plugin: CatalogPlugin, input: HealthInput, context: PlanContext): PluginEntry {
-  const report = reportOf(plugin.concern, context);
-  const named = report.provider === plugin.name;
-  const installed = named && report.from === "block";
-  const enabled = named && report.enabled;
-  const checks = input.checks[plugin.name] ?? [];
-  // The messaging key the reader or the loader refused fails the plugin it names, in the words doctor's row has.
-  const refusedKey = plugin.concern === "messaging" && enabled ? input.messagingFailure : null;
-  const failure = refusedKey ?? failureOf(plugin, input, checks);
-  const secrets = secretsOf(plugin, report, input.platform ?? process.platform);
-  // The page installs a plugin only when it can give it every secret it needs (A11-445): a secret with no field, and no sibling with one (the Linear key's Keychain service off a Mac has
-  // `key.path`), is set on the host, so such a plugin is installed from the CLI or onboard.
-  const commandOnly = secrets.some((secret) => secret.field === null && !secrets.some((other) => other.field !== null && sameParent(other.setting, secret.setting)));
-  const state: HealthState = failure !== null ? "failed" : enabled ? "enabled" : named ? "disabled" : "not installed";
-  return { name: plugin.name, concern: plugin.concern, version: input.version, contract: plugin.contract, where: whereOf(plugin), description: plugin.description, state, installed, enabled,
-    checks, failure, controls: controlsOf(plugin, { installed, enabled, secrets: commandOnly }, context), installCommand: `agent-org plugin install ${plugin.name}`, secrets, settingKeys: Object.values(plugin.settings).map((entry) => entry.key) };
+/** The sentence a plan refuses with, or null when it would go ahead. */
+function refusalOf(plan: () => Plan): string | null {
+  try {
+    plan();
+    return null;
+  } catch (error) {
+    if (error instanceof PluginCommandRefusal) return error.message;
+    throw error;
+  }
+}
+
+function failureOf(plugin: CatalogPlugin, input: HealthInput, checks: readonly PluginCheck[]): Failure | null {
+  if (!readsConcernContract(plugin.concern, plugin.contract)) return { why: unreadMajorRefusal(plugin.name, plugin.concern, plugin.contract), fix: UNREAD_FIX };
+  const refusal = input.load.refusals.find((candidate) => candidate.plugin === plugin.name);
+  return refusal === undefined ? null : loaderFailure(refusal.why, checks);
+}
+
+/** The failure of a plugin the loader refused: its own failing check says why when `create` threw (a key that cannot be read), else the loader's words. */
+function loaderFailure(why: string, checks: readonly PluginCheck[]): Failure {
+  const failing = checks.find((check) => !check.ok);
+  return failing === undefined ? { why, fix: LOADER_FIX } : { why: failing.detail, fix: failing.fix ?? ENABLE_FIX };
+}
+
+function secretsOf(plugin: CatalogPlugin, report: BlockReport, platform: string): readonly SecretCommand[] {
+  return Object.entries(plugin.settings).filter(([, entry]) => isSecret(entry))
+    .map(([setting, entry]) => ({ setting, command: fillCommand(entry.setCommand!, report.provider === plugin.name ? heldValue(setting, report) : undefined), field: fieldOf(plugin, setting, report, platform) }));
+}
+
+/**
+ * The command a template becomes: `{value}` is the setting's value, quoted for the shell, and `{value|fallback}` takes the template's own fallback when the file holds none (`<value>` when there
+ * is none either).
+ */
+export function fillCommand(template: string, value: unknown): string {
+  const held = typeof value === "string" && value !== "" ? shellWord(value) : null;
+  return template.replace(/\{value(?:\|([^}]*))?\}/g, (_match, fallback: string | undefined) => held ?? fallback ?? "<value>");
+}
+
+/** The write-only field of a secret, or null when the page does not take it. */
+function fieldOf(plugin: CatalogPlugin, setting: string, report: BlockReport, platform: string): SecretField | null {
+  const found = secretPlace(plugin, setting, report, platform);
+  if (!isPlace(found)) return null;
+  const place = found.kind === "path" ? `the file ${found.place}` : `the Keychain service ${found.place}`;
+  return { place, sets: found.held ? null : pointerOf(plugin, setting, found.place).key };
 }
 
 /**
@@ -237,25 +256,6 @@ function emptyOf(concern: Concern, plugins: readonly PluginEntry[]): Empty {
   const label = CONCERN_LABEL[concern];
   const commands = [...plugins.filter(({ installed }) => installed).map(({ name }) => `agent-org plugin enable ${name}`), ...plugins.filter(({ installed }) => !installed).map(({ installCommand }) => installCommand)];
   return { text: REQUIRED_CONCERNS.includes(concern) ? `No ${label} enabled: the board cannot run` : "None", commands };
-}
-
-function concernEntry(concern: Concern, input: HealthInput, context: PlanContext): ConcernEntry {
-  const plugins = pluginsOfConcern(input.catalog, concern).filter(({ where }) => where !== "fake").map((plugin) => entryOf(plugin, input, context));
-  const report = reportOf(concern, context);
-  const running = isActive(report) && report.provider !== "none" ? report.provider : null;
-  return { concern, label: CONCERN_LABEL[concern], file: blockOf(concern) === null ? "project.json" : "host.json", required: REQUIRED_CONCERNS.includes(concern), enabled: running, empty: running === null ? emptyOf(concern, plugins) : null, plugins };
-}
-
-/** One account per concern, in the order tracker, code host, publisher, reviewer, exposure, messaging, then the packages the registry refused. */
-export function pluginHealth(input: HealthInput): PluginHealth {
-  const context: PlanContext = { providers: input.providers, catalog: input.catalog, messaging: input.messaging };
-  return {
-    version: input.version,
-    messaging: input.messaging.provider === null ? input.messaging : { ...input.messaging, settings: {} },
-    messagingFailure: input.messagingFailure ?? null,
-    concerns: CONCERNS.map((concern) => concernEntry(concern, input, context)),
-    refused: input.catalog.refusals.map(({ plugin, why }) => ({ plugin, failure: { why, fix: REFUSED_PACKAGE_FIX } })),
-  };
 }
 
 /** The plugin entries doctor prints a section for: the one a block names (enabled or disabled) and any that failed. A plugin no block names, and that is whole, is for `plugin list`. */

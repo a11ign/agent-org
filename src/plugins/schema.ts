@@ -13,21 +13,6 @@ import { defaultCatalog } from "./registry.ts";
 /** An entry's identity: a key is described once per file (`schema` is a key of both the host file and a project's). */
 const entryId = ({ file, key }: SchemaEntry): string => `${file} ${key}`;
 
-/** The schema entries of a catalog: the core entries, then each plugin's settings after the `enabled` entry of the block the plugin's concern is configured in. */
-export function schemaOf(catalog: Catalog): readonly SchemaEntry[] {
-  const held = new Set(SCHEMA.map(entryId));
-  const added = new Map<string, SchemaEntry[]>();
-  for (const plugin of catalog.plugins) {
-    const block = blockOf(plugin.concern);
-    if (block === null) continue;
-    const entries = Object.values(plugin.settings).filter((entry) => !held.has(entryId(entry)));
-    for (const entry of entries) held.add(entryId(entry));
-    const after = `tickets.providers.${block}.enabled`;
-    added.set(after, [...(added.get(after) ?? []), ...entries]);
-  }
-  return SCHEMA.flatMap((entry) => [entry, ...(added.get(entry.key) ?? [])]);
-}
-
 /**
  * The keys of a block that only plugins OTHER than `provider` declare (A11-447): with two trackers in the catalog, the settings of the one a host does not name. The Settings page draws
  * them as not in use, since the block refuses them while `provider` is named, and an edit of one would always be refused.
@@ -44,4 +29,19 @@ let memo: readonly SchemaEntry[] | null = null;
 export function defaultSchema(): readonly SchemaEntry[] {
   memo ??= schemaOf(defaultCatalog());
   return memo;
+}
+
+/** The schema entries of a catalog: the core entries, then each plugin's settings after the `enabled` entry of the block the plugin's concern is configured in. */
+export function schemaOf(catalog: Catalog): readonly SchemaEntry[] {
+  const held = new Set(SCHEMA.map(entryId));
+  const added = new Map<string, SchemaEntry[]>();
+  for (const plugin of catalog.plugins) {
+    const block = blockOf(plugin.concern);
+    if (block === null) continue;
+    const entries = Object.values(plugin.settings).filter((entry) => !held.has(entryId(entry)));
+    for (const entry of entries) held.add(entryId(entry));
+    const after = `tickets.providers.${block}.enabled`;
+    added.set(after, [...(added.get(after) ?? []), ...entries]);
+  }
+  return SCHEMA.flatMap((entry) => [entry, ...(added.get(entry.key) ?? [])]);
 }

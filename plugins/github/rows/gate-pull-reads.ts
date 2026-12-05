@@ -5,7 +5,7 @@
 // says it answers `null`: "could not read" is never an empty list.
 import type { ActionsJob, RequiredContexts, RowsRun } from "../../../src/plugins/contracts/code-host-rows.ts";
 
-// --- the checks `main` requires ---------------------------------------------------------------------------------------------------------
+// --- the checks `main` requires
 
 /**
  * `branches/main`, NOT `branches/main/protection` (#2331). The protection endpoints are repository-ADMIN only, and the gate runs as an account with `permissions.admin: false`, so they 404'd on every tick for four
@@ -35,22 +35,6 @@ function rulesetContexts(rules: unknown): unknown {
 /** One `gh` read: what it answered, or the first line of why it was refused. Never both, never thrown. */
 type Attempt = { answer: string; refusal?: undefined } | { refusal: string; answer?: undefined };
 
-function attempt(run: RowsRun, args: string[]): Attempt {
-  try {
-    return { answer: run(args) };
-  } catch (error) {
-    // THE REFUSAL AND THE UNUSABLE ANSWER ARE DIFFERENT FACTS, so the call is separated from the parse. A refusal says nothing about whether `main` is protected, and #2022 forbids reading it as if it did.
-    return { refusal: String((error as any)?.message ?? error).split("\n")[0].trim() };
-  }
-}
-
-/** A non-empty list of names, or `null`: an empty required set is "could not read", never "nothing blocks". */
-function usableNames(value: unknown): string[] | null {
-  const isMalformedList = !Array.isArray(value) || value.length === 0 || !value.every((v) => typeof v === "string" && v);
-  if (isMalformedList) return null;
-  return [...new Set<string>(value)];
-}
-
 /** The two facts of a `branches/main` answer the gate uses: whether `main` is protected at all (`false` is a trunk fact worth escalating) and the classic list. Quoted in the report instead of the whole body, which carries a commit. */
 function classicProtection(branch: any): { protected: unknown; contexts: unknown } | null {
   if (branch === null || typeof branch !== "object") return null;
@@ -59,27 +43,6 @@ function classicProtection(branch: any): { protected: unknown; contexts: unknown
 
 /** How much of an unusable answer is worth echoing before it becomes the noise it is reporting. */
 const ECHOED_ANSWER_CHARS = 200;
-
-/** The answer itself, bounded: a diagnostic that pastes a 32MB body into the tick log replaces a silent failure with an unreadable one. */
-function quoted(text: string): string {
-  const trimmed = text.trim();
-  return trimmed.length > ECHOED_ANSWER_CHARS ? `${trimmed.slice(0, ECHOED_ANSWER_CHARS)}... (${trimmed.length} chars)` : trimmed;
-}
-
-function parsedOrNull(text: string): any {
-  try {
-    return JSON.parse(text);
-  } catch {
-    return null;
-  }
-}
-
-/** One source's contribution to the "CANNOT READ" report; `shown` replaces the raw answer where one is smaller. */
-function describeAttempt(endpoint: string, read: Attempt, shown?: unknown): string {
-  if (read.refusal !== undefined) return `\`gh api ${endpoint}\` was REFUSED (${read.refusal})`;
-  const answer = shown === undefined || shown === null ? read.answer : JSON.stringify(shown);
-  return `\`gh api ${endpoint}\` answered, but with no usable list of contexts: ${quoted(answer)}`;
-}
 
 /** A place the required checks may be listed, in the order they are asked. */
 type RequiredSource = { path: string; names: (parsed: any) => unknown; shown?: (parsed: any) => unknown };
@@ -112,12 +75,49 @@ export function readRequiredContexts({ run, repo = "{owner}/{repo}" }: { run: Ro
   return { contexts: null, diagnosis: `${reports.join("; ")}.` };
 }
 
+/** One source's contribution to the "CANNOT READ" report; `shown` replaces the raw answer where one is smaller. */
+function describeAttempt(endpoint: string, read: Attempt, shown?: unknown): string {
+  if (read.refusal !== undefined) return `\`gh api ${endpoint}\` was REFUSED (${read.refusal})`;
+  const answer = shown === undefined || shown === null ? read.answer : JSON.stringify(shown);
+  return `\`gh api ${endpoint}\` answered, but with no usable list of contexts: ${quoted(answer)}`;
+}
+
+/** The answer itself, bounded: a diagnostic that pastes a 32MB body into the tick log replaces a silent failure with an unreadable one. */
+function quoted(text: string): string {
+  const trimmed = text.trim();
+  return trimmed.length > ECHOED_ANSWER_CHARS ? `${trimmed.slice(0, ECHOED_ANSWER_CHARS)}... (${trimmed.length} chars)` : trimmed;
+}
+
+function parsedOrNull(text: string): any {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
+}
+
+/** A non-empty list of names, or `null`: an empty required set is "could not read", never "nothing blocks". */
+function usableNames(value: unknown): string[] | null {
+  const isMalformedList = !Array.isArray(value) || value.length === 0 || !value.every((v) => typeof v === "string" && v);
+  if (isMalformedList) return null;
+  return [...new Set<string>(value)];
+}
+
+function attempt(run: RowsRun, args: string[]): Attempt {
+  try {
+    return { answer: run(args) };
+  } catch (error) {
+    // THE REFUSAL AND THE UNUSABLE ANSWER ARE DIFFERENT FACTS, so the call is separated from the parse. A refusal says nothing about whether `main` is protected, and #2022 forbids reading it as if it did.
+    return { refusal: String((error as any)?.message ?? error).split("\n")[0].trim() };
+  }
+}
+
 /** `main`'s tip commit and its committer date, as GitHub states them (not checked: the gate holds the rule for what a usable tip is). THROWS when the read is refused. */
 export function mainTipOf({ run }: { run: RowsRun }): { sha?: unknown; date?: unknown } | null {
   return parsedOrNull(run(["api", "repos/{owner}/{repo}/commits/main", "--jq", "{sha: .sha, date: .commit.committer.date}"]));
 }
 
-// --- pull requests ----------------------------------------------------------------------------------------------------------------------
+// --- pull requests
 
 /** Every pull request opened from `branch`, whatever its state (`--state all`: a closed one is the point), at most `limit`. `null` when the answer is not a list. */
 export function pullsOfBranch({ branch, limit, run }: { branch: string; limit: number; run: RowsRun }): { number: number; state: string }[] | null {
@@ -164,7 +164,7 @@ export function checkRunSummariesAt({ repo, commit, run }: { repo: string; commi
   return out.split("\n").filter((line) => line.trim() !== "").map((line) => JSON.parse(line));
 }
 
-// --- the merge queue's runs -------------------------------------------------------------------------------------------------------------
+// --- the merge queue's runs
 
 /** The newest 50 `merge_group` runs of `repo`: their id, branch and creation time, and (with `withConclusion`) how each concluded. THROWS when the read is refused. */
 export function mergeGroupRunsOf({ repo, withConclusion, run }: { repo: string; withConclusion: boolean; run: RowsRun }): { id: number; head_branch: string; conclusion?: string | null; created_at: string }[] {
@@ -185,7 +185,7 @@ export function actionsJobOf({ repo, jobId, run }: { repo: string; jobId: string
   return JSON.parse(run(["api", `repos/${repo}/actions/jobs/${jobId}`, "--jq", JOB_FIELDS]));
 }
 
-// --- the rows' lists ---------------------------------------------------------------------------------------------------------------------
+// --- the rows' lists
 
 /**
  * The open rows, newest `limit`, with the JSON fields `fields` names. THROWS when the read is refused, and when the answer parses but is not a list (a refusal too, which said nothing for three ticks before it was

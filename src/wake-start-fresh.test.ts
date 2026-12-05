@@ -134,7 +134,7 @@ test("#4524: the field survives the gate-to-wake hand-off (`parseOrders`)", () =
   assert.equal((parsed as { startFresh?: boolean }).startFresh, true);
 });
 
-// --- #4524, THE AMENDED HALF: A CHAIRMAN ROW THE CLAIM WOULD REFUSE IS TOLD TO THE ROW, AND A PR IN THE MERGE QUEUE IS A WAIT -----------------------------------
+// --- #4524, THE AMENDED HALF: A CHAIRMAN ROW THE CLAIM WOULD REFUSE IS TOLD TO THE ROW, AND A PR IN THE MERGE QUEUE IS A WAIT
 //
 // Measured 2026-10-09 20:36-20:42Z: #4629 carried `priority:chairman`, four ticks said `UNDELIVERED ... #4629 would be refused at the claim by the file-overlap
 // check (B4): overlaps #545 in a11ign/agent-org`, and the journal was the only place that was said -- the chairman read it as plain orders served first.

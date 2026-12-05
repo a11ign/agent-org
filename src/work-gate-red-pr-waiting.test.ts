@@ -165,7 +165,7 @@ test("an unwritable memory costs one stderr line and no order: the wait still ho
   });
 });
 
-// --- agent-org#743: THE IDLE NUDGE FOR A RED PULL REQUEST WAITS WHERE THE ORDER DOES ------------------------------------------------------------------------------
+// --- agent-org#743: THE IDLE NUDGE FOR A RED PULL REQUEST WAITS WHERE THE ORDER DOES
 
 /**
  * #4606 stopped `pr-checks-failing` ordering a worker to fix a red pull request whose row waits on an open native `blockedBy` edge, because the wait is data the org

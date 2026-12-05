@@ -37,24 +37,6 @@ const scratch = mkdtempSync(join(tmpdir(), "messaging-github-writer-"));
 after(() => rmSync(scratch, { recursive: true, force: true }));
 afterEach(() => forgetActivation());
 
-/** The fake code host in place, its tracker the repository the chairman's rows live in; `rows` are seeded into its world. */
-function world(rows: Record<number, Partial<FakeRow>> = {}) {
-  const host = createFakeCodeHost();
-  host.rowsWorld.repo = REPO;
-  for (const [number, over] of Object.entries(rows)) host.rowsWorld.rows.set(Number(number), fakeRow(host.rowsWorld, Number(number), over));
-  return host;
-}
-
-/** @param {number} count @returns {FakeRow["comments"]} `count` comments, the newest a brief of its own, by an owner */
-function manyComments(count: number): FakeRow["comments"] {
-  return Array.from({ length: count }, (_, index) => ({
-    id: index + 1,
-    body: index === count - 1 ? brief("The newest ask") : `comment ${index}`,
-    createdAt: new Date(Date.UTC(2026, 9, 1, 0, 0, index)).toISOString(),
-    association: index === count - 1 ? "OWNER" : "NONE",
-  }));
-}
-
 describe("the writer over the code host's rows (done-when 2)", () => {
   const ROW = { repo: REPO, number: 3062 };
 
@@ -164,6 +146,24 @@ async function listen(stream: any[], consumer: (parts: { ledger: any; say: (text
   stream.forEach((update) => provider.receive(update));
   await provider.listen({ inbound: createInbound({ ledger, chairman: CHAIRMAN }), offsets: { read: () => undefined, write: () => {} }, chairman: CHAIRMAN, onForward, sleep: async () => {} });
   return { events, rows };
+}
+
+/** @param {number} count @returns {FakeRow["comments"]} `count` comments, the newest a brief of its own, by an owner */
+function manyComments(count: number): FakeRow["comments"] {
+  return Array.from({ length: count }, (_, index) => ({
+    id: index + 1,
+    body: index === count - 1 ? brief("The newest ask") : `comment ${index}`,
+    createdAt: new Date(Date.UTC(2026, 9, 1, 0, 0, index)).toISOString(),
+    association: index === count - 1 ? "OWNER" : "NONE",
+  }));
+}
+
+/** The fake code host in place, its tracker the repository the chairman's rows live in; `rows` are seeded into its world. */
+function world(rows: Record<number, Partial<FakeRow>> = {}) {
+  const host = createFakeCodeHost();
+  host.rowsWorld.repo = REPO;
+  for (const [number, over] of Object.entries(rows)) host.rowsWorld.rows.set(Number(number), fakeRow(host.rowsWorld, Number(number), over));
+  return host;
 }
 
 describe("a stream of updates through the listener's wiring (done-when 3)", () => {

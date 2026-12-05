@@ -44,6 +44,11 @@ const DECLARING_ALL = '[features]\napi_key_model_discovery = false\nwrite_stdin_
 
 type Reads = { version?: string | Error, cli?: string | Error, daemon?: string | Error, config?: string | Error };
 
+const errno = (code: string, message = "boom") => Object.assign(new Error(message), { code });
+const FAILED = Object.assign(new Error("Command failed: codex app-server daemon version"), { status: 1, stderr: "daemon is not running\n" });
+
+const TODAY: Reads = { version: VERSION_JSON, cli: CLI_FEATURES, daemon: DAEMON_FEATURES, config: EMPTY_FEATURES_CONFIG };
+const drift = (reads: Reads) => codexClientDaemonDrift(host(reads));
 /** The deps, with every read answered from `reads` and every program the check ran recorded in `ran`. */
 function host(reads: Reads) {
   const ran: string[] = [];
@@ -64,11 +69,6 @@ function host(reads: Reads) {
       return answer(reads.config);
     } };
 }
-const errno = (code: string, message = "boom") => Object.assign(new Error(message), { code });
-const FAILED = Object.assign(new Error("Command failed: codex app-server daemon version"), { status: 1, stderr: "daemon is not running\n" });
-
-const TODAY: Reads = { version: VERSION_JSON, cli: CLI_FEATURES, daemon: DAEMON_FEATURES, config: EMPTY_FEATURES_CONFIG };
-const drift = (reads: Reads) => codexClientDaemonDrift(host(reads));
 
 test("#4437: the real version JSON and the real defaults raise the finding, naming the three flags with BOTH defaults", () => {
   const [finding, ...rest] = drift(TODAY);

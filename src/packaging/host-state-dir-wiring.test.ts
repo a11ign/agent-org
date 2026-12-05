@@ -61,6 +61,12 @@ const READER = `
   process.stdout.write(JSON.stringify({ DRAIN_MARKER: gate.DRAIN_MARKER, REVIEWER_STATE_DIR: vocabulary.REVIEWER_STATE_DIR,
     LIVE_STATE_DIR: shadow.LIVE_STATE_DIR, "ledgerPathFrom([])": wake.ledgerPathFrom([]) }));`;
 
+function fourUnder(hostJson: string | null): Four {
+  const run = readFourUnder(hostJson);
+  assert.equal(run.status, 0, `the modules failed to import: ${run.stderr.slice(0, STDERR_EXCERPT)}`);
+  return JSON.parse(run.stdout) as Four;
+}
+
 /** Import the tool's modules against `hostJson` (or the real `host.json` when null) and return what the four resolved to. */
 function readFourUnder(hostJson: string | null) {
   const dir = mkdtempSync(join(tmpdir(), "state-dir-wiring-"));
@@ -76,12 +82,6 @@ function readFourUnder(hostJson: string | null) {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
-}
-
-function fourUnder(hostJson: string | null): Four {
-  const run = readFourUnder(hostJson);
-  assert.equal(run.status, 0, `the modules failed to import: ${run.stderr.slice(0, STDERR_EXCERPT)}`);
-  return JSON.parse(run.stdout) as Four;
 }
 
 test("#2799: with no `stateDir` each of the four resolves to exactly today's string", () => {

@@ -55,7 +55,7 @@ const refusing = (minutes: number, over: Record<string, unknown> = {}, readAt = 
 const mirrorText = (record: unknown, readAt: unknown = READ_AT) => JSON.stringify({ readAt, record });
 const reading = (autoOff: unknown) => autoOffRefusalReading({ now: NOW, autoOff: autoOff as never });
 
-// --- the constants are the row's ------------------------------------------------------------------------------------------------
+// --- the constants are the row's
 
 test("the refusal bound is the chairman's 15 minutes, beside the order-stall bound; the record is believed for 5 minutes, the mirror for 120", () => {
   assert.equal(AUTO_OFF_REFUSAL_MINUTES, 15);
@@ -66,7 +66,7 @@ test("the refusal bound is the chairman's 15 minutes, beside the order-stall bou
   assert.equal(SIGNALS.AUTO_OFF_REFUSING, SIGNAL);
 });
 
-// --- the boundary, from one builder ---------------------------------------------------------------------------------------------
+// --- the boundary, from one builder
 
 test("a refusal 16 minutes old and unbroken TRIPS, naming the reason and the age", () => {
   const r = reading(refusing(16));
@@ -102,7 +102,7 @@ test("a record that refuses nothing is clear", () => {
   assert.equal(reading({ refusal: null, readAt: READ_AT }).status, "clear");
 });
 
-// --- unbroken: a tick that proceeds resets the age ------------------------------------------------------------------------------------
+// --- unbroken: a tick that proceeds resets the age
 
 test("a tick that PROCEEDS ends the run: the next refusal starts a new age, and the old record's trip does not carry over", () => {
   const before = reading(refusing(30));
@@ -120,7 +120,7 @@ test("one unbroken run is one signal however long it lasts and however often its
   assert.equal(a.discriminator, b.discriminator);
 });
 
-// --- a record that cannot be believed is a stated unknown --------------------------------------------------------------------------------
+// --- a record that cannot be believed is a stated unknown
 
 test("an unreadable record is UNKNOWN and says why, never clear", () => {
   const r = reading({ unreadable: "`runs/fleet-auto-off-mirror.json` could not be read" });
@@ -167,7 +167,7 @@ test("a refusal that began after its own last tick is UNKNOWN", () => {
   assert.match(r.detail, /after its last tick/);
 });
 
-// --- the file: absent, malformed, and a real one --------------------------------------------------------------------------------------
+// --- the file: absent, malformed, and a real one
 
 test("parsing: absent, not JSON, not an object, not `{ readAt, record }` and a half-written refusal are each unreadable with a reason; an empty record and a null refusal are read", () => {
   const p = "runs/fleet-auto-off-mirror.json";
@@ -213,7 +213,7 @@ test("reading the real path: a mirror written to `runs/fleet-auto-off-mirror.jso
   }
 });
 
-// --- the tick: the signal is in SIGNALS, in the order, and in the log when unknown ---------------------------------------------------
+// --- the tick: the signal is in SIGNALS, in the order, and in the log when unknown
 
 const QUIET = { now: NOW, lastMergedAt: NOW - 60 * MINUTE_MS, work: { greenPrs: 0, claimableRows: 0 }, redPrs: [], refusals: {}, claimRefusals: [],
   drift: { behind: 0, ahead: 0, dirty: [] }, primarySince: null };

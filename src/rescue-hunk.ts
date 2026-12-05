@@ -58,93 +58,6 @@ const GAINED_SHOWN = 12;
 /** Long enough to recognise a redaction or an import; the full line is in the file. */
 const GAINED_LINE_WIDTH = 110;
 
-/**
- * The conflicted regions of a `--diff3` merge, as text, so a refusal can SHOW what it refused rather than
- * counting it. "3 conflicts" sends the reader to open the file; the region tells them whether main's line
- * is a redaction they must keep or a rename the branch predates.
- * @param {string} merged
- * @returns {string[]}
- */
-export function conflictRegions(merged: string): string[] {
-  const regions = [];
-  const lines = merged.split("\n");
-  let current = null;
-  for (const line of lines) {
-    if (line.startsWith("<<<<<<<")) current = [line];
-    else if (current) {
-      current.push(line);
-      if (line.startsWith(">>>>>>>")) { regions.push(current.join("\n")); current = null; }
-    }
-  }
-  return regions;
-}
-
-/**
- * May this rescue be applied? Pure, so the refusal is testable without a repository.
- *
- * A conflict is not an error to be worked around -- it IS the finding, and the reason this tool exists.
- * `reason` does not make it safe; it makes it ATTRIBUTABLE.
- * @param {{ conflicts: number, reason: string | undefined }} state
- * @returns {{ apply: boolean, why: string }}
- */
-export function decide({ conflicts, reason }: { conflicts: number; reason: string | undefined; }): { apply: boolean; why: string; } {
-  if (conflicts === 0) return { apply: true, why: "no hunk touches a line main changed since the base" };
-  if (reason) return { apply: true, why: `overridden: ${reason}` };
-  return {
-    apply: false,
-    why: `${conflicts} hunk(s) would replace a line main changed since the base. Read the region(s) above: `
-      + "if main's side is a redaction, a rename or a correction, the branch's line is STALE and must not "
-      + "win. To take the branch's side anyway, name why:\n"
-      + '  A11Y_RESCUE_REASON="<why>" pnpm run rescue:hunk --from=<branch> --file=<path> --apply',
-  };
-}
-
-/** @param {string[]} args */
-function git(args: string[]) {
-  return execFileSync("git", args, { encoding: "utf8", env: sandboxGitEnv() });
-}
-
-/**
- * The three-way merge, and the count of hunks that could not be applied without overwriting main.
- * @param {{ base: string, main: string, branch: string }} texts
- * @returns {{ merged: string, conflicts: number }}
- */
-export function mergeThreeWay({ base, main, branch }: { base: string; main: string; branch: string; }): { merged: string; conflicts: number; } {
-  const dir = mkdtempSync(join(tmpdir(), "rescue-hunk-"));
-  try {
-    const paths = { base: join(dir, "base"), main: join(dir, "main"), branch: join(dir, "branch") };
-    writeFileSync(paths.base, base); writeFileSync(paths.main, main); writeFileSync(paths.branch, branch);
-    try {
-      // `-p` prints rather than editing `main` in place: this tool writes the working tree ONLY on --apply.
-      const merged = execFileSync("git",
-        ["merge-file", "-p", "--diff3", "-L", "main", "-L", "base", "-L", "branch",
-          paths.main, paths.base, paths.branch],
-        { encoding: "utf8", env: sandboxGitEnv() });
-      return { merged, conflicts: 0 };
-    } catch (error) {
-      const status = (error as { status?: number, stdout?: string }).status ?? GIT_ERROR_STATUS;
-      if (status >= GIT_ERROR_STATUS) throw error;
-      return { merged: (error as { stdout: string }).stdout, conflicts: status };
-    }
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-}
-
-/**
- * Lines present in `after` and not in `before`, ignoring order and whitespace-only difference.
- *
- * Deliberately a SET comparison rather than a diff: the question a rescue asks is "what did main gain
- * that I am about to overwrite", not "where". A moved line is not a loss and would be noise here.
- * @param {string} before
- * @param {string} after
- * @returns {string[]}
- */
-export function linesGained(before: string, after: string): string[] {
-  const seen = new Set(before.split("\n").map((l) => l.trim()));
-  return after.split("\n").map((l) => l.trim()).filter((l) => l.length > 0 && !seen.has(l));
-}
-
 function main() {
   refuseUnknownFlags(["--from=", "--file=", "--apply"],
     { entry: import.meta.url, command: "pnpm run rescue:hunk" });
@@ -195,6 +108,93 @@ function main() {
   if (!apply) { process.stdout.write("  (report only; pass --apply to write the file)\n"); return; }
   writeFileSync(file, merged);
   process.stdout.write(`  wrote ${file}\n`);
+}
+
+/**
+ * Lines present in `after` and not in `before`, ignoring order and whitespace-only difference.
+ *
+ * Deliberately a SET comparison rather than a diff: the question a rescue asks is "what did main gain
+ * that I am about to overwrite", not "where". A moved line is not a loss and would be noise here.
+ * @param {string} before
+ * @param {string} after
+ * @returns {string[]}
+ */
+export function linesGained(before: string, after: string): string[] {
+  const seen = new Set(before.split("\n").map((l) => l.trim()));
+  return after.split("\n").map((l) => l.trim()).filter((l) => l.length > 0 && !seen.has(l));
+}
+
+/**
+ * The three-way merge, and the count of hunks that could not be applied without overwriting main.
+ * @param {{ base: string, main: string, branch: string }} texts
+ * @returns {{ merged: string, conflicts: number }}
+ */
+export function mergeThreeWay({ base, main, branch }: { base: string; main: string; branch: string; }): { merged: string; conflicts: number; } {
+  const dir = mkdtempSync(join(tmpdir(), "rescue-hunk-"));
+  try {
+    const paths = { base: join(dir, "base"), main: join(dir, "main"), branch: join(dir, "branch") };
+    writeFileSync(paths.base, base); writeFileSync(paths.main, main); writeFileSync(paths.branch, branch);
+    try {
+      // `-p` prints rather than editing `main` in place: this tool writes the working tree ONLY on --apply.
+      const merged = execFileSync("git",
+        ["merge-file", "-p", "--diff3", "-L", "main", "-L", "base", "-L", "branch",
+          paths.main, paths.base, paths.branch],
+        { encoding: "utf8", env: sandboxGitEnv() });
+      return { merged, conflicts: 0 };
+    } catch (error) {
+      const status = (error as { status?: number, stdout?: string }).status ?? GIT_ERROR_STATUS;
+      if (status >= GIT_ERROR_STATUS) throw error;
+      return { merged: (error as { stdout: string }).stdout, conflicts: status };
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/** @param {string[]} args */
+function git(args: string[]) {
+  return execFileSync("git", args, { encoding: "utf8", env: sandboxGitEnv() });
+}
+
+/**
+ * May this rescue be applied? Pure, so the refusal is testable without a repository.
+ *
+ * A conflict is not an error to be worked around -- it IS the finding, and the reason this tool exists.
+ * `reason` does not make it safe; it makes it ATTRIBUTABLE.
+ * @param {{ conflicts: number, reason: string | undefined }} state
+ * @returns {{ apply: boolean, why: string }}
+ */
+export function decide({ conflicts, reason }: { conflicts: number; reason: string | undefined; }): { apply: boolean; why: string; } {
+  if (conflicts === 0) return { apply: true, why: "no hunk touches a line main changed since the base" };
+  if (reason) return { apply: true, why: `overridden: ${reason}` };
+  return {
+    apply: false,
+    why: `${conflicts} hunk(s) would replace a line main changed since the base. Read the region(s) above: `
+      + "if main's side is a redaction, a rename or a correction, the branch's line is STALE and must not "
+      + "win. To take the branch's side anyway, name why:\n"
+      + '  A11Y_RESCUE_REASON="<why>" pnpm run rescue:hunk --from=<branch> --file=<path> --apply',
+  };
+}
+
+/**
+ * The conflicted regions of a `--diff3` merge, as text, so a refusal can SHOW what it refused rather than
+ * counting it. "3 conflicts" sends the reader to open the file; the region tells them whether main's line
+ * is a redaction they must keep or a rename the branch predates.
+ * @param {string} merged
+ * @returns {string[]}
+ */
+export function conflictRegions(merged: string): string[] {
+  const regions = [];
+  const lines = merged.split("\n");
+  let current = null;
+  for (const line of lines) {
+    if (line.startsWith("<<<<<<<")) current = [line];
+    else if (current) {
+      current.push(line);
+      if (line.startsWith(">>>>>>>")) { regions.push(current.join("\n")); current = null; }
+    }
+  }
+  return regions;
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) main();

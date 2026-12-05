@@ -36,6 +36,13 @@ const refused = (number: number, refusedAt: string | null, { session = null, ove
   ...over,
 });
 
+/** One tick of the cause: the pull requests stamped through the fake port, then the orders `decide` would make from them. */
+function tick(prs: Pr[], { port = fakePort(), env = {} }: { port?: ReturnType<typeof fakePort>; env?: Record<string, string | undefined> } = {}) {
+  const said: string[] = [];
+  const stamped = withStaleRefusals(prs, null, { portFor: port.portFor, env, log: (line) => said.push(line), now: NOW, scope: HOME });
+  return { stamped, orders: reviewBlockedOrders(reviewBlocked(stamped, null)), said, ...port };
+}
+
 /** `refuse` makes every record throw; the fake keeps what was posted and which repositories were asked. */
 function fakePort({ refuse = false }: { refuse?: boolean } = {}) {
   const comments: { ref: ItemRef; decision: Decision; }[] = [];
@@ -53,14 +60,7 @@ function fakePort({ refuse = false }: { refuse?: boolean } = {}) {
   return { portFor, comments, scopesAsked };
 }
 
-/** One tick of the cause: the pull requests stamped through the fake port, then the orders `decide` would make from them. */
-function tick(prs: Pr[], { port = fakePort(), env = {} }: { port?: ReturnType<typeof fakePort>; env?: Record<string, string | undefined> } = {}) {
-  const said: string[] = [];
-  const stamped = withStaleRefusals(prs, null, { portFor: port.portFor, env, log: (line) => said.push(line), now: NOW, scope: HOME });
-  return { stamped, orders: reviewBlockedOrders(reviewBlocked(stamped, null)), said, ...port };
-}
-
-// --- the row's Acceptance, one test per named case ---------------------------------------------------------------------------------------
+// --- the row's Acceptance, one test per named case
 
 test("a CHANGES_REQUESTED at an older commit.oid than headRefOid produces no order, and the gate records it on the pull request", () => {
   const prs = [refused(7001, OLD, { session: "worker-7001" }), refused(7002, OLD)];
@@ -108,7 +108,7 @@ test("negative control: with the switch off, the older-head refusal produces tod
   assert.match(off.orders.find((o) => o.session === "worker-7008")?.prompt ?? "", /The refusal was posted at `0ld0ld0l` and the head is now `4ead4ead`: you pushed after it, and the refusal STILL STANDS/);
 });
 
-// --- what the row's premise does not say, each held as a test --------------------------------------------------------------------------------
+// --- what the row's premise does not say, each held as a test
 
 test("a record is said once: the next tick finds it in the pull request's own comments and posts nothing, and the pull request is still not ordered", () => {
   const first = tick([refused(7010, OLD)]);

@@ -97,19 +97,19 @@ export type RepoKey = string | undefined;
 const isPrimary = (key: RepoKey): boolean => key === undefined || key === "";
 
 /**
- * The token a ledger, marker or queue key carries for subject `number` of repository `key`: `7`, or `agent-org#7`.
- * @param {RepoKey} key @param {number | string} number @returns {string}
- */
-export function subjectRef(key: RepoKey, number: number | string): string {
-  return isPrimary(key) ? String(Number(number)) : `${key}#${Number(number)}`;
-}
-
-/**
  * How a session or a person is TOLD about the subject: `#7`, or `agent-org#7`.
  * @param {{ repoKey?: RepoKey, number: number | string }} subject @returns {string}
  */
 export function subjectMention(subject: { repoKey?: RepoKey; number: number | string; }): string {
   return isPrimary(subject.repoKey) ? `#${Number(subject.number)}` : subjectRef(subject.repoKey, subject.number);
+}
+
+/**
+ * The token a ledger, marker or queue key carries for subject `number` of repository `key`: `7`, or `agent-org#7`.
+ * @param {RepoKey} key @param {number | string} number @returns {string}
+ */
+export function subjectRef(key: RepoKey, number: number | string): string {
+  return isPrimary(key) ? String(Number(number)) : `${key}#${Number(number)}`;
 }
 
 /**
@@ -122,6 +122,15 @@ export function subjectIdentity(subject: { repoKey?: RepoKey; repo?: string; }):
 }
 
 /**
+ * The reviewing session of pull request `pr.number` in repository `pr.repoKey`: `reviewer-<n>` for the primary project
+ * and `reviewer-<key>-<n>` for any other, so PR 7 in two repositories is two seats.
+ * @param {{ repoKey?: RepoKey, number: number | string }} pr @returns {string}
+ */
+export function reviewerSeat(pr: { repoKey?: RepoKey; number: number | string; }): string {
+  return seatName("reviewer", pr.repoKey, pr.number);
+}
+
+/**
  * A session name: `<role>-<n>` for the empty key, `<role>-<key>-<n>` otherwise.
  * @param {string} role @param {RepoKey} key @param {number | string} number @returns {string}
  */
@@ -130,29 +139,15 @@ export function seatName(role: string, key: RepoKey, number: number | string): s
 }
 
 /**
- * The reviewing session that owns a pull request: `reviewer-<n>`, the herdr workspace the per-PR path
- * starts for it (#2401; `wake.ts`'s `route` finds it by that label).
- *
- * THE ARITHMETIC LIVES HERE, beside the reader that checks whether a posted review obeyed it, since #2127:
- * a detector with its own copy would agree with a router that had drifted.
- *
- * ONE ARGUMENT, DELIBERATELY: callers pass it to `Array.prototype.map`, which hands a second argument (the index), and
- * a `key` parameter here would turn every such call into a seat named for its position. The seat of a pull request in
- * another repository is {@link reviewerSeat}.
- * @param {number | string} prNumber
- * @returns {string}
+ * The pull request number of a PRIMARY-project reviewer instance label, or `null` for anything else -- including
+ * `reviewer-agent-org-12`, whose number alone would name the wrong pull request. A caller that must act on the
+ * pull request asks {@link reviewerInstance}, which says which repository it is in.
+ * @param {string} label
+ * @returns {number | null}
  */
-export function parityOwner(prNumber: number | string): string {
-  return seatName("reviewer", "", prNumber);
-}
-
-/**
- * The reviewing session of pull request `pr.number` in repository `pr.repoKey`: `reviewer-<n>` for the primary project
- * and `reviewer-<key>-<n>` for any other, so PR 7 in two repositories is two seats.
- * @param {{ repoKey?: RepoKey, number: number | string }} pr @returns {string}
- */
-export function reviewerSeat(pr: { repoKey?: RepoKey; number: number | string; }): string {
-  return seatName("reviewer", pr.repoKey, pr.number);
+export function reviewerInstanceNumber(label: string): number | null {
+  const instance = reviewerInstance(label);
+  return instance === null || instance.key !== "" ? null : instance.number;
 }
 
 /**
@@ -178,40 +173,6 @@ export function reviewerInstance(label: string): { key: string; number: number; 
 }
 
 /**
- * The pull request number of a PRIMARY-project reviewer instance label, or `null` for anything else -- including
- * `reviewer-agent-org-12`, whose number alone would name the wrong pull request. A caller that must act on the
- * pull request asks {@link reviewerInstance}, which says which repository it is in.
- * @param {string} label
- * @returns {number | null}
- */
-export function reviewerInstanceNumber(label: string): number | null {
-  const instance = reviewerInstance(label);
-  return instance === null || instance.key !== "" ? null : instance.number;
-}
-
-/**
- * When a status was stamped, as epoch milliseconds, or `null` when it carries no readable time. REST spells
- * it `created_at` and GraphQL `createdAt`, for `targetUrlOf`'s reason.
- * @param {any} status
- * @returns {number | null}
- */
-function statusTime(status: any): number | null {
-  const at = Date.parse(String(status?.created_at ?? status?.createdAt ?? ""));
-  return Number.isNaN(at) ? null : at;
-}
-
-/**
- * Is this status valid history rather than a violation: a retired standing reviewer, stamped before the cutover.
- * @param {any} status
- */
-function isRetiredHistory(status: any) {
-  const session = attributedSession(status);
-  const at = statusTime(status);
-  return session !== null && RETIRED_REVIEWERS.includes(session)
-    && at !== null && at < Date.parse(PER_PR_REVIEWERS_FROM);
-}
-
-/**
  * REST spells it `target_url`, GraphQL `targetUrl`, and the same status arrives through both: the gate
  * reads `statusCheckRollup` (GraphQL) while a one-off check reads `commits/{sha}/statuses` (REST).
  * Accepting both here is the same choice `NO_VERDICT` made for its two cases in `work-gate.ts`.
@@ -221,6 +182,27 @@ const targetUrlOf = (status: any) => String(status?.target_url ?? status?.target
 
 /** @param {any} review */
 const reviewUrlOf = (review: any) => String(review?.html_url ?? review?.htmlUrl ?? "");
+
+/**
+ * Does this review obey the owner rule?
+ *
+ * `unobservable` IS THE THIRD ANSWER AND IT IS LOUD ON PURPOSE -- the same shape as the branch
+ * protection reader's `CANNOT_TELL` (ceo's 2026-09-22 ruling): a check that cannot read the fact must
+ * never report the pass. Today, before the door is installed and writing statuses, EVERY review
+ * answers `unobservable`, and that is the honest reading of the state #2127 describes.
+ *
+ * `retired` IS THE FOURTH (#2401): a retired standing reviewer's review, stamped before the cutover.
+ *
+ * @param {{prNumber: number | string, review: any, statuses: any[] | null | undefined}} args
+ * @returns {string} one of `PARITY`
+ */
+export function parityOfReview({ prNumber, review, statuses }: { prNumber: number | string; review: any; statuses: any[] | null | undefined; }): string {
+  const session = reviewingSession(review, statuses);
+  if (session === null) return PARITY.unobservable;
+  if (session === parityOwner(prNumber)) return PARITY.correct;
+  const attributions = statusesNaming(review, statuses).filter((status) => attributedSession(status) !== null);
+  return attributions.every(isRetiredHistory) ? PARITY.retired : PARITY.violation;
+}
 
 /**
  * The session a commit status attributes a review to, or `null` when it is not an attribution at all.
@@ -237,20 +219,6 @@ export function attributedSession(status: any): string | null {
   if (!context.startsWith(ATTRIBUTION_CONTEXT_PREFIX)) return null;
   const session = context.slice(ATTRIBUTION_CONTEXT_PREFIX.length);
   return session === "" ? null : session;
-}
-
-/**
- * The distinct sessions these statuses attribute, in first-seen order, with the non-attributions gone.
- * @param {any[]} statuses
- * @returns {string[]}
- */
-function sessionsNamedBy(statuses: any[]): string[] {
-  const named: string[] = [];
-  for (const status of statuses) {
-    const session = attributedSession(status);
-    if (session !== null && !named.includes(session)) named.push(session);
-  }
-  return named;
 }
 
 /**
@@ -281,24 +249,56 @@ export function reviewingSession(review: any, statuses: any[] | null | undefined
 }
 
 /**
- * Does this review obey the owner rule?
- *
- * `unobservable` IS THE THIRD ANSWER AND IT IS LOUD ON PURPOSE -- the same shape as the branch
- * protection reader's `CANNOT_TELL` (ceo's 2026-09-22 ruling): a check that cannot read the fact must
- * never report the pass. Today, before the door is installed and writing statuses, EVERY review
- * answers `unobservable`, and that is the honest reading of the state #2127 describes.
- *
- * `retired` IS THE FOURTH (#2401): a retired standing reviewer's review, stamped before the cutover.
- *
- * @param {{prNumber: number | string, review: any, statuses: any[] | null | undefined}} args
- * @returns {string} one of `PARITY`
+ * The distinct sessions these statuses attribute, in first-seen order, with the non-attributions gone.
+ * @param {any[]} statuses
+ * @returns {string[]}
  */
-export function parityOfReview({ prNumber, review, statuses }: { prNumber: number | string; review: any; statuses: any[] | null | undefined; }): string {
-  const session = reviewingSession(review, statuses);
-  if (session === null) return PARITY.unobservable;
-  if (session === parityOwner(prNumber)) return PARITY.correct;
-  const attributions = statusesNaming(review, statuses).filter((status) => attributedSession(status) !== null);
-  return attributions.every(isRetiredHistory) ? PARITY.retired : PARITY.violation;
+function sessionsNamedBy(statuses: any[]): string[] {
+  const named: string[] = [];
+  for (const status of statuses) {
+    const session = attributedSession(status);
+    if (session !== null && !named.includes(session)) named.push(session);
+  }
+  return named;
+}
+
+/**
+ * Is this status valid history rather than a violation: a retired standing reviewer, stamped before the cutover.
+ * @param {any} status
+ */
+function isRetiredHistory(status: any) {
+  const session = attributedSession(status);
+  const at = statusTime(status);
+  return session !== null && RETIRED_REVIEWERS.includes(session)
+    && at !== null && at < Date.parse(PER_PR_REVIEWERS_FROM);
+}
+
+/**
+ * When a status was stamped, as epoch milliseconds, or `null` when it carries no readable time. REST spells
+ * it `created_at` and GraphQL `createdAt`, for `targetUrlOf`'s reason.
+ * @param {any} status
+ * @returns {number | null}
+ */
+function statusTime(status: any): number | null {
+  const at = Date.parse(String(status?.created_at ?? status?.createdAt ?? ""));
+  return Number.isNaN(at) ? null : at;
+}
+
+/**
+ * The reviewing session that owns a pull request: `reviewer-<n>`, the herdr workspace the per-PR path
+ * starts for it (#2401; `wake.ts`'s `route` finds it by that label).
+ *
+ * THE ARITHMETIC LIVES HERE, beside the reader that checks whether a posted review obeyed it, since #2127:
+ * a detector with its own copy would agree with a router that had drifted.
+ *
+ * ONE ARGUMENT, DELIBERATELY: callers pass it to `Array.prototype.map`, which hands a second argument (the index), and
+ * a `key` parameter here would turn every such call into a seat named for its position. The seat of a pull request in
+ * another repository is {@link reviewerSeat}.
+ * @param {number | string} prNumber
+ * @returns {string}
+ */
+export function parityOwner(prNumber: number | string): string {
+  return seatName("reviewer", "", prNumber);
 }
 
 /**

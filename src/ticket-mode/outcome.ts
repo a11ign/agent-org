@@ -86,12 +86,6 @@ const isKind = (value: unknown): value is OutcomeKind => (OUTCOME_KINDS as reado
 /** Whether a value is a plan step's number: a whole number of 1 or more. */
 const isStepNumber = (value: unknown): value is number => typeof value === "number" && Number.isInteger(value) && value >= 1;
 
-/** What a file with a `currentStep` that is no plan step's number is refused with: the number it wrote as written, or what else it wrote. PURE. */
-function stepProblem(written: unknown): string {
-  const wroteAs = typeof written === "number" || typeof written === "string" ? JSON.stringify(written) : wrote(written);
-  return `${STEP_KEY} needs a whole number of 1 or more, the number of the plan step you are on, you wrote ${wroteAs}`;
-}
-
 /**
  * The plan step a worker's outcome file says it is on (A11-219), or null when the file is no JSON object, writes none, or writes one that is not a whole number of 1 or more: the board
  * records what the worker wrote, and `checkOutcome` is what refuses the rest. PURE over the file's text.
@@ -111,51 +105,11 @@ const refuse = (problem: string): Checked => ({ ok: false, problem });
 /** An accepted outcome that meets the contract exactly. PURE. */
 const accept = (outcome: CheckedOutcome): Checked => ({ ok: true, exact: true, outcome });
 
-/** What a value is, as a refusal names it: a list, a string, an empty string, or its type. PURE. */
-function wrote(value: unknown): string {
-  if (value === undefined) return "nothing";
-  if (value === null) return "null";
-  if (Array.isArray(value)) return value.length === 0 ? "an empty list" : "a list";
-  if (typeof value === "string") return value.trim() === "" ? "an empty string" : "a string";
-  if (typeof value === "object") return "an object";
-  return `a ${typeof value}`;
-}
-
-/**
- * What a file wrote where the contract wants `key`: the value it holds, or the keys it has beyond the contract's (`known`), or that it has none of
- * those. The contract's keys are never named as extra. PURE.
- */
-function wroteInstead(object: Record<string, unknown>, key: string, known: readonly string[]): string {
-  if (key in object) return `you wrote ${wrote(object[key])}`;
-  const extra = Object.keys(object).filter((name) => name !== "kind" && !known.includes(name));
-  return extra.length > 0 ? `you wrote ${extra.join(", ")}` : `you wrote no ${key}`;
-}
-
 /** Whether a title is one line of 1 to {@link TITLE_CHARS} characters, as the board writes it (A11-91). PURE. */
 const fitsTitle = (title: unknown): title is string => typeof title === "string" && title.trim() !== "" && title.length <= TITLE_CHARS && !title.includes("\n");
 
 /** Whether a description is text of up to {@link DESCRIPTION_CHARS} characters (A11-91). PURE. */
 const fitsDescription = (description: unknown): description is string => typeof description === "string" && description.length <= DESCRIPTION_CHARS;
-
-/**
- * The edit a worker proposed on its outcome, read once: the title and description it proposes and why, or why it is not one the board can apply
- * (A11-91): an object with a `why`, and a title or a description, or both. PURE.
- */
-export function readEdit(edit: unknown): ProposedEdit | string {
-  if (!isObject(edit)) return "is not an object";
-  const { title, description, why } = edit;
-  if (typeof why !== "string" || why.trim() === "") return "has no why";
-  const proposed: { title?: string; description?: string; why: string } = { why };
-  if (title !== undefined) {
-    if (!fitsTitle(title)) return `proposes a title that is not one line of 1 to ${TITLE_CHARS} characters`;
-    proposed.title = title;
-  }
-  if (description !== undefined) {
-    if (!fitsDescription(description)) return `proposes a description of more than ${DESCRIPTION_CHARS.toLocaleString("en-US")} characters`;
-    proposed.description = description;
-  }
-  return proposed.title === undefined && proposed.description === undefined ? "proposes neither a title nor a description" : proposed;
-}
 
 /** The outcome field that carries a proposed edit, or nothing when the worker proposed none (A11-91). PURE. */
 const editField = (edit: ProposedEdit | undefined): Readonly<{ edit?: ProposedEdit }> => (edit === undefined ? {} : { edit });
@@ -168,81 +122,6 @@ const partialOf = (value: Readonly<Record<string, unknown>>): { partial?: string
 
 /** A pull request outcome of the kind its file named. PURE. */
 const pullOutcome = (kind: "ready-pr" | "draft-pr", prs: readonly PullRequest[], object: Readonly<Record<string, unknown>>): WrittenOutcome => ({ kind, prs, ...partialOf(object) });
-
-/**
- * A `ready-pr` or `draft-pr`: `prs` is a non-empty list of `{repo, url}`, each with text in both. A `pr` string that is a GitHub pull request address
- * is the near miss: accepted by the pool as one pull request, refused by the hook. PURE.
- */
-function pullRequests(kind: "ready-pr" | "draft-pr", object: Record<string, unknown>): Checked {
-  const want = `${kind} needs prs: [{repo, url}]`;
-  const { prs } = object;
-  if (prs === undefined) {
-    if (typeof object.pr !== "string") return refuse(`${want}, ${wroteInstead(object, "prs", PULL_KEYS)}`);
-    const problem = `${want}, you wrote pr`;
-    const match = PULL_URL.exec(object.pr);
-    if (match === null) return refuse(`${problem}, which is not a GitHub pull request address`);
-    return { ok: true, exact: false, outcome: pullOutcome(kind, [{ repo: match[1] ?? "", url: object.pr }], object), problem };
-  }
-  if (!Array.isArray(prs)) return refuse(`${want}, you wrote ${wrote(prs)}`);
-  if (prs.length === 0) return refuse(`${want}, you wrote an empty list`);
-  const pulls: PullRequest[] = [];
-  for (const [index, item] of prs.entries()) {
-    const at = `${kind} prs[${index}]`;
-    if (!isObject(item)) return refuse(`${at} needs {repo, url}, you wrote ${wrote(item)}`);
-    const { repo, url } = item;
-    if (!nonEmpty(repo)) return refuse(`${at} needs repo: a string, ${wroteInstead(item, "repo", ["repo", "url"])}`);
-    if (!nonEmpty(url)) return refuse(`${at} needs url: a string, ${wroteInstead(item, "url", ["repo", "url"])}`);
-    pulls.push({ repo, url });
-  }
-  return accept(pullOutcome(kind, pulls, object));
-}
-
-/** A `checked` or `needs-human`: a non-empty `reason` the file's contract names, beside the `edit` a kind may carry. PURE. */
-function withReason(kind: OutcomeKind, object: Record<string, unknown>, outcome: (reason: string) => CheckedOutcome): Checked {
-  const { reason } = object;
-  return nonEmpty(reason) ? accept(outcome(reason)) : refuse(`${kind} needs reason: a string, ${wroteInstead(object, "reason", REASON_KEYS)}`);
-}
-
-/**
- * The item of the escalation list a `needs-human` names (A11-257), as written: a string, or nothing. Whether the id is on the list is not the file's contract: the Stop hook refuses an off-list stop and the board marks
- * one, because the board also writes `needs-human` for its own failures. A value that is not a string is refused here. PURE.
- */
-function escalationField(object: Record<string, unknown>): Readonly<{ escalation?: string }> | string {
-  const { escalation } = object;
-  if (escalation === undefined) return {};
-  return nonEmpty(escalation) ? { escalation: escalation.trim() } : `needs-human escalation needs the id of an item of the escalation list, a string, you wrote ${wrote(escalation)}`;
-}
-
-/**
- * A `working`: a non-empty `reason`, and optionally `waitingOn` and `until`, the ISO time the board reads as the bound of the wait (A11-236). `waitingOn` is a string naming background work the worker's own shell or
- * Monitor holds (an undeclared wait), or a list of the events the board reads for it (A11-245: a declared wait, checked by `parseWaits`). A plain `working` with a reason alone is still valid. PURE.
- */
-function workingOutcome(object: Record<string, unknown>): Checked {
-  const { reason, waitingOn, until } = object;
-  if (!nonEmpty(reason)) return refuse(`working needs reason: a string, ${wroteInstead(object, "reason", WORKING_KEYS)}`);
-  const waits = Array.isArray(waitingOn) ? parseWaits(waitingOn) : undefined;
-  if (typeof waits === "string") return refuse(`working ${waits}`);
-  if (waitingOn !== undefined && waits === undefined && !nonEmpty(waitingOn)) return refuse(`working waitingOn needs a string naming the background job or a list of the events to wait on, you wrote ${wrote(waitingOn)}`);
-  const deadline = until === undefined ? undefined : parseUntil(until);
-  if (typeof deadline === "string") return refuse(`working ${deadline}`);
-  const named = waits === undefined && typeof waitingOn === "string" ? { waitingOn: waitingOn.trim() } : {};
-  return accept({ kind: "working", reason, ...named, ...(waits === undefined ? {} : { waits }), ...(deadline === undefined ? {} : { until: deadline }) });
-}
-
-/**
- * A `done`: a reason, and evidence with one non-empty line per Done-when item (ADR 0021/0047: a prediction never fills an evidence field). PURE.
- */
-function doneOutcome(object: Record<string, unknown>, edit: ProposedEdit | undefined): Checked {
-  const known = ["reason", "evidence", "edit", STEP_KEY];
-  const { reason, evidence } = object;
-  if (!nonEmpty(reason)) return refuse(`done needs reason: a string, ${wroteInstead(object, "reason", known)}`);
-  if (!Array.isArray(evidence)) return refuse(`done needs evidence: a list of lines, one per Done-when item, ${wroteInstead(object, "evidence", known)}`);
-  if (evidence.length === 0) return refuse("done needs evidence: a list of lines, one per Done-when item, you wrote an empty list");
-  const lines: unknown[] = evidence;
-  const blank = lines.findIndex((line) => !nonEmpty(line));
-  if (blank !== -1) return refuse(`done evidence[${blank}] needs a non-empty line, you wrote ${wrote(lines[blank])}`);
-  return accept({ kind: "done", reason: reason.trim(), evidence: lines.filter(nonEmpty).map((line) => line.trim()), ...editField(edit) });
-}
 
 /**
  * Whether a file's text is an outcome the contract accepts, and the outcome it is. A refusal names the field the contract wants, and what the file
@@ -289,4 +168,125 @@ export function checkOutcome(text: string): Checked {
     case "drafted":
       return accept({ kind });
   }
+}
+
+/**
+ * What a file wrote where the contract wants `key`: the value it holds, or the keys it has beyond the contract's (`known`), or that it has none of
+ * those. The contract's keys are never named as extra. PURE.
+ */
+function wroteInstead(object: Record<string, unknown>, key: string, known: readonly string[]): string {
+  if (key in object) return `you wrote ${wrote(object[key])}`;
+  const extra = Object.keys(object).filter((name) => name !== "kind" && !known.includes(name));
+  return extra.length > 0 ? `you wrote ${extra.join(", ")}` : `you wrote no ${key}`;
+}
+
+/** What a value is, as a refusal names it: a list, a string, an empty string, or its type. PURE. */
+function wrote(value: unknown): string {
+  if (value === undefined) return "nothing";
+  if (value === null) return "null";
+  if (Array.isArray(value)) return value.length === 0 ? "an empty list" : "a list";
+  if (typeof value === "string") return value.trim() === "" ? "an empty string" : "a string";
+  if (typeof value === "object") return "an object";
+  return `a ${typeof value}`;
+}
+
+/**
+ * A `done`: a reason, and evidence with one non-empty line per Done-when item (ADR 0021/0047: a prediction never fills an evidence field). PURE.
+ */
+function doneOutcome(object: Record<string, unknown>, edit: ProposedEdit | undefined): Checked {
+  const known = ["reason", "evidence", "edit", STEP_KEY];
+  const { reason, evidence } = object;
+  if (!nonEmpty(reason)) return refuse(`done needs reason: a string, ${wroteInstead(object, "reason", known)}`);
+  if (!Array.isArray(evidence)) return refuse(`done needs evidence: a list of lines, one per Done-when item, ${wroteInstead(object, "evidence", known)}`);
+  if (evidence.length === 0) return refuse("done needs evidence: a list of lines, one per Done-when item, you wrote an empty list");
+  const lines: unknown[] = evidence;
+  const blank = lines.findIndex((line) => !nonEmpty(line));
+  if (blank !== -1) return refuse(`done evidence[${blank}] needs a non-empty line, you wrote ${wrote(lines[blank])}`);
+  return accept({ kind: "done", reason: reason.trim(), evidence: lines.filter(nonEmpty).map((line) => line.trim()), ...editField(edit) });
+}
+
+/**
+ * A `working`: a non-empty `reason`, and optionally `waitingOn` and `until`, the ISO time the board reads as the bound of the wait (A11-236). `waitingOn` is a string naming background work the worker's own shell or
+ * Monitor holds (an undeclared wait), or a list of the events the board reads for it (A11-245: a declared wait, checked by `parseWaits`). A plain `working` with a reason alone is still valid. PURE.
+ */
+function workingOutcome(object: Record<string, unknown>): Checked {
+  const { reason, waitingOn, until } = object;
+  if (!nonEmpty(reason)) return refuse(`working needs reason: a string, ${wroteInstead(object, "reason", WORKING_KEYS)}`);
+  const waits = Array.isArray(waitingOn) ? parseWaits(waitingOn) : undefined;
+  if (typeof waits === "string") return refuse(`working ${waits}`);
+  if (waitingOn !== undefined && waits === undefined && !nonEmpty(waitingOn)) return refuse(`working waitingOn needs a string naming the background job or a list of the events to wait on, you wrote ${wrote(waitingOn)}`);
+  const deadline = until === undefined ? undefined : parseUntil(until);
+  if (typeof deadline === "string") return refuse(`working ${deadline}`);
+  const named = waits === undefined && typeof waitingOn === "string" ? { waitingOn: waitingOn.trim() } : {};
+  return accept({ kind: "working", reason, ...named, ...(waits === undefined ? {} : { waits }), ...(deadline === undefined ? {} : { until: deadline }) });
+}
+
+/**
+ * The item of the escalation list a `needs-human` names (A11-257), as written: a string, or nothing. Whether the id is on the list is not the file's contract: the Stop hook refuses an off-list stop and the board marks
+ * one, because the board also writes `needs-human` for its own failures. A value that is not a string is refused here. PURE.
+ */
+function escalationField(object: Record<string, unknown>): Readonly<{ escalation?: string }> | string {
+  const { escalation } = object;
+  if (escalation === undefined) return {};
+  return nonEmpty(escalation) ? { escalation: escalation.trim() } : `needs-human escalation needs the id of an item of the escalation list, a string, you wrote ${wrote(escalation)}`;
+}
+
+/** A `checked` or `needs-human`: a non-empty `reason` the file's contract names, beside the `edit` a kind may carry. PURE. */
+function withReason(kind: OutcomeKind, object: Record<string, unknown>, outcome: (reason: string) => CheckedOutcome): Checked {
+  const { reason } = object;
+  return nonEmpty(reason) ? accept(outcome(reason)) : refuse(`${kind} needs reason: a string, ${wroteInstead(object, "reason", REASON_KEYS)}`);
+}
+
+/**
+ * A `ready-pr` or `draft-pr`: `prs` is a non-empty list of `{repo, url}`, each with text in both. A `pr` string that is a GitHub pull request address
+ * is the near miss: accepted by the pool as one pull request, refused by the hook. PURE.
+ */
+function pullRequests(kind: "ready-pr" | "draft-pr", object: Record<string, unknown>): Checked {
+  const want = `${kind} needs prs: [{repo, url}]`;
+  const { prs } = object;
+  if (prs === undefined) {
+    if (typeof object.pr !== "string") return refuse(`${want}, ${wroteInstead(object, "prs", PULL_KEYS)}`);
+    const problem = `${want}, you wrote pr`;
+    const match = PULL_URL.exec(object.pr);
+    if (match === null) return refuse(`${problem}, which is not a GitHub pull request address`);
+    return { ok: true, exact: false, outcome: pullOutcome(kind, [{ repo: match[1] ?? "", url: object.pr }], object), problem };
+  }
+  if (!Array.isArray(prs)) return refuse(`${want}, you wrote ${wrote(prs)}`);
+  if (prs.length === 0) return refuse(`${want}, you wrote an empty list`);
+  const pulls: PullRequest[] = [];
+  for (const [index, item] of prs.entries()) {
+    const at = `${kind} prs[${index}]`;
+    if (!isObject(item)) return refuse(`${at} needs {repo, url}, you wrote ${wrote(item)}`);
+    const { repo, url } = item;
+    if (!nonEmpty(repo)) return refuse(`${at} needs repo: a string, ${wroteInstead(item, "repo", ["repo", "url"])}`);
+    if (!nonEmpty(url)) return refuse(`${at} needs url: a string, ${wroteInstead(item, "url", ["repo", "url"])}`);
+    pulls.push({ repo, url });
+  }
+  return accept(pullOutcome(kind, pulls, object));
+}
+
+/**
+ * The edit a worker proposed on its outcome, read once: the title and description it proposes and why, or why it is not one the board can apply
+ * (A11-91): an object with a `why`, and a title or a description, or both. PURE.
+ */
+export function readEdit(edit: unknown): ProposedEdit | string {
+  if (!isObject(edit)) return "is not an object";
+  const { title, description, why } = edit;
+  if (typeof why !== "string" || why.trim() === "") return "has no why";
+  const proposed: { title?: string; description?: string; why: string } = { why };
+  if (title !== undefined) {
+    if (!fitsTitle(title)) return `proposes a title that is not one line of 1 to ${TITLE_CHARS} characters`;
+    proposed.title = title;
+  }
+  if (description !== undefined) {
+    if (!fitsDescription(description)) return `proposes a description of more than ${DESCRIPTION_CHARS.toLocaleString("en-US")} characters`;
+    proposed.description = description;
+  }
+  return proposed.title === undefined && proposed.description === undefined ? "proposes neither a title nor a description" : proposed;
+}
+
+/** What a file with a `currentStep` that is no plan step's number is refused with: the number it wrote as written, or what else it wrote. PURE. */
+function stepProblem(written: unknown): string {
+  const wroteAs = typeof written === "number" || typeof written === "string" ? JSON.stringify(written) : wrote(written);
+  return `${STEP_KEY} needs a whole number of 1 or more, the number of the plan step you are on, you wrote ${wroteAs}`;
 }

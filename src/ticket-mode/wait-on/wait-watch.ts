@@ -31,15 +31,6 @@ const needsReading = (note: WorkingNote): boolean => {
   return note.repeat === true ? note.stalled !== true : note.woke === undefined;
 };
 
-/** The poll held for a note: the one for this note, or a fresh one that replaces any held for an earlier note. */
-function pollFor(polls: WaitPolls, name: string, note: Pick<WorkingNote, "at">): WaitPoll {
-  const held = polls.get(name);
-  if (held?.noteAt === note.at) return held;
-  const fresh: WaitPoll = { noteAt: note.at, readings: new Map(), judged: null, startedAt: null, running: false };
-  polls.set(name, fresh);
-  return fresh;
-}
-
 /**
  * Starts a read of a run's declared wait when one is due: the note declares events and has not woken its worker, no read is under way, and a minute has passed since the last began. Call it only while the run's agent is
  * idle or done. It returns at once; the reading is there for a later tick through {@link judgedWait}. A run with no wait to read drops what was held for it.
@@ -58,4 +49,13 @@ export function pollWhenDue(polls: WaitPolls, name: string, note: WorkingNote, c
     poll.readings = new Map(readings.map((reading) => [waitKey(reading.wait), reading]));
     poll.judged = { verdict: judgeWaits(readings), readAt: now, text: waitText(readings, clock()) };
   }).catch(() => undefined).finally(() => { poll.running = false; });
+}
+
+/** The poll held for a note: the one for this note, or a fresh one that replaces any held for an earlier note. */
+function pollFor(polls: WaitPolls, name: string, note: Pick<WorkingNote, "at">): WaitPoll {
+  const held = polls.get(name);
+  if (held?.noteAt === note.at) return held;
+  const fresh: WaitPoll = { noteAt: note.at, readings: new Map(), judged: null, startedAt: null, running: false };
+  polls.set(name, fresh);
+  return fresh;
 }

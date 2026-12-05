@@ -11,14 +11,6 @@ import { parseCapDecision } from "./cap-decision.ts";
 
 const write = (dir: string, outcome: object): void => writeFileSync(join(dir, "outcome.json"), JSON.stringify(outcome));
 
-/** The agent writing its outcome again after a refusal: a file newer than the one refused, and the count of refusals in a row started again. */
-function writeAgain(dir: string, outcome: object): void {
-  rmSync(join(dir, "stop-refusals"), { force: true });
-  const later = Date.now() / 1000 + 5;
-  write(dir, outcome);
-  utimesSync(join(dir, "outcome.json"), later, later);
-}
-
 /** The planner's round at the cap: the board left its mark. */
 function capRound(outcome: object = { kind: "reviewed" }) {
   const dir = tmpDir("ticket-hook-cap-");
@@ -44,6 +36,14 @@ const saysOf = (dir: string, decision: object): string => {
   writeAgain(dir, { kind: "reviewed" });
   return stopVerdict(dir).say.join("\n");
 };
+
+/** The agent writing its outcome again after a refusal: a file newer than the one refused, and the count of refusals in a row started again. */
+function writeAgain(dir: string, outcome: object): void {
+  rmSync(join(dir, "stop-refusals"), { force: true });
+  const later = Date.now() / 1000 + 5;
+  write(dir, outcome);
+  utimesSync(join(dir, "outcome.json"), later, later);
+}
 
 test("A11-343: a `round` decision needs its reason, and a `waiting` one needs the key of a ticket", () => {
   const dir = capRound();

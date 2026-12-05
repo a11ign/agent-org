@@ -14,6 +14,15 @@ const CLAIMANT_ACCOUNT = "a11ign-ai-workers";
 const SESSION = "worker-agent-org-4001";
 const noGit = { git: () => ({ status: 0, out: "" }), exists: () => false, mtime: () => null };
 
+const closesOf = (orders: ReturnType<typeof tick>) => orders.filter((o) => o.cause === "verified-close");
+
+/** One gate tick at T0 over the fixture, the orders it returns as the gate hands them on. */
+function tick(f: ReturnType<typeof fixture>, io: object = noGit, log: string[] = []) {
+  return claimStallTick({ rows: f.rows, claimedComments: f.claimedComments, openPrs: [], mergedPrs: null, io, repo: "/repo", now: T0, restartAt: null,
+    agents: f.listing, agentSessions: null, stateDir: "/state", ledger: () => "", log: (line: string) => log.push(line), trackers: [],
+    read: () => ({}), write: () => {} } as never) as unknown as { session: string; cause: string; subject: string; causeKey: string; prompt: string }[];
+}
+
 /** The row, its one claim record (made `claimedMinutes` before T0), and one VERIFIED note by the claimant's account `noteMinutes` before T0. */
 function fixture({ noteMinutes = 16, note = "VERIFIED: the tests pass and the row's Done-when 1 is met.", noteAuthor = CLAIMANT_ACCOUNT, status = "idle" } = {}) {
   const row = { number: 4001, title: "row 4001", body: "", blockedBy: { nodes: [] }, labels: [{ name: "in-progress" }, { name: `session:${SESSION}` }, { name: "started" }] };
@@ -24,15 +33,6 @@ function fixture({ noteMinutes = 16, note = "VERIFIED: the tests pass and the ro
   ];
   return { rows: [row], claimedComments: [{ number: 4001, comments }], listing: [{ label: "ceo", status: "done" }, { label: "orchestrator", status: "done" }, { label: SESSION, status }] };
 }
-
-/** One gate tick at T0 over the fixture, the orders it returns as the gate hands them on. */
-function tick(f: ReturnType<typeof fixture>, io: object = noGit, log: string[] = []) {
-  return claimStallTick({ rows: f.rows, claimedComments: f.claimedComments, openPrs: [], mergedPrs: null, io, repo: "/repo", now: T0, restartAt: null,
-    agents: f.listing, agentSessions: null, stateDir: "/state", ledger: () => "", log: (line: string) => log.push(line), trackers: [],
-    read: () => ({}), write: () => {} } as never) as unknown as { session: string; cause: string; subject: string; causeKey: string; prompt: string }[];
-}
-
-const closesOf = (orders: ReturnType<typeof tick>) => orders.filter((o) => o.cause === "verified-close");
 
 test("POSITIVE CONTROL (d): an idle claimant's VERIFIED note 16 minutes old makes the gate order the row closed, to product-manager, naming the row and the note", () => {
   const closes = closesOf(tick(fixture({ noteMinutes: 16 })));

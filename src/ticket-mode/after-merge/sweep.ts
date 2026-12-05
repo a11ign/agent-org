@@ -105,29 +105,44 @@ const memoryOf = (ctx: PoolContext): SweepMemory => {
 /** Whether `host` names the machine the board runs on, which is the one doctor it can read. */
 const isThisHost = (host: string): boolean => ["here", "this", "localhost", hostname().toLowerCase()].includes(host.toLowerCase());
 
-/** This host's doctor, read now and kept for {@link DOCTOR_EVERY_MS}: `diagnose`, as `agent-org doctor` prints it, run in a child so its spawns never hold the board's loop (A11-377). Null when it could not run. */
-async function hostDoctor(ctx: PoolContext): Promise<readonly DoctorLine[] | null> {
-  const held = memoryOf(ctx);
-  if (held.doctor !== null && ctx.now() - held.doctor.at < DOCTOR_EVERY_MS) return held.doctor.lines;
-  const read = await hostDoctorLines(realExecAsync);
-  const lines = "lines" in read ? read.lines : null;
-  if ("failure" in read) log(`the host's doctor could not be read for the After-merge checks that watch it: ${read.failure}`);
-  held.doctor = { at: ctx.now(), lines };
-  return lines;
-}
-
 /** A branch's workflow runs are listed at most this often: the listing is one call to the code host for each watch, each minute. */
 const BRANCH_RUNS_EVERY_MS = 5 * 60_000;
 
-/** The workflow runs of a branch, kept for {@link BRANCH_RUNS_EVERY_MS}; null when the host could not list them. */
-async function branchRuns(ctx: PoolContext, repository: string, branch: string): Promise<readonly BranchCiRun[] | null> {
-  const kept = memoryOf(ctx).branches;
-  const key = `${repository}@${branch}`;
-  const held = kept.get(key);
-  if (held !== undefined && ctx.now() - held.at < BRANCH_RUNS_EVERY_MS) return held.runs;
-  const runs = (await ctx.codeHost.readBranchCi?.(repository, branch, new Set())) ?? null;
-  if (runs !== null) kept.set(key, { at: ctx.now(), runs });
-  return runs;
+/** The key a `ci-history` watch's failures are held under. */
+const ciKey = (repository: string, workflow: string, branch: string | undefined): string => JSON.stringify([repository, workflow, branch]);
+
+/**
+ * What the board reads to pass or fail a watched check: the dependency sweep's file, read only while a check watches it (null when none does, or it cannot be read), the queue, a pull request's review through the code host, and, for the
+ * windowed specs (A11-302) and only while one watches them, the code host's failed runs, this host's doctor and whether a ticket's change is installed. The releases of a repository have no reader on this host: a `release-assets` window the
+ * board cannot read is handed to an agent when it closes.
+ */
+async function observeFacts(ctx: PoolContext, file: ChecksFile): Promise<ObserveFacts> {
+  const { codeHost, settings, store } = ctx;
+  const sources = watchedSources(file);
+  const doctor = sources.has("doctor") ? await hostDoctor(ctx) : null;
+  // The code host answers a promise (contract 2.0) and the readers of the facts are pure, so what the open checks name is read here, once, before they look.
+  const reviews = new Map(await Promise.all(watchedReviewUrls(file).map(async (url) => [url, await reviewOn(codeHost, url)] as const)));
+  // One watch after another: they share what was read of a run, and a run is read once.
+  const failures = new Map<string, readonly Sighting[] | null>();
+  for (const { repository, workflow, branch } of watchedCiHistories(file, installedReader(ctx))) failures.set(ciKey(repository, workflow, branch), await ciFailuresSaid(ctx, repository, workflow, branch));
+  return {
+    dependencyTickets: watchesSweep(file) ? dependencyTickets(join(dirname(afterMergeChecksPath(settings.stateDir)), DEPENDENCY_TICKETS_FILE)) : null,
+    queue: store.get(),
+    reviewOn: (url) => reviews.get(url) ?? null,
+    ciFailures: (repository, workflow, branch) => failures.get(ciKey(repository, workflow, branch)) ?? null,
+    doctor: (host) => (isThisHost(host) ? doctor : null),
+    installed: installedReader(ctx),
+  };
+}
+
+/** {@link ciFailures}, with a read that failed said and read as no sighting the host could give. */
+async function ciFailuresSaid(ctx: PoolContext, repository: string, workflow: string, branch: string | undefined): Promise<readonly Sighting[] | null> {
+  try {
+    return await ciFailures(ctx, repository, workflow, branch);
+  } catch (err) {
+    log(`the code host's runs of ${repository} could not be read for the After-merge checks that watch them: ${messageOf(err)}`);
+    return null;
+  }
 }
 
 /** The failed runs of the workflow `workflow` of `repository`'s branch, as sightings, through the code host's two optional reads of a run; null when the host reads neither. A completed run is read once. */
@@ -152,6 +167,17 @@ async function ciFailures(ctx: PoolContext, repository: string, workflow: string
   return sightings;
 }
 
+/** The workflow runs of a branch, kept for {@link BRANCH_RUNS_EVERY_MS}; null when the host could not list them. */
+async function branchRuns(ctx: PoolContext, repository: string, branch: string): Promise<readonly BranchCiRun[] | null> {
+  const kept = memoryOf(ctx).branches;
+  const key = `${repository}@${branch}`;
+  const held = kept.get(key);
+  if (held !== undefined && ctx.now() - held.at < BRANCH_RUNS_EVERY_MS) return held.runs;
+  const runs = (await ctx.codeHost.readBranchCi?.(repository, branch, new Set())) ?? null;
+  if (runs !== null) kept.set(key, { at: ctx.now(), runs });
+  return runs;
+}
+
 /** The review standing on the head of the pull request at `url`, or null when there is none or it cannot be read. */
 async function reviewOn(codeHost: PoolContext["codeHost"], url: string): Promise<ReturnType<typeof reviewOnHead>> {
   try {
@@ -162,41 +188,15 @@ async function reviewOn(codeHost: PoolContext["codeHost"], url: string): Promise
   }
 }
 
-/** The key a `ci-history` watch's failures are held under. */
-const ciKey = (repository: string, workflow: string, branch: string | undefined): string => JSON.stringify([repository, workflow, branch]);
-
-/** {@link ciFailures}, with a read that failed said and read as no sighting the host could give. */
-async function ciFailuresSaid(ctx: PoolContext, repository: string, workflow: string, branch: string | undefined): Promise<readonly Sighting[] | null> {
-  try {
-    return await ciFailures(ctx, repository, workflow, branch);
-  } catch (err) {
-    log(`the code host's runs of ${repository} could not be read for the After-merge checks that watch them: ${messageOf(err)}`);
-    return null;
-  }
-}
-
-/**
- * What the board reads to pass or fail a watched check: the dependency sweep's file, read only while a check watches it (null when none does, or it cannot be read), the queue, a pull request's review through the code host, and, for the
- * windowed specs (A11-302) and only while one watches them, the code host's failed runs, this host's doctor and whether a ticket's change is installed. The releases of a repository have no reader on this host: a `release-assets` window the
- * board cannot read is handed to an agent when it closes.
- */
-async function observeFacts(ctx: PoolContext, file: ChecksFile): Promise<ObserveFacts> {
-  const { codeHost, settings, store } = ctx;
-  const sources = watchedSources(file);
-  const doctor = sources.has("doctor") ? await hostDoctor(ctx) : null;
-  // The code host answers a promise (contract 2.0) and the readers of the facts are pure, so what the open checks name is read here, once, before they look.
-  const reviews = new Map(await Promise.all(watchedReviewUrls(file).map(async (url) => [url, await reviewOn(codeHost, url)] as const)));
-  // One watch after another: they share what was read of a run, and a run is read once.
-  const failures = new Map<string, readonly Sighting[] | null>();
-  for (const { repository, workflow, branch } of watchedCiHistories(file, installedReader(ctx))) failures.set(ciKey(repository, workflow, branch), await ciFailuresSaid(ctx, repository, workflow, branch));
-  return {
-    dependencyTickets: watchesSweep(file) ? dependencyTickets(join(dirname(afterMergeChecksPath(settings.stateDir)), DEPENDENCY_TICKETS_FILE)) : null,
-    queue: store.get(),
-    reviewOn: (url) => reviews.get(url) ?? null,
-    ciFailures: (repository, workflow, branch) => failures.get(ciKey(repository, workflow, branch)) ?? null,
-    doctor: (host) => (isThisHost(host) ? doctor : null),
-    installed: installedReader(ctx),
-  };
+/** This host's doctor, read now and kept for {@link DOCTOR_EVERY_MS}: `diagnose`, as `agent-org doctor` prints it, run in a child so its spawns never hold the board's loop (A11-377). Null when it could not run. */
+async function hostDoctor(ctx: PoolContext): Promise<readonly DoctorLine[] | null> {
+  const held = memoryOf(ctx);
+  if (held.doctor !== null && ctx.now() - held.doctor.at < DOCTOR_EVERY_MS) return held.doctor.lines;
+  const read = await hostDoctorLines(realExecAsync);
+  const lines = "lines" in read ? read.lines : null;
+  if ("failure" in read) log(`the host's doctor could not be read for the After-merge checks that watch it: ${read.failure}`);
+  held.doctor = { at: ctx.now(), lines };
+  return lines;
 }
 
 /** The dependency sweep's requests by key, or null when its file cannot be read, which is logged: no check is passed or begins to watch on a file the board could not read. */

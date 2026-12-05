@@ -22,7 +22,7 @@ const CLOCK = (name: string) => readFileSync(join(SHIPPED_DIR, name), "utf8");
 const HOUR_MS = 60 * 60 * 1000;
 const DAY_MS = 24 * HOUR_MS;
 
-// --- fixtures -------------------------------------------------------------------------------------------------------------------------
+// --- fixtures
 
 /** Yesterday in UTC, which is the day the script reports, and the instant that day ends. */
 const YESTERDAY = new Date(Date.now() - DAY_MS).toISOString().slice(0, 10);
@@ -45,6 +45,20 @@ type Run = {
   dir: string; status: number | null; stderr: string; stdout: string;
   comments: string[]; trace: string[]; gh: string[]; marker: boolean;
 };
+
+const run = (setup: Setup): Run => execute(fixture(setup));
+
+/** Runs the real script in `dir`, as the timer would. Comments and trace calls accumulate across runs in one `dir`, as they do on a host. */
+function execute(dir: string): Run {
+  const result = spawnSync("bash", [SCRIPT], {
+    encoding: "utf8", cwd: dir,
+    env: { PATH: `${join(dir, "bin")}:/usr/bin:/bin`, HOME: dir, TZ: "UTC", AGENT_ORG_PROJECT: join(dir, "project.json") },
+  });
+  const lines = (name: string) => (existsSync(join(dir, name)) ? readFileSync(join(dir, name), "utf8").split("\n").filter(Boolean) : []);
+  const comments = readdirSync(join(dir, "comments")).sort().map((name) => readFileSync(join(dir, "comments", name), "utf8"));
+  const marker = existsSync(join(dir, ".cache", "a11ign", "manager-spend-post", YESTERDAY));
+  return { dir, status: result.status, stderr: result.stderr, stdout: result.stdout, comments, trace: lines("trace.log"), gh: lines("gh.log"), marker };
+}
 
 /** Builds the fake world for one case: the declaration, the store, the reading, and the two fake executables. */
 function fixture({ declaration = DECLARED, store = FED, reading = READING, ghFails = false, traceFails = false }: Setup): string {
@@ -79,21 +93,7 @@ cat "${dir}/reading"
   return dir;
 }
 
-/** Runs the real script in `dir`, as the timer would. Comments and trace calls accumulate across runs in one `dir`, as they do on a host. */
-function execute(dir: string): Run {
-  const result = spawnSync("bash", [SCRIPT], {
-    encoding: "utf8", cwd: dir,
-    env: { PATH: `${join(dir, "bin")}:/usr/bin:/bin`, HOME: dir, TZ: "UTC", AGENT_ORG_PROJECT: join(dir, "project.json") },
-  });
-  const lines = (name: string) => (existsSync(join(dir, name)) ? readFileSync(join(dir, name), "utf8").split("\n").filter(Boolean) : []);
-  const comments = readdirSync(join(dir, "comments")).sort().map((name) => readFileSync(join(dir, "comments", name), "utf8"));
-  const marker = existsSync(join(dir, ".cache", "a11ign", "manager-spend-post", YESTERDAY));
-  return { dir, status: result.status, stderr: result.stderr, stdout: result.stdout, comments, trace: lines("trace.log"), gh: lines("gh.log"), marker };
-}
-
-const run = (setup: Setup): Run => execute(fixture(setup));
-
-// --- the post -------------------------------------------------------------------------------------------------------------------------
+// --- the post
 
 test("agent-org#912: POSITIVE CONTROL -- yesterday's reading is posted once, on the DECLARED repository and issue, and the day's marker is written after the post", () => {
   const result = run({});
@@ -106,7 +106,7 @@ test("agent-org#912: POSITIVE CONTROL -- yesterday's reading is posted once, on 
   assert.ok(result.marker, "the marker is written only after the post succeeds");
 });
 
-// --- once a day ------------------------------------------------------------------------------------------------------------------------
+// --- once a day
 
 test("agent-org#912: NEGATIVE CONTROL -- a second run the same day posts nothing, and does not read the store's reading again", () => {
   const first = run({});
@@ -133,7 +133,7 @@ test("agent-org#912: a refused post writes NO marker, so the next run retries an
   assert.ok(retried.marker);
 });
 
-// --- a stale or empty store posts nothing ----------------------------------------------------------------------------------------------
+// --- a stale or empty store posts nothing
 
 test("agent-org#912: NEGATIVE CONTROL -- an EMPTY or ABSENT store posts nothing, exits non-zero, and says the store holds no events", () => {
   for (const [name, store] of [["an empty store", ""], ["no store at all", null]] as const) {
@@ -155,7 +155,7 @@ test("agent-org#912: NEGATIVE CONTROL -- a STALE store (newest event before the 
   assert.equal(exactlyFed.comments.length, 1);
 });
 
-// --- the declaration is read, never defaulted ------------------------------------------------------------------------------------------
+// --- the declaration is read, never defaulted
 
 test("agent-org#912: NEGATIVE CONTROL -- a project with NO traceWeeklyIssue (or no repository, or a malformed issue) posts nothing, and says so", () => {
   const cases: Array<[string, unknown, RegExp]> = [
@@ -172,7 +172,7 @@ test("agent-org#912: NEGATIVE CONTROL -- a project with NO traceWeeklyIssue (or 
   }
 });
 
-// --- a failed reading --------------------------------------------------------------------------------------------------------------------
+// --- a failed reading
 
 test("agent-org#912: NEGATIVE CONTROL -- a reading that fails posts nothing, exits non-zero, and writes no marker", () => {
   const result = run({ traceFails: true });
@@ -181,7 +181,7 @@ test("agent-org#912: NEGATIVE CONTROL -- a reading that fails posts nothing, exi
   assert.deepEqual([result.comments.length, result.marker], [0, false]);
 });
 
-// --- the clock and the service -----------------------------------------------------------------------------------------------------------
+// --- the clock and the service
 
 test("agent-org#912: the timer fires daily at 07:45 London, catches up when asleep, and does NOT start its service at install", () => {
   const timer = CLOCK("manager-spend-post.timer.in");

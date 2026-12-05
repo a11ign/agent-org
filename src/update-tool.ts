@@ -65,26 +65,8 @@ import { isPrimaryWorktree } from "./lib/primary-worktree.ts";
 /** The directory this file is in, real-pathed: the tool is reached through a symlink on some hosts, and git resolves the real one. */
 const HERE = dirname(realpathSync(fileURLToPath(import.meta.url)));
 
-/**
- * The tracked files a checkout has modified, staged or not: what makes it dirty. A list, so a refusal can name them.
- * @param {(args: string[]) => string} run @returns {string[]}
- */
-function dirtyPaths(run: (args: string[]) => string): string[] {
-  return run(["status", "--porcelain", "--untracked-files=no"]).split("\n").filter((line) => line !== "");
-}
-
 /** @param {(args: string[]) => string} run @returns {string[]} */
 const tagNames = (run: (args: string[]) => string): string[] => run(["tag", "--list"]).split("\n").filter((name) => name !== "");
-
-/** @param {LostPrograms} lost @param {{ tag: string, tool: string }} where @returns {{ unit: string, problem: string, detail: string }} */
-function hostInstallPendingFinding({ holder, programs }: LostPrograms, { tag, tool }: { tag: string; tool: string }): { unit: string; problem: string; detail: string } {
-  const fresh = `${tool}-install-${tag}`;
-  return { unit: holder, problem: "host-install-pending",
-    detail: `it runs ${programs.join(", ")}, which release ${tag} deletes or renames, so \`update-tool\` HOLDS the tool's checkout (${tool}) where it is and the unit still works. `
-      + "THE CHECKOUT MAY NOT BE ADVANCED FIRST: that is the tick crash of 2026-10-09. Install from a fresh tree at the release, then advance, as ONE command line: "
-      + `\`git -C ${tool} worktree add --detach ${fresh} refs/tags/${tag} && (cd ${fresh} && node src/host-units.ts --install) && (cd ${tool} && node src/update-tool.ts)\`, `
-      + `then \`git -C ${tool} worktree remove --force ${fresh}\`. Post whether a REMOVED line appeared. This finding clears when the installed units and launcher name programs the release has.` };
-}
 
 /**
  * THE INSTALL THE HELD CHECKOUT IS WAITING FOR, as `host:check` findings (`host-units.ts` adds them to `hostUnitDrift`, so the gate's `hostDriftOrders` wakes `orchestrator` with the
@@ -116,15 +98,14 @@ export function installPendingFindings({ tool, toolVersion, binDir, prefix, inst
   }
 }
 
-/**
- * WHY NO TAG WAS CHOSEN, naming the pin or the missing release, and saying that nothing moved and that `origin/main` was not used instead.
- * @param {string} root @param {string} toolVersion @param {string[]} tags
- */
-function noTagRefusal(root: string, toolVersion: string, tags: string[]) {
-  const why = toolVersion === LATEST
-    ? `it holds no release tag (v<major>.<minor>.<patch>) after fetching them; the tags it has: ${tags.join(", ") || "none"}`
-    : `\`toolVersion\` pins ${toolVersion} and no such release tag exists after fetching them; the release tags it has: ${tags.filter(isReleaseTag).join(", ") || "none"}`;
-  return new Error(`${root} was NOT moved: ${why}. It stays where it is and does NOT fall back to origin/main: the host runs a release, or the last one it ran.`);
+/** @param {LostPrograms} lost @param {{ tag: string, tool: string }} where @returns {{ unit: string, problem: string, detail: string }} */
+function hostInstallPendingFinding({ holder, programs }: LostPrograms, { tag, tool }: { tag: string; tool: string }): { unit: string; problem: string; detail: string } {
+  const fresh = `${tool}-install-${tag}`;
+  return { unit: holder, problem: "host-install-pending",
+    detail: `it runs ${programs.join(", ")}, which release ${tag} deletes or renames, so \`update-tool\` HOLDS the tool's checkout (${tool}) where it is and the unit still works. `
+      + "THE CHECKOUT MAY NOT BE ADVANCED FIRST: that is the tick crash of 2026-10-09. Install from a fresh tree at the release, then advance, as ONE command line: "
+      + `\`git -C ${tool} worktree add --detach ${fresh} refs/tags/${tag} && (cd ${fresh} && node src/host-units.ts --install) && (cd ${tool} && node src/update-tool.ts)\`, `
+      + `then \`git -C ${tool} worktree remove --force ${fresh}\`. Post whether a REMOVED line appeared. This finding clears when the installed units and launcher name programs the release has.` };
 }
 
 /** A file a command line can run: what the installed units and the launcher name. */
@@ -135,22 +116,6 @@ const NO_DIRECTORY = "/";
 
 /** A unit file or the launcher, with the text the service manager or the shell will read. */
 export type ProgramHolder = { holder: string; text: string };
-
-/**
- * The tracked files, relative to `root`, that a unit's `Exec*=` lines or the launcher's `exec` line name. Read by SHAPE (a token ending in a source extension, resolved against
- * the unit's last `WorkingDirectory=`), because this file must not import `host-units.ts` (see `longRunningUnits`); `node_modules/...` and the like are named by the same
- * tokens and are dropped later by `programsLostByMove`, which asks git rather than the disk.
- * @param {string} text @param {string} root @returns {string[]}
- */
-export function programsNamedBy(text: string, root: string): string[] {
-  const directory = [...text.matchAll(/^WorkingDirectory=-?(.*)$/gm)].map((m) => m[1].trim()).at(-1) || NO_DIRECTORY;
-  const commands = [...text.matchAll(/^(?:Exec[A-Za-z]*=|exec\s)(.*)$/gm)].map((m) => m[1]);
-  const named = commands.flatMap((command) => command.split(/[\s=]+/))
-    .map((token) => token.replace(/^["']|["']$/g, ""))
-    .filter((token) => PROGRAM_FILE.test(token))
-    .map((token) => relative(root, resolve(directory, token)));
-  return [...new Set(named.filter((path) => path !== "" && !path.startsWith("..") && !isAbsolute(path)))];
-}
 
 /**
  * Every installed service of the project's prefix and the installed launcher, as text. A launcher that is not there is skipped (a host without one has nothing to break);
@@ -186,10 +151,51 @@ export function programsLostByMove({ tag, holders, root, run }: { tag: string; h
     .filter(({ programs }) => programs.length > 0);
 }
 
-/** `dependencies` of the `package.json` git holds at `ref`: `{}` when that tree has no `package.json` or names none. A git that cannot be read throws, and the caller says it could not look. */
-export function dependenciesAt(run: (args: string[]) => string, ref: string): Record<string, string> {
-  if (run(["ls-tree", "--name-only", ref, "--", "package.json"]).trim() === "") return {};
-  return (JSON.parse(run(["show", `${ref}:package.json`])) as { dependencies?: Record<string, string> }).dependencies ?? {};
+/**
+ * The tracked files, relative to `root`, that a unit's `Exec*=` lines or the launcher's `exec` line name. Read by SHAPE (a token ending in a source extension, resolved against
+ * the unit's last `WorkingDirectory=`), because this file must not import `host-units.ts` (see `longRunningUnits`); `node_modules/...` and the like are named by the same
+ * tokens and are dropped later by `programsLostByMove`, which asks git rather than the disk.
+ * @param {string} text @param {string} root @returns {string[]}
+ */
+export function programsNamedBy(text: string, root: string): string[] {
+  const directory = [...text.matchAll(/^WorkingDirectory=-?(.*)$/gm)].map((m) => m[1].trim()).at(-1) || NO_DIRECTORY;
+  const commands = [...text.matchAll(/^(?:Exec[A-Za-z]*=|exec\s)(.*)$/gm)].map((m) => m[1]);
+  const named = commands.flatMap((command) => command.split(/[\s=]+/))
+    .map((token) => token.replace(/^["']|["']$/g, ""))
+    .filter((token) => PROGRAM_FILE.test(token))
+    .map((token) => relative(root, resolve(directory, token)));
+  return [...new Set(named.filter((path) => path !== "" && !path.startsWith("..") && !isAbsolute(path)))];
+}
+
+/** One dependency the release declares that `node_modules` does not hold: the range wanted and the version found there (`null` when none). */
+export type DependencyDrift = { name: string; wanted: string; installed: string | null };
+
+/**
+ * THE DEPENDENCIES OF RELEASE `tag` THAT `node_modules` IN `root` DOES NOT HOLD. Asked by the move before it advances and by `host:check` (through `installPendingFindings`), so the hold and the
+ * report cannot disagree. A range `satisfies` cannot read is judged by what it CAN tell: absent is drift, and a range that differs from the one the checkout's own HEAD declares is drift; an
+ * unchanged one that has something installed is not, or an exotic range would reinstall on every tick.
+ * @param {{ root: string, tag: string, run: (args: string[]) => string, read?: typeof readFileSync }} where @returns {DependencyDrift[]}
+ */
+export function dependencyDrift({ root, tag, run, read = readFileSync }: { root: string; tag: string; run: (args: string[]) => string; read?: typeof readFileSync }): DependencyDrift[] {
+  const wanted = dependenciesAt(run, `refs/tags/${tag}`);
+  if (Object.keys(wanted).length === 0) return [];
+  const before = dependenciesAt(run, "HEAD");
+  return Object.entries(wanted).flatMap(([name, range]) => {
+    const installed = installedVersion(root, name, read);
+    const held = installed !== null && (satisfies(installed, range) ?? range === before[name]);
+    return held ? [] : [{ name, wanted: range, installed }];
+  });
+}
+
+/** The version `node_modules` holds for `name`, or `null` when it holds none (or one with no `version`). Any other read failure throws. */
+function installedVersion(root: string, name: string, read: typeof readFileSync): string | null {
+  try {
+    const { version } = JSON.parse(String(read(join(root, "node_modules", name, "package.json"), "utf8"))) as { version?: unknown };
+    return typeof version === "string" ? version : null;
+  } catch (err) {
+    if ((err as any)?.code === "ENOENT") return null;
+    throw err;
+  }
 }
 
 /**
@@ -212,35 +218,10 @@ export function satisfies(version: string, range: string): boolean | null {
   return want[1] > 0 ? have[0] === 0 && have[1] === want[1] : order === 0;
 }
 
-/** The version `node_modules` holds for `name`, or `null` when it holds none (or one with no `version`). Any other read failure throws. */
-function installedVersion(root: string, name: string, read: typeof readFileSync): string | null {
-  try {
-    const { version } = JSON.parse(String(read(join(root, "node_modules", name, "package.json"), "utf8"))) as { version?: unknown };
-    return typeof version === "string" ? version : null;
-  } catch (err) {
-    if ((err as any)?.code === "ENOENT") return null;
-    throw err;
-  }
-}
-
-/** One dependency the release declares that `node_modules` does not hold: the range wanted and the version found there (`null` when none). */
-export type DependencyDrift = { name: string; wanted: string; installed: string | null };
-
-/**
- * THE DEPENDENCIES OF RELEASE `tag` THAT `node_modules` IN `root` DOES NOT HOLD. Asked by the move before it advances and by `host:check` (through `installPendingFindings`), so the hold and the
- * report cannot disagree. A range `satisfies` cannot read is judged by what it CAN tell: absent is drift, and a range that differs from the one the checkout's own HEAD declares is drift; an
- * unchanged one that has something installed is not, or an exotic range would reinstall on every tick.
- * @param {{ root: string, tag: string, run: (args: string[]) => string, read?: typeof readFileSync }} where @returns {DependencyDrift[]}
- */
-export function dependencyDrift({ root, tag, run, read = readFileSync }: { root: string; tag: string; run: (args: string[]) => string; read?: typeof readFileSync }): DependencyDrift[] {
-  const wanted = dependenciesAt(run, `refs/tags/${tag}`);
-  if (Object.keys(wanted).length === 0) return [];
-  const before = dependenciesAt(run, "HEAD");
-  return Object.entries(wanted).flatMap(([name, range]) => {
-    const installed = installedVersion(root, name, read);
-    const held = installed !== null && (satisfies(installed, range) ?? range === before[name]);
-    return held ? [] : [{ name, wanted: range, installed }];
-  });
+/** `dependencies` of the `package.json` git holds at `ref`: `{}` when that tree has no `package.json` or names none. A git that cannot be read throws, and the caller says it could not look. */
+export function dependenciesAt(run: (args: string[]) => string, ref: string): Record<string, string> {
+  if (run(["ls-tree", "--name-only", ref, "--", "package.json"]).trim() === "") return {};
+  return (JSON.parse(run(["show", `${ref}:package.json`])) as { dependencies?: Record<string, string> }).dependencies ?? {};
 }
 
 /** What `installDependencies` did: nothing was needed, the release's dependencies are now in `node_modules`, or the install failed and the move must be held. */
@@ -325,19 +306,6 @@ function dependenciesPendingFinding(drift: DependencyDrift[], { tag, tool }: { t
       + "which repeats the install, renames the finished node_modules in and advances. This finding clears when node_modules holds what the release declares." };
 }
 
-/** @param {string} tag @param {string} sha @param {{ names: string[], command: string, reason: string }} install @returns {string} */
-function heldOnInstall(tag: string, sha: string, { names, command, reason }: { names: string[]; command: string; reason: string }): string {
-  return `agent-org HELD at ${sha}, NOT moved to ${tag} (host-install-pending): its dependencies (${names.join(", ")}) are not in node_modules and the install FAILED: ${reason}. `
-    + `The command was \`${command}\`. \`host:check\` reports host-install-pending with it; the checkout advances on the next update once the install succeeds.`;
-}
-
-/** @param {string} tag @param {string} sha @param {LostPrograms[]} lost @returns {string} */
-function heldRefusal(tag: string, sha: string, lost: LostPrograms[]): string {
-  const holders = lost.map(({ holder, programs }) => `${holder} runs ${programs.join(", ")}`).join("; ");
-  return `agent-org HELD at ${sha}, NOT moved to ${tag} (host-install-pending): the move deletes or renames programs the installed units run -- ${holders}. `
-    + "`host:check` reports host-install-pending and the gate wakes the installer; the checkout advances on the next update once the install has run.";
-}
-
 /**
  * Move the tool's checkout to the release `toolVersion` names, and say which: `agent-org vX.Y.Z (<sha>)`.
  * @param {string} [root] the tool's checkout; the one holding this file when left to default
@@ -371,6 +339,38 @@ export function updateTool(root: string = gitIn(HERE)(["rev-parse", "--show-topl
   if (install.state === "failed") return heldOnInstall(tag, run(["rev-parse", "HEAD"]).trim(), install);
   run(["checkout", "--detach", `refs/tags/${tag}`, "--quiet"]);
   return `agent-org ${tag} (${run(["rev-parse", "HEAD"]).trim()})`;
+}
+
+/** @param {string} tag @param {string} sha @param {LostPrograms[]} lost @returns {string} */
+function heldRefusal(tag: string, sha: string, lost: LostPrograms[]): string {
+  const holders = lost.map(({ holder, programs }) => `${holder} runs ${programs.join(", ")}`).join("; ");
+  return `agent-org HELD at ${sha}, NOT moved to ${tag} (host-install-pending): the move deletes or renames programs the installed units run -- ${holders}. `
+    + "`host:check` reports host-install-pending and the gate wakes the installer; the checkout advances on the next update once the install has run.";
+}
+
+/** @param {string} tag @param {string} sha @param {{ names: string[], command: string, reason: string }} install @returns {string} */
+function heldOnInstall(tag: string, sha: string, { names, command, reason }: { names: string[]; command: string; reason: string }): string {
+  return `agent-org HELD at ${sha}, NOT moved to ${tag} (host-install-pending): its dependencies (${names.join(", ")}) are not in node_modules and the install FAILED: ${reason}. `
+    + `The command was \`${command}\`. \`host:check\` reports host-install-pending with it; the checkout advances on the next update once the install succeeds.`;
+}
+
+/**
+ * WHY NO TAG WAS CHOSEN, naming the pin or the missing release, and saying that nothing moved and that `origin/main` was not used instead.
+ * @param {string} root @param {string} toolVersion @param {string[]} tags
+ */
+function noTagRefusal(root: string, toolVersion: string, tags: string[]) {
+  const why = toolVersion === LATEST
+    ? `it holds no release tag (v<major>.<minor>.<patch>) after fetching them; the tags it has: ${tags.join(", ") || "none"}`
+    : `\`toolVersion\` pins ${toolVersion} and no such release tag exists after fetching them; the release tags it has: ${tags.filter(isReleaseTag).join(", ") || "none"}`;
+  return new Error(`${root} was NOT moved: ${why}. It stays where it is and does NOT fall back to origin/main: the host runs a release, or the last one it ran.`);
+}
+
+/**
+ * The tracked files a checkout has modified, staged or not: what makes it dirty. A list, so a refusal can name them.
+ * @param {(args: string[]) => string} run @returns {string[]}
+ */
+function dirtyPaths(run: (args: string[]) => string): string[] {
+  return run(["status", "--porcelain", "--untracked-files=no"]).split("\n").filter((line) => line !== "");
 }
 
 /**

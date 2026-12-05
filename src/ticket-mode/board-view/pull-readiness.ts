@@ -18,13 +18,9 @@ const isRead = (head: PullHead | undefined): head is PullHead & Required<Pick<Pu
   head?.review !== undefined && head.red !== undefined && head.pending !== undefined;
 
 /**
- * The clause for a head no review approves: changes requested, a review comment the code host named there (`tickets.reviewComments`), which is said and NEVER counted as an approval (the clause stays, so the head is not
- * ready), or no review at all. No "; " in it: that separates the card's clauses. PURE.
+ * Whether one open pull request of the run is ready to merge: read at its current head, approved there, and with no required check red or running. A pull request the watch has not read, or whose host does not say, is not proven ready. PURE.
  */
-function reviewClause(head: PullHead, at: string): string {
-  if (head.review === "changes-requested") return `changes requested at ${at}`;
-  return head.commentReview === undefined ? `review: none yet at ${at}` : `review comment by ${head.commentReview.author} at ${at}, awaiting approval`;
-}
+export const isPullReadyToMerge = (entry: ViewEntry, url: string): boolean => clausesOf(entry, url).length === 0;
 
 /** What one open pull request waits on, one clause each: its review, its red checks, its running checks, or that none of that was read yet. Empty when it is ready. PURE. */
 function clausesOf(entry: ViewEntry, url: string): string[] {
@@ -42,9 +38,13 @@ function clausesOf(entry: ViewEntry, url: string): string[] {
 }
 
 /**
- * Whether one open pull request of the run is ready to merge: read at its current head, approved there, and with no required check red or running. A pull request the watch has not read, or whose host does not say, is not proven ready. PURE.
+ * The clause for a head no review approves: changes requested, a review comment the code host named there (`tickets.reviewComments`), which is said and NEVER counted as an approval (the clause stays, so the head is not
+ * ready), or no review at all. No "; " in it: that separates the card's clauses. PURE.
  */
-export const isPullReadyToMerge = (entry: ViewEntry, url: string): boolean => clausesOf(entry, url).length === 0;
+function reviewClause(head: PullHead, at: string): string {
+  if (head.review === "changes-requested") return `changes requested at ${at}`;
+  return head.commentReview === undefined ? `review: none yet at ${at}` : `review comment by ${head.commentReview.author} at ${at}, awaiting approval`;
+}
 
 /**
  * Whether every open pull request of the run is ready to merge ({@link isPullReadyToMerge}). A run with no open pull request has none to wait for. PURE.
@@ -76,6 +76,11 @@ export function mergeWaitLine(entry: ViewEntry): string | null {
 /** Whether a finished run is one the board speaks of when its pull requests do not merge (A11-291): not a draft awaiting its Approve, whose pull request is not meant to merge yet. PURE. */
 export const speaksOfMerge = (entry: ViewEntry): boolean => entry.phase === "finished" && entry.outcome?.kind !== "draft-pr";
 
+/**
+ * Whether every open pull request of the run is approved, green and not merging (A11-291): what its status reads "Approved, not merging" for. A run with one pull request that merges nothing and another that still waits for its review is waiting, and says so. PURE.
+ */
+export const isNotMerging = (entry: ViewEntry): boolean => speaksOfMerge(entry) && notMergingPulls(entry).length > 0 && notMergingPulls(entry).length === openPulls(entry).length;
+
 /** The open pull requests of the run whose head the watch has recorded as approved, green and not merging (`PullHead.notMerging`), with the head and the reason. PURE. */
 export function notMergingPulls(entry: ViewEntry): readonly Readonly<{ url: string; head: PullHead; why: string }>[] {
   return openPulls(entry).flatMap(({ url }) => {
@@ -83,8 +88,3 @@ export function notMergingPulls(entry: ViewEntry): readonly Readonly<{ url: stri
     return head?.notMerging === undefined ? [] : [{ url, head, why: head.notMerging }];
   });
 }
-
-/**
- * Whether every open pull request of the run is approved, green and not merging (A11-291): what its status reads "Approved, not merging" for. A run with one pull request that merges nothing and another that still waits for its review is waiting, and says so. PURE.
- */
-export const isNotMerging = (entry: ViewEntry): boolean => speaksOfMerge(entry) && notMergingPulls(entry).length > 0 && notMergingPulls(entry).length === openPulls(entry).length;

@@ -61,24 +61,27 @@ const builders = (): Builders => ({
   labelCreateArgs: ({ name, description, repo }) => ["fake-label-create", name, description, repo ?? ""],
 });
 
-/** The reads `pr-open` makes of the repository and of the row a pull request names. */
-function openReads(world: FakeRowsWorld): Pick<RowsPullwork, "labelExistsForOpening" | "pullHeadForOpening" | "rowBodyForOpening" | "branchHeadForOpening" | "authoringLoginOf"> {
-  const pullwork = () => world.tail.pullwork;
+export function pullworkOperations(world: FakeRowsWorld): Pick<CodeHostRows, keyof RowsPullwork> {
   return {
-    labelExistsForOpening: ({ name }) => {
-      const held = pullwork().repoLabels;
-      return held === null || held.has(name);
+    ...builders(), ...openReads(world), ...holdOperations(world), ...listingOperations(world),
+  };
+}
+
+/** The pull request listings the branch tools and the `Stop` hook read, and the sweep's two writes. */
+function listingOperations(world: FakeRowsWorld): Pick<RowsPullwork, "openPullNumberOfBranch" | "pullHeadRefsPageOf" | "openPullsForSweep" | "commentOnCheckoutPull" | "closeCheckoutPull" | "pullsListedForStop"> {
+  const byCreation = () => [...world.pulls.values()].sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.number - b.number);
+  return {
+    openPullNumberOfBranch: ({ branch }) => byCreation().find((pull) => isOpen(pull) && pull.headRefName === branch)?.number ?? null,
+    pullHeadRefsPageOf: ({ page, pageSize }) => {
+      const unreadable = world.tail.pullwork.unreadablePages.get(page);
+      return unreadable !== undefined ? { unreadable } : { refs: byCreation().slice((page - 1) * pageSize, page * pageSize).map((pull) => pull.headRefName) };
     },
-    pullHeadForOpening: ({ number }) => {
-      const pull = pullOf(world, Number(number));
-      return { ref: pull.headRefName, oid: pull.headRefOid ?? "" };
-    },
-    rowBodyForOpening: ({ repo, number }) => rowIn(world, repo, number).body,
-    branchHeadForOpening: ({ repo, branch }) => pullwork().branches.get(`${repo}:${branch}`) ?? null,
-    authoringLoginOf: () => {
-      const { login, loginFailures } = pullwork();
-      return login === null ? { failures: [...loginFailures] } : { login };
-    },
+    openPullsForSweep: ({ limit }) => byCreation().filter(isOpen).slice(0, limit)
+      .map((pull) => ({ number: pull.number, headRefName: pull.headRefName, createdAt: pull.createdAt, isDraft: pull.isDraft, labels: pull.labels.map((name) => ({ name })), mergeStateStatus: pull.mergeStateStatus ?? "CLEAN" })),
+    commentOnCheckoutPull: ({ number, body }) => noted(world, `commentOnCheckoutPull #${number}`, () => { pullOf(world, number).comments.push(body); }),
+    closeCheckoutPull: ({ number }) => noted(world, `closeCheckoutPull #${number}`, () => { pullOf(world, number).closedAt = iso(world); }),
+    pullsListedForStop: ({ limit }) => byCreation().slice(0, limit)
+      .map((pull) => ({ number: pull.number, state: stateOfPull(pull), headRefName: pull.headRefName, title: pull.title ?? "", labels: pull.labels.map((name) => ({ name })), body: pull.body })),
   };
 }
 
@@ -124,26 +127,23 @@ function holdOperations(world: FakeRowsWorld): Pick<RowsPullwork, "heldPullLabel
   };
 }
 
-/** The pull request listings the branch tools and the `Stop` hook read, and the sweep's two writes. */
-function listingOperations(world: FakeRowsWorld): Pick<RowsPullwork, "openPullNumberOfBranch" | "pullHeadRefsPageOf" | "openPullsForSweep" | "commentOnCheckoutPull" | "closeCheckoutPull" | "pullsListedForStop"> {
-  const byCreation = () => [...world.pulls.values()].sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.number - b.number);
+/** The reads `pr-open` makes of the repository and of the row a pull request names. */
+function openReads(world: FakeRowsWorld): Pick<RowsPullwork, "labelExistsForOpening" | "pullHeadForOpening" | "rowBodyForOpening" | "branchHeadForOpening" | "authoringLoginOf"> {
+  const pullwork = () => world.tail.pullwork;
   return {
-    openPullNumberOfBranch: ({ branch }) => byCreation().find((pull) => isOpen(pull) && pull.headRefName === branch)?.number ?? null,
-    pullHeadRefsPageOf: ({ page, pageSize }) => {
-      const unreadable = world.tail.pullwork.unreadablePages.get(page);
-      return unreadable !== undefined ? { unreadable } : { refs: byCreation().slice((page - 1) * pageSize, page * pageSize).map((pull) => pull.headRefName) };
+    labelExistsForOpening: ({ name }) => {
+      const held = pullwork().repoLabels;
+      return held === null || held.has(name);
     },
-    openPullsForSweep: ({ limit }) => byCreation().filter(isOpen).slice(0, limit)
-      .map((pull) => ({ number: pull.number, headRefName: pull.headRefName, createdAt: pull.createdAt, isDraft: pull.isDraft, labels: pull.labels.map((name) => ({ name })), mergeStateStatus: pull.mergeStateStatus ?? "CLEAN" })),
-    commentOnCheckoutPull: ({ number, body }) => noted(world, `commentOnCheckoutPull #${number}`, () => { pullOf(world, number).comments.push(body); }),
-    closeCheckoutPull: ({ number }) => noted(world, `closeCheckoutPull #${number}`, () => { pullOf(world, number).closedAt = iso(world); }),
-    pullsListedForStop: ({ limit }) => byCreation().slice(0, limit)
-      .map((pull) => ({ number: pull.number, state: stateOfPull(pull), headRefName: pull.headRefName, title: pull.title ?? "", labels: pull.labels.map((name) => ({ name })), body: pull.body })),
-  };
-}
-
-export function pullworkOperations(world: FakeRowsWorld): Pick<CodeHostRows, keyof RowsPullwork> {
-  return {
-    ...builders(), ...openReads(world), ...holdOperations(world), ...listingOperations(world),
+    pullHeadForOpening: ({ number }) => {
+      const pull = pullOf(world, Number(number));
+      return { ref: pull.headRefName, oid: pull.headRefOid ?? "" };
+    },
+    rowBodyForOpening: ({ repo, number }) => rowIn(world, repo, number).body,
+    branchHeadForOpening: ({ repo, branch }) => pullwork().branches.get(`${repo}:${branch}`) ?? null,
+    authoringLoginOf: () => {
+      const { login, loginFailures } = pullwork();
+      return login === null ? { failures: [...loginFailures] } : { login };
+    },
   };
 }

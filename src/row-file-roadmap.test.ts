@@ -31,6 +31,20 @@ const FIELD = { projectId: "PVT_1", fieldId: "PVTSSF_roadmap", options: OPTIONS 
 const EPIC = "a11ign/a11ign#4437";
 const ROW = "a11ign/a11ign#900";
 
+function file(argv: string[], board = fakeBoard()) {
+  const stdout = process.stdout.write.bind(process.stdout);
+  const stderr = process.stderr.write.bind(process.stderr);
+  process.stdout.write = ((chunk: string) => { board.log.stdout += chunk; return true; }) as typeof process.stdout.write;
+  process.stderr.write = ((chunk: string) => { board.log.stderr += chunk; return true; }) as typeof process.stderr.write;
+  try {
+    const code = createIssue(["--title", "a row", "--body", BODY, "--session=worker-516", "--milestone", "CI reset", ...argv], board.deps as never);
+    return { code, ...board };
+  } finally {
+    process.stdout.write = stdout;
+    process.stderr.write = stderr;
+  }
+}
+
 /**
  * A fake board: the fake code host's world, every project item keyed `owner/repo#n`. The new row is boarded with no value (`addRowToProject` finds its item there); setting the option names the value the option id
  * stands for -- so what each assertion reads is what the act WROTE, and a `--roadmap=` that was never applied reads as `null`.
@@ -58,20 +72,6 @@ function fakeBoard(options: { epicValue?: string | null; epicUnreadable?: boolea
       return "https://github.com/a11ign/a11ign/issues/900";
     } };
   return { log, items, deps, world };
-}
-
-function file(argv: string[], board = fakeBoard()) {
-  const stdout = process.stdout.write.bind(process.stdout);
-  const stderr = process.stderr.write.bind(process.stderr);
-  process.stdout.write = ((chunk: string) => { board.log.stdout += chunk; return true; }) as typeof process.stdout.write;
-  process.stderr.write = ((chunk: string) => { board.log.stderr += chunk; return true; }) as typeof process.stderr.write;
-  try {
-    const code = createIssue(["--title", "a row", "--body", BODY, "--session=worker-516", "--milestone", "CI reset", ...argv], board.deps as never);
-    return { code, ...board };
-  } finally {
-    process.stdout.write = stdout;
-    process.stderr.write = stderr;
-  }
 }
 
 test("#516 POSITIVE CONTROL: a parent whose epic has a Roadmap value and no --roadmap= is REFUSED, with the option list, before anything is filed", () => {

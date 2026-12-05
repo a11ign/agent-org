@@ -26,14 +26,6 @@ const WORKFLOW = fileURLToPath(new URL("../../.github/workflows/auto-arm.yml", i
 
 type Step = { name?: string, env?: Record<string, string>, run?: string };
 
-function armStep(): Step {
-  const doc = parseYaml(readFileSync(WORKFLOW, "utf8")) as { jobs: Record<string, { steps: Step[] }> };
-  const steps = doc.jobs.arm?.steps ?? [];
-  const step = steps.find((s) => (s.run ?? "").includes("gh pr merge"));
-  assert.ok(step, "the arm job must still have a step that runs `gh pr merge`");
-  return step;
-}
-
 type Outcome = { status: number | null, stdout: string, ghCalls: string[] };
 
 /** Run the arm step's script for a PR carrying `labels`, with a recorder for `gh`. */
@@ -63,6 +55,14 @@ function runArmStep(labels: string[]): Outcome {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+}
+
+function armStep(): Step {
+  const doc = parseYaml(readFileSync(WORKFLOW, "utf8")) as { jobs: Record<string, { steps: Step[] }> };
+  const steps = doc.jobs.arm?.steps ?? [];
+  const step = steps.find((s) => (s.run ?? "").includes("gh pr merge"));
+  assert.ok(step, "the arm job must still have a step that runs `gh pr merge`");
+  return step;
 }
 
 test("a PR carrying hold:<session> is not armed: no `gh pr merge`, a line naming the hold, exit 0", () => {

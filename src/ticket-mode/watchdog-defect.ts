@@ -21,6 +21,15 @@ export const defectKey = (hourStart: number): string => `watchdog-restarts:${new
 
 const when = (at: number): string => new Date(at).toISOString().slice(0, 19).replace("T", " ");
 
+/** The requests the record calls for at `now`: one for each hour of the last day that holds more than DEFECT_RESTARTS restarts, the oldest first. PURE. */
+export function defectRequests(record: WatchdogRecord, now: number): readonly TicketRequest[] {
+  const hours = [...new Set(record.restarts.filter(({ at }) => at > now - DAY_MS).map(({ at }) => hourOf(at)))].sort((a, b) => a - b);
+  return hours.flatMap((hourStart) => {
+    const restarts = restartsInHour(record, hourStart);
+    return restarts.length > DEFECT_RESTARTS ? [{ key: defectKey(hourStart), repository: WATCHDOG_REPOSITORY, request: (team: string) => defectRequest(hourStart, restarts, team) }] : [];
+  });
+}
+
 /** The request for the hour that starts at `hourStart`, with its restarts. The restarts' details are quoted as data, as the writer is a privileged run. PURE. */
 export function defectRequest(hourStart: number, restarts: readonly WatchdogRestart[], team: string): string {
   const lines = restarts.map(({ at, reason, detail }) => `- ${when(at)} UTC, ${reason}: ${quotable(detail)}`).join("\n");
@@ -42,13 +51,4 @@ ${lines}
 
 Find why the board stalled again and again in that hour: the \`/api/health\` figures (\`GET /api/health\`, "fill" and "runs") and the instance's log (\`ticket:serve:\` lines) around each time say which trigger fired. Fix the cause, with a test that fails without the fix. The done-when is that the watchdog does not restart the instance more than ${DEFECT_RESTARTS} times in an hour.`;
   return text.length > WRITER_REQUEST_CHARS ? `${text.slice(0, WRITER_REQUEST_CHARS - 3)}...` : text;
-}
-
-/** The requests the record calls for at `now`: one for each hour of the last day that holds more than DEFECT_RESTARTS restarts, the oldest first. PURE. */
-export function defectRequests(record: WatchdogRecord, now: number): readonly TicketRequest[] {
-  const hours = [...new Set(record.restarts.filter(({ at }) => at > now - DAY_MS).map(({ at }) => hourOf(at)))].sort((a, b) => a - b);
-  return hours.flatMap((hourStart) => {
-    const restarts = restartsInHour(record, hourStart);
-    return restarts.length > DEFECT_RESTARTS ? [{ key: defectKey(hourStart), repository: WATCHDOG_REPOSITORY, request: (team: string) => defectRequest(hourStart, restarts, team) }] : [];
-  });
 }

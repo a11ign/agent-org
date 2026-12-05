@@ -34,12 +34,9 @@ export function parseSize(text: string): Size {
   return { width, height };
 }
 
-/** A route as the board names it: `/tickets` for the Tickets page, `/settings/models` for a Settings page. REFUSES anything that is not a plain path. */
-export function parseRoute(route: string): string {
-  if (!/^\/[A-Za-z0-9_\-/]*$/.test(route)) {
-    throw new CaptureRefusal(`the route must be a path of the board such as /settings, not ${JSON.stringify(route)}`);
-  }
-  return route;
+/** The file a capture is written to: `<route>-<W>x<H>.png`, so the same route at two sizes never overwrite each other. PURE. */
+export function captureName(route: string, size: Size): string {
+  return `${routeSlug(route)}-${size.width}x${size.height}.png`;
 }
 
 /** The route's name as a file name: `/settings` is `settings`, `/` is `board`, and anything else is its words joined by `-`. PURE. */
@@ -47,14 +44,17 @@ export function routeSlug(route: string): string {
   return route.replace(/^\/+|\/+$/g, "").replace(/[^A-Za-z0-9]+/g, "-") || "board";
 }
 
-/** The file a capture is written to: `<route>-<W>x<H>.png`, so the same route at two sizes never overwrite each other. PURE. */
-export function captureName(route: string, size: Size): string {
-  return `${routeSlug(route)}-${size.width}x${size.height}.png`;
-}
-
 /** The address a paired browser opens to show `route` on the board at `uiPort`. PURE. */
 export function routeAddress(uiPort: number, route: string): string {
   return `http://127.0.0.1:${uiPort}${parseRoute(route)}`;
+}
+
+/** A route as the board names it: `/tickets` for the Tickets page, `/settings/models` for a Settings page. REFUSES anything that is not a plain path. */
+export function parseRoute(route: string): string {
+  if (!/^\/[A-Za-z0-9_\-/]*$/.test(route)) {
+    throw new CaptureRefusal(`the route must be a path of the board such as /settings, not ${JSON.stringify(route)}`);
+  }
+  return route;
 }
 
 /**

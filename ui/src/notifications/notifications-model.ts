@@ -62,6 +62,21 @@ export const NO_QUEUE: QueueReading = { keys: null, planner: false };
 const noLongerQueued = (keys: readonly string[]): string =>
   `Queued when the request finished, but ${keys.join(", ")} ${keys.length === 1 ? "is" : "are"} no longer on the queue.`;
 
+/** The notifications of the requests the board lists: each finished one, a new arrival first and then the newest finished first. A request still under way is no notification. */
+export function notificationsOf(runs: readonly Run[], fresh: ReadonlySet<string>, queue: QueueReading = NO_QUEUE): readonly Notification[] {
+  const finished = runs.filter((run) => run.phase === "finished").map((run) => ({ ...writerNotificationOf(run, queue), fresh: fresh.has(run.id) }));
+  return finished.map((item, at) => ({ item, at })).sort((a, b) => Number(b.item.fresh) - Number(a.item.fresh) || (b.item.at ?? -1) - (a.item.at ?? -1) || b.at - a.at).map(({ item }) => item);
+}
+
+/** A finished request as a notification, not yet marked new: done is succeeded, anything else that finished is failed (a request stopped on the board finishes with a failure). */
+export function writerNotificationOf(run: Run, queue: QueueReading = NO_QUEUE): Notification {
+  return {
+    id: run.id, kind: "writer", outcome: run.status === "failed" ? "failed" : "succeeded", at: run.finishedAt ?? null, headline: headLineOf(run), text: run.request,
+    failure: run.status === "failed" ? (run.failure ?? null) : null, tickets: run.tickets, queuedKeys: new Set(run.tickets.map(({ key }) => key).filter((key) => queue.keys?.has(key) === true)),
+    queueing: queueingOf(run, queue), fresh: false,
+  };
+}
+
 /**
  * How a finished request's queueing went (A11-420), from the live queue: queued once it holds every one of the request's tickets, however they got there (the run, the note's button,
  * or a person on the Tickets page). Otherwise the amber note, with the keys the queue does not hold: the run's recorded reason, or, for a run that recorded it queued them, that they are
@@ -85,21 +100,6 @@ function notQueuedReason(recorded: Run["afterWriting"], waiting: readonly string
   return recorded.notQueued;
 }
 
-/** A finished request as a notification, not yet marked new: done is succeeded, anything else that finished is failed (a request stopped on the board finishes with a failure). */
-export function writerNotificationOf(run: Run, queue: QueueReading = NO_QUEUE): Notification {
-  return {
-    id: run.id, kind: "writer", outcome: run.status === "failed" ? "failed" : "succeeded", at: run.finishedAt ?? null, headline: headLineOf(run), text: run.request,
-    failure: run.status === "failed" ? (run.failure ?? null) : null, tickets: run.tickets, queuedKeys: new Set(run.tickets.map(({ key }) => key).filter((key) => queue.keys?.has(key) === true)),
-    queueing: queueingOf(run, queue), fresh: false,
-  };
-}
-
-/** The notifications of the requests the board lists: each finished one, a new arrival first and then the newest finished first. A request still under way is no notification. */
-export function notificationsOf(runs: readonly Run[], fresh: ReadonlySet<string>, queue: QueueReading = NO_QUEUE): readonly Notification[] {
-  const finished = runs.filter((run) => run.phase === "finished").map((run) => ({ ...writerNotificationOf(run, queue), fresh: fresh.has(run.id) }));
-  return finished.map((item, at) => ({ item, at })).sort((a, b) => Number(b.item.fresh) - Number(a.item.fresh) || (b.item.at ?? -1) - (a.item.at ?? -1) || b.at - a.at).map(({ item }) => item);
-}
-
 export const filtered = (items: readonly Notification[], filter: NotificationFilter): readonly Notification[] => (filter === "all" ? items : items.filter((item) => item.outcome === filter));
 
 /** The count on each filter tab. */
@@ -112,6 +112,9 @@ const MINUTE_MS = 60_000;
 const MINUTES_PER_HOUR = 60;
 const HOURS_PER_DAY = 24;
 
+/** The name of the button that clears one: its outcome and age, which is how a person tells the items apart. */
+export const clearLabelOf = (item: Notification, now: number): string => `Clear notification: ${item.outcome === "failed" ? "failed" : "done"}, ${agoOf(item.at, now)}`;
+
 export function agoOf(at: number | null, now: number): string {
   if (at === null) return "earlier";
   const minutes = Math.max(0, Math.floor((now - at) / MINUTE_MS));
@@ -122,9 +125,6 @@ export function agoOf(at: number | null, now: number): string {
   const days = Math.floor(hours / HOURS_PER_DAY);
   return days === 1 ? "yesterday" : `${days} d ago`;
 }
-
-/** The name of the button that clears one: its outcome and age, which is how a person tells the items apart. */
-export const clearLabelOf = (item: Notification, now: number): string => `Clear notification: ${item.outcome === "failed" ? "failed" : "done"}, ${agoOf(item.at, now)}`;
 
 /** The name of the bell: how many finished requests are listed. */
 export const bellLabelOf = (count: number): string => `Notifications, ${count}`;

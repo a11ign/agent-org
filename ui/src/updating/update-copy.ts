@@ -15,12 +15,6 @@ const normalNote = (to: string): string => `Runs already working keep going. Eac
 const breakingNote = (to: string): string => `This is a breaking release, so it waited for live runs to finish and started no new ones. Any run stopped at the deadline is queued again and resumes on ${to}.`;
 const breakingBackNote = (to: string): string => `This was a breaking release, so no new runs started while it waited. Runs that were stopped at the deadline are queued again and resume on ${to}.`;
 
-/** The sentence under the steps: what happens to the runs, which depends on the release, and on whether the board is back. */
-function runsNoteOf(view: Exclude<UpdateView, Readonly<{ kind: "none" }>>, to: string): string {
-  if (view.release === "normal") return normalNote(to);
-  return view.kind === "back" ? breakingBackNote(to) : breakingNote(to);
-}
-
 const STEP_TEXT = ["Restarting the board", "Reconnecting this page"] as const;
 
 /** The card for a screen that is not `none`. PURE. */
@@ -39,4 +33,10 @@ export function screenOf(view: Exclude<UpdateView, Readonly<{ kind: "none" }>>):
     sub: view.kind === "back" ? "The board is back on the new version." : `Moving this instance from ${shortVersion(view.from)} to ${to}. This page reconnects by itself.`,
     steps, runsNote: runsNoteOf(view, to), working: !back, slowNote: slow, backLink: back,
   };
+}
+
+/** The sentence under the steps: what happens to the runs, which depends on the release, and on whether the board is back. */
+function runsNoteOf(view: Exclude<UpdateView, Readonly<{ kind: "none" }>>, to: string): string {
+  if (view.release === "normal") return normalNote(to);
+  return view.kind === "back" ? breakingBackNote(to) : breakingNote(to);
 }

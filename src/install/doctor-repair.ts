@@ -67,11 +67,6 @@ export const needsFix = (row: Pick<RepairableRow, "ok" | "warning">): boolean =>
 /** The first line of what a repair threw: the line it is said with. */
 export const messageOf = (err: unknown): string => String((err as Error)?.message ?? err).split("\n")[0];
 
-/** The first line of what a program printed, or its exit status: what a repair line quotes of a program that failed. */
-export function firstLineOf(result: ExecResult): string {
-  return (result.stderr || result.stdout).trim().split("\n")[0] || `exit ${result.status ?? result.signal ?? "unknown"}`;
-}
-
 /** A repair that runs `agent-org <args>`: ok when it exits 0, else the first line it printed. */
 export function agentOrgRepair(seams: RepairSeams, args: readonly string[], runs?: RepairRuns): Runnable {
   const command = `agent-org ${args.join(" ")}`;
@@ -82,6 +77,11 @@ export function agentOrgRepair(seams: RepairSeams, args: readonly string[], runs
       return result.status === 0 ? { ok: true, line: `\`${command}\` ran` } : { ok: false, line: `\`${command}\` failed: ${firstLineOf(result)}` };
     },
   };
+}
+
+/** The first line of what a program printed, or its exit status: what a repair line quotes of a program that failed. */
+export function firstLineOf(result: ExecResult): string {
+  return (result.stderr || result.stdout).trim().split("\n")[0] || `exit ${result.status ?? result.signal ?? "unknown"}`;
 }
 
 /** A repair that runs `file args` (in `cwd`): ok when it exits 0, else the first line it printed. */
@@ -108,28 +108,6 @@ export function guardedRepair(says: string, work: () => Promise<string> | string
       }
     },
   };
-}
-
-/** Why a repair is not run here, or null when it runs. */
-function heldBack(repair: Repair, { context, runsLive }: RepairOptions): string | null {
-  if (repair.item !== undefined) return `left for a person (${repair.item})`;
-  if (repair.runs === "update" && context === "update") return "left to the update that is running now";
-  if (repair.runs === "restart" && runsLive()) return "waits until no run is live, since it restarts what the live runs use";
-  if (repair.runs === "start" && context === "update") return "left as it is by the update, since a service that is not running may be a person's choice (`agent-org stop`, an onboard opt-out); `agent-org doctor --fix` starts it";
-  return null;
-}
-
-/** What `--dry-run` says of `repair`: its preview when it has one, else what it says it does. Nothing is changed. */
-async function previewed(name: string, repair: Runnable): Promise<string> {
-  if (repair.preview === undefined) return `would repair ${name}: ${repair.says}`;
-  const preview = await repair.preview().catch((err: unknown): RepairResult => ({ ok: false, line: messageOf(err) }));
-  return `would repair ${name}: ${preview.line}`;
-}
-
-/** Runs `repair` and answers its line; a repair that throws is a failed line. */
-async function attempted(name: string, repair: Runnable): Promise<string> {
-  const result = await repair.run().catch((err: unknown): RepairResult => ({ ok: false, line: messageOf(err) }));
-  return result.ok ? `repaired ${name}: ${result.line}` : `could not repair ${name}: ${result.line}`;
 }
 
 /**
@@ -159,6 +137,28 @@ export async function repairAll(rows: readonly RepairableRow[], options: RepairO
     lines.push(options.dryRun ? await previewed(row.name, repair) : await attempted(row.name, repair));
   }
   return lines;
+}
+
+/** Runs `repair` and answers its line; a repair that throws is a failed line. */
+async function attempted(name: string, repair: Runnable): Promise<string> {
+  const result = await repair.run().catch((err: unknown): RepairResult => ({ ok: false, line: messageOf(err) }));
+  return result.ok ? `repaired ${name}: ${result.line}` : `could not repair ${name}: ${result.line}`;
+}
+
+/** What `--dry-run` says of `repair`: its preview when it has one, else what it says it does. Nothing is changed. */
+async function previewed(name: string, repair: Runnable): Promise<string> {
+  if (repair.preview === undefined) return `would repair ${name}: ${repair.says}`;
+  const preview = await repair.preview().catch((err: unknown): RepairResult => ({ ok: false, line: messageOf(err) }));
+  return `would repair ${name}: ${preview.line}`;
+}
+
+/** Why a repair is not run here, or null when it runs. */
+function heldBack(repair: Repair, { context, runsLive }: RepairOptions): string | null {
+  if (repair.item !== undefined) return `left for a person (${repair.item})`;
+  if (repair.runs === "update" && context === "update") return "left to the update that is running now";
+  if (repair.runs === "restart" && runsLive()) return "waits until no run is live, since it restarts what the live runs use";
+  if (repair.runs === "start" && context === "update") return "left as it is by the update, since a service that is not running may be a person's choice (`agent-org stop`, an onboard opt-out); `agent-org doctor --fix` starts it";
+  return null;
 }
 
 /** What a real seam answers when the test runner is running: nothing is started (A11-279's backstop, for every program a repair runs). */

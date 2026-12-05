@@ -16,10 +16,21 @@ import { MCP_TOOL_NAMES, OWN_TOOL_NAMES } from "./tool-names.ts";
 
 const BIN = fileURLToPath(new URL("../bin.ts", import.meta.url));
 
-/** The environment the child runs in: the test's own, without a ticket run's mark unless `ticket` names one, and with `AGENT_ORG_HOST` naming `host`. */
-function childEnv(host: string, ticket?: string): NodeJS.ProcessEnv {
-  const { AGENT_ORG_TICKET: _ticket, ...env } = process.env;
-  return { ...env, AGENT_ORG_HOST: host, ...(ticket === undefined ? {} : { AGENT_ORG_TICKET: ticket }) };
+/** A host file naming a board on `port`, with its key made in the state directory as the instance makes it. */
+function hostOn(port: number): Readonly<{ host: string; key: string }> {
+  const stateDir = tmpDir("mcp-server-");
+  const host = join(stateDir, "host.json");
+  writeFileSync(host, JSON.stringify({ clones: { "agent-org": "/r/agent-org" }, stateDir, tickets: { port } }));
+  return { host, key: boardKey(boardKeyPath(stateDir)) };
+}
+
+const rpc = (id: number, method: string, params: Record<string, unknown> = {}) => ({ jsonrpc: "2.0", id, method, params });
+
+/** One tool called through `agent-org mcp` against the board `host` names: its result, from a server that exited 0. */
+async function callTool(host: string, name: string, args: Record<string, unknown> = {}): Promise<Readonly<{ isError: boolean; content: readonly { text: string }[] }>> {
+  const { code, stdout, stderr } = await runMcp(childEnv(host), [rpc(1, "tools/call", { name, arguments: args })]);
+  assert.equal(code, 0, stderr);
+  return (JSON.parse(stdout.trim()) as { result: { isError: boolean; content: { text: string }[] } }).result;
 }
 
 /** Run `agent-org mcp`, write `lines` to it, close its stdin, and answer what it printed and how it ended. */
@@ -36,21 +47,10 @@ function runMcp(env: NodeJS.ProcessEnv, lines: readonly unknown[]): Promise<Read
   });
 }
 
-/** A host file naming a board on `port`, with its key made in the state directory as the instance makes it. */
-function hostOn(port: number): Readonly<{ host: string; key: string }> {
-  const stateDir = tmpDir("mcp-server-");
-  const host = join(stateDir, "host.json");
-  writeFileSync(host, JSON.stringify({ clones: { "agent-org": "/r/agent-org" }, stateDir, tickets: { port } }));
-  return { host, key: boardKey(boardKeyPath(stateDir)) };
-}
-
-const rpc = (id: number, method: string, params: Record<string, unknown> = {}) => ({ jsonrpc: "2.0", id, method, params });
-
-/** One tool called through `agent-org mcp` against the board `host` names: its result, from a server that exited 0. */
-async function callTool(host: string, name: string, args: Record<string, unknown> = {}): Promise<Readonly<{ isError: boolean; content: readonly { text: string }[] }>> {
-  const { code, stdout, stderr } = await runMcp(childEnv(host), [rpc(1, "tools/call", { name, arguments: args })]);
-  assert.equal(code, 0, stderr);
-  return (JSON.parse(stdout.trim()) as { result: { isError: boolean; content: { text: string }[] } }).result;
+/** The environment the child runs in: the test's own, without a ticket run's mark unless `ticket` names one, and with `AGENT_ORG_HOST` naming `host`. */
+function childEnv(host: string, ticket?: string): NodeJS.ProcessEnv {
+  const { AGENT_ORG_TICKET: _ticket, ...env } = process.env;
+  return { ...env, AGENT_ORG_HOST: host, ...(ticket === undefined ? {} : { AGENT_ORG_TICKET: ticket }) };
 }
 
 test("agent-org mcp starts, lists its tools, and answers board_status and needs_attention from the board, sending the key", async () => {

@@ -22,6 +22,14 @@ const silent = (): void => {};
 /** The runner the live tool hands the code host's operations. The fake acts on its world and never calls it. */
 const NO_GH: Run = () => { throw new Error("the fake code host runs nothing"); };
 
+/** The fake code host in place with an open incident row #7 of `group` an earlier tick filed, on the board or not as given and carrying `labels`. */
+function worldWithOpenRow({ labels = [SHARED_FAILURE_LABEL], onBoard = false }: { labels?: string[]; onBoard?: boolean } = {}): FakeRowsWorld {
+  const body = bodyFiled();
+  const world = codeHost();
+  world.rows.set(7, fakeRow(world, 7, { body, labels, onBoard, boardStatus: onBoard ? "Backlog" : null }));
+  return world;
+}
+
 /** The fake code host in place; the next row it files is numbered `NEW_ROW`. */
 function codeHost(): FakeRowsWorld {
   const host = createFakeCodeHost();
@@ -35,14 +43,6 @@ function bodyFiled(): string {
   const world = codeHost();
   recordIncident(group, { run: NO_GH, log: silent });
   return world.rows.get(NEW_ROW)!.body;
-}
-
-/** The fake code host in place with an open incident row #7 of `group` an earlier tick filed, on the board or not as given and carrying `labels`. */
-function worldWithOpenRow({ labels = [SHARED_FAILURE_LABEL], onBoard = false }: { labels?: string[]; onBoard?: boolean } = {}): FakeRowsWorld {
-  const body = bodyFiled();
-  const world = codeHost();
-  world.rows.set(7, fakeRow(world, 7, { body, labels, onBoard, boardStatus: onBoard ? "Backlog" : null }));
-  return world;
 }
 
 /** A filing whose board step is refused: the world, the lines it logged, and what `recordIncident` reported. */

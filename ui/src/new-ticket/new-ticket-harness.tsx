@@ -9,6 +9,15 @@ import { TICKETS, writerBoard, type Run, type WriterBoard } from "./new-ticket-f
 // What the New ticket checks share: the Tickets page over a stand-in instance that writes tickets, and the ways to look at the dialog and the strip.
 export const standOn = ({ instance }: WriterBoard): Stand => ({ connections: [HERE], instances: { here: instance } });
 
+/** The page over a board whose writer has `runs`. */
+export const pageOver = (runs: readonly Run[] = [], more: Parameters<typeof writerBoard>[1] = {}, config?: Parameters<typeof writerBoard>[2]) => {
+  const board = writerBoard(runs, more, config);
+  return pageWith(standOn(board), { writes: config?.writer !== false }).then(async (page) => {
+    if (runs.length > 0 && config?.writer !== false) await screen.findAllByRole("region", { name: "New ticket request" });
+    return { ...page, board };
+  });
+};
+
 /** The Tickets page inside the shell, reading from `stand`; `wrap` stands between the page and its `fetch`, to hold or watch a call. Resolves once the tickets are drawn. */
 export async function pageWith(stand: Stand, { wrap = (base) => base, writes = true }: Readonly<{ wrap?: (base: ReturnType<typeof standFetch>) => Fetch; writes?: boolean }> = {}) {
   const base = standFetch(stand);
@@ -26,15 +35,6 @@ export async function pageWith(stand: Stand, { wrap = (base) => base, writes = t
   if (writes) await waitFor(() => expect(base.paths.some((path) => path.endsWith("/api/writer"))).toBe(true));
   return { ...view, base };
 }
-
-/** The page over a board whose writer has `runs`. */
-export const pageOver = (runs: readonly Run[] = [], more: Parameters<typeof writerBoard>[1] = {}, config?: Parameters<typeof writerBoard>[2]) => {
-  const board = writerBoard(runs, more, config);
-  return pageWith(standOn(board), { writes: config?.writer !== false }).then(async (page) => {
-    if (runs.length > 0 && config?.writer !== false) await screen.findAllByRole("region", { name: "New ticket request" });
-    return { ...page, board };
-  });
-};
 
 export const dialog = () => screen.getByRole("dialog", { name: "New ticket" });
 export const inDialog = () => within(dialog());

@@ -57,48 +57,9 @@ const SCHEMA = {
   },
 } as const;
 
-/**
- * The repository a listed row's tracker key (`agent-org#7`) names, read from the project's declaration and never written here (#2616). The empty key and the FIRST tracker's own key
- * are the primary's. An undeclared key, or a declaration that cannot be read, is `null`: no item, and so no action.
- */
-export function scopeOf(trackerKey: string): string | null {
-  try {
-    const trackers = homeProjectDeclaration().tracker;
-    if (trackerKey === "" || trackerKey === trackers[0]?.key) return trackers[0]?.repo ?? null;
-    return trackers.find((t) => t.key === trackerKey)?.repo ?? null;
-  } catch {
-    return null;
-  }
-}
-
 /** What `buildQuestion` learned about an order, for `actionsFor`, which is not given the item. Keyed by the order, overwritten each time it is asked. */
 type Read = Readonly<{ ref: ItemRef | null; open: boolean; checkable: boolean }>;
 const read = new Map<string, Read>();
-
-/** The first row the order lists, or `null` when none parses or its tracker is not declared here. */
-export function itemOf(order: Pick<DecisionOrder, "prompt">): ItemRef | null {
-  const found = /^[ \t]+([a-z0-9-]*)#(\d+)\b/m.exec(order.prompt ?? "");
-  const scope = found === null ? null : scopeOf(found[1] ?? "");
-  return found === null || scope === null ? null : { tracker: "github", scope, id: Number(found[2]) };
-}
-
-/**
- * Whether the body's Acceptance section holds a fenced block with at least one command line. A block of comments only, or no block, is not machine-checkable: the Haiku label is
- * allowed on this test and not on a run's say-so.
- */
-export function acceptanceIsCommand(body: string): boolean {
-  const section = /^#{1,6}[ \t]*Acceptance\b[^\n]*\n([\s\S]*?)(?=^#{1,6}[ \t]|(?![\s\S]))/im.exec(body);
-  if (section === null) return false;
-  const block = /^[ \t]*(?:```|~~~)[^\n]*\n([\s\S]*?)^[ \t]*(?:```|~~~)/m.exec(section[1] ?? "");
-  return block !== null && (block[1] ?? "").split(/\r?\n/).some((line) => line.trim() !== "" && !line.trim().startsWith("#"));
-}
-
-/** A run's reason as ONE line of at most {@link REASON_MAX_CHARS}: line breaks and fences collapsed, so the line stays outside any code fence. `""` is no reason. */
-export function reasonOf(text: unknown): string {
-  if (typeof text !== "string") return "";
-  const one = text.replace(/```|~~~/g, " ").replace(/\s+/g, " ").trim().replace(/^Tier:\s*sonnet\s*--\s*/i, "").trim();
-  return one.length > REASON_MAX_CHARS ? `${one.slice(0, REASON_MAX_CHARS - 1).trimEnd()}…` : one;
-}
 
 export function buildQuestion(order: DecisionOrder, port: Parameters<DecisionClass["buildQuestion"]>[1]): BriefQuestion {
   const ref = itemOf(order);
@@ -117,6 +78,38 @@ export function buildQuestion(order: DecisionOrder, port: Parameters<DecisionCla
     ...(open && !checkable ? ["`haiku-label` is not allowed: the row's Acceptance is not a command in a fenced block."] : []),
   ].join("\n");
   return { text, default: SONNET_LINE, allowed };
+}
+
+/**
+ * Whether the body's Acceptance section holds a fenced block with at least one command line. A block of comments only, or no block, is not machine-checkable: the Haiku label is
+ * allowed on this test and not on a run's say-so.
+ */
+export function acceptanceIsCommand(body: string): boolean {
+  const section = /^#{1,6}[ \t]*Acceptance\b[^\n]*\n([\s\S]*?)(?=^#{1,6}[ \t]|(?![\s\S]))/im.exec(body);
+  if (section === null) return false;
+  const block = /^[ \t]*(?:```|~~~)[^\n]*\n([\s\S]*?)^[ \t]*(?:```|~~~)/m.exec(section[1] ?? "");
+  return block !== null && (block[1] ?? "").split(/\r?\n/).some((line) => line.trim() !== "" && !line.trim().startsWith("#"));
+}
+
+/** The first row the order lists, or `null` when none parses or its tracker is not declared here. */
+export function itemOf(order: Pick<DecisionOrder, "prompt">): ItemRef | null {
+  const found = /^[ \t]+([a-z0-9-]*)#(\d+)\b/m.exec(order.prompt ?? "");
+  const scope = found === null ? null : scopeOf(found[1] ?? "");
+  return found === null || scope === null ? null : { tracker: "github", scope, id: Number(found[2]) };
+}
+
+/**
+ * The repository a listed row's tracker key (`agent-org#7`) names, read from the project's declaration and never written here (#2616). The empty key and the FIRST tracker's own key
+ * are the primary's. An undeclared key, or a declaration that cannot be read, is `null`: no item, and so no action.
+ */
+export function scopeOf(trackerKey: string): string | null {
+  try {
+    const trackers = homeProjectDeclaration().tracker;
+    if (trackerKey === "" || trackerKey === trackers[0]?.key) return trackers[0]?.repo ?? null;
+    return trackers.find((t) => t.key === trackerKey)?.repo ?? null;
+  } catch {
+    return null;
+  }
 }
 
 /** The question that picks the tier. The default is Haiku; `serveByRun` moves to Sonnet when the provider picks it or answers under its confidence floor. */
@@ -146,6 +139,13 @@ export function actionsFor(answer: unknown, order: DecisionOrder): readonly Deci
     // `tier:haiku` is a label the claim path reads and not (yet) a named port flag; the adapter writes an unnamed flag as the label of that name.
     { type: "change", item, change: { addFlags: [HAIKU_TIER_LABEL as TicketFlag] } },
   ];
+}
+
+/** A run's reason as ONE line of at most {@link REASON_MAX_CHARS}: line breaks and fences collapsed, so the line stays outside any code fence. `""` is no reason. */
+export function reasonOf(text: unknown): string {
+  if (typeof text !== "string") return "";
+  const one = text.replace(/```|~~~/g, " ").replace(/\s+/g, " ").trim().replace(/^Tier:\s*sonnet\s*--\s*/i, "").trim();
+  return one.length > REASON_MAX_CHARS ? `${one.slice(0, REASON_MAX_CHARS - 1).trimEnd()}…` : one;
 }
 
 const readyRowsUntiered: DecisionClass = { cause: CAUSE, schema: SCHEMA, allowed: ALLOWED, buildQuestion, tierQuestion, actionsFor };

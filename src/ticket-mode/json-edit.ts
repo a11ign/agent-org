@@ -22,18 +22,63 @@ type Layout = { eol: string; unit: string };
 const WHITESPACE = " \t\r\n";
 const LITERAL = /-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null/y;
 
-/** The index after the whitespace that starts at `at`. */
-function skip(text: string, at: number): number {
-  let i = at;
-  while (i < text.length && WHITESPACE.includes(text[i])) i++;
-  return i;
+/**
+ * The text with each edit made in order. Each is spliced into the text the one before it made, and the result must parse to exactly the old value with
+ * the edits made to it: a change that would alter anything else throws, and nothing is returned.
+ */
+export function spliceJson(text: string, edits: readonly Edit[]): string {
+  let next = text;
+  for (const edit of edits) next = editOnce(next, edit);
+  const expected = edits.reduce<Record<string, unknown>>((value, edit) => applied(value, edit), JSON.parse(text) as Record<string, unknown>);
+  if (!isDeepStrictEqual(JSON.parse(next), expected)) throw new Error("the edit would change more than the value it names, so nothing is written");
+  return next;
 }
 
-/** The index after the string that starts at `at`, honouring its escapes. The text is valid JSON, so the closing quote is there. */
-function stringEnd(text: string, at: number): number {
-  let i = at + 1;
-  while (text[i] !== "\"") i += text[i] === "\\" ? 2 : 1;
-  return i + 1;
+/** The value at `path` in `root` with `edit` made to it, on a copy: what the text must parse to. */
+function applied(root: Record<string, unknown>, edit: Edit): Record<string, unknown> {
+  const copy = structuredClone(root);
+  let object: Record<string, unknown> = copy;
+  const { path } = edit;
+  for (const key of path.slice(0, -1)) {
+    if (!(key in object)) {
+      if ("remove" in edit) return copy;
+      object[key] = {};
+    }
+    object = object[key] as Record<string, unknown>;
+  }
+  const last = path[path.length - 1];
+  if ("remove" in edit) delete object[last];
+  else object[last] = edit.value;
+  return copy;
+}
+
+/** One edit to the text: the new text, with the value at its path replaced, added, or removed. */
+function editOnce(text: string, edit: Edit): string {
+  const layout = layoutOf(text);
+  const root = parseNode(text, 0);
+  if (root.members === undefined) throw new Error("the file's top level is not an object");
+  const { path } = edit;
+  let object = root;
+  for (let depth = 0; depth < path.length - 1; depth++) {
+    const member = memberNamed(object, path[depth], path);
+    if (member === undefined) {
+      // A key the file does not hold: a removal has nothing to remove, and a change adds the rest of the path under it.
+      return "remove" in edit ? text : addMember(text, object, { path: path.slice(depth), value: edit.value }, layout);
+    }
+    if (member.value.members === undefined) throw new Error(`${path.slice(0, depth + 1).join(".")} is not an object, so ${path.join(".")} cannot be set inside it`);
+    object = member.value;
+  }
+  const last = path[path.length - 1];
+  const member = memberNamed(object, last, path);
+  if ("remove" in edit) {
+    if (member === undefined) return text;
+    return removeMember(text, object, member);
+  }
+  if (member !== undefined) {
+    const indent = indentAt(text, member.keyStart);
+    return text.slice(0, member.value.start) + renderAt(edit.value, indent, layout) + text.slice(member.value.end);
+  }
+  return addMember(text, object, { path: [last], value: edit.value }, layout);
 }
 
 /** The value that starts at `at`, with its span and, for an object, its members. The text is valid JSON, so this reads it without checking it again. */
@@ -71,10 +116,18 @@ function parseNode(text: string, at: number): Node {
   return { start, end: start + literal[0].length };
 }
 
-/** The leading whitespace of the line that holds `at`: the indentation a member on that line has. */
-function indentAt(text: string, at: number): string {
-  const lineStart = text.lastIndexOf("\n", at - 1) + 1;
-  return /^[ \t]*/.exec(text.slice(lineStart))![0];
+/** The index after the string that starts at `at`, honouring its escapes. The text is valid JSON, so the closing quote is there. */
+function stringEnd(text: string, at: number): number {
+  let i = at + 1;
+  while (text[i] !== "\"") i += text[i] === "\\" ? 2 : 1;
+  return i + 1;
+}
+
+/** The index after the whitespace that starts at `at`. */
+function skip(text: string, at: number): number {
+  let i = at;
+  while (i < text.length && WHITESPACE.includes(text[i])) i++;
+  return i;
 }
 
 /** The layout the file uses: its line end, and the leading whitespace of its first indented line, which is a child of its root. Two spaces when it has none. */
@@ -89,14 +142,15 @@ function memberNamed(node: Node, key: string, path: readonly string[]): Member |
   return found[0];
 }
 
+/** The leading whitespace of the line that holds `at`: the indentation a member on that line has. */
+function indentAt(text: string, at: number): string {
+  const lineStart = text.lastIndexOf("\n", at - 1) + 1;
+  return /^[ \t]*/.exec(text.slice(lineStart))![0];
+}
+
 /** `value` as the text of a member at `indent`: indented like its siblings, with the file's line ends. */
 function renderAt(value: unknown, indent: string, { eol, unit }: Layout): string {
   return JSON.stringify(value, undefined, unit).split("\n").join(`${eol}${indent}`);
-}
-
-/** The value `segments` names under `value`, as nested objects: `["a", "b"]` and `1` is `{ a: { b: 1 } }`. */
-function nest(segments: readonly string[], value: unknown): unknown {
-  return segments.reduceRight<unknown>((inner, key) => ({ [key]: inner }), value);
 }
 
 /** The text with `entry` added to `object` as a new member at its end: the entry's path is nested under its first key, and its last key holds its value. */
@@ -118,6 +172,11 @@ function addMember(text: string, object: Node, entry: Readonly<{ path: readonly 
   return text.slice(0, last.value.end) + member + text.slice(last.value.end);
 }
 
+/** The value `segments` names under `value`, as nested objects: `["a", "b"]` and `1` is `{ a: { b: 1 } }`. */
+function nest(segments: readonly string[], value: unknown): unknown {
+  return segments.reduceRight<unknown>((inner, key) => ({ [key]: inner }), value);
+}
+
 /** The text with the member `member` of `object` removed, with its separator, and the layout of the members around it kept. */
 function removeMember(text: string, object: Node, member: Member): string {
   const members = object.members ?? [];
@@ -125,63 +184,4 @@ function removeMember(text: string, object: Node, member: Member): string {
   if (members.length === 1) return text.slice(0, object.start + 1) + text.slice(object.end - 1);
   if (at < members.length - 1) return text.slice(0, member.keyStart) + text.slice(members[at + 1].keyStart);
   return text.slice(0, members[at - 1].value.end) + text.slice(member.value.end);
-}
-
-/** One edit to the text: the new text, with the value at its path replaced, added, or removed. */
-function editOnce(text: string, edit: Edit): string {
-  const layout = layoutOf(text);
-  const root = parseNode(text, 0);
-  if (root.members === undefined) throw new Error("the file's top level is not an object");
-  const { path } = edit;
-  let object = root;
-  for (let depth = 0; depth < path.length - 1; depth++) {
-    const member = memberNamed(object, path[depth], path);
-    if (member === undefined) {
-      // A key the file does not hold: a removal has nothing to remove, and a change adds the rest of the path under it.
-      return "remove" in edit ? text : addMember(text, object, { path: path.slice(depth), value: edit.value }, layout);
-    }
-    if (member.value.members === undefined) throw new Error(`${path.slice(0, depth + 1).join(".")} is not an object, so ${path.join(".")} cannot be set inside it`);
-    object = member.value;
-  }
-  const last = path[path.length - 1];
-  const member = memberNamed(object, last, path);
-  if ("remove" in edit) {
-    if (member === undefined) return text;
-    return removeMember(text, object, member);
-  }
-  if (member !== undefined) {
-    const indent = indentAt(text, member.keyStart);
-    return text.slice(0, member.value.start) + renderAt(edit.value, indent, layout) + text.slice(member.value.end);
-  }
-  return addMember(text, object, { path: [last], value: edit.value }, layout);
-}
-
-/** The value at `path` in `root` with `edit` made to it, on a copy: what the text must parse to. */
-function applied(root: Record<string, unknown>, edit: Edit): Record<string, unknown> {
-  const copy = structuredClone(root);
-  let object: Record<string, unknown> = copy;
-  const { path } = edit;
-  for (const key of path.slice(0, -1)) {
-    if (!(key in object)) {
-      if ("remove" in edit) return copy;
-      object[key] = {};
-    }
-    object = object[key] as Record<string, unknown>;
-  }
-  const last = path[path.length - 1];
-  if ("remove" in edit) delete object[last];
-  else object[last] = edit.value;
-  return copy;
-}
-
-/**
- * The text with each edit made in order. Each is spliced into the text the one before it made, and the result must parse to exactly the old value with
- * the edits made to it: a change that would alter anything else throws, and nothing is returned.
- */
-export function spliceJson(text: string, edits: readonly Edit[]): string {
-  let next = text;
-  for (const edit of edits) next = editOnce(next, edit);
-  const expected = edits.reduce<Record<string, unknown>>((value, edit) => applied(value, edit), JSON.parse(text) as Record<string, unknown>);
-  if (!isDeepStrictEqual(JSON.parse(next), expected)) throw new Error("the edit would change more than the value it names, so nothing is written");
-  return next;
 }

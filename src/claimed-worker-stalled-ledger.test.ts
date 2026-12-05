@@ -40,13 +40,18 @@ const holderOf = (row: number): Holder => ({ row, session: `worker-${row}`, stat
 /** How often a resumed holder comments, well inside the 120-minute no-progress clock, so the answered arm is never nudged a SECOND time inside the window. */
 const COMMENT_EVERY = 60;
 
-/** The holder resumes: its next turn comments on the row and it is `working` from then on. THE ANSWER the guard exists to get. */
-function answer(holder: Holder, minutes: number): void {
-  holder.comments.push({ body: "back on it", createdAt: new Date(T0 + minutes * MIN).toISOString(), author: { login: AUTHOR } });
-  holder.status = "working";
-}
-
 type Order = { session: string; causeKey: string; release?: { why: string } };
+
+/** Run every minute to `HORIZON`, calling `onMinute` first so a holder can answer at the moment it chooses; returns every order of every tick. */
+function runWindow(holders: Holder[], stateDir: string, onMinute: (minutes: number) => void = () => undefined): Order[] {
+  const memory: Record<string, unknown> = {};
+  const orders: Order[] = [];
+  for (let m = 0; m <= HORIZON; m++) {
+    onMinute(m);
+    orders.push(...tick(m, { holders, stateDir, memory }));
+  }
+  return orders;
+}
 
 /** One tick `minutes` after T0 through the real tick and the real recorder; the nudge memory in `memory` survives between ticks as the state file does. */
 function tick(minutes: number, { holders, stateDir, memory }: { holders: Holder[]; stateDir: string; memory: Record<string, unknown> }): Order[] {
@@ -61,17 +66,6 @@ function tick(minutes: number, { holders, stateDir, memory }: { holders: Holder[
   } as never) as unknown as Order[];
 }
 
-/** Run every minute to `HORIZON`, calling `onMinute` first so a holder can answer at the moment it chooses; returns every order of every tick. */
-function runWindow(holders: Holder[], stateDir: string, onMinute: (minutes: number) => void = () => undefined): Order[] {
-  const memory: Record<string, unknown> = {};
-  const orders: Order[] = [];
-  for (let m = 0; m <= HORIZON; m++) {
-    onMinute(m);
-    orders.push(...tick(m, { holders, stateDir, memory }));
-  }
-  return orders;
-}
-
 function withDir<T>(body: (dir: string) => T): T {
   const dir = mkdtempSync(join(tmpdir(), "claimed-worker-stalled-ledger-"));
   try { return body(dir); } finally { rmSync(dir, { recursive: true, force: true }); }
@@ -83,6 +77,12 @@ const repeatsOf = (dir: string) => repeatsIn(entriesIn(dir), { windowMs: DAY, no
 const answersFromNudge = (holders: Holder[]) => (m: number) => {
   if (m >= NUDGE_AT + 2 && (m - NUDGE_AT - 2) % COMMENT_EVERY === 0) holders.forEach((h) => answer(h, m));
 };
+
+/** The holder resumes: its next turn comments on the row and it is `working` from then on. THE ANSWER the guard exists to get. */
+function answer(holder: Holder, minutes: number): void {
+  holder.comments.push({ body: "back on it", createdAt: new Date(T0 + minutes * MIN).toISOString(), author: { login: AUTHOR } });
+  holder.status = "working";
+}
 
 test("four nudges on four different rows, each ANSWERED, leave NO line in the ledger and NO class repeat", () => withDir((dir) => {
   const holders = ANSWERED_ROWS.map(holderOf);

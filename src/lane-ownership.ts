@@ -60,25 +60,24 @@ export const APP_ROLE_LANE_OWNER: Readonly<Record<string, string | null>> = Obje
 });
 
 /**
- * The lanes, read from the file `ceo` owns.
+ * The exception line, if the body carries a well-formed one for this lane.
  *
- * READ, NEVER INLINED, for `owned-path-signoff.ts`'s reason: a copy here would be a second spelling of
- * the ruling, and the two would drift. Absent or malformed is CANNOT_ASK, never "nothing has a lane" --
- * a check that answers "clear" because it could not find its own rules is worse than no check.
+ * ALL THREE PARTS REQUIRED: the lane's name, an assigner, and a reason. The reason is what makes the line
+ * worth writing -- a crossing recorded as "assigned by ceo" and nothing else tells the next reader
+ * nothing about whether it should have been.
  *
- * @returns {{lanes: Lane[]} | null}
+ * @param {string} body @param {string} lane
+ * @returns {string | null} the line, verbatim, so the caller can echo it
  */
-export function loadLanes(path = resolve(REPO, LANES_FILE_PATH)): { lanes: Lane[]; } | null {
-  try {
-    const parsed = JSON.parse(readFileSync(path, "utf8"));
-    if (!Array.isArray(parsed?.lanes) || parsed.lanes.length === 0) return null;
-    const wellFormed = parsed.lanes.every((l: Lane) =>
-      typeof l?.lane === "string" && typeof l?.owner === "string"
-      && Array.isArray(l?.branchPrefixes) && Array.isArray(l?.paths));
-    return wellFormed ? parsed : null;
-  } catch {
-    return null;
-  }
+
+/**
+ * The paths among `files` that sit in a review-only lane and outside its `except` -- what a pull request must touch
+ * for `laneAuthorshipRefusal` to have anything to say, so a caller can ask it BEFORE it spends a call on the author.
+ * @param {readonly string[]} files @param {{lanes: Lane[]} | null} lanes
+ */
+export function reviewOnlyPathsIn(files: readonly string[], lanes: { lanes: Lane[]; } | null) {
+  const owned = (lanes?.lanes ?? []).filter((lane) => lane.reviewOnly === true);
+  return files.filter((f) => owned.some((lane) => inLane(f, lane.paths) && !inLane(f, lane.except ?? [])));
 }
 
 /**
@@ -99,24 +98,26 @@ export function inLane(changed: string, paths: string[]) {
 }
 
 /**
- * The exception line, if the body carries a well-formed one for this lane.
- *
- * ALL THREE PARTS REQUIRED: the lane's name, an assigner, and a reason. The reason is what makes the line
- * worth writing -- a crossing recorded as "assigned by ceo" and nothing else tells the next reader
- * nothing about whether it should have been.
- *
- * @param {string} body @param {string} lane
- * @returns {string | null} the line, verbatim, so the caller can echo it
+ * #3254: THE AUTHORSHIP REFUSAL FOR ONE PR, WITH THE FILE LIST READ ONLY WHEN THE AUTHOR IS A LANE OWNER'S LOGIN --
+ * every other PR pays nothing. Shared by `arm-pr` and `auto-arm-sweep`, the two unattended doors that arm, so neither can arm what the other refuses; `run` is the caller's own `gh`.
+ * The list is paged (`gh pr view --json files` stops at 100, and a refusal that read a
+ * partial list could miss the path that mattered). A list that cannot be read answers `cannot-ask`, never "clear".
+ * @param {{ number: string, repo: string, author: string | null | undefined, run: (ghArgs: string[]) => string,
+ *   lanes?: {lanes: Lane[]} | null }} pr
+ * @returns {{ kind: "clear" } | { kind: "refused" | "cannot-ask", why: string }}
  */
-
-/**
- * The paths among `files` that sit in a review-only lane and outside its `except` -- what a pull request must touch
- * for `laneAuthorshipRefusal` to have anything to say, so a caller can ask it BEFORE it spends a call on the author.
- * @param {readonly string[]} files @param {{lanes: Lane[]} | null} lanes
- */
-export function reviewOnlyPathsIn(files: readonly string[], lanes: { lanes: Lane[]; } | null) {
-  const owned = (lanes?.lanes ?? []).filter((lane) => lane.reviewOnly === true);
-  return files.filter((f) => owned.some((lane) => inLane(f, lane.paths) && !inLane(f, lane.except ?? [])));
+export function authorshipVerdict({ number, repo, author, run, lanes = loadLanes() }: {
+        number: string; repo: string; author: string | null | undefined; run: (ghArgs: string[]) => string;
+        lanes?: { lanes: Lane[]; } | null;
+    }): { kind: "clear"; } | { kind: "refused" | "cannot-ask"; why: string; } {
+  if (!ownsReviewOnlyLane(author, lanes)) return { kind: "clear" };
+  try {
+    const files = rows().pullFilenamesOf({ repo, number, run });
+    const why = laneAuthorshipRefusal({ author, files, lanes });
+    return why === null ? { kind: "clear" } : { kind: "refused", why };
+  } catch (cause) {
+    return { kind: "cannot-ask", why: `could not read #${number}'s changed files: ${(cause as Error).message}` };
+  }
 }
 
 /**
@@ -166,24 +167,23 @@ export function laneAuthorshipRefusal({ author, files, lanes }: { author: string
 }
 
 /**
- * #3254: THE AUTHORSHIP REFUSAL FOR ONE PR, WITH THE FILE LIST READ ONLY WHEN THE AUTHOR IS A LANE OWNER'S LOGIN --
- * every other PR pays nothing. Shared by `arm-pr` and `auto-arm-sweep`, the two unattended doors that arm, so neither can arm what the other refuses; `run` is the caller's own `gh`.
- * The list is paged (`gh pr view --json files` stops at 100, and a refusal that read a
- * partial list could miss the path that mattered). A list that cannot be read answers `cannot-ask`, never "clear".
- * @param {{ number: string, repo: string, author: string | null | undefined, run: (ghArgs: string[]) => string,
- *   lanes?: {lanes: Lane[]} | null }} pr
- * @returns {{ kind: "clear" } | { kind: "refused" | "cannot-ask", why: string }}
+ * The lanes, read from the file `ceo` owns.
+ *
+ * READ, NEVER INLINED, for `owned-path-signoff.ts`'s reason: a copy here would be a second spelling of
+ * the ruling, and the two would drift. Absent or malformed is CANNOT_ASK, never "nothing has a lane" --
+ * a check that answers "clear" because it could not find its own rules is worse than no check.
+ *
+ * @returns {{lanes: Lane[]} | null}
  */
-export function authorshipVerdict({ number, repo, author, run, lanes = loadLanes() }: {
-        number: string; repo: string; author: string | null | undefined; run: (ghArgs: string[]) => string;
-        lanes?: { lanes: Lane[]; } | null;
-    }): { kind: "clear"; } | { kind: "refused" | "cannot-ask"; why: string; } {
-  if (!ownsReviewOnlyLane(author, lanes)) return { kind: "clear" };
+export function loadLanes(path = resolve(REPO, LANES_FILE_PATH)): { lanes: Lane[]; } | null {
   try {
-    const files = rows().pullFilenamesOf({ repo, number, run });
-    const why = laneAuthorshipRefusal({ author, files, lanes });
-    return why === null ? { kind: "clear" } : { kind: "refused", why };
-  } catch (cause) {
-    return { kind: "cannot-ask", why: `could not read #${number}'s changed files: ${(cause as Error).message}` };
+    const parsed = JSON.parse(readFileSync(path, "utf8"));
+    if (!Array.isArray(parsed?.lanes) || parsed.lanes.length === 0) return null;
+    const wellFormed = parsed.lanes.every((l: Lane) =>
+      typeof l?.lane === "string" && typeof l?.owner === "string"
+      && Array.isArray(l?.branchPrefixes) && Array.isArray(l?.paths));
+    return wellFormed ? parsed : null;
+  } catch {
+    return null;
   }
 }

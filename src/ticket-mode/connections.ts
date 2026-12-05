@@ -47,10 +47,29 @@ const FIELDS = ["local", "ssh", "agentOrg", "https", "keyFile"];
 const IMPLICIT: readonly Connection[] = [{ name: "local", kind: "local" }];
 const KEY_FILE_REMEDIES = { missing: "copy that instance's board.key there, with mode 600", remake: "copy that instance's board.key there again, with mode 600" };
 
-/** The directory agent-org's config files are in: under `$XDG_CONFIG_HOME` when it is an absolute path, as the XDG rule says, and `~/.config` otherwise. */
-export function configDir(env: Readonly<Record<string, string | undefined>> = process.env, home: string = homedir()): string {
-  const base = env.XDG_CONFIG_HOME;
-  return join(base !== undefined && isAbsolute(base) ? base : join(home, ".config"), "agent-org");
+/**
+ * The connections in `dir`'s `connections.json`, or in its `profiles.json` when there is no `connections.json`. No file reads as this
+ * machine's instance alone. A file that cannot be parsed or breaks a rule is refused naming why, and leaves this machine's instance alone.
+ */
+export function readConnections(dir: string = configDir(), read: (path: string) => string = (file) => readFileSync(file, "utf8"), home: string = homedir()): ConnectionsRead {
+  for (const file of ["connections.json", "profiles.json"]) {
+    const path = join(dir, file);
+    let text: string;
+    try {
+      text = read(path);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === "ENOENT") continue;
+      return { connections: IMPLICIT, refusal: `${path} cannot be read, so only this machine's instance is shown: ${String((err as Error)?.message ?? err)}`, migrated: null };
+    }
+    const migrated = file === "profiles.json" ? `read ${path} as the connections file: rename it to connections.json, as profiles.json is read only until the next major version` : null;
+    try {
+      return { connections: parseConnections(JSON.parse(text), home), refusal: null, migrated };
+    } catch (err) {
+      const reason = err instanceof SyntaxError ? "it is not valid JSON" : String((err as Error).message);
+      return { connections: IMPLICIT, refusal: `${path} is refused, so only this machine's instance is shown: ${reason}`, migrated };
+    }
+  }
+  return { connections: IMPLICIT, refusal: null, migrated: null };
 }
 
 /** The connections `value` names, in its order. THROWS naming the rule the first bad entry breaks. */
@@ -94,6 +113,12 @@ function parseConnection(name: string, entry: unknown, home: string): Connection
   return { name, kind: "https", origin: instanceOrigin(name, fields.https), keyFile: keyFilePath(name, fields.keyFile, home) };
 }
 
+function keyFilePath(name: string, value: unknown, home: string): string {
+  const path = typeof value === "string" && value.startsWith("~/") ? join(home, value.slice(2)) : value;
+  if (typeof path !== "string" || !isAbsolute(path)) throw new Error(`connection ${name}: keyFile must be an absolute path, or one starting ~/, to a mode-600 file holding that instance's key`);
+  return path;
+}
+
 /** The instance's address as an origin. THROWS for one that is not an address alone, and for plain http to a host other than this machine. */
 function instanceOrigin(name: string, value: unknown): string {
   let url: URL | null = null;
@@ -115,35 +140,10 @@ function instanceOrigin(name: string, value: unknown): string {
   return url.origin;
 }
 
-function keyFilePath(name: string, value: unknown, home: string): string {
-  const path = typeof value === "string" && value.startsWith("~/") ? join(home, value.slice(2)) : value;
-  if (typeof path !== "string" || !isAbsolute(path)) throw new Error(`connection ${name}: keyFile must be an absolute path, or one starting ~/, to a mode-600 file holding that instance's key`);
-  return path;
-}
-
-/**
- * The connections in `dir`'s `connections.json`, or in its `profiles.json` when there is no `connections.json`. No file reads as this
- * machine's instance alone. A file that cannot be parsed or breaks a rule is refused naming why, and leaves this machine's instance alone.
- */
-export function readConnections(dir: string = configDir(), read: (path: string) => string = (file) => readFileSync(file, "utf8"), home: string = homedir()): ConnectionsRead {
-  for (const file of ["connections.json", "profiles.json"]) {
-    const path = join(dir, file);
-    let text: string;
-    try {
-      text = read(path);
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code === "ENOENT") continue;
-      return { connections: IMPLICIT, refusal: `${path} cannot be read, so only this machine's instance is shown: ${String((err as Error)?.message ?? err)}`, migrated: null };
-    }
-    const migrated = file === "profiles.json" ? `read ${path} as the connections file: rename it to connections.json, as profiles.json is read only until the next major version` : null;
-    try {
-      return { connections: parseConnections(JSON.parse(text), home), refusal: null, migrated };
-    } catch (err) {
-      const reason = err instanceof SyntaxError ? "it is not valid JSON" : String((err as Error).message);
-      return { connections: IMPLICIT, refusal: `${path} is refused, so only this machine's instance is shown: ${reason}`, migrated };
-    }
-  }
-  return { connections: IMPLICIT, refusal: null, migrated: null };
+/** The directory agent-org's config files are in: under `$XDG_CONFIG_HOME` when it is an absolute path, as the XDG rule says, and `~/.config` otherwise. */
+export function configDir(env: Readonly<Record<string, string | undefined>> = process.env, home: string = homedir()): string {
+  const base = env.XDG_CONFIG_HOME;
+  return join(base !== undefined && isAbsolute(base) ? base : join(home, ".config"), "agent-org");
 }
 
 /** How the page names the way a connection is reached, in its messages. */
@@ -158,11 +158,6 @@ type Options = Readonly<{
   remotes?: Remotes;
   readKey?: typeof readBoardKey;
 }>;
-
-/** How a request reaches an ssh connection's instance through `link`, its tunnel: as its own host on the remote's loopback. */
-function throughTunnel(link: Link): Target {
-  return { key: link.key, host: `127.0.0.1:${link.port}`, address: { socket: link.socket }, terminal: (template) => localTerminal(template, link.terminalLocal) };
-}
 
 /** What reaches each of `connections`. An ssh connection's tunnel is opened the first time it is reached, and held open until `close`. */
 export function createConnections(connections: readonly Connection[], options: Options) {
@@ -216,6 +211,11 @@ export function createConnections(connections: readonly Connection[], options: O
     /** Close every tunnel, and open none again. */
     close: (): void => remotes.close(),
   };
+}
+
+/** How a request reaches an ssh connection's instance through `link`, its tunnel: as its own host on the remote's loopback. */
+function throughTunnel(link: Link): Target {
+  return { key: link.key, host: `127.0.0.1:${link.port}`, address: { socket: link.socket }, terminal: (template) => localTerminal(template, link.terminalLocal) };
 }
 
 export type Connections = ReturnType<typeof createConnections>;

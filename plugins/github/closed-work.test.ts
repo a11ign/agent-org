@@ -12,16 +12,6 @@ const pull = (over: Record<string, unknown> = {}) => JSON.stringify({ number: 14
 const commit = (sha: string, subject: string) => `C ${JSON.stringify({ sha, subject })}`;
 const file = (path: string) => `F ${JSON.stringify(path)}`;
 
-/** A `gh` that answers the pull request read with `view` and the compare with `compare`, and records each call. */
-function github(view: string, compare: string, calls: string[][] = []): Gh {
-  return (args) => {
-    calls.push(args);
-    if (args[0] === "pr") return view;
-    if (args[0] === "api") return compare;
-    throw new Error(`unexpected gh ${args.join(" ")}`);
-  };
-}
-
 test("A11-249: a closed pull request's commits and files are read from the compare of its base with its head COMMIT, never its branch", () => {
   const calls: string[][] = [];
   const found = readClosedWork(URL, github(pull(), [`T 2`, commit(FIRST, "feat(check-report): refuse unknown options"), commit(HEAD, "test: a browser.newContext() suite"), file("src/check-report.ts"), file("test/context.test.ts"), ""].join("\n"), calls));
@@ -76,6 +66,16 @@ test("A11-249: a read that cannot be made is null, never an empty list: a refuse
 
 /** The same `gh` as {@link github}, answering a promise, as the code host's runner does. */
 const githubAsync = (view: string, compare: string, calls: string[][] = []) => async (args: string[]) => github(view, compare, calls)(args);
+
+/** A `gh` that answers the pull request read with `view` and the compare with `compare`, and records each call. */
+function github(view: string, compare: string, calls: string[][] = []): Gh {
+  return (args) => {
+    calls.push(args);
+    if (args[0] === "pr") return view;
+    if (args[0] === "api") return compare;
+    throw new Error(`unexpected gh ${args.join(" ")}`);
+  };
+}
 
 test("A11-477: an OPEN pull request's work is read the way a closed one's is: the pull request, then the compare of its base with its head commit", async () => {
   const calls: string[][] = [];

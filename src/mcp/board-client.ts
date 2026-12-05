@@ -44,21 +44,18 @@ export const BOARD_SERVICE: Service = { what: "the board", command: "agent-org t
 /** The board's page, `ticket:ui` (A11-480): the one service that mints a code that pairs a browser with the page, and holds it. */
 export const PAGE_SERVICE: Service = { what: "the board's page", command: "agent-org ticket:ui" };
 
-/** The sentence a failed response carries: its `error`, else its text, else its status. */
-async function refusalOf(response: Response): Promise<BoardRefusal> {
-  const text = await response.text().catch(() => "");
-  let said = text.trim();
-  try {
-    const parsed = JSON.parse(text) as { error?: unknown };
-    if (typeof parsed?.error === "string") said = parsed.error;
-  } catch {
-    // Not JSON: the text as it came is the reason.
-  }
-  return new BoardRefusal(response.status, said === "" ? `the board answered ${response.status}` : said);
-}
-
 /** How a client calls: through `request` (fetch, or a test's), to `service` (the board's API unless named). */
 export type ClientOptions = Readonly<{ request?: Fetch; service?: Service }>;
+
+/** The clients this machine's instance is called through, each with the same key: its board's API, and its page (A11-480). */
+export type BoardClients = Readonly<{ board: BoardClient; page: BoardClient }>;
+
+/** The clients of this machine's instance: their ports from the host file, the key from its file. THROWS the reader's own sentence when either cannot be read. */
+export function readBoardClients(env: Record<string, string | undefined> = process.env): BoardClients {
+  const settings = readTicketSettings(env);
+  const key = readBoardKey(boardKeyPath(settings.stateDir));
+  return { board: boardClientOf(settings.port, key), page: boardClientOf(settings.uiPort, key, { service: PAGE_SERVICE }) };
+}
 
 /** A client of the instance's service on `port` that sends `key`, as `options` say. */
 export function boardClientOf(port: number, key: string, { request = fetch, service = BOARD_SERVICE }: ClientOptions = {}): BoardClient {
@@ -81,14 +78,17 @@ export function boardClientOf(port: number, key: string, { request = fetch, serv
   return { read: (path, options) => call("GET", path, undefined, options?.timeoutMs), send: (path, body) => call("POST", path, body) };
 }
 
-/** The clients this machine's instance is called through, each with the same key: its board's API, and its page (A11-480). */
-export type BoardClients = Readonly<{ board: BoardClient; page: BoardClient }>;
-
-/** The clients of this machine's instance: their ports from the host file, the key from its file. THROWS the reader's own sentence when either cannot be read. */
-export function readBoardClients(env: Record<string, string | undefined> = process.env): BoardClients {
-  const settings = readTicketSettings(env);
-  const key = readBoardKey(boardKeyPath(settings.stateDir));
-  return { board: boardClientOf(settings.port, key), page: boardClientOf(settings.uiPort, key, { service: PAGE_SERVICE }) };
+/** The sentence a failed response carries: its `error`, else its text, else its status. */
+async function refusalOf(response: Response): Promise<BoardRefusal> {
+  const text = await response.text().catch(() => "");
+  let said = text.trim();
+  try {
+    const parsed = JSON.parse(text) as { error?: unknown };
+    if (typeof parsed?.error === "string") said = parsed.error;
+  } catch {
+    // Not JSON: the text as it came is the reason.
+  }
+  return new BoardRefusal(response.status, said === "" ? `the board answered ${response.status}` : said);
 }
 
 /** The sentence an agent is answered with for a call that failed: the board's own, or why it was not reached. */

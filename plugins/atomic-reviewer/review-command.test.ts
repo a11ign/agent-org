@@ -15,22 +15,10 @@ import { atomicReviewerPort as portOver, type Seams } from "./port.ts";
 const PLUGIN = "https://github.com/a11ign/plugin/pull/7";
 const HEAD = "3aeaba9bd".padEnd(40, "0");
 
-/** The code host the reviewer port reads the plugin's pull request through: open at `HEAD`, its author the org's own, and its checks settled green. */
-function pluginPull() {
-  const host = createFakeCodeHost();
-  host.seedPull("a11ign/plugin", 7, { head: HEAD, trust: "inside", settled: true });
-  return host;
-}
-
 /** The pull request as `readState` reads it at `head`, with `reviews` on it. */
 const stateAt = (head: string, reviews: ReviewState["reviews"] = []) => ({ head, reviews, settled: true, trust: "INSIDE", view: {} }) as unknown as ReviewState;
 
 type PortOptions = Seams & Readonly<{ session: string; run: (args: string[]) => string; codeHost: CodeHost; heads?: Map<string, string>; clones?: Record<string, string>; instance: string }>;
-
-/** The port the board makes: over the real helpers of core, with the board's collaborators these options name. */
-function atomicReviewerPort({ session, run, codeHost, heads = new Map<string, string>(), clones = {}, instance, ...seams }: PortOptions): ReviewerPort {
-  return portOver(reviewingHelpers({ session, run, runAsync: async (args) => run(args), codeHost: () => codeHost, clones, instance, heads }), seams);
-}
 
 test("ticket:review starts the reviewer for a repository the host clones and the project does not declare, with no entry in project.json", async () => {
   await loadReviewerGate();
@@ -40,6 +28,15 @@ test("ticket:review starts the reviewer for a repository the host clones and the
   assert.equal(r.code, 0, r.out);
   assert.match(r.out, /started reviewer-plugin-7 for .*a11ign\/plugin\/pull\/7 at 3aeaba9b/);
 });
+
+/** `ticket:review` for the plugin's pull request, with a claim by `instance` written `minutesOld` minutes ago on its head: what it answers, and what it started. */
+async function reviewWithClaimBy(instance: string, minutesOld: number) {
+  await loadReviewerGate();
+  const spawned: string[] = [];
+  const since = new Date(Date.now() - minutesOld * 60_000).toISOString();
+  const r = await reviewOnDemand({ url: PLUGIN, port: portHolding([{ id: 1, created: Date.parse(since), description: `claimed by ${instance} at ${since}, lease 60 min` }], spawned), readState: () => stateAt(HEAD), started: new Set(), record: () => {} });
+  return { r, spawned, since };
+}
 
 /**
  * A port over a code host that holds `claims` on the head (the entries under the claim's context) and answers the pull request as `HEAD` with green checks, the way the tickets' reviewer reads it. A claim
@@ -52,13 +49,16 @@ function portHolding(claims: ReviewClaimEntry[], spawned: string[]) {
     clones: { plugin: "/repos/plugin" }, checkout: async () => ({ path: "/work/pr-7", head: HEAD }), spawn: async (order) => { spawned.push(order.session); return { label: order.session, workspace: "w7", profile: { kind: "codex", model: "m", effort: "e" } }; } });
 }
 
-/** `ticket:review` for the plugin's pull request, with a claim by `instance` written `minutesOld` minutes ago on its head: what it answers, and what it started. */
-async function reviewWithClaimBy(instance: string, minutesOld: number) {
-  await loadReviewerGate();
-  const spawned: string[] = [];
-  const since = new Date(Date.now() - minutesOld * 60_000).toISOString();
-  const r = await reviewOnDemand({ url: PLUGIN, port: portHolding([{ id: 1, created: Date.parse(since), description: `claimed by ${instance} at ${since}, lease 60 min` }], spawned), readState: () => stateAt(HEAD), started: new Set(), record: () => {} });
-  return { r, spawned, since };
+/** The code host the reviewer port reads the plugin's pull request through: open at `HEAD`, its author the org's own, and its checks settled green. */
+function pluginPull() {
+  const host = createFakeCodeHost();
+  host.seedPull("a11ign/plugin", 7, { head: HEAD, trust: "inside", settled: true });
+  return host;
+}
+
+/** The port the board makes: over the real helpers of core, with the board's collaborators these options name. */
+function atomicReviewerPort({ session, run, codeHost, heads = new Map<string, string>(), clones = {}, instance, ...seams }: PortOptions): ReviewerPort {
+  return portOver(reviewingHelpers({ session, run, runAsync: async (args) => run(args), codeHost: () => codeHost, clones, instance, heads }), seams);
 }
 
 test("A11-149: ticket:review refuses a head another instance holds, names the holder, and starts nothing", async () => {

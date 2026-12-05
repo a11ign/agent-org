@@ -5,12 +5,6 @@
 // leaves it out. `rerunFailedJobsOf` stays in core's `ticket-port/ci-reads.ts` while wake still calls it (a test holds the two spellings to one); it goes with that caller.
 import type { AsyncGh, Gh } from "./gh.ts";
 
-/** The Actions job a check's details address names: its repository (`owner/name`), workflow run and job. `null` for any other address, a commit status's included. */
-export function jobOfDetails(detailsUrl: string): { repo: string; runId: number; jobId: number } | null {
-  const match = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/actions\/runs\/(\d+)\/job\/(\d+)/.exec(detailsUrl);
-  return match === null ? null : { repo: match[1], runId: Number(match[2]), jobId: Number(match[3]) };
-}
-
 /** An error's whole message on one line: the command on its first line and GitHub's reason after it. */
 const wholeMessage = (err: unknown): string => String((err as Error)?.message ?? err).split("\n").map((line) => line.trim()).filter((line) => line !== "").join(" ");
 
@@ -35,6 +29,12 @@ export function readCheckLog(detailsUrl: string, gh: Gh, log: (line: string) => 
   }
 }
 
+/** The Actions job a check's details address names: its repository (`owner/name`), workflow run and job. `null` for any other address, a commit status's included. */
+export function jobOfDetails(detailsUrl: string): { repo: string; runId: number; jobId: number } | null {
+  const match = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/actions\/runs\/(\d+)\/job\/(\d+)/.exec(detailsUrl);
+  return match === null ? null : { repo: match[1], runId: Number(match[2]), jobId: Number(match[3]) };
+}
+
 /** {@link readCheckLog} without holding the process still (A11-395). */
 export async function readCheckLogAsync(detailsUrl: string, gh: AsyncGh, log: (line: string) => void): Promise<string | null> {
   const job = jobOfDetails(detailsUrl);
@@ -45,16 +45,6 @@ export async function readCheckLogAsync(detailsUrl: string, gh: AsyncGh, log: (l
     log(unreadable(detailsUrl, err));
     return null;
   }
-}
-
-/** The workflow runs `detailsUrls` name, each once, as (repository, run id) pairs: a run's failed jobs are rerun together. */
-export function runsOf(detailsUrls: readonly string[]): { repo: string; runId: number }[] {
-  const seen = new Map<string, { repo: string; runId: number }>();
-  for (const url of detailsUrls) {
-    const job = jobOfDetails(url);
-    if (job !== null) seen.set(`${job.repo}#${job.runId}`, { repo: job.repo, runId: job.runId });
-  }
-  return [...seen.values()];
 }
 
 /** The first line of a refusal: why GitHub would not rerun. */
@@ -68,6 +58,16 @@ export function rerunFailedChecks(detailsUrls: readonly string[], gh: Gh): strin
   } catch (err) {
     return refusalLine(err);
   }
+}
+
+/** The workflow runs `detailsUrls` name, each once, as (repository, run id) pairs: a run's failed jobs are rerun together. */
+export function runsOf(detailsUrls: readonly string[]): { repo: string; runId: number }[] {
+  const seen = new Map<string, { repo: string; runId: number }>();
+  for (const url of detailsUrls) {
+    const job = jobOfDetails(url);
+    if (job !== null) seen.set(`${job.repo}#${job.runId}`, { repo: job.repo, runId: job.runId });
+  }
+  return [...seen.values()];
 }
 
 /** {@link rerunFailedChecks} without holding the process still (A11-395): the runs are rerun one at a time, in order, and the first refusal stops the rest. */

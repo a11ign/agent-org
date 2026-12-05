@@ -10,14 +10,14 @@ const RUNS_CSS = join(UI_ROOT, "src", "runs", "runs.css");
 
 const read = (path: string): string => readFileSync(path, "utf8");
 
+/** The stylesheets the Runs page imports itself, with theirs. */
+const pageSheets = (): string[] => [...read(PAGE).matchAll(/^import "(\.{1,2}\/[^"]+\.css)";$/gm)].flatMap(([, to]) => withImports(join(dirname(PAGE), to!)));
+
 /** The stylesheet `path` and every local one it `@import`s, in order. */
 function withImports(path: string): string[] {
   const local = [...read(path).matchAll(/@import "(\.{1,2}\/[^"]+)"/g)].map(([, to]) => join(dirname(path), to!));
   return [path, ...local.flatMap(withImports)];
 }
-
-/** The stylesheets the Runs page imports itself, with theirs. */
-const pageSheets = (): string[] => [...read(PAGE).matchAll(/^import "(\.{1,2}\/[^"]+\.css)";$/gm)].flatMap(([, to]) => withImports(join(dirname(PAGE), to!)));
 
 /** The `run-*` classes a stylesheet's selectors name, comments left out. */
 const runClasses = (path: string): Set<string> => new Set([...read(path).replace(/\/\*[\s\S]*?\*\//g, "").matchAll(/\.(run-[\w-]+)/g)].map(([, name]) => name!));

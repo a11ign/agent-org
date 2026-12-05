@@ -155,7 +155,6 @@ test("THE RECEIVER keeps query_source, the one field that tells a compaction's c
   assert.equal(eventsOfOtlpLogs(none).events[0].querySource, null, "a request that names no source is null, not a guess");
 });
 
-// ---------------------------------------------------------------------------------------------------------------------------------------------------------
 // The aggregate's compaction line
 
 const WEEK = Date.parse("2026-10-05T00:00:00Z");

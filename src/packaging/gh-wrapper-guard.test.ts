@@ -45,15 +45,6 @@ const APPS = (roles: string[]) => ({ identity: Object.fromEntries(roles.map((rol
   mode: "github-apps", appId: `id-${role}`, keyPath: `/scratch/${role}.pem`, ...(role === "workers" ? { installationId: "777" } : {}),
 }])) });
 
-/** A scratch host declaration (never the live one): its bin directory under `root`, and the apps it declares. */
-function hostOf(root: string, roles: string[]) {
-  return parseHostConfig(JSON.stringify({
-    ...baseHost(), binDir: join(root, "bin"),
-    gh: { ...(baseHost().gh as object), workers: join(root, "workers"), leads: join(root, "leads") },
-    ...(roles.length === 0 ? {} : { github: APPS(roles) }),
-  }), "scratch host.json");
-}
-
 /** A bin directory holding the wrapper as `host:install` renders it for `roles`, and the host declaration for any other set of roles. */
 function installed(roles: string[]) {
   const root = tmpDir("gh-wrapper-guard-");
@@ -61,6 +52,15 @@ function installed(roles: string[]) {
   const target = join(root, "bin", "gh");
   writeFileSync(target, wrapperText(hostOf(root, roles)), { mode: 0o755 });
   return { root, target, host: (declared: string[]) => hostOf(root, declared), text: () => readFileSync(target, "utf8") };
+}
+
+/** A scratch host declaration (never the live one): its bin directory under `root`, and the apps it declares. */
+function hostOf(root: string, roles: string[]) {
+  return parseHostConfig(JSON.stringify({
+    ...baseHost(), binDir: join(root, "bin"),
+    gh: { ...(baseHost().gh as object), workers: join(root, "workers"), leads: join(root, "leads") },
+    ...(roles.length === 0 ? {} : { github: APPS(roles) }),
+  }), "scratch host.json");
 }
 
 /** The rendered wrapper for `roles`, as text. */
@@ -186,7 +186,7 @@ test("A11-84: `wrapperRoles` reads the role table of a rendered wrapper, empty a
   assert.equal(wrapperRoles("#!/bin/sh\nexec /usr/bin/gh \"$@\"\n"), null, "a copy from before #4900 names no table");
 });
 
-// --- the minter probe: one role's mint, with the minter the installed wrapper would run -------------------------------------------------
+// --- the minter probe: one role's mint, with the minter the installed wrapper would run
 
 const ok: MintRun = () => ({ status: 0, stdout: "ghs_token\n", stderr: "" });
 
@@ -208,7 +208,7 @@ test("A11-84: `mintFailure` runs the wrapper's own minter with the declared app 
   assert.equal(mintFailure("scheduler", { host, run: () => { throw new Error("a role the host does not declare is not minted"); } }), null);
 });
 
-// --- the instance's start-up -------------------------------------------------------------------------------------------------------------
+// --- the instance's start-up
 
 test("A11-84 START-UP: a diverged wrapper is said LOUDLY and re-rendered through the one writer, and a role that mints is said nothing", () => {
   const h = installed([]);

@@ -35,20 +35,6 @@ const SCRATCH = tmpDirForFile("changelog-from-changesets-");
 const GIT_ENV = { GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.invalid", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.invalid" };
 let counter = 0;
 
-function git(cwd: string, ...args: string[]): void {
-  const ran = spawnSync("git", args, { cwd, encoding: "utf8", env: sandboxGitEnv(GIT_ENV) });
-  assert.equal(ran.status, 0, `git ${args.join(" ")}: ${ran.stderr}`);
-}
-
-/** One unreleased change per changeset: the first is a minor, the rest patches, so the section has both headings and the version moves by a minor. */
-function changesetSummaries(): string[] {
-  return Array.from({ length: CHANGESET_COUNT }, (_, i) => `Unreleased change number ${i + 1} of ${CHANGESET_COUNT}.`);
-}
-
-function changesetFile(summary: string, bump: "minor" | "patch"): string {
-  return `---\n"${PACKAGE_NAME}": ${bump}\n---\n\n${summary}\n`;
-}
-
 /** The tree a release commit starts from: the last tag's version and CHANGELOG.md, this repository's changeset config, and the unreleased changesets, each committed on its own as a merge would carry it. */
 function releaseTree(config: Record<string, unknown>): string {
   const dir = join(SCRATCH, `tree-${counter++}`);
@@ -70,16 +56,23 @@ function releaseTree(config: Record<string, unknown>): string {
   return dir;
 }
 
+function changesetFile(summary: string, bump: "minor" | "patch"): string {
+  return `---\n"${PACKAGE_NAME}": ${bump}\n---\n\n${summary}\n`;
+}
+
+/** One unreleased change per changeset: the first is a minor, the rest patches, so the section has both headings and the version moves by a minor. */
+function changesetSummaries(): string[] {
+  return Array.from({ length: CHANGESET_COUNT }, (_, i) => `Unreleased change number ${i + 1} of ${CHANGESET_COUNT}.`);
+}
+
+function git(cwd: string, ...args: string[]): void {
+  const ran = spawnSync("git", args, { cwd, encoding: "utf8", env: sandboxGitEnv(GIT_ENV) });
+  assert.equal(ran.status, 0, `git ${args.join(" ")}: ${ran.stderr}`);
+}
+
 function changesetVersion(dir: string): void {
   const ran = spawnSync(process.execPath, [CHANGESET_BIN, "version"], { cwd: dir, encoding: "utf8", timeout: 120_000, env: sandboxGitEnv({ ...GIT_ENV, CI: "true" }) });
   assert.equal(ran.status, 0, `changeset version: ${ran.stdout}${ran.stderr}`);
-}
-
-/** The text under `## <version>`, up to the next version's heading. */
-function sectionOf(changelog: string, version: string): string | undefined {
-  const parts = changelog.split(/^## /m);
-  const section = parts.find((part) => part.startsWith(`${version}\n`));
-  return section === undefined ? undefined : `## ${section}`;
 }
 
 /** What is wrong with the CHANGELOG.md a release wrote, for the summaries it consumed; empty when the new section lists each of them once and the older section is kept. */
@@ -97,6 +90,13 @@ function changelogProblems(changelog: string, summaries: string[]): string[] {
   if (kept < 0) problems.push(`the ${LAST_TAG_VERSION} section the last tag wrote is not kept`);
   else if (changelog.indexOf(`## ${NEXT_VERSION}`) > kept) problems.push(`the ${NEXT_VERSION} section is not above ${LAST_TAG_VERSION}`);
   return problems;
+}
+
+/** The text under `## <version>`, up to the next version's heading. */
+function sectionOf(changelog: string, version: string): string | undefined {
+  const parts = changelog.split(/^## /m);
+  const section = parts.find((part) => part.startsWith(`${version}\n`));
+  return section === undefined ? undefined : `## ${section}`;
 }
 
 test("the repository's own `@changesets/cli` is installed, so the run below is the release's and not a stand-in", () => {

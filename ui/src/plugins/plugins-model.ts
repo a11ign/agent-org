@@ -60,14 +60,6 @@ export function checkedWords(answer: Pick<PluginsAnswer, "checkedAt" | "checking
   return `Checked ${age}${answer.checking ? " · checking again…" : ""}`;
 }
 
-function rowsOfPlugin(concern: Concern, plugin: Plugin): CheckRow[] {
-  const failure: CheckRow[] = plugin.failure === null ? [] : [{ name: checkNameOf(concern, plugin), detail: plugin.failure.why, tone: "danger", fixes: [plugin.failure.fix] }];
-  const checks = plugin.checks.map((check): CheckRow => ({ name: check.name, detail: check.detail, tone: check.ok ? "ok" : "warn", fixes: check.ok || check.fix === null ? [] : [check.fix] }));
-  if (failure.length + checks.length > 0) return [...failure, ...checks];
-  const detail = plugin.enabled ? `${plugin.name} is enabled.` : `${plugin.name} is disabled. Its settings are kept.`;
-  return [{ name: checkNameOf(concern, plugin), detail, tone: plugin.enabled ? "ok" : "unknown", fixes: [] }];
-}
-
 /** The checks a card lists: the plugin's own, or why none runs, or, while nothing was checked (`unchecked` says why), that. */
 export function checkRowsOf(concern: Concern, unchecked: string | null): CheckRow[] {
   const plugin = shownPlugin(concern);
@@ -76,6 +68,14 @@ export function checkRowsOf(concern: Concern, unchecked: string | null): CheckRo
     return [{ name: concern.label, detail: concern.empty?.text ?? "None", tone: concern.required ? "warn" : "unknown", fixes: concern.empty?.commands ?? [] }];
   }
   return rowsOfPlugin(concern, plugin);
+}
+
+function rowsOfPlugin(concern: Concern, plugin: Plugin): CheckRow[] {
+  const failure: CheckRow[] = plugin.failure === null ? [] : [{ name: checkNameOf(concern, plugin), detail: plugin.failure.why, tone: "danger", fixes: [plugin.failure.fix] }];
+  const checks = plugin.checks.map((check): CheckRow => ({ name: check.name, detail: check.detail, tone: check.ok ? "ok" : "warn", fixes: check.ok || check.fix === null ? [] : [check.fix] }));
+  if (failure.length + checks.length > 0) return [...failure, ...checks];
+  const detail = plugin.enabled ? `${plugin.name} is enabled.` : `${plugin.name} is disabled. Its settings are kept.`;
+  return [{ name: checkNameOf(concern, plugin), detail, tone: plugin.enabled ? "ok" : "unknown", fixes: [] }];
 }
 
 const failingCount = (plugin: Plugin): number => plugin.checks.filter((check) => !check.ok).length;

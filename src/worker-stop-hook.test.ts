@@ -50,18 +50,8 @@ const owns: Seams["owns"] = (claim, pr) => (pr.headRefName ?? "").endsWith(`-${c
   || new RegExp(`^Closes ${claim.trackerRepo}#${claim.row}$`, "m").test(pr.body ?? "");
 
 const dirs: string[] = [];
-function stateDir(): string {
-  const dir = mkdtempSync(join(tmpdir(), "worker-stop-hook-"));
-  dirs.push(dir);
-  return dir;
-}
 test.after(() => { for (const dir of dirs) rmSync(dir, { recursive: true, force: true }); });
 
-/** The refusal fixture, with `over` changed. `prs` is what the repository lists. */
-function seams(dir: string, over: Omit<Partial<Seams>, "prs"> & { prs?: StopPr[] } = {}): Seams {
-  const { prs = [], ...rest } = over;
-  return { session: SESSION, trackers: TRACKERS, stateDir: dir, now: T0, prs: () => prs, owns, regionRepos: () => [], gh: NO_RUN, answerPrefix: ANSWER_PREFIX, sessionPrefix: SESSION_PREFIX, ...rest };
-}
 /** What the bound writes goes to the code host, whose fake acts on its own state: the executor the hook hands it is never run. */
 const NO_RUN: Gh = () => {
   throw new Error("the fake acts on its own state: no run is made");
@@ -100,6 +90,16 @@ const stopVerdictAfterDelivery = (atMinutes: number): number => {
   writeFileSync(`${dir}/wake-ledger`, `${T0 - 10 * MIN}\t${SESSION}/claim-stalled/row-853\n`);
   return runHook(OFF, seams(dir)).code;
 };
+/** The refusal fixture, with `over` changed. `prs` is what the repository lists. */
+function seams(dir: string, over: Omit<Partial<Seams>, "prs"> & { prs?: StopPr[] } = {}): Seams {
+  const { prs = [], ...rest } = over;
+  return { session: SESSION, trackers: TRACKERS, stateDir: dir, now: T0, prs: () => prs, owns, regionRepos: () => [], gh: NO_RUN, answerPrefix: ANSWER_PREFIX, sessionPrefix: SESSION_PREFIX, ...rest };
+}
+function stateDir(): string {
+  const dir = mkdtempSync(join(tmpdir(), "worker-stop-hook-"));
+  dirs.push(dir);
+  return dir;
+}
 /** A row's third consecutive stop, `T0 + 5 min`, after two refusals: the verdict on the third. */
 const thirdStopAtBound = (dir: string) => {
   runHook(OFF, seams(dir));

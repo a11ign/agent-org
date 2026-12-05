@@ -113,6 +113,12 @@ testEach("close-rows-sweep.ts refuses what it cannot run", [
 
 // --- #1299: a closed row whose Status did not move is a failed repair -- named, and never EXIT.DONE ---
 
+/** One sweep of PR 1 over a freshly seeded world: a close flips the world's row, so each sweep starts from the rows as they were. */
+const sweepTwoRows = (deps: Parameters<typeof closeOnePr>[2]) => {
+  prDeclaringTwoRows();
+  return closeOnePr(1, "o/r", deps);
+};
+
 /** The fake code host for one merged PR that declares an already-closed row (#20) and an open one (#21), whose merge time was not read. */
 function prDeclaringTwoRows() {
   const host = createFakeCodeHost();
@@ -125,12 +131,6 @@ function prDeclaringTwoRows() {
   substituteCodeHost(host);
   return world;
 }
-
-/** One sweep of PR 1 over a freshly seeded world: a close flips the world's row, so each sweep starts from the rows as they were. */
-const sweepTwoRows = (deps: Parameters<typeof closeOnePr>[2]) => {
-  prDeclaringTwoRows();
-  return closeOnePr(1, "o/r", deps);
-};
 
 // --- #1877: the sweep's own path to the identical `skip` bucket -- proven end to end through closeOnePr,
 // never re-deriving the decision closurePlan already makes (this file's own header rule).

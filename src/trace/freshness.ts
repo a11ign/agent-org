@@ -71,9 +71,147 @@ export type Owed = { transcript: string; at: number };
 export type Freshness = { newestTurnAt: number | null; ageMs: number | null; working: boolean; unmet: Owed[]; stale: boolean };
 export type Episode = { open: boolean; since: number | null; commented: boolean; ordered: boolean };
 
-/** Where a transcript lives, as `trace.ts` reads them: Claude Code at `projects/<project>/<id>.jsonl`, Codex at `sessions/<year>/<month>/<day>/rollout-*.jsonl`; Codex may be absent. */
-export function transcriptRoots(home: string = homedir()): TranscriptRoot[] {
-  return [{ dir: join(home, ".claude", "projects"), depth: 1 }, { dir: join(home, ".codex", "sessions"), depth: 3, optional: true }];
+/** A line the ingest turns into a `turn`: a Claude `assistant` line with its `message.usage` (the store builds the turn from it), or a Codex `token_usage_record` with its `response_id`. A user line, a tool's result included, makes no turn. */
+const producesTurn = (record: any): boolean => (record?.type === "assistant" && !!record.message?.usage) || (record?.type === "token_usage_record" && !!record.payload?.usage && !!record.payload?.response_id);
+
+const minutesOf = (ms: number) => Math.floor(ms / MS_PER_MINUTE);
+const howLong = (ms: number) => (minutesOf(ms) >= MINUTES_PER_HOUR ? `${Math.floor(minutesOf(ms) / MINUTES_PER_HOUR)}h ${minutesOf(ms) % MINUTES_PER_HOUR}m` : `${minutesOf(ms)}m`);
+
+export const NO_EPISODE: Episode = Object.freeze({ open: false, since: null, commented: false, ordered: false });
+
+/** Each effect may be async and may throw; a refusal is the effect's own to name. */
+export type Effects = { comment: (body: string) => void | Promise<void>; order: (text: string) => void | Promise<void>; log: (line: string) => void };
+
+const firstLine = (cause: unknown): string => String((cause as Error)?.message ?? cause).split("\n")[0].slice(0, 200);
+
+/** The episode's file: beside the store, named for it, so a scratch store has a scratch episode. */
+export const episodeFileFor = (storePath: string) => `${storePath}.freshness-episode.json`;
+
+/** The unit: ingest, then check. The exit code is the ingest's, so a unit that cannot ingest shows FAILED; a stale store is reported by the incident and is not a failed unit. */
+async function main() {
+  const given = process.argv.slice(2).filter((word) => word !== "--");
+  const store = given.indexOf("--store");
+  const { defaultStore } = await import("./otel-receiver.ts");
+  const storePath = store >= 0 ? given[store + 1] : defaultStore();
+  const log = (line: string) => process.stderr.write(`${line}\n`);
+  const { reading, raised, ingested: ingest } = await ingestThenCheck({
+    storePath, roots: transcriptRoots(), effects: hostEffects(log),
+    ingest: () => spawnSync(process.execPath, [TRACE, "--", "--ingest", "--store", storePath], { stdio: "inherit", timeout: INGEST_TIMEOUT_MS }),
+  });
+  process.stdout.write(`${freshnessLine(reading)}${raised.length > 0 ? `; raised: ${raised.join(", ")}` : ""}\n`);
+  if (ingest.error || ingest.status !== 0) {
+    log(`trace freshness: the ingest ${ingest.error ? `could not run (${ingest.error.message})` : `exited ${ingest.status ?? `by ${ingest.signal}`}`}`);
+    process.exitCode = 1;
+  }
+}
+
+/** The one line `trace -- --freshness` and the unit print. */
+export function freshnessLine(reading: Freshness): string {
+  const newest = reading.newestTurnAt === null || reading.ageMs === null ? "the store holds no turn event" : `newest turn ${new Date(reading.newestTurnAt).toISOString()} (${howLong(reading.ageMs)} ago)`;
+  const span = `written in the last ${minutesOf(STALE_AFTER_MS)} minutes and past the ${minutesOf(QUIET_MS)}-minute hold-back`;
+  const who = reading.working ? `a session is working (a message ${span})` : `no session is working (no message ${span})`;
+  const oldest = reading.unmet.reduce((min, message) => Math.min(min, message.at), Infinity);
+  const stale = reading.unmet.length === 0 ? "not stale" : `STALE (${reading.unmet.length} message${reading.unmet.length === 1 ? "" : "s"} owed a turn ${reading.unmet.length === 1 ? "has" : "have"} none; the oldest is from ${new Date(oldest).toISOString()})`;
+  return `trace store: ${newest}; ${who}: ${stale}`;
+}
+
+/**
+ * ONE RUN OF THE UNIT: the clock is read ONCE, BEFORE the ingest, and that reading is the `now` of `storeFreshness` (a11ign/agent-org#1091). The ingest
+ * holds a message back against the clock it started on, so a message is "owed a turn" only if it was `OWED_AFTER_MS` old at THAT reading. A `now` taken after the ingest returns is later by
+ * what the ingest took, and a message that was held back by design (4:58 old at the start) is 5:18 old at the check and is counted as owed: a false STALE for a session that spoke once after
+ * a quiet spell, whose worst-case turn latency (the hold-back plus the five-minute timer) is already the whole ten-minute window. The reading is therefore as of the ingest's start; an
+ * ingest that runs long makes it older, and the next run, five minutes on, reads again. `clock` and `ingest` are injected so a test can move time during the ingest.
+ */
+export async function ingestThenCheck<Ingested>({ storePath, roots, effects, ingest, clock = Date.now }: { storePath: string; roots: TranscriptRoot[]; effects: Effects; ingest: () => Ingested; clock?: () => number; }): Promise<{ reading: Freshness; raised: string[]; ingested: Ingested; }> {
+  const now = clock();
+  const ingested = ingest();
+  const { reading, raised } = await checkAndRaise({ storePath, now, roots, effects });
+  return { reading, raised, ingested };
+}
+
+/**
+ * ONE CHECK: the episode this reading leaves, written BEFORE the effects (a run killed between the two raises it again, and does not lose it), then each effect that has not landed,
+ * then the episode with what landed. `raised` names the effects sent this run.
+ */
+export async function checkAndRaise({ storePath, now, roots, effects }: { storePath: string; now: number; roots: TranscriptRoot[]; effects: Effects; }): Promise<{ reading: Freshness; episode: Episode; raised: string[]; }> {
+  const reading = storeFreshness({ storePath, now, roots });
+  const path = episodeFileFor(storePath);
+  const episode = advance(readEpisode(path, effects.log), reading, now);
+  writeEpisode(path, episode);
+  if (!episode.open || episode.since === null) return { reading, episode, raised: [] };
+  const raised: string[] = [];
+  const commented = episode.commented || await landed(`comment on #${INCIDENT_ROW}`, () => effects.comment(incidentComment(reading, episode.since as number)), effects.log);
+  if (commented && !episode.commented) raised.push("comment");
+  const ordered = episode.ordered || await landed(`order to ${OWNER_SEAT}`, () => effects.order(incidentOrder(reading, episode.since as number)), effects.log);
+  if (ordered && !episode.ordered) raised.push("order");
+  const after = { ...episode, commented, ordered };
+  writeEpisode(path, after);
+  return { reading, episode: after, raised };
+}
+
+/** Written to a sibling and renamed, as `ingest-state.ts` writes its own: a run killed mid-write leaves the old record. */
+function writeEpisode(path: string, episode: Episode) {
+  mkdirSync(dirname(path), { recursive: true });
+  const partial = `${path}.${process.pid}.tmp`;
+  writeFileSync(partial, JSON.stringify(episode));
+  renameSync(partial, path);
+}
+
+function readEpisode(path: string, log: (line: string) => void): Episode {
+  if (!existsSync(path)) return NO_EPISODE;
+  try {
+    const parsed = JSON.parse(readFileSync(path, "utf8"));
+    if (typeof parsed?.open !== "boolean" || typeof parsed.commented !== "boolean" || typeof parsed.ordered !== "boolean") throw new Error("not an episode record");
+    return parsed;
+  } catch (cause) {
+    log(`trace freshness: ${path} could not be read (${firstLine(cause)}); the episode starts afresh, so an open one may be raised a second time`);
+    return NO_EPISODE;
+  }
+}
+
+/** Whether the effect landed. A refusal is reported and returned, never thrown: the other effect and the state write still happen. */
+async function landed(what: string, send: () => void | Promise<void>, log: (line: string) => void): Promise<boolean> {
+  try {
+    await send();
+    return true;
+  } catch (cause) {
+    log(`trace freshness: the ${what} was refused (${firstLine(cause)}); it is tried again next run`);
+    return false;
+  }
+}
+
+/** The order to the owning seat, whose `Class:` line is the one `prompt:session` records it under. */
+export function incidentOrder(reading: Freshness, since: number): string {
+  return `Class: ${INCIDENT_CLASS}\n\n`
+    + `The trace store has stopped being written (stale since ${new Date(since).toISOString()}). ${freshnessLine(reading)}.\n\n`
+    + `It is yours as the owning seat (chairman, ${homeProjectDeclaration().tracker[0].repo}#4437: "restore ingest and backfill"). Read \`journalctl --user -u a11ign-trace-ingest.service -n 50\` for why the ingest is not landing turns, `
+    + `and say what you found on #${INCIDENT_ROW}. You are told once for this episode; the unit stays quiet until the store has recovered and gone stale again.`;
+}
+
+/** The comment on the standing row: a marker line first, so a reader can find the episode, then what to look at. */
+export function incidentComment(reading: Freshness, since: number): string {
+  return `<!-- trace-freshness: stale since ${new Date(since).toISOString()} -->\n`
+    + `**The trace store is stale** (class \`${INCIDENT_CLASS}\`, ${homeProjectDeclaration().tracker[0].repo}#4437). ${freshnessLine(reading)}.\n\n`
+    + "Look at `systemctl --user status a11ign-trace-ingest.service` and `journalctl --user -u a11ign-trace-ingest.service -n 50`, and run `trace -- --freshness`. "
+    + `The ingest runs every five minutes, so this is posted once for the episode and not again until the store has turned what it is owed, has been current since, and has gone stale again.`;
+}
+
+/**
+ * PURE. The episode after this reading. A stale store (an owed message with no turn) opens one, once: an open episode stays as it is, `since` and the effects already sent included.
+ * A store that is not stale and has a turn inside the window ends it. Otherwise the reading changes nothing: a quiet store with no owed message is neither an incident nor its end.
+ */
+export function advance(previous: Episode, reading: Freshness, now: number): Episode {
+  if (reading.stale) return previous.open ? previous : { open: true, since: now, commented: false, ordered: false };
+  if (reading.ageMs !== null && reading.ageMs <= STALE_AFTER_MS) return NO_EPISODE;
+  return previous;
+}
+
+/** Stale is an owed message with no turn (`unmet`, see the header). `ageMs` is `null` for a store with no turn at all; that alone is not stale, since an owed message is what makes it so. */
+export function storeFreshness({ storePath, now, roots }: { storePath: string; now: number; roots: TranscriptRoot[]; }): Freshness {
+  const newest = newestTurnAt(storePath, now);
+  const ageMs = newest === null ? null : Math.max(0, now - newest);
+  const unmet = unmetOwed(storePath, owedTurns({ roots, now }));
+  return { newestTurnAt: newest, ageMs, working: sessionsWorking({ roots, now }), unmet, stale: unmet.length > 0 };
 }
 
 /**
@@ -129,30 +267,53 @@ function* linesFromEnd(storePath: string): Generator<string[]> {
   }
 }
 
-/** Every `turn` line of the store, newest chunk first, as its time and the transcript it was built from (absent for a turn that has none). */
-function* turnsFromEnd(storePath: string): Generator<{ at: number; transcript?: string }> {
-  for (const lines of linesFromEnd(storePath)) {
-    for (const line of lines) {
-      if (!line.includes(TURN_KIND)) continue;
-      let turn: any;
-      try {
-        turn = JSON.parse(line);
-      } catch {
-        continue; // the line being written
+/** The messages the ingest is owed a turn for, one at most per transcript: the newest owed message of each transcript under `roots` (see `owedOf`). */
+export function owedTurns({ roots, now }: { roots: TranscriptRoot[]; now: number; }): Owed[] {
+  const owed: Owed[] = [];
+  for (const path of transcriptPaths(roots)) {
+    const message = owedOf(path, now);
+    if (message !== null) owed.push(message);
+  }
+  return owed;
+}
+
+/** Every `.jsonl` a root holds at its depth, as `sessionsWorking` walks them; an optional root that is absent holds none. */
+function* transcriptPaths(roots: TranscriptRoot[]): Generator<string> {
+  const walk = function* (dir: string, depth: number): Generator<string> {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const path = join(dir, entry.name);
+      if (depth > 0) {
+        if (entry.isDirectory()) yield* walk(path, depth - 1);
+      } else if (entry.name.endsWith(".jsonl")) {
+        yield path;
       }
-      if (typeof turn?.at === "number") yield { at: turn.at, transcript: turn.transcript };
     }
+  };
+  for (const { dir, depth, optional } of roots) {
+    if (optional && !existsSync(dir)) continue;
+    yield* walk(dir, depth);
   }
 }
 
 /**
- * The time of the newest message line of a transcript at or before `by`, read from its end, or `null` when the tail holds none. A message line is a Claude Code `assistant` or `user`
- * record with a timestamp of its own, or a Codex `response_item`; `last-prompt`, `cost-state`, `attachment` and the rest are bookkeeping a session rewrites after its last message. A
- * transcript is written in order, so the newest message in the tail is the last one, and a line that does not parse is the one a writer is in the middle of. A message after `by` is
- * skipped and the read goes on back, so a tail that holds only messages inside the hold-back grows to the owed message behind them.
+ * The message of one transcript the ingest is owed a turn for, or `null`: its newest turn-producing line at or before the ten-minute mark, when that line is inside the window.
+ * The file's mtime is only the cheap filter (a message written before the window cannot be inside it); the line's own timestamp is the test.
  */
-export function newestMessageAt(path: string, by: number = Infinity): number | null {
-  return newestLineAt(path, by, (record) => MESSAGE_TYPES.has(record?.type))?.at ?? null;
+function owedOf(path: string, now: number): Owed | null {
+  const since = now - OWED_AFTER_MS - OWED_WINDOW_MS;
+  const modified = statSync(path, { throwIfNoEntry: false })?.mtimeMs ?? 0;
+  if (modified < since) return null;
+  let found: { at: number; record: any } | null;
+  try {
+    found = newestLineAt(path, now - OWED_AFTER_MS, producesTurn);
+  } catch (cause) {
+    if ((cause as NodeJS.ErrnoException)?.code === "ENOENT") return null; // gone between the listing and the read
+    throw cause;
+  }
+  if (found === null || found.at < since) return null;
+  // a Claude transcript's turns are keyed by the file's name (store.ts `transcriptId`); a Codex rollout's by its uuid, and one with no uuid has no key and is not owed
+  const transcript = found.record.type === "assistant" ? basename(path, ".jsonl") : rolloutId(path);
+  return transcript ? { transcript, at: found.at } : null;
 }
 
 /** The newest line of a transcript that `wanted` accepts and that is at or before `by`, with its time, read from the tail as `newestMessageAt` reads it; `null` when none is found. */
@@ -186,58 +347,6 @@ function newestLineAt(path: string, by: number, wanted: (record: any) => boolean
   }
 }
 
-/** A line the ingest turns into a `turn`: a Claude `assistant` line with its `message.usage` (the store builds the turn from it), or a Codex `token_usage_record` with its `response_id`. A user line, a tool's result included, makes no turn. */
-const producesTurn = (record: any): boolean => (record?.type === "assistant" && !!record.message?.usage) || (record?.type === "token_usage_record" && !!record.payload?.usage && !!record.payload?.response_id);
-
-/**
- * The message of one transcript the ingest is owed a turn for, or `null`: its newest turn-producing line at or before the ten-minute mark, when that line is inside the window.
- * The file's mtime is only the cheap filter (a message written before the window cannot be inside it); the line's own timestamp is the test.
- */
-function owedOf(path: string, now: number): Owed | null {
-  const since = now - OWED_AFTER_MS - OWED_WINDOW_MS;
-  const modified = statSync(path, { throwIfNoEntry: false })?.mtimeMs ?? 0;
-  if (modified < since) return null;
-  let found: { at: number; record: any } | null;
-  try {
-    found = newestLineAt(path, now - OWED_AFTER_MS, producesTurn);
-  } catch (cause) {
-    if ((cause as NodeJS.ErrnoException)?.code === "ENOENT") return null; // gone between the listing and the read
-    throw cause;
-  }
-  if (found === null || found.at < since) return null;
-  // a Claude transcript's turns are keyed by the file's name (store.ts `transcriptId`); a Codex rollout's by its uuid, and one with no uuid has no key and is not owed
-  const transcript = found.record.type === "assistant" ? basename(path, ".jsonl") : rolloutId(path);
-  return transcript ? { transcript, at: found.at } : null;
-}
-
-/** Every `.jsonl` a root holds at its depth, as `sessionsWorking` walks them; an optional root that is absent holds none. */
-function* transcriptPaths(roots: TranscriptRoot[]): Generator<string> {
-  const walk = function* (dir: string, depth: number): Generator<string> {
-    for (const entry of readdirSync(dir, { withFileTypes: true })) {
-      const path = join(dir, entry.name);
-      if (depth > 0) {
-        if (entry.isDirectory()) yield* walk(path, depth - 1);
-      } else if (entry.name.endsWith(".jsonl")) {
-        yield path;
-      }
-    }
-  };
-  for (const { dir, depth, optional } of roots) {
-    if (optional && !existsSync(dir)) continue;
-    yield* walk(dir, depth);
-  }
-}
-
-/** The messages the ingest is owed a turn for, one at most per transcript: the newest owed message of each transcript under `roots` (see `owedOf`). */
-export function owedTurns({ roots, now }: { roots: TranscriptRoot[]; now: number; }): Owed[] {
-  const owed: Owed[] = [];
-  for (const path of transcriptPaths(roots)) {
-    const message = owedOf(path, now);
-    if (message !== null) owed.push(message);
-  }
-  return owed;
-}
-
 /**
  * The owed messages the store has no turn for: each transcript's turn is looked for from the store's end, until a turn of that transcript at or after its owed message turns up
  * (a turn is built from the transcript's last line of the message, so it is never older than the message), or the store is exhausted. A store that is absent holds none of them.
@@ -252,6 +361,22 @@ export function unmetOwed(storePath: string, owed: Owed[]): Owed[] {
     }
   }
   return [...unmet.values()];
+}
+
+/** Every `turn` line of the store, newest chunk first, as its time and the transcript it was built from (absent for a turn that has none). */
+function* turnsFromEnd(storePath: string): Generator<{ at: number; transcript?: string }> {
+  for (const lines of linesFromEnd(storePath)) {
+    for (const line of lines) {
+      if (!line.includes(TURN_KIND)) continue;
+      let turn: any;
+      try {
+        turn = JSON.parse(line);
+      } catch {
+        continue; // the line being written
+      }
+      if (typeof turn?.at === "number") yield { at: turn.at, transcript: turn.transcript };
+    }
+  }
 }
 
 /**
@@ -280,112 +405,14 @@ export function sessionsWorking({ roots, now, windowMs = STALE_AFTER_MS }: { roo
   return roots.some(({ dir, depth, optional }) => (optional && !existsSync(dir) ? false : written(dir, depth)));
 }
 
-/** Stale is an owed message with no turn (`unmet`, see the header). `ageMs` is `null` for a store with no turn at all; that alone is not stale, since an owed message is what makes it so. */
-export function storeFreshness({ storePath, now, roots }: { storePath: string; now: number; roots: TranscriptRoot[]; }): Freshness {
-  const newest = newestTurnAt(storePath, now);
-  const ageMs = newest === null ? null : Math.max(0, now - newest);
-  const unmet = unmetOwed(storePath, owedTurns({ roots, now }));
-  return { newestTurnAt: newest, ageMs, working: sessionsWorking({ roots, now }), unmet, stale: unmet.length > 0 };
-}
-
-const minutesOf = (ms: number) => Math.floor(ms / MS_PER_MINUTE);
-const howLong = (ms: number) => (minutesOf(ms) >= MINUTES_PER_HOUR ? `${Math.floor(minutesOf(ms) / MINUTES_PER_HOUR)}h ${minutesOf(ms) % MINUTES_PER_HOUR}m` : `${minutesOf(ms)}m`);
-
-/** The one line `trace -- --freshness` and the unit print. */
-export function freshnessLine(reading: Freshness): string {
-  const newest = reading.newestTurnAt === null || reading.ageMs === null ? "the store holds no turn event" : `newest turn ${new Date(reading.newestTurnAt).toISOString()} (${howLong(reading.ageMs)} ago)`;
-  const span = `written in the last ${minutesOf(STALE_AFTER_MS)} minutes and past the ${minutesOf(QUIET_MS)}-minute hold-back`;
-  const who = reading.working ? `a session is working (a message ${span})` : `no session is working (no message ${span})`;
-  const oldest = reading.unmet.reduce((min, message) => Math.min(min, message.at), Infinity);
-  const stale = reading.unmet.length === 0 ? "not stale" : `STALE (${reading.unmet.length} message${reading.unmet.length === 1 ? "" : "s"} owed a turn ${reading.unmet.length === 1 ? "has" : "have"} none; the oldest is from ${new Date(oldest).toISOString()})`;
-  return `trace store: ${newest}; ${who}: ${stale}`;
-}
-
-export const NO_EPISODE: Episode = Object.freeze({ open: false, since: null, commented: false, ordered: false });
-
 /**
- * PURE. The episode after this reading. A stale store (an owed message with no turn) opens one, once: an open episode stays as it is, `since` and the effects already sent included.
- * A store that is not stale and has a turn inside the window ends it. Otherwise the reading changes nothing: a quiet store with no owed message is neither an incident nor its end.
+ * The time of the newest message line of a transcript at or before `by`, read from its end, or `null` when the tail holds none. A message line is a Claude Code `assistant` or `user`
+ * record with a timestamp of its own, or a Codex `response_item`; `last-prompt`, `cost-state`, `attachment` and the rest are bookkeeping a session rewrites after its last message. A
+ * transcript is written in order, so the newest message in the tail is the last one, and a line that does not parse is the one a writer is in the middle of. A message after `by` is
+ * skipped and the read goes on back, so a tail that holds only messages inside the hold-back grows to the owed message behind them.
  */
-export function advance(previous: Episode, reading: Freshness, now: number): Episode {
-  if (reading.stale) return previous.open ? previous : { open: true, since: now, commented: false, ordered: false };
-  if (reading.ageMs !== null && reading.ageMs <= STALE_AFTER_MS) return NO_EPISODE;
-  return previous;
-}
-
-/** The comment on the standing row: a marker line first, so a reader can find the episode, then what to look at. */
-export function incidentComment(reading: Freshness, since: number): string {
-  return `<!-- trace-freshness: stale since ${new Date(since).toISOString()} -->\n`
-    + `**The trace store is stale** (class \`${INCIDENT_CLASS}\`, ${homeProjectDeclaration().tracker[0].repo}#4437). ${freshnessLine(reading)}.\n\n`
-    + "Look at `systemctl --user status a11ign-trace-ingest.service` and `journalctl --user -u a11ign-trace-ingest.service -n 50`, and run `trace -- --freshness`. "
-    + `The ingest runs every five minutes, so this is posted once for the episode and not again until the store has turned what it is owed, has been current since, and has gone stale again.`;
-}
-
-/** The order to the owning seat, whose `Class:` line is the one `prompt:session` records it under. */
-export function incidentOrder(reading: Freshness, since: number): string {
-  return `Class: ${INCIDENT_CLASS}\n\n`
-    + `The trace store has stopped being written (stale since ${new Date(since).toISOString()}). ${freshnessLine(reading)}.\n\n`
-    + `It is yours as the owning seat (chairman, ${homeProjectDeclaration().tracker[0].repo}#4437: "restore ingest and backfill"). Read \`journalctl --user -u a11ign-trace-ingest.service -n 50\` for why the ingest is not landing turns, `
-    + `and say what you found on #${INCIDENT_ROW}. You are told once for this episode; the unit stays quiet until the store has recovered and gone stale again.`;
-}
-
-/** Each effect may be async and may throw; a refusal is the effect's own to name. */
-export type Effects = { comment: (body: string) => void | Promise<void>; order: (text: string) => void | Promise<void>; log: (line: string) => void };
-
-const firstLine = (cause: unknown): string => String((cause as Error)?.message ?? cause).split("\n")[0].slice(0, 200);
-
-/** Whether the effect landed. A refusal is reported and returned, never thrown: the other effect and the state write still happen. */
-async function landed(what: string, send: () => void | Promise<void>, log: (line: string) => void): Promise<boolean> {
-  try {
-    await send();
-    return true;
-  } catch (cause) {
-    log(`trace freshness: the ${what} was refused (${firstLine(cause)}); it is tried again next run`);
-    return false;
-  }
-}
-
-/** The episode's file: beside the store, named for it, so a scratch store has a scratch episode. */
-export const episodeFileFor = (storePath: string) => `${storePath}.freshness-episode.json`;
-
-function readEpisode(path: string, log: (line: string) => void): Episode {
-  if (!existsSync(path)) return NO_EPISODE;
-  try {
-    const parsed = JSON.parse(readFileSync(path, "utf8"));
-    if (typeof parsed?.open !== "boolean" || typeof parsed.commented !== "boolean" || typeof parsed.ordered !== "boolean") throw new Error("not an episode record");
-    return parsed;
-  } catch (cause) {
-    log(`trace freshness: ${path} could not be read (${firstLine(cause)}); the episode starts afresh, so an open one may be raised a second time`);
-    return NO_EPISODE;
-  }
-}
-
-/** Written to a sibling and renamed, as `ingest-state.ts` writes its own: a run killed mid-write leaves the old record. */
-function writeEpisode(path: string, episode: Episode) {
-  mkdirSync(dirname(path), { recursive: true });
-  const partial = `${path}.${process.pid}.tmp`;
-  writeFileSync(partial, JSON.stringify(episode));
-  renameSync(partial, path);
-}
-
-/**
- * ONE CHECK: the episode this reading leaves, written BEFORE the effects (a run killed between the two raises it again, and does not lose it), then each effect that has not landed,
- * then the episode with what landed. `raised` names the effects sent this run.
- */
-export async function checkAndRaise({ storePath, now, roots, effects }: { storePath: string; now: number; roots: TranscriptRoot[]; effects: Effects; }): Promise<{ reading: Freshness; episode: Episode; raised: string[]; }> {
-  const reading = storeFreshness({ storePath, now, roots });
-  const path = episodeFileFor(storePath);
-  const episode = advance(readEpisode(path, effects.log), reading, now);
-  writeEpisode(path, episode);
-  if (!episode.open || episode.since === null) return { reading, episode, raised: [] };
-  const raised: string[] = [];
-  const commented = episode.commented || await landed(`comment on #${INCIDENT_ROW}`, () => effects.comment(incidentComment(reading, episode.since as number)), effects.log);
-  if (commented && !episode.commented) raised.push("comment");
-  const ordered = episode.ordered || await landed(`order to ${OWNER_SEAT}`, () => effects.order(incidentOrder(reading, episode.since as number)), effects.log);
-  if (ordered && !episode.ordered) raised.push("order");
-  const after = { ...episode, commented, ordered };
-  writeEpisode(path, after);
-  return { reading, episode: after, raised };
+export function newestMessageAt(path: string, by: number = Infinity): number | null {
+  return newestLineAt(path, by, (record) => MESSAGE_TYPES.has(record?.type))?.at ?? null;
 }
 
 /**
@@ -416,36 +443,9 @@ const { readAgents } = await import("../herdr-agents.ts");
   };
 }
 
-/**
- * ONE RUN OF THE UNIT: the clock is read ONCE, BEFORE the ingest, and that reading is the `now` of `storeFreshness` (a11ign/agent-org#1091). The ingest
- * holds a message back against the clock it started on, so a message is "owed a turn" only if it was `OWED_AFTER_MS` old at THAT reading. A `now` taken after the ingest returns is later by
- * what the ingest took, and a message that was held back by design (4:58 old at the start) is 5:18 old at the check and is counted as owed: a false STALE for a session that spoke once after
- * a quiet spell, whose worst-case turn latency (the hold-back plus the five-minute timer) is already the whole ten-minute window. The reading is therefore as of the ingest's start; an
- * ingest that runs long makes it older, and the next run, five minutes on, reads again. `clock` and `ingest` are injected so a test can move time during the ingest.
- */
-export async function ingestThenCheck<Ingested>({ storePath, roots, effects, ingest, clock = Date.now }: { storePath: string; roots: TranscriptRoot[]; effects: Effects; ingest: () => Ingested; clock?: () => number; }): Promise<{ reading: Freshness; raised: string[]; ingested: Ingested; }> {
-  const now = clock();
-  const ingested = ingest();
-  const { reading, raised } = await checkAndRaise({ storePath, now, roots, effects });
-  return { reading, raised, ingested };
-}
-
-/** The unit: ingest, then check. The exit code is the ingest's, so a unit that cannot ingest shows FAILED; a stale store is reported by the incident and is not a failed unit. */
-async function main() {
-  const given = process.argv.slice(2).filter((word) => word !== "--");
-  const store = given.indexOf("--store");
-  const { defaultStore } = await import("./otel-receiver.ts");
-  const storePath = store >= 0 ? given[store + 1] : defaultStore();
-  const log = (line: string) => process.stderr.write(`${line}\n`);
-  const { reading, raised, ingested: ingest } = await ingestThenCheck({
-    storePath, roots: transcriptRoots(), effects: hostEffects(log),
-    ingest: () => spawnSync(process.execPath, [TRACE, "--", "--ingest", "--store", storePath], { stdio: "inherit", timeout: INGEST_TIMEOUT_MS }),
-  });
-  process.stdout.write(`${freshnessLine(reading)}${raised.length > 0 ? `; raised: ${raised.join(", ")}` : ""}\n`);
-  if (ingest.error || ingest.status !== 0) {
-    log(`trace freshness: the ingest ${ingest.error ? `could not run (${ingest.error.message})` : `exited ${ingest.status ?? `by ${ingest.signal}`}`}`);
-    process.exitCode = 1;
-  }
+/** Where a transcript lives, as `trace.ts` reads them: Claude Code at `projects/<project>/<id>.jsonl`, Codex at `sessions/<year>/<month>/<day>/rollout-*.jsonl`; Codex may be absent. */
+export function transcriptRoots(home: string = homedir()): TranscriptRoot[] {
+  return [{ dir: join(home, ".claude", "projects"), depth: 1 }, { dir: join(home, ".codex", "sessions"), depth: 3, optional: true }];
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) await main();

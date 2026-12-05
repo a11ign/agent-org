@@ -68,36 +68,6 @@ import { reviewAtHead, settleStep } from "./pr-state-machine.ts";
 export { reviewAtHead } from "./pr-state-machine.ts";
 
 /**
- * Record the plan step a live run's worker wrote as `currentStep` in its outcome file (A11-219), as written, without settling anything: it is read while the agent works and again when its outcome is settled. A file
- * the run was marked stale on is an earlier run's and says nothing of this one. Reading the same file again changes nothing.
- */
-export function recordWrittenStep(ctx: PoolContext, entry: Entry): void {
-  const { dir } = runPlace(ctx, entry);
-  const path = join(dir, OUTCOME_FILE);
-  try {
-    if (!outcomeWritten(dir)) return;
-    const step = writtenStep(readFileSync(path, "utf8"));
-    if (step !== null) update(ctx, (queue) => recordCurrentStep(queue, entry.ticket.key, step));
-  } catch {
-    // A file that cannot be read says no step; the watch reads it for the run's end as it always did, and must not stop the pass for a step.
-  }
-}
-
-/**
- * A run's agent wrote `working`: its reason, and the job or declared events and time it waits on, become the run's latest note, for every ticket in the run, and the run carries on. The file's own
- * time says whether it is newer than the note recorded, so reading the same file on every tick changes nothing.
- */
-function noteStillWorking(ctx: PoolContext, entry: Entry, { reason, waitingOn, waits, until }: WorkingOutcome): void {
-  const { attachRetries, now, writeRetries } = ctx;
-  // The agent is working again, so a plan attach or a result write waiting to be tried again belongs to an outcome it has replaced: its next outcome is written afresh, and the stall watch reads the run as it does any other.
-  attachRetries.delete(runPlace(ctx, entry).name);
-  writeRetries.delete(runPlace(ctx, entry).name);
-  const path = join(runPlace(ctx, entry).dir, OUTCOME_FILE);
-  const at = existsSync(path) ? statSync(path).mtimeMs : now();
-  updateEach(ctx, runMembers(ctx, entry), (queue, member) => noteWorking(queue, member, reason, at, now(), { waitingOn, waits, until }));
-}
-
-/**
  * A run wrote its outcome: `working` is recorded as its note and the run carries on, a planning run's plan is attached, a `done` completes its ticket,
  * a proposed edit is recorded with the ticket's text, and any other outcome ends the run.
  */
@@ -129,6 +99,36 @@ export function settle(ctx: PoolContext, entry: Entry, outcome: WrittenOutcome):
   // Nothing waits on the attach, so its own failure is caught here rather than left to stop the board.
   const attach = entry.batch === undefined ? attachPlan(ctx, entry) : attachBatch(ctx, entry);
   attach.catch((err) => log(`${entry.batch ?? entry.ticket.key}'s plan: ${messageOf(err)}`));
+}
+
+/**
+ * A run's agent wrote `working`: its reason, and the job or declared events and time it waits on, become the run's latest note, for every ticket in the run, and the run carries on. The file's own
+ * time says whether it is newer than the note recorded, so reading the same file on every tick changes nothing.
+ */
+function noteStillWorking(ctx: PoolContext, entry: Entry, { reason, waitingOn, waits, until }: WorkingOutcome): void {
+  const { attachRetries, now, writeRetries } = ctx;
+  // The agent is working again, so a plan attach or a result write waiting to be tried again belongs to an outcome it has replaced: its next outcome is written afresh, and the stall watch reads the run as it does any other.
+  attachRetries.delete(runPlace(ctx, entry).name);
+  writeRetries.delete(runPlace(ctx, entry).name);
+  const path = join(runPlace(ctx, entry).dir, OUTCOME_FILE);
+  const at = existsSync(path) ? statSync(path).mtimeMs : now();
+  updateEach(ctx, runMembers(ctx, entry), (queue, member) => noteWorking(queue, member, reason, at, now(), { waitingOn, waits, until }));
+}
+
+/**
+ * Record the plan step a live run's worker wrote as `currentStep` in its outcome file (A11-219), as written, without settling anything: it is read while the agent works and again when its outcome is settled. A file
+ * the run was marked stale on is an earlier run's and says nothing of this one. Reading the same file again changes nothing.
+ */
+export function recordWrittenStep(ctx: PoolContext, entry: Entry): void {
+  const { dir } = runPlace(ctx, entry);
+  const path = join(dir, OUTCOME_FILE);
+  try {
+    if (!outcomeWritten(dir)) return;
+    const step = writtenStep(readFileSync(path, "utf8"));
+    if (step !== null) update(ctx, (queue) => recordCurrentStep(queue, entry.ticket.key, step));
+  } catch {
+    // A file that cannot be read says no step; the watch reads it for the run's end as it always did, and must not stop the pass for a step.
+  }
 }
 
 /**
@@ -166,6 +166,10 @@ async function whileHolding(ctx: PoolContext, entry: Entry, work: () => Promise<
   }
 }
 
+/** The planner's round for a stand-off ended `reviewed` (A11-290): its decision is read, an amended plan is attached to the ticket first, and the decision is recorded on the run. */
+const settleStandoffPlanner = (ctx: PoolContext, entry: Entry): Promise<void> =>
+  settlePlannerOf(ctx, entry, { what: "the planner's round for a stand-off", decide: () => settlePlannerRound(ctx, entry, () => attachAmendedPlan(ctx, entry)), record: (key, decided) => recordPlannerDecision(ctx, key, decided) });
+
 /**
  * A planner's round ended `reviewed`: `decide` reads its decision and attaches an amended plan first; the round then ends as any review round does, and `record` writes the decision on the run. A decision that cannot be taken (none written, or an amended plan
  * the board refuses or cannot attach) ends the round for a person with `what` and the reason.
@@ -181,10 +185,6 @@ async function settlePlannerOf<Decided>(ctx: PoolContext, entry: Entry, { what, 
     record(entry.ticket.key, settled.decided);
   });
 }
-
-/** The planner's round for a stand-off ended `reviewed` (A11-290): its decision is read, an amended plan is attached to the ticket first, and the decision is recorded on the run. */
-const settleStandoffPlanner = (ctx: PoolContext, entry: Entry): Promise<void> =>
-  settlePlannerOf(ctx, entry, { what: "the planner's round for a stand-off", decide: () => settlePlannerRound(ctx, entry, () => attachAmendedPlan(ctx, entry)), record: (key, decided) => recordPlannerDecision(ctx, key, decided) });
 
 /**
  * The planner's round for a run at the board's round cap ended `reviewed` (A11-343): its decision is read, an amended plan is attached first, and the decision is recorded on the run: one more round of the worker with the Decision, or a wait on a ticket. A
@@ -371,14 +371,6 @@ const waitingToRetryWrite = (ctx: PoolContext, name: string): boolean => (ctx.wr
 const handedBackForWrite = (reason: string): Outcome => ({ kind: "needs-human", reason: escalationReason("access", reason), escalation: "access" });
 
 /**
- * The outcome that hands a run whose proposed edit could not be recorded to a person: a worker's own stop keeps the item it named (its reason already starts with that item's label), and any other outcome is the tracker's, under the access item. PURE.
- */
-function handBackOfEdit(outcome: Extract<Outcome, { kind: "checked" | "done" | "needs-human" }>): (reason: string) => Outcome {
-  if (outcome.kind !== "needs-human") return handedBackForWrite;
-  return (reason) => ({ kind: "needs-human", reason, ...(outcome.escalation === undefined ? {} : { escalation: outcome.escalation }) });
-}
-
-/**
  * A write of a run's result to the tracker that failed: the error it threw, how the run's end words it (`reasonFor` puts the error's message in the sentence a person reads), and the outcome that hands the run to a person
  * when the write cannot succeed (`handBack` takes that sentence).
  */
@@ -463,6 +455,14 @@ async function proposeEdit(ctx: PoolContext, entry: Entry, outcome: Extract<Outc
   settle(ctx, entry, { ...outcome, edit: { ...edit, base: { title: base.title, description: base.description } } });
 }
 
+/**
+ * The outcome that hands a run whose proposed edit could not be recorded to a person: a worker's own stop keeps the item it named (its reason already starts with that item's label), and any other outcome is the tracker's, under the access item. PURE.
+ */
+function handBackOfEdit(outcome: Extract<Outcome, { kind: "checked" | "done" | "needs-human" }>): (reason: string) => Outcome {
+  if (outcome.kind !== "needs-human") return handedBackForWrite;
+  return (reason) => ({ kind: "needs-human", reason, ...(outcome.escalation === undefined ? {} : { escalation: outcome.escalation }) });
+}
+
 /** Why the board does not complete a ticket on its worker's `done`, or null when it may (A11-91): not a planning run, not a review round of a plan step with steps after it (A11-173), and no open sub-issues. A review round's `done` is judged by its pull requests ({@link settleReviewDone}). */
 function doneRefusal(ctx: PoolContext, entry: Entry): string | null {
   if (isPlanning(ctx, entry)) return `the worker wrote done in a planning run, which completes no ticket`;
@@ -480,6 +480,116 @@ const settleFailed = (entry: Entry) => (err: unknown): void => log(`${entry.batc
  * tickets held when the brief was written and whether the retry for a folder claim was made (A11-212), and the description the planner read, which the plan is held to follow the Decisions of (A11-250).
  */
 type PlanChecks = Readonly<{ given?: readonly string[]; retried?: readonly string[]; claims?: readonly HeldClaim[]; claimsProblem?: string; claimsRetried?: boolean; description?: string; screen?: Pick<Ticket, "description" | "labels">; closed?: readonly KeptClosedWork[] }>;
+
+/** A refused plan: the board's words, and `planner` when its planner can fix it, with the plan's moves when the refusal is of its `## After-merge checks` section (A11-288). */
+type Refused = Readonly<{ refusal: string; planner?: Readonly<{ moves?: readonly Move[] }> }>;
+
+/** The refusal of a plan that does not follow the ticket's Decisions, `defect` saying how. PURE. */
+const decisionsRefusal = (defect: string): string => `the plan does not follow the ticket's Decisions: ${defect}`;
+
+/** A refusal the planner can fix, which goes back to it (A11-484). PURE. */
+const fixableByPlanner = (refusal: string): Refused => ({ refusal, planner: {} });
+
+/** A refusal of ticket `entry`'s plan as the send-back carries it, or null when its planner cannot fix it. PURE. */
+const sentBackRefusal = (entry: Entry, { refusal, planner }: Refused): FormatRefusal | null => (planner === undefined ? null : formatRefusalOf(entry, refusal, planner.moves));
+
+/** What a plan moves to After merge: ticket `key`, the moves its plan names, and the text the planner read (`briefed`), when the run recorded one. */
+type Moving = Readonly<{ key: string; moves: readonly Move[]; briefed: TicketRead | undefined }>;
+
+/**
+ * The run's copy of ticket `key` moved on to `stamped`, the text its plan was stamped with, when that is the board's own rewrite and not the text the run was briefed with (`briefed`). What the run was briefed
+ * against stays the planner's read: a batch's attach tried again checks each plan against the text its planner read, and the board's own Decisions entry must not make it ask for a `## Ticket decisions` section. PURE.
+ */
+const movedOn = (queue: Queue, { key, briefed }: Pick<Moving, "key" | "briefed">, stamped: TicketRead | undefined): Queue =>
+  (stamped === undefined || stamped === briefed ? queue : recordAnswer(queue, key, stamped));
+
+/** What the plan of the ticket `key`, written by the run whose files are in `runDir`, is checked against; `given` are the pull requests its entry was briefed with. */
+const checksFor = (runDir: string, key: string, given: readonly string[] | undefined, read: TicketRead | undefined, ticket: Ticket, closed: readonly KeptClosedWork[]): PlanChecks =>
+  ({ closed, ...(given === undefined ? {} : { given }), retried: retriedFor(runDir, key), ...claimsFor(runDir), claimsRetried: existsSync(join(runDir, CLAIMS_RETRIED_FILE)), ...(read === undefined ? {} : { description: read.description }),
+    screen: { description: read?.description ?? ticket.description, labels: ticket.labels } });
+
+/**
+ * The paths other tickets held when the run's brief was written (A11-212), from the list beside its outcome file in `runDir`. None when the file is missing: a run briefed before it, or one that was not a planning
+ * run, is not checked. A file that is there but cannot be read, or is not a list, is a problem the plan is refused for, since the board wrote it and the folder claims cannot be checked without it.
+ */
+function claimsFor(runDir: string): Pick<PlanChecks, "claims" | "claimsProblem"> {
+  const path = join(runDir, CLAIMS_GIVEN_FILE);
+  if (!existsSync(path)) return {};
+  try {
+    const claims = parseClaimsGiven(readFileSync(path, "utf8"));
+    return claims === null ? { claimsProblem: `the list of paths other tickets held (${path}) is not a list, so the plan's folder claims cannot be checked` } : { claims };
+  } catch (err) {
+    return { claimsProblem: `the list of paths other tickets held (${path}) cannot be read (${messageOf(err)}), so the plan's folder claims cannot be checked` };
+  }
+}
+
+/**
+ * The addresses the stop hook's one automatic retry named for the ticket `key` (A11-207), from the mark it left beside the run's outcome file in `runDir`. None when it made no retry, or the mark cannot be read:
+ * the refusal is then the plain one.
+ */
+function retriedFor(runDir: string, key: string): readonly string[] {
+  const path = join(runDir, FINDINGS_RETRIED_FILE);
+  try {
+    return existsSync(path) ? retriedUrls(readFileSync(path, "utf8"))[key] ?? [] : [];
+  } catch {
+    return [];
+  }
+}
+
+/** The entry of the ticket `key`, as the queue has it now: the planning run's own, which holds the text it was briefed with. */
+const entryOf = (ctx: PoolContext, key: string): Entry | undefined => ctx.store.get().entries.find((e) => e.ticket.key === key);
+
+/** Whether the plan attach of the run `name` is waiting out the backoff after a failure worth trying again (A11-216): no call to the tracker is made before the time it names. */
+const waitingToRetry = (ctx: PoolContext, name: string): boolean => (ctx.attachRetries.get(name)?.nextAt ?? 0) > ctx.now();
+
+/** A plan attach that failed: the error it threw, how the failure is worded for a person, and where the run's files are. */
+type AttachFailure = Readonly<{ err: unknown; failed: string; files: string }>;
+
+/**
+ * Attach a planning run's files to its ticket, close its workspace, and queue the ticket again to be worked. A plan that cannot be attached ends
+ * the run for a person, with its files kept in the ticket's `plan` folder, unless the failure was the network's or the tracker's own (a 5xx): then the board tries again later ({@link attachFailed}).
+ */
+async function attachPlan(ctx: PoolContext, entry: Entry): Promise<void> {
+  const { attaching, settings, source } = ctx;
+  const key = entry.ticket.key;
+  const { name } = runPlace(ctx, entry);
+  if (attaching.has(name) || waitingToRetry(ctx, name)) return;
+  attaching.add(name);
+  const planDir = join(ticketDir(settings, key), PLAN_DIR);
+  try {
+    // Not through `attachFiles`: its extra step would queue the ticket again only after this pass has filled its slots.
+    const found = planFiles(planDir, checksFor(runPlace(ctx, entry).dir, key, entry.findingsGiven, entry.briefedAgainst, entry.ticket, closedWorkOf(ticketDir(settings, key))));
+    // `await`, not a bare return: the run stays in `attaching` until the send-back's herdr prompt is answered, so no pass settles the same `planned` meanwhile (A11-433).
+    if ("refusal" in found) return await settleRefusedPlan(ctx, entry, found);
+    if (source.attachPlan === undefined) return end(ctx, entry, { kind: "needs-human", reason: `${NO_PLANS}: attach the files in ${planDir} by hand` });
+    // Stopped, or stopped and started again, while its plan was attached: the person's last word stands, and a newer run is not touched.
+    // The planning run is a run of its own: its record is written as it ends, and the ticket is queued again without it, to be worked by a fresh worker.
+    await attachTaken(ctx, entry, found, { current: () => sameRun(ctx, entry), ends: () => roundEndsAt(ctx, entry, [entry], () => "planned") });
+  } catch (err) {
+    attachFailed(ctx, entry, { err, failed: ATTACH_FAILED, files: `its files are in ${planDir}` });
+  } finally {
+    attaching.delete(name);
+  }
+}
+
+/**
+ * A plan attach of the run `entry` is in threw `err`. A refusal (a 4xx, a validation error, anything {@link isTransient} does not call a network or server failure) ends the run for a person at once, naming it.
+ * A network or 5xx failure is tried again by the board, from the files still on disk and without waking the planner: the wait before the next try (A11-216) and the retry number are put on the
+ * card of every ticket in the run, and the run stays running. The {@link ATTACH_TRIES}th failure ends the run for a person. A run stopped meanwhile is left as it is.
+ */
+function attachFailed(ctx: PoolContext, entry: Entry, { err, failed, files }: AttachFailure): void {
+  if (!sameRun(ctx, entry)) return;
+  const { attachRetries, now } = ctx;
+  const { name } = runPlace(ctx, entry);
+  const failures = (attachRetries.get(name)?.failures ?? 0) + 1;
+  if (!isTransient(err)) return end(ctx, entry, { kind: "needs-human", reason: `${failed} (${messageOf(err)}): ${files}` });
+  if (failures >= ATTACH_TRIES) return end(ctx, entry, { kind: "needs-human", reason: `${failed} after ${ATTACH_TRIES} tries (${messageOf(err)}): ${files}` });
+  const wait = ATTACH_WAITS_MS[failures - 1];
+  const at = now();
+  attachRetries.set(name, { failures, nextAt: at + wait });
+  updateEach(ctx, runMembers(ctx, entry), (queue, member) => noteWorking(queue, member, `attaching the plan (retry ${failures})`, at, at));
+  log(`${entry.batch ?? entry.ticket.key}'s plan could not be attached (${messageOf(err)}): trying again in ${wait / MS_PER_SECOND} seconds, retry ${failures} of ${ATTACH_TRIES - 1}`);
+}
 
 /**
  * The files a planning run left in `planDir` to attach, and the Before-merge lines the plan moves to After merge (A11-275), or why they cannot be. Only plain markdown files are taken: a planning run is
@@ -523,20 +633,44 @@ function planFiles(planDir: string, { given = [], retried = [], claims = [], cla
   return { files: names.map((name) => join(planDir, name)), moves: moved.moves };
 }
 
-/** A refused plan: the board's words, and `planner` when its planner can fix it, with the plan's moves when the refusal is of its `## After-merge checks` section (A11-288). */
-type Refused = Readonly<{ refusal: string; planner?: Readonly<{ moves?: readonly Move[] }> }>;
+/** What {@link attachTaken} asks of its caller: whether the run is still the one whose plan is attached, and the record of the round that ends with it. */
+type Taking = Readonly<{ current: () => boolean; ends: () => Map<string, RoundEnd> }>;
 
-/** The refusal of a plan that does not follow the ticket's Decisions, `defect` saying how. PURE. */
-const decisionsRefusal = (defect: string): string => `the plan does not follow the ticket's Decisions: ${defect}`;
+/**
+ * Attach the plan `found` the board takes for the single-ticket planning run `entry`, close its workspace, and queue the ticket again to be worked: the Before-merge lines it moves are written into the ticket first, and the
+ * tickets its work waits on are the tracker's blockers before the ticket is queued again, so no run of it starts before they are there to be read (A11-272). Nothing more is done once `current` says the run is no longer
+ * the one whose plan this is. A plan that moves nothing awaits nothing before its attach, so the slot it frees is filled in this same pass.
+ */
+async function attachTaken(ctx: PoolContext, entry: Entry, found: Readonly<{ files: string[]; moves: Move[] }>, { current, ends: endsOf }: Taking): Promise<void> {
+  const { settings, source } = ctx;
+  const key = entry.ticket.key;
+  if (!current()) return;
+  const moving = { key, moves: found.moves, briefed: entry.briefedAgainst };
+  const stamped = found.moves.length === 0 ? moving.briefed : await writeMoves(ctx, moving);
+  const stamp = stampPlan(ctx, found.files, stamped);
+  const note = await source.attachPlan!(key, found.files, settings.planner?.state ?? null);
+  if (note !== null) log(note);
+  if (!current()) return;
+  const named = blockersOfPlan(found.files, key);
+  const blockers = named.length === 0 ? named : await writePlanBlockers(ctx, key, named);
+  if (!current()) return;
+  const ends = endsOf();
+  if (entry.workspace) closeWorkspaceLater(ctx, entry.workspace);
+  forgetRun(ctx, runPlace(ctx, entry).name);
+  update(ctx, (queue) => recordPlanBlockers(planDone(reportedUnread(recordedOf(moving, stamped, stamp)?.(queue) ?? queue, ends, key, ctx.now()), key, { now: ctx.now() }), key, blockers));
+  appendOutcomes(ctx, ends);
+  // The ticket is queued again after the pass that saw the outcome decided, so a pass is asked for: the run starts at once, not at the next interval (A11-364).
+  ctx.wake.run();
+}
 
-/** A refusal the planner can fix, which goes back to it (A11-484). PURE. */
-const fixableByPlanner = (refusal: string): Refused => ({ refusal, planner: {} });
-
-/** A refusal of ticket `entry`'s plan as the send-back carries it, or null when its planner cannot fix it. PURE. */
-const sentBackRefusal = (entry: Entry, { refusal, planner }: Refused): FormatRefusal | null => (planner === undefined ? null : formatRefusalOf(entry, refusal, planner.moves));
-
-/** What a plan moves to After merge: ticket `key`, the moves its plan names, and the text the planner read (`briefed`), when the run recorded one. */
-type Moving = Readonly<{ key: string; moves: readonly Move[]; briefed: TicketRead | undefined }>;
+/** What the queue records of an attached plan: its stamp, and the run's copy of the ticket moved on to the board's rewrite (`stamped`), or null when there is neither. PURE. */
+function recordedOf(moving: Moving, stamped: TicketRead | undefined, stamp: PlannedAgainst | null): ((queue: Queue) => Queue) | null {
+  if (stamp === null && stamped === moving.briefed) return null;
+  return (queue) => {
+    const moved = movedOn(queue, moving, stamped);
+    return stamp === null ? moved : recordStampedPlan(moved, moving.key, stamp);
+  };
+}
 
 /**
  * Write the Before-merge lines a plan moves to After merge into ticket `key` (A11-275), read fresh, before the plan is stamped and attached, so a worker is never briefed with a line no branch can meet. Returns the read the plan
@@ -569,49 +703,6 @@ async function writeMoves(ctx: PoolContext, { key, moves, briefed }: Moving): Pr
 }
 
 /**
- * The run's copy of ticket `key` moved on to `stamped`, the text its plan was stamped with, when that is the board's own rewrite and not the text the run was briefed with (`briefed`). What the run was briefed
- * against stays the planner's read: a batch's attach tried again checks each plan against the text its planner read, and the board's own Decisions entry must not make it ask for a `## Ticket decisions` section. PURE.
- */
-const movedOn = (queue: Queue, { key, briefed }: Pick<Moving, "key" | "briefed">, stamped: TicketRead | undefined): Queue =>
-  (stamped === undefined || stamped === briefed ? queue : recordAnswer(queue, key, stamped));
-
-/**
- * The addresses the stop hook's one automatic retry named for the ticket `key` (A11-207), from the mark it left beside the run's outcome file in `runDir`. None when it made no retry, or the mark cannot be read:
- * the refusal is then the plain one.
- */
-function retriedFor(runDir: string, key: string): readonly string[] {
-  const path = join(runDir, FINDINGS_RETRIED_FILE);
-  try {
-    return existsSync(path) ? retriedUrls(readFileSync(path, "utf8"))[key] ?? [] : [];
-  } catch {
-    return [];
-  }
-}
-
-/**
- * The paths other tickets held when the run's brief was written (A11-212), from the list beside its outcome file in `runDir`. None when the file is missing: a run briefed before it, or one that was not a planning
- * run, is not checked. A file that is there but cannot be read, or is not a list, is a problem the plan is refused for, since the board wrote it and the folder claims cannot be checked without it.
- */
-function claimsFor(runDir: string): Pick<PlanChecks, "claims" | "claimsProblem"> {
-  const path = join(runDir, CLAIMS_GIVEN_FILE);
-  if (!existsSync(path)) return {};
-  try {
-    const claims = parseClaimsGiven(readFileSync(path, "utf8"));
-    return claims === null ? { claimsProblem: `the list of paths other tickets held (${path}) is not a list, so the plan's folder claims cannot be checked` } : { claims };
-  } catch (err) {
-    return { claimsProblem: `the list of paths other tickets held (${path}) cannot be read (${messageOf(err)}), so the plan's folder claims cannot be checked` };
-  }
-}
-
-/** What the plan of the ticket `key`, written by the run whose files are in `runDir`, is checked against; `given` are the pull requests its entry was briefed with. */
-const checksFor = (runDir: string, key: string, given: readonly string[] | undefined, read: TicketRead | undefined, ticket: Ticket, closed: readonly KeptClosedWork[]): PlanChecks =>
-  ({ closed, ...(given === undefined ? {} : { given }), retried: retriedFor(runDir, key), ...claimsFor(runDir), claimsRetried: existsSync(join(runDir, CLAIMS_RETRIED_FILE)), ...(read === undefined ? {} : { description: read.description }),
-    screen: { description: read?.description ?? ticket.description, labels: ticket.labels } });
-
-/** The entry of the ticket `key`, as the queue has it now: the planning run's own, which holds the text it was briefed with. */
-const entryOf = (ctx: PoolContext, key: string): Entry | undefined => ctx.store.get().entries.find((e) => e.ticket.key === key);
-
-/**
  * Stamp the plan a planning run wrote with the text of the ticket it was briefed with (A11-167, ADR 0005): the file that matches the host file's `tickets.plan` gets a `## Planned against` section before its
  * `## Paths`. The board writes it, so the hash is the planning run's own read and not an agent's copy. Returns the stamp, for the run to keep. A run with no recorded read (one started before this) or a
  * machine with no plan pattern stamps nothing, and such a plan is never read as stale.
@@ -628,110 +719,6 @@ function stampPlan(ctx: PoolContext, files: readonly string[], read: TicketRead 
   if (Buffer.byteLength(text) > PLAN_FILE_BYTES) return null;
   writeFileSync(plan, text);
   return { ...stamp, named: urlsNamedIn(text) };
-}
-
-/** Whether the plan attach of the run `name` is waiting out the backoff after a failure worth trying again (A11-216): no call to the tracker is made before the time it names. */
-const waitingToRetry = (ctx: PoolContext, name: string): boolean => (ctx.attachRetries.get(name)?.nextAt ?? 0) > ctx.now();
-
-/** A plan attach that failed: the error it threw, how the failure is worded for a person, and where the run's files are. */
-type AttachFailure = Readonly<{ err: unknown; failed: string; files: string }>;
-
-/**
- * A plan attach of the run `entry` is in threw `err`. A refusal (a 4xx, a validation error, anything {@link isTransient} does not call a network or server failure) ends the run for a person at once, naming it.
- * A network or 5xx failure is tried again by the board, from the files still on disk and without waking the planner: the wait before the next try (A11-216) and the retry number are put on the
- * card of every ticket in the run, and the run stays running. The {@link ATTACH_TRIES}th failure ends the run for a person. A run stopped meanwhile is left as it is.
- */
-function attachFailed(ctx: PoolContext, entry: Entry, { err, failed, files }: AttachFailure): void {
-  if (!sameRun(ctx, entry)) return;
-  const { attachRetries, now } = ctx;
-  const { name } = runPlace(ctx, entry);
-  const failures = (attachRetries.get(name)?.failures ?? 0) + 1;
-  if (!isTransient(err)) return end(ctx, entry, { kind: "needs-human", reason: `${failed} (${messageOf(err)}): ${files}` });
-  if (failures >= ATTACH_TRIES) return end(ctx, entry, { kind: "needs-human", reason: `${failed} after ${ATTACH_TRIES} tries (${messageOf(err)}): ${files}` });
-  const wait = ATTACH_WAITS_MS[failures - 1];
-  const at = now();
-  attachRetries.set(name, { failures, nextAt: at + wait });
-  updateEach(ctx, runMembers(ctx, entry), (queue, member) => noteWorking(queue, member, `attaching the plan (retry ${failures})`, at, at));
-  log(`${entry.batch ?? entry.ticket.key}'s plan could not be attached (${messageOf(err)}): trying again in ${wait / MS_PER_SECOND} seconds, retry ${failures} of ${ATTACH_TRIES - 1}`);
-}
-
-/**
- * Write the lines the plan moves into its ticket ({@link writeMoves}), stamp the plan with the text the ticket then holds, and attach `files` to the ticket, on a tracker that takes plans. Returns what the queue records of it: the
- * stamp, and the run's copy of the ticket moved on to the board's rewrite, or null when there is neither. Throws what the tracker throws, for the caller to retry or hand back.
- */
-async function attachMoved(ctx: PoolContext, files: readonly string[], moving: Moving): Promise<((queue: Queue) => Queue) | null> {
-  const { settings, source } = ctx;
-  const stamped = await writeMoves(ctx, moving);
-  const stamp = stampPlan(ctx, files, stamped);
-  const note = await source.attachPlan!(moving.key, files, settings.planner?.state ?? null);
-  if (note !== null) log(note);
-  return recordedOf(moving, stamped, stamp);
-}
-
-/** What the queue records of an attached plan: its stamp, and the run's copy of the ticket moved on to the board's rewrite (`stamped`), or null when there is neither. PURE. */
-function recordedOf(moving: Moving, stamped: TicketRead | undefined, stamp: PlannedAgainst | null): ((queue: Queue) => Queue) | null {
-  if (stamp === null && stamped === moving.briefed) return null;
-  return (queue) => {
-    const moved = movedOn(queue, moving, stamped);
-    return stamp === null ? moved : recordStampedPlan(moved, moving.key, stamp);
-  };
-}
-
-/**
- * Attach a planning run's files to its ticket, close its workspace, and queue the ticket again to be worked. A plan that cannot be attached ends
- * the run for a person, with its files kept in the ticket's `plan` folder, unless the failure was the network's or the tracker's own (a 5xx): then the board tries again later ({@link attachFailed}).
- */
-async function attachPlan(ctx: PoolContext, entry: Entry): Promise<void> {
-  const { attaching, settings, source } = ctx;
-  const key = entry.ticket.key;
-  const { name } = runPlace(ctx, entry);
-  if (attaching.has(name) || waitingToRetry(ctx, name)) return;
-  attaching.add(name);
-  const planDir = join(ticketDir(settings, key), PLAN_DIR);
-  try {
-    // Not through `attachFiles`: its extra step would queue the ticket again only after this pass has filled its slots.
-    const found = planFiles(planDir, checksFor(runPlace(ctx, entry).dir, key, entry.findingsGiven, entry.briefedAgainst, entry.ticket, closedWorkOf(ticketDir(settings, key))));
-    // `await`, not a bare return: the run stays in `attaching` until the send-back's herdr prompt is answered, so no pass settles the same `planned` meanwhile (A11-433).
-    if ("refusal" in found) return await settleRefusedPlan(ctx, entry, found);
-    if (source.attachPlan === undefined) return end(ctx, entry, { kind: "needs-human", reason: `${NO_PLANS}: attach the files in ${planDir} by hand` });
-    // Stopped, or stopped and started again, while its plan was attached: the person's last word stands, and a newer run is not touched.
-    // The planning run is a run of its own: its record is written as it ends, and the ticket is queued again without it, to be worked by a fresh worker.
-    await attachTaken(ctx, entry, found, { current: () => sameRun(ctx, entry), ends: () => roundEndsAt(ctx, entry, [entry], () => "planned") });
-  } catch (err) {
-    attachFailed(ctx, entry, { err, failed: ATTACH_FAILED, files: `its files are in ${planDir}` });
-  } finally {
-    attaching.delete(name);
-  }
-}
-
-/** What {@link attachTaken} asks of its caller: whether the run is still the one whose plan is attached, and the record of the round that ends with it. */
-type Taking = Readonly<{ current: () => boolean; ends: () => Map<string, RoundEnd> }>;
-
-/**
- * Attach the plan `found` the board takes for the single-ticket planning run `entry`, close its workspace, and queue the ticket again to be worked: the Before-merge lines it moves are written into the ticket first, and the
- * tickets its work waits on are the tracker's blockers before the ticket is queued again, so no run of it starts before they are there to be read (A11-272). Nothing more is done once `current` says the run is no longer
- * the one whose plan this is. A plan that moves nothing awaits nothing before its attach, so the slot it frees is filled in this same pass.
- */
-async function attachTaken(ctx: PoolContext, entry: Entry, found: Readonly<{ files: string[]; moves: Move[] }>, { current, ends: endsOf }: Taking): Promise<void> {
-  const { settings, source } = ctx;
-  const key = entry.ticket.key;
-  if (!current()) return;
-  const moving = { key, moves: found.moves, briefed: entry.briefedAgainst };
-  const stamped = found.moves.length === 0 ? moving.briefed : await writeMoves(ctx, moving);
-  const stamp = stampPlan(ctx, found.files, stamped);
-  const note = await source.attachPlan!(key, found.files, settings.planner?.state ?? null);
-  if (note !== null) log(note);
-  if (!current()) return;
-  const named = blockersOfPlan(found.files, key);
-  const blockers = named.length === 0 ? named : await writePlanBlockers(ctx, key, named);
-  if (!current()) return;
-  const ends = endsOf();
-  if (entry.workspace) closeWorkspaceLater(ctx, entry.workspace);
-  forgetRun(ctx, runPlace(ctx, entry).name);
-  update(ctx, (queue) => recordPlanBlockers(planDone(reportedUnread(recordedOf(moving, stamped, stamp)?.(queue) ?? queue, ends, key, ctx.now()), key, { now: ctx.now() }), key, blockers));
-  appendOutcomes(ctx, ends);
-  // The ticket is queued again after the pass that saw the outcome decided, so a pass is asked for: the run starts at once, not at the next interval (A11-364).
-  ctx.wake.run();
 }
 
 /**
@@ -776,12 +763,6 @@ const releaseOf = (ctx: PoolContext): string => {
 /** The plan folder of ticket `key`. */
 const planDirOf = (ctx: PoolContext, key: string): string => join(ticketDir(ctx.settings, key), PLAN_DIR);
 
-/** Whether the outcome file in `dir` says `planned`: the planner's own last word, which the board then ended the run over. */
-function wrotePlanned(dir: string): boolean {
-  const path = join(dir, OUTCOME_FILE);
-  return existsSync(path) && parseOutcome(readFileSync(path, "utf8")).kind === "planned";
-}
-
 /** How a single-ticket planning run ends when the tracker refused or failed the attach of its plan ({@link attachFailed}). */
 const ATTACH_FAILED = "the plan could not be attached";
 /** How a planning run ends on a tracker that takes no plans. */
@@ -806,6 +787,12 @@ function isParkedRefusal(ctx: PoolContext, entry: Entry, release: string): boole
   const { name, dir } = runPlace(ctx, entry);
   const planDir = planDirOf(ctx, entry.ticket.key);
   return !ctx.attaching.has(name) && wrotePlanned(dir) && existsSync(planDir) && readdirSync(planDir).length > 0;
+}
+
+/** Whether the outcome file in `dir` says `planned`: the planner's own last word, which the board then ended the run over. */
+function wrotePlanned(dir: string): boolean {
+  const path = join(dir, OUTCOME_FILE);
+  return existsSync(path) && parseOutcome(readFileSync(path, "utf8")).kind === "planned";
 }
 
 /** Whether the card `entry` is still the one parked: nobody retried, dismissed or answered it meanwhile. */
@@ -838,18 +825,6 @@ async function attachParked(ctx: PoolContext, entry: Entry, found: Readonly<{ fi
   }
 }
 
-/** The files of ticket `key`'s plan folder, copied into its `previous-plan` folder (emptied first), where the fresh planner reads them: its own plan folder is emptied as it starts. Returns the copies. */
-function copyRefusedPlan(ctx: PoolContext, key: string): string[] {
-  const from = planDirOf(ctx, key);
-  const to = join(ticketDir(ctx.settings, key), PREVIOUS_PLAN_DIR);
-  rmSync(to, { recursive: true, force: true });
-  mkdirSync(to, { recursive: true });
-  return readdirSync(from).sort().map((name) => {
-    copyFileSync(join(from, name), join(to, name));
-    return join(to, name);
-  });
-}
-
 /**
  * Queue a fresh planning run of the parked card `entry`'s ticket, whose plan the board refuses for a reason the planner can fix (A11-487): its plan files are copied for the planner, who is briefed with `refusal`, and a
  * workspace the card still holds is closed, since its planner finished long ago and a fresh one reads the same plan and the same words. The fresh run carries `release`, so a card it parks on again in this release stays as
@@ -863,6 +838,18 @@ function replanRefused(ctx: PoolContext, entry: Entry, refusal: string, release:
   update(ctx, (queue) => replace(retry(unpark(queue, key), key, ctx.now(), "replan"), key, (each) => ({ ...each, previousPlan: copies, planRefused: refusal, resettledOn: release })));
   log(`${key}'s parked plan is refused for a reason its planner can fix (${refusal}), so a fresh planning run is queued with the refusal in its brief`);
   ctx.wake.run();
+}
+
+/** The files of ticket `key`'s plan folder, copied into its `previous-plan` folder (emptied first), where the fresh planner reads them: its own plan folder is emptied as it starts. Returns the copies. */
+function copyRefusedPlan(ctx: PoolContext, key: string): string[] {
+  const from = planDirOf(ctx, key);
+  const to = join(ticketDir(ctx.settings, key), PREVIOUS_PLAN_DIR);
+  rmSync(to, { recursive: true, force: true });
+  mkdirSync(to, { recursive: true });
+  return readdirSync(from).sort().map((name) => {
+    copyFileSync(join(from, name), join(to, name));
+    return join(to, name);
+  });
 }
 
 /**
@@ -883,6 +870,19 @@ async function attachFiles(ctx: PoolContext, key: string, dir: string): Promise<
     if (isTransient(err)) throw err;
     return { kind: "needs-human", reason: `the plan could not be attached (${messageOf(err)}): its files are in ${dir}` };
   }
+}
+
+/**
+ * Write the lines the plan moves into its ticket ({@link writeMoves}), stamp the plan with the text the ticket then holds, and attach `files` to the ticket, on a tracker that takes plans. Returns what the queue records of it: the
+ * stamp, and the run's copy of the ticket moved on to the board's rewrite, or null when there is neither. Throws what the tracker throws, for the caller to retry or hand back.
+ */
+async function attachMoved(ctx: PoolContext, files: readonly string[], moving: Moving): Promise<((queue: Queue) => Queue) | null> {
+  const { settings, source } = ctx;
+  const stamped = await writeMoves(ctx, moving);
+  const stamp = stampPlan(ctx, files, stamped);
+  const note = await source.attachPlan!(moving.key, files, settings.planner?.state ?? null);
+  if (note !== null) log(note);
+  return recordedOf(moving, stamped, stamp);
 }
 
 /**
@@ -1112,44 +1112,10 @@ function appendOutcomes(ctx: PoolContext, ends: ReadonlyMap<string, RoundEnd>): 
 }
 
 /**
- * The files each open pull request changes, by URL, from the reads of them: a list GitHub cut short ends with an empty name, so only the files listed
- * hold (`footprintOf`). The watch and the end of a run both record it this way, so a run holds the same files either way (A11-125).
- */
-export function pullFilesOf(open: readonly { url: string; read: PullFeedback }[]): Readonly<Record<string, readonly string[]>> {
-  return Object.fromEntries(open.map(({ url, read }) => [url, read.filesComplete ? read.files : [...read.files, ""]]));
-}
-
-/**
  * Whether a head the reviewer's approval was carried to (A11-482, `reviewerMemory.carried`) reads as approved: it has no verdict of its own, and GitHub's review decision still counts the approval (approved, or none required). A decision that
  * asks for a review again (a ruleset that dismisses stale approvals) or for changes is GitHub's, and the head is not approved whatever the board recorded. PURE.
  */
 const keepsCarriedApproval = (read: PullFeedback): boolean => read.verdictAtHead === null && (read.reviewDecision === "approved" || read.reviewDecision === null);
-
-/**
- * The head of each open pull request that has one, with whether a reviewer approved it there, by URL, from the reads of them (A11-153), and what the read said of its readiness to merge at that head
- * (A11-179: its review, its red required checks and its required checks still running, each left out when the code host did not say), and the branch it conflicts with while it conflicts (A11-293). One that GitHub gave no head for is left out: nothing can be
- * compared with it. A head `carried` names, whose approval the board carried from an equal patch (A11-482), reads approved while GitHub's decision still counts it.
- */
-export function pullHeadsOf(open: readonly { url: string; read: PullFeedback }[], carried: (url: string, head: string) => boolean = () => false): Readonly<Record<string, PullHead>> {
-  return Object.fromEntries(open.flatMap(({ url, read }) => {
-    if (read.head === null) return [];
-    const carries = carried(url, read.head) && keepsCarriedApproval(read);
-    const review = carries ? "approved" : reviewAtHead(read);
-    const comment = read.commentReviewAtHead;
-    return [[url, { head: read.head, approved: read.approvedAtHead || carries, ...(review === undefined ? {} : { review }), ...(comment == null ? {} : { commentReview: { author: comment.author, at: comment.at } }), red: read.failing,
-      ...(read.pendingRequired === undefined ? {} : { pending: read.pendingRequired }), mergeable: read.mergeable, ...(read.state === "open" && read.conflicting ? { conflict: { base: read.base } } : {}) }]];
-  }));
-}
-
-/** The open pull requests that read `changes-requested` at their head, by URL with that head, from the reads of them (A11-258): what a `needs-human` run ended on, for {@link pullHeadsOf}'s `review`. */
-export function blockedPullsOf(open: readonly { url: string; read: PullFeedback }[]): Readonly<Record<string, string>> {
-  return Object.fromEntries(Object.entries(pullHeadsOf(open)).filter(([, { review }]) => review === "changes-requested").map(([url, { head }]) => [url, head]));
-}
-
-/** The commit each open pull request is at, by URL, from the reads of them (A11-153): {@link pullHeadsOf} without the approval. */
-export function headCommitsOf(open: readonly { url: string; read: PullFeedback }[]): Readonly<Record<string, string>> {
-  return Object.fromEntries(Object.entries(pullHeadsOf(open)).map(([url, { head }]) => [url, head]));
-}
 
 /**
  * A run that ends with a pull request open is footprinted at once (A11-125): the files of its open pull requests are read as the watch reads them and
@@ -1184,6 +1150,54 @@ async function recordPullsAtEnd(ctx: PoolContext, entry: Entry, outcome: Outcome
   update(ctx, (queue) => recordOutcomeBlocks(recordOutcomeHeads(isDraftOrReady ? recordPullFiles(queue, key, pullFilesOf(open)) : queue, key, headCommitsOf(open)), key, blocked));
 }
 
+/** The commit each open pull request is at, by URL, from the reads of them (A11-153): {@link pullHeadsOf} without the approval. */
+export function headCommitsOf(open: readonly { url: string; read: PullFeedback }[]): Readonly<Record<string, string>> {
+  return Object.fromEntries(Object.entries(pullHeadsOf(open)).map(([url, { head }]) => [url, head]));
+}
+
+/**
+ * The head of each open pull request that has one, with whether a reviewer approved it there, by URL, from the reads of them (A11-153), and what the read said of its readiness to merge at that head
+ * (A11-179: its review, its red required checks and its required checks still running, each left out when the code host did not say), and the branch it conflicts with while it conflicts (A11-293). One that GitHub gave no head for is left out: nothing can be
+ * compared with it. A head `carried` names, whose approval the board carried from an equal patch (A11-482), reads approved while GitHub's decision still counts it.
+ */
+export function pullHeadsOf(open: readonly { url: string; read: PullFeedback }[], carried: (url: string, head: string) => boolean = () => false): Readonly<Record<string, PullHead>> {
+  return Object.fromEntries(open.flatMap(({ url, read }) => {
+    if (read.head === null) return [];
+    const carries = carried(url, read.head) && keepsCarriedApproval(read);
+    const review = carries ? "approved" : reviewAtHead(read);
+    const comment = read.commentReviewAtHead;
+    return [[url, { head: read.head, approved: read.approvedAtHead || carries, ...(review === undefined ? {} : { review }), ...(comment == null ? {} : { commentReview: { author: comment.author, at: comment.at } }), red: read.failing,
+      ...(read.pendingRequired === undefined ? {} : { pending: read.pendingRequired }), mergeable: read.mergeable, ...(read.state === "open" && read.conflicting ? { conflict: { base: read.base } } : {}) }]];
+  }));
+}
+
+/** The open pull requests that read `changes-requested` at their head, by URL with that head, from the reads of them (A11-258): what a `needs-human` run ended on, for {@link pullHeadsOf}'s `review`. */
+export function blockedPullsOf(open: readonly { url: string; read: PullFeedback }[]): Readonly<Record<string, string>> {
+  return Object.fromEntries(Object.entries(pullHeadsOf(open)).filter(([, { review }]) => review === "changes-requested").map(([url, { head }]) => [url, head]));
+}
+
+/**
+ * The files each open pull request changes, by URL, from the reads of them: a list GitHub cut short ends with an empty name, so only the files listed
+ * hold (`footprintOf`). The watch and the end of a run both record it this way, so a run holds the same files either way (A11-125).
+ */
+export function pullFilesOf(open: readonly { url: string; read: PullFeedback }[]): Readonly<Record<string, readonly string[]>> {
+  return Object.fromEntries(open.map(({ url, read }) => [url, read.filesComplete ? read.files : [...read.files, ""]]));
+}
+
+/**
+ * Put back the tickets of finished runs that ended without a pull request and still hold the record of a move: a restore the tracker refused, or a
+ * run a restart crashed. A handed-back run keeps its ticket In Progress while a person may still answer its agent, so it is left alone here, and
+ * Dismiss or a later retry settles it.
+ */
+export async function restoreStranded(ctx: PoolContext): Promise<void> {
+  const { store } = ctx;
+  const stranded = store.get().entries.filter((e) => e.phase === "finished" && e.movedFrom !== undefined && !isParked(e) && !HANDED_BACK.has(e.outcome?.kind ?? "") && e.outcome?.kind !== "done");
+  for (const { ticket } of stranded) await restoreAndLog(ctx, ticket.key);
+}
+
+/** {@link restoreWorkingState}, with a refusal written to the board's log: a caller that nothing waits on, and the next pass tries again. */
+const restoreAndLog = (ctx: PoolContext, key: string): Promise<void> => restoreWorkingState(ctx, key).catch((err) => log(messageOf(err)));
+
 /**
  * Put a ticket the board moved back in the state it came from, for a run that ended without a pull request. Only while the ticket is still in
  * the state the board moved it to: a person who has moved it since is left to it. Either way the record goes, once the tracker has answered.
@@ -1207,20 +1221,6 @@ export async function restoreWorkingState(ctx: PoolContext, key: string): Promis
   }
   update(ctx, (queue) => clearMove(queue, key));
 }
-
-/**
- * Put back the tickets of finished runs that ended without a pull request and still hold the record of a move: a restore the tracker refused, or a
- * run a restart crashed. A handed-back run keeps its ticket In Progress while a person may still answer its agent, so it is left alone here, and
- * Dismiss or a later retry settles it.
- */
-export async function restoreStranded(ctx: PoolContext): Promise<void> {
-  const { store } = ctx;
-  const stranded = store.get().entries.filter((e) => e.phase === "finished" && e.movedFrom !== undefined && !isParked(e) && !HANDED_BACK.has(e.outcome?.kind ?? "") && e.outcome?.kind !== "done");
-  for (const { ticket } of stranded) await restoreAndLog(ctx, ticket.key);
-}
-
-/** {@link restoreWorkingState}, with a refusal written to the board's log: a caller that nothing waits on, and the next pass tries again. */
-const restoreAndLog = (ctx: PoolContext, key: string): Promise<void> => restoreWorkingState(ctx, key).catch((err) => log(messageOf(err)));
 
 /** Close a parked run's workspace. Its outcome and its worktrees stay. Throws with herdr's reason when herdr refuses, so the run stays parked. */
 export async function close(ctx: PoolContext, key: string): Promise<void> {

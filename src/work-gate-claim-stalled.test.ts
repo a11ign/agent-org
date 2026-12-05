@@ -89,64 +89,13 @@ interface World {
   broken?: number | null;
 }
 
-/** A fake host: a tiny `git` and a filesystem, both answering from one `World`. */
-function host(w: World = {}, ref = NOW) {
-  const dirty = w.dirty ?? [];
-  const ago = (minutes: number) => ref - minutes * MIN;
-  const calls: string[] = [];
-  const git = (dir: string, args: string[]) => {
-    const cmd = args.join(" ");
-    calls.push(`${dir}: ${cmd}`);
-    if (w.broken !== undefined && w.broken !== null) return { status: w.broken, out: "" };
-    if (args[0] === "rev-parse") {
-      const remote = String(args.at(-1)).startsWith("refs/remotes/");
-      return { status: (remote ? w.originRef === true : w.refExists !== false) ? 0 : 1, out: "" };
-    }
-    if (args[0] === "log") {
-      const minutes = args.at(-1)!.includes("origin/main..origin/") ? w.push : w.commit;
-      return { status: 0, out: minutes === null || minutes === undefined ? "" : `${Math.floor(ago(minutes) / 1000)}\n` };
-    }
-    if (args[0] === "status") return { status: 0, out: args.includes("-z") ? dirty.map((d) => ` M ${d.file}\0`).join("") : dirty.map((d) => ` M ${d.file}\n`).join("") };
-    if (args[0] === "rev-list") return { status: 0, out: `${w.unpushed ?? 0}\n` };
-    // #3453: a merged release in ANOTHER repository lists that clone's worktrees; this world's clone holds none of the holder's.
-    if (args[0] === "worktree") return { status: 0, out: "" };
-    throw new Error(`unexpected git ${cmd}`);
-  };
-  const mtimes = new Map(dirty.map((d) => [`${WT}/${d.file}`, ago(d.ago)]));
-  return { calls, io: { git, exists: (p: string) => p === WT && w.worktreeExists !== false, mtime: (p: string) => mtimes.get(p) ?? null,
-    cloneOf: (key: string) => ({ clone: `/home/agent/repos/${key}` }) } };
-}
-
 /** The wake ledger's line for the nudge `worker-7` was sent at `nudgedAt`, recorded as delivered at `deliveredAt` -- the REAL writer's format. */
 const nudgeDelivered = (nudgedAt: number, deliveredAt: number, session = "worker-7") =>
   ledgerLine(deliveredAt, nudgeKey(session, 2407, nudgedAt));
 
 type Agent = { label: string; status: string };
 
-/** A whole tick over one claimed row, with the nudge memory in a map that survives between calls. */
-function tickWith(world: World, comments: Comment[], { rows = [row(2407)], memory = {} as Record<string, unknown>, prs = [] as object[],
-  merged = null as object[] | null, restartAt = null as number | null, now = NOW, blockedBy = [] as number[], ledger = "",
-  // #3075: the OTHER tracked code repository's lists. Absent is a project with ONE code repository, which is every test above this line.
-  elsewhere = undefined as import("./claim-stall/stall-causes-and-claim-readings.ts").ElsewherePrs | undefined,
-  // `null` by default, same as `restartAt`: the gate is asked about the row's SESSION only when a test gives a listing,
-  // never against the real `herdr` on whatever host runs the suite (`agentsFor`'s own doc says why -- CI must not depend on it).
-  agents = null as Agent[] | null,
-  // #460: where the gate reads declarations from; `/state` does not exist, which reads as "nobody has declared" (the regime is ON).
-  stateDir = "/state" } = {}) {
-  const h = host(world, now);
-  const log: string[] = [];
-  const claimed = rows.map((r) => (r.number === 2407 && blockedBy.length > 0
-    ? { ...r, blockedBy: { nodes: blockedBy.map((n) => ({ number: n, state: "OPEN" })) } } : r));
-  const orders = claimStallTick({ rows: claimed, claimedComments: claimed.map((r) => ({ number: r.number, comments })), openPrs: prs,
-    mergedPrs: merged, ...(elsewhere === undefined ? {} : { elsewhere }), io: h.io, repo: REPO, now, restartAt, agents, stateDir, ledger: () => ledger,
-    log: (l: string) => log.push(l), read: () => JSON.parse(JSON.stringify(memory)), write: (_p: string, s: object) => {
-      for (const k of Object.keys(memory)) delete memory[k];
-      Object.assign(memory, s);
-    } });
-  return { orders: orders as Order[], log, memory, h };
-}
-
-// --- Done-when 1 & Acceptance 3: the cause exists, is classified, and has a profile ------------------------------------------------
+// --- Done-when 1 & Acceptance 3: the cause exists, is classified, and has a profile
 
 test("#2470 the cause is in CAUSES, is FINISH (not START), is an ACTION cause (not JUDGMENT), and has a profile", () => {
   assert.ok(CAUSES.includes("claim-stalled"));
@@ -172,7 +121,7 @@ test("#2470 the nudge key has ONE spelling, and the ledger's delivery of it is r
   assert.equal(nudgeDeliveredAt(`${ledgerLine(456, key, "worker-9")}`, key), 456, "a recorded recipient does not hide the key");
 });
 
-// --- the claim record, read ---------------------------------------------------------------------------------------------------
+// --- the claim record, read
 
 test("#2470 the claim record round-trips through the REAL writer, and a RELEASE record is not a claim", () => {
   const record = claimRecordOf([said(500), claim(300)]);
@@ -192,7 +141,7 @@ test("#2470 a row comment counts only from the claim's OWN account and only afte
   assert.equal(commentMove([claim(300), second], record, "worker-7"), null);
 });
 
-// --- agent-org#913: the holder's comment is a move whatever account the claim record was written under -------------------------------
+// --- agent-org#913: the holder's comment is a move whatever account the claim record was written under
 
 const SCHEDULER = "a11ign-scheduler[bot]";
 const WORKERS = "a11ign-workers[bot]";
@@ -244,7 +193,7 @@ test("#913 (3) through the REAL claimFactsFrom and claimReading: a nudge recorde
   assert.deepEqual([audited.kind, (audited as { why?: string }).why], ["release", "stalled"], "another seat's comment on the row answers nothing");
 });
 
-// --- Done-when 3 & Acceptance 1: the nudge fires on a claimed, unmoved row and NOT on one with a commit inside N ---------------------
+// --- Done-when 3 & Acceptance 1: the nudge fires on a claimed, unmoved row and NOT on one with a commit inside N
 
 test("#2470 a claimed row with nothing moved for N minutes yields ONE nudge, naming the row and the interval", () => {
   const { orders } = tickWith({ commit: null, push: null }, [claim(N_MIN + 30)]);
@@ -341,9 +290,9 @@ test("#2470 a REFUSED comments read evaluates NOTHING, because a row read withou
   assert.match(log.join(""), /comments on the claimed rows could not be read -- NO claim was evaluated/);
 });
 
-// --- Done-when 4 & Acceptance 2: the second reading ---------------------------------------------------------------------------------
+// --- Done-when 4 & Acceptance 2: the second reading
 
-// --- #3407: a claim that names no branch or worktree has its OWN record, so the stall check can read it -----------------------------
+// --- #3407: a claim that names no branch or worktree has its OWN record, so the stall check can read it
 
 /** A claim that names no git object (a host act, a hand-claim), exactly as `postClaimRecord` writes it -- the REAL writer. */
 const claimNothing = (minutesAgo: number, { session = "worker-7", author = "a11ign-ai-workers" } = {}): Comment => ({
@@ -355,6 +304,57 @@ function firstTickOf(claimComment: (minutesAgo: number) => Comment) {
   const memory: Record<string, unknown> = {};
   const comments = [claimComment(N_MIN * 3)];
   return { memory, comments, first: tickWith({ commit: null }, comments, { memory }) };
+}
+
+/** A whole tick over one claimed row, with the nudge memory in a map that survives between calls. */
+function tickWith(world: World, comments: Comment[], { rows = [row(2407)], memory = {} as Record<string, unknown>, prs = [] as object[],
+  merged = null as object[] | null, restartAt = null as number | null, now = NOW, blockedBy = [] as number[], ledger = "",
+  // #3075: the OTHER tracked code repository's lists. Absent is a project with ONE code repository, which is every test above this line.
+  elsewhere = undefined as import("./claim-stall/stall-causes-and-claim-readings.ts").ElsewherePrs | undefined,
+  // `null` by default, same as `restartAt`: the gate is asked about the row's SESSION only when a test gives a listing,
+  // never against the real `herdr` on whatever host runs the suite (`agentsFor`'s own doc says why -- CI must not depend on it).
+  agents = null as Agent[] | null,
+  // #460: where the gate reads declarations from; `/state` does not exist, which reads as "nobody has declared" (the regime is ON).
+  stateDir = "/state" } = {}) {
+  const h = host(world, now);
+  const log: string[] = [];
+  const claimed = rows.map((r) => (r.number === 2407 && blockedBy.length > 0
+    ? { ...r, blockedBy: { nodes: blockedBy.map((n) => ({ number: n, state: "OPEN" })) } } : r));
+  const orders = claimStallTick({ rows: claimed, claimedComments: claimed.map((r) => ({ number: r.number, comments })), openPrs: prs,
+    mergedPrs: merged, ...(elsewhere === undefined ? {} : { elsewhere }), io: h.io, repo: REPO, now, restartAt, agents, stateDir, ledger: () => ledger,
+    log: (l: string) => log.push(l), read: () => JSON.parse(JSON.stringify(memory)), write: (_p: string, s: object) => {
+      for (const k of Object.keys(memory)) delete memory[k];
+      Object.assign(memory, s);
+    } });
+  return { orders: orders as Order[], log, memory, h };
+}
+
+/** A fake host: a tiny `git` and a filesystem, both answering from one `World`. */
+function host(w: World = {}, ref = NOW) {
+  const dirty = w.dirty ?? [];
+  const ago = (minutes: number) => ref - minutes * MIN;
+  const calls: string[] = [];
+  const git = (dir: string, args: string[]) => {
+    const cmd = args.join(" ");
+    calls.push(`${dir}: ${cmd}`);
+    if (w.broken !== undefined && w.broken !== null) return { status: w.broken, out: "" };
+    if (args[0] === "rev-parse") {
+      const remote = String(args.at(-1)).startsWith("refs/remotes/");
+      return { status: (remote ? w.originRef === true : w.refExists !== false) ? 0 : 1, out: "" };
+    }
+    if (args[0] === "log") {
+      const minutes = args.at(-1)!.includes("origin/main..origin/") ? w.push : w.commit;
+      return { status: 0, out: minutes === null || minutes === undefined ? "" : `${Math.floor(ago(minutes) / 1000)}\n` };
+    }
+    if (args[0] === "status") return { status: 0, out: args.includes("-z") ? dirty.map((d) => ` M ${d.file}\0`).join("") : dirty.map((d) => ` M ${d.file}\n`).join("") };
+    if (args[0] === "rev-list") return { status: 0, out: `${w.unpushed ?? 0}\n` };
+    // #3453: a merged release in ANOTHER repository lists that clone's worktrees; this world's clone holds none of the holder's.
+    if (args[0] === "worktree") return { status: 0, out: "" };
+    throw new Error(`unexpected git ${cmd}`);
+  };
+  const mtimes = new Map(dirty.map((d) => [`${WT}/${d.file}`, ago(d.ago)]));
+  return { calls, io: { git, exists: (p: string) => p === WT && w.worktreeExists !== false, mtime: (p: string) => mtimes.get(p) ?? null,
+    cloneOf: (key: string) => ({ clone: `/home/agent/repos/${key}` }) } };
 }
 
 test("#3407 (1) a nothing-claim round-trips through the REAL writer as a CLAIM with a null branch and worktree; a release is still `null`", () => {
@@ -529,7 +529,7 @@ test("#2470 the nudge memory is dropped for a row that is no longer claimed, rel
   assert.equal(nextStallState({}, [{ facts: facts(1), reading: { kind: "moving", lastMoveAt: 1 } }], 9).constructor, Object);
 });
 
-// --- Done-when 11(f): the clock never starts before the restart --------------------------------------------------------------------
+// --- Done-when 11(f): the clock never starts before the restart
 
 test("#2470 (11f) the no-progress clock starts no earlier than the restart: a session the outage silenced is not nudged, and not released", () => {
   const old = [claim(N_MIN * 4)];
@@ -545,7 +545,7 @@ test("#2470 (11f) the no-progress clock starts no earlier than the restart: a se
   assert.equal(wellAfter.orders.some((o) => o.release), false);
 });
 
-// --- Done-when 8: a BLOCKED claim with no unpushed work is released; one with unpushed work is not ---------------------------------
+// --- Done-when 8: a BLOCKED claim with no unpushed work is released; one with unpushed work is not
 
 test("#2470 (8) a claim whose row has an OPEN blockedBy edge and whose holder holds nothing is released at once, naming the edge", () => {
   const blocked = tickWith({ commit: null, refExists: false, worktreeExists: false }, [claim(20)], { blockedBy: [2258] });
@@ -570,7 +570,7 @@ test("#2470 (8) a row whose edge has CLEARED is not a candidate, and a holder BU
   assert.equal(busy.orders.filter((o) => o.release?.row === 2407).length, 1, "the signal is the row, as everywhere in this row");
 });
 
-// --- Done-when 10: a merged pull request ends its instance and asks product-manager ---------------------------------------------------
+// --- Done-when 10: a merged pull request ends its instance and asks product-manager
 
 test("#2470 (10) a MERGED `Closes: none` pull request on the claimed branch releases the claim and asks product-manager", () => {
   const merged = [{ number: 2497, headRefName: BRANCH, mergedAt: iso(ago(30)) }];
@@ -590,7 +590,7 @@ test("#2470 (10) POSITIVE CONTROLS: a second open PR, unpushed work, a PR merged
   assert.equal(tickWith({}, [claim(600)], { merged }).orders.filter((o) => o.release).length, 1, "control: the same fixture, clean, IS released");
 });
 
-// --- Done-when 1 & 3 (#2747): the session's EXISTENCE, read from herdr's own listing, as a fact the gate needs ---------------------------
+// --- Done-when 1 & 3 (#2747): the session's EXISTENCE, read from herdr's own listing, as a fact the gate needs
 
 const CEO_ORCH = [{ label: "ceo", status: "idle" }, { label: "orchestrator", status: "idle" }];
 /** A COMPLETE listing (both standing panes) that does NOT carry `worker-7`: the #2747 fixture -- a closed workspace. */
@@ -648,7 +648,7 @@ test("#2747 the session REAPPEARING clears the memory: a complete listing that s
   assert.equal(back.memory[2407], undefined, "the goneSince memory is dropped: a stall (or a fresh disappearance) is a first reading again");
 });
 
-// --- (#2863) a holder LISTED but holding no agent reads as absent ---------------------------------------------------------------------
+// --- (#2863) a holder LISTED but holding no agent reads as absent
 
 /** A COMPLETE listing in which `worker-7`'s workspace survives its agent: herdr's `unknown` is "no agent detected". */
 const AGENTLESS_LISTING = [...CEO_ORCH, { label: "worker-7", status: "unknown" }];
@@ -691,7 +691,7 @@ test("#2863 a PARTIAL listing with the holder agentless still proves nothing: li
   assert.deepEqual(stale.orders, [], "and nothing confirmed either");
 });
 
-// --- (#3048) a GONE holder with an OPEN pull request: released, and HELD for `product-manager`, never returned to the pool --------------------
+// --- (#3048) a GONE holder with an OPEN pull request: released, and HELD for `product-manager`, never returned to the pool
 
 const OPEN_PR = { number: 9, headRefName: BRANCH };
 const goneFor = (minutes: number) => ({ 2407: { session: "worker-7", goneSince: ago(minutes) } });
@@ -743,7 +743,7 @@ test("#3048 the tick: the order carries the PR and the ANSWER, and the claim is 
   assert.equal(noPr.orders[0].release!.answer, undefined, "CONTROL: the same fixture with no PR is the pool release");
 });
 
-// --- the reading, directly ---------------------------------------------------------------------------------------------------------
+// --- the reading, directly
 
 test("#2470 claimReading is pure in its inputs: an UNDELIVERED `nudged` row keeps offering its key, a delivered one goes quiet", () => {
   const facts = { row: 1, session: "s", claimedAt: ago(1000), branch: BRANCH, worktree: WT, comment: null, commit: () => null, push: () => null,
@@ -769,7 +769,7 @@ test("#2470 decide() carries the orders, keeps them through a drain, and an OMIT
   assert.ok(drained.some((o: { cause: string }) => o.cause === "claim-stalled"), "a drain does not withhold work in flight");
 });
 
-// --- git-level facts ------------------------------------------------------------------------------------------------------------------
+// --- git-level facts
 
 test("#2470 workAtRisk: dirty and unpushed are each enough, `none` needs both zero, and unreadable is its own answer", () => {
   const at = (w: World) => workAtRisk(host(w).io, { worktree: WT, branch: BRANCH, repo: REPO });
@@ -799,7 +799,7 @@ test("#2470 claimFactsFrom reports a row it cannot evaluate rather than throwing
   assert.ok("skip" in claimFactsFrom({ ...input, comments: [] }, h.io));
 });
 
-// --- Done-when 7: a release KEEPS the work, and the next instance starts in it -----------------------------------------------------
+// --- Done-when 7: a release KEEPS the work, and the next instance starts in it
 //
 // THE THREE POSITIVE CONTROLS the row names, each beside the CONTROL that shows its fixture would have caught the defect: the same
 // release WITHOUT `keepWorktree` removes the clean tree and refuses over the dirty one, which is exactly what the row measured.
@@ -931,7 +931,7 @@ test("#2470 (7b) `--adopt` is refused without both --branch and --worktree, and 
 });
 
 // --- #2748: re-claiming a row under the SAME session name -- the ordinary claim command, not `--adopt=`,
-// hitting its own predecessor's stamped tree ------------------------------------------------------------
+// hitting its own predecessor's stamped tree
 
 test("#2748 `implicitAdoptSession` -- the ruling: fires ONLY for the claimant's own tree AND a CONFIRMED-gone predecessor", () => {
   const rule = (over: { exists?: boolean; owner?: string | null; gone?: boolean | null } = {}) => implicitAdoptSession({
@@ -1057,7 +1057,7 @@ test("#2748 `adoptFor` (CLI wiring): an explicit `--adopt=` always wins, and the
     "asked, but the tree does not exist on disk -- the real `existsSync` answers false, same as `implicitAdoptSession`'s own control");
 });
 
-// --- #2842: the SAME-NAME respawn over its predecessor's CLEAN tree needs no predecessor-gone record --------------------------------
+// --- #2842: the SAME-NAME respawn over its predecessor's CLEAN tree needs no predecessor-gone record
 // REAL git on a scratch origin + clone + worktree, because a clean-check that reads only one of the four ways is exactly what a fake
 // `run` cannot catch: each way below is broken alone, and each must be refused for ITS OWN named reason and no other.
 
@@ -1176,7 +1176,7 @@ test("#2470 (10) `decline --answer=<session>` releases to that session's `answer
   assert.equal(both.declined, false);
 });
 
-// --- Done-when 4, 5, 6, 8, 10: the release, PERFORMED -----------------------------------------------------------------------------------
+// --- Done-when 4, 5, 6, 8, 10: the release, PERFORMED
 
 type ReleaseRequest = Parameters<typeof performRelease>[0];
 type ReleaseDeps = Parameters<typeof performRelease>[1];
@@ -1388,7 +1388,7 @@ test("#2470 a release is RECOVERABLE at every step: a workspace that will not cl
   assert.equal(retry.cycles.length, 1);
 });
 
-// --- Done-when 7 (b): the respawn STARTS in the kept tree ----------------------------------------------------------------------------------
+// --- Done-when 7 (b): the respawn STARTS in the kept tree
 
 const KEPT = { worktree: WT, branch: BRANCH, from: "worker-7", at: NOW, why: "stalled", dirty: 3, unpushed: 2 };
 const SPAWN_ORDER = { session: "engineers", cause: "ready-row-unclaimed", causeKey: "engineers/ready-row-unclaimed/2407",
@@ -1460,7 +1460,7 @@ test("#2470 (7b) the prompt a respawn into a kept tree gets says the tree is NOT
   assert.equal(adopted.startsWith(fresh), true, "and it is an ADDITION to the ordinary prompt, not a replacement of it");
 });
 
-// --- Done-when 9: an INTERRUPTED pane is a stall the gate can see ---------------------------------------------------------------------------
+// --- Done-when 9: an INTERRUPTED pane is a stall the gate can see
 //
 // HOW A PANE'S LAST LINE IS OBTAINED, said first because the row asked for it before anything else: `herdr --session org agent read <name>
 // --source recent --lines 40` -- the agent's own recent terminal OUTPUT, addressed by label, one process per idle session, ~5 ms. NOT
@@ -1536,7 +1536,7 @@ test("#2470 (9) a RESUME is never behind a `/clear`, even to a standing seat; th
   assert.equal(sent.filter((a) => a.includes("prompt")).length, 1);
 });
 
-// --- #2745: a Claude Code thrash-guard stop reaches the gate as a DISTINCT signal, and is never answered with the same order ----------------
+// --- #2745: a Claude Code thrash-guard stop reaches the gate as a DISTINCT signal, and is never answered with the same order
 
 // THE MESSAGE WRAPS (it is long enough that a single-line needle, as `INTERRUPTED_TEXT` uses, would never match any one rendered line), so
 // the fixture is built the way Claude Code actually wraps it rather than as one line -- and `THRASH_TEXT` is only the opening clause.
@@ -1599,7 +1599,7 @@ test("#2745 (3,4) a thrashed pane is NEVER answered with the same order it just 
   });
 });
 
-// --- Done-when 11: a delivery a restart killed is UNDELIVERED, and is re-sent ------------------------------------------------------------------
+// --- Done-when 11: a delivery a restart killed is UNDELIVERED, and is re-sent
 
 test("#2470 (11a) the restart is READ through a seam: a UTC timestamp, and anything that is not one is `null`, never a time", () => {
   const read = (out: string) => readHerdrRestart(() => out);
@@ -1745,7 +1745,7 @@ test("#2470 the kept-worktree file is beside the wake ledger, with the org's oth
   assert.equal(existsSync("/nonexistent-2470"), false);
 });
 
-// --- the REAL git and filesystem: the fakes above answer any argv, which is how an invalid one shipped once ------------------------------------
+// --- the REAL git and filesystem: the fakes above answer any argv, which is how an invalid one shipped once
 
 test("#2470 the git argv is VALID for real git: `--no-optional-locks` is a GLOBAL option, so `status` is not given it (the first live run exited 129)", () => {
   const invocation = gitInvocation("/x", ["status", "--porcelain"]);
@@ -1783,7 +1783,7 @@ test("#2470 the git argv is VALID for real git: `--no-optional-locks` is a GLOBA
   }
 });
 
-// --- the tick, driven through its ENTRY: a release that does not land is not a quiet tick --------------------------------------------------
+// --- the tick, driven through its ENTRY: a release that does not land is not a quiet tick
 
 const WAKE_ENTRY = fileURLToPath(new URL("./wake.ts", import.meta.url));
 
@@ -1822,7 +1822,7 @@ echo '{"labels":[{"name":"in-progress"},{"name":"session:worker-7"}]}'
   }
 });
 
-// --- the review's findings, each pinned ------------------------------------------------------------------------------------------------------
+// --- the review's findings, each pinned
 
 test("#2470 a release is REFUSED, before anything is closed, when the row no longer carries the holder's label (or the labels cannot be read)", () => {
   const gone = releaseHost({ labels: ["in-progress", "session:worker-9"], world: { unpushed: 1 } });
@@ -1923,7 +1923,7 @@ test("#2841 every argv wake.ts sends to row-claim.ts passes row-claim's REAL fla
   assert.deepEqual(unknownFlags(gone.args.slice(1), without), ["--predecessor-gone"]);
 });
 
-// --- #2864: a kept record whose tree was later removed is dropped, and a merged leftover branch with it ---------------------------------
+// --- #2864: a kept record whose tree was later removed is dropped, and a merged leftover branch with it
 
 test("#2864 the claim DROPS a kept record whose tree is gone and deletes its leftover branch with `-d` BEFORE claiming; a record whose tree exists is untouched", () => {
   const gone = spawnHost({ kept: KEPT, treeGone: true });
@@ -1937,15 +1937,6 @@ test("#2864 the claim DROPS a kept record whose tree is gone and deletes its lef
   assert.equal(kept.execs.some((e) => e.args[0] === "git" && e.args[1] === "branch"), false);
 });
 
-/** A repository at `dir` on `main` with one commit, and `agent/merged-9` branched from it, so the branch is merged. Returns the git runner for it. */
-function initRepoWithMergedBranch(dir: string) {
-  const git = (...args: string[]) => execFileSync("git", ["-C", dir, ...args], { env: sandboxGitEnv(), encoding: "utf8" });
-  git("init", "-q", "-b", "main");
-  git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "base");
-  git("branch", "agent/merged-9");
-  return git;
-}
-
 /** A scratch `origin`/primary pair: `main` published, plus one local branch that is MERGED into main and one holding a commit nowhere else. */
 function keptScratch() {
   const root = mkdtempSync(join(tmpdir(), "a11y-2864-"));
@@ -1957,6 +1948,15 @@ function keptScratch() {
   const record = (branch: string, worktree: string) => ({ worktree, branch, from: "worker-1", at: NOW, why: "merged", dirty: 0, unpushed: 0 });
   const branches = () => git("branch", "--format=%(refname:short)").split("\n").filter(Boolean);
   return { root, keptPath, git, record, branches };
+}
+
+/** A repository at `dir` on `main` with one commit, and `agent/merged-9` branched from it, so the branch is merged. Returns the git runner for it. */
+function initRepoWithMergedBranch(dir: string) {
+  const git = (...args: string[]) => execFileSync("git", ["-C", dir, ...args], { env: sandboxGitEnv(), encoding: "utf8" });
+  git("init", "-q", "-b", "main");
+  git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "base");
+  git("branch", "agent/merged-9");
+  return git;
 }
 
 test("#2864 pruneGoneKeptClaims over a REAL repo: a gone tree's record goes and its MERGED branch with it; an UNMERGED branch stays and is named; an existing tree's record is untouched", () => {
@@ -2016,7 +2016,7 @@ test("#2864 the wake ENTRY prunes a gone tree's kept record on a QUIET tick -- e
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-// --- #3075: a claim whose pull request is open in ANOTHER tracked repository is not one that holds nothing built -----------------------------------
+// --- #3075: a claim whose pull request is open in ANOTHER tracked repository is not one that holds nothing built
 
 /** `a11ign/agent-org`'s #38 for #3039: the row is in one repository, the work and its pull request in the other. */
 const ELSEWHERE_PR = { number: 38, headRefName: BRANCH, repoKey: "agent-org", repo: "a11ign/agent-org", reviewDecision: "APPROVED" };
@@ -2066,7 +2066,7 @@ test("#3075 (10) a PR MERGED in the other repository releases like a home one, a
     "and the home list that WAS read still counts when the other one was not");
 });
 
-// --- #3076: a release names a pull request in another tracked repository by its KEY and number ------------------------------------------------
+// --- #3076: a release names a pull request in another tracked repository by its KEY and number
 
 /** A key is the repository's, and `#38` alone is read as the HOME repository's: `agent-org#38` has `#38` inside it, so the bare form is "not preceded by a key". */
 const BARE = (n: number) => new RegExp(`(^|[^\\w-])#${n}\\b`);
@@ -2136,7 +2136,7 @@ test("#3075 the gate reads the other repositories ONCE, by the scope enumeration
   assert.deepEqual([refused.open, refused.merged], [null, null], "a refusal is `null`, never `[]`");
 });
 
-// --- (#4017) an idle holder whose OWN pull request is younger than the clock's interval is waiting on the review the org owes --------------
+// --- (#4017) an idle holder whose OWN pull request is younger than the clock's interval is waiting on the review the org owes
 
 /**
  * THE FIVE `claim-stalled` NUDGES #4017 MEASURED, each typed while a pull request closing the row was open (read 2026-10-07): the pull request's age in whole
@@ -2223,7 +2223,7 @@ test("#460 the tick (declarations no longer decide an open pull request, agent-o
   }
 });
 
-// --- (agent-org#743, a11ign#4437) a holder idle on a RED pull request is told, and three unanswered nudges release it ---------------------------------------
+// --- (agent-org#743, a11ign#4437) a holder idle on a RED pull request is told, and three unanswered nudges release it
 
 /**
  * THE WHOLE LIFE OF ONE STALL THROUGH THE REAL TICK, the memory in a map and the wake ledger as a string: at agent-org#713 and #736 two holders sat idle on red pull

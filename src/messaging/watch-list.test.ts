@@ -30,6 +30,25 @@ const scratch = mkdtempSync(join(tmpdir(), "messaging-watch-"));
 after(() => rmSync(scratch, { recursive: true, force: true }));
 let nextFile = 0;
 
+/** GitHub's own two words for a run: a status while it runs, and a conclusion beside `completed` once it has one. @param {string} state @returns {{status: string, conclusion: string | null}} */
+const runAsGithubSays = (state: string): { status: string; conclusion: string | null; } => (["queued", "in_progress", "waiting"].includes(state) ? { status: state, conclusion: null } : { status: "completed", conclusion: state });
+
+const clock = () => Date.parse("2026-10-04T12:00:00Z");
+
+/** @param {Record<string, string>} states @param {{ kind: string, id: string, ref: string }} entry a list over `states`, asked to add `entry`: the list, its ledger and what `add` said */
+async function addOver(states: Record<string, string>, entry: { kind: string; id: string; ref: string; }) {
+  const { ledger, watches } = listOver(states);
+  const added = await watches.add(entry);
+  return { ledger, watches, added };
+}
+
+/** @param {Record<string, string>} states @param {{ holdsMessage?: boolean }} [options] */
+function listOver(states: Record<string, string>, options?: { holdsMessage?: boolean; }) {
+  const ledger = freshLedger(clock, options);
+  const fixture = world(states);
+  return { ledger, fixture, watches: createWatchList({ ledger, readers: fixture.readers, now: clock }) };
+}
+
 /**
  * A ledger file of its own, holding the chairman's accepted message `MESSAGE` as the listener writes it. The clock is the test's, so a tick is a number.
  * @param {() => number} now @param {{ holdsMessage?: boolean }} [options]
@@ -39,9 +58,6 @@ function freshLedger(now: () => number, { holdsMessage = true }: { holdsMessage?
   if (holdsMessage) ledger.append({ direction: "in", origin: "converse", messageRef: MESSAGE, updateId: 1 });
   return ledger;
 }
-
-/** GitHub's own two words for a run: a status while it runs, and a conclusion beside `completed` once it has one. @param {string} state @returns {{status: string, conclusion: string | null}} */
-const runAsGithubSays = (state: string): { status: string; conclusion: string | null; } => (["queued", "in_progress", "waiting"].includes(state) ? { status: state, conclusion: null } : { status: "completed", conclusion: state });
 
 /**
  * The vocabulary's readers over a table of states, keyed `row:<n>`, `pr:<n>`, `run:<n>`, `unit:<name>`. A thing not in the table THROWS, as a reader that cannot
@@ -65,22 +81,6 @@ function world(states: Record<string, string>) {
     ready: unused, open: unused, lastMerge: unused, comment: unused, fleet: unused, gate: unused, release: unused,
   };
   return { states, asked, readers };
-}
-
-const clock = () => Date.parse("2026-10-04T12:00:00Z");
-
-/** @param {Record<string, string>} states @param {{ holdsMessage?: boolean }} [options] */
-function listOver(states: Record<string, string>, options?: { holdsMessage?: boolean; }) {
-  const ledger = freshLedger(clock, options);
-  const fixture = world(states);
-  return { ledger, fixture, watches: createWatchList({ ledger, readers: fixture.readers, now: clock }) };
-}
-
-/** @param {Record<string, string>} states @param {{ kind: string, id: string, ref: string }} entry a list over `states`, asked to add `entry`: the list, its ledger and what `add` said */
-async function addOver(states: Record<string, string>, entry: { kind: string; id: string; ref: string; }) {
-  const { ledger, watches } = listOver(states);
-  const added = await watches.add(entry);
-  return { ledger, watches, added };
 }
 
 /** @param {ReturnType<typeof freshLedger>} ledger @returns {number} how many `watch` lines the ledger holds */

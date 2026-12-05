@@ -41,39 +41,6 @@ const CHECK_TIMEOUT_MS = 60_000;
 export type VerifyReading = { state: "green" | "red" | "no-verify", reasons: string[], project: string };
 
 /**
- * The project's `verify` script and its name, or `script: null` when it declares none. A `package.json` that is missing
- * declares none; one that cannot be parsed THROWS, since reading it as "none" would let every pull request through.
- * @param {string} dir @param {(path: string, encoding: "utf8") => string} [read]
- * @returns {{ script: string | null, project: string }}
- */
-export function verifyDeclaration(dir: string, read: (path: string, encoding: "utf8") => string = readFileSync): { script: string | null; project: string; } {
-  let text;
-  try {
-    text = read(join(dir, "package.json"), "utf8");
-  } catch (cause) {
-    if ((cause as any)?.code === "ENOENT") return { script: null, project: basename(dir) };
-    throw new Error(`${join(dir, "package.json")} cannot be read: ${(cause as any)?.message ?? cause}`, { cause });
-  }
-  const manifest = JSON.parse(text);
-  const script = manifest?.scripts?.verify;
-  return { script: typeof script === "string" && script !== "" ? script : null, project: String(manifest?.name ?? basename(dir)) };
-}
-
-/**
- * PURE. The reading a `verify --check` run amounts to.
- * @param {{ status: number | null, stdout: string, stderr: string }} result @param {string} project
- * @returns {VerifyReading}
- */
-export function readingFromCheck({ status, stdout, stderr }: { status: number | null; stdout: string; stderr: string; }, project: string): VerifyReading {
-  if (status === 0) return { state: VERIFY_STATE.GREEN, reasons: [], project };
-  const reasons = stdout.split("\n").map((line) => REASON_LINE.exec(line)?.[1]).filter((reason) => reason !== undefined);
-  if (status === 1 && reasons.length > 0) return { state: VERIFY_STATE.RED, reasons: (reasons as string[]), project };
-  // The check did not answer in its own words (exit 2, a missing command, a timeout): that is red and says so, never green.
-  const said = `${stderr}${stdout}`.trim().split("\n").at(-1) ?? "";
-  return { state: VERIFY_STATE.RED, project, reasons: [`the project's verify check did not answer (exit ${status ?? "none"})${said ? `: ${said}` : ""}`] };
-}
-
-/**
  * @param {string} command @param {string} cwd
  * @returns {{ status: number | null, stdout: string, stderr: string }}
  */
@@ -81,39 +48,6 @@ const defaultSpawn = (command: string, cwd: string): { status: number | null; st
   const done = spawnSync(command, { cwd, shell: true, encoding: "utf8", env: sandboxGitEnv(), timeout: CHECK_TIMEOUT_MS });
   return { status: done.status, stdout: done.stdout ?? "", stderr: done.stderr ?? "" };
 };
-
-/**
- * THE STAMP IN `dir` READ AGAINST `body`, through the project's own `verify --check`.
- * @param {{ dir: string, body: string, spawn?: typeof defaultSpawn, read?: Parameters<typeof verifyDeclaration>[1] }} where
- * @returns {VerifyReading}
- */
-export function readVerifyStamp({ dir, body, spawn = defaultSpawn, read }: { dir: string; body: string; spawn?: typeof defaultSpawn; read?: Parameters<typeof verifyDeclaration>[1]; }): VerifyReading {
-  const { script, project } = verifyDeclaration(dir, read);
-  if (script === null) return { state: VERIFY_STATE.NO_VERIFY, reasons: [], project };
-  const scratch = mkdtempSync(join(tmpdir(), "verify-stamp-"));
-  try {
-    const bodyFile = join(scratch, "body.md");
-    writeFileSync(bodyFile, body);
-    return readingFromCheck(spawn(`${script} --check --draft-body=${bodyFile}`, dir), project);
-  } finally {
-    rmSync(scratch, { recursive: true, force: true });
-  }
-}
-
-/**
- * The worktree of `checkout`'s repository whose HEAD is `head`, or null when none is. `git worktree list` names every linked
- * tree and the primary one, so the author's tree is found wherever it lives.
- * @param {{ checkout: string, head: string, git: (args: string[]) => string }} where
- * @returns {string | null}
- */
-export function worktreeAtHead({ checkout, head, git }: { checkout: string; head: string; git: (args: string[]) => string; }): string | null {
-  const listing = git(["-C", checkout, "worktree", "list", "--porcelain"]);
-  for (const entry of listing.split("\n\n")) {
-    const dir = /^worktree (.+)$/m.exec(entry)?.[1];
-    if (dir !== undefined && /^HEAD (\S+)$/m.exec(entry)?.[1] === head) return dir;
-  }
-  return null;
-}
 
 /**
  * The checkout whose worktrees the stamps of a scope's pull requests live in: the tick's own for the primary (`key` ""), the host's
@@ -164,19 +98,77 @@ export function withVerifyStamps(prs: any[], { checkout, git = defaultGit, read 
   return prs.map((pr) => (pr?.isDraft === true ? { ...pr, verifyStamp: safely(pr) } : pr));
 }
 
+/**
+ * The worktree of `checkout`'s repository whose HEAD is `head`, or null when none is. `git worktree list` names every linked
+ * tree and the primary one, so the author's tree is found wherever it lives.
+ * @param {{ checkout: string, head: string, git: (args: string[]) => string }} where
+ * @returns {string | null}
+ */
+export function worktreeAtHead({ checkout, head, git }: { checkout: string; head: string; git: (args: string[]) => string; }): string | null {
+  const listing = git(["-C", checkout, "worktree", "list", "--porcelain"]);
+  for (const entry of listing.split("\n\n")) {
+    const dir = /^worktree (.+)$/m.exec(entry)?.[1];
+    if (dir !== undefined && /^HEAD (\S+)$/m.exec(entry)?.[1] === head) return dir;
+  }
+  return null;
+}
+
+/**
+ * The project's `verify` script and its name, or `script: null` when it declares none. A `package.json` that is missing
+ * declares none; one that cannot be parsed THROWS, since reading it as "none" would let every pull request through.
+ * @param {string} dir @param {(path: string, encoding: "utf8") => string} [read]
+ * @returns {{ script: string | null, project: string }}
+ */
+export function verifyDeclaration(dir: string, read: (path: string, encoding: "utf8") => string = readFileSync): { script: string | null; project: string; } {
+  let text;
+  try {
+    text = read(join(dir, "package.json"), "utf8");
+  } catch (cause) {
+    if ((cause as any)?.code === "ENOENT") return { script: null, project: basename(dir) };
+    throw new Error(`${join(dir, "package.json")} cannot be read: ${(cause as any)?.message ?? cause}`, { cause });
+  }
+  const manifest = JSON.parse(text);
+  const script = manifest?.scripts?.verify;
+  return { script: typeof script === "string" && script !== "" ? script : null, project: String(manifest?.name ?? basename(dir)) };
+}
+
+/**
+ * THE STAMP IN `dir` READ AGAINST `body`, through the project's own `verify --check`.
+ * @param {{ dir: string, body: string, spawn?: typeof defaultSpawn, read?: Parameters<typeof verifyDeclaration>[1] }} where
+ * @returns {VerifyReading}
+ */
+export function readVerifyStamp({ dir, body, spawn = defaultSpawn, read }: { dir: string; body: string; spawn?: typeof defaultSpawn; read?: Parameters<typeof verifyDeclaration>[1]; }): VerifyReading {
+  const { script, project } = verifyDeclaration(dir, read);
+  if (script === null) return { state: VERIFY_STATE.NO_VERIFY, reasons: [], project };
+  const scratch = mkdtempSync(join(tmpdir(), "verify-stamp-"));
+  try {
+    const bodyFile = join(scratch, "body.md");
+    writeFileSync(bodyFile, body);
+    return readingFromCheck(spawn(`${script} --check --draft-body=${bodyFile}`, dir), project);
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+}
+
+/**
+ * PURE. The reading a `verify --check` run amounts to.
+ * @param {{ status: number | null, stdout: string, stderr: string }} result @param {string} project
+ * @returns {VerifyReading}
+ */
+export function readingFromCheck({ status, stdout, stderr }: { status: number | null; stdout: string; stderr: string; }, project: string): VerifyReading {
+  if (status === 0) return { state: VERIFY_STATE.GREEN, reasons: [], project };
+  const reasons = stdout.split("\n").map((line) => REASON_LINE.exec(line)?.[1]).filter((reason) => reason !== undefined);
+  if (status === 1 && reasons.length > 0) return { state: VERIFY_STATE.RED, reasons: (reasons as string[]), project };
+  // The check did not answer in its own words (exit 2, a missing command, a timeout): that is red and says so, never green.
+  const said = `${stderr}${stdout}`.trim().split("\n").at(-1) ?? "";
+  return { state: VERIFY_STATE.RED, project, reasons: [`the project's verify check did not answer (exit ${status ?? "none"})${said ? `: ${said}` : ""}`] };
+}
+
 /** @param {string[]} args */
 function defaultGit(args: string[]) {
   const done = spawnSync("git", args, { encoding: "utf8", env: sandboxGitEnv() });
   if (done.status !== 0) throw new Error(`git ${args.join(" ")} failed: ${done.stderr.trim()}`);
   return done.stdout;
-}
-
-/**
- * THE COMMAND THAT MAKES A STAMP GREEN, as a refusal must name it.
- * @param {string | null} bodyFile the body file the caller is sending, when it has one
- */
-export function verifyCommand(bodyFile: string | null) {
-  return `pnpm run verify -- --draft-body=${bodyFile ?? "<the body file>"}`;
 }
 
 /**
@@ -186,4 +178,12 @@ export function verifyCommand(bodyFile: string | null) {
 export function verifyRefusalLine(reading: VerifyReading, { bodyFile }: { bodyFile: string | null; }) {
   return `pr-open: REFUSED -- a READY pull request needs a green verify stamp for this head and this body, and ${reading.reasons.join("; ")}. `
     + `Run \`${verifyCommand(bodyFile)}\`, then open again; a DRAFT opens without one. Nothing was sent (${homeProjectDeclaration().tracker[0].repo}#3215).`;
+}
+
+/**
+ * THE COMMAND THAT MAKES A STAMP GREEN, as a refusal must name it.
+ * @param {string | null} bodyFile the body file the caller is sending, when it has one
+ */
+export function verifyCommand(bodyFile: string | null) {
+  return `pnpm run verify -- --draft-body=${bodyFile ?? "<the body file>"}`;
 }
