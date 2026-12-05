@@ -60,8 +60,6 @@ const redOn = (names: readonly string[], mainPassing: readonly string[] | null =
 const NOW = Date.parse("2026-10-26T12:00:00Z");
 const WORKERS = "a11ign-workers";
 
-/** An entry whose red checks at `HEAD` were rerun already, as a worker is asked for them only then (A11-300). */
-const rerunAlready = (entry: Entry, url = URL_1): Entry => ({ ...entry, checkHeads: { [url]: { head: HEAD, step: "rerun" as const, note: "reran" } } }) as Entry;
 const REFUSAL = stamped(["refusalOwners: REFUSED -- A11-127 retires this check", "##[error]Process completed with exit code 1."]);
 const TEST_FAILED = stamped(["not ok 3 - git spawn classification", "AssertionError: expected 1 to equal 2"]);
 

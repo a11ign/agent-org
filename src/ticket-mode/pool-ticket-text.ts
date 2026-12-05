@@ -31,6 +31,7 @@ import { type PoolContext } from "./pool-context.ts";
 import type { MergedFindings } from "../plugins/contracts/code-host.ts";
 import { resumesStoppedSession } from "./queue/queue-blocker-wait.ts";
 import { followDecisionsOf, followsDecisions } from "./pool-decisions-change.ts";
+import { attemptAsync } from "../lib/attempt.ts";
 
 /** The most a findings file holds, as a plan file's: a pull request body past it is cut, and the file says so. */
 const FINDINGS_FILE_BYTES = PLAN_FILE_BYTES;
@@ -177,16 +178,15 @@ function answerOf<T>(ask: () => Promise<T>): () => Promise<T> {
 /** Record the findings of the merged pull requests of a queued work run's blockers that it has not learned from yet. A read or a save that fails is said, and asked again on the next refresh. */
 async function learnFindings(ctx: PoolContext, entry: Entry, read: PassReader): Promise<void> {
   for (const { url, blocker } of unlearned(entry)) {
-    try {
+    const learning = await attemptAsync(async () => {
       const found = await read(url);
-      if (found === null) continue;
+      if (found === null) return;
       const learned: Learned = { key: blocker, number: found.number, title: found.title, file: saveFindings(ctx, entry.ticket.key, blocker, url, found) };
       update(ctx, (queue) => recordLearned(queue, entry.ticket.key, url, learned));
       log(`${entry.ticket.key}: learns from ${blocker} (#${found.number} merged)`);
-    } catch (err) {
-      // The findings could not be read or saved: the next refresh asks again, and the refresh goes on.
-      log(`${entry.ticket.key}: what ${blocker}'s pull request found could not be read: ${messageOf(err)}`);
-    }
+    });
+    // The findings could not be read or saved: the next refresh asks again, and the refresh goes on.
+    if (!learning.ok) log(`${entry.ticket.key}: what ${blocker}'s pull request found could not be read: ${messageOf(learning.error)}`);
   }
 }
 
@@ -255,14 +255,13 @@ function recordUnreadable(ctx: PoolContext, entry: Entry, due: readonly DueDecla
 
 /** Record what one merged pull request of a blocker declared, read through `read`. A refusal is said, and asked again on the next refresh. */
 async function recordDeclaration(ctx: PoolContext, entry: Entry, { url, blocker, pullCount }: DueDeclaration, read: PassReader): Promise<void> {
-  try {
+  const recorded = await attemptAsync(async () => {
     const found = await read(url);
     if (found === null) return;
     const declared = declaredByBlockerPull(found.body, blocker, pullCount, ctx.source.keywords ?? DEFAULT_KEYWORDS);
     update(ctx, (queue) => recordBlockerDeclared(queue, entry.ticket.key, url, declared));
-  } catch (err) {
-    log(`${entry.ticket.key}: what ${blocker}'s pull request declared could not be read, and is asked again at the next refresh: ${messageOf(err)}`);
-  }
+  });
+  if (!recorded.ok) log(`${entry.ticket.key}: what ${blocker}'s pull request declared could not be read, and is asked again at the next refresh: ${messageOf(recorded.error)}`);
 }
 
 /** The change from the text `from` to the text `to`, noticed now. */
@@ -353,17 +352,15 @@ async function tellLiveRun(ctx: PoolContext, entry: Entry, read: TicketRead): Pr
   const before = entry.briefedAgainst;
   if (before === undefined || before.hash === read.hash || !isToldNow(ctx, entry)) return;
   telling.add(entry.ticket.key);
-  try {
+  const told = await attemptAsync(async () => {
     const place = runPlace(ctx, entry);
     const path = join(place.dir, `ticket-changed-${(entry.ticketChanges?.length ?? 0) + 1}.md`);
     writeFileSync(path, changeFile(before, read));
     await herdrCall(["--session", settings.herdrSession, "agent", "prompt", await agentTargetAsync(ctx, place), changeMessage(path)], HERDR_CALL_MS);
     update(ctx, (queue) => recordTicketChange(queue, entry.ticket.key, changeOf(ctx, before.description, read.description), read));
-  } catch (err) {
-    log(`${entry.ticket.key} could not be told its ticket changed: ${herdrRefusal(err)}`);
-  } finally {
-    telling.delete(entry.ticket.key);
-  }
+  });
+  if (!told.ok) log(`${entry.ticket.key} could not be told its ticket changed: ${herdrRefusal(told.error)}`);
+  telling.delete(entry.ticket.key);
 }
 
 /** The file a live run is told of a change in: the new description, when it was last updated, and the lines that differ. PURE. */

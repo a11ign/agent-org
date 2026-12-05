@@ -118,6 +118,7 @@ import { startReadsSettled } from "./pool-start-reads.ts";
 import { claimWarningOf, pullReviewsOf, releaseReviewers, reviewNewHeads, startGreenReviewers } from "./pool-reviewers.ts";
 import { newPoolContext, type PoolContext, type PoolDeps, type QueueStore } from "./pool-context.ts";
 import { log, messageOf } from "./pool-state.ts";
+import { attemptAsync } from "../lib/attempt.ts";
 
 export { MAX_REPOST_ATTEMPTS } from "./pool-reviewers.ts";
 export { AnswerNotDelivered, type Answered } from "./pool-answer.ts";
@@ -155,7 +156,7 @@ export function createPool(store: QueueStore, deps: PoolDeps) {
     refreshTracker: () => refreshTracker(ctx),
     watchFeedback: () => restackThenWatch(ctx),
     /** Settles once the sweep of the pull requests no finished run's watch reads (A11-286) that `watchFeedback` last started has been looked at and the conflict round it found is queued and started. Never rejects. */
-    keptWatchDone: () => ctx.keptSweep.done,
+    keptWatchDone: () => ctx.keptSweep.settled(),
     releaseReviewers: () => releaseReviewers(ctx),
     reviewNewHeads: () => reviewNewHeads(ctx),
     /** The first review of each green head, on its own minute (A11-306). */
@@ -198,18 +199,15 @@ function wakePass(ctx: PoolContext): void {
 
 /**
  * The watch of a finished run's pull requests, after the restack of the stacked ones (A11-248), and then of the pull requests of every other run (A11-286, {@link watchKeptPulls}): the first is done when this returns, and the second runs on
- * (`keptSweep.done` settles once the pull requests it found conflicting have had their files listed and the conflict round that is due is queued and started). The member above one that merged conflicts with `main` the moment GitHub recomputes it, and the watch
+ * (`keptSweep.settled()` settles once the pull requests it found conflicting have had their files listed and the conflict round that is due is queued and started). The member above one that merged conflicts with `main` the moment GitHub recomputes it, and the watch
  * would start a plain conflict round that names neither the stack nor the merged member, a round the restack then leaves alone. So the restack goes first: a restack that conflicts starts its own round,
  * which takes the run out of `finished`, and the watch leaves it alone. The restack is idempotent per merged member (its pull requests are read again, and nothing is restacked or asked twice), so it still runs on its own timer too. A restack that throws is said, and the watch runs.
  */
 async function restackThenWatch(ctx: PoolContext): Promise<void> {
-  try {
-    await retargetStacked(ctx);
-  } catch (err) {
-    log(`the stacked pull requests could not be restacked before the feedback watch: ${(err instanceof Error ? err.message : String(err)).split("\n")[0]}`);
-  }
+  const restacked = await attemptAsync(() => retargetStacked(ctx));
+  if (!restacked.ok) log(`the stacked pull requests could not be restacked before the feedback watch: ${(restacked.error instanceof Error ? restacked.error.message : String(restacked.error)).split("\n")[0]}`);
   await watchFeedback(ctx);
-  ctx.keptSweep.done = watchKeptPulls(ctx).then((queued) => { if (queued) void tick(ctx); });
+  ctx.keptSweep.track(watchKeptPulls(ctx).then((queued) => { if (queued) void tick(ctx); }));
 }
 
 export type Pool = ReturnType<typeof createPool>;

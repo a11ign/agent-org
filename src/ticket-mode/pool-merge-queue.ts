@@ -25,6 +25,7 @@ import { log, messageOf } from "./pool-state.ts";
 import { type FailedRead, queueStep, type QueueEvent, type QueuePull, type QueueRound, type QueueStep, type ReadJob } from "./pr-state-machine.ts";
 import { stackMergeRequestOf } from "./stack-merge.ts";
 import { conflictLine } from "./worker-files.ts";
+import { attempt } from "../lib/attempt.ts";
 
 export { HOLD_AFTER, MAX_REARMS } from "./pr-state-machine.ts";
 
@@ -161,11 +162,8 @@ async function perform(ctx: PoolContext, entry: Entry, url: string, step: Exclud
 /** Write a passed rerun's tests to the flake log, with its run, the head and the pull request: a log that cannot be written is said and does not keep the pull request out of the queue. */
 function recordFlakes(ctx: PoolContext, entry: Entry, url: string, { head, candidates }: Extract<QueueStep, { do: "record-flakes" }>): void {
   const at = ctx.now();
-  try {
-    ctx.flakes.record(candidates.map((candidate) => ({ ...candidate, head, pull: url, at })));
-  } catch (err) {
-    log(`${entry.ticket.key}: the flakes of ${url} could not be recorded: ${messageOf(err)}`);
-  }
+  const recorded = attempt(() => ctx.flakes.record(candidates.map((candidate) => ({ ...candidate, head, pull: url, at }))));
+  if (!recorded.ok) log(`${entry.ticket.key}: the flakes of ${url} could not be recorded: ${messageOf(recorded.error)}`);
 }
 
 /** The runs a rerun of a merge group's jobs waits on, or null when the pull request's address names no repository to ask. */

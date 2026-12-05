@@ -34,7 +34,11 @@ export function answerFixture({ description = "Fix the toast.", viewer = "Dana B
   const held: HeldTicket = { description, updatedAt: "2026-10-25T10:00:00.000Z" };
   const writes: { description: string; herdrCallsBefore: number }[] = [];
   // `refuseRead` makes the tracker throw for that key, and `missing` answers no such ticket for it (A11-438), from when a test sets either.
-  const control = { refuseWrite: null as string | null, refuseMessage: null as string | null, refuseRead: null as string | null, missing: null as string | null, calls: () => 0 };
+  const control = {
+    refuseWrite: null as string | null, refuseMessage: null as string | null, refuseRead: null as string | null, missing: null as string | null, calls: () => 0,
+    refuseReadsOf(key: string): void { control.refuseRead = key; },
+    loseTicket(key: string): void { control.missing = key; },
+  };
   const tracker: TicketSource = {
     assigned: base.assigned, download: base.download, keywords: base.keywords,
     read: async (key) => (key === control.refuseRead ? Promise.reject(new Error("Linear timed out")) : key === control.missing ? null : {

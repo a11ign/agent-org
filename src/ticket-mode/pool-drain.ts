@@ -15,9 +15,10 @@ import { isLive, LIVE, writerLive, type Entry, type Queue } from "./queue/queue-
 import { requeueForUpdate } from "./queue/queue-pins.ts";
 import { writerFailed } from "./queue.ts";
 import { endPublish, endWriter, retryWriterOnce } from "./pool-board-runs.ts";
-import { forgetRun, log, messageOf, publishPlace, runPlace, update } from "./pool-state.ts";
+import { forgetRun, log, messageOf, runPlace, update } from "./pool-state.ts";
 import { clockOf, type UpdateNote } from "./board-view/update-banner.ts";
 import { type PoolContext } from "./pool-context.ts";
+import { attempt } from "../lib/attempt.ts";
 
 /** Where the pool reads and writes the drain record: the agent-org home's file by default, and a test's own. */
 export type DrainStore = Readonly<{ read: () => Drain; write: (record: DrainRecord) => void }>;
@@ -29,11 +30,8 @@ export const defaultDrainStore = (): DrainStore => {
 
 /** Starts the auto-update service now. A refusal is said and never thrown: the timer applies the update at its next run all the same. */
 export const defaultStartUpdate = (): void => {
-  try {
-    runAutoUpdateNow(defaultServiceDeps());
-  } catch (err) {
-    log(`the update could not be started now (${messageOf(err)}); the next timer run applies it`);
-  }
+  const started = attempt(() => runAutoUpdateNow(defaultServiceDeps()));
+  if (!started.ok) log(`the update could not be started now (${messageOf(started.error)}); the next timer run applies it`);
 };
 
 const storeOf = (ctx: PoolContext): DrainStore => ctx.deps.drain ?? defaultDrainStore();

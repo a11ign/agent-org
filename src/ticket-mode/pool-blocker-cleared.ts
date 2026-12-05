@@ -12,6 +12,7 @@ import { mergedPullUrls } from "./queue/queue-declarations.ts";
 import { log, messageOf, update } from "./pool-state.ts";
 import { close } from "./pool-settle.ts";
 import { type PoolContext } from "./pool-context.ts";
+import { attemptAsync } from "../lib/attempt.ts";
 
 /**
  * Record the pull requests a finished `needs-human` run that holds none names in its reason, as the pull requests it is about (its `review` pull requests, which `settledByPulls`, the declaration read, the next step and the
@@ -41,11 +42,8 @@ export async function releaseMergedBlockers(ctx: PoolContext): Promise<void> {
     const key = entry.ticket.key;
     // A run that stopped without an outcome asked nothing, so no blocker cleared: its pull requests merged.
     const merged = `${entry.outcome?.kind === "needs-human" ? "the blocker cleared: " : ""}${mergedPullUrls(entry).map(pullLabel).join(", ")} merged`;
-    try {
-      await close(ctx, key);
-      log(`${key}: ${merged}; its workspace was closed`);
-    } catch (err) {
-      log(`${key}: ${merged}, but its workspace could not be closed, and is tried again at the next refresh: ${messageOf(err)}`);
-    }
+    const closed = await attemptAsync(() => close(ctx, key));
+    if (closed.ok) log(`${key}: ${merged}; its workspace was closed`);
+    else log(`${key}: ${merged}, but its workspace could not be closed, and is tried again at the next refresh: ${messageOf(closed.error)}`);
   }
 }

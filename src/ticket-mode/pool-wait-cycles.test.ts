@@ -15,6 +15,7 @@ import { CYCLE_DECISION_FILE, CYCLE_PLANNER_FILE } from "./cycle-files.ts";
 import { PLANNER } from "./pool-standoff-fixture.ts";
 import { retry } from "./queue/queue-entries-and-outcomes.ts";
 import { unpark } from "./queue/queue-transitions.ts";
+import { withoutKeys } from "../lib/without-keys.ts";
 
 const WAITER = "NBF-1";
 const BLOCKER = "NBF-2";
@@ -244,7 +245,7 @@ test("A11-497: a planner round that names no relation of the cycle ends as a fai
 
 test("A11-272: a tracker with no comment gets the board's log line only, and the cycle is marked told", async () => {
   const fake = createFakeTracker([fakeTicket(WAITER), fakeTicket(BLOCKER)]);
-  const { comment: _none, ...source } = fake;
+  const source = withoutKeys(fake, "comment");
   const made = poolFixture({ keys: [WAITER, BLOCKER], source, max: 0 });
   made.store.set({ ...made.store.get(), entries: made.store.get().entries.map((entry) => ({ ...entry, blockersReadAt: 100, blockers: [{ key: entry.ticket.key === WAITER ? BLOCKER : WAITER, state: "unstarted", status: "Todo", pulls: {} }] })) });
   await made.pool.tick();

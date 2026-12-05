@@ -12,6 +12,7 @@ import { type PoolContext } from "./pool-context.ts";
 import { log, messageOf, runPlace, update } from "./pool-state.ts";
 import type { Entry } from "./queue/queue-entries-and-outcomes.ts";
 import { cycleDecided, cycleRoundStarted, type CycleDecision, type CycleEdge } from "./queue/queue-cycle.ts";
+import { attemptAsync } from "../lib/attempt.ts";
 
 /** What settling the planner's round for a wait cycle decided: the relation it broke, or the words that say why none can be taken. */
 export type CycleSettled = Readonly<{ decided: CycleDecision } | { refused: string }>;
@@ -60,9 +61,6 @@ export async function recordCycleDecision(ctx: PoolContext, seat: string, decide
   const body = `The planner broke this wait cycle: the board no longer waits on ${decided.blocker} for ${decided.from} (${decided.reason}). The tracker still lists ${decided.blocker} as blocking ${decided.from}.`;
   log(`${seat}: ${body}`);
   ctx.wake.run();
-  try {
-    await ctx.source.comment?.(seat, body);
-  } catch (err) {
-    log(`${seat}: the tracker refused the comment on the planner's break of the wait cycle (${messageOf(err)}); the break holds without it`);
-  }
+  const commented = await attemptAsync(() => ctx.source.comment?.(seat, body));
+  if (!commented.ok) log(`${seat}: the tracker refused the comment on the planner's break of the wait cycle (${messageOf(commented.error)}); the break holds without it`);
 }
