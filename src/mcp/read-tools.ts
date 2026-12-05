@@ -21,6 +21,10 @@ import { answerOrRefusal, type Tool, type ToolAnswer } from "./protocol.ts";
 export type ReadDeps = Readonly<{ board: BoardClient; now: () => number }>;
 
 const READ_ONLY = { readOnlyHint: true, openWorldHint: false } as const;
+const MINUTE_MS = 60_000;
+
+/** The run figures `/api/health` serves, as the tools read them. */
+type RunFiguresRead = NonNullable<HealthRead["figures"]>["runs"];
 const LOG_TAIL = 10;
 
 /** A read that failed is null, with why, so one route down does not lose the rest of an answer. */
@@ -32,13 +36,30 @@ async function settled<T>(read: Promise<T>): Promise<Readonly<{ value: T | null;
   }
 }
 
-/** Why a queued run is not starting, in the card's words: what the board's last pass held it for, else its wait note, else that it waits its turn. PURE. */
-function queuedReason(entry: ViewEntry, queue: QueueRead, health: HealthRead | null): string {
+/** What a queued run's line says while the board holds every queued run on purpose: the reason itself is printed once, on the Holding line (A11-473). */
+const HELD_BY_BOARD = "held by the board (see Holding)";
+
+/**
+ * Why a queued run is not starting, in the card's words: what the board's last pass held it for; that the board is paused; its wait note (a blocker, an overlap or a stack, which outlasts a board-wide hold); that the
+ * board holds every queued run on purpose; else that it waits for a free slot when none is free, or for the board's next pass when one is (A11-473). PURE.
+ */
+function queuedReason(entry: ViewEntry, queue: QueueRead, health: HealthRead | null, free: number): string {
   const held = health?.figures?.fill.held.find(({ key }) => key === entry.ticket.key)?.reason;
   if (held !== undefined) return held;
   if (queue.paused === true) return "the board is paused";
+  const note = waitNote(entry, queue.entries);
+  if (note !== null) return note;
+  if (health?.figures?.runs.holding) return HELD_BY_BOARD;
   const status = runStatus(entry, queue.entries);
-  return waitNote(entry, queue.entries) ?? (status === "queued" ? "waits for a free slot" : status);
+  if (status !== "queued") return status;
+  return free === 0 ? "waits for a free slot" : "waits for the board's next pass";
+}
+
+/** The line that says why the board holds every queued run on purpose, and for how long when it says so, or none when nothing holds (A11-473). PURE. */
+function holdingLines(runs: RunFiguresRead | undefined): string[] {
+  if (!runs?.holding) return [];
+  const forWords = typeof runs.holdingForMs === "number" ? ` (for ${Math.round(runs.holdingForMs / MINUTE_MS)} min)` : "";
+  return [`Holding: ${runs.holding}${forWords}`];
 }
 
 /** The figures line of the last hour: outside calls that failed, loop holds and watchdog restarts. PURE. */
@@ -69,12 +90,13 @@ function statusText(reads: Readonly<{ queue: QueueRead; config: ConfigRead | nul
   const head = [
     `Board: active, version ${config?.version ?? queue.update?.version ?? "unknown"}, ${queue.paused === true ? "PAUSED" : "not paused"}`,
     `Slots: ${queue.max - free} of ${queue.max} used, ${free} free`,
-    `Runs: ${live} running, ${queued.length} queued${runs === undefined ? "" : ` (${runs.startable} startable)`}${runs?.holding ? `; holding: ${runs.holding}` : ""}`,
+    `Runs: ${live} running, ${queued.length} queued${runs === undefined ? "" : ` (${runs.startable} startable)`}`,
+    ...holdingLines(runs),
     `Last start: ${lastStartWords(since, now)}`,
     hourLine(health, healthFailure),
     ...(queued.length === 0 ? [] : ["Queued, and why each is not starting:"]),
   ].join("\n");
-  return fitLines(head, queued.map((entry) => `  ${entry.ticket.key}: ${oneLine(queuedReason(entry, queue, health), 140)}`), CONCISE_BYTES);
+  return fitLines(head, queued.map((entry) => `  ${entry.ticket.key}: ${oneLine(queuedReason(entry, queue, health, free), 140)}`), CONCISE_BYTES);
 }
 
 /** Which finished runs a `board_status` detail lists: none, or one page of them. */
@@ -281,9 +303,9 @@ export function readTools(deps: ReadDeps): Tool[] {
     readTool(deps, { name: "board_status", title: "Board status", inputSchema: objectSchema({ detail: DETAIL_SCHEMA,
       finished: { type: "boolean", description: `with detail: true, also list finished runs, ${FINISHED_PAGE} a page, newest finished first; the detail leaves them out otherwise and counts them under finishedRuns` },
       page: { type: "integer", minimum: 1, description: "with finished: true, which page of finished runs; 1 when not given" } }),
-      description: "Whether the agent-org board is up, its version, slots used and free, whether it is paused, running and queued counts with why each queued ticket is not starting, the last hour's failed outside calls, loop holds and watchdog restarts, and when a run last started." }, boardStatus),
+      description: "Whether the agent-org board is up, its version, slots used and free, whether it is paused, running and queued counts, why the board holds every queued run on purpose when it does, and why each queued ticket is not starting, the last hour's failed outside calls, loop holds and watchdog restarts, and when a run last started." }, boardStatus),
     readTool(deps, { name: "needs_attention", title: "Needs attention", inputSchema: objectSchema({ detail: DETAIL_SCHEMA }),
-      description: "Everything on the board to act on, most urgent first: session asks, Needs-you cards, crashed runs and the tickets they hold, approved pull requests stuck out of the merge queue, a board that starts nothing it could, and open pull requests that conflict or are red. Each item names the tool that acts on it." }, needsAttention),
+      description: "Everything on the board to act on, most urgent first: session asks, Needs-you cards, crashed runs and the tickets they hold, approved pull requests stuck out of the merge queue, a board that starts nothing it could, a board that holds every queued run on purpose for longer than the watchdog's no-start window, and open pull requests that conflict or are red. Each item names the tool that acts on it." }, needsAttention),
     readTool(deps, { name: "ticket", title: "Ticket", inputSchema: objectSchema({ key: KEY_SCHEMA, detail: DETAIL_SCHEMA }, ["key"]),
       description: "One run on the board: its phase, status, outcome, plan step, card line, blockers, each pull request with its state, review and checks, and the last 10 run-log events." }, ticket),
     readTool(deps, { name: "search_tickets", title: "Search tickets", inputSchema: objectSchema({ query: { type: "string", description: "words to search the tracker's tickets for" },

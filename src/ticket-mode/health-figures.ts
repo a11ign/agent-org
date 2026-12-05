@@ -32,6 +32,8 @@ export type FillState = {
    * spent, A11-472), or null. A restart does not mend it.
    */
   holding: string | null;
+  /** When `holding` went from null to a reason, or null while nothing holds (A11-473). A hold whose reason changes (the queued count in it, or load turning into a spent allowance) keeps it: it is one hold. */
+  holdingSince: number | null;
   /** When a run was last recorded as starting by this instance, or null. */
   lastStartAt: number | null;
   /** Whether the instance has been told to stop: it starts nothing while it waits for the runs that are starting. */
@@ -43,7 +45,7 @@ export type FillState = {
 /** A queued run held for a read: its key, and why (`blockers unread: <error>, retrying at 22:05Z`). */
 export type HeldRun = Readonly<{ key: string; reason: string }>;
 
-export const newFillState = (): FillState => ({ completedAt: null, early: null, holding: null, lastStartAt: null, stopping: false, held: [] });
+export const newFillState = (): FillState => ({ completedAt: null, early: null, holding: null, holdingSince: null, lastStartAt: null, stopping: false, held: [] });
 
 export type FillFigures = Readonly<{
   /** Ms since the last completed pass, or null when none has completed since this instance started (`uptimeMs` is then how long it has gone without one). */
@@ -66,6 +68,8 @@ export type RunFigures = Readonly<{
   oldestStartingMs: number | null;
   /** Why the board starts nothing on purpose (`FillState.holding`), or null. The watchdog does not restart for `no-start` while it is set (A11-472). */
   holding: string | null;
+  /** Ms since `holding` was set, whatever reason it has given since, or null when nothing holds (A11-473). Optional: an instance from before A11-473 does not send it. */
+  holdingForMs?: number | null;
 }>;
 
 export type PoolFigures = Readonly<{ runs: RunFigures; fill: FillFigures }>;

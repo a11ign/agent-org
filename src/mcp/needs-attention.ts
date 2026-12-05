@@ -16,6 +16,7 @@ import { cancelledStopNote, reasonOf } from "../ticket-mode/board-view/run-reaso
 import { openPulls, type ViewEntry } from "../ticket-mode/board-view/view-types-and-filters.ts";
 import type { HealthRead, QueueRead } from "./board-reads.ts";
 import type { SessionAsk } from "../ticket-mode/session-asks.ts";
+import { NO_START_MS } from "../ticket-mode/watchdog.ts";
 
 /** How long a pull request may be approved and out of the merge queue, or the board may start nothing it could, before it is listed: the ticket's 20 minutes. */
 export const STUCK_MINUTES = 20;
@@ -89,26 +90,56 @@ function notMergingItems(entries: readonly ViewEntry[], now: number): AttentionI
 }
 
 /**
- * The board itself when it could start a run and has started none for {@link STUCK_MINUTES}: queued runs it would start, a slot free, and no start since. A paused board with queued runs is listed too, since it starts
- * nothing until it is unpaused. PURE.
+ * The board itself when it starts nothing: a paused board with queued runs, since it starts nothing until it is unpaused; a board that holds every queued run on purpose for longer than the watchdog's no-start window
+ * ({@link holdItems}, A11-473); or one that could start a run and has started none for {@link STUCK_MINUTES}: queued runs it would start, a slot free, and no start since. PURE.
  */
 function notStartingItems(queue: QueueRead, health: HealthRead | null): AttentionItem[] {
   const runs = health?.figures?.runs;
   const queued = queue.entries.filter(({ phase }) => phase === "queued").length;
   if (isPausedWithWork(queue, queued, runs)) {
-    return [{ kind: "not-starting", key: null, reason: `the board is paused with ${queued} queued run${queued === 1 ? "" : "s"}`, since: null, act: "unpause()" }];
+    return [{ kind: "not-starting", key: null, reason: `the board is paused with ${queued} queued run${queued === 1 ? "" : "s"}`, since: holdBegan(health), act: "unpause()" }];
   }
-  if (runs === undefined || !couldStartButDidNot(runs)) return [];
+  if (runs === undefined) return [];
+  if (queue.paused !== true && heldPastWindow(runs)) return holdItems(runs, health);
+  if (!couldStartButDidNot(runs)) return [];
   const why = runs.holding ?? health?.figures?.fill.lastEarlyReturn?.reason ?? null;
   const last = runs.sinceLastStartMs === null ? "no run has started since it began" : `no run has started for ${Math.round(runs.sinceLastStartMs / MINUTE_MS)} min`;
   return [{ kind: "not-starting", key: null, reason: `${runs.startable} queued run${runs.startable === 1 ? "" : "s"} could start and ${runs.freeSlots} slot${runs.freeSlots === 1 ? " is" : "s are"} free, but ${last}`,
     since: null, act: `no board action: the watchdog restarts a board that starts nothing${why === null ? "" : `; it holds because ${why}`}` }];
 }
 
+/** The board's one item for a hold of every queued run that has lasted past the watchdog's window, with the hold's reason and how long. PURE. */
+function holdItems(runs: RunFigures, health: HealthRead | null): AttentionItem[] {
+  const held = holdAgeMs(runs);
+  const minutes = held === null ? "since the board began" : `for ${Math.round(held / MINUTE_MS)} min`;
+  return [{ kind: "not-starting", key: null, reason: `the board holds every queued run on purpose: ${runs.holding}, ${minutes}`, since: holdBegan(health),
+    act: "no board action: the board starts them once this hold ends" }];
+}
+
 type RunFigures = NonNullable<NonNullable<HealthRead["figures"]>["runs"]>;
 
 /** Whether no run has started for {@link STUCK_MINUTES}, or none ever has. PURE. */
 const startedNothingLately = (runs: RunFigures): boolean => runs.sinceLastStartMs === null || runs.sinceLastStartMs > STUCK_MINUTES * MINUTE_MS;
+
+/**
+ * How long the board's hold has stood, in ms: the figure the board serves, or, from an instance older than A11-473 that does not serve it, the time since the last start, which a hold cannot outlast (null: no run
+ * has started since the board began). PURE.
+ */
+const holdAgeMs = (runs: RunFigures): number | null => (typeof runs.holdingForMs === "number" ? runs.holdingForMs : runs.sinceLastStartMs);
+
+/** Whether the board holds every queued run on purpose, and has for longer than the watchdog's no-start window. PURE. */
+const heldPastWindow = (runs: RunFigures): boolean => {
+  if (!runs.holding) return false;
+  const held = holdAgeMs(runs);
+  return held === null || held > NO_START_MS;
+};
+
+/** When the board's hold began, in ms, when the board says how long it has stood; else null. PURE. */
+function holdBegan(health: HealthRead | null): number | null {
+  const figures = health?.figures;
+  const held = figures?.runs.holdingForMs;
+  return figures === undefined || figures === null || typeof held !== "number" ? null : figures.at - held;
+}
 
 /** Whether the board has a run it would start and a slot for it, and has started nothing lately. PURE. */
 const couldStartButDidNot = (runs: RunFigures): boolean => runs.startable > 0 && runs.freeSlots > 0 && startedNothingLately(runs);
