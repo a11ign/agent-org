@@ -230,9 +230,9 @@ const doc = parseYaml(readFileSync(fileURLToPath(new URL("../../.github/workflow
 
 test("the workflow: the schedule reaches only the two outside jobs, and every job that ran on another event still does not run on it", () => {
   assert.ok("schedule" in doc.on);
-  for (const name of ["arm", "relay", "arm-approved"]) {
+  for (const name of ["relay", "arm-approved"]) {
     assert.doesNotMatch(doc.jobs[name].if ?? "", /schedule/, `${name} must not read the schedule`);
-    assert.match(doc.jobs[name].if ?? "", /github\.event_name == '(pull_request_target|pull_request_review|workflow_dispatch)'/, `${name} keeps its own event`);
+    assert.match(doc.jobs[name].if ?? "", /github\.event_name == '(pull_request|pull_request_review|workflow_dispatch)'/, `${name} keeps its own event`);
   }
   for (const name of ["outside-sweep", "outside-stalled"]) assert.match(doc.jobs[name].if ?? "", /^github\.event_name == 'schedule' && github\.repository == 'a11ign\/agent-org'$/, name);
 });
@@ -258,8 +258,8 @@ test("the workflow reads the flag BEFORE it mints, mints only when it is on, sco
   assert.equal(stalled.steps[stalledMint].with?.identity, "outside-arm");
   assert.equal(stalled.steps[stalledRun].env?.GH_TOKEN, "${{ steps.octo-sts.outputs.token }}", "the report holds the minted token, never `github.token`");
   assert.ok(stalled.steps.some((s) => s.id === "flag") && stalled.steps.filter((s) => (s.run ?? "").includes("queue-stalled.ts")).every((s) => s.if === "steps.flag.outputs.on == 'true'"));
-  // CONTROL for the reading above: the project's own `arm` job IS a job that mints and has no flag step, so the checks are not vacuous.
-  assert.ok(doc.jobs.arm.steps.some((s) => s.id === "octo-sts") && !doc.jobs.arm.steps.some((s) => s.id === "flag"));
+  // CONTROL for the reading above: the project's own `arm-approved` job IS a job that mints and has no flag step, so the checks are not vacuous.
+  assert.ok(doc.jobs["arm-approved"].steps.some((s) => s.id === "octo-sts") && !doc.jobs["arm-approved"].steps.some((s) => s.id === "flag"));
 });
 
 // --- 5. the lanes the pass is handed are the lanes `arm-pr` judges authorship by

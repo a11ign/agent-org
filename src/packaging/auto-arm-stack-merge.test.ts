@@ -4,8 +4,8 @@
  * A11-238: A STACKED PULL REQUEST IS MERGED WITH GITHUB'S STACK MERGE (`PUT /pulls/{n}/merge-async`), UP TO ITSELF, BY THE ARM BOT; A NON-STACKED ONE STILL USES AUTO-MERGE.
  *
  * GitHub refuses `gh pr merge --auto` for any pull request in a stack. `arm-approved` reads the pull request's `stack` field and, for a stacked one whose base is `main` and whose
- * required checks are green, requests the stack merge for that number alone; a refusal is one keyed comment carrying the head it was given at. `arm` (the `pull_request_target` job)
- * writes nothing for a stacked pull request. Like `auto-arm-workflow-honours-hold.test.ts`, this file RUNS the steps' `run:` text as the runner would (`bash -e`, the step's `env:`
+ * required checks are green, requests the stack merge for that number alone; a refusal is one keyed comment carrying the head it was given at. No other job
+ * writes to a pull request: `relay` only dispatches. Like `auto-arm-workflow-honours-hold.test.ts`, this file RUNS the steps' `run:` text as the runner would (`bash -e`, the step's `env:`
  * resolved by hand), so what is asserted is what the workflow does, not what it says.
  */
 import { test } from "node:test";
@@ -237,10 +237,10 @@ test("#2048: any other refusal is still shown, and nothing is unstacked", () => 
   assert.match(onlyPost(out), /not mergeable/);
 });
 
-test("#2057: a pull request whose base the board moved to main is armed: `arm` runs on `edited`, and only for an edit that changed the base", () => {
-  const workflow = parseYaml(readFileSync(WORKFLOW, "utf8")) as { on: { pull_request_target: { types: string[] } }, jobs: Record<string, { if?: string }> };
-  assert.ok(workflow.on.pull_request_target.types.includes("edited"), "a retarget is an `edited` event");
-  const condition = workflow.jobs.arm!.if ?? "";
+test("#2057: a pull request whose base the board moved to main is armed: `relay` runs on `edited`, and only for an edit that changed the base", () => {
+  const workflow = parseYaml(readFileSync(WORKFLOW, "utf8")) as { on: { pull_request: { types: string[] } }, jobs: Record<string, { if?: string }> };
+  assert.ok(workflow.on.pull_request.types.includes("edited"), "a retarget is an `edited` event");
+  const condition = workflow.jobs.relay!.if ?? "";
   assert.match(condition, /github\.event\.action != 'edited' \|\| github\.event\.changes\.base != null/, "a title or body edit arms nothing new");
 });
 
@@ -279,15 +279,6 @@ test("a stack read that fails is not an answer: asked three times, then a red jo
   }
 });
 
-test("the arm job's stack read fails the same way: three asks, then a red step, so neither of its two following steps can run", () => {
-  const read = jobs().arm!.steps.find((s) => s.id === "stack");
-  assert.ok(read);
-  const out = run(read, UNREADABLE);
-  assert.equal(out.status, 1, out.out);
-  assert.equal(out.calls.length, 3);
-  assert.equal(out.outputs, "", "no `number` output is written, so an unknown state is not read as not stacked");
-});
-
 test("a stacked pull request that is not the bottom one (its base is not main) is left alone: it is not even read as stacked, and nothing names it", () => {
   const out = run(armApproved(), { ...withPr({ ...APPROVED_PR, baseRefName: "admin/a11-1-below" }), ...STACKED });
   assert.equal(out.status, 0, out.out);
@@ -311,39 +302,11 @@ test("an approved stacked draft is marked ready, then stack-merged", () => {
   assert.ok(ready >= 0 && ready < out.calls.findIndex((c) => c.includes("-X PUT")), out.calls.join("\n"));
 });
 
-/** The `arm` job's steps as the runner would take them: the stack read, then whichever of the two steps its `if:` selects. */
-function runArmJob(table: Table): { out: string, calls: string[] } {
-  const steps = jobs().arm!.steps;
-  const read = steps.find((s) => s.id === "stack");
-  const notice = steps.find((s) => (s.run ?? "").includes("GitHub refuses auto-merge for stacks"));
-  const enable = stepRunning("arm", "gh pr merge");
-  assert.ok(read && notice, "arm has the stack read and the stacked notice");
-  assert.equal(notice.if, "steps.stack.outputs.number != ''");
-  assert.equal(enable.if, "steps.stack.outputs.number == ''");
-  const first = run(read, table);
-  assert.equal(first.status, 0, first.out);
-  const stacked = first.outputs.trim() !== "number=";
-  const second = run(stacked ? notice : enable, table);
-  assert.equal(second.status, 0, second.out);
-  return { out: second.out, calls: [...first.calls, ...second.calls] };
-}
-
-test("the arm job writes nothing for a stacked pull request and says why", () => {
-  const { out, calls } = runArmJob(STACKED);
-  assert.deepEqual(writes(calls), []);
-  assert.match(out, /AUTO-ARM: #311 is in a stack: GitHub refuses auto-merge for stacks, so arm-approved merges it with the stack merge once it is approved and green/);
-});
-
-test("the arm job still runs auto-merge for a pull request that is not in a stack", () => {
-  const { calls } = runArmJob(NOT_STACKED);
-  assert.deepEqual(writes(calls), [`pr merge ${PR} --repo ${REPOSITORY} --auto --merge`]);
-});
-
-test("the stack merge is the arm bot's alone: arm-approved mints, and the `arm` job and `relay` never call merge-async", () => {
+test("the stack merge is the arm bot's alone: arm-approved mints, and `relay` never calls merge-async", () => {
   const text = readFileSync(WORKFLOW, "utf8");
   const code = text.split("\n").filter((line) => !/^\s*#/.test(line)).join("\n");
   assert.equal(code.match(/merge-async/g)?.length, 2, "the PUT and the poll are the only places that name the API");
   const approved = jobs()["arm-approved"]!.steps;
   assert.ok(approved.some((s) => (s.run ?? "").includes("merge-async")));
-  for (const job of ["arm", "relay"]) assert.ok(!jobs()[job]!.steps.some((s) => (s.run ?? "").includes("merge-async")), `${job} must not merge`);
+  for (const job of ["relay"]) assert.ok(!jobs()[job]!.steps.some((s) => (s.run ?? "").includes("merge-async")), `${job} must not merge`);
 });

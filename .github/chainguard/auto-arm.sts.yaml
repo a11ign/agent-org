@@ -1,4 +1,4 @@
-# Trust policy for `.github/workflows/auto-arm.yml`'s `arm` job (a11ign/a11ign#4199), Octo STS v0.11.2 syntax; the same shape as a11ign/a11ign's
+# Trust policy for `.github/workflows/auto-arm.yml`'s `arm-approved` job (a11ign/a11ign#4199), Octo STS v0.11.2 syntax; the same shape as a11ign/a11ign's
 # (#4198), which carries the reasoning and the measurements (#4191). Every pattern is matched against the WHOLE claim, so none is anchored here.
 #
 # WHAT IT HOLDS: pull-request write (enable auto-merge), contents write (the merge itself) and workflows write (see below), on THIS repository
@@ -9,19 +9,18 @@
 # a11ign/lab#150, and lab#148 in auto-arm run 40092564867). Approved workflow changes merge like any other, with no person, by the chairman's
 # decision on 2026-10-24 (A11-203). The `main` binding below is what limits this write to `main`'s own `auto-arm.yml`.
 #
-# WHAT BINDS IT TO `main`: `pull_request` runs the workflow as it is on the BRANCH's merge ref and presents the same `sub` as
-# `pull_request_target`, so `sub` alone cannot tell a branch's edited copy from `main`'s. `job_workflow_ref` pinned to `@refs/heads/main`
-# can, with `event_name` naming the two triggers `auto-arm.yml`'s minting jobs run on: `pull_request_target` (the file as on `main`) and
-# `workflow_dispatch` on `main` (`arm-approved`, a11ign/a11ign#4969: an approving review runs the BRANCH's copy, so `relay` dispatches
-# `main`'s instead and mints nothing). A `pull_request` or `pull_request_review` run, a dispatch on another branch and every other
-# workflow are refused.
+# WHAT BINDS IT TO `main`: `pull_request` runs the workflow as it is on the BRANCH's merge ref, so a pull-request event never mints.
+# `job_workflow_ref` pinned to `@refs/heads/main` and `event_name` to `workflow_dispatch` admit exactly one run: `arm-approved`, dispatched on
+# `main` by `relay` (a11ign/a11ign#4969), whose `sub` is `ref:refs/heads/main`. A `pull_request` or `pull_request_review` run, a dispatch on
+# another branch and every other workflow are refused. `pull_request_target`, which also ran `main`'s copy, is no longer admitted: GitHub refuses
+# to start it on a public repository by default since 2026-12-04, and the chairman left that default on (2026-12-05).
 #
 # `sub` carries IMMUTABLE ids (`repo:<owner>@<id>/<repo>@<id>`), so `repo:a11ign/agent-org:...` never matches.
 issuer: https://token.actions.githubusercontent.com
-subject_pattern: repo:a11ign@320310787/agent-org@1388747923:(pull_request|ref:refs/heads/main)
+subject_pattern: repo:a11ign@320310787/agent-org@1388747923:ref:refs/heads/main
 claim_pattern:
   job_workflow_ref: a11ign/agent-org/\.github/workflows/auto-arm\.yml@refs/heads/main
-  event_name: pull_request_target|workflow_dispatch
+  event_name: workflow_dispatch
 permissions:
   pull_requests: write
   contents: write

@@ -50,8 +50,6 @@ test("a11ign/a11ign#4199: the policy grants pull-request write, contents write a
 test("a11ign/a11ign#4199: the policy mints for the runs of main's copy of this workflow and refuses the ones that are not its own", () => {
   const sub = (tail: string) => `${REPOSITORY_SUB}:${tail}`;
   const accepted = [
-    // `pull_request_target` runs `main`'s copy and presents the same sub as `pull_request` (a11ign/a11ign#4191), so the workflow ref is what is pinned.
-    ["pull_request_target (main's copy)", { sub: sub("pull_request"), job_workflow_ref: `${WORKFLOW}@refs/heads/main`, event_name: "pull_request_target" }],
     // a11ign/a11ign#4969: `relay` dispatches `main`'s copy, and `arm-approved` mints as that run.
     ["workflow_dispatch on main", { sub: sub("ref:refs/heads/main"), job_workflow_ref: `${WORKFLOW}@refs/heads/main`, event_name: "workflow_dispatch" }],
   ] as const;
@@ -66,6 +64,8 @@ test("a11ign/a11ign#4199: the policy mints for the runs of main's copy of this w
     ["pull_request_review, the branch's copy of the file (why `relay` mints nothing)", { sub: sub("pull_request"), job_workflow_ref: `${WORKFLOW}@refs/pull/12/merge`, event_name: "pull_request_review" }],
     ["a pull_request event, even carrying main's workflow ref (the event is pinned too)", { sub: sub("pull_request"), job_workflow_ref: `${WORKFLOW}@refs/heads/main`, event_name: "pull_request" }],
     ["pull_request_target claims carrying a branch's workflow ref", { sub: sub("pull_request"), job_workflow_ref: `${WORKFLOW}@refs/pull/12/merge`, event_name: "pull_request_target" }],
+    // GitHub refuses to start `pull_request_target` on a public repository by default (2026-12-04), and the chairman left that on: no job here runs on it, so the policy admits it no more.
+    ["pull_request_target, even as main's copy", { sub: sub("pull_request"), job_workflow_ref: `${WORKFLOW}@refs/heads/main`, event_name: "pull_request_target" }],
     ["another repository's id", { sub: "repo:a11ign@320310787/other@1:ref:refs/heads/main", job_workflow_ref: `${WORKFLOW}@refs/heads/main`, event_name: "pull_request_target" }],
     ["the name-form subject, which never matches (a11ign/a11ign#4191)", { sub: "repo:a11ign/agent-org:ref:refs/heads/main", job_workflow_ref: `${WORKFLOW}@refs/heads/main`, event_name: "pull_request_target" }],
     ["a workflow file merely ending the same way", { sub: sub("ref:refs/heads/main"), job_workflow_ref: `${WORKFLOW}.evil@refs/heads/main`, event_name: "pull_request_target" }],
@@ -75,27 +75,31 @@ test("a11ign/a11ign#4199: the policy mints for the runs of main's copy of this w
 
 test("a11ign/a11ign#4199 POSITIVE CONTROL for the matcher: a policy widened to any subject mints for what the real one refuses", () => {
   const widened = { ...POLICY, subject_pattern: ".*" };
-  const claims = { sub: "repo:evil@1/evil@2:pull_request", job_workflow_ref: `${WORKFLOW}@refs/heads/main`, event_name: "pull_request_target" };
+  const claims = { sub: "repo:evil@1/evil@2:ref:refs/heads/main", job_workflow_ref: `${WORKFLOW}@refs/heads/main`, event_name: "workflow_dispatch" };
   assert.ok(mints(widened, claims), "the matcher must be able to say yes");
   assert.ok(!mints(POLICY, claims), "and the real policy says no");
 });
 
-test("a11ign/a11ign#4199: arm mints for this identity, before the step that uses it", () => {
+test("a11ign/a11ign#4199: arm-approved mints for this identity, before the step that uses it", () => {
   const code = withoutComments(read(".github/workflows/auto-arm.yml"));
   const mint = code.indexOf("uses: octo-sts/action@");
   const use = code.indexOf("steps.octo-sts.outputs.token");
-  assert.ok(mint >= 0, "arm must mint with octo-sts/action");
+  assert.ok(mint >= 0, "arm-approved must mint with octo-sts/action");
   assert.ok(use > mint, "the step that reads the token must come AFTER the one that mints it");
 });
 
-testEach("a11ign/a11ign#4199: arm mints for this identity, before the step that uses it, with pull_request_target", [
-  { name: "the ask for the auto-arm identity", source: "code", expect: "match", pattern: /identity: auto-arm\n/, message: "arm must ask for the auto-arm identity" },
+testEach("a11ign/a11ign#4199: only arm-approved mints, for this identity; a pull-request event reaches it only through relay", [
+  { name: "the ask for the auto-arm identity", source: "code", expect: "match", pattern: /identity: auto-arm\n/, message: "arm-approved must ask for the auto-arm identity" },
   { name: "the commit pin", source: "code", expect: "match", pattern: /uses: octo-sts\/action@[0-9a-f]{40} # v/, message: "pin the commit, not the movable tag" },
-  { name: "the trigger that runs main's copy", source: "text", expect: "match", pattern: /^on:\n {2}pull_request_target:/m, message: "arm needs the trigger that runs main's copy" },
-  { name: "no pull_request trigger", source: "text", expect: "doesNotMatch", pattern: /^ {2}pull_request:/m, message: "no pull_request trigger: it would run the branch's copy of this file" },
+  { name: "no pull_request_target trigger", source: "code", expect: "doesNotMatch", pattern: /pull_request_target/, message: "GitHub refuses to start pull_request_target here (2026-12-04): a job on it never runs" },
+  { name: "the pull_request trigger", source: "text", expect: "match", pattern: /^on:\n {2}pull_request:/m, message: "pull-request events reach relay" },
+  { name: "every job that mints is arm-approved (or an outside job on a11ign's scope)", source: "mintingJobs", expect: "match", pattern: /^(arm-approved|outside-sweep|outside-stalled)(,(arm-approved|outside-sweep|outside-stalled))*$/, message: "a job on a pull-request event runs the branch's copy and must not mint" },
 ] as const, (c) => {
   const text = read(".github/workflows/auto-arm.yml");
-  const sources = { text, code: withoutComments(text) };
+  const code = withoutComments(text);
+  const jobs = [...code.split(/^jobs:\n/m)[1]!.matchAll(/^ {2}([a-z-]+):\n/gm)].map((m) => m[1]!);
+  const mintingJobs = jobs.filter((name) => jobBlock(code, name).includes("uses: octo-sts/action@")).join(",");
+  const sources = { text, code, mintingJobs };
   assert[c.expect](sources[c.source], c.pattern, c.message);
 });
 
@@ -129,8 +133,12 @@ testEach("a11ign/a11ign#4969: the review jobs hold the grants and the guards the
   { name: "relay holds no minting grant", source: "relay", expect: "doesNotMatch", pattern: /octo-sts|id-token/, message: "relay runs the branch's copy and must not mint" },
   { name: "relay holds the dispatch grant", source: "relay", expect: "match", pattern: / {4}permissions:\n {6}actions: write\n {4}runs-on/, message: "relay holds the dispatch grant and nothing else" },
   { name: "only an approval dispatches", source: "relay", expect: "match", pattern: /github\.event\.review\.state == 'approved'/, message: "a CHANGES_REQUESTED or COMMENTED review does nothing" },
+  { name: "a draft's pull-request event does nothing", source: "relay", expect: "match", pattern: /github\.event_name == 'pull_request' && github\.event\.pull_request\.draft == false/, message: "an approved draft is handed over by its approval" },
+  { name: "edited relays only for a base change", source: "relay", expect: "match", pattern: /github\.event\.action != 'edited' \|\| github\.event\.changes\.base != null/, message: "a title or body edit does nothing" },
+  { name: "unlabeled relays only for a hold", source: "relay", expect: "match", pattern: /github\.event\.action != 'unlabeled' \|\| startsWith\(github\.event\.label\.name, 'hold:'\)/, message: "lifting a hold: label relays; any other label does nothing" },
   { name: "a fork head does nothing", source: "relay", expect: "match", pattern: /head\.repo\.full_name == github\.repository/, message: "a fork head does nothing" },
   { name: "the base is read in relay", source: "relay", expect: "match", pattern: /github\.event\.pull_request\.base\.ref == 'main'/, message: "pull_request_review has no branches filter, so the base is read here" },
+  { name: "a newer event cancels the relay it supersedes", source: "relay", expect: "match", pattern: / {4}concurrency:\n {6}group: auto-arm-relay-\$\{\{ github\.event\.pull_request\.number \}\}\n {6}cancel-in-progress: true\n/, message: "one relay per pull request, the newest" },
   { name: "relay dispatches main's copy", source: "relay", expect: "match", pattern: /gh workflow run auto-arm\.yml .*--ref main/ },
   { name: "arm-approved runs only on main's dispatch", source: "approved", expect: "match", pattern: /github\.event_name == 'workflow_dispatch' && github\.ref == 'refs\/heads\/main'/ },
 ] as const, (c) => {
