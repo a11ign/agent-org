@@ -25550,6 +25550,11 @@
       "count": 2
     }
   },
+  "src/ticket-mode/pool-dialog-restart.test.ts": {
+    "clean-code-book/ai-no-inline-comments": {
+      "count": 1
+    }
+  },
   "src/ticket-mode/pool-drain.ts": {
     "@typescript-eslint/no-unused-vars": {
       "count": 1

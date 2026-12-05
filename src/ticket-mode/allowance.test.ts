@@ -121,6 +121,7 @@ test("A11-434: a worker held on the limit menu that then sits on another dialog 
   run.status("blocked");
   await run.advance(MIN);
   assert.notEqual(run.entry("NBF-1").allowance, undefined);
+  run.store.set({ ...run.store.get(), entries: run.store.get().entries.map((each) => ({ ...each, fallbacks: ["unknown-dialog" as const] })) });
   run.herdr.screens.set(pane, "Update available! 0.162.1 -> 0.163.0\n\n  1. Update now\n  2. Skip\n\n  Press enter to continue");
   await run.advance(MIN);
   assert.equal(run.entry("NBF-1").allowance, undefined);

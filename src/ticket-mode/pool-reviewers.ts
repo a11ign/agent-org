@@ -34,6 +34,7 @@ import { boardPullsOf } from "./kept-pulls.ts";
 import { openPulls, pullsOf } from "./board-view/view-types-and-filters.ts";
 import { pullLabel } from "./board-view/pull-label.ts";
 import { herdrStartRefusalReason } from "../herdr-agents.ts";
+import { redactForLog } from "./pane-redact.ts";
 import { closedWorkLines, closedWorkOf } from "./closed-work-account.ts";
 import { ticketDir } from "./ticket-paths.ts";
 import { doneWhenOf } from "./done-when.ts";
@@ -99,6 +100,9 @@ type StartAnswer = Readonly<{ refusal: string | null; tookOver: string | null; u
  * was `posted` meanwhile, or, for a caller that asks, the reviewer's verdict `file` is there now. Nothing is owed a fresh reviewer in any of them, now.
  */
 type NoRestart = "working" | "unread" | "moved" | "posted" | "file";
+
+/** A dialog a reviewer is stopped on (A11-496): its first line, and whether one fresh reviewer may be tried in its place. */
+type StuckDialog = Readonly<{ first: string; restart: boolean }>;
 
 /** The pull request body a reviewer reads, as the host gave it; empty when the host gave none. */
 const bodyOf = (state: ReviewState): string => String(state.view.body ?? "");
@@ -277,7 +281,8 @@ async function lookAt(ctx: PoolContext, reviewer: ReviewerPort, url: string, giv
   // A reviewer started for this head with no review posted on it yet, or one re-reviewing a head its block stands on, may be stopped on a dialog (A11-221).
   // A reviewer started before its head's approval was carried has no review of its own posted, so it is still helped past a dialog (A11-482).
   const mayShowDialog = reviewerStarted.has(key) && (!reviewPostedAt(state.reviews, head) || reviewerRereviewed.has(key));
-  const dialog = reviewing && mayShowDialog ? await stoppedDialog(ctx, reviewer, url, ref) : null;
+  const stuck = reviewing && mayShowDialog ? await stoppedDialog(ctx, reviewer, url, ref) : null;
+  const dialog = stuck === null ? null : await freshReviewerOnce(ctx, reviewer, { url, state, stuck, owed: !posted });
   const read: PullRead = {
     head, settled: state.settled, reviewing, verdict: reviewWordAt(state.reviews, head) ?? (carried ? "approved" : null),
     earlier: earlierReviewWord(state.reviews, head), refusal: started?.refusal ?? null, unposted, ...(tookOver === undefined ? {} : { tookOver }), ...(unclaimed === undefined ? {} : { unclaimed }),
@@ -342,12 +347,12 @@ async function retryVerdict(ctx: PoolContext, port: ReviewerPort, state: ReviewS
 
 /**
  * Starts a new reviewer for a head whose reviewer has ended; `counts` says whether herdr's refusal of it counts toward the head's refusal note (A11-241). It does not adopt a pane herdr still lists for the head: that is the reviewer that ended, and the port closes it before it starts the new one. The memory is written by the start.
- * It is the one path of both fresh starts (A11-459 and A11-485), and it LOOKS AGAIN FIRST (A11-519): a start closes the reviewer before it, so one that was still working, or whose review landed after the sweep read the pull request, would be cut
+ * It is the one path of every fresh start (A11-459, A11-485 and A11-496), and it LOOKS AGAIN FIRST (A11-519): a start closes the reviewer before it, so one that was still working, or whose review landed after the sweep read the pull request, would be cut
  * off and paid for twice. It answers `skipped` with the reason, and starts nothing, when {@link noRestartFor} finds one, or when `stillOwed`, a caller's own last look, says the head is owed none (`file`).
- * `ctx` is the pool, `port` the reviewer, and `url` and `state` the pull request at the head.
+ * `ctx` is the pool, `port` the reviewer, and `url` and `state` the pull request at the head. `stuck` replaces a reviewer stopped on a dialog it cannot answer (A11-496), which the port reads as working, since it has not exited.
  */
-async function startAgain(ctx: PoolContext, port: ReviewerPort, url: string, state: ReviewState, { counts, stillOwed }: Readonly<{ counts: boolean; stillOwed?: () => boolean }>): Promise<StartAnswer> {
-  const skipped = await noRestartFor(ctx, port, { pr: url, head: state.head }) ?? (stillOwed?.() === false ? "file" : null);
+async function startAgain(ctx: PoolContext, port: ReviewerPort, url: string, state: ReviewState, { counts, stillOwed, stuck }: Readonly<{ counts: boolean; stillOwed?: () => boolean; stuck?: true }>): Promise<StartAnswer> {
+  const skipped = await noRestartFor(ctx, port, { ref: { pr: url, head: state.head }, stuck }) ?? (stillOwed?.() === false ? "file" : null);
   if (skipped === "posted") forgetPostedHead(ctx, url, state.head);
   if (skipped !== null) return { refusal: null, tookOver: null, skipped };
   return startWith(ctx, port, url, state.head, { ...await firstReviewKind(ctx, url, state), adopts: false, counts, restarts: true });
@@ -361,10 +366,10 @@ function forgetPostedHead(ctx: PoolContext, url: string, head: string): void {
 
 /**
  * Why a fresh reviewer for `ref` (its pull request and head) is not to start now, or null when it is (A11-519): in this order, the `port`'s reviewer is working again, or the pull request read afresh through the pool `ctx` (never the
- * sweep's shared read, A11-365) cannot be read, has moved to another head (which gets its own first review), or has a review posted at this head. It changes nothing.
+ * sweep's shared read, A11-365) cannot be read, has moved to another head (which gets its own first review), or has a review posted at this head. A reviewer `stuck` on a dialog is not asked whether it works (A11-496). It changes nothing.
  */
-async function noRestartFor(ctx: PoolContext, port: ReviewerPort, ref: ReviewerRef): Promise<NoRestart | null> {
-  if (await port.settled(ref) === "working") return "working";
+async function noRestartFor(ctx: PoolContext, port: ReviewerPort, { ref, stuck }: Readonly<{ ref: ReviewerRef; stuck?: true }>): Promise<NoRestart | null> {
+  if (stuck === undefined && await port.settled(ref) === "working") return "working";
   const fresh = await ctx.codeHost.readReviewState(ref.pr, { fresh: true });
   if (fresh === null) return "unread";
   if (fresh.head !== ref.head) return "moved";
@@ -762,15 +767,16 @@ function sayClaimProblem(ctx: PoolContext, { reason, started }: NonNullable<Pull
 }
 
 /**
- * The dialog the head's reviewer is stopped on and the port could not answer (A11-221, contract 1.6): its first line, or null while the reviewer shows none (a reviewer of 1.5, which has no `unblock`, never does). A dialog the
- * port answered is logged. One it left is logged once per dialog, and kept on the pull request's read until a look finds none.
+ * The dialog the head's reviewer is stopped on and the port could not answer (A11-221, contract 1.6): its first line, and whether a fresh reviewer may be tried for it (A11-496: not for Codex's trust dialog, nor for the
+ * last look's finding kept by a look that could not be made), or null while the reviewer shows none (a reviewer of 1.5, which has no `unblock`, never does). A dialog the port answered is logged. One it left is logged
+ * once per dialog, with its text (contract 2.1), and kept on the pull request's read until a look finds none.
  */
-async function stoppedDialog(ctx: PoolContext, reviewer: ReviewerPort, url: string, ref: ReviewerRef): Promise<string | null> {
+async function stoppedDialog(ctx: PoolContext, reviewer: ReviewerPort, url: string, ref: ReviewerRef): Promise<StuckDialog | null> {
   const before = ctx.pullReads.get(url);
   // A look that could not be made says nothing of a dialog, so the last look's finding at this head stands.
-  const unread = (why: string): string | null => {
+  const unread = (why: string): StuckDialog | null => {
     sayOnce(ctx, `${url}@${ref.head}#dialog-unread`, `${url}: the reviewer's dialog could not be looked at (${why}); the last look stands until one can`);
-    return before?.head === ref.head ? (before.dialog ?? null) : null;
+    return before?.head === ref.head && before.dialog !== undefined ? { first: before.dialog, restart: false } : null;
   };
   let seen: ReviewerDialog | null | undefined;
   try {
@@ -784,8 +790,26 @@ async function stoppedDialog(ctx: PoolContext, reviewer: ReviewerPort, url: stri
     log(`${url}: answered the reviewer's dialog at ${ref.head.slice(0, 8)}: "${seen.answered}"`);
     return null;
   }
-  sayOnce(ctx, `${url}@${ref.head}#dialog:${seen.stuck}`, `${url}: the reviewer stopped on a dialog it cannot answer: "${seen.stuck}"; a person answers it in herdr`);
-  return seen.stuck;
+  sayOnce(ctx, `${url}@${ref.head}#dialog:${seen.stuck}`, `${url}: the reviewer stopped on a dialog it cannot answer: "${seen.stuck}"; its text: ${redactForLog(seen.text ?? seen.stuck)}`);
+  return { first: seen.stuck, restart: seen.trust !== true };
+}
+
+/**
+ * The first line of the dialog `stuck` that the reviewer of `url` at the head of `state` is stopped on, once the pool `ctx` has tried one fresh reviewer for the head in its place through `port` (A11-496), or null when it
+ * did, so no person is asked. Only a head still `owed` its review gets one: a re-review's head has its review posted, and a carried approval needs none. A dialog the fresh reviewer may not be tried for, a head that had
+ * its fresh reviewer already, and a start that was skipped keep the dialog for a person. A refused start does not: the port closes the stuck reviewer before it starts one, so the next look finds what is left. Nothing is
+ * pressed in the dialog.
+ */
+async function freshReviewerOnce(ctx: PoolContext, port: ReviewerPort, { url, state, stuck, owed }: Readonly<{ url: string; state: ReviewState; stuck: StuckDialog; owed: boolean }>): Promise<string | null> {
+  const key = `${url}@${state.head}`;
+  if (!stuck.restart || !owed || ctx.reviewerDialogRestarts.has(key)) return stuck.first;
+  ctx.reviewerDialogRestarts.add(key);
+  const started = await startAgain(ctx, port, url, state, { counts: false, stuck: true });
+  if (started.skipped !== undefined) return stuck.first;
+  const head = state.head.slice(0, 8);
+  log(started.refusal === null ? `${url}: a fresh reviewer was started at ${head}, once, because its reviewer stopped on a dialog the board cannot classify`
+    : `${url}: a fresh reviewer for the dialog at ${head} could not be started (${started.refusal}); the next look reads what is left`);
+  return null;
 }
 
 /** Logs `line` once per `key`: the pool looks at the same pull request on every sweep. */
