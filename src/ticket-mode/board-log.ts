@@ -59,10 +59,12 @@ const TIMER_ROUTINE = /^(?:(?:Starting|Finished) agent-org-watchdog\.service\b|a
 /** The first line of `text` that says something. PURE. */
 const firstLine = (text: string): string => text.split("\n").map((line) => line.trim()).find((line) => line !== "") ?? "";
 
+/** The `journalctl` arguments that choose what is read: both units, after `sinceMs`. These name the read in its `source`. PURE. */
+const journalWindow = (sinceMs: number): string[] => ["--user", ...Object.keys(UNITS).flatMap((unit) => ["-u", unit]), "--since", `@${Math.floor(sinceMs / 1000)}`];
+
 /** The `journalctl` arguments that read both units after `sinceMs`, newest {@link JOURNAL_LINES} at most, as JSON of the fields used. PURE. */
 export function journalArgs(sinceMs: number): string[] {
-  return ["--user", ...Object.keys(UNITS).flatMap((unit) => ["-u", unit]), "--since", `@${Math.floor(sinceMs / 1000)}`, "-n", String(JOURNAL_LINES), "-o", "json",
-    "--output-fields=MESSAGE,USER_UNIT,UNIT,_SYSTEMD_USER_UNIT", "--no-pager"];
+  return [...journalWindow(sinceMs), "-n", String(JOURNAL_LINES), "-o", "json", "--output-fields=MESSAGE,USER_UNIT,UNIT,_SYSTEMD_USER_UNIT", "--no-pager"];
 }
 
 /** A journal field's text: journald stores a message that is not valid UTF-8 text as an array of bytes. Null for a field that is neither. PURE. */
@@ -106,7 +108,7 @@ function journalRecords(output: string): Readonly<Record<string, unknown>>[] {
 /** The lines of the user journal after `sinceMs`. THROWS {@link LogReadFailure} naming the command when `journalctl` fails. */
 async function journalLines(sinceMs: number, deps: LogDeps): Promise<Omit<BoardLogRead, "unknownTimes">> {
   const args = journalArgs(sinceMs);
-  const source = `journalctl ${args.slice(0, 7).join(" ")}`;
+  const source = `journalctl ${journalWindow(sinceMs).join(" ")}`;
   let output: string;
   try {
     output = await deps.journal(args);
@@ -160,12 +162,13 @@ function journalctl(args: readonly string[]): Promise<string> {
   });
 }
 
-/** A file's text, or null when it cannot be read. */
+/** A log file's text, or null when there is no such file. A file that is there and cannot be read THROWS {@link LogReadFailure} naming it: an unreadable log is not an empty one. */
 function readOrNull(path: string): string | null {
   try {
     return readFileSync(path, "utf8");
-  } catch {
-    return null;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw new LogReadFailure(`${path}: ${String((err as Error)?.message ?? err)}`);
   }
 }
 

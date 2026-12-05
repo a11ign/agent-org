@@ -7,11 +7,12 @@
 //   code writes: `start: A11-451 started in t-a11-451` (the line this ticket adds to `openRun`) and `ERROR watchdog: the restart was refused: …` (`watchdog.ts`).
 // - `instance.log` and `watchdog.log` are the same lines as launchd's unit log files hold them: only what each process wrote, an instance line with no time, a watchdog line with its own ISO time first.
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { mkdirSync, readFileSync } from "node:fs";
 import { test } from "node:test";
 import { testEach } from "../lib/test-each.ts";
 import { kindsOf, type LogKind, type LogUnit } from "./board-log-kinds.ts";
-import { JOURNAL_LINES, journalArgs, type LogDeps, LogReadFailure, readBoardLog } from "./board-log.ts";
+import { defaultLogDeps, JOURNAL_LINES, journalArgs, type LogDeps, LogReadFailure, readBoardLog } from "./board-log.ts";
+import { tmpDir } from "../lib/tmp-fixture.ts";
 
 const fixture = (name: string): string => readFileSync(new URL(`./fixtures/board-log/${name}`, import.meta.url), "utf8");
 const JOURNAL = fixture("journal.jsonl");
@@ -145,4 +146,13 @@ test("under launchd the unit log files are read: a watchdog line by its own time
 
 test("a machine with neither systemd nor launchd is refused by name", async () => {
   await assert.rejects(readBoardLog({ sinceMs: WINDOW }, recorded("win32").deps), /this machine is win32/);
+});
+
+test("a launchd log file that is not there has no lines, and one that cannot be read is a failure naming it, never an empty log", async () => {
+  const dir = tmpDir("board-log-read-");
+  const { read } = defaultLogDeps();
+  assert.equal(read(`${dir}/instance.log`), null);
+  assert.throws(() => read(dir), (err: unknown) => err instanceof LogReadFailure && err.message.startsWith(`${dir}: `) && /EISDIR/.test(err.message));
+  mkdirSync(`${dir}/.agent-org/logs/instance.log`, { recursive: true });
+  await assert.rejects(readBoardLog({ sinceMs: WINDOW }, { ...recorded("darwin").deps, home: dir, read }), LogReadFailure);
 });
