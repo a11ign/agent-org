@@ -57,6 +57,17 @@ test("doctor: Codex missing from PATH, logged out, or unable to run `codex login
   assert.deepEqual([cannot.ok, cannot.detail], [false, "/home/me/.local/bin/codex could not run `codex login status`"]);
 });
 
+test("A11-500: Codex missing is left for a person as frozen, since Codex has a pin, and a login as access; a passing row carries no repair", async () => {
+  const [, missing] = await doctorChecks({}, depsOf({ exec: exec({ path: null }) }));
+  assert.deepEqual([missing.repair?.item, "run" in (missing.repair ?? {})], ["frozen", false]);
+  for (const status of [1, null]) {
+    const [, loggedOut] = await doctorChecks({}, depsOf({ exec: exec({ status }) }));
+    assert.deepEqual([loggedOut.repair?.item, "run" in (loggedOut.repair ?? {})], ["access", false], String(status));
+  }
+  const [, working] = await doctorChecks({}, depsOf({ exec: exec({ status: 0 }) }));
+  assert.equal(working.repair, undefined);
+});
+
 /** What an onboard step is given: no prompt answers, since the step asks nothing. */
 function stepDeps(over: Partial<PluginDeps> = {}): OnboardStepDeps {
   const refused = async (): Promise<string> => { throw new Error("the Codex step asks nothing"); };

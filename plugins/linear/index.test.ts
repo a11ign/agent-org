@@ -8,6 +8,8 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { tmpDir } from "../../src/lib/tmp-fixture.ts";
 import { fakePluginDeps } from "../../src/plugins/fakes/deps.ts";
+import { fakePluginRepairs } from "../../src/plugins/fakes/repairs.ts";
+import type { Runnable } from "../../src/install/doctor-repair.ts";
 import { loadEnabled } from "../../src/plugins/loader.ts";
 import { defaultCatalog, pluginNamed } from "../../src/plugins/registry.ts";
 import { resolveProviders } from "../../src/ticket-mode/providers.ts";
@@ -94,33 +96,122 @@ test("A11-359: only the board's process keeps the count of calls in the state fo
   assert.equal(existsSync(join(dir, "linear-calls.json")), true, "the board does");
 });
 
-test("the plugin's rows are the ones doctor had: the key is readable, and Linear's MCP is connected, each with its own fix", () => {
-  const rows = (deps: ReturnType<typeof depsWith>, settings = {}) => Object.fromEntries(doctorChecks(settings, deps).map((row) => [row.name, row]));
-  const working = rows(depsWith());
-  assert.deepEqual(Object.keys(working), ["tracker key", "linear mcp", "linear calls"]);
+test("the plugin's rows are the ones doctor had: the key is readable, and Linear's MCP is connected, each with its own fix", async () => {
+  const rows = async (deps: ReturnType<typeof depsWith>, settings = {}) => Object.fromEntries((await doctorChecks(settings, deps)).map((row) => [row.name, row]));
+  const working = await rows(depsWith());
+  assert.deepEqual(Object.keys(working), ["tracker key", "linear mcp", "linear calls", "ticket label"]);
   assert.deepEqual([working["tracker key"].ok, working["tracker key"].detail], [true, "readable from Keychain service agent-org-linear"]);
   assert.deepEqual([working["linear mcp"].ok, working["linear mcp"].detail], [true, "linear: https://mcp.linear.app/mcp (HTTP) - ✔ Connected"]);
   assert.equal(JSON.stringify(working).includes(KEY), false, "the key is never in a row");
-  const noKey = rows(depsWith({ key: null }));
+  const noKey = await rows(depsWith({ key: null }));
   assert.equal(noKey["tracker key"].fix, "security add-generic-password -a \"$USER\" -s agent-org-linear -w");
-  const noFile = rows(depsWith({}), { key: { path: "/k/linear.key" } });
+  const noFile = await rows(depsWith({}), { key: { path: "/k/linear.key" } });
   assert.equal(noFile["tracker key"].fix, "write your Linear personal API key to /k/linear.key with mode 600, or run `agent-org onboard`");
-  const open = rows(depsWith({ files: { "/k/linear.key": KEY }, modes: { "/k/linear.key": 0o644 } }), { key: { path: "/k/linear.key" } });
+  const open = await rows(depsWith({ files: { "/k/linear.key": KEY }, modes: { "/k/linear.key": 0o644 } }), { key: { path: "/k/linear.key" } });
   assert.deepEqual([open["tracker key"].ok, open["tracker key"].detail, open["tracker key"].fix], [false, "/k/linear.key can be read by other users (mode 644)", "chmod 600 /k/linear.key"]);
-  const private600 = rows(depsWith({ files: { "/k/linear.key": KEY }, modes: { "/k/linear.key": 0o600 } }), { key: { path: "/k/linear.key" } });
+  const private600 = await rows(depsWith({ files: { "/k/linear.key": KEY }, modes: { "/k/linear.key": 0o600 } }), { key: { path: "/k/linear.key" } });
   assert.equal(private600["tracker key"].ok, true);
-  assert.equal(rows(depsWith(), { key: { path: "relative" } })["tracker key"].ok, false, "a key of the wrong shape fails its row, with the refusal's words");
-  assert.match(rows(depsWith(), { key: { path: "relative" } })["tracker key"].detail, /must be an absolute path/);
+  assert.equal((await rows(depsWith(), { key: { path: "relative" } }))["tracker key"].ok, false, "a key of the wrong shape fails its row, with the refusal's words");
+  assert.match((await rows(depsWith(), { key: { path: "relative" } }))["tracker key"].detail, /must be an absolute path/);
 });
 
-test("Linear's MCP row says whether Claude Code has it, whether it connects, and whether `claude` can run", () => {
-  const mcp = (output: string | null) => doctorChecks({}, depsWith({ mcp: output }))[1];
-  const absent = mcp("bookctx: http://x - ✔ Connected\n");
+test("Linear's MCP row says whether Claude Code has it, whether it connects, and whether `claude` can run", async () => {
+  const mcp = async (output: string | null) => (await doctorChecks({}, depsWith({ mcp: output })))[1];
+  const absent = await mcp("bookctx: http://x - ✔ Connected\n");
   assert.deepEqual([absent.ok, absent.detail], [false, "Claude Code has no `linear` MCP, so workers cannot read their tickets"]);
   assert.match(absent.fix ?? "", /agent-org onboard/);
-  const failing = mcp("linear: https://mcp.linear.app/mcp (HTTP) - ✘ Failed to connect\n");
+  const failing = await mcp("linear: https://mcp.linear.app/mcp (HTTP) - ✘ Failed to connect\n");
   assert.equal(failing.ok, false);
   assert.match(failing.fix ?? "", /claude mcp remove linear --scope user/);
-  const none = mcp(null);
+  const none = await mcp(null);
   assert.deepEqual([none.ok, none.detail], [false, "`claude mcp list` could not run"]);
+});
+
+/** A Linear that answers the team the `ticket label` row asks for (FAKE, unless `teams` says) and the labels it can give a ticket, and records the variables of each call. */
+function labelLinear({ labels = ["Ticket mode", "Bug"] as string[], teams = [{ id: "t1", key: "FAKE" }], groups = [] as string[], workspace = [] as string[] } = {}) {
+  const asked: { query: string; variables: Record<string, unknown>; key: string | null }[] = [];
+  const fetch: typeof globalThis.fetch = async (_url, init) => {
+    const { query, variables } = JSON.parse(String(init?.body)) as { query: string; variables: Record<string, unknown> };
+    asked.push({ query, variables, key: new Headers(init?.headers).get("authorization") });
+    const data = query.includes("issueLabels")
+      ? { issueLabels: { nodes: [...labels.map((name) => ({ name, isGroup: false })), ...groups.map((name) => ({ name, isGroup: true })), ...workspace.map((name) => ({ name, isGroup: false }))] } }
+      : { teams: { nodes: teams } };
+    return new Response(JSON.stringify({ data }), { status: 200 });
+  };
+  return { asked, fetch };
+}
+
+const labelRow = async (settings: Record<string, unknown>, over: Parameters<typeof fakePluginDeps>[0] = {}) =>
+  (await doctorChecks(settings, { ...depsWith(), ...over })).find(({ name }) => name === "ticket label")!;
+
+test("A11-500: the ticket label row fails when ticketLabel is unset or names a label the team lacks, naming the team's labels, and passes when the team has it", async () => {
+  const linear = labelLinear({ groups: ["Area"], workspace: ["Bug"] });
+  const unset = await labelRow({}, { fetch: linear.fetch });
+  assert.deepEqual([unset.ok, unset.detail], [false, "tickets.providers.tracker.ticketLabel is not set, so `file_ticket` refuses every ticket: team FAKE's labels are Ticket mode, Bug"],
+    "each name once, and no group, which no ticket is given");
+  assert.equal(unset.fix, "set tickets.providers.tracker.ticketLabel to the label tickets are filed with");
+  assert.equal(linear.asked[0].key, KEY, "Linear is asked with the block's key, which no row prints");
+  assert.equal(JSON.stringify(unset).includes(KEY), false);
+  const lacking = await labelRow({ ticketLabel: "Agent" }, { fetch: labelLinear().fetch });
+  assert.deepEqual([lacking.ok, lacking.detail], [false, "tickets.providers.tracker.ticketLabel is Agent, which team FAKE lacks, so `file_ticket` refuses every ticket: team FAKE's labels are Ticket mode, Bug"]);
+  assert.equal(lacking.repair, undefined, "a label that is set is a person's choice: nothing rewrites it");
+  const held = await labelRow({ ticketLabel: "Ticket mode" }, { fetch: labelLinear().fetch });
+  assert.deepEqual([held.ok, held.detail, held.repair], [true, "Ticket mode, which team FAKE has", undefined]);
+  const picked = labelLinear({ teams: [{ id: "t9", key: "OPS" }] });
+  assert.equal((await labelRow({ ticketLabel: "Ticket mode" }, { fetch: picked.fetch, pick: { team: "OPS" } })).detail, "Ticket mode, which team OPS has");
+  assert.deepEqual(picked.asked.map(({ variables }) => variables), [{ key: "OPS" }, { id: "t9" }], "the team tickets.pick names, and that team's labels");
+});
+
+test("A11-500: an unset ticket label is repaired as Ticket mode only when the team has a label of that name, through the host-file writer", async () => {
+  const host = { tickets: { providers: { tracker: { provider: "linear" } } } };
+  const repairs = fakePluginRepairs(host);
+  const unset = await labelRow({}, { fetch: labelLinear().fetch, repairs });
+  const repair = unset.repair as Runnable;
+  assert.equal(repair.says, "write tickets.providers.tracker.ticketLabel as Ticket mode");
+  assert.deepEqual(await repair.run(), { ok: true, line: "wrote tickets.providers.tracker.ticketLabel as Ticket mode, and the old host file is kept at /host.json.before-repair-test" });
+  assert.deepEqual(repairs.record.edits, [[{ path: ["tickets", "providers", "tracker", "ticketLabel"], value: "Ticket mode" }]]);
+  assert.equal((await labelRow({}, { fetch: labelLinear().fetch })).repair, undefined, "deps that give no repairs build none");
+  const other = await labelRow({}, { fetch: labelLinear({ labels: ["Bug", "ticket mode"] }).fetch, repairs });
+  assert.deepEqual([other.ok, other.repair], [false, undefined], "no label named exactly Ticket mode: which label tickets are filed with is a choice no command knows");
+  assert.match(other.detail, /team FAKE's labels are Bug, ticket mode$/);
+  // The plan's rule: exactly one candidate. The team's label and the workspace's of the same name are two, and so are two that differ only in case.
+  for (const [labels, workspace] of [[["Ticket mode"], ["Ticket mode"]], [["Ticket mode", "ticket mode"], []], [["Ticket mode", " Ticket Mode "], []]]) {
+    const two = await labelRow({}, { fetch: labelLinear({ labels, workspace }).fetch, repairs });
+    assert.deepEqual([two.ok, two.repair], [false, undefined], `${JSON.stringify([...labels, ...workspace])} leave a choice of label`);
+  }
+  assert.match((await labelRow({}, { fetch: labelLinear({ labels: ["Ticket mode"], workspace: ["Ticket mode"] }).fetch })).detail, /team FAKE's labels are Ticket mode$/, "the row names each label once");
+  const since = fakePluginRepairs({ tickets: { providers: { tracker: { provider: "linear", ticketLabel: "Agent" } } } });
+  const late = (await labelRow({}, { fetch: labelLinear().fetch, repairs: since })).repair as Runnable;
+  assert.deepEqual([await late.run(), since.record.edits], [{ ok: true, line: "tickets.providers.tracker.ticketLabel is set already, so nothing was written" }, []], "a label set since the row was read is left");
+  const blockless = (await labelRow({}, { fetch: labelLinear().fetch, repairs: fakePluginRepairs({ tickets: {} }) })).repair as Runnable;
+  assert.deepEqual(await blockless.run(), { ok: false, line: "the host file has no tracker block that names its provider to put the label in: run `agent-org onboard`, which writes it" });
+});
+
+test("A11-500: labels that cannot be read leave the ticket label row failed and unrepaired, saying why", async () => {
+  const refused: typeof globalThis.fetch = () => Promise.reject(new Error("fetch failed"));
+  const repairs = fakePluginRepairs({ tickets: { providers: { tracker: { provider: "linear" } } } });
+  const unset = await labelRow({}, { fetch: refused, repairs });
+  assert.deepEqual([unset.ok, unset.detail, unset.repair], [false, "tickets.providers.tracker.ticketLabel is not set, so `file_ticket` refuses every ticket, and the team's labels could not be read: fetch failed", undefined]);
+  const set = await labelRow({ ticketLabel: "Ticket mode" }, { fetch: refused });
+  assert.deepEqual([set.ok, set.detail], [false, "tickets.providers.tracker.ticketLabel is Ticket mode, and whether the team a ticket is filed in has it is unknown: its labels could not be read: fetch failed"]);
+  const keyless = await labelRow({ ticketLabel: "Ticket mode" }, { ...depsWith({ key: null }), fetch: labelLinear().fetch });
+  assert.equal(keyless.ok, false, "no key, no labels read");
+  const many = await labelRow({}, { fetch: labelLinear({ teams: [{ id: "a", key: "A" }, { id: "b", key: "B" }] }).fetch, repairs });
+  assert.match(many.detail, /tickets\.pick names no team, and the workspace has more than one team/);
+  assert.equal(many.repair, undefined);
+});
+
+test("A11-500: a calls count that cannot be read is repaired by moving it aside, so the board writes it afresh", async () => {
+  const repairs = fakePluginRepairs();
+  const unreadable = await doctorChecks({}, { ...depsWith(), fetch: labelLinear().fetch, stateDir: "/state", readFile: () => { throw Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" }); }, repairs });
+  const calls = unreadable.find(({ name }) => name === "linear calls")!;
+  assert.equal(calls.ok, false);
+  const repair = calls.repair as Runnable;
+  assert.equal(repair.says, "move /state/linear-calls.json aside, so the board writes it afresh");
+  assert.deepEqual(await repair.run(), { ok: true, line: "moved /state/linear-calls.json to /state/linear-calls.json.unreadable-test" });
+  assert.deepEqual(repairs.record.moved, ["/state/linear-calls.json"]);
+  const garbled = await doctorChecks({}, { ...depsWith({ files: { "/state/linear-calls.json": "not json" } }), fetch: labelLinear().fetch, stateDir: "/state", repairs });
+  assert.equal((garbled.find(({ name }) => name === "linear calls")!.repair as Runnable).says, "move /state/linear-calls.json aside, so the board writes it afresh");
+  const none = await doctorChecks({}, { ...depsWith(), fetch: labelLinear().fetch, stateDir: "/state", repairs });
+  assert.equal(none.find(({ name }) => name === "linear calls")!.repair, undefined, "a file that is not there is no call yet, which passes");
 });
