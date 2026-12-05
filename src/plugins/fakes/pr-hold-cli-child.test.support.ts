@@ -17,13 +17,6 @@ import type { HoldRepoSpec, HoldSpec } from "./pr-hold-cli.test.support.ts";
 const spec = JSON.parse(readFileSync(String(process.env.PR_HOLD_FAKE_SPEC), "utf8")) as HoldSpec & { cli: string; out: string };
 const asked: string[] = [];
 
-/** A row a pull request closes: by its number in the pull request's own repository, or as `owner/repo#number` in another. */
-function closedRow(closed: number | string): { number: number; labels: string[]; repo?: string } {
-  if (typeof closed === "number") return { number: closed, labels: [] };
-  const [repo, number] = closed.split("#");
-  return { number: Number(number), labels: [], repo };
-}
-
 /** The fake code host of one repository, holding the pull requests, rows and labels the spec gives it. */
 function hostOf(repo: string, seed: HoldRepoSpec): ReturnType<typeof createFakeCodeHost> {
   const host = createFakeCodeHost();
@@ -46,6 +39,13 @@ function hostOf(repo: string, seed: HoldRepoSpec): ReturnType<typeof createFakeC
     if (refusal !== undefined) throw new Error(refusal);
   };
   return host;
+}
+
+/** A row a pull request closes: by its number in the pull request's own repository, or as `owner/repo#number` in another. */
+function closedRow(closed: number | string): { number: number; labels: string[]; repo?: string } {
+  if (typeof closed === "number") return { number: closed, labels: [] };
+  const [repo, number] = closed.split("#");
+  return { number: Number(number), labels: [], repo };
 }
 
 const hosts = new Map(Object.entries(spec.repos).map(([repo, seed]) => [repo, hostOf(repo, seed)]));

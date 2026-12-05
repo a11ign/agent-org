@@ -48,7 +48,7 @@ afterEach(() => forgetActivation());
 
 const row = (number: number, labels: string[], state?: string) => ({ number, labels, ...(state ? { state } : {}) });
 
-// --- the rule: one pure function over the six names ---------------------------------------------------------------------------------
+// --- the rule: one pure function over the six names
 
 test("STATE_LABELS is the six names, and the spellings the vocabulary and the gate declare agree with them", () => {
   assert.deepEqual([...STATE_LABELS].sort(), ["backlog", "blocked", "epic", "in-progress", "parked", "ready"]);
@@ -87,7 +87,7 @@ test("a CLOSED row carrying none is NOT a finding (it has no lane to be in), and
   assert.equal(stateLabelFindings([row(5, ["out-of-release"])]).length, 1);
 });
 
-// --- a row being filed is not a row in no state (#4048) ------------------------------------------------------------------------------
+// --- a row being filed is not a row in no state (#4048)
 
 // `row-file` adds the state label last, so a filing has a 12 to 13 s gap with none; the tick read in it three times on 2026-10-08 (#4043, #4044, #4047).
 // MUTATIONS, run by hand and recorded on the row: the grace never excusing (the 13 s case goes red), always excusing (the 10-minute, MANY and malformed-`createdAt`
@@ -140,8 +140,13 @@ test("`rowsBeingFiled` names exactly the rows the grace excused, so a reader can
   assert.deepEqual(stateLabelFindings(rows, { now: NOW }).map((f) => f.number), [11, 13, 15], "and the findings are the complement");
 });
 
-// --- the decline path never writes a row to no state --------------------------------------------------------------------------------
+// --- the decline path never writes a row to no state
 
+const noGh = (cmd: string): string => { throw new Error(`a decline reached \`${cmd}\` through its run: GitHub is the code host's`); };
+const CLAIMED = ["in-progress", "started", "was-ready", "session:worker-7", "out-of-release", "lane:any"];
+const RECORD = [claimRecordComment({ session: "worker-7", nothing: "the claim named no branch and no worktree" })];
+const decline = (b: ReturnType<typeof board>, options: Record<string, unknown> = {}) =>
+  declineRow(3643, "worker-7", { run: b.run as never, fetchComments: () => RECORD, moveStatus: (() => ({ moved: true })) as never, recordGone: () => {}, ...options });
 /**
  * The fake code host holding row 3643: REACTIVE, because the decline re-reads the row after its edit (A11-160, step 7: the rows are the code host's). `held` is the row itself, so a test changes its labels as the
  * answerer would; `edits` are the edits the decline made, as the labels removed and added. With `landsAdds` off the edit exits well, removes what it was told and adds nothing.
@@ -157,11 +162,6 @@ function board(labels: string[], state = "OPEN", landsAdds = true) {
   const edits = () => watched.calls.filter((call) => call.op === "editRowLabels").map((call) => ({ removed: call.request.remove as string[], added: call.request.add as string[] }));
   return { held, get edits() { return edits(); }, run: noGh };
 }
-const noGh = (cmd: string): string => { throw new Error(`a decline reached \`${cmd}\` through its run: GitHub is the code host's`); };
-const CLAIMED = ["in-progress", "started", "was-ready", "session:worker-7", "out-of-release", "lane:any"];
-const RECORD = [claimRecordComment({ session: "worker-7", nothing: "the claim named no branch and no worktree" })];
-const decline = (b: ReturnType<typeof board>, options: Record<string, unknown> = {}) =>
-  declineRow(3643, "worker-7", { run: b.run as never, fetchComments: () => RECORD, moveStatus: (() => ({ moved: true })) as never, recordGone: () => {}, ...options });
 
 test("THE 14-ROW SHAPE: claim, decline with `answer`, the answer label removed -- the row ends in `backlog`, one state", () => {
   const b = board(CLAIMED);
@@ -207,7 +207,7 @@ test("the re-read REFUSES to report DECLINED over an open row left with no state
   assert.equal(decline(board([...stateless, "backlog"])).declined, true, "CONTROL: with a state beside the claim the same decline lands");
 });
 
-// --- the audit and the tick name the rows by number ---------------------------------------------------------------------------------
+// --- the audit and the tick name the rows by number
 
 test("`ready:audit` prints NO STATE LABEL / TWO STATE LABELS by number, with the count examined against the count reported", () => {
   const host = createFakeCodeHost();
@@ -262,14 +262,14 @@ test("the TICK trips the signal for rows in none or in two, naming each number, 
     "a caller that does not ask is silent");
 });
 
-// --- the migration the row orders must not turn a legitimate state into a different finding ------------------------------------------------
+// --- the migration the row orders must not turn a legitimate state into a different finding
 
 test("a row in `parked` alone is reached (a state of its own, so migrating `backlog`+`parked` to `parked` is not UNREACHABLE); one with no cause label still is", () => {
   assert.deepEqual(invisibleRows([{ number: 1520, title: "parked", labels: ["parked", "lane:any"] }]), []);
   assert.deepEqual(invisibleRows([{ number: 1521, title: "none", labels: ["lane:any"] }]).map((r: { number: number }) => r.number), [1521], "CONTROL: a row with no cause label is found");
 });
 
-// --- row-file refuses a second state ------------------------------------------------------------------------------------------------
+// --- row-file refuses a second state
 
 test("`row-file` refuses a `--label` that would give the row a second state label, and a plain filing still gets exactly one", () => {
   for (const second of ["parked", "epic", "blocked", "in-progress", "Parked"]) {

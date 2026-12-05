@@ -23,6 +23,21 @@ export const answers = (tickets: readonly TicketView[] = BACKLOG, more: Instance
 });
 export const standOf = (instance: InstanceAnswers = answers()): Stand => ({ connections: [HERE], instances: { here: instance } });
 
+/** The page with its Backlog section open, as the board draws it. */
+export async function openPage(stand: Stand = standOf()) {
+  const page = await pageOn(stand);
+  const closed = screen.queryByRole("button", { name: "Expand Backlog" });
+  if (closed !== null) fireEvent.click(closed);
+  return page;
+}
+
+/** The Tickets page inside the shell, reading from a stand-in instance; resolves once the first list has been drawn. */
+export async function pageOn(stand: Stand) {
+  const { fetchWith, ...view } = renderOn(stand);
+  await waitFor(() => expect(screen.queryByRole("status", { name: "Loading tickets" })).toBeNull());
+  return { ...view, fetchWith };
+}
+
 /** The Tickets page inside the shell, reading from a stand-in instance, drawn at once: what it draws first is the caller's to wait for. */
 export function renderOn(stand: Stand) {
   const fetchWith = standFetch(stand);
@@ -34,21 +49,6 @@ export function renderOn(stand: Stand) {
     </ShellProvider>,
   );
   return { ...view, fetchWith };
-}
-
-/** The Tickets page inside the shell, reading from a stand-in instance; resolves once the first list has been drawn. */
-export async function pageOn(stand: Stand) {
-  const { fetchWith, ...view } = renderOn(stand);
-  await waitFor(() => expect(screen.queryByRole("status", { name: "Loading tickets" })).toBeNull());
-  return { ...view, fetchWith };
-}
-
-/** The page with its Backlog section open, as the board draws it. */
-export async function openPage(stand: Stand = standOf()) {
-  const page = await pageOn(stand);
-  const closed = screen.queryByRole("button", { name: "Expand Backlog" });
-  if (closed !== null) fireEvent.click(closed);
-  return page;
 }
 
 export const textOf = (element: Element | null): string => element?.textContent ?? "";

@@ -24,6 +24,53 @@ const parkedAlone = (entry: Entry): boolean => entry.phase === "running" && entr
 const inUnwokenWait = (note: WorkingNote): boolean => note.waiting === true && note.woke === undefined;
 
 /**
+ * One pass: let go of every live run whose worker waits on a ticket not done, and, at once, every run in a wait cycle whose worker waits on another ticket of it, since a ticket on the board in the same cycle is not
+ * done (A11-272); then tell the chairman's session of the cycles found (`pool-wait-cycles.ts`), and read the tickets queued stopped runs wait on that the tracker does not list. Null when none of it is due, so a tick
+ * with nothing to do here awaits nothing, and its slots are filled in the same turn as before.
+ */
+export function releaseTicketWaits(ctx: PoolContext): Promise<void> | null {
+  const { now, store } = ctx;
+  const entries = store.get().entries;
+  const cycles = waitCycles(entries);
+  const releases = entries.flatMap((entry) => {
+    const cycle = cycleMates(cycles, entry.ticket.key);
+    const wait = blockerWaitOf(ctx, entry, cycle);
+    return wait === null ? [] : [{ entry, wait, cycle }];
+  });
+  const reads = entries.map((entry) => ({ entry, keys: unlistedKeysDue(entry, now()) })).filter(({ keys }) => keys.length > 0);
+  if (releases.length === 0 && reads.length === 0 && !waitCyclesDue(ctx, cycles)) return null;
+  return (async () => {
+    const released = new Set<string>();
+    for (const { entry, wait, cycle } of releases) if (await release(ctx, entry, wait, cycle)) released.add(entry.ticket.key);
+    await tellWaitCycles(ctx, cycles, released, new Set(releases.map(({ entry }) => entry.ticket.key).filter((key) => !released.has(key))));
+    await readUnlisted(ctx, reads);
+  })();
+}
+
+/**
+ * Read where each ticket a queued stopped run waits on stands, when the tracker's blockers, once read, do not list it: the hold lets go of it once it is completed, canceled or a duplicate (`waitsOn`, A11-497). At most once a minute per
+ * run, and not once its wait has ended. A refused read changes nothing, and the next tick asks again.
+ */
+async function readUnlisted(ctx: PoolContext, due: readonly Readonly<{ entry: Entry; keys: readonly string[] }>[]): Promise<void> {
+  const { now, source } = ctx;
+  if (source.stateTypes === undefined) return;
+  for (const { entry, keys } of due) {
+    try {
+      const states = await source.stateTypes(keys);
+      update(ctx, (queue) => recordStoppedStates(queue, entry.ticket.key, states, now()));
+    } catch {
+      // the tracker could not be asked: the next tick asks again
+    }
+  }
+}
+
+/** The other tickets of the wait cycle a ticket is in, or undefined when it is in none: the tickets its wait may name for the board to let it go before it has read the wait. */
+function cycleMates(cycles: readonly WaitCycle[], key: string): ReadonlySet<string> | undefined {
+  const cycle = cycles.find(({ keys }) => keys.includes(key));
+  return cycle === undefined ? undefined : new Set(cycle.keys.filter((member) => member !== key));
+}
+
+/**
  * What lets a live run go, or null when nothing does: its worker is idle in a declared wait it has not been woken from, and the wait is not over. The wait's latest reading is still pending and found some ticket of
  * it, other than the run's own, not done; or, with no reading yet, the run is in a wait cycle (`cycle` holds the tickets of the cycle) and the wait names another ticket of it, which is on the board and so not done
  * (A11-272). Every ticket the wait names, not done, is what it is queued behind, and the wait's other events are kept beside them.
@@ -39,18 +86,6 @@ function blockerWaitOf(ctx: PoolContext, entry: Entry, cycle?: ReadonlySet<strin
   const grounded = readingPending || (judged === null && tickets.some((wait) => cycle?.has(wait.key) === true));
   if (!grounded) return null;
   return tickets.length === 0 ? null : { keys: tickets.map(({ key }) => key), others: note.waits.filter((wait) => !isTicketWait(wait)) };
-}
-
-/** Record in the tracker that each of `keys` blocks ticket `key`. A tracker that cannot, or refuses, is said in the log: the stop's own record holds the run behind them all the same. */
-async function addBlockers(ctx: PoolContext, key: string, keys: readonly string[]): Promise<void> {
-  const { source } = ctx;
-  const named = keys.join(", ");
-  if (source.addBlockers === undefined) return log(`${key}: this tracker cannot record that ${named} blocks it, so the board alone holds it behind ${named}`);
-  try {
-    await source.addBlockers(key, keys);
-  } catch (err) {
-    log(`${key}: the tracker refused to record that ${named} blocks it (${messageOf(err)}), so the board alone holds it behind ${named}`);
-  }
 }
 
 /**
@@ -76,49 +111,14 @@ async function release(ctx: PoolContext, entry: Entry, asked: BlockerWait, cycle
   return true;
 }
 
-/** The other tickets of the wait cycle a ticket is in, or undefined when it is in none: the tickets its wait may name for the board to let it go before it has read the wait. */
-function cycleMates(cycles: readonly WaitCycle[], key: string): ReadonlySet<string> | undefined {
-  const cycle = cycles.find(({ keys }) => keys.includes(key));
-  return cycle === undefined ? undefined : new Set(cycle.keys.filter((member) => member !== key));
-}
-
-/**
- * Read where each ticket a queued stopped run waits on stands, when the tracker's blockers, once read, do not list it: the hold lets go of it once it is completed, canceled or a duplicate (`waitsOn`, A11-497). At most once a minute per
- * run, and not once its wait has ended. A refused read changes nothing, and the next tick asks again.
- */
-async function readUnlisted(ctx: PoolContext, due: readonly Readonly<{ entry: Entry; keys: readonly string[] }>[]): Promise<void> {
-  const { now, source } = ctx;
-  if (source.stateTypes === undefined) return;
-  for (const { entry, keys } of due) {
-    try {
-      const states = await source.stateTypes(keys);
-      update(ctx, (queue) => recordStoppedStates(queue, entry.ticket.key, states, now()));
-    } catch {
-      // the tracker could not be asked: the next tick asks again
-    }
+/** Record in the tracker that each of `keys` blocks ticket `key`. A tracker that cannot, or refuses, is said in the log: the stop's own record holds the run behind them all the same. */
+async function addBlockers(ctx: PoolContext, key: string, keys: readonly string[]): Promise<void> {
+  const { source } = ctx;
+  const named = keys.join(", ");
+  if (source.addBlockers === undefined) return log(`${key}: this tracker cannot record that ${named} blocks it, so the board alone holds it behind ${named}`);
+  try {
+    await source.addBlockers(key, keys);
+  } catch (err) {
+    log(`${key}: the tracker refused to record that ${named} blocks it (${messageOf(err)}), so the board alone holds it behind ${named}`);
   }
-}
-
-/**
- * One pass: let go of every live run whose worker waits on a ticket not done, and, at once, every run in a wait cycle whose worker waits on another ticket of it, since a ticket on the board in the same cycle is not
- * done (A11-272); then tell the chairman's session of the cycles found (`pool-wait-cycles.ts`), and read the tickets queued stopped runs wait on that the tracker does not list. Null when none of it is due, so a tick
- * with nothing to do here awaits nothing, and its slots are filled in the same turn as before.
- */
-export function releaseTicketWaits(ctx: PoolContext): Promise<void> | null {
-  const { now, store } = ctx;
-  const entries = store.get().entries;
-  const cycles = waitCycles(entries);
-  const releases = entries.flatMap((entry) => {
-    const cycle = cycleMates(cycles, entry.ticket.key);
-    const wait = blockerWaitOf(ctx, entry, cycle);
-    return wait === null ? [] : [{ entry, wait, cycle }];
-  });
-  const reads = entries.map((entry) => ({ entry, keys: unlistedKeysDue(entry, now()) })).filter(({ keys }) => keys.length > 0);
-  if (releases.length === 0 && reads.length === 0 && !waitCyclesDue(ctx, cycles)) return null;
-  return (async () => {
-    const released = new Set<string>();
-    for (const { entry, wait, cycle } of releases) if (await release(ctx, entry, wait, cycle)) released.add(entry.ticket.key);
-    await tellWaitCycles(ctx, cycles, released, new Set(releases.map(({ entry }) => entry.ticket.key).filter((key) => !released.has(key))));
-    await readUnlisted(ctx, reads);
-  })();
 }

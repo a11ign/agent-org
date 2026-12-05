@@ -131,7 +131,7 @@ test("issues: write is NOT added for this -- #333 already measured that granting
     + "added for this token change");
 });
 
-// --- #2358: WHICH ACCOUNT HOLDS THE SECRET -- and where it lives --------------------------------------
+// --- #2358: WHICH ACCOUNT HOLDS THE SECRET -- and where it lives
 //
 // `A11IGN_BOT_TOKEN` was the chairman's PERSONAL token, so CI acted as `DanBeckDev`: 23 of the last 40
 // merged PRs were completed by that account (read by `ceo`, 2026-09-24, from `mergedBy`), against the
@@ -157,13 +157,13 @@ test("issues: write is NOT added for this -- #333 already measured that granting
 // `auto_merge_enabled` or `merged` actor that is a person is a red test THERE. This file must stay
 // token-free (the acceptance job has none), and the live read spawns `gh`, so it is a separate file.
 
+function secretsRead(workflow: string): string[] {
+  return secretsIn(readFileSync(join(WORKFLOWS, workflow), "utf8"));
+}
+
 /** Every `secrets.X` a workflow reads, so a step that reads a DIFFERENT secret is visible by name. */
 function secretsIn(text: string): string[] {
   return [...text.matchAll(/secrets\.([A-Z0-9_]+)/g)].map((m) => m[1]);
-}
-
-function secretsRead(workflow: string): string[] {
-  return secretsIn(readFileSync(join(WORKFLOWS, workflow), "utf8"));
 }
 
 test("#2358/#4198/#4486: neither nightly.yml nor auto-arm.yml reads a stored secret at all", { skip: SKIP_FIXTURE }, () => {
@@ -200,7 +200,7 @@ test("#2358: trunk.yml no longer reads the arming secret -- the auto-revert path
     "the reader must find a secret where one is named");
 });
 
-// --- #1969: A TOKEN THAT IS SET BUT REFUSED IS NOT A TOKEN THAT WORKS -------------------------------
+// --- #1969: A TOKEN THAT IS SET BUT REFUSED IS NOT A TOKEN THAT WORKS
 //
 // The tests above pinned (until #4198) that both jobs BRANCH on whether `A11IGN_BOT_TOKEN` is SET. That branch was
 // the whole of the token's story, and on 2026-09-22 it was measured to be the wrong question: the secret
@@ -315,7 +315,7 @@ test("#1969: a pool with budget LEFT is reported as possibly SECONDARY -- the nu
   assert.match(said, /4812 remaining/);
 });
 
-// --- #1969: AND THE REPORT THAT NAMES WHAT THE OUTAGE STRANDS ---------------------------------------
+// --- #1969: AND THE REPORT THAT NAMES WHAT THE OUTAGE STRANDS
 //
 // `ceo`'s ruling, 2026-09-22: shape 3 only, "it lands as DATA in `work-gate.ts`, not as a new red
 // check", read "under `${{ github.token }}`, never the arming PAT". The gate runs on the agent host

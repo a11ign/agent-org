@@ -14,7 +14,6 @@ import { createCallCounter, countingDeps } from "./call-counter.ts";
 import { readCiRunAsync } from "./ci-run.ts";
 import { conditionalReads } from "./conditional-reads.ts";
 import { createPullSnapshots } from "./pull-snapshot.ts";
-// eslint-disable-next-line clean-code/no-duplication -- import list: the rule matches statement shape, and imports are not duplicated logic
 import { readBranchCi } from "./ci-spend.ts";
 import { readCheckLogAsync, rerunFailedChecksAsync, runsOf } from "./check-runs.ts";
 import { readDefaultBranchRedAsync } from "./default-branch-checks.ts";
@@ -23,7 +22,6 @@ import { openPullUrlsOf } from "./open-pulls.ts";
 import { createRepositories } from "./repositories.ts";
 import { pullOf as pullAt, readOwnLoginAsync, readPullFeedback } from "./pull-feedback.ts";
 import { readClosedWorkAsync, readOpenWorkAsync } from "./closed-work.ts";
-// eslint-disable-next-line clean-code/no-duplication -- import list: the rule matches statement shape, and imports are not duplicated logic
 import { readPullRecord } from "./pull-record.ts";
 import { readMergeFlowAsync } from "./merge-flow.ts";
 import { holdPullRequestAsync, readQueueFailureAsync, releasePullRequestAsync } from "./merge-queue.ts";
@@ -36,13 +34,11 @@ import { pullsNamingAsync } from "./ticket-pulls.ts";
 import { openDependencyPulls } from "./dependency-pulls.ts";
 import { readReviewClaims, writeReviewClaim } from "./review-claims.ts";
 import { requestStackMergeAsync, stackMergeFactsOfAsync } from "./stack-merge.ts";
-// eslint-disable-next-line clean-code/no-duplication -- import list: the rule matches statement shape, and imports are not duplicated logic
 import { gitPatchId, PATCH_ID_TIMEOUT_MS, readEqualPatchApproval } from "./equal-patch-approval.ts";
 import { sweepRetargetsAsync } from "./stack-retarget.ts";
 import { updateBranchAsync } from "./update-branch.ts";
 import { closePullAsync, commentOnPullAsync } from "./close-pull.ts";
 import { armedReasonOf, armMergeOf, type ArmMergeSeams } from "./rows/arming.ts";
-// eslint-disable-next-line clean-code/no-duplication -- import list: the rule matches statement shape, and imports are not duplicated logic
 import { createRows, type RowsRunners } from "./rows/index.ts";
 import { gateRunner, runGhTogether } from "./rows/gate-runner.ts";
 import { answeringRunnerWith, asyncRunnerWith, runnerWith } from "./rows/runners.ts";
@@ -57,52 +53,6 @@ const VERDICT_DOOR: VerdictDoor = {
 const notYet = (operation: string, ref: ChangeRef): never => {
   throw new Error(`the GitHub plugin does not ${operation} yet (${ref.id})`);
 };
-
-/** A change's address as the port spells it, `owner/name#number`. */
-function pullOf(ref: ChangeRef): { repo: string; number: string } {
-  const at = ref.id.lastIndexOf("#");
-  if (at <= 0 || at === ref.id.length - 1) throw new Error(`a change of the GitHub plugin is addressed owner/name#number, not ${ref.id}`);
-  return { repo: ref.id.slice(0, at), number: ref.id.slice(at + 1) };
-}
-
-/**
- * The runners row mode's operations use when their caller hands none, and the work gate's executor's process. The first two let `gh`'s stderr through to this process's own, as `execFileSync` did for the callers that moved; the queue's takes the git
- * variables a hook sets off the environment of each call (the dispatcher is started from a worktree), the ones that are set when the call is made.
- */
-function rowsRunners(deps: PluginDeps): RowsRunners {
-  const echo = deps.log;
-  return {
-    own: ghRunner(deps, {}, { echo }),
-    queue: ghRunner(deps, {}, { echo, withoutEnv: () => Object.keys(deps.env).filter((name) => name.startsWith("GIT_")) }),
-    within: (timeoutMs, options) => ghRunner(deps, {}, { echo, timeoutMs, ...(options?.withoutGitEnv ? { withoutEnv: () => Object.keys(deps.env).filter((name) => name.startsWith("GIT_")) } : {}) }),
-    gate: (options) => gateRunner(deps, options),
-    together: (request) => runGhTogether(deps, request),
-    with: (request) => runnerWith(deps, request),
-    withAsync: (request) => asyncRunnerWith(deps, request),
-    withAnswer: (request) => answeringRunnerWith(deps, request),
-  };
-}
-
-/** The two ways a write is run: it drops what was read of the `repositories` it touched, however it ended, so the next read of them is a fresh one. `writingAsync` is for a write that answers a promise (A11-282). */
-function invalidatingWrites(snapshots: Pick<ReturnType<typeof createPullSnapshots>, "invalidate">) {
-  const drop = (repositories: readonly string[]): void => { for (const repository of repositories) snapshots.invalidate(repository); };
-  return {
-    writing: <T>(repositories: readonly string[], write: () => T): T => {
-      try {
-        return write();
-      } finally {
-        drop(repositories);
-      }
-    },
-    writingAsync: async <T>(repositories: readonly string[], write: () => Promise<T>): Promise<T> => {
-      try {
-        return await write();
-      } finally {
-        drop(repositories);
-      }
-    },
-  };
-}
 
 /**
  * The GitHub code host, reading and moving pull requests through the plugin's `gh`. `settle` is how `armMerge` waits for a pull request that may have settled (a test gives none to wait for).
@@ -178,4 +128,50 @@ export function createCodeHost(rawDeps: PluginDeps, settle: ArmMergeSeams = {}, 
     repositories: createRepositories(deps),
     rows: createRows(deps.rows, rowsRunners(deps)),
   };
+}
+
+/** The two ways a write is run: it drops what was read of the `repositories` it touched, however it ended, so the next read of them is a fresh one. `writingAsync` is for a write that answers a promise (A11-282). */
+function invalidatingWrites(snapshots: Pick<ReturnType<typeof createPullSnapshots>, "invalidate">) {
+  const drop = (repositories: readonly string[]): void => { for (const repository of repositories) snapshots.invalidate(repository); };
+  return {
+    writing: <T>(repositories: readonly string[], write: () => T): T => {
+      try {
+        return write();
+      } finally {
+        drop(repositories);
+      }
+    },
+    writingAsync: async <T>(repositories: readonly string[], write: () => Promise<T>): Promise<T> => {
+      try {
+        return await write();
+      } finally {
+        drop(repositories);
+      }
+    },
+  };
+}
+
+/**
+ * The runners row mode's operations use when their caller hands none, and the work gate's executor's process. The first two let `gh`'s stderr through to this process's own, as `execFileSync` did for the callers that moved; the queue's takes the git
+ * variables a hook sets off the environment of each call (the dispatcher is started from a worktree), the ones that are set when the call is made.
+ */
+function rowsRunners(deps: PluginDeps): RowsRunners {
+  const echo = deps.log;
+  return {
+    own: ghRunner(deps, {}, { echo }),
+    queue: ghRunner(deps, {}, { echo, withoutEnv: () => Object.keys(deps.env).filter((name) => name.startsWith("GIT_")) }),
+    within: (timeoutMs, options) => ghRunner(deps, {}, { echo, timeoutMs, ...(options?.withoutGitEnv ? { withoutEnv: () => Object.keys(deps.env).filter((name) => name.startsWith("GIT_")) } : {}) }),
+    gate: (options) => gateRunner(deps, options),
+    together: (request) => runGhTogether(deps, request),
+    with: (request) => runnerWith(deps, request),
+    withAsync: (request) => asyncRunnerWith(deps, request),
+    withAnswer: (request) => answeringRunnerWith(deps, request),
+  };
+}
+
+/** A change's address as the port spells it, `owner/name#number`. */
+function pullOf(ref: ChangeRef): { repo: string; number: string } {
+  const at = ref.id.lastIndexOf("#");
+  if (at <= 0 || at === ref.id.length - 1) throw new Error(`a change of the GitHub plugin is addressed owner/name#number, not ${ref.id}`);
+  return { repo: ref.id.slice(0, at), number: ref.id.slice(at + 1) };
 }

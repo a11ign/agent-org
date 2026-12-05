@@ -40,14 +40,6 @@ type Call = { argv: string[]; completionExisted: boolean };
 type Fails = false | "all" | "comment";
 type Tick = { gate: string; wakeExit?: number; ghFails?: Fails; recordIsADirectory?: boolean; tickSource?: (original: string) => string };
 
-/** The `gh` stub: a node script (the shebang is the absolute `node`, since the PATH holds only this directory) that logs one JSON line per call. */
-function ghStub(log: string, completion: string, fails: Fails) {
-  return `#!${process.execPath}\n`
-    + `const fs = require("node:fs");\n`
-    + `fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({ argv: process.argv.slice(2), completionExisted: fs.existsSync(${JSON.stringify(completion)}) }) + "\\n");\n`
-    + (fails ? `if (${fails === "all"} || process.argv.some((arg) => arg.includes("/issues/comments/"))) { process.stderr.write("gh: Resource not accessible (HTTP 403)\\n"); process.exit(1); }\n` : "");
-}
-
 function runTick({ gate, wakeExit = 0, ghFails = false as Fails, recordIsADirectory = false, tickSource = (original) => original }: Tick) {
   const dir = mkdtempSync(join(tmpdir(), "tick-heartbeat-"));
   try {
@@ -79,6 +71,14 @@ function runTick({ gate, wakeExit = 0, ghFails = false as Fails, recordIsADirect
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+}
+
+/** The `gh` stub: a node script (the shebang is the absolute `node`, since the PATH holds only this directory) that logs one JSON line per call. */
+function ghStub(log: string, completion: string, fails: Fails) {
+  return `#!${process.execPath}\n`
+    + `const fs = require("node:fs");\n`
+    + `fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({ argv: process.argv.slice(2), completionExisted: fs.existsSync(${JSON.stringify(completion)}) }) + "\\n");\n`
+    + (fails ? `if (${fails === "all"} || process.argv.some((arg) => arg.includes("/issues/comments/"))) { process.stderr.write("gh: Resource not accessible (HTTP 403)\\n"); process.exit(1); }\n` : "");
 }
 
 const commentPath = `repos/${TRACKER}/issues/comments/${HEARTBEAT_COMMENT_ID}`;

@@ -49,46 +49,13 @@ export const pluginInstallCommand = (repo: string, tag: string): string => `herd
 /** The command that removes a stale copy of a plugin, by the manifest id herdr keys it by. */
 export const pluginUninstallCommand = (pluginId: string): string => `herdr plugin uninstall ${pluginId}`;
 
-/** herdr's own words for a step: stdout then stderr, trimmed, the last 20 lines and at most 2,000 characters, so a build error shows and a log is not flooded. */
-export function herdrOutput(result: RunResult): string {
-  const text = [result.stdout, result.stderr].map((part) => part.trim()).filter((part) => part !== "").join("\n");
-  return text.split("\n").slice(-20).join("\n").slice(-2000) || `exit ${result.status}`;
-}
-
 // ---- integrations ----
 
 export type IntegrationState = Readonly<{ name: HerdrIntegration; state: "current" | "outdated" | "missing"; detail: string }>;
 
-/**
- * The state of each of `HERDR_INTEGRATIONS` in the text of `herdr integration status`, which prints one line per agent: `claude: current (v10) (<path>)`, `claude: outdated (v8 < v10)`,
- * `pi: not installed (<path>)`. A name with no line, or a line that is neither current nor outdated, is MISSING: an install is idempotent, so what is not known to be current is installed.
- */
-export function integrationStates(statusText: string): IntegrationState[] {
-  const said = new Map<string, string>();
-  for (const line of statusText.split("\n")) {
-    const match = /^([a-z0-9-]+):\s*(.*)$/.exec(line.trim());
-    if (match !== null) said.set(match[1], match[2]);
-  }
-  return HERDR_INTEGRATIONS.map((name) => stateOf(name, said.get(name)));
-}
-
-function stateOf(name: HerdrIntegration, said: string | undefined): IntegrationState {
-  const match = said === undefined ? null : /^(current|outdated)\b(?:\s*(\([^)]*\)))?/.exec(said);
-  if (match === null) return { name, state: "missing", detail: said === undefined ? "not listed by herdr" : said.replace(/\s*\(\/[^)]*\)$/, "") || "no state given" };
-  const state = match[1] as "current" | "outdated";
-  return { name, state, detail: match[2] === undefined ? state : `${state} ${match[2]}` };
-}
-
 // ---- plugins ----
 
 export { installedPlugin, pluginEntries, type InstalledPlugin, type PluginEntries };
-
-/** Where an installed plugin is, as a person reads it: its release tag, else the commit it was pinned to (`@35bf28fa`). */
-export function describeInstalled(plugin: InstalledPlugin): string {
-  if (plugin.ref !== null && isReleaseTag(plugin.ref)) return plugin.ref;
-  if (plugin.commit !== null) return `@${plugin.commit.slice(0, 8)}`;
-  return plugin.ref ?? "its default branch";
-}
 
 /** Whether the plugin is behind `newest`: it is not on a release tag at all (a commit, a branch, none), or on an older one. */
 export const isBehind = (plugin: InstalledPlugin, newest: string): boolean => plugin.ref === null || !isReleaseTag(plugin.ref) || compareReleaseTags(plugin.ref, newest) < 0;
@@ -100,19 +67,6 @@ export const newestReleaseTag = (lsRemote: string): string | null =>
 /** `git ls-remote --tags` of a GitHub repository as the update runs git: sandboxed, and bounded in time. THROWS when git fails. */
 export const gitRemoteTags = (repo: string): string =>
   execFileSync("git", ["ls-remote", "--tags", `https://github.com/${repo}`], { encoding: "utf8", env: sandboxGitEnv(), timeout: 60_000, stdio: ["ignore", "pipe", "pipe"] });
-
-/** The newest release tag of `repo`, as onboard and update read it. THROWS with the reason: git failed, or the repository has no release tag. */
-export function newestPluginTag(repo: string, remoteTags: (repo: string) => string = gitRemoteTags): string {
-  let listing: string;
-  try {
-    listing = remoteTags(repo);
-  } catch (err) {
-    throw new Error(`could not list the release tags of ${repo}: ${String((err as Error).message).trim().split("\n")[0]}`);
-  }
-  const tag = newestReleaseTag(listing);
-  if (tag === null) throw new Error(`${repo} has no release tag, and agent-org installs a plugin only at a release tag, never a branch`);
-  return tag;
-}
 
 // ---- herdr itself ----
 
@@ -204,27 +158,7 @@ export function readHerdrStatus(path: string, read: (path: string) => string | n
   return status === null ? { kind: "unreadable", why: "it is not a herdr status" } : { kind: "status", status };
 }
 
-/** `{ newest }` or `{ why }` of a status entry, or null when it holds neither. */
-function newestOrWhy(entry: Record<string, unknown>): { newest: string } | { why: string } | null {
-  if (typeof entry.newest === "string") return { newest: entry.newest };
-  return typeof entry.why === "string" ? { why: entry.why } : null;
-}
-
-/** The `failed` of a plugin entry: absent (`undefined`), a failure, or `null` when it is present and not one. */
-function parseFailure(value: unknown): PluginFailure | undefined | null {
-  if (value === undefined) return undefined;
-  return isPluginFailure(value) ? { command: value.command, tag: value.tag, output: value.output, at: value.at } : null;
-}
-
 const isPluginFailure = (value: unknown): value is PluginFailure => isObject(value) && ["command", "tag", "output", "at"].every((key) => typeof value[key] === "string");
-
-function parsePluginEntry(entry: unknown): PluginRecord | null {
-  if (!isObject(entry) || typeof entry.repo !== "string") return null;
-  const known = newestOrWhy(entry);
-  const failed = parseFailure(entry.failed);
-  if (known === null || failed === null) return null;
-  return { repo: entry.repo, ...known, ...(failed === undefined ? {} : { failed }) };
-}
 
 /** Whether `value` has the status file's three parts, each of the right kind. */
 const hasStatusParts = (value: unknown): value is { checkedAt: string; herdr: Record<string, unknown>; plugins: unknown[] } =>
@@ -235,6 +169,26 @@ function parseHerdrStatus(value: unknown): HerdrStatus | null {
   const herdr = newestOrWhy(value.herdr);
   const plugins = value.plugins.map(parsePluginEntry);
   return herdr === null || plugins.includes(null) ? null : { checkedAt: value.checkedAt, herdr, plugins: plugins as PluginRecord[] };
+}
+
+/** `{ newest }` or `{ why }` of a status entry, or null when it holds neither. */
+function newestOrWhy(entry: Record<string, unknown>): { newest: string } | { why: string } | null {
+  if (typeof entry.newest === "string") return { newest: entry.newest };
+  return typeof entry.why === "string" ? { why: entry.why } : null;
+}
+
+function parsePluginEntry(entry: unknown): PluginRecord | null {
+  if (!isObject(entry) || typeof entry.repo !== "string") return null;
+  const known = newestOrWhy(entry);
+  const failed = parseFailure(entry.failed);
+  if (known === null || failed === null) return null;
+  return { repo: entry.repo, ...known, ...(failed === undefined ? {} : { failed }) };
+}
+
+/** The `failed` of a plugin entry: absent (`undefined`), a failure, or `null` when it is present and not one. */
+function parseFailure(value: unknown): PluginFailure | undefined | null {
+  if (value === undefined) return undefined;
+  return isPluginFailure(value) ? { command: value.command, tag: value.tag, output: value.output, at: value.at } : null;
 }
 
 // ---- auto-update's upkeep ----
@@ -287,12 +241,6 @@ export function herdrUpkeep(deps: HerdrUpkeepDeps): HerdrUpkeep {
   return lines;
 }
 
-/** The integrations as herdr says them now, or why `herdr integration status` could not be read. */
-function integrationsNow(deps: HerdrUpkeepDeps): { states: IntegrationState[] } | { why: string } {
-  const status = deps.herdr(["integration", "status"]);
-  return status.status === 0 ? { states: integrationStates(status.stdout) } : { why: firstLine(status) };
-}
-
 function keepIntegrations(deps: HerdrUpkeepDeps, lines: Lines): void {
   const read = integrationsNow(deps);
   if ("why" in read) {
@@ -300,6 +248,32 @@ function keepIntegrations(deps: HerdrUpkeepDeps, lines: Lines): void {
     return;
   }
   for (const before of read.states.filter(({ state }) => state !== "current")) reinstallIntegration(deps, lines, before);
+}
+
+/** The integrations as herdr says them now, or why `herdr integration status` could not be read. */
+function integrationsNow(deps: HerdrUpkeepDeps): { states: IntegrationState[] } | { why: string } {
+  const status = deps.herdr(["integration", "status"]);
+  return status.status === 0 ? { states: integrationStates(status.stdout) } : { why: firstLine(status) };
+}
+
+/**
+ * The state of each of `HERDR_INTEGRATIONS` in the text of `herdr integration status`, which prints one line per agent: `claude: current (v10) (<path>)`, `claude: outdated (v8 < v10)`,
+ * `pi: not installed (<path>)`. A name with no line, or a line that is neither current nor outdated, is MISSING: an install is idempotent, so what is not known to be current is installed.
+ */
+export function integrationStates(statusText: string): IntegrationState[] {
+  const said = new Map<string, string>();
+  for (const line of statusText.split("\n")) {
+    const match = /^([a-z0-9-]+):\s*(.*)$/.exec(line.trim());
+    if (match !== null) said.set(match[1], match[2]);
+  }
+  return HERDR_INTEGRATIONS.map((name) => stateOf(name, said.get(name)));
+}
+
+function stateOf(name: HerdrIntegration, said: string | undefined): IntegrationState {
+  const match = said === undefined ? null : /^(current|outdated)\b(?:\s*(\([^)]*\)))?/.exec(said);
+  if (match === null) return { name, state: "missing", detail: said === undefined ? "not listed by herdr" : said.replace(/\s*\(\/[^)]*\)$/, "") || "no state given" };
+  const state = match[1] as "current" | "outdated";
+  return { name, state, detail: match[2] === undefined ? state : `${state} ${match[2]}` };
 }
 
 function reinstallIntegration(deps: HerdrUpkeepDeps, lines: Lines, before: IntegrationState): void {
@@ -356,16 +330,36 @@ function keepPlugin(deps: HerdrUpkeepDeps, lines: Lines, repo: string, found: Pl
   return recordOf(repo, known, settlePlugin(deps, lines, repo, tag, moved));
 }
 
-type Moved = Readonly<{ entries: PluginEntries; movedTo: string | null }> | Readonly<{ failure: PluginFailure | undefined }>;
-
-/** Records a plugin step that failed, and counts it as new. */
-function recordFailure(deps: HerdrUpkeepDeps, lines: Lines, failure: Omit<PluginFailure, "at">): PluginFailure {
-  lines.newFailures += 1;
-  return { ...failure, at: new Date(deps.now()).toISOString() };
+/** The newest release tag of `repo`, as onboard and update read it. THROWS with the reason: git failed, or the repository has no release tag. */
+export function newestPluginTag(repo: string, remoteTags: (repo: string) => string = gitRemoteTags): string {
+  let listing: string;
+  try {
+    listing = remoteTags(repo);
+  } catch (err) {
+    throw new Error(`could not list the release tags of ${repo}: ${String((err as Error).message).trim().split("\n")[0]}`);
+  }
+  const tag = newestReleaseTag(listing);
+  if (tag === null) throw new Error(`${repo} has no release tag, and agent-org installs a plugin only at a release tag, never a branch`);
+  return tag;
 }
+
+/** Where an installed plugin is, as a person reads it: its release tag, else the commit it was pinned to (`@35bf28fa`). */
+export function describeInstalled(plugin: InstalledPlugin): string {
+  if (plugin.ref !== null && isReleaseTag(plugin.ref)) return plugin.ref;
+  if (plugin.commit !== null) return `@${plugin.commit.slice(0, 8)}`;
+  return plugin.ref ?? "its default branch";
+}
+
+type Moved = Readonly<{ entries: PluginEntries; movedTo: string | null }> | Readonly<{ failure: PluginFailure | undefined }>;
 
 /** What herdr printed, as an error line says it. */
 const herdrSaid = (result: RunResult): string => `herdr said:\n${herdrOutput(result)}`;
+
+/** herdr's own words for a step: stdout then stderr, trimmed, the last 20 lines and at most 2,000 characters, so a build error shows and a log is not flooded. */
+export function herdrOutput(result: RunResult): string {
+  const text = [result.stdout, result.stderr].map((part) => part.trim()).filter((part) => part !== "").join("\n");
+  return text.split("\n").slice(-20).join("\n").slice(-2000) || `exit ${result.status}`;
+}
 
 function movePlugin(deps: HerdrUpkeepDeps, lines: Lines, repo: string, tag: string, before: InstalledPlugin): Moved {
   const command = pluginInstallCommand(repo, tag);
@@ -387,6 +381,12 @@ function movePlugin(deps: HerdrUpkeepDeps, lines: Lines, repo: string, tag: stri
   }
   lines.said.push(`moved the herdr plugin ${repo} from ${describeInstalled(before)} to ${tag}`);
   return { entries, movedTo: tag };
+}
+
+/** Records a plugin step that failed, and counts it as new. */
+function recordFailure(deps: HerdrUpkeepDeps, lines: Lines, failure: Omit<PluginFailure, "at">): PluginFailure {
+  lines.newFailures += 1;
+  return { ...failure, at: new Date(deps.now()).toISOString() };
 }
 
 /** Makes the terminal run the current copy of the web UI, then removes the stale copies; the failure, if any, of the first uninstall that did not take. Other plugins have no service to restart. */

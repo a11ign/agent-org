@@ -25,20 +25,10 @@ export const STARTED = "started";
 const waitersOf = (key: string, entries: readonly ViewEntry[]): ViewEntry[] =>
   entries.filter((entry) => entry.phase === "queued" && sequencedBlockers(entry).some((blocker) => blocker.key === key));
 
-/** What the merged pull requests of `blocker` declared of its ticket, read from the runs it holds back; a pull request none of them has recorded is unread (undefined). PURE. */
-function declaredBy(blocker: ViewBlocker, waiters: readonly ViewEntry[]) {
-  const merged = Object.entries(blocker.pulls ?? {}).filter(([, state]) => state === "merged").map(([url]) => url);
-  return merged.map((url) => waiters.map((waiter) => waiter.blockersDeclared?.[url]).find((declared) => declared !== undefined));
-}
-
-/** The action for a blocker the board has no run for, or null when it takes none. */
-function actionFor(blocker: ViewBlocker, waiters: readonly ViewEntry[], entries: readonly ViewEntry[]): IdleAction | null {
-  const states = Object.values(blocker.pulls ?? {});
-  const declared = declaredBy(blocker, waiters);
-  if (declared.includes(undefined)) return "read";
-  const allMerged = states.length > 0 && states.every((state) => state === "merged");
-  if (allMerged && declared.some((each) => each?.kind === "closes")) return "complete";
-  return waiters.some((waiter) => waitsOn(waiter, entries).some((held) => held.key === blocker.key)) ? "queue" : null;
+/** Every ticket that holds queued runs back, is In Progress and has no run, with what the board does about each, in the order the queue first names them. PURE. */
+export function idleBlockers(entries: readonly ViewEntry[]): IdleBlocker[] {
+  const keys = new Set(entries.filter(({ phase }) => phase === "queued").flatMap((entry) => sequencedBlockers(entry).map(({ key }) => key)));
+  return [...keys].flatMap((key) => idleBlockerOf(key, entries) ?? []);
 }
 
 /** What the board does about the ticket `key`, or null when it takes no action: it has a run on the board, no queued run is sequenced behind it, or the tracker does not hold it In Progress. PURE. */
@@ -52,10 +42,20 @@ export function idleBlockerOf(key: string, entries: readonly ViewEntry[]): IdleB
   return action === null ? null : { key, action, blocks: waiters.map(({ ticket }) => ticket.key), pulls: pulls.length, merged: pulls.filter(([, state]) => state === "merged").map(([url]) => url) };
 }
 
-/** Every ticket that holds queued runs back, is In Progress and has no run, with what the board does about each, in the order the queue first names them. PURE. */
-export function idleBlockers(entries: readonly ViewEntry[]): IdleBlocker[] {
-  const keys = new Set(entries.filter(({ phase }) => phase === "queued").flatMap((entry) => sequencedBlockers(entry).map(({ key }) => key)));
-  return [...keys].flatMap((key) => idleBlockerOf(key, entries) ?? []);
+/** The action for a blocker the board has no run for, or null when it takes none. */
+function actionFor(blocker: ViewBlocker, waiters: readonly ViewEntry[], entries: readonly ViewEntry[]): IdleAction | null {
+  const states = Object.values(blocker.pulls ?? {});
+  const declared = declaredBy(blocker, waiters);
+  if (declared.includes(undefined)) return "read";
+  const allMerged = states.length > 0 && states.every((state) => state === "merged");
+  if (allMerged && declared.some((each) => each?.kind === "closes")) return "complete";
+  return waiters.some((waiter) => waitsOn(waiter, entries).some((held) => held.key === blocker.key)) ? "queue" : null;
+}
+
+/** What the merged pull requests of `blocker` declared of its ticket, read from the runs it holds back; a pull request none of them has recorded is unread (undefined). PURE. */
+function declaredBy(blocker: ViewBlocker, waiters: readonly ViewEntry[]) {
+  const merged = Object.entries(blocker.pulls ?? {}).filter(([, state]) => state === "merged").map(([url]) => url);
+  return merged.map((url) => waiters.map((waiter) => waiter.blockersDeclared?.[url]).find((declared) => declared !== undefined));
 }
 
 /** The sentence the board says of the ticket `on` when it has no run: the action it takes, or that it takes none and a person decides. PURE. */

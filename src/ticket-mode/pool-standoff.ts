@@ -12,12 +12,10 @@ import type { Reply } from "../plugins/contracts/code-host.ts";
 import { pullsOf } from "./board-view/view-types-and-filters.ts";
 import { type PoolContext } from "./pool-context.ts";
 import { log, messageOf, runPlace, update } from "./pool-state.ts";
-// eslint-disable-next-line clean-code/no-duplication -- import list: the rule matches statement shape, and imports are not duplicated logic
 import { planDecisions } from "./pool-ticket-text.ts";
 import { type Entry } from "./queue/queue-entries-and-outcomes.ts";
 import { type PlannerDecision } from "./queue/standoff-types.ts";
 import { plannerDecided, recordRereview, standoffRound, workerRoundEnded } from "./queue/queue-standoff.ts";
-// eslint-disable-next-line clean-code/no-duplication -- import list: the rule matches statement shape, and imports are not duplicated logic
 import { logHas } from "./queue/run-log.ts";
 import { REVIEWER_LOGIN, standingBlock, type ReviewerPort, type ReviewState } from "./reviewer-port.ts";
 import { decisionsOf } from "./ticket-decisions.ts";
@@ -31,49 +29,8 @@ const REPLIES_KEPT = 6000;
 /** The run of the queue that holds the pull request at `url`, or undefined when none does (one a person opened, or a run since removed). */
 export const heldBy = (ctx: PoolContext, url: string): Entry | undefined => ctx.store.get().entries.find((entry) => pullsOf(entry).some((pull) => pull.url === url));
 
-/** The text of the reviewer's newest block in the pull request as the host gave it (`view.reviews`, the gate's read), or null when the read carries none. */
-function blockTextOf(state: ReviewState): string | null {
-  const reviews: unknown = state.view.reviews;
-  if (!Array.isArray(reviews)) return null;
-  const mine = reviews.filter((review: any) => review?.state === "CHANGES_REQUESTED" && String(review?.author?.login ?? review?.author ?? "").toLowerCase().startsWith(REVIEWER_LOGIN));
-  const body: unknown = mine.at(-1)?.body;
-  return typeof body === "string" && body.trim() !== "" ? body.trim() : null;
-}
-
 /** How the verdict door names the copy it keeps of a verdict it refuses (`keep_refused_verdict` in `pr-review-verdict.sh`): a verdict file with this name was refused by the door, and the reviewer's own was not. */
 const REFUSED_PREFIX = "refused-";
-
-/**
- * The verdict file the door refused, when it was written since the re-review began (`since`) and carries a verdict: its text and its word. Null otherwise. A reviewer's own file that the door never saw (it ended without calling it) is no refusal,
- * so only the door's copy is read.
- */
-function refusedVerdictOf(reviewer: ReviewerPort, ref: { pr: string; head: string }, since: number): { text: string; verdict: "convinced" | "not-convinced" } | null {
-  const file = reviewer.verdictFileOf(ref);
-  if (file === null || !basename(file).startsWith(REFUSED_PREFIX)) return null;
-  try {
-    if (statSync(file).mtimeMs < since) return null;
-    const text = readFileSync(file, "utf8");
-    const { verdict } = readVerdict(text);
-    return verdict === "convinced" || verdict === "not-convinced" ? { text, verdict } : null;
-  } catch {
-    return null;
-  }
-}
-
-/** Posts the record of a refused re-review on its pull request, as the code host's `commentOnPull` does. A host without it is said once, and a post that fails is said: the result is in the run's log either way. */
-async function commentRefused(ctx: PoolContext, url: string, comment: string): Promise<void> {
-  const { codeHost, refusedHeads } = ctx;
-  if (codeHost.commentOnPull === undefined) {
-    if (!refusedHeads.has("no-commentOnPull")) log("the code host cannot comment on a pull request, so a refused re-review is recorded in the run's log alone");
-    refusedHeads.add("no-commentOnPull");
-    return;
-  }
-  try {
-    await codeHost.commentOnPull(url, comment);
-  } catch (err) {
-    log(`${url}: the result of the refused re-review could not be commented on the pull request (${messageOf(err).split("\n")[0]}); it is in the run's log`);
-  }
-}
 
 /** Whether the board's own record of a re-review is among `replies` already, posted at `since` or after. */
 const recordedOnPull = (replies: readonly Reply[], since: number): boolean => replies.some(({ text, at }) => isRereviewComment(text) && at >= since);
@@ -120,14 +77,45 @@ export async function recordRefusedRereview(ctx: PoolContext, reviewer: Reviewer
   await commentRefused(ctx, url, rereviewComment(head, refused.verdict, refused.text));
 }
 
+/** Posts the record of a refused re-review on its pull request, as the code host's `commentOnPull` does. A host without it is said once, and a post that fails is said: the result is in the run's log either way. */
+async function commentRefused(ctx: PoolContext, url: string, comment: string): Promise<void> {
+  const { codeHost, refusedHeads } = ctx;
+  if (codeHost.commentOnPull === undefined) {
+    if (!refusedHeads.has("no-commentOnPull")) log("the code host cannot comment on a pull request, so a refused re-review is recorded in the run's log alone");
+    refusedHeads.add("no-commentOnPull");
+    return;
+  }
+  try {
+    await codeHost.commentOnPull(url, comment);
+  } catch (err) {
+    log(`${url}: the result of the refused re-review could not be commented on the pull request (${messageOf(err).split("\n")[0]}); it is in the run's log`);
+  }
+}
+
 /**
- * What makes a stand-off a dispute over a decision, in words, or null when it is none (A11-290): the ticket's Decisions changed and the re-review, which had them, stayed not convinced (a reviewer that denies a Decision it was given is the planner's to
- * answer at once), or the worker's reply disputes a decision of the plan or the ticket.
+ * The verdict file the door refused, when it was written since the re-review began (`since`) and carries a verdict: its text and its word. Null otherwise. A reviewer's own file that the door never saw (it ended without calling it) is no refusal,
+ * so only the door's copy is read.
  */
-function decisionAtIssue(ctx: PoolContext, entry: Entry, standoff: NonNullable<Entry["standoff"]>): string | null {
-  if (standoff.decisions !== null) return "the ticket's Decisions changed and the re-review stayed not convinced";
-  const disputed = disputedDecision(standoff.reply === null ? [] : [standoff.reply], [planDecisions(ctx, entry.ticket.key), decisionsOf(entry.ticket.description)]);
-  return disputed === null ? null : `the worker's reply disputes a decision: ${disputed}`;
+function refusedVerdictOf(reviewer: ReviewerPort, ref: { pr: string; head: string }, since: number): { text: string; verdict: "convinced" | "not-convinced" } | null {
+  const file = reviewer.verdictFileOf(ref);
+  if (file === null || !basename(file).startsWith(REFUSED_PREFIX)) return null;
+  try {
+    if (statSync(file).mtimeMs < since) return null;
+    const text = readFileSync(file, "utf8");
+    const { verdict } = readVerdict(text);
+    return verdict === "convinced" || verdict === "not-convinced" ? { text, verdict } : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The text of the reviewer's newest block in the pull request as the host gave it (`view.reviews`, the gate's read), or null when the read carries none. */
+function blockTextOf(state: ReviewState): string | null {
+  const reviews: unknown = state.view.reviews;
+  if (!Array.isArray(reviews)) return null;
+  const mine = reviews.filter((review: any) => review?.state === "CHANGES_REQUESTED" && String(review?.author?.login ?? review?.author ?? "").toLowerCase().startsWith(REVIEWER_LOGIN));
+  const body: unknown = mine.at(-1)?.body;
+  return typeof body === "string" && body.trim() !== "" ? body.trim() : null;
 }
 
 /**
@@ -145,18 +133,14 @@ export function startStandoffRound(ctx: PoolContext, entry: Entry): boolean {
   return true;
 }
 
-/** What the planner's round wrote in {@link STANDOFF_DECISION_FILE}, or why it is no decision. */
-function decisionOf(dir: string): PlannerDecision | string {
-  const path = join(dir, STANDOFF_DECISION_FILE);
-  if (!existsSync(path)) return `the planner's round wrote no ${STANDOFF_DECISION_FILE}`;
-  try {
-    const { decision, reason } = JSON.parse(readFileSync(path, "utf8")) as { decision?: unknown; reason?: unknown };
-    if (decision !== "amended" && decision !== "upheld") return `${path} needs decision: "amended" or "upheld"`;
-    if (typeof reason !== "string" || reason.trim() === "") return `${path} needs a reason, in words`;
-    return { decision, reason: reason.trim() };
-  } catch (err) {
-    return `${path} cannot be read (${messageOf(err).split("\n")[0]})`;
-  }
+/**
+ * What makes a stand-off a dispute over a decision, in words, or null when it is none (A11-290): the ticket's Decisions changed and the re-review, which had them, stayed not convinced (a reviewer that denies a Decision it was given is the planner's to
+ * answer at once), or the worker's reply disputes a decision of the plan or the ticket.
+ */
+function decisionAtIssue(ctx: PoolContext, entry: Entry, standoff: NonNullable<Entry["standoff"]>): string | null {
+  if (standoff.decisions !== null) return "the ticket's Decisions changed and the re-review stayed not convinced";
+  const disputed = disputedDecision(standoff.reply === null ? [] : [standoff.reply], [planDecisions(ctx, entry.ticket.key), decisionsOf(entry.ticket.description)]);
+  return disputed === null ? null : `the worker's reply disputes a decision: ${disputed}`;
 }
 
 /** What settling a stand-off round decided: the decision it took, or the words that hand the run to a person because it could not be taken. */
@@ -174,6 +158,20 @@ export async function settlePlannerRound(ctx: PoolContext, entry: Entry, attachA
     if (refused !== null) return { refused };
   }
   return { decided: read };
+}
+
+/** What the planner's round wrote in {@link STANDOFF_DECISION_FILE}, or why it is no decision. */
+function decisionOf(dir: string): PlannerDecision | string {
+  const path = join(dir, STANDOFF_DECISION_FILE);
+  if (!existsSync(path)) return `the planner's round wrote no ${STANDOFF_DECISION_FILE}`;
+  try {
+    const { decision, reason } = JSON.parse(readFileSync(path, "utf8")) as { decision?: unknown; reason?: unknown };
+    if (decision !== "amended" && decision !== "upheld") return `${path} needs decision: "amended" or "upheld"`;
+    if (typeof reason !== "string" || reason.trim() === "") return `${path} needs a reason, in words`;
+    return { decision, reason: reason.trim() };
+  } catch (err) {
+    return `${path} cannot be read (${messageOf(err).split("\n")[0]})`;
+  }
 }
 
 /** The planner's round ended with `decided`: record it on the run, which has finished by now. */

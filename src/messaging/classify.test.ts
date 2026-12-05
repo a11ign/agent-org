@@ -67,7 +67,7 @@ describe("secrets are dropped (done-when 2)", () => {
   });
 });
 
-// ---- #3442: the #2913 live miss, and the class it belongs to ------------------------------------------------------------------------
+// ---- #3442: the #2913 live miss, and the class it belongs to
 // X is an obviously fake value and NOT the one the chairman sent: the repository must never hold that.
 const X = "zq-fake-value-0";
 const ZERO_WIDTH = "​";

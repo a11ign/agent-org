@@ -67,6 +67,65 @@ export type ClosedRowEvents = { number: number, title: string, closedAt: string,
 export type Claim = { session: string, from: string, to: string | null };
 
 /**
+ * Pure: render one row's provenance as the sentence #683's acceptance asks for, or say plainly that the
+ * record is missing. THE TWO SENTENCES ARE DIFFERENT ON PURPOSE -- "nobody claimed this" and "the record
+ * is missing" are the states this row exists to stop producing the identical blank.
+ * @param {Claim[]} claims
+ * @returns {string}
+ */
+export function describeClaims(claims: Claim[]): string {
+  if (claims.length === 0) return "no session ever claimed this row -- UNATTRIBUTABLE";
+  return claims.map(({ session, from, to }) =>
+    `claimed by ${session} from ${from || "an unrecorded time"} to ${to ?? "still labelled"}`).join("; ");
+}
+
+// THE DATE THIS CHECK BEGAN TO BIND, AND IT IS A BOUNDARY RATHER THAN A CONSTANT SOMEBODY CHOSE.
+//
+// Measured 2026-09-09: 111 of 288 closed rows carry no claim event. Every one of them is a row taken by
+// hand before `row-claim.ts` was the only route in (#673, landed 12:14Z as #713), and NO METHOD RECOVERS
+// THEM -- there is nothing to read, because nothing was ever written. Reporting 111 permanent findings
+// would make this check say the same number every run, which is the shape of a check nobody reads.
+//
+// So the historical count is REPORTED and never counted as a finding, and a row closed from here on is
+// held to the mechanism: if it names no claimant, a hand claim got past #673's guard, and THAT is worth
+// a person's attention because it is the sixtieth this row exists to stop.
+export const PROVENANCE_REQUIRED_FROM = "2026-09-09T13:00:00Z";
+
+/**
+ * Pure: the rows an audit should REPORT, out of the ones it cannot attribute.
+ *
+ * `unattributableClosedRows` answers "which have no claim event". That is not the same question as "which
+ * need a person", and reporting the first as the second is what made ten rows read as one population on
+ * 2026-09-09. A row closed `NOT_PLANNED` was never worked, so **"who worked it" has no answer and its
+ * absence is not a defect** -- three of that evening's ten were such rows, and two of the three were junk
+ * rows filed by a `POST` used as a write probe. They would have sat in the count forever.
+ *
+ * ABSENT `stateReason` IS REPORTABLE, deliberately: see `parseClosedRows`.
+ *
+ * @param {ClosedRowEvents[]} rows @param {{ since?: string }} [opts]
+ * @returns {ClosedRowEvents[]}
+ */
+export function reportableUnattributable(rows: ClosedRowEvents[], { since }: { since?: string; } = {}): ClosedRowEvents[] {
+  return unattributableClosedRows(rows, { since }).filter((r) => r.stateReason !== "NOT_PLANNED");
+}
+
+/**
+ * Pure: which closed rows have no claim event at all? #683's mutation target -- these must be NAMED.
+ *
+ * `since` splits the population the check GATES on from the one it merely reports: pass it and only rows
+ * closed after that instant are returned. Omit it and you get the whole census, which is what the
+ * measurement above was taken with.
+ *
+ * @param {ClosedRowEvents[]} rows
+ * @param {{ since?: string }} [opts]
+ * @returns {ClosedRowEvents[]}
+ */
+export function unattributableClosedRows(rows: ClosedRowEvents[], { since }: { since?: string; } = {}): ClosedRowEvents[] {
+  return rows.filter((r) => claimsFromEvents(r.events).length === 0
+    && (since === undefined || r.closedAt > since));
+}
+
+/**
  * Pure: the `session:<name>` claims a row's label history records, each with the window it was held for.
  *
  * `to` is `null` for a claim whose label is still on the row -- an OPEN window, not an unknown one, and
@@ -96,65 +155,6 @@ export function claimsFromEvents(events: LabelEvent[]): Claim[] {
     else claims.push({ session, from: "", to: at });
   }
   return claims;
-}
-
-/**
- * Pure: render one row's provenance as the sentence #683's acceptance asks for, or say plainly that the
- * record is missing. THE TWO SENTENCES ARE DIFFERENT ON PURPOSE -- "nobody claimed this" and "the record
- * is missing" are the states this row exists to stop producing the identical blank.
- * @param {Claim[]} claims
- * @returns {string}
- */
-export function describeClaims(claims: Claim[]): string {
-  if (claims.length === 0) return "no session ever claimed this row -- UNATTRIBUTABLE";
-  return claims.map(({ session, from, to }) =>
-    `claimed by ${session} from ${from || "an unrecorded time"} to ${to ?? "still labelled"}`).join("; ");
-}
-
-// THE DATE THIS CHECK BEGAN TO BIND, AND IT IS A BOUNDARY RATHER THAN A CONSTANT SOMEBODY CHOSE.
-//
-// Measured 2026-09-09: 111 of 288 closed rows carry no claim event. Every one of them is a row taken by
-// hand before `row-claim.ts` was the only route in (#673, landed 12:14Z as #713), and NO METHOD RECOVERS
-// THEM -- there is nothing to read, because nothing was ever written. Reporting 111 permanent findings
-// would make this check say the same number every run, which is the shape of a check nobody reads.
-//
-// So the historical count is REPORTED and never counted as a finding, and a row closed from here on is
-// held to the mechanism: if it names no claimant, a hand claim got past #673's guard, and THAT is worth
-// a person's attention because it is the sixtieth this row exists to stop.
-export const PROVENANCE_REQUIRED_FROM = "2026-09-09T13:00:00Z";
-
-/**
- * Pure: which closed rows have no claim event at all? #683's mutation target -- these must be NAMED.
- *
- * `since` splits the population the check GATES on from the one it merely reports: pass it and only rows
- * closed after that instant are returned. Omit it and you get the whole census, which is what the
- * measurement above was taken with.
- *
- * @param {ClosedRowEvents[]} rows
- * @param {{ since?: string }} [opts]
- * @returns {ClosedRowEvents[]}
- */
-export function unattributableClosedRows(rows: ClosedRowEvents[], { since }: { since?: string; } = {}): ClosedRowEvents[] {
-  return rows.filter((r) => claimsFromEvents(r.events).length === 0
-    && (since === undefined || r.closedAt > since));
-}
-
-/**
- * Pure: the rows an audit should REPORT, out of the ones it cannot attribute.
- *
- * `unattributableClosedRows` answers "which have no claim event". That is not the same question as "which
- * need a person", and reporting the first as the second is what made ten rows read as one population on
- * 2026-09-09. A row closed `NOT_PLANNED` was never worked, so **"who worked it" has no answer and its
- * absence is not a defect** -- three of that evening's ten were such rows, and two of the three were junk
- * rows filed by a `POST` used as a write probe. They would have sat in the count forever.
- *
- * ABSENT `stateReason` IS REPORTABLE, deliberately: see `parseClosedRows`.
- *
- * @param {ClosedRowEvents[]} rows @param {{ since?: string }} [opts]
- * @returns {ClosedRowEvents[]}
- */
-export function reportableUnattributable(rows: ClosedRowEvents[], { since }: { since?: string; } = {}): ClosedRowEvents[] {
-  return unattributableClosedRows(rows, { since }).filter((r) => r.stateReason !== "NOT_PLANNED");
 }
 
 /**
@@ -283,42 +283,81 @@ export function closingPrFromResponse(raw: string, number: number): ClosingPr | 
 }
 
 /**
- * Pure: one JSON object per line into a list. A line that does not parse THROWS -- skipping it would drop
- * a claim and report the row it belonged to as unattributable.
- * @param {string} raw
- * @returns {unknown[]}
+ * THE DATE THE CLOSING PULL REQUEST BEGAN TO CARRY ITS WORKER, and it is a boundary rather than a
+ * constant somebody chose. #839 (#725) landed at this instant and made `arm-pr` copy the ROW's
+ * `session:*` label onto the pull request at arm time. Before it, a merged PR carried no labels at all --
+ * measured 2026-09-09 on the five closing PRs of that evening's unattributable rows: #894, #793, #765,
+ * #753 and #778 each returned an EMPTY label set. So a rule reading a PR's session label before this
+ * instant is a rule that never fires, and a check that cannot fire reports clean.
  */
-export function parseEventLines(raw: string): unknown[] {
-  return raw.split("\n").filter((line) => line.trim().length > 0).map((line, i) => {
-    try {
-      return JSON.parse(line);
-    } catch (cause) {
-      throw new Error(`claim-provenance: line ${i + 1} of the event log was not JSON -- refusing to `
-        + `guess. First 200 chars: ${line.slice(0, 200)}`, { cause });
+export const ARM_LABELS_FROM = "2026-09-09T17:11:53Z";
+
+/**
+ * Every CLOSED row's label history. Two reads: the closed rows, and the repository's whole event log.
+ * `gh` failing THROWS at either -- an empty list here would report every closed row as unattributable at
+ * once, turning one broken query into 293 false findings.
+ *
+ * @param {{ run?: RowsRun, openIssues?: { number: number, labels: string[] }[] }} [deps]
+ * @returns {ClosedRowEvents[]}
+ */
+export function fetchClosedRowEvents({ run = defaultRun, openIssues }: { run?: RowsRun; openIssues?: { number: number; labels: string[]; }[]; } = {}): ClosedRowEvents[] {
+  let listRaw: string;
+  try {
+    // `stateReason` is ASKED FOR in the listing, or `reportableUnattributable` can never see a NOT_PLANNED row (#848).
+    listRaw = rows().closedRowListingTextOf({ repo: REPO, limit: CLOSED_ROW_LIMIT, run });
+  } catch (cause) {
+    throw new Error(`claim-provenance: could not list closed rows from ${REPO} -- refusing to audit a `
+      + `population it could not read. ${(cause as Error).message}`, { cause });
+  }
+  const closed = parseClosedRows(listRaw, CLOSED_ROW_LIMIT);
+
+  let eventsRaw: string;
+  try {
+    eventsRaw = rows().labelEventLogTextOf({ repo: REPO, run });
+  } catch (cause) {
+    throw new Error(`claim-provenance: could not read ${REPO}'s issue-event log -- refusing to report `
+      + `every closed row as unattributable on a failed read. ${(cause as Error).message}`,
+    { cause });
+  }
+  const byNumber = labelEventsByIssue(parseEventLines(eventsRaw));
+
+  if (openIssues) {
+    const missing = claimsWithNoEvent(openIssues, byNumber);
+    if (missing.length > 0) {
+      throw new Error(`claim-provenance: ${missing.length} row(s) carry a \`${SESSION_PREFIX}\` label right now `
+        + `whose \`labeled\` event is not in the log read back (${missing.map((n) => `#${n}`).join(", ")}) `
+        + `-- the log is SHORT, so every "unattributable" verdict drawn from it would be wrong. Refusing `
+        + `to report a partial history as a complete one.`);
     }
-  });
+  }
+
+  return closed.map(({ number, title, closedAt, stateReason }) =>
+    ({ number, title, closedAt, stateReason, events: byNumber.get(number) ?? [] }));
 }
 
 /**
- * Pure: group the projected repository event log into `issue number -> label events`.
- * @param {unknown[]} events the event log's lines, parsed
- * @returns {Map<number, LabelEvent[]>}
+ * THE FLOOR: a row carrying a `session:` label RIGHT NOW must have the event that applied it.
+ *
+ * Nothing else in this module can tell a complete event log from a partial one -- that is the whole
+ * lesson of the GraphQL note above -- so the search asserts about ITSELF against a population it can
+ * derive independently. Every open row currently labelled `session:<name>` is a claim GitHub is showing
+ * on the issue itself; if the event log does not contain the `labeled` event for it, the log is short and
+ * every "unattributable" verdict drawn from it is worthless.
+ *
+ * @param {{ number: number, labels: string[] }[]} openIssues
+ * @param {Map<number, LabelEvent[]>} byNumber
+ * @returns {number[]} rows whose live claim label has no event -- empty is the passing answer
  */
-export function labelEventsByIssue(events: unknown[]): Map<number, LabelEvent[]> {
-  const byNumber: Map<number, LabelEvent[]> = new Map();
-  for (const raw of events) {
-    const e = (raw as any);
-    const isMalformedEvent = typeof e?.number !== "number" || typeof e?.label !== "string" || typeof e?.at !== "string"
-      || (e?.event !== "labeled" && e?.event !== "unlabeled");
-    if (isMalformedEvent) {
-      throw new Error(`claim-provenance: a label event is missing its issue, label, kind or time -- `
-        + `refusing to guess. Got: ${JSON.stringify(e).slice(0, 200)}`);
-    }
-    const list = byNumber.get(e.number) ?? [];
-    list.push({ event: e.event, label: e.label, at: e.at });
-    byNumber.set(e.number, list);
+export function claimsWithNoEvent(openIssues: { number: number; labels: string[]; }[], byNumber: Map<number, LabelEvent[]>): number[] {
+  const missing = [];
+  for (const { number, labels } of openIssues) {
+    const live = labels.filter((l) => l.startsWith(SESSION_PREFIX));
+    if (live.length === 0) continue;
+    const events = byNumber.get(number) ?? [];
+    const seen = new Set(events.filter((e) => e.event === "labeled").map((e) => e.label));
+    if (live.some((l) => !seen.has(l))) missing.push(number);
   }
-  return byNumber;
+  return missing;
 }
 
 /**
@@ -362,79 +401,40 @@ export function parseClosedRows(raw: string, limit: number): { number: number; t
 }
 
 /**
- * THE DATE THE CLOSING PULL REQUEST BEGAN TO CARRY ITS WORKER, and it is a boundary rather than a
- * constant somebody chose. #839 (#725) landed at this instant and made `arm-pr` copy the ROW's
- * `session:*` label onto the pull request at arm time. Before it, a merged PR carried no labels at all --
- * measured 2026-09-09 on the five closing PRs of that evening's unattributable rows: #894, #793, #765,
- * #753 and #778 each returned an EMPTY label set. So a rule reading a PR's session label before this
- * instant is a rule that never fires, and a check that cannot fire reports clean.
+ * Pure: group the projected repository event log into `issue number -> label events`.
+ * @param {unknown[]} events the event log's lines, parsed
+ * @returns {Map<number, LabelEvent[]>}
  */
-export const ARM_LABELS_FROM = "2026-09-09T17:11:53Z";
-
-/**
- * THE FLOOR: a row carrying a `session:` label RIGHT NOW must have the event that applied it.
- *
- * Nothing else in this module can tell a complete event log from a partial one -- that is the whole
- * lesson of the GraphQL note above -- so the search asserts about ITSELF against a population it can
- * derive independently. Every open row currently labelled `session:<name>` is a claim GitHub is showing
- * on the issue itself; if the event log does not contain the `labeled` event for it, the log is short and
- * every "unattributable" verdict drawn from it is worthless.
- *
- * @param {{ number: number, labels: string[] }[]} openIssues
- * @param {Map<number, LabelEvent[]>} byNumber
- * @returns {number[]} rows whose live claim label has no event -- empty is the passing answer
- */
-export function claimsWithNoEvent(openIssues: { number: number; labels: string[]; }[], byNumber: Map<number, LabelEvent[]>): number[] {
-  const missing = [];
-  for (const { number, labels } of openIssues) {
-    const live = labels.filter((l) => l.startsWith(SESSION_PREFIX));
-    if (live.length === 0) continue;
-    const events = byNumber.get(number) ?? [];
-    const seen = new Set(events.filter((e) => e.event === "labeled").map((e) => e.label));
-    if (live.some((l) => !seen.has(l))) missing.push(number);
+export function labelEventsByIssue(events: unknown[]): Map<number, LabelEvent[]> {
+  const byNumber: Map<number, LabelEvent[]> = new Map();
+  for (const raw of events) {
+    const e = (raw as any);
+    const isMalformedEvent = typeof e?.number !== "number" || typeof e?.label !== "string" || typeof e?.at !== "string"
+      || (e?.event !== "labeled" && e?.event !== "unlabeled");
+    if (isMalformedEvent) {
+      throw new Error(`claim-provenance: a label event is missing its issue, label, kind or time -- `
+        + `refusing to guess. Got: ${JSON.stringify(e).slice(0, 200)}`);
+    }
+    const list = byNumber.get(e.number) ?? [];
+    list.push({ event: e.event, label: e.label, at: e.at });
+    byNumber.set(e.number, list);
   }
-  return missing;
+  return byNumber;
 }
 
 /**
- * Every CLOSED row's label history. Two reads: the closed rows, and the repository's whole event log.
- * `gh` failing THROWS at either -- an empty list here would report every closed row as unattributable at
- * once, turning one broken query into 293 false findings.
- *
- * @param {{ run?: RowsRun, openIssues?: { number: number, labels: string[] }[] }} [deps]
- * @returns {ClosedRowEvents[]}
+ * Pure: one JSON object per line into a list. A line that does not parse THROWS -- skipping it would drop
+ * a claim and report the row it belonged to as unattributable.
+ * @param {string} raw
+ * @returns {unknown[]}
  */
-export function fetchClosedRowEvents({ run = defaultRun, openIssues }: { run?: RowsRun; openIssues?: { number: number; labels: string[]; }[]; } = {}): ClosedRowEvents[] {
-  let listRaw: string;
-  try {
-    // `stateReason` is ASKED FOR in the listing, or `reportableUnattributable` can never see a NOT_PLANNED row (#848).
-    listRaw = rows().closedRowListingTextOf({ repo: REPO, limit: CLOSED_ROW_LIMIT, run });
-  } catch (cause) {
-    throw new Error(`claim-provenance: could not list closed rows from ${REPO} -- refusing to audit a `
-      + `population it could not read. ${(cause as Error).message}`, { cause });
-  }
-  const closed = parseClosedRows(listRaw, CLOSED_ROW_LIMIT);
-
-  let eventsRaw: string;
-  try {
-    eventsRaw = rows().labelEventLogTextOf({ repo: REPO, run });
-  } catch (cause) {
-    throw new Error(`claim-provenance: could not read ${REPO}'s issue-event log -- refusing to report `
-      + `every closed row as unattributable on a failed read. ${(cause as Error).message}`,
-    { cause });
-  }
-  const byNumber = labelEventsByIssue(parseEventLines(eventsRaw));
-
-  if (openIssues) {
-    const missing = claimsWithNoEvent(openIssues, byNumber);
-    if (missing.length > 0) {
-      throw new Error(`claim-provenance: ${missing.length} row(s) carry a \`${SESSION_PREFIX}\` label right now `
-        + `whose \`labeled\` event is not in the log read back (${missing.map((n) => `#${n}`).join(", ")}) `
-        + `-- the log is SHORT, so every "unattributable" verdict drawn from it would be wrong. Refusing `
-        + `to report a partial history as a complete one.`);
+export function parseEventLines(raw: string): unknown[] {
+  return raw.split("\n").filter((line) => line.trim().length > 0).map((line, i) => {
+    try {
+      return JSON.parse(line);
+    } catch (cause) {
+      throw new Error(`claim-provenance: line ${i + 1} of the event log was not JSON -- refusing to `
+        + `guess. First 200 chars: ${line.slice(0, 200)}`, { cause });
     }
-  }
-
-  return closed.map(({ number, title, closedAt, stateReason }) =>
-    ({ number, title, closedAt, stateReason, events: byNumber.get(number) ?? [] }));
+  });
 }

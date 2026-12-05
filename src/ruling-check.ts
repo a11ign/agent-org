@@ -25,6 +25,42 @@ export type Ruling = { id: string, on: number, by: string, at: number, checks: s
 export type World = { rows: import("./wait-condition.ts").WaitItem[] | null, prs: import("./wait-condition.ts").WaitItem[] | null, facts: import("./wait-condition.ts").WaitFacts };
 export type Reading = { verdict: "pass" | "fail" | "unknown", failing: string[] };
 
+/** @param {number} at @param {number} grace minutes @param {number} now @returns {boolean} */
+export const pastGrace = (at: number, grace: number, now: number): boolean => now - at >= grace * MS_PER_MINUTE;
+
+/** @param {number} ms @returns {string} the clock hour, `2026-10-02T19`: what makes an offer one per hour and not one per tick */
+const hourOf = (ms: number): string => new Date(ms).toISOString().slice(0, 13);
+
+/**
+ * WHAT THE TICK DOES WITH EACH UNRESOLVED RULING: a passing check is `took-effect` (at any time, inside its grace too), a failing one past its grace is
+ * `offer`, and everything else (inside the grace, or unknown) is `wait`. A resolved ruling is not read at all: RESOLVED STAYS RESOLVED, and a ruling that passed
+ * and later fails is a new ruling's business.
+ * @param {Ruling[]} rulings @param {World} world @param {number} now
+ * @returns {{ ruling: Ruling, action: "took-effect" | "offer" | "wait", reading: Reading }[]}
+ */
+export function settleRulings(rulings: Ruling[], world: World, now: number): { ruling: Ruling; action: "took-effect" | "offer" | "wait"; reading: Reading; }[] {
+  return rulings.filter((r) => !r.resolved).map((ruling) => {
+    const reading = evaluateChecks(ruling.checks, world);
+    if (reading.verdict === "pass") return { ruling, action: "took-effect", reading };
+    return { ruling, action: reading.verdict === "fail" && pastGrace(ruling.at, ruling.grace, now) ? "offer" : "wait", reading };
+  });
+}
+
+/**
+ * A RULING'S READING: every one of its checks, all of which must pass. One failing check fails it however many others are unknown, because the failure is
+ * evidence and the unknown is not.
+ * @param {string[]} checks @param {World} world @returns {Reading}
+ */
+export function evaluateChecks(checks: string[], world: World): Reading {
+  const readings = checks.map((text) => {
+    const parsed = parseCheck(text);
+    return parsed.ok ? evaluateCheck(parsed.check, world) : { verdict: ("unknown" as const), failing: [] };
+  });
+  const failing = readings.flatMap((r) => r.failing);
+  if (readings.some((r) => r.verdict === "fail")) return { verdict: "fail", failing };
+  return { verdict: readings.some((r) => r.verdict === "unknown") || readings.length === 0 ? "unknown" : "pass", failing: [] };
+}
+
 /**
  * ONE PREDICATE, PARSED, or the reason it is not in the vocabulary. The reason names the vocabulary, because a refusal that does not is a dead end.
  * @param {string} text @returns {{ ok: true, check: Check } | { ok: false, why: string }}
@@ -88,42 +124,6 @@ function offends(check: Exclude<Check, { kind: "ref"; }>, item: import("./wait-c
   if (check.kind === "row-body") return check.pattern.test(item.body);
   if (check.kind === "pr-label") return item.labels.includes(check.label);
   return item.labels.includes(check.label) && !check.except.includes(item.number);
-}
-
-/**
- * A RULING'S READING: every one of its checks, all of which must pass. One failing check fails it however many others are unknown, because the failure is
- * evidence and the unknown is not.
- * @param {string[]} checks @param {World} world @returns {Reading}
- */
-export function evaluateChecks(checks: string[], world: World): Reading {
-  const readings = checks.map((text) => {
-    const parsed = parseCheck(text);
-    return parsed.ok ? evaluateCheck(parsed.check, world) : { verdict: ("unknown" as const), failing: [] };
-  });
-  const failing = readings.flatMap((r) => r.failing);
-  if (readings.some((r) => r.verdict === "fail")) return { verdict: "fail", failing };
-  return { verdict: readings.some((r) => r.verdict === "unknown") || readings.length === 0 ? "unknown" : "pass", failing: [] };
-}
-
-/** @param {number} at @param {number} grace minutes @param {number} now @returns {boolean} */
-export const pastGrace = (at: number, grace: number, now: number): boolean => now - at >= grace * MS_PER_MINUTE;
-
-/** @param {number} ms @returns {string} the clock hour, `2026-10-02T19`: what makes an offer one per hour and not one per tick */
-const hourOf = (ms: number): string => new Date(ms).toISOString().slice(0, 13);
-
-/**
- * WHAT THE TICK DOES WITH EACH UNRESOLVED RULING: a passing check is `took-effect` (at any time, inside its grace too), a failing one past its grace is
- * `offer`, and everything else (inside the grace, or unknown) is `wait`. A resolved ruling is not read at all: RESOLVED STAYS RESOLVED, and a ruling that passed
- * and later fails is a new ruling's business.
- * @param {Ruling[]} rulings @param {World} world @param {number} now
- * @returns {{ ruling: Ruling, action: "took-effect" | "offer" | "wait", reading: Reading }[]}
- */
-export function settleRulings(rulings: Ruling[], world: World, now: number): { ruling: Ruling; action: "took-effect" | "offer" | "wait"; reading: Reading; }[] {
-  return rulings.filter((r) => !r.resolved).map((ruling) => {
-    const reading = evaluateChecks(ruling.checks, world);
-    if (reading.verdict === "pass") return { ruling, action: "took-effect", reading };
-    return { ruling, action: reading.verdict === "fail" && pastGrace(ruling.at, ruling.grace, now) ? "offer" : "wait", reading };
-  });
 }
 
 /**

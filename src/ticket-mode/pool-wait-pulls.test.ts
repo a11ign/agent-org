@@ -27,42 +27,6 @@ const CHANGES: Partial<PullFeedback> = { verdictAtHead: "changes-requested" };
 /** The reason a run ended `needs-human` with, or "" for a run that ended any other way. */
 const reasonOf = ({ outcome }: Entry): string => (outcome?.kind === "needs-human" ? outcome.reason : "");
 
-/** NBF-1 as the board holds it once its worker wrote `working` and went idle: a pool over a code host that holds toolchain#60, and the clock a test moves. `waits` is what the worker declared, `until` when. */
-async function waitingRun({ waits, until = "2026-10-28T10:00:00Z", feedback = {}, state = "open", refusePrompts = false, tickets = {}, promptAsync }: { waits?: readonly object[]; until?: string; feedback?: Partial<PullFeedback>; state?: "open" | "merged"; refusePrompts?: boolean; tickets?: Record<string, unknown>; promptAsync?: (args: string[]) => Promise<string> } = {}) {
-  let clock = T0;
-  const host = createFakeCodeHost();
-  const { url } = host.seedPull(TOOLCHAIN, 60, { feedback, state });
-  const refusal = { on: refusePrompts, attempts: 0 };
-  const made = poolFixture({ now: () => clock, tickets });
-  const throwing = (args: string[]) => {
-    if (refusal.on && args.includes("prompt")) {
-      refusal.attempts += 1;
-      throw new Error("herdr refused the prompt");
-    }
-    return made.herdr.run(args);
-  };
-  /** With `promptAsync`, a prompt goes to it through the async seam; everything else herdr is asked is the fixture's. */
-  const herdrAsync: PoolDeps["herdrAsync"] = async (args) => (promptAsync !== undefined && args.includes("prompt") ? promptAsync(args) : made.herdr.run(args));
-  const pool = made.restart({ codeHost: host, herdr: throwing, ...(promptAsync === undefined ? {} : { herdrAsync }) });
-  await pool.tick();
-  made.status.set(NAME, "working");
-  await pool.tick();
-  const file = join(ticketDir(made.settings, "NBF-1"), "outcome.json");
-  const write = async (outcome: Record<string, unknown>) => {
-    writeFileSync(file, JSON.stringify(outcome));
-    utimesSync(file, new Date(clock), new Date(clock));
-    made.status.set(NAME, "idle");
-    await pool.tick();
-    await flush();
-  };
-  await write({ kind: "working", reason: `waits for ${url}`, waitingOn: waits ?? [{ pullRequest: url, until: "merged" }], until });
-  const prompts = () => made.herdr.calls.filter((args) => args.includes("prompt") && args.includes(PANE)).map((args) => String(args.at(-1)));
-  const pass = async (ms = MIN) => { clock += ms; await pool.tick(); await flush(); };
-  const passes = async (count: number, ms = MIN) => { for (let i = 0; i < count; i += 1) await pass(ms); };
-  const pull = host.pullAt(url)!;
-  return { ...made, host, url, pull, refusal, write, prompts, pass, passes, dir: ticketDir(made.settings, "NBF-1"), run: () => made.entry("NBF-1") };
-}
-
 test("A11-358: a changes-requested review on a pull request the run waits on to merge reaches the worker at once, not at its until", async () => {
   const run = await waitingRun({ feedback: CHANGES });
   await run.passes(3);
@@ -304,6 +268,42 @@ async function promptHeldWithTheRunDue() {
     await flush();
   };
   return { run, meanwhile };
+}
+
+/** NBF-1 as the board holds it once its worker wrote `working` and went idle: a pool over a code host that holds toolchain#60, and the clock a test moves. `waits` is what the worker declared, `until` when. */
+async function waitingRun({ waits, until = "2026-10-28T10:00:00Z", feedback = {}, state = "open", refusePrompts = false, tickets = {}, promptAsync }: { waits?: readonly object[]; until?: string; feedback?: Partial<PullFeedback>; state?: "open" | "merged"; refusePrompts?: boolean; tickets?: Record<string, unknown>; promptAsync?: (args: string[]) => Promise<string> } = {}) {
+  let clock = T0;
+  const host = createFakeCodeHost();
+  const { url } = host.seedPull(TOOLCHAIN, 60, { feedback, state });
+  const refusal = { on: refusePrompts, attempts: 0 };
+  const made = poolFixture({ now: () => clock, tickets });
+  const throwing = (args: string[]) => {
+    if (refusal.on && args.includes("prompt")) {
+      refusal.attempts += 1;
+      throw new Error("herdr refused the prompt");
+    }
+    return made.herdr.run(args);
+  };
+  /** With `promptAsync`, a prompt goes to it through the async seam; everything else herdr is asked is the fixture's. */
+  const herdrAsync: PoolDeps["herdrAsync"] = async (args) => (promptAsync !== undefined && args.includes("prompt") ? promptAsync(args) : made.herdr.run(args));
+  const pool = made.restart({ codeHost: host, herdr: throwing, ...(promptAsync === undefined ? {} : { herdrAsync }) });
+  await pool.tick();
+  made.status.set(NAME, "working");
+  await pool.tick();
+  const file = join(ticketDir(made.settings, "NBF-1"), "outcome.json");
+  const write = async (outcome: Record<string, unknown>) => {
+    writeFileSync(file, JSON.stringify(outcome));
+    utimesSync(file, new Date(clock), new Date(clock));
+    made.status.set(NAME, "idle");
+    await pool.tick();
+    await flush();
+  };
+  await write({ kind: "working", reason: `waits for ${url}`, waitingOn: waits ?? [{ pullRequest: url, until: "merged" }], until });
+  const prompts = () => made.herdr.calls.filter((args) => args.includes("prompt") && args.includes(PANE)).map((args) => String(args.at(-1)));
+  const pass = async (ms = MIN) => { clock += ms; await pool.tick(); await flush(); };
+  const passes = async (count: number, ms = MIN) => { for (let i = 0; i < count; i += 1) await pass(ms); };
+  const pull = host.pullAt(url)!;
+  return { ...made, host, url, pull, refusal, write, prompts, pass, passes, dir: ticketDir(made.settings, "NBF-1"), run: () => made.entry("NBF-1") };
 }
 
 test("A11-282: a run stopped while herdr answers the prompt is not ended needs-human by the watch that standing review would have ended", async () => {

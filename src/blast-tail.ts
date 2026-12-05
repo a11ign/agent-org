@@ -11,17 +11,6 @@ import { readFileSync } from "node:fs";
 import { BLOCKING_FILE, MAX_TICK_GAP_MS, parseRecord, type BlockingRecord } from "./blocking-impact.ts";
 
 /**
- * The rows shelved behind whoever holds `row`, from the last tick's holdings, or `[]` when nothing is known to be. A record older than one missed tick is not a reading of NOW (the gate
- * advances it every two minutes, and a gap beyond `MAX_TICK_GAP_MS` is a break in observation), and a record from before `holdings` was kept says nothing: both are an empty list.
- * @param {number} row @param {BlockingRecord | null} record @param {number} now
- */
-export function shelvedBehind(row: number, record: BlockingRecord | null, now: number): number[] {
-  if (record?.holdings === undefined || now - record.at > MAX_TICK_GAP_MS) return [];
-  const rows = Object.values(record.holdings).filter((holding) => holding.heldRows.includes(row)).flatMap((holding) => holding.rows);
-  return [...new Set(rows)].sort((a, b) => a - b);
-}
-
-/**
  * THE LINE, as the tail of an order (`\n\n` first), or `""` when `row` shelves nothing. It names every row: the list is bounded by the ready rows, and a cut list would be a second reading.
  * @param {number} row @param {BlockingRecord | null} record @param {number} now
  */
@@ -30,6 +19,17 @@ export function blastTail(row: number, record: BlockingRecord | null, now: numbe
   if (shelved.length === 0) return "";
   return `\n\nLanding this is your first job: your claim blocks ${shelved.length} ${shelved.length === 1 ? "row" : "rows"} (${shelved.map((n) => `#${n}`).join(", ")}), `
     + "which the gate cannot offer while you hold this Region. Land it, split the Region, or release the claim.";
+}
+
+/**
+ * The rows shelved behind whoever holds `row`, from the last tick's holdings, or `[]` when nothing is known to be. A record older than one missed tick is not a reading of NOW (the gate
+ * advances it every two minutes, and a gap beyond `MAX_TICK_GAP_MS` is a break in observation), and a record from before `holdings` was kept says nothing: both are an empty list.
+ * @param {number} row @param {BlockingRecord | null} record @param {number} now
+ */
+export function shelvedBehind(row: number, record: BlockingRecord | null, now: number): number[] {
+  if (record?.holdings === undefined || now - record.at > MAX_TICK_GAP_MS) return [];
+  const rows = Object.values(record.holdings).filter((holding) => holding.heldRows.includes(row)).flatMap((holding) => holding.rows);
+  return [...new Set(rows)].sort((a, b) => a - b);
 }
 
 /** @returns the gate's last record in `stateDir`, or `null` when there is none or it cannot be read (a wake is never refused for a missing reading); an unreadable one is REPORTED, an absent one is the ordinary case before the first tick */

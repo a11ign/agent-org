@@ -148,7 +148,7 @@ test("THE WIRING: the real batch is the default only when `run` is the real `gh`
   assert.ok(apply.indexOf("ensureLabelsExist(") < apply.indexOf("fetchLabels(issueNumber"), "and they are still made BEFORE the fresh label read");
 });
 
-// --- a11ign/a11ign#4737: the same claim in a KEYED tracker, over two repositories that both hold row 481 --------------------------------------
+// --- a11ign/a11ign#4737: the same claim in a KEYED tracker, over two repositories that both hold row 481
 
 const PRIMARY_REPO = REPO;
 const KEYED_REPO = "a11ign/agent-org";

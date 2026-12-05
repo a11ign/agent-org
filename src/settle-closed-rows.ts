@@ -70,50 +70,6 @@ export const LOG_PREFIX = "SETTLE-BOARD";
  */
 const CLOSED_ROWS_MAX_PAGES = 50;
 
-/**
- * The floor's independent population: every CLOSED row GitHub itself reports as an item on THIS Project,
- * walked page by page over `repository.issues(states: CLOSED)` -- narrowed to this Project PER ISSUE,
- * because that connection carries no `project:` search qualifier -- rather than by a client-side guess at
- * what `projectItems` means. `gh api graphql`, never `gh pr list`: this pass's population must not depend
- * on any PR existing, which is the whole of #2081.
- *
- * The code host's `closedRowPageOf` carries the query, the reasoning, the measurement and the per-page contract
- * (a page it cannot read to the end THROWS); this function is the walk over its pages, and it is the only thing
- * here that spends a token.
- *
- * @returns {number[]}
- */
-export function closedRowsOnProject(): number[] {
-  const [owner, name] = REPO.split("/");
-  const numbers: number[] = [];
-  let after: string | null = null;
-  for (let page = 0; page < CLOSED_ROWS_MAX_PAGES; page++) {
-    const result = rows().closedRowPageOf({ owner, name, after, projectNumber: PROJECT_NUMBER, run: rows().runnerWith({}) });
-    numbers.push(...result.numbers);
-    if (!result.hasNextPage) return numbers;
-    if (!result.endCursor || result.endCursor === after) {
-      throw new Error("settle-closed-rows: the closed-row page said there was a next page but gave no "
-        + "cursor to advance to -- refusing to guess whether the board read is complete.");
-    }
-    after = result.endCursor;
-  }
-  throw new Error(`settle-closed-rows: the closed-row read did not finish within ${CLOSED_ROWS_MAX_PAGES} `
-    + `pages -- refusing to report a population that might still be paging. Raise CLOSED_ROWS_MAX_PAGES.`);
-}
-
-/**
- * The live settle for ONE row: the live mover, and the Status this pass ALREADY READ in place of a second
- * per-row read. `LIVE_SETTLE_DEPS.currentStatus` is `scopedStatus`, one `gh` request per row -- which is
- * exactly the read the board sweep above has already made for every row at once, so answering from it is
- * #1360's own instruction ("answers from data the caller ALREADY HOLDS ... never from a new read per
- * row"), not a weakening of it.
- * @param {number} n @param {string | null} heldStatus
- * @returns {import("./settle-closed-status.ts").SettleOutcome}
- */
-function settleOne(n: number, heldStatus: string | null): import("./settle-closed-status.ts").SettleOutcome {
-  return settleClosedStatus(n, { ...LIVE_SETTLE_DEPS, currentStatus: () => heldStatus, prefix: LOG_PREFIX });
-}
-
 function main() {
   refuseUnknownFlags([], { entry: import.meta.url, command: "node packages/agent-org/src/settle-closed-rows.ts" });
 
@@ -152,6 +108,50 @@ function main() {
   console.log(`${LOG_PREFIX}: ${attempted.length - unsettled.length} of ${attempted.length} drifted row(s) `
     + `settled to Done.`);
   process.exit(code);
+}
+
+/**
+ * The live settle for ONE row: the live mover, and the Status this pass ALREADY READ in place of a second
+ * per-row read. `LIVE_SETTLE_DEPS.currentStatus` is `scopedStatus`, one `gh` request per row -- which is
+ * exactly the read the board sweep above has already made for every row at once, so answering from it is
+ * #1360's own instruction ("answers from data the caller ALREADY HOLDS ... never from a new read per
+ * row"), not a weakening of it.
+ * @param {number} n @param {string | null} heldStatus
+ * @returns {import("./settle-closed-status.ts").SettleOutcome}
+ */
+function settleOne(n: number, heldStatus: string | null): import("./settle-closed-status.ts").SettleOutcome {
+  return settleClosedStatus(n, { ...LIVE_SETTLE_DEPS, currentStatus: () => heldStatus, prefix: LOG_PREFIX });
+}
+
+/**
+ * The floor's independent population: every CLOSED row GitHub itself reports as an item on THIS Project,
+ * walked page by page over `repository.issues(states: CLOSED)` -- narrowed to this Project PER ISSUE,
+ * because that connection carries no `project:` search qualifier -- rather than by a client-side guess at
+ * what `projectItems` means. `gh api graphql`, never `gh pr list`: this pass's population must not depend
+ * on any PR existing, which is the whole of #2081.
+ *
+ * The code host's `closedRowPageOf` carries the query, the reasoning, the measurement and the per-page contract
+ * (a page it cannot read to the end THROWS); this function is the walk over its pages, and it is the only thing
+ * here that spends a token.
+ *
+ * @returns {number[]}
+ */
+export function closedRowsOnProject(): number[] {
+  const [owner, name] = REPO.split("/");
+  const numbers: number[] = [];
+  let after: string | null = null;
+  for (let page = 0; page < CLOSED_ROWS_MAX_PAGES; page++) {
+    const result = rows().closedRowPageOf({ owner, name, after, projectNumber: PROJECT_NUMBER, run: rows().runnerWith({}) });
+    numbers.push(...result.numbers);
+    if (!result.hasNextPage) return numbers;
+    if (!result.endCursor || result.endCursor === after) {
+      throw new Error("settle-closed-rows: the closed-row page said there was a next page but gave no "
+        + "cursor to advance to -- refusing to guess whether the board read is complete.");
+    }
+    after = result.endCursor;
+  }
+  throw new Error(`settle-closed-rows: the closed-row read did not finish within ${CLOSED_ROWS_MAX_PAGES} `
+    + `pages -- refusing to report a population that might still be paging. Raise CLOSED_ROWS_MAX_PAGES.`);
 }
 
 // The entry guard `merge-guard.ts`/`close-rows-for-merged-pr.ts` use.

@@ -7,37 +7,6 @@ import type { ReviewBrief, Reviewer, ReviewerDialog, ReviewerPort, ReviewerRef, 
 
 const key = ({ pr, head }: ReviewerRef): string => `${pr}@${head}`;
 
-/** What each reviewer's pane shows, by `url@head` (A11-221): the answer `unblock` gives (null for a reviewer that is not live), set by a test, and every ref it was asked about. */
-function fakePanes(isLive: (ref: ReviewerRef) => boolean) {
-  const dialogs = new Map<string, ReviewerDialog>();
-  const unblocked: ReviewerRef[] = [];
-  return {
-    unblocked,
-    unblock: async (ref: ReviewerRef): Promise<ReviewerDialog | null> => {
-      unblocked.push(ref);
-      return isLive(ref) ? (dialogs.get(key(ref)) ?? null) : null;
-    },
-    showing: (ref: ReviewerRef, dialog: ReviewerDialog | null): void => {
-      if (dialog === null) dialogs.delete(key(ref));
-      else dialogs.set(key(ref), dialog);
-    },
-  };
-}
-
-/**
- * The verdict file each head's reviewer wrote, by `url@head` (A11-290): it stays in the checkout when the reviewer closes, as the atomic reviewer's does, until the pull request is retired, so the board can read the verdict of a
- * re-review the door refused after the reviewer is gone.
- */
-function fakeCheckout() {
-  const files = new Map<string, string>();
-  return {
-    keep: (ref: ReviewerRef, file: string | null): void => { if (file === null) files.delete(key(ref)); else files.set(key(ref), file); },
-    fileOf: (ref: ReviewerRef): string | null => files.get(key(ref)) ?? null,
-    /** Forgets what the checkout holds for `pr`, and the reviewers in `live` for it: its pull request is retired. */
-    forget: (pr: string, live: Map<string, unknown>): void => { for (const held of [files, live]) for (const each of [...held.keys()]) if (each.startsWith(`${pr}@`)) held.delete(each); },
-  };
-}
-
 export function createFakeReviewer(refusalOfHost: string | null = null) {
   let refusal = refusalOfHost;
   let loaded = false;
@@ -113,6 +82,37 @@ export function createFakeReviewer(refusalOfHost: string | null = null) {
     showing: panes.showing,
     started, briefs, closed, retired, reposted, reprompted, unblocked: panes.unblocked,
   });
+}
+
+/**
+ * The verdict file each head's reviewer wrote, by `url@head` (A11-290): it stays in the checkout when the reviewer closes, as the atomic reviewer's does, until the pull request is retired, so the board can read the verdict of a
+ * re-review the door refused after the reviewer is gone.
+ */
+function fakeCheckout() {
+  const files = new Map<string, string>();
+  return {
+    keep: (ref: ReviewerRef, file: string | null): void => { if (file === null) files.delete(key(ref)); else files.set(key(ref), file); },
+    fileOf: (ref: ReviewerRef): string | null => files.get(key(ref)) ?? null,
+    /** Forgets what the checkout holds for `pr`, and the reviewers in `live` for it: its pull request is retired. */
+    forget: (pr: string, live: Map<string, unknown>): void => { for (const held of [files, live]) for (const each of [...held.keys()]) if (each.startsWith(`${pr}@`)) held.delete(each); },
+  };
+}
+
+/** What each reviewer's pane shows, by `url@head` (A11-221): the answer `unblock` gives (null for a reviewer that is not live), set by a test, and every ref it was asked about. */
+function fakePanes(isLive: (ref: ReviewerRef) => boolean) {
+  const dialogs = new Map<string, ReviewerDialog>();
+  const unblocked: ReviewerRef[] = [];
+  return {
+    unblocked,
+    unblock: async (ref: ReviewerRef): Promise<ReviewerDialog | null> => {
+      unblocked.push(ref);
+      return isLive(ref) ? (dialogs.get(key(ref)) ?? null) : null;
+    },
+    showing: (ref: ReviewerRef, dialog: ReviewerDialog | null): void => {
+      if (dialog === null) dialogs.delete(key(ref));
+      else dialogs.set(key(ref), dialog);
+    },
+  };
 }
 
 /**

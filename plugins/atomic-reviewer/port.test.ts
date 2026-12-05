@@ -29,33 +29,11 @@ const refusalOf = (answer: object | null): string => answer !== null && "refusal
 /** What a test names of the board and the port's seams, as `atomicReviewerPort` took them before the plugin: `heads`, `clones` and `instance` are the board's. */
 type PortOptions = Seams & Readonly<{ session: string; run: (args: string[]) => string; codeHost: CodeHost; heads?: Map<string, string>; clones?: Record<string, string>; instance: string }>;
 
-/** The port the board makes: over the real helpers of core, with the board's collaborators these options name. */
-function atomicReviewerPort({ session, run, codeHost, heads = new Map<string, string>(), clones = {}, instance, ...seams }: PortOptions): ReviewerPort {
-  return portOver(reviewingHelpers({ session, run, runAsync: async (args) => run(args), codeHost: () => codeHost, clones, instance, heads }), seams);
-}
-
 /** The verdict file of a checkout, found as the port finds it: with the verdict reader the board hands it. */
 const verdictFileIn = (tree: string, number: number, head: string): string | null => verdictFileOver(tree, number, head,
   reviewingHelpers({ session: "tickets", run: () => "", runAsync: async () => "", codeHost: () => createFakeCodeHost(), clones: {}, instance: "work", heads: new Map() }).board().verdict);
 
 const review = (login: string, state: string, commit: string, ms: number) => ({ author: { login }, state, commit: { oid: commit }, submittedAt: at(ms) });
-
-/** A herdr that opens workspaces and starts agents, and lists each label in `status` as a workspace. */
-function herdr(status: Map<string, string>) {
-  const calls: string[][] = [];
-  let next = 0;
-  const run = (args: string[]) => {
-    calls.push(args);
-    if (args.includes("create")) {
-      next += 1;
-      return JSON.stringify({ result: { root_pane: { pane_id: `w${next}:p1` }, workspace: { workspace_id: `w${next}` } } });
-    }
-    if (args.includes("agent") && args.includes("list")) return JSON.stringify({ result: { agents: [...status].map(([label]) => ({ name: null, workspace_id: `w${label.replace(/\D/g, "")}`, agent_session: { value: `session-${label}` } })) } });
-    if (args.includes("list")) return JSON.stringify({ result: { workspaces: [...status].map(([label, s]) => ({ label, workspace_id: `w${label.replace(/\D/g, "")}`, agent_status: s })) } });
-    return JSON.stringify({ type: "ok" });
-  };
-  return { run, calls };
-}
 
 const GREEN = [{ name: "gate", status: "COMPLETED", conclusion: "SUCCESS" }];
 
@@ -65,6 +43,9 @@ type Status = { id: number; context: string; created_at: string; description: st
 /** The claim entries among a pull request's head statuses, in the order they were written. */
 const claimEntriesOf = (pr: { statuses?: Status[] }) =>
   (pr.statuses ??= []).filter((status) => status.context === "agent-org/review").map((status) => ({ id: status.id, description: status.description, created: Date.parse(status.created_at) }));
+
+/** The code host a port is given, which also keeps its claims, so a claim written through one port is read back through another, and no test reaches GitHub. */
+const claiming = (fake: ReturnType<typeof ghFor>) => ({ codeHost: fake.codeHost, mint: async () => null });
 
 /**
  * GitHub as the reviewer's tests see it: the pull request `pr` describes, held by the code host (the fake) for every read of a pull request, and its head's commit statuses, which its claim
@@ -98,9 +79,6 @@ function ghFor(pr: { head: string; reviews?: unknown[]; outside?: boolean; check
   };
   return { pr, codeHost };
 }
-
-/** The code host a port is given, which also keeps its claims, so a claim written through one port is read back through another, and no test reaches GitHub. */
-const claiming = (fake: ReturnType<typeof ghFor>) => ({ codeHost: fake.codeHost, mint: async () => null });
 
 test("the atomic reviewer refuses a pull request whose author is outside the org, and starts nothing", async () => {
   await loadReviewerGate();
@@ -155,6 +133,28 @@ function startingPort({ reviews = [] as unknown[], statuses = [] as Status[], un
     checkout: async () => ({ path: "/work/pr-7", head: "h1" }) });
   const prompted = (): string => herd.calls.filter((args) => args.includes("prompt")).map((args) => args[args.length - 1]).at(-1) ?? "";
   return { port, spawned, statuses: fake.pr.statuses ?? [], prompted };
+}
+
+/** A herdr that opens workspaces and starts agents, and lists each label in `status` as a workspace. */
+function herdr(status: Map<string, string>) {
+  const calls: string[][] = [];
+  let next = 0;
+  const run = (args: string[]) => {
+    calls.push(args);
+    if (args.includes("create")) {
+      next += 1;
+      return JSON.stringify({ result: { root_pane: { pane_id: `w${next}:p1` }, workspace: { workspace_id: `w${next}` } } });
+    }
+    if (args.includes("agent") && args.includes("list")) return JSON.stringify({ result: { agents: [...status].map(([label]) => ({ name: null, workspace_id: `w${label.replace(/\D/g, "")}`, agent_session: { value: `session-${label}` } })) } });
+    if (args.includes("list")) return JSON.stringify({ result: { workspaces: [...status].map(([label, s]) => ({ label, workspace_id: `w${label.replace(/\D/g, "")}`, agent_status: s })) } });
+    return JSON.stringify({ type: "ok" });
+  };
+  return { run, calls };
+}
+
+/** The port the board makes: over the real helpers of core, with the board's collaborators these options name. */
+function atomicReviewerPort({ session, run, codeHost, heads = new Map<string, string>(), clones = {}, instance, ...seams }: PortOptions): ReviewerPort {
+  return portOver(reviewingHelpers({ session, run, runAsync: async (args) => run(args), codeHost: () => codeHost, clones, instance, heads }), seams);
 }
 const DONE_WHEN = "## Done-when\n\n### Before merge\n\n- the test\n\n### After merge (who runs it)\n\n- the chairman, after 0.9.0";
 const BLOCK_STATUS = (): Status => ({ id: 2, context: "agent-org/review", created_at: at(Date.now() - 30 * 60_000), description: `not-convinced by work at ${at(Date.now() - 30 * 60_000)}` });

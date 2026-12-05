@@ -18,6 +18,7 @@ import type { MessagingPair } from "./contracts/messaging.ts";
 import type { PublishResult, PublishedPull } from "./contracts/publisher.ts";
 import type { TrackerWriting } from "./contracts/tracker.ts";
 import type { EscalationId } from "../ticket-mode/escalation.ts";
+import type { Edit } from "../ticket-mode/json-edit.ts";
 
 /** What a repair answered: whether it took, and one line that says what it did or why it did not. */
 export type RepairResult = Readonly<{ ok: boolean; line: string }>;
@@ -37,6 +38,19 @@ export type RepairRuns = "update" | "restart" | "start";
  */
 export type Repair = Readonly<{ item: PersonItem; says: string }>
   | Readonly<{ item?: undefined; says: string; runs?: RepairRuns; run: () => Promise<RepairResult>; preview?: () => Promise<RepairResult> }>;
+
+/**
+ * What a plugin's doctor rows build their repairs with (A11-500), since a plugin imports core's types only (ADR 0001): core's own repairs, so a plugin's repair runs as a core row's does and two rows with the same fix run
+ * it once. `agentOrg` is the repair that runs `agent-org <args>` with this copy of the tool; `guarded` makes a repair of work that may throw, its throw the failed line; `moveAside` renames a file to
+ * `<path>.unreadable-<UTC time>` and answers the new path; `editHostFile` makes the edits asked of the host file as it reads now, keeping the old file beside it, and answers that backup's path (null when it asks
+ * none). The last two THROW with the reason, inside `guarded`.
+ */
+export type PluginRepairs = Readonly<{
+  agentOrg: (args: readonly string[], runs?: RepairRuns) => Repair;
+  guarded: (says: string, work: () => Promise<string> | string) => Repair;
+  moveAside: (path: string) => string;
+  editHostFile: (edits: (host: Readonly<Record<string, unknown>>) => readonly Edit[]) => string | null;
+}>;
 
 /**
  * One doctor row a plugin reports: its name, whether it passed, what it found and, when it failed, the one thing to do, and the repair that does it (A11-500). The same shape as `Check` in `install/doctor.ts`, which a
@@ -348,6 +362,11 @@ export type PluginDeps = Readonly<{
   rows: () => RowsHelpers;
   /** Where the machine keeps what a code host's wrapper is rendered from (A11-160), asked only by the code host's doctor rows. */
   place: () => Promise<HostPlaceReading>;
+  /**
+   * What a doctor row's repair runs with (A11-500), given only where repairs run: `agent-org doctor` and the update. Absent (the board's page, a test that names none), a plugin's rows carry no repair to run, only one
+   * that names an escalation item.
+   */
+  repairs?: PluginRepairs;
 }>;
 
 /** What an onboard step is given besides the plugin's deps: the prompts and the machine's facts, and the flags onboard was started with that name this plugin's settings. */

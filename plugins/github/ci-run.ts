@@ -11,14 +11,20 @@ export const CI_RUN_FIELDS = "status,conclusion,url,name,jobs";
 /** The statuses GitHub reports for a run that has not started: all are read as `queued`, the board's one word for "not running yet". A status this does not know is not guessed at. */
 const NOT_STARTED: readonly string[] = ["queued", "requested", "waiting", "pending"];
 
-/** The jobs a run lists, counted: those that have completed of all of them. Null when the answer lists none yet. */
-function jobsOf(jobs: unknown): CiRun["jobs"] {
-  if (!Array.isArray(jobs) || jobs.length === 0) return null;
-  return { done: jobs.filter((job) => job?.status === "completed").length, total: jobs.length };
-}
-
 /** The `gh` arguments that read run `runId` of `repository`. */
 const runArgs = (repository: string, runId: number): string[] => ["run", "view", String(runId), "--repo", repository, "--json", CI_RUN_FIELDS];
+
+/**
+ * Run `runId` of `repository` (`owner/name`), or null for "could not ask". GitHub reports an empty `conclusion` for a run that has not finished, which is read as none; a run that has completed with none is not a run this can judge, and is null.
+ */
+export function readCiRun(repository: string, runId: number, gh: Gh): CiRun | null {
+  try {
+    return runIn(gh(runArgs(repository, runId)));
+  } catch (error) {
+    void error; // a run the host will not say anything of is "could not ask", and the board asks again on its next poll
+    return null;
+  }
+}
 
 /** The run in the text `gh` printed, or null for one this cannot judge: a status it does not know, no address or name, and a conclusion that does not agree with the status. */
 function runIn(text: string): CiRun | null {
@@ -31,16 +37,10 @@ function runIn(text: string): CiRun | null {
   return { status: known, conclusion: concluded, url, name, jobs: jobsOf(answer.jobs) };
 }
 
-/**
- * Run `runId` of `repository` (`owner/name`), or null for "could not ask". GitHub reports an empty `conclusion` for a run that has not finished, which is read as none; a run that has completed with none is not a run this can judge, and is null.
- */
-export function readCiRun(repository: string, runId: number, gh: Gh): CiRun | null {
-  try {
-    return runIn(gh(runArgs(repository, runId)));
-  } catch (error) {
-    void error; // a run the host will not say anything of is "could not ask", and the board asks again on its next poll
-    return null;
-  }
+/** The jobs a run lists, counted: those that have completed of all of them. Null when the answer lists none yet. */
+function jobsOf(jobs: unknown): CiRun["jobs"] {
+  if (!Array.isArray(jobs) || jobs.length === 0) return null;
+  return { done: jobs.filter((job) => job?.status === "completed").length, total: jobs.length };
 }
 
 /** {@link readCiRun} without holding the process still (A11-395). */

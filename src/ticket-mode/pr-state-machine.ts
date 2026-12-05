@@ -128,34 +128,51 @@ const rerunRecord = (head: string, note: string, kind: "code" | "reply", at: num
 /** A step that names a person, with the record that says why. PURE. */
 const named = (head: string, note: string, extra: Partial<CheckHead> = {}): CheckStep => ({ do: "name", record: { head, step: "named", note, ...extra } });
 
-/** THE PASS ON A RERUN (A11-300): the record that says the rerun of the code's checks passed and was recorded as a flake, or null when the head's record is no such rerun or it has not come out green. PURE. */
-function passOnRerun(known: CheckHead | undefined, read: ChecksRead, otherwise: CheckStep): CheckStep | null {
-  if (!isUnsettledRerun(known, read.head) || !rerunCameOutGreen(known.rerun, read)) return null;
-  const note = `${known.rerun.candidates.map(({ check }) => check).join(", ")} failed on ${shortHead(known.head)} and passed on rerun: recorded as a flake`;
-  return { do: "record-pass", record: { ...known, note, rerun: { ...known.rerun, passed: true } }, flakes: known.rerun.candidates, otherwise };
+/**
+ * The rerun step once the code host has taken it, `now` being the time the board read then: the rerun a worker's reply asked for is stamped with it (A11-300), so a failure the host reports from while it was being made is still the one
+ * that was rerun; the code's own rerun keeps the time it was decided at, read before it was made, and an infrastructure rerun has no time. PURE.
+ */
+export function takenRerun(step: Extract<CheckStep, { do: "rerun" }>, now: number): Extract<CheckStep, { do: "rerun" }> {
+  const { record } = step;
+  return step.for === "reply" && record.rerun !== undefined ? { ...step, record: { ...record, rerun: { ...record.rerun, at: now } } } : step;
 }
 
-/** What a watch does once no rerun pass is to be recorded: nothing when nothing is red or the head is answered, a wait while the run or the rerun is not done, the replies at a round's end, else the logs. PURE. */
-function afterPass(known: CheckHead | undefined, read: ChecksRead & { head: string }, now: number): CheckStep {
-  if (read.failing.length === 0) return NOTHING;
-  const atHead = known?.head === read.head;
-  const reran = atHead && known.step === "rerun";
-  const looked = atHead && known.step === "not-ours";
-  // A head answered already: a round that ended with its checks still red may have a reply that says the failure is not the change's (A11-300).
-  if (atHead && !reran && !looked) return known.step === "round" ? { do: "read-replies" } : NOTHING;
-  if (reran && stillTheRerunFailure(known, read, now)) return { do: "wait", reason: `the rerun at ${shortHead(read.head)} has not replaced the failure it reran on the code host yet` };
-  // The failed jobs of a run are rerun only once the run has finished: a head not answered yet waits for its running checks, before any log is read (A11-300).
-  if (!reran && !looked && runStillGoing(read, now)) return { do: "wait", reason: `${read.failing.join(", ")} failed at ${shortHead(read.head)} while the run's other checks are still running: the failed jobs are rerun once it finishes` };
-  return { do: "read-logs", reran: reran ? known : undefined };
+/**
+ * THE TRANSITION OF A PULL REQUEST'S RED CHECKS (A11-154, A11-300). `known` is the record the board holds for the pull request; `event` is what it found. The step says what to do next; a step that reads or reruns is answered by
+ * the next event. PURE: it reads no file, network or clock.
+ */
+export function checkStep(known: CheckHead | undefined, event: CheckEvent): CheckStep {
+  switch (event.on) {
+    case "watch": return onWatch(known, event.read, event.now);
+    case "logs": return onLogs(known, event.head, event.reds, event.now);
+    case "unrelated-reply": return onUnrelatedReply(event.head, event.checks, event.now);
+    case "refused": return onRefused(event.head, event.rerun, event.why);
+  }
 }
 
-/** What a watch of a pull request does first: its end, when it merged or was closed; nothing without a head; record a rerun's pass; else {@link afterPass}. PURE. */
-function onWatch(known: CheckHead | undefined, read: ChecksRead, now: number): CheckStep {
-  const { head, state } = read;
-  if (state === "merged" || state === "closed") return { do: "end", as: state };
-  if (head === null) return NOTHING;
-  const rest = afterPass(known, { ...read, head }, now);
-  return passOnRerun(known, read, rest) ?? rest;
+/** A rerun the code host refused: the code's own checks get their round as before A11-300; an infrastructure or a reply's rerun is named for a person, since asked again on every watch it would be refused for ever. PURE. */
+function onRefused(head: string, rerun: Extract<CheckStep, { do: "rerun" }>, why: string): CheckStep {
+  const { checks } = rerun;
+  if (rerun.for === "code") return { do: "round", own: rerun.own, infrastructure: rerun.infrastructure, record: { head, step: "round" } };
+  if (rerun.for === "reply") return named(head, `${checkNames(checks)} failed on ${shortHead(head)}, and the worker's reply says the failure is not from the change, but it could not be rerun (${why}): a person decides`);
+  return named(head, `${checkNames(checks)} failed on ${shortHead(head)} for an infrastructure reason (${reasons(checks)}) and could not be rerun (${why}): a person decides`);
+}
+
+/** A round's worker replied that its red checks are not its change's (A11-300): rerun them once, unless there are none or one has no job to rerun. PURE. */
+function onUnrelatedReply(head: string, checks: readonly ReadCheck[], now: number): CheckStep {
+  if (checks.length === 0 || checks.some(({ detailsUrl }) => detailsUrl === null)) return NOTHING;
+  const note = `Reran ${checkNames(checks)} on ${shortHead(head)}: the worker's reply says the failure is not from the change`;
+  return { do: "rerun", for: "reply", checks, record: rerunRecord(head, note, "reply", now, checks.filter(({ infrastructure }) => infrastructure === null)), own: checks, infrastructure: [] };
+}
+
+/** The red checks of a head once their logs are read. PURE. */
+function onLogs(known: CheckHead | undefined, head: string, reds: ReadReds, now: number): CheckStep {
+  const { own, infrastructure, outside } = reds;
+  if (own.length > 0) return onOwn(known, head, reds, now);
+  // The rerun of the code's own checks is still under way, and what is red now is neither the code's own nor an infrastructure failure: its record is kept, not replaced by a hold or an infrastructure rerun that would forget what to record if it passes (A11-300).
+  if (infrastructure.length === 0 && isUnsettledRerun(known, head)) return { do: "wait", reason: `the rerun of ${known.rerun.candidates.map(({ check }) => check).join(", ")} at ${shortHead(head)} is still under way` };
+  if (infrastructure.length === 0 && outside > 0) return { do: "hold" };
+  return onInfrastructure(known, head, infrastructure);
 }
 
 /**
@@ -180,51 +197,34 @@ function onInfrastructure(known: CheckHead | undefined, head: string, checks: re
   return { do: "rerun", for: "infrastructure", checks, record: { head, step: "rerun", note }, own: [], infrastructure: checks };
 }
 
-/** The red checks of a head once their logs are read. PURE. */
-function onLogs(known: CheckHead | undefined, head: string, reds: ReadReds, now: number): CheckStep {
-  const { own, infrastructure, outside } = reds;
-  if (own.length > 0) return onOwn(known, head, reds, now);
-  // The rerun of the code's own checks is still under way, and what is red now is neither the code's own nor an infrastructure failure: its record is kept, not replaced by a hold or an infrastructure rerun that would forget what to record if it passes (A11-300).
-  if (infrastructure.length === 0 && isUnsettledRerun(known, head)) return { do: "wait", reason: `the rerun of ${known.rerun.candidates.map(({ check }) => check).join(", ")} at ${shortHead(head)} is still under way` };
-  if (infrastructure.length === 0 && outside > 0) return { do: "hold" };
-  return onInfrastructure(known, head, infrastructure);
+/** What a watch of a pull request does first: its end, when it merged or was closed; nothing without a head; record a rerun's pass; else {@link afterPass}. PURE. */
+function onWatch(known: CheckHead | undefined, read: ChecksRead, now: number): CheckStep {
+  const { head, state } = read;
+  if (state === "merged" || state === "closed") return { do: "end", as: state };
+  if (head === null) return NOTHING;
+  const rest = afterPass(known, { ...read, head }, now);
+  return passOnRerun(known, read, rest) ?? rest;
 }
 
-/** A round's worker replied that its red checks are not its change's (A11-300): rerun them once, unless there are none or one has no job to rerun. PURE. */
-function onUnrelatedReply(head: string, checks: readonly ReadCheck[], now: number): CheckStep {
-  if (checks.length === 0 || checks.some(({ detailsUrl }) => detailsUrl === null)) return NOTHING;
-  const note = `Reran ${checkNames(checks)} on ${shortHead(head)}: the worker's reply says the failure is not from the change`;
-  return { do: "rerun", for: "reply", checks, record: rerunRecord(head, note, "reply", now, checks.filter(({ infrastructure }) => infrastructure === null)), own: checks, infrastructure: [] };
+/** THE PASS ON A RERUN (A11-300): the record that says the rerun of the code's checks passed and was recorded as a flake, or null when the head's record is no such rerun or it has not come out green. PURE. */
+function passOnRerun(known: CheckHead | undefined, read: ChecksRead, otherwise: CheckStep): CheckStep | null {
+  if (!isUnsettledRerun(known, read.head) || !rerunCameOutGreen(known.rerun, read)) return null;
+  const note = `${known.rerun.candidates.map(({ check }) => check).join(", ")} failed on ${shortHead(known.head)} and passed on rerun: recorded as a flake`;
+  return { do: "record-pass", record: { ...known, note, rerun: { ...known.rerun, passed: true } }, flakes: known.rerun.candidates, otherwise };
 }
 
-/** A rerun the code host refused: the code's own checks get their round as before A11-300; an infrastructure or a reply's rerun is named for a person, since asked again on every watch it would be refused for ever. PURE. */
-function onRefused(head: string, rerun: Extract<CheckStep, { do: "rerun" }>, why: string): CheckStep {
-  const { checks } = rerun;
-  if (rerun.for === "code") return { do: "round", own: rerun.own, infrastructure: rerun.infrastructure, record: { head, step: "round" } };
-  if (rerun.for === "reply") return named(head, `${checkNames(checks)} failed on ${shortHead(head)}, and the worker's reply says the failure is not from the change, but it could not be rerun (${why}): a person decides`);
-  return named(head, `${checkNames(checks)} failed on ${shortHead(head)} for an infrastructure reason (${reasons(checks)}) and could not be rerun (${why}): a person decides`);
-}
-
-/**
- * The rerun step once the code host has taken it, `now` being the time the board read then: the rerun a worker's reply asked for is stamped with it (A11-300), so a failure the host reports from while it was being made is still the one
- * that was rerun; the code's own rerun keeps the time it was decided at, read before it was made, and an infrastructure rerun has no time. PURE.
- */
-export function takenRerun(step: Extract<CheckStep, { do: "rerun" }>, now: number): Extract<CheckStep, { do: "rerun" }> {
-  const { record } = step;
-  return step.for === "reply" && record.rerun !== undefined ? { ...step, record: { ...record, rerun: { ...record.rerun, at: now } } } : step;
-}
-
-/**
- * THE TRANSITION OF A PULL REQUEST'S RED CHECKS (A11-154, A11-300). `known` is the record the board holds for the pull request; `event` is what it found. The step says what to do next; a step that reads or reruns is answered by
- * the next event. PURE: it reads no file, network or clock.
- */
-export function checkStep(known: CheckHead | undefined, event: CheckEvent): CheckStep {
-  switch (event.on) {
-    case "watch": return onWatch(known, event.read, event.now);
-    case "logs": return onLogs(known, event.head, event.reds, event.now);
-    case "unrelated-reply": return onUnrelatedReply(event.head, event.checks, event.now);
-    case "refused": return onRefused(event.head, event.rerun, event.why);
-  }
+/** What a watch does once no rerun pass is to be recorded: nothing when nothing is red or the head is answered, a wait while the run or the rerun is not done, the replies at a round's end, else the logs. PURE. */
+function afterPass(known: CheckHead | undefined, read: ChecksRead & { head: string }, now: number): CheckStep {
+  if (read.failing.length === 0) return NOTHING;
+  const atHead = known?.head === read.head;
+  const reran = atHead && known.step === "rerun";
+  const looked = atHead && known.step === "not-ours";
+  // A head answered already: a round that ended with its checks still red may have a reply that says the failure is not the change's (A11-300).
+  if (atHead && !reran && !looked) return known.step === "round" ? { do: "read-replies" } : NOTHING;
+  if (reran && stillTheRerunFailure(known, read, now)) return { do: "wait", reason: `the rerun at ${shortHead(read.head)} has not replaced the failure it reran on the code host yet` };
+  // The failed jobs of a run are rerun only once the run has finished: a head not answered yet waits for its running checks, before any log is read (A11-300).
+  if (!reran && !looked && runStillGoing(read, now)) return { do: "wait", reason: `${read.failing.join(", ")} failed at ${shortHead(read.head)} while the run's other checks are still running: the failed jobs are rerun once it finishes` };
+  return { do: "read-logs", reran: reran ? known : undefined };
 }
 
 /** The reruns of the cancelled runs that block a head, as the run's log records them (A11-403): taken by the host, refused by it, and whether the board stopped. */
@@ -249,9 +249,7 @@ export function cancelledStep(tries: CancelledTries, busy: boolean | "unread"): 
   return spent ? { do: "stop" } : { do: "rerun" };
 }
 
-// ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
 // The merge queue's removals (A11-264, A11-295, A11-371): step 2 of 3
-// ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
 
 /** How many removals for failed checks, with no push between, the board puts up with before it holds the pull request from the arm bot: the ticket says "more than twice". */
 export const HOLD_AFTER = 3;
@@ -373,27 +371,11 @@ const ejectedNote = (names: readonly string[]): string => `ejected from the merg
 const approvedAtHead = ({ approvedAtHead: approved, verdictAtHead, reviewDecision }: QueuePull["read"]): boolean =>
   (approved || verdictAtHead === "approved") && verdictAtHead !== "changes-requested" && (reviewDecision ?? "approved") === "approved";
 
-/** Why the board does not ask the arm bot to arm the pull request again at this record, or null when it may. PURE. */
-function noRearmBecause({ canRearm, read }: QueuePull, record: QueueHead): string | null {
-  if (!canRearm) return "the code host cannot ask the arm bot";
-  if (record.step === "held") return record.held === true ? "it is held from the arm bot" : "it is to be held from the arm bot, which the code host has not done yet";
-  if ((record.rearms ?? 0) >= MAX_REARMS) return `the arm bot was asked ${MAX_REARMS} times at this head already`;
-  if (!approvedAtHead(read)) return "it is not approved at this head";
-  if (read.conflicting) return "it conflicts with its base";
-  return null;
-}
-
 /** Whether a round was started at the record's head: a record written before A11-295 is a round when it says so and names its jobs. PURE. */
 const startedRound = (record: QueueHead): boolean => record.roundStarted === true || (record.step === "round" && record.jobs !== undefined);
 
 /** Whether the record only names a removal for another reason: it has no failed job, so no round was ever owed for it. PURE. */
 const isNamedOnly = (record: QueueHead): boolean => record.step === "named" && record.jobs === undefined;
-
-/** `record` without the line the card shows, and without an ask the arm bot refused: the pull request is in the queue. A rerun still to be judged is given up (A11-371): the pull request is queued, and the rerun was made for this head. PURE. */
-function withoutNote(record: QueueHead): QueueHead {
-  const { note: _note, refused: _refused, retry: _retry, ...rest } = record;
-  return record.step === "retrying" ? { ...rest, step: "rearmed" } : rest;
-}
 
 /** The re-arms and the rerun a record carries to the next answer at its head. PURE. */
 const carriedFrom = (prior: QueueHead | undefined): Pick<QueueHead, "rearms" | "retried"> => {
@@ -402,6 +384,72 @@ const carriedFrom = (prior: QueueHead | undefined): Pick<QueueHead, "rearms" | "
 };
 
 // --- Putting a pull request back in the queue (A11-295) ---
+
+// --- The hold from the arm bot (A11-264) ---
+
+/** What follows the hold, with the record it left. PURE. */
+const afterHold = (pull: QueuePull, record: QueueHead, then: AfterHold): QueueStep => ("repeated" in then ? repeatedRest(pull, then.repeated, record) : answer(record, [], then.round));
+
+// --- A removal for failed checks ---
+
+/** The names of the failed jobs a removal's round is about. PURE. */
+const namesOf = ({ jobs }: FailedRead): string[] => jobs.map(({ job }) => job.name);
+
+/** The reasons the infrastructure failed the jobs, joined. PURE. */
+const reasonsOf = (jobs: readonly ReadJob[]): string => [...new Set(jobs.map(({ check }) => check.infrastructure))].join(" and ");
+
+/** Whether a rerun of the merge group's jobs could be made and judged: the run names a failed job, the code host can read a run's conclusion, and the removal is not the one that holds the pull request. PURE. */
+const canRetry = (pull: QueuePull, failure: QueueFailure, count: number): boolean => failure.jobs.length > 0 && pull.canReadRuns && count < HOLD_AFTER;
+
+// --- The end of the rerun (A11-371) ---
+
+// --- The other removals ---
+
+// --- A removal at a head already answered ---
+
+/** Whether the card shows nothing for a record: it is no round, and its line was cleared when the pull request went back in the queue. PURE. */
+const showsNothing = (record: QueueHead): boolean => record.note === undefined && record.step !== "round";
+
+/** The jobs of the newest removal's run, for the hold, or the ones already known when the code host cannot say. PURE. */
+const onJobs = (pull: QueuePull, { known, count, names }: On<"jobs">): QueueStep =>
+  holdStep(pull, { ...known, jobs: names ?? known.jobs ?? [] }, count, { repeated: known });
+
+/** `record` as it is below the limit, and held from the arm bot at it: then what follows the hold. PURE. */
+function holdStep(pull: QueuePull, record: QueueHead, count: number, then: AfterHold): QueueStep {
+  return count < HOLD_AFTER ? afterHold(pull, record, then) : { do: "hold", record, count, then };
+}
+
+/**
+ * The rest of a removal at a head the board answered with a round, once it is counted (`record`): the pull request goes back in the queue when the round ends (the head unmoved, the pull request out of the queue), and again after each removal that follows, until the re-arms
+ * are spent or the hold stops them. PURE.
+ */
+function repeatedRest(pull: QueuePull, known: QueueHead, record: QueueHead): QueueStep {
+  const queue = queueOf(pull);
+  const count = failedCount(queue);
+  const newest = queue.removals.at(-1)!;
+  if (!isFailedChecks(newest)) return namedIfSilent(pull, record, newest);
+  if (!startedRound(known) || !pull.roundOver) return answer(record);
+  const marked: QueueHead = { ...record, roundStarted: true };
+  if (record.roundEnded !== true) return rearmStep(pull, marked, "its round ended with no push and it is still out of the queue");
+  if (count <= known.removals && record.refused === undefined) return answer(record);
+  return rearmStep(pull, marked, count > known.removals ? "it was removed again after its round" : STILL_OUT);
+}
+
+/**
+ * The answer to a removal for another reason (a conflict, a person) at a head already answered, once it is counted and held: `record`, and when it shows nothing, since the pull request went back in the queue, the card names the removal and the log says it, the rest of the
+ * record standing, so the pull request never sits out of the queue with no reason shown (A11-437). PURE.
+ */
+function namedIfSilent(pull: QueuePull, record: QueueHead, removal: QueueRemoval): QueueStep {
+  if (!showsNothing(record)) return answer(record);
+  const note = namedNote(removal);
+  return answer({ ...record, note }, [`${note} (${pull.url})`]);
+}
+
+/** The card's words for a removal the board does not answer: its reason, and who removed it when that was not the queue. PURE. */
+function namedNote({ reason, actor }: QueueRemoval): string {
+  const by = actor === null || QUEUE_ACTOR.test(actor) ? "" : ` by ${actor}`;
+  return `removed from the merge queue${by}: ${reason}`;
+}
 
 /**
  * Put the pull request back in the queue, for `because` (A11-295). The arm bot is asked once and counted ({@link MAX_REARMS} for a head); it re-reads the pull request itself and arms it only when it is approved and held by nobody. What is NOT asked is said, in the log and on the
@@ -417,50 +465,155 @@ function rearmStep(pull: QueuePull, record: QueueHead, because: string): QueueSt
   return answer({ ...rest, step: record.step === "held" ? "held" : "named", ...(startedRound(record) ? { roundEnded: true } : {}), note: kept }, [`${pull.url} was ${note}`]);
 }
 
-/** The record once the arm bot was asked, or the ask was refused: a refused ask is kept (`refused`) and made again by the next watch, and said again only when the reason changed. PURE. */
-function onArmed(pull: QueuePull, { record, because, refused }: On<"armed">): QueueStep {
-  const { refused: earlier, ...rest } = record;
-  if (refused !== null) {
-    const note = `removed from the merge queue: ${because}; the arm bot could not be asked to arm it again (${refused}), asked again next watch`;
-    return answer({ ...rest, step: "rearmed", refused, note }, earlier === refused ? [] : [`${pull.url} was ${note}`]);
+/** Why the board does not ask the arm bot to arm the pull request again at this record, or null when it may. PURE. */
+function noRearmBecause({ canRearm, read }: QueuePull, record: QueueHead): string | null {
+  if (!canRearm) return "the code host cannot ask the arm bot";
+  if (record.step === "held") return record.held === true ? "it is held from the arm bot" : "it is to be held from the arm bot, which the code host has not done yet";
+  if ((record.rearms ?? 0) >= MAX_REARMS) return `the arm bot was asked ${MAX_REARMS} times at this head already`;
+  if (!approvedAtHead(read)) return "it is not approved at this head";
+  if (read.conflicting) return "it conflicts with its base";
+  return null;
+}
+
+// --- A watch ---
+
+/**
+ * THE TRANSITION OF A PULL REQUEST'S REMOVALS FROM THE MERGE QUEUE (A11-264, A11-295, A11-371). `pull` is the pull request as the watch read it; `event` is the watch, with the record the entry holds, or the answer to the step before. The step says what to do next, and a step
+ * that is not `answer` is answered by the next event. PURE: it reads no file, network or clock.
+ */
+export function queueStep(pull: QueuePull, event: QueueEvent): QueueStep {
+  switch (event.on) {
+    case "watch": return onQueueWatch(pull, event.known);
+    case "released": return onReleased(pull, event);
+    case "runs": return onRuns(pull, event);
+    case "failure": return onFailure(pull, event.seen);
+    case "jobs": return onJobs(pull, event);
+    case "rerun-jobs": return onRerunJobs(pull, event);
+    case "flakes-written": return event.then;
+    case "armed": return onArmed(pull, event);
+    case "held": return onHeld(pull, event);
   }
-  const rearms = (record.rearms ?? 0) + 1;
-  const note = `removed from the merge queue: ${because}; the arm bot was asked to arm it again (${rearms} of ${MAX_REARMS})`;
-  return answer({ ...rest, step: "rearmed", rearms, ...(startedRound(record) ? { roundEnded: true } : {}), note }, [`${pull.url} was ${note}`]);
 }
 
-// --- The hold from the arm bot (A11-264) ---
-
-/** `record` as it is below the limit, and held from the arm bot at it: then what follows the hold. PURE. */
-function holdStep(pull: QueuePull, record: QueueHead, count: number, then: AfterHold): QueueStep {
-  return count < HOLD_AFTER ? afterHold(pull, record, then) : { do: "hold", record, count, then };
+/** A watch of the pull request: a host that does not say (no head, or no timeline) keeps the record; a head the pull request moved off has its hold lifted first. PURE. */
+function onQueueWatch(pull: QueuePull, known: QueueHead | undefined): QueueStep {
+  const { head, queue } = pull.read;
+  if (head === null || queue === undefined) return answer(known);
+  if (known === undefined || known.head === head) return atHead(pull, known);
+  return known.held === true ? { do: "release", record: known } : atHead(pull, undefined);
 }
 
-/** What follows the hold, with the record it left. PURE. */
-const afterHold = (pull: QueuePull, record: QueueHead, then: AfterHold): QueueStep => ("repeated" in then ? repeatedRest(pull, then.repeated, record) : answer(record, [], then.round));
-
-/** The record of a pull request removed `count` times: the hold put on, or the card saying why it could not be, which the next watch asks again. PURE. */
-function onHeld(pull: QueuePull, { record, count, then, why }: On<"held">): QueueStep {
-  const said = why !== null ? [`${pull.url} was removed from the merge queue ${count} times with no push between, and could not be held from the arm bot (${why}); the next watch asks again`]
-    : record.held === true ? [] : [`${pull.url} was removed from the merge queue ${count} times with no push between: held from the arm bot until its head changes`];
-  const held: QueueHead = { ...record, step: "held", removals: count, held: why === null, note: removedNote(count, record.jobs ?? [], why === null ? undefined : `could not be held from the queue (${why})`) };
-  return sayingFirst(said, afterHold(pull, held, then));
+/** A watch at a head the record is for, or with no record: a queued pull request the board put back says so no more; else the newest removal is answered, as a first one or as a repeat. PURE. */
+function atHead(pull: QueuePull, known: QueueHead | undefined): QueueStep {
+  const queue = queueOf(pull);
+  const newest = queue.removals.at(-1);
+  // A pull request the board put back in the queue is in it: the card stops saying it was asked to be (the re-arms stay counted for the head).
+  if (queue.queued && (known?.step === "rearmed" || known?.step === "retrying")) return answer(withoutNote(known));
+  if (queue.queued || newest === undefined) return answer(known);
+  // A head that was only named for another reason (no round, no failed job) is still owed the round a removal for failed checks gets.
+  const named = known !== undefined && isNamedOnly(known) && isFailedChecks(newest) ? known : undefined;
+  const current = named === undefined ? known : undefined;
+  if (current?.step === "retrying") return onRetrying(pull, current);
+  if (current !== undefined) return onRepeated(pull, current);
+  const count = failedCount(queue);
+  return isFailedChecks(newest) ? { do: "read-failure", removal: newest, count, prior: named?.retried === true ? named : undefined } : answerOther(pull, newest, count);
 }
 
-/** The hold of a head the pull request moved off: lifted, and the watch goes on as at a head never answered; or kept, with the card saying why, so the next watch asks again (the label must not stay on a head nobody removed from the queue). PURE. */
-function onReleased(pull: QueuePull, { record, why }: On<"released">): QueueStep {
-  if (why === null) return sayingFirst([`${pull.url} has a new head, so the hold from the merge queue is lifted`], atHead(pull, undefined));
-  const stuck: QueueHead = { ...record, note: removedNote(record.removals, record.jobs ?? [], `the hold could not be lifted after the push (${why})`) };
-  return answer(stuck, [`${pull.url} has a new head, but the hold from the merge queue could not be lifted (${why}); the next watch asks again`]);
+/**
+ * A removal at a head the board already answered. It starts no second round, however often it repeats (A11-154), with one exception: a head answered with a re-arm that no round was started at (A11-295), whose next removal is answered as a first one is. The removals are counted, and
+ * the {@link HOLD_AFTER}th for failed checks with no push between holds the pull request from the arm bot (a hold the code host refused is asked for again), naming the jobs of the newest removal's run. PURE.
+ */
+function onRepeated(pull: QueuePull, known: QueueHead): QueueStep {
+  const queue = queueOf(pull);
+  const newest = queue.removals.at(-1)!;
+  const count = failedCount(queue);
+  if (known.step === "rearmed" && !startedRound(known)) {
+    if (!isFailedChecks(newest)) return namedIfSilent(pull, known, newest);
+    if (count > known.removals) return { do: "read-failure", removal: newest, count, prior: known };
+    return known.refused === undefined ? answer(known) : rearmStep(pull, known, STILL_OUT);
+  }
+  if (count < HOLD_AFTER) return repeatedRest(pull, known, known.removals === count ? known : { ...known, removals: count });
+  if (known.held === true && known.removals === count) return repeatedRest(pull, known, known);
+  if (known.removals === count) return holdStep(pull, known, count, { repeated: known });
+  return isFailedChecks(newest) ? { do: "read-jobs", known, removal: newest, count } : holdStep(pull, { ...known, jobs: known.jobs ?? [] }, count, { repeated: known });
 }
 
-// --- A removal for failed checks ---
+/** The answer to the newest removal of a pull request when it is not one for failed checks: a conflict starts a round, any other reason is named on the card and starts none; `retried` says the head's rerun was made already (A11-371). PURE. */
+function answerOther(pull: QueuePull, removal: QueueRemoval, count: number, retried: Pick<QueueHead, "retried"> = {}): QueueStep {
+  const head = headOf(pull);
+  if (CONFLICT.test(removal.reason)) return holdStep(pull, { head, step: "round", removals: count, ...retried }, count, { round: { kind: "conflict", removal } });
+  const note = namedNote(removal);
+  return sayingFirst([`${note} (${pull.url})`], holdStep(pull, { head, step: "named", removals: count, note, ...retried }, count, {}));
+}
 
-/** The names of the failed jobs a removal's round is about. PURE. */
-const namesOf = ({ jobs }: FailedRead): string[] => jobs.map(({ job }) => job.name);
+/** A record that says `retrying`, at a watch: the runs are read unless the pull request was removed again meanwhile (someone armed it by hand), or for another reason, which goes to the run. PURE. */
+function onRetrying(pull: QueuePull, known: QueueHead): QueueStep {
+  const queue = queueOf(pull);
+  const { retry } = known;
+  if (retry === undefined || failedCount(queue) > known.removals || !isFailedChecks(queue.removals.at(-1)!)) return toTheRun(pull, known);
+  return { do: "read-runs", known: { ...known, retry } };
+}
 
-/** The reasons the infrastructure failed the jobs, joined. PURE. */
-const reasonsOf = (jobs: readonly ReadJob[]): string => [...new Set(jobs.map(({ check }) => check.infrastructure))].join(" and ");
+/** The newest removal sent to the run (A11-371): a removal for failed checks is answered as a first one is, with the record of the rerun; any other is answered as such, with the rerun spent for this head. PURE. */
+function toTheRun(pull: QueuePull, known: QueueHead): QueueStep {
+  const queue = queueOf(pull);
+  const newest = queue.removals.at(-1)!;
+  const count = failedCount(queue);
+  return isFailedChecks(newest) ? { do: "read-failure", removal: newest, count, prior: known } : answerOther(pull, newest, count, { retried: true });
+}
+
+/** `record` without the line the card shows, and without an ask the arm bot refused: the pull request is in the queue. A rerun still to be judged is given up (A11-371): the pull request is queued, and the rerun was made for this head. PURE. */
+function withoutNote(record: QueueHead): QueueHead {
+  const { note: _note, refused: _refused, retry: _retry, ...rest } = record;
+  return record.step === "retrying" ? { ...rest, step: "rearmed" } : rest;
+}
+
+/**
+ * THE END OF THE RERUN (A11-371). Passed: each failed test is written to the flake log, and the arm bot is asked to arm the pull request again, once for the head. Failed, or still not concluded {@link RETRY_WAIT_MS} after the rerun: the round starts, with the failing test quoted.
+ * Still running: the record stays, and its card line says it is retrying. PURE.
+ */
+function onRuns(pull: QueuePull, { known, runs, now }: On<"runs">): QueueStep {
+  const { retry } = known;
+  const names = known.jobs ?? [];
+  const verdict = rerunVerdict(retry.at, runs, now);
+  if (verdict === "failed") return sayingFirst([`${ejectedNote(names)}: the rerun did not pass (${pull.url})`], toTheRun(pull, known));
+  if (verdict === "waiting") {
+    if (now - retry.at < RETRY_WAIT_MS) return answer(known);
+    return sayingFirst([`${ejectedNote(names)}: the rerun had not concluded ${RETRY_WAIT_MS / 60_000} minutes after it was made (${pull.url})`], toTheRun(pull, known));
+  }
+  const { retry: _retry, note: _note, ...rest } = known;
+  return { do: "record-flakes", head: known.head, candidates: retry.candidates, then: rearmStep(pull, { ...rest, step: "rearmed", rerunPassed: true }, `${names.join(", ")} passed on rerun`) };
+}
+
+/**
+ * What the rerun of a merge group's jobs came to: `passed` when every run rerun has concluded green (a green read can only be the rerun's, since the runs were red); `failed` when one concluded otherwise, believed only once {@link RERUN_SETTLE_MS} have passed since the rerun,
+ * because a read just after it can still show the failure that was rerun; else `waiting`, which is also what a run the host would not say anything of is. PURE.
+ */
+function rerunVerdict(at: number, runs: readonly (CiRun | null)[] | null, now: number): "passed" | "failed" | "waiting" {
+  if (runs === null || runs.some((run) => run === null || run.status !== "completed")) return "waiting";
+  if (runs.every((run) => run?.conclusion === "success")) return "passed";
+  return now - at >= RERUN_SETTLE_MS ? "failed" : "waiting";
+}
+
+/** The rerun the code host took, which the board waits on with the tests that failed, for the flake log; or refused, which is said, and the round starts. PURE. */
+function onRerunJobs(pull: QueuePull, { seen, runs, refused, now }: On<"rerun-jobs">): QueueStep {
+  if (refused !== null) return sayingFirst([`the failed jobs of the merge group behind ${pull.url} could not be rerun (${refused}): a round is started`], roundStep(pull, seen));
+  const { count, prior, jobs } = seen;
+  const names = namesOf(seen);
+  const candidates = jobs.filter(({ check }) => check.infrastructure === null).map(({ job, check }) => ({ test: failedTestOf(check), check: job.name, run: job.detailsUrl }));
+  const note = `${ejectedNote(names)}, retrying`;
+  const record: QueueHead = { head: headOf(pull), step: "retrying", removals: count, jobs: names, retried: true, ...carriedFrom(prior), retry: { at: now, runs, candidates }, note };
+  return answer(record, [`${note} (${pull.url}): the failed jobs of its merge group were rerun before a worker is asked`]);
+}
+
+/** The round for a removal after a failed `merge_group` run, held at the {@link HOLD_AFTER}th. A removal the board already reran the jobs of is on the card as sent to the run, so a pull request that is approved and out of the queue is never shown as idle (A11-371). PURE. */
+function roundStep(pull: QueuePull, seen: FailedRead): QueueStep {
+  const { count, prior } = seen;
+  const names = namesOf(seen);
+  const sent = prior?.retried === true ? { note: `${ejectedNote(names)}, sent to the run` } : {};
+  const record: QueueHead = { head: headOf(pull), step: "round", removals: count, jobs: names, roundStarted: true, ...carriedFrom(prior), ...sent };
+  return holdStep(pull, record, count, { round: { kind: "fix", seen, rearms: prior?.rearms ?? 0, willRearm: pull.canRearm && count < HOLD_AFTER } });
+}
 
 /**
  * The answer to the newest removal of a pull request after a failed `merge_group` run, once its run and logs are read. When every failed job failed for an infrastructure reason (before the code ran) the pull request is put back in the queue, with no round, up to
@@ -483,24 +636,6 @@ function onFailure(pull: QueuePull, seen: FailedRead): QueueStep {
   return own.length > 0 && prior?.retried !== true ? retryOrRound(pull, seen) : roundStep(pull, seen);
 }
 
-/** The round for a removal after a failed `merge_group` run, held at the {@link HOLD_AFTER}th. A removal the board already reran the jobs of is on the card as sent to the run, so a pull request that is approved and out of the queue is never shown as idle (A11-371). PURE. */
-function roundStep(pull: QueuePull, seen: FailedRead): QueueStep {
-  const { count, prior } = seen;
-  const names = namesOf(seen);
-  const sent = prior?.retried === true ? { note: `${ejectedNote(names)}, sent to the run` } : {};
-  const record: QueueHead = { head: headOf(pull), step: "round", removals: count, jobs: names, roundStarted: true, ...carriedFrom(prior), ...sent };
-  return holdStep(pull, record, count, { round: { kind: "fix", seen, rearms: prior?.rearms ?? 0, willRearm: pull.canRearm && count < HOLD_AFTER } });
-}
-
-/** The id of the run a job's page belongs to (`.../actions/runs/<id>/job/<id>`), or null for an address that names no job, which the code host leaves out of a rerun. PURE. */
-function runIdOf(detailsUrl: string): number | null {
-  const id = /\/actions\/runs\/(\d+)\/job\/\d+/.exec(detailsUrl)?.[1];
-  return id === undefined ? null : Number(id);
-}
-
-/** Whether a rerun of the merge group's jobs could be made and judged: the run names a failed job, the code host can read a run's conclusion, and the removal is not the one that holds the pull request. PURE. */
-const canRetry = (pull: QueuePull, failure: QueueFailure, count: number): boolean => failure.jobs.length > 0 && pull.canReadRuns && count < HOLD_AFTER;
-
 /**
  * THE RERUN OF A MERGE GROUP'S FAILED JOBS, made once for a head before any worker is asked (A11-371), or the round as before when the jobs are not rerun: the code host cannot read a run's conclusion, so a rerun could not be judged; the run behind the removal could not be read
  * or names no job; the removal is the {@link HOLD_AFTER}th; or the arm bot would not be asked once the jobs pass (the pull request is not approved at its head, conflicts, is held or has used its re-arms), which is said. PURE.
@@ -516,179 +651,40 @@ function retryOrRound(pull: QueuePull, seen: FailedRead): QueueStep {
   return { do: "rerun-jobs", addresses, runs: [...new Set(runs)], seen };
 }
 
-/** The rerun the code host took, which the board waits on with the tests that failed, for the flake log; or refused, which is said, and the round starts. PURE. */
-function onRerunJobs(pull: QueuePull, { seen, runs, refused, now }: On<"rerun-jobs">): QueueStep {
-  if (refused !== null) return sayingFirst([`the failed jobs of the merge group behind ${pull.url} could not be rerun (${refused}): a round is started`], roundStep(pull, seen));
-  const { count, prior, jobs } = seen;
-  const names = namesOf(seen);
-  const candidates = jobs.filter(({ check }) => check.infrastructure === null).map(({ job, check }) => ({ test: failedTestOf(check), check: job.name, run: job.detailsUrl }));
-  const note = `${ejectedNote(names)}, retrying`;
-  const record: QueueHead = { head: headOf(pull), step: "retrying", removals: count, jobs: names, retried: true, ...carriedFrom(prior), retry: { at: now, runs, candidates }, note };
-  return answer(record, [`${note} (${pull.url}): the failed jobs of its merge group were rerun before a worker is asked`]);
+/** The id of the run a job's page belongs to (`.../actions/runs/<id>/job/<id>`), or null for an address that names no job, which the code host leaves out of a rerun. PURE. */
+function runIdOf(detailsUrl: string): number | null {
+  const id = /\/actions\/runs\/(\d+)\/job\/\d+/.exec(detailsUrl)?.[1];
+  return id === undefined ? null : Number(id);
 }
 
-// --- The end of the rerun (A11-371) ---
-
-/**
- * What the rerun of a merge group's jobs came to: `passed` when every run rerun has concluded green (a green read can only be the rerun's, since the runs were red); `failed` when one concluded otherwise, believed only once {@link RERUN_SETTLE_MS} have passed since the rerun,
- * because a read just after it can still show the failure that was rerun; else `waiting`, which is also what a run the host would not say anything of is. PURE.
- */
-function rerunVerdict(at: number, runs: readonly (CiRun | null)[] | null, now: number): "passed" | "failed" | "waiting" {
-  if (runs === null || runs.some((run) => run === null || run.status !== "completed")) return "waiting";
-  if (runs.every((run) => run?.conclusion === "success")) return "passed";
-  return now - at >= RERUN_SETTLE_MS ? "failed" : "waiting";
+/** The hold of a head the pull request moved off: lifted, and the watch goes on as at a head never answered; or kept, with the card saying why, so the next watch asks again (the label must not stay on a head nobody removed from the queue). PURE. */
+function onReleased(pull: QueuePull, { record, why }: On<"released">): QueueStep {
+  if (why === null) return sayingFirst([`${pull.url} has a new head, so the hold from the merge queue is lifted`], atHead(pull, undefined));
+  const stuck: QueueHead = { ...record, note: removedNote(record.removals, record.jobs ?? [], `the hold could not be lifted after the push (${why})`) };
+  return answer(stuck, [`${pull.url} has a new head, but the hold from the merge queue could not be lifted (${why}); the next watch asks again`]);
 }
 
-/** The newest removal sent to the run (A11-371): a removal for failed checks is answered as a first one is, with the record of the rerun; any other is answered as such, with the rerun spent for this head. PURE. */
-function toTheRun(pull: QueuePull, known: QueueHead): QueueStep {
-  const queue = queueOf(pull);
-  const newest = queue.removals.at(-1)!;
-  const count = failedCount(queue);
-  return isFailedChecks(newest) ? { do: "read-failure", removal: newest, count, prior: known } : answerOther(pull, newest, count, { retried: true });
+/** The record of a pull request removed `count` times: the hold put on, or the card saying why it could not be, which the next watch asks again. PURE. */
+function onHeld(pull: QueuePull, { record, count, then, why }: On<"held">): QueueStep {
+  const said = why !== null ? [`${pull.url} was removed from the merge queue ${count} times with no push between, and could not be held from the arm bot (${why}); the next watch asks again`]
+    : record.held === true ? [] : [`${pull.url} was removed from the merge queue ${count} times with no push between: held from the arm bot until its head changes`];
+  const held: QueueHead = { ...record, step: "held", removals: count, held: why === null, note: removedNote(count, record.jobs ?? [], why === null ? undefined : `could not be held from the queue (${why})`) };
+  return sayingFirst(said, afterHold(pull, held, then));
 }
 
-/** A record that says `retrying`, at a watch: the runs are read unless the pull request was removed again meanwhile (someone armed it by hand), or for another reason, which goes to the run. PURE. */
-function onRetrying(pull: QueuePull, known: QueueHead): QueueStep {
-  const queue = queueOf(pull);
-  const { retry } = known;
-  if (retry === undefined || failedCount(queue) > known.removals || !isFailedChecks(queue.removals.at(-1)!)) return toTheRun(pull, known);
-  return { do: "read-runs", known: { ...known, retry } };
-}
-
-/**
- * THE END OF THE RERUN (A11-371). Passed: each failed test is written to the flake log, and the arm bot is asked to arm the pull request again, once for the head. Failed, or still not concluded {@link RETRY_WAIT_MS} after the rerun: the round starts, with the failing test quoted.
- * Still running: the record stays, and its card line says it is retrying. PURE.
- */
-function onRuns(pull: QueuePull, { known, runs, now }: On<"runs">): QueueStep {
-  const { retry } = known;
-  const names = known.jobs ?? [];
-  const verdict = rerunVerdict(retry.at, runs, now);
-  if (verdict === "failed") return sayingFirst([`${ejectedNote(names)}: the rerun did not pass (${pull.url})`], toTheRun(pull, known));
-  if (verdict === "waiting") {
-    if (now - retry.at < RETRY_WAIT_MS) return answer(known);
-    return sayingFirst([`${ejectedNote(names)}: the rerun had not concluded ${RETRY_WAIT_MS / 60_000} minutes after it was made (${pull.url})`], toTheRun(pull, known));
+/** The record once the arm bot was asked, or the ask was refused: a refused ask is kept (`refused`) and made again by the next watch, and said again only when the reason changed. PURE. */
+function onArmed(pull: QueuePull, { record, because, refused }: On<"armed">): QueueStep {
+  const { refused: earlier, ...rest } = record;
+  if (refused !== null) {
+    const note = `removed from the merge queue: ${because}; the arm bot could not be asked to arm it again (${refused}), asked again next watch`;
+    return answer({ ...rest, step: "rearmed", refused, note }, earlier === refused ? [] : [`${pull.url} was ${note}`]);
   }
-  const { retry: _retry, note: _note, ...rest } = known;
-  return { do: "record-flakes", head: known.head, candidates: retry.candidates, then: rearmStep(pull, { ...rest, step: "rearmed", rerunPassed: true }, `${names.join(", ")} passed on rerun`) };
+  const rearms = (record.rearms ?? 0) + 1;
+  const note = `removed from the merge queue: ${because}; the arm bot was asked to arm it again (${rearms} of ${MAX_REARMS})`;
+  return answer({ ...rest, step: "rearmed", rearms, ...(startedRound(record) ? { roundEnded: true } : {}), note }, [`${pull.url} was ${note}`]);
 }
 
-// --- The other removals ---
-
-/** The card's words for a removal the board does not answer: its reason, and who removed it when that was not the queue. PURE. */
-function namedNote({ reason, actor }: QueueRemoval): string {
-  const by = actor === null || QUEUE_ACTOR.test(actor) ? "" : ` by ${actor}`;
-  return `removed from the merge queue${by}: ${reason}`;
-}
-
-/** The answer to the newest removal of a pull request when it is not one for failed checks: a conflict starts a round, any other reason is named on the card and starts none; `retried` says the head's rerun was made already (A11-371). PURE. */
-function answerOther(pull: QueuePull, removal: QueueRemoval, count: number, retried: Pick<QueueHead, "retried"> = {}): QueueStep {
-  const head = headOf(pull);
-  if (CONFLICT.test(removal.reason)) return holdStep(pull, { head, step: "round", removals: count, ...retried }, count, { round: { kind: "conflict", removal } });
-  const note = namedNote(removal);
-  return sayingFirst([`${note} (${pull.url})`], holdStep(pull, { head, step: "named", removals: count, note, ...retried }, count, {}));
-}
-
-// --- A removal at a head already answered ---
-
-/**
- * A removal at a head the board already answered. It starts no second round, however often it repeats (A11-154), with one exception: a head answered with a re-arm that no round was started at (A11-295), whose next removal is answered as a first one is. The removals are counted, and
- * the {@link HOLD_AFTER}th for failed checks with no push between holds the pull request from the arm bot (a hold the code host refused is asked for again), naming the jobs of the newest removal's run. PURE.
- */
-function onRepeated(pull: QueuePull, known: QueueHead): QueueStep {
-  const queue = queueOf(pull);
-  const newest = queue.removals.at(-1)!;
-  const count = failedCount(queue);
-  if (known.step === "rearmed" && !startedRound(known)) {
-    if (!isFailedChecks(newest)) return namedIfSilent(pull, known, newest);
-    if (count > known.removals) return { do: "read-failure", removal: newest, count, prior: known };
-    return known.refused === undefined ? answer(known) : rearmStep(pull, known, STILL_OUT);
-  }
-  if (count < HOLD_AFTER) return repeatedRest(pull, known, known.removals === count ? known : { ...known, removals: count });
-  if (known.held === true && known.removals === count) return repeatedRest(pull, known, known);
-  if (known.removals === count) return holdStep(pull, known, count, { repeated: known });
-  return isFailedChecks(newest) ? { do: "read-jobs", known, removal: newest, count } : holdStep(pull, { ...known, jobs: known.jobs ?? [] }, count, { repeated: known });
-}
-
-/** Whether the card shows nothing for a record: it is no round, and its line was cleared when the pull request went back in the queue. PURE. */
-const showsNothing = (record: QueueHead): boolean => record.note === undefined && record.step !== "round";
-
-/**
- * The answer to a removal for another reason (a conflict, a person) at a head already answered, once it is counted and held: `record`, and when it shows nothing, since the pull request went back in the queue, the card names the removal and the log says it, the rest of the
- * record standing, so the pull request never sits out of the queue with no reason shown (A11-437). PURE.
- */
-function namedIfSilent(pull: QueuePull, record: QueueHead, removal: QueueRemoval): QueueStep {
-  if (!showsNothing(record)) return answer(record);
-  const note = namedNote(removal);
-  return answer({ ...record, note }, [`${note} (${pull.url})`]);
-}
-
-/** The jobs of the newest removal's run, for the hold, or the ones already known when the code host cannot say. PURE. */
-const onJobs = (pull: QueuePull, { known, count, names }: On<"jobs">): QueueStep =>
-  holdStep(pull, { ...known, jobs: names ?? known.jobs ?? [] }, count, { repeated: known });
-
-/**
- * The rest of a removal at a head the board answered with a round, once it is counted (`record`): the pull request goes back in the queue when the round ends (the head unmoved, the pull request out of the queue), and again after each removal that follows, until the re-arms
- * are spent or the hold stops them. PURE.
- */
-function repeatedRest(pull: QueuePull, known: QueueHead, record: QueueHead): QueueStep {
-  const queue = queueOf(pull);
-  const count = failedCount(queue);
-  const newest = queue.removals.at(-1)!;
-  if (!isFailedChecks(newest)) return namedIfSilent(pull, record, newest);
-  if (!startedRound(known) || !pull.roundOver) return answer(record);
-  const marked: QueueHead = { ...record, roundStarted: true };
-  if (record.roundEnded !== true) return rearmStep(pull, marked, "its round ended with no push and it is still out of the queue");
-  if (count <= known.removals && record.refused === undefined) return answer(record);
-  return rearmStep(pull, marked, count > known.removals ? "it was removed again after its round" : STILL_OUT);
-}
-
-// --- A watch ---
-
-/** A watch at a head the record is for, or with no record: a queued pull request the board put back says so no more; else the newest removal is answered, as a first one or as a repeat. PURE. */
-function atHead(pull: QueuePull, known: QueueHead | undefined): QueueStep {
-  const queue = queueOf(pull);
-  const newest = queue.removals.at(-1);
-  // A pull request the board put back in the queue is in it: the card stops saying it was asked to be (the re-arms stay counted for the head).
-  if (queue.queued && (known?.step === "rearmed" || known?.step === "retrying")) return answer(withoutNote(known));
-  if (queue.queued || newest === undefined) return answer(known);
-  // A head that was only named for another reason (no round, no failed job) is still owed the round a removal for failed checks gets.
-  const named = known !== undefined && isNamedOnly(known) && isFailedChecks(newest) ? known : undefined;
-  const current = named === undefined ? known : undefined;
-  if (current?.step === "retrying") return onRetrying(pull, current);
-  if (current !== undefined) return onRepeated(pull, current);
-  const count = failedCount(queue);
-  return isFailedChecks(newest) ? { do: "read-failure", removal: newest, count, prior: named?.retried === true ? named : undefined } : answerOther(pull, newest, count);
-}
-
-/** A watch of the pull request: a host that does not say (no head, or no timeline) keeps the record; a head the pull request moved off has its hold lifted first. PURE. */
-function onQueueWatch(pull: QueuePull, known: QueueHead | undefined): QueueStep {
-  const { head, queue } = pull.read;
-  if (head === null || queue === undefined) return answer(known);
-  if (known === undefined || known.head === head) return atHead(pull, known);
-  return known.held === true ? { do: "release", record: known } : atHead(pull, undefined);
-}
-
-/**
- * THE TRANSITION OF A PULL REQUEST'S REMOVALS FROM THE MERGE QUEUE (A11-264, A11-295, A11-371). `pull` is the pull request as the watch read it; `event` is the watch, with the record the entry holds, or the answer to the step before. The step says what to do next, and a step
- * that is not `answer` is answered by the next event. PURE: it reads no file, network or clock.
- */
-export function queueStep(pull: QueuePull, event: QueueEvent): QueueStep {
-  switch (event.on) {
-    case "watch": return onQueueWatch(pull, event.known);
-    case "released": return onReleased(pull, event);
-    case "runs": return onRuns(pull, event);
-    case "failure": return onFailure(pull, event.seen);
-    case "jobs": return onJobs(pull, event);
-    case "rerun-jobs": return onRerunJobs(pull, event);
-    case "flakes-written": return event.then;
-    case "armed": return onArmed(pull, event);
-    case "held": return onHeld(pull, event);
-  }
-}
-
-// ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
 // The settle states (A11-173, A11-179): step 3 of 3
-// ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
 
 /**
  * What a review round's `done` does with its ticket, from {@link settleStep}: `complete` it now, since every pull request of the run merged or closed and one merged; `ask` a person, since every one closed unmerged and nothing was built;

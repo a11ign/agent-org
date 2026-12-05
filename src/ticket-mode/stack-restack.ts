@@ -48,14 +48,6 @@ const EMPTY = /^#(\d+) has no changes of its own after #(\d+) merged(, and closi
 const numberOf = (url: string): string => url.replace(/\/+$/, "").split("/").pop() ?? url;
 
 /**
- * Whether the default branch is to be merged into a pull request: the member below it has merged, the pull request is neither queued to merge nor merged, its base is the default branch now (a base that is still the merged member's branch has not been retargeted, and a
- * note about it comes first), and the board has not already done it for that member. PURE.
- */
-function isDue({ facts, below, done }: Pick<RestackStepInput, "facts" | "below" | "done">): boolean {
-  return below.state === "MERGED" && facts.settled === null && facts.base === facts.defaultBranch && done?.merged !== below.url;
-}
-
-/**
  * What the board does for one pull request above a member that merged. It asks for a restack once for each merged member below. Otherwise it asks for nothing and keeps the restack note it wrote before: a "restacked" note stays true, and a note about
  * a conflict or a refusal stays until the head moves from the one it was said at (a round pushed, or a person did), when it is gone. A note about closing a member stays whatever the head: the restack moved it. PURE.
  */
@@ -65,6 +57,14 @@ export function restackStep(input: RestackStepInput): RestackStep {
   const kept = previousNote !== undefined && isRestackNote(previousNote);
   const stale = done?.head !== undefined && done.head !== facts.head && !isRestackedNote(previousNote ?? "") && !isCloseNote(previousNote ?? "");
   return { restack: false, note: kept && !stale ? previousNote : null };
+}
+
+/**
+ * Whether the default branch is to be merged into a pull request: the member below it has merged, the pull request is neither queued to merge nor merged, its base is the default branch now (a base that is still the merged member's branch has not been retargeted, and a
+ * note about it comes first), and the board has not already done it for that member. PURE.
+ */
+function isDue({ facts, below, done }: Pick<RestackStepInput, "facts" | "below" | "done">): boolean {
+  return below.state === "MERGED" && facts.settled === null && facts.base === facts.defaultBranch && done?.merged !== below.url;
 }
 
 /** The note for a pull request after the default branch was merged into it (or found already in it), the conflict round that was started or not, or the host's refusal. PURE. */
@@ -164,6 +164,12 @@ export type EmptyMemberInput = Readonly<{
 }>;
 
 /**
+ * Whether the board closes a member: it {@link looksEmpty} at a head where an earlier read found it empty too. The file list of a pull request can lag a push (a first file of its own may not be listed yet), and a close is not undone by the next read, so one read
+ * is not enough; the second is made on a later sweep. PURE.
+ */
+export const emptyMember = (input: EmptyMemberInput): boolean => looksEmpty(input) && input.done.emptyAt === input.head;
+
+/**
  * Whether a member left open looks to hold nothing of its own: the list of its files is complete and every file in it is scaffolding (or there is none), at a head the board can trust. A head is trusted when it is known, is not the head at which a read already found a
  * file of the member's own, and, if the restack moved the branch, is not the head the restack was made at (a read right after a merge may still be of the old one). A restack that found the branch already current moved nothing, so its head is fine. A restack whose head is not known (a restart lost it) cannot be told from a stale read, so no head is trusted. PURE.
  */
@@ -172,9 +178,3 @@ export function looksEmpty({ files, filesComplete, head, done }: EmptyMemberInpu
   if (done.ownChangesAt === head) return false;
   return done.upToDate === true || (done.head !== undefined && done.head !== head);
 }
-
-/**
- * Whether the board closes a member: it {@link looksEmpty} at a head where an earlier read found it empty too. The file list of a pull request can lag a push (a first file of its own may not be listed yet), and a close is not undone by the next read, so one read
- * is not enough; the second is made on a later sweep. PURE.
- */
-export const emptyMember = (input: EmptyMemberInput): boolean => looksEmpty(input) && input.done.emptyAt === input.head;

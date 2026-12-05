@@ -14,6 +14,12 @@ export const RUN_FIX = "agent-org plugin config slack run='<the publish run\\'s 
 /** The command that sets the connectors the publish run may call. */
 export const CONNECTORS_FIX = "agent-org plugin config slack connectors='[\"^mcp__<server>__<send tool>\"]'";
 
+/** Whether the publish run's instruction names both places it is filled in. */
+export const isRun = (run: unknown): run is string => typeof run === "string" && run.includes("{prs}") && run.includes("{dir}");
+
+/** Whether the connectors are a non-empty list of anchored patterns. */
+export const isConnectors = (connectors: unknown): connectors is readonly string[] => Array.isArray(connectors) && connectors.length > 0 && connectors.every(isConnectorPattern);
+
 /** Whether a pattern is an anchored regular expression: it starts `^mcp__` and compiles. */
 function isConnectorPattern(pattern: unknown): pattern is string {
   if (typeof pattern !== "string" || !pattern.startsWith("^mcp__")) return false;
@@ -24,12 +30,6 @@ function isConnectorPattern(pattern: unknown): pattern is string {
     return false;
   }
 }
-
-/** Whether the publish run's instruction names both places it is filled in. */
-export const isRun = (run: unknown): run is string => typeof run === "string" && run.includes("{prs}") && run.includes("{dir}");
-
-/** Whether the connectors are a non-empty list of anchored patterns. */
-export const isConnectors = (connectors: unknown): connectors is readonly string[] => Array.isArray(connectors) && connectors.length > 0 && connectors.every(isConnectorPattern);
 
 /** The rows of the Slack publisher for its block's settings. */
 export function slackChecks(settings: PluginSettings): PluginCheck[] {

@@ -8,12 +8,6 @@ const TARGETED = ["prompt", "read", "send-keys", "get"];
 /** A pane id, as herdr names a workspace's panes: `w1:p1`. */
 const PANE_ID = /^w\d+:p\d+$/;
 
-/** The agent target of an `agent <verb> <target>` call, or undefined for any other call. PURE. */
-function agentTargetOf(args: readonly string[]): string | undefined {
-  const at = args.indexOf("agent");
-  return at !== -1 && TARGETED.includes(args[at + 1] ?? "") ? args[at + 2] : undefined;
-}
-
 /**
  * A herdr that opens a workspace per `workspace create`, lists the status a test sets per label, and records every call. Like herdr 0.9.3 it lists every Claude agent with no name and answers
  * `agent_not_found` to an agent addressed by anything but its pane (A11-279). `screens` is what each pane shows, by pane id; a pane not in it shows nothing. `envs` is the environment each pane's Claude was given by
@@ -70,4 +64,10 @@ export function fakeHerdr(status: Map<string, string>) {
   /** herdr's restore of every pane (a restart of its service, or of the host): each Claude is back, and none has the `--env` it was started with. */
   const restoreWithoutEnvironment = (): void => { for (const pane of envs.keys()) envs.set(pane, {}); };
   return { run, calls, closing, screens, envs, sessionless, restoreWithoutEnvironment };
+}
+
+/** The agent target of an `agent <verb> <target>` call, or undefined for any other call. PURE. */
+function agentTargetOf(args: readonly string[]): string | undefined {
+  const at = args.indexOf("agent");
+  return at !== -1 && TARGETED.includes(args[at + 1] ?? "") ? args[at + 2] : undefined;
 }

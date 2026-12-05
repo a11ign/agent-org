@@ -22,7 +22,6 @@ import { clearContext, promptTarget, readAgent } from "./wake/fyi-queue.ts";
 import { hostSeams } from "./agent-tool-update.ts";
 import { assistantTimestamps, performRelease } from "./wake/ci-class-and-spares.ts";
 import { substituteCodeHost } from "./plugins/active.ts";
-// eslint-disable-next-line clean-code/no-duplication -- import list: the rule matches statement shape, and imports are not duplicated logic
 import { createFakeCodeHost } from "./plugins/fakes/code-host.ts";
 import { fakeRow } from "./plugins/fakes/code-host-rows.ts";
 import { REPO as TRACKER } from "./project-identity.ts";
@@ -98,11 +97,6 @@ test("A11-241: `agent read` of a pane (paneReader, and the outside reviewer's ou
 
 const madeDirs: string[] = [];
 after(() => { for (const dir of madeDirs) rmSync(dir, { recursive: true, force: true }); });
-function madeDir(prefix: string): string {
-  const dir = mkdtempSync(join(tmpdir(), prefix));
-  madeDirs.push(dir);
-  return dir;
-}
 
 const MENU = "What do you want to do?\n  1. Stop and wait for limit to reset\n  2. Wait here\n  3. Switch to usage credits";
 const SESSION = "11111111-2222-3333-4444-555555555555";
@@ -142,6 +136,12 @@ function fakeHerdrOnPath() {
   process.env.PATH = `${dir}:${before}`;
   const calls = (): string[] => { try { return readFileSync(log, "utf8").trim().split("\n"); } catch { return []; } };
   return { calls, restore: () => { process.env.PATH = before; } };
+}
+
+function madeDir(prefix: string): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  madeDirs.push(dir);
+  return dir;
 }
 
 test("A11-241: a blocked seat is told the declare-or-decide instruction, and its pane read, by the short name (work-tick's tidyRoster, worker-state's paneOf)", () => {

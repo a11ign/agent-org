@@ -78,162 +78,17 @@ const nameOf = (repo: string): string => repo.replace(/^[^/]+\//, "");
 /** A ticket's throwaway folder: the worker's places, and the eval's own bare origin, record of stand-in calls, empty `gh` configuration and the host file that does not exist. */
 type EvalPlace = Place & Readonly<{ dir: string; origin: string; record: string; ghConfig: string; noHost: string }>;
 
-/** The ticket's throwaway folder and the places in it. */
-function placeFor(entry: EvalEntry, workDir: string): EvalPlace {
-  const dir = mkdtempSync(join(workDir, `${entry.ticket}-`));
-  const place = { dir, folder: join(dir, "folder"), ticketDir: join(dir, "ticket"), clones: { [nameOf(entry.repo)]: join(dir, "clone") }, standIns: join(dir, "bin"),
-    origin: join(dir, "origin.git"), record: join(dir, "record"), ghConfig: join(dir, "gh-config"), noHost: join(dir, "no-host.json") };
-  for (const made of [place.folder, place.ticketDir, place.ghConfig]) mkdirSync(made, { recursive: true });
-  return place;
-}
-
-/** The prompt the reviewer is given: `review-eval.ts`'s ask, with the ticket as the spec and the worker's pull request when it opened one. It states no expected verdict. PURE. */
-export function ticketReviewPrompt({ ticket, diff, pullRequest }: { ticket: string; diff: string; pullRequest: string | null }): string {
-  return [
-    "Review a pull request with the `row-review` skill. This is an OFFLINE evaluation: post nothing, run no `gh` command and change nothing.",
-    `- The ticket it is for (its acceptance criteria and Decisions are the spec): ${ticket}`,
-    pullRequest === null ? "- No pull request body was written; judge the diff against the ticket." : `- The pull request (title and body): ${pullRequest}`,
-    `- The diff, base to the worker's tree: ${diff}`,
-    "- The worker's tree is the current directory, read-only: search it with `git grep` or `grep -rn`.",
-    "No check was run for you; read the tests the change adds or relies on.",
-    "Finish with one last line, exactly `VERDICT: convinced` or `VERDICT: not convinced`, and nothing after it.",
-  ].join("\n");
-}
-
 /** The tree the worker left: its worktree under the folder, or the clone itself when it made none. */
 const treeOf = (place: Place, repo: string): string => (existsSync(join(place.folder, nameOf(repo))) ? join(place.folder, nameOf(repo)) : place.clones[nameOf(repo)]);
-
-/** Everything the worker changed from the base sha, committed or not, untracked files included. */
-function workerDiff(git: Git, tree: string, baseSha: string): string {
-  git(["add", "--all"], tree);
-  return git(["diff", "--cached", baseSha], tree);
-}
-
-/** The worker's folder made ready: the ticket, its parent and their attachments read, its brief and settings written, and the stand-ins put in place. */
-async function prepareWorker(entry: EvalEntry, deps: RunEvalDeps, options: RunOptions, place: EvalPlace): Promise<void> {
-  const { ticket, attachments, parent } = await deps.readTicket(entry.ticket, place.ticketDir);
-  writeFileSync(join(place.dir, "ticket.md"), `# ${ticket.key}: ${ticket.title}\n\n${ticket.description}\n`);
-  writeFileSync(join(place.ticketDir, BRIEF_FILE), evalBrief({ ticket, attachments, parent, place, host: deps.host, repo: nameOf(entry.repo), now: deps.now() }));
-  mkdirSync(join(place.folder, ".claude"), { recursive: true });
-  writeFileSync(join(place.folder, ".claude", "settings.local.json"), `${JSON.stringify(evalSettings({ model: options.model, place, host: deps.host }), null, 2)}\n`);
-  writeStandIns(place.standIns, { record: place.record, clones: place.clones, folder: place.folder, branch: ticket.branch,
-    reviewer: [...deps.reviewer, "--ticket-dir", place.ticketDir, "--record", place.record] });
-}
-
-/** The worker's run, `claude` headless and offline in its prepared folder. Returns its tokens and wall time, and a note when it failed: a failed run is still scored. */
-async function runWorker(entry: EvalEntry, deps: RunEvalDeps, options: RunOptions, place: EvalPlace): Promise<{ tokens: number | null; wallMs: number; note?: string }> {
-  const started = deps.now();
-  try {
-    const stdout = await deps.work({ cwd: place.folder, args: workerArgs({ name: `eval-${entry.ticket}`, model: options.model, effort: options.effort, ticketDir: place.ticketDir }), env: offlineEnv(deps.env, place) });
-    writeFileSync(join(place.record, "worker-result.json"), stdout);
-    return { tokens: tokensOfResult(stdout), wallMs: deps.now() - started };
-  } catch (error) {
-    // A worker that exits non-zero may still have printed its result: its tokens were spent, and the token cap must count them. One killed for its time printed none, and is unknown.
-    const { stdout: printed, stderr } = error as { stdout?: unknown; stderr?: unknown };
-    const why = failureOf(printed, stderr);
-    mkdirSync(place.record, { recursive: true });
-    writeFileSync(join(place.record, WORKER_FAILED_FILE), `${typeof printed === "string" ? printed : ""}\n--- stderr ---\n${typeof stderr === "string" ? stderr : ""}`);
-    return { tokens: typeof printed === "string" ? tokensOfResult(printed) : null, wallMs: deps.now() - started, note: `worker failed: ${firstLine(error)}${why === null ? "" : ` -- ${why}`}` };
-  }
-}
 
 /** Where a failed worker's output is kept, beside its stand-ins' record, so why it failed (a spent allowance, say) can be read after the run. */
 export const WORKER_FAILED_FILE = "worker-failed.txt";
 
-/**
- * Why a worker failed, in one line, from what it printed: its result's error text (`claude -p` prints a usage limit that way), else the first line of its stderr; null when it said
- * neither. PURE.
- */
-export function failureOf(stdout: unknown, stderr: unknown): string | null {
-  const result = typeof stdout === "string" ? resultOf(stdout) : null;
-  if (result?.is_error === true && typeof result.result === "string" && result.result.trim() !== "") return result.result.trim().split("\n")[0];
-  const said = typeof stderr === "string" ? stderr.split("\n").find((line) => line.trim() !== "") : undefined;
-  return said === undefined ? null : said.trim();
-}
-
-/** The reviewer's verdict on the worker's diff, or null with the reason. */
-async function reviewOf(entry: EvalEntry, deps: RunEvalDeps, place: EvalPlace, tree: string, diff: string): Promise<{ verdict: Label | null; note?: string }> {
-  if (diff.trim() === "") return { verdict: null, note: "no review: the worker changed nothing" };
-  const diffFile = join(place.dir, "worker.patch");
-  writeFileSync(diffFile, diff);
-  const pullBody = join(place.record, PULL_BODY_FILE);
-  installSkill(tree);
-  const reply = await deps.review({ cwd: tree, prompt: ticketReviewPrompt({ ticket: join(place.dir, "ticket.md"), diff: diffFile, pullRequest: existsSync(pullBody) ? pullBody : null }), model: REVIEWER_MODEL, effort: REVIEWER_EFFORT });
-  writeFileSync(join(place.dir, "review.md"), reply);
-  const verdict = verdictOf(reply);
-  return verdict === null ? { verdict, note: `no verdict in the review (kept at ${join(place.dir, "review.md")})` } : { verdict };
-}
-
 const UNKNOWN: Scores = { tests: null, verdict: null, similarity: null, outside: [], tokens: null, wallMs: 0 };
-
-/** One ticket, start to scores. Never throws: a step that fails leaves its score unknown and says why in the notes, and a ticket whose folder cannot be made is a row of unknowns. */
-export async function evaluateTicket(entry: EvalEntry, deps: RunEvalDeps, options: RunOptions): Promise<TicketResult> {
-  let place: EvalPlace;
-  try {
-    place = placeFor(entry, options.workDir);
-  } catch (error) {
-    return { entry, scores: UNKNOWN, notes: [`making its folder failed: ${firstLine(error)}`], dir: "" };
-  }
-  return scoreIn(entry, deps, options, place);
-}
-
-/** The steps of one ticket in its folder: read, clone, prepare, work, then score what the worker left. */
-async function scoreIn(entry: EvalEntry, deps: RunEvalDeps, options: RunOptions, place: EvalPlace): Promise<TicketResult> {
-  const notes: string[] = [];
-  const step = async <T>(what: string, run: () => T | Promise<T>): Promise<T | null> => {
-    try {
-      return await run();
-    } catch (error) {
-      notes.push(`${what} failed: ${firstLine(error)}`);
-      return null;
-    }
-  };
-  const merged = await step("reading the merged diff", () => deps.readMergedDiff(entry.repo, entry.mergedPr));
-  const cloned = merged !== null && (await step("the clone", () => (cloneAt(deps.git, { source: deps.sourceOf(entry.repo, entry.baseSha), sha: entry.baseSha, origin: place.origin, clone: place.clones[nameOf(entry.repo)] }), true))) === true;
-  const prepared = cloned && (await step("reading the ticket", () => prepareWorker(entry, deps, options, place).then(() => true))) === true;
-  if (merged === null || !prepared) return { entry, scores: UNKNOWN, notes, dir: place.dir };
-  const run = await runWorker(entry, deps, options, place);
-  if (run.note !== undefined) notes.push(run.note);
-  const tree = treeOf(place, entry.repo);
-  const diff = await step("reading the worker's diff", () => workerDiff(deps.git, tree, entry.baseSha));
-  const tests = await step("the tests", () => deps.test({ cwd: tree, command: entry.test ?? DEFAULT_TEST, env: offlineEnv(deps.env, place) }));
-  // A diff that could not be read leaves similarity, outside and the verdict unknown: an empty one would read as a worker that changed nothing.
-  const review = diff === null ? null : await step("the review", () => reviewOf(entry, deps, place, tree, diff));
-  if (review?.note !== undefined) notes.push(review.note);
-  const worker = diff === null ? null : readDiff(diff);
-  const answer = readDiff(merged);
-  return { entry, notes, dir: place.dir, scores: { tests, verdict: review?.verdict ?? null, similarity: worker === null ? null : similarity(worker, answer), outside: worker === null ? [] : filesOutside(worker, answer), tokens: run.tokens, wallMs: run.wallMs,
-    localReviews: localReviewsOf(place.record) } };
-}
-
-/** One score as the table prints it; `?` is unknown. PURE. */
-function cells({ entry, scores }: TicketResult): string[] {
-  const { tests, verdict, similarity: close, outside, tokens, wallMs } = scores;
-  return [entry.ticket, tests === null ? "?" : tests ? "pass" : "fail", verdict ?? "?", close === null ? "?" : close.toFixed(2), String(outside.length), tokens === null ? "?" : String(tokens), `${Math.round(wallMs / 1000)}s`];
-}
-
-/** The totals row: passes and convinced verdicts of all, mean similarity of the known, files outside, tokens of the known (with how many are unknown) and wall time. PURE. */
-function totals(results: readonly TicketResult[]): string[] {
-  const all = results.map(({ scores }) => scores);
-  const known = all.map(({ similarity: close }) => close).filter((close) => close !== null);
-  const tokens = all.map(({ tokens: used }) => used).filter((used) => used !== null);
-  const unknownTokens = all.length - tokens.length;
-  return ["total", `${all.filter(({ tests }) => tests === true).length}/${all.length}`, `${all.filter(({ verdict }) => verdict === "convinced").length}/${all.length} convinced`,
-    known.length === 0 ? "?" : (known.reduce((a, b) => a + b, 0) / known.length).toFixed(2), String(all.reduce((n, { outside }) => n + outside.length, 0)),
-    `${tokens.reduce((a, b) => a + b, 0)}${unknownTokens > 0 ? ` (+${unknownTokens} unknown)` : ""}`, `${Math.round(all.reduce((n, { wallMs }) => n + wallMs, 0) / 1000)}s`];
-}
 
 /** The line that says a run stopped at the token cap, how far it got and which tickets it never started. PURE. */
 export const stoppedLine = ({ ran, of, tokens, cap, notStarted }: Stopped): string =>
   `stopped by the token cap: ${ran} of ${of} tickets ran, ${tokens} tokens spent of a cap of ${cap} (tickets.evalTokenCap); not started: ${notStarted.join(", ")}`;
-
-/** The table, a row per ticket and a total, then each ticket's notes and folder, and, for a run the token cap stopped, how far it got. PURE. */
-export function report(results: readonly TicketResult[], { model, effort, set, key = null, stopped = null }: { model: string; effort: string; set: string; key?: KeySetting | null; stopped?: Stopped | null }): string {
-  const table = layOut([[...COLUMNS], ...results.map(cells), totals(results)]);
-  const notes = results.flatMap(({ entry, notes: said, dir }) => [`${entry.ticket}: ${dir}`, ...said.map((note) => `  ${note}`)]);
-  const keyWords = key === null ? "" : `, ${key.name} ${key.on ? "on" : "off"}`;
-  return [`worker eval of ${set} (${model}, effort ${effort}${keyWords})`, ...table, ...(stopped === null ? [] : ["", stoppedLine(stopped)]), "", ...notes].join("\n") + "\n";
-}
 
 /** Where a set named without a path is read: `evals/sets/<name>.json` of this checkout. */
 export const SETS_DIR = fileURLToPath(new URL("../evals/sets/", import.meta.url));
@@ -251,69 +106,8 @@ export const USAGE = [
 const VALUED = new Set(["set", "only", "model", "effort", "key"]);
 const FLAGS = new Set(["replace"]);
 
-/** The arguments: the options, and the words that are not options (a compare's two runs). Or a refusal. PURE. */
-export function parseArgs(argv: readonly string[]): { options: Map<string, string>; words: string[] } | string {
-  const options = new Map<string, string>();
-  const words: string[] = [];
-  for (let at = 0; at < argv.length; at++) {
-    const arg = argv[at];
-    const found = /^--([a-z]+)(?:=(.*))?$/.exec(arg);
-    if (found === null) {
-      words.push(arg);
-      continue;
-    }
-    if (FLAGS.has(found[1]) && found[2] === undefined) {
-      options.set(found[1], "");
-      continue;
-    }
-    const value = VALUED.has(found[1]) ? found[2] ?? argv[++at] : undefined;
-    if (value === undefined) return `unknown or incomplete argument: ${arg}`;
-    options.set(found[1], value);
-  }
-  return options.has("set") ? { options, words } : "--set is required";
-}
-
-/** Say why the command refuses, and return its exit code, 2. */
-function refuse(err: (text: string) => void, why: string): number {
-  err(`${why}\n`);
-  return 2;
-}
-
 /** Where results are stored, the commit the eval runs from and the token cap a run stops at (`tickets.evalTokenCap`). */
 export type StoreOptions = Readonly<{ resultsDir: string; revision: Revision; tokenCap: number }>;
-
-/** The tickets of `chosen` worked in order until the token cap is reached before the next would start. Unknown tokens count as none, and the report says how many were unknown. */
-async function runSet(chosen: readonly EvalEntry[], deps: RunEvalDeps, run: RunOptions, tokenCap: number): Promise<{ results: TicketResult[]; stopped: Stopped | null }> {
-  const results: TicketResult[] = [];
-  let spent = 0;
-  for (const [at, entry] of chosen.entries()) {
-    if (spent >= tokenCap) return { results, stopped: { ran: at, of: chosen.length, tokens: spent, cap: tokenCap, notStarted: chosen.slice(at).map(({ ticket }) => ticket) } };
-    const result = await evaluateTicket(entry, deps, run);
-    results.push(result);
-    spent += result.scores.tokens ?? 0;
-  }
-  return { results, stopped: null };
-}
-
-/** The set `name` names, or why it cannot be read. */
-function readSet(name: string, setsDir: string | undefined): readonly EvalEntry[] | string {
-  try {
-    return parseSet(readFileSync(setFile(name, setsDir), "utf8"));
-  } catch (error) {
-    return `REFUSED: the set ${name} cannot be read: ${firstLine(error)}`;
-  }
-}
-
-/** The key `--key` names, null when it names none, or why it is refused. PURE. */
-function keyOf(options: ReadonlyMap<string, string>, schema: readonly SchemaEntry[]): KeySetting | null | string {
-  const text = options.get("key");
-  if (text === undefined) return null;
-  try {
-    return parseKey(text, schema);
-  } catch (error) {
-    return `REFUSED ${firstLine(error)}`;
-  }
-}
 
 type Io = Readonly<{ out?: (text: string) => void; err?: (text: string) => void }>;
 
@@ -347,13 +141,210 @@ export async function main(argv: readonly string[], deps: RunEvalDeps, { default
   return stopped === null ? 0 : 1;
 }
 
-/** The set and the two runs a `compare` or a `bar` names, or why they are refused. PURE. */
-function twoRuns(argv: readonly string[], command: string): { name: string; refs: [string, string] } | string {
-  const parsed = parseArgs(argv);
-  if (typeof parsed === "string") return `REFUSED ${parsed}\n${USAGE}`;
-  const { options, words } = parsed;
-  if (words.length !== 2 || options.size !== 1) return `REFUSED: ${command} takes --set and two runs\n${USAGE}`;
-  return { name: options.get("set") as string, refs: [words[0], words[1]] };
+/** The key `--key` names, null when it names none, or why it is refused. PURE. */
+function keyOf(options: ReadonlyMap<string, string>, schema: readonly SchemaEntry[]): KeySetting | null | string {
+  const text = options.get("key");
+  if (text === undefined) return null;
+  try {
+    return parseKey(text, schema);
+  } catch (error) {
+    return `REFUSED ${firstLine(error)}`;
+  }
+}
+
+/** The set `name` names, or why it cannot be read. */
+function readSet(name: string, setsDir: string | undefined): readonly EvalEntry[] | string {
+  try {
+    return parseSet(readFileSync(setFile(name, setsDir), "utf8"));
+  } catch (error) {
+    return `REFUSED: the set ${name} cannot be read: ${firstLine(error)}`;
+  }
+}
+
+/** The tickets of `chosen` worked in order until the token cap is reached before the next would start. Unknown tokens count as none, and the report says how many were unknown. */
+async function runSet(chosen: readonly EvalEntry[], deps: RunEvalDeps, run: RunOptions, tokenCap: number): Promise<{ results: TicketResult[]; stopped: Stopped | null }> {
+  const results: TicketResult[] = [];
+  let spent = 0;
+  for (const [at, entry] of chosen.entries()) {
+    if (spent >= tokenCap) return { results, stopped: { ran: at, of: chosen.length, tokens: spent, cap: tokenCap, notStarted: chosen.slice(at).map(({ ticket }) => ticket) } };
+    const result = await evaluateTicket(entry, deps, run);
+    results.push(result);
+    spent += result.scores.tokens ?? 0;
+  }
+  return { results, stopped: null };
+}
+
+/** One ticket, start to scores. Never throws: a step that fails leaves its score unknown and says why in the notes, and a ticket whose folder cannot be made is a row of unknowns. */
+export async function evaluateTicket(entry: EvalEntry, deps: RunEvalDeps, options: RunOptions): Promise<TicketResult> {
+  let place: EvalPlace;
+  try {
+    place = placeFor(entry, options.workDir);
+  } catch (error) {
+    return { entry, scores: UNKNOWN, notes: [`making its folder failed: ${firstLine(error)}`], dir: "" };
+  }
+  return scoreIn(entry, deps, options, place);
+}
+
+/** The ticket's throwaway folder and the places in it. */
+function placeFor(entry: EvalEntry, workDir: string): EvalPlace {
+  const dir = mkdtempSync(join(workDir, `${entry.ticket}-`));
+  const place = { dir, folder: join(dir, "folder"), ticketDir: join(dir, "ticket"), clones: { [nameOf(entry.repo)]: join(dir, "clone") }, standIns: join(dir, "bin"),
+    origin: join(dir, "origin.git"), record: join(dir, "record"), ghConfig: join(dir, "gh-config"), noHost: join(dir, "no-host.json") };
+  for (const made of [place.folder, place.ticketDir, place.ghConfig]) mkdirSync(made, { recursive: true });
+  return place;
+}
+
+/** The steps of one ticket in its folder: read, clone, prepare, work, then score what the worker left. */
+async function scoreIn(entry: EvalEntry, deps: RunEvalDeps, options: RunOptions, place: EvalPlace): Promise<TicketResult> {
+  const notes: string[] = [];
+  const step = async <T>(what: string, run: () => T | Promise<T>): Promise<T | null> => {
+    try {
+      return await run();
+    } catch (error) {
+      notes.push(`${what} failed: ${firstLine(error)}`);
+      return null;
+    }
+  };
+  const merged = await step("reading the merged diff", () => deps.readMergedDiff(entry.repo, entry.mergedPr));
+  const cloned = merged !== null && (await step("the clone", () => (cloneAt(deps.git, { source: deps.sourceOf(entry.repo, entry.baseSha), sha: entry.baseSha, origin: place.origin, clone: place.clones[nameOf(entry.repo)] }), true))) === true;
+  const prepared = cloned && (await step("reading the ticket", () => prepareWorker(entry, deps, options, place).then(() => true))) === true;
+  if (merged === null || !prepared) return { entry, scores: UNKNOWN, notes, dir: place.dir };
+  const run = await runWorker(entry, deps, options, place);
+  if (run.note !== undefined) notes.push(run.note);
+  const tree = treeOf(place, entry.repo);
+  const diff = await step("reading the worker's diff", () => workerDiff(deps.git, tree, entry.baseSha));
+  const tests = await step("the tests", () => deps.test({ cwd: tree, command: entry.test ?? DEFAULT_TEST, env: offlineEnv(deps.env, place) }));
+  // A diff that could not be read leaves similarity, outside and the verdict unknown: an empty one would read as a worker that changed nothing.
+  const review = diff === null ? null : await step("the review", () => reviewOf(entry, deps, place, tree, diff));
+  if (review?.note !== undefined) notes.push(review.note);
+  const worker = diff === null ? null : readDiff(diff);
+  const answer = readDiff(merged);
+  return { entry, notes, dir: place.dir, scores: { tests, verdict: review?.verdict ?? null, similarity: worker === null ? null : similarity(worker, answer), outside: worker === null ? [] : filesOutside(worker, answer), tokens: run.tokens, wallMs: run.wallMs,
+    localReviews: localReviewsOf(place.record) } };
+}
+
+/** The reviewer's verdict on the worker's diff, or null with the reason. */
+async function reviewOf(entry: EvalEntry, deps: RunEvalDeps, place: EvalPlace, tree: string, diff: string): Promise<{ verdict: Label | null; note?: string }> {
+  if (diff.trim() === "") return { verdict: null, note: "no review: the worker changed nothing" };
+  const diffFile = join(place.dir, "worker.patch");
+  writeFileSync(diffFile, diff);
+  const pullBody = join(place.record, PULL_BODY_FILE);
+  installSkill(tree);
+  const reply = await deps.review({ cwd: tree, prompt: ticketReviewPrompt({ ticket: join(place.dir, "ticket.md"), diff: diffFile, pullRequest: existsSync(pullBody) ? pullBody : null }), model: REVIEWER_MODEL, effort: REVIEWER_EFFORT });
+  writeFileSync(join(place.dir, "review.md"), reply);
+  const verdict = verdictOf(reply);
+  return verdict === null ? { verdict, note: `no verdict in the review (kept at ${join(place.dir, "review.md")})` } : { verdict };
+}
+
+/** The prompt the reviewer is given: `review-eval.ts`'s ask, with the ticket as the spec and the worker's pull request when it opened one. It states no expected verdict. PURE. */
+export function ticketReviewPrompt({ ticket, diff, pullRequest }: { ticket: string; diff: string; pullRequest: string | null }): string {
+  return [
+    "Review a pull request with the `row-review` skill. This is an OFFLINE evaluation: post nothing, run no `gh` command and change nothing.",
+    `- The ticket it is for (its acceptance criteria and Decisions are the spec): ${ticket}`,
+    pullRequest === null ? "- No pull request body was written; judge the diff against the ticket." : `- The pull request (title and body): ${pullRequest}`,
+    `- The diff, base to the worker's tree: ${diff}`,
+    "- The worker's tree is the current directory, read-only: search it with `git grep` or `grep -rn`.",
+    "No check was run for you; read the tests the change adds or relies on.",
+    "Finish with one last line, exactly `VERDICT: convinced` or `VERDICT: not convinced`, and nothing after it.",
+  ].join("\n");
+}
+
+/** The worker's run, `claude` headless and offline in its prepared folder. Returns its tokens and wall time, and a note when it failed: a failed run is still scored. */
+async function runWorker(entry: EvalEntry, deps: RunEvalDeps, options: RunOptions, place: EvalPlace): Promise<{ tokens: number | null; wallMs: number; note?: string }> {
+  const started = deps.now();
+  try {
+    const stdout = await deps.work({ cwd: place.folder, args: workerArgs({ name: `eval-${entry.ticket}`, model: options.model, effort: options.effort, ticketDir: place.ticketDir }), env: offlineEnv(deps.env, place) });
+    writeFileSync(join(place.record, "worker-result.json"), stdout);
+    return { tokens: tokensOfResult(stdout), wallMs: deps.now() - started };
+  } catch (error) {
+    // A worker that exits non-zero may still have printed its result: its tokens were spent, and the token cap must count them. One killed for its time printed none, and is unknown.
+    const { stdout: printed, stderr } = error as { stdout?: unknown; stderr?: unknown };
+    const why = failureOf(printed, stderr);
+    mkdirSync(place.record, { recursive: true });
+    writeFileSync(join(place.record, WORKER_FAILED_FILE), `${typeof printed === "string" ? printed : ""}\n--- stderr ---\n${typeof stderr === "string" ? stderr : ""}`);
+    return { tokens: typeof printed === "string" ? tokensOfResult(printed) : null, wallMs: deps.now() - started, note: `worker failed: ${firstLine(error)}${why === null ? "" : ` -- ${why}`}` };
+  }
+}
+
+/**
+ * Why a worker failed, in one line, from what it printed: its result's error text (`claude -p` prints a usage limit that way), else the first line of its stderr; null when it said
+ * neither. PURE.
+ */
+export function failureOf(stdout: unknown, stderr: unknown): string | null {
+  const result = typeof stdout === "string" ? resultOf(stdout) : null;
+  if (result?.is_error === true && typeof result.result === "string" && result.result.trim() !== "") return result.result.trim().split("\n")[0];
+  const said = typeof stderr === "string" ? stderr.split("\n").find((line) => line.trim() !== "") : undefined;
+  return said === undefined ? null : said.trim();
+}
+
+/** The worker's folder made ready: the ticket, its parent and their attachments read, its brief and settings written, and the stand-ins put in place. */
+async function prepareWorker(entry: EvalEntry, deps: RunEvalDeps, options: RunOptions, place: EvalPlace): Promise<void> {
+  const { ticket, attachments, parent } = await deps.readTicket(entry.ticket, place.ticketDir);
+  writeFileSync(join(place.dir, "ticket.md"), `# ${ticket.key}: ${ticket.title}\n\n${ticket.description}\n`);
+  writeFileSync(join(place.ticketDir, BRIEF_FILE), evalBrief({ ticket, attachments, parent, place, host: deps.host, repo: nameOf(entry.repo), now: deps.now() }));
+  mkdirSync(join(place.folder, ".claude"), { recursive: true });
+  writeFileSync(join(place.folder, ".claude", "settings.local.json"), `${JSON.stringify(evalSettings({ model: options.model, place, host: deps.host }), null, 2)}\n`);
+  writeStandIns(place.standIns, { record: place.record, clones: place.clones, folder: place.folder, branch: ticket.branch,
+    reviewer: [...deps.reviewer, "--ticket-dir", place.ticketDir, "--record", place.record] });
+}
+
+/** Everything the worker changed from the base sha, committed or not, untracked files included. */
+function workerDiff(git: Git, tree: string, baseSha: string): string {
+  git(["add", "--all"], tree);
+  return git(["diff", "--cached", baseSha], tree);
+}
+
+/** Say why the command refuses, and return its exit code, 2. */
+function refuse(err: (text: string) => void, why: string): number {
+  err(`${why}\n`);
+  return 2;
+}
+
+/** The arguments: the options, and the words that are not options (a compare's two runs). Or a refusal. PURE. */
+export function parseArgs(argv: readonly string[]): { options: Map<string, string>; words: string[] } | string {
+  const options = new Map<string, string>();
+  const words: string[] = [];
+  for (let at = 0; at < argv.length; at++) {
+    const arg = argv[at];
+    const found = /^--([a-z]+)(?:=(.*))?$/.exec(arg);
+    if (found === null) {
+      words.push(arg);
+      continue;
+    }
+    if (FLAGS.has(found[1]) && found[2] === undefined) {
+      options.set(found[1], "");
+      continue;
+    }
+    const value = VALUED.has(found[1]) ? found[2] ?? argv[++at] : undefined;
+    if (value === undefined) return `unknown or incomplete argument: ${arg}`;
+    options.set(found[1], value);
+  }
+  return options.has("set") ? { options, words } : "--set is required";
+}
+
+/** The table, a row per ticket and a total, then each ticket's notes and folder, and, for a run the token cap stopped, how far it got. PURE. */
+export function report(results: readonly TicketResult[], { model, effort, set, key = null, stopped = null }: { model: string; effort: string; set: string; key?: KeySetting | null; stopped?: Stopped | null }): string {
+  const table = layOut([[...COLUMNS], ...results.map(cells), totals(results)]);
+  const notes = results.flatMap(({ entry, notes: said, dir }) => [`${entry.ticket}: ${dir}`, ...said.map((note) => `  ${note}`)]);
+  const keyWords = key === null ? "" : `, ${key.name} ${key.on ? "on" : "off"}`;
+  return [`worker eval of ${set} (${model}, effort ${effort}${keyWords})`, ...table, ...(stopped === null ? [] : ["", stoppedLine(stopped)]), "", ...notes].join("\n") + "\n";
+}
+
+/** One score as the table prints it; `?` is unknown. PURE. */
+function cells({ entry, scores }: TicketResult): string[] {
+  const { tests, verdict, similarity: close, outside, tokens, wallMs } = scores;
+  return [entry.ticket, tests === null ? "?" : tests ? "pass" : "fail", verdict ?? "?", close === null ? "?" : close.toFixed(2), String(outside.length), tokens === null ? "?" : String(tokens), `${Math.round(wallMs / 1000)}s`];
+}
+
+/** The totals row: passes and convinced verdicts of all, mean similarity of the known, files outside, tokens of the known (with how many are unknown) and wall time. PURE. */
+function totals(results: readonly TicketResult[]): string[] {
+  const all = results.map(({ scores }) => scores);
+  const known = all.map(({ similarity: close }) => close).filter((close) => close !== null);
+  const tokens = all.map(({ tokens: used }) => used).filter((used) => used !== null);
+  const unknownTokens = all.length - tokens.length;
+  return ["total", `${all.filter(({ tests }) => tests === true).length}/${all.length}`, `${all.filter(({ verdict }) => verdict === "convinced").length}/${all.length} convinced`,
+    known.length === 0 ? "?" : (known.reduce((a, b) => a + b, 0) / known.length).toFixed(2), String(all.reduce((n, { outside }) => n + outside.length, 0)),
+    `${tokens.reduce((a, b) => a + b, 0)}${unknownTokens > 0 ? ` (+${unknownTokens} unknown)` : ""}`, `${Math.round(all.reduce((n, { wallMs }) => n + wallMs, 0) / 1000)}s`];
 }
 
 /** `compare --set <name> <A> <B>`: the two stored runs side by side. Returns 0, or 2 when a run cannot be read. */
@@ -366,6 +357,15 @@ export function compareMain(argv: readonly string[], { resultsDir, out = (text: 
   } catch (error) {
     return refuse(err, `REFUSED: ${firstLine(error)}`);
   }
+}
+
+/** The set and the two runs a `compare` or a `bar` names, or why they are refused. PURE. */
+function twoRuns(argv: readonly string[], command: string): { name: string; refs: [string, string] } | string {
+  const parsed = parseArgs(argv);
+  if (typeof parsed === "string") return `REFUSED ${parsed}\n${USAGE}`;
+  const { options, words } = parsed;
+  if (words.length !== 2 || options.size !== 1) return `REFUSED: ${command} takes --set and two runs\n${USAGE}`;
+  return { name: options.get("set") as string, refs: [words[0], words[1]] };
 }
 
 /**

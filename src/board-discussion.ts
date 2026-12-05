@@ -55,6 +55,33 @@ export type Run = (args: string[]) => string;
 const [OWNER, NAME] = REPO.split("/");
 
 /**
+ * Create the date's edition, or UPDATE it in place when it exists -- a republish replaces the document the
+ * board has rather than adding a second post beside it, as `gh release upload --clobber` did for the PDF.
+ * @param {{ day: string, body: string, run?: Run }} opts
+ * @returns {{ url: string, action: "created" | "updated" }}
+ */
+export function publishEdition({ day, body, run = gh }: { day: string; body: string; run?: Run; }): { url: string; action: "created" | "updated"; } {
+  const { repositoryId, categoryId, edition } = lookUpEdition({ day, run });
+  if (edition) {
+    rows().updateDiscussion({ discussionId: edition.id, body, run });
+    return { url: edition.url, action: "updated" };
+  }
+  const created = rows().createDiscussion({ repositoryId, categoryId, title: editionTitle(day), body, run });
+  return { url: created.createDiscussion.discussion.url, action: "created" };
+}
+
+/**
+ * The repository, the category and the date's edition if it exists. Every failure THROWS.
+ * @param {{ day: string, run?: Run }} opts
+ */
+export function lookUpEdition({ day, run = gh }: { day: string; run?: Run; }) {
+  const repository = rows().discussionCategoriesOf({ owner: OWNER, name: NAME, run }).repository;
+  const categoryId = categoryIdFor(repository.discussionCategories.nodes);
+  const nodes = rows().discussionEditionsOf({ owner: OWNER, name: NAME, categoryId, run }).repository.discussions.nodes;
+  return { repositoryId: repository.id, categoryId, edition: editionFor(nodes, editionTitle(day)) };
+}
+
+/**
  * PURE. The category's id, or a refusal saying what to do -- never another category's id.
  * @param {{ id: string, slug: string }[]} nodes @param {string} [slug]
  * @returns {string}
@@ -84,33 +111,6 @@ export function editionFor(nodes: { id: string; title: string; url: string; }[],
 }
 
 /**
- * The repository, the category and the date's edition if it exists. Every failure THROWS.
- * @param {{ day: string, run?: Run }} opts
- */
-export function lookUpEdition({ day, run = gh }: { day: string; run?: Run; }) {
-  const repository = rows().discussionCategoriesOf({ owner: OWNER, name: NAME, run }).repository;
-  const categoryId = categoryIdFor(repository.discussionCategories.nodes);
-  const nodes = rows().discussionEditionsOf({ owner: OWNER, name: NAME, categoryId, run }).repository.discussions.nodes;
-  return { repositoryId: repository.id, categoryId, edition: editionFor(nodes, editionTitle(day)) };
-}
-
-/**
- * Create the date's edition, or UPDATE it in place when it exists -- a republish replaces the document the
- * board has rather than adding a second post beside it, as `gh release upload --clobber` did for the PDF.
- * @param {{ day: string, body: string, run?: Run }} opts
- * @returns {{ url: string, action: "created" | "updated" }}
- */
-export function publishEdition({ day, body, run = gh }: { day: string; body: string; run?: Run; }): { url: string; action: "created" | "updated"; } {
-  const { repositoryId, categoryId, edition } = lookUpEdition({ day, run });
-  if (edition) {
-    rows().updateDiscussion({ discussionId: edition.id, body, run });
-    return { url: edition.url, action: "updated" };
-  }
-  const created = rows().createDiscussion({ repositoryId, categoryId, title: editionTitle(day), body, run });
-  return { url: created.createDiscussion.discussion.url, action: "created" };
-}
-
-/**
  * Does the date's edition exist? A FAILED LOOKUP READS AS "YES", deliberately: the late path asks this to
  * stop a late edition CREATING a document beside one the board already has, so the safe answer when GitHub
  * cannot be asked is the one that refuses. The reason is printed, so the refusal is not a mystery.
@@ -131,11 +131,6 @@ export function todaysEditionExists({ day, run = gh, warn = (line) => console.er
  * an absent file, an absent key and a malformed file are all OFF. ON means a scheduled workflow in agent-org's own repository acts on the project's board beside the project's own job.
  */
 export const OUTSIDE_BOARD_FLAG = "outside.board";
-
-export function outsideBoardOn({ path = decisionSwitchesPath(ROOT), diagnostic = printDiagnostic, read = readFileSync }: { path?: string; diagnostic?: (line: string) => void; read?: typeof readFileSync; } = {}): boolean {
-  const switches: Readonly<Record<string, boolean | undefined>> = readSwitches(path, { diagnostic, state: processState, read });
-  return switches[OUTSIDE_BOARD_FLAG] === true;
-}
 
 /**
  * THE SECOND ACTOR DOES NOTHING, AND ONLY A SCHEDULED RUN IS ONE. With the flag on, two schedules write the same day's edition (the project's job and the outside home), and whichever runs
@@ -189,6 +184,11 @@ function main() {
     process.exit(EXIT_ABSENT);
   }
   process.stdout.write(`${found.edition.url}\n`);
+}
+
+export function outsideBoardOn({ path = decisionSwitchesPath(ROOT), diagnostic = printDiagnostic, read = readFileSync }: { path?: string; diagnostic?: (line: string) => void; read?: typeof readFileSync; } = {}): boolean {
+  const switches: Readonly<Record<string, boolean | undefined>> = readSwitches(path, { diagnostic, state: processState, read });
+  return switches[OUTSIDE_BOARD_FLAG] === true;
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ? realpathSync(process.argv[1]) : "").href) main();

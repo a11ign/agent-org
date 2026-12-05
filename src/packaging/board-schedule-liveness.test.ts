@@ -77,7 +77,7 @@ test("a custom graceHours is honoured, for a caller that wants a tighter or loos
     "with a 3-hour grace, the same age is still too new to judge");
 });
 
-// --- #1263: a GHOST scheduled run is registered, never runs, and must not read as "it has fired" ------
+// --- #1263: a GHOST scheduled run is registered, never runs, and must not read as "it has fired"
 //
 // #1253 measured the shape: a workflow run GitHub creates and never schedules, `queued` forever with zero
 // jobs and `updated_at` frozen at `created_at`. It carries its trigger's `event`, so a reader asking only

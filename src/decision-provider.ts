@@ -117,33 +117,6 @@ function warnOnce(what: string, diagnostic: (line: string) => void, state: NonNu
   diagnostic(`agent-org: decision-provider: ${what}, so every decision use is off and takes its deterministic rule`);
 }
 
-/**
- * The calibrated floors in `path`. Absent file: none, quietly. Unreadable, not JSON, not an object, or a value that is not a number from 0 to 1: none, and ONE line naming the file.
- * A value outside 0 to 1 is not a floor anyone can meet (above 1) or a floor that asks nothing (below 0), so the whole file is refused rather than the one value.
- */
-function readFloors(path: string, { diagnostic, state, read }: Env): Floors {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(String(read(path, "utf8")));
-  } catch (err) {
-    if ((err as { code?: string })?.code === "ENOENT") return new Map();
-    warnFloorsOnce(path, diagnostic, state);
-    return new Map();
-  }
-  const isMalformedProbabilities = !isRecord(parsed) || Object.values(parsed).some((v) => typeof v !== "number" || !(v >= 0 && v <= 1));
-  if (isMalformedProbabilities) {
-    warnFloorsOnce(path, diagnostic, state);
-    return new Map();
-  }
-  return new Map(Object.entries(parsed as Record<string, number>));
-}
-
-function warnFloorsOnce(path: string, diagnostic: (line: string) => void, state: Env["state"]): void {
-  if (state.floorsWarned) return;
-  state.floorsWarned = true;
-  diagnostic(`agent-org: decision-provider: ${path} could not be used as calibrated floors (an object of numbers from 0 to 1), so every question takes the host's floor`);
-}
-
 const wire = (question: Question): ProviderQuestion => question.type === "choice"
   ? { type: "choice", instructions: question.instructions, criteria: question.criteria }
   : { type: "score", instructions: question.instructions, criteria: question.levels };
@@ -155,68 +128,8 @@ const fallbacks = (questions: Readonly<Record<string, Question>>, reason: string
 const unasked = (use: DecisionUse, questions: Readonly<Record<string, Question>>, reason: string): Decision =>
   ({ use, via: "none", fellBack: true, reason, answers: fallbacks(questions, reason) });
 
-/**
- * The provider's reading of one answer, or `undefined` when it is not a value this question allows with a confidence from 0 to 1. A score comes back ZERO-BASED and FRACTIONAL (the
- * level's position, `0.04` for level 0, agent-org#564), so it is ROUNDED to the nearest level and moved onto the 1..5 scale the callers use; one that rounds outside the levels is malformed.
- */
-function readAnswer(question: Question, raw: unknown): { value: Value; confidence: number; probabilities?: Record<string, number> } | undefined {
-  const { choice, score, confidence, probabilities } = (isRecord(raw) ? raw : {}) as { choice?: unknown; score?: unknown; confidence?: unknown; probabilities?: unknown };
-  if (typeof confidence !== "number" || !(confidence >= 0 && confidence <= 1)) return undefined;
-  const distribution = readProbabilities(question, probabilities);
-  const kept = distribution === undefined ? {} : { probabilities: distribution };
-  if (question.type === "choice") return typeof choice === "string" && Object.hasOwn(question.criteria, choice) ? { value: choice, confidence, ...kept } : undefined;
-  if (typeof score !== "number" || !Number.isFinite(score)) return undefined;
-  const level = Math.round(score) + MIN_SCORE;
-  return level >= MIN_SCORE && level <= MAX_SCORE ? { value: level, confidence, ...kept } : undefined;
-}
-
 /** A rounded distribution may sum a little over 1 and no more: more is not a distribution, and an inflated probability is the one error that lowers a route wrongly. */
 const PROBABILITY_SLACK = 0.05;
-
-/** The key a probability is kept under: a choice's own name, or a score's zero-based position moved onto the 1..5 scale. `undefined` is a key the question does not have. */
-function probabilityKey(question: Question, key: string): string | undefined {
-  if (question.type === "choice") return Object.hasOwn(question.criteria, key) ? key : undefined;
-  const level = Number(key) + MIN_SCORE;
-  return /^\d+$/.test(key) && level >= MIN_SCORE && level <= MAX_SCORE ? String(level) : undefined;
-}
-
-/**
- * THE PROVIDER'S DISTRIBUTION (#4875), or `undefined` when it is not one this question could have: every key one of its options or levels, every value from 0 to 1, the total at
- * most 1 (plus {@link PROBABILITY_SLACK}). An EMPTY record is "none given" and not a distribution of zeros: other uses' replies and fixtures carry `{}`. A distribution that is
- * wrong anywhere is dropped whole, because a partial one would read as a smaller probability than the provider gave.
- */
-function readProbabilities(question: Question, raw: unknown): Record<string, number> | undefined {
-  const entries = isRecord(raw) ? Object.entries(raw) : [];
-  if (entries.length === 0) return undefined;
-  const kept: Record<string, number> = {};
-  for (const [key, p] of entries) {
-    const at = probabilityKey(question, key);
-    const isUnusable = at === undefined || typeof p !== "number" || !(p >= 0 && p <= 1);
-    if (isUnusable) return undefined;
-    kept[at] = p;
-  }
-  return Object.values(kept).reduce((sum, p) => sum + p, 0) > 1 + PROBABILITY_SLACK ? undefined : kept;
-}
-
-/** `calibrated` is the question's floor from the calibration file, when it has one; a question's own `minConfidence` still beats it, and the host's `floorDefault` is the last word. */
-function settle(question: Question, raw: unknown, calibrated: number | undefined, floorDefault: number): Answer {
-  const read = readAnswer(question, raw);
-  if (read === undefined) return { value: question.fallback, fellBack: true, reason: `the API's answer was not ${question.type === "choice" ? "a choice" : "a score from 1 to 5"} with a confidence` };
-  const floor = question.minConfidence ?? calibrated ?? floorDefault;
-  const kept = read.probabilities === undefined ? {} : { probabilities: read.probabilities };
-  if (read.confidence < floor) return { value: question.fallback, confidence: read.confidence, ...kept, fellBack: true, asked: read.value, reason: `${read.value} at ${read.confidence}, under the floor ${floor}` };
-  return { value: read.value, confidence: read.confidence, ...kept, fellBack: false };
-}
-
-function writeLine(path: string, line: object, diagnostic: (line: string) => void): void {
-  try {
-    mkdirSync(dirname(path), { recursive: true });
-    appendFileSync(path, `${JSON.stringify(line)}\n`);
-  } catch {
-    // The error names the path; a log that cannot be written must not take the decision with it, so the line says only that.
-    diagnostic("agent-org: decision-provider: the decision log could not be written");
-  }
-}
 
 const logged = (decision: Decision, state: Readonly<Record<string, unknown>>, deps: DecisionDeps, at: number) => ({
   use: decision.use,
@@ -230,6 +143,20 @@ const logged = (decision: Decision, state: Readonly<Record<string, unknown>>, de
   outcome: OUTCOME_ASKED,
   at,
 });
+
+/**
+ * ASK THE PROVIDER A SET OF ATOMIC QUESTIONS, OR TAKE THE DETERMINISTIC RULE. Never throws, never asks when the use is off, and always returns a value for every question:
+ * the provider's when it answered at or over the floor, the question's `fallback` otherwise.
+ */
+export async function decide(use: DecisionUse, state: Readonly<Record<string, unknown>>, questions: Readonly<Record<string, Question>>, deps: DecisionDeps): Promise<Decision> {
+  try {
+    return await decideAsked(use, state, questions, deps);
+  } catch {
+    // The error is not carried into the line: it may name a path, and a read that failed has already cost the provider its say.
+    (deps.diagnostic ?? printDiagnostic)(`agent-org: decision-provider: the ${use} decision failed, so it takes its deterministic rule`);
+    return unasked(use, questions, "the decision read failed");
+  }
+}
 
 async function decideAsked(use: DecisionUse, state: Readonly<Record<string, unknown>>, questions: Readonly<Record<string, Question>>, deps: DecisionDeps): Promise<Decision> {
   const { host, diagnostic = printDiagnostic, state: processLocal = processState, read = readFileSync, now = Date.now } = deps;
@@ -259,17 +186,90 @@ function answered(use: DecisionUse, questions: Readonly<Record<string, Question>
   return { use, via: "jev", fellBack, answers };
 }
 
+/** `calibrated` is the question's floor from the calibration file, when it has one; a question's own `minConfidence` still beats it, and the host's `floorDefault` is the last word. */
+function settle(question: Question, raw: unknown, calibrated: number | undefined, floorDefault: number): Answer {
+  const read = readAnswer(question, raw);
+  if (read === undefined) return { value: question.fallback, fellBack: true, reason: `the API's answer was not ${question.type === "choice" ? "a choice" : "a score from 1 to 5"} with a confidence` };
+  const floor = question.minConfidence ?? calibrated ?? floorDefault;
+  const kept = read.probabilities === undefined ? {} : { probabilities: read.probabilities };
+  if (read.confidence < floor) return { value: question.fallback, confidence: read.confidence, ...kept, fellBack: true, asked: read.value, reason: `${read.value} at ${read.confidence}, under the floor ${floor}` };
+  return { value: read.value, confidence: read.confidence, ...kept, fellBack: false };
+}
+
 /**
- * ASK THE PROVIDER A SET OF ATOMIC QUESTIONS, OR TAKE THE DETERMINISTIC RULE. Never throws, never asks when the use is off, and always returns a value for every question:
- * the provider's when it answered at or over the floor, the question's `fallback` otherwise.
+ * The provider's reading of one answer, or `undefined` when it is not a value this question allows with a confidence from 0 to 1. A score comes back ZERO-BASED and FRACTIONAL (the
+ * level's position, `0.04` for level 0, agent-org#564), so it is ROUNDED to the nearest level and moved onto the 1..5 scale the callers use; one that rounds outside the levels is malformed.
  */
-export async function decide(use: DecisionUse, state: Readonly<Record<string, unknown>>, questions: Readonly<Record<string, Question>>, deps: DecisionDeps): Promise<Decision> {
+function readAnswer(question: Question, raw: unknown): { value: Value; confidence: number; probabilities?: Record<string, number> } | undefined {
+  const { choice, score, confidence, probabilities } = (isRecord(raw) ? raw : {}) as { choice?: unknown; score?: unknown; confidence?: unknown; probabilities?: unknown };
+  if (typeof confidence !== "number" || !(confidence >= 0 && confidence <= 1)) return undefined;
+  const distribution = readProbabilities(question, probabilities);
+  const kept = distribution === undefined ? {} : { probabilities: distribution };
+  if (question.type === "choice") return typeof choice === "string" && Object.hasOwn(question.criteria, choice) ? { value: choice, confidence, ...kept } : undefined;
+  if (typeof score !== "number" || !Number.isFinite(score)) return undefined;
+  const level = Math.round(score) + MIN_SCORE;
+  return level >= MIN_SCORE && level <= MAX_SCORE ? { value: level, confidence, ...kept } : undefined;
+}
+
+/**
+ * THE PROVIDER'S DISTRIBUTION (#4875), or `undefined` when it is not one this question could have: every key one of its options or levels, every value from 0 to 1, the total at
+ * most 1 (plus {@link PROBABILITY_SLACK}). An EMPTY record is "none given" and not a distribution of zeros: other uses' replies and fixtures carry `{}`. A distribution that is
+ * wrong anywhere is dropped whole, because a partial one would read as a smaller probability than the provider gave.
+ */
+function readProbabilities(question: Question, raw: unknown): Record<string, number> | undefined {
+  const entries = isRecord(raw) ? Object.entries(raw) : [];
+  if (entries.length === 0) return undefined;
+  const kept: Record<string, number> = {};
+  for (const [key, p] of entries) {
+    const at = probabilityKey(question, key);
+    const isUnusable = at === undefined || typeof p !== "number" || !(p >= 0 && p <= 1);
+    if (isUnusable) return undefined;
+    kept[at] = p;
+  }
+  return Object.values(kept).reduce((sum, p) => sum + p, 0) > 1 + PROBABILITY_SLACK ? undefined : kept;
+}
+
+/** The key a probability is kept under: a choice's own name, or a score's zero-based position moved onto the 1..5 scale. `undefined` is a key the question does not have. */
+function probabilityKey(question: Question, key: string): string | undefined {
+  if (question.type === "choice") return Object.hasOwn(question.criteria, key) ? key : undefined;
+  const level = Number(key) + MIN_SCORE;
+  return /^\d+$/.test(key) && level >= MIN_SCORE && level <= MAX_SCORE ? String(level) : undefined;
+}
+
+/**
+ * The calibrated floors in `path`. Absent file: none, quietly. Unreadable, not JSON, not an object, or a value that is not a number from 0 to 1: none, and ONE line naming the file.
+ * A value outside 0 to 1 is not a floor anyone can meet (above 1) or a floor that asks nothing (below 0), so the whole file is refused rather than the one value.
+ */
+function readFloors(path: string, { diagnostic, state, read }: Env): Floors {
+  let parsed: unknown;
   try {
-    return await decideAsked(use, state, questions, deps);
+    parsed = JSON.parse(String(read(path, "utf8")));
+  } catch (err) {
+    if ((err as { code?: string })?.code === "ENOENT") return new Map();
+    warnFloorsOnce(path, diagnostic, state);
+    return new Map();
+  }
+  const isMalformedProbabilities = !isRecord(parsed) || Object.values(parsed).some((v) => typeof v !== "number" || !(v >= 0 && v <= 1));
+  if (isMalformedProbabilities) {
+    warnFloorsOnce(path, diagnostic, state);
+    return new Map();
+  }
+  return new Map(Object.entries(parsed as Record<string, number>));
+}
+
+function warnFloorsOnce(path: string, diagnostic: (line: string) => void, state: Env["state"]): void {
+  if (state.floorsWarned) return;
+  state.floorsWarned = true;
+  diagnostic(`agent-org: decision-provider: ${path} could not be used as calibrated floors (an object of numbers from 0 to 1), so every question takes the host's floor`);
+}
+
+function writeLine(path: string, line: object, diagnostic: (line: string) => void): void {
+  try {
+    mkdirSync(dirname(path), { recursive: true });
+    appendFileSync(path, `${JSON.stringify(line)}\n`);
   } catch {
-    // The error is not carried into the line: it may name a path, and a read that failed has already cost the provider its say.
-    (deps.diagnostic ?? printDiagnostic)(`agent-org: decision-provider: the ${use} decision failed, so it takes its deterministic rule`);
-    return unasked(use, questions, "the decision read failed");
+    // The error names the path; a log that cannot be written must not take the decision with it, so the line says only that.
+    diagnostic("agent-org: decision-provider: the decision log could not be written");
   }
 }
 

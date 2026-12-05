@@ -59,18 +59,6 @@ class ResolvingDiffs extends Map<string, string | Error> {
 
 const seedOf = (diffs: Record<string, string>, commits: string[] = [], over: Partial<Seed> = {}): Seed => ({ diffs, commits, failing: {}, calls: [], unreadable: false, refuseAll: false, ...over });
 
-/** Puts the fake code host in place of GitHub with `seed` in its world, for pull request `number`. */
-function install(seed: Seed, number: number) {
-  const host = createFakeCodeHost();
-  const { gate, pulls, failures } = host.rowsWorld;
-  gate.diffs = new ResolvingDiffs(seed.diffs);
-  // an unreadable check-runs read is refused for each commit it can be asked for, so the read IS attempted (and logged by the code host) and then fails
-  for (const commit of [AUTHORED, ...MERGES, REBASED]) gate.failingChecks.set(commit, seed.unreadable ? new Error("HTTP 403") : (seed.failing[commit] ?? []));
-  pulls.set(number, { number, body: "", headRefName: "b", labels: [], isDraft: false, armed: false, merged: false, mergedAt: null, createdAt: "t", comments: [], commits: seed.commits });
-  if (seed.refuseAll) for (const operation of ["compareDiffOf", "commitShasOf", "failingCheckNamesAt"]) failures.set(operation, new Error("HTTP 403"));
-  substituteCodeHost(host);
-  return host.rowsWorld;
-}
 const fakeGh = seedOf;
 const refusingGh = seedOf({}, [], { refuseAll: true });
 
@@ -91,13 +79,25 @@ const ordersOf = (p: Pr, seed: Seed, extra: Record<string, unknown> = {}) => {
   seed.calls.push(...world.calls.filter((call) => call.startsWith("failingCheckNamesAt ")).map((call) => `/commits/${call.slice("failingCheckNamesAt ".length)}/check-runs`));
   return orders;
 };
+/** Puts the fake code host in place of GitHub with `seed` in its world, for pull request `number`. */
+function install(seed: Seed, number: number) {
+  const host = createFakeCodeHost();
+  const { gate, pulls, failures } = host.rowsWorld;
+  gate.diffs = new ResolvingDiffs(seed.diffs);
+  // an unreadable check-runs read is refused for each commit it can be asked for, so the read IS attempted (and logged by the code host) and then fails
+  for (const commit of [AUTHORED, ...MERGES, REBASED]) gate.failingChecks.set(commit, seed.unreadable ? new Error("HTTP 403") : (seed.failing[commit] ?? []));
+  pulls.set(number, { number, body: "", headRefName: "b", labels: [], isDraft: false, armed: false, merged: false, mergedAt: null, createdAt: "t", comments: [], commits: seed.commits });
+  if (seed.refuseAll) for (const operation of ["compareDiffOf", "commitShasOf", "failingCheckNamesAt"]) failures.set(operation, new Error("HTTP 403"));
+  substituteCodeHost(host);
+  return host.rowsWorld;
+}
 const awaiting = (orders: Order[]) => orders.filter((o) => o.cause === "draft-awaiting-verdict");
 
 test("#3045 the patch read is declared in GH_READS, which is also what the `no-token` header above names", () => {
   assert.match(GH_READS.conditionalOnUnreviewedGreenPr, /compare\/\{base\}\.\.\.\{head\}/);
 });
 
-// --- the patch id itself: what makes two heads "the same work" -------------------------------------------
+// --- the patch id itself: what makes two heads "the same work"
 
 test("#3045 the patch id ignores where the change sits and reads what it changes", () => {
   const base = patchIdOfDiff(PATCH_A());
@@ -111,7 +111,7 @@ test("#3045 the patch id ignores where the change sits and reads what it changes
   assert.equal(typeof patchIdOfDiff(""), "string", "an empty diff is a real patch (head equal to base)");
 });
 
-// --- done-when 1: two heads of one PR are the same work when their PATCH is equal --------------------------
+// --- done-when 1: two heads of one PR are the same work when their PATCH is equal
 
 test("#3045 (1) a verdict at an older head STANDS when the patch is equal, and does not when it is not", () => {
   const answered = pr(3033, MERGES[0], { comments: [verdictAt(3033, AUTHORED, "convinced")] });
@@ -132,7 +132,7 @@ test("#3045 (1) `MERGE_FROM_MAIN` and `isMergeFromMain` are DELETED, not kept as
   for (const file of files) assert.ok(!ban.test(readFileSync(file, "utf8").replace(/^\s*(\/\/|\*|\/\*\*).*$/gm, "")), `${file} still names the headline test`);
 });
 
-// --- done-when 2: the ledger key is the patch id, and a re-run of CI at the same patch orders nothing --------
+// --- done-when 2: the ledger key is the patch id, and a re-run of CI at the same patch orders nothing
 
 type Delivery = { delivered: number, resets: number, keys: string[] };
 
@@ -212,7 +212,7 @@ test("#3045 (2) a head whose checks are RUNNING is kept in the question only whe
     ["draft-convinced-not-ready"], "THE CONTROL: the same pull request with checks settled does reach the ready-flip");
 });
 
-// --- done-when 3: positive controls, both ways ------------------------------------------------------------
+// --- done-when 3: positive controls, both ways
 
 test("#3045 (3a) a merge from main whose conflict resolution CHANGES the patch orders a review", () => {
   // The head's headline is `Merge branch 'main' into ...` -- exactly what the retired regex exempted. Only the patch says otherwise.
@@ -239,7 +239,7 @@ test("#3045 (3c) a rebased head with the identical patch orders none", () => {
   assert.equal(awaiting(ordersOf(rebased, fakeGh({ [AUTHORED]: PATCH_A(), [REBASED]: PATCH_B }, [REBASED]))).length, 1);
 });
 
-// --- done-when 4: a refusal at an unchanged patch says it stands, and that a re-ask is not owed ---------------
+// --- done-when 4: a refusal at an unchanged patch says it stands, and that a re-ask is not owed
 
 const refused = (head: string) => ({ ...pr(2049, head), reviewDecision: "CHANGES_REQUESTED",
   statusCheckRollup: [{ name: "gate", status: "COMPLETED", conclusion: "SUCCESS" }],
@@ -267,7 +267,7 @@ test("#3045 (4) CONTROL: a refusal at an older head with a CHANGED patch still c
   assert.match(blockedPrompt(refused(MERGES[0]), refusingGh), /for a fresh look/);
 });
 
-// --- a11ign#3199: A REFUSAL POSTED FOR A FAILING CHECK DOES NOT STAND AT AN EQUAL PATCH ONCE THE CHECK IS GREEN ----------------------------
+// --- a11ign#3199: A REFUSAL POSTED FOR A FAILING CHECK DOES NOT STAND AT AN EQUAL PATCH ONCE THE CHECK IS GREEN
 //
 // #3154 (Dependabot): refused at AUTHORED while `ts / run` failed on a defect in `main`, `main` was fixed, the rebase made MERGES[0] with the SAME
 // patch. The gate read "the PATCH is unchanged ... the rework is yours" and asked nobody to look again; the door refused the follow-up. Both now ask

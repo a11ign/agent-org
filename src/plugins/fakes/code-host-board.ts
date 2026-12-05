@@ -41,28 +41,12 @@ export const emptyBoard = (): FakeBoard => ({ milestones: new Map(), discussions
 
 const isHome = (world: FakeRowsWorld, repo: string): boolean => ["", "{owner}/{repo}", world.repo].includes(repo);
 
-function rowsOf(world: FakeRowsWorld, repo: string): FakeRow[] {
-  if (isHome(world, repo)) return [...world.rows.values()];
-  return [...world.foreignRows].filter(([key]) => key.startsWith(`${repo}#`)).map(([, row]) => row);
-}
-
 const seeded = <T>(held: T | undefined, what: string): T => {
   if (held === undefined) throw new Error(`the fake holds no ${what}`);
   return held;
 };
 
 const updatedOf = (row: FakeRow): string => row.updatedAt ?? row.closedAt ?? row.createdAt;
-
-/** A row as `gh issue list --json` states it, for the fields a caller names. */
-function listed(world: FakeRowsWorld, row: FakeRow, fields: string): Record<string, unknown> {
-  const all: Record<string, unknown> = {
-    number: row.number, title: row.title, body: row.body, state: row.state, createdAt: row.createdAt, closedAt: row.closedAt, labels: row.labels.map((name) => ({ name })),
-    comments: row.comments.map((c) => ({ id: c.id, body: c.body, createdAt: c.createdAt, author: { login: c.author ?? "" }, url: `https://github.com/${world.repo}/issues/${row.number}#issuecomment-${c.id}` })),
-    blockedBy: { totalCount: row.blockedBy.length, nodes: row.blockedBy.map((number) => ({ number, state: world.rows.get(number)?.state ?? "OPEN" })) }, stateReason: world.misc.stateReasons.get(row.number) ?? null, url: `https://github.com/${world.repo}/issues/${row.number}`,
-    subIssuesSummary: { total: 0, completed: 0, percentCompleted: 0 },
-  };
-  return Object.fromEntries(fields.split(",").filter((field) => field in all).map((field) => [field, all[field]]));
-}
 
 /** A row as the board's issues page states it (GraphQL: labels and milestone as nodes). */
 const issueNode = (world: FakeRowsWorld, repo: string, row: FakeRow): Record<string, unknown> => ({
@@ -73,15 +57,6 @@ const issueNode = (world: FakeRowsWorld, repo: string, row: FakeRow): Record<str
 const PAGE = 100;
 /** How many project items of a row the code host asks for. */
 const ROADMAP_ITEMS_ASKED = 20;
-
-/** The Roadmap node of a row and, nested, its parents'. */
-function roadmapNode(world: FakeRowsWorld, number: number): Record<string, unknown> {
-  const held = world.reports.board.roadmaps.get(number) ?? { items: [], parent: null };
-  const asked = held.items.slice(0, ROADMAP_ITEMS_ASKED);
-  return { number, repository: { nameWithOwner: ("repo" in held ? held.repo : undefined) ?? world.repo },
-    projectItems: { totalCount: held.items.length, nodes: asked.map((item) => ({ project: { number: item.project, owner: { login: item.owner } }, value: item.value === null ? null : { name: item.value } })) },
-    parent: held.parent === null ? null : roadmapNode(world, held.parent) };
-}
 
 type Operations = Pick<CodeHostRows, "issuePageOf" | "allMilestonesOf" | "discussionCategoriesOf" | "discussionEditionsOf" | "createDiscussion" | "updateDiscussion" | "draftReleaseOf" | "createDraftRelease" | "uploadReleaseAsset"
   | "rowsListedIn" | "pullsListedIn" | "windowRowsTextOf" | "editionCommentCountOf" | "commentBodiesOfIssue" | "workflowRunListOf" | "workflowCreatedAtOf" | "roadmapFactsOf"
@@ -101,48 +76,12 @@ const commentsOfRow = (world: FakeRowsWorld, repo: string, number: string | numb
   return row.comments;
 };
 
-/** The milestones, the editions as Discussions, the draft releases and the schedule's runs. */
-function publishingOperations(world: FakeRowsWorld): Pick<Operations, "allMilestonesOf" | "discussionCategoriesOf" | "discussionEditionsOf" | "createDiscussion" | "updateDiscussion" | "draftReleaseOf" | "createDraftRelease" | "uploadReleaseAsset" | "workflowRunListOf" | "workflowCreatedAtOf"> {
-  const board = world.reports.board;
-  const reach = reachOf(world);
-  const discussionsOf = (owner: string, name: string) => seeded(board.discussions.get(`${owner}/${name}`), `Discussions of ${owner}/${name}`);
-  return {
-    allMilestonesOf: ({ repo }) => reach(repo) ?? structuredClone(seeded(board.milestones.get(repo), `milestones of ${repo}`)),
-    discussionCategoriesOf: ({ owner, name }) => {
-      const held = discussionsOf(owner, name);
-      return { repository: { id: held.repositoryId, discussionCategories: { nodes: held.categories.map((c) => ({ ...c })) } } };
-    },
-    discussionEditionsOf: ({ owner, name }) => ({ repository: { discussions: { nodes: discussionsOf(owner, name).editions.map(({ id, title, url }) => ({ id, title, url })) } } }),
-    createDiscussion: ({ repositoryId, categoryId, title, body }) => {
-      const held = [...board.discussions.values()].find((entry) => entry.repositoryId === repositoryId);
-      if (held === undefined) throw new Error(`the fake holds no repository ${repositoryId}`);
-      const id = `D_fake_${held.editions.length + 1}`;
-      const url = `https://github.com/fake/discussions/${held.editions.length + 1}`;
-      held.editions.unshift({ id, title, url, body, categoryId });
-      return { createDiscussion: { discussion: { url } } };
-    },
-    updateDiscussion: ({ discussionId, body }) => {
-      const edition = [...board.discussions.values()].flatMap((entry) => entry.editions).find((held) => held.id === discussionId);
-      if (edition === undefined) throw new Error(`the fake holds no Discussion ${discussionId}`);
-      edition.body = body;
-      return { updateDiscussion: { discussion: { url: edition.url } } };
-    },
-    draftReleaseOf: ({ repo, tag }) => {
-      const held = board.releases.get(`${repo}@${tag}`);
-      return held === undefined ? null : { isDraft: held.isDraft };
-    },
-    createDraftRelease: ({ repo, tag, file }) => {
-      board.releases.set(`${repo}@${tag}`, { isDraft: true, assets: [file] });
-    },
-    uploadReleaseAsset: ({ repo, tag, file }) => {
-      const held = seeded(board.releases.get(`${repo}@${tag}`), `release ${repo}@${tag}`);
-      held.assets = [...held.assets.filter((asset) => asset !== file), file];
-    },
-    workflowRunListOf: ({ repo, workflow, fields, limit }) => seeded(board.workflowRuns.get(`${repo}@${workflow}`), `runs of ${repo}@${workflow}`).slice(0, limit)
-      .map((run) => Object.fromEntries(fields.split(",").filter((field) => field in run).map((field) => [field, run[field]]))),
-    workflowCreatedAtOf: ({ repo, workflow }) => seeded(board.workflowCreated.get(`${repo}@${workflow}`), `workflow ${repo}@${workflow}`),
-  };
+function rowsOf(world: FakeRowsWorld, repo: string): FakeRow[] {
+  if (isHome(world, repo)) return [...world.rows.values()];
+  return [...world.foreignRows].filter(([key]) => key.startsWith(`${repo}#`)).map(([, row]) => row);
 }
+
+export const boardOperations = (world: FakeRowsWorld): Operations => ({ ...publishingOperations(world), ...readingOperations(world) });
 
 /** The rows and pull requests listed, the issues paged, the window of rows touched, the editions posted, and the truth audit's reads. */
 function readingOperations(world: FakeRowsWorld): Pick<Operations, "issuePageOf" | "rowsListedIn" | "pullsListedIn" | "windowRowsTextOf" | "editionCommentCountOf" | "commentBodiesOfIssue" | "roadmapFactsOf" | "commentAuthorOf"
@@ -195,4 +134,65 @@ function readingOperations(world: FakeRowsWorld): Pick<Operations, "issuePageOf"
   };
 }
 
-export const boardOperations = (world: FakeRowsWorld): Operations => ({ ...publishingOperations(world), ...readingOperations(world) });
+/** A row as `gh issue list --json` states it, for the fields a caller names. */
+function listed(world: FakeRowsWorld, row: FakeRow, fields: string): Record<string, unknown> {
+  const all: Record<string, unknown> = {
+    number: row.number, title: row.title, body: row.body, state: row.state, createdAt: row.createdAt, closedAt: row.closedAt, labels: row.labels.map((name) => ({ name })),
+    comments: row.comments.map((c) => ({ id: c.id, body: c.body, createdAt: c.createdAt, author: { login: c.author ?? "" }, url: `https://github.com/${world.repo}/issues/${row.number}#issuecomment-${c.id}` })),
+    blockedBy: { totalCount: row.blockedBy.length, nodes: row.blockedBy.map((number) => ({ number, state: world.rows.get(number)?.state ?? "OPEN" })) }, stateReason: world.misc.stateReasons.get(row.number) ?? null, url: `https://github.com/${world.repo}/issues/${row.number}`,
+    subIssuesSummary: { total: 0, completed: 0, percentCompleted: 0 },
+  };
+  return Object.fromEntries(fields.split(",").filter((field) => field in all).map((field) => [field, all[field]]));
+}
+
+/** The Roadmap node of a row and, nested, its parents'. */
+function roadmapNode(world: FakeRowsWorld, number: number): Record<string, unknown> {
+  const held = world.reports.board.roadmaps.get(number) ?? { items: [], parent: null };
+  const asked = held.items.slice(0, ROADMAP_ITEMS_ASKED);
+  return { number, repository: { nameWithOwner: ("repo" in held ? held.repo : undefined) ?? world.repo },
+    projectItems: { totalCount: held.items.length, nodes: asked.map((item) => ({ project: { number: item.project, owner: { login: item.owner } }, value: item.value === null ? null : { name: item.value } })) },
+    parent: held.parent === null ? null : roadmapNode(world, held.parent) };
+}
+
+/** The milestones, the editions as Discussions, the draft releases and the schedule's runs. */
+function publishingOperations(world: FakeRowsWorld): Pick<Operations, "allMilestonesOf" | "discussionCategoriesOf" | "discussionEditionsOf" | "createDiscussion" | "updateDiscussion" | "draftReleaseOf" | "createDraftRelease" | "uploadReleaseAsset" | "workflowRunListOf" | "workflowCreatedAtOf"> {
+  const board = world.reports.board;
+  const reach = reachOf(world);
+  const discussionsOf = (owner: string, name: string) => seeded(board.discussions.get(`${owner}/${name}`), `Discussions of ${owner}/${name}`);
+  return {
+    allMilestonesOf: ({ repo }) => reach(repo) ?? structuredClone(seeded(board.milestones.get(repo), `milestones of ${repo}`)),
+    discussionCategoriesOf: ({ owner, name }) => {
+      const held = discussionsOf(owner, name);
+      return { repository: { id: held.repositoryId, discussionCategories: { nodes: held.categories.map((c) => ({ ...c })) } } };
+    },
+    discussionEditionsOf: ({ owner, name }) => ({ repository: { discussions: { nodes: discussionsOf(owner, name).editions.map(({ id, title, url }) => ({ id, title, url })) } } }),
+    createDiscussion: ({ repositoryId, categoryId, title, body }) => {
+      const held = [...board.discussions.values()].find((entry) => entry.repositoryId === repositoryId);
+      if (held === undefined) throw new Error(`the fake holds no repository ${repositoryId}`);
+      const id = `D_fake_${held.editions.length + 1}`;
+      const url = `https://github.com/fake/discussions/${held.editions.length + 1}`;
+      held.editions.unshift({ id, title, url, body, categoryId });
+      return { createDiscussion: { discussion: { url } } };
+    },
+    updateDiscussion: ({ discussionId, body }) => {
+      const edition = [...board.discussions.values()].flatMap((entry) => entry.editions).find((held) => held.id === discussionId);
+      if (edition === undefined) throw new Error(`the fake holds no Discussion ${discussionId}`);
+      edition.body = body;
+      return { updateDiscussion: { discussion: { url: edition.url } } };
+    },
+    draftReleaseOf: ({ repo, tag }) => {
+      const held = board.releases.get(`${repo}@${tag}`);
+      return held === undefined ? null : { isDraft: held.isDraft };
+    },
+    createDraftRelease: ({ repo, tag, file }) => {
+      board.releases.set(`${repo}@${tag}`, { isDraft: true, assets: [file] });
+    },
+    uploadReleaseAsset: ({ repo, tag, file }) => {
+      const held = seeded(board.releases.get(`${repo}@${tag}`), `release ${repo}@${tag}`);
+      held.assets = [...held.assets.filter((asset) => asset !== file), file];
+    },
+    workflowRunListOf: ({ repo, workflow, fields, limit }) => seeded(board.workflowRuns.get(`${repo}@${workflow}`), `runs of ${repo}@${workflow}`).slice(0, limit)
+      .map((run) => Object.fromEntries(fields.split(",").filter((field) => field in run).map((field) => [field, run[field]]))),
+    workflowCreatedAtOf: ({ repo, workflow }) => seeded(board.workflowCreated.get(`${repo}@${workflow}`), `workflow ${repo}@${workflow}`),
+  };
+}

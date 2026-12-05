@@ -50,7 +50,7 @@ function shapeOf(value: unknown): unknown {
   return value === null ? "null" : typeof value;
 }
 
-// --- the items page ---------------------------------------------------------------------------------------------------------------
+// --- the items page
 
 test("the items page is ONE GraphQL query with the owner as a string, the project number as an integer (`-F`), and no cursor on the first page", () => {
   const { seen, run } = recording(PAGE_SAMPLE);
@@ -100,7 +100,7 @@ test("a refused page throws what the process threw, with GraphQL's own error bod
   assert.throws(() => boardItemsPageOf({ owner: "a11ign", number: 1, cursor: null, run: () => { throw refusal; } }), (error: unknown) => error === refusal && (error as { stdout: string }).stdout === body);
 });
 
-// --- one issue's item and the project ----------------------------------------------------------------------------------------------
+// --- one issue's item and the project
 
 test("#1275: the request for one touched issue is the query and its four variables, the repository's NAME split off its owner, the numbers as integers (`-F`) -- and it never names gh", () => {
   const { seen, run } = recording(CAPTURED_ON_BOARD);
@@ -124,7 +124,7 @@ test("#1275: a Project the token cannot read is a thrown refusal whose failed pr
     (error: unknown) => error === refusal && JSON.parse((error as { stdout: string }).stdout).errors[0].message === "Could not resolve to a ProjectV2 with the number 999.");
 });
 
-// --- the ready list the floor is checked against ------------------------------------------------------------------------------------
+// --- the ready list the floor is checked against
 
 test("fetchReadyIssueNumbers' read (#5076): the OPEN rows labelled ready are a CONNECTION with the label as a variable, never a `--label` search, and the one field read is the number", () => {
   const { seen, run } = recording(JSON.stringify({ data: { repository: { issues: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [{ number: 717 }, { number: 725 }] } } } }));
@@ -141,7 +141,7 @@ test("a response that is not a connection is refused by the read, naming the lab
   assert.throws(() => readRowsByLabel({ label: "ready", state: "OPEN", select: "number", run: () => JSON.stringify({ not: "a list" }) }, {} as never), /rows labelled ready did not come back as a connection/);
 });
 
-// --- the fake renders what GitHub answers -------------------------------------------------------------------------------------------
+// --- the fake renders what GitHub answers
 
 test("the fake code host renders the shape the queries returned live -- the touched read on and off the board, and a page of items -- so a core test seeded from rows reads a response that can occur", () => {
   const host = createFakeCodeHost();

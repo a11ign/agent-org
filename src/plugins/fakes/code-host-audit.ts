@@ -31,12 +31,11 @@ const isHome = (world: FakeRowsWorld, repo: string): boolean => ["", "{owner}/{r
 
 const foreignRowsOf = (world: FakeRowsWorld, repo: string): FakeRow[] => [...world.foreignRows].filter(([key]) => key.startsWith(`${repo}#`)).map(([, row]) => row);
 
-/** Records the call (the operation and what it is about), then refuses it with the error the world holds for the operation, for all repositories or for `repo` alone. */
-function asked(world: FakeRowsWorld, operation: string, repo: string, number?: number): void {
-  world.calls.push(`${operation} ${repo}${number === undefined ? "" : `#${number}`}`);
-  const refused = world.failures.get(`${operation} ${repo}`) ?? world.failures.get(operation);
-  if (refused !== undefined) throw refused;
-}
+const rowNamed = (world: FakeRowsWorld, repo: string, number: number): FakeRow => {
+  const row = rowsOf(world, repo).find((candidate) => candidate.number === number);
+  if (row === undefined) throw new Error(`the fake holds no row ${repo}#${number}`);
+  return row;
+};
 
 /** The rows of `repo`: the world's own, or those a test seeded for another repository (`holdRepository`). A repository the world holds nothing for is a refused read. */
 function rowsOf(world: FakeRowsWorld, repo: string): FakeRow[] {
@@ -46,36 +45,17 @@ function rowsOf(world: FakeRowsWorld, repo: string): FakeRow[] {
   return foreign;
 }
 
-function pullsOf(world: FakeRowsWorld, repo: string): FakeRowPull[] {
-  if (isHome(world, repo)) return [...world.pulls.values()];
-  const held = world.reports.health.foreignPulls.get(repo);
-  if (held === undefined) throw new Error(`the fake holds no pull requests of ${repo}`);
-  return held;
-}
-
-const rowNamed = (world: FakeRowsWorld, repo: string, number: number): FakeRow => {
-  const row = rowsOf(world, repo).find((candidate) => candidate.number === number);
-  if (row === undefined) throw new Error(`the fake holds no row ${repo}#${number}`);
-  return row;
-};
-
 const stateOfPull = (pull: FakeRowPull): "OPEN" | "MERGED" | "CLOSED" => (pull.merged ? "MERGED" : pull.closedAt != null ? "CLOSED" : "OPEN");
 
 /** The pull requests that resolve as closing `number` of `repo`. */
 const closingPullsOf = (world: FakeRowsWorld, repo: string, number: number): FakeRowPull[] =>
   pullsOf(world, repo).filter((pull) => (pull.closes ?? []).some((closed) => closed.number === number && (closed.repo ?? repo) === repo));
 
-/** The fields asked for of a row, projected from what the fake holds. */
-function listedIssue(world: FakeRowsWorld, row: FakeRow, fields: readonly ListedIssueField[]): ListedIssue {
-  const blockers = row.blockedBy.map((number) => ({ number, state: world.rows.get(number)?.state ?? "OPEN" }));
-  const all: ListedIssue = { number: row.number, title: row.title, body: row.body, labels: [...row.labels], state: row.state, closedAt: row.closedAt, stateReason: world.misc.stateReasons.get(row.number) ?? null,
-    ...(row.blockedByUnread === true ? {} : { blockedBy: { totalCount: blockers.length, nodes: blockers } }) };
-  return Object.fromEntries(fields.filter((field) => field in all).map((field) => [field, all[field]]));
-}
-
-function listedPull(pull: FakeRowPull, fields: readonly ListedPullField[]): ListedPull {
-  const all: ListedPull = { number: pull.number, body: pull.body, headRefName: pull.headRefName, mergedAt: pull.mergedAt };
-  return Object.fromEntries(fields.map((field) => [field, all[field]]));
+function pullsOf(world: FakeRowsWorld, repo: string): FakeRowPull[] {
+  if (isHome(world, repo)) return [...world.pulls.values()];
+  const held = world.reports.health.foreignPulls.get(repo);
+  if (held === undefined) throw new Error(`the fake holds no pull requests of ${repo}`);
+  return held;
 }
 
 /** A row's `state` as GitHub's listing words it for `--state`: every row for `all`. */
@@ -84,55 +64,30 @@ const inState = (row: FakeRow, state: "open" | "closed" | "all"): boolean => sta
 /** Pull requests by `--state` as `gh pr list` has it: a closed pull request is one that closed without merging. */
 const pullInState = (pull: FakeRowPull, state: "open" | "closed"): boolean => (state === "open" ? stateOfPull(pull) === "OPEN" : stateOfPull(pull) === "CLOSED");
 
-/** What `references` reads for each number from the pull requests of `repo` that close it, or the first number the world holds no row for. */
-function closingReferences(world: FakeRowsWorld, repo: string, numbers: number[]): { references: Map<number, ClosingReference[]> } | { unreadable: string } {
-  const references = new Map<number, ClosingReference[]>();
-  for (const number of numbers) {
-    if (!rowsOf(world, repo).some((row) => row.number === number)) return { unreadable: `issue #${number} is missing from the closing-references response -- refusing to guess. Got: null` };
-    references.set(number, closingPullsOf(world, repo, number).map((pull) => ({ number: pull.number, state: stateOfPull(pull), mergedAt: pull.mergedAt })));
-  }
-  return { references };
-}
-
 type Listings = Pick<Operations, "reportedOpenIssueNumbersOf" | "issueListingOf" | "pullListingOf" | "closingReferencesOf" | "latestReopenedAtOf" | "closingIssueReferencesOf">;
 type Facts = Pick<Operations, "newestLabeledAtOf" | "newestCommentAtOf" | "milestoneDescriptionOf" | "blockedByAddedAtOf" | "stockTimelineEventsOf" | "rowLabelsAndStateOf" | "mergedClosersOf" | "closedAtOf">;
 type Heartbeat = Pick<Operations, "writeHeartbeatVariable">;
 
-/** The listings the audit walks and the reads of what closes what. */
-function listings(world: FakeRowsWorld): Listings {
+export function auditOperations(world: FakeRowsWorld): Operations {
+  return { ...listings(world), ...facts(world), ...heartbeat(world) };
+}
+
+/** The tick's heartbeat: what it wrote is `world.tail.audit`. */
+function heartbeat(world: FakeRowsWorld): Heartbeat {
   const audit = world.tail.audit;
   return {
-    reportedOpenIssueNumbersOf: ({ repo }) => {
-      asked(world, "reportedOpenIssueNumbersOf", repo);
-      return { numbers: audit.reportedOpen.get(repo) ?? rowsOf(world, repo).filter((row) => row.state === "OPEN").map((row) => row.number) };
-    },
-    issueListingOf: ({ repo, state, limit, fields, milestone }) => {
-      asked(world, "issueListingOf", repo);
-      const held = rowsOf(world, repo).filter((row) => inState(row, state) && (milestone === undefined || row.milestone?.title === milestone));
-      return { rows: held.slice(0, limit).map((row) => listedIssue(world, row, fields)) };
-    },
-    pullListingOf: ({ repo, state, limit, fields }) => {
-      asked(world, "pullListingOf", repo);
-      return { rows: pullsOf(world, repo).filter((pull) => pullInState(pull, state)).slice(0, limit).map((pull) => listedPull(pull, fields)) };
-    },
-    closingReferencesOf: ({ repo, numbers }) => {
-      asked(world, "closingReferencesOf", repo);
-      return closingReferences(world, repo, numbers);
-    },
-    latestReopenedAtOf: ({ repo, numbers }) => {
-      asked(world, "latestReopenedAtOf", repo);
-      const missing = numbers.find((number) => !rowsOf(world, repo).some((row) => row.number === number));
-      if (missing !== undefined) return { unreadable: `issue #${missing} is missing from the reopen-history response -- refusing to guess. Got: null` };
-      return { reopenedAt: new Map(numbers.map((number) => [number, audit.reopenedAt.get(`${repo}#${number}`) ?? null])) };
-    },
-    closingIssueReferencesOf: ({ repo, numbers }) => {
-      asked(world, "closingIssueReferencesOf", repo);
-      const pulls = pullsOf(world, repo);
-      const missing = numbers.find((number) => !pulls.some((pull) => pull.number === number));
-      if (missing !== undefined) return { unreadable: `PR #${missing} is missing from the closing-issue-references response -- refusing to guess. Got: null` };
-      return { references: new Map(numbers.map((number) => [number, (pulls.find((pull) => pull.number === number)?.closes ?? []).map((closed) => closed.number)])) };
+    writeHeartbeatVariable: ({ repo, variable, value }) => {
+      asked(world, "writeHeartbeatVariable", repo);
+      audit.variables.set(`${repo}/${variable}`, value);
     },
   };
+}
+
+/** Records the call (the operation and what it is about), then refuses it with the error the world holds for the operation, for all repositories or for `repo` alone. */
+function asked(world: FakeRowsWorld, operation: string, repo: string, number?: number): void {
+  world.calls.push(`${operation} ${repo}${number === undefined ? "" : `#${number}`}`);
+  const refused = world.failures.get(`${operation} ${repo}`) ?? world.failures.get(operation);
+  if (refused !== undefined) throw refused;
 }
 
 /** The reads of one row, one milestone or one edge. */
@@ -182,17 +137,62 @@ function facts(world: FakeRowsWorld): Facts {
   };
 }
 
-/** The tick's heartbeat: what it wrote is `world.tail.audit`. */
-function heartbeat(world: FakeRowsWorld): Heartbeat {
+/** The listings the audit walks and the reads of what closes what. */
+function listings(world: FakeRowsWorld): Listings {
   const audit = world.tail.audit;
   return {
-    writeHeartbeatVariable: ({ repo, variable, value }) => {
-      asked(world, "writeHeartbeatVariable", repo);
-      audit.variables.set(`${repo}/${variable}`, value);
+    reportedOpenIssueNumbersOf: ({ repo }) => {
+      asked(world, "reportedOpenIssueNumbersOf", repo);
+      return { numbers: audit.reportedOpen.get(repo) ?? rowsOf(world, repo).filter((row) => row.state === "OPEN").map((row) => row.number) };
+    },
+    issueListingOf: ({ repo, state, limit, fields, milestone }) => {
+      asked(world, "issueListingOf", repo);
+      const held = rowsOf(world, repo).filter((row) => inState(row, state) && (milestone === undefined || row.milestone?.title === milestone));
+      return { rows: held.slice(0, limit).map((row) => listedIssue(world, row, fields)) };
+    },
+    pullListingOf: ({ repo, state, limit, fields }) => {
+      asked(world, "pullListingOf", repo);
+      return { rows: pullsOf(world, repo).filter((pull) => pullInState(pull, state)).slice(0, limit).map((pull) => listedPull(pull, fields)) };
+    },
+    closingReferencesOf: ({ repo, numbers }) => {
+      asked(world, "closingReferencesOf", repo);
+      return closingReferences(world, repo, numbers);
+    },
+    latestReopenedAtOf: ({ repo, numbers }) => {
+      asked(world, "latestReopenedAtOf", repo);
+      const missing = numbers.find((number) => !rowsOf(world, repo).some((row) => row.number === number));
+      if (missing !== undefined) return { unreadable: `issue #${missing} is missing from the reopen-history response -- refusing to guess. Got: null` };
+      return { reopenedAt: new Map(numbers.map((number) => [number, audit.reopenedAt.get(`${repo}#${number}`) ?? null])) };
+    },
+    closingIssueReferencesOf: ({ repo, numbers }) => {
+      asked(world, "closingIssueReferencesOf", repo);
+      const pulls = pullsOf(world, repo);
+      const missing = numbers.find((number) => !pulls.some((pull) => pull.number === number));
+      if (missing !== undefined) return { unreadable: `PR #${missing} is missing from the closing-issue-references response -- refusing to guess. Got: null` };
+      return { references: new Map(numbers.map((number) => [number, (pulls.find((pull) => pull.number === number)?.closes ?? []).map((closed) => closed.number)])) };
     },
   };
 }
 
-export function auditOperations(world: FakeRowsWorld): Operations {
-  return { ...listings(world), ...facts(world), ...heartbeat(world) };
+/** The fields asked for of a row, projected from what the fake holds. */
+function listedIssue(world: FakeRowsWorld, row: FakeRow, fields: readonly ListedIssueField[]): ListedIssue {
+  const blockers = row.blockedBy.map((number) => ({ number, state: world.rows.get(number)?.state ?? "OPEN" }));
+  const all: ListedIssue = { number: row.number, title: row.title, body: row.body, labels: [...row.labels], state: row.state, closedAt: row.closedAt, stateReason: world.misc.stateReasons.get(row.number) ?? null,
+    ...(row.blockedByUnread === true ? {} : { blockedBy: { totalCount: blockers.length, nodes: blockers } }) };
+  return Object.fromEntries(fields.filter((field) => field in all).map((field) => [field, all[field]]));
+}
+
+function listedPull(pull: FakeRowPull, fields: readonly ListedPullField[]): ListedPull {
+  const all: ListedPull = { number: pull.number, body: pull.body, headRefName: pull.headRefName, mergedAt: pull.mergedAt };
+  return Object.fromEntries(fields.map((field) => [field, all[field]]));
+}
+
+/** What `references` reads for each number from the pull requests of `repo` that close it, or the first number the world holds no row for. */
+function closingReferences(world: FakeRowsWorld, repo: string, numbers: number[]): { references: Map<number, ClosingReference[]> } | { unreadable: string } {
+  const references = new Map<number, ClosingReference[]>();
+  for (const number of numbers) {
+    if (!rowsOf(world, repo).some((row) => row.number === number)) return { unreadable: `issue #${number} is missing from the closing-references response -- refusing to guess. Got: null` };
+    references.set(number, closingPullsOf(world, repo, number).map((pull) => ({ number: pull.number, state: stateOfPull(pull), mergedAt: pull.mergedAt })));
+  }
+  return { references };
 }

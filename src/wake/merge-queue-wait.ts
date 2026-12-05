@@ -44,36 +44,6 @@ export function startBudgetDeferrals(refused: readonly string[]): number {
 }
 
 /**
- * Which of a tick's refusals are a seat WAITING ITS TURN and which are an order that has no way to arrive (#3029).
- *
- * ONE SUMMARY LINE FOR BOTH IS WHAT KEPT `N order(s) had nowhere to go` IN THE JOURNAL FOR 30 TICKS: `ceo` was `working` on a 24-minute turn
- * and held two queued orders, so 103 of the window's 188 refusals were that, and the 85 that were faults (a refused start, a handoff for a
- * reviewer whose PR had merged, a B4 offer with no taker) shared its line and could not be told from it.
- *
- * @param refused every `<causeKey>: <reason>` line the tick refused
- * A READY ROW WAITING FOR A FREE SEAT IS THE SAME KIND OF WAIT (#3266): every seat `working` or holding its one row, nobody idle to blame. It is
- * deferred under its own, shorter limit, which is why each entry carries `limitMs` and `limitFor` (the clause that names it when it is overdue).
- *
- * @param refused every `<causeKey>: <reason>` line the tick refused
- */
-export function splitRefusals(refused: string[]): { busy: { key: string; reason: string; line: string; limitMs: number; limitFor: string; }[]; faults: string[]; } {
-  const busy: { key: string; reason: string; line: string; limitMs: number; limitFor: string; }[] = [];
-  const faults: string[] = [];
-  for (const line of refused) {
-    const seat = BUSY_SEAT_REFUSAL.exec(line);
-    const capacity = CAPACITY_REFUSAL.exec(line);
-    const queued = MERGE_QUEUE_WAIT_REFUSAL.exec(line);
-    const startsSpent = START_BUDGET_REFUSAL.exec(line);
-    if (seat) busy.push({ key: seat[1], reason: seat[2], line, limitMs: BUSY_SEAT_DEFERRAL_MS, limitFor: "a seat mid-turn" });
-    else if (capacity) busy.push({ key: capacity[1], reason: capacity[2], line, limitMs: CAPACITY_WAIT_LIMIT_MS, limitFor: "a free engineer seat" });
-    else if (queued) busy.push({ key: queued[1], reason: queued[2], line, limitMs: MERGE_QUEUE_WAIT_LIMIT_MS, limitFor: "a pull request in the merge queue" });
-    else if (startsSpent) busy.push({ key: startsSpent[1], reason: startsSpent[2], line, limitMs: CAPACITY_WAIT_LIMIT_MS, limitFor: "the start budget" });
-    else faults.push(line);
-  }
-  return { busy, faults };
-}
-
-/**
  * When each currently-deferred causeKey was FIRST deferred, remembered across ticks in `path` (`key<TAB>ms`, one per line, beside the ledger).
  *
  * A derived order has no queue time to read an age from (the gate re-derives it every tick), so the age of a busy-seat wait is the time since
@@ -161,6 +131,36 @@ export function refusalReport(refused: string[], ageOf: (keys: string[]) => Map<
       + "ledger and an authored one is still in the queue, so both are retried on the next tick; if this "
       + "repeats, no session is taking this work.\n",
   };
+}
+
+/**
+ * Which of a tick's refusals are a seat WAITING ITS TURN and which are an order that has no way to arrive (#3029).
+ *
+ * ONE SUMMARY LINE FOR BOTH IS WHAT KEPT `N order(s) had nowhere to go` IN THE JOURNAL FOR 30 TICKS: `ceo` was `working` on a 24-minute turn
+ * and held two queued orders, so 103 of the window's 188 refusals were that, and the 85 that were faults (a refused start, a handoff for a
+ * reviewer whose PR had merged, a B4 offer with no taker) shared its line and could not be told from it.
+ *
+ * @param refused every `<causeKey>: <reason>` line the tick refused
+ * A READY ROW WAITING FOR A FREE SEAT IS THE SAME KIND OF WAIT (#3266): every seat `working` or holding its one row, nobody idle to blame. It is
+ * deferred under its own, shorter limit, which is why each entry carries `limitMs` and `limitFor` (the clause that names it when it is overdue).
+ *
+ * @param refused every `<causeKey>: <reason>` line the tick refused
+ */
+export function splitRefusals(refused: string[]): { busy: { key: string; reason: string; line: string; limitMs: number; limitFor: string; }[]; faults: string[]; } {
+  const busy: { key: string; reason: string; line: string; limitMs: number; limitFor: string; }[] = [];
+  const faults: string[] = [];
+  for (const line of refused) {
+    const seat = BUSY_SEAT_REFUSAL.exec(line);
+    const capacity = CAPACITY_REFUSAL.exec(line);
+    const queued = MERGE_QUEUE_WAIT_REFUSAL.exec(line);
+    const startsSpent = START_BUDGET_REFUSAL.exec(line);
+    if (seat) busy.push({ key: seat[1], reason: seat[2], line, limitMs: BUSY_SEAT_DEFERRAL_MS, limitFor: "a seat mid-turn" });
+    else if (capacity) busy.push({ key: capacity[1], reason: capacity[2], line, limitMs: CAPACITY_WAIT_LIMIT_MS, limitFor: "a free engineer seat" });
+    else if (queued) busy.push({ key: queued[1], reason: queued[2], line, limitMs: MERGE_QUEUE_WAIT_LIMIT_MS, limitFor: "a pull request in the merge queue" });
+    else if (startsSpent) busy.push({ key: startsSpent[1], reason: startsSpent[2], line, limitMs: CAPACITY_WAIT_LIMIT_MS, limitFor: "the start budget" });
+    else faults.push(line);
+  }
+  return { busy, faults };
 }
 
 /**
@@ -384,22 +384,6 @@ const FILED_STATUS = "Backlog";
 const FILED_STUCK_ROW_LABELS = [ESCALATION_LABEL, PARKED_LABEL, OUT_OF_RELEASE_LABEL];
 
 /**
- * Put a filed row on the board at {@link FILED_STATUS}: the add, then the Status, the order `row-file`'s `boardAndVerify` keeps (an item with no
- * Status is a card nobody can place). It throws, naming the row FIRST because `escalateStuck` cuts the line it logs at 90 characters, because a row
- * filed and left off the board is the defect this exists to end and the next tick's title dedupe will find it and write nothing: the failure is
- * read once, here, in the tick log.
- */
-function boardFiledRow({ url, number }: { url: string; number: number; }, board: Board | null, run: (args: string[]) => string): void {
-  if (board === null) throw new Error(`#${number} filed but OFF THE BOARD: no board declared`);
-  try {
-    rows().addRowToProject({ owner: board.owner, projectNumber: board.number, url, run });
-    rows().setProjectStatus({ owner: board.owner, projectNumber: board.number, url, status: FILED_STATUS, run });
-  } catch (err: any) {
-    throw new Error(`#${number} filed but OFF THE BOARD: ${firstLine(err, 120)}`, { cause: err });
-  }
-}
-
-/**
  * File the row `ceo` reads for a stuck cause in another repository, once: an OPEN `answer:ceo` issue already titled for `ref` is the
  * row (the ledger could not be written, or another tick got there first), so a second is not filed and nothing is written to it.
  *
@@ -420,6 +404,22 @@ function fileRepositoryRow({ ref, repo, key, board }: { ref: string; repo: strin
   const number = Number(filed[2]);
   boardFiledRow({ url: filed[1], number }, board, run);
   return number;
+}
+
+/**
+ * Put a filed row on the board at {@link FILED_STATUS}: the add, then the Status, the order `row-file`'s `boardAndVerify` keeps (an item with no
+ * Status is a card nobody can place). It throws, naming the row FIRST because `escalateStuck` cuts the line it logs at 90 characters, because a row
+ * filed and left off the board is the defect this exists to end and the next tick's title dedupe will find it and write nothing: the failure is
+ * read once, here, in the tick log.
+ */
+function boardFiledRow({ url, number }: { url: string; number: number; }, board: Board | null, run: (args: string[]) => string): void {
+  if (board === null) throw new Error(`#${number} filed but OFF THE BOARD: no board declared`);
+  try {
+    rows().addRowToProject({ owner: board.owner, projectNumber: board.number, url, run });
+    rows().setProjectStatus({ owner: board.owner, projectNumber: board.number, url, status: FILED_STATUS, run });
+  } catch (err: any) {
+    throw new Error(`#${number} filed but OFF THE BOARD: ${firstLine(err, 120)}`, { cause: err });
+  }
 }
 
 /**
@@ -460,23 +460,6 @@ function closeAnsweredRow({ title, key }: { title: string; key: string; }, { run
 const TITLED_READ_NEWEST = 200;
 
 /**
- * Every row of `title`, open or closed, WITHOUT a search (#5074: `--state all --search` was sent as a GitHub SEARCH, whose allowance the installation spent).
- * A filed stuck-cause row is born {@link PARKED_LABEL} and is closed still carrying it ({@link closeAnsweredRow}), so the closed rows are the newest
- * closed parked ones; an OPEN row of the title is any open parked one, or one of the newest open rows (it may have left `parked`). A title older than
- * both windows is not seen, which for the closed side means "not asked again" and for the open side a duplicate: the price of no search, said here.
- * A read that fails THROWS, so the caller reports it and never takes it for "no row".
- */
-function rowsTitled(title: string, run: (args: string[]) => string): { number: number; title: string; state: string; closedAt: string | null; }[] {
-  const closed = readRowsByLabel({ label: PARKED_LABEL, state: "CLOSED", select: "number title closedAt", newest: TITLED_READ_NEWEST, run });
-  const parked = readRowsByLabel({ label: PARKED_LABEL, state: "OPEN", select: "number title", run });
-  const newest: { number: number; title: string; }[] = JSON.parse(readUnlessRefused({ what: `the ${TITLED_READ_NEWEST} newest open rows`, run,
-    read: () => JSON.stringify(rows().openRowsOf({ limit: TITLED_READ_NEWEST, fields: "number,title", run })) }));
-  const open = new Map([...parked, ...newest].map((row) => [row.number, row]));
-  return [...closed.map((row) => ({ ...row, state: "CLOSED" })), ...[...open.values()].map((row) => ({ ...row, state: "OPEN", closedAt: null }))]
-    .filter((row) => row.title === title);
-}
-
-/**
  * File a filed stuck-cause row once more when the one that asked about the cause was closed an hour ago and the cause is still emitted (#656).
  * A label row is asked again by {@link reaskCleared}; a filed row's key stays in the ledger's `escalated` set, so without this a cause that was
  * still true after the close was silent until its causeKey changed.
@@ -508,6 +491,23 @@ function reaskFiledRow({ title, key, place }: { title: string; key: string; plac
   }
 }
 
+/**
+ * Every row of `title`, open or closed, WITHOUT a search (#5074: `--state all --search` was sent as a GitHub SEARCH, whose allowance the installation spent).
+ * A filed stuck-cause row is born {@link PARKED_LABEL} and is closed still carrying it ({@link closeAnsweredRow}), so the closed rows are the newest
+ * closed parked ones; an OPEN row of the title is any open parked one, or one of the newest open rows (it may have left `parked`). A title older than
+ * both windows is not seen, which for the closed side means "not asked again" and for the open side a duplicate: the price of no search, said here.
+ * A read that fails THROWS, so the caller reports it and never takes it for "no row".
+ */
+function rowsTitled(title: string, run: (args: string[]) => string): { number: number; title: string; state: string; closedAt: string | null; }[] {
+  const closed = readRowsByLabel({ label: PARKED_LABEL, state: "CLOSED", select: "number title closedAt", newest: TITLED_READ_NEWEST, run });
+  const parked = readRowsByLabel({ label: PARKED_LABEL, state: "OPEN", select: "number title", run });
+  const newest: { number: number; title: string; }[] = JSON.parse(readUnlessRefused({ what: `the ${TITLED_READ_NEWEST} newest open rows`, run,
+    read: () => JSON.stringify(rows().openRowsOf({ limit: TITLED_READ_NEWEST, fields: "number,title", run })) }));
+  const open = new Map([...parked, ...newest].map((row) => [row.number, row]));
+  return [...closed.map((row) => ({ ...row, state: "CLOSED" })), ...[...open.values()].map((row) => ({ ...row, state: "OPEN", closedAt: null }))]
+    .filter((row) => row.title === title);
+}
+
 /** The comment the once-more row carries: which row asked before, and that this is the last time the tick asks about this key. */
 const filedReaskComment = ({ key, closed, elapsedMs }: { key: string; closed: number; elapsedMs: number; }) => `${reaskMarker(key)}\n**Asked once more.** `
   + `#${closed} asked about the cause \`${key}\` and was closed ${Math.round(elapsedMs / 60_000)} minutes ago; the cause is still true. `
@@ -536,18 +536,6 @@ const reaskMarker = (key: string) => `<!-- stuck-reask: ${key} -->`;
 const escalationMarker = (key: string) => `<!-- stuck-escalation: ${key} -->`;
 
 /**
- * The comment an escalation leaves on its row, so that whoever reads `answer:ceo` finds what is asked there (#3874).
- *  @param state the target session's state at this moment
- */
-function escalationComment(key: string, state: string) {
-  const session = sessionOfKey(key);
-  return `${escalationMarker(key)}\n**Stuck: the tick is asking \`ceo\` about this row.** The cause \`${key}\` was delivered ${MAX_DELIVERIES} times and is still true, and `
-    + `no session has acted on it. \`${session}\` is ${state} as this is written.\n\n`
-    + `\`ceo\` can answer it: say what should happen to this cause, then remove \`${ESCALATION_LABEL}\`. If the cause is still true `
-    + `${REASK_AFTER_MS / 60_000} minutes after that, the tick asks once more.\n`;
-}
-
-/**
  * The target session's state as herdr reports it, read the way {@link notReadyWhy} reads an agent, or why it could not be read. Never throws: the
  * state is context in a comment and its absence must not stop the escalation.
  */
@@ -569,6 +557,18 @@ export function sessionStateOf(session: string, run: (args: string[]) => string 
 function askOnce({ row, key }: { row: number; key: string; }, { run, ask }: { run: (args: string[]) => string; ask: Asker; }) {
   const waiting = commentAwaitsLabel(rowComments(row, escalationMarker(key), run), lastLabelEvent(row, run));
   if (!waiting) ask.post(row, escalationComment(key, ask.stateOf(sessionOfKey(key))));
+}
+
+/**
+ * The comment an escalation leaves on its row, so that whoever reads `answer:ceo` finds what is asked there (#3874).
+ *  @param state the target session's state at this moment
+ */
+function escalationComment(key: string, state: string) {
+  const session = sessionOfKey(key);
+  return `${escalationMarker(key)}\n**Stuck: the tick is asking \`ceo\` about this row.** The cause \`${key}\` was delivered ${MAX_DELIVERIES} times and is still true, and `
+    + `no session has acted on it. \`${session}\` is ${state} as this is written.\n\n`
+    + `\`ceo\` can answer it: say what should happen to this cause, then remove \`${ESCALATION_LABEL}\`. If the cause is still true `
+    + `${REASK_AFTER_MS / 60_000} minutes after that, the tick asks once more.\n`;
 }
 
 /**

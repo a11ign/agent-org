@@ -13,15 +13,6 @@ export const REVIEW_CLAIM_CONTEXT = "agent-org/review";
 const firstLineOf = (text: string): string => text.split("\n").find((line) => line.trim() !== "")?.trim() ?? "";
 
 /**
- * Why a `gh` call failed (A11-172): the first line `gh` printed on stderr, which is GitHub's own reason (`gh: Resource not accessible by integration (HTTP 403)`), and only when it printed none the
- * first line of the error's message (`Command failed: gh api ...`, which names the command and tells a reader nothing of why).
- */
-export function reasonOf(err: unknown): string {
-  const printed = err instanceof GhFailure ? firstLineOf(err.stderr) : "";
-  return printed !== "" ? printed : firstLineOf(String((err as Error)?.message ?? err));
-}
-
-/**
  * The claim entries of `head` in `repository` under the claim's context. A read GitHub did not answer is `unreadable`, with its reason.
  *
  * THE READ IS NEVER CACHED (A11-172). The claim is written by another account than the one that reads it (the reviewer App writes, the scheduler App reads), and the `gh` wrapper's read cache is one
@@ -42,6 +33,15 @@ export async function readReviewClaims(repository: string, head: string, gh: Asy
   } catch (err) {
     return { unreadable: reasonOf(err) };
   }
+}
+
+/**
+ * Why a `gh` call failed (A11-172): the first line `gh` printed on stderr, which is GitHub's own reason (`gh: Resource not accessible by integration (HTTP 403)`), and only when it printed none the
+ * first line of the error's message (`Command failed: gh api ...`, which names the command and tells a reader nothing of why).
+ */
+export function reasonOf(err: unknown): string {
+  const printed = err instanceof GhFailure ? firstLineOf(err.stderr) : "";
+  return printed !== "" ? printed : firstLineOf(String((err as Error)?.message ?? err));
 }
 
 /** Writes a status under the claim's context on `head`, state `success`: the state says nothing, the description says whose and when. Answers why GitHub refused, or null once it is written. */

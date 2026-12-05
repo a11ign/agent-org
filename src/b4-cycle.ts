@@ -14,6 +14,22 @@ export type Shelving = { shelved: number; pr: string; closes: number[] };
 export type Deadlock = { shelved: number; pr: string; path: number[] };
 
 /**
+ * THE SHELVINGS WHOSE PULL REQUEST CLOSES A ROW THAT TRANSITIVELY WAITS ON THE SHELVED ROW. A pull request closing the shelved row itself is that row's own work (B4 exempts it), so it is never
+ * named. One deadlock per shelved row, through the lowest-numbered closed row that leads back, so the line is the same on every tick.
+ * @param {Shelving[]} shelvings @param {(row: number) => number[]} blockersOf
+ */
+export function deadlocksOf(shelvings: Shelving[], blockersOf: (row: number) => number[]): Deadlock[] {
+  const found: Deadlock[] = [];
+  for (const { shelved, pr, closes } of shelvings) {
+    if (closes.includes(shelved)) continue;
+    const paths = [...closes].sort((a, b) => a - b).map((closed) => waitPath(closed, shelved, blockersOf));
+    const path = paths.find((candidate) => candidate !== null);
+    if (path) found.push({ shelved, pr, path });
+  }
+  return found;
+}
+
+/**
  * The shortest chain of waits from `from` to `to`, `from` first, or `null` when `from` does not wait on `to`. A visited set makes a cycle among the rows themselves end the walk.
  * @param {(row: number) => number[]} blockersOf the OPEN rows a row waits on
  */
@@ -37,31 +53,15 @@ function chainTo(end: number, via: Map<number, number | null>): number[] {
   return chain;
 }
 
-/**
- * THE SHELVINGS WHOSE PULL REQUEST CLOSES A ROW THAT TRANSITIVELY WAITS ON THE SHELVED ROW. A pull request closing the shelved row itself is that row's own work (B4 exempts it), so it is never
- * named. One deadlock per shelved row, through the lowest-numbered closed row that leads back, so the line is the same on every tick.
- * @param {Shelving[]} shelvings @param {(row: number) => number[]} blockersOf
- */
-export function deadlocksOf(shelvings: Shelving[], blockersOf: (row: number) => number[]): Deadlock[] {
-  const found: Deadlock[] = [];
-  for (const { shelved, pr, closes } of shelvings) {
-    if (closes.includes(shelved)) continue;
-    const paths = [...closes].sort((a, b) => a - b).map((closed) => waitPath(closed, shelved, blockersOf));
-    const path = paths.find((candidate) => candidate !== null);
-    if (path) found.push({ shelved, pr, path });
-  }
-  return found;
+/** The tick's line: `blocking-impact: DEADLOCK #4516 is shelved by control#32, which closes #4575, which waits on #4514, which waits on #4516: no tick will clear it`. */
+export function deadlockLine({ shelved, pr, path }: Deadlock): string {
+  return `blocking-impact: DEADLOCK #${shelved} is shelved by ${pr}, which closes ${pathText(path)}: no tick will clear it`;
 }
 
 /** A path as prose: `#4575, which waits on #4514, which waits on #4516`. */
 export function pathText(path: number[]): string {
   const [closed, ...waits] = path;
   return `#${closed}${waits.map((row) => `, which waits on #${row}`).join("")}`;
-}
-
-/** The tick's line: `blocking-impact: DEADLOCK #4516 is shelved by control#32, which closes #4575, which waits on #4514, which waits on #4516: no tick will clear it`. */
-export function deadlockLine({ shelved, pr, path }: Deadlock): string {
-  return `blocking-impact: DEADLOCK #${shelved} is shelved by ${pr}, which closes ${pathText(path)}: no tick will clear it`;
 }
 
 // A LINE THAT PRINTS EVERY TICK IS NOT A RESOLUTION (agent-org#5009): agent-org#878 stood red for 1h45m in exactly this cycle, its worker waiting on #884 and B4 shelving #884 behind #878, and the gate printed

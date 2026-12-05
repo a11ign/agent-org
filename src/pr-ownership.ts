@@ -27,23 +27,6 @@ export type OwnablePr = { headRefName?: string, title?: string, labels?: ({ name
 const REFERENCE_CHAR = /[\w./-]/;
 
 /**
- * Whether a title ENDS with `reference` (`owner/repo#n`), bare or in the parentheses both agent-org titles carry it in. The character before it must not
- * extend it (`x/a11ign/a11ign#3390` is another repository's), and "ends with" already refuses `#13390` for row 3390 because the reference carries its `#`.
- * @param {string} title @param {string} reference @returns {boolean}
- */
-function titleEndsWithReference(title: string, reference: string): boolean {
-  const bare = title.trimEnd().replace(/\)$/, "");
-  if (!bare.endsWith(reference)) return false;
-  const before = bare.slice(0, bare.length - reference.length).slice(-1);
-  return before === "" || !REFERENCE_CHAR.test(before);
-}
-
-/** @param {OwnablePr} pr @param {string} session @returns {boolean} */
-function carriesSessionLabel(pr: OwnablePr, session: string): boolean {
-  return (pr.labels ?? []).some((label) => String(typeof label === "string" ? label : label?.name) === `${SESSION_PREFIX}${session}`);
-}
-
-/**
  * The rung that says `pr` is the claimant's, or `null`. The property is "if and only if one rung says so", in either repository and in either lane.
  * What it does NOT decide: a merge dated before the claim is another instance's work, which is a question about TIME and stays with the caller.
  * @param {Claim} claim @param {OwnablePr} pr @returns {typeof RUNGS[number] | null}
@@ -57,6 +40,23 @@ export function ownsPr(claim: Claim, pr: OwnablePr): typeof RUNGS[number] | null
   // #3443 and #2913 beside it, and `session:ceo` on three dependabot pull requests suppressed #1756's idle nudge. The label names a session, not a row.
   if (claim.soleHolder === true && carriesSessionLabel(pr, claim.session)) return "session-label";
   return null;
+}
+
+/** @param {OwnablePr} pr @param {string} session @returns {boolean} */
+function carriesSessionLabel(pr: OwnablePr, session: string): boolean {
+  return (pr.labels ?? []).some((label) => String(typeof label === "string" ? label : label?.name) === `${SESSION_PREFIX}${session}`);
+}
+
+/**
+ * Whether a title ENDS with `reference` (`owner/repo#n`), bare or in the parentheses both agent-org titles carry it in. The character before it must not
+ * extend it (`x/a11ign/a11ign#3390` is another repository's), and "ends with" already refuses `#13390` for row 3390 because the reference carries its `#`.
+ * @param {string} title @param {string} reference @returns {boolean}
+ */
+function titleEndsWithReference(title: string, reference: string): boolean {
+  const bare = title.trimEnd().replace(/\)$/, "");
+  if (!bare.endsWith(reference)) return false;
+  const before = bare.slice(0, bare.length - reference.length).slice(-1);
+  return before === "" || !REFERENCE_CHAR.test(before);
 }
 
 /**

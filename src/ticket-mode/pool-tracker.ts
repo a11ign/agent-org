@@ -13,9 +13,7 @@ import { afterMergeDue, afterMergeUnposted, markAfterMergePosted, markAfterMerge
 import { moveOutcomeHeads } from "./queue/queue-pull-heads.ts";
 import { log, messageOf, update } from "./pool-state.ts";
 import { restoreStranded } from "./pool-settle.ts";
-// eslint-disable-next-line clean-code/no-duplication -- import list: the rule matches statement shape, and imports are not duplicated logic
 import { resumeTicketWaits } from "./pool-cap.ts";
-// eslint-disable-next-line clean-code/no-duplication -- import list: the rule matches statement shape, and imports are not duplicated logic
 import { startStackConflictRound } from "./pool-watch.ts";
 import { openPulls, pullsOf, type StackBaseRecord } from "./board-view/view-types-and-filters.ts";
 import { pullLabel } from "./board-view/pull-label.ts";
@@ -194,14 +192,6 @@ export async function rebaseStacked(ctx: PoolContext): Promise<void> {
   }
 }
 
-/** The branch a run was branched from, as the pool keeps it: the one it recorded, or the one `ticket:worktree --from` wrote, matched to its blocker. */
-function stackBaseOf(ctx: PoolContext, entry: Entry): StackBaseRecord | undefined {
-  if (entry.stackBase !== undefined) return entry.stackBase;
-  const file = readStackBase(stackBaseFile(ctx.settings, entry.ticket.key));
-  const blocker = file === null ? undefined : stackBlockersOf(entry).find((b) => b.branch === file.branch);
-  return file === null || blocker === undefined ? undefined : { key: blocker.key, repo: file.repo, branch: file.branch, sha: file.sha };
-}
-
 /** One run's stacked branch, for {@link rebaseStacked}: its base is kept reachable, and a moved branch is merged in, or noted as due. */
 async function rebaseOneStack(ctx: PoolContext, entry: Entry): Promise<void> {
   const { git, settings, store } = ctx;
@@ -236,6 +226,14 @@ async function rebaseOneStack(ctx: PoolContext, entry: Entry): Promise<void> {
   } finally {
     ctx.rebasing.delete(key);
   }
+}
+
+/** The branch a run was branched from, as the pool keeps it: the one it recorded, or the one `ticket:worktree --from` wrote, matched to its blocker. */
+function stackBaseOf(ctx: PoolContext, entry: Entry): StackBaseRecord | undefined {
+  if (entry.stackBase !== undefined) return entry.stackBase;
+  const file = readStackBase(stackBaseFile(ctx.settings, entry.ticket.key));
+  const blocker = file === null ? undefined : stackBlockersOf(entry).find((b) => b.branch === file.branch);
+  return file === null || blocker === undefined ? undefined : { key: blocker.key, repo: file.repo, branch: file.branch, sha: file.sha };
 }
 
 /** Whether a run's branch may be merged into: the run is finished, and no workspace is open in it. PURE. */
@@ -433,12 +431,6 @@ function restackMembers(ctx: PoolContext, entry: Entry, bases: Readonly<Record<s
   return null;
 }
 
-/** What a conflict found by the restack earns the run: a conflict round where it resumes on one and the cap does not stop it (a conflict at the base the last conflict round was started at counts toward the cap, A11-374), the cap otherwise, and none where the board does not resume it. PURE. */
-function conflictRoundOf(entry: Entry, on: ConflictOn): ConflictRound {
-  if (resumesOnConflict(entry)) return conflictRoundLeft(entry, on) ? "round" : "capped";
-  return "none";
-}
-
 /** Whether the code host can update a branch and read a stack, which the restack needs. A host that cannot is said so once for the sweep. */
 function canRestack(ctx: PoolContext, told: { unsupported: boolean }): boolean {
   const { codeHost } = ctx;
@@ -478,20 +470,26 @@ async function restackMember(ctx: PoolContext, entry: Entry, { url, stack, candi
   return { note, moved: result.kind === "updated" || result.kind === "conflict", feedback, ...(feedback === null ? {} : { conflict: at }) };
 }
 
+/** What a conflict found by the restack earns the run: a conflict round where it resumes on one and the cap does not stop it (a conflict at the base the last conflict round was started at counts toward the cap, A11-374), the cap otherwise, and none where the board does not resume it. PURE. */
+function conflictRoundOf(entry: Entry, on: ConflictOn): ConflictRound {
+  if (resumesOnConflict(entry)) return conflictRoundLeft(entry, on) ? "round" : "capped";
+  return "none";
+}
+
 /** The restack a pull request's note says was made: the note stands in for the memory a restart lost. A note about a conflict or a refusal does not, so the restack is made again and finds the conflict, or finds it resolved. */
 function doneFromNote(note: string | undefined, url: string): { merged: string } | undefined {
   const merged = note === undefined || !(isRestackedNote(note) || isEmptyMemberNote(note)) ? null : restackedAfter(note, url);
   return merged === null ? undefined : { merged };
 }
 
-/** The first of `urls` the code host says is merged, read in turn and no further than that one. */
-async function firstMerged(ctx: PoolContext, urls: readonly string[]): Promise<string | undefined> {
-  for (const url of urls) if ((await ctx.codeHost.readPullState(url)) === "MERGED") return url;
-  return undefined;
-}
-
 /** The member below that merged: the one the restack was made after, or else the first of the blocker's pull requests in the repository that the code host says is merged now, or null when none is. */
 async function belowOf(ctx: PoolContext, blockerKey: string, candidates: readonly string[], done: Readonly<{ merged: string }> | undefined): Promise<RestackBelow | null> {
   const merged = done !== undefined && candidates.includes(done.merged) ? done.merged : await firstMerged(ctx, candidates);
   return merged === undefined ? null : { key: blockerKey, url: merged, state: "MERGED" };
+}
+
+/** The first of `urls` the code host says is merged, read in turn and no further than that one. */
+async function firstMerged(ctx: PoolContext, urls: readonly string[]): Promise<string | undefined> {
+  for (const url of urls) if ((await ctx.codeHost.readPullState(url)) === "MERGED") return url;
+  return undefined;
 }

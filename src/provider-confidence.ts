@@ -65,95 +65,9 @@ type Tally = { use: string; question: string; asked: number; underFloor: number;
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 const isNumber = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value);
 
-function floorIn(reason: unknown): number | undefined {
-  const named = typeof reason === "string" ? FLOOR_IN_REASON.exec(reason)?.[1] : undefined;
-  return named === undefined ? undefined : Number(named);
-}
-
-/** One answer of a decision line, or `undefined` when it is not the shape `decision-provider` writes (a `fellBack` boolean, a `confidence` that is a number when it is there at all). */
-function readAnswer(raw: unknown): AnswerReading | undefined {
-  if (!isRecord(raw) || typeof raw.fellBack !== "boolean") return undefined;
-  if (raw.confidence !== undefined && !isNumber(raw.confidence)) return undefined;
-  const confidence = raw.confidence;
-  // `asked` is the provider's own answer, kept when the floor replaced it: an answer with a confidence and an `asked` that fell back fell back FOR the floor, whatever words the reason uses.
-  const underFloor = raw.fellBack && confidence !== undefined && raw.asked !== undefined;
-  return { fellBack: raw.fellBack, confidence, underFloor, floor: underFloor ? floorIn(raw.reason) : undefined };
-}
-
-function readDecision(line: Record<string, unknown>): DecisionLine | undefined {
-  if (typeof line.use !== "string" || line.use === "") return undefined;
-  if (!isNumber(line.at) || !isRecord(line.answers)) return undefined;
-  const answers: Array<[string, AnswerReading]> = [];
-  for (const [question, raw] of Object.entries(line.answers)) {
-    const answer = readAnswer(raw);
-    if (answer === undefined) return undefined;
-    answers.push([question, answer]);
-  }
-  return { use: line.use, at: line.at, answers };
-}
-
 /** `recordOutcome` appends `{ use, id, outcome, at }` after a decision: understood, and not a decision asked, so it is neither counted nor reported as unreadable. */
 const isOutcome = (line: Record<string, unknown>): boolean =>
   typeof line.use === "string" && typeof line.outcome === "string" && isNumber(line.at) && line.answers === undefined;
-
-function parseJson(text: string): unknown {
-  try {
-    return JSON.parse(text);
-  } catch {
-    // A line that is not JSON is the `unreadable` kind, which is how the caller hears of it: it is counted and named, not lost.
-    return undefined;
-  }
-}
-
-function parseLine(raw: unknown): Parsed {
-  // A blank line is the log's trailing newline, not a record; the JSON text `null` is a line and is not one this module can read.
-  if (typeof raw === "string" && raw.trim() === "") return { kind: "blank" };
-  const value = typeof raw === "string" ? parseJson(raw) : raw;
-  if (!isRecord(value)) return { kind: "unreadable" };
-  if (isOutcome(value)) return { kind: "outcome" };
-  const decision = readDecision(value);
-  return decision === undefined ? { kind: "unreadable" } : { kind: "decision", decision };
-}
-
-function tallyFor(tallies: Map<string, Tally>, use: string, question: string): Tally {
-  const key = JSON.stringify([use, question]);
-  let tally = tallies.get(key);
-  if (tally === undefined) {
-    tally = { use, question, asked: 0, underFloor: 0, otherFallback: 0, confidences: [], floor: undefined };
-    tallies.set(key, tally);
-  }
-  return tally;
-}
-
-function addAnswer(tally: Tally, answer: AnswerReading, at: number): void {
-  tally.asked += 1;
-  if (answer.confidence !== undefined) tally.confidences.push(answer.confidence);
-  if (answer.underFloor) tally.underFloor += 1;
-  else if (answer.fellBack) tally.otherFallback += 1;
-  // The latest floor wins: a floor that was moved is the one now in force.
-  if (answer.floor !== undefined && (tally.floor === undefined || at >= tally.floor.at)) tally.floor = { value: answer.floor, at };
-}
-
-function mean(values: readonly number[]): number | undefined {
-  return values.length === 0 ? undefined : values.reduce((sum, value) => sum + value, 0) / values.length;
-}
-
-function median(values: readonly number[]): number | undefined {
-  if (values.length === 0) return undefined;
-  const sorted = [...values].sort((a, b) => a - b);
-  const middle = Math.floor(sorted.length / 2);
-  return sorted.length % 2 === 1 ? sorted[middle] : ((sorted[middle - 1] as number) + (sorted[middle] as number)) / 2;
-}
-
-function rowOf(tally: Tally, declaredFloor: number | undefined): ConfidenceRow {
-  const floor = tally.floor !== undefined ? { value: tally.floor.value, from: "lines" as const }
-    : declaredFloor !== undefined ? { value: declaredFloor, from: "declared" as const } : undefined;
-  return {
-    use: tally.use, question: tally.question, asked: tally.asked, underFloor: tally.underFloor, otherFallback: tally.otherFallback,
-    answered: tally.confidences.length, underFloorShare: tally.underFloor / tally.asked,
-    meanConfidence: mean(tally.confidences), medianConfidence: median(tally.confidences), floor,
-  };
-}
 
 export type ReadingOptions = {
   now: number;
@@ -161,6 +75,112 @@ export type ReadingOptions = {
   /** The host's declared floor, for a row where no answer fell under it and so no line named one. */
   declaredFloor?: number;
 };
+
+const percent = (share: number): string => `${Math.round(share * PERCENT)}%`;
+const confidenceText = (value: number | undefined): string => (value === undefined ? "-" : value.toFixed(2));
+const floorText = (floor: ConfidenceRow["floor"]): string =>
+  floor === undefined ? "not known" : `${floor.value}${floor.from === "declared" ? " (declared)" : ""}`;
+
+const WINDOW_UNITS: Readonly<Record<string, number>> = { m: MS_PER_MINUTE, h: MS_PER_HOUR, d: MS_PER_DAY };
+
+// THE HOST IS IMPORTED WHEN THE CLI NEEDS IT, NOT AT THE TOP. The modules that know the host resolve its checkout on import, so a top-level import would make the reading itself (and its test)
+// refuse on a machine with no `AGENT_ORG_HOST` for a question that is only about lines it is handed.
+
+const EXIT = { REPORTED: 0, CANNOT_ASK: 2 };
+
+async function main(): Promise<void> {
+  refuseUnknownFlags(["--since", "--since=", "--log="], { entry: import.meta.url, command: "node src/provider-confidence.ts" });
+  const since = sinceFrom(process.argv);
+  const windowMs = since === undefined ? DEFAULT_WINDOW_MS : parseWindow(since);
+  if (windowMs === undefined) cannotAsk(`--since takes a number and m, h or d (30m, 24h, 7d), not ${JSON.stringify(since)}.`);
+  const logPath = flagValue(process.argv, "log") ?? await hostLogPath();
+  const reading = confidenceReading(readLog(logPath), { now: Date.now(), windowMs, declaredFloor: await declaredFloorOrNone() });
+  process.stdout.write(`${formatConfidenceReading(reading)}\n`);
+  process.exit(EXIT.REPORTED);
+}
+
+function cannotAsk(message: string): never {
+  process.stderr.write(`CANNOT ASK: ${message}\n`);
+  process.exit(EXIT.CANNOT_ASK);
+}
+
+/** The decision log beside this host's wake ledger. Not working that out is not an empty log: it is asked for `--log`. */
+async function hostLogPath(): Promise<string> {
+  try {
+    const { stateEntryPath } = await import("./host-config.ts");
+    const { decisionLogPathFrom } = await import("./decision-provider.ts");
+    return decisionLogPathFrom(stateEntryPath("wake-ledger"));
+  } catch (err) {
+    return cannotAsk(`the decision log's place could not be worked out (${(err as Error)?.name ?? "unknown error"}); pass --log=<path>.`);
+  }
+}
+
+/** An absent log is the provider never having been asked, so the reading is empty; any other failure to read it is not that, and is not reported as that. */
+function readLog(path: string): string[] {
+  try {
+    return readFileSync(path, "utf8").split("\n");
+  } catch (err) {
+    if ((err as { code?: string })?.code === "ENOENT") return [];
+    return cannotAsk(`the decision log could not be read (${(err as { code?: string })?.code ?? "unknown error"}). That is a failed read, NOT a provider asked nothing.`);
+  }
+}
+
+/** The host's declared floor when it declares a provider; a host whose declaration cannot be read says so and shows no floor it did not see on a line. */
+async function declaredFloorOrNone(): Promise<number | undefined> {
+  try {
+    const triage = (await import("./host-config.ts")).homeHostConfig().triage;
+    return triage?.provider === "jev" ? triage.minConfidence : undefined;
+  } catch {
+    process.stderr.write("agent-org: provider-confidence: the host declaration could not be read, so a floor is shown only where a log line named one\n");
+    return undefined;
+  }
+}
+
+/** `--since 24h` and `--since=24h` are the same request: the row spells the first, the repository's other commands the second. */
+function sinceFrom(argv: readonly string[]): string | undefined {
+  const at = argv.indexOf("--since");
+  return at === -1 ? flagValue(argv, "since") : argv[at + 1];
+}
+
+/** `30m`, `24h` or `7d` as milliseconds; anything else, or a span past {@link MAX_WINDOW_MS}, is `undefined`, because a window guessed at would be a reading of some other span. */
+export function parseWindow(text: string): number | undefined {
+  const match = /^(\d+)([mhd])$/.exec(text);
+  const unit = match?.[2] === undefined ? undefined : WINDOW_UNITS[match[2]];
+  const count = match?.[1] === undefined ? 0 : Number(match[1]);
+  const span = unit === undefined ? 0 : count * unit;
+  return span > 0 && span <= MAX_WINDOW_MS ? span : undefined;
+}
+
+/** The plain table a person reads: one row per question, the floor beside it. An empty reading says `no provider decisions in the window` and still names any unreadable line. */
+export function formatConfidenceReading(reading: ConfidenceReading): string {
+  const span = `${new Date(reading.since).toISOString()} to ${new Date(reading.until).toISOString()}`;
+  const head = [`Provider confidence, ${span}`, ""];
+  if (reading.rows.length === 0) return [...head, EMPTY_READING, ...unreadableText(reading.unreadable)].join("\n");
+  const cells = reading.rows.map((row) => [
+    row.use, row.question, String(row.asked), String(row.underFloor), percent(row.underFloorShare), String(row.otherFallback),
+    String(row.answered), confidenceText(row.meanConfidence), confidenceText(row.medianConfidence), floorText(row.floor),
+  ]);
+  const header = ["use", "question", "asked", "under floor", "share", "other fallback", "answered", "mean", "median", "floor"];
+  return [
+    ...head, ...table([header, ...cells]), "",
+    `${reading.decisions} decision${reading.decisions === 1 ? "" : "s"} asked in the window.`,
+    "under floor: the provider answered and the floor held it back. other fallback: a refusal, a 422, a timeout or an unreadable answer, never counted as low confidence.",
+    "mean and median are over the answers that carried a confidence, an under-floor one included.",
+    ...unreadableText(reading.unreadable),
+  ].join("\n");
+}
+
+function table(rows: readonly string[][]): string[] {
+  const widths = rows[0]?.map((_, column) => Math.max(...rows.map((row) => (row[column] ?? "").length))) ?? [];
+  return rows.map((row) => row.map((cell, column) => cell.padEnd(widths[column] ?? 0)).join("  ").trimEnd());
+}
+
+function unreadableText({ count, lines }: ConfidenceReading["unreadable"]): string[] {
+  if (count === 0) return [];
+  const named = lines.slice(0, NAMED_LINES).join(", ");
+  const more = count > NAMED_LINES ? ` and ${count - NAMED_LINES} more` : "";
+  return [`${count} log line${count === 1 ? "" : "s"} could not be read and ${count === 1 ? "is" : "are"} not in this reading: line ${named}${more}.`];
+}
 
 /**
  * THE READING, over decision-log lines. A `string` is a raw log line; anything else is a line already parsed. The window is `[now - windowMs, now]` over each decision's `at`, so an older
@@ -185,110 +205,90 @@ export function confidenceReading(lines: readonly unknown[], { now, windowMs, de
   return { since, until: now, decisions, rows, unreadable: { count: unreadable.length, lines: unreadable } };
 }
 
-const percent = (share: number): string => `${Math.round(share * PERCENT)}%`;
-const confidenceText = (value: number | undefined): string => (value === undefined ? "-" : value.toFixed(2));
-const floorText = (floor: ConfidenceRow["floor"]): string =>
-  floor === undefined ? "not known" : `${floor.value}${floor.from === "declared" ? " (declared)" : ""}`;
-
-function table(rows: readonly string[][]): string[] {
-  const widths = rows[0]?.map((_, column) => Math.max(...rows.map((row) => (row[column] ?? "").length))) ?? [];
-  return rows.map((row) => row.map((cell, column) => cell.padEnd(widths[column] ?? 0)).join("  ").trimEnd());
+function parseLine(raw: unknown): Parsed {
+  // A blank line is the log's trailing newline, not a record; the JSON text `null` is a line and is not one this module can read.
+  if (typeof raw === "string" && raw.trim() === "") return { kind: "blank" };
+  const value = typeof raw === "string" ? parseJson(raw) : raw;
+  if (!isRecord(value)) return { kind: "unreadable" };
+  if (isOutcome(value)) return { kind: "outcome" };
+  const decision = readDecision(value);
+  return decision === undefined ? { kind: "unreadable" } : { kind: "decision", decision };
 }
 
-function unreadableText({ count, lines }: ConfidenceReading["unreadable"]): string[] {
-  if (count === 0) return [];
-  const named = lines.slice(0, NAMED_LINES).join(", ");
-  const more = count > NAMED_LINES ? ` and ${count - NAMED_LINES} more` : "";
-  return [`${count} log line${count === 1 ? "" : "s"} could not be read and ${count === 1 ? "is" : "are"} not in this reading: line ${named}${more}.`];
-}
-
-/** The plain table a person reads: one row per question, the floor beside it. An empty reading says `no provider decisions in the window` and still names any unreadable line. */
-export function formatConfidenceReading(reading: ConfidenceReading): string {
-  const span = `${new Date(reading.since).toISOString()} to ${new Date(reading.until).toISOString()}`;
-  const head = [`Provider confidence, ${span}`, ""];
-  if (reading.rows.length === 0) return [...head, EMPTY_READING, ...unreadableText(reading.unreadable)].join("\n");
-  const cells = reading.rows.map((row) => [
-    row.use, row.question, String(row.asked), String(row.underFloor), percent(row.underFloorShare), String(row.otherFallback),
-    String(row.answered), confidenceText(row.meanConfidence), confidenceText(row.medianConfidence), floorText(row.floor),
-  ]);
-  const header = ["use", "question", "asked", "under floor", "share", "other fallback", "answered", "mean", "median", "floor"];
-  return [
-    ...head, ...table([header, ...cells]), "",
-    `${reading.decisions} decision${reading.decisions === 1 ? "" : "s"} asked in the window.`,
-    "under floor: the provider answered and the floor held it back. other fallback: a refusal, a 422, a timeout or an unreadable answer, never counted as low confidence.",
-    "mean and median are over the answers that carried a confidence, an under-floor one included.",
-    ...unreadableText(reading.unreadable),
-  ].join("\n");
-}
-
-const WINDOW_UNITS: Readonly<Record<string, number>> = { m: MS_PER_MINUTE, h: MS_PER_HOUR, d: MS_PER_DAY };
-
-/** `30m`, `24h` or `7d` as milliseconds; anything else, or a span past {@link MAX_WINDOW_MS}, is `undefined`, because a window guessed at would be a reading of some other span. */
-export function parseWindow(text: string): number | undefined {
-  const match = /^(\d+)([mhd])$/.exec(text);
-  const unit = match?.[2] === undefined ? undefined : WINDOW_UNITS[match[2]];
-  const count = match?.[1] === undefined ? 0 : Number(match[1]);
-  const span = unit === undefined ? 0 : count * unit;
-  return span > 0 && span <= MAX_WINDOW_MS ? span : undefined;
-}
-
-/** `--since 24h` and `--since=24h` are the same request: the row spells the first, the repository's other commands the second. */
-function sinceFrom(argv: readonly string[]): string | undefined {
-  const at = argv.indexOf("--since");
-  return at === -1 ? flagValue(argv, "since") : argv[at + 1];
-}
-
-// THE HOST IS IMPORTED WHEN THE CLI NEEDS IT, NOT AT THE TOP. The modules that know the host resolve its checkout on import, so a top-level import would make the reading itself (and its test)
-// refuse on a machine with no `AGENT_ORG_HOST` for a question that is only about lines it is handed.
-
-/** The host's declared floor when it declares a provider; a host whose declaration cannot be read says so and shows no floor it did not see on a line. */
-async function declaredFloorOrNone(): Promise<number | undefined> {
+function parseJson(text: string): unknown {
   try {
-    const triage = (await import("./host-config.ts")).homeHostConfig().triage;
-    return triage?.provider === "jev" ? triage.minConfidence : undefined;
+    return JSON.parse(text);
   } catch {
-    process.stderr.write("agent-org: provider-confidence: the host declaration could not be read, so a floor is shown only where a log line named one\n");
+    // A line that is not JSON is the `unreadable` kind, which is how the caller hears of it: it is counted and named, not lost.
     return undefined;
   }
 }
 
-const EXIT = { REPORTED: 0, CANNOT_ASK: 2 };
-
-function cannotAsk(message: string): never {
-  process.stderr.write(`CANNOT ASK: ${message}\n`);
-  process.exit(EXIT.CANNOT_ASK);
-}
-
-/** An absent log is the provider never having been asked, so the reading is empty; any other failure to read it is not that, and is not reported as that. */
-function readLog(path: string): string[] {
-  try {
-    return readFileSync(path, "utf8").split("\n");
-  } catch (err) {
-    if ((err as { code?: string })?.code === "ENOENT") return [];
-    return cannotAsk(`the decision log could not be read (${(err as { code?: string })?.code ?? "unknown error"}). That is a failed read, NOT a provider asked nothing.`);
+function readDecision(line: Record<string, unknown>): DecisionLine | undefined {
+  if (typeof line.use !== "string" || line.use === "") return undefined;
+  if (!isNumber(line.at) || !isRecord(line.answers)) return undefined;
+  const answers: Array<[string, AnswerReading]> = [];
+  for (const [question, raw] of Object.entries(line.answers)) {
+    const answer = readAnswer(raw);
+    if (answer === undefined) return undefined;
+    answers.push([question, answer]);
   }
+  return { use: line.use, at: line.at, answers };
 }
 
-/** The decision log beside this host's wake ledger. Not working that out is not an empty log: it is asked for `--log`. */
-async function hostLogPath(): Promise<string> {
-  try {
-    const { stateEntryPath } = await import("./host-config.ts");
-    const { decisionLogPathFrom } = await import("./decision-provider.ts");
-    return decisionLogPathFrom(stateEntryPath("wake-ledger"));
-  } catch (err) {
-    return cannotAsk(`the decision log's place could not be worked out (${(err as Error)?.name ?? "unknown error"}); pass --log=<path>.`);
+/** One answer of a decision line, or `undefined` when it is not the shape `decision-provider` writes (a `fellBack` boolean, a `confidence` that is a number when it is there at all). */
+function readAnswer(raw: unknown): AnswerReading | undefined {
+  if (!isRecord(raw) || typeof raw.fellBack !== "boolean") return undefined;
+  if (raw.confidence !== undefined && !isNumber(raw.confidence)) return undefined;
+  const confidence = raw.confidence;
+  // `asked` is the provider's own answer, kept when the floor replaced it: an answer with a confidence and an `asked` that fell back fell back FOR the floor, whatever words the reason uses.
+  const underFloor = raw.fellBack && confidence !== undefined && raw.asked !== undefined;
+  return { fellBack: raw.fellBack, confidence, underFloor, floor: underFloor ? floorIn(raw.reason) : undefined };
+}
+
+function floorIn(reason: unknown): number | undefined {
+  const named = typeof reason === "string" ? FLOOR_IN_REASON.exec(reason)?.[1] : undefined;
+  return named === undefined ? undefined : Number(named);
+}
+
+function tallyFor(tallies: Map<string, Tally>, use: string, question: string): Tally {
+  const key = JSON.stringify([use, question]);
+  let tally = tallies.get(key);
+  if (tally === undefined) {
+    tally = { use, question, asked: 0, underFloor: 0, otherFallback: 0, confidences: [], floor: undefined };
+    tallies.set(key, tally);
   }
+  return tally;
 }
 
-async function main(): Promise<void> {
-  refuseUnknownFlags(["--since", "--since=", "--log="], { entry: import.meta.url, command: "node src/provider-confidence.ts" });
-  const since = sinceFrom(process.argv);
-  const windowMs = since === undefined ? DEFAULT_WINDOW_MS : parseWindow(since);
-  if (windowMs === undefined) cannotAsk(`--since takes a number and m, h or d (30m, 24h, 7d), not ${JSON.stringify(since)}.`);
-  const logPath = flagValue(process.argv, "log") ?? await hostLogPath();
-  const reading = confidenceReading(readLog(logPath), { now: Date.now(), windowMs, declaredFloor: await declaredFloorOrNone() });
-  process.stdout.write(`${formatConfidenceReading(reading)}\n`);
-  process.exit(EXIT.REPORTED);
+function addAnswer(tally: Tally, answer: AnswerReading, at: number): void {
+  tally.asked += 1;
+  if (answer.confidence !== undefined) tally.confidences.push(answer.confidence);
+  if (answer.underFloor) tally.underFloor += 1;
+  else if (answer.fellBack) tally.otherFallback += 1;
+  // The latest floor wins: a floor that was moved is the one now in force.
+  if (answer.floor !== undefined && (tally.floor === undefined || at >= tally.floor.at)) tally.floor = { value: answer.floor, at };
+}
+
+function rowOf(tally: Tally, declaredFloor: number | undefined): ConfidenceRow {
+  const floor = tally.floor !== undefined ? { value: tally.floor.value, from: "lines" as const }
+    : declaredFloor !== undefined ? { value: declaredFloor, from: "declared" as const } : undefined;
+  return {
+    use: tally.use, question: tally.question, asked: tally.asked, underFloor: tally.underFloor, otherFallback: tally.otherFallback,
+    answered: tally.confidences.length, underFloorShare: tally.underFloor / tally.asked,
+    meanConfidence: mean(tally.confidences), medianConfidence: median(tally.confidences), floor,
+  };
+}
+
+function median(values: readonly number[]): number | undefined {
+  if (values.length === 0) return undefined;
+  const sorted = [...values].sort((a, b) => a - b);
+  const middle = Math.floor(sorted.length / 2);
+  return sorted.length % 2 === 1 ? sorted[middle] : ((sorted[middle - 1] as number) + (sorted[middle] as number)) / 2;
+}
+
+function mean(values: readonly number[]): number | undefined {
+  return values.length === 0 ? undefined : values.reduce((sum, value) => sum + value, 0) / values.length;
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ? realpathSync(process.argv[1]) : "").href) await main();

@@ -163,16 +163,6 @@ export function readRerunsOn5xx({ path, read = (file) => readFileSync(file, "utf
   }
 }
 
-/** The run ids of the ledger's reruns, per UTC day (`YYYY-MM-DD`), oldest id first. A day with none is not a key: ask {@link requiredRedOn5xxReading} for today's zero. */
-export function rerunsPerDay(reruns: RerunOn5xx[]): Map<string, number[]> {
-  const days = new Map<string, number[]>();
-  for (const { at, runId } of reruns) {
-    const day = isoOf(at).slice(0, 10);
-    days.set(day, [...(days.get(day) ?? []), runId].sort((a, b) => a - b));
-  }
-  return days;
-}
-
 /**
  * SIGNAL: REQUIRED CHECKS RERUN ON A GITHUB 5xx (agent-org#1218, chairman a11ign#928): HOW OFTEN GITHUB BROKE A REQUIRED CHECK AND THE TICK ANSWERED IT WITH A RERUN, so the cost of the
  * rerun is measured. Counted from the ledger line the tick writes, per UTC day, with the run ids. A day with no rerun is a COUNT OF ZERO printed in the detail and `clear`, never an absent
@@ -187,6 +177,16 @@ export function requiredRedOn5xxReading({ now, reruns }: { now: number; reruns: 
   const detail = `${ids.length} required check${ids.length === 1 ? " was" : "s were"} rerun on a GitHub 5xx on ${day}${ids.length === 0 ? "" : `: run ${ids.join(", run ")}`}`;
   if (ids.length === 0) return { signal, status: "clear", detail };
   return { signal, status: "tripped", firstTrippedAt: null, discriminator: `${signal}@${day}:${ids.join(",")}`, detail };
+}
+
+/** The run ids of the ledger's reruns, per UTC day (`YYYY-MM-DD`), oldest id first. A day with none is not a key: ask {@link requiredRedOn5xxReading} for today's zero. */
+export function rerunsPerDay(reruns: RerunOn5xx[]): Map<string, number[]> {
+  const days = new Map<string, number[]>();
+  for (const { at, runId } of reruns) {
+    const day = isoOf(at).slice(0, 10);
+    days.set(day, [...(days.get(day) ?? []), runId].sort((a, b) => a - b));
+  }
+  return days;
 }
 
 /**

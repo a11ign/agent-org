@@ -111,6 +111,8 @@ export type Started = Unit & Readonly<{ address: string | null }>;
 /** The longest one `launchctl`, `systemctl` or `herdr` call may take: the limit `agent-tool-update.ts` gives herdr. A call that passes it is killed and answers a non-zero result that says so. */
 const RUN_TIMEOUT_MS = 120_000;
 
+const defaultRun: Run = (file, args) => runWithin(file, args, RUN_TIMEOUT_MS);
+
 /** `spawnSync` with a time limit (A11-225): a call that does not finish in `timeoutMs` is a failed result whose `stderr` names it, never a wait without an end. */
 export function runWithin(file: string, args: readonly string[], timeoutMs: number): RunResult {
   // The exposure's `tailscale` goes through here when the service runs it itself, so a test that reaches it is refused as `realExec` refuses it (A11-279).
@@ -120,23 +122,6 @@ export function runWithin(file: string, args: readonly string[], timeoutMs: numb
   if ((result.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT") return { status: null, stdout: "", stderr: `\`${[file, ...args].join(" ")}\` did not finish within ${timeoutMs / MS_PER_SECOND}s` };
   if (result.error) return { status: null, stdout: "", stderr: result.error.message };
   return { status: result.status, stdout: result.stdout, stderr: result.stderr };
-}
-
-const defaultRun: Run = (file, args) => runWithin(file, args, RUN_TIMEOUT_MS);
-
-export function defaultServiceDeps(): ServiceDeps {
-  return Object.freeze({
-    platform: process.platform, env: process.env, home: homedir(), uid: userInfo().uid, node: process.execPath, toolRoot: toolEntryOf(TOOL_ROOT),
-    run: defaultRun, exists: existsSync, read: readOrNull, write: (path, text) => writeAtomic(path, text, 0o644), commands: COMMANDS,
-    user: userInfo().username,
-  });
-}
-
-/** The service name a command line gives, `instance` when it gives none. REFUSES any other word. */
-export function serviceName(word: string | undefined): ServiceName {
-  if (word === undefined) return "instance";
-  if ((SERVICE_NAMES as readonly string[]).includes(word)) return word as ServiceName;
-  throw new ServiceRefusal(`\`${word}\` is not a service. Services: ${SERVICE_NAMES.join(", ")}`);
 }
 
 const escapeXml = (text: string) => text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -171,44 +156,127 @@ type Program = Readonly<{
 /** What a unit file is written from: the program, and the log file its output is appended to. */
 type UnitSource = Program & { log: string };
 
+/** The unit's place in the manager's namespace: `gui/<uid>/<label>` for launchd. */
+const launchdTarget = (unit: Unit, deps: ServiceDeps) => `gui/${deps.uid}/${unit.id}`;
+
+const BOOTOUT_WAIT_SECONDS = 25;
+/** How long a bootout is waited for: launchd gives a job `ExitTimeOut` (20 s by default) to exit before it kills it, so a little longer than that. */
+const BOOTOUT_WAIT_MS = BOOTOUT_WAIT_SECONDS * 1000;
+const BOOTOUT_POLL_MS = 250;
+/** `launchctl bootout` exits with these when the label is not loaded (3: no such process, 113: could not find service): the state it was asked for. */
+const LABEL_NOT_LOADED: readonly (number | null)[] = [3, 113];
+/** The line launchctl ends a failed bootstrap with, which sends a person to `sudo` for what a user agent never needs it for. */
+const ROOT_ADVICE = /^Try re-running the command as root for richer errors\.?$/im;
+
+const sleepSync = (ms: number) => { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); };
+
+/** The service a launchctl step acts on: its name, its plist, and the machine's seams. */
+type LaunchdAgent = Readonly<{ name: ServiceName; unit: Unit; deps: ServiceDeps }>;
+
+/** What a launchd failure was doing, which picks the sentence that says what did not happen and the one command that undoes the failure. */
+type LaunchdStep = "enable" | "disable" | "stop" | "restart" | "register";
+const LAUNCHD_PROBLEM: Readonly<Record<LaunchdStep, string>> = { enable: "could not be enabled", disable: "could not be disabled", stop: "did not stop", restart: "did not restart", register: "did not load" };
+
+/** A launchctl command that failed: the step it was part of, the command line, and what launchctl said. */
+type LaunchdFailure = Readonly<{ step: LaunchdStep; command: string; said: string }>;
+
+const isLoaded = ({ unit, deps }: LaunchdAgent) => deps.run("launchctl", ["print", launchdTarget(unit, deps)]).status === 0;
+
+const bootstrap = (agent: LaunchdAgent) => launchctlMust(agent, "register", ["bootstrap", `gui/${agent.deps.uid}`, agent.unit.path]);
+
+/** Runs `launchctl <args>`. REFUSES, in {@link launchdRefusal}'s words, any exit but 0. */
+function launchctlMust(agent: LaunchdAgent, step: LaunchdStep, args: string[]): void {
+  const result = agent.deps.run("launchctl", args);
+  if (result.status !== 0) throw launchdRefusal(agent, failureOf(step, args, result));
+}
+
+/** What launchctl said to a command that failed, without the advice to run as root, or its exit status when it said nothing. */
+function failureOf(step: LaunchdStep, args: string[], result: RunResult): LaunchdFailure {
+  const said = (result.stderr || result.stdout).replace(ROOT_ADVICE, "").trim();
+  return { step, command: `launchctl ${args.join(" ")} failed`, said: said || `exit ${result.status}` };
+}
+
+/** The refusal for a failed launchctl step: which service, what launchctl said, and the one line that fixes it by hand. Never "re-run as root". PURE. */
+function launchdRefusal({ name, unit, deps }: LaunchdAgent, { step, command, said }: LaunchdFailure): ServiceRefusal {
+  const target = launchdTarget(unit, deps);
+  const byHand = `launchctl bootout ${target}; launchctl bootstrap gui/${deps.uid} ${unit.path}`;
+  const fix = {
+    enable: `launchctl enable ${target}`,
+    disable: `launchctl disable ${target}`,
+    stop: `launchctl bootout ${target}`,
+    restart: byHand,
+    register: byHand,
+  }[step];
+  return new ServiceRefusal(`the ${name} service (${unit.id}) ${LAUNCHD_PROBLEM[step]}: ${command}: ${said.replace(/\.$/, "")}. To fix it by hand, run: ${fix}`);
+}
+
 /**
- * The host file's JSON, which names the terminal's session and port. REFUSES, naming the file, one that cannot be read or is not a JSON object:
- * a terminal started on the defaults would serve another herdr session and port than the host file means, and say nothing.
+ * Load the plist just written for a job that is running (an interval job: loaded), since a loaded job keeps the plist it was loaded with (A11-266): booted out, waited for, and bootstrapped. A job that is not loaded is left as it is,
+ * for `agent-org start`, and herdr is never booted out, because that ends every worker's pane. @returns whether the job was loaded again. REFUSES, as `bootoutAndWait` and `bootstrap` do, when launchctl does
  */
-function hostJson(deps: ServiceDeps, service: "terminal" | "herdr" = "terminal"): Record<string, unknown> {
-  const path = hostFilePath(deps.env, deps.home, deps.read);
-  const text = deps.read(path);
-  const reads = service === "herdr" ? "its herdr session" : "its herdr session and port";
-  if (text === null) throw new ServiceRefusal(`the ${service} service reads ${reads} from the host file, and ${path} cannot be read. Run \`agent-org onboard\` first.`);
-  return parseHostObject(text, `the ${service} service reads ${reads} from the host file, and ${path} is not valid JSON. Fix it, then start the ${service} service again.`,
-    `${path} does not hold a JSON object, so the ${service} service has no herdr session${service === "terminal" ? " or port to serve" : ""}`);
+export function reloadRewrittenLaunchd(name: ServiceName, unit: Unit, deps: ServiceDeps): boolean {
+  const agent = { name, unit, deps };
+  // `serviceState` counts an interval job as running while it is loaded and a daemon only while it runs: a daemon that exited and was left loaded is not started by this.
+  if (name === "herdr" || serviceState(name, deps) !== "running") return false;
+  bootoutAndWait(agent);
+  bootstrap(agent);
+  return true;
 }
 
-/** The herdr session ticket mode runs in, from the host file: `tickets.herdrSession`, `tickets` when it names none. REFUSES a host file that cannot be read. */
-export function herdrSessionOfHost(deps: ServiceDeps): string {
-  return terminalTarget(hostJson(deps, "herdr")).session;
-}
-
-/** The first `herdr` in `path` that exists: a unit's `ExecStart` is an absolute path, and a service gets no login shell's PATH to find it by. Null when there is none. */
-function herdrBinary(path: string, exists: (path: string) => boolean): string | null {
-  return path.split(":").map((dir) => join(dir, "herdr")).find((candidate) => exists(candidate)) ?? null;
-}
-
-/** The host file's text as a JSON object. `notJson` and `notObject` are the refusals for text that is not JSON and for JSON that is not an object. */
-function parseHostObject(text: string, notJson: string, notObject: string): Record<string, unknown> {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(text);
-  } catch {
-    throw new ServiceRefusal(notJson);
+/** Boots the label out and waits until launchd no longer lists it, because a bootstrap sent while it is listed fails with `Bootstrap failed: 5`. REFUSES a label still listed after the wait. */
+function bootoutAndWait(agent: LaunchdAgent): void {
+  const { unit, deps } = agent;
+  const target = launchdTarget(unit, deps);
+  const args = ["bootout", target];
+  const booted = deps.run("launchctl", args);
+  if (booted.status !== 0 && !LABEL_NOT_LOADED.includes(booted.status)) throw launchdRefusal(agent, failureOf("register", args, booted));
+  const pause = deps.pause ?? sleepSync;
+  for (let waited = 0; isLoaded(agent); waited += BOOTOUT_POLL_MS) {
+    if (waited >= BOOTOUT_WAIT_MS) throw launchdRefusal(agent, { step: "register", command: `launchctl bootout ${target} did not finish`, said: `the service is still loaded after ${BOOTOUT_WAIT_SECONDS} s` });
+    pause(BOOTOUT_POLL_MS);
   }
-  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) throw new ServiceRefusal(notObject);
-  return parsed as Record<string, unknown>;
 }
 
-/** The channel `auto-update` follows: `main` when `<home>/update-channel` says so, `release` otherwise. */
-export function updateChannel(deps: Pick<ServiceDeps, "env" | "home" | "read">): UpdateChannel {
-  return deps.read(updateChannelPath(deps.env, deps.home))?.trim() === "main" ? "main" : "release";
+/** The one call that says whether a registered service runs, and how its result is read; `not-registered` when no call is needed (A11-478: shared by the synchronous and asynchronous reads). */
+type StateProbe = "not-registered" | Readonly<{ file: "launchctl" | "systemctl"; args: string[]; stateOf: (result: RunResult) => ServiceState }>;
+
+/** Whether `name` is registered, and if so whether it runs. A service this version or this platform cannot run is not registered. */
+export function serviceState(name: ServiceName, deps: ServiceDeps): ServiceState {
+  const probe = stateProbe(name, deps);
+  return probe === "not-registered" ? probe : probe.stateOf(deps.run(probe.file, probe.args));
+}
+
+/** How to tell whether `name` runs. A service this version or this platform cannot run is not registered. */
+function stateProbe(name: ServiceName, deps: ServiceDeps): StateProbe {
+  let unit: Unit;
+  try {
+    unit = unitFor(name, deps);
+  } catch (err) {
+    if (err instanceof ServiceRefusal) return "not-registered";
+    throw err;
+  }
+  if (!deps.exists(unit.path)) return "not-registered";
+  if (unit.manager === "launchd") {
+    // An interval job is between runs nearly always: loaded is as running as it gets.
+    return { file: "launchctl", args: ["print", launchdTarget(unit, deps)],
+      stateOf: (printed) => (printed.status === 0 && (unit.interval || /^\s*state = running\s*$/m.test(printed.stdout)) ? "running" : "stopped") };
+  }
+  return { file: "systemctl", args: ["--user", "is-active", unit.id], stateOf: (result) => (result.stdout.trim() === "active" ? "running" : "stopped") };
+}
+
+/** The unit file that runs `name`. PURE over `deps`. REFUSES a platform with neither launchd nor systemd, and a service `programFor` refuses. */
+export function unitFor(name: ServiceName, deps: ServiceDeps): Unit {
+  if (deps.platform !== "darwin" && deps.platform !== "linux") {
+    throw new ServiceRefusal(`agent-org runs its services under launchd (macOS) or systemd (Linux), and this machine is ${deps.platform}`);
+  }
+  const { description, argv, environment, workingDirectory, tool, everySeconds } = programFor(name, deps);
+  const log = join(agentOrgHome(deps.env, deps.home), "logs", `${name}.log`);
+  if ([...argv, ...Object.values(environment), workingDirectory, log].some((value) => /[\n\r]/.test(value))) {
+    throw new ServiceRefusal("a path holds a line break, which no unit file can carry");
+  }
+  const source: UnitSource = { description, argv, environment, workingDirectory, tool, everySeconds, log };
+  if (deps.platform === "darwin") return launchdUnit(name, deps, source);
+  return systemdUnit(name, deps, source);
 }
 
 /** What `name` runs. PURE over `deps`. REFUSES a service the command table lacks, and a terminal whose plugin or bun is not installed. */
@@ -267,19 +335,44 @@ function programFor(name: ServiceName, deps: ServiceDeps): Program {
   return { description: `herdr web terminal for the ${session} herdr session, on 127.0.0.1:${port}`, ...program, tool: false, everySeconds: null };
 }
 
-/** The unit file that runs `name`. PURE over `deps`. REFUSES a platform with neither launchd nor systemd, and a service `programFor` refuses. */
-export function unitFor(name: ServiceName, deps: ServiceDeps): Unit {
-  if (deps.platform !== "darwin" && deps.platform !== "linux") {
-    throw new ServiceRefusal(`agent-org runs its services under launchd (macOS) or systemd (Linux), and this machine is ${deps.platform}`);
+/**
+ * The host file's JSON, which names the terminal's session and port. REFUSES, naming the file, one that cannot be read or is not a JSON object:
+ * a terminal started on the defaults would serve another herdr session and port than the host file means, and say nothing.
+ */
+function hostJson(deps: ServiceDeps, service: "terminal" | "herdr" = "terminal"): Record<string, unknown> {
+  const path = hostFilePath(deps.env, deps.home, deps.read);
+  const text = deps.read(path);
+  const reads = service === "herdr" ? "its herdr session" : "its herdr session and port";
+  if (text === null) throw new ServiceRefusal(`the ${service} service reads ${reads} from the host file, and ${path} cannot be read. Run \`agent-org onboard\` first.`);
+  return parseHostObject(text, `the ${service} service reads ${reads} from the host file, and ${path} is not valid JSON. Fix it, then start the ${service} service again.`,
+    `${path} does not hold a JSON object, so the ${service} service has no herdr session${service === "terminal" ? " or port to serve" : ""}`);
+}
+
+/** The host file's text as a JSON object. `notJson` and `notObject` are the refusals for text that is not JSON and for JSON that is not an object. */
+function parseHostObject(text: string, notJson: string, notObject: string): Record<string, unknown> {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    throw new ServiceRefusal(notJson);
   }
-  const { description, argv, environment, workingDirectory, tool, everySeconds } = programFor(name, deps);
-  const log = join(agentOrgHome(deps.env, deps.home), "logs", `${name}.log`);
-  if ([...argv, ...Object.values(environment), workingDirectory, log].some((value) => /[\n\r]/.test(value))) {
-    throw new ServiceRefusal("a path holds a line break, which no unit file can carry");
-  }
-  const source: UnitSource = { description, argv, environment, workingDirectory, tool, everySeconds, log };
-  if (deps.platform === "darwin") return launchdUnit(name, deps, source);
-  return systemdUnit(name, deps, source);
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) throw new ServiceRefusal(notObject);
+  return parsed as Record<string, unknown>;
+}
+
+/** The herdr session ticket mode runs in, from the host file: `tickets.herdrSession`, `tickets` when it names none. REFUSES a host file that cannot be read. */
+export function herdrSessionOfHost(deps: ServiceDeps): string {
+  return terminalTarget(hostJson(deps, "herdr")).session;
+}
+
+/** The first `herdr` in `path` that exists: a unit's `ExecStart` is an absolute path, and a service gets no login shell's PATH to find it by. Null when there is none. */
+function herdrBinary(path: string, exists: (path: string) => boolean): string | null {
+  return path.split(":").map((dir) => join(dir, "herdr")).find((candidate) => exists(candidate)) ?? null;
+}
+
+/** The channel `auto-update` follows: `main` when `<home>/update-channel` says so, `release` otherwise. */
+export function updateChannel(deps: Pick<ServiceDeps, "env" | "home" | "read">): UpdateChannel {
+  return deps.read(updateChannelPath(deps.env, deps.home))?.trim() === "main" ? "main" : "release";
 }
 
 /** The launchd plist for `name`. PURE over `deps`. */
@@ -379,77 +472,44 @@ WantedBy=default.target
   return { manager: "systemd", id: service, path: join(dir, service), text, log: null, companion: null, interval: false };
 }
 
-/** The unit's place in the manager's namespace: `gui/<uid>/<label>` for launchd. */
-const launchdTarget = (unit: Unit, deps: ServiceDeps) => `gui/${deps.uid}/${unit.id}`;
+/** {@link serviceState}, with its one `launchctl` or `systemctl` call made through `runAsync`, so a caller on the board thread holds no loop while it runs (A11-478). */
+export async function serviceStateAsync(name: ServiceName, deps: ServiceDeps, runAsync: (file: "launchctl" | "systemctl", args: readonly string[]) => Promise<RunResult>): Promise<ServiceState> {
+  const probe = stateProbe(name, deps);
+  return probe === "not-registered" ? probe : probe.stateOf(await runAsync(probe.file, probe.args));
+}
+
+/**
+ * Register a service the exposure never serves and start it, synchronously (A11-363): what `update` does for the `watchdog` on a machine that has the instance and not the watchdog.
+ * {@link startService} does the same and is asynchronous only for the exposure.
+ */
+export function registerService(name: Exclude<ServiceName, "ui" | "terminal">, deps: ServiceDeps): void {
+  installUnit(name, unitFor(name, deps), deps);
+}
+
+/**
+ * Write the unit (and the oneshot service a timer starts), register it to start at login, and start it. herdr is STARTED, never restarted: a start leaves a running server alone, and a restart ends every worker's
+ * pane and agent.
+ */
+function installUnit(name: ServiceName, unit: Unit, deps: ServiceDeps): void {
+  const previous = deps.read(unit.path);
+  if (unit.companion !== null) deps.write(unit.companion.path, unit.companion.text);
+  deps.write(unit.path, unit.text);
+  if (unit.manager === "launchd") {
+    mkdirSync(dirname(unit.log as string), { recursive: true, mode: 0o700 });
+    const agent = { name, unit, deps };
+    launchctlMust(agent, "enable", ["enable", launchdTarget(unit, deps)]);
+    loadLaunchd(agent, previous);
+    return;
+  }
+  must(deps.run("systemctl", ["--user", "daemon-reload"]), "systemctl --user daemon-reload");
+  must(deps.run("systemctl", ["--user", "enable", unit.id]), `systemctl --user enable ${unit.id}`);
+  const verb = name === "herdr" ? "start" : "restart";
+  must(deps.run("systemctl", ["--user", verb, unit.id]), `systemctl --user ${verb} ${unit.id}`);
+}
 
 function must(result: RunResult, what: string) {
   if (result.status !== 0) throw new ServiceRefusal(`${what} failed: ${(result.stderr || result.stdout).trim() || `exit ${result.status}`}`);
 }
-
-const BOOTOUT_WAIT_SECONDS = 25;
-/** How long a bootout is waited for: launchd gives a job `ExitTimeOut` (20 s by default) to exit before it kills it, so a little longer than that. */
-const BOOTOUT_WAIT_MS = BOOTOUT_WAIT_SECONDS * 1000;
-const BOOTOUT_POLL_MS = 250;
-/** `launchctl bootout` exits with these when the label is not loaded (3: no such process, 113: could not find service): the state it was asked for. */
-const LABEL_NOT_LOADED: readonly (number | null)[] = [3, 113];
-/** The line launchctl ends a failed bootstrap with, which sends a person to `sudo` for what a user agent never needs it for. */
-const ROOT_ADVICE = /^Try re-running the command as root for richer errors\.?$/im;
-
-const sleepSync = (ms: number) => { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); };
-
-/** The service a launchctl step acts on: its name, its plist, and the machine's seams. */
-type LaunchdAgent = Readonly<{ name: ServiceName; unit: Unit; deps: ServiceDeps }>;
-
-/** What a launchd failure was doing, which picks the sentence that says what did not happen and the one command that undoes the failure. */
-type LaunchdStep = "enable" | "disable" | "stop" | "restart" | "register";
-const LAUNCHD_PROBLEM: Readonly<Record<LaunchdStep, string>> = { enable: "could not be enabled", disable: "could not be disabled", stop: "did not stop", restart: "did not restart", register: "did not load" };
-
-/** A launchctl command that failed: the step it was part of, the command line, and what launchctl said. */
-type LaunchdFailure = Readonly<{ step: LaunchdStep; command: string; said: string }>;
-
-/** The refusal for a failed launchctl step: which service, what launchctl said, and the one line that fixes it by hand. Never "re-run as root". PURE. */
-function launchdRefusal({ name, unit, deps }: LaunchdAgent, { step, command, said }: LaunchdFailure): ServiceRefusal {
-  const target = launchdTarget(unit, deps);
-  const byHand = `launchctl bootout ${target}; launchctl bootstrap gui/${deps.uid} ${unit.path}`;
-  const fix = {
-    enable: `launchctl enable ${target}`,
-    disable: `launchctl disable ${target}`,
-    stop: `launchctl bootout ${target}`,
-    restart: byHand,
-    register: byHand,
-  }[step];
-  return new ServiceRefusal(`the ${name} service (${unit.id}) ${LAUNCHD_PROBLEM[step]}: ${command}: ${said.replace(/\.$/, "")}. To fix it by hand, run: ${fix}`);
-}
-
-/** What launchctl said to a command that failed, without the advice to run as root, or its exit status when it said nothing. */
-function failureOf(step: LaunchdStep, args: string[], result: RunResult): LaunchdFailure {
-  const said = (result.stderr || result.stdout).replace(ROOT_ADVICE, "").trim();
-  return { step, command: `launchctl ${args.join(" ")} failed`, said: said || `exit ${result.status}` };
-}
-
-/** Runs `launchctl <args>`. REFUSES, in {@link launchdRefusal}'s words, any exit but 0. */
-function launchctlMust(agent: LaunchdAgent, step: LaunchdStep, args: string[]): void {
-  const result = agent.deps.run("launchctl", args);
-  if (result.status !== 0) throw launchdRefusal(agent, failureOf(step, args, result));
-}
-
-const isLoaded = ({ unit, deps }: LaunchdAgent) => deps.run("launchctl", ["print", launchdTarget(unit, deps)]).status === 0;
-
-/** Boots the label out and waits until launchd no longer lists it, because a bootstrap sent while it is listed fails with `Bootstrap failed: 5`. REFUSES a label still listed after the wait. */
-function bootoutAndWait(agent: LaunchdAgent): void {
-  const { unit, deps } = agent;
-  const target = launchdTarget(unit, deps);
-  const args = ["bootout", target];
-  const booted = deps.run("launchctl", args);
-  if (booted.status !== 0 && !LABEL_NOT_LOADED.includes(booted.status)) throw launchdRefusal(agent, failureOf("register", args, booted));
-  const pause = deps.pause ?? sleepSync;
-  for (let waited = 0; isLoaded(agent); waited += BOOTOUT_POLL_MS) {
-    if (waited >= BOOTOUT_WAIT_MS) throw launchdRefusal(agent, { step: "register", command: `launchctl bootout ${target} did not finish`, said: `the service is still loaded after ${BOOTOUT_WAIT_SECONDS} s` });
-    pause(BOOTOUT_POLL_MS);
-  }
-}
-
-const bootstrap = (agent: LaunchdAgent) => launchctlMust(agent, "register", ["bootstrap", `gui/${agent.deps.uid}`, agent.unit.path]);
 
 /**
  * Loads the agent's plist into the user's launchd domain, whatever is there already (A11-224): `launchctl bootstrap` refuses a label that is loaded. A label not loaded is bootstrapped. A loaded
@@ -470,50 +530,63 @@ function loadLaunchd(agent: LaunchdAgent, previous: string | null): void {
   } else bootstrap(agent);
 }
 
+/** What {@link reapplyServes} found at one served service's port: this board's entry already there, put back, another's (left alone), or a port it could not read or serve. */
+export type ServeCheck = Readonly<{ service: "ui" | "terminal"; state: "present" | "reapplied" | "foreign" | "refused"; port: number | null; why?: string }>;
+
+/** The services the exposure serves, in the order they are checked. */
+const SERVED_SERVICES = ["ui", "terminal"] as const;
+
 /**
- * Load the plist just written for a job that is running (an interval job: loaded), since a loaded job keeps the plist it was loaded with (A11-266): booted out, waited for, and bootstrapped. A job that is not loaded is left as it is,
- * for `agent-org start`, and herdr is never booted out, because that ends every worker's pane. @returns whether the job was loaded again. REFUSES, as `bootoutAndWait` and `bootstrap` do, when launchctl does
+ * Put back the board's and the terminal's serves that are gone (A11-279). The exposure's serves were set only when `agent-org start` ran, so a host that restarted, a tailscaled that restarted, or a `tailscale serve` that removed them left
+ * every terminal link dead until a person served them again (2026-10-25: twice). For each service the exposure serves that is REGISTERED AND RUNNING (a service `agent-org stop` stopped keeps its unit file, and its serve was removed on purpose): a port with this board's entry is left as it is, a free port is served again, and a
+ * port another entry holds (or that is open to the internet) is reported and never touched. A host the readers refuse, an exposure that is not ready, and a serve that fails are each one `refused` check with the sentence to act on. NEVER
+ * THROWS: it runs inside the instance's tick. A service that is not registered or not running, and a host on `local`, have no check.
  */
-export function reloadRewrittenLaunchd(name: ServiceName, unit: Unit, deps: ServiceDeps): boolean {
-  const agent = { name, unit, deps };
-  // `serviceState` counts an interval job as running while it is loaded and a daemon only while it runs: a daemon that exited and was left loaded is not started by this.
-  if (name === "herdr" || serviceState(name, deps) !== "running") return false;
-  bootoutAndWait(agent);
-  bootstrap(agent);
-  return true;
-}
-
-/** The one call that says whether a registered service runs, and how its result is read; `not-registered` when no call is needed (A11-478: shared by the synchronous and asynchronous reads). */
-type StateProbe = "not-registered" | Readonly<{ file: "launchctl" | "systemctl"; args: string[]; stateOf: (result: RunResult) => ServiceState }>;
-
-/** How to tell whether `name` runs. A service this version or this platform cannot run is not registered. */
-function stateProbe(name: ServiceName, deps: ServiceDeps): StateProbe {
-  let unit: Unit;
-  try {
-    unit = unitFor(name, deps);
-  } catch (err) {
-    if (err instanceof ServiceRefusal) return "not-registered";
-    throw err;
+export async function reapplyServes(deps: ServiceDeps): Promise<readonly ServeCheck[]> {
+  const checks: ServeCheck[] = [];
+  for (const name of SERVED_SERVICES) {
+    try {
+      if (serviceState(name, deps) !== "running") continue;
+      const check = await reapplyOne(name, deps);
+      if (check !== null) checks.push(check);
+    } catch (err) {
+      checks.push({ service: name, state: "refused", port: null, why: err instanceof Error ? err.message : String(err) });
+    }
   }
-  if (!deps.exists(unit.path)) return "not-registered";
-  if (unit.manager === "launchd") {
-    // An interval job is between runs nearly always: loaded is as running as it gets.
-    return { file: "launchctl", args: ["print", launchdTarget(unit, deps)],
-      stateOf: (printed) => (printed.status === 0 && (unit.interval || /^\s*state = running\s*$/m.test(printed.stdout)) ? "running" : "stopped") };
+  return checks;
+}
+
+/** The serve check of one running service that the exposure serves: its entry is looked at, and put back when the port is free. PRESENT is the answer for this board's own entry; a port another entry holds is `foreign` and is never touched. */
+async function reapplyOne(name: "ui" | "terminal", deps: ServiceDeps): Promise<ServeCheck | null> {
+  const served = await servedAt(name, deps);
+  if (served === null) return null;
+  const { exposure, port, local } = served;
+  const not = (why: string): ServeCheck => ({ service: name, state: "refused", port, why });
+  const unready = exposure.readiness();
+  if (unready !== null) return not(unready);
+  const state = exposure.portState(port, local);
+  if (state.kind === "ours" && !state.funnel) return { service: name, state: "present", port };
+  if (state.kind !== "free" || state.funnel) return { service: name, state: "foreign", port, why: exposure.claim(port, local, name) ?? `port ${port} serves ${state.proxy ?? "another entry"}` };
+  const result = exposure.serve(port, local);
+  return result.status === 0 ? { service: name, state: "reapplied", port } : not(result.refusal ?? result.stderr);
+}
+
+/**
+ * Which port `name` is served on by the exposure, and the loopback port it listens on. Null when the service is not served: the instance and auto-update never are, and neither is a
+ * host whose exposure serves nothing (`local`). A host file the readers refuse, or an exposure whose settings are not valid, is refused by name.
+ */
+async function servedAt(name: ServiceName, deps: ServiceDeps): Promise<Served | null> {
+  if (name !== "ui" && name !== "terminal") return null;
+  const host = hostObject(deps);
+  if (host === null) return null;
+  const block = host.tickets ?? {};
+  if (typeof block !== "object" || block === null || Array.isArray(block)) {
+    throw new ServiceRefusal(`the \`tickets\` block of ${hostFilePath(deps.env, deps.home, deps.read)} must be an object, so the exposure cannot be checked`);
   }
-  return { file: "systemctl", args: ["--user", "is-active", unit.id], stateOf: (result) => (result.stdout.trim() === "active" ? "running" : "stopped") };
-}
-
-/** Whether `name` is registered, and if so whether it runs. A service this version or this platform cannot run is not registered. */
-export function serviceState(name: ServiceName, deps: ServiceDeps): ServiceState {
-  const probe = stateProbe(name, deps);
-  return probe === "not-registered" ? probe : probe.stateOf(deps.run(probe.file, probe.args));
-}
-
-/** {@link serviceState}, with its one `launchctl` or `systemctl` call made through `runAsync`, so a caller on the board thread holds no loop while it runs (A11-478). */
-export async function serviceStateAsync(name: ServiceName, deps: ServiceDeps, runAsync: (file: "launchctl" | "systemctl", args: readonly string[]) => Promise<RunResult>): Promise<ServiceState> {
-  const probe = stateProbe(name, deps);
-  return probe === "not-registered" ? probe : probe.stateOf(await runAsync(probe.file, probe.args));
+  const exposure = await exposureOf(host, deps);
+  const ports = exposure.ports();
+  if (ports === null) return null;
+  return { name, port: ports[name], local: name === "ui" ? uiPortOf(block as Record<string, unknown>) : terminalTarget(host).port, exposure };
 }
 
 /**
@@ -548,160 +621,6 @@ async function exposureOf(host: Record<string, unknown>, deps: ServiceDeps): Pro
 }
 
 /**
- * Which port `name` is served on by the exposure, and the loopback port it listens on. Null when the service is not served: the instance and auto-update never are, and neither is a
- * host whose exposure serves nothing (`local`). A host file the readers refuse, or an exposure whose settings are not valid, is refused by name.
- */
-async function servedAt(name: ServiceName, deps: ServiceDeps): Promise<Served | null> {
-  if (name !== "ui" && name !== "terminal") return null;
-  const host = hostObject(deps);
-  if (host === null) return null;
-  const block = host.tickets ?? {};
-  if (typeof block !== "object" || block === null || Array.isArray(block)) {
-    throw new ServiceRefusal(`the \`tickets\` block of ${hostFilePath(deps.env, deps.home, deps.read)} must be an object, so the exposure cannot be checked`);
-  }
-  const exposure = await exposureOf(host, deps);
-  const ports = exposure.ports();
-  if (ports === null) return null;
-  return { name, port: ports[name], local: name === "ui" ? uiPortOf(block as Record<string, unknown>) : terminalTarget(host).port, exposure };
-}
-
-/** The name the exposure answers to: refuses before anything starts when this machine cannot be served, with the exposure's own sentence and its fix. */
-async function machineName(served: Served): Promise<string> {
-  const { exposure } = served;
-  const why = exposure.readiness();
-  if (why !== null) throw new ServiceRefusal(why);
-  const name = await exposure.machineName();
-  if (name === null) throw new ServiceRefusal("the exposure has no name for this machine, so there is no name for the board to answer to");
-  return name;
-}
-
-/** Removes this service's own entry from the exposure, once the service has stopped. Only that port's entry is removed, and only when it still proxies to this service. */
-function removeServe(served: Served): void {
-  const left = `the ${served.name} service is stopped, but its entry on port ${served.port} was not removed`;
-  let state;
-  try {
-    state = served.exposure.portState(served.port, served.local);
-  } catch (err) {
-    throw new ServiceRefusal(`${left}: ${(err as Error).message}`);
-  }
-  if (state.kind !== "ours") return;
-  const removed = served.exposure.unserve(served.port, { local: served.local });
-  if (removed.status !== 0) throw new ServiceRefusal(`${left}: ${removed.refusal ?? removed.stderr}`);
-}
-
-/**
- * Write the unit, register it to start at login, and start it. Starting a service that runs already leaves it running. A page or terminal that
- * the exposure serves is checked first (nothing starts on a refusal), then started, then given its entry.
- */
-export async function startService(name: ServiceName, deps: ServiceDeps): Promise<Started> {
-  const unit = unitFor(name, deps);
-  const hostFile = hostFilePath(deps.env, deps.home, deps.read);
-  if (!deps.exists(hostFile)) throw new ServiceRefusal(`there is no host file at ${hostFile}. Run \`agent-org onboard\` first.`);
-  const served = await servedAt(name, deps);
-  const dns = served === null ? null : await machineName(served);
-  if (served !== null) {
-    const taken = served.exposure.claim(served.port, served.local, served.name);
-    if (taken !== null) throw new ServiceRefusal(taken);
-  }
-  installUnit(name, unit, deps);
-  if (served === null || dns === null) return { ...unit, address: null };
-  const result = served.exposure.serve(served.port, served.local);
-  if (result.status !== 0) throw new TailnetRefusal(`the ${name} service started on 127.0.0.1, but the exposure does not reach it: ${result.refusal ?? result.stderr}`);
-  // The address says the port it is served on, as a browser is given it: the origin that names it, else the first one the exposure gives.
-  const origins = served.exposure.origins({ name: dns, port: served.port });
-  return { ...unit, address: `${origins.find((origin) => origin.endsWith(`:${served.port}`)) ?? origins[0]}/` };
-}
-
-/**
- * Write the unit (and the oneshot service a timer starts), register it to start at login, and start it. herdr is STARTED, never restarted: a start leaves a running server alone, and a restart ends every worker's
- * pane and agent.
- */
-function installUnit(name: ServiceName, unit: Unit, deps: ServiceDeps): void {
-  const previous = deps.read(unit.path);
-  if (unit.companion !== null) deps.write(unit.companion.path, unit.companion.text);
-  deps.write(unit.path, unit.text);
-  if (unit.manager === "launchd") {
-    mkdirSync(dirname(unit.log as string), { recursive: true, mode: 0o700 });
-    const agent = { name, unit, deps };
-    launchctlMust(agent, "enable", ["enable", launchdTarget(unit, deps)]);
-    loadLaunchd(agent, previous);
-    return;
-  }
-  must(deps.run("systemctl", ["--user", "daemon-reload"]), "systemctl --user daemon-reload");
-  must(deps.run("systemctl", ["--user", "enable", unit.id]), `systemctl --user enable ${unit.id}`);
-  const verb = name === "herdr" ? "start" : "restart";
-  must(deps.run("systemctl", ["--user", verb, unit.id]), `systemctl --user ${verb} ${unit.id}`);
-}
-
-/**
- * Register a service the exposure never serves and start it, synchronously (A11-363): what `update` does for the `watchdog` on a machine that has the instance and not the watchdog.
- * {@link startService} does the same and is asynchronous only for the exposure.
- */
-export function registerService(name: Exclude<ServiceName, "ui" | "terminal">, deps: ServiceDeps): void {
-  installUnit(name, unitFor(name, deps), deps);
-}
-
-/** What {@link reapplyServes} found at one served service's port: this board's entry already there, put back, another's (left alone), or a port it could not read or serve. */
-export type ServeCheck = Readonly<{ service: "ui" | "terminal"; state: "present" | "reapplied" | "foreign" | "refused"; port: number | null; why?: string }>;
-
-/** The services the exposure serves, in the order they are checked. */
-const SERVED_SERVICES = ["ui", "terminal"] as const;
-
-/** The serve check of one running service that the exposure serves: its entry is looked at, and put back when the port is free. PRESENT is the answer for this board's own entry; a port another entry holds is `foreign` and is never touched. */
-async function reapplyOne(name: "ui" | "terminal", deps: ServiceDeps): Promise<ServeCheck | null> {
-  const served = await servedAt(name, deps);
-  if (served === null) return null;
-  const { exposure, port, local } = served;
-  const not = (why: string): ServeCheck => ({ service: name, state: "refused", port, why });
-  const unready = exposure.readiness();
-  if (unready !== null) return not(unready);
-  const state = exposure.portState(port, local);
-  if (state.kind === "ours" && !state.funnel) return { service: name, state: "present", port };
-  if (state.kind !== "free" || state.funnel) return { service: name, state: "foreign", port, why: exposure.claim(port, local, name) ?? `port ${port} serves ${state.proxy ?? "another entry"}` };
-  const result = exposure.serve(port, local);
-  return result.status === 0 ? { service: name, state: "reapplied", port } : not(result.refusal ?? result.stderr);
-}
-
-/**
- * Put back the board's and the terminal's serves that are gone (A11-279). The exposure's serves were set only when `agent-org start` ran, so a host that restarted, a tailscaled that restarted, or a `tailscale serve` that removed them left
- * every terminal link dead until a person served them again (2026-10-25: twice). For each service the exposure serves that is REGISTERED AND RUNNING (a service `agent-org stop` stopped keeps its unit file, and its serve was removed on purpose): a port with this board's entry is left as it is, a free port is served again, and a
- * port another entry holds (or that is open to the internet) is reported and never touched. A host the readers refuse, an exposure that is not ready, and a serve that fails are each one `refused` check with the sentence to act on. NEVER
- * THROWS: it runs inside the instance's tick. A service that is not registered or not running, and a host on `local`, have no check.
- */
-export async function reapplyServes(deps: ServiceDeps): Promise<readonly ServeCheck[]> {
-  const checks: ServeCheck[] = [];
-  for (const name of SERVED_SERVICES) {
-    try {
-      if (serviceState(name, deps) !== "running") continue;
-      const check = await reapplyOne(name, deps);
-      if (check !== null) checks.push(check);
-    } catch (err) {
-      checks.push({ service: name, state: "refused", port: null, why: err instanceof Error ? err.message : String(err) });
-    }
-  }
-  return checks;
-}
-
-/**
- * Stop the service and keep it from starting at login. The unit file stays, so `start` and `doctor` still find it. A page or terminal that
- * the exposure serves then loses its own entry, and nothing else.
- */
-export async function stopService(name: ServiceName, deps: ServiceDeps): Promise<void> {
-  const unit = unitFor(name, deps);
-  if (!deps.exists(unit.path)) throw new ServiceRefusal(`the ${name} service is not registered. \`agent-org start ${name}\` registers and starts it.`);
-  if (unit.manager === "launchd") {
-    const target = launchdTarget(unit, deps);
-    const agent = { name, unit, deps };
-    if (isLoaded(agent)) launchctlMust(agent, "stop", ["bootout", target]);
-    launchctlMust(agent, "disable", ["disable", target]);
-  } else {
-    must(deps.run("systemctl", ["--user", "disable", "--now", unit.id]), `systemctl --user disable --now ${unit.id}`);
-  }
-  const served = await servedAt(name, deps);
-  if (served !== null) removeServe(served);
-}
-
-/**
  * How long `name`'s unit has been active, in ms, or null when it is not running (A11-363): the watchdog leaves an instance that is still starting alone, and one a person stopped. `uptimeMs` is how long the machine has been up,
  * which systemd's monotonic timestamp is measured against. A launchd job is not timed (its job restarts it by itself), so it reads as long active.
  */
@@ -711,26 +630,6 @@ export function activeForMs(name: ServiceName, deps: ServiceDeps, uptimeMs: numb
   if (unit.manager !== "systemd") return Infinity;
   const since = Number(deps.run("systemctl", ["--user", "show", "--property=ActiveEnterTimestampMonotonic", "--value", unit.id]).stdout.trim());
   return Number.isFinite(since) && since > 0 ? Math.max(0, uptimeMs - since / 1000) : Infinity;
-}
-
-/**
- * Why systemd will not load `name`'s unit, or null when it loads (or the service is not registered, or runs under launchd). systemd's load state
- * says only `bad-setting`; the line it refused is `systemd-analyze verify`'s, such as `WorkingDirectory= path is not absolute`.
- */
-export function unitProblem(name: ServiceName, deps: ServiceDeps): string | null {
-  let unit: Unit;
-  try {
-    unit = unitFor(name, deps);
-  } catch (err) {
-    if (err instanceof ServiceRefusal) return null;
-    throw err;
-  }
-  if (unit.manager !== "systemd" || !deps.exists(unit.path)) return null;
-  const state = deps.run("systemctl", ["--user", "show", "--property=LoadState", "--value", unit.id]).stdout.trim();
-  if (state !== "bad-setting" && state !== "error") return null;
-  const verify = deps.run("systemd-analyze", ["--user", "verify", unit.path]);
-  const lines = `${verify.stderr}\n${verify.stdout}`.split("\n").map((line) => line.trim()).filter((line) => line.includes(unit.id) && line !== "");
-  return `systemd reads ${unit.id} as ${state}${lines.length > 0 ? `: ${lines.join("; ")}` : ""}`;
 }
 
 /**
@@ -822,4 +721,105 @@ export async function main(argv: string[], deps: ServiceDeps = defaultServiceDep
     out.error(`agent-org: ${(err as Error).message}`);
     return REFUSED;
   }
+}
+
+/**
+ * Why systemd will not load `name`'s unit, or null when it loads (or the service is not registered, or runs under launchd). systemd's load state
+ * says only `bad-setting`; the line it refused is `systemd-analyze verify`'s, such as `WorkingDirectory= path is not absolute`.
+ */
+export function unitProblem(name: ServiceName, deps: ServiceDeps): string | null {
+  let unit: Unit;
+  try {
+    unit = unitFor(name, deps);
+  } catch (err) {
+    if (err instanceof ServiceRefusal) return null;
+    throw err;
+  }
+  if (unit.manager !== "systemd" || !deps.exists(unit.path)) return null;
+  const state = deps.run("systemctl", ["--user", "show", "--property=LoadState", "--value", unit.id]).stdout.trim();
+  if (state !== "bad-setting" && state !== "error") return null;
+  const verify = deps.run("systemd-analyze", ["--user", "verify", unit.path]);
+  const lines = `${verify.stderr}\n${verify.stdout}`.split("\n").map((line) => line.trim()).filter((line) => line.includes(unit.id) && line !== "");
+  return `systemd reads ${unit.id} as ${state}${lines.length > 0 ? `: ${lines.join("; ")}` : ""}`;
+}
+
+/**
+ * Stop the service and keep it from starting at login. The unit file stays, so `start` and `doctor` still find it. A page or terminal that
+ * the exposure serves then loses its own entry, and nothing else.
+ */
+export async function stopService(name: ServiceName, deps: ServiceDeps): Promise<void> {
+  const unit = unitFor(name, deps);
+  if (!deps.exists(unit.path)) throw new ServiceRefusal(`the ${name} service is not registered. \`agent-org start ${name}\` registers and starts it.`);
+  if (unit.manager === "launchd") {
+    const target = launchdTarget(unit, deps);
+    const agent = { name, unit, deps };
+    if (isLoaded(agent)) launchctlMust(agent, "stop", ["bootout", target]);
+    launchctlMust(agent, "disable", ["disable", target]);
+  } else {
+    must(deps.run("systemctl", ["--user", "disable", "--now", unit.id]), `systemctl --user disable --now ${unit.id}`);
+  }
+  const served = await servedAt(name, deps);
+  if (served !== null) removeServe(served);
+}
+
+/** Removes this service's own entry from the exposure, once the service has stopped. Only that port's entry is removed, and only when it still proxies to this service. */
+function removeServe(served: Served): void {
+  const left = `the ${served.name} service is stopped, but its entry on port ${served.port} was not removed`;
+  let state;
+  try {
+    state = served.exposure.portState(served.port, served.local);
+  } catch (err) {
+    throw new ServiceRefusal(`${left}: ${(err as Error).message}`);
+  }
+  if (state.kind !== "ours") return;
+  const removed = served.exposure.unserve(served.port, { local: served.local });
+  if (removed.status !== 0) throw new ServiceRefusal(`${left}: ${removed.refusal ?? removed.stderr}`);
+}
+
+/**
+ * Write the unit, register it to start at login, and start it. Starting a service that runs already leaves it running. A page or terminal that
+ * the exposure serves is checked first (nothing starts on a refusal), then started, then given its entry.
+ */
+export async function startService(name: ServiceName, deps: ServiceDeps): Promise<Started> {
+  const unit = unitFor(name, deps);
+  const hostFile = hostFilePath(deps.env, deps.home, deps.read);
+  if (!deps.exists(hostFile)) throw new ServiceRefusal(`there is no host file at ${hostFile}. Run \`agent-org onboard\` first.`);
+  const served = await servedAt(name, deps);
+  const dns = served === null ? null : await machineName(served);
+  if (served !== null) {
+    const taken = served.exposure.claim(served.port, served.local, served.name);
+    if (taken !== null) throw new ServiceRefusal(taken);
+  }
+  installUnit(name, unit, deps);
+  if (served === null || dns === null) return { ...unit, address: null };
+  const result = served.exposure.serve(served.port, served.local);
+  if (result.status !== 0) throw new TailnetRefusal(`the ${name} service started on 127.0.0.1, but the exposure does not reach it: ${result.refusal ?? result.stderr}`);
+  // The address says the port it is served on, as a browser is given it: the origin that names it, else the first one the exposure gives.
+  const origins = served.exposure.origins({ name: dns, port: served.port });
+  return { ...unit, address: `${origins.find((origin) => origin.endsWith(`:${served.port}`)) ?? origins[0]}/` };
+}
+
+/** The name the exposure answers to: refuses before anything starts when this machine cannot be served, with the exposure's own sentence and its fix. */
+async function machineName(served: Served): Promise<string> {
+  const { exposure } = served;
+  const why = exposure.readiness();
+  if (why !== null) throw new ServiceRefusal(why);
+  const name = await exposure.machineName();
+  if (name === null) throw new ServiceRefusal("the exposure has no name for this machine, so there is no name for the board to answer to");
+  return name;
+}
+
+/** The service name a command line gives, `instance` when it gives none. REFUSES any other word. */
+export function serviceName(word: string | undefined): ServiceName {
+  if (word === undefined) return "instance";
+  if ((SERVICE_NAMES as readonly string[]).includes(word)) return word as ServiceName;
+  throw new ServiceRefusal(`\`${word}\` is not a service. Services: ${SERVICE_NAMES.join(", ")}`);
+}
+
+export function defaultServiceDeps(): ServiceDeps {
+  return Object.freeze({
+    platform: process.platform, env: process.env, home: homedir(), uid: userInfo().uid, node: process.execPath, toolRoot: toolEntryOf(TOOL_ROOT),
+    run: defaultRun, exists: existsSync, read: readOrNull, write: (path, text) => writeAtomic(path, text, 0o644), commands: COMMANDS,
+    user: userInfo().username,
+  });
 }

@@ -40,33 +40,6 @@ const factsOf = (items: Record<string, any>) => ({ items });
 const closedFact = { state: "closed", labels: [], resolvedAt: CLOSED_AT, changedAt: CLOSED_AT };
 const openFact = { state: "open", labels: [], resolvedAt: null, changedAt: null };
 
-/**
- * A GitHub in memory. `labels` is what each row carries; every call is logged in `calls`; `fail` names a call (`readLabels`, `setLabels`, `mergedClosers`, `promote`, `comment`) that throws for a row.
- * @param {{ rows: Record<number, string[]>, merged?: Record<number, { number: number, mergedAt: string }>, refuse?: Record<number, string>, fail?: Record<string, number[]> }} setup
- */
-function world({ rows, merged = {}, refuse = {}, fail = {} }: { rows: Record<number, string[]>; merged?: Record<number, { number: number; mergedAt: string; }>; refuse?: Record<number, string>; fail?: Record<string, number[]>; }) {
-  const labels = Object.fromEntries(Object.entries(rows).map(([n, l]) => [n, [...l]]));
-  const calls: string[] = [];
-  const comments: Record<number, string[]> = {};
-  const maybeFail = (call: string, n: number) => { if (fail[call]?.includes(n)) throw new Error(`HTTP 502 on ${call} #${n}`); };
-  const io: import("./unpark-satisfied.ts").UnparkIo = {
-    readLabels: (n) => { calls.push(`readLabels ${n}`); maybeFail("readLabels", n); return { labels: [...labels[n]], state: "OPEN" }; },
-    setLabels: (n, set) => { calls.push(`setLabels ${n} ${set.join(",")}`); maybeFail("setLabels", n); labels[n] = [...set]; },
-    promote: (n) => {
-      calls.push(`promote ${n}`); maybeFail("promote", n);
-      if (refuse[n]) return { ok: false, refusal: refuse[n] };
-      labels[n] = ["ready", ...labels[n].filter((l) => l !== "backlog")];
-      return { ok: true };
-    },
-    mergedClosers: (n) => { calls.push(`mergedClosers ${n}`); maybeFail("mergedClosers", n); return merged[n] ? [merged[n]] : []; },
-    closedAt: () => CLOSED_AT,
-    comment: (n, body) => { calls.push(`comment ${n}`); maybeFail("comment", n); (comments[n] ??= []).push(body); },
-  };
-  /** @returns {any[]} the tick's rows as the world stands */
-  const tickRows = (more: Record<number, Record<string, any>> = {}): any[] => Object.entries(labels).map(([n, l]) => tickRow(Number(n), l, more[Number(n)] ?? {}));
-  return { io, labels, calls, comments, tickRows };
-}
-
 /** @param {string[]} labels @returns {string | null} the verdict on a complete row carrying these labels with nothing merged against it */
 const ineligibilityOf = (labels: string[]): string | null => ineligibility(tickRow(1, labels), labels, () => []);
 /** @param {any} row @param {any} facts */
@@ -371,7 +344,7 @@ test("(#4202) PIN: every script the gate starts that carries a launch guard is r
   assert.match(read("./unpark-satisfied.ts"), /spawnSync\(process\.execPath, \[ROW_FILE_ENTRY[^\n]*cwd: launch\.dir/, "row-file is spawned from the owned worktree");
 });
 
-// ---- agent-org#1618: a refusal for budget waits; any other refusal is asked again ------------------------------------------------------------------------------------------------------
+// ---- agent-org#1618: a refusal for budget waits; any other refusal is asked again
 
 const DUE = `${COMPLETE}\nNot-before: ${PASSED}\n`;
 /** A deferral kept in memory, the seam `unparkSatisfied` takes; `held` is what a later tick would read. */
@@ -388,6 +361,33 @@ const meteredWorld = (cap: number) => {
   const io: import("./unpark-satisfied.ts").UnparkIo = { ...w.io, readLabels: (n) => { asked += 1; return metered.readLabels(n); } };
   return { io, asked: () => asked, w };
 };
+
+/**
+ * A GitHub in memory. `labels` is what each row carries; every call is logged in `calls`; `fail` names a call (`readLabels`, `setLabels`, `mergedClosers`, `promote`, `comment`) that throws for a row.
+ * @param {{ rows: Record<number, string[]>, merged?: Record<number, { number: number, mergedAt: string }>, refuse?: Record<number, string>, fail?: Record<string, number[]> }} setup
+ */
+function world({ rows, merged = {}, refuse = {}, fail = {} }: { rows: Record<number, string[]>; merged?: Record<number, { number: number; mergedAt: string; }>; refuse?: Record<number, string>; fail?: Record<string, number[]>; }) {
+  const labels = Object.fromEntries(Object.entries(rows).map(([n, l]) => [n, [...l]]));
+  const calls: string[] = [];
+  const comments: Record<number, string[]> = {};
+  const maybeFail = (call: string, n: number) => { if (fail[call]?.includes(n)) throw new Error(`HTTP 502 on ${call} #${n}`); };
+  const io: import("./unpark-satisfied.ts").UnparkIo = {
+    readLabels: (n) => { calls.push(`readLabels ${n}`); maybeFail("readLabels", n); return { labels: [...labels[n]], state: "OPEN" }; },
+    setLabels: (n, set) => { calls.push(`setLabels ${n} ${set.join(",")}`); maybeFail("setLabels", n); labels[n] = [...set]; },
+    promote: (n) => {
+      calls.push(`promote ${n}`); maybeFail("promote", n);
+      if (refuse[n]) return { ok: false, refusal: refuse[n] };
+      labels[n] = ["ready", ...labels[n].filter((l) => l !== "backlog")];
+      return { ok: true };
+    },
+    mergedClosers: (n) => { calls.push(`mergedClosers ${n}`); maybeFail("mergedClosers", n); return merged[n] ? [merged[n]] : []; },
+    closedAt: () => CLOSED_AT,
+    comment: (n, body) => { calls.push(`comment ${n}`); maybeFail("comment", n); (comments[n] ??= []).push(body); },
+  };
+  /** @returns {any[]} the tick's rows as the world stands */
+  const tickRows = (more: Record<number, Record<string, any>> = {}): any[] => Object.entries(labels).map(([n, l]) => tickRow(Number(n), l, more[Number(n)] ?? {}));
+  return { io, labels, calls, comments, tickRows };
+}
 
 test("(#1618) the refusal the meter throws is read as a budget refusal, and a failure of GitHub is not", () => {
   assert.throws(() => meteredRun(() => "", budgetOf({ cap: 0 }))(["issue", "view", "40"]), (error: Error) => BUDGET_REFUSAL.test(error.message));

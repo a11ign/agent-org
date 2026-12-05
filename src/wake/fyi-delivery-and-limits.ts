@@ -55,20 +55,20 @@ export const CLEAR_TIMEOUT_MS = 30_000;
 export const SETTLE_TEST_CLOCK_ENV = "AGENT_ORG_TEST_SETTLE_MS";
 
 /**
+ * Block for `ms` (or what {@link settleWaitMs} makes of it). Synchronous on purpose: `deliver` is synchronous, and making it async
+ * to hold a five-second pause would turn every caller and every test async for one `sleep`.
+ */
+export function sleepSync(ms: number) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, settleWaitMs(ms));
+}
+
+/**
  * The wait to actually perform for a settle of `ms`: the test clock's value when one is set to a whole number of milliseconds,
  * else `ms`. Anything that is not a plain non-negative integer is ignored, so a typo waits the real time rather than none.
  */
 export function settleWaitMs(ms: number, env: NodeJS.ProcessEnv = process.env) {
   const set = env[SETTLE_TEST_CLOCK_ENV];
   return set !== undefined && /^\d+$/.test(set) ? Math.min(ms, Number(set)) : ms;
-}
-
-/**
- * Block for `ms` (or what {@link settleWaitMs} makes of it). Synchronous on purpose: `deliver` is synchronous, and making it async
- * to hold a five-second pause would turn every caller and every test async for one `sleep`.
- */
-export function sleepSync(ms: number) {
-  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, settleWaitMs(ms));
 }
 
 /**
@@ -83,6 +83,120 @@ export function sleepSync(ms: number) {
  * that moves it, with the reading that justified it.
  */
 export const COMPACT_THRESHOLD_TOKENS = 120_000;
+
+/** `claudeTurns`'s own name for a transcript that names no session; passed explicitly so the skip above and the parse cannot disagree about it. */
+const UNATTRIBUTED = "unattributed";
+
+/** How much of a transcript's start is read to learn whose it is: the wake prompt is its first message. A file whose head says nothing is read whole. */
+const TRANSCRIPT_HEAD_BYTES = 64 * 1024;
+
+export const TRANSCRIPT_READER: { readText: (file: string) => string; readHead: (file: string) => string; } = {
+  readText: (file) => readFileSync(file, "utf8"),
+  readHead(file) {
+    const fd = openSync(file, "r");
+    try {
+      const buffer = Buffer.alloc(TRANSCRIPT_HEAD_BYTES);
+      return buffer.toString("utf8", 0, readSync(fd, buffer, 0, TRANSCRIPT_HEAD_BYTES, 0));
+    } finally {
+      closeSync(fd);
+    }
+  },
+};
+
+/**
+ * WHAT A STANDING LEAD'S WINDOW IS WORTH KEEPING FOR (#3440, chairman's order of 2026-10-04, lever 1 on #928): a clear re-writes
+ * the whole starting context at the cache-write price, and the orders to the busiest leads arrive close together, so most clears
+ * threw away a window that was minutes old. BOTH NUMBERS ARE UNMEASURED STARTING CONSTANTS (`ceo`'s ruling) and live here, in one
+ * place, so the measurement that moves them edits one line.
+ *
+ * `KEEP_WITHIN_MS` -- N, 30 minutes: the previous order's age at or under which the window is kept. WOULD CHANGE ON: the gap
+ * distribution per lead at the point where the cache-write saving of a kept order stops exceeding the cost of the stale context
+ * it carries, read from the transcripts (`token-audit.ts` sums `cache_creation_input_tokens` per session). Measured 2026-10-04 over
+ * 2026-10-01..04: 32 of 50 gaps to `ceo` and 18 of 39 to `product-manager` were at or under 30 minutes, 3 of 11 to `orchestrator`.
+ *
+ * `KEEP_FILL_TOKENS` -- 50% of a 200k window: the cache read at or under which a recent window is kept and over which it is
+ * `/compact`ed. WOULD CHANGE ON: where answers start to degrade, which nothing here measures and nobody has.
+ */
+export const KEEP_WITHIN_MS = 30 * 60 * 1000;
+export const CONTEXT_WINDOW_TOKENS = 200_000;
+export const KEEP_FILL_FRACTION = 0.5;
+export const KEEP_FILL_TOKENS = CONTEXT_WINDOW_TOKENS * KEEP_FILL_FRACTION;
+
+/**
+ * THE LARGEST STATE FILE A CLEAR WILL REHYDRATE FROM (#4072): 8 KiB, about 2,000 tokens, so a cleared seat restarts on a small floor rather
+ * than on a second window. AN UNMEASURED STARTING CONSTANT. WOULD CHANGE ON: the size of the state files managers actually write, read
+ * from `state/`, and the first one that is refused at this size for being useful rather than bloated.
+ */
+export const STATE_FILE_MAX_BYTES = 8 * 1024;
+
+/** What was done to a seat's window before an order -- the one word every caller's wording is read from (#3440). */
+export const CONTEXT_ACTION = Object.freeze({ KEPT: "kept", COMPACTED: "compacted", CLEARED: "cleared" });
+
+/**
+ * WHEN THE SEAT'S LAST ORDER LANDED, for a decision that must read the clock and not a transcript: one file per seat in a directory the caller names, written only after a prompt landed ({@link orderClockIn}). A DIRECTORY THE CALLER NAMES, NEVER A DEFAULT: a test that delivers to `ceo` would otherwise stamp the host's real record and keep the real `ceo`'s window. Without a clock the answer is "cannot tell", which is a clear. `stateFile` is where the seat's own end-of-wake state lives (#4072), `null` when the caller names no directory for it.
+ */
+export type OrderClock = { now: () => number, lastOrderAt: (label: string) => number | null, recordOrder: (label: string) => void, stateFile?: (label: string) => string | null };
+
+/** What a caller that has no record directory hands the decision: nothing is known, so every standing seat is cleared. */
+export const NO_CLOCK = { now: Date.now, lastOrderAt: () => null, recordOrder: () => {} };
+
+/**
+ * THE RECENT-ORDER DECISION FOR A STANDING SEAT THAT IS NOT PERSISTENT (#3440): `kept` when its previous order was at or under
+ * {@link KEEP_WITHIN_MS} ago and its window at or under {@link KEEP_FILL_TOKENS}, `cleared` when recent and over AND a state file within its cap
+ * exists to rehydrate from ({@link stateFileVerdict}, #4072) and `compacted` when it does not, `cleared` otherwise.
+ * EVERY UNREADABLE FACT IS A CLEAR: no previous order on record, a transcript that cannot be read, a record dated in the future.
+ * `stateRefusal` is why a recent, over-full window was compacted rather than cleared, when that is worth saying.
+ */
+export function recentOrderAction(label: string, clock: OrderClock, contextRoot?: string): { action: string; stateRefusal: string | null; } {
+  const last = clock.lastOrderAt(label);
+  const age = last === null ? null : clock.now() - last;
+  if (age === null || age < 0 || age > KEEP_WITHIN_MS) return { action: CONTEXT_ACTION.CLEARED, stateRefusal: null };
+  const tokens = instanceCacheRead(label, contextRoot);
+  if (tokens === null) return { action: CONTEXT_ACTION.CLEARED, stateRefusal: null };
+  if (tokens <= KEEP_FILL_TOKENS) return { action: CONTEXT_ACTION.KEPT, stateRefusal: null };
+  const state = stateFileVerdict(label, clock);
+  return state.usable ? { action: CONTEXT_ACTION.CLEARED, stateRefusal: null }
+    : { action: CONTEXT_ACTION.COMPACTED, stateRefusal: state.refusal };
+}
+
+/**
+ * CAN THIS SEAT BE CLEARED INSTEAD OF COMPACTED (#4072): only if the state it would be rehydrated from exists and is within
+ * {@link STATE_FILE_MAX_BYTES}. ABSENT, EMPTY, UNREADABLE AND OVERSIZED ARE FOUR DIFFERENT ANSWERS and none is a pass, because a clear
+ * that nothing rehydrates throws away what a compaction would have summarised. An oversized file is REFUSED WITH ITS SIZE and never
+ * truncated: half of a state file is a state nobody wrote.
+ *
+ * @returns `refusal` is null for an absent file, which is the ordinary
+ *   state before any seat writes one and is not worth a line
+ */
+export function stateFileVerdict(label: string, clock: OrderClock): { usable: true; } | { usable: false; refusal: string | null; } {
+  const file = clock.stateFile?.(label) ?? null;
+  if (file === null) return { usable: false, refusal: null };
+  const read = regularFileSize(file);
+  if ("refusal" in read) return { usable: false, refusal: read.refusal };
+  const { bytes } = read;
+  if (bytes === 0) return { usable: false, refusal: `state file ${file} is empty, so the window is compacted` };
+  if (bytes > STATE_FILE_MAX_BYTES) {
+    return { usable: false, refusal: `state file ${file} is ${bytes} bytes, over the ${STATE_FILE_MAX_BYTES}-byte cap (not truncated), so the window is compacted` };
+  }
+  return { usable: true };
+}
+
+/**
+ * THE SIZE OF A STATE FILE THAT IS A REGULAR FILE AND CAN BE OPENED, or why it is not one (#4072). `stat` alone answers for a directory, a
+ * socket or an unreadable file, and a clear that nothing can rehydrate from is the loss this check exists to prevent. ABSENT is a
+ * `null` refusal: the ordinary state before a seat writes one.
+ */
+function regularFileSize(file: string): { bytes: number; } | { refusal: string | null; } {
+  try {
+    const stat = statSync(file);
+    if (!stat.isFile()) return { refusal: `state file ${file} is not a regular file, so the window is compacted` };
+    closeSync(openSync(file, "r"));
+    return { bytes: stat.size };
+  } catch (err: any) {
+    return err?.code === "ENOENT" ? { refusal: null }
+      : { refusal: `state file ${file} could not be read (${String(err?.code ?? err).slice(0, 60)}), so the window is compacted` };
+  }
+}
 
 /**
  * A PER-ROW INSTANCE'S OWN CONTEXT SIZE, RIGHT NOW (#2688) -- the live proxy #928's own offline report is
@@ -123,30 +237,6 @@ export function newestTranscriptRead<T>(label: string, root: string, reader: { r
   return null;
 }
 
-/** `claudeTurns`'s own name for a transcript that names no session; passed explicitly so the skip above and the parse cannot disagree about it. */
-const UNATTRIBUTED = "unattributed";
-
-/** How much of a transcript's start is read to learn whose it is: the wake prompt is its first message. A file whose head says nothing is read whole. */
-const TRANSCRIPT_HEAD_BYTES = 64 * 1024;
-
-export const TRANSCRIPT_READER: { readText: (file: string) => string; readHead: (file: string) => string; } = {
-  readText: (file) => readFileSync(file, "utf8"),
-  readHead(file) {
-    const fd = openSync(file, "r");
-    try {
-      const buffer = Buffer.alloc(TRANSCRIPT_HEAD_BYTES);
-      return buffer.toString("utf8", 0, readSync(fd, buffer, 0, TRANSCRIPT_HEAD_BYTES, 0));
-    } finally {
-      closeSync(fd);
-    }
-  },
-};
-
-/** @returns newest first; equal mtimes keep their given order (the sort is stable) */
-function newestFirst(files: string[]): { file: string; mtime: number; }[] {
-  return files.map((file) => ({ file, mtime: statMtime(file) ?? 0 })).sort((a, b) => b.mtime - a.mtime);
-}
-
 /**
  * Whether the head of this transcript already says it is ANOTHER session's. `claudeTurns` takes a file's session from the FIRST `You are \`x\``
  * anywhere in it, so a match in the head is that very match, and a file whose first match is not `label` has no turn for `label`: skipping it
@@ -159,111 +249,9 @@ function namesAnotherSession(file: string, label: string, reader: { readHead: (f
   return named !== null && named !== label;
 }
 
-/**
- * IS THIS A SESSION WHOSE ONLY WORK IS ONE ROW (#2483) -- and so one that must never be cleared between orders.
- *
- * ONE PREDICATE, CALLING THE TWO READERS THAT ALREADY SAY SO, and no pattern of its own: {@link familyNumber} for
- * the roster's spare family (`worker-4` onward) and `reviewerInstance` for `reviewer-<n>` and `reviewer-<key>-<n>`, which lives in
- * another module and also refuses the retired `reviewer-2`. `worker-capture`, `worker-tooling` and `worker-judge`
- * share the `worker-` prefix and answer `null` on both, so they stay standing seats and keep the clear.
- */
-export function isPerRowInstance(label: string) {
-  return familyMember(label) !== null || reviewerInstance(label) !== null;
-}
-
-/**
- * WHAT A STANDING LEAD'S WINDOW IS WORTH KEEPING FOR (#3440, chairman's order of 2026-10-04, lever 1 on #928): a clear re-writes
- * the whole starting context at the cache-write price, and the orders to the busiest leads arrive close together, so most clears
- * threw away a window that was minutes old. BOTH NUMBERS ARE UNMEASURED STARTING CONSTANTS (`ceo`'s ruling) and live here, in one
- * place, so the measurement that moves them edits one line.
- *
- * `KEEP_WITHIN_MS` -- N, 30 minutes: the previous order's age at or under which the window is kept. WOULD CHANGE ON: the gap
- * distribution per lead at the point where the cache-write saving of a kept order stops exceeding the cost of the stale context
- * it carries, read from the transcripts (`token-audit.ts` sums `cache_creation_input_tokens` per session). Measured 2026-10-04 over
- * 2026-10-01..04: 32 of 50 gaps to `ceo` and 18 of 39 to `product-manager` were at or under 30 minutes, 3 of 11 to `orchestrator`.
- *
- * `KEEP_FILL_TOKENS` -- 50% of a 200k window: the cache read at or under which a recent window is kept and over which it is
- * `/compact`ed. WOULD CHANGE ON: where answers start to degrade, which nothing here measures and nobody has.
- */
-export const KEEP_WITHIN_MS = 30 * 60 * 1000;
-export const CONTEXT_WINDOW_TOKENS = 200_000;
-export const KEEP_FILL_FRACTION = 0.5;
-export const KEEP_FILL_TOKENS = CONTEXT_WINDOW_TOKENS * KEEP_FILL_FRACTION;
-
-/**
- * THE LARGEST STATE FILE A CLEAR WILL REHYDRATE FROM (#4072): 8 KiB, about 2,000 tokens, so a cleared seat restarts on a small floor rather
- * than on a second window. AN UNMEASURED STARTING CONSTANT. WOULD CHANGE ON: the size of the state files managers actually write, read
- * from `state/`, and the first one that is refused at this size for being useful rather than bloated.
- */
-export const STATE_FILE_MAX_BYTES = 8 * 1024;
-
-/** What was done to a seat's window before an order -- the one word every caller's wording is read from (#3440). */
-export const CONTEXT_ACTION = Object.freeze({ KEPT: "kept", COMPACTED: "compacted", CLEARED: "cleared" });
-
-/**
- * WHEN THE SEAT'S LAST ORDER LANDED, for a decision that must read the clock and not a transcript: one file per seat in a directory the caller names, written only after a prompt landed ({@link orderClockIn}). A DIRECTORY THE CALLER NAMES, NEVER A DEFAULT: a test that delivers to `ceo` would otherwise stamp the host's real record and keep the real `ceo`'s window. Without a clock the answer is "cannot tell", which is a clear. `stateFile` is where the seat's own end-of-wake state lives (#4072), `null` when the caller names no directory for it.
- */
-export type OrderClock = { now: () => number, lastOrderAt: (label: string) => number | null, recordOrder: (label: string) => void, stateFile?: (label: string) => string | null };
-
-/** What a caller that has no record directory hands the decision: nothing is known, so every standing seat is cleared. */
-export const NO_CLOCK = { now: Date.now, lastOrderAt: () => null, recordOrder: () => {} };
-
-/**
- * THE SIZE OF A STATE FILE THAT IS A REGULAR FILE AND CAN BE OPENED, or why it is not one (#4072). `stat` alone answers for a directory, a
- * socket or an unreadable file, and a clear that nothing can rehydrate from is the loss this check exists to prevent. ABSENT is a
- * `null` refusal: the ordinary state before a seat writes one.
- */
-function regularFileSize(file: string): { bytes: number; } | { refusal: string | null; } {
-  try {
-    const stat = statSync(file);
-    if (!stat.isFile()) return { refusal: `state file ${file} is not a regular file, so the window is compacted` };
-    closeSync(openSync(file, "r"));
-    return { bytes: stat.size };
-  } catch (err: any) {
-    return err?.code === "ENOENT" ? { refusal: null }
-      : { refusal: `state file ${file} could not be read (${String(err?.code ?? err).slice(0, 60)}), so the window is compacted` };
-  }
-}
-
-/**
- * CAN THIS SEAT BE CLEARED INSTEAD OF COMPACTED (#4072): only if the state it would be rehydrated from exists and is within
- * {@link STATE_FILE_MAX_BYTES}. ABSENT, EMPTY, UNREADABLE AND OVERSIZED ARE FOUR DIFFERENT ANSWERS and none is a pass, because a clear
- * that nothing rehydrates throws away what a compaction would have summarised. An oversized file is REFUSED WITH ITS SIZE and never
- * truncated: half of a state file is a state nobody wrote.
- *
- * @returns `refusal` is null for an absent file, which is the ordinary
- *   state before any seat writes one and is not worth a line
- */
-export function stateFileVerdict(label: string, clock: OrderClock): { usable: true; } | { usable: false; refusal: string | null; } {
-  const file = clock.stateFile?.(label) ?? null;
-  if (file === null) return { usable: false, refusal: null };
-  const read = regularFileSize(file);
-  if ("refusal" in read) return { usable: false, refusal: read.refusal };
-  const { bytes } = read;
-  if (bytes === 0) return { usable: false, refusal: `state file ${file} is empty, so the window is compacted` };
-  if (bytes > STATE_FILE_MAX_BYTES) {
-    return { usable: false, refusal: `state file ${file} is ${bytes} bytes, over the ${STATE_FILE_MAX_BYTES}-byte cap (not truncated), so the window is compacted` };
-  }
-  return { usable: true };
-}
-
-/**
- * THE RECENT-ORDER DECISION FOR A STANDING SEAT THAT IS NOT PERSISTENT (#3440): `kept` when its previous order was at or under
- * {@link KEEP_WITHIN_MS} ago and its window at or under {@link KEEP_FILL_TOKENS}, `cleared` when recent and over AND a state file within its cap
- * exists to rehydrate from ({@link stateFileVerdict}, #4072) and `compacted` when it does not, `cleared` otherwise.
- * EVERY UNREADABLE FACT IS A CLEAR: no previous order on record, a transcript that cannot be read, a record dated in the future.
- * `stateRefusal` is why a recent, over-full window was compacted rather than cleared, when that is worth saying.
- */
-export function recentOrderAction(label: string, clock: OrderClock, contextRoot?: string): { action: string; stateRefusal: string | null; } {
-  const last = clock.lastOrderAt(label);
-  const age = last === null ? null : clock.now() - last;
-  if (age === null || age < 0 || age > KEEP_WITHIN_MS) return { action: CONTEXT_ACTION.CLEARED, stateRefusal: null };
-  const tokens = instanceCacheRead(label, contextRoot);
-  if (tokens === null) return { action: CONTEXT_ACTION.CLEARED, stateRefusal: null };
-  if (tokens <= KEEP_FILL_TOKENS) return { action: CONTEXT_ACTION.KEPT, stateRefusal: null };
-  const state = stateFileVerdict(label, clock);
-  return state.usable ? { action: CONTEXT_ACTION.CLEARED, stateRefusal: null }
-    : { action: CONTEXT_ACTION.COMPACTED, stateRefusal: state.refusal };
+/** @returns newest first; equal mtimes keep their given order (the sort is stable) */
+function newestFirst(files: string[]): { file: string; mtime: number; }[] {
+  return files.map((file) => ({ file, mtime: statMtime(file) ?? 0 })).sort((a, b) => b.mtime - a.mtime);
 }
 
 /**
@@ -276,22 +264,6 @@ export function overThreshold(label: string, contextRoot?: string) {
 
 /** The host's 1-minute load average and the cores it has, as read once by whoever asks ({@link hostLoadRefusal}). */
 export type HostLoad = {load: number, cores: number};
-
-/**
- * Why a NEW engineer must not start while the host is over its core count, or `null` (#3560, chairman via `ceo`, 2026-10-04).
- *
- * MEASURED BY `ceo` AT 21:35Z: load 98 on 16 cores with swap in use, and the gate's own tick took 6 min 44 s while it kept starting one
- * more full-suite engineer per tick (`MAX_SPAWNS_PER_TICK` caps the count, and nothing read the load). THE PAUSE IS DERIVED, NOT SET: no
- * state file, no label, so nothing can be left on. The next tick reads the load again, and the order -- refused like any spawn, never
- * written to the ledger -- is offered then. EXACTLY EQUAL DOES NOT REFUSE: "over" is the chairman's word.
- *
- * THE THRESHOLD IS THE CORE COUNT THE CHAIRMAN NAMED, NOT A MEASURED OPTIMUM. It lowers nothing a running suite makes (#3536).
- * A reading that is absent (no seam, a test) is no refusal, as `memory` and `claimable` are.
- */
-export function hostLoadRefusal(reading: HostLoad | undefined): string | null {
-  if (reading === undefined || !(reading.load > reading.cores)) return null;
-  return `host load ${Number(reading.load.toFixed(2))} is over its ${reading.cores} cores: no new engineer is started`;
-}
 
 /**
  * Who takes this order: a session that is already free, or a process started for a role that has none.
@@ -380,6 +352,22 @@ export function targetFor(order: {
 }
 
 /**
+ * Why a NEW engineer must not start while the host is over its core count, or `null` (#3560, chairman via `ceo`, 2026-10-04).
+ *
+ * MEASURED BY `ceo` AT 21:35Z: load 98 on 16 cores with swap in use, and the gate's own tick took 6 min 44 s while it kept starting one
+ * more full-suite engineer per tick (`MAX_SPAWNS_PER_TICK` caps the count, and nothing read the load). THE PAUSE IS DERIVED, NOT SET: no
+ * state file, no label, so nothing can be left on. The next tick reads the load again, and the order -- refused like any spawn, never
+ * written to the ledger -- is offered then. EXACTLY EQUAL DOES NOT REFUSE: "over" is the chairman's word.
+ *
+ * THE THRESHOLD IS THE CORE COUNT THE CHAIRMAN NAMED, NOT A MEASURED OPTIMUM. It lowers nothing a running suite makes (#3536).
+ * A reading that is absent (no seam, a test) is no refusal, as `memory` and `claimable` are.
+ */
+export function hostLoadRefusal(reading: HostLoad | undefined): string | null {
+  if (reading === undefined || !(reading.load > reading.cores)) return null;
+  return `host load ${Number(reading.load.toFixed(2))} is over its ${reading.cores} cores: no new engineer is started`;
+}
+
+/**
  * What a placed target costs the ENGINEER pilot's per-tick allowance: one for a process started for an engineer, none
  * for anything else -- a reviewer start never spends it (#2401), so `MAX_SPAWNS_PER_TICK` reads as it always did.
  */
@@ -415,19 +403,6 @@ export const CONTINUATION_ESCALATE_TO = "orchestrator";
 export type ClaimOrders = {counts: Map<string, number>, append: (entry: Record<string, unknown>) => void};
 
 /**
- * THE CLAIM A GATE ORDER BELONGS TO, or `null` when it is not a repeat order to a LIVE worker on one (#4070). Asked of the order's addressee before it is
- * routed: a spare instance holds exactly one row and is named for it (`worker-<row>`), so its claim IS the row; a standing engineer seat holds
- * successive claims, so its claim is the seat and the order's subject. Counting by the SESSION would charge one claim's orders to the next row the same
- * seat takes, and counting by the cause would give each cause its own allowance; neither is the claim.
- */
-function claimOfOrder(order: { session: string; cause?: string; subject?: string; }, live: { label: string; }[], roster: string[]): string | null {
-  if (!CONTINUATION_CAUSES.includes(String(order.cause)) || !live.some((a) => a.label === order.session)) return null;
-  const member = familyMember(order.session, SPARE_FAMILIES);
-  if (member !== null) return `row-${member.key === "" ? "" : `${member.key}#`}${member.number}`;
-  return roster.includes(order.session) ? `${order.session}/${order.subject ?? order.cause}` : null;
-}
-
-/**
  * The order `orchestrator` receives in place of the worker's nth: the same cause and key, a new addressee, and the sentence that says why it is not the
  * worker's. The dead-owner fallback and `resume` are the worker's own routing and are dropped with it.
  */
@@ -453,6 +428,19 @@ export function continuationOf(order: { session: string; cause?: string; subject
 }
 
 /**
+ * THE CLAIM A GATE ORDER BELONGS TO, or `null` when it is not a repeat order to a LIVE worker on one (#4070). Asked of the order's addressee before it is
+ * routed: a spare instance holds exactly one row and is named for it (`worker-<row>`), so its claim IS the row; a standing engineer seat holds
+ * successive claims, so its claim is the seat and the order's subject. Counting by the SESSION would charge one claim's orders to the next row the same
+ * seat takes, and counting by the cause would give each cause its own allowance; neither is the claim.
+ */
+function claimOfOrder(order: { session: string; cause?: string; subject?: string; }, live: { label: string; }[], roster: string[]): string | null {
+  if (!CONTINUATION_CAUSES.includes(String(order.cause)) || !live.some((a) => a.label === order.session)) return null;
+  const member = familyMember(order.session, SPARE_FAMILIES);
+  if (member !== null) return `row-${member.key === "" ? "" : `${member.key}#`}${member.number}`;
+  return roster.includes(order.session) ? `${order.session}/${order.subject ?? order.cause}` : null;
+}
+
+/**
  * #3568: WHAT BECOMES OF AN ORDER ADDRESSED TO A SEAT THAT ENDED THIS TICK, none of it "nowhere to go" -- or `null` when the order is not about such a seat.
  * AN AUTHORED ORDER (a queued handoff, which carries `ids`) STAYS IN THE QUEUE: nothing was delivered, so nothing is retired, and the next tick's
  * {@link settleEndedOrders} re-addresses it to whoever holds what it names or drops it with its prompt kept. A DERIVED CAUSE IS DROPPED, because the gate
@@ -473,6 +461,15 @@ export function endedSeatLine(order: { causeKey: string; session: string; ids?: 
 export type SpareCycle = { role: string, row: number | null, at: number, clean: boolean, why: string, rows?: number[], released?: "stalled" | "blocked" | "merged" | "gone" | "closed" | "wait" };
 
 /**
+ * Does this seat KEEP its context across orders -- a per-row instance (#2483) or a persistent seat (#3415)? The one
+ * question a caller that REPORTS the delivery asks, so its wording cannot disagree with {@link clearBeforeOrder}.
+ *  @param [sessions] the roster, injectable for a test
+ */
+export function keepsContext(label: string, sessions: string | URL = SESSIONS_FILE) {
+  return isPerRowInstance(label) || isPersistentRole(label, sessions);
+}
+
+/**
  * Is this address a PERSISTENT seat -- one whose context is kept and compacted, never wiped before an order (#3415)?
  * Answered from the FILE and not a process list, so it holds for a seat that has no process yet.
  *
@@ -484,25 +481,19 @@ export function isPersistentRole(label: string, path: string | URL = SESSIONS_FI
 }
 
 /**
- * Does this seat KEEP its context across orders -- a per-row instance (#2483) or a persistent seat (#3415)? The one
- * question a caller that REPORTS the delivery asks, so its wording cannot disagree with {@link clearBeforeOrder}.
- *  @param [sessions] the roster, injectable for a test
+ * IS THIS A SESSION WHOSE ONLY WORK IS ONE ROW (#2483) -- and so one that must never be cleared between orders.
+ *
+ * ONE PREDICATE, CALLING THE TWO READERS THAT ALREADY SAY SO, and no pattern of its own: {@link familyNumber} for
+ * the roster's spare family (`worker-4` onward) and `reviewerInstance` for `reviewer-<n>` and `reviewer-<key>-<n>`, which lives in
+ * another module and also refuses the retired `reviewer-2`. `worker-capture`, `worker-tooling` and `worker-judge`
+ * share the `worker-` prefix and answer `null` on both, so they stay standing seats and keep the clear.
  */
-export function keepsContext(label: string, sessions: string | URL = SESSIONS_FILE) {
-  return isPerRowInstance(label) || isPersistentRole(label, sessions);
+export function isPerRowInstance(label: string) {
+  return familyMember(label) !== null || reviewerInstance(label) !== null;
 }
 
 /** What `addressed` asks about the host, so a test can hand it a fixture instead of the real directory. */
 export type LaunchFacts = { exists?: (path: string) => boolean, worktreesDir?: string, primary?: string };
-
-export function readSpareRegistry(path: string, read: typeof readFileSync = readFileSync): Record<string, SpareInstance> {
-  try {
-    return JSON.parse(String(read(path, "utf8")));
-  } catch (err) {
-    if ((err as any)?.code === "ENOENT") return {};
-    throw err;
-  }
-}
 
 /**
  * Note that a process was STARTED for `role`. A registry entry already there means the previous instance left
@@ -534,6 +525,15 @@ export function settleAbsentInstance(paths: { registry: string; cycles: string; 
   return registry;
 }
 
+export function readSpareRegistry(path: string, read: typeof readFileSync = readFileSync): Record<string, SpareInstance> {
+  try {
+    return JSON.parse(String(read(path, "utf8")));
+  } catch (err) {
+    if ((err as any)?.code === "ENOENT") return {};
+    throw err;
+  }
+}
+
 /**
  * The failed cycle for an instance that left without the teardown, shared by {@link settleAbsentInstance} (a spawn
  * finds the leftover) and {@link settleGoneInstances} (the tick finds it, #2860).
@@ -546,20 +546,6 @@ export function absentInstanceCycle(role: string, instance: SpareInstance, now: 
 
 export function appendSpareCycle(path: string, cycle: SpareCycle) {
   writeFileSync(path, `${JSON.stringify(cycle)}\n`, { flag: "a" });
-}
-
-/**
- * THE OUTSIDE REVIEWER'S PANE, read FAR deeper than {@link paneReader}'s forty lines: its verdict block is written at the end of a long review,
- * and the block is what the gate posts (#1311). The gate reads it once a tick, so the cost is one herdr call per outside reviewer.
- */
-export function outsidePaneReader(run: (args: string[]) => string): (label: string) => string | null {
-  return (label) => {
-    try {
-      return run(["--session", "org", "agent", "read", herdrAgentName(label), "--source", "recent", "--lines", "400"]);
-    } catch {
-      return null;
-    }
-  };
 }
 
 /**
@@ -589,4 +575,18 @@ export function postOutsideVerdictsOf(registry: Record<string, ReviewerEntry>, r
   const recorded = delivery ? recordWrittenVerdicts({ dir, written, now: Date.now() }) : null;
   const lines = postOutsideVerdicts({ outside, read, env: (session) => reviewerEnvironment(session), door: reviewerDoorPath(), run: doorRun, delivery });
   return recorded === null ? lines : [recorded, ...lines];
+}
+
+/**
+ * THE OUTSIDE REVIEWER'S PANE, read FAR deeper than {@link paneReader}'s forty lines: its verdict block is written at the end of a long review,
+ * and the block is what the gate posts (#1311). The gate reads it once a tick, so the cost is one herdr call per outside reviewer.
+ */
+export function outsidePaneReader(run: (args: string[]) => string): (label: string) => string | null {
+  return (label) => {
+    try {
+      return run(["--session", "org", "agent", "read", herdrAgentName(label), "--source", "recent", "--lines", "400"]);
+    } catch {
+      return null;
+    }
+  };
 }

@@ -86,14 +86,6 @@ type WakeOutcome = "wrote" | "no-op" | "escalated";
 export type ToolRead = { tool: "Read" | "Grep" | "Glob" | "mixed"; tokens: number | null };
 
 /**
- * Cost of a turn at the prices in {@link PRICES}, or `null` when the model has no price: an unpriced turn is unknown, and 0 would say it was free.
- * @param cacheReadRate dollars per million for the cache-read tokens in place of the model's own: how `trace cost` reads a turn the way Claude Code's own display does
- */
-export function costOf(model: string | undefined, tokens: Tokens, cacheReadRate?: number): number | null {
-  return costAt(PRICES, model, tokens, cacheReadRate);
-}
-
-/**
  * The events with every turn's `costUsd` REPRICED from `PRICES` as it stands now, never read off the line it was stored on: the store is append-only and a transcript that has not
  * changed is not read again, so a price added after ingest (a11ign/a11ign#3582) would otherwise never reach the turns stored before it (#3638: 147,675 turns kept `null`).
  * A model with no price stays `null`. A turn with no `tokens` has nothing to price from and is left as stored, and any event that is not a turn or a measured compaction is returned as it came.
@@ -106,14 +98,61 @@ export function repriceEvents(events: TraceEvent[]): TraceEvent[] {
   });
 }
 
+/**
+ * Cost of a turn at the prices in {@link PRICES}, or `null` when the model has no price: an unpriced turn is unknown, and 0 would say it was free.
+ * @param cacheReadRate dollars per million for the cache-read tokens in place of the model's own: how `trace cost` reads a turn the way Claude Code's own display does
+ */
+export function costOf(model: string | undefined, tokens: Tokens, cacheReadRate?: number): number | null {
+  return costAt(PRICES, model, tokens, cacheReadRate);
+}
 
-// ---------------------------------------------------------------------------------------------------------------------------------------------------------
+
 // The order's subject: which row or pull request a ledger cause key is about
 
 /** Causes whose key ends in a bare number, and what that number is. A cause not listed is NOT guessed at: its subject is unknown, not absent. */
 const BARE_NUMBER_IS = new Map([
   ["ready-row-unclaimed", "row"], ["row-call-count-signal", "row"], ["row-off-board", "row"], ["pr-green-unarmed", "pr"], ["pr-codeowner-review-missing", "pr"],
 ]);
+
+/**
+ * One event per ended deferral of the gate's log (`deferral-log.ts`). The id is made of the cause key and the start, so a line read twice (a tick killed between the log and `wake-deferred` appends it
+ * again) is the one event. `at` is the END, which is when the store learned of it; the start is `startedAt`.
+ */
+export function eventsOfDeferrals(spans: EndedDeferral[], rowRepo: string): TraceEvent[] {
+  return spans.map(({ key, startMs, endMs, how }) => {
+    const [session = key, cause = null] = key.split("/");
+    const subject = subjectOf(key);
+    const several = subjectsOf(key);
+    const isSessionOnly = subject.row === null && subject.pr === null && !several.rows && !several.prs;
+    const named = isSessionOnly ? subjectOfSession(session, rowRepo) : { ...subject, ...several };
+    return { id: `deferral:${key}:${startMs}`, kind: "deferral", source: "deferral-log", at: endMs, session, ...named, cause, causeKey: key, wakeId: null, startedAt: startMs, completedAt: endMs, how };
+  });
+}
+
+/**
+ * What a session's NAME says when the order's key says nothing: a spawned `worker-<n>` is row n and `reviewer-<n>` is pull request n.
+ */
+export function subjectOfSession(session: string, rowRepo: string) {
+  const worker = /^worker-(\d+)$/.exec(session);
+  if (worker) return { row: Number(worker[1]), pr: null, repo: null };
+  const reviewer = reviewerTarget(session, rowRepo);
+  if (reviewer) return { row: null, pr: reviewer.number, repo: reviewer.repo === rowRepo ? null : reviewer.repo.split("/")[1] };
+  return { row: null, pr: null, repo: null };
+}
+
+/**
+ * The rows or pull requests a cause key names when it names SEVERAL, as a comma list (`row-call-count-signal/3125,3404`): `subjectOf` keeps `row: null` for it,
+ * because the first of the list is a guess, and an event the key names twice was about both. `{}` for a key that names one subject or none.
+ * @param key the ledger key, `<group>/<cause>/<subject...>`
+ */
+export function subjectsOf(key: string): { rows?: number[]; prs?: number[]; } {
+  const [, cause = "", ...rest] = key.split("/");
+  const subject = rest.join("/").split("@deferred:")[0];
+  const meaning = BARE_NUMBER_IS.get(cause);
+  if (!meaning || !/^\d+(,\d+)+$/.test(subject)) return {};
+  const numbers = subject.split(",").map(Number);
+  return meaning === "row" ? { rows: numbers } : { prs: numbers };
+}
 
 /**
  * The row and pull request a cause key names. `worker-3490/pr-review-blocked/pr-agent-org#165/...` is agent-org pull request 165; `pr-3406` is pull request 3406 of
@@ -136,47 +175,6 @@ export function subjectOf(key: string): { row: number | null; pr: number | null;
   return { row: null, pr: null, repo: null };
 }
 
-/**
- * The rows or pull requests a cause key names when it names SEVERAL, as a comma list (`row-call-count-signal/3125,3404`): `subjectOf` keeps `row: null` for it,
- * because the first of the list is a guess, and an event the key names twice was about both. `{}` for a key that names one subject or none.
- * @param key the ledger key, `<group>/<cause>/<subject...>`
- */
-export function subjectsOf(key: string): { rows?: number[]; prs?: number[]; } {
-  const [, cause = "", ...rest] = key.split("/");
-  const subject = rest.join("/").split("@deferred:")[0];
-  const meaning = BARE_NUMBER_IS.get(cause);
-  if (!meaning || !/^\d+(,\d+)+$/.test(subject)) return {};
-  const numbers = subject.split(",").map(Number);
-  return meaning === "row" ? { rows: numbers } : { prs: numbers };
-}
-
-/**
- * What a session's NAME says when the order's key says nothing: a spawned `worker-<n>` is row n and `reviewer-<n>` is pull request n.
- */
-export function subjectOfSession(session: string, rowRepo: string) {
-  const worker = /^worker-(\d+)$/.exec(session);
-  if (worker) return { row: Number(worker[1]), pr: null, repo: null };
-  const reviewer = reviewerTarget(session, rowRepo);
-  if (reviewer) return { row: null, pr: reviewer.number, repo: reviewer.repo === rowRepo ? null : reviewer.repo.split("/")[1] };
-  return { row: null, pr: null, repo: null };
-}
-
-/**
- * One event per ended deferral of the gate's log (`deferral-log.ts`). The id is made of the cause key and the start, so a line read twice (a tick killed between the log and `wake-deferred` appends it
- * again) is the one event. `at` is the END, which is when the store learned of it; the start is `startedAt`.
- */
-export function eventsOfDeferrals(spans: EndedDeferral[], rowRepo: string): TraceEvent[] {
-  return spans.map(({ key, startMs, endMs, how }) => {
-    const [session = key, cause = null] = key.split("/");
-    const subject = subjectOf(key);
-    const several = subjectsOf(key);
-    const isSessionOnly = subject.row === null && subject.pr === null && !several.rows && !several.prs;
-    const named = isSessionOnly ? subjectOfSession(session, rowRepo) : { ...subject, ...several };
-    return { id: `deferral:${key}:${startMs}`, kind: "deferral", source: "deferral-log", at: endMs, session, ...named, cause, causeKey: key, wakeId: null, startedAt: startMs, completedAt: endMs, how };
-  });
-}
-
-// ---------------------------------------------------------------------------------------------------------------------------------------------------------
 // Reading a transcript into events
 
 /**
@@ -191,69 +189,7 @@ const LEDGER_MEMORY_MS = 60 * 60 * 1000;
 
 export type Rec = { start: number; index: number; at: number; record: any };
 
-/**
- * @param text one transcript, or the part of one that starts at a line boundary
- * @returns `start` is a byte offset into `text`; `unreadable` the start of each line that is not JSON;
- *   `tail` where a final line WITHOUT its newline begins when it is not JSON (a half-written line, to be read again), else `null`; `end` where the readable text ends
- */
-export function readRecords(text: string): { records: Rec[]; unreadable: number[]; end: number; tail: number | null; } {
-  const records: Rec[] = [];
-  const unreadable: number[] = [];
-  let start = 0;
-  let tail = null;
-  const lines = text.split("\n");
-  for (const [index, line] of lines.entries()) {
-    const length = Buffer.byteLength(line);
-    if (line.trim()) {
-      try {
-        const record = JSON.parse(line);
-        const at = Date.parse(record?.timestamp);
-        records.push({ start, index, at: Number.isNaN(at) ? NaN : at, record });
-      } catch {
-        unreadable.push(start); // a live transcript's last line is often half written; counted and reported, never silently dropped
-        if (index === lines.length - 1) tail = start;
-      }
-    }
-    start += length + 1;
-  }
-  return { records, unreadable, end: tail ?? Buffer.byteLength(text), tail };
-}
-
 type MessageGroup = { id: string; first: number; last: number; record: any };
-
-/**
- * One group per `message.id`: the position of its first and last block (in `records`) and its last record, whose usage is final.
- */
-function messageGroups(records: Rec[]): MessageGroup[] {
-  const byMessage: Map<string, MessageGroup> = new Map();
-  for (const [position, { record }] of records.entries()) {
-    const id = record?.type === "assistant" ? record.message?.id : null;
-    if (!id || !record.message.usage) continue;
-    byMessage.set(id, { id, first: byMessage.get(id)?.first ?? position, last: position, record });
-  }
-  return [...byMessage.values()];
-}
-
-/**
- * The byte before which everything is settled: the start of the earliest message still young enough to be gaining blocks, or `end`. A message is wholly before the
- * boundary or wholly after it: a settled message with blocks on both sides pulls the boundary back to its first block.
- */
-function settledBoundary({ records, groups, end, now }: { records: Rec[]; groups: MessageGroup[]; end: number; now: number; }): { boundary: number; held: MessageGroup[]; settleAt: number | null; } {
-  const young = groups.filter((group) => now - records[group.last].at < QUIET_MS);
-  let boundary = Math.min(end, ...young.map((group) => records[group.first].start));
-  for (let moved = true; moved;) {
-    moved = false;
-    for (const group of groups) {
-      if (records[group.first].start < boundary && records[group.last].start >= boundary) {
-        boundary = records[group.first].start;
-        moved = true;
-      }
-    }
-  }
-  const held = groups.filter((group) => records[group.last].start >= boundary);
-  const settleAt = young.length > 0 ? Math.max(...young.map((group) => records[group.last].at)) + QUIET_MS : null;
-  return { boundary, held, settleAt };
-}
 
 /** A Claude transcript's id is its file name (`<id>.jsonl`), and is what `CLAUDE_CODE_SESSION_ID` holds in the session that wrote it: the key `plugins/github/wrapper/gh` writes on a `gh` call (#3589). */
 const transcriptId = (file: string) => (file.split("/").pop() ?? file).replace(/\.jsonl$/, "");
@@ -310,6 +246,68 @@ export function eventsOfTranscript({ text, file, ledger, rowRepo, carry = null, 
 }
 
 /**
+ * The byte before which everything is settled: the start of the earliest message still young enough to be gaining blocks, or `end`. A message is wholly before the
+ * boundary or wholly after it: a settled message with blocks on both sides pulls the boundary back to its first block.
+ */
+function settledBoundary({ records, groups, end, now }: { records: Rec[]; groups: MessageGroup[]; end: number; now: number; }): { boundary: number; held: MessageGroup[]; settleAt: number | null; } {
+  const young = groups.filter((group) => now - records[group.last].at < QUIET_MS);
+  let boundary = Math.min(end, ...young.map((group) => records[group.first].start));
+  for (let moved = true; moved;) {
+    moved = false;
+    for (const group of groups) {
+      if (records[group.first].start < boundary && records[group.last].start >= boundary) {
+        boundary = records[group.first].start;
+        moved = true;
+      }
+    }
+  }
+  const held = groups.filter((group) => records[group.last].start >= boundary);
+  const settleAt = young.length > 0 ? Math.max(...young.map((group) => records[group.last].at)) + QUIET_MS : null;
+  return { boundary, held, settleAt };
+}
+
+/**
+ * One group per `message.id`: the position of its first and last block (in `records`) and its last record, whose usage is final.
+ */
+function messageGroups(records: Rec[]): MessageGroup[] {
+  const byMessage: Map<string, MessageGroup> = new Map();
+  for (const [position, { record }] of records.entries()) {
+    const id = record?.type === "assistant" ? record.message?.id : null;
+    if (!id || !record.message.usage) continue;
+    byMessage.set(id, { id, first: byMessage.get(id)?.first ?? position, last: position, record });
+  }
+  return [...byMessage.values()];
+}
+
+/**
+ * @param text one transcript, or the part of one that starts at a line boundary
+ * @returns `start` is a byte offset into `text`; `unreadable` the start of each line that is not JSON;
+ *   `tail` where a final line WITHOUT its newline begins when it is not JSON (a half-written line, to be read again), else `null`; `end` where the readable text ends
+ */
+export function readRecords(text: string): { records: Rec[]; unreadable: number[]; end: number; tail: number | null; } {
+  const records: Rec[] = [];
+  const unreadable: number[] = [];
+  let start = 0;
+  let tail = null;
+  const lines = text.split("\n");
+  for (const [index, line] of lines.entries()) {
+    const length = Buffer.byteLength(line);
+    if (line.trim()) {
+      try {
+        const record = JSON.parse(line);
+        const at = Date.parse(record?.timestamp);
+        records.push({ start, index, at: Number.isNaN(at) ? NaN : at, record });
+      } catch {
+        unreadable.push(start); // a live transcript's last line is often half written; counted and reported, never silently dropped
+        if (index === lines.length - 1) tail = start;
+      }
+    }
+    start += length + 1;
+  }
+  return { records, unreadable, end: tail ?? Buffer.byteLength(text), tail };
+}
+
+/**
  * The verbs of `gh issue` / `gh pr` that WRITE to the thing they name. A `view` is not here: a turn that only read a row was not what ruled on it, and a ruling's turn is
  * the one that edits or comments.
  */
@@ -320,65 +318,13 @@ const GH_WRITES = new RegExp(`\\bgh\\s+(issue|pr)\\s+(?:${GH_WRITE_VERBS.join("|
 /** Another repository's clone, named in a command: its `gh issue edit 187` is that repository's 187, not the primary's. */
 const OTHER_CLONE = /agent-org|screenreader-worker|documents/;
 
-/**
- * The rows and pull requests of the primary repository a turn WROTE to with `gh issue|pr <verb> <n>` (INFERRED from the command text: the harness records no cwd for a
- * command, so a command that names another clone or another `--repo` is left out, and a `gh api` write is not read). Present only when the turn wrote to one.
- * @param blocks the records of one API message
- */
-export function touchesOf(blocks: Rec[], rowRepo: string): { touchedRows?: number[]; touchedPrs?: number[]; } {
-  const rows = new Set<number>();
-  const prs = new Set<number>();
-  for (const { record } of blocks) {
-    for (const block of Array.isArray(record?.message?.content) ? record.message.content : []) {
-      const command = block?.type === "tool_use" && typeof block.input?.command === "string" ? block.input.command : "";
-      if (OTHER_CLONE.test(command)) continue;
-      for (const [, noun, number, rest] of command.matchAll(GH_WRITES)) {
-        const repoFlag = /(?:--repo|-R)[ =](\S+)/.exec(rest)?.[1];
-        if (repoFlag && repoFlag !== rowRepo) continue;
-        (noun === "issue" ? rows : prs).add(Number(number));
-      }
-    }
-  }
-  return { ...(rows.size > 0 ? { touchedRows: [...rows].sort((a, b) => a - b) } : {}), ...(prs.size > 0 ? { touchedPrs: [...prs].sort((a, b) => a - b) } : {}) };
-}
-
 /** The tools that write a file; a path under `/tmp/` is a scratch note (a comment body staged for `--body-file`), not the repository. */
 const FILE_TOOLS = new Set(["Edit", "MultiEdit", "Write", "NotebookEdit"]);
 const SCRATCH_PATH = /^\/tmp\//;
 const GIT_WRITES = /\bgit\s+(?:-C\s+\S+\s+)?(?:commit|push)\b/;
 
-/**
- * Whether a turn WROTE TO THE REPOSITORY (agent-org#487): a file tool outside `/tmp/`, or a Bash `git commit` / `git push`, read off its tool calls. A `gh` write is `touchesOf`'s and the
- * ledger's, not this. A lower bound: a script or a `sed -i` that writes a file is not seen. It is stored as `true` OR `false` on every turn the reader builds, so a turn stored before it
- * (the field ABSENT) is told from one that wrote nothing, which `wakeOutcomes` needs to refuse `no-op`.
- * @param blocks the records of one API message
- */
-export function repoWriteOf(blocks: Rec[]): boolean {
-  return blocks.some(({ record }) => (Array.isArray(record?.message?.content) ? record.message.content : []).some((block: any) => {
-    if (block?.type !== "tool_use") return false;
-    if (FILE_TOOLS.has(block.name)) return !SCRATCH_PATH.test(String(block.input?.file_path ?? block.input?.notebook_path ?? ""));
-    return typeof block.input?.command === "string" && GIT_WRITES.test(block.input.command);
-  }));
-}
-
 /** A `gh` at the start of a simple command: after a line start, `;`, `&`, `|`, `(`, `$(` or a backtick, as `gh issue view` or `gh api`. */
 const GH_COMMAND = /(?:^|[;&|(]\s*|\n\s*|\$\(\s*|`)gh\s+[a-z]/g;
-
-/**
- * How many `gh` commands a turn's Bash calls name (agent-org#487), counted off the command text. It is what `wakeOutcomes` sets against the ledger: a turn that issued `gh` commands and a
- * window the ledger holds no call of that session in is a window the ledger did not record, which is no proof the session did nothing. Counts a `gh` named inside a quoted body too, which
- * can only make a window `null`. ABSENT on a turn stored before the reader, never 0.
- * @param blocks the records of one API message
- */
-export function ghCommandsOf(blocks: Rec[]): number {
-  let count = 0;
-  for (const { record } of blocks) {
-    for (const block of Array.isArray(record?.message?.content) ? record.message.content : []) {
-      if (block?.type === "tool_use" && typeof block.input?.command === "string") count += block.input.command.match(GH_COMMAND)?.length ?? 0;
-    }
-  }
-  return count;
-}
 
 type Owner = (at: number) => { id: string | null; row: number | null; pr: number | null; repo: string | null; rows?: number[]; prs?: number[]; cause: string | null; causeKey: string | null };
 
@@ -408,6 +354,58 @@ function turnsOf({ records, groups, session, transcript, owner, priorAt, rowRepo
 }
 
 /**
+ * How many `gh` commands a turn's Bash calls name (agent-org#487), counted off the command text. It is what `wakeOutcomes` sets against the ledger: a turn that issued `gh` commands and a
+ * window the ledger holds no call of that session in is a window the ledger did not record, which is no proof the session did nothing. Counts a `gh` named inside a quoted body too, which
+ * can only make a window `null`. ABSENT on a turn stored before the reader, never 0.
+ * @param blocks the records of one API message
+ */
+export function ghCommandsOf(blocks: Rec[]): number {
+  let count = 0;
+  for (const { record } of blocks) {
+    for (const block of Array.isArray(record?.message?.content) ? record.message.content : []) {
+      if (block?.type === "tool_use" && typeof block.input?.command === "string") count += block.input.command.match(GH_COMMAND)?.length ?? 0;
+    }
+  }
+  return count;
+}
+
+/**
+ * Whether a turn WROTE TO THE REPOSITORY (agent-org#487): a file tool outside `/tmp/`, or a Bash `git commit` / `git push`, read off its tool calls. A `gh` write is `touchesOf`'s and the
+ * ledger's, not this. A lower bound: a script or a `sed -i` that writes a file is not seen. It is stored as `true` OR `false` on every turn the reader builds, so a turn stored before it
+ * (the field ABSENT) is told from one that wrote nothing, which `wakeOutcomes` needs to refuse `no-op`.
+ * @param blocks the records of one API message
+ */
+export function repoWriteOf(blocks: Rec[]): boolean {
+  return blocks.some(({ record }) => (Array.isArray(record?.message?.content) ? record.message.content : []).some((block: any) => {
+    if (block?.type !== "tool_use") return false;
+    if (FILE_TOOLS.has(block.name)) return !SCRATCH_PATH.test(String(block.input?.file_path ?? block.input?.notebook_path ?? ""));
+    return typeof block.input?.command === "string" && GIT_WRITES.test(block.input.command);
+  }));
+}
+
+/**
+ * The rows and pull requests of the primary repository a turn WROTE to with `gh issue|pr <verb> <n>` (INFERRED from the command text: the harness records no cwd for a
+ * command, so a command that names another clone or another `--repo` is left out, and a `gh api` write is not read). Present only when the turn wrote to one.
+ * @param blocks the records of one API message
+ */
+export function touchesOf(blocks: Rec[], rowRepo: string): { touchedRows?: number[]; touchedPrs?: number[]; } {
+  const rows = new Set<number>();
+  const prs = new Set<number>();
+  for (const { record } of blocks) {
+    for (const block of Array.isArray(record?.message?.content) ? record.message.content : []) {
+      const command = block?.type === "tool_use" && typeof block.input?.command === "string" ? block.input.command : "";
+      if (OTHER_CLONE.test(command)) continue;
+      for (const [, noun, number, rest] of command.matchAll(GH_WRITES)) {
+        const repoFlag = /(?:--repo|-R)[ =](\S+)/.exec(rest)?.[1];
+        if (repoFlag && repoFlag !== rowRepo) continue;
+        (noun === "issue" ? rows : prs).add(Number(number));
+      }
+    }
+  }
+  return { ...(rows.size > 0 ? { touchedRows: [...rows].sort((a, b) => a - b) } : {}), ...(prs.size > 0 ? { touchedPrs: [...prs].sort((a, b) => a - b) } : {}) };
+}
+
+/**
  * The effort a turn ran at, as the transcript record names it: `perTurnEffort` (the turn's own) before `effort` (the session's). MEASURED on Claude Code 2.1.296, where the two agree on
  * every one of 43,000+ assistant records and neither is on a record an older client wrote. Present only when the record carried one: an absent effort is unknown, never `low`.
  */
@@ -421,18 +419,6 @@ const READ_TOOLS = ["Read", "Grep", "Glob"];
 
 /** @param tokens the window a turn was sent: everything on the input side */
 const windowOf = (tokens: Tokens) => tokens.input + tokens.cacheRead + tokens.cacheWrite5m + tokens.cacheWrite1h;
-
-/** Whether the records in `[from, to)` of one side (main thread or a subagent's) hold only tool results: a prompt, an order or a compaction summary there means the window grew by more than the results. */
-function onlyToolResults(records: Rec[], { from, to, side }: { from: number; to: number; side: boolean; }) {
-  return records.slice(from, to).every(({ record }) => record?.type !== "user" || (record.isSidechain === true) !== side
-    || (Array.isArray(record.message?.content) && record.message.content.some((block: { type?: string; }) => block?.type === "tool_result")));
-}
-
-/** @returns the tool the message called, one name per call */
-function toolsCalled(records: Rec[], { id, first, last }: MessageGroup): string[] {
-  return records.slice(first, last + 1).filter(({ record }) => record?.message?.id === id)
-    .flatMap(({ record }) => (Array.isArray(record.message.content) ? record.message.content : []).filter((block: { type?: string; }) => block?.type === "tool_use").map((block: { name?: string; }) => String(block.name)));
-}
 
 /**
  * What each message's results cost the window (`toolRead`, defined in `DEFINITIONS`): a turn is sent the whole window again, so the growth since the message before it, less that
@@ -458,6 +444,18 @@ function toolReadsOf({ records, groups, end, carried }: { records: Rec[]; groups
     if (last !== null) previous[thread] = { ...last, clean: (lastAt[thread] >= 0 || last.clean) && onlyToolResults(records, { from: lastAt[thread] + 1, to: end, side: thread === "side" }) };
   }
   return { byMessage, previous };
+}
+
+/** @returns the tool the message called, one name per call */
+function toolsCalled(records: Rec[], { id, first, last }: MessageGroup): string[] {
+  return records.slice(first, last + 1).filter(({ record }) => record?.message?.id === id)
+    .flatMap(({ record }) => (Array.isArray(record.message.content) ? record.message.content : []).filter((block: { type?: string; }) => block?.type === "tool_use").map((block: { name?: string; }) => String(block.name)));
+}
+
+/** Whether the records in `[from, to)` of one side (main thread or a subagent's) hold only tool results: a prompt, an order or a compaction summary there means the window grew by more than the results. */
+function onlyToolResults(records: Rec[], { from, to, side }: { from: number; to: number; side: boolean; }) {
+  return records.slice(from, to).every(({ record }) => record?.type !== "user" || (record.isSidechain === true) !== side
+    || (Array.isArray(record.message?.content) && record.message.content.some((block: { type?: string; }) => block?.type === "tool_result")));
 }
 
 /** @param prior the message before @returns `null` when that message called no read tool */
@@ -528,6 +526,21 @@ export const SUMMARY_MATCH_MS = 60_000;
 const COMPACT_QUERY_SOURCE = "compact";
 
 /**
+ * The batch an ingest appends, with the usage of each compaction's summary call where the store holds the exporter's request for it: the compactions of the batch, and the ones
+ * already stored `unmeasured` whose request has arrived since (the receiver is another writer, so it is often later than the transcript). A late one is a corrected copy of the
+ * stored event and replaces it (SUPERSEDED); one still `unmeasured` is not appended again.
+ * @param stored the store's events, among them the `api_request` lines of `otel-receiver.ts`
+ */
+export function withCompactionUsage(batch: TraceEvent[], stored: TraceEvent[]): TraceEvent[] {
+  const requests = stored.filter((event) => (event.kind as string) === "api_request") as unknown as SummaryRequest[];
+  if (requests.length === 0) return batch;
+  const inBatch = new Set(batch.map((event) => event.id));
+  const late = stored.filter((event) => event.kind === "compaction" && event.unmeasured === NO_USAGE_RECORD && !inBatch.has(event.id));
+  const measured = new Map(measureCompactions([...batch.filter((event) => event.kind === "compaction"), ...late], requests).map((event) => [event.id, event]));
+  return [...batch.map((event) => measured.get(event.id) ?? event), ...late.map((event) => measured.get(event.id) as TraceEvent).filter((event) => event.unmeasured === undefined)];
+}
+
+/**
  * The compactions with the usage of the call that wrote their summary, where Claude Code's exporter saw it: `api_request` with `query_source: "compact"`, of the same session id,
  * nearest the summary record, each request used once. Its tokens go in the store's shape (an unsplit cache write at the 1-hour rate, as the COST definition says), priced by `costOf`:
  * `null` for a model with no price, never 0. A compaction with no such request, or whose request lacks a count, is returned as it came: `unmeasured`, not free.
@@ -551,72 +564,19 @@ export function measureCompactions(compactions: TraceEvent[], requests: SummaryR
   });
 }
 
-/**
- * The batch an ingest appends, with the usage of each compaction's summary call where the store holds the exporter's request for it: the compactions of the batch, and the ones
- * already stored `unmeasured` whose request has arrived since (the receiver is another writer, so it is often later than the transcript). A late one is a corrected copy of the
- * stored event and replaces it (SUPERSEDED); one still `unmeasured` is not appended again.
- * @param stored the store's events, among them the `api_request` lines of `otel-receiver.ts`
- */
-export function withCompactionUsage(batch: TraceEvent[], stored: TraceEvent[]): TraceEvent[] {
-  const requests = stored.filter((event) => (event.kind as string) === "api_request") as unknown as SummaryRequest[];
-  if (requests.length === 0) return batch;
-  const inBatch = new Set(batch.map((event) => event.id));
-  const late = stored.filter((event) => event.kind === "compaction" && event.unmeasured === NO_USAGE_RECORD && !inBatch.has(event.id));
-  const measured = new Map(measureCompactions([...batch.filter((event) => event.kind === "compaction"), ...late], requests).map((event) => [event.id, event]));
-  return [...batch.map((event) => measured.get(event.id) ?? event), ...late.map((event) => measured.get(event.id) as TraceEvent).filter((event) => event.unmeasured === undefined)];
-}
-
-// ---------------------------------------------------------------------------------------------------------------------------------------------------------
 // The store: one line per event id, idempotent
 
 /** Bytes read from the store at a time. The file is never held as ONE string: V8 refuses a string past 2^29-24 characters, and the store crossed that at 537,274,044 bytes. */
 const STORE_READ_CHUNK = 8 * 1024 * 1024;
 const NEWLINE_BYTE = 0x0a;
 
-/**
- * Every line of the file open at `fd`, in order, with whether a newline ended it (only the last can lack one). READ IN CHUNKS AND SPLIT ON THE NEWLINE BYTE
- * (0x0a never occurs inside a multi-byte UTF-8 sequence), so a line is decoded whole and the file's size is no limit. `line` is a view of the chunk: copy it to keep it.
- * @param chunkBytes a parameter so a test can make a line span chunks
- */
-function eachLine(fd: number, take: (line: Buffer, terminated: boolean) => void, chunkBytes: number = STORE_READ_CHUNK): void {
-  const chunk = Buffer.allocUnsafe(chunkBytes);
-  let carry: Buffer = Buffer.alloc(0);
-  for (let read = readSync(fd, chunk, 0, chunkBytes, null); read > 0; read = readSync(fd, chunk, 0, chunkBytes, null)) {
-    let start = 0;
-    for (let end = chunk.indexOf(NEWLINE_BYTE); end !== -1 && end < read; end = chunk.indexOf(NEWLINE_BYTE, start)) {
-      take(carry.length > 0 ? Buffer.concat([carry, chunk.subarray(start, end)]) : chunk.subarray(start, end), true);
-      carry = Buffer.alloc(0);
-      start = end + 1;
-    }
-    carry = Buffer.concat([carry, chunk.subarray(start, read)]);
-  }
-  take(carry, false);
-}
-
-/**
- * The events in a store file: the LAST copy of an id is the event, at the position of its last copy. The file holds one line per id (`appendToStore` replaces a superseded
- * copy), but a file written before that, or by a writer that only appends (`otel-receiver.ts`), can carry an id twice, and this is what reads it right.
- * A line that does not parse THROWS, as it did when the file was one string: a store with a damaged line is reported, never read around.
- * @param chunkBytes a parameter so a test can make a line span chunks
- */
-export function readStore(path: string, chunkBytes: number = STORE_READ_CHUNK): TraceEvent[] {
-  if (!existsSync(path)) return [];
-  const last = new Map<string, TraceEvent>();
-  const fd = openSync(path, "r");
-  try {
-    eachLine(fd, (line) => {
-      if (line.length === 0) return;
-      const event = JSON.parse(line.toString("utf8"));
-      last.delete(event.id); // delete then set: a map keeps the position of the FIRST set, and the event sits at its last copy
-      last.set(event.id, event);
-    }, chunkBytes);
-  } finally {
-    closeSync(fd);
-  }
-  return [...last.values()];
-}
-
 const GH_CALL_AFTER_ID = Buffer.from(',"kind":"gh_call"');
+
+/** `openStore` for the light run: `unparsed` holds the ids it did not parse, which `appendToStore` treats as held and never supersedes. */
+export function openStoreLight(path: string): { path: string; events: TraceEvent[]; at: Map<string, number>; unparsed: Set<string>; } {
+  const { events, unparsed } = readStoreLight(path);
+  return { path, events, at: new Map(events.map((event, position) => [event.id, position])), unparsed };
+}
 
 /**
  * The store as the clock's LIGHT ingest run needs it (A11-514): every event except the `gh_call` lines, which are parsed for their ids only. `gh_call` lines are 88% of the store (3.7 M of 4.2 M
@@ -650,40 +610,29 @@ export function readStoreLight(path: string, chunkBytes: number = STORE_READ_CHU
   return { events: [...last.values()], unparsed };
 }
 
-/** `openStore` for the light run: `unparsed` holds the ids it did not parse, which `appendToStore` treats as held and never supersedes. */
-export function openStoreLight(path: string): { path: string; events: TraceEvent[]; at: Map<string, number>; unparsed: Set<string>; } {
-  const { events, unparsed } = readStoreLight(path);
-  return { path, events, at: new Map(events.map((event, position) => [event.id, position])), unparsed };
-}
-
 /**
- * The store, read ONCE: its events and where each id sits. A run that appends in several batches (the transcripts, then GitHub) shares one of these, so the
- * file is parsed once per run, not once per transcript (the shipped `appendEvents` re-parsed all of it on every call, about 20 GB of JSON for 1,247 transcripts).
- * @param read a parameter so a test can count the reads
- * @returns `at` is each id's index in `events`
+ * Every line of the file open at `fd`, in order, with whether a newline ended it (only the last can lack one). READ IN CHUNKS AND SPLIT ON THE NEWLINE BYTE
+ * (0x0a never occurs inside a multi-byte UTF-8 sequence), so a line is decoded whole and the file's size is no limit. `line` is a view of the chunk: copy it to keep it.
+ * @param chunkBytes a parameter so a test can make a line span chunks
  */
-export function openStore(path: string, read: (path: string) => TraceEvent[] = readStore): { path: string; events: TraceEvent[]; at: Map<string, number>; } {
-  const events = read(path);
-  return { path, events, at: new Map(events.map((event, position) => [event.id, position])) };
+function eachLine(fd: number, take: (line: Buffer, terminated: boolean) => void, chunkBytes: number = STORE_READ_CHUNK): void {
+  const chunk = Buffer.allocUnsafe(chunkBytes);
+  let carry: Buffer = Buffer.alloc(0);
+  for (let read = readSync(fd, chunk, 0, chunkBytes, null); read > 0; read = readSync(fd, chunk, 0, chunkBytes, null)) {
+    let start = 0;
+    for (let end = chunk.indexOf(NEWLINE_BYTE); end !== -1 && end < read; end = chunk.indexOf(NEWLINE_BYTE, start)) {
+      take(carry.length > 0 ? Buffer.concat([carry, chunk.subarray(start, end)]) : chunk.subarray(start, end), true);
+      carry = Buffer.alloc(0);
+      start = end + 1;
+    }
+    carry = Buffer.concat([carry, chunk.subarray(start, read)]);
+  }
+  take(carry, false);
 }
 
 const ID_PREFIX = Buffer.from('{"id":"');
 const QUOTE_BYTE = 0x22;
 const BACKSLASH_BYTE = 0x5c;
-
-/**
- * The id of one stored line WITHOUT parsing the line into an event: an event is written `{"id":"...",...}`, so the id is the bytes up to the next quote. A line that does not start that
- * way, or whose id holds an escape, is parsed as JSON, so the answer never depends on the key order of the writer that wrote it.
- */
-function idOfLine(line: Buffer): string {
-  if (line.subarray(0, ID_PREFIX.length).equals(ID_PREFIX)) {
-    const close = line.indexOf(QUOTE_BYTE, ID_PREFIX.length);
-    if (close !== -1 && !line.subarray(ID_PREFIX.length, close).includes(BACKSLASH_BYTE)) return line.toString("utf8", ID_PREFIX.length, close);
-  }
-  const { id } = JSON.parse(line.toString("utf8"));
-  if (typeof id !== "string") throw new Error(`a stored line carries no id: ${line.toString("utf8", 0, 120)}`);
-  return id;
-}
 
 /** `ids` maps each id found on more than one line to the number of lines it is on; `extra` is the lines past the first of each, which is what `compact-store` removes. */
 export type Duplicates = { lines: number; distinct: number; extra: number; ids: Map<string, number>; };
@@ -714,6 +663,20 @@ export function duplicateIds(path: string, chunkBytes: number = STORE_READ_CHUNK
   return { lines, distinct: copies.size, extra: lines - copies.size, ids };
 }
 
+/**
+ * The id of one stored line WITHOUT parsing the line into an event: an event is written `{"id":"...",...}`, so the id is the bytes up to the next quote. A line that does not start that
+ * way, or whose id holds an escape, is parsed as JSON, so the answer never depends on the key order of the writer that wrote it.
+ */
+function idOfLine(line: Buffer): string {
+  if (line.subarray(0, ID_PREFIX.length).equals(ID_PREFIX)) {
+    const close = line.indexOf(QUOTE_BYTE, ID_PREFIX.length);
+    if (close !== -1 && !line.subarray(ID_PREFIX.length, close).includes(BACKSLASH_BYTE)) return line.toString("utf8", ID_PREFIX.length, close);
+  }
+  const { id } = JSON.parse(line.toString("utf8"));
+  if (typeof id !== "string") throw new Error(`a stored line carries no id: ${line.toString("utf8", 0, 120)}`);
+  return id;
+}
+
 /** What Claude Code's own cost display reads a cache-read token at, per million (the stored value was priced at it until 2026-10-08, and `PRICES` holds the page's rate). */
 export const CLIENT_CACHE_READ_RATE = 0.2;
 
@@ -722,15 +685,6 @@ export const COST_BY: CostBy[] = ["day", "row", "cause", "session"];
 export type CostRow = { key: string; turns: number; unpriced: number; usd: number; usdAtClientRate: number; };
 
 const NO_KEY = { row: "(no row)", cause: "(no cause)" };
-
-/** The keys a turn is reported under. A turn on SEVERAL rows (`rows`, `row` null) is under each of them, as `DEFINITIONS` says, so the rows of a `--by row` are not to be added. */
-function costKeys(event: TraceEvent, by: CostBy): string[] {
-  if (by === "day") return [new Date(event.at).toISOString().slice(0, "YYYY-MM-DD".length)];
-  if (by === "session") return [event.session];
-  if (by === "cause") return [event.cause ?? NO_KEY.cause];
-  if (event.row !== null) return [`#${event.row}`];
-  return event.rows && event.rows.length > 0 ? event.rows.map((row) => `#${row}`) : [NO_KEY.row];
-}
 
 /**
  * The turns of a store summed by `day` (UTC), `row`, `cause` or `session`: each turn ONCE (the caller read through `readStore`) and priced from `PRICES` at the call, never from the stored
@@ -761,6 +715,15 @@ export function costBy(events: TraceEvent[], by: CostBy, since: number | null = 
   return { rows: [...rows.values()].map(settled).sort((a, b) => a.key.localeCompare(b.key, "en", { numeric: true })), total: settled(total) };
 }
 
+/** The keys a turn is reported under. A turn on SEVERAL rows (`rows`, `row` null) is under each of them, as `DEFINITIONS` says, so the rows of a `--by row` are not to be added. */
+function costKeys(event: TraceEvent, by: CostBy): string[] {
+  if (by === "day") return [new Date(event.at).toISOString().slice(0, "YYYY-MM-DD".length)];
+  if (by === "session") return [event.session];
+  if (by === "cause") return [event.cause ?? NO_KEY.cause];
+  if (event.row !== null) return [`#${event.row}`];
+  return event.rows && event.rows.length > 0 ? event.rows.map((row) => `#${row}`) : [NO_KEY.row];
+}
+
 /** What a store file holds: its lines, the ids among them, the lines a rewrite removes (all but the last copy of an id) and how many of those are of each `kind`. */
 type StoreCount = { lines: number; distinct: number; removed: number; byKind: Record<string, number>; };
 
@@ -769,16 +732,51 @@ const TAIL_POLL_MS = 10;
 /** A rewrite that finds the file replaced under it by another rewrite starts again, this many times, then says so. */
 const REWRITE_ATTEMPTS = 3;
 
-/** The bytes of `fd` from `from` to its end NOW, once the last of them is a newline: a writer's line is read whole, never as the half a read caught mid-write. */
-function settledTail(fd: number, from: number): Buffer {
-  let tail = Buffer.alloc(0);
-  for (let poll = 0; poll < TAIL_POLLS; poll += 1) {
-    tail = Buffer.alloc(fstatSync(fd).size - from);
-    tail = tail.subarray(0, tail.length > 0 ? readSync(fd, tail, 0, tail.length, from) : 0);
-    if (tail.length === 0 || tail[tail.length - 1] === NEWLINE_BYTE) return tail;
-    Atomics.wait(new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT)), 0, 0, TAIL_POLL_MS);
+/** Where a rewrite is, for a test that must append as the other writer would: after the file is read, after the temp file is written, after the rename. */
+export type RewriteStage = "scanned" | "written" | "renamed";
+
+/** The lines of a buffer of complete lines, each as bytes of its own. */
+const linesOf = (bytes: Buffer): Buffer[] => bytes.toString("utf8").split("\n").map((line) => Buffer.from(line));
+
+const countLine = (label: string, count: StoreCount) => {
+  const kinds = Object.entries(count.byKind).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([kind, lines]) => `${kind} ${lines}`).join(", ");
+  return `${label}: ${count.lines} lines, ${count.distinct} distinct ids, ${count.removed} lines ${label === "before" ? "to remove" : "removable"}${kinds ? ` (by kind: ${kinds})` : ""}`;
+};
+
+/**
+ * `compact-store`: the one-off that leaves ONE line per event id in a store written before `appendToStore` replaced a superseded copy (agent-org#475). It prints the lines, the distinct
+ * ids, the lines it would remove and their count by kind; `dryRun` stops there and writes nothing. Otherwise it copies the store to `<store>.bak-<UTC date>` FIRST (refused when that
+ * name exists: an earlier backup holds older bytes), rewrites, and prints the same counts read back from the new file. The rewrite restamps the ingest state's `storeBytes`.
+ * @returns the lines to print
+ */
+export function compactStore({ store, dryRun, now = Date.now() }: { store: string; dryRun: boolean; now?: number; }): string[] {
+  if (!existsSync(store)) throw new Error(`no store at ${store}`);
+  const before = rewriteStore(store, { dryRun: true });
+  const out = [countLine("before", before)];
+  if (dryRun) return [...out, `dry run: ${before.removed} lines would be removed; nothing was written`];
+  if (before.removed === 0) return [...out, "nothing to remove: the store was not rewritten and no backup was made"];
+  const backup = `${store}.bak-${new Date(now).toISOString().slice(0, 10)}`;
+  copyFileSync(store, backup, constants.COPYFILE_EXCL);
+  out.push(`backup: ${backup}`);
+  const done = rewriteStore(store);
+  out.push(`rewritten: ${done.removed} lines removed`);
+  return [...out, countLine("after", rewriteStore(store, { dryRun: true }))];
+}
+
+/**
+ * Rewrite the store file so each id is on it ONCE, at the position of its last copy, and return what it held (`dryRun` counts and writes nothing). `appended` is text in the file's own
+ * form (lines, each ending in a newline) to be added as if appended: how `appendToStore` lets a superseding copy replace the stored one. The ingest state's `storeBytes` is
+ * restamped, because the file is smaller and a smaller store reads as deleted.
+ * @param during a parameter so a test can append at each stage, as the receiver would
+ */
+export function rewriteStore(path: string, { appended = "", dryRun = false, during = () => {} }: { appended?: string; dryRun?: boolean; during?: (stage: RewriteStage) => void; } = {}): StoreCount {
+  for (let attempt = 0; attempt < REWRITE_ATTEMPTS; attempt += 1) {
+    const count = rewriteOnce(path, appended, dryRun, during);
+    if (count === null) continue;
+    if (!dryRun) restampStoreBytes(path);
+    return count;
   }
-  throw new Error(`the store ends in a line with no newline (${tail.length} bytes after byte ${from}) that was not completed in ${TAIL_POLLS * TAIL_POLL_MS} ms`);
+  throw new Error(`${path} was replaced by another writer in each of ${REWRITE_ATTEMPTS} attempts to rewrite it: nothing was lost, run it again`);
 }
 
 /**
@@ -792,7 +790,6 @@ function settledTail(fd: number, from: number): Buffer {
  * an `appendFileSync` that opened the old file before the rename and writes after the sweep found nothing. A line appended by another process that is itself a copy of an id the pass
  * kept is added raw, so the id is on the file twice until the next rewrite, and `readStore` takes the later.
  */
-// eslint-disable-next-line clean-code/no-flag-arguments -- a dry run and a rewrite share the whole scan; splitting them copies it, and dryRun returns before the temp file is written
 function rewriteOnce(path: string, appended: string, dryRun: boolean, during: (stage: RewriteStage) => void): StoreCount | null {
   const fd = openSync(path, "r");
   const temp = `${path}.${process.pid}.tmp`;
@@ -858,27 +855,20 @@ function rewriteOnce(path: string, appended: string, dryRun: boolean, during: (s
   }
 }
 
-/** Where a rewrite is, for a test that must append as the other writer would: after the file is read, after the temp file is written, after the rename. */
-export type RewriteStage = "scanned" | "written" | "renamed";
-
-/** The lines of a buffer of complete lines, each as bytes of its own. */
-const linesOf = (bytes: Buffer): Buffer[] => bytes.toString("utf8").split("\n").map((line) => Buffer.from(line));
-
-/**
- * Rewrite the store file so each id is on it ONCE, at the position of its last copy, and return what it held (`dryRun` counts and writes nothing). `appended` is text in the file's own
- * form (lines, each ending in a newline) to be added as if appended: how `appendToStore` lets a superseding copy replace the stored one. The ingest state's `storeBytes` is
- * restamped, because the file is smaller and a smaller store reads as deleted.
- * @param during a parameter so a test can append at each stage, as the receiver would
- */
-export function rewriteStore(path: string, { appended = "", dryRun = false, during = () => {} }: { appended?: string; dryRun?: boolean; during?: (stage: RewriteStage) => void; } = {}): StoreCount {
-  for (let attempt = 0; attempt < REWRITE_ATTEMPTS; attempt += 1) {
-    const count = rewriteOnce(path, appended, dryRun, during);
-    if (count === null) continue;
-    if (!dryRun) restampStoreBytes(path);
-    return count;
+/** The bytes of `fd` from `from` to its end NOW, once the last of them is a newline: a writer's line is read whole, never as the half a read caught mid-write. */
+function settledTail(fd: number, from: number): Buffer {
+  let tail = Buffer.alloc(0);
+  for (let poll = 0; poll < TAIL_POLLS; poll += 1) {
+    tail = Buffer.alloc(fstatSync(fd).size - from);
+    tail = tail.subarray(0, tail.length > 0 ? readSync(fd, tail, 0, tail.length, from) : 0);
+    if (tail.length === 0 || tail[tail.length - 1] === NEWLINE_BYTE) return tail;
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT)), 0, 0, TAIL_POLL_MS);
   }
-  throw new Error(`${path} was replaced by another writer in each of ${REWRITE_ATTEMPTS} attempts to rewrite it: nothing was lost, run it again`);
+  throw new Error(`the store ends in a line with no newline (${tail.length} bytes after byte ${from}) that was not completed in ${TAIL_POLLS * TAIL_POLL_MS} ms`);
 }
+
+/** Open, append, done: for a caller with one batch. */
+export const appendEvents = (path: string, events: TraceEvent[]) => appendToStore(openStore(path), events);
 
 /**
  * Add what an open store does not have, as ONE write. An event it already holds is left alone when the new copy is identical (a second call with the same events adds
@@ -913,33 +903,39 @@ export function appendToStore(store: { path: string; events: TraceEvent[]; at: M
   return { added: fresh.length - superseded, superseded, skipped: events.length - fresh.length };
 }
 
-const countLine = (label: string, count: StoreCount) => {
-  const kinds = Object.entries(count.byKind).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([kind, lines]) => `${kind} ${lines}`).join(", ");
-  return `${label}: ${count.lines} lines, ${count.distinct} distinct ids, ${count.removed} lines ${label === "before" ? "to remove" : "removable"}${kinds ? ` (by kind: ${kinds})` : ""}`;
-};
-
 /**
- * `compact-store`: the one-off that leaves ONE line per event id in a store written before `appendToStore` replaced a superseded copy (agent-org#475). It prints the lines, the distinct
- * ids, the lines it would remove and their count by kind; `dryRun` stops there and writes nothing. Otherwise it copies the store to `<store>.bak-<UTC date>` FIRST (refused when that
- * name exists: an earlier backup holds older bytes), rewrites, and prints the same counts read back from the new file. The rewrite restamps the ingest state's `storeBytes`.
- * @returns the lines to print
+ * The store, read ONCE: its events and where each id sits. A run that appends in several batches (the transcripts, then GitHub) shares one of these, so the
+ * file is parsed once per run, not once per transcript (the shipped `appendEvents` re-parsed all of it on every call, about 20 GB of JSON for 1,247 transcripts).
+ * @param read a parameter so a test can count the reads
+ * @returns `at` is each id's index in `events`
  */
-export function compactStore({ store, dryRun, now = Date.now() }: { store: string; dryRun: boolean; now?: number; }): string[] {
-  if (!existsSync(store)) throw new Error(`no store at ${store}`);
-  const before = rewriteStore(store, { dryRun: true });
-  const out = [countLine("before", before)];
-  if (dryRun) return [...out, `dry run: ${before.removed} lines would be removed; nothing was written`];
-  if (before.removed === 0) return [...out, "nothing to remove: the store was not rewritten and no backup was made"];
-  const backup = `${store}.bak-${new Date(now).toISOString().slice(0, 10)}`;
-  copyFileSync(store, backup, constants.COPYFILE_EXCL);
-  out.push(`backup: ${backup}`);
-  const done = rewriteStore(store);
-  out.push(`rewritten: ${done.removed} lines removed`);
-  return [...out, countLine("after", rewriteStore(store, { dryRun: true }))];
+export function openStore(path: string, read: (path: string) => TraceEvent[] = readStore): { path: string; events: TraceEvent[]; at: Map<string, number>; } {
+  const events = read(path);
+  return { path, events, at: new Map(events.map((event, position) => [event.id, position])) };
 }
 
-/** Open, append, done: for a caller with one batch. */
-export const appendEvents = (path: string, events: TraceEvent[]) => appendToStore(openStore(path), events);
+/**
+ * The events in a store file: the LAST copy of an id is the event, at the position of its last copy. The file holds one line per id (`appendToStore` replaces a superseded
+ * copy), but a file written before that, or by a writer that only appends (`otel-receiver.ts`), can carry an id twice, and this is what reads it right.
+ * A line that does not parse THROWS, as it did when the file was one string: a store with a damaged line is reported, never read around.
+ * @param chunkBytes a parameter so a test can make a line span chunks
+ */
+export function readStore(path: string, chunkBytes: number = STORE_READ_CHUNK): TraceEvent[] {
+  if (!existsSync(path)) return [];
+  const last = new Map<string, TraceEvent>();
+  const fd = openSync(path, "r");
+  try {
+    eachLine(fd, (line) => {
+      if (line.length === 0) return;
+      const event = JSON.parse(line.toString("utf8"));
+      last.delete(event.id); // delete then set: a map keeps the position of the FIRST set, and the event sits at its last copy
+      last.set(event.id, event);
+    }, chunkBytes);
+  } finally {
+    closeSync(fd);
+  }
+  return [...last.values()];
+}
 
 /**
  * The events about a subject: those of its rows, and of its pull requests (the ones that close the rows, and the one asked about when it IS a pull request).
@@ -953,7 +949,6 @@ export function eventsForRow(events: TraceEvent[], { rows, prs }: { rows: number
     .sort((a, b) => a.at - b.at || (a.seq ?? 0) - (b.seq ?? 0) || a.id.localeCompare(b.id));
 }
 
-// ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------
 // WHAT A WAKE DID (agent-org#487, Move 0 of a11ign/a11ign#4505): `outcome` and `runId` on a wake event. INFERRED, and `null` wherever the store cannot tell, never `no-op`.
 //
 // THE WINDOW is the wake's own span: from the second of the order to its last turn (the turns the store gives it by `wakeId`), a little over for a stamp rounded to the second. Not the gap to the

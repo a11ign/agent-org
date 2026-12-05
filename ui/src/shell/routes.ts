@@ -29,6 +29,11 @@ export const runHref = (key: string): string => `${BASE}/runs/${encodeURICompone
 export const settingsHref = `${BASE}/settings/models`;
 export const settingsSectionHref = (section: SettingsSection): string => `${BASE}/settings/${section}`;
 
+/** The page a path shows, given the section of the site it was served from: the runs page serves `/runs/<key>` too, since a static build cannot list the keys. */
+export function pageOf(section: Page, pathname: string): Page {
+  return section === "runs" && runKeyOf(pathname) !== null ? "run" : section;
+}
+
 /** The run a path names, `/runs/<key>`, or null for the runs list. A key is one path segment. */
 export function runKeyOf(pathname: string): string | null {
   const [, segment = ""] = /^\/runs\/([^/]+)\/?$/.exec(pathname) ?? [];
@@ -38,11 +43,6 @@ export function runKeyOf(pathname: string): string | null {
   } catch {
     return segment;
   }
-}
-
-/** The page a path shows, given the section of the site it was served from: the runs page serves `/runs/<key>` too, since a static build cannot list the keys. */
-export function pageOf(section: Page, pathname: string): Page {
-  return section === "runs" && runKeyOf(pathname) !== null ? "run" : section;
 }
 
 /** The document title of each page, as the boards give it. */

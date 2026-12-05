@@ -52,37 +52,11 @@ export type PollRead<T> = ((signal: AbortSignal) => Promise<Answer<T>>) & Readon
 /** What a view is held under: the connection it was read from. */
 const keyOf = (connection: ViewConnection | null): string => (connection === null ? "" : `${connection.kind}:${connection.name}`);
 
-/** Where a read for `connection` starts: the answer the tab kept for its path, drawn at once and read again, else `loading`. */
-function startOf<T>(connection: ViewConnection | null, path: string | undefined, isEmpty: (data: T) => boolean): Held<T> {
-  const connectionKey = keyOf(connection);
-  const kept = path === undefined ? null : readCached<T>(connection, path);
-  if (kept === null) return { connectionKey, view: LOADING, readAt: null };
-  return { connectionKey, view: { state: isEmpty(kept.data) ? "empty" : "ready", data: kept.data, refusal: null, cached: true }, readAt: kept.readAt };
-}
-
-/** Whether data read for `connectionKey` was read no more than one poll interval ago, so a link built from it can be trusted. */
-function isFresh<T>(held: Held<T>, connectionKey: string): boolean {
-  if (held.connectionKey !== connectionKey || held.readAt === null) return false;
-  return Date.now() - held.readAt <= POLL_MS;
-}
-
-/** The state a failed answer makes: unreachable for an SSH remote its proxy cannot reach, reconnecting for a restart, and an error for anything the server answered with. */
-function failureOf(connection: ViewConnection | null, answer: Extract<Answer<unknown>, { ok: false }>): PollState {
-  if (answer.unreachable) return "unreachable";
-  return looksLikeRestart(connection, answer.status, answer.refusal) ? "reconnecting" : "error";
-}
-
 /**
  * The data a failure leaves shown: what the page already holds, which is at least as new as the proxy's copy, since it wrote that copy from those same answers; else, for a page that has
  * read nothing yet, the proxy's last known answer of an instance it cannot reach.
  */
 export const dataAfterFailure = <T,>(before: PollView<T>, answer: Extract<Answer<T>, { ok: false }>): T | null => before.data ?? (answer.unreachable ? (answer.lastKnown?.data ?? null) : null);
-
-/** The view an answer makes, given the one before it. */
-function viewAfter<T>(before: PollView<T>, answer: Answer<T>, isEmpty: (data: T) => boolean, connection: ViewConnection | null): PollView<T> {
-  if (answer.ok) return { state: isEmpty(answer.data) ? "empty" : "ready", data: answer.data, refusal: null, cached: false };
-  return { state: failureOf(connection, answer), data: dataAfterFailure(before, answer), refusal: answer.refusal, cached: before.cached };
-}
 
 /**
  * A page's data from one of the client's reads, polled (see `startPolling`) while the page is shown. It starts from the answer the tab kept for the read (`cached`), else from `loading`, and
@@ -132,4 +106,30 @@ export function usePoll<T>(read: PollRead<T>, { connection, isEmpty = isEmptyLis
     return answer?.ok ? answer.data : null;
   };
   return { ...shown.view, readAt: shown.readAt, refresh: () => void poller.current?.refresh(), current };
+}
+
+/** The view an answer makes, given the one before it. */
+function viewAfter<T>(before: PollView<T>, answer: Answer<T>, isEmpty: (data: T) => boolean, connection: ViewConnection | null): PollView<T> {
+  if (answer.ok) return { state: isEmpty(answer.data) ? "empty" : "ready", data: answer.data, refusal: null, cached: false };
+  return { state: failureOf(connection, answer), data: dataAfterFailure(before, answer), refusal: answer.refusal, cached: before.cached };
+}
+
+/** The state a failed answer makes: unreachable for an SSH remote its proxy cannot reach, reconnecting for a restart, and an error for anything the server answered with. */
+function failureOf(connection: ViewConnection | null, answer: Extract<Answer<unknown>, { ok: false }>): PollState {
+  if (answer.unreachable) return "unreachable";
+  return looksLikeRestart(connection, answer.status, answer.refusal) ? "reconnecting" : "error";
+}
+
+/** Whether data read for `connectionKey` was read no more than one poll interval ago, so a link built from it can be trusted. */
+function isFresh<T>(held: Held<T>, connectionKey: string): boolean {
+  if (held.connectionKey !== connectionKey || held.readAt === null) return false;
+  return Date.now() - held.readAt <= POLL_MS;
+}
+
+/** Where a read for `connection` starts: the answer the tab kept for its path, drawn at once and read again, else `loading`. */
+function startOf<T>(connection: ViewConnection | null, path: string | undefined, isEmpty: (data: T) => boolean): Held<T> {
+  const connectionKey = keyOf(connection);
+  const kept = path === undefined ? null : readCached<T>(connection, path);
+  if (kept === null) return { connectionKey, view: LOADING, readAt: null };
+  return { connectionKey, view: { state: isEmpty(kept.data) ? "empty" : "ready", data: kept.data, refusal: null, cached: true }, readAt: kept.readAt };
 }

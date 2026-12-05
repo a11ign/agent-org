@@ -23,19 +23,6 @@ const HOUR = 3_600_000;
 const START = Date.now() + HOUR;
 const settled = async () => { for (let i = 0; i < 5; i += 1) await new Promise((resolve) => setImmediate(resolve)); };
 
-/** What the board writes to its log while `act` runs. */
-async function logged(act: () => Promise<void>): Promise<string> {
-  const lines: string[] = [];
-  const write = process.stderr.write.bind(process.stderr);
-  process.stderr.write = ((chunk: string | Uint8Array) => { lines.push(String(chunk)); return true; }) as typeof process.stderr.write;
-  try {
-    await act();
-  } finally {
-    process.stderr.write = write;
-  }
-  return lines.join("");
-}
-
 /** NBF-1's run, held In Progress, ended `done` over `source`: a tracker with no `complete`. The first tick after the outcome is written settles it. */
 async function doneRun(source: TicketSource) {
   const clock = { now: START };
@@ -48,6 +35,19 @@ async function doneRun(source: TicketSource) {
   const tick = async (after = 0) => { clock.now += after; await made.pool.tick(); await settled(); };
   const said = await logged(() => tick());
   return { ...made, tick, said, log: () => logOf(made.store.get(), KEY) };
+}
+
+/** What the board writes to its log while `act` runs. */
+async function logged(act: () => Promise<void>): Promise<string> {
+  const lines: string[] = [];
+  const write = process.stderr.write.bind(process.stderr);
+  process.stderr.write = ((chunk: string | Uint8Array) => { lines.push(String(chunk)); return true; }) as typeof process.stderr.write;
+  try {
+    await act();
+  } finally {
+    process.stderr.write = write;
+  }
+  return lines.join("");
 }
 
 /** The fake tracker without its `complete` call, and, with `withComment` false, without `comment` either. */

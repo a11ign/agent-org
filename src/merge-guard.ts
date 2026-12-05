@@ -115,6 +115,185 @@ import {
 export { testsFirstOf, testsFirstFlagOf, readTestsFirstFlag, closedRowsOf, testsFirstEditReasons, lookupTestsFirstFacts, mergeSafetyVerdict };
 export type { TestsFirstFacts };
 
+function main() {
+  refuseUnknownFlags(["--reconcile", "--session", "--allow-claimed-close", "--ci-gate", "--armed-check"],
+    { entry: import.meta.url, command: "node packages/agent-org/src/merge-guard.ts" });
+
+  if (flagValue(process.argv, "armed-check") !== undefined) {
+    armedCheckCommand((flagValue(process.argv, "armed-check") as string));
+    return;
+  }
+
+  const number = process.argv.slice(2).find((arg) => /^\d+$/.test(arg));
+  if (!number) {
+    console.error("Usage: node packages/agent-org/src/merge-guard.ts <pr-number> [--session=<name>] [--allow-claimed-close=<name>]\n"
+      + "       node packages/agent-org/src/merge-guard.ts --reconcile <pr-number>\n"
+      + "       node packages/agent-org/src/merge-guard.ts --ci-gate <pr-number>\n"
+      + "       node packages/agent-org/src/merge-guard.ts --armed-check=<branch>\n"
+      + "Answers whether that PR has actually been tested, by reading its check RUNS rather than\n"
+      + "`mergeStateStatus` -- which reports CLEAN for a PR that has never run a check. `--reconcile`\n"
+      + "compares the last recorded verdict against the PR's real, terminal outcome (#188). `--ci-gate` is\n"
+      + "the narrower, self-reference-safe check a required CI job runs against its own commit (#298).\n"
+      + "`--armed-check` asks whether pushing to this branch right now would race an already-green,\n"
+      + "already-armed merge (#386).");
+    process.exit(EXIT.CANNOT_ASK);
+  }
+
+  if (process.argv.includes("--reconcile")) {
+    reconcileCommand(Number(number));
+    return;
+  }
+
+  if (process.argv.includes("--ci-gate")) {
+    ciGateCommand(Number(number));
+    return;
+  }
+
+  const session = flagValue(process.argv, "session") ?? null;
+  const allowClaimedClose = readAllowClaimedClose();
+
+  const factsResult = facts(Number(number));
+  const verdict = mergeReadiness({ ...factsResult, session });
+  recordVerdict(verdictLogPath(), Number(number), verdict);
+  for (const note of verdict.notes) console.error(note);
+
+  const { overridden, remaining } = applyAllowClaimedClose(verdict, factsResult.closes ?? [], allowClaimedClose);
+  for (const reason of overridden) {
+    console.error(`OVERRIDDEN by --allow-claimed-close=${allowClaimedClose}: ${reason}`);
+  }
+  const code = verdict.code === EXIT.CANNOT_ASK ? EXIT.CANNOT_ASK
+    : (remaining.length > 0 ? EXIT.REFUSED : EXIT.READY);
+
+  if (code === EXIT.READY) {
+    console.log(`#${number} is tested: based on main, every required context present and concluded, and `
+      + "this head CONTAINS main's tip -- so what ran, ran against the code it is about to join.");
+  } else if (code === EXIT.REFUSED) {
+    console.error(`REFUSING #${number}:\n${remaining.map((r) => `- ${r}`).join("\n")}`);
+  }
+  process.exit(code);
+}
+
+/**
+ * `--allow-claimed-close=<name>`'s value, refusing (never silently) a bare boolean -- #249's follow-up,
+ * 2026-09-07: it must be a CHECKABLE claim naming who was confirmed with, not an honor system.
+ *
+ * KEPT HERE, not in `claimed-row-rule.ts`, deliberately -- #455: this is the one place in that rule's
+ * whole surface that touches `process.argv` directly, and this file already reads argv and already calls
+ * `refuseUnknownFlags` for the entire command. Moving it into the rule module would make that module a
+ * second, untracked CLI entry point -- `cli-flags.test.ts`'s argv-reading census discovers exactly this
+ * shape and failed on it the first time this was tried, correctly.
+ * @returns {string | null}
+ */
+function readAllowClaimedClose(): string | null {
+  if (process.argv.includes("--allow-claimed-close") && flagValue(process.argv, "allow-claimed-close") === undefined) {
+    console.error("--allow-claimed-close requires a value naming who you confirmed with:\n"
+      + "  --allow-claimed-close=<session>\n"
+      + "A bare boolean was refused on purpose: it must be a CHECKABLE claim, not an honor system.");
+    process.exit(EXIT.CANNOT_ASK);
+  }
+  return flagValue(process.argv, "allow-claimed-close") ?? null;
+}
+
+/**
+ * `--armed-check=<branch>`: is THIS branch's own open PR armed with auto-merge AND already green?
+ * #386's pre-push wiring calls this on the pushing branch itself -- never a PR number, since the hook
+ * only ever knows its own branch, not whether a PR exists for it yet.
+ * @param {string} branch
+ */
+function armedCheckCommand(branch: string) {
+  const status = lookupArmedPrStatus(branch);
+  if (racesAnArmedMerge(status)) {
+    // `status` is non-null here (racesAnArmedMerge(null) is false), so `.number` is safe.
+    console.error(`REFUSING: #${(status as {number: number}).number} is armed and its gate `
+      + "is already green -- pushing now risks racing a merge that can complete before this push "
+      + "finishes (#386), stranding the commit on a branch nothing can find afterward. Wait a moment "
+      + "and push again once the merge has landed, or if this is deliberate:\n"
+      + '  A11Y_ALLOW_ARMED_PUSH="<why>" git push ...');
+    process.exit(EXIT.REFUSED);
+  }
+  if (status === null) {
+    console.log("could not ask GitHub about this branch's PR -- allowing (a race guard fails open).");
+  }
+  process.exit(EXIT.READY);
+}
+
+function reconcileCommand(number: number) {
+  const recordedVerdict = latestVerdictFor(verdictLogPath(), number);
+  const pr = reads.pullOutcomeOf({ repo: REPO, number });
+  const realOutcome = realOutcomeFor(pr.state);
+  const resolvedAt = pr.mergedAt ?? pr.closedAt ?? null;
+  const result = reconcile({ prNumber: number, recordedVerdict, realOutcome, resolvedAt });
+  // NARROWED ON `record`, NEVER ON `code` -- `code` is typed as plain `number` in both branches of
+  // `reconcile`'s return union, so comparing it to `EXIT.READY` (also a plain number) cannot narrow
+  // which branch this is. `record` is the actual discriminant: null in one branch, an object in the
+  // other. Checking the wrong field type-checked as fine before #234 added `@ts-check` to this file.
+  if (result.record === null) {
+    console.error(`CANNOT RECONCILE #${number}: ${result.reason}`);
+    process.exit(result.code);
+  }
+  appendJsonl(agreementLogPath(), result.record);
+  console.log(`#${number}: guard said ${result.record.guardVerdict} `
+    + `(${result.record.guardReasonKinds.join(", ") || "no reasons"}), the platform's real outcome was `
+    + `${result.record.realOutcome} — ${result.record.agreement}.`);
+  process.exit(EXIT.READY);
+}
+
+/** @param {number} number */
+function facts(number: number) {
+  const { pr, prLabels, body, author } = reads.pullForGuard({ repo: REPO, number });
+  const required = lookupRequiredContexts();
+  const runs = lookupCheckRuns(pr.headRefOid);
+  const mainTipIso = lookup(() => reads.mainTipDateOf({ repo: REPO }));
+  const behindBy = lookup(() => reads.behindByOf({ repo: REPO, head: pr.headRefOid }));
+  const branchTip = lookupBranchTip(pr.headRefName);
+  const closes = lookupClosingIssues(number);
+  const approvals = lookupApprovalFacts(number, pr.headRefOid);
+  const testsFirst = lookupTestsFirstFacts({ number, head: pr.headRefOid, author, body });
+  return { pr, required, runs, mainTipIso, behindBy, branchTip, closes, prLabels, approvals, testsFirst };
+}
+
+function ciGateCommand(number: number) {
+  const verdict = mergeSafetyVerdict(ciGateFacts(number));
+  if (verdict.code === EXIT.READY) {
+    console.log(`#${number} is safe to auto-arm: this head matches what GitHub recorded (#294).`);
+  } else {
+    console.error(`REFUSING to auto-arm #${number}:\n${verdict.reasons.map((r) => `- ${r}`).join("\n")}`);
+  }
+  process.exit(verdict.code);
+}
+
+/**
+ * `mergeSafetyVerdict`'s inputs, none of which ask about this run's own sibling check-runs -- see that
+ * function's own comment for why that omission is deliberate rather than an oversight. Cheaper than
+ * `facts()` too: no required-contexts or check-runs lookup at all.
+ * @param {number} number
+ */
+/**
+ * REST, NOT `gh pr view`, AND THAT IS A PROPERTY OF THE REQUIRED GATE RATHER THAN A PREFERENCE.
+ *
+ * `gh pr view` spends GRAPHQL. On 2026-09-09 the shared GraphQL pool reached 5000 of 5000 at 14:41Z and
+ * every `gh pr list`/`view`/`checks` in every session failed for twenty-two minutes. `gate` is the ONLY
+ * required context on this repository, so a GraphQL outage would make the one check that must answer
+ * unable to answer -- and an unanswerable required check is a queue that stops. `gh api repos/.../pulls/N`
+ * is core, a separate pool, and returns the labels on the same payload, so the hold read below costs
+ * nothing extra.
+ *
+ * `prLabels` is `null` when the read failed, NEVER `[]`. The two need opposite responses: an empty list
+ * means nobody holds this PR and it may proceed; a failed lookup means nobody LOOKED, and this whole tool
+ * exists because a merge happened when nothing looked (#294's "Unreadable is not unheld").
+ *
+ * @param {number} number
+ */
+function ciGateFacts(number: number) {
+  const { pr, prLabels, body, author } = reads.pullForCiGate({ repo: REPO, number });
+  const branchTip = lookupBranchTip(pr.headRefName);
+  const approvals = lookupApprovalFacts(pr.number, pr.headRefOid);
+  const testsFirst = pr.state === "open"
+    ? lookupTestsFirstFacts({ number: pr.number, head: pr.headRefOid, author, body })
+    : undefined;
+  return { pr, branchTip, prLabels, approvals, testsFirst };
+}
+
 /**
  * THE VERDICT, PURE — composes all eight rules so every state can be exercised without a network,
  * including the one no fixture gives you for free (a real run against a base that has since moved).
@@ -186,185 +365,6 @@ export function mergeReadiness({ pr, required, runs, mainTipIso, behindBy, branc
     ...(approvals ? approvalHeadReasons(pr.headRefOid, approvals) : []),
     ...(testsFirst ? testsFirstEditReasons(pr.number, testsFirst) : [])];
   return { code: reasons.length > 0 ? EXIT.REFUSED : EXIT.READY, reasons, notes };
-}
-
-/**
- * `mergeSafetyVerdict`'s inputs, none of which ask about this run's own sibling check-runs -- see that
- * function's own comment for why that omission is deliberate rather than an oversight. Cheaper than
- * `facts()` too: no required-contexts or check-runs lookup at all.
- * @param {number} number
- */
-/**
- * REST, NOT `gh pr view`, AND THAT IS A PROPERTY OF THE REQUIRED GATE RATHER THAN A PREFERENCE.
- *
- * `gh pr view` spends GRAPHQL. On 2026-09-09 the shared GraphQL pool reached 5000 of 5000 at 14:41Z and
- * every `gh pr list`/`view`/`checks` in every session failed for twenty-two minutes. `gate` is the ONLY
- * required context on this repository, so a GraphQL outage would make the one check that must answer
- * unable to answer -- and an unanswerable required check is a queue that stops. `gh api repos/.../pulls/N`
- * is core, a separate pool, and returns the labels on the same payload, so the hold read below costs
- * nothing extra.
- *
- * `prLabels` is `null` when the read failed, NEVER `[]`. The two need opposite responses: an empty list
- * means nobody holds this PR and it may proceed; a failed lookup means nobody LOOKED, and this whole tool
- * exists because a merge happened when nothing looked (#294's "Unreadable is not unheld").
- *
- * @param {number} number
- */
-function ciGateFacts(number: number) {
-  const { pr, prLabels, body, author } = reads.pullForCiGate({ repo: REPO, number });
-  const branchTip = lookupBranchTip(pr.headRefName);
-  const approvals = lookupApprovalFacts(pr.number, pr.headRefOid);
-  const testsFirst = pr.state === "open"
-    ? lookupTestsFirstFacts({ number: pr.number, head: pr.headRefOid, author, body })
-    : undefined;
-  return { pr, branchTip, prLabels, approvals, testsFirst };
-}
-
-function ciGateCommand(number: number) {
-  const verdict = mergeSafetyVerdict(ciGateFacts(number));
-  if (verdict.code === EXIT.READY) {
-    console.log(`#${number} is safe to auto-arm: this head matches what GitHub recorded (#294).`);
-  } else {
-    console.error(`REFUSING to auto-arm #${number}:\n${verdict.reasons.map((r) => `- ${r}`).join("\n")}`);
-  }
-  process.exit(verdict.code);
-}
-
-/** @param {number} number */
-function facts(number: number) {
-  const { pr, prLabels, body, author } = reads.pullForGuard({ repo: REPO, number });
-  const required = lookupRequiredContexts();
-  const runs = lookupCheckRuns(pr.headRefOid);
-  const mainTipIso = lookup(() => reads.mainTipDateOf({ repo: REPO }));
-  const behindBy = lookup(() => reads.behindByOf({ repo: REPO, head: pr.headRefOid }));
-  const branchTip = lookupBranchTip(pr.headRefName);
-  const closes = lookupClosingIssues(number);
-  const approvals = lookupApprovalFacts(number, pr.headRefOid);
-  const testsFirst = lookupTestsFirstFacts({ number, head: pr.headRefOid, author, body });
-  return { pr, required, runs, mainTipIso, behindBy, branchTip, closes, prLabels, approvals, testsFirst };
-}
-
-function reconcileCommand(number: number) {
-  const recordedVerdict = latestVerdictFor(verdictLogPath(), number);
-  const pr = reads.pullOutcomeOf({ repo: REPO, number });
-  const realOutcome = realOutcomeFor(pr.state);
-  const resolvedAt = pr.mergedAt ?? pr.closedAt ?? null;
-  const result = reconcile({ prNumber: number, recordedVerdict, realOutcome, resolvedAt });
-  // NARROWED ON `record`, NEVER ON `code` -- `code` is typed as plain `number` in both branches of
-  // `reconcile`'s return union, so comparing it to `EXIT.READY` (also a plain number) cannot narrow
-  // which branch this is. `record` is the actual discriminant: null in one branch, an object in the
-  // other. Checking the wrong field type-checked as fine before #234 added `@ts-check` to this file.
-  if (result.record === null) {
-    console.error(`CANNOT RECONCILE #${number}: ${result.reason}`);
-    process.exit(result.code);
-  }
-  appendJsonl(agreementLogPath(), result.record);
-  console.log(`#${number}: guard said ${result.record.guardVerdict} `
-    + `(${result.record.guardReasonKinds.join(", ") || "no reasons"}), the platform's real outcome was `
-    + `${result.record.realOutcome} — ${result.record.agreement}.`);
-  process.exit(EXIT.READY);
-}
-
-/**
- * `--armed-check=<branch>`: is THIS branch's own open PR armed with auto-merge AND already green?
- * #386's pre-push wiring calls this on the pushing branch itself -- never a PR number, since the hook
- * only ever knows its own branch, not whether a PR exists for it yet.
- * @param {string} branch
- */
-function armedCheckCommand(branch: string) {
-  const status = lookupArmedPrStatus(branch);
-  if (racesAnArmedMerge(status)) {
-    // `status` is non-null here (racesAnArmedMerge(null) is false), so `.number` is safe.
-    console.error(`REFUSING: #${(status as {number: number}).number} is armed and its gate `
-      + "is already green -- pushing now risks racing a merge that can complete before this push "
-      + "finishes (#386), stranding the commit on a branch nothing can find afterward. Wait a moment "
-      + "and push again once the merge has landed, or if this is deliberate:\n"
-      + '  A11Y_ALLOW_ARMED_PUSH="<why>" git push ...');
-    process.exit(EXIT.REFUSED);
-  }
-  if (status === null) {
-    console.log("could not ask GitHub about this branch's PR -- allowing (a race guard fails open).");
-  }
-  process.exit(EXIT.READY);
-}
-
-/**
- * `--allow-claimed-close=<name>`'s value, refusing (never silently) a bare boolean -- #249's follow-up,
- * 2026-09-07: it must be a CHECKABLE claim naming who was confirmed with, not an honor system.
- *
- * KEPT HERE, not in `claimed-row-rule.ts`, deliberately -- #455: this is the one place in that rule's
- * whole surface that touches `process.argv` directly, and this file already reads argv and already calls
- * `refuseUnknownFlags` for the entire command. Moving it into the rule module would make that module a
- * second, untracked CLI entry point -- `cli-flags.test.ts`'s argv-reading census discovers exactly this
- * shape and failed on it the first time this was tried, correctly.
- * @returns {string | null}
- */
-function readAllowClaimedClose(): string | null {
-  if (process.argv.includes("--allow-claimed-close") && flagValue(process.argv, "allow-claimed-close") === undefined) {
-    console.error("--allow-claimed-close requires a value naming who you confirmed with:\n"
-      + "  --allow-claimed-close=<session>\n"
-      + "A bare boolean was refused on purpose: it must be a CHECKABLE claim, not an honor system.");
-    process.exit(EXIT.CANNOT_ASK);
-  }
-  return flagValue(process.argv, "allow-claimed-close") ?? null;
-}
-
-function main() {
-  refuseUnknownFlags(["--reconcile", "--session", "--allow-claimed-close", "--ci-gate", "--armed-check"],
-    { entry: import.meta.url, command: "node packages/agent-org/src/merge-guard.ts" });
-
-  if (flagValue(process.argv, "armed-check") !== undefined) {
-    armedCheckCommand((flagValue(process.argv, "armed-check") as string));
-    return;
-  }
-
-  const number = process.argv.slice(2).find((arg) => /^\d+$/.test(arg));
-  if (!number) {
-    console.error("Usage: node packages/agent-org/src/merge-guard.ts <pr-number> [--session=<name>] [--allow-claimed-close=<name>]\n"
-      + "       node packages/agent-org/src/merge-guard.ts --reconcile <pr-number>\n"
-      + "       node packages/agent-org/src/merge-guard.ts --ci-gate <pr-number>\n"
-      + "       node packages/agent-org/src/merge-guard.ts --armed-check=<branch>\n"
-      + "Answers whether that PR has actually been tested, by reading its check RUNS rather than\n"
-      + "`mergeStateStatus` -- which reports CLEAN for a PR that has never run a check. `--reconcile`\n"
-      + "compares the last recorded verdict against the PR's real, terminal outcome (#188). `--ci-gate` is\n"
-      + "the narrower, self-reference-safe check a required CI job runs against its own commit (#298).\n"
-      + "`--armed-check` asks whether pushing to this branch right now would race an already-green,\n"
-      + "already-armed merge (#386).");
-    process.exit(EXIT.CANNOT_ASK);
-  }
-
-  if (process.argv.includes("--reconcile")) {
-    reconcileCommand(Number(number));
-    return;
-  }
-
-  if (process.argv.includes("--ci-gate")) {
-    ciGateCommand(Number(number));
-    return;
-  }
-
-  const session = flagValue(process.argv, "session") ?? null;
-  const allowClaimedClose = readAllowClaimedClose();
-
-  const factsResult = facts(Number(number));
-  const verdict = mergeReadiness({ ...factsResult, session });
-  recordVerdict(verdictLogPath(), Number(number), verdict);
-  for (const note of verdict.notes) console.error(note);
-
-  const { overridden, remaining } = applyAllowClaimedClose(verdict, factsResult.closes ?? [], allowClaimedClose);
-  for (const reason of overridden) {
-    console.error(`OVERRIDDEN by --allow-claimed-close=${allowClaimedClose}: ${reason}`);
-  }
-  const code = verdict.code === EXIT.CANNOT_ASK ? EXIT.CANNOT_ASK
-    : (remaining.length > 0 ? EXIT.REFUSED : EXIT.READY);
-
-  if (code === EXIT.READY) {
-    console.log(`#${number} is tested: based on main, every required context present and concluded, and `
-      + "this head CONTAINS main's tip -- so what ran, ran against the code it is about to join.");
-  } else if (code === EXIT.REFUSED) {
-    console.error(`REFUSING #${number}:\n${remaining.map((r) => `- ${r}`).join("\n")}`);
-  }
-  process.exit(code);
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ? realpathSync(process.argv[1]) : "").href) main();

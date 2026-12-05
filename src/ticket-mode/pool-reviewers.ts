@@ -36,18 +36,13 @@ import { herdrStartRefusalReason } from "../herdr-agents.ts";
 import { closedWorkLines, closedWorkOf } from "./closed-work-account.ts";
 import { ticketDir } from "./ticket-paths.ts";
 import { doneWhenOf } from "./done-when.ts";
-// eslint-disable-next-line clean-code/no-duplication -- import list: the rule matches statement shape, and imports are not duplicated logic
 import { partialStepOf, type PlanStep } from "./board-view/plan-steps.ts";
 import { closingWordOf, type Sibling } from "./closing-word.ts";
 import { decisionsOf, hasDecisionsSection, unsupportedClaims } from "./ticket-decisions.ts";
-// eslint-disable-next-line clean-code/no-duplication -- import list: the rule matches statement shape, and imports are not duplicated logic
 import { isPlanUnreadable, planDecisions, planStepSection } from "./pool-ticket-text.ts";
-// eslint-disable-next-line clean-code/no-duplication -- import list: the rule matches statement shape, and imports are not duplicated logic
 import { escalationList } from "./escalation.ts";
-// eslint-disable-next-line clean-code/no-duplication -- import list: the rule matches statement shape, and imports are not duplicated logic
 import { heldBy, recordRefusedRereview } from "./pool-standoff.ts";
 import { isRereviewComment } from "./standoff-words.ts";
-// eslint-disable-next-line clean-code/no-duplication -- import list: the rule matches statement shape, and imports are not duplicated logic
 import { carryEqualPatchApproval } from "./pool-equal-patch.ts";
 import type { Reply, Review } from "../plugins/contracts/code-host.ts";
 import type { ReviewBodyLine, ReviewBrief, ReviewClosing, ReviewerDialog, ReviewerRef, ReviewerReply } from "../plugins/contracts/reviewer.ts";
@@ -85,6 +80,209 @@ export const VERDICT_RETRY_MS = 15 * 60_000;
 /** The line a run says for a head whose verdict is not posted, with the time the pool next starts a fresh reviewer for it (UTC), when one is scheduled. PURE. */
 const unpostedLine = (reason: string, retryAt?: number): string =>
   `verdict not posted: ${reason}${retryAt === undefined ? "" : `; the pool starts a fresh reviewer for it at ${new Date(retryAt).toISOString().slice(11, 16)} UTC`}`;
+
+/** The most replies a re-review's prompt quotes, the newest: the prompt is one argument of one herdr call, and a head with a long thread must still be asked. */
+const MAX_REPLIES_QUOTED = 10;
+
+/** The key under which a dropped re-review is kept in `reviewerDropped`, which keys a first start by `url@head` alone: the two are dropped apart. */
+const rereviewKey = (key: string): string => `${key}#rereview`;
+
+/**
+ * What a start of a reviewer answered: the refusal that started none (null when there is none), the expired claim it took over (null when it took none), and why the head's claim could not be written
+ * (A11-172; absent when it could): with a refusal the claim is why nothing started, and without one the reviewer started with no claim, because no other instance is seen.
+ */
+type StartAnswer = Readonly<{ refusal: string | null; tookOver: string | null; unclaimed?: string }>;
+
+/** The pull request body a reviewer reads, as the host gave it; empty when the host gave none. */
+const bodyOf = (state: ReviewState): string => String(state.view.body ?? "");
+
+/** How many refusals in a row, for the same reason, ask a person (A11-241): the first is said on the pull request's own line, the second is Needs you. */
+const REFUSED_TWICE = 2;
+
+/** How a start is recorded: the set that holds its `url@head` before the start, the key `reviewerDropped` keeps it under when it is un-recorded, what it is called in a log line, the pull request body it starts with (its look, A11-235), and whether a refusal of herdr's is counted toward asking a person: the sweep that only starts first reviews early (A11-306) does not count, so the count stays the one per full sweep it was (A11-241). */
+type StartKind = Readonly<{ recorded: Set<string>; droppedKey: (key: string) => string; says: string; brief: ReviewBrief; adopts: boolean; body: string; counts: boolean }>;
+
+const withUnclaimed = (reason: string | undefined): { unclaimed?: string } => (reason === undefined ? {} : { unclaimed: reason });
+
+/** How soon after the required checks go green a head with no review is to have its reviewer started (A11-306): the idle gaps of 9 to 22 minutes between a green head and a review were measured on 2026-10-26. */
+export const REVIEW_START_LIMIT_MS = 2 * 60_000;
+
+/** The first review of a head (A11-119): recorded in `reviewerStarted`, under the key `reviewerDropped` has always held it by. */
+const firstReviewKind = async (ctx: PoolContext, url: string, state: ReviewState): Promise<Omit<StartKind, "counts">> =>
+  ({ recorded: ctx.reviewerStarted, droppedKey: (key) => key, says: "for", brief: await briefOf(ctx, url, state), adopts: true, body: bodyOf(state) });
+
+/**
+ * What the pool tells a reviewer of the ticket behind `url` (A11-156): the Done-when of the run that holds the pull request, since the reviewer cannot read the tracker, and the ticket's explicit decisions (A11-213), which bind the reviewer ahead of its general rules. Null when no run holds
+ * it (one a person opened, or a run since removed) or its ticket has no such section: the reviewer is then told the pull request is the only copy of the contract it has.
+ * A pull request whose body says `Partial: step N of M` also carries the step (A11-175), with the plan's section for it when the run that holds the pull request has a plan file with one, else null.
+ * It carries the word it names its ticket with (`closing`, A11-274) when its run holds other pull requests or its body names a step.
+ */
+export async function briefOf(ctx: PoolContext, url: string, state: ReviewState): Promise<ReviewBrief> {
+  const held = heldBy(ctx, url);
+  const step = partialStepOf(bodyOf(state));
+  const decisions = decisionsOf(held?.ticket.description);
+  // The plan's decisions bind the reviewer beside the ticket's (A11-257, contract 1.8), with the escalation list that is the one thing they cannot override.
+  const planned = held === undefined ? null : planDecisions(ctx, held.ticket.key);
+  // What the ticket's earlier pull requests held when they were closed unmerged: the reviewer cannot read the ticket's folder, so it is handed the list (A11-249).
+  const closedWork = held === undefined ? null : closedWorkLines(closedWorkOf(ticketDir(ctx.settings, held.ticket.key)));
+  const closing = held === undefined ? null : await closingOf(ctx, url, held, step);
+  return {
+    doneWhen: doneWhenOf(held?.ticket.description),
+    ...(decisions === null ? {} : { decisions }),
+    ...(planned === null ? {} : { planDecisions: planned, escalation: escalationList() }),
+    ...(closedWork === null ? {} : { closedWork }),
+    ...(step === null ? {} : { step: { ...step, section: held === undefined ? null : planStepSection(ctx, held.ticket.key, step.step) } }),
+    ...(closing === null ? {} : { closing }),
+  };
+}
+
+/**
+ * The word the pull request at `url` names its ticket with (A11-274), from its step and the run's other pull requests: one the run last read merged (`pullStates`) is merged, since that is final, and any other is read from the host now,
+ * since an open one may have merged and a closed one reopened since the run's read. Null when the run holds no other and the body names no step, so the reviewer judges the word as before, and when a sibling's state cannot be read:
+ * a word worked out from a guess would be told to the reviewer as a fact.
+ */
+async function closingOf(ctx: PoolContext, url: string, held: Entry, step: PlanStep | null): Promise<ReviewClosing | null> {
+  const others = pullsOf(held).filter((pull) => pull.url !== url);
+  if (others.length === 0 && step === null) return null;
+  const siblings = await Promise.all(others.map(async (pull) => ({ url: pull.url, state: held.pullStates?.[pull.url] === "merged" ? "merged" as const : await hostStateOf(ctx, pull.url) })));
+  const known = siblings.filter((sibling): sibling is Sibling => sibling.state !== null);
+  return known.length < siblings.length ? null : closingWordOf({ key: held.ticket.key, step, siblings: known });
+}
+
+/** A pull request's state as the host says it now, in the run's words, or null when the host does not say. */
+async function hostStateOf(ctx: PoolContext, url: string): Promise<PullState | null> {
+  const state = (await ctx.codeHost.readPullState(url))?.toLowerCase();
+  return state === "open" || state === "merged" || state === "closed" ? state : null;
+}
+
+/** The lines that differ between the text `before` and the text `after`, trimmed, with the blank lines left out. */
+const changedLines = (before: string, after: string): ReviewBodyLine[] =>
+  diffLines(before.trim(), after.trim()).flatMap(({ kind, text }): ReviewBodyLine[] => (kind === "same" || text.trim() === "" ? [] : [{ kind, text }]));
+
+/** Whether a look's plan decisions are known: it recorded some, and they were read (a look taken when the plan had none, or could not be read, has nothing to compare). */
+const knowsPlan = (recorded: string): boolean => recorded !== "" && !isPlanUnreadable(recorded);
+
+/** What answered a block, in the words a hand-back and a round's log use: the description edited, the ticket's Decisions changed, or neither (a reply). */
+const answeredHow = ({ edited, decided, amended }: { edited: boolean; decided: boolean; amended: boolean }): string =>
+  [...(edited ? ["by editing the description"] : []), ...(decided ? ["by a change to the ticket's Decisions"] : []), ...(amended ? ["by the planner's amendment of a decision"] : [])].join(" and ") || "in a reply";
+
+/** How the run's hand-back names the block it did not re-review: which head, and how it was answered (`how` is "by editing the description" or "in a reply"). */
+const answeredWords = (url: string, head: string, how: string): string => `${REVIEWER_LOGIN}'s block on ${url} at ${head.slice(0, 8)} was answered ${how}, and the board does not review it again`;
+
+/** What answered a block, as a re-review's brief carries it: the replies quoted, and the lines of the description and of the ticket's Decisions that changed. */
+type Answers = Readonly<{ replies: readonly ReviewerReply[]; changed: readonly ReviewBodyLine[]; decided: readonly ReviewBodyLine[]; amended: readonly ReviewBodyLine[] }>;
+
+/** The reviews whose sessions are being read, by pool: a look that comes meanwhile does not read them again. */
+const recordingReviews = new WeakMap<PoolContext, Set<string>>();
+
+/** The prefix of the `refusedHeads` key under which a claim problem is said, by its reason (A11-172). A reason is not a `url@head`, so no head's key can clash with it. */
+const CLAIM_PROBLEM = "claim:";
+
+/** Whether a reviewer was started for the head of `state`, has stopped working, and `state` shows no review on the head. */
+const endedWithoutReview = async (ctx: PoolContext, reviewer: ReviewerPort, url: string, state: ReviewState): Promise<boolean> =>
+  ctx.reviewerStarted.has(`${url}@${state.head}`) && await reviewer.settled({ pr: url, head: state.head }) !== "working" && !reviewPostedAt(state.reviews, state.head);
+
+/** The looks under way, by pull request: a pull request is looked at by one sweep at a time (A11-356). */
+const LOOKING = new WeakMap<PoolContext, Map<string, Promise<unknown>>>();
+
+/**
+ * The reviewer for each open pull request of a watched run, when the machine starts one (`reviewPull`): the first `not-convinced` verdict on each head asks
+ * the worker to answer it (`reviewerResumed`). Returns the lines a round's brief says it answers, and none for `convinced` or a head with no verdict yet.
+ * A reviewer that ended without its verdict on the pull request is looked at first (`unpostedVerdict`), so a reviewer started in this watch is not judged
+ * before it has begun. The run records what is still not posted (`verdictNotPosted`), and that is cleared once every pull request has its verdict.
+ */
+export async function reviewerLines(ctx: PoolContext, entry: Entry, urls: readonly string[]): Promise<string[]> {
+  const { reviewer, reviewerResumed } = ctx;
+  if (reviewer === undefined) return [];
+  const lines: string[] = [];
+  const unposted: { said: string; retryAt?: number }[] = [];
+  for (const url of urls) {
+    const pulled = await reviewPull(ctx, reviewer, url);
+    if (pulled === null) {
+      log(`${url}: its reviewer could not be checked, the next watch asks again`);
+      continue;
+    }
+    const { state, unposted: said } = pulled;
+    const key = `${url}@${state.head}`;
+    if (said !== null) unposted.push({ said, retryAt: ctx.reviewerReposts.get(key)?.retryAt });
+    if (reviewVerdict(state.reviews, state.head) === "not-convinced" && !reviewerResumed.has(key)) {
+      reviewerResumed.add(key);
+      rememberReviewers(ctx);
+      lines.push(`${REVIEWER_LOGIN} requested changes on ${url} at ${state.head}: fix what its review found, then push.`);
+    }
+  }
+  // Said on the run when it changes, so the board shows what is not posted and the log says it once. The retry is the run's only when every head it says has one (A11-485): a head with none is waiting on nothing the pool does.
+  const said = unposted.length > 0 ? unposted.map((each) => each.said).join("; ") : undefined;
+  const retries = unposted.flatMap((each) => (each.retryAt === undefined ? [] : [each.retryAt]));
+  const retryAt = said !== undefined && retries.length === unposted.length ? Math.min(...retries) : undefined;
+  if (said !== entry.verdictNotPosted || retryAt !== entry.verdictRetryAt) {
+    if (said !== undefined && said !== entry.verdictNotPosted) log(`${entry.ticket.key}: ${said}`);
+    update(ctx, (queue) => recordVerdictNotPosted(queue, entry.ticket.key, said, retryAt));
+  }
+  return lines;
+}
+
+/**
+ * One open pull request at its current head, as the pool looks at it (A11-119): a posted verdict is remembered, a reviewer that ended without one is looked
+ * at (`unpostedVerdict`), a head whose checks have settled green gets its reviewer once (`startFor`), and a posted verdict closes its reviewer. What it
+ * read is kept for the board (`pullReads`). Returns the state read and the verdict not posted, or null when GitHub did not say, which the caller says.
+ */
+function reviewPull(ctx: PoolContext, reviewer: ReviewerPort, url: string, given: Readonly<{ state?: ReviewState; early?: boolean }> = {}): Promise<Readonly<{ state: ReviewState; unposted: string | null }> | null> {
+  return oneLookAtATime(ctx, url, (waited) => lookAt(ctx, reviewer, url, waited ? { ...given, state: undefined } : given));
+}
+
+/** {@link reviewPull}, with no other look at the pull request under way. */
+async function lookAt(ctx: PoolContext, reviewer: ReviewerPort, url: string, given: Readonly<{ state?: ReviewState; early?: boolean }>): Promise<Readonly<{ state: ReviewState; unposted: string | null }> | null> {
+  const { codeHost, pullReads, reviewerReposts, reviewerRereviewed, reviewerStarted } = ctx;
+  const state = await readForLook(ctx, reviewer, url, given.state);
+  if (state === null) return null;
+  const { head } = state;
+  const key = `${url}@${head}`;
+  const ref = { pr: url, head };
+  // An approval that stands at an equal patch of this head (a rebase onto main after the pull request below merged) is the head's verdict (A11-482): it is posted for every rule below, so no reviewer starts and none is owed a verdict.
+  const carried = await carryEqualPatchApproval(ctx, url, state, () => rememberReviewers(ctx));
+  const posted = carried || reviewPostedAt(state.reviews, head);
+  // A refusal of an earlier head is over (A11-241), and so is one of a head whose review is posted, unless the reviewer blocked it: a re-review may yet be asked for, and its refusals count.
+  const needsNoStart = posted && reviewVerdict(state.reviews, head) !== "not-convinced";
+  if (forgetRefusalsExcept(ctx, url, needsNoStart ? null : key)) rememberReviewers(ctx);
+  let unposted: string | null = null;
+  if (posted) {
+    if (reviewerReposts.delete(key)) rememberReviewers(ctx);
+  } else if (reviewerStarted.has(key)) {
+    unposted = await unpostedVerdict(ctx, reviewer, state, url, key);
+  }
+  // A head whose checks have not settled green gets no reviewer yet: this look passes it by, and the next one asks again. Nor does a pull request GitHub
+  // does not show open: a merged one's memory is forgotten once it is retired (`releaseReviewers`), and a tracker that still reads it open must not start a
+  // reviewer for it again. A new head after requested changes has no posted review, so it is started here.
+  const startable = state.settled && !posted && !reviewerStarted.has(key);
+  if (startable) noteGreen(ctx, key);
+  else forgetGreen(ctx, url, posted || !state.settled ? null : key);
+  const first = startable && (await codeHost.readPullState(url)) === "OPEN" ? await (given.early === true ? startEarlyFor : startFor)(ctx, reviewer, url, state) : null;
+  await closeAnsweredReviewer(ctx, reviewer, url, state);
+  // A re-review the verdict door refused leaves its result on the run and on the pull request (A11-290), before another look at the head is asked for.
+  await recordRefusedRereview(ctx, reviewer, url, state, (since) => repliesAfter(ctx, url, key, since));
+  // The reply to a block asks for one more look at the same head, once the first reviewer has gone.
+  const rereview = first === null ? await rereviewFor(ctx, reviewer, url, state) : null;
+  const started = first ?? rereview;
+  const tookOver = tookOverOf(started, pullReads.get(url), head);
+  const reviewing = await reviewer.live(ref);
+  const unclaimed = unclaimedNoteOf(started, reviewing ? ctx.reviewerMemory.unclaimed.get(key) : undefined);
+  // A reviewer started for this head with no review posted on it yet, or one re-reviewing a head its block stands on, may be stopped on a dialog (A11-221).
+  // A reviewer started before its head's approval was carried has no review of its own posted, so it is still helped past a dialog (A11-482).
+  const mayShowDialog = reviewerStarted.has(key) && (!reviewPostedAt(state.reviews, head) || reviewerRereviewed.has(key));
+  const dialog = reviewing && mayShowDialog ? await stoppedDialog(ctx, reviewer, url, ref) : null;
+  const read: PullRead = {
+    head, settled: state.settled, reviewing, verdict: reviewWordAt(state.reviews, head) ?? (carried ? "approved" : null),
+    earlier: earlierReviewWord(state.reviews, head), refusal: started?.refusal ?? null, unposted, ...(tookOver === undefined ? {} : { tookOver }), ...(unclaimed === undefined ? {} : { unclaimed }),
+    ...(dialog === null ? {} : { dialog }),
+    ...(reviewing && reviewerRereviewed.has(key) && reviewVerdict(state.reviews, head) === "not-convinced" ? { rereview: true } : {}),
+  };
+  pullReads.set(url, read);
+  if (unclaimed !== undefined) sayClaimProblem(ctx, unclaimed);
+  // Whatever this look did to the refusals, the card follows it (A11-241). Asked on every look, so a run that was not finished when its refusal came or went is brought into line once it is.
+  showStartRefusals(ctx, url);
+  return { state, unposted };
+}
 
 /**
  * A reviewer that ended without a review at its head on its pull request (A11-83): the verdict file it wrote is posted again through the door, and a
@@ -126,6 +324,91 @@ async function retryVerdict(ctx: PoolContext, port: ReviewerPort, state: ReviewS
   if (started.refusal !== null) return scheduleRetry(ctx, url, key, `a fresh reviewer could not be started: ${started.refusal}`);
   log(`${url}: the verdict at ${state.head.slice(0, 8)} was still not posted, so a fresh reviewer was started for it`);
   return null;
+}
+
+/**
+ * Starts a new reviewer for a head whose reviewer has ended; `counts` says whether herdr's refusal of it counts toward the head's refusal note (A11-241). It does not adopt a pane herdr still lists for the head: that is the reviewer that ended, and the port closes it before it starts the new one. The memory is written by the start.
+ */
+async function startAgain(ctx: PoolContext, port: ReviewerPort, url: string, state: ReviewState, { counts }: Readonly<{ counts: boolean }>): Promise<StartAnswer> {
+  return startWith(ctx, port, url, state.head, { ...await firstReviewKind(ctx, url, state), adopts: false, counts });
+}
+
+/**
+ * Starts the reviewer for `url` at `head` (A11-119's one start path, and A11-156's re-review by the same path). Recorded BEFORE the start, so an instance stopped while the reviewer starts never
+ * starts it again for this head; a refusal un-records it. A first review adopts one herdr already lists for this head, where a re-review has none to adopt. The port claims the head for
+ * this instance first (A11-149), so a head another instance holds is refused here. A refusal is said once per `url@head`, so a sweep every few minutes does
+ * not repeat it for a pull request that stays red.
+ */
+async function startWith(ctx: PoolContext, reviewer: ReviewerPort, url: string, head: string, kind: StartKind): Promise<StartAnswer> {
+  const { refusedHeads, reviewerDropped } = ctx;
+  const key = `${url}@${head}`;
+  const dropped = kind.droppedKey(key);
+  const { looks } = ctx.reviewerMemory;
+  // A head can be started more than once (a re-review): what an earlier start recorded is put back when this one is refused, so the body it saw is still the one a later look compares with.
+  const recordedBefore = kind.recorded.has(key);
+  const earlierLook = looks.get(key);
+  kind.recorded.add(key);
+  // The decisions a start was briefed with are known only when a run holds the pull request: with none, the brief carries no ticket, and a later change cannot be told from the first sight of them.
+  const decisions = heldBy(ctx, url) === undefined ? {} : { decisions: kind.brief.decisions ?? "", plan: kind.brief.planDecisions ?? "" };
+  // The lines of the ticket's Decisions that summoned this re-review, kept so that a re-review that stays not convinced after them can be shown to the planner (A11-290).
+  const decided = (kind.brief.rereview?.decisions ?? []).filter(({ kind: change }) => change === "added").map(({ text }) => text).join("\n");
+  looks.set(key, { at: ctx.now(), body: kind.body, ...decisions, ...(decided === "" ? {} : { decided }) });
+  reviewerDropped.delete(dropped);
+  rememberReviewers(ctx);
+  const adopted = kind.adopts && await reviewer.live({ pr: url, head });
+  const started = adopted ? null : await reviewer.start({ pr: url, head }, kind.brief);
+  const refusal = started !== null && "refusal" in started ? started.refusal : null;
+  // Counted before the memory is written, so a restart keeps the count; the card follows it at the end of the look (A11-241).
+  const counted = kind.counts && countStartRefusal(ctx, key, refusal);
+  if (started === null) {
+    if (counted) rememberReviewers(ctx);
+    return { refusal: null, tookOver: null };
+  }
+  if (!("refusal" in started)) {
+    // Why this reviewer has no claim is kept with the start, so the board keeps saying so while it runs, across a restart (A11-172).
+    if (started.unclaimed === undefined) ctx.reviewerMemory.unclaimed.delete(key);
+    else ctx.reviewerMemory.unclaimed.set(key, started.unclaimed);
+    // The port recorded the head its seat's reviewer was started for: written now, so a restart reads that reviewer as live.
+    rememberReviewers(ctx);
+    log(`${url}: started ${started.label} ${kind.says} ${head.slice(0, 8)}`);
+    if (kind.recorded === ctx.reviewerStarted) sayGreenGap(ctx, url, head, key);
+    if (started.tookOver !== undefined) log(`${url}: ${started.tookOver}`);
+    return { refusal: null, tookOver: started.tookOver ?? null, ...withUnclaimed(started.unclaimed) };
+  }
+  if (!recordedBefore) {
+    kind.recorded.delete(key);
+    reviewerDropped.add(dropped);
+  }
+  if (earlierLook === undefined) looks.delete(key);
+  else looks.set(key, earlierLook);
+  rememberReviewers(ctx);
+  if (!refusedHeads.has(dropped)) {
+    refusedHeads.add(dropped);
+    log(started.refusal);
+  }
+  return { refusal: started.refusal, tookOver: null, ...withUnclaimed(started.unclaimed) };
+}
+
+/**
+ * Counts a start that came to `refusal` for `key` (`url@head`), or clears the count when it started (`refusal` null) (A11-241). Only herdr's own refusal to start an agent counts (`herdrStartRefusalReason`): any other refusal
+ * is something else in the way, and ends the run of herdr's. The same reason as last time adds one; a different reason starts again at 1. Returns whether the memory changed, for the caller to write.
+ */
+function countStartRefusal(ctx: PoolContext, key: string, refusal: string | null): boolean {
+  const { refusals } = ctx.reviewerMemory;
+  const reason = refusal === null ? null : herdrStartRefusalReason(refusal);
+  if (reason === null) return refusals.delete(key);
+  const before = refusals.get(key);
+  refusals.set(key, { reason, count: before?.reason === reason ? before.count + 1 : 1 });
+  return true;
+}
+
+/** Says how long after its checks were first read green a head's reviewer started, and that it was late when it was past {@link REVIEW_START_LIMIT_MS}, so the idle gaps show in the log (A11-306). Forgets the head's green. */
+function sayGreenGap(ctx: PoolContext, url: string, head: string, key: string): void {
+  const seen = ctx.greenSeen.get(key);
+  ctx.greenSeen.delete(key);
+  if (seen === undefined) return;
+  const gap = ctx.now() - seen;
+  log(`${url}: the reviewer started ${Math.round(gap / 1000)} s after the checks of ${head.slice(0, 8)} were first read green${gap > REVIEW_START_LIMIT_MS ? `, later than the ${REVIEW_START_LIMIT_MS / 60_000} minutes it is to start within` : ""}`);
 }
 
 /**
@@ -185,74 +468,13 @@ async function startFreshReviewer(ctx: PoolContext, port: ReviewerPort, state: R
   else record(before);
 }
 
-/**
- * Starts a new reviewer for a head whose reviewer has ended; `counts` says whether herdr's refusal of it counts toward the head's refusal note (A11-241). It does not adopt a pane herdr still lists for the head: that is the reviewer that ended, and the port closes it before it starts the new one. The memory is written by the start.
- */
-async function startAgain(ctx: PoolContext, port: ReviewerPort, url: string, state: ReviewState, { counts }: Readonly<{ counts: boolean }>): Promise<StartAnswer> {
-  return startWith(ctx, port, url, state.head, { ...await firstReviewKind(ctx, url, state), adopts: false, counts });
-}
-
-/** The most replies a re-review's prompt quotes, the newest: the prompt is one argument of one herdr call, and a head with a long thread must still be asked. */
-const MAX_REPLIES_QUOTED = 10;
-
-/** The key under which a dropped re-review is kept in `reviewerDropped`, which keys a first start by `url@head` alone: the two are dropped apart. */
-const rereviewKey = (key: string): string => `${key}#rereview`;
-
-/**
- * What a start of a reviewer answered: the refusal that started none (null when there is none), the expired claim it took over (null when it took none), and why the head's claim could not be written
- * (A11-172; absent when it could): with a refusal the claim is why nothing started, and without one the reviewer started with no claim, because no other instance is seen.
- */
-type StartAnswer = Readonly<{ refusal: string | null; tookOver: string | null; unclaimed?: string }>;
-
-/** The pull request body a reviewer reads, as the host gave it; empty when the host gave none. */
-const bodyOf = (state: ReviewState): string => String(state.view.body ?? "");
-
-/**
- * What the pool tells a reviewer of the ticket behind `url` (A11-156): the Done-when of the run that holds the pull request, since the reviewer cannot read the tracker, and the ticket's explicit decisions (A11-213), which bind the reviewer ahead of its general rules. Null when no run holds
- * it (one a person opened, or a run since removed) or its ticket has no such section: the reviewer is then told the pull request is the only copy of the contract it has.
- * A pull request whose body says `Partial: step N of M` also carries the step (A11-175), with the plan's section for it when the run that holds the pull request has a plan file with one, else null.
- * It carries the word it names its ticket with (`closing`, A11-274) when its run holds other pull requests or its body names a step.
- */
-export async function briefOf(ctx: PoolContext, url: string, state: ReviewState): Promise<ReviewBrief> {
+/** Puts what herdr's refusals say of the run that holds `url` on its card, or takes it off once none is refused twice. A pull request no run holds has no card: `agent-org doctor` is where it is read. Writes the queue only when the card changes. */
+function showStartRefusals(ctx: PoolContext, url: string): void {
   const held = heldBy(ctx, url);
-  const step = partialStepOf(bodyOf(state));
-  const decisions = decisionsOf(held?.ticket.description);
-  // The plan's decisions bind the reviewer beside the ticket's (A11-257, contract 1.8), with the escalation list that is the one thing they cannot override.
-  const planned = held === undefined ? null : planDecisions(ctx, held.ticket.key);
-  // What the ticket's earlier pull requests held when they were closed unmerged: the reviewer cannot read the ticket's folder, so it is handed the list (A11-249).
-  const closedWork = held === undefined ? null : closedWorkLines(closedWorkOf(ticketDir(ctx.settings, held.ticket.key)));
-  const closing = held === undefined ? null : await closingOf(ctx, url, held, step);
-  return {
-    doneWhen: doneWhenOf(held?.ticket.description),
-    ...(decisions === null ? {} : { decisions }),
-    ...(planned === null ? {} : { planDecisions: planned, escalation: escalationList() }),
-    ...(closedWork === null ? {} : { closedWork }),
-    ...(step === null ? {} : { step: { ...step, section: held === undefined ? null : planStepSection(ctx, held.ticket.key, step.step) } }),
-    ...(closing === null ? {} : { closing }),
-  };
+  if (held === undefined) return;
+  const next = recordReviewerRefusal(ctx.store.get(), held.ticket.key, refusalNoteOf(ctx, held), ctx.now());
+  if (next !== ctx.store.get()) ctx.store.set(next);
 }
-
-/** A pull request's state as the host says it now, in the run's words, or null when the host does not say. */
-async function hostStateOf(ctx: PoolContext, url: string): Promise<PullState | null> {
-  const state = (await ctx.codeHost.readPullState(url))?.toLowerCase();
-  return state === "open" || state === "merged" || state === "closed" ? state : null;
-}
-
-/**
- * The word the pull request at `url` names its ticket with (A11-274), from its step and the run's other pull requests: one the run last read merged (`pullStates`) is merged, since that is final, and any other is read from the host now,
- * since an open one may have merged and a closed one reopened since the run's read. Null when the run holds no other and the body names no step, so the reviewer judges the word as before, and when a sibling's state cannot be read:
- * a word worked out from a guess would be told to the reviewer as a fact.
- */
-async function closingOf(ctx: PoolContext, url: string, held: Entry, step: PlanStep | null): Promise<ReviewClosing | null> {
-  const others = pullsOf(held).filter((pull) => pull.url !== url);
-  if (others.length === 0 && step === null) return null;
-  const siblings = await Promise.all(others.map(async (pull) => ({ url: pull.url, state: held.pullStates?.[pull.url] === "merged" ? "merged" as const : await hostStateOf(ctx, pull.url) })));
-  const known = siblings.filter((sibling): sibling is Sibling => sibling.state !== null);
-  return known.length < siblings.length ? null : closingWordOf({ key: held.ticket.key, step, siblings: known });
-}
-
-/** How many refusals in a row, for the same reason, ask a person (A11-241): the first is said on the pull request's own line, the second is Needs you. */
-const REFUSED_TWICE = 2;
 
 /**
  * What herdr's refusals say of a run (A11-241): each of its pull requests whose reviewer herdr has refused to start {@link REFUSED_TWICE} times for the same reason, as `<pull request>: <herdr's reason>`, joined; null while none is.
@@ -264,27 +486,6 @@ function refusalNoteOf(ctx: PoolContext, entry: Entry): string | null {
   return lines.length > 0 ? lines.join("; ") : null;
 }
 
-/** Puts what herdr's refusals say of the run that holds `url` on its card, or takes it off once none is refused twice. A pull request no run holds has no card: `agent-org doctor` is where it is read. Writes the queue only when the card changes. */
-function showStartRefusals(ctx: PoolContext, url: string): void {
-  const held = heldBy(ctx, url);
-  if (held === undefined) return;
-  const next = recordReviewerRefusal(ctx.store.get(), held.ticket.key, refusalNoteOf(ctx, held), ctx.now());
-  if (next !== ctx.store.get()) ctx.store.set(next);
-}
-
-/**
- * Counts a start that came to `refusal` for `key` (`url@head`), or clears the count when it started (`refusal` null) (A11-241). Only herdr's own refusal to start an agent counts (`herdrStartRefusalReason`): any other refusal
- * is something else in the way, and ends the run of herdr's. The same reason as last time adds one; a different reason starts again at 1. Returns whether the memory changed, for the caller to write.
- */
-function countStartRefusal(ctx: PoolContext, key: string, refusal: string | null): boolean {
-  const { refusals } = ctx.reviewerMemory;
-  const reason = refusal === null ? null : herdrStartRefusalReason(refusal);
-  if (reason === null) return refusals.delete(key);
-  const before = refusals.get(key);
-  refusals.set(key, { reason, count: before?.reason === reason ? before.count + 1 : 1 });
-  return true;
-}
-
 /** Forgets the refusals of every head of `url` but the one under `kept` (`url@head`): a new head is a new review, and a head whose review is posted keeps none (`kept` null). Returns whether any went. */
 function forgetRefusalsExcept(ctx: PoolContext, url: string, kept: string | null): boolean {
   const { refusals } = ctx.reviewerMemory;
@@ -292,14 +493,6 @@ function forgetRefusalsExcept(ctx: PoolContext, url: string, kept: string | null
   for (const key of stale) refusals.delete(key);
   return stale.length > 0;
 }
-
-/** How a start is recorded: the set that holds its `url@head` before the start, the key `reviewerDropped` keeps it under when it is un-recorded, what it is called in a log line, the pull request body it starts with (its look, A11-235), and whether a refusal of herdr's is counted toward asking a person: the sweep that only starts first reviews early (A11-306) does not count, so the count stays the one per full sweep it was (A11-241). */
-type StartKind = Readonly<{ recorded: Set<string>; droppedKey: (key: string) => string; says: string; brief: ReviewBrief; adopts: boolean; body: string; counts: boolean }>;
-
-const withUnclaimed = (reason: string | undefined): { unclaimed?: string } => (reason === undefined ? {} : { unclaimed: reason });
-
-/** How soon after the required checks go green a head with no review is to have its reviewer started (A11-306): the idle gaps of 9 to 22 minutes between a green head and a review were measured on 2026-10-26. */
-export const REVIEW_START_LIMIT_MS = 2 * 60_000;
 
 /** Notes the first look that reads a head's checks settled green with no review on it, which the gap to its reviewer's start is counted from (A11-306). */
 function noteGreen(ctx: PoolContext, key: string): void {
@@ -310,75 +503,6 @@ function noteGreen(ctx: PoolContext, key: string): void {
 function forgetGreen(ctx: PoolContext, url: string, kept: string | null): void {
   for (const key of [...ctx.greenSeen.keys()]) if (key.startsWith(`${url}@`) && key !== kept) ctx.greenSeen.delete(key);
 }
-
-/** Says how long after its checks were first read green a head's reviewer started, and that it was late when it was past {@link REVIEW_START_LIMIT_MS}, so the idle gaps show in the log (A11-306). Forgets the head's green. */
-function sayGreenGap(ctx: PoolContext, url: string, head: string, key: string): void {
-  const seen = ctx.greenSeen.get(key);
-  ctx.greenSeen.delete(key);
-  if (seen === undefined) return;
-  const gap = ctx.now() - seen;
-  log(`${url}: the reviewer started ${Math.round(gap / 1000)} s after the checks of ${head.slice(0, 8)} were first read green${gap > REVIEW_START_LIMIT_MS ? `, later than the ${REVIEW_START_LIMIT_MS / 60_000} minutes it is to start within` : ""}`);
-}
-
-/**
- * Starts the reviewer for `url` at `head` (A11-119's one start path, and A11-156's re-review by the same path). Recorded BEFORE the start, so an instance stopped while the reviewer starts never
- * starts it again for this head; a refusal un-records it. A first review adopts one herdr already lists for this head, where a re-review has none to adopt. The port claims the head for
- * this instance first (A11-149), so a head another instance holds is refused here. A refusal is said once per `url@head`, so a sweep every few minutes does
- * not repeat it for a pull request that stays red.
- */
-async function startWith(ctx: PoolContext, reviewer: ReviewerPort, url: string, head: string, kind: StartKind): Promise<StartAnswer> {
-  const { refusedHeads, reviewerDropped } = ctx;
-  const key = `${url}@${head}`;
-  const dropped = kind.droppedKey(key);
-  const { looks } = ctx.reviewerMemory;
-  // A head can be started more than once (a re-review): what an earlier start recorded is put back when this one is refused, so the body it saw is still the one a later look compares with.
-  const recordedBefore = kind.recorded.has(key);
-  const earlierLook = looks.get(key);
-  kind.recorded.add(key);
-  // The decisions a start was briefed with are known only when a run holds the pull request: with none, the brief carries no ticket, and a later change cannot be told from the first sight of them.
-  const decisions = heldBy(ctx, url) === undefined ? {} : { decisions: kind.brief.decisions ?? "", plan: kind.brief.planDecisions ?? "" };
-  // The lines of the ticket's Decisions that summoned this re-review, kept so that a re-review that stays not convinced after them can be shown to the planner (A11-290).
-  const decided = (kind.brief.rereview?.decisions ?? []).filter(({ kind: change }) => change === "added").map(({ text }) => text).join("\n");
-  looks.set(key, { at: ctx.now(), body: kind.body, ...decisions, ...(decided === "" ? {} : { decided }) });
-  reviewerDropped.delete(dropped);
-  rememberReviewers(ctx);
-  const adopted = kind.adopts && await reviewer.live({ pr: url, head });
-  const started = adopted ? null : await reviewer.start({ pr: url, head }, kind.brief);
-  const refusal = started !== null && "refusal" in started ? started.refusal : null;
-  // Counted before the memory is written, so a restart keeps the count; the card follows it at the end of the look (A11-241).
-  const counted = kind.counts && countStartRefusal(ctx, key, refusal);
-  if (started === null) {
-    if (counted) rememberReviewers(ctx);
-    return { refusal: null, tookOver: null };
-  }
-  if (!("refusal" in started)) {
-    // Why this reviewer has no claim is kept with the start, so the board keeps saying so while it runs, across a restart (A11-172).
-    if (started.unclaimed === undefined) ctx.reviewerMemory.unclaimed.delete(key);
-    else ctx.reviewerMemory.unclaimed.set(key, started.unclaimed);
-    // The port recorded the head its seat's reviewer was started for: written now, so a restart reads that reviewer as live.
-    rememberReviewers(ctx);
-    log(`${url}: started ${started.label} ${kind.says} ${head.slice(0, 8)}`);
-    if (kind.recorded === ctx.reviewerStarted) sayGreenGap(ctx, url, head, key);
-    if (started.tookOver !== undefined) log(`${url}: ${started.tookOver}`);
-    return { refusal: null, tookOver: started.tookOver ?? null, ...withUnclaimed(started.unclaimed) };
-  }
-  if (!recordedBefore) {
-    kind.recorded.delete(key);
-    reviewerDropped.add(dropped);
-  }
-  if (earlierLook === undefined) looks.delete(key);
-  else looks.set(key, earlierLook);
-  rememberReviewers(ctx);
-  if (!refusedHeads.has(dropped)) {
-    refusedHeads.add(dropped);
-    log(started.refusal);
-  }
-  return { refusal: started.refusal, tookOver: null, ...withUnclaimed(started.unclaimed) };
-}
-
-/** The first review of a head (A11-119): recorded in `reviewerStarted`, under the key `reviewerDropped` has always held it by. */
-const firstReviewKind = async (ctx: PoolContext, url: string, state: ReviewState): Promise<Omit<StartKind, "counts">> =>
-  ({ recorded: ctx.reviewerStarted, droppedKey: (key) => key, says: "for", brief: await briefOf(ctx, url, state), adopts: true, body: bodyOf(state) });
 
 /** The first review of a head, whose refusals of herdr's count toward asking a person (A11-241). */
 async function startFor(ctx: PoolContext, reviewer: ReviewerPort, url: string, state: ReviewState): Promise<StartAnswer> {
@@ -437,79 +561,6 @@ async function repliesAfter(ctx: PoolContext, url: string, key: string, since: n
 }
 
 /**
- * The lines of the pull request body that changed since `look`, as the reviewer is told them (A11-235): the old lines that are gone and the new ones, in reading order, with the lines that are blank left out, so a
- * change of spacing is no answer. Empty when the head has no look (the body it was started with is not known), or the body reads as it did.
- */
-function bodyChangeSince(look: Look | undefined, state: ReviewState): ReviewBodyLine[] {
-  return look === undefined ? [] : changedLines(look.body, bodyOf(state));
-}
-
-/** The lines that differ between the text `before` and the text `after`, trimmed, with the blank lines left out. */
-const changedLines = (before: string, after: string): ReviewBodyLine[] =>
-  diffLines(before.trim(), after.trim()).flatMap(({ kind, text }): ReviewBodyLine[] => (kind === "same" || text.trim() === "" ? [] : [{ kind, text }]));
-
-/**
- * The lines of the ticket's decisions that changed since `look` (A11-250): for a pull request a run holds, the decisions its ticket states now, against the decisions the head's last start was briefed with. Empty when no run holds the pull request
- * (no ticket is known), or the look is older than decisions were kept and so does not know them: such a head is re-reviewed by a reply or the body only.
- */
-function decisionsChangeSince(look: Look | undefined, held: Entry | undefined): ReviewBodyLine[] {
-  if (look?.decisions === undefined || held === undefined) return [];
-  return changedLines(look.decisions, decisionsOf(held.ticket.description) ?? "");
-}
-
-/** Whether a look's plan decisions are known: it recorded some, and they were read (a look taken when the plan had none, or could not be read, has nothing to compare). */
-const knowsPlan = (recorded: string): boolean => recorded !== "" && !isPlanUnreadable(recorded);
-
-/**
- * The lines of the plan's decisions that changed since `look` (A11-290): for a pull request a run holds, the decisions its plan records now, against the decisions the head's last start was briefed with. A planner that amends a decision of a stand-off changes them, and the
- * reviewer re-reviews bound by the amendment. Empty when no run holds the pull request, the look does not know the plan's decisions (one written before they were kept, or taken when the plan could not be read or had none), or the plan cannot be read now.
- */
-function planChangeSince(ctx: PoolContext, look: Look | undefined, held: Entry | undefined): ReviewBodyLine[] {
-  const before = look?.plan;
-  if (before === undefined || held === undefined || !knowsPlan(before)) return [];
-  const now = planDecisions(ctx, held.ticket.key);
-  // A plan that cannot be read now, or records no decision now, is not a plan that was amended: a transient read failure must not summon the reviewer for a block nobody answered.
-  return now === null || isPlanUnreadable(now) ? [] : changedLines(before, now);
-}
-
-/** What answered a block, in the words a hand-back and a round's log use: the description edited, the ticket's Decisions changed, or neither (a reply). */
-const answeredHow = ({ edited, decided, amended }: { edited: boolean; decided: boolean; amended: boolean }): string =>
-  [...(edited ? ["by editing the description"] : []), ...(decided ? ["by a change to the ticket's Decisions"] : []), ...(amended ? ["by the planner's amendment of a decision"] : [])].join(" and ") || "in a reply";
-
-/** How the run's hand-back names the block it did not re-review: which head, and how it was answered (`how` is "by editing the description" or "in a reply"). */
-const answeredWords = (url: string, head: string, how: string): string => `${REVIEWER_LOGIN}'s block on ${url} at ${head.slice(0, 8)} was answered ${how}, and the board does not review it again`;
-
-/**
- * Whether the head's block may be looked at again now: the checks have settled, no reviewer is live for the head, and it was not re-reviewed before looks were kept (such a head has no look to compare with, and
- * A11-156's one re-review by reply is spent).
- */
-async function rereviewable(ctx: PoolContext, reviewer: ReviewerPort, url: string, state: ReviewState, look: Look | undefined): Promise<boolean> {
-  const spent = look === undefined && ctx.reviewerRereviewed.has(`${url}@${state.head}`);
-  return !spent && state.settled && !await reviewer.live({ pr: url, head: state.head });
-}
-
-/** Hands the run that holds a block it has no round left to answer to a person (once), instead of starting the reviewer (A11-235). */
-function handBackUnreviewed(ctx: PoolContext, held: Entry, answered: string): void {
-  if (held.handedBack !== undefined) return;
-  log(`${held.ticket.key}: ${answered}; it has no round left`);
-  update(ctx, (queue) => handBackRereview(queue, held.ticket.key, answered, ctx.now(), { planner: ctx.settings.planner !== null }));
-}
-
-/** What answered a block, as a re-review's brief carries it: the replies quoted, and the lines of the description and of the ticket's Decisions that changed. */
-type Answers = Readonly<{ replies: readonly ReviewerReply[]; changed: readonly ReviewBodyLine[]; decided: readonly ReviewBodyLine[]; amended: readonly ReviewBodyLine[] }>;
-
-/**
- * The brief of a re-review (A11-156, A11-235, A11-250): the ticket's brief, and what answered the block. A reply or a new description line that claims a person decided something is `unsupported` unless it links the
- * ticket, and a ticket that states no decisions supports none (`ticketUrl` null).
- */
-function rereviewBrief(brief: ReviewBrief, held: Entry | undefined, { replies, changed, decided, amended }: Answers): ReviewBrief {
-  const ticketUrl = held !== undefined && hasDecisionsSection(held.ticket.description) ? held.ticket.url : null;
-  const claimed = [...replies.map(({ text }) => text), ...changed.filter(({ kind }) => kind === "added").map(({ text }) => text)];
-  const unsupported = unsupportedClaims(claimed, ticketUrl);
-  return { ...brief, rereview: { replies, ...(changed.length === 0 ? {} : { body: changed }), ...(decided.length === 0 ? {} : { decisions: decided }), ...(amended.length === 0 ? {} : { planDecisions: amended }), ...(unsupported.length === 0 ? {} : { unsupported }) } };
-}
-
-/**
  * A RE-REVIEW OF A HEAD THAT STAYS BLOCKED, WHEN SOMETHING NEW ANSWERS THE BLOCK (A11-156, A11-235): when the reviewer's newest review at the head is its `not convinced`, no reviewer is live for the head, and the checks are green,
  * the reviewer is started once more for the same head if the pull request body now differs from the body of the head's last look, or a reply to the block has been posted since the block AND the last look by the board's own account or a person
  * the org declares, or the ticket's Decisions differ from the ones the head's last look was briefed with (A11-250; a person's decision answers a block as a reply does). The brief carries the changed lines and the replies, and any reply or new description
@@ -548,6 +599,62 @@ async function rereviewFor(ctx: PoolContext, reviewer: ReviewerPort, url: string
 }
 
 /**
+ * The brief of a re-review (A11-156, A11-235, A11-250): the ticket's brief, and what answered the block. A reply or a new description line that claims a person decided something is `unsupported` unless it links the
+ * ticket, and a ticket that states no decisions supports none (`ticketUrl` null).
+ */
+function rereviewBrief(brief: ReviewBrief, held: Entry | undefined, { replies, changed, decided, amended }: Answers): ReviewBrief {
+  const ticketUrl = held !== undefined && hasDecisionsSection(held.ticket.description) ? held.ticket.url : null;
+  const claimed = [...replies.map(({ text }) => text), ...changed.filter(({ kind }) => kind === "added").map(({ text }) => text)];
+  const unsupported = unsupportedClaims(claimed, ticketUrl);
+  return { ...brief, rereview: { replies, ...(changed.length === 0 ? {} : { body: changed }), ...(decided.length === 0 ? {} : { decisions: decided }), ...(amended.length === 0 ? {} : { planDecisions: amended }), ...(unsupported.length === 0 ? {} : { unsupported }) } };
+}
+
+/** Hands the run that holds a block it has no round left to answer to a person (once), instead of starting the reviewer (A11-235). */
+function handBackUnreviewed(ctx: PoolContext, held: Entry, answered: string): void {
+  if (held.handedBack !== undefined) return;
+  log(`${held.ticket.key}: ${answered}; it has no round left`);
+  update(ctx, (queue) => handBackRereview(queue, held.ticket.key, answered, ctx.now(), { planner: ctx.settings.planner !== null }));
+}
+
+/**
+ * Whether the head's block may be looked at again now: the checks have settled, no reviewer is live for the head, and it was not re-reviewed before looks were kept (such a head has no look to compare with, and
+ * A11-156's one re-review by reply is spent).
+ */
+async function rereviewable(ctx: PoolContext, reviewer: ReviewerPort, url: string, state: ReviewState, look: Look | undefined): Promise<boolean> {
+  const spent = look === undefined && ctx.reviewerRereviewed.has(`${url}@${state.head}`);
+  return !spent && state.settled && !await reviewer.live({ pr: url, head: state.head });
+}
+
+/**
+ * The lines of the plan's decisions that changed since `look` (A11-290): for a pull request a run holds, the decisions its plan records now, against the decisions the head's last start was briefed with. A planner that amends a decision of a stand-off changes them, and the
+ * reviewer re-reviews bound by the amendment. Empty when no run holds the pull request, the look does not know the plan's decisions (one written before they were kept, or taken when the plan could not be read or had none), or the plan cannot be read now.
+ */
+function planChangeSince(ctx: PoolContext, look: Look | undefined, held: Entry | undefined): ReviewBodyLine[] {
+  const before = look?.plan;
+  if (before === undefined || held === undefined || !knowsPlan(before)) return [];
+  const now = planDecisions(ctx, held.ticket.key);
+  // A plan that cannot be read now, or records no decision now, is not a plan that was amended: a transient read failure must not summon the reviewer for a block nobody answered.
+  return now === null || isPlanUnreadable(now) ? [] : changedLines(before, now);
+}
+
+/**
+ * The lines of the ticket's decisions that changed since `look` (A11-250): for a pull request a run holds, the decisions its ticket states now, against the decisions the head's last start was briefed with. Empty when no run holds the pull request
+ * (no ticket is known), or the look is older than decisions were kept and so does not know them: such a head is re-reviewed by a reply or the body only.
+ */
+function decisionsChangeSince(look: Look | undefined, held: Entry | undefined): ReviewBodyLine[] {
+  if (look?.decisions === undefined || held === undefined) return [];
+  return changedLines(look.decisions, decisionsOf(held.ticket.description) ?? "");
+}
+
+/**
+ * The lines of the pull request body that changed since `look`, as the reviewer is told them (A11-235): the old lines that are gone and the new ones, in reading order, with the lines that are blank left out, so a
+ * change of spacing is no answer. Empty when the head has no look (the body it was started with is not known), or the body reads as it did.
+ */
+function bodyChangeSince(look: Look | undefined, state: ReviewState): ReviewBodyLine[] {
+  return look === undefined ? [] : changedLines(look.body, bodyOf(state));
+}
+
+/**
  * Once its verdict is posted, the reviewer for this head closes: its workspace goes, and its checkout stays (`close`). One still working is kept
  * in `closing`, which `releaseReviewers` asks again: a not-convinced verdict starts a round, and no watch reads this run until it ends.
  * A re-review's reviewer is the exception (A11-156): the block that stands at its head is the one it answers, so it closes once it has posted its own review, or has ended its turn.
@@ -568,9 +675,6 @@ async function closeAnsweredReviewer(ctx: PoolContext, reviewer: ReviewerPort, u
   } else if (answer.state === "busy") closing.set(key, ref);
   else closing.delete(key);
 }
-
-/** The reviews whose sessions are being read, by pool: a look that comes meanwhile does not read them again. */
-const recordingReviews = new WeakMap<PoolContext, Set<string>>();
 
 /**
  * {@link recordReview}, not waited for: the reviewer's sessions are read from disk, and the look that saw the verdict goes on to close the reviewer meanwhile. One review is read once at a time.
@@ -606,21 +710,12 @@ export async function recordReview(ctx: PoolContext, seen: SeenReview): Promise<
   appendOutcomeSaying(ctx.settings.stateDir, ended.record);
 }
 
-/** The prefix of the `refusedHeads` key under which a claim problem is said, by its reason (A11-172). A reason is not a `url@head`, so no head's key can clash with it. */
-const CLAIM_PROBLEM = "claim:";
-
 /** Says a claim that could not be written once per distinct reason, not once per pull request (A11-172): the pull request's own refusal line is its own, and this is the one line for the cause. */
 function sayClaimProblem(ctx: PoolContext, { reason, started }: NonNullable<PullRead["unclaimed"]>): void {
   const said = `${CLAIM_PROBLEM}${reason}`;
   if (ctx.refusedHeads.has(said)) return;
   ctx.refusedHeads.add(said);
   log(started ? `reviews start without a claim on GitHub, because no other instance is seen: ${reason}` : `reviews cannot be claimed on GitHub: ${reason}`);
-}
-
-/** Forgets the claim problems no pull request has any more, so one that comes back is said again (A11-172). */
-function forgetMendedClaimProblems(ctx: PoolContext): void {
-  const standing = new Set([...ctx.pullReads.values()].flatMap(({ unclaimed }) => (unclaimed === undefined ? [] : [`${CLAIM_PROBLEM}${unclaimed.reason}`])));
-  for (const key of [...ctx.refusedHeads]) if (key.startsWith(CLAIM_PROBLEM) && !standing.has(key)) ctx.refusedHeads.delete(key);
 }
 
 /**
@@ -667,22 +762,6 @@ async function readForLook(ctx: PoolContext, reviewer: ReviewerPort, url: string
   return (await ctx.codeHost.readReviewState(url, { fresh: true })) ?? state;
 }
 
-/** Whether a reviewer was started for the head of `state`, has stopped working, and `state` shows no review on the head. */
-const endedWithoutReview = async (ctx: PoolContext, reviewer: ReviewerPort, url: string, state: ReviewState): Promise<boolean> =>
-  ctx.reviewerStarted.has(`${url}@${state.head}`) && await reviewer.settled({ pr: url, head: state.head }) !== "working" && !reviewPostedAt(state.reviews, state.head);
-
-/**
- * One open pull request at its current head, as the pool looks at it (A11-119): a posted verdict is remembered, a reviewer that ended without one is looked
- * at (`unpostedVerdict`), a head whose checks have settled green gets its reviewer once (`startFor`), and a posted verdict closes its reviewer. What it
- * read is kept for the board (`pullReads`). Returns the state read and the verdict not posted, or null when GitHub did not say, which the caller says.
- */
-function reviewPull(ctx: PoolContext, reviewer: ReviewerPort, url: string, given: Readonly<{ state?: ReviewState; early?: boolean }> = {}): Promise<Readonly<{ state: ReviewState; unposted: string | null }> | null> {
-  return oneLookAtATime(ctx, url, (waited) => lookAt(ctx, reviewer, url, waited ? { ...given, state: undefined } : given));
-}
-
-/** The looks under way, by pull request: a pull request is looked at by one sweep at a time (A11-356). */
-const LOOKING = new WeakMap<PoolContext, Map<string, Promise<unknown>>>();
-
 /**
  * Runs `look` after the look under way at `url`, if there is one, and says whether it had to wait. A look reads the pull request, decides whether to start a reviewer and records the start, with reads between those steps, and the feedback sweep, the
  * sweep of every open pull request and the early start of green heads each make it on a timer of their own: two at once would both pass the guards (a head with no reviewer, a block no re-review answered yet) and start a reviewer each, the second closing the first's workspace.
@@ -697,96 +776,6 @@ function oneLookAtATime<T>(ctx: PoolContext, url: string, look: (waited: boolean
   const done = () => { if (looking.get(url) === mine) looking.delete(url); };
   mine.then(done, done);
   return mine;
-}
-
-/** {@link reviewPull}, with no other look at the pull request under way. */
-async function lookAt(ctx: PoolContext, reviewer: ReviewerPort, url: string, given: Readonly<{ state?: ReviewState; early?: boolean }>): Promise<Readonly<{ state: ReviewState; unposted: string | null }> | null> {
-  const { codeHost, pullReads, reviewerReposts, reviewerRereviewed, reviewerStarted } = ctx;
-  const state = await readForLook(ctx, reviewer, url, given.state);
-  if (state === null) return null;
-  const { head } = state;
-  const key = `${url}@${head}`;
-  const ref = { pr: url, head };
-  // An approval that stands at an equal patch of this head (a rebase onto main after the pull request below merged) is the head's verdict (A11-482): it is posted for every rule below, so no reviewer starts and none is owed a verdict.
-  const carried = await carryEqualPatchApproval(ctx, url, state, () => rememberReviewers(ctx));
-  const posted = carried || reviewPostedAt(state.reviews, head);
-  // A refusal of an earlier head is over (A11-241), and so is one of a head whose review is posted, unless the reviewer blocked it: a re-review may yet be asked for, and its refusals count.
-  const needsNoStart = posted && reviewVerdict(state.reviews, head) !== "not-convinced";
-  if (forgetRefusalsExcept(ctx, url, needsNoStart ? null : key)) rememberReviewers(ctx);
-  let unposted: string | null = null;
-  if (posted) {
-    if (reviewerReposts.delete(key)) rememberReviewers(ctx);
-  } else if (reviewerStarted.has(key)) {
-    unposted = await unpostedVerdict(ctx, reviewer, state, url, key);
-  }
-  // A head whose checks have not settled green gets no reviewer yet: this look passes it by, and the next one asks again. Nor does a pull request GitHub
-  // does not show open: a merged one's memory is forgotten once it is retired (`releaseReviewers`), and a tracker that still reads it open must not start a
-  // reviewer for it again. A new head after requested changes has no posted review, so it is started here.
-  const startable = state.settled && !posted && !reviewerStarted.has(key);
-  if (startable) noteGreen(ctx, key);
-  else forgetGreen(ctx, url, posted || !state.settled ? null : key);
-  const first = startable && (await codeHost.readPullState(url)) === "OPEN" ? await (given.early === true ? startEarlyFor : startFor)(ctx, reviewer, url, state) : null;
-  await closeAnsweredReviewer(ctx, reviewer, url, state);
-  // A re-review the verdict door refused leaves its result on the run and on the pull request (A11-290), before another look at the head is asked for.
-  await recordRefusedRereview(ctx, reviewer, url, state, (since) => repliesAfter(ctx, url, key, since));
-  // The reply to a block asks for one more look at the same head, once the first reviewer has gone.
-  const rereview = first === null ? await rereviewFor(ctx, reviewer, url, state) : null;
-  const started = first ?? rereview;
-  const tookOver = tookOverOf(started, pullReads.get(url), head);
-  const reviewing = await reviewer.live(ref);
-  const unclaimed = unclaimedNoteOf(started, reviewing ? ctx.reviewerMemory.unclaimed.get(key) : undefined);
-  // A reviewer started for this head with no review posted on it yet, or one re-reviewing a head its block stands on, may be stopped on a dialog (A11-221).
-  // A reviewer started before its head's approval was carried has no review of its own posted, so it is still helped past a dialog (A11-482).
-  const mayShowDialog = reviewerStarted.has(key) && (!reviewPostedAt(state.reviews, head) || reviewerRereviewed.has(key));
-  const dialog = reviewing && mayShowDialog ? await stoppedDialog(ctx, reviewer, url, ref) : null;
-  const read: PullRead = {
-    head, settled: state.settled, reviewing, verdict: reviewWordAt(state.reviews, head) ?? (carried ? "approved" : null),
-    earlier: earlierReviewWord(state.reviews, head), refusal: started?.refusal ?? null, unposted, ...(tookOver === undefined ? {} : { tookOver }), ...(unclaimed === undefined ? {} : { unclaimed }),
-    ...(dialog === null ? {} : { dialog }),
-    ...(reviewing && reviewerRereviewed.has(key) && reviewVerdict(state.reviews, head) === "not-convinced" ? { rereview: true } : {}),
-  };
-  pullReads.set(url, read);
-  if (unclaimed !== undefined) sayClaimProblem(ctx, unclaimed);
-  // Whatever this look did to the refusals, the card follows it (A11-241). Asked on every look, so a run that was not finished when its refusal came or went is brought into line once it is.
-  showStartRefusals(ctx, url);
-  return { state, unposted };
-}
-
-/**
- * The reviewer for each open pull request of a watched run, when the machine starts one (`reviewPull`): the first `not-convinced` verdict on each head asks
- * the worker to answer it (`reviewerResumed`). Returns the lines a round's brief says it answers, and none for `convinced` or a head with no verdict yet.
- * A reviewer that ended without its verdict on the pull request is looked at first (`unpostedVerdict`), so a reviewer started in this watch is not judged
- * before it has begun. The run records what is still not posted (`verdictNotPosted`), and that is cleared once every pull request has its verdict.
- */
-export async function reviewerLines(ctx: PoolContext, entry: Entry, urls: readonly string[]): Promise<string[]> {
-  const { reviewer, reviewerResumed } = ctx;
-  if (reviewer === undefined) return [];
-  const lines: string[] = [];
-  const unposted: { said: string; retryAt?: number }[] = [];
-  for (const url of urls) {
-    const pulled = await reviewPull(ctx, reviewer, url);
-    if (pulled === null) {
-      log(`${url}: its reviewer could not be checked, the next watch asks again`);
-      continue;
-    }
-    const { state, unposted: said } = pulled;
-    const key = `${url}@${state.head}`;
-    if (said !== null) unposted.push({ said, retryAt: ctx.reviewerReposts.get(key)?.retryAt });
-    if (reviewVerdict(state.reviews, state.head) === "not-convinced" && !reviewerResumed.has(key)) {
-      reviewerResumed.add(key);
-      rememberReviewers(ctx);
-      lines.push(`${REVIEWER_LOGIN} requested changes on ${url} at ${state.head}: fix what its review found, then push.`);
-    }
-  }
-  // Said on the run when it changes, so the board shows what is not posted and the log says it once. The retry is the run's only when every head it says has one (A11-485): a head with none is waiting on nothing the pool does.
-  const said = unposted.length > 0 ? unposted.map((each) => each.said).join("; ") : undefined;
-  const retries = unposted.flatMap((each) => (each.retryAt === undefined ? [] : [each.retryAt]));
-  const retryAt = said !== undefined && retries.length === unposted.length ? Math.min(...retries) : undefined;
-  if (said !== entry.verdictNotPosted || retryAt !== entry.verdictRetryAt) {
-    if (said !== undefined && said !== entry.verdictNotPosted) log(`${entry.ticket.key}: ${said}`);
-    update(ctx, (queue) => recordVerdictNotPosted(queue, entry.ticket.key, said, retryAt));
-  }
-  return lines;
 }
 
 /** Takes in what the reviewer memory file says and the pool does not: a start `ticket:review` made, its `url@head` and its seat's head (A11-119). */
@@ -847,6 +836,12 @@ export async function reviewNewHeads(ctx: PoolContext): Promise<void> {
   if (!unlisted) forgetClosedRefusals(ctx, listed);
   if (!unlisted) for (const key of [...ctx.greenSeen.keys()]) if (!listed.has(splitHeadKey(key).url)) ctx.greenSeen.delete(key);
   forgetMendedClaimProblems(ctx);
+}
+
+/** Forgets the claim problems no pull request has any more, so one that comes back is said again (A11-172). */
+function forgetMendedClaimProblems(ctx: PoolContext): void {
+  const standing = new Set([...ctx.pullReads.values()].flatMap(({ unclaimed }) => (unclaimed === undefined ? [] : [`${CLAIM_PROBLEM}${unclaimed.reason}`])));
+  for (const key of [...ctx.refusedHeads]) if (key.startsWith(CLAIM_PROBLEM) && !standing.has(key)) ctx.refusedHeads.delete(key);
 }
 
 /**
@@ -937,29 +932,6 @@ export function pullReviewsOf(ctx: PoolContext): Record<string, string> {
 }
 
 /**
- * Drops what the pool remembers of a pull request: its `url@head` keys (started, resumed, re-posts, re-reviewed, looks, carried approvals) and any verdict still awaiting its close.
- */
-function forgetPull(ctx: PoolContext, url: string): void {
-  const { closing, reviewerDropped, reviewerReposts, reviewerRereviewed, reviewerResumed, reviewerStarted } = ctx;
-  const ofPull = (key: string) => key.startsWith(`${url}@`);
-  for (const key of [...reviewerStarted, ...reviewerResumed, ...reviewerReposts.keys(), ...reviewerRereviewed]) {
-    if (ofPull(key)) {
-      if (reviewerStarted.has(key)) reviewerDropped.add(key);
-      if (reviewerRereviewed.has(key)) reviewerDropped.add(rereviewKey(key));
-      reviewerStarted.delete(key);
-      ctx.reviewerMemory.unclaimed.delete(key);
-      ctx.reviewerMemory.looks.delete(key);
-      reviewerResumed.delete(key);
-      reviewerReposts.delete(key);
-      reviewerRereviewed.delete(key);
-    }
-  }
-  for (const key of [...closing.keys()]) if (ofPull(key)) closing.delete(key);
-  for (const key of [...ctx.reviewerMemory.carried.keys()]) if (ofPull(key)) ctx.reviewerMemory.carried.delete(key);
-  rememberReviewers(ctx);
-}
-
-/**
  * The reviewers of pull requests that have merged or closed, and of the verdicts still awaiting a close, asked on the server's own sweep (every
  * `FEEDBACK_MS`), not on `watchFeedback`: a merged run leaves the watch, and a `ticket:review` reviewer has no run at all. Each pull request the pool
  * remembers, and each the session lists, has its state read: a merged or closed one is retired (its workspaces, then its checkout, then what is
@@ -992,4 +964,27 @@ export async function releaseReviewers(ctx: PoolContext): Promise<void> {
     // Forgotten only now that its workspaces and its checkout are gone: until then the next sweep retries it.
     forgetPull(ctx, url);
   }
+}
+
+/**
+ * Drops what the pool remembers of a pull request: its `url@head` keys (started, resumed, re-posts, re-reviewed, looks, carried approvals) and any verdict still awaiting its close.
+ */
+function forgetPull(ctx: PoolContext, url: string): void {
+  const { closing, reviewerDropped, reviewerReposts, reviewerRereviewed, reviewerResumed, reviewerStarted } = ctx;
+  const ofPull = (key: string) => key.startsWith(`${url}@`);
+  for (const key of [...reviewerStarted, ...reviewerResumed, ...reviewerReposts.keys(), ...reviewerRereviewed]) {
+    if (ofPull(key)) {
+      if (reviewerStarted.has(key)) reviewerDropped.add(key);
+      if (reviewerRereviewed.has(key)) reviewerDropped.add(rereviewKey(key));
+      reviewerStarted.delete(key);
+      ctx.reviewerMemory.unclaimed.delete(key);
+      ctx.reviewerMemory.looks.delete(key);
+      reviewerResumed.delete(key);
+      reviewerReposts.delete(key);
+      reviewerRereviewed.delete(key);
+    }
+  }
+  for (const key of [...closing.keys()]) if (ofPull(key)) closing.delete(key);
+  for (const key of [...ctx.reviewerMemory.carried.keys()]) if (ofPull(key)) ctx.reviewerMemory.carried.delete(key);
+  rememberReviewers(ctx);
 }

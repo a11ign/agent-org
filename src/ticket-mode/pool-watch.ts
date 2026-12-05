@@ -20,12 +20,10 @@ import { rerunCancelledGate } from "./pool-cancelled-gate.ts";
 import { conflictLines, feedbackSince, markOutcomeStale, outcomeWritten, parseOutcome, publishResult, QUESTION_CHARS } from "./pool-outcome.ts";
 import { isParked, isWatched, mergesBase, resumesOnConflict } from "./board-view/pull-status-and-notes.ts";
 import { type Background, BACKGROUND_GONE, BACKGROUND_GONE_MS, type Entry, proposedEdit, type Queue, replace, SETTLED, type WorkingNote, type WriterRun, type WrittenOutcome } from "./queue/queue-entries-and-outcomes.ts";
-// eslint-disable-next-line clean-code/no-duplication -- import list: the rule matches statement shape, and imports are not duplicated logic
 import { deadlineOf, wakeRefused } from "./wait-on/wait-note.ts";
 import { wakePrompt } from "./wait-on/wait-prompt.ts";
 import { reseatMoved, resumeAfterRestart, sendToAgentAsync, watchIdle } from "./pool-resume.ts";
 import { sessionResultsFrom } from "./session-answers.ts";
-// eslint-disable-next-line clean-code/no-duplication -- import list: the rule matches statement shape, and imports are not duplicated logic
 import { fleetJobStatusVia, type WaitSeams } from "./wait-on/wait-read.ts";
 import { judgedWait, pollWhenDue } from "./wait-on/wait-watch.ts";
 import type { Judged } from "./wait-on/wait-verdict.ts";
@@ -54,7 +52,6 @@ import { recordWaits } from "./queue/queue-long-waits.ts";
 import { ageHolds } from "./ci-spend/hold.ts";
 import { watchCiSpend } from "./ci-spend/watch.ts";
 import { joinRunning, readEach } from "./pool-reads.ts";
-// eslint-disable-next-line clean-code/no-duplication -- import list: the rule matches statement shape, and imports are not duplicated logic
 import { readoptCrashed } from "./pool-readopt.ts";
 import { answerChecks, type CheckAnswer } from "./pool-checks.ts";
 import type { RoundOptions } from "./queue/queue-cap.ts";
@@ -94,21 +91,6 @@ const WAITING_LINE = "Its agent is waiting for you in its terminal.";
 /** What the board tells a worker whose run is idle with no background work to wake it, once (A11-85). */
 const BACKGROUND_GONE_PROMPT = "your background work is gone; check it and carry on";
 
-/**
- * Claude session ids by workspace id. Keyed by WORKSPACE, not by agent name as `readAgentSessions` is: herdr names an agent only when its
- * `agent start` completes, and a start that a dialog held up past its wait never does (measured 2026-10-13, `name: null` on a running worker).
- */
-async function readSessionIds(ctx: PoolContext): Promise<Map<string, string>> {
-  const { settings } = ctx;
-  try {
-    const agents = JSON.parse(await listingRun(ctx)(["--session", settings.herdrSession, "agent", "list"]))?.result?.agents;
-    if (!Array.isArray(agents)) return new Map();
-    return new Map(agents.filter((a) => a?.workspace_id && a?.agent_session?.value).map((a) => [String(a.workspace_id), String(a.agent_session.value)]));
-  } catch {
-    return new Map();
-  }
-}
-
 /** How long a pass waits for one of herdr's listings, in ms: the cut a synchronous `herdr` call has always had. The wait holds no loop (A11-282). */
 const HERDR_READ_MS = 30_000;
 
@@ -124,6 +106,199 @@ const listingRun = (ctx: PoolContext) => (args: string[]): Promise<string> => ct
   if (!GONE_ANSWERS.some((answer) => said.includes(answer))) process.stderr.write(`${said}\n`);
   throw err;
 });
+
+/** Whether the run of `key` is still running in the queue as it is now: its pane was read, or its worker prompted, without holding the loop (A11-282). */
+const stillRunning = (ctx: PoolContext, key: string): boolean => ctx.store.get().entries.find((e) => e.ticket.key === key)?.phase === "running";
+
+/** A finished run that is not parked, whose outcome file the pool could not read (A11-118). */
+const isUnreadable = (entry: Entry): boolean => entry.phase === "finished" && !isParked(entry) && entry.outcome?.kind === "needs-human" && entry.outcome.unreadable === true;
+
+/**
+ * Each finished run whose outcome file was unreadable is checked again on every pass (A11-118). A file written after the run ended is read: a
+ * corrected one ends the run on its real outcome, so the board moves it off Needs you without a Dismiss. A file that is still wrong changes nothing.
+ */
+/** Whether a fresh outcome of an unreadable finished run ends it: a valid one other than `working`, which takes no note once a run has ended (A11-118). PURE. */
+const endsUnreadable = (fresh: WrittenOutcome | null): fresh is WrittenOutcome =>
+  fresh !== null && fresh.kind !== "working" && !(fresh.kind === "needs-human" && fresh.unreadable === true);
+
+/** The log line of a worker the board prompted for its wait, once (A11-245). PURE. */
+const wakeLine = (who: string, woke: Woke): string =>
+  `${who} was prompted once ${woke.why === "late" ? "because its wait passed its deadline" : `because what it waited on ${woke.why === "failed" ? "failed" : "finished"}`}`;
+
+/**
+ * How a publish run ended, as the publisher plugin reads its outcome (A11-161). A run that was started before the publisher was switched off still ends, and is read by core's own protocol,
+ * which every publisher shares: nothing of a chat service is in it.
+ */
+const readPublishResult = ({ publisher }: PoolContext, outcomeText: string, dir: string) => (publisher === undefined ? publishResult(outcomeText, dir) : publisher.result(outcomeText, dir));
+
+/** The run `entry` is, as the queue holds it now, or undefined when it is no longer a finished run. */
+const finishedNow = (ctx: PoolContext, entry: Entry): Entry | undefined => {
+  const current = ctx.store.get().entries.find((each) => each.ticket.key === entry.ticket.key);
+  return current?.phase === "finished" ? current : undefined;
+};
+
+/**
+ * Read the open pull requests of each finished run, and queue a review round for each run whose pull requests got new feedback since its last
+ * round ended: a review, a comment or an inline comment by anyone but the workers' account, or a pull request that conflicts with its base; or a check that is
+ * red at a head the board has not answered, once for each head, with the failing checks and their log lines (A11-154, {@link answerChecks}). A watched run gets all of
+ * that. Any other run {@link resumesOnConflict} names, such as one parked on a question, one that ended needs-human, and one that crashed, gets its conflict and its red
+ * checks alone (A11-89): its workspace is closed, then a round is queued, so a question it parked on is not answered by a new comment. A check that failed for an
+ * infrastructure reason is rerun first, and named, and no worker gets it. An approved, armed pull request that is BLOCKED behind a cancelled run of its required check has the cancelled run rerun, once for the head ({@link rerunCancelledGate}, A11-342). Every finished run's read records the files its open pull requests change, which is its
+ * footprint while it is held (a draft too). A run whose pull request could not be read is asked again next time, and one merged or closed since is left alone.
+ */
+export function watchFeedback(ctx: PoolContext): Promise<void> {
+  return joinRunning(WATCHING, ctx, () => watchEach(ctx));
+}
+
+const WATCHING = new WeakMap<object, Promise<void>>();
+
+/** {@link watchFeedback}, one pass. */
+async function watchEach(ctx: PoolContext): Promise<void> {
+  const { codeHost, now, store } = ctx;
+  // What each ticket's pushes cost in CI is read on the same cadence, whether or not a pull request is finished: a live worker's pushes are the ones that cost (A11-261). It never throws and the watch does not wait for it.
+  void watchCiSpend(ctx);
+  clearOverStaleBlocks(ctx);
+  // A queued round holds the files of the pull requests it names until one is read merged or closed, and no sweep of a finished run reads a queued one (A11-298): before the finished runs, which may return early.
+  await settleQueuedRounds(ctx);
+  const finished = store.get().entries.filter((entry) => entry.phase === "finished" && openPulls(entry).length > 0);
+  if (finished.length === 0) return;
+  ctx.ownLogin.value ??= await codeHost.readOwnLogin();
+  const self = ctx.ownLogin.value;
+  if (self === null) return log("the GitHub account the workers use could not be read, so no pull request's feedback was read");
+  // Every finished run's pull requests are read before any is answered: a red check that another run's pull request fails too is not this run's (A11-179), and that is known only once they are all read.
+  const reads = await readFeedback(ctx, finished, self);
+  const foreign = foreignRedsOf(ctx, reads.map(({ entry, reads: pulls }) => ({ entry, open: pulls.filter((pull): pull is { url: string; read: PullFeedback } => pull.read?.state === "open") })));
+  let queued = false;
+  const recorded: string[] = [];
+  for (const { entry: read, reads: pulls } of reads) {
+    // Each run is looked at as the queue holds it when its turn comes, and again after the reads that take time below: a run that was stopped, dismissed or handed a round meanwhile is not acted on from the copy this watch began with (A11-356).
+    const first = finishedNow(ctx, read);
+    if (first === undefined) continue;
+    let entry: Entry = first;
+    const unread = pulls.filter(({ read }) => read === null).map(({ url }) => url);
+    if (unread.length > 0) {
+      log(`${entry.ticket.key}: the feedback on ${unread.join(", ")} could not be read, so it was not checked; the next watch asks again`);
+      continue;
+    }
+    const readable = pulls.filter((pull): pull is { url: string; read: PullFeedback } => pull.read !== null);
+    const open = readable.filter(({ read }) => read.state === "open");
+    const afterHeads = await recordRead(ctx, entry, readable);
+    if (afterHeads === undefined) continue;
+    entry = afterHeads;
+    recorded.push(entry.ticket.key);
+    const afterGate = await answerReadPulls(ctx, entry, open);
+    if (afterGate === undefined) continue;
+    entry = afterGate;
+    if (!resumesOnConflict(entry)) {
+      // A run no worker is woken for, such as one handed to a person, still has the base merged into its pull requests (A11-293): the free update, and the record of a real conflict for its card and its Respond.
+      if (mergesBase(entry)) await mergeBaseOf(ctx, entry, open);
+      continue;
+    }
+    const checks = await answerChecks(ctx, entry, open, foreign);
+    const afterChecks = finishedNow(ctx, entry);
+    if (afterChecks === undefined) continue;
+    entry = afterChecks;
+    const removals = await answerQueue(ctx, entry, open);
+    // A reviewer's verdict is read by `reviewerLines`, which asks for a round only on requested changes; its reviews are not feedback here.
+    const reviewer = isWatched(entry) ? await reviewerLines(ctx, entry, openPulls(entry).map((pr) => pr.url)) : [];
+    const afterReviewer = finishedNow(ctx, entry);
+    if (afterReviewer === undefined) continue;
+    entry = afterReviewer;
+    // A review that has requested changes for longer than the stale-block limit with no push and no round is answered by a round of the board's own (A11-352), as Respond would: no person has to press it.
+    const blocks = blocksToAskNow(ctx, entry.ticket.key, reviewer);
+    const unanswered = blocks.map(blockRoundLine);
+    // A pull request that conflicts or is behind has the base merged into it before a worker is asked (A11-286), unless a round starts in this pass for something else: its worker then finds the branch where it left it, and is told of the conflict.
+    if (!startsAnotherRound(entry, readable, [checks.feedback, removals.feedback, removals.conflict, ...reviewer, ...unanswered])) {
+      const afterMerge = await mergeBaseOf(ctx, entry, open);
+      if (afterMerge === undefined) continue;
+      entry = afterMerge;
+    }
+    if (isWatched(entry)) {
+      const lines = [feedbackSince(readable, entry.finishedAt ?? 0, ctx.baseMerges), checks.feedback, removals.feedback, removals.conflict, ...reviewer, ...unanswered]
+        .filter((line): line is string => line !== null);
+      // A re-review that stayed not convinced at an unchanged head is routed to the planner or the worker, once for each head (A11-290), when no other round is due: feedback of another kind is answered first, and the stand-off is still open when that round ends.
+      if (lines.length === 0 && routeStandoff(ctx, entry.ticket.key)) queued = true;
+      else if (lines.length === 0) recordWithoutRound(ctx, entry, checks, removals);
+      else {
+        recordQueueAnswer(ctx, entry, removals.heads);
+        if (blocks.length > 0) update(ctx, (queue) => recordBlockAsked(queue, entry.ticket.key, Object.fromEntries(blocks.map(({ url, head }) => [url, head]))));
+        // A round that answers only checks which count toward no cap (A11-343) is not one of the board's own rounds, and a run that has used them goes to the planner and not to a person.
+        update(ctx, (queue) => feedbackRound(queue, entry.ticket.key, lines.join("\n"), now(), checks.heads, conflictAware(ctx, checksRoundOptions(ctx, checks, lines), { readable, lines })));
+        queued = true;
+      }
+      continue;
+    }
+    if (await resumeUnwatched(ctx, entry, readable, checks, removals)) queued = true;
+  }
+  flagRecorded(ctx, recorded);
+  if (queued) void tick(ctx);
+}
+
+/**
+ * The feedback on every open pull request of the `finished` runs, read a few at a time (A11-356). The reads take time, and a run that stopped, was dismissed or was handed a round meanwhile is not acted on with what was read before it: it is left
+ * out, and the others are returned as the queue holds them now.
+ */
+async function readFeedback(ctx: PoolContext, finished: readonly Entry[], self: string): Promise<{ entry: Entry; reads: { url: string; read: PullFeedback | null }[] }[]> {
+  const pulls = finished.flatMap((entry) => openPulls(entry).map(({ url }) => ({ entry, url })));
+  const answers = await readEach(pulls, ({ url }) => readFeedbackOf(ctx, url, self));
+  return finished.flatMap((entry) => {
+    const current = finishedNow(ctx, entry);
+    return current === undefined ? [] : [{ entry: current, reads: pulls.flatMap(({ entry: owner, url }, at) => (owner === entry ? [{ url, read: answers[at] }] : [])) }];
+  });
+}
+
+/** One pass: watch the live runs, then fill free slots. Passes never overlap; a call during a pass runs one more pass after it. */
+export async function tick(ctx: PoolContext): Promise<void> {
+  const pass = ctx.tickState;
+  if (pass.busy) {
+    pass.again = true;
+    return;
+  }
+  pass.busy = true;
+  try {
+    do {
+      pass.again = false;
+      await watch(ctx);
+      // A run whose restored pane lost its environment is started again with it, before it is resumed (A11-279).
+      const reseating = reseatRuns(ctx);
+      if (reseating !== null) await reseating;
+      // The board's and the terminal's serves are checked and put back, at the instance's first pass and as it runs (A11-279).
+      const checking = reconcileExposure(ctx);
+      if (checking !== null) await checking;
+      // What is wrong with the host is put on the board's banner after the serves, so a serve that came back clears its alert in this pass; the slow reads of the host run beside the pass, not in it (A11-279).
+      refreshHostAlerts(ctx);
+      // The private temp directories of runs that hold no workspace any more are removed, within a budget of entries a pass (A11-279).
+      const sweeping = sweepRunTmp(ctx);
+      if (sweeping !== undefined) await sweeping;
+      // A draining update's deadline (A11-169): the runs still live are stopped and queued again before the pass fills slots, which a drain starts nothing in.
+      const draining = forceDrain(ctx);
+      if (draining !== null) await draining;
+      // A run whose worker waits on a ticket not done lets go of its slot and its files, and is queued behind it, before the pass fills slots (A11-272).
+      const releasing = releaseTicketWaits(ctx);
+      if (releasing !== null) await releasing;
+      // A run held for its ticket's CI spend has seen one more pass; after two it is released, and this pass's fill may start it (A11-261).
+      ageCiHolds(ctx);
+      // A run that crashed on a transient network error is queued again once its back-off has passed, so this pass's fill may start it (A11-345).
+      retryCrashed(ctx);
+      // One that used its retries is queued again once its back-off has passed and the board's own network calls succeed (A11-399).
+      recoverCrashed(ctx);
+      // What a start is decided on is read beside the pass, and a read that ends wakes it (A11-364): the fill below awaits none, and decides from what was last recorded.
+      refreshStartReads(ctx, () => tick(ctx));
+      await fill(ctx);
+      // After the fill, which decides who starts: what each queued run waits on, and since when, so a wait on the same ticket for hours is listed (A11-298). Written only when a wait began, changed or ended.
+      noteWaits(ctx);
+    } while (pass.again);
+  } finally {
+    pass.busy = false;
+  }
+}
+
+/** Record on each queued run which ticket it waits on and since when (`recordWaits`); the queue is written only when a wait began, changed or ended. */
+function noteWaits({ now, store }: PoolContext): void {
+  const queue = store.get();
+  const next = recordWaits(queue, now());
+  if (next !== queue) store.set(next);
+}
 
 /** Read each live and parked run's status once: record any live run that has ended, and resume any parked one a person has answered. */
 async function watch(ctx: PoolContext): Promise<void> {
@@ -146,6 +321,21 @@ async function watch(ctx: PoolContext): Promise<void> {
   if (resettling !== null) await resettling;
   if (ctx.store.get().publish?.phase === "running") await watchPublish(ctx, status);
   if ((ctx.store.get().writers ?? []).some((run) => run.phase === "running")) await watchWriters(ctx, status);
+}
+
+/**
+ * Claude session ids by workspace id. Keyed by WORKSPACE, not by agent name as `readAgentSessions` is: herdr names an agent only when its
+ * `agent start` completes, and a start that a dialog held up past its wait never does (measured 2026-10-13, `name: null` on a running worker).
+ */
+async function readSessionIds(ctx: PoolContext): Promise<Map<string, string>> {
+  const { settings } = ctx;
+  try {
+    const agents = JSON.parse(await listingRun(ctx)(["--session", settings.herdrSession, "agent", "list"]))?.result?.agents;
+    if (!Array.isArray(agents)) return new Map();
+    return new Map(agents.filter((a) => a?.workspace_id && a?.agent_session?.value).map((a) => [String(a.workspace_id), String(a.agent_session.value)]));
+  } catch {
+    return new Map();
+  }
 }
 
 /**
@@ -254,9 +444,6 @@ async function watchAllowance(ctx: PoolContext, entry: Entry, seen: string): Pro
   return true;
 }
 
-/** Whether the run of `key` is still running in the queue as it is now: its pane was read, or its worker prompted, without holding the loop (A11-282). */
-const stillRunning = (ctx: PoolContext, key: string): boolean => ctx.store.get().entries.find((e) => e.ticket.key === key)?.phase === "running";
-
 /**
  * Whether a running agent with no outcome file has stopped: it is done, or it went idle after it was seen working. An idle agent whose decline of a safety prompt it has not
  * been told of is not over: the message is what it waits for (A11-174). PURE.
@@ -265,6 +452,84 @@ function stoppedWithNoOutcome(ctx: PoolContext, entry: Entry, seen: string): boo
   if (seen === "done") return true;
   if (seen !== "idle" || entry.seenWorking !== true) return false;
   return !untoldDecline(ctx, entry);
+}
+
+/**
+ * Move a working run's idle clock on `seen`, and log once when the run is first marked stalled. A run that declared the events it waits on has them read, off the tick, while it is idle (A11-245); when the board first
+ * judges the wait over, or past its deadline, the note's `woke` says so, and the worker is prompted once. Nothing is ended and no key is sent.
+ */
+async function watchStall(ctx: PoolContext, entry: Entry, seen: string): Promise<void> {
+  const { now, settings, stallMs, store, waitPolls } = ctx;
+  const { name } = runPlace(ctx, entry);
+  const find = () => store.get().entries.find((e) => e.ticket.key === entry.ticket.key)?.working;
+  const before = find();
+  const wasResumed = before?.resumed === true;
+  const background = seen === "working" ? null : await paneBackground(ctx, entry);
+  if (before !== undefined && (seen === "idle" || seen === "done")) pollWhenDue(waitPolls, name, before, now, waitSeamsOf(ctx, entry, before));
+  const judged = before === undefined ? null : judgedWait(waitPolls, name, before);
+  // One time for every ticket of a batch, so a wake they share carries the same `at` on each.
+  const at = now();
+  updateEach(ctx, runMembers(ctx, entry), (queue, member) => watchWorking(queue, member, seen, at, stallMs, background, judged));
+  const note = find();
+  if (before?.stalled !== true && note?.stalled === true) log(stallLine(entry.batch ?? entry.ticket.key, note, settings.stallMinutes));
+  if (!wasResumed && note?.resumed === true) await promptBackgroundGone(ctx, entry);
+  if (before?.woke === undefined && note?.woke !== undefined) await wakeWorker(ctx, entry, note, note.woke, judged);
+}
+
+/** The log line of a run first marked stalled on its `working` note: which of the reasons stalled it (A11-85, A11-236, A11-245). PURE. */
+function stallLine(who: string, note: WorkingNote, stallMinutes: number): string {
+  if (note.stallReason === BACKGROUND_GONE) return `${who} wrote working with no background work running for ${BACKGROUND_GONE_MS / 60_000} minutes, so nothing will wake it: marked stalled, and told once to check its background work: ${note.reason}`;
+  if (note.waits !== undefined && note.stallReason !== undefined) return `${who} is stalled on its declared wait (${note.stallReason}): ${note.reason}`;
+  // The only other reason a note carries is the one that names what it waited on past the end of its wait.
+  if (note.stallReason !== undefined) return `${who} was waiting on background work and has been idle past the end of its wait, with no newer outcome (${note.stallReason}): ${note.reason}`;
+  return `${who} has been idle for ${stallMinutes} minutes or more since it wrote working, with no newer outcome: ${note.reason}`;
+}
+
+/**
+ * What the board reads a run's declared wait with: the code host, the tracker, the `fleet` program and the session's answers, or the seams a test gave. The answers are those given for THIS declaration (the note's `at`) to any
+ * ticket of the run, so an answer given for an earlier declaration never finishes a later one (A11-275).
+ */
+function waitSeamsOf(ctx: PoolContext, entry: Entry, note: WorkingNote): WaitSeams {
+  const { codeHost, source, deps, settings } = ctx;
+  const keys = runMembers(ctx, entry).map((member) => member.ticket.key);
+  return {
+    codeHost, source, fleetJobStatus: deps.waitSeams?.fleetJobStatus ?? fleetJobStatusVia(), sessionResult: sessionResultsFrom(settings.stateDir, keys, note.at),
+    ...(deps.waitSeams?.readTimeoutMs === undefined ? {} : { readTimeoutMs: deps.waitSeams.readTimeoutMs }),
+  };
+}
+
+/**
+ * Prompt a run's worker, once, for the wait the note's `woke` says ended or passed its deadline (A11-245). `woke` was written to the note before this is called, so a restart or a repeated tick never sends it twice. A prompt herdr
+ * refuses is counted and the wake is offered again on the next pass, up to {@link MAX_WAKE_TRIES}, after which the run is marked stalled with the refusal.
+ */
+async function wakeWorker(ctx: PoolContext, entry: Entry, note: WorkingNote, woke: Woke, judged: Judged | null): Promise<void> {
+  const who = entry.batch ?? entry.ticket.key;
+  const text = wakePrompt(woke, note.waits === undefined ? null : judged?.verdict ?? null, deadlineOf(note));
+  const refusal = await sendToAgentAsync(ctx, runPlace(ctx, entry), text);
+  if (refusal === null) return log(wakeLine(who, woke));
+  updateEach(ctx, runMembers(ctx, entry), (queue, member) => replace(queue, member, (held) => (held.working === undefined ? held : { ...held, working: wakeRefused(held.working, refusal, woke) })));
+  log(`${who} could not be prompted for its wait: ${refusal}`);
+}
+
+/**
+ * The background work a run's pane shows, as the board's {@link Background}: `live` when its status line counts a shell or a Monitor, `none` when
+ * it counts neither, and null when herdr cannot read the pane, so the thirty-minute rule decides alone.
+ */
+async function paneBackground(ctx: PoolContext, entry: Entry): Promise<Background> {
+  const { herdrCall, settings } = ctx;
+  if (entry.pane === undefined) return null;
+  try {
+    const counts = paneBackgroundWork(await herdrCall(["--session", settings.herdrSession, "pane", "read", entry.pane, "--source", "visible", "--lines", "6"], HERDR_READ_MS));
+    return counts.shells + counts.monitors > 0 ? "live" : "none";
+  } catch {
+    return null;
+  }
+}
+
+/** Tell a run's worker, once, that its background work is gone: it checks it and carries on. A refusal is said, and nothing else is sent. */
+async function promptBackgroundGone(ctx: PoolContext, entry: Entry): Promise<void> {
+  const refusal = await sendToAgentAsync(ctx, runPlace(ctx, entry), BACKGROUND_GONE_PROMPT);
+  if (refusal !== null) log(`${entry.batch ?? entry.ticket.key} could not be told its background work is gone: ${refusal}`);
 }
 
 /**
@@ -313,6 +578,22 @@ function closeLeftWorkspace(ctx: PoolContext, entry: Entry): void {
   });
 }
 
+/** Mark a parked run live again with a fresh stop count. An outcome file written since it parked stays: it is the run's new outcome. */
+function markLive(ctx: PoolContext, entry: Entry): void {
+  rmSync(join(runPlace(ctx, entry).dir, STOP_COUNT_FILE), { force: true });
+  updateEach(ctx, runMembers(ctx, entry), markResumed);
+}
+
+/**
+ * A person answered a parked run: its outcome is marked stale, so the stop hook asks for a new one, and the run is live again. The mark is when the run
+ * parked. A file the worker wrote after that is its new outcome, and the hook judges it as written; the file it parked on stays where it is (A11-152).
+ */
+function resume(ctx: PoolContext, entry: Entry): void {
+  const { dir } = runPlace(ctx, entry);
+  markOutcomeStale(dir, entry.finishedAt ?? ctx.now());
+  markLive(ctx, entry);
+}
+
 /**
  * The outcome a parked run's worker wrote after the run parked, or null. A file written before then, or one that says what the run parked on,
  * is the old outcome: the run parked on it.
@@ -327,17 +608,6 @@ function newOutcome(ctx: PoolContext, entry: Entry): WrittenOutcome | null {
   return JSON.stringify(outcome) === JSON.stringify(stored) ? null : outcome;
 }
 
-/** A finished run that is not parked, whose outcome file the pool could not read (A11-118). */
-const isUnreadable = (entry: Entry): boolean => entry.phase === "finished" && !isParked(entry) && entry.outcome?.kind === "needs-human" && entry.outcome.unreadable === true;
-
-/**
- * Each finished run whose outcome file was unreadable is checked again on every pass (A11-118). A file written after the run ended is read: a
- * corrected one ends the run on its real outcome, so the board moves it off Needs you without a Dismiss. A file that is still wrong changes nothing.
- */
-/** Whether a fresh outcome of an unreadable finished run ends it: a valid one other than `working`, which takes no note once a run has ended (A11-118). PURE. */
-const endsUnreadable = (fresh: WrittenOutcome | null): fresh is WrittenOutcome =>
-  fresh !== null && fresh.kind !== "working" && !(fresh.kind === "needs-human" && fresh.unreadable === true);
-
 function rereadUnreadable(ctx: PoolContext): void {
   const { store } = ctx;
   const watched = new Set<string>();
@@ -350,104 +620,6 @@ function rereadUnreadable(ctx: PoolContext): void {
     if (!endsUnreadable(fresh)) continue;
     settle(ctx, store.get().entries.find((e) => e.ticket.key === entry.ticket.key) ?? entry, fresh);
   }
-}
-
-/**
- * A person answered a parked run: its outcome is marked stale, so the stop hook asks for a new one, and the run is live again. The mark is when the run
- * parked. A file the worker wrote after that is its new outcome, and the hook judges it as written; the file it parked on stays where it is (A11-152).
- */
-function resume(ctx: PoolContext, entry: Entry): void {
-  const { dir } = runPlace(ctx, entry);
-  markOutcomeStale(dir, entry.finishedAt ?? ctx.now());
-  markLive(ctx, entry);
-}
-
-/** Mark a parked run live again with a fresh stop count. An outcome file written since it parked stays: it is the run's new outcome. */
-function markLive(ctx: PoolContext, entry: Entry): void {
-  rmSync(join(runPlace(ctx, entry).dir, STOP_COUNT_FILE), { force: true });
-  updateEach(ctx, runMembers(ctx, entry), markResumed);
-}
-
-/** The log line of a run first marked stalled on its `working` note: which of the reasons stalled it (A11-85, A11-236, A11-245). PURE. */
-function stallLine(who: string, note: WorkingNote, stallMinutes: number): string {
-  if (note.stallReason === BACKGROUND_GONE) return `${who} wrote working with no background work running for ${BACKGROUND_GONE_MS / 60_000} minutes, so nothing will wake it: marked stalled, and told once to check its background work: ${note.reason}`;
-  if (note.waits !== undefined && note.stallReason !== undefined) return `${who} is stalled on its declared wait (${note.stallReason}): ${note.reason}`;
-  // The only other reason a note carries is the one that names what it waited on past the end of its wait.
-  if (note.stallReason !== undefined) return `${who} was waiting on background work and has been idle past the end of its wait, with no newer outcome (${note.stallReason}): ${note.reason}`;
-  return `${who} has been idle for ${stallMinutes} minutes or more since it wrote working, with no newer outcome: ${note.reason}`;
-}
-
-/** The log line of a worker the board prompted for its wait, once (A11-245). PURE. */
-const wakeLine = (who: string, woke: Woke): string =>
-  `${who} was prompted once ${woke.why === "late" ? "because its wait passed its deadline" : `because what it waited on ${woke.why === "failed" ? "failed" : "finished"}`}`;
-
-/**
- * Move a working run's idle clock on `seen`, and log once when the run is first marked stalled. A run that declared the events it waits on has them read, off the tick, while it is idle (A11-245); when the board first
- * judges the wait over, or past its deadline, the note's `woke` says so, and the worker is prompted once. Nothing is ended and no key is sent.
- */
-async function watchStall(ctx: PoolContext, entry: Entry, seen: string): Promise<void> {
-  const { now, settings, stallMs, store, waitPolls } = ctx;
-  const { name } = runPlace(ctx, entry);
-  const find = () => store.get().entries.find((e) => e.ticket.key === entry.ticket.key)?.working;
-  const before = find();
-  const wasResumed = before?.resumed === true;
-  const background = seen === "working" ? null : await paneBackground(ctx, entry);
-  if (before !== undefined && (seen === "idle" || seen === "done")) pollWhenDue(waitPolls, name, before, now, waitSeamsOf(ctx, entry, before));
-  const judged = before === undefined ? null : judgedWait(waitPolls, name, before);
-  // One time for every ticket of a batch, so a wake they share carries the same `at` on each.
-  const at = now();
-  updateEach(ctx, runMembers(ctx, entry), (queue, member) => watchWorking(queue, member, seen, at, stallMs, background, judged));
-  const note = find();
-  if (before?.stalled !== true && note?.stalled === true) log(stallLine(entry.batch ?? entry.ticket.key, note, settings.stallMinutes));
-  if (!wasResumed && note?.resumed === true) await promptBackgroundGone(ctx, entry);
-  if (before?.woke === undefined && note?.woke !== undefined) await wakeWorker(ctx, entry, note, note.woke, judged);
-}
-
-/**
- * What the board reads a run's declared wait with: the code host, the tracker, the `fleet` program and the session's answers, or the seams a test gave. The answers are those given for THIS declaration (the note's `at`) to any
- * ticket of the run, so an answer given for an earlier declaration never finishes a later one (A11-275).
- */
-function waitSeamsOf(ctx: PoolContext, entry: Entry, note: WorkingNote): WaitSeams {
-  const { codeHost, source, deps, settings } = ctx;
-  const keys = runMembers(ctx, entry).map((member) => member.ticket.key);
-  return {
-    codeHost, source, fleetJobStatus: deps.waitSeams?.fleetJobStatus ?? fleetJobStatusVia(), sessionResult: sessionResultsFrom(settings.stateDir, keys, note.at),
-    ...(deps.waitSeams?.readTimeoutMs === undefined ? {} : { readTimeoutMs: deps.waitSeams.readTimeoutMs }),
-  };
-}
-
-/**
- * Prompt a run's worker, once, for the wait the note's `woke` says ended or passed its deadline (A11-245). `woke` was written to the note before this is called, so a restart or a repeated tick never sends it twice. A prompt herdr
- * refuses is counted and the wake is offered again on the next pass, up to {@link MAX_WAKE_TRIES}, after which the run is marked stalled with the refusal.
- */
-async function wakeWorker(ctx: PoolContext, entry: Entry, note: WorkingNote, woke: Woke, judged: Judged | null): Promise<void> {
-  const who = entry.batch ?? entry.ticket.key;
-  const text = wakePrompt(woke, note.waits === undefined ? null : judged?.verdict ?? null, deadlineOf(note));
-  const refusal = await sendToAgentAsync(ctx, runPlace(ctx, entry), text);
-  if (refusal === null) return log(wakeLine(who, woke));
-  updateEach(ctx, runMembers(ctx, entry), (queue, member) => replace(queue, member, (held) => (held.working === undefined ? held : { ...held, working: wakeRefused(held.working, refusal, woke) })));
-  log(`${who} could not be prompted for its wait: ${refusal}`);
-}
-
-/**
- * The background work a run's pane shows, as the board's {@link Background}: `live` when its status line counts a shell or a Monitor, `none` when
- * it counts neither, and null when herdr cannot read the pane, so the thirty-minute rule decides alone.
- */
-async function paneBackground(ctx: PoolContext, entry: Entry): Promise<Background> {
-  const { herdrCall, settings } = ctx;
-  if (entry.pane === undefined) return null;
-  try {
-    const counts = paneBackgroundWork(await herdrCall(["--session", settings.herdrSession, "pane", "read", entry.pane, "--source", "visible", "--lines", "6"], HERDR_READ_MS));
-    return counts.shells + counts.monitors > 0 ? "live" : "none";
-  } catch {
-    return null;
-  }
-}
-
-/** Tell a run's worker, once, that its background work is gone: it checks it and carries on. A refusal is said, and nothing else is sent. */
-async function promptBackgroundGone(ctx: PoolContext, entry: Entry): Promise<void> {
-  const refusal = await sendToAgentAsync(ctx, runPlace(ctx, entry), BACKGROUND_GONE_PROMPT);
-  if (refusal !== null) log(`${entry.batch ?? entry.ticket.key} could not be told its background work is gone: ${refusal}`);
 }
 
 /**
@@ -530,12 +702,6 @@ function stoppedWithoutOutcome(run: WriterRun, seen: string): boolean {
   return seen === "done" || (seen === "idle" && run.seenWorking === true);
 }
 
-/**
- * How a publish run ended, as the publisher plugin reads its outcome (A11-161). A run that was started before the publisher was switched off still ends, and is read by core's own protocol,
- * which every publisher shares: nothing of a chat service is in it.
- */
-const readPublishResult = ({ publisher }: PoolContext, outcomeText: string, dir: string) => (publisher === undefined ? publishResult(outcomeText, dir) : publisher.result(outcomeText, dir));
-
 /** The publish run's status, from the same listing as the ticket runs': it ends once its outcome file is there and its agent is idle or done. */
 async function watchPublish(ctx: PoolContext, status: ReadonlyMap<string, string>): Promise<void> {
   const { misses, now, startedHere, store } = ctx;
@@ -565,182 +731,6 @@ function ageCiHolds(ctx: PoolContext): void {
   const before = ctx.store.get();
   const after = ageHolds(before);
   if (after !== before) ctx.store.set(after);
-}
-
-/** One pass: watch the live runs, then fill free slots. Passes never overlap; a call during a pass runs one more pass after it. */
-export async function tick(ctx: PoolContext): Promise<void> {
-  const pass = ctx.tickState;
-  if (pass.busy) {
-    pass.again = true;
-    return;
-  }
-  pass.busy = true;
-  try {
-    do {
-      pass.again = false;
-      await watch(ctx);
-      // A run whose restored pane lost its environment is started again with it, before it is resumed (A11-279).
-      const reseating = reseatRuns(ctx);
-      if (reseating !== null) await reseating;
-      // The board's and the terminal's serves are checked and put back, at the instance's first pass and as it runs (A11-279).
-      const checking = reconcileExposure(ctx);
-      if (checking !== null) await checking;
-      // What is wrong with the host is put on the board's banner after the serves, so a serve that came back clears its alert in this pass; the slow reads of the host run beside the pass, not in it (A11-279).
-      refreshHostAlerts(ctx);
-      // The private temp directories of runs that hold no workspace any more are removed, within a budget of entries a pass (A11-279).
-      const sweeping = sweepRunTmp(ctx);
-      if (sweeping !== undefined) await sweeping;
-      // A draining update's deadline (A11-169): the runs still live are stopped and queued again before the pass fills slots, which a drain starts nothing in.
-      // eslint-disable-next-line clean-code/no-duplication -- the same two lines as the steps above: a helper that awaits would take the turn of the event loop these steps avoid when they have nothing to do (A11-282)
-      const draining = forceDrain(ctx);
-      if (draining !== null) await draining;
-      // A run whose worker waits on a ticket not done lets go of its slot and its files, and is queued behind it, before the pass fills slots (A11-272).
-      const releasing = releaseTicketWaits(ctx);
-      if (releasing !== null) await releasing;
-      // A run held for its ticket's CI spend has seen one more pass; after two it is released, and this pass's fill may start it (A11-261).
-      ageCiHolds(ctx);
-      // A run that crashed on a transient network error is queued again once its back-off has passed, so this pass's fill may start it (A11-345).
-      retryCrashed(ctx);
-      // One that used its retries is queued again once its back-off has passed and the board's own network calls succeed (A11-399).
-      recoverCrashed(ctx);
-      // What a start is decided on is read beside the pass, and a read that ends wakes it (A11-364): the fill below awaits none, and decides from what was last recorded.
-      refreshStartReads(ctx, () => tick(ctx));
-      await fill(ctx);
-      // After the fill, which decides who starts: what each queued run waits on, and since when, so a wait on the same ticket for hours is listed (A11-298). Written only when a wait began, changed or ended.
-      noteWaits(ctx);
-    } while (pass.again);
-  } finally {
-    pass.busy = false;
-  }
-}
-
-/** Record on each queued run which ticket it waits on and since when (`recordWaits`); the queue is written only when a wait began, changed or ended. */
-function noteWaits({ now, store }: PoolContext): void {
-  const queue = store.get();
-  const next = recordWaits(queue, now());
-  if (next !== queue) store.set(next);
-}
-
-/** Says which of the open pull requests change more files than were read. */
-function sayPartialFiles(entry: Entry, open: readonly { url: string; read: PullFeedback }[]): void {
-  const partial = open.filter(({ read }) => !read.filesComplete).map(({ url }) => url);
-  if (partial.length > 0) log(`${entry.ticket.key}: ${partial.join(", ")} changes more than the 100 files read, so the files past those read are unknown and hold nothing`);
-}
-
-/** The run `entry` is, as the queue holds it now, or undefined when it is no longer a finished run. */
-const finishedNow = (ctx: PoolContext, entry: Entry): Entry | undefined => {
-  const current = ctx.store.get().entries.find((each) => each.ticket.key === entry.ticket.key);
-  return current?.phase === "finished" ? current : undefined;
-};
-
-/**
- * The feedback on every open pull request of the `finished` runs, read a few at a time (A11-356). The reads take time, and a run that stopped, was dismissed or was handed a round meanwhile is not acted on with what was read before it: it is left
- * out, and the others are returned as the queue holds them now.
- */
-async function readFeedback(ctx: PoolContext, finished: readonly Entry[], self: string): Promise<{ entry: Entry; reads: { url: string; read: PullFeedback | null }[] }[]> {
-  const pulls = finished.flatMap((entry) => openPulls(entry).map(({ url }) => ({ entry, url })));
-  const answers = await readEach(pulls, ({ url }) => readFeedbackOf(ctx, url, self));
-  return finished.flatMap((entry) => {
-    const current = finishedNow(ctx, entry);
-    return current === undefined ? [] : [{ entry: current, reads: pulls.flatMap(({ entry: owner, url }, at) => (owner === entry ? [{ url, read: answers[at] }] : [])) }];
-  });
-}
-
-/**
- * Read the open pull requests of each finished run, and queue a review round for each run whose pull requests got new feedback since its last
- * round ended: a review, a comment or an inline comment by anyone but the workers' account, or a pull request that conflicts with its base; or a check that is
- * red at a head the board has not answered, once for each head, with the failing checks and their log lines (A11-154, {@link answerChecks}). A watched run gets all of
- * that. Any other run {@link resumesOnConflict} names, such as one parked on a question, one that ended needs-human, and one that crashed, gets its conflict and its red
- * checks alone (A11-89): its workspace is closed, then a round is queued, so a question it parked on is not answered by a new comment. A check that failed for an
- * infrastructure reason is rerun first, and named, and no worker gets it. An approved, armed pull request that is BLOCKED behind a cancelled run of its required check has the cancelled run rerun, once for the head ({@link rerunCancelledGate}, A11-342). Every finished run's read records the files its open pull requests change, which is its
- * footprint while it is held (a draft too). A run whose pull request could not be read is asked again next time, and one merged or closed since is left alone.
- */
-export function watchFeedback(ctx: PoolContext): Promise<void> {
-  return joinRunning(WATCHING, ctx, () => watchEach(ctx));
-}
-
-const WATCHING = new WeakMap<object, Promise<void>>();
-
-/** {@link watchFeedback}, one pass. */
-async function watchEach(ctx: PoolContext): Promise<void> {
-  const { codeHost, now, store } = ctx;
-  // What each ticket's pushes cost in CI is read on the same cadence, whether or not a pull request is finished: a live worker's pushes are the ones that cost (A11-261). It never throws and the watch does not wait for it.
-  void watchCiSpend(ctx);
-  clearOverStaleBlocks(ctx);
-  // A queued round holds the files of the pull requests it names until one is read merged or closed, and no sweep of a finished run reads a queued one (A11-298): before the finished runs, which may return early.
-  await settleQueuedRounds(ctx);
-  const finished = store.get().entries.filter((entry) => entry.phase === "finished" && openPulls(entry).length > 0);
-  if (finished.length === 0) return;
-  ctx.ownLogin.value ??= await codeHost.readOwnLogin();
-  const self = ctx.ownLogin.value;
-  if (self === null) return log("the GitHub account the workers use could not be read, so no pull request's feedback was read");
-  // Every finished run's pull requests are read before any is answered: a red check that another run's pull request fails too is not this run's (A11-179), and that is known only once they are all read.
-  const reads = await readFeedback(ctx, finished, self);
-  const foreign = foreignRedsOf(ctx, reads.map(({ entry, reads: pulls }) => ({ entry, open: pulls.filter((pull): pull is { url: string; read: PullFeedback } => pull.read?.state === "open") })));
-  let queued = false;
-  const recorded: string[] = [];
-  for (const { entry: read, reads: pulls } of reads) {
-    // Each run is looked at as the queue holds it when its turn comes, and again after the reads that take time below: a run that was stopped, dismissed or handed a round meanwhile is not acted on from the copy this watch began with (A11-356).
-    const first = finishedNow(ctx, read);
-    if (first === undefined) continue;
-    let entry: Entry = first;
-    const unread = pulls.filter(({ read }) => read === null).map(({ url }) => url);
-    if (unread.length > 0) {
-      log(`${entry.ticket.key}: the feedback on ${unread.join(", ")} could not be read, so it was not checked; the next watch asks again`);
-      continue;
-    }
-    const readable = pulls.filter((pull): pull is { url: string; read: PullFeedback } => pull.read !== null);
-    const open = readable.filter(({ read }) => read.state === "open");
-    const afterHeads = await recordRead(ctx, entry, readable);
-    if (afterHeads === undefined) continue;
-    entry = afterHeads;
-    recorded.push(entry.ticket.key);
-    const afterGate = await answerReadPulls(ctx, entry, open);
-    if (afterGate === undefined) continue;
-    entry = afterGate;
-    if (!resumesOnConflict(entry)) {
-      // A run no worker is woken for, such as one handed to a person, still has the base merged into its pull requests (A11-293): the free update, and the record of a real conflict for its card and its Respond.
-      if (mergesBase(entry)) await mergeBaseOf(ctx, entry, open);
-      continue;
-    }
-    const checks = await answerChecks(ctx, entry, open, foreign);
-    const afterChecks = finishedNow(ctx, entry);
-    if (afterChecks === undefined) continue;
-    entry = afterChecks;
-    const removals = await answerQueue(ctx, entry, open);
-    // A reviewer's verdict is read by `reviewerLines`, which asks for a round only on requested changes; its reviews are not feedback here.
-    const reviewer = isWatched(entry) ? await reviewerLines(ctx, entry, openPulls(entry).map((pr) => pr.url)) : [];
-    const afterReviewer = finishedNow(ctx, entry);
-    if (afterReviewer === undefined) continue;
-    entry = afterReviewer;
-    // A review that has requested changes for longer than the stale-block limit with no push and no round is answered by a round of the board's own (A11-352), as Respond would: no person has to press it.
-    const blocks = blocksToAskNow(ctx, entry.ticket.key, reviewer);
-    const unanswered = blocks.map(blockRoundLine);
-    // A pull request that conflicts or is behind has the base merged into it before a worker is asked (A11-286), unless a round starts in this pass for something else: its worker then finds the branch where it left it, and is told of the conflict.
-    if (!startsAnotherRound(entry, readable, [checks.feedback, removals.feedback, removals.conflict, ...reviewer, ...unanswered])) {
-      const afterMerge = await mergeBaseOf(ctx, entry, open);
-      if (afterMerge === undefined) continue;
-      entry = afterMerge;
-    }
-    if (isWatched(entry)) {
-      const lines = [feedbackSince(readable, entry.finishedAt ?? 0, ctx.baseMerges), checks.feedback, removals.feedback, removals.conflict, ...reviewer, ...unanswered]
-        .filter((line): line is string => line !== null);
-      // A re-review that stayed not convinced at an unchanged head is routed to the planner or the worker, once for each head (A11-290), when no other round is due: feedback of another kind is answered first, and the stand-off is still open when that round ends.
-      if (lines.length === 0 && routeStandoff(ctx, entry.ticket.key)) queued = true;
-      else if (lines.length === 0) recordWithoutRound(ctx, entry, checks, removals);
-      else {
-        recordQueueAnswer(ctx, entry, removals.heads);
-        if (blocks.length > 0) update(ctx, (queue) => recordBlockAsked(queue, entry.ticket.key, Object.fromEntries(blocks.map(({ url, head }) => [url, head]))));
-        // A round that answers only checks which count toward no cap (A11-343) is not one of the board's own rounds, and a run that has used them goes to the planner and not to a person.
-        update(ctx, (queue) => feedbackRound(queue, entry.ticket.key, lines.join("\n"), now(), checks.heads, conflictAware(ctx, checksRoundOptions(ctx, checks, lines), { readable, lines })));
-        queued = true;
-      }
-      continue;
-    }
-    if (await resumeUnwatched(ctx, entry, readable, checks, removals)) queued = true;
-  }
-  flagRecorded(ctx, recorded);
-  if (queued) void tick(ctx);
 }
 
 /** After every run's round was decided: a run that was handed a round has left `finished`, and a note does not change what the watch decided for the run. */
@@ -780,6 +770,12 @@ async function recordRead(ctx: PoolContext, entry: Entry, readable: readonly { u
   if (JSON.stringify(files) !== JSON.stringify(entry.pullFiles ?? {})) update(ctx, (queue) => recordPullFiles(queue, entry.ticket.key, files));
   await recordHeads(ctx, entry, readable);
   return finishedNow(ctx, entry);
+}
+
+/** Says which of the open pull requests change more files than were read. */
+function sayPartialFiles(entry: Entry, open: readonly { url: string; read: PullFeedback }[]): void {
+  const partial = open.filter(({ read }) => !read.filesComplete).map(({ url }) => url);
+  if (partial.length > 0) log(`${entry.ticket.key}: ${partial.join(", ")} changes more than the 100 files read, so the files past those read are unknown and hold nothing`);
 }
 
 /**
@@ -882,15 +878,6 @@ async function recordHeads(ctx: PoolContext, entry: Entry, readable: readonly { 
 /** How long what the board read of a repository's merge flow is believed (A11-291): the flow changes by a pull request and a setting, both slow, and the card needs the reason once a pull request has sat for a quarter of an hour. */
 const MERGE_FLOW_TTL_MS = 10 * 60_000;
 
-/** What the code host says of a repository's merge flow, or null when it could not say or threw. */
-async function readFlowOrNull(codeHost: PoolContext["codeHost"], repository: string): Promise<MergeFlow | null> {
-  try {
-    return (await codeHost.readMergeFlow?.(repository)) ?? null;
-  } catch {
-    return null;
-  }
-}
-
 /** Whether `repository` can merge a pull request by itself, as the code host last said within {@link MERGE_FLOW_TTL_MS}, read now when it did not (A11-291). Undefined for a host that cannot be asked, and null for a repository it could not read: neither is "no flow". */
 async function mergeFlowOf(ctx: PoolContext, repository: string): Promise<MergeFlow | null | undefined> {
   const { codeHost, mergeFlows, now } = ctx;
@@ -901,6 +888,15 @@ async function mergeFlowOf(ctx: PoolContext, repository: string): Promise<MergeF
   const flow = (await readFlowOrNull(codeHost, repository)) ?? known?.flow ?? null;
   mergeFlows.set(repository, { at: now(), flow });
   return flow;
+}
+
+/** What the code host says of a repository's merge flow, or null when it could not say or threw. */
+async function readFlowOrNull(codeHost: PoolContext["codeHost"], repository: string): Promise<MergeFlow | null> {
+  try {
+    return (await codeHost.readMergeFlow?.(repository)) ?? null;
+  } catch {
+    return null;
+  }
 }
 
 /**

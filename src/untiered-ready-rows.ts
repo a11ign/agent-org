@@ -60,23 +60,6 @@ const TIER_LINE = /^[ \t]*Tier:[ \t]+sonnet[ \t]+--[ \t]+\S/i;
 const labelNames = (row: ReadyRow): string[] => (row.labels ?? []).map((l) => (typeof l === "string" ? l : String(l?.name)));
 const textOf = (entry: { body?: string | null } | string): string => (typeof entry === "string" ? entry : String(entry?.body ?? ""));
 
-/** @param {string} text @returns {boolean} some line outside every fenced code block opens `Tier: sonnet -- <reason>` */
-function hasTierLine(text: string): boolean {
-  let fenced = false;
-  for (const line of text.split(/\r?\n/)) {
-    if (FENCE.test(line)) fenced = !fenced;
-    else if (!fenced && TIER_LINE.test(line)) return true;
-  }
-  return false;
-}
-
-/** @param {ReadyRow} row @returns {boolean} the row has made a tier decision: the label, or the line in its body or a comment */
-export function hasTierDecision(row: ReadyRow): boolean {
-  return labelNames(row).includes(HAIKU_TIER_LABEL)
-    || hasTierLine(String(row.body ?? ""))
-    || (row.comments ?? []).some((comment) => hasTierLine(textOf(comment)));
-}
-
 /** @param {ReadyRow} row @returns {boolean} a label the Haiku rule already excludes the row by */
 const isExcluded = (row: ReadyRow): boolean => labelNames(row).some((l) => EXCLUDED_LABELS.includes(l) || l.startsWith(HOLD_LABEL_PREFIX));
 
@@ -121,6 +104,23 @@ export function untieredReadyRows({ trackers }: { trackers: TrackerReader[]; }):
   }
   if (refused.length > 0) return { status: "unknown", reads: refused };
   return { status: "read", count: rows.length, rows, apart };
+}
+
+/** @param {ReadyRow} row @returns {boolean} the row has made a tier decision: the label, or the line in its body or a comment */
+export function hasTierDecision(row: ReadyRow): boolean {
+  return labelNames(row).includes(HAIKU_TIER_LABEL)
+    || hasTierLine(String(row.body ?? ""))
+    || (row.comments ?? []).some((comment) => hasTierLine(textOf(comment)));
+}
+
+/** @param {string} text @returns {boolean} some line outside every fenced code block opens `Tier: sonnet -- <reason>` */
+function hasTierLine(text: string): boolean {
+  let fenced = false;
+  for (const line of text.split(/\r?\n/)) {
+    if (FENCE.test(line)) fenced = !fenced;
+    else if (!fenced && TIER_LINE.test(line)) return true;
+  }
+  return false;
 }
 
 /** The previous gate tick's reading: its count, or `null` when that tick's read was `unknown` (or this is the first tick). */

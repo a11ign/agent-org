@@ -59,6 +59,19 @@ export type KeyedClosedClaimedRow = import("../../claim-stall.ts").ClosedClaimed
  */
 const CLOSED_CLAIM_LABEL_LIMIT = 500;
 
+/** A closed row as `readClosedClaimLabelRows` returns it; `repo` is set for a tracker other than the home one. */
+type ClosedLabelRow = { number: number; labels: ({ name?: string; } | string)[]; closedAt?: string; repo?: string; };
+
+/**
+ * #3883: THAT READ, ASKED ONLY WHEN HERDR'S LISTING IS COMPLETE, and handed the listing it is decided from. `null` is NOT ASKED -- the listing is `null` (herdr could not be read),
+ * or lacks a standing pane (`listingIsComplete`: a partial listing reads EVERY holder as absent, the live ones included, and the strip would take a working seat's labels). A listing the
+ * gate already read for #3535 is REUSED, never read twice, which is why `agents` is a parameter.
+ */
+export function closedClaimLabelsWhenListed(agents: ListedAgent[] | null, run: (args: string[], repo?: string) => string = defaultRun, trackers?: readonly (string | undefined)[]): { rows: ClosedLabelRow[] | null; unread: string[]; agents: ListedAgent[]; } | null {
+  if (agents === null || !listingIsComplete(agents)) return null;
+  return { ...readClosedClaimLabelRows(run, trackers), agents };
+}
+
 /**
  * #3883: THE CLOSED ROWS STILL CARRYING THE CLAIM LABEL, labels only, ONE CALL PER DECLARED TRACKER. `null` FOR A REFUSAL, NEVER `[]` (#1286): an unread list is not "no debris".
  *
@@ -88,22 +101,9 @@ export function readClosedClaimLabelRows(run: (args: string[], repo?: string) =>
   return { rows: unread.length === trackers.length ? null : rows, unread };
 }
 
-/** A closed row as `readClosedClaimLabelRows` returns it; `repo` is set for a tracker other than the home one. */
-type ClosedLabelRow = { number: number; labels: ({ name?: string; } | string)[]; closedAt?: string; repo?: string; };
-
 /** agent-org#745: THE TRACKER REPOSITORIES THE HOME PROJECT DECLARES, the home one as `undefined` (its reads carry no repository, as ever) and first. */
 export function declaredTrackerRepos(): (string | undefined)[] {
   return scopesOf([homeProjectDeclaration()]).flatMap((scope) => (scope.tracker === null ? [] : [aimOf(scope, scope.tracker)]));
-}
-
-/**
- * #3883: THAT READ, ASKED ONLY WHEN HERDR'S LISTING IS COMPLETE, and handed the listing it is decided from. `null` is NOT ASKED -- the listing is `null` (herdr could not be read),
- * or lacks a standing pane (`listingIsComplete`: a partial listing reads EVERY holder as absent, the live ones included, and the strip would take a working seat's labels). A listing the
- * gate already read for #3535 is REUSED, never read twice, which is why `agents` is a parameter.
- */
-export function closedClaimLabelsWhenListed(agents: ListedAgent[] | null, run: (args: string[], repo?: string) => string = defaultRun, trackers?: readonly (string | undefined)[]): { rows: ClosedLabelRow[] | null; unread: string[]; agents: ListedAgent[]; } | null {
-  if (agents === null || !listingIsComplete(agents)) return null;
-  return { ...readClosedClaimLabelRows(run, trackers), agents };
 }
 
 /** #3900: how long a closed row may keep a STANDING seat's claim labels. A seat is always listed, so for it "listed" never says "still working on the closed row". */
@@ -114,20 +114,6 @@ const WORKER_GRACE_MS = 10 * 60 * 1000;
 
 /** The statuses herdr gives a pane that is between turns. Any other (`working`, `blocked`, one not read) is a pane that may be on the row. */
 const BETWEEN_TURNS = ["idle", "done"];
-
-/**
- * #3900: DOES THIS LISTED HOLDER STILL HOLD A ROW CLOSED AT `closedAt`? A STANDING seat is listed for ever and releases nothing by closing a row, so it holds one only inside
- * the grace; past it the row is debris. A `worker-<n>` pane (agent-org#745) holds it while herdr reports it anywhere but between turns, since it may be mid-turn on the row it just
- * closed (#3883), and once it is idle or done only for `WORKER_GRACE_MS` after the close: an idle pane is still listed, and the spare teardown ends it only when no open row carries its
- * `session:` label, so a label kept for ever kept the pane and its slot for ever. A missing or unparseable `closedAt` holds (fail toward not stripping a label), and so does a
- * clock reading that puts the close in the future.
- */
-function holdsClosedRow(holder: string, closedAt: unknown, nowMs: number, status?: string) {
-  const closedMs = typeof closedAt === "string" ? Date.parse(closedAt) : NaN;
-  if (familyMember(holder) === null) return !(nowMs - closedMs > STANDING_SEAT_GRACE_MS); // agent-org#757: a KEYED instance is a worker pane, not a standing seat
-  if (status === undefined || !BETWEEN_TURNS.includes(status)) return true;
-  return !(nowMs - closedMs > WORKER_GRACE_MS);
-}
 
 /**
  * #3883: WHICH CLOSED ROWS' CLAIM LABELS ARE DEBRIS, PURE. A row is KEPT when a `session:<name>` label on it names a holder herdr LISTS and that holder still holds it
@@ -147,4 +133,18 @@ export function closedClaimDebris(rows: ClosedLabelRow[], agents: { label: strin
     else strip.push({ number: row.number, labels, ...at });
   }
   return { strip, kept };
+}
+
+/**
+ * #3900: DOES THIS LISTED HOLDER STILL HOLD A ROW CLOSED AT `closedAt`? A STANDING seat is listed for ever and releases nothing by closing a row, so it holds one only inside
+ * the grace; past it the row is debris. A `worker-<n>` pane (agent-org#745) holds it while herdr reports it anywhere but between turns, since it may be mid-turn on the row it just
+ * closed (#3883), and once it is idle or done only for `WORKER_GRACE_MS` after the close: an idle pane is still listed, and the spare teardown ends it only when no open row carries its
+ * `session:` label, so a label kept for ever kept the pane and its slot for ever. A missing or unparseable `closedAt` holds (fail toward not stripping a label), and so does a
+ * clock reading that puts the close in the future.
+ */
+function holdsClosedRow(holder: string, closedAt: unknown, nowMs: number, status?: string) {
+  const closedMs = typeof closedAt === "string" ? Date.parse(closedAt) : NaN;
+  if (familyMember(holder) === null) return !(nowMs - closedMs > STANDING_SEAT_GRACE_MS); // agent-org#757: a KEYED instance is a worker pane, not a standing seat
+  if (status === undefined || !BETWEEN_TURNS.includes(status)) return true;
+  return !(nowMs - closedMs > WORKER_GRACE_MS);
 }

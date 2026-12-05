@@ -14,7 +14,7 @@ import {
 } from "./readouts-reads.ts";
 import { recording } from "./recording-run.test.support.ts";
 
-// --- the blast-radius gate ------------------------------------------------------------------------------------------------------------
+// --- the blast-radius gate
 
 test("the tree of a repository is its default branch's recursive tree, the blobs' paths one per line; a truncated tree is the jq's own error, thrown", () => {
   const { run, asked } = recording("src/a.ts\nsrc/b.ts\n");
@@ -24,7 +24,7 @@ test("the tree of a repository is its default branch's recursive tree, the blobs
   assert.throws(() => treeFilesOf({ repo: "r/r", run: () => { throw new Error("jq: error: tree truncated"); } }), /tree truncated/);
 });
 
-// --- the CI-health liveness -----------------------------------------------------------------------------------------------------------
+// --- the CI-health liveness
 
 test("the workflow is read from `actions/workflows/<file>`, its file raw from `contents/<path>`, its schedule runs with `event=schedule` and the page size asked", () => {
   const seen: string[][] = [];
@@ -62,7 +62,7 @@ test("the report issue's comments are every page, slurped, from the slot on when
   assert.throws(() => reportCommentBodiesOf({ repo: "a/b", issue: 1, perPage: 100, since: null, run: () => "{}" }), TypeError, "an answer that is not a list of pages is not read as no comments");
 });
 
-// --- release-behind-main --------------------------------------------------------------------------------------------------------------
+// --- release-behind-main
 
 test("the releases are the newest `window` that are not drafts, asked with `--method GET` and `-f per_page`, projected by the jq; the listing must be a list", () => {
   const { run, asked } = recording([{ tag: "v1", at: "2026-10-01T00:00:00Z" }]);
@@ -95,7 +95,7 @@ test("the files and the pull requests of one commit are two projections of `comm
   assert.throws(() => commitPullsOf({ repo: "a/b", sha: "abc", run: () => "{}" }), /^Error: a\/b pulls of abc did not answer a list$/);
 });
 
-// --- the review depth -----------------------------------------------------------------------------------------------------------------
+// --- the review depth
 
 test("a pull request's depth facts are its counts as numbers and its title and body as text, from one `pulls/<n>` read; an absent count is NaN and an absent text is empty", () => {
   const { run, asked } = recording({ changed_files: 2, additions: 9, deletions: 3, title: "t", body: "Closes #42" });
@@ -119,7 +119,7 @@ test("the first page of a pull request's files is `pulls/<n>/files?per_page=<n>`
   assert.equal(restRowBodyOf({ repo: "a/b", number: 1, run: () => "{}" }), "");
 });
 
-// --- the commit-liveness watchdog and the lane authorship check -----------------------------------------------------------------------
+// --- the commit-liveness watchdog and the lane authorship check
 
 test("the pull requests of a commit are `commits/<sha>/pulls`, answered as number and head sha; an answer that is not a list is thrown", () => {
   const { run, asked } = recording([{ number: 205, head: { sha: "new00000" } }, { number: 90, head: { sha: "old00000" } }]);
@@ -136,7 +136,7 @@ test("every file of a pull request is read through `--paginate` with the jq prin
   assert.throws(() => pullFilenamesOf({ repo: "a/b", number: 9, run: () => { throw new Error("HTTP 502"); } }), /HTTP 502/);
 });
 
-// --- the branch inventory -------------------------------------------------------------------------------------------------------------
+// --- the branch inventory
 
 test("the open pull requests' branches are one `--paginate` REST read of the head refs, a line each", () => {
   const { run, asked } = recording("agent/a-1\n  \nagent/b-2\n");
@@ -162,7 +162,7 @@ test("a row's timeline is every page of `issues/<n>/timeline`, parsed as it came
   assert.throws(() => rowTimelineEventsOf({ repo: "a/b", number: 119, run: () => "<html>" }), SyntaxError);
 });
 
-// --- the section as the code host's rows --------------------------------------------------------------------------------------------------
+// --- the section as the code host's rows
 
 test("the code host's rows carry every operation of the section, and the probe is refused when the host was built with no runner of its own", () => {
   const rows = createRows(() => ({ ...rowsReadHelpers } as never));

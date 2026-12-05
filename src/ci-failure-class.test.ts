@@ -30,15 +30,6 @@ const failure = (over: Partial<CiFailure> = {}): CiFailure => ({
 });
 
 type Reply = { status?: number; body?: unknown; throws?: boolean };
-function fakeFetch(r: Reply) {
-  const calls: { body: any }[] = [];
-  const fn = (async (_url: string, init: any) => {
-    calls.push({ body: JSON.parse(init.body) });
-    if (r.throws) throw new Error("connection refused");
-    return { ok: (r.status ?? 200) < 400, status: r.status ?? 200, json: async () => r.body };
-  }) as unknown as typeof fetch;
-  return { fn, calls };
-}
 const answer = (choice: string, confidence = 0.95) => ({ answers: { class: { type: "choice", choice, probabilities: {}, confidence } } });
 
 function rig(opts: { triage?: unknown; on?: boolean; reply?: Reply; readKey?: (path: string) => string } = {}) {
@@ -49,6 +40,15 @@ function rig(opts: { triage?: unknown; on?: boolean; reply?: Reply; readKey?: (p
     readKey: opts.readKey ?? (() => "FAKE-KEY"), switches: { "ci-failure-class": opts.on ?? true },
   };
   return { deps, net, lines };
+}
+function fakeFetch(r: Reply) {
+  const calls: { body: any }[] = [];
+  const fn = (async (_url: string, init: any) => {
+    calls.push({ body: JSON.parse(init.body) });
+    if (r.throws) throw new Error("connection refused");
+    return { ok: (r.status ?? 200) < 400, status: r.status ?? 200, json: async () => r.body };
+  }) as unknown as typeof fetch;
+  return { fn, calls };
 }
 
 test("the rule with no provider: red on main is another repository, a rate limit is infrastructure, everything else is the PR's own", () => {
@@ -171,7 +171,7 @@ test("the classes are the four the first row named and the one #1524 added", () 
   assert.deepEqual([...CI_FAILURE_CLASSES], names);
 });
 
-// ---- the job log (#767) -------------------------------------------------------------------------------------
+// ---- the job log (#767)
 
 const SHA = "abcdef12".padEnd(40, "0");
 const NOW = Date.parse("2026-10-10T12:00:00Z");
@@ -181,17 +181,17 @@ const PR = { repo: "o/r", number: 77, head8: "abcdef12" };
 /** The runner the live tool hands the code host's operations. The fake acts on its world and never calls it, so it throws if it ever is. */
 const NO_GH: Run = () => { throw new Error("the fake code host runs nothing"); };
 
+/** The fake code host in place with the red check of pull request #77 of o/r at `SHA`: a workflow run of `attempt` attempts, and a job whose log is `log`. What `readCiFailure` reads of GitHub is this. */
+function redLog(log: string, attempt = 1): Run {
+  codeHost().tail.classes.failingChecksOf.set("o/r#77", { headSha: SHA, read: { branch: "agent/x-77", workflow: "CI", runAttempt: attempt, log } });
+  return NO_GH;
+}
+
 /** The fake code host in place, and its world. */
 function codeHost(): FakeRowsWorld {
   const host = createFakeCodeHost();
   substituteCodeHost(host);
   return host.rowsWorld;
-}
-
-/** The fake code host in place with the red check of pull request #77 of o/r at `SHA`: a workflow run of `attempt` attempts, and a job whose log is `log`. What `readCiFailure` reads of GitHub is this. */
-function redLog(log: string, attempt = 1): Run {
-  codeHost().tail.classes.failingChecksOf.set("o/r#77", { headSha: SHA, read: { branch: "agent/x-77", workflow: "CI", runAttempt: attempt, log } });
-  return NO_GH;
 }
 
 // The command a log is read with (`--allow-escape-sequences`, which `gh api` needs to print a coloured log at all) and how the red check is picked out of the checks are the plugin's
@@ -254,7 +254,6 @@ test("a head that moved, or a red check that is not a workflow job, is no failur
   assert.throws(() => readCiFailure(PR, NO_GH, NOW), /HTTP 502/);
 });
 
-// ---------------------------------------------------------------------------------------------------
 // a11ign#5008: a failure SHARED by open pull requests is one incident, and its merged fix refreshes them.
 
 const INSTALL_ERROR = "2026-10-11T09:42:11.123Z ##[error]npm ERR! 404 Not Found - GET https://registry/agent-org-0.155.4.tgz";
@@ -269,12 +268,6 @@ const failedStepOf = (job: Job): string | null => job.steps.find((step) => step.
 const seedJobs = (world: FakeRowsWorld, jobs: Record<number, Job>): void => {
   for (const [id, job] of Object.entries(jobs)) world.tail.classes.jobs.set(id, { failedStep: failedStepOf(job), log: job.log });
 };
-/** The fake code host in place with `jobs` by job id: what the code host reads of the red checks' jobs. */
-function ciWorld(jobs: Record<number, Job> = {}): FakeRowsWorld {
-  const world = codeHost();
-  seedJobs(world, jobs);
-  return world;
-}
 const incidentsOf = (world: FakeRowsWorld) => [...world.rows.values()].filter((row) => row.labels.includes(SHARED_FAILURE_LABEL));
 /** An open pull request of the project that is `behind` commits behind its base. */
 function openBehind(world: FakeRowsWorld, refs: string[], { behind = 3, refuse = {} }: { behind?: number; refuse?: Record<string, string> } = {}): void {
@@ -340,6 +333,12 @@ function fourRedHolds() {
   const prs = numbers.map((n, i) => redPr(n, 11 + i));
   const orders = numbers.map(redOrder);
   return { world, prs, orders };
+}
+/** The fake code host in place with `jobs` by job id: what the code host reads of the red checks' jobs. */
+function ciWorld(jobs: Record<number, Job> = {}): FakeRowsWorld {
+  const world = codeHost();
+  seedJobs(world, jobs);
+  return world;
 }
 
 test("#1557 POSITIVE: an open, UNCLAIMED incident row 16 minutes old (the shape of #5228) holds its four red PRs, wakes none, and is named in the log", () => {
@@ -419,7 +418,6 @@ test("the detector: a PR red before the fix merged, unnoted, is refreshed only 1
   assert.deepEqual(late.refreshed, ["a11ign/a11ign#4969", notedAs(redPr(4977, 12))]);
 });
 
-// ---------------------------------------------------------------------------------------------------
 // #5098: WHICH LINE IS THE FAILURE, and what is never a cause. The packaging test reaches these from the gate with the real control logs; these pin each rule ALONE, because
 // the diff rule would also keep the same pair from being grouped and so hides a broken one beside it.
 
@@ -464,7 +462,6 @@ test("a check whose address names no workflow job, or whose job has no failed st
   assert.equal(readSignature(checkOf("checks"), NO_GH), null, "a refused read is unclassified, never 'shared'");
 });
 
-// ---------------------------------------------------------------------------------------------------
 // agent-org#1524: a run that checked out a SUPERSEDED merge commit is not this pull request's defect. The commit has no parents, so the acceptance gate cannot read the diff; a rerun
 // checks out that same commit again, so the route is to push or update the branch so GitHub builds a new one.
 

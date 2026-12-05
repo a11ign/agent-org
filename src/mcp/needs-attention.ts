@@ -39,67 +39,56 @@ const ENDED_TICKET: ReadonlySet<string> = new Set(["completed", "canceled", "dup
 const askItems = (asks: readonly SessionAsk[]): AttentionItem[] =>
   asks.map((ask) => ({ kind: "session-ask", key: ask.key, reason: `waits on your session: ${ask.ask}`, since: ask.sentAt, act: `answer_session_ask(key: "${ask.key}", result: "<what you saw>") once you have run it` }));
 
-/** What acts on a run that reads Needs you: a dialog is answered in its terminal, which `pane` shows while the run holds a workspace (A11-479); a merge note is a person's; anything else is answered on the ticket and the run sent back to work. PURE. */
-function needsYouAct(entry: ViewEntry): string {
-  const key = entry.ticket.key;
-  if (entry.phase !== "finished") return `${entry.workspace === undefined ? "" : `pane(key: "${key}") shows it; `}no board action: answer the dialog in the run's terminal`;
-  if (entry.mergeNote !== undefined) return "no board action: a person merges it, or decides why it is not merging";
-  return `record the person's decision in the ticket's Decisions, then retry(key: "${key}") or respond(key: "${key}")`;
-}
-
 /** Where a run that is not finished shows its dialog: `; pane <pane> in workspace <workspace>` when the board names both (A11-479), else nothing. PURE. */
 const paneWords = (entry: ViewEntry): string =>
   (entry.phase === "finished" || entry.pane === undefined || entry.workspace === undefined ? "" : `; pane ${entry.pane} in workspace ${entry.workspace}`);
 
-/** Each run whose card reads Needs you, with the card's line, the question one click away, and the pane a running one shows its dialog in. PURE. */
-function needsYouItems(entries: readonly ViewEntry[], now: number): AttentionItem[] {
-  return entries.filter((entry) => runStatus(entry, entries) === "needs-you").map((entry) => {
-    const { line, question } = reasonOf(entry, now);
-    const said = line ?? entry.outcome?.reason ?? entry.prompt ?? "the run asks a person";
-    const reason = `${question === null ? said : `${said}; question: ${question}`}${paneWords(entry)}`;
-    return { kind: "needs-you", key: entry.ticket.key, reason, since: entry.finishedAt ?? null, act: needsYouAct(entry) };
-  });
-}
+type RunFigures = NonNullable<NonNullable<HealthRead["figures"]>["runs"]>;
 
-/** Each run that crashed and whose ticket is not done, with no run of its ticket at work, and the queued tickets it holds, in `crashedHoldsNote`'s words. PURE. */
-function crashedItems(entries: readonly ViewEntry[], now: number): AttentionItem[] {
-  const crashed = entries.filter((entry) => entry.outcome?.kind === "crashed" && !ENDED_TICKET.has(entry.trackerState ?? "") && crashedRunOf(entry.ticket.key, entries) === entry);
-  return crashed.map((entry) => {
-    const key = entry.ticket.key;
-    const waiting = entries.filter((other) => other.phase === "queued" && waitsOn(other, entries).some((blocker) => blocker.key === key)).map((other) => other.ticket.key);
-    const held = crashedHoldsNote(entry, waiting, now);
-    const reason = held ?? `${key} crashed${entry.outcome?.reason ? `: ${entry.outcome.reason}` : ""}`;
-    return { kind: "crashed", key, reason, since: entry.finishedAt ?? null, act: `retry(key: "${key}")` };
-  });
-}
-
-/** Whether an open pull request of a finished run is approved and stuck: out of the merge queue past the limit, or held behind a cancelled run the board stopped rerunning (A11-403). PURE. */
-function isStuckPull(entry: ViewEntry, url: string, now: number): boolean {
-  const head = entry.pullHeads?.[url];
-  if (head === undefined || !(head.review === "approved" || head.approved)) return false;
-  const unmergedLong = head.unmergedSince !== undefined && now - head.unmergedSince > STUCK_MINUTES * MINUTE_MS;
-  return unmergedLong || entry.cancelledRerunStopped?.[url] !== undefined;
-}
-
-/** The words for the pull requests found the old way, the card's when it has them, joined to the out-of-queue words for each found only the new way (A11-481), so one pull request is named once. PURE. */
-function notMergingWords(entry: ViewEntry, stuck: readonly Readonly<{ url: string }>[], outOfQueue: readonly OutOfQueuePull[]): string {
-  const found = stuck.length === 0 ? [] : [cancelledStopNote(entry) ?? notMergingLine(entry) ?? stuck.map(({ url }) => `${pullLabel(url)} is approved and not merging`).join("; ")];
-  return [...found, ...outOfQueue.map(outOfQueueWords)].join("; ");
-}
+/** Whether no run has started for {@link STUCK_MINUTES}, or none ever has. PURE. */
+const startedNothingLately = (runs: RunFigures): boolean => runs.sinceLastStartMs === null || runs.sinceLastStartMs > STUCK_MINUTES * MINUTE_MS;
 
 /**
- * Each finished run with an approved pull request out of the merge queue for more than {@link STUCK_MINUTES}: green and unqueued, held behind a cancelled run, armed and BLOCKED with checks that have not passed, or not armed (A11-481); in the
- * card's words where it has them. PURE.
+ * How long the board's hold has stood, in ms: the figure the board serves, or, from an instance older than A11-473 that does not serve it, the time since the last start, which a hold cannot outlast (null: no run
+ * has started since the board began). PURE.
  */
-function notMergingItems(entries: readonly ViewEntry[], now: number): AttentionItem[] {
+const holdAgeMs = (runs: RunFigures): number | null => (typeof runs.holdingForMs === "number" ? runs.holdingForMs : runs.sinceLastStartMs);
+
+/** Whether the board holds every queued run on purpose, and has for longer than the watchdog's no-start window. PURE. */
+const heldPastWindow = (runs: RunFigures): boolean => {
+  if (!runs.holding) return false;
+  const held = holdAgeMs(runs);
+  return held === null || held > NO_START_MS;
+};
+
+/** Whether the board has a run it would start and a slot for it, and has started nothing lately. PURE. */
+const couldStartButDidNot = (runs: RunFigures): boolean => runs.startable > 0 && runs.freeSlots > 0 && startedNothingLately(runs);
+
+/** Whether a paused board holds queued runs and has started nothing lately (or its figures are unread). PURE. */
+const isPausedWithWork = (queue: QueueRead, queued: number, runs: RunFigures | undefined): boolean =>
+  queue.paused === true && queued > 0 && (runs === undefined || startedNothingLately(runs));
+
+/** Each finished run with an open pull request that conflicts with its base, in the card's words. PURE. */
+const conflictItems = (entries: readonly ViewEntry[]): AttentionItem[] =>
+  entries.filter((entry) => conflictingPulls(entry).length > 0).map((entry) => ({ kind: "pull-conflict", key: entry.ticket.key,
+    reason: conflictNote(entry) ?? conflictingPulls(entry).map(({ url }) => `${pullLabel(url)} conflicts`).join("; "), since: entry.finishedAt ?? null, act: `respond(key: "${entry.ticket.key}")` }));
+
+/** Everything to act on, most urgent kind first, and within a kind the oldest first. PURE. */
+export function attentionItems({ asks, queue, health }: AttentionReads, now: number): AttentionItem[] {
+  const { entries } = queue;
+  const items = [...askItems(asks), ...needsYouItems(entries, now), ...crashedItems(entries, now), ...notMergingItems(entries, now), ...notStartingItems(queue, health), ...conflictItems(entries), ...redItems(entries)];
+  const rank = (item: AttentionItem): number => ATTENTION_KINDS.indexOf(item.kind);
+  return items.sort((a, b) => rank(a) - rank(b) || (a.since ?? now) - (b.since ?? now));
+}
+
+/** Each finished run with an open pull request whose required checks failed at its head. PURE. */
+function redItems(entries: readonly ViewEntry[]): AttentionItem[] {
   return entries.filter((entry) => entry.phase === "finished").flatMap((entry) => {
-    const stuck = openPulls(entry).filter(({ url }) => isStuckPull(entry, url, now));
-    const outOfQueue = outOfQueuePulls(entry, now, STUCK_MINUTES).filter(({ url }) => !stuck.some((pull) => pull.url === url));
-    if (stuck.length === 0 && outOfQueue.length === 0) return [];
-    const key = entry.ticket.key;
-    const note = entry.mergeNote ?? mergeNote(entry, now);
-    const since = Math.min(...stuck.map(({ url }) => entry.pullHeads?.[url]?.unmergedSince ?? entry.finishedAt ?? now), ...outOfQueue.map((pull) => pull.since));
-    return [{ kind: "not-merging", key, reason: notMergingWords(entry, stuck, outOfQueue), since, act: note === null ? `respond(key: "${key}") to start a round on it` : `no board action: ${note}` }];
+    const red = openPulls(entry).flatMap(({ url }) => {
+      const checks = entry.pullHeads?.[url]?.red ?? [];
+      return checks.length === 0 ? [] : [`${pullLabel(url)} is red: ${checks.join(", ")}`];
+    });
+    return red.length === 0 ? [] : [{ kind: "pull-red", key: entry.ticket.key, reason: red.join("; "), since: entry.finishedAt ?? null, act: `respond(key: "${entry.ticket.key}")` } as const];
   });
 }
 
@@ -123,6 +112,13 @@ function notStartingItems(queue: QueueRead, health: HealthRead | null): Attentio
     since: null, act: `no board action: the watchdog restarts a board that starts nothing${why === null ? "" : `; it holds because ${why}`}` }];
 }
 
+/** When the board's hold began, in ms, when the board says how long it has stood; else null. PURE. */
+function holdBegan(health: HealthRead | null): number | null {
+  const figures = health?.figures;
+  const held = figures?.runs.holdingForMs;
+  return figures === undefined || figures === null || typeof held !== "number" ? null : figures.at - held;
+}
+
 /** The board's one item for a hold of every queued run that has lasted past the watchdog's window, with the hold's reason and how long. PURE. */
 function holdItems(runs: RunFigures, health: HealthRead | null): AttentionItem[] {
   const held = holdAgeMs(runs);
@@ -131,58 +127,62 @@ function holdItems(runs: RunFigures, health: HealthRead | null): AttentionItem[]
     act: "no board action: the board starts them once this hold ends" }];
 }
 
-type RunFigures = NonNullable<NonNullable<HealthRead["figures"]>["runs"]>;
-
-/** Whether no run has started for {@link STUCK_MINUTES}, or none ever has. PURE. */
-const startedNothingLately = (runs: RunFigures): boolean => runs.sinceLastStartMs === null || runs.sinceLastStartMs > STUCK_MINUTES * MINUTE_MS;
-
 /**
- * How long the board's hold has stood, in ms: the figure the board serves, or, from an instance older than A11-473 that does not serve it, the time since the last start, which a hold cannot outlast (null: no run
- * has started since the board began). PURE.
+ * Each finished run with an approved pull request out of the merge queue for more than {@link STUCK_MINUTES}: green and unqueued, held behind a cancelled run, armed and BLOCKED with checks that have not passed, or not armed (A11-481); in the
+ * card's words where it has them. PURE.
  */
-const holdAgeMs = (runs: RunFigures): number | null => (typeof runs.holdingForMs === "number" ? runs.holdingForMs : runs.sinceLastStartMs);
-
-/** Whether the board holds every queued run on purpose, and has for longer than the watchdog's no-start window. PURE. */
-const heldPastWindow = (runs: RunFigures): boolean => {
-  if (!runs.holding) return false;
-  const held = holdAgeMs(runs);
-  return held === null || held > NO_START_MS;
-};
-
-/** When the board's hold began, in ms, when the board says how long it has stood; else null. PURE. */
-function holdBegan(health: HealthRead | null): number | null {
-  const figures = health?.figures;
-  const held = figures?.runs.holdingForMs;
-  return figures === undefined || figures === null || typeof held !== "number" ? null : figures.at - held;
-}
-
-/** Whether the board has a run it would start and a slot for it, and has started nothing lately. PURE. */
-const couldStartButDidNot = (runs: RunFigures): boolean => runs.startable > 0 && runs.freeSlots > 0 && startedNothingLately(runs);
-
-/** Whether a paused board holds queued runs and has started nothing lately (or its figures are unread). PURE. */
-const isPausedWithWork = (queue: QueueRead, queued: number, runs: RunFigures | undefined): boolean =>
-  queue.paused === true && queued > 0 && (runs === undefined || startedNothingLately(runs));
-
-/** Each finished run with an open pull request that conflicts with its base, in the card's words. PURE. */
-const conflictItems = (entries: readonly ViewEntry[]): AttentionItem[] =>
-  entries.filter((entry) => conflictingPulls(entry).length > 0).map((entry) => ({ kind: "pull-conflict", key: entry.ticket.key,
-    reason: conflictNote(entry) ?? conflictingPulls(entry).map(({ url }) => `${pullLabel(url)} conflicts`).join("; "), since: entry.finishedAt ?? null, act: `respond(key: "${entry.ticket.key}")` }));
-
-/** Each finished run with an open pull request whose required checks failed at its head. PURE. */
-function redItems(entries: readonly ViewEntry[]): AttentionItem[] {
+function notMergingItems(entries: readonly ViewEntry[], now: number): AttentionItem[] {
   return entries.filter((entry) => entry.phase === "finished").flatMap((entry) => {
-    const red = openPulls(entry).flatMap(({ url }) => {
-      const checks = entry.pullHeads?.[url]?.red ?? [];
-      return checks.length === 0 ? [] : [`${pullLabel(url)} is red: ${checks.join(", ")}`];
-    });
-    return red.length === 0 ? [] : [{ kind: "pull-red", key: entry.ticket.key, reason: red.join("; "), since: entry.finishedAt ?? null, act: `respond(key: "${entry.ticket.key}")` } as const];
+    const stuck = openPulls(entry).filter(({ url }) => isStuckPull(entry, url, now));
+    const outOfQueue = outOfQueuePulls(entry, now, STUCK_MINUTES).filter(({ url }) => !stuck.some((pull) => pull.url === url));
+    if (stuck.length === 0 && outOfQueue.length === 0) return [];
+    const key = entry.ticket.key;
+    const note = entry.mergeNote ?? mergeNote(entry, now);
+    const since = Math.min(...stuck.map(({ url }) => entry.pullHeads?.[url]?.unmergedSince ?? entry.finishedAt ?? now), ...outOfQueue.map((pull) => pull.since));
+    return [{ kind: "not-merging", key, reason: notMergingWords(entry, stuck, outOfQueue), since, act: note === null ? `respond(key: "${key}") to start a round on it` : `no board action: ${note}` }];
   });
 }
 
-/** Everything to act on, most urgent kind first, and within a kind the oldest first. PURE. */
-export function attentionItems({ asks, queue, health }: AttentionReads, now: number): AttentionItem[] {
-  const { entries } = queue;
-  const items = [...askItems(asks), ...needsYouItems(entries, now), ...crashedItems(entries, now), ...notMergingItems(entries, now), ...notStartingItems(queue, health), ...conflictItems(entries), ...redItems(entries)];
-  const rank = (item: AttentionItem): number => ATTENTION_KINDS.indexOf(item.kind);
-  return items.sort((a, b) => rank(a) - rank(b) || (a.since ?? now) - (b.since ?? now));
+/** Whether an open pull request of a finished run is approved and stuck: out of the merge queue past the limit, or held behind a cancelled run the board stopped rerunning (A11-403). PURE. */
+function isStuckPull(entry: ViewEntry, url: string, now: number): boolean {
+  const head = entry.pullHeads?.[url];
+  if (head === undefined || !(head.review === "approved" || head.approved)) return false;
+  const unmergedLong = head.unmergedSince !== undefined && now - head.unmergedSince > STUCK_MINUTES * MINUTE_MS;
+  return unmergedLong || entry.cancelledRerunStopped?.[url] !== undefined;
+}
+
+/** The words for the pull requests found the old way, the card's when it has them, joined to the out-of-queue words for each found only the new way (A11-481), so one pull request is named once. PURE. */
+function notMergingWords(entry: ViewEntry, stuck: readonly Readonly<{ url: string }>[], outOfQueue: readonly OutOfQueuePull[]): string {
+  const found = stuck.length === 0 ? [] : [cancelledStopNote(entry) ?? notMergingLine(entry) ?? stuck.map(({ url }) => `${pullLabel(url)} is approved and not merging`).join("; ")];
+  return [...found, ...outOfQueue.map(outOfQueueWords)].join("; ");
+}
+
+/** Each run that crashed and whose ticket is not done, with no run of its ticket at work, and the queued tickets it holds, in `crashedHoldsNote`'s words. PURE. */
+function crashedItems(entries: readonly ViewEntry[], now: number): AttentionItem[] {
+  const crashed = entries.filter((entry) => entry.outcome?.kind === "crashed" && !ENDED_TICKET.has(entry.trackerState ?? "") && crashedRunOf(entry.ticket.key, entries) === entry);
+  return crashed.map((entry) => {
+    const key = entry.ticket.key;
+    const waiting = entries.filter((other) => other.phase === "queued" && waitsOn(other, entries).some((blocker) => blocker.key === key)).map((other) => other.ticket.key);
+    const held = crashedHoldsNote(entry, waiting, now);
+    const reason = held ?? `${key} crashed${entry.outcome?.reason ? `: ${entry.outcome.reason}` : ""}`;
+    return { kind: "crashed", key, reason, since: entry.finishedAt ?? null, act: `retry(key: "${key}")` };
+  });
+}
+
+/** Each run whose card reads Needs you, with the card's line, the question one click away, and the pane a running one shows its dialog in. PURE. */
+function needsYouItems(entries: readonly ViewEntry[], now: number): AttentionItem[] {
+  return entries.filter((entry) => runStatus(entry, entries) === "needs-you").map((entry) => {
+    const { line, question } = reasonOf(entry, now);
+    const said = line ?? entry.outcome?.reason ?? entry.prompt ?? "the run asks a person";
+    const reason = `${question === null ? said : `${said}; question: ${question}`}${paneWords(entry)}`;
+    return { kind: "needs-you", key: entry.ticket.key, reason, since: entry.finishedAt ?? null, act: needsYouAct(entry) };
+  });
+}
+
+/** What acts on a run that reads Needs you: a dialog is answered in its terminal, which `pane` shows while the run holds a workspace (A11-479); a merge note is a person's; anything else is answered on the ticket and the run sent back to work. PURE. */
+function needsYouAct(entry: ViewEntry): string {
+  const key = entry.ticket.key;
+  if (entry.phase !== "finished") return `${entry.workspace === undefined ? "" : `pane(key: "${key}") shows it; `}no board action: answer the dialog in the run's terminal`;
+  if (entry.mergeNote !== undefined) return "no board action: a person merges it, or decides why it is not merging";
+  return `record the person's decision in the ticket's Decisions, then retry(key: "${key}") or respond(key: "${key}")`;
 }

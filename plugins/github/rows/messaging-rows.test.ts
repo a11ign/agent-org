@@ -228,7 +228,7 @@ test("the reply command's allowlist admits every argument list the readers of th
   ]);
 });
 
-// ---- the connection reads of the watch (`readRowsSinceAsync`), moved from `src/messaging/sources/requests.test.ts` (A11-160, step 8) ----------------------------------------------------------------------------------------------
+// ---- the connection reads of the watch (`readRowsSinceAsync`), moved from `src/messaging/sources/requests.test.ts` (A11-160, step 8)
 
 const SINCE = Date.parse("2026-10-01T07:00:00Z");
 /** A `run` that answers every page of a rows-since read with `sinceAnswer` over `rows` (the connection's own paging), and keeps each argv. */

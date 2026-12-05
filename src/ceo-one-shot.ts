@@ -73,6 +73,112 @@ type CreateOptions = {
 type ClaimerOptions = { rowOf: (order: { causeKey: string; }) => OneShotRow | null; live: readonly { label: string; }[]; };
 
 /**
+ * THE ONE FACTORY BOTH ONE-SHOT LANES BUILD FROM (#914 Change 2): the ceo's here and the orchestrator's in `orchestrator-one-shot.ts`. Each lane is its {@link OneShotLane}; the
+ * flag reader, the order filter, the spawn-path guard and the claimer are the same code with that lane's names, so a change to one lane cannot drift from the other.
+ *
+ * @param lane the lane's names, flag, owner, causes and brief
+ */
+export function oneShotFactory(lane: OneShotLane) {
+  const { tag, owner, briefRole } = lane;
+  const field = lane.flag.replace(/^workers\./, "");
+  const causes: readonly string[] = Object.freeze([...lane.causes]);
+  /** The lines already written, so a host file that stays unreadable is said once per process and not once per tick. */
+  const said = new Set<string>();
+
+  /** Is this an order of a one-shot run, as {@link withOneShot} writes it? Addressed to `engineers` and carrying one of the lane's causes. */
+  function isOrder(order: { session: string; cause?: string; }): boolean {
+    return order.session === "engineers" && causes.includes(String(order.cause));
+  }
+
+  /**
+   * THE TICK'S ORDERS, with the gate's order for a ready row of the lane's owner turned into a one-shot run's when the flag is ON and `admits` says so.
+   *
+   * A gate order for `session: owner` with cause `ready-row-unclaimed` is exactly that row. ONLY `session`, `cause` and `briefRole` change: `causeKey` is the ledger's identity and
+   * `rowRefOfOrder`'s input, so the delivery count, the "already woken" check and the row the spawn claims are the standing order's own. With the flag OFF, or with no such order, the
+   * SAME array comes back and the file is not read. An order `admits` refuses keeps its gate's session.
+   *
+   * @param enabled the flag's reading; a parameter so a test hands it a stated value
+   * @param admits the filter on a ready row of the owner's; the default admits every one
+   */
+  function withOneShot<T extends { session: string; cause?: string; }>(orders: readonly T[], { enabled: on = enabled, admits = () => true }:
+    { enabled?: () => boolean; admits?: (order: T) => boolean } = {}): readonly T[] {
+    const changes = (order: T) => order.session === owner && order.cause === GATE_CAUSE;
+    if (!orders.some(changes) || !on()) return orders;
+    return orders.map((order) => (changes(order) && admits(order)
+      ? { ...order, session: "engineers", cause: causes[0], briefRole }
+      : order));
+  }
+
+  /**
+   * Whether the host declaration turns the lane on: `workers.<field>` is exactly `true`. An absent file or key is the ordinary case and says nothing; a file that cannot be read or
+   * parsed, or a value present and not a boolean, is OFF and is SAID once, because a flag the operator meant to set that silently does nothing is the failure to see. A wake is never refused for this.
+   */
+  function enabled({ path = hostConfigPath(), read = (file: string) => readFileSync(file, "utf8"), log = (line: string) => process.stderr.write(`${line}\n`) }:
+    { path?: string; read?: (path: string) => string; log?: (line: string) => void } = {}): boolean {
+    const say = (line: string) => {
+      if (said.has(line)) return;
+      said.add(line);
+      log(line);
+    };
+    let declared: unknown;
+    try {
+      declared = JSON.parse(read(path));
+    } catch (cause) {
+      if ((cause as NodeJS.ErrnoException)?.code !== "ENOENT") say(`${tag}: ${path} could not be read (${String((cause as Error)?.message ?? cause).split("\n")[0].slice(0, 160)}); ${lane.flag} is off`);
+      return false;
+    }
+    const workers = (declared as { workers?: unknown } | null)?.workers;
+    const flag = typeof workers === "object" && workers !== null ? (workers as Record<string, unknown>)[field] : undefined;
+    if (flag !== undefined && typeof flag !== "boolean") say(`${tag}: ${lane.flag} in ${path} is ${JSON.stringify(flag)}, not true or false; it is off`);
+    return flag === true;
+  }
+
+  /**
+   * THE CLAIMER A ONE-SHOT RUN'S SPAWN USES: {@link oneShotClaimer} for this lane's owner, with `inner`'s claim and release.
+   *
+   * @param rowOf the row an order is about (`wake.ts`'s `rowRefOfOrder`); a parameter, so this module does not import the file that imports it
+   * @param live the labels present now, which {@link OneShot.hold} reads for a run that is live
+   */
+  function claimer(inner: SpawnClaimer | undefined, oneShot: OneShot | undefined, opts: ClaimerOptions): SpawnClaimer | { refusal: string } {
+    return oneShotClaimer(owner, { inner, oneShot, ...opts });
+  }
+
+  return { causes, enabled, isOrder, withOneShot, create: (opts: CreateOptions) => createOneShot(lane, opts), claimer };
+}
+
+/**
+ * THE CLAIMER A ONE-SHOT RUN'S SPAWN USES: `inner`'s, preceded by {@link OneShot.hold} and {@link OneShot.stand}, and followed by {@link OneShot.forget} when the claim is refused or
+ * the spawn is undone after it (`release`). `spawnWorker` asks its host, brief and claimability checks BEFORE `claim`, so a record is only ever written for a seat about to claim.
+ *
+ * A REFUSAL, NOT A THROW, FOR A MISSING PIECE: with no `oneShot` or no `inner` the order is not spawned, because the one-at-a-time rule and the claim are what this run exists behind.
+ *
+ * @param owner the lane's owner, named in the refusals and as the records' owner
+ * @param opts `inner` and `oneShot` are the spawn path's own claimer and the lane's hold and stand; {@link ClaimerOptions} the rest
+ */
+function oneShotClaimer(owner: string, { inner, oneShot, rowOf, live }: ClaimerOptions & { inner: SpawnClaimer | undefined; oneShot: OneShot | undefined; }): SpawnClaimer | { refusal: string } {
+  if (inner === undefined || oneShot === undefined) {
+    return { refusal: `a one-shot ${owner} run needs the claim and the one-at-a-time guard, and was handed ${inner === undefined ? "no claimer" : "no guard"}` };
+  }
+  return {
+    claim(order, role, env) {
+      const row = rowOf(order);
+      if (row === null) return { refusal: `a one-shot ${owner} run names no row ("${order.causeKey}"), so there is no row to hold or claim` };
+      const held = oneShot.hold(row, role, live);
+      if (held !== null) return { refusal: `held: ${held}` };
+      oneShot.stand(row, role);
+      const claimed = inner.claim(order, role, env);
+      if ("refusal" in claimed) oneShot.forget(row, role);
+      return claimed;
+    },
+    release(claimed, role, env) {
+      oneShot.forget({ key: claimed.key ?? "", number: claimed.row }, role);
+      return inner.release(claimed, role, env);
+    },
+    ...(inner.tier === undefined ? {} : { tier: inner.tier }),
+  };
+}
+
+/**
  * The lane's hold, stand and forget (#914, #947), for one lane: {@link OneShot.hold} asks the row and the live seats, and {@link OneShot.stand} and {@link OneShot.forget} write and take
  * back the record a one-shot seat stands on.
  *
@@ -122,112 +228,6 @@ function createOneShot(lane: OneShotLane, { readRow, path = standInPath(), now =
   };
 }
 
-/**
- * THE CLAIMER A ONE-SHOT RUN'S SPAWN USES: `inner`'s, preceded by {@link OneShot.hold} and {@link OneShot.stand}, and followed by {@link OneShot.forget} when the claim is refused or
- * the spawn is undone after it (`release`). `spawnWorker` asks its host, brief and claimability checks BEFORE `claim`, so a record is only ever written for a seat about to claim.
- *
- * A REFUSAL, NOT A THROW, FOR A MISSING PIECE: with no `oneShot` or no `inner` the order is not spawned, because the one-at-a-time rule and the claim are what this run exists behind.
- *
- * @param owner the lane's owner, named in the refusals and as the records' owner
- * @param opts `inner` and `oneShot` are the spawn path's own claimer and the lane's hold and stand; {@link ClaimerOptions} the rest
- */
-function oneShotClaimer(owner: string, { inner, oneShot, rowOf, live }: ClaimerOptions & { inner: SpawnClaimer | undefined; oneShot: OneShot | undefined; }): SpawnClaimer | { refusal: string } {
-  if (inner === undefined || oneShot === undefined) {
-    return { refusal: `a one-shot ${owner} run needs the claim and the one-at-a-time guard, and was handed ${inner === undefined ? "no claimer" : "no guard"}` };
-  }
-  return {
-    claim(order, role, env) {
-      const row = rowOf(order);
-      if (row === null) return { refusal: `a one-shot ${owner} run names no row ("${order.causeKey}"), so there is no row to hold or claim` };
-      const held = oneShot.hold(row, role, live);
-      if (held !== null) return { refusal: `held: ${held}` };
-      oneShot.stand(row, role);
-      const claimed = inner.claim(order, role, env);
-      if ("refusal" in claimed) oneShot.forget(row, role);
-      return claimed;
-    },
-    release(claimed, role, env) {
-      oneShot.forget({ key: claimed.key ?? "", number: claimed.row }, role);
-      return inner.release(claimed, role, env);
-    },
-    ...(inner.tier === undefined ? {} : { tier: inner.tier }),
-  };
-}
-
-/**
- * THE ONE FACTORY BOTH ONE-SHOT LANES BUILD FROM (#914 Change 2): the ceo's here and the orchestrator's in `orchestrator-one-shot.ts`. Each lane is its {@link OneShotLane}; the
- * flag reader, the order filter, the spawn-path guard and the claimer are the same code with that lane's names, so a change to one lane cannot drift from the other.
- *
- * @param lane the lane's names, flag, owner, causes and brief
- */
-export function oneShotFactory(lane: OneShotLane) {
-  const { tag, owner, briefRole } = lane;
-  const field = lane.flag.replace(/^workers\./, "");
-  const causes: readonly string[] = Object.freeze([...lane.causes]);
-  /** The lines already written, so a host file that stays unreadable is said once per process and not once per tick. */
-  const said = new Set<string>();
-
-  /**
-   * Whether the host declaration turns the lane on: `workers.<field>` is exactly `true`. An absent file or key is the ordinary case and says nothing; a file that cannot be read or
-   * parsed, or a value present and not a boolean, is OFF and is SAID once, because a flag the operator meant to set that silently does nothing is the failure to see. A wake is never refused for this.
-   */
-  function enabled({ path = hostConfigPath(), read = (file: string) => readFileSync(file, "utf8"), log = (line: string) => process.stderr.write(`${line}\n`) }:
-    { path?: string; read?: (path: string) => string; log?: (line: string) => void } = {}): boolean {
-    const say = (line: string) => {
-      if (said.has(line)) return;
-      said.add(line);
-      log(line);
-    };
-    let declared: unknown;
-    try {
-      declared = JSON.parse(read(path));
-    } catch (cause) {
-      if ((cause as NodeJS.ErrnoException)?.code !== "ENOENT") say(`${tag}: ${path} could not be read (${String((cause as Error)?.message ?? cause).split("\n")[0].slice(0, 160)}); ${lane.flag} is off`);
-      return false;
-    }
-    const workers = (declared as { workers?: unknown } | null)?.workers;
-    const flag = typeof workers === "object" && workers !== null ? (workers as Record<string, unknown>)[field] : undefined;
-    if (flag !== undefined && typeof flag !== "boolean") say(`${tag}: ${lane.flag} in ${path} is ${JSON.stringify(flag)}, not true or false; it is off`);
-    return flag === true;
-  }
-
-  /** Is this an order of a one-shot run, as {@link withOneShot} writes it? Addressed to `engineers` and carrying one of the lane's causes. */
-  function isOrder(order: { session: string; cause?: string; }): boolean {
-    return order.session === "engineers" && causes.includes(String(order.cause));
-  }
-
-  /**
-   * THE TICK'S ORDERS, with the gate's order for a ready row of the lane's owner turned into a one-shot run's when the flag is ON and `admits` says so.
-   *
-   * A gate order for `session: owner` with cause `ready-row-unclaimed` is exactly that row. ONLY `session`, `cause` and `briefRole` change: `causeKey` is the ledger's identity and
-   * `rowRefOfOrder`'s input, so the delivery count, the "already woken" check and the row the spawn claims are the standing order's own. With the flag OFF, or with no such order, the
-   * SAME array comes back and the file is not read. An order `admits` refuses keeps its gate's session.
-   *
-   * @param enabled the flag's reading; a parameter so a test hands it a stated value
-   * @param admits the filter on a ready row of the owner's; the default admits every one
-   */
-  function withOneShot<T extends { session: string; cause?: string; }>(orders: readonly T[], { enabled: on = enabled, admits = () => true }:
-    { enabled?: () => boolean; admits?: (order: T) => boolean } = {}): readonly T[] {
-    const changes = (order: T) => order.session === owner && order.cause === GATE_CAUSE;
-    if (!orders.some(changes) || !on()) return orders;
-    return orders.map((order) => (changes(order) && admits(order)
-      ? { ...order, session: "engineers", cause: causes[0], briefRole }
-      : order));
-  }
-
-  /**
-   * THE CLAIMER A ONE-SHOT RUN'S SPAWN USES: {@link oneShotClaimer} for this lane's owner, with `inner`'s claim and release.
-   *
-   * @param rowOf the row an order is about (`wake.ts`'s `rowRefOfOrder`); a parameter, so this module does not import the file that imports it
-   * @param live the labels present now, which {@link OneShot.hold} reads for a run that is live
-   */
-  function claimer(inner: SpawnClaimer | undefined, oneShot: OneShot | undefined, opts: ClaimerOptions): SpawnClaimer | { refusal: string } {
-    return oneShotClaimer(owner, { inner, oneShot, ...opts });
-  }
-
-  return { causes, enabled, isOrder, withOneShot, create: (opts: CreateOptions) => createOneShot(lane, opts), claimer };
-}
-
 const ceo = oneShotFactory({
   tag: "ceo-one-shot",
   flag: "workers.ceoOneShot",
@@ -252,17 +252,6 @@ export const ceoOneShotEnabled = ceo.enabled;
 
 /** Is this an order of a ceo one-shot run, as {@link withCeoOneShot} writes it? Addressed to `engineers` and carrying one of {@link CEO_ONE_SHOT_SPAWN_CAUSES}. */
 export const isCeoOneShotOrder = ceo.isOrder;
-
-/**
- * Is this row one that carries a PATH to follow, not a decision for the ceo? Its `## Region` names files, and it does not say its deliverable is not a commit. A row with no Region
- * section, an empty one, or one that says its deliverable is not a commit is a DECISION: it stays with the standing seat (#914).
- *
- * @param rootFiles the root-level files of the tree, as `declaredRegionFiles` takes them; a parameter so a test names its own
- */
-export function isPathRow(body: string, { rootFiles }: { rootFiles?: Set<string> } = {}): boolean {
-  const files = declaredRegionFiles(body, { rootFiles });
-  return files !== null && files.length > 0 && !declaresNoCommit(body);
-}
 
 /**
  * THE TICK'S ORDERS, with the gate's order for a ready `lane:ceo` PATH row turned into a ceo one-shot run's when the flag is ON.
@@ -294,6 +283,17 @@ export function withCeoOneShot<T extends { session: string; cause?: string; }>(o
       }
     },
   });
+}
+
+/**
+ * Is this row one that carries a PATH to follow, not a decision for the ceo? Its `## Region` names files, and it does not say its deliverable is not a commit. A row with no Region
+ * section, an empty one, or one that says its deliverable is not a commit is a DECISION: it stays with the standing seat (#914).
+ *
+ * @param rootFiles the root-level files of the tree, as `declaredRegionFiles` takes them; a parameter so a test names its own
+ */
+export function isPathRow(body: string, { rootFiles }: { rootFiles?: Set<string> } = {}): boolean {
+  const files = declaredRegionFiles(body, { rootFiles });
+  return files !== null && files.length > 0 && !declaresNoCommit(body);
 }
 
 /** What the spawn path asks of a ceo one-shot run. */

@@ -14,7 +14,6 @@ import { sandboxGitEnv } from "../lib/git-env.ts";
 import { pnpmCliInvocation } from "../lib/npm-cli-executable.ts";
 import { INSIDE, OUTSIDE, type ReviewTrust } from "../review-trust.ts";
 import { recordRemoval } from "../worktree-removal.ts";
-// eslint-disable-next-line clean-code/no-duplication -- import list: the rule matches statement shape, and imports are not duplicated logic
 import { closedNoteAsync, firstLine, herdrRunAsync, openPaneAsync, programFailure } from "../herdr-agents.ts";
 import { realExecAsync } from "../plugins/real-seams.ts";
 import type { ExecOptions } from "../plugins/manifest.ts";
@@ -40,12 +39,10 @@ export type CheckoutDepsAsync = Omit<CheckoutDeps, "git" | "link"> & { git?: Git
 /** The environment options that give a program exactly `env` and nothing of this process's: what a synchronous spawn given an `env` does, which `realExecAsync` (it lays `env` over this process's) does not. */
 const exactly = (env: Record<string, string>): Pick<ExecOptions, "env" | "withoutEnv"> => ({ env, withoutEnv: Object.keys(process.env).filter((name) => !(name in env)) });
 
-/** Runs `file` and resolves its stdout, or rejects with {@link programFailure}'s error: the async form of a synchronous file exec. */
-async function runProgram(file: string, args: string[], options: ExecOptions): Promise<string> {
-  const answer = await realExecAsync(file, args, options);
-  if (answer.status === 0) return answer.stdout;
-  throw programFailure(file, args, answer);
-}
+/** The one real `git` of the async forms: 30 s, with every `GIT_*` variable of this process taken off (what `sandboxGitEnv` does), as the synchronous `defaultGit` runs it. */
+export const defaultGitAsync: GitAsync = (cmd, args, opts) => runProgram(cmd, args, { timeoutMs: opts?.timeout ?? GIT_TIMEOUT_MS,
+  withoutEnv: withoutGitEnv(),
+  ...(opts?.cwd === undefined ? {} : { cwd: opts.cwd }) });
 
 /** The variables of this process that `sandboxGitEnv` removes (every `GIT_*`), as the names `realExecAsync` takes off a program's environment. */
 function withoutGitEnv(): string[] {
@@ -53,16 +50,21 @@ function withoutGitEnv(): string[] {
   return Object.keys(process.env).filter((name) => !(name in scrubbed));
 }
 
-/** The one real `git` of the async forms: 30 s, with every `GIT_*` variable of this process taken off (what `sandboxGitEnv` does), as the synchronous `defaultGit` runs it. */
-export const defaultGitAsync: GitAsync = (cmd, args, opts) => runProgram(cmd, args, { timeoutMs: opts?.timeout ?? GIT_TIMEOUT_MS,
-  withoutEnv: withoutGitEnv(),
-  ...(opts?.cwd === undefined ? {} : { cwd: opts.cwd }) });
+/** Runs `file` and resolves its stdout, or rejects with {@link programFailure}'s error: the async form of a synchronous file exec. */
+async function runProgram(file: string, args: string[], options: ExecOptions): Promise<string> {
+  const answer = await realExecAsync(file, args, options);
+  if (answer.status === 0) return answer.stdout;
+  throw programFailure(file, args, answer);
+}
 
 /** The one real install: `pnpm` in `cwd`, bounded as the synchronous one is. */
 export const defaultInstallAsync: TreeInstallAsync = async ({ cwd, args }) => {
   const pnpm = pnpmCliInvocation(args);
   await runProgram(pnpm.command, pnpm.args, { cwd, timeoutMs: TREE_INSTALL_TIMEOUT_MS });
 };
+
+/** The keyed clone's dependency step: it may install. */
+const linkKeyed: NonNullable<CheckoutDepsAsync["link"]> = (where) => linkKeyedDependenciesAsync({ ...where, fs: REAL_LINK_FS });
 
 /** {@link import("./reviewer-tokens-and-checkouts.ts").linkKeyedDependencies} over an async install. */
 export async function linkKeyedDependenciesAsync({ path, repoRoot, fs, install = defaultInstallAsync }: { path: string; repoRoot: string; fs: LinkFs; install?: TreeInstallAsync; }): Promise<LinkResult> {
@@ -80,8 +82,8 @@ export async function linkKeyedDependenciesAsync({ path, repoRoot, fs, install =
   return installFinished(facts);
 }
 
-/** The keyed clone's dependency step: it may install. */
-const linkKeyed: NonNullable<CheckoutDepsAsync["link"]> = (where) => linkKeyedDependenciesAsync({ ...where, fs: REAL_LINK_FS });
+/** The primary's dependency step: it links files, then installs the `ui/` package's own. THE ASYNC FORM ONLY: the synchronous start stays spawn-free, since `repointedForReviewer` runs it on the board's thread (A11-459). */
+const linkPrimary: NonNullable<CheckoutDepsAsync["link"]> = (where) => linkPrimaryDependenciesAsync(where);
 
 /** The primary's links ({@link linkReviewDependencies}), then the `ui/` package's install and its Playwright browser over an async install (A11-459); a step that fails starts the tree with a note. */
 export async function linkPrimaryDependenciesAsync({ path, repoRoot, fs = REAL_LINK_FS, install = defaultInstallAsync }: { path: string; repoRoot: string; fs?: LinkFs; install?: TreeInstallAsync; }): Promise<LinkResult> {
@@ -96,9 +98,6 @@ export async function linkPrimaryDependenciesAsync({ path, repoRoot, fs = REAL_L
   }
   return null;
 }
-
-/** The primary's dependency step: it links files, then installs the `ui/` package's own. THE ASYNC FORM ONLY: the synchronous start stays spawn-free, since `repointedForReviewer` runs it on the board's thread (A11-459). */
-const linkPrimary: NonNullable<CheckoutDepsAsync["link"]> = (where) => linkPrimaryDependenciesAsync(where);
 
 /** {@link import("./reviewer-tokens-and-checkouts.ts").prepareReviewCheckout} over an async `git` and an async dependency step: the same tree, the same calls in the same order, the same answers. */
 export async function prepareReviewCheckoutAsync({ pr, session, trust = INSIDE, git = defaultGitAsync, exists = existsSync, root = REVIEW_CHECKOUT_ROOT, repoRoot: given, link }:

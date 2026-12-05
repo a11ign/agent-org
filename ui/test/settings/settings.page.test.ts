@@ -27,13 +27,6 @@ const MODELS = "/settings/models";
 const WORKERS = "/settings/workers";
 const MACHINE = "/settings/machine";
 
-/** An instance sized as the boards draw it (37 tickets, three runs running), on a connection, that offers models, a planner and a writer. */
-function standOn(connection: ViewConnection, hold = false): Stand {
-  const sized = boardSizedStand(connection);
-  const instance = { ...sized.instances?.[connection.name], config: { ...modelsConfig(), viewer: { id: "u-me", name: "Me" }, pickDefault: "you" } as never };
-  return { connections: [connection], instances: { [connection.name]: instance }, ...(hold ? { holdInstance: true } : {}) };
-}
-
 const RUNNING = queueOf("running", "running", "running", "queued").entries;
 
 /** What the page does after it has opened, to reach a board's state; and the instance it opens against. */
@@ -51,13 +44,6 @@ type Board = Readonly<{
 const stateOf = (fields: Partial<SettingsStand> = {}): SettingsStand => settingsOf({ entries: RUNNING, ...fields });
 const READY = (page: Page) => page.getByText("Host file", { exact: false }).first().waitFor();
 
-/** Opens a path of the page and waits until its settings are drawn. */
-async function opened(page: Page, path: string): Promise<void> {
-  await page.goto(`${site.origin}${path}`);
-  await READY(page);
-  if (path === MODELS) await page.locator("#new-runs-model").waitFor();
-}
-
 const type = (page: Page, key: string, value: string) => page.getByLabel(key, { exact: true }).fill(value);
 
 /** Stages `tickets.writer.model` on Models and the dangerous `tickets.drafts` on Workers, as the Edited and Review boards have them, and ends on `path`. */
@@ -67,6 +53,13 @@ async function stagedTwo(page: Page, path: string): Promise<void> {
   await opened(page, WORKERS);
   await page.getByLabel("tickets.drafts", { exact: true }).uncheck();
   if (path !== WORKERS) await opened(page, path);
+}
+
+/** Opens a path of the page and waits until its settings are drawn. */
+async function opened(page: Page, path: string): Promise<void> {
+  await page.goto(`${site.origin}${path}`);
+  await READY(page);
+  if (path === MODELS) await page.locator("#new-runs-model").waitFor();
 }
 
 const review = (page: Page) => page.getByRole("button", { name: "Review changes" }).click();
@@ -152,6 +145,13 @@ async function captured(board: Board, screen: (typeof SCREENS)[number]): Promise
   } finally {
     await context.close();
   }
+}
+
+/** An instance sized as the boards draw it (37 tickets, three runs running), on a connection, that offers models, a planner and a writer. */
+function standOn(connection: ViewConnection, hold = false): Stand {
+  const sized = boardSizedStand(connection);
+  const instance = { ...sized.instances?.[connection.name], config: { ...modelsConfig(), viewer: { id: "u-me", name: "Me" }, pickDefault: "you" } as never };
+  return { connections: [connection], instances: { [connection.name]: instance }, ...(hold ? { holdInstance: true } : {}) };
 }
 
 describe("each of the ten boards' states, at 1440px and at 390px, with no horizontal overflow", () => {

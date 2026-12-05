@@ -146,7 +146,7 @@ test("the line groups by reason with counts first, and a standing set is ONE ord
   assert.notEqual(a.discriminator, idleWithOpenRowsSignal({ idle: read([row(1, ["backlog"]), row(4, ["parked"])]) }).discriminator, "a new KIND of reason is a new order");
 });
 
-// --- the tick: the same SIGNALS table and escalation, and no call of its own ---------------------------------------------------------
+// --- the tick: the same SIGNALS table and escalation, and no call of its own
 
 const decideArgs = (readyRows: unknown[], openRows: unknown[]) => ({ prs: [], required: [], readyRows, prFiles: new Map(), rowBranches: [], openRows, primaryDrift: null, claimRefusals: [] });
 function tick(openRowsRead: unknown[] | null, { readyRows = [] as unknown[], prsRead = [] as unknown[] | null } = {}) {

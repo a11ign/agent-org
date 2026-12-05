@@ -12,31 +12,8 @@ import { bar, keysShown, textOf } from "./tickets-harness.tsx";
 const FLEET = [ticket({ key: "A11-40", project: "screenreader-fleet" }), ticket({ key: "A11-41", project: "screenreader-fleet", assignee: OTHER })];
 const AGENT_ORG = [A11_312, ticket({ key: "A11-300", project: "agent-org", assignee: VIEWER })];
 
-/** An instance that reads a project at a time and searches, with screenreader-fleet and agent-org to pick. */
-function byProject(more: InstanceAnswers = {}): InstanceAnswers {
-  return searching(() => [A11_312], [], {
-    config: queueingConfig({ projects: true, search: true, scopes: false } as never), tickets: [FLEET[0]],
-    projects: [{ id: "p-fleet", name: "screenreader-fleet" }, { id: "p-agent", name: "agent-org" }],
-    pages: { "project:screenreader-fleet": [{ tickets: FLEET, next: null }], "project:agent-org": [{ tickets: AGENT_ORG, next: null }] } as never,
-    ...more,
-  }).instance;
-}
-
 /** An instance with no project picker: it lists its tickets at once, A11-312 among them. */
 const flat = (): InstanceAnswers => searching(() => [A11_312], [], { config: queueingConfig({ search: true } as never), tickets: [AGENT_ORG[1], A11_312] }).instance;
-
-/** The Tickets page in the shell over `instance`; resolves once the list is drawn. */
-async function ticketsOn(instance: InstanceAnswers) {
-  // The Backlog section open, as the board draws it.
-  localStorage.setItem("ticket-mode.open", JSON.stringify(["Backlog"]));
-  const view = render(
-    <ShellProvider fetchWith={standFetch(standOf(instance))}>
-      <ShellFrame page="tickets"><TicketsPage /></ShellFrame>
-    </ShellProvider>,
-  );
-  await waitFor(() => expect(screen.queryByRole("status", { name: "Loading tickets" })).toBeNull());
-  return view;
-}
 
 const projectsGroup = () => document.querySelector<HTMLElement>(".filter-group-projects")!;
 const pressedProject = () => within(projectsGroup()).getAllByRole("button").filter((button) => button.getAttribute("aria-pressed") === "true").map((button) => textOf(button.querySelector(".filter-label")));
@@ -54,6 +31,29 @@ async function onFleetMine(instance: InstanceAnswers = byProject()) {
   fireEvent.click(within(assignee()).getByRole("button", { name: /^Mine/ }));
   expect(pressedScope()).toEqual(["Mine"]);
   return view;
+}
+
+/** The Tickets page in the shell over `instance`; resolves once the list is drawn. */
+async function ticketsOn(instance: InstanceAnswers) {
+  // The Backlog section open, as the board draws it.
+  localStorage.setItem("ticket-mode.open", JSON.stringify(["Backlog"]));
+  const view = render(
+    <ShellProvider fetchWith={standFetch(standOf(instance))}>
+      <ShellFrame page="tickets"><TicketsPage /></ShellFrame>
+    </ShellProvider>,
+  );
+  await waitFor(() => expect(screen.queryByRole("status", { name: "Loading tickets" })).toBeNull());
+  return view;
+}
+
+/** An instance that reads a project at a time and searches, with screenreader-fleet and agent-org to pick. */
+function byProject(more: InstanceAnswers = {}): InstanceAnswers {
+  return searching(() => [A11_312], [], {
+    config: queueingConfig({ projects: true, search: true, scopes: false } as never), tickets: [FLEET[0]],
+    projects: [{ id: "p-fleet", name: "screenreader-fleet" }, { id: "p-agent", name: "agent-org" }],
+    pages: { "project:screenreader-fleet": [{ tickets: FLEET, next: null }], "project:agent-org": [{ tickets: AGENT_ORG, next: null }] } as never,
+    ...more,
+  }).instance;
 }
 
 /** Opens A11-312 from the palette. */

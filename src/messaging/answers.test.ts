@@ -44,33 +44,6 @@ function reply(id: number, text: string, { replyTo = Number(ASK_REF), ...more }:
   return { update_id: id, message: { ...base, reply_to_message: { message_id: replyTo }, ...more } };
 }
 
-/** @param {Record<string, any>} [more] */
-function openRow(more: Record<string, any> = {}) {
-  return { state: "OPEN", labels: ["ready", NEEDS_CHAIRMAN], comments: [{ body: BRIEF, createdAt: "2026-10-02T09:00:00Z", authorAssociation: "OWNER" }], ...more };
-}
-
-/** The fixture writer: records every call and applies it to `rows`. `failOnce` names a step that throws on its next call. */
-function fixtureGithub(initial = openRow()) {
-  /** @type {{op: string, arg?: string}[]} */
-  const calls: { op: string; arg?: string; }[] = [];
-  /** @type {Set<string>} */
-  const failOnce: Set<string> = new Set();
-  const rows = new Map([[`${REPO}#${ROW}`, initial]]);
-  const rowOf = (/** @type {{repo: string, number: number}} */ ref: { repo: string; number: number; }) => /** @type {any} */ (rows.get(`${ref.repo}#${ref.number}`));
-  const attempt = (/** @type {string} */ op: string) => {
-    calls.push({ op });
-    if (failOnce.delete(op)) throw new Error(`${op} failed (503)`);
-  };
-  return {
-    calls, failOnce, rows,
-    writes: () => calls.filter((call) => call.op !== "readRow").map((call) => call.op),
-    async readRow(ref: any) { calls.push({ op: "readRow" }); return structuredClone(rowOf(ref)); },
-    async comment(ref: any, /** @type {string} */ body: string) { attempt("comment"); /** @type {{op: string, arg?: string}} */ (calls.at(-1)).arg = body; rowOf(ref).comments.push({ body, createdAt: "2026-10-02T10:00:00Z" }); },
-    async removeLabel(ref: any, /** @type {string} */ label: string) { attempt("remove-label"); rowOf(ref).labels = rowOf(ref).labels.filter((/** @type {string} */ l: string) => l !== label); },
-    async addLabel(ref: any, /** @type {string} */ label: string) { attempt("set-answer"); rowOf(ref).labels.push(label); },
-  };
-}
-
 /** A harness whose GitHub write named `step` throws once, on its next call. @param {string} step */
 function harnessFailingOn(step: string) {
   const h = harness();
@@ -112,6 +85,33 @@ function harness(initial = openRow(), { orders } = /** @type {{orders?: any}} */
     },
     answers: () => answers,
     restart() { inbound = createInbound({ ledger: ledger(), chairman: CHAIRMAN }); answers = createAnswers(build()); },
+  };
+}
+
+/** @param {Record<string, any>} [more] */
+function openRow(more: Record<string, any> = {}) {
+  return { state: "OPEN", labels: ["ready", NEEDS_CHAIRMAN], comments: [{ body: BRIEF, createdAt: "2026-10-02T09:00:00Z", authorAssociation: "OWNER" }], ...more };
+}
+
+/** The fixture writer: records every call and applies it to `rows`. `failOnce` names a step that throws on its next call. */
+function fixtureGithub(initial = openRow()) {
+  /** @type {{op: string, arg?: string}[]} */
+  const calls: { op: string; arg?: string; }[] = [];
+  /** @type {Set<string>} */
+  const failOnce: Set<string> = new Set();
+  const rows = new Map([[`${REPO}#${ROW}`, initial]]);
+  const rowOf = (/** @type {{repo: string, number: number}} */ ref: { repo: string; number: number; }) => /** @type {any} */ (rows.get(`${ref.repo}#${ref.number}`));
+  const attempt = (/** @type {string} */ op: string) => {
+    calls.push({ op });
+    if (failOnce.delete(op)) throw new Error(`${op} failed (503)`);
+  };
+  return {
+    calls, failOnce, rows,
+    writes: () => calls.filter((call) => call.op !== "readRow").map((call) => call.op),
+    async readRow(ref: any) { calls.push({ op: "readRow" }); return structuredClone(rowOf(ref)); },
+    async comment(ref: any, /** @type {string} */ body: string) { attempt("comment"); /** @type {{op: string, arg?: string}} */ (calls.at(-1)).arg = body; rowOf(ref).comments.push({ body, createdAt: "2026-10-02T10:00:00Z" }); },
+    async removeLabel(ref: any, /** @type {string} */ label: string) { attempt("remove-label"); rowOf(ref).labels = rowOf(ref).labels.filter((/** @type {string} */ l: string) => l !== label); },
+    async addLabel(ref: any, /** @type {string} */ label: string) { attempt("set-answer"); rowOf(ref).labels.push(label); },
   };
 }
 
@@ -335,7 +335,6 @@ describe("what the ledger keeps", () => {
   });
 });
 
-// ---------------------------------------------------------------------------------------------------------------------------------------------
 // THE BUTTONS' MEANINGS (a11ign/a11ign#3423 done-whens 4 to 6). Each is the harness above with ONE press changed, so "writes nothing" is read against the
 // positive control at the top of this file (a real press does write three things).
 

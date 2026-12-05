@@ -38,28 +38,6 @@ const AT_TEARDOWN = Date.parse("2026-09-25T05:00:00Z");
 const agents = (spec: Record<string, string>) =>
   Object.entries(spec).map(([label, status]) => ({ label, status }));
 
-/** The shape of the real entry: `prompt-session`'s attribution line, then the order. */
-function order(session: string, text: string, ageHours = 7.1, extra: object = {}) {
-  const prompt = `Sent to you by \`product-manager\` (reply by messaging that session, or on the row), through \`prompt:session\`:\n\n${text}`;
-  return { id: handoffId(session, prompt), session, prompt, queuedAt: NOW - ageHours * HOUR, decision: false, ...extra };
-}
-
-function scratch<T>(body: (dir: string) => T): T {
-  const dir = mkdtempSync(join(tmpdir(), "stranded-order-"));
-  try {
-    return body(dir);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-}
-
-/** Queue file with these entries, one JSON line each, as `prompt-session` leaves them. */
-function queueWith(dir: string, entries: object[]) {
-  const path = join(dir, "prompt-session-handoffs");
-  writeFileSync(path, entries.map((e) => `${JSON.stringify(e)}\n`).join(""));
-  return path;
-}
-
 const ENDED = new Map([["worker-12", AT_TEARDOWN]]);
 const noHolder = () => { throw new Error("no lookup was expected"); };
 
@@ -252,8 +230,30 @@ function tick(present: string[] | null, queued: object[], { teardown = true } = 
   });
 }
 
+/** Queue file with these entries, one JSON line each, as `prompt-session` leaves them. */
+function queueWith(dir: string, entries: object[]) {
+  const path = join(dir, "prompt-session-handoffs");
+  writeFileSync(path, entries.map((e) => `${JSON.stringify(e)}\n`).join(""));
+  return path;
+}
+
+function scratch<T>(body: (dir: string) => T): T {
+  const dir = mkdtempSync(join(tmpdir(), "stranded-order-"));
+  try {
+    return body(dir);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 // The real entry's `queuedAt` is wall-clock, so the fixture ages are measured from the real clock here.
 const real = (session: string, text: string) => order(session, text, 7.1, { queuedAt: Date.now() - 7.1 * HOUR });
+
+/** The shape of the real entry: `prompt-session`'s attribution line, then the order. */
+function order(session: string, text: string, ageHours = 7.1, extra: object = {}) {
+  const prompt = `Sent to you by \`product-manager\` (reply by messaging that session, or on the row), through \`prompt:session\`:\n\n${text}`;
+  return { id: handoffId(session, prompt), session, prompt, queuedAt: NOW - ageHours * HOUR, decision: false, ...extra };
+}
 
 test("THE TICK drops an order to an ENDED session and says so -- the entry point, not the functions it calls", () => {
   const dead = real("worker-12", "an order about a PR that merged");
@@ -297,18 +297,6 @@ test("no teardown record, no drop: the ended-session signal is the record and no
   assert.equal(ran.waiting.length, 1);
 });
 
-/** #3549: a transcript under `$HOME/.claude/projects` that says `worker-11`'s last turn read more than the compact threshold. */
-function overThresholdHome(): string {
-  const home = mkdtempSync(join(tmpdir(), "a11y-3549-home-"));
-  mkdirSync(join(home, ".claude", "projects", "p"), { recursive: true });
-  writeFileSync(join(home, ".claude", "projects", "p", "t.jsonl"), `${[
-    JSON.stringify({ type: "user", message: { role: "user", content: "You are `worker-11`, an org session in this repository." } }),
-    JSON.stringify({ type: "assistant", message: { id: "m1", model: "claude-sonnet-5",
-      usage: { input_tokens: 5, cache_read_input_tokens: COMPACT_THRESHOLD_TOKENS + 1, cache_creation_input_tokens: 0, output_tokens: 12 } } }),
-  ].join("\n")}\n`);
-  return home;
-}
-
 /** Whether `deliverTo` made herdr see a `/compact` while `$HOME` holds that transcript. */
 function compactsFromHostTranscript(deliverTo: (run: (args: string[]) => string) => unknown): boolean {
   const home = overThresholdHome();
@@ -322,6 +310,18 @@ function compactsFromHostTranscript(deliverTo: (run: (args: string[]) => string)
     rmSync(home, { recursive: true, force: true });
   }
   return calls.some((call) => call.includes("/compact"));
+}
+
+/** #3549: a transcript under `$HOME/.claude/projects` that says `worker-11`'s last turn read more than the compact threshold. */
+function overThresholdHome(): string {
+  const home = mkdtempSync(join(tmpdir(), "a11y-3549-home-"));
+  mkdirSync(join(home, ".claude", "projects", "p"), { recursive: true });
+  writeFileSync(join(home, ".claude", "projects", "p", "t.jsonl"), `${[
+    JSON.stringify({ type: "user", message: { role: "user", content: "You are `worker-11`, an org session in this repository." } }),
+    JSON.stringify({ type: "assistant", message: { id: "m1", model: "claude-sonnet-5",
+      usage: { input_tokens: 5, cache_read_input_tokens: COMPACT_THRESHOLD_TOKENS + 1, cache_creation_input_tokens: 0, output_tokens: 12 } } }),
+  ].join("\n")}\n`);
+  return home;
 }
 
 

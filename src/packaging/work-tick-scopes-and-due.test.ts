@@ -56,27 +56,17 @@ const recordingGh = () => {
 
 const counter = (dir: string, repo: string) => Number(readFileSync(join(dir, "read-cache", "gen", slugOf(repo)), "utf8").trim().split(" ")[0]);
 
-/** A cache directory that has had one poll refresh at `T0`, so every repository holds generation 1. */
-function polled() {
-  const dir = tmpDir("work-tick-scopes-and-due-cfg-");
-  recordingGh();
-  refreshTickSnapshot({ repos: REPOS, homeRepo: HOME_REPO, configDir: dir, nowMs: T0 });
-  return dir;
-}
-
-/** A webhook host (or a poll one) whose state directory is scratch; the queue, cursor and heartbeat sit where the receiver unit puts them. */
-function webhookHost(source: "webhook" | "poll" = "webhook") {
-  const stateDir = tmpDir("work-tick-scopes-and-due-state-");
-  mkdirSync(join(stateDir, "events"), { recursive: true });
-  const events = source === "webhook"
-    ? { source, receiver: { port: 8787, secretPath: "/abs/path/to/webhook-secret", tunnel: "cloudflare" }, reconcileMinutes: RECONCILE_MINUTES }
-    : { source };
-  const host = parseHostConfig(JSON.stringify({ ...HOST_BASE, stateDir, events }), "host.json");
-  const queue = join(stateDir, EVENT_QUEUE_ENTRY);
-  return { host, stateDir, queue, alive: `${queue}.alive` };
-}
 const entry = (over: Partial<QueueLine> = {}): QueueLine => ({ deliveryId: "d-1", event: "pull_request", action: "opened", repo: OTHER, number: 7, sha: "abc", receivedAt: new Date(T0).toISOString(), ...over });
 const append = (queue: string, ...lines: QueueLine[]) => appendFileSync(queue, lines.map((line) => `${JSON.stringify(line)}\n`).join(""));
+
+/** A webhook host whose previous tick ran at T0 + 10 s, the arrangement the due tests start from; it records that tick's time. */
+function hostAfterTickAt10s() {
+  const fixture = webhookHost();
+  const cfg = polled();
+  const env: NodeJS.ProcessEnv = {};
+  tickAt(fixture, T0 + 10 * SEC, env, cfg);
+  return { fixture, cfg, env };
+}
 
 /**
  * One real `refreshSnapshotOrSay` at `nowMs` against `fixture`, with the heartbeat written `heartbeatAgeSeconds` before it (fresh by default). Returns what the tick said
@@ -89,14 +79,24 @@ function tickAt(fixture: { host: HostConfig; alive: string }, nowMs: number, env
     refresh: (input) => refreshTickSnapshot({ ...input, nowMs }) });
   return { said, calls: gh.calls };
 }
+/** A webhook host (or a poll one) whose state directory is scratch; the queue, cursor and heartbeat sit where the receiver unit puts them. */
+function webhookHost(source: "webhook" | "poll" = "webhook") {
+  const stateDir = tmpDir("work-tick-scopes-and-due-state-");
+  mkdirSync(join(stateDir, "events"), { recursive: true });
+  const events = source === "webhook"
+    ? { source, receiver: { port: 8787, secretPath: "/abs/path/to/webhook-secret", tunnel: "cloudflare" }, reconcileMinutes: RECONCILE_MINUTES }
+    : { source };
+  const host = parseHostConfig(JSON.stringify({ ...HOST_BASE, stateDir, events }), "host.json");
+  const queue = join(stateDir, EVENT_QUEUE_ENTRY);
+  return { host, stateDir, queue, alive: `${queue}.alive` };
+}
 
-/** A webhook host whose previous tick ran at T0 + 10 s, the arrangement the due tests start from; it records that tick's time. */
-function hostAfterTickAt10s() {
-  const fixture = webhookHost();
-  const cfg = polled();
-  const env: NodeJS.ProcessEnv = {};
-  tickAt(fixture, T0 + 10 * SEC, env, cfg);
-  return { fixture, cfg, env };
+/** A cache directory that has had one poll refresh at `T0`, so every repository holds generation 1. */
+function polled() {
+  const dir = tmpDir("work-tick-scopes-and-due-cfg-");
+  recordingGh();
+  refreshTickSnapshot({ repos: REPOS, homeRepo: HOME_REPO, configDir: dir, nowMs: T0 });
+  return dir;
 }
 
 const dueIndexPath = (fixture: { stateDir: string }) => join(fixture.stateDir, DUE_INDEX_ENTRY);

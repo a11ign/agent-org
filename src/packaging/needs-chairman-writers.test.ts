@@ -40,16 +40,18 @@ const KNOWN: Record<string, string> = {
   "src/messaging/core.ts": "refuses an announcement that asks something: a refusal, not a hand-off (docs/human-waits.md, section E), and not one of A11-499's sites",
 };
 
-/** Every non-test TypeScript or JavaScript module source under `dir`, as a path relative to the root. */
-function sourcesUnder(dir: string): string[] {
-  return readdirSync(dir).flatMap((name) => {
-    const path = join(dir, name);
-    if (statSync(path).isDirectory()) return name === "node_modules" || name === "fixtures" ? [] : sourcesUnder(path);
-    return /\.(ts|mjs)$/.test(name) && !name.includes(".test.") ? [relative(ROOT, path)] : [];
-  });
-}
-
 const isComment = (line: string): boolean => /^\s*(\/\/|\/\*|\*)/.test(line);
+
+/** Each scanned file with the lines `chairmanLabelWriters` finds in it. */
+function writersInTree(): Map<string, string[]> {
+  const found = new Map<string, string[]>();
+  for (const file of SCANNED.flatMap((dir) => sourcesUnder(join(ROOT, dir)))) {
+    if (CONTRACT.some((prefix) => file.startsWith(prefix))) continue;
+    const lines = chairmanLabelWriters(readFileSync(join(ROOT, file), "utf8"));
+    if (lines.length > 0) found.set(file, lines);
+  }
+  return found;
+}
 
 /** The lines of `text` that write the label, call the brief, or tell a seat to add the label (for an instruction, the label named on its line or up to `WINDOW` code lines above it). */
 function chairmanLabelWriters(text: string): string[] {
@@ -62,15 +64,13 @@ function chairmanLabelWriters(text: string): string[] {
   });
 }
 
-/** Each scanned file with the lines `chairmanLabelWriters` finds in it. */
-function writersInTree(): Map<string, string[]> {
-  const found = new Map<string, string[]>();
-  for (const file of SCANNED.flatMap((dir) => sourcesUnder(join(ROOT, dir)))) {
-    if (CONTRACT.some((prefix) => file.startsWith(prefix))) continue;
-    const lines = chairmanLabelWriters(readFileSync(join(ROOT, file), "utf8"));
-    if (lines.length > 0) found.set(file, lines);
-  }
-  return found;
+/** Every non-test TypeScript or JavaScript module source under `dir`, as a path relative to the root. */
+function sourcesUnder(dir: string): string[] {
+  return readdirSync(dir).flatMap((name) => {
+    const path = join(dir, name);
+    if (statSync(path).isDirectory()) return name === "node_modules" || name === "fixtures" ? [] : sourcesUnder(path);
+    return /\.(ts|mjs)$/.test(name) && !name.includes(".test.") ? [relative(ROOT, path)] : [];
+  });
 }
 
 test("A11-499: nothing outside the rows contract adds needs:chairman", () => {

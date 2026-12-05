@@ -33,6 +33,14 @@ type Row = { number: number, labelled: string[], comments: Comment[] };
 
 afterEach(() => forgetActivation());
 
+const answeredOrders = (rows: Row[]) => {
+  fakeWorld(rows);
+  const chairmanBlocked = readChairmanBlocked();
+  assert.ok(chairmanBlocked, "the fixture's read must not be refused");
+  return decide({ prs: [], readyRows: [], chairmanBlocked, nowMs: 0 })
+    .filter((order: { cause: string }) => order.cause === "chairman-answered");
+};
+
 /**
  * The fake code host holding `rows`: each row carries `needs:chairman` and the label events the test names, and its comments carry their authors. `refuse` lists the numbers whose per-row reads (history and
  * comments) are refused, as GitHub refuses one row; `listRefused` refuses the label list itself.
@@ -49,14 +57,6 @@ function fakeWorld(rows: Row[], { refuse = [] as number[], listRefused = false }
   if (listRefused) world.failures.set("readRowsByLabel", new Error("gh: HTTP 403"));
   substituteCodeHost(host);
 }
-
-const answeredOrders = (rows: Row[]) => {
-  fakeWorld(rows);
-  const chairmanBlocked = readChairmanBlocked();
-  assert.ok(chairmanBlocked, "the fixture's read must not be refused");
-  return decide({ prs: [], readyRows: [], chairmanBlocked, nowMs: 0 })
-    .filter((order: { cause: string }) => order.cause === "chairman-answered");
-};
 
 const by = (author: string, at: string, body = "ok"): Comment => ({ author, at, body });
 

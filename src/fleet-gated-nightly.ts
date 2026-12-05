@@ -65,52 +65,30 @@ const defaultHerdrRun = (args: string[]) => herdrRun(args);
 // partial, the same as that read does.
 const LIMIT = 500;
 
-/**
- * The fleet-gated rows open right now, on ANY milestone (#2443; #1830's query scoped by milestone, and the
- * selector both feeders share does not).
- * Throws on a refused read, and on a listing that saturated `LIMIT` and so MAY BE TRUNCATED; never
- * returns `[]` or a partial list for either. See this file's header for why that distinction is the
- * whole point. The listing is the code host's (`openRowsCarryingLabel`), run as the board's `gh` runs.
- * @returns {{ number: number, comments: unknown[] }[]}
- */
-export function fleetGatedRows(): { number: number; comments: unknown[]; }[] {
-  const issues = rows().openRowsCarryingLabel({ repo: REPO, label: FLEET_GATED_SELECTOR.label, limit: LIMIT, run: gh });
-  if (issues.length >= LIMIT) {
-    throw new Error(`fleetGatedRows: the listing returned ${issues.length} row(s) against a limit of `
-      + `${LIMIT}, so it MAY BE TRUNCATED and this firing would examine only part of the fleet-gated `
-      + "set. Raise the limit or page the query -- do not read a partial listing as the whole.");
-  }
-  return issues;
-}
-
-/**
- * PURE. What this firing states about itself, for #914 -- "examined N", never "all rows covered", per
- * this row's own Mutation: run against an empty set and it must say `examined 0`.
- * @param {{ number: number }[]} issues @param {string} firedAtIso
- */
-export function examinedComment(issues: { number: number; }[], firedAtIso: string) {
-  const numbers = issues.map((i) => `#${i.number}`).join(", ");
-  return `Nightly fleet-gated firing (#1830) at ${firedAtIso}: examined ${issues.length} row(s) `
-    + "open with `fleet-gated`"
-    + (issues.length > 0 ? ` -- ${numbers}. Waking \`${SESSION}\` to work through them by row.`
-      : ", none open right now. Nobody woken.");
-}
-
-/**
- * PURE. The order handed to `orchestrator` -- names the rows so the woken session does not have to
- * re-run the query itself, matching `work-gate.ts`'s own orders (the answer arrives with the wake, the
- * session does not wake to go and look).
- * @param {{ number: number }[]} issues
- */
-export function wakeText(issues: { number: number; }[]) {
-  const numbers = issues.map((i) => `#${i.number}`).join(", ");
-  return `Nightly fleet-gated firing (#1830): ${issues.length} row(s) carry \`fleet-gated\` and are open `
-    + `-- ${numbers}. Run tonight's by-row batch per #914's own bar: each row gets a `
-    + "comment naming the capture, the reading, and whether it is now workable without the fleet -- or is "
-    + "named not covered and why. State the examined count against this list when you report on #914.";
-}
-
 export type FiringResult = { kind: "cannot-ask", message: string } | { kind: "quiet", comment: string } | { kind: "not-woken", comment: string, why: string } | { kind: "woke", comment: string, wakeReport: string | null };
+
+function main() {
+  refuseUnknownFlags([], { entry: import.meta.url,
+    command: "node packages/agent-org/src/fleet-gated-nightly.ts" });
+
+  const result = performFiring();
+  if (result.kind === "cannot-ask") {
+    process.stderr.write(`${result.message}\n`);
+    process.exit(EXIT.CANNOT_ASK);
+    return;
+  }
+
+  process.stdout.write(`${result.comment}\n`);
+  if (result.kind === "quiet") {
+    process.stdout.write("QUIET -- no fleet-gated row open right now; nobody woken.\n");
+  } else if (result.kind === "not-woken") {
+    process.stderr.write(`NOT WOKEN: ${result.why}\n`);
+  } else {
+    if (result.wakeReport) process.stderr.write(`${result.wakeReport}\n`);
+    process.stdout.write(`WOKE ${SESSION}\n`);
+  }
+  process.exit(EXIT.OK);
+}
 
 /**
  * THE WHOLE ORCHESTRATION, injectable, so a test can inject a stub for `herdrRun` (the code host's rows are the
@@ -171,27 +149,49 @@ export function performFiring({ herdrRun = defaultHerdrRun,
   return { kind: "woke", comment, wakeReport };
 }
 
-function main() {
-  refuseUnknownFlags([], { entry: import.meta.url,
-    command: "node packages/agent-org/src/fleet-gated-nightly.ts" });
-
-  const result = performFiring();
-  if (result.kind === "cannot-ask") {
-    process.stderr.write(`${result.message}\n`);
-    process.exit(EXIT.CANNOT_ASK);
-    return;
+/**
+ * The fleet-gated rows open right now, on ANY milestone (#2443; #1830's query scoped by milestone, and the
+ * selector both feeders share does not).
+ * Throws on a refused read, and on a listing that saturated `LIMIT` and so MAY BE TRUNCATED; never
+ * returns `[]` or a partial list for either. See this file's header for why that distinction is the
+ * whole point. The listing is the code host's (`openRowsCarryingLabel`), run as the board's `gh` runs.
+ * @returns {{ number: number, comments: unknown[] }[]}
+ */
+export function fleetGatedRows(): { number: number; comments: unknown[]; }[] {
+  const issues = rows().openRowsCarryingLabel({ repo: REPO, label: FLEET_GATED_SELECTOR.label, limit: LIMIT, run: gh });
+  if (issues.length >= LIMIT) {
+    throw new Error(`fleetGatedRows: the listing returned ${issues.length} row(s) against a limit of `
+      + `${LIMIT}, so it MAY BE TRUNCATED and this firing would examine only part of the fleet-gated `
+      + "set. Raise the limit or page the query -- do not read a partial listing as the whole.");
   }
+  return issues;
+}
 
-  process.stdout.write(`${result.comment}\n`);
-  if (result.kind === "quiet") {
-    process.stdout.write("QUIET -- no fleet-gated row open right now; nobody woken.\n");
-  } else if (result.kind === "not-woken") {
-    process.stderr.write(`NOT WOKEN: ${result.why}\n`);
-  } else {
-    if (result.wakeReport) process.stderr.write(`${result.wakeReport}\n`);
-    process.stdout.write(`WOKE ${SESSION}\n`);
-  }
-  process.exit(EXIT.OK);
+/**
+ * PURE. What this firing states about itself, for #914 -- "examined N", never "all rows covered", per
+ * this row's own Mutation: run against an empty set and it must say `examined 0`.
+ * @param {{ number: number }[]} issues @param {string} firedAtIso
+ */
+export function examinedComment(issues: { number: number; }[], firedAtIso: string) {
+  const numbers = issues.map((i) => `#${i.number}`).join(", ");
+  return `Nightly fleet-gated firing (#1830) at ${firedAtIso}: examined ${issues.length} row(s) `
+    + "open with `fleet-gated`"
+    + (issues.length > 0 ? ` -- ${numbers}. Waking \`${SESSION}\` to work through them by row.`
+      : ", none open right now. Nobody woken.");
+}
+
+/**
+ * PURE. The order handed to `orchestrator` -- names the rows so the woken session does not have to
+ * re-run the query itself, matching `work-gate.ts`'s own orders (the answer arrives with the wake, the
+ * session does not wake to go and look).
+ * @param {{ number: number }[]} issues
+ */
+export function wakeText(issues: { number: number; }[]) {
+  const numbers = issues.map((i) => `#${i.number}`).join(", ");
+  return `Nightly fleet-gated firing (#1830): ${issues.length} row(s) carry \`fleet-gated\` and are open `
+    + `-- ${numbers}. Run tonight's by-row batch per #914's own bar: each row gets a `
+    + "comment naming the capture, the reading, and whether it is now workable without the fleet -- or is "
+    + "named not covered and why. State the examined count against this list when you report on #914.";
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ? realpathSync(process.argv[1]) : "").href) main();

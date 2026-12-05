@@ -94,28 +94,6 @@ const aimedIfKeyed = (pr: HeldPr): { repo?: string } => (pr.key === "" ? {} : { 
 /** @param {HeldPr} pr @returns {string} the same aim as text for a command an operator is told to type, with its trailing space */
 const aimedFlags = (pr: HeldPr): string => (pr.key === "" ? "" : `--repo ${pr.repo} `);
 
-/**
- * WHICH REPOSITORY A HOLD IS ABOUT, resolved through the project declaration and REFUSED when the project does not declare it (#3479).
- * Every `gh` call here is aimed at the answer, so a key can never fall back to the first repository's pull request of the same number.
- * `ref` is the positional `owner/repo` of `owner/repo#n`, or `null`; `key` the `--repo-key=` value, or `undefined`.
- * @param {{ key: string | undefined, ref: string | null }} asked @param {readonly { key: string, repo: string }[]} code the declared code repositories
- * @returns {{ repo: string, key: string } | { error: string }}
- */
-export function holdRepository({ key, ref }: { key: string | undefined; ref: string | null; }, code: readonly { key: string; repo: string; }[]): { repo: string; key: string; } | { error: string; } {
-  const declared = code.map((entry) => `${entry.key === "" ? "(none: the first)" : entry.key} = ${entry.repo}`).join(", ");
-  const byKey = key === undefined ? undefined : code.find((entry) => entry.key === key);
-  const byRef = ref === null ? undefined : code.find((entry) => entry.repo === ref);
-  const isUnmatched = (key !== undefined && !byKey) || (ref !== null && !byRef);
-  if (isUnmatched) {
-    return { error: `REFUSING: ${key !== undefined && !byKey ? `--repo-key=${key}` : ref} is not a repository this project declares, so nothing was written. Declared: ${declared}.` };
-  }
-  if (byKey && byRef && byKey !== byRef) {
-    return { error: `REFUSING: --repo-key=${key} names ${byKey.repo} and the pull request names ${ref}; they are two repositories. Say one.` };
-  }
-  const found = byKey ?? byRef ?? code.find((entry) => entry.key === "");
-  return found ? { repo: found.repo, key: found.key } : { error: `REFUSING: the project declares no first code repository. Declared: ${declared}.` };
-}
-
 /** What `execFileSync` let a program print before it cut it off (1 MiB), which every `gh` call here has been held to. */
 const EXEC_FILE_BUFFER = 1024 * 1024;
 
@@ -125,120 +103,6 @@ const EXEC_FILE_BUFFER = 1024 * 1024;
  * @returns {RowsRun}
  */
 const hostRun = (): RowsRun => rows().runnerWith({ echo: false, maxBuffer: EXEC_FILE_BUFFER, guard: (args) => assertNoLeakInArgv(rows().command, [...args]) });
-
-/**
- * This PR's labels, or `null` when the answer could not be had.
- *
- * NEVER `[]` ON FAILURE. An empty list reads as "nobody holds this PR", which is the answer that lets
- * you proceed — so a failed lookup returning it would hand out a hold on the strength of a network
- * error. The same rule `merge-guard.ts` applies to every one of its own lookups.
- *
- * @param {number} number @param {string} [repo] `owner/repo`; the first repository's when absent
- * @returns {string[] | null}
- */
-export function prLabels(number: number, repo: string = REPO): string[] | null {
-  try {
-    return rows().heldPullLabelsOf({ repo, number, run: hostRun() });
-  } catch {
-    return null; // a code host that cannot be reached is a lookup that failed, which is never "nobody holds it"
-  }
-}
-
-/**
- * PURE: what should taking a hold do, given who already holds it?
- *
- * Separated from the `gh` calls so every outcome is testable without a network — including the two that
- * cannot be produced on demand against a live API (a failed lookup, and a PR held by a third party).
- *
- * `displaces` IS THE WHOLE FIX FOR #268's FIRST REAL USE. `--steal` printed "STEALING from X" and then
- * only ADDED its own label, leaving both holders on the PR — so the thief was simultaneously a holder and
- * refused by `merge-guard`, and the refusal named somebody who no longer thought they held it. That is
- * this command's own argument turned on itself: `--steal` exists because `--add-label` is idempotent and
- * so says nothing about what happened, and the fix said nothing about what happened either.
- *
- * Found by `dispatcher` running it against the real PR within a minute of it being pushed, which no unit
- * test here could have done — these exercise the decision, and the defect was in the WRITE.
- *
- * @param {{holders: string[], session: string, steal: boolean}} state
- * @returns {{act: boolean, code: number, message: string, displaces: string[]}}
- */
-export function holdDecision({ holders, session, steal }: { holders: string[]; session: string; steal: boolean; }): { act: boolean; code: number; message: string; displaces: string[]; } {
-  const others = holders.filter((held) => held !== session);
-  if (others.length === 0) {
-    return holders.includes(session)
-      ? { act: false, code: EXIT.DONE, displaces: [], message: `you (${session}) already hold it — nothing to do` }
-      : { act: true, code: EXIT.DONE, displaces: [], message: "it was unheld" };
-  }
-  if (!steal) {
-    return { act: false, code: EXIT.REFUSED, displaces: [],
-      message: `REFUSING: ${others.join(", ")} holds it. Ask them `
-      + "to release it, or pass --steal, which says so in the output rather than doing it quietly" };
-  }
-  return { act: true, code: EXIT.DONE, displaces: others,
-    message: `STEALING from ${others.join(", ")} — say why to them` };
-}
-
-/**
- * #3862: A SESSION'S FIRST HOLD ADDS A LABEL THE REPOSITORY DOES NOT HAVE YET. `gh pr edit --add-label` refuses
- * one (`'hold:worker-x' not found`), so the take died with a Node stack and every new session created its label by
- * hand. Create it, with the description the hand-made ones carry, and add it ONCE MORE; any other failure, and a
- * failed create, is rethrown as it always was. The one retry is deliberate: a second `not found` is a fault, not a
- * label still to be made.
- *
- * @param {HeldPr} pr @param {string} session @param {"add"|"remove"} how
- */
-function writeLabel(pr: HeldPr, session: string, how: "add" | "remove") {
-  rows().editHeldPullLabel({ repo: pr.repo, number: pr.number, label: `${HOLD_PREFIX}${session}`, how, createdWith: `This PR is HELD by ${session} and must not merge.`, run: hostRun() });
-}
-
-/** @param {HeldPr} pr @param {string} label @param {"add"|"remove"} how */
-function writeRawLabel(pr: HeldPr, label: string, how: "add" | "remove") {
-  rows().editHeldPullLabel({ repo: pr.repo, number: pr.number, label, how, run: hostRun() });
-}
-
-/**
- * This PR's `autoMergeRequest`, or `null` when the answer could not be had -- and the two are NOT the
- * same thing, which is why the callers below check what they got rather than its truthiness.
- *
- * @param {HeldPr} pr
- * @returns {{ autoMergeRequest?: unknown } | null}
- */
-function readAutoMerge(pr: HeldPr): { autoMergeRequest?: unknown; } | null {
-  // `state` ALONGSIDE `autoMergeRequest`, because a null `autoMergeRequest` means "disarmed" or "merged" and the field cannot tell you which. `disarmVerdict` and `armVerdict` both need the second one -- see their
-  // headings and #845, where three reads said NOT-ARMED about a PR that had merged four seconds earlier.
-  try {
-    return rows().autoMergeOfHeldPull({ repo: pr.repo, number: pr.number, run: hostRun() });
-  } catch {
-    // The operation answers `null` for a refused read itself; this catch is for `rows()` and `hostRun()`, which refuse (no code host with rows, no runner with a policy) before it is asked, and that is also "could not be had".
-    return null;
-  }
-}
-
-function usage() {
-  return "usage: pr-hold.ts <pr-number | owner/repo#n> [--repo-key=<key>] [--session=<name>] [--release] [--steal] [--until=<state> <ref> | manual]\n"
-    + "  with --session: takes the hold (or releases it with --release)\n"
-    + "  without       : reports who holds it and writes nothing\n";
-}
-
-/**
- * THE PULL REQUEST THE COMMAND LINE NAMES (#3479): `<n>` or `owner/repo#<n>`, and `--repo-key=<key>`. A line that names none, or a repository the
- * project does not declare, is a refusal and the process ends here with nothing written.
- * @param {readonly string[]} argv @returns {HeldPr}
- */
-function pullRequestOf(argv: readonly string[]): HeldPr {
-  const named = /^(?:([\w.-]+\/[\w.-]+)#)?(\d+)$/.exec(argv.slice(2).find((a) => /^(?:[\w.-]+\/[\w.-]+#)?\d+$/.test(a)) ?? "");
-  const number = Number(named?.[2]);
-  if (!named || !Number.isInteger(number) || number <= 0) {
-    process.stderr.write(usage());
-    process.exit(EXIT.CANNOT_ASK);
-  }
-  const where = holdRepository({ key: flagValue(argv, "repo-key"), ref: named[1] ?? null }, homeProjectDeclaration().code);
-  if ("error" in where) {
-    process.stderr.write(`${where.error}\n`);
-    process.exit(EXIT.CANNOT_ASK);
-  }
-  return { number, ...where };
-}
 
 function main() {
   refuseUnknownFlags(["--session=", "--release", "--steal", "--until=", "--repo-key="],
@@ -277,6 +141,72 @@ function main() {
   process.exit(releasing
     ? releaseHold(pr, session, holders)
     : takeHold(pr, session, holders, { steal: process.argv.includes("--steal"), until: until.value }));
+}
+
+/**
+ * THE PULL REQUEST THE COMMAND LINE NAMES (#3479): `<n>` or `owner/repo#<n>`, and `--repo-key=<key>`. A line that names none, or a repository the
+ * project does not declare, is a refusal and the process ends here with nothing written.
+ * @param {readonly string[]} argv @returns {HeldPr}
+ */
+function pullRequestOf(argv: readonly string[]): HeldPr {
+  const named = /^(?:([\w.-]+\/[\w.-]+)#)?(\d+)$/.exec(argv.slice(2).find((a) => /^(?:[\w.-]+\/[\w.-]+#)?\d+$/.test(a)) ?? "");
+  const number = Number(named?.[2]);
+  if (!named || !Number.isInteger(number) || number <= 0) {
+    process.stderr.write(usage());
+    process.exit(EXIT.CANNOT_ASK);
+  }
+  const where = holdRepository({ key: flagValue(argv, "repo-key"), ref: named[1] ?? null }, homeProjectDeclaration().code);
+  if ("error" in where) {
+    process.stderr.write(`${where.error}\n`);
+    process.exit(EXIT.CANNOT_ASK);
+  }
+  return { number, ...where };
+}
+
+/**
+ * WHICH REPOSITORY A HOLD IS ABOUT, resolved through the project declaration and REFUSED when the project does not declare it (#3479).
+ * Every `gh` call here is aimed at the answer, so a key can never fall back to the first repository's pull request of the same number.
+ * `ref` is the positional `owner/repo` of `owner/repo#n`, or `null`; `key` the `--repo-key=` value, or `undefined`.
+ * @param {{ key: string | undefined, ref: string | null }} asked @param {readonly { key: string, repo: string }[]} code the declared code repositories
+ * @returns {{ repo: string, key: string } | { error: string }}
+ */
+export function holdRepository({ key, ref }: { key: string | undefined; ref: string | null; }, code: readonly { key: string; repo: string; }[]): { repo: string; key: string; } | { error: string; } {
+  const declared = code.map((entry) => `${entry.key === "" ? "(none: the first)" : entry.key} = ${entry.repo}`).join(", ");
+  const byKey = key === undefined ? undefined : code.find((entry) => entry.key === key);
+  const byRef = ref === null ? undefined : code.find((entry) => entry.repo === ref);
+  const isUnmatched = (key !== undefined && !byKey) || (ref !== null && !byRef);
+  if (isUnmatched) {
+    return { error: `REFUSING: ${key !== undefined && !byKey ? `--repo-key=${key}` : ref} is not a repository this project declares, so nothing was written. Declared: ${declared}.` };
+  }
+  if (byKey && byRef && byKey !== byRef) {
+    return { error: `REFUSING: --repo-key=${key} names ${byKey.repo} and the pull request names ${ref}; they are two repositories. Say one.` };
+  }
+  const found = byKey ?? byRef ?? code.find((entry) => entry.key === "");
+  return found ? { repo: found.repo, key: found.key } : { error: `REFUSING: the project declares no first code repository. Declared: ${declared}.` };
+}
+
+function usage() {
+  return "usage: pr-hold.ts <pr-number | owner/repo#n> [--repo-key=<key>] [--session=<name>] [--release] [--steal] [--until=<state> <ref> | manual]\n"
+    + "  with --session: takes the hold (or releases it with --release)\n"
+    + "  without       : reports who holds it and writes nothing\n";
+}
+
+/**
+ * This PR's labels, or `null` when the answer could not be had.
+ *
+ * NEVER `[]` ON FAILURE. An empty list reads as "nobody holds this PR", which is the answer that lets
+ * you proceed — so a failed lookup returning it would hand out a hold on the strength of a network
+ * error. The same rule `merge-guard.ts` applies to every one of its own lookups.
+ *
+ * @param {number} number @param {string} [repo] `owner/repo`; the first repository's when absent
+ * @returns {string[] | null}
+ */
+export function prLabels(number: number, repo: string = REPO): string[] | null {
+  try {
+    return rows().heldPullLabelsOf({ repo, number, run: hostRun() });
+  } catch {
+    return null; // a code host that cannot be reached is a lookup that failed, which is never "nobody holds it"
+  }
 }
 
 /**
@@ -383,25 +313,6 @@ function untilOf(argv: readonly string[]): { value: string | null; error?: strin
 }
 
 /**
- * RECORD WHY THE PR IS HELD, as a comment, because a label holds no text. THE MARKER IS WRITTEN FOR EVERY TAKE, with or without \`--until\`: the
- * newest marker is the hold's reason, so a hold taken with none must supersede an older hold's condition rather than inherit it. Read back, like
- * every write here.
- * @param {HeldPr} pr @param {string} session @param {string | null} until @returns {boolean} whether the marker is on the PR
- */
-function writeUntilMarker(pr: HeldPr, session: string, until: string | null): boolean {
-  const body = [WAIT_MARKER, `Held by \`${session}\`.`,
-    until === null ? "No condition was named, so nothing says when this hold ends." : `Waiting-for: ${until}`].join("\n");
-  try {
-    // #1053: the runner's guard refuses a body that leaks, before anything is sent.
-    const run = hostRun();
-    rows().commentOnPull({ repo: pr.repo, number: pr.number, body, run });
-    return rows().readPullComments({ repo: pr.repo, number: pr.number, run }).some((comment) => comment.body.trim() === body);
-  } catch {
-    return false;
-  }
-}
-
-/**
  * Give back a hold you own. Releasing one you do NOT own writes nothing and says so — `--remove-label`
  * is idempotent in the same direction `--add-label` is, so quietly succeeding here would be the same
  * false success `--steal` exists to prevent, pointed the other way.
@@ -439,6 +350,19 @@ function releaseHold(pr: HeldPr, session: string, holders: string[]): number {
 }
 
 /**
+ * #3862: A SESSION'S FIRST HOLD ADDS A LABEL THE REPOSITORY DOES NOT HAVE YET. `gh pr edit --add-label` refuses
+ * one (`'hold:worker-x' not found`), so the take died with a Node stack and every new session created its label by
+ * hand. Create it, with the description the hand-made ones carry, and add it ONCE MORE; any other failure, and a
+ * failed create, is rethrown as it always was. The one retry is deliberate: a second `not found` is a fault, not a
+ * label still to be made.
+ *
+ * @param {HeldPr} pr @param {string} session @param {"add"|"remove"} how
+ */
+function writeLabel(pr: HeldPr, session: string, how: "add" | "remove") {
+  rows().editHeldPullLabel({ repo: pr.repo, number: pr.number, label: `${HOLD_PREFIX}${session}`, how, createdWith: `This PR is HELD by ${session} and must not merge.`, run: hostRun() });
+}
+
+/**
  * PUT BACK WHAT THE HOLD TOOK AWAY, and prove it from the API.
  *
  * A release that leaves a PR unarmed is a hold that outlives its reason: the label is gone, so nothing
@@ -472,57 +396,26 @@ function rearmAfterRelease(pr: HeldPr): number {
 }
 
 /**
- * DID THE HOLD LABEL ACTUALLY LAND? `null` when it did, an operator-facing message when it did not.
+ * This PR's `autoMergeRequest`, or `null` when the answer could not be had -- and the two are NOT the
+ * same thing, which is why the callers below check what they got rather than its truthiness.
  *
- * READ BACK, because taking a hold is two or more writes and either can half-succeed. `gh pr edit`
- * exiting 0 says the request was accepted, not that the PR now says what you think -- the same reason
- * `/health.code` is checked over HTTP rather than through the channel that performed the deploy.
- *
- * Extracted from `takeHold` when the re-arm marker gained the same read-back and pushed that function
- * over its complexity budget: two writes verified the same way is one step written twice, and the
- * extraction is what makes them look alike rather than a coincidence.
- *
- * @param {HeldPr} pr @param {string} session
- * @returns {string | null}
+ * @param {HeldPr} pr
+ * @returns {{ autoMergeRequest?: unknown } | null}
  */
-function holdLanded(pr: HeldPr, session: string): string | null {
-  const after = prLabels(pr.number, pr.repo);
-  const nowHeld = after === null ? null : holdersOf(after).map((l) => l.slice(HOLD_PREFIX.length));
-  if (nowHeld !== null && nowHeld.length === 1 && nowHeld[0] === session) return null;
-  return `${mention(pr)}: THE WRITE DID NOT LAND AS INTENDED. Expected exactly `
-    + `${HOLD_PREFIX}${session}; the PR now reads `
-    + `${nowHeld === null ? "unreadable" : nowHeld.join(", ") || "no holder"}.\n`
-    + "  Fix it by hand with `gh pr edit --add-label/--remove-label` before anyone acts on this PR.\n";
+function readAutoMerge(pr: HeldPr): { autoMergeRequest?: unknown; } | null {
+  // `state` ALONGSIDE `autoMergeRequest`, because a null `autoMergeRequest` means "disarmed" or "merged" and the field cannot tell you which. `disarmVerdict` and `armVerdict` both need the second one -- see their
+  // headings and #845, where three reads said NOT-ARMED about a PR that had merged four seconds earlier.
+  try {
+    return rows().autoMergeOfHeldPull({ repo: pr.repo, number: pr.number, run: hostRun() });
+  } catch {
+    // The operation answers `null` for a refused read itself; this catch is for `rows()` and `hostRun()`, which refuse (no code host with rows, no runner with a policy) before it is asked, and that is also "could not be had".
+    return null;
+  }
 }
 
-/**
- * #1481: THE DISPLACING WRITES, THEN THE TAKE -- and once a displacement has LANDED, a failure is REPORTED,
- * naming every label that came off, never thrown. Thrown, it escaped `main` and Node exited 1, which this
- * file's header defines as REFUSED, "nothing done", while another session's hold was already gone.
- *
- * A failure before any label came off is rethrown unchanged: nothing is known to have landed, so it stays
- * the exit it always was. The displace-first ORDER stays too -- see `takeHold`'s own header for why.
- *
- * @param {HeldPr} pr @param {string} session @param {string[]} displaces
- * @returns {string | null} the operator-facing message for a partial write, or `null` when every write succeeded
- */
-function displaceThenTake(pr: HeldPr, session: string, displaces: string[]): string | null {
-  const removed: string[] = [];
-  try {
-    for (const displaced of displaces) {
-      writeLabel(pr, displaced, "remove");
-      removed.push(`${HOLD_PREFIX}${displaced}`);
-    }
-    writeLabel(pr, session, "add");
-    return null;
-  } catch (error) {
-    if (removed.length === 0) throw error;
-    return `${mention(pr)}: DISPLACED BUT NOT HELD (exit ${EXIT.DISPLACED_NOT_HELD}) -- removed ${removed.join(", ")}; `
-      + `the next label write failed, so ${HOLD_PREFIX}${session} was NOT added: `
-      + `${(error as Error).message.trim()}\n`
-      + `  Read ${mention(pr)}'s labels before acting, then take it again (\`pnpm run pr:hold ${pr.number} `
-      + `${pr.key === "" ? "" : `--repo-key=${pr.key} `}--session=${session} --steal\`) or tell the displaced session its hold is gone.\n`;
-  }
+/** @param {HeldPr} pr @param {string} label @param {"add"|"remove"} how */
+function writeRawLabel(pr: HeldPr, label: string, how: "add" | "remove") {
+  rows().editHeldPullLabel({ repo: pr.repo, number: pr.number, label, how, run: hostRun() });
 }
 
 /**
@@ -587,6 +480,113 @@ function takeHold(pr: HeldPr, session: string, holders: string[], { steal, until
     + `${wasArmed ? `, and it WAS armed — labelled \`${REARM_LABEL}\` so the release puts it back`
       : ", and it was not armed, so a release will leave it that way"}.\n`);
   return EXIT.DONE;
+}
+
+/**
+ * #1481: THE DISPLACING WRITES, THEN THE TAKE -- and once a displacement has LANDED, a failure is REPORTED,
+ * naming every label that came off, never thrown. Thrown, it escaped `main` and Node exited 1, which this
+ * file's header defines as REFUSED, "nothing done", while another session's hold was already gone.
+ *
+ * A failure before any label came off is rethrown unchanged: nothing is known to have landed, so it stays
+ * the exit it always was. The displace-first ORDER stays too -- see `takeHold`'s own header for why.
+ *
+ * @param {HeldPr} pr @param {string} session @param {string[]} displaces
+ * @returns {string | null} the operator-facing message for a partial write, or `null` when every write succeeded
+ */
+function displaceThenTake(pr: HeldPr, session: string, displaces: string[]): string | null {
+  const removed: string[] = [];
+  try {
+    for (const displaced of displaces) {
+      writeLabel(pr, displaced, "remove");
+      removed.push(`${HOLD_PREFIX}${displaced}`);
+    }
+    writeLabel(pr, session, "add");
+    return null;
+  } catch (error) {
+    if (removed.length === 0) throw error;
+    return `${mention(pr)}: DISPLACED BUT NOT HELD (exit ${EXIT.DISPLACED_NOT_HELD}) -- removed ${removed.join(", ")}; `
+      + `the next label write failed, so ${HOLD_PREFIX}${session} was NOT added: `
+      + `${(error as Error).message.trim()}\n`
+      + `  Read ${mention(pr)}'s labels before acting, then take it again (\`pnpm run pr:hold ${pr.number} `
+      + `${pr.key === "" ? "" : `--repo-key=${pr.key} `}--session=${session} --steal\`) or tell the displaced session its hold is gone.\n`;
+  }
+}
+
+/**
+ * DID THE HOLD LABEL ACTUALLY LAND? `null` when it did, an operator-facing message when it did not.
+ *
+ * READ BACK, because taking a hold is two or more writes and either can half-succeed. `gh pr edit`
+ * exiting 0 says the request was accepted, not that the PR now says what you think -- the same reason
+ * `/health.code` is checked over HTTP rather than through the channel that performed the deploy.
+ *
+ * Extracted from `takeHold` when the re-arm marker gained the same read-back and pushed that function
+ * over its complexity budget: two writes verified the same way is one step written twice, and the
+ * extraction is what makes them look alike rather than a coincidence.
+ *
+ * @param {HeldPr} pr @param {string} session
+ * @returns {string | null}
+ */
+function holdLanded(pr: HeldPr, session: string): string | null {
+  const after = prLabels(pr.number, pr.repo);
+  const nowHeld = after === null ? null : holdersOf(after).map((l) => l.slice(HOLD_PREFIX.length));
+  if (nowHeld !== null && nowHeld.length === 1 && nowHeld[0] === session) return null;
+  return `${mention(pr)}: THE WRITE DID NOT LAND AS INTENDED. Expected exactly `
+    + `${HOLD_PREFIX}${session}; the PR now reads `
+    + `${nowHeld === null ? "unreadable" : nowHeld.join(", ") || "no holder"}.\n`
+    + "  Fix it by hand with `gh pr edit --add-label/--remove-label` before anyone acts on this PR.\n";
+}
+
+/**
+ * RECORD WHY THE PR IS HELD, as a comment, because a label holds no text. THE MARKER IS WRITTEN FOR EVERY TAKE, with or without \`--until\`: the
+ * newest marker is the hold's reason, so a hold taken with none must supersede an older hold's condition rather than inherit it. Read back, like
+ * every write here.
+ * @param {HeldPr} pr @param {string} session @param {string | null} until @returns {boolean} whether the marker is on the PR
+ */
+function writeUntilMarker(pr: HeldPr, session: string, until: string | null): boolean {
+  const body = [WAIT_MARKER, `Held by \`${session}\`.`,
+    until === null ? "No condition was named, so nothing says when this hold ends." : `Waiting-for: ${until}`].join("\n");
+  try {
+    // #1053: the runner's guard refuses a body that leaks, before anything is sent.
+    const run = hostRun();
+    rows().commentOnPull({ repo: pr.repo, number: pr.number, body, run });
+    return rows().readPullComments({ repo: pr.repo, number: pr.number, run }).some((comment) => comment.body.trim() === body);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * PURE: what should taking a hold do, given who already holds it?
+ *
+ * Separated from the `gh` calls so every outcome is testable without a network — including the two that
+ * cannot be produced on demand against a live API (a failed lookup, and a PR held by a third party).
+ *
+ * `displaces` IS THE WHOLE FIX FOR #268's FIRST REAL USE. `--steal` printed "STEALING from X" and then
+ * only ADDED its own label, leaving both holders on the PR — so the thief was simultaneously a holder and
+ * refused by `merge-guard`, and the refusal named somebody who no longer thought they held it. That is
+ * this command's own argument turned on itself: `--steal` exists because `--add-label` is idempotent and
+ * so says nothing about what happened, and the fix said nothing about what happened either.
+ *
+ * Found by `dispatcher` running it against the real PR within a minute of it being pushed, which no unit
+ * test here could have done — these exercise the decision, and the defect was in the WRITE.
+ *
+ * @param {{holders: string[], session: string, steal: boolean}} state
+ * @returns {{act: boolean, code: number, message: string, displaces: string[]}}
+ */
+export function holdDecision({ holders, session, steal }: { holders: string[]; session: string; steal: boolean; }): { act: boolean; code: number; message: string; displaces: string[]; } {
+  const others = holders.filter((held) => held !== session);
+  if (others.length === 0) {
+    return holders.includes(session)
+      ? { act: false, code: EXIT.DONE, displaces: [], message: `you (${session}) already hold it — nothing to do` }
+      : { act: true, code: EXIT.DONE, displaces: [], message: "it was unheld" };
+  }
+  if (!steal) {
+    return { act: false, code: EXIT.REFUSED, displaces: [],
+      message: `REFUSING: ${others.join(", ")} holds it. Ask them `
+      + "to release it, or pass --steal, which says so in the output rather than doing it quietly" };
+  }
+  return { act: true, code: EXIT.DONE, displaces: others,
+    message: `STEALING from ${others.join(", ")} — say why to them` };
 }
 
 /**

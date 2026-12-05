@@ -39,24 +39,32 @@ export type Choice = Readonly<{ table: TableField; key: string; column: Column }
 
 const DASH = "—";
 
-/** `usd` as dollars: cents under $100, whole dollars from there. PURE. */
-export function usdText(usd: number): string {
-  return usd < 100 ? `$${usd.toFixed(2)}` : `$${Math.round(usd).toLocaleString("en-US")}`;
-}
-
 /** Dollars as the page shows them: "≥ " before a floor. PURE. */
 export const dollarsText = ({ usd, floor }: Dollars): string => `${floor ? "≥ " : ""}${usdText(usd)}`;
 
-/** Dollars in full, with what they are priced at, and why a floor is one. PURE. */
-export function dollarsFull(dollars: Dollars, pricedAt: string): string {
-  const said = `${usdText(dollars.usd)} ${pricedAt}`;
-  return dollars.floor ? `At least ${said}: some tokens behind it could not be read or have no configured price` : said;
+/** `usd` as dollars: cents under $100, whole dollars from there. PURE. */
+export function usdText(usd: number): string {
+  return usd < 100 ? `$${usd.toFixed(2)}` : `$${Math.round(usd).toLocaleString("en-US")}`;
 }
 
 /** A share as a whole percentage. PURE. */
 const percent = (value: number): string => `${Math.round(value * 100)}%`;
 
 const plural = (count: number, one: string): string => `${count} ${one}${count === 1 ? "" : "s"}`;
+
+/** Whether two choices name the same figure. PURE. */
+export const sameChoice = (a: Choice | null, b: Choice): boolean => a !== null && a.table === b.table && a.key === b.key && a.column === b.column;
+
+/** The group a choice names in `view`, or undefined when the view has none by that key (a newer read dropped it). PURE. */
+export const groupOf = (view: OutcomesView, { table, key }: Choice): OutcomeGroup | undefined => view[table].find((group) => group.key === key);
+
+/** The runs a choice links to, in the order the view lists them; every run of the window when nothing is chosen. PURE. */
+export function chosenRuns(view: OutcomesView, choice: Choice | null): readonly OutcomeRunView[] {
+  if (choice === null) return view.runs;
+  const group = groupOf(view, choice);
+  const ids = new Set(group === undefined ? [] : figureOf(group, choice.column, view.pricedAt).runs);
+  return view.runs.filter(({ run }) => ids.has(run));
+}
 
 /** One figure of a group. PURE. */
 export function figureOf(group: OutcomeGroup, column: Column, pricedAt: string): Figure {
@@ -81,18 +89,10 @@ export function figureOf(group: OutcomeGroup, column: Column, pricedAt: string):
   }
 }
 
-/** Whether two choices name the same figure. PURE. */
-export const sameChoice = (a: Choice | null, b: Choice): boolean => a !== null && a.table === b.table && a.key === b.key && a.column === b.column;
-
-/** The group a choice names in `view`, or undefined when the view has none by that key (a newer read dropped it). PURE. */
-export const groupOf = (view: OutcomesView, { table, key }: Choice): OutcomeGroup | undefined => view[table].find((group) => group.key === key);
-
-/** The runs a choice links to, in the order the view lists them; every run of the window when nothing is chosen. PURE. */
-export function chosenRuns(view: OutcomesView, choice: Choice | null): readonly OutcomeRunView[] {
-  if (choice === null) return view.runs;
-  const group = groupOf(view, choice);
-  const ids = new Set(group === undefined ? [] : figureOf(group, choice.column, view.pricedAt).runs);
-  return view.runs.filter(({ run }) => ids.has(run));
+/** Dollars in full, with what they are priced at, and why a floor is one. PURE. */
+export function dollarsFull(dollars: Dollars, pricedAt: string): string {
+  const said = `${usdText(dollars.usd)} ${pricedAt}`;
+  return dollars.floor ? `At least ${said}: some tokens behind it could not be read or have no configured price` : said;
 }
 
 /** What the list of runs is headed with: the window's runs, or the figure chosen. PURE. */

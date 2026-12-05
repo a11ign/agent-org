@@ -25,17 +25,6 @@ export type MergedStep = StepRecord & Readonly<{ prs: readonly string[]; cleared
 /** `step <N> of <M>`, as the ticket's plan numbers its steps and the brief tells a worker to word the `Partial:` line. */
 const STEP_WORDS = /\bstep\s+(\d+)\s+of\s+(\d+)\b/i;
 
-/**
- * The step a `partial` declaration names: the first `step <N> of <M>` in it, any case, or null when it names none or names an impossible one (a step 0, or one past the
- * last). PURE.
- */
-export function stepNamed(partial: string): PlanStep | null {
-  const found = STEP_WORDS.exec(partial);
-  if (found === null) return null;
-  const [step, of] = [Number(found[1]), Number(found[2])];
-  return step >= 1 && step <= of ? { step, of } : null;
-}
-
 /** A body's `Partial:` line, as `pr:open` reads it (`pr-open-ticket.ts`): optionally a list bullet and bold, and the words after it. */
 const PARTIAL_LINE = /^\s*(?:[-*]\s+)?(?:\*\*|__)?Partial:(?:\*\*|__)?[ \t]*(\S.*)$/m;
 
@@ -48,8 +37,26 @@ export function partialStepOf(body: string): PlanStep | null {
   return declared === null ? null : stepNamed(declared[1]);
 }
 
+/**
+ * The step a `partial` declaration names: the first `step <N> of <M>` in it, any case, or null when it names none or names an impossible one (a step 0, or one past the
+ * last). PURE.
+ */
+export function stepNamed(partial: string): PlanStep | null {
+  const found = STEP_WORDS.exec(partial);
+  if (found === null) return null;
+  const [step, of] = [Number(found[1]), Number(found[2])];
+  return step >= 1 && step <= of ? { step, of } : null;
+}
+
 /** The fields of a run that say which step of its plan it is on (A11-175): what it declared, the steps merged before it, and the paths the plan's step sections list. */
 type StepFields = Readonly<{ partial?: string; steps?: readonly MergedStep[]; stepPaths?: Readonly<Record<string, readonly string[]>> }>;
+
+/** The paths the plan's section for the run's current step lists, or null when the run has no current step or that section lists none (A11-175). PURE. */
+export function currentStepPaths(run: StepFields): readonly string[] | null {
+  const step = currentStepOf(run);
+  const own = step === null ? undefined : run.stepPaths?.[String(step)];
+  return own === undefined || own.length === 0 ? null : own;
+}
 
 /**
  * The plan step a run is on (A11-175), or null for a run that is no step of a plan: the step its `partial` names (a finished run whose partial pull request is open); else the step after the last
@@ -62,13 +69,6 @@ export function currentStepOf({ partial, steps, stepPaths }: StepFields): number
   return Object.keys(stepPaths ?? {}).length > 0 ? 1 : null;
 }
 
-/** The paths the plan's section for the run's current step lists, or null when the run has no current step or that section lists none (A11-175). PURE. */
-export function currentStepPaths(run: StepFields): readonly string[] | null {
-  const step = currentStepOf(run);
-  const own = step === null ? undefined : run.stepPaths?.[String(step)];
-  return own === undefined || own.length === 0 ? null : own;
-}
-
 /** What a merged partial pull request leads to: the next step to queue, `counted` when the board counted the step the declaration finished, or why nothing is queued, worded for the card. */
 export type AfterMerge = Readonly<{ next: PlanStep & Readonly<{ counted?: true }> } | { stalled: string }>;
 
@@ -79,12 +79,6 @@ const stepNumberNamed = (partial: string): number | null => {
   const found = /\bstep\s+(\d+)\s+of\b/i.exec(partial);
   return found === null ? null : Number(found[1]);
 };
-
-/** Why a step at or past the plan's last queues nothing, worded for the card: it is the last step, which closes the ticket, or it is past the plan's end. PURE. */
-function beyondPlan({ step, size, counted }: Readonly<{ step: number; size: number; counted: boolean }>): string {
-  if (step > size) return `It names step ${step}, past the plan's last step, ${size}: nothing was queued`;
-  return `${counted ? `The board counted it as step ${size} of ${size}` : `It names step ${size} of ${size}`}, the last, with Partial: the last step closes the ticket`;
-}
 
 /**
  * What follows a partial pull request that merged, given its `partial` declaration, the steps already merged on this ticket's run and the number of numbered steps the plan file
@@ -109,6 +103,12 @@ export function afterPartialMerge(partial: string, merged: readonly PlanStep[], 
   if (step >= size) return { stalled: `${said} ${beyondPlan({ step, size, counted })}` };
   if (step <= last) return { stalled: `${said} Step ${step} is not after step ${last}: nothing was queued` };
   return { next: { step: step + 1, of: size, ...(counted ? { counted: true as const } : {}) } };
+}
+
+/** Why a step at or past the plan's last queues nothing, worded for the card: it is the last step, which closes the ticket, or it is past the plan's end. PURE. */
+function beyondPlan({ step, size, counted }: Readonly<{ step: number; size: number; counted: boolean }>): string {
+  if (step > size) return `It names step ${step}, past the plan's last step, ${size}: nothing was queued`;
+  return `${counted ? `The board counted it as step ${size} of ${size}` : `It names step ${size} of ${size}`}, the last, with Partial: the last step closes the ticket`;
 }
 
 /** A step of the plan's record as a card words it: the pull requests and `cleared` are what a card of a step that cleared a blocker adds (A11-258). */

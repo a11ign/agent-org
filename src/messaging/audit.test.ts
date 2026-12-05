@@ -210,19 +210,19 @@ describe("the cursor: a pass writes only what it has not seen, and says how many
 });
 
 describe("the count line is printed only when something was flagged (agent-org#699)", () => {
-  /** One pass over `p`, with what it printed and what it reported. */
-  function pass(p: ReturnType<typeof paths>, now: number) {
-    const said: string[] = [];
-    const reported: string[] = [];
-    const result = auditMessaging({ ...p, now, report: (line) => reported.push(line), print: (line) => said.push(line) });
-    return { result, said, reported };
-  }
   /** A scratch host whose cursor is already at the end of one earlier line, so the next pass audits only what is appended after. */
   function baselined() {
     const p = paths();
     appendTo(p.ledgerPath, [announcement({ key: "release:earlier", providerMessageId: "m-0" })]);
     pass(p, START);
     return p;
+  }
+  /** One pass over `p`, with what it printed and what it reported. */
+  function pass(p: ReturnType<typeof paths>, now: number) {
+    const said: string[] = [];
+    const reported: string[] = [];
+    const result = auditMessaging({ ...p, now, report: (line) => reported.push(line), print: (line) => said.push(line) });
+    return { result, said, reported };
   }
 
   test("a clean pass prints nothing: lines were checked, none flagged, and the result still carries the count", () => {

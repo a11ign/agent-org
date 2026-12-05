@@ -55,6 +55,47 @@ function repoOfFile(name: string): string[] {
   }
 }
 
+/** The longest a lesson's text is: one line a brief carries, not a document. The retro cuts a model's text to it, and a person's edit over it is refused. */
+export const LESSON_TEXT_MAX = 300;
+
+/** Why an edit or a delete was refused: the lesson or its repository is not there, or the text is not one a lesson may hold. The route answers it as the page's sentence. */
+export class LessonRefusal extends Error {}
+
+/** A person's edit of lesson `id` of `repo`: its text becomes `text`, made one line; its runs and dates are kept. Answers the repository's lessons after it. */
+export function editLesson(stateDir: string, repo: string, id: string, text: string): readonly Lesson[] {
+  const line = lessonTextOf(text);
+  return changeLesson(stateDir, repo, id, (lesson) => ({ ...lesson, text: line }));
+}
+
+/** `repo`'s lessons with lesson `id` changed by `change`, written. Throws a {@link LessonRefusal} when the repository has no such lesson. */
+function changeLesson(stateDir: string, repo: string, id: string, change: (lesson: Lesson) => Lesson | null): readonly Lesson[] {
+  const lessons = readableLessons(stateDir, repo);
+  const found = lessons.find((lesson) => lesson.id === id);
+  if (found === undefined) throw new LessonRefusal(`${repo} has no lesson ${id}: it may have expired, or been deleted`);
+  const changed = change(found);
+  const next = lessons.flatMap((lesson) => (lesson.id !== id ? [lesson] : changed === null ? [] : [changed]));
+  writeLessons(stateDir, repo, next);
+  return next;
+}
+
+/** Write `repo`'s lessons, whole, through a temporary file, so a reader never sees half of one. */
+export function writeLessons(stateDir: string, repo: string, lessons: readonly Lesson[]): void {
+  mkdirSync(lessonsDir(stateDir), { recursive: true });
+  const path = lessonsPath(stateDir, repo);
+  const file: LessonsFile = { v: 1, repo, lessons };
+  writeFileSync(`${path}.tmp`, `${JSON.stringify(file, null, 2)}\n`);
+  renameSync(`${path}.tmp`, path);
+}
+
+/** `repo`'s lessons for a change, or a {@link LessonRefusal} naming why its file cannot be read: a person's edit is never written over a file the board cannot read. */
+function readableLessons(stateDir: string, repo: string): readonly Lesson[] {
+  try {
+    return readLessons(stateDir, repo);
+  } catch (error) {
+    throw new LessonRefusal(`${repo}'s lessons cannot be changed: ${(error as Error).message}`);
+  }
+}
+
 /** `repo`'s lessons, or none when it has no file yet. Throws naming the file when it is not a lessons file. */
 export function readLessons(stateDir: string, repo: string): readonly Lesson[] {
   const path = lessonsPath(stateDir, repo);
@@ -69,53 +110,12 @@ export function readLessons(stateDir: string, repo: string): readonly Lesson[] {
   return value.lessons;
 }
 
-/** Write `repo`'s lessons, whole, through a temporary file, so a reader never sees half of one. */
-export function writeLessons(stateDir: string, repo: string, lessons: readonly Lesson[]): void {
-  mkdirSync(lessonsDir(stateDir), { recursive: true });
-  const path = lessonsPath(stateDir, repo);
-  const file: LessonsFile = { v: 1, repo, lessons };
-  writeFileSync(`${path}.tmp`, `${JSON.stringify(file, null, 2)}\n`);
-  renameSync(`${path}.tmp`, path);
-}
-
-/** The longest a lesson's text is: one line a brief carries, not a document. The retro cuts a model's text to it, and a person's edit over it is refused. */
-export const LESSON_TEXT_MAX = 300;
-
-/** Why an edit or a delete was refused: the lesson or its repository is not there, or the text is not one a lesson may hold. The route answers it as the page's sentence. */
-export class LessonRefusal extends Error {}
-
 /** `text` as a lesson holds it: one line, trimmed. Throws a {@link LessonRefusal} for an empty text or one over {@link LESSON_TEXT_MAX}. PURE. */
 function lessonTextOf(text: string): string {
   const line = text.replace(/\s+/g, " ").trim();
   if (line === "") throw new LessonRefusal("a lesson needs some text; delete it to drop it");
   if (line.length > LESSON_TEXT_MAX) throw new LessonRefusal(`a lesson is one line of at most ${LESSON_TEXT_MAX} characters, not ${line.length}`);
   return line;
-}
-
-/** `repo`'s lessons for a change, or a {@link LessonRefusal} naming why its file cannot be read: a person's edit is never written over a file the board cannot read. */
-function readableLessons(stateDir: string, repo: string): readonly Lesson[] {
-  try {
-    return readLessons(stateDir, repo);
-  } catch (error) {
-    throw new LessonRefusal(`${repo}'s lessons cannot be changed: ${(error as Error).message}`);
-  }
-}
-
-/** `repo`'s lessons with lesson `id` changed by `change`, written. Throws a {@link LessonRefusal} when the repository has no such lesson. */
-function changeLesson(stateDir: string, repo: string, id: string, change: (lesson: Lesson) => Lesson | null): readonly Lesson[] {
-  const lessons = readableLessons(stateDir, repo);
-  const found = lessons.find((lesson) => lesson.id === id);
-  if (found === undefined) throw new LessonRefusal(`${repo} has no lesson ${id}: it may have expired, or been deleted`);
-  const changed = change(found);
-  const next = lessons.flatMap((lesson) => (lesson.id !== id ? [lesson] : changed === null ? [] : [changed]));
-  writeLessons(stateDir, repo, next);
-  return next;
-}
-
-/** A person's edit of lesson `id` of `repo`: its text becomes `text`, made one line; its runs and dates are kept. Answers the repository's lessons after it. */
-export function editLesson(stateDir: string, repo: string, id: string, text: string): readonly Lesson[] {
-  const line = lessonTextOf(text);
-  return changeLesson(stateDir, repo, id, (lesson) => ({ ...lesson, text: line }));
 }
 
 /** A person's delete of lesson `id` of `repo`. Answers the repository's lessons after it. */
@@ -147,15 +147,15 @@ function newestRuns(runs: readonly string[]): string[] {
   return [...new Set(runs)].slice(-LESSON_RUNS_MAX);
 }
 
+function isLessonsFile(value: unknown): value is LessonsFile {
+  if (value === null || typeof value !== "object") return false;
+  const file = value as Record<string, unknown>;
+  return file.v === 1 && typeof file.repo === "string" && Array.isArray(file.lessons) && file.lessons.every(isLesson);
+}
+
 function isLesson(value: unknown): value is Lesson {
   if (value === null || typeof value !== "object") return false;
   const lesson = value as Record<string, unknown>;
   return typeof lesson.id === "string" && typeof lesson.text === "string" && Array.isArray(lesson.runs) && lesson.runs.every((run) => typeof run === "string")
     && typeof lesson.since === "number" && typeof lesson.confirmedAt === "number";
-}
-
-function isLessonsFile(value: unknown): value is LessonsFile {
-  if (value === null || typeof value !== "object") return false;
-  const file = value as Record<string, unknown>;
-  return file.v === 1 && typeof file.repo === "string" && Array.isArray(file.lessons) && file.lessons.every(isLesson);
 }

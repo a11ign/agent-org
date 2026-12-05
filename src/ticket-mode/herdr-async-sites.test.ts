@@ -30,12 +30,6 @@ function asyncOnly(made: ReturnType<typeof poolFixture>, over: Parameters<Return
   return made.restart({ herdr: synchronous, herdrAsync: async (args) => made.herdr.run(args), ...over });
 }
 
-/** The context of a pool built over `made`, with the same deps `asyncOnly` gives. */
-function contextOver(made: ReturnType<typeof poolFixture>): PoolContext {
-  return newPoolContext(made.store, { settings: made.settings, source: createFakeTracker([fakeTicket(KEY)]), codeHost: {} as never, hook: { node: "/node", bin: "/tool/versions/v0.273.0/src/bin.ts" }, herdr: synchronous,
-    herdrAsync: async (args) => made.herdr.run(args), restartReads: { bootId: () => "boot-1", herdrStart: () => "1" }, now: () => 100, wait: async () => {} });
-}
-
 test("A11-282: a pass over a running, then idle run, and the sweep of the run directories ask herdr only through the asynchronous seam", async () => {
   const base = tmpDir("herdr-async-base-");
   const made = poolFixture({ keys: [KEY], max: 1, privateTmpBase: base, now: () => Date.now() });
@@ -86,6 +80,12 @@ function dialogOnScreen() {
   made.herdr.screens.set("w1:p1", "Is this a project you created or one you trust?\n/work/x\n❯ 1. Yes, I trust this folder\n");
   ctx.startedHere.add(herdrName(KEY));
   return { made, ctx, place };
+}
+
+/** The context of a pool built over `made`, with the same deps `asyncOnly` gives. */
+function contextOver(made: ReturnType<typeof poolFixture>): PoolContext {
+  return newPoolContext(made.store, { settings: made.settings, source: createFakeTracker([fakeTicket(KEY)]), codeHost: {} as never, hook: { node: "/node", bin: "/tool/versions/v0.273.0/src/bin.ts" }, herdr: synchronous,
+    herdrAsync: async (args) => made.herdr.run(args), restartReads: { bootId: () => "boot-1", herdrStart: () => "1" }, now: () => 100, wait: async () => {} });
 }
 
 test("A11-282: a pane is read for a start dialog, a safety prompt and its screen without holding the loop", async () => {

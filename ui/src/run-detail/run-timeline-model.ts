@@ -19,7 +19,7 @@ const SHORT_HEAD = 7;
 
 /** The cause of a round, in words: why the run was started again on its pull request. */
 const ROUND_WORDS: Readonly<Record<RoundCause, string>> = {
-  feedback: "Feedback round", checks: "Fixing red checks", conflict: "Resolving a conflict", asked: "Answering a question", decisions: "Meeting a change of the ticket's Decisions", approved: "Working on the approved drafts", talk: "Talk session", rereview: "Second look at a blocked head", "ci-budget": "Held for its CI spend", "standoff-planner": "Planner deciding a stand-off", "standoff-worker": "Answering a stand-off", "cap-planner": "Planner deciding at the round cap", "cap-round": "One more round, with the planner's Decision", "wait-ended": "Round after the ticket it waited on merged",
+  feedback: "Feedback round", checks: "Fixing red checks", conflict: "Resolving a conflict", asked: "Answering a question", decisions: "Meeting a change of the ticket's Decisions", approved: "Working on the approved drafts", talk: "Talk session", rereview: "Second look at a blocked head", "ci-budget": "Held for its CI spend", "standoff-planner": "Planner deciding a stand-off", "standoff-worker": "Answering a stand-off", "cap-planner": "Planner deciding at the round cap", "cap-round": "One more round, with the planner's Decision", "wait-ended": "Round after the ticket it waited on merged", "cycle-planner": "Planner breaking a wait cycle",
 };
 
 /** What the board did with a stand-off (A11-290), in words. */
@@ -30,7 +30,7 @@ const CAP_WORDS: Readonly<Record<"planner" | "decided" | "waiting" | "resumed", 
 
 const ANSWER_WORDS: Readonly<Record<AnsweredBy, string>> = { respond: "Respond", approve: "approval", talk: "Talk to it", answer: "the board's answer", terminal: "the run's own terminal" };
 
-const REQUEUE_WORDS: Readonly<Record<RequeueWhy, string>> = { retry: "a retry", "next-step": "the next plan step", update: "an update", replan: "the plan written again", blocker: "a wait on another ticket", "ci-budget": "its CI budget", "conflict-round": "after its conflict round", restart: "a restart before its agent opened", "crash-retry": "an automatic retry after a network error", "network-recovered": "an automatic restart once the network was back", rerouted: "a move to the repository the worker named" };
+const REQUEUE_WORDS: Readonly<Record<RequeueWhy, string>> = { retry: "a retry", "next-step": "the next plan step", update: "an update", replan: "the plan written again", blocker: "a wait on another ticket", "ci-budget": "its CI budget", "conflict-round": "after its conflict round", restart: "a restart before its agent opened", "crash-retry": "an automatic retry after a network error", "network-recovered": "an automatic restart once the network was back", rerouted: "a move to the repository the worker named", "cycle-broken": "the planner breaking a wait cycle" };
 
 /** The colour of a base-merge row: violet while the board merges the base in, as a pull request opened, and amber for a round, a wait or the cap, as a round is. */
 const BASE_MERGE_TONES: Readonly<Record<BaseMergeStep, DotTone>> = { merging: "violet", behind: "violet", round: "amber", waiting: "amber", capped: "amber", held: "amber" };
@@ -46,18 +46,22 @@ const agoOf = (at: number, now: number): string => (now - at < 60_000 ? "just no
 
 const joined = (...parts: readonly (string | null)[]): string => parts.filter((part): part is string => part !== null && part !== "").join(NOTE_JOIN);
 
-/** The model and effort a run was given, "sonnet/high", and after a comma how its plan was made ("plan first", "unattended plan"), as the boards' Queued and Started rows say it. */
-function choiceOf(model: string, effort: string, plan: string | null): string | null {
-  if (model === "") return plan;
-  const choice = effort === "" ? model : `${model}/${effort}`;
-  return plan === null ? choice : `${choice}, ${plan}`;
-}
-
 /** A run that ended other than well: the outcome kinds the board draws as Failed. */
 const FAILED_OUTCOMES: ReadonlySet<string> = new Set(["crashed", "failed"]);
 
 /** What a row is worded against: the time now, when the run began (which a finish counts its length from), whether the event is the run's newest, and whether the run is still going. `canceled` is the tracker's word on the ticket, which ends the run. */
 type Context = Readonly<{ now: number; startedAt: number | undefined; newest: boolean; going: boolean; canceled: boolean; planned: boolean }>;
+
+/**
+ * The Timeline of a run, from its `log` (the run's full read sends it, A11-270): the events `runTimeline` gives, newest first, each as a row. A run still going has its newest event, when that is "Started", in amber, as the running board draws it; once anything else has happened it is grey. The ticket the tracker canceled ends the run's newest finish in the words of the Cancelled board, and a run that ended asking a person is "Handed back to a person", as the Handed back board says it. A run with no event
+ * (a log that was never recorded and times that rebuild nothing) has no Timeline. PURE.
+ */
+export function timelineOf(entry: RunEntry, log: readonly RunEvent[], now: number): readonly TimelineRow[] {
+  const events = runTimeline(entry, log);
+  const startedAt = events.find((event) => event.kind === "started")?.at ?? entry.startedAt;
+  const canceled = entry.trackerState === "canceled" || entry.trackerState === "duplicate";
+  return events.map((event, index) => rowOf(event, { now, startedAt, newest: index === events.length - 1, going: entry.phase !== "finished", canceled, planned: entry.planned === true })).reverse();
+}
 
 /** The row of one event. */
 function rowOf(event: TimelineEvent, { now, startedAt, newest, going, canceled, planned }: Context): TimelineRow {
@@ -96,13 +100,9 @@ function rowOf(event: TimelineEvent, { now, startedAt, newest, going, canceled, 
   }
 }
 
-/**
- * The Timeline of a run, from its `log` (the run's full read sends it, A11-270): the events `runTimeline` gives, newest first, each as a row. A run still going has its newest event, when that is "Started", in amber, as the running board draws it; once anything else has happened it is grey. The ticket the tracker canceled ends the run's newest finish in the words of the Cancelled board, and a run that ended asking a person is "Handed back to a person", as the Handed back board says it. A run with no event
- * (a log that was never recorded and times that rebuild nothing) has no Timeline. PURE.
- */
-export function timelineOf(entry: RunEntry, log: readonly RunEvent[], now: number): readonly TimelineRow[] {
-  const events = runTimeline(entry, log);
-  const startedAt = events.find((event) => event.kind === "started")?.at ?? entry.startedAt;
-  const canceled = entry.trackerState === "canceled" || entry.trackerState === "duplicate";
-  return events.map((event, index) => rowOf(event, { now, startedAt, newest: index === events.length - 1, going: entry.phase !== "finished", canceled, planned: entry.planned === true })).reverse();
+/** The model and effort a run was given, "sonnet/high", and after a comma how its plan was made ("plan first", "unattended plan"), as the boards' Queued and Started rows say it. */
+function choiceOf(model: string, effort: string, plan: string | null): string | null {
+  if (model === "") return plan;
+  const choice = effort === "" ? model : `${model}/${effort}`;
+  return plan === null ? choice : `${choice}, ${plan}`;
 }

@@ -21,6 +21,23 @@ type Graph = Readonly<{ keys: readonly string[]; after: ReadonlyMap<string, read
 /** Whether `entry` was queued no earlier than `other`: a run with no time reads as queued first. */
 const queuedNoEarlier = (entry: ViewEntry, other: ViewEntry): boolean => (entry.queuedAt ?? 0) >= (other.queuedAt ?? 0);
 
+/** The chain through a run: the longest chain up to it (`upTo`, the run last), then the longest on from it (`onFrom`, the run last), first run first. */
+const throughRun = (upTo: readonly string[], onFrom: readonly string[]): readonly string[] => [...upTo, ...[...onFrom].reverse().slice(1)];
+
+/** The paths of each queue read, kept so a page of notes works them out once per read (each read of the queue is a new entries array, so a stale one is never reused). */
+const pathsByRead = new WeakMap<readonly ViewEntry[], ReadonlyMap<string, readonly string[]>>();
+
+/** The line a run on the critical path shows, such as "On the critical path: A11-500 → A11-501 → A11-502", or null when it is on none. Its answer depends on its arguments alone; the paths are worked out once per queue read. */
+export function criticalPathNote(entry: ViewEntry, entries: readonly ViewEntry[]): string | null {
+  let paths = pathsByRead.get(entries);
+  if (paths === undefined) {
+    paths = criticalPaths(entries);
+    pathsByRead.set(entries, paths);
+  }
+  const chain = newestRuns(entries).get(entry.ticket.key) === entry ? paths.get(entry.ticket.key) : undefined;
+  return chain === undefined ? null : `On the critical path: ${chain.join(" → ")}`;
+}
+
 /** Each ticket's newest run, by key: an older run of the ticket (one that crashed or failed before it was queued again) stands for nothing on the path. */
 function newestRuns(entries: readonly ViewEntry[]): ReadonlyMap<string, ViewEntry> {
   const newest = new Map<string, ViewEntry>();
@@ -32,14 +49,32 @@ function newestRuns(entries: readonly ViewEntry[]): ReadonlyMap<string, ViewEntr
 }
 
 /**
- * The keys of the runs in `open` that `entry` cannot finish before, in key order, read with the board's own rules: the blockers it waits on (`waitsOn`, which drops a done or canceled one and keeps
- * one it was stopped for until that wait ends), the blockers it starts stacked on (`stackedOn`), and the run its open pull request is built on while that pull request still waits on it
- * (`stackWaitNote`). A stacked run is not held from starting, but its pull request merges only after its base's, so its base still decides when the set finishes.
+ * The critical path through each run that is on one, by its key: the longest chain of runs still to finish in the set of runs its blockers join it to, first run first. A run on a cycle of blockers is on none. A run is on
+ * it when the longest chain through it is as long as the longest in its set, and that set's longest chain has two runs or more. Where chains tie, each run on one is on the path,
+ * and the chain given for it is the one through it. A run on no path has no entry. PURE.
  */
-function blockersIn(entry: ViewEntry, entries: readonly ViewEntry[], open: ReadonlySet<string>): string[] {
-  const built = entry.stackBase !== undefined && stackWaitNote(entry, entries) !== null ? [entry.stackBase.key] : [];
-  const keys = [...waitsOn(entry, entries), ...stackedOn(entry, entries)].map(({ key }) => key).concat(built);
-  return [...new Set(keys)].filter((key) => key !== entry.ticket.key && open.has(key)).sort();
+export function criticalPaths(entries: readonly ViewEntry[]): ReadonlyMap<string, readonly string[]> {
+  const graph = graphOf(entries);
+  const upTo = longestChains(graph.keys, graph.after);
+  const onFrom = longestChains(graph.keys, graph.before);
+  const chains = new Map(graph.keys.map((key) => [key, throughRun(upTo.get(key) ?? [], onFrom.get(key) ?? [])]));
+  const longest = longestBySet(graph, (key) => chains.get(key)?.length ?? 0);
+  return new Map(graph.keys.flatMap((key) => {
+    const chain = chains.get(key) ?? [];
+    return chain.length >= SHORTEST_PATH && chain.length === longest.get(key) ? [[key, chain] as const] : [];
+  }));
+}
+
+/** The runs still to finish on the board, each ticket's newest alone and none on a cycle of blockers, and the blockers between them. */
+function graphOf(entries: readonly ViewEntry[]): Graph {
+  const runs = [...newestRuns(entries).values()].filter((entry) => !OVER.has(runStatus(entry, entries)));
+  const open = new Set(runs.map(({ ticket }) => ticket.key));
+  const waits = new Map(runs.map((entry) => [entry.ticket.key, blockersIn(entry, entries, open)]));
+  const cycled = onCycles(waits);
+  const keys = [...open].filter((key) => !cycled.has(key)).sort();
+  const after = new Map(keys.map((key) => [key, (waits.get(key) ?? []).filter((blocker) => !cycled.has(blocker))]));
+  const before = new Map(keys.map((key) => [key, keys.filter((other) => after.get(other)?.includes(key))]));
+  return { keys, after, before };
 }
 
 /** The keys among `waits` (each key to the keys it waits on) that lie on a cycle: a key that its own waits lead back to. `wait-cycles.ts` reports such a cycle, and its runs are on no path. */
@@ -58,16 +93,15 @@ function onCycles(waits: ReadonlyMap<string, readonly string[]>): ReadonlySet<st
   return new Set([...waits.keys()].filter(leadsBack));
 }
 
-/** The runs still to finish on the board, each ticket's newest alone and none on a cycle of blockers, and the blockers between them. */
-function graphOf(entries: readonly ViewEntry[]): Graph {
-  const runs = [...newestRuns(entries).values()].filter((entry) => !OVER.has(runStatus(entry, entries)));
-  const open = new Set(runs.map(({ ticket }) => ticket.key));
-  const waits = new Map(runs.map((entry) => [entry.ticket.key, blockersIn(entry, entries, open)]));
-  const cycled = onCycles(waits);
-  const keys = [...open].filter((key) => !cycled.has(key)).sort();
-  const after = new Map(keys.map((key) => [key, (waits.get(key) ?? []).filter((blocker) => !cycled.has(blocker))]));
-  const before = new Map(keys.map((key) => [key, keys.filter((other) => after.get(other)?.includes(key))]));
-  return { keys, after, before };
+/**
+ * The keys of the runs in `open` that `entry` cannot finish before, in key order, read with the board's own rules: the blockers it waits on (`waitsOn`, which drops a done or canceled one and keeps
+ * one it was stopped for until that wait ends), the blockers it starts stacked on (`stackedOn`), and the run its open pull request is built on while that pull request still waits on it
+ * (`stackWaitNote`). A stacked run is not held from starting, but its pull request merges only after its base's, so its base still decides when the set finishes.
+ */
+function blockersIn(entry: ViewEntry, entries: readonly ViewEntry[], open: ReadonlySet<string>): string[] {
+  const built = entry.stackBase !== undefined && stackWaitNote(entry, entries) !== null ? [entry.stackBase.key] : [];
+  const keys = [...waitsOn(entry, entries), ...stackedOn(entry, entries)].map(({ key }) => key).concat(built);
+  return [...new Set(keys)].filter((key) => key !== entry.ticket.key && open.has(key)).sort();
 }
 
 /**
@@ -103,38 +137,4 @@ function longestBySet(graph: Graph, longest: (key: string) => number): ReadonlyM
     for (const key of members) sizes.set(key, size);
   }
   return sizes;
-}
-
-/** The chain through a run: the longest chain up to it (`upTo`, the run last), then the longest on from it (`onFrom`, the run last), first run first. */
-const throughRun = (upTo: readonly string[], onFrom: readonly string[]): readonly string[] => [...upTo, ...[...onFrom].reverse().slice(1)];
-
-/**
- * The critical path through each run that is on one, by its key: the longest chain of runs still to finish in the set of runs its blockers join it to, first run first. A run on a cycle of blockers is on none. A run is on
- * it when the longest chain through it is as long as the longest in its set, and that set's longest chain has two runs or more. Where chains tie, each run on one is on the path,
- * and the chain given for it is the one through it. A run on no path has no entry. PURE.
- */
-export function criticalPaths(entries: readonly ViewEntry[]): ReadonlyMap<string, readonly string[]> {
-  const graph = graphOf(entries);
-  const upTo = longestChains(graph.keys, graph.after);
-  const onFrom = longestChains(graph.keys, graph.before);
-  const chains = new Map(graph.keys.map((key) => [key, throughRun(upTo.get(key) ?? [], onFrom.get(key) ?? [])]));
-  const longest = longestBySet(graph, (key) => chains.get(key)?.length ?? 0);
-  return new Map(graph.keys.flatMap((key) => {
-    const chain = chains.get(key) ?? [];
-    return chain.length >= SHORTEST_PATH && chain.length === longest.get(key) ? [[key, chain] as const] : [];
-  }));
-}
-
-/** The paths of each queue read, kept so a page of notes works them out once per read (each read of the queue is a new entries array, so a stale one is never reused). */
-const pathsByRead = new WeakMap<readonly ViewEntry[], ReadonlyMap<string, readonly string[]>>();
-
-/** The line a run on the critical path shows, such as "On the critical path: A11-500 → A11-501 → A11-502", or null when it is on none. Its answer depends on its arguments alone; the paths are worked out once per queue read. */
-export function criticalPathNote(entry: ViewEntry, entries: readonly ViewEntry[]): string | null {
-  let paths = pathsByRead.get(entries);
-  if (paths === undefined) {
-    paths = criticalPaths(entries);
-    pathsByRead.set(entries, paths);
-  }
-  const chain = newestRuns(entries).get(entry.ticket.key) === entry ? paths.get(entry.ticket.key) : undefined;
-  return chain === undefined ? null : `On the critical path: ${chain.join(" → ")}`;
 }

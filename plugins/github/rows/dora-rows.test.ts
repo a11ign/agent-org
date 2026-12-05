@@ -21,7 +21,6 @@ import { recording } from "./recording-run.test.support.ts";
 
 type Any = any;
 
-// ---------------------------------------------------------------------------------------------------------------------
 // THE FIVE OPERATIONS: the argument list each builds and how the answer is read
 
 test("the commit a tag names is ONE read that carries the parents: the tag is encoded in the path, and the text is handed back as printed", () => {
@@ -68,7 +67,6 @@ test("the merge of a pull request is `pr view <n> -R <repo> --json mergeCommit,m
   assert.throws(() => pullMergeOf({ repo: "o/r", number: 1, run: recording("nope").run }), SyntaxError);
 });
 
-// ---------------------------------------------------------------------------------------------------------------------
 // THE BUDGET: which limit ended a call. Through the real `readRepository` and `githubReaders`, over the plugin's runner with an injected `exec`.
 // Each `commits/<tag>` call costs `COMMIT_MS` of a FAKE clock (`Date.now` counts the calls made), so a budget is about the count of tags and not about how fast this machine spawns.
 
@@ -151,7 +149,6 @@ test("the three are three different strings, and none says only `hit its time li
   for (const reason of [spent, own, left]) assert.doesNotMatch(reason, /hit its time limit/);
 });
 
-// ---------------------------------------------------------------------------------------------------------------------
 // THE CHILD: a `gh` that never returns is ended by the bound on the child (a11ign/a11ign#3736). The plugin's runner is built over `realExec` and a script written into a temp directory, so what ends it is
 // the real timeout and not a stub that answers "timed out".
 

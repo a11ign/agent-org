@@ -30,48 +30,46 @@ const defaultRun = (cmd: string, args: string[]): string =>
 /** The code host's program, run as `defaultRun` runs `git`: the hook's `GIT_*` variables off, stdin ignored, the same buffer, and what it prints on stderr kept to the failure's message. Started when a read first needs it. */
 const ghRun = (args: string[]): string => rows().runnerWith({ withoutGitEnv: true, maxBuffer: MAX_BUFFER, echo: false })(args);
 
-/**
- * Every branch on `origin` except `main`, with the tip sha and its commit date in ONE read.
- *
- * `%(refname:lstrip=3)` rather than `%(refname:short)`, and `--exclude` rather than a grep: #623's own
- * open-check recorded that `refs/remotes/origin/HEAD` has a short name of `origin`, so a grep for
- * `^HEAD$` never matches it, `origin/origin` is not a revision, and the error goes to stderr while the
- * line is counted anyway. A phantom in the population and a visible error that changed no number.
- *
- * PRUNED FIRST, #1282. A remote-tracking ref is a local cache, not a fact about the remote, and `git fetch`
- * without `--prune` never removes one. Measured 2026-09-13T12:40Z: 208 refs read here, 202 after
- * `git fetch --prune`, and the six were branches already deleted on origin. The returned list looks the
- * same either way, which is why the test pins the argv rather than the answer.
- *
- * THE FETCH LIVES HERE, NOT IN A CALLER, because both counts and the facts sweep read through this
- * function: the end-of-sweep count in `inventory` then sees what landed or left DURING the sweep, rather
- * than re-reading the cache the start fetched.
- */
-export function branchesWithTips({ run = defaultRun } = {}) {
-  run("git", ["fetch", "--prune", "origin"]);
-  const out = run("git", ["for-each-ref", "--format=%(refname:lstrip=3)\t%(objectname:short)\t%(committerdate:iso-strict)",
-    "refs/remotes/origin", "--exclude=refs/remotes/origin/HEAD"]);
-  return out.split("\n").filter((l) => l.trim() !== "").map((line) => {
-    const [branch, sha, at] = line.split("\t");
-    return { branch, lastCommit: { sha, at } };
-  }).filter((b) => b.branch !== "main");
+function main() {
+  refuseUnknownFlags([], { entry: import.meta.url, command: "pnpm run branches:inventory" });
+  const { counts, reconciliation, facts } = inventory();
+  const drift = Object.entries(reconciliation.drift).filter(([, n]) => n !== 0)
+    .map(([k, n]) => `${k} ${n > 0 ? "+" : ""}${n}`).join(", ");
+  process.stdout.write(`Read ${new Date().toISOString()} from origin after \`git fetch --prune origin\`, so deleted branches are not counted.\n\n`
+    + `branches on origin (excluding main): ${counts.candidates}\n`
+    + `  with no OPEN PR:                   ${counts.noOpenPR}\n`
+    + `    merged (0 commits main lacks):   ${counts.merged}\n`
+    + `    UNMERGED:                        ${counts.unmerged} carrying ${counts.commits} commits\n`
+    + `    partition: ${counts.merged} + ${counts.unmerged} = ${counts.merged + counts.unmerged}`
+    + `${reconciliation.endBalanced ? "" : "  <- DOES NOT BALANCE"}\n`
+    + `    reconcile (two reads, start vs end of this sweep): `
+    + `${drift === "" ? "no drift -- nothing landed while this ran" : drift}\n\n`
+    + `${renderInventory(facts)}\n`);
 }
 
-/**
- * Head refs of every OPEN PR -- the branches already visible to review.
- *
- * REST, not `gh pr list --json`, and that is not a style choice: `--json` routes through GraphQL, and on
- * 2026-09-13 at 11:25Z the org's shared GraphQL budget was exhausted while REST still had 4,641 of 5,000.
- * This tool failed on exactly that call. A read-only inventory that cannot run when the board is busy is
- * a tool for quiet afternoons, so every call here is REST.
- */
-export function openPrHeads() {
-  return new Set(rows().openPullHeadRefsOf({ repo: REPO, run: ghRun }));
-}
-
-/** How many commits this branch carries that `origin/main` does not. */
-export function aheadOf(branch: string, { run = defaultRun } = {}) {
-  return Number(run("git", ["rev-list", "--count", `origin/main..origin/${branch}`]).trim());
+/** The whole inventory: the four facts for every branch with no open PR and commits main lacks. */
+export function inventory({ run = defaultRun } = {}) {
+  const start = countsNow({ run });
+  const open = openPrHeads();
+  const noOpenPr = branchesWithTips({ run }).filter((b) => !open.has(b.branch));
+  const withAhead = noOpenPr.map((b) => ({ ...b, ahead: aheadOf(b.branch, { run }) }));
+  const unmerged = withAhead.filter((b) => b.ahead > 0);
+  const found = rowsFor([...new Set(unmerged.map((b) => rowNumberFromBranch(b.branch)).filter((n) => n !== null))]);
+  const timelines = new Map();
+  for (const [number, row] of found) {
+    if (row !== null && sessionFromLabels(row.labels) === null) timelines.set(number, timelineFor(number));
+  }
+  // THE SECOND READ, and `reconcile` is what compares them. #623: "the count at the end reconciles with
+  // the count at the start, or the difference is explained" -- a sum inside one read cannot do that, and
+  // printing one under the word `reconcile` is what worker-judge refused on #1273.
+  const end = countsNow({ run });
+  return {
+    counts: end,
+    reconciliation: reconcile(start, end),
+    facts: unmerged.map((b) => branchFacts({ ...b,
+      row: found.get(rowNumberFromBranch(b.branch)!) ?? null,
+      timeline: timelines.get(rowNumberFromBranch(b.branch)) ?? [] })),
+  };
 }
 
 /**
@@ -118,6 +116,50 @@ export function timelineFor(number: number) {
 }
 
 /**
+ * Every branch on `origin` except `main`, with the tip sha and its commit date in ONE read.
+ *
+ * `%(refname:lstrip=3)` rather than `%(refname:short)`, and `--exclude` rather than a grep: #623's own
+ * open-check recorded that `refs/remotes/origin/HEAD` has a short name of `origin`, so a grep for
+ * `^HEAD$` never matches it, `origin/origin` is not a revision, and the error goes to stderr while the
+ * line is counted anyway. A phantom in the population and a visible error that changed no number.
+ *
+ * PRUNED FIRST, #1282. A remote-tracking ref is a local cache, not a fact about the remote, and `git fetch`
+ * without `--prune` never removes one. Measured 2026-09-13T12:40Z: 208 refs read here, 202 after
+ * `git fetch --prune`, and the six were branches already deleted on origin. The returned list looks the
+ * same either way, which is why the test pins the argv rather than the answer.
+ *
+ * THE FETCH LIVES HERE, NOT IN A CALLER, because both counts and the facts sweep read through this
+ * function: the end-of-sweep count in `inventory` then sees what landed or left DURING the sweep, rather
+ * than re-reading the cache the start fetched.
+ */
+export function branchesWithTips({ run = defaultRun } = {}) {
+  run("git", ["fetch", "--prune", "origin"]);
+  const out = run("git", ["for-each-ref", "--format=%(refname:lstrip=3)\t%(objectname:short)\t%(committerdate:iso-strict)",
+    "refs/remotes/origin", "--exclude=refs/remotes/origin/HEAD"]);
+  return out.split("\n").filter((l) => l.trim() !== "").map((line) => {
+    const [branch, sha, at] = line.split("\t");
+    return { branch, lastCommit: { sha, at } };
+  }).filter((b) => b.branch !== "main");
+}
+
+/**
+ * Head refs of every OPEN PR -- the branches already visible to review.
+ *
+ * REST, not `gh pr list --json`, and that is not a style choice: `--json` routes through GraphQL, and on
+ * 2026-09-13 at 11:25Z the org's shared GraphQL budget was exhausted while REST still had 4,641 of 5,000.
+ * This tool failed on exactly that call. A read-only inventory that cannot run when the board is busy is
+ * a tool for quiet afternoons, so every call here is REST.
+ */
+export function openPrHeads() {
+  return new Set(rows().openPullHeadRefsOf({ repo: REPO, run: ghRun }));
+}
+
+/** How many commits this branch carries that `origin/main` does not. */
+export function aheadOf(branch: string, { run = defaultRun } = {}) {
+  return Number(run("git", ["rev-list", "--count", `origin/main..origin/${branch}`]).trim());
+}
+
+/**
  * The counts alone, cheaply -- one git read plus one REST call. Taken at the START and again at the END
  * of a sweep, because the sweep itself takes about a minute and branches land during it.
  */
@@ -130,47 +172,5 @@ export function countsNow({ run = defaultRun } = {}) {
   return { candidates: all.length, noOpenPR: noOpenPr.length,
     merged: ahead.length - unmerged.length, unmerged: unmerged.length,
     commits: unmerged.reduce((a, b) => a + b, 0) };
-}
-
-/** The whole inventory: the four facts for every branch with no open PR and commits main lacks. */
-export function inventory({ run = defaultRun } = {}) {
-  const start = countsNow({ run });
-  const open = openPrHeads();
-  const noOpenPr = branchesWithTips({ run }).filter((b) => !open.has(b.branch));
-  const withAhead = noOpenPr.map((b) => ({ ...b, ahead: aheadOf(b.branch, { run }) }));
-  const unmerged = withAhead.filter((b) => b.ahead > 0);
-  const found = rowsFor([...new Set(unmerged.map((b) => rowNumberFromBranch(b.branch)).filter((n) => n !== null))]);
-  const timelines = new Map();
-  for (const [number, row] of found) {
-    if (row !== null && sessionFromLabels(row.labels) === null) timelines.set(number, timelineFor(number));
-  }
-  // THE SECOND READ, and `reconcile` is what compares them. #623: "the count at the end reconciles with
-  // the count at the start, or the difference is explained" -- a sum inside one read cannot do that, and
-  // printing one under the word `reconcile` is what worker-judge refused on #1273.
-  const end = countsNow({ run });
-  return {
-    counts: end,
-    reconciliation: reconcile(start, end),
-    facts: unmerged.map((b) => branchFacts({ ...b,
-      row: found.get(rowNumberFromBranch(b.branch)!) ?? null,
-      timeline: timelines.get(rowNumberFromBranch(b.branch)) ?? [] })),
-  };
-}
-
-function main() {
-  refuseUnknownFlags([], { entry: import.meta.url, command: "pnpm run branches:inventory" });
-  const { counts, reconciliation, facts } = inventory();
-  const drift = Object.entries(reconciliation.drift).filter(([, n]) => n !== 0)
-    .map(([k, n]) => `${k} ${n > 0 ? "+" : ""}${n}`).join(", ");
-  process.stdout.write(`Read ${new Date().toISOString()} from origin after \`git fetch --prune origin\`, so deleted branches are not counted.\n\n`
-    + `branches on origin (excluding main): ${counts.candidates}\n`
-    + `  with no OPEN PR:                   ${counts.noOpenPR}\n`
-    + `    merged (0 commits main lacks):   ${counts.merged}\n`
-    + `    UNMERGED:                        ${counts.unmerged} carrying ${counts.commits} commits\n`
-    + `    partition: ${counts.merged} + ${counts.unmerged} = ${counts.merged + counts.unmerged}`
-    + `${reconciliation.endBalanced ? "" : "  <- DOES NOT BALANCE"}\n`
-    + `    reconcile (two reads, start vs end of this sweep): `
-    + `${drift === "" ? "no drift -- nothing landed while this ran" : drift}\n\n`
-    + `${renderInventory(facts)}\n`);
 }
 if (import.meta.url === pathToFileURL(process.argv[1] ? realpathSync(process.argv[1]) : "").href) main();

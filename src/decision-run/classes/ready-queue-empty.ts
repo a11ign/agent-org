@@ -78,23 +78,7 @@ export function itemOf(order: Pick<DecisionOrder, "causeKey">): ItemRef | null {
   return /(?:^|\/)ready-queue-empty\//.test(order.causeKey) ? RECORD_ITEM : null;
 }
 
-/** A row mention as an item, or `null` for text that names none or a tracker the project does not declare. */
-export function refOf(mention: string): ItemRef | null {
-  const found = /^([a-z0-9-]+)?#(\d+)$/.exec(mention.trim());
-  const scope = found === null ? undefined : SCOPES[found[1] ?? ""];
-  return found === null || scope === undefined ? null : { tracker: "github", scope, id: Number(found[2]) };
-}
-
 const headOf = (order: DecisionOrder): string | null => HEAD_PATTERN.exec(order.prompt ?? "")?.[1]?.toLowerCase() ?? null;
-
-/** Whether the item's edges are all closed. The adapter lists only OPEN `blockedBy`, so an entry there is an edge that holds. */
-function edgesClosed(item: TicketItem, nowMs: number): boolean {
-  const r = item.relations;
-  if (r.blockedBy.length > 0 || r.waitingFor.length > 0) return false;
-  if (r.notBefore === null) return true;
-  const at = Date.parse(r.notBefore);
-  return !Number.isNaN(at) && at <= nowMs;
-}
 
 export function buildQuestion(order: DecisionOrder, port: Port, nowMs: number = Date.now()): BriefQuestion {
   const anchored = port.readItem(RECORD_ITEM) !== null;
@@ -122,21 +106,6 @@ export function tierQuestion(): BriefQuestion {
   };
 }
 
-/** The rows an answer names, as items read now and still shelved; `null` when any named row is unreadable, is no row, or has left the shelf. */
-function shelvedRows(rows: unknown, port: Port): { ref: ItemRef; item: TicketItem }[] | null {
-  const isMalformedRows = !Array.isArray(rows) || rows.length === 0 || rows.length > MAX_ROWS || rows.some((r) => typeof r !== "string");
-  if (isMalformedRows) return null;
-  const out: { ref: ItemRef; item: TicketItem }[] = [];
-  for (const mention of rows as string[]) {
-    const ref = refOf(mention);
-    const item = ref === null ? null : port.readItem(ref);
-    if (ref === null || item === null || !SHELVED.has(item.state)) return null;
-    if (out.some((o) => o.ref.scope === ref.scope && o.ref.id === ref.id)) return null;
-    out.push({ ref, item });
-  }
-  return out;
-}
-
 export function actionsFor(answer: unknown, order: DecisionOrder): readonly DecisionAction[] {
   if (typeof answer !== "object" || answer === null) return [];
   const { answer: chosen, text, rows, openCheckHead } = answer as { answer?: unknown; text?: unknown; rows?: unknown; openCheckHead?: unknown };
@@ -159,6 +128,37 @@ export function actionsFor(answer: unknown, order: DecisionOrder): readonly Deci
     { type: "post", item: ref, kind: "promote", text },
     { type: "change", item: ref, change: { state: "ready" } },
   ]);
+}
+
+/** The rows an answer names, as items read now and still shelved; `null` when any named row is unreadable, is no row, or has left the shelf. */
+function shelvedRows(rows: unknown, port: Port): { ref: ItemRef; item: TicketItem }[] | null {
+  const isMalformedRows = !Array.isArray(rows) || rows.length === 0 || rows.length > MAX_ROWS || rows.some((r) => typeof r !== "string");
+  if (isMalformedRows) return null;
+  const out: { ref: ItemRef; item: TicketItem }[] = [];
+  for (const mention of rows as string[]) {
+    const ref = refOf(mention);
+    const item = ref === null ? null : port.readItem(ref);
+    if (ref === null || item === null || !SHELVED.has(item.state)) return null;
+    if (out.some((o) => o.ref.scope === ref.scope && o.ref.id === ref.id)) return null;
+    out.push({ ref, item });
+  }
+  return out;
+}
+
+/** A row mention as an item, or `null` for text that names none or a tracker the project does not declare. */
+export function refOf(mention: string): ItemRef | null {
+  const found = /^([a-z0-9-]+)?#(\d+)$/.exec(mention.trim());
+  const scope = found === null ? undefined : SCOPES[found[1] ?? ""];
+  return found === null || scope === undefined ? null : { tracker: "github", scope, id: Number(found[2]) };
+}
+
+/** Whether the item's edges are all closed. The adapter lists only OPEN `blockedBy`, so an entry there is an edge that holds. */
+function edgesClosed(item: TicketItem, nowMs: number): boolean {
+  const r = item.relations;
+  if (r.blockedBy.length > 0 || r.waitingFor.length > 0) return false;
+  if (r.notBefore === null) return true;
+  const at = Date.parse(r.notBefore);
+  return !Number.isNaN(at) && at <= nowMs;
 }
 
 const readyQueueEmpty: DecisionClass = { cause: CAUSE, schema: SCHEMA, allowed: ALLOWED, buildQuestion, tierQuestion, actionsFor };

@@ -45,51 +45,6 @@ export const SATISFIED = new Set(["success", "skipped", "neutral"]);
 export const NO_VERDICT = "cancelled";
 
 /**
- * THE NEWEST RUN PER NAME -- #902, and it is a correctness fix rather than tidying.
- *
- * GitHub keeps every check run for a head, so one name appears once per workflow run: a cancelled or
- * superseded attempt sits in the list beside the one that actually decided. This module read EVERY entry
- * (`unfinished` and `failing` swept the whole array, and `new Map` kept whichever came last in it), so a
- * single cancelled run made a green pull request read red. **Measured on 2026-09-11: two different
- * sessions read #996 as red within twenty minutes, from a `gate` job in a run that had been cancelled
- * 22 seconds after it started.**
- *
- * BY ID, NOT BY `completedAt`: an id is monotonic and always present, while a run still in flight has no
- * completion time at all -- ordering on that would drop exactly the in-flight run the STILL RUNNING
- * sentence exists to report. A run carrying no id sorts oldest and ties go to array order, so a caller
- * that does not supply ids keeps precisely its previous behaviour rather than silently losing runs.
- *
- * @param {{id?: number, name: string, status: string, conclusion: string | null}[]} runs
- * @returns {{id?: number, name: string, status: string, conclusion: string | null}[]}
- */
-export function newestPerName(runs: { id?: number; name: string; status: string; conclusion: string | null; }[]): { id?: number; name: string; status: string; conclusion: string | null; }[] {
-  /** @type {Map<string, {id?: number, name: string, status: string, conclusion: string | null}>} */
-  const byName: Map<string, { id?: number; name: string; status: string; conclusion: string | null; }> = new Map();
-  for (const run of runs) {
-    const seen = byName.get(run.name);
-    const isNewerRun = !seen || (run.id ?? 0) >= (seen.id ?? 0);
-    if (isNewerRun) byName.set(run.name, run);
-  }
-  return [...byName.values()];
-}
-
-/**
- * Is anything still going, so that a context with no run yet may simply not have started?
- *
- * A SUPERSEDED RUN COUNTS, and that is #1007's ruling rather than a convenience: a cancelled context
- * means a replacement run is already going, which is the same world as one in flight and the same
- * remedy. Taking only `inFlight` here would report an absence on a head whose replacement run has not
- * yet produced its check-runs -- the exact moment this is for.
- *
- * @param {string[]} inFlight
- * @param {string[]} superseded
- * @returns {boolean}
- */
-function unfinishedElsewhere(inFlight: string[], superseded: string[]): boolean {
-  return inFlight.length > 0 || superseded.length > 0;
-}
-
-/**
  * @param {{headRefOid: string}} pr
  * @param {string[]} required
  * @param {{id?: number, name: string, status: string, conclusion: string | null}[]} runs
@@ -147,4 +102,49 @@ export function checkReasons(pr: { headRefOid: string; }, required: string[], ru
     unfinished.length > 0 && `STILL RUNNING: ${unfinished.join(", ")}. Not a refusal forever — ask again.`,
     failing.length > 0 && `FAILING: ${failing.join(", ")}.`,
   ].filter(/** @returns {reason is string} */ (reason): reason is string => Boolean(reason));
+}
+
+/**
+ * Is anything still going, so that a context with no run yet may simply not have started?
+ *
+ * A SUPERSEDED RUN COUNTS, and that is #1007's ruling rather than a convenience: a cancelled context
+ * means a replacement run is already going, which is the same world as one in flight and the same
+ * remedy. Taking only `inFlight` here would report an absence on a head whose replacement run has not
+ * yet produced its check-runs -- the exact moment this is for.
+ *
+ * @param {string[]} inFlight
+ * @param {string[]} superseded
+ * @returns {boolean}
+ */
+function unfinishedElsewhere(inFlight: string[], superseded: string[]): boolean {
+  return inFlight.length > 0 || superseded.length > 0;
+}
+
+/**
+ * THE NEWEST RUN PER NAME -- #902, and it is a correctness fix rather than tidying.
+ *
+ * GitHub keeps every check run for a head, so one name appears once per workflow run: a cancelled or
+ * superseded attempt sits in the list beside the one that actually decided. This module read EVERY entry
+ * (`unfinished` and `failing` swept the whole array, and `new Map` kept whichever came last in it), so a
+ * single cancelled run made a green pull request read red. **Measured on 2026-09-11: two different
+ * sessions read #996 as red within twenty minutes, from a `gate` job in a run that had been cancelled
+ * 22 seconds after it started.**
+ *
+ * BY ID, NOT BY `completedAt`: an id is monotonic and always present, while a run still in flight has no
+ * completion time at all -- ordering on that would drop exactly the in-flight run the STILL RUNNING
+ * sentence exists to report. A run carrying no id sorts oldest and ties go to array order, so a caller
+ * that does not supply ids keeps precisely its previous behaviour rather than silently losing runs.
+ *
+ * @param {{id?: number, name: string, status: string, conclusion: string | null}[]} runs
+ * @returns {{id?: number, name: string, status: string, conclusion: string | null}[]}
+ */
+export function newestPerName(runs: { id?: number; name: string; status: string; conclusion: string | null; }[]): { id?: number; name: string; status: string; conclusion: string | null; }[] {
+  /** @type {Map<string, {id?: number, name: string, status: string, conclusion: string | null}>} */
+  const byName: Map<string, { id?: number; name: string; status: string; conclusion: string | null; }> = new Map();
+  for (const run of runs) {
+    const seen = byName.get(run.name);
+    const isNewerRun = !seen || (run.id ?? 0) >= (seen.id ?? 0);
+    if (isNewerRun) byName.set(run.name, run);
+  }
+  return [...byName.values()];
 }

@@ -25,6 +25,9 @@ export type HeadSpend = Readonly<{ head: string }> & Spend & Readonly<{ byOs: Re
 const NONE: Spend = { jobs: 0, minutes: 0, weighted: 0 };
 const noneByOs = (): Record<RunnerOs, Spend> => ({ linux: NONE, windows: NONE, macos: NONE, "self-hosted": NONE });
 
+/** The weight of a job whose runner has `labels`. PURE. */
+export const weightOf = (labels: readonly string[]): number => WEIGHT[osOf(labels)];
+
 /** The runner kind a job's labels name: `self-hosted` wins over every other label, then a label starting `macos` or `windows`, and anything else is a GitHub-hosted Linux runner. PURE. */
 export function osOf(labels: readonly string[]): RunnerOs {
   const lowered = labels.map((label) => label.toLowerCase());
@@ -34,37 +37,19 @@ export function osOf(labels: readonly string[]): RunnerOs {
   return "linux";
 }
 
-/** The weight of a job whose runner has `labels`. PURE. */
-export const weightOf = (labels: readonly string[]): number => WEIGHT[osOf(labels)];
-
 const MINUTE_MS = 60_000;
 
-/**
- * The minutes a job is billed for: how long it ran, rounded up to a whole minute. A job that has not completed has cost nothing yet, and so has one that never ran (a skipped job starts and completes at the same moment). A job whose times
- * run backwards, or that cannot be read, is nothing too. PURE.
- */
-export function minutesOf(job: BranchCiRun["jobs"][number]): number {
-  if (job.startedAt === null || job.completedAt === null) return 0;
-  const ran = Date.parse(job.completedAt) - Date.parse(job.startedAt);
-  return Number.isFinite(ran) && ran > 0 ? Math.ceil(ran / MINUTE_MS) : 0;
-}
-
 const add = (a: Spend, b: Spend): Spend => ({ jobs: a.jobs + b.jobs, minutes: a.minutes + b.minutes, weighted: a.weighted + b.weighted });
-
-/** The spend of one run's jobs, in total and by runner kind. PURE. */
-function spendOfJobs(jobs: BranchCiRun["jobs"]): Pick<HeadSpend, "byOs"> & Spend {
-  const byOs = noneByOs();
-  for (const job of jobs) {
-    const os = osOf(job.labels);
-    const minutes = minutesOf(job);
-    byOs[os] = add(byOs[os], { jobs: 1, minutes, weighted: minutes * WEIGHT[os] });
-  }
-  return { ...RUNNER_OSES.reduce<Spend>((sum, os) => add(sum, byOs[os]), NONE), byOs };
-}
 
 /** `a` and `b` together, by runner kind. */
 const addByOs = (a: Readonly<Record<RunnerOs, Spend>>, b: Readonly<Record<RunnerOs, Spend>>): Record<RunnerOs, Spend> =>
   Object.fromEntries(RUNNER_OSES.map((os) => [os, add(a[os], b[os])])) as Record<RunnerOs, Spend>;
+
+/** The totals of `runs`: a push for each distinct head, and every head's work added up. PURE. */
+export function totalsOf(runs: readonly BranchCiRun[]): CiTotals {
+  const heads = spendByHead(runs);
+  return { pushes: heads.length, ...heads.reduce<Spend>((sum, head) => add(sum, head), NONE), byOs: heads.reduce((sum, head) => addByOs(sum, head.byOs), noneByOs()) };
+}
 
 /**
  * The work of each head that has at least one workflow run in `runs`, in the order the heads first appear: the jobs, minutes and weighted minutes of every run on it, by runner kind. A head with a re-run, or with several workflows,
@@ -80,10 +65,25 @@ export function spendByHead(runs: readonly BranchCiRun[]): HeadSpend[] {
   return [...heads.values()];
 }
 
-/** The totals of `runs`: a push for each distinct head, and every head's work added up. PURE. */
-export function totalsOf(runs: readonly BranchCiRun[]): CiTotals {
-  const heads = spendByHead(runs);
-  return { pushes: heads.length, ...heads.reduce<Spend>((sum, head) => add(sum, head), NONE), byOs: heads.reduce((sum, head) => addByOs(sum, head.byOs), noneByOs()) };
+/** The spend of one run's jobs, in total and by runner kind. PURE. */
+function spendOfJobs(jobs: BranchCiRun["jobs"]): Pick<HeadSpend, "byOs"> & Spend {
+  const byOs = noneByOs();
+  for (const job of jobs) {
+    const os = osOf(job.labels);
+    const minutes = minutesOf(job);
+    byOs[os] = add(byOs[os], { jobs: 1, minutes, weighted: minutes * WEIGHT[os] });
+  }
+  return { ...RUNNER_OSES.reduce<Spend>((sum, os) => add(sum, byOs[os]), NONE), byOs };
+}
+
+/**
+ * The minutes a job is billed for: how long it ran, rounded up to a whole minute. A job that has not completed has cost nothing yet, and so has one that never ran (a skipped job starts and completes at the same moment). A job whose times
+ * run backwards, or that cannot be read, is nothing too. PURE.
+ */
+export function minutesOf(job: BranchCiRun["jobs"][number]): number {
+  if (job.startedAt === null || job.completedAt === null) return 0;
+  const ran = Date.parse(job.completedAt) - Date.parse(job.startedAt);
+  return Number.isFinite(ran) && ran > 0 ? Math.ceil(ran / MINUTE_MS) : 0;
 }
 
 /** The runs created at or after `since` (epoch milliseconds): a run's own figures count from its first start. A run whose creation time cannot be read is left out. PURE. */

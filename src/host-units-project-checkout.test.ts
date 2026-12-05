@@ -23,16 +23,16 @@ const PROJECT_UNITS = join(PROJECT_ROOT, ".agent-org/units");
 /** A git stub that answers "on no ref": an orphan with no history is a plain orphan, and no real `git` is asked about this repository. */
 const ON_NO_REF = (() => "") as never;
 
-function git(dir: string, args: string[]): string {
-  return execFileSync("git", ["-C", dir, ...args], { encoding: "utf8", env: sandboxGitEnv() }).trim();
-}
-
 /** A checkout with one commit, and that commit's short sha. */
 function checkout(): { dir: string; sha: string } {
   const dir = tmpDir("project-checkout-");
   git(dir, ["init", "-q"]);
   git(dir, ["-c", "user.name=test", "-c", "user.email=test@example.invalid", "commit", "-q", "--allow-empty", "-m", "init"]);
   return { dir, sha: git(dir, ["rev-parse", "--short", "HEAD"]) };
+}
+
+function git(dir: string, args: string[]): string {
+  return execFileSync("git", ["-C", dir, ...args], { encoding: "utf8", env: sandboxGitEnv() }).trim();
 }
 
 /** An installed directory holding copies of `names`, read from the fixture project's units. */

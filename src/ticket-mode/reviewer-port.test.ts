@@ -31,23 +31,6 @@ const source: TicketSource = createFakeTracker();
 const at = (ms: number) => new Date(ms).toISOString();
 const review = (login: string, state: string, commit: string, ms: number) => ({ author: { login }, state, commit: { oid: commit }, submittedAt: at(ms) });
 
-/** A herdr that opens workspaces and starts agents, and lists each label in `status` as a workspace. */
-function herdr(status: Map<string, string>) {
-  const calls: string[][] = [];
-  let next = 0;
-  const run = (args: string[]) => {
-    calls.push(args);
-    if (args.includes("create")) {
-      next += 1;
-      return JSON.stringify({ result: { root_pane: { pane_id: `w${next}:p1` }, workspace: { workspace_id: `w${next}` } } });
-    }
-    if (args.includes("agent") && args.includes("list")) return JSON.stringify({ result: { agents: [...status].map(([label]) => ({ name: null, workspace_id: `w${label.replace(/\D/g, "")}`, agent_session: { value: `session-${label}` } })) } });
-    if (args.includes("list")) return JSON.stringify({ result: { workspaces: [...status].map(([label, s]) => ({ label, workspace_id: `w${label.replace(/\D/g, "")}`, agent_status: s })) } });
-    return JSON.stringify({ type: "ok" });
-  };
-  return { run, calls };
-}
-
 const GREEN = [{ name: "gate", status: "COMPLETED", conclusion: "SUCCESS" }];
 
 /** A commit status as GitHub keeps it on a head: its id, its context, when it was written, and its description. */
@@ -56,6 +39,9 @@ type Status = { id: number; context: string; created_at: string; description: st
 /** The claim entries among a pull request's head statuses, in the order they were written. */
 const claimEntriesOf = (pr: { statuses?: Status[] }) =>
   (pr.statuses ??= []).filter((status) => status.context === "agent-org/review").map((status) => ({ id: status.id, description: status.description, created: Date.parse(status.created_at) }));
+
+/** The code host a port is given, which also keeps its claims, so a claim written through one port is read back through another, and no test reaches GitHub. */
+const claiming = (fake: ReturnType<typeof ghFor>) => ({ codeHost: fake.codeHost, mint: () => null });
 
 /**
  * GitHub as the reviewer's tests see it: the pull request `pr` describes, held by the code host (the fake) for every read of a pull request, and its head's commit statuses, which its claim
@@ -89,9 +75,6 @@ function ghFor(pr: { head: string; reviews?: unknown[]; outside?: boolean; check
   return { pr, codeHost };
 }
 
-/** The code host a port is given, which also keeps its claims, so a claim written through one port is read back through another, and no test reaches GitHub. */
-const claiming = (fake: ReturnType<typeof ghFor>) => ({ codeHost: fake.codeHost, mint: () => null });
-
 /** A reviewer port that records each start and reports none live, so only the pool's own once-per-head memory stops a second start. */
 function fakePort() {
   const starts: ReviewerRef[] = [];
@@ -102,6 +85,20 @@ function fakePort() {
     settled: async () => "working", verdictFileOf: () => null, repostVerdict: async () => ({ posted: true }), reprompt: async () => ({ prompted: true }),
   };
   return { port, starts };
+}
+
+/** NBF-1 run to a ready pull request: its worker wrote a `ready-pr` outcome and ended, with its transcript where a round would resume it. */
+async function readyPrRun(github: ReturnType<typeof ghFor>, port: ReviewerPort, tickets?: Record<string, unknown>) {
+  await loadReviewerGate();
+  const made = setup(github, port, tickets);
+  mkdirSync(join(made.root, "transcripts", "-Users-me-work"), { recursive: true });
+  writeFileSync(join(made.root, "transcripts", "-Users-me-work", "session-t-nbf-1.jsonl"), "{}\n");
+  await made.pool.tick();
+  made.status.set(herdrName("NBF-1"), "idle");
+  writeFileSync(join(ticketDir(made.settings, "NBF-1"), "outcome.json"), JSON.stringify({ kind: "ready-pr", prs: [{ repo: "nbl-ui-netbox", url: PR_URL }] }));
+  await made.pool.tick();
+  made.status.delete(herdrName("NBF-1"));
+  return made;
 }
 
 function setup(github: ReturnType<typeof ghFor>, port: ReviewerPort, tickets: Record<string, unknown> = { drafts: false, reviewer: "atomic" }) {
@@ -117,18 +114,21 @@ function setup(github: ReturnType<typeof ghFor>, port: ReviewerPort, tickets: Re
   return { settings, pool, status, h, entry, root };
 }
 
-/** NBF-1 run to a ready pull request: its worker wrote a `ready-pr` outcome and ended, with its transcript where a round would resume it. */
-async function readyPrRun(github: ReturnType<typeof ghFor>, port: ReviewerPort, tickets?: Record<string, unknown>) {
-  await loadReviewerGate();
-  const made = setup(github, port, tickets);
-  mkdirSync(join(made.root, "transcripts", "-Users-me-work"), { recursive: true });
-  writeFileSync(join(made.root, "transcripts", "-Users-me-work", "session-t-nbf-1.jsonl"), "{}\n");
-  await made.pool.tick();
-  made.status.set(herdrName("NBF-1"), "idle");
-  writeFileSync(join(ticketDir(made.settings, "NBF-1"), "outcome.json"), JSON.stringify({ kind: "ready-pr", prs: [{ repo: "nbl-ui-netbox", url: PR_URL }] }));
-  await made.pool.tick();
-  made.status.delete(herdrName("NBF-1"));
-  return made;
+/** A herdr that opens workspaces and starts agents, and lists each label in `status` as a workspace. */
+function herdr(status: Map<string, string>) {
+  const calls: string[][] = [];
+  let next = 0;
+  const run = (args: string[]) => {
+    calls.push(args);
+    if (args.includes("create")) {
+      next += 1;
+      return JSON.stringify({ result: { root_pane: { pane_id: `w${next}:p1` }, workspace: { workspace_id: `w${next}` } } });
+    }
+    if (args.includes("agent") && args.includes("list")) return JSON.stringify({ result: { agents: [...status].map(([label]) => ({ name: null, workspace_id: `w${label.replace(/\D/g, "")}`, agent_session: { value: `session-${label}` } })) } });
+    if (args.includes("list")) return JSON.stringify({ result: { workspaces: [...status].map(([label, s]) => ({ label, workspace_id: `w${label.replace(/\D/g, "")}`, agent_status: s })) } });
+    return JSON.stringify({ type: "ok" });
+  };
+  return { run, calls };
 }
 
 /** Let the tick that a feedback round wakes, which `watchFeedback` does not wait for, start the round. */

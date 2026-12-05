@@ -30,41 +30,7 @@ const SHELL_C = /(?<![\w-])(?:ba|z|da|k)?sh\s+(?:-[A-Za-z]+\s+)*-[A-Za-z]*c\b/;
 const INTERPRETER_E = /(?<![\w-])(?:node(?:js)?|python3?)\s+(?:[^\s'"]+\s+)*?(?:-e|--eval|-p|--print|-c)\s/;
 const SCRIPT_REMOVAL = /(?<![\w-])(?:rm|rmSync|rmdirSync|unlink|unlinkSync|rmtree)(?![\w-])/;
 
-/** Whether some `rm` in `command` has an argument that is a `$VAR` or a glob: the target the check cannot resolve statically. */
-function hasVariableTarget(command: string): boolean {
-  return command.split(/\r?\n|[;|&]+/).some((segment) => {
-    const at = segment.search(RM);
-    return at >= 0 && /[$*]/.test(segment.slice(at + 2));
-  });
-}
-
-/**
- * THE SHAPE OF A DENIED COMMAND. Most specific first: a `bash|sh|zsh|dash|ksh -c` whose script holds an `rm`, or a `$` or a backtick, is `nested-shell-c` even when the script then
- * runs `node -e` (the quoting that nests is what the check cannot read; the set matches `refuse-unreadable-command.ts`, which refuses the same shapes); then `node -e`/`python -c` with a
- * removal in the script; then an `rm` whose target is a `$VAR` or a glob; anything else, and a command nobody could find (`null`), is `other`: a denial is never dropped for want of a shape.
- */
-export function denialShape(command: string | null): DenialShape {
-  if (command === null) return "other";
-  const shell = SHELL_C.exec(command);
-  if (shell !== null) {
-    const script = command.slice(shell.index + shell[0].length);
-    if (RM.test(script) || /[$`]/.test(script)) return "nested-shell-c";
-  }
-  const interpreter = INTERPRETER_E.exec(command);
-  if (interpreter !== null && SCRIPT_REMOVAL.test(command.slice(interpreter.index))) return "node-e-rm";
-  if (hasVariableTarget(command)) return "variable-target";
-  return "other";
-}
-
 type Block = { type?: unknown, id?: unknown, tool_use_id?: unknown, input?: { command?: unknown }, content?: unknown };
-
-/** The text a `tool_result` carries: its string content, or the first text block of a list. `null` for anything else. */
-function resultText(content: unknown): string | null {
-  if (typeof content === "string") return content;
-  if (!Array.isArray(content)) return null;
-  const first = content[0];
-  return typeof first?.text === "string" ? first.text : null;
-}
 
 const basename = (path: string): string => path.split("/").filter((part) => part !== "").pop() ?? "";
 
@@ -109,6 +75,40 @@ export function safetyCheckDenials({ text, file = "", since = Number.NEGATIVE_IN
     }
   }
   return [...days.values()].filter(({ latest }) => latest >= since).map(({ latest: _latest, ...incident }) => incident);
+}
+
+/** The text a `tool_result` carries: its string content, or the first text block of a list. `null` for anything else. */
+function resultText(content: unknown): string | null {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return null;
+  const first = content[0];
+  return typeof first?.text === "string" ? first.text : null;
+}
+
+/**
+ * THE SHAPE OF A DENIED COMMAND. Most specific first: a `bash|sh|zsh|dash|ksh -c` whose script holds an `rm`, or a `$` or a backtick, is `nested-shell-c` even when the script then
+ * runs `node -e` (the quoting that nests is what the check cannot read; the set matches `refuse-unreadable-command.ts`, which refuses the same shapes); then `node -e`/`python -c` with a
+ * removal in the script; then an `rm` whose target is a `$VAR` or a glob; anything else, and a command nobody could find (`null`), is `other`: a denial is never dropped for want of a shape.
+ */
+export function denialShape(command: string | null): DenialShape {
+  if (command === null) return "other";
+  const shell = SHELL_C.exec(command);
+  if (shell !== null) {
+    const script = command.slice(shell.index + shell[0].length);
+    if (RM.test(script) || /[$`]/.test(script)) return "nested-shell-c";
+  }
+  const interpreter = INTERPRETER_E.exec(command);
+  if (interpreter !== null && SCRIPT_REMOVAL.test(command.slice(interpreter.index))) return "node-e-rm";
+  if (hasVariableTarget(command)) return "variable-target";
+  return "other";
+}
+
+/** Whether some `rm` in `command` has an argument that is a `$VAR` or a glob: the target the check cannot resolve statically. */
+function hasVariableTarget(command: string): boolean {
+  return command.split(/\r?\n|[;|&]+/).some((segment) => {
+    const at = segment.search(RM);
+    return at >= 0 && /[$*]/.test(segment.slice(at + 2));
+  });
 }
 
 /** The ledger events: one per incident (`recordFailures` skips a (key, ref) already logged, so a session-day the daily pass sees twice is one line). */

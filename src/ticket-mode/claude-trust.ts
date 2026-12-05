@@ -28,56 +28,10 @@ const SWAP_TRIES = 5;
 /** Claude Code's global config, as far as trust goes: the rest of it is kept as it was read. */
 export type ClaudeConfig = Readonly<Record<string, unknown>>;
 
-/** The global config Claude Code reads: `$CLAUDE_CONFIG_DIR/.claude.json` when that is set, else `~/.claude.json`. PURE. */
-export function claudeConfigPath(env: Readonly<Record<string, string | undefined>>, home: string = homedir()): string {
-  const dir = env.CLAUDE_CONFIG_DIR;
-  return dir === undefined || dir === "" ? join(home, ".claude.json") : join(dir, ".claude.json");
-}
-
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
-
-/**
- * `config` with `projects[dir].hasTrustDialogAccepted = true` for each of `dirs`, as absolute paths. Every other key, and every other field of a project entry, is kept. A dir already
- * trusted is left alone, and `changed` says whether anything was added. Throws when `projects` is there and is not an object: what it holds is not this code's to replace. PURE.
- */
-export function withTrusted(config: ClaudeConfig, dirs: readonly string[]): { config: ClaudeConfig; changed: boolean } {
-  if (config.projects !== undefined && !isRecord(config.projects)) throw new Error("its `projects` is not a JSON object, so it was left as it is");
-  const projects: Record<string, unknown> = isRecord(config.projects) ? { ...config.projects } : {};
-  let changed = false;
-  for (const dir of dirs.map((each) => resolve(each))) {
-    const entry = projects[dir];
-    if (isRecord(entry) && entry.hasTrustDialogAccepted === true) continue;
-    projects[dir] = { ...(isRecord(entry) ? entry : {}), hasTrustDialogAccepted: true };
-    changed = true;
-  }
-  return { config: changed ? { ...config, projects } : config, changed };
-}
 
 /** The text of the file at `path`, or null when there is none. */
 const textOf = (path: string): string | null => (existsSync(path) ? readFileSync(path, "utf8") : null);
-
-/** The config `text` holds: none for no file. Throws when it is not a JSON object, so it is never overwritten. */
-function parsed(text: string | null): ClaudeConfig {
-  if (text === null) return {};
-  let value: unknown;
-  try {
-    value = JSON.parse(text);
-  } catch (err) {
-    throw new Error(`it could not be read as JSON (${err instanceof Error ? err.message : String(err)}), so it was left as it is`, { cause: err });
-  }
-  if (!isRecord(value)) throw new Error("it does not hold a JSON object, so it was left as it is");
-  return value;
-}
-
-/**
- * The file the config is written to: `path` itself, or, when `path` is a symlink (a config kept in a dotfiles folder), the file it links to, so the rename never replaces the link. A link
- * to nothing throws: writing there would cut the link off from wherever its file is meant to be.
- */
-function fileOf(path: string): string {
-  if (!existsSync(path) && !isLink(path)) return path;
-  if (!existsSync(path)) throw new Error("it is a symlink to nothing, so it was left as it is");
-  return realpathSync(path);
-}
 
 const isLink = (path: string): boolean => {
   try {
@@ -89,6 +43,46 @@ const isLink = (path: string): boolean => {
 
 /** What a write may be told: `beforeSwap` runs between the temp file's write and the read that decides the swap, where a test puts another writer. */
 export type TrustWrite = Readonly<{ path: string; beforeSwap?: () => void }>;
+
+/**
+ * The pool's default pre-trust: the real config Claude Code reads, from `env`. In a test run (`AGENT_ORG_UNDER_TEST` set, to anything, by the rstest config) it writes nothing: a test that
+ * builds a pool without its own `trustDirs` must never write the person's `~/.claude.json`. PURE: the function it returns does the I/O.
+ */
+export function defaultTrustDirs(env: Readonly<Record<string, string | undefined>>): (dirs: readonly string[]) => void {
+  if (env.AGENT_ORG_UNDER_TEST !== undefined) return () => {};
+  const path = claudeConfigPath(env);
+  return (dirs) => {
+    trustDirs(dirs, { path });
+  };
+}
+
+/**
+ * Record each of `dirs` as trusted in the Claude Code config at `path`, writing only when one is not yet, and never over another writer's change ({@link trySwap}). A missing file is
+ * created holding only `projects`. Throws, naming the path and leaving the file as it is, when it cannot be read or parsed, its `projects` is not an object, or it changed under every
+ * one of {@link SWAP_TRIES} tries. Returns whether it wrote.
+ */
+export function trustDirs(dirs: readonly string[], { path, beforeSwap = () => {} }: TrustWrite): boolean {
+  try {
+    const target = fileOf(path);
+    for (let tries = 0; tries < SWAP_TRIES; tries += 1) {
+      const done = trySwap(target, dirs, beforeSwap);
+      if (done !== "raced") return done === "written";
+    }
+    throw new Error(`it changed under each of ${SWAP_TRIES} tries to write it, so it was left as another writer left it`);
+  } catch (err) {
+    throw new Error(`${path}: ${err instanceof Error ? err.message : String(err)}`, { cause: err });
+  }
+}
+
+/**
+ * The file the config is written to: `path` itself, or, when `path` is a symlink (a config kept in a dotfiles folder), the file it links to, so the rename never replaces the link. A link
+ * to nothing throws: writing there would cut the link off from wherever its file is meant to be.
+ */
+function fileOf(path: string): string {
+  if (!existsSync(path) && !isLink(path)) return path;
+  if (!existsSync(path)) throw new Error("it is a symlink to nothing, so it was left as it is");
+  return realpathSync(path);
+}
 
 /**
  * One try: read the file, make the change, write it to a temp file, and rename that over the file only if the file still reads as it did. `"unchanged"` when every dir was trusted,
@@ -115,32 +109,38 @@ function trySwap(target: string, dirs: readonly string[], beforeSwap: () => void
   }
 }
 
-/**
- * Record each of `dirs` as trusted in the Claude Code config at `path`, writing only when one is not yet, and never over another writer's change ({@link trySwap}). A missing file is
- * created holding only `projects`. Throws, naming the path and leaving the file as it is, when it cannot be read or parsed, its `projects` is not an object, or it changed under every
- * one of {@link SWAP_TRIES} tries. Returns whether it wrote.
- */
-export function trustDirs(dirs: readonly string[], { path, beforeSwap = () => {} }: TrustWrite): boolean {
+/** The config `text` holds: none for no file. Throws when it is not a JSON object, so it is never overwritten. */
+function parsed(text: string | null): ClaudeConfig {
+  if (text === null) return {};
+  let value: unknown;
   try {
-    const target = fileOf(path);
-    for (let tries = 0; tries < SWAP_TRIES; tries += 1) {
-      const done = trySwap(target, dirs, beforeSwap);
-      if (done !== "raced") return done === "written";
-    }
-    throw new Error(`it changed under each of ${SWAP_TRIES} tries to write it, so it was left as another writer left it`);
+    value = JSON.parse(text);
   } catch (err) {
-    throw new Error(`${path}: ${err instanceof Error ? err.message : String(err)}`, { cause: err });
+    throw new Error(`it could not be read as JSON (${err instanceof Error ? err.message : String(err)}), so it was left as it is`, { cause: err });
   }
+  if (!isRecord(value)) throw new Error("it does not hold a JSON object, so it was left as it is");
+  return value;
 }
 
 /**
- * The pool's default pre-trust: the real config Claude Code reads, from `env`. In a test run (`AGENT_ORG_UNDER_TEST` set, to anything, by the rstest config) it writes nothing: a test that
- * builds a pool without its own `trustDirs` must never write the person's `~/.claude.json`. PURE: the function it returns does the I/O.
+ * `config` with `projects[dir].hasTrustDialogAccepted = true` for each of `dirs`, as absolute paths. Every other key, and every other field of a project entry, is kept. A dir already
+ * trusted is left alone, and `changed` says whether anything was added. Throws when `projects` is there and is not an object: what it holds is not this code's to replace. PURE.
  */
-export function defaultTrustDirs(env: Readonly<Record<string, string | undefined>>): (dirs: readonly string[]) => void {
-  if (env.AGENT_ORG_UNDER_TEST !== undefined) return () => {};
-  const path = claudeConfigPath(env);
-  return (dirs) => {
-    trustDirs(dirs, { path });
-  };
+export function withTrusted(config: ClaudeConfig, dirs: readonly string[]): { config: ClaudeConfig; changed: boolean } {
+  if (config.projects !== undefined && !isRecord(config.projects)) throw new Error("its `projects` is not a JSON object, so it was left as it is");
+  const projects: Record<string, unknown> = isRecord(config.projects) ? { ...config.projects } : {};
+  let changed = false;
+  for (const dir of dirs.map((each) => resolve(each))) {
+    const entry = projects[dir];
+    if (isRecord(entry) && entry.hasTrustDialogAccepted === true) continue;
+    projects[dir] = { ...(isRecord(entry) ? entry : {}), hasTrustDialogAccepted: true };
+    changed = true;
+  }
+  return { config: changed ? { ...config, projects } : config, changed };
+}
+
+/** The global config Claude Code reads: `$CLAUDE_CONFIG_DIR/.claude.json` when that is set, else `~/.claude.json`. PURE. */
+export function claudeConfigPath(env: Readonly<Record<string, string | undefined>>, home: string = homedir()): string {
+  const dir = env.CLAUDE_CONFIG_DIR;
+  return dir === undefined || dir === "" ? join(home, ".claude.json") : join(dir, ".claude.json");
 }

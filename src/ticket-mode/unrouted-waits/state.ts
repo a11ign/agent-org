@@ -25,20 +25,6 @@ const isFiring = (value: unknown): boolean => isPlainObject(value) && typeof val
 const hasParts = (value: unknown): value is Record<"seen" | "kinds", Record<string, unknown>> & { firing: unknown[] } =>
   isPlainObject(value) && [value.seen, value.kinds].every(isPlainObject) && Array.isArray(value.firing);
 
-/** Whether `value` is what {@link saveWaitsState} writes. A part that is missing or malformed is not empty. */
-function isWaitsState(value: unknown): value is WaitsState {
-  if (!hasParts(value)) return false;
-  return Object.values(value.seen).every((at) => typeof at === "number") && Object.entries(value.kinds).every(([kind, record]) => WAIT_KINDS.includes(kind as WaitKind) && isKindRecord(record)) && value.firing.every(isFiring);
-}
-
-/** The state on disk, or an empty one when there is no file. A file that cannot be read THROWS: read as empty it would start every wait's clock again and file every kind's ticket again. */
-export function loadWaitsState(path: string): WaitsState {
-  if (!existsSync(path)) return emptyWaitsState();
-  const parsed: unknown = JSON.parse(readFileSync(path, "utf8"));
-  if (!isWaitsState(parsed)) throw new Error(`${path} is not a record of the unrouted waits`);
-  return parsed;
-}
-
 /** Replace the file whole: write beside it, then rename over it. */
 export function saveWaitsState(path: string, state: WaitsState): void {
   mkdirSync(dirname(path), { recursive: true });
@@ -60,6 +46,20 @@ export const waitsViewOf = (state: WaitsState): UnroutedWaitsView => ({ signal: 
 export function unroutedWaitsRoute(queuePath: string, method: string, path: string): [number, UnroutedWaitsView] | undefined {
   if (method !== "GET" || path !== "/api/unrouted-waits") return undefined;
   return [200, waitsViewOf(loadWaitsState(waitsPathOf(queuePath)))];
+}
+
+/** The state on disk, or an empty one when there is no file. A file that cannot be read THROWS: read as empty it would start every wait's clock again and file every kind's ticket again. */
+export function loadWaitsState(path: string): WaitsState {
+  if (!existsSync(path)) return emptyWaitsState();
+  const parsed: unknown = JSON.parse(readFileSync(path, "utf8"));
+  if (!isWaitsState(parsed)) throw new Error(`${path} is not a record of the unrouted waits`);
+  return parsed;
+}
+
+/** Whether `value` is what {@link saveWaitsState} writes. A part that is missing or malformed is not empty. */
+function isWaitsState(value: unknown): value is WaitsState {
+  if (!hasParts(value)) return false;
+  return Object.values(value.seen).every((at) => typeof at === "number") && Object.entries(value.kinds).every(([kind, record]) => WAIT_KINDS.includes(kind as WaitKind) && isKindRecord(record)) && value.firing.every(isFiring);
 }
 
 /** The file the sweep keeps its state in: beside the queue. */

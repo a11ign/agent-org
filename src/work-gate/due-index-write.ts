@@ -8,6 +8,11 @@ import { fleetHoldUntil, notBeforeDate } from "../waiting-condition.ts";
 import { AGED_BACKLOG_MS } from "./causes/rows-backlog.ts";
 import { labelsOf } from "./vocabulary.ts";
 
+/** Writes `repo`'s due instants from its open rows, replacing what an earlier pass wrote for it. Other repositories' entries are kept. */
+export function recordDueInstants({ path, repo, rows }: { path: string; repo: string; rows: any[]; }): void {
+  writeDueIndex({ path, repo, entries: dueEntriesOf(rows) });
+}
+
 /**
  * Each dated wait a row carries, as the instant it comes due. `Not-before:` and `Fleet-hold-until:` come due at the date they name; a backlog row comes
  * due once it is OLDER than `AGED_BACKLOG_MS`, which `rows-backlog.ts` compares strictly, so the instant is one millisecond past that. A row with no
@@ -26,9 +31,4 @@ export function dueEntriesOf(rows: any[]): DueEntry[] {
     if (labelsOf(row).includes(BACKLOG_LABEL) && Number.isFinite(createdAt)) entries.push({ number, dueAtMs: createdAt + AGED_BACKLOG_MS + 1, kind: "aged-backlog" });
     return entries;
   });
-}
-
-/** Writes `repo`'s due instants from its open rows, replacing what an earlier pass wrote for it. Other repositories' entries are kept. */
-export function recordDueInstants({ path, repo, rows }: { path: string; repo: string; rows: any[]; }): void {
-  writeDueIndex({ path, repo, entries: dueEntriesOf(rows) });
 }

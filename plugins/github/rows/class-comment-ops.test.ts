@@ -14,7 +14,7 @@ import { recording } from "./recording-run.test.support.ts";
 const A_COMMENT = JSON.stringify({ id: 42, body: "the original text" });
 const A_404 = JSON.stringify({ message: "Not Found", documentation_url: "https://docs.github.com/rest" });
 
-// --- decision-confidence-post.ts and route-guard.ts -----------------------------------------------------------------------------------------------------------
+// --- decision-confidence-post.ts and route-guard.ts
 
 const MARKER = "<!-- decision-confidence-post: 2026-10-10 -->";
 
@@ -37,7 +37,7 @@ test("a day's comment that is already there is not posted twice (even among blan
   assert.throws(() => postMarkedIssueComment({ repo: "o/r", issue: 4627, marker: MARKER, day: "2026-10-10", text: "t", run: (args) => { if (args[0] === "issue") throw new Error("HTTP 403"); return ""; } }), /HTTP 403/);
 });
 
-// --- tracker-comment.ts --------------------------------------------------------------------------------------------------------------------
+// --- tracker-comment.ts
 
 test("the path is issues/comments/{id} -- the one the incident got wrong -- of the repository asked", () => {
   const seen = recording(A_COMMENT);
@@ -74,7 +74,7 @@ test("a read that failed THROWS what the run threw, with the error document it p
   assert.throws(() => commentBodyOf({ repo: "o/r", id: 546, run: () => { throw failed; } }), (error: Error & { stdout?: string }) => error === failed && error.stdout === A_404);
 });
 
-// --- host-kernel.ts ------------------------------------------------------------------------------------------------------------------------
+// --- host-kernel.ts
 
 /** An answering `run` that records each call's arguments and standard input. */
 function answering(answer: { status: number | null; stdout?: string; stderr?: string; error?: string }) {

@@ -37,6 +37,10 @@ export type ViewEntry = Readonly<{
   declined?: Readonly<{ command: string; agent?: string }>;
   trackerState?: string; pullStates?: Readonly<Record<string, string>>; queuedAt?: number; startedAt?: number; finishedAt?: number; workspace?: string;
   pane?: string; blockers?: readonly ViewBlocker[]; model?: string; effort?: string;
+  /** The blockers the run no longer waits on, because the planner broke a wait cycle at them (A11-497), with the planner's reason. */
+  brokenBlockers?: readonly Readonly<{ key: string; reason: string }>[];
+  /** Set while the run is the planner's round for a wait cycle (A11-497): the cycle it decides on. It waits on no blocker. */
+  cycleRound?: Readonly<{ id: string }>;
   /** Why the plan of a queued run could not be downloaded, which holds it back (A11-125). */
   pathsFailure?: string;
   /** When the board asks for the plan again after `pathsFailure` (A11-364). */
@@ -291,10 +295,20 @@ export const childrenNote = (ticket: ViewTicket): string => {
   return `Parent · ${n} open sub-issue${n === 1 ? "" : "s"}`;
 };
 
-/** The tickets a worker can be given: every one that no other ticket sits under, and none the tracker says has open sub-issues. An epic is not work for a worker. */
-export function workItems<T extends ViewTicket>(tickets: readonly T[]): T[] {
-  const parents = new Set(tickets.flatMap((t) => (t.parent ? [t.parent] : [])));
-  return tickets.filter((t) => !parents.has(t.key) && !isParentTicket(t));
+/** The Pick list's filters. An empty set, an empty search or no plan filter keeps every ticket. */
+export type PickFilter = Readonly<{ projects?: ReadonlySet<string>; search?: string; plan?: PlanFilter | null; priorities?: ReadonlySet<number> }>;
+
+/**
+ * The tickets to show: in one of the chosen projects, matching every search word, and, for the plan and priority filters, the tickets that meet
+ * both, with the epics above them. Both are judged on one ticket, so an epic is kept only for a ticket under it that meets both.
+ */
+export function visibleTickets<T extends ViewTicket>(tickets: readonly T[], { projects = new Set(), search = "", plan = null, priorities = new Set() }: PickFilter = {}): T[] {
+  const words = search.trim().toLowerCase();
+  const kept = plan === null && priorities.size === 0 ? null : keptWithAncestors(tickets, (t) =>
+    (plan === null || hasPlan(t, plan.pattern) === (plan.choice === "with")) && (priorities.size === 0 || priorities.has(t.priority)));
+  return tickets.filter((t) => (projects.size === 0 || projects.has(projectOf(t)))
+    && (words === "" || `${t.key} ${t.title} ${t.project ?? ""}`.toLowerCase().includes(words))
+    && (kept === null || kept.has(t.key)));
 }
 
 /**
@@ -310,20 +324,10 @@ function keptWithAncestors(tickets: readonly ViewTicket[], keep: (ticket: ViewTi
   return kept;
 }
 
-/** The Pick list's filters. An empty set, an empty search or no plan filter keeps every ticket. */
-export type PickFilter = Readonly<{ projects?: ReadonlySet<string>; search?: string; plan?: PlanFilter | null; priorities?: ReadonlySet<number> }>;
-
-/**
- * The tickets to show: in one of the chosen projects, matching every search word, and, for the plan and priority filters, the tickets that meet
- * both, with the epics above them. Both are judged on one ticket, so an epic is kept only for a ticket under it that meets both.
- */
-export function visibleTickets<T extends ViewTicket>(tickets: readonly T[], { projects = new Set(), search = "", plan = null, priorities = new Set() }: PickFilter = {}): T[] {
-  const words = search.trim().toLowerCase();
-  const kept = plan === null && priorities.size === 0 ? null : keptWithAncestors(tickets, (t) =>
-    (plan === null || hasPlan(t, plan.pattern) === (plan.choice === "with")) && (priorities.size === 0 || priorities.has(t.priority)));
-  return tickets.filter((t) => (projects.size === 0 || projects.has(projectOf(t)))
-    && (words === "" || `${t.key} ${t.title} ${t.project ?? ""}`.toLowerCase().includes(words))
-    && (kept === null || kept.has(t.key)));
+/** The tickets a worker can be given: every one that no other ticket sits under, and none the tracker says has open sub-issues. An epic is not work for a worker. */
+export function workItems<T extends ViewTicket>(tickets: readonly T[]): T[] {
+  const parents = new Set(tickets.flatMap((t) => (t.parent ? [t.parent] : [])));
+  return tickets.filter((t) => !parents.has(t.key) && !isParentTicket(t));
 }
 
 /** The tracker's priorities, most urgent first and none last, by number and by the name Linear gives each: 1 is the most urgent, and 0 is none. */
@@ -388,6 +392,13 @@ const pickOrder = (a: ViewTicket, b: ViewTicket): number => {
   return a.statusOrder - b.statusOrder || rank(a.priority) - rank(b.priority);
 };
 
+/** The tree's heads grouped by their own status, in the Pick list's order. A ticket under a head shows in the head's group, whatever its status. */
+export function groupByStatus<T extends ViewTicket>(tickets: readonly T[], parents: readonly T[] = []): [string, TicketNode<T>[]][] {
+  const groups = new Map<string, TicketNode<T>[]>();
+  for (const head of ticketTree(tickets, parents)) groups.set(head.ticket.status, [...(groups.get(head.ticket.status) ?? []), head]);
+  return [...groups];
+}
+
 /**
  * The tickets as a tree, its heads in the Pick list's order. A ticket whose parent is shown sits under that parent, whatever its own status, so
  * an epic reads with its parts. `parents` are tickets that are not the person's, such as an epic someone else owns: one with a shown ticket
@@ -403,13 +414,6 @@ export function ticketTree<T extends ViewTicket>(tickets: readonly T[], parents:
     .filter((n) => n.children.length > 0);
   const underContext = new Set(context.flatMap((n) => n.children.map((c) => c.ticket.key)));
   return [...context, ...roots.filter((t) => !underContext.has(t.key)).map(node)].sort((a, b) => pickOrder(a.ticket, b.ticket));
-}
-
-/** The tree's heads grouped by their own status, in the Pick list's order. A ticket under a head shows in the head's group, whatever its status. */
-export function groupByStatus<T extends ViewTicket>(tickets: readonly T[], parents: readonly T[] = []): [string, TicketNode<T>[]][] {
-  const groups = new Map<string, TicketNode<T>[]>();
-  for (const head of ticketTree(tickets, parents)) groups.set(head.ticket.status, [...(groups.get(head.ticket.status) ?? []), head]);
-  return [...groups];
 }
 
 /**
@@ -512,6 +516,12 @@ export const CONCLUDED: ReadonlySet<string> = new Set(["checked", "done", "plann
 /** Outcomes that are a run's result, pull requests to show for it: a draft one, or one a review run saw through its review. */
 export const RESULT_KINDS: ReadonlySet<string> = new Set(["draft-pr", "ready-pr", "reviewed"]);
 
+/** The run's pull requests that are still open, as last read: neither merged nor closed. */
+export function openPulls<T extends Readonly<{ url: string }>>(entry: Readonly<{ outcome?: Readonly<{ kind: string; prs?: readonly T[] }>; review?: readonly T[]; opened?: readonly T[];
+  pullStates?: Readonly<Record<string, string>> }>): T[] {
+  return pullsOf(entry).filter(({ url }) => entry.pullStates?.[url] !== "merged" && entry.pullStates?.[url] !== "closed");
+}
+
 /**
  * The pull requests a run is about: its result's, or, for a review run that has none yet, the ones the person approved; and the ones the run opened while it ran that those do not name (A11-358), so a pull request it opened in another
  * repository is the run's even when its outcome leaves it out.
@@ -521,10 +531,4 @@ export function pullsOf<T extends Readonly<{ url: string }>>(entry: Readonly<{ o
   const named = outcome !== undefined && RESULT_KINDS.has(outcome.kind) ? (outcome.prs ?? []) : (entry.review ?? []);
   const unnamed = (entry.opened ?? []).filter(({ url }) => !named.some((pull) => pull.url === url));
   return unnamed.length === 0 ? named : [...named, ...unnamed];
-}
-
-/** The run's pull requests that are still open, as last read: neither merged nor closed. */
-export function openPulls<T extends Readonly<{ url: string }>>(entry: Readonly<{ outcome?: Readonly<{ kind: string; prs?: readonly T[] }>; review?: readonly T[]; opened?: readonly T[];
-  pullStates?: Readonly<Record<string, string>> }>): T[] {
-  return pullsOf(entry).filter(({ url }) => entry.pullStates?.[url] !== "merged" && entry.pullStates?.[url] !== "closed");
 }

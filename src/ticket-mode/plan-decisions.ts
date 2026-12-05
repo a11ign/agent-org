@@ -13,13 +13,6 @@ const BEHAVIOUR_BLOCK = /^\s*\*\*Behaviour:\*\*\s*settled by the planner\s*$/;
 /** The level that ends a block at the next heading of any level. */
 const ANY_HEADING_LEVEL = 6;
 
-/** The level at which the decision block that `text` opens ends, or null when `text` opens none: a decision section ends at a heading of its own level or higher, the behaviour block at any heading. PURE. */
-function decisionLevel(text: string): number | null {
-  const section = DECISION_SECTION.exec(text);
-  if (section !== null) return section[1].length;
-  return BEHAVIOUR_BLOCK.test(text) ? ANY_HEADING_LEVEL : null;
-}
-
 /**
  * The decisions a plan records, as the plan words them, or null when it records none: every `## Key decisions` and `## Decisions made without a person` section, heading included and running to the next heading of its own level or a
  * higher one, and every `**Behaviour:** settled by the planner` block, running to the next heading. Each comes once, in the order the plan has them, apart by a blank line. PURE.
@@ -41,4 +34,11 @@ export function planDecisionsOf(plan: string): string | null {
   }
   const once = [...new Set(quoted)];
   return once.length === 0 ? null : once.join("\n\n");
+}
+
+/** The level at which the decision block that `text` opens ends, or null when `text` opens none: a decision section ends at a heading of its own level or higher, the behaviour block at any heading. PURE. */
+function decisionLevel(text: string): number | null {
+  const section = DECISION_SECTION.exec(text);
+  if (section !== null) return section[1].length;
+  return BEHAVIOUR_BLOCK.test(text) ? ANY_HEADING_LEVEL : null;
 }

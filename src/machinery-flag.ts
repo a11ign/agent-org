@@ -31,7 +31,6 @@ import { OPEN_PR_HOLD_FLAG } from "./prune-worktrees.ts";
 import { REFUSE_ASKING_ANNOUNCEMENTS_FLAG } from "./messaging/core.ts";
 import { PACING_FLAG } from "./work-gate/pacing.ts";
 import { OWNERLESS_ASK_FLAG } from "./work-gate/pr-orders.ts";
-// eslint-disable-next-line clean-code/no-duplication -- import list: the rule matches statement shape, and imports are not duplicated logic
 import { PR_OWNER_ROUTING_FLAG, ROW_REVIEW_SKILL_FLAG, SAME_HEAD_REFAIL_FLAG } from "./work-gate/pr-orders/pr-gate-readings.ts";
 import { SESSION_PR_OUTSIDE_FLAG } from "./work-gate/outside-session-pr.ts"; // agent-org#1667
 import { ACCOUNT_LIMIT_FLAG } from "./account-limit.ts";
@@ -51,33 +50,6 @@ export const USAGE = [
 ].join("\n");
 
 export type FlagOutcome = { ok: true; state: CanaryState; line: string } | { ok: false; refusal: string };
-
-/**
- * The state a switch makes, or the refusal that leaves the file as it was. PURE.
- * @param state the file's state as it stands
- * @param signals the signals the flag watches; absent is the standard set
- * @param now the moment of the switch, recorded with who made it
- */
-export function switchFlag(state: CanaryState, { on, name, signals, session, now }: { on: boolean; name: string; signals?: readonly string[]; session: string; now: number; }): FlagOutcome {
-  if (!FLAG_REGISTRY.includes(name)) return { ok: false, refusal: `${name} is not a flag any module reads (${FLAG_REGISTRY.join(", ")}); nothing was written` };
-  const unknown = (signals ?? []).filter((signal) => !STANDARD_MACHINERY_SIGNALS.includes(signal));
-  if (unknown.length > 0) return { ok: false, refusal: `${unknown.join(", ")} is not a signal the tick records (${STANDARD_MACHINERY_SIGNALS.join(", ")}); nothing was written` };
-  const next = withMachineryFlag(state, { name, on, signals: signals ?? STANDARD_MACHINERY_SIGNALS });
-  const record: FlagRecord & { setBy: string; setAt: number } = { ...next.flags[name], setBy: session, setAt: now };
-  const when = new Date(now).toISOString();
-  return { ok: true, state: { ...next, flags: { ...next.flags, [name]: record } }, line: `${name} ${on ? "ON" : "OFF"}, set by ${session} at ${when}` };
-}
-
-/** One line per flag a module reads, and any other flag the file holds (which no module reads), with who set it. */
-export function listFlags(state: CanaryState): string[] {
-  const names = [...new Set([...FLAG_REGISTRY, ...Object.keys(state.flags)])];
-  return names.map((name) => {
-    const record = state.flags[name] as (FlagRecord & { setBy?: string; setAt?: number }) | undefined;
-    const detail = record === undefined ? "" : [record.verdict === null ? null : `verdict ${record.verdict}`, record.setBy === undefined ? null : `set by ${record.setBy} at ${new Date(record.setAt as number).toISOString()}`].filter(Boolean).join(", ");
-    const reader = FLAG_REGISTRY.includes(name) ? "" : " (no module reads it)";
-    return `${name}  ${machineryFlagOn(state, name) ? "ON " : "OFF"}${detail === "" ? "" : `  ${detail}`}${reader}`;
-  });
-}
 
 /**
  * The command. Returns the exit code: 0 for a switch or a list, 2 for a refusal, with the reason on `err`.
@@ -113,6 +85,33 @@ export function main(argv: readonly string[] = process.argv.slice(2), { dir = RE
   writeJsonObject(path, outcome.state);
   out(`${outcome.line}\n${on ? "the canary's hour starts at the gate's next tick" : "a reverted verdict is cleared, so the canary may watch it again"}\n`);
   return 0;
+}
+
+/** One line per flag a module reads, and any other flag the file holds (which no module reads), with who set it. */
+export function listFlags(state: CanaryState): string[] {
+  const names = [...new Set([...FLAG_REGISTRY, ...Object.keys(state.flags)])];
+  return names.map((name) => {
+    const record = state.flags[name] as (FlagRecord & { setBy?: string; setAt?: number }) | undefined;
+    const detail = record === undefined ? "" : [record.verdict === null ? null : `verdict ${record.verdict}`, record.setBy === undefined ? null : `set by ${record.setBy} at ${new Date(record.setAt as number).toISOString()}`].filter(Boolean).join(", ");
+    const reader = FLAG_REGISTRY.includes(name) ? "" : " (no module reads it)";
+    return `${name}  ${machineryFlagOn(state, name) ? "ON " : "OFF"}${detail === "" ? "" : `  ${detail}`}${reader}`;
+  });
+}
+
+/**
+ * The state a switch makes, or the refusal that leaves the file as it was. PURE.
+ * @param state the file's state as it stands
+ * @param signals the signals the flag watches; absent is the standard set
+ * @param now the moment of the switch, recorded with who made it
+ */
+export function switchFlag(state: CanaryState, { on, name, signals, session, now }: { on: boolean; name: string; signals?: readonly string[]; session: string; now: number; }): FlagOutcome {
+  if (!FLAG_REGISTRY.includes(name)) return { ok: false, refusal: `${name} is not a flag any module reads (${FLAG_REGISTRY.join(", ")}); nothing was written` };
+  const unknown = (signals ?? []).filter((signal) => !STANDARD_MACHINERY_SIGNALS.includes(signal));
+  if (unknown.length > 0) return { ok: false, refusal: `${unknown.join(", ")} is not a signal the tick records (${STANDARD_MACHINERY_SIGNALS.join(", ")}); nothing was written` };
+  const next = withMachineryFlag(state, { name, on, signals: signals ?? STANDARD_MACHINERY_SIGNALS });
+  const record: FlagRecord & { setBy: string; setAt: number } = { ...next.flags[name], setBy: session, setAt: now };
+  const when = new Date(now).toISOString();
+  return { ok: true, state: { ...next, flags: { ...next.flags, [name]: record } }, line: `${name} ${on ? "ON" : "OFF"}, set by ${session} at ${when}` };
 }
 
 function refuse(text: string, err: (text: string) => void): number {

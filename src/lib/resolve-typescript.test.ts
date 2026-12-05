@@ -20,12 +20,6 @@ const NATIVE_COMPILER = "module.exports = { version: VERSION };";
 const scratchDirs: string[] = [];
 after(() => { for (const dir of scratchDirs) rmSync(dir, { recursive: true, force: true }); });
 
-function scratch(): string {
-  const dir = mkdtempSync(join(tmpdir(), "resolve-typescript-"));
-  scratchDirs.push(dir);
-  return dir;
-}
-
 /** A directory whose `node_modules/typescript` is `entry` (a CommonJS body with VERSION in it), reporting `version`. */
 function directoryHolding(version: string, entry: string): string {
   const dir = scratch();
@@ -33,6 +27,12 @@ function directoryHolding(version: string, entry: string): string {
   mkdirSync(home, { recursive: true });
   writeFileSync(join(home, "package.json"), JSON.stringify({ name: "typescript", version, main: "index.js" }));
   writeFileSync(join(home, "index.js"), entry.replace("VERSION", JSON.stringify(version)));
+  return dir;
+}
+
+function scratch(): string {
+  const dir = mkdtempSync(join(tmpdir(), "resolve-typescript-"));
+  scratchDirs.push(dir);
   return dir;
 }
 

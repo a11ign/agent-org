@@ -57,21 +57,6 @@ test("A11-440: a review that was not convinced refuses the create whatever the b
   assert.match(localReviewCheck({ ...facts, record: failed, body: "## Local review\n\nCodex was not on this host.\n" }).note ?? "", /no verdict at c0ffee12 \(the reviewer could not run: codex: not found\); the body's `## Local review` section says so/);
 });
 
-/** A worktree's `git`, at `head`, with `status` its uncommitted tracked changes and `diff` its diff against the base, and the calls it was asked. */
-function fakeGit({ head = HEAD, status = "", diff = DIFF }: { head?: string; status?: string; diff?: string } = {}) {
-  const asked: string[][] = [];
-  const git = async (args: string[]): Promise<string> => {
-    asked.push(args);
-    if (args[0] === "symbolic-ref") return "origin/main\n";
-    if (args.includes("--show-toplevel")) return `${TREE}\n`;
-    if (args[0] === "rev-parse") return `${head}\n`;
-    if (args[0] === "status") return status;
-    if (args[0] === "diff") return diff;
-    throw new Error(`unexpected git ${args.join(" ")}`);
-  };
-  return { git, asked };
-}
-
 /** `runLocalReview` in a fresh ticket folder, with the reviewer answering `reply` (or throwing it), and what it was asked. */
 async function reviewWith(reply: string | Error, gitOver: Parameters<typeof fakeGit>[0] = {}) {
   const ticketDir = mkdtempSync(join(tmpdir(), "local-review-"));
@@ -90,6 +75,21 @@ async function reviewWith(reply: string | Error, gitOver: Parameters<typeof fake
   } finally {
     rmSync(ticketDir, { recursive: true, force: true });
   }
+}
+
+/** A worktree's `git`, at `head`, with `status` its uncommitted tracked changes and `diff` its diff against the base, and the calls it was asked. */
+function fakeGit({ head = HEAD, status = "", diff = DIFF }: { head?: string; status?: string; diff?: string } = {}) {
+  const asked: string[][] = [];
+  const git = async (args: string[]): Promise<string> => {
+    asked.push(args);
+    if (args[0] === "symbolic-ref") return "origin/main\n";
+    if (args.includes("--show-toplevel")) return `${TREE}\n`;
+    if (args[0] === "rev-parse") return `${head}\n`;
+    if (args[0] === "status") return status;
+    if (args[0] === "diff") return diff;
+    throw new Error(`unexpected git ${args.join(" ")}`);
+  };
+  return { git, asked };
 }
 
 test("A11-440: the review of a blocking finding exits 1, records not convinced at this commit for this tree, and the reviewer read the diff against the base in the worktree", async () => {

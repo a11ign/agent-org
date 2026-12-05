@@ -9,23 +9,12 @@ export type SectionsContext = Readonly<{ row: RowContext; open: ReadonlySet<stri
 /** "Showing 12 of 25 backlog tickets": how many the filters keep of what the project holds in the status. */
 export const footerText = (section: Section): string => `Showing ${section.shown} of ${section.total} ${section.status.toLowerCase()} tickets`;
 
-/** The header of a section: its collapse button, Select all shown, the status icon, the status and how many tickets the project holds in it. */
-function SectionHead({ section, open, context }: Readonly<{ section: Section; open: boolean; context: SectionsContext }>) {
-  const { status, total } = section;
-  const pickable = pickableIn(section, context.queue).map(({ key }) => key);
-  const all = pickable.length > 0 && pickable.every((key) => context.row.selected.has(key));
+/** The list: one section per status. */
+export function Sections({ sections, context }: Readonly<{ sections: readonly Section[]; context: SectionsContext }>) {
   return (
-    <div className="section-head">
-      <button type="button" className="fold-button" aria-label={`${open ? "Collapse" : "Expand"} ${status}`} aria-expanded={open} onClick={() => context.toggleSection(status)}>
-        <FoldChevron open={open} />
-      </button>
-      <label className="row-check">
-        <input type="checkbox" aria-label={`Select all shown in ${status}`} checked={all} disabled={pickable.length === 0 || context.row.paused} onChange={(event) => (event.target.checked ? context.row.pick(pickable) : context.row.unpick(pickable))} />
-      </label>
-      <StatusIcon status={status} />
-      <span className="section-name">{status}</span>
-      <span className="section-count">{total}</span>
-    </div>
+    <>
+      {sections.map((section) => <SectionView key={section.status} section={section} context={context} />)}
+    </>
   );
 }
 
@@ -46,11 +35,22 @@ export function SectionView({ section, context }: Readonly<{ section: Section; c
   );
 }
 
-/** The list: one section per status. */
-export function Sections({ sections, context }: Readonly<{ sections: readonly Section[]; context: SectionsContext }>) {
+/** The header of a section: its collapse button, Select all shown, the status icon, the status and how many tickets the project holds in it. */
+function SectionHead({ section, open, context }: Readonly<{ section: Section; open: boolean; context: SectionsContext }>) {
+  const { status, total } = section;
+  const pickable = pickableIn(section, context.queue).map(({ key }) => key);
+  const all = pickable.length > 0 && pickable.every((key) => context.row.selected.has(key));
   return (
-    <>
-      {sections.map((section) => <SectionView key={section.status} section={section} context={context} />)}
-    </>
+    <div className="section-head">
+      <button type="button" className="fold-button" aria-label={`${open ? "Collapse" : "Expand"} ${status}`} aria-expanded={open} onClick={() => context.toggleSection(status)}>
+        <FoldChevron open={open} />
+      </button>
+      <label className="row-check">
+        <input type="checkbox" aria-label={`Select all shown in ${status}`} checked={all} disabled={pickable.length === 0 || context.row.paused} onChange={(event) => (event.target.checked ? context.row.pick(pickable) : context.row.unpick(pickable))} />
+      </label>
+      <StatusIcon status={status} />
+      <span className="section-name">{status}</span>
+      <span className="section-count">{total}</span>
+    </div>
   );
 }

@@ -23,20 +23,6 @@ export const TICKET_ENV = Object.freeze({ key: "AGENT_ORG_TICKET", branch: "AGEN
 /** A branch name `--from` takes: no leading `-`, which git would read as an option, and no characters a branch name never has. */
 const BRANCH = /^[\w.][\w./-]*$/;
 
-/**
- * The worktree for `repo` in this ticket's folder: made on the ticket's branch, from `from` when it is given and the default branch otherwise,
- * or the one an earlier run of the ticket left. REFUSES a repository the host file does not list, naming the ones it does.
- */
-export async function makeWorktree(repo: string, { settings, key, branch, from, git }: { settings: TicketSettings; key: string; branch: string; from?: string; git?: Git }): Promise<Prepared> {
-  const clone = settings.clones[repo];
-  if (clone === undefined) {
-    throw new Error(`${repo} is not one of this machine's repositories (${Object.keys(settings.clones).join(", ")}). `
-      + "If the fix belongs in another repository, write a wrong-repo outcome naming it as owner/repo: the board clones a repository of the organisation and starts you again in it.");
-  }
-  const where = { repo, clone, path: worktreePath(settings.worktreeRoot, key, repo), branch };
-  return existsSync(where.path) ? reuseWorktree(where, git) : addWorktree({ ...where, ...(from ? { from } : {}) }, git);
-}
-
 export async function main(argv: string[], env: Record<string, string | undefined>,
   settings: () => TicketSettings = () => readTicketSettings({ [HOST_FILE_ENV]: env[TICKET_ENV.host] ?? env[HOST_FILE_ENV] })): Promise<{ code: number; out: string }> {
   const [repo, flag, from] = argv;
@@ -56,6 +42,20 @@ export async function main(argv: string[], env: Record<string, string | undefine
   } catch (err) {
     return { code: 1, out: `ticket:worktree: ${String((err as Error)?.message ?? err).split("\n")[0]}` };
   }
+}
+
+/**
+ * The worktree for `repo` in this ticket's folder: made on the ticket's branch, from `from` when it is given and the default branch otherwise,
+ * or the one an earlier run of the ticket left. REFUSES a repository the host file does not list, naming the ones it does.
+ */
+export async function makeWorktree(repo: string, { settings, key, branch, from, git }: { settings: TicketSettings; key: string; branch: string; from?: string; git?: Git }): Promise<Prepared> {
+  const clone = settings.clones[repo];
+  if (clone === undefined) {
+    throw new Error(`${repo} is not one of this machine's repositories (${Object.keys(settings.clones).join(", ")}). `
+      + "If the fix belongs in another repository, write a wrong-repo outcome naming it as owner/repo: the board clones a repository of the organisation and starts you again in it.");
+  }
+  const where = { repo, clone, path: worktreePath(settings.worktreeRoot, key, repo), branch };
+  return existsSync(where.path) ? reuseWorktree(where, git) : addWorktree({ ...where, ...(from ? { from } : {}) }, git);
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ? realpathSync(process.argv[1]) : "").href) {

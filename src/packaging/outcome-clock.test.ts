@@ -74,26 +74,17 @@ type Items = ReturnType<typeof overdueFacts>["items"];
 const quiet = (over: Record<string, unknown> = {}) => ({ now: NOW, lastMergedAt: NOW - 60 * MINUTE_MS, work: { greenPrs: 1, claimableRows: 0 }, redPrs: [],
   refusals: {}, drift: { behind: 0, ahead: 0, dirty: [] as string[] }, primarySince: null, ...over });
 
-/** What the gate hands the tick for these PRs and rows, through the real classifier and fact readers, and what the tick OFFERS for the clock. */
-function clock({ prs = [], rows = [], comments = [], holders }: { prs?: Record<string, unknown>[]; rows?: Record<string, unknown>[]; comments?: Record<string, unknown>[];
-  holders?: HoldersIn }) {
-  const facts = overdueFacts({ prsRead: prs, openRowsRead: rows, claimedComments: comments, required: REQUIRED, now: NOW,
-    ...(holders === undefined ? {} : { holders: { ...holders, now: NOW } as never }) });
-  const orders = orgHealthTick(quiet({ overdue: facts }) as never, { log: () => undefined }) as Order[];
-  return { facts, orders: orders.filter((o) => o.subject === SIGNALS.OVERDUE) };
-}
-
 /** A claim record as the REAL writer words it (`row-claim.ts`'s `claimRecordComment`), so the reader is tested against the writer and not a copy of it. */
 const claimComment = (session: string, at: number) => ({ body: claimRecordComment({ session, branch: `agent/x-${session}`, worktree: `../wt-${session}`, nothing: null }),
   createdAt: iso(at), author: BOT });
 
-// --- THE FOUR SHAPES OF 2026-10-04, each a state the classifier gives a name and the old net could not see ---------------------------------------
+// --- THE FOUR SHAPES OF 2026-10-04, each a state the classifier gives a name and the old net could not see
 
 const base = { isDraft: false, statusCheckRollup: GREEN, headRefOid: HEAD, labels: label("session:worker-9"), reviews: [] as unknown[] };
 type Shape = { name: string; boundMs: number; reason: string; kind: "pr" | "row";
   at: (ageMs: number) => { prs?: Record<string, unknown>[]; rows?: Record<string, unknown>[]; comments?: Record<string, unknown>[]; holders?: HoldersIn } };
 
-// --- who holds a claimed row: the claim-stall tick's moves and herdr's own listing, as the gate hands them to the clock ----------------------------------------
+// --- who holds a claimed row: the claim-stall tick's moves and herdr's own listing, as the gate hands them to the clock
 const STANDING = [{ label: "ceo", status: "done" }, { label: "orchestrator", status: "done" }];
 const listing = (worker: string, status: string) => [...STANDING, { label: worker, status }];
 const NOTHING_DONE = (claimedAt: number): Moves => ({ claimedAt, comment: null, commit: null, push: null, openPrs: [], mergedAt: null });
@@ -167,12 +158,21 @@ test("THE SEVEN SHAPES ARE THE SET: a PR shape and a row shape are both here, an
     "#3569: the two shapes of #193 are the ones raised at their OWN bound, and the other five keep their kind's");
 });
 
-// --- the two claimed-row shapes of slice 2b, and the controls that make them mean something ---------------------------------------------------------------
+// --- the two claimed-row shapes of slice 2b, and the controls that make them mean something
 
 /** The reason the clock gives the one row in these facts, and whether the tick offers an order for it. */
 function rowReading(args: Parameters<typeof clock>[0]) {
   const { facts, orders } = clock(args);
   return { reason: (facts.items as NonNullable<Items>).find((i) => i.kind === "row")?.reason, raised: orders.length, unread: facts.unread };
+}
+
+/** What the gate hands the tick for these PRs and rows, through the real classifier and fact readers, and what the tick OFFERS for the clock. */
+function clock({ prs = [], rows = [], comments = [], holders }: { prs?: Record<string, unknown>[]; rows?: Record<string, unknown>[]; comments?: Record<string, unknown>[];
+  holders?: HoldersIn }) {
+  const facts = overdueFacts({ prsRead: prs, openRowsRead: rows, claimedComments: comments, required: REQUIRED, now: NOW,
+    ...(holders === undefined ? {} : { holders: { ...holders, now: NOW } as never }) });
+  const orders = orgHealthTick(quiet({ overdue: facts }) as never, { log: () => undefined }) as Order[];
+  return { facts, orders: orders.filter((o) => o.subject === SIGNALS.OVERDUE) };
 }
 
 test("THE MEASURED IDLE BOUND is 80 minutes (p95 77.0 of claim-to-first-commit, plus one tick), BELOW the 135-minute row bound", () => {
@@ -227,7 +227,7 @@ test("NOT NAMED `never-started`: a row that has MOVED (a commit, or a comment) o
   assert.equal(rowReading(heldRow(6, OVERDUE_IDLE_CLAIM_MINUTES * MINUTE_MS)).reason, IDLE_CLAIM_REASON.NEVER_STARTED, "POSITIVE CONTROL: at the idle bound it is");
 });
 
-// --- #3569: an idle instance is read by what it WAITS on, whatever it owns ---------------------------------------------------------------------------
+// --- #3569: an idle instance is read by what it WAITS on, whatever it owns
 
 /** A pull request the holder owns, as the tick's moves carry it: ready, checks done, a review required, nothing on it. */
 const QUIET_PR = { number: 77, createdAt: iso(NOW - 30 * MINUTE_MS), labels: [] as { name?: string }[], reviewDecision: "REVIEW_REQUIRED", checksPending: false };
@@ -290,7 +290,7 @@ test("#3569 (e) #3495'S 100 MINUTES IS NAMED AND RAISED: `boundOf` reads the ite
   assert.deepEqual(clock(SHAPES[3].at(100 * MINUTE_MS)).orders, [], "an ordinary claimed row at 100 minutes still keeps the row's 135");
 });
 
-// --- the tick hands the clock whom the rows are held by, and pays for herdr only when a row needs it -----------------------------------------------------
+// --- the tick hands the clock whom the rows are held by, and pays for herdr only when a row needs it
 
 function wired({ rows, comments, claimFacts, agents }: { rows: Record<string, unknown>[]; comments: Record<string, unknown>[]; claimFacts: unknown; agents: HoldersIn["agents"] }) {
   const asked: string[] = [];
@@ -324,7 +324,7 @@ test("`needsHolderAgents` is false for no claimed row, a moving one and a merged
   assert.equal(needsHolderAgents(held.rows, heldRow(3495, 100 * MINUTE_MS, { moves: { openPrs: [QUIET_PR] } }).holders.moves, NOW), true, "an owned pull request needs the listing now");
 });
 
-// --- nothing restarts the clock, and nothing excuses an item ---------------------------------------------------------------------------------
+// --- nothing restarts the clock, and nothing excuses an item
 
 test("a comment, a review, a label and a hold do NOT restart the clock: the same overdue PR with all four in the last minute is still overdue", () => {
   const stuck = { ...base, number: 1, createdAt: iso(NOW - PR_BOUND_MS), comments: [], reviews: [] as unknown[] };
@@ -355,7 +355,7 @@ test("NO STATE EXEMPTS: every reason the classifier can give has a PR that is ov
   }
 });
 
-// --- the row clock runs from the NEWEST claim record -----------------------------------------------------------------------------------------
+// --- the row clock runs from the NEWEST claim record
 
 test("a row's clock runs from its NEWEST claim record, a release is no claim, and a claimed row with no record has no age", () => {
   const rows = [{ number: 1, labels: label("in-progress", "session:worker-1") }, { number: 2, labels: label("in-progress", "session:worker-2", "hold:ceo") },
@@ -373,7 +373,7 @@ test("a row's clock runs from its NEWEST claim record, a release is no claim, an
   ], "row 4 is not claimed, so it is not clocked; row 3 is claimed and undated, which is an unknown and not an age");
 });
 
-// --- a refused read is an UNKNOWN, never a clear and never a trip ----------------------------------------------------------------------------
+// --- a refused read is an UNKNOWN, never a clear and never a trip
 
 test("a refused read is an UNKNOWN, never a clear and never a trip: the PR read, a PR nothing dates, the rows and the claimed rows' comments", () => {
   assert.equal(overdueReading({ now: NOW, items: null }).status, "unknown");
@@ -394,7 +394,7 @@ test("a refused read is an UNKNOWN, never a clear and never a trip: the PR read,
   assert.equal(tripped.status, "tripped", "a trip is a trip even when something else could not be read");
 });
 
-// --- what the order says ----------------------------------------------------------------------------------------------------------------------
+// --- what the order says
 
 test("the order names every overdue item with its kind, label, age and owner (NO OWNER when nobody can be named), oldest crossing first, and is keyed on the SET", () => {
   const owned = { ...base, number: 1, createdAt: iso(NOW - 4 * 60 * MINUTE_MS), comments: [] };
@@ -415,7 +415,7 @@ test("a row and a PR are judged against THEIR OWN bound: a row at 100 minutes is
   assert.equal(clock(SHAPES[0].at(ROW_BOUND_MS)).orders.length, 1, "135 min is far over the PR bound");
 });
 
-// --- the gate as a process --------------------------------------------------------------------------------------------------------------------
+// --- the gate as a process
 
 test("THE GATE AS A PROCESS raises #149's shape -- a HELD PR with a fresh comment -- to ceo from a stub `gh`, and makes NO call to read a head commit", () => {
   const dir = mkdtempSync(join(tmpdir(), "outcome-clock-gate-"));

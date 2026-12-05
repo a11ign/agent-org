@@ -45,31 +45,11 @@ import { recordBriefed, recordFindingsGiven } from "./queue/queue-ticket-text.ts
 import { DECISIONS_ROUND_FILE } from "./decisions-files.ts";
 import { writeDecisionsMark } from "./pool-decisions-change.ts";
 import { briefLessons, type RepoLessons } from "./retro/lessons-brief.ts";
+import { cycleBriefText } from "./cycle-brief.ts";
+import { CYCLE_DECISION_FILE, CYCLE_PLANNER_FILE } from "./cycle-files.ts";
+import { type CycleRound } from "./queue/queue-cycle.ts";
 
 const SETTINGS_FILE = ".claude/settings.local.json";
-
-/**
- * A notes file the host file names (`tickets.brief`, `tickets.review`), read for each run so an edit reaches the next worker. Throws naming the
- * setting when it cannot be read.
- */
-function notesFile(path: string | null, setting: string): string | undefined {
-  if (path === null) return undefined;
-  try {
-    return readFileSync(path, "utf8");
-  } catch {
-    throw new Error(`${setting} names ${path}, which cannot be read`);
-  }
-}
-
-/**
- * The Claude session a review run resumes: the one its last run ended in, while its transcript is still there, or else the newest one Claude
- * Code kept for the ticket's folder. Undefined when there is none, and the review run starts a fresh worker.
- */
-export function sessionToResume(ctx: PoolContext, entry: Entry): string | undefined {
-  const { settings, transcripts } = ctx;
-  if (entry.session !== undefined && findTranscript(transcripts, entry.session) !== null) return entry.session;
-  return findFolderSession(transcripts, ticketFolder(settings, entry.ticket.key)) ?? undefined;
-}
 
 /**
  * The Claude session a talk session resumes: the one its run ended in, while its transcript is still there, or else the newest one Claude Code kept for the
@@ -79,28 +59,6 @@ export function talkSession(ctx: PoolContext, entry: Entry): string | undefined 
   const { transcripts } = ctx;
   if (entry.session !== undefined && findTranscript(transcripts, entry.session) !== null) return entry.session;
   return findFolderSession(transcripts, runPlace(ctx, entry).folder) ?? undefined;
-}
-
-/**
- * The ticket as the tracker has it now, so an edit made after it was queued reaches the worker. Its branch stays the one it was queued with,
- * which a retry's worktree is already on. A ticket the tracker no longer has is briefed as it was queued.
- */
-export async function current(ctx: PoolContext, queued: Ticket): Promise<Ticket> {
-  const { source } = ctx;
-  const fresh = await source.read(queued.key);
-  return fresh === null ? queued : { ...fresh, branch: queued.branch };
-}
-
-/** The ticket this one is part of, with its files in `<dir>/parent`, or `null`. A child's binding decisions are often in its parent's plan. */
-async function parentOf(ctx: PoolContext, ticket: Ticket, dir: string): Promise<ParentTicket | null> {
-  const { source } = ctx;
-  // A run queued before tickets carried a parent has none recorded.
-  if (!ticket.parent) return null;
-  const parent = await source.read(ticket.parent);
-  if (parent === null) return null;
-  const parentDir = join(dir, "parent");
-  mkdirSync(parentDir, { recursive: true });
-  return { ticket: parent, attachments: await source.download(parent, parentDir) };
 }
 
 /**
@@ -125,7 +83,11 @@ export async function prepare(ctx: PoolContext, entry: Entry): Promise<{ folder:
   const connectors = settings.connectors;
   // A run the board stopped resumes its own Claude session, whatever kind of run it was: on the new version after an update (A11-169), or once the tickets its worker waited on are done (A11-272).
   let resume: string | undefined = resumesStoppedSession(entry) ? sessionToResume(ctx, entry) : undefined;
-  if (entry.review !== undefined && isCapPlanner(entry)) {
+  if (entry.cycleRound !== undefined) {
+    // The planner's round for a wait cycle of blockers alone is a planner of its own, and resumes no session (A11-497).
+    resume = undefined;
+    writeCycleBrief(ctx, entry.cycleRound, { ticket, dir, notes, connectors });
+  } else if (entry.review !== undefined && isCapPlanner(entry)) {
     // The planner's round for a run at the board's round cap is a planner and not the worker resumed (A11-343).
     resume = undefined;
     await writeCapPlanBrief(ctx, entry, { ticket, folder, dir, read, notes, connectors });
@@ -168,6 +130,51 @@ export async function prepare(ctx: PoolContext, entry: Entry): Promise<{ folder:
   return { folder, dir, ...(resume ? { resume } : {}) };
 }
 
+/** The ticket this one is part of, with its files in `<dir>/parent`, or `null`. A child's binding decisions are often in its parent's plan. */
+async function parentOf(ctx: PoolContext, ticket: Ticket, dir: string): Promise<ParentTicket | null> {
+  const { source } = ctx;
+  // A run queued before tickets carried a parent has none recorded.
+  if (!ticket.parent) return null;
+  const parent = await source.read(ticket.parent);
+  if (parent === null) return null;
+  const parentDir = join(dir, "parent");
+  mkdirSync(parentDir, { recursive: true });
+  return { ticket: parent, attachments: await source.download(parent, parentDir) };
+}
+
+/**
+ * The ticket as the tracker has it now, so an edit made after it was queued reaches the worker. Its branch stays the one it was queued with,
+ * which a retry's worktree is already on. A ticket the tracker no longer has is briefed as it was queued.
+ */
+export async function current(ctx: PoolContext, queued: Ticket): Promise<Ticket> {
+  const { source } = ctx;
+  const fresh = await source.read(queued.key);
+  return fresh === null ? queued : { ...fresh, branch: queued.branch };
+}
+
+/**
+ * The Claude session a review run resumes: the one its last run ended in, while its transcript is still there, or else the newest one Claude
+ * Code kept for the ticket's folder. Undefined when there is none, and the review run starts a fresh worker.
+ */
+export function sessionToResume(ctx: PoolContext, entry: Entry): string | undefined {
+  const { settings, transcripts } = ctx;
+  if (entry.session !== undefined && findTranscript(transcripts, entry.session) !== null) return entry.session;
+  return findFolderSession(transcripts, ticketFolder(settings, entry.ticket.key)) ?? undefined;
+}
+
+/**
+ * A notes file the host file names (`tickets.brief`, `tickets.review`), read for each run so an edit reaches the next worker. Throws naming the
+ * setting when it cannot be read.
+ */
+function notesFile(path: string | null, setting: string): string | undefined {
+  if (path === null) return undefined;
+  try {
+    return readFileSync(path, "utf8");
+  } catch {
+    throw new Error(`${setting} names ${path}, which cannot be read`);
+  }
+}
+
 /**
  * The lessons a worker or planner brief carries for `repos` (A11-432): each one's lessons file, read now so a person's edit or delete on the board is in it, and none while `tickets.lessons` is off.
  * A file that cannot be read is said on the board's log and left out.
@@ -197,7 +204,7 @@ export function clearRunDir(ctx: PoolContext, folder: string, dir: string): void
   // A stacked branch an earlier run recorded is not this run's: its worktree records its own, if it is stacked (A11-116).
   // The pull requests a planning brief listed, and the retry the hook made for them, belong to the brief that listed them: a planning brief writes its own list, and any other brief has none (A11-207). So do the paths it listed
   // other tickets as holding, and the retry made for a folder claim (A11-212). So does the count of After-merge refusals sent back to its planner (A11-288).
-  for (const file of [OUTCOME_FILE, STOP_COUNT_FILE, WORKING_STOP_FILE, FINDINGS_GIVEN_FILE, FINDINGS_RETRIED_FILE, CLAIMS_GIVEN_FILE, CLAIMS_RETRIED_FILE, SENT_BACK_FILE, REVIEW_FILE, PUBLISH_FILE, OPENED_FILE, TALK_FILE, PR_REVIEW_FILE, PR_REVIEW_LOG_FILE, STACK_BASE_FILE, STANDOFF_PLANNER_FILE, STANDOFF_ROUND_FILE, STANDOFF_DECISION_FILE, CAP_PLANNER_FILE, CAP_DECISION_FILE, DECISIONS_ROUND_FILE]) {
+  for (const file of [OUTCOME_FILE, STOP_COUNT_FILE, WORKING_STOP_FILE, FINDINGS_GIVEN_FILE, FINDINGS_RETRIED_FILE, CLAIMS_GIVEN_FILE, CLAIMS_RETRIED_FILE, SENT_BACK_FILE, REVIEW_FILE, PUBLISH_FILE, OPENED_FILE, TALK_FILE, PR_REVIEW_FILE, PR_REVIEW_LOG_FILE, STACK_BASE_FILE, STANDOFF_PLANNER_FILE, STANDOFF_ROUND_FILE, STANDOFF_DECISION_FILE, CAP_PLANNER_FILE, CAP_DECISION_FILE, CYCLE_PLANNER_FILE, CYCLE_DECISION_FILE, DECISIONS_ROUND_FILE]) {
     rmSync(join(dir, file), { force: true });
   }
 }
@@ -215,13 +222,6 @@ function writeClaimsGiven(dir: string, claims: readonly HeldClaim[]): void {
 /** Whether the run is the planner's round for a stand-off (A11-290): a review round of the ticket's pull requests that starts as the planner, not as the worker. */
 export const isStandoffPlanner = (entry: Entry): boolean => entry.standoff?.stage === "planner" && entry.review !== undefined;
 
-/** The plan files the board last downloaded, by name: the plain files that match the machine's plan pattern. None when this machine names no plan or none is there. */
-function planNamesIn(ctx: PoolContext, pathsDir: string): string[] {
-  const { plan } = ctx.settings;
-  if (plan === null || !existsSync(pathsDir)) return [];
-  return readdirSync(pathsDir).filter((name) => new RegExp(plan).test(name)).sort();
-}
-
 /**
  * The brief of the planner's round for a stand-off (A11-290): the plan's files are downloaded again first, so the planner reads the plan as the tracker holds it, and its own plan folder is made empty for the amended files it may write. A download the tracker refuses is
  * said and the brief goes on with the files it already had.
@@ -230,6 +230,13 @@ async function writeStandoffPlanBrief(ctx: PoolContext, entry: Entry, { ticket, 
   await planDownloadedAgain(ctx, ticket, "stand-off");
   const pathsDir = join(dir, "paths");
   writeFileSync(join(dir, BRIEF_FILE), standoffPlanBriefText({ ticket, folder, ticketDir: dir, planDir: emptyPlanDir(dir), pathsDir, planNames: planNamesIn(ctx, pathsDir), prs: entry.review ?? [], feedback: entry.feedback ?? "", notes, connectors, read }));
+}
+
+/** The plan files the board last downloaded, by name: the plain files that match the machine's plan pattern. None when this machine names no plan or none is there. */
+function planNamesIn(ctx: PoolContext, pathsDir: string): string[] {
+  const { plan } = ctx.settings;
+  if (plan === null || !existsSync(pathsDir)) return [];
+  return readdirSync(pathsDir).filter((name) => new RegExp(plan).test(name)).sort();
 }
 
 /** The plan's files, downloaded again so a planner's round reads the plan as the tracker holds it. A download the tracker refuses is said and the round goes on with the files it already had. */
@@ -252,29 +259,14 @@ async function writeCapPlanBrief(ctx: PoolContext, entry: Entry, { ticket, folde
   writeFileSync(join(dir, BRIEF_FILE), capPlanBriefText({ ticket, folder, ticketDir: dir, planDir: emptyPlanDir(dir), pathsDir, planNames: planNamesIn(ctx, pathsDir), prs: entry.review ?? [], feedback: entry.capRound?.latest ?? entry.feedback ?? "", facts: { rounds, blockers, asked: entry.capPlans ?? 1 }, notes, connectors, read }));
 }
 
-/** The mark the planner's round at the round cap is given beside its outcome file (A11-343), which no worker writes; any other run has none (`clearRunDir` removed the earlier run's). */
-function writeCapMark(entry: Entry, dir: string): void {
-  rmSync(join(dir, CAP_PLANNER_FILE), { force: true });
-  if (isCapPlanner(entry)) writeFileSync(join(dir, CAP_PLANNER_FILE), "\n");
-}
-
 /**
- * The marks a stand-off round is given beside its outcome file (A11-290), which no worker writes: the planner's round has `standoff-planner-run`, and the worker's `standoff-round.json`, the head and a hash of the description each of its pull requests has now, by address,
- * which the Stop hook compares with the pull request when the round says `reviewed`. Any other run has neither (`clearRunDir` removed the earlier run's). A pull request the code host cannot read keeps the head the stand-off was about and no description.
+ * The brief of the planner's round for a wait cycle of blockers alone (A11-497): the cycle's sentence and blocker relations as the board recorded them when it started the round, and each of the cycle's tickets as the queue holds it, the seat's
+ * as just read.
  */
-async function writeStandoffMarks(ctx: PoolContext, entry: Entry, dir: string): Promise<void> {
-  rmSync(join(dir, STANDOFF_PLANNER_FILE), { force: true });
-  rmSync(join(dir, STANDOFF_ROUND_FILE), { force: true });
-  const { standoff } = entry;
-  if (standoff === undefined || entry.review === undefined) return;
-  if (standoff.stage === "planner") return void writeFileSync(join(dir, STANDOFF_PLANNER_FILE), "\n");
-  if (standoff.stage !== "worker") return;
-  const state = await Promise.all(entry.review.map(async ({ url }) => {
-    // What is written is compared with the pull request later: it is read afresh, not as the sweep read it (A11-365).
-    const read = await ctx.codeHost.readReviewState(url, { fresh: true });
-    return [url, { head: read?.head ?? standoff.head, body: typeof read?.view.body === "string" ? bodyHash(read.view.body) : null }] as const;
-  }));
-  writeFileSync(join(dir, STANDOFF_ROUND_FILE), `${JSON.stringify(Object.fromEntries(state))}\n`);
+function writeCycleBrief(ctx: PoolContext, round: CycleRound, { ticket, dir, notes, connectors }: Readonly<{ ticket: Ticket; dir: string; notes: string | undefined; connectors: readonly string[] }>): void {
+  const keys = [...new Set(round.edges.flatMap(({ from, to }) => [from, to]))].sort();
+  const tickets = keys.map((key) => (key === ticket.key ? ticket : ctx.store.get().entries.find((each) => each.ticket.key === key)?.ticket)).filter((each) => each !== undefined);
+  writeFileSync(join(dir, BRIEF_FILE), cycleBriefText({ seat: ticket, ticketDir: dir, facts: { sentence: round.sentence, edges: round.edges, tickets }, notes, connectors }));
 }
 
 /** The run's plan folder, made empty: an earlier attempt's files would be attached as this one's. */
@@ -308,6 +300,7 @@ export async function writeRunFiles(ctx: PoolContext, entry: Entry, folder: stri
   else rmSync(join(dir, TALK_FILE), { force: true });
   await writeStandoffMarks(ctx, entry, dir);
   writeCapMark(entry, dir);
+  writeCycleMark(entry, dir);
   // A ticket run on a machine with `tickets.drafts: false` may open its pull request ready, and mark its own ready, in a round that answers feedback too (A11-358): A11-254's worker opened toolchain#60 in one, and the hook made it a draft. No planning run, and no machine that keeps drafts, may.
   if (!settings.drafts && opensPullRequests(ctx, entry)) writeFileSync(join(dir, READY_FILE), "\n");
   else rmSync(join(dir, READY_FILE), { force: true });
@@ -324,6 +317,37 @@ export async function writeRunFiles(ctx: PoolContext, entry: Entry, folder: stri
   mkdirSync(join(folder, ".claude"), { recursive: true });
   writeFileSync(join(folder, SETTINGS_FILE),
     `${JSON.stringify(workerSettings({ model: runChoice(ctx, entry).model, ticketDir: dir, readDirs: Object.values(settings.clones), hook, plugins: settings.plugins }), null, 2)}\n`);
+}
+
+/**
+ * The marks a stand-off round is given beside its outcome file (A11-290), which no worker writes: the planner's round has `standoff-planner-run`, and the worker's `standoff-round.json`, the head and a hash of the description each of its pull requests has now, by address,
+ * which the Stop hook compares with the pull request when the round says `reviewed`. Any other run has neither (`clearRunDir` removed the earlier run's). A pull request the code host cannot read keeps the head the stand-off was about and no description.
+ */
+async function writeStandoffMarks(ctx: PoolContext, entry: Entry, dir: string): Promise<void> {
+  rmSync(join(dir, STANDOFF_PLANNER_FILE), { force: true });
+  rmSync(join(dir, STANDOFF_ROUND_FILE), { force: true });
+  const { standoff } = entry;
+  if (standoff === undefined || entry.review === undefined) return;
+  if (standoff.stage === "planner") return void writeFileSync(join(dir, STANDOFF_PLANNER_FILE), "\n");
+  if (standoff.stage !== "worker") return;
+  const state = await Promise.all(entry.review.map(async ({ url }) => {
+    // What is written is compared with the pull request later: it is read afresh, not as the sweep read it (A11-365).
+    const read = await ctx.codeHost.readReviewState(url, { fresh: true });
+    return [url, { head: read?.head ?? standoff.head, body: typeof read?.view.body === "string" ? bodyHash(read.view.body) : null }] as const;
+  }));
+  writeFileSync(join(dir, STANDOFF_ROUND_FILE), `${JSON.stringify(Object.fromEntries(state))}\n`);
+}
+
+/** The mark the planner's round at the round cap is given beside its outcome file (A11-343), which no worker writes; any other run has none (`clearRunDir` removed the earlier run's). */
+function writeCapMark(entry: Entry, dir: string): void {
+  rmSync(join(dir, CAP_PLANNER_FILE), { force: true });
+  if (isCapPlanner(entry)) writeFileSync(join(dir, CAP_PLANNER_FILE), "\n");
+}
+
+/** The mark the planner's round for a wait cycle is given beside its outcome file (A11-497), holding the blocker relations it may break, for the Stop hook to check its decision against; any other run has none (`clearRunDir` removed the earlier run's). */
+function writeCycleMark(entry: Entry, dir: string): void {
+  rmSync(join(dir, CYCLE_PLANNER_FILE), { force: true });
+  if (entry.cycleRound !== undefined) writeFileSync(join(dir, CYCLE_PLANNER_FILE), `${JSON.stringify({ id: entry.cycleRound.id, edges: entry.cycleRound.edges })}\n`);
 }
 
 /**

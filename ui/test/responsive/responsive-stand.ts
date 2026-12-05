@@ -14,15 +14,6 @@ import { modelsConfig, routeSettings, standOf as settingsOf } from "../settings/
 
 const MINUTE = 60_000;
 
-/** A run that ended Failed: the worker's session crashed. */
-function crashed(key: string, title: string, startedAgo: number): RunFields {
-  const startedAt = Date.now() - startedAgo;
-  return {
-    ticket: { key, title, url: `https://linear.app/a11ign/issue/${key}` }, phase: "finished", model: "sonnet", effort: "high", planned: true, repos: ["agent-org"], queuedAt: startedAt - MINUTE, startedAt,
-    finishedAt: startedAt + 6 * MINUTE, outcome: { kind: "crashed", reason: "The worker's session ended with an error: out of memory" },
-  };
-}
-
 /**
  * The runs: the Runs board's nine named ones (one planning and two at work, so three running, one ready to merge, five completed) and two that failed. Made when the stand is, so their times count
  * back from the clock the stand is made at, as the page's does (A11-458): made once at import, they counted from the real clock while the page drew them at a frozen one.
@@ -32,6 +23,15 @@ export const responsiveRuns = (): readonly RunFields[] => [
   crashed("A11-176", "The publish run posts twice when the channel answers slowly", 2 * 60 * MINUTE),
   crashed("A11-175", "fleet:status reads three worktree hashes on a split fleet", 3 * 60 * MINUTE),
 ];
+
+/** A run that ended Failed: the worker's session crashed. */
+function crashed(key: string, title: string, startedAgo: number): RunFields {
+  const startedAt = Date.now() - startedAgo;
+  return {
+    ticket: { key, title, url: `https://linear.app/a11ign/issue/${key}` }, phase: "finished", model: "sonnet", effort: "high", planned: true, repos: ["agent-org"], queuedAt: startedAt - MINUTE, startedAt,
+    finishedAt: startedAt + 6 * MINUTE, outcome: { kind: "crashed", reason: "The worker's session ended with an error: out of memory" },
+  };
+}
 
 /** The run whose detail the checks open: one at work, with its pull request still to come. */
 export const DETAIL_KEY = "A11-183";
@@ -51,6 +51,17 @@ export type Link = { down: boolean };
 /** Options of the stand: workers `paused`, an SSH `link` that a check can take down, and the `suggestion` the queue bar is answered with (A11-435). */
 export type Options = Readonly<{ paused?: boolean; link?: Link; suggestion?: Suggestion }>;
 
+/** The plugins of the Plugins board's host: Slack publishes, so Uninstall has something to confirm. */
+const PUBLISHING_HOST = { tickets: { ...BOARD_HOST.tickets, providers: { ...BOARD_HOST.tickets.providers, publish: { provider: "slack", enabled: true } } } };
+
+/** Answers every read the page at `route` makes of the stand: Settings' and Plugins' own on a Settings page, whose stand-in answers the queue as its own (`routeSettings`). */
+export async function serveResponsive(context: BrowserContext, route: string, options: Options = {}): Promise<void> {
+  await serveInstance(context, { stand: responsiveStand(options) });
+  if (!route.startsWith("/settings")) return;
+  await routeSettings(context, settingsOf());
+  await routePlugins(context, pluginsOf({ answer: () => answerOf({ host: PUBLISHING_HOST }) }));
+}
+
 /**
  * The stand: `here`, the instance that writes and searches tickets, and `personal` beside it with nothing on it, so the instance chip has two connections to move between. With a `link`, the busy
  * instance is `personal` alone, an SSH connection whose queue read fails while the link is down.
@@ -68,15 +79,4 @@ export function responsiveStand({ paused = false, link, suggestion }: Options = 
   }
   const other: InstanceAnswers = { config: modelsConfig(), tickets: [], queue: queueWith([]), writer: { runs: [] } as never };
   return { connections: [HERE, PERSONAL], instances: { here: instance, personal: other } };
-}
-
-/** The plugins of the Plugins board's host: Slack publishes, so Uninstall has something to confirm. */
-const PUBLISHING_HOST = { tickets: { ...BOARD_HOST.tickets, providers: { ...BOARD_HOST.tickets.providers, publish: { provider: "slack", enabled: true } } } };
-
-/** Answers every read the page at `route` makes of the stand: Settings' and Plugins' own on a Settings page, whose stand-in answers the queue as its own (`routeSettings`). */
-export async function serveResponsive(context: BrowserContext, route: string, options: Options = {}): Promise<void> {
-  await serveInstance(context, { stand: responsiveStand(options) });
-  if (!route.startsWith("/settings")) return;
-  await routeSettings(context, settingsOf());
-  await routePlugins(context, pluginsOf({ answer: () => answerOf({ host: PUBLISHING_HOST }) }));
 }

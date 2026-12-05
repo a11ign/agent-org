@@ -31,6 +31,11 @@ export const stackBaseIn = (queue: Queue, key: string, fallback: StackBaseRecord
 /** The first line of an error, which is the one a board row can show. PURE. */
 export const firstLine = (err: unknown): string => String((err as Error)?.message ?? err).split("\n")[0];
 
+/** The commit `branch` is at on the remote of `clone`, or null when it is not pushed there. */
+export async function remoteHead(git: Git, clone: string, branch: string): Promise<string | null> {
+  return parseRemoteHead(await git(clone, ["ls-remote", "origin", `refs/heads/${branch}`]), branch);
+}
+
 /**
  * The commit a remote branch is at, from `git ls-remote origin refs/heads/<branch>`: its line's sha when the ref is exactly that branch, else null (the branch
  * is not pushed). PURE over that command's output.
@@ -40,11 +45,6 @@ export function parseRemoteHead(lsRemote: string, branch: string): string | null
   if (line === undefined) return null;
   const [sha, ref] = line.split("\t");
   return ref === `refs/heads/${branch}` && /^[0-9a-f]{40,64}$/.test(sha) ? sha : null;
-}
-
-/** The commit `branch` is at on the remote of `clone`, or null when it is not pushed there. */
-export async function remoteHead(git: Git, clone: string, branch: string): Promise<string | null> {
-  return parseRemoteHead(await git(clone, ["ls-remote", "origin", `refs/heads/${branch}`]), branch);
 }
 
 /**

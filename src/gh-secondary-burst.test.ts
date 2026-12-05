@@ -47,20 +47,6 @@ const head = (remaining: number) => probeOf(remaining)
   .replace("HTTP/2 200", "HTTP/2.0 403 Forbidden")
   .replace("\n\n", `\nX-Ratelimit-Reset: ${Math.floor(Date.now() / 1000) + 1800}\n\n`);
 
-/** A scratch root holding a config directory whose hosts file names the account, as an account's own config does. */
-function accountConfig(prefix: string) {
-  const root = tmpDir(prefix);
-  const cfg = join(root, "cfg");
-  mkdirSync(cfg);
-  writeFileSync(join(cfg, "hosts.yml"), "github.com:\n    user: a11ign-ai-workers\n    oauth_token: not-a-token\n");
-  return { root, cfg };
-}
-
-/** The environment every run of the wrapper here has: the account's own config, no read cache, and its ledger and pacing directory under `root`. */
-function wrapperEnv(root: string, cfg: string, stub: string): Record<string, string> {
-  return { PATH: process.env.PATH ?? "", A11Y_GH_REAL: stub, GH_CONFIG_DIR: cfg, HERDR_WORKSPACE_ID: "w9", A11Y_GH_READ_CACHE: "off", A11Y_GH_LEDGER: join(cfg, "gh-calls.tsv"), A11Y_GH_PACE_DIR: join(root, "pace") };
-}
-
 /**
  * A host whose stub `gh-real` answers the wrapper's probe (`-i`) with `headers` and refuses every other call with `reply`. Its env is the
  * account's own: a config that names no role, so the pacing directory is `account`.
@@ -75,7 +61,21 @@ function refusingHost({ reply, headers }: { reply: string; headers: string; }) {
   return { run, queue: join(cfg, QUEUE_DIR) };
 }
 
-// ---- (a) the refusal's kind is read off the pool that refused ---------------------------------------------------------
+/** The environment every run of the wrapper here has: the account's own config, no read cache, and its ledger and pacing directory under `root`. */
+function wrapperEnv(root: string, cfg: string, stub: string): Record<string, string> {
+  return { PATH: process.env.PATH ?? "", A11Y_GH_REAL: stub, GH_CONFIG_DIR: cfg, HERDR_WORKSPACE_ID: "w9", A11Y_GH_READ_CACHE: "off", A11Y_GH_LEDGER: join(cfg, "gh-calls.tsv"), A11Y_GH_PACE_DIR: join(root, "pace") };
+}
+
+/** A scratch root holding a config directory whose hosts file names the account, as an account's own config does. */
+function accountConfig(prefix: string) {
+  const root = tmpDir(prefix);
+  const cfg = join(root, "cfg");
+  mkdirSync(cfg);
+  writeFileSync(join(cfg, "hosts.yml"), "github.com:\n    user: a11ign-ai-workers\n    oauth_token: not-a-token\n");
+  return { root, cfg };
+}
+
+// ---- (a) the refusal's kind is read off the pool that refused
 
 test("(a) an installation refused while its pool has calls left is SECONDARY, in the wrapper's queue and in refusalKind", () => {
   const host = refusingHost({ reply: INSTALLATION_REFUSAL, headers: head(4560) });
@@ -98,7 +98,7 @@ test("(a) POSITIVE CONTROL: the same text with the pool at zero stays PRIMARY, i
   assert.equal(refusalKind(INSTALLATION_REFUSAL), "primary", "with no reading the phrase is still primary, as before");
 });
 
-// ---- (b) the installation's calls are paced across processes ----------------------------------------------------------
+// ---- (b) the installation's calls are paced across processes
 
 const CALLS = 40;
 const WINDOW_MS = 1000;
@@ -201,7 +201,7 @@ test("(b) 40 calls from three producers at once never exceed the in-flight bound
   assert.ok(most <= PER_WINDOW, `admissions in one ${WINDOW_MS} ms window never exceeded ${PER_WINDOW}, read ${most}`);
 });
 
-// ---- (b) the wrapper's clock fallback is milliseconds on every `date` it may meet (A11-424) --------------------------------
+// ---- (b) the wrapper's clock fallback is milliseconds on every `date` it may meet (A11-424)
 
 /**
  * A `date` that answers a fixed moment, 2026-11-09T10:00:00.005Z (the 5 ms is the point: a leading zero), the way each kind of `date` prints it. `uutils` is
@@ -262,9 +262,9 @@ test("(b) POSITIVE CONTROL: the same calls with the bound lifted overlap beyond 
   assert.ok(peakInFlight(events) > IN_FLIGHT, `unpaced, the producers overlap beyond ${IN_FLIGHT}, read a peak of ${peakInFlight(events)}`);
 });
 
-// ---- (c) a read refused for a secondary limit is not asked again that tick: the plugin's own rule, tested there (`plugins/github/rows/rows-by-label-refusal.test.ts` (d) and (e)) -------
+// ---- (c) a read refused for a secondary limit is not asked again that tick: the plugin's own rule, tested there (`plugins/github/rows/rows-by-label-refusal.test.ts` (d) and (e))
 
-// ---- (d) the gate's RETRY files a refusal as the pool reads NOW --------------------------------------------------------
+// ---- (d) the gate's RETRY files a refusal as the pool reads NOW
 
 /** A queued call as `plugins/github/wrapper/gh` writes it, filed `primary`: the kind its first refusal had when the pool was at zero. */
 function queuedCall(dir: string) {
@@ -294,7 +294,7 @@ for (const [name, stderr, left, kind, reads] of [
   });
 }
 
-// ---- (f) the gate's own tick reads the pool for its retries, through the same runner ------------------------------------
+// ---- (f) the gate's own tick reads the pool for its retries, through the same runner
 
 for (const [name, left, kind] of [
   ["(f) ghQueueTick's default reader: a queued call refused again on the tick is SECONDARY when the pool has calls left", 4560, "secondary"],
@@ -316,7 +316,7 @@ for (const [name, left, kind] of [
   });
 }
 
-// ---- (e) the gate's reader asks the refused pool AS the entry's account --------------------------------------------------
+// ---- (e) the gate's reader asks the refused pool AS the entry's account
 
 test("(e) the gate's pool reader sends the wrapper's probe as the entry's account, and reads the pool it answers, or nothing", () => {
   const root = tmpDir("gh-secondary-reader-");
@@ -343,7 +343,7 @@ test("(e) the gate's pool reader sends the wrapper's probe as the entry's accoun
   }
 });
 
-// ---- (g) a code host that cannot be loaded is no reading of the pool, and never stops the retry ------------------------------
+// ---- (g) a code host that cannot be loaded is no reading of the pool, and never stops the retry
 
 test("(g) A11-160: both pools' probes are the code host's, so a code host that cannot be loaded gives no reading for either, and nothing is sent", () => {
   const call = queuedCall(join(tmpDir("gh-secondary-no-host-"), QUEUE_DIR));

@@ -34,16 +34,6 @@ export const isString = (value: unknown): value is string => typeof value === "s
 /** Whether `value` is a function: every contract object is checked for the operations it must have before any of them is called. */
 export const hasFunctions = (subject: unknown, names: readonly string[]): boolean => isObject(subject) && names.every((name) => typeof subject[name] === "function");
 
-async function attempt(check: string, run: () => unknown, failures: { check: string; message: string }[]): Promise<boolean> {
-  try {
-    await run();
-    return true;
-  } catch (error) {
-    failures.push({ check, message: error instanceof Error ? error.message : String(error) });
-    return false;
-  }
-}
-
 /**
  * Run `always` (every check) and then `conditional` (each only where it applies) against `subject`, after `shape`, which must hold or nothing else is run.
  * @throws ContractError listing each failed check
@@ -65,4 +55,14 @@ export async function runChecks<Subject>(concern: Concern, subject: Subject, tab
   }
   if (failures.length > 0) throw new ContractError(concern, failures, passed, skipped);
   return { passed, skipped };
+}
+
+async function attempt(check: string, run: () => unknown, failures: { check: string; message: string }[]): Promise<boolean> {
+  try {
+    await run();
+    return true;
+  } catch (error) {
+    failures.push({ check, message: error instanceof Error ? error.message : String(error) });
+    return false;
+  }
 }

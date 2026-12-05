@@ -59,59 +59,23 @@ export type OutsideReportsDeps = {
   say: (line: string) => void;
 };
 
-/** Whether the flag is on. Anything but the boolean `true` is off. */
-export function outsideReportsOn(switches: Readonly<Record<string, boolean | undefined>>): boolean {
-  return switches[OUTSIDE_REPORTS_SWITCH] === true;
-}
-
 /** A script path the project may declare: relative, inside the project, never a flag. A declared path that climbs out of the checkout would run something that is not the project's. */
 export const scriptPathUsable = (script: unknown): script is string =>
   typeof script === "string" && script !== "" && !isAbsolute(script) && !script.startsWith("-") && !normalize(script).split("/").includes("..");
 
-/**
- * The project's declaration of one report, from its `.agent-org/project.json`. A missing or malformed one is a reason, never a default: running a script the project did not name is
- * the one thing this command must not do.
- * @returns the declared script, `"undeclared"` when the project names no such report, or a reason the declaration cannot be used
- */
-export function declaredReport(text: string, name: string): Declared | "undeclared" | { refusal: string } {
-  let parsed: any;
-  try { parsed = JSON.parse(text); } catch { return { refusal: "the project declaration is not valid JSON" }; }
-  const entry = parsed?.units?.reports?.[name];
-  if (entry === undefined) return "undeclared";
-  if (!scriptPathUsable(entry?.script)) return { refusal: `units.reports.${name}.script must be a path inside the project, not a flag, an absolute path or one that climbs out` };
-  const args = entry.args ?? [];
-  if (!Array.isArray(args) || args.some((arg) => typeof arg !== "string")) return { refusal: `units.reports.${name}.args must be a list of strings` };
-  return { script: entry.script, args };
-}
-
-/**
- * One run of one report. Never throws for a report that fails: the child's exit is returned and said. The caller's extra arguments follow the declared ones, so a host unit can name
- * the week (`--week=`) without the declaration knowing it.
- */
-export function outsideReport(name: string, extra: string[], deps: OutsideReportsDeps): OutsideReportsResult {
-  if (!outsideReportsOn(deps.switches)) return { ran: false, why: "off" };
-  const report = REPORTS[name];
-  if (report === undefined) return { ran: false, why: "unknown-report", detail: `${name} is not one of ${Object.keys(REPORTS).join(", ")}` };
-  if (report.where === "host" && deps.onRunner) return { ran: false, why: "wrong-place", detail: `${name} runs on the host, not under GitHub Actions: it ${report.why}` };
-  const text = deps.declaration();
-  if (text === null) return { ran: false, why: "declaration-unusable", detail: "the project declaration could not be read" };
-  const declared = declaredReport(text, name);
-  if (declared === "undeclared") return { ran: false, why: "undeclared", detail: `the project declares no units.reports.${name}` };
-  if ("refusal" in declared) return { ran: false, why: "declaration-unusable", detail: declared.refusal };
-  if (!deps.scriptExists(declared.script)) return { ran: false, why: "script-missing", detail: `${declared.script} is not in the project's checkout` };
-  const outcome = deps.run(declared, extra);
-  deps.say(`outside-reports: ${name}: ${outcome.line}`);
-  return { ran: true, ...outcome };
-}
-
-/** The process exit: the child's own when it ran (a script's 1 is a verdict, its 2 is "could not ask"), 0 when nothing ran for a reason that is not a fault, 2 for one that is. */
-export function exitCodeOf(result: OutsideReportsResult): number {
-  if (result.ran) return result.code ?? CANNOT_RUN;
-  return result.why === "off" || result.why === "undeclared" ? 0 : CANNOT_RUN;
-}
-
 /** The first line a child printed, stderr before stdout (a refusal is on stderr), so the line says the verdict and the log keeps the rest. */
 const firstLine = (text: string): string => text.split("\n").map((line) => line.trim()).find((line) => line !== "") ?? "";
+
+function main(): void {
+  const [name, ...extra] = process.argv.slice(2);
+  if (name === undefined || name.startsWith("-")) {
+    console.error(`usage: agent-org outside-reports <${Object.keys(REPORTS).join("|")}> [arguments the report's script takes, after the declared ones]`);
+    process.exit(CANNOT_RUN);
+  }
+  const result = outsideReport(name, extra, liveDeps((line) => console.log(line)));
+  if (!result.ran) console.log(`outside-reports: nothing ran (${result.why}${result.why === "off" ? `: ${OUTSIDE_REPORTS_SWITCH} is not true in ${decisionSwitchesPath(HOME_CHECKOUT)}` : result.detail === undefined ? "" : `: ${result.detail}`})`);
+  process.exit(exitCodeOf(result));
+}
 
 /** The live reads: the project's checkout (`root`, the home checkout unless a test names another), its declaration, and its script as a child run there. */
 export function liveDeps(say: (line: string) => void = printDiagnostic, root: string = HOME_CHECKOUT): OutsideReportsDeps {
@@ -134,15 +98,51 @@ export function liveDeps(say: (line: string) => void = printDiagnostic, root: st
   };
 }
 
-function main(): void {
-  const [name, ...extra] = process.argv.slice(2);
-  if (name === undefined || name.startsWith("-")) {
-    console.error(`usage: agent-org outside-reports <${Object.keys(REPORTS).join("|")}> [arguments the report's script takes, after the declared ones]`);
-    process.exit(CANNOT_RUN);
-  }
-  const result = outsideReport(name, extra, liveDeps((line) => console.log(line)));
-  if (!result.ran) console.log(`outside-reports: nothing ran (${result.why}${result.why === "off" ? `: ${OUTSIDE_REPORTS_SWITCH} is not true in ${decisionSwitchesPath(HOME_CHECKOUT)}` : result.detail === undefined ? "" : `: ${result.detail}`})`);
-  process.exit(exitCodeOf(result));
+/** The process exit: the child's own when it ran (a script's 1 is a verdict, its 2 is "could not ask"), 0 when nothing ran for a reason that is not a fault, 2 for one that is. */
+export function exitCodeOf(result: OutsideReportsResult): number {
+  if (result.ran) return result.code ?? CANNOT_RUN;
+  return result.why === "off" || result.why === "undeclared" ? 0 : CANNOT_RUN;
+}
+
+/**
+ * One run of one report. Never throws for a report that fails: the child's exit is returned and said. The caller's extra arguments follow the declared ones, so a host unit can name
+ * the week (`--week=`) without the declaration knowing it.
+ */
+export function outsideReport(name: string, extra: string[], deps: OutsideReportsDeps): OutsideReportsResult {
+  if (!outsideReportsOn(deps.switches)) return { ran: false, why: "off" };
+  const report = REPORTS[name];
+  if (report === undefined) return { ran: false, why: "unknown-report", detail: `${name} is not one of ${Object.keys(REPORTS).join(", ")}` };
+  if (report.where === "host" && deps.onRunner) return { ran: false, why: "wrong-place", detail: `${name} runs on the host, not under GitHub Actions: it ${report.why}` };
+  const text = deps.declaration();
+  if (text === null) return { ran: false, why: "declaration-unusable", detail: "the project declaration could not be read" };
+  const declared = declaredReport(text, name);
+  if (declared === "undeclared") return { ran: false, why: "undeclared", detail: `the project declares no units.reports.${name}` };
+  if ("refusal" in declared) return { ran: false, why: "declaration-unusable", detail: declared.refusal };
+  if (!deps.scriptExists(declared.script)) return { ran: false, why: "script-missing", detail: `${declared.script} is not in the project's checkout` };
+  const outcome = deps.run(declared, extra);
+  deps.say(`outside-reports: ${name}: ${outcome.line}`);
+  return { ran: true, ...outcome };
+}
+
+/** Whether the flag is on. Anything but the boolean `true` is off. */
+export function outsideReportsOn(switches: Readonly<Record<string, boolean | undefined>>): boolean {
+  return switches[OUTSIDE_REPORTS_SWITCH] === true;
+}
+
+/**
+ * The project's declaration of one report, from its `.agent-org/project.json`. A missing or malformed one is a reason, never a default: running a script the project did not name is
+ * the one thing this command must not do.
+ * @returns the declared script, `"undeclared"` when the project names no such report, or a reason the declaration cannot be used
+ */
+export function declaredReport(text: string, name: string): Declared | "undeclared" | { refusal: string } {
+  let parsed: any;
+  try { parsed = JSON.parse(text); } catch { return { refusal: "the project declaration is not valid JSON" }; }
+  const entry = parsed?.units?.reports?.[name];
+  if (entry === undefined) return "undeclared";
+  if (!scriptPathUsable(entry?.script)) return { refusal: `units.reports.${name}.script must be a path inside the project, not a flag, an absolute path or one that climbs out` };
+  const args = entry.args ?? [];
+  if (!Array.isArray(args) || args.some((arg) => typeof arg !== "string")) return { refusal: `units.reports.${name}.args must be a list of strings` };
+  return { script: entry.script, args };
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ? realpathSync(process.argv[1]) : "").href) main();

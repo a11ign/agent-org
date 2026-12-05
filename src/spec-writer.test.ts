@@ -33,17 +33,7 @@ const promptText = (examples: number) => `# Spec writer\n\nWrite the spec.\n\n##
 const made: string[] = [];
 after(() => { for (const dir of made) rmSync(dir, { recursive: true, force: true }); });
 
-function checkoutWith(prompt: string | null): string {
-  const root = mkdtempSync(join(tmpdir(), "spec-writer-"));
-  made.push(root);
-  if (prompt !== null) {
-    mkdirSync(join(root, ".agent-org/roles"), { recursive: true });
-    writeFileSync(join(root, SPEC_WRITER_PROMPT_PATH), prompt);
-  }
-  return root;
-}
-
-// --- THE FLAG: ABSENT IS OFF ---------------------------------------------------------------------------------------------------
+// --- THE FLAG: ABSENT IS OFF
 
 test("`rows.specWriter` is on only when exactly true; absent, false, a string and unreadable text are all off", () => {
   assert.equal(specWriterFlagOf(JSON.stringify({ schema: 1, rows: { specWriter: true } })), true);
@@ -53,7 +43,7 @@ test("`rows.specWriter` is on only when exactly true; absent, false, a string an
   }
 });
 
-// --- DONE-WHEN 1c: THE PROMPT FILE IS THE ONLY PROMPT SOURCE ----------------------------------------------------------------------
+// --- DONE-WHEN 1c: THE PROMPT FILE IS THE ONLY PROMPT SOURCE
 
 test("DONE-WHEN 1c: the prompt is the file's text, read from the declared path, and nothing else", () => {
   const text = promptText(3);
@@ -77,7 +67,7 @@ test("the prompt carries three to five examples: two and six are refused, three 
   for (const n of [3, 5]) assert.equal(readSpecWriterPrompt(checkoutWith(promptText(n))).ok, true, `${n} examples`);
 });
 
-// --- DONE-WHEN 1a / 1b: THE TESTS MUST FAIL ON MAIN ---------------------------------------------------------------------------
+// --- DONE-WHEN 1a / 1b: THE TESTS MUST FAIL ON MAIN
 
 test("DONE-WHEN 1a: tests that PASS on main are refused as `no behaviour change specified`", () => {
   const verdict = proveTestsFail(GREEN);
@@ -104,7 +94,7 @@ test("a very long failing output is cut to a bounded `errors:` and says so", () 
   assert.match(errors, /truncated/);
 });
 
-// --- THE RUN: ORDER IS THE POINT -----------------------------------------------------------------------------------------------
+// --- THE RUN: ORDER IS THE POINT
 
 function harness(over: { flag?: boolean; reading?: { exitCode: number | null; output: string }; prompt?: string | null } = {}) {
   const calls: string[] = [];
@@ -123,6 +113,16 @@ function harness(over: { flag?: boolean; reading?: { exitCode: number | null; ou
       refuse: (reason: string) => { calls.push(`refuse:${reason}`); },
     }),
   };
+}
+
+function checkoutWith(prompt: string | null): string {
+  const root = mkdtempSync(join(tmpdir(), "spec-writer-"));
+  made.push(root);
+  if (prompt !== null) {
+    mkdirSync(join(root, ".agent-org/roles"), { recursive: true });
+    writeFileSync(join(root, SPEC_WRITER_PROMPT_PATH), prompt);
+  }
+  return root;
 }
 
 test("DONE-WHEN 1b: failing tests are committed, the run is recorded, and only then is the row promoted", async () => {

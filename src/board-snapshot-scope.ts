@@ -47,6 +47,21 @@ const LIVE_FS: GitFs = {
 };
 
 /**
+ * #1352: WHERE BOARD SNAPSHOTS LIVE -- the common dir's checkout, plus `runs/board-snapshots`. So a policy script run
+ * from ANY worktree writes into ONE directory, the primary checkout's (gitignored, and the lifetime of the repository
+ * rather than of whichever worktree ran the script). It was the cwd-relative literal `runs/board-snapshots`: 77 files
+ * in the primary, 52 in wt-pm-rows, 4 in wt-1315, 2 in wt-orch-rows and one each in wt-tooling-rows and wt-1482 at
+ * 00:41Z on 2026-09-14, and a removed worktree took its snapshots with it (#1373). A plain clone -- CI, the lab --
+ * resolves to its own root, which is where it wrote before. With no `.git` found, the checkout root itself.
+ * @param {string} root @param {GitFs} [fs]
+ * @returns {string}
+ */
+export function snapshotDirFor(root: string, fs: GitFs = LIVE_FS): string {
+  const common = commonGitDirOf(root, fs);
+  return join(common === null ? root : dirname(common), "runs", "board-snapshots");
+}
+
+/**
  * #1352: THE REPOSITORY'S COMMON GIT DIRECTORY, as seen from the checkout at `root` -- the same answer from every
  * worktree of one repository. A `.git` DIRECTORY is the common dir itself: the primary checkout, or a plain clone.
  * A `.git` FILE is a linked worktree's `gitdir: <path>` line; that gitdir's `commondir` file names the common dir
@@ -67,53 +82,11 @@ export function commonGitDirOf(root: string, fs: GitFs = LIVE_FS): string | null
   return fs.exists(commondir) ? resolve(gitDir, fs.read(commondir).trim()) : gitDir;
 }
 
-/**
- * #1352: WHERE BOARD SNAPSHOTS LIVE -- the common dir's checkout, plus `runs/board-snapshots`. So a policy script run
- * from ANY worktree writes into ONE directory, the primary checkout's (gitignored, and the lifetime of the repository
- * rather than of whichever worktree ran the script). It was the cwd-relative literal `runs/board-snapshots`: 77 files
- * in the primary, 52 in wt-pm-rows, 4 in wt-1315, 2 in wt-orch-rows and one each in wt-tooling-rows and wt-1482 at
- * 00:41Z on 2026-09-14, and a removed worktree took its snapshots with it (#1373). A plain clone -- CI, the lab --
- * resolves to its own root, which is where it wrote before. With no `.git` found, the checkout root itself.
- * @param {string} root @param {GitFs} [fs]
- * @returns {string}
- */
-export function snapshotDirFor(root: string, fs: GitFs = LIVE_FS): string {
-  const common = commonGitDirOf(root, fs);
-  return join(common === null ? root : dirname(common), "runs", "board-snapshots");
-}
-
 /** Resolved once, from the PROJECT's checkout (`HOME_CHECKOUT`) -- never from the directory a caller happened to launch in. */
 export const SNAPSHOT_DIR = snapshotDirFor(HOME_CHECKOUT);
 
 /** #1352: the local git config key `pnpm run primary:mark` sets on the fleet-driving checkout. */
 export const PRIMARY_MARK_KEY = "a11y.primaryCheckout";
-
-/**
- * The nearest directory at or above `cwd` holding a `.git`, or null outside any checkout.
- * @param {string} cwd @param {GitFs} [fs]
- * @returns {string | null}
- */
-export function launchCheckoutOf(cwd: string, fs: GitFs = LIVE_FS): string | null {
-  for (let dir = resolve(cwd); ; dir = dirname(dir)) {
-    if (fs.exists(join(dir, ".git"))) return dir;
-    if (dirname(dir) === dir) return null;
-  }
-}
-
-/**
- * Pure: whether git config text sets `a11y.primaryCheckout` true -- section and key case-insensitive, as git reads them.
- * @param {string} configText
- * @returns {boolean}
- */
-function primaryMarkSet(configText: string): boolean {
-  let inA11y = false;
-  for (const line of configText.split("\n")) {
-    const section = /^\s*\[\s*([^\]\s]+)\s*\]\s*$/.exec(line);
-    if (section) { inA11y = section[1].toLowerCase() === "a11y"; continue; }
-    if (inA11y && /^\s*primarycheckout\s*=\s*true\s*$/i.test(line)) return true;
-  }
-  return false;
-}
 
 /**
  * #1352: A POLICY SCRIPT REFUSES WHEN LAUNCHED OUTSIDE A LINKED WORKTREE -- ceo's ruling, detection (i). The launch
@@ -133,6 +106,20 @@ export function primaryLaunchRefusal(command: string, { cwd = process.cwd(), fs 
 export const POLICY_LAUNCH_REASON_ENV = "A11Y_POLICY_LAUNCH_REASON";
 
 /**
+ * #1352: THE GATE EACH POLICY SCRIPT'S ENTRY POINT CALLS -- one call, so an entry point pays one branch for it (row-claim's
+ * `main` sits at the complexity limit). Writes the override notice or the refusal, and says whether to stop.
+ * @param {string} command
+ * @param {{ write?: (text: string) => void, cwd?: string, fs?: GitFs, env?: Record<string, string | undefined> }} [deps]
+ * @returns {boolean} true when the launch was refused and the caller must exit
+ */
+export function launchGate(command: string, { write = (text) => { process.stderr.write(text); }, ...deps }: { write?: (text: string) => void; cwd?: string; fs?: GitFs; env?: Record<string, string | undefined>; } = {}): boolean {
+  const { refusal, notice } = primaryLaunchDecision(command, deps);
+  if (notice) write(`${notice}\n`);
+  if (refusal) write(`${refusal}\n`);
+  return refusal !== null;
+}
+
+/**
  * #1352: THE REFUSAL OR ITS PRINTED OVERRIDE. A non-empty `A11Y_POLICY_LAUNCH_REASON` lets a launch outside a linked
  * worktree proceed, and the reason is PRINTED rather than merely allowed, so a deliberate exception is in the log rather
  * than in somebody's memory -- the same shape as `A11Y_PRIMARY_COMMIT_REASON`. An empty or blank reason is no reason.
@@ -148,20 +135,6 @@ export function primaryLaunchDecision(command: string, { cwd = process.cwd(), fs
   if (refusal === null || reason === "") return { refusal, notice: null };
   return { refusal: null, notice: `${command}: launched outside a linked worktree, proceeding anyway -- `
     + `${POLICY_LAUNCH_REASON_ENV}="${reason}"` };
-}
-
-/**
- * #1352: THE GATE EACH POLICY SCRIPT'S ENTRY POINT CALLS -- one call, so an entry point pays one branch for it (row-claim's
- * `main` sits at the complexity limit). Writes the override notice or the refusal, and says whether to stop.
- * @param {string} command
- * @param {{ write?: (text: string) => void, cwd?: string, fs?: GitFs, env?: Record<string, string | undefined> }} [deps]
- * @returns {boolean} true when the launch was refused and the caller must exit
- */
-export function launchGate(command: string, { write = (text) => { process.stderr.write(text); }, ...deps }: { write?: (text: string) => void; cwd?: string; fs?: GitFs; env?: Record<string, string | undefined>; } = {}): boolean {
-  const { refusal, notice } = primaryLaunchDecision(command, deps);
-  if (notice) write(`${notice}\n`);
-  if (refusal) write(`${refusal}\n`);
-  return refusal !== null;
 }
 
 /**
@@ -184,6 +157,33 @@ function launchCheckRefusal(command: string, { cwd, fs }: { cwd: string; fs: Git
 }
 
 /**
+ * Pure: whether git config text sets `a11y.primaryCheckout` true -- section and key case-insensitive, as git reads them.
+ * @param {string} configText
+ * @returns {boolean}
+ */
+function primaryMarkSet(configText: string): boolean {
+  let inA11y = false;
+  for (const line of configText.split("\n")) {
+    const section = /^\s*\[\s*([^\]\s]+)\s*\]\s*$/.exec(line);
+    if (section) { inA11y = section[1].toLowerCase() === "a11y"; continue; }
+    if (inA11y && /^\s*primarycheckout\s*=\s*true\s*$/i.test(line)) return true;
+  }
+  return false;
+}
+
+/**
+ * The nearest directory at or above `cwd` holding a `.git`, or null outside any checkout.
+ * @param {string} cwd @param {GitFs} [fs]
+ * @returns {string | null}
+ */
+export function launchCheckoutOf(cwd: string, fs: GitFs = LIVE_FS): string | null {
+  for (let dir = resolve(cwd); ; dir = dirname(dir)) {
+    if (fs.exists(join(dir, ".git"))) return dir;
+    if (dirname(dir) === dir) return null;
+  }
+}
+
+/**
  * One `gh` invocation without `gh` itself: its arguments in, its stdout out. `board-snapshot.ts` supplies a request that runs `gh` with these arguments. A failure throws with the failed process's stdout on `.stdout`, as `execFileSync` does, so GraphQL's own error is still read (#555).
  */
 export type GhRequest = (args: string[]) => string;
@@ -199,155 +199,6 @@ export type GhRequest = (args: string[]) => string;
 export type BoardItem = { itemId: string, number: number | null, title: string | null, status: string | null, state: string | null };
 
 export type GraphqlError = { type: string, message: string, path: string | null };
-
-/**
- * Extracts GraphQL's own `errors` array from a parsed response, if present -- #555. `type`/`message`/
- * `path` are the three fields that distinguish FOUR different causes (no permission, wrong project id,
- * user-vs-org shape, a query the schema rejects) which otherwise all read as the identical, unactionable
- * "could not read Project N items" -- #546 sat three hours on exactly that sentence.
- *
- * Returns `null` for an absent, non-array, or empty `errors` field -- so a caller can `if (errors)` rather
- * than checking `.length` itself at every call site.
- *
- * @param {unknown} parsed
- * @returns {GraphqlError[] | null}
- */
-export function graphqlErrors(parsed: unknown): GraphqlError[] | null {
-  const errors = (parsed as any)?.errors;
-  if (!Array.isArray(errors) || errors.length === 0) return null;
-  return errors.map((e: any) => ({
-    type: typeof e?.type === "string" ? e.type : "UNKNOWN",
-    message: typeof e?.message === "string" ? e.message : JSON.stringify(e).slice(0, 200),
-    path: Array.isArray(e?.path) ? e.path.join(".") : null,
-  }));
-}
-
-/** One `type: message (path)` line per error, joined -- the string every refusal below actually prints. */
-export function describeGraphqlErrors(errors: GraphqlError[]) {
-  return errors.map((e) => `${e.type}${e.path ? ` (${e.path})` : ""}: ${e.message}`).join("; ");
-}
-
-/**
- * `execFileSync` throws on a non-zero exit, but `gh api graphql` still writes the full response body --
- * `errors` included -- to stdout first, and Node's thrown error carries it verbatim on `.stdout` (a plain
- * string, since `board-snapshot.ts`'s `defaultRun` passes `encoding: "utf8"`). Measured directly: a request naming a repository
- * that does not resolve exits 1 with `{"data":{...},"bad":null},"errors":[{"type":"NOT_FOUND",...}]}` on
- * `.stdout`. So a non-zero exit does not mean the API's own answer is lost -- only that nobody had read it
- * yet. Returns `null` (never throws) for anything that is not a parseable GraphQL error body, so the
- * caller can fall back to the plain exit failure honestly rather than inventing a cause.
- * @param {unknown} failure the thrown value from a failed `run()` call
- * @returns {string | null}
- */
-export function graphqlErrorFromFailedRun(failure: unknown): string | null {
-  const stdout = (failure as any)?.stdout;
-  if (typeof stdout !== "string" || stdout.length === 0) return null;
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(stdout);
-  } catch {
-    return null;
-  }
-  const errors = graphqlErrors(parsed);
-  return errors ? describeGraphqlErrors(errors) : null;
-}
-
-/**
- * #1275: one touched issue's raw response, parsed, with GraphQL's own `errors` refused before `data` is trusted
- * -- a 200 can carry both (#555), and so can the non-zero exit's stdout.
- * @param {string} raw @param {number} issueNumber
- * @returns {unknown}
- */
-function parseTouchedResponse(raw: string, issueNumber: number): unknown {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch (cause) {
-    throw new Error(`board-snapshot: gh's response for #${issueNumber} was not JSON -- refusing to guess. `
-      + `First 200 chars: ${raw.slice(0, 200)}`, { cause });
-  }
-  const errors = graphqlErrors(parsed);
-  if (errors) {
-    throw new Error(`board-snapshot: could not read Project ${PROJECT_NUMBER}'s item for #${issueNumber} -- `
-      + "GraphQL returned an error alongside its response, and a partial answer is not a snapshot. "
-      + describeGraphqlErrors(errors));
-  }
-  return parsed;
-}
-
-/**
- * #1275: the `repository.issue` node of one touched issue's response, its `projectItems` complete. THROWS on
- * anything else, with `parsePage`'s discipline (#555): `errors` beside `data` is refused before `data` is
- * trusted, and the answer must be about the issue that was asked for.
- * @param {string} raw @param {number} issueNumber
- * @returns {any}
- */
-function touchedIssue(raw: string, issueNumber: number): any {
-  const parsed = parseTouchedResponse(raw, issueNumber);
-  const data = (parsed as any)?.data;
-  const issue = data?.repository?.issue;
-  const itemsNode = issue?.projectItems;
-  const isUnexpectedShape = typeof data?.organization?.projectV2?.id !== "string" || issue?.number !== issueNumber
-    || !Array.isArray(itemsNode?.nodes) || typeof itemsNode.totalCount !== "number";
-  if (isUnexpectedShape) {
-    throw new Error(`board-snapshot: gh's response for #${issueNumber} did not have the shape `
-      + "data.organization.projectV2 + data.repository.issue.projectItems for that issue -- refusing to guess. "
-      + `Got: ${JSON.stringify(parsed).slice(0, 300)}`);
-  }
-  if (itemsNode.nodes.length < itemsNode.totalCount) {
-    throw new Error(`board-snapshot: #${issueNumber}'s project items came back ${itemsNode.nodes.length} of `
-      + `${itemsNode.totalCount} -- refusing to read a partial list as "not on the board".`);
-  }
-  return issue;
-}
-
-/**
- * #1275: one touched issue's item on this Project, or `null` when the issue is not on it. `null` is a recorded
- * outcome, not a refusal: the mutation still runs, and `gh` names the row as not on the board, which
- * `moveProjectStatus` already reads as `notOnBoard`.
- * @param {string} raw @param {number} issueNumber
- * @returns {BoardItem | null}
- */
-function parseTouchedItem(raw: string, issueNumber: number): BoardItem | null {
-  const issue = touchedIssue(raw, issueNumber);
-  const node = issue.projectItems.nodes.find((n: any) => n?.project?.number === PROJECT_NUMBER);
-  if (node === undefined) return null;
-  if (typeof node?.id !== "string") {
-    throw new Error(`board-snapshot: #${issueNumber}'s item has no id -- refusing to guess. `
-      + `Got: ${JSON.stringify(node).slice(0, 300)}`);
-  }
-  return {
-    itemId: node.id,
-    number: issue.number,
-    title: typeof issue.title === "string" ? issue.title : null,
-    status: typeof node.fieldValueByName?.name === "string" ? node.fieldValueByName.name : null,
-    state: typeof issue.state === "string" ? issue.state : null,
-  };
-}
-
-/**
- * A filesystem-safe stamp for a snapshot filename, derived from a real timestamp so two snapshots taken
- * seconds apart never collide and a reader can sort them by name.
- * @param {Date} date
- * @returns {string}
- */
-export function snapshotStamp(date: Date): string {
-  return date.toISOString().replace(/[:.]/g, "-");
-}
-
-/**
- * Writes a snapshot, or THROWS the refusal every caller relies on: no snapshot on disk, no mutation (#399).
- * @param {string} path @param {object} snapshot
- * @param {{ writeFile: (path: string, data: string) => void, mkdir: (path: string) => void }} io
- */
-export function persistSnapshot(path: string, snapshot: object, { writeFile, mkdir }: { writeFile: (path: string, data: string) => void; mkdir: (path: string) => void; }) {
-  try {
-    mkdir(SNAPSHOT_DIR);
-    writeFile(path, JSON.stringify(snapshot, null, 2));
-  } catch (cause) {
-    throw new Error(`board-snapshot: could not write the snapshot to ${path} -- refusing to proceed with `
-      + `an unsnapshotted board mutation. ${(cause as Error).message}`, { cause });
-  }
-}
 
 /**
  * #1275: the SCOPED snapshots this process has taken, by the issue each one covers. Kept apart from
@@ -369,59 +220,6 @@ const scopedSnapshots: Map<number, { path: string; takenAt: Date; status: string
  * @type {Error | null}
  */
 let projectUnreadable: Error | null = null;
-
-/**
- * #1425: RUN `read`, UNLESS THIS PROCESS HAS ALREADY BEEN REFUSED THE PROJECT. A recorded refusal throws without
- * calling `read`, and quotes the first refusal, so `settle-closed-status.ts`'s `refusalCause` still classifies it as
- * project-unreadable -- the cause #546's DEGRADED bridge reads. The classification is that function's own anchor,
- * imported, never a second copy of it.
- * @template T
- * @param {() => T} read @param {string} subject what the read was for, in the refusal's words
- * @returns {T}
- */
-export function readUnlessProjectUnreadable<T>(read: () => T, subject: string): T {
-  if (projectUnreadable !== null) {
-    throw new Error(`board-snapshot: not reading Project ${PROJECT_NUMBER} again for ${subject} -- an earlier read in `
-      + "this process was refused because this token cannot read the Project, so no request was made (#1425). "
-      + `The earlier refusal: ${projectUnreadable.message}`, { cause: projectUnreadable });
-  }
-  try {
-    return read();
-  } catch (error) {
-    if (refusalCause((error as Error).message) === PROJECT_UNREADABLE) {
-      projectUnreadable = (error as Error);
-    }
-    throw error;
-  }
-}
-
-/**
- * #1275: THE ITEMS A MUTATION TOUCHES, ONE REQUEST EACH, AND NOTHING ELSE ON THE BOARD. No #747 floor here: that
- * floor exists because `fieldValues` is narrowed to a budget shared with the other items in a 100-item page, and a
- * single issue's `fieldValueByName` shares its request with nothing. A failed request THROWS, quoting GraphQL's own
- * error when the failed process printed one (#555).
- * @param {number[]} issueNumbers
- * @param {{ request: GhRequest }} deps
- * @returns {{ items: BoardItem[], notOnBoard: number[] }}
- */
-export function readTouchedItems(issueNumbers: number[], { request }: { request: GhRequest; }): { items: BoardItem[]; notOnBoard: number[]; } {
-  const items: BoardItem[] = [];
-  const notOnBoard: number[] = [];
-  for (const issue of issueNumbers) {
-    let raw: string;
-    try {
-      raw = rows().touchedItemTextOf({ owner: PROJECT_OWNER, repo: REPO, project: PROJECT_NUMBER, issue, run: request });
-    } catch (cause) {
-      const graphqlDetail = graphqlErrorFromFailedRun(cause);
-      throw new Error(`board-snapshot: could not read Project ${PROJECT_NUMBER}'s item for #${issue} -- refusing `
-        + `to mutate without a snapshot. ${graphqlDetail ?? (cause as Error).message}`, { cause });
-    }
-    const item = parseTouchedItem(raw, issue);
-    if (item) items.push(item);
-    else notOnBoard.push(issue);
-  }
-  return { items, notOnBoard };
-}
 
 /**
  * #1275: the items `issueNumbers` name, written to `runs/board-snapshots/<stamp>-issue-<n>.json` -- the issue in the
@@ -475,26 +273,206 @@ function snapshotTouched(issueNumbers: number[], { request, maxAgeMs, writeFile,
   return { path, items };
 }
 
-/** @param {BoardItem[]} items @param {number} issue @returns {string | null} */
-function statusIn(items: BoardItem[], issue: number): string | null {
-  return items.find((item) => item.number === issue)?.status ?? null;
+/**
+ * #1275: THE ITEMS A MUTATION TOUCHES, ONE REQUEST EACH, AND NOTHING ELSE ON THE BOARD. No #747 floor here: that
+ * floor exists because `fieldValues` is narrowed to a budget shared with the other items in a 100-item page, and a
+ * single issue's `fieldValueByName` shares its request with nothing. A failed request THROWS, quoting GraphQL's own
+ * error when the failed process printed one (#555).
+ * @param {number[]} issueNumbers
+ * @param {{ request: GhRequest }} deps
+ * @returns {{ items: BoardItem[], notOnBoard: number[] }}
+ */
+export function readTouchedItems(issueNumbers: number[], { request }: { request: GhRequest; }): { items: BoardItem[]; notOnBoard: number[]; } {
+  const items: BoardItem[] = [];
+  const notOnBoard: number[] = [];
+  for (const issue of issueNumbers) {
+    let raw: string;
+    try {
+      raw = rows().touchedItemTextOf({ owner: PROJECT_OWNER, repo: REPO, project: PROJECT_NUMBER, issue, run: request });
+    } catch (cause) {
+      const graphqlDetail = graphqlErrorFromFailedRun(cause);
+      throw new Error(`board-snapshot: could not read Project ${PROJECT_NUMBER}'s item for #${issue} -- refusing `
+        + `to mutate without a snapshot. ${graphqlDetail ?? (cause as Error).message}`, { cause });
+    }
+    const item = parseTouchedItem(raw, issue);
+    if (item) items.push(item);
+    else notOnBoard.push(issue);
+  }
+  return { items, notOnBoard };
 }
 
 /**
- * #1275: the issues a mutation names in `touches`, or `null` when it names none. Anything else REFUSES: a mutation
- * cannot touch nothing, and a reuse check over no issues is vacuously "every one held" -- a mutation with no
- * snapshot behind it.
- * @param {unknown} touches
- * @returns {number[] | null}
+ * `execFileSync` throws on a non-zero exit, but `gh api graphql` still writes the full response body --
+ * `errors` included -- to stdout first, and Node's thrown error carries it verbatim on `.stdout` (a plain
+ * string, since `board-snapshot.ts`'s `defaultRun` passes `encoding: "utf8"`). Measured directly: a request naming a repository
+ * that does not resolve exits 1 with `{"data":{...},"bad":null},"errors":[{"type":"NOT_FOUND",...}]}` on
+ * `.stdout`. So a non-zero exit does not mean the API's own answer is lost -- only that nobody had read it
+ * yet. Returns `null` (never throws) for anything that is not a parseable GraphQL error body, so the
+ * caller can fall back to the plain exit failure honestly rather than inventing a cause.
+ * @param {unknown} failure the thrown value from a failed `run()` call
+ * @returns {string | null}
  */
-export function touchedIssues(touches: unknown): number[] | null {
-  if (touches === undefined) return null;
-  const issues = [touches].flat();
-  if (issues.length === 0 || !issues.every((issue) => Number.isInteger(issue))) {
-    throw new Error("board-snapshot: `touches` must name the issue(s) this mutation changes, got "
-      + `${JSON.stringify(touches)} -- refusing to guess what it touches. Nothing was mutated.`);
+export function graphqlErrorFromFailedRun(failure: unknown): string | null {
+  const stdout = (failure as any)?.stdout;
+  if (typeof stdout !== "string" || stdout.length === 0) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(stdout);
+  } catch {
+    return null;
   }
-  return (issues as number[]);
+  const errors = graphqlErrors(parsed);
+  return errors ? describeGraphqlErrors(errors) : null;
+}
+
+/** One `type: message (path)` line per error, joined -- the string every refusal below actually prints. */
+export function describeGraphqlErrors(errors: GraphqlError[]) {
+  return errors.map((e) => `${e.type}${e.path ? ` (${e.path})` : ""}: ${e.message}`).join("; ");
+}
+
+/**
+ * Extracts GraphQL's own `errors` array from a parsed response, if present -- #555. `type`/`message`/
+ * `path` are the three fields that distinguish FOUR different causes (no permission, wrong project id,
+ * user-vs-org shape, a query the schema rejects) which otherwise all read as the identical, unactionable
+ * "could not read Project N items" -- #546 sat three hours on exactly that sentence.
+ *
+ * Returns `null` for an absent, non-array, or empty `errors` field -- so a caller can `if (errors)` rather
+ * than checking `.length` itself at every call site.
+ *
+ * @param {unknown} parsed
+ * @returns {GraphqlError[] | null}
+ */
+export function graphqlErrors(parsed: unknown): GraphqlError[] | null {
+  const errors = (parsed as any)?.errors;
+  if (!Array.isArray(errors) || errors.length === 0) return null;
+  return errors.map((e: any) => ({
+    type: typeof e?.type === "string" ? e.type : "UNKNOWN",
+    message: typeof e?.message === "string" ? e.message : JSON.stringify(e).slice(0, 200),
+    path: Array.isArray(e?.path) ? e.path.join(".") : null,
+  }));
+}
+
+/**
+ * #1275: one touched issue's item on this Project, or `null` when the issue is not on it. `null` is a recorded
+ * outcome, not a refusal: the mutation still runs, and `gh` names the row as not on the board, which
+ * `moveProjectStatus` already reads as `notOnBoard`.
+ * @param {string} raw @param {number} issueNumber
+ * @returns {BoardItem | null}
+ */
+function parseTouchedItem(raw: string, issueNumber: number): BoardItem | null {
+  const issue = touchedIssue(raw, issueNumber);
+  const node = issue.projectItems.nodes.find((n: any) => n?.project?.number === PROJECT_NUMBER);
+  if (node === undefined) return null;
+  if (typeof node?.id !== "string") {
+    throw new Error(`board-snapshot: #${issueNumber}'s item has no id -- refusing to guess. `
+      + `Got: ${JSON.stringify(node).slice(0, 300)}`);
+  }
+  return {
+    itemId: node.id,
+    number: issue.number,
+    title: typeof issue.title === "string" ? issue.title : null,
+    status: typeof node.fieldValueByName?.name === "string" ? node.fieldValueByName.name : null,
+    state: typeof issue.state === "string" ? issue.state : null,
+  };
+}
+
+/**
+ * #1275: the `repository.issue` node of one touched issue's response, its `projectItems` complete. THROWS on
+ * anything else, with `parsePage`'s discipline (#555): `errors` beside `data` is refused before `data` is
+ * trusted, and the answer must be about the issue that was asked for.
+ * @param {string} raw @param {number} issueNumber
+ * @returns {any}
+ */
+function touchedIssue(raw: string, issueNumber: number): any {
+  const parsed = parseTouchedResponse(raw, issueNumber);
+  const data = (parsed as any)?.data;
+  const issue = data?.repository?.issue;
+  const itemsNode = issue?.projectItems;
+  const isUnexpectedShape = typeof data?.organization?.projectV2?.id !== "string" || issue?.number !== issueNumber
+    || !Array.isArray(itemsNode?.nodes) || typeof itemsNode.totalCount !== "number";
+  if (isUnexpectedShape) {
+    throw new Error(`board-snapshot: gh's response for #${issueNumber} did not have the shape `
+      + "data.organization.projectV2 + data.repository.issue.projectItems for that issue -- refusing to guess. "
+      + `Got: ${JSON.stringify(parsed).slice(0, 300)}`);
+  }
+  if (itemsNode.nodes.length < itemsNode.totalCount) {
+    throw new Error(`board-snapshot: #${issueNumber}'s project items came back ${itemsNode.nodes.length} of `
+      + `${itemsNode.totalCount} -- refusing to read a partial list as "not on the board".`);
+  }
+  return issue;
+}
+
+/**
+ * #1275: one touched issue's raw response, parsed, with GraphQL's own `errors` refused before `data` is trusted
+ * -- a 200 can carry both (#555), and so can the non-zero exit's stdout.
+ * @param {string} raw @param {number} issueNumber
+ * @returns {unknown}
+ */
+function parseTouchedResponse(raw: string, issueNumber: number): unknown {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (cause) {
+    throw new Error(`board-snapshot: gh's response for #${issueNumber} was not JSON -- refusing to guess. `
+      + `First 200 chars: ${raw.slice(0, 200)}`, { cause });
+  }
+  const errors = graphqlErrors(parsed);
+  if (errors) {
+    throw new Error(`board-snapshot: could not read Project ${PROJECT_NUMBER}'s item for #${issueNumber} -- `
+      + "GraphQL returned an error alongside its response, and a partial answer is not a snapshot. "
+      + describeGraphqlErrors(errors));
+  }
+  return parsed;
+}
+
+/**
+ * #1425: RUN `read`, UNLESS THIS PROCESS HAS ALREADY BEEN REFUSED THE PROJECT. A recorded refusal throws without
+ * calling `read`, and quotes the first refusal, so `settle-closed-status.ts`'s `refusalCause` still classifies it as
+ * project-unreadable -- the cause #546's DEGRADED bridge reads. The classification is that function's own anchor,
+ * imported, never a second copy of it.
+ * @template T
+ * @param {() => T} read @param {string} subject what the read was for, in the refusal's words
+ * @returns {T}
+ */
+export function readUnlessProjectUnreadable<T>(read: () => T, subject: string): T {
+  if (projectUnreadable !== null) {
+    throw new Error(`board-snapshot: not reading Project ${PROJECT_NUMBER} again for ${subject} -- an earlier read in `
+      + "this process was refused because this token cannot read the Project, so no request was made (#1425). "
+      + `The earlier refusal: ${projectUnreadable.message}`, { cause: projectUnreadable });
+  }
+  try {
+    return read();
+  } catch (error) {
+    if (refusalCause((error as Error).message) === PROJECT_UNREADABLE) {
+      projectUnreadable = (error as Error);
+    }
+    throw error;
+  }
+}
+
+/**
+ * Writes a snapshot, or THROWS the refusal every caller relies on: no snapshot on disk, no mutation (#399).
+ * @param {string} path @param {object} snapshot
+ * @param {{ writeFile: (path: string, data: string) => void, mkdir: (path: string) => void }} io
+ */
+export function persistSnapshot(path: string, snapshot: object, { writeFile, mkdir }: { writeFile: (path: string, data: string) => void; mkdir: (path: string) => void; }) {
+  try {
+    mkdir(SNAPSHOT_DIR);
+    writeFile(path, JSON.stringify(snapshot, null, 2));
+  } catch (cause) {
+    throw new Error(`board-snapshot: could not write the snapshot to ${path} -- refusing to proceed with `
+      + `an unsnapshotted board mutation. ${(cause as Error).message}`, { cause });
+  }
+}
+
+/**
+ * A filesystem-safe stamp for a snapshot filename, derived from a real timestamp so two snapshots taken
+ * seconds apart never collide and a reader can sort them by name.
+ * @param {Date} date
+ * @returns {string}
+ */
+export function snapshotStamp(date: Date): string {
+  return date.toISOString().replace(/[:.]/g, "-");
 }
 
 /**
@@ -539,6 +517,28 @@ export function withScopedSnapshot<T>(mutate: () => T, issues: number[], { reque
   log(`board-snapshot: wrote ${path} before mutating #${touched.join(", #")} -- scoped to the item(s) this `
     + "mutation touches, not the whole board (#1275)");
   return mutate();
+}
+
+/**
+ * #1275: the issues a mutation names in `touches`, or `null` when it names none. Anything else REFUSES: a mutation
+ * cannot touch nothing, and a reuse check over no issues is vacuously "every one held" -- a mutation with no
+ * snapshot behind it.
+ * @param {unknown} touches
+ * @returns {number[] | null}
+ */
+export function touchedIssues(touches: unknown): number[] | null {
+  if (touches === undefined) return null;
+  const issues = [touches].flat();
+  if (issues.length === 0 || !issues.every((issue) => Number.isInteger(issue))) {
+    throw new Error("board-snapshot: `touches` must name the issue(s) this mutation changes, got "
+      + `${JSON.stringify(touches)} -- refusing to guess what it touches. Nothing was mutated.`);
+  }
+  return (issues as number[]);
+}
+
+/** @param {BoardItem[]} items @param {number} issue @returns {string | null} */
+function statusIn(items: BoardItem[], issue: number): string | null {
+  return items.find((item) => item.number === issue)?.status ?? null;
 }
 
 /**

@@ -13,10 +13,16 @@ const SERVER_ERROR = /\bHTTP 5\d\d\b|\bServer Error\b/;
 
 export type Rerun5xxDecision = { action: "rerun" | "owner"; reason: string };
 
-/** The last line of a job's log that names the failure, read the way `ci-failure-class` reads it: an error-looking line that is not a warning, an echoed command or the runner's exit-code summary. */
-export function lastErrorLine(log: string): string | null {
-  const lines = log.split("\n").map((line) => line.replace(LOG_TIMESTAMP, "").trim()).filter((line) => ERROR_LINE.test(line) && !NOT_THE_FAILURE.test(line));
-  return lines.at(-1) ?? null;
+/**
+ * THE TICK'S DECISION. With {@link CI_RERUN_ON_5XX} off it answers `owner`: today's order, byte for byte. With it on, it is {@link rerunOn5xx}; a `rerun` is
+ * carried out by the port, and the tick writes {@link rerunLedgerLine} once it has. If the port refuses, the tick answers `owner` itself.
+ */
+export function rerunRedOn5xx(
+  { log, conclusion, rerunsOnThisHead }: { log: string; conclusion: string | null; rerunsOnThisHead: boolean },
+  flags: { readonly enabled: boolean } = CI_RERUN_ON_5XX,
+): Rerun5xxDecision {
+  if (!flags.enabled) return { action: "owner", reason: "ci.rerunOn5xx is off" };
+  return rerunOn5xx({ log, conclusion, rerunsOnThisHead });
 }
 
 /** THE DECISION. `rerun` only when the job failed, this head has had no rerun, and its last error line is a GitHub 5xx; anything else is `owner`, today's route. */
@@ -29,16 +35,10 @@ export function rerunOn5xx({ log, conclusion, rerunsOnThisHead }: { log: string;
   return { action: "rerun", reason: `the last error is a GitHub 5xx: ${last}` };
 }
 
-/**
- * THE TICK'S DECISION. With {@link CI_RERUN_ON_5XX} off it answers `owner`: today's order, byte for byte. With it on, it is {@link rerunOn5xx}; a `rerun` is
- * carried out by the port, and the tick writes {@link rerunLedgerLine} once it has. If the port refuses, the tick answers `owner` itself.
- */
-export function rerunRedOn5xx(
-  { log, conclusion, rerunsOnThisHead }: { log: string; conclusion: string | null; rerunsOnThisHead: boolean },
-  flags: { readonly enabled: boolean } = CI_RERUN_ON_5XX,
-): Rerun5xxDecision {
-  if (!flags.enabled) return { action: "owner", reason: "ci.rerunOn5xx is off" };
-  return rerunOn5xx({ log, conclusion, rerunsOnThisHead });
+/** The last line of a job's log that names the failure, read the way `ci-failure-class` reads it: an error-looking line that is not a warning, an echoed command or the runner's exit-code summary. */
+export function lastErrorLine(log: string): string | null {
+  const lines = log.split("\n").map((line) => line.replace(LOG_TIMESTAMP, "").trim()).filter((line) => ERROR_LINE.test(line) && !NOT_THE_FAILURE.test(line));
+  return lines.at(-1) ?? null;
 }
 
 /** The file beside the delivery ledger that holds {@link rerunLedgerLine}s, one `<epochMs>\t<line>` each: not the delivery ledger, whose lines the restart recovery reads as deliveries to a session. */

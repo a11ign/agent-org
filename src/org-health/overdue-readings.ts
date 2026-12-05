@@ -22,20 +22,6 @@ export function redSinceOf(pr: { labels?: any[]; statusCheckRollup?: any[]; }, o
 }
 
 /**
- * Is this red PR UNATTENDED once `RED_PR_MINUTES` have passed?
- *
- * NO PUSH IS ASSUMED BY CONSTRUCTION, and the reason is a fact about this repo: the head is the one that went red, and a push
- * makes a new head with a new run, so a PR still red on its head has had none. THE OWNER'S COMMENT IS WHAT IS LEFT TO ASK. A PR WITH NO OWNER IS ALWAYS UNATTENDED: no
- * account is "its owner's", so a comment on it is not an owner's act and cannot excuse it (the 2026-10-01 case, #2941).
- */
-function isUnattended(pr: RedPr, now: number) {
-  if (pr.redSince === null || now - pr.redSince < RED_PR_MINUTES * MS_PER_MINUTE) return false;
-  if (pr.owner === null) return true;
-  const since = pr.redSince;
-  return !pr.ownerCommentAts.some((at) => at >= since);
-}
-
-/**
  * SIGNAL 2: A RED PR NOBODY IS ON. `failingChecksOrder` woke the owner on the first red, and nothing asks whether that produced
  * a fix. `redPrs` is `null` for a refused PR read; one PR with no time makes the answer unknown unless another PR trips.
  */
@@ -53,6 +39,20 @@ export function redPrReading({ now, redPrs }: { now: number; redPrs: RedPr[] | n
   const more = tripped.length > MAX_NAMED ? `, and ${tripped.length - MAX_NAMED} more` : "";
   return { signal: SIGNALS.RED_PR, status: "tripped", firstTrippedAt: first, discriminator: `${SIGNALS.RED_PR}@${hourOf(first)}`,
     detail: `${tripped.length} PR(s) red over ${RED_PR_MINUTES} min with no comment from their owner since: ${named.join("; ")}${more}` };
+}
+
+/**
+ * Is this red PR UNATTENDED once `RED_PR_MINUTES` have passed?
+ *
+ * NO PUSH IS ASSUMED BY CONSTRUCTION, and the reason is a fact about this repo: the head is the one that went red, and a push
+ * makes a new head with a new run, so a PR still red on its head has had none. THE OWNER'S COMMENT IS WHAT IS LEFT TO ASK. A PR WITH NO OWNER IS ALWAYS UNATTENDED: no
+ * account is "its owner's", so a comment on it is not an owner's act and cannot excuse it (the 2026-10-01 case, #2941).
+ */
+function isUnattended(pr: RedPr, now: number) {
+  if (pr.redSince === null || now - pr.redSince < RED_PR_MINUTES * MS_PER_MINUTE) return false;
+  if (pr.owner === null) return true;
+  const since = pr.redSince;
+  return !pr.ownerCommentAts.some((at) => at >= since);
 }
 
 /**
@@ -345,6 +345,16 @@ const isObject = (value: unknown): value is Record<string, any> => value !== nul
 const isTime = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value);
 
 /**
+ * THE FLEET'S REFUSAL RECORD, as `fleet-watch` mirrored it (`AUTO_OFF_MIRROR_PATH`) from the control plane. NEVER THROWS, and never ssh: the file is read off this
+ * checkout like any other. A checkout `fleet-watch` does not run in holds no mirror, or one nobody keeps current, and the reading says so: that is the answer, not a
+ * defect of the reader.
+ */
+export function readAutoOffRefusal({ root = DEFAULT_ROOT, read = (path) => readFileSync(path, "utf8") }: { root?: string; read?: (path: string) => string; } = {}): AutoOffFact {
+  const path = resolve(root, AUTO_OFF_MIRROR_PATH);
+  return parseAutoOffMirror(readOrNull(read, path), path);
+}
+
+/**
  * THE REFUSAL RECORD, from the mirror file as text: `{ readAt, record }`, `record` being the control plane's state file verbatim (`{}` when it has none). Anything
  * that is not a mirror this reading can believe is `unreadable` with the reason, never a `null` refusal: absent and malformed are different from "refused nothing".
  * @param text `null` for a file that could not be read
@@ -366,16 +376,6 @@ export function parseAutoOffMirror(text: string | null, path: string): AutoOffFa
     return { unreadable: `\`${path}\` holds a refusal without a reason, a detail and a time` };
   }
   return { refusal: { reason: refusal.reason, detail: refusal.detail, at: refusal.at, since: refusal.since ?? null }, readAt: mirror.readAt };
-}
-
-/**
- * THE FLEET'S REFUSAL RECORD, as `fleet-watch` mirrored it (`AUTO_OFF_MIRROR_PATH`) from the control plane. NEVER THROWS, and never ssh: the file is read off this
- * checkout like any other. A checkout `fleet-watch` does not run in holds no mirror, or one nobody keeps current, and the reading says so: that is the answer, not a
- * defect of the reader.
- */
-export function readAutoOffRefusal({ root = DEFAULT_ROOT, read = (path) => readFileSync(path, "utf8") }: { root?: string; read?: (path: string) => string; } = {}): AutoOffFact {
-  const path = resolve(root, AUTO_OFF_MIRROR_PATH);
-  return parseAutoOffMirror(readOrNull(read, path), path);
 }
 
 /**

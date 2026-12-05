@@ -34,6 +34,17 @@ const occurrences = (text: any, needle: any) => text.split(needle).length - 1;
 /** A fresh directory for the claim-orders record, removed by the caller. */
 const scratch = () => mkdtempSync(join(tmpdir(), "wake-calm-arm-"));
 
+/** A claimer that always lands the row the order names, in the worktree a real claim would make. */
+const fakeClaimer = { claim: (order: any) => claimed(Number(order.causeKey.split("/").at(-1))), release: () => "" };
+
+/** One tick that STARTS the worker for `row`; returns what it was typed and the claim-orders path's lines. */
+function spawnFor(row: any, dir: any) {
+  const h = herdr();
+  const got = deliver([readyOrder(row)], [], [], { run: h.run, claimer: fakeClaimer, claimOrders: claimOrdersIn(join(dir, "claim-orders")),
+    now: () => AT, sleep: () => {}, contextRoot: NO_TRANSCRIPTS, record: () => {} });
+  return { got, typed: h.typed(`worker-${row}`)[0], lines: recordLines(join(dir, "claim-orders")) };
+}
+
 /** A herdr that records what is TYPED to each label (the `/clear` is not an order), answers a started pane as ready, and opens a workspace on request. */
 function herdr() {
   const calls: any[] = [];
@@ -54,20 +65,9 @@ function herdr() {
   return { run, typed };
 }
 
-/** A claimer that always lands the row the order names, in the worktree a real claim would make. */
-const fakeClaimer = { claim: (order: any) => claimed(Number(order.causeKey.split("/").at(-1))), release: () => "" };
-
-/** One tick that STARTS the worker for `row`; returns what it was typed and the claim-orders path's lines. */
-function spawnFor(row: any, dir: any) {
-  const h = herdr();
-  const got = deliver([readyOrder(row)], [], [], { run: h.run, claimer: fakeClaimer, claimOrders: claimOrdersIn(join(dir, "claim-orders")),
-    now: () => AT, sleep: () => {}, contextRoot: NO_TRANSCRIPTS, record: () => {} });
-  return { got, typed: h.typed(`worker-${row}`)[0], lines: recordLines(join(dir, "claim-orders")) };
-}
-
 const recordLines = (path: any) => (existsSync(path) ? readFileSync(path, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []);
 
-// --- (1) the arm is the row number's parity, and nothing else -----------------------------------------------------------------------------
+// --- (1) the arm is the row number's parity, and nothing else
 
 test("#4070 row 4048 is calm and row 4047 is control; the same on a second call; a spread of rows uses both arms", () => {
   assert.equal(armOf(CALM_ROW), ARM.CALM);
@@ -77,7 +77,7 @@ test("#4070 row 4048 is calm and row 4047 is control; the same on a second call;
   assert.equal(arms.filter((a) => a === ARM.CALM).length, 50, "THE POSITIVE CONTROL: both arms occur, half each, so 'control' is not simply what the rule returns");
 });
 
-// --- (2) the paragraph is the LAST text of a calm first-contact preamble and is in no control one ----------------------------------------------
+// --- (2) the paragraph is the LAST text of a calm first-contact preamble and is in no control one
 
 test("#4070 the calm paragraph ends a calm spawned preamble, appears once, and appears nowhere in a control one (byte-compared)", () => {
   const calm = addressed(readyOrder(CALM_ROW), `worker-${CALM_ROW}`, { spawned: claimed(CALM_ROW) });
@@ -125,7 +125,7 @@ test("#4070 through deliver: a started calm worker is typed the paragraph last, 
   }
 });
 
-// --- (3) the third gate order to one claim goes to orchestrator; the first and second do not --------------------------------------------------
+// --- (3) the third gate order to one claim goes to orchestrator; the first and second do not
 
 const AGENTS = ["worker-4070", "worker-4071", "worker-capture", "orchestrator", "product-manager"].map((label) => ({ label, status: "idle" }));
 let sequence = 0;
@@ -195,7 +195,7 @@ test("#4070 the count is per CLAIM, not per worker session or per cause", () => 
   }
 });
 
-// --- (4) every continuation writes one record line, and only a landed delivery does ---------------------------------------------------------
+// --- (4) every continuation writes one record line, and only a landed delivery does
 
 test("#4070 every continuation writes one line with claim, cause and number; a refused delivery writes none and keeps its number", () => {
   const dir = scratch();

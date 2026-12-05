@@ -20,6 +20,11 @@ export function rereviewComment(head: string, verdict: "convinced" | "not-convin
     + `The re-reviewer's verdict and reasons, as it wrote them:\n\n${quoted(reasons)}`;
 }
 
+/** What the planner's round is told: the account, and that the decision is its to settle. */
+export const standoffPlannerFeedback = (standoff: Standoff): string => (standoff.decisions === null
+  ? `${accountOf(standoff)}\n\nThe worker's reply disputes a decision of the plan or the ticket, which only you can change.`
+  : `${accountOf(standoff)}\n\nThe ticket's Decisions bind the reviewer and the plan, and a person made them: you cannot change one. Decide whether the re-reviewer's reasons deny or contradict the changed Decision. If they do, uphold it and quote the Decision in your reason, so the worker answers the pull request with it.`);
+
 /** The text a stand-off's round carries in common: the review the worker answered, what it replied, and the re-review that stayed not convinced. */
 function accountOf({ url, head, review, reply, reasons, decisions }: Standoff): string {
   return [
@@ -30,11 +35,6 @@ function accountOf({ url, head, review, reply, reasons, decisions }: Standoff): 
     ...(decisions === null ? [] : [`The ticket's Decisions changed before this re-review, which had them in its prompt, and it still stayed not convinced. The changed Decision, as the ticket words it:\n\n${quoted(decisions)}`]),
   ].join("\n\n");
 }
-
-/** What the planner's round is told: the account, and that the decision is its to settle. */
-export const standoffPlannerFeedback = (standoff: Standoff): string => (standoff.decisions === null
-  ? `${accountOf(standoff)}\n\nThe worker's reply disputes a decision of the plan or the ticket, which only you can change.`
-  : `${accountOf(standoff)}\n\nThe ticket's Decisions bind the reviewer and the plan, and a person made them: you cannot change one. Decide whether the re-reviewer's reasons deny or contradict the changed Decision. If they do, uphold it and quote the Decision in your reason, so the worker answers the pull request with it.`);
 
 /** What the worker's round is told: the account, what the planner decided when it did, and what it must do. */
 export function standoffWorkerFeedback(standoff: Standoff): string {

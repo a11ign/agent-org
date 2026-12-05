@@ -89,18 +89,13 @@ export function writeOwnedFile({ target, mode, text, mkdir, write, chmod, rename
   rename(temp, target);
 }
 
-// --- A11-84: THE ROUTING WRAPPER HAS ONE WRITER, AND THAT WRITER REFUSES A WRAPPER THAT NAMES NO APP -------------------------------------------
+// --- A11-84: THE ROUTING WRAPPER HAS ONE WRITER, AND THAT WRITER REFUSES A WRAPPER THAT NAMES NO APP
 //
 // INCIDENT 2026-10-17: from 19:39Z to 20:59Z `~/.local/bin/gh` held a rendering whose App role table was empty, so no App token was minted for any role and every
 // call went out as the account or unauthenticated (agent-org#1738's two verdicts did not post). The rendering came from a host declaration that named no App, and the
 // tick wrote it over a wrapper that named four, because `rerenderGhWrapper` rewrites any identity block that differs. So every path that puts this file on the host
 // goes through `writeGhWrapper`, which asks the code host plugin's wrapper whether the write may happen (`refusal`: A11-160 moved the rules there, with the text), and
 // refuses, writes nothing and says why. A test run may not write the real home's bin directory at all (`AGENT_ORG_UNDER_TEST`, set by the rstest config).
-
-/** The Apps a host declares, as the roles `GITHUB_ROLES` names that are `github-apps`. */
-function appRolesOf(host: Readonly<HostConfig>): GithubRole[] {
-  return GITHUB_ROLES.filter((role) => roleIdentity(host, role).mode === "github-apps");
-}
 
 /**
  * THE ONE WRITER OF `gh`: write the routing wrapper `text` to `target`, ATOMICALLY, or refuse and write nothing. The wrapper of the activated code host says whether it may (`refusal`: the text names no App
@@ -117,21 +112,6 @@ export function writeGhWrapper({ target, mode, text, host, allowNoApps = false, 
   const refusal = wrapper.refusal({ inputs: wrapperInputsOf(host), target, text, installed: textOf(target, read), allowNoApps, ...(under === undefined ? {} : { under }), ...(realBin === undefined ? {} : { realBin }) });
   if (refusal !== null) throw new HostConfigRefusal("gh", `${refusal}, so ${target} is not written`, target);
   writeOwnedFile({ target, mode, text, mkdir, write, chmod, rename });
-}
-
-/**
- * What is wrong with the installed `gh` wrapper, said as a reason, or `null` when it is the one `host.json` declares: no file, a file that is not the shipped
- * rendering of the declaration, or a table that names no App while the host declares one. The reason says which, so `doctor` and the start-up can name the fix.
- * A code host with no wrapper has nothing to diverge from.
- * @param {Parameters<typeof ownedIdentityFiles>[0] & { read?: typeof readFileSync }} [deps] @returns {string | null}
- */
-export function ghWrapperDivergence(deps: Parameters<typeof ownedIdentityFiles>[0] & { read?: typeof readFileSync } = {}): string | null {
-  const wrapper = wrapperOf(deps);
-  if (wrapper === null) return null;
-  const host = deps.host ?? homeHostConfig();
-  const { read = readFileSync } = deps;
-  const { target } = wrapperFile(wrapper, { ...deps, host });
-  return wrapper.divergence(wrapperInputsOf(host), { target, installed: textOf(target, read) });
 }
 
 /**
@@ -174,12 +154,51 @@ export function startupGhWrapper({ err = (l) => process.stderr.write(l), ...deps
   return { divergence, rerendered, refused, mints };
 }
 
-// --- agent-org#790: A MERGED `github.identity` SWITCH TAKES EFFECT ON THE NEXT TICK, NOT WHEN SOMEBODY REMEMBERS `host:install` ---------------
+/**
+ * What is wrong with the installed `gh` wrapper, said as a reason, or `null` when it is the one `host.json` declares: no file, a file that is not the shipped
+ * rendering of the declaration, or a table that names no App while the host declares one. The reason says which, so `doctor` and the start-up can name the fix.
+ * A code host with no wrapper has nothing to diverge from.
+ * @param {Parameters<typeof ownedIdentityFiles>[0] & { read?: typeof readFileSync }} [deps] @returns {string | null}
+ */
+export function ghWrapperDivergence(deps: Parameters<typeof ownedIdentityFiles>[0] & { read?: typeof readFileSync } = {}): string | null {
+  const wrapper = wrapperOf(deps);
+  if (wrapper === null) return null;
+  const host = deps.host ?? homeHostConfig();
+  const { read = readFileSync } = deps;
+  const { target } = wrapperFile(wrapper, { ...deps, host });
+  return wrapper.divergence(wrapperInputsOf(host), { target, installed: textOf(target, read) });
+}
+
+/** The Apps a host declares, as the roles `GITHUB_ROLES` names that are `github-apps`. */
+function appRolesOf(host: Readonly<HostConfig>): GithubRole[] {
+  return GITHUB_ROLES.filter((role) => roleIdentity(host, role).mode === "github-apps");
+}
+
+// --- agent-org#790: A MERGED `github.identity` SWITCH TAKES EFFECT ON THE NEXT TICK, NOT WHEN SOMEBODY REMEMBERS `host:install`
 //
 // MEASURED 2026-10-10 (a11ign#4906): the switch merged at 22:18:30Z; the installed wrapper had been rendered at 22:05Z, so `app_declared()` was empty and every call kept
 // going to the shared account until a session re-ran `host:install` at 22:20Z. `host:check` said `gh: DIVERGED` the whole time and nothing reads it after a merge. A declared
 // app role that is not in effect is the one drift whose cost is silent and immediate (the workers' gate sees through the app's pool or it does not), so it is the one
 // drift the tick mends itself, and ONLY that file: the unit files, the other owned files and every service are left alone, so a tick never restarts anything for this.
+
+/**
+ * THE TICK'S TURN AT IT, as `host:check --json` notes: `[]` when nothing was written. A render that REFUSES (a `host.json` the tool cannot read, a template with a placeholder no value
+ * fills) is said as a note and never thrown, because the gate reads this process and an exception here would make every tick report the host as unaskable.
+ * @param {Parameters<typeof rerenderGhWrapper>[0] & { err?: (line: string) => void }} [deps] @returns {Finding[]}
+ */
+export function tickRerenderGhWrapper({ err = (l) => process.stderr.write(l), ...deps }: Parameters<typeof rerenderGhWrapper>[0] & { err?: (line: string) => void; } = {}): Finding[] {
+  try {
+    const target = rerenderGhWrapper(deps);
+    if (target === null) return [];
+    err(`re-rendered ${target}: its identity block was not the one host.json declares (agent-org#790)\n`);
+    return [{ unit: target, problem: "RE-RENDERED -- ITS IDENTITY DID NOT MATCH host.json",
+      detail: "the installed `gh` carried a `github.identity` block other than the declared one, so this tick wrote it again from the shipped template (the same render `host:install` does "
+        + "for this file) and touched no other file. Not a failure: it is what lets a merged switch take effect without anybody re-running `host:install`." }];
+  } catch (cause) {
+    err(`could not re-render the gh wrapper: ${String((cause as Error)?.message ?? cause).split("\n")[0]}\n`);
+    return [];
+  }
+}
 
 /**
  * Re-render `~/.local/bin/gh` when its identity block is not the one `host.json` declares, and say whether it did. The WHOLE wrapper is written, as `host:install` writes it (a half-patched
@@ -207,26 +226,7 @@ export function rerenderGhWrapper({ mkdir = mkdirSync, write = writeFileSync, ch
   return target;
 }
 
-/**
- * THE TICK'S TURN AT IT, as `host:check --json` notes: `[]` when nothing was written. A render that REFUSES (a `host.json` the tool cannot read, a template with a placeholder no value
- * fills) is said as a note and never thrown, because the gate reads this process and an exception here would make every tick report the host as unaskable.
- * @param {Parameters<typeof rerenderGhWrapper>[0] & { err?: (line: string) => void }} [deps] @returns {Finding[]}
- */
-export function tickRerenderGhWrapper({ err = (l) => process.stderr.write(l), ...deps }: Parameters<typeof rerenderGhWrapper>[0] & { err?: (line: string) => void; } = {}): Finding[] {
-  try {
-    const target = rerenderGhWrapper(deps);
-    if (target === null) return [];
-    err(`re-rendered ${target}: its identity block was not the one host.json declares (agent-org#790)\n`);
-    return [{ unit: target, problem: "RE-RENDERED -- ITS IDENTITY DID NOT MATCH host.json",
-      detail: "the installed `gh` carried a `github.identity` block other than the declared one, so this tick wrote it again from the shipped template (the same render `host:install` does "
-        + "for this file) and touched no other file. Not a failure: it is what lets a merged switch take effect without anybody re-running `host:install`." }];
-  } catch (cause) {
-    err(`could not re-render the gh wrapper: ${String((cause as Error)?.message ?? cause).split("\n")[0]}\n`);
-    return [];
-  }
-}
-
-// --- agent-org#1247: A NEW IDENTITY GOES LIVE ON THE CANARY REPOSITORY FIRST, AND WIDENS ONLY ON A PROOF READING ------------------------------
+// --- agent-org#1247: A NEW IDENTITY GOES LIVE ON THE CANARY REPOSITORY FIRST, AND WIDENS ONLY ON A PROOF READING
 //
 // A `github-apps` role the host declares is installed for the canary repository and no wider until a proof reading says its effect was there. A proof is ONE reading, written
 // once and never rewritten: who, repository, PR, reviewDecision before and after the approval, and the time. It counts only when the approval MOVED the PR to APPROVED, by the
@@ -240,6 +240,35 @@ export type IdentityProofReading = { who: string; repository: string; pr: number
 /** Where the readings are kept on this host: one file, a map from role to its readings in the order they were written. */
 export function identityProofFile(where: { host?: HostConfig; home?: string; env?: Record<string, string | undefined>; } = {}): string {
   return stateEntryPath("identity-canary-proofs.json", where);
+}
+
+/** Either the role may widen, or it stays on `scope` and `missing` names the proof it lacks. */
+export type WideningDecision = { widen: true; } | { widen: false; scope: string; missing: string; };
+
+/**
+ * WHETHER A ROLE'S IDENTITY MAY WIDEN, and where it stays until it may. A `user-accounts` role is not a new identity and widens as it always has. A `github-apps` role stays
+ * on the canary repository, and widens only when a reading on record for THAT role counts. The refusal names the proof it lacks, so the one who reads it knows what to produce.
+ * @param {GithubRole} role @param {{ host: HostConfig, canary: string, file: string, read?: typeof readFileSync }} deps @returns {WideningDecision}
+ */
+export function widenIdentity(role: GithubRole, { host, canary, file, read = readFileSync }: { host: HostConfig; canary: string; file: string; read?: typeof readFileSync; }): WideningDecision {
+  const identity = roleIdentity(host, role);
+  if (identity.mode === "user-accounts") return { widen: true };
+  const readings = identityProofs(file, read)[role] ?? [];
+  if (readings.some((reading) => countsAsProof(reading, { canary, identity }))) return { widen: true };
+  const why = readings.length === 0 ? `none is on record in ${file}`
+    : `${readings.length} on record in ${file}, and none moved the PR from not-APPROVED to APPROVED by ${identity.slug ?? "the role's app"}[bot] on ${canary}`;
+  return { widen: false, scope: canary, missing: `refused: github.identity.${role} stays on ${canary} until a proof reading counts for it; ${why}` };
+}
+
+/**
+ * Whether ONE reading proves the identity's effect on the canary: a real PR on the canary repository, `who` the role's own `[bot]` (its slug when the host names one),
+ * and a move from not-APPROVED to APPROVED. Anything else is a reading of the record, not a proof.
+ * @param {IdentityProofReading} reading @param {{ canary: string, identity: Readonly<AppIdentity> }} where @returns {boolean}
+ */
+export function countsAsProof(reading: IdentityProofReading, { canary, identity }: { canary: string; identity: Readonly<AppIdentity>; }): boolean {
+  const bot = identity.slug === undefined ? /\[bot\]$/i.test(reading.who) : reading.who.toLowerCase() === `${identity.slug}[bot]`.toLowerCase();
+  return reading.repository === canary && Number.isInteger(reading.pr) && reading.pr > 0 && bot
+    && reading.reviewDecisionBefore !== "APPROVED" && reading.reviewDecisionAfter === "APPROVED";
 }
 
 /**
@@ -271,35 +300,6 @@ function isIdentityProofReading(value: unknown): value is IdentityProofReading {
   const decision = (field: unknown) => field === null || typeof field === "string";
   return typeof reading.who === "string" && typeof reading.repository === "string" && typeof reading.pr === "number"
     && decision(reading.reviewDecisionBefore) && decision(reading.reviewDecisionAfter) && typeof reading.at === "string";
-}
-
-/**
- * Whether ONE reading proves the identity's effect on the canary: a real PR on the canary repository, `who` the role's own `[bot]` (its slug when the host names one),
- * and a move from not-APPROVED to APPROVED. Anything else is a reading of the record, not a proof.
- * @param {IdentityProofReading} reading @param {{ canary: string, identity: Readonly<AppIdentity> }} where @returns {boolean}
- */
-export function countsAsProof(reading: IdentityProofReading, { canary, identity }: { canary: string; identity: Readonly<AppIdentity>; }): boolean {
-  const bot = identity.slug === undefined ? /\[bot\]$/i.test(reading.who) : reading.who.toLowerCase() === `${identity.slug}[bot]`.toLowerCase();
-  return reading.repository === canary && Number.isInteger(reading.pr) && reading.pr > 0 && bot
-    && reading.reviewDecisionBefore !== "APPROVED" && reading.reviewDecisionAfter === "APPROVED";
-}
-
-/** Either the role may widen, or it stays on `scope` and `missing` names the proof it lacks. */
-export type WideningDecision = { widen: true; } | { widen: false; scope: string; missing: string; };
-
-/**
- * WHETHER A ROLE'S IDENTITY MAY WIDEN, and where it stays until it may. A `user-accounts` role is not a new identity and widens as it always has. A `github-apps` role stays
- * on the canary repository, and widens only when a reading on record for THAT role counts. The refusal names the proof it lacks, so the one who reads it knows what to produce.
- * @param {GithubRole} role @param {{ host: HostConfig, canary: string, file: string, read?: typeof readFileSync }} deps @returns {WideningDecision}
- */
-export function widenIdentity(role: GithubRole, { host, canary, file, read = readFileSync }: { host: HostConfig; canary: string; file: string; read?: typeof readFileSync; }): WideningDecision {
-  const identity = roleIdentity(host, role);
-  if (identity.mode === "user-accounts") return { widen: true };
-  const readings = identityProofs(file, read)[role] ?? [];
-  if (readings.some((reading) => countsAsProof(reading, { canary, identity }))) return { widen: true };
-  const why = readings.length === 0 ? `none is on record in ${file}`
-    : `${readings.length} on record in ${file}, and none moved the PR from not-APPROVED to APPROVED by ${identity.slug ?? "the role's app"}[bot] on ${canary}`;
-  return { widen: false, scope: canary, missing: `refused: github.identity.${role} stays on ${canary} until a proof reading counts for it; ${why}` };
 }
 
 /**
@@ -363,7 +363,7 @@ export function tickAppRoleSilent({ host = homeHostConfig(), now = Date.now(), r
   }
 }
 
-// --- #3316: THE REVIEWERS' DOOR IS A COPY ON THE HOST, SO IT IS COMPARED AND INSTALLED LIKE THE WRAPPER ------
+// --- #3316: THE REVIEWERS' DOOR IS A COPY ON THE HOST, SO IT IS COMPARED AND INSTALLED LIKE THE WRAPPER
 //
 // MEASURED 2026-10-03 on #3311. `reviewer-3311` finished a review and could not post it: the installed
 // `~/reviewer/bin/pr-review-verdict` was 7,227 bytes against a 15,704-byte source. It PREDATED #3030 (one write per
@@ -373,22 +373,6 @@ export function tickAppRoleSilent({ host = homeHostConfig(), now = Date.now(), r
 
 /** The door as the code host ships it, and the installer that puts it where it runs (A11-160: the door posts verdicts through GitHub, so it is the GitHub plugin's), or undefined for a code host that ships none. */
 const verdictDoor = (): VerdictDoor | undefined => activeCodeHost().verdictDoor;
-
-/**
- * Is the installed door the shipped one: `CURRENT`, `DRIFTED` (present and different), `NOT INSTALLED`, or `SOURCE UNREADABLE` --
- * which is NOT the same as drifted, because two unreadable files must not compare equal.
- * @param {Parameters<typeof reviewerDoorPath>[0] & { read?: typeof readFileSync, source?: string }} [deps]
- * @returns {{ state: "CURRENT" | "DRIFTED" | "NOT INSTALLED" | "SOURCE UNREADABLE", target: string, shippedBytes: number, installedBytes: number | null }}
- */
-export function reviewerDoorState(deps: Parameters<typeof reviewerDoorPath>[0] & { read?: typeof readFileSync; source?: string; } = {}): { state: "CURRENT" | "DRIFTED" | "NOT INSTALLED" | "SOURCE UNREADABLE"; target: string; shippedBytes: number; installedBytes: number | null; } {
-  const { read = readFileSync, source = verdictDoor()?.source } = deps;
-  const target = reviewerDoorPath(deps);
-  const shipped = source === undefined ? null : textOf(source, read);
-  const installed = textOf(target, read);
-  const bytes = (text: string | null) => (text === null ? null : Buffer.byteLength(text));
-  const state = shipped === null ? "SOURCE UNREADABLE" : installed === null ? "NOT INSTALLED" : installed === shipped ? "CURRENT" : "DRIFTED";
-  return { state, target, shippedBytes: bytes(shipped) ?? 0, installedBytes: bytes(installed) };
-}
 
 /**
  * The door against the repository's: nothing when CURRENT. `host:install` runs the installer, so its remedy line is honest here.
@@ -406,6 +390,22 @@ export function reviewerDoorDrift(deps: Parameters<typeof reviewerDoorState>[0] 
       + "reviewed and tested (#3316). `host:install` runs install-reviewer-bin.sh, which keeps the previous copy beside it as `.bak-<stamp>`.",
   }[state];
   return [{ unit: target, problem: state, detail }];
+}
+
+/**
+ * Is the installed door the shipped one: `CURRENT`, `DRIFTED` (present and different), `NOT INSTALLED`, or `SOURCE UNREADABLE` --
+ * which is NOT the same as drifted, because two unreadable files must not compare equal.
+ * @param {Parameters<typeof reviewerDoorPath>[0] & { read?: typeof readFileSync, source?: string }} [deps]
+ * @returns {{ state: "CURRENT" | "DRIFTED" | "NOT INSTALLED" | "SOURCE UNREADABLE", target: string, shippedBytes: number, installedBytes: number | null }}
+ */
+export function reviewerDoorState(deps: Parameters<typeof reviewerDoorPath>[0] & { read?: typeof readFileSync; source?: string; } = {}): { state: "CURRENT" | "DRIFTED" | "NOT INSTALLED" | "SOURCE UNREADABLE"; target: string; shippedBytes: number; installedBytes: number | null; } {
+  const { read = readFileSync, source = verdictDoor()?.source } = deps;
+  const target = reviewerDoorPath(deps);
+  const shipped = source === undefined ? null : textOf(source, read);
+  const installed = textOf(target, read);
+  const bytes = (text: string | null) => (text === null ? null : Buffer.byteLength(text));
+  const state = shipped === null ? "SOURCE UNREADABLE" : installed === null ? "NOT INSTALLED" : installed === shipped ? "CURRENT" : "DRIFTED";
+  return { state, target, shippedBytes: bytes(shipped) ?? 0, installedBytes: bytes(installed) };
 }
 
 /**
@@ -427,7 +427,7 @@ export function reviewerDoorInstall(deps: Parameters<typeof reviewerDoorPath>[0]
   return target;
 }
 
-// --- agent-org#1268: THE SKILL THE REVIEWER REVIEWS WITH ---------------------------------------------------------------------------------
+// --- agent-org#1268: THE SKILL THE REVIEWER REVIEWS WITH
 //
 // The reviewer is a Codex session, and Codex loads a skill from `~/.codex/skills/<name>/` and runs one when the prompt NAMES it. The skill is shipped in
 // this repository (`src/skills/row-review/`) and `host:install` copies it there, so the order's sentence and the file it names cannot be two things: `host:check`
@@ -447,6 +447,49 @@ const transcriptDir = (cwd: string) => cwd.replace(/[/.]/g, "-");
 
 /** The tail of a transcript is enough to say what model answered last, and a transcript can run to megabytes. */
 const TRANSCRIPT_TAIL_BYTES = 262_144;
+
+export type SessionModelDeps = { sessions?: ReturnType<typeof liveClaudeSessions>, projectsDir?: string, tail?: (path: string) => string, declared?: Record<string, { id: string }>, rowLabels?: (row: number) => readonly string[] | null, seatModels?: () => Readonly<Record<string, string>> | null,
+  /** The keys of the trackers beyond the first that the project declares: the only keys a `worker-<key>-<n>` can carry. Defaults to the declaration's own, {@link readTrackerKeys}. */
+  trackerKeys?: () => readonly string[] };
+
+/** Sessions whose model could not be read: reported, never counted. @param {SessionModelDeps} [deps] @returns {Finding[]} */
+export function sessionModelNotes(deps: SessionModelDeps = {}): Finding[] {
+  return readSessionModels(deps).filter((r) => r.model === null).map(({ name, path }) => ({
+    unit: `session ${name}`, problem: "MODEL UNKNOWN",
+    detail: `no assistant message could be read from ${path}, so its model is unknown rather than correct.` }));
+}
+
+/**
+ * A RESUMED SESSION KEEPS ITS SAVED MODEL (#2783). 2026-09-29: the chairman moved the org to Sonnet 5.5 and the three
+ * standing sessions, restarted with `--resume`, came back on Sonnet 5 -- `settings.json`'s `model` is read for a FRESH
+ * session and herdr resumes as a bare `claude --resume <uuid>`, so no launch flag can hold it (the wall `permissionModeDrift`
+ * met). The org launches no resume of its own (`git grep -e --resume -- packages/agent-org` finds only comments and
+ * the tmp pruner's read of one), so there is no `--model` to add.
+ *
+ * SO IT READS, AND SAYS SO: each live Claude session's transcript (`~/.claude/projects/<cwd>/<session id>.jsonl`) names
+ * the model of its last answer. A session whose model is not one `DECLARED_CLAUDE_MODELS` names is a finding (a worker on a `tier:haiku`
+ * row is expected on Haiku instead, {@link expectedModels}). THE REMEDY
+ * IS `/model <alias>` IN THAT SESSION, which this cannot do.
+ *
+ * TWO LIMITS, STATED. A session switched with `/model` still reads as its old model until its next answer, so a finding
+ * on a session that has just been switched clears itself on the next turn. A session with no assistant message yet (one
+ * just cleared, as `product-manager` was when this was first run against the live host) is NOT a finding -- the gate wakes
+ * a session on any finding, and "has not answered yet" is nothing to wake anybody for -- but it is reported as a NOTE
+ * ({@link sessionModelNotes}), because absence of a reading is not a clean one.
+ * @param {SessionModelDeps} [deps]
+ * @returns {{ name: string, path: string, model: string | null }[]}
+ */
+export function readSessionModels({ sessions = liveClaudeSessions(), projectsDir = `${process.env.HOME ?? ""}/.claude/projects`,
+  tail = readTail }: SessionModelDeps = {}): { name: string; path: string; model: string | null; }[] {
+  return (sessions ?? []).map(({ name, cwd, sessionId }) => {
+    const path = join(projectsDir, transcriptDir(cwd), `${sessionId}.jsonl`);
+    try {
+      return { name, path, model: lastModelIn(tail(path)) };
+    } catch {
+      return { name, path, model: null };  // no transcript yet: the same state as one with no answer in it
+    }
+  });
+}
 
 /** @param {string} path @returns {string} the last {@link TRANSCRIPT_TAIL_BYTES} bytes */
 function readTail(path: string): string {
@@ -498,49 +541,16 @@ export function liveClaudeSessions(run: (args: string[]) => string = (args) => h
   }
 }
 
-export type SessionModelDeps = { sessions?: ReturnType<typeof liveClaudeSessions>, projectsDir?: string, tail?: (path: string) => string, declared?: Record<string, { id: string }>, rowLabels?: (row: number) => readonly string[] | null, seatModels?: () => Readonly<Record<string, string>> | null,
-  /** The keys of the trackers beyond the first that the project declares: the only keys a `worker-<key>-<n>` can carry. Defaults to the declaration's own, {@link readTrackerKeys}. */
-  trackerKeys?: () => readonly string[] };
-/**
- * A RESUMED SESSION KEEPS ITS SAVED MODEL (#2783). 2026-09-29: the chairman moved the org to Sonnet 5.5 and the three
- * standing sessions, restarted with `--resume`, came back on Sonnet 5 -- `settings.json`'s `model` is read for a FRESH
- * session and herdr resumes as a bare `claude --resume <uuid>`, so no launch flag can hold it (the wall `permissionModeDrift`
- * met). The org launches no resume of its own (`git grep -e --resume -- packages/agent-org` finds only comments and
- * the tmp pruner's read of one), so there is no `--model` to add.
- *
- * SO IT READS, AND SAYS SO: each live Claude session's transcript (`~/.claude/projects/<cwd>/<session id>.jsonl`) names
- * the model of its last answer. A session whose model is not one `DECLARED_CLAUDE_MODELS` names is a finding (a worker on a `tier:haiku`
- * row is expected on Haiku instead, {@link expectedModels}). THE REMEDY
- * IS `/model <alias>` IN THAT SESSION, which this cannot do.
- *
- * TWO LIMITS, STATED. A session switched with `/model` still reads as its old model until its next answer, so a finding
- * on a session that has just been switched clears itself on the next turn. A session with no assistant message yet (one
- * just cleared, as `product-manager` was when this was first run against the live host) is NOT a finding -- the gate wakes
- * a session on any finding, and "has not answered yet" is nothing to wake anybody for -- but it is reported as a NOTE
- * ({@link sessionModelNotes}), because absence of a reading is not a clean one.
- * @param {SessionModelDeps} [deps]
- * @returns {{ name: string, path: string, model: string | null }[]}
- */
-export function readSessionModels({ sessions = liveClaudeSessions(), projectsDir = `${process.env.HOME ?? ""}/.claude/projects`,
-  tail = readTail }: SessionModelDeps = {}): { name: string; path: string; model: string | null; }[] {
-  return (sessions ?? []).map(({ name, cwd, sessionId }) => {
-    const path = join(projectsDir, transcriptDir(cwd), `${sessionId}.jsonl`);
-    try {
-      return { name, path, model: lastModelIn(tail(path)) };
-    } catch {
-      return { name, path, model: null };  // no transcript yet: the same state as one with no answer in it
-    }
-  });
-}
-
-/** Sessions whose model could not be read: reported, never counted. @param {SessionModelDeps} [deps] @returns {Finding[]} */
-export function sessionModelNotes(deps: SessionModelDeps = {}): Finding[] {
-  return readSessionModels(deps).filter((r) => r.model === null).map(({ name, path }) => ({
-    unit: `session ${name}`, problem: "MODEL UNKNOWN",
-    detail: `no assistant message could be read from ${path}, so its model is unknown rather than correct.` }));
-}
-
 export type SeatDeps = { seats?: string[] | null, agents?: ReturnType<typeof readAgents> };
+
+/** What could not be read, named: an unknown is a note and never a clean reading. @param {SeatDeps} [deps] @returns {Finding[]} */
+export function persistentSeatNotes(deps: SeatDeps = {}): Finding[] {
+  const { seats, agents } = readSeats(deps);
+  const unread = [...seats === null ? ["the roster (sessions.json)"] : [], ...agents === null ? ["herdr's workspace listing"] : []];
+  return unread.length === 0 ? [] : [{ unit: "persistent seats", problem: "UNKNOWN",
+    detail: `${unread.join(" and ")} could not be read, so whether every persistent seat is running is unknown rather than yes.` }];
+}
+
 /**
  * A PERSISTENT SEAT THE ROSTER NAMES AND HERDR DOES NOT LIST (#3539). A roster entry is not a process: the routing sends the chairman's
  * messages to `liaison` the moment its entry exists, and on 2026-10-04 the seat was absent and his message was refused. The work tick
@@ -555,12 +565,4 @@ export function readSeats({ seats, agents }: SeatDeps = {}): { seats: string[] |
   /** @returns {string[] | null} */
   const rosterSeats = (): string[] | null => { try { return persistentRoles(); } catch { return null; } };
   return { seats: seats === undefined ? rosterSeats() : seats, agents: agents === undefined ? readAgents() : agents };
-}
-
-/** What could not be read, named: an unknown is a note and never a clean reading. @param {SeatDeps} [deps] @returns {Finding[]} */
-export function persistentSeatNotes(deps: SeatDeps = {}): Finding[] {
-  const { seats, agents } = readSeats(deps);
-  const unread = [...seats === null ? ["the roster (sessions.json)"] : [], ...agents === null ? ["herdr's workspace listing"] : []];
-  return unread.length === 0 ? [] : [{ unit: "persistent seats", problem: "UNKNOWN",
-    detail: `${unread.join(" and ")} could not be read, so whether every persistent seat is running is unknown rather than yes.` }];
 }

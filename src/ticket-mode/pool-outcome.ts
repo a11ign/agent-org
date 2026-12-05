@@ -97,13 +97,17 @@ export type BaseMerges = ReadonlyMap<string, BaseMerge>;
 export const mergeCommand = (base: string | null): string => `git fetch origin ${base ?? "<base>"} && git merge origin/${base ?? "<base>"}`;
 
 /**
- * The two lines a conflict round adds to the conflict line once the board's own merge of the base reported a real conflict (A11-286): the files it conflicted in (or that they could not be listed), and the merge command to run, so the worker
- * starts from what the merge found. PURE.
+ * What new feedback, if any, reached a run's pull requests after `since`, the end of its last round, as the round's brief names it: the newest
+ * comments and who left them; and each pull request that conflicts with its base. Null when nothing is newer. The checks that failed are not here: they are
+ * answered once for each head they are red at, with their log lines (`answerChecks`, A11-154). A conflict the board is merging the base into is not named, and one its merge found real is named with the files and the command (`merges`, A11-286). PURE.
  */
-export function baseMergeLines(base: string | null, files: readonly string[] | null | undefined): readonly string[] {
-  const named = base ?? "its base";
-  const conflicted = files === undefined || files === null || files.length === 0 ? `Merging ${named} into it conflicted, and the board could not list the files.` : `Merging ${named} into it conflicted in ${files.join(", ")}.`;
-  return [conflicted, `Merge it with: ${mergeCommand(base)}, resolve the files above, run the tests and push.`];
+export function feedbackSince(reads: readonly Readonly<{ url: string; read: PullFeedback }>[], since: number, merges?: BaseMerges): string | null {
+  const lines = reads.filter(({ read }) => read.state === "open").flatMap(({ url, read }) => [
+    // A conflict is a state, so its line does not wait for `since`: it is named on every watch until the pull request is clear of it.
+    ...(read.conflicting ? conflictOf(url, read, merges) : []),
+    ...(read.feedbackAt !== null && read.feedbackAt > since ? [`New review feedback on ${url}, the newest from ${read.authors[0] ?? "someone"}.`] : []),
+  ]);
+  return lines.length === 0 ? null : lines.join("\n");
 }
 
 /**
@@ -118,17 +122,13 @@ function conflictOf(url: string, read: PullFeedback, merges: BaseMerges | undefi
 }
 
 /**
- * What new feedback, if any, reached a run's pull requests after `since`, the end of its last round, as the round's brief names it: the newest
- * comments and who left them; and each pull request that conflicts with its base. Null when nothing is newer. The checks that failed are not here: they are
- * answered once for each head they are red at, with their log lines (`answerChecks`, A11-154). A conflict the board is merging the base into is not named, and one its merge found real is named with the files and the command (`merges`, A11-286). PURE.
+ * The two lines a conflict round adds to the conflict line once the board's own merge of the base reported a real conflict (A11-286): the files it conflicted in (or that they could not be listed), and the merge command to run, so the worker
+ * starts from what the merge found. PURE.
  */
-export function feedbackSince(reads: readonly Readonly<{ url: string; read: PullFeedback }>[], since: number, merges?: BaseMerges): string | null {
-  const lines = reads.filter(({ read }) => read.state === "open").flatMap(({ url, read }) => [
-    // A conflict is a state, so its line does not wait for `since`: it is named on every watch until the pull request is clear of it.
-    ...(read.conflicting ? conflictOf(url, read, merges) : []),
-    ...(read.feedbackAt !== null && read.feedbackAt > since ? [`New review feedback on ${url}, the newest from ${read.authors[0] ?? "someone"}.`] : []),
-  ]);
-  return lines.length === 0 ? null : lines.join("\n");
+export function baseMergeLines(base: string | null, files: readonly string[] | null | undefined): readonly string[] {
+  const named = base ?? "its base";
+  const conflicted = files === undefined || files === null || files.length === 0 ? `Merging ${named} into it conflicted, and the board could not list the files.` : `Merging ${named} into it conflicted in ${files.join(", ")}.`;
+  return [conflicted, `Merge it with: ${mergeCommand(base)}, resolve the files above, run the tests and push.`];
 }
 
 /**

@@ -53,22 +53,11 @@ const { fakeRow } = await import("../plugins/fakes/code-host-rows.ts");
 afterEach(() => forgetActivation());
 const unreached = (): string => { throw new Error("a run was made: the code host's rows answer from the world, not from a `gh`"); };
 
-/** The fake code host in place, and its world. */
-function fakeWorld() {
-  const host = createFakeCodeHost();
-  substituteCodeHost(host);
-  return host.rowsWorld;
-}
 type World = ReturnType<typeof fakeWorld>;
 
 /** An open pull request of the world, with the files it changes (and what else the lookup reads). */
 function openPull(world: World, number: number, files: string[], over: Record<string, unknown> = {}): void {
   world.pulls.set(number, { number, body: "", headRefName: "", labels: [], isDraft: false, armed: false, merged: false, mergedAt: null, createdAt: "2026-10-01T00:00:00Z", comments: [], files, ...over });
-}
-
-/** A row of the world with the body and labels a claim reads. */
-function openRow(world: World, number: number, labels: string[], body = "## Region\n\n```\nsrc/x.ts\n```\n"): void {
-  world.rows.set(number, fakeRow(world, number, { body, labels }));
 }
 
 /** The one repository the lookups read: the world's own. */
@@ -180,6 +169,17 @@ function rowWorld(number: number, body: string, labels: string[] = []) {
   const world = fakeWorld();
   openRow(world, number, labels, body);
   return { world, deps: { run: unreached, repo: world.repo } };
+}
+
+/** A row of the world with the body and labels a claim reads. */
+function openRow(world: World, number: number, labels: string[], body = "## Region\n\n```\nsrc/x.ts\n```\n"): void {
+  world.rows.set(number, fakeRow(world, number, { body, labels }));
+}
+/** The fake code host in place, and its world. */
+function fakeWorld() {
+  const host = createFakeCodeHost();
+  substituteCodeHost(host);
+  return host.rowsWorld;
 }
 
 test("lookupMyRegionFiles extracts repo-relative paths from the issue body's Region section", () => {

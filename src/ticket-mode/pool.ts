@@ -130,32 +130,6 @@ export { readEdit } from "./outcome.ts";
 export { startsReviewers, type PoolDeps, type QueueStore } from "./pool-context.ts";
 export { ticketDir, ticketFolder } from "./ticket-paths.ts";
 
-/**
- * The watch of a finished run's pull requests, after the restack of the stacked ones (A11-248), and then of the pull requests of every other run (A11-286, {@link watchKeptPulls}): the first is done when this returns, and the second runs on
- * (`keptSweep.done` settles once the pull requests it found conflicting have had their files listed and the conflict round that is due is queued and started). The member above one that merged conflicts with `main` the moment GitHub recomputes it, and the watch
- * would start a plain conflict round that names neither the stack nor the merged member, a round the restack then leaves alone. So the restack goes first: a restack that conflicts starts its own round,
- * which takes the run out of `finished`, and the watch leaves it alone. The restack is idempotent per merged member (its pull requests are read again, and nothing is restacked or asked twice), so it still runs on its own timer too. A restack that throws is said, and the watch runs.
- */
-async function restackThenWatch(ctx: PoolContext): Promise<void> {
-  try {
-    await retargetStacked(ctx);
-  } catch (err) {
-    log(`the stacked pull requests could not be restacked before the feedback watch: ${(err instanceof Error ? err.message : String(err)).split("\n")[0]}`);
-  }
-  await watchFeedback(ctx);
-  ctx.keptSweep.done = watchKeptPulls(ctx).then((queued) => { if (queued) void tick(ctx); });
-}
-
-/**
- * A pass asked for now, beside the caller (A11-364): the run that just became queued is decided on at once. It is held with the reads, so {@link startReadsSettled} waits for it too. A pass that is under way is asked to run once
- * more after it, as any tick asked for during one is. Never rejects.
- */
-function wakePass(ctx: PoolContext): void {
-  const { pending } = ctx.startReads;
-  const pass: Promise<void> = tick(ctx).catch((err) => log(`the pass after a run was queued failed: ${messageOf(err).split("\n")[0]}`)).finally(() => { pending.delete(pass); });
-  pending.add(pass);
-}
-
 export function createPool(store: QueueStore, deps: PoolDeps) {
   const ctx = newPoolContext(store, deps);
   // Deferred one turn: the work that asks has its own bookkeeping to finish first.
@@ -210,6 +184,32 @@ export function createPool(store: QueueStore, deps: PoolDeps) {
     endStarts: () => noteStopping(ctx),
     settleCloses: (limitMs: number) => closesSettledWithin(ctx, limitMs),
   };
+}
+
+/**
+ * A pass asked for now, beside the caller (A11-364): the run that just became queued is decided on at once. It is held with the reads, so {@link startReadsSettled} waits for it too. A pass that is under way is asked to run once
+ * more after it, as any tick asked for during one is. Never rejects.
+ */
+function wakePass(ctx: PoolContext): void {
+  const { pending } = ctx.startReads;
+  const pass: Promise<void> = tick(ctx).catch((err) => log(`the pass after a run was queued failed: ${messageOf(err).split("\n")[0]}`)).finally(() => { pending.delete(pass); });
+  pending.add(pass);
+}
+
+/**
+ * The watch of a finished run's pull requests, after the restack of the stacked ones (A11-248), and then of the pull requests of every other run (A11-286, {@link watchKeptPulls}): the first is done when this returns, and the second runs on
+ * (`keptSweep.done` settles once the pull requests it found conflicting have had their files listed and the conflict round that is due is queued and started). The member above one that merged conflicts with `main` the moment GitHub recomputes it, and the watch
+ * would start a plain conflict round that names neither the stack nor the merged member, a round the restack then leaves alone. So the restack goes first: a restack that conflicts starts its own round,
+ * which takes the run out of `finished`, and the watch leaves it alone. The restack is idempotent per merged member (its pull requests are read again, and nothing is restacked or asked twice), so it still runs on its own timer too. A restack that throws is said, and the watch runs.
+ */
+async function restackThenWatch(ctx: PoolContext): Promise<void> {
+  try {
+    await retargetStacked(ctx);
+  } catch (err) {
+    log(`the stacked pull requests could not be restacked before the feedback watch: ${(err instanceof Error ? err.message : String(err)).split("\n")[0]}`);
+  }
+  await watchFeedback(ctx);
+  ctx.keptSweep.done = watchKeptPulls(ctx).then((queued) => { if (queued) void tick(ctx); });
 }
 
 export type Pool = ReturnType<typeof createPool>;

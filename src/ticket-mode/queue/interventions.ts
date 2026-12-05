@@ -40,6 +40,9 @@ export type InterventionsView = Readonly<{ today: number; days: readonly DayView
 /** The UTC day, `YYYY-MM-DD`, of a time in milliseconds. */
 export const dayOf = (at: number): string => new Date(at).toISOString().slice(0, 10);
 
+/** The queue with one more run counted as gone to Needs you, on the day of `at`. PURE. */
+export const countNeedsYou = (queue: Queue, at: number): Queue => counted(queue, at, "needsYou");
+
 /** The tally with one more of `kind` on the day of `at`, and the days older than {@link DAYS_KEPT} dropped. */
 function counted(queue: Queue, at: number, kind: Counted): Queue {
   // A time that is no date counts nothing, so logging an event never throws (`toISOString` does on one).
@@ -50,9 +53,6 @@ function counted(queue: Queue, at: number, kind: Counted): Queue {
   const kept = Object.entries({ ...queue.interventions, [day]: { ...held, [kind]: (held[kind] ?? 0) + 1 } }).filter(([each]) => each >= oldest);
   return { ...queue, interventions: Object.fromEntries(kept) };
 }
-
-/** The queue with one more run counted as gone to Needs you, on the day of `at`. PURE. */
-export const countNeedsYou = (queue: Queue, at: number): Queue => counted(queue, at, "needsYou");
 
 /** The queue with one more fix a chairman session made by hand counted, on the day of `at`. PURE. */
 export const countFix = (queue: Queue, at: number): Queue => counted(queue, at, "fixes");

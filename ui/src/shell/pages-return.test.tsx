@@ -9,7 +9,6 @@ import { modelsConfig, settingsFetch, standOf as settingsOf } from "../../test/s
 import { writerRun } from "../new-ticket/new-ticket-fixtures.ts";
 import { ShellFrame } from "./ShellFrame.tsx";
 import { ShellProvider } from "./ShellProvider.tsx";
-// eslint-disable-next-line clean-code/no-duplication -- import list: the rule matches statement shape, and imports are not duplicated logic
 import { TicketsPage } from "../tickets/TicketsPage.tsx";
 import { answers, BACKLOG, standOf as ticketsStand } from "../tickets/tickets-harness.tsx";
 import { RunsApp } from "../runs/RunsApp.tsx";
@@ -49,20 +48,8 @@ const PAGES: Readonly<Record<string, Page>> = {
   Plugins: { path: "/settings/plugins", serve: () => pluginsFetch(here(), pluginsOf({ answer: () => answerOf({ host: WITH_SLACK }) }), pluginsSettings()), draw: (fetchWith) => render(<PluginsApp fetchWith={fetchWith} />), drawn: () => screen.findByRole("tabpanel") },
 };
 
-/** A `fetch` that holds every call, `/api/connections` too, until `release`, then answers it from `inner`: a page whose reads are all still in flight. `paths` are the calls made, as they are made. */
-function held(inner: Fetch) {
-  const paths: string[] = [];
-  let open = (): void => undefined;
-  const gate = new Promise<void>((resolve) => {
-    open = resolve;
-  });
-  const fetchWith: Fetch = async (input, init) => {
-    paths.push(String(input));
-    await gate;
-    return inner(input, init);
-  };
-  return { fetchWith, paths, release: () => act(async () => { open(); await gate; await new Promise((done) => setTimeout(done, 50)); }) };
-}
+/** `heldReturnTo`, resolving to the release of the held reads. */
+const returnTo = async (page: Page) => (await heldReturnTo(page)).release;
 
 /**
  * Draw `page` once with its reads answered, leave it, and draw it again at `path` (its own by default) with every read held, answered from `again` (the page's stand-in by default), as a
@@ -80,8 +67,20 @@ async function heldReturnTo(page: Page, { path = page.path, again = page.serve }
   return reads;
 }
 
-/** `heldReturnTo`, resolving to the release of the held reads. */
-const returnTo = async (page: Page) => (await heldReturnTo(page)).release;
+/** A `fetch` that holds every call, `/api/connections` too, until `release`, then answers it from `inner`: a page whose reads are all still in flight. `paths` are the calls made, as they are made. */
+function held(inner: Fetch) {
+  const paths: string[] = [];
+  let open = (): void => undefined;
+  const gate = new Promise<void>((resolve) => {
+    open = resolve;
+  });
+  const fetchWith: Fetch = async (input, init) => {
+    paths.push(String(input));
+    await gate;
+    return inner(input, init);
+  };
+  return { fetchWith, paths, release: () => act(async () => { open(); await gate; await new Promise((done) => setTimeout(done, 50)); }) };
+}
 
 const asked = (paths: readonly string[], path: string): number => paths.filter((called) => called.endsWith(path)).length;
 

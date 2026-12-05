@@ -21,64 +21,6 @@ const LEADING_WORDS = new Set(["do", "then", "else", "elif", "if", "until", "whi
 /** A heredoc: its opening line is the command, and its body up to the terminator is text. */
 const HEREDOC = /<<-?\s*(['"]?)(\w+)\1[^\n]*\n[\s\S]*?\n[ \t]*\2(?=\n|$)/g;
 
-/**
- * The command line without what only holds text: heredoc bodies, quoted strings, comments, and redirections (`2>&1`, `> file`, `< file`). A word in a commit message, a pull request body
- * or a `grep` pattern is not a command, and `sleep 300 2>&1` is the `sleep` it names. A command in a quoted string, as `bash -c '...'` holds one, is not seen. PURE.
- */
-function bare(command: string): string {
-  return command
-    .replace(HEREDOC, (heredoc) => heredoc.slice(0, heredoc.indexOf("\n")))
-    .replace(/'[^']*'/g, "''")
-    .replace(/"(?:[^"\\]|\\.)*"/g, '""')
-    .replace(/(^|\s)#[^\n]*/g, "$1")
-    .replace(/\d*>>?&?\d+|\d*>>?\s*[^\s;&|]+|<{1,3}\s*[^\s;&|]*/g, "");
-}
-
-/** The simple commands of a command line, each as its words: split at `;`, `&`, `|`, a newline, a subshell's parenthesis and a backtick. PURE. */
-function simpleCommands(line: string): string[][] {
-  return bare(line).split(/[;&|\n`()]+/).map((part) => part.trim().split(/\s+/).filter((word) => word !== ""));
-}
-
-/** Where the command begins after `timeout` at `from`: past its options (`-s KILL`, `--kill-after=5`) and its duration. PURE. */
-function afterTimeout(words: readonly string[], from: number): number {
-  let at = from;
-  while (words[at]?.startsWith("-")) at += /^(?:-[sk]|--signal|--kill-after)$/.test(words[at]) ? 2 : 1;
-  return at + 1;
-}
-
-/** The words of a simple command without the variable assignments, loop keywords and wrappers (`timeout 30`) in front of the program. PURE. */
-function programWords(words: readonly string[]): string[] {
-  let at = 0;
-  while (at < words.length) {
-    const word = words[at];
-    if (/^\w+=/.test(word) || LEADING_WORDS.has(word)) at += 1;
-    else if (word === "timeout") at = afterTimeout(words, at + 1);
-    else break;
-  }
-  return words.slice(at);
-}
-
-/** The seconds a `sleep` argument names, or null for one that is not a plain duration (`$N` and `$(...)` are not judged; `infinity` is as long as can be). PURE. */
-function secondsOf(argument: string): number | null {
-  if (argument === "infinity") return Infinity;
-  const match = /^(\d+(?:\.\d+)?)([smhd]?)$/.exec(argument);
-  return match === null ? null : Number(match[1]) * SECONDS_PER_UNIT[match[2]];
-}
-
-/** Whether `sleep <arguments>` pauses longer than {@link LONGEST_SLEEP_SECONDS}: the sum of its durations, as GNU `sleep` adds them. PURE. */
-function sleepsTooLong(args: readonly string[]): boolean {
-  const seconds = args.map(secondsOf);
-  return !seconds.includes(null) && seconds.reduce((sum: number, each) => sum + (each ?? 0), 0) > LONGEST_SLEEP_SECONDS;
-}
-
-/** What a `gh [flags] pr checks ... --watch` or `gh [flags] run watch` is called in a refusal: GitHub's own blocking waits on a pull request's checks and on a run. Null for any other `gh` command. PURE. */
-function ghWait(words: readonly string[]): string | null {
-  const verbs = words.slice(1).filter((word, at, rest) => !word.startsWith("-") && !/^(?:-R|--repo|--hostname)$/.test(rest[at - 1] ?? ""));
-  if (verbs[0] === "run" && verbs[1] === "watch") return "gh run watch";
-  const watching = verbs[0] === "pr" && verbs[1] === "checks" && words.some((word) => word === "--watch" || word.startsWith("--watch="));
-  return watching ? "gh pr checks --watch" : null;
-}
-
 /** The program a simple command runs, by its file name: `/usr/bin/gh` is `gh`. PURE. */
 const programOf = (words: readonly string[]): string => (words[0] ?? "").split("/").pop() ?? "";
 
@@ -94,4 +36,62 @@ export function ciWaitRefusal(command: string): string | null {
     if (program === "sleep" && sleepsTooLong(words.slice(1))) return `a sleep over ${LONGEST_SLEEP_SECONDS} s waits on CI: ${CI_WAIT_WHY}`;
   }
   return null;
+}
+
+/** What a `gh [flags] pr checks ... --watch` or `gh [flags] run watch` is called in a refusal: GitHub's own blocking waits on a pull request's checks and on a run. Null for any other `gh` command. PURE. */
+function ghWait(words: readonly string[]): string | null {
+  const verbs = words.slice(1).filter((word, at, rest) => !word.startsWith("-") && !/^(?:-R|--repo|--hostname)$/.test(rest[at - 1] ?? ""));
+  if (verbs[0] === "run" && verbs[1] === "watch") return "gh run watch";
+  const watching = verbs[0] === "pr" && verbs[1] === "checks" && words.some((word) => word === "--watch" || word.startsWith("--watch="));
+  return watching ? "gh pr checks --watch" : null;
+}
+
+/** Whether `sleep <arguments>` pauses longer than {@link LONGEST_SLEEP_SECONDS}: the sum of its durations, as GNU `sleep` adds them. PURE. */
+function sleepsTooLong(args: readonly string[]): boolean {
+  const seconds = args.map(secondsOf);
+  return !seconds.includes(null) && seconds.reduce((sum: number, each) => sum + (each ?? 0), 0) > LONGEST_SLEEP_SECONDS;
+}
+
+/** The seconds a `sleep` argument names, or null for one that is not a plain duration (`$N` and `$(...)` are not judged; `infinity` is as long as can be). PURE. */
+function secondsOf(argument: string): number | null {
+  if (argument === "infinity") return Infinity;
+  const match = /^(\d+(?:\.\d+)?)([smhd]?)$/.exec(argument);
+  return match === null ? null : Number(match[1]) * SECONDS_PER_UNIT[match[2]];
+}
+
+/** The words of a simple command without the variable assignments, loop keywords and wrappers (`timeout 30`) in front of the program. PURE. */
+function programWords(words: readonly string[]): string[] {
+  let at = 0;
+  while (at < words.length) {
+    const word = words[at];
+    if (/^\w+=/.test(word) || LEADING_WORDS.has(word)) at += 1;
+    else if (word === "timeout") at = afterTimeout(words, at + 1);
+    else break;
+  }
+  return words.slice(at);
+}
+
+/** Where the command begins after `timeout` at `from`: past its options (`-s KILL`, `--kill-after=5`) and its duration. PURE. */
+function afterTimeout(words: readonly string[], from: number): number {
+  let at = from;
+  while (words[at]?.startsWith("-")) at += /^(?:-[sk]|--signal|--kill-after)$/.test(words[at]) ? 2 : 1;
+  return at + 1;
+}
+
+/** The simple commands of a command line, each as its words: split at `;`, `&`, `|`, a newline, a subshell's parenthesis and a backtick. PURE. */
+function simpleCommands(line: string): string[][] {
+  return bare(line).split(/[;&|\n`()]+/).map((part) => part.trim().split(/\s+/).filter((word) => word !== ""));
+}
+
+/**
+ * The command line without what only holds text: heredoc bodies, quoted strings, comments, and redirections (`2>&1`, `> file`, `< file`). A word in a commit message, a pull request body
+ * or a `grep` pattern is not a command, and `sleep 300 2>&1` is the `sleep` it names. A command in a quoted string, as `bash -c '...'` holds one, is not seen. PURE.
+ */
+function bare(command: string): string {
+  return command
+    .replace(HEREDOC, (heredoc) => heredoc.slice(0, heredoc.indexOf("\n")))
+    .replace(/'[^']*'/g, "''")
+    .replace(/"(?:[^"\\]|\\.)*"/g, '""')
+    .replace(/(^|\s)#[^\n]*/g, "$1")
+    .replace(/\d*>>?&?\d+|\d*>>?\s*[^\s;&|]+|<{1,3}\s*[^\s;&|]*/g, "");
 }

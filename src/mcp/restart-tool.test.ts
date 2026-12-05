@@ -12,12 +12,12 @@ import { HEALTH_EVERY_MS, HEALTH_WAIT_MS, restartTools, type ServiceControl } fr
 const entry = (key: string, phase: string, batch?: string): Entry => ({ ticket: { key }, phase, ...(batch === undefined ? {} : { batch }) } as unknown as Entry);
 const writer = (id: string, phase: string, mode = "check"): WriterRun => ({ id, phase, mode } as unknown as WriterRun);
 
+const queue = (...entries: Entry[]) => queueRead(entries);
 /** `GET /api/queue` as the board answers it: the entries, and `live`, every live run by the board's own rule (`liveRunsOf`). */
 function queueRead(entries: Entry[], more: Partial<Pick<Queue, "writers" | "publish">> = {}) {
   const stored = { entries, max: 3, paused: false, ...more } as Queue;
   return { entries, max: 3, live: liveRunsOf(stored) };
 }
-const queue = (...entries: Entry[]) => queueRead(entries);
 
 /** Services that record what was restarted, with the page in `page`'s state; `fail` names a service whose restart throws. */
 function services(page: ServiceState = "running", fail?: "instance" | "ui"): ServiceControl & { restarted: string[] } {

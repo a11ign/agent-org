@@ -2,13 +2,6 @@ import { Mark, RunsIcon, SettingsIcon, TicketsIcon } from "./icons.tsx";
 import { isSettingsPage, runsHref, settingsHref, ticketsHref, type Page } from "./routes.ts";
 import { useShell } from "./ShellProvider.tsx";
 
-/** The number of runs running on the Runs tab, which the phone's tab bar shows: nothing while the queue is read or no run is running. */
-function RunningBadge() {
-  const { runningRuns } = useShell();
-  if (runningRuns === null || runningRuns === 0) return null;
-  return <span className="tab-badge">{runningRuns}</span>;
-}
-
 /**
  * The start of the top bar at 1024px and below (A11-427): the mark, which goes to Tickets, and the tabs Tickets, Runs and Settings. At 640px and below the wordmark is left out and the tabs are the
  * bottom tab bar, with the number of runs running on Runs. Neither is drawn above 1024px, where the sidebar has the mark and these links (`shell.css`). The top bar's other controls are the sidebar's own
@@ -37,4 +30,11 @@ export function TopBarStart({ page }: Readonly<{ page: Page }>) {
       </nav>
     </>
   );
+}
+
+/** The number of runs running on the Runs tab, which the phone's tab bar shows: nothing while the queue is read or no run is running. */
+function RunningBadge() {
+  const { runningRuns } = useShell();
+  if (runningRuns === null || runningRuns === 0) return null;
+  return <span className="tab-badge">{runningRuns}</span>;
 }

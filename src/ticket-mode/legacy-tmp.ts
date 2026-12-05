@@ -47,18 +47,50 @@ export const newLegacySweepState = (): LegacySweepState => ({ skip: 0, doomed: [
 /** The most children of a directory whose age is read to tell whether something still writes in it. */
 const CHILDREN_READ = 200;
 
-/** The names under `root` that the unix sockets of `procRoot` are bound to: a listening socket is no path in anyone's fd table, and its directory is how its clients find it. */
-function boundSocketEntries(root: string, procRoot: string, note: (target: string) => void): void {
-  let table: string;
+/** The guard of a removal under `root`: a path is allowed only when it is inside an entry of `root`, never `root` itself and never above or beside it. */
+const underRoot = (root: string) => (path: string): string => {
+  const resolved = resolve(path);
+  if (!resolved.startsWith(`${resolve(root)}${sep}`)) throw new Error(`legacy-tmp: refusing ${resolved}: not inside ${resolve(root)}`);
+  return resolved;
+};
+
+/** What one pass has to hand a removal: the config, the clock and the budget, and the open entries, asked for once and only when an entry is there to take. */
+type Pass = { config: LegacyTmp; uid: number; dev: number; now: number; budget: Budget; keep: ReadonlySet<string>; open: () => Set<string> | null; guard: (path: string) => string };
+
+/**
+ * One pass over `/tmp` (`ctx.deps.legacyTmp`): the trees an earlier pass left half removed, then the next {@link LEGACY_EXAMINED_PER_PASS} names after the cursor, within `budget`. Does nothing when the pool names no directory
+ * (every test, and an instance started without one). Never throws.
+ */
+export function sweepLegacyTmp(ctx: PoolContext, budget: Budget): void {
+  const config = ctx.deps.legacyTmp;
+  const uid = config?.uid ?? process.getuid?.();
+  if (config === undefined || uid === undefined || budget.left === 0) return;
+  const state = ctx.legacySweep;
   try {
-    table = readFileSync(join(procRoot, "net", "unix"), "utf8");
-  } catch {
-    return;
+    const pass: Pass = { config, uid, dev: lstatSync(config.root).dev, now: ctx.now(), budget, keep: keptBase(config.root, ctx.runTmpBase), open: openOnce(config), guard: underRoot(config.root) };
+    const pending = state.doomed.splice(0);
+    takeLegacy(pass, pending, state);
+    state.doomed.push(...pending.filter((name) => !state.doomed.includes(name) && existsSync(join(config.root, name))));
+    if (budget.left === 0) return;
+    const { names, ended } = namesFrom(config.root, state.skip, LEGACY_EXAMINED_PER_PASS);
+    const gone = takeLegacy(pass, names, state);
+    const next = state.skip + names.length - gone;
+    state.skip = ended || next > LEGACY_CURSOR_LIMIT ? 0 : next;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "ENOENT") log(`${config.root} could not be swept: ${(err as Error).message.split("\n")[0]}`);
   }
-  for (const line of table.split("\n")) {
-    const path = line.trim().split(/\s+/).at(-1);
-    if (path !== undefined && path.startsWith(`${resolve(root)}${sep}`)) note(path);
-  }
+}
+
+/** The open entries of `config.root`, read the first time they are asked for in a pass and remembered after, and said in the log when `/proc` could not be read. */
+function openOnce(config: LegacyTmp): () => Set<string> | null {
+  let read: { open: Set<string> | null } | undefined;
+  return () => {
+    if (read === undefined) {
+      read = { open: openEntriesOf(config.root, config.procRoot) };
+      if (read.open === null) log(`${config.procRoot ?? "/proc"} could not be listed, so no legacy entry of ${config.root} was taken: "no process holds it" was not read.`);
+    }
+    return read.open;
+  };
 }
 
 /** The names the processes of `procRoot` hold open, stand in, or listen on under `root`, as the entries' own names, or null when `/proc` cannot be listed ("nobody holds it" and "could not look" are not the same answer). */
@@ -87,20 +119,50 @@ export function openEntriesOf(root: string, procRoot = "/proc"): Set<string> | n
   return held;
 }
 
-/** The next `take` names of `root` after the first `skip`, read from a stream and no further, and whether the directory ended inside them. */
-function namesFrom(root: string, skip: number, take: number): { names: string[]; ended: boolean } {
-  const stream = opendirSync(root);
+/** The names under `root` that the unix sockets of `procRoot` are bound to: a listening socket is no path in anyone's fd table, and its directory is how its clients find it. */
+function boundSocketEntries(root: string, procRoot: string, note: (target: string) => void): void {
+  let table: string;
   try {
-    const names: string[] = [];
-    for (let seen = 0; seen < skip + take; seen++) {
-      const entry = stream.readSync();
-      if (entry === null) return { names, ended: true };
-      if (seen >= skip) names.push(entry.name);
-    }
-    return { names, ended: false };
-  } finally {
-    stream.closeSync();
+    table = readFileSync(join(procRoot, "net", "unix"), "utf8");
+  } catch {
+    return;
   }
+  for (const line of table.split("\n")) {
+    const path = line.trim().split(/\s+/).at(-1);
+    if (path !== undefined && path.startsWith(`${resolve(root)}${sep}`)) note(path);
+  }
+}
+
+/** The entry of `root` that holds the pool's private base, when the base is inside `root`: it is the runs' own directory tree, whatever its age, and the run sweep alone clears it. */
+function keptBase(root: string, base: string | undefined): ReadonlySet<string> {
+  const inside = base === undefined ? undefined : relative(resolve(root), resolve(base));
+  return inside === undefined || inside === "" || inside.startsWith("..") ? new Set() : new Set([inside.split(sep)[0]!]);
+}
+
+/** Take each of `names` that is legacy and open by no process, until the budget is spent. Returns how many no longer stand under their names. */
+function takeLegacy(pass: Pass, names: readonly string[], state: LegacySweepState): number {
+  const { config: { root }, uid, dev, now, budget, keep } = pass;
+  const legacy = names.filter((name) => {
+    try {
+      const info = lstatSync(join(root, name));
+      const old = !keep.has(name) && isLegacy(name, info, { uid, dev, now });
+      return old && !(info.isDirectory() && !name.startsWith(DOOMED_PREFIX) && stillInUse(join(root, name), now));
+    } catch {
+      return false;
+    }
+  });
+  const open = legacy.length === 0 ? null : pass.open();
+  let gone = 0;
+  for (const name of legacy.filter((each) => open?.has(each) === false)) {
+    if (budget.left === 0) break;
+    try {
+      take(pass, name, state);
+      gone += 1;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "ENOENT") log(`the legacy entry ${join(root, name)} could not be removed: ${(err as Error).message.split("\n")[0]}`);
+    }
+  }
+  return gone;
 }
 
 /**
@@ -136,16 +198,6 @@ function stillInUse(path: string, now: number): boolean {
   }
 }
 
-/** The guard of a removal under `root`: a path is allowed only when it is inside an entry of `root`, never `root` itself and never above or beside it. */
-const underRoot = (root: string) => (path: string): string => {
-  const resolved = resolve(path);
-  if (!resolved.startsWith(`${resolve(root)}${sep}`)) throw new Error(`legacy-tmp: refusing ${resolved}: not inside ${resolve(root)}`);
-  return resolved;
-};
-
-/** What one pass has to hand a removal: the config, the clock and the budget, and the open entries, asked for once and only when an entry is there to take. */
-type Pass = { config: LegacyTmp; uid: number; dev: number; now: number; budget: Budget; keep: ReadonlySet<string>; open: () => Set<string> | null; guard: (path: string) => string };
-
 /** Take `name` out of the directory: a file or link is unlinked, a directory is renamed to {@link DOOMED_PREFIX} and removed within the budget, and kept in `state` to be finished when the budget ran out in it. */
 function take(pass: Pass, name: string, state: LegacySweepState): void {
   const { config: { root }, budget, guard } = pass;
@@ -160,70 +212,18 @@ function take(pass: Pass, name: string, state: LegacySweepState): void {
   if (!removeWithin(join(root, doomed), guard, budget)) state.doomed.push(doomed);
 }
 
-/** Take each of `names` that is legacy and open by no process, until the budget is spent. Returns how many no longer stand under their names. */
-function takeLegacy(pass: Pass, names: readonly string[], state: LegacySweepState): number {
-  const { config: { root }, uid, dev, now, budget, keep } = pass;
-  const legacy = names.filter((name) => {
-    try {
-      const info = lstatSync(join(root, name));
-      const old = !keep.has(name) && isLegacy(name, info, { uid, dev, now });
-      return old && !(info.isDirectory() && !name.startsWith(DOOMED_PREFIX) && stillInUse(join(root, name), now));
-    } catch {
-      return false;
-    }
-  });
-  const open = legacy.length === 0 ? null : pass.open();
-  let gone = 0;
-  for (const name of legacy.filter((each) => open?.has(each) === false)) {
-    if (budget.left === 0) break;
-    try {
-      take(pass, name, state);
-      gone += 1;
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== "ENOENT") log(`the legacy entry ${join(root, name)} could not be removed: ${(err as Error).message.split("\n")[0]}`);
-    }
-  }
-  return gone;
-}
-
-/** The entry of `root` that holds the pool's private base, when the base is inside `root`: it is the runs' own directory tree, whatever its age, and the run sweep alone clears it. */
-function keptBase(root: string, base: string | undefined): ReadonlySet<string> {
-  const inside = base === undefined ? undefined : relative(resolve(root), resolve(base));
-  return inside === undefined || inside === "" || inside.startsWith("..") ? new Set() : new Set([inside.split(sep)[0]!]);
-}
-
-/** The open entries of `config.root`, read the first time they are asked for in a pass and remembered after, and said in the log when `/proc` could not be read. */
-function openOnce(config: LegacyTmp): () => Set<string> | null {
-  let read: { open: Set<string> | null } | undefined;
-  return () => {
-    if (read === undefined) {
-      read = { open: openEntriesOf(config.root, config.procRoot) };
-      if (read.open === null) log(`${config.procRoot ?? "/proc"} could not be listed, so no legacy entry of ${config.root} was taken: "no process holds it" was not read.`);
-    }
-    return read.open;
-  };
-}
-
-/**
- * One pass over `/tmp` (`ctx.deps.legacyTmp`): the trees an earlier pass left half removed, then the next {@link LEGACY_EXAMINED_PER_PASS} names after the cursor, within `budget`. Does nothing when the pool names no directory
- * (every test, and an instance started without one). Never throws.
- */
-export function sweepLegacyTmp(ctx: PoolContext, budget: Budget): void {
-  const config = ctx.deps.legacyTmp;
-  const uid = config?.uid ?? process.getuid?.();
-  if (config === undefined || uid === undefined || budget.left === 0) return;
-  const state = ctx.legacySweep;
+/** The next `take` names of `root` after the first `skip`, read from a stream and no further, and whether the directory ended inside them. */
+function namesFrom(root: string, skip: number, take: number): { names: string[]; ended: boolean } {
+  const stream = opendirSync(root);
   try {
-    const pass: Pass = { config, uid, dev: lstatSync(config.root).dev, now: ctx.now(), budget, keep: keptBase(config.root, ctx.runTmpBase), open: openOnce(config), guard: underRoot(config.root) };
-    const pending = state.doomed.splice(0);
-    takeLegacy(pass, pending, state);
-    state.doomed.push(...pending.filter((name) => !state.doomed.includes(name) && existsSync(join(config.root, name))));
-    if (budget.left === 0) return;
-    const { names, ended } = namesFrom(config.root, state.skip, LEGACY_EXAMINED_PER_PASS);
-    const gone = takeLegacy(pass, names, state);
-    const next = state.skip + names.length - gone;
-    state.skip = ended || next > LEGACY_CURSOR_LIMIT ? 0 : next;
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code !== "ENOENT") log(`${config.root} could not be swept: ${(err as Error).message.split("\n")[0]}`);
+    const names: string[] = [];
+    for (let seen = 0; seen < skip + take; seen++) {
+      const entry = stream.readSync();
+      if (entry === null) return { names, ended: true };
+      if (seen >= skip) names.push(entry.name);
+    }
+    return { names, ended: false };
+  } finally {
+    stream.closeSync();
   }
 }

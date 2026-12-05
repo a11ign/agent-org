@@ -46,7 +46,7 @@ function ticks(at: number[], over: { agents?: { label: string; status: string }[
   });
 }
 
-// --- the holder is idle: woken once --------------------------------------------------------------------------------------------------------------------------------------------
+// --- the holder is idle: woken once
 
 test("an idle holder is woken ONCE, at 30 minutes, with the pull request and the hold named, and never again by later idle ticks", () => {
   const run = ticks([0, 10, HOLDER_IDLE_MINUTES, HOLDER_IDLE_MINUTES + 10, HOLDER_IDLE_MINUTES + 20]);
@@ -70,7 +70,7 @@ test("control: the same holder one minute short of 30 is not woken", () => {
   assert.equal(tick({ memory: first.memory, at: HOLDER_IDLE_MINUTES }).orders.length, 1, "and 30 is not");
 });
 
-// --- still idle after the wake: the seat that decides is asked once, and the label stays ------------------------------------------------------------------------------------------
+// --- still idle after the wake: the seat that decides is asked once, and the label stays
 
 test("after the second 30 minutes `orchestrator` is asked to decide, once, and the hold's label is left where it was", () => {
   const prs = [heldPr()];
@@ -110,7 +110,7 @@ test("`orchestrator` holding a hold is never asked to decide its own: `ceo` is",
   assert.deepEqual(run.map((t) => t.orders.map((o) => o.session)), [[], ["orchestrator"], ["ceo"]]);
 });
 
-// --- left alone ----------------------------------------------------------------------------------------------------------------------------------------------------------------------
+// --- left alone
 
 test("a working holder is left alone however long it has held, and leaves no memory", () => {
   const run = ticks([0, 45, 90, 400], { agents: listing("working") });
@@ -143,7 +143,7 @@ test("a declaration excuses by the pull request's repository when it names one",
   assert.equal(declarationExcusesHold(undefined, pr), false);
 });
 
-// --- gone: the one order is the decision ---------------------------------------------------------------------------------------------------------------------------------------
+// --- gone: the one order is the decision
 
 test("a GONE holder's single order falls back to `orchestrator`, carrying the decision text, and the later tick does not ask again", () => {
   const run = ticks([0, HOLDER_IDLE_MINUTES, HOLDER_IDLE_MINUTES + HOLDER_ESCALATE_MINUTES, HOLDER_IDLE_MINUTES + 90], { agents: listing(null) });
@@ -157,7 +157,7 @@ test("a GONE holder's single order falls back to `orchestrator`, carrying the de
   assert.match(order.fallbackPrompt ?? "", /take the work over/);
 });
 
-// --- silence and memory --------------------------------------------------------------------------------------------------------------------------------------------------------
+// --- silence and memory
 
 test("a listing that is not the whole org, or no listing, is silence and the memory stays as it was", () => {
   const memory: Memory = { [holdHolderKey({ pr: { number: 4971, since: HELD_AT, approved: true }, holder: HOLDER })]: { idleSince: HELD_AT } };
@@ -190,7 +190,7 @@ test("a pull request nobody holds yields nothing, and is the positive control fo
   assert.equal(holderStep({ holder: HOLDER, pr: { number: 1, since: null, approved: true }, agents: listing("idle"), declaration: undefined }, { memory: { idleSince: 0 }, now: 31 * MINUTE }).step, "wake");
 });
 
-// --- the gate's wrapper ---------------------------------------------------------------------------------------------------------------------------------------------------------
+// --- the gate's wrapper
 
 const dir = mkdtempSync(join(tmpdir(), "hold-holders-"));
 after(() => rmSync(dir, { recursive: true, force: true }));
@@ -234,7 +234,7 @@ test("the tick calls it: `main()` in work-gate.ts spreads `holdHolderOrdersNow` 
   assert.equal(calls.length, 1, "exactly one call in the tick, so a deleted wiring is a red test and not a silent gate");
 });
 
-// --- the take refuses a hold that closes a cycle (#1396): the real CLI over the fake code host, which holds each pull request and row by `repo#n` ----------------------
+// --- the take refuses a hold that closes a cycle (#1396): the real CLI over the fake code host, which holds each pull request and row by `repo#n`
 
 const REPO = "a11ign/agent-org";
 const FIRST_REPO = "a11ign/a11ign";

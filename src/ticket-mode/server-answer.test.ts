@@ -20,12 +20,17 @@ const QUESTION = "Which wording should the round cap use?";
 const base = createFakeTracker();
 const ticket = (key: string, description: string) => ({ key, title: key, description, url: `https://linear.app/x/${key}`, branch: key.toLowerCase(), status: "Backlog", statusOrder: 0, team: "NBF", project: null, priority: 0 }) as Ticket;
 
-async function freePort(): Promise<number> {
-  const probe = createServer();
-  await new Promise<void>((done) => probe.listen(0, "127.0.0.1", done));
-  const port = (probe.address() as { port: number }).port;
-  await new Promise<void>((done) => probe.close(() => done()));
-  return port;
+/** A board listening on a free port, for `run`, then closed. */
+async function overHttp(run: (base: string, made: ReturnType<typeof parkedBoard>) => Promise<void>, outcome?: Outcome) {
+  const port = await freePort();
+  const made = parkedBoard(port, outcome);
+  const server = createServer((req, res) => { void made.handle(req, res); });
+  await new Promise<void>((done) => server.listen(port, "127.0.0.1", done));
+  try {
+    await run(`http://127.0.0.1:${port}`, made);
+  } finally {
+    await new Promise<void>((done) => server.close(() => done()));
+  }
 }
 
 /** A board over a real pool whose NBF-1 run is parked on `outcome` with its workspace open, a tracker that holds its description, and a herdr that records what it is sent. */
@@ -55,17 +60,12 @@ function parkedBoard(port: number, outcome: Outcome = { kind: "needs-human", rea
   return { ...made, held, refuse, prompts };
 }
 
-/** A board listening on a free port, for `run`, then closed. */
-async function overHttp(run: (base: string, made: ReturnType<typeof parkedBoard>) => Promise<void>, outcome?: Outcome) {
-  const port = await freePort();
-  const made = parkedBoard(port, outcome);
-  const server = createServer((req, res) => { void made.handle(req, res); });
-  await new Promise<void>((done) => server.listen(port, "127.0.0.1", done));
-  try {
-    await run(`http://127.0.0.1:${port}`, made);
-  } finally {
-    await new Promise<void>((done) => server.close(() => done()));
-  }
+async function freePort(): Promise<number> {
+  const probe = createServer();
+  await new Promise<void>((done) => probe.listen(0, "127.0.0.1", done));
+  const port = (probe.address() as { port: number }).port;
+  await new Promise<void>((done) => probe.close(() => done()));
+  return port;
 }
 /** A POST with every header as given, `host` and `origin` included, which `fetch` does not let a caller set. */
 const rawPost = (base: string, headers: Record<string, string>): Promise<number> => new Promise((resolve, reject) => {

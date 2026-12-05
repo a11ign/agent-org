@@ -218,7 +218,7 @@ test("A11-213: a round the same watch starts is not lost to the flag: new feedba
   await roundStarted();
 });
 
-// --- A11-352: the board answers a block that has stood, and asks a person only when it cannot ---------------------------------------------------------------------------
+// --- A11-352: the board answers a block that has stood, and asks a person only when it cannot
 
 test("A11-352: a block that has stood on a run the board watches is answered by a round and gives no note; one that has not stood, a parked run and a settled pull request are left alone", () => {
   const stood = watchedBlockedFor(31);
@@ -335,7 +335,7 @@ test("A11-213: recordPullHeads keeps the stamp it is given", () => {
   assert.equal(queue.entries[0].pullHeads?.[PR]?.blockedSince, 42);
 });
 
-// --- A11-290: a block that is a stand-off waits for both routes, and says what each came to ---------------------------------------------------------------------------
+// --- A11-290: a block that is a stand-off waits for both routes, and says what each came to
 
 const STANDOFF = { url: PR, head: BLOCKED.head, reasons: "**Review of #132 at `abcd1234`, by reviewer-1: not convinced**\n\nThe bundle is still 340 KB.", reply: "Plan cannot be met: 200 KB is below the entry point.", stage: "done" };
 

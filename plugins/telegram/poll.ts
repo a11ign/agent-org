@@ -63,47 +63,6 @@ export class PollConflictError extends TelegramApiError {
   }
 }
 
-/** Returns the offset that confirms everything seen: the last id plus one, never lower than before */
-export function nextCursor(updates: unknown[], cursor: number | undefined): number | undefined {
-  const ids = updates.map((update) => (update as { update_id?: unknown } | null | undefined)?.update_id).filter(Number.isSafeInteger) as number[];
-  return ids.length === 0 ? cursor : Math.max(cursor ?? 0, ...ids.map((id) => id + 1));
-}
-
-/** Returns the JSON body, or `{}` when there is none to read */
-async function readBody(response: Response | Record<string, any>): Promise<Record<string, any>> {
-  try {
-    const body = await response.json();
-    return body !== null && typeof body === "object" ? body : {};
-  } catch {
-    // Telegram's own failures are JSON; a proxy's error page is not, and the status alone then says what happened.
-    return {};
-  }
-}
-
-/** Returns what to do about a 409, which is the one failure with a remedy the operator owns */
-function conflictMessage(status: number, description: string): string {
-  return `telegram answered ${status} Conflict (${description}): another process is polling this bot, or a webhook is set on it. `
-    + "Stop the other poller (a second `messaging:listen`, a `messaging:pair` still running, or another host using this token) and start this one again.";
-}
-
-/** One Telegram Bot API method, as a function. Every failure is scrubbed of the token and carries the status. */
-function callerFor({ token, fetch: fetchImpl, apiBase, redactingFetch }: { token: Secret; fetch: typeof fetch; apiBase: string; redactingFetch: RedactingFetch; }): (method: string, payload: Record<string, unknown>, options?: { signal?: AbortSignal; timeoutMs?: number; }) => Promise<any> {
-  const guarded = redactingFetch(fetchImpl, token);
-  return async (method, payload, { signal, timeoutMs = REQUEST_SLACK_MS } = {}) => {
-    const limit = AbortSignal.timeout(timeoutMs);
-    const response = await guarded(`${apiBase}/bot${token.reveal()}/${method}`, {
-      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(payload),
-      signal: signal === undefined ? limit : AbortSignal.any([signal, limit]),
-    });
-    const body = await readBody(response);
-    if (response.ok && body.ok === true) return body.result;
-    const status = Number(body.error_code ?? response.status);
-    const description = typeof body.description === "string" ? body.description : "no description";
-    if (status === CONFLICT) throw new PollConflictError(token.scrub(conflictMessage(status, description)));
-    throw new TelegramApiError(token.scrub(`telegram ${method} failed: ${status} ${description}`), { status });
-  };
-}
-
 /**
  * The send-only provider plus the inbound half: `poll(cursor, signal)` per docs/messaging.md, and the four calls the listener makes in
  * answer to what `inbound.handle` says to do. `chatId` is the chairman's, which `send` speaks to.
@@ -152,21 +111,93 @@ export function createTelegramPollingProvider(options: {
   };
 }
 
-export type PollingProvider = ReturnType<typeof createTelegramPollingProvider>;
-
-/** Answers the update's button press, if it carries one */
-function answererFor({ provider, log }: { provider: PollingProvider; chairman: { userId: number; chatId: number; }; log: (line: string) => void; }): (update: any) => Promise<void> {
-  return async (update) => {
-    const id = update?.callback_query?.id;
-    if (typeof id !== "string") return;
-    await provider.answerCallbackQuery(id).catch((error: Error) => log(`answerCallbackQuery failed: ${error.message}`));
+/** One Telegram Bot API method, as a function. Every failure is scrubbed of the token and carries the status. */
+function callerFor({ token, fetch: fetchImpl, apiBase, redactingFetch }: { token: Secret; fetch: typeof fetch; apiBase: string; redactingFetch: RedactingFetch; }): (method: string, payload: Record<string, unknown>, options?: { signal?: AbortSignal; timeoutMs?: number; }) => Promise<any> {
+  const guarded = redactingFetch(fetchImpl, token);
+  return async (method, payload, { signal, timeoutMs = REQUEST_SLACK_MS } = {}) => {
+    const limit = AbortSignal.timeout(timeoutMs);
+    const response = await guarded(`${apiBase}/bot${token.reveal()}/${method}`, {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(payload),
+      signal: signal === undefined ? limit : AbortSignal.any([signal, limit]),
+    });
+    const body = await readBody(response);
+    if (response.ok && body.ok === true) return body.result;
+    const status = Number(body.error_code ?? response.status);
+    const description = typeof body.description === "string" ? body.description : "no description";
+    if (status === CONFLICT) throw new PollConflictError(token.scrub(conflictMessage(status, description)));
+    throw new TelegramApiError(token.scrub(`telegram ${method} failed: ${status} ${description}`), { status });
   };
 }
 
-/** Returns the chat to leave: a group, supergroup or channel that is not the chairman's */
-function chatToLeave(action: Handled, chairmanChatId: number): number | null {
-  if (action.action !== "ignore" || action.chatId === null || action.chatId === chairmanChatId) return null;
-  return action.chatType !== null && GROUP_CHAT_TYPES.has(action.chatType) ? action.chatId : null;
+/** Returns the JSON body, or `{}` when there is none to read */
+async function readBody(response: Response | Record<string, any>): Promise<Record<string, any>> {
+  try {
+    const body = await response.json();
+    return body !== null && typeof body === "object" ? body : {};
+  } catch {
+    // Telegram's own failures are JSON; a proxy's error page is not, and the status alone then says what happened.
+    return {};
+  }
+}
+
+/** Returns what to do about a 409, which is the one failure with a remedy the operator owns */
+function conflictMessage(status: number, description: string): string {
+  return `telegram answered ${status} Conflict (${description}): another process is polling this bot, or a webhook is set on it. `
+    + "Stop the other poller (a second `messaging:listen`, a `messaging:pair` still running, or another host using this token) and start this one again.";
+}
+
+/** Returns the offset that confirms everything seen: the last id plus one, never lower than before */
+export function nextCursor(updates: unknown[], cursor: number | undefined): number | undefined {
+  const ids = updates.map((update) => (update as { update_id?: unknown } | null | undefined)?.update_id).filter(Number.isSafeInteger) as number[];
+  return ids.length === 0 ? cursor : Math.max(cursor ?? 0, ...ids.map((id) => id + 1));
+}
+
+export type PollingProvider = ReturnType<typeof createTelegramPollingProvider>;
+
+/**
+ * THE LISTENER'S LOOP. Returns when `signal` aborts; throws `PollConflictError` on a 409 and whatever the ledger or offset file throws
+ * that cannot be retried past. Every other failure of a poll is waited out on `sleep` (the injected clock) and retried.
+ */
+export async function runListener({ provider, inbound, offsets, chairman, onForward = () => {}, sleep, signal, log = () => {} }: ListenOptions & { provider: PollingProvider; }): Promise<void> {
+  const parts = {
+    inbound, answer: answererFor({ provider, chairman, log }), perform: performerFor({ provider, chairman, onForward, log }),
+  };
+  let cursor = offsets.read();
+  let waited: number | null = null;
+  while (signal?.aborted !== true) {
+    try {
+      const batch = await provider.poll(cursor, signal);
+      await handleBatch(batch.updates, parts);
+      if (batch.cursor !== undefined && batch.cursor !== cursor) offsets.write(batch.cursor);
+      cursor = batch.cursor;
+      // Success is a batch HANDLED and its offset kept, not merely a poll answered: a ledger that cannot be written must keep backing off.
+      waited = null;
+    } catch (error) {
+      if (error instanceof PollConflictError) throw error;
+      waited = nextBackoff(waited);
+      log(`poll failed (${error instanceof Error ? error.message : String(error)}); retrying in ${waited / MS_PER_SECOND}s`);
+      await sleep(waited);
+    }
+  }
+}
+
+/**
+ * The next wait after a failure: 1, 2, 4 ... seconds up to the ceiling. PURE.
+ * `previousMs`: the last wait, or null when the last call succeeded
+ */
+export function nextBackoff(previousMs: number | null): number {
+  return previousMs === null ? BACKOFF_INITIAL_MS : Math.min(previousMs * 2, BACKOFF_CEILING_MS);
+}
+
+/** One batch: every update through the core, its button answered, what the core said done. THE OFFSET IS NOT TOUCHED HERE. */
+async function handleBatch(updates: any[], { inbound, answer, perform }: {
+        inbound: { handle: (update: unknown) => Handled; }; answer: (update: any) => Promise<void>;
+        perform: (action: Handled) => Promise<void>;
+    }) {
+  for (const update of updates) {
+    await answer(update);
+    await perform(inbound.handle(update));
+  }
 }
 
 /**
@@ -197,48 +228,17 @@ function performerFor({ provider, chairman, onForward, log }: {
   };
 }
 
-/** One batch: every update through the core, its button answered, what the core said done. THE OFFSET IS NOT TOUCHED HERE. */
-async function handleBatch(updates: any[], { inbound, answer, perform }: {
-        inbound: { handle: (update: unknown) => Handled; }; answer: (update: any) => Promise<void>;
-        perform: (action: Handled) => Promise<void>;
-    }) {
-  for (const update of updates) {
-    await answer(update);
-    await perform(inbound.handle(update));
-  }
+/** Returns the chat to leave: a group, supergroup or channel that is not the chairman's */
+function chatToLeave(action: Handled, chairmanChatId: number): number | null {
+  if (action.action !== "ignore" || action.chatId === null || action.chatId === chairmanChatId) return null;
+  return action.chatType !== null && GROUP_CHAT_TYPES.has(action.chatType) ? action.chatId : null;
 }
 
-/**
- * The next wait after a failure: 1, 2, 4 ... seconds up to the ceiling. PURE.
- * `previousMs`: the last wait, or null when the last call succeeded
- */
-export function nextBackoff(previousMs: number | null): number {
-  return previousMs === null ? BACKOFF_INITIAL_MS : Math.min(previousMs * 2, BACKOFF_CEILING_MS);
-}
-
-/**
- * THE LISTENER'S LOOP. Returns when `signal` aborts; throws `PollConflictError` on a 409 and whatever the ledger or offset file throws
- * that cannot be retried past. Every other failure of a poll is waited out on `sleep` (the injected clock) and retried.
- */
-export async function runListener({ provider, inbound, offsets, chairman, onForward = () => {}, sleep, signal, log = () => {} }: ListenOptions & { provider: PollingProvider; }): Promise<void> {
-  const parts = {
-    inbound, answer: answererFor({ provider, chairman, log }), perform: performerFor({ provider, chairman, onForward, log }),
+/** Answers the update's button press, if it carries one */
+function answererFor({ provider, log }: { provider: PollingProvider; chairman: { userId: number; chatId: number; }; log: (line: string) => void; }): (update: any) => Promise<void> {
+  return async (update) => {
+    const id = update?.callback_query?.id;
+    if (typeof id !== "string") return;
+    await provider.answerCallbackQuery(id).catch((error: Error) => log(`answerCallbackQuery failed: ${error.message}`));
   };
-  let cursor = offsets.read();
-  let waited: number | null = null;
-  while (signal?.aborted !== true) {
-    try {
-      const batch = await provider.poll(cursor, signal);
-      await handleBatch(batch.updates, parts);
-      if (batch.cursor !== undefined && batch.cursor !== cursor) offsets.write(batch.cursor);
-      cursor = batch.cursor;
-      // Success is a batch HANDLED and its offset kept, not merely a poll answered: a ledger that cannot be written must keep backing off.
-      waited = null;
-    } catch (error) {
-      if (error instanceof PollConflictError) throw error;
-      waited = nextBackoff(waited);
-      log(`poll failed (${error instanceof Error ? error.message : String(error)}); retrying in ${waited / MS_PER_SECOND}s`);
-      await sleep(waited);
-    }
-  }
 }

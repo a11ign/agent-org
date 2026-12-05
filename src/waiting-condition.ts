@@ -64,60 +64,6 @@ import { nextNotBefore, readingsDeclared, roundTripsUtc } from "./reading-schedu
 export { ANSWER_PREFIX };
 
 /**
- * The session that owes an answer on this row, or `null`.
- *
- * A LABEL AND NOT AN ASSIGNEE, and the data decided that rather than taste: `repos/:o/:r/assignees`
- * answers with FOUR accounts which the EIGHT sessions share, so an assignee structurally cannot say
- * WHICH session owes the answer -- the only thing this needs to express.
- *
- * ONE PER SESSION, NOT ONE PER INSTANCE, so it joins `session:*` and `hold:*` rather than rotting the
- * vocabulary the way `branch:agent/...` and `worktree:/private/tmp/...` already have.
- *
- * AN EMPTY SESSION NAME IS NOT A SESSION. A bare `answer:` names nobody, so it is no more a referent than
- * `blocked` is -- and a wait on nobody is exactly the referent-less claim this module exists to refuse.
- * It reads as NOT waiting, which leaves the row visible for someone to find: the same fail-open choice
- * `notBeforeDate` makes for a malformed date.
- *
- * FIRST MATCH WINS on a row carrying two. That cannot happen by the label's own rule (one per session),
- * and if it ever does, naming one owner beats naming none -- the row is held either way, and the
- * `answer-owed` cause wakes BOTH of them independently.
- *
- * @param {{labels?: ({name?: string} | string)[]}} row
- * @returns {string | null}
- */
-export function answerOwedBy(row: { labels?: ({ name?: string; } | string)[]; }): string | null {
-  return answersOwedBy(row)[0] ?? null;
-}
-
-/**
- * EVERY session that owes an answer on this row, in label order -- `answerOwedBy` is this list's first
- * entry, so there is ONE decision about what counts as a session name (#2202). The close path needs the
- * whole list rather than the first: a row that closes while two sessions owe it an answer has two
- * questions outstanding, and naming one of them would be the silent-void defect at half the size.
- *
- * WHY THE CLOSE PATH ASKS AT ALL. This wait is the one that is EXTINGUISHED rather than cleared by an
- * unrelated event: `readOpenRows` is `--state open`, so the instant a merge closes the row it leaves the
- * population `answer-owed` reads, and the wake stops with nothing saying it stopped. Measured
- * 2026-09-22 on #1936, #1970 and #2034 -- each labelled 5m23s to 14m45s before a merged PR closed it,
- * none of the three questions ever answered (`docs/operational-lessons.md`, "a merged PR's close voids
- * `answer:<session>`"). A waiting condition must clear ITSELF, and being answered is the only event that
- * may do it.
- *
- * @param {{labels?: ({name?: string} | string)[]}} row
- * @returns {string[]}
- */
-export function answersOwedBy(row: { labels?: ({ name?: string; } | string)[]; }): string[] {
-  const sessions = [];
-  for (const label of row?.labels ?? []) {
-    const name = String((label as any)?.name ?? label);
-    if (!name.startsWith(ANSWER_PREFIX)) continue;
-    const session = name.slice(ANSWER_PREFIX.length).trim();
-    if (session) sessions.push(session);
-  }
-  return sessions;
-}
-
-/**
  * How long an `answer:<session>` label may stand with nothing posted before it is called unexplained.
  * Five minutes, where the one measured case needed under two: label 06:32:28Z, question 06:34:30Z on #3566 (2m02s),
  * read from its timeline. The window is cheap to be generous with -- a genuinely bare label is still called, a few minutes later.
@@ -238,185 +184,6 @@ export const notBeforeIso = (declared: string) =>
   declared.length === DATE_ONLY_LENGTH ? `${declared}T00:00:00Z` : declared;
 
 /**
- * The `Not-before:` value, or `null` -- a `YYYY-MM-DD` date, or a `YYYY-MM-DDTHH:MM:SSZ` instant.
- *
- * A BODY FIELD RATHER THAN A LABEL, deliberately. GitHub has no native "wait until a date", so this one
- * needs a convention -- and a `not-before:<date>` LABEL would mint a new label per date into a
- * vocabulary that already shows exactly that rot: `branch:agent/task-inertness-caveat-792`,
- * `worktree:/private/tmp/wt-rla851` and a dozen more are per-instance labels nobody ever collected.
- *
- * A DECLARED BODY FIELD IS THIS REPOSITORY'S OWN PROVEN PATTERN, not an invention: `Acceptance:` and
- * `Closes:` are parsed out of PR bodies by `acceptance-commands.ts` and BLOCK THE MERGE. This is that
- * pattern applied to the other object type.
- *
- * THE OPTIONAL TIME IS #2113, AND IT IS WHY THE COMPARISON MOVED (see `waitingOn`). A date-only field
- * cannot express a wait shorter than a day, so a row whose last done-when turns true at a named HOUR
- * reads as startable from midnight: #2002 declared `Not-before: 2026-09-23` for a run the host timer
- * fires at 06:10Z, and from 00:20Z the org reported it as waiting on NOTHING for the ~5h50m in between.
- *
- * SECONDS REQUIRED WHEN A TIME IS GIVEN, matching `Fleet-hold-until:` -- and the widening is the reason
- * the whole comparison had to move to parsed time rather than gaining a regex. A `Not-before:` date is
- * always ten characters, so a lexical comparison was a chronological one for free; a timestamp is not,
- * and `waitingOn` compared `date > today` against a ten-character `today`. **A string is greater than its
- * own prefix**, so under a regex-only widening `Not-before: 2026-09-23T06:10:00Z` would have shelved the
- * row for ALL of 2026-09-23 and cleared at 2026-09-24T00:00Z: a 6-hour wait turned into an 18-hour-late
- * one, silently. Today's defect reads the row startable ~6h early; that one reads it shelved ~18h late.
- *
- * A MALFORMED VALUE IS NOT A WAIT -- it fails OPEN, so a typo leaves the row visible and someone finds
- * it, rather than hiding it silently until a human happens to read the body. A time without seconds, a
- * time without its `Z`, and an offset other than UTC are all malformed by that rule and all fail open.
- *
- * AN OPTIONAL `#{0,6}` HEADING PREFIX, because `Region`, `Done-when` and `Acceptance` are all written as
- * `## <Field>` in this repo's own row convention and `Not-before:` was written the same way on #1663 --
- * a bare-line-only regex silently read that row as having nothing stopping it (#1822).
- *
- * THE NAME STAYS `notBeforeDate` THOUGH THE VALUE MAY CARRY AN HOUR: it is the parser of the
- * `Not-before:` field, which is the thing every caller and every row body names.
- *
- * @param {string | null | undefined} body
- * @returns {string | null}
- */
-export function notBeforeDate(body: string | null | undefined): string | null {
-  const m = /^[ \t]*#{0,6}[ \t]*Not-before:[ \t]*(\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}Z)?)[ \t]*$/im
-    .exec(String(body ?? ""));
-  if (!m) return null;
-  return roundTripsUtc(notBeforeIso(m[1])) ? m[1] : null;
-}
-
-/**
- * The date a row is held until: its reading schedule's next reading when the row declares one AND the caller supplied its comments, else
- * its `Not-before:` line (#4638).
- *
- * `Reading: <n> at T` lines supersede `Not-before:` because the schedule is the whole truth and the older line is what the last taker
- * left behind. WITHOUT THE COMMENTS THE SCHEDULE CANNOT BE READ -- the receipts are comments -- so a caller that never fetched them gets
- * today's `Not-before:` answer, unchanged, rather than a wait on a reading that was posted yesterday. A row with no `Reading:` line takes
- * the old path whatever the caller holds.
- */
-function declaredNotBefore(row: { body?: string; comments?: { body?: string }[] } | undefined): string | null {
-  const body = row?.body;
-  if (!Array.isArray(row?.comments) || readingsDeclared(body).length === 0) return notBeforeDate(body);
-  return nextNotBefore({ body, comments: row.comments });
-}
-
-/**
- * Whether a declared `Not-before:` value is still in the future -- PARSED TIME, never a string compare.
- *
- * TWO INSTANTS RATHER THAN ONE, and the field's own granularity chooses between them. A date-only value
- * declares a CALENDAR DAY, so it is measured against the caller's `today` at midnight UTC -- which is
- * exactly the old lexical rule, and is what keeps every existing row's answer identical. A timestamped
- * value declares an INSTANT, so it is measured against the caller's clock; nothing else can tell 00:20Z
- * from 07:14Z on the same date, which is the whole of #2113.
- *
- * @param {string} declared @param {string} today an ISO `YYYY-MM-DD` @param {number} nowMs
- */
-function notBeforeIsFuture(declared: string, today: string, nowMs: number) {
-  const measuredAgainst = declared.length === DATE_ONLY_LENGTH
-    ? Date.parse(`${today}T00:00:00Z`)
-    : nowMs;
-  return Date.parse(notBeforeIso(declared)) > measuredAgainst;
-}
-
-/**
- * What this row is waiting on, or `null` when nothing is stopping it.
- *
- * PURE, and the three kinds are deliberately different mechanisms:
- *
- *   a row     -> GITHUB'S OWN `blockedBy`. Not a convention this org invented: `gh issue create` already
- *                takes `--blocked-by`, `gh issue list --json blockedBy` already returns it, the GitHub UI
- *                already renders it, and the gate already makes that call. Zero new vocabulary, and the
- *                edge is enforced by GitHub rather than by a parser of ours.
- *   a date    -> the `Not-before:` field above, because GitHub has no equivalent. SINCE #2113 that field
- *                may also name an HOUR, and this is why the comparison is PARSED TIME rather than the
- *                string compare it was: `date > today` against a ten-character `today` reads a timestamp
- *                as greater than its own date-prefix, which would shelve a 6-hour wait for a whole day.
- *   a session -> the `answer:<session>` LABEL, because the referent is neither a row nor a date and
- *                GitHub's assignee field cannot name one of eight sessions sharing four accounts.
- *
- * ONLY AN OPEN BLOCKER COUNTS. `blockedBy.nodes` keeps closed rows in the list, and a closed blocker is
- * a condition that HAS CLEARED -- reading it as still blocking is the rot this module exists to remove.
- *
- * THE ORDER OF THE THREE IS NOT ARBITRARY: the existing two are asked FIRST, so every row that already
- * had a wait reports the same condition it reported before #2005. The new kind can only ever change the
- * answer for a row that was previously reported as waiting on NOTHING -- which is the whole defect and
- * nothing else.
- *
- * @param {{blockedBy?: {nodes?: {number?: number, state?: string}[]}, body?: string, comments?: {body?: string}[],
- *   labels?: ({name?: string} | string)[]}} row
- * @param {string} [today] an ISO `YYYY-MM-DD`
- * @param {number} [nowMs] the caller's clock, injected the way `fleetWaitingOn` already injects one --
- *   a test moves time without a global stub. ONLY A TIMESTAMPED `Not-before:` READS IT; a date-only
- *   value is measured against `today`, so every caller that never had a clock is unchanged.
- * @returns {{kind: "row", numbers: number[]} | {kind: "date", date: string}
- *   | {kind: "answer", session: string} | null}
- */
-export function waitingOn(row: {
-        blockedBy?: { nodes?: { number?: number; state?: string; }[]; }; body?: string; comments?: { body?: string; }[];
-        labels?: ({ name?: string; } | string)[];
-    }, today: string = todayIso(), nowMs: number = Date.now()): { kind: "row"; numbers: number[]; } | { kind: "date"; date: string; } |
-{ kind: "answer"; session: string; } | null {
-  const open = (row?.blockedBy?.nodes ?? []).filter((n) => String(n?.state ?? "OPEN").toUpperCase() === "OPEN");
-  if (open.length > 0) return { kind: "row", numbers: open.map((n) => Number(n.number)) };
-  const date = declaredNotBefore(row);
-  if (date !== null && notBeforeIsFuture(date, today, nowMs)) return { kind: "date", date };
-  const session = answerOwedBy(row ?? {});
-  if (session !== null) return { kind: "answer", session };
-  return null;
-}
-
-/**
- * The `Fleet-hold-until:` line, or `null` -- THE FOURTH WAITING CONDITION, AND IT LIVED SOMEWHERE ELSE.
- *
- * IT WAS DECLARED IN `packages/control/src/fleet-playbook.mjs` (#1839), whose own comment calls it "the
- * fourth" of this file's shapes while implementing it a package away. #2005 had already paid for exactly
- * that: `ANSWER_PREFIX` was spelled in `work-gate.ts`, so every OTHER reader of "is this row waiting on
- * something" answered `no` for three days about rows the gate itself was holding. A waiting condition
- * declared in the file that CONSUMES it can only ever be read by that consumer's own code paths, and this
- * module's first line promises it is the ONE reader, imported and never retyped. That promise is only
- * true of conditions declared here. `fleet-playbook.mjs` now imports and re-exports this name, so every
- * existing caller and test is untouched.
- *
- * IT SAYS TWO THINGS, AND ONLY ONE OF THEM WAS EVER WRITTEN DOWN (#2113, `orchestrator`'s reading).
- * Documented, it REFUSES `fleet:deploy`/`fleet:provision` -- a gate on two commands. Used, on five live
- * rows as of 2026-09-23 (#2114, #2160, #37, #1918, #2152), it means "MY CAPTURE SEQUENCE OWNS THE WORKERS
- * UNTIL T", which is a claim on the hardware that no command reads: `evidence:check` skips a busy worker
- * rather than queueing behind it, and nothing consults this field before dispatching into an occupied
- * fleet. Both meanings are real and a reader needs both; a session that knows only the first will read a
- * held row as dispatchable. **AND NO FIFTH FIELD IS MINTED FOR THE SECOND ONE** -- this one already
- * carries a full timestamp because a capture round's window is minutes to hours wide, so a
- * `Worker-hold-until:` beside it would state one fact twice.
- *
- * SECONDS REQUIRED, not optional -- and `Not-before:` now carries the same rule for the same reason
- * (#2113). A timestamp does not compare lexically: `T10:30Z` sorts AFTER `T10:30:15Z` (`Z` > `:`), which
- * would read a later-declared, earlier-expiring hold as still live. Callers compare PARSED time, which
- * removes the trap either way; requiring seconds means a malformed field is refused as a whole rather
- * than half-parsed.
- *
- * A MALFORMED TIMESTAMP IS NOT A HOLD -- it fails OPEN, matching `notBeforeDate`'s rule for a malformed
- * date: a typo must leave the row visible to a human, never hide a live sequence silently.
- *
- * DIGIT-SHAPED IS NOT CALENDAR-VALID -- `roundTripsUtc`, which both fields now share, records why
- * (reviewer, #1841). The direction of that error is what makes it a refusal here: a typo would silently
- * EXTEND a live sequence's window rather than failing open the way this function's own rule requires.
- *
- * NARROWED TO NAMED WORKERS SINCE `ceo`'s #928 RULING (point 2), AND STILL PARSED HERE ONLY. The line may
- * carry an optional trailing, comma-separated worker list -- `Fleet-hold-until: <timestamp>
- * a11y-worker-2,a11y-worker-3` -- read by `fleetHoldWorkers` below, this function's own sibling. A line
- * with no worker list is UNCHANGED: `fleetHoldUntil` still returns just the timestamp, and the row still
- * holds the WHOLE FLEET, which is #928's own required back-compat for every row already carrying an
- * unscoped field. The worker list is matched by THIS regex too (not left to a second, looser one), because
- * a hold whose trailing text does not fit either shape must fail exactly as open as a bad timestamp does --
- * see `fleetHoldWorkers`'s own comment for why a typo'd worker name is not read as "unscoped".
- *
- * @param {string | null | undefined} body
- * @returns {string | null}
- */
-export function fleetHoldUntil(body: string | null | undefined): string | null {
-  const m = FLEET_HOLD_LINE.exec(String(body ?? ""));
-  if (!m) return null;
-  return roundTripsUtc(m[1]) ? m[1] : null;
-}
-
-/**
  * The workers a `Fleet-hold-until:` line names, or `[]` when it names none -- `[]` MEANS "the whole
  * fleet", the same default #928 requires of `fleetHoldUntil` itself, so a caller can treat an empty array
  * and an absent list identically without a second branch.
@@ -481,6 +248,239 @@ export function fleetWaitingOn(row: {
   const until = fleetHoldUntil(row?.body);
   if (until !== null && Date.parse(until) > nowMs) return { kind: "fleet-hold", until };
   return null;
+}
+
+/**
+ * The `Fleet-hold-until:` line, or `null` -- THE FOURTH WAITING CONDITION, AND IT LIVED SOMEWHERE ELSE.
+ *
+ * IT WAS DECLARED IN `packages/control/src/fleet-playbook.mjs` (#1839), whose own comment calls it "the
+ * fourth" of this file's shapes while implementing it a package away. #2005 had already paid for exactly
+ * that: `ANSWER_PREFIX` was spelled in `work-gate.ts`, so every OTHER reader of "is this row waiting on
+ * something" answered `no` for three days about rows the gate itself was holding. A waiting condition
+ * declared in the file that CONSUMES it can only ever be read by that consumer's own code paths, and this
+ * module's first line promises it is the ONE reader, imported and never retyped. That promise is only
+ * true of conditions declared here. `fleet-playbook.mjs` now imports and re-exports this name, so every
+ * existing caller and test is untouched.
+ *
+ * IT SAYS TWO THINGS, AND ONLY ONE OF THEM WAS EVER WRITTEN DOWN (#2113, `orchestrator`'s reading).
+ * Documented, it REFUSES `fleet:deploy`/`fleet:provision` -- a gate on two commands. Used, on five live
+ * rows as of 2026-09-23 (#2114, #2160, #37, #1918, #2152), it means "MY CAPTURE SEQUENCE OWNS THE WORKERS
+ * UNTIL T", which is a claim on the hardware that no command reads: `evidence:check` skips a busy worker
+ * rather than queueing behind it, and nothing consults this field before dispatching into an occupied
+ * fleet. Both meanings are real and a reader needs both; a session that knows only the first will read a
+ * held row as dispatchable. **AND NO FIFTH FIELD IS MINTED FOR THE SECOND ONE** -- this one already
+ * carries a full timestamp because a capture round's window is minutes to hours wide, so a
+ * `Worker-hold-until:` beside it would state one fact twice.
+ *
+ * SECONDS REQUIRED, not optional -- and `Not-before:` now carries the same rule for the same reason
+ * (#2113). A timestamp does not compare lexically: `T10:30Z` sorts AFTER `T10:30:15Z` (`Z` > `:`), which
+ * would read a later-declared, earlier-expiring hold as still live. Callers compare PARSED time, which
+ * removes the trap either way; requiring seconds means a malformed field is refused as a whole rather
+ * than half-parsed.
+ *
+ * A MALFORMED TIMESTAMP IS NOT A HOLD -- it fails OPEN, matching `notBeforeDate`'s rule for a malformed
+ * date: a typo must leave the row visible to a human, never hide a live sequence silently.
+ *
+ * DIGIT-SHAPED IS NOT CALENDAR-VALID -- `roundTripsUtc`, which both fields now share, records why
+ * (reviewer, #1841). The direction of that error is what makes it a refusal here: a typo would silently
+ * EXTEND a live sequence's window rather than failing open the way this function's own rule requires.
+ *
+ * NARROWED TO NAMED WORKERS SINCE `ceo`'s #928 RULING (point 2), AND STILL PARSED HERE ONLY. The line may
+ * carry an optional trailing, comma-separated worker list -- `Fleet-hold-until: <timestamp>
+ * a11y-worker-2,a11y-worker-3` -- read by `fleetHoldWorkers` below, this function's own sibling. A line
+ * with no worker list is UNCHANGED: `fleetHoldUntil` still returns just the timestamp, and the row still
+ * holds the WHOLE FLEET, which is #928's own required back-compat for every row already carrying an
+ * unscoped field. The worker list is matched by THIS regex too (not left to a second, looser one), because
+ * a hold whose trailing text does not fit either shape must fail exactly as open as a bad timestamp does --
+ * see `fleetHoldWorkers`'s own comment for why a typo'd worker name is not read as "unscoped".
+ *
+ * @param {string | null | undefined} body
+ * @returns {string | null}
+ */
+export function fleetHoldUntil(body: string | null | undefined): string | null {
+  const m = FLEET_HOLD_LINE.exec(String(body ?? ""));
+  if (!m) return null;
+  return roundTripsUtc(m[1]) ? m[1] : null;
+}
+
+/**
+ * What this row is waiting on, or `null` when nothing is stopping it.
+ *
+ * PURE, and the three kinds are deliberately different mechanisms:
+ *
+ *   a row     -> GITHUB'S OWN `blockedBy`. Not a convention this org invented: `gh issue create` already
+ *                takes `--blocked-by`, `gh issue list --json blockedBy` already returns it, the GitHub UI
+ *                already renders it, and the gate already makes that call. Zero new vocabulary, and the
+ *                edge is enforced by GitHub rather than by a parser of ours.
+ *   a date    -> the `Not-before:` field above, because GitHub has no equivalent. SINCE #2113 that field
+ *                may also name an HOUR, and this is why the comparison is PARSED TIME rather than the
+ *                string compare it was: `date > today` against a ten-character `today` reads a timestamp
+ *                as greater than its own date-prefix, which would shelve a 6-hour wait for a whole day.
+ *   a session -> the `answer:<session>` LABEL, because the referent is neither a row nor a date and
+ *                GitHub's assignee field cannot name one of eight sessions sharing four accounts.
+ *
+ * ONLY AN OPEN BLOCKER COUNTS. `blockedBy.nodes` keeps closed rows in the list, and a closed blocker is
+ * a condition that HAS CLEARED -- reading it as still blocking is the rot this module exists to remove.
+ *
+ * THE ORDER OF THE THREE IS NOT ARBITRARY: the existing two are asked FIRST, so every row that already
+ * had a wait reports the same condition it reported before #2005. The new kind can only ever change the
+ * answer for a row that was previously reported as waiting on NOTHING -- which is the whole defect and
+ * nothing else.
+ *
+ * @param {{blockedBy?: {nodes?: {number?: number, state?: string}[]}, body?: string, comments?: {body?: string}[],
+ *   labels?: ({name?: string} | string)[]}} row
+ * @param {string} [today] an ISO `YYYY-MM-DD`
+ * @param {number} [nowMs] the caller's clock, injected the way `fleetWaitingOn` already injects one --
+ *   a test moves time without a global stub. ONLY A TIMESTAMPED `Not-before:` READS IT; a date-only
+ *   value is measured against `today`, so every caller that never had a clock is unchanged.
+ * @returns {{kind: "row", numbers: number[]} | {kind: "date", date: string}
+ *   | {kind: "answer", session: string} | null}
+ */
+export function waitingOn(row: {
+        blockedBy?: { nodes?: { number?: number; state?: string; }[]; }; body?: string; comments?: { body?: string; }[];
+        labels?: ({ name?: string; } | string)[];
+    }, today: string = todayIso(), nowMs: number = Date.now()): { kind: "row"; numbers: number[]; } | { kind: "date"; date: string; } |
+{ kind: "answer"; session: string; } | null {
+  const open = (row?.blockedBy?.nodes ?? []).filter((n) => String(n?.state ?? "OPEN").toUpperCase() === "OPEN");
+  if (open.length > 0) return { kind: "row", numbers: open.map((n) => Number(n.number)) };
+  const date = declaredNotBefore(row);
+  if (date !== null && notBeforeIsFuture(date, today, nowMs)) return { kind: "date", date };
+  const session = answerOwedBy(row ?? {});
+  if (session !== null) return { kind: "answer", session };
+  return null;
+}
+
+/**
+ * The session that owes an answer on this row, or `null`.
+ *
+ * A LABEL AND NOT AN ASSIGNEE, and the data decided that rather than taste: `repos/:o/:r/assignees`
+ * answers with FOUR accounts which the EIGHT sessions share, so an assignee structurally cannot say
+ * WHICH session owes the answer -- the only thing this needs to express.
+ *
+ * ONE PER SESSION, NOT ONE PER INSTANCE, so it joins `session:*` and `hold:*` rather than rotting the
+ * vocabulary the way `branch:agent/...` and `worktree:/private/tmp/...` already have.
+ *
+ * AN EMPTY SESSION NAME IS NOT A SESSION. A bare `answer:` names nobody, so it is no more a referent than
+ * `blocked` is -- and a wait on nobody is exactly the referent-less claim this module exists to refuse.
+ * It reads as NOT waiting, which leaves the row visible for someone to find: the same fail-open choice
+ * `notBeforeDate` makes for a malformed date.
+ *
+ * FIRST MATCH WINS on a row carrying two. That cannot happen by the label's own rule (one per session),
+ * and if it ever does, naming one owner beats naming none -- the row is held either way, and the
+ * `answer-owed` cause wakes BOTH of them independently.
+ *
+ * @param {{labels?: ({name?: string} | string)[]}} row
+ * @returns {string | null}
+ */
+export function answerOwedBy(row: { labels?: ({ name?: string; } | string)[]; }): string | null {
+  return answersOwedBy(row)[0] ?? null;
+}
+
+/**
+ * EVERY session that owes an answer on this row, in label order -- `answerOwedBy` is this list's first
+ * entry, so there is ONE decision about what counts as a session name (#2202). The close path needs the
+ * whole list rather than the first: a row that closes while two sessions owe it an answer has two
+ * questions outstanding, and naming one of them would be the silent-void defect at half the size.
+ *
+ * WHY THE CLOSE PATH ASKS AT ALL. This wait is the one that is EXTINGUISHED rather than cleared by an
+ * unrelated event: `readOpenRows` is `--state open`, so the instant a merge closes the row it leaves the
+ * population `answer-owed` reads, and the wake stops with nothing saying it stopped. Measured
+ * 2026-09-22 on #1936, #1970 and #2034 -- each labelled 5m23s to 14m45s before a merged PR closed it,
+ * none of the three questions ever answered (`docs/operational-lessons.md`, "a merged PR's close voids
+ * `answer:<session>`"). A waiting condition must clear ITSELF, and being answered is the only event that
+ * may do it.
+ *
+ * @param {{labels?: ({name?: string} | string)[]}} row
+ * @returns {string[]}
+ */
+export function answersOwedBy(row: { labels?: ({ name?: string; } | string)[]; }): string[] {
+  const sessions = [];
+  for (const label of row?.labels ?? []) {
+    const name = String((label as any)?.name ?? label);
+    if (!name.startsWith(ANSWER_PREFIX)) continue;
+    const session = name.slice(ANSWER_PREFIX.length).trim();
+    if (session) sessions.push(session);
+  }
+  return sessions;
+}
+
+/**
+ * The date a row is held until: its reading schedule's next reading when the row declares one AND the caller supplied its comments, else
+ * its `Not-before:` line (#4638).
+ *
+ * `Reading: <n> at T` lines supersede `Not-before:` because the schedule is the whole truth and the older line is what the last taker
+ * left behind. WITHOUT THE COMMENTS THE SCHEDULE CANNOT BE READ -- the receipts are comments -- so a caller that never fetched them gets
+ * today's `Not-before:` answer, unchanged, rather than a wait on a reading that was posted yesterday. A row with no `Reading:` line takes
+ * the old path whatever the caller holds.
+ */
+function declaredNotBefore(row: { body?: string; comments?: { body?: string }[] } | undefined): string | null {
+  const body = row?.body;
+  if (!Array.isArray(row?.comments) || readingsDeclared(body).length === 0) return notBeforeDate(body);
+  return nextNotBefore({ body, comments: row.comments });
+}
+
+/**
+ * The `Not-before:` value, or `null` -- a `YYYY-MM-DD` date, or a `YYYY-MM-DDTHH:MM:SSZ` instant.
+ *
+ * A BODY FIELD RATHER THAN A LABEL, deliberately. GitHub has no native "wait until a date", so this one
+ * needs a convention -- and a `not-before:<date>` LABEL would mint a new label per date into a
+ * vocabulary that already shows exactly that rot: `branch:agent/task-inertness-caveat-792`,
+ * `worktree:/private/tmp/wt-rla851` and a dozen more are per-instance labels nobody ever collected.
+ *
+ * A DECLARED BODY FIELD IS THIS REPOSITORY'S OWN PROVEN PATTERN, not an invention: `Acceptance:` and
+ * `Closes:` are parsed out of PR bodies by `acceptance-commands.ts` and BLOCK THE MERGE. This is that
+ * pattern applied to the other object type.
+ *
+ * THE OPTIONAL TIME IS #2113, AND IT IS WHY THE COMPARISON MOVED (see `waitingOn`). A date-only field
+ * cannot express a wait shorter than a day, so a row whose last done-when turns true at a named HOUR
+ * reads as startable from midnight: #2002 declared `Not-before: 2026-09-23` for a run the host timer
+ * fires at 06:10Z, and from 00:20Z the org reported it as waiting on NOTHING for the ~5h50m in between.
+ *
+ * SECONDS REQUIRED WHEN A TIME IS GIVEN, matching `Fleet-hold-until:` -- and the widening is the reason
+ * the whole comparison had to move to parsed time rather than gaining a regex. A `Not-before:` date is
+ * always ten characters, so a lexical comparison was a chronological one for free; a timestamp is not,
+ * and `waitingOn` compared `date > today` against a ten-character `today`. **A string is greater than its
+ * own prefix**, so under a regex-only widening `Not-before: 2026-09-23T06:10:00Z` would have shelved the
+ * row for ALL of 2026-09-23 and cleared at 2026-09-24T00:00Z: a 6-hour wait turned into an 18-hour-late
+ * one, silently. Today's defect reads the row startable ~6h early; that one reads it shelved ~18h late.
+ *
+ * A MALFORMED VALUE IS NOT A WAIT -- it fails OPEN, so a typo leaves the row visible and someone finds
+ * it, rather than hiding it silently until a human happens to read the body. A time without seconds, a
+ * time without its `Z`, and an offset other than UTC are all malformed by that rule and all fail open.
+ *
+ * AN OPTIONAL `#{0,6}` HEADING PREFIX, because `Region`, `Done-when` and `Acceptance` are all written as
+ * `## <Field>` in this repo's own row convention and `Not-before:` was written the same way on #1663 --
+ * a bare-line-only regex silently read that row as having nothing stopping it (#1822).
+ *
+ * THE NAME STAYS `notBeforeDate` THOUGH THE VALUE MAY CARRY AN HOUR: it is the parser of the
+ * `Not-before:` field, which is the thing every caller and every row body names.
+ *
+ * @param {string | null | undefined} body
+ * @returns {string | null}
+ */
+export function notBeforeDate(body: string | null | undefined): string | null {
+  const m = /^[ \t]*#{0,6}[ \t]*Not-before:[ \t]*(\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}Z)?)[ \t]*$/im
+    .exec(String(body ?? ""));
+  if (!m) return null;
+  return roundTripsUtc(notBeforeIso(m[1])) ? m[1] : null;
+}
+
+/**
+ * Whether a declared `Not-before:` value is still in the future -- PARSED TIME, never a string compare.
+ *
+ * TWO INSTANTS RATHER THAN ONE, and the field's own granularity chooses between them. A date-only value
+ * declares a CALENDAR DAY, so it is measured against the caller's `today` at midnight UTC -- which is
+ * exactly the old lexical rule, and is what keeps every existing row's answer identical. A timestamped
+ * value declares an INSTANT, so it is measured against the caller's clock; nothing else can tell 00:20Z
+ * from 07:14Z on the same date, which is the whole of #2113.
+ *
+ * @param {string} declared @param {string} today an ISO `YYYY-MM-DD` @param {number} nowMs
+ */
+function notBeforeIsFuture(declared: string, today: string, nowMs: number) {
+  const measuredAgainst = declared.length === DATE_ONLY_LENGTH
+    ? Date.parse(`${today}T00:00:00Z`)
+    : nowMs;
+  return Date.parse(notBeforeIso(declared)) > measuredAgainst;
 }
 
 /**

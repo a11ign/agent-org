@@ -184,17 +184,6 @@ const LOCK_WITH_CLI = `${LOCKFILE_HEAD}  .:\n    devDependencies:\n      '@chang
 const LOCK_WITHOUT_CLI = `${LOCKFILE_HEAD}  .: {}\n`;
 
 type Fixture = "with-cli" | "without-cli" | "no-lockfile" | "lockfile-disagrees";
-function files(kind: Fixture): Record<string, string> {
-  const dependsOnCli = JSON.stringify({ name: "fixture", version: "1.0.0", private: true, devDependencies: { "@changesets/cli": "link:./stub-cli" } });
-  const bare = JSON.stringify({ name: "fixture", version: "1.0.0", private: true });
-  switch (kind) {
-    case "with-cli": return { "package.json": dependsOnCli, "pnpm-lock.yaml": LOCK_WITH_CLI, ...STUB_CLI };
-    case "without-cli": return { "package.json": bare, "pnpm-lock.yaml": LOCK_WITHOUT_CLI };
-    case "no-lockfile": return { "package.json": bare };
-    // package.json declares a dependency the lockfile does not: `pnpm install --frozen-lockfile` refuses it (ERR_PNPM_OUTDATED_LOCKFILE).
-    case "lockfile-disagrees": return { "package.json": dependsOnCli, "pnpm-lock.yaml": LOCK_WITHOUT_CLI, ...STUB_CLI };
-  }
-}
 
 /** A repository whose last commit changes `changedPath` on top of a base commit: what a pull request's merge ref looks like to `git diff HEAD^1 HEAD`. */
 function repo(kind: Fixture, changedPath: string): string {
@@ -214,16 +203,16 @@ function repo(kind: Fixture, changedPath: string): string {
   return dir;
 }
 
-/** Recorders: a command named here logs its argv to `$SHIM_LOG`; `npx pnpm@<v> ...` runs the real pnpm (offline fixtures need no registry), and any other npx is refused. */
-function shims(options: { fake?: string[] } = {}): { dir: string; log: string } {
-  const dir = fresh("shims");
-  const log = join(dir, "log");
-  writeFileSync(log, "");
-  const script = (name: string, body: string) => { writeFileSync(join(dir, name), `#!/bin/bash\n${body}\n`); chmodSync(join(dir, name), 0o755); };
-  script("npx", `echo "npx $*" >> "$SHIM_LOG"\ncase "$1" in pnpm@*) shift; exec "${REAL_PNPM}" "$@";; esac\necho "unexpected npx $*" >&2; exit 97`);
-  script("pnpm", `echo "pnpm $*" >> "$SHIM_LOG"\n${options.fake?.includes("pnpm") ? "exit 0" : `exec "${REAL_PNPM}" "$@"`}`);
-  script("npm", `echo "npm $*" >> "$SHIM_LOG"\nexit 0`);
-  return { dir, log };
+function files(kind: Fixture): Record<string, string> {
+  const dependsOnCli = JSON.stringify({ name: "fixture", version: "1.0.0", private: true, devDependencies: { "@changesets/cli": "link:./stub-cli" } });
+  const bare = JSON.stringify({ name: "fixture", version: "1.0.0", private: true });
+  switch (kind) {
+    case "with-cli": return { "package.json": dependsOnCli, "pnpm-lock.yaml": LOCK_WITH_CLI, ...STUB_CLI };
+    case "without-cli": return { "package.json": bare, "pnpm-lock.yaml": LOCK_WITHOUT_CLI };
+    case "no-lockfile": return { "package.json": bare };
+    // package.json declares a dependency the lockfile does not: `pnpm install --frozen-lockfile` refuses it (ERR_PNPM_OUTDATED_LOCKFILE).
+    case "lockfile-disagrees": return { "package.json": dependsOnCli, "pnpm-lock.yaml": LOCK_WITHOUT_CLI, ...STUB_CLI };
+  }
 }
 
 function runStep(step: Step, cwd: string, options: { fake?: string[] } = {}) {
@@ -246,6 +235,18 @@ function runStep(step: Step, cwd: string, options: { fake?: string[] } = {}) {
     outputs: readFileSync(outputFile, "utf8").trim(),
     calls: readFileSync(log, "utf8").split("\n").filter(Boolean),
   };
+}
+
+/** Recorders: a command named here logs its argv to `$SHIM_LOG`; `npx pnpm@<v> ...` runs the real pnpm (offline fixtures need no registry), and any other npx is refused. */
+function shims(options: { fake?: string[] } = {}): { dir: string; log: string } {
+  const dir = fresh("shims");
+  const log = join(dir, "log");
+  writeFileSync(log, "");
+  const script = (name: string, body: string) => { writeFileSync(join(dir, name), `#!/bin/bash\n${body}\n`); chmodSync(join(dir, name), 0o755); };
+  script("npx", `echo "npx $*" >> "$SHIM_LOG"\ncase "$1" in pnpm@*) shift; exec "${REAL_PNPM}" "$@";; esac\necho "unexpected npx $*" >&2; exit 97`);
+  script("pnpm", `echo "pnpm $*" >> "$SHIM_LOG"\n${options.fake?.includes("pnpm") ? "exit 0" : `exec "${REAL_PNPM}" "$@"`}`);
+  script("npm", `echo "npm $*" >> "$SHIM_LOG"\nexit 0`);
+  return { dir, log };
 }
 
 test("pnpm is on PATH for the behaviour checks (the suite job installs it before the tests; a runner image carries npm, not pnpm)", () => {

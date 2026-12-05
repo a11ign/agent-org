@@ -13,7 +13,6 @@ import { fakeHerdr } from "./pool-fixture.ts";
 import { MAX_ASK_CHARS } from "./wait-on/wait-parse.ts";
 import { AFTER_MERGE_CHECKS_FORMAT, AFTER_MERGE_CHECKS_HEADING } from "./after-merge/plan-section.ts";
 import { MAX_SEND_BACKS, SENT_BACK_FILE } from "./pool-plan-send-back.ts";
-// eslint-disable-next-line clean-code/no-duplication -- import list: the rule matches statement shape, and imports are not duplicated logic
 import { clearRunDir } from "./pool-prepare.ts";
 import { waitingRuns } from "./session-answers.ts";
 import { escalationReason, OFF_LIST_PREFIX } from "./escalation.ts";
@@ -37,66 +36,6 @@ const reasonOf = (outcome: Outcome | undefined): string => (outcome?.kind === "n
 const planWith = (evidence: string): string => `# Plan\n\n## Approach\n\nDo it.\n\n${AFTER_MERGE_CHECKS_HEADING}\n\n- \`${LINE}\`\n  - Runner: agent\n  - Evidence: ${evidence}\n\n## Paths\n\n- \`agent-org:src/a.ts\`\n`;
 const GOOD = planWith("each machine's update log");
 const TOO_LONG = planWith("x".repeat(250));
-
-/**
- * A pool over a planning run of NBF-1 (and NBF-2 with `batch`) over a tracker that holds both with a ticket whose After-merge line is {@link LINE}; herdr refuses every prompt while `herdrRefuses.on`. With `asyncPrompts`, the
- * synchronous herdr refuses every prompt (a prompt over it would hold the board loop, A11-433), and an async prompt waits while `heldPrompts.on`, until `heldPrompts.release()`.
- */
-async function planning({ batch = false, asyncPrompts = false, description = DESCRIPTION }: { batch?: boolean; asyncPrompts?: boolean; description?: string } = {}) {
-  const root = tmpDir("ticket-plan-send-back-");
-  const settings = parseTicketSettings({ clones: { "agent-org": "/repos/agent-org" }, stateDir: join(root, "state"),
-    tickets: { plan: "-plan-[^/]*\\.md$", planner: { run: batch ? "plan {keys} into {dir}" : "plan {key} into {dir}", state: "Planned" } } });
-  const tracker = createFakeTracker([fakeTicket(KEY, { description }), fakeTicket(OTHER, { description })]);
-  const attached: string[] = [];
-  const source: TicketSource = { ...tracker, attachPlan: async (key, files, state) => { attached.push(key); return tracker.attachPlan!(key, files, state); } };
-  const keys = batch ? [KEY, OTHER] : [KEY];
-  let queue: Queue = resumeQueue(enqueue(emptyQueue(2), keys.map((key) => tracker.ticketOf(key)!), { model: "sonnet", effort: "high" }, 0, { keys: new Set(keys), choice: { model: "opus", effort: "max" }, batch }));
-  const store: QueueStore = { get: () => queue, set: (next: Queue) => { queue = next; } };
-  const status = new Map<string, string>();
-  const herdr = fakeHerdr(status);
-  const herdrRefuses = { on: false };
-  const run = (args: string[]): string => {
-    if (herdrRefuses.on && args.includes("agent") && args.includes("prompt")) throw Object.assign(new Error("herdr exited 1"), { stdout: JSON.stringify({ error: { message: "agent_blocked" } }) });
-    return herdr.run(args);
-  };
-  const isPrompt = (args: readonly string[]): boolean => args.includes("agent") && args.includes("prompt");
-  const heldPrompts = { on: false, waiting: [] as (() => void)[], release: () => { heldPrompts.on = false; heldPrompts.waiting.splice(0).forEach((go) => go()); } };
-  const syncRun = (args: string[]): string => {
-    if (isPrompt(args)) throw new Error("the synchronous herdr was asked for a prompt");
-    return run(args);
-  };
-  const asyncRun = async (args: string[]): Promise<string> => {
-    if (heldPrompts.on && isPrompt(args)) await new Promise<void>((go) => { heldPrompts.waiting.push(go); });
-    return run(args);
-  };
-  const clock = { now: START };
-  const pool = createSettledPool(store, { settings, source, hook: { node: "/node", bin: "/tool/src/bin.ts" }, ...(asyncPrompts ? { herdr: syncRun, herdrAsync: asyncRun } : { herdr: run }), hostFile: "/work/.agent-org/host.json", now: () => clock.now, load: () => ({ load: 1, cores: 14 }),
-    transcriptsRoot: join(root, "transcripts"), wait: async () => {}, pluginRecord: join(root, "no-plugin-record.json"), codeHost: createFakeCodeHost() });
-  await pool.tick();
-  store.set(pauseQueue(store.get()));
-  const dir = batch ? batchDir(settings, "b0-0") : ticketDir(settings, KEY);
-  const planOf = (key: string): string => join(dir, "plan", ...(batch ? [key] : []), `${key}-0001-plan-fit.md`);
-  let written = Date.now() + 1000;
-  /** The planner writes `plans` (by key) and `planned`; the board settles it. The outcome file is dated after every earlier one, as a worker's later write is. */
-  const writes = async (plans: Readonly<Record<string, string>>) => {
-    for (const [key, text] of Object.entries(plans)) {
-      mkdirSync(join(planOf(key), ".."), { recursive: true });
-      writeFileSync(planOf(key), text);
-    }
-    const file = join(dir, "outcome.json");
-    writeFileSync(file, JSON.stringify({ kind: "planned" }));
-    written += 1000;
-    utimesSync(file, new Date(written), new Date(written));
-    status.set(herdrName(batch ? "b0-0" : KEY), "idle");
-    clock.now += 60_000;
-    await pool.tick();
-    await settled();
-  };
-  const tick = async () => { clock.now += 60_000; await pool.tick(); await settled(); };
-  const prompts = () => herdr.calls.filter((args) => args.includes("agent") && args.includes("prompt")).map((args) => String(args.at(-1)));
-  const entry = (key = KEY) => queue.entries.find((e) => e.ticket.key === key)!;
-  return { root, dir, settings, tick, clock, herdrRefuses, heldPrompts, writes, prompts, entry, attached, store, ctxFolder: ticketDir(settings, KEY), sent: () => JSON.parse(readFileSync(join(dir, SENT_BACK_FILE), "utf8")) as { count: number; afterMerge: number; refusals: string[] } };
-}
 
 test("A11-288: an over-long Evidence line is sent back to the planner, which fixes it and has the plan attached, with no Needs you", async () => {
   const run = await planning();
@@ -363,6 +302,66 @@ async function parkedOn(plan: string, reason: string, { description = DESCRIPTIO
   const parked = (entry: Queue["entries"][number]) => ({ ...entry, phase: "finished" as const, outcome: { kind: "needs-human" as const, reason }, finishedAt: run.clock.now, toolVersion: "v0.360.2", ...(paneGone ? { workspace: undefined, pane: undefined } : {}) });
   run.store.set({ ...run.store.get(), entries: run.store.get().entries.map((entry) => (entry.ticket.key === KEY ? parked(entry) : entry)) });
   return run;
+}
+
+/**
+ * A pool over a planning run of NBF-1 (and NBF-2 with `batch`) over a tracker that holds both with a ticket whose After-merge line is {@link LINE}; herdr refuses every prompt while `herdrRefuses.on`. With `asyncPrompts`, the
+ * synchronous herdr refuses every prompt (a prompt over it would hold the board loop, A11-433), and an async prompt waits while `heldPrompts.on`, until `heldPrompts.release()`.
+ */
+async function planning({ batch = false, asyncPrompts = false, description = DESCRIPTION }: { batch?: boolean; asyncPrompts?: boolean; description?: string } = {}) {
+  const root = tmpDir("ticket-plan-send-back-");
+  const settings = parseTicketSettings({ clones: { "agent-org": "/repos/agent-org" }, stateDir: join(root, "state"),
+    tickets: { plan: "-plan-[^/]*\\.md$", planner: { run: batch ? "plan {keys} into {dir}" : "plan {key} into {dir}", state: "Planned" } } });
+  const tracker = createFakeTracker([fakeTicket(KEY, { description }), fakeTicket(OTHER, { description })]);
+  const attached: string[] = [];
+  const source: TicketSource = { ...tracker, attachPlan: async (key, files, state) => { attached.push(key); return tracker.attachPlan!(key, files, state); } };
+  const keys = batch ? [KEY, OTHER] : [KEY];
+  let queue: Queue = resumeQueue(enqueue(emptyQueue(2), keys.map((key) => tracker.ticketOf(key)!), { model: "sonnet", effort: "high" }, 0, { keys: new Set(keys), choice: { model: "opus", effort: "max" }, batch }));
+  const store: QueueStore = { get: () => queue, set: (next: Queue) => { queue = next; } };
+  const status = new Map<string, string>();
+  const herdr = fakeHerdr(status);
+  const herdrRefuses = { on: false };
+  const run = (args: string[]): string => {
+    if (herdrRefuses.on && args.includes("agent") && args.includes("prompt")) throw Object.assign(new Error("herdr exited 1"), { stdout: JSON.stringify({ error: { message: "agent_blocked" } }) });
+    return herdr.run(args);
+  };
+  const isPrompt = (args: readonly string[]): boolean => args.includes("agent") && args.includes("prompt");
+  const heldPrompts = { on: false, waiting: [] as (() => void)[], release: () => { heldPrompts.on = false; heldPrompts.waiting.splice(0).forEach((go) => go()); } };
+  const syncRun = (args: string[]): string => {
+    if (isPrompt(args)) throw new Error("the synchronous herdr was asked for a prompt");
+    return run(args);
+  };
+  const asyncRun = async (args: string[]): Promise<string> => {
+    if (heldPrompts.on && isPrompt(args)) await new Promise<void>((go) => { heldPrompts.waiting.push(go); });
+    return run(args);
+  };
+  const clock = { now: START };
+  const pool = createSettledPool(store, { settings, source, hook: { node: "/node", bin: "/tool/src/bin.ts" }, ...(asyncPrompts ? { herdr: syncRun, herdrAsync: asyncRun } : { herdr: run }), hostFile: "/work/.agent-org/host.json", now: () => clock.now, load: () => ({ load: 1, cores: 14 }),
+    transcriptsRoot: join(root, "transcripts"), wait: async () => {}, pluginRecord: join(root, "no-plugin-record.json"), codeHost: createFakeCodeHost() });
+  await pool.tick();
+  store.set(pauseQueue(store.get()));
+  const dir = batch ? batchDir(settings, "b0-0") : ticketDir(settings, KEY);
+  const planOf = (key: string): string => join(dir, "plan", ...(batch ? [key] : []), `${key}-0001-plan-fit.md`);
+  let written = Date.now() + 1000;
+  /** The planner writes `plans` (by key) and `planned`; the board settles it. The outcome file is dated after every earlier one, as a worker's later write is. */
+  const writes = async (plans: Readonly<Record<string, string>>) => {
+    for (const [key, text] of Object.entries(plans)) {
+      mkdirSync(join(planOf(key), ".."), { recursive: true });
+      writeFileSync(planOf(key), text);
+    }
+    const file = join(dir, "outcome.json");
+    writeFileSync(file, JSON.stringify({ kind: "planned" }));
+    written += 1000;
+    utimesSync(file, new Date(written), new Date(written));
+    status.set(herdrName(batch ? "b0-0" : KEY), "idle");
+    clock.now += 60_000;
+    await pool.tick();
+    await settled();
+  };
+  const tick = async () => { clock.now += 60_000; await pool.tick(); await settled(); };
+  const prompts = () => herdr.calls.filter((args) => args.includes("agent") && args.includes("prompt")).map((args) => String(args.at(-1)));
+  const entry = (key = KEY) => queue.entries.find((e) => e.ticket.key === key)!;
+  return { root, dir, settings, tick, clock, herdrRefuses, heldPrompts, writes, prompts, entry, attached, store, ctxFolder: ticketDir(settings, KEY), sent: () => JSON.parse(readFileSync(join(dir, SENT_BACK_FILE), "utf8")) as { count: number; afterMerge: number; refusals: string[] } };
 }
 
 /** The needs-you-off-list cases the signal reads in `queue`. */

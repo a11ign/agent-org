@@ -45,21 +45,6 @@ const marks = unicode ? { on: "◼", off: "◻", pointer: "›", more: "…" } :
 /** What a key does to a list. */
 type KeyAction = "cancel" | "submit" | "up" | "down" | "toggle" | "erase" | { typed: string } | null;
 
-function actionOf(str: string | undefined, key: Key | undefined): KeyAction {
-  if (key?.ctrl && key.name === "c") return "cancel";
-  switch (key?.name) {
-    case "escape": return "cancel";
-    case "return": case "enter": return "submit";
-    case "up": return "up";
-    case "down": return "down";
-    case "space": case "tab": return "toggle";
-    case "backspace": return "erase";
-    default: break;
-  }
-  const printable = str !== undefined && str.length === 1 && str >= " " && str !== "\x7f" && !key?.ctrl && !key?.meta;
-  return printable ? { typed: str } : null;
-}
-
 /** A list as the person sees it: what is highlighted, ticked and typed. The values it holds are the question's, so a tick survives a change of filter. */
 class ListModel<V extends string> {
   private cursor = 0;
@@ -141,11 +126,24 @@ class ListModel<V extends string> {
 
 type Streams = Readonly<{ input?: Readable; output?: Writable }>;
 
-/** Draws `lines` over the `drawn` lines before them. */
-function redraw(output: Writable, lines: readonly string[], drawn: number): void {
-  const columns = (output as Writable & { columns?: number }).columns ?? 80;
-  const fit = (line: string): string => (line.length >= columns ? `${line.slice(0, Math.max(1, columns - 2))}${marks.more}` : line);
-  output.write(`${drawn > 0 ? `\x1b[${drawn}A` : ""}\r\x1b[J${lines.map((line) => `${fit(line)}\n`).join("")}`);
+/** The prompts: lists of agent-org's own, and clack's yes or no and prefilled line, on this process's terminal unless `streams` name others (a test drives them with key bytes). */
+export function clackPrompts(streams: Streams = {}): Prompts {
+  const common = { ...streams, withGuide: false };
+  return {
+    pickMany: (question) => pickMany(question, streams),
+    async confirm({ message, initial }) {
+      return answered<boolean>(await confirm({ ...common, message, initialValue: initial }));
+    },
+    async text({ message, initial }) {
+      return answered<string>(await text({ ...common, message, initialValue: initial, defaultValue: initial }));
+    },
+  };
+}
+
+/** The answer of a prompt, or {@link PromptCancelled} when it was cancelled. */
+function answered<T>(value: unknown): T {
+  if (isCancel(value)) throw new PromptCancelled();
+  return value as T;
 }
 
 /** One list, asked on `streams` (this process's terminal unless a test names others). */
@@ -186,22 +184,24 @@ function pickMany<V extends string>(question: PickQuestion<V>, streams: Streams)
   });
 }
 
-/** The answer of a prompt, or {@link PromptCancelled} when it was cancelled. */
-function answered<T>(value: unknown): T {
-  if (isCancel(value)) throw new PromptCancelled();
-  return value as T;
+function actionOf(str: string | undefined, key: Key | undefined): KeyAction {
+  if (key?.ctrl && key.name === "c") return "cancel";
+  switch (key?.name) {
+    case "escape": return "cancel";
+    case "return": case "enter": return "submit";
+    case "up": return "up";
+    case "down": return "down";
+    case "space": case "tab": return "toggle";
+    case "backspace": return "erase";
+    default: break;
+  }
+  const printable = str !== undefined && str.length === 1 && str >= " " && str !== "\x7f" && !key?.ctrl && !key?.meta;
+  return printable ? { typed: str } : null;
 }
 
-/** The prompts: lists of agent-org's own, and clack's yes or no and prefilled line, on this process's terminal unless `streams` name others (a test drives them with key bytes). */
-export function clackPrompts(streams: Streams = {}): Prompts {
-  const common = { ...streams, withGuide: false };
-  return {
-    pickMany: (question) => pickMany(question, streams),
-    async confirm({ message, initial }) {
-      return answered<boolean>(await confirm({ ...common, message, initialValue: initial }));
-    },
-    async text({ message, initial }) {
-      return answered<string>(await text({ ...common, message, initialValue: initial, defaultValue: initial }));
-    },
-  };
+/** Draws `lines` over the `drawn` lines before them. */
+function redraw(output: Writable, lines: readonly string[], drawn: number): void {
+  const columns = (output as Writable & { columns?: number }).columns ?? 80;
+  const fit = (line: string): string => (line.length >= columns ? `${line.slice(0, Math.max(1, columns - 2))}${marks.more}` : line);
+  output.write(`${drawn > 0 ? `\x1b[${drawn}A` : ""}\r\x1b[J${lines.map((line) => `${fit(line)}\n`).join("")}`);
 }

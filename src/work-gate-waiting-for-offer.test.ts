@@ -16,16 +16,16 @@ const fact = (state: RefFact["state"]): RefFact => ({ state, labels: [], resolve
 /** The facts for `REF` alone, in the state the test names: what the gate read off the tracker. */
 const factsOf = (state: RefFact["state"]): WaitFacts => ({ items: { [REF]: fact(state) } });
 
-/** A Ready row whose body declares `line` after `Waiting-for:`, the way an author writes it. */
-function waiting(number: number, line: string) {
-  const body = `## Region\n\n\`\`\`\npackages/guards/src/row-${number}.ts\n\`\`\`\n\n## Acceptance\n\nA command.\n\n## Open-check\n\nA check.\n\nWaiting-for: ${line}\n`;
-  return { number, title: `row ${number}`, labels: [{ name: "ready" }], body };
-}
-
 /** The numbers `partitionUnclaimed` offers and the reasons it shelves, for one set of ready rows. */
 function split(readyRows: ReturnType<typeof waiting>[], waitFacts: WaitFacts | null | undefined) {
   const { offerable, blocked } = partitionUnclaimed(readyRows, [], { waitFacts });
   return { offered: offerable.map((row) => Number(row.number)), blocked };
+}
+
+/** A Ready row whose body declares `line` after `Waiting-for:`, the way an author writes it. */
+function waiting(number: number, line: string) {
+  const body = `## Region\n\n\`\`\`\npackages/guards/src/row-${number}.ts\n\`\`\`\n\n## Acceptance\n\nA command.\n\n## Open-check\n\nA check.\n\nWaiting-for: ${line}\n`;
+  return { number, title: `row ${number}`, labels: [{ name: "ready" }], body };
 }
 
 test("a row whose `merged` wait is still open is shelved, and the reason names the line", () => {

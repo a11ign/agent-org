@@ -40,24 +40,6 @@ const BODY = "Closes #3422\n\nAcceptance:\n```bash\npnpm test\n```";
 
 afterEach(() => forgetActivation());
 
-/** The fake code host with the rows of `rows` in the repository `repo` (numbers) and in the repositories `foreign` names (`owner/name#number`). */
-function worldOf(rows: Record<number, RowSpec>, { repo = REPO, foreign = {} as Record<string, RowSpec> } = {}) {
-  const host = createFakeCodeHost();
-  const world = host.rowsWorld;
-  world.repo = repo;
-  const seat = (spec: RowSpec, number: number, put: (row: ReturnType<typeof fakeRow>) => void) => {
-    if (spec === "absent") return;
-    const blockers = spec === "unread" ? [] : spec;
-    for (const [blocker, state] of blockers) if (state === "CLOSED" && !world.rows.has(blocker)) world.rows.set(blocker, fakeRow(world, blocker, { state: "CLOSED" }));
-    for (const [blocker, state] of blockers) if (state === "OPEN" && !world.rows.has(blocker)) world.rows.set(blocker, fakeRow(world, blocker));
-    put(fakeRow(world, number, { blockedBy: blockers.map(([blocker]) => blocker), blockedByUnread: spec === "unread" }));
-  };
-  for (const [number, spec] of Object.entries(rows)) seat(spec, Number(number), (row) => world.rows.set(row.number, row));
-  for (const [key, spec] of Object.entries(foreign)) seat(spec, Number(key.split("#")[1]), (row) => world.foreignRows.set(key, row));
-  substituteCodeHost(host);
-  return { host, world };
-}
-
 const why = (verdict: { kind: string }) => ("why" in verdict ? String(verdict.why) : "");
 const blockedBy = (verdict: { kind: string }) => ("blockers" in verdict ? verdict.blockers : null);
 const reads = (world: { calls: string[] }) => world.calls.filter((call) => call.startsWith("openBlockersOfRow ")).map((call) => call.split(" ")[1]);
@@ -221,6 +203,24 @@ function driveArm({ rows, comments = [], refuse, body = BODY }: Fixture) {
   const code = runArmPr({ argv: ["--pr=3507", `--repo=${REPO}`], env: {}, sleep: () => "ok" as const,
     log: (l: string) => said.push(l), error: (l: string) => said.push(l), lanes: { lanes: [] } });
   return { code, said: said.join("\n"), merged: pull.armed, commented: pull.comments.slice(comments.length) };
+}
+
+/** The fake code host with the rows of `rows` in the repository `repo` (numbers) and in the repositories `foreign` names (`owner/name#number`). */
+function worldOf(rows: Record<number, RowSpec>, { repo = REPO, foreign = {} as Record<string, RowSpec> } = {}) {
+  const host = createFakeCodeHost();
+  const world = host.rowsWorld;
+  world.repo = repo;
+  const seat = (spec: RowSpec, number: number, put: (row: ReturnType<typeof fakeRow>) => void) => {
+    if (spec === "absent") return;
+    const blockers = spec === "unread" ? [] : spec;
+    for (const [blocker, state] of blockers) if (state === "CLOSED" && !world.rows.has(blocker)) world.rows.set(blocker, fakeRow(world, blocker, { state: "CLOSED" }));
+    for (const [blocker, state] of blockers) if (state === "OPEN" && !world.rows.has(blocker)) world.rows.set(blocker, fakeRow(world, blocker));
+    put(fakeRow(world, number, { blockedBy: blockers.map(([blocker]) => blocker), blockedByUnread: spec === "unread" }));
+  };
+  for (const [number, spec] of Object.entries(rows)) seat(spec, Number(number), (row) => world.rows.set(row.number, row));
+  for (const [key, spec] of Object.entries(foreign)) seat(spec, Number(key.split("#")[1]), (row) => world.foreignRows.set(key, row));
+  substituteCodeHost(host);
+  return { host, world };
 }
 
 test("#3544 (1) arm-pr: #3507 over #3422's real edges is NOT armed -- no arm, exit DONE, the line names both numbers", () => {

@@ -62,20 +62,6 @@ const incidentRunner = (args: string[]): string => {
 };
 
 /**
- * One probe: conditional if a tag is held. `changed` is true for a 200 whose tag is not the one held, or for an answer that is none of 200, 304, 404 and 410; a 404 or 410 is a repository
- * with no Actions (or no issues) and is a steady state, not a change. A 200 with the SAME tag is not a change either (a CDN may ignore the condition). A 200 also says what it read (`facts`).
- * @param {{ path: string, held: string | undefined }} probe
- * @returns {{ changed: boolean, etag: string | undefined, why: string, facts?: Facts }}
- */
-export function probeOnce({ path, held }: { path: string; held: string | undefined; }): { changed: boolean; etag: string | undefined; why: string; facts?: Facts; } {
-  const answer = rows().conditionalProbeOf({ path, etag: held === ABSENT ? undefined : held, timeoutMs: PROBE_TIMEOUT_MS, maxBuffer: PROBE_MAX_BUFFER });
-  if (answer.status === HTTP_NOT_MODIFIED) return { changed: false, etag: held, why: "304" };
-  if (answer.status === HTTP_NOT_FOUND || answer.status === HTTP_GONE) return { changed: false, etag: ABSENT, why: String(answer.status) };
-  if (answer.status === HTTP_OK && answer.etag !== null) return { changed: answer.etag !== held, etag: answer.etag, why: answer.etag === held ? "200 same tag" : "200 new tag", facts: answer.facts };
-  return { changed: true, etag: held, why: `unreadable (${answer.status ?? "no status"})` };
-}
-
-/**
  * What the event queue told this tick (agent-org#981). `changed` is the repositories the consumed events named; `healthy` is the caller's verdict that the receiver is alive (the
  * heartbeat is younger than its limit), so the probes may be skipped; `reconcileEverySeconds` replaces `MAX_UNCHANGED_SECONDS` while it is.
  */
@@ -87,32 +73,6 @@ export type TickEvents = { changed: ReadonlySet<string>, healthy: boolean, recon
  * a drift is judged over starts there, because an event moves `bumpedAt` past it without re-reading anything.
  */
 export type Held = { tags: Record<string, string>, bumpedAt: number, facts?: Record<string, Facts>, factsReadAt?: number };
-
-/** @param {string} path @returns {Record<string, Held>} */
-function readTags(path: string): Record<string, Held> {
-  try {
-    return JSON.parse(readFileSync(path, "utf8"));
-  } catch {
-    return {}; // no tags held yet (the first tick, or a file a crash left half written): every probe is then unconditional, which reads, and reads are the safe side
-  }
-}
-
-/** @param {string} path @returns {{ counter: number, verified: number } | null} */
-function readGeneration(path: string): { counter: number; verified: number; } | null {
-  try {
-    const [counter, verified] = readFileSync(path, "utf8").trim().split(" ").map(Number);
-    return Number.isFinite(counter) && Number.isFinite(verified) ? { counter, verified } : null;
-  } catch {
-    return null; // none yet: the first refresh starts one at 1
-  }
-}
-
-/** Write through a rename, so a reader in the wrapper never reads half of it. @param {string} path @param {string} text */
-function writeWhole(path: string, text: string) {
-  const tmp = `${path}.${process.pid}`;
-  writeFileSync(tmp, text);
-  renameSync(tmp, path);
-}
 
 /**
  * Probe each repository once and move its generation. Returns one line per repository for the tick's log.
@@ -178,4 +138,44 @@ export function refreshTickSnapshot({ repos, homeRepo, configDir, nowMs = Date.n
   }
   writeWhole(tagsPath, JSON.stringify(tags));
   return lines;
+}
+
+/** Write through a rename, so a reader in the wrapper never reads half of it. @param {string} path @param {string} text */
+function writeWhole(path: string, text: string) {
+  const tmp = `${path}.${process.pid}`;
+  writeFileSync(tmp, text);
+  renameSync(tmp, path);
+}
+
+/** @param {string} path @returns {{ counter: number, verified: number } | null} */
+function readGeneration(path: string): { counter: number; verified: number; } | null {
+  try {
+    const [counter, verified] = readFileSync(path, "utf8").trim().split(" ").map(Number);
+    return Number.isFinite(counter) && Number.isFinite(verified) ? { counter, verified } : null;
+  } catch {
+    return null; // none yet: the first refresh starts one at 1
+  }
+}
+
+/** @param {string} path @returns {Record<string, Held>} */
+function readTags(path: string): Record<string, Held> {
+  try {
+    return JSON.parse(readFileSync(path, "utf8"));
+  } catch {
+    return {}; // no tags held yet (the first tick, or a file a crash left half written): every probe is then unconditional, which reads, and reads are the safe side
+  }
+}
+
+/**
+ * One probe: conditional if a tag is held. `changed` is true for a 200 whose tag is not the one held, or for an answer that is none of 200, 304, 404 and 410; a 404 or 410 is a repository
+ * with no Actions (or no issues) and is a steady state, not a change. A 200 with the SAME tag is not a change either (a CDN may ignore the condition). A 200 also says what it read (`facts`).
+ * @param {{ path: string, held: string | undefined }} probe
+ * @returns {{ changed: boolean, etag: string | undefined, why: string, facts?: Facts }}
+ */
+export function probeOnce({ path, held }: { path: string; held: string | undefined; }): { changed: boolean; etag: string | undefined; why: string; facts?: Facts; } {
+  const answer = rows().conditionalProbeOf({ path, etag: held === ABSENT ? undefined : held, timeoutMs: PROBE_TIMEOUT_MS, maxBuffer: PROBE_MAX_BUFFER });
+  if (answer.status === HTTP_NOT_MODIFIED) return { changed: false, etag: held, why: "304" };
+  if (answer.status === HTTP_NOT_FOUND || answer.status === HTTP_GONE) return { changed: false, etag: ABSENT, why: String(answer.status) };
+  if (answer.status === HTTP_OK && answer.etag !== null) return { changed: answer.etag !== held, etag: answer.etag, why: answer.etag === held ? "200 same tag" : "200 new tag", facts: answer.facts };
+  return { changed: true, etag: held, why: `unreadable (${answer.status ?? "no status"})` };
 }

@@ -29,6 +29,30 @@ const scratch = mkdtempSync(join(tmpdir(), "messaging-watch-"));
 after(() => rmSync(scratch, { recursive: true, force: true }));
 let nextFile = 0;
 
+let clock = Date.parse("2026-10-04T12:00:00Z");
+const MINUTE = 60_000;
+const now = () => clock;
+/** A tick is two minutes of the clock, as the unit runs. */
+const advance = () => { clock += 2 * MINUTE; };
+
+/** Watches each `[kind, id]` from the chairman's message, in order. */
+async function watchAll(watches: ReturnType<typeof setup>["watches"], things: [string, string][]) {
+  for (const [kind, id] of things) await watches.add({ kind, id, ref: MESSAGE });
+}
+
+/** @param {Record<string, string>} states a world with a ledger, a provider and a watch list over them */
+function setup(states: Record<string, string>) {
+  const fixture = world(states);
+  const ledger = freshLedger(now);
+  const provider = createFakeProvider();
+  const watches = createWatchList({ ledger, readers: fixture.readers, now });
+  const tick = async () => {
+    advance();
+    return runWatch({ github: {}, provider, ledger, now, repo: TRACKER, summary: null, watchReaders: fixture.readers, sources: [WATCHED] });
+  };
+  return { fixture, ledger, provider, watches, tick };
+}
+
 /**
  * A ledger file of its own, holding the chairman's accepted message `MESSAGE` as the listener writes it. The clock is the test's, so a tick is a number.
  * @param {() => number} now @param {{ holdsMessage?: boolean }} [options]
@@ -61,30 +85,6 @@ function world(states: Record<string, string>) {
     ready: unused, open: unused, lastMerge: unused, comment: unused, fleet: unused, gate: unused, release: unused,
   };
   return { states, asked, readers };
-}
-
-let clock = Date.parse("2026-10-04T12:00:00Z");
-const MINUTE = 60_000;
-const now = () => clock;
-/** A tick is two minutes of the clock, as the unit runs. */
-const advance = () => { clock += 2 * MINUTE; };
-
-/** @param {Record<string, string>} states a world with a ledger, a provider and a watch list over them */
-function setup(states: Record<string, string>) {
-  const fixture = world(states);
-  const ledger = freshLedger(now);
-  const provider = createFakeProvider();
-  const watches = createWatchList({ ledger, readers: fixture.readers, now });
-  const tick = async () => {
-    advance();
-    return runWatch({ github: {}, provider, ledger, now, repo: TRACKER, summary: null, watchReaders: fixture.readers, sources: [WATCHED] });
-  };
-  return { fixture, ledger, provider, watches, tick };
-}
-
-/** Watches each `[kind, id]` from the chairman's message, in order. */
-async function watchAll(watches: ReturnType<typeof setup>["watches"], things: [string, string][]) {
-  for (const [kind, id] of things) await watches.add({ kind, id, ref: MESSAGE });
 }
 
 describe("(1) a watched pull request changing state yields ONE event", () => {

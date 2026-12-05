@@ -46,7 +46,7 @@ const heldRow = (n: number, session: string, extra: Record<string, unknown> = {}
 const closed = (...numbers: number[]) => ({ blockedBy: { nodes: numbers.map((number) => ({ number, state: "CLOSED" })) } });
 const followUp = (text: string, label = "worker-3390") => addressed({ session: label, prompt: text }, label, { followUp: true });
 
-// --- (1) THE TWO FOLLOW-UPS THE ROW MEASURED, to the instance it measured them on ---------------------------------------------------------------
+// --- (1) THE TWO FOLLOW-UPS THE ROW MEASURED, to the instance it measured them on
 
 const BLOCKER_CLEARED = followUp(blockerClearedOrders([heldRow(3390, "worker-3390", closed(3384))], TODAY)[0].prompt);
 const NUDGE = followUp(idleNudgePrompt({ row: 3390, branch: "agent/an-order-to-a-3444", idleMinutes: 50, releaseMinutes: 120, canRelease: true }));
@@ -79,7 +79,7 @@ test("#3444 (1) CONTROL: the bound and the scan can fail -- the text this row re
   assert.match(before, ISO_DATE);
 });
 
-// --- (2) A SPAWNED ENGINEER'S FIRST ORDER --------------------------------------------------------------------------------------------------------
+// --- (2) A SPAWNED ENGINEER'S FIRST ORDER
 
 const SPAWNED = { row: 3390, worktree: "/home/agent/repos/wt-3390", branch: "agent/an-order-to-a-3390", launchDir: "/home/agent/repos/wt-3390" };
 const spawnedOrder = (label = "worker-3390", extra: object = {}) =>
@@ -109,7 +109,7 @@ test("#3444 (2) CONTROL: a standing seat's first order DOES carry the three para
   for (const paragraph of THREE_PARAGRAPHS) assert.ok(text.includes(paragraph), paragraph);
 });
 
-// --- (3) A CLEARED STANDING SEAT AND A REVIEWER'S FIRST ORDER: A GOLDEN CAPTURED BEFORE THE CHANGE --------------------------------------------------
+// --- (3) A CLEARED STANDING SEAT AND A REVIEWER'S FIRST ORDER: A GOLDEN CAPTURED BEFORE THE CHANGE
 
 /**
  * CAPTURED at agent-org `2588da2`, BEFORE this change, by calling `addressed` with the order text `ORDER TEXT.`. "Unchanged" is a comparison and not a
@@ -138,7 +138,7 @@ test("#3444 (3) a cleared standing seat's and a reviewer's first order is byte-f
   }
 });
 
-// --- (4) ATTRIBUTION -----------------------------------------------------------------------------------------------------------------------------
+// --- (4) ATTRIBUTION
 
 test("#3444 (4) a transcript that opens on a follow-up is attributed by `sessionOf`, and one that opens on nothing is not", () => {
   assert.equal(sessionOf(BLOCKER_CLEARED), "worker-3390");
@@ -146,7 +146,7 @@ test("#3444 (4) a transcript that opens on a follow-up is attributed by `session
   assert.equal(sessionOf("Your blocker #3384 closed; continue #3390."), null, "CONTROL: the shortest honest order, with no name, is NOT attributed");
 });
 
-// --- (5) THE POPULATION: EVERY ORDER BUILDER, RENDERED FROM A FIXTURE, SCANNED FOR A DATE IN ITS TEXT --------------------------------------------
+// --- (5) THE POPULATION: EVERY ORDER BUILDER, RENDERED FROM A FIXTURE, SCANNED FOR A DATE IN ITS TEXT
 
 const backlogRow = (n: number, extra: Record<string, unknown> = {}) => ({ number: n, title: "a row", labels: [{ name: "backlog" }, { name: "lane:any" }], ...extra });
 const comment = (id: string, body: string) => ({ id, body });

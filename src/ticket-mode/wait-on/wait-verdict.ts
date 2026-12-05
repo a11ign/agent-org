@@ -8,6 +8,18 @@ export type Verdict =
   | Readonly<{ outcome: "finished"; lines: readonly string[]; ended: readonly Wait[] }>
   | Readonly<{ outcome: "failed"; reason: string; lines: readonly string[]; ended: readonly Wait[] }>;
 
+/** Where the wait stands, given the latest reading of every item. An empty list is pending: a wait with no items was never declared. PURE. */
+export function judgeWaits(readings: readonly Reading[]): Verdict {
+  const failed = readings.filter((reading) => reading.status === "failed");
+  const ended = readings.filter((reading) => reading.status === "finished" || reading.status === "failed").map((reading) => reading.wait);
+  if (failed.length > 0) {
+    const lines = [...failed, ...readings.filter((reading) => reading.status !== "failed")].map(lineOf);
+    return { outcome: "failed", reason: lineOf(failed[0]), lines, ended };
+  }
+  if (readings.length > 0 && readings.every((reading) => reading.status === "finished")) return { outcome: "finished", lines: readings.map(lineOf), ended };
+  return { outcome: "pending", lines: readings.filter((reading) => reading.status !== "finished").map(lineOf), ended };
+}
+
 /** What a reading says in a sentence for the worker: what happened to the item, with the results location, the conclusion or the reason. PURE. */
 export function lineOf(reading: Reading): string {
   const subject = subjectOf(reading.wait);
@@ -32,18 +44,6 @@ export function lineOf(reading: Reading): string {
   }
   if ("result" in reading) return reading.result === null ? `${subject} has not answered yet` : `the person's session answered "${askCut(reading.wait.ask)}": ${oneLine(reading.result)}`;
   return `${subject} is ${reading.status === "finished" ? "done" : reading.status === "failed" ? failedWord(reading.stateType) : `not done (${reading.stateType})`}`;
-}
-
-/** Where the wait stands, given the latest reading of every item. An empty list is pending: a wait with no items was never declared. PURE. */
-export function judgeWaits(readings: readonly Reading[]): Verdict {
-  const failed = readings.filter((reading) => reading.status === "failed");
-  const ended = readings.filter((reading) => reading.status === "finished" || reading.status === "failed").map((reading) => reading.wait);
-  if (failed.length > 0) {
-    const lines = [...failed, ...readings.filter((reading) => reading.status !== "failed")].map(lineOf);
-    return { outcome: "failed", reason: lineOf(failed[0]), lines, ended };
-  }
-  if (readings.length > 0 && readings.every((reading) => reading.status === "finished")) return { outcome: "finished", lines: readings.map(lineOf), ended };
-  return { outcome: "pending", lines: readings.filter((reading) => reading.status !== "finished").map(lineOf), ended };
 }
 
 /** The latest completed reading of a note's declared wait: what it judged, when the read STARTED (a reading must have started at or after a deadline to say what was pending then), and the card's line for it. */

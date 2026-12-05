@@ -16,31 +16,29 @@ const PluginsReadContext = createContext<PluginsReadValue | null>(null);
 
 type Held = Readonly<{ client: Client; view: PollView<PluginsAnswer>; misses: number }>;
 
-/** The state a failed answer makes: unreachable for an SSH remote its proxy cannot reach, reconnecting for a restart, and an error for anything the server answered with. */
-function failureOf(connection: ViewConnection | null, answer: Extract<Answer<unknown>, { ok: false }>): PollState {
-  if (answer.unreachable) return "unreachable";
-  return looksLikeRestart(connection, answer.status, answer.refusal) ? "reconnecting" : "error";
-}
-
-/** The view an answer makes after the one before it: a failure leaves the data the polling hook's rule leaves (`dataAfterFailure`). */
-function viewAfter(before: PollView<PluginsAnswer>, answer: Answer<PluginsAnswer>, connection: ViewConnection | null): PollView<PluginsAnswer> {
-  if (answer.ok) return { state: "ready", data: answer.data, refusal: null, cached: false };
-  return { state: failureOf(connection, answer), data: dataAfterFailure(before, answer), refusal: answer.refusal, cached: before.cached };
-}
-
 const LOADING: PollView<PluginsAnswer> = { state: "loading", data: null, refusal: null, cached: false };
-
-/** Where the plugins of `client`'s instance start: the answer the tab kept (A11-270), drawn at once and read again, else `loading`. */
-function startOf(client: Client, connection: ViewConnection | null): PollView<PluginsAnswer> {
-  const kept = readCached<PluginsAnswer>(connection, client.plugins.path);
-  return kept === null ? LOADING : { state: "ready", data: kept.data, refusal: null, cached: true };
-}
 
 /** How often the plugins are read again while the instance runs their checks (A11-270). */
 export const CHECKING_MS = 2_000;
 
 /** Whether the instance is still running the checks of the view's answer: it has none yet, or is running them again. */
 const isChecking = (view: PollView<PluginsAnswer>): boolean => view.state === "ready" && view.data !== null && (view.data.checking || view.data.checkedAt === null);
+
+/** What the plugins are before the connections are known: nothing read, and nothing to read it of. */
+export const NOT_READ_YET: PluginsReadValue = { ...LOADING, refresh: () => undefined };
+
+/**
+ * The page's one read of the plugins, for the page and the badge beside it to share. It starts when the shell knows which instance it is showing: a read made before that would go to this
+ * machine's board, whatever instance is chosen. (The shell's own provider swaps its element type at that moment too, so everything beneath it starts afresh then anyway.)
+ */
+export function PluginsRead({ children }: Readonly<{ children: ReactNode }>) {
+  const { connectionsReady } = useShell();
+  return connectionsReady ? <ReadOfInstance>{children}</ReadOfInstance> : <PluginsReadContext.Provider value={NOT_READ_YET}>{children}</PluginsReadContext.Provider>;
+}
+
+function ReadOfInstance({ children }: Readonly<{ children: ReactNode }>) {
+  return <PluginsReadContext.Provider value={usePluginsRead()}>{children}</PluginsReadContext.Provider>;
+}
 
 /**
  * `/api/plugins`, read once per connection and again when `refresh` asks (the page's Retry and "Read the plugins again", and after an action). It is NOT polled on the shell's cadence and a
@@ -81,20 +79,22 @@ export function usePluginsRead(): PluginsReadValue {
   return { ...(held.client === client ? held.view : start), refresh: () => setAttempt(({ count }) => ({ count: count + 1, check: true })) };
 }
 
-/** What the plugins are before the connections are known: nothing read, and nothing to read it of. */
-export const NOT_READ_YET: PluginsReadValue = { ...LOADING, refresh: () => undefined };
-
-function ReadOfInstance({ children }: Readonly<{ children: ReactNode }>) {
-  return <PluginsReadContext.Provider value={usePluginsRead()}>{children}</PluginsReadContext.Provider>;
+/** Where the plugins of `client`'s instance start: the answer the tab kept (A11-270), drawn at once and read again, else `loading`. */
+function startOf(client: Client, connection: ViewConnection | null): PollView<PluginsAnswer> {
+  const kept = readCached<PluginsAnswer>(connection, client.plugins.path);
+  return kept === null ? LOADING : { state: "ready", data: kept.data, refusal: null, cached: true };
 }
 
-/**
- * The page's one read of the plugins, for the page and the badge beside it to share. It starts when the shell knows which instance it is showing: a read made before that would go to this
- * machine's board, whatever instance is chosen. (The shell's own provider swaps its element type at that moment too, so everything beneath it starts afresh then anyway.)
- */
-export function PluginsRead({ children }: Readonly<{ children: ReactNode }>) {
-  const { connectionsReady } = useShell();
-  return connectionsReady ? <ReadOfInstance>{children}</ReadOfInstance> : <PluginsReadContext.Provider value={NOT_READ_YET}>{children}</PluginsReadContext.Provider>;
+/** The view an answer makes after the one before it: a failure leaves the data the polling hook's rule leaves (`dataAfterFailure`). */
+function viewAfter(before: PollView<PluginsAnswer>, answer: Answer<PluginsAnswer>, connection: ViewConnection | null): PollView<PluginsAnswer> {
+  if (answer.ok) return { state: "ready", data: answer.data, refusal: null, cached: false };
+  return { state: failureOf(connection, answer), data: dataAfterFailure(before, answer), refusal: answer.refusal, cached: before.cached };
+}
+
+/** The state a failed answer makes: unreachable for an SSH remote its proxy cannot reach, reconnecting for a restart, and an error for anything the server answered with. */
+function failureOf(connection: ViewConnection | null, answer: Extract<Answer<unknown>, { ok: false }>): PollState {
+  if (answer.unreachable) return "unreachable";
+  return looksLikeRestart(connection, answer.status, answer.refusal) ? "reconnecting" : "error";
 }
 
 /** The read the page provides, or null on a page that does not (a Settings page, whose badge reads for itself). */

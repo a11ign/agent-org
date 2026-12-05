@@ -19,26 +19,9 @@ const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/
 /** Whether a search result has the address, repository, state and title the contract's pull request is read from. */
 const isReadable = (url: unknown, repo: unknown, state: unknown, title: unknown): boolean => typeof url === "string" && typeof repo === "string" && STATES.includes(state as string) && typeof title === "string";
 
-/** One pull request of the search's answer as the contract has it, or null for one this cannot read. */
-function pullOf(found: any): NamingPull | null {
-  const { url, state, body, title } = found ?? {};
-  const repo = found?.repository?.nameWithOwner;
-  return isReadable(url, repo, state, title) ? { url, repo, state, body: typeof body === "string" ? body : "" } : null;
-}
-
 /** The `gh` arguments that search `repositories` for the pull requests that mention `key`. */
 const searchArgs = (key: string, repositories: readonly string[]): string[] =>
   ["search", "prs", `"${key}"`, ...repositories.flatMap((repo) => ["--repo", repo]), "--match", "title,body", "--limit", String(TICKET_PULLS_LIMIT), "--json", TICKET_PULLS_FIELDS];
-
-/** The pull requests of the search's answer `text` that name `key`, or null when the list is no reading: not a list, at the search's limit, or holding a pull request this cannot read. */
-function namingIn(text: string, key: string): readonly NamingPull[] | null {
-  const found = JSON.parse(text);
-  if (!Array.isArray(found) || found.length >= TICKET_PULLS_LIMIT) return null;
-  const pulls = found.map(pullOf);
-  if (pulls.includes(null)) return null;
-  const names = new RegExp(`(?<![A-Za-z0-9])${escapeRegExp(key)}(?![A-Za-z0-9])`, "i");
-  return found.flatMap((pull, index) => (names.test(`${pull.title}\n${pull.body ?? ""}`) ? [pulls[index]!] : []));
-}
 
 /**
  * The pull requests of `repositories` (`owner/name`) whose title or body names `key`, or null for "could not ask". No repository is nothing to ask, and an empty list. A pull request in a state this does not know, or
@@ -52,6 +35,23 @@ export function pullsNaming(key: string, repositories: readonly string[], gh: Gh
     void error; // a search the host will not answer is "could not ask", and the board asks again at its next start
     return null;
   }
+}
+
+/** The pull requests of the search's answer `text` that name `key`, or null when the list is no reading: not a list, at the search's limit, or holding a pull request this cannot read. */
+function namingIn(text: string, key: string): readonly NamingPull[] | null {
+  const found = JSON.parse(text);
+  if (!Array.isArray(found) || found.length >= TICKET_PULLS_LIMIT) return null;
+  const pulls = found.map(pullOf);
+  if (pulls.includes(null)) return null;
+  const names = new RegExp(`(?<![A-Za-z0-9])${escapeRegExp(key)}(?![A-Za-z0-9])`, "i");
+  return found.flatMap((pull, index) => (names.test(`${pull.title}\n${pull.body ?? ""}`) ? [pulls[index]!] : []));
+}
+
+/** One pull request of the search's answer as the contract has it, or null for one this cannot read. */
+function pullOf(found: any): NamingPull | null {
+  const { url, state, body, title } = found ?? {};
+  const repo = found?.repository?.nameWithOwner;
+  return isReadable(url, repo, state, title) ? { url, repo, state, body: typeof body === "string" ? body : "" } : null;
 }
 
 /** {@link pullsNaming} without holding the process still (A11-395). */

@@ -17,14 +17,6 @@ import type { Watch } from "../watch-list.ts";
 import { WATCHABLE, WATCH_KIND, activeWatches, readState, watchKey } from "../watch-list.ts";
 import { observe } from "./stall.ts";
 
-function eventOf({ thing, kind, id }: Watch, state: string, { repo, at }: { repo: string; at: number; }): Record<string, unknown> {
-  const { label, link } = WATCHABLE[kind];
-  return {
-    key: watchKey(thing), kind: WATCH_KIND, severity: "info", firstSeenAt: at, text: `${label(id)}: now ${state}`,
-    links: link === null ? [] : [link(repo, id)], resolved: false, state,
-  };
-}
-
 /**
  * One event per watched thing whose state differs from the last the chairman was given, in the order they were added.
  * `lines` is the ledger as it stands: the watches and what they were last told are both read from it.
@@ -39,4 +31,12 @@ export async function observeWatched({ lines, readers, now, repo, log = () => {}
     log,
   )));
   return { events: parts.flatMap((part) => part.events), cannotAsk: parts.flatMap((part) => part.cannotAsk) };
+}
+
+function eventOf({ thing, kind, id }: Watch, state: string, { repo, at }: { repo: string; at: number; }): Record<string, unknown> {
+  const { label, link } = WATCHABLE[kind];
+  return {
+    key: watchKey(thing), kind: WATCH_KIND, severity: "info", firstSeenAt: at, text: `${label(id)}: now ${state}`,
+    links: link === null ? [] : [link(repo, id)], resolved: false, state,
+  };
 }

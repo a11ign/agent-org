@@ -56,6 +56,31 @@ export type EntryDetail =
 /** A test file that left something behind: its path from the project root, the names of what is in its directory, and what the first `ENTRIES_NAMED_PER_FILE` of them are. */
 export type Leak = { file: string; entries: string[]; details: EntryDetail[] };
 
+/**
+ * Makes this test file's own directory under the run root and points `TMPDIR` at it, so `os.tmpdir()` and every child process the test spawns land there.
+ */
+export async function enterFileDir({ runRoot, testPath, projectRoot, env = process.env, base = privateBase(env) }: {
+  runRoot: string | undefined;
+  testPath: string;
+  projectRoot: string;
+  env?: NodeJS.ProcessEnv;
+  base?: string;
+}): Promise<string> {
+  const dir = join(requirePrivate(runRoot, base), fileDirName(testPath, projectRoot));
+  await mkdir(dir, { recursive: true });
+  env.TMPDIR = dir;
+  return dir;
+}
+
+/**
+ * A test file's directory name: its path from the project root as ONE path segment, readable back into the path. `/` is `@-` and a literal `@` is `@@`, so the
+ * name stays inside `[A-Za-z0-9_.@-]`. NOT `encodeURIComponent`: its `%` broke 14 test files that build `file:` URLs and unit lines from `TMPDIR`
+ * (`File URL path must not include encoded / characters`; `host-config`'s `UNIT_SAFE_PATH` refuses `%` as a systemd specifier), measured on the first full run.
+ */
+export function fileDirName(testPath: string, projectRoot: string): string {
+  return relative(projectRoot, testPath).replace(/@/g, "@@").replace(/\//g, "@-");
+}
+
 export function privateBase(env: NodeJS.ProcessEnv = process.env): string {
   return env[BASE_ENV] || join(homedir(), ".cache", "a11ign", "tmp");
 }
@@ -74,59 +99,35 @@ export function requirePrivate(path: string | undefined, base: string): string {
 }
 
 /**
+ * rstest's globalSetup entry. Runs before the first test file and returns the teardown, which rstest also calls when a test failed.
  */
-export async function createRunRoot({ base = privateBase(), now = new Date(), pid = process.pid }: { base?: string; now?: Date; pid?: number } = {}): Promise<string> {
-  const stamp = now.toISOString().replace(/[-:]/g, "").replace(/\.\d+Z$/, "Z");
-  const root = join(resolve(base), `${RUN_PREFIX}${stamp}-${pid}-${randomBytes(3).toString("hex")}`);
-  await mkdir(root, { recursive: true });
-  return root;
+export default async function setup(): Promise<() => Promise<void>> {
+  const base = privateBase();
+  const runRoot = await createRunRoot({ base });
+  process.env[RUN_ROOT_ENV] = runRoot;
+  return async () => {
+    delete process.env[RUN_ROOT_ENV];
+    await finishRun({ runRoot, base });
+  };
 }
 
 /**
- * A test file's directory name: its path from the project root as ONE path segment, readable back into the path. `/` is `@-` and a literal `@` is `@@`, so the
- * name stays inside `[A-Za-z0-9_.@-]`. NOT `encodeURIComponent`: its `%` broke 14 test files that build `file:` URLs and unit lines from `TMPDIR`
- * (`File URL path must not include encoded / characters`; `host-config`'s `UNIT_SAFE_PATH` refuses `%` as a systemd specifier), measured on the first full run.
+ * The teardown: report, then remove. The removal is in a `finally` so a refused policy or a failed read still leaves no run root behind.
  */
-export function fileDirName(testPath: string, projectRoot: string): string {
-  return relative(projectRoot, testPath).replace(/@/g, "@@").replace(/\//g, "@-");
-}
-
-export function testFileOf(dirName: string): string {
-  return dirName.replace(/@([@-])/g, (_, mark) => (mark === "@" ? "@" : "/"));
-}
-
-/**
- * Makes this test file's own directory under the run root and points `TMPDIR` at it, so `os.tmpdir()` and every child process the test spawns land there.
- */
-export async function enterFileDir({ runRoot, testPath, projectRoot, env = process.env, base = privateBase(env) }: {
-  runRoot: string | undefined;
-  testPath: string;
-  projectRoot: string;
-  env?: NodeJS.ProcessEnv;
+export async function finishRun({ runRoot, base = privateBase(), env = process.env, write = (line) => console.error(line) }: {
+  runRoot: string;
   base?: string;
-}): Promise<string> {
-  const dir = join(requirePrivate(runRoot, base), fileDirName(testPath, projectRoot));
-  await mkdir(dir, { recursive: true });
-  env.TMPDIR = dir;
-  return dir;
-}
-
-/**
- * What `name` in `dir` is. ENOENT is `vanished` (it was listed, then removed before it was read); any other failure is `unreadable` with its code. An `lstat`,
- * so a symlink is reported as itself and never followed out of the run root.
- */
-export async function describeEntry(dir: string, name: string, now: number): Promise<EntryDetail> {
-  const path = join(dir, name);
+  env?: NodeJS.ProcessEnv;
+  write?: (line: string) => void;
+}): Promise<void> {
+  let leaks: Leak[] = [];
   try {
-    const info = await lstat(path);
-    const ageMs = Math.max(0, now - info.mtimeMs);
-    if (!info.isDirectory()) return { name, kind: info.isFile() ? "file" : "other", ageMs };
-    const inside = (await readdir(path)).toSorted();
-    return { name, kind: "directory", count: inside.length, first: inside.slice(0, NAMES_SHOWN_PER_DIRECTORY), ageMs };
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    return code === "ENOENT" ? { name, kind: "vanished" } : { name, kind: "unreadable", reason: code ?? String(error) };
+    leaks = await findLeaks(runRoot, base);
+    for (const line of leakReport(leaks)) write(line);
+  } finally {
+    await removeRunRoot(runRoot, base);
   }
+  if (leaks.length > 0 && failsOnLeak(env)) throw new Error(`private-tmp: ${leaks.length} test file(s) left something in their private TMPDIR`);
 }
 
 /**
@@ -149,14 +150,41 @@ export async function findLeaks(
   return read.filter(({ entries }) => entries.length > 0).toSorted((a, b) => a.file.localeCompare(b.file));
 }
 
-/** `120ms`, `5.0s`, `3m07s`, `2h05m`: how long before the teardown, to the precision that tells a late writer from a removal that never ran. */
-function ago(ms: number): string {
-  if (ms < 1000) return `${Math.round(ms)}ms`;
-  const seconds = ms / 1000;
-  if (seconds < 60) return `${seconds.toFixed(1)}s`;
-  const minutes = Math.floor(seconds / 60);
-  if (minutes < 60) return `${minutes}m${String(Math.floor(seconds % 60)).padStart(2, "0")}s`;
-  return `${Math.floor(minutes / 60)}h${String(minutes % 60).padStart(2, "0")}m`;
+/**
+ * What `name` in `dir` is. ENOENT is `vanished` (it was listed, then removed before it was read); any other failure is `unreadable` with its code. An `lstat`,
+ * so a symlink is reported as itself and never followed out of the run root.
+ */
+export async function describeEntry(dir: string, name: string, now: number): Promise<EntryDetail> {
+  const path = join(dir, name);
+  try {
+    const info = await lstat(path);
+    const ageMs = Math.max(0, now - info.mtimeMs);
+    if (!info.isDirectory()) return { name, kind: info.isFile() ? "file" : "other", ageMs };
+    const inside = (await readdir(path)).toSorted();
+    return { name, kind: "directory", count: inside.length, first: inside.slice(0, NAMES_SHOWN_PER_DIRECTORY), ageMs };
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    return code === "ENOENT" ? { name, kind: "vanished" } : { name, kind: "unreadable", reason: code ?? String(error) };
+  }
+}
+
+export function testFileOf(dirName: string): string {
+  return dirName.replace(/@([@-])/g, (_, mark) => (mark === "@" ? "@" : "/"));
+}
+
+/**
+ * The report's lines: one per leaking file naming the file and what it left, then a total. Empty when nothing leaked, so a clean run adds nothing to the output.
+ * Each line KEEPS its earlier text as a prefix and appends what each named entry is, so a log grep for `<file> left N in its TMPDIR` still matches.
+ */
+export function leakReport(leaks: Leak[]): string[] {
+  if (leaks.length === 0) return [];
+  const lines = leaks.map(({ file, entries, details }) => {
+    const shown = entries.slice(0, ENTRIES_NAMED_PER_FILE).join(", ");
+    const more = entries.length > ENTRIES_NAMED_PER_FILE ? `, ... and ${entries.length - ENTRIES_NAMED_PER_FILE} more` : "";
+    const what = details.length > 0 ? `; ${details.map(describeDetail).join("; ")}` : "";
+    return `  ${file} left ${entries.length} in its TMPDIR: ${shown}${more}${what}`;
+  });
+  return [`private-tmp: ${leaks.length} test file(s) left something in their private TMPDIR (removed with the run):`, ...lines];
 }
 
 function describeDetail(detail: EntryDetail): string {
@@ -174,19 +202,14 @@ function describeDetail(detail: EntryDetail): string {
   }
 }
 
-/**
- * The report's lines: one per leaking file naming the file and what it left, then a total. Empty when nothing leaked, so a clean run adds nothing to the output.
- * Each line KEEPS its earlier text as a prefix and appends what each named entry is, so a log grep for `<file> left N in its TMPDIR` still matches.
- */
-export function leakReport(leaks: Leak[]): string[] {
-  if (leaks.length === 0) return [];
-  const lines = leaks.map(({ file, entries, details }) => {
-    const shown = entries.slice(0, ENTRIES_NAMED_PER_FILE).join(", ");
-    const more = entries.length > ENTRIES_NAMED_PER_FILE ? `, ... and ${entries.length - ENTRIES_NAMED_PER_FILE} more` : "";
-    const what = details.length > 0 ? `; ${details.map(describeDetail).join("; ")}` : "";
-    return `  ${file} left ${entries.length} in its TMPDIR: ${shown}${more}${what}`;
-  });
-  return [`private-tmp: ${leaks.length} test file(s) left something in their private TMPDIR (removed with the run):`, ...lines];
+/** `120ms`, `5.0s`, `3m07s`, `2h05m`: how long before the teardown, to the precision that tells a late writer from a removal that never ran. */
+function ago(ms: number): string {
+  if (ms < 1000) return `${Math.round(ms)}ms`;
+  const seconds = ms / 1000;
+  if (seconds < 60) return `${seconds.toFixed(1)}s`;
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes}m${String(Math.floor(seconds % 60)).padStart(2, "0")}s`;
+  return `${Math.floor(minutes / 60)}h${String(minutes % 60).padStart(2, "0")}m`;
 }
 
 /**
@@ -210,33 +233,10 @@ function failsOnLeak(env: NodeJS.ProcessEnv): boolean {
 }
 
 /**
- * The teardown: report, then remove. The removal is in a `finally` so a refused policy or a failed read still leaves no run root behind.
  */
-export async function finishRun({ runRoot, base = privateBase(), env = process.env, write = (line) => console.error(line) }: {
-  runRoot: string;
-  base?: string;
-  env?: NodeJS.ProcessEnv;
-  write?: (line: string) => void;
-}): Promise<void> {
-  let leaks: Leak[] = [];
-  try {
-    leaks = await findLeaks(runRoot, base);
-    for (const line of leakReport(leaks)) write(line);
-  } finally {
-    await removeRunRoot(runRoot, base);
-  }
-  if (leaks.length > 0 && failsOnLeak(env)) throw new Error(`private-tmp: ${leaks.length} test file(s) left something in their private TMPDIR`);
-}
-
-/**
- * rstest's globalSetup entry. Runs before the first test file and returns the teardown, which rstest also calls when a test failed.
- */
-export default async function setup(): Promise<() => Promise<void>> {
-  const base = privateBase();
-  const runRoot = await createRunRoot({ base });
-  process.env[RUN_ROOT_ENV] = runRoot;
-  return async () => {
-    delete process.env[RUN_ROOT_ENV];
-    await finishRun({ runRoot, base });
-  };
+export async function createRunRoot({ base = privateBase(), now = new Date(), pid = process.pid }: { base?: string; now?: Date; pid?: number } = {}): Promise<string> {
+  const stamp = now.toISOString().replace(/[-:]/g, "").replace(/\.\d+Z$/, "Z");
+  const root = join(resolve(base), `${RUN_PREFIX}${stamp}-${pid}-${randomBytes(3).toString("hex")}`);
+  await mkdir(root, { recursive: true });
+  return root;
 }

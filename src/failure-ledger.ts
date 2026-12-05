@@ -86,9 +86,65 @@ const reportToStderr = (line: string) => process.stderr.write(`${line}\n`);
 const firstLine = (cause: unknown): string => String((cause as Error)?.message ?? cause).split("\n")[0].slice(0, 160);
 const lineOf = ({ classKey, at, ref }: FailureEntry): string => `${classKey}\t${at}\t${ref}\n`;
 
-/** A key or ref that is empty or carries a tab or newline would write a line `parseFailureLedger` throws on, for every later reader. @returns the reason, or null */
-function unwritable({ classKey, ref }: { classKey: string, ref: string }): string | null {
-  return [classKey, ref].every((field) => field !== "" && !/[\t\r\n]/.test(field)) ? null : `a failure-ledger field must be non-empty and free of tabs and newlines: ${JSON.stringify({ classKey, ref }).slice(0, 160)}`;
+/**
+ * Every class key seen with TWO OR MORE DISTINCT refs, newest ref last. `windowMs` looks back from `now` (default: the newest entry's time, so the answer is a function of the log alone).
+ * The same ref twice is NOT a repeat.
+ * @param {FailureEntry[]} entries @param {{ windowMs: number, now?: number }} window
+ */
+export function repeatsIn(entries: FailureEntry[], { windowMs, now }: { windowMs: number, now?: number }): { classKey: string, refs: string[] }[] {
+  const end = now ?? Math.max(0, ...entries.map((entry) => entry.at));
+  const refsByKey = new Map<string, string[]>();
+  for (const { classKey, at, ref } of [...entries].sort((a, b) => a.at - b.at)) {
+    if (at < end - windowMs || at > end) continue;
+    const refs = refsByKey.get(classKey) ?? [];
+    if (!refs.includes(ref)) refsByKey.set(classKey, [...refs, ref]);
+  }
+  return [...refsByKey].filter(([, refs]) => refs.length >= 2).map(([classKey, refs]) => ({ classKey, refs }));
+}
+
+/**
+ * Record what one tick saw. AN EVENT ALREADY IN THE LOG (same key, same ref) IS NOT WRITTEN AGAIN: a red `main` is seen by every tick until it is fixed, and one standing event
+ * is one line, so running a tick twice appends nothing twice. Never throws.
+ * @param {{ logPath: string, events: FailureEvent[], now: number } & Io} tick
+ */
+export function recordFailures({ logPath, events, now, append = appendFileSync, read = (path) => readFileSync(path, "utf8"), report = reportToStderr }: { logPath: string, events: FailureEvent[], now: number } & Io): RecordResult {
+  const result: RecordResult = { appended: 0, skipped: 0, refused: null };
+  if (events.length === 0) return result;
+  const logged = loggedPairs(logPath, { read, report });
+  for (const { classKey, ref, at } of events) {
+    const pair = `${classKey}\t${ref}`;
+    if (logged.has(pair)) { result.skipped += 1; continue; }
+    logged.add(pair);
+    const one = recordFailure({ logPath, classKey, ref, now: at ?? now, append, report });
+    result.appended += one.appended;
+    result.refused ??= one.refused;
+  }
+  return result;
+}
+
+/** What is already logged, as `classKey\tref` pairs; a log that cannot be read is REPORTED and read as empty, so the events are still written (a duplicate is harmless to `repeatsIn`, a lost event is not). */
+function loggedPairs(logPath: string, { read, report }: Required<Pick<Io, "read" | "report">>): Set<string> {
+  try {
+    return new Set(parseFailureLedger(read(logPath), logPath).map(({ classKey, ref }) => `${classKey}\t${ref}`));
+  } catch (cause) {
+    if ((cause as NodeJS.ErrnoException)?.code !== "ENOENT") report(`failure-ledger: could not read ${logPath} to skip what is logged (${firstLine(cause)}); recording without that check`);
+    return new Set();
+  }
+}
+
+/**
+ * The log's lines. A line that does not parse THROWS, as `parseDeferralLog` does: an event read wrong is a repeat drawn wrong, and a skipped line would be an event that never happened.
+ * @param {string} text @param {string} [source] the file, for the message
+ */
+export function parseFailureLedger(text: string, source: string = FAILURE_LEDGER_FILE): FailureEntry[] {
+  return text.split("\n").filter((line) => line.trim() !== "").map((line) => {
+    const [classKey, at, ref, ...extra] = line.split("\t");
+    const isMalformedEntry = !classKey || !/^\d+$/.test(at ?? "") || !ref || extra.length > 0;
+    if (isMalformedEntry) {
+      throw new Error(`${source} has a line that is not "<classKey>\\t<ts ms>\\t<ref>": ${line.slice(0, 120)}`);
+    }
+    return { classKey, at: Number(at), ref };
+  });
 }
 
 /**
@@ -112,65 +168,9 @@ function appendRefusal(logPath: string, text: string, append: typeof appendFileS
   }
 }
 
-/**
- * The log's lines. A line that does not parse THROWS, as `parseDeferralLog` does: an event read wrong is a repeat drawn wrong, and a skipped line would be an event that never happened.
- * @param {string} text @param {string} [source] the file, for the message
- */
-export function parseFailureLedger(text: string, source: string = FAILURE_LEDGER_FILE): FailureEntry[] {
-  return text.split("\n").filter((line) => line.trim() !== "").map((line) => {
-    const [classKey, at, ref, ...extra] = line.split("\t");
-    const isMalformedEntry = !classKey || !/^\d+$/.test(at ?? "") || !ref || extra.length > 0;
-    if (isMalformedEntry) {
-      throw new Error(`${source} has a line that is not "<classKey>\\t<ts ms>\\t<ref>": ${line.slice(0, 120)}`);
-    }
-    return { classKey, at: Number(at), ref };
-  });
-}
-
-/**
- * Every class key seen with TWO OR MORE DISTINCT refs, newest ref last. `windowMs` looks back from `now` (default: the newest entry's time, so the answer is a function of the log alone).
- * The same ref twice is NOT a repeat.
- * @param {FailureEntry[]} entries @param {{ windowMs: number, now?: number }} window
- */
-export function repeatsIn(entries: FailureEntry[], { windowMs, now }: { windowMs: number, now?: number }): { classKey: string, refs: string[] }[] {
-  const end = now ?? Math.max(0, ...entries.map((entry) => entry.at));
-  const refsByKey = new Map<string, string[]>();
-  for (const { classKey, at, ref } of [...entries].sort((a, b) => a.at - b.at)) {
-    if (at < end - windowMs || at > end) continue;
-    const refs = refsByKey.get(classKey) ?? [];
-    if (!refs.includes(ref)) refsByKey.set(classKey, [...refs, ref]);
-  }
-  return [...refsByKey].filter(([, refs]) => refs.length >= 2).map(([classKey, refs]) => ({ classKey, refs }));
-}
-
-/** What is already logged, as `classKey\tref` pairs; a log that cannot be read is REPORTED and read as empty, so the events are still written (a duplicate is harmless to `repeatsIn`, a lost event is not). */
-function loggedPairs(logPath: string, { read, report }: Required<Pick<Io, "read" | "report">>): Set<string> {
-  try {
-    return new Set(parseFailureLedger(read(logPath), logPath).map(({ classKey, ref }) => `${classKey}\t${ref}`));
-  } catch (cause) {
-    if ((cause as NodeJS.ErrnoException)?.code !== "ENOENT") report(`failure-ledger: could not read ${logPath} to skip what is logged (${firstLine(cause)}); recording without that check`);
-    return new Set();
-  }
-}
-
-/**
- * Record what one tick saw. AN EVENT ALREADY IN THE LOG (same key, same ref) IS NOT WRITTEN AGAIN: a red `main` is seen by every tick until it is fixed, and one standing event
- * is one line, so running a tick twice appends nothing twice. Never throws.
- * @param {{ logPath: string, events: FailureEvent[], now: number } & Io} tick
- */
-export function recordFailures({ logPath, events, now, append = appendFileSync, read = (path) => readFileSync(path, "utf8"), report = reportToStderr }: { logPath: string, events: FailureEvent[], now: number } & Io): RecordResult {
-  const result: RecordResult = { appended: 0, skipped: 0, refused: null };
-  if (events.length === 0) return result;
-  const logged = loggedPairs(logPath, { read, report });
-  for (const { classKey, ref, at } of events) {
-    const pair = `${classKey}\t${ref}`;
-    if (logged.has(pair)) { result.skipped += 1; continue; }
-    logged.add(pair);
-    const one = recordFailure({ logPath, classKey, ref, now: at ?? now, append, report });
-    result.appended += one.appended;
-    result.refused ??= one.refused;
-  }
-  return result;
+/** A key or ref that is empty or carries a tab or newline would write a line `parseFailureLedger` throws on, for every later reader. @returns the reason, or null */
+function unwritable({ classKey, ref }: { classKey: string, ref: string }): string | null {
+  return [classKey, ref].every((field) => field !== "" && !/[\t\r\n]/.test(field)) ? null : `a failure-ledger field must be non-empty and free of tabs and newlines: ${JSON.stringify({ classKey, ref }).slice(0, 160)}`;
 }
 
 /** What `trunk-red.ts`'s `readTrunkRed` says of a red, as far as the ledger reads it. */
@@ -188,50 +188,8 @@ const refOfRed = (red: TrunkRedFacts): string | undefined => red.url ?? (red.run
 /** The jobs a red is made of: the run's failed jobs, and the cross-repo leg's name where a green run is red only by it. Sorted and distinct, so a set compares as an array. */
 const jobsOfRed = (red: TrunkRedFacts): string[] => [...new Set([...(red.failedJobs ?? []), ...(red.leg === undefined ? [] : [red.leg])])].sort();
 
-/**
- * `main-red` from the reading the tick already makes (`readTrunkRed`), given the red already standing for that repository (`open`, `null` for none).
- * THE REF IS THE RUN THAT OPENED THE RED, and A STANDING RED IS COUNTED ONCE, NOT ONCE PER RUN (agent-org#674): a red `checks (cross-repo)` leg on lab is red on every push and
- * each push is a new run, so a ref per run made one red that no push can fix trip `class-repeat` on every push. What continues a red and what does not:
- *   - a red read while one is `open` for the repository CONTINUES it, and records nothing, when it names no failed job the standing red did not: the same set, or fewer (something got
- *     fixed, and the red now says only what is still red, so the open one SHRINKS to that and a job that fails again later is new). A reading with no job names, or an open one with none
- *     (the jobs read was refused), cannot show a different job and continues too: a blip must not be a second red.
- *   - a red naming a job the standing red did not -- a DIFFERENT failed job while the first is still red -- is a new red and a new ref, so a standing red cannot hide a second one.
- *   - a GREEN (`null`) ends it: a later red is a new ref, even for the same job.
- *   - NOT READ (`undefined`) changes nothing: it is not a green, and counting it as one would reopen the same noise after every API blip. `readTrunkRed` tells the two apart; read
- *     its header for what is "not read".
- * A red that names no run (no `url`, no `runId`) is no event and leaves the open one as it was.
- * (The row named `org-watch.ts`'s `mainColour`; the tick does not call that, it calls `readTrunkRed`, so this takes the reading the tick has.)
- * @returns the events to record, and the red standing after this reading (`null` for none)
- */
-export function mainRedEvents(reading: TrunkReading, open: MainRedEpisode | null = null): { events: FailureEvent[], open: MainRedEpisode | null } {
-  if (reading === undefined) return { events: [], open };
-  if (reading === null) return { events: [], open: null };
-  const ref = refOfRed(reading);
-  if (ref === undefined) return { events: [], open };
-  const jobs = jobsOfRed(reading);
-  if (open === null) return { events: [{ classKey: "main-red", ref }], open: { ref, jobs } };
-  const unknown = jobs.length === 0 || open.jobs.length === 0;
-  if (unknown || jobs.every((job) => open.jobs.includes(job))) return { events: [], open: { ref: open.ref, jobs: jobs.length === 0 ? open.jobs : jobs } };
-  return { events: [{ classKey: "main-red", ref }], open: { ref, jobs } };
-}
-
 /** Where the standing reds are kept between ticks (each is a fresh process), beside the ledger. Its own file: the ledger's format is `<classKey>\t<ts>\t<ref>` and has no room for a state. */
 export const mainRedEpisodesPath = (logPath: string): string => `${logPath}-main-red`;
-
-/** The standing reds by repository; a file that is missing is none, one that cannot be read is REPORTED and read as none (the red is recorded again, which `recordFailures` skips when the ref is the same). */
-function readMainRedEpisodes(path: string, { read, report }: Required<Pick<Io, "read" | "report">>): Record<string, MainRedEpisode> {
-  try {
-    const parsed = JSON.parse(read(path));
-    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("not an object of repositories");
-    return Object.fromEntries(Object.entries(parsed).filter(([, episode]) => {
-      const { ref, jobs } = (episode ?? {}) as Partial<MainRedEpisode>;
-      return typeof ref === "string" && ref !== "" && Array.isArray(jobs) && jobs.every((job) => typeof job === "string");
-    })) as Record<string, MainRedEpisode>;
-  } catch (cause) {
-    if ((cause as NodeJS.ErrnoException)?.code !== "ENOENT") report(`failure-ledger: could not read ${path} (${firstLine(cause)}); reading no red as standing`);
-    return {};
-  }
-}
 
 /**
  * Read what each repository's `main` said this tick against the reds already standing. `repo` names the repository a reading is of: a green carries no repository of its own, so the
@@ -260,6 +218,48 @@ export function readMainRedReadings({ episodesPath, readings, read = (path) => r
     }
   };
   return { events, commit };
+}
+
+/** The standing reds by repository; a file that is missing is none, one that cannot be read is REPORTED and read as none (the red is recorded again, which `recordFailures` skips when the ref is the same). */
+function readMainRedEpisodes(path: string, { read, report }: Required<Pick<Io, "read" | "report">>): Record<string, MainRedEpisode> {
+  try {
+    const parsed = JSON.parse(read(path));
+    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("not an object of repositories");
+    return Object.fromEntries(Object.entries(parsed).filter(([, episode]) => {
+      const { ref, jobs } = (episode ?? {}) as Partial<MainRedEpisode>;
+      return typeof ref === "string" && ref !== "" && Array.isArray(jobs) && jobs.every((job) => typeof job === "string");
+    })) as Record<string, MainRedEpisode>;
+  } catch (cause) {
+    if ((cause as NodeJS.ErrnoException)?.code !== "ENOENT") report(`failure-ledger: could not read ${path} (${firstLine(cause)}); reading no red as standing`);
+    return {};
+  }
+}
+
+/**
+ * `main-red` from the reading the tick already makes (`readTrunkRed`), given the red already standing for that repository (`open`, `null` for none).
+ * THE REF IS THE RUN THAT OPENED THE RED, and A STANDING RED IS COUNTED ONCE, NOT ONCE PER RUN (agent-org#674): a red `checks (cross-repo)` leg on lab is red on every push and
+ * each push is a new run, so a ref per run made one red that no push can fix trip `class-repeat` on every push. What continues a red and what does not:
+ *   - a red read while one is `open` for the repository CONTINUES it, and records nothing, when it names no failed job the standing red did not: the same set, or fewer (something got
+ *     fixed, and the red now says only what is still red, so the open one SHRINKS to that and a job that fails again later is new). A reading with no job names, or an open one with none
+ *     (the jobs read was refused), cannot show a different job and continues too: a blip must not be a second red.
+ *   - a red naming a job the standing red did not -- a DIFFERENT failed job while the first is still red -- is a new red and a new ref, so a standing red cannot hide a second one.
+ *   - a GREEN (`null`) ends it: a later red is a new ref, even for the same job.
+ *   - NOT READ (`undefined`) changes nothing: it is not a green, and counting it as one would reopen the same noise after every API blip. `readTrunkRed` tells the two apart; read
+ *     its header for what is "not read".
+ * A red that names no run (no `url`, no `runId`) is no event and leaves the open one as it was.
+ * (The row named `org-watch.ts`'s `mainColour`; the tick does not call that, it calls `readTrunkRed`, so this takes the reading the tick has.)
+ * @returns the events to record, and the red standing after this reading (`null` for none)
+ */
+export function mainRedEvents(reading: TrunkReading, open: MainRedEpisode | null = null): { events: FailureEvent[], open: MainRedEpisode | null } {
+  if (reading === undefined) return { events: [], open };
+  if (reading === null) return { events: [], open: null };
+  const ref = refOfRed(reading);
+  if (ref === undefined) return { events: [], open };
+  const jobs = jobsOfRed(reading);
+  if (open === null) return { events: [{ classKey: "main-red", ref }], open: { ref, jobs } };
+  const unknown = jobs.length === 0 || open.jobs.length === 0;
+  if (unknown || jobs.every((job) => open.jobs.includes(job))) return { events: [], open: { ref: open.ref, jobs: jobs.length === 0 ? open.jobs : jobs } };
+  return { events: [{ classKey: "main-red", ref }], open: { ref, jobs } };
 }
 
 /** When a recorder's marker file says it last ran; a missing marker is "never" (0), an unreadable one throws. Here and not beside the recorder: a source that writes a file is read as ITS writer (`org-retro.test.ts`). */

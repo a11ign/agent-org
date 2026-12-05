@@ -10,16 +10,6 @@ import { MAX_JOBS, redGroupRequest, type FailingJob } from "./ticket-request.ts"
 /** The group pull request to read: its repository, the pull request, its group, and the account the board acts as (whose feedback is not read). */
 export type GroupPull = Readonly<{ repository: string; pull: DependencyPull; group: string; self: string }>;
 
-/** Each failing check, and for the first few the lines of its log that name the failure; a log that cannot be read leaves the job named with no lines. */
-async function failingJobsOf({ deps }: SweepContext, failures: readonly Readonly<{ name: string; detailsUrl: string | null }>[]): Promise<FailingJob[]> {
-  const jobs: FailingJob[] = [];
-  for (const [at, { name, detailsUrl }] of failures.entries()) {
-    const text = at < MAX_JOBS && detailsUrl !== null ? await deps.codeHost.readCheckLog(detailsUrl) : null;
-    jobs.push({ name, detailsUrl, lines: text === null ? [] : errorLinesOfLog(text) });
-  }
-  return jobs;
-}
-
 /**
  * A group pull request: green clears its record, red for the first time at a head is rerun once, and red again at that head is asked for (`ask`). A read that fails, or a head with a required check still pending, changes
  * nothing: "red" is a failing check with nothing required pending, so a rerun in progress is not a second red.
@@ -44,6 +34,16 @@ export async function watchGroup(ctx: SweepContext, ask: (request: TicketRequest
   if (!due(state.tickets[key], deps.now())) return;
   if (state.reruns[recorded] !== head) return rerunOnce(ctx, { recorded, head, url: pull.url, failures: read.failures });
   await ask({ key, repository, request: async (team) => redGroupRequest({ team, repository, url: pull.url, headRefName: pull.headRefName, group, head, jobs: await failingJobsOf(ctx, read.failures) }) });
+}
+
+/** Each failing check, and for the first few the lines of its log that name the failure; a log that cannot be read leaves the job named with no lines. */
+async function failingJobsOf({ deps }: SweepContext, failures: readonly Readonly<{ name: string; detailsUrl: string | null }>[]): Promise<FailingJob[]> {
+  const jobs: FailingJob[] = [];
+  for (const [at, { name, detailsUrl }] of failures.entries()) {
+    const text = at < MAX_JOBS && detailsUrl !== null ? await deps.codeHost.readCheckLog(detailsUrl) : null;
+    jobs.push({ name, detailsUrl, lines: text === null ? [] : errorLinesOfLog(text) });
+  }
+  return jobs;
 }
 
 /** Rerun the failed checks of a head and record the head. A rerun the host refuses is no reason to wait for ever: the head is recorded as rerun, so the next sweep asks for the ticket, and the refusal is said. */

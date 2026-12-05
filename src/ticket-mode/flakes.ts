@@ -42,22 +42,6 @@ const isFlake = (value: unknown): value is Flake => {
 /** What the log at a path holds: its flakes (none when there is no file yet), or why it cannot be read. A file that is there and cannot be read is not an empty log: nothing is written over it. */
 export type FlakeRead = Readonly<{ flakes: readonly Flake[] }> | Readonly<{ unreadable: string }>;
 
-/** The log at `path`: no file is no flakes; a file that cannot be read, is not JSON, or holds anything but a list of flakes is `unreadable`, with the reason. */
-export function readFlakes(path: string): FlakeRead {
-  let text: string;
-  try {
-    text = readFileSync(path, "utf8");
-  } catch (err) {
-    return (err as NodeJS.ErrnoException)?.code === "ENOENT" ? { flakes: [] } : { unreadable: `${path} cannot be read (${firstLine(err)})` };
-  }
-  try {
-    const parsed: unknown = JSON.parse(text);
-    return Array.isArray(parsed) && parsed.every(isFlake) ? { flakes: parsed } : { unreadable: `${path} does not hold a list of flakes` };
-  } catch (err) {
-    return { unreadable: `${path} is not JSON (${firstLine(err)})` };
-  }
-}
-
 const firstLine = (err: unknown): string => String((err as Error)?.message ?? err).split("\n")[0];
 
 /** The same flake: a rerun of one run at one head passed once for each test. */
@@ -79,6 +63,28 @@ export function recordFlakes(path: string, found: readonly Flake[], now: number)
   renameSync(`${path}.tmp`, path);
 }
 
+/** The log at `path`: no file is no flakes; a file that cannot be read, is not JSON, or holds anything but a list of flakes is `unreadable`, with the reason. */
+export function readFlakes(path: string): FlakeRead {
+  let text: string;
+  try {
+    text = readFileSync(path, "utf8");
+  } catch (err) {
+    return (err as NodeJS.ErrnoException)?.code === "ENOENT" ? { flakes: [] } : { unreadable: `${path} cannot be read (${firstLine(err)})` };
+  }
+  try {
+    const parsed: unknown = JSON.parse(text);
+    return Array.isArray(parsed) && parsed.every(isFlake) ? { flakes: parsed } : { unreadable: `${path} does not hold a list of flakes` };
+  } catch (err) {
+    return { unreadable: `${path} is not JSON (${firstLine(err)})` };
+  }
+}
+
+/** The log at `path` as the board and `doctor` list it at `now`: the tests that need a fix, or why the log cannot be read. */
+export function flakesViewOf(path: string, now: number): FlakesView {
+  const read = readFlakes(path);
+  return "unreadable" in read ? { limit: FLAKE_LIMIT, days: FLAKE_WINDOW_DAYS, tests: [], unreadable: read.unreadable } : flakesView(read.flakes, now);
+}
+
 /** The tests that flaked {@link FLAKE_LIMIT} times or more in the {@link FLAKE_WINDOW_DAYS} days up to `now`, the one that flaked most first. PURE. */
 export function flakesView(flakes: readonly Flake[], now: number): FlakesView {
   const since = now - FLAKE_WINDOW_DAYS * DAY_MS;
@@ -87,12 +93,6 @@ export function flakesView(flakes: readonly Flake[], now: number): FlakesView {
   const tests = [...byTest].filter(([, each]) => each.length >= FLAKE_LIMIT).map(([test, each]): FlakyTest =>
     ({ test, check: each.at(-1)!.check, count: each.length, last: Math.max(...each.map(({ at }) => at)), runs: [...new Set(each.map(({ run }) => run))] }));
   return { limit: FLAKE_LIMIT, days: FLAKE_WINDOW_DAYS, tests: tests.sort((a, b) => b.count - a.count || b.last - a.last) };
-}
-
-/** The log at `path` as the board and `doctor` list it at `now`: the tests that need a fix, or why the log cannot be read. */
-export function flakesViewOf(path: string, now: number): FlakesView {
-  const read = readFlakes(path);
-  return "unreadable" in read ? { limit: FLAKE_LIMIT, days: FLAKE_WINDOW_DAYS, tests: [], unreadable: read.unreadable } : flakesView(read.flakes, now);
 }
 
 /** The flakes the pool records and the board and `doctor` list. */

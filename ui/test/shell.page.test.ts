@@ -49,19 +49,6 @@ const HYDRATION_MS = 10_000;
 /** A hold on the build's scripts: they wait for `release` before they are passed on, and `held` counts the requests waiting. */
 type ScriptHold = Readonly<{ release: () => void; held: () => number }>;
 
-/** Holds every script of the build until `release`, so the page can be read before its island hydrates. Registered after `serveInstance`, so it runs first and `fallback` hands the request on to it. */
-async function holdScripts(context: BrowserContext): Promise<ScriptHold> {
-  let held = 0;
-  let release = (): void => undefined;
-  const released = new Promise<void>((done) => { release = done; });
-  await context.route("**/_astro/*.js", async (route) => {
-    held += 1;
-    await released;
-    return route.fallback();
-  });
-  return { release, held: () => held };
-}
-
 /** A page of a new context at `width`, its instance calls answered by `serving`. Returns the page and the paths of the calls. */
 async function open(path: string, serving: Serving = { stand: STAND }, width = 1440): Promise<{ page: Page; asked: string[]; context: BrowserContext }> {
   const context = await browser.newContext({ viewport: { width, height: 900 } });
@@ -79,6 +66,19 @@ async function openWithHeldScripts(path: string): Promise<{ page: Page; context:
   const page = await context.newPage();
   await page.goto(`${site.origin}${path}`);
   return { page, context, hold };
+}
+
+/** Holds every script of the build until `release`, so the page can be read before its island hydrates. Registered after `serveInstance`, so it runs first and `fallback` hands the request on to it. */
+async function holdScripts(context: BrowserContext): Promise<ScriptHold> {
+  let held = 0;
+  let release = (): void => undefined;
+  const released = new Promise<void>((done) => { release = done; });
+  await context.route("**/_astro/*.js", async (route) => {
+    held += 1;
+    await released;
+    return route.fallback();
+  });
+  return { release, held: () => held };
 }
 
 /** The text of the page's level-1 heading, read now. */

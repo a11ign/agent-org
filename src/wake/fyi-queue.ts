@@ -42,21 +42,21 @@ export function foldFyis<T extends {id: string, session: string, queuedAt?: numb
 }
 
 /**
- * The line a tick prints for an FYI it dropped unread: which seat, how old, and the opening of what it said, so the author can put it on a row.
- */
-export function expiredFyiLine(fyi: { id: string; session: string; prompt: string; queuedAt?: number; }, now: number = Date.now()) {
-  const first = fyi.prompt.replace(/\s+/g, " ").slice(0, 100);
-  return `DROPPED FYI ${fyi.id} to ${fyi.session}: queued ${waitedFor(now - Number(fyi.queuedAt ?? now))} ago and no real order reached the seat inside `
-    + `${Math.round(FYI_STALE_MS / 3_600_000)}h, so it asked nothing and is now stale. It began: "${first}"\n`;
-}
-
-/**
  * DROP THE EXPIRED FYIs, SAYING SO. `dropHandoffs` appends a retirement and the text stays in the log, so a drop loses nothing a person cannot read back.
  */
 export function dropExpiredFyis(expired: readonly { id: string; session: string; prompt: string; queuedAt?: number; }[], queuePath: string, { drop = dropHandoffs, say = (line) => { process.stderr.write(line); }, now = Date.now() }: { drop?: typeof dropHandoffs; say?: (line: string) => void; now?: number; } = {}) {
   if (expired.length === 0) return;
   drop(queuePath, expired.map((f) => f.id));
   for (const fyi of expired) say(expiredFyiLine(fyi, now));
+}
+
+/**
+ * The line a tick prints for an FYI it dropped unread: which seat, how old, and the opening of what it said, so the author can put it on a row.
+ */
+export function expiredFyiLine(fyi: { id: string; session: string; prompt: string; queuedAt?: number; }, now: number = Date.now()) {
+  const first = fyi.prompt.replace(/\s+/g, " ").slice(0, 100);
+  return `DROPPED FYI ${fyi.id} to ${fyi.session}: queued ${waitedFor(now - Number(fyi.queuedAt ?? now))} ago and no real order reached the seat inside `
+    + `${Math.round(FYI_STALE_MS / 3_600_000)}h, so it asked nothing and is now stale. It began: "${first}"\n`;
 }
 
 /**
@@ -70,16 +70,6 @@ export function retireRiddenFyis(ids: readonly string[] | undefined, recipient: 
 
 /** How many bytes of held FYIs ride one gate order: well inside {@link HANDOFF_BATCH_BYTES}, which the order's own text also spends from. */
 const FYI_RIDE_BYTES = 16 * 1024;
-
-/**
- * THE HELD FYIs, AS A SECTION OF THE ORDER THEY RIDE IN. It says they ask nothing and are readings at the moment they were sent, because that is
- * what separates luggage from the order the seat was woken for.
- */
-function fyiSection(fyis: readonly { prompt: string; queuedAt?: number; }[], now: number) {
-  const items = fyis.map((f, i) => `FYI ${i + 1} (queued ${waitedFor(now - Number(f.queuedAt ?? now))} ago):\n${f.prompt}`);
-  return `WAITING FOR YOUR NEXT ORDER, THIS ONE: ${fyis.length} FYI${fyis.length === 1 ? "" : "s"} that asked nothing of you and so did not wake you. `
-    + `Each is a reading at the moment it was sent -- re-read anything it names.\n\n${items.join("\n\n")}`;
-}
 
 /**
  * LET THE HELD FYIs RIDE THE GATE'S OWN ORDERS (#3562): each order addressed to a seat that has some takes them, up to {@link FYI_RIDE_BYTES}, and the
@@ -98,6 +88,16 @@ export function ridingGateOrders<O extends {session: string, causeKey: string, p
     return { ...order, prompt: `${order.prompt}\n\n${fyiSection(take, now)}` };
   });
   return { orders: carrying, rides };
+}
+
+/**
+ * THE HELD FYIs, AS A SECTION OF THE ORDER THEY RIDE IN. It says they ask nothing and are readings at the moment they were sent, because that is
+ * what separates luggage from the order the seat was woken for.
+ */
+function fyiSection(fyis: readonly { prompt: string; queuedAt?: number; }[], now: number) {
+  const items = fyis.map((f, i) => `FYI ${i + 1} (queued ${waitedFor(now - Number(f.queuedAt ?? now))} ago):\n${f.prompt}`);
+  return `WAITING FOR YOUR NEXT ORDER, THIS ONE: ${fyis.length} FYI${fyis.length === 1 ? "" : "s"} that asked nothing of you and so did not wake you. `
+    + `Each is a reading at the moment it was sent -- re-read anything it names.\n\n${items.join("\n\n")}`;
 }
 
 /**
@@ -289,28 +289,6 @@ export const BATCH_WRAPPER_BYTES = 4 * 1024;
 
 const oldestFirst = (a: { queuedAt?: number; }, b: { queuedAt?: number; }) => Number(a.queuedAt ?? 0) - Number(b.queuedAt ?? 0);
 
-/**
- * ONE ORDER'S HEADING INSIDE A BATCH -- written by {@link batchedOrder} AND CHARGED BY {@link fitBatch},
- * from this one function so that the two can never disagree about what an order costs.
- *
- * THE DEFECT THIS CLOSES (review of #2125, reproduced before fixing): the budget counted only the
- * AUTHORED prompt, and the heading, the batch header and `addressed`'s wrapper all rode on top of it
- * uncharged. 3,000 valid one-byte orders therefore "fitted" in 64 KiB of authored text and rendered a
- * 165,408-byte argv -- `E2BIG` from the kernel, a herdr refusal, and `deliverHandoffs` retaining every
- * one of them. That is this row's own stall reached from the other side: a queue that cannot drain.
- * The authored text is not what `execFileSync` is handed; the rendered argv is, so the rendered argv is
- * what a budget has to be about.
- *
- * A DECLARED DECISION IS TAGGED HERE AS WELL AS LISTED IN THE HEADER (#2222), so a reader who reaches the
- * order without having read the list still sees what it is. The tag is part of this string, so
- * {@link chargeFor} charges it by construction.
- */
-export function orderHeading(h: { prompt: string; queuedAt?: number; decision?: boolean; }, index: number, total: number, now: number) {
-  const tag = declaresDecision(h) ? " (DECISION)" : "";
-  return `--- ORDER ${index + 1} of ${total}${tag}, queued `
-    + `${waitedFor(now - Number(h.queuedAt ?? now))} ago ---\n`;
-}
-
 /** The blank line `batchedOrder` joins consecutive orders with -- charged like everything else. */
 const ORDER_SEPARATOR_BYTES = 2;
 
@@ -329,41 +307,6 @@ const ORDER_SEPARATOR_BYTES = 2;
  */
 const YOU_PLACEHOLDER = "<you>";
 export const YOU_PLACEHOLDER_BYTES = Buffer.byteLength(YOU_PLACEHOLDER, "utf8");
-
-/**
- * What this order GAINS when `addressed` substitutes a name of `labelBytes` for each `<you>`.
- *
- * ZERO WHEN THE NAME IS NO WIDER THAN THE PLACEHOLDER, never negative: a shorter name renders a shorter
- * argv than the charge, and under-spending a budget is safe in the direction that matters. Only growth
- * can reach the kernel.
- */
-function expansionBytes(prompt: string, labelBytes: number): number {
-  const grown = labelBytes - YOU_PLACEHOLDER_BYTES;
-  if (grown <= 0) return 0;
-  return (prompt.split(YOU_PLACEHOLDER).length - 1) * grown;
-}
-
-/**
- * What one order adds to the rendered delivery: its own bytes AS RENDERED, its heading and its separator.
- *
- * THE HEADING IS CHARGED AT ITS WORST CASE, which is the last position in the longest batch this queue
- * could produce -- `ORDER 1000 of 1000` is four bytes wider than `ORDER 1 of 9`, and the batch's own
- * size is what decides which is written. Over-charging by a few bytes an order costs a long batch its
- * last entry at worst; under-charging costs the delivery, which is the failure above.
- *
- * `labelBytes` IS REQUIRED HERE AND HAS A DEFAULT ON {@link fitBatch}, and the asymmetry is deliberate:
- * a default that charges no expansion is the defect {@link YOU_PLACEHOLDER} records, so the function
- * doing the arithmetic may not have one. `fitBatch`'s default serves a caller with no target to name,
- * and it is safe only because the path that reaches `execFileSync` -- `deliverHandoffs` ->
- * `handoffBatches` -> `fitBatch` -- always supplies the real width, which is itself pinned by a test
- * against the delivered argv rather than by this sentence.
- */
-function chargeFor(h: { prompt: string; queuedAt?: number; decision?: boolean; }, queued: number, now: number, labelBytes: number) {
-  return Buffer.byteLength(h.prompt, "utf8")
-    + expansionBytes(h.prompt, labelBytes)
-    + Buffer.byteLength(orderHeading(h, queued - 1, queued, now), "utf8")
-    + ORDER_SEPARATOR_BYTES;
-}
 
 /**
  * The orders for one target that fit in one delivery, OLDEST FIRST.
@@ -397,145 +340,68 @@ export function fitBatch<T extends {prompt: string, queuedAt?: number}>(handoffs
   return { take, held: queue.slice(take.length) };
 }
 
+/**
+ * What one order adds to the rendered delivery: its own bytes AS RENDERED, its heading and its separator.
+ *
+ * THE HEADING IS CHARGED AT ITS WORST CASE, which is the last position in the longest batch this queue
+ * could produce -- `ORDER 1000 of 1000` is four bytes wider than `ORDER 1 of 9`, and the batch's own
+ * size is what decides which is written. Over-charging by a few bytes an order costs a long batch its
+ * last entry at worst; under-charging costs the delivery, which is the failure above.
+ *
+ * `labelBytes` IS REQUIRED HERE AND HAS A DEFAULT ON {@link fitBatch}, and the asymmetry is deliberate:
+ * a default that charges no expansion is the defect {@link YOU_PLACEHOLDER} records, so the function
+ * doing the arithmetic may not have one. `fitBatch`'s default serves a caller with no target to name,
+ * and it is safe only because the path that reaches `execFileSync` -- `deliverHandoffs` ->
+ * `handoffBatches` -> `fitBatch` -- always supplies the real width, which is itself pinned by a test
+ * against the delivered argv rather than by this sentence.
+ */
+function chargeFor(h: { prompt: string; queuedAt?: number; decision?: boolean; }, queued: number, now: number, labelBytes: number) {
+  return Buffer.byteLength(h.prompt, "utf8")
+    + expansionBytes(h.prompt, labelBytes)
+    + Buffer.byteLength(orderHeading(h, queued - 1, queued, now), "utf8")
+    + ORDER_SEPARATOR_BYTES;
+}
+
+/**
+ * ONE ORDER'S HEADING INSIDE A BATCH -- written by {@link batchedOrder} AND CHARGED BY {@link fitBatch},
+ * from this one function so that the two can never disagree about what an order costs.
+ *
+ * THE DEFECT THIS CLOSES (review of #2125, reproduced before fixing): the budget counted only the
+ * AUTHORED prompt, and the heading, the batch header and `addressed`'s wrapper all rode on top of it
+ * uncharged. 3,000 valid one-byte orders therefore "fitted" in 64 KiB of authored text and rendered a
+ * 165,408-byte argv -- `E2BIG` from the kernel, a herdr refusal, and `deliverHandoffs` retaining every
+ * one of them. That is this row's own stall reached from the other side: a queue that cannot drain.
+ * The authored text is not what `execFileSync` is handed; the rendered argv is, so the rendered argv is
+ * what a budget has to be about.
+ *
+ * A DECLARED DECISION IS TAGGED HERE AS WELL AS LISTED IN THE HEADER (#2222), so a reader who reaches the
+ * order without having read the list still sees what it is. The tag is part of this string, so
+ * {@link chargeFor} charges it by construction.
+ */
+export function orderHeading(h: { prompt: string; queuedAt?: number; decision?: boolean; }, index: number, total: number, now: number) {
+  const tag = declaresDecision(h) ? " (DECISION)" : "";
+  return `--- ORDER ${index + 1} of ${total}${tag}, queued `
+    + `${waitedFor(now - Number(h.queuedAt ?? now))} ago ---\n`;
+}
+
+/**
+ * What this order GAINS when `addressed` substitutes a name of `labelBytes` for each `<you>`.
+ *
+ * ZERO WHEN THE NAME IS NO WIDER THAN THE PLACEHOLDER, never negative: a shorter name renders a shorter
+ * argv than the charge, and under-spending a budget is safe in the direction that matters. Only growth
+ * can reach the kernel.
+ */
+function expansionBytes(prompt: string, labelBytes: number): number {
+  const grown = labelBytes - YOU_PLACEHOLDER_BYTES;
+  if (grown <= 0) return 0;
+  return (prompt.split(YOU_PLACEHOLDER).length - 1) * grown;
+}
+
 /** What an instance's delivery line and ledger line say in place of a clear (#2483). */
 export const NO_CLEAR_NOTE = " (no clear)";
 
-/**
- * Who a session escalates to when it is genuinely blocked.
- *
- * `product-manager` IS THE FIRST READER FOR ROWS, per the routing rule -- but this line was appended to
- * every order regardless of who received it, so the order that woke `product-manager` told it to message
- * ITSELF, and the chairman read that as the order having fired twice. `ceo` is `product-manager`'s own
- * onward route in that same rule ("three things come up from product-manager to ceo"), and `ceo`'s is the
- * chairman -- which no session can message, so it says so rather than naming a dead end.
- */
-function escalationFor(label: string) {
-  if (label === "product-manager") return "ceo";
-  if (label === "ceo") return "the chairman on the row itself -- no session can message them";
-  return "product-manager";
-}
-
-/**
- * The paragraph that tells an ENGINEER to read {@link ENGINEER_BRIEF}, or nothing for any other label.
- *
- * MEMBERSHIP IN THE ROSTER, NOT A NAME TEST: the roster is `sessions.json`'s engineer roles, so a role added
- * there is briefed with no edit here, and `ceo`, `product-manager`, `orchestrator` and a reviewer -- none of
- * which is an engineer role -- are not told to read a brief written for someone else.
- *
- * A SPARE-FAMILY MEMBER IS A MEMBER (#2403): `engineerRoles` lists ADDRESSES, and `worker-9` is listed nowhere, so
- * an address-only test would leave the instance the pilot spawns -- the one that starts knowing nothing -- the one
- * engineer never told to read the brief. The family is read from the same file, so it is a rule and not a name test.
- */
-function engineerBriefLine(label: string, engineers: string[], families: readonly import("../arm-pr.ts").SpareFamily[]) {
-  if (!engineers.includes(label) && familyMember(label, families) === null) return "";
-  return `${ENGINEER_BRIEF_SENTENCE}\n\n`;
-}
-
 /** The one sentence that sends an engineer to {@link ENGINEER_BRIEF}; a spawned order carries it WITHOUT the roster test (#3444). Its text is `spawn-role-brief.ts`'s (#828). */
 const ENGINEER_BRIEF_SENTENCE = engineerBriefSentence(ENGINEER_BRIEF_ABSOLUTE);
-
-/**
- * The prompt as the woken session receives it: the order's text, prefixed with WHO IT IS.
- *
- * THE DEFECT THIS FIXES, seen in production 2026-09-17. `work-gate`'s row order says *"claim it with
- * `row-claim.ts claim <n> --session=<you> --branch=agent/<branch>`"*, and `<you>` is a placeholder no
- * woken agent can resolve. A freshly spawned session has no memory and no assignment: it knows the work
- * but not its own name. The first engineer woken by this system stopped and asked a human which session
- * it was, rather than guess a name and mutate shared GitHub state under it -- which was the RIGHT call
- * on its part and a hole in this one. `wake` has always known the answer: it just routed the order.
- *
- * AND WHO TO ASK, because "ask a human" is the other half of the same hole. `.claude/rules/agent-
- * practices.md` already routes questions -- *"product-manager is the first reader for rows, the queue
- * and process"* -- but a session woken with no context has not necessarily read that yet, and the whole
- * point of this design is that nobody is sitting at that terminal. An agent that blocks on a human it
- * cannot reach is an agent that has stopped.
- *
- * AND, FOR AN ENGINEER ONLY, THE BRIEF TO READ (#2406). No code read `sessions.json`'s `brief` field, and this
- * function named no file under `docs/roles`, so a spawned engineer -- which starts knowing nothing -- was
- * never told the acceptance standard or the resource ban. {@link engineerBriefLine} adds one line for the
- * roster's engineer roles and for no other label.
- *
- * A SPAWNED ENGINEER'S ORDER IS DIFFERENT IN KIND (#2405): its row is already claimed and it is already in the
- * row's worktree, so `spawned` REPLACES the order's text with {@link spawnedPrompt} -- there is no claim command
- * to run and no other directory to name -- AND IT CARRIES NO AUTONOMY PARAGRAPHS (#3444): identity, that text, and the one sentence sending it to
- * `engineer.md`, which says them once ({@link autonomyParagraphs}). A STANDING session keeps the order's own text, with `LAUNCH_PLACEHOLDER`
- * filled by {@link launchAdvice}. `engineers` and `families` are parameters so a test can hand `addressed` a roster.
- *
- * A FOLLOW-UP GETS ONE LINE, NOT THIS WHOLE WRAPPER (#2538). `followUp` is `deliver`'s and `clearThenPrompt`'s say-so that the
- * target was neither started nor cleared for this order, so its window already holds all of the above; the default is the full
- * form, so a caller that does not know is never the one that leaves a session unbriefed. A `spawned` order is never a follow-up.
- *
- * `context` IS WHAT {@link prepareContext} DID TO THIS WINDOW (#3440): it fills {@link CONTEXT_PLACEHOLDER} in a batched order's header,
- * and a kept or compacted STANDING seat's follow-up says its earlier readings are stale ({@link staleReadingsClause}). Absent, the
- * placeholder reads as a clear -- the sentence that was true of every delivery before #3440.
- *
- *
- * @param label the concrete session this went to
- * `briefRole` (#828) is the role brief a SPAWNED seat is sent to, the engineer's by default (byte-identical to the sentence before #828); it is read on the `spawned` branch only, and nothing passes it yet.
- * `blocking` (#4605) is the gate's last count of shelved rows, which `blastTail` turns into the spawned order's `your claim blocks N rows` line; absent, no line, so a caller that does not read it is never the one that invents one.
- * `orderId` (#4068) is the wake id the follow-up header names and the ledger line for this delivery records; see {@link FOLLOW_UP_HEADER}.
- * `model` (#5113) is the model a SPAWNED seat was started on; a Haiku one gets {@link haikuBriefTail} when `workers.haikuBrief` is on, and absent it, nothing is added.
- */
-export function addressed(order: { session: string; prompt: string; title?: string; causeKey?: string; cause?: string; }, label: string,
-  { spawned, followUp = false, context, orderId, blocking = null, now = Date.now(), engineers = engineerRoles(), families = SPARE_FAMILIES,
-    briefRole = "engineer", model, ...launch }: LaunchFacts & {
-      spawned?: ClaimedRow; followUp?: boolean; context?: string; orderId?: string; engineers?: string[]; blocking?: BlockingRecord | null; now?: number; model?: string;
-      families?: readonly import("../arm-pr.ts").SpareFamily[]; briefRole?: string;
-  } = {}) {
-  // `<you>` SUBSTITUTED, not merely explained: the order's own command text carries the placeholder, and
-  // an agent that has been told its name still has to edit the command it was handed. Handing it a
-  // command it can run is the difference between an instruction and a task.
-  const prompt = spawned ? spawnedPrompt(order, spawned)
-    : order.prompt.replaceAll("<you>", label).replaceAll(LAUNCH_PLACEHOLDER, launchAdvice(label, launch))
-      .replaceAll(CONTEXT_PLACEHOLDER, contextSentence(context));
-  if (followUp && !spawned) return `${FOLLOW_UP_HEADER(label, { orderId, cause: order.cause })}${staleReadingsClause(label, context)}\n\n${prompt}`;
-  const identity = `You are \`${label}\`, an org session in this repository. Use that name wherever a command `
-    + `asks which session you are (\`--session=${label}\`).\n\n`;
-  if (spawned) {
-    const brief = briefRole === "engineer" ? ENGINEER_BRIEF_SENTENCE : briefRoleSentence(briefRole);
-    return `${identity}${prompt}\n\n${brief}${calmTail(spawned.row)}${tripsTail(spawned.row)}${blastTail(spawned.row, blocking, now)}${haikuBriefTail(model)}`;
-  }
-  return `${identity}${prompt}\n\n${engineerBriefLine(label, engineers, families)}${autonomyParagraphs(order, label)}`;
-}
-
-/**
- * THE CALM FINISH PARAGRAPH, LAST, FOR A `calm`-ARM ROW'S FIRST-CONTACT PREAMBLE AND NOTHING ELSE (#4070, #4055 move 2): empty for a `control` row, so
- * the two arms' preambles are byte-identical up to it, and a follow-up never reaches this (`addressed` returns before). The arm is {@link armOf}'s.
- */
-function calmTail(row: number) {
-  return armOf(row) === ARM.CALM ? `\n\n${CALM_FINISH_PARAGRAPH}` : "";
-}
-
-/**
- * THE ROUND-TRIPS PARAGRAPH, AFTER THE CALM ONE, FOR A `batched`-ARM ROW'S FIRST-CONTACT PREAMBLE AND NOTHING ELSE (#4182): empty for a `control` row, so a
- * control row's preamble is byte-identical to the calm A/B's. The arm is {@link tripsArmOf}'s, assigned from a different bit of the row number than {@link armOf}'s.
- */
-function tripsTail(row: number) {
-  return tripsArmOf(row) === TRIPS_ARM.BATCHED ? `\n\n${ROUND_TRIPS_PARAGRAPH}` : "";
-}
-
-/**
- * THE THREE PARAGRAPHS A STANDING SEAT AND A REVIEWER READ AFTER THE ORDER, EVERY FIRST ORDER (#3444): autonomy, the end-of-turn rule and
- * what to do when the action is not yours. A spawned engineer is NOT given them: they live in `engineer.md` ({@link ENGINEER_BRIEF}) once
- * and the one sentence above sends it there, so the order does not repeat what it tells the engineer to read.
- *
- * THE STORY BEHIND THE END-OF-TURN RULE, moved here from the order (#3444) where it was read on every delivery by an agent that cannot
- * use it: on 2026-09-21 `product-manager` ended two consecutive turns asking permission to file a COMPLETE, EVIDENCED ROW DRAFT (two
- * incidents, commit hashes, timestamps) -- filing being the first line of its own brief -- and the row did not get filed.
- */
-function autonomyParagraphs(order: { session: string; cause?: string; }, label: string) {
-  return "Work autonomously to the end: nobody is at this terminal to answer you. If something genuinely "
-    + `blocks you, say so on the row and message \`${escalationFor(label)}\` -- never stop and wait on a `
-    + `human. ${isReviewerOrder(order) ? REVIEWER_CLAIMS_NO_ROW : REFUSED_CLAIM_IS_AN_ANSWER}\n\n`
-    + "ENDING YOUR TURN WITH A QUESTION IS THE SAME AS STOPPING. Nobody reads this terminal, so "
-    + "\"want me to file it?\" and not filing it are the same outcome -- except the first also looks "
-    + "like progress. IF THE ACTION IS IN YOUR LANE, TAKE IT AND REPORT WHAT YOU DID.\n"
-    + "IF IT IS GENUINELY NOT YOURS, that is not a question either: say what you would do, name who "
-    + `owns it, and route it -- \`${ANSWER_PREFIX}<session>\` on the row for a ruling, or the row itself for work. `
-    + "Then end your turn. The gate will bring you back when something changes; waiting is never your "
-    + "job, and polling a pull request for a verdict that has its own cause is a turn spent on a "
-    + "question the tick already answers.";
-}
 
 /**
  * THE ONE LINE A FOLLOW-UP CARRIES IN PLACE OF THE FIRST-CONTACT PREAMBLE (#2538). `deliver` and `clearThenPrompt` send it
@@ -563,27 +429,6 @@ export const wakeIdOf = (label: string, at: number) => `wake:${label}:${at}`;
 /** Where {@link addressed} writes what THIS delivery did to the window into an order whose text was composed before the delivery (#3440). */
 export const CONTEXT_PLACEHOLDER = "@@CONTEXT@@";
 
-/**
- * WHAT THIS DELIVERY DID TO THE WINDOW, in the words an order's header quotes (#3440). The sentence "each delivery clears your context
- * first" was true of every standing delivery until a recent window was kept, and is false of a kept one, so it is said per delivery.
- * @param context a {@link CONTEXT_ACTION} value; absent reads as a clear, as it did before #3440
- */
-function contextSentence(context: string | undefined) {
-  if (context === CONTEXT_ACTION.KEPT) return "THIS DELIVERY KEPT YOUR CONTEXT (your previous order was recent and your window is small).";
-  if (context === CONTEXT_ACTION.COMPACTED) return "THIS DELIVERY COMPACTED YOUR CONTEXT (your previous order was recent and your window is large): a summary of it remains.";
-  return "THIS DELIVERY CLEARED YOUR CONTEXT first, so what a previous order built is gone.";
-}
-
-/**
- * ONE CLAUSE FOR A STANDING SEAT WHOSE WINDOW WAS KEPT (#3440): it holds readings from earlier turns, and acting on an hour-old reading
- * of a row is the failure the clear used to prevent for free. A per-row instance's follow-up is unchanged byte for byte (#2483).
- */
-function staleReadingsClause(label: string, context: string | undefined) {
-  const kept = context === CONTEXT_ACTION.KEPT || context === CONTEXT_ACTION.COMPACTED;
-  if (!kept || isPerRowInstance(label)) return "";
-  return " Your window was NOT cleared, so what it holds from earlier turns is a reading at a moment: re-read the row, the PR and the API before acting on it.";
-}
-
 /** What a session that must claim its row is told about a refusal; a spawned one has nothing left to claim (#2405). */
 const REFUSED_CLAIM_IS_AN_ANSWER = "If you cannot claim the row (already taken, or the claim refuses), that is an "
   + "answer: report it and stop, rather than working outside a claim.";
@@ -608,193 +453,10 @@ export const CLEAR_SETTLE_MS = 5_000;
 const CLEAR_REFUSAL_EXCERPT = 80;
 
 /**
- * SUBMIT A COMMAND, SETTLE, RETURN -- the shape behind both `/clear` ({@link clearContext}) and `/compact`
- * ({@link compactContext}), because the reason to wait is the same for either: neither moves the agent's
- * status or its `state_change_seq`, so there is nothing to wait FOR but a bounded delay (see
- * {@link clearContext}'s own comment for the measurement that set it).
- *
- *
- * @returns a refusal to report, or `null` when the command landed
- */
-function settleAfter(run: (args: string[]) => string, label: string, command: string, sleep: (ms: number) => void): string | null {
-  try {
-    // SUBMIT, SETTLE, THEN THE ORDER -- AND THE SETTLE IS A DELAY BECAUSE THERE IS NO SIGNAL.
-    //
-    // `agent prompt` SUBMITS text and returns without waiting for the agent to consume it. Sending the
-    // order straight after typed it into the same input the command was still sitting in, and `ceo`
-    // received one concatenated line:
-    //
-    //     Unknown command: /clearYou are `ceo`, an org session in this repository...
-    //
-    // TWO REPAIRS FAILED BEFORE THIS ONE, and each failed for its own reason:
-    //
-    //   `prompt --wait --until idle`   herdr's help: *"--wait first requires an observed state change
-    //                                  within 5000ms"*. A `/clear` to an already-`done` agent changes
-    //                                  nothing observable, so two of three live wakes returned
-    //                                  `agent_prompt_stalled`.
-    //   `agent wait --until idle`      an ALREADY-idle agent satisfies it instantly, before it has
-    //                                  consumed anything. Still mangled.
-    //
-    // `state_change_seq` does not move for `/clear` either -- measured, it sat at 6221 across one. Claude
-    // Code processes it without any transition herdr can see, and the same is true of `/compact` (#2688):
-    // there is nothing to wait FOR. A bounded delay is the honest mechanism, and calling it a delay rather
-    // than dressing it as a synchronisation primitive is the point: 2s and 5s both produced clean prompts
-    // on the live org, and 5s is the one with margin.
-    //
-    // The `agent wait` first is still worth its cost: it catches an agent that was mid-turn when the
-    // command arrived, where the delay alone would not be enough.
-    run(["--session", "org", "agent", "prompt", herdrAgentName(label), command]);
-    run(["--session", "org", "agent", "wait", herdrAgentName(label), "--until", "idle", "--until", "done",
-      "--timeout", String(CLEAR_TIMEOUT_MS)]);
-    sleep(CLEAR_SETTLE_MS);
-    return null;
-  } catch (err) {
-    // A REFUSED COMMAND IS NOT A REFUSED WAKE. The order still goes, on a context this command would have
-    // shrunk: expensive is strictly better than undelivered, and the refusal is reported rather than
-    // swallowed.
-    // herdr's OWN WORDS (`herdrReason`), not the command we sent: `Command failed: herdr ... agent prompt X /compact` named
-    // neither `agent_not_found` nor `agent_blocked`, and {@link contextBefore} needs the code to tell a gone agent from a busy one.
-    return `${label}: ${command} refused (${herdrReason(err, CLEAR_REFUSAL_EXCERPT)})`;
-  }
-}
-
-/**
- * WHY EVERY DELIVERY CLEARS FIRST, and it is the largest single saving this system has made.
- *
- * A standing session's context only grows. Measured on the live org, 2026-09-18, within one session:
- *
- *   turn 1    37k cache-read        turn 548   895k cache-read
- *
- * Every turn re-reads the whole accumulated conversation, so turn 548 pays 24 times what turn 1 paid to
- * produce the same few hundred output tokens. Across the org that day: 786M input tokens against 782k
- * output -- a thousand to one -- and 7% of a weekly allowance for a day in which very little shipped.
- * The work was never the cost. Carrying yesterday into every turn was.
- *
- * `/clear` IS THE REPOSITORY'S OWN ANSWER, not an invention: `.claude/rules/agent-practices.md` says
- * *"`/clear` between unrelated topics; a fresh window beats stale history"*. It was a habit nobody could
- * keep because nothing reminded anyone. Here it is mechanical.
- *
- * WHO IS CLEARED, AND WHO IS NOT (#2483). `wake` only ever delivers to a session herdr reports `idle` or
- * `done`, so it is between tasks by definition. What that says about the NEXT order depends on the seat:
- *
- *   a STANDING seat (`ceo`, `product-manager`, `orchestrator`, `worker-capture`, `worker-tooling`,
- *   `worker-judge`) is cleared. Its orders really are unrelated topics -- the exact "unrelated topic" the
- *   rule is about -- and the row is the state (`agent-practices.md` again), so it carries nothing across
- *   tasks worth keeping.
- *
- *   a PER-ROW INSTANCE (a spawned `worker-<n>`, a `reviewer-<n>`; {@link isPerRowInstance}) is NOT. Its one
- *   row is its whole life, so a failing check, a refusal or a conflict on ITS pull request is the SAME task
- *   and not an unrelated one: wiping the window discards exactly what the order is about (chairman, via
- *   `ceo`, 2026-09-25). The cost is bounded by one row's lifetime, which is why `/compact` is not added either.
- *
- * NOT `agent start`. Spawning a fresh worker per cause reaches the same context floor and costs a process
- * restart, a pane at a shell prompt, and a window where the session is neither old nor new. `/clear`
- * reaches the floor -- measured 690k -> 37k on worker-capture -- without any of that.
- *
- * MEASURED, NOT ASSUMED: 690k -> 37k on a real session, an 18x cut in per-turn input.
- *
- * THE SETTLE IS A SEAM, AND THE DEFAULT IS THE REAL SLEEP (#2546). `sleep` is what waits `CLEAR_SETTLE_MS`; production passes
- * nothing and blocks for the measured five seconds, exactly as before. A test that drives a clear for some OTHER
- * property injects a recording fake and does not pay it -- `wake-clear-settle.test.ts` pins the order (clear, wait, settle,
- * order), the exact value, and ONE test with no injection that measures the real delay, so a default that quietly became
- * a no-op is caught there and not by a fast suite going green.
- *
- * THE SUBMIT/SETTLE MECHANISM ITSELF IS {@link settleAfter}, shared with `/compact` ({@link compactContext},
- * #2688): the incident that shaped it, and why the wait is a delay rather than a signal, are on that
- * function rather than repeated here.
- *
- *
- * @param [sleep] blocks for `ms`; real by default
- * @returns a refusal to report, or `null` when the context was reset
- */
-export function clearContext(run: (args: string[]) => string, label: string, sleep: (ms: number) => void = sleepSync): string | null {
-  return settleAfter(run, label, "/clear", sleep);
-}
-
-/**
- * `/compact` BEFORE AN OVER-THRESHOLD INSTANCE'S ORDER (#2688) -- the same submit/settle/order sequence as
- * `clearContext`, and for the same reason: `/compact` returns to a prompt with no observable
- * state-change signal either.
- *
- * ONLY {@link prepareContext} CALLS THIS, for a seat whose window is kept (a per-row instance, a persistent seat) or recent
- * (a standing lead, #3440) and over its threshold. A standing lead that is not recent is `/clear`ed to the floor, which has nothing to compact.
- *
- * COMPACTION KEEPS THE THREAD; A CLEAR DOES NOT. #2483 stands unchanged -- a per-row instance is still
- * never `/clear`ed, because its one row is its whole life and a failing check on its own pull request is
- * the same task, not an unrelated one. `/compact` summarises that same window rather than wiping it.
- *
- *
- * @param [sleep] blocks for `ms`; real by default
- * @returns a refusal to report, or `null` when the command landed
- */
-export function compactContext(run: (args: string[]) => string, label: string, sleep: (ms: number) => void = sleepSync): string | null {
-  return settleAfter(run, label, "/compact", sleep);
-}
-
-/**
- * WHAT HAPPENS TO THE WINDOW BEFORE AN ORDER, FOR EVERY PATH THAT DELIVERS ONE (`deliver` here, `clearThenPrompt` in
- * `prompt-session.ts`): a per-row instance ({@link isPerRowInstance}) and a PERSISTENT seat ({@link isPersistentRole}) keep it and are
- * `/compact`ed over {@link COMPACT_THRESHOLD_TOKENS} (#2483, #2688, #3415); any OTHER standing seat reads the clock second
- * ({@link recentOrderAction}, #3440) -- a persistent seat never reaches it. Both callers go through here, because fixing one leaves the
- * reviewer wiped by its own author.
- *
- * AN UNREADABLE TRANSCRIPT HAS TWO OPPOSITE DEFAULTS, one for each reason a window is kept: an instance's is not assumed large
- * (nothing is sent, #2688), a lead's is not assumed small (it is cleared, #3440), because each is the one that costs less when the reading is wrong.
- *
- *
- *
- *   `sleep` is `clearContext`'s settle, passed on as it came; `contextRoot` is {@link instanceCacheRead}'s transcript root;
- *   `sessions` the roster {@link isPersistentRole} reads; `clock` the seat's last-order record and the time, all injectable
- * @returns what was done ({@link CONTEXT_ACTION}), the refusal of
- *   the command that did it, and why a state file kept a clear from being chosen (#4072)
- */
-export function prepareContext(run: (args: string[]) => string, label: string, { sleep, contextRoot, sessions = SESSIONS_FILE, clock = NO_CLOCK }: { sleep?: (ms: number) => void; contextRoot?: string; sessions?: string | URL; clock?: OrderClock; } = {}): { action: string; refusal: string | null; stateRefusal?: string; } {
-  const { action, stateRefusal } = keepsContext(label, sessions)
-    ? { action: overThreshold(label, contextRoot), stateRefusal: null } : recentOrderAction(label, clock, contextRoot);
-  // `stateRefusal` rides along only when there is one, so every caller and test that reads the old two-key shape reads it unchanged.
-  const why = stateRefusal === null ? {} : { stateRefusal };
-  if (action === CONTEXT_ACTION.CLEARED) return { action, refusal: clearContext(run, label, sleep), ...why };
-  if (action === CONTEXT_ACTION.COMPACTED) return { action, refusal: compactContext(run, label, sleep), ...why };
-  return { action, refusal: null };
-}
-
-/**
- * The order as it is TYPED: a reviewer's carries the sentence naming its verified checkout ({@link withReviewCheckout}).
- */
-function carriedOrder(order: { session: string; prompt: string; }, target: { order?: { prompt: string; }; }) {
-  return target.order === undefined ? order : { ...order, ...target.order };
-}
-
-/**
  * A refusal that says the AGENT IS GONE (herdr's `agent_not_found`), as {@link settleAfter} quotes it. Such an order cannot land at all,
  * so it is UNDELIVERED; every other refusal of a context command leaves a session the prompt can still reach.
  */
 const AGENT_ABSENT = /agent_not_found/;
-
-/**
- * WHAT HAPPENS TO THE WINDOW BEFORE THIS ORDER (see {@link prepareContext}): `action` is a {@link CONTEXT_ACTION} value, `note` the
- * refusal of the context command when one was refused and the order still goes, and `undelivered` the refusal that stops it.
- * A process this tick STARTED has nothing to clear, so it is `cleared` without a command; a RESUME (#2470) is `kept` without one,
- * because its whole point is the context the session still has and a clear would wipe exactly what the interrupted turn had built.
- *
- * A REFUSED `/clear` OR `/compact` IS NOT A DELIVERY, AND IS NOT "DELIVERED ANYWAY" EITHER (#3546). The order goes after a refusal
- * that left the session reachable -- a window left big costs more than one cleared, which beats an order not sent -- but the word for
- * that was filed under `refused`, which the tick prints as UNDELIVERED, so one line said both. Now the order has ONE status: the
- * refusal rides on the DELIVERED line as `note`, and the prompt that follows is the real check, whose own refusal is UNDELIVERED. A refusal
- * that says the agent is gone (`agent_not_found`) is the one case where the order cannot land, and it stops here with herdr's words.
- *
- * @param ctx `contextRoot` is {@link instanceCacheRead}'s transcript root (#2688)
- */
-function contextBefore(order: { causeKey: string; resume?: boolean; }, { run, sleep, contextRoot, clock, target }: {
-        run: (args: string[]) => string; sleep?: (ms: number) => void; contextRoot?: string; clock?: OrderClock;
-        target: { label: string; profile?: object; };
-    }): { action: string; note: string | null; } | { undelivered: string; } {
-  if (order.resume === true) return { action: CONTEXT_ACTION.KEPT, note: null };
-  if (target.profile) return { action: CONTEXT_ACTION.CLEARED, note: null };
-  const { action, refusal, stateRefusal } = prepareContext(run, target.label, { sleep, contextRoot, clock });
-  if (refusal === null) return { action, note: stateRefusal ?? null };
-  return AGENT_ABSENT.test(refusal) ? { undelivered: refusal } : { action, note: refusal };
-}
 
 // --- #3546: A STARTED AGENT'S FIRST PROMPT IS CONFIRMED SUBMITTED, NOT ASSUMED ---
 
@@ -819,159 +481,6 @@ const START_POLL_MS = 500;
  * taken and has already ended reads `done`, which counts: a fast reply must not be mistaken for a lost one.
  */
 const PROMPT_TAKEN = new Set(["working", "blocked", "done"]);
-
-/**
- * Read one agent: `{status, ready}`. THROWS when herdr cannot answer, and the caller says what that cost.
- */
-export function readAgent(run: (args: string[]) => string, label: string): { status: string; ready: boolean; } {
-  const agent = JSON.parse(run(["--session", "org", "agent", "get", herdrAgentName(label)]))?.result?.agent;
-  if (agent === undefined) throw new Error("herdr's answer named no agent");
-  return { status: String(agent.agent_status), ready: agent.interactive_ready === true };
-}
-
-/**
- * Re-read `label` every {@link START_POLL_MS} until `met` holds of what herdr says, or `boundMs` has gone by. The bound is the SUM OF
- * THE WAITS, injected like {@link clearContext}'s settle, so a test does not pay it and a real call is bounded to a little over it.
- *
- *
- * @returns `last` is the final reading, or why there was none
- */
-function pollAgent(run: (args: string[]) => string, label: string, { met, boundMs, sleep }: { met: (facts: { status: string; ready: boolean; }) => boolean; boundMs: number; sleep: (ms: number) => void; }): { met: true; } | { met: false; last: string; } {
-  let last = "herdr never answered";
-  for (let waited = 0; ; waited += START_POLL_MS) {
-    try {
-      const facts = readAgent(run, label);
-      if (met(facts)) return { met: true };
-      last = `${facts.status}, interactive_ready=${facts.ready}`;
-    } catch (err) {
-      last = `unreadable: ${herdrReason(err)}`;
-    }
-    if (waited >= boundMs) return { met: false, last };
-    sleep(START_POLL_MS);
-  }
-}
-
-/**
- * Has this STARTED agent reached the point where a prompt will be submitted, or why not (#3546, done-when 1)? `agent start` returning is
- * not it: a prompt sent before herdr reports `interactive_ready` can be typed and never submitted. Nothing is typed until it does.
- *
- * @returns why the order is held back, or `null` when the agent is ready
- */
-function notReadyWhy(run: (args: string[]) => string, label: string, sleep: (ms: number) => void): string | null {
-  const ready = pollAgent(run, label, { met: (f) => f.ready && f.status === "idle", boundMs: READY_BOUND_MS, sleep });
-  return ready.met ? null : `"${label}" started but herdr never reported it interactive-ready within ${READY_BOUND_MS / 1000}s `
-    + `(${ready.last}); nothing was typed`;
-}
-
-/**
- * Did the agent TAKE the prompt just sent (#3546, done-when 2)? Waits {@link SUBMIT_BOUND_MS} for it to leave `idle`; if it has not, the text
- * is in the box unsubmitted (a newline landed where the submit should have), so the gate sends ONE Enter and waits {@link ENTER_BOUND_MS}.
- * The Enter is sent only on that evidence: an agent that went `working` is never sent one, or it would submit an empty line into its first turn.
- *
- * @returns why the order is UNDELIVERED, or `null` when the agent took it
- */
-function untakenWhy(run: (args: string[]) => string, label: string, sleep: (ms: number) => void): string | null {
-  const taken = (f: { status: string; }) => PROMPT_TAKEN.has(f.status);
-  if (pollAgent(run, label, { met: taken, boundMs: SUBMIT_BOUND_MS, sleep }).met) return null;
-  try {
-    run(["--session", "org", "agent", "send-keys", herdrAgentName(label), "enter"]);
-  } catch (err) {
-    return `"${label}" stayed idle ${SUBMIT_BOUND_MS / 1000}s after its prompt and the Enter was refused (${herdrReason(err)})`;
-  }
-  const after = pollAgent(run, label, { met: taken, boundMs: ENTER_BOUND_MS, sleep });
-  return after.met ? null : `"${label}" never started a turn: still ${after.last} ${ENTER_BOUND_MS / 1000}s after one Enter, `
-    + `${SUBMIT_BOUND_MS / 1000}s after its prompt`;
-}
-
-/**
- * Undo a start whose first prompt did not land: close the workspace this tick opened, and release the row it claimed for the
- * role, so the gate offers the order again as an ORDER (the row reads unclaimed, a fresh process is started) and not as a second copy typed
- * on top of the text already in this one's box. The same two undos {@link spawnWorker} makes when the start itself fails.
- *
- *
- * @returns a clause to append to the refusal being reported
- */
-function abandonedStart(target: { label: string; workspace?: string; claimed?: ClaimedRow; }, { run, claimer, env }: { run: (args: string[]) => string; claimer?: SpawnClaimer; env?: Record<string, string>; }): string {
-  const closed = target.workspace === undefined ? "" : closedNote(run, target.workspace);
-  const released = target.claimed !== undefined && claimer !== undefined
-    ? claimer.release(target.claimed, target.label, env ?? spawnEnvironment()) : "";
-  return `${closed}${released}`;
-}
-
-/**
- * IS THIS ORDER A FOLLOW-UP, whose session already holds the first-contact preamble (#2538)? Only a target that was neither
- * started this tick (`profile`) nor cleared before the order does. A resume is kept too, but a process this tick STARTED for one is
- * new and knows nothing, so it is briefed however it was ordered.
- *  @param context a {@link CONTEXT_ACTION} value
- */
-function isFollowUp(target: { profile?: object; }, context: string) {
-  return context !== CONTEXT_ACTION.CLEARED && target.profile === undefined;
-}
-
-/**
- * Type the order into `target` and, for a process this tick STARTED, make sure it was TAKEN (#3546).
- *
- * A STARTED AGENT IS PROMPTED ONLY ONCE herdr reports it interactive-ready ({@link notReadyWhy}), and the prompt is CONFIRMED by the agent
- * leaving `idle` ({@link untakenWhy}), with one Enter if it did not. Either failure ABANDONS the start ({@link abandonedStart}): the order
- * is UNDELIVERED with the reason, never STARTED. A refused prompt keeps the old behaviour -- the process is left running for the next tick's
- * `route` -- because nothing was typed into it. A standing session or a live instance is prompted exactly as before: it is not new, and its
- * prompt is not the first thing its terminal has been asked.
- *
- *
- *
- * @param how `orderId` is the wake id the follow-up header names (#4068)
- * @returns why the order is UNDELIVERED, or `null` when it landed
- */
-export function promptTarget(order: { causeKey: string; session: string; prompt: string; briefRole?: string; }, target: { label: string; profile?: object; claimed?: ClaimedRow; workspace?: string; order?: { prompt: string; }; }, { run, sleep = sleepSync, launch, context, claimer, env, orderId, blocking = () => readBlockingRecord(stateEntryPath("")) }: {
-        run: (args: string[]) => string; sleep?: (ms: number) => void; launch?: LaunchFacts; context: string;
-        claimer?: SpawnClaimer; env?: Record<string, string>; orderId?: string; blocking?: () => BlockingRecord | null;
-    }): string | null {
-  const started = target.profile !== undefined;
-  const notReady = started ? notReadyWhy(run, target.label, sleep) : null;
-  if (notReady !== null) return `${notReady}${abandonedStart(target, { run, claimer, env })}`;
-  try {
-    run(["--session", "org", "agent", "prompt", herdrAgentName(target.label),
-      addressed(carriedOrder(order, target), target.label,
-        { ...launch, spawned: target.claimed, followUp: isFollowUp(target, context), context, orderId, blocking: blocking(), model: (target.profile as { model?: string } | undefined)?.model,
-          // #832: the brief a ONE-SHOT order names; absent on every other order, and `addressed`'s default is then the engineer's, byte for byte.
-          briefRole: order.briefRole })]);
-  } catch (err) {
-    // A STARTED PROCESS IS LEFT RUNNING HERE, and the causeKey is NOT recorded. It is a healthy, idle
-    // session under a roster label, so the next tick's `route` offers it this same order by the ordinary
-    // path; closing it would throw away a working engineer to tidy up a failed prompt.
-    return `herdr refused the prompt to "${target.label}" (${firstLine(err)})`;
-  }
-  const untaken = started ? untakenWhy(run, target.label, sleep) : null;
-  return untaken === null ? null : `${untaken}${abandonedStart(target, { run, claimer, env })}`;
-}
-
-/** The tick-log suffix of a numbered repeat order. */
-function continuationNote(continuation: { number: number; escalated: boolean; } | null) {
-  if (continuation === null) return "";
-  return ` [continuation ${continuation.number}${continuation.escalated ? ` -> ${CONTINUATION_ESCALATE_TO}` : ""}]`;
-}
-
-/**
- * WHAT A LANDED DELIVERY WRITES TO THE CLAIM-ORDERS RECORD (#4070): one `continuation` line for a numbered repeat order (claim, cause, number, and who
- * got it), and one `arm` line for a worker this delivery STARTED -- written at the spawn, once, so a report groups by arm without recomputing it. The line carries BOTH
- * arms (`arm`, the calm A/B's, and `tripsArm`, the round-trips A/B's, #4182), so the 2 by 2 is read from one record.
- */
-function noteClaimOrders(claimOrders: ClaimOrders | undefined, { gateOrder, target, continuation, at }: {
-        gateOrder: { session: string; cause?: string; causeKey: string; }; target: { label: string; profile?: { model?: string; }; claimed?: ClaimedRow; };
-        continuation: { claim: string; number: number; } | null; at: number;
-    }) {
-  if (claimOrders === undefined) return;
-  if (continuation !== null) {
-    claimOrders.counts.set(continuation.claim, continuation.number);
-    claimOrders.append({ kind: "continuation", at, claim: continuation.claim, cause: gateOrder.cause, continuation: continuation.number,
-      session: gateOrder.session, to: target.label, causeKey: gateOrder.causeKey });
-  }
-  if (target.profile !== undefined && target.claimed !== undefined) {
-    // `model` (#4630) is what the worker STARTED on, so the escalation reads it from the record and never from the row's label, which a restart does not change.
-    claimOrders.append({ kind: "arm", at, session: target.label, row: target.claimed.row, ...(target.claimed.key ? { key: target.claimed.key } : {}), arm: armOf(target.claimed.row),
-      tripsArm: tripsArmOf(target.claimed.row), model: target.profile.model });
-  }
-}
 
 /** `deliver`'s options: the seams a caller may replace, on top of the reviewer's own (`Partial<ReviewerDeps>`). */
 type DeliverDeps = {
@@ -1144,6 +653,497 @@ export function deliver(orders: readonly { session: string; causeKey: string; pr
 }
 
 /**
+ * WHAT A LANDED DELIVERY WRITES TO THE CLAIM-ORDERS RECORD (#4070): one `continuation` line for a numbered repeat order (claim, cause, number, and who
+ * got it), and one `arm` line for a worker this delivery STARTED -- written at the spawn, once, so a report groups by arm without recomputing it. The line carries BOTH
+ * arms (`arm`, the calm A/B's, and `tripsArm`, the round-trips A/B's, #4182), so the 2 by 2 is read from one record.
+ */
+function noteClaimOrders(claimOrders: ClaimOrders | undefined, { gateOrder, target, continuation, at }: {
+        gateOrder: { session: string; cause?: string; causeKey: string; }; target: { label: string; profile?: { model?: string; }; claimed?: ClaimedRow; };
+        continuation: { claim: string; number: number; } | null; at: number;
+    }) {
+  if (claimOrders === undefined) return;
+  if (continuation !== null) {
+    claimOrders.counts.set(continuation.claim, continuation.number);
+    claimOrders.append({ kind: "continuation", at, claim: continuation.claim, cause: gateOrder.cause, continuation: continuation.number,
+      session: gateOrder.session, to: target.label, causeKey: gateOrder.causeKey });
+  }
+  if (target.profile !== undefined && target.claimed !== undefined) {
+    // `model` (#4630) is what the worker STARTED on, so the escalation reads it from the record and never from the row's label, which a restart does not change.
+    claimOrders.append({ kind: "arm", at, session: target.label, row: target.claimed.row, ...(target.claimed.key ? { key: target.claimed.key } : {}), arm: armOf(target.claimed.row),
+      tripsArm: tripsArmOf(target.claimed.row), model: target.profile.model });
+  }
+}
+
+/** The tick-log suffix of a numbered repeat order. */
+function continuationNote(continuation: { number: number; escalated: boolean; } | null) {
+  if (continuation === null) return "";
+  return ` [continuation ${continuation.number}${continuation.escalated ? ` -> ${CONTINUATION_ESCALATE_TO}` : ""}]`;
+}
+
+/**
+ * Type the order into `target` and, for a process this tick STARTED, make sure it was TAKEN (#3546).
+ *
+ * A STARTED AGENT IS PROMPTED ONLY ONCE herdr reports it interactive-ready ({@link notReadyWhy}), and the prompt is CONFIRMED by the agent
+ * leaving `idle` ({@link untakenWhy}), with one Enter if it did not. Either failure ABANDONS the start ({@link abandonedStart}): the order
+ * is UNDELIVERED with the reason, never STARTED. A refused prompt keeps the old behaviour -- the process is left running for the next tick's
+ * `route` -- because nothing was typed into it. A standing session or a live instance is prompted exactly as before: it is not new, and its
+ * prompt is not the first thing its terminal has been asked.
+ *
+ *
+ *
+ * @param how `orderId` is the wake id the follow-up header names (#4068)
+ * @returns why the order is UNDELIVERED, or `null` when it landed
+ */
+export function promptTarget(order: { causeKey: string; session: string; prompt: string; briefRole?: string; }, target: { label: string; profile?: object; claimed?: ClaimedRow; workspace?: string; order?: { prompt: string; }; }, { run, sleep = sleepSync, launch, context, claimer, env, orderId, blocking = () => readBlockingRecord(stateEntryPath("")) }: {
+        run: (args: string[]) => string; sleep?: (ms: number) => void; launch?: LaunchFacts; context: string;
+        claimer?: SpawnClaimer; env?: Record<string, string>; orderId?: string; blocking?: () => BlockingRecord | null;
+    }): string | null {
+  const started = target.profile !== undefined;
+  const notReady = started ? notReadyWhy(run, target.label, sleep) : null;
+  if (notReady !== null) return `${notReady}${abandonedStart(target, { run, claimer, env })}`;
+  try {
+    run(["--session", "org", "agent", "prompt", herdrAgentName(target.label),
+      addressed(carriedOrder(order, target), target.label,
+        { ...launch, spawned: target.claimed, followUp: isFollowUp(target, context), context, orderId, blocking: blocking(), model: (target.profile as { model?: string } | undefined)?.model,
+          // #832: the brief a ONE-SHOT order names; absent on every other order, and `addressed`'s default is then the engineer's, byte for byte.
+          briefRole: order.briefRole })]);
+  } catch (err) {
+    // A STARTED PROCESS IS LEFT RUNNING HERE, and the causeKey is NOT recorded. It is a healthy, idle
+    // session under a roster label, so the next tick's `route` offers it this same order by the ordinary
+    // path; closing it would throw away a working engineer to tidy up a failed prompt.
+    return `herdr refused the prompt to "${target.label}" (${firstLine(err)})`;
+  }
+  const untaken = started ? untakenWhy(run, target.label, sleep) : null;
+  return untaken === null ? null : `${untaken}${abandonedStart(target, { run, claimer, env })}`;
+}
+
+/**
+ * The prompt as the woken session receives it: the order's text, prefixed with WHO IT IS.
+ *
+ * THE DEFECT THIS FIXES, seen in production 2026-09-17. `work-gate`'s row order says *"claim it with
+ * `row-claim.ts claim <n> --session=<you> --branch=agent/<branch>`"*, and `<you>` is a placeholder no
+ * woken agent can resolve. A freshly spawned session has no memory and no assignment: it knows the work
+ * but not its own name. The first engineer woken by this system stopped and asked a human which session
+ * it was, rather than guess a name and mutate shared GitHub state under it -- which was the RIGHT call
+ * on its part and a hole in this one. `wake` has always known the answer: it just routed the order.
+ *
+ * AND WHO TO ASK, because "ask a human" is the other half of the same hole. `.claude/rules/agent-
+ * practices.md` already routes questions -- *"product-manager is the first reader for rows, the queue
+ * and process"* -- but a session woken with no context has not necessarily read that yet, and the whole
+ * point of this design is that nobody is sitting at that terminal. An agent that blocks on a human it
+ * cannot reach is an agent that has stopped.
+ *
+ * AND, FOR AN ENGINEER ONLY, THE BRIEF TO READ (#2406). No code read `sessions.json`'s `brief` field, and this
+ * function named no file under `docs/roles`, so a spawned engineer -- which starts knowing nothing -- was
+ * never told the acceptance standard or the resource ban. {@link engineerBriefLine} adds one line for the
+ * roster's engineer roles and for no other label.
+ *
+ * A SPAWNED ENGINEER'S ORDER IS DIFFERENT IN KIND (#2405): its row is already claimed and it is already in the
+ * row's worktree, so `spawned` REPLACES the order's text with {@link spawnedPrompt} -- there is no claim command
+ * to run and no other directory to name -- AND IT CARRIES NO AUTONOMY PARAGRAPHS (#3444): identity, that text, and the one sentence sending it to
+ * `engineer.md`, which says them once ({@link autonomyParagraphs}). A STANDING session keeps the order's own text, with `LAUNCH_PLACEHOLDER`
+ * filled by {@link launchAdvice}. `engineers` and `families` are parameters so a test can hand `addressed` a roster.
+ *
+ * A FOLLOW-UP GETS ONE LINE, NOT THIS WHOLE WRAPPER (#2538). `followUp` is `deliver`'s and `clearThenPrompt`'s say-so that the
+ * target was neither started nor cleared for this order, so its window already holds all of the above; the default is the full
+ * form, so a caller that does not know is never the one that leaves a session unbriefed. A `spawned` order is never a follow-up.
+ *
+ * `context` IS WHAT {@link prepareContext} DID TO THIS WINDOW (#3440): it fills {@link CONTEXT_PLACEHOLDER} in a batched order's header,
+ * and a kept or compacted STANDING seat's follow-up says its earlier readings are stale ({@link staleReadingsClause}). Absent, the
+ * placeholder reads as a clear -- the sentence that was true of every delivery before #3440.
+ *
+ *
+ * @param label the concrete session this went to
+ * `briefRole` (#828) is the role brief a SPAWNED seat is sent to, the engineer's by default (byte-identical to the sentence before #828); it is read on the `spawned` branch only, and nothing passes it yet.
+ * `blocking` (#4605) is the gate's last count of shelved rows, which `blastTail` turns into the spawned order's `your claim blocks N rows` line; absent, no line, so a caller that does not read it is never the one that invents one.
+ * `orderId` (#4068) is the wake id the follow-up header names and the ledger line for this delivery records; see {@link FOLLOW_UP_HEADER}.
+ * `model` (#5113) is the model a SPAWNED seat was started on; a Haiku one gets {@link haikuBriefTail} when `workers.haikuBrief` is on, and absent it, nothing is added.
+ */
+export function addressed(order: { session: string; prompt: string; title?: string; causeKey?: string; cause?: string; }, label: string,
+  { spawned, followUp = false, context, orderId, blocking = null, now = Date.now(), engineers = engineerRoles(), families = SPARE_FAMILIES,
+    briefRole = "engineer", model, ...launch }: LaunchFacts & {
+      spawned?: ClaimedRow; followUp?: boolean; context?: string; orderId?: string; engineers?: string[]; blocking?: BlockingRecord | null; now?: number; model?: string;
+      families?: readonly import("../arm-pr.ts").SpareFamily[]; briefRole?: string;
+  } = {}) {
+  // `<you>` SUBSTITUTED, not merely explained: the order's own command text carries the placeholder, and
+  // an agent that has been told its name still has to edit the command it was handed. Handing it a
+  // command it can run is the difference between an instruction and a task.
+  const prompt = spawned ? spawnedPrompt(order, spawned)
+    : order.prompt.replaceAll("<you>", label).replaceAll(LAUNCH_PLACEHOLDER, launchAdvice(label, launch))
+      .replaceAll(CONTEXT_PLACEHOLDER, contextSentence(context));
+  if (followUp && !spawned) return `${FOLLOW_UP_HEADER(label, { orderId, cause: order.cause })}${staleReadingsClause(label, context)}\n\n${prompt}`;
+  const identity = `You are \`${label}\`, an org session in this repository. Use that name wherever a command `
+    + `asks which session you are (\`--session=${label}\`).\n\n`;
+  if (spawned) {
+    const brief = briefRole === "engineer" ? ENGINEER_BRIEF_SENTENCE : briefRoleSentence(briefRole);
+    return `${identity}${prompt}\n\n${brief}${calmTail(spawned.row)}${tripsTail(spawned.row)}${blastTail(spawned.row, blocking, now)}${haikuBriefTail(model)}`;
+  }
+  return `${identity}${prompt}\n\n${engineerBriefLine(label, engineers, families)}${autonomyParagraphs(order, label)}`;
+}
+
+/**
+ * The paragraph that tells an ENGINEER to read {@link ENGINEER_BRIEF}, or nothing for any other label.
+ *
+ * MEMBERSHIP IN THE ROSTER, NOT A NAME TEST: the roster is `sessions.json`'s engineer roles, so a role added
+ * there is briefed with no edit here, and `ceo`, `product-manager`, `orchestrator` and a reviewer -- none of
+ * which is an engineer role -- are not told to read a brief written for someone else.
+ *
+ * A SPARE-FAMILY MEMBER IS A MEMBER (#2403): `engineerRoles` lists ADDRESSES, and `worker-9` is listed nowhere, so
+ * an address-only test would leave the instance the pilot spawns -- the one that starts knowing nothing -- the one
+ * engineer never told to read the brief. The family is read from the same file, so it is a rule and not a name test.
+ */
+function engineerBriefLine(label: string, engineers: string[], families: readonly import("../arm-pr.ts").SpareFamily[]) {
+  if (!engineers.includes(label) && familyMember(label, families) === null) return "";
+  return `${ENGINEER_BRIEF_SENTENCE}\n\n`;
+}
+
+/**
+ * THE CALM FINISH PARAGRAPH, LAST, FOR A `calm`-ARM ROW'S FIRST-CONTACT PREAMBLE AND NOTHING ELSE (#4070, #4055 move 2): empty for a `control` row, so
+ * the two arms' preambles are byte-identical up to it, and a follow-up never reaches this (`addressed` returns before). The arm is {@link armOf}'s.
+ */
+function calmTail(row: number) {
+  return armOf(row) === ARM.CALM ? `\n\n${CALM_FINISH_PARAGRAPH}` : "";
+}
+
+/**
+ * THE ROUND-TRIPS PARAGRAPH, AFTER THE CALM ONE, FOR A `batched`-ARM ROW'S FIRST-CONTACT PREAMBLE AND NOTHING ELSE (#4182): empty for a `control` row, so a
+ * control row's preamble is byte-identical to the calm A/B's. The arm is {@link tripsArmOf}'s, assigned from a different bit of the row number than {@link armOf}'s.
+ */
+function tripsTail(row: number) {
+  return tripsArmOf(row) === TRIPS_ARM.BATCHED ? `\n\n${ROUND_TRIPS_PARAGRAPH}` : "";
+}
+
+/**
+ * THE THREE PARAGRAPHS A STANDING SEAT AND A REVIEWER READ AFTER THE ORDER, EVERY FIRST ORDER (#3444): autonomy, the end-of-turn rule and
+ * what to do when the action is not yours. A spawned engineer is NOT given them: they live in `engineer.md` ({@link ENGINEER_BRIEF}) once
+ * and the one sentence above sends it there, so the order does not repeat what it tells the engineer to read.
+ *
+ * THE STORY BEHIND THE END-OF-TURN RULE, moved here from the order (#3444) where it was read on every delivery by an agent that cannot
+ * use it: on 2026-09-21 `product-manager` ended two consecutive turns asking permission to file a COMPLETE, EVIDENCED ROW DRAFT (two
+ * incidents, commit hashes, timestamps) -- filing being the first line of its own brief -- and the row did not get filed.
+ */
+function autonomyParagraphs(order: { session: string; cause?: string; }, label: string) {
+  return "Work autonomously to the end: nobody is at this terminal to answer you. If something genuinely "
+    + `blocks you, say so on the row and message \`${escalationFor(label)}\` -- never stop and wait on a `
+    + `human. ${isReviewerOrder(order) ? REVIEWER_CLAIMS_NO_ROW : REFUSED_CLAIM_IS_AN_ANSWER}\n\n`
+    + "ENDING YOUR TURN WITH A QUESTION IS THE SAME AS STOPPING. Nobody reads this terminal, so "
+    + "\"want me to file it?\" and not filing it are the same outcome -- except the first also looks "
+    + "like progress. IF THE ACTION IS IN YOUR LANE, TAKE IT AND REPORT WHAT YOU DID.\n"
+    + "IF IT IS GENUINELY NOT YOURS, that is not a question either: say what you would do, name who "
+    + `owns it, and route it -- \`${ANSWER_PREFIX}<session>\` on the row for a ruling, or the row itself for work. `
+    + "Then end your turn. The gate will bring you back when something changes; waiting is never your "
+    + "job, and polling a pull request for a verdict that has its own cause is a turn spent on a "
+    + "question the tick already answers.";
+}
+
+/**
+ * Who a session escalates to when it is genuinely blocked.
+ *
+ * `product-manager` IS THE FIRST READER FOR ROWS, per the routing rule -- but this line was appended to
+ * every order regardless of who received it, so the order that woke `product-manager` told it to message
+ * ITSELF, and the chairman read that as the order having fired twice. `ceo` is `product-manager`'s own
+ * onward route in that same rule ("three things come up from product-manager to ceo"), and `ceo`'s is the
+ * chairman -- which no session can message, so it says so rather than naming a dead end.
+ */
+function escalationFor(label: string) {
+  if (label === "product-manager") return "ceo";
+  if (label === "ceo") return "the chairman on the row itself -- no session can message them";
+  return "product-manager";
+}
+
+/**
+ * WHAT THIS DELIVERY DID TO THE WINDOW, in the words an order's header quotes (#3440). The sentence "each delivery clears your context
+ * first" was true of every standing delivery until a recent window was kept, and is false of a kept one, so it is said per delivery.
+ * @param context a {@link CONTEXT_ACTION} value; absent reads as a clear, as it did before #3440
+ */
+function contextSentence(context: string | undefined) {
+  if (context === CONTEXT_ACTION.KEPT) return "THIS DELIVERY KEPT YOUR CONTEXT (your previous order was recent and your window is small).";
+  if (context === CONTEXT_ACTION.COMPACTED) return "THIS DELIVERY COMPACTED YOUR CONTEXT (your previous order was recent and your window is large): a summary of it remains.";
+  return "THIS DELIVERY CLEARED YOUR CONTEXT first, so what a previous order built is gone.";
+}
+
+/**
+ * ONE CLAUSE FOR A STANDING SEAT WHOSE WINDOW WAS KEPT (#3440): it holds readings from earlier turns, and acting on an hour-old reading
+ * of a row is the failure the clear used to prevent for free. A per-row instance's follow-up is unchanged byte for byte (#2483).
+ */
+function staleReadingsClause(label: string, context: string | undefined) {
+  const kept = context === CONTEXT_ACTION.KEPT || context === CONTEXT_ACTION.COMPACTED;
+  if (!kept || isPerRowInstance(label)) return "";
+  return " Your window was NOT cleared, so what it holds from earlier turns is a reading at a moment: re-read the row, the PR and the API before acting on it.";
+}
+
+/**
+ * The order as it is TYPED: a reviewer's carries the sentence naming its verified checkout ({@link withReviewCheckout}).
+ */
+function carriedOrder(order: { session: string; prompt: string; }, target: { order?: { prompt: string; }; }) {
+  return target.order === undefined ? order : { ...order, ...target.order };
+}
+
+/**
+ * Has this STARTED agent reached the point where a prompt will be submitted, or why not (#3546, done-when 1)? `agent start` returning is
+ * not it: a prompt sent before herdr reports `interactive_ready` can be typed and never submitted. Nothing is typed until it does.
+ *
+ * @returns why the order is held back, or `null` when the agent is ready
+ */
+function notReadyWhy(run: (args: string[]) => string, label: string, sleep: (ms: number) => void): string | null {
+  const ready = pollAgent(run, label, { met: (f) => f.ready && f.status === "idle", boundMs: READY_BOUND_MS, sleep });
+  return ready.met ? null : `"${label}" started but herdr never reported it interactive-ready within ${READY_BOUND_MS / 1000}s `
+    + `(${ready.last}); nothing was typed`;
+}
+
+/**
+ * Re-read `label` every {@link START_POLL_MS} until `met` holds of what herdr says, or `boundMs` has gone by. The bound is the SUM OF
+ * THE WAITS, injected like {@link clearContext}'s settle, so a test does not pay it and a real call is bounded to a little over it.
+ *
+ *
+ * @returns `last` is the final reading, or why there was none
+ */
+function pollAgent(run: (args: string[]) => string, label: string, { met, boundMs, sleep }: { met: (facts: { status: string; ready: boolean; }) => boolean; boundMs: number; sleep: (ms: number) => void; }): { met: true; } | { met: false; last: string; } {
+  let last = "herdr never answered";
+  for (let waited = 0; ; waited += START_POLL_MS) {
+    try {
+      const facts = readAgent(run, label);
+      if (met(facts)) return { met: true };
+      last = `${facts.status}, interactive_ready=${facts.ready}`;
+    } catch (err) {
+      last = `unreadable: ${herdrReason(err)}`;
+    }
+    if (waited >= boundMs) return { met: false, last };
+    sleep(START_POLL_MS);
+  }
+}
+
+/**
+ * Read one agent: `{status, ready}`. THROWS when herdr cannot answer, and the caller says what that cost.
+ */
+export function readAgent(run: (args: string[]) => string, label: string): { status: string; ready: boolean; } {
+  const agent = JSON.parse(run(["--session", "org", "agent", "get", herdrAgentName(label)]))?.result?.agent;
+  if (agent === undefined) throw new Error("herdr's answer named no agent");
+  return { status: String(agent.agent_status), ready: agent.interactive_ready === true };
+}
+
+/**
+ * Did the agent TAKE the prompt just sent (#3546, done-when 2)? Waits {@link SUBMIT_BOUND_MS} for it to leave `idle`; if it has not, the text
+ * is in the box unsubmitted (a newline landed where the submit should have), so the gate sends ONE Enter and waits {@link ENTER_BOUND_MS}.
+ * The Enter is sent only on that evidence: an agent that went `working` is never sent one, or it would submit an empty line into its first turn.
+ *
+ * @returns why the order is UNDELIVERED, or `null` when the agent took it
+ */
+function untakenWhy(run: (args: string[]) => string, label: string, sleep: (ms: number) => void): string | null {
+  const taken = (f: { status: string; }) => PROMPT_TAKEN.has(f.status);
+  if (pollAgent(run, label, { met: taken, boundMs: SUBMIT_BOUND_MS, sleep }).met) return null;
+  try {
+    run(["--session", "org", "agent", "send-keys", herdrAgentName(label), "enter"]);
+  } catch (err) {
+    return `"${label}" stayed idle ${SUBMIT_BOUND_MS / 1000}s after its prompt and the Enter was refused (${herdrReason(err)})`;
+  }
+  const after = pollAgent(run, label, { met: taken, boundMs: ENTER_BOUND_MS, sleep });
+  return after.met ? null : `"${label}" never started a turn: still ${after.last} ${ENTER_BOUND_MS / 1000}s after one Enter, `
+    + `${SUBMIT_BOUND_MS / 1000}s after its prompt`;
+}
+
+/**
+ * Undo a start whose first prompt did not land: close the workspace this tick opened, and release the row it claimed for the
+ * role, so the gate offers the order again as an ORDER (the row reads unclaimed, a fresh process is started) and not as a second copy typed
+ * on top of the text already in this one's box. The same two undos {@link spawnWorker} makes when the start itself fails.
+ *
+ *
+ * @returns a clause to append to the refusal being reported
+ */
+function abandonedStart(target: { label: string; workspace?: string; claimed?: ClaimedRow; }, { run, claimer, env }: { run: (args: string[]) => string; claimer?: SpawnClaimer; env?: Record<string, string>; }): string {
+  const closed = target.workspace === undefined ? "" : closedNote(run, target.workspace);
+  const released = target.claimed !== undefined && claimer !== undefined
+    ? claimer.release(target.claimed, target.label, env ?? spawnEnvironment()) : "";
+  return `${closed}${released}`;
+}
+
+/**
+ * IS THIS ORDER A FOLLOW-UP, whose session already holds the first-contact preamble (#2538)? Only a target that was neither
+ * started this tick (`profile`) nor cleared before the order does. A resume is kept too, but a process this tick STARTED for one is
+ * new and knows nothing, so it is briefed however it was ordered.
+ *  @param context a {@link CONTEXT_ACTION} value
+ */
+function isFollowUp(target: { profile?: object; }, context: string) {
+  return context !== CONTEXT_ACTION.CLEARED && target.profile === undefined;
+}
+
+/**
+ * WHAT HAPPENS TO THE WINDOW BEFORE THIS ORDER (see {@link prepareContext}): `action` is a {@link CONTEXT_ACTION} value, `note` the
+ * refusal of the context command when one was refused and the order still goes, and `undelivered` the refusal that stops it.
+ * A process this tick STARTED has nothing to clear, so it is `cleared` without a command; a RESUME (#2470) is `kept` without one,
+ * because its whole point is the context the session still has and a clear would wipe exactly what the interrupted turn had built.
+ *
+ * A REFUSED `/clear` OR `/compact` IS NOT A DELIVERY, AND IS NOT "DELIVERED ANYWAY" EITHER (#3546). The order goes after a refusal
+ * that left the session reachable -- a window left big costs more than one cleared, which beats an order not sent -- but the word for
+ * that was filed under `refused`, which the tick prints as UNDELIVERED, so one line said both. Now the order has ONE status: the
+ * refusal rides on the DELIVERED line as `note`, and the prompt that follows is the real check, whose own refusal is UNDELIVERED. A refusal
+ * that says the agent is gone (`agent_not_found`) is the one case where the order cannot land, and it stops here with herdr's words.
+ *
+ * @param ctx `contextRoot` is {@link instanceCacheRead}'s transcript root (#2688)
+ */
+function contextBefore(order: { causeKey: string; resume?: boolean; }, { run, sleep, contextRoot, clock, target }: {
+        run: (args: string[]) => string; sleep?: (ms: number) => void; contextRoot?: string; clock?: OrderClock;
+        target: { label: string; profile?: object; };
+    }): { action: string; note: string | null; } | { undelivered: string; } {
+  if (order.resume === true) return { action: CONTEXT_ACTION.KEPT, note: null };
+  if (target.profile) return { action: CONTEXT_ACTION.CLEARED, note: null };
+  const { action, refusal, stateRefusal } = prepareContext(run, target.label, { sleep, contextRoot, clock });
+  if (refusal === null) return { action, note: stateRefusal ?? null };
+  return AGENT_ABSENT.test(refusal) ? { undelivered: refusal } : { action, note: refusal };
+}
+
+/**
+ * WHAT HAPPENS TO THE WINDOW BEFORE AN ORDER, FOR EVERY PATH THAT DELIVERS ONE (`deliver` here, `clearThenPrompt` in
+ * `prompt-session.ts`): a per-row instance ({@link isPerRowInstance}) and a PERSISTENT seat ({@link isPersistentRole}) keep it and are
+ * `/compact`ed over {@link COMPACT_THRESHOLD_TOKENS} (#2483, #2688, #3415); any OTHER standing seat reads the clock second
+ * ({@link recentOrderAction}, #3440) -- a persistent seat never reaches it. Both callers go through here, because fixing one leaves the
+ * reviewer wiped by its own author.
+ *
+ * AN UNREADABLE TRANSCRIPT HAS TWO OPPOSITE DEFAULTS, one for each reason a window is kept: an instance's is not assumed large
+ * (nothing is sent, #2688), a lead's is not assumed small (it is cleared, #3440), because each is the one that costs less when the reading is wrong.
+ *
+ *
+ *
+ *   `sleep` is `clearContext`'s settle, passed on as it came; `contextRoot` is {@link instanceCacheRead}'s transcript root;
+ *   `sessions` the roster {@link isPersistentRole} reads; `clock` the seat's last-order record and the time, all injectable
+ * @returns what was done ({@link CONTEXT_ACTION}), the refusal of
+ *   the command that did it, and why a state file kept a clear from being chosen (#4072)
+ */
+export function prepareContext(run: (args: string[]) => string, label: string, { sleep, contextRoot, sessions = SESSIONS_FILE, clock = NO_CLOCK }: { sleep?: (ms: number) => void; contextRoot?: string; sessions?: string | URL; clock?: OrderClock; } = {}): { action: string; refusal: string | null; stateRefusal?: string; } {
+  const { action, stateRefusal } = keepsContext(label, sessions)
+    ? { action: overThreshold(label, contextRoot), stateRefusal: null } : recentOrderAction(label, clock, contextRoot);
+  // `stateRefusal` rides along only when there is one, so every caller and test that reads the old two-key shape reads it unchanged.
+  const why = stateRefusal === null ? {} : { stateRefusal };
+  if (action === CONTEXT_ACTION.CLEARED) return { action, refusal: clearContext(run, label, sleep), ...why };
+  if (action === CONTEXT_ACTION.COMPACTED) return { action, refusal: compactContext(run, label, sleep), ...why };
+  return { action, refusal: null };
+}
+
+/**
+ * `/compact` BEFORE AN OVER-THRESHOLD INSTANCE'S ORDER (#2688) -- the same submit/settle/order sequence as
+ * `clearContext`, and for the same reason: `/compact` returns to a prompt with no observable
+ * state-change signal either.
+ *
+ * ONLY {@link prepareContext} CALLS THIS, for a seat whose window is kept (a per-row instance, a persistent seat) or recent
+ * (a standing lead, #3440) and over its threshold. A standing lead that is not recent is `/clear`ed to the floor, which has nothing to compact.
+ *
+ * COMPACTION KEEPS THE THREAD; A CLEAR DOES NOT. #2483 stands unchanged -- a per-row instance is still
+ * never `/clear`ed, because its one row is its whole life and a failing check on its own pull request is
+ * the same task, not an unrelated one. `/compact` summarises that same window rather than wiping it.
+ *
+ *
+ * @param [sleep] blocks for `ms`; real by default
+ * @returns a refusal to report, or `null` when the command landed
+ */
+export function compactContext(run: (args: string[]) => string, label: string, sleep: (ms: number) => void = sleepSync): string | null {
+  return settleAfter(run, label, "/compact", sleep);
+}
+
+/**
+ * SUBMIT A COMMAND, SETTLE, RETURN -- the shape behind both `/clear` ({@link clearContext}) and `/compact`
+ * ({@link compactContext}), because the reason to wait is the same for either: neither moves the agent's
+ * status or its `state_change_seq`, so there is nothing to wait FOR but a bounded delay (see
+ * {@link clearContext}'s own comment for the measurement that set it).
+ *
+ *
+ * @returns a refusal to report, or `null` when the command landed
+ */
+function settleAfter(run: (args: string[]) => string, label: string, command: string, sleep: (ms: number) => void): string | null {
+  try {
+    // SUBMIT, SETTLE, THEN THE ORDER -- AND THE SETTLE IS A DELAY BECAUSE THERE IS NO SIGNAL.
+    //
+    // `agent prompt` SUBMITS text and returns without waiting for the agent to consume it. Sending the
+    // order straight after typed it into the same input the command was still sitting in, and `ceo`
+    // received one concatenated line:
+    //
+    //     Unknown command: /clearYou are `ceo`, an org session in this repository...
+    //
+    // TWO REPAIRS FAILED BEFORE THIS ONE, and each failed for its own reason:
+    //
+    //   `prompt --wait --until idle`   herdr's help: *"--wait first requires an observed state change
+    //                                  within 5000ms"*. A `/clear` to an already-`done` agent changes
+    //                                  nothing observable, so two of three live wakes returned
+    //                                  `agent_prompt_stalled`.
+    //   `agent wait --until idle`      an ALREADY-idle agent satisfies it instantly, before it has
+    //                                  consumed anything. Still mangled.
+    //
+    // `state_change_seq` does not move for `/clear` either -- measured, it sat at 6221 across one. Claude
+    // Code processes it without any transition herdr can see, and the same is true of `/compact` (#2688):
+    // there is nothing to wait FOR. A bounded delay is the honest mechanism, and calling it a delay rather
+    // than dressing it as a synchronisation primitive is the point: 2s and 5s both produced clean prompts
+    // on the live org, and 5s is the one with margin.
+    //
+    // The `agent wait` first is still worth its cost: it catches an agent that was mid-turn when the
+    // command arrived, where the delay alone would not be enough.
+    run(["--session", "org", "agent", "prompt", herdrAgentName(label), command]);
+    run(["--session", "org", "agent", "wait", herdrAgentName(label), "--until", "idle", "--until", "done",
+      "--timeout", String(CLEAR_TIMEOUT_MS)]);
+    sleep(CLEAR_SETTLE_MS);
+    return null;
+  } catch (err) {
+    // A REFUSED COMMAND IS NOT A REFUSED WAKE. The order still goes, on a context this command would have
+    // shrunk: expensive is strictly better than undelivered, and the refusal is reported rather than
+    // swallowed.
+    // herdr's OWN WORDS (`herdrReason`), not the command we sent: `Command failed: herdr ... agent prompt X /compact` named
+    // neither `agent_not_found` nor `agent_blocked`, and {@link contextBefore} needs the code to tell a gone agent from a busy one.
+    return `${label}: ${command} refused (${herdrReason(err, CLEAR_REFUSAL_EXCERPT)})`;
+  }
+}
+
+/**
+ * WHY EVERY DELIVERY CLEARS FIRST, and it is the largest single saving this system has made.
+ *
+ * A standing session's context only grows. Measured on the live org, 2026-09-18, within one session:
+ *
+ *   turn 1    37k cache-read        turn 548   895k cache-read
+ *
+ * Every turn re-reads the whole accumulated conversation, so turn 548 pays 24 times what turn 1 paid to
+ * produce the same few hundred output tokens. Across the org that day: 786M input tokens against 782k
+ * output -- a thousand to one -- and 7% of a weekly allowance for a day in which very little shipped.
+ * The work was never the cost. Carrying yesterday into every turn was.
+ *
+ * `/clear` IS THE REPOSITORY'S OWN ANSWER, not an invention: `.claude/rules/agent-practices.md` says
+ * *"`/clear` between unrelated topics; a fresh window beats stale history"*. It was a habit nobody could
+ * keep because nothing reminded anyone. Here it is mechanical.
+ *
+ * WHO IS CLEARED, AND WHO IS NOT (#2483). `wake` only ever delivers to a session herdr reports `idle` or
+ * `done`, so it is between tasks by definition. What that says about the NEXT order depends on the seat:
+ *
+ *   a STANDING seat (`ceo`, `product-manager`, `orchestrator`, `worker-capture`, `worker-tooling`,
+ *   `worker-judge`) is cleared. Its orders really are unrelated topics -- the exact "unrelated topic" the
+ *   rule is about -- and the row is the state (`agent-practices.md` again), so it carries nothing across
+ *   tasks worth keeping.
+ *
+ *   a PER-ROW INSTANCE (a spawned `worker-<n>`, a `reviewer-<n>`; {@link isPerRowInstance}) is NOT. Its one
+ *   row is its whole life, so a failing check, a refusal or a conflict on ITS pull request is the SAME task
+ *   and not an unrelated one: wiping the window discards exactly what the order is about (chairman, via
+ *   `ceo`, 2026-09-25). The cost is bounded by one row's lifetime, which is why `/compact` is not added either.
+ *
+ * NOT `agent start`. Spawning a fresh worker per cause reaches the same context floor and costs a process
+ * restart, a pane at a shell prompt, and a window where the session is neither old nor new. `/clear`
+ * reaches the floor -- measured 690k -> 37k on worker-capture -- without any of that.
+ *
+ * MEASURED, NOT ASSUMED: 690k -> 37k on a real session, an 18x cut in per-turn input.
+ *
+ * THE SETTLE IS A SEAM, AND THE DEFAULT IS THE REAL SLEEP (#2546). `sleep` is what waits `CLEAR_SETTLE_MS`; production passes
+ * nothing and blocks for the measured five seconds, exactly as before. A test that drives a clear for some OTHER
+ * property injects a recording fake and does not pay it -- `wake-clear-settle.test.ts` pins the order (clear, wait, settle,
+ * order), the exact value, and ONE test with no injection that measures the real delay, so a default that quietly became
+ * a no-op is caught there and not by a fast suite going green.
+ *
+ * THE SUBMIT/SETTLE MECHANISM ITSELF IS {@link settleAfter}, shared with `/compact` ({@link compactContext},
+ * #2688): the incident that shaped it, and why the wait is a delay rather than a signal, are on that
+ * function rather than repeated here.
+ *
+ *
+ * @param [sleep] blocks for `ms`; real by default
+ * @returns a refusal to report, or `null` when the context was reset
+ */
+export function clearContext(run: (args: string[]) => string, label: string, sleep: (ms: number) => void = sleepSync): string | null {
+  return settleAfter(run, label, "/clear", sleep);
+}
+
+/**
  * #1311: THE OUTSIDE VERDICTS THIS TICK POSTS, or the one line that says they could not be read. The read is `registry`'s, so a throw from it is caught here too.
  */
 function outsideVerdictLines(registry: ReviewerDeps["registry"], run: (args: string[]) => string): string[] {
@@ -1172,15 +1172,6 @@ function noteGoneSeat(live: { label: string; status: string; }[], gone: Map<stri
   gone.set(label, firstLine(refusal));
   const at = live.findIndex((a) => a.label === label);
   if (at >= 0) live.splice(at, 1);
-}
-
-/**
- * The repository a tracker KEY names in the project's declaration, or `null` for a key it does not declare -- which the caller reads as
- * "cannot tell", never as the first tracker's repository (#4685). The row lives in the TRACKER, which is not always the code repository
- * ({@link codeRepositoryOf}), so the tracker list answers.
- */
-export function trackerRepositoryOf(key: string): string | null {
-  return homeProjectDeclaration().tracker.find((tracker) => tracker.key === key)?.repo ?? null;
 }
 
 // --- #2405: A SPAWNED ENGINEER STARTS IN ITS ROW'S WORKTREE, BECAUSE THE SPAWNER CLAIMED THE ROW FIRST ---
@@ -1230,6 +1221,15 @@ export function spawnedPrompt(order: { title?: string; }, claimed: ClaimedRow): 
     + `worktree \`${claimed.worktree}\` on branch \`${claimed.branch}\`. Build it here: read the row, then do the work `
     + "in this directory. The claim was made before your process started, as your own session, so there is nothing "
     + `left to claim.${where}${adoptedNote(claimed)}${claimed.restart === undefined ? "" : `\n\n${escalationNote({ session: claimed.restart.from, reason: claimed.restart.reason })}`}`;
+}
+
+/**
+ * The repository a tracker KEY names in the project's declaration, or `null` for a key it does not declare -- which the caller reads as
+ * "cannot tell", never as the first tracker's repository (#4685). The row lives in the TRACKER, which is not always the code repository
+ * ({@link codeRepositoryOf}), so the tracker list answers.
+ */
+export function trackerRepositoryOf(key: string): string | null {
+  return homeProjectDeclaration().tracker.find((tracker) => tracker.key === key)?.repo ?? null;
 }
 
 /**

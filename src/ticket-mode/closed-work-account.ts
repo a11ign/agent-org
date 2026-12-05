@@ -47,20 +47,37 @@ const itemsOf = (kept: readonly KeptClosedWork[]): Item[] => kept.flatMap(({ rec
   ...record.files.map((file): Item => ({ kind: "file", name: file, pull: record.number })),
 ]);
 
-/** The text of a document's `## Work from closed pull requests` section, or null when it has none: from the heading to the next heading of its own level or above. PURE. */
-export function accountSection(text: string): string | null {
-  const lines = text.split("\n");
-  const start = lines.findIndex((line) => line.trim().toLowerCase() === ACCOUNT_HEADING.toLowerCase());
-  if (start === -1) return null;
-  const rest = lines.slice(start + 1);
-  const end = rest.findIndex((line) => /^#{1,2}\s/.test(line));
-  return (end === -1 ? rest : rest.slice(0, end)).join("\n");
-}
-
 /** A bullet of the section split at its verdict: what it names, and what it says after `carried over` or `dropped`. */
 type Bullet = Readonly<{ subject: string; detail: string }>;
 
 const VERDICT = /carried over|dropped/i;
+
+const label = ({ kind, name, pull }: Item): string => `${kind === "commit" ? `commit ${name.slice(0, MIN_SHA)}` : `file ${name}`} (#${pull})`;
+
+/** The names of up to {@link NAMED_AT_MOST} items, and a count of the rest. */
+const listed = (items: readonly Item[]): string => `${items.slice(0, NAMED_AT_MOST).map(label).join(", ")}${items.length > NAMED_AT_MOST ? ` and ${items.length - NAMED_AT_MOST} more` : ""}`;
+
+/**
+ * Why a plan is refused for what it leaves out of the account of closed work, or null when nothing is missing. `texts` are the plan's files; the section may be in any one file. A ticket whose records all held nothing asks for no
+ * account. The reason names what is missing, so the planner, or the person who reads the card, can add it. PURE.
+ */
+export function accountRefusal(texts: readonly string[], kept: readonly KeptClosedWork[]): string | null {
+  const items = itemsOf(kept);
+  if (items.length === 0) return null;
+  const sections = texts.flatMap((text) => accountSection(text) ?? []);
+  const pulls = [...new Set(kept.map(({ record }) => `#${record.number}`))].join(", ");
+  if (sections.length === 0) {
+    return `the plan has no "${ACCOUNT_HEADING}" section, though pull request ${pulls} of this ticket was closed with work not on its base: it must say, for each commit and file, carried over (where) or dropped (why). It misses ${listed(items)}`;
+  }
+  const missing = unaccounted(sections.join("\n"), items);
+  return missing.length === 0 ? null : `the plan's "${ACCOUNT_HEADING}" section does not say carried over (where) or dropped (why) for ${listed(missing)}`;
+}
+
+/** The items of `items` no bullet of the account names with a verdict. PURE. */
+function unaccounted(account: string, items: readonly Item[]): Item[] {
+  const named = bulletsOf(account).map(({ subject }) => namedIn(subject));
+  return items.filter((item) => !named.some((words) => words.some((word) => namesItem(word, item))));
+}
 
 /** The bullets of a section that carry a verdict with something after it (where, or why), each with the text before the verdict as its subject. A bullet may wrap onto indented lines. PURE. */
 function bulletsOf(section: string): Bullet[] {
@@ -90,40 +107,14 @@ function namesItem(word: string, { kind, name }: Item): boolean {
   return word === name || (word.endsWith("/") && word.length > 1 && name.startsWith(word));
 }
 
-/** The items of `items` no bullet of the account names with a verdict. PURE. */
-function unaccounted(account: string, items: readonly Item[]): Item[] {
-  const named = bulletsOf(account).map(({ subject }) => namedIn(subject));
-  return items.filter((item) => !named.some((words) => words.some((word) => namesItem(word, item))));
-}
-
-const label = ({ kind, name, pull }: Item): string => `${kind === "commit" ? `commit ${name.slice(0, MIN_SHA)}` : `file ${name}`} (#${pull})`;
-
-/** The names of up to {@link NAMED_AT_MOST} items, and a count of the rest. */
-const listed = (items: readonly Item[]): string => `${items.slice(0, NAMED_AT_MOST).map(label).join(", ")}${items.length > NAMED_AT_MOST ? ` and ${items.length - NAMED_AT_MOST} more` : ""}`;
-
-/** The form the check accepts, as a fenced block, for the first commit and file of `kept`. PURE. */
-function formOf(kept: readonly KeptClosedWork[]): string {
-  const [first] = itemsOf(kept);
-  const file = itemsOf(kept).find(({ kind }) => kind === "file");
-  const lines = [`- \`${(first?.name ?? "").slice(0, MIN_SHA)}\`: carried over (<where: a path, a commit, a pull request or a step>) | dropped (<why>)`,
-    ...(file === undefined ? [] : [`- \`${file.name}\`: carried over (<where>) | dropped (<why>)`, "- `a/directory/`: carried over (<where>) | dropped (<why>)   (covers every listed file under it)"])];
-  return `\`\`\`markdown\n${ACCOUNT_HEADING}\n\n${lines.join("\n")}\n\`\`\``;
-}
-
-/**
- * Why a plan is refused for what it leaves out of the account of closed work, or null when nothing is missing. `texts` are the plan's files; the section may be in any one file. A ticket whose records all held nothing asks for no
- * account. The reason names what is missing, so the planner, or the person who reads the card, can add it. PURE.
- */
-export function accountRefusal(texts: readonly string[], kept: readonly KeptClosedWork[]): string | null {
-  const items = itemsOf(kept);
-  if (items.length === 0) return null;
-  const sections = texts.flatMap((text) => accountSection(text) ?? []);
-  const pulls = [...new Set(kept.map(({ record }) => `#${record.number}`))].join(", ");
-  if (sections.length === 0) {
-    return `the plan has no "${ACCOUNT_HEADING}" section, though pull request ${pulls} of this ticket was closed with work not on its base: it must say, for each commit and file, carried over (where) or dropped (why). It misses ${listed(items)}`;
-  }
-  const missing = unaccounted(sections.join("\n"), items);
-  return missing.length === 0 ? null : `the plan's "${ACCOUNT_HEADING}" section does not say carried over (where) or dropped (why) for ${listed(missing)}`;
+/** The text of a document's `## Work from closed pull requests` section, or null when it has none: from the heading to the next heading of its own level or above. PURE. */
+export function accountSection(text: string): string | null {
+  const lines = text.split("\n");
+  const start = lines.findIndex((line) => line.trim().toLowerCase() === ACCOUNT_HEADING.toLowerCase());
+  if (start === -1) return null;
+  const rest = lines.slice(start + 1);
+  const end = rest.findIndex((line) => /^#{1,2}\s/.test(line));
+  return (end === -1 ? rest : rest.slice(0, end)).join("\n");
 }
 
 /** One record as the brief lists it: its list file, the pull request, its branch and head, the fetch line, and how many commits and files it held. */
@@ -136,6 +127,15 @@ const commitLine = ({ sha, subject }: { sha: string; subject: string }): string 
 /** What the planner is asked to write, the check's own rule and the exact form it accepts. PURE. */
 const plannerRule = (kept: readonly KeptClosedWork[]): string =>
   `The plan must carry a \`${ACCOUNT_HEADING}\` section, before \`## Paths\`, with a bullet for each commit and each file in those lists: name a commit by its SHA (at least the first ${MIN_SHA} characters) and a file by its path, then say **carried over** and where (a path, a commit, a pull request or a step), or **dropped** and why. A bullet that names a directory (\`path/\`) covers every listed file under it. A plan without that section, or one that leaves an item out, is refused, and so is a bullet that says nothing after \`carried over\` or \`dropped\`. Write the section in exactly this form:\n\n${formOf(kept)}`;
+
+/** The form the check accepts, as a fenced block, for the first commit and file of `kept`. PURE. */
+function formOf(kept: readonly KeptClosedWork[]): string {
+  const [first] = itemsOf(kept);
+  const file = itemsOf(kept).find(({ kind }) => kind === "file");
+  const lines = [`- \`${(first?.name ?? "").slice(0, MIN_SHA)}\`: carried over (<where: a path, a commit, a pull request or a step>) | dropped (<why>)`,
+    ...(file === undefined ? [] : [`- \`${file.name}\`: carried over (<where>) | dropped (<why>)`, "- `a/directory/`: carried over (<where>) | dropped (<why>)   (covers every listed file under it)"])];
+  return `\`\`\`markdown\n${ACCOUNT_HEADING}\n\n${lines.join("\n")}\n\`\`\``;
+}
 
 /** What the worker is asked to write in its pull request body, which the reviewer checks against the diff. PURE. */
 const workerRule = (): string =>

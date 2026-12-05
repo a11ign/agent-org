@@ -44,31 +44,6 @@ import { thrownBy } from "../lib/thrown-by.ts";
 // The tool's own script, found from this file.
 const SCRIPT = fileURLToPath(new URL("../trunk-revert-guard.ts", import.meta.url));
 
-/** Run `git` in `cwd`, `GIT_*` scrubbed and identity passed per command, so nothing can write config anywhere. */
-function git(cwd: string, ...args: string[]): string {
-  return execFileSync("git", ["-c", "user.name=Guard Fixture", "-c", "user.email=guard-fixture@example.invalid",
-    "-c", "commit.gpgsign=false", ...args], { cwd, encoding: "utf8", stdio: "pipe", env: sandboxGitEnv() }).trim();
-}
-
-function writeFile(root: string, path: string, text = `${path}\n`): void {
-  mkdirSync(dirname(join(root, path)), { recursive: true });
-  writeFileSync(join(root, path), text);
-}
-
-/** Writes `path`, commits it alone with `message`, on the checked-out branch. */
-function commitWrittenFile(root: string, path: string, message: string): void {
-  writeFile(root, path);
-  git(root, "add", "-A");
-  git(root, "commit", "-q", "-m", message);
-}
-
-/** Checks out `main`, merges `branch` into it with a merge commit, and returns that commit. */
-function mergeIntoMain(root: string, branch: string, message: string): string {
-  git(root, "checkout", "-q", "main");
-  git(root, "merge", "--no-ff", "-q", "-m", message, branch);
-  return git(root, "rev-parse", "HEAD");
-}
-
 
 /** The paths the incident merge deletes and no commit on its branch ever touches -- the shape of `f2cdfaf3`. */
 const INCIDENT_PATHS = ["docs/lost-notes.md", "src/lost-guard.test.ts", "scripts/lost-prune.mjs"];
@@ -111,6 +86,31 @@ function fixtureHistory(root: string): void {
 
   // The script runs `git fetch origin` unconditionally, so the repository needs an `origin` to read: itself.
   git(root, "remote", "add", "origin", root);
+}
+
+/** Run `git` in `cwd`, `GIT_*` scrubbed and identity passed per command, so nothing can write config anywhere. */
+function git(cwd: string, ...args: string[]): string {
+  return execFileSync("git", ["-c", "user.name=Guard Fixture", "-c", "user.email=guard-fixture@example.invalid",
+    "-c", "commit.gpgsign=false", ...args], { cwd, encoding: "utf8", stdio: "pipe", env: sandboxGitEnv() }).trim();
+}
+
+/** Checks out `main`, merges `branch` into it with a merge commit, and returns that commit. */
+function mergeIntoMain(root: string, branch: string, message: string): string {
+  git(root, "checkout", "-q", "main");
+  git(root, "merge", "--no-ff", "-q", "-m", message, branch);
+  return git(root, "rev-parse", "HEAD");
+}
+
+function writeFile(root: string, path: string, text = `${path}\n`): void {
+  mkdirSync(dirname(join(root, path)), { recursive: true });
+  writeFileSync(join(root, path), text);
+}
+
+/** Writes `path`, commits it alone with `message`, on the checked-out branch. */
+function commitWrittenFile(root: string, path: string, message: string): void {
+  writeFile(root, path);
+  git(root, "add", "-A");
+  git(root, "commit", "-q", "-m", message);
 }
 
 /**

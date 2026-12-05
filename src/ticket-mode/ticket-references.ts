@@ -34,16 +34,6 @@ const SAYS_DONE: ReadonlySet<string> = new Set(["done", "all done", "complete", 
 const SHOWN_WORDS = 60;
 const cutAt = (text: string, length: number): string => text.length > length ? `${text.slice(0, length)}...` : text;
 
-/**
- * Whether the words of a `Partial:` line say that nothing remains (A11-239): `none; this is the last step.` is no remainder, it is the last step, which closes the ticket. Every clause of the line (lower-cased,
- * markdown emphasis stripped, cut at each break) must be a whole {@link NOTHING_REMAINS} or {@link SAYS_DONE} wording, after one `this is ` or `it is `, and at least one the former. A clause that names
- * anything else (`none, the board view remains`, `the last step; step 3 remains`, `none of the UI yet`) leaves the line a real remainder. PURE.
- */
-export function saysNothingRemains(words: string): boolean {
-  const clauses = words.toLowerCase().replace(/[*_`]/g, "").split(CLAUSE_END).map((clause) => clause.trim().replace(/^(?:this|it) is /, "")).filter((clause) => clause !== "");
-  return clauses.some((clause) => NOTHING_REMAINS.has(clause)) && clauses.every((clause) => NOTHING_REMAINS.has(clause) || SAYS_DONE.has(clause));
-}
-
 /** A clause that says the ticket completes once pull requests have merged: `the ticket completes when both have merged`. One that waits on a step (`when step 3 has merged`) is not: a step is work, not a pull request. */
 const COMPLETES_ON_MERGE = /^the ticket (?:completes|is complete|is completed|closes|is done|is finished) (?:when|once) (?!.*\bstep\b).*\b(?:have|has|are|is) merged$/;
 /** A pull request's web address in a `Partial:` line: its dots are not clause breaks. */
@@ -85,6 +75,16 @@ export function declarationOf(body: string, key: string, keywords: Keywords): De
   return closes ? { kind: "closes" } : null;
 }
 
+/**
+ * Whether the words of a `Partial:` line say that nothing remains (A11-239): `none; this is the last step.` is no remainder, it is the last step, which closes the ticket. Every clause of the line (lower-cased,
+ * markdown emphasis stripped, cut at each break) must be a whole {@link NOTHING_REMAINS} or {@link SAYS_DONE} wording, after one `this is ` or `it is `, and at least one the former. A clause that names
+ * anything else (`none, the board view remains`, `the last step; step 3 remains`, `none of the UI yet`) leaves the line a real remainder. PURE.
+ */
+export function saysNothingRemains(words: string): boolean {
+  const clauses = words.toLowerCase().replace(/[*_`]/g, "").split(CLAUSE_END).map((clause) => clause.trim().replace(/^(?:this|it) is /, "")).filter((clause) => clause !== "");
+  return clauses.some((clause) => NOTHING_REMAINS.has(clause)) && clauses.every((clause) => NOTHING_REMAINS.has(clause) || SAYS_DONE.has(clause));
+}
+
 /** A ticket's key, as the tracker writes it, inside a longer text. */
 const KEY_IN_TEXT = "[A-Za-z][A-Za-z0-9]*-\\d+\\b";
 
@@ -93,27 +93,6 @@ export const closingWordsOf = ({ closing, closingWords }: Keywords): readonly st
 
 /** A closing word read anywhere in a body, the line it is on, and the ticket keys it names, as written. */
 export type ClosingMention = Readonly<{ line: string; names: readonly string[] }>;
-
-/**
- * Every closing word of the tracker followed by ticket keys, ANYWHERE in `body` (A11-178): any case, on word boundaries, with an optional colon or markdown between, and a list of keys as the tracker reads it
- * (`Fixes ENG-123, DES-5 and ENG-256`). It reads a code span, a fence and a quoted example as it reads prose, because the tracker's integration does: a pull request that QUOTED `Closes A11-127` in its tests
- * completed A11-127 on merge though it declared itself partial. `referencesIn` reads only the lines a worker writes the ticket on; this reads what the tracker acts on. PURE.
- */
-export function closingMentionsIn(body: string, keywords: Keywords): ClosingMention[] {
-  const words = closingWordsOf(keywords).map(escapeRegExp).join("|");
-  const list = `${KEY_IN_TEXT}(?:[ \\t]*(?:,|&|\\band\\b)[ \\t]*(?:\\band\\b[ \\t]*)?${KEY_IN_TEXT})*`;
-  const mention = new RegExp(`\\b(?:${words})\\b[ \\t:*_\`'"(\\[]*(${list})`, "gi");
-  return [...body.matchAll(mention)].map(({ 0: found, 1: named, index = 0 }) => ({
-    line: lineAt(body, index + found.length - 1).trim(), names: [...named.matchAll(new RegExp(KEY_IN_TEXT, "g"))].map(([name]) => name),
-  }));
-}
-
-/** The line of `text` that holds the character at `at`. PURE. */
-function lineAt(text: string, at: number): string {
-  const start = text.lastIndexOf("\n", at - 1) + 1;
-  const end = text.indexOf("\n", at);
-  return text.slice(start, end === -1 ? undefined : end);
-}
 
 /** Whether two ticket keys are one ticket's, whatever case a body writes them in. PURE. */
 const sameKey = (a: string, b: string): boolean => a.toLowerCase() === b.toLowerCase();
@@ -128,6 +107,37 @@ export function referencesIn(body: string, keywords: Keywords): { verb: string; 
     const words = rest.split(/\s(?:--|—)\s/)[0].split(/[\s,;]+/).filter((word) => word !== "");
     return { verb, first: words[0] ?? "", names: words.map((word) => REFERENCED.exec(word)?.[1]).filter((name): name is string => name !== undefined) };
   });
+}
+
+
+export const refuse = (line: string): { ok: boolean; lines: string[]; } => ({ ok: false, lines: [line] });
+
+/** A ticket's key as the tracker writes it (`A11-127`), and nothing else: not a pull request's `#N`, which `REFERENCED` also reads. */
+const TICKET_KEY = /^[A-Za-z][A-Za-z0-9]*-\d+$/;
+
+/** Whether a word is a ticket's key in full, as the tracker writes it. PURE. */
+export const isTicketKey = (word: string): boolean => TICKET_KEY.test(word);
+
+/** The ticket key a reference's first word names, markdown and punctuation around it ignored, or undefined when that word is no ticket's key. */
+const keyOfFirstWord = (word: string): string | undefined => {
+  const name = REFERENCED.exec(word)?.[1];
+  return name !== undefined && isTicketKey(name) ? name : undefined;
+};
+
+/**
+ * THE `closes` REPORT IN CI, where no ticket is known to compare with: the same report as `ticketClosesReport`, for the one ticket the body names. A reference names a
+ * ticket by its FIRST word, as a worker writes it (`Closes A11-127`), so `Closes the SHA-256 bug` names none. That ticket is the one the first closing line names, else the
+ * first a non-closing line does. Null, so the row report's verdict stands, when the body names no ticket, or when any closing line names something else first: a row's
+ * `#N` (a row that was tried and got wrong must not be read past), `none`, or prose. PURE.
+ * @param {string} body @param {Keywords} keywords the tracker's two words
+ * @returns {{ ok: boolean, lines: string[] } | null}
+ */
+export function namedTicketClosesReport(body: string, keywords: Keywords): { ok: boolean; lines: string[]; } | null {
+  const references = referencesIn(body, keywords).map(({ verb, first }) => ({ verb, key: keyOfFirstWord(first) }));
+  const closing = references.filter(({ verb }) => verb === keywords.closing);
+  if (closing.some(({ key }) => key === undefined)) return null;
+  const key = (closing[0] ?? references.find(({ key: named }) => named !== undefined))?.key;
+  return key === undefined ? null : ticketClosesReport(body, key, keywords);
 }
 
 /**
@@ -188,45 +198,29 @@ export function ticketClosesReport(body: string, key: string, keywords: Keywords
     + `\`Partial:\` line when it does not (A11-74, A11-92).`);
 }
 
-
-export const refuse = (line: string): { ok: boolean; lines: string[]; } => ({ ok: false, lines: [line] });
-
-/** A ticket's key as the tracker writes it (`A11-127`), and nothing else: not a pull request's `#N`, which `REFERENCED` also reads. */
-const TICKET_KEY = /^[A-Za-z][A-Za-z0-9]*-\d+$/;
-
-/** Whether a word is a ticket's key in full, as the tracker writes it. PURE. */
-export const isTicketKey = (word: string): boolean => TICKET_KEY.test(word);
-
-/** The ticket key a reference's first word names, markdown and punctuation around it ignored, or undefined when that word is no ticket's key. */
-const keyOfFirstWord = (word: string): string | undefined => {
-  const name = REFERENCED.exec(word)?.[1];
-  return name !== undefined && isTicketKey(name) ? name : undefined;
-};
-
 /**
- * THE `closes` REPORT IN CI, where no ticket is known to compare with: the same report as `ticketClosesReport`, for the one ticket the body names. A reference names a
- * ticket by its FIRST word, as a worker writes it (`Closes A11-127`), so `Closes the SHA-256 bug` names none. That ticket is the one the first closing line names, else the
- * first a non-closing line does. Null, so the row report's verdict stands, when the body names no ticket, or when any closing line names something else first: a row's
- * `#N` (a row that was tried and got wrong must not be read past), `none`, or prose. PURE.
- * @param {string} body @param {Keywords} keywords the tracker's two words
- * @returns {{ ok: boolean, lines: string[] } | null}
+ * Every closing word of the tracker followed by ticket keys, ANYWHERE in `body` (A11-178): any case, on word boundaries, with an optional colon or markdown between, and a list of keys as the tracker reads it
+ * (`Fixes ENG-123, DES-5 and ENG-256`). It reads a code span, a fence and a quoted example as it reads prose, because the tracker's integration does: a pull request that QUOTED `Closes A11-127` in its tests
+ * completed A11-127 on merge though it declared itself partial. `referencesIn` reads only the lines a worker writes the ticket on; this reads what the tracker acts on. PURE.
  */
-export function namedTicketClosesReport(body: string, keywords: Keywords): { ok: boolean; lines: string[]; } | null {
-  const references = referencesIn(body, keywords).map(({ verb, first }) => ({ verb, key: keyOfFirstWord(first) }));
-  const closing = references.filter(({ verb }) => verb === keywords.closing);
-  if (closing.some(({ key }) => key === undefined)) return null;
-  const key = (closing[0] ?? references.find(({ key: named }) => named !== undefined))?.key;
-  return key === undefined ? null : ticketClosesReport(body, key, keywords);
+export function closingMentionsIn(body: string, keywords: Keywords): ClosingMention[] {
+  const words = closingWordsOf(keywords).map(escapeRegExp).join("|");
+  const list = `${KEY_IN_TEXT}(?:[ \\t]*(?:,|&|\\band\\b)[ \\t]*(?:\\band\\b[ \\t]*)?${KEY_IN_TEXT})*`;
+  const mention = new RegExp(`\\b(?:${words})\\b[ \\t:*_\`'"(\\[]*(${list})`, "gi");
+  return [...body.matchAll(mention)].map(({ 0: found, 1: named, index = 0 }) => ({
+    line: lineAt(body, index + found.length - 1).trim(), names: [...named.matchAll(new RegExp(KEY_IN_TEXT, "g"))].map(([name]) => name),
+  }));
+}
+
+/** The line of `text` that holds the character at `at`. PURE. */
+function lineAt(text: string, at: number): string {
+  const start = text.lastIndexOf("\n", at - 1) + 1;
+  const end = text.indexOf("\n", at);
+  return text.slice(start, end === -1 ? undefined : end);
 }
 
 /** A body's `Blocked-by:` line, at the start of a line, with or without a list marker or bold around its label: the ticket keys it names follow. */
 const BLOCKED_BY_LINE = /^[ \t]*(?:[-*>][ \t]+)?(?:\*\*|__)?Blocked-by:(?:\*\*|__)?[ \t]*(\S.*)$/gim;
-
-/** The ticket keys a body's `Blocked-by:` lines name, in the order written, each once: `Blocked-by: A11-127, A11-130`. A word that is not a ticket's key is not one. PURE. */
-export function blockedByIn(body: string): string[] {
-  const words = [...body.matchAll(BLOCKED_BY_LINE)].flatMap(([, rest]) => rest.split(/[\s,;]+/).filter((word) => word !== ""));
-  return [...new Set(words.map((word) => REFERENCED.exec(word)?.[1]).filter((name): name is string => name !== undefined && isTicketKey(name)))];
-}
 
 /**
  * The ticket that owns a red check a run cannot mend (A11-179), or null when none is named: the first ticket other than the run's own (`key`) that the pull request's `Blocked-by:` line names, else the first
@@ -238,4 +232,10 @@ export function ownerOfRed(key: string, body: string, errorLines: readonly strin
   if (blocker !== undefined) return blocker;
   const named = errorLines.flatMap((line) => [...line.matchAll(new RegExp(KEY_IN_TEXT, "g"))].map(([name]) => name));
   return named.find((name) => isTeammate(name, key)) ?? null;
+}
+
+/** The ticket keys a body's `Blocked-by:` lines name, in the order written, each once: `Blocked-by: A11-127, A11-130`. A word that is not a ticket's key is not one. PURE. */
+export function blockedByIn(body: string): string[] {
+  const words = [...body.matchAll(BLOCKED_BY_LINE)].flatMap(([, rest]) => rest.split(/[\s,;]+/).filter((word) => word !== ""));
+  return [...new Set(words.map((word) => REFERENCED.exec(word)?.[1]).filter((name): name is string => name !== undefined && isTicketKey(name)))];
 }

@@ -49,12 +49,6 @@ const TOKEN_SHAPES = Object.freeze([
   [/\b[A-Za-z0-9_-]{32,}\b/g, REDACTED],
 ] as [RegExp, string][]);
 
-/** Returns: `text` with every token-shaped string replaced */
-export function redact(text: string): string {
-  const keyed = text.replace(SECRET_ASSIGNMENT, (_whole, name, separator) => `${name}${separator}${REDACTED}`);
-  return TOKEN_SHAPES.reduce((current, [shape, replacement]) => current.replace(shape, replacement), keyed);
-}
-
 /** An error as one redacted line, its `cause` chain included: `fetch` failures keep the URL (and so the token) in the cause. */
 export function describeError(error: unknown): string {
   const parts = [];
@@ -66,6 +60,12 @@ export function describeError(error: unknown): string {
   return redact(parts.join(" <- "));
 }
 
+/** Returns: `text` with every token-shaped string replaced */
+export function redact(text: string): string {
+  const keyed = text.replace(SECRET_ASSIGNMENT, (_whole, name, separator) => `${name}${separator}${REDACTED}`);
+  return TOKEN_SHAPES.reduce((current, [shape, replacement]) => current.replace(shape, replacement), keyed);
+}
+
 /**
  * One outbound attempt as a ledger line, with every design-mandated field present (null when it does not apply) so a reader never
  * has to distinguish "absent" from "not recorded". `extra` carries what the fold needs: `kind`, `stateHash`, `reminder`, `covers`.
@@ -75,6 +75,21 @@ export function deliveryLine({ key, provider, status, providerMessageId = null, 
         [extra: string]: unknown;
     }) {
   return { key, provider, status, providerMessageId, error, ...extra };
+}
+
+/** `now` is injected so a test owns the clock. */
+export function createLedger({ path, now }: { path: string; now: () => number; }): { path: string; append: (entry: Record<string, unknown>) => Record<string, any>; read: () => Record<string, any>[]; } {
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+  return {
+    path,
+    append(entry) {
+      const line: Record<string, any> = { ...entry, ts: new Date(now()).toISOString() };
+      if (typeof line.error === "string") line.error = redact(line.error);
+      appendFileSync(path, `${JSON.stringify(line)}\n`, { mode: 0o600 });
+      return line;
+    },
+    read: () => readLedgerLines(path),
+  };
 }
 
 export function readLedgerLines(path: string): Record<string, any>[] {
@@ -96,21 +111,6 @@ export function readLedgerLines(path: string): Record<string, any>[] {
   });
 }
 
-/** `now` is injected so a test owns the clock. */
-export function createLedger({ path, now }: { path: string; now: () => number; }): { path: string; append: (entry: Record<string, unknown>) => Record<string, any>; read: () => Record<string, any>[]; } {
-  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-  return {
-    path,
-    append(entry) {
-      const line: Record<string, any> = { ...entry, ts: new Date(now()).toISOString() };
-      if (typeof line.error === "string") line.error = redact(line.error);
-      appendFileSync(path, `${JSON.stringify(line)}\n`, { mode: 0o600 });
-      return line;
-    },
-    read: () => readLedgerLines(path),
-  };
-}
-
 /**
  * What the core remembers about one key.
  * `open`: the chairman has been told (or the digest holding it is pending) and has not been told it cleared.
@@ -121,24 +121,10 @@ export type KeyRecord = {
   clearedAt: number | null; pending: { kind: string; text: string } | null;
 };
 
-function recordFor(state: Map<string, KeyRecord>, key: string): KeyRecord {
-  let record = state.get(key);
-  if (!record) {
-    record = { open: false, lastNotifiedAt: 0, reminders: 0, stateHash: "", messageRef: null, clearedAt: null, pending: null };
-    state.set(key, record);
-  }
-  return record;
-}
-
-function applyNotification(record: KeyRecord, line: Record<string, any>, at: number) {
-  if (line.kind === "cleared") {
-    Object.assign(record, { open: false, clearedAt: at });
-  } else if (line.kind === "reminder") {
-    Object.assign(record, { reminders: line.reminder, lastNotifiedAt: at });
-  } else {
-    Object.assign(record, { open: true, lastNotifiedAt: at, reminders: 0, stateHash: line.stateHash, messageRef: null });
-  }
-  if (line.status === STATUS.sent) record.messageRef = line.providerMessageId ?? record.messageRef;
+export function foldLedger(lines: Record<string, any>[]): Map<string, KeyRecord> {
+  const state = new Map();
+  for (const line of lines) applyLine(state, line);
+  return state;
 }
 
 /**
@@ -163,10 +149,24 @@ export function applyLine(state: Map<string, KeyRecord>, line: Record<string, an
   }
 }
 
-export function foldLedger(lines: Record<string, any>[]): Map<string, KeyRecord> {
-  const state = new Map();
-  for (const line of lines) applyLine(state, line);
-  return state;
+function recordFor(state: Map<string, KeyRecord>, key: string): KeyRecord {
+  let record = state.get(key);
+  if (!record) {
+    record = { open: false, lastNotifiedAt: 0, reminders: 0, stateHash: "", messageRef: null, clearedAt: null, pending: null };
+    state.set(key, record);
+  }
+  return record;
+}
+
+function applyNotification(record: KeyRecord, line: Record<string, any>, at: number) {
+  if (line.kind === "cleared") {
+    Object.assign(record, { open: false, clearedAt: at });
+  } else if (line.kind === "reminder") {
+    Object.assign(record, { reminders: line.reminder, lastNotifiedAt: at });
+  } else {
+    Object.assign(record, { open: true, lastNotifiedAt: at, reminders: 0, stateHash: line.stateHash, messageRef: null });
+  }
+  if (line.status === STATUS.sent) record.messageRef = line.providerMessageId ?? record.messageRef;
 }
 
 /**

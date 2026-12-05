@@ -24,6 +24,9 @@ const ROW_4122 = Object.freeze({
 
 const labeled = (label: any, at: any) => ({ event: "labeled", created_at: at, label: { name: label } });
 
+const TIMELINE_4122 = [{ event: "created", created_at: ago(30) }, labeled("backlog", ago(26)), labeled("lane:ceo", ago(26))];
+const reading = (rows: any, timelines: Record<number, any> = { 4122: TIMELINE_4122 }) => unwaitedStockRows({ reader: readerOf(rows, timelines), now: NOW });
+
 /** A reader over `rows`, with `timelines` keyed by row number; a row with no entry throws, so a timeline read nobody expected is loud. */
 function readerOf(rows: any, timelines: any) {
   const timelineReads: any[] = [];
@@ -39,9 +42,6 @@ function readerOf(rows: any, timelines: any) {
     },
   };
 }
-
-const TIMELINE_4122 = [{ event: "created", created_at: ago(30) }, labeled("backlog", ago(26)), labeled("lane:ceo", ago(26))];
-const reading = (rows: any, timelines: Record<number, any> = { 4122: TIMELINE_4122 }) => unwaitedStockRows({ reader: readerOf(rows, timelines), now: NOW });
 const numbersOf = (stock: any) => (stock.status === "read" ? stock.rows.map((r: any) => r.number) : stock);
 const withBody = (extra: any) => ({ ...ROW_4122, body: `${ROW_4122.body}\n${extra}\n` });
 const withLabel = (name: any) => ({ ...ROW_4122, labels: [...ROW_4122.labels, { name }] });

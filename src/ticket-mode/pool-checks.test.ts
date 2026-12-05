@@ -60,25 +60,6 @@ const redOn = (names: readonly string[], mainPassing: readonly string[] | null =
 const NOW = Date.parse("2026-10-26T12:00:00Z");
 const WORKERS = "a11ign-workers";
 
-/** The flake log in memory: what the pool records to `flakes.json`, kept in a list a test reads. */
-function memoryFlakes() {
-  const recorded: Flake[] = [];
-  return { recorded, log: { record: (found: readonly Flake[]) => void recorded.push(...found), view: () => flakesView(recorded, NOW) } };
-}
-
-function world(logs: Record<string, string> = {}) {
-  const host = createFakeCodeHost();
-  for (const [url, text] of Object.entries(logs)) host.checksAndClaims.logs.set(url, text);
-  const flakes = memoryFlakes();
-  const clock = { at: NOW };
-  const ctx = { codeHost: host, now: () => clock.at, flakes: flakes.log, repliesRead: new Set<string>(), ownLogin: { value: WORKERS } } as unknown as PoolContext;
-  return { host, ctx, flakes: flakes.recorded, clock };
-}
-/** The answer a watch gives once the board's rerun of the code's own red checks (A11-300) has come out red again: the watch that reran them, then the one that reads the same head red. Any other first answer is the answer. */
-async function answerAfterRerun(ctx: PoolContext, entry: Entry, open: Parameters<typeof answerChecks>[2], reds?: ForeignReds): ReturnType<typeof answerChecks> {
-  const first = await answerChecks(ctx, entry, open, reds);
-  return open.some(({ url }) => first.heads[url]?.step === "rerun") ? answerChecks(ctx, { ...entry, checkHeads: first.withoutRound } as Entry, open, reds) : first;
-}
 /** An entry whose red checks at `HEAD` were rerun already, as a worker is asked for them only then (A11-300). */
 const rerunAlready = (entry: Entry, url = URL_1): Entry => ({ ...entry, checkHeads: { [url]: { head: HEAD, step: "rerun" as const, note: "reran" } } }) as Entry;
 const REFUSAL = stamped(["refusalOwners: REFUSED -- A11-127 retires this check", "##[error]Process completed with exit code 1."]);
@@ -192,6 +173,7 @@ test("A11-179: the owner is never read from a failing test's title, which names 
 // A11-215: a pull request held as red on main is brought up to date with main once main reports the checks it waits on passing.
 const HELD_UI = { [URL_1]: { head: HEAD, step: "not-ours" as const, note: "ui is red on main / not this run's", notOurs: { ui: null }, waitingOnMain: ["ui"] } };
 const heldEntry = (): Entry => ({ ...own(), checkHeads: HELD_UI }) as Entry;
+const answerHeld = (made: ReturnType<typeof heldWorld>, read: PullFeedback, reds: ForeignReds, entry: Entry = heldEntry()) => answerAfterRerun(made.ctx, entry, [{ url: URL_1, read }], reds);
 /** A world whose fake holds the pull requests at `URL_1` and `URL_2`, so that an update of either is asked of something. */
 function heldWorld() {
   const made = world({ [job(1)]: TEST_FAILED, [job(2)]: TEST_FAILED });
@@ -199,7 +181,25 @@ function heldWorld() {
   made.host.seedPull("a11ign/agent-org", 1801, { head: HEAD });
   return made;
 }
-const answerHeld = (made: ReturnType<typeof heldWorld>, read: PullFeedback, reds: ForeignReds, entry: Entry = heldEntry()) => answerAfterRerun(made.ctx, entry, [{ url: URL_1, read }], reds);
+function world(logs: Record<string, string> = {}) {
+  const host = createFakeCodeHost();
+  for (const [url, text] of Object.entries(logs)) host.checksAndClaims.logs.set(url, text);
+  const flakes = memoryFlakes();
+  const clock = { at: NOW };
+  const ctx = { codeHost: host, now: () => clock.at, flakes: flakes.log, repliesRead: new Set<string>(), ownLogin: { value: WORKERS } } as unknown as PoolContext;
+  return { host, ctx, flakes: flakes.recorded, clock };
+}
+
+/** The flake log in memory: what the pool records to `flakes.json`, kept in a list a test reads. */
+function memoryFlakes() {
+  const recorded: Flake[] = [];
+  return { recorded, log: { record: (found: readonly Flake[]) => void recorded.push(...found), view: () => flakesView(recorded, NOW) } };
+}
+/** The answer a watch gives once the board's rerun of the code's own red checks (A11-300) has come out red again: the watch that reran them, then the one that reads the same head red. Any other first answer is the answer. */
+async function answerAfterRerun(ctx: PoolContext, entry: Entry, open: Parameters<typeof answerChecks>[2], reds?: ForeignReds): ReturnType<typeof answerChecks> {
+  const first = await answerChecks(ctx, entry, open, reds);
+  return open.some(({ url }) => first.heads[url]?.step === "rerun") ? answerChecks(ctx, { ...entry, checkHeads: first.withoutRound } as Entry, open, reds) : first;
+}
 const updatesAsked = (made: ReturnType<typeof heldWorld>) => made.host.branchUpdates.asked.map(({ url, expectedHead }) => [url, expectedHead]);
 
 test("A11-215: a check red on main is recorded as waited on main; one red only on another run's pull request is not", async () => {

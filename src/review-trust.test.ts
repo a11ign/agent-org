@@ -61,60 +61,6 @@ function reviewOrderFor(pr: ReturnType<typeof pullRequest>): Order {
 
 const agents = (spec: Record<string, string>) => Object.entries(spec).map(([label, status]) => ({ label, status }));
 
-/** A `herdr` that records every call and answers `workspace create` with a pane, as the live org does. */
-function recordingHerdr(events: Events = []) {
-  const calls: string[][] = [];
-  const pane = startedPanes();
-  const run = (args: string[]) => {
-    calls.push(args);
-    events.push(`herdr ${args.join(" ")}`);
-    const answered = pane(args);
-    if (answered !== null) return answered;
-    if (args.join(" ").includes("workspace create")) {
-      return JSON.stringify({ result: { root_pane: { pane_id: "wB:p1" }, workspace: { workspace_id: "wB" } } });
-    }
-    return "{}";
-  };
-  const said = (verb: string) => calls.map((c) => c.join(" ")).filter((s) => s.includes(verb));
-  return { calls, run, said };
-}
-
-/** A `git` that records what was asked and keeps the tree set in memory: a checkout is a path and the head it is at. */
-function fakeCheckout(events: Events = []) {
-  const trees = new Map<string, string>();
-  const git = (_cmd: string, args: string[]) => {
-    const line = args.join(" ");
-    events.push(`git ${line}`);
-    if (line.includes(" fetch ")) return "";
-    if (line.includes("rev-parse --verify")) return `${HEAD}\n`;
-    if (line.includes("worktree add")) { trees.set(args[args.length - 2], args[args.length - 1]); return ""; }
-    if (line.endsWith("rev-parse HEAD")) return `${trees.get(args[1])}\n`;
-    throw new Error(`unexpected git ${line}`);
-  };
-  const link = ({ path }: { path: string; }) => {
-    events.push(`link ${path}`);
-    return null;
-  };
-  return { trees, seams: { git, link, exists: (path: string) => trees.has(path), root: "/reviews-root", repoRoot: "/primary" } };
-}
-
-/** The reviewer path's seams for one test: herdr and git, sharing one event log, and the registration the gate makes. */
-function world() {
-  const events: Events = [];
-  const h = recordingHerdr(events);
-  const co = fakeCheckout(events);
-  const registered: [string, ReviewTrust | undefined][] = [];
-  const deps = { run: h.run, checkout: co.seams, registerReviewer: (session: string, trust?: ReviewTrust) => { registered.push([session, trust]); } };
-  return { h, co, events, registered, deps };
-}
-
-/** The argument list herdr received for the call that contains `verb`, or fails the test. */
-function callWith(h: ReturnType<typeof recordingHerdr>, verb: string): string[] {
-  const found = h.calls.find((c) => c.join(" ").includes(verb));
-  assert.ok(found, `no herdr call with "${verb}"`);
-  return found;
-}
-
 /** The variable NAMES a `workspace create` carries, in order: the environment a pane is started with. */
 const envNames = (create: string[]) => create.flatMap((arg, i) => (create[i - 1] === "--env" ? [arg.split("=")[0]] : []));
 const envValue = (create: string[], name: string) => create.find((arg, i) => create[i - 1] === "--env" && arg.startsWith(`${name}=`))?.slice(name.length + 1);
@@ -125,7 +71,7 @@ function verdictPane(pr: number, head = HEAD, verdict = "convinced") {
     `**Review of #${pr} at \`${head.slice(0, 8)}\``, "Acceptance: read, not run.", `END REVIEW VERDICT #${pr}`].join("\n");
 }
 
-// --- the decision -----------------------------------------------------------------------------------------------
+// --- the decision
 
 test("#1311: INSIDE only when the pull request is not from a fork AND its author is declared; everything else is OUTSIDE", () => {
   const cases: [string, unknown, { isCrossRepository?: unknown; author?: { login?: unknown; } | null; }, ReviewTrust][] = [
@@ -162,7 +108,7 @@ test("agent-org#2023: the Copilot coding agent's pull requests are the org's own
   assert.equal(reviewTrustOf({ isCrossRepository: true, author: { login: "app/copilot-swe-agent" } }, declared), OUTSIDE, "a fork is still a stranger's");
 });
 
-// --- the read-only shape of an outside reviewer ------------------------------------------------------------------
+// --- the read-only shape of an outside reviewer
 
 test("#1311: an outside reviewer's codex runs read-only: every sandbox pair is replaced by one read-only pair, last", () => {
   assert.deepEqual(outsideReviewArgs(["exec", "-c", 'sandbox_mode="workspace-write"', "-m", "gpt-5.6-luna"]),
@@ -197,7 +143,7 @@ test("#1311: the door the gate posts through is the door the host installs -- on
   assert.equal(reviewerDoorPath({ reviewerBin: "/x/bin" }), "/x/bin/pr-review-verdict");
 });
 
-// --- the order path: perPullRequestOrders decides the trust -----------------------------------------------------
+// --- the order path: perPullRequestOrders decides the trust
 
 test("#1311: the order path carries the trust: a fork is OUTSIDE, a same-repository undeclared author is OUTSIDE, a declared author INSIDE", () => {
   const fork = reviewOrderFor(pullRequest(7100, { crossRepository: true, login: "worker-1" }));
@@ -210,7 +156,7 @@ test("#1311: the order path carries the trust: a fork is OUTSIDE, a same-reposit
   assert.doesNotMatch(inside.prompt, /READ-ONLY sandbox/, "an inside order's prompt is the one it was");
 });
 
-// --- the spawn path: deliver starts the reviewer, through recorders -----------------------------------------------
+// --- the spawn path: deliver starts the reviewer, through recorders
 
 testEach("#1311 (fork): a fork pull request is started READ-ONLY: codex sandboxed read-only, no account in the pane, no dependency link, a read-only prompt", [
   { name: "fork pull request", number: 7100, crossRepository: true, login: "worker-1" },
@@ -244,6 +190,60 @@ function assertOutsideStart(w: ReturnType<typeof world>, session: string, pr: nu
   assert.doesNotMatch(prompt, /SIGN AS|GH_CONFIG_DIR|\/home\/agent\/reviewer\/gh/, "the outside reviewer is told nothing about signing with the reviewer's account");
   assert.match(prompt, new RegExp(`BEGIN REVIEW VERDICT #${pr} at <full head sha>`));
   assert.deepEqual(w.registered, [[session, OUTSIDE]], "the start is registered as outside, for the verdict reader");
+}
+
+/** The argument list herdr received for the call that contains `verb`, or fails the test. */
+function callWith(h: ReturnType<typeof recordingHerdr>, verb: string): string[] {
+  const found = h.calls.find((c) => c.join(" ").includes(verb));
+  assert.ok(found, `no herdr call with "${verb}"`);
+  return found;
+}
+
+/** A `herdr` that records every call and answers `workspace create` with a pane, as the live org does. */
+function recordingHerdr(events: Events = []) {
+  const calls: string[][] = [];
+  const pane = startedPanes();
+  const run = (args: string[]) => {
+    calls.push(args);
+    events.push(`herdr ${args.join(" ")}`);
+    const answered = pane(args);
+    if (answered !== null) return answered;
+    if (args.join(" ").includes("workspace create")) {
+      return JSON.stringify({ result: { root_pane: { pane_id: "wB:p1" }, workspace: { workspace_id: "wB" } } });
+    }
+    return "{}";
+  };
+  const said = (verb: string) => calls.map((c) => c.join(" ")).filter((s) => s.includes(verb));
+  return { calls, run, said };
+}
+
+/** The reviewer path's seams for one test: herdr and git, sharing one event log, and the registration the gate makes. */
+function world() {
+  const events: Events = [];
+  const h = recordingHerdr(events);
+  const co = fakeCheckout(events);
+  const registered: [string, ReviewTrust | undefined][] = [];
+  const deps = { run: h.run, checkout: co.seams, registerReviewer: (session: string, trust?: ReviewTrust) => { registered.push([session, trust]); } };
+  return { h, co, events, registered, deps };
+}
+
+/** A `git` that records what was asked and keeps the tree set in memory: a checkout is a path and the head it is at. */
+function fakeCheckout(events: Events = []) {
+  const trees = new Map<string, string>();
+  const git = (_cmd: string, args: string[]) => {
+    const line = args.join(" ");
+    events.push(`git ${line}`);
+    if (line.includes(" fetch ")) return "";
+    if (line.includes("rev-parse --verify")) return `${HEAD}\n`;
+    if (line.includes("worktree add")) { trees.set(args[args.length - 2], args[args.length - 1]); return ""; }
+    if (line.endsWith("rev-parse HEAD")) return `${trees.get(args[1])}\n`;
+    throw new Error(`unexpected git ${line}`);
+  };
+  const link = ({ path }: { path: string; }) => {
+    events.push(`link ${path}`);
+    return null;
+  };
+  return { trees, seams: { git, link, exists: (path: string) => trees.has(path), root: "/reviews-root", repoRoot: "/primary" } };
 }
 
 test("#1311 (inside): a declared author in the org's own repository is started EXACTLY as before -- the spawn args are the invocation's, byte for byte", () => {
@@ -291,7 +291,7 @@ test("#1311: a LIVE reviewer keeps the trust it was started with: an outside pul
   assert.match(reverse.refused[0], /was started outside the org, and this pull request is inside: not sent/);
 });
 
-// --- the verdict path: the gate reads the pane and posts through the door -----------------------------------------
+// --- the verdict path: the gate reads the pane and posts through the door
 
 test("#1311: the verdict block is the LAST complete block for its pull request, at the head it names", () => {
   const pane = [verdictPane(7020, HEAD, "not-convinced"), verdictPane(7020, OTHER_HEAD, "convinced")].join("\n");

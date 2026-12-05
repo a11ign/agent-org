@@ -16,11 +16,37 @@ const NOTES: Readonly<Partial<Record<Concern["concern"], ReactNode>>> = {
 
 const PUBLISHER_WARNING = "This is the publish run's instruction. A wrong one lets it act outside this machine, or in your accounts.";
 
-function Chevron() {
+type Secret = Plugin["secrets"][number];
+
+/** What a plugin is and where it is, in the sentence today's board gave it: "Reads the tracker. Bundled with agent-org." */
+const placeOf = (plugin: Plugin): string => `${plugin.description} ${plugin.where}.`;
+
+/** One concern as a card: its name, purpose, plugin and status in the header, and, open, its checks, secrets, choice of plugin, settings and controls. */
+export function ConcernCard({ concern, open, onToggle }: Readonly<{ concern: Concern; open: boolean; onToggle: () => void }>) {
   return (
-    <svg className="plugin-chevron" width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true">
-      <path d="M4.5 2.5L8 6l-3.5 3.5" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
-    </svg>
+    <section className="plugin-card" aria-label={titleOf(concern)}>
+      <Head concern={concern} open={open} onToggle={onToggle} />
+      {open ? <Body concern={concern} /> : null}
+    </section>
+  );
+}
+
+function Body({ concern }: Readonly<{ concern: Concern }>) {
+  const { unchecked, view } = usePage();
+  // A concern of one plugin acts on it whatever its state; a concern with a choice acts on the plugin that is chosen, and the choice picks another.
+  const target = shownPlugin(concern) ?? (concern.plugins.length === 1 ? concern.plugins[0] : null);
+  const groups = concernRows(view, concern);
+  return (
+    <div className="plugin-body">
+      {checkRowsOf(concern, unchecked).map((row) => <Check key={`${row.name}|${row.detail}`} row={row} />)}
+      {target === null || hasChoice(concern) ? null : <p className="plugin-note">{placeOf(target)}</p>}
+      {target === null ? null : <Secrets concern={concern} plugin={target} />}
+      {hasChoice(concern) ? <ActivePlugin concern={concern} /> : null}
+      {concern.concern === "publisher" && groups.length > 0 ? <p className="plugin-warning">{PUBLISHER_WARNING}</p> : null}
+      <ConcernSettings groups={groups} />
+      {NOTES[concern.concern] === undefined ? null : <p className="plugin-note">{NOTES[concern.concern]}</p>}
+      {target === null ? null : <Actions concern={concern} plugin={target} />}
+    </div>
   );
 }
 
@@ -37,35 +63,6 @@ function Check({ row }: Readonly<{ row: CheckRow }>) {
         ))}
       </div>
     </div>
-  );
-}
-
-type Secret = Plugin["secrets"][number];
-
-/**
- * A secret's write-only field (A11-445): a password input, which the browser never shows, with the place the value is stored and the key a save also points at it. The value is cleared as
- * it is sent, and nothing the page reads afterwards holds it, so a reload shows the field empty.
- */
-function SecretField({ concern, plugin, secret }: Readonly<{ concern: Concern; plugin: Plugin; secret: Secret & Readonly<{ field: NonNullable<Secret["field"]> }> }>) {
-  const { answer, changes } = usePage();
-  const [value, setValue] = useState("");
-  const ready = !changes.busy && value.trim() !== "";
-  const save = () => {
-    if (!ready) return;
-    changes.storeSecret(plugin, concern, secret.setting, value, answer);
-    setValue("");
-  };
-  const { place, sets } = secret.field;
-  return (
-    <form className="plugin-add" onSubmit={(event) => { event.preventDefault(); save(); }}>
-      <label className="plugin-add-field">
-        <span className="plugin-command-label">Set {secret.setting}:</span>
-        <input type="password" className="plugin-add-input" autoComplete="off" spellCheck={false} placeholder="Paste it here: it is not shown again" value={value}
-          onChange={(event) => setValue(event.target.value)} />
-      </label>
-      <button type="submit" className="primary primary-small" disabled={!ready}>Save {secret.setting}</button>
-      <span className="plugin-lock">Stored in {place}{sets === null ? "" : `, and ${sets} is set to point at it`}, then {plugin.name}'s check runs.</span>
-    </form>
   );
 }
 
@@ -93,8 +90,32 @@ function Secrets({ concern, plugin }: Readonly<{ concern: Concern; plugin: Plugi
   );
 }
 
-/** What a plugin is and where it is, in the sentence today's board gave it: "Reads the tracker. Bundled with agent-org." */
-const placeOf = (plugin: Plugin): string => `${plugin.description} ${plugin.where}.`;
+/**
+ * A secret's write-only field (A11-445): a password input, which the browser never shows, with the place the value is stored and the key a save also points at it. The value is cleared as
+ * it is sent, and nothing the page reads afterwards holds it, so a reload shows the field empty.
+ */
+function SecretField({ concern, plugin, secret }: Readonly<{ concern: Concern; plugin: Plugin; secret: Secret & Readonly<{ field: NonNullable<Secret["field"]> }> }>) {
+  const { answer, changes } = usePage();
+  const [value, setValue] = useState("");
+  const ready = !changes.busy && value.trim() !== "";
+  const save = () => {
+    if (!ready) return;
+    changes.storeSecret(plugin, concern, secret.setting, value, answer);
+    setValue("");
+  };
+  const { place, sets } = secret.field;
+  return (
+    <form className="plugin-add" onSubmit={(event) => { event.preventDefault(); save(); }}>
+      <label className="plugin-add-field">
+        <span className="plugin-command-label">Set {secret.setting}:</span>
+        <input type="password" className="plugin-add-input" autoComplete="off" spellCheck={false} placeholder="Paste it here: it is not shown again" value={value}
+          onChange={(event) => setValue(event.target.value)} />
+      </label>
+      <button type="submit" className="primary primary-small" disabled={!ready}>Save {secret.setting}</button>
+      <span className="plugin-lock">Stored in {place}{sets === null ? "" : `, and ${sets} is set to point at it`}, then {plugin.name}'s check runs.</span>
+    </form>
+  );
+}
 
 /** The "Active plugin" choice of a concern with more than one plugin. Picking another acts at once, after the backend's confirmation where it asks for one. */
 function ActivePlugin({ concern }: Readonly<{ concern: Concern }>) {
@@ -166,32 +187,11 @@ function Head({ concern, open, onToggle }: Readonly<{ concern: Concern; open: bo
   );
 }
 
-function Body({ concern }: Readonly<{ concern: Concern }>) {
-  const { unchecked, view } = usePage();
-  // A concern of one plugin acts on it whatever its state; a concern with a choice acts on the plugin that is chosen, and the choice picks another.
-  const target = shownPlugin(concern) ?? (concern.plugins.length === 1 ? concern.plugins[0] : null);
-  const groups = concernRows(view, concern);
+function Chevron() {
   return (
-    <div className="plugin-body">
-      {checkRowsOf(concern, unchecked).map((row) => <Check key={`${row.name}|${row.detail}`} row={row} />)}
-      {target === null || hasChoice(concern) ? null : <p className="plugin-note">{placeOf(target)}</p>}
-      {target === null ? null : <Secrets concern={concern} plugin={target} />}
-      {hasChoice(concern) ? <ActivePlugin concern={concern} /> : null}
-      {concern.concern === "publisher" && groups.length > 0 ? <p className="plugin-warning">{PUBLISHER_WARNING}</p> : null}
-      <ConcernSettings groups={groups} />
-      {NOTES[concern.concern] === undefined ? null : <p className="plugin-note">{NOTES[concern.concern]}</p>}
-      {target === null ? null : <Actions concern={concern} plugin={target} />}
-    </div>
-  );
-}
-
-/** One concern as a card: its name, purpose, plugin and status in the header, and, open, its checks, secrets, choice of plugin, settings and controls. */
-export function ConcernCard({ concern, open, onToggle }: Readonly<{ concern: Concern; open: boolean; onToggle: () => void }>) {
-  return (
-    <section className="plugin-card" aria-label={titleOf(concern)}>
-      <Head concern={concern} open={open} onToggle={onToggle} />
-      {open ? <Body concern={concern} /> : null}
-    </section>
+    <svg className="plugin-chevron" width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true">
+      <path d="M4.5 2.5L8 6l-3.5 3.5" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
   );
 }
 

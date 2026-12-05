@@ -27,6 +27,17 @@ const scratch = mkdtempSync(join(tmpdir(), "messaging-core-"));
 after(() => rmSync(scratch, { recursive: true, force: true }));
 let nextLedger = 0;
 
+/** @param {number} number @param {Record<string, unknown>} [more] */
+function request(number: number, more: Record<string, unknown> = {}) {
+  return { key: `request:a11ign/a11ign#${number}`, kind: "request", severity: "warning", firstSeenAt: START, text: `row ${number} needs the chairman`, links: [`https://example.test/${number}`], ...more };
+}
+
+/** Sets the clock to `at`, then ticks `events`: one observation as a live run makes it. */
+function tickAt(run: ReturnType<typeof harness>, at: number, events: unknown[]) {
+  run.clock.set(at);
+  return run.tick(events);
+}
+
 /** A messenger on a clock the test owns. `restart()` is a NEW process over the SAME ledger file. */
 function harness({ config, capabilities, refuses = false } = /** @type {{config?: any, capabilities?: any, refuses?: boolean}} */ ({})) {
   let at = START;
@@ -42,22 +53,6 @@ function harness({ config, capabilities, refuses = false } = /** @type {{config?
   const lines = () => readLedgerLines(path);
   let messenger = build();
   return { clock, provider, lines, path, misuses, tick: (/** @type {unknown[]} */ events: unknown[]) => messenger.tick(events), restart() { messenger = build(); } };
-}
-
-/** @param {number} number @param {Record<string, unknown>} [more] */
-function request(number: number, more: Record<string, unknown> = {}) {
-  return { key: `request:a11ign/a11ign#${number}`, kind: "request", severity: "warning", firstSeenAt: START, text: `row ${number} needs the chairman`, links: [`https://example.test/${number}`], ...more };
-}
-
-/** @param {Record<string, unknown>} [more] */
-function incident(more: Record<string, unknown> = {}) {
-  return { key: "incident:trunk-red", kind: "incident", severity: "critical", firstSeenAt: START, text: "trunk is red", links: [], ...more };
-}
-
-/** Sets the clock to `at`, then ticks `events`: one observation as a live run makes it. */
-function tickAt(run: ReturnType<typeof harness>, at: number, events: unknown[]) {
-  run.clock.set(at);
-  return run.tick(events);
 }
 
 describe("dedupe is by key, never by text (done-when 1)", () => {
@@ -507,6 +502,11 @@ describe("an event's actions reach a provider that draws buttons (a11ign/a11ign#
 /** An announcement, held past its hold-down so the first observation is due (the default incident hold is 30 minutes). @param {Record<string, unknown>} [more] */
 function announcement(more: Record<string, unknown> = {}) {
   return incident({ firstSeenAt: START - 2 * HOUR, ...more });
+}
+
+/** @param {Record<string, unknown>} [more] */
+function incident(more: Record<string, unknown> = {}) {
+  return { key: "incident:trunk-red", kind: "incident", severity: "critical", firstSeenAt: START, text: "trunk is red", links: [], ...more };
 }
 
 describe("the audience guard refuses an announcement that asks, before any send (agent-org#1222, a11ign#5112)", () => {

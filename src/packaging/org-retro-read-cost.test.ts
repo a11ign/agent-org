@@ -36,6 +36,27 @@ const merged = (number: number, { minutes = 60, body = `Closes ${TRACKER}#4001`,
 
 type Merged = { number: number; body: string; headRefName: string; mergedAt: string; updatedAt: string; mergeCommit: { oid: string }; files: { path: string }[] };
 
+/** One tick's reads, as `dailyRetrospective` makes them: the naming read and the idle read's merged list (the second is in the same tick), then the inert read. */
+function tick(dir: string, gh: ReturnType<typeof forge>, acceptance: ReturnType<typeof acceptanceReads>) {
+  const memory = readRetroReads(dir);
+  resetRetroTally();
+  const rows = readMergedRowOpen({ now: NOW, declaration: DECLARATION, memory });
+  const again = readMergedRowOpen({ now: NOW, declaration: DECLARATION, memory });
+  const inert = readInertOptions({ now: NOW, declaration: DECLARATION, readFile: () => "", readAcceptance: acceptance.readAcceptance, recorded: [], memory });
+  keepRetroReads(dir, memory);
+  return { memory, rows, again, inert };
+}
+
+/** The acceptance file's text, counted: every call is an acceptance read the memory did not answer. */
+function acceptanceReads() {
+  const reads: string[] = [];
+  const readAcceptance = ({ repo, path, oid }: { repo: string; path: string; oid: unknown; }) => {
+    reads.push(`${repo}|${path}|${String(oid)}`);
+    return "option: on\n";
+  };
+  return { readAcceptance, reads };
+}
+
 /**
  * The fake code host for the tick (A11-160, step 8): `CODE` holds the merged pull requests, which the host answers newest-updated first, as the connection orders them; the tracker holds no row. It counts the walks it is
  * asked: `walks` is the `since` of each merged-list read, so "read in full" is a walk from the start of the look-back and "walked above the mark" is a walk from the mark. How the plugin pages a walk is held beside the
@@ -49,27 +70,6 @@ function forge(merged: Merged[]) {
   holdRepository(world, CODE, { pulls: merged.map((pr) => ({ number: pr.number, body: pr.body, headRefName: pr.headRefName, labels: [], isDraft: false, armed: false, merged: true, mergedAt: pr.mergedAt, createdAt: pr.mergedAt,
     updatedAt: pr.updatedAt, comments: [], files: pr.files.map((file) => file.path), mergeCommit: pr.mergeCommit.oid })) });
   return { walks: () => watched.calls.filter((call) => call.op === "readRowsSince").map((call) => String(call.request.ask.since)) };
-}
-
-/** The acceptance file's text, counted: every call is an acceptance read the memory did not answer. */
-function acceptanceReads() {
-  const reads: string[] = [];
-  const readAcceptance = ({ repo, path, oid }: { repo: string; path: string; oid: unknown; }) => {
-    reads.push(`${repo}|${path}|${String(oid)}`);
-    return "option: on\n";
-  };
-  return { readAcceptance, reads };
-}
-
-/** One tick's reads, as `dailyRetrospective` makes them: the naming read and the idle read's merged list (the second is in the same tick), then the inert read. */
-function tick(dir: string, gh: ReturnType<typeof forge>, acceptance: ReturnType<typeof acceptanceReads>) {
-  const memory = readRetroReads(dir);
-  resetRetroTally();
-  const rows = readMergedRowOpen({ now: NOW, declaration: DECLARATION, memory });
-  const again = readMergedRowOpen({ now: NOW, declaration: DECLARATION, memory });
-  const inert = readInertOptions({ now: NOW, declaration: DECLARATION, readFile: () => "", readAcceptance: acceptance.readAcceptance, recorded: [], memory });
-  keepRetroReads(dir, memory);
-  return { memory, rows, again, inert };
 }
 
 test("the first tick reads every merged list in full, reads each acceptance file once, and writes the mark and the cache", () => {

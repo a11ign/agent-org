@@ -77,7 +77,7 @@ test("#3029: no refusals at all is no report", () => {
   assert.deepEqual(refusalReport([], at(0)), { deferred: [], undelivered: [], summary: null });
 });
 
-// --- the age a derived order is given ------------------------------------------------------------------------------
+// --- the age a derived order is given
 
 function inTmp<T>(body: (dir: string) => T): T {
   const dir = mkdtempSync(join(tmpdir(), "wake-deferral-"));
@@ -105,7 +105,7 @@ test("#3029: a malformed state file is an error, never a quiet reset to age 0 th
   });
 });
 
-// --- the whole tick, as a process: the exit code is part of the claim ----------------------------------------------
+// --- the whole tick, as a process: the exit code is part of the claim
 
 /** `finishTick` over the given refusals in a child process (it ends with `process.exit`), against a ledger in `dir`. */
 function tick(dir: string, { handedRefused = [] as string[], gateRefused = [] as string[] }) {

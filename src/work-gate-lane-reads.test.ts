@@ -21,7 +21,7 @@ import assert from "node:assert/strict";
 import { readOpenRowFollowUps } from "./work-gate.ts";
 import { readTrackerLanes } from "./work-gate/tick.ts";
 import { closedAnswerConnection, connectionOfSelected, readsClosedAnswerRows, readsRecentlyClosed, readsRowsByLabel, recentlyClosedConnection } from "./packaging/rows-by-label-fixtures.ts";
-import { workGateSource } from "./lib/work-gate-source.ts";
+import { gateTickSource, workGateSource } from "./lib/work-gate-source.ts";
 import { testEach } from "./lib/test-each.ts";
 import { forgetActivation, substituteCodeHost } from "./plugins/active.ts";
 import { createFakeCodeHost } from "./plugins/fakes/code-host.ts";
@@ -42,6 +42,11 @@ const CLAIMED_ROWS = [...OPEN_ROWS, CLAIMED];
 const has = (args: string[], ...words: string[]) => words.every((word) => args.includes(word) || args.includes(`label=${word}`));
 const refused = (): never => { throw Object.assign(new Error("Command failed: gh"), { status: 1, stderr: "HTTP 502", stdout: "" }); };
 
+/** The `run` a test hands the gate: one call at a time, noted, answering by argv. */
+function sequentialRun(seen: Call[], options = {}) {
+  return (args: string[], repo?: string) => { seen.push({ args, repo }); return ghAnswer(args, options); };
+}
+
 /**
  * What `gh` answers, by argv. An `api` call it does not know (a chairman row's events) is refused, so the row says so by `chairmanReadRefused`. A call that would be a SEARCH
  * (`--label`, `--search`) or a list nobody asks any more (`pr list`, `issue list --state closed`) THROWS rather than answering: the gate sends none of them (#5050).
@@ -60,11 +65,6 @@ function ghAnswer(args: string[], { chairmanRows = [] as unknown[], refuse = [] 
   const isOpenIssueList = args[0] === "issue" && args.includes("--state") && args.includes("open") && !args.includes("--label") && !args.includes("--search");
   if (isOpenIssueList) return JSON.stringify(open);
   throw new Error(`unexpected call: gh ${args.join(" ")}`);
-}
-
-/** The `run` a test hands the gate: one call at a time, noted, answering by argv. */
-function sequentialRun(seen: Call[], options = {}) {
-  return (args: string[], repo?: string) => { seen.push({ args, repo }); return ghAnswer(args, options); };
 }
 
 /** A batch that answers as `ghAnswer` does and notes every call it was handed, one entry per BATCH. */
@@ -90,7 +90,7 @@ function shape({ args }: Call): string {
   return args.slice(0, 2).join(" ");
 }
 
-// --- THE WAVES ON THE FAKE CODE HOST (A11-160, step 9) ----------------------------------------------------------------------------------------------------------------------------------------------------
+// --- THE WAVES ON THE FAKE CODE HOST (A11-160, step 9)
 // The lanes below are the fake code host's rows; each operation the gate reads a lane with makes ONE stand-in call to the `run` it is handed (`waves.test.support.ts`), so what is pinned is the executor's: which calls
 // the gate's readers make, in what order, which go out together in a batch and which do not, and what a refusal does to a lane. How a GitHub answer is read, and how the open list is folded into the label lists
 // (which is made of GitHub's own argument lists), is pinned by the cases further down, over stubbed answers.
@@ -304,7 +304,7 @@ test("wave 3: the closed-answer reads FOLLOW the label list when its answer is o
 
 test("THE WIRING: main reads the tracker lanes and the follow-ups through the two waves, and no longer one by one", () => {
   const source = workGateSource();
-  const main = source.slice(source.indexOf("\nfunction main()"));
+  const main = gateTickSource(source);
   assert.match(main, /readLanesAfterOutageCheck\(\)/); // slice 6: the tracker lanes ride the one wave with the other repositories' lists
   assert.match(main, /readOpenRowFollowUps\(allOpen\)/);
   assert.doesNotMatch(main, /\breadPromotableRows\(\)|\breadChairmanBlocked\(\)|\breadOpenRows\(\)|\bclaimedRowCommentsWhenHeld\(|\bclosingsWhenRowsCleared\(|\bclosedAnswerRows\(\)/);

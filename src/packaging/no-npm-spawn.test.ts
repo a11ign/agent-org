@@ -51,6 +51,16 @@ const SPAWN_SHAPES: ReadonlyArray<{ name: string; pattern: RegExp }> = [
 
 type Hit = { line: number; spelling: string; shape: string };
 
+/** `file:line: shape` for every spawn in a file that is not allowlisted. */
+function refusals(
+  sources: Record<string, string>,
+  exempt: readonly string[] = Object.keys(ALLOWED),
+): string[] {
+  return Object.entries(sources)
+    .filter(([path]) => !exempt.includes(path))
+    .flatMap(([path, source]) => spawnsOf(source).map((hit) => `${path}:${hit.line}: ${hit.shape} (\`${hit.spelling}\`)`));
+}
+
 /** Every spawn of the old tool in `source` (comments stripped first, so prose cannot trip it), with its line. */
 function spawnsOf(source: string): Hit[] {
   const code = stripComments(source);
@@ -62,17 +72,7 @@ function spawnsOf(source: string): Hit[] {
     })));
 }
 
-/** `file:line: shape` for every spawn in a file that is not allowlisted. */
-function refusals(
-  sources: Record<string, string>,
-  exempt: readonly string[] = Object.keys(ALLOWED),
-): string[] {
-  return Object.entries(sources)
-    .filter(([path]) => !exempt.includes(path))
-    .flatMap(([path, source]) => spawnsOf(source).map((hit) => `${path}:${hit.line}: ${hit.shape} (\`${hit.spelling}\`)`));
-}
-
-// ---- the detector, on fixtures ---------------------------------------------------------------------------------------------
+// ---- the detector, on fixtures
 
 test("a fixture spawnSync(\"npm\", ...) is REFUSED, naming the file and the line", () => {
   const source = 'import { spawnSync } from "node:child_process";\n\nspawnSync("npm", ["run", "build"]);\n';
@@ -116,7 +116,7 @@ test("prose and messages that merely name npm are not spawns", () => {
   assert.deepEqual(refusals({ "src/g.mjs": source }), []);
 });
 
-// ---- the real tree ------------------------------------------------------------------------------------------------------------
+// ---- the real tree
 
 /** The tool's own non-test source, keyed by path (`tool-source.ts` says what that leaves out). */
 const scannedSources = (): Record<string, string> =>

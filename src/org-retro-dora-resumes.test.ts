@@ -57,16 +57,6 @@ const TIGHT = { timeoutMs: 400, repositoryMs: 2_000 };
 
 /** A reader that spends `FAKE_COST_MS` of the fake clock per repository, so the budget is about the count and not about how fast this machine spawns. */
 const FAKE_COST_MS = 1_000;
-function counting() {
-  const asked: { repo: string, now: number }[] = [];
-  let fakeNow = 0;
-  const readOne = ((input: any) => {
-    asked.push({ repo: input.repository.repo, now: input.now });
-    fakeNow += FAKE_COST_MS;
-    return readRepository({ ...input, limits: TIGHT });
-  }) as typeof readRepository;
-  return { asked, dora: { repositories: REPOSITORIES, readOne, budgetMs: 2_500, clock: () => fakeNow } };
-}
 
 const inputsOfAnEmptyOrg = (where: any) => ({ merged: [], mergedRepositories: [], openPrs: [], journal: "", ledger: "", turns: [], handFixes: null, dora: where.readDoraReport(where.now) });
 
@@ -78,6 +68,17 @@ function tickWith(stateDir: string, now: number, seams: ReturnType<typeof counti
     read: (where) => retro_0.readWhenDoraIsRead(where, { dora: seams.dora, readRest: ((w: any) => { restReads.push(now); return inputsOfAnEmptyOrg(w); }) as any }),
   });
   return { orders, said, restReads };
+}
+
+function counting() {
+  const asked: { repo: string, now: number }[] = [];
+  let fakeNow = 0;
+  const readOne = ((input: any) => {
+    asked.push({ repo: input.repository.repo, now: input.now });
+    fakeNow += FAKE_COST_MS;
+    return readRepository({ ...input, limits: TIGHT });
+  }) as typeof readRepository;
+  return { asked, dora: { repositories: REPOSITORIES, readOne, budgetMs: 2_500, clock: () => fakeNow } };
 }
 const cacheOf = (dir: string) => JSON.parse(readFileSync(join(dir, retro_0.DORA_CACHE_FILE), "utf8"));
 const tmp = () => tmpDir("dora-resumes-");

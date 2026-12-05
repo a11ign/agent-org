@@ -44,7 +44,7 @@ const ROOT = fileURLToPath(new URL("../../", import.meta.url));
 const DAY = "2026-10-16";
 const scratch = () => tmpDir("board-outside-");
 
-// ---------------------------------------------------------------- the flag
+// the flag
 
 function flagWith(contents: string | null): { on: boolean; said: string[] } {
   const dir = scratch();
@@ -75,7 +75,7 @@ test("#1574: only a SCHEDULED run with the flag on is a second actor", () => {
   assert.equal(scheduledRunFindsWorkDone({ on: false, env: { GITHUB_EVENT_NAME: "schedule" } }), false, "flag off: every actor behaves as it did");
 });
 
-// ---------------------------------------------------------------- the reads that say "done"
+// the reads that say "done"
 
 test("#1574: the report is posted when a comment of today's title is on the issue, and a failed read is not 'posted'", () => {
   const now = new Date("2026-10-16T07:10:00Z");
@@ -123,7 +123,7 @@ test("#1574: the summary check posts once however many actors run it, in either 
   assert.match(t.bodies()[1], /no summary for 2026-10-17/);
 });
 
-// ---------------------------------------------------------------- the commands, run for real against a fake gh
+// the commands, run for real against a fake gh
 
 /** A project the tool serves: a directory holding the real project's declaration and the switches under test, with a fake `gh` first on PATH that logs every call. */
 function runCommand(program: string, args: string[], { flag, event, posted, edition }: { flag: boolean; event: string | undefined; posted: boolean; edition: boolean; }) {
@@ -202,7 +202,7 @@ test("#1574: board-discussion --outside-on answers by its exit code, and a flag 
   assert.equal(runCommand("board-discussion.ts", ["--no-such-flag"], { flag: true, event: undefined, posted: false, edition: false }).status, 2, "an older tag's answer");
 });
 
-// ---------------------------------------------------------------- the workflow's shape
+// the workflow's shape
 
 type Step = { id?: string; name?: string; if?: string; uses?: string; env?: Record<string, string>; run?: string; with?: Record<string, string> };
 type Workflow = { on: { schedule: { cron: string }[]; workflow_dispatch: unknown }; permissions: Record<string, string>; jobs: { act: { permissions: Record<string, string>; steps: Step[] } } };

@@ -17,20 +17,6 @@ export type Answer<T> = Readonly<{ ok: true; data: T }> | Readonly<{ ok: false; 
 /** The words for an answer that is not JSON, since a page has nothing of the server's own to show. */
 export const NOT_JSON = "the instance answered with something that is not JSON";
 
-/** The refusal in a failed answer's JSON: its `error` sentence, or the status text when it names none. */
-function refusalOf(value: unknown, response: Pick<Response, "status" | "statusText">): string {
-  const error = typeof value === "object" && value !== null ? (value as { error?: unknown }).error : undefined;
-  return typeof error === "string" && error !== "" ? error : response.statusText || `HTTP ${response.status}`;
-}
-
-/** The `lastKnown` a proxy's "cannot reach" answer carries: its value and when it was read, or undefined when the answer has none. */
-function lastKnownOf<T>(value: unknown): LastKnown<T> | undefined {
-  const kept = typeof value === "object" && value !== null ? (value as { lastKnown?: unknown }).lastKnown : undefined;
-  if (typeof kept !== "object" || kept === null || !("value" in kept)) return undefined;
-  const { value: data, readAt } = kept as { value: T; readAt?: unknown };
-  return typeof readAt === "string" ? { data, readAt } : undefined;
-}
-
 /** The failure a rejected `fetch` comes to: no answer, with the browser's message. */
 export function failedToSend(error: unknown): Answer<never> {
   return { ok: false, status: 0, refusal: error instanceof Error ? error.message : String(error), unreachable: false };
@@ -49,4 +35,18 @@ export async function answerOf<T>(connection: ViewConnection | null, response: R
   const unreachable = isUnreachable(connection, response.status, refusal);
   const lastKnown = unreachable ? lastKnownOf<T>(value) : undefined;
   return { ok: false, status: response.status, refusal, unreachable, ...(lastKnown === undefined ? {} : { lastKnown }) };
+}
+
+/** The `lastKnown` a proxy's "cannot reach" answer carries: its value and when it was read, or undefined when the answer has none. */
+function lastKnownOf<T>(value: unknown): LastKnown<T> | undefined {
+  const kept = typeof value === "object" && value !== null ? (value as { lastKnown?: unknown }).lastKnown : undefined;
+  if (typeof kept !== "object" || kept === null || !("value" in kept)) return undefined;
+  const { value: data, readAt } = kept as { value: T; readAt?: unknown };
+  return typeof readAt === "string" ? { data, readAt } : undefined;
+}
+
+/** The refusal in a failed answer's JSON: its `error` sentence, or the status text when it names none. */
+function refusalOf(value: unknown, response: Pick<Response, "status" | "statusText">): string {
+  const error = typeof value === "object" && value !== null ? (value as { error?: unknown }).error : undefined;
+  return typeof error === "string" && error !== "" ? error : response.statusText || `HTTP ${response.status}`;
 }

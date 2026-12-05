@@ -34,42 +34,8 @@ const PLACEHOLDER = /@@([A-Za-z0-9]+)@@/g;
 /** A word a `sh` single-quoted string carries exactly, whatever the declaration holds. */
 const shellQuote = (value: string): string => `'${value.replace(/'/g, "'\\''")}'`;
 
-/** The roles the inputs declare as Apps, in the order the wrapper lists them. */
-export function appRolesOf(inputs: WrapperInputs): string[] {
-  return GITHUB_ROLES.filter((role) => inputs.identity[role]?.mode === "github-apps");
-}
-
 /** Where a program of this folder is run from: the installed tool's checkout when the host names one, else the primary project's own copy of the tool. */
 const programOf = (place: HostPlace, file: string): string => place.tool === undefined ? join(place.checkout, "packages/agent-org", PLUGIN_FOLDER, file) : join(place.tool, PLUGIN_FOLDER, file);
-
-/** What the template's placeholders are filled from. */
-function valuesOf({ place, accounts, identity }: WrapperInputs): Record<string, string> {
-  const arms = GITHUB_ROLES.flatMap((role) => {
-    const app = identity[role];
-    if (app?.mode !== "github-apps") return [];
-    return [`    ${role}) app_id=${shellQuote(app.appId)}; app_key=${shellQuote(app.keyPath)}; app_inst=${shellQuote(app.installationId ?? "")}; app_slug=${shellQuote(app.slug ?? "")} ;;`];
-  });
-  return {
-    binDir: place.binDir,
-    workersDir: accounts.workers,
-    leadsDir: accounts.leads,
-    appRoles: appRolesOf({ place, accounts, identity }).join(" "),
-    appDeclared: ["case \"$1\" in", ...arms, "    *) return 1 ;;", "  esac"].join("\n"),
-    appTokenDir: place.stateEntry("app-tokens"),
-    appTokenScript: programOf(place, "app-token.ts"),
-    // the authoring switch (agent-org#1666): the leaf that reads it, and the canary state it reads, in the state directory `org-health` writes
-    authorFlagScript: programOf(place, "author-flag.ts"),
-    canaryStateFile: place.stateEntry(CANARY_STATE_NAME),
-  };
-}
-
-/** Fills the template. A placeholder the values do not carry is REFUSED, by name, so a template that grew a new one before this did never installs a wrapper that still says `@@name@@`. */
-function render(template: string, values: Readonly<Record<string, string>>): string {
-  return template.replace(PLACEHOLDER, (_whole, name: string) => {
-    if (!Object.hasOwn(values, name)) throw new Error(`gh: \`@@${name}@@\` is a placeholder no value fills`);
-    return values[name];
-  });
-}
 
 /** The default of `APP_ROLES` in a rendered wrapper, the one place a role table is written as a list. */
 const WRAPPER_ROLE_DEFAULT = /^APP_ROLES=\$\{A11Y_APP_ROLES-([^}\n]*)\}$/m;
@@ -83,39 +49,8 @@ const WRAPPER_SCRIPT_DEFAULTS = /\$\{(?:A11Y_APP_TOKEN_SCRIPT|A11Y_GH_FLAG_SCRIP
 const WRAPPER_APP_ROLES = /^APP_ROLES=.*$/m;
 const WRAPPER_APP_DECLARED = /^app_declared\(\) \{\n[\s\S]*?\n\}$/m;
 
-/**
- * The roles a rendered or installed wrapper routes to an App: `[]` for an empty table, and `null` for text with no role table at all (a copy from before #4900).
- */
-export function wrapperRoles(text: string): string[] | null {
-  const roles = WRAPPER_ROLE_DEFAULT.exec(text)?.[1];
-  if (roles === undefined) return null;
-  return [...text.matchAll(WRAPPER_APP_ARM)].length === 0 ? [] : roles.split(" ").filter((role) => role !== "");
-}
-
-/**
- * The identity a rendered wrapper carries, as the text of those two places, or `null` for a wrapper that has neither (a copy from before #4900). Compared as TEXT so the comparison and the
- * render cannot disagree: both are the one template filled by {@link valuesOf}.
- */
-export function wrapperIdentity(text: string): string | null {
-  const roles = WRAPPER_APP_ROLES.exec(text)?.[0];
-  const declared = WRAPPER_APP_DECLARED.exec(text)?.[0];
-  return roles === undefined || declared === undefined ? null : `${roles}\n${declared}`;
-}
-
 /** The programs a rendered wrapper runs, as the paths it defaults them to: the minter and the authoring switch's script. */
 const programsOf = (text: string): string => [...text.matchAll(WRAPPER_SCRIPT_DEFAULTS)].map(([, path]) => path).join("\n");
-
-/**
- * The first path a rendered wrapper defaults into `/tmp`, or `null`: the scratch-checkout wrapper the incident's copy was (`/tmp/claude-1000/...`). It is the system
- * `/tmp` and not `os.tmpdir()`, because a test run's own temporary directory is a fixture's, and every such fixture renders from one.
- */
-function temporaryDefault(text: string): string | null {
-  const temp = resolve("/tmp");
-  for (const [, value] of text.matchAll(WRAPPER_SCRIPT_DEFAULTS)) {
-    if (value === temp || value.startsWith(`${temp}/`)) return value;
-  }
-  return null;
-}
 
 /** The real home's `.local/bin`, found by the account's home and NOT by `$HOME`, which a test overrides (the incident's `binDir` came in through a copied host file). */
 const realBinDirectory = (): string => join(userInfo().homedir, ".local", "bin");
@@ -125,23 +60,6 @@ const MINT_PROBE_MS = 30_000;
 
 /** The minter this plugin ships, for a host that installs no wrapper to name one (a ticket-only host). */
 export const MINTER = fileURLToPath(new URL("./app-token.ts", import.meta.url));
-
-/**
- * Why `role`'s token cannot be minted for `app` by `script`, or null when it can. It runs the minter the INSTALLED wrapper would run, with the declared app, into a token directory of its own,
- * so the probe never reads or writes the cache the wrapper reads. The reason is the first line the minter printed, so a key that moved or an App that was removed is the one thing to fix.
- */
-export function probeMint(deps: Pick<PluginDeps, "exec" | "env">, script: string, role: string, app: Extract<RoleIdentity, { mode: "github-apps" }>): string | null {
-  const dir = mkdtempSync(join(tmpdir(), "gh-mint-probe-"));
-  try {
-    const result = deps.exec(deps.env.A11Y_APP_NODE ?? "node", [script, role], { timeoutMs: MINT_PROBE_MS,
-      env: { A11Y_APP_ID: app.appId, A11Y_APP_KEY_PATH: app.keyPath, A11Y_APP_INSTALLATION_ID: app.installationId ?? "", A11Y_APP_TOKEN_DIR: dir } });
-    const token = result.stdout.trim();
-    if (result.status === 0 && token !== "" && !/\s/.test(token)) return null;
-    return result.stderr.split("\n").find((line) => line.trim() !== "") ?? `the minter exited ${result.status}`;
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-}
 
 /** What an App's installation holds, as the minter prints it (A11-172): its permissions by name, the App's slug, and the page where the owner changes and accepts them. */
 export type InstallationPermissions = Readonly<{ permissions: Readonly<Record<string, string>>; appSlug: string | null; htmlUrl: string | null }>;
@@ -220,10 +138,74 @@ export function createWrapper(deps: Pick<PluginDeps, "exec" | "readFile" | "env"
   };
 }
 
-/** Whether `target` is `directory` or somewhere under it. */
-function isInside(directory: string, target: string): boolean {
-  const from = relative(resolve(directory), resolve(target));
-  return from !== "" && !from.startsWith("..") && !isAbsolute(from);
+/**
+ * Why `role`'s token cannot be minted for `app` by `script`, or null when it can. It runs the minter the INSTALLED wrapper would run, with the declared app, into a token directory of its own,
+ * so the probe never reads or writes the cache the wrapper reads. The reason is the first line the minter printed, so a key that moved or an App that was removed is the one thing to fix.
+ */
+export function probeMint(deps: Pick<PluginDeps, "exec" | "env">, script: string, role: string, app: Extract<RoleIdentity, { mode: "github-apps" }>): string | null {
+  const dir = mkdtempSync(join(tmpdir(), "gh-mint-probe-"));
+  try {
+    const result = deps.exec(deps.env.A11Y_APP_NODE ?? "node", [script, role], { timeoutMs: MINT_PROBE_MS,
+      env: { A11Y_APP_ID: app.appId, A11Y_APP_KEY_PATH: app.keyPath, A11Y_APP_INSTALLATION_ID: app.installationId ?? "", A11Y_APP_TOKEN_DIR: dir } });
+    const token = result.stdout.trim();
+    if (result.status === 0 && token !== "" && !/\s/.test(token)) return null;
+    return result.stderr.split("\n").find((line) => line.trim() !== "") ?? `the minter exited ${result.status}`;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/**
+ * The identity a rendered wrapper carries, as the text of those two places, or `null` for a wrapper that has neither (a copy from before #4900). Compared as TEXT so the comparison and the
+ * render cannot disagree: both are the one template filled by {@link valuesOf}.
+ */
+export function wrapperIdentity(text: string): string | null {
+  const roles = WRAPPER_APP_ROLES.exec(text)?.[0];
+  const declared = WRAPPER_APP_DECLARED.exec(text)?.[0];
+  return roles === undefined || declared === undefined ? null : `${roles}\n${declared}`;
+}
+
+/**
+ * The roles a rendered or installed wrapper routes to an App: `[]` for an empty table, and `null` for text with no role table at all (a copy from before #4900).
+ */
+export function wrapperRoles(text: string): string[] | null {
+  const roles = WRAPPER_ROLE_DEFAULT.exec(text)?.[1];
+  if (roles === undefined) return null;
+  return [...text.matchAll(WRAPPER_APP_ARM)].length === 0 ? [] : roles.split(" ").filter((role) => role !== "");
+}
+
+/** Fills the template. A placeholder the values do not carry is REFUSED, by name, so a template that grew a new one before this did never installs a wrapper that still says `@@name@@`. */
+function render(template: string, values: Readonly<Record<string, string>>): string {
+  return template.replace(PLACEHOLDER, (_whole, name: string) => {
+    if (!Object.hasOwn(values, name)) throw new Error(`gh: \`@@${name}@@\` is a placeholder no value fills`);
+    return values[name];
+  });
+}
+
+/** The roles the inputs declare as Apps, in the order the wrapper lists them. */
+export function appRolesOf(inputs: WrapperInputs): string[] {
+  return GITHUB_ROLES.filter((role) => inputs.identity[role]?.mode === "github-apps");
+}
+
+/** What the template's placeholders are filled from. */
+function valuesOf({ place, accounts, identity }: WrapperInputs): Record<string, string> {
+  const arms = GITHUB_ROLES.flatMap((role) => {
+    const app = identity[role];
+    if (app?.mode !== "github-apps") return [];
+    return [`    ${role}) app_id=${shellQuote(app.appId)}; app_key=${shellQuote(app.keyPath)}; app_inst=${shellQuote(app.installationId ?? "")}; app_slug=${shellQuote(app.slug ?? "")} ;;`];
+  });
+  return {
+    binDir: place.binDir,
+    workersDir: accounts.workers,
+    leadsDir: accounts.leads,
+    appRoles: appRolesOf({ place, accounts, identity }).join(" "),
+    appDeclared: ["case \"$1\" in", ...arms, "    *) return 1 ;;", "  esac"].join("\n"),
+    appTokenDir: place.stateEntry("app-tokens"),
+    appTokenScript: programOf(place, "app-token.ts"),
+    // the authoring switch (agent-org#1666): the leaf that reads it, and the canary state it reads, in the state directory `org-health` writes
+    authorFlagScript: programOf(place, "author-flag.ts"),
+    canaryStateFile: place.stateEntry(CANARY_STATE_NAME),
+  };
 }
 
 /**
@@ -255,6 +237,32 @@ function refusalOf({ target, text, installed, allowNoApps, under = process.env.A
   return null;
 }
 
+/** Whether `target` is `directory` or somewhere under it. */
+function isInside(directory: string, target: string): boolean {
+  const from = relative(resolve(directory), resolve(target));
+  return from !== "" && !from.startsWith("..") && !isAbsolute(from);
+}
+
+/**
+ * The first path a rendered wrapper defaults into `/tmp`, or `null`: the scratch-checkout wrapper the incident's copy was (`/tmp/claude-1000/...`). It is the system
+ * `/tmp` and not `os.tmpdir()`, because a test run's own temporary directory is a fixture's, and every such fixture renders from one.
+ */
+function temporaryDefault(text: string): string | null {
+  const temp = resolve("/tmp");
+  for (const [, value] of text.matchAll(WRAPPER_SCRIPT_DEFAULTS)) {
+    if (value === temp || value.startsWith(`${temp}/`)) return value;
+  }
+  return null;
+}
+
+/** The wrapper's inputs, from the plugin's settings (`identity`, `gh`) and the host's place. The accounts' folders are empty text when the settings name none, which only a doctor row reads. */
+export function inputsOfSettings(settings: PluginSettings, place: HostPlace): WrapperInputs {
+  const identity = typeof settings.identity === "object" && settings.identity !== null ? settings.identity as Record<string, unknown> : {};
+  const gh = typeof settings.gh === "object" && settings.gh !== null ? settings.gh as Record<string, unknown> : {};
+  const folder = (name: string): string => (typeof gh[name] === "string" ? gh[name] as string : "");
+  return { place, accounts: { workers: folder("workers"), leads: folder("leads") }, identity: Object.fromEntries(GITHUB_ROLES.map((role) => [role, roleIdentityOf(identity[role])])) };
+}
+
 /** One role's identity as a plugin's settings hold it, read leniently: the host file's reader has already refused what is malformed, so an entry that is not an App is the person's account. */
 function roleIdentityOf(raw: unknown): RoleIdentity {
   const entry = typeof raw === "object" && raw !== null ? raw as Record<string, unknown> : {};
@@ -269,14 +277,6 @@ function roleIdentityOf(raw: unknown): RoleIdentity {
   const installationId = text("installationId");
   const slug = text("slug");
   return { mode: "github-apps", appId, keyPath, ...(installationId === undefined ? {} : { installationId }), ...(slug === undefined ? {} : { slug }) };
-}
-
-/** The wrapper's inputs, from the plugin's settings (`identity`, `gh`) and the host's place. The accounts' folders are empty text when the settings name none, which only a doctor row reads. */
-export function inputsOfSettings(settings: PluginSettings, place: HostPlace): WrapperInputs {
-  const identity = typeof settings.identity === "object" && settings.identity !== null ? settings.identity as Record<string, unknown> : {};
-  const gh = typeof settings.gh === "object" && settings.gh !== null ? settings.gh as Record<string, unknown> : {};
-  const folder = (name: string): string => (typeof gh[name] === "string" ? gh[name] as string : "");
-  return { place, accounts: { workers: folder("workers"), leads: folder("leads") }, identity: Object.fromEntries(GITHUB_ROLES.map((role) => [role, roleIdentityOf(identity[role])])) };
 }
 
 /** One role's identity as the settings declare it: an App, or the person's account when the settings name none (A11-172). */

@@ -22,27 +22,6 @@ export const LESSONS_PATH = "/api/lessons";
 export const LESSON_EDIT_PATH = "/api/lessons/edit";
 export const LESSON_DELETE_PATH = "/api/lessons/delete";
 
-/** Every repository's lessons, read now. */
-export function lessonsView({ stateDir, on }: LessonsBoard): LessonsView {
-  const repos: RepoLessonsView[] = [];
-  const unreadable: { repo: string; error: string }[] = [];
-  for (const repo of reposWithLessons(stateDir)) {
-    try {
-      repos.push({ repo, lessons: readLessons(stateDir, repo) });
-    } catch (error) {
-      unreadable.push({ repo, error: (error as Error).message });
-    }
-  }
-  return { on, repos, unreadable };
-}
-
-/** The `field` of a request's body, a string that is not empty, or a refusal naming it. */
-function named(body: Json, field: string): string {
-  const value = body[field];
-  if (typeof value !== "string" || value === "") throw new LessonRefusal(`${field} must name the lesson's ${field === "repo" ? "repository" : field}`);
-  return value;
-}
-
 /** The Lessons routes, or undefined when the request names none of them. */
 export function lessonsRoute(board: LessonsBoard, method: string, path: string, body: Json): [number, unknown] | undefined {
   if (method === "GET" && path === LESSONS_PATH) return [200, lessonsView(board)];
@@ -61,4 +40,25 @@ export function lessonsRoute(board: LessonsBoard, method: string, path: string, 
     return [400, { error: error.message }];
   }
   return [200, lessonsView(board)];
+}
+
+/** The `field` of a request's body, a string that is not empty, or a refusal naming it. */
+function named(body: Json, field: string): string {
+  const value = body[field];
+  if (typeof value !== "string" || value === "") throw new LessonRefusal(`${field} must name the lesson's ${field === "repo" ? "repository" : field}`);
+  return value;
+}
+
+/** Every repository's lessons, read now. */
+export function lessonsView({ stateDir, on }: LessonsBoard): LessonsView {
+  const repos: RepoLessonsView[] = [];
+  const unreadable: { repo: string; error: string }[] = [];
+  for (const repo of reposWithLessons(stateDir)) {
+    try {
+      repos.push({ repo, lessons: readLessons(stateDir, repo) });
+    } catch (error) {
+      unreadable.push({ repo, error: (error as Error).message });
+    }
+  }
+  return { on, repos, unreadable };
 }

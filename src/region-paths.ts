@@ -30,59 +30,6 @@ const defaultTree = (): string => (HOME_CHECKOUT === TICKET_ONLY_CHECKOUT ? proc
 
 /** @type {Map<string, string[]>} one answer per checkout: the question is about a repository, so the answer is keyed by it. */
 const topLevelCache: Map<string, string[]> = new Map();
-/**
- * The repository's own top-level directories, from git rather than from a list.
- *
- * #1158: `PATH_IN_PROSE` carried `packages|scripts|docs|\.github` as literals, so a Region naming
- * `.claude/rules/agent-practices.md` **inline** declared NOTHING while the same path **fenced** declared
- * normally -- two spellings of one intent, disagreeing in silence. `row-file` accepted the row, the author
- * saw their path in the body, and B4 reserved nothing.
- *
- * **Adding `.claude` to the list would fix today and rebuild the trap for the next directory**, which is
- * exactly what happened between #975 and this. So the list is derived: a directory exists in this repo or
- * it does not, and that question has an answer git can give.
- *
- * **`git` runs in `checkout`, the PROJECT's (`HOME_CHECKOUT`), whatever directory the process works in (#3366).** With no `cwd` this
- * listed the directories of whichever repository the tick was standing in -- the TOOL's (`src`, `host`, `docs`) -- so a Region path such as
- * `packages/...` was silently not recognised as a path (found by the census of #3363, `git-reads-name-their-checkout.test.ts`).
- *
- * Memoised per checkout on first use -- one `ls-files` per process and repository, and this module is imported by a dozen test files.
- * @param {{ checkout?: string }} [where] the repository whose top-level directories are wanted; the project's by default
- * @returns {string[]}
- */
-export function trackedTopLevelDirs({ checkout = defaultTree() }: { checkout?: string; } = {}): string[] {
-  const known = topLevelCache.get(checkout);
-  if (known) return known;
-  const out = execFileSync("git", ["ls-files"], { encoding: "utf8", cwd: checkout, env: sandboxGitEnv() });
-  const dirs = new Set<string>();
-  for (const line of out.split("\n")) {
-    const slash = line.indexOf("/");
-    if (slash > 0) dirs.add(line.slice(0, slash));
-  }
-  const sorted = ([...dirs] as string[]).sort();
-  topLevelCache.set(checkout, sorted);
-  return sorted;
-}
-
-/**
- * Repo-relative source paths named anywhere in a row's prose — its Region, and whatever else it cites.
- *
- * #2233: THE EXTENSION IS READ WHOLE OR NOT AT ALL. It used to end `\.[A-Za-z]{2,4}` with nothing after
- * it, so a longer extension matched its first four letters and stopped: `corpus.jsonl` declared
- * `corpus.json`, `x.service` declared `x.serv`, `x.timer` declared `x.time`. The last two name nothing
- * and were inert; **`corpus.json` is a name that can exist**, so a row naming one file reserved, and
- * reported in the merge-blocking `ownedPaths`, its neighbour.
- *
- * Both halves of the fix are needed and neither is the other: the run is now any letters-and-digits
- * length (so `.service`, `.timer` and `.jsonl` declare as written), and the lookahead refuses to stop
- * partway through one (so an extension nobody imagined still cannot become a different file). The
- * lookahead is what carries the property *"never the wrong file"*; the longer run only decides how many
- * real names get declared instead of nothing.
- */
-export function pathInProse() {
-  const alts = trackedTopLevelDirs().map((d) => d.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|");
-  return new RegExp(`(?:^|[\\s\`"'(])((?:${alts})\\/[A-Za-z0-9/_.-]+\\.[A-Za-z][A-Za-z0-9]+(?![A-Za-z0-9_]))`, "g");
-}
 
 /**
  * #1186: DIRECTORY ENTRIES IN A REGION, AND HOW MANY FILES EACH ONE RESERVES.
@@ -224,83 +171,6 @@ export type RootFileReading = { files: Set<string>, source: "origin/main" | "HEA
 /** @type {RootFileReading | null} Only a SUCCESSFUL reading is memoised -- see `rootFilesOnMain`. */
 let rootFilesReading: RootFileReading | null = null;
 
-/**
- * The files the repository has at its root, AND WHICH REF ANSWERED -- #995.
- *
- * `origin/main` rather than the working tree: a Region declares a file of THIS project, and an untracked
- * scratch file beside the checkout is not one. It falls back to `HEAD` (a clone with no `origin/main` ref,
- * which a fresh worktree can be mid-fetch), then to nothing.
- *
- * ## Why it returns the SOURCE and not just the files
- *
- * It used to return a bare `Set`, so **a fallback read, a failed read and a successful read of a tree with
- * no root files were the same value.** A caller could not tell "this repository has no root-level files"
- * -- which cannot happen here; there are eleven -- from "I could not ask." The empty answer then silently
- * declared that no Region names a root-level file, which is the exact state #975 had just fixed the parser
- * to avoid. A guard that skips quietly is indistinguishable from one that never ran, and this repository
- * has recorded that shape four times.
- *
- * `source` is `null` only when NOTHING answered. A caller that needs to know can ask; `declaredRegionFiles`
- * does not, because its own contract is unchanged either way -- but the fact now exists to be asserted, and
- * `region-paths.test.ts` asserts it.
- *
- * ## Why a FAILED reading is not memoised
- *
- * The memo was on the value, and `new Set()` is truthy -- so one failed read poisoned the process: every
- * later call returned the cached empty set without retrying, and every root file stayed undeclarable for
- * the life of that process. A worktree read mid-fetch, or a `git` that failed once, was permanent. Only a
- * reading with a source is cached now; a failure is re-asked next call.
- *
- * ## Why a SUCCESSFUL reading is still memoised
- *
- * Measured on this checkout: `git ls-tree origin/main --` costs **25.1 ms** per call (20 calls). A claim
- * check reads several rows' Regions, and `row-reachability` reads every open row's -- 67 of them tonight,
- * which is 1.7 s of git for an answer that cannot change while the process runs, since the ref is
- * `origin/main` and not the working tree. A tree that gains a root file mid-process is a test writing a
- * fixture, which is why the reading is exported: a test passes its own `rootFiles` rather than fighting a
- * memo, and `declaredRegionFiles` has taken that option since #975.
- * `repoRoot` exists so the failure path can be DRIVEN rather than stubbed: point it at a directory git
- * cannot answer about and the reading really does come back with no source, through the same `execFileSync`
- * every other call uses. A stub would prove the branch is reachable, not that git's refusal reaches it.
- * @param {{ repoRoot?: string }} [options]
- * @returns {RootFileReading}
- */
-export function rootFilesOnMain({ repoRoot }: { repoRoot?: string; } = {}): RootFileReading {
-  if (rootFilesReading && repoRoot === undefined) return rootFilesReading;
-  const repo = repoRoot ?? defaultTree();
-  for (const ref of (["origin/main", "HEAD"] as const)) {
-    try {
-      const listing = execFileSync("git", ["ls-tree", ref, "--"],
-        { cwd: repo, env: sandboxGitEnv(), encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
-      const names = listing.split("\n")
-        .filter((line) => line.includes(" blob "))
-        .map((line) => line.slice(line.indexOf("\t") + 1).trim())
-        .filter(Boolean);
-      if (names.length === 0) continue;
-      const reading = { files: new Set(names), source: ref };
-      // The memo is for THIS repository's own reading; a caller that named a root is asking about a
-      // different tree and must not fill, or read, the cache.
-      return repoRoot === undefined ? (rootFilesReading = reading) : reading;
-    } catch (error) {
-      void error; // an unreadable ref is "cannot say", and the next one may answer
-    }
-  }
-  // NOT MEMOISED. "Nothing answered" is a fact about this moment -- a fetch in flight, a git that failed
-  // once -- and caching it would make one bad moment permanent for the process.
-  return { files: new Set(), source: null };
-}
-
-/**
- * Every repo-relative path named anywhere in an issue's body text, deduplicated. `.matchAll` needs a
- * fresh regex state each call, hence a plain module-level constant with the global flag is safe here:
- * `matchAll` does not mutate `lastIndex` on the source regex.
- * @param {string} body
- * @returns {string[]}
- */
-export function regionPathsFromBody(body: string): string[] {
-  return [...new Set([...body.matchAll(pathInProse())].map((m) => m[1]))];
-}
-
 // #710: `## Region` (any heading level, optional trailing colon and inline text) or a bare `Region:` /
 // `**Region:**` line -- both seen in real issue bodies (compare #621's `## Region` heading against this
 // row's own trailing `Region: ...` line). A markdown heading line, matched separately, is what bounds a
@@ -308,21 +178,6 @@ export function regionPathsFromBody(body: string): string[] {
 const REGION_HEADING = /^\s*#{1,6}\s*Region\s*:?\s*(.*)$/i;
 const REGION_INLINE = /^\s*(?:\*\*|__)?Region:(?:\*\*|__)?\s*(.*)$/i;
 const MARKDOWN_HEADING = /^\s*#{1,6}\s+\S/;
-
-/**
- * Every line after `startIndex`, up to (not including) the next markdown heading or the end.
- * @param {string[]} lines
- * @param {number} startIndex
- * @returns {string[]}
- */
-function linesUntilNextHeading(lines: string[], startIndex: number): string[] {
-  const rest = [];
-  for (const later of lines.slice(startIndex)) {
-    if (MARKDOWN_HEADING.test(later)) break;
-    rest.push(later);
-  }
-  return rest;
-}
 
 // #2233: A PARAGRAPH DECLARING A PATH OUT IS NOT THE ROW DECLARING IT IN. `linesUntilNextHeading` runs to
 // the next heading, so a Region section swallows every bold-labelled paragraph after its fence -- including
@@ -346,25 +201,6 @@ function linesUntilNextHeading(lines: string[], startIndex: number): string[] {
 const EXCLUSION_LABEL = /^\s*(?:\*\*|__)[^\n]*?(?<![A-Za-z0-9])(?:deliberately (?:not|out)\b|not in the region\b|not in scope\b|out of the region\b)/i;
 
 /**
- * `lines` minus every exclusion paragraph -- label line and continuations, up to the first blank line or
- * fence -- outside a code fence. A blank line ends it: a Region's paragraphs are blank-line separated, and
- * a path on the far side of one is the row's own. Lines inside a fence are never trimmed, so a fenced path
- * beneath an exclusion label still declares.
- * @param {string[]} lines @returns {string[]}
- */
-function withoutExclusionParagraphs(lines: string[]): string[] {
-  let inFence = false;
-  let inExclusion = false;
-  return lines.filter((line) => {
-    if (FENCE_LINE.test(line)) { inFence = !inFence; inExclusion = false; return true; }
-    if (inFence) return true;
-    if (line.trim() === "") { inExclusion = false; return true; }
-    if (EXCLUSION_LABEL.test(line)) inExclusion = true;
-    return !inExclusion;
-  });
-}
-
-/**
  * #710: the raw text of a row's OWN declared `## Region` (or inline `Region:`) section, or `null` when
  * the body has no Region section at all. Deliberately returns text, not paths -- `declaredRegionFiles`
  * (below) runs `regionPathsFromBody` over exactly this substring, so a Region section and a whole body
@@ -384,6 +220,40 @@ export function extractRegionSection(body: string): string | null {
     if (plain) return plain[1].trim();
   }
   return null;
+}
+
+/**
+ * `lines` minus every exclusion paragraph -- label line and continuations, up to the first blank line or
+ * fence -- outside a code fence. A blank line ends it: a Region's paragraphs are blank-line separated, and
+ * a path on the far side of one is the row's own. Lines inside a fence are never trimmed, so a fenced path
+ * beneath an exclusion label still declares.
+ * @param {string[]} lines @returns {string[]}
+ */
+function withoutExclusionParagraphs(lines: string[]): string[] {
+  let inFence = false;
+  let inExclusion = false;
+  return lines.filter((line) => {
+    if (FENCE_LINE.test(line)) { inFence = !inFence; inExclusion = false; return true; }
+    if (inFence) return true;
+    if (line.trim() === "") { inExclusion = false; return true; }
+    if (EXCLUSION_LABEL.test(line)) inExclusion = true;
+    return !inExclusion;
+  });
+}
+
+/**
+ * Every line after `startIndex`, up to (not including) the next markdown heading or the end.
+ * @param {string[]} lines
+ * @param {number} startIndex
+ * @returns {string[]}
+ */
+function linesUntilNextHeading(lines: string[], startIndex: number): string[] {
+  const rest = [];
+  for (const later of lines.slice(startIndex)) {
+    if (MARKDOWN_HEADING.test(later)) break;
+    rest.push(later);
+  }
+  return rest;
 }
 
 /**
@@ -489,35 +359,9 @@ const FENCE_LINE = /^\s*(?:```|~~~)/;
 // says nothing against it. Read whole or not at all: `(new)` after the path, nothing else, so a line that is prose still declares nothing.
 const FENCED_PATH_ITEM = /^(?:[-*+]\s+)?`?((?:[a-z0-9][a-z0-9-]*:(?=[^:]*[/.])[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)*|[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)+))`?(?:\s+\([^()]*\))?$/;
 
-/**
- * Every path declared by a line inside a fenced block of `section`. Lines outside a fence are left to the
- * prose grammar, which is the point of the split.
- * @param {string} section @returns {string[]}
- */
-function fencedPaths(section: string): string[] {
-  const out = [];
-  let inFence = false;
-  for (const line of section.split(/\r\n|\r|\n/)) {
-    if (FENCE_LINE.test(line)) { inFence = !inFence; continue; }
-    if (!inFence) continue;
-    const path = FENCED_PATH_ITEM.exec(line.trim())?.[1];
-    if (path !== undefined && isTreePath(path)) out.push(path);
-  }
-  return out;
-}
 /** `.` and `..` name no directory in the tree: `../x/` is outside it and `./` is all of it. */
 const isTreePath = (entry: string) => !splitRegionEntry(entry).path.split("/").some((segment) => segment === "." || segment === "..");
 const LIST_SEPARATOR = /[,;]|\band\b|\bor\b/;
-
-/**
- * #941: does a declared Region entry cover this repo-relative file? A directory entry (`docs/`) covers
- * everything under it and nothing that merely shares its spelling (`docsite/`); a file entry covers itself.
- * The ONE answer, so the overlap rule and the lane derivation cannot read a prefix two ways.
- * @param {string} entry @param {string} file
- */
-export function regionCovers(entry: string, file: string) {
-  return entry.endsWith("/") ? file.startsWith(entry) : entry === file;
-}
 
 const REGION_KEY_PREFIX = /^([a-z0-9][a-z0-9-]*):(?=[^:]*[/.])/;
 
@@ -556,6 +400,16 @@ export function splitRegionEntry(entry: string): { key: string; path: string; } 
 export function regionCoversIn(entry: string, repoKey: string, file: string) {
   const { key, path } = splitRegionEntry(entry);
   return key === repoKey && regionCovers(path, file);
+}
+
+/**
+ * #941: does a declared Region entry cover this repo-relative file? A directory entry (`docs/`) covers
+ * everything under it and nothing that merely shares its spelling (`docsite/`); a file entry covers itself.
+ * The ONE answer, so the overlap rule and the lane derivation cannot read a prefix two ways.
+ * @param {string} entry @param {string} file
+ */
+export function regionCovers(entry: string, file: string) {
+  return entry.endsWith("/") ? file.startsWith(entry) : entry === file;
 }
 
 /**
@@ -602,6 +456,165 @@ export function declaredRegionFiles(body: string, { rootFiles: known = rootFiles
     .filter((name) => known.has(name));
   return [...new Set([...regionPathsFromBody(section), ...directories, ...roots, ...bareRoots, ...fencedPaths(section)])];
 }
+/**
+ * Every path declared by a line inside a fenced block of `section`. Lines outside a fence are left to the
+ * prose grammar, which is the point of the split.
+ * @param {string} section @returns {string[]}
+ */
+function fencedPaths(section: string): string[] {
+  const out = [];
+  let inFence = false;
+  for (const line of section.split(/\r\n|\r|\n/)) {
+    if (FENCE_LINE.test(line)) { inFence = !inFence; continue; }
+    if (!inFence) continue;
+    const path = FENCED_PATH_ITEM.exec(line.trim())?.[1];
+    if (path !== undefined && isTreePath(path)) out.push(path);
+  }
+  return out;
+}
+
+/**
+ * Every repo-relative path named anywhere in an issue's body text, deduplicated. `.matchAll` needs a
+ * fresh regex state each call, hence a plain module-level constant with the global flag is safe here:
+ * `matchAll` does not mutate `lastIndex` on the source regex.
+ * @param {string} body
+ * @returns {string[]}
+ */
+export function regionPathsFromBody(body: string): string[] {
+  return [...new Set([...body.matchAll(pathInProse())].map((m) => m[1]))];
+}
+
+/**
+ * Repo-relative source paths named anywhere in a row's prose — its Region, and whatever else it cites.
+ *
+ * #2233: THE EXTENSION IS READ WHOLE OR NOT AT ALL. It used to end `\.[A-Za-z]{2,4}` with nothing after
+ * it, so a longer extension matched its first four letters and stopped: `corpus.jsonl` declared
+ * `corpus.json`, `x.service` declared `x.serv`, `x.timer` declared `x.time`. The last two name nothing
+ * and were inert; **`corpus.json` is a name that can exist**, so a row naming one file reserved, and
+ * reported in the merge-blocking `ownedPaths`, its neighbour.
+ *
+ * Both halves of the fix are needed and neither is the other: the run is now any letters-and-digits
+ * length (so `.service`, `.timer` and `.jsonl` declare as written), and the lookahead refuses to stop
+ * partway through one (so an extension nobody imagined still cannot become a different file). The
+ * lookahead is what carries the property *"never the wrong file"*; the longer run only decides how many
+ * real names get declared instead of nothing.
+ */
+export function pathInProse() {
+  const alts = trackedTopLevelDirs().map((d) => d.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|");
+  return new RegExp(`(?:^|[\\s\`"'(])((?:${alts})\\/[A-Za-z0-9/_.-]+\\.[A-Za-z][A-Za-z0-9]+(?![A-Za-z0-9_]))`, "g");
+}
+
+/**
+ * The repository's own top-level directories, from git rather than from a list.
+ *
+ * #1158: `PATH_IN_PROSE` carried `packages|scripts|docs|\.github` as literals, so a Region naming
+ * `.claude/rules/agent-practices.md` **inline** declared NOTHING while the same path **fenced** declared
+ * normally -- two spellings of one intent, disagreeing in silence. `row-file` accepted the row, the author
+ * saw their path in the body, and B4 reserved nothing.
+ *
+ * **Adding `.claude` to the list would fix today and rebuild the trap for the next directory**, which is
+ * exactly what happened between #975 and this. So the list is derived: a directory exists in this repo or
+ * it does not, and that question has an answer git can give.
+ *
+ * **`git` runs in `checkout`, the PROJECT's (`HOME_CHECKOUT`), whatever directory the process works in (#3366).** With no `cwd` this
+ * listed the directories of whichever repository the tick was standing in -- the TOOL's (`src`, `host`, `docs`) -- so a Region path such as
+ * `packages/...` was silently not recognised as a path (found by the census of #3363, `git-reads-name-their-checkout.test.ts`).
+ *
+ * Memoised per checkout on first use -- one `ls-files` per process and repository, and this module is imported by a dozen test files.
+ * @param {{ checkout?: string }} [where] the repository whose top-level directories are wanted; the project's by default
+ * @returns {string[]}
+ */
+export function trackedTopLevelDirs({ checkout = defaultTree() }: { checkout?: string; } = {}): string[] {
+  const known = topLevelCache.get(checkout);
+  if (known) return known;
+  const out = execFileSync("git", ["ls-files"], { encoding: "utf8", cwd: checkout, env: sandboxGitEnv() });
+  const dirs = new Set<string>();
+  for (const line of out.split("\n")) {
+    const slash = line.indexOf("/");
+    if (slash > 0) dirs.add(line.slice(0, slash));
+  }
+  const sorted = ([...dirs] as string[]).sort();
+  topLevelCache.set(checkout, sorted);
+  return sorted;
+}
+
+/**
+ * The files the repository has at its root, AND WHICH REF ANSWERED -- #995.
+ *
+ * `origin/main` rather than the working tree: a Region declares a file of THIS project, and an untracked
+ * scratch file beside the checkout is not one. It falls back to `HEAD` (a clone with no `origin/main` ref,
+ * which a fresh worktree can be mid-fetch), then to nothing.
+ *
+ * ## Why it returns the SOURCE and not just the files
+ *
+ * It used to return a bare `Set`, so **a fallback read, a failed read and a successful read of a tree with
+ * no root files were the same value.** A caller could not tell "this repository has no root-level files"
+ * -- which cannot happen here; there are eleven -- from "I could not ask." The empty answer then silently
+ * declared that no Region names a root-level file, which is the exact state #975 had just fixed the parser
+ * to avoid. A guard that skips quietly is indistinguishable from one that never ran, and this repository
+ * has recorded that shape four times.
+ *
+ * `source` is `null` only when NOTHING answered. A caller that needs to know can ask; `declaredRegionFiles`
+ * does not, because its own contract is unchanged either way -- but the fact now exists to be asserted, and
+ * `region-paths.test.ts` asserts it.
+ *
+ * ## Why a FAILED reading is not memoised
+ *
+ * The memo was on the value, and `new Set()` is truthy -- so one failed read poisoned the process: every
+ * later call returned the cached empty set without retrying, and every root file stayed undeclarable for
+ * the life of that process. A worktree read mid-fetch, or a `git` that failed once, was permanent. Only a
+ * reading with a source is cached now; a failure is re-asked next call.
+ *
+ * ## Why a SUCCESSFUL reading is still memoised
+ *
+ * Measured on this checkout: `git ls-tree origin/main --` costs **25.1 ms** per call (20 calls). A claim
+ * check reads several rows' Regions, and `row-reachability` reads every open row's -- 67 of them tonight,
+ * which is 1.7 s of git for an answer that cannot change while the process runs, since the ref is
+ * `origin/main` and not the working tree. A tree that gains a root file mid-process is a test writing a
+ * fixture, which is why the reading is exported: a test passes its own `rootFiles` rather than fighting a
+ * memo, and `declaredRegionFiles` has taken that option since #975.
+ * `repoRoot` exists so the failure path can be DRIVEN rather than stubbed: point it at a directory git
+ * cannot answer about and the reading really does come back with no source, through the same `execFileSync`
+ * every other call uses. A stub would prove the branch is reachable, not that git's refusal reaches it.
+ * @param {{ repoRoot?: string }} [options]
+ * @returns {RootFileReading}
+ */
+export function rootFilesOnMain({ repoRoot }: { repoRoot?: string; } = {}): RootFileReading {
+  if (rootFilesReading && repoRoot === undefined) return rootFilesReading;
+  const repo = repoRoot ?? defaultTree();
+  for (const ref of (["origin/main", "HEAD"] as const)) {
+    try {
+      const listing = execFileSync("git", ["ls-tree", ref, "--"],
+        { cwd: repo, env: sandboxGitEnv(), encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+      const names = listing.split("\n")
+        .filter((line) => line.includes(" blob "))
+        .map((line) => line.slice(line.indexOf("\t") + 1).trim())
+        .filter(Boolean);
+      if (names.length === 0) continue;
+      const reading = { files: new Set(names), source: ref };
+      // The memo is for THIS repository's own reading; a caller that named a root is asking about a
+      // different tree and must not fill, or read, the cache.
+      return repoRoot === undefined ? (rootFilesReading = reading) : reading;
+    } catch (error) {
+      void error; // an unreadable ref is "cannot say", and the next one may answer
+    }
+  }
+  // NOT MEMOISED. "Nothing answered" is a fact about this moment -- a fetch in flight, a git that failed
+  // once -- and caching it would make one bad moment permanent for the process.
+  return { files: new Set(), source: null };
+}
+
+/**
+ * #707: does `body` state a non-empty value for `fieldName` -- naming the field itself is not enough, the
+ * "I checked" shape #603's owned-path sign-off already refuses by name. `null`/empty-after-trim text (a
+ * heading with nothing under it before the next one) reads as absent, not present-but-blank.
+ * @param {string} body @param {string} fieldName
+ * @returns {boolean}
+ */
+export function hasTemplateField(body: string, fieldName: string): boolean {
+  const section = extractLabeledSection(body, fieldName);
+  return section !== null && section.trim().length > 0;
+}
 
 /**
  * #707: the raw text of a row's OWN section for ANY of the three required template fields -- Region,
@@ -637,16 +650,4 @@ export function extractLabeledSection(body: string, fieldName: string): string |
     if (inlineMatch) return inlineMatch[1].trim();
   }
   return null;
-}
-
-/**
- * #707: does `body` state a non-empty value for `fieldName` -- naming the field itself is not enough, the
- * "I checked" shape #603's owned-path sign-off already refuses by name. `null`/empty-after-trim text (a
- * heading with nothing under it before the next one) reads as absent, not present-but-blank.
- * @param {string} body @param {string} fieldName
- * @returns {boolean}
- */
-export function hasTemplateField(body: string, fieldName: string): boolean {
-  const section = extractLabeledSection(body, fieldName);
-  return section !== null && section.trim().length > 0;
 }

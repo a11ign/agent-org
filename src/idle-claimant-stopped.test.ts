@@ -48,6 +48,8 @@ type Fixture = { rows?: ReturnType<typeof rowOf>[]; comments?: ReturnType<typeof
 const fixture = (over: Fixture = {}): Required<Pick<Fixture, "rows" | "comments" | "prs" | "workers" | "stateDir">> & Fixture => ({
   rows: [rowOf(4001, "worker-9")], comments: [claimed(4001, "worker-9")], prs: [], workers: { "worker-9": "idle" }, stateDir: "/state", ...over });
 
+/** {@link rawTickAt} without the release orders: the nudges, which is what the cases about WHEN a holder is nudged count. */
+const tickAt = (minutes: number, f: ReturnType<typeof fixture>, memory: Record<string, unknown>): Order[] => rawTickAt(minutes, f, memory).filter((o) => o.release === undefined);
 /** A tick at `minutes` after T0 over the fixture, with the nudge memory in `memory`, which survives between calls as the state file does: EVERY order, a release's too. */
 function rawTickAt(minutes: number, f: ReturnType<typeof fixture>, memory: Record<string, unknown>): Order[] {
   return claimStallTick({ rows: f.rows, claimedComments: f.comments, openPrs: f.prs, mergedPrs: null, io: noGit, repo: "/repo",
@@ -55,8 +57,6 @@ function rawTickAt(minutes: number, f: ReturnType<typeof fixture>, memory: Recor
     read: () => JSON.parse(JSON.stringify(memory)), write: (_path: string, state: object) => { for (const k of Object.keys(memory)) delete memory[k]; Object.assign(memory, state); },
     ...(f.record === undefined ? {} : { record: f.record }) } as never) as unknown as Order[];
 }
-/** {@link rawTickAt} without the release orders: the nudges, which is what the cases about WHEN a holder is nudged count. */
-const tickAt = (minutes: number, f: ReturnType<typeof fixture>, memory: Record<string, unknown>): Order[] => rawTickAt(minutes, f, memory).filter((o) => o.release === undefined);
 /** The minutes, one per tick a minute apart from 0 to `until`, at which this fixture nudges. */
 function nudgedAt(f: ReturnType<typeof fixture>, until = 60): number[] {
   const memory: Record<string, unknown> = {};
@@ -211,7 +211,7 @@ test("the order is told apart by its facts: isStoppedHolder is the one definitio
   assert.doesNotMatch(stoppedNudgePrompt({ row: 4001, branch: null, idleMinutes: 10, releaseMinutes: 45, canRelease: false }), /RELEASED/);
 });
 
-// --- the failure ledger: ONE `claimed-worker-stalled` line per UNANSWERED nudge (#4826) ----------------------------------------------
+// --- the failure ledger: ONE `claimed-worker-stalled` line per UNANSWERED nudge (#4826)
 // The line is written by the RELEASE that follows a nudge nothing answered, never by the nudge: a nudge that brought the holder back is the guard working.
 // The ledger's own twin of every case below is `claimed-worker-stalled-ledger.test.ts`, which runs the same writer over answered and unanswered nudges.
 
@@ -275,7 +275,7 @@ test("a holder with an open pull request is never nudged or released (agent-org#
   });
 }));
 
-// --- a recorder never throws into the tick, and a refused append is reported -------------------------------------------------------
+// --- a recorder never throws into the tick, and a refused append is reported
 
 test("a refused append is REPORTED and does not throw out of the tick: the release is still ordered", () => withDir((dir) => {
   mkdirSync(join(dir, FAILURE_LEDGER_FILE)); // a directory where the file should be: the append (and the read of what is logged) is refused

@@ -46,55 +46,6 @@ const stored = (row: { number?: unknown; title?: unknown; labels?: unknown; body
   body: typeof row.body === "string" ? row.body : null,
 });
 
-/** The open pull requests the gate last read whole for `repo`, or why there are none. A remembered list is kept whole, so its instant is the read's. */
-export function readOpenPrs({ path, repo, nowMs }: { path: string; repo: string; nowMs: number; }): SnapshotRead {
-  const read = readPrList({ path, repo, nowMs, maxAgeMs: Number.POSITIVE_INFINITY });
-  if (!read.ok) return { ok: false, source: path, reason: `${read.reason}: ${read.detail}` };
-  return { ok: true, source: path, readAtMs: read.readAtMs, items: read.prs.map(titled) };
-}
-
-/** The open rows the gate last read for `repo` from its kept reads. Written only while the conditional read is on, so a missing entry says so. */
-export function readOpenRows({ path, repo }: { path: string; repo: string; }): SnapshotRead {
-  let kept: any;
-  try {
-    kept = JSON.parse(readFileSync(path, "utf8"));
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    return { ok: false, source: path, reason: code === "ENOENT" ? "missing: no kept reads" : `unreadable: ${(error as Error).message.split("\n")[0]}` };
-  }
-  const rows = kept?.[repo]?.rows;
-  if (rows === undefined) return { ok: false, source: path, reason: `missing: no open rows kept for ${repo}` };
-  if (!Array.isArray(rows?.rows) || !Number.isFinite(rows.readAt)) return { ok: false, source: path, reason: `unreadable: the open rows kept for ${repo} are not a list with an instant` };
-  return { ok: true, source: path, readAtMs: rows.readAt, items: rows.rows.map(titled), stored: rows.rows.map(stored) };
-}
-
-/** The newest board snapshot under `dir` (by its file's time), named by path: its age is the file's, and the board is read from it by the caller. */
-export function readBoard({ dir }: { dir: string; }): SnapshotRead {
-  if (!existsSync(dir)) return { ok: false, source: dir, reason: "missing: no board snapshot directory" };
-  const files = readdirSync(dir).filter((name) => name.endsWith(".json")).map((name) => ({ path: join(dir, name), at: statSync(join(dir, name)).mtimeMs }))
-    .sort((a, b) => b.at - a.at);
-  if (files.length === 0) return { ok: false, source: dir, reason: "missing: no board snapshot in it" };
-  return { ok: true, source: files[0].path, readAtMs: files[0].at, items: [files[0].path] };
-}
-
-/** `4 min 12 s` for an age, never a negative one: a snapshot read after this instant (a clock that moved) is said to be read `0 s` ago. */
-export function ageText(ageMs: number): string {
-  const seconds = Math.max(0, Math.floor(ageMs / 1000));
-  return seconds < 60 ? `${seconds} s` : `${Math.floor(seconds / 60)} min ${seconds % 60} s`;
-}
-
-/** The lines the command prints for one read: a header that says the age, then one line per item; or the reason, which is the whole answer when there is none. */
-export function renderRead(what: string, read: SnapshotRead, nowMs: number): string[] {
-  if (!read.ok) return [`gate-snapshot-read ${what}: no snapshot (${read.reason}) in ${read.source}`];
-  const at = new Date(read.readAtMs).toISOString().replace(/\.\d{3}Z$/, "Z");
-  return [`${what} from the gate's snapshot in ${read.source}: read ${at}, ${ageText(nowMs - read.readAtMs)} ago, ${read.items.length} item(s)`, ...read.items];
-}
-
-/** `rows --json`: one object with the instant the store was read at and its age (never negative, as the header's), and each stored row whole. */
-export function renderRowsJson(read: Extract<SnapshotRead, { ok: true; }>, nowMs: number): string {
-  return JSON.stringify({ source: read.source, readAt: new Date(read.readAtMs).toISOString(), ageMs: Math.max(0, nowMs - read.readAtMs), rows: read.stored ?? [] });
-}
-
 const USAGE = "usage: agent-org gate-snapshot-read <prs|rows|board> [--repo <owner/name>] [--state <dir>] [--root <dir>] [--json]";
 
 /**
@@ -142,6 +93,55 @@ export function main(argv: readonly string[], { nowMs = Date.now(), env = proces
   }
   process.stdout.write(json ? `${renderRowsJson(read, nowMs)}\n` : `${lines.join("\n")}\n`);
   return 0;
+}
+
+/** `rows --json`: one object with the instant the store was read at and its age (never negative, as the header's), and each stored row whole. */
+export function renderRowsJson(read: Extract<SnapshotRead, { ok: true; }>, nowMs: number): string {
+  return JSON.stringify({ source: read.source, readAt: new Date(read.readAtMs).toISOString(), ageMs: Math.max(0, nowMs - read.readAtMs), rows: read.stored ?? [] });
+}
+
+/** The lines the command prints for one read: a header that says the age, then one line per item; or the reason, which is the whole answer when there is none. */
+export function renderRead(what: string, read: SnapshotRead, nowMs: number): string[] {
+  if (!read.ok) return [`gate-snapshot-read ${what}: no snapshot (${read.reason}) in ${read.source}`];
+  const at = new Date(read.readAtMs).toISOString().replace(/\.\d{3}Z$/, "Z");
+  return [`${what} from the gate's snapshot in ${read.source}: read ${at}, ${ageText(nowMs - read.readAtMs)} ago, ${read.items.length} item(s)`, ...read.items];
+}
+
+/** `4 min 12 s` for an age, never a negative one: a snapshot read after this instant (a clock that moved) is said to be read `0 s` ago. */
+export function ageText(ageMs: number): string {
+  const seconds = Math.max(0, Math.floor(ageMs / 1000));
+  return seconds < 60 ? `${seconds} s` : `${Math.floor(seconds / 60)} min ${seconds % 60} s`;
+}
+
+/** The newest board snapshot under `dir` (by its file's time), named by path: its age is the file's, and the board is read from it by the caller. */
+export function readBoard({ dir }: { dir: string; }): SnapshotRead {
+  if (!existsSync(dir)) return { ok: false, source: dir, reason: "missing: no board snapshot directory" };
+  const files = readdirSync(dir).filter((name) => name.endsWith(".json")).map((name) => ({ path: join(dir, name), at: statSync(join(dir, name)).mtimeMs }))
+    .sort((a, b) => b.at - a.at);
+  if (files.length === 0) return { ok: false, source: dir, reason: "missing: no board snapshot in it" };
+  return { ok: true, source: files[0].path, readAtMs: files[0].at, items: [files[0].path] };
+}
+
+/** The open rows the gate last read for `repo` from its kept reads. Written only while the conditional read is on, so a missing entry says so. */
+export function readOpenRows({ path, repo }: { path: string; repo: string; }): SnapshotRead {
+  let kept: any;
+  try {
+    kept = JSON.parse(readFileSync(path, "utf8"));
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    return { ok: false, source: path, reason: code === "ENOENT" ? "missing: no kept reads" : `unreadable: ${(error as Error).message.split("\n")[0]}` };
+  }
+  const rows = kept?.[repo]?.rows;
+  if (rows === undefined) return { ok: false, source: path, reason: `missing: no open rows kept for ${repo}` };
+  if (!Array.isArray(rows?.rows) || !Number.isFinite(rows.readAt)) return { ok: false, source: path, reason: `unreadable: the open rows kept for ${repo} are not a list with an instant` };
+  return { ok: true, source: path, readAtMs: rows.readAt, items: rows.rows.map(titled), stored: rows.rows.map(stored) };
+}
+
+/** The open pull requests the gate last read whole for `repo`, or why there are none. A remembered list is kept whole, so its instant is the read's. */
+export function readOpenPrs({ path, repo, nowMs }: { path: string; repo: string; nowMs: number; }): SnapshotRead {
+  const read = readPrList({ path, repo, nowMs, maxAgeMs: Number.POSITIVE_INFINITY });
+  if (!read.ok) return { ok: false, source: path, reason: `${read.reason}: ${read.detail}` };
+  return { ok: true, source: path, readAtMs: read.readAtMs, items: read.prs.map(titled) };
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ? realpathSync(process.argv[1]) : "").href) process.exitCode = main(process.argv.slice(2));

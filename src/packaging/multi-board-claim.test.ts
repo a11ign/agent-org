@@ -50,6 +50,11 @@ const regionBody = (...lines: string[]) => `## What it is\n\nx\n\n## Region\n\n\
 /** An open pull request as `gh pr list --json number,changedFiles,files,body,labels` answers. */
 const ghPr = (number: number, files: string[], body = "") => ({ number, changedFiles: files.length, files: files.map((path) => ({ path })), body, labels: [] });
 
+const eligibility = (fake: ReturnType<typeof fakeWorld>, repos: typeof BOTH) => {
+  substituteCodeHost(fake.host);
+  return sessionEligibilityReason(2617, "worker-2617", { repo: FIRST.repo, repos });
+};
+
 /**
  * The fake code host holding what the claim reads (A11-160, step 7): the asking row in its tracker's repository, and the open pull requests of each repository (the first's are the world's own, another's are the rules'
  * `otherRepos`). A repository in `failing` cannot have its pull requests listed. `calls` are the operations asked, by repository, as the old stub's `gh` argument lists were.
@@ -71,14 +76,9 @@ function fakeWorld({ region, prs, failing = [], row = { repo: FIRST.repo, number
   return { host, world, calls: world.calls };
 }
 
-const eligibility = (fake: ReturnType<typeof fakeWorld>, repos: typeof BOTH) => {
-  substituteCodeHost(fake.host);
-  return sessionEligibilityReason(2617, "worker-2617", { repo: FIRST.repo, repos });
-};
-
 afterEach(() => forgetActivation());
 
-// --- 1. B4 reads the SECOND repository -------------------------------------------------------------------------------
+// --- 1. B4 reads the SECOND repository
 
 test("#2617 done-when 1: a claim whose Region overlaps a file changed by an open pull request in the SECOND repository is REFUSED, naming the "
   + "repository and the pull request", () => {
@@ -104,7 +104,7 @@ test("#2617: the first repository's pull requests keep their number as their who
   assert.match(reason ?? "", /^overlaps #406, which already touches: packages\/agent-org\/src\/row-claim\.ts\./);
 });
 
-// --- 2. a repository prefix is that key's path; a bare path is the first's -------------------------------------------------
+// --- 2. a repository prefix is that key's path; a bare path is the first's
 
 test("#2617 done-when 1b: `nvda-worker:src/x.ts` is read as the second repository's path and a bare path as the first's, by the real extractor", () => {
   const entries = declaredRegionFiles(regionBody("nvda-worker:src/x.ts", "nvda-worker:src/lib/", "packages/agent-org/src/row-claim.ts"),
@@ -159,7 +159,7 @@ test("#2617: an entry read from the FIRST repository carries no `repo` or `repoK
   assert.equal((prs[1] as { repoKey?: string }).repoKey, SECOND.key);
 });
 
-// --- 3. a failed read of the second repository is INCONCLUSIVE ---------------------------------------------------------------
+// --- 3. a failed read of the second repository is INCONCLUSIVE
 
 test("#2617 done-when 1c: a failed read of the SECOND repository is INCONCLUSIVE -- null, named aloud with the repository, never `no overlap`", () => {
   const said: string[] = [];
@@ -189,7 +189,7 @@ test("#2617: a failure of the FIRST repository is INCONCLUSIVE too, and says whi
   assert.match(said[0], /could not read a11ign\/a11ign's open pull requests/);
 });
 
-// --- the cost: how many `gh` calls a claim's reads spend per declared repository --------------------------------------------
+// --- the cost: how many `gh` calls a claim's reads spend per declared repository
 
 test("#2617 done-when 5: B4's reads cost ONE `gh pr list` per declared code repository, and the rest of a claim's reads do not grow with it", () => {
   const spent = (repos: typeof BOTH) => {
@@ -210,7 +210,7 @@ test("#2617 done-when 5: B4's reads cost ONE `gh pr list` per declared code repo
   assert.equal(region.calls.length, 1, "the Region read is one call whatever the repositories");
 });
 
-// --- 4. the same row number in two trackers -----------------------------------------------------------------------------------
+// --- 4. the same row number in two trackers
 
 test("#2617 done-when 3: the same row number in two trackers is two worktree names and two `session:` labels, and the first tracker's are today's", () => {
   const first = claimNames({ key: "", number: 7 });
@@ -262,7 +262,7 @@ test("#2617: a row of another tracker is read from THAT tracker -- the same numb
   assert.deepEqual([...new Set(rowReads)], ["a11ign/agent-org"], "every row read went to the tracker the claim named");
 });
 
-// --- 5. the merge-blocking parser and pr-open accept `Closes owner/repo#N` ---------------------------------------------------
+// --- 5. the merge-blocking parser and pr-open accept `Closes owner/repo#N`
 
 const ACCEPTANCE = "## Acceptance\n\n```bash\nnode -e \"process.exit(0)\"\n```\n";
 
@@ -361,7 +361,7 @@ test("#2617: a layer pull request that declares it closes the ASKING row is that
     "control: a bare `Closes #2617` in the layer repository is ITS #2617, so it is a stranger and still refuses");
 });
 
-// --- a11ign/a11ign#4737: a claim IN the second tracker reads that tracker's rows and pull requests, and its refusals name the repository ------------
+// --- a11ign/a11ign#4737: a claim IN the second tracker reads that tracker's rows and pull requests, and its refusals name the repository
 
 const KEYED = { key: "agent-org", repo: "a11ign/agent-org" };
 

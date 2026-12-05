@@ -34,7 +34,7 @@ import { testEach } from "../lib/test-each.ts";
 // tradeoff `project-config.test.ts` accepts for the identical reason.
 type Loose = any;
 
-// --- 1a. `declareCause`: ONE declaration, and it refuses rather than defaulting -------------------------
+// --- 1a. `declareCause`: ONE declaration, and it refuses rather than defaulting
 
 /** #1650: these subtests compare the cause lists with a11ign's project-declared causes (docs/project-tree-dependency.md, row 1650). The fixture declares no cause module, so the list is the tool's own and lacks those causes (`fleet-batch-due` among them); the fixture test above pins the tool's 30. */
 const SKIP_FIXTURE = trackedTopLevelDirs().includes("packages") ? false
@@ -101,7 +101,7 @@ test("a cause declared with a missing PROFILE is REFUSED naming it", () => {
   }
 });
 
-// --- 1b. the four lists, COMPUTED from a list of declarations, pure and injectable -----------------------
+// --- 1b. the four lists, COMPUTED from a list of declarations, pure and injectable
 
 const FIXTURE = [
   declareCause("a", GROUPS.ACTION, { kind: "claude", model: "sonnet", effort: "high", why: "w" }),
@@ -127,7 +127,7 @@ test("declaredCauses combines lists and REFUSES a cause declared twice", () => {
   });
 });
 
-// --- 2. the classification: 30 tool / 1 project, asserted by value, not merely by count ------------------
+// --- 2. the classification: 30 tool / 1 project, asserted by value, not merely by count
 
 test("the tool's own causes name NO project cause: `fleet-batch-due` is not among them", () => {
   const tool = causesOf(TOOL_CAUSE_DECLARATIONS);
@@ -145,7 +145,7 @@ test("a fixture project with NO project cause yields the tool's 30 causes intact
   assert.ok(!causesOf(combined).includes("fleet-batch-due"), "no fleet, no fleet cause");
 });
 
-// --- 1c. the four EXPORTED lists equal today's, by value, one assertion per list --------------------------
+// --- 1c. the four EXPORTED lists equal today's, by value, one assertion per list
 
 const EXPECTED_CAUSES = ["answer-given", "answer-label-unexplained", "answer-owed", "awaiting-evidence-stale", "backlog-aged-unpromoted",
   "blocked-unexaminable", "blocker-cleared", "chairman-answered", "chairman-blocked", "claim-stalled", "claimed-row-amended",
@@ -194,7 +194,7 @@ test("POSITIVE CONTROL: the a11ign cause list is asserted to contain `fleet-batc
   assert.ok("fleet-batch-due" in PROFILES);
 });
 
-// --- 1d. the plugin module's own shape, PURE -------------------------------------------------------------
+// --- 1d. the plugin module's own shape, PURE
 
 test("parseProjectCauseModule reads `causes.module`, ABSENT reads as none, and refuses a malformed one", () => {
   assert.equal(parseProjectCauseModule({ schema: 1 }), undefined, "no `causes` field: no plugin, no project cause");
@@ -207,7 +207,7 @@ test("parseProjectCauseModule reads `causes.module`, ABSENT reads as none, and r
   }
 });
 
-// --- 2a. role briefs: read from the DECLARED directory, refused when missing ------------------------------
+// --- 2a. role briefs: read from the DECLARED directory, refused when missing
 
 test("a11ign's declaration names `.agent-org/roles`, read through `homeRolesDir`", () => {
   assert.equal(homeRolesDir(), ".agent-org/roles");
@@ -230,7 +230,7 @@ test("roleBriefPath resolves a real brief under the declared directory, and the 
 });
 
 
-// --- 2b. the tool's own tree ships no role brief -----------------------------------------------------------
+// --- 2b. the tool's own tree ships no role brief
 
 test("the tool's tree ships no role brief: `packages/agent-org/docs/roles` is gone", () => {
   assert.ok(!existsSync(join(HOME_CHECKOUT, "packages/agent-org/docs/roles")),

@@ -35,15 +35,45 @@ const refuse = (status: number, error: string): Answer => [status, { error }];
 const isText = (value: unknown, most: number): value is string => typeof value === "string" && value.trim() !== "" && value.length <= most;
 const isLine = (value: unknown, most: number): value is string => isText(value, most) && !/[\r\n]/.test(value);
 
-/** Why `body` is refused before anything else is read: no `confirm: true`, or a `who` that is not one short line. Null when neither. PURE. */
-export function commonRefusal(body: Body, what: string): string | null {
-  if (body.confirm !== true) return `refused: ${what} needs confirm: true, so it is never done by a default or a guess`;
-  if (body.who !== undefined && (typeof body.who !== "string" || badName(body.who))) return `who is one line of at most ${WHO_CHARS} characters`;
-  return null;
-}
-
 /** `body.who` when it is given. PURE. */
 export const whoOf = (body: Body): Readonly<{ who?: string }> => (typeof body.who === "string" ? { who: body.who } : {});
+
+/** Whether `value` is a ticket's key, or not given at all. PURE. */
+const isKeyOrNone = (value: unknown): boolean => value === undefined || value === null || (typeof value === "string" && TICKET_KEY.test(value));
+
+/**
+ * The tracker write routes: `POST /api/tracker/tickets` files a ticket, and `POST /api/tracker/<KEY>/comment`, `/state` and `/link` comment on, move and relate one. Undefined for any other request. A malformed
+ * request, a missing `confirm: true` or a tracker without the write is a 400, a ticket the tracker does not have a 404, a ticket whose Decisions another write holds a 409, a write the tracker refuses a 502 with its
+ * own sentence, and a tracker that cannot be read a 503.
+ */
+export async function trackerWriteRoute(deps: TrackerWriteDeps, method: string, path: string, body: Body): Promise<Answer | undefined> {
+  if (method !== "POST" || !path.startsWith("/api/tracker/")) return undefined;
+  if (path === "/api/tracker/tickets") return fileTicket(deps, body);
+  const write = /^\/api\/tracker\/([A-Za-z0-9_-]+)\/(comment|state|link)$/.exec(path);
+  if (write === null) return undefined;
+  const [, key, verb] = write;
+  if (verb === "comment") return commentOn(deps, key, body);
+  if (verb === "state") return moveState(deps, key, body);
+  return linkTickets(deps, key, body);
+}
+
+/** `POST /api/tracker/<KEY>/link` with `{ other, kind, reason, who?, confirm }`: `<KEY> <relation> <OTHER>: <reason>` recorded in the Decisions, then the relation made. */
+async function linkTickets(deps: TrackerWriteDeps, key: string, body: Body): Promise<Answer> {
+  const refusal = commonRefusal(body, `linking ${key}`)
+    ?? (typeof body.other === "string" && TICKET_KEY.test(body.other) ? null : "other must be a ticket's key, such as A11-475")
+    ?? ((LINK_KINDS as readonly unknown[]).includes(body.kind) ? null : `kind must be one of ${LINK_KINDS.join(", ")}`)
+    ?? (isText(body.reason, REASON_CHARS) ? null : `reason must say why, in at most ${REASON_CHARS} characters`);
+  if (refusal !== null) return refuse(400, refusal);
+  const { source } = deps;
+  if (source.link === undefined) return refuse(400, `this instance's tracker cannot relate tickets: nothing was recorded or linked on ${key}`);
+  const other = body.other as string;
+  const kind = body.kind as LinkKind;
+  if (other.toUpperCase() === key.toUpperCase()) return refuse(400, `a ticket is not linked to itself: ${key}`);
+  const absent = await refusalIfMissing(source, other, "nothing was recorded or linked");
+  if (absent !== null) return absent;
+  const said = `${key} ${LINK_WORDS[kind]} ${other}`;
+  return decidedThen(deps, key, { text: `${said}: ${(body.reason as string).trim()}`, ...whoOf(body) }, async () => ({ other, kind, ...(await source.link!(key, other, kind)) }), `did not record that ${said}`);
+}
 
 /** The refusal when the tracker lacks `key`, or null when it has it: the refusal (404 for no ticket, 503 for a tracker that cannot be read). */
 async function refusalIfMissing(source: TicketSource, key: string, then: string): Promise<Answer | null> {
@@ -54,16 +84,51 @@ async function refusalIfMissing(source: TicketSource, key: string, then: string)
   }
 }
 
-/** Whether `value` is a ticket's key, or not given at all. PURE. */
-const isKeyOrNone = (value: unknown): boolean => value === undefined || value === null || (typeof value === "string" && TICKET_KEY.test(value));
+/** The decision recorded in `key`'s Decisions, then `act`: what the decision route refused, else what `act` answered, else the tracker's refusal, saying the decision was written. */
+async function decidedThen(deps: TrackerWriteDeps, key: string, decision: Readonly<{ text: string; who?: string }>, act: () => Promise<Record<string, unknown>>, refused: string): Promise<Answer> {
+  const [status, written] = await recordDecision(deps, key, decision);
+  if (status !== 200) return [status, written];
+  const { heading } = written as { heading: string };
+  try {
+    return [200, { key, heading, ...(await act()) }];
+  } catch (err) {
+    return refuse(502, `the decision was recorded in ${key}'s Decisions under "${heading}", but the tracker ${refused}: ${firstLine(err)}`);
+  }
+}
 
-/** Why a new ticket's fields are refused, or null. PURE. */
-function ticketRefusal(body: Body): string | null {
-  if (!isLine(body.title, TITLE_CHARS)) return `title must be one line of at most ${TITLE_CHARS} characters`;
-  if (typeof body.description !== "string" || body.description.length > TEXT_CHARS) return `description must be text of at most ${TEXT_CHARS} characters`;
-  if (body.priority !== undefined && !(PRIORITIES as readonly unknown[]).includes(body.priority)) return `priority must be one of ${PRIORITIES.join(", ")}`;
-  if (!isKeyOrNone(body.parent)) return "parent must be a ticket's key, such as A11-475";
+/** Why `body` is refused before anything else is read: no `confirm: true`, or a `who` that is not one short line. Null when neither. PURE. */
+export function commonRefusal(body: Body, what: string): string | null {
+  if (body.confirm !== true) return `refused: ${what} needs confirm: true, so it is never done by a default or a guess`;
+  if (body.who !== undefined && (typeof body.who !== "string" || badName(body.who))) return `who is one line of at most ${WHO_CHARS} characters`;
   return null;
+}
+
+/** `POST /api/tracker/<KEY>/state` with `{ state, reason, who?, confirm }`: `Moved to <state>: <reason>` recorded in the Decisions, then the ticket moved. */
+async function moveState(deps: TrackerWriteDeps, key: string, body: Body): Promise<Answer> {
+  const refusal = commonRefusal(body, `moving ${key}`)
+    ?? (isLine(body.state, TITLE_CHARS) ? null : "state must be the name of a state of the ticket's team, on one line")
+    ?? (isText(body.reason, REASON_CHARS) ? null : `reason must say why, in at most ${REASON_CHARS} characters`);
+  if (refusal !== null) return refuse(400, refusal);
+  const { source } = deps;
+  if (source.setState === undefined) return refuse(400, `this instance's tracker cannot move a ticket to a named state: nothing was recorded or moved on ${key}`);
+  const state = (body.state as string).trim();
+  return decidedThen(deps, key, { text: `Moved to ${state}: ${(body.reason as string).trim()}`, ...whoOf(body) }, async () => ({ ...(await source.setState!(key, state)) }), `did not move ${key} to ${state}`);
+}
+
+/** `POST /api/tracker/<KEY>/comment` with `{ body, confirm }`: one comment posted on the ticket. */
+async function commentOn(deps: TrackerWriteDeps, key: string, body: Body): Promise<Answer> {
+  const refusal = commonRefusal(body, `commenting on ${key}`) ?? (isText(body.body, TEXT_CHARS) ? null : `body must be the comment, of at most ${TEXT_CHARS} characters, and it is empty or longer`);
+  if (refusal !== null) return refuse(400, refusal);
+  const { source } = deps;
+  if (source.comment === undefined) return refuse(400, `this instance's tracker cannot post comments: nothing was posted on ${key}`);
+  const absent = await refusalIfMissing(source, key, "nothing was posted");
+  if (absent !== null) return absent;
+  try {
+    await source.comment(key, body.body as string);
+  } catch (err) {
+    return refuse(502, `the tracker did not post the comment on ${key}: ${firstLine(err)}`);
+  }
+  return [200, { key }];
 }
 
 /** `POST /api/tracker/tickets` with `{ title, description, priority?, parent?, who?, confirm }`: the ticket filed, its Decisions entry already in its description. */
@@ -85,76 +150,11 @@ async function fileTicket(deps: TrackerWriteDeps, body: Body): Promise<Answer> {
   }
 }
 
-/** `POST /api/tracker/<KEY>/comment` with `{ body, confirm }`: one comment posted on the ticket. */
-async function commentOn(deps: TrackerWriteDeps, key: string, body: Body): Promise<Answer> {
-  const refusal = commonRefusal(body, `commenting on ${key}`) ?? (isText(body.body, TEXT_CHARS) ? null : `body must be the comment, of at most ${TEXT_CHARS} characters, and it is empty or longer`);
-  if (refusal !== null) return refuse(400, refusal);
-  const { source } = deps;
-  if (source.comment === undefined) return refuse(400, `this instance's tracker cannot post comments: nothing was posted on ${key}`);
-  const absent = await refusalIfMissing(source, key, "nothing was posted");
-  if (absent !== null) return absent;
-  try {
-    await source.comment(key, body.body as string);
-  } catch (err) {
-    return refuse(502, `the tracker did not post the comment on ${key}: ${firstLine(err)}`);
-  }
-  return [200, { key }];
-}
-
-/** The decision recorded in `key`'s Decisions, then `act`: what the decision route refused, else what `act` answered, else the tracker's refusal, saying the decision was written. */
-async function decidedThen(deps: TrackerWriteDeps, key: string, decision: Readonly<{ text: string; who?: string }>, act: () => Promise<Record<string, unknown>>, refused: string): Promise<Answer> {
-  const [status, written] = await recordDecision(deps, key, decision);
-  if (status !== 200) return [status, written];
-  const { heading } = written as { heading: string };
-  try {
-    return [200, { key, heading, ...(await act()) }];
-  } catch (err) {
-    return refuse(502, `the decision was recorded in ${key}'s Decisions under "${heading}", but the tracker ${refused}: ${firstLine(err)}`);
-  }
-}
-
-/** `POST /api/tracker/<KEY>/state` with `{ state, reason, who?, confirm }`: `Moved to <state>: <reason>` recorded in the Decisions, then the ticket moved. */
-async function moveState(deps: TrackerWriteDeps, key: string, body: Body): Promise<Answer> {
-  const refusal = commonRefusal(body, `moving ${key}`)
-    ?? (isLine(body.state, TITLE_CHARS) ? null : "state must be the name of a state of the ticket's team, on one line")
-    ?? (isText(body.reason, REASON_CHARS) ? null : `reason must say why, in at most ${REASON_CHARS} characters`);
-  if (refusal !== null) return refuse(400, refusal);
-  const { source } = deps;
-  if (source.setState === undefined) return refuse(400, `this instance's tracker cannot move a ticket to a named state: nothing was recorded or moved on ${key}`);
-  const state = (body.state as string).trim();
-  return decidedThen(deps, key, { text: `Moved to ${state}: ${(body.reason as string).trim()}`, ...whoOf(body) }, async () => ({ ...(await source.setState!(key, state)) }), `did not move ${key} to ${state}`);
-}
-
-/** `POST /api/tracker/<KEY>/link` with `{ other, kind, reason, who?, confirm }`: `<KEY> <relation> <OTHER>: <reason>` recorded in the Decisions, then the relation made. */
-async function linkTickets(deps: TrackerWriteDeps, key: string, body: Body): Promise<Answer> {
-  const refusal = commonRefusal(body, `linking ${key}`)
-    ?? (typeof body.other === "string" && TICKET_KEY.test(body.other) ? null : "other must be a ticket's key, such as A11-475")
-    ?? ((LINK_KINDS as readonly unknown[]).includes(body.kind) ? null : `kind must be one of ${LINK_KINDS.join(", ")}`)
-    ?? (isText(body.reason, REASON_CHARS) ? null : `reason must say why, in at most ${REASON_CHARS} characters`);
-  if (refusal !== null) return refuse(400, refusal);
-  const { source } = deps;
-  if (source.link === undefined) return refuse(400, `this instance's tracker cannot relate tickets: nothing was recorded or linked on ${key}`);
-  const other = body.other as string;
-  const kind = body.kind as LinkKind;
-  if (other.toUpperCase() === key.toUpperCase()) return refuse(400, `a ticket is not linked to itself: ${key}`);
-  const absent = await refusalIfMissing(source, other, "nothing was recorded or linked");
-  if (absent !== null) return absent;
-  const said = `${key} ${LINK_WORDS[kind]} ${other}`;
-  return decidedThen(deps, key, { text: `${said}: ${(body.reason as string).trim()}`, ...whoOf(body) }, async () => ({ other, kind, ...(await source.link!(key, other, kind)) }), `did not record that ${said}`);
-}
-
-/**
- * The tracker write routes: `POST /api/tracker/tickets` files a ticket, and `POST /api/tracker/<KEY>/comment`, `/state` and `/link` comment on, move and relate one. Undefined for any other request. A malformed
- * request, a missing `confirm: true` or a tracker without the write is a 400, a ticket the tracker does not have a 404, a ticket whose Decisions another write holds a 409, a write the tracker refuses a 502 with its
- * own sentence, and a tracker that cannot be read a 503.
- */
-export async function trackerWriteRoute(deps: TrackerWriteDeps, method: string, path: string, body: Body): Promise<Answer | undefined> {
-  if (method !== "POST" || !path.startsWith("/api/tracker/")) return undefined;
-  if (path === "/api/tracker/tickets") return fileTicket(deps, body);
-  const write = /^\/api\/tracker\/([A-Za-z0-9_-]+)\/(comment|state|link)$/.exec(path);
-  if (write === null) return undefined;
-  const [, key, verb] = write;
-  if (verb === "comment") return commentOn(deps, key, body);
-  if (verb === "state") return moveState(deps, key, body);
-  return linkTickets(deps, key, body);
+/** Why a new ticket's fields are refused, or null. PURE. */
+function ticketRefusal(body: Body): string | null {
+  if (!isLine(body.title, TITLE_CHARS)) return `title must be one line of at most ${TITLE_CHARS} characters`;
+  if (typeof body.description !== "string" || body.description.length > TEXT_CHARS) return `description must be text of at most ${TEXT_CHARS} characters`;
+  if (body.priority !== undefined && !(PRIORITIES as readonly unknown[]).includes(body.priority)) return `priority must be one of ${PRIORITIES.join(", ")}`;
+  if (!isKeyOrNone(body.parent)) return "parent must be a ticket's key, such as A11-475";
+  return null;
 }

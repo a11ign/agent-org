@@ -37,20 +37,6 @@ export function lastKnownDir(stateDir: string): string {
 type Held = Remembered & Readonly<{ identity: string }>;
 type Entries = Map<string, Held>;
 
-function readEntries(path: string): Entries {
-  try {
-    const saved: unknown = JSON.parse(readFileSync(path, "utf8"));
-    if (saved === null || typeof saved !== "object" || Array.isArray(saved)) return new Map();
-    const entries = Object.entries(saved).filter((entry): entry is [string, Held] => {
-      const held = entry[1] as Partial<Held> | null;
-      return held !== null && typeof held === "object" && "value" in held && typeof held.identity === "string" && typeof held.readAt === "string" && Number.isFinite(Date.parse(held.readAt));
-    });
-    return new Map(entries);
-  } catch {
-    return new Map();
-  }
-}
-
 /** A connection's answers in memory, what its file holds, and when it was last written. */
 type Connection = { entries: Entries; onDisk: Entries; wroteAt: number; pending: ReturnType<typeof setTimeout> | undefined };
 
@@ -114,4 +100,18 @@ export function createLastKnown(dir: string, { now = Date.now, writeGapMs = WRIT
       return held === undefined || held.identity !== identity ? undefined : { value: held.value, readAt: held.readAt };
     },
   };
+}
+
+function readEntries(path: string): Entries {
+  try {
+    const saved: unknown = JSON.parse(readFileSync(path, "utf8"));
+    if (saved === null || typeof saved !== "object" || Array.isArray(saved)) return new Map();
+    const entries = Object.entries(saved).filter((entry): entry is [string, Held] => {
+      const held = entry[1] as Partial<Held> | null;
+      return held !== null && typeof held === "object" && "value" in held && typeof held.identity === "string" && typeof held.readAt === "string" && Number.isFinite(Date.parse(held.readAt));
+    });
+    return new Map(entries);
+  } catch {
+    return new Map();
+  }
 }

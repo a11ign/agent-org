@@ -142,7 +142,7 @@ test("an unread fact is unknown and never clear", () => {
   assert.equal(nodeCannotStripReading({ fact: null }).status, "unknown");
 });
 
-// ---- the wiring: proved through org-health, not the new module alone --------------------------------------------------------------------------------------------------------------------
+// ---- the wiring: proved through org-health, not the new module alone
 
 const QUIET = { now: NOW, lastMergedAt: NOW - 60 * 60_000, work: { greenPrs: 0, claimableRows: 0 }, redPrs: [], refusals: {}, drift: { behind: 0, ahead: 0, dirty: [] }, primarySince: null };
 

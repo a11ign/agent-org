@@ -14,13 +14,6 @@ export type Route = ((body: Body) => Answered | Promise<Answered>) | Readonly<Re
 export type Routes = Readonly<Record<string, Route>>;
 export type Call = Readonly<{ method: string; path: string; body?: Body }>;
 
-/** The status and JSON `routes` answer a request with. PURE apart from calling a route's function. */
-export async function answerOf(routes: Routes, method: string, path: string, body: Body): Promise<Answered> {
-  const route = routes[`${method} ${path}`];
-  if (route === undefined) return [404, { error: `no route ${method} ${path}` }];
-  return typeof route === "function" ? (route as (body: Body) => Answered | Promise<Answered>)(body) : [200, route];
-}
-
 /** A board client over `routes`, in memory, and the calls it was sent. */
 export function fakeBoard(routes: Routes): BoardClient & Readonly<{ calls: Call[] }> {
   const calls: Call[] = [];
@@ -31,6 +24,13 @@ export function fakeBoard(routes: Routes): BoardClient & Readonly<{ calls: Call[
     return value;
   };
   return { calls, read: (path) => call("GET", path), send: (path, body) => call("POST", path, body) };
+}
+
+/** The status and JSON `routes` answer a request with. PURE apart from calling a route's function. */
+export async function answerOf(routes: Routes, method: string, path: string, body: Body): Promise<Answered> {
+  const route = routes[`${method} ${path}`];
+  if (route === undefined) return [404, { error: `no route ${method} ${path}` }];
+  return typeof route === "function" ? (route as (body: Body) => Answered | Promise<Answered>)(body) : [200, route];
 }
 
 /** `routes` served on 127.0.0.1 on a free port, answering only a request that carries `key` in `x-ticket-token`, as the instance does. */

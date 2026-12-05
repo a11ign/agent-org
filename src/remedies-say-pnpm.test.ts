@@ -109,7 +109,7 @@ test("at least 50 printed remedies are found in the real tree, so a tree whose s
   assert.ok(remedies.some((remedy) => /work-gate\.ts: pnpm run host:install/.test(remedy)), "and the sample includes the remedy the gate prints");
 });
 
-// --- host:check names a pnpm that is missing or does not match `packageManager` --------------------------------------------------------
+// --- host:check names a pnpm that is missing or does not match `packageManager`
 
 /** A fixture project whose `package.json` declares `pnpm@<declared>` (nothing when null), and a `bin` that holds a `pnpm` printing `<printed>` (none when null). */
 function fixtureHost(declared: string | null, printed: string | null) {

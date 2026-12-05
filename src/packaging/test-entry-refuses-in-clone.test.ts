@@ -31,6 +31,14 @@ function entryAt(root: string): string {
   return join(root, "scripts", "test-entry.ts");
 }
 
+function runEntry(entry: string, scratch: string, extra: Record<string, string> = {}) {
+  const env: Record<string, string> = { ...process.env, PATH: `${stubDir(scratch)}${delimiter}${process.env.PATH ?? ""}`, ...extra } as Record<string, string>;
+  if (!("AGENT_ORG_TOOL_REPO" in extra)) delete env.AGENT_ORG_TOOL_REPO;
+  if (!("AGENT_ORG_HOST" in extra)) delete env.AGENT_ORG_HOST;
+  const child = spawnSync(process.execPath, [entry], { env, encoding: "utf8" });
+  return { status: child.status, output: `${child.stdout}${child.stderr}` };
+}
+
 /** A stub `rstest` on PATH: it prints the arguments it was given and exits with `STUB_EXIT`. */
 function stubDir(scratch: string): string {
   const dir = join(scratch, "bin");
@@ -38,14 +46,6 @@ function stubDir(scratch: string): string {
   writeFileSync(join(dir, "rstest"), `#!/bin/sh\necho STUB rstest "$@"\nexit ${STUB_EXIT}\n`);
   chmodSync(join(dir, "rstest"), 0o755);
   return dir;
-}
-
-function runEntry(entry: string, scratch: string, extra: Record<string, string> = {}) {
-  const env: Record<string, string> = { ...process.env, PATH: `${stubDir(scratch)}${delimiter}${process.env.PATH ?? ""}`, ...extra } as Record<string, string>;
-  if (!("AGENT_ORG_TOOL_REPO" in extra)) delete env.AGENT_ORG_TOOL_REPO;
-  if (!("AGENT_ORG_HOST" in extra)) delete env.AGENT_ORG_HOST;
-  const child = spawnSync(process.execPath, [entry], { env, encoding: "utf8" });
-  return { status: child.status, output: `${child.stdout}${child.stderr}` };
 }
 
 test("pnpm test is the entry, not the suite's command", () => {

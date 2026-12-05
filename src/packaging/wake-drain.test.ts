@@ -69,22 +69,6 @@ const STANDING = ["worker-capture", "worker-judge", "worker-tooling"];
 const WAKE_ENTRY = fileURLToPath(new URL("../wake.ts", import.meta.url));
 const ALL_IDLE = agents(Object.fromEntries(STANDING.map((r) => [r, "idle"])));
 
-/** A `herdr` that records every call and answers `workspace create` as the live org did on 2026-09-23. */
-function recordingHerdr() {
-  const calls: string[][] = [];
-  const pane = startedPanes();
-  const run = (args: string[]) => {
-    calls.push(args);
-    const answered = pane(args);
-    if (answered !== null) return answered;
-    if (args.join(" ").includes("workspace create")) {
-      return JSON.stringify({ result: { root_pane: { pane_id: "wB:p1" }, workspace: { workspace_id: "wB" } } });
-    }
-    return "{}";
-  };
-  return { calls, run, said: (verb: string) => calls.map((c) => c.join(" ")).filter((s) => s.includes(verb)) };
-}
-
 const ROW_ORDER = {
   session: "engineers",
   cause: "ready-row-unclaimed",
@@ -281,6 +265,22 @@ const SPAWNING = (claimable: (o: { causeKey: string }) => string | null) => {
   const got = deliver([ROW_ORDER], NOBODY, ["worker-4"], { run: h.run, claimable });
   return { h, got };
 };
+
+/** A `herdr` that records every call and answers `workspace create` as the live org did on 2026-09-23. */
+function recordingHerdr() {
+  const calls: string[][] = [];
+  const pane = startedPanes();
+  const run = (args: string[]) => {
+    calls.push(args);
+    const answered = pane(args);
+    if (answered !== null) return answered;
+    if (args.join(" ").includes("workspace create")) {
+      return JSON.stringify({ result: { root_pane: { pane_id: "wB:p1" }, workspace: { workspace_id: "wB" } } });
+    }
+    return "{}";
+  };
+  return { calls, run, said: (verb: string) => calls.map((c) => c.join(" ")).filter((s) => s.includes(verb)) };
+}
 
 test("#2324: rowOfOrder reads the row from the pool order's causeKey, and only from that shape", () => {
   assert.equal(rowOfOrder(ROW_ORDER), 2131);
@@ -524,6 +524,10 @@ const noGh = (cmd: string): string => {
 /** A row that satisfies the issue template and names no file, so the claim's other checks have nothing to refuse and the drain is the one under test. */
 const ROW_BODY = "## Region\n\nNo file declared here.\n\n## Acceptance\n\n```bash\ntrue\n```\n\n## Open-check\n\nTRUE ALREADY\n";
 
+const claimAs = (session: string, drained: string[], alreadyMine = false) => {
+  readyRow(session, alreadyMine);
+  return claimRow(2324, session, { run: noGh as never, moveStatus: () => ({ moved: true }), drained });
+};
 function readyRow(session: string, alreadyMine: boolean) {
   const host = createFakeCodeHost();
   host.rowsWorld.repo = REPO;
@@ -532,10 +536,6 @@ function readyRow(session: string, alreadyMine: boolean) {
   substituteCodeHost(host);
   return row;
 }
-const claimAs = (session: string, drained: string[], alreadyMine = false) => {
-  readyRow(session, alreadyMine);
-  return claimRow(2324, session, { run: noGh as never, moveStatus: () => ({ moved: true }), drained });
-};
 
 test("#2324 (3) ACCEPTANCE: `claimRow` by a drained role is refused, naming the drain, and NOTHING is written", () => {
   const row = readyRow("worker-judge", false);
@@ -582,15 +582,24 @@ esac
 // (10 retries, 5.5s, then the same error). Only running the whole removal again sees the new entry.
 const TEARDOWN_ATTEMPTS = 20;
 const TEARDOWN_PAUSE_MS = 100;
-function removeFixture(dir: string): void {
-  for (let attempt = 1; ; attempt++) {
-    try {
-      rmSync(dir, { recursive: true, force: true });
-      return;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOTEMPTY" || attempt === TEARDOWN_ATTEMPTS) throw error;
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, TEARDOWN_PAUSE_MS);
+
+function claimProcess(session: string, ledger: string | null) {
+  const dir = mkdtempSync(join(tmpdir(), "row-claim-drain-"));
+  try {
+    writeFileSync(join(dir, "gh"), GH_READY_ROW);
+    chmodSync(join(dir, "gh"), 0o755);
+    if (ledger !== null) {
+      const path = sparePathsFrom(join(dir, ".cache/a11ign/wake-ledger")).cycles;
+      mkdirSync(join(dir, ".cache/a11ign"), { recursive: true });
+      writeFileSync(path, ledger);
     }
+    const { entry, env } = copyClosureAsRepo(join(dir, "checkout"));
+    return spawnSync(process.execPath, [entry, "claim", "2324", `--session=${session}`], {
+      encoding: "utf8",
+      env: { ...sandboxGitEnv(), ...env, HOME: dir, PATH: `${dir}:${process.env.PATH ?? ""}`, A11Y_POLICY_LAUNCH_REASON: "#2324 drives the CLI" },
+    });
+  } finally {
+    removeFixture(dir);
   }
 }
 
@@ -613,23 +622,15 @@ function copyClosureAsRepo(copyRoot: string): { entry: string; env: Record<strin
   return copy;
 }
 
-function claimProcess(session: string, ledger: string | null) {
-  const dir = mkdtempSync(join(tmpdir(), "row-claim-drain-"));
-  try {
-    writeFileSync(join(dir, "gh"), GH_READY_ROW);
-    chmodSync(join(dir, "gh"), 0o755);
-    if (ledger !== null) {
-      const path = sparePathsFrom(join(dir, ".cache/a11ign/wake-ledger")).cycles;
-      mkdirSync(join(dir, ".cache/a11ign"), { recursive: true });
-      writeFileSync(path, ledger);
+function removeFixture(dir: string): void {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      rmSync(dir, { recursive: true, force: true });
+      return;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOTEMPTY" || attempt === TEARDOWN_ATTEMPTS) throw error;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, TEARDOWN_PAUSE_MS);
     }
-    const { entry, env } = copyClosureAsRepo(join(dir, "checkout"));
-    return spawnSync(process.execPath, [entry, "claim", "2324", `--session=${session}`], {
-      encoding: "utf8",
-      env: { ...sandboxGitEnv(), ...env, HOME: dir, PATH: `${dir}:${process.env.PATH ?? ""}`, A11Y_POLICY_LAUNCH_REASON: "#2324 drives the CLI" },
-    });
-  } finally {
-    removeFixture(dir);
   }
 }
 

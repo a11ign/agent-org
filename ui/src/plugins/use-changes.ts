@@ -22,25 +22,6 @@ export type Notice =
 /** A change waiting for the person's yes: the dialog's heading, the backend's sentence, the file it would change, and what the yes does. */
 export type Pending = Readonly<{ heading: string; sentence: string; confirm: string; file: EditFile; go: () => Promise<Notice | null> }>;
 
-/** What a refused answer comes to: the file changed since the page looked, a refusal with the server's sentence, or, when no answer came at all, only what the browser said, since nothing was refused. */
-function failure(answer: Extract<Answer<unknown>, { ok: false }>): Notice {
-  if (answer.status === 0) return { kind: "failed", sentence: answer.refusal };
-  return isConflict(answer.refusal) ? { kind: "conflict" } : { kind: "refused", sentence: answer.refusal };
-}
-
-function noticeOf(answer: Answer<PluginActionDone>, file: EditFile): Notice {
-  if (!answer.ok) return failure(answer);
-  const { said, inForce, backup } = answer.data;
-  return { kind: "applied", said, inForce, backup: backup === null ? null : nameOf(backup), file };
-}
-
-/** What a stored secret comes to: where it went and what the plugin's check found, or the refusal. */
-function storedNotice(answer: Answer<SecretDone>, plugin: string, file: EditFile): Notice {
-  if (!answer.ok) return failure(answer);
-  const { said, inForce, backup, checks } = answer.data;
-  return { kind: "applied", said, inForce, backup: backup === null ? null : nameOf(backup), file, checks: { plugin, rows: checks } };
-}
-
 export type Changes = Readonly<{
   notice: Notice | null;
   /** The plugin the last switch made active, with the concern it is for: the card says what that switch ran and that it needs a restart. */
@@ -92,20 +73,6 @@ export function useChanges({ client, read, held, started }: Inputs): Changes {
   const latest = useRef(held.answer);
   latest.current = held.answer;
 
-  /** Does a change, says how it came out, and reads the plugins again. A change that is waiting for a yes has come to nothing yet, so it reads nothing. */
-  async function run(go: () => Promise<Notice | null>) {
-    setBusy(true);
-    setNotice(null);
-    setSwitched(null);
-    started();
-    const done = await go();
-    setBusy(false);
-    setNotice(done);
-    if (done === null) return;
-    setAfter(latest.current);
-    read();
-  }
-
   const request = (action: PluginAction, plugin: Plugin, concern: Concern, answer: PluginsAnswer, confirmation: Confirmation) => async (): Promise<Notice> => {
     const done = noticeOf(await client.pluginAction({ action, name: plugin.name, base: answer.bases[concern.file] ?? "", ...confirmation }), concern.file);
     if (done.kind === "applied" && switchesPlugin(action, concern)) setSwitched({ concern: concern.concern, name: plugin.name });
@@ -123,15 +90,22 @@ export function useChanges({ client, read, held, started }: Inputs): Changes {
     setPending({ heading, sentence, confirm: action === "uninstall" ? "Uninstall" : "Switch", file: concern.file, go: request(action, plugin, concern, answer, CONFIRMED) });
   }
 
-  function storeSecret(plugin: Plugin, concern: Concern, setting: string, value: string, answer: PluginsAnswer) {
-    void run(async () => storedNotice(await client.pluginSecret({ name: plugin.name, setting, value, base: answer.bases[concern.file] ?? "" }), plugin.name, concern.file));
+  /** Does a change, says how it came out, and reads the plugins again. A change that is waiting for a yes has come to nothing yet, so it reads nothing. */
+  async function run(go: () => Promise<Notice | null>) {
+    setBusy(true);
+    setNotice(null);
+    setSwitched(null);
+    started();
+    const done = await go();
+    setBusy(false);
+    setNotice(done);
+    if (done === null) return;
+    setAfter(latest.current);
+    read();
   }
 
-  /** Saves a previewed change with the dangerous keys the person confirmed, which the preview names. */
-  async function save(file: EditFile, changes: readonly Change[], said: string, preview: SettingsPreview): Promise<Notice> {
-    const saved = await client.saveSettings({ file, changes, base: preview.base, confirmed: dangerousIn(preview) });
-    if (!saved.ok) return failure(saved);
-    return { kind: "applied", said, inForce: inForceOfSaved(saved.data), backup: nameOf(saved.data.backup), file };
+  function storeSecret(plugin: Plugin, concern: Concern, setting: string, value: string, answer: PluginsAnswer) {
+    void run(async () => storedNotice(await client.pluginSecret({ name: plugin.name, setting, value, base: answer.bases[concern.file] ?? "" }), plugin.name, concern.file));
   }
 
   function change(changes: readonly Change[], said: string, base: string | undefined) {
@@ -149,6 +123,13 @@ export function useChanges({ client, read, held, started }: Inputs): Changes {
     });
   }
 
+  /** Saves a previewed change with the dangerous keys the person confirmed, which the preview names. */
+  async function save(file: EditFile, changes: readonly Change[], said: string, preview: SettingsPreview): Promise<Notice> {
+    const saved = await client.saveSettings({ file, changes, base: preview.base, confirmed: dangerousIn(preview) });
+    if (!saved.ok) return failure(saved);
+    return { kind: "applied", said, inForce: inForceOfSaved(saved.data), backup: nameOf(saved.data.backup), file };
+  }
+
   return {
     notice, switched, pending, busy: busy || (after !== null && after === held.answer && held.state === "ready"), act, storeSecret, change, clear: () => setNotice(null),
     confirm: () => {
@@ -158,4 +139,23 @@ export function useChanges({ client, read, held, started }: Inputs): Changes {
     },
     cancel: () => setPending(null),
   };
+}
+
+/** What a refused answer comes to: the file changed since the page looked, a refusal with the server's sentence, or, when no answer came at all, only what the browser said, since nothing was refused. */
+function failure(answer: Extract<Answer<unknown>, { ok: false }>): Notice {
+  if (answer.status === 0) return { kind: "failed", sentence: answer.refusal };
+  return isConflict(answer.refusal) ? { kind: "conflict" } : { kind: "refused", sentence: answer.refusal };
+}
+
+/** What a stored secret comes to: where it went and what the plugin's check found, or the refusal. */
+function storedNotice(answer: Answer<SecretDone>, plugin: string, file: EditFile): Notice {
+  if (!answer.ok) return failure(answer);
+  const { said, inForce, backup, checks } = answer.data;
+  return { kind: "applied", said, inForce, backup: backup === null ? null : nameOf(backup), file, checks: { plugin, rows: checks } };
+}
+
+function noticeOf(answer: Answer<PluginActionDone>, file: EditFile): Notice {
+  if (!answer.ok) return failure(answer);
+  const { said, inForce, backup } = answer.data;
+  return { kind: "applied", said, inForce, backup: backup === null ? null : nameOf(backup), file };
 }

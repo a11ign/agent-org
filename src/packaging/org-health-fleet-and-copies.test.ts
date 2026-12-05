@@ -49,13 +49,13 @@ const pairOf = (over: Partial<Pair> = {}): Pair => ({
 
 const recordedPairs = () => readDeclaredCopies({ root: FIXTURE_PROJECT, toolRoot: FIXTURE_TOOL }) as Pair[];
 
-// --- the constant is the row's -------------------------------------------------------------------------------------------
+// --- the constant is the row's
 
 test("the idle window is the chairman's 24 hours, written out here and pinned to the export", () => {
   assert.equal(FLEET_IDLE_HOURS, 24);
 });
 
-// --- 1. fleet-idle-while-work-waits ---------------------------------------------------------------------------------------
+// --- 1. fleet-idle-while-work-waits
 
 test("fleet idle: zero captures for 24 h with a row waiting TRIPS, and the detail carries the count and the last-capture time", () => {
   const reading = fleetIdleReading({ now: NOW, fleet: IDLE_FOR_A_DAY, waiting: WAITING });
@@ -107,7 +107,7 @@ test("fleet idle: with no last-capture time the discriminator is keyed on WHAT W
   assert.match(first.detail, /never recorded/);
 });
 
-// --- 2. copies-drifted ----------------------------------------------------------------------------------------------------
+// --- 2. copies-drifted
 
 test("copies: a pair that differs TRIPS, under the signal copies-drifted", () => {
   const reading = copyDriftReading({ pairs: [pairOf({ originalText: "one\nTWO\nthree\n" })] });
@@ -160,7 +160,7 @@ test("copies: an unreadable original, an unreadable directory and an EMPTY disco
   assert.equal(mixed.status, "tripped");
 });
 
-// --- the positive control: a RECORDED pair ---------------------------------------------------------------------------------
+// --- the positive control: a RECORDED pair
 
 test("control: the recorded tree's declared copies are discovered, every original is readable, and the pair set is CLEAN", () => {
   const pairs = recordedPairs();
@@ -191,7 +191,7 @@ test("control: the recorded isolation-gate pair with ONE BYTE changed in the ori
   assert.equal(copyDriftReading({ pairs: untouched }).status, "clear", "the other pair is untouched, so the trip is the one pair's");
 });
 
-// --- discovery ------------------------------------------------------------------------------------------------------------
+// --- discovery
 
 test("discovery: an unlistable directory is null, a file with no copy header is skipped, and a header's count is read as NOTHING, ONE LINE or N", () => {
   assert.equal(readDeclaredCopies({ root: "/r", toolRoot: "/tool", list: () => { throw new Error("EACCES"); } }), null);
@@ -211,7 +211,7 @@ test("discovery: an unlistable directory is null, a file with no copy header is 
   assert.ok(pairs.every((pair) => pair.original === "a/orig.mjs" && pair.originalText === "x\n"));
 });
 
-// --- an original that moved into an installed package (agent-org#809) ---------------------------------------------------------
+// --- an original that moved into an installed package (agent-org#809)
 
 const MOVED = "@a11ign/toolchain/lib/moved";
 const COMPARER = "src/packaging/bootstrap-copies-match-toolchain.test.ts";
@@ -284,7 +284,7 @@ test("the two real copies a11ign#4718 moved name the toolchain's module, and are
   assert.equal(copyDriftReading({ pairs: absent }).status, "unknown", "with the toolchain not installed the same two copies are unknown, not clear");
 });
 
-// --- the cause: both ride `org-health` --------------------------------------------------------------------------------------
+// --- the cause: both ride `org-health`
 
 test("both signals are OFFERED to ceo through the org-health cause, with the numbers in the prompt and the other tripped signals named", () => {
   const facts = { now: NOW, lastMergedAt: NOW - HOUR_MS, work: null, redPrs: [], refusals: {}, claimRefusals: [], drift: { behind: 0, ahead: 0, dirty: [] as string[] }, primarySince: null };

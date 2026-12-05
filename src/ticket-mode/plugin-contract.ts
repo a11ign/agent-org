@@ -88,38 +88,8 @@ export const agentOrgVersionDefault = (): string | null => {
 
 const isMatch = (match: RegExpExecArray | null): match is RegExpExecArray => match !== null;
 
-/** A range's comparators, each an operator and an `X.Y.Z`, with an upper bound. Null for any other text. */
-function rangeOf(text: string): { op: string; want: number[] }[] | null {
-  const matches = text.trim().split(/\s+/).map((part) => COMPARATOR.exec(part));
-  if (!matches.every(isMatch)) return null;
-  const comparators = matches.map(([, op, ...parts]) => ({ op, want: parts.map(Number) }));
-  return comparators.some(({ op }) => op === "<" || op === "<=") ? comparators : null;
-}
-
-/** Whether `version` (`X.Y.Z`) is inside `range`, every comparator holding. A range that does not parse holds for nothing. */
-function satisfies(version: string, range: string): boolean {
-  const comparators = rangeOf(range);
-  if (comparators === null) return false;
-  const have = version.split(".").map(Number);
-  const compare = (want: readonly number[]): number => want.map((part, i) => Math.sign(have[i] - part)).find((sign) => sign !== 0) ?? 0;
-  const holds: Readonly<Record<string, (sign: number) => boolean>> = { ">=": (sign) => sign >= 0, ">": (sign) => sign > 0, "<=": (sign) => sign <= 0, "<": (sign) => sign < 0, "=": (sign) => sign === 0 };
-  return comparators.every(({ op, want }) => holds[op](compare(want)));
-}
-
 /** The skill a plugin provides at an extension point, as its name without the plugin's prefix. */
 const skillPart = (skill: string): string => skill.slice(skill.indexOf(":") + 1);
-
-/** The skill names the host's keys hold: `prReview` as a bare name or `plugin:skill`, and every `plugin:skill` a run text names. PURE. */
-export function skillRefs(host: HostFacts): SkillRef[] {
-  const prReview = host.prReview === null ? [] : [refOf("prReview", host.prReview)];
-  const runs = (["planner", "writer"] as const).flatMap((key) => (host[key] === null ? [] : [...host[key].matchAll(SKILL_IN_TEXT)].map(([token]) => refOf(key, token))));
-  return [...prReview, ...runs];
-}
-
-function refOf(key: Point, text: string): SkillRef {
-  const at = text.indexOf(":");
-  return at === -1 ? { key, plugin: null, skill: text } : { key, plugin: text.slice(0, at), skill: text.slice(at + 1) };
-}
 
 /**
  * The plugin's declared contract, read from `<installPath>/.claude-plugin/plugin.json`. A file that cannot be read or parsed, or has no
@@ -151,6 +121,14 @@ function parseContract(name: string, declared: unknown): ContractRead {
   const needed = needsOf(needs);
   if (typeof needed === "string") return malformed(needed);
   return { kind: "found", name, contract: { contract, agentOrg, provides: skills, needs: needed } };
+}
+
+/** A range's comparators, each an operator and an `X.Y.Z`, with an upper bound. Null for any other text. */
+function rangeOf(text: string): { op: string; want: number[] }[] | null {
+  const matches = text.trim().split(/\s+/).map((part) => COMPARATOR.exec(part));
+  if (!matches.every(isMatch)) return null;
+  const comparators = matches.map(([, op, ...parts]) => ({ op, want: parts.map(Number) }));
+  return comparators.some(({ op }) => op === "<" || op === "<=") ? comparators : null;
 }
 
 /** The extension points a contract provides, each with its skill namespaced by the plugin's name; the reason it is wrong, else. Unknown points are ignored. */
@@ -193,6 +171,16 @@ export function contractRows({ entry, name, contract, host, agentOrgVersion = ag
   return [...rangeRows, ...connectorRows, ...commandRows, ...skillRowsOf({ entry, name }, contract, host), ...planFileRows(entry, contract, host), ...notEnabledRows(host)];
 }
 
+/** Whether `version` (`X.Y.Z`) is inside `range`, every comparator holding. A range that does not parse holds for nothing. */
+function satisfies(version: string, range: string): boolean {
+  const comparators = rangeOf(range);
+  if (comparators === null) return false;
+  const have = version.split(".").map(Number);
+  const compare = (want: readonly number[]): number => want.map((part, i) => Math.sign(have[i] - part)).find((sign) => sign !== 0) ?? 0;
+  const holds: Readonly<Record<string, (sign: number) => boolean>> = { ">=": (sign) => sign >= 0, ">": (sign) => sign > 0, "<=": (sign) => sign <= 0, "<": (sign) => sign < 0, "=": (sign) => sign === 0 };
+  return comparators.every(({ op, want }) => holds[op](compare(want)));
+}
+
 /**
  * The host's skill names this contract does not provide at their extension point. A bare `prReview` name is no plugin's, so it is compared with every
  * contract's; a `plugin:skill` name is compared with its own plugin's contract only.
@@ -201,6 +189,18 @@ function skillRowsOf({ entry, name }: Readonly<{ entry: string; name: string }>,
   return skillRefs(host).filter(({ plugin, key }) => plugin === name || (plugin === null && key === "prReview"))
     .filter((ref) => !providesSkill(contract, ref))
     .map((ref): ContractRow => ({ plugin: entry, kind: "skill-not-provided", why: notProvidedWhy(entry, ref) }));
+}
+
+/** The skill names the host's keys hold: `prReview` as a bare name or `plugin:skill`, and every `plugin:skill` a run text names. PURE. */
+export function skillRefs(host: HostFacts): SkillRef[] {
+  const prReview = host.prReview === null ? [] : [refOf("prReview", host.prReview)];
+  const runs = (["planner", "writer"] as const).flatMap((key) => (host[key] === null ? [] : [...host[key].matchAll(SKILL_IN_TEXT)].map(([token]) => refOf(key, token))));
+  return [...prReview, ...runs];
+}
+
+function refOf(key: Point, text: string): SkillRef {
+  const at = text.indexOf(":");
+  return at === -1 ? { key, plugin: null, skill: text } : { key, plugin: text.slice(0, at), skill: text.slice(at + 1) };
 }
 
 /** Whether `contract` provides, at the extension point its host key names, the skill `ref` names. A bare name is compared with its prReview skill. */

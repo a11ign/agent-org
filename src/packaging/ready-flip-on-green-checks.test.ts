@@ -36,6 +36,7 @@ const draft = (over: Pr = {}): Pr => ({
   comments: [verdict(HEAD, "reviewer-7", "convinced")], verifyStamp: RED_STAMP, ...over,
 });
 
+const noFlip = (pr: Pr, required: string[] | null = REQUIRED) => tick(pr, required).calls;
 /** What the tick does with the pull request: the orders `decide` builds, and then what `performActions` runs and delivers. */
 function tick(pr: Pr, required: string[] | null = REQUIRED) {
   const orders = decide({ prs: [pr], readyRows: [], required }) as Order[];
@@ -46,7 +47,6 @@ function tick(pr: Pr, required: string[] | null = REQUIRED) {
   const calls = host.rowsWorld.calls.filter((call) => call.startsWith("markPullReady ")).map((call) => call.slice("markPullReady ".length));
   return { calls, delivered: delivered as Order[] };
 }
-const noFlip = (pr: Pr, required: string[] | null = REQUIRED) => tick(pr, required).calls;
 
 test("#3448 (1): a convinced draft with a RED stamp and every required check green at its head is marked ready, and no session is woken", () => {
   const { calls, delivered } = tick(draft());

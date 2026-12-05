@@ -4,20 +4,6 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { MINUTE, settled, standoffRun } from "./pool-standoff-fixture.ts";
 
-/** A finished run over a pull request that has new review feedback, on a paused queue so a round the watch queues stays queued for the test to read. `during` runs while the feedback is being read. */
-async function runWithFeedback(during: (run: Awaited<ReturnType<typeof standoffRun>>) => void, reading: "readPullFeedback" | "readReviewState" = "readPullFeedback") {
-  const run = await standoffRun();
-  run.pull.feedback = { authors: ["alice"], feedbackAt: 35 * MINUTE };
-  run.fixture.store.set({ ...run.fixture.store.get(), paused: true });
-  const read = run.host[reading].bind(run.host) as (...args: unknown[]) => Promise<unknown>;
-  (run.host as unknown as Record<string, unknown>)[reading] = async (...args: unknown[]): Promise<unknown> => {
-    const answer = await read(...args);
-    during(run);
-    return answer;
-  };
-  return run;
-}
-
 test("A11-356: a run with new review feedback is handed a round by the watch (the control of the next test)", async () => {
   const run = await runWithFeedback(() => undefined);
   await run.pool.watchFeedback();
@@ -50,6 +36,20 @@ test("A11-356: a run that is no longer finished when its reviewer has been looke
 async function behindRun(during: (run: Awaited<ReturnType<typeof standoffRun>>) => void) {
   const run = await runWithFeedback(during, "readReviewState");
   run.pull.feedback = { behind: true };
+  return run;
+}
+
+/** A finished run over a pull request that has new review feedback, on a paused queue so a round the watch queues stays queued for the test to read. `during` runs while the feedback is being read. */
+async function runWithFeedback(during: (run: Awaited<ReturnType<typeof standoffRun>>) => void, reading: "readPullFeedback" | "readReviewState" = "readPullFeedback") {
+  const run = await standoffRun();
+  run.pull.feedback = { authors: ["alice"], feedbackAt: 35 * MINUTE };
+  run.fixture.store.set({ ...run.fixture.store.get(), paused: true });
+  const read = run.host[reading].bind(run.host) as (...args: unknown[]) => Promise<unknown>;
+  (run.host as unknown as Record<string, unknown>)[reading] = async (...args: unknown[]): Promise<unknown> => {
+    const answer = await read(...args);
+    during(run);
+    return answer;
+  };
   return run;
 }
 

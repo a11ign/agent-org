@@ -36,7 +36,7 @@ const waits = (raw: Record<string, unknown>, now: number) => bareWaits({ items: 
 const openRef = { items: { "#4000": { state: "open" as const, labels: [], resolvedAt: null, changedAt: AT_0937 } } };
 const closedRef = { items: { "#4000": { state: "closed" as const, labels: [], resolvedAt: AT_0937 - HOUR_MS, changedAt: AT_0937 - HOUR_MS } } };
 
-// --- the failing case, written first ------------------------------------------------------------------------------------------
+// --- the failing case, written first
 
 test("`parked` is a wait field that does not clear itself", () => {
   assert.deepEqual(WAIT_FIELDS.find((f) => f.kind === PARKED_LABEL), { kind: "parked", selfClears: false });
@@ -69,7 +69,7 @@ test("the order to `product-manager` names the row and the one line to add", () 
   assert.match(order.prompt, /`parked`/);
 });
 
-// --- the negative controls: a correct park is quiet ---------------------------------------------------------------------------
+// --- the negative controls: a correct park is quiet
 
 test("NEGATIVE CONTROL: a park whose readable condition is UNMET and open is not named, by signal 9 or by signal 8", () => {
   const parked = row({ body: "Waiting-for: closed #4000\n" });
@@ -97,7 +97,7 @@ test("`answer:<session>` beside `parked` and no `Waiting-for:` is named as befor
   assert.equal(waitWithoutReasonReading({ now: AT_1022, bare: waits(young, AT_1022) }).status, "clear", "the answer keeps the 4 quiet hours it always had");
 });
 
-// --- a TRUE condition: un-parked exactly as today, and named by signal 8 if the tick could not act -----------------------------
+// --- a TRUE condition: un-parked exactly as today, and named by signal 8 if the tick could not act
 
 test("a parked row whose readable condition is TRUE is un-parked by the tick exactly as before: `parked` itself no longer counts as a wait standing", () => {
   const parked = row({ body: "Waiting-for: closed #4000\n" });
@@ -113,7 +113,7 @@ test("a true condition on a parked row that still stands is a stale wait, and it
   assert.ok(stale[0].remove.some((r) => r.includes("`parked` label")));
 });
 
-// --- the label repair's instruction ------------------------------------------------------------------------------------------
+// --- the label repair's instruction
 
 test("the state-label repair no longer says `parked` REPLACES `backlog` unconditionally: it says to read the wait first", () => {
   const [order] = orgHealthOrders([{ signal: SIGNALS.STATE_LABEL, status: "tripped", firstTrippedAt: null, discriminator: "state-label@x", detail: "1 row" }] as never);

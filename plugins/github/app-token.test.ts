@@ -48,7 +48,7 @@ function fakeGithub(opts: { installations?: number[], tokenStatus?: number, toke
   return { fetch, calls };
 }
 
-// ---- 1. minting -------------------------------------------------------------------------------------------------------------------
+// ---- 1. minting
 
 test("#4900: the app's JWT is RS256, issued by the app id, lives under ten minutes and verifies against its public key", () => {
   const jwt = appJwt({ appId: APP.appId, privateKey, now: NOW });
@@ -90,7 +90,7 @@ test("#4900: every failure names its stage and none puts a token or key byte in 
   assert.ok(!refused.includes("SECRET"), "the key's bytes are not in what a failure says");
 });
 
-// ---- 2. refresh before expiry -----------------------------------------------------------------------------------------------------
+// ---- 2. refresh before expiry
 
 test("#4900: a cached token with more than the margin left is served without a mint; with less it is replaced; both are the file's bytes", async () => {
   const dir = tmpDir("app-token-4900-");
@@ -131,7 +131,7 @@ test("#4900: an unreadable key is a failure at the `key` stage, and nothing is w
   assert.equal(existsSync(tokenPath(dir, "scheduler")), false);
 });
 
-// ---- 3. the wrapper's rendering ---------------------------------------------------------------------------------------------------
+// ---- 3. the wrapper's rendering
 
 /** The roles, in the order the wrapper lists them. */
 const ROLES = ["scheduler", "workers", "managers", "reviewer"];
@@ -159,7 +159,7 @@ test("#4900: the shipped wrapper renders with the host's values, and `APP_ROLES`
   assert.match(installed, /app_script=\$\{A11Y_APP_TOKEN_SCRIPT:-\/home\/h\/agent-org\/plugins\/github\/app-token\.ts\}/);
 });
 
-// ---- 4. the wrapper, run ---------------------------------------------------------------------------------------------------
+// ---- 4. the wrapper, run
 
 /**
  * The wrapper RENDERED by the plugin from a host that declares an app for every role, so the table the minter is handed is the one
@@ -176,6 +176,13 @@ const THREE_APPS = Object.fromEntries(["scheduler", "workers", "managers"].map((
 const WRAPPER = wrapperFor(THREE_APPS);
 const LEDGER_NOW = "2026-10-10T22:00:00Z";
 const nowSeconds = () => Math.floor(Date.now() / 1000);
+
+/** A host with the given app tokens seeded, as `[role, token]` pairs. */
+function seededHost(...seeds: [string, string][]) {
+  const h = host();
+  for (const [role, token] of seeds) h.seed(role, token);
+  return h;
+}
 
 /** A host: two account directories (workers, leads) with a `hosts.yml` each, a stub `gh-real`, and a stub minter that counts its runs. */
 function host(wrapper = WRAPPER) {
@@ -214,13 +221,6 @@ function host(wrapper = WRAPPER) {
   const mints = () => (existsSync(count) ? readFileSync(count, "utf8").split("\n").filter(Boolean).length : 0);
   const lines = () => (existsSync(ledger) ? readFileSync(ledger, "utf8").split("\n").filter(Boolean) : []);
   return { root, tokens, run, seed, mints, lines, ledger, handed };
-}
-
-/** A host with the given app tokens seeded, as `[role, token]` pairs. */
-function seededHost(...seeds: [string, string][]) {
-  const h = host();
-  for (const [role, token] of seeds) h.seed(role, token);
-  return h;
 }
 const tokenOf = (stdout: string) => /^token=(\S+)/.exec(stdout)?.[1];
 const WORKERS_CFG = (h: { root: string }) => join(h.root, "workers", "gh");

@@ -15,15 +15,15 @@ export const WHO_CHARS = 60;
 const FENCE = /^\s*(```|~~~)/;
 const HEADING = /^#{1,6}\s/;
 
+/** One bullet: the label, the text's first line, and every later line indented to stay inside the bullet. PURE. */
+const bulletOf = (label: string, text: string): string =>
+  `* **${label}:** ${closedFences(text.trim()).split("\n").map((line, at) => (at === 0 || line === "" ? line : `  ${line}`)).join("\n")}`;
+
 /** The text with its code fence closed when it opens one it does not close: an open fence would hide every later line of the description, and the entries after this one, from `decisionsOf`. PURE. */
 function closedFences(text: string): string {
   const fences = text.split("\n").filter((line) => FENCE.test(line)).length;
   return fences % 2 === 0 ? text : `${text}\n\`\`\``;
 }
-
-/** One bullet: the label, the text's first line, and every later line indented to stay inside the bullet. PURE. */
-const bulletOf = (label: string, text: string): string =>
-  `* **${label}:** ${closedFences(text.trim()).split("\n").map((line, at) => (at === 0 || line === "" ? line : `  ${line}`)).join("\n")}`;
 
 /** The entry's heading. */
 export const decisionHeading = ({ who, date }: Pick<AnsweredDecision, "who" | "date">): string => `## Decisions (${who}, ${date})`;
@@ -31,16 +31,12 @@ export const decisionHeading = ({ who, date }: Pick<AnsweredDecision, "who" | "d
 /** The two bullets of an entry. PURE. */
 const bulletsOf = ({ question, answer }: Pick<AnsweredDecision, "question" | "answer">): string => `${bulletOf("Question", question)}\n${bulletOf("Answer", answer)}`;
 
-/** The text of the last heading outside a code fence, or null when the description has none. PURE. */
-export function lastHeading(description: string): string | null {
-  let inFence = false;
-  let last: string | null = null;
-  for (const line of description.split("\n")) {
-    if (FENCE.test(line)) inFence = !inFence;
-    else if (!inFence && HEADING.test(line)) last = line.trimEnd();
-  }
-  return last;
-}
+/**
+ * The description with the entry added: under its own heading when that is the description's last section, else as a new last section. `added` is false, and the description unchanged, when its last entry is
+ * the same question and answer already. `heading` is the heading the entry stands under, which for a pair already there is the heading it was written under. PURE.
+ */
+export const withAnswer = (description: string, decision: AnsweredDecision): Readonly<{ description: string; added: boolean; heading: string }> =>
+  withEntry(description, bulletsOf(decision), decisionHeading(decision));
 
 /** The description with `bullets` added under `heading`, unless they already end it: the placement and de-duplication every entry shares. PURE. */
 function withEntry(description: string, bullets: string, heading: string): Readonly<{ description: string; added: boolean; heading: string }> {
@@ -52,12 +48,16 @@ function withEntry(description: string, bullets: string, heading: string): Reado
   return { description: `${body}\n\n${underIt ? "" : `${heading}\n\n`}${bullets}\n`, added: true, heading };
 }
 
-/**
- * The description with the entry added: under its own heading when that is the description's last section, else as a new last section. `added` is false, and the description unchanged, when its last entry is
- * the same question and answer already. `heading` is the heading the entry stands under, which for a pair already there is the heading it was written under. PURE.
- */
-export const withAnswer = (description: string, decision: AnsweredDecision): Readonly<{ description: string; added: boolean; heading: string }> =>
-  withEntry(description, bulletsOf(decision), decisionHeading(decision));
+/** The text of the last heading outside a code fence, or null when the description has none. PURE. */
+export function lastHeading(description: string): string | null {
+  let inFence = false;
+  let last: string | null = null;
+  for (const line of description.split("\n")) {
+    if (FENCE.test(line)) inFence = !inFence;
+    else if (!inFence && HEADING.test(line)) last = line.trimEnd();
+  }
+  return last;
+}
 
 /** A decision a person records with no question before it (A11-467's `add_decision`): its text, whom it is from and the day (`YYYY-MM-DD`). */
 export type RecordedDecision = Readonly<{ text: string; who: string; date: string }>;

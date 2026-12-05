@@ -33,28 +33,6 @@ const RATE_LIMIT = new Error("HTTP 403: API rate limit exceeded");
 
 afterEach(() => forgetActivation());
 
-/** The fake code host the reads ask: nothing is held, so every read is a refusal until a test seeds a repository. */
-function codeHost(): FakeRowsWorld {
-  const host = createFakeCodeHost();
-  substituteCodeHost(host);
-  return host.rowsWorld;
-}
-
-/**
- * Seeds `repo` as a tracker with the CI-health workflow, its file, the runs a schedule started and the report issue's comments. `comments` are posted at the given times (ISO); the report issue is row 928.
- * A repository a test does not seed has no workflow, as a tracker without one does (HTTP 404).
- */
-function seedTracker(world: FakeRowsWorld, repo: string, { runs = [] as object[], comments = [] as [string, string][], workflow = "ci-health.yml" } = {}): void {
-  world.tail.readouts.workflows.set(`${repo}/${workflow}`, { path: WORKFLOW_PATH, state: "active", scheduledRuns: runs as never });
-  world.tail.readouts.files.set(`${repo}:${WORKFLOW_PATH}`, CRON_TEXT);
-  world.foreignRows.set(`${repo}#928`, fakeRow(world, 928, { comments: comments.map(([body, createdAt], id) => ({ id, body, createdAt })) }));
-}
-
-/** Every read of `repo` is refused with a rate limit, as a repository the account has no budget left for. */
-function refuseRepository(world: FakeRowsWorld, repo: string): void {
-  for (const operation of ["workflowDefinitionOf", "rawFileTextOf", "scheduledRunsOf", "reportCommentBodiesOf"]) world.failures.set(`${operation} ${repo}`, RATE_LIMIT);
-}
-
 /** @param {Partial<Parameters<typeof ciHealthLiveness>[0]>} over */
 const read = (over: Partial<Parameters<typeof ciHealthLiveness>[0]>) => ciHealthLiveness({ now: AFTER_GRACE, slot: MONDAY_SLOT, runs: [], comments: [], workflowState: "active", ...over });
 
@@ -238,7 +216,7 @@ test("the declaration names the workflow and the issue beside each tracker's rep
   assert.equal(readCiHealth({ refusal: "the project declaration (it does not declare units.ciHealthIssue)" }, AFTER_GRACE).verdict, VERDICT.CANNOT_TELL);
 });
 
-// ---- the pin against the project's own script --------------------------------------------------------------------------------------
+// ---- the pin against the project's own script
 // The heading rule is DERIVED from `scripts/ci-health.ts`, so a change to it there must not leave this module looking for a heading
 // nobody writes. Read as TEXT (importing it would need that project's node_modules). A host naming no checkout with the script is a
 // skip that says so; the second test asserts the skip is not the ordinary case.
@@ -267,7 +245,7 @@ test("the script pin RAN: under the acceptance command's AGENT_ORG_HOST the proj
   assert.ok(SCRIPT, "AGENT_ORG_HOST is set but its primary checkout has no scripts/ci-health.ts: the pin above skipped");
 });
 
-// ---- #4080: every declared tracker is read, not the first -----------------------------------------------------------------------------------
+// ---- #4080: every declared tracker is read, not the first
 const TWO_TRACKERS = { tracker: [{ key: "", repo: "a11ign/a11ign" }, { key: "agent-org", repo: "a11ign/agent-org" }], units: { ciHealthWorkflow: "ci-health.yml", ciHealthIssue: 928 } };
 
 /** The fake code host with each tracker seeded as `answers[repo]` says: `"present"`, `"silent"` (no run), or `"refused"` (every read is refused). A repository not listed has no workflow, as a tracker without one does. */
@@ -278,6 +256,28 @@ function hostPerRepo(answers: Record<string, string>): FakeRowsWorld {
     seedTracker(world, repo, mode === "present" ? { runs: [SCHEDULE_RUN], comments: [[COMMENT, "2026-10-05T07:30:00Z"]] } : {});
   }
   return world;
+}
+
+/** Every read of `repo` is refused with a rate limit, as a repository the account has no budget left for. */
+function refuseRepository(world: FakeRowsWorld, repo: string): void {
+  for (const operation of ["workflowDefinitionOf", "rawFileTextOf", "scheduledRunsOf", "reportCommentBodiesOf"]) world.failures.set(`${operation} ${repo}`, RATE_LIMIT);
+}
+
+/**
+ * Seeds `repo` as a tracker with the CI-health workflow, its file, the runs a schedule started and the report issue's comments. `comments` are posted at the given times (ISO); the report issue is row 928.
+ * A repository a test does not seed has no workflow, as a tracker without one does (HTTP 404).
+ */
+function seedTracker(world: FakeRowsWorld, repo: string, { runs = [] as object[], comments = [] as [string, string][], workflow = "ci-health.yml" } = {}): void {
+  world.tail.readouts.workflows.set(`${repo}/${workflow}`, { path: WORKFLOW_PATH, state: "active", scheduledRuns: runs as never });
+  world.tail.readouts.files.set(`${repo}:${WORKFLOW_PATH}`, CRON_TEXT);
+  world.foreignRows.set(`${repo}#928`, fakeRow(world, 928, { comments: comments.map(([body, createdAt], id) => ({ id, body, createdAt })) }));
+}
+
+/** The fake code host the reads ask: nothing is held, so every read is a refusal until a test seeds a repository. */
+function codeHost(): FakeRowsWorld {
+  const host = createFakeCodeHost();
+  substituteCodeHost(host);
+  return host.rowsWorld;
 }
 
 test("#4080: the declaration yields one lookup per tracker, the second tracker's repository among them", () => {

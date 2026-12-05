@@ -48,6 +48,23 @@ export const retroStatePath = (stateDir: string): string => join(stateDir, "tick
 /** The UTC date of `at`, as `YYYY-MM-DD`. PURE. */
 const dateOf = (at: number): string => new Date(at).toISOString().slice(0, 10);
 
+/** The board's sweep: when `tickets.lessons` is on and no retro has run today, run one. */
+export function retroSweep(deps: RetroDeps): () => Promise<void> {
+  return async () => {
+    if (!deps.on()) return;
+    const now = deps.now();
+    if (lastRan(deps.stateDir) === dateOf(now)) return;
+    recordRan(deps.stateDir, dateOf(now));
+    await runRetro(deps, now);
+  };
+}
+
+function recordRan(stateDir: string, day: string): void {
+  const path = retroStatePath(stateDir);
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, `${JSON.stringify({ ranOn: day })}\n`);
+}
+
 /**
  * The day the last retro ran, or null when none has: the file does not exist yet. A file that exists and cannot be read, or holds no day, THROWS naming it (A11-358: unreadable is an error, not
  * absent), so no retro runs and no model is asked until it is repaired or removed; the board's sweep says the failure.
@@ -67,23 +84,6 @@ function stateIn(path: string): { ranOn?: unknown } {
   } catch (error) {
     throw new Error(`${path} cannot be read, so no retro runs until it is repaired or removed: ${(error as Error).message}`);
   }
-}
-
-function recordRan(stateDir: string, day: string): void {
-  const path = retroStatePath(stateDir);
-  mkdirSync(dirname(path), { recursive: true });
-  writeFileSync(path, `${JSON.stringify({ ranOn: day })}\n`);
-}
-
-/** The board's sweep: when `tickets.lessons` is on and no retro has run today, run one. */
-export function retroSweep(deps: RetroDeps): () => Promise<void> {
-  return async () => {
-    if (!deps.on()) return;
-    const now = deps.now();
-    if (lastRan(deps.stateDir) === dateOf(now)) return;
-    recordRan(deps.stateDir, dateOf(now));
-    await runRetro(deps, now);
-  };
 }
 
 /** One retro at `now`: every repository with items or a lessons file has its lessons merged and written. One that fails is said, and the others go on. */

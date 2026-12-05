@@ -62,7 +62,7 @@ function recordingHerdr() {
   return { run, started: () => calls.filter((c) => c.includes("agent start")), prompted: () => calls.filter((c) => c.includes("agent send") || c.includes("agent prompt")) };
 }
 
-// --- THE TRANSITION: said once on entering and once on leaving, and nothing per tick ---------------------------------------------------------
+// --- THE TRANSITION: said once on entering and once on leaving, and nothing per tick
 
 test("entering: a limit seen with no pause holding is said once, and the record holds until its reset", () => {
   const { next, events } = nextLimit(undefined, LIMIT, NOW, ACCOUNT);
@@ -109,7 +109,7 @@ test("a newer reset while holding extends the pause silently", () => {
   assert.deepEqual(events, []);
 });
 
-// --- THE RECORD AND THE FLAG --------------------------------------------------------------------------------------------------------------
+// --- THE RECORD AND THE FLAG
 
 function stateDir(): string {
   return mkdtempSync(join(tmpdir(), "account-limit-"));
@@ -213,7 +213,7 @@ test("the tick says a limit once, writes its record under the account, and an un
   }
 });
 
-// --- DONE-WHEN 1: THROUGH `deliver` ---------------------------------------------------------------------------------------------------------
+// --- DONE-WHEN 1: THROUGH `deliver`
 
 test("CONTROL: with no pause, the same tick starts the engineer and the Codex reviewer", () => {
   const herdr = recordingHerdr();
@@ -257,7 +257,7 @@ test("after `limitedUntil` the same tick claims and starts again, from the recor
   }
 });
 
-// --- DONE-WHEN 2: A CLAIMED ROW IS NOT RELEASED WHILE LIMITED ------------------------------------------------------------------------------
+// --- DONE-WHEN 2: A CLAIMED ROW IS NOT RELEASED WHILE LIMITED
 
 test("a claimed row is not released by claim-stall while the account is limited, and is released when it is not", () => {
   const facts = { row: 2407, session: "worker-7", branch: "agent/x", worktree: "/wt/x", claimedAt: NOW - 3_600_000, openPrs: 0, ownPrs: [] };
@@ -267,11 +267,11 @@ test("a claimed row is not released by claim-stall while the account is limited,
   assert.equal(claimStalledOrders(readings, NOW, { accountPaused: false }).length, 1, "not limited: the stalled claim is released as it always was");
 });
 
-// --- DONE-WHEN 1, THE MUTATION: the spawn refusal is the thing that holds the first test ----------------------------------------------------
+// --- DONE-WHEN 1, THE MUTATION: the spawn refusal is the thing that holds the first test
 // `deliver` refuses a non-reviewer order at `targetFor` while `accountPause` is set. Remove that check and the limited test above starts the
 // engineer and the Claude decision seat, and goes red; restored, it is green again.
 
-// --- agent-org#1412: A SEAT PARKED ON THE LIMIT MENU IS FREED ONCE ITS RESET HAS PASSED, AND IS NOT TOLD THE DECLARE-OR-DECIDE TEXT ------------
+// --- agent-org#1412: A SEAT PARKED ON THE LIMIT MENU IS FREED ONCE ITS RESET HAS PASSED, AND IS NOT TOLD THE DECLARE-OR-DECIDE TEXT
 // The menu's wording is the row's quote; no capture of the real screen exists in the repo, so the fixture is that quote, not a recording.
 
 /** The menu as the row quotes it: the question, and the two options the detector needs on the screen. */
@@ -287,11 +287,6 @@ const quiet = () => {};
 /** Every directory the menu tests make, removed when the file is done: the run checks that nothing is left in TMPDIR. */
 const madeDirs: string[] = [];
 after(() => { for (const dir of madeDirs) rmSync(dir, { recursive: true, force: true }); });
-function madeDir(prefix: string): string {
-  const dir = mkdtempSync(join(tmpdir(), prefix));
-  madeDirs.push(dir);
-  return dir;
-}
 
 /** A home whose transcript for {@link SESSION} last says `text`, written at `writtenAt`. */
 function homeSaying(text: string, writtenAt: number): string {
@@ -300,6 +295,12 @@ function homeSaying(text: string, writtenAt: number): string {
   writeFileSync(join(home, ".claude", "projects", "proj", `${SESSION}.jsonl`),
     `${JSON.stringify({ type: "assistant", timestamp: new Date(writtenAt).toISOString(), message: { content: text } })}\n`);
   return home;
+}
+
+function madeDir(prefix: string): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  madeDirs.push(dir);
+  return dir;
 }
 
 /** A herdr for one seat: `agent get` names a claude session, `agent read` shows `pane` (throws for `null`), and every `send-keys` is recorded. */
@@ -388,7 +389,7 @@ test("a seat whose `esc` is refused is not counted as freed, and nothing is said
   assert.deepEqual(said, []);
 });
 
-// --- THE SAME SEAT, TOLD BY THE TICK: a menu seat is not sent the declare-or-decide text, and is not reported untold ----------------------
+// --- THE SAME SEAT, TOLD BY THE TICK: a menu seat is not sent the declare-or-decide text, and is not reported untold
 
 test("CONTROL: a blocked worker on the limit menu is neither told nor reported untold, in one tick or the next", () => {
   const path = join(madeDir("blocked-told-"), "blocked-told.json");
@@ -412,7 +413,7 @@ test("a blocked worker NOT on the menu is still told, once: the menu skip does n
   assert.deepEqual(result, { sent: ["worker-2"], untold: [] });
 });
 
-// --- THE TICK'S OWN STEP, AND THE DEFAULT READERS: `limitMenuTick` is what `main` calls; a fake `herdr` on PATH answers the production reads -------
+// --- THE TICK'S OWN STEP, AND THE DEFAULT READERS: `limitMenuTick` is what `main` calls; a fake `herdr` on PATH answers the production reads
 
 /** The state directory a tick writes its record to: a fresh, empty one, so the record is the test's own. */
 const tickDir = () => madeDir("limit-menu-state-");

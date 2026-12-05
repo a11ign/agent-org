@@ -51,7 +51,6 @@ function sink({ found = null, posted = null, fail = null }: { found?: number | n
   const bodies: string[] = [];
   const refuse = (name: "find" | "post" | "edit") => { if (fail === name) throw Object.assign(new Error("gh failed"), { stderr: "gh: HTTP 403: Resource not accessible\nsecond line" }); };
   const io: RecordIo = {
-    // eslint-disable-next-line clean-code/names-describe-side-effects -- implements RecordIo.find, whose name the type fixes; the fake records the call so the test can check the order
     find: () => { calls.push("find"); refuse("find"); return found; },
     post: (body) => { calls.push("post"); bodies.push(body); refuse("post"); return posted; },
     edit: (id, body) => { calls.push(`edit ${id}`); bodies.push(body); refuse("edit"); },
@@ -67,7 +66,7 @@ function recording(dir: string, line: CostLine | null, io: RecordIo | { refusal:
   return { outcome, said, state: readTickRecordState(statePath, now), statePath };
 }
 
-// --- SLOW: THE CONTROL FIRST ---------------------------------------------------------------------------------------------------------------------
+// --- SLOW: THE CONTROL FIRST
 
 test("#3567 CONTROL: a 60 s tick is not slow, and neither is one of exactly the limit", () => {
   assert.equal(TICK_SLOW_SECONDS, 180, "the limit is the row's named constant");
@@ -151,7 +150,7 @@ test("#3730: a longest phase some other process timed has a wall and NO CPU, and
   assert.doesNotMatch(body, /NaN/);
 });
 
-// --- A REFUSED WRITE IS A STATE, RETRIED, AND NEVER A WAKE -----------------------------------------------------------------------------------------
+// --- A REFUSED WRITE IS A STATE, RETRIED, AND NEVER A WAKE
 
 test("agent-org#1208: a refused write is `unwritten` with the reason, said once, and the NEXT tick (a fast one) retries it and clears it", () => inDir((dir) => {
   const refused = sink({ fail: "find" });
@@ -221,7 +220,7 @@ test("#3567: the limit is overridable only by a positive number, and a bad one f
   for (const bad of ["", "0", "-5", "soon"]) assert.equal(slowThresholdSeconds({ A11Y_TICK_SLOW_SECONDS: bad }), TICK_SLOW_SECONDS, bad);
 });
 
-// --- ORG-HEALTH CARRIES THE ONE LINE (agent-org#1208) ----------------------------------------------------------------------------------------------
+// --- ORG-HEALTH CARRIES THE ONE LINE (agent-org#1208)
 
 const HEALTH_FACTS = { now: NOW, lastMergedAt: NOW - 600_000, work: null, redPrs: [], refusals: {}, drift: null, primarySince: null };
 const UNWRITTEN = { commentId: null, row: null, unwritten: { since: NOW - 30 * 60_000, why: "gh: HTTP 403" } };
@@ -254,7 +253,7 @@ test("agent-org#1208: WIRING: the gate hands `orgHealthNow` the real record stat
   assert.match(workGateSource(), /readTickRecord: \(\) => readTickRecordState\(stateEntryPath\(TICK_RECORD_FILE\)\)/);
 });
 
-// --- KILLED: THE MARKER ------------------------------------------------------------------------------------------------------------------------
+// --- KILLED: THE MARKER
 
 /** A pid that belonged to a process that has ended. */
 function deadPid(): number {
@@ -370,7 +369,7 @@ test("#1542: a phase write that cannot be made does not throw, is SAID once, and
   assert.equal(readMarker(join(dir, "fine", TICK_MARKER_FILE))?.phase, "gate");
 }));
 
-// --- DELIVERY ----------------------------------------------------------------------------------------------------------------------------------
+// --- DELIVERY
 
 test("#3567: delivery hands `wake` one JSON line per order, and a `wake` that refuses is SAID, never swallowed", () => {
   const [order] = killedTickOrders({ at: START, pid: 1, unreadable: false, phase: null, phaseAt: null }, { foundAt: START + 613_000, costPath: COST_PATH });
@@ -387,7 +386,7 @@ test("#3567: delivery hands `wake` one JSON line per order, and a `wake` that re
   assert.match(refused.join(""), /TICK HEALTH NOT DELIVERED \(tick-killed\).*nowhere to go/);
 });
 
-// --- THROUGH THE REAL TICK ---------------------------------------------------------------------------------------------------------------------
+// --- THROUGH THE REAL TICK
 
 /** A tick run from a temporary `src/`, whose `wake` appends whatever it is handed to `delivered.jsonl` beside the ledger. */
 function tickIn(dir: string, gate = "process.exit(0);") {
@@ -468,7 +467,7 @@ test("#3567, through the tick: a tick whose gate CRASHES clears its marker too, 
   assert.deepEqual(tick.delivered(), [], "and the next tick has no marker to read");
 }));
 
-// --- THE HEARTBEAT IS WRITTEN TO EVERY DECLARED TRACKER (a11ign/a11ign#4080, row 2 of #4056) ---------------------------------------------------------
+// --- THE HEARTBEAT IS WRITTEN TO EVERY DECLARED TRACKER (a11ign/a11ign#4080, row 2 of #4056)
 
 /** `writeHeartbeat` over fake trackers and the fake code host: every write it makes, and every line it says on stderr. `refuse` names a repository whose writes the code host refuses. */
 function heartbeatTo(trackers: { key: string; repo: string }[], refuse: string[] = []) {
@@ -521,7 +520,7 @@ test("#4080: a refusal on the SECOND tracker is a line naming that repository an
   assert.equal(first.said.filter((line) => line.includes(HOME.repo)).length, 2, "the variable and the comment each say they were refused, naming the first repository");
 });
 
-// --- THE STANDING ROW IS NAMED OR CREATED ONCE (agent-org#1208 done-when 2) -----------------------------------------------------------------------
+// --- THE STANDING ROW IS NAMED OR CREATED ONCE (agent-org#1208 done-when 2)
 
 const DECLARATION = (units: object) => JSON.stringify({ tracker: [{ key: "", repo: "a11ign/a11ign" }], units });
 
@@ -556,7 +555,7 @@ test("agent-org#1208: through recordSlowTick the row is created lazily, only whe
   assert.deepEqual(asked, ["io"]);
 }));
 
-// --- THE TWO HEALTH SIGNALS, FROM THE ONE RECORD (agent-org#1208 done-when 5) -------------------------------------------------------------------
+// --- THE TWO HEALTH SIGNALS, FROM THE ONE RECORD (agent-org#1208 done-when 5)
 
 const HEALTH_NOW = NOW;
 const ledgerLine = (agoMs: number, subject: string, cause = TICK_OVERRAN) => `${HEALTH_NOW - agoMs}\tceo/${cause}/${subject}\tceo`;

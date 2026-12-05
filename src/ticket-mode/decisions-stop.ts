@@ -16,32 +16,6 @@ export type DecisionsJudgment = Readonly<{ ask: string; stuck: string } | { say:
 
 type Round = Readonly<{ added: readonly string[]; heads: Readonly<Record<string, string | null>> }>;
 
-/** Whether a parsed file is the board's record of a round: the new lines, and a head or null for each pull request. PURE. */
-function isRound(round: Partial<Round> | null): round is Round {
-  const heads = round?.heads;
-  const linesAreText = Array.isArray(round?.added) && round.added.every((line) => typeof line === "string");
-  return linesAreText && typeof heads === "object" && heads !== null;
-}
-
-function readRound(file: string, { read }: Reads): Round | string {
-  try {
-    const round = JSON.parse(read(file)) as Round | null;
-    return isRound(round) ? round : `${file} is not the board's record of a round`;
-  } catch (err) {
-    return `${file} cannot be read (${String((err as Error)?.message ?? err).split("\n")[0]})`;
-  }
-}
-
-/** The pull request whose head cannot be compared (the board could not read it when the round began, or the code host cannot now), or null when every head can; and whether any has moved. */
-function pushed(round: Round, { pull }: Reads): { moved: true } | { unread: string } | { moved: false } {
-  for (const [url, then] of Object.entries(round.heads)) {
-    const now = pull(url);
-    if (now === null || then === null) return { unread: url };
-    if (now.head !== then) return { moved: true };
-  }
-  return { moved: false };
-}
-
 /**
  * The judgment of a `reviewed` outcome in a round with a record of a change of the Decisions. `reply` is the worker's final message with its outcome file's text, which is what a reply quoting the change is read from. Null when the round is no such round, a pull request was pushed to, or the reply quotes every new line and says why. PURE apart from the reads it is given.
  */
@@ -56,4 +30,30 @@ export function decisionsStop(ticketDir: string, reply: string, io: Reads): Deci
   const missed = unquotedLines(round.added, reply);
   if (missed.length > 0) return { ask: missingQuoteAsk(missed), stuck: `on a Decisions round that pushed nothing and does not quote the new lines of the Decisions, so this one is allowed and the board sees a pull request that did not change` };
   return saysWhy(round.added, reply) ? null : { ask: missingReasonAsk, stuck: "on a Decisions round that quotes the new lines but gives no reason, so this one is allowed" };
+}
+
+/** The pull request whose head cannot be compared (the board could not read it when the round began, or the code host cannot now), or null when every head can; and whether any has moved. */
+function pushed(round: Round, { pull }: Reads): { moved: true } | { unread: string } | { moved: false } {
+  for (const [url, then] of Object.entries(round.heads)) {
+    const now = pull(url);
+    if (now === null || then === null) return { unread: url };
+    if (now.head !== then) return { moved: true };
+  }
+  return { moved: false };
+}
+
+function readRound(file: string, { read }: Reads): Round | string {
+  try {
+    const round = JSON.parse(read(file)) as Round | null;
+    return isRound(round) ? round : `${file} is not the board's record of a round`;
+  } catch (err) {
+    return `${file} cannot be read (${String((err as Error)?.message ?? err).split("\n")[0]})`;
+  }
+}
+
+/** Whether a parsed file is the board's record of a round: the new lines, and a head or null for each pull request. PURE. */
+function isRound(round: Partial<Round> | null): round is Round {
+  const heads = round?.heads;
+  const linesAreText = Array.isArray(round?.added) && round.added.every((line) => typeof line === "string");
+  return linesAreText && typeof heads === "object" && heads !== null;
 }

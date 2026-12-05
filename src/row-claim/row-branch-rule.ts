@@ -29,6 +29,18 @@
 export const LS_REMOTE_ARGS: readonly string[] = Object.freeze(["ls-remote", "--heads", "origin"]);
 
 /**
+ * PURE. The branches in that listing that belong to ONE row -- #2014's shape, unchanged, and the shape
+ * `row-claim.test.ts` already pins.
+ * @param {string} listing @param {number} issueNumber
+ * @returns {{ branch: string, head: string }[]}
+ */
+export function branchesForRow(listing: string, issueNumber: number): { branch: string; head: string; }[] {
+  return rowBranchesInListing(listing)
+    .filter((b) => b.row === issueNumber)
+    .map(({ branch, head }) => ({ branch, head }));
+}
+
+/**
  * PURE. Every head in an `ls-remote --heads` listing whose name ends `-<digits>`, with the row number
  * that trailing group names.
  *
@@ -46,16 +58,4 @@ export function rowBranchesInListing(listing: string): { branch: string; head: s
     const trailing = match && /-(\d+)$/.exec(match[2]);
     return trailing ? [{ branch: match[2], head: match[1], row: Number(trailing[1]) }] : [];
   });
-}
-
-/**
- * PURE. The branches in that listing that belong to ONE row -- #2014's shape, unchanged, and the shape
- * `row-claim.test.ts` already pins.
- * @param {string} listing @param {number} issueNumber
- * @returns {{ branch: string, head: string }[]}
- */
-export function branchesForRow(listing: string, issueNumber: number): { branch: string; head: string; }[] {
-  return rowBranchesInListing(listing)
-    .filter((b) => b.row === issueNumber)
-    .map(({ branch, head }) => ({ branch, head }));
 }

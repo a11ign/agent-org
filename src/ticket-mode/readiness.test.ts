@@ -21,21 +21,6 @@ const answered = (reply: unknown): ExecResult => ({ status: 0, stdout: JSON.stri
 
 const LOW = { score: 20, reasons: ["No acceptance criteria.", "No repository is named."] };
 
-/** A scorer over a fresh state directory (or `dir`), asking a model that answers `reply` to every prompt, and what it was asked and said. */
-function scorer({ reply = (): ExecResult => answered(LOW), dir = tmpDir("readiness-") }: { reply?: (prompt: string) => ExecResult | Promise<ExecResult>; dir?: string } = {}) {
-  const prompts: string[] = [];
-  const said: string[] = [];
-  const readiness = createReadiness({ stateDir: dir, now: () => NOW, log: (line) => { said.push(line); }, ask: async (prompt) => { prompts.push(prompt); return reply(prompt); } });
-  return { readiness, prompts, said, dir };
-}
-
-/** `POST /api/readiness` for `keys` over `readiness`, with the page's copies `tickets`. */
-function post(readiness: ReturnType<typeof scorer>["readiness"], tickets: readonly Ticket[], keys = tickets.map(({ key }) => key), on = true): [number, ReadinessAnswer] {
-  const answer = readinessRoute({ on, readiness, known: new Map(tickets.map((ticket) => [ticket.key, ticket])) }, "POST", "/api/readiness", { keys });
-  assert.ok(answer !== undefined, "the route answers POST /api/readiness");
-  return answer;
-}
-
 test("A11-443: a ticket with no acceptance criteria and no repository is scored low by the model, with its reasons, and is pending until then", async () => {
   const { readiness, prompts } = scorer();
   assert.deepEqual(post(readiness, [VAGUE]), [200, { on: true, scores: { "A11-1": { state: "pending" } } }], "the page is answered at once, without waiting for the model");
@@ -146,6 +131,21 @@ async function assertFailsClosed(dir: string, why: RegExp): Promise<void> {
   assert.deepEqual(readFileSync(readinessPath(dir)), before, "the file is left byte for byte as it was");
   assert.equal(said.length, 1, "the unreadable file is said once, not on every ask");
   assert.match(said[0]!, why);
+}
+
+/** A scorer over a fresh state directory (or `dir`), asking a model that answers `reply` to every prompt, and what it was asked and said. */
+function scorer({ reply = (): ExecResult => answered(LOW), dir = tmpDir("readiness-") }: { reply?: (prompt: string) => ExecResult | Promise<ExecResult>; dir?: string } = {}) {
+  const prompts: string[] = [];
+  const said: string[] = [];
+  const readiness = createReadiness({ stateDir: dir, now: () => NOW, log: (line) => { said.push(line); }, ask: async (prompt) => { prompts.push(prompt); return reply(prompt); } });
+  return { readiness, prompts, said, dir };
+}
+
+/** `POST /api/readiness` for `keys` over `readiness`, with the page's copies `tickets`. */
+function post(readiness: ReturnType<typeof scorer>["readiness"], tickets: readonly Ticket[], keys = tickets.map(({ key }) => key), on = true): [number, ReadinessAnswer] {
+  const answer = readinessRoute({ on, readiness, known: new Map(tickets.map((ticket) => [ticket.key, ticket])) }, "POST", "/api/readiness", { keys });
+  assert.ok(answer !== undefined, "the route answers POST /api/readiness");
+  return answer;
 }
 
 test("A11-443: a kept scores file that is not JSON fails closed: no model call, the file is not written over, and every ticket is failed with why", async () => {

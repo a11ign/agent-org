@@ -208,55 +208,6 @@ export type RowFacts = { number: number, declaresPaths: boolean, subIssues: numb
   blockedBy?: { nodes?: { number?: number, state?: string }[] } };
 
 /**
- * Is this row IN BUILD -- does somebody still owe a commit for it? See the file header for each clause and
- * what it is read from.
- */
-export function isInBuild(row: RowFacts): boolean {
-  if (row.closingPr && row.closingPr.state !== "CLOSED") return false; // proposed, or delivered
-  if (proposedByDeclaredDelivery(row.deliveringPr)) return false;      // #2026: proposed under `Delivers:`
-  if (!row.declaresPaths) return false;                                // its deliverable is not a commit
-  if (row.subIssues > 0) return false;                                 // a parent: its sub-rows owe them
-  return true;
-}
-
-/**
- * #2026: DOES A DECLARED DELIVERY ACTUALLY PROPOSE THIS ROW'S COMMITS? Both halves, and neither alone:
- * a CLOSED-unmerged pull request proposes nothing (the same reading `closingPr` takes one line above),
- * and a declaration that changes no path the Region declares is an author's claim rather than a proposal.
- * #2026's own bar: a remedy must not let a row be cleared by a pull request that never proposed its
- * commits.
- */
-function proposedByDeclaredDelivery(delivering: DeliveringPr | undefined): boolean {
-  if (delivering === undefined) return false;
-  return delivering.state !== "CLOSED" && delivering.proposesRegionPath;
-}
-
-/**
- * #2241: A ROW THE GATE HAS SHELVED IS NOT ONE ITS HOLDER CAN BUILD, and B2 must not read it as one. The
- * gate (`waitingOn`) and this rule read the SAME row and disagreed: `Not-before: 2026-09-24T01:30:00Z` on
- * #1926 said "nothing is owed here until 01:30Z" while B2 said "you owe a commit for it", and the claim
- * won -- a fourteen-hour machine run cost two claims and left two offline rows with no engineer.
- *
- * THE DISCRIMINATOR IS `waitingOn`, CALLED, NOT RESTATED, and it is what keeps B2's other teeth: a
- * `CHANGES_REQUESTED` produces NO waiting condition, so the clause below still sees it. A future
- * `Not-before:`, an open `blockedBy` and an owed `answer:<session>` each produce one.
- *
- * IT FAILS CLOSED, which is the opposite of #2226's eligibility read and for the opposite reason: there, a
- * lookup that cannot ask must not withhold a row from the queue; here, a parse that cannot answer must not
- * hand out a SECOND row. `waitingOn` reads `null` for a body it could not parse (a malformed timestamp
- * fails open on purpose -- the row stays visible), for a `blockedBy` or `labels` list the lookup did not
- * carry, and for a `Not-before:` that has PASSED; every one leaves the row in build.
- *
- * WHAT THIS CANNOT SEE: an `answer:<session>` naming the CLAIMING session itself is work that session can
- * do today, exactly as a `CHANGES_REQUESTED` is, and this reads it as a wait like any other because
- * `waitingOn` does. The row names `answer:` among its three conditions, so that is the ruling taken; a
- * refinement that keys it on the claimant is a separate row.
- */
-function inBuildAndNotWaiting(row: RowFacts, nowMs: number): boolean {
-  return isInBuild(row) && waitingOn(row, todayIso(new Date(nowMs)), nowMs) === null;
-}
-
-/**
  * THE VERDICT, PURE. `null` when nothing blocks -- including when the lookup could not ask, which its own
  * caller reports separately; this function only ever sees rows it was given.
  *
@@ -295,6 +246,55 @@ export function inBuildReason(rows: readonly RowFacts[], nowMs: number = Date.no
     + `gh api repos/${repo}/issues/${inBuild.number}/sub_issues -F sub_issue_id=<id>\` and this refusal lifts.`
     + deliversRemedy(inBuild.number)
     + waitingRemedy(inBuild.number);
+}
+
+/**
+ * #2241: A ROW THE GATE HAS SHELVED IS NOT ONE ITS HOLDER CAN BUILD, and B2 must not read it as one. The
+ * gate (`waitingOn`) and this rule read the SAME row and disagreed: `Not-before: 2026-09-24T01:30:00Z` on
+ * #1926 said "nothing is owed here until 01:30Z" while B2 said "you owe a commit for it", and the claim
+ * won -- a fourteen-hour machine run cost two claims and left two offline rows with no engineer.
+ *
+ * THE DISCRIMINATOR IS `waitingOn`, CALLED, NOT RESTATED, and it is what keeps B2's other teeth: a
+ * `CHANGES_REQUESTED` produces NO waiting condition, so the clause below still sees it. A future
+ * `Not-before:`, an open `blockedBy` and an owed `answer:<session>` each produce one.
+ *
+ * IT FAILS CLOSED, which is the opposite of #2226's eligibility read and for the opposite reason: there, a
+ * lookup that cannot ask must not withhold a row from the queue; here, a parse that cannot answer must not
+ * hand out a SECOND row. `waitingOn` reads `null` for a body it could not parse (a malformed timestamp
+ * fails open on purpose -- the row stays visible), for a `blockedBy` or `labels` list the lookup did not
+ * carry, and for a `Not-before:` that has PASSED; every one leaves the row in build.
+ *
+ * WHAT THIS CANNOT SEE: an `answer:<session>` naming the CLAIMING session itself is work that session can
+ * do today, exactly as a `CHANGES_REQUESTED` is, and this reads it as a wait like any other because
+ * `waitingOn` does. The row names `answer:` among its three conditions, so that is the ruling taken; a
+ * refinement that keys it on the claimant is a separate row.
+ */
+function inBuildAndNotWaiting(row: RowFacts, nowMs: number): boolean {
+  return isInBuild(row) && waitingOn(row, todayIso(new Date(nowMs)), nowMs) === null;
+}
+
+/**
+ * Is this row IN BUILD -- does somebody still owe a commit for it? See the file header for each clause and
+ * what it is read from.
+ */
+export function isInBuild(row: RowFacts): boolean {
+  if (row.closingPr && row.closingPr.state !== "CLOSED") return false; // proposed, or delivered
+  if (proposedByDeclaredDelivery(row.deliveringPr)) return false;      // #2026: proposed under `Delivers:`
+  if (!row.declaresPaths) return false;                                // its deliverable is not a commit
+  if (row.subIssues > 0) return false;                                 // a parent: its sub-rows owe them
+  return true;
+}
+
+/**
+ * #2026: DOES A DECLARED DELIVERY ACTUALLY PROPOSE THIS ROW'S COMMITS? Both halves, and neither alone:
+ * a CLOSED-unmerged pull request proposes nothing (the same reading `closingPr` takes one line above),
+ * and a declaration that changes no path the Region declares is an author's claim rather than a proposal.
+ * #2026's own bar: a remedy must not let a row be cleared by a pull request that never proposed its
+ * commits.
+ */
+function proposedByDeclaredDelivery(delivering: DeliveringPr | undefined): boolean {
+  if (delivering === undefined) return false;
+  return delivering.state !== "CLOSED" && delivering.proposesRegionPath;
 }
 
 /**
@@ -342,6 +342,51 @@ function waitingRemedy(issueNumber: number): string {
 const APPROVED = "APPROVED";
 const CHANGES_REQUESTED = "CHANGES_REQUESTED";
 
+/** A commit the sweep or a `git pull` writes rather than an author: GitHub's own default merge headlines. */
+const MERGE_HEADLINE = /^Merge (?:branch|pull request|remote-tracking branch)\b/;
+
+/**
+ * The co-author a SESSION's commit carries: the org's attribution rule ends every commit message with a
+ * `Co-Authored-By: Claude ... <noreply@anthropic.com>` trailer, which GitHub resolves to the login `claude`.
+ * It is a second identity because an agent's commit is NOT attributed to the pull request's author login:
+ * measured on #2240 (answer `c0c0e6df` authored by `web-flow` + `claude`, PR author `a11ign-ai-workers`) and
+ * on #2288 itself (`github-actions[bot]` + `claude`). Matching the PR author's login alone would refuse the
+ * very #2165 answer this row exists to recognise.
+ */
+const SESSION_CO_AUTHOR_LOGIN = "claude";
+
+type PrCommit = { messageHeadline?: string, committedDate?: string, authors?: { login?: string }[] };
+
+/**
+ * #2126: THE REFUSAL, WHICH NAMES THE PULL REQUEST -- because unlike a row in build, a pull request is
+ * exactly where the work is, and the reader has to be able to open it.
+ *
+ * IT ALSO NAMES WHAT DOES NOT LIFT IT. A reader whose head has moved four times since the verdict will
+ * reasonably believe the refusal is stale; saying so here is the difference between a rule that is
+ * followed and one that is worked around. And it names the escape, so a genuinely disputed pull request
+ * is not read as this refusal with a broken remedy -- the #1161 shape this file has paid for once.
+ */
+function unansweredRefusalReason(rows: readonly RowFacts[]): string | null {
+  const row = rows.find((candidate) => unansweredRefusal(candidate) !== null);
+  const review = row ? unansweredRefusal(row) : null;
+  if (!row || !review) return null;
+  return `#${row.number}'s pull request #${review.number} carries an UNANSWERED REFUSAL: its `
+    + `\`reviewDecision\` reads ${CHANGES_REQUESTED}, so a reviewer has asked for changes and nobody has `
+    + "answered. That is work needing YOUR action rather than a row waiting on a reviewer, and B2 caps work "
+    + "needing action -- not open pull requests (#2126). #989 is unchanged: one pull request AWAITING "
+    + `REVIEW plus one new row is still legal.\n  Answer #${review.number} -- push a commit of your own, and `
+    + "have the verdict re-read -- before claiming another row. A commit YOU push after the verdict lifts "
+    + "this refusal at once (#2254: answered and waiting on a re-read is awaiting review, which is legal); "
+    + "a reply with no commit does not.\n"
+    + "  A BOT MERGE DOES NOT LIFT THIS, and a guard keyed on the head would have been decorative: "
+    + "`dismiss_stale_reviews` is false, so `reviewDecision` outlives every automatic `Merge branch "
+    + "'main'` the freshness sweep makes. Measured on #2107, whose 10:37:46Z refusal at `dfe72936` survived "
+    + "four such commits and the head move to `6541b1ee` with ZERO author commits.\n"
+    + `  If two reviewers DISAGREE at #${review.number}'s current head this refusal does not apply at all: `
+    + `the claim proceeds and #${row.number} is labelled \`${ANSWER_PREFIX}ceo\` instead, because a guard `
+    + "with no exit for a dispute converts a review disagreement into a stalled engineer.";
+}
+
 /**
  * #2126: THE PULL REQUEST OF THIS ROW'S THAT IS WAITING ON ITS AUTHOR RATHER THAN ON A REVIEWER, or `null`.
  *
@@ -373,93 +418,137 @@ export function unansweredRefusal(row: RowFacts): PrReviewHealth | null {
   return review;
 }
 
-/** A commit the sweep or a `git pull` writes rather than an author: GitHub's own default merge headlines. */
-const MERGE_HEADLINE = /^Merge (?:branch|pull request|remote-tracking branch)\b/;
+/**
+ * #2126: HOW MANY OPEN PULL REQUESTS ONE REVIEW-HEALTH READ TAKES. `gh pr list` defaults to THIRTY, which
+ * is a window nobody can see -- a session's own pull request falling past it would read as "no refusal" and
+ * the clause would go quiet exactly when the queue is busiest.
+ *
+ * THE READINGS ARE READINGS, AND `reviewer` was right to say so at `00d34048`: 7 open at 2026-09-23T12:20Z
+ * when this was written, 16 when the review ran, 10 at 2026-09-23T14:15Z. It is a queue and it moves; what
+ * does not move is that 200 is orders past anything this repository has carried, and that `row-claim`
+ * already reads every open pull request once for B4's file overlap, so this read costs no extra call.
+ */
+export const OPEN_PR_LIMIT = 200;
 
 /**
- * The co-author a SESSION's commit carries: the org's attribution rule ends every commit message with a
- * `Co-Authored-By: Claude ... <noreply@anthropic.com>` trailer, which GitHub resolves to the login `claude`.
- * It is a second identity because an agent's commit is NOT attributed to the pull request's author login:
- * measured on #2240 (answer `c0c0e6df` authored by `web-flow` + `claude`, PR author `a11ign-ai-workers`) and
- * on #2288 itself (`github-actions[bot]` + `claude`). Matching the PR author's login alone would refuse the
- * very #2165 answer this row exists to recognise.
+ * #2126: HOW MUCH OF A SHA A MESSAGE PRINTS. Eight, because that is what this repository's review
+ * convention writes (`.agent-org/roles/reviewer.md`: a verdict matching ``at `<head8>` ``), so a
+ * reader can match the refusal against the verdict without re-deriving anything.
  */
-const SESSION_CO_AUTHOR_LOGIN = "claude";
+const HEAD_DISPLAY_CHARS = 8;
 
-type PrCommit = { messageHeadline?: string, committedDate?: string, authors?: { login?: string }[] };
+/** A `Delivers:` line of its own, the way `Acceptance:` and `Closes:` are lines of their own. */
+const DELIVERS_LINE = /^[ \t]*(?:\*\*)?Delivers:(?:\*\*)?[ \t]*(.*)$/gim;
+const ROW_REFERENCE = /#(\d+)\b/g;
 
 /**
- * #2254: WHETHER A COMMIT IS THE ANSWERER'S. A bot's or a maintainer's ordinary commit (`Automated
- * formatting` by `github-actions[bot]`, a human's push) is not the author answering the refusal, so it
- * carries neither the pull request's author login nor the session co-author and does not count. A commit
- * with no readable `authors` proves nothing, which is the safe direction: it reads as not an answer.
+ * THE FULL LOOKUP, composed: every OTHER row `mySession` holds, with the facts `isInBuild` needs. `null`
+ * on ANY failed sub-lookup -- an inconclusive answer must never read as "nothing in build", which would
+ * silently defeat the rule this file exists to enforce.
+ *
+ *
+ * @param excludeIssueNumber the row being claimed right now -- never checked against itself
+ * @param [deps] `repo` is the tracker the rows are in (#2617)
  */
-function isAnswererCommit(commit: PrCommit, prAuthor: string | undefined): boolean {
-  return (commit.authors ?? []).some((author) => author.login !== undefined
-    && (author.login === SESSION_CO_AUTHOR_LOGIN || author.login === prAuthor));
+export function lookupHeldRows(mySession: string, excludeIssueNumber: number, deps: { run?: (args: string[]) => string; log?: (line: string) => void; repo?: string; } = {}): RowFacts[] | null {
+  const otherHeld = lookupOtherHeldIssues(mySession, excludeIssueNumber, deps);
+  if (otherHeld === null) return null;
+  const rows: RowFacts[] = [];
+  for (const issueNumber of otherHeld) {
+    const facts = rowFactsFor(issueNumber, deps);
+    if (facts === null) return null; // a failed lookup partway through is INCONCLUSIVE
+    rows.push(facts);
+  }
+  return withReviewHealth(rows, deps);
 }
 
 /**
- * #2254: HOW MANY COMMITS THE AUTHOR HAS PUSHED SINCE THE LATEST REFUSAL, merges and other identities not
- * counted.
+ * Every OTHER issue `mySession` currently holds (`in-progress` + `session:<name>`), excluding the row
+ * being claimed right now -- `null` on a failed lookup, never `[]`, the same convention every lookup in
+ * this fleet uses: a network failure must never read as "holds nothing".
  *
- * THE MERGE EXCLUSION IS THE #2107 CONTROL: the freshness sweep moves the head with `Merge branch 'main'`
- * commits and ZERO author work, so counting them would reopen exactly what #2126 closed. `gh pr list`
- * gives no parent list, so a merge is recognised by its headline -- a conflict-resolving merge the AUTHOR
- * wrote is excluded too, which errs toward refusing, the safe direction.
  *
- * THE IDENTITY TEST IS THE SECOND CONTROL (`isAnswererCommit`): a non-merge commit from somebody else --
- * a formatter bot, a maintainer -- is not the author answering, and must not lift the cap.
  *
- * EVERY UNREADABLE INPUT COUNTS ZERO: no refusal with a `submittedAt`, or a commit with no `committedDate`
- * or no `authors`, cannot be placed on the timeline or attributed and so proves no answer. Ties are not
- * answers either (`>`, not `>=`). `gh` returns at most the first hundred commits, so a longer pull request
- * can under-count -- also toward refusing.
+ * @param [deps] `repo` is the tracker whose rows are read
  */
-export function authorCommitsSinceRefusal(pr: {
-        author?: { login?: string; };
-        reviews?: { state?: string; submittedAt?: string; }[];
-        commits?: PrCommit[];
-    }): number {
-  const refusedAt = (pr.reviews ?? [])
-    .filter((review) => review.state === CHANGES_REQUESTED)
-    .map((review) => Date.parse(review.submittedAt ?? ""))
-    .filter((time) => !Number.isNaN(time))
-    .reduce((latest, time) => Math.max(latest, time), Number.NEGATIVE_INFINITY);
-  if (refusedAt === Number.NEGATIVE_INFINITY) return 0;
-  return (pr.commits ?? []).filter((commit) => !MERGE_HEADLINE.test(commit.messageHeadline ?? "")
-    && Date.parse(commit.committedDate ?? "") > refusedAt
-    && isAnswererCommit(commit, pr.author?.login)).length;
+export function lookupOtherHeldIssues(mySession: string, excludeIssueNumber: number, { run = gh, repo = REPO }: { run?: (args: string[]) => string; repo?: string; } = {}): number[] | null {
+  return lookup(() => {
+    // #5039: WITHOUT SEARCH -- the claimed rows are the one list the claim already reads (the identical argv, so `plugins/github/wrapper/gh` answers it from disk),
+    // and the session's own are told apart by their `session:` label here rather than by a second search.
+    const mine = `${SESSION_PREFIX}${mySession}`;
+    return readClaimedRows({ run, repo })
+      .filter((row) => row.labels.some((label) => label.name === mine))
+      .map((row) => row.number).filter((n) => n !== excludeIssueNumber);
+  });
 }
 
 /**
- * #2126: THE REFUSAL, WHICH NAMES THE PULL REQUEST -- because unlike a row in build, a pull request is
- * exactly where the work is, and the reader has to be able to open it.
+ * #2126: THE REVIEW-HEALTH READ, AND THE TWO CONDITIONS UNDER WHICH IT DOES NOT HAPPEN AT ALL.
  *
- * IT ALSO NAMES WHAT DOES NOT LIFT IT. A reader whose head has moved four times since the verdict will
- * reasonably believe the refusal is stale; saying so here is the difference between a rule that is
- * followed and one that is worked around. And it names the escape, so a genuinely disputed pull request
- * is not read as this refusal with a broken remedy -- the #1161 shape this file has paid for once.
+ * NOT MADE when no held row has an OPEN pull request -- which is the case for every row that is in build,
+ * by definition, so the refusal B2 has always made still costs exactly the calls it always did. That is
+ * behaviour rather than thrift: `row-claim-session-eligibility.test.ts` pins that a row in build is
+ * reported WITHOUT B4's `pr list` round trip, and this read is a `pr list` too.
+ *
+ * A FAILED READ CLEARS NOTHING AND REFUSES NOTHING. This clause can only ever CREATE a refusal, so an
+ * unanswerable read must not manufacture one -- the same reasoning `rowFactsFor`'s delivery clause states
+ * in the opposite direction for the opposite reason. B2's existing teeth do not depend on this call.
  */
-function unansweredRefusalReason(rows: readonly RowFacts[]): string | null {
-  const row = rows.find((candidate) => unansweredRefusal(candidate) !== null);
-  const review = row ? unansweredRefusal(row) : null;
-  if (!row || !review) return null;
-  return `#${row.number}'s pull request #${review.number} carries an UNANSWERED REFUSAL: its `
-    + `\`reviewDecision\` reads ${CHANGES_REQUESTED}, so a reviewer has asked for changes and nobody has `
-    + "answered. That is work needing YOUR action rather than a row waiting on a reviewer, and B2 caps work "
-    + "needing action -- not open pull requests (#2126). #989 is unchanged: one pull request AWAITING "
-    + `REVIEW plus one new row is still legal.\n  Answer #${review.number} -- push a commit of your own, and `
-    + "have the verdict re-read -- before claiming another row. A commit YOU push after the verdict lifts "
-    + "this refusal at once (#2254: answered and waiting on a re-read is awaiting review, which is legal); "
-    + "a reply with no commit does not.\n"
-    + "  A BOT MERGE DOES NOT LIFT THIS, and a guard keyed on the head would have been decorative: "
-    + "`dismiss_stale_reviews` is false, so `reviewDecision` outlives every automatic `Merge branch "
-    + "'main'` the freshness sweep makes. Measured on #2107, whose 10:37:46Z refusal at `dfe72936` survived "
-    + "four such commits and the head move to `6541b1ee` with ZERO author commits.\n"
-    + `  If two reviewers DISAGREE at #${review.number}'s current head this refusal does not apply at all: `
-    + `the claim proceeds and #${row.number} is labelled \`${ANSWER_PREFIX}ceo\` instead, because a guard `
-    + "with no exit for a dispute converts a review disagreement into a stalled engineer.";
+function withReviewHealth(rows: RowFacts[], deps: { run?: (args: string[]) => string; repo?: string; }): RowFacts[] {
+  if (!rows.some((row) => row.openPrNumber !== undefined)) return rows;
+  const health = lookupOpenPrReviewHealth(deps);
+  if (health === null) return rows;
+  const byNumber = new Map(health.map((pr) => [pr.number, pr]));
+  const reviewed = rows.map((row) => {
+    const review = row.openPrNumber === undefined ? undefined : byNumber.get(row.openPrNumber);
+    return review === undefined ? row : { ...row, openPrReview: review };
+  });
+  for (const row of reviewed) escalateDisputeToCeo(row, deps);
+  return reviewed;
+}
+
+/**
+ * #2126: EVERY OPEN PULL REQUEST'S REVIEW HEALTH -- one `pr list` over the whole queue, never one per held
+ * row (#989 took two network calls per held row OUT of this path, and a clause that put one back would undo
+ * the measurement that justified it), plus one `commits` read per pull request that is `CHANGES_REQUESTED`
+ * and no other (#2316).
+ *
+ * `null` on a failed read, the convention every lookup in this file shares -- BUT A FAILURE IS SAID ALOUD
+ * (#2316). `null` makes B2 refuse nothing, which is the right direction for an unanswerable read and the
+ * wrong thing to do silently: the read was off for hours behind a swallowed error. The line names GitHub's
+ * own reason, because that is what turns a diagnosis from hours into minutes.
+ * #2617: the pull requests read are the TRACKER's own (`repo`, default the first): B2 asks what a session's ROWS are doing, and a
+ * row's pull request is the one its tracker's `closedByPullRequestsReferences` names.
+ */
+export function lookupOpenPrReviewHealth({ run = gh, log = (line) => process.stderr.write(`${line}\n`), repo = REPO }: { run?: (args: string[]) => string; log?: (line: string) => void; repo?: string; } = {}): PrReviewHealth[] | null {
+  try {
+    return readOpenPrReviewHealth(run, repo);
+  } catch (error) {
+    log(`B2 review-health read FAILED: ${reasonOf(error)}; claims are not being checked for unanswered refusals`);
+    return null;
+  }
+}
+
+function readOpenPrReviewHealth(run: (args: string[]) => string, repo: string): PrReviewHealth[] {
+  const parsed = rows().openPullReviewsOf({ repo, limit: OPEN_PR_LIMIT, run });
+  return parsed.map((pr) => {
+    const refused = pr.reviewDecision === CHANGES_REQUESTED;
+    return { number: pr.number, head: pr.headRefOid ?? "",
+      reviewDecision: pr.reviewDecision ?? null, dispute: disputeAtHead(pr),
+      authorCommitsSinceReview: authorCommitsSinceRefusal({ ...pr, commits: refused ? commitsOf(pr.number, run, repo) : [] }) };
+  });
+}
+
+/**
+ * #2316: THE ONE PLACE `commits` IS READ, PER PULL REQUEST. `authorCommitsSinceRefusal` counts commits
+ * after the latest refusal and returns 0 for a pull request with no `CHANGES_REQUESTED` review, so only a
+ * pull request GitHub itself reports as `CHANGES_REQUESTED` can have its answer read from here. Everything
+ * else costs nothing extra: with none refused, the whole health read is still exactly one call. (The list
+ * read's own fields never include `commits`: GitHub refused the whole query for it, #2316 -- the code host's
+ * `openPullReviewsOf` holds that.)
+ */
+function commitsOf(number: number, run: (args: string[]) => string, repo: string): PrCommit[] {
+  return rows().commitsOfPull({ repo, number, run });
 }
 
 /**
@@ -540,44 +629,47 @@ function oldestFirst<T extends { submittedAt?: string }>(reviews: T[]): T[] {
 }
 
 /**
- * #2126: HOW MANY OPEN PULL REQUESTS ONE REVIEW-HEALTH READ TAKES. `gh pr list` defaults to THIRTY, which
- * is a window nobody can see -- a session's own pull request falling past it would read as "no refusal" and
- * the clause would go quiet exactly when the queue is busiest.
+ * #2254: HOW MANY COMMITS THE AUTHOR HAS PUSHED SINCE THE LATEST REFUSAL, merges and other identities not
+ * counted.
  *
- * THE READINGS ARE READINGS, AND `reviewer` was right to say so at `00d34048`: 7 open at 2026-09-23T12:20Z
- * when this was written, 16 when the review ran, 10 at 2026-09-23T14:15Z. It is a queue and it moves; what
- * does not move is that 200 is orders past anything this repository has carried, and that `row-claim`
- * already reads every open pull request once for B4's file overlap, so this read costs no extra call.
+ * THE MERGE EXCLUSION IS THE #2107 CONTROL: the freshness sweep moves the head with `Merge branch 'main'`
+ * commits and ZERO author work, so counting them would reopen exactly what #2126 closed. `gh pr list`
+ * gives no parent list, so a merge is recognised by its headline -- a conflict-resolving merge the AUTHOR
+ * wrote is excluded too, which errs toward refusing, the safe direction.
+ *
+ * THE IDENTITY TEST IS THE SECOND CONTROL (`isAnswererCommit`): a non-merge commit from somebody else --
+ * a formatter bot, a maintainer -- is not the author answering, and must not lift the cap.
+ *
+ * EVERY UNREADABLE INPUT COUNTS ZERO: no refusal with a `submittedAt`, or a commit with no `committedDate`
+ * or no `authors`, cannot be placed on the timeline or attributed and so proves no answer. Ties are not
+ * answers either (`>`, not `>=`). `gh` returns at most the first hundred commits, so a longer pull request
+ * can under-count -- also toward refusing.
  */
-export const OPEN_PR_LIMIT = 200;
-
-/**
- * #2126: HOW MUCH OF A SHA A MESSAGE PRINTS. Eight, because that is what this repository's review
- * convention writes (`.agent-org/roles/reviewer.md`: a verdict matching ``at `<head8>` ``), so a
- * reader can match the refusal against the verdict without re-deriving anything.
- */
-const HEAD_DISPLAY_CHARS = 8;
-
-/**
- * #2316: THE ONE PLACE `commits` IS READ, PER PULL REQUEST. `authorCommitsSinceRefusal` counts commits
- * after the latest refusal and returns 0 for a pull request with no `CHANGES_REQUESTED` review, so only a
- * pull request GitHub itself reports as `CHANGES_REQUESTED` can have its answer read from here. Everything
- * else costs nothing extra: with none refused, the whole health read is still exactly one call. (The list
- * read's own fields never include `commits`: GitHub refused the whole query for it, #2316 -- the code host's
- * `openPullReviewsOf` holds that.)
- */
-function commitsOf(number: number, run: (args: string[]) => string, repo: string): PrCommit[] {
-  return rows().commitsOfPull({ repo, number, run });
+export function authorCommitsSinceRefusal(pr: {
+        author?: { login?: string; };
+        reviews?: { state?: string; submittedAt?: string; }[];
+        commits?: PrCommit[];
+    }): number {
+  const refusedAt = (pr.reviews ?? [])
+    .filter((review) => review.state === CHANGES_REQUESTED)
+    .map((review) => Date.parse(review.submittedAt ?? ""))
+    .filter((time) => !Number.isNaN(time))
+    .reduce((latest, time) => Math.max(latest, time), Number.NEGATIVE_INFINITY);
+  if (refusedAt === Number.NEGATIVE_INFINITY) return 0;
+  return (pr.commits ?? []).filter((commit) => !MERGE_HEADLINE.test(commit.messageHeadline ?? "")
+    && Date.parse(commit.committedDate ?? "") > refusedAt
+    && isAnswererCommit(commit, pr.author?.login)).length;
 }
 
-function readOpenPrReviewHealth(run: (args: string[]) => string, repo: string): PrReviewHealth[] {
-  const parsed = rows().openPullReviewsOf({ repo, limit: OPEN_PR_LIMIT, run });
-  return parsed.map((pr) => {
-    const refused = pr.reviewDecision === CHANGES_REQUESTED;
-    return { number: pr.number, head: pr.headRefOid ?? "",
-      reviewDecision: pr.reviewDecision ?? null, dispute: disputeAtHead(pr),
-      authorCommitsSinceReview: authorCommitsSinceRefusal({ ...pr, commits: refused ? commitsOf(pr.number, run, repo) : [] }) };
-  });
+/**
+ * #2254: WHETHER A COMMIT IS THE ANSWERER'S. A bot's or a maintainer's ordinary commit (`Automated
+ * formatting` by `github-actions[bot]`, a human's push) is not the author answering the refusal, so it
+ * carries neither the pull request's author login nor the session co-author and does not count. A commit
+ * with no readable `authors` proves nothing, which is the safe direction: it reads as not an answer.
+ */
+function isAnswererCommit(commit: PrCommit, prAuthor: string | undefined): boolean {
+  return (commit.authors ?? []).some((author) => author.login !== undefined
+    && (author.login === SESSION_CO_AUTHOR_LOGIN || author.login === prAuthor));
 }
 
 /**
@@ -588,212 +680,6 @@ function reasonOf(error: unknown): string {
   const stderr = (error as { stderr?: unknown })?.stderr;
   const text = String(stderr ?? "").trim() || (error instanceof Error ? error.message : String(error));
   return text.replace(/\s+/g, " ");
-}
-
-/**
- * #2126: EVERY OPEN PULL REQUEST'S REVIEW HEALTH -- one `pr list` over the whole queue, never one per held
- * row (#989 took two network calls per held row OUT of this path, and a clause that put one back would undo
- * the measurement that justified it), plus one `commits` read per pull request that is `CHANGES_REQUESTED`
- * and no other (#2316).
- *
- * `null` on a failed read, the convention every lookup in this file shares -- BUT A FAILURE IS SAID ALOUD
- * (#2316). `null` makes B2 refuse nothing, which is the right direction for an unanswerable read and the
- * wrong thing to do silently: the read was off for hours behind a swallowed error. The line names GitHub's
- * own reason, because that is what turns a diagnosis from hours into minutes.
- * #2617: the pull requests read are the TRACKER's own (`repo`, default the first): B2 asks what a session's ROWS are doing, and a
- * row's pull request is the one its tracker's `closedByPullRequestsReferences` names.
- */
-export function lookupOpenPrReviewHealth({ run = gh, log = (line) => process.stderr.write(`${line}\n`), repo = REPO }: { run?: (args: string[]) => string; log?: (line: string) => void; repo?: string; } = {}): PrReviewHealth[] | null {
-  try {
-    return readOpenPrReviewHealth(run, repo);
-  } catch (error) {
-    log(`B2 review-health read FAILED: ${reasonOf(error)}; claims are not being checked for unanswered refusals`);
-    return null;
-  }
-}
-
-/**
- * Every OTHER issue `mySession` currently holds (`in-progress` + `session:<name>`), excluding the row
- * being claimed right now -- `null` on a failed lookup, never `[]`, the same convention every lookup in
- * this fleet uses: a network failure must never read as "holds nothing".
- *
- *
- *
- * @param [deps] `repo` is the tracker whose rows are read
- */
-export function lookupOtherHeldIssues(mySession: string, excludeIssueNumber: number, { run = gh, repo = REPO }: { run?: (args: string[]) => string; repo?: string; } = {}): number[] | null {
-  return lookup(() => {
-    // #5039: WITHOUT SEARCH -- the claimed rows are the one list the claim already reads (the identical argv, so `plugins/github/wrapper/gh` answers it from disk),
-    // and the session's own are told apart by their `session:` label here rather than by a second search.
-    const mine = `${SESSION_PREFIX}${mySession}`;
-    return readClaimedRows({ run, repo })
-      .filter((row) => row.labels.some((label) => label.name === mine))
-      .map((row) => row.number).filter((n) => n !== excludeIssueNumber);
-  });
-}
-
-/**
- * Which PR (if any) would close `issueNumber`, and what state it is in -- #989 removed the check-state
- * read, so this reports the PR's STATE and nothing about its colour.
- *
- * `closedByPullRequestsReferences` is resolved server-side by GitHub, never a `Closes #N` regex over a
- * PR body -- the same discipline `merge-guard.ts`'s `lookupClosingIssues` already applies in reverse.
- * `null` on a failed lookup; `{ number, state: "OPEN"/"MERGED"/"CLOSED" }` when a closing PR exists; an
- * issue with NO closing PR at all (nobody has opened one yet) is reported as `undefined`, distinct from a
- * failed lookup -- "nothing to check" and "could not ask" are different states, and `isInBuild` reads them
- * differently: an abandoned (CLOSED) PR leaves the row in build, no PR at all likewise, a MERGED one does
- * not.
- *
- *
- * @param [deps] `repo` is the tracker the row lives in
- */
-export function lookupClosingPrHealth(issueNumber: number, { run = gh, repo = REPO }: { run?: (args: string[]) => string; repo?: string; } = {}): { number: number; state: "OPEN" | "MERGED" | "CLOSED"; } | undefined | null {
-  return lookup(() => {
-    const nodes = rows().closingPullsOf({ repo, number: issueNumber, run });
-    if (nodes.length === 0) return undefined;
-    // MOST RECENT (last) reference wins -- an issue can accumulate more than one over its life (a
-    // reverted fix reopened and closed by a second PR); the newest is the one that matters now.
-    const pr = nodes[nodes.length - 1];
-    // #989: THE CHECK STATE IS NOT READ ANY MORE, and removing it removed two network calls per held row
-    // for a value nothing consumed. B2 asks whether a row is in build; a PR's colour answers a question
-    // nobody is asking here, and `row-claim-session-eligibility.test.ts` had one case taking 8.4 SECONDS
-    // because an un-injected fixture reached the real API through that path.
-    return { number: pr.number, state: pr.state };
-  });
-}
-
-/** A `Delivers:` line of its own, the way `Acceptance:` and `Closes:` are lines of their own. */
-const DELIVERS_LINE = /^[ \t]*(?:\*\*)?Delivers:(?:\*\*)?[ \t]*(.*)$/gim;
-const ROW_REFERENCE = /#(\d+)\b/g;
-
-/**
- * #2026: THE ROWS A PULL REQUEST BODY DECLARES IT DELIVERS. A LINE OF ITS OWN, like every other body
- * field this repository parses -- so a row number cited in prose ("this is the shape #2000 hit") declares
- * nothing, which is the whole reason the field exists rather than reading cross-references directly.
- *
- * More than one row per line is taken (`Delivers: #2000, #2002`): one pull request can carry two rows'
- * commits, and a grammar that silently took only the first would clear one row and hold the other with
- * nothing to say why. `Delivers: none` yields no number and so declares nothing, which is what it says.
- *
- * @param body a pull request body, possibly empty
- * @returns every row number declared, in declaration order, without repeats
- */
-export function deliveredRowsDeclaredBy(body: string): number[] {
-  const declared: Set<number> = new Set();
-  for (const [, list] of (body ?? "").matchAll(DELIVERS_LINE)) {
-    for (const [, number] of list.matchAll(ROW_REFERENCE)) declared.add(Number(number));
-  }
-  return [...declared];
-}
-
-/**
- * #2026: THE PULL REQUEST THAT DECLARED IT DELIVERS THIS ROW, with the paths it actually changes.
- *
- * Read off GitHub's own `CROSS_REFERENCED_EVENT` timeline rather than a search over pull request bodies:
- * the events are computed server-side the moment a body naming `#N` is written or edited, so there is no
- * search index to lag behind the edit the refusal just told somebody to make. The timeline is the
- * CANDIDATE set and nothing more -- most of it is unrelated -- and `deliveredRowsDeclaredBy` is the
- * filter. Probed live on #2000, 2026-09-23: 13 issue cross-references and four pull requests, of which
- * one (#2011) delivered the row and three (#2030, #2038, #2044) only mention it.
- *
- * `null` on a failed lookup, `undefined` when nothing declared a delivery -- "could not ask" and "nobody
- * declared one" are different states, the same distinction `lookupClosingPrHealth` draws.
- *
- *
- * @param [deps] `repo` is the tracker the row lives in
- */
-export function lookupDeliveringPr(issueNumber: number, { run = gh, repo = REPO }: { run?: (args: string[]) => string; repo?: string; } = {}): { number: number; state: "OPEN" | "MERGED" | "CLOSED"; changedPaths: string[]; } | undefined | null {
-  return lookup(() => {
-    // A cross-reference whose source is an ISSUE matches no inline fragment and arrives as `{}`, so the
-    // number is what separates a pull request from one -- not a `__typename` this query need not ask for.
-    const declaring = rows().crossReferencingPullsOf({ repo, number: issueNumber, run })
-      .filter((source) => source.number !== undefined
-        && deliveredRowsDeclaredBy(source.body ?? "").includes(issueNumber));
-    if (declaring.length === 0) return undefined;
-    // MOST RECENT (last) wins, the same reading `lookupClosingPrHealth` takes: a redone delivery declares
-    // itself on a second pull request and the newest is the one that describes the tree now.
-    const pr = declaring[declaring.length - 1];
-    const number = (pr.number as number);
-    return { number, state: (pr.state as any), changedPaths: rows().changedPathsOfPull({ repo, number, run }) };
-  });
-}
-
-/**
- * What a row declares and whether anyone owes a commit for it -- the two readings the header names, each a
- * property of the tracker rather than a label. `null` on a failed lookup, never a guess.
- *
- * #2026: it also returns the declared paths THEMSELVES, not only whether there are any -- the delivery
- * clause has to ask whether a pull request changes one of them, and re-parsing the body a second time is
- * how two readings of one Region drift apart (`row-reachability.ts` records that exact history).
- *
- *
- * @param [deps] `repo` is the tracker the row lives in
- */
-export function lookupRowShape(issueNumber: number, { run = gh, repo = REPO }: { run?: (args: string[]) => string; repo?: string; } = {}): {
-    declaresPaths: boolean; declaredPaths: string[]; subIssues: number; body: string;
-    labels?: RowFacts["labels"]; blockedBy?: RowFacts["blockedBy"];
-} | null {
-  return lookup(() => {
-    // #2241: `labels` and `blockedBy` ride the SAME call, because `waitingOn` reads all three of the row's
-    // waiting conditions off one object and a second `issue view` would be a second round trip per held row.
-    const view = rows().rowShapeFactsOf({ repo, number: issueNumber, run });
-    const body = view.body;
-    // `declaredRegionFiles` is the tree's own parser, not a second reading of the Region: #941 taught it
-    // directory items, #975 root-level files, #999 fenced extensionless paths. A row whose Region it reads
-    // as empty is a row naming no file -- which is what "the deliverable is not a commit" looks like.
-    const declared = declaredRegionFiles(body ?? "") ?? [];
-    // `view.subIssues` is GitHub's OWN sub-issue link, written by `row-file --parent`. It cannot be self-applied the way a
-    // label can: filing the sub-row is what creates it.
-    return { declaresPaths: declared.length > 0, declaredPaths: declared,
-      subIssues: view.subIssues,
-      body: body ?? "", labels: view.labels, blockedBy: view.blockedBy };
-  });
-}
-
-/**
- * THE FULL LOOKUP, composed: every OTHER row `mySession` holds, with the facts `isInBuild` needs. `null`
- * on ANY failed sub-lookup -- an inconclusive answer must never read as "nothing in build", which would
- * silently defeat the rule this file exists to enforce.
- *
- *
- * @param excludeIssueNumber the row being claimed right now -- never checked against itself
- * @param [deps] `repo` is the tracker the rows are in (#2617)
- */
-export function lookupHeldRows(mySession: string, excludeIssueNumber: number, deps: { run?: (args: string[]) => string; log?: (line: string) => void; repo?: string; } = {}): RowFacts[] | null {
-  const otherHeld = lookupOtherHeldIssues(mySession, excludeIssueNumber, deps);
-  if (otherHeld === null) return null;
-  const rows: RowFacts[] = [];
-  for (const issueNumber of otherHeld) {
-    const facts = rowFactsFor(issueNumber, deps);
-    if (facts === null) return null; // a failed lookup partway through is INCONCLUSIVE
-    rows.push(facts);
-  }
-  return withReviewHealth(rows, deps);
-}
-
-/**
- * #2126: THE REVIEW-HEALTH READ, AND THE TWO CONDITIONS UNDER WHICH IT DOES NOT HAPPEN AT ALL.
- *
- * NOT MADE when no held row has an OPEN pull request -- which is the case for every row that is in build,
- * by definition, so the refusal B2 has always made still costs exactly the calls it always did. That is
- * behaviour rather than thrift: `row-claim-session-eligibility.test.ts` pins that a row in build is
- * reported WITHOUT B4's `pr list` round trip, and this read is a `pr list` too.
- *
- * A FAILED READ CLEARS NOTHING AND REFUSES NOTHING. This clause can only ever CREATE a refusal, so an
- * unanswerable read must not manufacture one -- the same reasoning `rowFactsFor`'s delivery clause states
- * in the opposite direction for the opposite reason. B2's existing teeth do not depend on this call.
- */
-function withReviewHealth(rows: RowFacts[], deps: { run?: (args: string[]) => string; repo?: string; }): RowFacts[] {
-  if (!rows.some((row) => row.openPrNumber !== undefined)) return rows;
-  const health = lookupOpenPrReviewHealth(deps);
-  if (health === null) return rows;
-  const byNumber = new Map(health.map((pr) => [pr.number, pr]));
-  const reviewed = rows.map((row) => {
-    const review = row.openPrNumber === undefined ? undefined : byNumber.get(row.openPrNumber);
-    return review === undefined ? row : { ...row, openPrReview: review };
-  });
-  for (const row of reviewed) escalateDisputeToCeo(row, deps);
-  return reviewed;
 }
 
 /**
@@ -898,6 +784,120 @@ function rowFactsFor(issueNumber: number, deps: { run?: (args: string[]) => stri
     deliveringPr: { state: delivering.state,
       proposesRegionPath: delivering.changedPaths.some(
         (path) => shape.declaredPaths.some((entry) => regionCovers(entry, path))) } };
+}
+
+/**
+ * What a row declares and whether anyone owes a commit for it -- the two readings the header names, each a
+ * property of the tracker rather than a label. `null` on a failed lookup, never a guess.
+ *
+ * #2026: it also returns the declared paths THEMSELVES, not only whether there are any -- the delivery
+ * clause has to ask whether a pull request changes one of them, and re-parsing the body a second time is
+ * how two readings of one Region drift apart (`row-reachability.ts` records that exact history).
+ *
+ *
+ * @param [deps] `repo` is the tracker the row lives in
+ */
+export function lookupRowShape(issueNumber: number, { run = gh, repo = REPO }: { run?: (args: string[]) => string; repo?: string; } = {}): {
+    declaresPaths: boolean; declaredPaths: string[]; subIssues: number; body: string;
+    labels?: RowFacts["labels"]; blockedBy?: RowFacts["blockedBy"];
+} | null {
+  return lookup(() => {
+    // #2241: `labels` and `blockedBy` ride the SAME call, because `waitingOn` reads all three of the row's
+    // waiting conditions off one object and a second `issue view` would be a second round trip per held row.
+    const view = rows().rowShapeFactsOf({ repo, number: issueNumber, run });
+    const body = view.body;
+    // `declaredRegionFiles` is the tree's own parser, not a second reading of the Region: #941 taught it
+    // directory items, #975 root-level files, #999 fenced extensionless paths. A row whose Region it reads
+    // as empty is a row naming no file -- which is what "the deliverable is not a commit" looks like.
+    const declared = declaredRegionFiles(body ?? "") ?? [];
+    // `view.subIssues` is GitHub's OWN sub-issue link, written by `row-file --parent`. It cannot be self-applied the way a
+    // label can: filing the sub-row is what creates it.
+    return { declaresPaths: declared.length > 0, declaredPaths: declared,
+      subIssues: view.subIssues,
+      body: body ?? "", labels: view.labels, blockedBy: view.blockedBy };
+  });
+}
+
+/**
+ * #2026: THE PULL REQUEST THAT DECLARED IT DELIVERS THIS ROW, with the paths it actually changes.
+ *
+ * Read off GitHub's own `CROSS_REFERENCED_EVENT` timeline rather than a search over pull request bodies:
+ * the events are computed server-side the moment a body naming `#N` is written or edited, so there is no
+ * search index to lag behind the edit the refusal just told somebody to make. The timeline is the
+ * CANDIDATE set and nothing more -- most of it is unrelated -- and `deliveredRowsDeclaredBy` is the
+ * filter. Probed live on #2000, 2026-09-23: 13 issue cross-references and four pull requests, of which
+ * one (#2011) delivered the row and three (#2030, #2038, #2044) only mention it.
+ *
+ * `null` on a failed lookup, `undefined` when nothing declared a delivery -- "could not ask" and "nobody
+ * declared one" are different states, the same distinction `lookupClosingPrHealth` draws.
+ *
+ *
+ * @param [deps] `repo` is the tracker the row lives in
+ */
+export function lookupDeliveringPr(issueNumber: number, { run = gh, repo = REPO }: { run?: (args: string[]) => string; repo?: string; } = {}): { number: number; state: "OPEN" | "MERGED" | "CLOSED"; changedPaths: string[]; } | undefined | null {
+  return lookup(() => {
+    // A cross-reference whose source is an ISSUE matches no inline fragment and arrives as `{}`, so the
+    // number is what separates a pull request from one -- not a `__typename` this query need not ask for.
+    const declaring = rows().crossReferencingPullsOf({ repo, number: issueNumber, run })
+      .filter((source) => source.number !== undefined
+        && deliveredRowsDeclaredBy(source.body ?? "").includes(issueNumber));
+    if (declaring.length === 0) return undefined;
+    // MOST RECENT (last) wins, the same reading `lookupClosingPrHealth` takes: a redone delivery declares
+    // itself on a second pull request and the newest is the one that describes the tree now.
+    const pr = declaring[declaring.length - 1];
+    const number = (pr.number as number);
+    return { number, state: (pr.state as any), changedPaths: rows().changedPathsOfPull({ repo, number, run }) };
+  });
+}
+
+/**
+ * #2026: THE ROWS A PULL REQUEST BODY DECLARES IT DELIVERS. A LINE OF ITS OWN, like every other body
+ * field this repository parses -- so a row number cited in prose ("this is the shape #2000 hit") declares
+ * nothing, which is the whole reason the field exists rather than reading cross-references directly.
+ *
+ * More than one row per line is taken (`Delivers: #2000, #2002`): one pull request can carry two rows'
+ * commits, and a grammar that silently took only the first would clear one row and hold the other with
+ * nothing to say why. `Delivers: none` yields no number and so declares nothing, which is what it says.
+ *
+ * @param body a pull request body, possibly empty
+ * @returns every row number declared, in declaration order, without repeats
+ */
+export function deliveredRowsDeclaredBy(body: string): number[] {
+  const declared: Set<number> = new Set();
+  for (const [, list] of (body ?? "").matchAll(DELIVERS_LINE)) {
+    for (const [, number] of list.matchAll(ROW_REFERENCE)) declared.add(Number(number));
+  }
+  return [...declared];
+}
+
+/**
+ * Which PR (if any) would close `issueNumber`, and what state it is in -- #989 removed the check-state
+ * read, so this reports the PR's STATE and nothing about its colour.
+ *
+ * `closedByPullRequestsReferences` is resolved server-side by GitHub, never a `Closes #N` regex over a
+ * PR body -- the same discipline `merge-guard.ts`'s `lookupClosingIssues` already applies in reverse.
+ * `null` on a failed lookup; `{ number, state: "OPEN"/"MERGED"/"CLOSED" }` when a closing PR exists; an
+ * issue with NO closing PR at all (nobody has opened one yet) is reported as `undefined`, distinct from a
+ * failed lookup -- "nothing to check" and "could not ask" are different states, and `isInBuild` reads them
+ * differently: an abandoned (CLOSED) PR leaves the row in build, no PR at all likewise, a MERGED one does
+ * not.
+ *
+ *
+ * @param [deps] `repo` is the tracker the row lives in
+ */
+export function lookupClosingPrHealth(issueNumber: number, { run = gh, repo = REPO }: { run?: (args: string[]) => string; repo?: string; } = {}): { number: number; state: "OPEN" | "MERGED" | "CLOSED"; } | undefined | null {
+  return lookup(() => {
+    const nodes = rows().closingPullsOf({ repo, number: issueNumber, run });
+    if (nodes.length === 0) return undefined;
+    // MOST RECENT (last) reference wins -- an issue can accumulate more than one over its life (a
+    // reverted fix reopened and closed by a second PR); the newest is the one that matters now.
+    const pr = nodes[nodes.length - 1];
+    // #989: THE CHECK STATE IS NOT READ ANY MORE, and removing it removed two network calls per held row
+    // for a value nothing consumed. B2 asks whether a row is in build; a PR's colour answers a question
+    // nobody is asking here, and `row-claim-session-eligibility.test.ts` had one case taking 8.4 SECONDS
+    // because an un-injected fixture reached the real API through that path.
+    return { number: pr.number, state: pr.state };
+  });
 }
 
 /**

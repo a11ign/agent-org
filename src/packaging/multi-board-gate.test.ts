@@ -50,13 +50,25 @@ const asOrders = (orders: unknown) => orders as Order[];
 /** A ledger reader that returns `text`, typed as the `readFileSync` the ledger functions default to. */
 const reads = (text: string) => (() => text) as never;
 
-// --- THE TWO PROJECTS ------------------------------------------------------------------------------------------------------------
+// --- THE TWO PROJECTS
 
 /** The primary project (empty key) and a second one (key `other`), each with a code repository and a tracker. */
 const PRIMARY_DECLARATION = { tracker: [{ key: "", repo: "acme/main" }], code: [{ key: "", repo: "acme/main" }] };
 const OTHER_DECLARATION = { tracker: [{ key: "other", repo: "acme/other" }], code: [{ key: "other", repo: "acme/other" }] };
 
 afterEach(() => forgetActivation());
+
+/** A fake of the per-tick reads, deliberately partial: the real ones return more fields than these tests read. */
+type Readings = NonNullable<Parameters<typeof scopeTick>[3]>;
+const NO_READINGS = { code: (prs: unknown[]) => ({ prs, required: null, baseTip: null, unarmed: null }),
+  tracker: () => ({ claimedComments: [], epics: [], closedRows: [], closings: null }) } as unknown as Readings;
+
+/** One scope's orders, made the way `main` makes them: the lanes through `readLanes`, then `decide` (the per-tick extras stubbed). */
+function ordersOf(scope: ReturnType<typeof scopesOf>[number], gh: ReturnType<typeof fakeWorlds>) {
+  gh.activate(scope);
+  const lanes = readLanes(scope, gh.run);
+  return { lanes, tick: scopeTick(scope, { drain: false }, lanes, NO_READINGS, DECLARED) };
+}
 
 /**
  * The world of each repository: the rows a tracker holds (Ready ones, and the open list's) in a fake code host of its own, and the open pull requests the gate's executor is told when it reads that repository's
@@ -89,18 +101,6 @@ function fakeWorlds(byRepo: Record<string, { prs?: unknown[] | Error, ready?: { 
   return { run, calls, activate };
 }
 
-/** A fake of the per-tick reads, deliberately partial: the real ones return more fields than these tests read. */
-type Readings = NonNullable<Parameters<typeof scopeTick>[3]>;
-const NO_READINGS = { code: (prs: unknown[]) => ({ prs, required: null, baseTip: null, unarmed: null }),
-  tracker: () => ({ claimedComments: [], epics: [], closedRows: [], closings: null }) } as unknown as Readings;
-
-/** One scope's orders, made the way `main` makes them: the lanes through `readLanes`, then `decide` (the per-tick extras stubbed). */
-function ordersOf(scope: ReturnType<typeof scopesOf>[number], gh: ReturnType<typeof fakeWorlds>) {
-  gh.activate(scope);
-  const lanes = readLanes(scope, gh.run);
-  return { lanes, tick: scopeTick(scope, { drain: false }, lanes, NO_READINGS, DECLARED) };
-}
-
 test("the scopes: one per KEY, the primary's (empty) key FIRST, and a key declared twice REFUSES naming it", () => {
   const scopes = scopesOf([OTHER_DECLARATION, PRIMARY_DECLARATION]);
   assert.deepEqual(scopes.map((s) => s.key), ["", "other"], "the primary is first whatever order the declarations came in");
@@ -115,7 +115,7 @@ test("the scopes: one per KEY, the primary's (empty) key FIRST, and a key declar
   assert.throws(() => scopesOf([PRIMARY_DECLARATION, { tracker: [], code: [{ key: "", repo: "acme/x" }] }]), /key \(empty\) declares a code repository twice/);
 });
 
-// --- THE COLLISION: PR 7 IN TWO REPOSITORIES ------------------------------------------------------------------------------------
+// --- THE COLLISION: PR 7 IN TWO REPOSITORIES
 
 const SAME_NUMBER = 7;
 
@@ -191,7 +191,7 @@ test("the seat grammar: `<role>-<n>` for the empty key and `<role>-<key>-<n>` ot
   assert.equal(reviewerInstanceNumber("reviewer-agent-org-7"), null);
 });
 
-// --- THE LEDGER: BYTE-IDENTICAL FOR THE PRIMARY -----------------------------------------------------------------------------------
+// --- THE LEDGER: BYTE-IDENTICAL FOR THE PRIMARY
 
 /**
  * A recorded sample of the LIVE wake ledger, read 2026-09-26 from `~/.cache/a11ign/wake-ledger` (4,971 lines): one line of each shape the ADR names
@@ -239,7 +239,7 @@ test("DONE-WHEN 4: today's ledger lines are READ by the new code unchanged, and 
     "the primary's row 2620 and the other's are TWO live keys, so neither's delivery silences the other");
 });
 
-// --- THE ONE-PROJECT FIXTURE: BYTE-IDENTICAL ORDERS -------------------------------------------------------------------------------
+// --- THE ONE-PROJECT FIXTURE: BYTE-IDENTICAL ORDERS
 
 /** The inputs `RECORDED_*` was recorded from; the shapes `work-gate.test.ts` uses. */
 function fixtures() {
@@ -343,7 +343,7 @@ test("DONE-WHEN 4: with one project the orders EQUAL the recorded fixture of tod
   assert.ok(gh.calls.length >= 1 && gh.calls.every((c) => c.repo === undefined), "and every call the executor made is AIMED at nothing: the checkout's own repository, as before");
 });
 
-// --- THE SECOND TRACKER REACHES THE QUEUE -----------------------------------------------------------------------------------------
+// --- THE SECOND TRACKER REACHES THE QUEUE
 
 test("a row in the SECOND tracker reaches the ready queue and is offered -- under its own key, beside the primary's row of the same number", () => {
   const gh = fakeWorlds({ "acme/main": { ready: [rowOf(SAME_NUMBER)] }, "acme/other": { ready: [rowOf(SAME_NUMBER, "the other's row")] } });
@@ -388,7 +388,7 @@ test("a row in another tracker is offered WITHOUT a command that would claim the
   assert.match(theirs.prompt, /agent\/<slug>-other-7`, `\.\.\/wt-other-7` and `session:<you>`/, "and states the names ADR 0040 decision 2 gives, for 3b's command to agree with");
 });
 
-// --- A FAILED READ OF ONE REPOSITORY --------------------------------------------------------------------------------------------
+// --- A FAILED READ OF ONE REPOSITORY
 
 test("a failed read of one repository is REPORTED and does NOT drop the other's orders", () => {
   const refusal = new Error("HTTP 403: rate limit");
@@ -407,7 +407,7 @@ test("a failed read of one repository is REPORTED and does NOT drop the other's 
   assert.deepEqual(unreadLanes({ prs: [], readyRows: [], others: [mine.tick] }), [], "and NOTHING unread is nothing -- a refusal is not reported when there was none");
 });
 
-// --- WAKE: THE SEAT AND THE ORDER MUST AGREE --------------------------------------------------------------------------------------
+// --- WAKE: THE SEAT AND THE ORDER MUST AGREE
 
 test("wake: `reviewer-7` and `reviewer-other-7` each refuse an order about the OTHER's PR 7, and accept their own", () => {
   const mine = { causeKey: "reviewer-7/draft-awaiting-verdict/pr-7/abc12345" };
@@ -446,7 +446,7 @@ test("wake: a keyed cause key never parses as a PRIMARY row or pull request -- t
   assert.equal(stuckRowOf("worker-other-x/pr-checks-failing/pr-other#2649/abc"), null);
 });
 
-// --- THE ORDERS THAT NAME A REPOSITORY --------------------------------------------------------------------------------------------
+// --- THE ORDERS THAT NAME A REPOSITORY
 
 test("`pr-green-unarmed` for another repository names ITS number and ITS repository in the arming command; the primary's is unchanged", () => {
   const [mine] = greenUnarmedOrders([5, 9]) as Order[];

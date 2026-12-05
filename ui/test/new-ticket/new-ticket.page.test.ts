@@ -24,28 +24,10 @@ const TICKETS = "/tickets";
 
 type Opened = Readonly<{ page: Page; asked: Asked; context: BrowserContext; view: { runs: Run[] } }>;
 
-/** The Tickets page at `screen`'s width over a machine that writes tickets, with Backlog open as the boards draw it. `hold` leaves a post to /api/writer unanswered. */
-async function open(writing: Writing = {}, width = 1440, hold = false): Promise<Opened> {
-  const stand = writingStand(writing);
-  const context = await browser.newContext({ viewport: { width, height: 900 }, deviceScaleFactor: 1 });
-  await context.addInitScript(() => localStorage.setItem("ticket-mode.open", '["Backlog"]'));
-  const asked = await serveInstance(context, { stand });
-  if (hold) await context.route("**/api/writer", (route) => (route.request().method() === "POST" ? undefined : route.fallback()));
-  const page = await context.newPage();
-  await page.goto(`${site.origin}${TICKETS}`);
-  await page.locator(".row").first().waitFor();
-  return { page, asked, context, view: stand.view };
-}
-
 const dialog = (page: Page) => page.getByRole("dialog", { name: "New ticket" });
 const request = (page: Page) => dialog(page).getByLabel("What is the ticket for?");
 const write = (page: Page) => dialog(page).getByRole("button", { name: /^(Write ticket|Sending…)$/ });
 const posted = (asked: Asked) => asked.requests.filter(({ method, path }) => method === "POST" && path.endsWith("/api/writer")).map(({ body }) => body);
-
-async function openDialog(page: Page): Promise<void> {
-  await page.getByRole("button", { name: "New ticket" }).click();
-  await dialog(page).waitFor();
-}
 
 /** Opens the dialog, writes the request, and sets Manual placement's choices by their labels. */
 async function fillManual(page: Page, choices: Readonly<Record<string, string>>): Promise<void> {
@@ -56,6 +38,11 @@ async function fillManual(page: Page, choices: Readonly<Record<string, string>>)
     const field = dialog(page).getByLabel(new RegExp(`^${label}`));
     await (label === "Parent" ? field.fill(value) : field.selectOption(value));
   }
+}
+
+async function openDialog(page: Page): Promise<void> {
+  await page.getByRole("button", { name: "New ticket" }).click();
+  await dialog(page).waitFor();
 }
 
 describe("the dialog, in Chromium", () => {
@@ -136,6 +123,19 @@ async function captured(board: Board, screen: (typeof SCREENS)[number]): Promise
   } finally {
     await context.close();
   }
+}
+
+/** The Tickets page at `screen`'s width over a machine that writes tickets, with Backlog open as the boards draw it. `hold` leaves a post to /api/writer unanswered. */
+async function open(writing: Writing = {}, width = 1440, hold = false): Promise<Opened> {
+  const stand = writingStand(writing);
+  const context = await browser.newContext({ viewport: { width, height: 900 }, deviceScaleFactor: 1 });
+  await context.addInitScript(() => localStorage.setItem("ticket-mode.open", '["Backlog"]'));
+  const asked = await serveInstance(context, { stand });
+  if (hold) await context.route("**/api/writer", (route) => (route.request().method() === "POST" ? undefined : route.fallback()));
+  const page = await context.newPage();
+  await page.goto(`${site.origin}${TICKETS}`);
+  await page.locator(".row").first().waitFor();
+  return { page, asked, context, view: stand.view };
 }
 
 describe("the eight boards fit at 1440px and at 390px", () => {

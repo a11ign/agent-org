@@ -6,6 +6,24 @@ import { HOUR_WINDOWS, LOOP_WINDOW_MS, startLoopMonitor, type DelayHistogram, ty
 
 const MS = 1e6;
 
+/** A monitor over `delaysMs` whose clock and window timer the test moves. */
+function monitorOver(delaysMs: number[], over: Partial<LoopMonitorDeps> = {}) {
+  const { histogram, asked } = histogramOf(delaysMs);
+  let clock = 1_000;
+  let endWindow = (): void => { throw new Error("no window timer was started"); };
+  let windowMs = 0;
+  let stopped = false;
+  const monitor = startLoopMonitor({ histogram: () => histogram, now: () => clock, every: (run, ms) => { endWindow = run; windowMs = ms; return () => { stopped = true; }; }, merge: mergeInto, keepHour: true, ...over });
+  return { monitor, histogram, asked, tick: (ms: number) => { clock += ms; }, endWindow: () => endWindow(), windowMs: () => windowMs, stopped: () => stopped };
+}
+
+/** Adds `from` into `into` as Node does, except that a stand-in histogram (which has `values`, in ms) is recorded sample by sample: Node adds only its own. */
+function mergeInto(into: RecordableHistogram, from: DelayHistogram): void {
+  const values = (from as { values?: () => number[] }).values;
+  if (values === undefined) into.add(from as unknown as RecordableHistogram);
+  else for (const ms of values()) into.record(Math.round(ms * MS));
+}
+
 /** A histogram that answers the delays it is given, in ms, as Node's does in ns, and records what the monitor asked of it. */
 function histogramOf(delaysMs: number[]) {
   const asked = { enabled: 0, disabled: 0, resets: 0 };
@@ -21,24 +39,6 @@ function histogramOf(delaysMs: number[]) {
     add: (ms) => { samples.push(ms); },
   };
   return { histogram, asked };
-}
-
-/** Adds `from` into `into` as Node does, except that a stand-in histogram (which has `values`, in ms) is recorded sample by sample: Node adds only its own. */
-function mergeInto(into: RecordableHistogram, from: DelayHistogram): void {
-  const values = (from as { values?: () => number[] }).values;
-  if (values === undefined) into.add(from as unknown as RecordableHistogram);
-  else for (const ms of values()) into.record(Math.round(ms * MS));
-}
-
-/** A monitor over `delaysMs` whose clock and window timer the test moves. */
-function monitorOver(delaysMs: number[], over: Partial<LoopMonitorDeps> = {}) {
-  const { histogram, asked } = histogramOf(delaysMs);
-  let clock = 1_000;
-  let endWindow = (): void => { throw new Error("no window timer was started"); };
-  let windowMs = 0;
-  let stopped = false;
-  const monitor = startLoopMonitor({ histogram: () => histogram, now: () => clock, every: (run, ms) => { endWindow = run; windowMs = ms; return () => { stopped = true; }; }, merge: mergeInto, keepHour: true, ...over });
-  return { monitor, histogram, asked, tick: (ms: number) => { clock += ms; }, endWindow: () => endWindow(), windowMs: () => windowMs, stopped: () => stopped };
 }
 
 test("before the first window ends, the reading is the window so far, past the sampling timer's own 10 ms", () => {

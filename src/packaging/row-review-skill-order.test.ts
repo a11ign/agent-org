@@ -61,7 +61,7 @@ test("a keyed repository's reviewer is sent to the role file under the project r
   assert.ok(promptOf(perPullRequestOrders([awaiting(1139, "agent-org")] as never, null, null, { nowMs: NOW, identities: DECLARED })).endsWith(`Review it per ${keyed} and post the verdict as it says.`));
 });
 
-// --- the flag's reading, where the orders are decided ----------------------------------------------------------------------
+// --- the flag's reading, where the orders are decided
 
 test("the flag is `review.rowReviewSkill`, a flag `machinery:flag` can switch", () => {
   assert.equal(ROW_REVIEW_SKILL_FLAG, "review.rowReviewSkill");

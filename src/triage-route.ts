@@ -60,15 +60,8 @@ const seatKey = (session: string, causeKey: string): string => `${session}\t${ca
 /** Is this the order a red main produces? The tick asks it of EVERY gate order, so a red main whose order went out a few minutes ago is still known to be red. */
 export const namesRedMain = (order: Pick<GateOrder, "causeKey" | "cause">): boolean => causeOf(order) === RED_MAIN_CAUSE;
 
-/**
- * MAY THIS ORDER BE ASKED ABOUT AT ALL? Only a manager's gate order with a cause. `exclude` is the causeKeys of the orders the tick wrote itself (a stalled order, a pane at a
- * prompt): they say something is stuck, and a digest is the wrong place to hear that.
- */
-export function routable(order: GateOrder, exclude: ReadonlySet<string> = new Set()): boolean {
-  if (!TRIAGE_MANAGERS.includes(order.session)) return false;
-  if (causeOf(order) === "" || CHAIRMAN.test(order.causeKey)) return false;
-  return order.resume !== true && order.decision !== true && !exclude.has(order.causeKey);
-}
+/** What is held now. */
+export const readDigest = (path: string, read: typeof readFileSync = readFileSync): Held[] => foldDigest(path, read).pending;
 
 /** The log, folded in order: a `delivered` line retires what precedes it, so the same cause held again later is live again. A malformed line throws, like the queue's. */
 function foldDigest(path: string, read: typeof readFileSync): Folded {
@@ -100,9 +93,6 @@ function foldDigest(path: string, read: typeof readFileSync): Folded {
   return { pending: [...pending.values()], deliveredAt, recorded };
 }
 
-/** What is held now. */
-export const readDigest = (path: string, read: typeof readFileSync = readFileSync): Held[] => foldDigest(path, read).pending;
-
 const appendLine = (path: string, line: DigestLine): void => {
   mkdirSync(dirname(path), { recursive: true });
   appendFileSync(path, `${JSON.stringify(line)}\n`);
@@ -115,44 +105,7 @@ export type RouteDeps = {
   triageDeps?: Omit<TriageDeps, "host">; exclude?: ReadonlySet<string>; facts?: TickFacts;
 };
 
-/** The facts of one order that the provider is asked about. Its text is not among them. */
-function stateOf(order: GateOrder, facts: TickFacts, now: number): TriageOrder {
-  const deliveries = facts.deliveries?.filter((d) => d.key === order.causeKey && d.session === order.session);
-  const last = deliveries === undefined ? undefined : deliveries.length === 0 ? null : Math.max(...deliveries.map((d) => d.at));
-  return {
-    cause: causeOf(order), causeKey: order.causeKey, session: order.session,
-    ...(last === undefined ? {} : { lastDeliveredMinutesAgo: last === null ? null : Math.max(0, Math.round((now - last) / MS_PER_MINUTE)) }),
-    ...(facts.mainRed === undefined ? {} : { mainRed: facts.mainRed }),
-    chairmanDirection: order.startFresh === true || CHAIRMAN.test(order.causeKey),
-  };
-}
-
-/** A provider that throws is a provider that failed: the order is delivered as before, and the line says why. */
-async function askSafely(order: GateOrder, deps: RouteDeps, now: number): Promise<Triage> {
-  const ask = deps.triage ?? triageOrder;
-  try {
-    return await ask(stateOf(order, deps.facts ?? {}, now), { ...deps.triageDeps, host: deps.host });
-  } catch {
-    return { route: "wake", via: "none", reason: "the triage read failed" };
-  }
-}
-
 const routing = ({ route, via, confidence, reason }: Triage): Routing => ({ route, via, ...(confidence === undefined ? {} : { confidence }), ...(via === "none" ? { reason } : {}) });
-
-/**
- * READ A HELD ORDER'S OUTCOME. An order that was held, delivered, and is offered AGAIN to the same seat inside {@link OUTCOME_WINDOW_MS} gets one `outcome` line: it still
- * stood after the digest carried it. One line per delivery, however many ticks offer it again. Provider `none` never reaches here: it writes nothing.
- */
-function recordNeededAction(offered: readonly GateOrder[], history: Folded, { digestPath, at }: { digestPath: string; at: number }): void {
-  for (const { session, causeKey } of offered) {
-    const deliveredAt = history.deliveredAt.get(seatKey(session, causeKey));
-    if (deliveredAt === undefined || at - deliveredAt > OUTCOME_WINDOW_MS) continue;
-    const identity = `${seatKey(session, causeKey)}\t${deliveredAt}`;
-    if (history.recorded.has(identity)) continue;
-    history.recorded.add(identity);
-    appendLine(digestPath, { outcome: { at, causeKey, session, deliveredAt, "needed-action": true, proxy: NEEDED_ACTION_PROXY } });
-  }
-}
 
 /**
  * SPLIT THE TICK'S ORDERS INTO WHAT IS DELIVERED NOW AND WHAT IS HELD. Provider `none` or absent returns the orders as they came, asks nobody and writes nothing. Below the
@@ -182,26 +135,54 @@ export async function routeOrders<T extends GateOrder>(orders: readonly T[], dep
   return { deliver, held };
 }
 
-const age = (ms: number): string => `${Math.max(0, Math.round(ms / MS_PER_MINUTE))} minute(s)`;
-
-/** The held orders as a section of the order they ride in. It says they asked nothing yet and are readings at the moment they were held. */
-function digestSection(items: readonly Held[], now: number): string {
-  const body = items.map((h, i) => `DIGEST ${i + 1} (held ${age(now - h.at)}, ${h.triage.via} read it as ${h.triage.route}):\n${h.prompt}`);
-  return `HELD FOR YOUR NEXT ORDER, THIS ONE: ${items.length} item${items.length === 1 ? "" : "s"} a triage read judged were not worth a wake of their own. `
-    + `Each is a reading at the moment it was held -- re-read anything it names, and act on any that still asks something.\n\n${body.join("\n\n")}`;
-}
-
-/** The oldest-first items that fit one order; the first is always taken, so a single large item is never stuck. */
-function fit(items: readonly Held[], budget: number): Held[] {
-  const take: Held[] = [];
-  let used = 0;
-  for (const item of [...items].sort((a, b) => a.at - b.at)) {
-    used += Buffer.byteLength(item.prompt);
-    if (take.length > 0 && used > budget) break;
-    take.push(item);
+/**
+ * READ A HELD ORDER'S OUTCOME. An order that was held, delivered, and is offered AGAIN to the same seat inside {@link OUTCOME_WINDOW_MS} gets one `outcome` line: it still
+ * stood after the digest carried it. One line per delivery, however many ticks offer it again. Provider `none` never reaches here: it writes nothing.
+ */
+function recordNeededAction(offered: readonly GateOrder[], history: Folded, { digestPath, at }: { digestPath: string; at: number }): void {
+  for (const { session, causeKey } of offered) {
+    const deliveredAt = history.deliveredAt.get(seatKey(session, causeKey));
+    if (deliveredAt === undefined || at - deliveredAt > OUTCOME_WINDOW_MS) continue;
+    const identity = `${seatKey(session, causeKey)}\t${deliveredAt}`;
+    if (history.recorded.has(identity)) continue;
+    history.recorded.add(identity);
+    appendLine(digestPath, { outcome: { at, causeKey, session, deliveredAt, "needed-action": true, proxy: NEEDED_ACTION_PROXY } });
   }
-  return take;
 }
+
+/** A provider that throws is a provider that failed: the order is delivered as before, and the line says why. */
+async function askSafely(order: GateOrder, deps: RouteDeps, now: number): Promise<Triage> {
+  const ask = deps.triage ?? triageOrder;
+  try {
+    return await ask(stateOf(order, deps.facts ?? {}, now), { ...deps.triageDeps, host: deps.host });
+  } catch {
+    return { route: "wake", via: "none", reason: "the triage read failed" };
+  }
+}
+
+/** The facts of one order that the provider is asked about. Its text is not among them. */
+function stateOf(order: GateOrder, facts: TickFacts, now: number): TriageOrder {
+  const deliveries = facts.deliveries?.filter((d) => d.key === order.causeKey && d.session === order.session);
+  const last = deliveries === undefined ? undefined : deliveries.length === 0 ? null : Math.max(...deliveries.map((d) => d.at));
+  return {
+    cause: causeOf(order), causeKey: order.causeKey, session: order.session,
+    ...(last === undefined ? {} : { lastDeliveredMinutesAgo: last === null ? null : Math.max(0, Math.round((now - last) / MS_PER_MINUTE)) }),
+    ...(facts.mainRed === undefined ? {} : { mainRed: facts.mainRed }),
+    chairmanDirection: order.startFresh === true || CHAIRMAN.test(order.causeKey),
+  };
+}
+
+/**
+ * MAY THIS ORDER BE ASKED ABOUT AT ALL? Only a manager's gate order with a cause. `exclude` is the causeKeys of the orders the tick wrote itself (a stalled order, a pane at a
+ * prompt): they say something is stuck, and a digest is the wrong place to hear that.
+ */
+export function routable(order: GateOrder, exclude: ReadonlySet<string> = new Set()): boolean {
+  if (!TRIAGE_MANAGERS.includes(order.session)) return false;
+  if (causeOf(order) === "" || CHAIRMAN.test(order.causeKey)) return false;
+  return order.resume !== true && order.decision !== true && !exclude.has(order.causeKey);
+}
+
+const age = (ms: number): string => `${Math.max(0, Math.round(ms / MS_PER_MINUTE))} minute(s)`;
 
 /**
  * LET THE HELD ORDERS RIDE EACH ORDER ADDRESSED TO THEIR SEAT. `rides` is keyed by the carrying order's causeKey and names the held causeKeys it carried, so the caller
@@ -219,6 +200,25 @@ export function ridingDigest<T extends { session: string; causeKey: string; prom
     return { ...order, prompt: `${order.prompt}\n\n${digestSection(take, now)}` };
   });
   return { orders: carrying, rides };
+}
+
+/** The oldest-first items that fit one order; the first is always taken, so a single large item is never stuck. */
+function fit(items: readonly Held[], budget: number): Held[] {
+  const take: Held[] = [];
+  let used = 0;
+  for (const item of [...items].sort((a, b) => a.at - b.at)) {
+    used += Buffer.byteLength(item.prompt);
+    if (take.length > 0 && used > budget) break;
+    take.push(item);
+  }
+  return take;
+}
+
+/** The held orders as a section of the order they ride in. It says they asked nothing yet and are readings at the moment they were held. */
+function digestSection(items: readonly Held[], now: number): string {
+  const body = items.map((h, i) => `DIGEST ${i + 1} (held ${age(now - h.at)}, ${h.triage.via} read it as ${h.triage.route}):\n${h.prompt}`);
+  return `HELD FOR YOUR NEXT ORDER, THIS ONE: ${items.length} item${items.length === 1 ? "" : "s"} a triage read judged were not worth a wake of their own. `
+    + `Each is a reading at the moment it was held -- re-read anything it names, and act on any that still asks something.\n\n${body.join("\n\n")}`;
 }
 
 /** Is any held order old enough that the tick must deliver it alone? The quiet exit asks this before it decides there is nothing to do. */
@@ -264,6 +264,28 @@ const PERCENT = 100;
 /** One UTC day of `asked` lines: how many were asked, how many of those were held, and whether the day is an incident. */
 export type DigestDay = { day: string; asked: number; held: number; share: number; incident: boolean };
 
+const percent = (share: number): string => `${(share * PERCENT).toFixed(1)}%`;
+
+async function main(): Promise<void> {
+  refuseUnknownFlags(["--log="], { entry: import.meta.url, command: "node src/triage-route.ts" });
+  let path = flagValue(process.argv, "log");
+  if (path === undefined) {
+    // Imported here and not at the top: the modules that know the host resolve its checkout on import, which the routing above must not need.
+    const { stateEntryPath } = await import("./host-config.ts");
+    path = digestPathFrom(stateEntryPath("wake-ledger"));
+  }
+  let text = "";
+  try {
+    text = readFileSync(path, "utf8");
+  } catch (err) {
+    if ((err as { code?: string })?.code !== "ENOENT") {
+      process.stderr.write(`CANNOT ASK: the digest log could not be read (${(err as { code?: string })?.code ?? "unknown error"}). That is a failed read, NOT a day with no asks.\n`);
+      process.exit(2);
+    }
+  }
+  process.stdout.write(`${formatDigestShare(digestShareByDay(text))}\n`);
+}
+
 /**
  * THE DIGEST SHARE PER DAY, from the log's `asked` lines. A line that is not JSON, or an `asked` line without a time and a held flag, is counted and not guessed at: a share over lines
  * that were skipped silently would look complete and be wrong by exactly those. A day is an incident under {@link DIGEST_SHARE_FLOOR} over at least {@link INCIDENT_MIN_ASKS} asks.
@@ -295,8 +317,6 @@ export function digestShareByDay(text: string): { days: DigestDay[]; unreadable:
   return { days, unreadable };
 }
 
-const percent = (share: number): string => `${(share * PERCENT).toFixed(1)}%`;
-
 /** The reading a person reads: a line per day, and an incident line under it for each day that is one. */
 export function formatDigestShare({ days, unreadable }: ReturnType<typeof digestShareByDay>): string {
   if (days.length === 0) return ["No asked orders in the triage digest log.", ...(unreadable === 0 ? [] : [`${unreadable} line(s) could not be read.`])].join("\n");
@@ -306,26 +326,6 @@ export function formatDigestShare({ days, unreadable }: ReturnType<typeof digest
     ...days.filter((d) => d.incident).map((d) => `LEDGER INCIDENT: ${d.day} wake-triage digest share ${percent(d.share)} (${d.held} of ${d.asked} asks) is under ${percent(DIGEST_SHARE_FLOOR)}.`),
     ...(unreadable === 0 ? [] : [`${unreadable} line(s) could not be read and are not in this reading.`]),
   ].join("\n");
-}
-
-async function main(): Promise<void> {
-  refuseUnknownFlags(["--log="], { entry: import.meta.url, command: "node src/triage-route.ts" });
-  let path = flagValue(process.argv, "log");
-  if (path === undefined) {
-    // Imported here and not at the top: the modules that know the host resolve its checkout on import, which the routing above must not need.
-    const { stateEntryPath } = await import("./host-config.ts");
-    path = digestPathFrom(stateEntryPath("wake-ledger"));
-  }
-  let text = "";
-  try {
-    text = readFileSync(path, "utf8");
-  } catch (err) {
-    if ((err as { code?: string })?.code !== "ENOENT") {
-      process.stderr.write(`CANNOT ASK: the digest log could not be read (${(err as { code?: string })?.code ?? "unknown error"}). That is a failed read, NOT a day with no asks.\n`);
-      process.exit(2);
-    }
-  }
-  process.stdout.write(`${formatDigestShare(digestShareByDay(text))}\n`);
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ? realpathSync(process.argv[1]) : "").href) await main();

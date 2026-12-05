@@ -41,12 +41,6 @@ export function causeCodeOf(err: unknown): string | undefined {
 /** The restarts of `recovery` that are still inside the window at `now`. PURE. */
 export const recentRestarts = (recovery: CrashRecovery | undefined, now: number): readonly number[] => (recovery?.restarts ?? []).filter((at) => at > now - RECOVERY_WINDOW_MS);
 
-/** The recovery a transient crash at `now` leaves: it may start again after the back-off the restarts of the window set. PURE. */
-function recoveryAfter(prior: CrashRecovery | undefined, now: number): CrashRecovery {
-  const restarts = recentRestarts(prior, now);
-  return { notBefore: now + RECOVERY_WAITS_MS[Math.min(restarts.length, RECOVERY_WAITS_MS.length - 1)], restarts };
-}
-
 /**
  * Where a run's retries stand after it crashed on `err` at `now`, given where they stood (`prior`). A transient error ({@link isTransient}: `fetch failed`, a reset, a timeout, a DNS failure, an undici socket error, a 5xx) with a retry left
  * schedules the next one after its back-off. A transient one once {@link CRASH_RETRIES} are used carries a recovery ({@link CrashRecovery}), which the board starts it again on once its network calls succeed. Any other error schedules
@@ -57,6 +51,12 @@ export function crashRetryAfter(err: unknown, prior: CrashRetry | undefined, now
   if (!isTransient(err)) return prior === undefined ? undefined : { count };
   if (count >= CRASH_RETRIES) return { count, recovery: recoveryAfter(prior?.recovery, now) };
   return { count: count + 1, retryAt: now + CRASH_WAITS_MS[count] };
+}
+
+/** The recovery a transient crash at `now` leaves: it may start again after the back-off the restarts of the window set. PURE. */
+function recoveryAfter(prior: CrashRecovery | undefined, now: number): CrashRecovery {
+  const restarts = recentRestarts(prior, now);
+  return { notBefore: now + RECOVERY_WAITS_MS[Math.min(restarts.length, RECOVERY_WAITS_MS.length - 1)], restarts };
 }
 
 /** Whether a crashed run's scheduled retry is due at `now`. PURE. */

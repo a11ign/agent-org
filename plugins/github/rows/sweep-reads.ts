@@ -16,17 +16,17 @@ const CANDIDATES_QUERY = "query($o:String!,$r:String!,$b:String!,$limit:Int!){re
 const CANDIDATE_BASE = "main";
 const CANDIDATE_LIMIT = 100;
 
+/** The open pull requests of `repo` against `main` as nodes of the armed rule's fields. THROWS when the read is refused or the answer is not JSON. */
+export function readOpenPullNodes({ repo, run }: { repo: string; run: RowsRun }): OpenPullNode[] {
+  return JSON.parse(run(openPullRequestsQueryArgs(repo)));
+}
+
 /** The `gh` arguments that list `repo`'s open pull requests against `main` with what the armed rule reads, jq'd down to the nodes. */
 export function openPullRequestsQueryArgs(repo: string): string[] {
   const [owner, name] = String(repo).split("/");
   return ["api", "graphql", "-f", `query=${CANDIDATES_QUERY}`,
     "-f", `o=${owner}`, "-f", `r=${name}`, "-f", `b=${CANDIDATE_BASE}`, "-F", `limit=${CANDIDATE_LIMIT}`,
     "--jq", ".data.repository.pullRequests.nodes"];
-}
-
-/** The open pull requests of `repo` against `main` as nodes of the armed rule's fields. THROWS when the read is refused or the answer is not JSON. */
-export function readOpenPullNodes({ repo, run }: { repo: string; run: RowsRun }): OpenPullNode[] {
-  return JSON.parse(run(openPullRequestsQueryArgs(repo)));
 }
 
 /** Did pull request `number` merge? THROWS when the read is refused. */

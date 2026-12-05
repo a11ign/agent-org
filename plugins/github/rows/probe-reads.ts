@@ -8,11 +8,15 @@ import type { AnsweringRun } from "../../../src/plugins/contracts/code-host-rows
 
 const HTTP_OK = 200;
 
-/** The status and the tag of the `-i` header block of a `gh api` answer. */
-export function parseAnswer(stdout: string): Pick<ProbeReading, "status" | "etag"> {
-  const status = stdout.match(/^HTTP\/[\d.]+ (\d{3})/m);
-  const etag = stdout.match(/^etag: *(?:W\/)?("[^"\r\n]*")/im);
-  return { status: status === null ? null : Number(status[1]), etag: etag === null ? null : etag[1] };
+/**
+ * One probe of `path`: conditional if a tag is held. `-i` COMES FIRST, then the condition, then the path. NEVER THROWS: a program that could not start or was cut answers no status. A 200 with a tag also says what its
+ * body listed (`facts`); any other answer carries none.
+ */
+export function probeOf({ path, etag, run }: { path: string; etag: string | undefined; run: AnsweringRun }): ProbeReading {
+  const conditional = etag === undefined ? [] : ["-H", `If-None-Match: ${etag}`];
+  const { stdout } = run(["api", "-i", ...conditional, path]);
+  const answer = parseAnswer(stdout);
+  return { ...answer, facts: answer.status === HTTP_OK && answer.etag !== null ? factsOf(stdout) : undefined };
 }
 
 /**
@@ -44,13 +48,9 @@ export function factsOf(stdout: string): ProbeFacts | undefined {
   return { newest, count: items.length };
 }
 
-/**
- * One probe of `path`: conditional if a tag is held. `-i` COMES FIRST, then the condition, then the path. NEVER THROWS: a program that could not start or was cut answers no status. A 200 with a tag also says what its
- * body listed (`facts`); any other answer carries none.
- */
-export function probeOf({ path, etag, run }: { path: string; etag: string | undefined; run: AnsweringRun }): ProbeReading {
-  const conditional = etag === undefined ? [] : ["-H", `If-None-Match: ${etag}`];
-  const { stdout } = run(["api", "-i", ...conditional, path]);
-  const answer = parseAnswer(stdout);
-  return { ...answer, facts: answer.status === HTTP_OK && answer.etag !== null ? factsOf(stdout) : undefined };
+/** The status and the tag of the `-i` header block of a `gh api` answer. */
+export function parseAnswer(stdout: string): Pick<ProbeReading, "status" | "etag"> {
+  const status = stdout.match(/^HTTP\/[\d.]+ (\d{3})/m);
+  const etag = stdout.match(/^etag: *(?:W\/)?("[^"\r\n]*")/im);
+  return { status: status === null ? null : Number(status[1]), etag: etag === null ? null : etag[1] };
 }

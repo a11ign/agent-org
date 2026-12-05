@@ -99,6 +99,10 @@ const connection = (rows: any[], { hasNextPage = false }: { hasNextPage?: boolea
   nodes: rows.map((row) => ({ number: row.number, body: row.body, labels: { nodes: row.labels }, blockedBy: row.blockedBy })),
 } } } });
 
+const claimFor = (number: number, session: string, host: ReturnType<typeof ghFor>) => {
+  substituteCodeHost(host);
+  return sessionEligibilityReason(number, session, { repo: TRACKER, repos: [AGENT_ORG] });
+};
 /**
  * The fake code host holding what the claim reads (A11-160, step 7): the asking row, whose body declares `own.region`; the rows already claimed (`in-progress`, with their bodies and `blockedBy` edges); and the open
  * pull requests of the second code repository, with the files they change. `claimedRefused` refuses the by-label read of the claimed rows, as GitHub refuses a rate-limited one. The old stub answered the same
@@ -119,12 +123,8 @@ function ghFor({ own, claimedRows, prs = [], claimedRefused = false }: {
   if (claimedRefused) world.failures.set("readClaimedRows", new Error("gh: rate limited"));
   return host;
 }
-const claimFor = (number: number, session: string, host: ReturnType<typeof ghFor>) => {
-  substituteCodeHost(host);
-  return sessionEligibilityReason(number, session, { repo: TRACKER, repos: [AGENT_ORG] });
-};
 
-// --- (1) the #3414 fixture ----------------------------------------------------------------------------------------------------------
+// --- (1) the #3414 fixture
 
 test("(1) the #3414 fixture: #3423 is claimed with no pull request, and B4 REFUSES #3414, naming #3423 and exactly core, event and watch", () => {
   const reason = claimedRegionOverlapReason(REGION_3414, [claimed3423], { rowNumber: 3414, openPrs: [] });
@@ -140,7 +140,7 @@ test("(1) AT THE CLAIM: the same inputs through `sessionEligibilityReason` refus
   assert.deepEqual(namedIn(reason), [...SHARED].sort());
 });
 
-// --- (2) the negative control: one fact different -----------------------------------------------------------------------------------
+// --- (2) the negative control: one fact different
 
 test("(2) #3423 released (no `in-progress`) or closed (not listed): no refusal -- at the claim, and in the pure rule", () => {
   const released = ghFor({ own: { number: 3414, region: REGION_3414 }, claimedRows: [claimedRow(3423, REGION_3423, { labels: ["ready"] })] });
@@ -156,7 +156,7 @@ test("(2) a claimed row that shares NO file is no competitor, whatever else it h
   assert.equal(claimedRegionOverlapReason(REGION_3414, [elsewhere], { rowNumber: 3414 }), null);
 });
 
-// --- (3) a claimed row WITH an open pull request is counted once, by the pull request ------------------------------------------------
+// --- (3) a claimed row WITH an open pull request is counted once, by the pull request
 
 test("(3) #3423 WITH an open pull request declaring `Closes`: refused once, naming the pull request, and the row is not named twice", () => {
   const pr148 = { number: 148, changedFiles: 3, headRefName: "agent/x-3423", body: "Closes a11ign/a11ign#3423",
@@ -176,7 +176,7 @@ test("(3) the pull request's files are the truth: a PR that declares `Closes #34
     "control: `Closes: none` closes no row, so the row is still counted by its Region");
 });
 
-// --- (4) the asking row is never its own competitor ---------------------------------------------------------------------------------
+// --- (4) the asking row is never its own competitor
 
 test("(4) the asking row is never its own competitor", () => {
   const itself = { number: 3414, files: REGION_3414, blockedBy: [] };
@@ -190,7 +190,7 @@ test("(4) two rows BOTH already `in-progress` (dispatched together) do not refus
   assert.match(claimFor(3423, "worker-3423", ghFor({ own: { number: 3423, region: REGION_3423 }, claimedRows: both })) ?? "", /Region of #3414/);
 });
 
-// --- (5) a blockedBy edge in either direction excuses -------------------------------------------------------------------------------
+// --- (5) a blockedBy edge in either direction excuses
 
 test("(5) a `blockedBy` edge excuses, whichever row names the other -- and an unrelated edge excuses nothing", () => {
   const edges = new Map<number, number[]>();
@@ -210,7 +210,7 @@ test("(5) at the claim, the claimed row's own `blockedBy` edge on the asker excu
   assert.equal(claimFor(3414, "worker-3414", ghFor({ own: { number: 3414, region: REGION_3414 }, claimedRows: [blockedOnAsker] })), null);
 });
 
-// --- (6) a changeset-only overlap is no overlap -------------------------------------------------------------------------------------
+// --- (6) a changeset-only overlap is no overlap
 
 test("(6) a changeset-only overlap is no overlap, and a shared source file beside it still is", () => {
   const mine = [".changeset/mine.md"];
@@ -219,7 +219,7 @@ test("(6) a changeset-only overlap is no overlap, and a shared source file besid
   assert.notEqual(claimedRegionOverlapReason([...mine, "src/a.mjs"], [{ ...theirs, files: [...theirs.files, "src/a.mjs"] }], { rowNumber: 3414 }), null);
 });
 
-// --- (7) FAILS CLOSED ---------------------------------------------------------------------------------------------------------------
+// --- (7) FAILS CLOSED
 
 test("(7) the claimed-row read failing is `null`, never `[]`: a throw, a bad payload and a list that is never whole are each unreadable", () => {
   assert.equal(lookupClaimedRegions({ run: () => { throw new Error("gh: 502"); }, repo: TRACKER }), null);
@@ -257,7 +257,7 @@ test("(7) THE GATE treats an unread list as today: nothing is shelved, the row i
   }
 });
 
-// --- (8) a keyed Region entry compares only with keyed entries of the same repository -----------------------------------------------
+// --- (8) a keyed Region entry compares only with keyed entries of the same repository
 
 test("(8) `agent-org:` compares only with `agent-org:`, a bare entry only with bare ones (#2617's rule)", () => {
   const ask = (mine: string, theirs: string) => claimedRegionOverlapReason([mine], [{ number: 7, files: [theirs] }], { rowNumber: 1 });
@@ -274,7 +274,7 @@ test("(8) a directory entry meets every entry under it, and the refusal names th
   assert.equal(claimedRegionOverlapReason(["agent-org:src/messaging/"], [{ number: 7, files: ["agent-org:src/other.mjs"] }], { rowNumber: 1 }), null);
 });
 
-// --- (9) THE GATE -------------------------------------------------------------------------------------------------------------------
+// --- (9) THE GATE
 
 test("(9) a Ready row whose Region shares a file with an `in-progress` row is SHELVED with that row's number, and offered once the holder is gone", () => {
   const ready = readyRow(3414, REGION_3414);
@@ -309,7 +309,7 @@ test("the Regions in this file are read by the tree's own parser as the rules re
   assert.deepEqual(declaredRegionFiles(rowBody(...REGION_3423), { rootFiles: new Set() }), REGION_3423);
 });
 
-// --- (10) #3541: A CLAIMED ROW THAT HOLDS NO CODE STOPS RESERVING ITS REGION ------------------------------------------------------------
+// --- (10) #3541: A CLAIMED ROW THAT HOLDS NO CODE STOPS RESERVING ITS REGION
 
 /**
  * #3418's Region as it stood at 18:38Z (`userContentEdits`, measured 2026-10-04): one fenced entry, then the narrowing paragraph that NAMES a root file. The real

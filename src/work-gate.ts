@@ -33,7 +33,6 @@ import { CLAIM_LABEL } from "./claim-labels.ts";
 import { declaredClosedRows } from "./row-claim/file-overlap-rule.ts";
 import { declaredGhAccount } from "./gh-identity.ts";
 import { repeatingLinesTick } from "./repeating-lines.ts";
-// eslint-disable-next-line clean-code/no-duplication -- import list: the rule matches statement shape, and imports are not duplicated logic
 import { readToolAgreement } from "./org-health/board-truth-and-access-readings.ts";
 import { fileReleaseIncidents, type ReleaseRuns } from "./org-health/sweep-readings.ts";
 import { machineryFlagOn, type CanaryState } from "./org-health/fleet-build-readings.ts";
@@ -56,7 +55,6 @@ import { declaredIdentities, VERDICT_DELIVERY_FLAG } from "./review-trust.ts";
 import { orgHealthTogether, readSweepFact, rulingOrdersNow, waitTickFacts } from "./work-gate/org-health.ts";
 import { approvedUnqueuedNow } from "./approved-unqueued.ts";
 import { recordRouteOutcomesOnHost } from "./work-gate/route-outcome-pass.ts";
-// eslint-disable-next-line clean-code/no-duplication -- import list: the rule matches statement shape, and imports are not duplicated logic
 import { quietOrgHealth } from "./work-gate/org-health-suppression.ts";
 import { unparkOtherTrackers, unparkingWaits, withTrackerRows } from "./unpark-satisfied.ts";
 import { withWaitingEdges } from "./work-gate/pr-waits.ts";
@@ -68,7 +66,6 @@ import { performActions, reportWithheld } from "./work-gate/orders.ts";
 import { chainWaitOrders } from "./work-gate/causes/org-health-chain-wait.ts";
 import { authorFallbackTimes, holdForIncidentNow, machineryCanaryNow, startGithubStatus } from "./work-gate/causes/org-health-github-incident.ts";
 import { cannotAskReport, deadMansSwitch, diskHeadroomTick } from "./work-gate/causes/org-health-host.ts";
-// eslint-disable-next-line clean-code/no-duplication -- import list: the rule matches statement shape, and imports are not duplicated logic
 import { HOST_DRIFT_SESSION, withStalePrimaryNotice } from "./work-gate/causes/org-health-host-drift.ts";
 import { blockingImpactOrders, fileResolverDefects } from "./work-gate/causes/org-health-resolver-defects.ts";
 import { reviewerAuthTick } from "./work-gate/causes/org-health-reviewer-auth.ts";
@@ -81,7 +78,6 @@ import { claimedCommentsForClock, readBranchPrsOfUnclaimed, readClaimedRowCommen
 import { type Pacing, orgHealthSkipped, pacedUnread, pacingNow, pacingOn, primaryRefusedLanes, primaryUnread, unpacedNow } from "./work-gate/pacing.ts";
 import { answerGivenOrders, bareAnswerLabelOrders, closedAnswerRows, endedAnswerSessionTest, endedSessionLabels, liveWorkspaceLabels, readClosedAnswerRows, rowsOwingAnswers, withAnswerLabel } from "./work-gate/causes/rows-answers.ts";
 import { readRecentlyClosed, unclaimedClearings } from "./work-gate/causes/rows-blocker-cleared.ts";
-// eslint-disable-next-line clean-code/no-duplication -- import list: the rule matches statement shape, and imports are not duplicated logic
 import { chairmanReadsRefused } from "./work-gate/causes/rows-chairman.ts";
 import { offeredRefusalStreaks, partitionUnclaimed } from "./work-gate/causes/rows-claims.ts";
 import { closedClaimDebris, closedClaimLabelsWhenListed } from "./work-gate/causes/rows-claims-closed.ts";
@@ -96,21 +92,6 @@ import { REVIEWER_STATE_DIR, type Scope, comparablePrFiles, labelsOf, scopesOf }
 import { endGateSpan } from "./lib/spawn-census.ts";
 import { repeatedOrdersTick } from "./order-verify.ts";
 import { conflictingIdleNow, pullReadOf, verdictUndeliveredNow } from "./verdict-delivery.ts";
-
-/**
- * PAID ONLY BY A TICK THAT CAN SEE A CLAIM. The `requiredWhenNeeded` shape: the
- * condition is derived from rows already in hand, so an org holding nothing makes no call.
- *
- * Extracted rather than written inline in `main` for the reason the two above it were -- `main`'s job is
- * to deliver what the gate found, and `complexity` counts every inline ternary there.
- *
- *
- * @returns `null` when not asked or refused -- `decide` treats both the same way
- */
-function claimedRowCommentsWhenHeld(openRows: any[], run: (args: string[]) => string = defaultRun): any[] | null {
-  const held = openRows.some((r) => labelsOf(r).includes(CLAIM_LABEL));
-  return held ? readClaimedRowComments(run) : null;
-}
 
 /**
  * THE HOST WENT STALE ON A MERGE AND NOTHING IN THIS ORG FOUND OUT -- #2174.
@@ -220,22 +201,6 @@ export function hostDriftOrders(drift: { unit: string; problem: string; detail: 
 }
 
 /**
- * `update-primary.ts --drift` -- SPAWNED, like `readHostDrift`, so the gate and `primary:update` read one question with one
- * reader and the gate's import closure does not grow. `null` for every unreadable case (a spawn that failed, a non-zero exit,
- * unparseable output, `asked: false`), which is silence and never a clean primary.
- */
-function readPrimaryDriftNow(): import("./update-primary.ts").PrimaryDrift | null {
-  const run = spawnSync(process.execPath, [fileURLToPath(new URL("./update-primary.ts", import.meta.url)), "--drift"], { encoding: "utf8" });
-  if (run.status !== 0 || typeof run.stdout !== "string") return null;
-  try {
-    const parsed = JSON.parse(run.stdout);
-    return parsed?.asked === true && parsed.drift ? parsed.drift : null;
-  } catch {
-    return null;
-  }
-}
-
-/**
  * #2161: the rows an open pull request DECLARES it closes -- the holders who have demonstrably acted.
  * `declaredClosedRows` is the parser B4 and B7 already share, so "this PR is the row's own work" means
  * one thing in all three places, and `Closes: none` and a malformed body both read as `[]` and so screen
@@ -263,31 +228,19 @@ export function blockerClearedOrders(...args: Parameters<typeof blockerClearedRe
   return blockerClearedReading(...args).orders;
 }
 
-/**
- * #3883: THE ACT, and the only place the gate takes a label off a CLOSED row. The close path strips only a close it drives itself (`close-rows-for-merged-pr.ts`, and its sweep over
- * MERGED pull requests), so a row closed by hand, as not planned, or by a `Closes` GitHub resolved with another actor kept `in-progress` for ever and the pile refilled (#3866 stripped
- * 244 of 270 once). The decision a hand close cannot make -- is the holder listed -- is made here, where herdr's listing is already in hand, and the strip is the close path's own
- * (`stripClaimLabelsVia`), so the two cannot disagree on which labels go.
- *
- * SAID ON STDERR, NEVER STDOUT: stdout is the orders, one JSON line each. A row KEPT because its holder is listed is NAMED (it stays until that seat releases it), and an unread
- * read or an unasked one is said as such and never as "no debris". A refused edit is said and the tick goes on: the next tick asks again.
- *
- *
- * @returns how many rows had their labels taken off
- */
-export function stripClosedClaims(asked: ReturnType<typeof closedClaimLabelsWhenListed>, { gh = defaultRun, say = (line) => process.stderr.write(`${line}\n`), repo = repoNow(), nowMs = Date.now() }: { gh?: (args: string[]) => unknown; say?: (line: string) => void; repo?: string; nowMs?: number; } = {}): number {
-  if (asked === null) { say("GATE: closed rows' claim labels were NOT read this tick: herdr's listing was missing or incomplete, so no holder can be called unlisted."); return 0; }
-  for (const unread of asked.unread) say(`GATE: the closed rows of ${unread} still carrying a claim label were NOT read this tick (the read was refused) -- none of its was stripped.`);
-  if (asked.rows === null) return 0;
-  const { strip, kept } = closedClaimDebris(asked.rows, asked.agents, nowMs);
-  for (const { number, holders, repo: at } of kept) say(`GATE: closed ${at === undefined ? "" : `${at}`}#${number} keeps its claim labels: ${holders.join(", ")} is listed by herdr, and releases it.`);
-  const results = strip.map(({ number, labels, repo: at }) => stripClaimLabelsVia(number, labels, at ?? repo, { gh, say, logPrefix: "GATE" }));
-  return results.filter((result) => result === "stripped").length;
-}
-
 /** `host-units.ts` beside this file -- RESOLVED, never imported. See `readHostDrift` for why. */
 export function hostUnitsEntry() {
   return fileURLToPath(new URL("./host-units.ts", import.meta.url));
+}
+
+/**
+ * The reads about a scope's ROWS that are made per tick beyond the lists themselves. Run inside `inRepo` for the tracker repository.
+ * #1085: `chairmanRows` is the tracker's own verified chairman rows, so a keyed scope offers its chairman's row first as `main` does (the labeller still decides).
+ */
+export function trackerReadings({ allOpen, rows }: { allOpen: any[]; rows: any[]; }) {
+  return { claimedComments: claimedRowCommentsWhenHeld(allOpen) ?? [], epics: epicRowsOf(allOpen),
+    closedRows: closedAnswerRows(readClosedAnswerRows(defaultRun, endedAnswerSessionTest)), closings: closingsWhenRowsCleared(allOpen),
+    chairmanRows: readChairmanPriorityOfOffer(rows, allOpen).chairmanRows };
 }
 
 /**
@@ -303,13 +256,18 @@ function closingsWhenRowsCleared(openRows: any[], run: (args: string[]) => strin
 }
 
 /**
- * The reads about a scope's ROWS that are made per tick beyond the lists themselves. Run inside `inRepo` for the tracker repository.
- * #1085: `chairmanRows` is the tracker's own verified chairman rows, so a keyed scope offers its chairman's row first as `main` does (the labeller still decides).
+ * PAID ONLY BY A TICK THAT CAN SEE A CLAIM. The `requiredWhenNeeded` shape: the
+ * condition is derived from rows already in hand, so an org holding nothing makes no call.
+ *
+ * Extracted rather than written inline in `main` for the reason the two above it were -- `main`'s job is
+ * to deliver what the gate found, and `complexity` counts every inline ternary there.
+ *
+ *
+ * @returns `null` when not asked or refused -- `decide` treats both the same way
  */
-export function trackerReadings({ allOpen, rows }: { allOpen: any[]; rows: any[]; }) {
-  return { claimedComments: claimedRowCommentsWhenHeld(allOpen) ?? [], epics: epicRowsOf(allOpen),
-    closedRows: closedAnswerRows(readClosedAnswerRows(defaultRun, endedAnswerSessionTest)), closings: closingsWhenRowsCleared(allOpen),
-    chairmanRows: readChairmanPriorityOfOffer(rows, allOpen).chairmanRows };
+function claimedRowCommentsWhenHeld(openRows: any[], run: (args: string[]) => string = defaultRun): any[] | null {
+  const held = openRows.some((r) => labelsOf(r).includes(CLAIM_LABEL));
+  return held ? readClaimedRowComments(run) : null;
 }
 
 /**
@@ -317,132 +275,6 @@ export function trackerReadings({ allOpen, rows }: { allOpen: any[]; rows: any[]
  * ask it, so the probe is one call. Flag off, it reads nothing and paces nothing.
  */
 let tickPool: Pacing | undefined;
-export function tickPacing(): Pacing {
-  tickPool ??= pacingOn() ? pacingNow(defaultRun) : unpacedNow();
-  return tickPool;
-}
-
-/**
- * Every NON-PRIMARY scope the declaration lists, with its lanes read ONCE. Empty for one project, which is what keeps one project's orders
- * identical to what they were. #3095: read BEFORE the primary's own B4 comparison, because that comparison needs these pull requests too,
- * and handed on to `otherScopeTicks` so it is not a second read.
- * (#3566) THEIR FIRST READS GO OUT TOGETHER (`readWithFirstWaveTogether`), one wait for the repositories instead of one per repository.
- *  @param [batch] the default is `runBatch` for `gh` itself and none for a `run` handed in
- */
-export function readOtherScopes(run: (args: string[], repo?: string) => string = defaultRun, batch: typeof runBatch | undefined = run === defaultRun ? runBatch : undefined): { scope: Scope; read: ReturnType<typeof readLanes>; }[] {
-  const scopes = scopesOf([homeProjectDeclaration()]).filter((scope) => scope.key !== "");
-  // agent-org#1240: BELOW THE FLOOR none are read (and `main` reports them unread); between the floor and the reserve they are read (agent-org#1417); on a webhook tick (flag on) only the repositories the events named, and those due a sweep; every one otherwise
-  const wanted = otherScopesForTick(run, scopes, tickPacing());
-  return readWithFirstWaveTogether((aimed) => wanted.map((scope) => ({ scope, read: readLanes(scope, aimed) })), run, batch);
-}
-
-/**
- * #1075: THE WAIT READ, ONCE, AHEAD OF THE DECISION -- so `partitionUnclaimed` can shelve a ready row whose body names a condition not yet true. `orgHealthNow`
- * takes this SAME read as its `readWaits` (below), so the gate makes the wait reads it always made, only earlier. A refused list is `null`, and the offer fails open.
- */
-function waitReadsBeforeDecide(prs: any[] | null, otherScopes: Parameters<typeof pullRequestsOfOthers>[0], openRowsRead: any[] | null, state: CanaryState) {
-  return waitTickFacts({ prsRead: prs === null ? null : [...prs, ...pullRequestsOfOthers(otherScopes)], openRowsRead: withTrackerRows(openRowsRead, otherScopes, state), now: Date.now() });
-}
-
-/**
- * #2849: `decide`, with the call RECORDED for the shadow-window runner (#2846): the arguments it was given and its RAW return, before
- * `withStalePrimaryNotice`. A helper rather than three lines in `main`, which is at its physical-line limit. DORMANT unless
- * `<stateDir>/shadow-window-open` exists, and a failed write is a stderr line, never a different tick (`shadow-reads.ts`).
- */
-function decideAndTap(args: Parameters<typeof decide>[0]): ReturnType<typeof decide> {
-  const orders = decide(args);
-  tapShadowReads({ args, orders, stateDir: REVIEWER_STATE_DIR });
-  reportClearingDrops(args);
-  return orders;
-}
-
-/**
- * (#3566, slice 6) THE TRACKER LANES AND THE OTHER REPOSITORIES' LISTS, ONE WAVE. `readTrackerLanes` and `readOtherScopes` each made their first reads
- * together, but one after the other: a gate run with its spawns traced showed the tracker's three calls as one batch (1.7 s) and the other repositories'
- * seven as the next (1.3 s), neither needing the other's answer. Asked here, the calls of both go out as one batch and cost the slowest. The readers
- * are called with the rehearsal's own `run`, so they make no batch of their own, and only WHEN the waiting happens moves. It is asked AFTER the outage
- * check, as slice 5 asks the tracker lanes (an outage tick must not ask more refused questions), and so `readPrs` and `readReadyRows`, which that check
- * reads, stay outside it.
- */
-export function readLanesAfterOutageCheck(run: (args: string[], repo?: string) => string = defaultRun, batch: typeof runBatch | undefined = run === defaultRun ? runBatch : undefined) {
-  // agent-org#1240: on an event-gated tick the primary's tracker lanes are read only when an event named the home repository (or its sweep is due); otherwise they are the refused nulls
-  return readWithFirstWaveTogether((read) => ({ ...primaryLanes(read, homeScopeOf(), () => readTrackerLanes(read), { promotableRows: null, chairmanBlocked: null, openRowsRead: null }), otherScopes: readOtherScopes(read) }), run, batch);
-}
-
-/** The primary's own scope: the declaration's key `""`, which `scopesOf` gives first. `undefined` if the declaration names none, and the primary is then always read. */
-function homeScopeOf(): Scope | undefined {
-  return scopesOf([homeProjectDeclaration()]).find((scope) => scope.key === "");
-}
-
-/**
- * (#3566, slice 5) THE READS THAT NEED THE OPEN ROWS IN HAND, ASKED TOGETHER: the claimed rows' comments, the label list that opens the closed-answer
- * read, the recently-closed rows, and (#3535) the closed rows still carrying a claim. Each stays CONDITIONAL on the rows exactly as before (`claimedRowCommentsWhenHeld`, `closingsWhenRowsCleared`
- * decide from `allOpen`, so a quiet tracker asks for nothing extra: the rehearsal asks only what the rows in hand ask for). The closed-answer
- * read's two searches are built from its label list's answer, so only the label list joins the batch and the searches follow one at a time.
- * `null` is each read's own refusal (#1286), and `closedRows` is raw, for `closedAnswerRows` to say.
- *
- * `listWorkspaces` is herdr's listing, read ONCE and before the rehearsal (which runs `read` twice, so a spawn inside it would be two). It defaults to the live
- * listing only for the live `gh`, as `batch` does: a test's `run` stands for `gh` alone and must not spawn `herdr`.
- */
-export function readOpenRowFollowUps(allOpen: any[], run: (args: string[], repo?: string) => string = defaultRun, batch: typeof runBatch | undefined = run === defaultRun ? runBatch : undefined,
-  listWorkspaces: typeof readAgents | undefined = run === defaultRun ? readAgents : undefined, ended: () => Map<string, number> = endedSessionLabels) {
-  const agents = listWorkspaces === undefined ? [] : listWorkspaces();
-  return readWithFirstWaveTogether((read) => ({
-    claimedComments: claimedRowCommentsWhenHeld(allOpen, read),
-    closedRows: readClosedAnswerRows(read, listWorkspaces === undefined ? null : () => endedAnswerSessionTest(agents, ended)), // agent-org#1636: the ended sessions' labels are not asked for, by the SAME herdr listing as the claims below (never a second read), and only the live `gh` has one
-    closings: closingsWhenRowsCleared(allOpen, read),
-    closedClaims: closedClaimsWhenWorkerListed(agents, read),
-    closedClaimLabels: closedClaimLabelsWhenListed(listWorkspaces === undefined ? null : agents, read), // #3883: the SAME listing, never a second read of herdr
-    agents: listWorkspaces === undefined ? null : agents, // #4205: and the dead man's switch reads the same listing; `null` is "not asked", which counts every claim
-  }), run, batch);
-}
-
-/**
- * agent-org#1208: THE TICK WALL'S p50/p95 AND THE `tick-overran` WAKES OF THE LAST 24 h, from the cost file and the wake ledger the tick keeps beside each other. `null` is a cost
- * file that could not be read (a stated unknown, never a clean window); an unreadable ledger leaves the wakes "not read", never 0.
- */
-function tickHealthNow(): TickHealth | null {
-  const text = (path: string): string | null => {
-    try {
-      return readFileSync(path, "utf8");
-    } catch {
-      return null;
-    }
-  };
-  const costText = text(stateEntryPath(TICK_COST_FILE));
-  if (costText === null) return null;
-  return tickHealthOf({ costText, ledgerText: text(stateEntryPath("wake-ledger")), now: Date.now() });
-}
-
-/**
- * #1332 / #1329: THE LANES OF ONE TICK, read once and handed two ways. The canary's sample counts the lanes the tick REFUSED: a repository the gate skipped by
- * design (paced, or no event named it) is not blind, so it is not passed to the canary. The PARTIAL line names every lane the tick did not read, the skipped ones
- * included, so a skip is never reported clean. Both come from the same reads here, so nothing in `main` chooses between them.
- */
-export function tickLanes({ prs, readyRows, others, pacedSkips, primaryRefused = [], ...canary }: Omit<Parameters<typeof machineryCanaryNow>[0], "unread"> & { prs: any[] | null; readyRows: any[] | null; others: { refused: string[]; }[]; pacedSkips: { refused: string[]; }[]; /** agent-org#1401: the primary's tracker lanes that were asked and refused (`primaryRefusedLanes`) */ primaryRefused?: string[]; }): { orders: any[]; unread: string[]; refused: string[]; paced: string[]; } {
-  const refused = [...unreadLanes({ prs, readyRows, others }), ...primaryRefused];
-  const paced = pacedSkips.flatMap((skip) => skip.refused);
-  return {
-    orders: machineryCanaryNow({ ...canary, unread: refused }),
-    unread: [...refused, ...paced],
-    refused, paced,
-  };
-}
-
-/**
- * #1332: A TICK THAT CANNOT ASK. Both primary lanes refused means nothing was examined: the tick says so on stderr, records ONE blind sample (`blind-ticks` reads 1),
- * and returns the exit code `main` exits with. A tick that read a primary lane returns `null` and touches nothing here. The sample's orders are dropped on purpose: a tick
- * that read nothing wakes no session, and a standing order is repeated by the next tick that can see.
- */
-export function cannotAskExit({ prs, readyRows, identity, run = defaultRun, now, dir, io, write = (text: string) => process.stderr.write(text) }: {
-  prs: any[] | null; readyRows: any[] | null; identity: () => ReturnType<typeof declaredGhAccount>; run?: typeof defaultRun; now?: number; dir?: string;
-  io?: Parameters<typeof machineryCanaryNow>[0]["io"]; write?: (text: string) => void;
-}): number | null {
-  if (prs !== null || readyRows !== null) return null;
-  write(cannotAskReport({ run, identity: identity() }));
-  tickLanes({ prs, readyRows, others: [], pacedSkips: [], unarmed: null, releaseRuns: null, run, now, dir, io });
-  return EXIT.CANNOT_ASK;
-}
 
 function main() {
   refuseUnknownFlags([], { entry: import.meta.url, command: "node packages/agent-org/src/work-gate.ts" });
@@ -545,6 +377,154 @@ function readGateTick() {
     claimedComments, allOpen, openPrs, openRowsRead, otherScopes, others, performedOnPrs };
 }
 
+/**
+ * #1332: A TICK THAT CANNOT ASK. Both primary lanes refused means nothing was examined: the tick says so on stderr, records ONE blind sample (`blind-ticks` reads 1),
+ * and returns the exit code `main` exits with. A tick that read a primary lane returns `null` and touches nothing here. The sample's orders are dropped on purpose: a tick
+ * that read nothing wakes no session, and a standing order is repeated by the next tick that can see.
+ */
+export function cannotAskExit({ prs, readyRows, identity, run = defaultRun, now, dir, io, write = (text: string) => process.stderr.write(text) }: {
+  prs: any[] | null; readyRows: any[] | null; identity: () => ReturnType<typeof declaredGhAccount>; run?: typeof defaultRun; now?: number; dir?: string;
+  io?: Parameters<typeof machineryCanaryNow>[0]["io"]; write?: (text: string) => void;
+}): number | null {
+  if (prs !== null || readyRows !== null) return null;
+  write(cannotAskReport({ run, identity: identity() }));
+  tickLanes({ prs, readyRows, others: [], pacedSkips: [], unarmed: null, releaseRuns: null, run, now, dir, io });
+  return EXIT.CANNOT_ASK;
+}
+
+/**
+ * #1332 / #1329: THE LANES OF ONE TICK, read once and handed two ways. The canary's sample counts the lanes the tick REFUSED: a repository the gate skipped by
+ * design (paced, or no event named it) is not blind, so it is not passed to the canary. The PARTIAL line names every lane the tick did not read, the skipped ones
+ * included, so a skip is never reported clean. Both come from the same reads here, so nothing in `main` chooses between them.
+ */
+export function tickLanes({ prs, readyRows, others, pacedSkips, primaryRefused = [], ...canary }: Omit<Parameters<typeof machineryCanaryNow>[0], "unread"> & { prs: any[] | null; readyRows: any[] | null; others: { refused: string[]; }[]; pacedSkips: { refused: string[]; }[]; /** agent-org#1401: the primary's tracker lanes that were asked and refused (`primaryRefusedLanes`) */ primaryRefused?: string[]; }): { orders: any[]; unread: string[]; refused: string[]; paced: string[]; } {
+  const refused = [...unreadLanes({ prs, readyRows, others }), ...primaryRefused];
+  const paced = pacedSkips.flatMap((skip) => skip.refused);
+  return {
+    orders: machineryCanaryNow({ ...canary, unread: refused }),
+    unread: [...refused, ...paced],
+    refused, paced,
+  };
+}
+
+/**
+ * (#3566, slice 5) THE READS THAT NEED THE OPEN ROWS IN HAND, ASKED TOGETHER: the claimed rows' comments, the label list that opens the closed-answer
+ * read, the recently-closed rows, and (#3535) the closed rows still carrying a claim. Each stays CONDITIONAL on the rows exactly as before (`claimedRowCommentsWhenHeld`, `closingsWhenRowsCleared`
+ * decide from `allOpen`, so a quiet tracker asks for nothing extra: the rehearsal asks only what the rows in hand ask for). The closed-answer
+ * read's two searches are built from its label list's answer, so only the label list joins the batch and the searches follow one at a time.
+ * `null` is each read's own refusal (#1286), and `closedRows` is raw, for `closedAnswerRows` to say.
+ *
+ * `listWorkspaces` is herdr's listing, read ONCE and before the rehearsal (which runs `read` twice, so a spawn inside it would be two). It defaults to the live
+ * listing only for the live `gh`, as `batch` does: a test's `run` stands for `gh` alone and must not spawn `herdr`.
+ */
+export function readOpenRowFollowUps(allOpen: any[], run: (args: string[], repo?: string) => string = defaultRun, batch: typeof runBatch | undefined = run === defaultRun ? runBatch : undefined,
+  listWorkspaces: typeof readAgents | undefined = run === defaultRun ? readAgents : undefined, ended: () => Map<string, number> = endedSessionLabels) {
+  const agents = listWorkspaces === undefined ? [] : listWorkspaces();
+  return readWithFirstWaveTogether((read) => ({
+    claimedComments: claimedRowCommentsWhenHeld(allOpen, read),
+    closedRows: readClosedAnswerRows(read, listWorkspaces === undefined ? null : () => endedAnswerSessionTest(agents, ended)), // agent-org#1636: the ended sessions' labels are not asked for, by the SAME herdr listing as the claims below (never a second read), and only the live `gh` has one
+    closings: closingsWhenRowsCleared(allOpen, read),
+    closedClaims: closedClaimsWhenWorkerListed(agents, read),
+    closedClaimLabels: closedClaimLabelsWhenListed(listWorkspaces === undefined ? null : agents, read), // #3883: the SAME listing, never a second read of herdr
+    agents: listWorkspaces === undefined ? null : agents, // #4205: and the dead man's switch reads the same listing; `null` is "not asked", which counts every claim
+  }), run, batch);
+}
+
+/** The primary's own scope: the declaration's key `""`, which `scopesOf` gives first. `undefined` if the declaration names none, and the primary is then always read. */
+function homeScopeOf(): Scope | undefined {
+  return scopesOf([homeProjectDeclaration()]).find((scope) => scope.key === "");
+}
+
+export function tickPacing(): Pacing {
+  tickPool ??= pacingOn() ? pacingNow(defaultRun) : unpacedNow();
+  return tickPool;
+}
+
+/**
+ * (#3566, slice 6) THE TRACKER LANES AND THE OTHER REPOSITORIES' LISTS, ONE WAVE. `readTrackerLanes` and `readOtherScopes` each made their first reads
+ * together, but one after the other: a gate run with its spawns traced showed the tracker's three calls as one batch (1.7 s) and the other repositories'
+ * seven as the next (1.3 s), neither needing the other's answer. Asked here, the calls of both go out as one batch and cost the slowest. The readers
+ * are called with the rehearsal's own `run`, so they make no batch of their own, and only WHEN the waiting happens moves. It is asked AFTER the outage
+ * check, as slice 5 asks the tracker lanes (an outage tick must not ask more refused questions), and so `readPrs` and `readReadyRows`, which that check
+ * reads, stay outside it.
+ */
+export function readLanesAfterOutageCheck(run: (args: string[], repo?: string) => string = defaultRun, batch: typeof runBatch | undefined = run === defaultRun ? runBatch : undefined) {
+  // agent-org#1240: on an event-gated tick the primary's tracker lanes are read only when an event named the home repository (or its sweep is due); otherwise they are the refused nulls
+  return readWithFirstWaveTogether((read) => ({ ...primaryLanes(read, homeScopeOf(), () => readTrackerLanes(read), { promotableRows: null, chairmanBlocked: null, openRowsRead: null }), otherScopes: readOtherScopes(read) }), run, batch);
+}
+
+/**
+ * Every NON-PRIMARY scope the declaration lists, with its lanes read ONCE. Empty for one project, which is what keeps one project's orders
+ * identical to what they were. #3095: read BEFORE the primary's own B4 comparison, because that comparison needs these pull requests too,
+ * and handed on to `otherScopeTicks` so it is not a second read.
+ * (#3566) THEIR FIRST READS GO OUT TOGETHER (`readWithFirstWaveTogether`), one wait for the repositories instead of one per repository.
+ *  @param [batch] the default is `runBatch` for `gh` itself and none for a `run` handed in
+ */
+export function readOtherScopes(run: (args: string[], repo?: string) => string = defaultRun, batch: typeof runBatch | undefined = run === defaultRun ? runBatch : undefined): { scope: Scope; read: ReturnType<typeof readLanes>; }[] {
+  const scopes = scopesOf([homeProjectDeclaration()]).filter((scope) => scope.key !== "");
+  // agent-org#1240: BELOW THE FLOOR none are read (and `main` reports them unread); between the floor and the reserve they are read (agent-org#1417); on a webhook tick (flag on) only the repositories the events named, and those due a sweep; every one otherwise
+  const wanted = otherScopesForTick(run, scopes, tickPacing());
+  return readWithFirstWaveTogether((aimed) => wanted.map((scope) => ({ scope, read: readLanes(scope, aimed) })), run, batch);
+}
+
+/**
+ * #2849: `decide`, with the call RECORDED for the shadow-window runner (#2846): the arguments it was given and its RAW return, before
+ * `withStalePrimaryNotice`. A helper rather than three lines in `main`, which is at its physical-line limit. DORMANT unless
+ * `<stateDir>/shadow-window-open` exists, and a failed write is a stderr line, never a different tick (`shadow-reads.ts`).
+ */
+function decideAndTap(args: Parameters<typeof decide>[0]): ReturnType<typeof decide> {
+  const orders = decide(args);
+  tapShadowReads({ args, orders, stateDir: REVIEWER_STATE_DIR });
+  reportClearingDrops(args);
+  return orders;
+}
+
+/**
+ * #1075: THE WAIT READ, ONCE, AHEAD OF THE DECISION -- so `partitionUnclaimed` can shelve a ready row whose body names a condition not yet true. `orgHealthNow`
+ * takes this SAME read as its `readWaits` (below), so the gate makes the wait reads it always made, only earlier. A refused list is `null`, and the offer fails open.
+ */
+function waitReadsBeforeDecide(prs: any[] | null, otherScopes: Parameters<typeof pullRequestsOfOthers>[0], openRowsRead: any[] | null, state: CanaryState) {
+  return waitTickFacts({ prsRead: prs === null ? null : [...prs, ...pullRequestsOfOthers(otherScopes)], openRowsRead: withTrackerRows(openRowsRead, otherScopes, state), now: Date.now() });
+}
+
+/**
+ * #3883: THE ACT, and the only place the gate takes a label off a CLOSED row. The close path strips only a close it drives itself (`close-rows-for-merged-pr.ts`, and its sweep over
+ * MERGED pull requests), so a row closed by hand, as not planned, or by a `Closes` GitHub resolved with another actor kept `in-progress` for ever and the pile refilled (#3866 stripped
+ * 244 of 270 once). The decision a hand close cannot make -- is the holder listed -- is made here, where herdr's listing is already in hand, and the strip is the close path's own
+ * (`stripClaimLabelsVia`), so the two cannot disagree on which labels go.
+ *
+ * SAID ON STDERR, NEVER STDOUT: stdout is the orders, one JSON line each. A row KEPT because its holder is listed is NAMED (it stays until that seat releases it), and an unread
+ * read or an unasked one is said as such and never as "no debris". A refused edit is said and the tick goes on: the next tick asks again.
+ *
+ *
+ * @returns how many rows had their labels taken off
+ */
+export function stripClosedClaims(asked: ReturnType<typeof closedClaimLabelsWhenListed>, { gh = defaultRun, say = (line) => process.stderr.write(`${line}\n`), repo = repoNow(), nowMs = Date.now() }: { gh?: (args: string[]) => unknown; say?: (line: string) => void; repo?: string; nowMs?: number; } = {}): number {
+  if (asked === null) { say("GATE: closed rows' claim labels were NOT read this tick: herdr's listing was missing or incomplete, so no holder can be called unlisted."); return 0; }
+  for (const unread of asked.unread) say(`GATE: the closed rows of ${unread} still carrying a claim label were NOT read this tick (the read was refused) -- none of its was stripped.`);
+  if (asked.rows === null) return 0;
+  const { strip, kept } = closedClaimDebris(asked.rows, asked.agents, nowMs);
+  for (const { number, holders, repo: at } of kept) say(`GATE: closed ${at === undefined ? "" : `${at}`}#${number} keeps its claim labels: ${holders.join(", ")} is listed by herdr, and releases it.`);
+  const results = strip.map(({ number, labels, repo: at }) => stripClaimLabelsVia(number, labels, at ?? repo, { gh, say, logPrefix: "GATE" }));
+  return results.filter((result) => result === "stripped").length;
+}
+
+/**
+ * `update-primary.ts --drift` -- SPAWNED, like `readHostDrift`, so the gate and `primary:update` read one question with one
+ * reader and the gate's import closure does not grow. `null` for every unreadable case (a spawn that failed, a non-zero exit,
+ * unparseable output, `asked: false`), which is silence and never a clean primary.
+ */
+function readPrimaryDriftNow(): import("./update-primary.ts").PrimaryDrift | null {
+  const run = spawnSync(process.execPath, [fileURLToPath(new URL("./update-primary.ts", import.meta.url)), "--drift"], { encoding: "utf8" });
+  if (run.status !== 0 || typeof run.stdout !== "string") return null;
+  try {
+    const parsed = JSON.parse(run.stdout);
+    return parsed?.asked === true && parsed.drift ? parsed.drift : null;
+  } catch {
+    return null;
+  }
+}
+
 /** The tick's orders: the ones it has, the org-health and reenqueue checks it runs, and the exit code for what it did. */
 function emitTick({ armingSplit, branchPrs, decideArgs, decided, diskOrders, drain, herdrListing, incident, offerHierarchy, orders, pacedSkips, pacing, pools, prFiles,
   prs, primaryRead, promotableRows, readyRows, reenqueueState, required, rowBranches, rows, strippedClosedClaims, waitReads, chairmanBlocked,
@@ -599,6 +579,23 @@ function emitTick({ armingSplit, branchPrs, decideArgs, decided, diskOrders, dra
   // PERFORMED COUNTS AS WORK. A tick that marked a draft ready did something, and exiting QUIET would
   // report it as an idle org to every reader of this exit code.
   process.exit(emitted.length > 0 || performed > 0 ? EXIT.WORK : EXIT.QUIET);
+}
+
+/**
+ * agent-org#1208: THE TICK WALL'S p50/p95 AND THE `tick-overran` WAKES OF THE LAST 24 h, from the cost file and the wake ledger the tick keeps beside each other. `null` is a cost
+ * file that could not be read (a stated unknown, never a clean window); an unreadable ledger leaves the wakes "not read", never 0.
+ */
+function tickHealthNow(): TickHealth | null {
+  const text = (path: string): string | null => {
+    try {
+      return readFileSync(path, "utf8");
+    } catch {
+      return null;
+    }
+  };
+  const costText = text(stateEntryPath(TICK_COST_FILE));
+  if (costText === null) return null;
+  return tickHealthOf({ costText, ledgerText: text(stateEntryPath("wake-ledger")), now: Date.now() });
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ? realpathSync(process.argv[1]) : "").href) main();

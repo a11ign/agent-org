@@ -78,20 +78,6 @@ test("#2505: the engineer roster lists no standing address, so every engineer is
 const T0 = Date.UTC(2026, 8, 24, 12, 0, 0);
 const HOUR = 3_600_000;
 
-/** herdr for the teardown: lists one workspace per entry of `workspaces` and records every call. */
-function teardownHerdr(workspaces: { label: string; workspace_id: string; agent_status: string }[],
-  refuseClose = false) {
-  const calls: string[] = [];
-  const run = (args: string[]) => {
-    const said = args.join(" ");
-    calls.push(said);
-    if (said.endsWith("workspace list")) return JSON.stringify({ result: { workspaces } });
-    if (refuseClose && said.includes("workspace close")) throw new Error("herdr: refused\nstack");
-    return "{}";
-  };
-  return { run, closed: () => calls.filter((c) => c.includes("workspace close")) };
-}
-
 /** One spare (`worker-4`) that finished #2323: registered as holding it, holding nothing now. Override a fact per test. */
 function finishedSpare(over: Record<string, unknown> = {}) {
   const status = String(over.status ?? "idle");
@@ -107,6 +93,20 @@ function finishedSpare(over: Record<string, unknown> = {}) {
     record: (c: unknown) => cycles.push(c), warn: (l: string) => warned.push(l), ...over,
   };
   return { got: endFinishedSpares(listed, deps as never), herdr, cycles, warned };
+}
+
+/** herdr for the teardown: lists one workspace per entry of `workspaces` and records every call. */
+function teardownHerdr(workspaces: { label: string; workspace_id: string; agent_status: string }[],
+  refuseClose = false) {
+  const calls: string[] = [];
+  const run = (args: string[]) => {
+    const said = args.join(" ");
+    calls.push(said);
+    if (said.endsWith("workspace list")) return JSON.stringify({ result: { workspaces } });
+    if (refuseClose && said.includes("workspace close")) throw new Error("herdr: refused\nstack");
+    return "{}";
+  };
+  return { run, closed: () => calls.filter((c) => c.includes("workspace close")) };
 }
 
 test("#2323 (1): the marks are READ from sessions.json -- every worker-<n> from 4 is spare, the standing three are not", () => {

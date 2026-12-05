@@ -28,13 +28,6 @@ const PROJECT = join(SCRATCH, "project");
 cpSync(fileURLToPath(new URL("./packaging/fixtures/row-claim-file-overlap-rule/project", import.meta.url)), PROJECT, { recursive: true });
 const HOST_FILE = join(SCRATCH, "host.json");
 process.env.AGENT_ORG_HOST = HOST_FILE;
-/** The host declaration with the emergency option ON, OFF, or absent. Read at each call (`hostConfigPath` reads `$AGENT_ORG_HOST` then), so a test sets it. */
-function declare(option: "on" | "off" | "absent") {
-  const emergencyPriority = option === "absent" ? {} : { emergencyPriority: { enabled: option === "on" } };
-  writeFileSync(HOST_FILE, JSON.stringify({ schema: 1, home: SCRATCH, binDir: join(SCRATCH, "bin"), primary: "fixture",
-    projects: [{ id: "fixture", checkout: PROJECT }],
-    gh: { workers: join(SCRATCH, "workers"), leads: join(SCRATCH, "leads"), leadsHeader: [], leadsWorkspaces: [] }, ...emergencyPriority }));
-}
 declare("on");
 for (const dir of ["packages", "scripts", "docs", ".github", ".claude"]) {
   mkdirSync(join(PROJECT, dir), { recursive: true });
@@ -75,6 +68,18 @@ type World = {
   blockedBy?: number[];
 };
 
+/** The claim's `run`: for `git` and the board snapshot, so a `gh` through it is a loud mistake. */
+const noGh = (cmd: string): string => { throw new Error(`a claim reached \`${cmd}\` through its run: GitHub is the code host's`); };
+
+afterEach(() => forgetActivation());
+
+const verdict = (world: World, calls?: WatchedCall[][], option: "on" | "off" | "absent" = "on") => {
+  declare(option);
+  calls?.push(fakeGh(world));
+  if (calls === undefined) fakeGh(world);
+  return sessionEligibility(ASKER, `worker-${ASKER}`, { repo: TRACKER, repos: [AGENT_ORG] });
+};
+
 /**
  * The fake code host holding `world` (A11-160, step 7), as `row-claim-chairman-yield.test.ts` holds it, plus the emergency reads: the rows carrying `priority:emergency` with who added it last and their bodies, and
  * the tracker's incident items. The host is watched: `calls` are the operations the claim asked of it, with their requests, in order.
@@ -109,22 +114,17 @@ function fakeGh(world: World): WatchedCall[] {
   substituteCodeHost(watched.host);
   return watched.calls;
 }
-
-/** The claim's `run`: for `git` and the board snapshot, so a `gh` through it is a loud mistake. */
-const noGh = (cmd: string): string => { throw new Error(`a claim reached \`${cmd}\` through its run: GitHub is the code host's`); };
-
-afterEach(() => forgetActivation());
-
-const verdict = (world: World, calls?: WatchedCall[][], option: "on" | "off" | "absent" = "on") => {
-  declare(option);
-  calls?.push(fakeGh(world));
-  if (calls === undefined) fakeGh(world);
-  return sessionEligibility(ASKER, `worker-${ASKER}`, { repo: TRACKER, repos: [AGENT_ORG] });
-};
+/** The host declaration with the emergency option ON, OFF, or absent. Read at each call (`hostConfigPath` reads `$AGENT_ORG_HOST` then), so a test sets it. */
+function declare(option: "on" | "off" | "absent") {
+  const emergencyPriority = option === "absent" ? {} : { emergencyPriority: { enabled: option === "on" } };
+  writeFileSync(HOST_FILE, JSON.stringify({ schema: 1, home: SCRATCH, binDir: join(SCRATCH, "bin"), primary: "fixture",
+    projects: [{ id: "fixture", checkout: PROJECT }],
+    gh: { workers: join(SCRATCH, "workers"), leads: join(SCRATCH, "leads"), leadsHeader: [], leadsWorkspaces: [] }, ...emergencyPriority }));
+}
 const readsEmergencyLabel = (calls: WatchedCall[]) => calls.filter((call) => call.op === "readRowsByLabel" && call.request.label === EMERGENCY_PRIORITY_LABEL);
 const honoured = (): World => ({ emergency: { [ASKER]: { actor: CEO, body: emergencyBody() } }, incidents: { [INCIDENT]: OPEN_BLOCKING } });
 
-// --- (a) an honoured emergency row yields over a plain claimed row ---------------------------------------------------------------------
+// --- (a) an honoured emergency row yields over a plain claimed row
 
 test("(a) an emergency row the gate honours, overlapping a plain CLAIMED row, is not refused, and the holder and the incident are named", () => {
   const { reason, walked, emergency } = verdict({ ...honoured(), claimed: [{ number: HOLDER, files: [SHARED] }] });
@@ -176,7 +176,7 @@ test("(a) the control: with `enabled` set to false the honoured row is refused, 
   assert.deepEqual(readsEmergencyLabel(calls[0]), []);
 });
 
-// --- (b) two priority rows still exclude each other ------------------------------------------------------------------------------------
+// --- (b) two priority rows still exclude each other
 
 test("(b) an honoured emergency row overlapping an emergency row that is ALSO honoured is refused, naming it", () => {
   const world: World = { emergency: { [ASKER]: { actor: CEO, body: emergencyBody() }, [HOLDER]: { actor: CEO, body: emergencyBody() } },
@@ -191,7 +191,7 @@ test("(b) an honoured emergency row overlapping a claimed CHAIRMAN row is refuse
   assert.match(verdict(world).reason ?? "", new RegExp(`overlaps the Region of #${HOLDER}`));
 });
 
-// --- (c) the chairman's row beside it is unchanged -------------------------------------------------------------------------------------
+// --- (c) the chairman's row beside it is unchanged
 
 test("(c) a chairman row overlapping a plain claimed row is still not refused with the option ON, and its yield is named as the chairman's", () => {
   const { reason, walked, emergency } = verdict({ labelled: { [ASKER]: CHAIRMAN }, claimed: [{ number: HOLDER, files: [SHARED] }] });
@@ -205,7 +205,7 @@ test("(c) a chairman row with the emergency option ON and no emergency row gives
   assert.deepEqual(verdict(world, undefined, "on"), verdict(world, undefined, "absent"));
 });
 
-// --- (d) the claim itself: the note on the row names the incident --------------------------------------------------------------------
+// --- (d) the claim itself: the note on the row names the incident
 
 const claimWith = (world: World, calls: WatchedCall[][], option: "on" | "off" | "absent" = "on") => {
   declare(option);

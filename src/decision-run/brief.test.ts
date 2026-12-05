@@ -24,7 +24,7 @@ import type { LoggedDecision } from "../decision-provider.ts";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 
-// --- fixtures ------------------------------------------------------------------------------------------------------------------------
+// --- fixtures
 
 const INSTRUCTIONS = [
   "You are one decision run of an agent organisation. You are given ONE item, the event that woke you and ONE question.",
@@ -43,22 +43,6 @@ const TITLE_B = "Quokka migration of the lab corpus";
 const T_A = "2026-10-11T03:14:15Z";
 const T_B = "2025-01-02T04:05:06Z";
 
-function itemOf(ref: ItemRef, title: string, over: Partial<TicketItem> = {}): TicketItem {
-  return {
-    ref, title, body: "A row, in prose.", state: "ready", flags: ["priority", "lane:any"],
-    relations: { blockedBy: [], parent: null, children: [], linkedChanges: [], notBefore: null, waitingFor: [] },
-    events: [{ at: T_A, actor: "someone", kind: "item-opened" }],
-    ...over,
-  };
-}
-
-/** A port that answers `readItem` from `items` by ref and records every ref it was asked about. Nothing else of the port is reachable through its type. */
-function portOf(items: readonly (TicketItem | null)[]) {
-  const asked: ItemRef[] = [];
-  const port: Pick<TicketPort, "readItem"> = { readItem: (r) => { asked.push(r); return items.find((i) => i !== null && i.ref.scope === r.scope && i.ref.id === r.id) ?? null; } };
-  return { port, asked };
-}
-
 function inputOf(over: Partial<BriefInput> = {}): BriefInput {
   return {
     sharedInstructions: INSTRUCTIONS, roleExcerpt: ROLE, item: ITEM_A,
@@ -73,9 +57,25 @@ const decision = (n: number, over: Partial<LoggedDecision> = {}): LoggedDecision
   ({ use: "duplicate-row", id: `d${n}`, at: Date.UTC(2026, 9, 1, 0, n), asked: true, outcome: `outcome-${n}`, ...over });
 
 const build = (input: BriefInput, item: TicketItem = itemOf(input.item, TITLE_A)) => buildBrief(input, portOf([item]).port);
+
+/** A port that answers `readItem` from `items` by ref and records every ref it was asked about. Nothing else of the port is reachable through its type. */
+function portOf(items: readonly (TicketItem | null)[]) {
+  const asked: ItemRef[] = [];
+  const port: Pick<TicketPort, "readItem"> = { readItem: (r) => { asked.push(r); return items.find((i) => i !== null && i.ref.scope === r.scope && i.ref.id === r.id) ?? null; } };
+  return { port, asked };
+}
+
+function itemOf(ref: ItemRef, title: string, over: Partial<TicketItem> = {}): TicketItem {
+  return {
+    ref, title, body: "A row, in prose.", state: "ready", flags: ["priority", "lane:any"],
+    relations: { blockedBy: [], parent: null, children: [], linkedChanges: [], notBefore: null, waitingFor: [] },
+    events: [{ at: T_A, actor: "someone", kind: "item-opened" }],
+    ...over,
+  };
+}
 const bytes = (text: string) => Buffer.byteLength(text, "utf8");
 
-// --- 1. the prefix -------------------------------------------------------------------------------------------------------------------
+// --- 1. the prefix
 
 test("#827 two briefs for DIFFERENT items, events and questions have a byte-identical prefix", () => {
   const a = buildBrief(inputOf(), portOf([itemOf(ITEM_A, TITLE_A)]).port);
@@ -116,7 +116,7 @@ test("#827 the same input and the same item give the same two strings, whatever 
   assert.deepStrictEqual(one, two);
 });
 
-// --- 2. the item is read through the port --------------------------------------------------------------------------------------------
+// --- 2. the item is read through the port
 
 test("#827 a port whose readItem returns null makes buildBrief throw, and the error names the item", () => {
   const { port, asked } = portOf([null]);
@@ -140,7 +140,7 @@ test("#827 a read that works is ONE readItem of the item, and the snapshot is wh
   assert.match(dynamic, /default if you cannot decide: yes\nallowed answers: yes \| no\n/);
 });
 
-// --- 3. the cap ----------------------------------------------------------------------------------------------------------------------
+// --- 3. the cap
 
 test("#827 the body is cut to its named cap on a character boundary, and the brief says so", () => {
   const body = "é".repeat(BODY_CAP_BYTES); // two bytes each, so the cap falls between characters only if the cut is careless
@@ -216,10 +216,25 @@ test("#827 what cannot be trimmed being over the cap by itself throws, naming th
   });
 });
 
-// --- 4. the source check ----------------------------------------------------------------------------------------------------------------
+// --- 4. the source check
 
 const SPAWNERS = new Set(["exec", "execSync", "execFile", "execFileSync", "spawn", "spawnSync", "fork"]);
 const CHILD_PROCESS = /^(node:)?child_process$/;
+
+/** What in `source` starts a process: the child-process module, or a call to one of its spawners. A regular expression's `exec` is not one. */
+function spawnFindings(source: string): string[] {
+  const found: string[] = [];
+  for (const { specifier } of importsOf(source)) if (CHILD_PROCESS.test(specifier)) found.push(`imports ${specifier}`);
+  const visit = (node: ts.Node) => {
+    if (ts.isCallExpression(node)) {
+      const callee = ts.isIdentifier(node.expression) ? node.expression.text : ts.isPropertyAccessExpression(node.expression) && node.expression.name.text !== "exec" ? node.expression.name.text : "";
+      if (SPAWNERS.has(callee)) found.push(`calls ${callee}()`);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(ts.createSourceFile("x.ts", source, ts.ScriptTarget.Latest, true));
+  return found;
+}
 
 /** Every place `source` imports a module, as `{ specifier, typeOnly }`. Static, re-exported and dynamic (a dynamic import is never type-only). */
 function importsOf(source: string): { specifier: string; typeOnly: boolean }[] {
@@ -237,21 +252,6 @@ function importsOf(source: string): { specifier: string; typeOnly: boolean }[] {
   };
   visit(ts.createSourceFile("x.ts", source, ts.ScriptTarget.Latest, true));
   return out;
-}
-
-/** What in `source` starts a process: the child-process module, or a call to one of its spawners. A regular expression's `exec` is not one. */
-function spawnFindings(source: string): string[] {
-  const found: string[] = [];
-  for (const { specifier } of importsOf(source)) if (CHILD_PROCESS.test(specifier)) found.push(`imports ${specifier}`);
-  const visit = (node: ts.Node) => {
-    if (ts.isCallExpression(node)) {
-      const callee = ts.isIdentifier(node.expression) ? node.expression.text : ts.isPropertyAccessExpression(node.expression) && node.expression.name.text !== "exec" ? node.expression.name.text : "";
-      if (SPAWNERS.has(callee)) found.push(`calls ${callee}()`);
-    }
-    ts.forEachChild(node, visit);
-  };
-  visit(ts.createSourceFile("x.ts", source, ts.ScriptTarget.Latest, true));
-  return found;
 }
 
 const adapterImportsOf = (source: string) => importsOf(source).map((i) => i.specifier).filter((spec) => /(^|\/)[a-z-]*adapter(\.ts)?$/.test(spec));

@@ -20,31 +20,6 @@ import { ticketDir } from "./ticket-paths.ts";
 
 const WAITED = "NBF-2";
 
-/** A run NBF-1 with all its rounds used, whose pull request got new review feedback after its last round ended, so the next watch is at the cap; the tracker holds NBF-2, which a planner may wait on. */
-async function cappedRun(over: { planner?: boolean } = {}) {
-  const tracker = trackerWith("Make the pages draw their last data at once.");
-  tracker.seed(fakeTicket(WAITED));
-  const run = await standoffRun({ tickets: over.planner === false ? {} : PLANNER, tracker, rounds: MAX_FEEDBACK_ROUNDS });
-  run.pull.feedback = { feedbackAt: clock.ms + MINUTE, authors: ["a-human"] };
-  const dir = ticketDir(run.fixture.settings, "NBF-1");
-  const status = () => runStatus(run.entry());
-  /** The watch finds the feedback at the cap, and the tick starts whatever it queued. */
-  const reachCap = async () => {
-    await run.pool.watchFeedback();
-    await run.pool.tick();
-    await settled();
-  };
-  /** The planner ends its round, having written `decision` beside its outcome, or the outcome `outcome` alone. */
-  const plannerEnds = async (decision: object | null, outcome: object = { kind: "reviewed" }) => {
-    if (decision !== null) writeFileSync(join(dir, CAP_DECISION_FILE), JSON.stringify(decision));
-    writeFileSync(join(dir, "outcome.json"), JSON.stringify(outcome));
-    run.fixture.status.set(herdrName("NBF-1"), "idle");
-    await run.pool.tick();
-    await settled();
-  };
-  return { ...run, tracker, dir, status, reachCap, plannerEnds };
-}
-
 test("A11-343: a run that reaches the round cap gets a planner round and no Needs-you note: the planner's brief names the rounds, the feedback and the way out, and its Stop is held to a decision", async () => {
   const { entry, fixture, dir, status, reachCap } = await cappedRun();
   await reachCap();
@@ -201,6 +176,31 @@ async function waitingOn(ticket: string) {
   await run.reachCap();
   await run.plannerEnds({ decision: "waiting", ticket, reason: "needs its fix" });
   return run;
+}
+
+/** A run NBF-1 with all its rounds used, whose pull request got new review feedback after its last round ended, so the next watch is at the cap; the tracker holds NBF-2, which a planner may wait on. */
+async function cappedRun(over: { planner?: boolean } = {}) {
+  const tracker = trackerWith("Make the pages draw their last data at once.");
+  tracker.seed(fakeTicket(WAITED));
+  const run = await standoffRun({ tickets: over.planner === false ? {} : PLANNER, tracker, rounds: MAX_FEEDBACK_ROUNDS });
+  run.pull.feedback = { feedbackAt: clock.ms + MINUTE, authors: ["a-human"] };
+  const dir = ticketDir(run.fixture.settings, "NBF-1");
+  const status = () => runStatus(run.entry());
+  /** The watch finds the feedback at the cap, and the tick starts whatever it queued. */
+  const reachCap = async () => {
+    await run.pool.watchFeedback();
+    await run.pool.tick();
+    await settled();
+  };
+  /** The planner ends its round, having written `decision` beside its outcome, or the outcome `outcome` alone. */
+  const plannerEnds = async (decision: object | null, outcome: object = { kind: "reviewed" }) => {
+    if (decision !== null) writeFileSync(join(dir, CAP_DECISION_FILE), JSON.stringify(decision));
+    writeFileSync(join(dir, "outcome.json"), JSON.stringify(outcome));
+    run.fixture.status.set(herdrName("NBF-1"), "idle");
+    await run.pool.tick();
+    await settled();
+  };
+  return { ...run, tracker, dir, status, reachCap, plannerEnds };
 }
 
 test("A11-343: a wait ends when the ticket is not in the tracker, had all its pull requests closed, or has run a week; and a run its own tracker settled waits on nothing", async () => {

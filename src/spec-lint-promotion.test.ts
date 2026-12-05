@@ -31,7 +31,7 @@ import { fakeRow as worldRow } from "./plugins/fakes/code-host-rows.ts";
 
 afterEach(() => forgetActivation());
 
-// --- fixtures -----------------------------------------------------------------------------------------------------------------
+// --- fixtures
 
 const ROW = 1017;
 const TEST_FILE = "src/spec-lint-promotion.test.ts";
@@ -59,17 +59,6 @@ const lintDeps = (over: Partial<LintDeps> = {}): LintDeps => ({ fileExists: (pat
 
 const ACCEPTANCE = `bash -c 'AGENT_ORG_HOST=/home/agent/repos/a11y-witness/.agent-org/host.json npx rstest run --config scripts/rstest/rstest.config.ts ${TEST_FILE}'`;
 const OPEN_CHECK = "git grep -c \"specLintRefusalReason\" origin/main -- src | wc -l";
-/** A row body that passes the claim template; `spec` and `marker` are what the lint wiring reads. `null` leaves either out. */
-function body({ region = `agent-org:src/row-file.ts\nagent-org:${TEST_FILE}`, spec = GOOD as string | null, marker = `Tests-first: ${TEST_FILE}` as string | null } = {}): string {
-  // The marker is ABOVE the Region: below it, it would be inside the Region section and its path read as a bare Region entry.
-  return [
-    marker === null ? "" : `${marker}\n`,
-    `## Region\n\n\`\`\`\n${region}\n\`\`\`\n`,
-    `## Acceptance\n\n\`\`\`bash\n${ACCEPTANCE}\n\`\`\`\n`,
-    `## Open-check\n\n\`\`\`\n${OPEN_CHECK}\n\`\`\`\n`,
-    spec === null ? "" : `\`\`\`spec\n${spec}\n\`\`\`\n`,
-  ].filter((part) => part !== "").join("\n");
-}
 
 const on = (over: SpecLintAtPromotion = {}): SpecLintAtPromotion => ({ enabled: true, deps: lintDeps(), record: () => {}, ...over });
 /** `promoteRefusalReason` of an EXISTING row (`filing` false: it has an issue number), with the absent-top-dir rule's clones taken off the disk so only the lint can refuse. */
@@ -124,7 +113,19 @@ function fakeRow(options: { body: string | null; labels?: string[]; failLabelWri
   return { row, deps, writes, comments, ensured };
 }
 
-// --- the provider: a fake network behind the real `decide` ---------------------------------------------------------------------------
+/** A row body that passes the claim template; `spec` and `marker` are what the lint wiring reads. `null` leaves either out. */
+function body({ region = `agent-org:src/row-file.ts\nagent-org:${TEST_FILE}`, spec = GOOD as string | null, marker = `Tests-first: ${TEST_FILE}` as string | null } = {}): string {
+  // The marker is ABOVE the Region: below it, it would be inside the Region section and its path read as a bare Region entry.
+  return [
+    marker === null ? "" : `${marker}\n`,
+    `## Region\n\n\`\`\`\n${region}\n\`\`\`\n`,
+    `## Acceptance\n\n\`\`\`bash\n${ACCEPTANCE}\n\`\`\`\n`,
+    `## Open-check\n\n\`\`\`\n${OPEN_CHECK}\n\`\`\`\n`,
+    spec === null ? "" : `\`\`\`spec\n${spec}\n\`\`\`\n`,
+  ].filter((part) => part !== "").join("\n");
+}
+
+// --- the provider: a fake network behind the real `decide`
 
 const KEY_PATH = "/fake/typesafe/key";
 const HOST = { schema: 1, home: "/h", binDir: "/h/bin", primary: "a", projects: [{ id: "a", checkout: "/h/a" }], gh: { workers: "/h/w", leads: "/h/l", leadsHeader: [], leadsWorkspaces: [] } };
@@ -154,9 +155,7 @@ function rig(opts: { triage?: unknown; switches?: string; reply?: { status?: num
 }
 const SWITCH_ON = JSON.stringify({ "spec-review": true });
 
-// =================================================================================================================================
 // WIRING 1: THE LINT AT PROMOTION
-// =================================================================================================================================
 
 test("1. MUTATION TARGET: with rows.specLint on, an assertion-free case refuses the promotion and the refusal names `tests.cases[0].then`", () => {
   const reason = reasonOf(body({ spec: ASSERTION_FREE }), on());
@@ -252,9 +251,7 @@ function syncWithStderr<T>(fn: () => T): { result: T; stderr: string } {
   }
 }
 
-// =================================================================================================================================
 // WIRING 3: THE LOG OF THE REFUSALS
-// =================================================================================================================================
 
 test("3. MUTATION TARGET: a refusal is told to `record` as (row, field, rule), once per finding, and a clean or unchecked row is told nothing", () => {
   const told: [number, { field: string; rule: string }[]][] = [];
@@ -302,9 +299,7 @@ test("3. MUTATION TARGET: the promote act logs its own refusal to the failure le
   assert.deepEqual(entries.map(({ classKey, ref }) => [classKey, ref]), [[SPEC_LINT_REFUSED_KIND, "#1017 tests.cases[0].then no-assertion"]]);
 });
 
-// =================================================================================================================================
 // WIRING 2: JEV'S SPEC REVIEW
-// =================================================================================================================================
 
 test("2. `spec-review` is a decision use, so the seam can switch it and a host can leave it off", () => {
   assert.ok((DECISION_USES as readonly string[]).includes("spec-review"));
@@ -402,9 +397,7 @@ test("2. MUTATION TARGET: a write that fails is said on stderr and never thrown;
   assert.deepEqual(thrown.writes, []);
 });
 
-// =================================================================================================================================
 // THE ACT AS `main` RUNS IT: promote, then read
-// =================================================================================================================================
 
 test("2. MUTATION TARGET: `promoteAndReviewRow` promotes first, then reads the spec: a score under 3 is a Ready row WITH the label, and the exit code is 0", async () => {
   const fake = fakeRow({ body: body() });

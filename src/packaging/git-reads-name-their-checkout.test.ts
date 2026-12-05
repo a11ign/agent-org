@@ -31,7 +31,7 @@ import { createFakeCodeHost } from "../plugins/fakes/code-host.ts";
 
 afterEach(() => forgetActivation());
 
-// --- the parser -------------------------------------------------------------------------------------------------------------------
+// --- the parser
 
 interface CallSite { file: string; line: number; call: string }
 
@@ -48,6 +48,19 @@ function skipString(text: string, at: number): number {
   throw new Error(`unterminated string at ${at}`);
 }
 
+/** `<identifier>("git", ...)`: matched by shape and not by function name, because a local `run()` or `git()` seam is how a spawn slips a list of names. */
+const GIT_CALL = /\b[A-Za-z_$][\w$]*\(\s*(["'])git\1/g;
+
+/** Every `git` call in `file`, comments stripped, a call that wraps over several lines read as ONE call (its text is the whole of it). */
+export function gitCallSites({ path, text }: ToolFile): CallSite[] {
+  const code = stripComments(text);
+  return [...code.matchAll(GIT_CALL)].map((m) => {
+    const open = (m.index ?? 0) + m[0].indexOf("(");
+    const call = code.slice(m.index, skipBalanced(code, open, "(", ")"));
+    return { file: path, line: code.slice(0, m.index).split("\n").length, call };
+  });
+}
+
 /** Index just past the bracket pair opening at `at`, strings skipped. Throws when it never closes: a parse that fails must be loud. */
 function skipBalanced(text: string, at: number, open: string, close: string): number {
   let depth = 0;
@@ -62,26 +75,13 @@ function skipBalanced(text: string, at: number, open: string, close: string): nu
   throw new Error(`unbalanced ${open}${close} at ${at}`);
 }
 
-/** `<identifier>("git", ...)`: matched by shape and not by function name, because a local `run()` or `git()` seam is how a spawn slips a list of names. */
-const GIT_CALL = /\b[A-Za-z_$][\w$]*\(\s*(["'])git\1/g;
-
-/** Every `git` call in `file`, comments stripped, a call that wraps over several lines read as ONE call (its text is the whole of it). */
-export function gitCallSites({ path, text }: ToolFile): CallSite[] {
-  const code = stripComments(text);
-  return [...code.matchAll(GIT_CALL)].map((m) => {
-    const open = (m.index ?? 0) + m[0].indexOf("(");
-    const call = code.slice(m.index, skipBalanced(code, open, "(", ")"));
-    return { file: path, line: code.slice(0, m.index).split("\n").length, call };
-  });
-}
-
 /** A call names its checkout when its text carries a `cwd`, a `-C` or the tick's `PROJECT_GIT`/`gitInvocation` -- and the name is not `process.cwd()`. */
 export function namesItsCheckout({ call }: CallSite): boolean {
   const named = /\bcwd\b|["']-C["']|\bPROJECT_GIT\b|\bgitInvocation\(/.test(call);
   return named && !/process\.cwd\(\)/.test(call);
 }
 
-// --- (2) the population -----------------------------------------------------------------------------------------------------------
+// --- (2) the population
 
 /**
  * `session`: a CLI, hook or test library an author runs from THEIR OWN worktree of the project, so the working directory IS the checkout
@@ -193,7 +193,7 @@ test("#3366 (2) the `ls-files` of `trackedTopLevelDirs` is IN the population and
   assert.equal(namesItsCheckout(own[0]), true);
 });
 
-// --- (1) behaviour ----------------------------------------------------------------------------------------------------------------
+// --- (1) behaviour
 
 const DAY_MS = 86_400_000;
 const REPO_URL = `https://github.com/${REPO}.git`;
@@ -247,7 +247,7 @@ test("#3363 (1) CONTROL: the same process with git run WITHOUT a checkout reads 
   }));
 });
 
-// --- (3) the refusal tells the two causes apart -----------------------------------------------------------------------------------
+// --- (3) the refusal tells the two causes apart
 
 test("#3363 (3) a base whose repository is NOT the project's is refused as the wrong checkout, naming the origin, and not as stale", () => {
   withGitSandbox((tool) => {

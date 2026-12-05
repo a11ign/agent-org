@@ -14,7 +14,7 @@ import { recording } from "./recording-run.test.support.ts";
 const rows = () => createRows(() => rowsReadHelpers() as unknown as RowsHelpers);
 const REPO = "a11ign/agent-org";
 
-// --- the checks `main` requires ---------------------------------------------------------------------------------------------------------
+// --- the checks `main` requires
 
 test("#5020: the required checks are read from the rulesets first, and from branch protection only when the rulesets give nothing", () => {
   const rulesets = recording([{ type: "pull_request" }, { type: "required_status_checks", parameters: { required_status_checks: [{ context: "gate" }, { context: "gate" }, { context: "sweep" }] } }]);
@@ -45,7 +45,7 @@ test("main's tip is one REST read projected to its sha and committer date; a bod
   assert.throws(() => rows().mainTipOf({ run: recording(new Error("HTTP 403")).run }), /HTTP 403/);
 });
 
-// --- pull requests ----------------------------------------------------------------------------------------------------------------------
+// --- pull requests
 
 test("#3892: the pull requests of a branch are listed in every state, and null when the answer is not a list", () => {
   const read = recording([{ number: 4, state: "CLOSED" }, { number: 5, state: "MERGED" }]);
@@ -102,7 +102,7 @@ test("the merge queue's runs: the newest 50 with or without their conclusion, th
   assert.deepEqual(job.asked, [["api", `repos/${REPO}/actions/jobs/77`, "--jq", "{conclusion, runner_name, steps: (.steps // [] | length)}"]]);
 });
 
-// --- the lists --------------------------------------------------------------------------------------------------------------------------
+// --- the lists
 
 test("agent-org#1624: the open rows are one `issue list`, and an answer that parses but is not a list THROWS, saying what it was", () => {
   const read = recording([{ number: 4 }]);
@@ -121,7 +121,7 @@ test("#472: the labels with a prefix are listed from the repository's labels; ZE
   assert.throws(() => rows().labelNamesWithPrefix({ prefix: "answer:", run: recording(new Error("HTTP 502")).run }), /HTTP 502/);
 });
 
-// --- closed rows ------------------------------------------------------------------------------------------------------------------------
+// --- closed rows
 
 /** A REST world: issue 7 closed with the claim label and 150 comments, 8 open, 9 absent (HTTP 404). */
 function claimWorld() {

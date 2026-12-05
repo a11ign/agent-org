@@ -22,24 +22,8 @@ import type { TraceEvent } from "./store.ts";
 /** what a read leaves for the one that resumes after it */
 export type CodexCarry = { session: string | null; model: string | null; inputAt: number | null };
 
-/** `response_item` payloads that are sent TO the model as input: an order or developer message, or the output of a tool the model called. */
-function isModelInput(record: any) {
-  const payload = record?.payload;
-  if (record?.type === "event_msg") return payload?.type === "task_started";
-  if (record?.type !== "response_item") return false;
-  if (payload?.type === "message") return payload.role === "user" || payload.role === "developer";
-  return payload?.type === "custom_tool_call_output" || payload?.type === "function_call_output";
-}
-
 /** A rollout's id: the uuid ending its file name (`rollout-<time>-<uuid>.jsonl`), which is what `CODEX_THREAD_ID` holds in a shell that session started (measured 2026-10-05 in `~/.codex/sessions`), so `plugins/github/wrapper/gh`'s id on a call names it (#3589). */
 export const rolloutId = (file: string) => basename(file).match(/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\.jsonl$/)?.[1];
-
-/** The session's name from the directory it ran in. */
-function sessionNamed(cwd: string | undefined, file: string, rowRepo: string) {
-  const name = cwd ? basename(cwd) : "";
-  if (/^reviewer-/.test(name) && subjectOfSession(name, rowRepo).pr !== null) return name;
-  return name ? `codex:${name}` : `unnamed:${basename(file)}`;
-}
 
 /**
  * Every turn one Codex session file holds, or the part of it from a resume point. `consumed` is how many bytes of `text` are turned into events: a final line that is
@@ -72,4 +56,20 @@ export function eventsOfCodexSession({ text, file, rowRepo, carry = null }: { te
     };
   });
   return { session: named, events, unreadable: unreadable.length, consumed: end, carry: { session, model, inputAt } };
+}
+
+/** The session's name from the directory it ran in. */
+function sessionNamed(cwd: string | undefined, file: string, rowRepo: string) {
+  const name = cwd ? basename(cwd) : "";
+  if (/^reviewer-/.test(name) && subjectOfSession(name, rowRepo).pr !== null) return name;
+  return name ? `codex:${name}` : `unnamed:${basename(file)}`;
+}
+
+/** `response_item` payloads that are sent TO the model as input: an order or developer message, or the output of a tool the model called. */
+function isModelInput(record: any) {
+  const payload = record?.payload;
+  if (record?.type === "event_msg") return payload?.type === "task_started";
+  if (record?.type !== "response_item") return false;
+  if (payload?.type === "message") return payload.role === "user" || payload.role === "developer";
+  return payload?.type === "custom_tool_call_output" || payload?.type === "function_call_output";
 }

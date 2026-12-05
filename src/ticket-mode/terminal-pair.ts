@@ -32,23 +32,6 @@ const ended = (outcome: "failed" | "finished", run: string, kind: "ticket" | "wr
   ({ state: "ended", outcome, run, kind, ...(reason === undefined ? {} : { reason }) });
 
 /**
- * The values a link carries when it is `template` with each `{workspace}`, `{pane}` and `{key}` filled in, or null when it is not that address. Each value
- * is read as `terminalLink` encoded it, so one that cannot be decoded is not the address either. PURE.
- */
-export function runOfTerminalLink(template: string, link: string): TerminalValues | null {
-  const parts = template.split(/\{(workspace|pane|key)\}/);
-  const literals = parts.filter((_, i) => i % 2 === 0);
-  const names = parts.filter((_, i) => i % 2 === 1);
-  const matched = new RegExp(`^${literals.map(escapeRegExp).join("([^&#/?]*)")}$`).exec(link);
-  if (matched === null) return null;
-  try {
-    return Object.fromEntries(names.map((name, i) => [name, decodeURIComponent(matched[i + 1])]));
-  } catch {
-    return null;
-  }
-}
-
-/**
  * The run that holds the terminal a link names: `live` when a run's agent is in it now (a ticket run, parked or running; a new-ticket run or a publish run
  * while it runs), `ended` with the run it was when that run has ended, and `unknown` for a link no run holds, or one that is not the template's address.
  * A run that holds it now is live, whatever a run that held it before says. PURE.
@@ -68,6 +51,23 @@ export function terminalRunOf(queue: Queue, template: string, link: string): Ter
   return { state: "unknown" };
 }
 
+/**
+ * The values a link carries when it is `template` with each `{workspace}`, `{pane}` and `{key}` filled in, or null when it is not that address. Each value
+ * is read as `terminalLink` encoded it, so one that cannot be decoded is not the address either. PURE.
+ */
+export function runOfTerminalLink(template: string, link: string): TerminalValues | null {
+  const parts = template.split(/\{(workspace|pane|key)\}/);
+  const literals = parts.filter((_, i) => i % 2 === 0);
+  const names = parts.filter((_, i) => i % 2 === 1);
+  const matched = new RegExp(`^${literals.map(escapeRegExp).join("([^&#/?]*)")}$`).exec(link);
+  if (matched === null) return null;
+  try {
+    return Object.fromEntries(names.map((name, i) => [name, decodeURIComponent(matched[i + 1])]));
+  } catch {
+    return null;
+  }
+}
+
 /** A terminal pairing code, or the reason there is none. */
 export type TerminalMint = Readonly<{ code: string; note?: undefined }> | Readonly<{ code: null; note: string }>;
 
@@ -82,25 +82,6 @@ export type MintDeps = Readonly<{
 
 /** A pairing code is six digits, as herdr web ui's `pair` prints it. Anything else is refused, so the link goes out plain. */
 const CODE = /^\d{6}$/;
-
-/**
- * The bearer token herdr web ui's `pair` reads: `HERDR_WEB_TOKEN` from `env`, then from `.env`, where a later file wins, as the plugin merges them.
- * An empty value means no token. PURE over `read`.
- */
-export function pluginToken(configDir: string, read: (path: string) => string | null): string | null {
-  let token: string | undefined;
-  for (const name of ["env", ".env"]) {
-    const text = read(join(configDir, name));
-    if (text === null) continue;
-    for (const line of text.split("\n")) {
-      const trimmed = line.trim();
-      const eq = trimmed.indexOf("=");
-      if (trimmed.length === 0 || trimmed.startsWith("#") || eq <= 0) continue;
-      if (trimmed.slice(0, eq).trim() === "HERDR_WEB_TOKEN") token = trimmed.slice(eq + 1).trim().replace(/^["']|["']$/g, "");
-    }
-  }
-  return token === undefined || token === "" ? null : token;
-}
 
 /**
  * A code for the worker terminal on `port`, this machine's own (`localTerminalPort`). `{ code: null, note }` when there is no such port, which
@@ -127,4 +108,23 @@ export async function mintTerminalCode(settings: TicketSettings, port: number | 
   }
   const code = typeof body === "object" && body !== null ? (body as { code?: unknown }).code : undefined;
   return typeof code === "string" && CODE.test(code) ? { code } : { code: null, note: "the worker terminal's answer names no pairing code" };
+}
+
+/**
+ * The bearer token herdr web ui's `pair` reads: `HERDR_WEB_TOKEN` from `env`, then from `.env`, where a later file wins, as the plugin merges them.
+ * An empty value means no token. PURE over `read`.
+ */
+export function pluginToken(configDir: string, read: (path: string) => string | null): string | null {
+  let token: string | undefined;
+  for (const name of ["env", ".env"]) {
+    const text = read(join(configDir, name));
+    if (text === null) continue;
+    for (const line of text.split("\n")) {
+      const trimmed = line.trim();
+      const eq = trimmed.indexOf("=");
+      if (trimmed.length === 0 || trimmed.startsWith("#") || eq <= 0) continue;
+      if (trimmed.slice(0, eq).trim() === "HERDR_WEB_TOKEN") token = trimmed.slice(eq + 1).trim().replace(/^["']|["']$/g, "");
+    }
+  }
+  return token === undefined || token === "" ? null : token;
 }

@@ -52,24 +52,26 @@ const NO_PROJECT = "This machine declares no project: its host file names no pri
 /** `project-config.ts`, loaded now. Its import resolves the project of this process, and a machine whose project cannot be resolved refuses here. */
 const loadProjectConfigModule = (): Promise<ProjectConfig> => import("../project-config.ts");
 
-/**
- * The path of the project declaration the Settings page reads and a save edits: `projectPath` when one is named (a test's), else the primary checkout's
- * `.agent-org/project.json`. Null when this machine declares no project, so there is no file to read or to edit. Throws when the project cannot be resolved.
- */
-export async function projectPathOf(options: Pick<SettingsReadOptions, "projectPath" | "loadProject">, host: Json): Promise<string | null> {
-  if (options.projectPath === undefined && isTicketOnly(host)) return null;
-  const config = await (options.loadProject ?? loadProjectConfigModule)();
-  if (options.projectPath === undefined && config.HOME_CHECKOUT === config.TICKET_ONLY_CHECKOUT) return null;
-  return options.projectPath ?? join(config.HOME_CHECKOUT, config.PROJECT_DECLARATION_PATH);
+/** The Settings page's view, read now from the files it describes. A refused file is a refusal in the view, and the rest of the view still draws. */
+export async function readSettingsView(options: SettingsReadOptions): Promise<View> {
+  const file = hostFile(options.hostPath);
+  if ("refusal" in file) {
+    const host: Section = { file: "host.json", raw: null, refusal: file.refusal };
+    // The host file's refusal stands for the block too: with no file there are no ticket keys to draw.
+    return viewOver(options, { host, tickets: { file: "host.json (tickets)", raw: null, refusal: null }, project: { file: "project.json", raw: null, refusal: null }, notes: [], hostWriter: {}, hostRaw: null });
+  }
+  const project = await projectSection(options, file.host);
+  return viewOver(options, { host: await hostSection(file.text, options.hostPath, file.host), tickets: ticketsSection(file.host), project: project.section, notes: project.notes,
+    hostWriter: writerOfHost(file.host), hostRaw: file.host });
 }
 
-/** The text of a file, or null when it cannot be read. */
-function readOrNull(path: string): string | null {
-  try {
-    return readFileSync(path, "utf8");
-  } catch {
-    return null;
-  }
+/** The host file's text and parsed object, or the refusal that says why it cannot be read. */
+function hostFile(hostPath: string): { text: string; host: Json } | { refusal: string } {
+  const text = readOrNull(hostPath);
+  if (text === null) return { refusal: `ticket mode: \`${HOST_FILE_ENV}\` names ${hostPath}, which cannot be read` };
+  const host = objectOf(text);
+  if (host === null) return { refusal: `ticket mode: \`${HOST_FILE_ENV}\` names ${hostPath}, which is not valid JSON` };
+  return { text, host };
 }
 
 /** The parsed JSON object of `text`, or null when it is not one. */
@@ -83,23 +85,13 @@ function objectOf(text: string | null): Json | null {
   }
 }
 
-/** Where the number of workers comes from: the queue file when it names one, else the host file's `tickets.max`, else the built-in default. */
-function maxSource(queuePath: string, host: Json): "queue.json" | "host.json" | "built-in default" {
-  const queue = objectOf(readOrNull(queuePath));
-  if (queue !== null && typeof queue.max === "number") return "queue.json";
-  return isObject(host.tickets) && host.tickets.max !== undefined ? "host.json" : "built-in default";
-}
-
-/** The saved choice parts this board offers, each one only when the file names one it offers. */
-function savedChoice(path: string): Partial<Record<ChoicePart, string>> {
-  const saved = objectOf(readOrNull(path)) ?? {};
-  const offered = (part: ChoicePart, allowed: readonly string[]) => (typeof saved[part] === "string" && allowed.includes(saved[part]) ? { [part]: saved[part] } : {});
-  return { ...offered("model", MODELS), ...offered("effort", EFFORTS), ...offered("planModel", MODELS), ...offered("planEffort", EFFORTS), ...offered("writerModel", MODELS), ...offered("writerEffort", EFFORTS) };
-}
-
-/** The host file's top level, read by `parseHostConfig`, unless the file is a ticket-only one, which names no project to read it against. */
-async function hostSection(text: string, hostPath: string, host: Json): Promise<Section> {
-  return { file: "host.json", raw: host, refusal: await hostLevelRefusal(text, hostPath, host) };
+/** The text of a file, or null when it cannot be read. */
+function readOrNull(path: string): string | null {
+  try {
+    return readFileSync(path, "utf8");
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -124,26 +116,20 @@ async function declarationOf(path: string): Promise<Section> {
   return { file: "project.json", raw: objectOf(text), refusal: await projectRefusal(text, path) };
 }
 
-/** The host file's text and parsed object, or the refusal that says why it cannot be read. */
-function hostFile(hostPath: string): { text: string; host: Json } | { refusal: string } {
-  const text = readOrNull(hostPath);
-  if (text === null) return { refusal: `ticket mode: \`${HOST_FILE_ENV}\` names ${hostPath}, which cannot be read` };
-  const host = objectOf(text);
-  if (host === null) return { refusal: `ticket mode: \`${HOST_FILE_ENV}\` names ${hostPath}, which is not valid JSON` };
-  return { text, host };
+/**
+ * The path of the project declaration the Settings page reads and a save edits: `projectPath` when one is named (a test's), else the primary checkout's
+ * `.agent-org/project.json`. Null when this machine declares no project, so there is no file to read or to edit. Throws when the project cannot be resolved.
+ */
+export async function projectPathOf(options: Pick<SettingsReadOptions, "projectPath" | "loadProject">, host: Json): Promise<string | null> {
+  if (options.projectPath === undefined && isTicketOnly(host)) return null;
+  const config = await (options.loadProject ?? loadProjectConfigModule)();
+  if (options.projectPath === undefined && config.HOME_CHECKOUT === config.TICKET_ONLY_CHECKOUT) return null;
+  return options.projectPath ?? join(config.HOME_CHECKOUT, config.PROJECT_DECLARATION_PATH);
 }
 
-/** The Settings page's view, read now from the files it describes. A refused file is a refusal in the view, and the rest of the view still draws. */
-export async function readSettingsView(options: SettingsReadOptions): Promise<View> {
-  const file = hostFile(options.hostPath);
-  if ("refusal" in file) {
-    const host: Section = { file: "host.json", raw: null, refusal: file.refusal };
-    // The host file's refusal stands for the block too: with no file there are no ticket keys to draw.
-    return viewOver(options, { host, tickets: { file: "host.json (tickets)", raw: null, refusal: null }, project: { file: "project.json", raw: null, refusal: null }, notes: [], hostWriter: {}, hostRaw: null });
-  }
-  const project = await projectSection(options, file.host);
-  return viewOver(options, { host: await hostSection(file.text, options.hostPath, file.host), tickets: ticketsSection(file.host), project: project.section, notes: project.notes,
-    hostWriter: writerOfHost(file.host), hostRaw: file.host });
+/** The host file's top level, read by `parseHostConfig`, unless the file is a ticket-only one, which names no project to read it against. */
+async function hostSection(text: string, hostPath: string, host: Json): Promise<Section> {
+  return { file: "host.json", raw: host, refusal: await hostLevelRefusal(text, hostPath, host) };
 }
 
 /** The view over what was read: the sections, the choice saved, the number of workers and its source, and the plugins the board runs with and their contracts. */
@@ -164,6 +150,20 @@ function viewOver(options: SettingsReadOptions, sections: Sections): View {
     // A11-447: the tracker rows only the tracker this host does not name declares are not in use here.
     otherPlugins: keysOfOtherPlugins("tracker", options.settings.providers.blocks.tracker.provider),
   });
+}
+
+/** The saved choice parts this board offers, each one only when the file names one it offers. */
+function savedChoice(path: string): Partial<Record<ChoicePart, string>> {
+  const saved = objectOf(readOrNull(path)) ?? {};
+  const offered = (part: ChoicePart, allowed: readonly string[]) => (typeof saved[part] === "string" && allowed.includes(saved[part]) ? { [part]: saved[part] } : {});
+  return { ...offered("model", MODELS), ...offered("effort", EFFORTS), ...offered("planModel", MODELS), ...offered("planEffort", EFFORTS), ...offered("writerModel", MODELS), ...offered("writerEffort", EFFORTS) };
+}
+
+/** Where the number of workers comes from: the queue file when it names one, else the host file's `tickets.max`, else the built-in default. */
+function maxSource(queuePath: string, host: Json): "queue.json" | "host.json" | "built-in default" {
+  const queue = objectOf(readOrNull(queuePath));
+  if (queue !== null && typeof queue.max === "number") return "queue.json";
+  return isObject(host.tickets) && host.tickets.max !== undefined ? "host.json" : "built-in default";
 }
 
 /** The `tickets` block, read by `parseTicketSettings`, with the block (or none) as its raw. */

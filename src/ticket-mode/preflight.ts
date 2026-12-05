@@ -31,37 +31,10 @@ export const FAIL_RETRY_MS = 60_000;
 export const REASON_CHARS = 300;
 
 /** What a command's own words are cleaned of before the board shows them: terminal colour codes. */
-// eslint-disable-next-line no-control-regex -- an escape sequence is exactly what this removes
 const ANSI = /\u001b\[[0-9;]*[A-Za-z]/g;
-
-/** The first line a command printed, with no colour and at most {@link REASON_CHARS} characters, or null when it printed nothing. */
-export function firstLine(output: string): string | null {
-  const line = output.replace(ANSI, "").split("\n").map((l) => l.trim()).find((l) => l !== "");
-  return line === undefined ? null : line.slice(0, REASON_CHARS);
-}
-
-/** The words that say why a run did not pass: what the command printed, or how it ended. PURE. */
-export function reasonOf(run: PreflightRun, timeoutSeconds: number): string {
-  if (run.timedOut) return firstLine(run.output) ?? `did not finish within ${timeoutSeconds} s`;
-  return firstLine(run.output) ?? (run.status === null ? "was stopped before it finished" : `exited ${run.status} and printed nothing`);
-}
 
 /** What one pass over the commands came to: all passed, or the first that did not. */
 export type PreflightResult = Readonly<{ ok: true }> | Readonly<{ ok: false; name: string; reason: string }>;
-
-/** Run each command in order and stop at the first that does not exit 0. A command that cannot be started counts as failed, with its error as the reason. */
-export async function runPreflights(list: readonly Preflight[], exec: PreflightExec): Promise<PreflightResult> {
-  for (const { name, run, timeoutSeconds } of list) {
-    let result: PreflightRun;
-    try {
-      result = await exec(run, timeoutSeconds * 1000);
-    } catch (err) {
-      return { ok: false, name, reason: String((err as Error)?.message ?? err).split("\n")[0].slice(0, REASON_CHARS) };
-    }
-    if (result.status !== 0 || result.timedOut) return { ok: false, name, reason: reasonOf(result, timeoutSeconds) };
-  }
-  return { ok: true };
-}
 
 /**
  * The gate the pool asks before it starts a run. A pass stands for {@link PASS_FRESH_MS}, and a failure is tried again only after {@link FAIL_RETRY_MS}, so
@@ -89,6 +62,32 @@ export function createGate(list: readonly Preflight[], exec: PreflightExec, now:
   }
 
   return { check, held };
+}
+
+/** Run each command in order and stop at the first that does not exit 0. A command that cannot be started counts as failed, with its error as the reason. */
+export async function runPreflights(list: readonly Preflight[], exec: PreflightExec): Promise<PreflightResult> {
+  for (const { name, run, timeoutSeconds } of list) {
+    let result: PreflightRun;
+    try {
+      result = await exec(run, timeoutSeconds * 1000);
+    } catch (err) {
+      return { ok: false, name, reason: String((err as Error)?.message ?? err).split("\n")[0].slice(0, REASON_CHARS) };
+    }
+    if (result.status !== 0 || result.timedOut) return { ok: false, name, reason: reasonOf(result, timeoutSeconds) };
+  }
+  return { ok: true };
+}
+
+/** The words that say why a run did not pass: what the command printed, or how it ended. PURE. */
+export function reasonOf(run: PreflightRun, timeoutSeconds: number): string {
+  if (run.timedOut) return firstLine(run.output) ?? `did not finish within ${timeoutSeconds} s`;
+  return firstLine(run.output) ?? (run.status === null ? "was stopped before it finished" : `exited ${run.status} and printed nothing`);
+}
+
+/** The first line a command printed, with no colour and at most {@link REASON_CHARS} characters, or null when it printed nothing. */
+export function firstLine(output: string): string | null {
+  const line = output.replace(ANSI, "").split("\n").map((l) => l.trim()).find((l) => l !== "");
+  return line === undefined ? null : line.slice(0, REASON_CHARS);
 }
 
 /** The real executor: `sh -c` in the instance's own environment, with its output captured and no input. Resolves, whatever the exit status. */

@@ -75,86 +75,6 @@ export function bodyFromArgv(argv: string[]): string | null {
 }
 
 /**
- * #1186: HOW MANY FILES EACH DIRECTORY IN THE REGION RESERVES.
- *
- * A `/`-terminated entry claims every file beneath it -- B4 uses `regionCovers`, which has a directory
- * branch, per #941 and on purpose. So the author who writes `packages/` has reserved the package tree
- * against everyone until their row closes, and nothing told them the size of it.
- *
- * **The COUNT is the message.** Saying "this is a directory" tells them what they typed; saying it
- * reserves 1031 files tells them what they did. A warning rather than a refusal for #1158's reason: a
- * directory Region is sometimes exactly right, and blocking a correct filing to prevent a possible
- * mistake is the wrong trade for a failure whose mode is silence.
- *
- * @param {string} body @returns {string | null}
- */
-export function directoryRegionWarning(body: string): string | null {
-  const dirs = directoryReservations(body);
-  if (dirs.length === 0) return null;
-  const named = dirs.map(({ entry, files }) => `${entry} (${files} file(s))`).join(", ");
-  return `WARNING -- the \`## Region\` section declares ${dirs.length} DIRECTORY entr(ies): ${named}. `
-    + "Each reserves EVERY file beneath it against every other row until this one closes -- a one-line "
-    + "Region that reserves a thousand files looks exactly like one that reserves one. If that is what "
-    + "you mean, nothing to do; otherwise name the files, or say the exclusion in words.";
-}
-
-/**
- * #1193: A DIRECTORY DECLARED WITHOUT ITS SLASH -- the one spelling with no witness at all.
- *
- * `packages/lab/src/training` is DECLARED, reserves NOTHING, and was not reported stray either, because
- * something did take it. Both other warnings were satisfied and the author had reserved nothing.
- *
- * **It is where the old stray message SENT people.** Until #1193 that warning reported the slash-less
- * form of every declared directory -- *"declares NOTHING: packages/lab/src/training"* against a Region
- * that said `packages/lab/src/training/` -- and the obvious way to satisfy it is to delete the slash.
- * The message was followable, and following it moved the author from contradicted-but-visible to silent.
- *
- * The remedy is the one this file already uses twice: say what was declared, say what it reserves, and
- * leave the decision alone. A refusal would block the row whose author meant the file and mistyped it.
- *
- * @param {string} body
- * @returns {string | null}
- */
-export function slashlessDirectoryWarning(body: string): string | null {
-  const entries = slashlessDirectoryEntries(body);
-  if (entries.length === 0) return null;
-  return `WARNING -- the \`## Region\` section declares ${entries.length} entr(ies) that name a `
-    + `DIRECTORY with no trailing slash: ${entries.join(", ")}. Each reserves NOTHING -- `
-    + "`regionCovers` keys on the slash, so a directory without one declares only itself and no file "
-    + "beneath it. Add the slash to reserve the tree, or name the files you mean.";
-}
-
-/**
- * #1158: WHAT THE REGION LOOKS LIKE IT DECLARES AND DOES NOT — printed, never swallowed.
- *
- * A `.claude/` path declared inline reserved nothing while the same path fenced reserved normally, and
- * **nothing said so**: `row-file` accepted the row, the author read their own path back out of the body,
- * and B4 protected a file nobody had claimed. Deriving the prefix list fixes every directory that EXISTS;
- * this covers the rest — a typo, a path from another repo, a file moved since the row was drafted.
- *
- * **A PATH THIS CANNOT PLACE IS EITHER A TYPO OR A DIRECTORY THAT DOES NOT EXIST YET, and the two want
- * opposite responses.** The derivation reads `git ls-files`, so it sees only what is already TRACKED: a
- * greenfield row creating a new top-level directory reads exactly like a misspelling. That case is the
- * one where the author most wants B4 to reserve something and where nothing is reserved, so the message
- * has to name it -- a warning that reads as "you made a typo" is dismissed by the author who did not.
- *
- * A WARNING rather than a refusal, deliberately. A Region may legitimately mention a path in prose that
- * is not a declaration, and a refusal there would block a correct filing to prevent a possible mistake.
- * The failure this row is about is SILENCE; a line on stderr ends it without taking the decision away.
- *
- * @param {string} body
- * @returns {string | null}
- */
-export function unrecognisedRegionWarning(body: string): string | null {
-  const stray = unrecognisedRegionPaths(body);
-  if (stray.length === 0) return null;
-  return `WARNING -- the \`## Region\` section names ${stray.length} path-shaped item(s) that declare `
-    + `NOTHING: ${stray.join(", ")}. B4 will not reserve them and the lane labels will not see them. If `
-    + `one is a declaration, check its spelling -- or, if it names a directory this row will CREATE, note `
-    + `that nothing reserves it until it is tracked. If it is prose, this line is the only cost.`;
-}
-
-/**
  * #1117: A REGION THAT NAMES NO PATH MUST SAY IT MEANS TO.
  *
  * THE ROW'S PREMISE WAS THAT SUCH A ROW CANNOT BE FILED. Measured: it can. `missingTemplateFields`
@@ -180,27 +100,6 @@ export function unrecognisedRegionWarning(body: string): string | null {
  * @returns {string | null}
  */
 
-export function regionRefusalReason(body: string): string | null {
-  if ((declaredRegionFiles(body) ?? []).length > 0) return null;
-  // SCOPED TO THE REGION SECTION, never to the whole body. The phrase appears in prose on rows that DO
-  // change files -- this row's own body says it twice -- and a declaration that can be made accidentally
-  // somewhere else is the easy path past the check this refusal exists to close.
-  //
-  // THROUGH THE SHARED `declaresNoCommit`, NOT A REGEX (#2177 moved the sentence to `region-paths.ts`, so
-  // `row-reachability` reads the same one). My first version wrote its own, and worker-judge found it
-  // disagrees with the shared extractor BOTH WAYS: the inline form (`Region: ...`) was invisible to mine,
-  // so a row using it could not make the declaration at all; and a `###` sub-heading ENDS the section
-  // everywhere else (#170's recorded shape) while mine ran past it, so a declaration under `### Why`
-  // would have been accepted here and ignored by B4.
-  if (declaresNoCommit(body)) return null;
-  return "REFUSING to file -- the `## Region` section names no file, and nothing says that is deliberate. "
-    + "A Region naming no path reserves nothing under B4, so a row that simply FORGOT its paths is "
-    + "indistinguishable from one that has none, and nobody can route around it. Either name the files "
-    + "this row will change, or write `its deliverable is not a commit` in the Region section -- which is "
-    + "the sentence #989's in-build rule already uses for a settings change, a ruling, or a measurement "
-    + "posted on the row.";
-}
-
 /** The sentence a row uses to say which repository its paths are relative to (``The repository is **`a11ign/agent-org`**``). */
 const STATED_REPOSITORY = /\brepository is\s+\*{0,2}`([\w.-]+\/[\w.-]+)`/i;
 
@@ -210,35 +109,6 @@ const STATED_REPOSITORY = /\brepository is\s+\*{0,2}`([\w.-]+\/[\w.-]+)`/i;
  * @param {string} body @returns {string | undefined}
  */
 export const statedRepository = (body: string): string | undefined => STATED_REPOSITORY.exec(body)?.[1];
-
-/**
- * #3056: A REGION IN A KEYED REPOSITORY MUST SPELL ITS KEY, or `pr-open` refuses every path of the PR that finishes the row.
- *
- * `splitRegionEntry` reads a bare path as the project's FIRST repository's tree (ADR 0040, decision 2), so a row that says
- * "the repository is `a11ign/agent-org`" and then lists `src/x.mjs` declares a path of the OTHER repository, and the PR in
- * agent-org read all 13 of its changed paths as outside the Region (a11ign/agent-org#35) -- passed only by one
- * `Outside-Region:` line per file, a declaration saying the opposite of what the check is for. Said here, where the
- * filer still holds the row, rather than at the PR, where it costs a line per file.
- *
- * ONLY A STATED REPOSITORY IS READ: a body that names none is the project's own, whose bare paths are right, and the
- * sentence is matched on a DECLARED code repository with a non-empty key, so a prose mention of some other repository
- * never refuses. The Region is read through `declaredRegionFiles` and `splitRegionEntry`, the one parser and the one
- * place the prefix is read, so "bare" means here what it means to `pr-open`.
- * @param {string} body
- * @param {{ code?: readonly { key: string, repo: string }[] }} [declared] the project's code repositories; absent, the declaration's
- * @returns {string | null}
- */
-export function bareKeyedRegionReason(body: string, { code = homeProjectDeclaration().code }: { code?: readonly { key: string; repo: string; }[]; } = {}): string | null {
-  const stated = statedRepository(body);
-  const keyed = code.find((entry) => entry.key !== "" && entry.repo === stated);
-  if (keyed === undefined) return null;
-  const bare = (declaredRegionFiles(body) ?? []).filter((entry) => splitRegionEntry(entry).key === "");
-  if (bare.length === 0) return null;
-  const example = `${keyed.key}:${bare[0]}`;
-  return `REFUSING to file -- the body says its repository is ${keyed.repo}, but ${bare.length} \`## Region\` entr(ies) are spelled bare: `
-    + `${bare.join(", ")}. A bare path is the project's FIRST repository's tree, so \`pr-open --repo ${keyed.repo}\` would read every `
-    + `changed path of the PR as outside the Region. Prefix each with the repository's key: \`${example}\` (#3056).`;
-}
 
 /**
  * #855: A `--ready` ROW'S REGION NAMES A DIRECTORY ITS REPOSITORY HAS, or it is refused here, before `gh` runs. Measured on a11ign#4957
@@ -331,110 +201,6 @@ const LOOKS_LIKE_A_COMMAND = /^\s*(?:\$\s+)?(?:pnpm|npx|npm|node|git|gh|grep|rg|
  */
 const PROMPTED_COMMAND = /^\s*\$\s+\S/;
 
-/** @param {string | undefined} line @returns {boolean} */
-function isCommandLine(line: string | undefined): boolean {
-  return line !== undefined && (PROMPTED_COMMAND.test(line) || LOOKS_LIKE_A_COMMAND.test(line));
-}
-
-/**
- * Is there a transcript in `section` whose OUTPUT sits directly under its COMMAND?
- *
- * #1174 clause 2, and the clause that carries the row: **adjacency is the property.** A check asking only
- * whether a command and a number both appear in the block would bless exactly the bodies this rule exists
- * to catch -- a command at the top and an unrelated figure pasted at the bottom, which is what a
- * reconstructed transcript looks like. My own #1161 was that shape: `Run at <sha>` above a block printing
- * a number the command cannot produce.
- *
- * @param {string} section @returns {boolean}
- */
-function hasAdjacentTranscript(section: string): boolean {
-  for (const fence of section.match(/```[\s\S]*?```/g) ?? []) {
-    const lines = fence.split("\n").slice(1, -1).filter((l) => l.trim() !== "");
-    for (let i = 0; i < lines.length - 1; i += 1) {
-      // A command with a NON-command line straight after it, inside one fence. Two commands in a row are
-      // two commands; a command as the last line of a fence printed nothing here.
-      if (isCommandLine(lines[i]) && lines[i + 1] !== undefined && !isCommandLine(lines[i + 1])) return true;
-    }
-  }
-  return false;
-}
-
-/**
- * #1174: AN OPEN-CHECK THAT ASSERTS AN OUTPUT MUST SHOW ONE, ADJACENT TO THE COMMAND.
- *
- * Eleven instances between two engineers in one day, of which three were open-checks written from belief:
- * `Prints \`0\` today -- I ran it` against a command that prints 7, with the file refuting the row among
- * the seven; and my own, `Run at <sha>` above a block that returns 0 and exits 1, in a row whose subject
- * was a command nobody executed.
- *
- * **A pasted transcript is only a transcript if it was pasted from a run** -- and that clause is what the
- * refusal has to be built on, because without it any plausible-looking block satisfies the rule, which is
- * the entire family. Adjacency is the closest machine-checkable proxy: a figure that came from the run
- * sits under the command, and one reconstructed from belief usually does not.
- *
- * WHAT THIS CANNOT DO, stated rather than implied: it cannot tell a real transcript from a fabricated
- * adjacent one. Someone who invents both lines passes. The defect it removes is the one that actually
- * happened eleven times -- an assertion with no transcript at all, or with one pasted somewhere else.
- *
- * @param {string} body @returns {string | null}
- */
-export function openCheckTranscriptRefusal(body: string): string | null {
-  const section = extractLabeledSection(body, "Open-check");
-  if (section === null) return null;
-  const prose = section.replace(/```[\s\S]*?```/g, " ");
-  if (!ASSERTS_AN_OUTPUT.test(prose)) return null;
-  if (hasAdjacentTranscript(section)) return null;
-  return "REFUSING to file -- the `## Open-check` section ASSERTS what the command prints, and no "
-    + "transcript in it shows a command with its output directly underneath. Paste the run: the command "
-    + "on one line and what it printed on the next, in one fenced block. A transcript is only a "
-    + "transcript if it was pasted FROM A RUN -- a claim reconstructed from what you expect the command "
-    + "to say is the defect this refuses, and it has cost this repo eleven rows in one day.";
-}
-
-/**
- * #1488: THE ACCEPTANCE MUST READ AS ONE SECTION, TO THE PARSER CI'S ACCEPTANCE JOB USES.
- *
- * `missingTemplateFields` asks whether a `## Acceptance` heading exists; it never asks what the heading
- * holds. product-manager's fixed floor checker found 22 open rows carrying `## Acceptance` followed by an
- * `Acceptance: none — …` line, which `extractAcceptanceSection` reads as TWO headers -- `duplicate`, the
- * outcome #540 made fail the job -- and `row-file` had filed every one. Reproduced at `bb8a5168` on #1466's
- * real body: `duplicate`, and `fileRefusalReason` returned `null`.
- *
- * THE PARSER IS CALLED, NEVER COPIED: which lines count as a header is `acceptance-commands.ts`'s rule,
- * already fixed five times for forms authors keep writing, and a second copy here would drift from the one
- * CI runs. So this refuses exactly what that parser cannot read -- `duplicate` and `missing` -- and names
- * the one-header forms that pass, so following the refusal files.
- *
- * @param {string} body @returns {string | null}
- */
-export function acceptanceShapeRefusal(body: string): string | null {
-  const section = extractAcceptanceSection(body);
-  if (section.kind === "duplicate") {
-    const where = section.occurrences.map((o) => `line ${o.line}: \`${o.text}\``).join("; ");
-    return `REFUSING to file -- the Acceptance section has ${section.occurrences.length} headers, which CI's `
-      + `acceptance parser reads as DUPLICATE and fails on: ${where}. Keep exactly one: \`## Acceptance: none — `
-      + "<reason>` on the heading line itself, or a `## Acceptance` heading followed by a fenced command block.";
-  }
-  if (section.kind === "missing") {
-    return "REFUSING to file -- the Acceptance section is present, but CI's acceptance parser finds nothing in it "
-      + "(MISSING): no command under the heading, or `none` with no reason. Put a command under `## Acceptance` "
-      + "in a fenced block, or write `## Acceptance: none — <reason>` with the reason stated.";
-  }
-  return null;
-}
-
-/**
- * Is there a file at this path in the checkout the filer is standing in? Deliberately `statSync`:
- * `acceptance-check-at-filing.test.ts` reads this file's RAW source and refuses the usual boolean fs probe by
- * name (so this comment cannot spell it either), to stop a second copy of the ACCEPTANCE-token path check
- * (#1943) growing here. This asks about the REGION's source files, a different population the shared check
- * never sees, and that guard cannot tell the two apart by text.
- * @param {string} path @returns {boolean}
- */
-function isReadable(path: string): boolean {
-  return statSync(path, { throwIfNoEntry: false }) !== undefined;
-}
-
 /** A source file the closure walk can read; a `.md` or `.json` Region entry has no import closure. */
 const WALKABLE_SOURCE = /\.(?:mjs|cjs|js|ts|tsx)$/;
 
@@ -450,6 +216,128 @@ const TEST_DECLARABLE = "token";
 
 /** A command that RUNS tests: `tsx --test`, an rstest run, or one that names a test file. */
 const TEST_COMMAND = /\btsx\s+--test\b|\brstest\b|\.(?:test|spec)\.[cm]?[jt]sx?\b/;
+
+/**
+ * #2035: HOW THE ROWS ACTUALLY QUOTE A TEST COUNT, derived from the population and not imagined -- the
+ * `## Acceptance` sections of 70 open and 80 recently closed rows, read 2026-09-24T21:49Z. Each spelling
+ * cites a row it was read from, and `row-file.test.ts` pins every one against that row's verbatim line.
+ * A count needs a RESULT word beside it (`0 failed`, `pass`, a commit) so "adds 3 tests" is not a reading.
+ */
+const QUOTED_COUNT_SPELLINGS = [
+  // `132 tests, 0 failed, measured at ...` (#2147), `2 files, 187 tests, \`status: pass\`` (#2177),
+  // `the 24 tests in ...` (#2154, as measured), `the file's 76 tests, 0 failed, at \`c06bc5cc3\`` (#2245).
+  /\b\d+\s+(?:tests?|specs?)\b[^\n]{0,60}?(?:\b0\s+fail|\bpass|\bgreen\b|\bmeasured\b|\b(?=[0-9a-f]*\d)[0-9a-f]{7,40}\b)/i,
+  // `9 passed / 0 failed` (#2134), `-> 140/0 at 4c68f44a2` and `142/0` (#2003, #2005).
+  /\b\d+\s+pass(?:ed)?\s*\/\s*\d+\s+fail/i,
+  /\b\d+\s*\/\s*0\b(?!\.\d)/,
+  // rstest's own JSON: `tests: 46` (#2206). Not `tests: 0`: a zero-match run is a condition, and zero cannot rot.
+  /\btests:\s*[1-9]\d*\b/,
+];
+
+/** The sentence a body carries when it tells the builder its numbers are readings. */
+const REMEASURE_INSTRUCTION = /\bre-?measure\b|\breading at a (?:named )?commit\b/i;
+
+/** Enough of a prose line for the filer to find it; a whole paragraph would bury the sentence around it. */
+const QUOTED_LINE_LIMIT = 80;
+
+/**
+ * Every warning a filing carries, in the order they print. Warnings, never refusals -- the author sees them
+ * while they still have the body in front of them, which is the only moment each is cheap to act on. Pulled
+ * out of `createIssue` so a seventh is one line here and not another branch there.
+ * @param {string} body
+ * @param {string[]} argv
+ * @returns {string[]}
+ */
+export function filingWarnings(body: string, argv: string[]): string[] {
+  return [unrecognisedRegionWarning(body), directoryRegionWarning(body), slashlessDirectoryWarning(body),
+    waitingLanguageWarning(body, argv), regionClosureWarning(body), quotedTestCountWarning(body),
+    malformedAcceptanceCommandWarning(body)].filter((warning) => warning !== null && warning !== undefined);
+}
+
+/**
+ * #2035: AN ACCEPTANCE LINE THAT IS PROSE, WHICH THE PARSER NEVERTHELESS READS AS A COMMAND.
+ *
+ * Measured over the 63 open rows on 2026-09-23: #1889 declared its whole Acceptance as one bold paragraph,
+ * and #2094 and #1865 glued a paragraph to the closing fence, so `extractAcceptanceSection` returned prose
+ * (and, on #1865, an inline code span) as the row's commands. The row then declares an acceptance nobody
+ * can run. `classifyCommand` already decides what is a command -- called here, never a regex -- so this
+ * asks the decider CI asks, at the moment the filer can add one blank line.
+ *
+ * A WARNING: a `prose` verdict depends on which executables exist on the filer's PATH, so refusing on it
+ * would make filing depend on the machine.
+ *
+ * @param {string} body
+ * @param {{ classify?: typeof classifyCommand }} [deps]
+ * @returns {string | null}
+ */
+export function malformedAcceptanceCommandWarning(body: string, { classify = classifyCommand }: { classify?: typeof classifyCommand; } = {}): string | null {
+  const section = extractAcceptanceSection(body);
+  if (section.kind !== "commands") return null;
+  const capabilities = jobCapabilities(body);
+  const prose = section.commands.filter((command) => !namesAPath(command)
+    && classify(command, { capabilities }).verdict === "prose");
+  if (prose.length === 0) return null;
+  const raw = extractLabeledSection(body, ACCEPTANCE_FIELD) ?? "";
+  const glued = prose.filter((line) => gluedToClosingFence(raw, line));
+  const quoted = prose.map((line) => `\`${line.slice(0, QUOTED_LINE_LIMIT)}\``).join(", ");
+  const remedy = glued.length > 0
+    ? `${glued.length} of them sit directly under the closing fence with no blank line, so the parser absorbed `
+      + "them into the block: add ONE blank line after the closing ```."
+    : "Put the command in a fenced block directly under `## Acceptance`, and any prose after a blank line.";
+  return `WARNING -- the \`## Acceptance\` section yields ${prose.length} line(s) CI's acceptance parser reads `
+    + `as a command that is not one: ${quoted}. ${remedy}`;
+}
+
+/**
+ * The lines of the Acceptance section a paragraph sits on directly under a CLOSING fence, no blank line
+ * between -- the cause `commandLinesAfter` turns into a "command". Odd fence ordinal = the closing one.
+ * @param {string} section @param {string} line @returns {boolean}
+ */
+function gluedToClosingFence(section: string, line: string): boolean {
+  const lines = section.split(/\r\n|\r|\n/);
+  const at = lines.findIndex((candidate) => candidate.trim() === line);
+  if (at < 1 || !lines[at - 1].trim().startsWith("```")) return false;
+  const fencesBefore = lines.slice(0, at - 1).filter((l) => l.trim().startsWith("```")).length;
+  return fencesBefore % 2 === 1;
+}
+
+/**
+ * A command whose first real token is a PATH (`.venv/bin/pytest`, `./scripts/x.sh`). `classifyCommand` calls
+ * one `prose` when the file is not executable in THIS checkout, and a venv or a script a CI job creates is
+ * absent from the filer's -- measured on #2304 and #2234, whose correct `pytest` lines both read as prose.
+ * @param {string} command @returns {boolean}
+ */
+function namesAPath(command: string): boolean {
+  const first = command.trim().split(/\s+/).find((token) => !/^[A-Za-z_]\w*=/.test(token));
+  return first !== undefined && first.includes("/");
+}
+
+/**
+ * #2035: A COUNT QUOTED IN AN ACCEPTANCE IS A READING AT A NAMED COMMIT, NEVER A REQUIREMENT.
+ *
+ * #2003 and #2005 both declared `140/0`; the builder read 142 at their own branch point and spent a paragraph
+ * reconciling it. Naming the ref is necessary and not sufficient -- the builder necessarily reads at another
+ * commit -- so the body must also say they re-measure and that what has to RISE is their own pre-change
+ * reading. Same defect shape as `regionClosureWarning`: an Acceptance that reads fine at filing and misleads
+ * whoever runs it later.
+ *
+ * A WARNING: a count is sometimes honest context. One that fires on every filing is noise, so a body that
+ * carries the sentence is silent, and only a count beside a RESULT word is read (`QUOTED_COUNT_SPELLINGS`).
+ *
+ * @param {string} body
+ * @returns {string | null}
+ */
+export function quotedTestCountWarning(body: string): string | null {
+  const section = extractLabeledSection(body, ACCEPTANCE_FIELD);
+  if (section === null || REMEASURE_INSTRUCTION.test(body)) return null;
+  const quoted = QUOTED_COUNT_SPELLINGS.map((spelling) => spelling.exec(section)).find((hit) => hit !== null);
+  if (!quoted) return null;
+  return `WARNING -- the \`## Acceptance\` section quotes a test count (\`${quoted[0].trim()}\`) and the body `
+    + "nowhere tells the builder to re-measure it. A count is a reading at a named commit, and the builder "
+    + "reads at a different one, so a mismatch reads as 'my branch is wrong' when it is 'the file grew'. "
+    + "Add: **THE NUMBER IS A READING AT A NAMED COMMIT, NOT A REQUIREMENT -- RE-MEASURE AT YOUR OWN BRANCH "
+    + "POINT BEFORE YOU CHANGE ANYTHING; what must rise is YOUR pre-change reading.**";
+}
 
 /**
  * #2035: A REGION FILE THE ACCEPTANCE JOB WILL CHARGE FOR A CAPABILITY IT LACKS -- said at filing, while the
@@ -501,146 +389,97 @@ export function regionClosureWarning(body: string, { exists = isReadable, walk =
 }
 
 /**
- * #2035: HOW THE ROWS ACTUALLY QUOTE A TEST COUNT, derived from the population and not imagined -- the
- * `## Acceptance` sections of 70 open and 80 recently closed rows, read 2026-09-24T21:49Z. Each spelling
- * cites a row it was read from, and `row-file.test.ts` pins every one against that row's verbatim line.
- * A count needs a RESULT word beside it (`0 failed`, `pass`, a commit) so "adds 3 tests" is not a reading.
+ * Is there a file at this path in the checkout the filer is standing in? Deliberately `statSync`:
+ * `acceptance-check-at-filing.test.ts` reads this file's RAW source and refuses the usual boolean fs probe by
+ * name (so this comment cannot spell it either), to stop a second copy of the ACCEPTANCE-token path check
+ * (#1943) growing here. This asks about the REGION's source files, a different population the shared check
+ * never sees, and that guard cannot tell the two apart by text.
+ * @param {string} path @returns {boolean}
  */
-const QUOTED_COUNT_SPELLINGS = [
-  // `132 tests, 0 failed, measured at ...` (#2147), `2 files, 187 tests, \`status: pass\`` (#2177),
-  // `the 24 tests in ...` (#2154, as measured), `the file's 76 tests, 0 failed, at \`c06bc5cc3\`` (#2245).
-  /\b\d+\s+(?:tests?|specs?)\b[^\n]{0,60}?(?:\b0\s+fail|\bpass|\bgreen\b|\bmeasured\b|\b(?=[0-9a-f]*\d)[0-9a-f]{7,40}\b)/i,
-  // `9 passed / 0 failed` (#2134), `-> 140/0 at 4c68f44a2` and `142/0` (#2003, #2005).
-  /\b\d+\s+pass(?:ed)?\s*\/\s*\d+\s+fail/i,
-  /\b\d+\s*\/\s*0\b(?!\.\d)/,
-  // rstest's own JSON: `tests: 46` (#2206). Not `tests: 0`: a zero-match run is a condition, and zero cannot rot.
-  /\btests:\s*[1-9]\d*\b/,
-];
-
-/** The sentence a body carries when it tells the builder its numbers are readings. */
-const REMEASURE_INSTRUCTION = /\bre-?measure\b|\breading at a (?:named )?commit\b/i;
+function isReadable(path: string): boolean {
+  return statSync(path, { throwIfNoEntry: false }) !== undefined;
+}
 
 /**
- * #2035: A COUNT QUOTED IN AN ACCEPTANCE IS A READING AT A NAMED COMMIT, NEVER A REQUIREMENT.
+ * #1158: WHAT THE REGION LOOKS LIKE IT DECLARES AND DOES NOT — printed, never swallowed.
  *
- * #2003 and #2005 both declared `140/0`; the builder read 142 at their own branch point and spent a paragraph
- * reconciling it. Naming the ref is necessary and not sufficient -- the builder necessarily reads at another
- * commit -- so the body must also say they re-measure and that what has to RISE is their own pre-change
- * reading. Same defect shape as `regionClosureWarning`: an Acceptance that reads fine at filing and misleads
- * whoever runs it later.
+ * A `.claude/` path declared inline reserved nothing while the same path fenced reserved normally, and
+ * **nothing said so**: `row-file` accepted the row, the author read their own path back out of the body,
+ * and B4 protected a file nobody had claimed. Deriving the prefix list fixes every directory that EXISTS;
+ * this covers the rest — a typo, a path from another repo, a file moved since the row was drafted.
  *
- * A WARNING: a count is sometimes honest context. One that fires on every filing is noise, so a body that
- * carries the sentence is silent, and only a count beside a RESULT word is read (`QUOTED_COUNT_SPELLINGS`).
+ * **A PATH THIS CANNOT PLACE IS EITHER A TYPO OR A DIRECTORY THAT DOES NOT EXIST YET, and the two want
+ * opposite responses.** The derivation reads `git ls-files`, so it sees only what is already TRACKED: a
+ * greenfield row creating a new top-level directory reads exactly like a misspelling. That case is the
+ * one where the author most wants B4 to reserve something and where nothing is reserved, so the message
+ * has to name it -- a warning that reads as "you made a typo" is dismissed by the author who did not.
+ *
+ * A WARNING rather than a refusal, deliberately. A Region may legitimately mention a path in prose that
+ * is not a declaration, and a refusal there would block a correct filing to prevent a possible mistake.
+ * The failure this row is about is SILENCE; a line on stderr ends it without taking the decision away.
  *
  * @param {string} body
  * @returns {string | null}
  */
-export function quotedTestCountWarning(body: string): string | null {
-  const section = extractLabeledSection(body, ACCEPTANCE_FIELD);
-  if (section === null || REMEASURE_INSTRUCTION.test(body)) return null;
-  const quoted = QUOTED_COUNT_SPELLINGS.map((spelling) => spelling.exec(section)).find((hit) => hit !== null);
-  if (!quoted) return null;
-  return `WARNING -- the \`## Acceptance\` section quotes a test count (\`${quoted[0].trim()}\`) and the body `
-    + "nowhere tells the builder to re-measure it. A count is a reading at a named commit, and the builder "
-    + "reads at a different one, so a mismatch reads as 'my branch is wrong' when it is 'the file grew'. "
-    + "Add: **THE NUMBER IS A READING AT A NAMED COMMIT, NOT A REQUIREMENT -- RE-MEASURE AT YOUR OWN BRANCH "
-    + "POINT BEFORE YOU CHANGE ANYTHING; what must rise is YOUR pre-change reading.**";
+export function unrecognisedRegionWarning(body: string): string | null {
+  const stray = unrecognisedRegionPaths(body);
+  if (stray.length === 0) return null;
+  return `WARNING -- the \`## Region\` section names ${stray.length} path-shaped item(s) that declare `
+    + `NOTHING: ${stray.join(", ")}. B4 will not reserve them and the lane labels will not see them. If `
+    + `one is a declaration, check its spelling -- or, if it names a directory this row will CREATE, note `
+    + `that nothing reserves it until it is tracked. If it is prose, this line is the only cost.`;
 }
 
 /**
- * The lines of the Acceptance section a paragraph sits on directly under a CLOSING fence, no blank line
- * between -- the cause `commandLinesAfter` turns into a "command". Odd fence ordinal = the closing one.
- * @param {string} section @param {string} line @returns {boolean}
- */
-function gluedToClosingFence(section: string, line: string): boolean {
-  const lines = section.split(/\r\n|\r|\n/);
-  const at = lines.findIndex((candidate) => candidate.trim() === line);
-  if (at < 1 || !lines[at - 1].trim().startsWith("```")) return false;
-  const fencesBefore = lines.slice(0, at - 1).filter((l) => l.trim().startsWith("```")).length;
-  return fencesBefore % 2 === 1;
-}
-
-/** Enough of a prose line for the filer to find it; a whole paragraph would bury the sentence around it. */
-const QUOTED_LINE_LIMIT = 80;
-
-/**
- * A command whose first real token is a PATH (`.venv/bin/pytest`, `./scripts/x.sh`). `classifyCommand` calls
- * one `prose` when the file is not executable in THIS checkout, and a venv or a script a CI job creates is
- * absent from the filer's -- measured on #2304 and #2234, whose correct `pytest` lines both read as prose.
- * @param {string} command @returns {boolean}
- */
-function namesAPath(command: string): boolean {
-  const first = command.trim().split(/\s+/).find((token) => !/^[A-Za-z_]\w*=/.test(token));
-  return first !== undefined && first.includes("/");
-}
-
-/**
- * #2035: AN ACCEPTANCE LINE THAT IS PROSE, WHICH THE PARSER NEVERTHELESS READS AS A COMMAND.
+ * #1193: A DIRECTORY DECLARED WITHOUT ITS SLASH -- the one spelling with no witness at all.
  *
- * Measured over the 63 open rows on 2026-09-23: #1889 declared its whole Acceptance as one bold paragraph,
- * and #2094 and #1865 glued a paragraph to the closing fence, so `extractAcceptanceSection` returned prose
- * (and, on #1865, an inline code span) as the row's commands. The row then declares an acceptance nobody
- * can run. `classifyCommand` already decides what is a command -- called here, never a regex -- so this
- * asks the decider CI asks, at the moment the filer can add one blank line.
+ * `packages/lab/src/training` is DECLARED, reserves NOTHING, and was not reported stray either, because
+ * something did take it. Both other warnings were satisfied and the author had reserved nothing.
  *
- * A WARNING: a `prose` verdict depends on which executables exist on the filer's PATH, so refusing on it
- * would make filing depend on the machine.
+ * **It is where the old stray message SENT people.** Until #1193 that warning reported the slash-less
+ * form of every declared directory -- *"declares NOTHING: packages/lab/src/training"* against a Region
+ * that said `packages/lab/src/training/` -- and the obvious way to satisfy it is to delete the slash.
+ * The message was followable, and following it moved the author from contradicted-but-visible to silent.
  *
- * @param {string} body
- * @param {{ classify?: typeof classifyCommand }} [deps]
- * @returns {string | null}
- */
-export function malformedAcceptanceCommandWarning(body: string, { classify = classifyCommand }: { classify?: typeof classifyCommand; } = {}): string | null {
-  const section = extractAcceptanceSection(body);
-  if (section.kind !== "commands") return null;
-  const capabilities = jobCapabilities(body);
-  const prose = section.commands.filter((command) => !namesAPath(command)
-    && classify(command, { capabilities }).verdict === "prose");
-  if (prose.length === 0) return null;
-  const raw = extractLabeledSection(body, ACCEPTANCE_FIELD) ?? "";
-  const glued = prose.filter((line) => gluedToClosingFence(raw, line));
-  const quoted = prose.map((line) => `\`${line.slice(0, QUOTED_LINE_LIMIT)}\``).join(", ");
-  const remedy = glued.length > 0
-    ? `${glued.length} of them sit directly under the closing fence with no blank line, so the parser absorbed `
-      + "them into the block: add ONE blank line after the closing ```."
-    : "Put the command in a fenced block directly under `## Acceptance`, and any prose after a blank line.";
-  return `WARNING -- the \`## Acceptance\` section yields ${prose.length} line(s) CI's acceptance parser reads `
-    + `as a command that is not one: ${quoted}. ${remedy}`;
-}
-
-/**
- * Every warning a filing carries, in the order they print. Warnings, never refusals -- the author sees them
- * while they still have the body in front of them, which is the only moment each is cheap to act on. Pulled
- * out of `createIssue` so a seventh is one line here and not another branch there.
- * @param {string} body
- * @param {string[]} argv
- * @returns {string[]}
- */
-export function filingWarnings(body: string, argv: string[]): string[] {
-  return [unrecognisedRegionWarning(body), directoryRegionWarning(body), slashlessDirectoryWarning(body),
-    waitingLanguageWarning(body, argv), regionClosureWarning(body), quotedTestCountWarning(body),
-    malformedAcceptanceCommandWarning(body)].filter((warning) => warning !== null && warning !== undefined);
-}
-
-/**
- * #4229: A `Waiting-for:` THE GATE CANNOT READ IS REFUSED WHERE IT IS WRITTEN. `parseWaits` keeps a line outside its grammar as `unreadable` and
- * no gate acts on one: #4090 was parked on "ceo's dispatched run ... ends", the condition was true 45 minutes later and the row sat about ten hours.
- * The reader is `wait-condition.ts`'s own, so this cannot drift from what the gate reads, and a line inside a fence is not read (the reader skips it).
- * `manual` is a readable wait (signal 9 counts it). `null` means proceed.
+ * The remedy is the one this file already uses twice: say what was declared, say what it reserves, and
+ * leave the decision alone. A refusal would block the row whose author meant the file and mistyped it.
+ *
  * @param {string} body
  * @returns {string | null}
  */
-export function unreadableWaitReason(body: string): string | null {
-  const unreadable = parseWaits(body).filter((wait) => wait.state === "unreadable");
-  if (unreadable.length === 0) return null;
-  const quoted = unreadable.map((wait) => `\`Waiting-for: ${wait.text}\``).join(", ");
-  return `row-file: REFUSING to file -- ${quoted} is outside the grammar the gate reads, so nothing would ever lift this wait: the row would stand on a sentence for ever `
-    + "(#4090 was parked ten hours on one after its condition was true). Write the condition as one of `closed #n`, `merged #n`, `labelled|unlabelled <label> #n`, "
-    + "`published <pkg>@<dist-tag>`, `<pkg> latest = next`, `tagged <tag>`, or `manual` (a wait no field can express, counted). "
-    + `A wait on a SESSION's act is not a \`Waiting-for:\` line: put the \`${ANSWER_PREFIX}<session>\` label on the row, and removing it IS the answer. Nothing was filed.`;
+export function slashlessDirectoryWarning(body: string): string | null {
+  const entries = slashlessDirectoryEntries(body);
+  if (entries.length === 0) return null;
+  return `WARNING -- the \`## Region\` section declares ${entries.length} entr(ies) that name a `
+    + `DIRECTORY with no trailing slash: ${entries.join(", ")}. Each reserves NOTHING -- `
+    + "`regionCovers` keys on the slash, so a directory without one declares only itself and no file "
+    + "beneath it. Add the slash to reserve the tree, or name the files you mean.";
 }
 
-// ---------------------------------------------------------------------------------------------------------------------------------------
+/**
+ * #1186: HOW MANY FILES EACH DIRECTORY IN THE REGION RESERVES.
+ *
+ * A `/`-terminated entry claims every file beneath it -- B4 uses `regionCovers`, which has a directory
+ * branch, per #941 and on purpose. So the author who writes `packages/` has reserved the package tree
+ * against everyone until their row closes, and nothing told them the size of it.
+ *
+ * **The COUNT is the message.** Saying "this is a directory" tells them what they typed; saying it
+ * reserves 1031 files tells them what they did. A warning rather than a refusal for #1158's reason: a
+ * directory Region is sometimes exactly right, and blocking a correct filing to prevent a possible
+ * mistake is the wrong trade for a failure whose mode is silence.
+ *
+ * @param {string} body @returns {string | null}
+ */
+export function directoryRegionWarning(body: string): string | null {
+  const dirs = directoryReservations(body);
+  if (dirs.length === 0) return null;
+  const named = dirs.map(({ entry, files }) => `${entry} (${files} file(s))`).join(", ");
+  return `WARNING -- the \`## Region\` section declares ${dirs.length} DIRECTORY entr(ies): ${named}. `
+    + "Each reserves EVERY file beneath it against every other row until this one closes -- a one-line "
+    + "Region that reserves a thousand files looks exactly like one that reserves one. If that is what "
+    + "you mean, nothing to do; otherwise name the files, or say the exclusion in words.";
+}
+
 // #1015: A BUILD ROW'S `spec` BLOCK, REFUSED FIELD BY FIELD AT FILING (the validation half of a11ign#5109's structured format).
 //
 // BEHIND `rows.specBlock` in `.agent-org/project.json`, ABSENT MEANING OFF (a11ign#5100's rule): flag off, the whole rule is a no-op. Revert: the flag off.
@@ -650,7 +489,6 @@ export function unreadableWaitReason(body: string): string | null {
 // The block's grammar is the small subset a spec uses -- nested maps, lists, lists of maps, plain/quoted scalars, `|`/`>` block scalars, `[]`/`{}` and
 // flat `[a, b]` -- and anything else is REFUSED AS UNREADABLE rather than guessed at. `spec-block-refusal.test.ts` parses the same blocks with `yaml`
 // and asserts the two agree, which is what makes this a reading of YAML rather than a second dialect.
-// ---------------------------------------------------------------------------------------------------------------------------------------
 
 type SpecValue = string | SpecValue[] | { [key: string]: SpecValue };
 type SpecLine = { indent: number; text: string; raw: string; };
@@ -661,36 +499,104 @@ const SPEC_KEY_LINE = /^("[^"]*"|'[^']*'|[A-Za-z_][\w.-]*):(?:\s+(.*))?$/;
 
 export class SpecUnreadable extends Error {}
 
-function unquoteSpecScalar(text: string): string {
-  if (text.startsWith("\"")) {
-    if (!/^"(?:[^"\\]|\\.)*"$/.test(text)) throw new SpecUnreadable(`the double-quoted scalar \`${text}\` is not closed on its line`);
-    return text.slice(1, -1).replace(/\\(["\\n])/g, (_all, c: string) => (c === "n" ? "\n" : c));
+const asList = (value: SpecValue | undefined): SpecValue[] | null => (Array.isArray(value) ? value : null);
+const asMap = (value: SpecValue | undefined): { [key: string]: SpecValue } | null =>
+  value !== undefined && typeof value === "object" && !Array.isArray(value) ? value : null;
+const isBlank = (value: SpecValue | undefined): boolean => value === undefined || (typeof value === "string" && value.trim() === "")
+  || (Array.isArray(value) && value.length === 0) || (typeof value === "object" && !Array.isArray(value) && Object.keys(value).length === 0);
+
+/**
+ * THE VERDICT, PURE -- `null` means proceed. Reuses #707's `missingTemplateFields` outright rather than
+ * re-deriving it; see this file's header for why that matters here specifically.
+ * @param {string | null} body
+ * @returns {string | null}
+ */
+
+/** The `row-file:` refusal a check's reason makes, or `null` when the check passed (an empty reason passed). */
+const rowFileRefusalOf = (reason: string | null | undefined): string | null => (reason ? `row-file: ${reason}` : null);
+
+export function fileRefusalReason(body: string | null, options: { specBlock?: boolean } = {}): string | null {
+  if (body === null) {
+    return "row-file: no --body or --body-file (or --body-file -) found in these arguments -- this tool "
+      + "cannot check a body it cannot read, so it refuses rather than filing one unchecked. Pass one of "
+      + "them so the three required sections (Region, Acceptance, Open-check) can be checked before this "
+      + "reaches GitHub.";
   }
-  if (!/^'(?:[^']|'')*'$/.test(text)) throw new SpecUnreadable(`the single-quoted scalar \`${text}\` is not closed on its line`);
-  return text.slice(1, -1).replaceAll("''", "'");
+  // #891: checked BEFORE the template-shape check -- a leak is refused on its own facts regardless of
+  // whether the rest of the body is well-formed, and never restated: `leakRefusalReason` is the same
+  // `allLeaksIn` predicate the tree-wide guards already drive.
+  const leak = leakRefusalReason(body);
+  if (leak) return `row-file: ${leak}`;
+  const missing = missingTemplateFields(body);
+  if (missing.length > 0) {
+    return `row-file: REFUSING to file -- missing ${missing.join(", ")}. The issue template requires all `
+      + "three (Region, Acceptance, Open-check) but the web form that enforces that does not apply to "
+      + "`gh issue create`. Add the missing section(s) as a `## <Field>` heading with real content under "
+      + "it, then file again -- whoever claims this row later has less context than you have right now.";
+  }
+  const unreadableWait = unreadableWaitReason(body);
+  if (unreadableWait) return unreadableWait;
+  // The first of the three that refuses, asked in this order: `??` stops at the first refusal, so the later checks are not asked.
+  const regionRefusal = rowFileRefusalOf(regionRefusalReason(body)) ?? rowFileRefusalOf(bareKeyedRegionReason(body)) ?? rowFileRefusalOf(openCheckTranscriptRefusal(body));
+  if (regionRefusal) return regionRefusal;
+  // PRESENCE FIRST, THEN CONTENT. A row with no Acceptance section is refused above for that reason; a
+  // row whose Acceptance names the whole suite has the section and cannot be run from it, and the two
+  // refusals must not be collapsed -- the fix for each is different, which is the same argument
+  // `missingTemplateFields` makes for naming each missing field rather than counting them.
+  // #1488: and the section must PARSE as one -- see `acceptanceShapeRefusal`.
+  const acceptance = acceptanceShapeRefusal(body);
+  if (acceptance) return `row-file: ${acceptance}`;
+  const specBlock = (options.specBlock ?? readSpecBlockFlag()) ? specBlockRefusal(body) : null; // #1015: behind `rows.specBlock`, a row with no spec fence exempt
+  if (specBlock) return `row-file: ${specBlock}`;
+  const wholeSuite = wholeSuiteAcceptanceReason(body, "row-file");
+  if (wholeSuite) return wholeSuite;
+  // #775: A COMMAND THAT CAN RUN BUT NEVER PASS. `rstest run` on an agent-org test without its config finds no suites; the rule is in
+  // `template-fields-rule.ts` beside the whole-suite one, and this is its one call, filing-side only.
+  const bareRstest = bareRstestRunReason(body, "row-file");
+  if (bareRstest) return bareRstest;
+  // #2099: THE FOURTH CAPABILITY, REFUSED WHERE THE OTHER "this job cannot run that" verdicts are. One
+  // line here and the whole rule in `acceptance-commands.ts`, beside the classifier whose verdict it
+  // moves earlier -- the same seam `acceptancePathsReason` and `labFetchPathReason` below already use,
+  // and the reason `row-file.ts` is not this row's Region: it owns none of the logic, only the call.
+  const handRun = handRunAcceptanceReason(body, "row-file");
+  if (handRun) return handRun;
+  // #1943: SHAPE, THEN THE PATHS THE SHAPE NAMES. The checks above ask whether a command can be run at
+  // all; this asks whether the files it names are there -- a fact about the checkout the filer is
+  // standing in, available here for the cost of a `stat`, and measured twice in one day (#1939, #1936)
+  // as the thing nothing asked. Last, because a whole-suite command names no path and must be refused
+  // for what it is rather than for naming nothing.
+  const paths = acceptancePathsReason(body, "row-file", { builtInCheckout: builtInCheckoutOf(body) }); // #852
+  if (paths) return paths;
+  // #1973: AND THE PATHS THAT EXIST BUT ARE THE WRONG ONES. The check above asks whether a named file is
+  // there; this asks whether a row that fetches an artifact then reads it named the LAB's copy instead of
+  // the one the fetch writes here. Last, and after the existence check, because the two answer different
+  // questions about the same token and the existence check's `runs/` exemption is what leaves this one
+  // anything to say -- a `runs/` path is never refused as absent, so nothing else would ever look at it.
+  return labFetchPathReason(body, "row-file");
 }
 
-/** One scalar, flow list or empty flow map from the text after `key:` or `- `. */
-function readSpecScalar(rest: string): SpecValue {
-  const text = rest.startsWith("\"") || rest.startsWith("'") ? rest.replace(/^("(?:[^"\\]|\\.)*"|'(?:[^']|'')*')\s*(?:#.*)?$/, "$1") : rest.replace(/\s+#.*$/, "").trim();
-  if (text === "~" || text === "null") return "";
-  if (text === "[]") return [];
-  if (text === "{}") return {};
-  if (text.startsWith("\"") || text.startsWith("'")) return unquoteSpecScalar(text);
-  if (/^[&*!{|>]/.test(text) && !/^[|>][+-]?$/.test(text)) throw new SpecUnreadable(`\`${text.slice(0, 20)}\` (an anchor, alias, tag or flow map) is not read in a spec block`);
-  if (text.startsWith("[")) {
-    if (!text.endsWith("]") || /[[{]/.test(text.slice(1, -1))) throw new SpecUnreadable(`the flow list \`${text.slice(0, 30)}\` is nested or not closed on its line`);
-    return text.slice(1, -1).split(",").map((item) => item.trim()).filter((item) => item !== "").map((item) => String(readSpecScalar(item)));
+/**
+ * #1015: THE `spec` BLOCK VERDICT, PURE (`null` means proceed). Exported so `row-promote` and the Ready-time spec lint (a11ign#5117) can call it.
+ * `enabled` is `rows.specBlock`; a caller that already holds the flag passes it, and tests do.
+ * @param {string} body @returns {string | null}
+ */
+export function specBlockRefusal(body: string): string | null {
+  const { blocks, unterminated } = specFencesOf(body);
+  if (unterminated) return "REFUSING to file -- a ```spec fence is never closed, so its block cannot be read. Close it with a line of three backticks.";
+  if (blocks.length === 0) return null; // the exemption: a row with no spec fence is not a build row
+  if (blocks.length > 1) {
+    return `REFUSING to file -- the body has ${blocks.length} \`spec\` fences; a build row carries ONE spec block. Merge them into one.`;
   }
-  return text;
-}
-
-/** The block's lines, each with its indent, trimmed text and raw text, or a thrown `SpecUnreadable` for a tab-indented one. */
-function specLinesOf(source: string): SpecLine[] {
-  return source.split("\n").map((raw) => {
-    if (/^\s*\t/.test(raw)) throw new SpecUnreadable("a line is indented with a tab, which YAML does not allow");
-    return { indent: raw.length - raw.trimStart().length, text: raw.trim(), raw };
-  });
+  let problems: string[];
+  try {
+    problems = specFieldProblems(parseSpecYaml(blocks[0]!));
+  } catch (cause) {
+    if (!(cause instanceof SpecUnreadable)) throw cause;
+    return `REFUSING to file -- the \`spec\` block does not read as YAML: ${cause.message}.`;
+  }
+  if (problems.length === 0) return null;
+  return `REFUSING to file -- the \`spec\` block fails at \`${problems[0]!.split(":")[0]}\`: ${problems.join("; ")}. A build row's spec names \`files\`, \`tests\` (\`path\` and `
+    + "`cases`, each with a `given`, `when` and `then` that asserts something), `run` and `out_of_scope`; a Haiku-tier engineer has less context than you have now.";
 }
 
 /** The block's value, or a thrown `SpecUnreadable`. Exported for `spec-block-refusal.test.ts`, which compares it with `yaml`'s on the forms a spec uses. */
@@ -771,6 +677,38 @@ export function parseSpecYaml(source: string): SpecValue {
   return value;
 }
 
+/** The block's lines, each with its indent, trimmed text and raw text, or a thrown `SpecUnreadable` for a tab-indented one. */
+function specLinesOf(source: string): SpecLine[] {
+  return source.split("\n").map((raw) => {
+    if (/^\s*\t/.test(raw)) throw new SpecUnreadable("a line is indented with a tab, which YAML does not allow");
+    return { indent: raw.length - raw.trimStart().length, text: raw.trim(), raw };
+  });
+}
+
+/** One scalar, flow list or empty flow map from the text after `key:` or `- `. */
+function readSpecScalar(rest: string): SpecValue {
+  const text = rest.startsWith("\"") || rest.startsWith("'") ? rest.replace(/^("(?:[^"\\]|\\.)*"|'(?:[^']|'')*')\s*(?:#.*)?$/, "$1") : rest.replace(/\s+#.*$/, "").trim();
+  if (text === "~" || text === "null") return "";
+  if (text === "[]") return [];
+  if (text === "{}") return {};
+  if (text.startsWith("\"") || text.startsWith("'")) return unquoteSpecScalar(text);
+  if (/^[&*!{|>]/.test(text) && !/^[|>][+-]?$/.test(text)) throw new SpecUnreadable(`\`${text.slice(0, 20)}\` (an anchor, alias, tag or flow map) is not read in a spec block`);
+  if (text.startsWith("[")) {
+    if (!text.endsWith("]") || /[[{]/.test(text.slice(1, -1))) throw new SpecUnreadable(`the flow list \`${text.slice(0, 30)}\` is nested or not closed on its line`);
+    return text.slice(1, -1).split(",").map((item) => item.trim()).filter((item) => item !== "").map((item) => String(readSpecScalar(item)));
+  }
+  return text;
+}
+
+function unquoteSpecScalar(text: string): string {
+  if (text.startsWith("\"")) {
+    if (!/^"(?:[^"\\]|\\.)*"$/.test(text)) throw new SpecUnreadable(`the double-quoted scalar \`${text}\` is not closed on its line`);
+    return text.slice(1, -1).replace(/\\(["\\n])/g, (_all, c: string) => (c === "n" ? "\n" : c));
+  }
+  if (!/^'(?:[^']|'')*'$/.test(text)) throw new SpecUnreadable(`the single-quoted scalar \`${text}\` is not closed on its line`);
+  return text.slice(1, -1).replaceAll("''", "'");
+}
+
 /** The bodies of every ```spec fence in a row body, in order, or the reason one is not closed. Other fences are skipped whole (a 4-backtick fence may SHOW a spec). */
 function specFencesOf(body: string): { blocks: string[]; unterminated: boolean; } {
   const blocks: string[] = [];
@@ -787,12 +725,6 @@ function specFencesOf(body: string): { blocks: string[]; unterminated: boolean; 
   }
   return { blocks, unterminated: false };
 }
-
-const asList = (value: SpecValue | undefined): SpecValue[] | null => (Array.isArray(value) ? value : null);
-const asMap = (value: SpecValue | undefined): { [key: string]: SpecValue } | null =>
-  value !== undefined && typeof value === "object" && !Array.isArray(value) ? value : null;
-const isBlank = (value: SpecValue | undefined): boolean => value === undefined || (typeof value === "string" && value.trim() === "")
-  || (Array.isArray(value) && value.length === 0) || (typeof value === "object" && !Array.isArray(value) && Object.keys(value).length === 0);
 
 /** Every way one spec's parsed value fails the grammar, as `<field path>: <why>` (the first is what the refusal leads with). */
 function specFieldProblems(spec: SpecValue): string[] {
@@ -841,6 +773,15 @@ function specFieldProblems(spec: SpecValue): string[] {
   return problems;
 }
 
+function readSpecBlockFlag(): boolean {
+  try {
+    return specBlockFlagOf(readFileSync(`${HOME_CHECKOUT}/.agent-org/project.json`, "utf8"));
+  } catch (cause) {
+    void cause; // no declaration at this checkout is a project that never declared the flag: OFF
+    return false;
+  }
+}
+
 /** `rows.specBlock` of a project declaration's TEXT: on only when exactly `true`, so absent, unreadable and mistyped are all OFF. */
 export function specBlockFlagOf(declarationText: string): boolean {
   try {
@@ -851,120 +792,164 @@ export function specBlockFlagOf(declarationText: string): boolean {
   }
 }
 
-function readSpecBlockFlag(): boolean {
-  try {
-    return specBlockFlagOf(readFileSync(`${HOME_CHECKOUT}/.agent-org/project.json`, "utf8"));
-  } catch (cause) {
-    void cause; // no declaration at this checkout is a project that never declared the flag: OFF
-    return false;
-  }
-}
-
 /**
- * #1015: THE `spec` BLOCK VERDICT, PURE (`null` means proceed). Exported so `row-promote` and the Ready-time spec lint (a11ign#5117) can call it.
- * `enabled` is `rows.specBlock`; a caller that already holds the flag passes it, and tests do.
- * @param {string} body @returns {string | null}
- */
-export function specBlockRefusal(body: string): string | null {
-  const { blocks, unterminated } = specFencesOf(body);
-  if (unterminated) return "REFUSING to file -- a ```spec fence is never closed, so its block cannot be read. Close it with a line of three backticks.";
-  if (blocks.length === 0) return null; // the exemption: a row with no spec fence is not a build row
-  if (blocks.length > 1) {
-    return `REFUSING to file -- the body has ${blocks.length} \`spec\` fences; a build row carries ONE spec block. Merge them into one.`;
-  }
-  let problems: string[];
-  try {
-    problems = specFieldProblems(parseSpecYaml(blocks[0]!));
-  } catch (cause) {
-    if (!(cause instanceof SpecUnreadable)) throw cause;
-    return `REFUSING to file -- the \`spec\` block does not read as YAML: ${cause.message}.`;
-  }
-  if (problems.length === 0) return null;
-  return `REFUSING to file -- the \`spec\` block fails at \`${problems[0]!.split(":")[0]}\`: ${problems.join("; ")}. A build row's spec names \`files\`, \`tests\` (\`path\` and `
-    + "`cases`, each with a `given`, `when` and `then` that asserts something), `run` and `out_of_scope`; a Haiku-tier engineer has less context than you have now.";
-}
-
-/**
- * THE VERDICT, PURE -- `null` means proceed. Reuses #707's `missingTemplateFields` outright rather than
- * re-deriving it; see this file's header for why that matters here specifically.
- * @param {string | null} body
+ * #4229: A `Waiting-for:` THE GATE CANNOT READ IS REFUSED WHERE IT IS WRITTEN. `parseWaits` keeps a line outside its grammar as `unreadable` and
+ * no gate acts on one: #4090 was parked on "ceo's dispatched run ... ends", the condition was true 45 minutes later and the row sat about ten hours.
+ * The reader is `wait-condition.ts`'s own, so this cannot drift from what the gate reads, and a line inside a fence is not read (the reader skips it).
+ * `manual` is a readable wait (signal 9 counts it). `null` means proceed.
+ * @param {string} body
  * @returns {string | null}
  */
-
-/** The `row-file:` refusal a check's reason makes, or `null` when the check passed (an empty reason passed). */
-const rowFileRefusalOf = (reason: string | null | undefined): string | null => (reason ? `row-file: ${reason}` : null);
-
-export function fileRefusalReason(body: string | null, options: { specBlock?: boolean } = {}): string | null {
-  if (body === null) {
-    return "row-file: no --body or --body-file (or --body-file -) found in these arguments -- this tool "
-      + "cannot check a body it cannot read, so it refuses rather than filing one unchecked. Pass one of "
-      + "them so the three required sections (Region, Acceptance, Open-check) can be checked before this "
-      + "reaches GitHub.";
-  }
-  // #891: checked BEFORE the template-shape check -- a leak is refused on its own facts regardless of
-  // whether the rest of the body is well-formed, and never restated: `leakRefusalReason` is the same
-  // `allLeaksIn` predicate the tree-wide guards already drive.
-  const leak = leakRefusalReason(body);
-  if (leak) return `row-file: ${leak}`;
-  const missing = missingTemplateFields(body);
-  if (missing.length > 0) {
-    return `row-file: REFUSING to file -- missing ${missing.join(", ")}. The issue template requires all `
-      + "three (Region, Acceptance, Open-check) but the web form that enforces that does not apply to "
-      + "`gh issue create`. Add the missing section(s) as a `## <Field>` heading with real content under "
-      + "it, then file again -- whoever claims this row later has less context than you have right now.";
-  }
-  const unreadableWait = unreadableWaitReason(body);
-  if (unreadableWait) return unreadableWait;
-  // The first of the three that refuses, asked in this order: `??` stops at the first refusal, so the later checks are not asked.
-  const regionRefusal = rowFileRefusalOf(regionRefusalReason(body)) ?? rowFileRefusalOf(bareKeyedRegionReason(body)) ?? rowFileRefusalOf(openCheckTranscriptRefusal(body));
-  if (regionRefusal) return regionRefusal;
-  // PRESENCE FIRST, THEN CONTENT. A row with no Acceptance section is refused above for that reason; a
-  // row whose Acceptance names the whole suite has the section and cannot be run from it, and the two
-  // refusals must not be collapsed -- the fix for each is different, which is the same argument
-  // `missingTemplateFields` makes for naming each missing field rather than counting them.
-  // #1488: and the section must PARSE as one -- see `acceptanceShapeRefusal`.
-  const acceptance = acceptanceShapeRefusal(body);
-  if (acceptance) return `row-file: ${acceptance}`;
-  const specBlock = (options.specBlock ?? readSpecBlockFlag()) ? specBlockRefusal(body) : null; // #1015: behind `rows.specBlock`, a row with no spec fence exempt
-  if (specBlock) return `row-file: ${specBlock}`;
-  const wholeSuite = wholeSuiteAcceptanceReason(body, "row-file");
-  if (wholeSuite) return wholeSuite;
-  // #775: A COMMAND THAT CAN RUN BUT NEVER PASS. `rstest run` on an agent-org test without its config finds no suites; the rule is in
-  // `template-fields-rule.ts` beside the whole-suite one, and this is its one call, filing-side only.
-  const bareRstest = bareRstestRunReason(body, "row-file");
-  if (bareRstest) return bareRstest;
-  // #2099: THE FOURTH CAPABILITY, REFUSED WHERE THE OTHER "this job cannot run that" verdicts are. One
-  // line here and the whole rule in `acceptance-commands.ts`, beside the classifier whose verdict it
-  // moves earlier -- the same seam `acceptancePathsReason` and `labFetchPathReason` below already use,
-  // and the reason `row-file.ts` is not this row's Region: it owns none of the logic, only the call.
-  const handRun = handRunAcceptanceReason(body, "row-file");
-  if (handRun) return handRun;
-  // #1943: SHAPE, THEN THE PATHS THE SHAPE NAMES. The checks above ask whether a command can be run at
-  // all; this asks whether the files it names are there -- a fact about the checkout the filer is
-  // standing in, available here for the cost of a `stat`, and measured twice in one day (#1939, #1936)
-  // as the thing nothing asked. Last, because a whole-suite command names no path and must be refused
-  // for what it is rather than for naming nothing.
-  const paths = acceptancePathsReason(body, "row-file", { builtInCheckout: builtInCheckoutOf(body) }); // #852
-  if (paths) return paths;
-  // #1973: AND THE PATHS THAT EXIST BUT ARE THE WRONG ONES. The check above asks whether a named file is
-  // there; this asks whether a row that fetches an artifact then reads it named the LAB's copy instead of
-  // the one the fetch writes here. Last, and after the existence check, because the two answer different
-  // questions about the same token and the existence check's `runs/` exemption is what leaves this one
-  // anything to say -- a `runs/` path is never refused as absent, so nothing else would ever look at it.
-  return labFetchPathReason(body, "row-file");
+export function unreadableWaitReason(body: string): string | null {
+  const unreadable = parseWaits(body).filter((wait) => wait.state === "unreadable");
+  if (unreadable.length === 0) return null;
+  const quoted = unreadable.map((wait) => `\`Waiting-for: ${wait.text}\``).join(", ");
+  return `row-file: REFUSING to file -- ${quoted} is outside the grammar the gate reads, so nothing would ever lift this wait: the row would stand on a sentence for ever `
+    + "(#4090 was parked ten hours on one after its condition was true). Write the condition as one of `closed #n`, `merged #n`, `labelled|unlabelled <label> #n`, "
+    + "`published <pkg>@<dist-tag>`, `<pkg> latest = next`, `tagged <tag>`, or `manual` (a wait no field can express, counted). "
+    + `A wait on a SESSION's act is not a \`Waiting-for:\` line: put the \`${ANSWER_PREFIX}<session>\` label on the row, and removing it IS the answer. Nothing was filed.`;
 }
 
 /**
- * THE ROW NUMBERS A FILING NAMES AS BLOCKERS: `--blocked-by=3778,12`, `--blocked-by #3778`, repeated or not. A reference of another form (a URL, `owner/repo#n`) is not read:
- * its done-whens are not this repository's to count, and an unread edge is not an umbrella one.
- * @param {string[]} argv @returns {number[]}
+ * #1488: THE ACCEPTANCE MUST READ AS ONE SECTION, TO THE PARSER CI'S ACCEPTANCE JOB USES.
+ *
+ * `missingTemplateFields` asks whether a `## Acceptance` heading exists; it never asks what the heading
+ * holds. product-manager's fixed floor checker found 22 open rows carrying `## Acceptance` followed by an
+ * `Acceptance: none — …` line, which `extractAcceptanceSection` reads as TWO headers -- `duplicate`, the
+ * outcome #540 made fail the job -- and `row-file` had filed every one. Reproduced at `bb8a5168` on #1466's
+ * real body: `duplicate`, and `fileRefusalReason` returned `null`.
+ *
+ * THE PARSER IS CALLED, NEVER COPIED: which lines count as a header is `acceptance-commands.ts`'s rule,
+ * already fixed five times for forms authors keep writing, and a second copy here would drift from the one
+ * CI runs. So this refuses exactly what that parser cannot read -- `duplicate` and `missing` -- and names
+ * the one-header forms that pass, so following the refusal files.
+ *
+ * @param {string} body @returns {string | null}
  */
-export function blockedByNumbers(argv: string[]): number[] {
-  const values = argv.flatMap((arg, i) => {
-    if (arg.startsWith("--blocked-by=")) return [arg.slice("--blocked-by=".length)];
-    return arg === "--blocked-by" && argv[i + 1] !== undefined ? [argv[i + 1]] : [];
-  });
-  return values.flatMap((value) => value.split(",")).flatMap((ref) => /^#?(\d+)$/.exec(ref.trim())?.slice(1).map(Number) ?? []);
+export function acceptanceShapeRefusal(body: string): string | null {
+  const section = extractAcceptanceSection(body);
+  if (section.kind === "duplicate") {
+    const where = section.occurrences.map((o) => `line ${o.line}: \`${o.text}\``).join("; ");
+    return `REFUSING to file -- the Acceptance section has ${section.occurrences.length} headers, which CI's `
+      + `acceptance parser reads as DUPLICATE and fails on: ${where}. Keep exactly one: \`## Acceptance: none — `
+      + "<reason>` on the heading line itself, or a `## Acceptance` heading followed by a fenced command block.";
+  }
+  if (section.kind === "missing") {
+    return "REFUSING to file -- the Acceptance section is present, but CI's acceptance parser finds nothing in it "
+      + "(MISSING): no command under the heading, or `none` with no reason. Put a command under `## Acceptance` "
+      + "in a fenced block, or write `## Acceptance: none — <reason>` with the reason stated.";
+  }
+  return null;
+}
+
+/**
+ * #1174: AN OPEN-CHECK THAT ASSERTS AN OUTPUT MUST SHOW ONE, ADJACENT TO THE COMMAND.
+ *
+ * Eleven instances between two engineers in one day, of which three were open-checks written from belief:
+ * `Prints \`0\` today -- I ran it` against a command that prints 7, with the file refuting the row among
+ * the seven; and my own, `Run at <sha>` above a block that returns 0 and exits 1, in a row whose subject
+ * was a command nobody executed.
+ *
+ * **A pasted transcript is only a transcript if it was pasted from a run** -- and that clause is what the
+ * refusal has to be built on, because without it any plausible-looking block satisfies the rule, which is
+ * the entire family. Adjacency is the closest machine-checkable proxy: a figure that came from the run
+ * sits under the command, and one reconstructed from belief usually does not.
+ *
+ * WHAT THIS CANNOT DO, stated rather than implied: it cannot tell a real transcript from a fabricated
+ * adjacent one. Someone who invents both lines passes. The defect it removes is the one that actually
+ * happened eleven times -- an assertion with no transcript at all, or with one pasted somewhere else.
+ *
+ * @param {string} body @returns {string | null}
+ */
+export function openCheckTranscriptRefusal(body: string): string | null {
+  const section = extractLabeledSection(body, "Open-check");
+  if (section === null) return null;
+  const prose = section.replace(/```[\s\S]*?```/g, " ");
+  if (!ASSERTS_AN_OUTPUT.test(prose)) return null;
+  if (hasAdjacentTranscript(section)) return null;
+  return "REFUSING to file -- the `## Open-check` section ASSERTS what the command prints, and no "
+    + "transcript in it shows a command with its output directly underneath. Paste the run: the command "
+    + "on one line and what it printed on the next, in one fenced block. A transcript is only a "
+    + "transcript if it was pasted FROM A RUN -- a claim reconstructed from what you expect the command "
+    + "to say is the defect this refuses, and it has cost this repo eleven rows in one day.";
+}
+
+/**
+ * Is there a transcript in `section` whose OUTPUT sits directly under its COMMAND?
+ *
+ * #1174 clause 2, and the clause that carries the row: **adjacency is the property.** A check asking only
+ * whether a command and a number both appear in the block would bless exactly the bodies this rule exists
+ * to catch -- a command at the top and an unrelated figure pasted at the bottom, which is what a
+ * reconstructed transcript looks like. My own #1161 was that shape: `Run at <sha>` above a block printing
+ * a number the command cannot produce.
+ *
+ * @param {string} section @returns {boolean}
+ */
+function hasAdjacentTranscript(section: string): boolean {
+  for (const fence of section.match(/```[\s\S]*?```/g) ?? []) {
+    const lines = fence.split("\n").slice(1, -1).filter((l) => l.trim() !== "");
+    for (let i = 0; i < lines.length - 1; i += 1) {
+      // A command with a NON-command line straight after it, inside one fence. Two commands in a row are
+      // two commands; a command as the last line of a fence printed nothing here.
+      if (isCommandLine(lines[i]) && lines[i + 1] !== undefined && !isCommandLine(lines[i + 1])) return true;
+    }
+  }
+  return false;
+}
+
+/** @param {string | undefined} line @returns {boolean} */
+function isCommandLine(line: string | undefined): boolean {
+  return line !== undefined && (PROMPTED_COMMAND.test(line) || LOOKS_LIKE_A_COMMAND.test(line));
+}
+
+/**
+ * #3056: A REGION IN A KEYED REPOSITORY MUST SPELL ITS KEY, or `pr-open` refuses every path of the PR that finishes the row.
+ *
+ * `splitRegionEntry` reads a bare path as the project's FIRST repository's tree (ADR 0040, decision 2), so a row that says
+ * "the repository is `a11ign/agent-org`" and then lists `src/x.mjs` declares a path of the OTHER repository, and the PR in
+ * agent-org read all 13 of its changed paths as outside the Region (a11ign/agent-org#35) -- passed only by one
+ * `Outside-Region:` line per file, a declaration saying the opposite of what the check is for. Said here, where the
+ * filer still holds the row, rather than at the PR, where it costs a line per file.
+ *
+ * ONLY A STATED REPOSITORY IS READ: a body that names none is the project's own, whose bare paths are right, and the
+ * sentence is matched on a DECLARED code repository with a non-empty key, so a prose mention of some other repository
+ * never refuses. The Region is read through `declaredRegionFiles` and `splitRegionEntry`, the one parser and the one
+ * place the prefix is read, so "bare" means here what it means to `pr-open`.
+ * @param {string} body
+ * @param {{ code?: readonly { key: string, repo: string }[] }} [declared] the project's code repositories; absent, the declaration's
+ * @returns {string | null}
+ */
+export function bareKeyedRegionReason(body: string, { code = homeProjectDeclaration().code }: { code?: readonly { key: string; repo: string; }[]; } = {}): string | null {
+  const stated = statedRepository(body);
+  const keyed = code.find((entry) => entry.key !== "" && entry.repo === stated);
+  if (keyed === undefined) return null;
+  const bare = (declaredRegionFiles(body) ?? []).filter((entry) => splitRegionEntry(entry).key === "");
+  if (bare.length === 0) return null;
+  const example = `${keyed.key}:${bare[0]}`;
+  return `REFUSING to file -- the body says its repository is ${keyed.repo}, but ${bare.length} \`## Region\` entr(ies) are spelled bare: `
+    + `${bare.join(", ")}. A bare path is the project's FIRST repository's tree, so \`pr-open --repo ${keyed.repo}\` would read every `
+    + `changed path of the PR as outside the Region. Prefix each with the repository's key: \`${example}\` (#3056).`;
+}
+
+export function regionRefusalReason(body: string): string | null {
+  if ((declaredRegionFiles(body) ?? []).length > 0) return null;
+  // SCOPED TO THE REGION SECTION, never to the whole body. The phrase appears in prose on rows that DO
+  // change files -- this row's own body says it twice -- and a declaration that can be made accidentally
+  // somewhere else is the easy path past the check this refusal exists to close.
+  //
+  // THROUGH THE SHARED `declaresNoCommit`, NOT A REGEX (#2177 moved the sentence to `region-paths.ts`, so
+  // `row-reachability` reads the same one). My first version wrote its own, and worker-judge found it
+  // disagrees with the shared extractor BOTH WAYS: the inline form (`Region: ...`) was invisible to mine,
+  // so a row using it could not make the declaration at all; and a `###` sub-heading ENDS the section
+  // everywhere else (#170's recorded shape) while mine ran past it, so a declaration under `### Why`
+  // would have been accepted here and ignored by B4.
+  if (declaresNoCommit(body)) return null;
+  return "REFUSING to file -- the `## Region` section names no file, and nothing says that is deliberate. "
+    + "A Region naming no path reserves nothing under B4, so a row that simply FORGOT its paths is "
+    + "indistinguishable from one that has none, and nobody can route around it. Either name the files "
+    + "this row will change, or write `its deliverable is not a commit` in the Region section -- which is "
+    + "the sentence #989's in-build rule already uses for a settings change, a ruling, or a measurement "
+    + "posted on the row.";
 }
 
 /**
@@ -988,6 +973,19 @@ export function blockedByRefusal(body: string, argv: string[], { read }: { read:
   return null;
 }
 
+/**
+ * THE ROW NUMBERS A FILING NAMES AS BLOCKERS: `--blocked-by=3778,12`, `--blocked-by #3778`, repeated or not. A reference of another form (a URL, `owner/repo#n`) is not read:
+ * its done-whens are not this repository's to count, and an unread edge is not an umbrella one.
+ * @param {string[]} argv @returns {number[]}
+ */
+export function blockedByNumbers(argv: string[]): number[] {
+  const values = argv.flatMap((arg, i) => {
+    if (arg.startsWith("--blocked-by=")) return [arg.slice("--blocked-by=".length)];
+    return arg === "--blocked-by" && argv[i + 1] !== undefined ? [argv[i + 1]] : [];
+  });
+  return values.flatMap((value) => value.split(",")).flatMap((ref) => /^#?(\d+)$/.exec(ref.trim())?.slice(1).map(Number) ?? []);
+}
+
 /** @param {number} number @param {(cmd: string, args: string[]) => string} run @param {string} repo the tracker the new row is filed in, where its blocker lives @returns {{ state: string, body: string } | null} the blocker, `null` when it cannot be read */
 export function readBlocker(number: number, run: (cmd: string, args: string[]) => string, repo: string): { state: string; body: string; } | null {
   const { argumentsRunOf, blockerRowOf } = rows();
@@ -1003,17 +1001,6 @@ export function readBlocker(number: number, run: (cmd: string, args: string[]) =
 export function sessionFromArgv(argv: string[]): string | null {
   const flag = argv.find((a) => a.startsWith("--session="));
   return flag ? flag.slice("--session=".length) : null;
-}
-
-/**
- * `body` with a trailing `Filed-by: <session>` line -- the whole of #771's record. Appended after the
- * body's own trailing whitespace is trimmed, so it always lands on its own line regardless of whether the
- * caller's body already ended with one.
- * @param {string} body @param {string} session
- * @returns {string}
- */
-export function appendFiledBy(body: string, session: string): string {
-  return `${body.replace(/\s+$/, "")}\n\nFiled-by: ${session}\n`;
 }
 
 /**
@@ -1036,6 +1023,17 @@ export function withFiledBy(argv: string[], session: string, body: string): stri
   }
   kept.push("--body", appendFiledBy(body, session));
   return kept;
+}
+
+/**
+ * `body` with a trailing `Filed-by: <session>` line -- the whole of #771's record. Appended after the
+ * body's own trailing whitespace is trimmed, so it always lands on its own line regardless of whether the
+ * caller's body already ended with one.
+ * @param {string} body @param {string} session
+ * @returns {string}
+ */
+export function appendFiledBy(body: string, session: string): string {
+  return `${body.replace(/\s+$/, "")}\n\nFiled-by: ${session}\n`;
 }
 
 // #844: THE ONE FLAG THIS FILE OWNS, NOT `gh`'s -- stripped by `withFiledBy` above the same way

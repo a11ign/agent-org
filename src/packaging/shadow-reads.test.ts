@@ -17,12 +17,6 @@ import { KEEP_TICKS, SHADOW_READS_DIR, SHADOW_WINDOW_MARKER, encodeShadowValue, 
 const FIRST_TICK = 1_790_000_000_000;
 const TWO_MINUTES = 120_000;
 
-/** A fresh state directory, with or without the marker that opens the window. */
-function stateDir(open: boolean): string {
-  const dir = mkdtempSync(join(tmpdir(), "shadow-reads-"));
-  if (open) writeFileSync(join(dir, SHADOW_WINDOW_MARKER), "");
-  return dir;
-}
 const recordsIn = (dir: string) => readdirSync(join(dir, SHADOW_READS_DIR)).sort();
 const quiet = () => undefined;
 
@@ -186,7 +180,7 @@ test("an unwritable state directory is a diagnostic as well (skipped honestly wh
   }
 });
 
-// --- #2858: a Map, a Set and a Date are tagged on the way out and revived on the way in; anything else non-plain is named -----------------
+// --- #2858: a Map, a Set and a Date are tagged on the way out and revived on the way in; anything else non-plain is named
 
 /** Write `args` through the real tap into a fresh open window, and read the file back the way the runner does. */
 function tapAndRead(args: unknown, lines: string[] = []) {
@@ -198,6 +192,12 @@ function tapAndRead(args: unknown, lines: string[] = []) {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+}
+/** A fresh state directory, with or without the marker that opens the window. */
+function stateDir(open: boolean): string {
+  const dir = mkdtempSync(join(tmpdir(), "shadow-reads-"));
+  if (open) writeFileSync(join(dir, SHADOW_WINDOW_MARKER), "");
+  return dir;
 }
 
 /** One of each type, a numeric key and a value, a Map inside an array, and a Set holding a Map -- the shapes `decide`'s arguments could grow. */

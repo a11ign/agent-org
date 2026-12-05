@@ -29,6 +29,11 @@ const isLine = (value: unknown): value is DoctorLine => {
     && (line.warning === undefined || line.warning === true) && (line.fix === undefined || line.fix === null || typeof line.fix === "string");
 };
 
+/** The lines of this host's doctor, from a child run with `execAsync`. Never throws: a child that fails answers its reason. */
+export async function hostDoctorLines(execAsync: (file: string, args: readonly string[], options: { timeoutMs: number }) => Promise<ExecResult>): Promise<ReturnType<typeof doctorLinesOf>> {
+  return doctorLinesOf(await execAsync(process.execPath, ["--input-type=module", "-e", DOCTOR_PROGRAM], { timeoutMs: DOCTOR_MS }));
+}
+
 /** The doctor's lines from what the child answered, or the reason there are none. PURE. */
 export function doctorLinesOf(answer: ExecResult): Readonly<{ lines: readonly DoctorLine[] }> | Readonly<{ failure: string }> {
   const last = answer.stdout.trimEnd().split("\n").at(-1) ?? "";
@@ -40,9 +45,4 @@ export function doctorLinesOf(answer: ExecResult): Readonly<{ lines: readonly Do
   }
   const said = (answer.spawnError ?? answer.stderr).split("\n").find((line) => line.trim() !== "");
   return { failure: said ?? `the doctor's child exited ${answer.status} and printed no lines` };
-}
-
-/** The lines of this host's doctor, from a child run with `execAsync`. Never throws: a child that fails answers its reason. */
-export async function hostDoctorLines(execAsync: (file: string, args: readonly string[], options: { timeoutMs: number }) => Promise<ExecResult>): Promise<ReturnType<typeof doctorLinesOf>> {
-  return doctorLinesOf(await execAsync(process.execPath, ["--input-type=module", "-e", DOCTOR_PROGRAM], { timeoutMs: DOCTOR_MS }));
 }

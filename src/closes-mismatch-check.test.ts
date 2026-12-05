@@ -185,17 +185,6 @@ afterEach(() => forgetActivation());
 /** The comments of a claimed row as the world keeps them, in order. */
 const commentsOf = (comments: ClaimedRow["comments"]) => comments.map((c, i) => ({ id: i + 1, body: String(c.body), createdAt: String(c.createdAt), author: c.author?.login }));
 
-/** The fake code host the default reads ask: the tracker's repository is `REPO`, and each seeded claimed row carries the claim label and its comments in order. */
-function claimedWorld(rows: ClaimedRow[] = ROWS) {
-  const host = createFakeCodeHost();
-  const world = host.rowsWorld;
-  world.repo = REPO;
-  for (const { number, comments } of rows) world.rows.set(number, fakeRow(world, number, { labels: [CLAIM_LABEL], comments: commentsOf(comments) }));
-  const pull = (number: number, headRefName: string, over: object = {}) => world.pulls.set(number, { number, body: "", headRefName, labels: [], isDraft: false, armed: false, merged: false, mergedAt: null, createdAt: AT, comments: [], ...over });
-  substituteCodeHost(host);
-  return { host, world, pull };
-}
-
 test("#4770 step on the code host: `Closes: none` on a claimed row's own branch is refused, with the default reads of the step and no reader injected", () => {
   const { pull } = claimedWorld();
   pull(4801, BRANCH);
@@ -287,24 +276,7 @@ const FIXTURE_DECLARATION = {
 
 // --- the whole comparison as `main` asks it, in this process, on the fake code host (A11-160, step 9: what the CLI's cases below fed it as GitHub's JSON is the world's) ---
 
-/** The reads of the CLI (`cliFacts`), composed from the module's own default lookups: the pull request is #4800 of `prRepo`, the comparison is `closesVerdictOf`, and `declaration` names the trackers read. */
-function cliVerdict(body: string, { prRepo = REPO, declaration = homeProjectDeclaration() }: { prRepo?: string; declaration?: Parameters<typeof trackerReposFor>[1] } = {}) {
-  const facts: ClosesFacts = {
-    resolved: () => lookupClosingIssues(4800, prRepo),
-    claimed: { head: lookupPrHead, rows: (repo) => lookupClaimedRowsOfTrackers(trackerReposFor(repo, declaration)) },
-    acceptance: () => ({ text: "", named: "the body" }),
-    consumerFile: lookupConsumerFile,
-    recent: () => lookupRecentClosesPrs(),
-  };
-  return closesVerdictOf(body, 4800, prRepo, facts);
-}
 const linesOf = (verdict: { lines: string[] }) => verdict.lines.join("\n");
-
-/** Pull request #4800 on `branch` (with the rows GitHub resolves it as closing, `closes`) in the world of `setup`, compared as `main` does for `body`. */
-function comparedOn(setup: Pick<ReturnType<typeof claimedWorld>, "pull">, branch: string, body: string, { closes = [], ask = cliVerdict }: { closes?: { number: number; labels: string[] }[]; ask?: typeof cliVerdict } = {}) {
-  setup.pull(4800, branch, { closes });
-  return ask(body);
-}
 
 test("#4770 comparison on the code host: `Closes: none` on a claimed row's own branch exits 1 and prints the refusal", () => {
   const verdict = comparedOn(claimedWorld(), BRANCH, "Closes: none -- the rest is a later step");
@@ -336,6 +308,19 @@ test("#4770 comparison on the code host: an unreadable claim record is skipped w
   assert.match(linesOf(verdict), /declared and resolved agree/);
 });
 
+const twoTrackerVerdict = (body: string) => cliVerdict(body, { prRepo: FIXTURE.repo, declaration: { tracker: FIXTURE_DECLARATION.tracker, code: FIXTURE_DECLARATION.code } });
+/** The reads of the CLI (`cliFacts`), composed from the module's own default lookups: the pull request is #4800 of `prRepo`, the comparison is `closesVerdictOf`, and `declaration` names the trackers read. */
+function cliVerdict(body: string, { prRepo = REPO, declaration = homeProjectDeclaration() }: { prRepo?: string; declaration?: Parameters<typeof trackerReposFor>[1] } = {}) {
+  const facts: ClosesFacts = {
+    resolved: () => lookupClosingIssues(4800, prRepo),
+    claimed: { head: lookupPrHead, rows: (repo) => lookupClaimedRowsOfTrackers(trackerReposFor(repo, declaration)) },
+    acceptance: () => ({ text: "", named: "the body" }),
+    consumerFile: lookupConsumerFile,
+    recent: () => lookupRecentClosesPrs(),
+  };
+  return closesVerdictOf(body, 4800, prRepo, facts);
+}
+const onTwoTrackers = (setup: ReturnType<typeof twoTrackerWorld>, branch: string, body: string) => comparedOn(setup, branch, body, { ask: twoTrackerVerdict });
 // agent-org#744: a project of nobody's, with a default tracker and a second one. The rows of the second tracker are the world's foreign rows.
 function twoTrackerWorld() {
   const setup = claimedWorld();
@@ -343,8 +328,23 @@ function twoTrackerWorld() {
   setup.world.foreignRows.set(`${FIXTURE.other}#744`, fakeRow(setup.world, 744, { labels: [CLAIM_LABEL], comments: commentsOf(OTHER_ROWS[0].comments) }));
   return setup;
 }
-const twoTrackerVerdict = (body: string) => cliVerdict(body, { prRepo: FIXTURE.repo, declaration: { tracker: FIXTURE_DECLARATION.tracker, code: FIXTURE_DECLARATION.code } });
-const onTwoTrackers = (setup: ReturnType<typeof twoTrackerWorld>, branch: string, body: string) => comparedOn(setup, branch, body, { ask: twoTrackerVerdict });
+
+/** The fake code host the default reads ask: the tracker's repository is `REPO`, and each seeded claimed row carries the claim label and its comments in order. */
+function claimedWorld(rows: ClaimedRow[] = ROWS) {
+  const host = createFakeCodeHost();
+  const world = host.rowsWorld;
+  world.repo = REPO;
+  for (const { number, comments } of rows) world.rows.set(number, fakeRow(world, number, { labels: [CLAIM_LABEL], comments: commentsOf(comments) }));
+  const pull = (number: number, headRefName: string, over: object = {}) => world.pulls.set(number, { number, body: "", headRefName, labels: [], isDraft: false, armed: false, merged: false, mergedAt: null, createdAt: AT, comments: [], ...over });
+  substituteCodeHost(host);
+  return { host, world, pull };
+}
+
+/** Pull request #4800 on `branch` (with the rows GitHub resolves it as closing, `closes`) in the world of `setup`, compared as `main` does for `body`. */
+function comparedOn(setup: Pick<ReturnType<typeof claimedWorld>, "pull">, branch: string, body: string, { closes = [], ask = cliVerdict }: { closes?: { number: number; labels: string[] }[]; ask?: typeof cliVerdict } = {}) {
+  setup.pull(4800, branch, { closes });
+  return ask(body);
+}
 
 test("#744 comparison on the code host: `Closes: none` on a branch the OTHER tracker's claim record names exits 1, naming that row in full", () => {
   const verdict = onTwoTrackers(twoTrackerWorld(), OTHER_BRANCH, "Closes: none -- the rest is a later step");
@@ -377,21 +377,6 @@ test("#744 comparison on the code host: an unreadable other tracker is skipped w
 
 const CHECK_CLI = fileURLToPath(new URL("./closes-mismatch-check.ts", import.meta.url));
 
-/** A host file whose primary project declares two trackers, in a fresh directory. @param {string} dir @returns {string} */
-function twoTrackerHost(dir: string): string {
-  const checkout = join(dir, "checkout");
-  mkdirSync(join(checkout, ".agent-org"), { recursive: true });
-  mkdirSync(join(checkout, "roles"));
-  writeFileSync(join(checkout, "roles/sessions.json"), JSON.stringify({ live: [{ name: "ceo" }], retired: [] }));
-  writeFileSync(join(checkout, ".agent-org/project.json"), JSON.stringify(FIXTURE_DECLARATION));
-  const hostFile = join(dir, "host.json");
-  writeFileSync(hostFile, JSON.stringify({
-    schema: 1, home: "/home/agent", binDir: "/home/agent/.local/bin", primary: "proj",
-    projects: [{ id: "proj", checkout }], gh: { workers: "/home/agent/workers", leads: "/home/agent/leads", leadsHeader: [], leadsWorkspaces: [] },
-  }));
-  return hostFile;
-}
-
 function runCheck(world: { headRef: string; rows: ClaimedRow[] | "fail"; other?: ClaimedRow[] | "fail" }, body: string) {
   const dir = tmpDir("closes-claimed-branch-");
   const fake = join(dir, "gh");
@@ -419,6 +404,21 @@ esac
     encoding: "utf8", env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, PR_BODY: body, ...(twoTrackers ? { AGENT_ORG_HOST: twoTrackerHost(dir) } : {}) },
   });
   return { status: result.status, out: result.stdout };
+}
+
+/** A host file whose primary project declares two trackers, in a fresh directory. @param {string} dir @returns {string} */
+function twoTrackerHost(dir: string): string {
+  const checkout = join(dir, "checkout");
+  mkdirSync(join(checkout, ".agent-org"), { recursive: true });
+  mkdirSync(join(checkout, "roles"));
+  writeFileSync(join(checkout, "roles/sessions.json"), JSON.stringify({ live: [{ name: "ceo" }], retired: [] }));
+  writeFileSync(join(checkout, ".agent-org/project.json"), JSON.stringify(FIXTURE_DECLARATION));
+  const hostFile = join(dir, "host.json");
+  writeFileSync(hostFile, JSON.stringify({
+    schema: 1, home: "/home/agent", binDir: "/home/agent/.local/bin", primary: "proj",
+    projects: [{ id: "proj", checkout }], gh: { workers: "/home/agent/workers", leads: "/home/agent/leads", leadsHeader: [], leadsWorkspaces: [] },
+  }));
+  return hostFile;
 }
 
 test("#4770 CLI: `Closes: none` on the claimed branch exits 1 and prints the refusal", () => {

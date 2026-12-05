@@ -15,7 +15,6 @@ import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-// eslint-disable-next-line clean-code/no-duplication -- import list: the rule matches statement shape, and imports are not duplicated logic
 import { deliver } from "./wake/fyi-queue.ts";
 import { spawnableRole, type ClaimedRow, type SpawnClaimer } from "./wake/pull-request-spawn-orders.ts";
 import { SPAWN_CAUSES } from "./wake/exit-and-limits.ts";
@@ -63,20 +62,6 @@ function scratch() {
   return { dir, path: join(dir, "lane-stand-ins.json"), done: () => rmSync(dir, { recursive: true, force: true }) };
 }
 
-/** A recording herdr that answers workspace creation and reports a started pane ready. */
-function herdr() {
-  const calls: string[][] = [];
-  const pane = startedPanes();
-  const run = (args: string[]) => {
-    calls.push(args);
-    const answered = pane(args);
-    if (answered !== null) return answered;
-    return args.join(" ").includes("workspace create")
-      ? JSON.stringify({ result: { root_pane: { pane_id: "wB:p1" }, workspace: { workspace_id: "wB" } } }) : "{}";
-  };
-  return { run, calls, prompt: (label: string) => calls.find((a) => a[3] === "prompt" && a[4] === label && a[5] !== "/clear")?.[5] };
-}
-
 /** One tick's delivery of `orders` through the real `deliver`, with a claimer that notes what the record file held when the claim was made. */
 function drive(orders: readonly object[], { path, body = PLAIN_BODY, live = [], enabled = true, write, refuseClaim = false }:
   { path: string; body?: string; live?: { label: string; status: string }[]; enabled?: boolean; write?: typeof writeStandIn; refuseClaim?: boolean }) {
@@ -91,6 +76,20 @@ function drive(orders: readonly object[], { path, body = PLAIN_BODY, live = [], 
   const ready = withOrchestratorOneShot(orders as { session: string; cause?: string }[], { enabled: () => enabled, rowOf: ROW_OF, rootFiles: ROOT_FILES, readRow: () => ({ body }) });
   const got = deliver(ready as never, [...held, ...live], STANDING, { sleep: () => {}, run: h.run, claimer, oneShot, claimable: () => null });
   return { ...h, got, ready, heldAtClaim };
+}
+
+/** A recording herdr that answers workspace creation and reports a started pane ready. */
+function herdr() {
+  const calls: string[][] = [];
+  const pane = startedPanes();
+  const run = (args: string[]) => {
+    calls.push(args);
+    const answered = pane(args);
+    if (answered !== null) return answered;
+    return args.join(" ").includes("workspace create")
+      ? JSON.stringify({ result: { root_pane: { pane_id: "wB:p1" }, workspace: { workspace_id: "wB" } } }) : "{}";
+  };
+  return { run, calls, prompt: (label: string) => calls.find((a) => a[3] === "prompt" && a[4] === label && a[5] !== "/clear")?.[5] };
 }
 
 /** #1650: these subtests drive a spawn for agent-org#832 or read the vocabulary the fixture declares empty. The fixture has ONE tracker (key ""), so `worker-agent-org-832` names no spare (arm-pr.ts `familyMember`) and the spawn is refused; its `vocabulary.resources` is `[]`, so FLEET_LAB_PATTERNS is empty and `fleetOrLabAcceptance` matches nothing. a11ign's declarations carry both, and the subtests run there. */
@@ -302,7 +301,7 @@ test("the flag is exactly `true` in the host declaration: absent, false, a strin
   assert.ok(said.some((line) => /not true or false/.test(line)) && said.some((line) => /could not be read/.test(line)), "a flag meant to be on and not read is said");
 });
 
-// --- the rules `ceo` kept out of this row's reach: their text is what it was ----------------------------------------------------------
+// --- the rules `ceo` kept out of this row's reach: their text is what it was
 
 const sha = (text: string) => createHash("sha256").update(text).digest("hex");
 

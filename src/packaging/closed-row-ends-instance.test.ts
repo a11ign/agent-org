@@ -21,9 +21,7 @@ import { createFakeCodeHost } from "../plugins/fakes/code-host.ts";
 import { fakeRow } from "../plugins/fakes/code-host-rows.ts";
 import { holdRepository, withRepositoryReads } from "../plugins/fakes/code-host-health.ts";
 import { watchedRows } from "../plugins/fakes/watched-rows.test.support.ts";
-// eslint-disable-next-line clean-code/no-duplication -- import list: the rule matches statement shape, and imports are not duplicated logic
 import { claimStallsNow, claimStallTick, closedClaimsNow } from "../work-gate/claim-stall-tick.ts";
-// eslint-disable-next-line clean-code/no-duplication -- import list: the rule matches statement shape, and imports are not duplicated logic
 import { closedClaimsWhenWorkerListed } from "../work-gate/tick.ts";
 import { readOpenRowFollowUps, stripClosedClaims } from "../work-gate.ts";
 import { GH_READS } from "../work-gate/reads/read-memo-and-exit.ts";
@@ -151,7 +149,7 @@ test("#3535 (review of #313) a closing reference that names no head and no title
   assert.equal(closedTick([bare], [{ label: "worker-3535", status: "working" }]).orders.length, 1);
 });
 
-// --- THE PERFORMER ----------------------------------------------------------------------------------------------------------
+// --- THE PERFORMER
 
 function performer(request: object, { spare = true, interruptFails = false }: { spare?: boolean; interruptFails?: boolean } = {}) {
   const runs: string[][] = [];
@@ -214,7 +212,7 @@ test("#3535 an interrupt herdr refuses is NOT a release: nothing is changed and 
   assert.match(r.warns.join(""), /could not be interrupted/);
 });
 
-// --- THE READ IS CONDITIONAL (Done-when 5) -----------------------------------------------------------------------------------
+// --- THE READ IS CONDITIONAL (Done-when 5)
 
 type Call = { args: string[]; repo: string | undefined };
 const OPEN_ROWS = [{ number: 41, title: "open row", labels: [{ name: "ready" }], body: "", blockedBy: { nodes: [] }, updatedAt: "2026-10-06T05:00:00Z" }];
@@ -227,6 +225,15 @@ const CLAIM = ["in-progress", "started", "session:worker-3535"];
 /** `readOpenRowFollowUps` over whatever code host is installed, with herdr's listing handed in; the `run` it is given is one that throws, since the code host answers. */
 const followUpsOn = (agents: Agent[] | null) => readOpenRowFollowUps(OPEN_ROWS, noGh as never, undefined, () => agents) as { closedClaims: ReturnType<typeof closedClaimsWhenWorkerListed>; closedClaimLabels: unknown };
 
+const callKey = (call: Call) => JSON.stringify([call.args, call.repo]);
+
+/** The calls herdr's listing ADDS to what a tick asks with no listing at all (`null`: herdr could not be read): the follow-ups that depend on it. */
+function addedBy(agents: Agent[]) {
+  const without = census(null);
+  const known = new Set([...without.batched, ...without.solo].map(callKey));
+  const listed = census(agents);
+  return { batched: listed.batched.filter((call) => !known.has(callKey(call))), solo: listed.solo.filter((call) => !known.has(callKey(call))), listings: listed.listings };
+}
 /**
  * THE EXECUTOR'S CENSUS (rule: core's executor policy, not GitHub's answers): every `gh` call one `readOpenRowFollowUps` makes with herdr's listing `agents`, as the executor saw them. `batched` went out together in
  * the first wave's batch, `solo` ran on its own, and `listings` is how many times herdr was asked. Every call is answered `[]`: the census counts which calls were made and how, and reads no answer.
@@ -239,15 +246,6 @@ function census(agents: Agent[] | null) {
   const run = (args: string[], repo?: string) => { solo.push({ args, repo }); return "[]"; };
   readOpenRowFollowUps(OPEN_ROWS, run as never, batch as never, () => { listings += 1; return agents; });
   return { batched, solo, listings };
-}
-const callKey = (call: Call) => JSON.stringify([call.args, call.repo]);
-
-/** The calls herdr's listing ADDS to what a tick asks with no listing at all (`null`: herdr could not be read): the follow-ups that depend on it. */
-function addedBy(agents: Agent[]) {
-  const without = census(null);
-  const known = new Set([...without.batched, ...without.solo].map(callKey));
-  const listed = census(agents);
-  return { batched: listed.batched.filter((call) => !known.has(callKey(call))), solo: listed.solo.filter((call) => !known.has(callKey(call))), listings: listed.listings };
 }
 
 afterEach(() => forgetActivation());
@@ -329,7 +327,7 @@ test("#3535 the gate's `main` hands the follow-ups' closed claims to the orders:
   assert.match(main, /\.\.\.closedClaimsNow\(closedClaims, \{ trackerRepo: repoNow\(\), stateDir: REVIEWER_STATE_DIR \}\)/, "which turns them into orders beside the open claims' own");
 });
 
-// --- #3883: THE LABELS OF A CLOSED ROW WHOSE HOLDER IS NOT LISTED ----------------------------------------------------------------------------------------
+// --- #3883: THE LABELS OF A CLOSED ROW WHOSE HOLDER IS NOT LISTED
 
 /** The org as herdr lists it: both standing panes (a COMPLETE listing) and whatever else is passed. */
 const org = (...others: string[]): Agent[] => ["ceo", "orchestrator", ...others].map((label) => ({ label, status: "idle" }));
@@ -345,6 +343,46 @@ type ClosedRow = { number: number; labels: ({ name?: string } | string)[]; close
 
 /** What the code host was asked to take off a row: the repository it is in, the row, and the labels. */
 type StripRequest = { repo: string; number: number; labels: string[] };
+
+test("#3883 (1) a CLOSED row whose `session:` holder herdr does NOT list loses in-progress, started and session:*, and keeps was-ready and answer:*", () => {
+  const { edits, stripped, world } = stripTick({ rows: [stale(3866, ...DEBRIS)], agents: org("worker-1") });
+  assert.equal(edits.length, 1, "one edit for the row");
+  assert.deepEqual([edits[0].repo, edits[0].number], [HOME, 3866], "of that row, in the repository it is in");
+  assert.deepEqual(edits[0].labels, ["in-progress", "started", "session:worker-9"], "the close path's own list: `answer:*` is a live debt and `was-ready` a record");
+  assert.deepEqual(world.rows.get(3866)!.labels, ["was-ready", "answer:ceo"], "and the row keeps what the strip left");
+  assert.equal(stripped, 1);
+});
+
+test("#3883 (2) a closed row whose holder IS listed (in any status) is LEFT ALONE and NAMED on the log", () => {
+  const agents = [...org(), { label: "worker-9", status: "blocked" }];
+  const { edits, said, stripped, world } = stripTick({ rows: [stale(3000, "in-progress", "session:worker-9")], agents });
+  assert.deepEqual([edits, stripped], [[], 0], "nothing edited");
+  assert.deepEqual(world.rows.get(3000)!.labels, ["in-progress", "session:worker-9"], "and the row keeps its claim");
+  assert.ok(said.some((l) => /#3000 keeps its claim labels: worker-9 is listed/.test(l)), `named: ${said.join("|")}`);
+});
+
+test("#3883 (3) both in ONE tick, and a row with `in-progress` but NO `session:` label has no holder to be listed: it is stripped", () => {
+  const rows = [stale(1, "in-progress", "session:orchestrator"), stale(2, "in-progress", "session:worker-9"), stale(3, "in-progress", "started")];
+  const { edits, stripped } = stripTick({ rows, agents: org() });
+  assert.deepEqual(edits.map((e) => e.number), [2, 3], "the listed seat's row (#1) is untouched; the unlisted holder's and the holderless row go");
+  assert.equal(stripped, 2);
+  assert.deepEqual(closedClaimDebris(rows, org()).kept, [{ number: 1, holders: ["orchestrator"] }]);
+});
+
+// --- #3900: A STANDING SEAT IS ALWAYS LISTED, SO ITS HOLD ON A CLOSED ROW ENDS A DAY AFTER THE CLOSE
+
+const TICK = Date.parse("2026-10-07T12:00:00Z");
+const closedAgo = (hours: number) => new Date(TICK - hours * 3600_000).toISOString();
+const closed = (number: number, holder: string, closedAt: string | undefined) => ({ ...stale(number, "in-progress", "started", `session:${holder}`), closedAt });
+const tick = (rows: ReturnType<typeof closed>[]) => stripTick({ rows, unread: [], agents: org("worker-3900") }, { nowMs: TICK });
+
+/** One tick's act over the code host holding what `asked` carries: the removals it made, what it said on its log, how many rows it reports stripped, and the world. */
+function stripTick(asked: Parameters<typeof stripClosedClaims>[0] | { rows: ClosedRow[] | null; agents: Agent[]; unread?: string[]; }, { nowMs, refuse }: { nowMs?: number; refuse?: number } = {}) {
+  const said: string[] = [];
+  const held = holdingClosedRows((asked?.rows ?? []) as ClosedRow[], { refuse });
+  const stripped = stripClosedClaims(asked && { unread: [], ...asked } as never, { gh: noGh, say: (l) => { said.push(l); }, repo: HOME, nowMs });
+  return { ...held, edits: held.edits(), said, stripped };
+}
 
 /**
  * The fake code host holding `rows` as CLOSED rows still carrying a claim (the home tracker's, or a second tracker's where `repo` is set: `holdRepository`, `trackers` naming those that hold none), WATCHED: `edits()`
@@ -372,46 +410,6 @@ function holdingClosedRows(rows: ClosedRow[], { refuse, trackers = [], aim = fal
   return { world, requests, edits: (): StripRequest[] => requests("removeLabelsFromRow").map(({ repo, number, labels }) => ({ repo, number, labels })) };
 }
 
-/** One tick's act over the code host holding what `asked` carries: the removals it made, what it said on its log, how many rows it reports stripped, and the world. */
-function stripTick(asked: Parameters<typeof stripClosedClaims>[0] | { rows: ClosedRow[] | null; agents: Agent[]; unread?: string[]; }, { nowMs, refuse }: { nowMs?: number; refuse?: number } = {}) {
-  const said: string[] = [];
-  const held = holdingClosedRows((asked?.rows ?? []) as ClosedRow[], { refuse });
-  const stripped = stripClosedClaims(asked && { unread: [], ...asked } as never, { gh: noGh, say: (l) => { said.push(l); }, repo: HOME, nowMs });
-  return { ...held, edits: held.edits(), said, stripped };
-}
-
-test("#3883 (1) a CLOSED row whose `session:` holder herdr does NOT list loses in-progress, started and session:*, and keeps was-ready and answer:*", () => {
-  const { edits, stripped, world } = stripTick({ rows: [stale(3866, ...DEBRIS)], agents: org("worker-1") });
-  assert.equal(edits.length, 1, "one edit for the row");
-  assert.deepEqual([edits[0].repo, edits[0].number], [HOME, 3866], "of that row, in the repository it is in");
-  assert.deepEqual(edits[0].labels, ["in-progress", "started", "session:worker-9"], "the close path's own list: `answer:*` is a live debt and `was-ready` a record");
-  assert.deepEqual(world.rows.get(3866)!.labels, ["was-ready", "answer:ceo"], "and the row keeps what the strip left");
-  assert.equal(stripped, 1);
-});
-
-test("#3883 (2) a closed row whose holder IS listed (in any status) is LEFT ALONE and NAMED on the log", () => {
-  const agents = [...org(), { label: "worker-9", status: "blocked" }];
-  const { edits, said, stripped, world } = stripTick({ rows: [stale(3000, "in-progress", "session:worker-9")], agents });
-  assert.deepEqual([edits, stripped], [[], 0], "nothing edited");
-  assert.deepEqual(world.rows.get(3000)!.labels, ["in-progress", "session:worker-9"], "and the row keeps its claim");
-  assert.ok(said.some((l) => /#3000 keeps its claim labels: worker-9 is listed/.test(l)), `named: ${said.join("|")}`);
-});
-
-test("#3883 (3) both in ONE tick, and a row with `in-progress` but NO `session:` label has no holder to be listed: it is stripped", () => {
-  const rows = [stale(1, "in-progress", "session:orchestrator"), stale(2, "in-progress", "session:worker-9"), stale(3, "in-progress", "started")];
-  const { edits, stripped } = stripTick({ rows, agents: org() });
-  assert.deepEqual(edits.map((e) => e.number), [2, 3], "the listed seat's row (#1) is untouched; the unlisted holder's and the holderless row go");
-  assert.equal(stripped, 2);
-  assert.deepEqual(closedClaimDebris(rows, org()).kept, [{ number: 1, holders: ["orchestrator"] }]);
-});
-
-// --- #3900: A STANDING SEAT IS ALWAYS LISTED, SO ITS HOLD ON A CLOSED ROW ENDS A DAY AFTER THE CLOSE --------------------------------------------------------
-
-const TICK = Date.parse("2026-10-07T12:00:00Z");
-const closedAgo = (hours: number) => new Date(TICK - hours * 3600_000).toISOString();
-const closed = (number: number, holder: string, closedAt: string | undefined) => ({ ...stale(number, "in-progress", "started", `session:${holder}`), closedAt });
-const tick = (rows: ReturnType<typeof closed>[]) => stripTick({ rows, unread: [], agents: org("worker-3900") }, { nowMs: TICK });
-
 test("#3900 (1) a standing seat's row closed 3 days ago is STRIPPED, said once as stripped and never as the keeps line", () => {
   const { edits, said, stripped } = tick([closed(3164, "ceo", closedAgo(72))]);
   assert.deepEqual(edits[0].labels, ["in-progress", "started", "session:ceo"]);
@@ -438,7 +436,7 @@ test("#3900 (4) a missing or unparseable `closedAt` is KEPT: fail toward not str
   assert.deepEqual([edits, stripped], [[], 0]);
 });
 
-// --- agent-org#745: AN IDLE PANE ON A CLOSED ROW LOSES ITS CLAIM LABELS AFTER TEN MINUTES, IN EITHER TRACKER ------------------------------------------------
+// --- agent-org#745: AN IDLE PANE ON A CLOSED ROW LOSES ITS CLAIM LABELS AFTER TEN MINUTES, IN EITHER TRACKER
 
 const minutesAgo = (minutes: number) => new Date(TICK - minutes * 60_000).toISOString();
 /** One tick over `rows`, with `worker-745` listed in `status` beside the standing panes. */

@@ -14,7 +14,7 @@ import { holdersOf, HOLD_PREFIX } from "../pr-hold-state.ts";
 
 export const EXIT = { READY: 0, REFUSED: 1, CANNOT_ASK: 2 };
 
-// --- ROWS ARE HAIKU-READY (a11ign#5109): THE TESTS A ROW NAMES ARE THE ROW'S, NOT THE WORKER'S ----------------------------------------
+// --- ROWS ARE HAIKU-READY (a11ign#5109): THE TESTS A ROW NAMES ARE THE ROW'S, NOT THE WORKER'S
 //
 // A row that says `Tests-first: <test file>` has its acceptance tests written BEFORE the worker starts. The claim checks the line
 // names a test file (`row-claim.ts`'s `testsFirstClaimReason`); THIS is the other half: the worker's first commit lands those tests
@@ -36,6 +36,66 @@ const TEST_DIRECTORY = /(^|\/)(tests?|__tests__)\//;
 const CLOSING_LIST = /\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\b:?\s+((?:[\w.-]+\/[\w.-]+)?#\d+(?:\s*,\s*(?:[\w.-]+\/[\w.-]+)?#\d+)*)/gi;
 
 export type { TestsFirstFacts };
+
+/**
+ * The facts for PR `number`, or `undefined` when there is nothing to ask (flag off, no closed row names a test) -- never `[]` for
+ * that -- or `null` when a read failed, which is INCONCLUSIVE and never "the tests are where they were".
+ * `repo` is the PR's own repository; each closed row is read in the repository it is in.
+ */
+export function lookupTestsFirstFacts(
+  pr: { number: number; head: string; author: string | null; body: string | null; },
+  { run, enabled = readTestsFirstFlag(), repo = REPO }: { run?: (args: string[]) => string; enabled?: boolean; repo?: string; } = {},
+): TestsFirstFacts | null | undefined {
+  if (!enabled) return undefined;
+  const rows = closedRowsOf(pr.body ?? "", repo);
+  if (rows.length === 0) return undefined;
+  return lookup(() => testsFirstReadsOf({
+    repo, number: pr.number, head: pr.head, author: pr.author, rows,
+    pathsOf: (rowBody) => testsFirstOf(rowBody).paths, isApproval: (reviewBody) => TESTS_FIRST_APPROVAL.test(reviewBody),
+  }, run));
+}
+
+/** The rows a PR body closes by its `Closes` line, each with the repository it is in (a bare `#n` is `repo`'s own). */
+export function closedRowsOf(prBody: string, repo: string = REPO): { number: number; repo: string; }[] {
+  const seen = new Map<string, { number: number; repo: string; }>();
+  for (const [, list] of prBody.matchAll(CLOSING_LIST)) {
+    for (const [, named, number] of list.matchAll(/([\w.-]+\/[\w.-]+)?#(\d+)/g)) {
+      seen.set(`${named ?? repo}#${number}`, { number: Number(number), repo: named ?? repo });
+    }
+  }
+  return [...seen.values()];
+}
+
+/** The flag as this checkout's declaration says it. A checkout with no declaration is a project that never declared it: OFF. */
+export function readTestsFirstFlag(checkout: string = HOME_CHECKOUT): boolean {
+  try {
+    return testsFirstFlagOf(readFileSync(join(checkout, PROJECT_DECLARATION_PATH), "utf8"));
+  } catch (cause) {
+    if ((cause as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw cause;
+  }
+}
+
+/** `rows.testsFirst` of a project declaration's TEXT: on only when exactly `true`, so absent, unreadable and mistyped are all OFF. */
+export function testsFirstFlagOf(declarationText: string): boolean {
+  try {
+    return JSON.parse(declarationText)?.rows?.testsFirst === true;
+  } catch (cause) {
+    void cause; // not JSON is not a declaration that turned the flag on; the declaration reader refuses it where it matters
+    return false;
+  }
+}
+
+/**
+ * What a row's body says about `Tests-first:`. `marked` is whether it says it at all -- an UNMARKED row (decomposition,
+ * investigation, fleet) is exempt by saying nothing -- and `paths` the test files it names, `[]` for a mark that names none.
+ */
+export function testsFirstOf(body: string): { marked: boolean; paths: string[]; } {
+  const value = testsFirstValue(body);
+  if (value === null) return { marked: false, paths: [] };
+  const paths = value.split(/[\s,;]+/).map(testFilePath).filter((path): path is string => path !== null);
+  return { marked: true, paths: [...new Set(paths)] };
+}
 
 function testFilePath(token: string): string | null {
   const bare = token.replace(/^[-*>\s`'"(]+|[`'",;.)]+$/g, "").replace(/^[a-z0-9][\w-]*:(?=[^/])/i, "");
@@ -59,83 +119,6 @@ function testsFirstValue(body: string): string | null {
     return rest.join("\n");
   }
   return null;
-}
-
-/**
- * What a row's body says about `Tests-first:`. `marked` is whether it says it at all -- an UNMARKED row (decomposition,
- * investigation, fleet) is exempt by saying nothing -- and `paths` the test files it names, `[]` for a mark that names none.
- */
-export function testsFirstOf(body: string): { marked: boolean; paths: string[]; } {
-  const value = testsFirstValue(body);
-  if (value === null) return { marked: false, paths: [] };
-  const paths = value.split(/[\s,;]+/).map(testFilePath).filter((path): path is string => path !== null);
-  return { marked: true, paths: [...new Set(paths)] };
-}
-
-/** `rows.testsFirst` of a project declaration's TEXT: on only when exactly `true`, so absent, unreadable and mistyped are all OFF. */
-export function testsFirstFlagOf(declarationText: string): boolean {
-  try {
-    return JSON.parse(declarationText)?.rows?.testsFirst === true;
-  } catch (cause) {
-    void cause; // not JSON is not a declaration that turned the flag on; the declaration reader refuses it where it matters
-    return false;
-  }
-}
-
-/** The flag as this checkout's declaration says it. A checkout with no declaration is a project that never declared it: OFF. */
-export function readTestsFirstFlag(checkout: string = HOME_CHECKOUT): boolean {
-  try {
-    return testsFirstFlagOf(readFileSync(join(checkout, PROJECT_DECLARATION_PATH), "utf8"));
-  } catch (cause) {
-    if ((cause as NodeJS.ErrnoException).code === "ENOENT") return false;
-    throw cause;
-  }
-}
-
-/** The rows a PR body closes by its `Closes` line, each with the repository it is in (a bare `#n` is `repo`'s own). */
-export function closedRowsOf(prBody: string, repo: string = REPO): { number: number; repo: string; }[] {
-  const seen = new Map<string, { number: number; repo: string; }>();
-  for (const [, list] of prBody.matchAll(CLOSING_LIST)) {
-    for (const [, named, number] of list.matchAll(/([\w.-]+\/[\w.-]+)?#(\d+)/g)) {
-      seen.set(`${named ?? repo}#${number}`, { number: Number(number), repo: named ?? repo });
-    }
-  }
-  return [...seen.values()];
-}
-
-/**
- * THE VERDICT, PURE: reasons a PR moves the tests its rows name. An approval by a reviewer who read the head silences both, because
- * what a reviewer approves is the change; a first commit that lacks the tests is the other fault and is named first.
- */
-export function testsFirstEditReasons(number: number | string, facts: TestsFirstFacts): string[] {
-  if (facts.approvedBy.length > 0) return [];
-  const absent = facts.paths.filter((path) => !facts.firstCommitFiles.includes(path));
-  const moved = facts.paths.filter((path) => !absent.includes(path) && facts.changedSinceFirst.includes(path));
-  const way = "A reviewer who agrees posts an approving review whose body carries the line `Tests-first: change approved`.";
-  return [
-    ...absent.length > 0 ? [`TESTS-FIRST: the FIRST commit of #${number} does not carry ${absent.join(", ")}.\n`
-      + "  The row named these tests so the worker starts from them, failing; they land in the first commit, unchanged.\n  " + way] : [],
-    ...moved.length > 0 ? [`TESTS-FIRST: #${number} changes ${moved.join(", ")} after its first commit.\n`
-      + "  The row's tests are its acceptance, and the worker may not move them.\n  " + way] : [],
-  ];
-}
-
-/**
- * The facts for PR `number`, or `undefined` when there is nothing to ask (flag off, no closed row names a test) -- never `[]` for
- * that -- or `null` when a read failed, which is INCONCLUSIVE and never "the tests are where they were".
- * `repo` is the PR's own repository; each closed row is read in the repository it is in.
- */
-export function lookupTestsFirstFacts(
-  pr: { number: number; head: string; author: string | null; body: string | null; },
-  { run, enabled = readTestsFirstFlag(), repo = REPO }: { run?: (args: string[]) => string; enabled?: boolean; repo?: string; } = {},
-): TestsFirstFacts | null | undefined {
-  if (!enabled) return undefined;
-  const rows = closedRowsOf(pr.body ?? "", repo);
-  if (rows.length === 0) return undefined;
-  return lookup(() => testsFirstReadsOf({
-    repo, number: pr.number, head: pr.head, author: pr.author, rows,
-    pathsOf: (rowBody) => testsFirstOf(rowBody).paths, isApproval: (reviewBody) => TESTS_FIRST_APPROVAL.test(reviewBody),
-  }, run));
 }
 
 /**
@@ -234,4 +217,21 @@ export function mergeSafetyVerdict({ pr, branchTip, prLabels = [], approvals, te
     ...(approvals === undefined || pr.state === "closed" ? [] : approvalHeadReasons(pr.headRefOid, approvals)),
     ...(testsFirst === undefined || pr.state === "closed" ? [] : testsFirstEditReasons(pr.number ?? "?", testsFirst))];
   return { code: reasons.length > 0 ? EXIT.REFUSED : EXIT.READY, reasons };
+}
+
+/**
+ * THE VERDICT, PURE: reasons a PR moves the tests its rows name. An approval by a reviewer who read the head silences both, because
+ * what a reviewer approves is the change; a first commit that lacks the tests is the other fault and is named first.
+ */
+export function testsFirstEditReasons(number: number | string, facts: TestsFirstFacts): string[] {
+  if (facts.approvedBy.length > 0) return [];
+  const absent = facts.paths.filter((path) => !facts.firstCommitFiles.includes(path));
+  const moved = facts.paths.filter((path) => !absent.includes(path) && facts.changedSinceFirst.includes(path));
+  const way = "A reviewer who agrees posts an approving review whose body carries the line `Tests-first: change approved`.";
+  return [
+    ...absent.length > 0 ? [`TESTS-FIRST: the FIRST commit of #${number} does not carry ${absent.join(", ")}.\n`
+      + "  The row named these tests so the worker starts from them, failing; they land in the first commit, unchanged.\n  " + way] : [],
+    ...moved.length > 0 ? [`TESTS-FIRST: #${number} changes ${moved.join(", ")} after its first commit.\n`
+      + "  The row's tests are its acceptance, and the worker may not move them.\n  " + way] : [],
+  ];
 }

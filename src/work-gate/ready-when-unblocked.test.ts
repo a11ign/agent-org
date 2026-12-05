@@ -23,6 +23,17 @@ const WITHOUT_OPEN_CHECK = `${COMPLETE.split("## Open-check")[0]}${LINE}\n`;
 /** @param [more] a row as the tick's open-row read gives it: backlog, one edge, closed */
 const tickRow = (number: number, more: Record<string, any> = {}) => ({ number, title: `row ${number}`, labels: [{ name: "backlog" }], body: COMPLETE, blockedBy: { nodes: [{ number: 1, state: "CLOSED" }] }, ...more });
 
+/** The tick's two steps in the tick's order: promote what is declared, then ask the order cause about whatever is left. */
+function tick(setup: Parameters<typeof world>[0]) {
+  const { io, calls } = world(setup);
+  const clearings = unclaimedClearings(setup.rows, TODAY, NOW).filter(({ row }) => declaresReadyWhenUnblocked(row.body));
+  const result = promoteReadyWhenUnblocked({ clearings, notStartable: NOT_STARTABLE, now: NOW }, io);
+  const log: string[] = [];
+  reportReadyWhenUnblocked(result, (line) => log.push(line));
+  const asked = unclaimedBlockerClearedOrders(setup.rows, TODAY, { now: NOW }).map((o) => o.subject);
+  return { result, calls, log, asked };
+}
+
 /**
  * A GitHub in memory. `live` is what a fresh read of each row says (labels, body), defaulting to the tick's own; `calls` logs every call; `refuse` makes the promotion refuse; `fail` makes a call throw.
  */
@@ -39,17 +50,6 @@ function world({ rows, live = {}, merged = {}, refuse = {}, fail = [] }: { rows:
     promote: (n) => { calls.push(`promote ${n}`); return refuse[n] ? { ok: false, refusal: refuse[n] } : { ok: true }; },
   };
   return { io, calls };
-}
-
-/** The tick's two steps in the tick's order: promote what is declared, then ask the order cause about whatever is left. */
-function tick(setup: Parameters<typeof world>[0]) {
-  const { io, calls } = world(setup);
-  const clearings = unclaimedClearings(setup.rows, TODAY, NOW).filter(({ row }) => declaresReadyWhenUnblocked(row.body));
-  const result = promoteReadyWhenUnblocked({ clearings, notStartable: NOT_STARTABLE, now: NOW }, io);
-  const log: string[] = [];
-  reportReadyWhenUnblocked(result, (line) => log.push(line));
-  const asked = unclaimedBlockerClearedOrders(setup.rows, TODAY, { now: NOW }).map((o) => o.subject);
-  return { result, calls, log, asked };
 }
 
 test("POSITIVE CONTROL: a declared row with every edge closed and a complete body is promoted, logged, and no longer offered to product-manager", () => {

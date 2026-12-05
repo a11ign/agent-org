@@ -21,12 +21,8 @@ const feedback = (removals: QueueRemoval[]): PullFeedback => ({
   queue: { queued: false, removals },
 });
 
-/** The pool context over a fake code host that holds the pull request, so it can be held from the arm bot. */
-function contextOf(): PoolContext {
-  const host = createFakeCodeHost();
-  host.seedPull("a11ign/agent-org", 7, { head: HEAD });
-  return { codeHost: host, now: () => Date.parse("2026-11-15T11:00:00Z"), flakes: { record: () => undefined } } as unknown as PoolContext;
-}
+const LATER = Date.parse("2026-11-15T10:30:00Z");
+const answered = (removal: QueueRemoval) => answeredFrom(PUT_BACK, [FAILED, removal]);
 
 /** The answer to one watch of the pull request, the entry holding `known` for it and the queue having removed it `removals` since its head last moved. */
 async function answeredFrom(known: QueueHead, removals: QueueRemoval[]) {
@@ -34,8 +30,12 @@ async function answeredFrom(known: QueueHead, removals: QueueRemoval[]) {
   return answerQueue(contextOf(), entry, [{ url: URL, read: feedback(removals) }]);
 }
 
-const LATER = Date.parse("2026-11-15T10:30:00Z");
-const answered = (removal: QueueRemoval) => answeredFrom(PUT_BACK, [FAILED, removal]);
+/** The pool context over a fake code host that holds the pull request, so it can be held from the arm bot. */
+function contextOf(): PoolContext {
+  const host = createFakeCodeHost();
+  host.seedPull("a11ign/agent-org", 7, { head: HEAD });
+  return { codeHost: host, now: () => Date.parse("2026-11-15T11:00:00Z"), flakes: { record: () => undefined } } as unknown as PoolContext;
+}
 
 test("A11-437: a re-armed pull request a person then removes from the queue says so on the card, and keeps its re-arms", async () => {
   const answer = await answered({ at: LATER, reason: "dequeued", actor: "a-person", groupCommit: null });

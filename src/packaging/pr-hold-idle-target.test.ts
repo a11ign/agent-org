@@ -24,7 +24,7 @@ const KEYED = "a11ign/agent-org";
 const MINUTE = 60_000;
 const NOW = Date.parse("2026-10-09T22:00:00Z");
 
-// --- the decision: pure, facts in and a reason out ----------------------------------------------------------------------------------------
+// --- the decision: pure, facts in and a reason out
 
 const waitOf = (value: string) => parseWaits(`Waiting-for: ${value}`)[0];
 const target = (value: string, fact: Partial<HoldTarget["fact"]> = {}): HoldTarget => ({
@@ -55,7 +55,7 @@ test("the question does not apply to a `manual`, `merged`, `labelled` or `unlabe
   assert.equal(holdTargetIdleReason(target(`closed ${FIRST}#4524`, { state: "closed" }), facts), null);
 });
 
-// --- the detector: a hold already in force ---------------------------------------------------------------------------------------------------
+// --- the detector: a hold already in force
 
 const HELD = { pr: { number: 550, repo: KEYED }, labels: ["hold:ceo"] };
 const heldSince = (minutesAgo: number) => ({ ...HELD, since: NOW - minutesAgo * MINUTE });
@@ -98,7 +98,7 @@ test("not an incident: no hold in force, a hold with no date, a claimed target, 
   assert.equal(idleHoldIncident(heldSince(60), justReleased, { now: NOW, ...inForce }), null, "the clock starts at the target's last change, never earlier than the hold");
 });
 
-// --- the take: the real CLI over the fake code host ----------------------------------------------------------------------------------------
+// --- the take: the real CLI over the fake code host
 
 /** What the code host holds of the row the hold waits on: its state and labels, and the pull requests of agent-org that close it (by number: the same row, `a11ign/a11ign#4524`). */
 type TargetRow = { state?: "OPEN" | "CLOSED", labels: string[], closedBy?: number[] };

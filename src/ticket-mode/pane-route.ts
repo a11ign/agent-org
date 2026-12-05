@@ -26,25 +26,6 @@ const refuse = (status: number, error: string): Answer => [status, { error }];
 
 const KEY = /^[A-Za-z0-9_-]+$/;
 
-/** The key and line count `query` names, or why it names none. PURE. */
-export function paneAskOf(query: URLSearchParams): Readonly<{ key: string; lines: number }> | Readonly<{ error: string }> {
-  const key = query.get("key") ?? "";
-  if (!KEY.test(key)) return { error: "key must be a ticket's key, such as A11-479: letters, digits, - and _ only" };
-  const lines = query.get("lines");
-  if (lines === null) return { key, lines: DEFAULT_PANE_LINES };
-  const count = Number(lines);
-  if (!/^\d+$/.test(lines) || count < 1 || count > MAX_PANE_LINES) return { error: `lines must be a whole number from 1 to ${MAX_PANE_LINES}; ${DEFAULT_PANE_LINES} when not given` };
-  return { key, lines: count };
-}
-
-/** What a pane read answers, with the text and the prompt it shows redacted by `patterns`. PURE. */
-function paneRecord(tail: PaneTail, lines: number, readAt: number, patterns: readonly LeakPattern[]): PaneRead {
-  const { text, ...place } = tail;
-  if (text === null) return { ...place, lines, text: null, redactions: [], prompt: null, readAt };
-  const redacted = redactPane(text, patterns);
-  return { ...place, lines, text: redacted.text, redactions: redacted.redactions, prompt: panePrompt(text, patterns), readAt };
-}
-
 /** `GET /api/pane`: the last lines of a run's terminal, redacted, with the prompt it shows. Undefined for any other request. */
 export async function paneRoute(deps: PaneRouteDeps, method: string, path: string, _body: unknown, query: URLSearchParams): Promise<Answer | undefined> {
   if (method !== "GET" || path !== "/api/pane") return undefined;
@@ -59,4 +40,23 @@ export async function paneRoute(deps: PaneRouteDeps, method: string, path: strin
     if (err instanceof PaneReadFailure) return refuse(502, err.message);
     throw err;
   }
+}
+
+/** What a pane read answers, with the text and the prompt it shows redacted by `patterns`. PURE. */
+function paneRecord(tail: PaneTail, lines: number, readAt: number, patterns: readonly LeakPattern[]): PaneRead {
+  const { text, ...place } = tail;
+  if (text === null) return { ...place, lines, text: null, redactions: [], prompt: null, readAt };
+  const redacted = redactPane(text, patterns);
+  return { ...place, lines, text: redacted.text, redactions: redacted.redactions, prompt: panePrompt(text, patterns), readAt };
+}
+
+/** The key and line count `query` names, or why it names none. PURE. */
+export function paneAskOf(query: URLSearchParams): Readonly<{ key: string; lines: number }> | Readonly<{ error: string }> {
+  const key = query.get("key") ?? "";
+  if (!KEY.test(key)) return { error: "key must be a ticket's key, such as A11-479: letters, digits, - and _ only" };
+  const lines = query.get("lines");
+  if (lines === null) return { key, lines: DEFAULT_PANE_LINES };
+  const count = Number(lines);
+  if (!/^\d+$/.test(lines) || count < 1 || count > MAX_PANE_LINES) return { error: `lines must be a whole number from 1 to ${MAX_PANE_LINES}; ${DEFAULT_PANE_LINES} when not given` };
+  return { key, lines: count };
 }

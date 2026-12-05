@@ -41,49 +41,13 @@ export function hostServices(): ServiceControl {
 
 const refused = (text: string): ToolAnswer => ({ text, isError: true });
 
-/** The refusal while runs are live, naming each with its phase, or null when none is. A queue that cannot be read, or that does not list its live runs (an older board), refuses: nothing shows that none is live. */
-async function liveRefusal(board: BoardClient): Promise<ToolAnswer | null> {
-  const unknown = (why: string) => refused(`refused: ${why}, so it cannot be told that no run is live. Nothing was restarted.`);
-  let live;
-  try {
-    live = (await readQueue(board)).live;
-  } catch (error) {
-    return unknown(`the board's queue cannot be read (${failureText(error)})`);
-  }
-  if (live === undefined) return unknown("the board's queue does not list its live runs (it runs an agent-org older than this one)");
-  if (live.length === 0) return null;
-  const named = live.map(({ run, phase }) => `${run} (${phase})`).join(", ");
-  return refused(`refused: ${live.length} run${live.length === 1 ? " is" : "s are"} live: ${named}. Nothing was restarted. pause stops new starts; call restart_board again once they finish.`);
-}
-
-/** Whether the board answers `GET /api/health`. */
-async function answers(board: BoardClient): Promise<boolean> {
-  try {
-    await readHealth(board);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-/** The seconds until the board answers again, asked every {@link HEALTH_EVERY_MS} for at most {@link HEALTH_WAIT_MS}, or null when it has not by then. */
-async function secondsUntilAnswering(deps: RestartDeps, since: number): Promise<number | null> {
-  while (deps.now() - since <= HEALTH_WAIT_MS) {
-    if (await answers(deps.board)) return Math.round((deps.now() - since) / 1000);
-    await deps.sleep(HEALTH_EVERY_MS);
-  }
-  return null;
-}
-
-/** The page restarted when its service runs: what was done to it, in words. A page that does not restart is said, and the board is still waited for. */
-function restartPage(services: ServiceControl): string {
-  try {
-    if (services.state("ui") !== "running") return "restarted the instance (the page's service is not running, so it was left as it is)";
-    services.restart("ui");
-    return "restarted the instance and the page";
-  } catch (error) {
-    return `restarted the instance, but not the page (${failureText(error)})`;
-  }
+/** The restart_board tool, over `deps`. */
+export function restartTools(deps: RestartDeps): Tool[] {
+  return [
+    actionTool({ name: "restart_board", title: "Restart the board", annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false }, inputSchema: objectSchema({ confirm: CONFIRM_SCHEMA }, ["confirm"]),
+      description: "Restart the board's instance service, and its page's when that runs, so a setting read only when the board starts is in force; then wait up to 90 s for the board to answer again. "
+        + "Refused while any run is starting or running, naming each: pause first and wait for them. herdr and the workers' panes are left alone. Needs confirm: true." }, (args) => restartBoard(deps, args)),
+  ];
 }
 
 /** `restart_board(confirm)`: refused while a run is live; else the instance restarted, then the page when it runs, then the board waited for. */
@@ -103,11 +67,47 @@ async function restartBoard(deps: RestartDeps, args: Args): Promise<ToolAnswer> 
     : { text: `${restarted}; the board answers again after ${seconds} s` };
 }
 
-/** The restart_board tool, over `deps`. */
-export function restartTools(deps: RestartDeps): Tool[] {
-  return [
-    actionTool({ name: "restart_board", title: "Restart the board", annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false }, inputSchema: objectSchema({ confirm: CONFIRM_SCHEMA }, ["confirm"]),
-      description: "Restart the board's instance service, and its page's when that runs, so a setting read only when the board starts is in force; then wait up to 90 s for the board to answer again. "
-        + "Refused while any run is starting or running, naming each: pause first and wait for them. herdr and the workers' panes are left alone. Needs confirm: true." }, (args) => restartBoard(deps, args)),
-  ];
+/** The refusal while runs are live, naming each with its phase, or null when none is. A queue that cannot be read, or that does not list its live runs (an older board), refuses: nothing shows that none is live. */
+async function liveRefusal(board: BoardClient): Promise<ToolAnswer | null> {
+  const unknown = (why: string) => refused(`refused: ${why}, so it cannot be told that no run is live. Nothing was restarted.`);
+  let live;
+  try {
+    live = (await readQueue(board)).live;
+  } catch (error) {
+    return unknown(`the board's queue cannot be read (${failureText(error)})`);
+  }
+  if (live === undefined) return unknown("the board's queue does not list its live runs (it runs an agent-org older than this one)");
+  if (live.length === 0) return null;
+  const named = live.map(({ run, phase }) => `${run} (${phase})`).join(", ");
+  return refused(`refused: ${live.length} run${live.length === 1 ? " is" : "s are"} live: ${named}. Nothing was restarted. pause stops new starts; call restart_board again once they finish.`);
+}
+
+/** The seconds until the board answers again, asked every {@link HEALTH_EVERY_MS} for at most {@link HEALTH_WAIT_MS}, or null when it has not by then. */
+async function secondsUntilAnswering(deps: RestartDeps, since: number): Promise<number | null> {
+  while (deps.now() - since <= HEALTH_WAIT_MS) {
+    if (await answers(deps.board)) return Math.round((deps.now() - since) / 1000);
+    await deps.sleep(HEALTH_EVERY_MS);
+  }
+  return null;
+}
+
+/** Whether the board answers `GET /api/health`. */
+async function answers(board: BoardClient): Promise<boolean> {
+  try {
+    await readHealth(board);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** The page restarted when its service runs: what was done to it, in words. A page that does not restart is said, and the board is still waited for. */
+function restartPage(services: ServiceControl): string {
+  try {
+    if (services.state("ui") !== "running") return "restarted the instance (the page's service is not running, so it was left as it is)";
+    services.restart("ui");
+    return "restarted the instance and the page";
+  } catch (error) {
+    return `restarted the instance, but not the page (${failureText(error)})`;
+  }
 }

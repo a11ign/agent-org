@@ -34,6 +34,9 @@ const declared = (key: string): string | null => (key === "agent-org" ? "a11ign/
 
 type Hit = { number: number; title: string; state: "OPEN" | "CLOSED"; closedAt: string | null };
 
+/** The rows the tick filed: the ones past the rows it was given. */
+const filedRows = (world: ReturnType<typeof hostHolding>) => [...world.rows.values()].filter((row) => !given.get(world)!.has(row.number));
+
 /** A fake code host whose next filed row is #3200 and which holds `hits` as the rows of the parked label, closed or open. */
 function hostHolding(hits: Hit[] = []) {
   const host = createFakeCodeHost();
@@ -45,9 +48,6 @@ function hostHolding(hits: Hit[] = []) {
   substituteCodeHost(host);
   return world;
 }
-
-/** The rows the tick filed: the ones past the rows it was given. */
-const filedRows = (world: ReturnType<typeof hostHolding>) => [...world.rows.values()].filter((row) => !given.get(world)!.has(row.number));
 
 /** The title the tick files for `MERGED`, read off a first escalation so the fixture does not restate its wording. */
 const filedTitle = (() => {

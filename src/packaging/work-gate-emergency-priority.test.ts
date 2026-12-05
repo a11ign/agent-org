@@ -54,6 +54,27 @@ const noGh = (): string => {
   throw new Error("the fake code host acts on its own state: no gh is run");
 };
 
+afterEach(() => forgetActivation());
+
+function withDir<T>(body: (dir: string) => T): T {
+  const dir = mkdtempSync(join(tmpdir(), "work-gate-emergency-priority-"));
+  const write = process.stderr.write.bind(process.stderr);
+  process.stderr.write = (() => true) as typeof process.stderr.write; // the gate says IGNORED on stderr every tick, and that is not what is under test
+  try { return body(dir); } finally { process.stderr.write = write; rmSync(dir, { recursive: true, force: true }); }
+}
+
+function tick(rows: Row[], { dir, w, emergency = ON, minutes = 0 }: { dir: string; w: World; emergency?: EmergencyPriorityOption; minutes?: number }) {
+  holdWorld(w);
+  const hierarchy = offerHierarchyNow(rows, rows, { run: noGh, stateDir: dir, now: T0 + minutes * 60_000, emergency });
+  const orders = decide({ prs: [], readyRows: rows, engineerStarts: [], projectDeclaration: DECLARATION, shareLog: () => {}, offerHierarchy: hierarchy } as Parameters<typeof decide>[0]);
+  return {
+    hierarchy,
+    offered: orders.filter((order) => order.cause === "ready-row-unclaimed"),
+    told: orders.filter((order) => order.causeKey.startsWith("ceo/emergency-priority-ignored/")),
+    chairmanTold: orders.filter((order) => order.causeKey.startsWith("ceo/chairman-label-ignored/")),
+  };
+}
+
 /** The fake code host that holds `w` as it stands now, substituted for the tick: the label history, the incident items, and a record of the reads and writes the gate makes of it. */
 function holdWorld(w: World): void {
   const host = createFakeCodeHost();
@@ -84,27 +105,6 @@ function holdWorld(w: World): void {
   const remove = rows.removeLabelFromRow;
   rows.removeLabelFromRow = (request) => { w.writes.push(["removeLabelFromRow", request.number, request.label]); remove(request); };
   substituteCodeHost(host);
-}
-
-afterEach(() => forgetActivation());
-
-function withDir<T>(body: (dir: string) => T): T {
-  const dir = mkdtempSync(join(tmpdir(), "work-gate-emergency-priority-"));
-  const write = process.stderr.write.bind(process.stderr);
-  process.stderr.write = (() => true) as typeof process.stderr.write; // the gate says IGNORED on stderr every tick, and that is not what is under test
-  try { return body(dir); } finally { process.stderr.write = write; rmSync(dir, { recursive: true, force: true }); }
-}
-
-function tick(rows: Row[], { dir, w, emergency = ON, minutes = 0 }: { dir: string; w: World; emergency?: EmergencyPriorityOption; minutes?: number }) {
-  holdWorld(w);
-  const hierarchy = offerHierarchyNow(rows, rows, { run: noGh, stateDir: dir, now: T0 + minutes * 60_000, emergency });
-  const orders = decide({ prs: [], readyRows: rows, engineerStarts: [], projectDeclaration: DECLARATION, shareLog: () => {}, offerHierarchy: hierarchy } as Parameters<typeof decide>[0]);
-  return {
-    hierarchy,
-    offered: orders.filter((order) => order.cause === "ready-row-unclaimed"),
-    told: orders.filter((order) => order.causeKey.startsWith("ceo/emergency-priority-ignored/")),
-    chairmanTold: orders.filter((order) => order.causeKey.startsWith("ceo/chairman-label-ignored/")),
-  };
 }
 const entriesIn = (dir: string) => existsSync(join(dir, FAILURE_LEDGER_FILE)) ? parseFailureLedger(readFileSync(join(dir, FAILURE_LEDGER_FILE), "utf8")) : [];
 const numbersOf = (orders: { subject: string }[]) => orders.map((order) => order.subject);

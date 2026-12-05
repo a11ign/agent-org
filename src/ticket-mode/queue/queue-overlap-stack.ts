@@ -41,15 +41,6 @@ export function recordOverlapStack(queue: Queue, key: string, stack: OverlapStac
 }
 
 /**
- * Whether the work the run below is stacked on is over: its ticket has ended, every pull request it has is merged or closed (and it has one), or its run is gone from the queue. PURE.
- */
-function isSettled(stack: OverlapStackRecord, below: Entry | undefined): boolean {
-  if (below === undefined || ENDED_TICKETS.has(below.trackerState ?? "")) return true;
-  const pulls = pullsOf(below);
-  return pulls.length > 0 && pulls.every(({ url }) => below.pullStates?.[url] === "merged" || below.pullStates?.[url] === "closed");
-}
-
-/**
  * The queue with the overlap stacks cleared of the queued runs whose base's work is over ({@link isSettled}): such a run is decided again from what it overlaps now. A run that has started keeps its stack, as it keeps its listed blockers, since the restack (A11-248)
  * finds the branch it was stacked on by it, and reads the base's pull requests for whether they have merged (`stackBlockersOf`). The queue itself when none is cleared. PURE.
  */
@@ -57,6 +48,15 @@ export function dropSettledOverlapStacks(queue: Queue): Queue {
   const settled = queue.entries.filter((entry) => entry.phase === "queued" && entry.overlapStack !== undefined && isSettled(entry.overlapStack, queue.entries.find((each) => each.ticket.key === entry.overlapStack?.key)));
   if (settled.length === 0) return queue;
   return { ...queue, entries: queue.entries.map((entry) => (settled.includes(entry) ? withoutStack(entry) : entry)) };
+}
+
+/**
+ * Whether the work the run below is stacked on is over: its ticket has ended, every pull request it has is merged or closed (and it has one), or its run is gone from the queue. PURE.
+ */
+function isSettled(stack: OverlapStackRecord, below: Entry | undefined): boolean {
+  if (below === undefined || ENDED_TICKETS.has(below.trackerState ?? "")) return true;
+  const pulls = pullsOf(below);
+  return pulls.length > 0 && pulls.every(({ url }) => below.pullStates?.[url] === "merged" || below.pullStates?.[url] === "closed");
 }
 
 /** The run without its overlap stack. */

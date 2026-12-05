@@ -97,12 +97,12 @@ function rowOf(m: Model, row: number): Model["rows"][number] {
   return found;
 }
 
+const countsOf = (html: string): Record<string, number> => Object.fromEntries([...drawnEdges(html)].map(([key, { rows }]) => [key, rows]));
 /** The edges the page DRAWS, read back out of the string: `from>to` -> { rows, stroke }. */
 function drawnEdges(html: string): Map<string, { rows: number, stroke: number }> {
   const found = [...html.matchAll(/<g class="edge" data-from="(\w+)" data-to="(\w+)"><title>[^<]*: (\d+) rows<\/title><(?:line|path)[^>]*stroke-width="([\d.]+)"/g)];
   return new Map(found.map(([, from, to, rows, stroke]) => [`${from}>${to}`, { rows: Number(rows), stroke: Number(stroke) }]));
 }
-const countsOf = (html: string): Record<string, number> => Object.fromEntries([...drawnEdges(html)].map(([key, { rows }]) => [key, rows]));
 
 test("NODES: one per phase of the chairman's ten, the page draws them all, and boarded is drawn as NOT HELD with no step and no figure", () => {
   assert.deepEqual(PHASES.map((phase) => phase.id), ["filed", "boarded", "claimed", "build", "verify", "pr", "review", "ci", "queue", "merged"]);

@@ -37,6 +37,9 @@ export type PaneOption = SessionOption & { tmpBase?: string };
 /** The answers an ENDED seat gives a probe: the seat or its pane is gone, which every caller reads as `unknown` / `false` / gone. */
 const GONE_CODES = ["agent_not_found", "pane_not_found"];
 
+/** @param {string[]} args */
+const defaultRun = (args: string[]) => herdrRun(args);
+
 /**
  * Runs one `herdr` probe. The child's stderr is captured, not inherited: a probe of an ended seat is refused with {@link GONE_CODES} once per
  * probe per tick, and that expected answer must not reach the tick's journal (agent-org#1487). The captured stderr rides on the thrown error
@@ -60,6 +63,9 @@ export function herdrRun(args: string[], timeout: number = 30_000): string {
     throw typeof err === "object" && err !== null ? Object.assign(err, { exit }) : err;
   }
 }
+
+/** The default of the async reads, the way {@link defaultRun} is the default of the synchronous ones. */
+const defaultRunAsync = (args: string[]) => herdrRunAsync(args);
 
 /**
  * {@link herdrRun} without holding the loop (A11-379): the same program, bound and stderr rule, run through `realExecAsync` so the event loop goes on while herdr answers. It resolves stdout. A non-zero exit, a
@@ -92,12 +98,6 @@ export function programFailure(file: string, args: readonly string[], answer: Ex
   if (answer.spawnError !== undefined) return Object.assign(new Error(answer.spawnError), { status: answer.status, stdout: answer.stdout });
   return Object.assign(new Error(`Command failed: ${file} ${args.join(" ")}\n${answer.stderr}`), { status: answer.status, stdout: answer.stdout, stderr: answer.stderr });
 }
-
-/** @param {string[]} args */
-const defaultRun = (args: string[]) => herdrRun(args);
-
-/** The default of the async reads, the way {@link defaultRun} is the default of the synchronous ones. */
-const defaultRunAsync = (args: string[]) => herdrRunAsync(args);
 
 /** Where the paneless line goes by default: the stderr the gate's own `GATE:` lines go to. */
 const defaultSay = (line: string) => process.stderr.write(`${line}\n`);
@@ -304,36 +304,18 @@ export function absentSeats(seats: readonly string[], agents: readonly { label: 
 /** How much of a thrown thing's first line a refusal quotes -- enough to name the failure, not a stack. */
 export const REFUSAL_EXCERPT = 120;
 
-/**
- * The first line of whatever was thrown, bounded.
- *
- * herdr's failures arrive as a multi-line `execFileSync` error whose first line is the only part that says
- * what went wrong; the rest is a stack and the command's own stderr. Extracted because three refusal paths
- * quoted it with the same expression written out three times, and a fourth would have been written the
- * same way.
- */
-export function firstLine(err: unknown, max: number = REFUSAL_EXCERPT) {
-  return String((err as any)?.message ?? err).split("\n")[0].slice(0, max);
-}
-
-/**
- * WHY a failed `herdr` command failed (#3032): its own stderr's first non-empty line, bounded, else {@link firstLine}.
- *
- * `execFileSync` puts `Command failed: <argv>` on the first line of `err.message` and the child's stderr on
- * `err.stderr`, so {@link firstLine} alone quoted the command we had just sent -- and a reviewer start herdr refused
- * repeated for an hour (28 `UNDELIVERED` lines, 2026-10-02) without one of them saying whether herdr was down, the
- * flag was bad or the model was rejected. An error with no stderr (a timeout, a spawn failure, a test's plain
- * `Error`) falls back to its first message line, which for those IS the reason.
- */
-export function herdrReason(err: unknown, max: number = REFUSAL_EXCERPT) {
-  const stderr = (err as any)?.stderr;
-  const line = (typeof stderr === "string" || Buffer.isBuffer(stderr) ? String(stderr) : "")
-    .split("\n").map((l) => l.trim()).find((l) => l !== "");
-  return line === undefined ? firstLine(err, max) : line.slice(0, max);
-}
-
 /** herdr 0.9.3's rule for an agent's name (measured 2026-10-25, `invalid_agent_name ... (1-32 characters)`): a lowercase letter, then up to 31 lowercase letters, digits, `-` or `_`. */
 export const HERDR_AGENT_NAME = /^[a-z][a-z0-9_-]{0,31}$/;
+
+/**
+ * THE ONE `agent start` the tick has: an agent of `kind` named `name` in an existing pane, everything after herdr's `--` reaching the agent.
+ * A persistent seat's start ({@link startSeat}) and a spawned engineer's ({@link spawnInvocation}) both go through it, so there is one spelling to
+ * keep right and `wake-reviewer-instance.test.ts` (2b) still counts one. It lives here, beside the listing, so a caller outside the tick (ticket mode)
+ * starts an agent with the same spelling, in its own `session`.
+ */
+export function agentStartArgs(name: string, kind: string, pane: string, agentTail: string[], { session = ORG_SESSION }: SessionOption = {}): string[] {
+  return ["--session", session, "agent", "start", herdrAgentName(name), "--kind", kind, "--pane", pane, "--", ...agentTail];
+}
 
 /**
  * THE ONE FUNCTION THAT MAKES A HERDR AGENT NAME (A11-241). A workspace's LABEL is not limited by herdr and stays the full, human name (`reviewer-announcement-emulator-11`); an agent's NAME is limited to
@@ -345,16 +327,6 @@ export const HERDR_AGENT_NAME = /^[a-z][a-z0-9_-]{0,31}$/;
  */
 export function herdrAgentName(full: string): string {
   return derivedName(full, HERDR_AGENT_RULE);
-}
-
-/**
- * THE ONE `agent start` the tick has: an agent of `kind` named `name` in an existing pane, everything after herdr's `--` reaching the agent.
- * A persistent seat's start ({@link startSeat}) and a spawned engineer's ({@link spawnInvocation}) both go through it, so there is one spelling to
- * keep right and `wake-reviewer-instance.test.ts` (2b) still counts one. It lives here, beside the listing, so a caller outside the tick (ticket mode)
- * starts an agent with the same spelling, in its own `session`.
- */
-export function agentStartArgs(name: string, kind: string, pane: string, agentTail: string[], { session = ORG_SESSION }: SessionOption = {}): string[] {
-  return ["--session", session, "agent", "start", herdrAgentName(name), "--kind", kind, "--pane", pane, "--", ...agentTail];
 }
 
 /**
@@ -426,6 +398,34 @@ function paneCreateArgs(label: string, env: Record<string, string>, cwd: string 
 const paneRefusal = (label: string, err: unknown) => ({ refusal: `herdr could not open a pane for "${label}" (${herdrReason(err)})`, cause: err });
 
 /**
+ * WHY a failed `herdr` command failed (#3032): its own stderr's first non-empty line, bounded, else {@link firstLine}.
+ *
+ * `execFileSync` puts `Command failed: <argv>` on the first line of `err.message` and the child's stderr on
+ * `err.stderr`, so {@link firstLine} alone quoted the command we had just sent -- and a reviewer start herdr refused
+ * repeated for an hour (28 `UNDELIVERED` lines, 2026-10-02) without one of them saying whether herdr was down, the
+ * flag was bad or the model was rejected. An error with no stderr (a timeout, a spawn failure, a test's plain
+ * `Error`) falls back to its first message line, which for those IS the reason.
+ */
+export function herdrReason(err: unknown, max: number = REFUSAL_EXCERPT) {
+  const stderr = (err as any)?.stderr;
+  const line = (typeof stderr === "string" || Buffer.isBuffer(stderr) ? String(stderr) : "")
+    .split("\n").map((l) => l.trim()).find((l) => l !== "");
+  return line === undefined ? firstLine(err, max) : line.slice(0, max);
+}
+
+/**
+ * The first line of whatever was thrown, bounded.
+ *
+ * herdr's failures arrive as a multi-line `execFileSync` error whose first line is the only part that says
+ * what went wrong; the rest is a stack and the command's own stderr. Extracted because three refusal paths
+ * quoted it with the same expression written out three times, and a fourth would have been written the
+ * same way.
+ */
+export function firstLine(err: unknown, max: number = REFUSAL_EXCERPT) {
+  return String((err as any)?.message ?? err).split("\n")[0].slice(0, max);
+}
+
+/**
  * What `workspace create` answered: the pane and workspace, or a refusal. A WORKSPACE WITH NO PANE ID IS STILL A WORKSPACE, so the refusal names it (`workspace`) for the caller to close rather than leave behind: an
  * unreadable answer is the one case where the thing to clean up is the thing we cannot describe. PURE.
  */
@@ -485,6 +485,14 @@ const closedClause = (workspace: string) => ` -- the workspace it opened (${work
 const notClosedClause = (workspace: string, err: unknown) => ` -- AND the workspace it opened (${workspace}) could NOT be closed (${herdrReason(err)}): close `
   + "it by hand, or that role reads `unknown` to every tick and is never woken again";
 
+/** What every refusal to start an agent begins with: {@link herdrStartRefusal} writes it and {@link herdrStartRefusalReason} recognises it, so the two cannot drift apart. */
+const START_REFUSAL_PREFIX = 'herdr refused to start "';
+
+/** The words a start that herdr refused is reported in: the agent's name and herdr's own reason (A11-241). */
+export function herdrStartRefusal(name: string, err: unknown): string {
+  return `${START_REFUSAL_PREFIX}${name}" (${herdrRefusal(err)})`;
+}
+
 /** Why herdr refused: it answers a refusal as JSON on stdout (`{"error":{"message":...}}`), which {@link herdrReason} (stderr) does not read. */
 export function herdrRefusal(err: unknown): string {
   try {
@@ -494,14 +502,6 @@ export function herdrRefusal(err: unknown): string {
     // not herdr's JSON
   }
   return herdrReason(err);
-}
-
-/** What every refusal to start an agent begins with: {@link herdrStartRefusal} writes it and {@link herdrStartRefusalReason} recognises it, so the two cannot drift apart. */
-const START_REFUSAL_PREFIX = 'herdr refused to start "';
-
-/** The words a start that herdr refused is reported in: the agent's name and herdr's own reason (A11-241). */
-export function herdrStartRefusal(name: string, err: unknown): string {
-  return `${START_REFUSAL_PREFIX}${name}" (${herdrRefusal(err)})`;
 }
 
 /**

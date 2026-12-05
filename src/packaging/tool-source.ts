@@ -21,15 +21,6 @@ export type ToolFile = { path: string; text: string };
 const SOURCE = /\.(mjs|cjs|js|ts)$/;
 const TEST = /\.test\.(mjs|ts)$/;
 
-/** Every `.mjs`/`.cjs`/`.js`/`.ts` file under `dir`, recursively and sorted, never `node_modules`. */
-function filesUnder(dir: string): string[] {
-  return readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name)).flatMap((entry) => {
-    const path = join(dir, entry.name);
-    if (entry.isDirectory()) return entry.name === "node_modules" ? [] : filesUnder(path);
-    return SOURCE.test(entry.name) ? [path] : [];
-  });
-}
-
 const read = (absolute: string): ToolFile => ({
   path: `src/${relative(TOOL_SRC, absolute).split("\\").join("/")}`,
   text: readFileSync(absolute, "utf8"),
@@ -39,6 +30,15 @@ const read = (absolute: string): ToolFile => ({
 export function toolSources(): ToolFile[] {
   return filesUnder(TOOL_SRC).filter((path) => !TEST.test(path))
     .filter((path) => !relative(TOOL_SRC, path).startsWith("packaging/")).map(read);
+}
+
+/** Every `.mjs`/`.cjs`/`.js`/`.ts` file under `dir`, recursively and sorted, never `node_modules`. */
+function filesUnder(dir: string): string[] {
+  return readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name)).flatMap((entry) => {
+    const path = join(dir, entry.name);
+    if (entry.isDirectory()) return entry.name === "node_modules" ? [] : filesUnder(path);
+    return SOURCE.test(entry.name) ? [path] : [];
+  });
 }
 
 /** The tool's root, absolute and with a trailing slash: `src/`'s parent, in both layouts. */

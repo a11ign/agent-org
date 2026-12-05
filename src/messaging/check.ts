@@ -17,30 +17,6 @@ import { MilestonesRefusal, readMilestonesFile } from "./sources/milestones.ts";
 
 type Verdict = { exitCode: number; lines: string[] };
 
-function judgeFiles(config: import("./config.ts").MessagingOn, { uid, exists = existsSync }: { uid?: number; exists?: (path: string) => boolean; }): { failed: boolean; lines: string[]; } {
-  const token = secretFileProblem(config.tokenFile, { uid });
-  const lines = [token === null ? `token file: ok (${config.tokenFile}, mode 0600, owned by the running user)` : `token file: REFUSED -- ${token}`];
-  if (!exists(config.chairmanFile)) {
-    lines.push(`chairman file: NOT YET PAIRED (${config.chairmanFile} is absent; the pairing command writes it)`);
-    return { failed: token !== null, lines };
-  }
-  const chairman = secretFileProblem(config.chairmanFile, { uid });
-  lines.push(chairman === null ? `chairman file: ok (${config.chairmanFile}, mode 0600, owned by the running user)` : `chairman file: REFUSED -- ${chairman}`);
-  return { failed: token !== null || chairman !== null, lines };
-}
-
-/** The declared milestones, read and validated, and nothing fetched: whether a condition is true is the watcher's question and needs the network. */
-function judgeMilestones(path: string | null): { failed: boolean; lines: string[]; } {
-  if (path === null) return { failed: false, lines: [] };
-  try {
-    const declared = readMilestonesFile(path);
-    return { failed: false, lines: [`milestones: ok (${declared.length} declared in ${path})`] };
-  } catch (error) {
-    if (error instanceof MilestonesRefusal) return { failed: true, lines: [`milestones: REFUSED -- ${error.message}`] };
-    throw error;
-  }
-}
-
 export function runMessagingCheck({ root, home, uid, exists }: { root: string; home?: string; uid?: number; exists?: (path: string) => boolean; }): Verdict {
   let config: ReturnType<typeof readMessagingConfig>;
   try {
@@ -59,6 +35,30 @@ export function runMessagingCheck({ root, home, uid, exists }: { root: string; h
   const summary = config.summary === null ? "no daily summary (opt-in, none declared)" : `summary at ${config.summary.at} ${config.summary.timezone}`;
   const header = [`messaging: ON, provider ${config.provider}, ${summary}`];
   return { exitCode: failed ? 1 : 0, lines: [...header, ...lines, "no network call was made"] };
+}
+
+/** The declared milestones, read and validated, and nothing fetched: whether a condition is true is the watcher's question and needs the network. */
+function judgeMilestones(path: string | null): { failed: boolean; lines: string[]; } {
+  if (path === null) return { failed: false, lines: [] };
+  try {
+    const declared = readMilestonesFile(path);
+    return { failed: false, lines: [`milestones: ok (${declared.length} declared in ${path})`] };
+  } catch (error) {
+    if (error instanceof MilestonesRefusal) return { failed: true, lines: [`milestones: REFUSED -- ${error.message}`] };
+    throw error;
+  }
+}
+
+function judgeFiles(config: import("./config.ts").MessagingOn, { uid, exists = existsSync }: { uid?: number; exists?: (path: string) => boolean; }): { failed: boolean; lines: string[]; } {
+  const token = secretFileProblem(config.tokenFile, { uid });
+  const lines = [token === null ? `token file: ok (${config.tokenFile}, mode 0600, owned by the running user)` : `token file: REFUSED -- ${token}`];
+  if (!exists(config.chairmanFile)) {
+    lines.push(`chairman file: NOT YET PAIRED (${config.chairmanFile} is absent; the pairing command writes it)`);
+    return { failed: token !== null, lines };
+  }
+  const chairman = secretFileProblem(config.chairmanFile, { uid });
+  lines.push(chairman === null ? `chairman file: ok (${config.chairmanFile}, mode 0600, owned by the running user)` : `chairman file: REFUSED -- ${chairman}`);
+  return { failed: token !== null || chairman !== null, lines };
 }
 
 /** Returns the project root: `--root=<dir>`, else the current directory */

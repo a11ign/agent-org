@@ -52,33 +52,6 @@ export type BlockingLedger = Readonly<{
   worst: (count: number) => readonly BlockingSite[];
 }>;
 
-/** The program a synchronous spawn ran: the file's own name, or a command line's first word for `execSync`, and `node` for this Node. PURE. */
-export function programOf(kind: SyncSpawn, first: unknown): string {
-  const text = typeof first === "string" ? first : String(first);
-  const file = kind === "execSync" ? (text.trim().split(/\s+/)[0] ?? "") : text;
-  return file === process.execPath ? "node" : basename(file);
-}
-
-/** A stack frame's file and line, as `at fn (file:line:col)` or `at file:line:col` write it, or null when it names none. PURE. */
-function frameOf(line: string): Readonly<{ file: string; line: string }> | null {
-  const match = /\(?((?:file:\/\/)?[^\s()]+):(\d+):\d+\)?\s*$/.exec(line.trim());
-  if (match === null || !line.trim().startsWith("at ")) return null;
-  const file = match[1].startsWith("file://") ? fileURLToPath(match[1]) : match[1];
-  return { file, line: match[2] };
-}
-
-/** The call site a stack names: the first frame outside Node, this file and the seams, as `path:line` from `root`, or `unknown`. PURE. */
-export function callSiteOf(stack: string, root: string = CHECKOUT, own: string = HERE): string {
-  for (const line of stack.split("\n").slice(1)) {
-    const frame = frameOf(line);
-    if (frame === null || frame.file.startsWith("node:") || frame.file === own) continue;
-    const path = frame.file.startsWith("/") ? relative(root, frame.file) : frame.file;
-    if (SEAMS.includes(path)) continue;
-    return `${path}:${frame.line}`;
-  }
-  return "unknown";
-}
-
 const ownStack = (): string => {
   const { stackTraceLimit } = Error;
   // The frames of the seams and the wrappers come first, so the default ten could stop before the code that asked.
@@ -97,37 +70,6 @@ export function createBlockingLedger({ now = () => performance.now(), err = (lin
   const sites = new Map<string, { site: string; program: string; count: number; totalMs: number; maxMs: number }>();
   let uninstall: (() => void) | null = null;
 
-  function record(site: string, program: string, ms: number): void {
-    const key = `${site} ${program}`;
-    const account = sites.get(key) ?? { site, program, count: 0, totalMs: 0, maxMs: 0 };
-    account.count += 1;
-    account.totalMs += ms;
-    account.maxMs = Math.max(account.maxMs, ms);
-    sites.set(key, account);
-    if (ms >= HOLD_MS) err(`${name}: a synchronous ${program} held the loop ${Math.round(ms)} ms, at ${site}\n`);
-    onCall?.({ site, program, ms });
-  }
-
-  /** Counts one call. A ledger that cannot count it (a stack it cannot read, a stderr that refuses the line) counts nothing, and never stands in for the spawn's own answer. */
-  function count(kind: SyncSpawn, first: unknown, ms: number): void {
-    try {
-      record(callSiteOf(stack()), programOf(kind, first), ms);
-    } catch {
-      // Measuring is never worth changing what the spawn answered.
-    }
-  }
-
-  function wrap<F extends (...args: never[]) => unknown>(kind: SyncSpawn, original: F): F {
-    return function timed(this: unknown, ...args: Parameters<F>): ReturnType<F> {
-      const started = now();
-      try {
-        return original.apply(this, args) as ReturnType<F>;
-      } finally {
-        count(kind, args[0], now() - started);
-      }
-    } as F;
-  }
-
   function install(): () => void {
     if (uninstall !== null) return uninstall;
     const originals = Object.fromEntries(SYNC_SPAWNS.map((kind) => [kind, childProcess[kind]])) as Pick<typeof childProcess, SyncSpawn>;
@@ -142,10 +84,68 @@ export function createBlockingLedger({ now = () => performance.now(), err = (lin
     return uninstall;
   }
 
+  function wrap<F extends (...args: never[]) => unknown>(kind: SyncSpawn, original: F): F {
+    return function timed(this: unknown, ...args: Parameters<F>): ReturnType<F> {
+      const started = now();
+      try {
+        return original.apply(this, args) as ReturnType<F>;
+      } finally {
+        count(kind, args[0], now() - started);
+      }
+    } as F;
+  }
+
+  /** Counts one call. A ledger that cannot count it (a stack it cannot read, a stderr that refuses the line) counts nothing, and never stands in for the spawn's own answer. */
+  function count(kind: SyncSpawn, first: unknown, ms: number): void {
+    try {
+      record(callSiteOf(stack()), programOf(kind, first), ms);
+    } catch {
+      // Measuring is never worth changing what the spawn answered.
+    }
+  }
+
+  function record(site: string, program: string, ms: number): void {
+    const key = `${site} ${program}`;
+    const account = sites.get(key) ?? { site, program, count: 0, totalMs: 0, maxMs: 0 };
+    account.count += 1;
+    account.totalMs += ms;
+    account.maxMs = Math.max(account.maxMs, ms);
+    sites.set(key, account);
+    if (ms >= HOLD_MS) err(`${name}: a synchronous ${program} held the loop ${Math.round(ms)} ms, at ${site}\n`);
+    onCall?.({ site, program, ms });
+  }
+
   const worst = (count: number): readonly BlockingSite[] => [...sites.values()]
     .sort((a, b) => b.totalMs - a.totalMs)
     .slice(0, count)
     .map((account) => ({ ...account, totalMs: round(account.totalMs), maxMs: round(account.maxMs) }));
 
   return { wrap, install, worst };
+}
+
+/** The call site a stack names: the first frame outside Node, this file and the seams, as `path:line` from `root`, or `unknown`. PURE. */
+export function callSiteOf(stack: string, root: string = CHECKOUT, own: string = HERE): string {
+  for (const line of stack.split("\n").slice(1)) {
+    const frame = frameOf(line);
+    if (frame === null || frame.file.startsWith("node:") || frame.file === own) continue;
+    const path = frame.file.startsWith("/") ? relative(root, frame.file) : frame.file;
+    if (SEAMS.includes(path)) continue;
+    return `${path}:${frame.line}`;
+  }
+  return "unknown";
+}
+
+/** A stack frame's file and line, as `at fn (file:line:col)` or `at file:line:col` write it, or null when it names none. PURE. */
+function frameOf(line: string): Readonly<{ file: string; line: string }> | null {
+  const match = /\(?((?:file:\/\/)?[^\s()]+):(\d+):\d+\)?\s*$/.exec(line.trim());
+  if (match === null || !line.trim().startsWith("at ")) return null;
+  const file = match[1].startsWith("file://") ? fileURLToPath(match[1]) : match[1];
+  return { file, line: match[2] };
+}
+
+/** The program a synchronous spawn ran: the file's own name, or a command line's first word for `execSync`, and `node` for this Node. PURE. */
+export function programOf(kind: SyncSpawn, first: unknown): string {
+  const text = typeof first === "string" ? first : String(first);
+  const file = kind === "execSync" ? (text.trim().split(/\s+/)[0] ?? "") : text;
+  return file === process.execPath ? "node" : basename(file);
 }

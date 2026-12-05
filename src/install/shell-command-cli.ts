@@ -51,12 +51,6 @@ export type CheckOutcome = Readonly<{
   unasked: boolean;
 }>;
 
-/** The row as lines a person (or `install.sh`) reads: a mark, the detail, and the fix under a failing one. */
-function rowLines(row: CommandCheck): string[] {
-  const mark = row.ok ? (row.warning === true ? "!" : "✓") : "✗";
-  return [`${mark} ${row.name}: ${row.detail}`, ...(row.ok && row.warning !== true ? [] : [`    fix: ${row.fix ?? ""}`])];
-}
-
 /** Asks on the terminal itself (not stdin, which `curl | bash` has taken). Null when there is no terminal. */
 export function confirmOnTerminal(): boolean | null {
   let tty: number;
@@ -77,6 +71,18 @@ export function confirmOnTerminal(): boolean | null {
 
 const judged = (io: CheckIo): CommandCheck => judgeShellCommand(readShellCommand(io.shell), io.context);
 
+/**
+ * Reads what the shell runs; with `fix`, replaces what is not the installed tool (asking first with `ask`) and reads again. A row that is a warning passes.
+ */
+export async function checkCommand({ fix, ask }: Readonly<{ fix: boolean; ask: boolean }>, io: CheckIo): Promise<CheckOutcome> {
+  const before = judged(io);
+  const none = { after: before, fixed: [], refused: null, declined: false, unasked: false };
+  if (before.ok || !fix) return { before, ...none };
+  const answer = ask ? await io.confirm() : true;
+  if (answer === false) return { before, ...none, declined: true };
+  return { before, ...fixUntilOk(io, before), declined: false, unasked: ask && answer === null };
+}
+
 /** Fixes until the row is ok, a pass refuses, or the passes run out: an alias first, then the file on PATH it was hiding. */
 function fixUntilOk(io: CheckIo, first: CommandCheck): Pick<CheckOutcome, "after" | "fixed" | "refused"> {
   const fixed: string[] = [];
@@ -90,18 +96,6 @@ function fixUntilOk(io: CheckIo, first: CommandCheck): Pick<CheckOutcome, "after
   return { after: row, fixed, refused: null };
 }
 
-/**
- * Reads what the shell runs; with `fix`, replaces what is not the installed tool (asking first with `ask`) and reads again. A row that is a warning passes.
- */
-export async function checkCommand({ fix, ask }: Readonly<{ fix: boolean; ask: boolean }>, io: CheckIo): Promise<CheckOutcome> {
-  const before = judged(io);
-  const none = { after: before, fixed: [], refused: null, declined: false, unasked: false };
-  if (before.ok || !fix) return { before, ...none };
-  const answer = ask ? await io.confirm() : true;
-  if (answer === false) return { before, ...none, declined: true };
-  return { before, ...fixUntilOk(io, before), declined: false, unasked: ask && answer === null };
-}
-
 /** The lines the command prints for an outcome. */
 export function outcomeLines({ before, after, fixed, refused, declined, unasked }: CheckOutcome): string[] {
   return [
@@ -112,6 +106,12 @@ export function outcomeLines({ before, after, fixed, refused, declined, unasked 
     ...(refused === null ? [] : [`  refused: ${refused}`]),
     ...(after === before ? [] : rowLines(after)),
   ];
+}
+
+/** The row as lines a person (or `install.sh`) reads: a mark, the detail, and the fix under a failing one. */
+function rowLines(row: CommandCheck): string[] {
+  const mark = row.ok ? (row.warning === true ? "!" : "✓") : "✗";
+  return [`${mark} ${row.name}: ${row.detail}`, ...(row.ok && row.warning !== true ? [] : [`    fix: ${row.fix ?? ""}`])];
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ? realpathSync(process.argv[1]) : "").href) {

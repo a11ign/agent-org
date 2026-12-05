@@ -22,21 +22,6 @@ const PERSONAL: Connection = { name: "personal", kind: "ssh", ssh: "agents", age
 const overSsh = (socket: string, terminalLocal: number | null = null): Target =>
   ({ key: KEY, host: "127.0.0.1:4747", address: { socket }, terminal: (template) => localTerminal(template, terminalLocal) });
 
-/** Connections whose one, `connection`, always reaches `target`, or always fails with `reason`, counting each `forget` and `restart`. */
-function fixed(target: Target | string, connection: Connection = PERSONAL) {
-  const counts = { forgot: 0, restarted: 0, answered: 0 };
-  const reach = async () => { if (typeof target === "string") throw new Unreachable(target); return target; };
-  const connections = {
-    get: (name: string) => (name === connection.name ? connection : undefined),
-    reach,
-    restart: async () => { counts.restarted += 1; return reach(); },
-    answered: () => { counts.answered += 1; },
-    forget: () => { counts.forgot += 1; },
-    close: () => {},
-  } as Connections;
-  return { remotes: connections, counts };
-}
-
 test("the instance is sent its own host, the key and the JSON body over the tunnel's socket, and never the browser's cookie or origin", async () => {
   const seen: { method?: string; url?: string; headers: IncomingHttpHeaders; body: string }[] = [];
   const server = createServer((req, res) => {
@@ -233,6 +218,21 @@ function recordedProxy() {
   const forward = async (_target: Target, request: { path: string; body: string | null }) => { sent.push(request.path); bodies.push(request.body); return { status: 200, body: "{}" }; };
   const through = (remote: Connection, method: string, path: string) => proxy(fixed(overSsh("/unused.sock"), remote).remotes, remote.name, { method, path, body: method === "GET" ? null : "{}" }, forward);
   return { sent, bodies, through };
+}
+
+/** Connections whose one, `connection`, always reaches `target`, or always fails with `reason`, counting each `forget` and `restart`. */
+function fixed(target: Target | string, connection: Connection = PERSONAL) {
+  const counts = { forgot: 0, restarted: 0, answered: 0 };
+  const reach = async () => { if (typeof target === "string") throw new Unreachable(target); return target; };
+  const connections = {
+    get: (name: string) => (name === connection.name ? connection : undefined),
+    reach,
+    restart: async () => { counts.restarted += 1; return reach(); },
+    answered: () => { counts.answered += 1; },
+    forget: () => { counts.forgot += 1; },
+    close: () => {},
+  } as Connections;
+  return { remotes: connections, counts };
 }
 
 test("A11-163: the Plugins section is read through any connection, and its actions are the machine's own instance's: refused for an ssh or an https connection before anything is sent", async () => {

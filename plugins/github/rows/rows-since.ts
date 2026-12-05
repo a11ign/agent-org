@@ -31,40 +31,40 @@ export const SINCE_MAX_PAGES = 10;
 
 const orderField = (ask: SinceRead): "createdAt" | "updatedAt" => (ask.orderBy === "CREATED_AT" ? "createdAt" : "updatedAt");
 
-function queryOf(ask: SinceRead): string {
-  const states = ask.states.join(",");
-  const selection = ask.select.split(/\s+/).includes(orderField(ask)) ? ask.select : `${ask.select} ${orderField(ask)}`;
-  const labelled = ask.label === undefined ? "" : "$label:String!,";
-  const filter = ask.label === undefined ? "" : "labels:[$label],";
-  return `query($owner:String!,$name:String!,${labelled}$after:String){repository(owner:$owner,name:$name){`
-    + `${ask.kind}(states:[${states}],${filter}first:${SINCE_PAGE_SIZE},after:$after,orderBy:{field:${ask.orderBy},direction:DESC})`
-    + `{pageInfo{hasNextPage endCursor} nodes{${selection}}}}}`;
-}
-
-/** The `gh` argv of one page: a GraphQL call, whose variables are the repository and the cursor. */
-export function sincePageArgs(ask: SinceRead, after: string | null): string[] {
-  const [owner, name] = ask.repo.split("/");
-  return ["api", "graphql", "-f", `query=${queryOf(ask)}`, "-F", `owner=${owner}`, "-F", `name=${name}`,
-    ...(ask.label === undefined ? [] : ["-F", `label=${ask.label}`]), ...(after === null ? [] : ["-F", `after=${after}`])];
-}
-
 /** Is this argv one of this reader's pages? For a fake that must tell a window read from another connection read. */
 export function isSinceRead(args: readonly string[]): boolean {
   return args[0] === "api" && args[1] === "graphql" && args.some((arg) => arg.startsWith("query=") && /(?:issues|pullRequests)\(states:\[[A-Z,]+\],(?:labels:\[\$label\],)?first:\d+,after:\$after,orderBy:/.test(arg));
 }
 
-/** One page, parsed. A payload that is not a connection THROWS: "could not read" is never an empty page. */
-export function parsePage(raw: string, ask: SinceRead): Page {
-  const parsed = JSON.parse(raw);
-  const connection = parsed?.data?.repository?.[ask.kind];
-  if (!Array.isArray(connection?.nodes)) {
-    throw new Error(`the ${ask.kind} of ${ask.repo} did not come back as a connection: ${String(parsed?.errors?.[0]?.message ?? "no `data`")}`);
+/**
+ * {@link readRowsSince} for a caller that holds an ASYNC `run` (the chairman's watch, A11-160 step 8): every page through that run, the rows in the shape `gh <kind> list --json` gave. It keeps no memory of refusals (the watch
+ * reads once a tick, in a process of its own) and a caller's `guard` on the run applies to each page's argument list.
+ */
+export async function readRowsSinceAsync({ ask, run }: { ask: SinceRead; run: AsyncRun }, { WindowCutShort }: { WindowCutShort: CutShort }): Promise<any[]> {
+  const walk = pageWalk(ask, WindowCutShort);
+  for (let args = walk.first; ; ) {
+    const step = walk.fold(await run(args));
+    if ("rows" in step) return step.rows.map(asListJson);
+    args = step.args;
   }
-  const hasNextPage = connection.pageInfo?.hasNextPage === true;
-  const endCursor = typeof connection.pageInfo?.endCursor === "string" && connection.pageInfo.endCursor !== "" ? connection.pageInfo.endCursor : null;
-  // A page that says another follows and names no cursor to ask it with is not a page: `foldPage` reads a null cursor as "the read is whole", which would end the read short and call it complete.
-  if (hasNextPage && endCursor === null) throw new Error(`the ${ask.kind} of ${ask.repo} came back with pageInfo.hasNextPage and no endCursor: another page follows that cannot be asked for`);
-  return { nodes: connection.nodes, hasNextPage, endCursor };
+}
+
+/**
+ * THE WINDOW'S PAGE LOOP, ONCE: the argument list of the page to ask now, and what to do with the raw answer. `fold` answers the rows when the read is whole, or the argument list of the page still to ask. The sync reader and
+ * the async one differ only in how they run a page, so the order of pages, the cut-short refusal and the cursor rule cannot drift between them.
+ */
+function pageWalk(ask: SinceRead, WindowCutShort: CutShort): { first: string[]; fold(raw: string): { rows: any[] } | { args: string[] } } {
+  let rows: any[] = [];
+  let pagesRead = 0;
+  return {
+    first: sincePageArgs(ask, null),
+    fold(raw) {
+      pagesRead += 1;
+      const folded = foldPage({ ask, rows, page: parsePage(raw, ask), pagesRead }, WindowCutShort);
+      rows = folded.rows;
+      return folded.next === null ? { rows } : { args: sincePageArgs(ask, folded.next) };
+    },
+  };
 }
 
 /**
@@ -88,53 +88,35 @@ export function foldPage({ ask, rows, page, pagesRead }: { ask: SinceRead; rows:
   return { rows: all, next: page.endCursor };
 }
 
-/**
- * THE WINDOW'S PAGE LOOP, ONCE: the argument list of the page to ask now, and what to do with the raw answer. `fold` answers the rows when the read is whole, or the argument list of the page still to ask. The sync reader and
- * the async one differ only in how they run a page, so the order of pages, the cut-short refusal and the cursor rule cannot drift between them.
- */
-function pageWalk(ask: SinceRead, WindowCutShort: CutShort): { first: string[]; fold(raw: string): { rows: any[] } | { args: string[] } } {
-  let rows: any[] = [];
-  let pagesRead = 0;
-  return {
-    first: sincePageArgs(ask, null),
-    fold(raw) {
-      pagesRead += 1;
-      const folded = foldPage({ ask, rows, page: parsePage(raw, ask), pagesRead }, WindowCutShort);
-      rows = folded.rows;
-      return folded.next === null ? { rows } : { args: sincePageArgs(ask, folded.next) };
-    },
-  };
-}
-
-/**
- * The rows of `ask`, each as the `select` asked, in the connection's own shape, or a THROW when they could not be read whole.
- * @param ask `since` bounds the window by time and refuses one that does not fit; `newest` bounds it by count and truncates
- */
-export function readRowsSince({ ask, run, log }: { ask: SinceRead; run: Run; log?: (line: string) => void; }, { pool, WindowCutShort }: { pool: Pool; WindowCutShort: CutShort; }): any[] {
-  if (ask.since === undefined && ask.newest === undefined) throw new Error("readRowsSince needs `since` or `newest`: an unbounded read of a connection is a read of every row there is");
-  if (ask.since !== undefined && !Number.isFinite(Date.parse(ask.since))) throw new Error(`readRowsSince: \`since\` is not a time: ${ask.since}`);
-  const what = `the ${ask.kind} of ${ask.repo} (${ask.states.join("/")}), ${ask.since === undefined ? `${ask.newest} newest` : `since ${ask.since}`}`;
-  return readUnlessRefused({ what, run, pool, ...(log === undefined ? {} : { log }), read: () => {
-    const walk = pageWalk(ask, WindowCutShort);
-    for (let args = walk.first; ; ) {
-      const step = walk.fold(run(args));
-      if ("rows" in step) return step.rows;
-      args = step.args;
-    }
-  } });
-}
-
-/**
- * {@link readRowsSince} for a caller that holds an ASYNC `run` (the chairman's watch, A11-160 step 8): every page through that run, the rows in the shape `gh <kind> list --json` gave. It keeps no memory of refusals (the watch
- * reads once a tick, in a process of its own) and a caller's `guard` on the run applies to each page's argument list.
- */
-export async function readRowsSinceAsync({ ask, run }: { ask: SinceRead; run: AsyncRun }, { WindowCutShort }: { WindowCutShort: CutShort }): Promise<any[]> {
-  const walk = pageWalk(ask, WindowCutShort);
-  for (let args = walk.first; ; ) {
-    const step = walk.fold(await run(args));
-    if ("rows" in step) return step.rows.map(asListJson);
-    args = step.args;
+/** One page, parsed. A payload that is not a connection THROWS: "could not read" is never an empty page. */
+export function parsePage(raw: string, ask: SinceRead): Page {
+  const parsed = JSON.parse(raw);
+  const connection = parsed?.data?.repository?.[ask.kind];
+  if (!Array.isArray(connection?.nodes)) {
+    throw new Error(`the ${ask.kind} of ${ask.repo} did not come back as a connection: ${String(parsed?.errors?.[0]?.message ?? "no `data`")}`);
   }
+  const hasNextPage = connection.pageInfo?.hasNextPage === true;
+  const endCursor = typeof connection.pageInfo?.endCursor === "string" && connection.pageInfo.endCursor !== "" ? connection.pageInfo.endCursor : null;
+  // A page that says another follows and names no cursor to ask it with is not a page: `foldPage` reads a null cursor as "the read is whole", which would end the read short and call it complete.
+  if (hasNextPage && endCursor === null) throw new Error(`the ${ask.kind} of ${ask.repo} came back with pageInfo.hasNextPage and no endCursor: another page follows that cannot be asked for`);
+  return { nodes: connection.nodes, hasNextPage, endCursor };
+}
+
+/** The `gh` argv of one page: a GraphQL call, whose variables are the repository and the cursor. */
+export function sincePageArgs(ask: SinceRead, after: string | null): string[] {
+  const [owner, name] = ask.repo.split("/");
+  return ["api", "graphql", "-f", `query=${queryOf(ask)}`, "-F", `owner=${owner}`, "-F", `name=${name}`,
+    ...(ask.label === undefined ? [] : ["-F", `label=${ask.label}`]), ...(after === null ? [] : ["-F", `after=${after}`])];
+}
+
+function queryOf(ask: SinceRead): string {
+  const states = ask.states.join(",");
+  const selection = ask.select.split(/\s+/).includes(orderField(ask)) ? ask.select : `${ask.select} ${orderField(ask)}`;
+  const labelled = ask.label === undefined ? "" : "$label:String!,";
+  const filter = ask.label === undefined ? "" : "labels:[$label],";
+  return `query($owner:String!,$name:String!,${labelled}$after:String){repository(owner:$owner,name:$name){`
+    + `${ask.kind}(states:[${states}],${filter}first:${SINCE_PAGE_SIZE},after:$after,orderBy:{field:${ask.orderBy},direction:DESC})`
+    + `{pageInfo{hasNextPage endCursor} nodes{${selection}}}}}`;
 }
 
 /**
@@ -166,4 +148,22 @@ export function readMergedPullRequests({ repo, select, run, window, base }: {
   const ask: SinceRead = { kind: "pullRequests", states, orderBy: "UPDATED_AT", repo, select: fields, since: window.since, ...(window.maxPages === undefined ? {} : { maxPages: window.maxPages }) };
   const from = Date.parse(window.since);
   return readRowsSince({ ask, run }, deps).filter((row) => Date.parse(row.mergedAt) >= from && (base === undefined || row.baseRefName === base)).map(asListJson);
+}
+
+/**
+ * The rows of `ask`, each as the `select` asked, in the connection's own shape, or a THROW when they could not be read whole.
+ * @param ask `since` bounds the window by time and refuses one that does not fit; `newest` bounds it by count and truncates
+ */
+export function readRowsSince({ ask, run, log }: { ask: SinceRead; run: Run; log?: (line: string) => void; }, { pool, WindowCutShort }: { pool: Pool; WindowCutShort: CutShort; }): any[] {
+  if (ask.since === undefined && ask.newest === undefined) throw new Error("readRowsSince needs `since` or `newest`: an unbounded read of a connection is a read of every row there is");
+  if (ask.since !== undefined && !Number.isFinite(Date.parse(ask.since))) throw new Error(`readRowsSince: \`since\` is not a time: ${ask.since}`);
+  const what = `the ${ask.kind} of ${ask.repo} (${ask.states.join("/")}), ${ask.since === undefined ? `${ask.newest} newest` : `since ${ask.since}`}`;
+  return readUnlessRefused({ what, run, pool, ...(log === undefined ? {} : { log }), read: () => {
+    const walk = pageWalk(ask, WindowCutShort);
+    for (let args = walk.first; ; ) {
+      const step = walk.fold(run(args));
+      if ("rows" in step) return step.rows;
+      args = step.args;
+    }
+  } });
 }

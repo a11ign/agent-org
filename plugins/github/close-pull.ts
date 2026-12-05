@@ -6,20 +6,6 @@
 import type { AsyncGh, Gh } from "./gh.ts";
 import { pullOf } from "./pull-feedback.ts";
 
-/** The first line `gh` printed that says something, with the command `execFileSync`-style messages begin with left out. */
-function firstLine(err: unknown): string {
-  const { stderr } = err as { stderr?: unknown };
-  const text = typeof stderr === "string" && stderr.trim() !== "" ? stderr : String((err as Error)?.message ?? err);
-  return text.split("\n").map((line) => line.trim()).find((line) => line !== "" && !line.startsWith("Command failed:")) ?? "GitHub refused to close the pull request";
-}
-
-/** The pull request at `url`. THROWS for an address that is no pull request. */
-function pullAt(url: string): { owner: string; repo: string; number: number } {
-  const pull = pullOf(url);
-  if (pull === null) throw new Error(`${url} is not a GitHub pull request address`);
-  return pull;
-}
-
 /** The `gh` arguments that close pull request `number` of `repo`, and that post `comment` on it. */
 const closeArgs = (repo: string, number: number): string[] => ["api", "-X", "PATCH", `repos/${repo}/pulls/${number}`, "-f", "state=closed"];
 const commentArgs = (repo: string, number: number, comment: string): string[] => ["api", "-X", "POST", `repos/${repo}/issues/${number}/comments`, "-f", `body=${comment}`];
@@ -34,6 +20,20 @@ export function closePull(url: string, comment: string, gh: Gh): void {
     throw new Error(firstLine(err));
   }
   postComment(repo, pull.number, comment, gh);
+}
+
+/** The pull request at `url`. THROWS for an address that is no pull request. */
+function pullAt(url: string): { owner: string; repo: string; number: number } {
+  const pull = pullOf(url);
+  if (pull === null) throw new Error(`${url} is not a GitHub pull request address`);
+  return pull;
+}
+
+/** The first line `gh` printed that says something, with the command `execFileSync`-style messages begin with left out. */
+function firstLine(err: unknown): string {
+  const { stderr } = err as { stderr?: unknown };
+  const text = typeof stderr === "string" && stderr.trim() !== "" ? stderr : String((err as Error)?.message ?? err);
+  return text.split("\n").map((line) => line.trim()).find((line) => line !== "" && !line.startsWith("Command failed:")) ?? "GitHub refused to close the pull request";
 }
 
 /** {@link closePull} without holding the process still (A11-395): the close first, and the comment after it. */

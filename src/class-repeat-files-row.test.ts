@@ -39,16 +39,6 @@ const TWO_IN_X = [closed(10, ["class:x"], 5 * MINUTE), closed(11, ["class:x"], M
 /** The runner the live tool hands the code host's operations. The fake acts on its world and never calls it. */
 const NO_GH = (): string => { throw new Error("the fake code host runs nothing"); };
 
-/** The fake code host in place with `issues` as the rows of its world. `world.labelsCreated` is the labels it was asked to make sure of; `labelFails` makes that refuse. */
-function tracker(issues: Partial<FakeRow>[], { labelFails = "" }: { labelFails?: string } = {}) {
-  const host = createFakeCodeHost();
-  substituteCodeHost(host);
-  const { rowsWorld: world } = host;
-  for (const issue of issues) world.rows.set(issue.number!, fakeRow(world, issue.number!, issue));
-  if (labelFails) world.failures.set("ensureTriageLabel", new Error(labelFails));
-  return { run: NO_GH, world };
-}
-
 /** A filer that records what it was given and answers like `row-file` (the new row's URL on its last line), or throws what a refusal throws. */
 function filer({ refuse = "", number = 4500, notice = "" }: { refuse?: string; number?: number; notice?: string } = {}) {
   const argvs: string[][] = [];
@@ -73,6 +63,16 @@ function tick({ issues = TWO_IN_X, ledger, state, fileRow, now = NOW, index = IN
     root: "/project", read: () => index, now, ledgerPath: LEDGER, readLedger, ...(fileRow ? { fileRow } : {}), statePath: join(state, "filed.json"), log: (line) => logs.push(line),
   });
   return { fact, logs, world: t.world, readings: classRepeatReadings({ now, classRepeat: fact }) };
+}
+
+/** The fake code host in place with `issues` as the rows of its world. `world.labelsCreated` is the labels it was asked to make sure of; `labelFails` makes that refuse. */
+function tracker(issues: Partial<FakeRow>[], { labelFails = "" }: { labelFails?: string } = {}) {
+  const host = createFakeCodeHost();
+  substituteCodeHost(host);
+  const { rowsWorld: world } = host;
+  for (const issue of issues) world.rows.set(issue.number!, fakeRow(world, issue.number!, issue));
+  if (labelFails) world.failures.set("ensureTriageLabel", new Error(labelFails));
+  return { run: NO_GH, world };
 }
 
 /** Every directory a case makes, removed when the file ends: the run refuses a test file that leaves something in its private TMPDIR. */

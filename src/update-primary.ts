@@ -25,6 +25,61 @@ import { HOME_CHECKOUT } from "./project-config.ts";
 export const PRIMARY_CHECKOUT = HOME_CHECKOUT;
 
 /**
+ * The one lockfile of this workspace. Every package resolves through the root `node_modules` it describes.
+ * `pnpm-lock.yaml` since #2301, which deleted `package-lock.json`: asking about the old name would have
+ * answered "no" for every move from then on, and the install below would never have run again.
+ */
+export const LOCKFILE = "pnpm-lock.yaml";
+
+/**
+ * @param {string} [root]
+ * @param {(args: string[]) => string} [run]
+ * @param {(root: string, argv: string[]) => void} [runAt] runs `argv` (its first element names the tool, always `pnpm`) in `root`; throws on a non-zero exit
+ * @param {(range: string[], pathspec: string[]) => string[]} [changed] the paths a range touched
+ */
+export function updatePrimary(root: string = PRIMARY_CHECKOUT, run: (args: string[]) => string = (args) =>
+  execFileSync("git", args, { cwd: root, env: sandboxGitEnv(), encoding: "utf8" }), runAt: (root: string, argv: string[]) => void = runTool,
+changed: (range: string[], pathspec: string[]) => string[] = (range, pathspec) => changedFiles(range, { repoRoot: root, pathspec })) {
+  if (!isPrimaryWorktree(root)) {
+    throw new Error(`${root} is not the primary checkout (its .git is a linked worktree's, not a real `
+      + "directory) — this script only ever updates the primary. Use plain `git pull`/`git fetch` here.");
+  }
+  run(["fetch", "origin"]);
+  // Read BEFORE the checkout: afterwards HEAD is the new commit, and the old one is the only way to ask
+  // what the move changed.
+  const before = run(["rev-parse", "HEAD"]).trim();
+  run(["checkout", "--detach", "origin/main", "--quiet"]);
+  const sha = run(["rev-parse", "HEAD"]).trim();
+  moveLocalMain(run, sha);
+  // INSTALL BEFORE BUILD: the build compiles against `node_modules`, so building first would compile the
+  // new source against the old dependencies and fail on exactly the module the install was about to add.
+  if (lockfileMoved(changed, before, sha)) installAt(root, runAt);
+  buildUnlessCurrent(root, runAt, { before, sha });
+  return sha;
+}
+
+/**
+ * DID THE MOVE CHANGE THE LOCKFILE? Asked of the two commits the checkout actually moved between, never of
+ * the working tree, because the primary's tree is clean by construction and a clean tree answers "no".
+ *
+ * A HEAD that did not move asks nothing: there is no range, and a `git diff` of a commit against itself
+ * would be a question whose answer is empty by construction.
+ *
+ * ASKED THROUGH `packages/guards/src/changed-files.ts`, the one place this repository asks git which paths a range
+ * touched (#939), so a lockfile moved away is listed under the path it left. `changed` is that helper,
+ * injected so a test can answer for git.
+ *
+ * It reads the answer as a LIST OF PATHS and looks for the lockfile by name, rather than treating any
+ * output as "changed", so that a `run` answering something unexpected cannot install by accident.
+ *
+ * @param {(range: string[], pathspec: string[]) => string[]} changed @param {string} before @param {string} after
+ */
+export function lockfileMoved(changed: (range: string[], pathspec: string[]) => string[], before: string, after: string) {
+  if (before === after) return false;
+  return changed([before, after], [LOCKFILE]).includes(LOCKFILE);
+}
+
+/**
  * FAST-FORWARD THE LOCAL `main` BRANCH TOO, because every worktree shares it and this is the only
  * command that moves anything.
  *
@@ -69,61 +124,6 @@ function moveLocalMain(run: (args: string[]) => string, sha: string) {
 }
 
 /**
- * The one lockfile of this workspace. Every package resolves through the root `node_modules` it describes.
- * `pnpm-lock.yaml` since #2301, which deleted `package-lock.json`: asking about the old name would have
- * answered "no" for every move from then on, and the install below would never have run again.
- */
-export const LOCKFILE = "pnpm-lock.yaml";
-
-/**
- * DID THE MOVE CHANGE THE LOCKFILE? Asked of the two commits the checkout actually moved between, never of
- * the working tree, because the primary's tree is clean by construction and a clean tree answers "no".
- *
- * A HEAD that did not move asks nothing: there is no range, and a `git diff` of a commit against itself
- * would be a question whose answer is empty by construction.
- *
- * ASKED THROUGH `packages/guards/src/changed-files.ts`, the one place this repository asks git which paths a range
- * touched (#939), so a lockfile moved away is listed under the path it left. `changed` is that helper,
- * injected so a test can answer for git.
- *
- * It reads the answer as a LIST OF PATHS and looks for the lockfile by name, rather than treating any
- * output as "changed", so that a `run` answering something unexpected cannot install by accident.
- *
- * @param {(range: string[], pathspec: string[]) => string[]} changed @param {string} before @param {string} after
- */
-export function lockfileMoved(changed: (range: string[], pathspec: string[]) => string[], before: string, after: string) {
-  if (before === after) return false;
-  return changed([before, after], [LOCKFILE]).includes(LOCKFILE);
-}
-
-/**
- * @param {string} [root]
- * @param {(args: string[]) => string} [run]
- * @param {(root: string, argv: string[]) => void} [runAt] runs `argv` (its first element names the tool, always `pnpm`) in `root`; throws on a non-zero exit
- * @param {(range: string[], pathspec: string[]) => string[]} [changed] the paths a range touched
- */
-export function updatePrimary(root: string = PRIMARY_CHECKOUT, run: (args: string[]) => string = (args) =>
-  execFileSync("git", args, { cwd: root, env: sandboxGitEnv(), encoding: "utf8" }), runAt: (root: string, argv: string[]) => void = runTool,
-changed: (range: string[], pathspec: string[]) => string[] = (range, pathspec) => changedFiles(range, { repoRoot: root, pathspec })) {
-  if (!isPrimaryWorktree(root)) {
-    throw new Error(`${root} is not the primary checkout (its .git is a linked worktree's, not a real `
-      + "directory) — this script only ever updates the primary. Use plain `git pull`/`git fetch` here.");
-  }
-  run(["fetch", "origin"]);
-  // Read BEFORE the checkout: afterwards HEAD is the new commit, and the old one is the only way to ask
-  // what the move changed.
-  const before = run(["rev-parse", "HEAD"]).trim();
-  run(["checkout", "--detach", "origin/main", "--quiet"]);
-  const sha = run(["rev-parse", "HEAD"]).trim();
-  moveLocalMain(run, sha);
-  // INSTALL BEFORE BUILD: the build compiles against `node_modules`, so building first would compile the
-  // new source against the old dependencies and fail on exactly the module the install was about to add.
-  if (lockfileMoved(changed, before, sha)) installAt(root, runAt);
-  buildUnlessCurrent(root, runAt, { before, sha });
-  return sha;
-}
-
-/**
  * `dirty` is the TRACKED paths with uncommitted changes, `behind`/`ahead` the commits `origin/main` has that HEAD lacks and the reverse.
  */
 export type PrimaryDrift = {sha: string, originSha: string, behind: number, ahead: number, dirty: string[]};
@@ -165,12 +165,6 @@ export function readPrimaryDrift(root: string = PRIMARY_CHECKOUT, run: (args: st
   }
 }
 
-/** @param {unknown} error @returns {string} the child's exit status, or `?` when it has none */
-function exitOf(error: unknown): string {
-  const status = (error as { status?: number }).status;
-  return String(status ?? "?");
-}
-
 /**
  * INSTALL WHEN THE LOCKFILE MOVED, BECAUSE EVERY WORKTREE RESOLVES THIS CHECKOUT'S `node_modules` -- #1384.
  *
@@ -201,6 +195,80 @@ function installAt(root: string, runAt: (root: string, argv: string[]) => void) 
       + "(HEAD is already at the target), so run `pnpm install --frozen-lockfile` here by hand -- never "
       + "`npm ci`, which deletes node_modules from under every running worktree.", { cause: error });
   }
+}
+
+/** @param {unknown} error @returns {string} the child's exit status, or `?` when it has none */
+function exitOf(error: unknown): string {
+  const status = (error as { status?: number }).status;
+  return String(status ?? "?");
+}
+
+/**
+ * Where the last SUCCESSFUL build of the primary is recorded, inside `.git`: not a tracked file, nowhere the
+ * primary's `git status` looks, and a path no worktree can mistake for its own (a worktree's `.git` is a file).
+ */
+const BUILD_STAMP = join(".git", "primary-build-stamp.json");
+
+/**
+ * SKIP THE REBUILD WHEN NOTHING MOVED -- #3566. `work:tick` runs this before every tick, 30 a hour, and the
+ * build was unconditional: measured 11.6 to 12.4 s of wall and 27.6 to 29.9 s of CPU for a build that changed
+ * nothing, which is most of the tick's `prestartMs` and CPU the `tick-cost` line cannot see (`ExecStartPre` is
+ * outside the tick process).
+ *
+ * THE SKIP NEEDS ALL THREE: HEAD did not move, the last successful build was of this sha, and its output is
+ * still on disk. The stamp is written only AFTER a build returns, so a FAILED build leaves none for this sha
+ * and is retried on every tick exactly as before -- HEAD staying put after a failure must never turn a loud
+ * failure into a silent stale `dist`, which is what `buildAt` forbids.
+ *
+ * @param {string} root @param {(root: string, argv: string[]) => void} runAt @param {{ before: string, sha: string }} moved
+ */
+function buildUnlessCurrent(root: string, runAt: (root: string, argv: string[]) => void, { before, sha }: { before: string; sha: string; }) {
+  if (before === sha && buildIsCurrent(root, sha)) return;
+  buildAt(root, runAt);
+  writeFileSync(join(root, BUILD_STAMP), JSON.stringify({ sha, outputs: builtOutputs(root) }));
+}
+
+/**
+ * A BUILD IS CURRENT only when the last SUCCESSFUL build was of THIS sha AND every `dist` it left is still
+ * there. Neither alone will do: the sha alone would trust a `dist` somebody deleted, and the outputs alone
+ * would trust a `dist` built from other source.
+ *
+ * @param {string} root @param {string} sha
+ */
+function buildIsCurrent(root: string, sha: string) {
+  const stamp = readBuildStamp(root);
+  if (stamp === null || stamp.sha !== sha) return false;
+  if (!Array.isArray(stamp.outputs) || stamp.outputs.length === 0) return false;
+  return stamp.outputs.every((dist) => typeof dist === "string" && existsSync(join(root, dist)) && readdirSync(join(root, dist)).length > 0);
+}
+
+/**
+ * @param {string} root @returns {{ sha?: unknown, outputs?: unknown } | null} null when there is no stamp, or one that does not parse:
+ * either way the answer is to build, which is the safe direction, so an unreadable stamp is a rebuild and not an error.
+ */
+function readBuildStamp(root: string): { sha?: unknown; outputs?: unknown; } | null {
+  if (!existsSync(join(root, BUILD_STAMP))) return null;
+  try {
+    return JSON.parse(readFileSync(join(root, BUILD_STAMP), "utf8"));
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * THE `dist` DIRECTORIES THE BUILD LEFT, which is what a skip must be able to SEE: a stamp says a build
+ * once succeeded, and cannot see a `dist` somebody deleted. A package whose `dist` is missing or empty is
+ * left out, so a stamp written when no output existed names nothing and never licenses a skip.
+ *
+ * @param {string} root @returns {string[]}
+ */
+function builtOutputs(root: string): string[] {
+  const packages = join(root, "packages");
+  if (!existsSync(packages)) return [];
+  return readdirSync(packages, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => join("packages", entry.name, "dist"))
+    .filter((dist) => existsSync(join(root, dist)) && readdirSync(join(root, dist)).length > 0);
 }
 
 /**
@@ -240,74 +308,6 @@ function buildAt(root: string, runAt: (root: string, argv: string[]) => void) {
       + "worktree resolves THIS checkout's dist, so they are now compiling against a source this dist "
       + "does not match. Fix the build here before trusting a cross-package import anywhere.", { cause: error });
   }
-}
-
-/**
- * Where the last SUCCESSFUL build of the primary is recorded, inside `.git`: not a tracked file, nowhere the
- * primary's `git status` looks, and a path no worktree can mistake for its own (a worktree's `.git` is a file).
- */
-const BUILD_STAMP = join(".git", "primary-build-stamp.json");
-
-/**
- * THE `dist` DIRECTORIES THE BUILD LEFT, which is what a skip must be able to SEE: a stamp says a build
- * once succeeded, and cannot see a `dist` somebody deleted. A package whose `dist` is missing or empty is
- * left out, so a stamp written when no output existed names nothing and never licenses a skip.
- *
- * @param {string} root @returns {string[]}
- */
-function builtOutputs(root: string): string[] {
-  const packages = join(root, "packages");
-  if (!existsSync(packages)) return [];
-  return readdirSync(packages, { withFileTypes: true })
-    .filter((entry) => entry.isDirectory())
-    .map((entry) => join("packages", entry.name, "dist"))
-    .filter((dist) => existsSync(join(root, dist)) && readdirSync(join(root, dist)).length > 0);
-}
-
-/**
- * @param {string} root @returns {{ sha?: unknown, outputs?: unknown } | null} null when there is no stamp, or one that does not parse:
- * either way the answer is to build, which is the safe direction, so an unreadable stamp is a rebuild and not an error.
- */
-function readBuildStamp(root: string): { sha?: unknown; outputs?: unknown; } | null {
-  if (!existsSync(join(root, BUILD_STAMP))) return null;
-  try {
-    return JSON.parse(readFileSync(join(root, BUILD_STAMP), "utf8"));
-  } catch {
-    return null;
-  }
-}
-
-/**
- * A BUILD IS CURRENT only when the last SUCCESSFUL build was of THIS sha AND every `dist` it left is still
- * there. Neither alone will do: the sha alone would trust a `dist` somebody deleted, and the outputs alone
- * would trust a `dist` built from other source.
- *
- * @param {string} root @param {string} sha
- */
-function buildIsCurrent(root: string, sha: string) {
-  const stamp = readBuildStamp(root);
-  if (stamp === null || stamp.sha !== sha) return false;
-  if (!Array.isArray(stamp.outputs) || stamp.outputs.length === 0) return false;
-  return stamp.outputs.every((dist) => typeof dist === "string" && existsSync(join(root, dist)) && readdirSync(join(root, dist)).length > 0);
-}
-
-/**
- * SKIP THE REBUILD WHEN NOTHING MOVED -- #3566. `work:tick` runs this before every tick, 30 a hour, and the
- * build was unconditional: measured 11.6 to 12.4 s of wall and 27.6 to 29.9 s of CPU for a build that changed
- * nothing, which is most of the tick's `prestartMs` and CPU the `tick-cost` line cannot see (`ExecStartPre` is
- * outside the tick process).
- *
- * THE SKIP NEEDS ALL THREE: HEAD did not move, the last successful build was of this sha, and its output is
- * still on disk. The stamp is written only AFTER a build returns, so a FAILED build leaves none for this sha
- * and is retried on every tick exactly as before -- HEAD staying put after a failure must never turn a loud
- * failure into a silent stale `dist`, which is what `buildAt` forbids.
- *
- * @param {string} root @param {(root: string, argv: string[]) => void} runAt @param {{ before: string, sha: string }} moved
- */
-function buildUnlessCurrent(root: string, runAt: (root: string, argv: string[]) => void, { before, sha }: { before: string; sha: string; }) {
-  if (before === sha && buildIsCurrent(root, sha)) return;
-  buildAt(root, runAt);
-  writeFileSync(join(root, BUILD_STAMP), JSON.stringify({ sha, outputs: builtOutputs(root) }));
 }
 
 /**

@@ -13,28 +13,8 @@ const BOT_SUFFIX = /\[bot\]$/i;
 /** A login with the `[bot]` suffix removed, in the case GitHub compares it. */
 const withoutBotSuffix = (login: string): string => login.replace(BOT_SUFFIX, "").toLowerCase();
 
-/**
- * Whether `node` was written by one of the accounts the caller `named` (A11-235). A bot is named by the spelling `gh api user` gives (`a11ign-workers[bot]`) and GraphQL answers with the other (`a11ign-workers`), so a
- * named `[bot]` account matches the node's author without the suffix, but only when GraphQL says the author is a Bot: a person who holds the bare name is not the app.
- */
-function writtenByNamed(node: Node, named: readonly string[]): boolean {
-  const author = node.author?.login;
-  if (typeof author !== "string") return false;
-  const bot = node.author?.__typename === "Bot" || BOT_SUFFIX.test(author);
-  return named.some((login) => (BOT_SUFFIX.test(login) ? bot && withoutBotSuffix(login) === withoutBotSuffix(author) : login.toLowerCase() === author.toLowerCase()));
-}
-
 /** The text of a node, or null when it has none a reviewer could read: not a string, or only whitespace. */
 const textOf = (node: Node): string | null => (typeof node.body === "string" && node.body.trim() !== "" ? node.body.trim() : null);
-
-/** One node of GitHub's answer as a reply, or null when it says nothing a reviewer could read (no text, no author, no time, no address). */
-function replyOf(node: Node, at: string | undefined): Reply | null {
-  const posted = Date.parse(at ?? "");
-  const author = node.author?.login;
-  const text = textOf(node);
-  if (Number.isNaN(posted) || typeof author !== "string" || typeof node.url !== "string") return null;
-  return text === null ? null : { author, at: posted, url: node.url, text };
-}
 
 /**
  * THE REPLIES ON THE PULL REQUEST AT `url` that `request` names, oldest first, or null for "could not ask": an address that is not a GitHub pull request, a repository `snapshots` cannot read, and a
@@ -59,4 +39,24 @@ export async function readReplies(url: string, request: RepliesRequest, snapshot
     // An answer of an unexpected shape is no reading either.
     return null;
   }
+}
+
+/** One node of GitHub's answer as a reply, or null when it says nothing a reviewer could read (no text, no author, no time, no address). */
+function replyOf(node: Node, at: string | undefined): Reply | null {
+  const posted = Date.parse(at ?? "");
+  const author = node.author?.login;
+  const text = textOf(node);
+  if (Number.isNaN(posted) || typeof author !== "string" || typeof node.url !== "string") return null;
+  return text === null ? null : { author, at: posted, url: node.url, text };
+}
+
+/**
+ * Whether `node` was written by one of the accounts the caller `named` (A11-235). A bot is named by the spelling `gh api user` gives (`a11ign-workers[bot]`) and GraphQL answers with the other (`a11ign-workers`), so a
+ * named `[bot]` account matches the node's author without the suffix, but only when GraphQL says the author is a Bot: a person who holds the bare name is not the app.
+ */
+function writtenByNamed(node: Node, named: readonly string[]): boolean {
+  const author = node.author?.login;
+  if (typeof author !== "string") return false;
+  const bot = node.author?.__typename === "Bot" || BOT_SUFFIX.test(author);
+  return named.some((login) => (BOT_SUFFIX.test(login) ? bot && withoutBotSuffix(login) === withoutBotSuffix(author) : login.toLowerCase() === author.toLowerCase()));
 }

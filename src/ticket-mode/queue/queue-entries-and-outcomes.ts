@@ -20,6 +20,7 @@ import { retryRefusal } from "./queue-retry-refusal.ts";
 import type { CrashRetry } from "../crash-retry.ts";
 import type { Standoff } from "./standoff-types.ts";
 import type { CapRound, TicketWait } from "./queue-cap.ts";
+import type { BrokenBlocker, CycleRound } from "./queue-cycle.ts";
 import type { CiHold, TicketCi } from "../ci-spend/store.ts";
 import type { Interventions } from "./interventions.ts";
 import type { AutoAnswer } from "./auto-answer-record.ts";
@@ -494,6 +495,10 @@ export type Entry = Readonly<{
   freeRounds?: number;
   /** Set on a finished run the planner marked as waiting on another ticket (A11-343): see {@link TicketWait}. The run reads Waiting, and is dropped from the wait when that ticket's pull request merges. */
   waitingOnTicket?: TicketWait;
+  /** Set on the run that is the planner's round for a wait cycle of blockers alone (A11-497): see {@link CycleRound}. The round replaced a queued run, which goes back on the queue when the round is decided. */
+  cycleRound?: CycleRound;
+  /** The blockers this run no longer waits on, because the planner broke a wait cycle at them (A11-497): see {@link BrokenBlocker}. The tracker still lists them. Carried through every rebuild of the entry, so the cycle does not form again. */
+  brokenBlockers?: readonly BrokenBlocker[];
   /** Set when the answerer answered this run's question from what is written down, instead of parking it for a person (A11-438): see {@link AutoAnswer}. The same question is never answered automatically twice while it is set; a round that builds the entry afresh drops it. */
   autoAnswer?: AutoAnswer;
 }>;
@@ -640,10 +645,6 @@ export const LIVE: ReadonlySet<Phase> = new Set(["starting", "running"]);
 
 export const isLive = (entry: Entry): boolean => LIVE.has(entry.phase);
 
-export function replace(queue: Queue, key: string, change: (entry: Entry) => Entry): Queue {
-  return { ...queue, entries: queue.entries.map((entry) => (entry.ticket.key === key ? change(entry) : entry)) };
-}
-
 export const find = (queue: Queue, key: string): Entry | undefined => queue.entries.find((entry) => entry.ticket.key === key);
 
 /** The most tickets one planning run plans. A larger batch is split into runs of this many, in queue order. */
@@ -651,26 +652,6 @@ export const PLAN_BATCH_MAX = 8;
 
 /** Which tickets one press of Queue plans first, and on what. `batch` plans them together, {@link PLAN_BATCH_MAX} to a run. */
 export type PlanFirst = Readonly<{ keys: ReadonlySet<string>; choice: RunChoice; batch?: boolean }>;
-
-/**
- * Refuse a PARENT: a ticket the tracker says has open sub-issues. An epic has nothing of its own to build, so a worker given one plans it, runs,
- * and ends in Needs you with nothing done; one was queued, planned and run twice before this rule (A11-76). The board hides a parent's checkbox,
- * but the page is not the only caller of the API, so the queue holds the rule itself. The reason names each parent, how many sub-issues it has
- * open, and what to do instead. A ticket whose sub-issues are all done or canceled has none open and is queued as any other. PURE.
- */
-export function refuseParents(tickets: readonly Ticket[]): void {
-  const parents = tickets.filter((ticket) => (ticket.children?.length ?? 0) > 0);
-  if (parents.length === 0) return;
-  const named = parents.map(({ key, children = [] }) => `${key} has ${children.length} open sub-issue${children.length === 1 ? "" : "s"} (${children.join(", ")})`);
-  throw new Error(`${named.join("; ")}: a parent is not queued, because it has nothing of its own to build. Queue its children instead`);
-}
-
-/** Two tracker keys in identifier order: by team, then by number as a number, so `A11-9` comes before `A11-10`. PURE. */
-export function byIdentifier(a: string, b: string): number {
-  const [, teamA = a, numberA = "0"] = /^(.*)-(\d+)$/.exec(a) ?? [];
-  const [, teamB = b, numberB = "0"] = /^(.*)-(\d+)$/.exec(b) ?? [];
-  return teamA.localeCompare(teamB) || Number(numberA) - Number(numberB) || a.localeCompare(b);
-}
 
 /** The order a parent's children are queued in, and what the board says about how it was found. */
 export type ChildOrder = Readonly<{ keys: readonly string[]; note: string | null }>;
@@ -703,6 +684,13 @@ export function childOrder(children: readonly string[], blockers: ReadonlyMap<st
   return { keys: ordered, note: null };
 }
 
+/** Two tracker keys in identifier order: by team, then by number as a number, so `A11-9` comes before `A11-10`. PURE. */
+export function byIdentifier(a: string, b: string): number {
+  const [, teamA = a, numberA = "0"] = /^(.*)-(\d+)$/.exec(a) ?? [];
+  const [, teamB = b, numberB = "0"] = /^(.*)-(\d+)$/.exec(b) ?? [];
+  return teamA.localeCompare(teamB) || Number(numberA) - Number(numberB) || a.localeCompare(b);
+}
+
 /**
  * Add each ticket not already on the queue, after the last entry. A ticket already there is left as it is. Each ticket `planFirst` names is
  * planned, on its model and effort, before it is worked. With `planFirst.batch`, the ones added are batched in runs of up to
@@ -724,9 +712,26 @@ export function enqueue(queue: Queue, tickets: readonly Ticket[], choice: RunCho
   return fresh.reduce<Queue>((next, ticket) => logEvent(next, ticket.key, now, { kind: "queued", model: choice.model, effort: choice.effort, planFirst: planFirst?.keys.has(ticket.key) === true }), added);
 }
 
+/**
+ * Refuse a PARENT: a ticket the tracker says has open sub-issues. An epic has nothing of its own to build, so a worker given one plans it, runs,
+ * and ends in Needs you with nothing done; one was queued, planned and run twice before this rule (A11-76). The board hides a parent's checkbox,
+ * but the page is not the only caller of the API, so the queue holds the rule itself. The reason names each parent, how many sub-issues it has
+ * open, and what to do instead. A ticket whose sub-issues are all done or canceled has none open and is queued as any other. PURE.
+ */
+export function refuseParents(tickets: readonly Ticket[]): void {
+  const parents = tickets.filter((ticket) => (ticket.children?.length ?? 0) > 0);
+  if (parents.length === 0) return;
+  const named = parents.map(({ key, children = [] }) => `${key} has ${children.length} open sub-issue${children.length === 1 ? "" : "s"} (${children.join(", ")})`);
+  throw new Error(`${named.join("; ")}: a parent is not queued, because it has nothing of its own to build. Queue its children instead`);
+}
+
 /** The ticket is planned on its own, without the rest of its batch. */
 export function leaveBatch(queue: Queue, key: string): Queue {
   return replace(queue, key, ({ batch: _left, ...entry }) => entry);
+}
+
+export function replace(queue: Queue, key: string, change: (entry: Entry) => Entry): Queue {
+  return { ...queue, entries: queue.entries.map((entry) => (entry.ticket.key === key ? change(entry) : entry)) };
 }
 
 /** Change a queued entry's model or effort. An entry that has started keeps what it started with. */
@@ -791,7 +796,9 @@ export function dismiss(queue: Queue, key: string, now?: number): Queue {
 export function retry(queue: Queue, key: string, now: number, why: RequeueWhy = "retry"): Queue {
   const entry = find(queue, key);
   if (entry === undefined || retryRefusal(entry) !== null) return queue;
-  const { ticket, repos, model, effort, plan, planned, session, review, published, feedback, asked, decisions, conflict, rounds, movedFrom, paths, stepPaths, plannedRepo, projectRepo, pullFiles, partial, declared, partialOverruled, steps, planSteps, afterMerge, afterMergePosted, stackBase, overlapOverride, checkHeads, queueHeads, briefedAgainst, plannedWith, afterRound, standoff, capPlans, freeRounds, opened, regionPaths, overlapStack, pushed, conflictRounds, conflictBase, outcomeRun } = entry;
+  // The planner's round for a wait cycle that ended undecided gives back the queued run it replaced (A11-497): that run, not the round, is what goes on the queue again.
+  if (entry.cycleRound !== undefined) return logEvent({ ...queue, entries: [...queue.entries.filter((e) => e.ticket.key !== key), { ...entry.cycleRound.before, queuedAt: now }] }, key, now, { kind: "requeued", why });
+  const { ticket, repos, model, effort, plan, planned, session, review, published, feedback, asked, decisions, conflict, rounds, movedFrom, paths, stepPaths, plannedRepo, projectRepo, pullFiles, partial, declared, partialOverruled, steps, planSteps, afterMerge, afterMergePosted, stackBase, overlapOverride, checkHeads, queueHeads, briefedAgainst, plannedWith, afterRound, standoff, capPlans, freeRounds, opened, regionPaths, overlapStack, pushed, conflictRounds, conflictBase, outcomeRun, brokenBlockers } = entry;
   // A review run that failed is retried as the same review round, resuming the same worker, so it does not start the ticket over, and a round
   // the board started still counts towards its cap, and its outcome record goes on (A11-430: the resumed transcript holds the earlier rounds, which must not be counted again). Any other
   // run starts a fresh worker, whose session replaces this one. A ticket of a batch is planned again on its own.
@@ -800,7 +807,7 @@ export function retry(queue: Queue, key: string, now: number, why: RequeueWhy = 
   // The record of the board's move is carried over too: a retried run finds its ticket already started, and would move nothing to record again. So are the plan
   // steps already merged: a fresh worker for a step that crashed is still on that step (A11-168).
   const retried: Entry = { ticket, repos, model, effort, ...(plan ? { plan } : {}), ...(plannedWith ? { plannedWith } : {}), ...(planned ? { planned } : {}), ...(movedFrom ? { movedFrom } : {}), ...(steps ? { steps } : {}),
-    ...(review ? { review, ...round } : {}), phase: "queued", queuedAt: now };
+    ...(brokenBlockers ? { brokenBlockers } : {}), ...(review ? { review, ...round } : {}), phase: "queued", queuedAt: now };
   return logEvent({ ...queue, entries: [...queue.entries.filter((e) => e.ticket.key !== key), retried] }, key, now, { kind: "requeued", why });
 }
 
@@ -824,25 +831,27 @@ export function reviewRound(entry: Entry, prs: readonly PullRequest[], now: numb
  */
 export function talkRound(entry: Entry, now: number): Entry {
   const { talkFrom: _earlier, ...before } = entry;
-  const { ticket, repos, model, effort, plan, planned, session, batch, published, overlapOverride, toolRoot, toolVersion, pluginCopy } = entry;
+  const { ticket, repos, model, effort, plan, planned, session, batch, published, overlapOverride, toolRoot, toolVersion, pluginCopy, cycleRound } = entry;
   // The session resumes the run's own settings, which name the version folder it was prepared with: the pin goes with it (A11-169).
   const pin = { ...(toolRoot !== undefined ? { toolRoot } : {}), ...(toolVersion !== undefined ? { toolVersion } : {}), ...(pluginCopy !== undefined ? { pluginCopy } : {}) };
   // The pull requests the finished run listed stay with the session as its `review`, so they stay linked while its agent waits for a person.
   const review = entry.review ?? (entry.outcome && "prs" in entry.outcome ? entry.outcome.prs : undefined);
   return { ticket, repos, model, effort, ...(plan ? { plan } : {}), ...(planned ? { planned } : {}), ...(session ? { session } : {}), ...(batch ? { batch } : {}),
     ...(review ? { review } : {}), ...(published ? { published } : {}), ...(overlapOverride ? { overlapOverride } : {}), ...carriedFields(entry), ...pin,
+    // A talk session with the planner's round for a wait cycle is still that round, which gives back the run it replaced (A11-497).
+    ...(cycleRound ? { cycleRound } : {}),
     talk: true, talkFrom: before, phase: "queued", queuedAt: now };
 }
 
 /**
  * The fields a review round carries from the run it continues, the ticket text it was briefed with, its paths, pull request files, partial declaration and what its pull requests declared, merged plan steps, the plan's step count, the After-merge lines listed and posted, the heads its red checks and the merge queue's removals were answered at, when its CI count began and what its next round is told of the ticket's CI spend (A11-261), and the next step a conflict round holds back (A11-286): only those the run has set. PURE.
  */
-const carriedFields = ({ outcomeRun, blockAsked, opened, paths, stepPaths, plannedRepo, projectRepo, pullFiles, partial, declared, partialOverruled, steps, planSteps, afterMerge, afterMergePosted, stackBase, checkHeads, queueHeads, briefedAgainst, ciSince, ciTold, afterRound, standoff, plannedWith, capPlans, freeRounds, regionPaths, overlapStack, pushed, conflictRounds, conflictBase }: Pick<Entry, "outcomeRun" | "regionPaths" | "overlapStack" | "pushed" | "conflictRounds" | "conflictBase" | "blockAsked" | "opened" | "capPlans" | "freeRounds" | "standoff" | "plannedWith" | "paths" | "stepPaths" | "plannedRepo" | "projectRepo" | "pullFiles" | "partial" | "declared" | "partialOverruled" | "steps" | "planSteps" | "afterMerge" | "afterMergePosted" | "stackBase" | "checkHeads" | "queueHeads" | "briefedAgainst" | "ciSince" | "ciTold" | "afterRound">) => ({
+const carriedFields = ({ outcomeRun, brokenBlockers, blockAsked, opened, paths, stepPaths, plannedRepo, projectRepo, pullFiles, partial, declared, partialOverruled, steps, planSteps, afterMerge, afterMergePosted, stackBase, checkHeads, queueHeads, briefedAgainst, ciSince, ciTold, afterRound, standoff, plannedWith, capPlans, freeRounds, regionPaths, overlapStack, pushed, conflictRounds, conflictBase }: Pick<Entry, "outcomeRun" | "brokenBlockers" | "regionPaths" | "overlapStack" | "pushed" | "conflictRounds" | "conflictBase" | "blockAsked" | "opened" | "capPlans" | "freeRounds" | "standoff" | "plannedWith" | "paths" | "stepPaths" | "plannedRepo" | "projectRepo" | "pullFiles" | "partial" | "declared" | "partialOverruled" | "steps" | "planSteps" | "afterMerge" | "afterMergePosted" | "stackBase" | "checkHeads" | "queueHeads" | "briefedAgainst" | "ciSince" | "ciTold" | "afterRound">) => ({
   ...(briefedAgainst ? { briefedAgainst } : {}), ...(paths ? { paths } : {}), ...(stepPaths ? { stepPaths } : {}), ...(plannedRepo !== undefined ? { plannedRepo } : {}), ...(projectRepo !== undefined ? { projectRepo } : {}), ...(pullFiles ? { pullFiles } : {}),
   ...(partial !== undefined ? { partial } : {}), ...(declared ? { declared } : {}), ...(partialOverruled ? { partialOverruled } : {}), ...(steps ? { steps } : {}), ...(planSteps !== undefined ? { planSteps } : {}), ...(afterMerge ? { afterMerge } : {}), ...(afterMergePosted ? { afterMergePosted } : {}), ...(stackBase ? { stackBase } : {}), ...(checkHeads ? { checkHeads } : {}), ...(queueHeads ? { queueHeads } : {}),
   ...(ciSince !== undefined ? { ciSince } : {}), ...(ciTold ? { ciTold } : {}), ...(afterRound ? { afterRound } : {}), ...(standoff ? { standoff } : {}), ...(plannedWith ? { plannedWith } : {}),
   ...(capPlans !== undefined ? { capPlans } : {}), ...(freeRounds !== undefined ? { freeRounds } : {}), ...(blockAsked ? { blockAsked } : {}), ...(opened ? { opened } : {}),
-  ...(outcomeRun ? { outcomeRun } : {}), ...(regionPaths ? { regionPaths } : {}), ...(overlapStack ? { overlapStack } : {}), ...(pushed ? { pushed } : {}), ...(conflictRounds ? { conflictRounds } : {}), ...(conflictBase ? { conflictBase } : {}),
+  ...(outcomeRun ? { outcomeRun } : {}), ...(brokenBlockers ? { brokenBlockers } : {}), ...(regionPaths ? { regionPaths } : {}), ...(overlapStack ? { overlapStack } : {}), ...(pushed ? { pushed } : {}), ...(conflictRounds ? { conflictRounds } : {}), ...(conflictBase ? { conflictBase } : {}),
 });
 
 /** The tracker states a finished run can end in, after which its ticket is not read again. */

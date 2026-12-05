@@ -58,7 +58,7 @@ const LIMIT_MENU = [
   "  Enter to confirm · Esc to cancel",
 ].join("\n");
 
-// ---- THE READER -------------------------------------------------------------------------------------------------------------------------------------
+// ---- THE READER
 
 test("(1) the reviewer-lab-45 dialog is detected, its question line is the chairman's quote and its three choices are the ones he named", () => {
   const dialog = readDialog(REVIEWER_LAB_45);
@@ -115,7 +115,7 @@ test("(3) the signature is the question and the choices, not the pane: another l
   assert.notEqual(dialogSignature(readDialog(REVIEWER_LAB_45.replace("3. Cancel", "3. Quit"))!), same);
 });
 
-// ---- THE OWNER --------------------------------------------------------------------------------------------------------------------------------------
+// ---- THE OWNER
 
 test("(4) the owner is chosen per session kind: a reviewer or a worker is the first reader's, a standing seat is its own", () => {
   assert.equal(dialogOwner("reviewer-lab-45"), "product-manager");
@@ -138,7 +138,7 @@ test("(4b) the order quotes the question and the choices, names the pane, and te
   assert.equal(orderClass(text), TOOL_DRIFT_KIND, "the line is the token `prompt:session` records the order under");
 });
 
-// ---- ONCE PER DIALOG --------------------------------------------------------------------------------------------------------------------------------
+// ---- ONCE PER DIALOG
 
 /** A herdr that shows each session the text a test sets, and an owner that takes or refuses what it is sent. */
 function tick(panes: Record<string, string | null>, memory: Memory, { accept = true }: { accept?: boolean | ((owner: string) => boolean) } = {}) {
@@ -252,7 +252,7 @@ test("(5e) the memory is a file:an absent or damaged one is `nothing raised`, an
   }
 });
 
-// ---- THE INCIDENT IS RECORDED -----------------------------------------------------------------------------------------------------------------------
+// ---- THE INCIDENT IS RECORDED
 
 test("(6) an accepted order is recorded in the failure ledger under `tool-drift-interactive-prompt`, once per dialog, so a second dialog is a counted repeat and a quiet tick adds none", () => {
   const dir = mkdtempSync(join(tmpdir(), "pane-dialog-"));

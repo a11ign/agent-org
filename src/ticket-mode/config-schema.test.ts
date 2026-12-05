@@ -116,47 +116,6 @@ const isIndex = (name: string) => /^\d+$/.test(name);
 /** Names every object has, or every array has, which a reader touches for its own reasons and no key of the file is. */
 const NOT_A_KEY = new Set([...Object.getOwnPropertyNames(Object.prototype), ...Object.getOwnPropertyNames(Array.prototype), "length"]);
 
-/**
- * `value`, wrapped so that each key a reader asks of it is recorded under its path: `tickets.deny[].pattern`, `clones.nbl-ui-netbox`. A key the
- * object does not hold is recorded all the same, because the reader asked for it. The reader sees the same value, so nothing is validated differently.
- */
-function recording(value: unknown, path: string, into: Set<string>): unknown {
-  if (typeof value !== "object" || value === null) return value;
-  const at = (name: string) => (path === "" ? name : `${path}.${name}`);
-  const isKey = (name: string | symbol): name is string => typeof name !== "symbol" && !isIndex(name) && !NOT_A_KEY.has(name);
-  return new Proxy(value, {
-    // eslint-disable-next-line clean-code/names-describe-side-effects -- the Proxy trap's own name, which the reader's access calls
-    get(target, name, receiver) {
-      const child = Reflect.get(target, name, receiver);
-      if (typeof name === "symbol" || NOT_A_KEY.has(name)) return child;
-      if (isIndex(name)) return recording(child, `${path}[]`, into);
-      into.add(at(name));
-      return recording(child, at(name), into);
-    },
-    // eslint-disable-next-line clean-code/names-describe-side-effects -- the Proxy trap's own name, which the reader's access calls
-    has(target, name) {
-      if (isKey(name)) into.add(at(name));
-      return Reflect.has(target, name);
-    },
-    // eslint-disable-next-line clean-code/names-describe-side-effects -- the Proxy trap's own name, which the reader's access calls
-    getOwnPropertyDescriptor(target, name) {
-      if (isKey(name)) into.add(at(name));
-      return Reflect.getOwnPropertyDescriptor(target, name);
-    },
-  });
-}
-
-/** Runs `run` with every `JSON.parse` in it handing back a recording value, and returns what was read. */
-function readsOf(into: Set<string>, run: () => void, path = ""): void {
-  const parse = JSON.parse;
-  JSON.parse = ((text: string) => recording(parse(text), path, into)) as typeof JSON.parse;
-  try {
-    run();
-  } finally {
-    JSON.parse = parse;
-  }
-}
-
 /** The keys one file's readers read, in the notation the schema uses. */
 /** A tracker block that names GitHub Issues (A11-447), whose settings only its plugin reads. */
 const GITHUB_ISSUES_TRACKER = { provider: "github-issues", repo: "acme/tracker", prefix: "GH", token: { path: "/home/a/.config/github-issues.token" } };
@@ -177,6 +136,44 @@ function hostReads(): Set<string> {
   readsOf(reads, () => orchestratorOneShotEnabled({ ...quiet, read: () => text }));
   readsOf(reads, () => parseEmergencyPriorityOption(text));
   return reads;
+}
+
+/**
+ * `value`, wrapped so that each key a reader asks of it is recorded under its path: `tickets.deny[].pattern`, `clones.nbl-ui-netbox`. A key the
+ * object does not hold is recorded all the same, because the reader asked for it. The reader sees the same value, so nothing is validated differently.
+ */
+function recording(value: unknown, path: string, into: Set<string>): unknown {
+  if (typeof value !== "object" || value === null) return value;
+  const at = (name: string) => (path === "" ? name : `${path}.${name}`);
+  const isKey = (name: string | symbol): name is string => typeof name !== "symbol" && !isIndex(name) && !NOT_A_KEY.has(name);
+  return new Proxy(value, {
+    get(target, name, receiver) {
+      const child = Reflect.get(target, name, receiver);
+      if (typeof name === "symbol" || NOT_A_KEY.has(name)) return child;
+      if (isIndex(name)) return recording(child, `${path}[]`, into);
+      into.add(at(name));
+      return recording(child, at(name), into);
+    },
+    has(target, name) {
+      if (isKey(name)) into.add(at(name));
+      return Reflect.has(target, name);
+    },
+    getOwnPropertyDescriptor(target, name) {
+      if (isKey(name)) into.add(at(name));
+      return Reflect.getOwnPropertyDescriptor(target, name);
+    },
+  });
+}
+
+/** Runs `run` with every `JSON.parse` in it handing back a recording value, and returns what was read. */
+function readsOf(into: Set<string>, run: () => void, path = ""): void {
+  const parse = JSON.parse;
+  JSON.parse = ((text: string) => recording(parse(text), path, into)) as typeof JSON.parse;
+  try {
+    run();
+  } finally {
+    JSON.parse = parse;
+  }
 }
 
 function projectReads(): Set<string> {

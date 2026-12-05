@@ -43,17 +43,6 @@ export function readRowsOffBoard(run: (args: string[]) => string = defaultRun, p
 }
 
 /**
- * The open rows that are provably off Project 1, oldest number first: no item there, and old enough that `row-file` cannot
- * still be on its way to adding one.
- */
-export function rowsOffBoard(facts: BoardFacts[], nowMs: number = Date.now()): { number: number; repoKey?: string; title: string; }[] {
-  return facts
-    .filter((f) => f.onBoard === false && nowMs - f.createdMs >= ROW_OFF_BOARD_GRACE_MS)
-    .map(({ number, title }) => ({ number, title }))
-    .sort((a, b) => a.number - b.number);
-}
-
-/**
  * THE CAUSE: an open row has no item on Project 1, and `product-manager` is asked to board it (#2075).
  *
  * KEYED ON THE SET OF ABSENT ROW NUMBERS, `fleetBatchOrders`'s shape and for its reason: the key changes when the set
@@ -110,4 +99,15 @@ export function rowOffBoardOrders(facts: BoardFacts[] | null | undefined, nowMs:
       + "The gate does not choose one: which release a row belongs to is a judgment, and the ticket port has no milestone write. "
       + "THEY ARE ON THE BOARD NOW, so this order does not return for them." });
   return orders;
+}
+
+/**
+ * The open rows that are provably off Project 1, oldest number first: no item there, and old enough that `row-file` cannot
+ * still be on its way to adding one.
+ */
+export function rowsOffBoard(facts: BoardFacts[], nowMs: number = Date.now()): { number: number; repoKey?: string; title: string; }[] {
+  return facts
+    .filter((f) => f.onBoard === false && nowMs - f.createdMs >= ROW_OFF_BOARD_GRACE_MS)
+    .map(({ number, title }) => ({ number, title }))
+    .sort((a, b) => a.number - b.number);
 }

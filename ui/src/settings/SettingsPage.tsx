@@ -17,6 +17,11 @@ import { UnsavedBars } from "./UnsavedBar.tsx";
 import { useDrafts } from "./use-drafts.ts";
 import { useHostFile, type HostFile } from "./use-host-file.ts";
 
+/** The Settings page of one section of the split. */
+export function SettingsPage({ section }: Readonly<{ section: Section }>) {
+  return useShell().connectionsReady ? <Content section={section} /> : <div className="settings"><Header section={section} /><SettingsSkeleton /></div>;
+}
+
 /** The h1 of every state of the page, and the subtitle of the page of the split it is. */
 function Header({ section }: Readonly<{ section: Section }>) {
   return (
@@ -24,22 +29,6 @@ function Header({ section }: Readonly<{ section: Section }>) {
       <h1 className="page-heading">Settings</h1>
       <p className="settings-lede">{PAGE_WORDS[section]}</p>
     </div>
-  );
-}
-
-/** The sections of the page once the settings are read: the banners that say how the last action went, the page's own controls, and the host file's keys. `busy` holds the buttons that write. */
-function Sections({ section, view, flow, busy, editing, local, onRestore }: Readonly<{ section: Section; view: SettingsView; flow: HostFile; busy: boolean; editing: Editing; local: boolean; onRestore: () => void }>) {
-  return (
-    <>
-      <ReadRefusals refusals={view.refusals} />
-      <Notes notes={view.notes} />
-      <OutcomeBanner outcome={flow.outcome} actions={{ busy, onRestore, onReadAgain: flow.readAgain }} />
-      {section === "models" ? <Models /> : null}
-      {section === "workers" ? <Workers /> : null}
-      <HostFileSection view={view} page={section} editing={editing} />
-      {section === "machine" ? <ConventionsNotes view={view} /> : null}
-      {section === "machine" && local ? <RestoreBackups view={view} busy={busy} onRestore={flow.restore} /> : null}
-    </>
   );
 }
 
@@ -78,7 +67,18 @@ function Content({ section }: Readonly<{ section: Section }>) {
   );
 }
 
-/** The Settings page of one section of the split. */
-export function SettingsPage({ section }: Readonly<{ section: Section }>) {
-  return useShell().connectionsReady ? <Content section={section} /> : <div className="settings"><Header section={section} /><SettingsSkeleton /></div>;
+/** The sections of the page once the settings are read: the banners that say how the last action went, the page's own controls, and the host file's keys. `busy` holds the buttons that write. */
+function Sections({ section, view, flow, busy, editing, local, onRestore }: Readonly<{ section: Section; view: SettingsView; flow: HostFile; busy: boolean; editing: Editing; local: boolean; onRestore: () => void }>) {
+  return (
+    <>
+      <ReadRefusals refusals={view.refusals} />
+      <Notes notes={view.notes} />
+      <OutcomeBanner outcome={flow.outcome} actions={{ busy, onRestore, onReadAgain: flow.readAgain }} />
+      {section === "models" ? <Models /> : null}
+      {section === "workers" ? <Workers /> : null}
+      <HostFileSection view={view} page={section} editing={editing} />
+      {section === "machine" ? <ConventionsNotes view={view} /> : null}
+      {section === "machine" && local ? <RestoreBackups view={view} busy={busy} onRestore={flow.restore} /> : null}
+    </>
+  );
 }

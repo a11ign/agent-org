@@ -19,6 +19,29 @@ const HEADING = /^(#{1,6})\s+(\S.*)$/;
 /** The file a `diff --git a/<path> b/<path>` header names, or null. PURE. */
 const fileOfHeader = (line: string): string | null => /^diff --git a\/(.+) b\/(.+)$/.exec(line)?.[2] ?? null;
 
+const cut = (text: string): string => (text.length > SECTION_CHARS ? `${text.slice(0, SECTION_CHARS)}\n(cut at ${SECTION_CHARS} characters)` : text);
+
+/** Whether `pull` is a merged pull request with a title and a number. */
+const isMerged = (pull: { number: number; title: string; state: string } | undefined): pull is { number: number; title: string; body: string | null; state: string } =>
+  pull?.state === "MERGED" && typeof pull.title === "string" && Number.isInteger(pull.number);
+
+/**
+ * WHAT THE MERGED PULL REQUEST AT `url` FOUND, or `null` for "could not ask": a refused `gh`, an answer that does not parse, and a pull request that has not merged, whose findings are not final.
+ * `null` is never "it found nothing": a caller that passes findings on must not read a failed read as an empty one.
+ */
+export async function readMergedFindings(url: string, snapshots: PullSnapshots, gh: AsyncGh): Promise<MergedFindings | null> {
+  try {
+    const address = pullOf(url);
+    if (address === null) return null;
+    const pull = (await snapshots.pull(address.repository, address.number))?.node as { number: number; title: string; body: string | null; state: string } | undefined;
+    if (!isMerged(pull)) return null;
+    return { title: pull.title, number: pull.number, body: pull.body ?? "", sections: addedSections(await gh(["api", "-H", "Accept: application/vnd.github.v3.diff", `repos/${address.repository}/pulls/${address.number}`])) };
+  } catch (error) {
+    void error; // no read is "cannot say", which the caller asks again on
+    return null;
+  }
+}
+
 /**
  * The sections a diff adds to the markdown files that are write-ups: for each added heading, its text and the added lines under it until the next added heading. Lines the diff only shows
  * as context, and removed lines, are left out, and so is a heading inside a fenced code block. Added text with no added heading above it in its file is not a section, and the pull request's body
@@ -58,27 +81,4 @@ export function addedSections(diff: string): FindingsSection[] {
   }
   close();
   return sections;
-}
-
-const cut = (text: string): string => (text.length > SECTION_CHARS ? `${text.slice(0, SECTION_CHARS)}\n(cut at ${SECTION_CHARS} characters)` : text);
-
-/** Whether `pull` is a merged pull request with a title and a number. */
-const isMerged = (pull: { number: number; title: string; state: string } | undefined): pull is { number: number; title: string; body: string | null; state: string } =>
-  pull?.state === "MERGED" && typeof pull.title === "string" && Number.isInteger(pull.number);
-
-/**
- * WHAT THE MERGED PULL REQUEST AT `url` FOUND, or `null` for "could not ask": a refused `gh`, an answer that does not parse, and a pull request that has not merged, whose findings are not final.
- * `null` is never "it found nothing": a caller that passes findings on must not read a failed read as an empty one.
- */
-export async function readMergedFindings(url: string, snapshots: PullSnapshots, gh: AsyncGh): Promise<MergedFindings | null> {
-  try {
-    const address = pullOf(url);
-    if (address === null) return null;
-    const pull = (await snapshots.pull(address.repository, address.number))?.node as { number: number; title: string; body: string | null; state: string } | undefined;
-    if (!isMerged(pull)) return null;
-    return { title: pull.title, number: pull.number, body: pull.body ?? "", sections: addedSections(await gh(["api", "-H", "Accept: application/vnd.github.v3.diff", `repos/${address.repository}/pulls/${address.number}`])) };
-  } catch (error) {
-    void error; // no read is "cannot say", which the caller asks again on
-    return null;
-  }
 }

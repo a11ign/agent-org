@@ -17,59 +17,11 @@ export type Editing = Readonly<{
   remote: string | null;
 }>;
 
-/** The search box and the switch for settings at their defaults, as the boards draw them. */
-function SearchRow({ query, setQuery, showDefaults, setShowDefaults }: Readonly<{ query: string; setQuery: (query: string) => void; showDefaults: boolean; setShowDefaults: (show: boolean) => void }>) {
-  return (
-    <div className="settings-search-row">
-      <label className="settings-search">
-        <span className="visually-hidden">Search settings by key or description</span>
-        <SearchIcon />
-        <input type="text" value={query} placeholder="Search by key or description" onChange={(event) => setQuery(event.target.value)} />
-      </label>
-      <label className="settings-check">
-        <input type="checkbox" checked={showDefaults} onChange={(event) => setShowDefaults(event.target.checked)} />
-        Show settings at their defaults
-      </label>
-    </div>
-  );
-}
-
 /** The id of a group's heading, which names its section. */
 const headingId = (group: string): string => `h-g-${group.toLowerCase().replace(/[^a-z]+/g, "-")}`;
 
-/** The groups of one file, each with its rows. */
-function Groups({ groups, editing }: Readonly<{ groups: readonly RowGroup[]; editing: Editing }>) {
-  const stagedIds = new Set(editing.staged.map(({ id }) => id));
-  return (
-    <>
-      {groups.map(({ group, rows }) => (
-        <section key={group} aria-labelledby={headingId(group)} className="settings-section">
-          <h3 id={headingId(group)} className="settings-section-title">{group}</h3>
-          <div className="settings-card">
-            {rows.map((row) => {
-              const id = idOf(row);
-              const edit = row.editable && row.input !== null ? { draft: editing.drafts[id], onType: (text: string) => editing.type(id, text), readOnly: editing.remote !== null } : null;
-              return <SettingRow key={id} row={row} edit={edit} staged={stagedIds.has(id)} problem={editing.problems[id]} />;
-            })}
-          </div>
-        </section>
-      ))}
-    </>
-  );
-}
-
 const ofFile = (groups: readonly RowGroup[], file: EditFile): RowGroup[] =>
   groups.map(({ group, rows }) => ({ group, rows: rows.filter((row) => row.file === file) })).filter(({ rows }) => rows.length > 0);
-
-/** The heading of a file's rows: "Host file host.json", or "Project file project.json". */
-function FileHeading({ title, file, words }: Readonly<{ title: string; file: EditFile; words: string | null }>) {
-  return (
-    <div className="settings-divider settings-divider-file">
-      <h2 className="settings-heading">{title} <code className="settings-file">{file}</code></h2>
-      {words === null ? null : <p className="settings-lede">{words}</p>}
-    </div>
-  );
-}
 
 /**
  * The host file's keys on one page of the split, over the rows `page` owns: the heading and sentence of the boards, the search and "Show settings at their defaults", and the keys by group.
@@ -96,5 +48,53 @@ export function HostFileSection({ view, page, editing }: Readonly<{ view: Settin
         </>
       )}
     </>
+  );
+}
+
+/** The heading of a file's rows: "Host file host.json", or "Project file project.json". */
+function FileHeading({ title, file, words }: Readonly<{ title: string; file: EditFile; words: string | null }>) {
+  return (
+    <div className="settings-divider settings-divider-file">
+      <h2 className="settings-heading">{title} <code className="settings-file">{file}</code></h2>
+      {words === null ? null : <p className="settings-lede">{words}</p>}
+    </div>
+  );
+}
+
+/** The groups of one file, each with its rows. */
+function Groups({ groups, editing }: Readonly<{ groups: readonly RowGroup[]; editing: Editing }>) {
+  const stagedIds = new Set(editing.staged.map(({ id }) => id));
+  return (
+    <>
+      {groups.map(({ group, rows }) => (
+        <section key={group} aria-labelledby={headingId(group)} className="settings-section">
+          <h3 id={headingId(group)} className="settings-section-title">{group}</h3>
+          <div className="settings-card">
+            {rows.map((row) => {
+              const id = idOf(row);
+              const edit = row.editable && row.input !== null ? { draft: editing.drafts[id], onType: (text: string) => editing.type(id, text), readOnly: editing.remote !== null } : null;
+              return <SettingRow key={id} row={row} edit={edit} staged={stagedIds.has(id)} problem={editing.problems[id]} />;
+            })}
+          </div>
+        </section>
+      ))}
+    </>
+  );
+}
+
+/** The search box and the switch for settings at their defaults, as the boards draw them. */
+function SearchRow({ query, setQuery, showDefaults, setShowDefaults }: Readonly<{ query: string; setQuery: (query: string) => void; showDefaults: boolean; setShowDefaults: (show: boolean) => void }>) {
+  return (
+    <div className="settings-search-row">
+      <label className="settings-search">
+        <span className="visually-hidden">Search settings by key or description</span>
+        <SearchIcon />
+        <input type="text" value={query} placeholder="Search by key or description" onChange={(event) => setQuery(event.target.value)} />
+      </label>
+      <label className="settings-check">
+        <input type="checkbox" checked={showDefaults} onChange={(event) => setShowDefaults(event.target.checked)} />
+        Show settings at their defaults
+      </label>
+    </div>
   );
 }

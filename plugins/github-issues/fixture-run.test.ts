@@ -17,12 +17,6 @@ import { numberOf } from "./mapping.ts";
 const TOKEN_FILE = "/fixture/github-issues.token";
 const PREFIX = "GH";
 
-/** The token file's text, and no other file: the plugin reads nothing else from disk. */
-function readTokenFile(path: string): string {
-  if (path !== TOKEN_FILE) throw new Error(`ENOENT: ${path}`);
-  return "ghp_fixture\n";
-}
-
 /** GitHub Issues as the fixture's tracker: the block a host file names it by, built as the loader builds it, over `github`. */
 function githubIssuesTracker(github: ReturnType<typeof fakeGitHub>): FixtureTracker {
   const deps = fakePluginDeps({ fetch: github.fetch, readFile: readTokenFile });
@@ -31,6 +25,12 @@ function githubIssuesTracker(github: ReturnType<typeof fakeGitHub>): FixtureTrac
     build: (settings) => create(settingsOfBlock(settings.providers.blocks.tracker), depsFor("tracker", deps)),
     linkPull: (key, url, state) => github.linkPull(numberOf(PREFIX, key)!, url, state),
   };
+}
+
+/** The token file's text, and no other file: the plugin reads nothing else from disk. */
+function readTokenFile(path: string): string {
+  if (path !== TOKEN_FILE) throw new Error(`ENOENT: ${path}`);
+  return "ghp_fixture\n";
 }
 
 /** The scripted worker of `key` starts, opens its pull request, and ends with `ready-pr`; then the board passes until `done` holds or the fixture's settle time is over. */

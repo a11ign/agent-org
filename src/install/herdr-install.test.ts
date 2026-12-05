@@ -13,15 +13,6 @@ const BINARY = Buffer.from("the pinned herdr");
 const NEWEST_BINARY = Buffer.from("the newest herdr");
 const sha = (data: Buffer) => createHash("sha256").update(data).digest("hex");
 
-/** herdr.dev's manifest as it has been shaped since 0.9.x: the top level is the newest version, and `releases` holds each version's own assets and checksums. */
-function manifest(asset: string, over: { pinned?: object | null } = {}): string {
-  const pinned = over.pinned === undefined ? { assets: { [asset]: PINNED_URL(asset) }, sha256: { [asset]: sha(BINARY) } } : over.pinned;
-  return JSON.stringify({
-    version: "0.9.5", assets: { [asset]: NEWEST_URL(asset) }, sha256: { [asset]: sha(NEWEST_BINARY) },
-    releases: { "0.9.5": { assets: { [asset]: NEWEST_URL(asset) }, sha256: { [asset]: sha(NEWEST_BINARY) } }, ...(pinned === null ? {} : { "0.9.3": pinned }) },
-  });
-}
-
 function setup(platform: NodeJS.Platform, arch: string, over: Partial<HerdrInstallDeps> & { manifestText?: string; printed?: string | null } = {}) {
   const asset = herdrAsset(platform, arch);
   const downloaded: string[] = [];
@@ -39,6 +30,15 @@ function setup(platform: NodeJS.Platform, arch: string, over: Partial<HerdrInsta
     ...over,
   };
   return { deps, downloaded, written, placed, removed };
+}
+
+/** herdr.dev's manifest as it has been shaped since 0.9.x: the top level is the newest version, and `releases` holds each version's own assets and checksums. */
+function manifest(asset: string, over: { pinned?: object | null } = {}): string {
+  const pinned = over.pinned === undefined ? { assets: { [asset]: PINNED_URL(asset) }, sha256: { [asset]: sha(BINARY) } } : over.pinned;
+  return JSON.stringify({
+    version: "0.9.5", assets: { [asset]: NEWEST_URL(asset) }, sha256: { [asset]: sha(NEWEST_BINARY) },
+    releases: { "0.9.5": { assets: { [asset]: NEWEST_URL(asset) }, sha256: { [asset]: sha(NEWEST_BINARY) } }, ...(pinned === null ? {} : { "0.9.3": pinned }) },
+  });
 }
 
 test("A11-223: the pinned herdr is the one install.sh installs with, so one value is the same on every machine", () => {

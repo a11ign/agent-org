@@ -26,7 +26,6 @@ import { outcomeExamples } from "./outcome.ts";
 import { closingWordsOf } from "./ticket-references.ts";
 import { ESCALATION_RULE } from "./escalation.ts";
 import { DISPUTE_PHRASES } from "./standoff-dispute.ts";
-// eslint-disable-next-line clean-code/no-duplication -- import list: the rule matches statement shape, and imports are not duplicated logic
 import { MOVE_RULE } from "./after-merge-move.ts";
 import { BLOCKED_BY_RULE } from "./plan-blockers.ts";
 import { AFTER_MERGE_CHECKS_RULE } from "./after-merge/plan-section.ts";
@@ -233,141 +232,14 @@ export const PLANNING_DENY: readonly DenyRule[] = Object.freeze([
 /** The ticket a worker's ticket is part of, and the paths of its downloaded files. */
 export type ParentTicket = Readonly<{ ticket: Ticket; attachments: readonly string[] }>;
 
-/** The section that carries a ticket's comments (`ticket-comments.ts`), or nothing for a caller that read none. PURE. */
-function ticketCommentsText(comments: CommentsRead | undefined, ticket: Ticket, audience: "plan" | "pull request", heading?: string): string {
-  return comments === undefined ? "" : commentsText(comments, { url: ticket.url, audience, heading });
-}
-
-/** A ticket's downloaded files as a list, with the order to read them first, or "None.". */
-function filesText(attachments: readonly string[]): string {
-  if (attachments.length === 0) return "None.";
-  return `Read every file here before you start. A plan among them is the agreed approach, so follow it.\n\n${attachments.map((path) => `- \`${path}\``).join("\n")}`;
-}
-
-/**
- * The parent's section of the brief, or nothing for a ticket with no parent. Its description is quoted, so its own headings, such as its acceptance
- * criteria for every part, cannot read as the worker's.
- */
-function parentText(parent: ParentTicket | null): string {
-  if (parent === null) return "";
-  const { ticket, attachments } = parent;
-  return `
-## The parent ticket
-
-${ticket.key}: ${ticket.title}
-
-${ticket.url}
-
-Your ticket is one part of ${ticket.key}, and its description covers every part. Do only your ticket's part, and follow each decision of the parent's that applies to it.
-
-${quoted(ticket.description)}
-
-### Files from ${ticket.key}
-
-${filesText(attachments)}
-`;
-}
-
-/**
- * The section naming the tickets that blocked this one, or nothing for a ticket that had none. A blocker's merge can come minutes before the
- * release it feeds, such as a package version, so the worker checks the release is out rather than finding it missing. A blocker that will never
- * finish (canceled, a duplicate) was not waited for (A11-497): it is named apart, so the worker does not rely on its work.
- */
-function blockersText(blockers: readonly Blocker[], findings: readonly Finding[] = []): string {
-  if (blockers.length === 0) return "";
-  const pulls = (blocker: Blocker) => Object.entries(blocker.pulls).map(([url, state]) => `${url} (${state})`).join(", ") || "no pull request linked";
-  const waited = blockers.filter(({ state }) => !neverFinishes(state));
-  const gone = blockers.filter(({ state }) => neverFinishes(state));
-  const waitedText = waited.length === 0 ? "" : `
-This ticket waited until each of these was done:
-
-${waited.map((blocker) => `- ${blocker.key}, ${blocker.status}: ${pulls(blocker)}`).join("\n")}
-
-If your work depends on something one of them releases, such as a new package version, check that the release is out before you rely on it, for example with \`gh release list --repo <owner>/<repo>\` or the package registry. A release can follow its merge by some minutes: wait for it rather than fail.
-`;
-  const goneText = gone.length === 0 ? "" : `
-This ticket did not wait for these, because they will never finish. Do not rely on their work:
-
-${gone.map((blocker) => `- ${blocker.key}, ${blocker.status}`).join("\n")}
-`;
-  return `
-## Tickets that blocked this one
-${waitedText}${goneText}${findings.length === 0 ? "" : `\nWhat their merged pull requests found is saved in these files. Read each: it may change how this ticket is worked.\n\n${findings.map(({ key, number, file }) => `- \`${file}\` (${key}, #${number})`).join("\n")}\n`}`;
-}
-
 /** How a stacked run opens its pull request, on a machine that keeps drafts and on one that does not (A11-116). */
 const STACK_OPENED_AS_DRAFT = "`gh pr create --draft --base <branch>`";
 const STACK_OPENED_READY = "`gh pr create --base <branch>`, ready";
-
-/**
- * The section naming the blockers this run is stacked on, or nothing for a run stacked on none. Each has its branch pushed in the repository where the run's
- * plan puts its work (A11-116), and an open pull request there when it has one: the worker branches from the branch, and bases its own pull request on it,
- * with or without that one. The branch is the tracker's, which a person may not have used, so the worker checks it.
- */
-function stackText(bases: readonly StackBase[], worktreeCommand: string, opening: string, overlap?: OverlapStackRecord): string {
-  const [first] = bases;
-  if (first === undefined) return "";
-  const { repo } = first;
-  return `
-## Stack on the work you wait for
-
-These tickets${overlap === undefined ? " block this one and" : ""} are not merged yet. Each has its branch pushed to \`${repo}\`, where your plan puts this ticket's work:
-
-${bases.map(stackLine).join("\n")}
-
-1. Build on the one your plan says this ticket builds on, or on the last one listed when the plan does not say. Make your worktree from its branch: \`${worktreeCommand} ${repo} --from <branch>\`. Check the branch first: with its pull request, \`gh pr view <its pull request url> --json headRefName\`, and use that one where it differs from the branch above; with none, \`git ls-remote origin <branch>\`.
-2. Open your pull request in place of the pull request step below, with its base set to that branch: ${opening}. It is stacked on the branch even when no pull request is under it.
-3. When the pull request of the one you build on exists by then, also link it, bottom first: \`gh stack link <its pull request url> <your pull request url>\`. Run no other \`gh stack\` command.
-4. Say in your pull request body which branch, and which pull request if there is one, yours is stacked on.
-5. The branch you build on may move while you work. Never rebase it, merge it in, or force-push while you work: agent-org merges that branch into yours for you after you stop. If that merge conflicts, a round after that starts with the conflict, and that round merges the branch in by hand. If \`git fetch\` shows that branch rewritten, that is expected: finish your work.
-6. Once the pull request yours is stacked on has merged, agent-org retargets yours to the default branch itself. It then merges the default branch into yours. If that conflicts, you get a conflict round that names the pull request that merged: merge the default branch in, keep both changes, re-run the checks and push. Until it retargets, or when that pull request's branch was merged without being deleted, your pull request's base can be a stale branch. That is expected, not a failure: do not retarget, rebase, push or merge to fix it.
-7. A stacked step needs no person to merge: once your pull request is approved, its required checks are green and the ones below it have merged, the arm bot merges it with GitHub's stack merge, up to yours and no further, and the board hands it back to the arm bot when needed. Never unstack a stack, since another ticket builds on it: \`gh stack unstack\` is the person's, and the hook refuses it.
-${overlapText(overlap)}`;
-}
-
-/**
- * What the brief says when the run is stacked on a run whose files overlap its own and not on a blocker (A11-374): that run does not block this ticket, the board stacked this one on it so the two do not conflict when they merge, and the other runs it overlaps
- * that it could have stacked on instead, with their branches, which the worker brings in only if its work needs them. PURE.
- */
-function overlapText(overlap: OverlapStackRecord | undefined): string {
-  if (overlap === undefined) return "";
-  const files = overlap.shared === null ? "files in the same repository, not known yet" : `\`${overlap.shared}\`, which this ticket changes too`;
-  const others = overlap.others.map(({ key, branch }) => `\n${key} also touches files you will change, on branch \`${branch}\`. Merge it into your branch only if your work needs it; otherwise leave it, and the board restacks you as the stack below merges.`).join("");
-  return `\n${overlap.key} does not block this ticket. It changes ${files}, so the board stacked this one on it: the two merge in order, and each conflict is resolved once.${others}\n`;
-}
 
 /** One stacked base as the brief lists it: its pull request when it has one, or its pushed branch when it has none yet (A11-116). PURE. */
 const stackLine = ({ key, url, repo, branch }: StackBase): string => (url === null
   ? `- ${key}: its branch \`${branch}\` is pushed in \`${repo}\`; there is no pull request yet`
   : `- ${key}: ${url}, on branch \`${branch}\``);
-
-/**
- * The section naming the plan steps already merged, or nothing for a run that is not a later step (A11-168). The board queued this run when a `Partial` pull request of the
- * ticket merged: its worktree is the earlier step's branch, whose pull request is merged, so the worker brings the default branch into it and opens a NEW pull request.
- */
-function stepsText(steps: readonly MergedStep[]): string {
-  const last = steps.at(-1);
-  if (last === undefined) return "";
-  const merged = steps.map(({ step, of, prs, counted }) => `- step ${step} of ${of}: ${prs.join(", ") || "no pull request recorded"}${counted ? " (counted by the board: the Partial line named no step)" : ""}`).join("\n");
-  const counting = last.counted
-    ? `\nThe Partial line of step ${last.step}'s pull request named no step, so the board counted it as step ${last.step} of ${last.of}. Check the merged pull requests above against the plan before you start, do the first step none of them did, and name it \`step <N> of <M>\` in your \`Partial:\` line.\n`
-    : "";
-  return `
-## Steps already merged
-
-This ticket's plan has numbered steps, one pull request each. The board queued you when the pull request of an earlier step merged. These steps are merged already:
-
-${merged}
-
-This run does step ${last.step + 1} of ${last.of}, and only that step. The worktree \`ticket:worktree\` gives you is the earlier step's branch, whose pull request merged: before you start, bring it up to date with \`git fetch origin && git merge origin/<the repository's default branch>\`, then open a NEW pull request from it for your step. Do not push to the merged pull request.
-${counting}`;
-}
-
-/** What a worker is told about a plan a planning run wrote, which no person agreed: nothing when a person's plan, or none, is all it has. */
-function plannedText({ planned }: { planned: boolean; }): string {
-  if (!planned) return "";
-  return "Your plan was written by an unattended planning run, not agreed with a person. Put each decision it says it made without a person in your pull request body, under the heading \"Decisions made without a person\", so the reviewer checks each one against the code.\n\n";
-}
 
 /** The host file's `tickets.planner.run` with the tickets it plans, comma-separated, and the folder their plans go in filled in. */
 const plannerInstruction = (run: string, keys: readonly string[], dir: string): string =>
@@ -491,36 +363,43 @@ Write \`planned\` only when the plan's files are in \`${planDir}\`. A person may
 `;
 }
 
-/** One ticket of a batch, as its planning brief names it: the ticket, its downloaded files, and the ticket it is part of. */
-export type BatchTicket = Readonly<{ ticket: Ticket; attachments: readonly string[]; parent: ParentTicket | null; read?: TicketRead; comments?: CommentsRead; blockers?: readonly Blocker[]; findings?: readonly Finding[]; closed?: readonly KeptClosedWork[] }>;
+/** A ticket's downloaded files as a list, with the order to read them first, or "None.". */
+function filesText(attachments: readonly string[]): string {
+  if (attachments.length === 0) return "None.";
+  return `Read every file here before you start. A plan among them is the agreed approach, so follow it.\n\n${attachments.map((path) => `- \`${path}\``).join("\n")}`;
+}
 
-/** One ticket's section of a batch's brief. Its description is quoted, as a parent's is, so its headings cannot read as the brief's. */
-function batchTicketText({ ticket, attachments, parent, read, comments, blockers = [], findings = [], closed = [] }: BatchTicket, clones: Readonly<Record<string, string>>, uncloned: readonly string[]): string {
-  const parentPart = parent === null ? "" : `
-### ${ticket.key} is part of ${parent.ticket.key}: ${parent.ticket.title}
-
-${parent.ticket.url}
-
-${quoted(parent.ticket.description)}
-
-#### Files from ${parent.ticket.key}
-
-${filesText(parent.attachments)}
-`;
+/**
+ * The parent's section of the brief, or nothing for a ticket with no parent. Its description is quoted, so its own headings, such as its acceptance
+ * criteria for every part, cannot read as the worker's.
+ */
+function parentText(parent: ParentTicket | null): string {
+  if (parent === null) return "";
+  const { ticket, attachments } = parent;
   return `
-## ${ticket.key}: ${ticket.title}
+## The parent ticket
+
+${ticket.key}: ${ticket.title}
 
 ${ticket.url}
 
-${readLine(read)}${quoted(ticket.description)}
+Your ticket is one part of ${ticket.key}, and its description covers every part. Do only your ticket's part, and follow each decision of the parent's that applies to it.
 
-${projectRepoLine(ticket, clones, uncloned)}
-${ticketCommentsText(comments, ticket, "plan", `### Comments on ${ticket.key}`)}
+${quoted(ticket.description)}
+
 ### Files from ${ticket.key}
 
 ${filesText(attachments)}
-${parentPart}${findingsText(blockers, findings).replace(/^\n## /, "\n### ")}${closedWorkText(closed, "plan").replace(/^\n## /, "\n### ")}`;
+`;
 }
+
+/** The section that carries a ticket's comments (`ticket-comments.ts`), or nothing for a caller that read none. PURE. */
+function ticketCommentsText(comments: CommentsRead | undefined, ticket: Ticket, audience: "plan" | "pull request", heading?: string): string {
+  return comments === undefined ? "" : commentsText(comments, { url: ticket.url, audience, heading });
+}
+
+/** One ticket of a batch, as its planning brief names it: the ticket, its downloaded files, and the ticket it is part of. */
+export type BatchTicket = Readonly<{ ticket: Ticket; attachments: readonly string[]; parent: ParentTicket | null; read?: TicketRead; comments?: CommentsRead; blockers?: readonly Blocker[]; findings?: readonly Finding[]; closed?: readonly KeptClosedWork[] }>;
 
 /**
  * A batch planning run's brief, as markdown: plan every ticket in `tickets` in one run, change no code, and leave a folder of plan files (or a
@@ -590,6 +469,34 @@ Write \`planned\` once every ticket has its plan files or its \`${QUESTION_FILE}
 `;
 }
 
+/** One ticket's section of a batch's brief. Its description is quoted, as a parent's is, so its headings cannot read as the brief's. */
+function batchTicketText({ ticket, attachments, parent, read, comments, blockers = [], findings = [], closed = [] }: BatchTicket, clones: Readonly<Record<string, string>>, uncloned: readonly string[]): string {
+  const parentPart = parent === null ? "" : `
+### ${ticket.key} is part of ${parent.ticket.key}: ${parent.ticket.title}
+
+${parent.ticket.url}
+
+${quoted(parent.ticket.description)}
+
+#### Files from ${parent.ticket.key}
+
+${filesText(parent.attachments)}
+`;
+  return `
+## ${ticket.key}: ${ticket.title}
+
+${ticket.url}
+
+${readLine(read)}${quoted(ticket.description)}
+
+${projectRepoLine(ticket, clones, uncloned)}
+${ticketCommentsText(comments, ticket, "plan", `### Comments on ${ticket.key}`)}
+### Files from ${ticket.key}
+
+${filesText(attachments)}
+${parentPart}${findingsText(blockers, findings).replace(/^\n## /, "\n### ")}${closedWorkText(closed, "plan").replace(/^\n## /, "\n### ")}`;
+}
+
 /** The bullet the batch brief adds to its section on the paths other tickets hold: its own tickets are held against each other. */
 const BATCH_CLAIMS_BULLET = `- **The tickets of this batch are held against each other the same way:** a folder two of them claim is sent back once, unless \`${ORDER_FILE}\` orders them.\n`;
 
@@ -618,53 +525,11 @@ ${extra}`;
  */
 const PATHS_RULE = "Each plan file ends with a `## Paths` section listing every file or directory its work will change, one bullet each, as `- \`<repo>:<path>\``: `<repo>` is one of the repository names above, and a path ending in `/` names a directory. That one section is what the board's overlap wait and `pr:open` both read, so list the narrowest paths that hold the work, and no more: each file the work changes, or a folder only this ticket writes into. Do not list `.acceptance/` or `.changeset/`: the board ignores them, and a pull request needs them whatever the plan says. A plan delivered in numbered steps, one pull request each, gives each step a `### Step <N> of <M>: <title>` section that ends with that step's own `- \`<repo>:<path>\`` bullets: the board holds only the current step's paths and its open pull requests' files, and gives a reviewer that step's section. `## Paths` still lists every path of every step, because `pr:open` reads it as the Region.";
 
-/**
- * Step 5 of the brief, the commit. With the machine's pre-PR review skill named, the review runs after the commit, on the whole diff, before a push or a
- * pull request, and again after each commit of a fix: the hook gates a push on a review since the last commit, so this is the order it allows (A11-86).
- */
-function commitStep(prReview: string | null): string {
-  if (prReview === null) return "5. Commit with a conventional commit message.";
-  return `5. Commit with a conventional commit message. Then, BEFORE you push or open a pull request, review your whole diff: call the Skill tool with \`${prReview}\` on \`git diff <the repository's default branch>...HEAD\` and anything uncommitted. Fix every finding, re-run the repository's tests, typecheck and lint, and commit the fixes. The hook refuses a push or a pull request until the skill has run since your last commit, so after you commit fixes run it again. Stop when a run finds nothing to change.`;
-}
-
 /** Step 7 of the brief on a machine with no design tool, the default: a worker declines a design gate's check, and says so in the pull request body. */
 const DESIGN_CHECK_DECLINED = "7. If a design gate asks for a design check, decline it with \"unattended worker, no design tool access\" and say so in the pull request body.";
 
 /** Step 7 of the brief on a machine with `tickets.designTools: true`: a worker does the check, and declines it only when a design tool call is refused. */
 const DESIGN_CHECK_DONE = "7. If a design gate asks for a design check, do it: read the design's values with the design tool, measure your result in the running app, look at the design node, and fill in the check the gate gives you. Decline it only when a design tool call is refused, quoting the refusal in the pull request body.";
-
-/**
- * Step 5a of the brief on a machine with `tickets.capture: true`, before step 6 opens the pull request: a change that alters a page of the board is captured, and the
- * image is shown there, so the worker does not end `needs-human` to ask a person to look (A11-151). The image is committed under `.acceptance/`, which the
- * board ignores, and linked by its commit's sha, which exists once it is committed.
- */
-function captureStep(ticketDir: string): string {
-  return `5a. If your change alters what a page of the board looks like, capture each such page before you open the pull request in step 6: run \`agent-org ticket:capture <route> --size 1280x800 --out ${ticketDir}/captures/\`, where <route> is the board's route to the page, such as \`/settings/models\` for the Settings page or \`/tickets\` for the board. The command prints the PNG's path, or names what stopped it: fix what it names and run it again. Commit each PNG as \`.acceptance/captures/<name>.png\` on your branch, and link it in the pull request body as \`![<name>](https://github.com/<owner>/<repo>/blob/<head sha>/.acceptance/captures/<name>.png?raw=true)\`, with the sha of the commit that adds it. If step 5 names a review skill, run it again after this commit, as step 5 says of any commit. Do not end \`needs-human\` to ask a person to look at the page: the capture is that check.`;
-}
-
-/** Step 6 of the brief for a worker that opens its pull requests as drafts, the default. */
-function draftPullRequestStep(ticket: Ticket, prOpenCommand: string, prReview: string | null, keywords: Keywords, read: TicketRead | undefined): string {
-  return openPullRequestStep(`ONE DRAFT pull request per repository you changed: write its body to a file, then run \`${prOpenCommand} create --draft --title "<type>(<scope>): <what changed>" --body-file <file>\`.`, ticket, prReview, keywords, read);
-}
-
-/** Step 6 of the brief for a worker that opens its pull requests ready for review (`tickets.drafts: false`). */
-function readyPullRequestStep(ticket: Ticket, prOpenCommand: string, prReview: string | null, keywords: Keywords, read: TicketRead | undefined): string {
-  return openPullRequestStep(`ONE READY pull request per repository you changed: write its body to a file, then run \`${prOpenCommand} create --title "<type>(<scope>): <what changed>" --body-file <file>\`.`, ticket, prReview, keywords, read);
-}
-
-/**
- * Step 6 of the brief: how the worker opens its pull requests, as a draft (the default) or ready for review (`tickets.drafts: false`). The command is
- * `pr:open`, which checks the body and the diff against the ticket before it sends anything (A11-74); `gh pr create` is not used. The body names the
- * ticket with the tracker's closing keyword when the pull request completes it, and with its non-closing one, plus a `Partial:` line, when it is partial
- * (A11-92): the tracker closes a ticket on a merge only for the first.
- */
-function openPullRequestStep(opening: string, ticket: Ticket, prReview: string | null, keywords: Keywords, read: TicketRead | undefined): string {
-  const { closing, nonClosing } = keywords;
-  // A reviewer reads the pull request and not this brief, so the body says which version of the ticket the work was done against (A11-167).
-  const workedAgainst = read?.updatedAt == null ? "" : ` It carries the line \`Worked against the ticket as updated ${read.updatedAt}\`, so a reviewer can tell which text the work was done against.`;
-  const reviewLine = prReview === null ? "" : `carries the line \`Pre-PR review: ${prReview} ran on the whole diff; it changed: <what, or nothing>\`, `;
-  return `6. Push the branch and open ${opening} The body links ${ticket.url}, and names the ticket \`${closing} ${ticket.key}\` when this pull request completes it (its done-when is fully met), so the tracker closes the ticket when it merges. When the pull request is partial and leaves part of the ticket to do, it names the ticket \`${nonClosing} ${ticket.key}\` instead, with a \`Partial: <what remains>\` line, and the ticket stays open; a pull request that completes the ticket is never written with \`${nonClosing}\`. The tracker also completes the ticket on merge when it reads any of ${closingWordsOf(keywords).map((word) => `\`${word}\``).join(", ")} followed by a ticket key ANYWHERE in the body, code spans and quoted examples included, whatever else the body says: a partial body never writes one next to the ticket's key, even to quote it, and describes the example in words instead ("the closing keyword followed by the key"). \`Partial:\` is for build work a later run of this ticket does, a plan step. An After-merge line of the ticket's Done-when is not partial: the board completes the ticket when the pull requests merge and lists those lines, so a pull request that leaves only After-merge lines names the ticket \`${closing} ${ticket.key}\`. When your pull requests finish the ticket together (two repositories, say), each names the ticket \`${nonClosing} ${ticket.key}\`, because one \`${closing}\` would complete the ticket on the first merge, and each \`Partial:\` line names the run's other pull requests; your outcome then has no \`partial\`, and the board completes the ticket once all of them have merged. When the plan has numbered steps, the \`Partial:\` line begins \`step <N> of <M>\`, and the last step's pull request names the ticket \`${closing} ${ticket.key}\` and has no \`Partial:\` line. The body says what changed and how you verified it, ${reviewLine}and, when the change is visible, shows it: take screenshots with what this machine provides (see "On this machine" when there is such a section), or else end the body with "Screenshot pending". It carries an \`Outside-Region: <path> — <reason>\` line for each path outside the plan's \`## Paths\` (or its \`## Region\`, in a plan written before \`## Paths\`), and either a changeset or a \`no-release: <reason>\` line. A pull request that needs another repository's unmerged one says so in its body. If \`pr:open\` refuses, fix what it names and run it again. Exit code 3 means the pull request exists: do not run it again, and run only the step its message names.${workedAgainst}`;
-}
 
 /**
  * The brief, as markdown. `worktreeCommand` is the full command line that makes a worktree, short of the repository's name, and `prOpenCommand` the one
@@ -764,6 +629,140 @@ ${WORKING_OR_NEEDS_HUMAN}
 ${numberedSteps ? `\n${STEP_NOTES}\n` : ""}
 A person may answer you here after a \`needs-human\` or \`wrong-repo\` outcome. If one does, carry on with what they said, and write the outcome file again as the last thing you do.
 `;
+}
+
+/** Step 6 of the brief for a worker that opens its pull requests ready for review (`tickets.drafts: false`). */
+function readyPullRequestStep(ticket: Ticket, prOpenCommand: string, prReview: string | null, keywords: Keywords, read: TicketRead | undefined): string {
+  return openPullRequestStep(`ONE READY pull request per repository you changed: write its body to a file, then run \`${prOpenCommand} create --title "<type>(<scope>): <what changed>" --body-file <file>\`.`, ticket, prReview, keywords, read);
+}
+
+/**
+ * Step 6 of the brief: how the worker opens its pull requests, as a draft (the default) or ready for review (`tickets.drafts: false`). The command is
+ * `pr:open`, which checks the body and the diff against the ticket before it sends anything (A11-74); `gh pr create` is not used. The body names the
+ * ticket with the tracker's closing keyword when the pull request completes it, and with its non-closing one, plus a `Partial:` line, when it is partial
+ * (A11-92): the tracker closes a ticket on a merge only for the first.
+ */
+function openPullRequestStep(opening: string, ticket: Ticket, prReview: string | null, keywords: Keywords, read: TicketRead | undefined): string {
+  const { closing, nonClosing } = keywords;
+  // A reviewer reads the pull request and not this brief, so the body says which version of the ticket the work was done against (A11-167).
+  const workedAgainst = read?.updatedAt == null ? "" : ` It carries the line \`Worked against the ticket as updated ${read.updatedAt}\`, so a reviewer can tell which text the work was done against.`;
+  const reviewLine = prReview === null ? "" : `carries the line \`Pre-PR review: ${prReview} ran on the whole diff; it changed: <what, or nothing>\`, `;
+  return `6. Push the branch and open ${opening} The body links ${ticket.url}, and names the ticket \`${closing} ${ticket.key}\` when this pull request completes it (its done-when is fully met), so the tracker closes the ticket when it merges. When the pull request is partial and leaves part of the ticket to do, it names the ticket \`${nonClosing} ${ticket.key}\` instead, with a \`Partial: <what remains>\` line, and the ticket stays open; a pull request that completes the ticket is never written with \`${nonClosing}\`. The tracker also completes the ticket on merge when it reads any of ${closingWordsOf(keywords).map((word) => `\`${word}\``).join(", ")} followed by a ticket key ANYWHERE in the body, code spans and quoted examples included, whatever else the body says: a partial body never writes one next to the ticket's key, even to quote it, and describes the example in words instead ("the closing keyword followed by the key"). \`Partial:\` is for build work a later run of this ticket does, a plan step. An After-merge line of the ticket's Done-when is not partial: the board completes the ticket when the pull requests merge and lists those lines, so a pull request that leaves only After-merge lines names the ticket \`${closing} ${ticket.key}\`. When your pull requests finish the ticket together (two repositories, say), each names the ticket \`${nonClosing} ${ticket.key}\`, because one \`${closing}\` would complete the ticket on the first merge, and each \`Partial:\` line names the run's other pull requests; your outcome then has no \`partial\`, and the board completes the ticket once all of them have merged. When the plan has numbered steps, the \`Partial:\` line begins \`step <N> of <M>\`, and the last step's pull request names the ticket \`${closing} ${ticket.key}\` and has no \`Partial:\` line. The body says what changed and how you verified it, ${reviewLine}and, when the change is visible, shows it: take screenshots with what this machine provides (see "On this machine" when there is such a section), or else end the body with "Screenshot pending". It carries an \`Outside-Region: <path> — <reason>\` line for each path outside the plan's \`## Paths\` (or its \`## Region\`, in a plan written before \`## Paths\`), and either a changeset or a \`no-release: <reason>\` line. A pull request that needs another repository's unmerged one says so in its body. If \`pr:open\` refuses, fix what it names and run it again. Exit code 3 means the pull request exists: do not run it again, and run only the step its message names.${workedAgainst}`;
+}
+
+/** Step 6 of the brief for a worker that opens its pull requests as drafts, the default. */
+function draftPullRequestStep(ticket: Ticket, prOpenCommand: string, prReview: string | null, keywords: Keywords, read: TicketRead | undefined): string {
+  return openPullRequestStep(`ONE DRAFT pull request per repository you changed: write its body to a file, then run \`${prOpenCommand} create --draft --title "<type>(<scope>): <what changed>" --body-file <file>\`.`, ticket, prReview, keywords, read);
+}
+
+/**
+ * Step 5a of the brief on a machine with `tickets.capture: true`, before step 6 opens the pull request: a change that alters a page of the board is captured, and the
+ * image is shown there, so the worker does not end `needs-human` to ask a person to look (A11-151). The image is committed under `.acceptance/`, which the
+ * board ignores, and linked by its commit's sha, which exists once it is committed.
+ */
+function captureStep(ticketDir: string): string {
+  return `5a. If your change alters what a page of the board looks like, capture each such page before you open the pull request in step 6: run \`agent-org ticket:capture <route> --size 1280x800 --out ${ticketDir}/captures/\`, where <route> is the board's route to the page, such as \`/settings/models\` for the Settings page or \`/tickets\` for the board. The command prints the PNG's path, or names what stopped it: fix what it names and run it again. Commit each PNG as \`.acceptance/captures/<name>.png\` on your branch, and link it in the pull request body as \`![<name>](https://github.com/<owner>/<repo>/blob/<head sha>/.acceptance/captures/<name>.png?raw=true)\`, with the sha of the commit that adds it. If step 5 names a review skill, run it again after this commit, as step 5 says of any commit. Do not end \`needs-human\` to ask a person to look at the page: the capture is that check.`;
+}
+
+/**
+ * Step 5 of the brief, the commit. With the machine's pre-PR review skill named, the review runs after the commit, on the whole diff, before a push or a
+ * pull request, and again after each commit of a fix: the hook gates a push on a review since the last commit, so this is the order it allows (A11-86).
+ */
+function commitStep(prReview: string | null): string {
+  if (prReview === null) return "5. Commit with a conventional commit message.";
+  return `5. Commit with a conventional commit message. Then, BEFORE you push or open a pull request, review your whole diff: call the Skill tool with \`${prReview}\` on \`git diff <the repository's default branch>...HEAD\` and anything uncommitted. Fix every finding, re-run the repository's tests, typecheck and lint, and commit the fixes. The hook refuses a push or a pull request until the skill has run since your last commit, so after you commit fixes run it again. Stop when a run finds nothing to change.`;
+}
+
+/** What a worker is told about a plan a planning run wrote, which no person agreed: nothing when a person's plan, or none, is all it has. */
+function plannedText({ planned }: { planned: boolean; }): string {
+  if (!planned) return "";
+  return "Your plan was written by an unattended planning run, not agreed with a person. Put each decision it says it made without a person in your pull request body, under the heading \"Decisions made without a person\", so the reviewer checks each one against the code.\n\n";
+}
+
+/**
+ * The section naming the plan steps already merged, or nothing for a run that is not a later step (A11-168). The board queued this run when a `Partial` pull request of the
+ * ticket merged: its worktree is the earlier step's branch, whose pull request is merged, so the worker brings the default branch into it and opens a NEW pull request.
+ */
+function stepsText(steps: readonly MergedStep[]): string {
+  const last = steps.at(-1);
+  if (last === undefined) return "";
+  const merged = steps.map(({ step, of, prs, counted }) => `- step ${step} of ${of}: ${prs.join(", ") || "no pull request recorded"}${counted ? " (counted by the board: the Partial line named no step)" : ""}`).join("\n");
+  const counting = last.counted
+    ? `\nThe Partial line of step ${last.step}'s pull request named no step, so the board counted it as step ${last.step} of ${last.of}. Check the merged pull requests above against the plan before you start, do the first step none of them did, and name it \`step <N> of <M>\` in your \`Partial:\` line.\n`
+    : "";
+  return `
+## Steps already merged
+
+This ticket's plan has numbered steps, one pull request each. The board queued you when the pull request of an earlier step merged. These steps are merged already:
+
+${merged}
+
+This run does step ${last.step + 1} of ${last.of}, and only that step. The worktree \`ticket:worktree\` gives you is the earlier step's branch, whose pull request merged: before you start, bring it up to date with \`git fetch origin && git merge origin/<the repository's default branch>\`, then open a NEW pull request from it for your step. Do not push to the merged pull request.
+${counting}`;
+}
+
+/**
+ * The section naming the blockers this run is stacked on, or nothing for a run stacked on none. Each has its branch pushed in the repository where the run's
+ * plan puts its work (A11-116), and an open pull request there when it has one: the worker branches from the branch, and bases its own pull request on it,
+ * with or without that one. The branch is the tracker's, which a person may not have used, so the worker checks it.
+ */
+function stackText(bases: readonly StackBase[], worktreeCommand: string, opening: string, overlap?: OverlapStackRecord): string {
+  const [first] = bases;
+  if (first === undefined) return "";
+  const { repo } = first;
+  return `
+## Stack on the work you wait for
+
+These tickets${overlap === undefined ? " block this one and" : ""} are not merged yet. Each has its branch pushed to \`${repo}\`, where your plan puts this ticket's work:
+
+${bases.map(stackLine).join("\n")}
+
+1. Build on the one your plan says this ticket builds on, or on the last one listed when the plan does not say. Make your worktree from its branch: \`${worktreeCommand} ${repo} --from <branch>\`. Check the branch first: with its pull request, \`gh pr view <its pull request url> --json headRefName\`, and use that one where it differs from the branch above; with none, \`git ls-remote origin <branch>\`.
+2. Open your pull request in place of the pull request step below, with its base set to that branch: ${opening}. It is stacked on the branch even when no pull request is under it.
+3. When the pull request of the one you build on exists by then, also link it, bottom first: \`gh stack link <its pull request url> <your pull request url>\`. Run no other \`gh stack\` command.
+4. Say in your pull request body which branch, and which pull request if there is one, yours is stacked on.
+5. The branch you build on may move while you work. Never rebase it, merge it in, or force-push while you work: agent-org merges that branch into yours for you after you stop. If that merge conflicts, a round after that starts with the conflict, and that round merges the branch in by hand. If \`git fetch\` shows that branch rewritten, that is expected: finish your work.
+6. Once the pull request yours is stacked on has merged, agent-org retargets yours to the default branch itself. It then merges the default branch into yours. If that conflicts, you get a conflict round that names the pull request that merged: merge the default branch in, keep both changes, re-run the checks and push. Until it retargets, or when that pull request's branch was merged without being deleted, your pull request's base can be a stale branch. That is expected, not a failure: do not retarget, rebase, push or merge to fix it.
+7. A stacked step needs no person to merge: once your pull request is approved, its required checks are green and the ones below it have merged, the arm bot merges it with GitHub's stack merge, up to yours and no further, and the board hands it back to the arm bot when needed. Never unstack a stack, since another ticket builds on it: \`gh stack unstack\` is the person's, and the hook refuses it.
+${overlapText(overlap)}`;
+}
+
+/**
+ * What the brief says when the run is stacked on a run whose files overlap its own and not on a blocker (A11-374): that run does not block this ticket, the board stacked this one on it so the two do not conflict when they merge, and the other runs it overlaps
+ * that it could have stacked on instead, with their branches, which the worker brings in only if its work needs them. PURE.
+ */
+function overlapText(overlap: OverlapStackRecord | undefined): string {
+  if (overlap === undefined) return "";
+  const files = overlap.shared === null ? "files in the same repository, not known yet" : `\`${overlap.shared}\`, which this ticket changes too`;
+  const others = overlap.others.map(({ key, branch }) => `\n${key} also touches files you will change, on branch \`${branch}\`. Merge it into your branch only if your work needs it; otherwise leave it, and the board restacks you as the stack below merges.`).join("");
+  return `\n${overlap.key} does not block this ticket. It changes ${files}, so the board stacked this one on it: the two merge in order, and each conflict is resolved once.${others}\n`;
+}
+
+/**
+ * The section naming the tickets that blocked this one, or nothing for a ticket that had none. A blocker's merge can come minutes before the
+ * release it feeds, such as a package version, so the worker checks the release is out rather than finding it missing. A blocker that will never
+ * finish (canceled, a duplicate) was not waited for (A11-497): it is named apart, so the worker does not rely on its work.
+ */
+function blockersText(blockers: readonly Blocker[], findings: readonly Finding[] = []): string {
+  if (blockers.length === 0) return "";
+  const pulls = (blocker: Blocker) => Object.entries(blocker.pulls).map(([url, state]) => `${url} (${state})`).join(", ") || "no pull request linked";
+  const waited = blockers.filter(({ state }) => !neverFinishes(state));
+  const gone = blockers.filter(({ state }) => neverFinishes(state));
+  const waitedText = waited.length === 0 ? "" : `
+This ticket waited until each of these was done:
+
+${waited.map((blocker) => `- ${blocker.key}, ${blocker.status}: ${pulls(blocker)}`).join("\n")}
+
+If your work depends on something one of them releases, such as a new package version, check that the release is out before you rely on it, for example with \`gh release list --repo <owner>/<repo>\` or the package registry. A release can follow its merge by some minutes: wait for it rather than fail.
+`;
+  const goneText = gone.length === 0 ? "" : `
+This ticket did not wait for these, because they will never finish. Do not rely on their work:
+
+${gone.map((blocker) => `- ${blocker.key}, ${blocker.status}`).join("\n")}
+`;
+  return `
+## Tickets that blocked this one
+${waitedText}${goneText}${findings.length === 0 ? "" : `\nWhat their merged pull requests found is saved in these files. Read each: it may change how this ticket is worked.\n\n${findings.map(({ key, number, file }) => `- \`${file}\` (${key}, #${number})`).join("\n")}\n`}`;
 }
 
 /**
@@ -1131,79 +1130,6 @@ const formText = (placement: Placement, form: WriterForm, priorities: TrackerWri
 const priorityChoices = (priorities: TrackerWriting["priorities"]): string => PRIORITIES.map((name) => `${name} ${priorities[name]}`).join(", ");
 
 /**
- * A Grill run's brief (A11-134): the grill of one existing ticket, which the board holds back until its open decisions are settled. The run asks the person,
- * in its terminal, each open line and, for a screen, its behaviour, and writes the answers to `decisions.md` in its folder. The board writes them into the
- * ticket when the run ends `decided`. The run files nothing and changes nothing in the tracker.
- */
-function grillBriefText({ ticket, dir }: { ticket: Ticket; dir: string }): string {
-  const open = openDecisionOf(ticket.description);
-  const needed = sectionsNeeded(ticket);
-  const decisions = needed.includes("Decisions")
-    ? `- **Decisions:** the open line is \`${open?.line ?? ""}\`, in ${open?.section ?? "the ticket"}. Ask the person about it, and about each other open decision in the ticket's Acceptance, Done-when and Open-check, one question at a time.`
-    : "- **Decisions:** none is open.";
-  const behaviour = needed.includes("Behaviour")
-    ? "- **Behaviour:** the ticket changes a screen. Ask the person what they see, what each control does, and what the empty and the failed states show, one question at a time."
-    : "- **Behaviour:** none is to be grilled.";
-  return `# Grill ${ticket.key}: ${ticket.title}
-
-You are a ticket writer on this machine, and a person asked for a grill on ${ticket.key}. The board holds the ticket back from a worker until the person has settled its open decisions, and this run is where they settle them.
-
-## The ticket
-
-${ticket.url}
-
-${quoted(ticket.description)}
-
-## What to settle
-
-${decisions}
-${behaviour}
-
-## The mode
-
-You are interactive: the person is in this run's terminal. Ask one question at a time, and wait for each answer before the next. To ask a question, end your turn with it: the board shows the question to the person and keeps this run until they answer. Do not write an outcome to ask a question.
-
-## What to do
-
-1. Run the \`a11ign:create-ticket\` skill's grill on ${ticket.key}, in its "grill ${ticket.key}" form, and ask only what is listed under "What to settle".
-2. Write \`${dir}/${DECISIONS_FILE}\`: a \`## Decisions\` section when a decision was open, and a \`## Behaviour\` section when the behaviour was to be grilled. Each holds each question and the person's answer, in the person's words as they confirmed them in the terminal. Write nothing else in it.
-3. Write \`${dir}/${OUTCOME_FILE}\` as the last thing you do.
-
-File no ticket, attach nothing, and change nothing in the tracker: no create, update, comment or attachment. The read-only tracker tools are yours to use. Change no repository.
-
-${MISSING_SKILL}
-
-## The outcome file
-
-Write \`${dir}/${OUTCOME_FILE}\` as the last thing you do, with exactly one of:
-
-\`\`\`json
-{ "kind": "decided", "ticket": "${ticket.key}" }
-{ "kind": "needs-human", "reason": "<the one question the person must answer before the grill can finish>" }
-\`\`\`
-
-Write \`decided\` once \`${DECISIONS_FILE}\` holds each section listed under "What to settle" that is not "none". A person may answer you here after a \`needs-human\` outcome. If one does, carry on with what they said, and write the outcome file again as the last thing you do.
-`;
-}
-
-/**
- * The Team line of a new-ticket brief (A11-267): ONE ordered rule, in the same words for every run, so two runs of the same request cannot decide differently. The teams it names are the only part that varies, and they come from the
- * request and the host, never from the run: the request's own team (the board's, set on a request it makes itself), else the team the parent the form names is in, then the configured tracker team (`tickets.pick`), then the workspace's only
- * team, which the run reads with the tracker's read-only tools (the create-ticket skill's own unattended rule), and needs-human only when none is left. PURE.
- */
-function teamRule({ team, pickTeam, writing }: Readonly<{ team: string | null; pickTeam: string | null; writing: TrackerWriting }>): string {
-  const requested = team === null
-    ? "the request sets no team of its own, so the team of the parent ticket the form names, if it names one. A parent you choose yourself under Auto placement takes its team in the same way"
-    : `\`${team}\`, the team the board set on this request. File the ticket in it`;
-  const configured = pickTeam === null ? "no team is set on this machine" : `\`${pickTeam}\`, the team the Pick view lists`;
-  return `the first of these four that gives a team. The skill's Step 6 takes the team from this brief, and asks nobody.
-  1. **The request's own team:** ${requested}.
-  2. **The configured tracker team:** ${configured}.
-  3. **The workspace's only team:** list the teams with the read-only ${writing.label} tools, leave out each team that is retired or archived, and use the one team left when exactly one is.
-  4. **Otherwise** end needs-human, since no team is known. Never choose among several teams.`;
-}
-
-/**
  * A new-ticket run's brief (A11-94, A11-124, A11-135): the instruction the machine configures, with the person's request, the folder and the board's mode
  * filled in, the choices the form made and where each lands, the team, the repositories it may read, and the outcome it writes last. The run runs the
  * create-ticket skill in full, in the mode the board chose, and files its own ticket and plan through the tracker's tools (`writerTools`).
@@ -1279,5 +1205,78 @@ Write \`${dir}/${OUTCOME_FILE}\` as the last thing you do, with exactly one of:
 \`\`\`
 
 List in \`created\` every ticket you made, each by its key. Write \`created\` once every ticket is filed and its plan is attached. Write \`needs-human\` only when the run cannot finish at all, and then list in \`created\` any ticket you made before it stopped, so the board shows it. The board checks each key against the tickets this run created, so a key it did not make fails the run.
+`;
+}
+
+/**
+ * The Team line of a new-ticket brief (A11-267): ONE ordered rule, in the same words for every run, so two runs of the same request cannot decide differently. The teams it names are the only part that varies, and they come from the
+ * request and the host, never from the run: the request's own team (the board's, set on a request it makes itself), else the team the parent the form names is in, then the configured tracker team (`tickets.pick`), then the workspace's only
+ * team, which the run reads with the tracker's read-only tools (the create-ticket skill's own unattended rule), and needs-human only when none is left. PURE.
+ */
+function teamRule({ team, pickTeam, writing }: Readonly<{ team: string | null; pickTeam: string | null; writing: TrackerWriting }>): string {
+  const requested = team === null
+    ? "the request sets no team of its own, so the team of the parent ticket the form names, if it names one. A parent you choose yourself under Auto placement takes its team in the same way"
+    : `\`${team}\`, the team the board set on this request. File the ticket in it`;
+  const configured = pickTeam === null ? "no team is set on this machine" : `\`${pickTeam}\`, the team the Pick view lists`;
+  return `the first of these four that gives a team. The skill's Step 6 takes the team from this brief, and asks nobody.
+  1. **The request's own team:** ${requested}.
+  2. **The configured tracker team:** ${configured}.
+  3. **The workspace's only team:** list the teams with the read-only ${writing.label} tools, leave out each team that is retired or archived, and use the one team left when exactly one is.
+  4. **Otherwise** end needs-human, since no team is known. Never choose among several teams.`;
+}
+
+/**
+ * A Grill run's brief (A11-134): the grill of one existing ticket, which the board holds back until its open decisions are settled. The run asks the person,
+ * in its terminal, each open line and, for a screen, its behaviour, and writes the answers to `decisions.md` in its folder. The board writes them into the
+ * ticket when the run ends `decided`. The run files nothing and changes nothing in the tracker.
+ */
+function grillBriefText({ ticket, dir }: { ticket: Ticket; dir: string }): string {
+  const open = openDecisionOf(ticket.description);
+  const needed = sectionsNeeded(ticket);
+  const decisions = needed.includes("Decisions")
+    ? `- **Decisions:** the open line is \`${open?.line ?? ""}\`, in ${open?.section ?? "the ticket"}. Ask the person about it, and about each other open decision in the ticket's Acceptance, Done-when and Open-check, one question at a time.`
+    : "- **Decisions:** none is open.";
+  const behaviour = needed.includes("Behaviour")
+    ? "- **Behaviour:** the ticket changes a screen. Ask the person what they see, what each control does, and what the empty and the failed states show, one question at a time."
+    : "- **Behaviour:** none is to be grilled.";
+  return `# Grill ${ticket.key}: ${ticket.title}
+
+You are a ticket writer on this machine, and a person asked for a grill on ${ticket.key}. The board holds the ticket back from a worker until the person has settled its open decisions, and this run is where they settle them.
+
+## The ticket
+
+${ticket.url}
+
+${quoted(ticket.description)}
+
+## What to settle
+
+${decisions}
+${behaviour}
+
+## The mode
+
+You are interactive: the person is in this run's terminal. Ask one question at a time, and wait for each answer before the next. To ask a question, end your turn with it: the board shows the question to the person and keeps this run until they answer. Do not write an outcome to ask a question.
+
+## What to do
+
+1. Run the \`a11ign:create-ticket\` skill's grill on ${ticket.key}, in its "grill ${ticket.key}" form, and ask only what is listed under "What to settle".
+2. Write \`${dir}/${DECISIONS_FILE}\`: a \`## Decisions\` section when a decision was open, and a \`## Behaviour\` section when the behaviour was to be grilled. Each holds each question and the person's answer, in the person's words as they confirmed them in the terminal. Write nothing else in it.
+3. Write \`${dir}/${OUTCOME_FILE}\` as the last thing you do.
+
+File no ticket, attach nothing, and change nothing in the tracker: no create, update, comment or attachment. The read-only tracker tools are yours to use. Change no repository.
+
+${MISSING_SKILL}
+
+## The outcome file
+
+Write \`${dir}/${OUTCOME_FILE}\` as the last thing you do, with exactly one of:
+
+\`\`\`json
+{ "kind": "decided", "ticket": "${ticket.key}" }
+{ "kind": "needs-human", "reason": "<the one question the person must answer before the grill can finish>" }
+\`\`\`
+
+Write \`decided\` once \`${DECISIONS_FILE}\` holds each section listed under "What to settle" that is not "none". A person may answer you here after a \`needs-human\` outcome. If one does, carry on with what they said, and write the outcome file again as the last thing you do.
 `;
 }

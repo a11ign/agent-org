@@ -16,6 +16,29 @@ import { DEFAULT_GRACE_MINUTES, parseCheck, settleRulings, rulingOrder } from ".
 export const RULINGS_FILE = "rulings.jsonl";
 const EXIT = { OK: 0, REFUSED: 1, USAGE: 2 };
 
+/** @param {string} stateDir @returns {string} what the tick says when it cannot read the record: ONE sentence, for the gate and for `rulingTick` */
+export const unreadableLine = (stateDir: string): string => `rulings: ${join(stateDir, RULINGS_FILE)} could not be read, so no ruling was checked this tick`;
+
+/**
+ * THE TICK'S RULING HALF, over a world it has already read: mark each passing ruling `took-effect`, post ONE line on the issue of each ruling that has just failed
+ * past its grace (the first time only), and return the orders for the ones still failing. A refused record or an unread world is logged, never read as "no rulings".
+ * `comment` throwing leaves the ruling un-marked, so the next tick tries again; the order is returned either way.
+ * @param {{ stateDir: string, world: import("./ruling-check.ts").World, now: number, comment: (issue: number, line: string) => void, log?: (line: string) => void }} tick
+ */
+export function rulingTick({ stateDir, world, now, comment, log = () => {} }: { stateDir: string; world: import("./ruling-check.ts").World; now: number; comment: (issue: number, line: string) => void; log?: (line: string) => void; }) {
+  const record = readRulings(stateDir);
+  if (record.status === "unreadable") {
+    log(unreadableLine(stateDir));
+    return [];
+  }
+  return settleRulings(record.rulings, world, now).flatMap(({ ruling, action, reading }) => {
+    if (action === "took-effect") append(stateDir, { id: ruling.id, event: "took-effect", at: new Date(now).toISOString() });
+    if (action !== "offer") return [];
+    if (ruling.offeredAt === null) postFirstLine({ stateDir, ruling, reading, now, comment, log });
+    return [rulingOrder(ruling, reading, now)];
+  });
+}
+
 /**
  * THE RULINGS, folded from the file's lines. `unreadable` is a file that exists and cannot be read as lines: the tick says so and reads nothing, never treats it as
  * "no rulings" (an unreadable record that read as empty would drop every ruling it held).
@@ -61,13 +84,40 @@ function foldInto(byId: Map<string, any>, entry: any) {
   if (entry.event === "offered") ruling.offeredAt = Date.parse(entry.at);
 }
 
-/** @param {string} stateDir @returns {string} what the tick says when it cannot read the record: ONE sentence, for the gate and for `rulingTick` */
-export const unreadableLine = (stateDir: string): string => `rulings: ${join(stateDir, RULINGS_FILE)} could not be read, so no ruling was checked this tick`;
-
 /** @param {string} stateDir @param {object} line */
 function append(stateDir: string, line: object) {
   mkdirSync(stateDir, { recursive: true });
   appendFileSync(join(stateDir, RULINGS_FILE), `${JSON.stringify(line)}\n`);
+}
+
+/** @param {{ stateDir: string, ruling: import("./ruling-check.ts").Ruling, reading: import("./ruling-check.ts").Reading, now: number, comment: (issue: number, line: string) => void, log: (line: string) => void }} input */
+function postFirstLine({ stateDir, ruling, reading, now, comment, log }: { stateDir: string; ruling: import("./ruling-check.ts").Ruling; reading: import("./ruling-check.ts").Reading; now: number; comment: (issue: number, line: string) => void; log: (line: string) => void; }) {
+  try {
+    comment(ruling.on, `Ruling ${ruling.id} has not taken effect: its check still fails at ${reading.failing.length} item(s) (${reading.failing.slice(0, 5).join(", ")}${reading.failing.length > 5 ? ", ..." : ""}). `
+      + `\`${ruling.by}\` has been offered it; this is posted once.`);
+    append(stateDir, { id: ruling.id, event: "offered", at: new Date(now).toISOString() });
+  } catch (cause) {
+    log(`rulings: could not post on #${ruling.on} (${(cause as Error).message.split("\n")[0]}); the next tick tries again`);
+  }
+}
+
+/** @param {string[]} argv */
+export function main(argv: string[] = process.argv.slice(2), { stateDir = stateEntryPath(""), now = () => new Date().toISOString() } = {}) {
+  const [on] = valuesOf(argv, "on");
+  const [grace] = valuesOf(argv, "grace");
+  const [at = now()] = valuesOf(argv, "at");
+  const result = recordRuling({ stateDir, by: valuesOf(argv, "session")[0], on: Number(on), checks: valuesOf(argv, "check"), at, ...(grace !== undefined && { grace: Number(grace) }) });
+  if (!result.ok) {
+    process.stderr.write(`ruling:record: REFUSED -- ${result.why}. Nothing was recorded.\n`);
+    return EXIT.REFUSED;
+  }
+  process.stdout.write(`${result.fresh ? "RECORDED" : "ALREADY RECORDED"} ${result.id} in ${join(stateDir, RULINGS_FILE)}\n`);
+  return EXIT.OK;
+}
+
+/** @param {string[]} argv @param {string} name @returns {string[]} every value of `--name=v` or `--name v`, in order */
+function valuesOf(argv: string[], name: string): string[] {
+  return argv.flatMap((arg, index) => (arg.startsWith(`--${name}=`) ? [arg.slice(name.length + 3)] : arg === `--${name}` && argv[index + 1] !== undefined ? [argv[index + 1]] : []));
 }
 
 /**
@@ -89,56 +139,6 @@ export function recordRuling({ stateDir, by, on, checks, at, grace = DEFAULT_GRA
   if (readRulings(stateDir).rulings.some((r) => r.id === id)) return { ok: true, id, fresh: false };
   append(stateDir, { id, on, by, at, check: checks, grace });
   return { ok: true, id, fresh: true };
-}
-
-/**
- * THE TICK'S RULING HALF, over a world it has already read: mark each passing ruling `took-effect`, post ONE line on the issue of each ruling that has just failed
- * past its grace (the first time only), and return the orders for the ones still failing. A refused record or an unread world is logged, never read as "no rulings".
- * `comment` throwing leaves the ruling un-marked, so the next tick tries again; the order is returned either way.
- * @param {{ stateDir: string, world: import("./ruling-check.ts").World, now: number, comment: (issue: number, line: string) => void, log?: (line: string) => void }} tick
- */
-export function rulingTick({ stateDir, world, now, comment, log = () => {} }: { stateDir: string; world: import("./ruling-check.ts").World; now: number; comment: (issue: number, line: string) => void; log?: (line: string) => void; }) {
-  const record = readRulings(stateDir);
-  if (record.status === "unreadable") {
-    log(unreadableLine(stateDir));
-    return [];
-  }
-  return settleRulings(record.rulings, world, now).flatMap(({ ruling, action, reading }) => {
-    if (action === "took-effect") append(stateDir, { id: ruling.id, event: "took-effect", at: new Date(now).toISOString() });
-    if (action !== "offer") return [];
-    if (ruling.offeredAt === null) postFirstLine({ stateDir, ruling, reading, now, comment, log });
-    return [rulingOrder(ruling, reading, now)];
-  });
-}
-
-/** @param {{ stateDir: string, ruling: import("./ruling-check.ts").Ruling, reading: import("./ruling-check.ts").Reading, now: number, comment: (issue: number, line: string) => void, log: (line: string) => void }} input */
-function postFirstLine({ stateDir, ruling, reading, now, comment, log }: { stateDir: string; ruling: import("./ruling-check.ts").Ruling; reading: import("./ruling-check.ts").Reading; now: number; comment: (issue: number, line: string) => void; log: (line: string) => void; }) {
-  try {
-    comment(ruling.on, `Ruling ${ruling.id} has not taken effect: its check still fails at ${reading.failing.length} item(s) (${reading.failing.slice(0, 5).join(", ")}${reading.failing.length > 5 ? ", ..." : ""}). `
-      + `\`${ruling.by}\` has been offered it; this is posted once.`);
-    append(stateDir, { id: ruling.id, event: "offered", at: new Date(now).toISOString() });
-  } catch (cause) {
-    log(`rulings: could not post on #${ruling.on} (${(cause as Error).message.split("\n")[0]}); the next tick tries again`);
-  }
-}
-
-/** @param {string[]} argv @param {string} name @returns {string[]} every value of `--name=v` or `--name v`, in order */
-function valuesOf(argv: string[], name: string): string[] {
-  return argv.flatMap((arg, index) => (arg.startsWith(`--${name}=`) ? [arg.slice(name.length + 3)] : arg === `--${name}` && argv[index + 1] !== undefined ? [argv[index + 1]] : []));
-}
-
-/** @param {string[]} argv */
-export function main(argv: string[] = process.argv.slice(2), { stateDir = stateEntryPath(""), now = () => new Date().toISOString() } = {}) {
-  const [on] = valuesOf(argv, "on");
-  const [grace] = valuesOf(argv, "grace");
-  const [at = now()] = valuesOf(argv, "at");
-  const result = recordRuling({ stateDir, by: valuesOf(argv, "session")[0], on: Number(on), checks: valuesOf(argv, "check"), at, ...(grace !== undefined && { grace: Number(grace) }) });
-  if (!result.ok) {
-    process.stderr.write(`ruling:record: REFUSED -- ${result.why}. Nothing was recorded.\n`);
-    return EXIT.REFUSED;
-  }
-  process.stdout.write(`${result.fresh ? "RECORDED" : "ALREADY RECORDED"} ${result.id} in ${join(stateDir, RULINGS_FILE)}\n`);
-  return EXIT.OK;
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ? realpathSync(process.argv[1]) : "").href) {

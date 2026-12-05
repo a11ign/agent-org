@@ -24,11 +24,6 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const scratchDirs: string[] = [];
-function scratch(): string {
-  const dir = mkdtempSync(join(tmpdir(), "home-checkout-refusal-"));
-  scratchDirs.push(dir);
-  return dir;
-}
 test.after(() => {
   for (const dir of scratchDirs) rmSync(dir, { recursive: true, force: true });
 });
@@ -56,6 +51,11 @@ function checkoutWithDeclaration(): string {
   mkdirSync(join(checkout, ".agent-org"));
   writeFileSync(join(checkout, ".agent-org/project.json"), JSON.stringify(DECLARATION));
   return checkout;
+}
+function scratch(): string {
+  const dir = mkdtempSync(join(tmpdir(), "home-checkout-refusal-"));
+  scratchDirs.push(dir);
+  return dir;
 }
 
 const HOST_VARIABLE = "AGENT_ORG_HOST";
@@ -120,20 +120,6 @@ const host = parseHostConfig(JSON.stringify({
 }), "acme host.json");
 const units = { prefix: "acme-", boardReportWorkflow: "board.yml", own: [UNIT] };
 
-/** A host directory: `installed` holds the unit as installed and each `dropIns` file in `<unit>.d/`; `shipped` is what the project ships. */
-function hostDir({ installed, shipped = withVariable, dropIns = {} }: { installed?: string; shipped?: string; dropIns?: Record<string, string> }) {
-  const root = scratch();
-  const installedDir = join(root, "installed");
-  const shippedDir = join(root, "shipped");
-  const projectUnitsDir = join(root, "units");
-  for (const dir of [installedDir, shippedDir, projectUnitsDir]) mkdirSync(dir);
-  writeFileSync(join(projectUnitsDir, UNIT), shipped);
-  if (installed !== undefined) writeFileSync(join(installedDir, UNIT), installed);
-  if (Object.keys(dropIns).length > 0) mkdirSync(join(installedDir, `${UNIT}.d`));
-  for (const [name, text] of Object.entries(dropIns)) writeFileSync(join(installedDir, `${UNIT}.d`, name), text);
-  return { installedDir, shippedDir, projectUnitsDir, host, units };
-}
-
 test("host:check: an installed tool-form unit with the variable nowhere is reported, quoting the unit's name and the variable and no path first", () => {
   const found = unitsWithoutHostVariable(hostDir({ installed: withoutVariable }));
   assert.equal(found.length, 1);
@@ -177,6 +163,20 @@ function install(dir: ReturnType<typeof hostDir>) {
     write: (path: unknown) => { effects.push(`write ${String(path)}`); }, mkdir: (path: unknown) => { effects.push(`mkdir ${String(path)}`); },
     rm: (path: unknown) => { effects.push(`rm ${String(path)}`); }, out: () => {} } as never);
   return { effects, run };
+}
+
+/** A host directory: `installed` holds the unit as installed and each `dropIns` file in `<unit>.d/`; `shipped` is what the project ships. */
+function hostDir({ installed, shipped = withVariable, dropIns = {} }: { installed?: string; shipped?: string; dropIns?: Record<string, string> }) {
+  const root = scratch();
+  const installedDir = join(root, "installed");
+  const shippedDir = join(root, "shipped");
+  const projectUnitsDir = join(root, "units");
+  for (const dir of [installedDir, shippedDir, projectUnitsDir]) mkdirSync(dir);
+  writeFileSync(join(projectUnitsDir, UNIT), shipped);
+  if (installed !== undefined) writeFileSync(join(installedDir, UNIT), installed);
+  if (Object.keys(dropIns).length > 0) mkdirSync(join(installedDir, `${UNIT}.d`));
+  for (const [name, text] of Object.entries(dropIns)) writeFileSync(join(installedDir, `${UNIT}.d`, name), text);
+  return { installedDir, shippedDir, projectUnitsDir, host, units };
 }
 
 test("host:install REFUSES a unit that would start without the variable, and writes nothing", () => {

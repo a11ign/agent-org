@@ -34,62 +34,8 @@ import { HOST_REPOS, PRIMARY_CHECKOUT, trackerRepositoryOf } from "./fyi-queue.t
 import { rowComments } from "./merge-queue-wait.ts";
 import { reviewCloneOf } from "./reviewer-tokens-and-checkouts.ts";
 
-/**
- * The current run of clean cycles, read from the ledger -- THE FUNCTION #1950's 20 IS READ FROM.
- *
- * `empty` IS SEPARATE FROM `run: 0` because they are different statements: a ledger of one failure says the
- * run was broken, and an EMPTY ledger says nothing has been measured, which must not read as "0 of 20 clean"
- * to anyone deciding whether the condition is close. A failure resets the run; a clean line extends it.
- *
- * ONLY A SINGLE-ROW CLEAN LINE COUNTS (#2407, `ceo`'s ruling on the chairman's point that a cycle spanning three rows is
- * not the cycle the rule means). A line's `rows` is the account, so **a line with no `rows` field is LEGACY and counts
- * for nothing -- never as a reset and never as evidence**, which is what lets the arithmetic not be argued with
- * afterwards: the two lines on the ledger when this landed were 2 of 20, one of them a three-row cycle, and the count
- * restarts at 0. Any other line that has `rows` and is not a clean single-row one (a failure, a multi-row line, the
- * unreadable placeholder {@link readSpareCycles} makes) RESETS the run.
- *
- * A RELEASE LINE (#2470) IS SKIPPED -- neither counted nor a reset: see {@link isReleaseLine}.
- *
- * @param ledger oldest first
- */
-export function consecutiveClean(ledger: Pick<SpareCycle, "clean" | "rows" | "released">[]): { run: number; empty: boolean; } {
-  let run = 0;
-  for (const line of ledger) {
-    if (!Array.isArray(line.rows) || isReleaseLine(line)) continue;
-    run = line.clean === true && line.rows.length === 1 ? run + 1 : 0;
-  }
-  return { run, empty: ledger.length === 0 };
-}
-
-/**
- * IS THIS LINE A RELEASE THE GATE MADE, NOT A CYCLE THE INSTANCE ENDED (#2470, done-when 5)? DECIDED, NOT DEFAULTED.
- *
- * A stall release used to have exactly two ways to be written, and each was wrong. As `clean: false` it lifts #2324's drain by its own
- * rule -- the drain is in force only while the NEWEST line is clean -- so the standing engineers would resume claiming the moment ONE
- * instance stalled. As `clean: true` it would count toward #1950's run for a cycle that ended with the row unfinished. THE DECISION: a
- * release line is neither. It is written (`clean: false`, because that is what it is, and any reader that knows nothing of it counts
- * it as the failure it is not fooled by) and carries `released`, and {@link consecutiveClean} and {@link drainInForce} both SKIP it --
- * it neither extends nor resets a run, and it neither lifts the drain nor holds it. A stalled instance is not evidence that
- * one-instance-one-row failed; an instance that leaked a second row or left work behind still is, and still writes the line that says so.
- */
-export function isReleaseLine(line: Pick<SpareCycle, "released">): boolean {
-  return line.released !== undefined;
-}
-
 /** #1950's bar: consecutive clean spawn-and-teardown cycles before `ceo` files the retirement row. */
 export const CLEAN_CYCLES_TARGET = 20;
-
-/**
- * The engineer roles `sessions.json` MARKS `drain`, in file order. READ, NOT TYPED, for #2279's reason, and a
- * ROLE fact like `spare` (`_rolesNotProcesses`): it names no pane.
- *
- * @param [path] the roster file; a parameter so a test can hand it a fixture
- */
-export function drainedRoles(path: string | URL = SESSIONS_FILE): string[] {
-  const { live } = (
-    JSON.parse(readFileSync(path, "utf8")) as { live: { name: string, role: string, drain?: boolean }[] });
-  return live.filter((s) => s.role === "engineer" && s.drain === true).map((s) => s.name);
-}
 
 /**
  * THE FLAGS A PERSISTENT SEAT IS STARTED WITH (#3539): the values `ceo` hand-started the `liaison` with on 2026-10-04, and the STARTING
@@ -103,61 +49,6 @@ export function drainedRoles(path: string | URL = SESSIONS_FILE): string[] {
  */
 export const SEAT_START_FLAGS = Object.freeze(["--model", "sonnet", "--effort", "medium", "--dangerously-skip-permissions",
   "--disallowedTools", "AskUserQuestion"]);
-
-/**
- * THE FLAGS ONE SEAT IS STARTED WITH (#4740): {@link SEAT_START_FLAGS}, with `--model` and `--effort` taken from the roster entry's `model` and `effort`
- * when it declares them, and `--autocompact <window>` added ONLY when it declares `autocompact`. A seat declaring none gets {@link SEAT_START_FLAGS}
- * byte for byte, which is what keeps the tool project-agnostic.
- *
- * `autocompact` is the WINDOW the flag takes, and Claude Code compacts about `AUTO_COMPACT_TRIGGER_MARGIN_TOKENS` BELOW it (`worker-profile.ts`), so a
- * "compact at ~90k" is declared as `HAIKU_AUTOCOMPACT_WINDOW_TOKENS`, not 90,000 (which would trigger at 55,000). It goes BEFORE
- * `--dangerously-skip-permissions` so `--disallowedTools`, a list, stays the last flag and can never be followed by one it would swallow.
- */
-export function seatStartFlags({ model, effort, autocompact }: { model?: string; effort?: string; autocompact?: number } = {}): string[] {
-  const [modelFlag, defaultModel, effortFlag, defaultEffort, ...rest] = SEAT_START_FLAGS;
-  const compact = autocompact === undefined ? [] : ["--autocompact", String(autocompact)];
-  return [modelFlag, model ?? defaultModel, effortFlag, effort ?? defaultEffort, ...compact, ...rest];
-}
-
-/**
- * What a seat is told when the organisation starts it: who it is, and the brief to read. Nothing else, because the brief says what the seat
- * is for and the orders that follow carry the rest through {@link addressed}.
- *  @param brief the roster's `brief`, relative to the checkout the seat starts in
- */
-export function seatFirstPrompt(name: string, brief: string) {
-  return `You are \`${name}\`, an org session in this repository. Use that name wherever a command asks which session you are `
-    + `(\`--session=${name}\`). You are a persistent seat, started by the organisation: read your brief, \`${brief}\`, first. It says what you are `
-    + "for and what you never do.";
-}
-
-/**
- * Start ONE absent seat: a workspace labelled with its name in the project checkout, the agent from its brief, and herdr read back that the
- * seat is listed. A start herdr refuses closes the workspace it opened ({@link closedNote}, as {@link openPane} does for its own), because a
- * labelled workspace with no agent is `unknown` to every tick and would make the seat look present while nothing answers.
- *
- *
- *
- * @returns the line the tick prints
- */
-function startSeat(run: (args: string[]) => string, { name, brief, refusal, ...launch }: PersistentEntry, { env, checkout }: { env: Record<string, string>; checkout: string; }): string {
-  if (refusal !== undefined) return `SEAT NOT STARTED ${name}: ${refusal}`;
-  if (brief === undefined) return `SEAT NOT STARTED ${name}: its roster entry names no brief, and a seat is started from its brief.`;
-  // A SECOND READING AT THE WRITE: one complete-looking listing finding a label absent is never enough ({@link listingIsComplete}), and a
-  // second seat under one name is the failure. It narrows the window to the instant between this read and the create; it does not close it.
-  const again = readAgents(run);
-  if (again === null || !listingIsComplete(again)) return `SEAT NOT STARTED ${name}: herdr's listing could not be confirmed at the moment of the start, so it was left for the next tick.`;
-  if (again.some((a) => a.label === name)) return `SEAT NOT STARTED ${name}: herdr lists it on a second reading, so it is present and nothing was written.`;
-  const pane = openPane(run, name, env, checkout);
-  if ("refusal" in pane) return `SEAT NOT STARTED ${name}: ${pane.refusal}`;
-  try {
-    run(agentStartArgs(name, "claude", pane.pane, [seatFirstPrompt(name, brief), ...seatStartFlags(launch)]));
-  } catch (err) {
-    return `SEAT NOT STARTED ${name}: herdr refused to start it (${herdrReason(err)})${closedNote(run, pane.workspace)}`;
-  }
-  const listed = readAgents(run)?.some((a) => a.label === name) === true;
-  return listed ? `SEAT STARTED ${name} (workspace ${pane.workspace}, in ${checkout}), and herdr lists it.`
-    : `SEAT STARTED ${name} (workspace ${pane.workspace}) but herdr does not list it on read-back: look at the workspace before the next tick, which would start a second.`;
-}
 
 /**
  * THE TICK'S FIRST STEP FOR A PERSISTENT SEAT (#3539): start every seat the roster marks persistent that herdr does not list. A seat that is
@@ -204,6 +95,61 @@ export function startAbsentSeats({ run = defaultRun, env = spawnEnvironment(), c
   return lines;
 }
 
+/**
+ * Start ONE absent seat: a workspace labelled with its name in the project checkout, the agent from its brief, and herdr read back that the
+ * seat is listed. A start herdr refuses closes the workspace it opened ({@link closedNote}, as {@link openPane} does for its own), because a
+ * labelled workspace with no agent is `unknown` to every tick and would make the seat look present while nothing answers.
+ *
+ *
+ *
+ * @returns the line the tick prints
+ */
+function startSeat(run: (args: string[]) => string, { name, brief, refusal, ...launch }: PersistentEntry, { env, checkout }: { env: Record<string, string>; checkout: string; }): string {
+  if (refusal !== undefined) return `SEAT NOT STARTED ${name}: ${refusal}`;
+  if (brief === undefined) return `SEAT NOT STARTED ${name}: its roster entry names no brief, and a seat is started from its brief.`;
+  // A SECOND READING AT THE WRITE: one complete-looking listing finding a label absent is never enough ({@link listingIsComplete}), and a
+  // second seat under one name is the failure. It narrows the window to the instant between this read and the create; it does not close it.
+  const again = readAgents(run);
+  if (again === null || !listingIsComplete(again)) return `SEAT NOT STARTED ${name}: herdr's listing could not be confirmed at the moment of the start, so it was left for the next tick.`;
+  if (again.some((a) => a.label === name)) return `SEAT NOT STARTED ${name}: herdr lists it on a second reading, so it is present and nothing was written.`;
+  const pane = openPane(run, name, env, checkout);
+  if ("refusal" in pane) return `SEAT NOT STARTED ${name}: ${pane.refusal}`;
+  try {
+    run(agentStartArgs(name, "claude", pane.pane, [seatFirstPrompt(name, brief), ...seatStartFlags(launch)]));
+  } catch (err) {
+    return `SEAT NOT STARTED ${name}: herdr refused to start it (${herdrReason(err)})${closedNote(run, pane.workspace)}`;
+  }
+  const listed = readAgents(run)?.some((a) => a.label === name) === true;
+  return listed ? `SEAT STARTED ${name} (workspace ${pane.workspace}, in ${checkout}), and herdr lists it.`
+    : `SEAT STARTED ${name} (workspace ${pane.workspace}) but herdr does not list it on read-back: look at the workspace before the next tick, which would start a second.`;
+}
+
+/**
+ * THE FLAGS ONE SEAT IS STARTED WITH (#4740): {@link SEAT_START_FLAGS}, with `--model` and `--effort` taken from the roster entry's `model` and `effort`
+ * when it declares them, and `--autocompact <window>` added ONLY when it declares `autocompact`. A seat declaring none gets {@link SEAT_START_FLAGS}
+ * byte for byte, which is what keeps the tool project-agnostic.
+ *
+ * `autocompact` is the WINDOW the flag takes, and Claude Code compacts about `AUTO_COMPACT_TRIGGER_MARGIN_TOKENS` BELOW it (`worker-profile.ts`), so a
+ * "compact at ~90k" is declared as `HAIKU_AUTOCOMPACT_WINDOW_TOKENS`, not 90,000 (which would trigger at 55,000). It goes BEFORE
+ * `--dangerously-skip-permissions` so `--disallowedTools`, a list, stays the last flag and can never be followed by one it would swallow.
+ */
+export function seatStartFlags({ model, effort, autocompact }: { model?: string; effort?: string; autocompact?: number } = {}): string[] {
+  const [modelFlag, defaultModel, effortFlag, defaultEffort, ...rest] = SEAT_START_FLAGS;
+  const compact = autocompact === undefined ? [] : ["--autocompact", String(autocompact)];
+  return [modelFlag, model ?? defaultModel, effortFlag, effort ?? defaultEffort, ...compact, ...rest];
+}
+
+/**
+ * What a seat is told when the organisation starts it: who it is, and the brief to read. Nothing else, because the brief says what the seat
+ * is for and the orders that follow carry the rest through {@link addressed}.
+ *  @param brief the roster's `brief`, relative to the checkout the seat starts in
+ */
+export function seatFirstPrompt(name: string, brief: string) {
+  return `You are \`${name}\`, an org session in this repository. Use that name wherever a command asks which session you are `
+    + `(\`--session=${name}\`). You are a persistent seat, started by the organisation: read your brief, \`${brief}\`, first. It says what you are `
+    + "for and what you never do.";
+}
+
 /** The most the self-test's tick call may take: it never waits for a seat (it remembers a queued entry), so this is a herdr call or two and a hung child is killed, not waited on. */
 const SELFTEST_STEP_TIMEOUT_MS = 120_000;
 
@@ -243,6 +189,17 @@ export function checkChairmanPath({ spawn = spawnSync, program = fileURLToPath(n
 }
 
 /**
+ * The roles the drain holds back RIGHT NOW: the file's drained roles while {@link drainInForce}, none once a
+ * cycle failed. The one reader `route`, the spawn and `row-claim` all take, so they cannot disagree.
+ *
+ * @param paths `cycles` is the
+ *   ledger file ({@link sparePathsFrom})
+ */
+export function activeDrain({ cycles, sessions = SESSIONS_FILE, read = readFileSync }: { cycles: string; sessions?: string | URL; read?: typeof readFileSync; }): string[] {
+  return drainInForce(readSpareCycles(cycles, read)) ? drainedRoles(sessions) : [];
+}
+
+/**
  * Is the drain in force, given the cycle ledger (oldest first)?
  *
  * IT LIFTS ITSELF ON A FAILED CYCLE, which is the chairman's safety condition for having no fixed cap: the drain
@@ -262,14 +219,30 @@ export function drainInForce(ledger: Pick<SpareCycle, "clean" | "released">[]): 
 }
 
 /**
- * The roles the drain holds back RIGHT NOW: the file's drained roles while {@link drainInForce}, none once a
- * cycle failed. The one reader `route`, the spawn and `row-claim` all take, so they cannot disagree.
+ * IS THIS LINE A RELEASE THE GATE MADE, NOT A CYCLE THE INSTANCE ENDED (#2470, done-when 5)? DECIDED, NOT DEFAULTED.
  *
- * @param paths `cycles` is the
- *   ledger file ({@link sparePathsFrom})
+ * A stall release used to have exactly two ways to be written, and each was wrong. As `clean: false` it lifts #2324's drain by its own
+ * rule -- the drain is in force only while the NEWEST line is clean -- so the standing engineers would resume claiming the moment ONE
+ * instance stalled. As `clean: true` it would count toward #1950's run for a cycle that ended with the row unfinished. THE DECISION: a
+ * release line is neither. It is written (`clean: false`, because that is what it is, and any reader that knows nothing of it counts
+ * it as the failure it is not fooled by) and carries `released`, and {@link consecutiveClean} and {@link drainInForce} both SKIP it --
+ * it neither extends nor resets a run, and it neither lifts the drain nor holds it. A stalled instance is not evidence that
+ * one-instance-one-row failed; an instance that leaked a second row or left work behind still is, and still writes the line that says so.
  */
-export function activeDrain({ cycles, sessions = SESSIONS_FILE, read = readFileSync }: { cycles: string; sessions?: string | URL; read?: typeof readFileSync; }): string[] {
-  return drainInForce(readSpareCycles(cycles, read)) ? drainedRoles(sessions) : [];
+export function isReleaseLine(line: Pick<SpareCycle, "released">): boolean {
+  return line.released !== undefined;
+}
+
+/**
+ * The engineer roles `sessions.json` MARKS `drain`, in file order. READ, NOT TYPED, for #2279's reason, and a
+ * ROLE fact like `spare` (`_rolesNotProcesses`): it names no pane.
+ *
+ * @param [path] the roster file; a parameter so a test can hand it a fixture
+ */
+export function drainedRoles(path: string | URL = SESSIONS_FILE): string[] {
+  const { live } = (
+    JSON.parse(readFileSync(path, "utf8")) as { live: { name: string, role: string, drain?: boolean }[] });
+  return live.filter((s) => s.role === "engineer" && s.drain === true).map((s) => s.name);
 }
 
 /**
@@ -302,6 +275,33 @@ export function cyclesReport(ledger: SpareCycle[], drained: string[]): { exit: n
 }
 
 /**
+ * The current run of clean cycles, read from the ledger -- THE FUNCTION #1950's 20 IS READ FROM.
+ *
+ * `empty` IS SEPARATE FROM `run: 0` because they are different statements: a ledger of one failure says the
+ * run was broken, and an EMPTY ledger says nothing has been measured, which must not read as "0 of 20 clean"
+ * to anyone deciding whether the condition is close. A failure resets the run; a clean line extends it.
+ *
+ * ONLY A SINGLE-ROW CLEAN LINE COUNTS (#2407, `ceo`'s ruling on the chairman's point that a cycle spanning three rows is
+ * not the cycle the rule means). A line's `rows` is the account, so **a line with no `rows` field is LEGACY and counts
+ * for nothing -- never as a reset and never as evidence**, which is what lets the arithmetic not be argued with
+ * afterwards: the two lines on the ledger when this landed were 2 of 20, one of them a three-row cycle, and the count
+ * restarts at 0. Any other line that has `rows` and is not a clean single-row one (a failure, a multi-row line, the
+ * unreadable placeholder {@link readSpareCycles} makes) RESETS the run.
+ *
+ * A RELEASE LINE (#2470) IS SKIPPED -- neither counted nor a reset: see {@link isReleaseLine}.
+ *
+ * @param ledger oldest first
+ */
+export function consecutiveClean(ledger: Pick<SpareCycle, "clean" | "rows" | "released">[]): { run: number; empty: boolean; } {
+  let run = 0;
+  for (const line of ledger) {
+    if (!Array.isArray(line.rows) || isReleaseLine(line)) continue;
+    run = line.clean === true && line.rows.length === 1 ? run + 1 : 0;
+  }
+  return { run, empty: ledger.length === 0 };
+}
+
+/**
  * The FIRST tracker's row an order is about, or `null` -- for another tracker's row too, deliberately: its number alone names the wrong
  * row (`multi-board-gate.test.ts` pins `other#7` is not row 7). A caller that can act on a keyed row asks {@link rowRefOfOrder}.
  */
@@ -315,9 +315,6 @@ export function rowOfOrder(order: { causeKey: string; }): number | null {
  * first tracker's row of the same number. The first tracker's stays a number, as every reader of the routes already has it.
  */
 export type RouteKey = number | string;
-export function routeKeyOf({ key, number }: RowRef): RouteKey {
-  return key === "" ? number : `${key}#${number}`;
-}
 
 /**
  * SPAWN ONLY FOR A ROW THAT WOULD PASS THE CLAIM (`ceo`, #1950 ruling d): the answer to "would the claim refuse
@@ -552,74 +549,11 @@ export const defaultExec: Exec = (command, args, { cwd, env }) => {
   return { status: ran.status, output: `${ran.stdout ?? ""}${ran.stderr ?? ""}${ran.error ? ran.error.message : ""}` };
 };
 
-/**
- * The line of a command's output that says what happened: `row-claim` prints a board-snapshot notice before its
- * verdict, so the FIRST line names the snapshot and not the refusal.
- */
-export function verdictLine(output: string) {
-  const lines = output.split("\n").map((l) => l.trim()).filter(Boolean);
-  const found = lines.find((l) => /NOT CLAIMED|REFUSED|COULD NOT|PARTIALLY WRITTEN|fatal:|error:/i.test(l));
-  return (found ?? lines[lines.length - 1] ?? "no output").slice(0, REFUSAL_EXCERPT * 2);
-}
-
-/** A branch slug from a row title, or `row` when the title has no words in it. */
-export function slugOf(title: string | undefined) {
-  const words = String(title ?? "").toLowerCase().match(/[a-z0-9]+/g) ?? [];
-  return words.slice(0, SLUG_WORDS).join("-").slice(0, SLUG_MAX_CHARS).replace(/-$/, "") || "row";
-}
-
-/**
- * The linked worktree the claim is LAUNCHED from, created for the address if it has none.
- *
- * THE CLAIM NEEDS A LINKED-WORKTREE LAUNCH (`launchGate`), and the tick runs from the primary checkout -- so the spawner
- * needs a directory that is not the primary and is not somebody else's. `role-<name>` is the address's own: a spawn is
- * only made for a role no process holds, so nobody is working in it, which is exactly what the "any other linked
- * worktree" the order used to offer could not promise. It is created DETACHED at `origin/main` (no branch to collide
- * with), and an existing one is brought to `origin/main` only when that cannot lose anything: detached and clean. The
- * claim's own stale-rule guard is the backstop for one left behind, and it says so in the refusal.
- */
-export function launchWorktree(role: string, { exec, exists, worktreesDir, primary }: { exec: Exec; exists: (path: string) => boolean; worktreesDir: string; primary: string; }): { dir: string; } | { refusal: string; } {
-  const dir = join(worktreesDir, `role-${role}`);
-  const git = (args: string[], cwd: string) => exec("git", args, { cwd, env: {} });
-  const fetched = git(["fetch", "--quiet", "origin"], primary);
-  if (fetched.status !== 0) return { refusal: `git fetch origin failed (${verdictLine(fetched.output)})` };
-  if (!exists(dir)) {
-    const made = git(["worktree", "add", "--detach", dir, "origin/main"], primary);
-    return made.status === 0 ? { dir } : { refusal: `could not create ${dir} (${verdictLine(made.output)})` };
-  }
-  const onBranch = git(["symbolic-ref", "-q", "HEAD"], dir).status === 0;
-  const dirty = git(["status", "--porcelain", "--untracked-files=no"], dir).output.trim() !== "";
-  // BEST EFFORT, and its failure is not a refusal: a tree that cannot be moved is still a launch directory, and the
-  // stale-rule guard names the case where it matters.
-  if (!onBranch && !dirty) git(["checkout", "--quiet", "--detach", "origin/main"], dir);
-  return { dir };
-}
-
 /** Exits of a claim that HELD: `STARTED` (0), and `STARTED ... BUT the Project Status could not be moved` (3, still claimed). */
 export const CLAIM_LANDED = Object.freeze([0, 3]);
 
 /** Exits after which the claim did NOT land: `NOT CLAIMED` (1) and `could not determine`/the launch refusal (2). */
 const CLAIM_NOT_LANDED = Object.freeze([1, 2]);
-
-/**
- * Release a claim this call made and could not use -- `row-claim decline`, which also removes the worktree it created
- * and refuses by name if that is dirty. NEVER THROWS, and says what remained, like {@link closedNote}.
- *
- *
- *
- * @returns a clause to append to the refusal being reported
- */
-function releaseClaim(claimed: ClaimedRow, role: string, env: Record<string, string>, exec: Exec): string {
-  // AN ADOPTED TREE IS NEVER REMOVED BY THE UNDO (#2470): unlike one this call just made, it holds another instance's work.
-  const name = rowMention({ key: claimed.key ?? "", number: claimed.row });
-  const tracker = claimed.key === undefined || claimed.key === "" ? [] : [`--tracker=${claimed.key}`];
-  const ran = exec("node", [ROW_CLAIM, "decline", String(claimed.row), `--session=${role}`, ...tracker,
-    ...(claimed.adopted ? ["--keep-worktree"] : [])], { cwd: claimed.launchDir, env });
-  if (ran.status === 0) return ` -- the claim on ${name} was released`;
-  return ` -- AND the claim on ${name} could NOT be released (${verdictLine(ran.output)}): the row is held by `
-    + `"${role}" with no process, which nothing reads as a fault -- run \`node packages/agent-org/src/row-claim.ts `
-    + `decline ${claimed.row} --session=${role}${tracker.map((flag) => ` ${flag}`).join("")}\` from a linked worktree`;
-}
 
 /**
  * The spawner's claim: `row-claim claim <row> --session=<role> --branch=agent/<slug>-<row> --worktree=../wt-<row>`,
@@ -673,6 +607,63 @@ export function spawnClaimer({ exec = defaultExec, exists = existsSync, worktree
 }
 
 /**
+ * The line of a command's output that says what happened: `row-claim` prints a board-snapshot notice before its
+ * verdict, so the FIRST line names the snapshot and not the refusal.
+ */
+export function verdictLine(output: string) {
+  const lines = output.split("\n").map((l) => l.trim()).filter(Boolean);
+  const found = lines.find((l) => /NOT CLAIMED|REFUSED|COULD NOT|PARTIALLY WRITTEN|fatal:|error:/i.test(l));
+  return (found ?? lines[lines.length - 1] ?? "no output").slice(0, REFUSAL_EXCERPT * 2);
+}
+
+/**
+ * Release a claim this call made and could not use -- `row-claim decline`, which also removes the worktree it created
+ * and refuses by name if that is dirty. NEVER THROWS, and says what remained, like {@link closedNote}.
+ *
+ *
+ *
+ * @returns a clause to append to the refusal being reported
+ */
+function releaseClaim(claimed: ClaimedRow, role: string, env: Record<string, string>, exec: Exec): string {
+  // AN ADOPTED TREE IS NEVER REMOVED BY THE UNDO (#2470): unlike one this call just made, it holds another instance's work.
+  const name = rowMention({ key: claimed.key ?? "", number: claimed.row });
+  const tracker = claimed.key === undefined || claimed.key === "" ? [] : [`--tracker=${claimed.key}`];
+  const ran = exec("node", [ROW_CLAIM, "decline", String(claimed.row), `--session=${role}`, ...tracker,
+    ...(claimed.adopted ? ["--keep-worktree"] : [])], { cwd: claimed.launchDir, env });
+  if (ran.status === 0) return ` -- the claim on ${name} was released`;
+  return ` -- AND the claim on ${name} could NOT be released (${verdictLine(ran.output)}): the row is held by `
+    + `"${role}" with no process, which nothing reads as a fault -- run \`node packages/agent-org/src/row-claim.ts `
+    + `decline ${claimed.row} --session=${role}${tracker.map((flag) => ` ${flag}`).join("")}\` from a linked worktree`;
+}
+
+/**
+ * The linked worktree the claim is LAUNCHED from, created for the address if it has none.
+ *
+ * THE CLAIM NEEDS A LINKED-WORKTREE LAUNCH (`launchGate`), and the tick runs from the primary checkout -- so the spawner
+ * needs a directory that is not the primary and is not somebody else's. `role-<name>` is the address's own: a spawn is
+ * only made for a role no process holds, so nobody is working in it, which is exactly what the "any other linked
+ * worktree" the order used to offer could not promise. It is created DETACHED at `origin/main` (no branch to collide
+ * with), and an existing one is brought to `origin/main` only when that cannot lose anything: detached and clean. The
+ * claim's own stale-rule guard is the backstop for one left behind, and it says so in the refusal.
+ */
+export function launchWorktree(role: string, { exec, exists, worktreesDir, primary }: { exec: Exec; exists: (path: string) => boolean; worktreesDir: string; primary: string; }): { dir: string; } | { refusal: string; } {
+  const dir = join(worktreesDir, `role-${role}`);
+  const git = (args: string[], cwd: string) => exec("git", args, { cwd, env: {} });
+  const fetched = git(["fetch", "--quiet", "origin"], primary);
+  if (fetched.status !== 0) return { refusal: `git fetch origin failed (${verdictLine(fetched.output)})` };
+  if (!exists(dir)) {
+    const made = git(["worktree", "add", "--detach", dir, "origin/main"], primary);
+    return made.status === 0 ? { dir } : { refusal: `could not create ${dir} (${verdictLine(made.output)})` };
+  }
+  const onBranch = git(["symbolic-ref", "-q", "HEAD"], dir).status === 0;
+  const dirty = git(["status", "--porcelain", "--untracked-files=no"], dir).output.trim() !== "";
+  // BEST EFFORT, and its failure is not a refusal: a tree that cannot be moved is still a launch directory, and the
+  // stale-rule guard names the case where it matters.
+  if (!onBranch && !dirty) git(["checkout", "--quiet", "--detach", "origin/main"], dir);
+  return { dir };
+}
+
+/**
  * The install outcome the claim reported for its tree (agent-org#1265): the last segment of its STARTED line, which `claimLineFor` writes only when the claim ran
  * an install -- `installed`, `install failed: <first error line>` or `not ready: <what>`. `undefined` when the line names none: an adopted tree, or a tree with no
  * lockfile or with its modules already there. The claim's stdout is the one channel this spawn has to it, because the claim runs as its own process (`ROW_CLAIM`).
@@ -703,6 +694,10 @@ function tierOfRow(ref: RowRef, { readRow, switchPath, routes }: { readRow: (row
     log(`wake: could not read #${row} for the tier:haiku check (${firstLine(err)}) -- the ordinary profile.`);
     return null;
   }
+}
+
+export function routeKeyOf({ key, number }: RowRef): RouteKey {
+  return key === "" ? number : `${key}#${number}`;
 }
 
 type RowForTier = { labels: string[]; body: string; title?: string };
@@ -870,6 +865,12 @@ function claimTarget({ ref, order, role, launchDir, worktreesDir, left, exists }
     `--worktree=${adopting?.worktree ?? `../wt-${qualified}`}`, ...(adopting === null ? [] : [`--adopt=${adopting.from}`])] };
 }
 
+/** A branch slug from a row title, or `row` when the title has no words in it. */
+export function slugOf(title: string | undefined) {
+  const words = String(title ?? "").toLowerCase().match(/[a-z0-9]+/g) ?? [];
+  return words.slice(0, SLUG_WORDS).join("-").slice(0, SLUG_MAX_CHARS).replace(/-$/, "") || "row";
+}
+
 /**
  * The host's clone of the repository a tracker KEY names, or why there is none: `host.json`'s `clones` (#2969, {@link reviewCloneOf}), for a key
  * the project DECLARES. A key it does not declare is a refusal and never the primary's checkout, whose `origin` is the wrong repository's.
@@ -879,7 +880,7 @@ export function keyedClone(key: string): { clone: string; } | { refusal: string;
   return reviewCloneOf(key);
 }
 
-// --- #2470: A CLAIM TAKEN BACK, AND THE WORK KEPT ---------------------------------------------------------------------
+// --- #2470: A CLAIM TAKEN BACK, AND THE WORK KEPT
 //
 // THE GATE DECIDES (`claim-stall.ts`) AND THIS PERFORMS, because the parts of a release that need a pane, a process or a row are this
 // file's: ending the holder's workspace (as `endFinishedSpares` ends a finished one), running `row-claim decline` as the holder, and

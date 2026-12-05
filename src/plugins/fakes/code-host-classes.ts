@@ -78,6 +78,72 @@ const rowIn = (world: FakeRowsWorld, repo: string, number: number): FakeRow => s
 
 const commentsOf = (world: FakeRowsWorld) => [...world.rows.values()].flatMap((row) => row.comments);
 
+export function classesOperations(world: FakeRowsWorld): Pick<CodeHostRows, keyof RowsClasses> {
+  return { ...ciOperations(world), ...incidentOperations(world), ...rowListOperations(world), ...mainOperations(world), ...commentOperations(world) };
+}
+
+function commentOperations(world: FakeRowsWorld): Pick<CodeHostRows, "postMarkedIssueComment" | "commentBodyOf" | "commentOnCheckoutRowByInput"> {
+  const { classes } = world.tail;
+  const commentIn = (id: number) => seeded(commentsOf(world).find((comment) => comment.id === id), `comment ${id}`);
+  return {
+    postMarkedIssueComment: ({ repo, issue, marker, day, text }) => {
+      const row = rowIn(world, repo, issue);
+      if (row.comments.some((comment) => comment.body.startsWith(marker) && comment.createdAt >= `${day}T00:00:00Z`)) return { posted: false };
+      const id = world.nextCommentId++;
+      row.comments.push({ id, body: `${marker}\n${text}`, createdAt: iso(world) });
+      return { posted: true, ref: String(id) };
+    },
+    commentBodyOf: ({ id }) => answer(classes.commentReads.get(id) ?? { kind: "body", body: commentIn(id).body } as CommentBodyRead),
+    commentOnCheckoutRowByInput: ({ number, body, cwd }) => {
+      rowIn(world, world.repo, Number(number)).comments.push({ id: world.nextCommentId++, body, createdAt: iso(world) });
+      classes.checkoutComments.push({ number: String(number), body, cwd });
+    },
+  };
+}
+
+function mainOperations(world: FakeRowsWorld): Pick<CodeHostRows, "mainCommitLoginsSince" | "mergedPullsSince"> {
+  return {
+    mainCommitLoginsSince: () => [...answer(world.tail.classes.commitLogins)],
+    mergedPullsSince: ({ since }) => [...world.pulls.values()].filter((pull) => pull.merged && pull.mergedAt !== null && Date.parse(pull.mergedAt) >= Date.parse(since.toISOString().slice(0, 10)))
+      .map((pull) => ({ number: pull.number, author: pull.author ?? null, title: pull.title ?? "", body: pull.body })),
+  };
+}
+
+function rowListOperations(world: FakeRowsWorld): Pick<CodeHostRows, "closedClassRowsOf" | "closedRowsTitledOf" | "labelledRowsOf" | "openRowsCarryingLabel"> {
+  const closedAtOf = (row: FakeRow): number | null => (row.closedAt === null ? null : Date.parse(row.closedAt));
+  const { classes } = world.tail;
+  return {
+    closedClassRowsOf: ({ classLabel, perPage }) => noted(world, `closedClassRowsOf ${classLabel ?? "-"}`, () => {
+      classes.onClosedRowsRead?.("class-rows", classLabel);
+      if (classes.notAListing.includes("class-rows")) return null;
+      return closedRowsOf(world, perPage, classLabel)
+        .map((row) => ({ number: row.number, title: row.title, closedAt: closedAtOf(row), labels: [...row.labels] }));
+    }),
+    closedRowsTitledOf: ({ perPage }) => noted(world, "closedRowsTitledOf", () => {
+      classes.onClosedRowsRead?.("titled-rows", null);
+      if (classes.notAListing.includes("titled-rows")) return null;
+      return closedRowsOf(world, perPage).map((row) => ({ number: row.number, title: row.title, labels: [...row.labels] }));
+    }),
+    labelledRowsOf: ({ label }) => noted(world, `labelledRowsOf ${label}`, () => (["OPEN", "CLOSED"] as const).flatMap((state) => [...world.rows.values()].filter((row) => row.state === state && row.labels.includes(label)).sort((a, b) => b.number - a.number))
+      .map((row) => ({ number: row.number, title: row.title, state: row.state, closedAt: row.closedAt }))),
+    openRowsCarryingLabel: ({ label, limit }) => noted(world, `openRowsCarryingLabel ${label} limit=${limit}`, () => [...world.rows.values()].filter((row) => row.state === "OPEN" && row.labels.includes(label)).sort((a, b) => b.number - a.number).slice(0, limit)
+      .map((row) => ({ number: row.number, comments: row.comments.map((comment) => ({ body: comment.body })) }))),
+  };
+}
+
+function incidentOperations(world: FakeRowsWorld): Pick<CodeHostRows, "sharedFailureRowsOf" | "fileSharedFailureRow"> {
+  return {
+    sharedFailureRowsOf: ({ label, state, newest }) => [...world.rows.values()].filter((row) => row.state === state.toUpperCase() && row.labels.includes(label)).sort((a, b) => b.number - a.number).slice(0, newest)
+      .map((row) => ({ number: row.number, body: row.body, createdAt: row.createdAt, ...(row.closedAt === null ? {} : { closedAt: row.closedAt }), labels: [...row.labels], closedBy: [...(world.tail.classes.closedBy.get(row.number) ?? [])] })),
+    fileSharedFailureRow: ({ label, title, body }) => {
+      if (!world.labelsCreated.includes(label)) world.labelsCreated.push(label);
+      const number = world.nextNumber++;
+      world.rows.set(number, { number, title, body, state: "OPEN", labels: [label], createdAt: iso(world), closedAt: null, comments: [], blockedBy: [], onBoard: false, boardStatus: null });
+      return number;
+    },
+  };
+}
+
 function ciOperations(world: FakeRowsWorld): Pick<CodeHostRows, "redCheckOf" | "recentRunsOf" | "jobOfCheckUrl" | "jobFailedStepOf" | "jobLogTextOf" | "changedFilesPageOf" | "pullMergedAtOf" | "openPullBehindBy" | "updatePullBranch"> {
   const { classes } = world.tail;
   const refreshPull = (repo: string, number: number): FakeRefreshPull => answer(seeded(classes.refreshPulls.get(`${repo}#${number}`), `pull request ${repo}#${number}`));
@@ -107,70 +173,4 @@ function ciOperations(world: FakeRowsWorld): Pick<CodeHostRows, "redCheckOf" | "
       classes.branchUpdates.push(`${repo}#${number}`);
     },
   };
-}
-
-function incidentOperations(world: FakeRowsWorld): Pick<CodeHostRows, "sharedFailureRowsOf" | "fileSharedFailureRow"> {
-  return {
-    sharedFailureRowsOf: ({ label, state, newest }) => [...world.rows.values()].filter((row) => row.state === state.toUpperCase() && row.labels.includes(label)).sort((a, b) => b.number - a.number).slice(0, newest)
-      .map((row) => ({ number: row.number, body: row.body, createdAt: row.createdAt, ...(row.closedAt === null ? {} : { closedAt: row.closedAt }), labels: [...row.labels], closedBy: [...(world.tail.classes.closedBy.get(row.number) ?? [])] })),
-    fileSharedFailureRow: ({ label, title, body }) => {
-      if (!world.labelsCreated.includes(label)) world.labelsCreated.push(label);
-      const number = world.nextNumber++;
-      world.rows.set(number, { number, title, body, state: "OPEN", labels: [label], createdAt: iso(world), closedAt: null, comments: [], blockedBy: [], onBoard: false, boardStatus: null });
-      return number;
-    },
-  };
-}
-
-function rowListOperations(world: FakeRowsWorld): Pick<CodeHostRows, "closedClassRowsOf" | "closedRowsTitledOf" | "labelledRowsOf" | "openRowsCarryingLabel"> {
-  const closedAtOf = (row: FakeRow): number | null => (row.closedAt === null ? null : Date.parse(row.closedAt));
-  const { classes } = world.tail;
-  return {
-    closedClassRowsOf: ({ classLabel, perPage }) => noted(world, `closedClassRowsOf ${classLabel ?? "-"}`, () => {
-      classes.onClosedRowsRead?.("class-rows", classLabel);
-      if (classes.notAListing.includes("class-rows")) return null;
-      return closedRowsOf(world, perPage, classLabel)
-        .map((row) => ({ number: row.number, title: row.title, closedAt: closedAtOf(row), labels: [...row.labels] }));
-    }),
-    closedRowsTitledOf: ({ perPage }) => noted(world, "closedRowsTitledOf", () => {
-      classes.onClosedRowsRead?.("titled-rows", null);
-      if (classes.notAListing.includes("titled-rows")) return null;
-      return closedRowsOf(world, perPage).map((row) => ({ number: row.number, title: row.title, labels: [...row.labels] }));
-    }),
-    labelledRowsOf: ({ label }) => noted(world, `labelledRowsOf ${label}`, () => (["OPEN", "CLOSED"] as const).flatMap((state) => [...world.rows.values()].filter((row) => row.state === state && row.labels.includes(label)).sort((a, b) => b.number - a.number))
-      .map((row) => ({ number: row.number, title: row.title, state: row.state, closedAt: row.closedAt }))),
-    openRowsCarryingLabel: ({ label, limit }) => noted(world, `openRowsCarryingLabel ${label} limit=${limit}`, () => [...world.rows.values()].filter((row) => row.state === "OPEN" && row.labels.includes(label)).sort((a, b) => b.number - a.number).slice(0, limit)
-      .map((row) => ({ number: row.number, comments: row.comments.map((comment) => ({ body: comment.body })) }))),
-  };
-}
-
-function mainOperations(world: FakeRowsWorld): Pick<CodeHostRows, "mainCommitLoginsSince" | "mergedPullsSince"> {
-  return {
-    mainCommitLoginsSince: () => [...answer(world.tail.classes.commitLogins)],
-    mergedPullsSince: ({ since }) => [...world.pulls.values()].filter((pull) => pull.merged && pull.mergedAt !== null && Date.parse(pull.mergedAt) >= Date.parse(since.toISOString().slice(0, 10)))
-      .map((pull) => ({ number: pull.number, author: pull.author ?? null, title: pull.title ?? "", body: pull.body })),
-  };
-}
-
-function commentOperations(world: FakeRowsWorld): Pick<CodeHostRows, "postMarkedIssueComment" | "commentBodyOf" | "commentOnCheckoutRowByInput"> {
-  const { classes } = world.tail;
-  const commentIn = (id: number) => seeded(commentsOf(world).find((comment) => comment.id === id), `comment ${id}`);
-  return {
-    postMarkedIssueComment: ({ repo, issue, marker, day, text }) => {
-      const row = rowIn(world, repo, issue);
-      if (row.comments.some((comment) => comment.body.startsWith(marker) && comment.createdAt >= `${day}T00:00:00Z`)) return { posted: false };
-      const id = world.nextCommentId++;
-      row.comments.push({ id, body: `${marker}\n${text}`, createdAt: iso(world) });
-      return { posted: true, ref: String(id) };
-    },
-    commentBodyOf: ({ id }) => answer(classes.commentReads.get(id) ?? { kind: "body", body: commentIn(id).body } as CommentBodyRead),
-    commentOnCheckoutRowByInput: ({ number, body, cwd }) => {
-      rowIn(world, world.repo, Number(number)).comments.push({ id: world.nextCommentId++, body, createdAt: iso(world) });
-      classes.checkoutComments.push({ number: String(number), body, cwd });
-    },
-  };
-}
-
-export function classesOperations(world: FakeRowsWorld): Pick<CodeHostRows, keyof RowsClasses> {
-  return { ...ciOperations(world), ...incidentOperations(world), ...rowListOperations(world), ...mainOperations(world), ...commentOperations(world) };
 }

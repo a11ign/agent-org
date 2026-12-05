@@ -14,12 +14,6 @@ function line(stack: StackExtension, account: Account): string {
   return `could not install the ${STACK_EXTENSION} extension: ${stack.reason}. Run \`${installCommand(account)}\` by hand, then \`agent-org doctor\`.`;
 }
 
-/** The extension, ensured for the workers' account. */
-function ensured(settings: PluginSettings, deps: Pick<PluginDeps, "exec" | "env">): { stack: StackExtension; account: Account } {
-  const account = workerAccount(settings.gh, deps.env);
-  return { stack: ensureStackExtension(accountRunner(deps, account)), account };
-}
-
 /** The App a profile names for the reviewer: its slug and the ids GitHub issued. Onboard hands it over as the `reviewerApp` flag. */
 type ReviewerApp = Readonly<{ slug: string; appId: number; installationId: number }>;
 
@@ -83,4 +77,10 @@ export function keep(settings: PluginSettings, deps: PluginDeps): readonly StepR
   if (stack.state === "installed") return [{ ok: true, detail: `installed the ${STACK_EXTENSION} extension (${stack.version})` }];
   if (stack.state === "failed") return [{ ok: false, detail: `the ${STACK_EXTENSION} extension is missing and could not be installed: ${stack.reason}` }];
   return [];
+}
+
+/** The extension, ensured for the workers' account: what `keep` runs at every update, onboard's step and the stacking row's repair (A11-500). */
+export function ensured(settings: PluginSettings, deps: Pick<PluginDeps, "exec" | "env">): { stack: StackExtension; account: Account } {
+  const account = workerAccount(settings.gh, deps.env);
+  return { stack: ensureStackExtension(accountRunner(deps, account)), account };
 }

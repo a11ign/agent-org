@@ -21,7 +21,7 @@ const NOW = Date.parse("2026-10-10T12:00:00Z");
 const GRACE = 5 * 60_000;
 const OLD = NOW - 60 * 60_000;
 
-// --- the facts and the open rows ----------------------------------------------------------------------------------------------------
+// --- the facts and the open rows
 
 /** A row `readRowsOffBoard` found with no item on Project 1, old enough to be called off it. */
 const offBoard = (number: number, title = `row ${number}`, createdMs = OLD): BoardFacts => ({ number, title, createdMs, onBoard: false });
@@ -29,7 +29,14 @@ const offBoard = (number: number, title = `row ${number}`, createdMs = OLD): Boa
 const openRow = (number: number, labels: string[], milestone: string | null = "v1") =>
   ({ number, title: `row ${number}`, labels: labels.map((name) => ({ name })), milestone: milestone === null ? null : { number: 1, title: milestone } });
 
-// --- the fake port ----------------------------------------------------------------------------------------------------------------------
+// --- the fake port
+
+/** One tick: the facts settled through the fake port, and the orders `decide` would make from what is left. */
+function tick(facts: BoardFacts[] | null, openRows: any[], { port = fakePort(), env = {}, now = NOW }: { port?: ReturnType<typeof fakePort>; env?: Record<string, string | undefined>; now?: number } = {}) {
+  const said: string[] = [];
+  const settled = settleOffBoardRows(facts, { openRows, portFor: port.portFor, env, log: (line) => said.push(line), now, scope: HOME });
+  return { settled, orders: rowOffBoardOrders(settled, now), said, ...port };
+}
 
 function fakePort({ failChange = [], failComment = false }: { failChange?: number[]; failComment?: boolean } = {}) {
   const changes: { ref: ItemRef; change: StateChange; }[] = [];
@@ -55,14 +62,7 @@ function fakePort({ failChange = [], failComment = false }: { failChange?: numbe
   return { portFor, changes, comments, scopesAsked };
 }
 
-/** One tick: the facts settled through the fake port, and the orders `decide` would make from what is left. */
-function tick(facts: BoardFacts[] | null, openRows: any[], { port = fakePort(), env = {}, now = NOW }: { port?: ReturnType<typeof fakePort>; env?: Record<string, string | undefined>; now?: number } = {}) {
-  const said: string[] = [];
-  const settled = settleOffBoardRows(facts, { openRows, portFor: port.portFor, env, log: (line) => said.push(line), now, scope: HOME });
-  return { settled, orders: rowOffBoardOrders(settled, now), said, ...port };
-}
-
-// --- the row's Acceptance, one test per named case ---------------------------------------------------------------------------------------
+// --- the row's Acceptance, one test per named case
 
 test("a ready row off the board is boarded at Ready by the gate and produces no order", () => {
   const { orders, settled, changes, comments, said } = tick([offBoard(4001)], [openRow(4001, ["ready", "lane:any"])]);
@@ -127,7 +127,7 @@ test("negative control: with the switch off, the ready row produces today's orde
   assert.equal(tick(facts, rows, { env: { [ROW_OFF_BOARD_SWITCH_ENV]: "on" } }).changes.length, 1);
 });
 
-// --- what is not a lookup stays an order ------------------------------------------------------------------------------------------------------
+// --- what is not a lookup stays an order
 
 test("every doubt is a wake: a failed write, two state labels, an epic, a parked row and a row not in the open rows are left in the order", () => {
   const facts = [offBoard(4001), offBoard(4002), offBoard(4003), offBoard(4004), offBoard(4005), offBoard(4006)];

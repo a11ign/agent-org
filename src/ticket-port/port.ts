@@ -85,7 +85,7 @@ export interface TicketPort {
   subscribe(filter: EventFilter, handler: (event: PortEvent) => void): () => void;
 }
 
-// --- the code host: a TYPE only (decision 3); agent-org#488 builds the first adapter, for the operations it uses ------------------------
+// --- the code host: a TYPE only (decision 3); agent-org#488 builds the first adapter, for the operations it uses
 
 /** What a change is waiting on: a verdict on one check run, and the head that run was for. */
 export type ChangeCheck = Readonly<{ name: string; state: "passed" | "failed" | "pending"; head: string }>;
@@ -114,7 +114,7 @@ export interface CodeHostPort {
   subscribe(filter: Readonly<{ kinds?: readonly CodeHostEventKind[]; ref?: ChangeRef }>, handler: (event: CodeHostEvent) => void): () => void;
 }
 
-// --- what is NOT one of the four ----------------------------------------------------------------------------------------------------
+// --- what is NOT one of the four
 
 /** The request budget a tracker told us about while answering: what is left of it and when it comes back. A reading, never a guess. */
 export type ApiBudget = Readonly<{ account: string | null; resource: string; remaining: number; limit: number; resetAt: string | null }>;

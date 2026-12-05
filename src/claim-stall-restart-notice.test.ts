@@ -24,7 +24,7 @@ const facts = (over: Partial<ClaimFacts> = {}) => ({ row: 4001, session: "worker
 const seen = (over: Partial<ClaimFacts> = {}, reading: Reading = MOVING) => ({ facts: facts(over), reading });
 const none = () => false;
 
-// --- the decision, pure -----------------------------------------------------------------------------------------------------------
+// --- the decision, pure
 
 test("a first sighting is remembered and told nothing (a fresh start, or the first tick after this ships, is not a restart)", () => {
   const sessions = new Map([["worker-9", "aaa"]]);
@@ -85,7 +85,7 @@ test("the memory carries only the rows still claimed, so it cannot grow", () => 
   assert.deepEqual(after, { "worker-9/4001": "aaa" });
 });
 
-// --- through the tick: the memory is a file, the delivery is the wake ledger's ---------------------------------------------------------
+// --- through the tick: the memory is a file, the delivery is the wake ledger's
 
 const claimed = { number: 4001, comments: [{ body: claimRecordComment({ session: "worker-9", branch: "agent/x-4001", worktree: "../wt-4001" }),
   createdAt: new Date(T0 - 20 * MIN).toISOString(), author: { login: "a11ign-ai-workers" } }] };
@@ -158,7 +158,7 @@ test("a fixture tick with no state directory writes nowhere and makes no herdr c
   assert.deepEqual(orders, []);
 });
 
-// --- the reading of herdr's `agent list` ----------------------------------------------------------------------------------------
+// --- the reading of herdr's `agent list`
 
 test("readAgentSessions: name to session id, an agent without an id left out, and null (never an empty map) when herdr could not be asked", () => {
   const listing = JSON.stringify({ result: { agents: [

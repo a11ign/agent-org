@@ -15,38 +15,8 @@ const POLL_MS = 100;
 const STOP_MS = 5_000;
 const MS_PER_SECOND = 1000;
 
-/** REFUSES, naming the command that makes it, when `dist` does not hold a build. */
-export function requireBuild(dist: string = `${UI_ROOT}dist`): void {
-  if (!existsSync(`${dist}/index.html`)) throw new Error(`${dist} holds no build: run \`pnpm ui:build\` first`);
-}
-
-/** A port nothing answers on, found by binding port 0 and letting it go. */
-export function freePort(): Promise<number> {
-  return new Promise((done, fail) => {
-    const server = createServer();
-    server.once("error", fail);
-    server.listen(0, "127.0.0.1", () => {
-      const address = server.address();
-      server.close(() => (typeof address === "object" && address !== null ? done(address.port) : fail(new Error("no port was bound"))));
-    });
-  });
-}
-
 /** A running site: its origin, and how to stop it. */
 export type Site = Readonly<{ origin: string; stop: () => Promise<void> }>;
-
-async function waitUntilAnswering(origin: string, stderr: () => string): Promise<void> {
-  const deadline = Date.now() + STARTUP_MS;
-  while (Date.now() < deadline) {
-    try {
-      if ((await fetch(`${origin}/tickets`)).ok) return;
-    } catch {
-      // not listening yet
-    }
-    await new Promise((done) => setTimeout(done, POLL_MS));
-  }
-  throw new Error(`astro preview did not answer at ${origin} within ${STARTUP_MS / MS_PER_SECOND} seconds: ${stderr().trim()}`);
-}
 
 /** Serves `dist/` with `astro preview` on a free port. REFUSES, before it starts anything, when there is no build. */
 export async function startSite(): Promise<Site> {
@@ -69,6 +39,36 @@ export async function startSite(): Promise<Site> {
     throw err;
   }
   return { origin, stop };
+}
+
+async function waitUntilAnswering(origin: string, stderr: () => string): Promise<void> {
+  const deadline = Date.now() + STARTUP_MS;
+  while (Date.now() < deadline) {
+    try {
+      if ((await fetch(`${origin}/tickets`)).ok) return;
+    } catch {
+      // not listening yet
+    }
+    await new Promise((done) => setTimeout(done, POLL_MS));
+  }
+  throw new Error(`astro preview did not answer at ${origin} within ${STARTUP_MS / MS_PER_SECOND} seconds: ${stderr().trim()}`);
+}
+
+/** A port nothing answers on, found by binding port 0 and letting it go. */
+export function freePort(): Promise<number> {
+  return new Promise((done, fail) => {
+    const server = createServer();
+    server.once("error", fail);
+    server.listen(0, "127.0.0.1", () => {
+      const address = server.address();
+      server.close(() => (typeof address === "object" && address !== null ? done(address.port) : fail(new Error("no port was bound"))));
+    });
+  });
+}
+
+/** REFUSES, naming the command that makes it, when `dist` does not hold a build. */
+export function requireBuild(dist: string = `${UI_ROOT}dist`): void {
+  if (!existsSync(`${dist}/index.html`)) throw new Error(`${dist} holds no build: run \`pnpm ui:build\` first`);
 }
 
 /** The headless Chromium `playwright-core` is pinned to, the build `onboard` and `doctor` install (A11-151). */

@@ -19,17 +19,17 @@ const GUIDE_PAGES = [
 
 const read = (path: string): string => readFileSync(join(ROOT, path), "utf8");
 
-/** The targets of a page's relative markdown links, without their `#anchor`: web, mail and in-page links are not files. */
-function relativeLinkTargets(markdown: string): string[] {
-  const targets = [...markdown.matchAll(/\]\(([^)\s]+)\)/g)].map(([, target]) => target ?? "");
-  return targets.filter((target) => !/^(?:[a-z]+:|#)/.test(target)).map((target) => target.split("#")[0] ?? "");
-}
-
 /** Each relative link of a file that names no file or folder, as `<file>: <target>`. */
 function brokenLinks(file: string, markdown: string, exists: (path: string) => boolean): string[] {
   return relativeLinkTargets(markdown)
     .filter((target) => !exists(join(dirname(file), target)))
     .map((target) => `${file}: ${target}`);
+}
+
+/** The targets of a page's relative markdown links, without their `#anchor`: web, mail and in-page links are not files. */
+function relativeLinkTargets(markdown: string): string[] {
+  const targets = [...markdown.matchAll(/\]\(([^)\s]+)\)/g)].map(([, target]) => target ?? "");
+  return targets.filter((target) => !/^(?:[a-z]+:|#)/.test(target)).map((target) => target.split("#")[0] ?? "");
 }
 
 /** The paths `package.json`'s `files` ships, as prefixes: an entry ships itself and everything under it. Its `!` entries only drop test files, which no README links to. */

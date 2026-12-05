@@ -27,14 +27,6 @@ export const HERDR_MANIFEST_URL = "https://herdr.dev/latest.json";
 export const HERDR_INSTALL_PAGE = "https://herdr.dev/docs/install/";
 const RELEASE_BASE = "https://github.com/herdrdev/herdr/releases/download";
 
-/** The asset for this machine, named as herdr names them: `macos-aarch64`, `linux-x86_64`. REFUSES any other platform. */
-export function herdrAsset(platform: NodeJS.Platform, arch: string): string {
-  const os = platform === "darwin" ? "macos" : platform === "linux" ? "linux" : null;
-  const cpu = arch === "arm64" ? "aarch64" : arch === "x64" ? "x86_64" : null;
-  if (os === null || cpu === null) throw new HerdrInstallRefusal(`herdr publishes no build for ${platform} on ${arch}; see ${HERDR_INSTALL_PAGE}`);
-  return `${os}-${cpu}`;
-}
-
 /** Where herdr's own installer puts it: `$HERDR_INSTALL_DIR`, else `~/.local/bin`. */
 export const herdrInstallDir = (env: Env, home: string): string => (env.HERDR_INSTALL_DIR || join(home, ".local", "bin"));
 
@@ -55,6 +47,14 @@ export function handInstallCommand(platform: NodeJS.Platform, arch: string, env:
   const dir = env.HERDR_INSTALL_DIR ? shellWord(env.HERDR_INSTALL_DIR) : "~/.local/bin";
   const side = `${dir}/herdr.download`;
   return `mkdir -p ${dir} && curl -fsSL ${RELEASE_BASE}/v${TOOL_HERDR_VERSION}/herdr-${asset} -o ${side} && chmod +x ${side} && mv ${side} ${dir}/herdr`;
+}
+
+/** The asset for this machine, named as herdr names them: `macos-aarch64`, `linux-x86_64`. REFUSES any other platform. */
+export function herdrAsset(platform: NodeJS.Platform, arch: string): string {
+  const os = platform === "darwin" ? "macos" : platform === "linux" ? "linux" : null;
+  const cpu = arch === "arm64" ? "aarch64" : arch === "x64" ? "x86_64" : null;
+  if (os === null || cpu === null) throw new HerdrInstallRefusal(`herdr publishes no build for ${platform} on ${arch}; see ${HERDR_INSTALL_PAGE}`);
+  return `${os}-${cpu}`;
 }
 
 export type HerdrInstallDeps = Readonly<{
@@ -95,22 +95,6 @@ export function realHerdrInstallDeps({ home, env, platform, arch }: Pick<HerdrIn
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 const stringAt = (from: unknown, key: string): string | null => (isObject(from) && typeof from[key] === "string" ? from[key] : null);
 
-/** The pinned release's asset URL and SHA-256 for `asset`, from herdr's manifest. REFUSES a manifest with no entry for the pin: the top-level entry is the newest version, never used. */
-function pinnedEntry(manifestText: string, asset: string): { url: string; sha256: string } {
-  let manifest: unknown;
-  try {
-    manifest = JSON.parse(manifestText);
-  } catch {
-    throw new HerdrInstallRefusal(`${HERDR_MANIFEST_URL} is not JSON`);
-  }
-  const release = isObject(manifest) && isObject(manifest.releases) ? manifest.releases[TOOL_HERDR_VERSION] : undefined;
-  if (!isObject(release)) throw new HerdrInstallRefusal(`${HERDR_MANIFEST_URL} lists no herdr ${TOOL_HERDR_VERSION}`);
-  const url = stringAt(release.assets, asset);
-  const sha256 = stringAt(release.sha256, asset);
-  if (url === null || sha256 === null) throw new HerdrInstallRefusal(`${HERDR_MANIFEST_URL} lists no ${asset} build of herdr ${TOOL_HERDR_VERSION}`);
-  return { url, sha256 };
-}
-
 /**
  * Put the pinned herdr in herdr's install dir. @returns where it is, and the version it prints
  * @throws HerdrInstallRefusal with the reason: an unsupported platform, no entry for the pin, an unreachable manifest or download, a checksum that does not match, or a binary that prints another version
@@ -130,6 +114,22 @@ export async function installHerdr(deps: HerdrInstallDeps): Promise<{ path: stri
   const path = join(herdrInstallDir(deps.env, deps.home), "herdr");
   placeVerified(binary, path, deps);
   return { path, version: TOOL_HERDR_VERSION };
+}
+
+/** The pinned release's asset URL and SHA-256 for `asset`, from herdr's manifest. REFUSES a manifest with no entry for the pin: the top-level entry is the newest version, never used. */
+function pinnedEntry(manifestText: string, asset: string): { url: string; sha256: string } {
+  let manifest: unknown;
+  try {
+    manifest = JSON.parse(manifestText);
+  } catch {
+    throw new HerdrInstallRefusal(`${HERDR_MANIFEST_URL} is not JSON`);
+  }
+  const release = isObject(manifest) && isObject(manifest.releases) ? manifest.releases[TOOL_HERDR_VERSION] : undefined;
+  if (!isObject(release)) throw new HerdrInstallRefusal(`${HERDR_MANIFEST_URL} lists no herdr ${TOOL_HERDR_VERSION}`);
+  const url = stringAt(release.assets, asset);
+  const sha256 = stringAt(release.sha256, asset);
+  if (url === null || sha256 === null) throw new HerdrInstallRefusal(`${HERDR_MANIFEST_URL} lists no ${asset} build of herdr ${TOOL_HERDR_VERSION}`);
+  return { url, sha256 };
 }
 
 /**

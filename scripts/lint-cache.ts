@@ -31,48 +31,39 @@ const KEYED_PACKAGE = /eslint|^jiti$|^typescript$/;
 
 /**
  * The files whose text is part of the key: the config, the lockfile, and the data the config reads. `eslint.config.ts` reads `blocking-calls.baseline.json` for the files its blocking-call
- * ban leaves out (A11-433), so a file dropped from that list must be linted again although neither it nor the config changed.
+ * ban leaves out (A11-433), so a file dropped from that list must be linted again although neither it nor the config changed. `eslint-suppressions.json` is ESLint's bulk
+ * suppressions, the reports the tree had when the clean-code-book configs were adopted: a report it no longer covers must fail the next run.
  */
-const CONFIG_INPUTS = ["eslint.config.ts", "pnpm-lock.yaml", "blocking-calls.baseline.json"] as const;
+const CONFIG_INPUTS = ["eslint.config.ts", "pnpm-lock.yaml", "blocking-calls.baseline.json", "eslint-suppressions.json"] as const;
 
 const readTextOrMissing = (path: string): string => (existsSync(path) ? readFileSync(path, "utf8") : "<missing>");
-
-/** The name of every dependency the manifest declares, of either kind. */
-function declaredPackages(root: string): string[] {
-  const manifestPath = join(root, "package.json");
-  if (!existsSync(manifestPath)) return [];
-  const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as { dependencies?: object; devDependencies?: object };
-  return [...Object.keys(manifest.dependencies ?? {}), ...Object.keys(manifest.devDependencies ?? {})];
-}
 
 /** The ESLint entry script installed for `root`, which `node` runs. */
 export const eslintEntryOf = (root: string): string => join(dirname(createRequire(join(root, "package.json")).resolve("eslint/package.json")), "bin", "eslint.js");
 
-/** The installed version of `name` under `root`'s `node_modules`, or `<missing>`. */
-function installedVersion(root: string, name: string): string {
-  try {
-    return (JSON.parse(readTextOrMissing(join(root, "node_modules", name, "package.json"))) as { version?: string }).version ?? "<no version>";
-  } catch {
-    return "<unreadable>";
-  }
-}
-
-/** The text every input of the cache key contributes, in a fixed order. Exported so a test can show what the key is made of. */
-export function lintCacheInputs(root: string): string[] {
-  const versions = declaredPackages(root).filter((name) => KEYED_PACKAGE.test(name)).sort().map((name) => `${name}@${installedVersion(root, name)}`);
-  const files = CONFIG_INPUTS.map((path) => `${path}\n${readTextOrMissing(join(root, path))}`);
-  return [...files, ...versions];
-}
-
-/** The key the cache directory is named by: a hash of `lintCacheInputs`. */
-export function lintCacheKey(root: string): string {
-  const hash = createHash("sha256");
-  for (const input of lintCacheInputs(root)) hash.update(`${input.length}:${input}\n`);
-  return hash.digest("hex").slice(0, KEY_LENGTH);
-}
-
 /** The directory ESLint is given as `--cache-location`: a trailing slash makes ESLint keep its cache file inside it. */
 export const lintCacheDirectory = (root: string, key: string): string => join(root, CACHE_ROOT, key);
+
+/** What a lint run needs: the repository, the ESLint to run, what to lint, and anything else to pass ESLint. */
+export interface LintRun { root: string; eslintEntry: string; targets: readonly string[]; extraArgs?: readonly string[]; output?: "terminal" | "captured"; env?: NodeJS.ProcessEnv }
+
+/** How a lint run ended: ESLint's exit status, and what it printed when the run asked for it to be captured instead of shown. */
+export interface LintResult { status: number; output: string }
+
+/** Run ESLint over `targets` with the cache keyed by the current inputs. Its output goes to the caller's terminal unless the run asks for it captured. */
+export function runKeyedEslint(run: LintRun): LintResult {
+  const key = lintCacheKey(run.root);
+  removeStaleLintCaches(run.root, key);
+  const captured = run.output === "captured";
+  const result = spawnSync(process.execPath, eslintArguments(run, key), { cwd: run.root, env: run.env ?? process.env, stdio: captured ? "pipe" : "inherit", encoding: "utf8" });
+  return { status: result.status ?? 1, output: captured ? `${result.stdout}${result.stderr}` : "" };
+}
+
+/** The ESLint arguments for a run: the keyed cache, content-hashed so a checkout that touches every mtime still hits it. */
+export function eslintArguments(run: LintRun, key: string): string[] {
+  return [run.eslintEntry, "--cache", "--cache-strategy", "content", "--cache-location", `${lintCacheDirectory(run.root, key)}/`,
+    "--no-warn-ignored", "--no-error-on-unmatched-pattern", ...(run.extraArgs ?? []), ...run.targets];
+}
 
 /** Remove every cache directory under `node_modules/.cache/eslint` that is not `key`'s: its inputs changed, so nothing reads it again. */
 export function removeStaleLintCaches(root: string, key: string): void {
@@ -83,23 +74,33 @@ export function removeStaleLintCaches(root: string, key: string): void {
   }
 }
 
-/** What a lint run needs: the repository, the ESLint to run, what to lint, and anything else to pass ESLint. */
-export interface LintRun { root: string; eslintEntry: string; targets: readonly string[]; extraArgs?: readonly string[]; output?: "terminal" | "captured"; env?: NodeJS.ProcessEnv }
-
-/** How a lint run ended: ESLint's exit status, and what it printed when the run asked for it to be captured instead of shown. */
-export interface LintResult { status: number; output: string }
-
-/** The ESLint arguments for a run: the keyed cache, content-hashed so a checkout that touches every mtime still hits it. */
-export function eslintArguments(run: LintRun, key: string): string[] {
-  return [run.eslintEntry, "--cache", "--cache-strategy", "content", "--cache-location", `${lintCacheDirectory(run.root, key)}/`,
-    "--no-warn-ignored", "--no-error-on-unmatched-pattern", ...(run.extraArgs ?? []), ...run.targets];
+/** The key the cache directory is named by: a hash of `lintCacheInputs`. */
+export function lintCacheKey(root: string): string {
+  const hash = createHash("sha256");
+  for (const input of lintCacheInputs(root)) hash.update(`${input.length}:${input}\n`);
+  return hash.digest("hex").slice(0, KEY_LENGTH);
 }
 
-/** Run ESLint over `targets` with the cache keyed by the current inputs. Its output goes to the caller's terminal unless the run asks for it captured. */
-export function runKeyedEslint(run: LintRun): LintResult {
-  const key = lintCacheKey(run.root);
-  removeStaleLintCaches(run.root, key);
-  const captured = run.output === "captured";
-  const result = spawnSync(process.execPath, eslintArguments(run, key), { cwd: run.root, env: run.env ?? process.env, stdio: captured ? "pipe" : "inherit", encoding: "utf8" });
-  return { status: result.status ?? 1, output: captured ? `${result.stdout}${result.stderr}` : "" };
+/** The text every input of the cache key contributes, in a fixed order. Exported so a test can show what the key is made of. */
+export function lintCacheInputs(root: string): string[] {
+  const versions = declaredPackages(root).filter((name) => KEYED_PACKAGE.test(name)).sort().map((name) => `${name}@${installedVersion(root, name)}`);
+  const files = CONFIG_INPUTS.map((path) => `${path}\n${readTextOrMissing(join(root, path))}`);
+  return [...files, ...versions];
+}
+
+/** The installed version of `name` under `root`'s `node_modules`, or `<missing>`. */
+function installedVersion(root: string, name: string): string {
+  try {
+    return (JSON.parse(readTextOrMissing(join(root, "node_modules", name, "package.json"))) as { version?: string }).version ?? "<no version>";
+  } catch {
+    return "<unreadable>";
+  }
+}
+
+/** The name of every dependency the manifest declares, of either kind. */
+function declaredPackages(root: string): string[] {
+  const manifestPath = join(root, "package.json");
+  if (!existsSync(manifestPath)) return [];
+  const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as { dependencies?: object; devDependencies?: object };
+  return [...Object.keys(manifest.dependencies ?? {}), ...Object.keys(manifest.devDependencies ?? {})];
 }

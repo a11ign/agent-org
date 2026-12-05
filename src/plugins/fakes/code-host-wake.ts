@@ -15,17 +15,6 @@ export const emptyWake = (): FakeWake => ({});
 /** Whether `repo` names the world's own repository: by name, by `gh`'s own placeholder, or by naming none. */
 const isHome = (world: FakeRowsWorld, repo: string | undefined): boolean => [undefined, "", "{owner}/{repo}", world.repo].includes(repo);
 
-/** The row `repo#number`, in this repository's world or among the foreign rows; `null` when the world holds none. */
-function findRow(world: FakeRowsWorld, repo: string | undefined, number: number): FakeRow | null {
-  return (isHome(world, repo) ? world.rows.get(number) : world.foreignRows.get(`${repo}#${number}`)) ?? null;
-}
-
-function rowIn(world: FakeRowsWorld, repo: string | undefined, number: number): FakeRow {
-  const row = findRow(world, repo, number);
-  if (row === null) throw new Error(`the fake holds no row ${repo ?? world.repo}#${number}`);
-  return row;
-}
-
 const iso = (world: FakeRowsWorld): string => new Date(world.now()).toISOString();
 
 export function wakeOperations(world: FakeRowsWorld): Pick<CodeHostRows, "titleAndCommentsOf" | "labelNamesOfRow" | "rowStateOf" | "labelsBodyTitleOf" | "closeHomeRowWithComment" | "fileRowWithLabels" | "lastLabelEventOf"
@@ -79,4 +68,15 @@ export function wakeOperations(world: FakeRowsWorld): Pick<CodeHostRows, "titleA
       throw new Error("the fake code host has no gh: a test of code that reaches GitHub through the code host's own runner runs against the GitHub plugin");
     },
   };
+}
+
+/** The row `repo#number`, in this repository's world or among the foreign rows; `null` when the world holds none. */
+function findRow(world: FakeRowsWorld, repo: string | undefined, number: number): FakeRow | null {
+  return (isHome(world, repo) ? world.rows.get(number) : world.foreignRows.get(`${repo}#${number}`)) ?? null;
+}
+
+function rowIn(world: FakeRowsWorld, repo: string | undefined, number: number): FakeRow {
+  const row = findRow(world, repo, number);
+  if (row === null) throw new Error(`the fake holds no row ${repo ?? world.repo}#${number}`);
+  return row;
 }

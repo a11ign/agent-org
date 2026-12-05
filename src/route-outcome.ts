@@ -35,30 +35,10 @@ const USE = "model-routing";
 const ID_PREFIX = "row-";
 const isCount = (value: number): boolean => Number.isInteger(value) && value >= 0;
 
-/**
- * THE OUTCOME OF ONE ROW, from its facts alone. Pure. A count that is not a whole number of reviews is a fact nobody read, and it THROWS rather than be taken for "no rejections" or
- * for "one": absence is not proof, and a wrong outcome line is worse than none because it is tuned from.
- */
-export function routeOutcomeOf({ mergedPr, rejectedReviews, escalated, compactions }: RouteOutcomeFacts): RouteOutcome {
-  if (!isCount(rejectedReviews) || !isCount(compactions)) {
-    throw new RangeError(`route-outcome: rejectedReviews (${String(rejectedReviews)}) and compactions (${String(compactions)}) must each be a count`);
-  }
-  if (escalated) return "escalated";
-  const { firstPassRate } = summarise([{ number: 0, haiku: false, merged: mergedPr, rejections: rejectedReviews, compactions, oversize: 0, turns: 0, costUsd: 0, unpriced: 0, effort: EFFORT_UNKNOWN }]);
-  if (firstPassRate === null) return "closed-without-merge";
-  return firstPassRate === 1 ? "merged-first-pass" : "not-first-pass";
-}
-
 export type ClosedRowDeps = Pick<DecisionDeps, "logPath" | "now" | "diagnostic" | "read" | "switches" | "switchesPath">;
 
-/** A log line as a value, or `undefined` for one that is not JSON (a half-written tail), so one bad line does not stop the read. */
-function parsed(line: string): unknown {
-  try {
-    return JSON.parse(line);
-  } catch {
-    return undefined;
-  }
-}
+/** Whether the log routed the row and holds no outcome of the vocabulary for it yet: the whole of "this row is owed a line". */
+const owed = (lines: readonly unknown[], row: number): boolean => windowReadings(lines).some((reading) => reading.row === row) && !hasOutcome(lines, row);
 
 /** Whether the log already holds a vocabulary outcome for the row: what makes a second close-out a no-op. */
 function hasOutcome(lines: readonly unknown[], row: number): boolean {
@@ -67,19 +47,6 @@ function hasOutcome(lines: readonly unknown[], row: number): boolean {
     return entry?.use === USE && entry.id === `${ID_PREFIX}${row}` && (ROUTE_OUTCOMES as readonly unknown[]).includes(entry.outcome);
   });
 }
-
-/** The log's lines as values, or `null` when the log could not be read (an absent one is quiet, any other fault goes to the diagnostic). */
-function readLog(logPath: string, read: NonNullable<ClosedRowDeps["read"]>, diagnostic: (line: string) => void): unknown[] | null {
-  try {
-    return String(read(logPath, "utf8")).split("\n").filter((line) => line !== "").map(parsed);
-  } catch (err) {
-    if ((err as { code?: string })?.code !== "ENOENT") diagnostic("agent-org: route-outcome: the decision log could not be read, so no outcome was written");
-    return null;
-  }
-}
-
-/** Whether the log routed the row and holds no outcome of the vocabulary for it yet: the whole of "this row is owed a line". */
-const owed = (lines: readonly unknown[], row: number): boolean => windowReadings(lines).some((reading) => reading.row === row) && !hasOutcome(lines, row);
 
 /** The row's lock file, beside the log (the directory the log is already in, so no directory is made for it). */
 export const rowLockPath = (logPath: string, row: number): string => `${logPath}.outcome-${row}.lock`;
@@ -138,4 +105,37 @@ export function recordClosedRow(row: number, facts: RouteOutcomeFacts, deps: Clo
       diagnostic(`agent-org: route-outcome: ${lockPath} could not be removed; the row's outcome is written, and a later close-out of it will find the lock held`);
     }
   }
+}
+
+/** The log's lines as values, or `null` when the log could not be read (an absent one is quiet, any other fault goes to the diagnostic). */
+function readLog(logPath: string, read: NonNullable<ClosedRowDeps["read"]>, diagnostic: (line: string) => void): unknown[] | null {
+  try {
+    return String(read(logPath, "utf8")).split("\n").filter((line) => line !== "").map(parsed);
+  } catch (err) {
+    if ((err as { code?: string })?.code !== "ENOENT") diagnostic("agent-org: route-outcome: the decision log could not be read, so no outcome was written");
+    return null;
+  }
+}
+
+/** A log line as a value, or `undefined` for one that is not JSON (a half-written tail), so one bad line does not stop the read. */
+function parsed(line: string): unknown {
+  try {
+    return JSON.parse(line);
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * THE OUTCOME OF ONE ROW, from its facts alone. Pure. A count that is not a whole number of reviews is a fact nobody read, and it THROWS rather than be taken for "no rejections" or
+ * for "one": absence is not proof, and a wrong outcome line is worse than none because it is tuned from.
+ */
+export function routeOutcomeOf({ mergedPr, rejectedReviews, escalated, compactions }: RouteOutcomeFacts): RouteOutcome {
+  if (!isCount(rejectedReviews) || !isCount(compactions)) {
+    throw new RangeError(`route-outcome: rejectedReviews (${String(rejectedReviews)}) and compactions (${String(compactions)}) must each be a count`);
+  }
+  if (escalated) return "escalated";
+  const { firstPassRate } = summarise([{ number: 0, haiku: false, merged: mergedPr, rejections: rejectedReviews, compactions, oversize: 0, turns: 0, costUsd: 0, unpriced: 0, effort: EFFORT_UNKNOWN }]);
+  if (firstPassRate === null) return "closed-without-merge";
+  return firstPassRate === 1 ? "merged-first-pass" : "not-first-pass";
 }

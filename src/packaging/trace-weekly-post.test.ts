@@ -24,7 +24,7 @@ const COMMENT_LIMIT = 65_536; // GitHub's limit on a comment, in characters
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
 const CLOCK = (name: string) => readFileSync(join(SHIPPED_DIR, name), "utf8");
 
-// --- fixtures -------------------------------------------------------------------------------------------------------------------------
+// --- fixtures
 
 const WEEK_BEFORE = "WEEK 2026-09-21 .. 2026-09-28  complete";
 const WEEK_COMPLETE = "WEEK 2026-09-28 .. 2026-10-05  complete";
@@ -100,7 +100,7 @@ cat "$f"
 /** The text between a comment's fences: what was posted of the report. */
 const fenced = (comment: string) => comment.split("````\n")[1];
 
-// --- the post -------------------------------------------------------------------------------------------------------------------------
+// --- the post
 
 test("#3627: the report is posted on the DECLARED repository and issue, under a one-line header naming the week and COMPLETE", () => {
   const result = run({ reports: [report({ reported: WEEK_COMPLETE, unread: 0 })] });
@@ -132,7 +132,7 @@ test("#3627: `trace` is asked for a window it can answer: a Monday (UTC) between
   assert.match(asked, /^trace -- --aggregate --since \S+ --calls 1500$/, "the first pass spends at most a pass's worth of calls");
 });
 
-// --- the declaration is read, never defaulted ------------------------------------------------------------------------------------------
+// --- the declaration is read, never defaulted
 
 test("#3627: a missing declaration FAILS and posts nothing -- the file, the repository, the issue, and an issue that is not a number", () => {
   const good = [report({ reported: WEEK_COMPLETE, unread: 0 })];
@@ -151,7 +151,7 @@ test("#3627: a missing declaration FAILS and posts nothing -- the file, the repo
   }
 });
 
-// --- size: split, never truncated -------------------------------------------------------------------------------------------------------
+// --- size: split, never truncated
 
 test("#3627: a report over the comment limit is SPLIT across comments, every one under the limit, and the parts are the whole report", () => {
   const filler = Array.from({ length: 2400 }, (_, index) => `- definition ${index}: ${"x".repeat(60)}`); // about 160 KB
@@ -166,7 +166,7 @@ test("#3627: a report over the comment limit is SPLIT across comments, every one
   assert.match(result.comments[1].split("\n")[0], new RegExp(`part 2 of ${result.comments.length}$`));
 });
 
-// --- a failure is a failed unit ----------------------------------------------------------------------------------------------------------
+// --- a failure is a failed unit
 
 test("#3627: every way the report or the post can fail leaves a NON-ZERO status, and a failed run posts nothing it cannot stand behind", () => {
   const good = report({ reported: WEEK_COMPLETE, unread: 0 });
@@ -186,7 +186,7 @@ test("#3627: every way the report or the post can fail leaves a NON-ZERO status,
   assert.equal(run({ reports: [good], traceFails: true }).comments.length, 0, "a trace that failed posts no comment");
 });
 
-// --- the passes ------------------------------------------------------------------------------------------------------------------------
+// --- the passes
 
 test("#3627: it loops until nothing is unread -- two passes when the first leaves rows, and the header says so", () => {
   const result = run({ reports: [report({ reported: WEEK_PARTIAL, unread: 300 }), report({ reported: WEEK_COMPLETE, unread: 0 })] });
@@ -219,7 +219,7 @@ test("#3627: a pass's budget is the pool's remainder above the reserve, capped a
   assert.deepEqual(result.trace.map((line) => /--calls (\d+)$/.exec(line)?.[1]), ["1500", "400", "1500"]);
 });
 
-// --- the clock and the service -----------------------------------------------------------------------------------------------------------
+// --- the clock and the service
 
 test("#3627: the timer fires Mondays at 07:30 London, catches up when asleep, and does NOT start its service at install", () => {
   const timer = CLOCK("trace-weekly.timer.in");

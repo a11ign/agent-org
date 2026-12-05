@@ -50,18 +50,32 @@ const isExempt = (file: string): boolean => file.startsWith(PLUGIN_DIRECTORY);
 type Allowance = { spawns: number; calls: number };
 type Baseline = { files: Record<string, Allowance> };
 
-/** What the inventory says of a file, in the baseline's two numbers. `calls` is the sum of the shape counts. */
-function allowanceOf(entry: Inventory["files"][string]): Allowance {
-  return { spawns: entry.spawns, calls: Object.values(entry.calls).reduce((sum, count) => sum + count, 0) };
+const WHERE_NEW_CODE_GOES = "A call to GitHub belongs in `plugins/github/`, behind the codeHost contract (`src/plugins/contracts/code-host.ts`): not into a baselined file, and do not raise the baseline.";
+
+const spawn = (callee: string, args: string[]): string => `${callee}("${COMMAND}", [${args.map((arg) => JSON.stringify(arg)).join(", ")}]);\n`;
+
+/** Judge `files` against the baseline `before` would be written as. Every control below goes through this, so none can touch the committed baseline. */
+function judge(before: Record<string, string>, after: Record<string, string>): { baseline: Baseline; found: string[]; inventory: Inventory } {
+  const old = tree(before);
+  const next = tree(after);
+  try {
+    const baseline = baselineOf(buildInventory(old.root));
+    const inventory = buildInventory(next.root);
+    return { baseline, inventory, found: offenders(inventory, baseline) };
+  } finally {
+    old.done();
+    next.done();
+  }
 }
 
-/** The baseline a tree would be written as: every inventory file outside the exemptions. How `docs/gh-call-baseline.json` was first produced. */
-function baselineOf(inventory: Inventory): Baseline {
-  const files: Record<string, Allowance> = {};
-  for (const [file, entry] of Object.entries(inventory.files)) {
-    if (!isExempt(file)) files[file] = allowanceOf(entry);
+/** A throwaway tree, `files` keyed by path under it, removed by the caller through the returned `done`. */
+function tree(files: Record<string, string>): { root: string; done: () => void } {
+  const root = mkdtempSync(join(tmpdir(), "gh-call-ratchet-"));
+  for (const [path, text] of Object.entries(files)) {
+    mkdirSync(dirname(join(root, path)), { recursive: true });
+    writeFileSync(join(root, path), text);
   }
-  return { files };
+  return { root, done: () => rmSync(root, { recursive: true, force: true }) };
 }
 
 /** One line per offender, each naming the file and both numbers; empty when the tree holds no more than the baseline allows. */
@@ -80,32 +94,18 @@ function offenders(inventory: Inventory, baseline: Baseline): string[] {
   return found;
 }
 
-const WHERE_NEW_CODE_GOES = "A call to GitHub belongs in `plugins/github/`, behind the codeHost contract (`src/plugins/contracts/code-host.ts`): not into a baselined file, and do not raise the baseline.";
-
-const spawn = (callee: string, args: string[]): string => `${callee}("${COMMAND}", [${args.map((arg) => JSON.stringify(arg)).join(", ")}]);\n`;
-
-/** A throwaway tree, `files` keyed by path under it, removed by the caller through the returned `done`. */
-function tree(files: Record<string, string>): { root: string; done: () => void } {
-  const root = mkdtempSync(join(tmpdir(), "gh-call-ratchet-"));
-  for (const [path, text] of Object.entries(files)) {
-    mkdirSync(dirname(join(root, path)), { recursive: true });
-    writeFileSync(join(root, path), text);
-  }
-  return { root, done: () => rmSync(root, { recursive: true, force: true }) };
+/** What the inventory says of a file, in the baseline's two numbers. `calls` is the sum of the shape counts. */
+function allowanceOf(entry: Inventory["files"][string]): Allowance {
+  return { spawns: entry.spawns, calls: Object.values(entry.calls).reduce((sum, count) => sum + count, 0) };
 }
 
-/** Judge `files` against the baseline `before` would be written as. Every control below goes through this, so none can touch the committed baseline. */
-function judge(before: Record<string, string>, after: Record<string, string>): { baseline: Baseline; found: string[]; inventory: Inventory } {
-  const old = tree(before);
-  const next = tree(after);
-  try {
-    const baseline = baselineOf(buildInventory(old.root));
-    const inventory = buildInventory(next.root);
-    return { baseline, inventory, found: offenders(inventory, baseline) };
-  } finally {
-    old.done();
-    next.done();
+/** The baseline a tree would be written as: every inventory file outside the exemptions. How `docs/gh-call-baseline.json` was first produced. */
+function baselineOf(inventory: Inventory): Baseline {
+  const files: Record<string, Allowance> = {};
+  for (const [file, entry] of Object.entries(inventory.files)) {
+    if (!isExempt(file)) files[file] = allowanceOf(entry);
   }
+  return { files };
 }
 
 const BASE = { "src/a.ts": spawn("execFileSync", ["issue", "list"]), "src/b.ts": "export const none = 1;\n" };

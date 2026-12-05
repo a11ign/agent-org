@@ -35,6 +35,24 @@ afterEach(() => forgetActivation());
 let nextLedger = 0;
 
 /**
+ * Sends `text` through a fresh harness whose readers are `overrides`, and hands back the provider with what the checker returned.
+ * @param {Partial<import("./placeholders.ts").Readers>} overrides @param {string} text
+ */
+async function replyOver(overrides: Partial<import("./placeholders.ts").Readers>, text: string) {
+  const { reply, provider } = harness(overrides);
+  return { provider, result: /** @type {any} */ (await reply.send(text)) };
+}
+
+/** @param {Partial<import("./placeholders.ts").Readers>} [overrides] @param {{maxText?: number}} [options] */
+function harness(overrides: Partial<import("./placeholders.ts").Readers> = {}, { maxText }: { maxText?: number; } = {}) {
+  const provider = createFakeProvider();
+  const ledger = createLedger({ path: join(scratch, `ledger-${nextLedger += 1}.jsonl`), now: () => NOW });
+  const { readers, calls } = fixtureReaders(overrides);
+  const reply = createReply({ send: (message) => provider.send(message), ledger, readers, now: () => NOW, maxText });
+  return { provider, ledger, reply, calls };
+}
+
+/**
  * Fixture readers that count their calls. `overrides` replace a reader whole, so a case can make one throw or return nothing.
  * @param {Partial<import("./placeholders.ts").Readers>} [overrides]
  */
@@ -57,24 +75,6 @@ function fixtureReaders(overrides: Partial<import("./placeholders.ts").Readers> 
     ...Object.fromEntries(Object.entries(overrides).map(([name, read]) => [name, counted(name, /** @type {Function} */ (read))])),
   });
   return { readers, calls };
-}
-
-/** @param {Partial<import("./placeholders.ts").Readers>} [overrides] @param {{maxText?: number}} [options] */
-function harness(overrides: Partial<import("./placeholders.ts").Readers> = {}, { maxText }: { maxText?: number; } = {}) {
-  const provider = createFakeProvider();
-  const ledger = createLedger({ path: join(scratch, `ledger-${nextLedger += 1}.jsonl`), now: () => NOW });
-  const { readers, calls } = fixtureReaders(overrides);
-  const reply = createReply({ send: (message) => provider.send(message), ledger, readers, now: () => NOW, maxText });
-  return { provider, ledger, reply, calls };
-}
-
-/**
- * Sends `text` through a fresh harness whose readers are `overrides`, and hands back the provider with what the checker returned.
- * @param {Partial<import("./placeholders.ts").Readers>} overrides @param {string} text
- */
-async function replyOver(overrides: Partial<import("./placeholders.ts").Readers>, text: string) {
-  const { reply, provider } = harness(overrides);
-  return { provider, result: /** @type {any} */ (await reply.send(text)) };
 }
 
 const PLACEHOLDERS_ONLY = "#{{pr:2881.number}} is {{pr:2881.state}}, review {{pr:2881.review}}; {{ready.count}} ready.";

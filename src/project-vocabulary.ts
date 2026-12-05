@@ -31,50 +31,28 @@ const isObject = (value: unknown): value is Record<string, unknown> => typeof va
 /** @param {unknown} value */
 const describe = (value: unknown) => (value === null ? "null" : Array.isArray(value) ? "an array" : `a ${typeof value}`);
 
-/** @param {Record<string, unknown>} holder @param {string} name @param {string} path */
-function requiredObject(holder: Record<string, unknown>, name: string, path: string) {
-  if (!Object.hasOwn(holder, name)) throw new ProjectDeclarationRefusal(`${path}${name}`, "it is missing", SOURCE);
-  const value = holder[name];
-  if (!isObject(value)) throw new ProjectDeclarationRefusal(`${path}${name}`, `it must be an object, not ${describe(value)}`, SOURCE);
-  return value;
-}
+let cached: Readonly<Vocabulary> | undefined;
 
-/** @param {Record<string, unknown>} holder @param {string} name @param {string} path */
-function requiredString(holder: Record<string, unknown>, name: string, path: string) {
-  if (!Object.hasOwn(holder, name)) throw new ProjectDeclarationRefusal(`${path}${name}`, "it is missing", SOURCE);
-  const value = holder[name];
-  if (typeof value !== "string" || value === "") {
-    throw new ProjectDeclarationRefusal(`${path}${name}`, `it must be a non-empty string, not ${describe(value)}`, SOURCE);
-  }
-  return value;
-}
-
-/**
- * `vocabulary.resources`: `FLEET_LAB_PATTERNS`' own values, moved out of `acceptance-commands.ts`. An
- * ABSENT list reads as empty -- a project with no fleet or lab has none of its own, and adds to no floor
- * the tool enforces itself, because every entry here is a11ign's alone.
- * @param {Record<string, unknown>} vocabulary
- * @returns {ResourcePattern[]}
- */
-function readResources(vocabulary: Record<string, unknown>): ResourcePattern[] {
-  if (!Object.hasOwn(vocabulary, "resources")) return [];
-  const list = vocabulary.resources;
-  if (!Array.isArray(list)) {
-    throw new ProjectDeclarationRefusal("vocabulary.resources", `it must be a list, not ${describe(list)}`, SOURCE);
-  }
-  return list.map((entry, index) => {
-    const at = `vocabulary.resources[${index}]`;
-    if (!isObject(entry)) throw new ProjectDeclarationRefusal(at, `it must be an object, not ${describe(entry)}`, SOURCE);
-    const pattern = requiredString(entry, "pattern", `${at}.`);
-    const reason = requiredString(entry, "reason", `${at}.`);
-    const named = Object.hasOwn(entry, "named") ? entry.named : false;
-    if (typeof named !== "boolean") throw new ProjectDeclarationRefusal(`${at}.named`, `it must be a boolean, not ${describe(named)}`, SOURCE);
+/** The a11ign vocabulary, read once from `.agent-org/project.json` at `HOME_CHECKOUT`. @returns {Readonly<Vocabulary>} */
+export function homeVocabulary(): Readonly<Vocabulary> {
+  if (HOME_CHECKOUT === TICKET_ONLY_CHECKOUT) return ticketOnlyVocabulary();
+  if (cached === undefined) {
+    const path = `${HOME_CHECKOUT}/${SOURCE}`;
+    let text: string;
     try {
-      return { pattern: new RegExp(pattern), reason, named };
+      text = readFileSync(path, "utf8");
     } catch (cause) {
-      throw new ProjectDeclarationRefusal(`${at}.pattern`, "it is not a regular expression", SOURCE, { cause });
+      throw new ProjectDeclarationRefusal("(file)", "the declaration cannot be read", path, { cause });
     }
-  });
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(text);
+    } catch (cause) {
+      throw new ProjectDeclarationRefusal("(file)", "it is not valid JSON", path, { cause });
+    }
+    cached = parseVocabulary(parsed);
+  }
+  return cached;
 }
 
 /**
@@ -117,6 +95,52 @@ export function parseVocabulary(parsed: unknown): Readonly<Vocabulary> {
   });
 }
 
+/** @param {Record<string, unknown>} holder @param {string} name @param {string} path */
+function requiredString(holder: Record<string, unknown>, name: string, path: string) {
+  if (!Object.hasOwn(holder, name)) throw new ProjectDeclarationRefusal(`${path}${name}`, "it is missing", SOURCE);
+  const value = holder[name];
+  if (typeof value !== "string" || value === "") {
+    throw new ProjectDeclarationRefusal(`${path}${name}`, `it must be a non-empty string, not ${describe(value)}`, SOURCE);
+  }
+  return value;
+}
+
+/**
+ * `vocabulary.resources`: `FLEET_LAB_PATTERNS`' own values, moved out of `acceptance-commands.ts`. An
+ * ABSENT list reads as empty -- a project with no fleet or lab has none of its own, and adds to no floor
+ * the tool enforces itself, because every entry here is a11ign's alone.
+ * @param {Record<string, unknown>} vocabulary
+ * @returns {ResourcePattern[]}
+ */
+function readResources(vocabulary: Record<string, unknown>): ResourcePattern[] {
+  if (!Object.hasOwn(vocabulary, "resources")) return [];
+  const list = vocabulary.resources;
+  if (!Array.isArray(list)) {
+    throw new ProjectDeclarationRefusal("vocabulary.resources", `it must be a list, not ${describe(list)}`, SOURCE);
+  }
+  return list.map((entry, index) => {
+    const at = `vocabulary.resources[${index}]`;
+    if (!isObject(entry)) throw new ProjectDeclarationRefusal(at, `it must be an object, not ${describe(entry)}`, SOURCE);
+    const pattern = requiredString(entry, "pattern", `${at}.`);
+    const reason = requiredString(entry, "reason", `${at}.`);
+    const named = Object.hasOwn(entry, "named") ? entry.named : false;
+    if (typeof named !== "boolean") throw new ProjectDeclarationRefusal(`${at}.named`, `it must be a boolean, not ${describe(named)}`, SOURCE);
+    try {
+      return { pattern: new RegExp(pattern), reason, named };
+    } catch (cause) {
+      throw new ProjectDeclarationRefusal(`${at}.pattern`, "it is not a regular expression", SOURCE, { cause });
+    }
+  });
+}
+
+/** @param {Record<string, unknown>} holder @param {string} name @param {string} path */
+function requiredObject(holder: Record<string, unknown>, name: string, path: string) {
+  if (!Object.hasOwn(holder, name)) throw new ProjectDeclarationRefusal(`${path}${name}`, "it is missing", SOURCE);
+  const value = holder[name];
+  if (!isObject(value)) throw new ProjectDeclarationRefusal(`${path}${name}`, `it must be an object, not ${describe(value)}`, SOURCE);
+  return value;
+}
+
 /**
  * What a ticket-only run reads (`isTicketOnlyRun`): the project's GitHub labels and files, which a ticket worker never touches. Parsed through
  * `parseVocabulary`, so its shape is checked like a declared one.
@@ -132,30 +156,6 @@ function ticketOnlyVocabulary(): Readonly<Vocabulary> {
     fleetQuestion: "Does the acceptance need the fleet or the lab",
     resources: [],
   } });
-}
-
-let cached: Readonly<Vocabulary> | undefined;
-
-/** The a11ign vocabulary, read once from `.agent-org/project.json` at `HOME_CHECKOUT`. @returns {Readonly<Vocabulary>} */
-export function homeVocabulary(): Readonly<Vocabulary> {
-  if (HOME_CHECKOUT === TICKET_ONLY_CHECKOUT) return ticketOnlyVocabulary();
-  if (cached === undefined) {
-    const path = `${HOME_CHECKOUT}/${SOURCE}`;
-    let text: string;
-    try {
-      text = readFileSync(path, "utf8");
-    } catch (cause) {
-      throw new ProjectDeclarationRefusal("(file)", "the declaration cannot be read", path, { cause });
-    }
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(text);
-    } catch (cause) {
-      throw new ProjectDeclarationRefusal("(file)", "it is not valid JSON", path, { cause });
-    }
-    cached = parseVocabulary(parsed);
-  }
-  return cached;
 }
 
 const vocabulary = homeVocabulary();

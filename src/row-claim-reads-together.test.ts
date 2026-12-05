@@ -44,22 +44,6 @@ const isWrite = (args: string[]) => args[0] === "label" || (args[0] === "issue" 
 // agent-org#1302: the row's labels and state are read over REST, `gh api repos/<repo>/issues/<n>`, not `gh issue view`
 const isLabelRead = (args: string[]) => args[0] === "api" && /^repos\/[^/]+\/[^/]+\/issues\/3566$/.test(args[1] ?? "");
 
-/** What `gh` answers, by argv: a row with nothing in its way, whose body is `options.body`. */
-function ghAnswer(args: string[], options: Options = {}): string {
-  if ((options.refuse ?? []).some((word) => args.includes(word))) {
-    throw Object.assign(new Error("Command failed: gh"), { status: 1, stderr: "HTTP 502", stdout: "" });
-  }
-  if (isLabelRead(args)) return JSON.stringify({ number: 3566, title: "A row", labels: options.labels ?? [], state: "open" });
-  if (args[0] === "issue" && args[1] === "view") {
-    if (fieldsOf(args) === "blockedBy") return JSON.stringify({ blockedBy: { nodes: [] } });
-    if (fieldsOf(args).split(",").includes("body")) return JSON.stringify({ body: options.body ?? NO_REGION, labels: (options.labels ?? []) });
-    return JSON.stringify({ number: 3566, title: "A row", labels: options.labels ?? [], state: "OPEN" });
-  }
-  if (readsRowsByLabel(args) !== null) return connectionOf([]);
-  if (isWrite(args)) return "";
-  return "[]";
-}
-
 /**
  * What a test hands the claim as its `run`: nothing it may reach `gh` through (A11-160, step 7: the claim's `gh` is the code host's). The code host is the GitHub plugin's own over an `exec` that notes each call and
  * answers by argv, ONE AT A TIME: this file is about WHEN the claim's reads wait, in the command language the plugin builds, so it runs the plugin's operations and not the fake's.
@@ -75,6 +59,22 @@ function sequentialRun(seen: Call[], options: Options = {}) {
     }
   } })));
   return noGh as never;
+}
+
+/** What `gh` answers, by argv: a row with nothing in its way, whose body is `options.body`. */
+function ghAnswer(args: string[], options: Options = {}): string {
+  if ((options.refuse ?? []).some((word) => args.includes(word))) {
+    throw Object.assign(new Error("Command failed: gh"), { status: 1, stderr: "HTTP 502", stdout: "" });
+  }
+  if (isLabelRead(args)) return JSON.stringify({ number: 3566, title: "A row", labels: options.labels ?? [], state: "open" });
+  if (args[0] === "issue" && args[1] === "view") {
+    if (fieldsOf(args) === "blockedBy") return JSON.stringify({ blockedBy: { nodes: [] } });
+    if (fieldsOf(args).split(",").includes("body")) return JSON.stringify({ body: options.body ?? NO_REGION, labels: (options.labels ?? []) });
+    return JSON.stringify({ number: 3566, title: "A row", labels: options.labels ?? [], state: "OPEN" });
+  }
+  if (readsRowsByLabel(args) !== null) return connectionOf([]);
+  if (isWrite(args)) return "";
+  return "[]";
 }
 
 /** A `run` that is never to reach `gh`: the claim's `git` and board snapshot only. */

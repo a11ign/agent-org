@@ -23,53 +23,9 @@ const TERMINAL = "http://127.0.0.1:7318/?ws={workspace}&pane={pane}&view=termina
 const POLL_WAIT_MS = 6_500;
 const BOARD_WAIT_MS = 30_000;
 
-/** A free port on 127.0.0.1, found by binding port 0 and letting it go. */
-function freePort(): Promise<number> {
-  return new Promise((done, fail) => {
-    const server = createServer().once("error", fail).listen(0, "127.0.0.1", () => {
-      const address = server.address();
-      server.close(() => (typeof address === "object" && address !== null ? done(address.port) : fail(new Error("no port was bound"))));
-    });
-  });
-}
-
-/** The stand-in instance: the answers the board's page reads, with the one run on the pane `pane()` names now. */
-function instanceAnswering(pane: () => string): Server {
-  const entry = () => ({ ticket: { key: "T-1", title: "a run", url: "" }, repos: [], model: "opus", effort: "high", queuedAt: 1, phase: "running", startedAt: 3, workspace: pane().split(":")[0], pane: pane() });
-  const answers: Record<string, () => unknown> = {
-    "/api/config": () => ({ models: ["opus"], efforts: ["high"], max: 3, terminal: TERMINAL, choice: { model: "opus", effort: "high" } }),
-    "/api/queue": () => ({ entries: [entry()], max: 3, paused: true, pulls: {} }),
-    "/api/tickets": () => [],
-    "/api/parents": () => [],
-  };
-  return createServer((request, response) => {
-    const answer = answers[request.url ?? ""];
-    response.writeHead(answer === undefined ? 404 : 200, { "Content-Type": "application/json" });
-    response.end(JSON.stringify(answer === undefined ? { error: `no route ${request.url}` } : answer()));
-  });
-}
-
 const listen = (server: Server, port: number): Promise<void> => new Promise((done) => { server.listen(port, "127.0.0.1", done); });
 const close = (server: Server): Promise<void> => new Promise((done) => { server.closeAllConnections(); server.close(() => done()); });
 const sleep = (ms: number): Promise<void> => new Promise((done) => { setTimeout(done, ms); });
-
-/** The throwaway host file, board key and herdr stub in `dir`, and the board page started from them. */
-async function startBoard(dir: string, port: number, uiPort: number): Promise<Readonly<{ ui: ChildProcess; hostPath: string }>> {
-  const stateDir = join(dir, "state");
-  mkdirSync(join(stateDir, "tickets"), { recursive: true });
-  mkdirSync(join(dir, "stub"), { recursive: true });
-  const hostPath = join(dir, "host.json");
-  writeFileSync(hostPath, JSON.stringify(captureHost({ checkout: CHECKOUT, stateDir, binDir: join(dir, "bin"), port, uiPort, keyPath: join(dir, "linear-key") })), { mode: 0o600 });
-  writeFileSync(join(dir, "linear-key"), "placeholder\n", { mode: 0o600 });
-  writeFileSync(join(stateDir, "tickets", "board.key"), `${BOARD_KEY}\n`, { mode: 0o600 });
-  writeFileSync(join(dir, "stub", "herdr"), HERDR_STUB);
-  chmodSync(join(dir, "stub", "herdr"), 0o755);
-  const env = { ...process.env, [HOST_FILE_ENV]: hostPath, XDG_CONFIG_HOME: join(dir, "xdg"), PATH: `${join(dir, "stub")}${delimiter}${process.env.PATH ?? ""}` };
-  const ui = spawn(process.execPath, [join(CHECKOUT, "src", "bin.ts"), "ticket:ui", "--no-open"], { env, stdio: "ignore" });
-  const until = Date.now() + BOARD_WAIT_MS;
-  while (Date.now() < until && !(await fetch(`http://127.0.0.1:${uiPort}/`).then(() => true, () => false))) await sleep(100);
-  return { ui, hostPath };
-}
 
 /** What the tab shows: the Reconnecting line, the red banner's message, and the href of the run's Talk to it link (the header's), decoded, or empty when the page draws none. */
 const shown = (page: Page) => page.evaluate(() => {
@@ -82,11 +38,6 @@ const shown = (page: Page) => page.evaluate(() => {
 });
 
 const checks: string[] = [];
-function expectThat<T>(label: string, got: T, holds: (value: T) => boolean): void {
-  const ok = holds(got);
-  checks.push(`${ok ? "PASS" : "FAIL"}: ${label}${ok ? "" : ` (got ${JSON.stringify(got)})`}`);
-  if (!ok) throw new Error(`${label}: got ${JSON.stringify(got)}`);
-}
 
 async function main(dir: string): Promise<void> {
   let pane = "w1:p1";
@@ -137,6 +88,56 @@ async function main(dir: string): Promise<void> {
     ui.kill("SIGTERM");
     await close(instance).catch(() => undefined);
   }
+}
+
+function expectThat<T>(label: string, got: T, holds: (value: T) => boolean): void {
+  const ok = holds(got);
+  checks.push(`${ok ? "PASS" : "FAIL"}: ${label}${ok ? "" : ` (got ${JSON.stringify(got)})`}`);
+  if (!ok) throw new Error(`${label}: got ${JSON.stringify(got)}`);
+}
+
+/** The throwaway host file, board key and herdr stub in `dir`, and the board page started from them. */
+async function startBoard(dir: string, port: number, uiPort: number): Promise<Readonly<{ ui: ChildProcess; hostPath: string }>> {
+  const stateDir = join(dir, "state");
+  mkdirSync(join(stateDir, "tickets"), { recursive: true });
+  mkdirSync(join(dir, "stub"), { recursive: true });
+  const hostPath = join(dir, "host.json");
+  writeFileSync(hostPath, JSON.stringify(captureHost({ checkout: CHECKOUT, stateDir, binDir: join(dir, "bin"), port, uiPort, keyPath: join(dir, "linear-key") })), { mode: 0o600 });
+  writeFileSync(join(dir, "linear-key"), "placeholder\n", { mode: 0o600 });
+  writeFileSync(join(stateDir, "tickets", "board.key"), `${BOARD_KEY}\n`, { mode: 0o600 });
+  writeFileSync(join(dir, "stub", "herdr"), HERDR_STUB);
+  chmodSync(join(dir, "stub", "herdr"), 0o755);
+  const env = { ...process.env, [HOST_FILE_ENV]: hostPath, XDG_CONFIG_HOME: join(dir, "xdg"), PATH: `${join(dir, "stub")}${delimiter}${process.env.PATH ?? ""}` };
+  const ui = spawn(process.execPath, [join(CHECKOUT, "src", "bin.ts"), "ticket:ui", "--no-open"], { env, stdio: "ignore" });
+  const until = Date.now() + BOARD_WAIT_MS;
+  while (Date.now() < until && !(await fetch(`http://127.0.0.1:${uiPort}/`).then(() => true, () => false))) await sleep(100);
+  return { ui, hostPath };
+}
+
+/** The stand-in instance: the answers the board's page reads, with the one run on the pane `pane()` names now. */
+function instanceAnswering(pane: () => string): Server {
+  const entry = () => ({ ticket: { key: "T-1", title: "a run", url: "" }, repos: [], model: "opus", effort: "high", queuedAt: 1, phase: "running", startedAt: 3, workspace: pane().split(":")[0], pane: pane() });
+  const answers: Record<string, () => unknown> = {
+    "/api/config": () => ({ models: ["opus"], efforts: ["high"], max: 3, terminal: TERMINAL, choice: { model: "opus", effort: "high" } }),
+    "/api/queue": () => ({ entries: [entry()], max: 3, paused: true, pulls: {} }),
+    "/api/tickets": () => [],
+    "/api/parents": () => [],
+  };
+  return createServer((request, response) => {
+    const answer = answers[request.url ?? ""];
+    response.writeHead(answer === undefined ? 404 : 200, { "Content-Type": "application/json" });
+    response.end(JSON.stringify(answer === undefined ? { error: `no route ${request.url}` } : answer()));
+  });
+}
+
+/** A free port on 127.0.0.1, found by binding port 0 and letting it go. */
+function freePort(): Promise<number> {
+  return new Promise((done, fail) => {
+    const server = createServer().once("error", fail).listen(0, "127.0.0.1", () => {
+      const address = server.address();
+      server.close(() => (typeof address === "object" && address !== null ? done(address.port) : fail(new Error("no port was bound"))));
+    });
+  });
 }
 
 const dir = mkdtempSync(join(tmpdir(), "agent-org-restart-check-"));

@@ -39,7 +39,7 @@ const TITLE = "Mixed Windows build across the fleet: 3 boxes behind 26100.2033";
 const incident = (number: number, createdAt: string, title = TITLE): Incident => ({ number, title, createdAt });
 const reading = (list: Incident[] | null) => fleetBuildMixedReading({ now: NOW, incident: list });
 
-// --- the constants, pinned to the copy `fleet-watch` writes (the row's contract) ----------------------------------------------------------
+// --- the constants, pinned to the copy `fleet-watch` writes (the row's contract)
 
 test("the bound is four hours and the line is the one the control row files, verbatim", () => {
   assert.equal(FLEET_BUILD_MIXED_HOURS, 4);
@@ -47,7 +47,7 @@ test("the bound is four hours and the line is the one the control row files, ver
   assert.equal(SIGNALS.FLEET_BUILD_MIXED, SIGNAL);
 });
 
-// --- the reading -------------------------------------------------------------------------------------------------------------------------
+// --- the reading
 
 test("POSITIVE CONTROL: an incident open 4 h 30 min trips, names its number, box count and age, and first tripped four hours after it opened", () => {
   const opened = "2026-10-11T07:30:00Z";
@@ -100,7 +100,7 @@ test("a read it cannot make is UNKNOWN, never clear: a refused list is null, and
   assert.equal(reading([incident(4441, "not a date"), incident(4442, "2026-10-11T05:00:00Z")]).status, "tripped", "a tripped incident wins over an undated one");
 });
 
-// --- the reader ---------------------------------------------------------------------------------------------------------------------------
+// --- the reader
 
 /** A fake `gh` that answers by URL and records every call; nothing here reaches GitHub. */
 function fakeGh(answer: string | Error) {
@@ -134,7 +134,7 @@ test("the reader's refusals are nulls, never an empty answer: a failed call, tex
   assert.deepEqual(readFleetBuildIncidents(fakeGh("[]").gh, REPO), [], "an empty list is a true answer: no incident");
 });
 
-// --- the order ----------------------------------------------------------------------------------------------------------------------------
+// --- the order
 
 const QUIET = { now: NOW, lastMergedAt: NOW - HOUR, work: { greenPrs: 0, claimableRows: 0 }, redPrs: [], refusals: {},
   drift: { behind: 0, ahead: 0, dirty: [] }, primarySince: null };

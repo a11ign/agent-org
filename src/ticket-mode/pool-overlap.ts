@@ -19,15 +19,6 @@ import { withinTime } from "../install/time-limit.ts";
 import type { PoolContext } from "./pool-context.ts";
 import { join } from "node:path";
 
-/** Record the Region of `description` on the run `key`, when it is not the one the run holds. Nothing is written for a run that is gone or holds it already. */
-export function noteRegion(ctx: PoolContext, key: string, description: string): void {
-  const entry = ctx.store.get().entries.find((each) => each.ticket.key === key);
-  if (entry === undefined || !isQueuedOrLive(entry)) return;
-  // A ticket stored on the queue before its text was read has none: it names no Region.
-  const paths = regionClaimsOf(description ?? "", Object.keys(ctx.settings.clones));
-  if (!sameList(entry.regionPaths, paths)) update(ctx, (queue) => recordRegionPaths(queue, key, paths));
-}
-
 /** Whether a run is queued, or at work. PURE. */
 const isQueuedOrLive = (entry: Entry): boolean => entry.phase === "queued" || entry.phase === "starting" || entry.phase === "running";
 
@@ -41,6 +32,15 @@ export function followOverlaps(ctx: PoolContext): void {
   for (const entry of entries) if (entry.regionPaths === undefined && isQueuedOrLive(entry)) noteRegion(ctx, entry.ticket.key, entry.ticket.description);
   const next = dropSettledOverlapStacks(ctx.store.get());
   if (next !== ctx.store.get()) update(ctx, () => next);
+}
+
+/** Record the Region of `description` on the run `key`, when it is not the one the run holds. Nothing is written for a run that is gone or holds it already. */
+export function noteRegion(ctx: PoolContext, key: string, description: string): void {
+  const entry = ctx.store.get().entries.find((each) => each.ticket.key === key);
+  if (entry === undefined || !isQueuedOrLive(entry)) return;
+  // A ticket stored on the queue before its text was read has none: it names no Region.
+  const paths = regionClaimsOf(description ?? "", Object.keys(ctx.settings.clones));
+  if (!sameList(entry.regionPaths, paths)) update(ctx, (queue) => recordRegionPaths(queue, key, paths));
 }
 
 /** Record the run each of `starts` stacks on, before its worker is prepared: the brief reads it (`stackedOn`). */
@@ -120,15 +120,6 @@ function isWorktreeToRead(ctx: PoolContext, entry: Entry): boolean {
   return atWork && repo !== null && ctx.settings.clones[repo] !== undefined && pullsOf(entry).length === 0 && worktreesIn(runPlace(ctx, entry).folder).includes(repo);
 }
 
-/** The files `HEAD` of `worktree` has beyond the default branch (`git diff --name-only <base>...HEAD`), each as `<repo>:<path>`, from the first of {@link DIFF_BASES} the worktree has. Throws when none is there or git fails. */
-async function committedFilesOf(git: Git, worktree: string, repo: string): Promise<string[]> {
-  for (const base of DIFF_BASES) {
-    const has = await git(worktree, ["rev-parse", "--verify", "--quiet", base]).then(() => true, () => false);
-    if (has) return (await git(worktree, ["diff", "--name-only", `${base}...HEAD`])).split("\n").filter((file) => file !== "").map((file) => `${repo}:${file}`);
-  }
-  throw new Error(`the worktree has none of ${DIFF_BASES.join(", ")} to diff from`);
-}
-
 /**
  * Record the files each of `runs` has committed in its worktree (A11-452): `git diff --name-only <default>...HEAD` in the worktree of its repository, all at once and each given `ctx.readMs`. A run whose worktree is not there or cannot be read
  * clears what it held, and holds its repository as before; so does one with no commit. A failed or late read is logged once for the run. Never throws.
@@ -151,4 +142,13 @@ export async function readCommittedFiles(ctx: PoolContext, runs: readonly Entry[
   }));
   const read = new Map(found.filter((each) => each !== null));
   if (read.size > 0) update(ctx, (queue) => recordCommittedFiles(queue, read));
+}
+
+/** The files `HEAD` of `worktree` has beyond the default branch (`git diff --name-only <base>...HEAD`), each as `<repo>:<path>`, from the first of {@link DIFF_BASES} the worktree has. Throws when none is there or git fails. */
+async function committedFilesOf(git: Git, worktree: string, repo: string): Promise<string[]> {
+  for (const base of DIFF_BASES) {
+    const has = await git(worktree, ["rev-parse", "--verify", "--quiet", base]).then(() => true, () => false);
+    if (has) return (await git(worktree, ["diff", "--name-only", `${base}...HEAD`])).split("\n").filter((file) => file !== "").map((file) => `${repo}:${file}`);
+  }
+  throw new Error(`the worktree has none of ${DIFF_BASES.join(", ")} to diff from`);
 }

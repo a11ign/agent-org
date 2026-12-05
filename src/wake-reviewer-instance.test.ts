@@ -79,29 +79,18 @@ const ROW_ORDER = {
 /** Every herdr and git call in the order it was made, so a test can say what happened BEFORE what. */
 type Events = string[];
 
-/** A `herdr` that records every call and answers `workspace create` as the live org did on 2026-09-23. */
-function recordingHerdr(events: Events = []) {
-  const calls: string[][] = [];
-  const pane = startedPanes();
-  const run = (args: string[]) => {
-    calls.push(args);
-    events.push(`herdr ${args.join(" ")}`);
-    const answered = pane(args);
-    if (answered !== null) return answered;
-    if (args.join(" ").includes("workspace create")) {
-      return JSON.stringify({ result: { root_pane: { pane_id: "wB:p1" }, workspace: { workspace_id: "wB" } } });
-    }
-    return "{}";
-  };
-  const said = (verb: string) => calls.map((c) => c.join(" ")).filter((s) => s.includes(verb));
-  return { calls, run, said, events };
-}
-
 const REVIEW_ROOT = "/reviews-root";
 const PRIMARY = "/primary";
 /** A head for pull request `pr` -- a 40-hex string, `gen` being which push it is. */
 const headOf = (pr: number, gen = 1) => `${String(gen).padStart(8, "d")}${String(pr).padStart(32, "0")}`;
 
+/** The reviewer path's seams for one test: herdr, git and the tree set, sharing an event log. */
+function world(over: { failFetch?: boolean; failLink?: boolean } = {}) {
+  const events: Events = [];
+  const h = recordingHerdr(events);
+  const co = fakeCheckout(events, over);
+  return { h, co, events, deps: { run: h.run, checkout: co.seams } };
+}
 /**
  * A `git` and a filesystem that behave as the checkout path needs and record what was asked, in the same event log
  * as herdr. NOTHING here touches a disk: a checkout is a set of paths and the head each one is at.
@@ -139,15 +128,26 @@ function fakeCheckout(events: Events = [], { failFetch = false, failRemove = fal
   return { git, trees, refs, exists: (path: string) => trees.has(path), push: (pr: number) => gen.set(pr, (gen.get(pr) ?? 1) + 1),
     seams: { git, link, exists: (path: string) => trees.has(path), root: REVIEW_ROOT, repoRoot: PRIMARY } };
 }
-/** The reviewer path's seams for one test: herdr, git and the tree set, sharing an event log. */
-function world(over: { failFetch?: boolean; failLink?: boolean } = {}) {
-  const events: Events = [];
-  const h = recordingHerdr(events);
-  const co = fakeCheckout(events, over);
-  return { h, co, events, deps: { run: h.run, checkout: co.seams } };
+
+/** A `herdr` that records every call and answers `workspace create` as the live org did on 2026-09-23. */
+function recordingHerdr(events: Events = []) {
+  const calls: string[][] = [];
+  const pane = startedPanes();
+  const run = (args: string[]) => {
+    calls.push(args);
+    events.push(`herdr ${args.join(" ")}`);
+    const answered = pane(args);
+    if (answered !== null) return answered;
+    if (args.join(" ").includes("workspace create")) {
+      return JSON.stringify({ result: { root_pane: { pane_id: "wB:p1" }, workspace: { workspace_id: "wB" } } });
+    }
+    return "{}";
+  };
+  const said = (verb: string) => calls.map((c) => c.join(" ")).filter((s) => s.includes(verb));
+  return { calls, run, said, events };
 }
 
-// --- the instance for PR n is the workspace `reviewer-<n>` ------------------------------------------------
+// --- the instance for PR n is the workspace `reviewer-<n>`
 
 test("#2401 (1): with no `reviewer-<n>` live, the order STARTS one -- a codex in a workspace of that name, "
   + "as the reviewer's account, with its own session name in the environment", () => {
@@ -214,7 +214,7 @@ test("#2401 (1c): the owner of PR n is `reviewer-<n>` for every n, and no two pu
   assert.equal(new Set(spread.map(parityOwner)).size, spread.length, "a name is never reused for another pull request");
 });
 
-// --- NO CEILING: the pool follows the pull requests waiting (chairman, 2026-09-24) -----------------------------
+// --- NO CEILING: the pool follows the pull requests waiting (chairman, 2026-09-24)
 
 test("#2401 (2c) NO COUNT LIMIT: with TWELVE instances already live, an order for one more is PLACED and started", () => {
   const twelve = agents(Object.fromEntries(Array.from({ length: 12 }, (_, i) => [`reviewer-${101 + i}`, i % 2 ? "working" : "idle"])));
@@ -271,7 +271,7 @@ test("#2401: only the two reviewer causes start an instance -- a `pr-checks-fail
   assert.equal(out.refused.length, 1);
 });
 
-// --- DONE-WHEN 7: a per-PR checkout that EXISTS before the order names it ---------------------------------------
+// --- DONE-WHEN 7: a per-PR checkout that EXISTS before the order names it
 
 test("#2401 (7a): the checkout is prepared BEFORE the pane opens, the pane opens IN it, and the order names that path", () => {
   const w = world();
@@ -440,7 +440,7 @@ test("#2401 (7f): the path is named for the INSTANCE, so two pull requests can n
     /^P\n\nYour checkout of #7 is `\/r\/reviewer-7`, detached at the pull request's current head `aaaaaaaa`/);
 });
 
-// --- #2498: THE INSTANCE CAN RUN ITS PULL REQUEST'S ACCEPTANCE, AND SIGNS ITS VERDICT ----------------------------------------
+// --- #2498: THE INSTANCE CAN RUN ITS PULL REQUEST'S ACCEPTANCE, AND SIGNS ITS VERDICT
 //
 // Measured 2026-09-25 with `codex sandbox -c sandbox_mode="workspace-write"` (the reviewer's own policy): the checkout and `/tmp`
 // are writable, `~/.npm` and the checkout's parent are not, and `npx` in a tree with NO `node_modules` died with `rofs` writing
@@ -448,6 +448,21 @@ test("#2401 (7f): the path is named for the INSTANCE, so two pull requests can n
 
 const realFs = { existsSync, readFileSync, mkdirSync, readdirSync, lstatSync, readlinkSync, symlinkSync, rmSync: removeSync };
 
+/** The live shape (#3201): directories that are NOT their names, an unscoped package, a `README.md` beside them, and the primary's own `a11ign` link. */
+function renamedWorld() {
+  const w = depsWorld();
+  for (const [dir, name] of [["nvda-worker", "@a11ign/screenreader-worker"], ["worker-fleet", "@a11ign/screenreader-fleet"],
+    ["pdf", "@a11ign/documents"], ["cli", "a11ign"]]) writePackage(w.tree, dir, name);
+  writeFileSync(join(w.tree, "packages", "README.md"), "# packages");
+  mkdirSync(join(w.primary, "packages", "cli"), { recursive: true });
+  symlinkSync("../packages/cli", join(w.primary, "node_modules", "a11ign"));
+  return w;
+}
+/** A package directory of `tree` whose manifest declares `name` (#3201: the link is made by the NAME, so a fixture without one links nothing). */
+function writePackage(tree: string, dir: string, name: string) {
+  mkdirSync(join(tree, "packages", dir), { recursive: true });
+  writeFileSync(join(tree, "packages", dir, "package.json"), JSON.stringify({ name }));
+}
 /** A tick checkout with dependencies and a review tree with two packages, on a real disk, so a link is a real link. */
 function depsWorld() {
   const dir = mkdtempSync(join(tmpdir(), "wake-rv-deps-"));
@@ -461,21 +476,6 @@ function depsWorld() {
   writeFileSync(join(primary, "node_modules", ".package-lock.json"), "{}");
   for (const p of ["a", "b"]) writePackage(tree, p, `@a11ign/${p}`);
   return { dir, primary, tree, modules: join(tree, "node_modules") };
-}
-/** A package directory of `tree` whose manifest declares `name` (#3201: the link is made by the NAME, so a fixture without one links nothing). */
-function writePackage(tree: string, dir: string, name: string) {
-  mkdirSync(join(tree, "packages", dir), { recursive: true });
-  writeFileSync(join(tree, "packages", dir, "package.json"), JSON.stringify({ name }));
-}
-/** The live shape (#3201): directories that are NOT their names, an unscoped package, a `README.md` beside them, and the primary's own `a11ign` link. */
-function renamedWorld() {
-  const w = depsWorld();
-  for (const [dir, name] of [["nvda-worker", "@a11ign/screenreader-worker"], ["worker-fleet", "@a11ign/screenreader-fleet"],
-    ["pdf", "@a11ign/documents"], ["cli", "a11ign"]]) writePackage(w.tree, dir, name);
-  writeFileSync(join(w.tree, "packages", "README.md"), "# packages");
-  mkdirSync(join(w.primary, "packages", "cli"), { recursive: true });
-  symlinkSync("../packages/cli", join(w.primary, "node_modules", "a11ign"));
-  return w;
 }
 /** `realFs` that counts what it WROTE, so a second run can be shown to write nothing. */
 function countingFs(writes: string[]) {
@@ -720,7 +720,7 @@ test("#2498 (2c): the order names the dependencies, the cache and the session fo
   assert.match(order, new RegExp("SIGN AS `reviewer-7`.*`A11Y_REVIEWER_SESSION=reviewer-7 " + escapedForRegex(DOOR_SPELLING) + " <n> <convinced\\|not-convinced> <file>`"));
 });
 
-// --- #2498 Done-when 3: `reviewer.md` says what a verdict that did not execute must say -----------------------------------------
+// --- #2498 Done-when 3: `reviewer.md` says what a verdict that did not execute must say
 
 /** One `## ` section of a file: from its heading to the next `## `, so a phrase elsewhere in the file cannot satisfy a pin on it. */
 function section(text: string, heading: RegExp): string {
@@ -745,7 +745,7 @@ test("#2498 (3): `reviewer.md` pins the rule for a verdict whose Acceptance did 
   assert.doesNotMatch(rule, /not convinced \(environment\) —/);
 });
 
-// --- DONE-WHEN 8: `reviewer-<n>` reviews PR n and NOTHING ELSE ---------------------------------------------------
+// --- DONE-WHEN 8: `reviewer-<n>` reviews PR n and NOTHING ELSE
 
 test("#2401 (8a): an order for PR m is NEVER routed to `reviewer-<n>`, even when it is idle and the only reviewer alive", () => {
   const w = world();
@@ -798,7 +798,7 @@ test("#2401 (8d): `orderPullRequest` and `reviewerMismatch` read the cause key, 
   }
 });
 
-// --- THE ENGINEER PATH IS NOT CHANGED (Done-when 3) ---------------------------------------------------------------
+// --- THE ENGINEER PATH IS NOT CHANGED (Done-when 3)
 
 test("#2401 (3b): `spawnableRole`, `SPAWN_CAUSES` and `MAX_SPAWNS_PER_TICK` read exactly as before -- a reviewer "
   + "cause is still not a pilot cause", () => {
@@ -840,7 +840,7 @@ test("#2401 (3d): the reviewer registry is its OWN file -- it is never the spare
   }
 });
 
-// --- THE TEARDOWN: an instance ends when its pull request merges or closes -----------------------------------
+// --- THE TEARDOWN: an instance ends when its pull request merges or closes
 
 const T0 = Date.UTC(2026, 8, 24, 12, 0, 0);
 
@@ -952,7 +952,7 @@ esac
   chmodSync(join(dir, "git"), STUB_MODE);
 }
 
-// --- THE WIRING, AS PROCESSES ----------------------------------------------------------------------------------
+// --- THE WIRING, AS PROCESSES
 //
 // `work-tick` must call the teardown on a QUIET gate (a merge produces no order, and `wake` is never run on a quiet
 // gate), and `wake` must register what it starts. Neither is reachable by a test that injects the seam.
@@ -1039,7 +1039,7 @@ test("#2401 THE WAKE ENTRY: a started reviewer instance is REGISTERED with its s
   }
 });
 
-// --- agent-org#1348: WAKE MINTS THE REVIEWER'S TOKEN, and the reviewer's environment never names the key --------------------------------------
+// --- agent-org#1348: WAKE MINTS THE REVIEWER'S TOKEN, and the reviewer's environment never names the key
 
 const APP_KEY = "/home/h/.config/agent-org/apps/a11ign-reviewer.pem";
 const APP = { appId: "5289999", keyPath: APP_KEY, installationId: "170704524", slug: "a11ign-reviewer" };

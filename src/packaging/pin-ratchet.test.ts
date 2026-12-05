@@ -32,21 +32,34 @@ const SEED = ["b", "m", "y"];
 
 const scan = (root: string): string[] => readdirSync(join(root, "pop")).sort();
 
+/** The OLD form, kept so the pair above can be shown red under it: the population must EQUAL the shared total. */
+const LEGACY_EXACT = (dir: string): string[] =>
+  scan(dir).length === Number(readFileSync(join(dir, "count.txt"), "utf8")) ? [] : [`${scan(dir).length} entries, ${readFileSync(join(dir, "count.txt"), "utf8").trim()} recorded`];
+
+/** Seeds `main`, then merges a branch adding the entry `q` under `reason` (null declares nothing). */
+function mergeAddingQ(box: GitSandbox, reason: string | null): void {
+  seed(box);
+  branchAdding(box, "adds-q", "q", reason);
+  box.run(["checkout", "-q", "main"]);
+  merge(box, "adds-q");
+}
+
+/** A branch off `main` adding ONE entry, declared unless `reason` is null, and bumping the shared total as its author honestly would. */
+function branchAdding(box: GitSandbox, branch: string, name: string, reason: string | null = `reason for ${name}`): void {
+  box.run(["checkout", "-q", "-b", branch, "main"]);
+  write(box, `pop/${name}`, "");
+  declare(box, [...declarationsIn(box.dir).map((d) => `${d.name}: ${d.reason}`), ...(reason === null ? [] : [`${name}: ${reason}`])]);
+  write(box, "count.txt", `${scan(box.dir).length}\n`);
+  box.run(["add", "-A"]);
+  box.commit(`add ${name}`);
+}
+
 function declarationsIn(dir: string): Declaration[] {
   return readFileSync(join(dir, "declared.txt"), "utf8").split("\n").filter(Boolean).map((line) => {
     const [name, ...reason] = line.split(": ");
     return { name, reason: reason.join(": ") };
   });
 }
-
-/** The converted check at the tree `dir` holds, against its first parent. */
-function ratchetAt(dir: string, env: NodeJS.ProcessEnv = QUEUE) {
-  return judgePin({ repo: dir, paths: ["pop"], scan, current: scan(dir), declared: declarationsIn(dir), env });
-}
-
-/** The OLD form, kept so the pair above can be shown red under it: the population must EQUAL the shared total. */
-const LEGACY_EXACT = (dir: string): string[] =>
-  scan(dir).length === Number(readFileSync(join(dir, "count.txt"), "utf8")) ? [] : [`${scan(dir).length} entries, ${readFileSync(join(dir, "count.txt"), "utf8").trim()} recorded`];
 
 function write(box: GitSandbox, path: string, text: string): void {
   mkdirSync(join(box.dir, path, ".."), { recursive: true });
@@ -69,32 +82,6 @@ function seed(box: GitSandbox): void {
   box.commit("seed");
 }
 
-/** A branch off `main` adding ONE entry, declared unless `reason` is null, and bumping the shared total as its author honestly would. */
-function branchAdding(box: GitSandbox, branch: string, name: string, reason: string | null = `reason for ${name}`): void {
-  box.run(["checkout", "-q", "-b", branch, "main"]);
-  write(box, `pop/${name}`, "");
-  declare(box, [...declarationsIn(box.dir).map((d) => `${d.name}: ${d.reason}`), ...(reason === null ? [] : [`${name}: ${reason}`])]);
-  write(box, "count.txt", `${scan(box.dir).length}\n`);
-  box.run(["add", "-A"]);
-  box.commit(`add ${name}`);
-}
-
-/** Seeds `main`, then merges a branch adding the entry `q` under `reason` (null declares nothing). */
-function mergeAddingQ(box: GitSandbox, reason: string | null): void {
-  seed(box);
-  branchAdding(box, "adds-q", "q", reason);
-  box.run(["checkout", "-q", "main"]);
-  merge(box, "adds-q");
-}
-
-/** Branches `next` off the current commit and commits a note with `message`; the note adds nothing to the population. */
-function commitNoteOnNext(box: GitSandbox, message: string): void {
-  box.run(["checkout", "-q", "-b", "next"]);
-  write(box, "note", "x");
-  box.run(["add", "-A"]);
-  box.commit(message);
-}
-
 function merge(box: GitSandbox, branch: string): void {
   box.run(["-c", "user.name=Git Sandbox Test", "-c", "user.email=git-sandbox-test@example.invalid", "merge", "-q", "--no-ff", "-m", `merge ${branch}`, branch]);
 }
@@ -106,6 +93,11 @@ function mergeInOrder(box: GitSandbox, branches: string[]) {
     merge(box, branch);
     return { branch, ratchet: ratchetAt(box.dir), legacy: LEGACY_EXACT(box.dir), population: scan(box.dir) };
   });
+}
+
+/** The converted check at the tree `dir` holds, against its first parent. */
+function ratchetAt(dir: string, env: NodeJS.ProcessEnv = QUEUE) {
+  return judgePin({ repo: dir, paths: ["pop"], scan, current: scan(dir), declared: declarationsIn(dir), env });
 }
 
 function twoBranches(box: GitSandbox): void {
@@ -186,6 +178,14 @@ function legacyEntryHeldAtBase(box: GitSandbox): void {
   box.commit("an entry that predates the ratchet, undeclared");
   commitNoteOnNext(box, "a later change");
   box.run(["update-ref", "refs/remotes/origin/main", "main"]);
+}
+
+/** Branches `next` off the current commit and commits a note with `message`; the note adds nothing to the population. */
+function commitNoteOnNext(box: GitSandbox, message: string): void {
+  box.run(["checkout", "-q", "-b", "next"]);
+  write(box, "note", "x");
+  box.run(["add", "-A"]);
+  box.commit(message);
 }
 
 test("an entry the BASE already held needs no declaration, because the base was read", () => {

@@ -108,7 +108,7 @@ test("a keyed tracker is asked too, and its finding carries its key", () => {
   assert.match(boardTruthTable(audit, DAY), /\| lab#7 \| roadmap-value \|/);
 });
 
-// ----- the reader: `readBoardFacts` asks once per 50 rows and reads the answer into the nodes above
+// the reader: `readBoardFacts` asks once per 50 rows and reads the answer into the nodes above
 
 /** The fake code host serving `a11ign/agent-org`, holding the open rows `numbers` (each is `ready`). `calls` is every operation of its rows that was called, with the request. */
 function tracker(numbers: number[]) {

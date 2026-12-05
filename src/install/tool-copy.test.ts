@@ -17,15 +17,6 @@ import { compareWithInstalled, copyVersion, realCopySeams, type CopyComparison, 
 const GIT_ENV = sandboxGitEnv({ GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" });
 const git = (cwd: string, ...args: string[]): string => execFileSync("git", ["-c", "user.name=f", "-c", "user.email=f@example.invalid", ...args], { cwd, env: GIT_ENV, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
 
-/** An install whose `current` names `versions/<installed>`; the mirror is wherever `repo.git` is. */
-function install(installed: string): { tool: string; folder: (name: string) => string } {
-  const tool = join(tmpDir("tool-copy-"), "tool");
-  const folder = (name: string): string => join(tool, "versions", name);
-  for (const name of [installed, "v0.276.0", "v0.310.0"]) mkdirSync(join(folder(name), "src"), { recursive: true });
-  symlinkSync(`versions/${installed}`, join(tool, "current"));
-  return { tool, folder };
-}
-
 /** Git is never asked: a case that reaches it fails by throwing. */
 const NO_GIT: CopySeams = { realpath: realCopySeams.realpath, git: () => { throw new Error("git must not be asked for two release folders"); }, packageVersion: () => null };
 
@@ -45,6 +36,12 @@ test("two release folders are ordered by their tags: v0.276.0 is older than v0.3
   assert.deepEqual(compareWithInstalled(folder("v0.276.0"), { tool }, NO_GIT), { kind: "older", copy: "v0.276.0", installed: "v0.304.1" });
   assert.deepEqual(compareWithInstalled(folder("v0.310.0"), { tool }, NO_GIT), { kind: "newer-or-same", copy: "v0.310.0", installed: "v0.304.1" });
 });
+
+/** The comparison for a clone of the history, detached at its `ahead`, `source` or `old` commit. */
+function compareClone(at: "ahead" | "source" | "old"): CopyComparison {
+  const world = history();
+  return compareWithInstalled(world.checkout(`clone-${at}`, world[at]), { tool: world.tool });
+}
 
 /**
  * The mirror holds `old`, then `source` (a merge on main), then the release commit built on top of it and tagged. A checkout of main that went on from `source` is ahead; one still at `old` is behind;
@@ -79,10 +76,13 @@ function history() {
   return { tool, folder, old, source, ahead, checkout };
 }
 
-/** The comparison for a clone of the history, detached at its `ahead`, `source` or `old` commit. */
-function compareClone(at: "ahead" | "source" | "old"): CopyComparison {
-  const world = history();
-  return compareWithInstalled(world.checkout(`clone-${at}`, world[at]), { tool: world.tool });
+/** An install whose `current` names `versions/<installed>`; the mirror is wherever `repo.git` is. */
+function install(installed: string): { tool: string; folder: (name: string) => string } {
+  const tool = join(tmpDir("tool-copy-"), "tool");
+  const folder = (name: string): string => join(tool, "versions", name);
+  for (const name of [installed, "v0.276.0", "v0.310.0"]) mkdirSync(join(folder(name), "src"), { recursive: true });
+  symlinkSync(`versions/${installed}`, join(tool, "current"));
+  return { tool, folder };
 }
 
 test("a checkout ahead of the installed release's source commit is newer-or-same, though its package.json says 0.2.0", () => {

@@ -28,28 +28,12 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 /** The board a node says it is an item of, by number: the gate's own `PROJECT_NUMBER`, never a copy of it. */
 const BOARD = PROJECT_NUMBER;
 
-// --- 1. the source test -------------------------------------------------------------------------------------------------------------
+// --- 1. the source test
 
 const SPAWNERS = new Set(["exec", "execSync", "execFile", "execFileSync", "spawn", "spawnSync", "fork"]);
 /** `exec` is also what a regular expression is run with (`/x/.exec(s)`), so it counts only as a bare call, which is how it is imported from `child_process`. */
 const BARE_ONLY = new Set(["exec"]);
 const CHILD_PROCESS = /^(node:)?child_process$/;
-
-/** Every place `source` imports a module, as the specifier. Static, re-exported and dynamic. */
-function importsOf(source: string): string[] {
-  const out: string[] = [];
-  const visit = (node: ts.Node) => {
-    const isModuleSpecifier = (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) && node.moduleSpecifier && ts.isStringLiteral(node.moduleSpecifier);
-    if (isModuleSpecifier) out.push(node.moduleSpecifier.text);
-    if (ts.isCallExpression(node) && node.arguments.length > 0 && ts.isStringLiteralLike(node.arguments[0])) {
-      const isRequireCall = node.expression.kind === ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(node.expression) && node.expression.text === "require");
-      if (isRequireCall) out.push(node.arguments[0].text);
-    }
-    ts.forEachChild(node, visit);
-  };
-  visit(ts.createSourceFile("x.ts", source, ts.ScriptTarget.Latest, true));
-  return out;
-}
 
 /** What in `source` is a `gh` call: the child-process module, a call to a spawner, or the string `gh` as a command. Comments are prose, and are not read. */
 function ghFindings(source: string): string[] {
@@ -67,6 +51,22 @@ function ghFindings(source: string): string[] {
   };
   visit(ts.createSourceFile("x.ts", source, ts.ScriptTarget.Latest, true));
   return found;
+}
+
+/** Every place `source` imports a module, as the specifier. Static, re-exported and dynamic. */
+function importsOf(source: string): string[] {
+  const out: string[] = [];
+  const visit = (node: ts.Node) => {
+    const isModuleSpecifier = (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) && node.moduleSpecifier && ts.isStringLiteral(node.moduleSpecifier);
+    if (isModuleSpecifier) out.push(node.moduleSpecifier.text);
+    if (ts.isCallExpression(node) && node.arguments.length > 0 && ts.isStringLiteralLike(node.arguments[0])) {
+      const isRequireCall = node.expression.kind === ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(node.expression) && node.expression.text === "require");
+      if (isRequireCall) out.push(node.arguments[0].text);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(ts.createSourceFile("x.ts", source, ts.ScriptTarget.Latest, true));
+  return out;
 }
 
 const adapterImportsOf = (source: string) => importsOf(source).filter((spec) => /(^|\/)[a-z-]*adapter(\.ts)?$/.test(spec));
@@ -110,7 +110,7 @@ test("#484 NEGATIVE CONTROL: the source test reports a port file that spawns `gh
   assert.deepEqual(ghFindings(`import { exec } from "node:child_process";\nexec("gh issue list");\n`), ["imports node:child_process", "calls exec()", 'names the command "gh issue list"'], "and the imported one is");
 });
 
-// --- 3. the delegates ----------------------------------------------------------------------------------------------------------------
+// --- 3. the delegates
 
 /**
  * The members of the rows a core file reaches: `delegates("<operation>", ...)` for operations, and `rows().<member>` for a value or a call made by hand, `const { <member>, ... } = rows()` for several, and `<name>.<member>` where `const <name> = rows()`. The files are this directory's (the ticket port's
@@ -175,7 +175,7 @@ test("A11-160 a code host without `rows` refuses a row-mode program by name", ()
   assert.ok(rows().ticketAdapter, "CONTROL: with the substitute gone the host file's code host serves them");
 });
 
-// --- 4. the consumer -----------------------------------------------------------------------------------------------------------------
+// --- 4. the consumer
 
 test("#484 consumer: readRowsOffBoard reads the tracker only through the port, and its facts are unchanged (on the fake code host's rows)", () => {
   const host = createFakeCodeHost();

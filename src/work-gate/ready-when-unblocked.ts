@@ -35,33 +35,6 @@ export const declaresReadyWhenUnblocked = (body: unknown): boolean => DECLARATIO
 const labelsOf = (row: any): string[] => (row?.labels ?? []).map((l: any) => String(l?.name ?? l));
 
 /**
- * WHY A FRESHLY READ ROW IS NOT THIS MODULE'S TO PROMOTE, or `null`. The tick's copy is seconds old; a label or an amendment made since is exactly the "since" the body check exists for.
- */
-function notPromotable(number: number, live: LiveRow, notStartable: readonly string[], now: number): string | null {
-  if (live.state !== "OPEN") return `#${number} is ${live.state}`;
-  const standing = [CLAIM_LABEL, READY_LABEL, PARKED, NEEDS_CHAIRMAN_LABEL, ...notStartable].filter((l) => live.labels.includes(l));
-  const answer = live.labels.find((l) => l.startsWith(ANSWER_PREFIX));
-  if (standing.length > 0 || answer) return `it now carries ${[...standing, ...(answer ? [answer] : [])].map((l) => `\`${l}\``).join(", ")}`;
-  if (!live.labels.includes(BACKLOG_LABEL)) return `it no longer carries \`${BACKLOG_LABEL}\``;
-  if (!declaresReadyWhenUnblocked(live.body)) return "its body no longer declares `Ready-when-unblocked: yes`";
-  const waiting = waitingOn({ labels: live.labels.map((name) => ({ name })), body: live.body, blockedBy: live.blockedBy }, undefined, now);
-  return waiting === null ? null : `it is waiting again (${waiting.kind})`;
-}
-
-/**
- * ONE ROW: the checks, then the promotion. THROWS on a failed read or an unexpected promote failure, which the caller records NAMING the row.
- *     @returns why the row was left alone, or `null` when promoted
- */
-function tryPromote({ row }: { row: any; }, io: ReadyIo, notStartable: readonly string[], now: number): string | null {
-  const number = Number(row.number);
-  const live = io.read(number);
-  const why = notPromotable(number, live, notStartable, now) ?? ineligibility({ number, body: live.body }, live.labels, io.mergedClosers);
-  if (why !== null) return why;
-  const promoted = io.promote(number);
-  return promoted.ok ? null : promoted.refusal;
-}
-
-/**
  * PROMOTE EVERY CLEARED ROW THAT DECLARED `Ready-when-unblocked: yes` AND STILL PASSES. A row without the line is not mentioned at all (today's order for it is unchanged). A failure on one row is an
  * error NAMING it and the pass goes on. The tick's own row object gets the labels it now has, so the order cause that runs next in the same tick does not offer the row it has just promoted.
  */
@@ -81,6 +54,33 @@ export function promoteReadyWhenUnblocked({ clearings, notStartable, now }: { cl
     }
   }
   return result;
+}
+
+/**
+ * ONE ROW: the checks, then the promotion. THROWS on a failed read or an unexpected promote failure, which the caller records NAMING the row.
+ *     @returns why the row was left alone, or `null` when promoted
+ */
+function tryPromote({ row }: { row: any; }, io: ReadyIo, notStartable: readonly string[], now: number): string | null {
+  const number = Number(row.number);
+  const live = io.read(number);
+  const why = notPromotable(number, live, notStartable, now) ?? ineligibility({ number, body: live.body }, live.labels, io.mergedClosers);
+  if (why !== null) return why;
+  const promoted = io.promote(number);
+  return promoted.ok ? null : promoted.refusal;
+}
+
+/**
+ * WHY A FRESHLY READ ROW IS NOT THIS MODULE'S TO PROMOTE, or `null`. The tick's copy is seconds old; a label or an amendment made since is exactly the "since" the body check exists for.
+ */
+function notPromotable(number: number, live: LiveRow, notStartable: readonly string[], now: number): string | null {
+  if (live.state !== "OPEN") return `#${number} is ${live.state}`;
+  const standing = [CLAIM_LABEL, READY_LABEL, PARKED, NEEDS_CHAIRMAN_LABEL, ...notStartable].filter((l) => live.labels.includes(l));
+  const answer = live.labels.find((l) => l.startsWith(ANSWER_PREFIX));
+  if (standing.length > 0 || answer) return `it now carries ${[...standing, ...(answer ? [answer] : [])].map((l) => `\`${l}\``).join(", ")}`;
+  if (!live.labels.includes(BACKLOG_LABEL)) return `it no longer carries \`${BACKLOG_LABEL}\``;
+  if (!declaresReadyWhenUnblocked(live.body)) return "its body no longer declares `Ready-when-unblocked: yes`";
+  const waiting = waitingOn({ labels: live.labels.map((name) => ({ name })), body: live.body, blockedBy: live.blockedBy }, undefined, now);
+  return waiting === null ? null : `it is waiting again (${waiting.kind})`;
 }
 
 export function reportReadyWhenUnblocked(result: ReadyResult, log: (line: string) => void) {

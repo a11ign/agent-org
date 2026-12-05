@@ -4,40 +4,6 @@ import assert from "node:assert/strict";
 import { crc32, deflateRawSync } from "node:zlib";
 import { bunAsset, bunReleaseUrl, ensureBun, findBun, zipEntry, type BunDeps } from "./bun.ts";
 
-/** A little-endian record of `size` bytes, with each `[offset, bits, value]` field written at its offset; `bits` is 16 or 32. */
-function recordOf(size: number, fields: [offset: number, bits: 16 | 32, value: number][]): Buffer {
-  const record = Buffer.alloc(size);
-  for (const [offset, bits, value] of fields) {
-    if (bits === 32) record.writeUInt32LE(value, offset);
-    else record.writeUInt16LE(value, offset);
-  }
-  return record;
-}
-
-/** A zip holding `entries`, each deflated or stored, as `zip` would write it. */
-function makeZip(entries: Record<string, Buffer>, store = false): Buffer {
-  const locals: Buffer[] = [];
-  const centrals: Buffer[] = [];
-  let offset = 0;
-  for (const [name, data] of Object.entries(entries)) {
-    const body = store ? data : deflateRawSync(data);
-    const nameBytes = Buffer.from(name);
-    const local = recordOf(30, [[0, 32, 0x04034b50], [8, 16, store ? 0 : 8], [14, 32, crc32(data)], [18, 32, body.length], [22, 32, data.length], [26, 16, nameBytes.length]]);
-    const central = recordOf(46, [[0, 32, 0x02014b50], [10, 16, store ? 0 : 8], [16, 32, crc32(data)], [20, 32, body.length], [24, 32, data.length], [28, 16, nameBytes.length], [42, 32, offset]]);
-    locals.push(local, nameBytes, body);
-    centrals.push(central, nameBytes);
-    offset += 30 + nameBytes.length + body.length;
-  }
-  const directory = Buffer.concat(centrals);
-  const end = Buffer.alloc(22);
-  end.writeUInt32LE(0x06054b50, 0);
-  end.writeUInt16LE(Object.keys(entries).length, 8);
-  end.writeUInt16LE(Object.keys(entries).length, 10);
-  end.writeUInt32LE(directory.length, 12);
-  end.writeUInt32LE(offset, 16);
-  return Buffer.concat([...locals, directory, end]);
-}
-
 const BINARY = Buffer.from("\x7fELF pretend bun ".repeat(200));
 
 test("the bun binary is read out of the release zip, deflated or stored, by its name under the release's folder", () => {
@@ -76,6 +42,40 @@ function deps(present: string[], over: Partial<BunDeps> = {}) {
     ...over,
   };
   return { deps: value, written, asked };
+}
+
+/** A zip holding `entries`, each deflated or stored, as `zip` would write it. */
+function makeZip(entries: Record<string, Buffer>, store = false): Buffer {
+  const locals: Buffer[] = [];
+  const centrals: Buffer[] = [];
+  let offset = 0;
+  for (const [name, data] of Object.entries(entries)) {
+    const body = store ? data : deflateRawSync(data);
+    const nameBytes = Buffer.from(name);
+    const local = recordOf(30, [[0, 32, 0x04034b50], [8, 16, store ? 0 : 8], [14, 32, crc32(data)], [18, 32, body.length], [22, 32, data.length], [26, 16, nameBytes.length]]);
+    const central = recordOf(46, [[0, 32, 0x02014b50], [10, 16, store ? 0 : 8], [16, 32, crc32(data)], [20, 32, body.length], [24, 32, data.length], [28, 16, nameBytes.length], [42, 32, offset]]);
+    locals.push(local, nameBytes, body);
+    centrals.push(central, nameBytes);
+    offset += 30 + nameBytes.length + body.length;
+  }
+  const directory = Buffer.concat(centrals);
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0);
+  end.writeUInt16LE(Object.keys(entries).length, 8);
+  end.writeUInt16LE(Object.keys(entries).length, 10);
+  end.writeUInt32LE(directory.length, 12);
+  end.writeUInt32LE(offset, 16);
+  return Buffer.concat([...locals, directory, end]);
+}
+
+/** A little-endian record of `size` bytes, with each `[offset, bits, value]` field written at its offset; `bits` is 16 or 32. */
+function recordOf(size: number, fields: [offset: number, bits: 16 | 32, value: number][]): Buffer {
+  const record = Buffer.alloc(size);
+  for (const [offset, bits, value] of fields) {
+    if (bits === 32) record.writeUInt32LE(value, offset);
+    else record.writeUInt16LE(value, offset);
+  }
+  return record;
 }
 
 test("ensureBun downloads nothing when ~/.bun/bin/bun or a bun on PATH is there", async () => {

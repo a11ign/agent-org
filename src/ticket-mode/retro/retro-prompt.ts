@@ -37,13 +37,11 @@ export function retroPrompt(repo: string, lessons: readonly Lesson[], items: rea
   ].join("\n");
 }
 
-/** The JSON object in a model's reply: the reply itself, or the first `{` to the last `}` when it wrapped it in a code fence or a sentence. Null when there is none. PURE. */
-export function objectIn(reply: string): unknown {
-  const start = reply.indexOf("{");
-  const end = reply.lastIndexOf("}");
-  if (start === -1 || end < start) return null;
+/** The text the headless `claude -p --output-format json` run answered: its result's `result`. Null when stdout is not such a result. PURE. */
+export function replyOf(stdout: string): string | null {
   try {
-    return JSON.parse(reply.slice(start, end + 1));
+    const result = JSON.parse(stdout.trim().split("\n").pop() ?? "") as { result?: unknown; is_error?: unknown } | null;
+    return isAnswer(result) ? result.result : null;
   } catch {
     return null;
   }
@@ -55,16 +53,6 @@ function isAnswer(result: { result?: unknown; is_error?: unknown } | null): resu
   return typeof result.result === "string" && result.is_error !== true;
 }
 
-/** The text the headless `claude -p --output-format json` run answered: its result's `result`. Null when stdout is not such a result. PURE. */
-export function replyOf(stdout: string): string | null {
-  try {
-    const result = JSON.parse(stdout.trim().split("\n").pop() ?? "") as { result?: unknown; is_error?: unknown } | null;
-    return isAnswer(result) ? result.result : null;
-  } catch {
-    return null;
-  }
-}
-
 /**
  * The proposals in the model's `reply`, each checked against the runs it could cite (`runs`) and the ids of `lessons`: unknown runs are dropped from it, and it is dropped when it is left with
  * too few (one for a re-confirmation, {@link RECURRING_MIN} for a new lesson) or has no text. Null when the reply holds no `lessons` list: an answer that cannot be read changes nothing. PURE.
@@ -74,6 +62,18 @@ export function proposalsOf(reply: string, runs: ReadonlySet<string>, lessons: r
   if (answer === null || typeof answer !== "object" || !Array.isArray(answer.lessons)) return null;
   const ids = new Set(lessons.map((lesson) => lesson.id));
   return (answer.lessons as unknown[]).map((raw) => proposalOf(raw, runs, ids)).filter((proposal): proposal is Proposal => proposal !== null);
+}
+
+/** The JSON object in a model's reply: the reply itself, or the first `{` to the last `}` when it wrapped it in a code fence or a sentence. Null when there is none. PURE. */
+export function objectIn(reply: string): unknown {
+  const start = reply.indexOf("{");
+  const end = reply.lastIndexOf("}");
+  if (start === -1 || end < start) return null;
+  try {
+    return JSON.parse(reply.slice(start, end + 1));
+  } catch {
+    return null;
+  }
 }
 
 /** One entry of the model's `lessons`, checked: its known runs, its id when it names an existing lesson, its text on one line; null when it is left with too few runs or no text. PURE. */

@@ -101,80 +101,6 @@ const NO_PROMPTS: Prompts = {
   pickMany: () => Promise.reject(new Error("a list was shown")), confirm: () => Promise.reject(new Error("a yes or no was asked")), text: () => Promise.reject(new Error("a line was asked")),
 };
 
-function deps(over: Partial<OnboardDeps> = {}, answers: string[] = [], runOver: (file: string, args: string[]) => RunResult | undefined = () => undefined) {
-  const home = tmpDir("onboard-");
-  const repo = join(home, "src", "nbl-ui-netbox");
-  mkdirSync(repo, { recursive: true });
-  const stored = new Map<string, string>();
-  const printed: string[] = [];
-  const started: string[] = [];
-  const ran: string[] = [];
-  const asked: string[] = [];
-  const hidden: string[] = [];
-  const written: string[] = [];
-  /** What each program answers, by its first two words; anything not named answers exit 0. */
-  const answers2: Record<string, (args: string[]) => RunResult> = {};
-  let plugins: string | null = null;
-  const value: OnboardDeps = {
-    env: {}, home, platform: "darwin", arch: "arm64", interactive: false,
-    ask: async (question) => { asked.push(question); return answers.shift() ?? ""; },
-    askHidden: async (question) => { hidden.push(question); return KEY; },
-    // The Keychain, as the Linear plugin's steps reach it: `security` finds a key stored under a service, and `security -i` stores the one the person pastes (A11-222), the command on its standard input.
-    exec: (file, args, execOptions) => {
-      if (file === "security" && args[0] === "find-generic-password") {
-        const key = stored.get(`keychain:${args[2]}`);
-        return key === undefined ? { status: 44, stdout: "", stderr: "could not be found" } : { status: 0, stdout: `${key}\n`, stderr: "" };
-      }
-      if (file === "security" && args[0] === "-i") {
-        stored.set(`keychain:${/-s "([^"]+)"/.exec(execOptions?.input ?? "")?.[1]}`, KEY);
-        return OK;
-      }
-      // The code host plugin's step runs `gh` through `exec` (A11-160): by default the extension is listed, as these tests have always seen it.
-      if (file === "gh") return { status: 0, stdout: args[1] === "list" ? STACK_LISTED : "", stderr: "" };
-      // The atomic reviewer's step asks where Codex is (A11-161): by default it is installed, and logged in.
-      if (file === "which" && args[0] === "codex") return { status: 0, stdout: "/usr/local/bin/codex\n", stderr: "" };
-      return value.run(file, [...args]);
-    },
-    catalog: defaultCatalog,
-    loadPlugins: (providers, pluginDeps) => loadEnabled(providers, defaultCatalog(), pluginDeps),
-    readFile: (path) => readFileSync(path, "utf8"),
-    writeFile: (path, text) => {
-      written.push(path);
-      if (path.endsWith(".key")) stored.set(`file:${path}`, text.trim());
-      mkdirSync(join(path, ".."), { recursive: true });
-      writeFileSync(path, text, { mode: 0o600 });
-    },
-    exists: (path) => existsSync(path),
-    now: () => new Date("2026-10-20T10:00:00.000Z"),
-    isDirectory: (path) => { try { return statSync(path).isDirectory(); } catch { return false; } },
-    listDir: (path) => { try { return readdirSync(path); } catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return []; throw error; } },
-    // The folder onboard runs in holds nothing, and the code host lists nothing: at a terminal the picker finds nothing to offer and onboard asks for paths, as it always did (A11-186).
-    cwd: join(home, "repos"),
-    codeHost: () => { const host = createFakeCodeHost(); host.seedOwners(null); return host; },
-    prompts: NO_PROMPTS,
-    ensureBun: async () => ({ path: "/h/.bun/bin/bun", installed: false }),
-    installHerdr: async () => { throw new Error("must not be asked: herdr is on PATH"); }, putOnPath: () => { throw new Error("must not be asked"); },
-    herdrPlugins: () => plugins,
-    newestPluginTag: () => "v0.4.13",
-    run: (file, args) => {
-      const override = runOver(file, args);
-      if (override !== undefined) return override;
-      ran.push([file, ...args].join(" "));
-      if (file === "herdr" && args[0] === "plugin" && args[1] === "install") plugins = PLUGINS;
-      return (answers2[`${file} ${args[0]} ${args[1]}`] ?? (() => OK))(args);
-    },
-    which: () => "/usr/local/bin/tool",
-    ghAs: () => listedGh(),
-    diagnose: async () => [], shell: { env: {}, home, type: () => null, read: () => null, readlink: () => null, which: () => null, compare: () => ({ kind: "no-install" }), hasInstall: () => false },
-    chromium: () => BROWSERS_READY, isRoot: () => false,
-    startServices: async (names) => { started.push(...names); return names.map((name) => ({ name, ok: true, line: `started the ${name} service`, address: name === "ui" ? "http://127.0.0.1:4748/" : null })); },
-    fetch: linearKnowsTheKey, color: false,
-    out: { log: (line: string) => printed.push(line) },
-    ...over,
-  };
-  return { deps: value, home, repo, stored, printed, started, ran, asked, hidden, written, answers: answers2, setPlugins: (text: string | null) => { plugins = text; } };
-}
-
 /** The host file as onboard leaves it, parsed. */
 const hostOf = (home: string) => JSON.parse(readFileSync(join(home, ".agent-org", "host.json"), "utf8")) as Record<string, any>;
 
@@ -506,6 +432,80 @@ function stackDeps(install: Program) {
   return { ...base, deps: { ...base.deps, exec }, calls, workers };
 }
 
+function deps(over: Partial<OnboardDeps> = {}, answers: string[] = [], runOver: (file: string, args: string[]) => RunResult | undefined = () => undefined) {
+  const home = tmpDir("onboard-");
+  const repo = join(home, "src", "nbl-ui-netbox");
+  mkdirSync(repo, { recursive: true });
+  const stored = new Map<string, string>();
+  const printed: string[] = [];
+  const started: string[] = [];
+  const ran: string[] = [];
+  const asked: string[] = [];
+  const hidden: string[] = [];
+  const written: string[] = [];
+  /** What each program answers, by its first two words; anything not named answers exit 0. */
+  const answers2: Record<string, (args: string[]) => RunResult> = {};
+  let plugins: string | null = null;
+  const value: OnboardDeps = {
+    env: {}, home, platform: "darwin", arch: "arm64", interactive: false,
+    ask: async (question) => { asked.push(question); return answers.shift() ?? ""; },
+    askHidden: async (question) => { hidden.push(question); return KEY; },
+    // The Keychain, as the Linear plugin's steps reach it: `security` finds a key stored under a service, and `security -i` stores the one the person pastes (A11-222), the command on its standard input.
+    exec: (file, args, execOptions) => {
+      if (file === "security" && args[0] === "find-generic-password") {
+        const key = stored.get(`keychain:${args[2]}`);
+        return key === undefined ? { status: 44, stdout: "", stderr: "could not be found" } : { status: 0, stdout: `${key}\n`, stderr: "" };
+      }
+      if (file === "security" && args[0] === "-i") {
+        stored.set(`keychain:${/-s "([^"]+)"/.exec(execOptions?.input ?? "")?.[1]}`, KEY);
+        return OK;
+      }
+      // The code host plugin's step runs `gh` through `exec` (A11-160): by default the extension is listed, as these tests have always seen it.
+      if (file === "gh") return { status: 0, stdout: args[1] === "list" ? STACK_LISTED : "", stderr: "" };
+      // The atomic reviewer's step asks where Codex is (A11-161): by default it is installed, and logged in.
+      if (file === "which" && args[0] === "codex") return { status: 0, stdout: "/usr/local/bin/codex\n", stderr: "" };
+      return value.run(file, [...args]);
+    },
+    catalog: defaultCatalog,
+    loadPlugins: (providers, pluginDeps) => loadEnabled(providers, defaultCatalog(), pluginDeps),
+    readFile: (path) => readFileSync(path, "utf8"),
+    writeFile: (path, text) => {
+      written.push(path);
+      if (path.endsWith(".key")) stored.set(`file:${path}`, text.trim());
+      mkdirSync(join(path, ".."), { recursive: true });
+      writeFileSync(path, text, { mode: 0o600 });
+    },
+    exists: (path) => existsSync(path),
+    now: () => new Date("2026-10-20T10:00:00.000Z"),
+    isDirectory: (path) => { try { return statSync(path).isDirectory(); } catch { return false; } },
+    listDir: (path) => { try { return readdirSync(path); } catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return []; throw error; } },
+    // The folder onboard runs in holds nothing, and the code host lists nothing: at a terminal the picker finds nothing to offer and onboard asks for paths, as it always did (A11-186).
+    cwd: join(home, "repos"),
+    codeHost: () => { const host = createFakeCodeHost(); host.seedOwners(null); return host; },
+    prompts: NO_PROMPTS,
+    ensureBun: async () => ({ path: "/h/.bun/bin/bun", installed: false }),
+    installHerdr: async () => { throw new Error("must not be asked: herdr is on PATH"); }, putOnPath: () => { throw new Error("must not be asked"); },
+    herdrPlugins: () => plugins,
+    newestPluginTag: () => "v0.4.13",
+    run: (file, args) => {
+      const override = runOver(file, args);
+      if (override !== undefined) return override;
+      ran.push([file, ...args].join(" "));
+      if (file === "herdr" && args[0] === "plugin" && args[1] === "install") plugins = PLUGINS;
+      return (answers2[`${file} ${args[0]} ${args[1]}`] ?? (() => OK))(args);
+    },
+    which: () => "/usr/local/bin/tool",
+    ghAs: () => listedGh(),
+    diagnose: async () => [], shell: { env: {}, home, type: () => null, read: () => null, readlink: () => null, which: () => null, compare: () => ({ kind: "no-install" }), hasInstall: () => false },
+    chromium: () => BROWSERS_READY, isRoot: () => false,
+    startServices: async (names) => { started.push(...names); return names.map((name) => ({ name, ok: true, line: `started the ${name} service`, address: name === "ui" ? "http://127.0.0.1:4748/" : null })); },
+    fetch: linearKnowsTheKey, color: false,
+    out: { log: (line: string) => printed.push(line) },
+    ...over,
+  };
+  return { deps: value, home, repo, stored, printed, started, ran, asked, hidden, written, answers: answers2, setPlugins: (text: string | null) => { plugins = text; } };
+}
+
 test("A11-160: onboard runs the code host plugin's step, which installs the stacking extension for the workers' account when it is missing, and says so", async () => {
   const { deps: d, repo, printed, calls, workers } = stackDeps({ status: 0, stdout: "", stderr: "" });
   await onboard(options({ repos: [`netbox=${repo}`], keychain: "agent-org-linear", start: false, verbose: true }), d);
@@ -569,6 +569,8 @@ function greenDoctor(home: string): DoctorDeps {
     mode: () => 0o600, serviceState: () => "running", answers: async () => true, healthy: async () => true, unitProblem: () => null,
     pnpmVersion: () => ({ version: "10.34.5", via: "npm exec" as const }),
     probe: async () => 200,
+    // Linear as the tracker's `ticket label` row asks it (A11-500): the workspace's one team, whose label is Ticket mode. Nothing reaches the network.
+    fetch: async (_url, init) => new Response(JSON.stringify({ data: String(init?.body).includes("issueLabels") ? { issueLabels: { nodes: [{ name: "Ticket mode", isGroup: false }] } } : { teams: { nodes: [{ id: "t1", key: "FAKE" }] } } }), { status: 200 }),
     hostPlace: async () => ({ kind: "no-project" }), platform: "linux", arch: "x64",
     herdrPlace: () => ({ kind: "unit", where: "/user.slice/agent-org-herdr.service" }), updateStatus: () => ({ kind: "absent" }),
     herdrIntegrations: () => ({ status: 0, stdout: "claude: current (v10)\ncodex: current (v8)\n", stderr: "" }), herdrVersion: () => "herdr 0.9.3", herdrPlugins: () => null, herdrStatus: () => ({ kind: "absent" }),
@@ -942,10 +944,12 @@ test("A11-184: a web UI release tag that cannot be read fails the terminal step,
 
 // A11-186: at a terminal, with no --repo, the repositories are picked from the folder onboard runs in and from the code host.
 
-/** Makes a main checkout at `path` whose `origin` is `url`. */
-function checkoutAt(path: string, url: string): void {
-  mkdirSync(join(path, ".git"), { recursive: true });
-  writeFileSync(join(path, ".git", "config"), `[remote "origin"]\n\turl = ${url}\n`);
+/** The folder onboard runs in, with two checkouts the code host knows. */
+function laptop(over: Partial<OnboardDeps> = {}, answers: string[] = []) {
+  const world = deps({ interactive: true, platform: "linux", prompts: pressEnter(), ...over }, answers);
+  checkoutAt(join(world.home, "repos", "agent-org"), "https://github.com/a11ign/agent-org.git");
+  checkoutAt(join(world.home, "repos", "docs-site"), "git@github.com:a11ign/documents.git");
+  return world;
 }
 
 /** Prompts that answer each list with what it starts ticked, every yes or no with No, and every line with what it starts as. */
@@ -953,12 +957,10 @@ function pressEnter(): Prompts {
   return { pickMany: async ({ ticked }) => [...ticked], confirm: async () => false, text: async ({ initial }) => initial };
 }
 
-/** The folder onboard runs in, with two checkouts the code host knows. */
-function laptop(over: Partial<OnboardDeps> = {}, answers: string[] = []) {
-  const world = deps({ interactive: true, platform: "linux", prompts: pressEnter(), ...over }, answers);
-  checkoutAt(join(world.home, "repos", "agent-org"), "https://github.com/a11ign/agent-org.git");
-  checkoutAt(join(world.home, "repos", "docs-site"), "git@github.com:a11ign/documents.git");
-  return world;
+/** Makes a main checkout at `path` whose `origin` is `url`. */
+function checkoutAt(path: string, url: string): void {
+  mkdirSync(join(path, ".git"), { recursive: true });
+  writeFileSync(join(path, ".git", "config"), `[remote "origin"]\n\turl = ${url}\n`);
 }
 
 test("A11-186: at a terminal with no --repo onboard picks the repositories in the folder it runs in, writes the code host's names, and prints the summary before it writes the host file", async () => {

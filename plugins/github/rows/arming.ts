@@ -10,6 +10,11 @@ import { armedNodeOf, armedReason } from "./armed-state.ts";
 /** A row's blocked-by edges as `gh issue view --json blockedBy` returns them. */
 type BlockedByRow = { blockedBy?: { nodes?: unknown; totalCount?: unknown } } | null;
 
+/** The OPEN blockers of the row `number` of `repo` (see {@link openBlockersOf}): `null` for a list that cannot be trusted whole. THROWS when the read is refused. */
+export function openBlockersOfRow({ repo, number, run }: { repo: string; number: number; run: RowsRun }): number[] | null {
+  return openBlockersOf(JSON.parse(run(["issue", "view", String(number), "--repo", repo, "--json", "blockedBy"])));
+}
+
 /**
  * The numbers of a row's OPEN blockers, or `null` when the list cannot be trusted whole (no `nodes` array, or fewer nodes than the total with none of them open: the page was cut). A node without a
  * state counts as open, because "not known closed" is not "closed".
@@ -21,11 +26,6 @@ export function openBlockersOf(row: BlockedByRow): number[] | null {
   const total = row?.blockedBy?.totalCount;
   if (open.length === 0 && typeof total === "number" && total > nodes.length) return null;
   return open;
-}
-
-/** The OPEN blockers of the row `number` of `repo` (see {@link openBlockersOf}): `null` for a list that cannot be trusted whole. THROWS when the read is refused. */
-export function openBlockersOfRow({ repo, number, run }: { repo: string; number: number; run: RowsRun }): number[] | null {
-  return openBlockersOf(JSON.parse(run(["issue", "view", String(number), "--repo", repo, "--json", "blockedBy"])));
 }
 
 /** The labels of the row `number` of `repo`. THROWS when the read is refused or the answer carries no label list. */
@@ -56,29 +56,7 @@ export function readPullForArming({ repo, number, run }: { repo: string; number:
   return { labels: view.labels.map((label: { name: string }) => label.name), body: view.body, state: typeof view.state === "string" ? view.state : null, author: view.author?.login ?? null };
 }
 
-/** The state of pull request `number` (`OPEN`, `MERGED` or `CLOSED`), or `null` for an answer that carries none. THROWS when the read is refused. */
-export function pullStateOf({ repo, number, run }: { repo: string; number: string; run: RowsRun }): string | null {
-  const state = JSON.parse(run(["pr", "view", number, "--repo", repo, "--json", "state"])).state;
-  return typeof state === "string" ? state : null;
-}
-
-/** Why pull request `number` needs no arm (it is merged, queued or auto-merging), or `null` when nobody has armed it. THROWS when the read is refused. */
-export function armedReasonOf({ repo, number, run }: { repo: string; number: string; run: RowsRun }): string | null {
-  return armedReason(armedNodeOf({ number, repo, run }));
-}
-
-/** The write: enables auto-merge (merge commit) on pull request `number`. A refused `run` THROWS, and its exit is not the evidence that it took: a caller reads the pull request back. */
-export function armPullAuto({ repo, number, run }: { repo: string; number: string | number; run: RowsRun }): void {
-  run(["pr", "merge", "--auto", "--merge", String(number), "--repo", repo]);
-}
-
 const SETTLED_STATES = ["MERGED", "CLOSED"];
-
-/** Why a pull request in `state` has nothing left to arm, or `null` when it is still open or its state is unknown. */
-export function settledReason(state: string | null): string | null {
-  if (state === null) return null;
-  return SETTLED_STATES.includes(state) ? `it is already ${state.toLowerCase()}` : null;
-}
 
 /**
  * HOW LONG TO KEEP ASKING after a refused arm, and how often. Measured on #1020: the arm was refused on a pull request that was merging that same second, and a read one second later said OPEN. Five reads
@@ -90,31 +68,6 @@ const sleepFor = (ms: number): void => { Atomics.wait(new Int32Array(new SharedA
 
 /** What {@link armMergeOf} may be given besides the request: the sleep between reads, how many reads, how far apart, and where a read it could not make is said. */
 export type ArmMergeSeams = { sleep?: (ms: number) => unknown; attempts?: number; intervalMs?: number; error?: (line: string) => void };
-
-/** The state of the pull request once the arm was refused, asked up to `attempts` times with `sleep` between; `null` when it never reads as settled. A read that fails is said and counts as unread. */
-function settledStateOf({ number, repo, run }: { number: string; repo: string; run: RowsRun }, { sleep, attempts, intervalMs }: Required<Pick<ArmMergeSeams, "sleep" | "attempts" | "intervalMs">>): string | null {
-  for (let attempt = 0; attempt < attempts; attempt += 1) {
-    if (attempt > 0) sleep(intervalMs);
-    let state: string | null = null;
-    try {
-      state = pullStateOf({ repo, number, run });
-    } catch (cause) {
-      console.error(`arm-pr: could not read #${number}'s state: ${(cause as Error).message}`);
-    }
-    if (state !== null && SETTLED_STATES.includes(state)) return state;
-  }
-  return null;
-}
-
-/** Why the pull request is armed already, or `null` for neither armed nor readable: a read that fails is said. */
-function armedReasonUnlessUnreadable({ number, repo, run }: { number: string; repo: string; run: RowsRun }, error: (line: string) => void): string | null {
-  try {
-    return armedReasonOf({ repo, number, run });
-  } catch (cause) {
-    error(`arm-pr: could not read whether #${number} is already armed: ${(cause as Error).message}`);
-    return null;
-  }
-}
 
 /**
  * Arms the merge of pull request `number`: auto-merge, merge commit. If the arm is refused, the pull request may have SETTLED between the caller's read and the write (merged or closed meanwhile), or been
@@ -135,7 +88,54 @@ export function armMergeOf({ number, repo, run }: { number: string; repo: string
   }
 }
 
-// --- the trunk, for a jump to the front of the queue --------------------------------------------------------------------------------
+/** Why the pull request is armed already, or `null` for neither armed nor readable: a read that fails is said. */
+function armedReasonUnlessUnreadable({ number, repo, run }: { number: string; repo: string; run: RowsRun }, error: (line: string) => void): string | null {
+  try {
+    return armedReasonOf({ repo, number, run });
+  } catch (cause) {
+    error(`arm-pr: could not read whether #${number} is already armed: ${(cause as Error).message}`);
+    return null;
+  }
+}
+
+/** Why pull request `number` needs no arm (it is merged, queued or auto-merging), or `null` when nobody has armed it. THROWS when the read is refused. */
+export function armedReasonOf({ repo, number, run }: { repo: string; number: string; run: RowsRun }): string | null {
+  return armedReason(armedNodeOf({ number, repo, run }));
+}
+
+/** The state of the pull request once the arm was refused, asked up to `attempts` times with `sleep` between; `null` when it never reads as settled. A read that fails is said and counts as unread. */
+function settledStateOf({ number, repo, run }: { number: string; repo: string; run: RowsRun }, { sleep, attempts, intervalMs }: Required<Pick<ArmMergeSeams, "sleep" | "attempts" | "intervalMs">>): string | null {
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
+    if (attempt > 0) sleep(intervalMs);
+    let state: string | null = null;
+    try {
+      state = pullStateOf({ repo, number, run });
+    } catch (cause) {
+      console.error(`arm-pr: could not read #${number}'s state: ${(cause as Error).message}`);
+    }
+    if (state !== null && SETTLED_STATES.includes(state)) return state;
+  }
+  return null;
+}
+
+/** The state of pull request `number` (`OPEN`, `MERGED` or `CLOSED`), or `null` for an answer that carries none. THROWS when the read is refused. */
+export function pullStateOf({ repo, number, run }: { repo: string; number: string; run: RowsRun }): string | null {
+  const state = JSON.parse(run(["pr", "view", number, "--repo", repo, "--json", "state"])).state;
+  return typeof state === "string" ? state : null;
+}
+
+/** Why a pull request in `state` has nothing left to arm, or `null` when it is still open or its state is unknown. */
+export function settledReason(state: string | null): string | null {
+  if (state === null) return null;
+  return SETTLED_STATES.includes(state) ? `it is already ${state.toLowerCase()}` : null;
+}
+
+/** The write: enables auto-merge (merge commit) on pull request `number`. A refused `run` THROWS, and its exit is not the evidence that it took: a caller reads the pull request back. */
+export function armPullAuto({ repo, number, run }: { repo: string; number: string | number; run: RowsRun }): void {
+  run(["pr", "merge", "--auto", "--merge", String(number), "--repo", repo]);
+}
+
+// --- the trunk, for a jump to the front of the queue
 
 /** One page of the runs of `workflow` on `main`, newest first. THROWS when the read is refused; a page with no `workflow_runs` list is an empty page. */
 export function trunkRunsPage({ repo, workflow, page, perPage, run }: { repo: string; workflow: string; page: number; perPage: number; run: RowsRun }): any[] {

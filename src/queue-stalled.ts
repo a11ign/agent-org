@@ -98,221 +98,57 @@ export function behindByCount(base: string, headSha: string, runGit: (args: stri
   return Number.isFinite(n) ? n : 0;
 }
 
-/**
- * PURE. Does this PR need reporting, and why? Never decides to act -- only to speak.
- *
- * @param {{ armed: boolean, gateConclusion: string | null, conflict: boolean, ageMs: number,
- *   thresholdMs?: number }} input
- * @returns {{ stalled: boolean, code: string, reason: string }}
- */
-export function stalledVerdict({ armed, gateConclusion: rawConclusion, conflict, ageMs,
-  thresholdMs = DEFAULT_STALL_THRESHOLD_MS }: {
-        armed: boolean; gateConclusion: string | null; conflict: boolean; ageMs: number;
-        thresholdMs?: number;
-    }): { stalled: boolean; code: string; reason: string; } {
-  const gateConclusion = normaliseConclusion(rawConclusion);
-  if (!armed) {
-    return { stalled: false, code: "NOT_ARMED", reason: "not armed for auto-merge -- not this check's concern" };
-  }
-  if (gateConclusion !== SUCCESS) {
-    return {
-      stalled: false, code: "WAITING",
-      reason: `gate has not concluded SUCCESS (${gateConclusion ?? "no conclusion yet"}) -- healthy, still `
-        + "running or not yet checked",
-    };
-  }
-  if (!conflict) {
-    return { stalled: false, code: "HEALTHY", reason: "armed, green, no conflict -- waiting its turn" };
-  }
-  if (ageMs < thresholdMs) {
-    return {
-      stalled: false, code: "TOO_RECENT",
-      reason: `conflict detected but only armed ${Math.round(ageMs / 60000)}m ago -- below the `
-        + `${Math.round(thresholdMs / 60000)}m floor against a stale local view of origin/main`,
-    };
-  }
-  return {
-    stalled: true, code: "CONFLICTING",
-    reason: "armed and green, but cannot ever merge as-is -- content conflicts against origin/main",
-  };
-}
-
-/**
- * Runs the real `git merge-tree`, never re-implements its logic. `runGit` is injectable so the parsing
- * below is tested against captured, real output rather than a guessed shape.
- *
- * @param {string} base
- * @param {string} headSha
- * @param {(args: string[]) => { status: number, stdout: string }} runGit
- * @returns {{ conflict: boolean, files: string[] }}
- */
-export function mergeTreeConflict(base: string, headSha: string, runGit: (args: string[]) => { status: number; stdout: string; }): { conflict: boolean; files: string[]; } {
-  const { status, stdout } = runGit(["merge-tree", "--write-tree", "--name-only", base, headSha]);
-  if (status === 0) return { conflict: false, files: [] };
-  // stdout's first paragraph is the tree-oid line followed by one conflicting path per line; the second
-  // paragraph (Auto-merging.../CONFLICT (content): ... trailer) is not parsed -- the file list already
-  // names what matters, and the trailer's wording is not a contract git makes.
-  const [fileSection = ""] = stdout.split("\n\n");
-  const files = fileSection.split("\n").slice(1).filter(Boolean);
-  return { conflict: true, files };
-}
-
-/**
- * When THIS COMMIT landed, read from git -- or `null` when git could not answer (the sha not fetched
- * locally, or `git log` failed some other way). The COMMITTER date (`%cI`), not GitHub's `pr.createdAt`.
- *
- * #1814: `examinePr` used to read `pr.createdAt` for `prAgeMs` -- when GitHub OPENED the pull request,
- * which never moves. A PR force-pushed to a fresh head keeps its old `createdAt` but lands with
- * `checkRunCount: 0` (GitHub zeroes `statusCheckRollup` on synchronize), so an old PR with a brand-new
- * head was flagged `NEVER_SCHEDULED` before GitHub had any chance to schedule a run for that head -- the
- * PR's age, not the head's. Reading `headRefOid`'s own committer date instead answers the question this
- * check actually asks: how long has GITHUB HAD THIS COMMIT, not how long has the pull request existed.
- *
- * @param {string} headSha
- * @param {(args: string[]) => { status: number, stdout?: string }} runGit
- * @returns {string | null}
- */
-export function headCommittedAt(headSha: string, runGit: (args: string[]) => { status: number; stdout?: string; }): string | null {
-  const result = runGit(["log", "-1", "--format=%cI", headSha]);
-  if (result.status !== 0) return null;
-  const value = (result.stdout ?? "").trim();
-  return value === "" ? null : value;
-}
-
-/** @param {string[]} args */
-function runGitForReal(args: string[]) {
-  try {
-    const stdout = execFileSync("git", args,
-      { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], env: sandboxGitEnv() });
-    return { status: 0, stdout };
-  } catch (cause) {
-    const err = (cause as { status?: number, stdout?: string });
-    return { status: err.status ?? 1, stdout: err.stdout ?? "" };
-  }
-}
-
 /** The code host's own runner (A11-160, step 9): `gh` as this process's account, its stderr let through and its answer trimmed, as `execFileSync` gave it. */
 const gh: RowsRun = (args) => rows().runnerWith({})(args).trim();
 
 export type CheckRun = { name?: string, conclusion?: string | null, completedAt?: string | null, startedAt?: string | null, detailsUrl?: string | null };
 export type QueuedPr = { number: number, headRefOid: string, autoMergeRequest?: { enabledAt: string } | null, statusCheckRollup?: CheckRun[], isDraft?: boolean };
 
-/**
- * #1623: AN ARMED PR HELD BY A SUPERSEDING GATE THAT DID NOT SUCCEED, while an older run's gate at its head did.
- *
- * #1617, 2026-09-14: green, reviewed and armed at `84f684dd`, and BLOCKED with nothing for its author to fix. Two
- * `ci` runs started at that head within 2 s. The OLDER one's `gate` succeeded; the NEWER one was cancelled 6 s after
- * it was created, and GitHub held the PR on it. Nothing re-runs a cancelled run; the since-retired update-branch sweep acted only on a PR
- * that was behind, so the PR was unstuck only because main moved.
- *
- * "Newest" is `newestRun`, which orders by WORKFLOW RUN when the entries name one (#1623's comparator in
- * newest-check-run.ts). Every entry in a PR's rollup is on its current head, so "the same head" is the rollup itself.
- *
- * REPORTS, NEVER ACTS: it names both runs and the one action that clears it. A still-running newest gate is not this
- * (the run may yet succeed), and a red gate with no success anywhere on the head is an ordinary red, not this shape.
- *
- * ONLY WORKFLOW-RUN ORDER CAN SAY IT (#1631's review). Without two DISTINCT run ids -- both entries id-free, one
- * missing, or one run holding both -- "newest" is `newestRun`'s completion-time fallback, the very guess that read
- * #1617 backwards. Such a pair is UNORDERED: not reported, and never a re-run instruction naming a run nobody can name.
- *
- * @param {{ armed: boolean, runs: CheckRun[] | null | undefined }} input
- * @returns {{ code: "NOT_ARMED" | "NO_GATE" | "RUNNING" | "GREEN" | "RED" | "UNORDERED" | "SUPERSEDED", reason: string }}
- */
-export function supersedingGateVerdict({ armed, runs }: { armed: boolean; runs: CheckRun[] | null | undefined; }): { code: "NOT_ARMED" | "NO_GATE" | "RUNNING" | "GREEN" | "RED" | "UNORDERED" | "SUPERSEDED"; reason: string; } {
-  if (!armed) return { code: "NOT_ARMED", reason: "not armed -- not this check's concern" };
-  const newest = newestRun(runs, "gate");
-  if (!newest) return { code: "NO_GATE", reason: "no gate run on this head" };
-  const conclusion = normaliseConclusion(newest.conclusion);
-  if (conclusion === null) return { code: "RUNNING", reason: "the newest gate has not concluded -- it may yet succeed" };
-  if (conclusion === SUCCESS) return { code: "GREEN", reason: "the newest gate succeeded" };
-  const succeeded = (runs ?? []).find((run) => run !== newest && run?.name === "gate"
-    && normaliseConclusion(run.conclusion) === SUCCESS);
-  if (!succeeded) {
-    return { code: "RED", reason: `the newest gate concluded ${conclusion} and no gate on this head succeeded -- an `
-      + "ordinary red, not a superseded one" };
+function main() {
+  refuseUnknownFlags(["--outside-switches="], { entry: import.meta.url, command: "node packages/agent-org/src/queue-stalled.ts" });
+  // agent-org#1573: RUN FROM OUTSIDE THE PROJECT, the report is made only when the project's `decisions.json` switches `outside.arm` ON; it reads and reports, so the flag only decides whether the second copy exists.
+  const switchesPath = flagValue(process.argv, "outside-switches");
+  if (switchesPath !== undefined && !outsideArmOn(switchesPath)) {
+    console.log(`QUEUE: outside.arm is off (${switchesPath}), so the outside home examines nothing. The project's own report is unaffected.`);
+    process.exit(EXIT.EXAMINED);
   }
-  const [newestId, succeededId] = [workflowRunIdOf(newest), workflowRunIdOf(succeeded)];
-  if (newestId === null || succeededId === null || newestId <= succeededId) {
-    return { code: "UNORDERED", reason: `the newest gate by time concluded ${conclusion} after a gate on this head `
-      + "succeeded, but the two do not carry distinct workflow run ids, so which attempt GitHub counts cannot be read "
-      + "-- not reported" };
-  }
-  return { code: "SUPERSEDED", reason: `blocked by a superseding ${conclusion} gate: workflow run ${newestId}'s gate `
-    + `${conclusion} after run ${succeededId}'s gate succeeded at this head -- re-run workflow run ${newestId} to clear it` };
-}
 
-/**
- * The one summary line for #1623's check, stated whether or not anything was found.
- * @param {number[]} blocked PR numbers
- * @returns {string}
- */
-export function supersededLine(blocked: number[]): string {
-  return blocked.length === 0
-    ? "QUEUE: nothing blocked by a superseding gate -- no armed PR's newest gate failed after an older one succeeded."
-    : `QUEUE: ${blocked.length} blocked by a superseding gate: ${blocked.join(" ")}`;
-}
+  const repo = process.env.GITHUB_REPOSITORY;
+  if (!repo) {
+    console.error("CANNOT ASK: GITHUB_REPOSITORY is unset, so there is no repo to examine.");
+    process.exit(EXIT.CANNOT_ASK);
+  }
 
-/**
- * PURE. #1810: is this PR one GitHub never scheduled a run for -- a check-runs population of zero, not a
- * check-runs population that has not settled yet?
- *
- * UNLIKE every other predicate in this file, this one does not require `armed` -- #1808 was never armed
- * (nothing arms a PR with no green gate), and the whole point is to name a PR before it gets anywhere
- * near arming. It looks at the open PR itself: is it a draft, how old is it, and does its head carry even
- * one check run of any kind.
- *
- * A DRAFT IS NEVER FLAGGED, REGARDLESS OF AGE. Not because CI skips drafts (`ci.yml`'s `pull_request`
- * trigger carries no draft filter, so one ordinarily still runs) but because a draft is a PR its own
- * author has not yet asked anyone -- human or workflow -- to look at; `merge-queue.ts`'s own
- * `pr.isDraft` short-circuit reads the same population the same way.
- *
- * `checkRunCount > 0` clears this predicate NO MATTER THE CONCLUSION -- a run that failed, is still
- * running, or even one that was cancelled is proof GitHub scheduled *something* for this commit, which is
- * the one fact this predicate exists to test for. Whether that run is healthy is every other predicate's
- * question, not this one's.
- *
- * @param {{ isDraft: boolean, ageMs: number, checkRunCount: number, thresholdMs?: number }} input
- * @returns {{ stalled: boolean, code: string, reason: string }}
- */
-export function neverScheduledVerdict({
-  isDraft, ageMs, checkRunCount, thresholdMs = DEFAULT_NEVER_SCHEDULED_THRESHOLD_MS,
-}: { isDraft: boolean; ageMs: number; checkRunCount: number; thresholdMs?: number; }): { stalled: boolean; code: string; reason: string; } {
-  if (isDraft) {
-    return { stalled: false, code: "DRAFT", reason: "draft -- not yet asking for a run" };
+  let prs;
+  try {
+    prs = rows().openMainPullRollupsOf({ repo, run: gh });
+  } catch (cause) {
+    console.error(`CANNOT ASK: listing open PRs failed -- ${cause instanceof Error ? cause.message : cause}`);
+    process.exit(EXIT.CANNOT_ASK);
   }
-  if (checkRunCount > 0) {
-    return {
-      stalled: false, code: "HAS_RUNS",
-      reason: `${checkRunCount} check run(s) on this head -- GitHub scheduled something, whatever it concluded`,
-    };
-  }
-  if (ageMs < thresholdMs) {
-    return {
-      stalled: false, code: "TOO_RECENT",
-      reason: `no check runs yet, but only ${Math.round(ageMs / 1000)}s old -- below the `
-        + `${Math.round(thresholdMs / 60000)}m floor for ordinary Actions scheduling latency`,
-    };
-  }
-  return {
-    stalled: true, code: "NEVER_SCHEDULED",
-    reason: `open, not draft, ${Math.round(ageMs / 60000)}m old with zero check runs on its head -- `
-      + "GitHub did not schedule anything for this commit",
-  };
-}
 
-/**
- * The one summary line for #1810's check, stated whether or not anything was found -- the same "an empty
- * rollup is indistinguishable from a rollup that has not filled yet" gap this predicate exists to close
- * must not reappear in its own silence.
- *
- * @param {number[]} flagged PR numbers
- * @returns {string}
- */
-export function neverScheduledLine(flagged: number[]): string {
-  return flagged.length === 0
-    ? "QUEUE: nothing open with zero scheduled runs -- every open, non-draft PR past the scheduling-jitter "
-      + "floor has at least one check run."
-    : `QUEUE: ${flagged.length} GitHub never scheduled a run for: ${flagged.join(" ")}`;
+  // Fetch every branch tip once, up front -- `actions/checkout@v4` only brings the triggering PR's own
+  // head, and `git merge-tree` needs every OTHER open PR's head object present locally too.
+  try {
+    execFileSync("git", ["fetch", "origin", "--quiet", "+refs/heads/*:refs/remotes/origin/*"],
+      { stdio: "pipe", env: sandboxGitEnv() });
+  } catch (cause) {
+    console.error(`CANNOT ASK: fetching branch tips failed -- ${cause instanceof Error ? cause.message : cause}`);
+    process.exit(EXIT.CANNOT_ASK);
+  }
+
+  const now = Date.now();
+  const sinks = { stalled: [], superseded: [], neverScheduled: [] };
+  for (const pr of prs) reportExaminedPr(examinePr(pr, now), sinks);
+
+  if (sinks.stalled.length === 0) {
+    console.log("QUEUE: nothing stalled -- every armed, green PR merges cleanly against origin/main.");
+  } else {
+    console.log(`QUEUE: ${sinks.stalled.length} stalled: ${sinks.stalled.join(" ")}`);
+  }
+  console.log(supersededLine(sinks.superseded));
+  console.log(neverScheduledLine(sinks.neverScheduled));
+  process.exit(EXIT.EXAMINED);
 }
 
 /**
@@ -369,6 +205,191 @@ export function examinePr(pr: QueuedPr, now: number, runGit: (args: string[]) =>
 }
 
 /**
+ * PURE. #1810: is this PR one GitHub never scheduled a run for -- a check-runs population of zero, not a
+ * check-runs population that has not settled yet?
+ *
+ * UNLIKE every other predicate in this file, this one does not require `armed` -- #1808 was never armed
+ * (nothing arms a PR with no green gate), and the whole point is to name a PR before it gets anywhere
+ * near arming. It looks at the open PR itself: is it a draft, how old is it, and does its head carry even
+ * one check run of any kind.
+ *
+ * A DRAFT IS NEVER FLAGGED, REGARDLESS OF AGE. Not because CI skips drafts (`ci.yml`'s `pull_request`
+ * trigger carries no draft filter, so one ordinarily still runs) but because a draft is a PR its own
+ * author has not yet asked anyone -- human or workflow -- to look at; `merge-queue.ts`'s own
+ * `pr.isDraft` short-circuit reads the same population the same way.
+ *
+ * `checkRunCount > 0` clears this predicate NO MATTER THE CONCLUSION -- a run that failed, is still
+ * running, or even one that was cancelled is proof GitHub scheduled *something* for this commit, which is
+ * the one fact this predicate exists to test for. Whether that run is healthy is every other predicate's
+ * question, not this one's.
+ *
+ * @param {{ isDraft: boolean, ageMs: number, checkRunCount: number, thresholdMs?: number }} input
+ * @returns {{ stalled: boolean, code: string, reason: string }}
+ */
+export function neverScheduledVerdict({
+  isDraft, ageMs, checkRunCount, thresholdMs = DEFAULT_NEVER_SCHEDULED_THRESHOLD_MS,
+}: { isDraft: boolean; ageMs: number; checkRunCount: number; thresholdMs?: number; }): { stalled: boolean; code: string; reason: string; } {
+  if (isDraft) {
+    return { stalled: false, code: "DRAFT", reason: "draft -- not yet asking for a run" };
+  }
+  if (checkRunCount > 0) {
+    return {
+      stalled: false, code: "HAS_RUNS",
+      reason: `${checkRunCount} check run(s) on this head -- GitHub scheduled something, whatever it concluded`,
+    };
+  }
+  if (ageMs < thresholdMs) {
+    return {
+      stalled: false, code: "TOO_RECENT",
+      reason: `no check runs yet, but only ${Math.round(ageMs / 1000)}s old -- below the `
+        + `${Math.round(thresholdMs / 60000)}m floor for ordinary Actions scheduling latency`,
+    };
+  }
+  return {
+    stalled: true, code: "NEVER_SCHEDULED",
+    reason: `open, not draft, ${Math.round(ageMs / 60000)}m old with zero check runs on its head -- `
+      + "GitHub did not schedule anything for this commit",
+  };
+}
+
+/**
+ * #1623: AN ARMED PR HELD BY A SUPERSEDING GATE THAT DID NOT SUCCEED, while an older run's gate at its head did.
+ *
+ * #1617, 2026-09-14: green, reviewed and armed at `84f684dd`, and BLOCKED with nothing for its author to fix. Two
+ * `ci` runs started at that head within 2 s. The OLDER one's `gate` succeeded; the NEWER one was cancelled 6 s after
+ * it was created, and GitHub held the PR on it. Nothing re-runs a cancelled run; the since-retired update-branch sweep acted only on a PR
+ * that was behind, so the PR was unstuck only because main moved.
+ *
+ * "Newest" is `newestRun`, which orders by WORKFLOW RUN when the entries name one (#1623's comparator in
+ * newest-check-run.ts). Every entry in a PR's rollup is on its current head, so "the same head" is the rollup itself.
+ *
+ * REPORTS, NEVER ACTS: it names both runs and the one action that clears it. A still-running newest gate is not this
+ * (the run may yet succeed), and a red gate with no success anywhere on the head is an ordinary red, not this shape.
+ *
+ * ONLY WORKFLOW-RUN ORDER CAN SAY IT (#1631's review). Without two DISTINCT run ids -- both entries id-free, one
+ * missing, or one run holding both -- "newest" is `newestRun`'s completion-time fallback, the very guess that read
+ * #1617 backwards. Such a pair is UNORDERED: not reported, and never a re-run instruction naming a run nobody can name.
+ *
+ * @param {{ armed: boolean, runs: CheckRun[] | null | undefined }} input
+ * @returns {{ code: "NOT_ARMED" | "NO_GATE" | "RUNNING" | "GREEN" | "RED" | "UNORDERED" | "SUPERSEDED", reason: string }}
+ */
+export function supersedingGateVerdict({ armed, runs }: { armed: boolean; runs: CheckRun[] | null | undefined; }): { code: "NOT_ARMED" | "NO_GATE" | "RUNNING" | "GREEN" | "RED" | "UNORDERED" | "SUPERSEDED"; reason: string; } {
+  if (!armed) return { code: "NOT_ARMED", reason: "not armed -- not this check's concern" };
+  const newest = newestRun(runs, "gate");
+  if (!newest) return { code: "NO_GATE", reason: "no gate run on this head" };
+  const conclusion = normaliseConclusion(newest.conclusion);
+  if (conclusion === null) return { code: "RUNNING", reason: "the newest gate has not concluded -- it may yet succeed" };
+  if (conclusion === SUCCESS) return { code: "GREEN", reason: "the newest gate succeeded" };
+  const succeeded = (runs ?? []).find((run) => run !== newest && run?.name === "gate"
+    && normaliseConclusion(run.conclusion) === SUCCESS);
+  if (!succeeded) {
+    return { code: "RED", reason: `the newest gate concluded ${conclusion} and no gate on this head succeeded -- an `
+      + "ordinary red, not a superseded one" };
+  }
+  const [newestId, succeededId] = [workflowRunIdOf(newest), workflowRunIdOf(succeeded)];
+  if (newestId === null || succeededId === null || newestId <= succeededId) {
+    return { code: "UNORDERED", reason: `the newest gate by time concluded ${conclusion} after a gate on this head `
+      + "succeeded, but the two do not carry distinct workflow run ids, so which attempt GitHub counts cannot be read "
+      + "-- not reported" };
+  }
+  return { code: "SUPERSEDED", reason: `blocked by a superseding ${conclusion} gate: workflow run ${newestId}'s gate `
+    + `${conclusion} after run ${succeededId}'s gate succeeded at this head -- re-run workflow run ${newestId} to clear it` };
+}
+
+/** @param {string[]} args */
+function runGitForReal(args: string[]) {
+  try {
+    const stdout = execFileSync("git", args,
+      { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], env: sandboxGitEnv() });
+    return { status: 0, stdout };
+  } catch (cause) {
+    const err = (cause as { status?: number, stdout?: string });
+    return { status: err.status ?? 1, stdout: err.stdout ?? "" };
+  }
+}
+
+/**
+ * When THIS COMMIT landed, read from git -- or `null` when git could not answer (the sha not fetched
+ * locally, or `git log` failed some other way). The COMMITTER date (`%cI`), not GitHub's `pr.createdAt`.
+ *
+ * #1814: `examinePr` used to read `pr.createdAt` for `prAgeMs` -- when GitHub OPENED the pull request,
+ * which never moves. A PR force-pushed to a fresh head keeps its old `createdAt` but lands with
+ * `checkRunCount: 0` (GitHub zeroes `statusCheckRollup` on synchronize), so an old PR with a brand-new
+ * head was flagged `NEVER_SCHEDULED` before GitHub had any chance to schedule a run for that head -- the
+ * PR's age, not the head's. Reading `headRefOid`'s own committer date instead answers the question this
+ * check actually asks: how long has GITHUB HAD THIS COMMIT, not how long has the pull request existed.
+ *
+ * @param {string} headSha
+ * @param {(args: string[]) => { status: number, stdout?: string }} runGit
+ * @returns {string | null}
+ */
+export function headCommittedAt(headSha: string, runGit: (args: string[]) => { status: number; stdout?: string; }): string | null {
+  const result = runGit(["log", "-1", "--format=%cI", headSha]);
+  if (result.status !== 0) return null;
+  const value = (result.stdout ?? "").trim();
+  return value === "" ? null : value;
+}
+
+/**
+ * Runs the real `git merge-tree`, never re-implements its logic. `runGit` is injectable so the parsing
+ * below is tested against captured, real output rather than a guessed shape.
+ *
+ * @param {string} base
+ * @param {string} headSha
+ * @param {(args: string[]) => { status: number, stdout: string }} runGit
+ * @returns {{ conflict: boolean, files: string[] }}
+ */
+export function mergeTreeConflict(base: string, headSha: string, runGit: (args: string[]) => { status: number; stdout: string; }): { conflict: boolean; files: string[]; } {
+  const { status, stdout } = runGit(["merge-tree", "--write-tree", "--name-only", base, headSha]);
+  if (status === 0) return { conflict: false, files: [] };
+  // stdout's first paragraph is the tree-oid line followed by one conflicting path per line; the second
+  // paragraph (Auto-merging.../CONFLICT (content): ... trailer) is not parsed -- the file list already
+  // names what matters, and the trailer's wording is not a contract git makes.
+  const [fileSection = ""] = stdout.split("\n\n");
+  const files = fileSection.split("\n").slice(1).filter(Boolean);
+  return { conflict: true, files };
+}
+
+/**
+ * PURE. Does this PR need reporting, and why? Never decides to act -- only to speak.
+ *
+ * @param {{ armed: boolean, gateConclusion: string | null, conflict: boolean, ageMs: number,
+ *   thresholdMs?: number }} input
+ * @returns {{ stalled: boolean, code: string, reason: string }}
+ */
+export function stalledVerdict({ armed, gateConclusion: rawConclusion, conflict, ageMs,
+  thresholdMs = DEFAULT_STALL_THRESHOLD_MS }: {
+        armed: boolean; gateConclusion: string | null; conflict: boolean; ageMs: number;
+        thresholdMs?: number;
+    }): { stalled: boolean; code: string; reason: string; } {
+  const gateConclusion = normaliseConclusion(rawConclusion);
+  if (!armed) {
+    return { stalled: false, code: "NOT_ARMED", reason: "not armed for auto-merge -- not this check's concern" };
+  }
+  if (gateConclusion !== SUCCESS) {
+    return {
+      stalled: false, code: "WAITING",
+      reason: `gate has not concluded SUCCESS (${gateConclusion ?? "no conclusion yet"}) -- healthy, still `
+        + "running or not yet checked",
+    };
+  }
+  if (!conflict) {
+    return { stalled: false, code: "HEALTHY", reason: "armed, green, no conflict -- waiting its turn" };
+  }
+  if (ageMs < thresholdMs) {
+    return {
+      stalled: false, code: "TOO_RECENT",
+      reason: `conflict detected but only armed ${Math.round(ageMs / 60000)}m ago -- below the `
+        + `${Math.round(thresholdMs / 60000)}m floor against a stale local view of origin/main`,
+    };
+  }
+  return {
+    stalled: true, code: "CONFLICTING",
+    reason: "armed and green, but cannot ever merge as-is -- content conflicts against origin/main",
+  };
+}
+
+/**
  * The per-PR console lines and array pushes `main()`'s loop used to inline -- pulled out for the same
  * reason `examinePr` was: this file keeps adding one more independent check per PR
  * (#1810 is the fourth), and inlining each one's report step in the loop is what pushes `main()` back over
@@ -393,51 +414,30 @@ function reportExaminedPr(result: ReturnType<typeof examinePr>, sinks: { stalled
   }
 }
 
-function main() {
-  refuseUnknownFlags(["--outside-switches="], { entry: import.meta.url, command: "node packages/agent-org/src/queue-stalled.ts" });
-  // agent-org#1573: RUN FROM OUTSIDE THE PROJECT, the report is made only when the project's `decisions.json` switches `outside.arm` ON; it reads and reports, so the flag only decides whether the second copy exists.
-  const switchesPath = flagValue(process.argv, "outside-switches");
-  if (switchesPath !== undefined && !outsideArmOn(switchesPath)) {
-    console.log(`QUEUE: outside.arm is off (${switchesPath}), so the outside home examines nothing. The project's own report is unaffected.`);
-    process.exit(EXIT.EXAMINED);
-  }
+/**
+ * The one summary line for #1810's check, stated whether or not anything was found -- the same "an empty
+ * rollup is indistinguishable from a rollup that has not filled yet" gap this predicate exists to close
+ * must not reappear in its own silence.
+ *
+ * @param {number[]} flagged PR numbers
+ * @returns {string}
+ */
+export function neverScheduledLine(flagged: number[]): string {
+  return flagged.length === 0
+    ? "QUEUE: nothing open with zero scheduled runs -- every open, non-draft PR past the scheduling-jitter "
+      + "floor has at least one check run."
+    : `QUEUE: ${flagged.length} GitHub never scheduled a run for: ${flagged.join(" ")}`;
+}
 
-  const repo = process.env.GITHUB_REPOSITORY;
-  if (!repo) {
-    console.error("CANNOT ASK: GITHUB_REPOSITORY is unset, so there is no repo to examine.");
-    process.exit(EXIT.CANNOT_ASK);
-  }
-
-  let prs;
-  try {
-    prs = rows().openMainPullRollupsOf({ repo, run: gh });
-  } catch (cause) {
-    console.error(`CANNOT ASK: listing open PRs failed -- ${cause instanceof Error ? cause.message : cause}`);
-    process.exit(EXIT.CANNOT_ASK);
-  }
-
-  // Fetch every branch tip once, up front -- `actions/checkout@v4` only brings the triggering PR's own
-  // head, and `git merge-tree` needs every OTHER open PR's head object present locally too.
-  try {
-    execFileSync("git", ["fetch", "origin", "--quiet", "+refs/heads/*:refs/remotes/origin/*"],
-      { stdio: "pipe", env: sandboxGitEnv() });
-  } catch (cause) {
-    console.error(`CANNOT ASK: fetching branch tips failed -- ${cause instanceof Error ? cause.message : cause}`);
-    process.exit(EXIT.CANNOT_ASK);
-  }
-
-  const now = Date.now();
-  const sinks = { stalled: [], superseded: [], neverScheduled: [] };
-  for (const pr of prs) reportExaminedPr(examinePr(pr, now), sinks);
-
-  if (sinks.stalled.length === 0) {
-    console.log("QUEUE: nothing stalled -- every armed, green PR merges cleanly against origin/main.");
-  } else {
-    console.log(`QUEUE: ${sinks.stalled.length} stalled: ${sinks.stalled.join(" ")}`);
-  }
-  console.log(supersededLine(sinks.superseded));
-  console.log(neverScheduledLine(sinks.neverScheduled));
-  process.exit(EXIT.EXAMINED);
+/**
+ * The one summary line for #1623's check, stated whether or not anything was found.
+ * @param {number[]} blocked PR numbers
+ * @returns {string}
+ */
+export function supersededLine(blocked: number[]): string {
+  return blocked.length === 0
+    ? "QUEUE: nothing blocked by a superseding gate -- no armed PR's newest gate failed after an older one succeeded."
+    : `QUEUE: ${blocked.length} blocked by a superseding gate: ${blocked.join(" ")}`;
 }
 
 // The same entry guard `merge-guard.ts`/`auto-arm-sweep.ts` use: a bare `file://` + argv[1] comparison

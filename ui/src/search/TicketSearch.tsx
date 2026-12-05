@@ -18,20 +18,6 @@ const otherModifier = (event: KeyboardEvent): boolean => event.altKey || event.s
 /** Whether the key is the palette's shortcut: Ctrl+K, or ⌘K. */
 const isShortcut = (event: KeyboardEvent): boolean => event.key.toLowerCase() === "k" && commanding(event) && !otherModifier(event);
 
-/** Ctrl+K, or ⌘K, anywhere on the page calls `open`; nothing does while `open` is null. */
-function useShortcut(open: (() => void) | null): void {
-  useEffect(() => {
-    if (open === null) return undefined;
-    const onKey = (event: KeyboardEvent) => {
-      if (!isShortcut(event) || dialogOpen()) return;
-      event.preventDefault();
-      open();
-    };
-    document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
-  }, [open]);
-}
-
 /**
  * The sidebar's "Search tickets" button, with its ⌘K / Ctrl+K hint, and the palette it opens over the page (A11-387). Only an instance whose tracker can search (`config.search`) has either:
  * on any other, neither the button nor the shortcut exists.
@@ -52,4 +38,18 @@ export function TicketSearch({ page }: Readonly<{ page: Page }>) {
       {open ? createPortal(<SearchPalette page={page} onClose={() => setOpen(false)} />, document.body) : null}
     </>
   );
+}
+
+/** Ctrl+K, or ⌘K, anywhere on the page calls `open`; nothing does while `open` is null. */
+function useShortcut(open: (() => void) | null): void {
+  useEffect(() => {
+    if (open === null) return undefined;
+    const onKey = (event: KeyboardEvent) => {
+      if (!isShortcut(event) || dialogOpen()) return;
+      event.preventDefault();
+      open();
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [open]);
 }

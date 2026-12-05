@@ -41,33 +41,16 @@ const isStandoffOf = (standoff: ViewStandoff | undefined, url: string, head: str
 /** The longest a quoted line of the stand-off is in the note, in characters. */
 const SAID_CHARS = 200;
 
-/** The first words of what was said, on one line and cut. PURE. */
-function saidOf(text: string): string {
-  const line = text.split("\n").map((each) => each.trim()).find((each) => each !== "" && !each.startsWith("**Review of")) ?? text.trim();
-  return line.length > SAID_CHARS ? `${line.slice(0, SAID_CHARS - 1)}…` : line;
-}
-
-/**
- * Whether the stand-off of this pull request's head (A11-290) still has a route to go, so the flag waits: it is open and the board watches the run (the next watch routes it), or the planner has decided it within the limit (an upheld decision goes to
- * the worker next, an amended one to the reviewer). A stand-off whose rounds have both ended, or whose round failed, holds nothing: the flag fires once the block has stood the limit, as it always did. PURE.
- */
-function standoffHolds(entry: ViewEntry, standoff: ViewStandoff | undefined, url: string, head: string, now: number): boolean {
-  if (!isStandoffOf(standoff, url, head)) return false;
-  if (standoff.stage === "open") return isWatched(entry);
-  return standoff.stage === "planned" && now - (standoff.decidedAt ?? 0) <= STALE_BLOCK_MINUTES * 60_000;
-}
-
-/**
- * What the reviewer and the worker last said, and what the planner decided, when the pull request's block is a stand-off (A11-290): the card then tells the person what both routes came to. Empty when it is not one. PURE.
- */
-function standoffAccount(standoff: ViewStandoff | undefined, url: string, head: string): string {
-  if (!isStandoffOf(standoff, url, head)) return "";
-  const planner = standoff.planner === undefined ? "the planner was not asked" : `the planner ${standoff.planner.decision}: ${saidOf(standoff.planner.reason)}`;
-  return `. The reviewer last said: ${saidOf(standoff.reasons)}; the worker last said: ${standoff.reply === null ? "nothing on the pull request" : saidOf(standoff.reply)}; ${planner}`;
-}
-
 /** A pull request of a finished run that has sat changes requested at its head for more than {@link STALE_BLOCK_MINUTES}, with nothing holding it back: its address and its head. */
 export type StaleBlock = Readonly<{ url: string; head: string }>;
+
+/**
+ * The stale blocks the board answers itself (A11-352), as the line a feedback round carries: the run is one the board watches ({@link isWatched}) and the head has no stand-off, which has its own two routes and ends with a person.
+ * What it leaves out, {@link staleBlockNote} says why. The cap on the board's rounds is not checked here: `feedbackRound` hands a run at the cap to the planner or to a person, naming the cap. PURE.
+ */
+export function blocksToAnswer(entry: ViewEntry, now: number): readonly StaleBlock[] {
+  return isWatched(entry) ? staleBlocks(entry, now).filter((block) => !isStandoffOf(entry.standoff, block.url, block.head) && !wasAsked(entry, block)) : [];
+}
 
 /**
  * The open pull requests of a finished run that is not parked which have sat changes requested at their recorded head for more than {@link STALE_BLOCK_MINUTES} minutes. A block that is a stand-off (A11-290) waits for both
@@ -84,11 +67,13 @@ export function staleBlocks(entry: ViewEntry, now: number): readonly StaleBlock[
 }
 
 /**
- * The stale blocks the board answers itself (A11-352), as the line a feedback round carries: the run is one the board watches ({@link isWatched}) and the head has no stand-off, which has its own two routes and ends with a person.
- * What it leaves out, {@link staleBlockNote} says why. The cap on the board's rounds is not checked here: `feedbackRound` hands a run at the cap to the planner or to a person, naming the cap. PURE.
+ * Whether the stand-off of this pull request's head (A11-290) still has a route to go, so the flag waits: it is open and the board watches the run (the next watch routes it), or the planner has decided it within the limit (an upheld decision goes to
+ * the worker next, an amended one to the reviewer). A stand-off whose rounds have both ended, or whose round failed, holds nothing: the flag fires once the block has stood the limit, as it always did. PURE.
  */
-export function blocksToAnswer(entry: ViewEntry, now: number): readonly StaleBlock[] {
-  return isWatched(entry) ? staleBlocks(entry, now).filter((block) => !isStandoffOf(entry.standoff, block.url, block.head) && !wasAsked(entry, block)) : [];
+function standoffHolds(entry: ViewEntry, standoff: ViewStandoff | undefined, url: string, head: string, now: number): boolean {
+  if (!isStandoffOf(standoff, url, head)) return false;
+  if (standoff.stage === "open") return isWatched(entry);
+  return standoff.stage === "planned" && now - (standoff.decidedAt ?? 0) <= STALE_BLOCK_MINUTES * 60_000;
 }
 
 /** Whether the board has already started a round for this block's head ({@link ViewEntry.blockAsked}): it asks once for each head. PURE. */
@@ -96,16 +81,6 @@ const wasAsked = (entry: ViewEntry, { url, head }: StaleBlock): boolean => entry
 
 /** The line a feedback round carries for the blocks it answers, one for each pull request. PURE. */
 export const blockRoundLine = ({ url, head }: StaleBlock): string => `${pullLabel(url)} has sat changes requested at \`${head.slice(0, 8)}\` for more than ${STALE_BLOCK_MINUTES} minutes with no new push: answer the review, then push.`;
-
-/** Why the board cannot start the round that answers the stale block of `entry` at `block`, in the words after the note's colon. A block the board can start a round for gives no reason, and so no note. PURE. */
-function noRoundBecause(entry: ViewEntry, block: StaleBlock): string | null {
-  if (isStandoffOf(entry.standoff, block.url, block.head)) return "a person decides";
-  if (wasAsked(entry, block)) return "the board already asked the worker to answer it at this head, which has not moved: a person decides";
-  // A note of this kind is what makes the run read Needs you and so unwatched: without it the run is the one the board answers, and the note goes.
-  const withoutNote = isStaleBlockNote(entry.handedBack) ? { ...entry, handedBack: undefined } : entry;
-  if (!isWatched(withoutNote)) return entry.outcome?.kind === "draft-pr" ? "the pull request is a draft, and Approve starts the round that answers the review" : "the board does not start a round on a run that ended this way, and Respond to review does";
-  return null;
-}
 
 /**
  * The note for a finished run that is not parked and has an open pull request which has sat changes requested at its recorded head for more than {@link STALE_BLOCK_MINUTES} minutes and which the board CANNOT start a round for
@@ -118,4 +93,29 @@ export function staleBlockNote(entry: ViewEntry, now: number): string | null {
     return why === null ? [] : [`${pullLabel(block.url)} has sat changes requested at \`${block.head.slice(0, 8)}\` for more than ${STALE_BLOCK_MINUTES} minutes, with no new push and no run: ${why}${standoffAccount(entry.standoff, block.url, block.head)}`];
   });
   return blocked.length === 0 ? null : blocked.join("; ");
+}
+
+/** Why the board cannot start the round that answers the stale block of `entry` at `block`, in the words after the note's colon. A block the board can start a round for gives no reason, and so no note. PURE. */
+function noRoundBecause(entry: ViewEntry, block: StaleBlock): string | null {
+  if (isStandoffOf(entry.standoff, block.url, block.head)) return "a person decides";
+  if (wasAsked(entry, block)) return "the board already asked the worker to answer it at this head, which has not moved: a person decides";
+  // A note of this kind is what makes the run read Needs you and so unwatched: without it the run is the one the board answers, and the note goes.
+  const withoutNote = isStaleBlockNote(entry.handedBack) ? { ...entry, handedBack: undefined } : entry;
+  if (!isWatched(withoutNote)) return entry.outcome?.kind === "draft-pr" ? "the pull request is a draft, and Approve starts the round that answers the review" : "the board does not start a round on a run that ended this way, and Respond to review does";
+  return null;
+}
+
+/**
+ * What the reviewer and the worker last said, and what the planner decided, when the pull request's block is a stand-off (A11-290): the card then tells the person what both routes came to. Empty when it is not one. PURE.
+ */
+function standoffAccount(standoff: ViewStandoff | undefined, url: string, head: string): string {
+  if (!isStandoffOf(standoff, url, head)) return "";
+  const planner = standoff.planner === undefined ? "the planner was not asked" : `the planner ${standoff.planner.decision}: ${saidOf(standoff.planner.reason)}`;
+  return `. The reviewer last said: ${saidOf(standoff.reasons)}; the worker last said: ${standoff.reply === null ? "nothing on the pull request" : saidOf(standoff.reply)}; ${planner}`;
+}
+
+/** The first words of what was said, on one line and cut. PURE. */
+function saidOf(text: string): string {
+  const line = text.split("\n").map((each) => each.trim()).find((each) => each !== "" && !each.startsWith("**Review of")) ?? text.trim();
+  return line.length > SAID_CHARS ? `${line.slice(0, SAID_CHARS - 1)}…` : line;
 }

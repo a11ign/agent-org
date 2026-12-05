@@ -24,11 +24,14 @@ const STANDING: [string, string][] = [["ceo", "idle"], ["orchestrator", "idle"]]
 const FLAGS_BEFORE = ["--model", "sonnet", "--effort", "medium", "--dangerously-skip-permissions", "--disallowedTools", "AskUserQuestion"];
 
 let rosters = 0;
-/** A roster whose one persistent seat, `liaison`, carries `fields`. */
-function rosterWith(fields: object): string {
-  const path = join(scratch, `sessions-${rosters++}.json`);
-  writeFileSync(path, JSON.stringify({ live: [{ name: "ceo", role: "ceo" }, { name: "liaison", role: "liaison", persistent: true, brief: BRIEF, ...fields }] }));
-  return path;
+
+/** What the start put after the prompt: the flags, the one thing these tests compare. */
+function startedFlags(fields: object): { flags: string[]; lines: string[]; starts: number } {
+  const herdr = fakeHerdr(STANDING);
+  const lines = startAbsentSeats({ run: herdr.run, env: {}, checkout: CHECKOUT, sessionsPath: rosterWith(fields) });
+  const [call] = herdr.starts();
+  const rest = call?.slice(call.indexOf("--") + 1) ?? [];
+  return { flags: rest.slice(1), lines, starts: herdr.starts().length };
 }
 
 /** A herdr that remembers what was created, so the start's read-back is a real one. */
@@ -54,13 +57,11 @@ function fakeHerdr(labels: [string, string][]) {
   return { run, starts };
 }
 
-/** What the start put after the prompt: the flags, the one thing these tests compare. */
-function startedFlags(fields: object): { flags: string[]; lines: string[]; starts: number } {
-  const herdr = fakeHerdr(STANDING);
-  const lines = startAbsentSeats({ run: herdr.run, env: {}, checkout: CHECKOUT, sessionsPath: rosterWith(fields) });
-  const [call] = herdr.starts();
-  const rest = call?.slice(call.indexOf("--") + 1) ?? [];
-  return { flags: rest.slice(1), lines, starts: herdr.starts().length };
+/** A roster whose one persistent seat, `liaison`, carries `fields`. */
+function rosterWith(fields: object): string {
+  const path = join(scratch, `sessions-${rosters++}.json`);
+  writeFileSync(path, JSON.stringify({ live: [{ name: "ceo", role: "ceo" }, { name: "liaison", role: "liaison", persistent: true, brief: BRIEF, ...fields }] }));
+  return path;
 }
 
 const HAIKU_FIELDS = { model: HAIKU_MODEL_ID, effort: "high", autocompact: HAIKU_AUTOCOMPACT_WINDOW_TOKENS };

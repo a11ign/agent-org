@@ -122,167 +122,16 @@ const isRecord = (value: unknown): value is Record<string, unknown> => typeof va
 /** The cause an order is woken for: its own `cause`, else the second segment of its key (`<session>/<cause>/<subject>`), as `triage-route.ts` reads it. */
 export const causeOfOrder = (order: Pick<DecisionOrder, "causeKey" | "cause">): string => order.cause ?? order.causeKey.split("/")[1] ?? "";
 
-/**
- * The item an order's key names: its last segment is `<n>` for the first tracker or `<key>#<n>` for another's, and `scopeOf` turns the tracker key into the repository
- * (`null` for a key the project does not declare, which is "cannot tell" and so no item).
- */
-export function itemOfKey(order: Pick<DecisionOrder, "causeKey">, scopeOf: (trackerKey: string) => string | null): ItemRef | null {
-  const found = /(?:^|\/)(?:([a-z0-9-]+)#)?(\d+)$/.exec(order.causeKey);
-  if (found === null) return null;
-  const scope = scopeOf(found[1] ?? "");
-  return scope === null ? null : { tracker: "github", scope, id: Number(found[2]) };
-}
-
-/** The tier to start the run at: Haiku, unless the class's tier question picked Sonnet or the provider answered it under its floor (low confidence is "ask the larger model"). */
-async function tierFor(cls: DecisionClass, order: ServeOrder, port: TicketPort, deps: ServeByRunDeps): Promise<string> {
-  if (cls.tierQuestion === undefined) return TIER_HAIKU;
-  try {
-    const asked: BriefQuestion = cls.tierQuestion(order, port);
-    const question: Question = {
-      type: "choice",
-      instructions: asked.text,
-      criteria: Object.fromEntries(asked.allowed.map((value) => [value, value])),
-      fallback: asked.default,
-    };
-    const decision = await (deps.decide ?? decideDefault)("model-routing", { cause: cls.cause, causeKey: order.causeKey }, { tier: question },
-      { ...(deps.decisionDeps ?? { host: {} }), id: order.causeKey });
-    const answer = decision.answers.tier;
-    if (answer === undefined) return TIER_HAIKU;
-    const picked = /sonnet/i.test(String(answer.value));
-    // `fellBack` with `asked` set is an answer the provider GAVE and the floor replaced: a provider that was never reached has no `asked`.
-    const unsure = answer.fellBack && answer.asked !== undefined;
-    return picked || unsure ? TIER_SONNET : TIER_HAIKU;
-  } catch {
-    return TIER_HAIKU;
-  }
-}
-
 /** One row's decision: its post, and the change to that row's own state (`{}` for none). What `applyDecision` takes, once per row. */
 type RowPlan = Readonly<{ item: ItemRef; kind: string; text: string; change: StateChange }>;
 
 const sameItem = (a: ItemRef, b: ItemRef): boolean => a.tracker === b.tracker && a.scope === b.scope && a.id === b.id;
-
-/**
- * One post per row and at most one change on it, every row among `named`: what `applyDecision` takes, row by row. It is checked whole, before the first row is applied, so a
- * refusal writes nothing. Anything else is `null`, and the order is the seat's: no post, two posts on one row, a change on a row with no post, or a row the class did not name.
- */
-function applicable(actions: readonly DecisionAction[], named: readonly ItemRef[]): RowPlan[] | null {
-  const posts = actions.filter((action): action is Extract<DecisionAction, { type: "post" }> => action.type === "post");
-  const changes = actions.filter((action): action is Extract<DecisionAction, { type: "change" }> => action.type === "change");
-  if (posts.length === 0 || posts.length + changes.length !== actions.length) return null;
-  const plans: RowPlan[] = [];
-  for (const post of posts) {
-    if (!named.some((item) => sameItem(item, post.item)) || plans.some((plan) => sameItem(plan.item, post.item))) return null;
-    const own = changes.filter((action) => sameItem(action.item, post.item));
-    if (own.length > 1) return null;
-    plans.push({ item: post.item, kind: post.kind, text: post.text, change: own[0]?.change ?? {} });
-  }
-  if (changes.some((action) => !plans.some((plan) => sameItem(plan.item, action.item)))) return null;
-  return plans;
-}
-
-/** Serves ONE order by a run, or says why it did not. Never throws; never retries; writes nothing on a fallback. */
-export async function serveByRun(order: ServeOrder, deps: ServeByRunDeps): Promise<ServeResult> {
-  try {
-    const cause = causeOfOrder(order);
-    const cls = deps.classes.get(cause);
-    if (cls === undefined) return fallback("no-class");
-    if (seatModeOf(cause, { ...deps.seats, known: deps.classes }) !== "run") return fallback("seat-mode");
-    const ref = deps.itemOf(order);
-    if (ref === null) return fallback("no-item");
-    const now = deps.now ?? Date.now;
-    const leaseId = `serve:${order.causeKey}:${now()}`;
-    let leased: ReturnType<typeof leaseItem>;
-    try {
-      leased = leaseItem(deps.stateDir, ref, leaseId, now());
-    } catch {
-      return fallback("lease-error");
-    }
-    if (leased.held) return fallback("lease-held");
-    try {
-      return await serveLeased(order, cls, ref, deps);
-    } finally {
-      releaseItem(deps.stateDir, ref, leaseId);
-    }
-  } catch {
-    return fallback("error");
-  }
-}
-
-async function serveLeased(order: ServeOrder, cls: DecisionClass, ref: ItemRef, deps: ServeByRunDeps): Promise<ServeResult> {
-  const port = deps.port(ref);
-  const now = deps.now ?? Date.now;
-  // The brief's read is the moment the apply measures staleness from, so the instant is taken BEFORE the read: an event between the two reads as newer, never as older.
-  const sinceAt = new Date(now()).toISOString();
-  const item = port.readItem(ref);
-  if (item === null) return fallback("unreadable");
-  const role = deps.roleExcerpt(order.session);
-  if (role === null) return fallback("no-brief-parts");
-  const newest = item.events.at(-1);
-  let brief: ReturnType<typeof buildBrief>;
-  try {
-    brief = buildBrief({
-      sharedInstructions: SHARED_INSTRUCTIONS,
-      roleExcerpt: role,
-      item: ref,
-      event: newest === undefined ? { kind: "item-opened", at: sinceAt, actor: null } : { kind: newest.kind, at: newest.at, actor: newest.actor },
-      question: cls.buildQuestion(order, port),
-      recentDecisions: decisionsIn(deps.loggedLines?.() ?? []).filter((d) => d.id === order.causeKey),
-      memoryExcerpt: deps.memoryExcerpt ?? "",
-    }, port);
-  } catch (err) {
-    if (err instanceof BriefUnreadableItemError || err instanceof BriefTooLargeError) return fallback("brief");
-    throw err;
-  }
-  const tier = await tierFor(cls, order, port, deps);
-  const caps = deps.caps ?? { maxTurns: RUN_MAX_TURNS, maxBudgetUsd: RUN_MAX_BUDGET_USD, timeoutMs: RUN_TIMEOUT_MS };
-  const ran = await runDecision({ brief, schema: cls.schema, tier, ...caps }, deps.run);
-  if (!ran.ok) return fallback(`run:${ran.reason}`);
-  if (ran.runId === "") return fallback("no-run-id");
-  const answer = isRecord(ran.decision) ? ran.decision.answer : undefined;
-  if (typeof answer !== "string") return fallback("no-answer");
-  const named = [ref, ...(deps.namedItems?.(order, ran.decision) ?? [])];
-  const plans = applicable(cls.actionsFor(ran.decision, order), named);
-  if (plans === null) return fallback("no-action");
-  let written = 0;
-  for (const plan of plans) {
-    const applied = (deps.apply ?? applyDecision)(deps.port(plan.item), {
-      ref: plan.item, sinceAt, allowed: cls.allowed, role: order.session, runId: ran.runId,
-      decision: { answer, text: plan.text, kind: plan.kind }, actions: plan.change,
-    });
-    if (applied.outcome !== "applied") return fallback(`apply:${applied.outcome}, ${written} of ${plans.length} written`);
-    written += 1;
-  }
-  const record: ServedRecord = { servedBy: "run", at: now(), session: order.session, cause: cls.cause, causeKey: order.causeKey, runId: ran.runId, tier, outcome: "wrote" };
-  try {
-    deps.recordServed?.(record);
-  } catch {
-    // The decision IS written. A record that could not be appended costs the trace a line and must not send the order to a seat that would decide it a second time.
-  }
-  return { outcome: "served", runId: ran.runId, tier, record };
-}
 
 /** The `served-by-run` record beside the wake ledger, the way the digest and the decision log sit beside it. */
 export const servedByRunPathFrom = (ledgerPath: string): string => join(dirname(ledgerPath), "served-by-run");
 
 /** The directory a class is a file in. Absent until a class lands, which is no classes. */
 export const CLASSES_DIR = fileURLToPath(new URL("./decision-run/classes", import.meta.url));
-
-/** `claude` through `spawn`, the stdin handed in and the stdout read whole. A timeout kills the child and says so; a spawn error rejects, which `runDecision` reads as `exit-nonzero`. */
-export function claudeExec(argv: readonly string[], options: ExecOptions): Promise<ExecResult> {
-  return new Promise((resolve, reject) => {
-    const child = spawn("claude", [...argv], { cwd: options.cwd, env: { ...process.env, ...options.env }, stdio: ["pipe", "pipe", "ignore"] });
-    let stdout = "";
-    let timedOut = false;
-    const timer = setTimeout(() => { timedOut = true; child.kill("SIGKILL"); }, options.timeoutMs);
-    child.stdout.setEncoding("utf8");
-    child.stdout.on("data", (chunk: string) => { stdout += chunk; });
-    child.on("error", (err) => { clearTimeout(timer); reject(err); });
-    child.on("close", (code) => { clearTimeout(timer); resolve({ exitCode: code ?? 1, stdout, timedOut }); });
-    child.stdin.on("error", () => { /* the child ended before reading its prompt: its exit code says so */ });
-    child.stdin.end(options.stdin);
-  });
-}
 
 export type ServeOrdersOptions = Readonly<{
   /** The wake ledger's path: the lease directory, the decision log and `served-by-run` sit beside it. */
@@ -383,4 +232,155 @@ export async function serveOrdersByRun(orders: readonly ServeOrder[], options: S
     else say(`agent-org: serve-by-run: ${order.causeKey} falls back to its seat (${result.reason})`);
   }
   return served;
+}
+
+/** `claude` through `spawn`, the stdin handed in and the stdout read whole. A timeout kills the child and says so; a spawn error rejects, which `runDecision` reads as `exit-nonzero`. */
+export function claudeExec(argv: readonly string[], options: ExecOptions): Promise<ExecResult> {
+  return new Promise((resolve, reject) => {
+    const child = spawn("claude", [...argv], { cwd: options.cwd, env: { ...process.env, ...options.env }, stdio: ["pipe", "pipe", "ignore"] });
+    let stdout = "";
+    let timedOut = false;
+    const timer = setTimeout(() => { timedOut = true; child.kill("SIGKILL"); }, options.timeoutMs);
+    child.stdout.setEncoding("utf8");
+    child.stdout.on("data", (chunk: string) => { stdout += chunk; });
+    child.on("error", (err) => { clearTimeout(timer); reject(err); });
+    child.on("close", (code) => { clearTimeout(timer); resolve({ exitCode: code ?? 1, stdout, timedOut }); });
+    child.stdin.on("error", () => { /* the child ended before reading its prompt: its exit code says so */ });
+    child.stdin.end(options.stdin);
+  });
+}
+
+/** Serves ONE order by a run, or says why it did not. Never throws; never retries; writes nothing on a fallback. */
+export async function serveByRun(order: ServeOrder, deps: ServeByRunDeps): Promise<ServeResult> {
+  try {
+    const cause = causeOfOrder(order);
+    const cls = deps.classes.get(cause);
+    if (cls === undefined) return fallback("no-class");
+    if (seatModeOf(cause, { ...deps.seats, known: deps.classes }) !== "run") return fallback("seat-mode");
+    const ref = deps.itemOf(order);
+    if (ref === null) return fallback("no-item");
+    const now = deps.now ?? Date.now;
+    const leaseId = `serve:${order.causeKey}:${now()}`;
+    let leased: ReturnType<typeof leaseItem>;
+    try {
+      leased = leaseItem(deps.stateDir, ref, leaseId, now());
+    } catch {
+      return fallback("lease-error");
+    }
+    if (leased.held) return fallback("lease-held");
+    try {
+      return await serveLeased(order, cls, ref, deps);
+    } finally {
+      releaseItem(deps.stateDir, ref, leaseId);
+    }
+  } catch {
+    return fallback("error");
+  }
+}
+
+async function serveLeased(order: ServeOrder, cls: DecisionClass, ref: ItemRef, deps: ServeByRunDeps): Promise<ServeResult> {
+  const port = deps.port(ref);
+  const now = deps.now ?? Date.now;
+  // The brief's read is the moment the apply measures staleness from, so the instant is taken BEFORE the read: an event between the two reads as newer, never as older.
+  const sinceAt = new Date(now()).toISOString();
+  const item = port.readItem(ref);
+  if (item === null) return fallback("unreadable");
+  const role = deps.roleExcerpt(order.session);
+  if (role === null) return fallback("no-brief-parts");
+  const newest = item.events.at(-1);
+  let brief: ReturnType<typeof buildBrief>;
+  try {
+    brief = buildBrief({
+      sharedInstructions: SHARED_INSTRUCTIONS,
+      roleExcerpt: role,
+      item: ref,
+      event: newest === undefined ? { kind: "item-opened", at: sinceAt, actor: null } : { kind: newest.kind, at: newest.at, actor: newest.actor },
+      question: cls.buildQuestion(order, port),
+      recentDecisions: decisionsIn(deps.loggedLines?.() ?? []).filter((d) => d.id === order.causeKey),
+      memoryExcerpt: deps.memoryExcerpt ?? "",
+    }, port);
+  } catch (err) {
+    if (err instanceof BriefUnreadableItemError || err instanceof BriefTooLargeError) return fallback("brief");
+    throw err;
+  }
+  const tier = await tierFor(cls, order, port, deps);
+  const caps = deps.caps ?? { maxTurns: RUN_MAX_TURNS, maxBudgetUsd: RUN_MAX_BUDGET_USD, timeoutMs: RUN_TIMEOUT_MS };
+  const ran = await runDecision({ brief, schema: cls.schema, tier, ...caps }, deps.run);
+  if (!ran.ok) return fallback(`run:${ran.reason}`);
+  if (ran.runId === "") return fallback("no-run-id");
+  const answer = isRecord(ran.decision) ? ran.decision.answer : undefined;
+  if (typeof answer !== "string") return fallback("no-answer");
+  const named = [ref, ...(deps.namedItems?.(order, ran.decision) ?? [])];
+  const plans = applicable(cls.actionsFor(ran.decision, order), named);
+  if (plans === null) return fallback("no-action");
+  let written = 0;
+  for (const plan of plans) {
+    const applied = (deps.apply ?? applyDecision)(deps.port(plan.item), {
+      ref: plan.item, sinceAt, allowed: cls.allowed, role: order.session, runId: ran.runId,
+      decision: { answer, text: plan.text, kind: plan.kind }, actions: plan.change,
+    });
+    if (applied.outcome !== "applied") return fallback(`apply:${applied.outcome}, ${written} of ${plans.length} written`);
+    written += 1;
+  }
+  const record: ServedRecord = { servedBy: "run", at: now(), session: order.session, cause: cls.cause, causeKey: order.causeKey, runId: ran.runId, tier, outcome: "wrote" };
+  try {
+    deps.recordServed?.(record);
+  } catch {
+    // The decision IS written. A record that could not be appended costs the trace a line and must not send the order to a seat that would decide it a second time.
+  }
+  return { outcome: "served", runId: ran.runId, tier, record };
+}
+
+/** The tier to start the run at: Haiku, unless the class's tier question picked Sonnet or the provider answered it under its floor (low confidence is "ask the larger model"). */
+async function tierFor(cls: DecisionClass, order: ServeOrder, port: TicketPort, deps: ServeByRunDeps): Promise<string> {
+  if (cls.tierQuestion === undefined) return TIER_HAIKU;
+  try {
+    const asked: BriefQuestion = cls.tierQuestion(order, port);
+    const question: Question = {
+      type: "choice",
+      instructions: asked.text,
+      criteria: Object.fromEntries(asked.allowed.map((value) => [value, value])),
+      fallback: asked.default,
+    };
+    const decision = await (deps.decide ?? decideDefault)("model-routing", { cause: cls.cause, causeKey: order.causeKey }, { tier: question },
+      { ...(deps.decisionDeps ?? { host: {} }), id: order.causeKey });
+    const answer = decision.answers.tier;
+    if (answer === undefined) return TIER_HAIKU;
+    const picked = /sonnet/i.test(String(answer.value));
+    // `fellBack` with `asked` set is an answer the provider GAVE and the floor replaced: a provider that was never reached has no `asked`.
+    const unsure = answer.fellBack && answer.asked !== undefined;
+    return picked || unsure ? TIER_SONNET : TIER_HAIKU;
+  } catch {
+    return TIER_HAIKU;
+  }
+}
+
+/**
+ * One post per row and at most one change on it, every row among `named`: what `applyDecision` takes, row by row. It is checked whole, before the first row is applied, so a
+ * refusal writes nothing. Anything else is `null`, and the order is the seat's: no post, two posts on one row, a change on a row with no post, or a row the class did not name.
+ */
+function applicable(actions: readonly DecisionAction[], named: readonly ItemRef[]): RowPlan[] | null {
+  const posts = actions.filter((action): action is Extract<DecisionAction, { type: "post" }> => action.type === "post");
+  const changes = actions.filter((action): action is Extract<DecisionAction, { type: "change" }> => action.type === "change");
+  if (posts.length === 0 || posts.length + changes.length !== actions.length) return null;
+  const plans: RowPlan[] = [];
+  for (const post of posts) {
+    if (!named.some((item) => sameItem(item, post.item)) || plans.some((plan) => sameItem(plan.item, post.item))) return null;
+    const own = changes.filter((action) => sameItem(action.item, post.item));
+    if (own.length > 1) return null;
+    plans.push({ item: post.item, kind: post.kind, text: post.text, change: own[0]?.change ?? {} });
+  }
+  if (changes.some((action) => !plans.some((plan) => sameItem(plan.item, action.item)))) return null;
+  return plans;
+}
+
+/**
+ * The item an order's key names: its last segment is `<n>` for the first tracker or `<key>#<n>` for another's, and `scopeOf` turns the tracker key into the repository
+ * (`null` for a key the project does not declare, which is "cannot tell" and so no item).
+ */
+export function itemOfKey(order: Pick<DecisionOrder, "causeKey">, scopeOf: (trackerKey: string) => string | null): ItemRef | null {
+  const found = /(?:^|\/)(?:([a-z0-9-]+)#)?(\d+)$/.exec(order.causeKey);
+  if (found === null) return null;
+  const scope = scopeOf(found[1] ?? "");
+  return scope === null ? null : { tracker: "github", scope, id: Number(found[2]) };
 }

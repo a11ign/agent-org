@@ -34,7 +34,7 @@ test("the project's tracker is the repository these cases are written against", 
   assert.equal(REPO, TRACKER, "every case below names the tracker by this repository; a different project's declaration would make them about something else");
 });
 
-// ---- done-when 1: the template and `pr:open` write the full form --------------------------------------------------------------------
+// ---- done-when 1: the template and `pr:open` write the full form
 
 test("done-when 1: the pull request template asks for the full form, and a filled one reads as a row of the tracker", (t) => {
   const path = resolve(SRC, "../.github/PULL_REQUEST_TEMPLATE.md");
@@ -63,7 +63,7 @@ test("done-when 1, POSITIVE CONTROL: the full form passes the same check, and th
   assert.equal(checkRegion("Closes #7", ["--repo", TRACKER], (regionDeps as any)).refusal, null);
 });
 
-// ---- done-when 2: the guard compares repository AND number --------------------------------------------------------------------------
+// ---- done-when 2: the guard compares repository AND number
 
 const OK = { ok: true };
 const refused = (report: any) => { assert.equal(report.ok, false); return report.reasons.join("\n"); };

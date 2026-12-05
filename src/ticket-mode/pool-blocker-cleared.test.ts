@@ -28,12 +28,6 @@ function world() {
 
 type World = ReturnType<typeof world>;
 
-/** The pull request at `url`, as the code host holds it once it merged, with `body`. */
-function seedMerged(codeHost: World["codeHost"], url: string, body: string): void {
-  const [, repository, number] = /github\.com\/(.+)\/pull\/(\d+)$/.exec(url)!;
-  codeHost.seedPull(repository, Number(number), { state: "merged", findings: { title: `Pull request ${number}`, number: Number(number), body, sections: [] } });
-}
-
 type Parked = Readonly<{ reason?: string; held?: boolean; state?: PullState; body?: string | null }>;
 
 /**
@@ -46,6 +40,12 @@ function parkedNeedsHuman({ store, tracker, codeHost }: World, { reason = QUESTI
   store.set({ ...store.get(), entries: [{ ...entry, phase: "finished", workspace: "w1", pane: "w1:p1", finishedAt: 100, outcome: { kind: "needs-human", reason },
     ...(held ? { review: [{ repo: "agent-org", url: PR }] } : {}) }] });
   tracker.linkPull("NBF-1", PR, state);
+}
+
+/** The pull request at `url`, as the code host holds it once it merged, with `body`. */
+function seedMerged(codeHost: World["codeHost"], url: string, body: string): void {
+  const [, repository, number] = /github\.com\/(.+)\/pull\/(\d+)$/.exec(url)!;
+  codeHost.seedPull(repository, Number(number), { state: "merged", findings: { title: `Pull request ${number}`, number: Number(number), body, sections: [] } });
 }
 
 const run = ({ store }: World): Entry => store.get().entries[0];

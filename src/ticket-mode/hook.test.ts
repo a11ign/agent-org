@@ -304,13 +304,6 @@ test("`stop_hook_active` does not let a stop through: the nbl-ui gates set it, a
   assert.equal(main(JSON.stringify({ hook_event_name: "Stop", stop_hook_active: true }), ["stop", dir]).code, 2);
 });
 
-/** A ticket dir whose copy of `tickets.prReview` names `skill`, as the pool writes it beside the outcome file. */
-function reviewDir(skill = "a11ign:clean-code-review"): string {
-  const dir = tmpDir("ticket-hook-pr-review-");
-  writeFileSync(join(dir, "pr-review.json"), `${JSON.stringify(skill)}\n`);
-  return dir;
-}
-
 /** The pre-tool-use verdict for one tool call in `dir`. */
 const gateCall = (dir: string, toolName: string, input: Record<string, unknown>) => main(JSON.stringify({ tool_name: toolName, tool_input: input }), ["pre-tool-use", dir]);
 const gateBash = (dir: string, command: string) => gateCall(dir, "Bash", { command });
@@ -320,6 +313,13 @@ const review = (dir: string, skill = "a11ign:clean-code-review") => gateCall(dir
 function reviewedDir(): string {
   const dir = reviewDir();
   review(dir);
+  return dir;
+}
+
+/** A ticket dir whose copy of `tickets.prReview` names `skill`, as the pool writes it beside the outcome file. */
+function reviewDir(skill = "a11ign:clean-code-review"): string {
+  const dir = tmpDir("ticket-hook-pr-review-");
+  writeFileSync(join(dir, "pr-review.json"), `${JSON.stringify(skill)}\n`);
   return dir;
 }
 

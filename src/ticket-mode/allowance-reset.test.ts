@@ -19,6 +19,9 @@ const DUE = RESET + ALLOWANCE_GRACE_MS;
 
 type Runs = Awaited<ReturnType<typeof liveRuns>>;
 
+/** NBF-1 and NBF-2 running, both refused at 13:00. */
+const twoRefused = async (): Promise<Runs> => refuse(await liveRuns(["NBF-1", "NBF-2"], 2), ["NBF-1", "NBF-2"]);
+
 /** Each of `keys` refused at 13:00 with the reset at 14:00 as its last reply, its agent idle, and the board's next pass made. */
 async function refuse(runs: Runs, keys: readonly string[]): Promise<Runs> {
   runs.set(T0);
@@ -29,9 +32,6 @@ async function refuse(runs: Runs, keys: readonly string[]): Promise<Runs> {
   await runs.advance(MIN);
   return runs;
 }
-
-/** NBF-1 and NBF-2 running, both refused at 13:00. */
-const twoRefused = async (): Promise<Runs> => refuse(await liveRuns(["NBF-1", "NBF-2"], 2), ["NBF-1", "NBF-2"]);
 
 /** NBF-1 refused at 13:00 and blocked on the limit menu, held, with the board's next pass made. */
 async function onLimitMenu(): Promise<Runs> {

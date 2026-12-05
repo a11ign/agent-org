@@ -91,7 +91,7 @@ const REFUSES = /B4 REFUSES THIS CLAIM/;
 const OVER_ROW = { claimed: [{ number: HOLDER, files: [SHARED] }] };
 const OVER_PR = { prs: [{ number: 900, path: "src/row-claim.ts", closes: 4800 }] };
 
-// --- (1) a chairman row over a plain claimed row -------------------------------------------------------------------------------------
+// --- (1) a chairman row over a plain claimed row
 
 test("(1) `check` on a chairman row over a plain CLAIMED row prints the yield line, names the holder, and does NOT print the refusal", () => {
   const said = checkSays({ labelled: { [ASKER]: CHAIRMAN }, ...OVER_ROW });
@@ -107,7 +107,7 @@ test("(1) the control: the SAME overlap on a row nobody labelled prints today's 
   assert.equal(said, checkSays({ ...OVER_ROW }, null), "a caller that supplies no chairman read gets the same text as one whose read found no chairman row");
 });
 
-// --- (2) a chairman row over a plain open pull request --------------------------------------------------------------------------------
+// --- (2) a chairman row over a plain open pull request
 
 test("(2) `check` on a chairman row over a plain open PULL REQUEST prints the yield line naming the pull request", () => {
   const said = checkSays({ labelled: { [ASKER]: CHAIRMAN }, ...OVER_PR });
@@ -120,7 +120,7 @@ test("(2) the control: the same pull request refuses a row nobody labelled", () 
   assert.match(checkSays({ ...OVER_PR }), /B4 REFUSES THIS CLAIM: overlaps #900 in a11ign\/agent-org/);
 });
 
-// --- (3) two chairman rows still exclude each other -----------------------------------------------------------------------------------
+// --- (3) two chairman rows still exclude each other
 
 test("(3) a chairman row over a CHAIRMAN row's claim, or over a pull request closing one, still prints the refusal", () => {
   const both = { [ASKER]: CHAIRMAN, [HOLDER]: CHAIRMAN };
@@ -132,7 +132,7 @@ test("(3) a chairman row over a CHAIRMAN row's claim, or over a pull request clo
   assert.doesNotMatch(overPr, YIELDS);
 });
 
-// --- (4) the label is the chairman's, and an unreadable history fails closed -----------------------------------------------------------
+// --- (4) the label is the chairman's, and an unreadable history fails closed
 
 test("(4) a label somebody else added, and a history that could not be read, both print the refusal", () => {
   const stranger = checkSays({ labelled: { [ASKER]: "a11ign-ai-workers" }, ...OVER_ROW });
@@ -158,7 +158,7 @@ test("(4) a sweep's freeze is not the chairman's to walk past: with a plain pull
   assert.match(say(() => []), YIELDS, "the control: the same world with no sweep claimed DOES yield, over the pull request");
 });
 
-// --- (5) `check` reads nothing the caller did not hand it, and asks nothing when there is nothing to refuse ---------------------------
+// --- (5) `check` reads nothing the caller did not hand it, and asks nothing when there is nothing to refuse
 
 test("(5) with every read injected and no chairman read, `check` never reaches `gh` and prints the refusal -- and the control reaches it", () => {
   const out: string[] = [];
@@ -179,7 +179,7 @@ test("(5) the chairman's rows are asked ONLY after a refusal", () => {
   assert.equal(asked, 1, "the control: an overlap asks, once");
 });
 
-// --- (6) THE PREDICTION IS THE CLAIM ---------------------------------------------------------------------------------------------------
+// --- (6) THE PREDICTION IS THE CLAIM
 
 const WORLDS: [string, World][] = [
   ["chairman over a plain claimed row", { labelled: { [ASKER]: CHAIRMAN }, ...OVER_ROW }],

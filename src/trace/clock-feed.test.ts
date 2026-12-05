@@ -175,7 +175,7 @@ test("a record of another repository with the same number dates nothing here, an
   assert.deepEqual(clockFeedOf([], { repo: REPO, kind: "row", number: 1 }), { bornAt: null, since: null, stoppedAt: null });
 });
 
-// --- THE OTHER FIGURES IN #928'S READINGS THAT COUNT A ROW'S OR PULL REQUEST'S OWN TIME, joined the same way (the audit is in the pull request) ---------------------------
+// --- THE OTHER FIGURES IN #928'S READINGS THAT COUNT A ROW'S OR PULL REQUEST'S OWN TIME, joined the same way (the audit is in the pull request)
 
 test("#928's `median open-to-merge` (`org-retro.ts` `mergedStats`) is the median of the store's wall-clock for the same pull requests", () => {
   const mergedPrs = ITEMS.filter((i) => i.kind === "pr" && !open(i));

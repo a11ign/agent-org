@@ -20,27 +20,6 @@ const OLD: CopyComparison = { kind: "older", copy: "v0.276.0", installed: "v0.30
 const NEWER: CopyComparison = { kind: "newer-or-same", copy: "main@1a2b3c4", installed: "v0.304.1" };
 const NOW = new Date("2026-10-25T19:30:00.000Z");
 
-/** A home with an install at v0.304.1 (`current` names its folder), the shim's directory, and no start-up file yet. */
-function world() {
-  const home = tmpDir("shell-command-");
-  const tool = join(home, ".agent-org", "tool");
-  const binDir = join(home, ".local", "bin");
-  mkdirSync(join(tool, "versions", "v0.304.1", "src"), { recursive: true });
-  writeFileSync(join(tool, "versions", "v0.304.1", "src", "bin.ts"), "");
-  symlinkSync("versions/v0.304.1", join(tool, "current"));
-  mkdirSync(binDir, { recursive: true });
-  const context = { tool, binDir, devTool: null, home, orgHost: false };
-  const fix: FixDeps = { home, binDir, tool, now: () => NOW, orgHost: false, accepts: () => true };
-  const shell = (typed: string | null, compare: ShellDeps["compare"] = () => OLD, env: Record<string, string | undefined> = { SHELL: "/bin/zsh" }): ShellDeps => ({
-    ...realShellDeps(env, home, tool), type: () => typed, compare,
-  });
-  const rc = (name: string, text: string): string => {
-    writeFileSync(join(home, name), text);
-    return join(home, name);
-  };
-  return { home, tool, binDir, context, shell, rc, fix };
-}
-
 const ZSHRC_WITH_ALIAS = (lines: number) => `${"# a line of the person's own\n".repeat(lines - 1)}alias agent-org='node ~/old/agent-org/src/bin.ts'\nexport EDITOR=vim\n`;
 
 test("an alias to an old checkout fails doctor and names the line, both versions, and the exact fix", () => {
@@ -252,6 +231,29 @@ test("a file on PATH that is not the shim is renamed to its backup and the shim 
   assert.deepEqual(readdirSync(system), ["agent-org"]);
 });
 
+const checkOver = (w: ReturnType<typeof world>, confirm: () => boolean | null) => ({ shell: fakeShell(w), context: w.context, fix: w.fix, confirm });
+
+/** A home with an install at v0.304.1 (`current` names its folder), the shim's directory, and no start-up file yet. */
+function world() {
+  const home = tmpDir("shell-command-");
+  const tool = join(home, ".agent-org", "tool");
+  const binDir = join(home, ".local", "bin");
+  mkdirSync(join(tool, "versions", "v0.304.1", "src"), { recursive: true });
+  writeFileSync(join(tool, "versions", "v0.304.1", "src", "bin.ts"), "");
+  symlinkSync("versions/v0.304.1", join(tool, "current"));
+  mkdirSync(binDir, { recursive: true });
+  const context = { tool, binDir, devTool: null, home, orgHost: false };
+  const fix: FixDeps = { home, binDir, tool, now: () => NOW, orgHost: false, accepts: () => true };
+  const shell = (typed: string | null, compare: ShellDeps["compare"] = () => OLD, env: Record<string, string | undefined> = { SHELL: "/bin/zsh" }): ShellDeps => ({
+    ...realShellDeps(env, home, tool), type: () => typed, compare,
+  });
+  const rc = (name: string, text: string): string => {
+    writeFileSync(join(home, name), text);
+    return join(home, name);
+  };
+  return { home, tool, binDir, context, shell, rc, fix };
+}
+
 /** A shell that answers `type agent-org` from the files it would read: the alias in `.zshrc` while it is live, else the file in `binDir`, else nothing. */
 function fakeShell(w: ReturnType<typeof world>): ShellDeps {
   const type = (): string | null => {
@@ -262,8 +264,6 @@ function fakeShell(w: ReturnType<typeof world>): ShellDeps {
   };
   return { ...w.shell(null), type, compare: (root) => (root === join(w.tool, "current") ? { kind: "installed" } : OLD) };
 }
-
-const checkOver = (w: ReturnType<typeof world>, confirm: () => boolean | null) => ({ shell: fakeShell(w), context: w.context, fix: w.fix, confirm });
 
 /** A home whose `.zshrc` holds the old alias on line 2, and the outcome of `command:check` over it with `options`, answering `confirm` when asked. */
 async function checkedOver(options: { fix: boolean; ask: boolean }, confirm: () => boolean | null) {

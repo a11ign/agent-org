@@ -33,7 +33,6 @@ import { MessagingConfigRefusal, readMessagingConfig } from "./config.ts";
 import { stateFingerprint } from "./event.ts";
 import { STATUS, createLedger, describeError } from "./ledger.ts";
 import { createGhReaders, parsePlaceholders, readPlaceholders } from "./placeholders.ts";
-// eslint-disable-next-line clean-code/no-duplication -- import list: the rule matches statement shape, and imports are not duplicated logic
 import type { Readers } from "./placeholders.ts";
 import { assertReadOnlyGh, assertReadOnlySystemctl } from "./reply-cli.ts";
 import type { AsyncRowsRun } from "../plugins/contracts/code-host-rows-facts.ts";
@@ -72,63 +71,64 @@ export type Outcome = { outcome: "done" | "already" | "refused"; say: string };
 export type Ports = { ledger: { append: (entry: Record<string, unknown>) => Record<string, any>; read: () => Record<string, any>[] }; readers: Readers; now: () => number };
 export type Watch = { thing: string; kind: string; id: string; messageRef: string; addedAt: string; baselineHash: string; toldHash: string | null; active: boolean; ended: boolean };
 
-/** `thing`: `kind:id` */
-export function splitThing(thing: string): { kind: string; id: string; } {
-  const at = thing.indexOf(":");
-  return { kind: thing.slice(0, at), id: thing.slice(at + 1) };
-}
-
 /** Returns the event key the core dedupes this watch under */
 export function watchKey(thing: string): string {
   return `${KEY_PREFIX}${thing}`;
 }
 
-/** Returns whether nothing can change after `state` */
-export function isTerminal(kind: string, state: string): boolean {
-  return WATCHABLE[kind].terminal.includes(state);
-}
-
-/** Returns whether `hash` is the fingerprint of a final state (a delivery line holds the hash, not the state) */
-function isTerminalHash(kind: string, hash: string): boolean {
-  return WATCHABLE[kind].terminal.some((state) => stateFingerprint({ state }) === hash);
-}
-
 const isTold = (line: Record<string, any>): boolean => line.direction !== "in" && (line.status === STATUS.sent || line.status === STATUS.digested);
 
-/** Every thing ever watched, as the ledger now says it is. Lines are applied in order, so a thing added again after it was removed starts afresh. */
-export function foldWatches(lines: Record<string, any>[]): Map<string, Watch> {
-  const watches: Map<string, Watch> = new Map();
-  for (const line of lines) {
-    if (line.direction === WATCH_DIRECTION && typeof line.thing === "string") {
-      const existing = watches.get(line.thing);
-      if (line.op === "add") watches.set(line.thing, { ...splitThing(line.thing), thing: line.thing, messageRef: String(line.messageRef), addedAt: String(line.ts), baselineHash: String(line.stateHash), toldHash: null, active: true, ended: false });
-      else if (line.op === "remove" && existing !== undefined) existing.active = false;
-    } else if (typeof line.key === "string" && line.key.startsWith(KEY_PREFIX) && isTold(line)) {
-      const watch = watches.get(line.key.slice(KEY_PREFIX.length));
-      if (watch !== undefined && watch.active && !watch.ended) Object.assign(watch, { toldHash: String(line.stateHash), ended: isTerminalHash(watch.kind, String(line.stateHash)) });
-    }
+/** `gh`, as the code host starts it, behind the read-only check: asked when the first call is made, not when the runner is. */
+const guardedGh: AsyncRowsRun = (argv) => rows().asyncRunnerWith({ timeoutMs: EXEC_TIMEOUT_MS, maxBuffer: EXEC_MAX_BUFFER, echo: false, guard: assertReadOnlyGh })(argv);
+
+/**
+ * The files `{{fleet.*}}` and `{{gate.*}}` read, named the way `watch.ts` names them for the watcher: the two files `fleet-watch` writes under the project's `runs/`,
+ * and the tick's completion record beside the wake ledger. WITHOUT THEM those placeholders refuse ("this host named no fleet-watch state files"), which is the right
+ * failure and, for a `Verify:` over a worker power-on, a procedure that never advances (#3646). `host-config.ts` is imported WHEN ASKED, as `reply-cli.ts` does:
+ * it resolves the host at import, and a host that cannot name the record must cost `{{gate.*}}` and nothing else.
+ * Returns no `gateRecordPath` when the host could not name one, said on `err`
+ */
+export async function hostFiles({ root, err }: { root: string; err: (line: string) => void; }): Promise<{ fleet: { statePath: string; capturesPath: string; }; gateRecordPath?: string; }> {
+  const fleet = { statePath: join(root, "runs", "fleet-watch-state.json"), capturesPath: join(root, "runs", "fleet-captures-state.json") };
+  try {
+    const { stateEntryPath } = await import("../host-config.ts");
+    return { fleet, gateRecordPath: completionPath(stateEntryPath("wake-ledger")) };
+  } catch (error) {
+    err(`this host could not name the work-tick completion record, so {{gate.*}} will refuse: ${describeError(error)}`);
+    return { fleet };
   }
-  return watches;
 }
 
-/** Returns the watches still running: added, not removed, and not yet told their final state */
-export function activeWatches(lines: Record<string, any>[]): Watch[] {
-  return [...foldWatches(lines).values()].filter((watch) => watch.active && !watch.ended);
-}
+/** What a caller may leave out. A spread and not parameter defaults, as `record.ts` does. */
+const DEFAULT_DEPS = () => ({
+  root: process.cwd(), env: process.env as Record<string, string | undefined>, home: homedir(), now: Date.now,
+  readers: undefined as Readers | undefined,
+  out: (line: string) => console.log(line), err: (line: string) => console.error(line),
+});
 
-/** The state of one thing, read through the placeholder vocabulary's own readers. A reader that cannot answer THROWS, never returns an empty state. */
-export async function readState({ kind, id }: { kind: string; id: string; }, { readers, now }: { readers: Readers; now: () => number; }): Promise<string> {
-  const { placeholders, problems } = parsePlaceholders(WATCHABLE[kind].placeholder(id));
-  if (problems.length > 0) throw new TypeError(problems[0].reason);
-  const { values, failures } = await readPlaceholders(placeholders, { readers, now });
-  if (failures.length > 0) throw new Error(failures[0].reason);
-  return String(values.get(placeholders[0].raw));
-}
+/** Thrown for a command that cannot start (usage, config, no account): none of those mends itself by retrying. */
+class Refusal extends Error {}
 
-/** Returns why `kind id` is not something that can be watched, or null */
-function whyNotWatchable(kind: string, id: string): string | null {
-  if (!Object.hasOwn(WATCHABLE, kind)) return `"${kind}" is not something that can be watched (the kinds: ${Object.keys(WATCHABLE).join(", ")})`;
-  return WATCHABLE[kind].id.test(id) ? null : `"${id}" is not the id of a ${kind}`;
+/**
+ * Messaging being OFF is a refusal and not a silent success, as `chairman:record`'s: a caller believes it is recording something.
+ * Returns the exit code
+ */
+export async function main(argv: string[], deps: Partial<ReturnType<typeof DEFAULT_DEPS>> = {}): Promise<number> {
+  const { root, env, home, now, readers, out, err } = { ...DEFAULT_DEPS(), ...deps };
+  try {
+    const { values, positionals } = parseArgs({ args: argv, allowPositionals: true, options: { message: { type: "string" } } });
+    if (!readMessagingConfig(resolve(root), { home }).enabled) throw new Refusal("messaging is OFF (no `messaging` key in .agent-org/project.json); nothing was written");
+    if (!accountIsDeclared(env)) throw new Refusal("no GitHub account is declared (GH_CONFIG_DIR, or an agent workspace); refusing to read as whoever `gh` last logged in as (#1967)");
+    const watches = createWatchList({ ledger: createLedger({ path: defaultLedgerPath(home), now }), readers: readers ?? createWatchReaders(trackerRepo(resolve(root)), now), now });
+    const [verb = "", ...rest] = positionals;
+    const { lines, code } = await perform(watches, verb, rest, values.message);
+    for (const line of lines) (code === EXIT.ok ? out : err)(code === EXIT.ok ? line : `chairman:watch: ${line}`);
+    return code;
+  } catch (error) {
+    if (!(error instanceof Error)) throw error;
+    err(`chairman:watch: ${error instanceof MessagingConfigRefusal ? "MALFORMED -- " : ""}${describeError(error)}`);
+    return exitCodeFor(error);
+  }
 }
 
 export function createWatchList({ ledger, readers, now }: Ports) {
@@ -171,62 +171,56 @@ export function createWatchList({ ledger, readers, now }: Ports) {
   };
 }
 
-/** `gh`, as the code host starts it, behind the read-only check: asked when the first call is made, not when the runner is. */
-const guardedGh: AsyncRowsRun = (argv) => rows().asyncRunnerWith({ timeoutMs: EXEC_TIMEOUT_MS, maxBuffer: EXEC_MAX_BUFFER, echo: false, guard: assertReadOnlyGh })(argv);
-
-/** Returns a runner that refuses every argv a reader does not build */
-function guardedRunner(file: string, assertRead: (argv: readonly string[]) => void): (argv: string[]) => Promise<string> {
-  return async (argv) => {
-    assertRead(argv);
-    const { stdout } = await execFileAsync(file, argv, { timeout: EXEC_TIMEOUT_MS, maxBuffer: EXEC_MAX_BUFFER, encoding: "utf8" });
-    return stdout;
-  };
+/** Returns why `kind id` is not something that can be watched, or null */
+function whyNotWatchable(kind: string, id: string): string | null {
+  if (!Object.hasOwn(WATCHABLE, kind)) return `"${kind}" is not something that can be watched (the kinds: ${Object.keys(WATCHABLE).join(", ")})`;
+  return WATCHABLE[kind].id.test(id) ? null : `"${id}" is not the id of a ${kind}`;
 }
 
-/**
- * The files `{{fleet.*}}` and `{{gate.*}}` read, named the way `watch.ts` names them for the watcher: the two files `fleet-watch` writes under the project's `runs/`,
- * and the tick's completion record beside the wake ledger. WITHOUT THEM those placeholders refuse ("this host named no fleet-watch state files"), which is the right
- * failure and, for a `Verify:` over a worker power-on, a procedure that never advances (#3646). `host-config.ts` is imported WHEN ASKED, as `reply-cli.ts` does:
- * it resolves the host at import, and a host that cannot name the record must cost `{{gate.*}}` and nothing else.
- * Returns no `gateRecordPath` when the host could not name one, said on `err`
- */
-export async function hostFiles({ root, err }: { root: string; err: (line: string) => void; }): Promise<{ fleet: { statePath: string; capturesPath: string; }; gateRecordPath?: string; }> {
-  const fleet = { statePath: join(root, "runs", "fleet-watch-state.json"), capturesPath: join(root, "runs", "fleet-captures-state.json") };
-  try {
-    const { stateEntryPath } = await import("../host-config.ts");
-    return { fleet, gateRecordPath: completionPath(stateEntryPath("wake-ledger")) };
-  } catch (error) {
-    err(`this host could not name the work-tick completion record, so {{gate.*}} will refuse: ${describeError(error)}`);
-    return { fleet };
+/** The state of one thing, read through the placeholder vocabulary's own readers. A reader that cannot answer THROWS, never returns an empty state. */
+export async function readState({ kind, id }: { kind: string; id: string; }, { readers, now }: { readers: Readers; now: () => number; }): Promise<string> {
+  const { placeholders, problems } = parsePlaceholders(WATCHABLE[kind].placeholder(id));
+  if (problems.length > 0) throw new TypeError(problems[0].reason);
+  const { values, failures } = await readPlaceholders(placeholders, { readers, now });
+  if (failures.length > 0) throw new Error(failures[0].reason);
+  return String(values.get(placeholders[0].raw));
+}
+
+/** Returns the watches still running: added, not removed, and not yet told their final state */
+export function activeWatches(lines: Record<string, any>[]): Watch[] {
+  return [...foldWatches(lines).values()].filter((watch) => watch.active && !watch.ended);
+}
+
+/** Every thing ever watched, as the ledger now says it is. Lines are applied in order, so a thing added again after it was removed starts afresh. */
+export function foldWatches(lines: Record<string, any>[]): Map<string, Watch> {
+  const watches: Map<string, Watch> = new Map();
+  for (const line of lines) {
+    if (line.direction === WATCH_DIRECTION && typeof line.thing === "string") {
+      const existing = watches.get(line.thing);
+      if (line.op === "add") watches.set(line.thing, { ...splitThing(line.thing), thing: line.thing, messageRef: String(line.messageRef), addedAt: String(line.ts), baselineHash: String(line.stateHash), toldHash: null, active: true, ended: false });
+      else if (line.op === "remove" && existing !== undefined) existing.active = false;
+    } else if (typeof line.key === "string" && line.key.startsWith(KEY_PREFIX) && isTold(line)) {
+      const watch = watches.get(line.key.slice(KEY_PREFIX.length));
+      if (watch !== undefined && watch.active && !watch.ended) Object.assign(watch, { toldHash: String(line.stateHash), ended: isTerminalHash(watch.kind, String(line.stateHash)) });
+    }
   }
+  return watches;
 }
 
-/**
- * `files`: what `hostFiles` names
- * Returns the real reads, over `gh` and `systemctl` runners that make no write
- */
-export function createWatchReaders(repo: string, now: () => number = Date.now, files: { fleet?: { statePath: string; capturesPath: string; }; gateRecordPath?: string; } = {}): Readers {
-  return createGhReaders({ gh: guardedGh, systemctl: guardedRunner("systemctl", assertReadOnlySystemctl), repo, now, ...files });
+/** Returns whether `hash` is the fingerprint of a final state (a delivery line holds the hash, not the state) */
+function isTerminalHash(kind: string, hash: string): boolean {
+  return WATCHABLE[kind].terminal.some((state) => stateFingerprint({ state }) === hash);
 }
 
-/** What a caller may leave out. A spread and not parameter defaults, as `record.ts` does. */
-const DEFAULT_DEPS = () => ({
-  root: process.cwd(), env: process.env as Record<string, string | undefined>, home: homedir(), now: Date.now,
-  readers: undefined as Readers | undefined,
-  out: (line: string) => console.log(line), err: (line: string) => console.error(line),
-});
-
-/** Thrown for a command that cannot start (usage, config, no account): none of those mends itself by retrying. */
-class Refusal extends Error {}
-
-function expectArguments(positionals: string[], count: number, usage: string): string[] {
-  if (positionals.length !== count) throw new Refusal(`usage: ${usage}`);
-  return positionals;
+/** `thing`: `kind:id` */
+export function splitThing(thing: string): { kind: string; id: string; } {
+  const at = thing.indexOf(":");
+  return { kind: thing.slice(0, at), id: thing.slice(at + 1) };
 }
 
-function exitCodeFor(error: Error): number {
-  const isUsage = (error as NodeJS.ErrnoException).code?.startsWith?.("ERR_PARSE_ARGS") === true;
-  return isUsage || error instanceof Refusal || error instanceof MessagingConfigRefusal ? EXIT.refused : EXIT.failed;
+/** Returns whether nothing can change after `state` */
+export function isTerminal(kind: string, state: string): boolean {
+  return WATCHABLE[kind].terminal.includes(state);
 }
 
 async function perform(watches: ReturnType<typeof createWatchList>, verb: string, positionals: string[], ref: string | undefined): Promise<{ lines: string[]; code: number; }> {
@@ -245,26 +239,31 @@ function report(outcome: Outcome): { lines: string[]; code: number; } {
   return { lines: [outcome.say], code: outcome.outcome === "refused" ? EXIT.refused : EXIT.ok };
 }
 
+function expectArguments(positionals: string[], count: number, usage: string): string[] {
+  if (positionals.length !== count) throw new Refusal(`usage: ${usage}`);
+  return positionals;
+}
+
+function exitCodeFor(error: Error): number {
+  const isUsage = (error as NodeJS.ErrnoException).code?.startsWith?.("ERR_PARSE_ARGS") === true;
+  return isUsage || error instanceof Refusal || error instanceof MessagingConfigRefusal ? EXIT.refused : EXIT.failed;
+}
+
 /**
- * Messaging being OFF is a refusal and not a silent success, as `chairman:record`'s: a caller believes it is recording something.
- * Returns the exit code
+ * `files`: what `hostFiles` names
+ * Returns the real reads, over `gh` and `systemctl` runners that make no write
  */
-export async function main(argv: string[], deps: Partial<ReturnType<typeof DEFAULT_DEPS>> = {}): Promise<number> {
-  const { root, env, home, now, readers, out, err } = { ...DEFAULT_DEPS(), ...deps };
-  try {
-    const { values, positionals } = parseArgs({ args: argv, allowPositionals: true, options: { message: { type: "string" } } });
-    if (!readMessagingConfig(resolve(root), { home }).enabled) throw new Refusal("messaging is OFF (no `messaging` key in .agent-org/project.json); nothing was written");
-    if (!accountIsDeclared(env)) throw new Refusal("no GitHub account is declared (GH_CONFIG_DIR, or an agent workspace); refusing to read as whoever `gh` last logged in as (#1967)");
-    const watches = createWatchList({ ledger: createLedger({ path: defaultLedgerPath(home), now }), readers: readers ?? createWatchReaders(trackerRepo(resolve(root)), now), now });
-    const [verb = "", ...rest] = positionals;
-    const { lines, code } = await perform(watches, verb, rest, values.message);
-    for (const line of lines) (code === EXIT.ok ? out : err)(code === EXIT.ok ? line : `chairman:watch: ${line}`);
-    return code;
-  } catch (error) {
-    if (!(error instanceof Error)) throw error;
-    err(`chairman:watch: ${error instanceof MessagingConfigRefusal ? "MALFORMED -- " : ""}${describeError(error)}`);
-    return exitCodeFor(error);
-  }
+export function createWatchReaders(repo: string, now: () => number = Date.now, files: { fleet?: { statePath: string; capturesPath: string; }; gateRecordPath?: string; } = {}): Readers {
+  return createGhReaders({ gh: guardedGh, systemctl: guardedRunner("systemctl", assertReadOnlySystemctl), repo, now, ...files });
+}
+
+/** Returns a runner that refuses every argv a reader does not build */
+function guardedRunner(file: string, assertRead: (argv: readonly string[]) => void): (argv: string[]) => Promise<string> {
+  return async (argv) => {
+    assertRead(argv);
+    const { stdout } = await execFileAsync(file, argv, { timeout: EXEC_TIMEOUT_MS, maxBuffer: EXEC_MAX_BUFFER, encoding: "utf8" });
+    return stdout;
+  };
 }
 
 if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) {

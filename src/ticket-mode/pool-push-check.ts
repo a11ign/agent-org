@@ -49,48 +49,8 @@ export type PushCheck = Readonly<{ ok: true; repos: readonly string[] } | { ok: 
 export const isWorkersOwnRun = (ctx: PoolContext, entry: Entry): boolean =>
   (entry.phase === "running" || isParked(entry)) && entry.talk !== true && !isPlanning(ctx, entry) && !isCapPlanner(entry) && entry.standoff?.stage !== "planner";
 
-/** The error of a failed git call as git said it: its stderr (the `remote:` lines among them), else its message, cut to {@link PUSH_ERROR_CHARS}. PURE. */
-export function gitErrorText(err: unknown): string {
-  const { stderr, message } = (err ?? {}) as { stderr?: unknown; message?: unknown };
-  const text = [stderr, message].find((part): part is string => typeof part === "string" && part.trim() !== "") ?? String(err);
-  const trimmed = text.trim();
-  return trimmed.length > PUSH_ERROR_CHARS ? `${trimmed.slice(0, PUSH_ERROR_CHARS - 1)}…` : trimmed;
-}
-
-/** Run `git` and fail with a timeout's words if it does not answer in {@link PUSH_TIMEOUT_MS}. */
-async function withinTime<T>(work: Promise<T>): Promise<T> {
-  let timer: NodeJS.Timeout | undefined;
-  const late = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`the push did not answer in ${PUSH_TIMEOUT_MS / MS_PER_SECOND} seconds`)), PUSH_TIMEOUT_MS); });
-  try {
-    return await Promise.race([work, late]);
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-/** The dry run, then the real push of the checkout's HEAD to the ticket's branch: null when both worked, else git's error. The hooks are not run: the board tests the right to push, not the code. */
-async function pushOnce(git: Git, worktree: string, branch: string): Promise<string | null> {
-  const to = ["origin", `HEAD:refs/heads/${branch}`];
-  try {
-    await withinTime(git(worktree, ["push", "--dry-run", "--no-verify", ...to]));
-    await withinTime(git(worktree, ["push", "--no-verify", ...to]));
-    return null;
-  } catch (err) {
-    return gitErrorText(err);
-  }
-}
-
 /** The checkouts of the run the board can push from: the repositories under its folder that hold a git worktree. */
 export const checkoutsOf = (ctx: PoolContext, entry: Entry): readonly string[] => worktreesIn(runPlace(ctx, entry).folder);
-
-/** The branch a checkout is on, or git's error when it cannot be read (a broken repository, a missing `.git` target). */
-async function branchOf(git: Git, worktree: string): Promise<{ branch: string } | { error: string }> {
-  try {
-    return { branch: (await git(worktree, ["rev-parse", "--abbrev-ref", "HEAD"])).trim() };
-  } catch (err) {
-    return { error: gitErrorText(err) };
-  }
-}
 
 /**
  * Push the run's branch from each of its checkouts that is on it (a checkout left on another branch or detached holds none of the ticket's work), with the dry run first and one retry of the pair ({@link PUSH_TRIES}). Every checkout must work for the check to pass; the first that fails twice ends it with git's error, named by repository.
@@ -113,6 +73,46 @@ export async function checkPush(ctx: PoolContext, entry: Entry, repos: readonly 
     if (error !== null) return { ok: false, error: `${repo}: ${error}` };
   }
   return { ok: true, repos: pushable };
+}
+
+/** The branch a checkout is on, or git's error when it cannot be read (a broken repository, a missing `.git` target). */
+async function branchOf(git: Git, worktree: string): Promise<{ branch: string } | { error: string }> {
+  try {
+    return { branch: (await git(worktree, ["rev-parse", "--abbrev-ref", "HEAD"])).trim() };
+  } catch (err) {
+    return { error: gitErrorText(err) };
+  }
+}
+
+/** The error of a failed git call as git said it: its stderr (the `remote:` lines among them), else its message, cut to {@link PUSH_ERROR_CHARS}. PURE. */
+export function gitErrorText(err: unknown): string {
+  const { stderr, message } = (err ?? {}) as { stderr?: unknown; message?: unknown };
+  const text = [stderr, message].find((part): part is string => typeof part === "string" && part.trim() !== "") ?? String(err);
+  const trimmed = text.trim();
+  return trimmed.length > PUSH_ERROR_CHARS ? `${trimmed.slice(0, PUSH_ERROR_CHARS - 1)}…` : trimmed;
+}
+
+/** The dry run, then the real push of the checkout's HEAD to the ticket's branch: null when both worked, else git's error. The hooks are not run: the board tests the right to push, not the code. */
+async function pushOnce(git: Git, worktree: string, branch: string): Promise<string | null> {
+  const to = ["origin", `HEAD:refs/heads/${branch}`];
+  try {
+    await withinTime(git(worktree, ["push", "--dry-run", "--no-verify", ...to]));
+    await withinTime(git(worktree, ["push", "--no-verify", ...to]));
+    return null;
+  } catch (err) {
+    return gitErrorText(err);
+  }
+}
+
+/** Run `git` and fail with a timeout's words if it does not answer in {@link PUSH_TIMEOUT_MS}. */
+async function withinTime<T>(work: Promise<T>): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`the push did not answer in ${PUSH_TIMEOUT_MS / MS_PER_SECOND} seconds`)), PUSH_TIMEOUT_MS); });
+  try {
+    return await Promise.race([work, late]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /** The worker's reason with the board's finding after it: the pushes were tried twice and git's words. PURE. */

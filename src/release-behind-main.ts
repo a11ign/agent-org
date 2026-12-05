@@ -58,21 +58,7 @@ export type Verdict = { repo: string, verdict: "tripped" | "clear" | "unknown", 
 /** a `dora` entry of `.agent-org/project.json` */
 export type Repository = { repo: string, release: { kind: "npm", package: string } | { kind: "tag" }, releasablePaths: string[] };
 
-/** @param {string} path @param {string[]} releasablePaths @returns {boolean} the file counts: under a releasable path, not a test file, not a changeset */
-export function isShipped(path: string, releasablePaths: string[]): boolean {
-  return !TEST_FILE.test(path) && !path.startsWith(CHANGESET_DIR) && releasablePaths.some((entry) => path.startsWith(entry));
-}
-
-/** @param {string} body @returns {string | null} the reason of the first `no-release:` line that has one, else null */
-export function noReleaseReason(body: string): string | null {
-  for (const line of body.split(/\r?\n/)) {
-    const reason = NO_RELEASE_LINE.exec(line)?.[1];
-    if (reason && reason !== PLACEHOLDER) return reason;
-  }
-  return null;
-}
-
-// --- the verdicts: a function of the facts and `now` ------------------------------------------------------------------------------
+// --- the verdicts: a function of the facts and `now`
 
 /** @param {number} at @returns {string} */
 const iso = (at: number): string => new Date(at).toISOString().replace(/\.\d{3}Z$/, "Z");
@@ -122,13 +108,31 @@ export function repoVerdict(fact: RepoFact, now: number): Verdict {
       + `${daysOld(now - oldest.at)} days old; ${more.length} more unreleased${more.length > 0 ? ` (${more.slice(0, SHOWN).map((c) => c.sha.slice(0, SHORT_SHA)).join(", ")}${more.length > SHOWN ? ", ..." : ""})` : ""}${declaredText(declared)}${limits ? ` (${limits})` : ""}` };
 }
 
-// --- the fact reader: gh and the registry are handed in ----------------------------------------------------------------------------
+// --- the fact reader: gh and the registry are handed in
 
 /** @param {unknown} err @returns {string} */
 const firstLine = (err: unknown): string => String((err as any)?.message ?? err).split("\n")[0].slice(0, MAX_REASON_CHARS);
 
 export type Gh = (args: string[]) => string;
 export type Registry = (npmPackage: string) => { status: string, body: string };
+
+/** @param {{ gh: Gh, registry: Registry, repositories: Repository[] }} input @returns {RepoFact[]} every declared repository, each read on its own */
+export function readReleaseBehind({ gh, registry, repositories }: { gh: Gh; registry: Registry; repositories: Repository[]; }): RepoFact[] {
+  return repositories.map((repository) => readRepoFact({ gh, registry }, repository));
+}
+
+/**
+ * ONE REPOSITORY, NEVER THROWING: a refused or unparseable read is `{ unreadable }`, a stated gap and never "nothing unreleased" (absence is not zero), and it does not stop the others.
+ * @param {{ gh: Gh, registry: Registry }} io @param {Repository} repository @returns {RepoFact}
+ */
+export function readRepoFact({ gh, registry }: { gh: Gh; registry: Registry; }, repository: Repository): RepoFact {
+  try {
+    const release = repository.release.kind === "npm" ? npmRelease(registry, repository.release.package) : tagRelease(gh, repository.repo);
+    return readCommits(gh, repository, release);
+  } catch (err) {
+    return { repo: repository.repo, unreadable: `could not be read (${firstLine(err)})` };
+  }
+}
 
 /**
  * THE NEWEST NON-RESERVATION VERSION BY PUBLISH TIME. A 404 is a package never published and is a reading (`null`); any other status is a refusal and throws.
@@ -157,6 +161,47 @@ function tagRelease(gh: Gh, repo: string): Release | null {
   return newest === undefined ? null : { name: repo, version: newest.version, at: newest.at };
 }
 
+/** @param {Gh} gh @param {Repository} repository @param {Release | null} release @returns {Extract<RepoFact, { release: unknown }>} */
+function readCommits(gh: Gh, repository: Repository, release: Release | null): Extract<RepoFact, { release: unknown; }> {
+  const since = release === null ? null : release.at;
+  const listed = repository.releasablePaths.map((path) => pathCommits(gh, repository.repo, path, since));
+  const bySha = new Map(listed.flatMap((l) => l.commits).filter((c) => since === null || c.at > since).map((c) => [c.sha, c]));
+  const oldestFirst = [...bySha.values()].sort((a, b) => a.at - b.at);
+  const commits = oldestFirst.slice(0, MAX_EXAMINED).map((c) => {
+    const touches = touchesShipped(gh, repository.repo, c.sha, repository.releasablePaths);
+    return { sha: c.sha, at: c.at, touches, ...(touches ? pullOf(gh, repository.repo, c.sha) : { pr: null, declared: null }) };
+  });
+  return { repo: repository.repo, release, commits, unexamined: oldestFirst.length - commits.length, truncated: listed.some((l) => l.truncated) };
+}
+
+/** @param {Gh} gh @param {string} repo @param {string} sha @returns {{ pr: number | null, declared: string | null }} the pull request(s) the commit came in by, and the first `no-release:` reason among them */
+function pullOf(gh: Gh, repo: string, sha: string): { pr: number | null; declared: string | null; } {
+  const pulls = rows().commitPullsOf({ repo, sha, run: gh });
+  const declared = pulls.map((p) => noReleaseReason(String(p.body ?? ""))).find((reason) => reason !== null) ?? null;
+  return { pr: pulls[0]?.number ?? null, declared };
+}
+
+/** @param {string} body @returns {string | null} the reason of the first `no-release:` line that has one, else null */
+export function noReleaseReason(body: string): string | null {
+  for (const line of body.split(/\r?\n/)) {
+    const reason = NO_RELEASE_LINE.exec(line)?.[1];
+    if (reason && reason !== PLACEHOLDER) return reason;
+  }
+  return null;
+}
+
+/** @param {Gh} gh @param {string} repo @param {string} sha @param {string[]} releasablePaths @returns {boolean} the commit touches a shipped file, a cut file list counting as yes */
+function touchesShipped(gh: Gh, repo: string, sha: string, releasablePaths: string[]): boolean {
+  const files = rows().commitFilesOf({ repo, sha, run: gh });
+  if (files.length >= FILE_LIST_LIMIT) return true;
+  return files.some((f) => [f.filename, f.previous_filename].some((p) => typeof p === "string" && isShipped(p, releasablePaths)));
+}
+
+/** @param {string} path @param {string[]} releasablePaths @returns {boolean} the file counts: under a releasable path, not a test file, not a changeset */
+export function isShipped(path: string, releasablePaths: string[]): boolean {
+  return !TEST_FILE.test(path) && !path.startsWith(CHANGESET_DIR) && releasablePaths.some((entry) => path.startsWith(entry));
+}
+
 /**
  * ONE PATH'S COMMITS ON `main` made since the release, newest first, up to `MAX_PAGES` pages. A merge commit is left out: its own commits are listed and carry the pull request.
  * @param {Gh} gh @param {string} repo @param {string} path @param {number | null} since
@@ -173,51 +218,6 @@ function pathCommits(gh: Gh, repo: string, path: string, since: number | null): 
   return { commits, truncated: true };
 }
 
-/** @param {Gh} gh @param {string} repo @param {string} sha @param {string[]} releasablePaths @returns {boolean} the commit touches a shipped file, a cut file list counting as yes */
-function touchesShipped(gh: Gh, repo: string, sha: string, releasablePaths: string[]): boolean {
-  const files = rows().commitFilesOf({ repo, sha, run: gh });
-  if (files.length >= FILE_LIST_LIMIT) return true;
-  return files.some((f) => [f.filename, f.previous_filename].some((p) => typeof p === "string" && isShipped(p, releasablePaths)));
-}
-
-/** @param {Gh} gh @param {string} repo @param {string} sha @returns {{ pr: number | null, declared: string | null }} the pull request(s) the commit came in by, and the first `no-release:` reason among them */
-function pullOf(gh: Gh, repo: string, sha: string): { pr: number | null; declared: string | null; } {
-  const pulls = rows().commitPullsOf({ repo, sha, run: gh });
-  const declared = pulls.map((p) => noReleaseReason(String(p.body ?? ""))).find((reason) => reason !== null) ?? null;
-  return { pr: pulls[0]?.number ?? null, declared };
-}
-
-/** @param {Gh} gh @param {Repository} repository @param {Release | null} release @returns {Extract<RepoFact, { release: unknown }>} */
-function readCommits(gh: Gh, repository: Repository, release: Release | null): Extract<RepoFact, { release: unknown; }> {
-  const since = release === null ? null : release.at;
-  const listed = repository.releasablePaths.map((path) => pathCommits(gh, repository.repo, path, since));
-  const bySha = new Map(listed.flatMap((l) => l.commits).filter((c) => since === null || c.at > since).map((c) => [c.sha, c]));
-  const oldestFirst = [...bySha.values()].sort((a, b) => a.at - b.at);
-  const commits = oldestFirst.slice(0, MAX_EXAMINED).map((c) => {
-    const touches = touchesShipped(gh, repository.repo, c.sha, repository.releasablePaths);
-    return { sha: c.sha, at: c.at, touches, ...(touches ? pullOf(gh, repository.repo, c.sha) : { pr: null, declared: null }) };
-  });
-  return { repo: repository.repo, release, commits, unexamined: oldestFirst.length - commits.length, truncated: listed.some((l) => l.truncated) };
-}
-
-/**
- * ONE REPOSITORY, NEVER THROWING: a refused or unparseable read is `{ unreadable }`, a stated gap and never "nothing unreleased" (absence is not zero), and it does not stop the others.
- * @param {{ gh: Gh, registry: Registry }} io @param {Repository} repository @returns {RepoFact}
- */
-export function readRepoFact({ gh, registry }: { gh: Gh; registry: Registry; }, repository: Repository): RepoFact {
-  try {
-    const release = repository.release.kind === "npm" ? npmRelease(registry, repository.release.package) : tagRelease(gh, repository.repo);
-    return readCommits(gh, repository, release);
-  } catch (err) {
-    return { repo: repository.repo, unreadable: `could not be read (${firstLine(err)})` };
-  }
-}
-
-/** @param {{ gh: Gh, registry: Registry, repositories: Repository[] }} input @returns {RepoFact[]} every declared repository, each read on its own */
-export function readReleaseBehind({ gh, registry, repositories }: { gh: Gh; registry: Registry; repositories: Repository[]; }): RepoFact[] {
-  return repositories.map((repository) => readRepoFact({ gh, registry }, repository));
-}
-
 /** @type {Registry} the npm registry's document for a package, with the HTTP status after it (no `-f`: it would make a 404 and a failed read the same exit status) */
 export function npmRegistryRead(npmPackage: string) {
   const url = `https://registry.npmjs.org/${npmPackage.replace("/", "%2f")}`;
@@ -227,12 +227,7 @@ export function npmRegistryRead(npmPackage: string) {
   return { status: answer.slice(split + 1), body: answer.slice(0, split) };
 }
 
-// --- the hourly cache -------------------------------------------------------------------------------------------------------------
-
-/** @template T @param {() => T} read @returns {T | null} `null` for a file that cannot be read or parsed: a cache miss, never an error */
-function attempt<T>(read: () => T): T | null {
-  try { return read(); } catch { return null; }
-}
+// --- the hourly cache
 
 /**
  * THE FACTS, READ AT MOST ONCE AN HOUR. The verdicts are a function of the facts and `now`, so a tick between reads re-judges the kept facts against the clock and the 24 h line is
@@ -251,4 +246,9 @@ export function cachedReleaseBehind({ stateDir, now, read }: { stateDir: string;
     renameSync(`${path}.tmp`, path);
   });
   return facts;
+}
+
+/** @template T @param {() => T} read @returns {T | null} `null` for a file that cannot be read or parsed: a cache miss, never an error */
+function attempt<T>(read: () => T): T | null {
+  try { return read(); } catch { return null; }
 }

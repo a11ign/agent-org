@@ -45,11 +45,6 @@ const FIXTURE_LABELS = { backlog: "icebox", lane: "area:", session: "owner:", ac
 type Reading = { status: number | null; stdout: string; stderr: string };
 
 const scratchDirs: string[] = [];
-function scratch(): string {
-  const dir = mkdtempSync(join(tmpdir(), "standalone-candidate-"));
-  scratchDirs.push(dir);
-  return dir;
-}
 test.after(() => {
   for (const dir of scratchDirs) rmSync(dir, { recursive: true, force: true });
 });
@@ -61,6 +56,11 @@ function standaloneTree(): string {
   linkToolchain(join(src, "..")); // the tool's one declared dependency (a11ign/agent-org#522): what `tool/src` resolves a bare specifier to
   writeFileSync(join(src, "..", "package.json"), '{"type":"module"}'); // the standalone repository's own: without it tsx loads the `.ts` files as CommonJS
   return src;
+}
+function scratch(): string {
+  const dir = mkdtempSync(join(tmpdir(), "standalone-candidate-"));
+  scratchDirs.push(dir);
+  return dir;
 }
 
 /** A host file naming one project `id` at `checkout`, as the real one's `primary` and `projects` do. */

@@ -19,19 +19,20 @@ const TOOL_IMPORT = new RegExp(String.raw`import\s+(?:([^;]*?)\s+from\s+)?['"]($
   + String.raw`|(?:from|import)\s*\(\s*['"](${TOOL_PACKAGE}/[^'"]+)['"]`, "g");
 
 /**
- * The file `specifier` (`agent-org/src/x.mjs`) names under the nearest `node_modules` above `from`, or `null` when no installed copy holds it.
- * Walks up the way node does, so a worktree with its own `node_modules` and a project with a hoisted one both resolve. `from` is made absolute first:
- * callers pass entries relative to the cwd, and `dirname` of a relative path reaches `.` and stays there, which is a loop with no exit (#3103, the hung gate).
- * @param {string} from directory of the importing file
- * @param {string} specifier
- * @returns {string | null}
+ * Every `agent-org/...` import `file` makes that resolves to an installed file, with the local names it binds (empty for a side-effect or dynamic
+ * import, exactly as `importedNamesFor` answers for a relative one). An import no installed copy holds is absent from the result: with the package
+ * not installed there is no tool code to run, so the test could not reach a reader through it either.
+ * @param {string} file
+ * @returns {{ target: string, names: string[] }[]}
  */
-function installedFile(from: string, specifier: string): string | null {
-  for (let dir = resolve(from); ; dir = dirname(dir)) {
-    const candidate = join(dir, "node_modules", specifier);
-    if (statSync(candidate, { throwIfNoEntry: false })?.isFile()) return candidate;
-    if (dir === parse(dir).root) return null;
+export function toolImports(file: string): { target: string; names: string[]; }[] {
+  const src = stripComments(readFileSync(file, "utf8"));
+  const out = /** @type {{ target: string, names: string[] }[]} */ ([]);
+  for (const m of src.matchAll(TOOL_IMPORT)) {
+    const target = installedFile(dirname(file), m[2] ?? m[3]);
+    if (target !== null) out.push({ target, names: m[1] ? boundNames(m[1]) : [] });
   }
+  return out;
 }
 
 /**
@@ -53,18 +54,17 @@ function boundNames(clause: string): string[] {
 }
 
 /**
- * Every `agent-org/...` import `file` makes that resolves to an installed file, with the local names it binds (empty for a side-effect or dynamic
- * import, exactly as `importedNamesFor` answers for a relative one). An import no installed copy holds is absent from the result: with the package
- * not installed there is no tool code to run, so the test could not reach a reader through it either.
- * @param {string} file
- * @returns {{ target: string, names: string[] }[]}
+ * The file `specifier` (`agent-org/src/x.mjs`) names under the nearest `node_modules` above `from`, or `null` when no installed copy holds it.
+ * Walks up the way node does, so a worktree with its own `node_modules` and a project with a hoisted one both resolve. `from` is made absolute first:
+ * callers pass entries relative to the cwd, and `dirname` of a relative path reaches `.` and stays there, which is a loop with no exit (#3103, the hung gate).
+ * @param {string} from directory of the importing file
+ * @param {string} specifier
+ * @returns {string | null}
  */
-export function toolImports(file: string): { target: string; names: string[]; }[] {
-  const src = stripComments(readFileSync(file, "utf8"));
-  const out = /** @type {{ target: string, names: string[] }[]} */ ([]);
-  for (const m of src.matchAll(TOOL_IMPORT)) {
-    const target = installedFile(dirname(file), m[2] ?? m[3]);
-    if (target !== null) out.push({ target, names: m[1] ? boundNames(m[1]) : [] });
+function installedFile(from: string, specifier: string): string | null {
+  for (let dir = resolve(from); ; dir = dirname(dir)) {
+    const candidate = join(dir, "node_modules", specifier);
+    if (statSync(candidate, { throwIfNoEntry: false })?.isFile()) return candidate;
+    if (dir === parse(dir).root) return null;
   }
-  return out;
 }

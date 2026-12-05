@@ -21,15 +21,17 @@ export const STAND_IN_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 
 const FILE = "lane-stand-ins.json";
 
+/** Writes (or replaces, per seat+row+owner) one record, by rename so a reader never sees a half-written file. */
+export function writeStandIn(record: Omit<LaneStandIn, "writtenAt">, { path = standInPath(), now = Date.now() }: { path?: string; now?: number; } = {}): void {
+  const kept = readStandIns(path).filter((r) => !(r.seat === record.seat && r.row === record.row && r.owner === record.owner));
+  const tmp = `${path}.${process.pid}.tmp`;
+  writeFileSync(tmp, `${JSON.stringify([...kept, { ...record, writtenAt: now }], null, 2)}\n`);
+  renameSync(tmp, path);
+}
+
 /** Where the records live on this host. */
 export function standInPath(): string {
   return stateEntryPath(FILE);
-}
-
-function isRecord(v: unknown): v is LaneStandIn {
-  const r = v as Partial<LaneStandIn> | null;
-  return typeof r === "object" && r !== null && typeof r.seat === "string" && typeof r.owner === "string"
-    && Number.isInteger(r.row) && typeof r.writtenAt === "number";
 }
 
 /**
@@ -46,12 +48,10 @@ export function readStandIns(path: string = standInPath()): LaneStandIn[] {
   }
 }
 
-/** Writes (or replaces, per seat+row+owner) one record, by rename so a reader never sees a half-written file. */
-export function writeStandIn(record: Omit<LaneStandIn, "writtenAt">, { path = standInPath(), now = Date.now() }: { path?: string; now?: number; } = {}): void {
-  const kept = readStandIns(path).filter((r) => !(r.seat === record.seat && r.row === record.row && r.owner === record.owner));
-  const tmp = `${path}.${process.pid}.tmp`;
-  writeFileSync(tmp, `${JSON.stringify([...kept, { ...record, writtenAt: now }], null, 2)}\n`);
-  renameSync(tmp, path);
+function isRecord(v: unknown): v is LaneStandIn {
+  const r = v as Partial<LaneStandIn> | null;
+  return typeof r === "object" && r !== null && typeof r.seat === "string" && typeof r.owner === "string"
+    && Number.isInteger(r.row) && typeof r.writtenAt === "number";
 }
 
 /** Does a fresh record name THIS seat, THIS row and THIS owner? */

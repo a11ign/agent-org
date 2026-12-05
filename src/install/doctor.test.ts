@@ -24,7 +24,6 @@ import { gateHelpers } from "../plugins/reviewing-gate.ts";
 import type { ContractRow } from "../ticket-mode/plugin-contract.ts";
 import type { PluginContract, PluginState } from "../ticket-mode/plugins.ts";
 import type { StatusFile, UpdateStatus } from "./update-safety.ts";
-// eslint-disable-next-line clean-code/no-duplication -- import list: the rule matches statement shape, and imports are not duplicated logic
 import type { HerdrPlace } from "./herdr-place.ts";
 import type { RunVersion } from "../ticket-mode/queue/queue-pins.ts";
 import { createTailscale, freshState, type TailscaleState } from "../../plugins/tailscale/stub.ts";
@@ -38,7 +37,7 @@ const UNIT_PLACE: HerdrPlace = { kind: "unit", where: "/user.slice/agent-org-her
 const HOUR = 3600e3;
 const TERMINAL = "http://127.0.0.1:7318/?ws={workspace}&pane={pane}&view=terminal";
 // The provider blocks (A11-144): the tracker and the exposure named, each with its own settings, so no alias is read.
-const HOST = JSON.stringify({ clones: { netbox: "/src/netbox" }, tickets: { providers: { tracker: { provider: "linear", key: { keychain: "agent-org-linear" } },
+const HOST = JSON.stringify({ clones: { netbox: "/src/netbox" }, tickets: { providers: { tracker: { provider: "linear", key: { keychain: "agent-org-linear" }, ticketLabel: "Ticket mode" },
   exposure: { provider: "local", port: 4800, uiPort: 4801, terminal: TERMINAL } } } });
 /** The same host file with a `primary` project, which is the host that installs the `gh` wrapper. */
 const HOST_WITH_PROJECT = JSON.stringify({ ...JSON.parse(HOST), primary: "p", projects: [] });
@@ -67,24 +66,6 @@ const ghFake = (listing = GH_LISTING, stacks: (repo: string) => Answer = () => (
     return stacks(args[1].split("/").slice(1, 3).join("/"));
   };
 
-/**
- * The programs the Linear plugin's checks run, as the doctor tests see them (A11-159): `security` prints `key` (or fails, for null), and `claude mcp list` prints `mcp` (or cannot run,
- * for null). Any other program cannot start.
- */
-function execOf({ key = KEY, mcp = MCP_LIST, gh = ghFake(), origin = null, codex = "/home/me/.local/bin/codex", codexStatus = 0 }: { key?: string | null; mcp?: string | null; gh?: (args: readonly string[]) => Answer; origin?: string | null;
-  /** Where `which codex` finds Codex, or null for none; and the exit status of `codex login status`, or null for a Codex that cannot run it (A11-161: the atomic reviewer's checks run both). */
-  codex?: string | null; codexStatus?: number | null } = {}): DoctorDeps["exec"] {
-  return (file, args) => {
-    if (file === "gh") return gh(args);
-    if (file === "which" && args[0] === "codex") return codex === null ? { status: 1, stdout: "", stderr: "" } : { status: 0, stdout: `${codex}\n`, stderr: "" };
-    if (file === "codex" && args.join(" ") === "login status") return { status: codexStatus, stdout: "", stderr: "" };
-    if (file === "git" && args.includes("get-url")) return origin === null ? { status: 1, stdout: "", stderr: "no origin" } : { status: 0, stdout: `${origin}\n`, stderr: "" };
-    if (file === "security" && args[0] === "find-generic-password") return key === null ? { status: 44, stdout: "", stderr: "could not be found" } : { status: 0, stdout: `${key}\n`, stderr: "" };
-    if (file === "claude" && args.join(" ") === "mcp list") return mcp === null ? { status: null, stdout: "", stderr: "claude: command not found" } : { status: 0, stdout: mcp, stderr: "" };
-    return { status: null, stdout: "", stderr: `${file} cannot start` };
-  };
-}
-
 /** The reviewer's helpers as a doctor test sees them: the gate loads (or refuses with `refusal`), and no module is read. */
 const gateLoads = (refusal: string | null = null): ReviewerHelpers => ({ ...gateHelpers(), loadGate: async () => undefined, gateRefusal: () => refusal });
 
@@ -96,34 +77,12 @@ const integrationsSaying = (stdout: string): DoctorDeps["herdrIntegrations"] => 
 const CODEX_HOME = tmpDirForFile("doctor-codex-");
 writeFileSync(join(CODEX_HOME, "config.toml"), '[projects."/src/netbox"]\ntrust_level = "trusted"\n');
 
-function deps(over: Partial<DoctorDeps> = {}): DoctorDeps {
-  return withoutCallsCount({
-    env: { AGENT_ORG_HOST: "/home/me/.agent-org/host.json", HOME: "/home/me", CODEX_HOME }, home: "/home/me",
-    nodeVersion: () => "v24.7.0", which: (name) => `/home/me/.local/bin/${name}`,
-    readFile: () => HOST, exec: execOf(), mode: () => 0o600, serviceState: () => "running", answers: async (port) => port === 4800 || port === 4801,
-    pnpmVersion: () => ({ version: "10.34.5", via: "npm exec" as const }),
-    healthy: async (port) => port === 7318, unitProblem: () => null,
-    probe: async ({ port }) => (port === 4800 || port === 4801 ? 200 : null),
-    hostPlace: async () => ({ kind: "unreadable", reason: "this test reads no host place" }),
-    platform: "linux", arch: "x64", herdrPlace: () => UNIT_PLACE, updateStatus: () => ({ kind: "absent" }), drain: () => ({ kind: "none" }),
-    herdrIntegrations: integrationsSaying(INTEGRATIONS), herdrVersion: () => "herdr 0.9.3", herdrPlugins: () => null, herdrStatus: () => ({ kind: "absent" }),
-    uiBuild: () => ({ found: "/home/me/.agent-org/tool/versions/v0.280.0/ui-build", declared: true, looked: "/home/me/.agent-org/tool/versions/v0.280.0/ui-build", version: "v0.280.0" }),
-    runs: () => [], longWaits: () => [], boardFigures: async () => null, reliabilityWatches: () => null, watchdog: () => null, instanceVersion: () => "v0.280.0", pluginCopies: () => [], releaseTags: () => [],
-    plugins: () => ({ states: { readable: true, plugins: [] }, unreachable: [], rows: [], contracts: [] }), reviewing: gateLoads(),
-    declaredRepositories: async () => [], reviewerRefusals: () => [], flakes: () => ({ limit: 3, days: 7, tests: [] }), chromium: () => BROWSERS_READY, agentOrgPlugins: fakeAgentOrgPlugins(), now: () => NOW,
-    shellCommand: () => ({ kind: "file", said: SHIM, launcher: SHIM, copyRoot: "/home/me/.agent-org/tool/current", defined: { file: SHIM, line: null }, comparison: { kind: "installed" }, noInstall: false }),
-    ...over,
-  });
-}
-
-/**
- * The Linear plugin's calls count (A11-359) is absent on these installs, as on a board that has not called Linear yet: a fake `readFile` that answers every path
- * with one text would hand the doctor a host file as the count, which it rightly fails as unknown.
- */
-function withoutCallsCount(made: DoctorDeps): DoctorDeps {
-  const read = made.readFile;
-  return { ...made, readFile: (path) => { if (path.endsWith("/linear-calls.json")) throw Object.assign(new Error(`ENOENT: ${path}`), { code: "ENOENT" }); return read(path); } };
-}
+/** Linear as the tracker's `ticket label` row asks it (A11-500): the workspace's one team, FAKE, whose labels are `labels`. Nothing reaches the network. */
+const linearLabels = (labels: readonly string[] = ["Ticket mode"]): typeof fetch => async (_url, init) => {
+  const { query } = JSON.parse(String(init?.body)) as { query: string };
+  const data = query.includes("issueLabels") ? { issueLabels: { nodes: labels.map((name) => ({ name, isGroup: false })) } } : { teams: { nodes: [{ id: "t1", key: "FAKE" }] } };
+  return new Response(JSON.stringify({ data }), { status: 200 });
+};
 
 const byName = (checks: Awaited<ReturnType<typeof diagnose>>) => Object.fromEntries(checks.map((check) => [check.name, check]));
 
@@ -181,7 +140,8 @@ test("A11-144: a host file that still reads an old key fails one row per key, ea
   });
   assert.match(checks["alias tickets.port"].detail, /its place is tickets\.providers\.exposure\.port$/);
   assert.match(checks["alias tickets.terminal"].detail, /its place is tickets\.providers\.exposure\.terminal$/);
-  assert.equal(checks["tracker (linear)"].ok, true, "the tracker's own checks still pass, so its row does");
+  assert.equal(checks["tracker key"].ok, true, "the tracker's key still reads through its alias");
+  assert.equal(checks["ticket label"].ok, false, "A11-500: a host file from before A11-476 names no ticket label, so `file_ticket` refuses every ticket");
   assert.match(checks["tracker (linear)"].detail, /^from aliases \(tickets\.linearKey\)/);
 });
 
@@ -245,7 +205,7 @@ test("doctor passes every check on a working install, and never prints the key",
   assert.deepEqual(checks.map(({ name, ok }) => [name, ok]), [
     ["node", true], ["pnpm", true], ["launcher", true], ["agent-org command", true], ["host file", true], ["herdr", true], ["herdr claude integration", true], ["herdr codex integration", true], ["herdr version", true], ["ticket writer", true], ["instance service", true],
     ["instance answering", true], ["herdr service", true], ["herdr scope", true], ["ui service", true], ["ui answering", true], ["ui build", true], ["terminal address", true], ["terminal service", true],
-    ["terminal answering", true], ["tracker key", true], ["linear mcp", true], ["linear calls", true], ["tracker (linear)", true], ["gh wrapper", true], ["gh stack", true], ["code host (github)", true],
+    ["terminal answering", true], ["tracker key", true], ["linear mcp", true], ["linear calls", true], ["ticket label", true], ["tracker (linear)", true], ["gh wrapper", true], ["gh stack", true], ["code host (github)", true],
     ["publisher (none)", true], ["reviewer (none)", true], ["local ports", true], ["local terminal", true], ["exposure (local)", true], ["messaging (none)", true], ["pairing", true],
     ["auto-update service", true], ["watchdog service", true], ["update lag", true], ["flaky tests", true], ["chromium", true], ["chromium headless shell", true],
   ]);
@@ -423,6 +383,53 @@ const status = (over: Partial<UpdateStatus> = {}): UpdateStatus => ({
 const present = (over: Partial<UpdateStatus> = {}): StatusFile => ({ kind: "status", status: status(over) });
 const lagOf = async (over: Partial<DoctorDeps>) => byName(await diagnose(deps({ releaseTags: () => RELEASES, ...over })))["update lag"];
 
+function deps(over: Partial<DoctorDeps> = {}): DoctorDeps {
+  return withoutCallsCount({
+    env: { AGENT_ORG_HOST: "/home/me/.agent-org/host.json", HOME: "/home/me", CODEX_HOME }, home: "/home/me",
+    nodeVersion: () => "v24.7.0", which: (name) => `/home/me/.local/bin/${name}`,
+    readFile: () => HOST, exec: execOf(), mode: () => 0o600, serviceState: () => "running", answers: async (port) => port === 4800 || port === 4801,
+    pnpmVersion: () => ({ version: "10.34.5", via: "npm exec" as const }),
+    healthy: async (port) => port === 7318, unitProblem: () => null,
+    probe: async ({ port }) => (port === 4800 || port === 4801 ? 200 : null), fetch: linearLabels(),
+    hostPlace: async () => ({ kind: "unreadable", reason: "this test reads no host place" }),
+    platform: "linux", arch: "x64", herdrPlace: () => UNIT_PLACE, updateStatus: () => ({ kind: "absent" }), drain: () => ({ kind: "none" }),
+    herdrIntegrations: integrationsSaying(INTEGRATIONS), herdrVersion: () => "herdr 0.9.3", herdrPlugins: () => null, herdrStatus: () => ({ kind: "absent" }),
+    uiBuild: () => ({ found: "/home/me/.agent-org/tool/versions/v0.280.0/ui-build", declared: true, looked: "/home/me/.agent-org/tool/versions/v0.280.0/ui-build", version: "v0.280.0" }),
+    runs: () => [], longWaits: () => [], boardFigures: async () => null, reliabilityWatches: () => null, watchdog: () => null, instanceVersion: () => "v0.280.0", pluginCopies: () => [], releaseTags: () => [],
+    plugins: () => ({ states: { readable: true, plugins: [] }, unreachable: [], rows: [], contracts: [] }), reviewing: gateLoads(),
+    declaredRepositories: async () => [], reviewerRefusals: () => [], flakes: () => ({ limit: 3, days: 7, tests: [] }), chromium: () => BROWSERS_READY, agentOrgPlugins: fakeAgentOrgPlugins(), now: () => NOW,
+    shellCommand: () => ({ kind: "file", said: SHIM, launcher: SHIM, copyRoot: "/home/me/.agent-org/tool/current", defined: { file: SHIM, line: null }, comparison: { kind: "installed" }, noInstall: false }),
+    ...over,
+  });
+}
+
+/**
+ * The Linear plugin's calls count (A11-359) is absent on these installs, as on a board that has not called Linear yet: a fake `readFile` that answers every path
+ * with one text would hand the doctor a host file as the count, which it rightly fails as unknown.
+ */
+function withoutCallsCount(made: DoctorDeps): DoctorDeps {
+  const read = made.readFile;
+  return { ...made, readFile: (path) => { if (path.endsWith("/linear-calls.json")) throw Object.assign(new Error(`ENOENT: ${path}`), { code: "ENOENT" }); return read(path); } };
+}
+
+/**
+ * The programs the Linear plugin's checks run, as the doctor tests see them (A11-159): `security` prints `key` (or fails, for null), and `claude mcp list` prints `mcp` (or cannot run,
+ * for null). Any other program cannot start.
+ */
+function execOf({ key = KEY, mcp = MCP_LIST, gh = ghFake(), origin = null, codex = "/home/me/.local/bin/codex", codexStatus = 0 }: { key?: string | null; mcp?: string | null; gh?: (args: readonly string[]) => Answer; origin?: string | null;
+  /** Where `which codex` finds Codex, or null for none; and the exit status of `codex login status`, or null for a Codex that cannot run it (A11-161: the atomic reviewer's checks run both). */
+  codex?: string | null; codexStatus?: number | null } = {}): DoctorDeps["exec"] {
+  return (file, args) => {
+    if (file === "gh") return gh(args);
+    if (file === "which" && args[0] === "codex") return codex === null ? { status: 1, stdout: "", stderr: "" } : { status: 0, stdout: `${codex}\n`, stderr: "" };
+    if (file === "codex" && args.join(" ") === "login status") return { status: codexStatus, stdout: "", stderr: "" };
+    if (file === "git" && args.includes("get-url")) return origin === null ? { status: 1, stdout: "", stderr: "no origin" } : { status: 0, stdout: `${origin}\n`, stderr: "" };
+    if (file === "security" && args[0] === "find-generic-password") return key === null ? { status: 44, stdout: "", stderr: "could not be found" } : { status: 0, stdout: `${key}\n`, stderr: "" };
+    if (file === "claude" && args.join(" ") === "mcp list") return mcp === null ? { status: null, stdout: "", stderr: "claude: command not found" } : { status: 0, stdout: mcp, stderr: "" };
+    return { status: null, stdout: "", stderr: `${file} cannot start` };
+  };
+}
+
 test("A11-90: doctor fails an update status file it cannot read or parse, rather than passing it as no status", async () => {
   const unreadable = await lagOf({ updateStatus: () => ({ kind: "unreadable", why: "EACCES: permission denied" }) });
   assert.equal(unreadable.ok, false);
@@ -468,7 +475,6 @@ const scopeOf = async (over: Partial<DoctorDeps>) => byName(await diagnose(deps(
 
 test("A11-169: herdr scope passes for a server in agent-org-herdr.service, and fails inside the instance's cgroup and in the old transient scope, each with the --move command", async () => {
   const unit = await scopeOf({});
-  // eslint-disable-next-line clean-code/no-duplication -- a test asserts one row's fields in turn, as the tests around it do
   assert.equal(unit.ok, true);
   assert.equal(unit.detail, "the herdr server for session tickets is in agent-org-herdr.service (/user.slice/agent-org-herdr.service), so a restart of the instance, the ui or the terminal never reaches it");
   const inside = await scopeOf({ herdrPlace: () => ({ kind: "instance", where: "/user.slice/agent-org-instance.service" }) });
@@ -536,7 +542,6 @@ test("with the exposure on the tailnet, doctor checks each served port's entry, 
 
 test("a served port with no entry, another entry, or Funnel on it fails with its fix, and the exposure's row fails with the first", async () => {
   const none = byName(await diagnose(tailnetDeps(freshState())));
-  // eslint-disable-next-line clean-code/no-duplication -- a test asserts one row's fields in turn, as the tests around it do
   assert.equal(none["ui tailnet entry"].ok, false);
   assert.equal(none["ui tailnet entry"].fix, "run `agent-org start ui`");
   assert.equal(none["exposure (tailscale)"].ok, false);
@@ -1106,8 +1111,14 @@ test("A11-163: doctor prints a section per agent-org plugin in concern order, ea
   assert.match(lines[tracker + 1], /^ {2}ok {4}tracker key: /, "the plugin's own checks are indented beneath its header");
   assert.match(lines[tracker + 2], /^ {2}ok {4}linear mcp: /);
   assert.match(lines[tracker + 3], /^ {2}ok {4}linear calls: /, "A11-359: the board's calls to Linear are the plugin's third row");
-  assert.match(lines[tracker + 4], /^ {2}ok {4}tracker \(linear\): /, "and the concern's row that summarises them closes the section");
+  assert.match(lines[tracker + 4], /^ {2}ok {4}ticket label: Ticket mode, which team FAKE has$/, "A11-500: the label `file_ticket` files with is the fourth");
+  assert.match(lines[tracker + 5], /^ {2}ok {4}tracker \(linear\): /, "and the concern's row that summarises them closes the section");
   assert.match(lines[tracker - 1], /^ok {4}terminal answering: /, "the machine's checks stand outside the sections, before them");
+  // A11-500: `repairAll` lets the first row that carries a fix decide it, so the service rows, which read each service's state, must come before the plugins' rows that carry the same start.
+  const firstSectioned = checks.findIndex(({ section }) => section !== undefined);
+  for (const name of ["instance service", "instance answering", "ui service", "ui answering", "terminal service", "terminal answering"]) {
+    assert.ok(checks.findIndex((check) => check.name === name) < firstSectioned, `${name} comes before every plugin's rows`);
+  }
   assert.deepEqual(lines.filter((line) => /^ok {4}(?:tracker key|tracker \(linear\))/.test(line)), [], "no plugin row is left outside its section");
 });
 
@@ -1642,6 +1653,13 @@ test("A11-363: doctor warns that the watchdog's record cannot be read, rather th
 // A11-500: each fixable row carries the repair that runs its fix, through the injected seams, and `repairAll` runs it. A row whose fix is a person's names its escalation item.
 const DONE = { status: 0, stdout: "", stderr: "" };
 
+/** What `doctor --fix` runs on a machine read as `over`, and the lines it says. */
+async function repairedOn(over: Partial<DoctorDeps>, { host = HOST, runsLive = false, context = "doctor" }: { host?: string; runsLive?: boolean; context?: RepairContext } = {}): Promise<{ calls: string[]; lines: string[] }> {
+  const { calls, seams } = recordingSeams(host);
+  const lines = await repairAll(await diagnose(deps({ ...over, repairs: seams })), { context, dryRun: false, runsLive: () => runsLive });
+  return { calls, lines };
+}
+
 /** Seams that record what each repair would run, as one line each, and answer that it worked. */
 function recordingSeams(host = HOST): { calls: string[]; seams: RepairSeams } {
   const calls: string[] = [];
@@ -1657,13 +1675,6 @@ function recordingSeams(host = HOST): { calls: string[]; seams: RepairSeams } {
       cloneRepository: async (repo) => { calls.push(`clone ${repo}`); return repo.split("/")[1]; },
     },
   };
-}
-
-/** What `doctor --fix` runs on a machine read as `over`, and the lines it says. */
-async function repairedOn(over: Partial<DoctorDeps>, { host = HOST, runsLive = false, context = "doctor" }: { host?: string; runsLive?: boolean; context?: RepairContext } = {}): Promise<{ calls: string[]; lines: string[] }> {
-  const { calls, seams } = recordingSeams(host);
-  const lines = await repairAll(await diagnose(deps({ ...over, repairs: seams })), { context, dryRun: false, runsLive: () => runsLive });
-  return { calls, lines };
 }
 
 test("A11-500: a healthy machine has nothing to repair", async () => {
@@ -1793,7 +1804,7 @@ test("A11-500: a host file edit never writes a provider block with no provider: 
   const { calls, lines } = await repairedOn({ readFile: (path) => (path.endsWith("host.json") ? noBlock : HOST) }, { host: noBlock });
   assert.ok(lines.some((line) => line.startsWith("could not repair ticket writer: the host file has no tracker block that names its provider")), lines.join("\n"));
   assert.deepEqual(calls, [`edit host ${JSON.stringify([{ path: ["tickets", "providers", "exposure", "terminal"], value: TERMINAL }])}`], "only the terminal is written: the exposure block names its provider");
-  const noExposure = JSON.stringify({ clones: { netbox: "/src/netbox" }, tickets: { providers: { tracker: { provider: "linear", key: { keychain: "agent-org-linear" } } } } });
+  const noExposure = JSON.stringify({ clones: { netbox: "/src/netbox" }, tickets: { providers: { tracker: { provider: "linear", key: { keychain: "agent-org-linear" }, ticketLabel: "Ticket mode" } } } });
   const terminal = await repairedOn({ readFile: (path) => (path.endsWith("host.json") ? noExposure : HOST) }, { host: noExposure });
   assert.ok(terminal.lines.some((line) => line.startsWith("could not repair terminal address: the host file has no exposure block that names its provider")), terminal.lines.join("\n"));
   assert.ok(!terminal.calls.some((call) => call.startsWith("edit host")));

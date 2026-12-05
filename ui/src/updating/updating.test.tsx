@@ -25,6 +25,27 @@ afterEach(() => {
 
 const advance = (ms: number) => act(async () => { await rstest.advanceTimersByTimeAsync(ms); });
 
+const sidebar = () => screen.getByRole("complementary", { name: "Atomaut" });
+const pill = (): HTMLElement => {
+  const found = within(sidebar()).getAllByRole("status").find((status) => /^(Connected|Updating|Unreachable)/.test(status.textContent ?? ""));
+  if (found === undefined) throw new Error("no connection pill in the sidebar");
+  return found;
+};
+/** Whether the page in the main column is hidden behind the card. */
+const pageHidden = (): boolean => screen.getByText("The page").closest("[hidden]") !== null;
+const titleOf = (): string | null => screen.getByRole("heading", { level: 1 }).textContent;
+const cardText = (): string => document.querySelector(".updating-card")?.textContent ?? "";
+/** The card says each of `lines`. */
+const shows = (...lines: readonly string[]) => lines.forEach((line) => expect(cardText()).toContain(line));
+const stepStates = (): string[] => [...document.querySelectorAll(".updating-step")].map((step) => `${step.className.replace("updating-step updating-step-", "")}: ${step.textContent}`);
+
+/** The service answers again, on the version `update` says, and the next poll finds it. */
+async function comeBackOn(link: ReturnType<typeof instance>["link"], update: UpdateInfo) {
+  link.down = false;
+  link.update = update;
+  await advance(5_000);
+}
+
 /** An instance whose queue says `update`, and which is down (answers 503, as the service in front of it does) while `down` is set. */
 function instance(update: UpdateInfo | null) {
   const link = { down: false, update, failure: { status: 503, error: "service unavailable" } };
@@ -33,6 +54,20 @@ function instance(update: UpdateInfo | null) {
     get queueFails() { return link.down ? link.failure : undefined; },
   };
   return { link, stand: { connections: [HERE], instances: { here: answers } } satisfies Stand };
+}
+
+/** The page left open on an instance that says `update`, and whose service goes down: the card shows. */
+async function leftOpenAndDown(update: UpdateInfo | null) {
+  const { link, stand } = instance(update);
+  const opened = await pageLeftOpen(stand);
+  await goDown(link);
+  return { link, ...opened };
+}
+
+/** The page's reads fail from now, and the next poll finds it. */
+async function goDown(link: ReturnType<typeof instance>["link"]) {
+  link.down = true;
+  await advance(5_000);
 }
 
 /** The shell on Tickets over `stand`, a stand-in page in its main column, resolved once the first queue read is in. */
@@ -49,41 +84,6 @@ async function pageLeftOpen(stand: Stand) {
   );
   await advance(0);
   return { reload, fetchWith };
-}
-
-const sidebar = () => screen.getByRole("complementary", { name: "Atomaut" });
-const pill = (): HTMLElement => {
-  const found = within(sidebar()).getAllByRole("status").find((status) => /^(Connected|Updating|Unreachable)/.test(status.textContent ?? ""));
-  if (found === undefined) throw new Error("no connection pill in the sidebar");
-  return found;
-};
-/** Whether the page in the main column is hidden behind the card. */
-const pageHidden = (): boolean => screen.getByText("The page").closest("[hidden]") !== null;
-const titleOf = (): string | null => screen.getByRole("heading", { level: 1 }).textContent;
-const cardText = (): string => document.querySelector(".updating-card")?.textContent ?? "";
-/** The card says each of `lines`. */
-const shows = (...lines: readonly string[]) => lines.forEach((line) => expect(cardText()).toContain(line));
-const stepStates = (): string[] => [...document.querySelectorAll(".updating-step")].map((step) => `${step.className.replace("updating-step updating-step-", "")}: ${step.textContent}`);
-
-/** The page's reads fail from now, and the next poll finds it. */
-async function goDown(link: ReturnType<typeof instance>["link"]) {
-  link.down = true;
-  await advance(5_000);
-}
-
-/** The service answers again, on the version `update` says, and the next poll finds it. */
-async function comeBackOn(link: ReturnType<typeof instance>["link"], update: UpdateInfo) {
-  link.down = false;
-  link.update = update;
-  await advance(5_000);
-}
-
-/** The page left open on an instance that says `update`, and whose service goes down: the card shows. */
-async function leftOpenAndDown(update: UpdateInfo | null) {
-  const { link, stand } = instance(update);
-  const opened = await pageLeftOpen(stand);
-  await goDown(link);
-  return { link, ...opened };
 }
 
 // A PAGE LOADED IN THE MIDDLE OF AN OUTAGE (A11-270): the queue the tab kept from an earlier page is not this page's read, so it starts no Updating card; that page shows the Reconnecting line, as it did before the tab kept anything.

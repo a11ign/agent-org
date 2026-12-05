@@ -46,24 +46,7 @@ const pullsIn = (world: FakeRowsWorld, repo: string): FakeRowPull[] => [...(isHo
 
 const openIn = (world: FakeRowsWorld, repo: string): FakeRowPull[] => pullsIn(world, repo).filter((pull) => stateOf(pull) === "OPEN");
 
-function pullIn(world: FakeRowsWorld, repo: string, number: number): FakeRowPull {
-  const pull = pullsIn(world, repo).find((candidate) => candidate.number === number);
-  if (pull === undefined) throw new Error(`the fake holds no pull request ${repo}#${number}`);
-  return pull;
-}
-
-function rowIn(world: FakeRowsWorld, repo: string, number: number): FakeRow {
-  const row = isHome(world, repo) ? world.rows.get(number) : world.foreignRows.get(`${repo}#${number}`);
-  if (row === undefined) throw new Error(`the fake holds no row ${repo}#${number}`);
-  return row;
-}
-
 const labelNodes = (labels: string[]): { name: string }[] => labels.map((name) => ({ name }));
-
-/** The `blockedBy` edge of a row as GitHub answers it: each blocker with the state it is in (a blocker the world does not hold is open). */
-function blockedByNodes(world: FakeRowsWorld, row: FakeRow): { nodes: { number: number; state: string }[] } {
-  return { nodes: row.blockedBy.map((number) => ({ number, state: world.rows.get(number)?.state ?? "OPEN" })) };
-}
 
 const noted = <T>(world: FakeRowsWorld, line: string, read: () => T): T => {
   world.calls.push(line);
@@ -122,4 +105,21 @@ export function rulesOperations(world: FakeRowsWorld): Pick<CodeHostRows, "block
     },
     compareShaWithMain: ({ sha }) => world.rules.compare.get(sha) ?? null,
   };
+}
+
+/** The `blockedBy` edge of a row as GitHub answers it: each blocker with the state it is in (a blocker the world does not hold is open). */
+function blockedByNodes(world: FakeRowsWorld, row: FakeRow): { nodes: { number: number; state: string }[] } {
+  return { nodes: row.blockedBy.map((number) => ({ number, state: world.rows.get(number)?.state ?? "OPEN" })) };
+}
+
+function rowIn(world: FakeRowsWorld, repo: string, number: number): FakeRow {
+  const row = isHome(world, repo) ? world.rows.get(number) : world.foreignRows.get(`${repo}#${number}`);
+  if (row === undefined) throw new Error(`the fake holds no row ${repo}#${number}`);
+  return row;
+}
+
+function pullIn(world: FakeRowsWorld, repo: string, number: number): FakeRowPull {
+  const pull = pullsIn(world, repo).find((candidate) => candidate.number === number);
+  if (pull === undefined) throw new Error(`the fake holds no pull request ${repo}#${number}`);
+  return pull;
 }

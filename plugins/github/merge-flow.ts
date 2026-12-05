@@ -74,16 +74,6 @@ const FLOW_FIELDS = `autoMergeAllowed isPrivate defaultBranchRef { name } object
 const queryOf = (repositories: readonly { owner: string; name: string }[], fields: string): string => `query { ${repositories.map(({ owner, name }, n) =>
   `r${n}: repository(owner: "${owner}", name: "${name}") { ${fields} }`).join(" ")} }`;
 
-/** The answer's `data`, from the text `gh` printed, or null when it holds none. */
-function dataIn(text: string): Record<string, unknown> | null {
-  try {
-    const data: unknown = JSON.parse(text)?.data;
-    return data !== null && typeof data === "object" ? (data as Record<string, unknown>) : null;
-  } catch {
-    return null;
-  }
-}
-
 /** The answer's `data`, from the text `gh` printed: a repository GitHub could not read makes `gh` exit non-zero WITH the rest of the answer, so a failure that printed an answer is read too. Null when there is none. */
 function dataOf(run: Gh, query: string): Record<string, unknown> | null {
   let text: string;
@@ -94,6 +84,16 @@ function dataOf(run: Gh, query: string): Record<string, unknown> | null {
     text = error.stdout;
   }
   return dataIn(text);
+}
+
+/** The answer's `data`, from the text `gh` printed, or null when it holds none. */
+function dataIn(text: string): Record<string, unknown> | null {
+  try {
+    const data: unknown = JSON.parse(text)?.data;
+    return data !== null && typeof data === "object" ? (data as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
 }
 
 /** {@link dataOf} without holding the process still (A11-356). */
@@ -108,17 +108,17 @@ async function dataOfAsync(run: AsyncGh, query: string): Promise<Record<string, 
   return dataIn(text);
 }
 
-/** One repository's answer as a merge flow, or null when it says neither whether auto-merge is allowed nor a default branch (a repository GitHub could not read). */
-function flowOf(answer: any): MergeFlow | null {
-  if (typeof answer?.autoMergeAllowed !== "boolean" || typeof answer.isPrivate !== "boolean" || typeof answer.defaultBranchRef?.name !== "string") return null;
-  return { autoMerge: answer.autoMergeAllowed, armWorkflow: holds(answer.object), defaultBranch: answer.defaultBranchRef.name, private: answer.isPrivate, mergeBot: holds(answer.bot) };
-}
-
 /**
  * WHETHER EACH OF `repositories` CAN MERGE A PULL REQUEST BY ITSELF: it allows auto-merge, and its default branch holds the arm workflow. A repository maps to null for "could not ask": a name that is not `owner/name`, a repository
  * GitHub would not read, and an answer without the setting. Null is never "it has no flow". One call is made for all of them.
  */
 export const readMergeFlows = (repositories: readonly string[], run: Gh): Readonly<Record<string, MergeFlow | null>> => readAliased(repositories, FLOW_FIELDS, flowOf, run);
+
+/** One repository's answer as a merge flow, or null when it says neither whether auto-merge is allowed nor a default branch (a repository GitHub could not read). */
+function flowOf(answer: any): MergeFlow | null {
+  if (typeof answer?.autoMergeAllowed !== "boolean" || typeof answer.isPrivate !== "boolean" || typeof answer.defaultBranchRef?.name !== "string") return null;
+  return { autoMerge: answer.autoMergeAllowed, armWorkflow: holds(answer.object), defaultBranch: answer.defaultBranchRef.name, private: answer.isPrivate, mergeBot: holds(answer.bot) };
+}
 
 /**
  * Each of `repositories` asked `fields` in one call, an alias each, and its answer read by `read`. A repository maps to null for "could not ask": a name that is not `owner/name` (never put in a query), a repository
@@ -192,16 +192,6 @@ const activeRulesOf = (answer: any): any[] => (Array.isArray(answer?.rulesets?.n
 const requiresGate = (rules: readonly any[]): boolean => rules.some((rule) => rule?.type === "REQUIRED_STATUS_CHECKS"
   && Array.isArray(rule.parameters?.requiredStatusChecks) && rule.parameters.requiredStatusChecks.some((check: any) => check?.context === GATE));
 
-/** One repository's answer as {@link REPOSITORY_FIELDS} asked it, or null when it says neither the setting nor whether it is private. An empty repository has no default branch, and is read with none, not as unread. */
-function repositoryFlowOf(answer: any): RepositoryFlow | null {
-  if (typeof answer?.autoMergeAllowed !== "boolean" || typeof answer.isPrivate !== "boolean") return null;
-  const rules = activeRulesOf(answer);
-  return {
-    autoMerge: answer.autoMergeAllowed, armWorkflow: holds(answer.object), defaultBranch: typeof answer.defaultBranchRef?.name === "string" ? answer.defaultBranchRef.name : "", private: answer.isPrivate,
-    mergeBot: holds(answer.bot), mergeQueue: rules.some((rule) => rule?.type === "MERGE_QUEUE"), gateRequired: requiresGate(rules),
-  };
-}
-
 /** Whether `owner` is a login that is safe to put in a query (no slash, space, quote or backslash). */
 const isOwner = (owner: string): boolean => /^[^/\s"\\]+$/.test(owner);
 
@@ -212,35 +202,8 @@ const pageQuery = (owner: string, after: string | null): string =>
 /** What one page of an organisation's listing says: the whole answer (`listed`), that GitHub finds no organisation by that login, that the listing cannot be read, or the repositories of this page and the cursor of the next (undefined on the last page). */
 type Page = "not an organisation" | null | Readonly<{ listed: readonly ListedRepository[]; after: string | undefined }>;
 
-/** The page in `data`, an answer of {@link pageQuery}. */
-function pageOf(owner: string, data: Record<string, unknown> | null): Page {
-  if (data !== null && data.organization === null) return "not an organisation";
-  const repositories = (data?.organization as any)?.repositories;
-  if (!Array.isArray(repositories?.nodes)) return null;
-  const listed: ListedRepository[] = [];
-  for (const node of repositories.nodes) {
-    if (typeof node?.name !== "string") return null;
-    listed.push({ repository: `${owner}/${node.name}`, archived: node.isArchived === true, flow: repositoryFlowOf(node) });
-  }
-  if (repositories.pageInfo?.hasNextPage !== true) return { listed, after: undefined };
-  return typeof repositories.pageInfo.endCursor === "string" ? { listed, after: repositories.pageInfo.endCursor } : null;
-}
-
 /** The listing of an organisation written once, as steps: each yields the query for a page and is told the `data` that answered it (A11-395), so the synchronous and the asynchronous read below ask in their own way and judge alike. */
 type PageSteps = Generator<string, readonly ListedRepository[] | "not an organisation" | null, Record<string, unknown> | null>;
-
-function* organisationPages(owner: string): PageSteps {
-  const listed: ListedRepository[] = [];
-  let after: string | null = null;
-  for (let page = 0; page < MAX_PAGES; page += 1) {
-    const read = pageOf(owner, yield pageQuery(owner, after));
-    if (read === null || read === "not an organisation") return read;
-    listed.push(...read.listed);
-    if (read.after === undefined) return listed;
-    after = read.after;
-  }
-  return null;
-}
 
 /**
  * EVERY REPOSITORY OF ORGANISATION `owner`, with its merge flow (A11-274), so a repository no clone and no list names is read too: a new one is listed the day it is made. One call per hundred repositories. "not an organisation"
@@ -258,6 +221,43 @@ export function readOrganisationFlows(owner: string, run: Gh): readonly ListedRe
   }
 }
 
+function* organisationPages(owner: string): PageSteps {
+  const listed: ListedRepository[] = [];
+  let after: string | null = null;
+  for (let page = 0; page < MAX_PAGES; page += 1) {
+    const read = pageOf(owner, yield pageQuery(owner, after));
+    if (read === null || read === "not an organisation") return read;
+    listed.push(...read.listed);
+    if (read.after === undefined) return listed;
+    after = read.after;
+  }
+  return null;
+}
+
+/** The page in `data`, an answer of {@link pageQuery}. */
+function pageOf(owner: string, data: Record<string, unknown> | null): Page {
+  if (data !== null && data.organization === null) return "not an organisation";
+  const repositories = (data?.organization as any)?.repositories;
+  if (!Array.isArray(repositories?.nodes)) return null;
+  const listed: ListedRepository[] = [];
+  for (const node of repositories.nodes) {
+    if (typeof node?.name !== "string") return null;
+    listed.push({ repository: `${owner}/${node.name}`, archived: node.isArchived === true, flow: repositoryFlowOf(node) });
+  }
+  if (repositories.pageInfo?.hasNextPage !== true) return { listed, after: undefined };
+  return typeof repositories.pageInfo.endCursor === "string" ? { listed, after: repositories.pageInfo.endCursor } : null;
+}
+
+/** One repository's answer as {@link REPOSITORY_FIELDS} asked it, or null when it says neither the setting nor whether it is private. An empty repository has no default branch, and is read with none, not as unread. */
+function repositoryFlowOf(answer: any): RepositoryFlow | null {
+  if (typeof answer?.autoMergeAllowed !== "boolean" || typeof answer.isPrivate !== "boolean") return null;
+  const rules = activeRulesOf(answer);
+  return {
+    autoMerge: answer.autoMergeAllowed, armWorkflow: holds(answer.object), defaultBranch: typeof answer.defaultBranchRef?.name === "string" ? answer.defaultBranchRef.name : "", private: answer.isPrivate,
+    mergeBot: holds(answer.bot), mergeQueue: rules.some((rule) => rule?.type === "MERGE_QUEUE"), gateRequired: requiresGate(rules),
+  };
+}
+
 /** {@link readOrganisationFlows} without holding the process still (A11-395): the pages are read one after the other. */
 export async function readOrganisationFlowsAsync(owner: string, run: AsyncGh): Promise<readonly ListedRepository[] | "not an organisation" | null> {
   if (!isOwner(owner)) return null;
@@ -271,12 +271,6 @@ export async function readOrganisationFlowsAsync(owner: string, run: AsyncGh): P
   }
 }
 
-/** One repository's answer as {@link REPOSITORY_FIELDS} asked it, with whether it is archived, or null when it says neither the setting nor whether it is private. */
-function archivedFlowOf(answer: any): { archived: boolean; flow: RepositoryFlow } | null {
-  const flow = repositoryFlowOf(answer);
-  return flow === null ? null : { archived: answer.isArchived === true, flow };
-}
-
 /** What {@link readRepositoryFlows} makes of the answers `read` by name: each repository's listing, or null. */
 const listedByName = (repositories: readonly string[], read: Readonly<Record<string, { archived: boolean; flow: RepositoryFlow } | null>>): Readonly<Record<string, ListedRepository | null>> =>
   Object.fromEntries(repositories.map((repository) => {
@@ -287,6 +281,12 @@ const listedByName = (repositories: readonly string[], read: Readonly<Record<str
 /** {@link readOrganisationFlows}'s reading of each of `repositories` by name (`owner/name`), for an owner that is not an organisation: one call for all, and null for a repository that could not be read. */
 export function readRepositoryFlows(repositories: readonly string[], run: Gh): Readonly<Record<string, ListedRepository | null>> {
   return listedByName(repositories, readAliased(repositories, REPOSITORY_FIELDS, archivedFlowOf, run));
+}
+
+/** One repository's answer as {@link REPOSITORY_FIELDS} asked it, with whether it is archived, or null when it says neither the setting nor whether it is private. */
+function archivedFlowOf(answer: any): { archived: boolean; flow: RepositoryFlow } | null {
+  const flow = repositoryFlowOf(answer);
+  return flow === null ? null : { archived: answer.isArchived === true, flow };
 }
 
 /** {@link readRepositoryFlows} without holding the process still (A11-395). */

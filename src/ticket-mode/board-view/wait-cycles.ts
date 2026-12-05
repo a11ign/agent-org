@@ -23,6 +23,44 @@ export type WaitEdge = Readonly<{ from: string; to: string; kind: WaitEdgeKind }
  */
 export type WaitCycle = Readonly<{ id: string; keys: readonly string[]; loop: readonly string[]; edges: readonly WaitEdge[] }>;
 
+/** Where a ticket comes in a loop, so the edges of a cycle are worded in the order of its loop; a ticket the loop does not pass comes last. */
+const along = (loop: readonly string[], key: string): number => (loop.includes(key) ? loop.indexOf(key) : loop.length);
+
+/** The cycles last found for each queue, so a card asking of every row walks the board once. The queue is immutable, so its answer is too. */
+const cyclesOf = new WeakMap<readonly ViewEntry[], readonly WaitCycle[]>();
+
+/** The sentence the comment and the banner say of a cycle: its loop, then each edge in words. `Wait cycle A11-229 → A11-231 → A11-229: A11-229 is held behind A11-231's files; A11-231's worker waits on A11-229.` PURE. */
+export const cycleSentence = (cycle: WaitCycle): string => `Wait cycle ${cycle.loop.join(" → ")}: ${cycle.edges.map(edgeWords).join("; ")}.`;
+
+/** What one edge says, in words: `A11-229 is held behind A11-231's files`. */
+function edgeWords({ from, to, kind }: WaitEdge): string {
+  if (kind === "blocked-by") return `${from} is blocked by ${to}`;
+  if (kind === "files") return `${from} is held behind ${to}'s files`;
+  return `${from}'s worker waits on ${to}`;
+}
+
+/** The line a card of a ticket in a wait cycle shows, `in a wait cycle: A11-229 → A11-231 → A11-229`, or null for a ticket in none. PURE. */
+export function cycleNote(entry: ViewEntry, entries: readonly ViewEntry[]): string | null {
+  const cycle = waitCycles(entries).find(({ keys }) => keys.includes(entry.ticket.key));
+  return cycle === undefined ? null : `in a wait cycle: ${cycle.loop.join(" → ")}`;
+}
+
+/** Every wait cycle among the tickets on the board, the one with the smallest key first. Empty when there is none. PURE. */
+export function waitCycles(entries: readonly ViewEntry[]): readonly WaitCycle[] {
+  const known = cyclesOf.get(entries);
+  if (known !== undefined) return known;
+  const edges = edgesOf(entries);
+  const cycles = componentsOf(edges).map((members): WaitCycle => {
+    const keys = [...members].sort();
+    const inside = new Set(keys);
+    const between = edges.filter(({ from, to }) => inside.has(from) && inside.has(to));
+    const loop = loopThrough(keys[0], between);
+    return { id: keys.join(","), keys, loop, edges: between.sort((a, b) => along(loop, a.from) - along(loop, b.from) || (a.from + a.to + a.kind < b.from + b.to + b.kind ? -1 : 1)) };
+  }).sort((a, b) => (a.id < b.id ? -1 : 1));
+  cyclesOf.set(entries, cycles);
+  return cycles;
+}
+
 /** Every edge between tickets on the board, each once. */
 function edgesOf(entries: readonly ViewEntry[]): WaitEdge[] {
   const onBoard = new Set(entries.map(({ ticket }) => ticket.key));
@@ -96,42 +134,4 @@ function pathTo(node: string, came: ReadonlyMap<string, string>): string[] {
   const path = [node];
   for (let from = came.get(node); from !== undefined; from = came.get(from)) path.unshift(from);
   return path;
-}
-
-/** Where a ticket comes in a loop, so the edges of a cycle are worded in the order of its loop; a ticket the loop does not pass comes last. */
-const along = (loop: readonly string[], key: string): number => (loop.includes(key) ? loop.indexOf(key) : loop.length);
-
-/** The cycles last found for each queue, so a card asking of every row walks the board once. The queue is immutable, so its answer is too. */
-const cyclesOf = new WeakMap<readonly ViewEntry[], readonly WaitCycle[]>();
-
-/** Every wait cycle among the tickets on the board, the one with the smallest key first. Empty when there is none. PURE. */
-export function waitCycles(entries: readonly ViewEntry[]): readonly WaitCycle[] {
-  const known = cyclesOf.get(entries);
-  if (known !== undefined) return known;
-  const edges = edgesOf(entries);
-  const cycles = componentsOf(edges).map((members): WaitCycle => {
-    const keys = [...members].sort();
-    const inside = new Set(keys);
-    const between = edges.filter(({ from, to }) => inside.has(from) && inside.has(to));
-    const loop = loopThrough(keys[0], between);
-    return { id: keys.join(","), keys, loop, edges: between.sort((a, b) => along(loop, a.from) - along(loop, b.from) || (a.from + a.to + a.kind < b.from + b.to + b.kind ? -1 : 1)) };
-  }).sort((a, b) => (a.id < b.id ? -1 : 1));
-  cyclesOf.set(entries, cycles);
-  return cycles;
-}
-
-/** What one edge says, in words: `A11-229 is held behind A11-231's files`. */
-function edgeWords({ from, to, kind }: WaitEdge): string {
-  if (kind === "blocked-by") return `${from} is blocked by ${to}`;
-  if (kind === "files") return `${from} is held behind ${to}'s files`;
-  return `${from}'s worker waits on ${to}`;
-}
-
-/** The sentence the comment and the banner say of a cycle: its loop, then each edge in words. `Wait cycle A11-229 → A11-231 → A11-229: A11-229 is held behind A11-231's files; A11-231's worker waits on A11-229.` PURE. */
-export const cycleSentence = (cycle: WaitCycle): string => `Wait cycle ${cycle.loop.join(" → ")}: ${cycle.edges.map(edgeWords).join("; ")}.`;
-
-/** The line a card of a ticket in a wait cycle shows, `in a wait cycle: A11-229 → A11-231 → A11-229`, or null for a ticket in none. PURE. */
-export function cycleNote(entry: ViewEntry, entries: readonly ViewEntry[]): string | null {
-  const cycle = waitCycles(entries).find(({ keys }) => keys.includes(entry.ticket.key));
-  return cycle === undefined ? null : `in a wait cycle: ${cycle.loop.join(" → ")}`;
 }

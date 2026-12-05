@@ -26,24 +26,20 @@ import { fileURLToPath } from "node:url";
 import { localImports } from "../lib/local-import-closure.ts";
 import { SPAWNS_GH } from "../acceptance-commands/command-classes-and-declarations.ts";
 
-/** Can a `gh` spawn be reached from this file, through any depth of local imports? */
-function reachesGh(entry: string, seen = new Set<string>()): boolean {
-  if (seen.has(entry) || !existsSync(entry)) return false;
-  seen.add(entry);
-  if (SPAWNS_GH.test(readFileSync(entry, "utf8"))) return true;
-  return localImports(entry).some((next) => reachesGh(next, seen));
-}
-
-/** The files a shell glob like `packages/lab/src/packaging/board-*.test.ts` would match, under `root`. */
-function filesMatching(root: string, glob: string): string[] {
-  const dir = join(root, dirname(glob));
-  if (!existsSync(dir)) return [];
-  const pattern = new RegExp(`^${dirname(glob) === glob ? glob : glob.slice(dirname(glob).length + 1)}$`
-    .replace(/\*/g, "[^/]*").replace(/\./g, "\\.").replace(/\[\^\/\]\\\*/g, "[^/]*"));
-  return readdirSync(dir).filter((f) => pattern.test(f)).map((f) => join(dir, f));
-}
-
 type Job = { name: string; globs: string[]; hasToken: boolean };
+
+/** The jobs of the project at `root` whose tests can reach a `gh` spawn and declare no GH_TOKEN. */
+function offendersAt(root: string): string[] {
+  const offenders: string[] = [];
+  for (const job of jobs(readFileSync(join(root, ".github/workflows/ci.yml"), "utf8"))) {
+    const entries = job.globs.flatMap((glob) => filesMatching(root, glob));
+    const reaching = entries.filter((f) => reachesGh(f));
+    if (reaching.length > 0 && !job.hasToken) {
+      offenders.push(`${job.name} (via ${reaching.map((f) => f.slice(root.length + 1)).join(", ")})`);
+    }
+  }
+  return offenders;
+}
 
 /**
  * Each job of a ci.yml, its literal test globs, and whether it declares GH_TOKEN.
@@ -67,23 +63,33 @@ function jobs(ciText: string): Job[] {
   return found;
 }
 
-/** The jobs of the project at `root` whose tests can reach a `gh` spawn and declare no GH_TOKEN. */
-function offendersAt(root: string): string[] {
-  const offenders: string[] = [];
-  for (const job of jobs(readFileSync(join(root, ".github/workflows/ci.yml"), "utf8"))) {
-    const entries = job.globs.flatMap((glob) => filesMatching(root, glob));
-    const reaching = entries.filter((f) => reachesGh(f));
-    if (reaching.length > 0 && !job.hasToken) {
-      offenders.push(`${job.name} (via ${reaching.map((f) => f.slice(root.length + 1)).join(", ")})`);
-    }
-  }
-  return offenders;
+/** The files a shell glob like `packages/lab/src/packaging/board-*.test.ts` would match, under `root`. */
+function filesMatching(root: string, glob: string): string[] {
+  const dir = join(root, dirname(glob));
+  if (!existsSync(dir)) return [];
+  const pattern = new RegExp(`^${dirname(glob) === glob ? glob : glob.slice(dirname(glob).length + 1)}$`
+    .replace(/\*/g, "[^/]*").replace(/\./g, "\\.").replace(/\[\^\/\]\\\*/g, "[^/]*"));
+  return readdirSync(dir).filter((f) => pattern.test(f)).map((f) => join(dir, f));
+}
+
+/** Can a `gh` spawn be reached from this file, through any depth of local imports? */
+function reachesGh(entry: string, seen = new Set<string>()): boolean {
+  if (seen.has(entry) || !existsSync(entry)) return false;
+  seen.add(entry);
+  if (SPAWNS_GH.test(readFileSync(entry, "utf8"))) return true;
+  return localImports(entry).some((next) => reachesGh(next, seen));
 }
 
 /** The spawn of `command`, spelled so that THIS file does not itself contain a charged `gh` spawn. */
 const spawnOf = (command: string[]) =>
   `import { execFile } from "node:child_process";\nexecFile("${command[0]}", ${JSON.stringify(command.slice(1))}, () => {});\n`;
 const GH = ["g", "h"].join("");
+
+/** Runs `check` against a fixture project and removes it, whatever `check` does. */
+function withFixture(boardEnv: string, check: (root: string) => void): void {
+  const root = fixtureProject(boardEnv);
+  try { check(root); } finally { rmSync(root, { recursive: true, force: true }); }
+}
 
 /** (#3233) A project built here, not a11ign's checkout: the verdict is about the walker, not about a11ign's jobs. */
 function fixtureProject(boardEnv: string): string {
@@ -108,12 +114,6 @@ function fixtureProject(boardEnv: string): string {
     "",
   ].join("\n"));
   return root;
-}
-
-/** Runs `check` against a fixture project and removes it, whatever `check` does. */
-function withFixture(boardEnv: string, check: (root: string) => void): void {
-  const root = fixtureProject(boardEnv);
-  try { check(root); } finally { rmSync(root, { recursive: true, force: true }); }
 }
 
 test("a ci.yml parses into its real jobs — a scrape that finds nothing must FAIL, not pass vacuously", () => {

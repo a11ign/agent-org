@@ -29,7 +29,7 @@ function variables(args: string[]): Record<string, string> {
 const queryOf = (args: string[]) => String(args.find((a) => a.startsWith("query=")) ?? "").slice("query=".length);
 const refusal = (stderr: string) => Object.assign(new Error("Command failed: gh"), { status: 1, stderr });
 
-// --- the issues, paged to exhaustion --------------------------------------------------------------------------------------------------------
+// --- the issues, paged to exhaustion
 
 test("issuePageOf: the first page sends no `after`, a later one sends the cursor as `after`, and the owner and name are the repository's two halves", () => {
   const page = { data: { repository: { issues: { totalCount: 1, pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] } } } };
@@ -59,7 +59,7 @@ test("allMilestonesOf: every milestone, open and closed, over REST", () => {
   assert.deepEqual(calls, [["api", `repos/${REPO}/milestones?state=all`]]);
 });
 
-// --- the editions as Discussions --------------------------------------------------------------------------------------------------------------
+// --- the editions as Discussions
 
 test("the Discussion reads and writes send GraphQL documents of the right operation with the variables as `-f` fields, and answer the response's `data`", () => {
   const { run, calls } = recording(JSON.stringify({ data: { answered: true } }));
@@ -87,7 +87,7 @@ test("a refused Discussion call throws (a GraphQL error exits non-zero as well a
   assert.throws(() => rows().discussionCategoriesOf({ owner: "a", name: "b", run: () => "not json" }), SyntaxError);
 });
 
-// --- the PDF as a draft release -------------------------------------------------------------------------------------------------------------------
+// --- the PDF as a draft release
 
 test("draftReleaseOf: a tag with a release answers whether it is a draft; `release view` failing means there is no release, and so does an answer that is not JSON", () => {
   const { run, calls } = recording(JSON.stringify({ isDraft: true }));
@@ -107,7 +107,7 @@ test("createDraftRelease creates a DRAFT with the file attached, titled and note
   assert.throws(() => rows().createDraftRelease({ repo: REPO, tag: "t", file: "f", title: "t", notes: "n", run: () => { throw refusal("HTTP 422"); } }), /Command failed/);
 });
 
-// --- the rows listed, the window of rows touched, the editions posted ------------------------------------------------------------------------
+// --- the rows listed, the window of rows touched, the editions posted
 
 test("rowsListedIn and pullsListedIn list the newest `limit` in the state with the JSON fields named, and parse the list", () => {
   const { run, calls } = recording(JSON.stringify([{ number: 7 }]));
@@ -150,7 +150,7 @@ test("commentBodiesOfIssue: the bodies of the comments of a row, from `issue vie
   assert.throws(() => rows().commentBodiesOfIssue({ repo: REPO, number: 20, run: () => "not json" }), SyntaxError);
 });
 
-// --- the schedule's liveness ----------------------------------------------------------------------------------------------------------------------
+// --- the schedule's liveness
 
 test("workflowRunListOf names the workflow with `--workflow` (the file, as given), the fields and the limit; workflowCreatedAtOf reads `created_at` of the workflow", () => {
   const { run, calls } = recording(JSON.stringify([{ createdAt: "2026-09-09T17:59:00Z" }]));
@@ -163,7 +163,7 @@ test("workflowRunListOf names the workflow with `--workflow` (the file, as given
   assert.equal(rows().workflowCreatedAtOf({ repo: REPO, workflow: "w", run: () => "{}" }), null, "no date from GitHub is null, not undefined");
 });
 
-// --- the truth audit --------------------------------------------------------------------------------------------------------------------------------
+// --- the truth audit
 
 test("roadmapFactsOf: ONE aliased request for the rows asked, each with its parent and grandparent, naming the `Roadmap` field; the answer is the repository's", () => {
   const answer = { r1: { number: 1 }, r2: null };

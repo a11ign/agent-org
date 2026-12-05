@@ -21,7 +21,6 @@ import { CAUSES, JUDGMENT_CAUSES, START_CAUSES } from "./cause-declaration.ts";
 import { UNCLAIMABLE_AFTER_TICKS, claimRefusalOf, claimRefusalStreaksNow, nextRefusalStreaks, unclaimableRowOrders } from "./work-gate/causes/rows-claims.ts";
 import { profileFor } from "./worker-profile.ts";
 import { worktreeTargetReason } from "./row-claim.ts";
-// eslint-disable-next-line clean-code/no-duplication -- import list: the rule matches statement shape, and imports are not duplicated logic
 import { addressed, launchAdvice, HOST_REPOS, PRIMARY_CHECKOUT } from "./wake/fyi-queue.ts";
 import { engineerRoles } from "./wake/pull-request-spawn-orders.ts";
 import { ENGINEER_BRIEF } from "./wake/session-endings.ts";
@@ -128,7 +127,7 @@ test("#2405 an order that carries no placeholder is delivered unchanged (only th
   assert.doesNotMatch(addressed(order, "reviewer", { exists: () => false }), /worktree/);
 });
 
-// --- #2845: A READY ROW THE CLAIM REFUSES, TICK AFTER TICK, WAKES `product-manager` -------------------------------------------
+// --- #2845: A READY ROW THE CLAIM REFUSES, TICK AFTER TICK, WAKES `product-manager`
 
 const N = UNCLAIMABLE_AFTER_TICKS;
 const ROW = { number: 2824, title: "t", labels: [{ name: "ready" }] };

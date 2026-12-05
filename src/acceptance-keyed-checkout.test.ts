@@ -27,16 +27,6 @@ const OTHER = "/home/agent/repos/acme-widgets";
 const scratch = mkdtempSync(join(tmpdir(), "keyed-cd-"));
 after(() => rmSync(scratch, { recursive: true, force: true }));
 
-/** A row body whose Region is `scripts/x.mjs` (an org row when the declaration has no product repository) and whose Acceptance is `lines`. */
-function rowBody(lines: string[], extra = ""): string {
-  return `## Region\n\n\`\`\`\nscripts/x.mjs\n\`\`\`\n\n## Acceptance\n\n\`\`\`bash\n${lines.join("\n")}\n\`\`\`\n\n${extra}## Open-check\n\nfalse today.\n`;
-}
-
-/** A row with no Region section at all, the shape of the Open-check's own row: `rowTracker` reads it as unreadable, so the org tracker. */
-function acceptanceOnly(lines: string[]): string {
-  return `## Acceptance\n\n\`\`\`bash\n${lines.join("\n")}\n\`\`\`\n\n## Open-check\n\nfalse today.\n`;
-}
-
 const CD_KEYED = `cd ${KEYED} && node --import tsx --test src/x.test.ts`;
 
 // POSITIVE CONTROL (a): the refusal fires for the built-in clone, with the clone named and the remedy said. Everything after is a negative
@@ -99,6 +89,34 @@ const DECLARATION = {
   },
 };
 
+/** The verdicts of `fiveBodies` under the host; the child must have run, or the assertion says why. */
+function judged(options: { declared?: boolean } = {}): Record<string, string | null> {
+  const { verdicts, status, stderr } = verdictsUnderHost(fiveBodies, options);
+  assert.equal(status, 0, stderr);
+  return verdicts ?? {};
+}
+
+/** The five row bodies the host-declared cases judge: a keyed org row, the same without a Region, another repository, a Hand-run, and the primary. */
+function fiveBodies({ checkout, clone }: { checkout: string; clone: string; }): Record<string, string> {
+  return {
+    keyedRegion: rowBody([`cd ${clone} && node --test src/x.test.ts`]),
+    keyedNoRegion: acceptanceOnly([`cd ${clone} && node --test src/x.test.ts`]),
+    other: rowBody([`cd ${OTHER} && node --test src/x.test.ts`]),
+    handRun: rowBody([`cd ${clone} && node --test src/x.test.ts`], "Hand-run: the host owner runs it.\n\n"),
+    primary: rowBody([`cd ${checkout} && ls`]),
+  };
+}
+
+/** A row body whose Region is `scripts/x.mjs` (an org row when the declaration has no product repository) and whose Acceptance is `lines`. */
+function rowBody(lines: string[], extra = ""): string {
+  return `## Region\n\n\`\`\`\nscripts/x.mjs\n\`\`\`\n\n## Acceptance\n\n\`\`\`bash\n${lines.join("\n")}\n\`\`\`\n\n${extra}## Open-check\n\nfalse today.\n`;
+}
+
+/** A row with no Region section at all, the shape of the Open-check's own row: `rowTracker` reads it as unreadable, so the org tracker. */
+function acceptanceOnly(lines: string[]): string {
+  return `## Acceptance\n\n\`\`\`bash\n${lines.join("\n")}\n\`\`\`\n\n## Open-check\n\nfalse today.\n`;
+}
+
 /**
  * Builds the host (a primary project at a scratch checkout, and `clones.agent-org` at a scratch clone unless `declared` is false), takes the
  * row bodies `bodiesFor` makes of those two paths, and runs `primaryCheckoutCdReason` on each in a child, with the host it reads. `git`
@@ -129,24 +147,6 @@ function verdictsUnderHost(bodiesFor: (paths: { checkout: string; clone: string;
   // stdout only for the verdicts: git writes its own noise to stderr, and that line is not a verdict.
   const verdicts = run.status === 0 ? JSON.parse(run.stdout.trim().split("\n").pop() ?? "{}") : null;
   return { verdicts, status: run.status, stderr: run.stderr };
-}
-
-/** The five row bodies the host-declared cases judge: a keyed org row, the same without a Region, another repository, a Hand-run, and the primary. */
-function fiveBodies({ checkout, clone }: { checkout: string; clone: string; }): Record<string, string> {
-  return {
-    keyedRegion: rowBody([`cd ${clone} && node --test src/x.test.ts`]),
-    keyedNoRegion: acceptanceOnly([`cd ${clone} && node --test src/x.test.ts`]),
-    other: rowBody([`cd ${OTHER} && node --test src/x.test.ts`]),
-    handRun: rowBody([`cd ${clone} && node --test src/x.test.ts`], "Hand-run: the host owner runs it.\n\n"),
-    primary: rowBody([`cd ${checkout} && ls`]),
-  };
-}
-
-/** The verdicts of `fiveBodies` under the host; the child must have run, or the assertion says why. */
-function judged(options: { declared?: boolean } = {}): Record<string, string | null> {
-  const { verdicts, status, stderr } = verdictsUnderHost(fiveBodies, options);
-  assert.equal(status, 0, stderr);
-  return verdicts ?? {};
 }
 
 test("under a host that names the keyed clone, an org row's Acceptance that cds into it is refused, with the clone named", () => {

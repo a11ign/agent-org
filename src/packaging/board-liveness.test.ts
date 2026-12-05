@@ -127,7 +127,6 @@ test("daysSince counts whole days, so 'today' is 0 and does not read as stale", 
   assert.equal(daysSince("2026-09-17", NOW), 3);
 });
 
-// ---------------------------------------------------------------------------------------------------
 // #590: THE HEADER CLAIMED TWO WORKFLOWS AND THE CODE GUARDED ONE.
 //
 // `board-liveness.yml`'s header has always said it watches both `board-report.yml` and
@@ -135,7 +134,6 @@ test("daysSince counts whole days, so 'today' is 0 and does not read as stale", 
 // constant -- in the one place whose entire job is noticing silence. On 2026-09-08 the summary check
 // stopped running for nineteen hours, nothing said so, and the first anyone knew was the next morning,
 // when the missing summary turned main's own tip red and blocked every PR in the repository.
-// ---------------------------------------------------------------------------------------------------
 import { missedTodaysWindow } from "../board-schedule-liveness.ts";
 import { hostWorkflowFile, hoursSincePreviousRun, watchdogSilenceLine }
   from "../board-schedule-liveness.ts";
@@ -173,7 +171,6 @@ test("#590 MUTATION TARGET: the nineteen-hour silence a staleness threshold coul
     true, "a run yesterday and none today, asked after the deadline hour, is the finding");
 });
 
-// ---------------------------------------------------------------------------------------------------
 // #272: THE WATCHDOG REPORTS ITS OWN SILENCE.
 //
 // This check runs on `push` and only on `push`, and the test above pins that. The cost of the choice is
@@ -210,7 +207,7 @@ test("#272 UNREADABLE SAYS SO -- a failed lookup is not `it ran recently`", () =
   assert.match(String(watchdogSilenceLine(null)), /Unknown is not recent/);
 });
 
-// ---- #1154: the workflow is read from the run, never written down ------------------------------------
+// ---- #1154: the workflow is read from the run, never written down
 //
 // The defect this replaces: this function asked for `board-liveness.yml` for eleven days after #901
 // deleted it. GitHub answered 200 with the deleted entity's frozen history, so the check reported

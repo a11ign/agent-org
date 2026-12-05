@@ -21,15 +21,12 @@ const MINUTE_MS = 60_000;
 
 const when = (at: number): string => new Date(at).toISOString().slice(0, 19).replace("T", " ");
 
-/** How long a case has waited at `now`, as `45 min` or `10 h 5 min`. PURE. */
-export function waitedFor(since: number, now: number): string {
-  const minutes = Math.max(0, Math.round((now - since) / MINUTE_MS));
-  return minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h ${minutes % 60} min`;
-}
+/** What a request is built from: the team it is filed in, the kind, the cases and the time. */
+export type WaitFacts = Readonly<{ team: string; kind: WaitKind; cases: readonly FiringWait[]; now: number }>;
 
-/** One case as a quoted line: what waits, since when and why. Its words are outside input, so each is made quotable. PURE. */
-export function caseLine(each: FiringWait, now: number): string {
-  return `- ${quotable(each.what)}: waiting since ${when(each.since)} UTC (${waitedFor(each.since, now)}). Why: ${quotable(each.why)}`;
+/** The comment a new case of a kind with an open ticket becomes. PURE. */
+export function caseComment(kind: WaitKind, cases: readonly FiringWait[], now: number): string {
+  return `The \`${UNROUTED_WAIT_SIGNAL}\` signal fired again for ${KIND_WORDS[kind]}:\n\n${listed(cases, now)}\n`;
 }
 
 /** The cases a request or a comment names, oldest first, cut to {@link MAX_CASES} with the rest counted. PURE. */
@@ -39,8 +36,27 @@ function listed(cases: readonly FiringWait[], now: number): string {
   return `${sorted.slice(0, MAX_CASES).map((each) => caseLine(each, now)).join("\n")}${rest > 0 ? `\n- and ${rest} more` : ""}`;
 }
 
-/** What a request is built from: the team it is filed in, the kind, the cases and the time. */
-export type WaitFacts = Readonly<{ team: string; kind: WaitKind; cases: readonly FiringWait[]; now: number }>;
+/** One case as a quoted line: what waits, since when and why. Its words are outside input, so each is made quotable. PURE. */
+export function caseLine(each: FiringWait, now: number): string {
+  return `- ${quotable(each.what)}: waiting since ${when(each.since)} UTC (${waitedFor(each.since, now)}). Why: ${quotable(each.why)}`;
+}
+
+/** How long a case has waited at `now`, as `45 min` or `10 h 5 min`. PURE. */
+export function waitedFor(since: number, now: number): string {
+  const minutes = Math.max(0, Math.round((now - since) / MINUTE_MS));
+  return minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h ${minutes % 60} min`;
+}
+
+/** The writer request of one kind, keyed by `key`, as the dependency sweep takes it. `asked` is told which cases the text names, when it is built. PURE apart from `asked`. */
+export function waitTicketRequest(key: string, kind: WaitKind, cases: readonly FiringWait[], now: () => number, asked: (ids: readonly string[]) => void): TicketRequest {
+  return {
+    key, repository: WAIT_REPOSITORY,
+    request: (team: string) => {
+      asked([...cases].sort((a, b) => a.since - b.since).slice(0, MAX_CASES).map(({ id }) => id));
+      return waitRequest({ team, kind, cases, now: now() });
+    },
+  };
+}
 
 /** The request for one kind of unrouted wait. PURE. */
 export function waitRequest({ team, kind, cases, now }: WaitFacts): string {
@@ -72,20 +88,4 @@ While the ticket is open the board adds a comment for each new case of this kind
 - Given a case of this kind, when it has waited for more than ${WAIT_LIMIT_MS / MINUTE_MS} minutes, then something other than the \`${UNROUTED_WAIT_SIGNAL}\` signal has already moved it on, and the signal does not fire for it.
 `;
   return text.length <= WRITER_REQUEST_CHARS ? text : `${text.slice(0, WRITER_REQUEST_CHARS - 40)}\n\n(the request was cut short)\n`;
-}
-
-/** The comment a new case of a kind with an open ticket becomes. PURE. */
-export function caseComment(kind: WaitKind, cases: readonly FiringWait[], now: number): string {
-  return `The \`${UNROUTED_WAIT_SIGNAL}\` signal fired again for ${KIND_WORDS[kind]}:\n\n${listed(cases, now)}\n`;
-}
-
-/** The writer request of one kind, keyed by `key`, as the dependency sweep takes it. `asked` is told which cases the text names, when it is built. PURE apart from `asked`. */
-export function waitTicketRequest(key: string, kind: WaitKind, cases: readonly FiringWait[], now: () => number, asked: (ids: readonly string[]) => void): TicketRequest {
-  return {
-    key, repository: WAIT_REPOSITORY,
-    request: (team: string) => {
-      asked([...cases].sort((a, b) => a.since - b.since).slice(0, MAX_CASES).map(({ id }) => id));
-      return waitRequest({ team, kind, cases, now: now() });
-    },
-  };
 }

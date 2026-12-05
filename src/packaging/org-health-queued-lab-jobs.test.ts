@@ -51,7 +51,7 @@ function tickOver(ps: () => string, openRowsRead: unknown[] | null = []) {
   return { orders, said };
 }
 
-// --- the gate tick ---------------------------------------------------------------------------------------------------------
+// --- the gate tick
 
 test("a fleet idle for 24 h with ONE dispatched, un-ended lab job offers org-health / fleet-idle-while-work-waits to ceo", () => {
   const { orders } = tickOver(() => PS_WITH_THE_JOB);
@@ -90,7 +90,7 @@ test("a refused job read does not hide a fleet-gated row that is waiting: the ro
   assert.match(orders[0].prompt, /#2870/);
 });
 
-// --- the facts -------------------------------------------------------------------------------------------------------------
+// --- the facts
 
 test("fleetWaitingFacts: a refused job read is `null`, never an empty list; a read that found none is `[]`", () => {
   assert.equal(fleetWaitingFacts([], null), null, "rows empty and jobs unknown is unknown");
@@ -99,7 +99,7 @@ test("fleetWaitingFacts: a refused job read is `null`, never an empty list; a re
   assert.equal(fleetWaitingFacts(null, ["corpus-recapture"]), null, "a refused rows read is still unknown");
 });
 
-// --- the read itself -------------------------------------------------------------------------------------------------------
+// --- the read itself
 
 test("dispatchedJobNames: the forked children of one dispatch are one job, and names come out sorted", () => {
   assert.deepEqual(dispatchedJobNames(PS_WITH_THE_JOB), ["corpus-recapture"]);

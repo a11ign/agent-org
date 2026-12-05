@@ -100,18 +100,18 @@ test("another tracker's row is a start of its own: counted in the starts, and ne
 
 // --- the guard ---
 const merged = (rejections = 0): RowResult => ({ merged: true, rejections });
+const verdictOf = (tiers: ReturnType<typeof reading>, route: string) => guardVerdicts(tiers, MIN_ROWS).find((v) => v.route === route);
+function reading(parts: ReturnType<typeof tierRows>[]) {
+  const starts = parts.flatMap((part) => part.starts);
+  const results = new Map(parts.flatMap((part) => [...part.results]));
+  return firstPassByRoute(starts, results, MIN_ROWS);
+}
 /** `n` rows of one route numbered from `from`, `firstPass` of them merged at once and the rest after a rejection. */
 function tierRows(route: Route, from: number, n: number, firstPass: number) {
   const starts = Array.from({ length: n }, (_, i) => ({ row: from + i, at: NOW - HOUR, route, via: "jev" }));
   const results = new Map<number, RowResult>(starts.map((start, i) => [start.row, merged(i < firstPass ? 0 : 1)]));
   return { starts, results };
 }
-function reading(parts: ReturnType<typeof tierRows>[]) {
-  const starts = parts.flatMap((part) => part.starts);
-  const results = new Map(parts.flatMap((part) => [...part.results]));
-  return firstPassByRoute(starts, results, MIN_ROWS);
-}
-const verdictOf = (tiers: ReturnType<typeof reading>, route: string) => guardVerdicts(tiers, MIN_ROWS).find((v) => v.route === route);
 
 test("a lower tier 6 points under Sonnet/high's files one incident, and 4 points under files none", () => {
   const over = guardVerdicts(reading([tierRows("sonnet/high", 1, 50, 50), tierRows("sonnet/medium", 100, 50, 47)]), MIN_ROWS);

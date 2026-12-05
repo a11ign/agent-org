@@ -24,21 +24,18 @@ import { HOME_CHECKOUT, TICKET_ONLY_CHECKOUT, homeProjectDeclaration } from "./p
 // #2046: THE ARMED PREDICATE, IMPORTED RATHER THAN RE-DECIDED -- the mirror of the `pr-hold-state.ts`
 // line above, and for the reason this file's own header already gives about that one. It is the code host's rule now (`pr-armed-state.ts` delegates to it), asked in one place.
 import { ejectionVerdict } from "./pr-armed-state.ts";
-// eslint-disable-next-line clean-code/no-duplication -- import list: the rule matches statement shape, and imports are not duplicated logic
 import { extractClosesDeclaration } from "./acceptance-commands/acceptance-report-and-closure.ts";
 // #1969: THE REFUSAL'S SCOPE reads the pool through the code host (`graphqlPoolOf`), which reads it with `api-pool.ts`'s own parsing: a second copy of "how to read a pool" is the one place two readers
 // could silently disagree about what exhausted looks like.
 // #2391: WHAT "MAIN IS RED" MEANS IS THE GATE'S DEFINITION, IMPORTED. `newestVerdictRun` looks THROUGH a
 // cancelled or in-flight run, so the streak read below agrees with the order `work-gate.ts` wakes a fixer
 // with -- a second reading of red here would let the two disagree about whether the fix is owed.
-// eslint-disable-next-line clean-code/no-duplication -- import list: the rule matches statement shape, and imports are not duplicated logic
 import { newestVerdictRun, TRUNK_WORKFLOW } from "./trunk-red.ts";
 // agent-org#992: A LAB PULL REQUEST'S RED CROSS-REPO LEG, asked once for both arming doors (the sweep imports it from here as it does `blockerVerdict`).
 import { crossRepoRedMarker, crossRepoRedVerdict } from "./cross-repo-red.ts";
 // agent-org#1501: WHAT a11ign's `deliberateRefusals` JOB REFUSED (a head that is not the recorded tip, a `Closes` GitHub will not honour), asked here for an
 // agent pull request so the job can leave `gate`'s `needs`. Imported, never re-decided: the sweep asks the same function (`refusalBeforeArming`).
 import { deliberateRefusalVerdict } from "./deliberate-refusal.ts";
-// eslint-disable-next-line clean-code/no-duplication -- import list: the rule matches statement shape, and imports are not duplicated logic
 import { createHash } from "node:crypto";
 import { dequeuePullRequestOf } from "./ticket-port/queue-entry-reads.ts";
 import { disableAutoMergeOf, readDisarmSeat } from "./ticket-port/auto-merge-disarm.ts";
@@ -74,125 +71,12 @@ type Run = (ghArgs: string[]) => string;
 const reads = delegates("openBlockersOf", "openBlockersOfRow", "labelsOfRow", "readPullComments", "commentOnPull", "addLabelsToPull", "readPullForArming", "pullStateOf", "armedReasonOf", "armMergeOf",
   "trunkRunsPage", "readQueueSeat", "jumpToFront", "dequeueByHandCommand", "graphqlPoolOf", "settledReason");
 
-/**
- * MAY THIS PR BE ARMED? -- pure, so it can be driven with real shapes rather than asserted against the
- * text of this file. The first version of #645's tests checked that the workflow CALLS this script and
- * that this script MENTIONS the predicate, and `pnpm run mutate` reported THE GUARD DID NOT BITE when the
- * hold check was disabled: asserting on wiring is not asserting on behaviour, which is the same defect
- * as a pin that watches the wrong half.
- *
- * `null` labels means the read FAILED. It is refused, never treated as unheld: the whole failure #645
- * records is a merge that happened because nothing looked, and "could not ask" answering "clear" is this
- * repository's most expensive recurring shape.
- *
- * @param {string[] | null} labels
- * @returns {{ arm: boolean, reason: string }}
- */
-export function armDecision(labels: string[] | null): { arm: boolean; reason: string; } {
-  if (labels === null) {
-    return { arm: false, reason: "could not read this PR's labels -- REFUSING to arm. Unreadable is not unheld" };
-  }
-  return armabilityOf({ labels });
-}
-
 /** agent-org#1573: THE KEY IN A PROJECT'S `.agent-org/decisions.json` THAT LETS AGENT-ORG ARM THAT PROJECT'S PULL REQUESTS FROM OUTSIDE IT. Absent is off; the project's own arming job runs beside it either way. */
 export const OUTSIDE_ARM_FLAG = "outside.arm";
-
-/**
- * agent-org#1573: IS THE OUTSIDE HOME OF ARMING SWITCHED ON for the project whose `decisions.json` is at `switchesPath`? Read through `readSwitches`, so an absent file is off
- * and a file that is not an object of booleans is off with one line naming it. Only the literal `true` is on: a string, a number or a missing key is not a switch.
- */
-export function outsideArmOn(switchesPath: string, { read = readFileSync, diagnostic = printDiagnostic, state = processState }: { read?: typeof readFileSync; diagnostic?: (line: string) => void; state?: typeof processState; } = {}): boolean {
-  return (readSwitches(switchesPath, { diagnostic, state, read }) as Record<string, boolean | undefined>)[OUTSIDE_ARM_FLAG] === true;
-}
-
-/**
- * #1969: DOES THIS READ FAILURE LOOK LIKE THE CREDENTIAL RATHER THAN THE PULL REQUEST?
- *
- * PURE, AND IT DECIDES NOTHING THIS SCRIPT DOES. `armDecision` above is unchanged and stays unchanged:
- * `labels === null` refuses and exits `CANNOT_ASK` whatever this answers. `ceo`'s ruling of 2026-09-22
- * states the constraint as a rule -- **no arming BEHAVIOUR may branch on matched text** -- and this is
- * the whole of what a match is allowed to choose: the SENTENCE, and the reset minute that sentence names.
- * `arm-pr-refusal-scope.test.ts`'s control drives both messages and asserts the exit code and the absence
- * of a merge call are byte-identical across them.
- *
- * WHY A MATCH AT ALL, WHEN THE POOL CAN BE READ. The pool read is the better instrument and it is used --
- * see `refusalScope` -- but it cannot be the TRIGGER. Buying a probe on every unreadable PR would spend a
- * point on every 502 and every deleted branch; and a probe that answers "plenty left" does not mean this
- * refusal was about the PR, because a SECONDARY rate limit refuses while the primary pool is untouched.
- * So the fingerprint says "ask about the credential" and the pool says "and here is when it returns".
- *
- * A PROSE MATCH IS A FINGERPRINT, NOT A CONTRACT -- `userIdFromResponse`'s own words for the same trade.
- * If GitHub rewords this, the refusal degrades to the per-PR sentence, which is what it said before #1969
- * and is never a wrong ACTION -- only a less useful one.
- *
- * @param {string | null} message the `gh` failure's own text
- * @returns {boolean}
- */
-export function looksPoolRefused(message: string | null): boolean {
-  return /\brate limit\b/i.test(String(message ?? ""));
-}
-
-/**
- * #1969: WHOSE FAILURE IS THIS -- this one pull request's, or every pull request in the repository's?
- *
- * THE DEFECT THIS EXISTS FOR. On 2026-09-22 the arming identity's GraphQL pool was exhausted from
- * 18:45:53Z to 19:13:44Z. Every `pull_request` run of `auto-arm.yml` failed on this path, and what it
- * printed was `could not read this PR's labels -- REFUSING to arm. Unreadable is not unheld` -- a
- * sentence that is TRUE, COMPLETE and INDISTINGUISHABLE from the same refusal on a single unreadable PR.
- * #1958 and #1949 were green, approved, convinced and unarmed for the whole window, and were found
- * because somebody was woken about an unrelated red check and read the log. The refusal was never the
- * defect; being unable to tell its SCOPE from its text was.
- *
- * THE RETURN TIME IS READ, NEVER INFERRED. `ceo`'s ruling kept exactly one field of the refused
- * retry/backoff shape: *"the return time is knowable, so it should be NAMED rather than slept through."*
- * `X-Ratelimit-Reset` comes back on the 403 itself -- confirmed 2026-09-23 against a REAL refusal
- * (unauthenticated core pool driven to `403`, `x-ratelimit-remaining: 0`, `x-ratelimit-reset: 1790156710`
- * present on the refusing response), and `gh api ... -i` puts that whole response on the thrown error's
- * `stdout`, confirmed the same day. `gh api rate_limit` is NOT a substitute and is forbidden as a gauge
- * (`agent-practices.md`, #1275/#1967): during this very outage it returned `graphql {remaining: 5000}`.
- *
- * AN UNREADABLE RESET IS SAID, NEVER GUESSED -- `api-pool.ts`'s rule, for its reason: a reader who takes
- * a guessed minute for a measured one waits for a return that is not coming.
- *
- * @param {{ number: string, poolRefused: boolean, pool: import("./api-pool.ts").Pool | null }} refusal
- * @returns {string}
- */
-export function refusalScope({ number, poolRefused, pool }: { number: string; poolRefused: boolean; pool: import("./api-pool.ts").Pool | null; }): string {
-  if (!poolRefused) {
-    return `arm-pr: SCOPE -- this is about #${number} alone. That one read failed and nothing here says `
-      + "anything about the arming credential or about any other open PR; re-running this arms #"
-      + `${number} if the read succeeds.`;
-  }
-  return `arm-pr: SCOPE -- THIS IS NOT A FACT ABOUT #${number}. The arming credential's API pool refused `
-    + "the read, so this is a REPOSITORY-WIDE outage that happens to be charged to whichever pull "
-    + `request's event fired. Nothing can arm any pull request ${returnPhrase(pool)}, and no report names `
-    + "a green, unheld, UNARMED pull request -- `queue-stalled.ts` names only ARMED ones. See #1969; "
-    + "`work-gate.ts`'s `pr-green-unarmed` is the report that does name them.";
-}
 
 /** `HH:MM` inside `2026-09-22T19:13:44.000Z` -- the minute a reader acts on, without the seconds. */
 const ISO_CLOCK_START = 11;
 const ISO_CLOCK_END = 16;
-
-/**
- * When the pool says it comes back, or an explicit UNREADABLE. Never a guess, and never a zero.
- * @param {import("./api-pool.ts").Pool | null} pool
- */
-function returnPhrase(pool: import("./api-pool.ts").Pool | null) {
-  const resetAt = pool?.resetAt ?? null;
-  if (resetAt === null) {
-    // BOTH CAUSES READ THE SAME HERE and both are honest: the probe was refused with no headers, or it
-    // never reached GitHub at all. Either way this run does not know the minute, and says so.
-    return "for a period this run could NOT read (no X-Ratelimit-Reset came back), so the return time is "
-      + "UNKNOWN rather than soon";
-  }
-  const exhausted = pool?.remaining === 0
-    ? ""
-    : ` -- though that pool still reads ${pool?.remaining} remaining, so this may be a SECONDARY limit `
-      + "rather than the primary one, and the minute above is the primary pool's";
-  return `until ${resetAt.slice(ISO_CLOCK_START, ISO_CLOCK_END)}Z (${resetAt})${exhausted}`;
-}
 
 /**
  * #725: WHICH ROW(S) DOES THIS PR CLOSE -- pure, and read from the PR body's own `Closes #N`
@@ -206,21 +90,6 @@ function returnPhrase(pool: import("./api-pool.ts").Pool | null) {
 export function closedRowNumbers(prBody: string | null | undefined): number[] {
   const declaration = extractClosesDeclaration(prBody);
   return declaration.kind === "closes" ? declaration.numbers : [];
-}
-
-/**
- * #3544: THE ROWS A PR CLOSES AND THE REPOSITORY EACH LIVES IN. `Closes owner/repo#7` is how a layer repository's PR names
- * a row in the project's tracker (#2617), so a blocker read against the PR's own repo would ask the wrong tracker about it.
- * A bare `#N` lives where the PR does. Same parser as `closedRowNumbers` -- no second one.
- * @param {string | null | undefined} prBody
- * @param {string} prRepo
- * @returns {{ repo: string, number: number }[]}
- */
-function closedRowReferences(prBody: string | null | undefined, prRepo: string): { repo: string; number: number; }[] {
-  const declaration = extractClosesDeclaration(prBody);
-  if (declaration.kind !== "closes") return [];
-  const named = declaration.references ?? declaration.numbers.map((number) => ({ repo: null, number }));
-  return named.map((reference) => ({ repo: reference.repo ?? prRepo, number: reference.number }));
 }
 
 /**
@@ -239,60 +108,8 @@ function closedRowReferences(prBody: string | null | undefined, prRepo: string):
  */
 export const { openBlockersOf } = reads;
 
-/**
- * #3544: THE ONE PLACE THE ARMING PATHS ASK "DOES A ROW THIS PR CLOSES STILL HAVE AN OPEN BLOCKER?" -- `arm-pr` and the
- * `auto-arm-sweep` both call it (`ejectionVerdict`'s shape, for its reason: neither door can queue what the other refuses).
- *
- * Measured 2026-10-04: #3507 (closing #3422) merged at 18:43:41Z although #3422 carried a native `blocked-by` edge on #3509,
- * whose own body warned that merging #3507 first would break the chairman's reply path. Nothing stopped it: the gate reads
- * `blockedBy` to shelve a CLAIM, and no arming path read it to hold a MERGE. Declared order is now enforced.
- *
- * EVERY closing row is read, so the message names each blocked row and each of its open blockers rather than the first.
- * `Closes: none` has no closing row and is `clear`. `cannot-ask` IS A REFUSAL TO ARM, as for an unreadable label list: a row
- * that cannot be read is not a row with no blocker. A definite block outranks an unreadable row, since it is the more useful
- * thing to say and the PR is refused either way.
- *
- * @param {{ repo: string, prBody: string | null | undefined, run?: (ghArgs: string[]) => string }} pr `run` is the caller's own `gh`, or absent: the code host runs it
- * @returns {{ kind: "clear" } | { kind: "open-blocker", why: string, blockers: number[] } | { kind: "cannot-ask", why: string }}
- */
-export function blockerVerdict({ repo, prBody, run }: { repo: string; prBody: string | null | undefined; run?: (ghArgs: string[]) => string; }): { kind: "clear"; } | { kind: "open-blocker"; why: string; blockers: number[]; } | { kind: "cannot-ask"; why: string; } {
-  if (typeof prBody !== "string") return { kind: "cannot-ask", why: "the PR body was not read, so the rows it closes are unknown" };
-  const closing = closedRowReferences(prBody, repo);
-  const closedTogether = new Set(closing.map((row) => `${row.repo}#${row.number}`));
-  // #470: a blocker this same merge closes is not a wait -- the merge is its only exit, so refusing on it deadlocked (lab#39). A
-  // blocker number is its row's own tracker's, hence the row's `repo` and never the PR's: a bare 6 is not `a11ign/a11ign#6`.
-  const readings = closing.map((row) => {
-    const reading = readOpenBlockers({ row, run });
-    return { row, ...reading, open: reading.open?.filter((n) => !closedTogether.has(`${row.repo}#${n}`)) ?? null };
-  });
-  const blocked = readings.filter((reading) => reading.open !== null && reading.open.length > 0);
-  if (blocked.length > 0) {
-    const blockers = [...new Set(blocked.flatMap((reading) => reading.open ?? []))];
-    const sentences = blocked.map(({ row, open }) => `${rowName(row, repo)} is blocked by open ${(open ?? []).map((n) => `#${n}`).join(", ")}`);
-    return { kind: "open-blocker", blockers, why: `${sentences.join("; ")}. Declared order is enforced: it arms on the tick after `
-      + `${blockers.length === 1 ? "that blocker closes" : "those blockers close"}` };
-  }
-  const unread = readings.filter((reading) => reading.open === null);
-  if (unread.length === 0) return { kind: "clear" };
-  return { kind: "cannot-ask", why: unread.map(({ row, failure }) => `could not read ${rowName(row, repo)}'s blocked-by edges: ${failure}`).join("; ") };
-}
-
 /** `#7`, or `owner/repo#7` when the row is not in the PR's own repository. @param {{ repo: string, number: number }} row @param {string} prRepo */
 const rowName = (row: { repo: string; number: number; }, prRepo: string) => (row.repo === prRepo ? `closing row #${row.number}` : `closing row ${row.repo}#${row.number}`);
-
-/**
- * One `gh issue view` per row. `open` is `null` with the `failure` when the read threw, was not JSON, or carried no usable edge list.
- * @param {{ row: { repo: string, number: number }, run: (ghArgs: string[]) => string }} ask
- * @returns {{ open: number[] | null, failure: string | null }}
- */
-function readOpenBlockers({ row, run }: { row: { repo: string; number: number; }; run?: (ghArgs: string[]) => string; }): { open: number[] | null; failure: string | null; } {
-  try {
-    const open = reads.openBlockersOfRow({ repo: row.repo, number: row.number, run });
-    return open === null ? { open, failure: "the API returned no complete blocked-by list" } : { open, failure: null };
-  } catch (cause) {
-    return { open: null, failure: (cause as Error).message };
-  }
-}
 
 /** The line that makes a once-only comment findable again; the blocker numbers are in it, so a CHANGED set is said afresh. */
 const blockedMarker = (blockers: number[]) => `<!-- arm-refused: open-blocker ${[...blockers].sort((a, b) => a - b).join(",")} -->`;
@@ -300,86 +117,8 @@ const blockedMarker = (blockers: number[]) => `<!-- arm-refused: open-blocker ${
 /** agent-org#1501: the same for a deliberate refusal, keyed on the reason's own text, which names the heads and numbers it is about: a changed reason is said afresh. */
 export const deliberateMarker = (why: string) => `<!-- arm-refused: deliberate ${createHash("sha256").update(why).digest("hex").slice(0, 12)} -->`;
 
-/**
- * #3544: THE REFUSAL, WHERE A HUMAN LOOKS -- one comment on the PR, not one per tick. The sweep re-asks every tick, so the comment
- * is found by its marker before it is posted; the wait is then read off the PR rather than guessed from a green, unarmed one.
- * A failed read or post is SAID and never turns the refusal into anything else: the PR was not armed either way.
- *
- * agent-org#992: ONE SHAPE FOR TWO REFUSALS. An open blocker is a wait that ends by itself, so its comment says nothing needs doing; a
- * red cross-repo leg (`files`) ends only when the author adds the declaration, so its comment says the line to add is in the reason, and
- * its marker holds the files so a changed set is said afresh.
- * `lead` (agent-org#1278) is the line above the refusal, the one that says whether a red leg's PR was disarmed.
- * @param {{ number: string | number, repo: string, verdict: { why: string, blockers: number[] } | { why: string, files: string[] },
- *   run: (ghArgs: string[]) => string, error: (line: string) => void, lead?: string }} refusal
- * @returns {{ posted: boolean }}
- */
-export function announceBlocked({ number, repo, verdict, run, error, lead }: {
-        number: string | number; repo: string; verdict: { why: string; blockers: number[]; } | { why: string; files: string[]; } | { why: string; deliberate: true; };
-        run?: (ghArgs: string[]) => string; error: (line: string) => void; lead?: string;
-    }): { posted: boolean; } {
-  const marker = "files" in verdict ? crossRepoRedMarker(verdict.files) : "deliberate" in verdict ? deliberateMarker(verdict.why) : blockedMarker(verdict.blockers);
-  const tail = "files" in verdict ? "This comment is posted once for this set of files, and again if the set changes."
-    : "deliberate" in verdict ? "This comment is posted once for this reason, and again if the reason changes. Fix what it names (re-push the branch, or correct the `Closes` line) and the gate arms it on a later tick."
-    : "This comment is posted once; nothing needs doing here.";
-  try {
-    const existing = reads.readPullComments({ repo, number, run });
-    // agent-org#1278: a marker comment that does not carry this run's lead is a refusal made before the disarm said so, and does not stand for this one.
-    const hasMarkerComment = existing.some(({ body }) => body.includes(marker) && (!lead || body.includes(lead)));
-    if (hasMarkerComment) return { posted: false };
-    reads.commentOnPull({ repo, number, body: `${marker}\n${lead ? `${lead}\n` : ""}**Not armed: ${verdict.why}.** ${tail}`, run });
-    return { posted: true };
-  } catch (cause) {
-    error(`arm-pr: could not tell #${number} why it is not armed: ${(cause as Error).message}`);
-    return { posted: false };
-  }
-}
-
 /** agent-org#1278: the dequeue, by hand, for the comment: the same mutation `dequeuePullRequestOf` sends, with the pull request's node id. */
 const dequeueByHand = (id: string) => reads.dequeueByHandCommand(id);
-
-/**
- * agent-org#1278: a `cross-repo-red` refusal DISARMS the pull request it refuses. The outcome is read from the PR's state after each
- * write (`readDisarmSeat`), never from the exit code. `stuck` is true when the PR is still armed or queued after the disarm, so the caller exits CANNOT_ASK.
- * @param {{ number: string, repo: string, run?: Run }} args
- * @returns {{ disarmed: boolean, outcome: string, stuck: boolean }}
- */
-export function disarmRedLeg({ number, repo, run }: { number: string; repo: string; run?: Run; }): {
-    disarmed: boolean; outcome: string; stuck: boolean;
-} {
-  const port = { number, repo, run };
-  try {
-    const before = readDisarmSeat(port);
-    if (before.merged) return { disarmed: false, outcome: "already merged", stuck: false };
-    // The exit code of `--disable-auto` is not read: the read-back below is the evidence (`disarmAutoMerge` in pr-hold.ts does the same).
-    try { disableAutoMergeOf(port); } catch { /* read back below */ }
-    let after = readDisarmSeat(port);
-    if (after.merged) return { disarmed: false, outcome: "already merged", stuck: false };
-    if (after.queued) {
-      // A queued PR is taken out of the queue by the same dequeue `pr:hold`'s queue path uses (`dequeuePullRequestOf`).
-      try {
-        dequeuePullRequestOf({ pullId: after.id, run: port.run });
-      } catch (cause) {
-        return { disarmed: false, outcome: `queued, and the dequeue failed (${(cause as Error).message}); to take it out of the queue run: ${dequeueByHand(after.id)}`, stuck: true };
-      }
-      after = readDisarmSeat(port);
-      if (after.merged) return { disarmed: false, outcome: "already merged", stuck: false };
-      if (after.queued) return { disarmed: false, outcome: `queued, and still queued after the dequeue; to take it out of the queue run: ${dequeueByHand(after.id)}`, stuck: true };
-    }
-    if (after.armed) return { disarmed: false, outcome: "auto-merge is still enabled after `gh pr merge --disable-auto`", stuck: true };
-    return { disarmed: true, outcome: before.queued ? "already in the queue" : "disarmed", stuck: false };
-  } catch (cause) {
-    return { disarmed: false, outcome: `the pull request could not be read back (${(cause as Error).message})`, stuck: true };
-  }
-}
-
-/**
- * Pure: the `session:*` labels ONE row carries -- zero, one, or (rare, two rows in one PR) more.
- * @param {string[]} rowLabels
- * @returns {string[]}
- */
-export function sessionLabelsOf(rowLabels: string[]): string[] {
-  return rowLabels.filter((l) => l.startsWith(SESSION_PREFIX));
-}
 
 /**
  * Pure: given the `session:*` labels of every row this PR closes (one label-array per row, in
@@ -423,13 +162,21 @@ export type SpareFamily = { prefix: string, from: number };
 export const SPARE_FAMILIES: SpareFamily[] = SESSIONS.live.flatMap((s) => (s.family === undefined ? [] : [s.family]));
 
 /**
- * The keys of the SECOND-and-later trackers the project declares, which are the only keys a keyed seat can carry. A name whose key is
- * declared nowhere (`worker-capture-2407`) is no member of the family: it is not a seat for any row, and a `session:` label spelling it is
- * a typo `unknownSessionLabels` must go on reporting (#4685).
- * @returns {readonly string[]}
+ * Pure: which number does this address carry in a family, or `null` when it is not a member?
+ *
+ * CANONICAL DIGITS ONLY, and the reason is that a label is compared as a string everywhere else: `worker-09`
+ * would be a second spelling of `worker-9`, a second address `row-claim`'s B2 would count separately, so it is
+ * not a member. A number below `from` is not one either -- `worker-3` names no roster entry and stays refused.
+ *
+ * THE FIRST TRACKER'S ROW NUMBER ONLY (#4685): `worker-agent-org-481` is a member ({@link familyMember}) and answers `null` HERE, because
+ * 481 alone would name the first tracker's row 481 -- the wrong row, as `reviewerInstanceNumber` refuses for the same reason. A caller that
+ * asks "is this an instance" asks {@link familyMember}; one that acts on the number asks this.
+ * @param {string} name @param {readonly SpareFamily[]} [families]
+ * @returns {number | null}
  */
-function declaredTrackerKeys(): readonly string[] {
-  return homeProjectDeclaration().tracker.map((tracker) => tracker.key).filter((key) => key !== "");
+export function familyNumber(name: string, families: readonly SpareFamily[] = SPARE_FAMILIES): number | null {
+  const member = familyMember(name, families);
+  return member !== null && member.key === "" ? member.number : null;
 }
 
 /**
@@ -459,21 +206,13 @@ export function familyMember(name: string, families: readonly SpareFamily[] = SP
 }
 
 /**
- * Pure: which number does this address carry in a family, or `null` when it is not a member?
- *
- * CANONICAL DIGITS ONLY, and the reason is that a label is compared as a string everywhere else: `worker-09`
- * would be a second spelling of `worker-9`, a second address `row-claim`'s B2 would count separately, so it is
- * not a member. A number below `from` is not one either -- `worker-3` names no roster entry and stays refused.
- *
- * THE FIRST TRACKER'S ROW NUMBER ONLY (#4685): `worker-agent-org-481` is a member ({@link familyMember}) and answers `null` HERE, because
- * 481 alone would name the first tracker's row 481 -- the wrong row, as `reviewerInstanceNumber` refuses for the same reason. A caller that
- * asks "is this an instance" asks {@link familyMember}; one that acts on the number asks this.
- * @param {string} name @param {readonly SpareFamily[]} [families]
- * @returns {number | null}
+ * The keys of the SECOND-and-later trackers the project declares, which are the only keys a keyed seat can carry. A name whose key is
+ * declared nowhere (`worker-capture-2407`) is no member of the family: it is not a seat for any row, and a `session:` label spelling it is
+ * a typo `unknownSessionLabels` must go on reporting (#4685).
+ * @returns {readonly string[]}
  */
-export function familyNumber(name: string, families: readonly SpareFamily[] = SPARE_FAMILIES): number | null {
-  const member = familyMember(name, families);
-  return member !== null && member.key === "" ? member.number : null;
+function declaredTrackerKeys(): readonly string[] {
+  return homeProjectDeclaration().tracker.map((tracker) => tracker.key).filter((key) => key !== "");
 }
 
 /**
@@ -491,117 +230,8 @@ export function undeclaredFamilyKey(name: string, families: readonly SpareFamily
   return null;
 }
 
-/**
- * Pure: is this name a session that exists -- a listed address, or a member of a spare family? THE ONE QUESTION
- * every reader of a `session:<name>` label asks (the arm live check, the unknown-label check, `laneReason`,
- * `pr-open`'s owner label), so that they cannot disagree about whether `worker-9` exists.
- * @param {string} name
- * @param {readonly string[]} [live] @param {readonly SpareFamily[]} [families]
- * @returns {boolean}
- */
-export function isLiveSession(name: string, live: readonly string[] = LIVE_SESSIONS, families: readonly SpareFamily[] = SPARE_FAMILIES): boolean {
-  return live.includes(name) || familyMember(name, families) !== null;
-}
-
 /** Retired 2026-09-10 by the Org Reset (#913), kept as labels because merged PRs carry them. Read from the same file. */
 export const RETIRED_SESSIONS = SESSIONS.retired.map((s) => s.name);
-
-/**
- * Pure: which of these labels name a session that is not live, AND WHICH KIND OF NOT-LIVE -- retired by
- * #913, or unknown to this repository at all. **Named, never dropped**: a silent drop and a correct run
- * produce identical output, which is the failure shape this repository has the longest record of.
- *
- * THE TWO CASES NEED DIFFERENT SENTENCES, and getting that wrong was worker-capture's second finding on
- * #1020. Filtering on "not in LIVE_SESSIONS" alone refuses all three of `session:dispatcher`,
- * `session:worker-captur` (a typo) and `session:brand-new-role` -- correct, because failing closed is
- * right -- but told all three they were RETIRED BY THE ORG RESET, which is false about a typo and about a
- * session created next week, and sends that reader to a row with nothing to do with their problem.
- * Consulting `RETIRED_SESSIONS` also makes that export load-bearing rather than decorative, which is what
- * stops it drifting.
- * @param {string[]} sessionLabels @returns {{ label: string, retired: boolean }[]}
- */
-export function unknownSessionLabels(sessionLabels: string[]): { label: string; retired: boolean; }[] {
-  return sessionLabels
-    .filter((l) => !isLiveSession(l.slice(SESSION_PREFIX.length)))
-    .map((label) => ({ label, retired: RETIRED_SESSIONS.includes(label.slice(SESSION_PREFIX.length)) }));
-}
-
-/**
- * Pure: given the `session:*` labels of every row this PR closes (one label-array per row, in
- * `closedRowNumbers` order), which labels should the PR carry? A row that carries none contributes
- * nothing -- an absent claim on the row must not become an invented one on the PR (#725's own ruling:
- * a row with no session label is unclaimed whoever filed it).
- * @param {string[][]} rowLabelLists
- * @returns {string[]}
- */
-export function sessionLabelsForArm(rowLabelLists: string[][]): string[] {
-  return [...new Set(rowLabelLists.flatMap(sessionLabelsOf))];
-}
-
-/**
- * #4426: THE LABELS OF ONE CLOSED ROW, READ FROM THE REPOSITORY THE ROW LIVES IN. `closedRowReferences` already names that
- * repository (`Closes a11ign/a11ign#4386` on an agent-org PR is a row in the project's tracker), and reading it from the PR's
- * own repo answered "Could not resolve to an issue" and left the PR without the row's session label (found arming agent-org#444).
- * Throws when the read fails; each caller decides what an unreadable row means.
- * @param {{ repo: string, number: number }} row
- * @param {Run} [run]
- * @returns {string[]}
- */
-function readRowLabels(row: { repo: string; number: number; }, run?: Run): string[] {
-  return reads.labelsOfRow({ repo: row.repo, number: row.number, run });
-}
-
-/**
- * IMPURE: reads the label set of every row this PR closes and, in the SAME act as arming, puts each
- * row's `session:*` label(s) on the PR. `--add-label` is idempotent (`row-claim.ts`'s own convention:
- * this needs no special case for a label already present), so re-arming an already-labelled PR calls
- * this again harmlessly rather than churning anything.
- *
- * A row this can't read, or that carries no session label, leaves the PR unlabelled for that row --
- * #725's stated gap, not a bug here: a PR opened without arming, or a row claimed after the PR opens,
- * still carries nothing, because the arm path is the only place the information and the action
- * coincide.
- * @param {{ number: string, repo: string, prBody: string | null | undefined, run?: Run }} args
- * @returns {{ refused: boolean }} `refused` when a RETIRED session label stopped the arm (#1000)
- */
-export function labelArmedPr({ number, repo, prBody, run }: { number: string; repo: string; prBody: string | null | undefined; run?: Run; }): { refused: boolean; } {
-  const rows = closedRowReferences(prBody, repo);
-  if (rows.length === 0) return { refused: false };
-  const rowLabelLists = rows.map((row) => {
-    try {
-      return readRowLabels(row, run);
-    } catch (cause) {
-      console.error(`arm-pr: could not read row #${row.number}'s labels -- leaving the PR unlabelled `
-        + `for it: ${(cause as Error).message}`);
-      return [];
-    }
-  });
-  const sessionLabels = sessionLabelsForArm(rowLabelLists);
-  if (sessionLabels.length === 0) return { refused: false };
-  // #1000: REFUSED, AND THE LABEL IS NAMED. Applying a retired label to a merged PR would put a claim on
-  // the attribution record that no live session can answer for, and a reader of `attributionFor` would get
-  // a verdict naming a session that does not exist. Nothing is applied -- not even the live labels beside
-  // it -- because a partial arm is the state nobody can tell from a complete one.
-  const notLive = unknownSessionLabels(sessionLabels);
-  if (notLive.length > 0) {
-    const why = notLive.map(({ label, retired }) => (retired
-      ? `${label} is RETIRED (#913, the Org Reset of 2026-09-10) -- the label still exists because merged `
-        + "PRs carry it as attribution, but nothing new may be given it"
-      : `${label} is not a session this repository knows`)).join("; ");
-    console.error(`arm-pr: REFUSING to label #${number} -- ${why}.\n`
-      + `  The ${LIVE_SESSIONS.length} live sessions (${roleBriefPath("sessions.json").relative}) are ${LIVE_SESSIONS.join(", ")}`
-      + `${SPARE_FAMILIES.map(({ prefix, from }) => `, and every ${prefix}<n> for n from ${from}`).join("")}.\n`
-      + `  Fix the ROW's own label first: \`gh issue edit <row> --remove-label ${notLive[0].label} `
-      + "--add-label session:<a live session>`, then re-run this.");
-    // RETURNED, NEVER `process.exitCode` FROM IN HERE: setting the exit code inside a library function
-    // fails its CALLER's whole process -- caught by this row's own test file, where every named test
-    // passed and the FILE failed. `main` owns the exit code; this owns the verdict.
-    return { refused: true };
-  }
-  reads.addLabelsToPull({ repo, number, labels: sessionLabels, run });
-  console.log(`arm-pr: labelled #${number} with ${sessionLabels.join(", ")} from row #${rows.map((row) => row.number).join(", #")}`);
-  return { refused: false };
-}
 
 /** @param {number} ms */
 const defaultSleep = (ms: number) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
@@ -661,42 +291,6 @@ export function armedAlready({ number, repo, run, error = console.error }: { num
 }
 
 /**
- * Enable auto-merge -- AND VERIFY THE OUTCOME FROM THE PR'S STATE, NEVER FROM `gh`'s EXIT CODE (#1022).
- *
- * This file's own tests already pin the mirror of this for DISARMING: *"`gh pr merge --disable-auto`
- * returns success on a PR that is already merging, having changed nothing"* -- so disarming is read from
- * the state because the exit code lies about SUCCESS. Arming was still read from the exit code, which lies
- * about FAILURE. One half of the class was fixed and the other was not, and the unfixed half is what made
- * a correctly merged PR carry a red check.
- *
- * #2046: AND `MERGED`/`CLOSED` WERE ONLY TWO OF THE STATES IN WHICH THERE IS NOTHING LEFT TO ARM. The third
- * is the one a busy queue spends most of its time in, and `waitForSettled` reads it as `OPEN` five times in
- * a row. Measured on #2044, run 35799243526: one `ready_for_review` event, whose `sweep` and `arm` jobs
- * raced; `sweep` armed at 23:49:40.69Z, `arm` was refused at 23:49:50.72Z with `Auto merge is already
- * enabled`, and the PR read `{isInMergeQueue: true, mergeQueueEntry: {position: 1}, state: "OPEN"}` while
- * the red check stood. `arm` went red on a pull request that was correctly armed by its own run.
- *
- * THE SETTLED POLL STILL GOES FIRST, and its ten seconds are not a cost here but a help: the armed read
- * that follows is a SINGLE read with no retry, and it can afford to be because the queue entry was created
- * by the very mutation that refused ours -- the winner's write had already landed when our call was
- * refused, and the settle budget has since given the API the same slack #1306 measured it needing.
- *
- * A failure on a PR that is demonstrably neither settled NOR armed is re-thrown unchanged: an un-armed PR
- * nobody merged is a real fault, and swallowing it would turn this fix into "ignore the error".
- * @param {{ number: string, repo: string }} pr
- * @param {{ run?: Run, sleep?: typeof defaultSleep, attempts?: number, intervalMs?: number,
- *   error?: (line: string) => void }} [deps]
- * @returns {{ armed: boolean, reason: string }}
- */
-export function armMerge({ number, repo }: { number: string; repo: string; }, deps: {
-    run?: Run; sleep?: typeof defaultSleep; attempts?: number; intervalMs?: number;
-    error?: (line: string) => void;
-} = {}): { armed: boolean; reason: string; } {
-  const { run, ...seams } = deps;
-  return reads.armMergeOf({ number, repo, run }, seams);
-}
-
-/**
  * #2391: THE FIX FOR A RED `main` JUMPS THE MERGE QUEUE -- the three decisions the row handed to its builder,
  * written as DATA so a test can pin them (`RED_TRUNK_POLICY`'s shape, for `RED_TRUNK_POLICY`'s reason).
  *
@@ -741,21 +335,10 @@ const TRUNK_FIX_LINE = /^[ \t]*Fixes-trunk:[ \t]*(.*?)[ \t]*$/gim;
 const MERGE_SHA = /^[0-9a-f]{7,40}$/i;
 
 /**
- * PURE. What does the PR body say about a red trunk -- `none`, `fixes-trunk` with the shas it names, or
- * `malformed`? The three shapes are kept apart for `extractClosesDeclaration`'s reason: a check that cannot tell
- * "wrote something wrong" from "wrote nothing" cannot tell an author who tried from one who never noticed.
- * @param {string | null | undefined} body
- * @returns {{ kind: "none" } | { kind: "fixes-trunk", shas: string[] } | { kind: "malformed", detail: string }}
+ * Does the streak already name one of the marker's shas? Then it is IN the streak, however much more of it there is.
+ * @param {ReturnType<typeof redStreak>} streak @param {string[]} shas
  */
-export function extractTrunkFixDeclaration(body: string | null | undefined): { kind: "none"; } | { kind: "fixes-trunk"; shas: string[]; } | { kind: "malformed"; detail: string; } {
-  const values = [...String(body ?? "").matchAll(TRUNK_FIX_LINE)].map((m) => m[1]);
-  if (values.length === 0) return { kind: "none" };
-  const bad = values.find((v) => !MERGE_SHA.test(v));
-  if (bad !== undefined) {
-    return { kind: "malformed", detail: `\`${TRUNK_FIX_POLICY.marker}\` must name a merge sha of 7 to 40 hex characters, got \`${bad}\`` };
-  }
-  return { kind: "fixes-trunk", shas: [...new Set(values.map((v) => v.toLowerCase()))] };
-}
+const streakNames = (streak: ReturnType<typeof redStreak>, shas: string[]) => streak.some((run) => shas.some((sha) => run.head_sha.toLowerCase().startsWith(sha)));
 
 /**
  * PURE. The run of consecutive RED `trunk.yml` verdicts on `main`, newest first -- empty when `main` is green.
@@ -769,104 +352,130 @@ export function redStreak(payload: Parameters<typeof newestVerdictRun>[0]): { id
 }
 
 /**
- * PURE. `redStreak`, plus whether the streak is KNOWN to have ended: `ended` is true only when a GREEN verdict was
- * seen after the reds. A streak that runs out of runs is not known to be over -- the next page may hold more of it,
- * which is exactly the difference between "the marker names nothing" and "this page does not say".
- * @param {Parameters<typeof newestVerdictRun>[0]} payload
- * @returns {{ streak: ReturnType<typeof redStreak>, ended: boolean }}
- */
-export function redStreakReading(payload: Parameters<typeof newestVerdictRun>[0]): { streak: ReturnType<typeof redStreak>; ended: boolean; } {
-  const streak = [];
-  let remaining = payload?.workflow_runs ?? [];
-  for (let run = newestVerdictRun({ workflow_runs: remaining }); run !== null; run = newestVerdictRun({ workflow_runs: remaining })) {
-    if (run.conclusion !== "failure") return { streak, ended: true };
-    const { id } = run;
-    streak.push(run);
-    remaining = remaining.filter((r) => r.id !== id);
-  }
-  return { streak, ended: false };
-}
-
-/**
- * PURE. May this PR jump? `streak` is `redStreak`'s answer, or `null` when it could not be read.
- * `marked: false` means the body said nothing, and the caller stays silent about a privilege nobody asked for.
- * @param {ReturnType<typeof extractTrunkFixDeclaration>} declaration
- * @param {ReturnType<typeof redStreak> | null} streak
- * @returns {{ marked: boolean, grant: boolean, reason: string }}
- */
-export function jumpDecision(declaration: ReturnType<typeof extractTrunkFixDeclaration>, streak: ReturnType<typeof redStreak> | null): { marked: boolean; grant: boolean; reason: string; } {
-  if (declaration.kind === "none") return { marked: false, grant: false, reason: "" };
-  if (declaration.kind === "malformed") return { marked: true, grant: false, reason: declaration.detail };
-  if (streak === null) {
-    return { marked: true, grant: false, reason: "could not read whether main is red -- an unreadable trunk is not a red one" };
-  }
-  if (streak.length === 0) return { marked: true, grant: false, reason: "main is NOT red, and a jump is granted only for a red one" };
-  const named = streak.find((run) => declaration.shas.some((sha) => run.head_sha.toLowerCase().startsWith(sha)));
-  return named
-    ? { marked: true, grant: true, reason: `main is red and \`${named.head_sha.slice(0, SHA_ABBREV)}\` is in its current red streak (${named.html_url})` }
-    : { marked: true, grant: false,
-      reason: `main is red but none of ${declaration.shas.join(", ")} is in its current red streak (${streak.map((r) => r.head_sha.slice(0, SHA_ABBREV)).join(", ")})` };
-}
-
-/**
- * Does the streak already name one of the marker's shas? Then it is IN the streak, however much more of it there is.
- * @param {ReturnType<typeof redStreak>} streak @param {string[]} shas
- */
-const streakNames = (streak: ReturnType<typeof redStreak>, shas: string[]) => streak.some((run) => shas.some((sha) => run.head_sha.toLowerCase().startsWith(sha)));
-
-/**
- * Reads `trunk.yml`'s runs on `main` a page at a time, stopping at the first of: the streak ended in a green, the
- * marker's sha was found in it, or the history ran out. Only a marked PR pays for a read, and usually for one page.
- * `null` when the read failed, or when the streak outran `RED_STREAK_MAX_PAGES` without naming the marker's sha --
- * never `[]`, which would say "green" about a trunk nobody looked at, and never a short streak, which would say
- * "the marker names nothing" about a streak nobody finished reading.
- * @param {{ repo: string, shas: string[], run?: Run, error: (line: string) => void }} args
- * @returns {ReturnType<typeof redStreak> | null}
- */
-function readRedStreak({ repo, shas, run, error }: { repo: string; shas: string[]; run?: Run; error: (line: string) => void; }): ReturnType<typeof redStreak> | null {
-  const runs: any[] = [];
-  try {
-    for (let page = 1; page <= RED_STREAK_MAX_PAGES; page += 1) {
-      const answered = reads.trunkRunsPage({ repo, workflow: TRUNK_WORKFLOW, page, perPage: RED_STREAK_PAGE_SIZE, run });
-      runs.push(...answered);
-      const { streak, ended } = redStreakReading({ workflow_runs: runs });
-      if (ended || streakNames(streak, shas) || answered.length < RED_STREAK_PAGE_SIZE) return streak;
-    }
-  } catch (cause) {
-    error(`arm-pr: could not read ${TRUNK_WORKFLOW}'s runs on main: ${(cause as Error).message}`);
-    return null;
-  }
-  error(`arm-pr: ${TRUNK_WORKFLOW}'s red streak on main is longer than ${RED_STREAK_MAX_PAGES * RED_STREAK_PAGE_SIZE} runs and names none of ${shas.join(", ")} -- not read to its end`);
-  return null;
-}
-
-/**
- * @param {{ number: string, repo: string, run?: Run }} args
- * @returns {{ id: string, headRefOid: string, mergeStateStatus: string,
- *   mergeQueueEntry: { position: number, state: string } | null }}
- */
-function readSeat({ number, repo, run }: { number: string; repo: string; run?: Run; }): {
-    id: string; headRefOid: string; mergeStateStatus: string;
-    mergeQueueEntry: { position: number; state: string; } | null;
-} {
-  return reads.readQueueSeat({ number, repo, run });
-}
-
-/**
- * PURE. Is a queue entry the FRONT seat? The ONLY definition of "the jump worked" -- `position === 1`, read back.
- * `null` (not queued) and an entry with no readable position are both NOT at the front: a missing answer is not
- * a yes, which is `armMerge`'s rule about exit codes said the other way round.
- * @param {{ position?: unknown } | null | undefined} entry
- * @returns {boolean}
- */
-export function atFrontOfQueue(entry: { position?: unknown; } | null | undefined): boolean {
-  return entry?.position === 1;
-}
-
-/**
  * What became of a GRANTED jump: `front` (read back at position 1), `behind` / `unconfirmed` (queued or possibly queued, NOT confirmed at the front -- exit `JUMP_UNCONFIRMED`), or `not-jumped` (nothing was enqueued, so the ordinary arm still has to run).
  */
 export type JumpResult = { kind: "front" | "behind" | "unconfirmed" | "not-jumped", why: string };
+
+function main() {
+  refuseUnknownFlags(["--pr=", "--repo=", "--outside-arm-state="], { entry: import.meta.url, command: "node packages/agent-org/src/arm-pr.ts" });
+  // agent-org#1573: `--outside-arm-state=<decisions.json>` prints `true` or `false` and arms nothing: what a workflow asks BEFORE it mints a token, through the reader every switch uses.
+  const switchesPath = flagValue(process.argv, "outside-arm-state");
+  if (switchesPath !== undefined) {
+    console.log(String(outsideArmOn(switchesPath)));
+    return;
+  }
+  process.exitCode = runArmPr({ argv: process.argv, env: process.env });
+}
+
+/**
+ * #1478: THE ENTRY POINT WITH ITS SEAMS INJECTED. `main` is this plus the unknown-flag refusal and `process.exitCode`,
+ * so a test drives the path the workflow runs -- the order of the writes and the code the process exits with --
+ * rather than the functions it happens to call.
+ * @param {{ argv: string[], env: Record<string, string | undefined>, run?: Run,
+ *   sleep?: typeof defaultSleep, log?: (line: string) => void, error?: (line: string) => void,
+ *   lanes?: {lanes: import("./lane-ownership.ts").Lane[]} | null }} io
+ * @returns {number} the exit code, one of `EXIT`
+ */
+export function runArmPr({ argv, env, run, sleep = defaultSleep, log = console.log, error = console.error, lanes, deliberate }: {
+        argv: string[]; env: Record<string, string | undefined>; run?: Run;
+        sleep?: typeof defaultSleep; log?: (line: string) => void; error?: (line: string) => void;
+        lanes?: { lanes: import("./lane-ownership.ts").Lane[]; } | null;
+        /** The deliberate-refusal verdict, which reads GitHub's own JSON through helpers that have not moved into the code host yet: a test of THIS command's handling of it hands its own. Absent: the real one. */
+        deliberate?: typeof deliberateRefusalVerdict;
+    }): number {
+  const number = flagValue(argv, "pr");
+  const repo = flagValue(argv, "repo") ?? env.GITHUB_REPOSITORY;
+  if (!number || !repo) {
+    error("arm-pr: --pr=<n> is required, and --repo or GITHUB_REPOSITORY must name the repo.\n"
+      + "  REFUSING rather than guessing: arming the wrong PR is not recoverable by re-running.");
+    return EXIT.CANNOT_ASK;
+  }
+  const { labels, prBody, state, author, failure } = readPr({ number, repo, run, error });
+  const verdict = armDecision(labels);
+  if (labels === null) {
+    error(`arm-pr: ${verdict.reason}.`);
+    // #1969: THE SCOPE IS SAID AFTER THE REFUSAL AND CHANGES NEITHER THE REFUSAL NOR THE EXIT CODE. The
+    // line above is #645's and is untouched; this one answers the question its reader could not --
+    // whether the sentence above is about this pull request or about every one of them.
+    error(refusalScopeFor({ number, failure, run }));
+    return EXIT.CANNOT_ASK;
+  }
+  if (!verdict.arm) {
+    log(`arm-pr: NOT arming #${number} -- ${verdict.reason}`);
+    return EXIT.DONE;
+  }
+  // #1022: A PR THAT HAS ALREADY SETTLED IS NOT A FAILURE. Checked BEFORE the merge from the state this
+  // run already read, so the ordinary "it merged before the workflow got here" case costs no call and no
+  // wait at all -- `armMerge`'s poll is only reached when the merge is genuinely refused.
+  const already = settledReason(state);
+  if (already) {
+    log(`arm-pr: NOT arming #${number} -- ${already}, so there is nothing left to arm`);
+    return EXIT.DONE;
+  }
+  // #3254: AFTER the held and settled exits, so it speaks only when this run is about to arm -- and with no way round it.
+  const authorship = authorshipVerdict({ number, repo, author, run: trimmedRunOrOwn(run), lanes });
+  if (authorship.kind !== "clear") {
+    error(`arm-pr: NOT arming #${number} -- ${authorship.why}`);
+    return authorship.kind === "refused" ? EXIT.REFUSED : EXIT.CANNOT_ASK;
+  }
+  const refused = refusalGatesBeforeArm({ number, repo, author, prBody, run, log, error, deliberate });
+  if (refused !== null) return refused;
+  const { outcome, jumpFailure } = armOrJump({ number, repo, prBody }, { run, sleep, log, error });
+  // #1478: WHAT LANDED IS SAID BEFORE THE NEXT STEP RUNS, so a failure in labelling cannot hide it.
+  log(outcome.armed
+    ? `arm-pr: armed #${number} -- ${verdict.reason}`
+    : `arm-pr: did not need to arm #${number} -- ${outcome.reason}`);
+  const code = labelAfterArm({ number, repo, prBody, run, error }, outcome);
+  if (jumpFailure === null) return code;
+  error(`arm-pr: ${jumpFailure}`);
+  // A LABELLING FAILURE KEEPS ITS OWN CODE: it names a command to run by hand, and this one names none.
+  return code === EXIT.DONE ? EXIT.JUMP_UNCONFIRMED : code;
+}
+
+/**
+ * MAY THIS PR BE ARMED? -- pure, so it can be driven with real shapes rather than asserted against the
+ * text of this file. The first version of #645's tests checked that the workflow CALLS this script and
+ * that this script MENTIONS the predicate, and `pnpm run mutate` reported THE GUARD DID NOT BITE when the
+ * hold check was disabled: asserting on wiring is not asserting on behaviour, which is the same defect
+ * as a pin that watches the wrong half.
+ *
+ * `null` labels means the read FAILED. It is refused, never treated as unheld: the whole failure #645
+ * records is a merge that happened because nothing looked, and "could not ask" answering "clear" is this
+ * repository's most expensive recurring shape.
+ *
+ * @param {string[] | null} labels
+ * @returns {{ arm: boolean, reason: string }}
+ */
+export function armDecision(labels: string[] | null): { arm: boolean; reason: string; } {
+  if (labels === null) {
+    return { arm: false, reason: "could not read this PR's labels -- REFUSING to arm. Unreadable is not unheld" };
+  }
+  return armabilityOf({ labels });
+}
+
+/**
+ * THE ARM STEP WITH THE JUMP IN FRONT OF IT: a PR whose body carries the marker and is GRANTED gets the front seat
+ * where the ordinary path would have armed it at the back; every other PR takes the ordinary path with NOT ONE
+ * extra call (an unmarked PR costs a regex). `jumpFailure` is set only when a granted jump is not confirmed at
+ * the front, and is what turns the exit code to `JUMP_UNCONFIRMED`.
+ * @param {{ number: string, repo: string, prBody: string | null }} pr
+ * @param {{ run?: Run, sleep: typeof defaultSleep, log: (line: string) => void, error: (line: string) => void }} deps
+ * @returns {{ outcome: { armed: boolean, reason: string }, jumpFailure: string | null }}
+ */
+function armOrJump({ number, repo, prBody }: { number: string; repo: string; prBody: string | null; }, { run, sleep, log, error }: { run?: Run; sleep: typeof defaultSleep; log: (line: string) => void; error: (line: string) => void; }): { outcome: { armed: boolean; reason: string; }; jumpFailure: string | null; } {
+  const ordinary = () => armMerge({ number, repo }, { run, sleep, error });
+  const declaration = extractTrunkFixDeclaration(prBody);
+  const decision = jumpDecision(declaration, declaration.kind === "fixes-trunk" ? readRedStreak({ repo, shas: declaration.shas, run, error }) : null);
+  if (!decision.marked) return { outcome: ordinary(), jumpFailure: null };
+  log(`arm-pr: #${number} declares ${TRUNK_FIX_POLICY.marker} -- jump ${decision.grant ? "GRANTED" : "REFUSED"}: ${decision.reason}`);
+  if (!decision.grant) return { outcome: ordinary(), jumpFailure: null };
+  const jump = enqueueAtFront({ number, repo, run });
+  log(`arm-pr: jump for #${number} -- ${jump.kind}: ${jump.why}`);
+  if (jump.kind === "not-jumped") return { outcome: ordinary(), jumpFailure: null };
+  const front = jump.kind === "front";
+  return { outcome: { armed: true, reason: `${front ? "enqueued at the front of the merge queue" : "queued, front seat NOT confirmed"} (${jump.why})` },
+    jumpFailure: front ? null : `JUMP NOT CONFIRMED for #${number}: ${jump.why}. The PR may be queued; it is not known to be first.` };
+}
 
 /**
  * IMPURE. Put ONE granted PR at the front of the merge queue, and say what a READ of the queue then shows.
@@ -908,6 +517,39 @@ export function enqueueAtFront({ number, repo, run }: { number: string; repo: st
 }
 
 /**
+ * @param {{ position: number, state?: string }} entry @param {string} how how it came to be queued
+ * @returns {JumpResult}
+ */
+function judgeSeat(entry: { position: number; state?: string; }, how: string): JumpResult {
+  return atFrontOfQueue(entry)
+    ? { kind: "front", why: `${how}, and the queue reads back position 1 (${entry.state})` }
+    : { kind: "behind", why: `${how}, and the queue reads back position ${entry.position} (${entry.state}), NOT the front` };
+}
+
+/**
+ * PURE. Is a queue entry the FRONT seat? The ONLY definition of "the jump worked" -- `position === 1`, read back.
+ * `null` (not queued) and an entry with no readable position are both NOT at the front: a missing answer is not
+ * a yes, which is `armMerge`'s rule about exit codes said the other way round.
+ * @param {{ position?: unknown } | null | undefined} entry
+ * @returns {boolean}
+ */
+export function atFrontOfQueue(entry: { position?: unknown; } | null | undefined): boolean {
+  return entry?.position === 1;
+}
+
+/**
+ * @param {{ number: string, repo: string, run?: Run }} args
+ * @returns {{ id: string, headRefOid: string, mergeStateStatus: string,
+ *   mergeQueueEntry: { position: number, state: string } | null }}
+ */
+function readSeat({ number, repo, run }: { number: string; repo: string; run?: Run; }): {
+    id: string; headRefOid: string; mergeStateStatus: string;
+    mergeQueueEntry: { position: number; state: string; } | null;
+} {
+  return reads.readQueueSeat({ number, repo, run });
+}
+
+/**
  * The seat AFTER the mutation -- the read the verdict is taken from. `refusal` is the mutation's own error, or
  * `null` when it reported success; it changes the SENTENCE only, and the position decides everything else.
  * @param {{ number: string, repo: string, run?: Run }} args
@@ -927,37 +569,122 @@ function readBack({ number, repo, run }: { number: string; repo: string; run?: R
 }
 
 /**
- * @param {{ position: number, state?: string }} entry @param {string} how how it came to be queued
- * @returns {JumpResult}
+ * Reads `trunk.yml`'s runs on `main` a page at a time, stopping at the first of: the streak ended in a green, the
+ * marker's sha was found in it, or the history ran out. Only a marked PR pays for a read, and usually for one page.
+ * `null` when the read failed, or when the streak outran `RED_STREAK_MAX_PAGES` without naming the marker's sha --
+ * never `[]`, which would say "green" about a trunk nobody looked at, and never a short streak, which would say
+ * "the marker names nothing" about a streak nobody finished reading.
+ * @param {{ repo: string, shas: string[], run?: Run, error: (line: string) => void }} args
+ * @returns {ReturnType<typeof redStreak> | null}
  */
-function judgeSeat(entry: { position: number; state?: string; }, how: string): JumpResult {
-  return atFrontOfQueue(entry)
-    ? { kind: "front", why: `${how}, and the queue reads back position 1 (${entry.state})` }
-    : { kind: "behind", why: `${how}, and the queue reads back position ${entry.position} (${entry.state}), NOT the front` };
+function readRedStreak({ repo, shas, run, error }: { repo: string; shas: string[]; run?: Run; error: (line: string) => void; }): ReturnType<typeof redStreak> | null {
+  const runs: any[] = [];
+  try {
+    for (let page = 1; page <= RED_STREAK_MAX_PAGES; page += 1) {
+      const answered = reads.trunkRunsPage({ repo, workflow: TRUNK_WORKFLOW, page, perPage: RED_STREAK_PAGE_SIZE, run });
+      runs.push(...answered);
+      const { streak, ended } = redStreakReading({ workflow_runs: runs });
+      if (ended || streakNames(streak, shas) || answered.length < RED_STREAK_PAGE_SIZE) return streak;
+    }
+  } catch (cause) {
+    error(`arm-pr: could not read ${TRUNK_WORKFLOW}'s runs on main: ${(cause as Error).message}`);
+    return null;
+  }
+  error(`arm-pr: ${TRUNK_WORKFLOW}'s red streak on main is longer than ${RED_STREAK_MAX_PAGES * RED_STREAK_PAGE_SIZE} runs and names none of ${shas.join(", ")} -- not read to its end`);
+  return null;
 }
 
 /**
- * THE ARM STEP WITH THE JUMP IN FRONT OF IT: a PR whose body carries the marker and is GRANTED gets the front seat
- * where the ordinary path would have armed it at the back; every other PR takes the ordinary path with NOT ONE
- * extra call (an unmarked PR costs a regex). `jumpFailure` is set only when a granted jump is not confirmed at
- * the front, and is what turns the exit code to `JUMP_UNCONFIRMED`.
- * @param {{ number: string, repo: string, prBody: string | null }} pr
- * @param {{ run?: Run, sleep: typeof defaultSleep, log: (line: string) => void, error: (line: string) => void }} deps
- * @returns {{ outcome: { armed: boolean, reason: string }, jumpFailure: string | null }}
+ * PURE. `redStreak`, plus whether the streak is KNOWN to have ended: `ended` is true only when a GREEN verdict was
+ * seen after the reds. A streak that runs out of runs is not known to be over -- the next page may hold more of it,
+ * which is exactly the difference between "the marker names nothing" and "this page does not say".
+ * @param {Parameters<typeof newestVerdictRun>[0]} payload
+ * @returns {{ streak: ReturnType<typeof redStreak>, ended: boolean }}
  */
-function armOrJump({ number, repo, prBody }: { number: string; repo: string; prBody: string | null; }, { run, sleep, log, error }: { run?: Run; sleep: typeof defaultSleep; log: (line: string) => void; error: (line: string) => void; }): { outcome: { armed: boolean; reason: string; }; jumpFailure: string | null; } {
-  const ordinary = () => armMerge({ number, repo }, { run, sleep, error });
-  const declaration = extractTrunkFixDeclaration(prBody);
-  const decision = jumpDecision(declaration, declaration.kind === "fixes-trunk" ? readRedStreak({ repo, shas: declaration.shas, run, error }) : null);
-  if (!decision.marked) return { outcome: ordinary(), jumpFailure: null };
-  log(`arm-pr: #${number} declares ${TRUNK_FIX_POLICY.marker} -- jump ${decision.grant ? "GRANTED" : "REFUSED"}: ${decision.reason}`);
-  if (!decision.grant) return { outcome: ordinary(), jumpFailure: null };
-  const jump = enqueueAtFront({ number, repo, run });
-  log(`arm-pr: jump for #${number} -- ${jump.kind}: ${jump.why}`);
-  if (jump.kind === "not-jumped") return { outcome: ordinary(), jumpFailure: null };
-  const front = jump.kind === "front";
-  return { outcome: { armed: true, reason: `${front ? "enqueued at the front of the merge queue" : "queued, front seat NOT confirmed"} (${jump.why})` },
-    jumpFailure: front ? null : `JUMP NOT CONFIRMED for #${number}: ${jump.why}. The PR may be queued; it is not known to be first.` };
+export function redStreakReading(payload: Parameters<typeof newestVerdictRun>[0]): { streak: ReturnType<typeof redStreak>; ended: boolean; } {
+  const streak = [];
+  let remaining = payload?.workflow_runs ?? [];
+  for (let run = newestVerdictRun({ workflow_runs: remaining }); run !== null; run = newestVerdictRun({ workflow_runs: remaining })) {
+    if (run.conclusion !== "failure") return { streak, ended: true };
+    const { id } = run;
+    streak.push(run);
+    remaining = remaining.filter((r) => r.id !== id);
+  }
+  return { streak, ended: false };
+}
+
+/**
+ * PURE. What does the PR body say about a red trunk -- `none`, `fixes-trunk` with the shas it names, or
+ * `malformed`? The three shapes are kept apart for `extractClosesDeclaration`'s reason: a check that cannot tell
+ * "wrote something wrong" from "wrote nothing" cannot tell an author who tried from one who never noticed.
+ * @param {string | null | undefined} body
+ * @returns {{ kind: "none" } | { kind: "fixes-trunk", shas: string[] } | { kind: "malformed", detail: string }}
+ */
+export function extractTrunkFixDeclaration(body: string | null | undefined): { kind: "none"; } | { kind: "fixes-trunk"; shas: string[]; } | { kind: "malformed"; detail: string; } {
+  const values = [...String(body ?? "").matchAll(TRUNK_FIX_LINE)].map((m) => m[1]);
+  if (values.length === 0) return { kind: "none" };
+  const bad = values.find((v) => !MERGE_SHA.test(v));
+  if (bad !== undefined) {
+    return { kind: "malformed", detail: `\`${TRUNK_FIX_POLICY.marker}\` must name a merge sha of 7 to 40 hex characters, got \`${bad}\`` };
+  }
+  return { kind: "fixes-trunk", shas: [...new Set(values.map((v) => v.toLowerCase()))] };
+}
+
+/**
+ * PURE. May this PR jump? `streak` is `redStreak`'s answer, or `null` when it could not be read.
+ * `marked: false` means the body said nothing, and the caller stays silent about a privilege nobody asked for.
+ * @param {ReturnType<typeof extractTrunkFixDeclaration>} declaration
+ * @param {ReturnType<typeof redStreak> | null} streak
+ * @returns {{ marked: boolean, grant: boolean, reason: string }}
+ */
+export function jumpDecision(declaration: ReturnType<typeof extractTrunkFixDeclaration>, streak: ReturnType<typeof redStreak> | null): { marked: boolean; grant: boolean; reason: string; } {
+  if (declaration.kind === "none") return { marked: false, grant: false, reason: "" };
+  if (declaration.kind === "malformed") return { marked: true, grant: false, reason: declaration.detail };
+  if (streak === null) {
+    return { marked: true, grant: false, reason: "could not read whether main is red -- an unreadable trunk is not a red one" };
+  }
+  if (streak.length === 0) return { marked: true, grant: false, reason: "main is NOT red, and a jump is granted only for a red one" };
+  const named = streak.find((run) => declaration.shas.some((sha) => run.head_sha.toLowerCase().startsWith(sha)));
+  return named
+    ? { marked: true, grant: true, reason: `main is red and \`${named.head_sha.slice(0, SHA_ABBREV)}\` is in its current red streak (${named.html_url})` }
+    : { marked: true, grant: false,
+      reason: `main is red but none of ${declaration.shas.join(", ")} is in its current red streak (${streak.map((r) => r.head_sha.slice(0, SHA_ABBREV)).join(", ")})` };
+}
+
+/**
+ * Enable auto-merge -- AND VERIFY THE OUTCOME FROM THE PR'S STATE, NEVER FROM `gh`'s EXIT CODE (#1022).
+ *
+ * This file's own tests already pin the mirror of this for DISARMING: *"`gh pr merge --disable-auto`
+ * returns success on a PR that is already merging, having changed nothing"* -- so disarming is read from
+ * the state because the exit code lies about SUCCESS. Arming was still read from the exit code, which lies
+ * about FAILURE. One half of the class was fixed and the other was not, and the unfixed half is what made
+ * a correctly merged PR carry a red check.
+ *
+ * #2046: AND `MERGED`/`CLOSED` WERE ONLY TWO OF THE STATES IN WHICH THERE IS NOTHING LEFT TO ARM. The third
+ * is the one a busy queue spends most of its time in, and `waitForSettled` reads it as `OPEN` five times in
+ * a row. Measured on #2044, run 35799243526: one `ready_for_review` event, whose `sweep` and `arm` jobs
+ * raced; `sweep` armed at 23:49:40.69Z, `arm` was refused at 23:49:50.72Z with `Auto merge is already
+ * enabled`, and the PR read `{isInMergeQueue: true, mergeQueueEntry: {position: 1}, state: "OPEN"}` while
+ * the red check stood. `arm` went red on a pull request that was correctly armed by its own run.
+ *
+ * THE SETTLED POLL STILL GOES FIRST, and its ten seconds are not a cost here but a help: the armed read
+ * that follows is a SINGLE read with no retry, and it can afford to be because the queue entry was created
+ * by the very mutation that refused ours -- the winner's write had already landed when our call was
+ * refused, and the settle budget has since given the API the same slack #1306 measured it needing.
+ *
+ * A failure on a PR that is demonstrably neither settled NOR armed is re-thrown unchanged: an un-armed PR
+ * nobody merged is a real fault, and swallowing it would turn this fix into "ignore the error".
+ * @param {{ number: string, repo: string }} pr
+ * @param {{ run?: Run, sleep?: typeof defaultSleep, attempts?: number, intervalMs?: number,
+ *   error?: (line: string) => void }} [deps]
+ * @returns {{ armed: boolean, reason: string }}
+ */
+export function armMerge({ number, repo }: { number: string; repo: string; }, deps: {
+    run?: Run; sleep?: typeof defaultSleep; attempts?: number; intervalMs?: number;
+    error?: (line: string) => void;
+} = {}): { armed: boolean; reason: string; } {
+  const { run, ...seams } = deps;
+  return reads.armMergeOf({ number, repo, run }, seams);
 }
 
 /**
@@ -1010,6 +737,90 @@ function refusalScopeFor({ number, failure, run }: { number: string; failure: st
 }
 
 /**
+ * #1969: WHOSE FAILURE IS THIS -- this one pull request's, or every pull request in the repository's?
+ *
+ * THE DEFECT THIS EXISTS FOR. On 2026-09-22 the arming identity's GraphQL pool was exhausted from
+ * 18:45:53Z to 19:13:44Z. Every `pull_request` run of `auto-arm.yml` failed on this path, and what it
+ * printed was `could not read this PR's labels -- REFUSING to arm. Unreadable is not unheld` -- a
+ * sentence that is TRUE, COMPLETE and INDISTINGUISHABLE from the same refusal on a single unreadable PR.
+ * #1958 and #1949 were green, approved, convinced and unarmed for the whole window, and were found
+ * because somebody was woken about an unrelated red check and read the log. The refusal was never the
+ * defect; being unable to tell its SCOPE from its text was.
+ *
+ * THE RETURN TIME IS READ, NEVER INFERRED. `ceo`'s ruling kept exactly one field of the refused
+ * retry/backoff shape: *"the return time is knowable, so it should be NAMED rather than slept through."*
+ * `X-Ratelimit-Reset` comes back on the 403 itself -- confirmed 2026-09-23 against a REAL refusal
+ * (unauthenticated core pool driven to `403`, `x-ratelimit-remaining: 0`, `x-ratelimit-reset: 1790156710`
+ * present on the refusing response), and `gh api ... -i` puts that whole response on the thrown error's
+ * `stdout`, confirmed the same day. `gh api rate_limit` is NOT a substitute and is forbidden as a gauge
+ * (`agent-practices.md`, #1275/#1967): during this very outage it returned `graphql {remaining: 5000}`.
+ *
+ * AN UNREADABLE RESET IS SAID, NEVER GUESSED -- `api-pool.ts`'s rule, for its reason: a reader who takes
+ * a guessed minute for a measured one waits for a return that is not coming.
+ *
+ * @param {{ number: string, poolRefused: boolean, pool: import("./api-pool.ts").Pool | null }} refusal
+ * @returns {string}
+ */
+export function refusalScope({ number, poolRefused, pool }: { number: string; poolRefused: boolean; pool: import("./api-pool.ts").Pool | null; }): string {
+  if (!poolRefused) {
+    return `arm-pr: SCOPE -- this is about #${number} alone. That one read failed and nothing here says `
+      + "anything about the arming credential or about any other open PR; re-running this arms #"
+      + `${number} if the read succeeds.`;
+  }
+  return `arm-pr: SCOPE -- THIS IS NOT A FACT ABOUT #${number}. The arming credential's API pool refused `
+    + "the read, so this is a REPOSITORY-WIDE outage that happens to be charged to whichever pull "
+    + `request's event fired. Nothing can arm any pull request ${returnPhrase(pool)}, and no report names `
+    + "a green, unheld, UNARMED pull request -- `queue-stalled.ts` names only ARMED ones. See #1969; "
+    + "`work-gate.ts`'s `pr-green-unarmed` is the report that does name them.";
+}
+
+/**
+ * When the pool says it comes back, or an explicit UNREADABLE. Never a guess, and never a zero.
+ * @param {import("./api-pool.ts").Pool | null} pool
+ */
+function returnPhrase(pool: import("./api-pool.ts").Pool | null) {
+  const resetAt = pool?.resetAt ?? null;
+  if (resetAt === null) {
+    // BOTH CAUSES READ THE SAME HERE and both are honest: the probe was refused with no headers, or it
+    // never reached GitHub at all. Either way this run does not know the minute, and says so.
+    return "for a period this run could NOT read (no X-Ratelimit-Reset came back), so the return time is "
+      + "UNKNOWN rather than soon";
+  }
+  const exhausted = pool?.remaining === 0
+    ? ""
+    : ` -- though that pool still reads ${pool?.remaining} remaining, so this may be a SECONDARY limit `
+      + "rather than the primary one, and the minute above is the primary pool's";
+  return `until ${resetAt.slice(ISO_CLOCK_START, ISO_CLOCK_END)}Z (${resetAt})${exhausted}`;
+}
+
+/**
+ * #1969: DOES THIS READ FAILURE LOOK LIKE THE CREDENTIAL RATHER THAN THE PULL REQUEST?
+ *
+ * PURE, AND IT DECIDES NOTHING THIS SCRIPT DOES. `armDecision` above is unchanged and stays unchanged:
+ * `labels === null` refuses and exits `CANNOT_ASK` whatever this answers. `ceo`'s ruling of 2026-09-22
+ * states the constraint as a rule -- **no arming BEHAVIOUR may branch on matched text** -- and this is
+ * the whole of what a match is allowed to choose: the SENTENCE, and the reset minute that sentence names.
+ * `arm-pr-refusal-scope.test.ts`'s control drives both messages and asserts the exit code and the absence
+ * of a merge call are byte-identical across them.
+ *
+ * WHY A MATCH AT ALL, WHEN THE POOL CAN BE READ. The pool read is the better instrument and it is used --
+ * see `refusalScope` -- but it cannot be the TRIGGER. Buying a probe on every unreadable PR would spend a
+ * point on every 502 and every deleted branch; and a probe that answers "plenty left" does not mean this
+ * refusal was about the PR, because a SECONDARY rate limit refuses while the primary pool is untouched.
+ * So the fingerprint says "ask about the credential" and the pool says "and here is when it returns".
+ *
+ * A PROSE MATCH IS A FINGERPRINT, NOT A CONTRACT -- `userIdFromResponse`'s own words for the same trade.
+ * If GitHub rewords this, the refusal degrades to the per-PR sentence, which is what it said before #1969
+ * and is never a wrong ACTION -- only a less useful one.
+ *
+ * @param {string | null} message the `gh` failure's own text
+ * @returns {boolean}
+ */
+export function looksPoolRefused(message: string | null): boolean {
+  return /\brate limit\b/i.test(String(message ?? ""));
+}
+
+/**
  * The step AFTER the arm: label the PR from its rows, and turn the outcome into the exit code.
  * @param {{ number: string, repo: string, prBody: string | null, run?: Run,
  *   error: (line: string) => void }} args
@@ -1041,6 +852,139 @@ function labelAfterArm({ number, repo, prBody, run, error }: {
       + `The failure: ${(cause as Error).message}.${finish}`);
     return EXIT.ARMED_THEN_LABEL_FAILED;
   }
+}
+
+/**
+ * IMPURE: reads the label set of every row this PR closes and, in the SAME act as arming, puts each
+ * row's `session:*` label(s) on the PR. `--add-label` is idempotent (`row-claim.ts`'s own convention:
+ * this needs no special case for a label already present), so re-arming an already-labelled PR calls
+ * this again harmlessly rather than churning anything.
+ *
+ * A row this can't read, or that carries no session label, leaves the PR unlabelled for that row --
+ * #725's stated gap, not a bug here: a PR opened without arming, or a row claimed after the PR opens,
+ * still carries nothing, because the arm path is the only place the information and the action
+ * coincide.
+ * @param {{ number: string, repo: string, prBody: string | null | undefined, run?: Run }} args
+ * @returns {{ refused: boolean }} `refused` when a RETIRED session label stopped the arm (#1000)
+ */
+export function labelArmedPr({ number, repo, prBody, run }: { number: string; repo: string; prBody: string | null | undefined; run?: Run; }): { refused: boolean; } {
+  const rows = closedRowReferences(prBody, repo);
+  if (rows.length === 0) return { refused: false };
+  const rowLabelLists = rows.map((row) => {
+    try {
+      return readRowLabels(row, run);
+    } catch (cause) {
+      console.error(`arm-pr: could not read row #${row.number}'s labels -- leaving the PR unlabelled `
+        + `for it: ${(cause as Error).message}`);
+      return [];
+    }
+  });
+  const sessionLabels = sessionLabelsForArm(rowLabelLists);
+  if (sessionLabels.length === 0) return { refused: false };
+  // #1000: REFUSED, AND THE LABEL IS NAMED. Applying a retired label to a merged PR would put a claim on
+  // the attribution record that no live session can answer for, and a reader of `attributionFor` would get
+  // a verdict naming a session that does not exist. Nothing is applied -- not even the live labels beside
+  // it -- because a partial arm is the state nobody can tell from a complete one.
+  const notLive = unknownSessionLabels(sessionLabels);
+  if (notLive.length > 0) {
+    const why = notLive.map(({ label, retired }) => (retired
+      ? `${label} is RETIRED (#913, the Org Reset of 2026-09-10) -- the label still exists because merged `
+        + "PRs carry it as attribution, but nothing new may be given it"
+      : `${label} is not a session this repository knows`)).join("; ");
+    console.error(`arm-pr: REFUSING to label #${number} -- ${why}.\n`
+      + `  The ${LIVE_SESSIONS.length} live sessions (${roleBriefPath("sessions.json").relative}) are ${LIVE_SESSIONS.join(", ")}`
+      + `${SPARE_FAMILIES.map(({ prefix, from }) => `, and every ${prefix}<n> for n from ${from}`).join("")}.\n`
+      + `  Fix the ROW's own label first: \`gh issue edit <row> --remove-label ${notLive[0].label} `
+      + "--add-label session:<a live session>`, then re-run this.");
+    // RETURNED, NEVER `process.exitCode` FROM IN HERE: setting the exit code inside a library function
+    // fails its CALLER's whole process -- caught by this row's own test file, where every named test
+    // passed and the FILE failed. `main` owns the exit code; this owns the verdict.
+    return { refused: true };
+  }
+  reads.addLabelsToPull({ repo, number, labels: sessionLabels, run });
+  console.log(`arm-pr: labelled #${number} with ${sessionLabels.join(", ")} from row #${rows.map((row) => row.number).join(", #")}`);
+  return { refused: false };
+}
+
+/**
+ * Pure: which of these labels name a session that is not live, AND WHICH KIND OF NOT-LIVE -- retired by
+ * #913, or unknown to this repository at all. **Named, never dropped**: a silent drop and a correct run
+ * produce identical output, which is the failure shape this repository has the longest record of.
+ *
+ * THE TWO CASES NEED DIFFERENT SENTENCES, and getting that wrong was worker-capture's second finding on
+ * #1020. Filtering on "not in LIVE_SESSIONS" alone refuses all three of `session:dispatcher`,
+ * `session:worker-captur` (a typo) and `session:brand-new-role` -- correct, because failing closed is
+ * right -- but told all three they were RETIRED BY THE ORG RESET, which is false about a typo and about a
+ * session created next week, and sends that reader to a row with nothing to do with their problem.
+ * Consulting `RETIRED_SESSIONS` also makes that export load-bearing rather than decorative, which is what
+ * stops it drifting.
+ * @param {string[]} sessionLabels @returns {{ label: string, retired: boolean }[]}
+ */
+export function unknownSessionLabels(sessionLabels: string[]): { label: string; retired: boolean; }[] {
+  return sessionLabels
+    .filter((l) => !isLiveSession(l.slice(SESSION_PREFIX.length)))
+    .map((label) => ({ label, retired: RETIRED_SESSIONS.includes(label.slice(SESSION_PREFIX.length)) }));
+}
+
+/**
+ * Pure: is this name a session that exists -- a listed address, or a member of a spare family? THE ONE QUESTION
+ * every reader of a `session:<name>` label asks (the arm live check, the unknown-label check, `laneReason`,
+ * `pr-open`'s owner label), so that they cannot disagree about whether `worker-9` exists.
+ * @param {string} name
+ * @param {readonly string[]} [live] @param {readonly SpareFamily[]} [families]
+ * @returns {boolean}
+ */
+export function isLiveSession(name: string, live: readonly string[] = LIVE_SESSIONS, families: readonly SpareFamily[] = SPARE_FAMILIES): boolean {
+  return live.includes(name) || familyMember(name, families) !== null;
+}
+
+/**
+ * #3544: THE ROWS A PR CLOSES AND THE REPOSITORY EACH LIVES IN. `Closes owner/repo#7` is how a layer repository's PR names
+ * a row in the project's tracker (#2617), so a blocker read against the PR's own repo would ask the wrong tracker about it.
+ * A bare `#N` lives where the PR does. Same parser as `closedRowNumbers` -- no second one.
+ * @param {string | null | undefined} prBody
+ * @param {string} prRepo
+ * @returns {{ repo: string, number: number }[]}
+ */
+function closedRowReferences(prBody: string | null | undefined, prRepo: string): { repo: string; number: number; }[] {
+  const declaration = extractClosesDeclaration(prBody);
+  if (declaration.kind !== "closes") return [];
+  const named = declaration.references ?? declaration.numbers.map((number) => ({ repo: null, number }));
+  return named.map((reference) => ({ repo: reference.repo ?? prRepo, number: reference.number }));
+}
+
+/**
+ * Pure: given the `session:*` labels of every row this PR closes (one label-array per row, in
+ * `closedRowNumbers` order), which labels should the PR carry? A row that carries none contributes
+ * nothing -- an absent claim on the row must not become an invented one on the PR (#725's own ruling:
+ * a row with no session label is unclaimed whoever filed it).
+ * @param {string[][]} rowLabelLists
+ * @returns {string[]}
+ */
+export function sessionLabelsForArm(rowLabelLists: string[][]): string[] {
+  return [...new Set(rowLabelLists.flatMap(sessionLabelsOf))];
+}
+
+/**
+ * Pure: the `session:*` labels ONE row carries -- zero, one, or (rare, two rows in one PR) more.
+ * @param {string[]} rowLabels
+ * @returns {string[]}
+ */
+export function sessionLabelsOf(rowLabels: string[]): string[] {
+  return rowLabels.filter((l) => l.startsWith(SESSION_PREFIX));
+}
+
+/**
+ * #4426: THE LABELS OF ONE CLOSED ROW, READ FROM THE REPOSITORY THE ROW LIVES IN. `closedRowReferences` already names that
+ * repository (`Closes a11ign/a11ign#4386` on an agent-org PR is a row in the project's tracker), and reading it from the PR's
+ * own repo answered "Could not resolve to an issue" and left the PR without the row's session label (found arming agent-org#444).
+ * Throws when the read fails; each caller decides what an unreadable row means.
+ * @param {{ repo: string, number: number }} row
+ * @param {Run} [run]
+ * @returns {string[]}
+ */
+function readRowLabels(row: { repo: string; number: number; }, run?: Run): string[] {
+  return reads.labelsOfRow({ repo: row.repo, number: row.number, run });
 }
 
 /**
@@ -1111,79 +1055,132 @@ function refusalGatesBeforeArm({ number, repo, author, prBody, run, log, error, 
 }
 
 /**
- * #1478: THE ENTRY POINT WITH ITS SEAMS INJECTED. `main` is this plus the unknown-flag refusal and `process.exitCode`,
- * so a test drives the path the workflow runs -- the order of the writes and the code the process exits with --
- * rather than the functions it happens to call.
- * @param {{ argv: string[], env: Record<string, string | undefined>, run?: Run,
- *   sleep?: typeof defaultSleep, log?: (line: string) => void, error?: (line: string) => void,
- *   lanes?: {lanes: import("./lane-ownership.ts").Lane[]} | null }} io
- * @returns {number} the exit code, one of `EXIT`
+ * agent-org#1278: a `cross-repo-red` refusal DISARMS the pull request it refuses. The outcome is read from the PR's state after each
+ * write (`readDisarmSeat`), never from the exit code. `stuck` is true when the PR is still armed or queued after the disarm, so the caller exits CANNOT_ASK.
+ * @param {{ number: string, repo: string, run?: Run }} args
+ * @returns {{ disarmed: boolean, outcome: string, stuck: boolean }}
  */
-export function runArmPr({ argv, env, run, sleep = defaultSleep, log = console.log, error = console.error, lanes, deliberate }: {
-        argv: string[]; env: Record<string, string | undefined>; run?: Run;
-        sleep?: typeof defaultSleep; log?: (line: string) => void; error?: (line: string) => void;
-        lanes?: { lanes: import("./lane-ownership.ts").Lane[]; } | null;
-        /** The deliberate-refusal verdict, which reads GitHub's own JSON through helpers that have not moved into the code host yet: a test of THIS command's handling of it hands its own. Absent: the real one. */
-        deliberate?: typeof deliberateRefusalVerdict;
-    }): number {
-  const number = flagValue(argv, "pr");
-  const repo = flagValue(argv, "repo") ?? env.GITHUB_REPOSITORY;
-  if (!number || !repo) {
-    error("arm-pr: --pr=<n> is required, and --repo or GITHUB_REPOSITORY must name the repo.\n"
-      + "  REFUSING rather than guessing: arming the wrong PR is not recoverable by re-running.");
-    return EXIT.CANNOT_ASK;
+export function disarmRedLeg({ number, repo, run }: { number: string; repo: string; run?: Run; }): {
+    disarmed: boolean; outcome: string; stuck: boolean;
+} {
+  const port = { number, repo, run };
+  try {
+    const before = readDisarmSeat(port);
+    if (before.merged) return { disarmed: false, outcome: "already merged", stuck: false };
+    // The exit code of `--disable-auto` is not read: the read-back below is the evidence (`disarmAutoMerge` in pr-hold.ts does the same).
+    try { disableAutoMergeOf(port); } catch { /* read back below */ }
+    let after = readDisarmSeat(port);
+    if (after.merged) return { disarmed: false, outcome: "already merged", stuck: false };
+    if (after.queued) {
+      // A queued PR is taken out of the queue by the same dequeue `pr:hold`'s queue path uses (`dequeuePullRequestOf`).
+      try {
+        dequeuePullRequestOf({ pullId: after.id, run: port.run });
+      } catch (cause) {
+        return { disarmed: false, outcome: `queued, and the dequeue failed (${(cause as Error).message}); to take it out of the queue run: ${dequeueByHand(after.id)}`, stuck: true };
+      }
+      after = readDisarmSeat(port);
+      if (after.merged) return { disarmed: false, outcome: "already merged", stuck: false };
+      if (after.queued) return { disarmed: false, outcome: `queued, and still queued after the dequeue; to take it out of the queue run: ${dequeueByHand(after.id)}`, stuck: true };
+    }
+    if (after.armed) return { disarmed: false, outcome: "auto-merge is still enabled after `gh pr merge --disable-auto`", stuck: true };
+    return { disarmed: true, outcome: before.queued ? "already in the queue" : "disarmed", stuck: false };
+  } catch (cause) {
+    return { disarmed: false, outcome: `the pull request could not be read back (${(cause as Error).message})`, stuck: true };
   }
-  const { labels, prBody, state, author, failure } = readPr({ number, repo, run, error });
-  const verdict = armDecision(labels);
-  if (labels === null) {
-    error(`arm-pr: ${verdict.reason}.`);
-    // #1969: THE SCOPE IS SAID AFTER THE REFUSAL AND CHANGES NEITHER THE REFUSAL NOR THE EXIT CODE. The
-    // line above is #645's and is untouched; this one answers the question its reader could not --
-    // whether the sentence above is about this pull request or about every one of them.
-    error(refusalScopeFor({ number, failure, run }));
-    return EXIT.CANNOT_ASK;
-  }
-  if (!verdict.arm) {
-    log(`arm-pr: NOT arming #${number} -- ${verdict.reason}`);
-    return EXIT.DONE;
-  }
-  // #1022: A PR THAT HAS ALREADY SETTLED IS NOT A FAILURE. Checked BEFORE the merge from the state this
-  // run already read, so the ordinary "it merged before the workflow got here" case costs no call and no
-  // wait at all -- `armMerge`'s poll is only reached when the merge is genuinely refused.
-  const already = settledReason(state);
-  if (already) {
-    log(`arm-pr: NOT arming #${number} -- ${already}, so there is nothing left to arm`);
-    return EXIT.DONE;
-  }
-  // #3254: AFTER the held and settled exits, so it speaks only when this run is about to arm -- and with no way round it.
-  const authorship = authorshipVerdict({ number, repo, author, run: trimmedRunOrOwn(run), lanes });
-  if (authorship.kind !== "clear") {
-    error(`arm-pr: NOT arming #${number} -- ${authorship.why}`);
-    return authorship.kind === "refused" ? EXIT.REFUSED : EXIT.CANNOT_ASK;
-  }
-  const refused = refusalGatesBeforeArm({ number, repo, author, prBody, run, log, error, deliberate });
-  if (refused !== null) return refused;
-  const { outcome, jumpFailure } = armOrJump({ number, repo, prBody }, { run, sleep, log, error });
-  // #1478: WHAT LANDED IS SAID BEFORE THE NEXT STEP RUNS, so a failure in labelling cannot hide it.
-  log(outcome.armed
-    ? `arm-pr: armed #${number} -- ${verdict.reason}`
-    : `arm-pr: did not need to arm #${number} -- ${outcome.reason}`);
-  const code = labelAfterArm({ number, repo, prBody, run, error }, outcome);
-  if (jumpFailure === null) return code;
-  error(`arm-pr: ${jumpFailure}`);
-  // A LABELLING FAILURE KEEPS ITS OWN CODE: it names a command to run by hand, and this one names none.
-  return code === EXIT.DONE ? EXIT.JUMP_UNCONFIRMED : code;
 }
 
-function main() {
-  refuseUnknownFlags(["--pr=", "--repo=", "--outside-arm-state="], { entry: import.meta.url, command: "node packages/agent-org/src/arm-pr.ts" });
-  // agent-org#1573: `--outside-arm-state=<decisions.json>` prints `true` or `false` and arms nothing: what a workflow asks BEFORE it mints a token, through the reader every switch uses.
-  const switchesPath = flagValue(process.argv, "outside-arm-state");
-  if (switchesPath !== undefined) {
-    console.log(String(outsideArmOn(switchesPath)));
-    return;
+/**
+ * #3544: THE REFUSAL, WHERE A HUMAN LOOKS -- one comment on the PR, not one per tick. The sweep re-asks every tick, so the comment
+ * is found by its marker before it is posted; the wait is then read off the PR rather than guessed from a green, unarmed one.
+ * A failed read or post is SAID and never turns the refusal into anything else: the PR was not armed either way.
+ *
+ * agent-org#992: ONE SHAPE FOR TWO REFUSALS. An open blocker is a wait that ends by itself, so its comment says nothing needs doing; a
+ * red cross-repo leg (`files`) ends only when the author adds the declaration, so its comment says the line to add is in the reason, and
+ * its marker holds the files so a changed set is said afresh.
+ * `lead` (agent-org#1278) is the line above the refusal, the one that says whether a red leg's PR was disarmed.
+ * @param {{ number: string | number, repo: string, verdict: { why: string, blockers: number[] } | { why: string, files: string[] },
+ *   run: (ghArgs: string[]) => string, error: (line: string) => void, lead?: string }} refusal
+ * @returns {{ posted: boolean }}
+ */
+export function announceBlocked({ number, repo, verdict, run, error, lead }: {
+        number: string | number; repo: string; verdict: { why: string; blockers: number[]; } | { why: string; files: string[]; } | { why: string; deliberate: true; };
+        run?: (ghArgs: string[]) => string; error: (line: string) => void; lead?: string;
+    }): { posted: boolean; } {
+  const marker = "files" in verdict ? crossRepoRedMarker(verdict.files) : "deliberate" in verdict ? deliberateMarker(verdict.why) : blockedMarker(verdict.blockers);
+  const tail = "files" in verdict ? "This comment is posted once for this set of files, and again if the set changes."
+    : "deliberate" in verdict ? "This comment is posted once for this reason, and again if the reason changes. Fix what it names (re-push the branch, or correct the `Closes` line) and the gate arms it on a later tick."
+    : "This comment is posted once; nothing needs doing here.";
+  try {
+    const existing = reads.readPullComments({ repo, number, run });
+    // agent-org#1278: a marker comment that does not carry this run's lead is a refusal made before the disarm said so, and does not stand for this one.
+    const hasMarkerComment = existing.some(({ body }) => body.includes(marker) && (!lead || body.includes(lead)));
+    if (hasMarkerComment) return { posted: false };
+    reads.commentOnPull({ repo, number, body: `${marker}\n${lead ? `${lead}\n` : ""}**Not armed: ${verdict.why}.** ${tail}`, run });
+    return { posted: true };
+  } catch (cause) {
+    error(`arm-pr: could not tell #${number} why it is not armed: ${(cause as Error).message}`);
+    return { posted: false };
   }
-  process.exitCode = runArmPr({ argv: process.argv, env: process.env });
+}
+
+/**
+ * #3544: THE ONE PLACE THE ARMING PATHS ASK "DOES A ROW THIS PR CLOSES STILL HAVE AN OPEN BLOCKER?" -- `arm-pr` and the
+ * `auto-arm-sweep` both call it (`ejectionVerdict`'s shape, for its reason: neither door can queue what the other refuses).
+ *
+ * Measured 2026-10-04: #3507 (closing #3422) merged at 18:43:41Z although #3422 carried a native `blocked-by` edge on #3509,
+ * whose own body warned that merging #3507 first would break the chairman's reply path. Nothing stopped it: the gate reads
+ * `blockedBy` to shelve a CLAIM, and no arming path read it to hold a MERGE. Declared order is now enforced.
+ *
+ * EVERY closing row is read, so the message names each blocked row and each of its open blockers rather than the first.
+ * `Closes: none` has no closing row and is `clear`. `cannot-ask` IS A REFUSAL TO ARM, as for an unreadable label list: a row
+ * that cannot be read is not a row with no blocker. A definite block outranks an unreadable row, since it is the more useful
+ * thing to say and the PR is refused either way.
+ *
+ * @param {{ repo: string, prBody: string | null | undefined, run?: (ghArgs: string[]) => string }} pr `run` is the caller's own `gh`, or absent: the code host runs it
+ * @returns {{ kind: "clear" } | { kind: "open-blocker", why: string, blockers: number[] } | { kind: "cannot-ask", why: string }}
+ */
+export function blockerVerdict({ repo, prBody, run }: { repo: string; prBody: string | null | undefined; run?: (ghArgs: string[]) => string; }): { kind: "clear"; } | { kind: "open-blocker"; why: string; blockers: number[]; } | { kind: "cannot-ask"; why: string; } {
+  if (typeof prBody !== "string") return { kind: "cannot-ask", why: "the PR body was not read, so the rows it closes are unknown" };
+  const closing = closedRowReferences(prBody, repo);
+  const closedTogether = new Set(closing.map((row) => `${row.repo}#${row.number}`));
+  // #470: a blocker this same merge closes is not a wait -- the merge is its only exit, so refusing on it deadlocked (lab#39). A
+  // blocker number is its row's own tracker's, hence the row's `repo` and never the PR's: a bare 6 is not `a11ign/a11ign#6`.
+  const readings = closing.map((row) => {
+    const reading = readOpenBlockers({ row, run });
+    return { row, ...reading, open: reading.open?.filter((n) => !closedTogether.has(`${row.repo}#${n}`)) ?? null };
+  });
+  const blocked = readings.filter((reading) => reading.open !== null && reading.open.length > 0);
+  if (blocked.length > 0) {
+    const blockers = [...new Set(blocked.flatMap((reading) => reading.open ?? []))];
+    const sentences = blocked.map(({ row, open }) => `${rowName(row, repo)} is blocked by open ${(open ?? []).map((n) => `#${n}`).join(", ")}`);
+    return { kind: "open-blocker", blockers, why: `${sentences.join("; ")}. Declared order is enforced: it arms on the tick after `
+      + `${blockers.length === 1 ? "that blocker closes" : "those blockers close"}` };
+  }
+  const unread = readings.filter((reading) => reading.open === null);
+  if (unread.length === 0) return { kind: "clear" };
+  return { kind: "cannot-ask", why: unread.map(({ row, failure }) => `could not read ${rowName(row, repo)}'s blocked-by edges: ${failure}`).join("; ") };
+}
+
+/**
+ * One `gh issue view` per row. `open` is `null` with the `failure` when the read threw, was not JSON, or carried no usable edge list.
+ * @param {{ row: { repo: string, number: number }, run: (ghArgs: string[]) => string }} ask
+ * @returns {{ open: number[] | null, failure: string | null }}
+ */
+function readOpenBlockers({ row, run }: { row: { repo: string; number: number; }; run?: (ghArgs: string[]) => string; }): { open: number[] | null; failure: string | null; } {
+  try {
+    const open = reads.openBlockersOfRow({ repo: row.repo, number: row.number, run });
+    return open === null ? { open, failure: "the API returned no complete blocked-by list" } : { open, failure: null };
+  } catch (cause) {
+    return { open: null, failure: (cause as Error).message };
+  }
+}
+
+/**
+ * agent-org#1573: IS THE OUTSIDE HOME OF ARMING SWITCHED ON for the project whose `decisions.json` is at `switchesPath`? Read through `readSwitches`, so an absent file is off
+ * and a file that is not an object of booleans is off with one line naming it. Only the literal `true` is on: a string, a number or a missing key is not a switch.
+ */
+export function outsideArmOn(switchesPath: string, { read = readFileSync, diagnostic = printDiagnostic, state = processState }: { read?: typeof readFileSync; diagnostic?: (line: string) => void; state?: typeof processState; } = {}): boolean {
+  return (readSwitches(switchesPath, { diagnostic, state, read }) as Record<string, boolean | undefined>)[OUTSIDE_ARM_FLAG] === true;
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ? realpathSync(process.argv[1]) : "").href) main();

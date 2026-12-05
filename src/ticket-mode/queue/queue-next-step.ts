@@ -14,18 +14,6 @@ import { find, replace, SETTLED, type Entry, type Queue } from "./queue-entries-
 import { logEvent } from "./run-log.ts";
 
 /**
- * The run for the next step of a plan, queued at `now` in place of `entry`, whose partial pull requests merged and finished `step` (A11-168): the same ticket, model, effort,
- * plan paths (and the paths of each of its steps) and repositories, and `steps` with `step` appended. It is a fresh worker: it has no session, no plan to wait for (the plan is attached), and none of the finished
- * run's outcome, pull requests, declaration or state move. Not `movedFrom`: the first step merged, so the ticket has started, and a later step that ends with no pull
- * request must not put it back in Todo. PURE.
- */
-function nextStepRun(entry: Entry, step: MergedStep, now: number): Entry {
-  const { ticket, repos, model, effort, planned, paths, stepPaths, plannedRepo, projectRepo, planSteps, steps = [] } = entry;
-  return { ticket, repos, model, effort, ...(planned ? { planned } : {}), ...(paths ? { paths } : {}), ...(stepPaths ? { stepPaths } : {}), ...(plannedRepo !== undefined ? { plannedRepo } : {}),
-    ...(projectRepo !== undefined ? { projectRepo } : {}), ...(planSteps !== undefined ? { planSteps } : {}), steps: [...steps, step], phase: "queued", queuedAt: now };
-}
-
-/**
  * The finished runs whose partial pull requests merged and whose next plan step the board queues itself (A11-168): declared partial, with the merged bodies read (A11-181), not parked (a parked `needs-human` run is released first, A11-258), whose pull requests have all
  * merged or closed with one merged, whose ticket the tracker has not finished, and whose step, named or counted by the board (A11-173), is below the plan's last and past every step
  * already merged. Each is paired with the step it finished. PURE.
@@ -59,6 +47,18 @@ export function queueNextStep(queue: Queue, key: string, step: MergedStep, now: 
   return find(queue, key)?.phase === "finished" ? logEvent(queued, key, now, { kind: "requeued", why: "next-step" }) : queued;
 }
 
+/**
+ * The run for the next step of a plan, queued at `now` in place of `entry`, whose partial pull requests merged and finished `step` (A11-168): the same ticket, model, effort,
+ * plan paths (and the paths of each of its steps) and repositories, and `steps` with `step` appended. It is a fresh worker: it has no session, no plan to wait for (the plan is attached), and none of the finished
+ * run's outcome, pull requests, declaration or state move. Not `movedFrom`: the first step merged, so the ticket has started, and a later step that ends with no pull
+ * request must not put it back in Todo. PURE.
+ */
+function nextStepRun(entry: Entry, step: MergedStep, now: number): Entry {
+  const { ticket, repos, model, effort, planned, paths, stepPaths, plannedRepo, projectRepo, planSteps, brokenBlockers, steps = [] } = entry;
+  return { ticket, repos, model, effort, ...(planned ? { planned } : {}), ...(brokenBlockers ? { brokenBlockers } : {}), ...(paths ? { paths } : {}), ...(stepPaths ? { stepPaths } : {}), ...(plannedRepo !== undefined ? { plannedRepo } : {}),
+    ...(projectRepo !== undefined ? { projectRepo } : {}), ...(planSteps !== undefined ? { planSteps } : {}), steps: [...steps, step], phase: "queued", queuedAt: now };
+}
+
 /** Drop the declaration of what remains of `key`'s ticket (A11-173): a worker's `done` says nothing remains to build, and a round that ends as `reviewed` instead keeps it unless this is called. */
 export const clearPartial = (queue: Queue, key: string): Queue => replace(queue, key, ({ partial: _declared, ...entry }) => entry);
 
@@ -68,14 +68,20 @@ export const clearPartial = (queue: Queue, key: string): Queue => replace(queue,
  */
 export const earlyCompletions = (queue: Queue): Entry[] => queue.entries.filter(completedEarly);
 
-/** `steps N to M of M`, `steps N and M of M` or `step N of M`, for the steps from `from` through `of`. PURE. */
-function stepsFrom(from: number, of: number): string {
-  if (from === of) return `step ${of} of ${of}`;
-  return `steps ${from}${of - from === 1 ? " and " : " to "}${of} of ${of}`;
-}
-
 /** The pull requests of `entry` that merged, as the board names them. PURE. */
 const mergedLabels = (entry: Entry): string[] => pullsOf(entry).map(({ url }) => url).filter((url) => entry.pullStates?.[url] === "merged").map(pullLabel);
+
+/**
+ * The comment the board posts on a ticket it puts back after the tracker's integration completed it (A11-178): the merged pull requests and the step they finished, what the integration did, and what remains of
+ * the ticket. It names no closing word beside a key, since the board's own text is held to the rule it enforces. PURE.
+ */
+export function earlyCompletionComment(entry: Entry): string {
+  const { prs, step, remaining } = mergedWork(entry);
+  const finished = step === null ? "" : ` as step ${step.step} of ${step.of}`;
+  const declared = entry.partial === undefined ? "" : ` (Partial: ${entry.partial})`;
+  const merged = prs.length === 0 ? "A pull request" : prs.join(", ");
+  return `${merged} merged${finished} of ${entry.ticket.key}${declared}. The tracker's integration moved the ticket to its completed state; the ticket board moved it back to the state it was in before. Remaining: ${remaining}.`;
+}
 
 /**
  * What the board says of the work that merged before the tracker completed the ticket (A11-178): the pull requests, the plan step they finished when it is known, and what remains. The work is the run's own
@@ -93,16 +99,10 @@ function mergedWork(entry: Entry): Readonly<{ prs: string[]; step: PlanStep | nu
   return { prs: (last?.prs ?? []).map(pullLabel), step: last ?? null, remaining: last === undefined ? "the rest of the plan" : stepsFrom(last.step + 1, last.of) };
 }
 
-/**
- * The comment the board posts on a ticket it puts back after the tracker's integration completed it (A11-178): the merged pull requests and the step they finished, what the integration did, and what remains of
- * the ticket. It names no closing word beside a key, since the board's own text is held to the rule it enforces. PURE.
- */
-export function earlyCompletionComment(entry: Entry): string {
-  const { prs, step, remaining } = mergedWork(entry);
-  const finished = step === null ? "" : ` as step ${step.step} of ${step.of}`;
-  const declared = entry.partial === undefined ? "" : ` (Partial: ${entry.partial})`;
-  const merged = prs.length === 0 ? "A pull request" : prs.join(", ");
-  return `${merged} merged${finished} of ${entry.ticket.key}${declared}. The tracker's integration moved the ticket to its completed state; the ticket board moved it back to the state it was in before. Remaining: ${remaining}.`;
+/** `steps N to M of M`, `steps N and M of M` or `step N of M`, for the steps from `from` through `of`. PURE. */
+function stepsFrom(from: number, of: number): string {
+  if (from === of) return `step ${of} of ${of}`;
+  return `steps ${from}${of - from === 1 ? " and " : " to "}${of} of ${of}`;
 }
 
 /** The ticket was put back: the run no longer reads the tracker's Completed, so its next step is queued like that of any partial run, and any earlier failure to put it back is forgotten. */

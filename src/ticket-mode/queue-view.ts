@@ -25,16 +25,18 @@ export const LIST_FIELDS = [
   "ticket", "phase", "outcome", "waiting", "prompt", "allowance", "declined", "trackerState", "pullStates", "queuedAt", "startedAt", "finishedAt", "workspace", "pane", "blockers", "model", "effort", "pathsFailure", "pathsRetryAt", "blockersReadAt", "blockersFailure", "toolVersion",
   "stoppedForUpdate", "stoppedForBlocker", "ciHold", "resume", "sessionWait", "sessionNote", "overlapOverride", "waitSince", "repos", "plan", "planned", "ticketChange", "ticketChanges", "learned", "review", "batch", "talkFrom",
   "blockersDeclared", "talk", "partial", "declared", "partialOverruled", "steps", "completedBy", "reopenFailure", "afterMerge", "planSteps", "plannedRepo", "projectRepo", "paths", "regionPaths", "overlapStack", "pushed", "committedFiles", "stepPaths", "pullFiles", "waitMerged",
-  "published", "worker", "handedBack", "readopted", "lostInRestart", "working", "verdictNotPosted", "reviewerRefused", "retargets", "stackBase", "checkHeads", "queueHeads", "cancelledRerunStopped", "outcomeHeads", "outcomeBlocks", "pullHeads", "tokens", "waitingOnTicket", "opened", "crashRetry", "autoAnswer",
+  "published", "worker", "handedBack", "readopted", "lostInRestart", "working", "verdictNotPosted", "reviewerRefused", "retargets", "stackBase", "checkHeads", "queueHeads", "cancelledRerunStopped", "outcomeHeads", "outcomeBlocks", "pullHeads", "tokens", "waitingOnTicket", "opened", "crashRetry", "autoAnswer", "brokenBlockers", "cycleRound",
 ] as const satisfies readonly (keyof Entry)[];
 
 /** What a list draws of a run's ticket. The description and the rest of its text are in the run's full read. */
 export type ListTicket = Pick<Ticket, "key" | "title" | "url" | "branch">;
 
 /** A run as the list is sent it. */
-export type QueueListEntry = Readonly<Omit<Pick<Entry, (typeof LIST_FIELDS)[number]>, "ticket" | "talkFrom"> & {
+export type QueueListEntry = Readonly<Omit<Pick<Entry, (typeof LIST_FIELDS)[number]>, "ticket" | "talkFrom" | "cycleRound"> & {
   ticket: ListTicket;
   talkFrom?: QueueListEntry;
+  /** The planner's round for a wait cycle (A11-497), as the list reads it: the cycle's id alone, not the run it replaced. */
+  cycleRound?: Readonly<{ id: string }>;
   ci?: CiView;
 }>;
 
@@ -53,49 +55,8 @@ const PATH_PHASES: ReadonlySet<string> = new Set(["queued", "starting", "running
  */
 const claimsNothing = (entry: Entry): boolean => !PATH_PHASES.has(entry.phase) && ENDED_TICKETS.has(entry.trackerState ?? "");
 
-/**
- * The fields the page's code reads of a run only in a case this run is not in, so the list leaves them out: the pull requests a queued run's planner learns from are shown for a queued run alone (`learnsFrom`), and
- * what a blocker's merged pull requests declared is looked at only for a blocker the tracker has not completed, canceled or marked a duplicate (`isDoneFor`, `waitEndsIn`). PURE.
- */
-function unreadFields(entry: Entry): readonly (keyof Entry)[] {
-  const filesUnread: readonly (keyof Entry)[] = claimsNothing(entry) ? ["paths", "pullFiles"] : [];
-  const learnedUnread: readonly (keyof Entry)[] = entry.phase === "queued" ? [] : ["learned"];
-  const declaredUnread: readonly (keyof Entry)[] = (entry.blockers ?? []).every(({ state }) => waitEndsIn(state)) ? ["blockersDeclared"] : [];
-  return [...filesUnread, ...learnedUnread, ...declaredUnread];
-}
-
 /** A step-by-step plan's `stepPaths` keeps its keys, since which step a run is on is told by them (`currentStepOf`), and loses the files. */
 const withoutFiles = (stepPaths: NonNullable<Entry["stepPaths"]>): NonNullable<Entry["stepPaths"]> => Object.fromEntries(Object.keys(stepPaths).map((step) => [step, []]));
-
-/** A run as the list is sent it: its list fields without those it is not read for (see {@link unreadFields}), its ticket's key, title and address, its last ticket change, and its CI. PURE. */
-export function listEntry(entry: Entry, ci?: CiView): QueueListEntry {
-  const unread = unreadFields(entry);
-  const fields = LIST_FIELDS.filter((field) => entry[field] !== undefined && !unread.includes(field));
-  const { ticket: { key, title, url, branch }, ticketChanges, talkFrom, stepPaths, ...kept } = Object.fromEntries(fields.map((field) => [field, entry[field]])) as unknown as Entry;
-  return {
-    ...kept, ticket: { key, title, url, branch },
-    ...(ticketChanges ? { ticketChanges: ticketChanges.slice(-1) } : {}),
-    ...(stepPaths ? { stepPaths: claimsNothing(entry) ? withoutFiles(stepPaths) : stepPaths } : {}),
-    ...(talkFrom ? { talkFrom: listEntry(talkFrom as Entry) } : {}),
-    ...(ci === undefined ? {} : { ci }),
-  };
-}
-
-/**
- * A run as its own page is sent it, without the copies of its ticket's text the board keeps to tell a change by (`briefedAgainst`, `plannedAgainst`; A11-167): the page draws a change from `ticketChange` and
- * `ticketChanges`, which hold the two texts of a change, and each run already carries its ticket. The step a conflict round holds back (`afterRound`, A11-286) is a whole entry of its own, and is not sent.
- */
-export function shownEntry(entry: Entry): Entry {
-  const { briefedAgainst: _briefed, plannedAgainst: _planned, afterRound: _held, ticketChanges, talkFrom, ...shown } = entry;
-  // Only the latest change is drawn; and a talk session's copy of the run it replaced is shown as that run is.
-  return { ...shown, ...(ticketChanges ? { ticketChanges: ticketChanges.slice(-1) } : {}), ...(talkFrom ? { talkFrom: shownEntry(talkFrom as Entry) } : {}) };
-}
-
-/** A new-ticket run without its Grill's ticket text: the board keeps that text to compare, and the page is not sent it (A11-134). */
-export function shownWriter<Run extends WriterRun>(run: Run): Omit<Run, "startedFrom"> {
-  const { startedFrom: _startedFrom, ...shown } = run;
-  return shown;
-}
 
 type ViewBoard = Pick<ReadBoard, "store" | "pool" | "update" | "settings" | "now">;
 
@@ -104,14 +65,6 @@ const ciOf = (board: ViewBoard, queue: Queue, entry: Entry): CiView | undefined 
 
 /** What `/api/queue` answers, and every route that changes the queue. The UI's client names this type, so a field renamed here fails its `tsc`. */
 export type QueueView = ReturnType<typeof queueView>;
-
-/** The events of each run's log that say the board opened a pull request for it, by ticket key: the whole of the log the Runs page reads (`unlistedPulls`, A11-286), which is the run's own page's to read in full. */
-function openedPullLog(runLog: Queue["runLog"]): Readonly<Record<string, readonly RunEvent[]>> {
-  return Object.fromEntries(Object.entries(runLog ?? {}).flatMap(([key, events]) => {
-    const opened = events.filter(({ kind }) => kind === "pr-opened");
-    return opened.length === 0 ? [] : [[key, opened]];
-  }));
-}
 
 /** The queue as the pages read it: the stored queue with each run as the list sends it, and why runs are held (`tickets.preflight`), or null while none is. The page's one picture of what the board is doing. */
 export function queueView(board: ViewBoard) {
@@ -127,6 +80,46 @@ export function queueView(board: ViewBoard) {
     ...afterMergeQueueView(board.settings.stateDir, (board.now ?? Date.now)()) };
 }
 
+/** The events of each run's log that say the board opened a pull request for it, by ticket key: the whole of the log the Runs page reads (`unlistedPulls`, A11-286), which is the run's own page's to read in full. */
+function openedPullLog(runLog: Queue["runLog"]): Readonly<Record<string, readonly RunEvent[]>> {
+  return Object.fromEntries(Object.entries(runLog ?? {}).flatMap(([key, events]) => {
+    const opened = events.filter(({ kind }) => kind === "pr-opened");
+    return opened.length === 0 ? [] : [[key, opened]];
+  }));
+}
+
+/** A new-ticket run without its Grill's ticket text: the board keeps that text to compare, and the page is not sent it (A11-134). */
+export function shownWriter<Run extends WriterRun>(run: Run): Omit<Run, "startedFrom"> {
+  const { startedFrom: _startedFrom, ...shown } = run;
+  return shown;
+}
+
+/** A run as the list is sent it: its list fields without those it is not read for (see {@link unreadFields}), its ticket's key, title and address, its last ticket change, and its CI. PURE. */
+export function listEntry(entry: Entry, ci?: CiView): QueueListEntry {
+  const unread = unreadFields(entry);
+  const fields = LIST_FIELDS.filter((field) => entry[field] !== undefined && !unread.includes(field));
+  const { ticket: { key, title, url, branch }, ticketChanges, talkFrom, stepPaths, cycleRound, ...kept } = Object.fromEntries(fields.map((field) => [field, entry[field]])) as unknown as Entry;
+  return {
+    ...kept, ticket: { key, title, url, branch },
+    ...(cycleRound ? { cycleRound: { id: cycleRound.id } } : {}),
+    ...(ticketChanges ? { ticketChanges: ticketChanges.slice(-1) } : {}),
+    ...(stepPaths ? { stepPaths: claimsNothing(entry) ? withoutFiles(stepPaths) : stepPaths } : {}),
+    ...(talkFrom ? { talkFrom: listEntry(talkFrom as Entry) } : {}),
+    ...(ci === undefined ? {} : { ci }),
+  };
+}
+
+/**
+ * The fields the page's code reads of a run only in a case this run is not in, so the list leaves them out: the pull requests a queued run's planner learns from are shown for a queued run alone (`learnsFrom`), and
+ * what a blocker's merged pull requests declared is looked at only for a blocker the tracker has not completed, canceled or marked a duplicate (`isDoneFor`, `waitEndsIn`). PURE.
+ */
+function unreadFields(entry: Entry): readonly (keyof Entry)[] {
+  const filesUnread: readonly (keyof Entry)[] = claimsNothing(entry) ? ["paths", "pullFiles"] : [];
+  const learnedUnread: readonly (keyof Entry)[] = entry.phase === "queued" ? [] : ["learned"];
+  const declaredUnread: readonly (keyof Entry)[] = (entry.blockers ?? []).every(({ state }) => waitEndsIn(state)) ? ["blockersDeclared"] : [];
+  return [...filesUnread, ...learnedUnread, ...declaredUnread];
+}
+
 /** One run in full, with its log, as `GET /api/queue/<key>` answers it; null for a ticket the queue holds no run of. */
 export function queueEntryView(board: ViewBoard, key: string): QueueEntryView | null {
   const queue = board.store.get();
@@ -134,4 +127,14 @@ export function queueEntryView(board: ViewBoard, key: string): QueueEntryView | 
   if (entry === undefined) return null;
   const ci = ciOf(board, queue, entry);
   return { entry: { ...shownEntry(entry), ...(ci === undefined ? {} : { ci }) }, runLog: queue.runLog?.[key] ?? [], ...afterMergeTicketView(board.settings.stateDir, key) };
+}
+
+/**
+ * A run as its own page is sent it, without the copies of its ticket's text the board keeps to tell a change by (`briefedAgainst`, `plannedAgainst`; A11-167): the page draws a change from `ticketChange` and
+ * `ticketChanges`, which hold the two texts of a change, and each run already carries its ticket. The step a conflict round holds back (`afterRound`, A11-286) is a whole entry of its own, and is not sent.
+ */
+export function shownEntry(entry: Entry): Entry {
+  const { briefedAgainst: _briefed, plannedAgainst: _planned, afterRound: _held, ticketChanges, talkFrom, ...shown } = entry;
+  // Only the latest change is drawn; and a talk session's copy of the run it replaced is shown as that run is.
+  return { ...shown, ...(ticketChanges ? { ticketChanges: ticketChanges.slice(-1) } : {}), ...(talkFrom ? { talkFrom: shownEntry(talkFrom as Entry) } : {}) };
 }

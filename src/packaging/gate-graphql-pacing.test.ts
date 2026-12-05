@@ -31,7 +31,6 @@ import { sweepOverdueReading } from "../org-health/sweep-readings.ts";
 import { withMachineryFlag, type CanaryIo } from "../org-health.ts";
 import { EXIT as GATE_EXIT } from "../work-gate/reads/read-memo-and-exit.ts";
 import { offeredByShare } from "../work-gate/causes/rows-offer.ts";
-// eslint-disable-next-line clean-code/no-duplication -- import list: the rule matches statement shape, and imports are not duplicated logic
 import { tickLanes } from "../work-gate.ts";
 import { exitPartial, outageThisTick } from "../work-gate/tick/tick-decisions-and-flags.ts";
 import { claimStallsNow } from "../work-gate/claim-stall-tick.ts";
@@ -344,7 +343,7 @@ test("agent-org#1353: with no facts given, a host that declares webhook applies 
   });
 });
 
-// ---- agent-org#1414: A LANE SKIPPED BY PACING IS NOT "COULD NOT BE READ" ----------------------------------------------------------------------
+// ---- agent-org#1414: A LANE SKIPPED BY PACING IS NOT "COULD NOT BE READ"
 
 /** What `exitPartial` wrote and the code it exited with, with `process.exit` and stderr stood in for. */
 function partialSaid(split: { refused: string[]; paced: string[]; }, delivered = 2) {

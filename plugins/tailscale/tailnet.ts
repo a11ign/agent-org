@@ -26,6 +26,13 @@ const RETRY_MS = 10_000;
 
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 
+/** The name the board's `Host` may carry, read once from `tailscale status --json`; null when it cannot be read. */
+export function readTailnetName(run: TailscaleRun): string | null {
+  const result = run(statusArgv());
+  if (result.status !== 0) return null;
+  return parseStatus(result.stdout)?.name ?? null;
+}
+
 /** `tailscale status --json`'s `Self`: its DNS name without the trailing dot, lower-cased; its first address; and whether it is Running. Null for text that is not JSON. */
 export function parseStatus(text: string): Self | null {
   let parsed: unknown;
@@ -40,13 +47,6 @@ export function parseStatus(text: string): Self | null {
   const dns = typeof self.DNSName === "string" ? self.DNSName.replace(/\.$/, "").toLowerCase() : "";
   const ips = Array.isArray(self.TailscaleIPs) ? self.TailscaleIPs : [];
   return Object.freeze({ running: state === "Running", state, name: NAME.test(dns) ? dns : null, ip: typeof ips[0] === "string" ? ips[0] : null });
-}
-
-/** The name the board's `Host` may carry, read once from `tailscale status --json`; null when it cannot be read. */
-export function readTailnetName(run: TailscaleRun): string | null {
-  const result = run(statusArgv());
-  if (result.status !== 0) return null;
-  return parseStatus(result.stdout)?.name ?? null;
 }
 
 /**
@@ -122,16 +122,6 @@ export function parseServeStatus(text: string): ServeStatus | null {
  */
 export type PortState = Readonly<{ kind: "free" | "ours" | "foreign"; proxy: string | null; funnel: boolean }>;
 
-/** The handlers of a serve entry, by their path. */
-function handlersOf(entry: unknown): Record<string, unknown> {
-  return isObject(entry) && isObject(entry.Handlers) ? entry.Handlers : {};
-}
-
-/** The proxy a handler forwards to, or null when it forwards nowhere this board names. */
-function proxyOfHandler(handler: unknown): string | null {
-  return isObject(handler) && typeof handler.Proxy === "string" ? handler.Proxy : null;
-}
-
 /** The state of `port` on `name`'s tailnet, against the loopback service the board serves there on `local`. */
 export function portState(status: ServeStatus, name: string, port: number, local: number): PortState {
   const key = `${name}:${port}`;
@@ -144,6 +134,16 @@ export function portState(status: ServeStatus, name: string, port: number, local
   const root = proxyOfHandler(handlers["/"]);
   const ours = Object.keys(handlers).length === 1 && root === proxyOf(local);
   return Object.freeze({ kind: ours ? "ours" : "foreign", proxy: root, funnel });
+}
+
+/** The proxy a handler forwards to, or null when it forwards nowhere this board names. */
+function proxyOfHandler(handler: unknown): string | null {
+  return isObject(handler) && typeof handler.Proxy === "string" ? handler.Proxy : null;
+}
+
+/** The handlers of a serve entry, by their path. */
+function handlersOf(entry: unknown): Record<string, unknown> {
+  return isObject(entry) && isObject(entry.Handlers) ? entry.Handlers : {};
 }
 
 /**
@@ -160,6 +160,9 @@ export function pathState(status: ServeStatus, name: string, port: number, local
   return Object.freeze({ kind: proxy?.replace(/\/$/, "") === proxyOf(local) ? "ours" : "foreign", proxy, funnel });
 }
 
+/** The `Origin` values a write from the tailnet may carry: the `Host` values over https. */
+export const tailnetOrigins = (tailnet: Tailnet): string[] => tailnetHosts(tailnet).map((host) => `https://${host}`);
+
 /**
  * The `Host` values the board answers to on the tailnet: `<name>:<port>`, and the bare name when the port is 443, since a browser leaves the
  * default port out of the `Host` it sends.
@@ -167,9 +170,6 @@ export function pathState(status: ServeStatus, name: string, port: number, local
 export function tailnetHosts({ name, port }: Tailnet): string[] {
   return port === 443 ? [`${name}:443`, name] : [`${name}:${port}`];
 }
-
-/** The `Origin` values a write from the tailnet may carry: the `Host` values over https. */
-export const tailnetOrigins = (tailnet: Tailnet): string[] => tailnetHosts(tailnet).map((host) => `https://${host}`);
 
 /** The web address of a run's terminal on the tailnet, with the placeholders the board fills per run. */
 export const tailnetTerminal = ({ name, port }: Tailnet) => `https://${name}:${port}/?ws={workspace}&pane={pane}&view=terminal`;

@@ -42,24 +42,6 @@ const NO_RUN = (): string => {
 /** One operation `applyBlocked` asked of the code host, without the executor it was handed. */
 type Asked = { op: string; [field: string]: unknown };
 
-/**
- * The fake code host, installed, whose own repository is `repo` and which holds the open rows `rows` (number to the labels it carries), and the writes `blocked` asks of it, in order. `asked` records an
- * operation when it is CALLED, so a write the code host refused is recorded too.
- */
-function writableHost(repo: string, rows: Record<number, string[]> = { 12: [], 460: [] }) {
-  const host = createFakeCodeHost();
-  const world = host.rowsWorld;
-  world.repo = repo;
-  for (const [number, labels] of Object.entries(rows)) world.rows.set(Number(number), fakeRow(world, Number(number), { labels }));
-  const asked: Asked[] = [];
-  const operations = host.rows as unknown as Record<string, (request: { run?: unknown }) => unknown>;
-  for (const op of ["ensureTriageLabel", "addLabelToRowIn", "commentOnIssue"]) {
-    const real = operations[op];
-    operations[op] = ({ run: _run, ...request }) => { asked.push({ op, ...request }); return real({ ...request, run: NO_RUN }); };
-  }
-  substituteCodeHost(host);
-  return { world, asked };
-}
 const opsOf = (asked: Asked[]): string[] => asked.map(({ op }) => op);
 
 const MIN = 60_000;
@@ -68,7 +50,7 @@ const M = STOPPED_CLAIMANT_MINUTES;
 const STANDING = [{ label: "ceo", status: "done" }, { label: "orchestrator", status: "done" }];
 const scratch = (prefix: string): string => mkdtempSync(join(tmpdir(), `worker-state-${prefix}-`));
 
-// --- 1. the command ------------------------------------------------------------------------------------------------------
+// --- 1. the command
 
 const parse = (...words: string[]) => parseDeclaration(words, { session: "worker-9", now: T0 });
 const refusalOf = (...words: string[]): string | undefined => {
@@ -171,7 +153,7 @@ test("the command is registered as `worker:state` and its file leads with the he
   assert.match(head, /^\/\/ command: worker:state -- /m);
 });
 
-// --- the store -----------------------------------------------------------------------------------------------------------
+// --- the store
 
 test("a declaration written is the declaration read back, one file per session; an absent directory is `nobody declared`, an unreadable one is `could not ask`", () => {
   const dir = scratch("store");
@@ -196,7 +178,7 @@ test("a declaration written is the declaration read back, one file per session; 
   }
 });
 
-// --- the reading, pure ---------------------------------------------------------------------------------------------------
+// --- the reading, pure
 
 const ctx = (over: Partial<ClaimContext> = {}): ClaimContext => ({ row: 460, claimedAt: T0 - 60 * MIN, turnStartedAt: null, ownPrs: [], mergedPr: null, answersOwed: [], ...over });
 const decl = (over: Partial<Declaration>): Declaration => ({ session: "worker-9", state: "waiting-ci", at: T0 - 5 * MIN, pr: { number: 9001 }, ...over });
@@ -261,7 +243,7 @@ test("`lastDeliveredTo` reads deliveries TO the session from the wake ledger, an
   assert.equal(lastDeliveredTo("", "worker-9"), null);
 });
 
-// --- 2. the gate: the excuse, with no model -------------------------------------------------------------------------------
+// --- 2. the gate: the excuse, with no model
 
 const noGit = { git: () => ({ status: 0, out: "" }), exists: () => false, mtime: () => null };
 const claimed = (row: number, session: string) => ({ number: row, comments: [{
@@ -277,6 +259,13 @@ const prOf = (row: number, { pending = false } = {}) => ({ number: 9000 + row, h
 type Order = { session: string; cause: string; causeKey: string; prompt: string; release?: { why: string } };
 type World = { row?: ReturnType<typeof rowOf>; prs?: object[]; merged?: object[] | null; status?: string; stateDir: string; ledger?: string; log?: string[] };
 
+/** The minutes, one per tick a minute apart from 0 to `until`, at which this world nudges. */
+function nudgedAt(w: World, until = 60): number[] {
+  const memory: Record<string, unknown> = {};
+  const at: number[] = [];
+  for (let m = 0; m <= until; m++) if (tickAt(m, w, memory).length > 0) at.push(m);
+  return at;
+}
 /** One tick at `minutes` after T0, with the nudge memory surviving between calls as the state file does; releases are filtered out, a release is not a nudge. */
 function tickAt(minutes: number, w: World, memory: Record<string, unknown>): Order[] {
   const orders = claimStallTick({ rows: [w.row ?? rowOf(460, "worker-9")], claimedComments: [claimed(460, "worker-9")], openPrs: w.prs ?? [], mergedPrs: w.merged ?? null,
@@ -286,25 +275,18 @@ function tickAt(minutes: number, w: World, memory: Record<string, unknown>): Ord
   } as never) as unknown as Order[];
   return orders.filter((o) => o.release === undefined);
 }
-/** The minutes, one per tick a minute apart from 0 to `until`, at which this world nudges. */
-function nudgedAt(w: World, until = 60): number[] {
-  const memory: Record<string, unknown> = {};
-  const at: number[] = [];
-  for (let m = 0; m <= until; m++) if (tickAt(m, w, memory).length > 0) at.push(m);
-  return at;
-}
-/** A state directory in which `worker-9` declared `declaration` `minutesBefore` T0. The claim is 20 minutes old, so 5 is fresh and 30 predates the claim. */
-function declared(declaration: Omit<Declaration, "session" | "at">, minutesBefore = 5): string {
-  const dir = scratch("declared");
-  writeDeclaration(`${dir}/${WORKER_STATE_DIR}`, { session: "worker-9", at: T0 - minutesBefore * MIN, ...declaration });
-  return dir;
-}
 const cleanup: string[] = [];
 const dirOf = (declaration: Omit<Declaration, "session" | "at"> | null, minutesBefore = 5): string => {
   const dir = declaration === null ? scratch("none") : declared(declaration, minutesBefore);
   cleanup.push(dir);
   return dir;
 };
+/** A state directory in which `worker-9` declared `declaration` `minutesBefore` T0. The claim is 20 minutes old, so 5 is fresh and 30 predates the claim. */
+function declared(declaration: Omit<Declaration, "session" | "at">, minutesBefore = 5): string {
+  const dir = scratch("declared");
+  writeDeclaration(`${dir}/${WORKER_STATE_DIR}`, { session: "worker-9", at: T0 - minutesBefore * MIN, ...declaration });
+  return dir;
+}
 after(() => { for (const dir of cleanup) rmSync(dir, { recursive: true, force: true }); });
 
 test("NEGATIVE CONTROL: an idle worker with a fresh `waiting-ci` for an open PR is NOT nudged; with the PR gone it IS", () => {
@@ -349,7 +331,7 @@ test("a declaration older than the worker's last turn, or made before its claim,
   assert.deepEqual(tickAt(M, world(old, turnBegan), { 460: { session: "worker-9", idleSince: T0 } }), [], "and no order at all for the open PR");
 });
 
-// --- 3. `blocked` applies the label, and the excuse ends when it is removed -----------------------------------------------
+// --- 3. `blocked` applies the label, and the excuse ends when it is removed
 
 test("`blocked` APPLIES the answer label and posts the reason; the excuse stands while the label does and ends when it is removed", () => {
   const { world, asked } = writableHost("a11ign/agent-org");
@@ -389,7 +371,7 @@ test("`blocked` whose label GitHub refused writes NOTHING: the exit is 2 and the
   }
 });
 
-// --- 3b. a ruling already given to this reason is not answered by a repeat (agent-org#1493) ------------------------------
+// --- 3b. a ruling already given to this reason is not answered by a repeat (agent-org#1493)
 
 const SESSION_460 = "worker-agent-org-460";
 const REASON = "the spelling is ambiguous";
@@ -414,6 +396,24 @@ function redeclare(reason: string, comments: RowComment[]): { written: string[];
   assert.ok("declaration" in resolved, JSON.stringify(resolved));
   const { lines } = applyBlocked(resolved.declaration, { gh: NO_RUN, tracker: "a11ign/agent-org", answerPrefix: ANSWER_PREFIX, writer: fakeWriter([]), comments: resolved.comments });
   return { written: opsOf(asked), lines };
+}
+/**
+ * The fake code host, installed, whose own repository is `repo` and which holds the open rows `rows` (number to the labels it carries), and the writes `blocked` asks of it, in order. `asked` records an
+ * operation when it is CALLED, so a write the code host refused is recorded too.
+ */
+function writableHost(repo: string, rows: Record<number, string[]> = { 12: [], 460: [] }) {
+  const host = createFakeCodeHost();
+  const world = host.rowsWorld;
+  world.repo = repo;
+  for (const [number, labels] of Object.entries(rows)) world.rows.set(Number(number), fakeRow(world, Number(number), { labels }));
+  const asked: Asked[] = [];
+  const operations = host.rows as unknown as Record<string, (request: { run?: unknown }) => unknown>;
+  for (const op of ["ensureTriageLabel", "addLabelToRowIn", "commentOnIssue"]) {
+    const real = operations[op];
+    operations[op] = ({ run: _run, ...request }) => { asked.push({ op, ...request }); return real({ ...request, run: NO_RUN }); };
+  }
+  substituteCodeHost(host);
+  return { world, asked };
 }
 
 test("POSITIVE CONTROL: a second `blocked` for a reason a manager has ruled on since the worker's own BLOCKED comment writes NO label and NO comment, and names the ruling", () => {
@@ -452,7 +452,7 @@ function blockedDeclaration(): Declaration {
   return parsed.declaration;
 }
 
-// --- 4. a session herdr reports `blocked` is told once per stall ---------------------------------------------------------
+// --- 4. a session herdr reports `blocked` is told once per stall
 
 test("a `blocked` herdr session is sent the declare-or-decide instruction ONCE, and a second tick sends none; a stall that ended and began again is told again", () => {
   const dir = scratch("told");
@@ -509,7 +509,7 @@ test("`blockedToTell` is pure: who is due and who is remembered, both from the l
   assert.deepEqual(blockedToTell(roster, []), { send: ["worker-1", "worker-2"], told: [] });
 });
 
-// --- 5. WHICH TRACKER'S ROW (a11ign/a11ign#460 was labelled by this command's first version) ----------------------------------------------
+// --- 5. WHICH TRACKER'S ROW (a11ign/a11ign#460 was labelled by this command's first version)
 //
 // The command took the HOME tracker's repository for every number. A worker on `a11ign/agent-org#460` declared `blocked 460`, and the label and
 // the comment went to `a11ign/a11ign#460`, a row closed a month before, whose reader was woken for nothing. The tests below run it against two
@@ -576,7 +576,7 @@ test("`blocked` on a CLOSED row is REFUSED, naming the state and the reopening (
   assert.ok("declaration" in open && open.declaration.repo === "a11ign/a11ign", "an open row in the one tracker that has it is accepted");
 });
 
-// --- 5. `--on`: a native edge from the held row to the row it waits on, and NO label -------------------------------------------
+// --- 5. `--on`: a native edge from the held row to the row it waits on, and NO label
 
 /** A row fixture by repository AND number, for the `--on` cases, where the two rows can be in one repository. */
 const byNumber = (table: Record<string, RowFact>): RowLook => (repo, number) => table[`${repo}#${number}`] ?? null;
@@ -727,7 +727,7 @@ test("a `blocked` declaration for the row of ANOTHER repository does not excuse 
   assert.equal(declarationReading({ ...own, repo: undefined }, ctx({ answersOwed: [DEFAULT_ANSWERER], repo: "a11ign/a11ign" })).kind, "excused", "a declaration written before the repository was recorded is read as before");
 });
 
-// --- `done` closes a row only on a reading (agent-org#1536) ------------------------------------------------------------
+// --- `done` closes a row only on a reading (agent-org#1536)
 
 const DONE_WHEN = ["the gate reads the reading", "the close comment names each item"];
 const READ_AT = (item: number) => ({ item, comment: `https://github.com/a11ign/agent-org/issues/1536#issuecomment-${item}` });
@@ -848,7 +848,7 @@ test("the detector's other conditions each hold it back: the row is not in progr
   assert.ok(verifiedCloseOrder(closeFacts({ comments: [noteAt(16, "Done-when items 1 and 2 met")] }), { now: T0 }), "the Done-when reading counts too");
 });
 
-// --- A11-160, step 9: THE CODE HOST IS ASKED FOR WHEN A CALL IS MADE, NOT WHEN A DECLARATION STARTS ---------------------------------------------------------------
+// --- A11-160, step 9: THE CODE HOST IS ASKED FOR WHEN A CALL IS MADE, NOT WHEN A DECLARATION STARTS
 
 /** A code host whose `rows` are read through a counter, and which has none: asking for them is the thing counted. Installed; the state directory is a shadow copy the test makes, so nothing real is written. */
 function countingHost(): { loads: () => number; dir: string; restore: () => void } {

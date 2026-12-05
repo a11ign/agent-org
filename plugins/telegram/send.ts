@@ -81,142 +81,11 @@ export class TelegramSendError extends Error {
   }
 }
 
-/** Returns: `end`, moved back by one when it would cut a surrogate pair in half */
-function whole(text: string, end: number): number {
-  const code = text.charCodeAt(end - 1);
-  const isHighSurrogate = code >= 0xd800 && code <= 0xdbff;
-  return isHighSurrogate && end > 1 ? end - 1 : end;
-}
-
-/** Returns the first part, and what is left to send */
-function takeOne(text: string, limit: number): { part: string; rest: string; } {
-  if (text.length <= limit) return { part: text, rest: "" };
-  const lineEnd = text.lastIndexOf(NEWLINE, limit);
-  // A newline at index 0 would make an empty part; a line longer than the limit has none to cut at, so it is cut where it stands.
-  if (lineEnd > 0) return { part: text.slice(0, lineEnd), rest: text.slice(lineEnd + NEWLINE.length) };
-  const end = whole(text, limit);
-  return { part: text.slice(0, end), rest: text.slice(end) };
-}
-
-/**
- * `text` as parts of at most `limit` characters, each ending at a line boundary where the text has one. The newline a part ends at is
- * the separator and is not repeated at the head of the next part; a line longer than `limit` is cut at the limit.
- */
-export function splitText(text: string, limit: number = TELEGRAM_MAX_MESSAGE): string[] {
-  const parts = [];
-  let rest = text;
-  while (rest !== "") {
-    const taken = takeOne(rest, limit);
-    parts.push(taken.part);
-    rest = taken.rest;
-  }
-  return parts;
-}
-
-/** Returns the JSON body, or `{}` when there is none to read */
-async function readBody(response: Response | Record<string, any>): Promise<Record<string, any>> {
-  try {
-    const body = await response.json();
-    return body !== null && typeof body === "object" ? body : {};
-  } catch {
-    // Telegram's own failures are JSON; a proxy's error page is not, and the status alone then says what happened.
-    return {};
-  }
-}
-
-function retryAfterOf(body: Record<string, any>, response: Response | Record<string, any>): number | undefined {
-  const fromBody = Number(body.parameters?.retry_after);
-  if (Number.isFinite(fromBody) && fromBody >= 0) return fromBody;
-  const fromHeader = Number(response.headers?.get?.("retry-after"));
-  return Number.isFinite(fromHeader) && fromHeader >= 0 ? fromHeader : undefined;
-}
-
-function isNotModified(error: unknown): boolean {
-  return error instanceof TelegramSendError && error.status === BAD_REQUEST && NOT_MODIFIED.test(error.message);
-}
-
-/** Returns the id a `messageRef` names, or refuses it before any request is made */
-function messageIdOf(messageRef: string): number {
-  const messageId = /^\d+$/.test(messageRef) ? Number(messageRef) : NaN;
-  if (!Number.isSafeInteger(messageId) || messageId === 0) throw new TypeError(`telegram: ${JSON.stringify(messageRef)} is not a message id`);
-  return messageId;
-}
-
-/** Returns the audience, `ask` when absent; an unknown one is refused */
-function knownAudience(audience: string | undefined): string {
-  const named = audience ?? AUDIENCE.ask;
-  if (!AUDIENCES.includes(named)) throw new RangeError(`telegram: audience ${JSON.stringify(named)} is not one of ${AUDIENCES.join(", ")}`);
-  return named;
-}
-
 /** What the HTTP calls of one provider share: the token, the fetch, the endpoint, the deadline, the pause between retries and the log. */
 type Wire = {
   token: Secret; guardedFetch: typeof fetch; apiBase: string;
   deadline: (ms: number) => AbortSignal; sleep: (ms: number) => Promise<void>; note: (line: string) => void;
 };
-
-/**
- * One HTTP attempt.
- * `method`: the Bot API method
- */
-async function attempt({ token, guardedFetch, apiBase, deadline }: Wire, method: string, payload: Record<string, unknown>): Promise<{ ok: true; result: Record<string, any>; } | { ok: false; error: TelegramSendError; }> {
-  let response;
-  try {
-    response = await guardedFetch(`${apiBase}/bot${token.reveal()}/${method}`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(payload),
-      signal: deadline(REQUEST_TIMEOUT_MS),
-    });
-  } catch (error) {
-    // A request that never got an answer is a send failure like any other, so it is logged (`refused`) and annotated (`partial`).
-    const reason = error instanceof Error ? error.message : String(error);
-    return { ok: false, error: new TelegramSendError(token.scrub(`telegram ${method} failed: no response: ${reason}`)) };
-  }
-  const body = await readBody(response);
-  if (response.ok && body.ok === true) return { ok: true, result: body.result ?? {} };
-  const status = Number(body.error_code ?? response.status);
-  const description = typeof body.description === "string" ? body.description : "no description";
-  const error = new TelegramSendError(token.scrub(`telegram ${method} failed: ${status} ${description}`), { status, retryAfter: retryAfterOf(body, response) });
-  return { ok: false, error };
-}
-
-/**
- * One call, retried ONCE and only when Telegram says 429 and says when.
- * Returns Telegram's `result`
- */
-async function callOnce(wire: Wire, method: string, payload: Record<string, unknown>): Promise<Record<string, any>> {
-  const { note, sleep } = wire;
-  const first = await attempt(wire, method, payload);
-  if (first.ok) return first.result;
-  // Not a failure, so not logged as one: an edit that changes nothing is routine, and a "refused by Telegram" line for it would be a lie.
-  if (isNotModified(first.error)) throw first.error;
-  const { status, retryAfter } = first.error;
-  if (status !== TOO_MANY_REQUESTS || retryAfter === undefined || retryAfter > MAX_RETRY_WAIT_SECONDS) throw refused(wire, first.error, { retried: false });
-  note(`telegram: 429, waiting ${retryAfter}s as Telegram asked, then sending once more`);
-  await sleep(retryAfter * MS_PER_SECOND);
-  const second = await attempt(wire, method, payload);
-  if (second.ok) return second.result;
-  throw refused(wire, second.error, { retried: true });
-}
-
-/**
- * One part of a message.
- * Returns the messageRef
- */
-async function sendPart(wire: Wire, payload: Record<string, unknown>): Promise<string> {
-  const result = await callOnce(wire, "sendMessage", payload);
-  if (!Number.isSafeInteger(result.message_id)) throw refused(wire, new TelegramSendError("telegram sendMessage failed: no message_id in the reply"), { retried: false });
-  return String(result.message_id);
-}
-
-/** Logs a failure, with whether the one retry was spent, and hands the error back to throw. */
-function refused({ note }: Wire, error: TelegramSendError, { retried }: { retried: boolean; }) {
-  const status = error.status ?? 0;
-  const kind = status >= CLIENT_ERROR_FLOOR && status < SERVER_ERROR_FLOOR ? "refused by Telegram" : "failed";
-  note(`telegram: ${kind}, ${retried ? "still failing after the one retry" : "not retried"}: ${error.message}`);
-  return error;
-}
 
 /** `deadline` is the request's clock, injected like `sleep` */
 export function createTelegramProvider({ token, chatId, announcementsChatId, fetch: fetchImpl = globalThis.fetch, sleep = defaultSleep, log = defaultLog, apiBase = TELEGRAM_API, deadline = AbortSignal.timeout, redactingFetch }: {
@@ -299,6 +168,105 @@ export function createTelegramProvider({ token, chatId, announcementsChatId, fet
   };
 }
 
+function isNotModified(error: unknown): boolean {
+  return error instanceof TelegramSendError && error.status === BAD_REQUEST && NOT_MODIFIED.test(error.message);
+}
+
+/**
+ * One call, retried ONCE and only when Telegram says 429 and says when.
+ * Returns Telegram's `result`
+ */
+async function callOnce(wire: Wire, method: string, payload: Record<string, unknown>): Promise<Record<string, any>> {
+  const { note, sleep } = wire;
+  const first = await attempt(wire, method, payload);
+  if (first.ok) return first.result;
+  // Not a failure, so not logged as one: an edit that changes nothing is routine, and a "refused by Telegram" line for it would be a lie.
+  if (isNotModified(first.error)) throw first.error;
+  const { status, retryAfter } = first.error;
+  if (status !== TOO_MANY_REQUESTS || retryAfter === undefined || retryAfter > MAX_RETRY_WAIT_SECONDS) throw refused(wire, first.error, { retried: false });
+  note(`telegram: 429, waiting ${retryAfter}s as Telegram asked, then sending once more`);
+  await sleep(retryAfter * MS_PER_SECOND);
+  const second = await attempt(wire, method, payload);
+  if (second.ok) return second.result;
+  throw refused(wire, second.error, { retried: true });
+}
+
+/** Logs a failure, with whether the one retry was spent, and hands the error back to throw. */
+function refused({ note }: Wire, error: TelegramSendError, { retried }: { retried: boolean; }) {
+  const status = error.status ?? 0;
+  const kind = status >= CLIENT_ERROR_FLOOR && status < SERVER_ERROR_FLOOR ? "refused by Telegram" : "failed";
+  note(`telegram: ${kind}, ${retried ? "still failing after the one retry" : "not retried"}: ${error.message}`);
+  return error;
+}
+
+/**
+ * One HTTP attempt.
+ * `method`: the Bot API method
+ */
+async function attempt({ token, guardedFetch, apiBase, deadline }: Wire, method: string, payload: Record<string, unknown>): Promise<{ ok: true; result: Record<string, any>; } | { ok: false; error: TelegramSendError; }> {
+  let response;
+  try {
+    response = await guardedFetch(`${apiBase}/bot${token.reveal()}/${method}`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(payload),
+      signal: deadline(REQUEST_TIMEOUT_MS),
+    });
+  } catch (error) {
+    // A request that never got an answer is a send failure like any other, so it is logged (`refused`) and annotated (`partial`).
+    const reason = error instanceof Error ? error.message : String(error);
+    return { ok: false, error: new TelegramSendError(token.scrub(`telegram ${method} failed: no response: ${reason}`)) };
+  }
+  const body = await readBody(response);
+  if (response.ok && body.ok === true) return { ok: true, result: body.result ?? {} };
+  const status = Number(body.error_code ?? response.status);
+  const description = typeof body.description === "string" ? body.description : "no description";
+  const error = new TelegramSendError(token.scrub(`telegram ${method} failed: ${status} ${description}`), { status, retryAfter: retryAfterOf(body, response) });
+  return { ok: false, error };
+}
+
+/** Returns the JSON body, or `{}` when there is none to read */
+async function readBody(response: Response | Record<string, any>): Promise<Record<string, any>> {
+  try {
+    const body = await response.json();
+    return body !== null && typeof body === "object" ? body : {};
+  } catch {
+    // Telegram's own failures are JSON; a proxy's error page is not, and the status alone then says what happened.
+    return {};
+  }
+}
+
+function retryAfterOf(body: Record<string, any>, response: Response | Record<string, any>): number | undefined {
+  const fromBody = Number(body.parameters?.retry_after);
+  if (Number.isFinite(fromBody) && fromBody >= 0) return fromBody;
+  const fromHeader = Number(response.headers?.get?.("retry-after"));
+  return Number.isFinite(fromHeader) && fromHeader >= 0 ? fromHeader : undefined;
+}
+
+/**
+ * One part of a message.
+ * Returns the messageRef
+ */
+async function sendPart(wire: Wire, payload: Record<string, unknown>): Promise<string> {
+  const result = await callOnce(wire, "sendMessage", payload);
+  if (!Number.isSafeInteger(result.message_id)) throw refused(wire, new TelegramSendError("telegram sendMessage failed: no message_id in the reply"), { retried: false });
+  return String(result.message_id);
+}
+
+/** Returns the audience, `ask` when absent; an unknown one is refused */
+function knownAudience(audience: string | undefined): string {
+  const named = audience ?? AUDIENCE.ask;
+  if (!AUDIENCES.includes(named)) throw new RangeError(`telegram: audience ${JSON.stringify(named)} is not one of ${AUDIENCES.join(", ")}`);
+  return named;
+}
+
+/** Returns the id a `messageRef` names, or refuses it before any request is made */
+function messageIdOf(messageRef: string): number {
+  const messageId = /^\d+$/.test(messageRef) ? Number(messageRef) : NaN;
+  if (!Number.isSafeInteger(messageId) || messageId === 0) throw new TypeError(`telegram: ${JSON.stringify(messageRef)} is not a message id`);
+  return messageId;
+}
+
 /**
  * Returns where the message is for. An absent audience is `ask`, the only destination there was; an unknown one is refused, and so is an
  * announcement that asks for an answer, before any part is sent.
@@ -319,6 +287,38 @@ function partsOf(text: unknown): string[] {
   const parts = splitText(text);
   if (parts.length > MAX_PARTS) throw new RangeError(`telegram: the text needs ${parts.length} messages, over the ${MAX_PARTS} one send may become`);
   return parts;
+}
+
+/**
+ * `text` as parts of at most `limit` characters, each ending at a line boundary where the text has one. The newline a part ends at is
+ * the separator and is not repeated at the head of the next part; a line longer than `limit` is cut at the limit.
+ */
+export function splitText(text: string, limit: number = TELEGRAM_MAX_MESSAGE): string[] {
+  const parts = [];
+  let rest = text;
+  while (rest !== "") {
+    const taken = takeOne(rest, limit);
+    parts.push(taken.part);
+    rest = taken.rest;
+  }
+  return parts;
+}
+
+/** Returns the first part, and what is left to send */
+function takeOne(text: string, limit: number): { part: string; rest: string; } {
+  if (text.length <= limit) return { part: text, rest: "" };
+  const lineEnd = text.lastIndexOf(NEWLINE, limit);
+  // A newline at index 0 would make an empty part; a line longer than the limit has none to cut at, so it is cut where it stands.
+  if (lineEnd > 0) return { part: text.slice(0, lineEnd), rest: text.slice(lineEnd + NEWLINE.length) };
+  const end = whole(text, limit);
+  return { part: text.slice(0, end), rest: text.slice(end) };
+}
+
+/** Returns: `end`, moved back by one when it would cut a surrogate pair in half */
+function whole(text: string, end: number): number {
+  const code = text.charCodeAt(end - 1);
+  const isHighSurrogate = code >= 0xd800 && code <= 0xdbff;
+  return isHighSurrogate && end > 1 ? end - 1 : end;
 }
 
 /**

@@ -80,11 +80,6 @@ const codeHostRun = (): RowsRun => rows().runnerWith({ withoutGitEnv: true, maxB
 /** #1477: the exit codes this file's header documents, by name. */
 export const EXIT = Object.freeze({ CARRIED: 0, NOT_CARRIED: 1, USAGE: 2, CARRIED_NOT_NOTED: 3 });
 
-/** @param {unknown} error @returns {string} */
-function errMsg(error: unknown): string {
-  return (error as Error).message;
-}
-
 /**
  * Is `branch` checked out in ANY worktree of this repository, right now? Reuses `prune-worktrees.ts`'s
  * own `parseWorktreeList` rather than a second reading of `git worktree list --porcelain` -- two
@@ -105,39 +100,52 @@ export function branchCheckedOutLocally(branch: string, repoRoot: string, { run 
   return parseWorktreeList(porcelain).some((entry) => entry.branch === branch);
 }
 
+/** @param {string} text */
+const writeOut = (text: string) => { process.stdout.write(text); };
+/** @param {string} text */
+const writeErr = (text: string) => { process.stderr.write(text); };
+
+function main() {
+  refuseUnknownFlags(["--carrier=", "--reason=", "--repo-root="],
+    { entry: import.meta.url, command: "node packages/agent-org/src/carry-branch.ts" });
+  process.exitCode = carryMain(process.argv.slice(2));
+}
+
 /**
- * #2827: remove the carry's throwaway detached worktree, WITH its line in #2782's removal log -- `removing` before the delete,
- * `removed` or `failed` after -- so a later session can read who removed a tree.
- *
- * NO `claimRefusal`, on purpose: the scratch directory is a fresh `carry-branch-*` temp dir of this call's own making, never
- * the worktree a row's claim created, so no row's `session:` label can name it.
- *
- * BEST-EFFORT, as the cleanup always was, and it must be: this runs in `carryBranch`'s `finally`, where a throw would replace
- * the carry's own result. So a line that cannot be written leaves the tree in place (a delete nobody can see is the defect
- * the log exists to end) and says so on stderr, and a removal git refuses is recorded as `failed` rather than swallowed.
- * Nothing of value survives only in the scratch tree, since a successful carry has already pushed everything that mattered.
- * @param {string} dir @param {string} repoRoot
- * @param {{ run: typeof defaultRun, record: typeof recordRemoval }} deps
+ * #1477: THE CLI'S WHOLE DECISION, returning its exit code instead of setting `process.exitCode`, so a test
+ * drives the real entry path with an injected `run`. `main` below only guards the flags, reads argv and
+ * applies the code. See this file's header, and `EXIT`, for what each code means.
+ * @param {string[]} argv the arguments after the script's own path
+ * @param {{ run?: typeof defaultRun, stamp?: typeof stampWorktree, workDir?: string, cwd?: string,
+ *   out?: (text: string) => void, err?: (text: string) => void }} [deps]
+ * @returns {number}
  */
-function removeCarryScratch(dir: string, repoRoot: string, { run, record }: { run: typeof defaultRun; record: typeof recordRemoval; }) {
-  const line = { path: dir, caller: "carry-branch.ts carryBranch", reason: "the carry's throwaway detached worktree (#656)" };
-  try {
-    record({ ...line, event: "removing" });
-  } catch (error) {
-    process.stderr.write(`carry-branch: the removal log could not be written, so ${dir} was left in place -- ${errMsg(error)}\n`);
-    return;
+export function carryMain(argv: string[], { run = defaultRun, stamp = stampWorktree, workDir, cwd = process.cwd(),
+  out = writeOut, err = writeErr }: {
+        run?: typeof defaultRun; stamp?: typeof stampWorktree; workDir?: string; cwd?: string;
+        out?: (text: string) => void; err?: (text: string) => void;
+    } = {}): number {
+  const args = carryArgs(argv);
+  if (args === null) {
+    err(usage());
+    return EXIT.USAGE;
   }
-  let outcome: { event: "removed" | "failed"; detail?: string; } = { event: "removed" };
-  try {
-    run("git", ["worktree", "remove", "--force", dir], { cwd: repoRoot });
-  } catch (error) {
-    outcome = { event: "failed", detail: errMsg(error) };
+  const { branch, carrier, reason, repoRoot } = args;
+  const result = carryBranch(repoRoot ?? cwd, branch, { run, stamp, workDir });
+  if (!result.carried) {
+    err(`NOT CARRIED: ${result.reason}\n`);
+    if (result.diffstat) err(`(the merge itself had already produced:\n${result.diffstat})\n`);
+    return EXIT.NOT_CARRIED;
   }
-  try {
-    record({ ...line, ...outcome });
-  } catch (error) {
-    process.stderr.write(`carry-branch: could not record that ${dir} was ${outcome.event} -- ${errMsg(error)}\n`);
+  out(`CARRIED -- ${branch} merged with origin/main and pushed.\n${result.diffstat}\n`);
+  const note = noteCarryOnPr(branch, carrier, reason);
+  if (note.commented) {
+    out(`Noted on PR #${note.prNumber}.\n`);
+    return EXIT.CARRIED;
   }
+  err(`CARRIED, NOT NOTED (exit ${EXIT.CARRIED_NOT_NOTED}) -- ${branch} WAS pushed; no note was left on its PR: `
+    + `${note.reason}\n`);
+  return EXIT.CARRIED_NOT_NOTED;
 }
 
 /**
@@ -213,6 +221,46 @@ export function carryBranch(repoRoot: string, branch: string, { run = defaultRun
   }
 }
 
+/** @param {unknown} error @returns {string} */
+function errMsg(error: unknown): string {
+  return (error as Error).message;
+}
+
+/**
+ * #2827: remove the carry's throwaway detached worktree, WITH its line in #2782's removal log -- `removing` before the delete,
+ * `removed` or `failed` after -- so a later session can read who removed a tree.
+ *
+ * NO `claimRefusal`, on purpose: the scratch directory is a fresh `carry-branch-*` temp dir of this call's own making, never
+ * the worktree a row's claim created, so no row's `session:` label can name it.
+ *
+ * BEST-EFFORT, as the cleanup always was, and it must be: this runs in `carryBranch`'s `finally`, where a throw would replace
+ * the carry's own result. So a line that cannot be written leaves the tree in place (a delete nobody can see is the defect
+ * the log exists to end) and says so on stderr, and a removal git refuses is recorded as `failed` rather than swallowed.
+ * Nothing of value survives only in the scratch tree, since a successful carry has already pushed everything that mattered.
+ * @param {string} dir @param {string} repoRoot
+ * @param {{ run: typeof defaultRun, record: typeof recordRemoval }} deps
+ */
+function removeCarryScratch(dir: string, repoRoot: string, { run, record }: { run: typeof defaultRun; record: typeof recordRemoval; }) {
+  const line = { path: dir, caller: "carry-branch.ts carryBranch", reason: "the carry's throwaway detached worktree (#656)" };
+  try {
+    record({ ...line, event: "removing" });
+  } catch (error) {
+    process.stderr.write(`carry-branch: the removal log could not be written, so ${dir} was left in place -- ${errMsg(error)}\n`);
+    return;
+  }
+  let outcome: { event: "removed" | "failed"; detail?: string; } = { event: "removed" };
+  try {
+    run("git", ["worktree", "remove", "--force", dir], { cwd: repoRoot });
+  } catch (error) {
+    outcome = { event: "failed", detail: errMsg(error) };
+  }
+  try {
+    record({ ...line, ...outcome });
+  } catch (error) {
+    process.stderr.write(`carry-branch: could not record that ${dir} was ${outcome.event} -- ${errMsg(error)}\n`);
+  }
+}
+
 /**
  * Finds the open PR for `branch` and leaves a comment naming who carried it and why -- #656's own stated
  * point: the owner learns from the OBJECT (the PR), not only from a message that may go unread or arrive
@@ -251,11 +299,6 @@ function usage() {
     + "  node packages/agent-org/src/carry-branch.ts <branch> --carrier=<session> --reason=<text> [--repo-root=<dir>]\n";
 }
 
-/** @param {string} text */
-const writeOut = (text: string) => { process.stdout.write(text); };
-/** @param {string} text */
-const writeErr = (text: string) => { process.stderr.write(text); };
-
 /**
  * The carry's arguments, or `null` when the usage is not met.
  * @param {string[]} argv
@@ -272,49 +315,6 @@ function carryArgs(argv: string[]): { branch: string; carrier: string; reason: s
   const isIncomplete = !branch || branch.startsWith("--") || !carrier || !reason;
   if (isIncomplete) return null;
   return { branch, carrier, reason, repoRoot: flag("repo-root") };
-}
-
-/**
- * #1477: THE CLI'S WHOLE DECISION, returning its exit code instead of setting `process.exitCode`, so a test
- * drives the real entry path with an injected `run`. `main` below only guards the flags, reads argv and
- * applies the code. See this file's header, and `EXIT`, for what each code means.
- * @param {string[]} argv the arguments after the script's own path
- * @param {{ run?: typeof defaultRun, stamp?: typeof stampWorktree, workDir?: string, cwd?: string,
- *   out?: (text: string) => void, err?: (text: string) => void }} [deps]
- * @returns {number}
- */
-export function carryMain(argv: string[], { run = defaultRun, stamp = stampWorktree, workDir, cwd = process.cwd(),
-  out = writeOut, err = writeErr }: {
-        run?: typeof defaultRun; stamp?: typeof stampWorktree; workDir?: string; cwd?: string;
-        out?: (text: string) => void; err?: (text: string) => void;
-    } = {}): number {
-  const args = carryArgs(argv);
-  if (args === null) {
-    err(usage());
-    return EXIT.USAGE;
-  }
-  const { branch, carrier, reason, repoRoot } = args;
-  const result = carryBranch(repoRoot ?? cwd, branch, { run, stamp, workDir });
-  if (!result.carried) {
-    err(`NOT CARRIED: ${result.reason}\n`);
-    if (result.diffstat) err(`(the merge itself had already produced:\n${result.diffstat})\n`);
-    return EXIT.NOT_CARRIED;
-  }
-  out(`CARRIED -- ${branch} merged with origin/main and pushed.\n${result.diffstat}\n`);
-  const note = noteCarryOnPr(branch, carrier, reason);
-  if (note.commented) {
-    out(`Noted on PR #${note.prNumber}.\n`);
-    return EXIT.CARRIED;
-  }
-  err(`CARRIED, NOT NOTED (exit ${EXIT.CARRIED_NOT_NOTED}) -- ${branch} WAS pushed; no note was left on its PR: `
-    + `${note.reason}\n`);
-  return EXIT.CARRIED_NOT_NOTED;
-}
-
-function main() {
-  refuseUnknownFlags(["--carrier=", "--reason=", "--repo-root="],
-    { entry: import.meta.url, command: "node packages/agent-org/src/carry-branch.ts" });
-  process.exitCode = carryMain(process.argv.slice(2));
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
