@@ -43,7 +43,7 @@ const spawnInherit = (root: string, command: string, args: readonly string[], en
   spawnSync(command, args, { cwd: root, env, stdio: "inherit" }).status ?? 1;
 
 /** The variables `npm run` adds to a script's environment. CI runs rstest outside npm, so the suite is not run with them. */
-const NPM_RUN_VARIABLE = /^(npm_|INIT_CWD$)/;
+const NPM_RUN_ENV_NAME = /^(npm_|INIT_CWD$)/;
 
 /** Run `check:changed` with `argv` in the checkout at `root`: inside one of the host's suite slots when {@link needsSlot} says one is needed, and as it is otherwise. */
 async function entry(argv: readonly string[], root: string): Promise<number> {
@@ -147,7 +147,7 @@ function runTests(root: string, selection: TestSelection): number {
 
 /** The environment the suite runs in: the caller's without what `npm run` adds, and with `AGENT_ORG_HOST` naming `host`, whatever the caller had. */
 export function suiteEnvironment(env: NodeJS.ProcessEnv, host: string): NodeJS.ProcessEnv {
-  const kept = Object.fromEntries(Object.entries(env).filter(([name]) => !NPM_RUN_VARIABLE.test(name)));
+  const kept = Object.fromEntries(Object.entries(env).filter(([name]) => !NPM_RUN_ENV_NAME.test(name)));
   return { ...kept, AGENT_ORG_HOST: host };
 }
 

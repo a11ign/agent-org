@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { HealthFigures } from "./health-figures.ts";
-import { CALL_FAILURES_WARN_PER_100, healthFlags, LOOP_P99_WARN_MS } from "./health-flags.ts";
+import { CALL_FAILURES_WARN_PER_100, healthFlags, LOOP_P99_WARN_MS, RESTART_RATE_WARN } from "./health-flags.ts";
 
 const quiet: HealthFigures = {
   at: 0, uptimeMs: 0, loop: { lastMinute: { p50Ms: 1, p99Ms: 9 }, lastHour: { p50Ms: 1, p99Ms: 40 } }, syncHolds: { lastHour: 0, holdMs: 100 },
@@ -45,4 +45,26 @@ test("an instance that serves no figures flags nothing about them", () => {
 test("a watchdog record that cannot be read is flagged, not shown as no restarts", () => {
   const flags = healthFlags(null, { restartsLastDay: 0, last: null, unreadable: "Unexpected token in JSON" });
   assert.deepEqual(flags.map(({ figure, text }) => [figure, text]), [["watchdog", "The watchdog's record cannot be read (Unexpected token in JSON), so its restarts are not counted"]]);
+});
+
+const PULL = "https://github.com/a11ign/agent-org/pull/2151";
+/** The figures with `restarts` of `starts` reviewer starts over the last hour, all of them at #2151's head 53304f76 (A11-519). */
+const withRestarts = (restarts: number, starts: number): HealthFigures =>
+  ({ ...quiet, reviewers: { starts, restarts, heads: restarts === 0 ? [] : [{ key: `${PULL}@53304f76aa`, restarts }] } });
+
+test("A11-519: reviewer restarts are flagged over 10% of the hour's starts, naming the head; 10% exactly is not", () => {
+  assert.equal(RESTART_RATE_WARN, 0.1);
+  assert.deepEqual(healthFlags(withRestarts(1, 10), null), [], "1 in 10 is at the limit, not over it");
+  assert.deepEqual(healthFlags(withRestarts(2, 10), null), [{ figure: "reviewers", text: "Reviewers were restarted 2 times in 10 starts over the last hour (20%), over 10%: #2151 at 53304f76 (2)" }]);
+});
+
+test("A11-519: a figure with no reviewer figures, or with no start, flags nothing about reviewers", () => {
+  assert.deepEqual(healthFlags(quiet, null), []);
+  assert.deepEqual(healthFlags(withRestarts(0, 0), null), []);
+});
+
+test("A11-519: a reviewer flag names at most three heads, the most restarted first", () => {
+  const heads = [5, 4, 3, 2].map((restarts, at) => ({ key: `https://github.com/a11ign/agent-org/pull/${at + 1}@abcdef12${at}`, restarts }));
+  const text = healthFlags({ ...quiet, reviewers: { starts: 20, restarts: 14, heads } }, null)[0]!.text;
+  assert.match(text, /: #1 at abcdef12 \(5\), #2 at abcdef12 \(4\), #3 at abcdef12 \(3\)$/);
 });

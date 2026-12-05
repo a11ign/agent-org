@@ -105,17 +105,22 @@ export function armedReasonOf({ repo, number, run }: { repo: string; number: str
 
 /** The state of the pull request once the arm was refused, asked up to `attempts` times with `sleep` between; `null` when it never reads as settled. A read that fails is said and counts as unread. */
 function settledStateOf({ number, repo, run }: { number: string; repo: string; run: RowsRun }, { sleep, attempts, intervalMs }: Required<Pick<ArmMergeSeams, "sleep" | "attempts" | "intervalMs">>): string | null {
-  for (let attempt = 0; attempt < attempts; attempt += 1) {
-    if (attempt > 0) sleep(intervalMs);
-    let state: string | null = null;
-    try {
-      state = pullStateOf({ repo, number, run });
-    } catch (cause) {
-      console.error(`arm-pr: could not read #${number}'s state: ${(cause as Error).message}`);
-    }
+  for (let asked = 0; asked < attempts; asked += 1) {
+    if (asked > 0) sleep(intervalMs);
+    const state = stateOrUnread({ repo, number, run });
     if (state !== null && SETTLED_STATES.includes(state)) return state;
   }
   return null;
+}
+
+/** Pull request `number`'s state in `repo`, read through `run` as `pullStateOf` reads it, or `null` when the read fails: the failure is said, and the read counts as unread. */
+function stateOrUnread({ repo, number, run }: { repo: string; number: string; run: RowsRun }): string | null {
+  try {
+    return pullStateOf({ repo, number, run });
+  } catch (cause) {
+    console.error(`arm-pr: could not read #${number}'s state: ${(cause as Error).message}`);
+    return null;
+  }
 }
 
 /** The state of pull request `number` (`OPEN`, `MERGED` or `CLOSED`), or `null` for an answer that carries none. THROWS when the read is refused. */

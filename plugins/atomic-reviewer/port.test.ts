@@ -4,12 +4,12 @@
 // modules loaded for real, since the gate stays core's and reaches the port through `deps.reviewing`. `atomicReviewerPort` below makes the port the way the board does, from the helpers.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdirSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpDir } from "../../src/lib/tmp-fixture.ts";
 import { createFakeCodeHost } from "../../src/plugins/fakes/code-host.ts";
 import type { CodeHost } from "../../src/plugins/contracts/code-host.ts";
-import type { ReviewerPort, ReviewerRef } from "../../src/plugins/contracts/reviewer.ts";
+import type { ReviewerPort } from "../../src/plugins/contracts/reviewer.ts";
 import { reviewingHelpers } from "../../src/plugins/reviewing-helpers.ts";
 import { INSIDE } from "../../src/review-trust.ts";
 import type { DoorRunAsync } from "../../src/plugins/manifest.ts";
@@ -40,9 +40,9 @@ const GREEN = [{ name: "gate", status: "COMPLETED", conclusion: "SUCCESS" }];
 /** A commit status as GitHub keeps it on a head: its id, its context, when it was written, and its description. */
 type Status = { id: number; context: string; created_at: string; description: string };
 
-/** The claim entries among a pull request's head statuses, in the order they were written. */
-const claimEntriesOf = (pr: { statuses?: Status[] }) =>
-  (pr.statuses ??= []).filter((status) => status.context === "agent-org/review").map((status) => ({ id: status.id, description: status.description, created: Date.parse(status.created_at) }));
+/** The claim entries among a pull request's head `statuses`, in the order they were written. */
+const claimEntriesOf = (statuses: readonly Status[]) =>
+  statuses.filter((status) => status.context === "agent-org/review").map((status) => ({ id: status.id, description: status.description, created: Date.parse(status.created_at) }));
 
 /** The code host a port is given, which also keeps its claims, so a claim written through one port is read back through another, and no test reaches GitHub. */
 const claiming = (fake: ReturnType<typeof ghFor>) => ({ codeHost: fake.codeHost, mint: async () => null });
@@ -54,6 +54,7 @@ const claiming = (fake: ReturnType<typeof ghFor>) => ({ codeHost: fake.codeHost,
  */
 function ghFor(pr: { head: string; reviews?: unknown[]; outside?: boolean; checks?: unknown[]; state?: string; statuses?: Status[]; unrequiredRed?: string[] }) {
   const host = createFakeCodeHost("worker-bot");
+  const statuses: Status[] = pr.statuses ?? [];
   type Reviewed = { author: { login: string }; state: string; commit: { oid: string }; submittedAt: string };
   const hold = (url: string): void => {
     const match = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/pull\/(\d+)/.exec(url);
@@ -70,14 +71,13 @@ function ghFor(pr: { head: string; reviews?: unknown[]; outside?: boolean; check
     readReviewState: async (url) => { hold(url); return host.readReviewState(url); },
     peekReviewState: (url) => { hold(url); return host.peekReviewState!(url); },
     readPullState: async (url) => { hold(url); return host.readPullState(url); },
-    readReviewClaims: async () => ({ entries: claimEntriesOf(pr) }),
+    readReviewClaims: async () => ({ entries: claimEntriesOf(statuses) }),
     writeReviewClaim: async ({ description }) => {
-      const statuses = pr.statuses ??= [];
       statuses.push({ id: statuses.length + 1, context: "agent-org/review", created_at: new Date().toISOString(), description });
       return null;
     },
   };
-  return { pr, codeHost };
+  return { pr: { ...pr, statuses }, codeHost };
 }
 
 test("the atomic reviewer refuses a pull request whose author is outside the org, and starts nothing", async () => {
@@ -547,16 +547,16 @@ test("a verdict file that names another head, or no verdict, is not posted", asy
   assert.deepEqual(made.order, [], "nothing is minted or posted");
 });
 
-test("settled reads the reviewer for its head: working while its agent works, ended once it is idle, and gone when herdr lists none for the head", async () => {
+test("settled reads the reviewer for its head: working while its agent works, still working on one idle read or an unknown one, and gone when herdr lists none for the head", async () => {
   await loadReviewerGate();
   const status = new Map([["reviewer-7", "working"]]);
   const made = verdictPort(tmpDir("reviewer-settled-"), { status });
   const ref = { pr: PR_URL, head: "h1" };
   assert.equal(await made.port.settled(ref), "working");
   status.set("reviewer-7", "idle");
-  assert.equal(await made.port.settled(ref), "ended");
+  assert.equal(await made.port.settled(ref), "working", "A11-519: one idle read may be a pause in a turn; settled.test.ts drives the clock to the end of one");
   status.set("reviewer-7", "unknown");
-  assert.equal(await made.port.settled(ref), "ended", "no agent in the pane: its process exited");
+  assert.equal(await made.port.settled(ref), "working", "nor is an unknown read: `unknown` alone is never ended");
   status.delete("reviewer-7");
   assert.equal(await made.port.settled(ref), "gone");
   assert.equal(await made.port.settled({ pr: PR_URL, head: H2 }), "gone", "and for a head it was not started for");

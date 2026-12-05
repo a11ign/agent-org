@@ -195,8 +195,8 @@ test("a session refuses an empty code, so 'every guess matches' cannot be config
 });
 
 test("a11ign/agent-org#513: --help and an unknown flag print and exit before the config is read or Telegram is asked; a plain run reaches the fake", async () => {
-  const home = join(scratch, `home-${nextDirectory += 1}`);
-  const root = join(scratch, `root-${nextDirectory}`);
+  const home = join(scratch, "help-home");
+  const root = join(scratch, "help-root");
   const secrets = join(home, ".config", "agent-org");
   mkdirSync(secrets, { recursive: true, mode: 0o700 });
   mkdirSync(join(root, ".agent-org"), { recursive: true });

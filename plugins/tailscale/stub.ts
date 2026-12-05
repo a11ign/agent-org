@@ -52,22 +52,38 @@ export function runTailscale(state: TailscaleState, args: readonly string[]): Ex
   if (port === undefined) return { status: 1, stdout: "", stderr: "serve: --https is required here" };
   const key = `${state.name}:${port}`;
   const path = flagOf(rest, "set-path") ?? "/";
-  if (rest.includes("off")) {
-    const entry = state.web[key];
-    if (entry !== undefined) {
-      delete entry.Handlers[path];
-      if (Object.keys(entry.Handlers).length === 0) {
-        delete state.web[key];
-        delete state.funnel[key];
-      }
-    }
-    return ok();
-  }
-  const target = rest[rest.length - 1];
-  const entry = (state.web[key] ??= { Handlers: {} });
-  entry.Handlers[path] = { Proxy: target };
-  if (command === "funnel") state.funnel[key] = true;
+  const config = new ServeConfig(state);
+  if (rest.includes("off")) config.stop(key, path);
+  else config.serve({ key, path, target: rest[rest.length - 1], funnel: command === "funnel" });
   return ok();
+}
+
+/** The serve config a stand-in holds (`web` and `funnel` of its state), changed as `tailscale serve` and `tailscale funnel` change Tailscale's. */
+class ServeConfig {
+  readonly #web: TailscaleState["web"];
+  readonly #funnel: TailscaleState["funnel"];
+
+  constructor({ web, funnel }: Pick<TailscaleState, "web" | "funnel">) {
+    this.#web = web;
+    this.#funnel = funnel;
+  }
+
+  /** Serves `target` at `path` of the port `key` names, and opens that port to the internet when `funnel` is true. */
+  serve({ key, path, target, funnel }: { key: string; path: string; target: string; funnel: boolean }): void {
+    const entry = (this.#web[key] ??= { Handlers: {} });
+    entry.Handlers[path] = { Proxy: target };
+    if (funnel) this.#funnel[key] = true;
+  }
+
+  /** Stops serving `path` of the port `key` names; a port left with nothing served is dropped, and its Funnel with it. */
+  stop(key: string, path: string): void {
+    const entry = this.#web[key];
+    if (entry === undefined) return;
+    delete entry.Handlers[path];
+    if (Object.keys(entry.Handlers).length > 0) return;
+    delete this.#web[key];
+    delete this.#funnel[key];
+  }
 }
 
 /** The stub as a command: its state is the JSON file `TAILSCALE_STUB_STATE` names (created fresh when absent), saved after every call. */

@@ -316,22 +316,18 @@ export const DECLARER_BUILTINS = Object.freeze({
 const whole = (how: string) => () => { STATE.observedReads.add(unbounded(how)); };
 
 function install() {
-  const read = ([target]: unknown[]) => recordRead(target);
-  const list = ([target]: unknown[]) => recordListing(target);
-  const glob = ([pattern, options]: unknown[]) => recordGlob(pattern, (options as any));
-  for (const owner of [fs, fs.promises]) {
-    for (const name of LISTS) { wrap(owner, name, list); wrap(owner, `${name}Sync`, list); }
-    for (const name of READS) { wrap(owner, name, read); wrap(owner, `${name}Sync`, read); }
-    wrap(owner, "glob", glob);
-    wrap(owner, "globSync", glob);
+  for (const [owner, name, record, after] of [...fsObservations(), ...beyondFsObservations()]) {
+    const original = owner[name];
+    if (typeof original === "function") owner[name] = observedVersionOf(original, record, after);
   }
-  for (const name of ["createReadStream", "openAsBlob", "watchFile"]) wrap(fs, name, read);
-  for (const name of ["execFileSync", "spawnSync", "execFile", "spawn", "fork"]) {
-    wrap(childProcess, name, ([file, ...rest]) => (name === "fork" ? recordSpawn(process.execPath, rest) : recordSpawn(file, rest)));
-  }
-  for (const name of ["exec", "execSync"]) {
-    wrap(childProcess, name, ([command, options]) => recordCommandLine(command, (options as any)));
-  }
+  observeWorkers();
+  // Named ESM imports of a builtin are a snapshot of its exports; this re-points them at the wrappers -- for
+  // `node:fs/promises` too, whose exports are `fs.promises`.
+  syncBuiltinESMExports();
+}
+
+/** Replaces `Worker` with one that records, as it starts, that a worker thread's reads are not visible here. */
+function observeWorkers() {
   const { Worker } = workerThreads;
   workerThreads.Worker = class ObservedWorker extends Worker {
     constructor(...args: any[]) {
@@ -340,23 +336,40 @@ function install() {
     }
   };
   Object.defineProperty(workerThreads.Worker, OBSERVED, { value: true });
-  installBeyondFs();
-  // Named ESM imports of a builtin are a snapshot of its exports; this re-points them at the wrappers -- for
-  // `node:fs/promises` too, whose exports are `fs.promises`.
-  syncBuiltinESMExports();
 }
 
+/** The `fs` and `child_process` functions to observe, each with what a call of it reads. */
+function* fsObservations(): Generator<Observation> {
+  const read = ([target]: unknown[]) => recordRead(target);
+  const list = ([target]: unknown[]) => recordListing(target);
+  const glob = ([pattern, options]: unknown[]) => recordGlob(pattern, (options as any));
+  for (const owner of [fs, fs.promises]) {
+    for (const name of LISTS) { yield [owner, name, list]; yield [owner, `${name}Sync`, list]; }
+    for (const name of READS) { yield [owner, name, read]; yield [owner, `${name}Sync`, read]; }
+    yield [owner, "glob", glob];
+    yield [owner, "globSync", glob];
+  }
+  for (const name of ["createReadStream", "openAsBlob", "watchFile"]) yield [fs, name, read];
+  for (const name of ["execFileSync", "spawnSync", "execFile", "spawn", "fork"]) {
+    yield [childProcess, name, ([file, ...rest]) => (name === "fork" ? recordSpawn(process.execPath, rest) : recordSpawn(file, rest))];
+  }
+  for (const name of ["exec", "execSync"]) {
+    yield [childProcess, name, ([command, options]) => recordCommandLine(command, (options as any))];
+  }
+}
+
+/** A function to observe: the object that holds it, its name there, and what to record of each call (and, given `after`, of its answer). */
+type Observation = readonly [owner: Record<string, any>, name: string, record: (args: unknown[]) => void, after?: (args: unknown[], result: unknown) => void];
+
 /**
- * Replace `owner[name]` with a wrapper that records before it calls through -- or, given `after`, once it has
+ * A wrapper of `original` that records before it calls through -- or, given `after`, once it has
  * returned or thrown, for the calls whose answer is what was read (`_resolveFilename`, `findPackageJSON`).
  * A throw is recorded and RETHROWN, never swallowed. Own properties are carried across: `realpathSync.native`
  * is called directly, and `exists` keeps a `util.promisify.custom`.
  *
  * @param [after] `result` is undefined when the call threw
  */
-function wrap(owner: Record<string, any>, name: string, record: (args: unknown[]) => void, after?: (args: unknown[], result: unknown) => void) {
-  const original = owner[name];
-  if (typeof original !== "function") return;
+function observedVersionOf(original: Function, record: (args: unknown[]) => void, after?: (args: unknown[], result: unknown) => void): Function {
   const observed = function observed(...args: unknown[]) {
     record(args);
     if (!after) {
@@ -379,7 +392,7 @@ function wrap(owner: Record<string, any>, name: string, record: (args: unknown[]
     Object.defineProperty(observed, key, (Object.getOwnPropertyDescriptor(original, key) as PropertyDescriptor));
   }
   Object.defineProperty(observed, OBSERVED, { value: true });
-  owner[name] = observed;
+  return observed;
 }
 
 /** A path the process opened, statted, copied or tested. The root itself is no population. */
@@ -428,19 +441,19 @@ function absoluteOf(target: unknown, base: string): string | null {
  * The allowlisted builtins' surface beyond `fs` and `child_process`: each call that starts something the
  * observer cannot see, or reads a path through an internal binding rather than through `fs`.
  */
-function installBeyondFs() {
-  wrap(nodeTest, "run", whole("node:test's run(), whose child processes are started by Node's internal spawn"));
-  wrap(process, "loadEnvFile", ([path]) => recordRead(path ?? ".env"));
-  wrap(process, "dlopen", ([, filename]) => recordRead(filename));
-  wrap(process, "execve", whole("process.execve, which replaces this process"));
-  for (const name of ["binding", "_linkedBinding"]) wrap(process, name, whole(`process.${name}, Node's raw internals`));
-  wrap(process, "getBuiltinModule", ([id]) => {
+function* beyondFsObservations(): Generator<Observation> {
+  yield [nodeTest, "run", whole("node:test's run(), whose child processes are started by Node's internal spawn")];
+  yield [process, "loadEnvFile", ([path]) => recordRead(path ?? ".env")];
+  yield [process, "dlopen", ([, filename]) => recordRead(filename)];
+  yield [process, "execve", whole("process.execve, which replaces this process")];
+  for (const name of ["binding", "_linkedBinding"]) yield [process, name, whole(`process.${name}, Node's raw internals`)];
+  yield [process, "getBuiltinModule", ([id]) => {
     const name = String(id).replace(/^node:/, "");
     if (!Object.hasOwn(DECLARER_BUILTINS, name)) STATE.observedReads.add(unbounded(`getBuiltinModule("${name}"), not allowlisted`));
-  });
-  wrap(moduleApi, "_resolveFilename", () => {}, recordResolution);
-  wrap(moduleApi, "findPackageJSON", () => {}, (_args, found) => recordPackageLookup(found));
-  for (const name of ["register", "registerHooks"]) wrap(moduleApi, name, whole(`module.${name}, a loader hook`));
+  }];
+  yield [moduleApi, "_resolveFilename", () => {}, recordResolution];
+  yield [moduleApi, "findPackageJSON", () => {}, (_args, found) => recordPackageLookup(found)];
+  for (const name of ["register", "registerHooks"]) yield [moduleApi, name, whole(`module.${name}, a loader hook`)];
 }
 
 /** Where `findPackageJSON` walked: from its start up to the manifest it found -- all of that directory. */
