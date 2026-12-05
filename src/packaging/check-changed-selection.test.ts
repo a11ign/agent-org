@@ -21,7 +21,7 @@ import { tmpDir } from "../lib/tmp-fixture.ts";
 import rstestConfig from "../../scripts/rstest/rstest.config.ts";
 import { buildImporterMap, loadSources } from "../../scripts/rstest/import-graph.ts";
 import { fallbackReasonFor, RUNNER_SETUP_FILES, selectLintScope, selectTests, suiteTestFiles, type TestSelection } from "../../scripts/rstest/select-tests.ts";
-import { changedSince, describePlan, layFixtureProject, mergeBaseOf, parseArguments, planChecks, suiteEnvironment } from "../../scripts/check-changed.ts";
+import { changedSince, describePlan, layFixtureProject, mergeBaseOf, needsSlot, parseArguments, planChecks, suiteEnvironment } from "../../scripts/check-changed.ts";
 
 type Tree = Record<string, string>;
 
@@ -76,6 +76,18 @@ test("a changed test file runs itself even when it imports nothing that changed"
 test("a test that imports a test helper is selected when the helper's own import changes", () => {
   const files: Tree = { ...CHAIN, "src/helper.test.ts": 'import { leaf } from "./leaf.ts";\nleaf;\n' };
   assert.deepEqual(selectedFiles(select(files, ["src/leaf.ts"])), ["src/deep.test.ts", "src/direct.test.ts", "src/helper.test.ts"]);
+});
+
+test("a type-only import or re-export is not an edge, a value import beside a type is, and a default import named `type` is (A11-512)", () => {
+  const files: Tree = {
+    "src/leaf.ts": "export type Leaf = number;\nexport const leaf = 1;\n",
+    "src/types-only.ts": 'import type { Leaf } from "./leaf.ts";\nexport type Top = Leaf;\n',
+    "src/reexport.ts": 'export type {\n  Leaf,\n} from "./leaf.ts";\n',
+    "src/types-only.test.ts": 'import type { Top } from "./types-only.ts";\nimport "./reexport.ts";\nexport {};\n',
+    "src/mixed.test.ts": 'import { type Leaf, leaf } from "./leaf.ts";\nconst x: Leaf = leaf;\nx;\n',
+    "src/named-type.test.ts": 'import type from "./leaf.ts";\ntype;\n',
+  };
+  assert.deepEqual(selectedFiles(select(files, ["src/leaf.ts"])), ["src/mixed.test.ts", "src/named-type.test.ts"]);
 });
 
 test("an import inside a comment is not an edge", () => {
@@ -306,4 +318,12 @@ test("a source the graph cannot read is an error that names it, and a source wit
   const root = writeTree({ "src/ok.ts": "export const ok = 1;\n", "src/unreadable.ts/inner.txt": "a directory where a file is expected\n" });
   assert.deepEqual(loadSources(root, ["src/ok.ts", "src/deleted.ts"]).map((source) => source.path), ["src/ok.ts"]);
   assert.throws(() => loadSources(root, ["src/ok.ts", "src/unreadable.ts"]), /cannot read src\/unreadable\.ts, so the import graph would silently omit its imports: EISDIR/);
+});
+
+test("a run on Linux takes a host suite slot; a plan run, a run already inside a slot and a run off Linux do not (A11-513)", () => {
+  assert.equal(needsSlot([], {}, "linux"), true);
+  assert.equal(needsSlot(["--", "--base", "origin/main"], {}, "linux"), true);
+  assert.equal(needsSlot(["--plan"], {}, "linux"), false);
+  assert.equal(needsSlot([], { AGENT_ORG_SUITE_SLOT: "0" }, "linux"), false);
+  assert.equal(needsSlot([], {}, "darwin"), false);
 });

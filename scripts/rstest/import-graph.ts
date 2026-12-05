@@ -28,6 +28,13 @@ export interface SourceText { path: string; text: string }
 export interface Reach { changed: string; via: readonly string[]; kind: "imports" | "names" }
 
 const SPECIFIER = /(?:from|import)\s*\(?\s*['"](\.[^'"]+)['"]/g;
+/**
+ * A statement that imports or re-exports types only (`import type { X } from "./x.ts"`, `export type { X } from "./x.ts"`). TypeScript erases it, so the file it names never runs because of it,
+ * and no test's behaviour can change through it; a type the change breaks is the whole-program typecheck's to find, and it always runs (A11-512). Before this, one `import type` in
+ * `worker-files.ts` put 638 tests behind every change to `board-view/pull-status-and-notes.ts`. `import type from "./x"` is a value import of a default named `type`, so `type` must be
+ * followed by something other than `from`. A mixed `import { type A, b }` is a value import and stays an edge.
+ */
+const TYPE_ONLY_STATEMENT = /\b(?:import|export)\s+type\s+(?!from\b)[^;'"]*?\bfrom\s*['"][^'"]+['"]/g;
 /** A string literal that is a relative path (`./x`, `../x/y.ts`), with no space or interpolation in it. */
 const RELATIVE_PATH_LITERAL = /['"`](\.{1,2}\/[^'"`\s${}]+)['"`]/g;
 const EXTENSION_TRIES = ["", ".ts", ".tsx", ".mjs", ".js"] as const;
@@ -68,8 +75,9 @@ export function buildImporterMap(root: string, sources: readonly SourceText[]): 
 /** The repo-relative files `file` imports by a relative specifier, or names in a relative path string literal that resolves to a file. */
 export function readImportsOf(root: string, file: SourceText): string[] {
   const absolute = join(root, file.path);
-  const imported = [...file.text.matchAll(SPECIFIER)].flatMap((match) => resolveSpecifier(absolute, match[1]));
-  const named = [...file.text.matchAll(RELATIVE_PATH_LITERAL)].map((match) => resolve(dirname(absolute), match[1])).filter(isFile);
+  const text = file.text.replace(TYPE_ONLY_STATEMENT, "");
+  const imported = [...text.matchAll(SPECIFIER)].flatMap((match) => resolveSpecifier(absolute, match[1]));
+  const named = [...text.matchAll(RELATIVE_PATH_LITERAL)].map((match) => resolve(dirname(absolute), match[1])).filter(isFile);
   return [...new Set([...imported, ...named].map((target) => toRepoPath(root, target)))];
 }
 
