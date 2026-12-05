@@ -14,7 +14,7 @@ import type { RunEvent } from "../ticket-mode/queue/run-log.ts";
 import { type Args, DETAIL_SCHEMA, KEY_SCHEMA, keyArg, objectSchema, optionalFlag, optionalPositive, optionalText, textArg, timeArg, timeSchema, wantsDetail } from "./args.ts";
 import { type BoardClient, failureText } from "./board-client.ts";
 import type { HostRead } from "../ticket-mode/host-route.ts";
-import { type ConfigRead, entryOf, type EntryRead, type FoundTicket, type HealthRead, liveRuns, type QueueRead, readAsks, readConfig, readEntry, readHealth, readHost, readQueue, readSearch } from "./board-reads.ts";
+import { type ConfigRead, entryOf, type EntryRead, type FoundTicket, type HealthRead, liveRuns, type QueueRead, readAsks, readBoardSignals, readConfig, readEntry, readHealth, readHost, readQueue, readSearch } from "./board-reads.ts";
 import { agoWords, CONCISE_BYTES, detailText, FINISHED_PAGE, fitLines, oneLine, type TrimmableList } from "./cap.ts";
 import { hostLines } from "./host-lines.ts";
 import { attentionItems, type AttentionItem } from "./needs-attention.ts";
@@ -85,7 +85,7 @@ export function readTools(deps: ReadDeps): Tool[] {
       description: "Whether the agent-org board is up, its version, slots used and free, whether it is paused, running and queued counts, why the board holds every queued run on purpose when it does, and why each queued ticket is not starting, the last hour's failed outside calls, loop holds and watchdog restarts, when a run last started, "
         + "and the host: its load against its cores, each agent-org service's state, the deployed version against the newest release, and when auto-update last ran." }, boardStatus),
     readTool(deps, { name: "needs_attention", title: "Needs attention", inputSchema: objectSchema({ detail: DETAIL_SCHEMA }),
-      description: "Everything on the board to act on, most urgent first: session asks, Needs-you cards, crashed runs and the tickets they hold, approved pull requests stuck out of the merge queue (green and unqueued, armed and BLOCKED, or not armed, for more than 20 minutes), a board that starts nothing it could, a board that holds every queued run on purpose for longer than the watchdog's no-start window, and open pull requests that conflict or are red. Each item names the tool that acts on it." }, needsAttention),
+      description: "Everything on the board to act on, most urgent first: session asks, Needs-you cards, crashed runs and the tickets they hold, approved pull requests stuck out of the merge queue (green and unqueued, armed and BLOCKED, or not armed, for more than 20 minutes), a board that starts nothing it could, a board that holds every queued run on purpose for longer than the watchdog's no-start window, a queue held behind a run waiting on a person, a tracker near or at its issue limit, a workflow whose runs never start, and open pull requests that conflict or are red. Each item names the tool that acts on it." }, needsAttention),
     readTool(deps, { name: "ticket", title: "Ticket", inputSchema: objectSchema({ key: KEY_SCHEMA, detail: DETAIL_SCHEMA }, ["key"]),
       description: "One run on the board: its phase, status, outcome, plan step, card line, blockers, each pull request with its state, review and checks, and the last 10 run-log events." }, ticket),
     readTool(deps, { name: "search_tickets", title: "Search tickets", inputSchema: objectSchema({ query: { type: "string", description: "words to search the tracker's tickets for" },
@@ -230,13 +230,20 @@ function checksWords(head: PullHead | undefined): string {
 
 /** `needs_attention`: the list of what to act on, most urgent first. */
 async function needsAttention(deps: ReadDeps, args: Args): Promise<ToolAnswer> {
-  const [asks, queue, health] = await Promise.all([readAsks(deps.board), readQueue(deps.board), settled(readHealth(deps.board))]);
+  const [asks, queue, health, signals] = await Promise.all([readAsks(deps.board), readQueue(deps.board), settled(readHealth(deps.board)), settled(readBoardSignals(deps.board))]);
   const now = deps.now();
-  const items = attentionItems({ asks: asks.asks, queue, health: health.value }, now);
-  if (wantsDetail(args)) return { text: detailText({ items, healthFailure: health.failure }, [ATTENTION_ITEMS], "needs_attention without detail") };
-  const unread = health.failure === null ? "" : ` (board health unread, so a board that starts nothing is not checked: ${oneLine(health.failure, 100)})`;
+  const items = attentionItems({ asks: asks.asks, queue, health: health.value, signals: signals.value?.signals ?? null }, now);
+  if (wantsDetail(args)) return { text: detailText({ items, healthFailure: health.failure, signalsFailure: signals.failure }, [ATTENTION_ITEMS], "needs_attention without detail") };
+  const unread = unreadWords(health.failure, signals.failure);
   const head = items.length === 0 ? `Nothing needs attention${unread}.` : `${items.length} item${items.length === 1 ? "" : "s"} need${items.length === 1 ? "s" : ""} attention, most urgent first${unread}:`;
   return { text: fitLines(head, items.map((item) => itemLine(item, now))) };
+}
+
+/** What `needs_attention` could not check, given why the health read (`healthFailure`) and the signals read (`signalsFailure`) failed, each null when it did not: a clause per failed read, or nothing. PURE. */
+function unreadWords(healthFailure: string | null, signalsFailure: string | null): string {
+  const health = healthFailure === null ? "" : ` (board health unread, so a board that starts nothing is not checked: ${oneLine(healthFailure, 100)})`;
+  const signals = signalsFailure === null ? "" : ` (board signals unread: ${oneLine(signalsFailure, 100)})`;
+  return `${health}${signals}`;
 }
 
 /** `board_status`: whether the board is up, its version, slots, pause, runs and why each queued one waits, the last hour's failures, the last start, and the host's health (A11-478). */

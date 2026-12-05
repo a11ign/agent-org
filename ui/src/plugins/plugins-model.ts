@@ -2,7 +2,7 @@
 //
 // THE PAGE DRAWS WHAT THE SERVER RETURNS. A plugin's state, its checks, its fix, why a control is off and the sentence that confirms one are `pluginHealth`'s (`/api/plugins`); a Claude plugin's
 // install, its contract and its mismatches are `pluginProblems`'. What is here is only the choosing between them, and the few words the boards fix (a concern's purpose, "Checks pass").
-import type { Change, EditFile, PluginsAnswer, SettingsView } from "../api/types.ts";
+import type { EditFile, PluginsAnswer, SettingsView } from "../api/types.ts";
 import { CONCERNS, controlsOf, isProviderLine, ofAnotherPlugin, type ControlName } from "../../../src/ticket-mode/plugins-section.ts";
 import type { Row } from "../../../src/ticket-mode/settings-view.ts";
 import { isControlRow, visibleGroups, type RowGroup } from "../settings/settings-model.ts";

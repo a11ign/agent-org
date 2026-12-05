@@ -12,6 +12,7 @@ import type { PullRecord, PullRecordCheck, PullRecordReview } from "../plugins/c
 import { actionTool } from "./action-tools.ts";
 import { type Args, CONFIRM_SCHEMA, confirmRefusal, DETAIL_SCHEMA, KEY_SCHEMA, keyArg, objectSchema, optionalText, textArg, wantsDetail } from "./args.ts";
 import type { BoardClient } from "./board-client.ts";
+import { isPending, isRed } from "./check-state.ts";
 import { CONCISE_BYTES, detailText, fitLines, oneLine, type TrimmableList } from "./cap.ts";
 import type { Tool, ToolAnswer } from "./protocol.ts";
 
@@ -24,14 +25,9 @@ type Closed = Readonly<{ url: string; key: string; heading: string; branch: stri
 const READS_HOST = { readOnlyHint: true, openWorldHint: true } as const;
 const CLOSES_PULL = { readOnlyHint: false, destructiveHint: true, openWorldHint: true } as const;
 
-const PULL_SCHEMA = { type: "string", description: "the pull request: its address (https://github.com/owner/repo/pull/5740), owner/repo#5740, or repo#5740 for a repository the board works in" } as const;
-
-/** The conclusions that are a pass. */
-const GREEN = new Set(["SUCCESS", "NEUTRAL", "SKIPPED"]);
+export const PULL_SCHEMA = { type: "string", description: "the pull request: its address (https://github.com/owner/repo/pull/5740), owner/repo#5740, or repo#5740 for a repository the board works in" } as const;
 
 const short = (sha: string): string => sha.slice(0, 7);
-const isPending = (check: PullRecordCheck): boolean => check.status !== "COMPLETED" || check.conclusion === null;
-const isRed = (check: PullRecordCheck): boolean => !isPending(check) && !GREEN.has(check.conclusion ?? "");
 const names = (checks: readonly PullRecordCheck[]): string => checks.map(({ name }) => name).join(", ");
 
 /** The lists `detail: true` may trim to fit, each read oldest first but the overlap, which is newest first. */

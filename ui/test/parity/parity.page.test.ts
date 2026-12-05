@@ -49,7 +49,7 @@ async function open(scene: Scene, width: number): Promise<Open> {
   return { page, context };
 }
 
-const openAll = (page: Page) => page.evaluate(() => document.querySelectorAll("details").forEach((node) => { node.open = true; }));
+const openAll = (page: Page) => page.evaluate(() => { for (const node of document.querySelectorAll("details")) node.open = true; });
 
 /** This machine's instance, offering models, as the Settings and Plugins pages read it. */
 const machineWithModels = (): Parameters<typeof serveInstance>[1] => ({ stand: { ...machineStand(), instances: { here: { ...machineStand().instances?.here, config: modelsConfig() } } } });

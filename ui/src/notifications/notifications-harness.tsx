@@ -24,8 +24,8 @@ export const failedRun = (fields: Partial<Run> & Readonly<{ minutes?: number }> 
 /** `post` for a board that keeps its runs: a dismiss removes that run, Clear all removes every finished one, and the answer is the runs left. */
 export const keeping = (view: WriterBoard["view"]): InstanceAnswers["post"] => (path, body) => {
   const one = /\/api\/writer\/([^/]+)\/dismiss$/.exec(path);
-  if (one !== null) view.runs = view.runs.filter((run) => run.id !== one[1]);
-  if (path === "/api/writer/dismiss-finished") view.runs = view.runs.filter((run) => run.phase !== "finished" || !(body as { ids: string[] }).ids.includes(run.id));
+  if (one !== null) view.show(view.runs.filter((run) => run.id !== one[1]));
+  if (path === "/api/writer/dismiss-finished") view.show(view.runs.filter((run) => run.phase !== "finished" || !(body as { ids: string[] }).ids.includes(run.id)));
   return { runs: view.runs };
 };
 

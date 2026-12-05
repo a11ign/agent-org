@@ -1,12 +1,12 @@
 import { act, fireEvent, render } from "@testing-library/react";
-import { PERSONAL, queueingConfig, standFetch, type InstanceAnswers, type Stand } from "../../test/fixtures.ts";
+import { PERSONAL, queueingConfig, standFetch, standInTab, type InstanceAnswers, type Stand } from "../../test/fixtures.ts";
 import { addressOf, detailStand, queueOf, RUNS_OF, TERMINAL, type RunFields, type State } from "../../test/run-detail/run-detail-stand.ts";
 import { RunsApp } from "../runs/RunsApp.tsx";
 import { headerButtons, pageFor, posts, screen, textOf, waitFor, within } from "./run-detail-harness.tsx";
 import { NO_TERMINAL, RUN_ENDED, TAB_BLOCKED } from "./use-talk.ts";
 
 const press = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
-const blankTab = () => ({ closed: false, close: rstest.fn(), location: { href: "about:blank" } });
+const blankTab = () => standInTab("about:blank");
 const queueReads = (fetchWith: { requests: readonly { method: string; path: string }[] }) => fetchWith.requests.filter(({ method, path }) => method === "GET" && path.endsWith("/api/queue")).length;
 
 describe("a press of a header button", () => {

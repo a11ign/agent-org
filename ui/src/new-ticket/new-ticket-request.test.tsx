@@ -3,6 +3,7 @@ import type { Fetch } from "../api/request.ts";
 import { STAGES, writerRun, type Run, type WriterBoard } from "./new-ticket-fixtures.ts";
 import { dialog, inDialog, openDialog, pageOver, sent, standOn, pageWith, strips, textOf, typeRequest, writeButton } from "./new-ticket-harness.tsx";
 import { writerBoard } from "./new-ticket-fixtures.ts";
+import { standInTab } from "../../test/fixtures.ts";
 
 // The Sending, Refused and Manual boards, and what the dialog does with the request: Quick and Grill, Auto and Manual, the server's refusal, and a request that carries on with the dialog closed.
 
@@ -43,7 +44,7 @@ const click = (name: string | RegExp) => fireEvent.click(inDialog().getByRole("b
 
 /** The blank tab a Grill opens in the click: a stand-in window, and the spy that hands it out. */
 function blankTab() {
-  const tab = { closed: false, close: rstest.fn(), location: { href: "" } };
+  const tab = standInTab();
   return { tab, open: rstest.spyOn(window, "open").mockReturnValue(tab as never) };
 }
 
@@ -126,7 +127,7 @@ describe("sending a request with a placement", () => {
   });
 
   it("sends Grill as the mode", async () => {
-    const { tab, open } = blankTab();
+    const { open } = blankTab();
     const { base } = await pageOver([], accepting(true));
     sendRequest({ mode: "grill" });
     await waitFor(() => expect(sent(base)).toEqual([{ request: REQUEST, mode: "grill", placement: "auto" }]));

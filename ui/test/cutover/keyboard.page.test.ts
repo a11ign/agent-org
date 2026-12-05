@@ -47,7 +47,7 @@ const settingsStand = (): Stand => {
 };
 
 /** Walks the page and holds it to the rules: it stops on at least `least` elements, every one rings, and no control the page draws is left out. */
-async function walked(page: Page, least: number): Promise<string[]> {
+async function assertKeyboardWalk(page: Page, least: number): Promise<string[]> {
   const stops = await tabThrough(page);
   expect(stops.length).toBeGreaterThanOrEqual(least);
   expect(stops.filter(({ ringed }) => !ringed).map(({ name }) => name)).toEqual([]);
@@ -56,7 +56,7 @@ async function walked(page: Page, least: number): Promise<string[]> {
 }
 
 /** The dialog named `name` keeps the focus: `presses` Tabs and as many Shift+Tabs never leave it, and Escape closes it with the focus on the control that opened it. */
-async function holdsFocus(page: Page, dialogSelector: string, opener: () => Promise<boolean>): Promise<void> {
+async function assertHoldsFocus(page: Page, dialogSelector: string, opener: () => Promise<boolean>): Promise<void> {
   for (const key of ["Tab", "Shift+Tab"]) {
     for (let press = 0; press < 30; press += 1) {
       await page.keyboard.press(key);
@@ -74,7 +74,7 @@ describe("Tickets", () => {
   it("is reached by the keyboard from the sidebar to the last row, each control with a ring", async () => {
     const { page, context } = await open("/tickets", withWriter({ stand: ticketsBoardStand() }));
     await page.getByRole("region", { name: "Backlog" }).waitFor();
-    const names = await walked(page, 40);
+    const names = await assertKeyboardWalk(page, 40);
     // The bell is the sidebar's first control, then the instance switcher.
     expect(names[0]).toMatch(/^Notifications, 0/);
     expect(names[1]).toMatch(/^Instance/);
@@ -86,7 +86,7 @@ describe("Tickets", () => {
     const { page, context } = await open("/tickets", withWriter({ stand: ticketsBoardStand() }));
     await page.getByLabel("Select A11-24").waitFor();
     await page.getByLabel("Select A11-65").check();
-    const names = await walked(page, 30);
+    const names = await assertKeyboardWalk(page, 30);
     expect(names).toEqual(expect.arrayContaining(["Run options", "Queue 1 ticket"]));
     await page.getByRole("button", { name: "Run options" }).click();
     const popover = page.getByRole("dialog", { name: "Run options" });
@@ -116,7 +116,7 @@ describe("New ticket", () => {
       expect(await unreached(page, "[role=dialog]")).toEqual([]);
     }
     await page.evaluate(() => (document.activeElement as HTMLElement).blur());
-    await holdsFocus(page, "[role=dialog]", isFocused(page, "New ticket"));
+    await assertHoldsFocus(page, "[role=dialog]", isFocused(page, "New ticket"));
     await context.close();
   });
 });
@@ -125,7 +125,7 @@ describe("Runs and Run detail", () => {
   it("Runs is reached from the sidebar to the last row", async () => {
     const { page, context } = await open("/runs", { stand: runsStand() });
     await page.locator(".run-row").first().waitFor();
-    const names = await walked(page, 40);
+    const names = await assertKeyboardWalk(page, 40);
     expect(names).toEqual(expect.arrayContaining(["Change limit", "Pause"]));
     await context.close();
   });
@@ -135,7 +135,7 @@ describe("Runs and Run detail", () => {
     await page.locator(".run-row").first().waitFor();
     for (const key of TICKABLE.slice(0, 2)) await page.getByRole("checkbox", { name: `Select ${key} to publish` }).check();
     await page.getByRole("region", { name: "Selected runs" }).waitFor();
-    const names = await walked(page, 20);
+    const names = await assertKeyboardWalk(page, 20);
     expect(names.some((name) => /^Publish/.test(name))).toBe(true);
     await context.close();
   });
@@ -147,7 +147,7 @@ describe("Runs and Run detail", () => {
   ])("Run detail of %s is reached from the breadcrumb to the Properties", async (_name, stand, address) => {
     const { page, context } = await open(address, { stand: stand() });
     await page.getByRole("navigation", { name: "Breadcrumb" }).waitFor();
-    const names = await walked(page, 8);
+    const names = await assertKeyboardWalk(page, 8);
     expect(names).toContain("Runs");
     await context.close();
   });
@@ -163,7 +163,7 @@ describe("Settings", () => {
 
   it.each(["/settings/models", "/settings/workers", "/settings/machine"])("%s is reached from the sidebar to its last control", async (path) => {
     const { page, context } = await opened(path);
-    await walked(page, 12);
+    await assertKeyboardWalk(page, 12);
     await context.close();
   });
 
@@ -172,7 +172,7 @@ describe("Settings", () => {
     await page.getByLabel("tickets.writer.model", { exact: true }).fill("sonnet");
     await page.getByRole("button", { name: "Review changes" }).click();
     await page.getByRole("dialog", { name: "Review changes" }).waitFor();
-    await holdsFocus(page, "[role=dialog]", isFocused(page, "Review changes"));
+    await assertHoldsFocus(page, "[role=dialog]", isFocused(page, "Review changes"));
     await context.close();
   });
 });
@@ -188,7 +188,7 @@ describe("Plugins", () => {
   it("Integrations is reached from the sidebar to its last control, with every card open", async () => {
     const { page, context } = await opened();
     for (const head of await page.locator(".plugin-head[aria-expanded=false]").all()) await head.click();
-    await walked(page, 20);
+    await assertKeyboardWalk(page, 20);
     await context.close();
   });
 
@@ -196,7 +196,7 @@ describe("Plugins", () => {
     const { page, context } = await opened();
     await page.getByRole("tab", { name: /^Claude plugins/ }).click();
     await page.getByRole("region", { name: "a11ign" }).waitFor();
-    await walked(page, 12);
+    await assertKeyboardWalk(page, 12);
     await context.close();
   });
 
@@ -207,7 +207,7 @@ describe("Plugins", () => {
     await uninstall.waitFor();
     await uninstall.click();
     await page.getByRole("dialog").waitFor();
-    await holdsFocus(page, "[role=dialog]", () => uninstall.evaluate((element) => element === document.activeElement));
+    await assertHoldsFocus(page, "[role=dialog]", () => uninstall.evaluate((element) => element === document.activeElement));
     await context.close();
   });
 });

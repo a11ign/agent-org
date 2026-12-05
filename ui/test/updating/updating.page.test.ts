@@ -28,7 +28,7 @@ const NORMAL = { version: "v0.273.0", note: null, next: "v0.280.0" };
 const BREAKING = { version: "v0.273.0", note: NOTE, next: null };
 const BACK = { version: "v0.280.0", note: null, next: null };
 
-type Opened = Readonly<{ page: Page; context: BrowserContext; link: ReturnType<typeof instance>["link"] }>;
+type Opened = Readonly<{ page: Page; context: BrowserContext; link: ReturnType<typeof linkOf> }>;
 
 /** The Tickets page open on `update`, at `width`, with the clock the test drives, once its sidebar has the instance's counts. */
 async function openOn(update: object, width: number, path = "/tickets"): Promise<Opened> {
@@ -43,15 +43,26 @@ async function openOn(update: object, width: number, path = "/tickets"): Promise
   return { page, context, link };
 }
 
-/** The instance the page is left open on: the Tickets board's, whose queue says `update` and whose service answers 503 while `down` is set. */
+/** The instance the page is left open on: the Tickets board's, whose queue says `update` and whose service answers 503 while its link is stopped. */
 function instance(update: object) {
-  const link = { down: false, update };
+  const link = linkOf(update);
   const base = ticketsBoardStand();
   const answers = base.instances!.personal;
   const live = { ...answers };
-  Object.defineProperty(live, "queue", { enumerable: true, get: () => ({ ...answers.queue, update: link.update }) });
-  Object.defineProperty(live, "queueFails", { enumerable: true, get: () => (link.down ? { status: 503, error: "service unavailable" } : undefined) });
+  Object.defineProperty(live, "queue", { enumerable: true, get: () => ({ ...answers.queue, update: link.update() }) });
+  Object.defineProperty(live, "queueFails", { enumerable: true, get: () => (link.down() ? { status: 503, error: "service unavailable" } : undefined) });
   return { link, stand: { ...base, instances: { personal: live } } satisfies Stand };
+}
+
+/** The page's way to the instance, up on `update` at first: `stop` takes the service down, and `startOn` brings it back on another version. */
+function linkOf(update: object) {
+  const state = { down: false, update };
+  return {
+    stop: () => { state.down = true; },
+    startOn: (next: object) => { state.down = false; state.update = next; },
+    update: () => state.update,
+    down: () => state.down,
+  };
 }
 
 const title = (page: Page) => page.getByRole("heading", { level: 1 });
@@ -59,7 +70,7 @@ const fits = (page: Page) => page.evaluate(() => ({ scrollWidth: document.docume
 
 /** The service goes down and the page finds it. */
 async function goDown({ page, link }: Opened): Promise<void> {
-  link.down = true;
+  link.stop();
   await runFor(page, 5000);
   await page.locator(".updating-card").waitFor();
 }
@@ -74,8 +85,7 @@ async function runFor(page: Page, ms: number): Promise<void> {
 
 /** The service answers again on the new version, and the page shows Back. */
 async function comeBack({ page, link }: Opened): Promise<void> {
-  link.down = false;
-  link.update = BACK;
+  link.startOn(BACK);
   await runFor(page, 6000);
   await title(page).filter({ hasText: "Updated to v0.280" }).waitFor();
 }

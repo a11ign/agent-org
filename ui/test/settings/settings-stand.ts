@@ -72,11 +72,17 @@ export type SettingsStand = {
     max: (body: { max: number }) => Answered<QueueView>;
     paused: (body: { paused: boolean }) => Answered<QueueView>;
   }>;
+  /** The instance's state becomes `fields`, as a save or a change on the host does, so the next read says it. */
+  change: (fields: Partial<Omit<SettingsStand, "change">>) => void;
 };
 
-export const standOf = (fields: Partial<SettingsStand> = {}): SettingsStand => ({
-  view: () => viewOf(), base: "base-1", choice: { model: "opus", effort: "high", planModel: "opus", planEffort: "high" }, max: 10, paused: false, entries: [], answers: {}, ...fields,
-});
+export const standOf = (fields: Partial<SettingsStand> = {}): SettingsStand => {
+  const stand: SettingsStand = {
+    view: () => viewOf(), base: "base-1", choice: { model: "opus", effort: "high", planModel: "opus", planEffort: "high" }, max: 10, paused: false, entries: [], answers: {}, ...fields,
+    change: (changed) => { Object.assign(stand, changed); },
+  };
+  return stand;
+};
 
 /** The settings view of `files`, over the entries of `keys`, with the saved choice and the queue's number of workers. */
 export function viewOf(files: Files = BOARD_FILES, { keys = BOARD_KEYS, max = 10, saved = {} }: Readonly<{ keys?: readonly string[]; max?: number; saved?: Partial<SavedChoice> }> = {}): SettingsView {
@@ -148,19 +154,19 @@ export function answerSettings(state: SettingsStand, path: string, request: Read
     case "/api/choice": {
       const own = answers.choice?.(body as Partial<SavedChoice>);
       if (own !== undefined) return answer(own);
-      state.choice = { ...state.choice, ...(body as Partial<SavedChoice>) };
+      state.change({ choice: { ...state.choice, ...(body as Partial<SavedChoice>) } });
       return answer({ choice: state.choice });
     }
     case "/api/max": {
       const own = answers.max?.(body as { max: number });
       if (own !== undefined) return answer(own);
-      state.max = Number(body.max);
+      state.change({ max: Number(body.max) });
       return answer(queueAfter(state));
     }
     case "/api/paused": {
       const own = answers.paused?.(body as { paused: boolean });
       if (own !== undefined) return answer(own);
-      state.paused = body.paused === true;
+      state.change({ paused: body.paused === true });
       return answer(queueAfter(state));
     }
     default:

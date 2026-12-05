@@ -31,7 +31,8 @@ const LISTED: readonly Run[] = [
   { ...RUNS.failed, id: "n3", failure: "A11-314 could not be read from the tracker: fetch failed", finishedAt: Date.now() - 120 * 60_000 } as Run,
 ];
 
-type Opened = Readonly<{ page: Page; context: BrowserContext; view: { runs: Run[] } }>;
+/** The page, and `replaceRun`, which puts `run` in place of the writer's run of the same id, for the next read to list. */
+type Opened = Readonly<{ page: Page; context: BrowserContext; replaceRun: (run: Run) => void }>;
 
 /** A page of the board at `width` over a machine that writes tickets whose writer lists `runs`; a dismiss or Clear all removes what it names from them. */
 async function open(runs: readonly Run[], route = "/tickets", width = DESKTOP.width): Promise<Opened> {
@@ -51,7 +52,8 @@ async function open(runs: readonly Run[], route = "/tickets", width = DESKTOP.wi
   await page.goto(`${site.origin}${route}`);
   // The bell is in the static page: it is the page's own once it counts the finished requests, which are read after the page has hydrated.
   await page.getByRole("button", { name: `Notifications, ${runs.filter(({ phase }) => phase === "finished").length}`, exact: true }).waitFor();
-  return { page, context, view: stand.view };
+  const replaceRun = (next: Run) => { stand.view.runs = stand.view.runs.map((run) => (run.id === next.id ? next : run)); };
+  return { page, context, replaceRun };
 }
 
 const bell = (page: Page) => page.getByRole("button", { name: /^Notifications, \d+$/ });
@@ -129,11 +131,14 @@ describe("the panel, in Chromium", () => {
     await page.getByRole("button", { name: "Notifications, 2" }).waitFor();
     await page.reload();
     await page.getByRole("button", { name: "Notifications, 2" }).waitFor();
+    await bell(page).click();
+    expect(await panel(page).getByRole("button", { name: /^Clear notification: / }).count()).toBe(2);
+    expect(await panel(page).getByRole("button", { name: "Clear notification: done, 14 min ago" }).count()).toBe(0);
     await context.close();
   });
 });
 
-type Board = Readonly<{ name: string; file: string; runs: readonly Run[]; drive: (page: Page, view: { runs: Run[] }) => Promise<void> }>;
+type Board = Readonly<{ name: string; file: string; runs: readonly Run[]; drive: (page: Page, replaceRun: Opened["replaceRun"]) => Promise<void> }>;
 
 /** Reads the requests again, as the poll does every 5 s. */
 const readAgain = (page: Page) => page.evaluate(() => window.dispatchEvent(new Event("focus")));
@@ -150,18 +155,18 @@ const BOARDS: readonly Board[] = [
   },
   {
     name: "AtomautNewTicketDone", file: "just-done", runs: [...LISTED, { ...RUNS.writing, id: "nx", request: REQUEST } as Run],
-    drive: async (page, view) => {
+    drive: async (page, replaceRun) => {
       await page.getByRole("region", { name: "New ticket request" }).waitFor();
-      view.runs = view.runs.map((run) => (run.id === "nx" ? ({ ...RUNS.done, id: "nx", request: REQUEST, finishedAt: Date.now() } as Run) : run));
+      replaceRun({ ...RUNS.done, id: "nx", request: REQUEST, finishedAt: Date.now() } as Run);
       await readAgain(page);
       await panel(page).getByText("New", { exact: true }).waitFor();
     },
   },
   {
     name: "AtomautNewTicketFailed", file: "just-failed", runs: [...LISTED, { ...RUNS.writing, id: "nx", request: REQUEST } as Run],
-    drive: async (page, view) => {
+    drive: async (page, replaceRun) => {
       await page.getByRole("region", { name: "New ticket request" }).waitFor();
-      view.runs = view.runs.map((run) => (run.id === "nx" ? ({ ...RUNS.failed, id: "nx", finishedAt: Date.now() }) : run) as Run);
+      replaceRun({ ...RUNS.failed, id: "nx", finishedAt: Date.now() } as Run);
       await readAgain(page);
       await panel(page).getByText("New", { exact: true }).waitFor();
     },
@@ -171,9 +176,9 @@ const BOARDS: readonly Board[] = [
 describe("the boards fit at 1440px and at 390px", () => {
   it.each(BOARDS)("$name", async (board) => {
     for (const screen of SCREENS) {
-      const { page, context, view } = await open(board.runs, "/tickets", screen.width);
+      const { page, context, replaceRun } = await open(board.runs, "/tickets", screen.width);
       try {
-        await board.drive(page, view);
+        await board.drive(page, replaceRun);
         const { scrollWidth, clientWidth } = await fit(page);
         expect(overflowProblem({ route: board.name, width: screen.width, scrollWidth, clientWidth })).toBeNull();
         await capture(page, board.file, screen);

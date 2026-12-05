@@ -43,6 +43,11 @@ describe("a ticket's After-merge check rows", () => {
     ]);
   });
 
+  it("say no ticket was requested for a check parked on a machine when the instance sends the request as null", () => {
+    const rows = checkRowsOf([check({ runner: "agent", needs: { capability: "chairman-mac", request: null } })], NOW);
+    expect(rows.map(({ detail }) => detail)).toEqual(["cannot run here: needs chairman-mac · listed 2 d ago"]);
+  });
+
   it("say what a closed check was closed with and by whom, and what became of a failure", () => {
     const rows = checkRowsOf([
       check({ state: "passed", result: "no lost run from 2026-10-24 to 2026-10-31", closedBy: "board" }),

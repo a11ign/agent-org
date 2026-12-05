@@ -58,7 +58,7 @@ function childEnv(host: string, ticket?: string): NodeJS.ProcessEnv {
 
 test("agent-org mcp starts, lists its tools, and answers board_status and needs_attention from the board, sending the key", async () => {
   const routes = { "GET /api/queue": queueOf(REAL_CASES), "GET /api/config": { choice: { model: "sonnet", effort: "high" }, version: "v0.360.0" },
-    "GET /api/health": healthOf(), "GET /api/session-asks": { at: NOW, asks: [A11_256_ASK] } };
+    "GET /api/health": healthOf(), "GET /api/session-asks": { at: NOW, asks: [A11_256_ASK] }, "GET /api/board-signals": { at: NOW, signals: [] } };
   const stateDir = tmpDir("mcp-key-");
   const key = boardKey(boardKeyPath(stateDir));
   const board = await serveFakeBoard(routes, key);
@@ -172,8 +172,14 @@ test("A11-504: agent-org mcp's config reads a setting from the board with the ke
 
 test("A11-505: repo_file is offered after the pull request tools and is this server's under any name", () => {
   const names = boardTools(fakeBoard({})).map(({ name }) => name);
-  assert.deepEqual(names.slice(names.indexOf("pr"), names.indexOf("pr") + 4), ["pr", "close_pr", "repo_file", "pair_code"]);
+  assert.deepEqual(names.slice(names.indexOf("pr"), names.indexOf("pr") + 5), ["pr", "close_pr", "arm", "repo_file", "pair_code"]);
   assert.ok(OWN_TOOL_NAMES.includes("repo_file"));
+});
+
+test("A11-506: arm is offered and listed, and, a generic name, is refused to a run only under agent-org", () => {
+  assert.ok(boardTools(fakeBoard({})).some(({ name }) => name === "arm"));
+  assert.ok(MCP_TOOL_NAMES.includes("arm"));
+  assert.ok(!OWN_TOOL_NAMES.includes("arm"));
 });
 
 test("A11-505: the Done-when's call, repo_file {repo: \"agent-org\", path: \"docs/human-waits.md\"}, through agent-org mcp returns the file from the board's route over the code host", async () => {

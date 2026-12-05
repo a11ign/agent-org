@@ -1,7 +1,8 @@
 import { runActions } from "../../../src/ticket-mode/board-view/pull-status-and-notes.ts";
-import { boardRuns, completed, queuedRun, queueWith, ready, runsStand, working, type RunFields } from "../../test/runs/runs-stand.ts";
+import { completed, queuedRun, queueWith, ready, runsStand, working, type RunFields } from "../../test/runs/runs-stand.ts";
 import { ACTION_NAME, TALK_TITLE } from "./run-actions.ts";
 import { buttonsOf, fireEvent, pageOn, posts, rowOf, screen, textOf, waitFor, within } from "./runs-harness.tsx";
+import { standInTab } from "../../test/fixtures.ts";
 
 const MINUTE = 60_000;
 const key = (fields: RunFields) => (fields.ticket as { key: string }).key;
@@ -103,8 +104,6 @@ describe("a press", () => {
 });
 
 describe("Talk to it", () => {
-  const withTerminal = (post: () => unknown) => runsStand({ runs: boardRuns(), terminal: "https://worker.example/{workspace}/{pane}", post });
-
   it("posts talk, and with no terminal named opens no tab", async () => {
     const open = rstest.spyOn(window, "open");
     const { fetchWith } = await pageOn(stand(() => queueWith(RUNS)));
@@ -115,7 +114,7 @@ describe("Talk to it", () => {
   });
 
   it("opens a blank tab in the click when the machine names a terminal, and closes it when the post is refused", async () => {
-    const tab = { closed: false, close: rstest.fn(), location: { href: "about:blank" } };
+    const tab = standInTab("about:blank");
     const open = rstest.spyOn(window, "open").mockReturnValue(tab as never);
     const run = { ...talking, ticket: { key: "A11-13", title: "a talk session" } };
     await pageOn(runsStand({ runs: [run], terminal: "https://worker.example/{workspace}/{pane}", post: () => ({ status: 409, error: "no session" }) }));
@@ -127,7 +126,7 @@ describe("Talk to it", () => {
   });
 
   it("points the tab at the run's terminal once the queue shows one", async () => {
-    const tab = { closed: false, close: rstest.fn(), location: { href: "about:blank" } };
+    const tab = standInTab("about:blank");
     const open = rstest.spyOn(window, "open").mockReturnValue(tab as never);
     const live = { ...talking, workspace: "ws-9", pane: "p-9" };
     await pageOn(runsStand({ runs: [live], terminal: "https://worker.example/{workspace}/{pane}", post: () => queueWith([live]) }));

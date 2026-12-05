@@ -30,7 +30,7 @@ import { persistentRoles } from "./project-roles.ts";
 import { stateEntryPath } from "./host-config.ts";
 import { hostExposure } from "./plugins/host-exposure.ts";
 import { rows } from "./plugins/rows.ts";
-import { codeOf, describe, hangConfFindings, HANG_CONF, pathOf, realHostReads, standing, type Finding, type HostReads } from "./hang-settings.ts";
+import { asRoot, codeOf, describe, hangConfFindings, HANG_CONF, pathOf, realHostReads, standing, type Finding, type HostReads } from "./hang-settings.ts";
 
 // The hang settings' text and findings live in hang-settings.ts, which the instance reads without this module's project resolution; they are this module's to the CLI and its callers.
 export { hangConfFindings, HANG_APPLY, HANG_CONF, HANG_CONF_PATH, HANG_SETTINGS, realHostReads, type Finding, type HostReads } from "./hang-settings.ts";
@@ -95,7 +95,7 @@ export function crashRecordsFindings(reads: HostReads): Finding[] {
     at = pathOf(cause) ?? at;
     if (codeOf(cause) === "ENOENT" && at === PSTORE_ROOT) return [];
     if (codeOf(cause) !== "EACCES" && codeOf(cause) !== "EPERM") return [standing("crash records", "NOT READ", `the crash records under ${PSTORE_ROOT} could not be checked (${describe(cause)}).`)];
-    return [standing("crash records", "CRASH RECORDS NOT READABLE", `${at} is refused to this user, so the next crash needs root to diagnose. As root: \`${PSTORE_APPLY}\`.`)];
+    return [asRoot(standing("crash records", "CRASH RECORDS NOT READABLE", `${at} is refused to this user, so the next crash needs root to diagnose. As root: \`${PSTORE_APPLY}\`.`), PSTORE_APPLY)];
   }
   return [];
 }
@@ -127,8 +127,8 @@ export function kdumpFindings({ readFile }: HostReads): Finding[] {
     return [standing("kdump", "NOT READ", `${KDUMP_LOADED_PATH} could not be read (${describe(cause)}), so whether kdump is loaded is unknown, not "yes".`)];
   }
   if (loaded === "1") return [];
-  return [standing("kdump", "KDUMP NOT LOADED",
-    `${KDUMP_LOADED_PATH} reads ${loaded}: the next crash leaves the pstore excerpt and no full dump. As root: \`${KDUMP_APPLY}\`; then \`cat ${KDUMP_LOADED_PATH}\` reads 1.`)];
+  return [asRoot(standing("kdump", "KDUMP NOT LOADED",
+    `${KDUMP_LOADED_PATH} reads ${loaded}: the next crash leaves the pstore excerpt and no full dump. As root: \`${KDUMP_APPLY}\`; then \`cat ${KDUMP_LOADED_PATH}\` reads 1.`), KDUMP_APPLY)];
 }
 
 /**

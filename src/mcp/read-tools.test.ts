@@ -27,6 +27,7 @@ const ROUTES: Routes = {
   "GET /api/config": CONFIG,
   "GET /api/health": healthOf({ startable: 0, freeSlots: 1, sinceLastStartMs: 12 * MINUTE }, { held: [{ key: "A11-232", reason: "blockers unread: timeout, retrying at 18:05Z" }], restarts: 1 }),
   "GET /api/session-asks": { at: NOW, asks: [A11_256_ASK] },
+  "GET /api/board-signals": { at: NOW, signals: [] },
   "GET /api/host": HOST,
   "GET /api/queue/A11-390": { entry: { ...PR_2017_RUN, ticket: { ...PR_2017_RUN.ticket, title: "Merge the gate fix" }, planSteps: 2, partial: "step 1 of 2: the route", blockers: [{ key: "A11-389", state: "completed", status: "Done" }] }, runLog: LOG },
   "GET /api/search?q=board": [
@@ -133,6 +134,15 @@ test("needs_attention lists the real cases with the tool that acts on each", asy
 test("needs_attention says so when nothing needs attention, and when the health route could not be read", async () => {
   const { text } = await call("needs_attention", {}, { ...ROUTES, "GET /api/queue": queueOf([]), "GET /api/session-asks": { at: NOW, asks: [] }, "GET /api/health": undefined });
   assert.equal(text, "Nothing needs attention (board health unread, so a board that starts nothing is not checked: no route GET /api/health).");
+});
+
+test("A11-533: needs_attention lists the board's signals, and says so when they could not be read", async () => {
+  const signal = { kind: "tracker-full", key: null, reason: "the tracker holds 248 of its 250 issues", since: NOW - HOUR, act: "archive closed issues" };
+  const quiet = { ...ROUTES, "GET /api/queue": queueOf([]), "GET /api/session-asks": { at: NOW, asks: [] } };
+  const { text } = await call("needs_attention", {}, { ...quiet, "GET /api/board-signals": { at: NOW, signals: [signal] } });
+  assert.match(text.split("\n")[1], /^- \[tracker-full\] board: the tracker holds 248 of its 250 issues .*-> archive closed issues$/);
+  const unread = await call("needs_attention", {}, { ...quiet, "GET /api/board-signals": undefined });
+  assert.equal(unread.text, "Nothing needs attention (board signals unread: no route GET /api/board-signals).");
 });
 
 test("ticket answers the phase, outcome, plan step, pull requests with review and checks, blockers and the last 10 log events", async () => {

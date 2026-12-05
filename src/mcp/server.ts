@@ -13,6 +13,7 @@ import { pathToFileURL } from "node:url";
 import { refuseUnknownFlags } from "../lib/cli-flags.ts";
 import { runningToolVersion } from "../install/tool-versions.ts";
 import { actionTools } from "./action-tools.ts";
+import { armTools } from "./arm-tool.ts";
 import { type BoardClient, type BoardClients, readBoardClients } from "./board-client.ts";
 import { configTools } from "./config-tools.ts";
 import { doctorTools } from "./doctor-tool.ts";
@@ -31,16 +32,16 @@ import { trackerTools } from "./tracker-tools.ts";
 const refuseNoPage = async (): Promise<never> => { throw new Error("this server was given no client of the board's page"); };
 const NO_PAGE: BoardClient = { read: refuseNoPage, send: refuseNoPage };
 
-/** A wait of `ms`, for the restart's wait on the board. */
+/** A wait of `ms`, for the restart's wait on the board and arm's wait for the merge queue. */
 const sleep = (ms: number): Promise<void> => new Promise((done) => setTimeout(done, ms));
 
 /**
- * Every tool, read tools first (the board's log, a run's pane, a host setting and the doctor among them), then the board's actions with its restart, the tracker's writes, the pull request tools, a repository's file (A11-505) and the pairing code,
+ * Every tool, read tools first (the board's log, a run's pane, a host setting and the doctor among them), then the board's actions with its restart, the tracker's writes, the pull request tools, the ask to the arm bot (A11-506), a repository's file (A11-505) and the pairing code,
  * over `board`, with `now` as the clock. `page` is the client of the board's page, which only `pair_code` calls (A11-480). `services` are the host's services, which only `restart_board` restarts (A11-504).
  */
 export const boardTools = (board: BoardClient, now: () => number = Date.now, page: BoardClient = NO_PAGE, services: ServiceControl = hostServices()): Tool[] =>
   [...readTools({ board, now }), ...logTools({ board, now }), ...paneTools({ board, now }), ...configTools({ board }), ...doctorTools({ board }), ...actionTools({ board }),
-    ...restartTools({ board, services, sleep, now }), ...trackerTools({ board }), ...pullTools({ board }), ...repoFileTools({ board }), ...pairTools({ board, page, now })];
+    ...restartTools({ board, services, sleep, now }), ...trackerTools({ board }), ...pullTools({ board }), ...armTools({ board, sleep }), ...repoFileTools({ board }), ...pairTools({ board, page, now })];
 
 /** The version `initialize` answers: the release this runs from, or `checkout` for a checkout, which has no tool folder. */
 function versionWords(): string {

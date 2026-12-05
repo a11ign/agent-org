@@ -142,7 +142,9 @@ describe("removing a Claude plugin, and a change that does not go through", () =
     const dialog = await screen.findByRole("dialog");
     settings.base = "base-2";
     fireEvent.click(within(dialog).getByRole("button", { name: "Change" }));
-    await screen.findByRole("button", { name: "Read the plugins again" });
+    const banner = await screen.findByText("Nothing was changed.");
+    expect(banner.parentElement!.textContent).toBe("Nothing was changed. The file changed since you looked: read it again.");
+    expect(screen.getByRole("button", { name: "Read the plugins again" })).toBeTruthy();
   });
 });
 

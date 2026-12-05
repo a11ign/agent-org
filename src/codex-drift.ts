@@ -1,11 +1,12 @@
 // A LEAF, `node:` IMPORTS ONLY, as `host-pnpm.ts` is: `host-units.ts` resolves the project it serves when it is imported, so a check that
-// needs only a binary's output and a config file lives where it can be asked without one.
+// needs only a binary's output and a config file lives where it can be asked without one. Its one other import is a TYPE, erased when it runs.
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import type { Repair } from "./plugins/manifest.ts";
 
 /** The fields of `host-units.ts`'s `Finding` this check sets, declared here so the leaf names no module that resolves a project. */
-type Finding = { unit: string, problem: string, detail: string, manualFix?: boolean, hostProgram?: boolean };
+type Finding = { unit: string, problem: string, detail: string, manualFix?: boolean, hostProgram?: boolean, repair?: Repair };
 
 /** The finding's problem when the client and the daemon are two builds that disagree on a version or a default no config declares. */
 export const CLIENT_DAEMON_DISAGREE = "CODEX CLIENT AND DAEMON DISAGREE";
@@ -15,6 +16,12 @@ export const CODEX_UPDATE_OWNER = "`agent-org agent-tool:update`";
 
 /** How long one read of `codex` may take: the check runs under the tick, and a wedged daemon must not hold it. */
 const CODEX_READ_TIMEOUT_MS = 10_000;
+
+/** The command that starts the daemon: the stopped daemon's repair (A11-500), and the words its finding says. */
+const DAEMON_START = ["app-server", "daemon", "start"] as const;
+
+/** A host with no `codex` is left for a person (A11-500): Codex has a pinned version, and installing it is a move of a pinned tool, which only its owner makes. */
+const CODEX_INSTALL: Repair = { item: "frozen", says: `install Codex at its pin with ${CODEX_UPDATE_OWNER}` };
 
 /** What a failed read said: the errno code when there is one, else the message's first line. @param {unknown} cause @returns {string} */
 const causeOf = (cause: unknown): string => {
@@ -54,13 +61,13 @@ export function codexClientDaemonDrift({ home, run = runProgram, readCodexConfig
 
   const version = asked("codex", ["app-server", "daemon", "version"]);
   if ("absent" in version) {
-    return [{ unit, problem: "CODEX NOT FOUND", manualFix: true, hostProgram: true,
+    return [{ unit, problem: "CODEX NOT FOUND", manualFix: true, hostProgram: true, repair: CODEX_INSTALL,
       detail: `there is no \`codex\` on PATH=${process.env.PATH ?? ""} or in \`${join(home, ".local", "bin")}\`, so whether the CLI and the app-server `
         + "daemon agree is UNKNOWN rather than yes. A host that runs Codex reviewers needs it where the units' PATH finds it." }];
   }
-  const notRunning = (why: string): Finding[] => [{ unit, problem: "CODEX DAEMON NOT RUNNING", manualFix: true,
+  const notRunning = (why: string): Finding[] => [{ unit, problem: "CODEX DAEMON NOT RUNNING", manualFix: true, repair: daemonStart(asked),
     detail: `\`codex app-server daemon version\` ${why}, so the daemon's version and feature defaults were not read and whether it agrees with `
-      + "the CLI is UNKNOWN rather than yes. Start it with `codex app-server daemon start` (this check starts nothing)." }];
+      + `the CLI is UNKNOWN rather than yes. Start it with \`codex ${DAEMON_START.join(" ")}\` (this check starts nothing; \`host:check --fix\` does).` }];
   if ("failure" in version) return notRunning(`failed (${version.failure})`);
   let facts: { status?: unknown, cliVersion?: unknown, appServerVersion?: unknown, managedCodexPath?: unknown };
   try {
@@ -125,6 +132,22 @@ export function codexFeatureDefaults(text: string): Map<string, boolean> {
     }
   }
   return defaults;
+}
+
+/**
+ * THE STOPPED DAEMON'S REPAIR (A11-500): `codex app-server daemon start`, through `asked`, the same reader the check asked with, so it is the `codex` the check found and a test's `run` is the only program it reaches.
+ * It never throws: a start that fails, or a `codex` that has gone, is its line.
+ */
+function daemonStart(asked: ReturnType<typeof askerFor>): Repair {
+  const command = `codex ${DAEMON_START.join(" ")}`;
+  return {
+    says: `run \`${command}\``,
+    run: async () => {
+      const started = asked("codex", [...DAEMON_START]);
+      if ("text" in started) return { ok: true, line: `\`${command}\` ran` };
+      return { ok: false, line: `\`${command}\` ${"absent" in started ? "found no `codex`" : `failed: ${started.failure}`}` };
+    },
+  };
 }
 
 /** The reader of a program's output for `home`: `codex` is tried on the PATH and then in `<home>/.local/bin`, and a program that is not there is `absent`, not a failure. */

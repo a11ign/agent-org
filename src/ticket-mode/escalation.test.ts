@@ -66,6 +66,13 @@ test("A11-275: the rule tells a run that an ask only the person's session can do
   assert.ok(offListRefusal("a needs-human outcome that names no item").includes(ESCALATION_RULE), "a stop that names no item is refused with those words");
 });
 
+test("A11-533: the rule tells planners and workers that a session ask is never a watch over time, which is an After-merge check the Stop hook sends back", () => {
+  const sentence = "A session ask is for something the session does now, never a watch over hours or days: that is an After-merge check, and the Stop hook sends back a session ask that asks for one.";
+  assert.ok(ESCALATION_RULE.includes(sentence));
+  const work = briefText({ ticket, folder: "/f", ticketDir: "/d", attachments: [], clones, worktreeCommand: "w", prOpenCommand: "pr:open" });
+  assert.ok(work.includes(sentence), "the worker's brief quotes it");
+});
+
 test("A11-257: the needs-human example names an item of the list, and the file checks as it is written", () => {
   const example = OUTCOME_EXAMPLES["needs-human"];
   assert.ok(escalationItem(example.escalation) !== undefined);

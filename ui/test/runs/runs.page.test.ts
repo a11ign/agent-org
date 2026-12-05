@@ -114,7 +114,7 @@ describe("no horizontal overflow, and the captures of the four boards", () => {
   ];
 
   /** The page in `state` at `screen`: measured for overflow, and written as `runs-<state>-<W>x<H>.png`. */
-  async function captured({ name, serving, ready, drive }: State, screen: (typeof SCREENS)[number]): Promise<void> {
+  async function assertFitsThenCapture({ name, serving, ready, drive }: State, screen: (typeof SCREENS)[number]): Promise<void> {
     const { page, context } = await open(serving(), screen.width);
     try {
       await page.setViewportSize(screen);
@@ -130,7 +130,7 @@ describe("no horizontal overflow, and the captures of the four boards", () => {
   }
 
   it.each(STATES)("$name fits at 1440px and at 390px", async (state) => {
-    for (const screen of SCREENS) await captured(state, screen);
+    for (const screen of SCREENS) await assertFitsThenCapture(state, screen);
   });
 
   it("fits at 390px with a long unbroken title and a long note", async () => {

@@ -62,6 +62,11 @@ describe("trackAfter: an outage is a run of reconnecting polls", () => {
     expect(trackAfter(out, good({ version: "v0.280.0", note: null, next: null })).back).toEqual({ to: "v0.280.0", release: "breaking" });
   });
 
+  it("is a normal Back when the outage began on an instance that sends no drain note at all", () => {
+    const out = trackAfter(IDLE, failed({ version: "v0.273.0", next: "v0.280.0" }, 1_000));
+    expect(trackAfter(out, good({ version: "v0.280.0", note: null, next: null })).back).toEqual({ to: "v0.280.0", release: "normal" });
+  });
+
   it("is no Back when the instance came back on the same version: a plain restart, or an update that did not apply", () => {
     const out = trackAfter(IDLE, failed(NORMAL, 1_000));
     expect(trackAfter(out, good(CALM))).toEqual(IDLE);

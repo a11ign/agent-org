@@ -54,7 +54,7 @@ export function trackAfter(track: Track, { state, update, at }: Read): Track {
 function backAfter(known: UpdateInfo | null, update: UpdateInfo | null): Back | null {
   const [before, after] = [known?.version ?? null, update?.version ?? null];
   if (before === null || after === null || before === after) return null;
-  return { to: after, release: known?.note == null ? "normal" : "breaking" };
+  return { to: after, release: known?.note === undefined || known.note === null ? "normal" : "breaking" };
 }
 
 /** Whether an outage has lasted long enough to be Slow, at `now`. PURE. */
