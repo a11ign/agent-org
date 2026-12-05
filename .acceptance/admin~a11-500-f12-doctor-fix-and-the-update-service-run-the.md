@@ -16,3 +16,4 @@ for answer in 'item: `frozen`' 'item: `access`' '| no command |' 'repair: `agent
 done
 # The code the doc describes, and the host file repair that moved nothing is not said to be repaired.
 npx rstest run --config scripts/rstest/rstest.config.ts src/install/doctor-repair.test.ts src/install/update.test.ts src/install/doctor.test.ts src/install/migrate-host.test.ts
+```
