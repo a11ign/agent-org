@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { emptyQueue } from "../queue.ts";
 import type { Entry } from "../queue/queue-entries-and-outcomes.ts";
 import { firingWaits, unroutedWaits, UNROUTED_WAIT_SIGNAL, WAIT_LIMIT_MS, type WaitCase } from "./detect.ts";
+import { verdictNote } from "../board-view/pull-status-and-notes.ts";
 
 const NOW = 1_700_000_000_000;
 const MIN = 60_000;
@@ -32,6 +33,19 @@ test("A11-485: a \"verdict not posted\" run whose head has a retry scheduled is 
   assert.deepEqual(firingWaits(only([run(NOW + 15 * MIN)]), longAgo, NOW), [], "a retry still to come: the pool moves it on, however long the case has been seen");
   assert.deepEqual(firingWaits(only([run(NOW - 10 * MIN)]), longAgo, NOW), [], "a retry due ten minutes ago is the next look's to start");
   assert.deepEqual(firingWaits(only([run(NOW - 31 * MIN)]), longAgo, NOW).map(({ id, since }) => [id, since]), [["verdict-not-posted:A11-10", NOW - 31 * MIN]], "a retry the pool has not made in thirty minutes is a wait nothing moves on");
+});
+
+test("A11-488: a \"verdict not posted\" run whose pull requests have all merged or closed owes no verdict: neither the signal nor the card says it, while one still open keeps it", () => {
+  // As the board held A11-430, A11-452, A11-455 and A11-463 on 2026-12-05: the line a board from before A11-485 recorded, kept after the pull request merged, since the pool watches no run with nothing open.
+  const line = "verdict not posted: the reviewer ended without writing a verdict file";
+  const OTHER = "https://github.com/a11ign/agent-org/pull/2091";
+  const run = (pullStates: Record<string, string>) => ({ ticket: { key: "A11-10" }, phase: "finished", outcome: { kind: "reviewed", prs: [{ repo: "agent-org", url: PULL }, { repo: "agent-org", url: OTHER }] }, pullStates, verdictNotPosted: line });
+  const seenLongAgo = { "verdict-not-posted:A11-10": NOW - 180 * MIN };
+  const fired = (pullStates: Record<string, string>) => firingWaits(only([run(pullStates)]), seenLongAgo, NOW).map(({ id }) => id);
+  assert.deepEqual(fired({ [PULL]: "merged", [OTHER]: "closed" }), [], "every pull request merged or closed: nothing is waited on");
+  assert.equal(verdictNote(run({ [PULL]: "merged", [OTHER]: "closed" }) as unknown as Entry), null, "and the card says nothing of it");
+  assert.deepEqual(fired({ [PULL]: "merged", [OTHER]: "open" }), ["verdict-not-posted:A11-10"], "one still open is still owed its verdict");
+  assert.equal(verdictNote(run({ [PULL]: "merged" }) as unknown as Entry), line, "as is one the board has not read as merged or closed");
 });
 
 test("A11-461: a run working with a wait on the person's session is a wait from the time its worker declared it", () => {
