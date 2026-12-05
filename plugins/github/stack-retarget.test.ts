@@ -97,7 +97,7 @@ test("A11-106: a stacked pull request whose base merged is moved to the default 
 });
 
 const GONE: World = { base: "nbf-1-fit", heads: { "nbf-1-fit": ["CLOSED"] } };
-/** What changes a pull request on GitHub, as `gh` is asked to: its base, its labels, its branch, its state. */
+/** The `gh` calls among `calls` that change a pull request on GitHub: its base, its labels, its branch, its state. */
 const writes = (calls: string[][]) => calls.filter((args) => args[1] === "edit" || args.includes("-X") || ["push", "rebase", "merge", "ready", "close"].includes(args[1] ?? args[0]));
 const MOVED = `${STACKED}: its base nbf-1-fit is gone with nothing merged from it, so it now targets main`;
 

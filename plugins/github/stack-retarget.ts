@@ -2,10 +2,6 @@
 // squash-merges and its branch is not deleted, GitHub does not retarget the stacked one, so it stays aimed at a dead branch. The sweep here moves such a pull request
 // to the repository's default branch with `gh pr edit --base`, reads the base back, and never touches its head: no push, rebase or merge. A base no pull request ever
 // came from (a long-lived branch) is nothing to say. Every call goes through the `gh` it is handed, which is the instance's, with the workers' account.
-//
-// A BASE WHOSE BRANCH IS GONE WITH NOTHING MERGED FROM IT IS MOVED TOO (A11-501). A pull request cannot merge into a deleted branch, so a new base is the only way on, and nothing is lost: its diff
-// against the default branch carries the gone branch's commits. A move that worked is a log line and no note, as a merged base's is. The widened diff is left to the pull request's own review, with no
-// extra flag (the plan's decision): the approval it had was given to its diff against the gone base, and a person who wants that diff read again asks for it.
 import type { AsyncGh, Gh } from "./gh.ts";
 import { pullOf } from "./pull-feedback.ts";
 
@@ -63,9 +59,11 @@ export function sweepRetargets({ gh, ...sweep }: SyncRetargetSweep): Record<stri
 
 /**
  * The steps of one sweep (see the note above): the note each open pull request in `urls` needs, by URL, after the retargets that are due are made. A merged base is moved
- * to the default branch, and so is a base whose branch is gone with nothing merged from it (A11-501); a retarget that fails is a note, tried again on the next sweep. A pull request
+ * to the default branch, and so is a base whose branch is gone with nothing merged from it (A11-501): a pull request cannot merge into a deleted branch, and nothing is lost, since its
+ * diff against the default branch carries the gone branch's commits for its own review to read. A retarget that fails is a note, tried again on the next sweep. A pull request
  * whose base is not one of `stacked` is none of the board's to move, and is left alone. A pull request
  * that cannot be read keeps the note it had (`previous`), and is asked again on the next sweep. A pull request with no note needs nothing said. Its head is never touched.
+ * Each repository's default branch is read once and kept in `defaults`; each move is written to `log`.
  */
 function* retargetSteps({ urls, previous, stacked, defaults, log }: RetargetSweep): Step<Record<string, string>> {
   const notes: Record<string, string> = {};
@@ -143,24 +141,14 @@ function* readPull(url: string): Step<{ base: string; state: string }> {
   return { base: answer.baseRefName, state: String(answer.state) };
 }
 
-/** Moves the pull request's base to `branch`, and reads it back. @returns the reason it did not move, or undefined when it did. */
-function* retarget(url: string, branch: string): Step<string | undefined> {
-  try {
-    yield ["pr", "edit", url, "--base", branch];
-    const after = (yield* readPull(url)).base;
-    return after === branch ? undefined : `GitHub still says the base is ${after}`;
-  } catch (err) {
-    return firstLine(err);
-  }
-}
-
 /** What a move's log line says became of the base, and what its note says of it. */
 type MoveWords = Readonly<{ became: string; why: string }>;
 const MERGED: MoveWords = { became: "merged", why: "whose pull request merged" };
 const GONE: MoveWords = { became: "is gone with nothing merged from it", why: "whose branch is gone" };
 
 /**
- * Moves a pull request off a base it can no longer merge into, a merged one or a gone one (A11-501), to the default branch. A move that worked is a log line and no note.
+ * Moves a pull request off a base it can no longer merge into, a merged one or a gone one (A11-501), to the default branch. `off` names the pull request, its base, the default
+ * branch and the words for what became of the base. A move that worked is a line written to `log` and no note.
  * @returns the note a retarget that failed needs, tried again on the next sweep; undefined when it moved.
  */
 function* moveOff(off: Readonly<{ url: string; base: string; defaultBranch: string } & MoveWords>, log: (line: string) => void): Step<string | undefined> {
@@ -172,6 +160,17 @@ function* moveOff(off: Readonly<{ url: string; base: string; defaultBranch: stri
   }
   log(`${url}: could not be retargeted from ${base} to ${defaultBranch}: ${failure}`);
   return `Needs retarget: ${url} still targets ${base}, ${why}; retarget failed, and agent-org tries again: ${failure}`;
+}
+
+/** Moves the base of the pull request at `url` to `branch`, and reads it back. @returns the reason it did not move, or undefined when it did. */
+function* retarget(url: string, branch: string): Step<string | undefined> {
+  try {
+    yield ["pr", "edit", url, "--base", branch];
+    const after = (yield* readPull(url)).base;
+    return after === branch ? undefined : `GitHub still says the base is ${after}`;
+  } catch (err) {
+    return firstLine(err);
+  }
 }
 
 /** Runs `steps` against a synchronous `gh`. */
