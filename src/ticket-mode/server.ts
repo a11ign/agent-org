@@ -10,7 +10,7 @@
 // browser pairs with, for this machine or for another one it reaches over SSH or https. A browser's cookie opens nothing here. A `Host` that
 // is not this server's is refused, which stops a DNS-rebinding page from reaching it, and a write from another origin is refused. The Linear
 // key never leaves this process.
-import { realpathSync, renameSync, writeFileSync, mkdirSync } from "node:fs";
+import { existsSync, realpathSync, renameSync, writeFileSync, mkdirSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { constants, homedir } from "node:os";
 import { spawn } from "node:child_process";
@@ -45,6 +45,7 @@ import { approve, queuePublish, setMax, pauseQueue, resumeQueue, startAnyway } f
 import { dismissFinishedWriters, dismissWriter, loadQueue, queueWriter, saveQueue, writerOf } from "./queue.ts";
 import { claimantOf, hostFilePath, plansInBatches, readTicketSettings, type TicketSettings } from "./settings.ts";
 import { EFFORTS, MODELS } from "./settings-read.ts";
+import type { View } from "./settings-view.ts";
 import { type Change, type EditFile, previewEdit, restoreBackup, saveEdit } from "./settings-edit.ts";
 import { type PluginsApi, pluginsApi, type PluginsSeam } from "./plugins-api.ts";
 import { PluginCommandRefusal } from "../plugins/manage.ts";
@@ -642,15 +643,22 @@ async function gateRepositories(clones: TicketSettings["clones"]): Promise<reado
   }
 }
 
+/** What `agent-org mcp`'s `config` reads and sets a host setting through (A11-504): the host file and the queue file this board reads, and the Settings page's own view of them, read by the page's own `GET /api/settings`. */
+function settingKeysOf(board: Board): NonNullable<McpRouteDeps["settings"]> {
+  const { paths } = board;
+  return { hostPath: paths.hostPath ?? hostFilePath(), ...(paths.queuePath === undefined ? {} : { queuePath: paths.queuePath }), exists: existsSync,
+    view: async () => ((await readRoute(board, "GET", "/api/settings", new URLSearchParams())) as [number, View])[1] };
+}
+
 /**
  * What the MCP routes act on (A11-476, A11-477): the tracker, the clock, the code host, and the repositories a bare `repo#n` is resolved against, the dependency sweep's when a test names them, else the reviewer gate's;
- * the pool's read of a run's terminal (A11-479), when the pool has one; and the address of the board's page (A11-480), from the exposure, as the terminal's is.
+ * the pool's read of a run's terminal (A11-479), when the pool has one; the address of the board's page (A11-480), from the exposure, as the terminal's is; and the host file a setting is read and set in (A11-504).
  */
 function mcpDepsOf(board: Board): McpRouteDeps {
   const { deps } = board;
   const { readPane } = board.pool;
   return { source: board.source, now: board.now, codeHost: deps.codeHost, repositories: async () => deps.repositories?.() ?? gateRepositories(deps.settings.clones),
-    pageAddress: () => pageAddressOf(deps.exposure, deps.settings.uiPort), ...(readPane === undefined ? {} : { pane: readPane }) };
+    pageAddress: () => pageAddressOf(deps.exposure, deps.settings.uiPort), ...(readPane === undefined ? {} : { pane: readPane }), settings: settingKeysOf(board) };
 }
 
 /** The route table: each request is answered by the first group that names its method and path, and a path none names is a 404. */

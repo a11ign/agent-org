@@ -127,6 +127,11 @@ const pluginEntry = (key: string, file: EditFile): SchemaEntry => ({ key, file, 
 const EXPOSURE_KEY = /^tickets\.providers\.exposure(?:\.|$)/;
 const EXPOSURE_IN_FORCE = "in force after the instance, the page and the terminal restart: run `agent-org start instance`, `agent-org start ui` and `agent-org start terminal`.";
 
+/** The schema entry that describes `key` in `file`, the more exact of two that match, or undefined when none does: what `restoreBackup` and `agent-org mcp`'s `config` (A11-504) read a key's `applies` and `secret` from. */
+export function describedEntry(file: EditFile, key: string): SchemaEntry | undefined {
+  return defaultSchema().filter((entry) => entry.file === file && patternOf(entry.key).pattern.test(key)).sort((a, b) => patternOf(b.key).literal - patternOf(a.key).literal)[0];
+}
+
 /**
  * The schema entry a change's key names, and the path it sets in the file, with a `<name>` filled from the key. A key may match two entries (`routing.guidance.<route>`
  * and its `.what`, since a name may hold dots): the one with the longer literal part is the one it names. A plugin key the page keeps read-only is writable when
@@ -303,7 +308,7 @@ export async function restoreBackup(options: EditOptions, file: EditFile): Promi
   const changes = changedPaths(before, after).map((path): ChangeShown => {
     const key = path.join(".");
     // A key this page does not describe is said to need the board restarted: the page cannot say when it is read.
-    const described = defaultSchema().filter((entry) => entry.file === file && patternOf(entry.key).pattern.test(key)).sort((a, b) => patternOf(b.key).literal - patternOf(a.key).literal)[0];
+    const described = describedEntry(file, key);
     const editable = described?.edit.editable === true ? described.edit : undefined;
     const applies: Applies = editable?.applies ?? "board";
     const was = valueAt(before, path);

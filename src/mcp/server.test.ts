@@ -12,7 +12,7 @@ import { A11_256_ASK, healthOf, NOW, queueOf, REAL_CASES } from "./board-cases.t
 import { serveFakeBoard } from "./fake-board.test.support.ts";
 import { boardTools, startRefusal } from "./server.ts";
 import { fakeBoard } from "./fake-board.test.support.ts";
-import { MCP_TOOL_NAMES } from "./tool-names.ts";
+import { MCP_TOOL_NAMES, OWN_TOOL_NAMES } from "./tool-names.ts";
 
 const BIN = fileURLToPath(new URL("../bin.ts", import.meta.url));
 
@@ -45,6 +45,13 @@ function hostOn(port: number): Readonly<{ host: string; key: string }> {
 }
 
 const rpc = (id: number, method: string, params: Record<string, unknown> = {}) => ({ jsonrpc: "2.0", id, method, params });
+
+/** One tool called through `agent-org mcp` against the board `host` names: its result, from a server that exited 0. */
+async function callTool(host: string, name: string, args: Record<string, unknown> = {}): Promise<Readonly<{ isError: boolean; content: readonly { text: string }[] }>> {
+  const { code, stdout, stderr } = await runMcp(childEnv(host), [rpc(1, "tools/call", { name, arguments: args })]);
+  assert.equal(code, 0, stderr);
+  return (JSON.parse(stdout.trim()) as { result: { isError: boolean; content: { text: string }[] } }).result;
+}
 
 test("agent-org mcp starts, lists its tools, and answers board_status and needs_attention from the board, sending the key", async () => {
   const routes = { "GET /api/queue": queueOf(REAL_CASES), "GET /api/config": { choice: { model: "sonnet", effort: "high" }, version: "v0.360.0" },
@@ -85,11 +92,9 @@ test("A11-480: agent-org mcp's pair_code reads the page's address from the board
   try {
     const host = join(stateDir, "host.json");
     writeFileSync(host, JSON.stringify({ clones: { "agent-org": "/r/agent-org" }, stateDir, tickets: { port: board.port, uiPort: page.port } }));
-    const { code, stdout, stderr } = await runMcp(childEnv(host), [rpc(1, "tools/call", { name: "pair_code", arguments: {} })]);
-    assert.equal(code, 0, stderr);
-    const reply = JSON.parse(stdout.trim()) as { result: { isError: boolean; content: { text: string }[] } };
-    assert.equal(reply.result.isError, false);
-    assert.match(reply.result.content[0].text, /^483920\nType it into https:\/\/agents\.tail1234\.ts\.net:9443\/ within 10 minutes\./);
+    const result = await callTool(host, "pair_code");
+    assert.equal(result.isError, false);
+    assert.match(result.content[0].text, /^483920\nType it into https:\/\/agents\.tail1234\.ts\.net:9443\/ within 10 minutes\./);
     assert.deepEqual(board.calls.map(({ method, path }) => `${method} ${path}`), ["GET /api/page-address"]);
     assert.deepEqual(page.calls.map(({ method, path }) => `${method} ${path}`), ["POST /api/pair-code"]);
   } finally {
@@ -136,4 +141,28 @@ test("the command table runs the server as agent-org mcp, and every tool it offe
 test("A11-479: no tool types into a pane or answers a prompt: a person answers it in the run's terminal", () => {
   const writers = boardTools(fakeBoard({})).map(({ name }) => name).filter((name) => /send|type|keys|press|answer_prompt|trust/.test(name));
   assert.deepEqual(writers, []);
+});
+
+test("A11-504: config and doctor are offered among the read tools and restart_board after the board's actions; restart_board is this server's under any name", () => {
+  const names = boardTools(fakeBoard({})).map(({ name }) => name);
+  assert.deepEqual(names.slice(names.indexOf("pane"), names.indexOf("pane") + 4), ["pane", "config", "doctor", "answer_session_ask"]);
+  assert.deepEqual(names.slice(names.indexOf("add_decision"), names.indexOf("add_decision") + 3), ["add_decision", "restart_board", "file_ticket"]);
+  assert.ok(OWN_TOOL_NAMES.includes("restart_board"));
+  assert.ok(!OWN_TOOL_NAMES.includes("config") && !OWN_TOOL_NAMES.includes("doctor"), "generic names are refused only under the agent-org server");
+});
+
+test("A11-504: agent-org mcp's config reads a setting from the board with the key, and its answer names restart_board", async () => {
+  const stateDir = tmpDir("mcp-config-");
+  const key = boardKey(boardKeyPath(stateDir));
+  const row = { key: "tickets.providers.tracker.ticketLabel", file: "host.json", value: "Ticket mode", source: "host.json", state: "enabled", masked: false, applies: "board", inForce: null, why: null };
+  const board = await serveFakeBoard({ "GET /api/settings/keys?path=tickets.providers.tracker.ticketLabel": { path: row.key, near: [], rows: [row] } }, key);
+  try {
+    const host = join(stateDir, "host.json");
+    writeFileSync(host, JSON.stringify({ clones: { "agent-org": "/r/agent-org" }, stateDir, tickets: { port: board.port } }));
+    const result = await callTool(host, "config", { path: row.key });
+    assert.equal(result.isError, false);
+    assert.equal(result.content[0].text, "1 setting at tickets.providers.tracker.ticketLabel:\ntickets.providers.tracker.ticketLabel = Ticket mode (host.json)\nread only when the board starts: restart_board puts a change in force");
+  } finally {
+    await board.close();
+  }
 });
