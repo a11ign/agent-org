@@ -7,7 +7,7 @@
 //
 // A CASE HAS A STABLE `id`, so the sweep can remember when it first saw one. Where the board already records when a wait began (`waitSince`, `unmergedSince`, a working note's `at`) that is `since`; for the rest `since` is null
 // and the sweep's own first sight stands in for it.
-import { escalationItem } from "../escalation.ts";
+import { escalationItem, type EscalationItem } from "../escalation.ts";
 import { verdictNote, workStatus } from "../board-view/pull-status-and-notes.ts";
 import { holderMove, waitTarget } from "../board-view/long-waits.ts";
 import { openPulls } from "../board-view/view-types-and-filters.ts";
@@ -41,16 +41,27 @@ export type FiringWait = WaitCase & Readonly<{ since: number }>;
 
 const keyOf = (entry: Entry): string => entry.ticket.key;
 
-/** Whether a finished run is a Needs-you card whose `needs-human` stop names no item of the list. */
-const isUnroutedStop = (entry: Entry, entries: readonly Entry[]): boolean =>
-  entry.phase === "finished" && entry.outcome?.kind === "needs-human" && escalationItem(entry.outcome.escalation) === undefined && workStatus(entry, entries) === "needs-you";
+/** Whether the run `entry` is a finished Needs-you card for a `needs-human` stop, as the board reads its status among `entries`. */
+const isNeedsYouStop = (entry: Entry, entries: readonly Entry[]): boolean => entry.phase === "finished" && entry.outcome?.kind === "needs-human" && workStatus(entry, entries) === "needs-you";
 
-/** Every wait on a person the queue holds that names no item of the escalation list, whatever its age: the sweep decides which have lasted. `unanswered` is the asks of the person's session with no answer. PURE. */
+/** The item of the list the `needs-human` stop of the run `entry` names; undefined for any other outcome, and for a stop that names none or an id not on the list. */
+const stopItem = (entry: Entry): EscalationItem | undefined => entry.outcome?.kind === "needs-human" ? escalationItem(entry.outcome.escalation) : undefined;
+
+/** Whether the run `entry` is a Needs-you card among `entries` whose `needs-human` stop names an item of the list: the card routes it to the person. */
+const isRoutedStop = (entry: Entry, entries: readonly Entry[]): boolean => isNeedsYouStop(entry, entries) && stopItem(entry) !== undefined;
+
+/** Whether the run `entry` is a Needs-you card among `entries` whose `needs-human` stop names no item of the list. */
+const isUnroutedStop = (entry: Entry, entries: readonly Entry[]): boolean => isNeedsYouStop(entry, entries) && stopItem(entry) === undefined;
+
+/** Whether the unanswered ask `run` of the person's session names an item of the list: the session's queue and `needs_attention` list it for the person (A11-520). */
+const isRoutedAsk = (run: WaitingRun): boolean => escalationItem(run.escalation) !== undefined;
+
+/** Every wait on a person the board's `queue` holds that names no item of the escalation list, whatever its age: the sweep decides which have lasted. `unanswered` is the asks of the person's session with no answer. PURE. */
 export function unroutedWaits(queue: Queue, unanswered: readonly WaitingRun[]): WaitCase[] {
-  return [...verdictsNotPosted(queue.entries), ...sessionWaits(unanswered), ...approvedUnqueued(queue.entries), ...heldByUnpushedRun(queue.entries), ...needsYouOffList(queue.entries)];
+  return [...verdictsNotPosted(queue.entries), ...sessionWaits(unanswered), ...approvedUnqueued(queue.entries), ...heldByUnpushedRun(queue.entries, unanswered), ...needsYouOffList(queue.entries)];
 }
 
-/** The Needs-you cards whose stop names no item of the escalation list: the card is for a person, and no list item says why. */
+/** The Needs-you cards among the queue's `entries` whose stop names no item of the escalation list: the card is for a person, and no list item says why. */
 function needsYouOffList(entries: readonly Entry[]): WaitCase[] {
   return entries.flatMap((entry): WaitCase[] => {
     const { outcome } = entry;
@@ -60,22 +71,33 @@ function needsYouOffList(entries: readonly Entry[]): WaitCase[] {
 }
 
 /**
- * The queued runs held on the files of a run that has no pushed branch and cannot move by itself. A holder that can move (its worker is at work, or it waits only on GitHub) owns the wait: its push or pull request
- * releases or narrows the files, so nothing waits on a person (A11-486). Whether it can move is the board's own reading, {@link holderMove}, so the long-wait list, `doctor` and this signal never disagree.
+ * The queued runs among the queue's `entries` held on the files of a run that has no pushed branch and cannot move by itself. A holder that can move (its worker is at work, or it waits only on GitHub) owns the wait: its push or pull request
+ * releases or narrows the files, so nothing waits on a person (A11-486). Whether it can move is the board's own reading, {@link holderMove}, so the long-wait list, `doctor` and this signal never disagree. A holder that
+ * cannot move but waits on a person through an item of the escalation list owns the wait too: that wait is routed ({@link waitsRouted}, A11-521), whether by an ask among `unanswered` or by its Needs-you stop.
  */
-function heldByUnpushedRun(entries: readonly Entry[]): WaitCase[] {
+function heldByUnpushedRun(entries: readonly Entry[], unanswered: readonly WaitingRun[]): WaitCase[] {
   return entries.flatMap((entry): WaitCase[] => {
     const target = waitTarget(entry, entries);
     if (target === null || target.kind !== "files" || entry.waitSince?.on !== target.key) return [];
     const holder = entries.find((each) => each.ticket.key === target.key && each.phase !== "queued");
     if (holder === undefined || holder.pushed !== undefined) return [];
     const move = holderMove(target.key, entries);
-    if (move.moves) return [];
+    if (move.moves || waitsRouted(target.key, entries, unanswered)) return [];
     return [{ kind: "held-by-unpushed-run", id: `held-by-unpushed-run:${keyOf(entry)}:${target.key}`, ticket: keyOf(entry), what: `${keyOf(entry)}, queued behind ${target.key}'s files`, why: `${target.key}'s run holds the files and has no pushed branch: ${move.words}`, since: entry.waitSince.since }];
   });
 }
 
-/** The open pull requests approved with green checks that nothing merges, unless auto-merge is on and the queue is about to take them. */
+/**
+ * Whether the ticket `holder`'s run among `entries` waits on a person through an item of the escalation list: an ask among `unanswered` that names one, or a Needs-you stop that names one. That routed wait owns the tickets
+ * queued behind the run's files, since the answer that moves the run releases them (A11-521). The run still cannot move by itself, so {@link holderMove} keeps saying so; the stop read is of the run it reads.
+ */
+function waitsRouted(holder: string, entries: readonly Entry[], unanswered: readonly WaitingRun[]): boolean {
+  const runs = entries.filter((entry) => keyOf(entry) === holder);
+  const current = runs.find(({ phase }) => phase !== "finished") ?? runs[0];
+  return unanswered.some((run) => run.keys.includes(holder) && isRoutedAsk(run)) || (current !== undefined && isRoutedStop(current, entries));
+}
+
+/** The open pull requests of the queue's `entries` approved with green checks that nothing merges, unless auto-merge is on and the queue is about to take them. */
 function approvedUnqueued(entries: readonly Entry[]): WaitCase[] {
   return entries.filter((entry) => entry.phase === "finished").flatMap((entry) => openPulls(entry).flatMap(({ url }): WaitCase[] => {
     const head = entry.pullHeads?.[url];
@@ -85,15 +107,15 @@ function approvedUnqueued(entries: readonly Entry[]): WaitCase[] {
 }
 
 /**
- * The runs that wait on the person's session for an ask nobody has answered and that names no item of the escalation list. An ask that names one is routed: the session's queue and `needs_attention` list it for the person,
+ * The runs that wait on the person's session for an ask among `unanswered` (nobody has answered it) that names no item of the escalation list. An ask that names one is routed: the session's queue and `needs_attention` list it for the person,
  * and the worker's `until` wakes it again (A11-520). {@link escalationItem} decides what is on the list, as it does for a stop.
  */
 function sessionWaits(unanswered: readonly WaitingRun[]): WaitCase[] {
-  return unanswered.filter((run) => escalationItem(run.escalation) === undefined).map((run) => ({ kind: "session-wait", id: `session-wait:${run.key}`, ticket: run.key, what: `${run.key} waits on the person's session`, why: run.ask, since: run.at }));
+  return unanswered.filter((run) => !isRoutedAsk(run)).map((run) => ({ kind: "session-wait", id: `session-wait:${run.key}`, ticket: run.key, what: `${run.key} waits on the person's session`, why: run.ask, since: run.at }));
 }
 
 /**
- * The finished runs whose reviewer's verdict is not on their pull request, as the board's card says it ({@link verdictNote}): a run whose pull requests have all merged or closed owes none (A11-488). One with a retry
+ * The finished runs among the queue's `entries` whose reviewer's verdict is not on their pull request, as the board's card says it ({@link verdictNote}): a run whose pull requests have all merged or closed owes none (A11-488). One with a retry
  * scheduled (`verdictRetryAt`, A11-485) is being moved on by the pool, which starts a fresh reviewer then: its wait is counted from that time, so it fires only when the retry is overdue by the limit, which a pool that retries never lets happen.
  */
 function verdictsNotPosted(entries: readonly Entry[]): WaitCase[] {
@@ -103,7 +125,7 @@ function verdictsNotPosted(entries: readonly Entry[]): WaitCase[] {
   });
 }
 
-/** The cases that have lasted more than {@link WAIT_LIMIT_MS} at `now`, as they began: `since` is the board's own record, else `firstSeen` (when the sweep first saw the case), else the case is too new to count. PURE. */
+/** The `cases` that have lasted more than {@link WAIT_LIMIT_MS} at `now`, as they began: `since` is the board's own record, else `firstSeen` (when the sweep first saw the case), else the case is too new to count. PURE. */
 export function firingWaits(cases: readonly WaitCase[], firstSeen: Readonly<Record<string, number>>, now: number): FiringWait[] {
   return cases.flatMap((each): FiringWait[] => {
     const since = each.since ?? firstSeen[each.id];
