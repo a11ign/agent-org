@@ -1,4 +1,4 @@
-// module: one pull request read in full (code host contract 4.4, A11-477) -- what `agent-org mcp`'s `pr` answers a person with
+// module: one pull request read in full (code host contract 4.4, A11-477; its labels since 4.6, A11-506) -- what `agent-org mcp`'s `pr` answers a person with
 //
 // FROM THE SNAPSHOT, LIKE EVERY OTHER READER (`pull-snapshot.ts`). An open pull request costs no call of its own: it is in its repository's open list, which already holds its body, reviews, inline comments, checks and merge state. A pull
 // request that is not open costs the one read by number the snapshot already makes for it. Pages of changed files past the first are read as `readPullFeedback` reads them. The overlap with the other open pull requests comes from the
@@ -53,6 +53,7 @@ export async function readPullRecord(url: string, snapshots: PullSnapshots, poli
       merge: mergeOf(node), reviews: reviewsOf(node), inlineComments: inlineCommentsOf(node), checks: checksOf(node, policy),
       files: files.paths, filesComplete: files.complete,
       overlapping: open === null ? [] : overlappingOf(open, pull.number, files.paths), overlapComplete: open?.complete === true,
+      ...labelsOf(node),
     };
   } catch (error) {
     void error; // an answer of another shape, or a page of files that would not read, is no reading
@@ -112,6 +113,14 @@ function inlineCommentsOf(node: PullNode): PullRecordComment[] {
   return nodesOf(node.reviewThreads).flatMap((thread) => nodesOf(thread.comments).map((comment) => ({
     author: loginOf(comment.author), path: text(comment.path), line: Number.isInteger(comment.line) ? (comment.line as number) : null, at: text(comment.createdAt), body: text(comment.body), url: text(comment.url), resolved: thread.isResolved === true,
   }))).sort((a, b) => a.at.localeCompare(b.at));
+}
+
+/**
+ * The names of `node`'s labels (contract 4.6): none when it lists none, and no list at all when GitHub cut it short (more than the first page), since a `hold:` label past the page would read as no hold. PURE.
+ */
+function labelsOf(node: PullNode): Readonly<{ labels?: string[] }> {
+  if ((node.labels as { pageInfo?: { hasNextPage?: unknown } } | null | undefined)?.pageInfo?.hasNextPage === true) return {};
+  return { labels: nodesOf(node.labels).map((label) => text(label.name)).filter((name) => name !== "") };
 }
 
 /** The reviews of the node, oldest first. PURE. */

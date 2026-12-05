@@ -25,7 +25,7 @@ const rollup = (...contexts: Record<string, unknown>[]) => ({ nodes: [{ commit: 
 test("A11-477: every field of the record is mapped from the snapshot's node: the head, the merge state, the reviews and inline comments oldest first, a resolved thread, the newest run of each check", async () => {
   const pull = node(40, {
     title: "feat: x", body: "What it does\n\nWhy", isDraft: true, author: author("a-person"), reviewDecision: "CHANGES_REQUESTED", mergeable: "CONFLICTING", mergeStateStatus: "DIRTY",
-    autoMergeRequest: { enabledAt: "2026-12-04T10:00:00Z" }, mergeQueueEntry: { state: "QUEUED" }, files: files("src/a.ts", "src/b.ts"),
+    autoMergeRequest: { enabledAt: "2026-12-04T10:00:00Z" }, mergeQueueEntry: { state: "QUEUED" }, files: files("src/a.ts", "src/b.ts"), labels: { nodes: [{ name: "hold:chairman" }, { name: "enhancement" }] },
     reviews: { nodes: [
       { state: "CHANGES_REQUESTED", submittedAt: "2026-12-04T11:00:00Z", body: "Fix it", url: `${URL}#r2`, author: author("reviewer"), commit: { oid: HEAD } },
       { state: "COMMENTED", submittedAt: "2026-12-04T10:00:00Z", body: "Hmm", url: `${URL}#r1`, author: author("a-person"), commit: null },
@@ -56,8 +56,21 @@ test("A11-477: every field of the record is mapped from the snapshot's node: the
       { name: "gate", status: "COMPLETED", conclusion: "SUCCESS", required: true, detailsUrl: "https://github.com/o/r/actions/runs/2/job/2" },
       { name: "ci/legacy", status: "PENDING", conclusion: null, required: false, detailsUrl: null },
     ],
-    files: ["src/a.ts", "src/b.ts"], filesComplete: true, overlapping: [], overlapComplete: true,
+    files: ["src/a.ts", "src/b.ts"], filesComplete: true, overlapping: [], overlapComplete: true, labels: ["hold:chairman", "enhancement"],
   });
+});
+
+test("A11-506: a node that lists no labels, or none at all, answers an empty list, never an absent one: a plugin of 4.6 reports a whole list", async () => {
+  for (const labels of [undefined, null, { nodes: [] }, { nodes: [null, { name: "" }] }]) {
+    const record = await readPullRecord(URL, snapshotsOf({ [REPOSITORY]: [node(40, { labels })] }), corePolicy());
+    assert.deepEqual(record?.labels, [], JSON.stringify(labels));
+  }
+});
+
+test("A11-506: a label list GitHub cut short is no list, so a hold past its first page is never read as no hold", async () => {
+  const labels = { pageInfo: { hasNextPage: true }, nodes: [{ name: "enhancement" }] };
+  const record = await readPullRecord(URL, snapshotsOf({ [REPOSITORY]: [node(40, { labels })] }), corePolicy());
+  assert.ok(record !== null && !("labels" in record), "the record has no labels, and arm refuses: a hold cannot be ruled out");
 });
 
 test("A11-477: a mergeability GitHub is still working out is unknown, and a node without auto-merge or a queue entry is neither armed nor queued", async () => {

@@ -8,7 +8,7 @@
 // (`pull-close-decision.ts`); the pull request read, and open; what only its branch holds read (`readOpenWork`); that carry-over written into the ticket's Decisions (`recordDecision`, under its lock); and only then the close, with a comment
 // that names where the work went. The branch is never deleted: `closePull` changes the pull request's state and posts the comment, nothing else.
 //
-// BOTH LIVE UNDER `/api/pulls/`, AND THE TICKET HOOK REFUSES THESE TWO PATHS TO EVERY RUN (`BOARD_PULL_ROUTE_REFUSAL`): runs never close a pull request this way.
+// BOTH LIVE UNDER `/api/pulls/`, AND THE TICKET HOOK REFUSES THESE TWO PATHS, AND `arm`'s (`pull-arm-route.ts`), TO EVERY RUN (`BOARD_PULL_ROUTE_REFUSAL`): runs never close or arm a pull request this way.
 import type { ClosedWork, CodeHost } from "../plugins/contracts/code-host.ts";
 import { firstLine, recordDecision } from "./decision-route.ts";
 import { ANSWER_CHARS } from "./pool-answer.ts";
@@ -91,7 +91,7 @@ async function closeSalvaged(deps: PullRouteDeps, body: Body): Promise<Answer> {
 }
 
 /** The pull request `ref` names, against the board's repositories, read only when the reference is a bare `repo#n`. */
-async function resolved(deps: PullRouteDeps, ref: unknown): Promise<ReturnType<typeof pullRefOf>> {
+export async function resolved(deps: PullRouteDeps, ref: unknown): Promise<ReturnType<typeof pullRefOf>> {
   const bare = typeof ref === "string" && REPO_ONLY.test(ref.trim());
   return pullRefOf(ref, bare ? await deps.repositories() : []);
 }
@@ -164,13 +164,13 @@ function closeRequestRefusal(deps: PullRouteDeps, body: Body): string | null {
   return null;
 }
 
-/** The ticket's description, or the refusal: 404 for a ticket the tracker lacks, 503 for a tracker that cannot be read. */
-async function descriptionOf(source: TicketSource, key: string): Promise<Readonly<{ description: string }> | Answer> {
+/** The ticket's description, or the refusal, which ends with `then`: 404 for a ticket the tracker lacks, 503 for a tracker that cannot be read. */
+export async function descriptionOf(source: TicketSource, key: string, then = "nothing was closed"): Promise<Readonly<{ description: string }> | Answer> {
   try {
     const ticket = await source.read(key);
-    return ticket === null ? refuse(404, `the tracker has no ticket ${key}: nothing was closed`) : { description: ticket.description ?? "" };
+    return ticket === null ? refuse(404, `the tracker has no ticket ${key}: ${then}`) : { description: ticket.description ?? "" };
   } catch (err) {
-    return refuse(503, `could not read ${key} from the tracker (${firstLine(err)}): nothing was closed`);
+    return refuse(503, `could not read ${key} from the tracker (${firstLine(err)}): ${then}`);
   }
 }
 

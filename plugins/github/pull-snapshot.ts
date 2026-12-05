@@ -54,6 +54,7 @@ const PULL_SELECTION = `
   reviewDecision mergeable mergeStateStatus
   mergeQueueEntry { state }
   autoMergeRequest { enabledAt }
+  labels(first: 50) { pageInfo { hasNextPage } nodes { name } }
   timelineItems(last: ${QUEUE_WINDOW}, itemTypes: [REMOVED_FROM_MERGE_QUEUE_EVENT, PULL_REQUEST_COMMIT, HEAD_REF_FORCE_PUSHED_EVENT]) { nodes {
     __typename
     ... on RemovedFromMergeQueueEvent { createdAt reason actor { login } beforeCommit { oid } }
