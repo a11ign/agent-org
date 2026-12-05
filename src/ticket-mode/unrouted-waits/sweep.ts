@@ -6,7 +6,8 @@
 //  - with no ticket for the kind, it asks for one by the dependency sweep's writer path (`requests`, which that sweep takes each tick: it records the key `requested` before it queues the writer, so two ticks never ask twice, and
 //    it queues the one ticket the run makes), keyed by kind and generation;
 //  - with a ticket that is open, it posts a comment for each case the ticket has not been told of, and files no second ticket;
-//  - with a ticket that is closed, the next generation's key is asked for, so the kind is filed again only when it recurs after its ticket was closed.
+//  - with a ticket that is closed, the next generation's key is asked for with the cases that ticket was never told of, so the kind is filed again only when it recurs after its ticket was closed (A11-487): a case the closed
+//    ticket already named stays on the reading and files nothing.
 // A READ THAT FAILED IS A STATED UNKNOWN: a ticket that cannot be read is neither open nor closed, so nothing is filed or commented for its kind until the next tick reads it.
 import type { Entry as DependencyEntry } from "../dependency-updates/filed.ts";
 import type { TicketRequest } from "../dependency-updates/request.ts";

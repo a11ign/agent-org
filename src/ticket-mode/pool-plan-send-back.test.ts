@@ -265,6 +265,8 @@ test("A11-484: a refusal the planner can fix whose planner cannot be prompted en
   assert.equal(run.entry().outcome?.kind, "needs-human");
   assert.match(reasonOf(run.entry().outcome), /^the plan moves "A line the ticket never had\." .* \(it could not be sent back to its planner: /);
   assert.equal(existsSync(join(run.dir, SENT_BACK_FILE)), false, "no send was counted");
+  await run.tick();
+  assert.deepEqual([run.entry().phase, run.entry().resettledOn], ["finished", undefined], "a card that holds its pane on this release is left to whoever answers it there (A11-487)");
 });
 
 test("A11-484: a refused plan sent back to its planner is no Needs-you card the unrouted-human-wait signal fires for, however long it waits", async () => {
@@ -338,4 +340,88 @@ test("A11-288: a new run starts again at no send-backs: its folder is cleared of
   const ctx = { settings: run.settings, deps: { pluginRecord: join(run.root, "no-plugin-record.json") } } as Parameters<typeof clearRunDir>[0];
   clearRunDir(ctx, run.ctxFolder, run.dir);
   assert.equal(existsSync(join(run.dir, SENT_BACK_FILE)), false);
+});
+
+/** A11-473's Done-when, which names no part: the board now reads it as Before merge (A11-484). */
+const A11_473_LINE = "Merged, and on the host `agent-org mcp` → `board_status` prints the load reason while the board logs `load is past`.";
+const A11_473_DESCRIPTION = `\`board_status\` reports the wrong reason when queued runs are not starting.\n\n## Done-when\n\n${A11_473_LINE}\n`;
+/** A11-473's plan, as its planning run wrote it: the Done-when moved to After merge, and a runner for it. */
+const A11_473_PLAN = `# Plan\n\n## Approach\n\nServe the board-wide hold.\n\n## Moved to After merge\n\n- \`\`${A11_473_LINE}\`\` — release — a verifier run once the release is installed\n\n${AFTER_MERGE_CHECKS_HEADING}\n\n- \`\`${A11_473_LINE}\`\`\n  - Runner: agent\n  - Evidence: board_status's \`Holding: … host's load is past …\` line quoted beside the journal's \`fill: … load is past\` line of the same minute\n\n## Paths\n\n- \`agent-org:src/mcp/read-tools.ts\`\n`;
+/** The reason A11-473's card has carried since 2026-12-04 21:47 UTC. */
+const A11_473_REASON = `the plan moves "${A11_473_LINE}" to After merge, but the ticket holds no such line under its \`### Before merge\` heading`;
+const UNHELD_REASON = `the plan moves "A line the ticket never had." to After merge, but the ticket holds no such line under its \`### Before merge\` heading`;
+
+/**
+ * NBF-1's planning run, parked as the board parked A11-473's before A11-484 reached the host: its planner wrote `plan` and `{"kind":"planned"}`, and the board ended the run on `reason`, a Needs-you card naming no item of the
+ * escalation list. With `paneGone` the card holds no workspace any more.
+ */
+async function parkedOn(plan: string, reason: string, { description = DESCRIPTION, paneGone = false, outcome = { kind: "planned" } as object } = {}) {
+  const run = await planning({ description });
+  mkdirSync(join(run.dir, "plan"), { recursive: true });
+  writeFileSync(join(run.dir, "plan", `${KEY}-0001-plan-fit.md`), plan);
+  writeFileSync(join(run.dir, "outcome.json"), JSON.stringify(outcome));
+  const parked = (entry: Queue["entries"][number]) => ({ ...entry, phase: "finished" as const, outcome: { kind: "needs-human" as const, reason }, finishedAt: run.clock.now, toolVersion: "v0.360.2", ...(paneGone ? { workspace: undefined, pane: undefined } : {}) });
+  run.store.set({ ...run.store.get(), entries: run.store.get().entries.map((entry) => (entry.ticket.key === KEY ? parked(entry) : entry)) });
+  return run;
+}
+
+/** The needs-you-off-list cases the signal reads in `queue`. */
+const offList = (queue: Queue) => unroutedWaits(queue, waitingRuns(queue)).filter(({ kind }) => kind === "needs-you-off-list");
+
+test("A11-487: A11-473's parked planning run is checked again: its plan is attached, the ticket queued to be worked, and the card is no longer Needs you", async () => {
+  const run = await parkedOn(A11_473_PLAN, A11_473_REASON, { description: A11_473_DESCRIPTION });
+  assert.equal(offList(run.store.get()).length, 1, "before the pass, the card is a case of the signal");
+  await run.tick();
+  assert.deepEqual(run.attached, [KEY], "the plan is attached to the ticket");
+  assert.deepEqual([run.entry().phase, run.entry().planned, run.entry().outcome, run.entry().plan], ["queued", true, undefined, undefined], "queued to be worked, with no Needs-you outcome");
+  assert.deepEqual(offList(run.store.get()), [], "and the unrouted-human-wait signal has nothing to fire for");
+});
+
+test("A11-487: a parked plan still refused for a reason the planner can fix, with send-backs left and its pane gone, queues a fresh planning run with the refusal in its brief", async () => {
+  const run = await parkedOn(UNHELD_MOVE, UNHELD_REASON, { paneGone: true });
+  await run.tick();
+  assert.deepEqual(run.attached, [], "nothing is attached");
+  const queued = run.entry();
+  assert.deepEqual([queued.phase, queued.outcome, queued.plan !== undefined, queued.planRefused], ["queued", undefined, true, UNHELD_REASON], "a planning run is queued, carrying the board's words");
+  assert.deepEqual(queued.previousPlan?.map((path) => readFileSync(path, "utf8")), [UNHELD_MOVE], "with the refused plan copied for its planner");
+  assert.deepEqual(offList(run.store.get()), []);
+  run.store.set(resumeQueue(run.store.get()));
+  await run.tick();
+  const brief = readFileSync(join(run.dir, "brief.md"), "utf8");
+  assert.ok(brief.includes("wrote a plan the board refused") && brief.includes(`> ${UNHELD_REASON}`), "the fresh planner's brief quotes the refusal");
+});
+
+test("A11-487: a parked plan refused after MAX_SEND_BACKS send-backs stays as it is, and is not checked again on the same release", async () => {
+  const run = await parkedOn(UNHELD_MOVE, UNHELD_REASON, { paneGone: true });
+  writeFileSync(join(run.dir, SENT_BACK_FILE), `${JSON.stringify({ count: MAX_SEND_BACKS, afterMerge: 0, refusals: [] })}\n`);
+  const before = run.entry();
+  await run.tick();
+  assert.deepEqual([run.entry().phase, run.entry().outcome, run.entry().finishedAt], [before.phase, before.outcome, before.finishedAt], "the card stays as it is today");
+  assert.equal(typeof run.entry().resettledOn, "string", "the release that checked it is recorded");
+  // A plan the board would take now is never read on this release: it was checked once already.
+  writeFileSync(join(run.dir, "plan", `${KEY}-0001-plan-fit.md`), GOOD);
+  await run.tick();
+  assert.deepEqual([run.attached, run.entry().phase, run.entry().outcome], [[], "finished", before.outcome], "the plan is not checked again");
+});
+
+test("A11-487: a planning run that ended on its own question is not touched: only a plan the board refused is checked again", async () => {
+  const run = await parkedOn(GOOD, "Which route should it keep?", { paneGone: true, outcome: { kind: "needs-human", reason: "Which route should it keep?" } });
+  await run.tick();
+  assert.deepEqual([run.attached, run.entry().phase, run.entry().resettledOn], [[], "finished", undefined]);
+});
+
+test("A11-487: a planning run that ended because the tracker would not attach its plan is not checked again, so the tracker is not asked again", async () => {
+  const run = await parkedOn(GOOD, "the plan could not be attached after 4 tries (503): its files are in /x", { paneGone: true });
+  await run.tick();
+  assert.deepEqual([run.attached, run.entry().phase, run.entry().resettledOn], [[], "finished", undefined]);
+});
+
+test("A11-487: a fresh planning run queued for a parked refusal that parks again on the same release stays: one fresh planner per release", async () => {
+  const run = await parkedOn(UNHELD_MOVE, UNHELD_REASON, { paneGone: true });
+  await run.tick();
+  const release = run.entry().resettledOn;
+  assert.equal(run.entry().phase, "queued");
+  run.store.set({ ...run.store.get(), entries: run.store.get().entries.map((e) => (e.ticket.key === KEY ? { ...e, phase: "finished", outcome: { kind: "needs-human", reason: UNHELD_REASON }, finishedAt: run.clock.now } : e)) });
+  await run.tick();
+  assert.deepEqual([run.entry().phase, run.entry().resettledOn], ["finished", release], "the fresh run's card is not re-planned again");
 });

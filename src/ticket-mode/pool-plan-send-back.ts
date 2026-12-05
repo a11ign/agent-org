@@ -180,9 +180,11 @@ function handToSession(ctx: PoolContext, round: Round): void {
  * `## After-merge checks` section (A11-288), which go to the person's session. Any other refusal past the cap ends the run as it did (A11-484). Empty when the caller ends the run.
  */
 export function toSendBack(ctx: PoolContext, entry: Entry, refusals: readonly FormatRefusal[]): FormatRefusal[] {
-  // Every round counts here, an After-merge checks one too: the cap bounds how often one plan is sent back, whatever for.
-  return sentBefore(runPlace(ctx, entry).dir).count < MAX_SEND_BACKS ? [...refusals] : refusals.filter(({ afterMerge }) => afterMerge !== undefined);
+  return sendBacksLeft(ctx, entry) ? [...refusals] : refusals.filter(({ afterMerge }) => afterMerge !== undefined);
 }
+
+/** Whether the run `entry` has had fewer than {@link MAX_SEND_BACKS} send-backs. Every round counts here, an After-merge checks one too: the cap bounds how often one plan is sent back, whatever for. */
+export const sendBacksLeft = (ctx: PoolContext, entry: Entry): boolean => sentBefore(runPlace(ctx, entry).dir).count < MAX_SEND_BACKS;
 
 /** The reason a run ends on with a refusal past {@link MAX_SEND_BACKS}: the board's words, and that it was sent back that often. PURE. */
 export const pastSendBacks = (refusal: string): string => `${refusal} (the plan was sent back to its planner ${MAX_SEND_BACKS} times already)`;

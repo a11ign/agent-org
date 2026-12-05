@@ -175,6 +175,10 @@ export type Entry = Readonly<{
   blockersDeclared?: Readonly<Record<string, BlockerPullDeclared>>;
   /** Set on a planning run that replaces a stale plan: the files of that plan, as the board copied them before it detached the plan (A11-167). Dropped once the new plan is attached. */
   previousPlan?: readonly string[];
+  /** Set on a planning run queued again because the board refused the plan its last run wrote, which that run was parked on (A11-487): the board's words, which its brief carries. Dropped once a plan is attached. */
+  planRefused?: string;
+  /** The board release that last checked again the refused plan this planning run was parked on (A11-487), kept on the fresh planning run that check queues, so a card is checked once per release. */
+  resettledOn?: string;
   /** The addresses of the merged pull requests whose findings the last planning brief of this run gave its planner, so its plan can be held to naming each (A11-167). */
   findingsGiven?: readonly string[];
   /**

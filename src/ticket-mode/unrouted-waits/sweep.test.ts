@@ -114,15 +114,34 @@ test("A11-461: the same kind again while its ticket is open files no second tick
   assert.ok(b.tracker.comments[0]!.body.includes("A11-20's pull request") && !b.tracker.comments[0]!.body.includes("A11-10's pull request"));
 });
 
-test("A11-461: the kind is filed again, as the next ticket, only when it recurs after its ticket was closed", async () => {
+test("A11-487: a closed kind's ticket whose only firing case it was already told of asks for no new ticket, and the case stays on the reading", async () => {
   const b = board();
   await b.filed();
   b.tracker.over.add("A11-700");
   await b.tick();
   await b.tick();
+  assert.equal(b.requests().length, 1, "no second ticket for the case the closed ticket named");
+  assert.equal(b.record()["unrouted-wait:verdict-not-posted:2"], undefined, "the next generation is not asked for");
+  assert.deepEqual(unroutedWaitsRoute(b.queuePath, "GET", "/api/unrouted-waits")?.[1].firing.map(({ id }) => id), ["verdict-not-posted:A11-10"], "the case still shows on the signal's reading");
+  assert.equal(b.logs.filter((line) => line.includes("A11-700 is closed") && line.includes("verdict-not-posted:A11-10")).length, 1, "and it is logged once");
+  assert.equal(b.tracker.comments.length, 0, "a closed ticket is not commented on");
+});
+
+test("A11-487: the kind is filed again, as the next ticket naming only the new case, when a case the closed ticket was never told of fires", async () => {
+  const b = board();
+  await b.filed();
+  b.tracker.over.add("A11-700");
+  b.store.set({ ...b.store.get(), entries: [...b.store.get().entries, unposted("A11-20")] });
+  await b.fire();
   assert.equal(b.requests().length, 2, "a second ticket, for the kind's next occurrence");
   assert.equal(b.record()["unrouted-wait:verdict-not-posted:2"]?.state, "requested");
+  const text = b.requests()[1]!.request;
+  assert.ok(text.includes("A11-20's pull request") && !text.includes("A11-10's pull request"), "it names only the case the closed ticket was never told of");
   assert.equal(b.tracker.comments.length, 0, "a closed ticket is not commented on");
+  b.finish(1, "A11-701");
+  await b.tick();
+  await b.tick();
+  assert.equal(b.tracker.comments.length, 0, "the new ticket is not told of the case the closed one already named");
 });
 
 test("A11-461: a ticket the tracker cannot read is neither commented on nor filed over", async () => {
