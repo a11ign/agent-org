@@ -5,6 +5,7 @@ import { test } from "node:test";
 import { aggregate, renderAggregate } from "./aggregate.ts";
 import { eventsOfCodexSession } from "./codex-turns.ts";
 import { costOf, PRICES } from "./store.ts";
+import { withoutKeys } from "../lib/without-keys.ts";
 
 const ROW_REPO = "a11ign/a11ign";
 const tokens = (input: number, output: number, cacheRead = 0) => ({ input, output, cacheRead, cacheWrite5m: 0, cacheWrite1h: 0 });
@@ -30,8 +31,8 @@ test("SOURCED: every non-Claude PRICES row carries a source URL and a fetched da
   assert.ok(rows.some((row: { model: string; }) => row.model === "gpt-5.6-luna"), "the gpt-5.6-luna row is among the rows checked");
   assert.deepEqual(rows.flatMap((row: Record<string, string | undefined>) => unsourced(row).map((problem) => `${row.model ?? row.prefix}: ${problem}`)), []);
   const luna = rows.find((row: { model: string; }) => row.model === "gpt-5.6-luna");
-  const { source: _source, ...withoutSource } = luna;
-  const { fetched: _fetched, ...withoutDate } = luna;
+  const withoutSource = withoutKeys(luna, "source");
+  const withoutDate = withoutKeys(luna, "fetched");
   assert.deepEqual(unsourced(withoutSource), ["source URL"], "negative control: no source, red");
   assert.deepEqual(unsourced(withoutDate), ["fetched date"], "negative control: no date, red");
   assert.deepEqual(unsourced({ ...luna, source: "see pricing page" }), ["source URL"], "a sentence is not a URL");

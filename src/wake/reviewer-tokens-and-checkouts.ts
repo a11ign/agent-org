@@ -4,7 +4,7 @@ import { readFileSync, writeFileSync, mkdirSync, mkdtempSync, renameSync, exists
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { pnpmCliInvocation } from "../lib/npm-cli-executable.ts";
-import { depthEffort, reviewDepth, type Depth } from "../review-depth.ts";
+import { depthEffort, type Depth } from "../review-depth.ts";
 import { REVIEWER_REGISTRY_FILE } from "../work-gate/vocabulary.ts";
 import { readReviewerRegistry } from "../work-gate/causes/org-health-reviewer-auth.ts";
 import { reviewerInstance, subjectMention } from "../review-attribution.ts";

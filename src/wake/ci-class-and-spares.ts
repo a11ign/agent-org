@@ -17,7 +17,7 @@ import { familyMember } from "../arm-pr.ts";
 import { holderWorkAtRisk, workAtRisk, gitRun, KEPT_CLAIMS_FILE, RESTART_STATE_FILE, RESTART_RESEND_WINDOW_MS, readJsonObject, INTERRUPTED_TEXT, INTERRUPTED_SETTLE_MS, THRASH_TEXT } from "../claim-stall/stall-causes-and-claim-readings.ts";
 import { pathExists, statMtime, readHerdrRestart, paneInterrupted, paneThrashed, killedDeliveries, writeJsonObject, mergedPrMention, openPrMentions } from "../claim-stall.ts";
 import { listingIsComplete, firstLine, herdrAgentName, herdrReason } from "../herdr-agents.ts";
-import { EXIT, SESSION_ID, WAKEABLE, codeRepositoryOf, defaultGh, defaultRun, engineerEligibility, guardedGh, paneReader, redPullRequestOf, remember, rowMention, transcriptOf, type Enrichable, type SpareInstance } from "./exit-and-limits.ts";
+import { EXIT, SESSION_ID, WAKEABLE, codeRepositoryOf, defaultGh, defaultRun, engineerEligibility, guardedGh, paneReader, redPullRequestOf, rowMention, transcriptOf, type Enrichable, type SpareInstance } from "./exit-and-limits.ts";
 import { CLAIM_LANDED, ENRICH_AHEAD, ROW_CLAIM, activeDrain, cyclesReport, defaultExec, drainedRoles, enrichDecisionDeps, keyedClone, launchWorktree, refailNote, rerunRedOnServerError, settleGoneKept, type EnrichDeps, type Exec, type KeptClaim, verdictLine } from "./release-line-and-seats.ts";
 import { defaultGit, isReviewerOrder, orderPullRequestRef } from "./reviewer-tokens-and-checkouts.ts";
 import { PRIMARY_CHECKOUT, backlogReport, handoffBacklog, isAbsent, trackerRepositoryOf } from "./fyi-queue.ts";
@@ -27,6 +27,7 @@ import { cycleVerdict, isSpareRole, readLedgerDeliveries, readTextOrNull, sessio
 import { absentInstanceCycle, appendSpareCycle, isPersistentRole, readSpareRegistry, type SpareCycle } from "./fyi-delivery-and-limits.ts";
 import { WAKE_TTL_MS, endedSessionsAt, escalatedKeys, holderOf, readSpareCycles, resolveEndedHandoffs, sparePathsFrom } from "./session-endings.ts";
 import { rows } from "../plugins/rows.ts";
+import { attempt } from "../lib/attempt.ts";
 
 /**
  * `ci-failure-class` (#4632) for each settled-red order. The class and the route go in the journal line whoever chose; the ORDER's text gains them only when the PROVIDER chose, or when a rule
@@ -300,7 +301,10 @@ export function endFinishedSpares(agents: { label: string; status: string; panel
     ended.push(cycle);
     delete registry[role];
   }
-  ended.push(...settleGoneInstances(agents, registry, deps));
+  for (const { role, cycle } of settleGoneInstances(agents, registry, deps)) {
+    ended.push(cycle);
+    delete registry[role];
+  }
   return { ended, registry };
 }
 
@@ -344,8 +348,8 @@ export function workspaceIdOf(run: (args: string[]) => string, label: string): s
 
 /**
  * SETTLE EVERY REGISTRY ENTRY WHOSE WORKSPACE IS GONE AND WHOSE ROWS GITHUB SAYS ARE ALL CLOSED (#2860), as a failed
- * cycle through {@link absentInstanceCycle} (the line {@link settleAbsentInstance} writes). Deletes from `registry`
- * (the caller's copy) and returns the cycles written.
+ * cycle through {@link absentInstanceCycle} (the line {@link settleAbsentInstance} writes). `registry` is not changed: each
+ * settled role is returned with the cycle written for it, in the registry's order, and the caller deletes those roles from its copy.
  *
  * THREE READINGS MUST AGREE, AND ANY ONE MISSING LEAVES THE ENTRY: the role is absent from a listing that
  * {@link listingIsComplete} calls complete (a partial one reads every instance absent, #2465); the entry names at
@@ -353,16 +357,15 @@ export function workspaceIdOf(run: (args: string[]) => string, label: string): s
  * (`null`, an open row and any other state keep it). The closed rows are what a single complete listing lacks:
  * it cannot prove a workspace is really gone, but a spare whose every row is closed has no work left to lose.
  */
-function settleGoneInstances(agents: { label: string; status: string; }[], registry: Record<string, SpareInstance>, deps: TeardownDeps): SpareCycle[] {
+function settleGoneInstances(agents: { label: string; status: string; }[], registry: Readonly<Record<string, SpareInstance>>, deps: TeardownDeps): { role: string; cycle: SpareCycle; }[] {
   if (!listingIsComplete(agents)) return [];
-  const settled: SpareCycle[] = [];
+  const settled: { role: string; cycle: SpareCycle; }[] = [];
   for (const [role, instance] of Object.entries(registry)) {
     if (agents.some((a) => a.label === role)) continue;
     if (instance.rows.length === 0 || !instance.rows.every((row) => deps.rowState(row, role) === "CLOSED")) continue;
     const cycle = absentInstanceCycle(role, instance, deps.now);
     deps.record(cycle);
-    settled.push(cycle);
-    delete registry[role];
+    settled.push({ role, cycle });
   }
   return settled;
 }
@@ -937,15 +940,16 @@ function recordReleaseCycle(request: ReleaseRequest, deps: ReleaseDeps, { kept }
  * written and a branch that cannot be deleted are SAID and do not undo a release that has happened.
  */
 function settleRelease(request: ReleaseRequest, plan: { keep: boolean; work: ReturnType<typeof workAtRisk>; onOrigin: boolean; restored?: boolean; }, deps: ReleaseDeps, site: ReleaseSite) {
-  const attempt = (what: string, act: () => void) => {
-    try { act(); } catch (err) { deps.warn(`release: ${rowOf(request)}: could not ${what} (${firstLine(err)}).`); }
+  const guarded = (what: string, act: () => void) => {
+    const done = attempt(act);
+    if (!done.ok) deps.warn(`release: ${rowOf(request)}: could not ${what} (${firstLine(done.error)}).`);
   };
-  attempt("post the release comment", () => {
+  guarded("post the release comment", () => {
     rows().postRowComment({ repo: site.repo, row: request.row, body: releaseComment(request, plan), run: deps.gh });
   });
   // The kept-tree ledger is keyed by the FIRST tracker's row number (`spawnClaimer` neither reads nor writes it for a keyed row), so a keyed release writes
   // nothing to it: under the bare number it would be the record of a home row of the same number, and `null` would delete that row's.
-  if (trackerKeyOf(request) === "") attempt("record the kept worktree", () => {
+  if (trackerKeyOf(request) === "") guarded("record the kept worktree", () => {
     deps.remember(request.row, plan.keep && request.worktree !== null && request.branch !== null
       ? { worktree: request.worktree, branch: request.branch, from: request.session, at: deps.now, why: request.why,
         dirty: plan.work.dirty, unpushed: plan.work.unpushed } : null);
@@ -953,7 +957,7 @@ function settleRelease(request: ReleaseRequest, plan: { keep: boolean; work: Ret
   // A TREE WITH NOTHING IN IT ALSO LEAVES AN EMPTY LOCAL BRANCH, which `decline` does not delete and the respawn's claim then refuses over
   // (`--branch=... ALREADY EXISTS locally`). `-d`, never `-D`: it refuses a branch that holds anything git cannot find elsewhere.
   if (!plan.keep && request.branch !== null) {
-    attempt("delete the empty local branch", () => { deps.io.git(site.primary, ["branch", "-d", (request.branch as string)]); });
+    guarded("delete the empty local branch", () => { deps.io.git(site.primary, ["branch", "-d", (request.branch as string)]); });
   }
 }
 

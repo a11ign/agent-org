@@ -30,7 +30,7 @@ import type { ProjectDeclaration } from "../project-config.ts";
 import { buildMap } from "./map.ts";
 import { swimlane } from "./swimlane.ts";
 import { conditionalReader, readValidators, saveValidators } from "./publish.ts";
-import type { Ask, Validated } from "./publish.ts";
+import type { Ask, Validators } from "./publish.ts";
 import { renderWakeCache, wakeCache } from "./wake-cache.ts";
 import { isManagerSpend, mainManagerSpend } from "./manager-spend.ts";
 import { eventsOfCodexSession } from "./codex-turns.ts";
@@ -622,7 +622,7 @@ function ingest({ root, codexRoot = null, since, ledger, rowRepo, store, state, 
         root: string; codexRoot?: string | null; since: number; ledger: LedgerEntry[]; rowRepo: string; store: ReturnType<typeof openStore>;
         state: IngestState; coldStart?: string | null; now?: number;
     }): IngestReport & { state: IngestState; } {
-  const meter = { bytes: 0 };
+  const meter = new ByteMeter();
   const files = { ...state.files };
   const batch: TraceEvent[] = [];
   const failed: string[] = [];
@@ -686,7 +686,7 @@ function statOrNull(path: string) {
 function readTranscript({ file, kind, stat, entry, ledger, rowRepo, now }: {
         file: string; kind: keyof typeof READERS; stat: { size: number; mtimeMs: number; }; entry: FileState | undefined; ledger: LedgerEntry[];
         rowRepo: string; now: number;
-    }, meter: { bytes: number; }) {
+    }, meter: ByteMeter) {
   const headMatches = () => !entry || fingerprint(readRange(file, 0, entry.headBytes, meter)) === entry.headHash;
   const plan = planRead({ entry, stat, now, headMatches });
   if (plan.action === "skip") return null;
@@ -709,7 +709,7 @@ function readTranscript({ file, kind, stat, entry, ledger, rowRepo, now }: {
 }
 
 /** Read `[start, end)` of a file, counting what was read: the report says how many bytes a run touched, so "only what changed" is a measurement. */
-function readRange(file: string, start: number, end: number, meter: { bytes: number; }) {
+function readRange(file: string, start: number, end: number, meter: ByteMeter) {
   const buffer = Buffer.alloc(Math.max(0, end - start));
   const descriptor = openSync(file, "r");
   try {
@@ -717,8 +717,21 @@ function readRange(file: string, start: number, end: number, meter: { bytes: num
   } finally {
     closeSync(descriptor);
   }
-  meter.bytes += buffer.length;
+  meter.add(buffer.length);
   return buffer;
+}
+
+/** The bytes an ingest has read from transcripts, counted as each range is read. */
+class ByteMeter {
+  #bytes = 0;
+
+  add(bytes: number): void {
+    this.#bytes += bytes;
+  }
+
+  get bytes(): number {
+    return this.#bytes;
+  }
 }
 
 /**
@@ -996,7 +1009,7 @@ function trackerClassOf(body: string | null | undefined, declaration: ProjectDec
  * whether this run got a 304 for it; `validators.forget(path)` drops a validator whose subject was not read to the end, so the next run asks for it whole.
  * `run` is a parameter so a test can hand it a fixture.
  */
-export function meteredGhApi({ held = {}, now = Date.now(), run = runGhApiAnswering }: { held?: Record<string, Validated>; now?: number; run?: (args: string[]) => string; } = {}): ((args: string[]) => any) & { rate: { remaining: number; resource: string | null; } | null; first: { remaining: number; resource: string | null; } | null; validators: { unchanged: (path: string) => boolean; forget: (path: string) => void; }; } {
+export function meteredGhApi({ held = new Map(), now = Date.now(), run = runGhApiAnswering }: { held?: Validators; now?: number; run?: (args: string[]) => string; } = {}): ((args: string[]) => any) & { rate: { remaining: number; resource: string | null; } | null; first: { remaining: number; resource: string | null; } | null; validators: { unchanged: (path: string) => boolean; forget: (path: string) => void; }; } {
   const answered304: Set<string> = new Set();
   const remember = (rate: { remaining: number; resource: string | null; } | null) => {
     metered.rate = rate;
@@ -1018,7 +1031,7 @@ export function meteredGhApi({ held = {}, now = Date.now(), run = runGhApiAnswer
     const { rate, body } = splitHttp(run(["-i", ...args]));
     remember(rate);
     return JSON.parse(body);
-  }, { rate: null as { remaining: number; resource: string | null; } | null, first: null as { remaining: number; resource: string | null; } | null, validators: { unchanged: (path: string) => answered304.has(path), forget: (path: string) => { delete held[path]; } } });
+  }, { rate: null as { remaining: number; resource: string | null; } | null, first: null as { remaining: number; resource: string | null; } | null, validators: { unchanged: (path: string) => answered304.has(path), forget: (path: string) => { held.delete(path); } } });
   return metered;
 }
 

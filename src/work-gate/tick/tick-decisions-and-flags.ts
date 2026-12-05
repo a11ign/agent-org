@@ -39,9 +39,9 @@ import { baseTipWhenRed, shouldBeMerging } from "../causes/pr-checks.ts";
 import { readEjections, readReenqueueState, requeueEjected } from "../causes/pr-ejected.ts";
 import { patchUnchangedSince, pipelineCodeownerReviewMissing, pipelineCodeownerReviewOrders, refusalCommitOf, reviewBlocked, withEvidenceLabelAges, withPatchIds, withCheckMarkers } from "../causes/pr-reviews.ts";
 import { REVIEW_STATE, reviewStateOf } from "../pr-state.ts";
-import { EXIT, conditionalFor, defaultRun, holdTickBudget, inRepo, isGhRun, readPrs, readWithFirstWaveTogether, repoNow, restReadsOfTick, standingFor, isGateProcess } from "../reads/read-memo-and-exit.ts";
+import { EXIT, conditionalFor, defaultRun, inRepo, isGhRun, readPrs, readWithFirstWaveTogether, repoNow, standingFor } from "../reads/read-memo-and-exit.ts";
 import { branchesToReplace, readArming, readOpenRows, readPromotableRows, readReadyRows } from "../reads.ts";
-import { type Budget, budgetLine, restConditionalOn, tickBudget } from "../../gh-conditional.ts";
+import { type Budget, budgetLine } from "../../gh-conditional.ts";
 import { INSIDE, declaredIdentities, reviewTrustOf, type DeclaredIdentities } from "../../review-trust.ts";
 import { claimedRowAmendedOrders } from "../causes/rows-amended.ts";
 import { answerGivenOrders, answerGivenOrdersOrNone, answerOrders, bareAnswerLabelOrders, bareAnswerOrdersOrNone, blockedReferentOrders, endedSessionLabels, liveWorkspaceLabels, rowsOwingAnswers } from "../causes/rows-answers.ts";
@@ -55,6 +55,7 @@ import { type BoardFacts, readRowsOffBoard, rowOffBoardOrders } from "../causes/
 import { type OfferHierarchy, chairmanRowsOf, hierarchyOrders, offeredByShare, productRegionsOf, rowOrders } from "../causes/rows-offer.ts";
 import { blockerClearedOrders, hostDriftOrders, hostUnitsEntry, rowsWithOpenPr, trackerReadings } from "../../work-gate.ts";
 import { type ArmingPort, MAX_ROW_ORDERS_PER_TICK, NOT_STARTABLE, REVIEWER_STATE_DIR, type Scope, type ScopeRepository, aimOf, comparablePrFiles, declaredBlockers, labelsOf, ownerOf, sessionOf, tagged } from "../vocabulary.ts";
+import { attempt } from "../../lib/attempt.ts";
 
 /**
  * THE GATE COULD SEE A ROW BECOME RUNNABLE AND HAD NOBODY TO TELL -- #2027.
@@ -1008,6 +1009,11 @@ export function gateUnarmedOnAcceptance(unarmed: number[], { openPrs, scope, env
   let ran = 0;
   const repoRoot = env.A11IGN_ACCEPTANCE_REPO_ROOT ?? process.cwd();
   const checkout = () => checkoutPullRequestMerge({ repoRoot, scratch: join(stateDir, "acceptance-checkouts") });
+  const keepVerdict = (key: string, verdict: OrgSideVerdict, number: number) => {
+    remembered[key] = verdict;
+    const written = attempt(() => writeJsonObject(file, remembered));
+    if (!written.ok) log(`acceptance-gate: COULD NOT REMEMBER the verdict of #${number} (${String((written.error as any)?.message ?? written.error).split("\n")[0].slice(0, 120)}) -- it is run again.\n`);
+  };
   /** One family's verdict for one pull request: remembered by head, deferred past the per-tick limit, and remembered only when it is a `pass` or a `fail`. */
   const familyOf = (family: string, deferredWhy: string, produce: (pr: any) => OrgSideVerdict) => (pr: any): OrgSideVerdict => {
     const key = `${scope}#${pr.number}@${pr.headRefOid}${family === "" ? "" : `:${family}`}`;
@@ -1016,10 +1022,7 @@ export function gateUnarmedOnAcceptance(unarmed: number[], { openPrs, scope, env
     if (ran >= MAX_ACCEPTANCE_RUNS_PER_TICK) return { kind: "not-run", head: String(pr.headRefOid), lines: [], why: deferredWhy };
     ran++;
     const verdict = produce(pr);
-    if (verdict.kind !== "not-run") {
-      remembered[key] = verdict;
-      try { writeJsonObject(file, remembered); } catch (err) { log(`acceptance-gate: COULD NOT REMEMBER the verdict of #${pr.number} (${String((err as any)?.message ?? err).split("\n")[0].slice(0, 120)}) -- it is run again.\n`); }
-    }
+    if (verdict.kind !== "not-run") keepVerdict(key, verdict, pr.number);
     return verdict;
   };
   const acceptance = verdictOf ?? familyOf("", "acceptance is deferred to a later tick (the per-tick run limit)", (pr) =>

@@ -78,6 +78,8 @@ export type WantedRow = { row: number; input: string | null };
 
 /** The reduced answer GitHub gave, the ETag it came with, and when it was last used. */
 export type Validated = { etag: string; value: any; used: number };
+/** The kept validators by request path: the store a run reads, the conditional reader answers from and writes to, and the run saves back. */
+export type Validators = Map<string, Validated>;
 type Reply = { status: number; etag: string | null; body: any };
 /** One GET of `path`, conditional when an ETag is given. A 304 has `body` null; a failure THROWS. */
 export type Ask = (path: string, etag: string | null) => Reply;
@@ -251,23 +253,23 @@ export function readStamp(out: string): Stamp | null {
 /**
  * The kept validators. Absent, unreadable or ill-shaped is NONE, on purpose and said on stderr when it was there: a request that carries no validator is an ordinary request, so the worst a bad store does is cost the calls it would have saved.
  */
-export function readValidators(out: string): Record<string, Validated> {
+export function readValidators(out: string): Validators {
   const path = join(out, VALIDATORS_FILE);
-  if (!existsSync(path)) return {};
+  if (!existsSync(path)) return new Map();
   try {
     const held = JSON.parse(readFileSync(path, "utf8"));
-    return Object.fromEntries(Object.entries<any>(held).filter(([, one]) => typeof one?.etag === "string" && one.value !== undefined && Number.isFinite(one.used)));
+    return new Map(Object.entries<any>(held).filter(([, one]) => typeof one?.etag === "string" && one.value !== undefined && Number.isFinite(one.used)));
   } catch (cause) {
     console.error(`publish: ${path} is unreadable (${(cause as Error).message}); asking GitHub without validators`);
-    return {};
+    return new Map();
   }
 }
 
 /**
  * Write the validators beside the pages: a temporary file and a rename, so a run killed mid-write leaves the old store and not half of one. Entries unused for two days are left out.
  */
-export function saveValidators({ out, held, now }: { out: string; held: Record<string, Validated>; now: number; }) {
-  const kept = Object.fromEntries(Object.entries(held).filter(([, one]) => now - one.used < VALIDATOR_KEEP_MS));
+export function saveValidators({ out, held, now }: { out: string; held: Validators; now: number; }) {
+  const kept = Object.fromEntries([...held].filter(([, one]) => now - one.used < VALIDATOR_KEEP_MS));
   const path = join(out, VALIDATORS_FILE);
   mkdirSync(out, { recursive: true });
   writeFileSync(`${path}.tmp`, JSON.stringify(kept));
@@ -278,10 +280,10 @@ export function saveValidators({ out, held, now }: { out: string; held: Record<s
  * GETs that send the ETag they were last given and answer a 304 from the value kept with it. `read` takes the path and `reduce`, which turns a body into the small thing worth keeping (a head's sha, a list page's four fields), so the
  * store is not a copy of GitHub.
  */
-export function conditionalReader({ held, ask, now }: { held: Record<string, Validated>; ask: Ask; now: number; }) {
+export function conditionalReader({ held, ask, now }: { held: Validators; ask: Ask; now: number; }) {
   const reads = { asked: 0, notModified: 0 };
   const read = (path: string, reduce: (body: any) => any) => {
-    const kept = held[path];
+    const kept = held.get(path);
     const reply = ask(path, kept ? kept.etag : null);
     reads.asked += 1;
     if (reply.status === HTTP_NOT_MODIFIED) {
@@ -291,8 +293,8 @@ export function conditionalReader({ held, ask, now }: { held: Record<string, Val
       return kept.value;
     }
     const value = reduce(reply.body);
-    if (reply.etag === null) delete held[path];
-    else held[path] = { etag: reply.etag, value, used: now };
+    if (reply.etag === null) held.delete(path);
+    else held.set(path, { etag: reply.etag, value, used: now });
     return value;
   };
   /** A read that sends no validator and keeps none, counted with the rest: the list, whose ETag does not hold. */

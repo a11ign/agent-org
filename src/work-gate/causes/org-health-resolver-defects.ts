@@ -7,6 +7,7 @@ import type { ResolverDefect } from "../pr-owners.ts";
 import { defaultRun } from "../reads/read-memo-and-exit.ts";
 import { rows } from "../../plugins/rows.ts";
 import { comparablePrFiles, labelledRows, sessionOf } from "../vocabulary.ts";
+import { attempt } from "../../lib/attempt.ts";
 
 /** Where the pull requests already reported as resolver defects are remembered between ticks: each tick is a fresh process. */
 const RESOLVER_DEFECTS_STATE = "resolver-defects.json";
@@ -46,14 +47,13 @@ function readFiledDefects(path: string, log: (line: string) => void): Record<str
 }
 
 function writeFiledDefects(path: string, filed: Record<string, string>, log: (line: string) => void) {
-  try {
+  const written = attempt(() => {
     mkdirSync(dirname(path), { recursive: true });
     const scratch = `${path}.${process.pid}.tmp`;
     writeFileSync(scratch, JSON.stringify(Object.fromEntries(Object.entries(filed).slice(-RESOLVER_DEFECTS_KEPT))));
     renameSync(scratch, path);
-  } catch (error) {
-    log(`resolver-defect: could not remember what was filed in ${path} (${(error as Error).message}); the next tick files it again (#4386)\n`);
-  }
+  });
+  if (!written.ok) log(`resolver-defect: could not remember what was filed in ${path} (${(written.error as Error).message}); the next tick files it again (#4386)\n`);
 }
 
 /**

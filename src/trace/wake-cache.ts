@@ -193,7 +193,7 @@ function readWake({ wake, firsts, compactions }: { wake: TraceEvent; firsts: Ret
   return {
     session: wake.session, wakeId: wake.id, at: wake.at, action: windowAction({ previous, first, compactions }), gap: gapClass(gapMs), gapMs,
     ...request, cold: isCold(request), costUsd: first.costUsd ?? null,
-    wakeDollars: turns.some((turn) => turn.costUsd == null) ? null : turns.reduce((sum, turn) => sum + (turn.costUsd ?? 0), 0),
+    wakeDollars: turns.some((turn) => (turn.costUsd ?? null) === null) ? null : turns.reduce((sum, turn) => sum + (turn.costUsd ?? 0), 0),
   };
 }
 

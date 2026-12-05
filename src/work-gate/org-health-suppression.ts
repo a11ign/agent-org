@@ -16,6 +16,7 @@
 import { appendFileSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { stateEntryPath } from "../host-config.ts";
+import { withoutKeys } from "../lib/without-keys.ts";
 
 const HOUR_MS = 3_600_000;
 /** How long a (class, key) that was let through is not let through again. */
@@ -129,11 +130,10 @@ export function quietOrgHealth(orders: any[], { now = Date.now(), dir = stateEnt
   if (env[SWITCH_ENV] === "off") return orders;
   try {
     const paths = suppressionPaths(dir);
-    const state = readState(paths.state, log);
-    const { delivered, suppressed } = applySuppression(state, orders, now);
-    const { orders: out, digest } = ridingDigest(state, delivered, now, { log: paths.log });
-    persist(paths, state, { suppressed, digest, now });
-    return out;
+    const applied = applySuppression(readState(paths.state, log), orders, now);
+    const ridden = ridingDigest(applied.state, applied.delivered, now, { log: paths.log });
+    persist(paths, ridden.state, { suppressed: applied.suppressed, digest: ridden.digest, now });
+    return ridden.orders;
   } catch (err) {
     log(`org-health-suppression: could not run (${String((err as any)?.message ?? err).split("\n")[0]}) -- every order is delivered this tick.\n`);
     return orders;
@@ -191,72 +191,93 @@ function readState(path: string, log: (line: string) => void): State {
 
 /**
  * Append the digest to the FIRST order `ceo` receives, for any reason, when one is due; the gathered digest is then spent. With no order for `ceo` it is kept for the next that comes.
+ * `state` is not changed: the state the ride leaves is returned.
  *
  * @returns `digest` is the text that rode (or `null`)
  */
-export function ridingDigest(state: State, orders: any[], now: number, where: { log: string; }): { orders: any[]; digest: string | null; } {
+export function ridingDigest(state: State, orders: any[], now: number, where: { log: string; }): { orders: any[]; digest: string | null; state: State; } {
   const at = orders.findIndex((o) => o?.session === QUIETED_SESSION);
   const text = digestText(state, now, where);
-  if (at === -1 || text === null || !digestDue(state, now)) return { orders, digest: null };
-  state.pending = {};
-  state.digestRodeAt = now;
-  return { orders: orders.map((o, i) => (i === at ? { ...o, prompt: `${o.prompt}\n\n${text}\n` } : o)), digest: text };
+  if (at === -1 || text === null || !digestDue(state, now)) return { orders, digest: null, state };
+  return { orders: orders.map((o, i) => (i === at ? { ...o, prompt: `${o.prompt}\n\n${text}\n` } : o)), digest: text, state: { ...state, pending: {}, digestRodeAt: now } };
 }
 
 /**
- * THE DECISION FOR EVERY ORDER OF ONE TICK, on `state` (mutated). Pure: no file is touched here.
+ * THE DECISION FOR EVERY ORDER OF ONE TICK, from `before`, which is not changed: the state the tick leaves is returned. Pure: no file is touched here.
  *
  * @returns every order that is not an `org-health` order to `ceo` is delivered, untouched
  */
-export function applySuppression(state: State, orders: any[], now: number): { delivered: any[]; suppressed: Suppression[]; } {
+export function applySuppression(before: State, orders: any[], now: number): { delivered: any[]; suppressed: Suppression[]; state: State; } {
   const delivered = [], suppressed = [];
-  resetFallenClasses(state, now); // BEFORE the decisions: a class that fell to its bound while no tick saw it may cross again on this one
+  let state = withoutFallenClasses(before, now); // BEFORE the decisions: a class that fell to its bound while no tick saw it may cross again on this one
   for (const order of orders) {
     const id = isQuieted(order) ? classAndKeyOf(order.causeKey) : null;
     if (id === null) { delivered.push(order); continue; }
-    sighted(state, id.class, id.key, now);
     const ck = `${id.class}\t${id.key}`;
-    const verdict = decide(state, id, now);
-    if (verdict === "deliver") { delivered.push(order); state.delivered[ck] = now; state.counts[ck] = 0; continue; }
-    state.counts[ck] = (state.counts[ck] ?? 0) + 1;
-    state.pending[ck] = { class: id.class, key: id.key, count: state.counts[ck], lastAt: now };
-    suppressed.push({ at: now, class: id.class, key: id.key, count: state.counts[ck], why: verdict.why });
+    const decided = decide(sighted(state, id.class, id.key, now), id, now);
+    if (decided.verdict === "deliver") {
+      delivered.push(order);
+      state = { ...decided.state, delivered: withEntry(decided.state.delivered, ck, now), counts: withEntry(decided.state.counts, ck, 0) };
+      continue;
+    }
+    const count = (decided.state.counts[ck] ?? 0) + 1;
+    state = { ...decided.state, counts: withEntry(decided.state.counts, ck, count), pending: withEntry(decided.state.pending, ck, { class: id.class, key: id.key, count, lastAt: now }) };
+    suppressed.push({ at: now, class: id.class, key: id.key, count, why: decided.verdict.why });
   }
-  return { delivered, suppressed };
-}
-
-/** A class that has fallen back to its bound (or was not seen at all) may cross again. */
-function resetFallenClasses(state: State, now: number) {
-  for (const cls of new Set([...Object.keys(state.seen), ...Object.keys(state.crossed)])) {
-    const rule = ORG_HEALTH_CLASSES[cls];
-    if (rule?.severity === "digest" && churnOf(state, cls, now) <= rule.bound) delete state.crossed[cls];
-  }
-}
-
-/** @returns the distinct keys of `cls` seen inside the window, after dropping the older ones */
-function churnOf(state: State, cls: string, now: number): number {
-  const seen = state.seen[cls] ?? {};
-  for (const [key, at] of Object.entries(seen)) if (now - at >= WINDOW_MS) delete seen[key];
-  if (Object.keys(seen).length === 0) delete state.seen[cls];
-  return Object.keys(seen).length;
-}
-
-function sighted(state: State, cls: string, key: string, now: number) {
-  (state.seen[cls] ??= {})[key] = now;
+  return { delivered, suppressed, state };
 }
 
 /**
- *    @returns the decision for one order
+ * `record` with `key` set to `value`; `record` is not changed. A field of a corrupt state file that is not an object (`"counts": null`) THROWS, so the
+ * tick fails open as it always has (every order delivered, "could not run" said, nothing written) instead of writing a repaired state over it.
  */
-function decide(state: State, { class: cls, key }: { class: string; key: string; }, now: number): "deliver" | { why: string; } {
+function withEntry<T>(record: Record<string, T>, key: string, value: T): Record<string, T> {
+  if (record === null || typeof record !== "object") throw new TypeError(`a field of the state is not an object, so \`${key}\` cannot be set in it`);
+  return { ...record, [key]: value };
+}
+
+/** A class that has fallen back to its bound (or was not seen at all) may cross again. `state` is not changed. PURE. */
+function withoutFallenClasses(state: State, now: number): State {
+  const digestClasses = [...new Set([...Object.keys(state.seen), ...Object.keys(state.crossed)])].flatMap((cls) => {
+    const rule = ORG_HEALTH_CLASSES[cls];
+    return rule?.severity === "digest" ? [{ cls, bound: rule.bound }] : [];
+  });
+  return digestClasses.reduce((next, { cls, bound }) => withFallenUncrossed(withinWindow(next, cls, now), cls, bound), state);
+}
+
+/** `state` with `cls` no longer crossed when its window has fallen to `bound`. `state` is not changed. PURE. */
+function withFallenUncrossed(state: State, cls: string, bound: number): State {
+  return churnOf(state, cls) <= bound ? { ...state, crossed: withoutKeys(state.crossed, cls) } : state;
+}
+
+/** `state` with the keys of `cls` seen outside the window dropped, and `cls` itself when none is left. `state` is not changed. PURE. */
+function withinWindow(state: State, cls: string, now: number): State {
+  const kept = Object.fromEntries(Object.entries(state.seen[cls] ?? {}).filter(([, at]) => now - at < WINDOW_MS));
+  return { ...state, seen: Object.keys(kept).length === 0 ? withoutKeys(state.seen, cls) : { ...state.seen, [cls]: kept } };
+}
+
+/** @returns the distinct keys of `cls` in `state`'s window */
+function churnOf(state: State, cls: string): number {
+  return Object.keys(state.seen[cls] ?? {}).length;
+}
+
+/** `state` with `key` of `cls` seen at `now`. `state` is not changed. PURE. */
+function sighted(state: State, cls: string, key: string, now: number): State {
+  return { ...state, seen: { ...state.seen, [cls]: { ...state.seen[cls], [key]: now } } };
+}
+
+/**
+ *    @returns the decision for one order, and the state it leaves: a digest class's window is pruned, and a crossing is marked. `state` is not changed.
+ */
+function decide(state: State, { class: cls, key }: { class: string; key: string; }, now: number): { verdict: "deliver" | { why: string; }; state: State; } {
   const rule = ORG_HEALTH_CLASSES[cls] ?? PAGE;
   const ck = `${cls}\t${key}`;
   if (rule.severity === "digest") {
-    const crossing = churnOf(state, cls, now) > (rule.bound as number) && !state.crossed[cls];
-    if (!crossing) return { why: state.crossed[cls] ? "digest class, already crossed" : "digest class" };
-    state.crossed[cls] = true;
-    return "deliver";
+    const pruned = withinWindow(state, cls, now);
+    const crossing = churnOf(pruned, cls) > (rule.bound as number) && !pruned.crossed[cls];
+    if (!crossing) return { verdict: { why: pruned.crossed[cls] ? "digest class, already crossed" : "digest class" }, state: pruned };
+    return { verdict: "deliver", state: { ...pruned, crossed: { ...pruned.crossed, [cls]: true } } };
   }
   const last = state.delivered[ck];
-  return last !== undefined && now - last < WINDOW_MS ? { why: "inside the window" } : "deliver";
+  return { verdict: last !== undefined && now - last < WINDOW_MS ? { why: "inside the window" } : "deliver", state };
 }

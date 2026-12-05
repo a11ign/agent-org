@@ -253,7 +253,7 @@ function turnBar(turn: TraceEvent): Bar | null {
   const cause = turn.cause ?? "no order recorded";
   const model = turn.model ?? "model unknown";
   return { id: turn.id, lane, kind: "turn", from: turn.at - span, to: turn.at, costUsd: turn.costUsd ?? null, cause, model, text: `${cost} ${cause} ${model}`,
-    ...(turn.wallClockMs == null ? { note: "no duration recorded: drawn as a tick" } : {}) };
+    ...((turn.wallClockMs ?? null) === null ? { note: "no duration recorded: drawn as a tick" } : {}) };
 }
 
 function orderBar(wake: TraceEvent, repeats: Repeat[]): Bar {

@@ -20,6 +20,7 @@ import { SESSIONS_FILE, declaresDecision, isLeadSeat } from "./seat-reset.ts";
 import { MAX_SPAWNS_PER_TICK, isPilotOrder, isPullRequestSpawnOrder, ownRowOnly, reviewerEnvironment, rowRefOfOrder, spawnWorker, startsFresh, type ClaimRefused, type ClaimedRow, type ReviewerEntry, type SpawnClaimer, type ToolchainGate } from "./pull-request-spawn-orders.ts";
 import { isReviewerOrder, repointedForReviewer, reviewerMismatch, reviewerTarget, type ReviewerDeps } from "./reviewer-tokens-and-checkouts.ts";
 import { relaneTarget, routeWithFallback, type SpareInstance, withSpareInstances } from "./exit-and-limits.ts";
+import { withoutKeys } from "../lib/without-keys.ts";
 
 /**
  * IS THIS QUEUED ORDER AN FYI THAT MUST NOT WAKE ITS SEAT: `prompt:session` held it at write time (`fyi`), it still declares no decision, it is addressed to a lead
@@ -407,8 +408,7 @@ export type ClaimOrders = {counts: Map<string, number>, append: (entry: Record<s
  * worker's. The dead-owner fallback and `resume` are the worker's own routing and are dropped with it.
  */
 export function escalatedContinuation(order: { session: string; prompt: string; cause?: string; causeKey: string; fallback?: string; fallbackPrompt?: string; fallbackOnlyIfAbsent?: boolean; resume?: boolean; }, { claim, number }: { claim: string; number: number; }) {
-  const { fallback, fallbackPrompt, fallbackOnlyIfAbsent, resume, ...kept } = order;
-  return { ...kept, session: CONTINUATION_ESCALATE_TO,
+  return { ...withoutKeys(order, "fallback", "fallbackPrompt", "fallbackOnlyIfAbsent", "resume"), session: CONTINUATION_ESCALATE_TO,
     prompt: `\`${order.session}\` HAS NOW BEEN SENT ${number - 1} GATE ORDERS ON ONE CLAIM (\`${claim}\`; the cap is ${MAX_CONTINUATIONS}, #4070), so the ${number}th comes to you `
       + "and not to it again: a third copy of a reminder the worker has not acted on costs it another full-context turn and has not moved it twice. Read the row and "
       + "its pull request, find what stops it, and either unblock it, release the claim or say on the row why it waits.\n\n"

@@ -17,6 +17,7 @@ import { rows } from "../../plugins/rows.ts";
 import { isRowsByLabelRead } from "../../ticket-port/rows-by-label.ts";
 import { stillRunning } from "../pr-state.ts";
 import { REVIEWER_STATE_DIR } from "../vocabulary.ts";
+import { attempt } from "../../lib/attempt.ts";
 
 /**
  * FOUR STATES, AND THE POLARITY IS DELIBERATE.
@@ -471,12 +472,11 @@ function runUnmetered(calls: { args: string[]; repo: string | undefined; }[], en
  */
 function askTogether({ calls, batch, waiting, log }: { calls: { args: string[]; repo: string | undefined }[]; batch: typeof runBatch; waiting: Map<string, unknown>; log: (line: string) => void }): void {
   if (calls.length < 2) return;
-  try {
+  const batched = attempt(() => {
     const answers = batch(calls);
     calls.forEach((call, at) => waiting.set(callKey(call.args, call.repo), answers[at]));
-  } catch (err) {
-    log(`NOTE: ${calls.length} folded gh calls could not be batched, so they run one by one: ${err instanceof Error ? err.message : String(err)}\n`);
-  }
+  });
+  if (!batched.ok) log(`NOTE: ${calls.length} folded gh calls could not be batched, so they run one by one: ${batched.error instanceof Error ? batched.error.message : String(batched.error)}\n`);
 }
 
 /**
@@ -538,12 +538,12 @@ export function readPrs(run: (args: string[]) => string = defaultRun, conditiona
   const scopes = home && tickScopesPath !== undefined ? readTickScopes(tickScopesPath) : null;
   if (scopes === null) return readPrsWhole(run, conditional);
   // resolved here and not as a default: poll mode never asks the host declaration for a path, so one it cannot read changes nothing there
-  memoryPath ??= stateEntryPath(OPEN_PRS_MEMORY);
+  const memoryFile = memoryPath ?? stateEntryPath(OPEN_PRS_MEMORY);
   const repo = repoNow();
-  const memory = readPrList({ path: memoryPath, repo, nowMs, maxAgeMs: MAX_UNCHANGED_SECONDS * 1000 });
+  const memory = readPrList({ path: memoryFile, repo, nowMs, maxAgeMs: MAX_UNCHANGED_SECONDS * 1000 });
   const narrowed = narrowedPrList({ repo, memory, scopes, view: (number) => JSON.parse(run(pullViewArgs(number, `${prFields()},state`))) });
   if (narrowed.mode === "narrowed") {
-    rememberOpenPrs({ memoryPath, repo, prs: narrowed.prs, readAtMs: narrowed.readAtMs });
+    rememberOpenPrs({ memoryPath: memoryFile, repo, prs: narrowed.prs, readAtMs: narrowed.readAtMs });
     return withPagedFiles(narrowed.prs, { run });
   }
   const whole = readPrsWhole(run, conditional);
@@ -553,7 +553,7 @@ export function readPrs(run: (args: string[]) => string = defaultRun, conditiona
   if (whole === null || whole.length > 0) process.stderr.write(`work-gate: the open list is read whole (${narrowed.reason}: ${narrowed.detail})\n`);
   // An EMPTY list is never remembered: the first-wave rehearsal answers every call `[]`, and a remembered `[]` would be served as the repository's list
   // (every pull request but the named ones gone). A repository with no open pull requests reads whole each tick, which is one cheap call.
-  if (whole !== null && whole.length > 0) rememberOpenPrs({ memoryPath, repo, prs: whole, readAtMs: nowMs });
+  if (whole !== null && whole.length > 0) rememberOpenPrs({ memoryPath: memoryFile, repo, prs: whole, readAtMs: nowMs });
   return whole;
 }
 
@@ -929,14 +929,15 @@ export function withPagedFiles(prs: any[], { run, cachePath = stateEntryPath(PAG
 
 /** @returns `null` when the pages could not be read whole */
 function pageFilesOf(pr: any, { run, log }: { run: (args: string[]) => string; log: (line: string) => void; }): string[] | null {
-  try {
+  const paged = attempt((): string[] | null => {
     const files = rows().pullFileNamesOf({ number: pr.number, run });
     if (files.length === pr.changedFiles) return files;
     log(`work-gate: #${pr.number} lists ${files.length} files when paged, not the ${pr.changedFiles} it reports -- left out of B4's comparison; the claim still refuses (#3365)\n`);
-  } catch (error) {
-    log(`work-gate: could not page #${pr.number}'s files past ${pr.files.length} (${String((error as Error).message).split("\n")[0]}) `
-      + "-- left out of B4's comparison, so the gate fails open and the claim still refuses (#3365)\n");
-  }
+    return null;
+  });
+  if (paged.ok) return paged.value;
+  log(`work-gate: could not page #${pr.number}'s files past ${pr.files.length} (${String((paged.error as Error).message).split("\n")[0]}) `
+    + "-- left out of B4's comparison, so the gate fails open and the claim still refuses (#3365)\n");
   return null;
 }
 
@@ -954,15 +955,14 @@ function readPagedFilesCache(path: string, log: (line: string) => void): Record<
 
 /** Keeps the newest `PAGED_FILES_KEPT` entries (insertion order), and writes through a rename so a tick reading it never sees half a file. */
 function writePagedFilesCache(path: string, cache: Record<string, string[]>, log: (line: string) => void) {
-  try {
+  const written = attempt(() => {
     mkdirSync(dirname(path), { recursive: true });
     const kept = Object.fromEntries(Object.entries(cache).slice(-PAGED_FILES_KEPT));
     const scratch = `${path}.${process.pid}.tmp`;
     writeFileSync(scratch, JSON.stringify(kept));
     renameSync(scratch, path);
-  } catch (error) {
-    log(`work-gate: could not remember the paged file lists in ${path} (${(error as Error).message}); the next tick pages again (#3365)\n`);
-  }
+  });
+  if (!written.ok) log(`work-gate: could not remember the paged file lists in ${path} (${(written.error as Error).message}); the next tick pages again (#3365)\n`);
 }
 
 /**

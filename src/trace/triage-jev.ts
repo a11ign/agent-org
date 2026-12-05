@@ -26,7 +26,6 @@ const INSTRUCTIONS = `Each event is one wake of a manager seat in an agent organ
 
 type Sheet = ReturnType<typeof loadLabels>;
 type SheetRow = Sheet["rows"][number];
-type Host = TriageDeps["host"];
 
 /**
  * One row's reading. `label` is what is WRITTEN; `asked` is what Jev said (null when it was not asked or did not answer), and `confidence` is Jev's, null when it gave none.
@@ -103,8 +102,8 @@ export function renderRun({ sheet, readings, usage, threshold }: { sheet: Sheet;
  * @param concurrency how many requests may be in flight (the row's ceiling is {@link MAX_IN_FLIGHT}; a test passes more to show its counter notices)
  */
 export async function scoreSheet({ sheet, deps, threshold, concurrency = MAX_IN_FLIGHT }: { sheet: Sheet; deps: TriageDeps; threshold: number; concurrency?: number; }): Promise<{ readings: Reading[]; usage: Usage; }> {
-  const usage: Usage = { requests: 0, inputTokens: 0, outputTokens: 0, unreported: 0 };
-  const counted = { ...deps, fetch: counting(deps.fetch ?? fetch, usage), state: deps.state ?? freshState() };
+  const { fetch: countedFetch, usage } = counting(deps.fetch ?? fetch);
+  const counted = { ...deps, fetch: countedFetch, state: deps.state ?? freshState() };
   const questions = { [QUESTION_NAME]: questionFor(sheet.definitions) };
   const read = async (row: SheetRow): Promise<Reading> => {
     if (!hasCause(row)) return wakeWith(row, "no-cause", "the row has no cause, and a row that cannot be read is never routed");
@@ -133,12 +132,13 @@ function readLabel(raw: unknown): { asked: Label; confidence: number } | undefin
 }
 
 /**
- * The seam's `fetch`, wrapped to count: it adds to `usage` and hands the seam a reply that still has only what the seam reads (`ok`, `status`, `json`). It is a count and never a second
+ * The seam's `fetch`, wrapped to count: it adds to the `usage` it returns beside it and hands the seam a reply that still has only what the seam reads (`ok`, `status`, `json`). It is a count and never a second
  * client: the request, its header and its timeout are the seam's, and the key is in none of what is kept here.
  */
-function counting(fetchFn: typeof fetch, usage: Usage): typeof fetch {
+function counting(fetchFn: typeof fetch): { fetch: typeof fetch; usage: Usage; } {
+  const usage: Usage = { requests: 0, inputTokens: 0, outputTokens: 0, unreported: 0 };
   const tokens = (value: unknown): number | undefined => (typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined);
-  return (async (url: string, init: RequestInit) => {
+  const counted = (async (url: string, init: RequestInit) => {
     usage.requests += 1;
     const response = await fetchFn(url, init);
     return {
@@ -153,6 +153,7 @@ function counting(fetchFn: typeof fetch, usage: Usage): typeof fetch {
       },
     } as Response;
   }) as typeof fetch;
+  return { fetch: counted, usage };
 }
 
 /** Run `work` over `items` with at most `limit` in flight; results come back in the items' order. */

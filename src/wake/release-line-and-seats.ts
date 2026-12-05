@@ -27,12 +27,13 @@ import { readState as readSelftestState, selftestPaths, worthAChild } from "../m
 import { rows } from "../plugins/rows.ts";
 import type { SpareCycle } from "./fyi-delivery-and-limits.ts";
 import { SESSIONS_FILE, handoffQueuePath, ledgerPathFrom, queueHandoff } from "./seat-reset.ts";
-import { EXIT, defaultGh, defaultRun, guardedGh, route, rowMention, type RowRef } from "./exit-and-limits.ts";
+import { EXIT, defaultGh, defaultRun, guardedGh, rowMention, type RowRef } from "./exit-and-limits.ts";
 import { START_BUDGET_MS, rowRefOfOrder, spawnEnvironment, startBudgetOf, type ClaimRefused, type ClaimedRow, type SpawnClaimer, type ToolchainGate } from "./pull-request-spawn-orders.ts";
-import { MERGE_QUEUE_WAIT_PHRASE, readSpareCycles, settle } from "./session-endings.ts";
+import { MERGE_QUEUE_WAIT_PHRASE, readSpareCycles } from "./session-endings.ts";
 import { HOST_REPOS, PRIMARY_CHECKOUT, trackerRepositoryOf } from "./fyi-queue.ts";
 import { rowComments } from "./merge-queue-wait.ts";
 import { reviewCloneOf } from "./reviewer-tokens-and-checkouts.ts";
+import { attempt } from "../lib/attempt.ts";
 
 /** #1950's bar: consecutive clean spawn-and-teardown cycles before `ceo` files the retirement row. */
 export const CLEAN_CYCLES_TARGET = 20;
@@ -446,14 +447,13 @@ function inMergeQueue(pr: { number: number; }, { run, warn, repos }: { run: (arg
  */
 function sayOnChairmanRow(row: number, hold: ClaimHold, { run, post, warn }: { run: (args: string[]) => string; post: (args: string[]) => string; warn: (line: string) => void; }) {
   const marker = `<!-- chairman-row-hold:${row}:${hold.key} -->`;
-  try {
+  const written = attempt(() => {
     if (rowComments(row, marker, run).some((c) => c.marked)) return;
     const headline = hold.waits ? "**Waiting, not refused: this `priority:chairman` row is not started this tick, and will be.**"
       : "**This `priority:chairman` row was NOT started this tick: the claim would refuse it.**";
     rows().commentOnRow({ number: row, body: `${marker}\n${headline} ${hold.reason}\n\nThe gate offers the row again every tick and starts a fresh engineer on the first tick the cause is gone. This is written once for this cause.\n`, run: post });
-  } catch (err) {
-    warn(`wake: could not write #${row}'s claim ${hold.waits ? "wait" : "refusal"} on the row (${firstLine(err)}) -- the journal line stands and the next tick tries again.`);
-  }
+  });
+  if (!written.ok) warn(`wake: could not write #${row}'s claim ${hold.waits ? "wait" : "refusal"} on the row (${firstLine(written.error)}) -- the journal line stands and the next tick tries again.`);
 }
 
 /**
@@ -509,14 +509,13 @@ export function sayToolchainRefusal({ run = defaultGh, post = guardedGh, warn = 
     const ref = rowRefOfOrder(order);
     if (ref === null || ref.key !== "") return;
     const marker = `<!-- worktree-not-ready:${ref.number}:${createHash("sha256").update(reason).digest("hex").slice(0, 8)} -->`;
-    try {
+    const written = attempt(() => {
       if (rowComments(ref.number, marker, run).some((c) => c.marked)) return;
       rows().commentOnRow({ number: ref.number, run: post, body: `${marker}\n**This \`ready\` row was NOT started this tick: its worktree is not ready for a worker.** ${reason}\n\n`
         + "The wake checks the worktree before it starts a worker in it, and offers the row again every tick; a worker starts on the first tick the check passes. "
         + "This is written once for this cause." });
-    } catch (err) {
-      warn(`wake: could not write #${ref.number}'s worktree refusal on the row (${firstLine(err)}) -- the journal line stands and the next tick tries again.`);
-    }
+    });
+    if (!written.ok) warn(`wake: could not write #${ref.number}'s worktree refusal on the row (${firstLine(written.error)}) -- the journal line stands and the next tick tries again.`);
   };
 }
 

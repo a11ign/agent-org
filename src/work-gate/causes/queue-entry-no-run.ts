@@ -6,6 +6,7 @@ import { writeJsonObject } from "../../claim-stall.ts";
 import { TRACKER, githubTicketAdapter } from "../../ticket-port/github-adapter.ts";
 import { dequeuePullRequestOf, mergeGroupRunCountOf, queueEntriesOf, type QueueEntry } from "../../ticket-port/queue-entry-reads.ts";
 import { type ArmingPort, MS_PER_MINUTE } from "../vocabulary.ts";
+import { attempt } from "../../lib/attempt.ts";
 
 // agent-org#1195 (a11ign#928, the chairman, 2026-10-12): A MERGE-QUEUE ENTRY WHOSE GROUP NEVER GOT ITS CHECKS REQUESTED IS RE-QUEUED BY THE GATE, ONCE, AND COUNTED.
 //
@@ -228,13 +229,10 @@ function postRecord(finding: NoRunFinding, ctx: NoRunContext, port: ArmingPort):
   const pr = ctx.prs?.find((candidate) => Number(candidate?.number) === entry.pull);
   const marker = `${RECORD_MARKER} ${entry.headSha}`;
   if ((pr?.comments ?? []).some((comment: any) => String(comment?.body ?? "").includes(marker))) return;
-  try {
-    port.postDecision({ tracker: TRACKER, scope: ctx.scope, id: entry.pull as number }, { role: "work-gate", runId: `tick-${ctx.now}`, kind: RECORD_KIND, text:
+  const posted = attempt(() => port.postDecision({ tracker: TRACKER, scope: ctx.scope, id: entry.pull as number }, { role: "work-gate", runId: `tick-${ctx.now}`, kind: RECORD_KIND, text:
       `**work-gate, ${RECORD_KIND}:** this pull request's merge-queue entry stood \`AWAITING_CHECKS\` for ${minutes} minutes and no \`merge_group\` run was ever created for its group (\`${entry.headSha}\`). `
-      + `The gate took it out of the queue and armed it again (agent-org#1195, flag \`${QUEUE_ENTRY_NO_RUN_FLAG}\`). It is re-queued once: a second entry with no run is an incident for \`product-manager\`.\n\n<!-- ${marker} -->` });
-  } catch (error) {
-    ctx.log(`queue-entry-no-run: #${entry.pull} was re-queued; the record could not be posted (${firstLine(error)}).\n`);
-  }
+      + `The gate took it out of the queue and armed it again (agent-org#1195, flag \`${QUEUE_ENTRY_NO_RUN_FLAG}\`). It is re-queued once: a second entry with no run is an incident for \`product-manager\`.\n\n<!-- ${marker} -->` }));
+  if (!posted.ok) ctx.log(`queue-entry-no-run: #${entry.pull} was re-queued; the record could not be posted (${firstLine(posted.error)}).\n`);
 }
 
 function remember(path: string, memory: NoRunMemory, ctx: NoRunContext): boolean {

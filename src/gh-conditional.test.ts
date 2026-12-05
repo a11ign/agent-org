@@ -12,7 +12,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { budgetLine, budgetOf, conditionalGate, meteredBatch, meteredRun, partitionUnchanged, restConditionalOn, seenOf, TICK_POINTS_CAP } from "./gh-conditional.ts";
-import { readValidators, saveValidators, type Validated } from "./trace/publish.ts";
+import { readValidators, saveValidators, type Validators } from "./trace/publish.ts";
 import { KEPT_READ_MAX_AGE_MS, defaultRun, holdTickBudget, readPrs, readWithFirstWaveTogether, runBatch, standingFor, useConditionalSource } from "./work-gate/reads/read-memo-and-exit.ts";
 import { readOpenRows } from "./work-gate/reads.ts";
 import { CAUSE_SHARE, CUT_BACK_FROM, cutBackFirst, readLanes, tickReadingLines } from "./work-gate/tick/tick-decisions-and-flags.ts";
@@ -35,7 +35,7 @@ function fakeGitHub(etag: string, body: unknown) {
 
 test("(a) a repeated unchanged URL sends the stored ETag and answers the 304 from the cached value", () => {
   const github = fakeGitHub(ETAG, HEAD);
-  const held = {};
+  const held: Validators = new Map();
   const head = conditionalGate({ held, ask: github.ask, now: 1 }).read("repos/a11ign/a11ign/branches/main", (branch) => branch.commit.sha);
   const second = conditionalGate({ held, ask: github.ask, now: 2 });
   const again = second.read("repos/a11ign/a11ign/branches/main", (branch) => branch.commit.sha);
@@ -50,7 +50,7 @@ test("(a) the validators survive a restart: a new process reads them from disk a
   const out = scratch();
   try {
     const github = fakeGitHub(ETAG, HEAD);
-    const tick1 = { held: {} as Record<string, Validated> };
+    const tick1 = { held: new Map() as Validators };
     conditionalGate({ held: tick1.held, ask: github.ask, now: 1 }).read("repos/a11ign/a11ign/branches/main", (branch) => branch.commit.sha);
     saveValidators({ out, held: tick1.held, now: 1 });
 
@@ -65,7 +65,7 @@ test("(a) the validators survive a restart: a new process reads them from disk a
 
 test("(a) positive control: a path with no kept ETag is asked without one, and a changed body is read as new", () => {
   const github = fakeGitHub(ETAG, HEAD);
-  const gate = conditionalGate({ held: {}, ask: github.ask, now: 1 });
+  const gate = conditionalGate({ held: new Map(), ask: github.ask, now: 1 });
   gate.read("repos/a11ign/a11ign/branches/main", (branch) => branch.commit.sha);
   gate.read("repos/a11ign/agent-org/branches/main", (branch) => branch.commit.sha);
   assert.deepEqual(github.sent, [null, null], "an unknown path carries no validator");

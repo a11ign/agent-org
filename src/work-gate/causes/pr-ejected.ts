@@ -10,6 +10,7 @@ import { armedAlready, blockerVerdict } from "../../arm-pr.ts";
 import { defaultRun, repoNow } from "../reads/read-memo-and-exit.ts";
 import { rows } from "../../plugins/rows.ts";
 import { type ArmingPort, MS_PER_MINUTE, REVIEWER_STATE_DIR } from "../vocabulary.ts";
+import { attempt } from "../../lib/attempt.ts";
 
 /** What the gate knows of one ejection: when, which run, which subtests. */
 export type EjectionFacts = { removedAt: string | null; runId: number | null; failingTests: string[] | null; };
@@ -256,13 +257,10 @@ function armEjected(number: number, ctx: RequeueContext, { why, flag }: { why: s
   } catch (error) {
     return String((error as Error).message ?? error).split("\n")[0].slice(0, 200);
   }
-  try {
-    ctx.portFor(ctx.scope).postDecision({ tracker: TRACKER, scope: ctx.scope, id: number }, { role: "work-gate", runId: `tick-${ctx.now}`, kind: "pr-ejected-requeued", text:
+  const posted = attempt(() => ctx.portFor(ctx.scope).postDecision({ tracker: TRACKER, scope: ctx.scope, id: number }, { role: "work-gate", runId: `tick-${ctx.now}`, kind: "pr-ejected-requeued", text:
       `**work-gate, pr-ejected-requeued:** the merge queue ejected this pull request for \`failed_checks\`, and the failure was not its own: ${why}. The gate armed it again (${flag === REENQUEUE_INFRA_FLAG ? "agent-org#1647" : "a11ign#5125"}, flag \`${flag}\`). `
-      + "It is re-queued once per head: a second ejection on this head is the owner's." });
-  } catch (error) {
-    ctx.log(`pr-ejected-requeued: #${number} is armed; the record could not be posted (${String((error as Error).message ?? error).split("\n")[0].slice(0, 120)}).\n`);
-  }
+      + "It is re-queued once per head: a second ejection on this head is the owner's." }));
+  if (!posted.ok) ctx.log(`pr-ejected-requeued: #${number} is armed; the record could not be posted (${String((posted.error as Error).message ?? posted.error).split("\n")[0].slice(0, 120)}).\n`);
   return null;
 }
 
@@ -367,11 +365,8 @@ function noteStranded(number: number, facts: EjectionFacts, { ctx, outcome, why 
   const marker = `${STRANDED_MARKER} ${facts.removedAt}`;
   const pr = ctx.prs.find((candidate) => Number(candidate?.number) === number);
   if ((pr?.comments ?? []).some((comment: any) => String(comment?.body ?? "").includes(marker))) return;
-  try {
-    ctx.portFor(ctx.scope).postDecision({ tracker: TRACKER, scope: ctx.scope, id: number }, { role: "work-gate", runId: `tick-${ctx.now}`, kind: "pr-ejected-unqueued", text:
+  const posted = attempt(() => ctx.portFor(ctx.scope).postDecision({ tracker: TRACKER, scope: ctx.scope, id: number }, { role: "work-gate", runId: `tick-${ctx.now}`, kind: "pr-ejected-unqueued", text:
       `**work-gate, pr-ejected-unqueued:** the merge queue ejected this pull request for \`failed_checks\` at ${facts.removedAt}, the failure was not its own, and it is still out of the queue ${UNQUEUED_MINUTES} minutes `
-      + `later. The gate did not re-queue it: ${why}. Re-arm it (\`gh pr merge ${number} --auto --merge\`) once the failure is cleared. Counted in \`approved-unqueued\`.\n\n<!-- ${marker} -->` });
-  } catch (error) {
-    ctx.log(`pr-ejected-requeued: could not record #${number}'s stranding (${String((error as Error).message ?? error).split("\n")[0].slice(0, 120)}); the next tick retries.\n`);
-  }
+      + `later. The gate did not re-queue it: ${why}. Re-arm it (\`gh pr merge ${number} --auto --merge\`) once the failure is cleared. Counted in \`approved-unqueued\`.\n\n<!-- ${marker} -->` }));
+  if (!posted.ok) ctx.log(`pr-ejected-requeued: could not record #${number}'s stranding (${String((posted.error as Error).message ?? posted.error).split("\n")[0].slice(0, 120)}); the next tick retries.\n`);
 }
