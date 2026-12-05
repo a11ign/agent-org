@@ -5,10 +5,16 @@ import assert from "node:assert/strict";
 import { chmodSync, existsSync, lstatSync, readdirSync, symlinkSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpDir } from "../lib/tmp-fixture.ts";
-import { claudeConfigPath, defaultTrustDirs, trustDirs, withTrusted } from "./claude-trust.ts";
+import { defectSentence, isDefectSentence, pretrustDefect } from "./trust-defect.ts";
+import { trustSentence, type PanePrompt } from "./safety-prompt.ts";
+import { claudeConfigPath, defaultTrustDirs, ensureTrusted, isTrusted, isUnder, recordsFor, trustDirs, trustRoots, withTrusted } from "./claude-trust.ts";
 
 const TICKET = "/home/agent/.local/state/agent-org/tickets/A11-1";
 const FOLDER = "/home/agent/repos/.tickets/A11-1";
+const STATE_ROOT = "/home/agent/.local/state/agent-org/tickets";
+const WORKTREE_ROOT = "/home/agent/repos/.tickets";
+const ROOTS = [STATE_ROOT, WORKTREE_ROOT];
+const TRUSTED = { hasTrustDialogAccepted: true };
 
 /** A temporary directory with a config at `path` holding `config`, or with none when it is undefined. */
 function configDir(config?: object): { dir: string; path: string } {
@@ -98,13 +104,13 @@ test("A11-468: a symlinked config is written through its link, which stays a lin
   assert.equal(lstatSync(dangling).isSymbolicLink(), true);
 });
 
-test("A11-468: in a test run the pool's default writes nothing; outside one it writes the config `CLAUDE_CONFIG_DIR` names", () => {
+test("A11-468, A11-511: in a test run the pool's default writes nothing; outside one it trusts the roots in the config `CLAUDE_CONFIG_DIR` names", () => {
   const dir = tmpDir("claude-trust-");
-  defaultTrustDirs({ AGENT_ORG_UNDER_TEST: "1", CLAUDE_CONFIG_DIR: dir })([TICKET]);
-  defaultTrustDirs({ AGENT_ORG_UNDER_TEST: "", CLAUDE_CONFIG_DIR: dir })([TICKET]);
+  defaultTrustDirs({ AGENT_ORG_UNDER_TEST: "1", CLAUDE_CONFIG_DIR: dir }, ROOTS)([TICKET]);
+  defaultTrustDirs({ AGENT_ORG_UNDER_TEST: "", CLAUDE_CONFIG_DIR: dir }, ROOTS)([TICKET]);
   assert.equal(existsSync(join(dir, ".claude.json")), false);
-  defaultTrustDirs({ CLAUDE_CONFIG_DIR: dir })([TICKET]);
-  assert.deepEqual(JSON.parse(readFileSync(join(dir, ".claude.json"), "utf8")), { projects: { [TICKET]: { hasTrustDialogAccepted: true } } });
+  defaultTrustDirs({ CLAUDE_CONFIG_DIR: dir }, ROOTS)([TICKET, FOLDER]);
+  assert.deepEqual(JSON.parse(readFileSync(join(dir, ".claude.json"), "utf8")), { projects: { [STATE_ROOT]: TRUSTED, [WORKTREE_ROOT]: TRUSTED } });
 });
 
 test("A11-468: a config whose `projects` is not an object is refused and left as it is", () => {
@@ -148,4 +154,89 @@ test("A11-468: a config another writer creates while a missing one is being made
   };
   trustDirs([TICKET], { path, beforeSwap });
   assert.deepEqual(JSON.parse(readFileSync(path, "utf8")), { userID: "made-meanwhile", projects: { [TICKET]: { hasTrustDialogAccepted: true } } });
+});
+
+test("A11-511: a folder is trusted by its own record or a parent's, by path segment, and only when the dialog was accepted", () => {
+  const config = { projects: { "/a/tickets": TRUSTED, "/b/refused": { hasTrustDialogAccepted: false }, "/c/exact": TRUSTED } };
+  assert.equal(isTrusted(config, "/c/exact"), true, "an exact record");
+  assert.equal(isTrusted(config, "/a/tickets/X/deeper"), true, "a parent's record");
+  assert.equal(isTrusted(config, "/a/tickets-old/X"), false, "a sibling that only shares the name's start");
+  assert.equal(isTrusted(config, "/b/refused/X"), false, "a record whose dialog was not accepted");
+  assert.equal(isTrusted({}, "/a/tickets/X"), false, "no `projects`");
+  assert.equal(isTrusted({ projects: { "/": TRUSTED } }, "/anything"), true, "the root folder's record covers everything");
+  assert.deepEqual([isUnder("/a/tickets", "/a/tickets"), isUnder("/a/tickets/..x", "/a/tickets"), isUnder("/a/x", "/a/tickets")], [true, true, false]);
+});
+
+test("A11-511: the trust roots are the state directory's `tickets` and the worktree root, from settings", () => {
+  assert.deepEqual(trustRoots({ stateDir: "/s/agent-org", worktreeRoot: "/r/.tickets" }), ["/s/agent-org/tickets", "/r/.tickets"]);
+  assert.deepEqual(trustRoots({ stateDir: "/s", worktreeRoot: "/s/tickets" }), ["/s/tickets"], "one root when both are the same folder");
+});
+
+test("A11-511: a run folder under a root gets no record of its own; one outside both roots gets its exact record", () => {
+  assert.deepEqual(recordsFor([TICKET, FOLDER], ROOTS), ROOTS);
+  assert.deepEqual(recordsFor([TICKET, "/tmp/board-test/folder"], ROOTS), [...ROOTS, "/tmp/board-test/folder"]);
+  const { path } = configDir({ userID: "u" });
+  ensureTrusted([TICKET, "/tmp/board-test/folder"], { path, roots: ROOTS });
+  assert.deepEqual(JSON.parse(readFileSync(path, "utf8")).projects, { [STATE_ROOT]: TRUSTED, [WORKTREE_ROOT]: TRUSTED, "/tmp/board-test/folder": TRUSTED });
+});
+
+test("A11-511: re-asserting trusted roots writes nothing", () => {
+  const { path } = configDir({ projects: { [STATE_ROOT]: TRUSTED, [WORKTREE_ROOT]: TRUSTED } });
+  const text = readFileSync(path, "utf8");
+  ensureTrusted([TICKET, FOLDER], { path, roots: ROOTS });
+  assert.equal(readFileSync(path, "utf8"), text, "a write would have reformatted the compact file");
+});
+
+test("A11-511: a lost update -- a second writer puts back the copy it read before the board's write -- is found on read-back and written again, keeping that writer's keys", () => {
+  const { dir, path } = configDir({ userID: "u", projects: { "/other": TRUSTED } });
+  const stale = { ...JSON.parse(readFileSync(path, "utf8")), theme: "dark" };
+  let clobbers = 0;
+  const afterWrite = () => {
+    if (clobbers++ === 0) writeFileSync(path, JSON.stringify(stale));
+  };
+  ensureTrusted([TICKET, FOLDER], { path, roots: ROOTS, afterWrite });
+  assert.equal(clobbers, 2, "one write was lost, the second held");
+  assert.deepEqual(JSON.parse(readFileSync(path, "utf8")), { userID: "u", theme: "dark", projects: { "/other": TRUSTED, [STATE_ROOT]: TRUSTED, [WORKTREE_ROOT]: TRUSTED } });
+  assert.deepEqual(readdirSync(dir), [".claude.json"]);
+});
+
+test("A11-511: a second writer that puts back its older copy after every write leaves the folders untrusted, and the check throws naming each folder and the path", () => {
+  const { path } = configDir({ userID: "u" });
+  const stale = readFileSync(path, "utf8");
+  const afterWrite = () => { writeFileSync(path, stale); };
+  assert.throws(() => ensureTrusted([TICKET, FOLDER], { path, roots: ROOTS, afterWrite }),
+    (err: Error) => err.message.includes(`does not trust ${TICKET} or ${FOLDER}`) && err.message.includes(path));
+  assert.equal(readFileSync(path, "utf8"), stale);
+});
+
+test("A11-511: a config that cannot be read back is a refusal naming the path", () => {
+  const { path } = configDir({ userID: "u" });
+  assert.throws(() => ensureTrusted([TICKET], { path, roots: ROOTS, afterWrite: () => { writeFileSync(path, "{ not json"); } }),
+    (err: Error) => err.message.startsWith(`${path}: it could not be read as JSON`));
+});
+
+const DEFECT_ROOTS = ["/s/tickets", "/r/.tickets"];
+const PLACE = { name: "t-A11-1", folder: "/custom/A11-1", dir: "/elsewhere/A11-1" };
+const trustOf = (dir: string | null): PanePrompt => ({ kind: "trust", dir, firstLine: trustSentence(dir) });
+
+test("A11-511: a trust dialog for the run's --add-dir directory, its folder, or a folder under a trust root is a defect", () => {
+  assert.deepEqual(pretrustDefect(trustOf(PLACE.dir), PLACE, DEFECT_ROOTS), { dir: PLACE.dir });
+  assert.deepEqual(pretrustDefect(trustOf(PLACE.folder), PLACE, DEFECT_ROOTS), { dir: PLACE.folder });
+  assert.deepEqual(pretrustDefect(trustOf("/s/tickets/A11-2"), PLACE, DEFECT_ROOTS), { dir: "/s/tickets/A11-2" });
+  assert.deepEqual(pretrustDefect(trustOf(null), PLACE, DEFECT_ROOTS), { dir: null }, "a dialog that names no directory, on a run the board started in its own folders");
+});
+
+test("A11-511: a trust dialog for a directory elsewhere, any other prompt, and no prompt are not defects", () => {
+  assert.equal(pretrustDefect(trustOf("/home/agent/other"), PLACE, DEFECT_ROOTS), null);
+  assert.equal(pretrustDefect(trustOf("/s/tickets-old/A11-1"), PLACE, DEFECT_ROOTS), null, "a sibling of a root that only shares its name's start");
+  assert.equal(pretrustDefect({ kind: "unrecognised", firstLine: "Pick one" }, PLACE, DEFECT_ROOTS), null);
+  assert.equal(pretrustDefect({ kind: "safety", command: "rm -rf x", warning: "w", firstLine: "rm" }, PLACE, DEFECT_ROOTS), null);
+  assert.equal(pretrustDefect(null, PLACE, DEFECT_ROOTS), null);
+});
+
+test("A11-511: the defect sentence is recognised, and the plain trust sentence is not", () => {
+  assert.equal(isDefectSentence(defectSentence("/s/tickets/A11-1")), true);
+  assert.equal(isDefectSentence(defectSentence(null)), true);
+  assert.equal(isDefectSentence(trustSentence("/s/tickets/A11-1")), false);
+  assert.equal(isDefectSentence(trustSentence(null)), false);
 });
