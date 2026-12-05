@@ -1108,6 +1108,17 @@ function roundEndsAt(ctx: PoolContext, entry: Entry, members: readonly Entry[], 
   return roundEndsOf({ members, watched: entry, read, outcomeOf, pulls, ...(id === undefined ? {} : { session: id }), now: ctx.now() });
 }
 
+/**
+ * Record the round of the running `entry`, whose agent the board is replacing with a fresh one (A11-490), as any round's end is recorded: its turns go in the outcome log, and the run carries the round, so the fresh
+ * agent's round counts only its own turns. `ctx` is the pool's. Called before the run is queued again, while herdr's session of its workspace is still known.
+ */
+export function recordReplacedRound(ctx: PoolContext, entry: Entry): void {
+  const key = entry.ticket.key;
+  const ends = roundEndsAt(ctx, entry, [entry], () => "replaced");
+  update(ctx, (queue) => replace(reportedUnread(queue, ends, key, ctx.now()), key, (each) => ({ ...each, ...recordedRound(ends, key) })));
+  appendOutcomes(ctx, ends);
+}
+
 /** The run of `key` with this round added, for the queue: its tokens and its outcome record so far (A11-430). Nothing when the round recorded nothing. PURE. */
 const recordedRound = (ends: ReadonlyMap<string, RoundEnd>, key: string): Readonly<{ outcomeRun?: OutcomeRun; tokens?: Entry["tokens"] }> => {
   const roundEnd = ends.get(key);

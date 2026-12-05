@@ -410,6 +410,7 @@ test("A11-490: working then idle with no outcome gets the run one fresh agent on
   assert.equal(entry("NBF-1").outcome, undefined, "the first stop asks no person");
   assert.ok(herdr.calls.some((args) => args[2] === "workspace" && args[3] === "close" && args[4] === "w1"), "the stopped agent's workspace is closed");
   assert.ok(logOf(store.get(), "NBF-1").some((event) => event.kind === "requeued" && event.why === "fallback"), "the requeue is logged as a fallback");
+  assert.deepEqual(entry("NBF-1").outcomeRun?.rounds.map((round) => round.outcome), ["replaced"], "the replaced agent's round is recorded, as any round's end is");
   await pool.tick();
   const fresh = entry("NBF-1");
   assert.deepEqual([fresh.phase, fresh.fallbacks, fresh.freshAgent?.why, fresh.session], ["running", ["no-outcome"], "it stopped without writing an outcome", undefined]);
@@ -1799,11 +1800,10 @@ test("A11-152: a worker that writes its outcome and ends its turn while the watc
 });
 
 test("A11-152: a resumed run whose worker ends its turn with no new outcome ends with no outcome, not on the one it parked on", async () => {
-  const { pool, status, entry, settings, store } = await endedOn({ kind: "needs-human", reason: "which colour?" });
+  const { pool, status, entry, settings } = await endedOn({ kind: "needs-human", reason: "which colour?" });
   const dir = ticketDir(settings, "NBF-1");
   status.set(herdrName("NBF-1"), "working");
   await pool.tick();
-  spendNoOutcomeFallback(store);
   utimesSync(join(dir, "outcome.json"), 0.05, 0.05);
   status.set(herdrName("NBF-1"), "idle");
   await pool.tick();

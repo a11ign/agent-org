@@ -10,6 +10,7 @@
 import { listedOpenPulls } from "../board-view/listed-pulls.ts";
 import { find, replace, retry, type Entry, type Outcome, type Queue } from "./queue-entries-and-outcomes.ts";
 import { requeueStopped } from "./queue-pins.ts";
+import { replacedThisStart } from "../fallback-once.ts";
 import { finish, markRunning } from "./queue-transitions.ts";
 
 /** How a run is ended when its herdr workspace is gone after a restart. */
@@ -56,9 +57,15 @@ export function requeueStarting(queue: Queue, key: string, now: number): Queue {
   const entry = find(queue, key);
   if (entry === undefined || !agentNotOpened(entry)) return queue;
   // A run lost in a restart before keeps its mark at this queueing, so its brief still says its worktree holds the earlier run's work (`lostBeforeThisStart`, A11-279).
-  const record = entry.lostInRestart === undefined ? {} : { lostInRestart: { at: now } };
+  const record = { ...(entry.lostInRestart === undefined ? {} : { lostInRestart: { at: now } }), ...freshAgentAgain(entry, now) };
   return requeueStopped(queue, key, now, { why: "restart", record, drops: startRecords(entry) });
 }
+
+/** The run `entry`, a fresh agent the board put in place of a stuck one (A11-490), caught by a restart before it opened, keeps its mark at this queueing (`now`), so the start that opens it resumes no session and its brief says why. PURE. */
+const freshAgentAgain = (entry: Entry, now: number): Pick<Entry, "freshAgent"> => {
+  const why = replacedThisStart(entry);
+  return why === undefined ? {} : { freshAgent: { why, at: now } };
+};
 
 /**
  * A live run's herdr workspace is gone after a restart: it ends `crashed`, "lost in a restart", and goes back on the queue once when {@link requeuesOnLoss}, at its FRONT (A11-279): it was running, so it starts again before

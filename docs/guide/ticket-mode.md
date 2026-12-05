@@ -135,7 +135,9 @@ Ticket mode is two services, both on `127.0.0.1`:
   queues the same run again, in the same ticket folder and so on the same branch, with a fresh agent that resumes no session. Its brief (a planner's
   round: its feedback) opens with why the agent before it was replaced, and that its worktree holds that agent's work. A stacked review round whose
   blocker branch the board could not merge, for a reason other than a conflict, starts anyway, its feedback naming the failed merge and the command that
-  makes it. Each of these happens once per ticket: the second time, the run is Needs you as before. A person's Retry starts the ticket with none used.
+  makes it (an approval round, and a planner's, park as before). A run you answered in its pane, a talk session and a batch's run are never replaced.
+  The replaced agent's round is recorded as any round's end is. Each of these happens once per ticket: the second time, the run is Needs you as before.
+  A person's Retry starts the ticket with none used.
   The run's Timeline says "Queued again — an automatic fallback instead of a stop for a person".
 - **Parked, not closed, when a run needs you.** A run that ends `needs-human`, `wrong-repo` or with no outcome keeps its herdr workspace
   and holds no slot, so you can answer the agent in its terminal. Once the agent works again the run is In progress again, its old outcome

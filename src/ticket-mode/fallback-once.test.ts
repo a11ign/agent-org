@@ -4,6 +4,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { enqueue, find, replace, retry, reviewRound, type Queue } from "./queue/queue-entries-and-outcomes.ts";
 import { finish, markRunning, markStarting, planDone, resumeQueue } from "./queue/queue-transitions.ts";
+import { requeueStarting } from "./queue/queue-readopt.ts";
 import { emptyQueue } from "./queue.ts";
 import { logOf } from "./queue/run-log.ts";
 import { fallbackLeft, feedbackAfterReplaced, replacedLine, replacedThisStart, requeueFresh, withFallback } from "./fallback-once.ts";
@@ -58,4 +59,10 @@ test("A11-490: the board's requeues carry the fallbacks taken, and a person's Re
   assert.deepEqual(reviewRound(find(ended, "NBF-1")!, [PR], 1_000).fallbacks, ["no-outcome"], "a review round");
   const planning = replace(running(), "NBF-1", (entry) => ({ ...entry, fallbacks: ["idle-after-resume"] }));
   assert.deepEqual(find(planDone(planning, "NBF-1"), "NBF-1")!.fallbacks, ["idle-after-resume"], "the work run queued once the plan is attached");
+});
+
+test("A11-490: a fresh agent caught starting by a restart is still the fresh agent at its next start", () => {
+  const fresh = requeueFresh(running(), "NBF-1", { site: "no-outcome", why: "it stopped without writing an outcome", at: 900 });
+  const again = find(requeueStarting(markStarting(fresh, "NBF-1", 950), "NBF-1", 1_000), "NBF-1")!;
+  assert.deepEqual([again.phase, again.queuedAt, replacedThisStart(again)], ["queued", 1_000, "it stopped without writing an outcome"]);
 });

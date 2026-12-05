@@ -3,6 +3,7 @@
 
 import { type Entry, leaveBatch, type Queue, recordMove, replace, SETTLED } from "./queue/queue-entries-and-outcomes.ts";
 import { fallbackLeft, withFallback } from "./fallback-once.ts";
+import { isCapPlanner } from "./queue/queue-cap.ts";
 import type { TicketWriterMode } from "./queue/writer-modes.ts";
 import { recordPlannedAgainst } from "./queue/queue-ticket-text.ts";
 import { earlyCompletionComment, recordCompletedByPerson, recordReopenFailure, recordReopened } from "./queue/queue-next-step.ts";
@@ -735,13 +736,16 @@ async function startOne(ctx: PoolContext, queued: Entry): Promise<void> {
   }
 }
 
+/** Whether the round `entry` would carry a note of the held merge: a worker's round with feedback of its own, or one a person asked for. An approval round keeps its brief as it is, and a planner's round changes no code. PURE. */
+const carriesMergeNote = (entry: Entry): boolean => withConflict(entry, "") !== entry && !isCapPlanner(entry) && entry.standoff?.stage !== "planner";
+
 /**
  * A stacked review round `entry` whose blocker branch the board could not merge, for a reason other than a conflict, starts anyway, once (A11-490): the fallback is recorded as taken on the pool's queue (`ctx`), and the
  * round's feedback says the board's merge failed, why (`held`), and the command that makes it. Null once the fallback is spent: the run then parks as it did.
  */
 function heldMergeOnce(ctx: PoolContext, entry: Entry, held: string): string | null {
   const base = entry.stackBase;
-  if (base === undefined || !fallbackLeft(entry, "blocker-merge")) return null;
+  if (base === undefined || !fallbackLeft(entry, "blocker-merge") || !carriesMergeNote(entry)) return null;
   update(ctx, (queue) => replace(queue, entry.ticket.key, (each) => withFallback(each, "blocker-merge")));
   log(`${entry.ticket.key}: ${held}, so its round starts anyway, once, with the merge left to its worker, instead of parking it for a person`);
   return `The board could not merge ${base.key}'s branch into yours before this round: ${held}. Merge it first in \`${base.repo}\` with \`${mergeCommand(base.branch)}\`, resolve what it reports and push, then answer the rest of this round.`;

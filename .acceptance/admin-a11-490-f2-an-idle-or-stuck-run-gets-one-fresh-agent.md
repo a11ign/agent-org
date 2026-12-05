@@ -1,0 +1,12 @@
+An idle or stuck run no longer parks for a person at once (A11-490, F2 of `docs/human-waits.md`). At four sites (idle at a prompt after the board's resume prompt in `watchIdle`, a changes-requested review standing an hour with the worker idle in `readAndTell`, an agent that stopped with no outcome file in `watchRunning`, and a stand-off or cap planner's round that left no usable decision in `settlePlannerOf`), `freshAgentOnce` in `src/ticket-mode/pool-fresh-agent.ts` closes the agent's workspace and queues the same run again (`requeueFresh` in `src/ticket-mode/fallback-once.ts`), on the same ticket folder and branch, with no session to resume; its brief or its planner's feedback opens with `The agent before you on this run was replaced by the board: <why>. Your worktree holds its work; read git status and the run's notes before you go on.` At the fifth (`startOne` in `src/ticket-mode/pool-start.ts`), a stacked review round whose blocker merge the board could not make starts anyway, its feedback naming the failed merge and the command that makes it. Each site is taken once per ticket (`Entry.fallbacks`), carried by the board's requeues and cleared by a person's Retry; the second time, the run parks as before. The run's Timeline reads "an automatic fallback instead of a stop for a person".
+
+Acceptance:
+```bash
+npx rstest run --config scripts/rstest/rstest.config.ts src/ticket-mode/fallback-once.test.ts src/ticket-mode/pool-fresh-agent.test.ts src/ticket-mode/pool-resume.test.ts src/ticket-mode/pool-wait-pulls.test.ts src/ticket-mode/pool-cap.test.ts src/ticket-mode/pool-standoff-planner.test.ts src/ticket-mode/pool.test.ts src/ticket-mode/pool-parallel-starts.test.ts src/ticket-mode/allowance.test.ts
+npm run typecheck
+npx eslint src/ticket-mode/fallback-once.ts src/ticket-mode/fallback-once.test.ts src/ticket-mode/pool-fresh-agent.ts src/ticket-mode/pool-fresh-agent.test.ts src/ticket-mode/pool-resume.ts src/ticket-mode/pool-wait-pulls.ts src/ticket-mode/pool-start.ts src/ticket-mode/pool-settle.ts src/ticket-mode/pool-watch.ts src/ticket-mode/pool-prepare.ts src/ticket-mode/worker-files.ts src/ticket-mode/queue/queue-entries-and-outcomes.ts
+test "$(grep -cF '| fixed (A11-490) |' docs/human-waits.md)" = 5
+grep -F 'before parking. **Fallback in place: A11-490.**' docs/human-waits.md
+```
+
+Mutation: make `freshAgentOnce` return `false` at once. The A11-490 cases in `pool-resume.test.ts`, `pool-wait-pulls.test.ts`, `pool-cap.test.ts` and `pool.test.ts` then fail: each run parks for a person on the first stop.
