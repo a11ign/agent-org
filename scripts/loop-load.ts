@@ -56,6 +56,8 @@ const PAGE_ADDRESS_READ = "/api/page-address";
 const SETTINGS_KEYS_READ = "/api/settings/keys?path=tickets";
 /** The host's doctor (A11-504), as `doctor` reads it. The reads of one run share one doctor child (`sharedDoctor`); one that takes past the read's limit counts as that long with no answer. */
 const DOCTOR_READ = "/api/doctor";
+/** One file of a repository through the board's code host (A11-505), as `repo_file {repo: "lab", path: "README.md"}` reads it. The throwaway host's `gh` refuses it, and the refusal is timed like any answer. */
+const REPO_FILE_READ = "/api/repo-file?repo=lab&path=README.md";
 /**
  * Every read route of the instance, and its health: each `GET /api/*` route of `server.ts` and its route modules, and the Assignee scope's page of `/api/tickets`.
  * `loop-load-routes.test.ts` holds this list to the routes the source answers. On this throwaway host `/api/people`, `/api/projects`, `/api/search`, `/api/tickets` and its scope and project pages answer an
@@ -63,13 +65,13 @@ const DOCTOR_READ = "/api/doctor";
  */
 export const ROUTES = ["/api/config", "/api/settings", "/api/plugins", "/api/pick", "/api/people", "/api/projects", "/api/search?q=queue", "/api/tickets", "/api/tickets?assignee=me", "/api/tickets?project=web", "/api/parents", "/api/queue", "/api/writer",
   "/api/session-asks", "/api/unrouted-waits", "/api/health", "/api/interventions", "/api/flakes", "/api/outcomes", "/api/suggestion?keys=NBF-1",
-  PULL_RECORD_READ, BOARD_LOG_READ, HOST_READ, PANE_READ, PAGE_ADDRESS_READ, SETTINGS_KEYS_READ, DOCTOR_READ];
+  PULL_RECORD_READ, BOARD_LOG_READ, HOST_READ, PANE_READ, PAGE_ADDRESS_READ, SETTINGS_KEYS_READ, DOCTOR_READ, REPO_FILE_READ];
 /**
  * The GET routes the board thread answers (A11-282): `/api/session-asks` marks each check it lists as sent, a change to the checks file, whose one writer is the board thread; and
- * `/api/pulls/record` (A11-477) reads one pull request through the board's code host, whose plugins are the board thread's (`mcp-routes.ts`), and `/api/board-log` and `/api/host` (A11-478) and `/api/pane` (A11-479) and `/api/page-address` (A11-480) and `/api/settings/keys` and `/api/doctor` (A11-504) are answered there too. They are
+ * `/api/pulls/record` (A11-477) reads one pull request through the board's code host, whose plugins are the board thread's (`mcp-routes.ts`), and `/api/board-log` and `/api/host` (A11-478) and `/api/pane` (A11-479) and `/api/page-address` (A11-480) and `/api/settings/keys` and `/api/doctor` (A11-504) and `/api/repo-file` (A11-505) are answered there too. They are
  * timed and shown, and held to no bound: they wait while the board thread is held, as every write does. A session reads them, never a board page.
  */
-export const BOARD_THREAD_ROUTES: readonly string[] = ["/api/session-asks", PULL_RECORD_READ, BOARD_LOG_READ, HOST_READ, PANE_READ, PAGE_ADDRESS_READ, SETTINGS_KEYS_READ, DOCTOR_READ];
+export const BOARD_THREAD_ROUTES: readonly string[] = ["/api/session-asks", PULL_RECORD_READ, BOARD_LOG_READ, HOST_READ, PANE_READ, PAGE_ADDRESS_READ, SETTINGS_KEYS_READ, DOCTOR_READ, REPO_FILE_READ];
 
 /** The file in the throwaway folder where the held call of the board thread (`loop-load-hold.ts`) says it began. */
 export const HOLD_LOG = "board-thread-hold.log";

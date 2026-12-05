@@ -1,5 +1,5 @@
 // @ts-check
-// module: the code host contract, version 4.4 -- what ticket mode asks of the place pull requests live (A11-158)
+// module: the code host contract, version 4.5 -- what ticket mode asks of the place pull requests live (A11-158)
 //
 // A TYPE FILE: it imports nothing at run time. It is SYNCHRONOUS, because the readers of it are, EXCEPT THE READS THE INSTANCE'S LOOP MAKES ON A SWEEP (contract 2.0), THE REVIEW CLAIM'S TWO CALLS (3.0) AND THE OPERATIONS IT MAKES ON AN EVENT (4.0), which answer a promise: the ticket port's gate (`ticket-port/port.ts`) and ticket
 // mode's injected `gh: (args) => string` (`pool-context.ts`). It is written from the GitHub operations ticket mode makes today, and carries `CodeHostPort`'s four
@@ -8,7 +8,7 @@
 // An operation joins this contract only when a sibling ticket moves a call that needs it (A11-160 moves the gate's).
 //
 // ROW MODE'S GITHUB OPERATIONS are an optional `rows` group of this contract, not a second plugin (`docs/adr/0002-row-mode-github-is-an-optional-part-of-the-code-host-contract.md`); the group is declared in `code-host-rows.ts`.
-//
+// 4.5 (A11-505): `readRepoPath`, OPTIONAL: one path of a repository read at a ref, or at the default branch when none is named (`code-host-repo-path.ts`): a file's text, a directory's listing, or a file named but not answered (binary, or over 10 MiB), which `agent-org mcp`'s `repo_file` answers a person with. `missing` is the host's 404; null is "could not ask". A plugin of 4.4 is read as one that cannot be asked, and `repo_file` then refuses by name.
 // 4.4 (A11-477): `readPullRecord` and `readOpenWork`, both OPTIONAL: one pull request read in full (its body, reviews, inline comments, checks, merge state, changed files and the open pull requests of its repository that change the same files, `code-host-pull-record.ts`), which `agent-org mcp`'s `pr` answers a person with; and what an OPEN pull request holds that its base does not, in the shape `readClosedWork` answers, which `close_pr` records in the ticket's Decisions BEFORE it closes the pull request, so its work is never lost with it. A plugin of 4.3 is read as one that cannot be asked, and `pr` and `close_pr` then refuse by name.
 // 4.3 (A11-482): `readEqualPatchApproval`, OPTIONAL: the reviewer's own APPROVED verdict at another commit of the pull request whose patch equals the head's, which the verdict door refuses a second review over. A stacked pull request rebased onto main after the one below it merged has a new head and the same patch, and the board records that approval for the new head and asks the arm bot, instead of starting reviewers the door can only refuse. A plugin of 4.2 is read as one that cannot say, and the board starts a reviewer as before.
 // 4.2: `PullFeedback.commentReviewAtHead` and `readPullFeedback`'s fourth argument, `reviewComments`, both OPTIONAL: the newest conversation comment, posted or last edited after the head, by an account the host file names (`tickets.reviewComments`) whose body starts with the text it names, which is how a repository whose review runs as a CI workflow that comments says it reviewed a head. The board names it on the card and NEVER reads it as an approval: merge gating and readiness are the reviews' alone. A plugin of 4.1 or before is read as one that says none, and the card then says no review is at the head, as before.
@@ -69,11 +69,12 @@ import type { CodeHostRows } from "./code-host-rows.ts";
 import type { CommentReview, ReviewCommentMatcher } from "./review-comments.ts";
 import type { EqualPatchApproval } from "./equal-patch.ts";
 import type { PullRecord } from "./code-host-pull-record.ts";
+import type { RepoPathRead } from "./code-host-repo-path.ts";
 
 export type { ChangeFacts, ChangeRef, CodeHostEvent, CodeHostEventKind, CodeHostPort, CodeHostRows };
 
 /** The code host contract's version, `<major>.<minor>`: a minor only adds, and a major breaks (`src/plugins/version.ts`). */
-export const CODE_HOST_CONTRACT_VERSION = "4.4";
+export const CODE_HOST_CONTRACT_VERSION = "4.5";
 
 /** The account the host's dependency bot opens its pull requests as (contract 1.19): the only author {@link CodeHost.openDependencyPulls} returns. */
 export const DEPENDENCY_PULL_AUTHOR = "dependabot[bot]";
@@ -493,6 +494,12 @@ export interface CodeHost extends CodeHostPort {
    * a pull request that is not open, an address that is no pull request of the host, a refused read, an answer it cannot read and a compare cut short of its commits are all null. A pull request whose commits are all on its base answers a {@link ClosedWork} with no commits. A host without it is read as one that cannot be asked.
    */
   readOpenWork?(url: string): Promise<ClosedWork | null>;
+  /**
+   * One path of `repository` (`owner/name`) read at `ref`, or at the host's default branch when `ref` is undefined (contract 4.5): a file's text, a directory's listing, a file named but not answered (binary, or over the contract's
+   * 10 MiB), or `missing` when the host says there is no such repository, path or ref. `path` is empty for the root. Null for "could not ask": a refused read, and an answer it cannot read; null is never "there is no such path".
+   * A host without it is read as one that cannot be asked.
+   */
+  readRepoPath?(repository: string, path: string, ref?: string): Promise<RepoPathRead | null>;
   /**
    * The log of the job behind a failing check, given the address its run reports (`FailingCheck.detailsUrl`), as text, or null for "could not ask": an address that names no job (a commit status
    * reports none) and a log the host would not give are both null. Null is never "the log is empty" (contract 1.5).
