@@ -6,7 +6,8 @@
 // Runs page and by `doctor`, with the state of the ticket waited on and whether it can move by itself. Like the rest of `board-view/`, it is sent to the browser as one script with its relative imports dropped.
 import { idleBlockerOf, idleWords } from "./idle-blocker.ts";
 import { overlapWait } from "./overlap-hold.ts";
-import { untilOf, waitsOn, workStatus } from "./pull-status-and-notes.ts";
+import { waitsOn, workStatus } from "./pull-status-and-notes.ts";
+import { untilOf } from "./wait-deadline.ts";
 import { clockOf } from "./update-banner.ts";
 import { dayOf } from "./run-reason.ts";
 import { openPulls, RUN_STATUSES, type RunStatus, type ViewEntry } from "./view-types-and-filters.ts";
