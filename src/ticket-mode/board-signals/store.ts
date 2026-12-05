@@ -8,11 +8,11 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "
 import { dirname, join } from "node:path";
 
 /** The kinds of signal, each one item kind of `needs_attention`. */
-export const BOARD_SIGNAL_KINDS = ["tracker-full", "workflow-not-starting"] as const;
+export const BOARD_SIGNAL_KINDS = ["tracker-full", "workflow-not-starting", "ticketless-pull"] as const;
 export type BoardSignalKind = (typeof BOARD_SIGNAL_KINDS)[number];
 
 /** The sources that write signals, each replacing its own list. */
-export const BOARD_SIGNAL_SOURCES = ["tracker-upkeep", "workflow-startups"] as const;
+export const BOARD_SIGNAL_SOURCES = ["tracker-upkeep", "workflow-startups", "ticketless-pulls"] as const;
 export type BoardSignalSource = (typeof BOARD_SIGNAL_SOURCES)[number];
 
 /** One signal: its kind, the ticket it is about (null for the board itself), why in the board's words, since when (ms, or null), and what acts on it. */
@@ -29,9 +29,12 @@ const isPlainObject = (value: unknown): value is Record<string, unknown> => type
 const isSignal = (value: unknown): value is BoardSignal => isPlainObject(value) && BOARD_SIGNAL_KINDS.includes(value.kind as BoardSignalKind) && (value.key === null || typeof value.key === "string")
   && typeof value.reason === "string" && (value.since === null || typeof value.since === "number") && typeof value.act === "string";
 
-/** Whether `value` is what {@link setSignals} writes: known sources, each a list of signals. */
+/**
+ * Whether `value` is what {@link setSignals} writes: each known source a list of signals. A source this version does not know (one a newer release wrote, before a roll back) is left unread rather than refused: refused,
+ * it would stop every source's signals being read or written until the file was deleted (A11-542).
+ */
 const isSignalsFile = (value: unknown): value is BoardSignalsFile => isPlainObject(value)
-  && Object.entries(value).every(([source, signals]) => BOARD_SIGNAL_SOURCES.includes(source as BoardSignalSource) && Array.isArray(signals) && signals.every(isSignal));
+  && BOARD_SIGNAL_SOURCES.every((source) => value[source] === undefined || (Array.isArray(value[source]) && value[source].every(isSignal)));
 
 /** Every source's signals in `stateDir`, in the order of {@link BOARD_SIGNAL_SOURCES}; none for a missing file. A file that cannot be read THROWS. */
 export const loadSignals = (stateDir: string): BoardSignal[] => {
