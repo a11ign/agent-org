@@ -26,9 +26,9 @@ const portOf = (value: unknown, fallback: number): number => (typeof value === "
 type Service = "instance" | "ui";
 
 /**
- * The repair of a silent service (A11-500): `agent-org start <service>`, core's own repair of the service rows, so the two run it once. This row cannot tell a stopped service from a crashed one, so it holds the start as
- * core holds the strictest case: the instance's start is a restart of what live runs use, and waits while one is; the page's is a start of a service that may have been stopped on purpose, which the update leaves.
- * Core's row of the same service, which reads its state, holds it too when it must.
+ * The repair of a silent service (A11-500): `agent-org start <service>`, core's own repair of the service rows, so the two run it once. Core's row of the same service comes first and reads its state, so it decides
+ * (`repairAll`). This row decides only where core's passes (a service answering on another port), and then holds the start as the strictest case: the instance's start is a restart of what live runs use, and waits
+ * while one is; the page's is a start of a service that may have been stopped on purpose, which the update leaves.
  */
 const startRepair = (repairs: PluginRepairs, service: Service): Repair => repairs.agentOrg(["start", service], service === "instance" ? "restart" : "start");
 

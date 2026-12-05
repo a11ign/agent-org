@@ -133,42 +133,29 @@ async function attempted(name: string, repair: Runnable): Promise<string> {
 }
 
 /**
- * Why each fix is held back, by what it says: the first reason any row with that fix is held for. Two rows can carry the same fix with different holds (a plugin's row that cannot tell whether the instance runs, beside
- * the core row that can), and the fix runs only when no row holds it, whatever their order.
- */
-function holdsOf(rows: readonly RepairableRow[], options: RepairOptions): Map<string, string> {
-  const holds = new Map<string, string>();
-  for (const { repair, ...row } of rows) {
-    if (repair === undefined || !needsFix(row) || holds.has(repair.says)) continue;
-    const held = heldBack(repair, options);
-    if (held !== null) holds.set(repair.says, held);
-  }
-  return holds;
-}
-
-/**
  * Runs, one at a time and in the rows' order, the repair of every row that failed or warns, and answers one line for each row it looked at. A row whose repair names an escalation item is said as left for a person;
  * one held back here (the update's own repair inside the update, a restart while a run is live, the start of a service that is not running, inside the update) is said with why. Two rows with the same repair run it once,
- * and not at all when either row holds it back. NEVER THROWS: a repair that fails is its line.
+ * and THE FIRST ROW THAT CARRIES A FIX DECIDES IT: the machine's service rows, which read the service's state, come before the plugins' sections, whose rows carry the same start without knowing that state. NEVER THROWS: a repair that fails is its line.
  * The caller diagnoses again to see what is left.
  */
 export async function repairAll(rows: readonly RepairableRow[], options: RepairOptions): Promise<string[]> {
   const lines: string[] = [];
-  const ran = new Set<string>();
+  // Each fix, by what it says, and why the first row that carried it held it back (null: it ran). That row decides for every later row with the same fix.
+  const decided = new Map<string, string | null>();
   // Whether a run is live is read once, and only when a row asks it.
   let live: boolean | undefined;
   const asked: RepairOptions = { ...options, runsLive: () => (live ??= options.runsLive()) };
-  const holds = holdsOf(rows, asked);
   for (const row of rows) {
     const { repair } = row;
     if (repair === undefined || !needsFix(row)) continue;
-    const held = heldBack(repair, asked) ?? holds.get(repair.says) ?? null;
+    const held = decided.has(repair.says) ? decided.get(repair.says)! : heldBack(repair, asked);
     if (held !== null) {
       lines.push(`${held}: ${row.name}: ${repair.says}`);
+      decided.set(repair.says, held);
       continue;
     }
-    if (repair.item !== undefined || ran.has(repair.says)) continue;
-    ran.add(repair.says);
+    if (repair.item !== undefined || decided.has(repair.says)) continue;
+    decided.set(repair.says, null);
     lines.push(options.dryRun ? await previewed(row.name, repair) : await attempted(row.name, repair));
   }
   return lines;

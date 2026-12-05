@@ -1117,6 +1117,11 @@ test("A11-163: doctor prints a section per agent-org plugin in concern order, ea
   assert.match(lines[tracker + 4], /^ {2}ok {4}ticket label: Ticket mode, which team FAKE has$/, "A11-500: the label `file_ticket` files with is the fourth");
   assert.match(lines[tracker + 5], /^ {2}ok {4}tracker \(linear\): /, "and the concern's row that summarises them closes the section");
   assert.match(lines[tracker - 1], /^ok {4}terminal answering: /, "the machine's checks stand outside the sections, before them");
+  // A11-500: `repairAll` lets the first row that carries a fix decide it, so the service rows, which read each service's state, must come before the plugins' rows that carry the same start.
+  const firstSectioned = checks.findIndex(({ section }) => section !== undefined);
+  for (const name of ["instance service", "instance answering", "ui service", "ui answering", "terminal service", "terminal answering"]) {
+    assert.ok(checks.findIndex((check) => check.name === name) < firstSectioned, `${name} comes before every plugin's rows`);
+  }
   assert.deepEqual(lines.filter((line) => /^ok {4}(?:tracker key|tracker \(linear\))/.test(line)), [], "no plugin row is left outside its section");
 });
 

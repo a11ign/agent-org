@@ -681,8 +681,8 @@ const callsOf = (client: Client): LinearCalls => ({
   noMatchFor,
 });
 
-/** How long a doctor row's call to Linear may take: a row that waits longer holds the whole report. */
-const ROW_CALL_MS = 15_000;
+/** How long a doctor row's call to Linear may take: the `ticket label` row makes two, and the board's page gives a plugin's checks ten seconds in all (`CHECK_MS`, `health-read.ts`). */
+const ROW_CALL_MS = 4_000;
 
 /**
  * The calls to Linear a doctor row makes with `key` over `request` (A11-500): each made once, cut at {@link ROW_CALL_MS}, and written to no call log, since doctor's own reads are not the board's calls whose rate the

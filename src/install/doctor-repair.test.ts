@@ -35,25 +35,26 @@ test("A11-500: two rows that share one repair run it once", async () => {
   assert.deepEqual(lines, ["repaired instance service: instance done"]);
 });
 
-test("A11-500: a fix one row holds back is held for every row that carries it, whatever their order, and whether a run is live is read once", async () => {
+test("A11-500: the first row that carries a fix decides it, so core's service row, which reads the state, holds or runs a plugin row's copy; whether a run is live is read once", async () => {
   const ran: string[] = [];
   const asked: string[] = [];
-  const restart = recording(ran, "instance", { runs: "restart" });
-  const start = recording(ran, "instance", { runs: "start" });
   const live = { ...DOCTOR, runsLive: () => { asked.push("asked"); return true; } };
-  // A plugin's row cannot tell a running instance from a stopped one; core's row, which reads the state, holds the restart while a run is live.
-  for (const rows of [[failing("local ports", start), failing("instance answering", restart)], [failing("instance answering", restart), failing("local ports", start)]]) {
-    asked.length = 0;
-    const lines = await repairAll(rows, live);
-    assert.deepEqual(ran, [], "the start is a restart of what the live runs use, whichever row comes first");
-    assert.equal(lines.length, 2);
-    for (const line of lines) assert.match(line, /^waits until no run is live/);
-    assert.deepEqual(asked, ["asked"], "the queue is read once for the whole run");
-  }
-  const update = await repairAll([failing("local ports", restart), failing("instance answering", start)], { ...DOCTOR, context: "update" });
-  assert.deepEqual(ran, [], "the update leaves a stopped instance, though another row's copy of the fix would only restart it");
-  for (const line of update) assert.match(line, /^left as it is by the update/);
-  assert.deepEqual(await repairAll([failing("local ports", start), failing("instance answering", restart)], DOCTOR), ["repaired local ports: instance done"], "with no hold, the fix runs once");
+  const core = (runs?: "start" | "restart") => failing("instance answering", recording(ran, "instance", runs === undefined ? {} : { runs }));
+  const plugin = (runs: "start" | "restart") => failing("local ports", recording(ran, "instance", { runs }));
+  // A running instance while a run is live: core holds the restart, and the plugin's start is not run in its place.
+  const held = await repairAll([core("restart"), plugin("start")], live);
+  assert.deepEqual(ran, []);
+  assert.equal(held.length, 2);
+  for (const line of held) assert.match(line, /^waits until no run is live/);
+  assert.deepEqual(asked, ["asked"], "the queue is read once for the whole run");
+  // The update and a stopped instance: core leaves it, and the plugin's restart does not start it.
+  for (const line of await repairAll([core("start"), plugin("restart")], { ...DOCTOR, context: "update" })) assert.match(line, /^left as it is by the update/);
+  assert.deepEqual(ran, []);
+  // doctor --fix and a dead instance while runs are live: core's start has no run to interrupt, so it runs, once, though the plugin's copy would wait.
+  assert.deepEqual(await repairAll([core("start"), plugin("restart")], live), ["repaired instance answering: instance done"]);
+  // The update and a running page that does not answer: core restarts it, though the plugin's copy is a start the update leaves.
+  assert.deepEqual(await repairAll([core(), plugin("start")], { ...DOCTOR, context: "update" }), ["repaired instance answering: instance done"]);
+  assert.deepEqual(ran, ["instance", "instance"]);
 });
 
 test("A11-500: a row whose repair names access or frozen is left alone, and said so", async () => {
