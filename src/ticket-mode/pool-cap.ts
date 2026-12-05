@@ -68,12 +68,12 @@ export const WAIT_LIMIT_MS = 7 * 24 * 60 * 60_000;
 
 /**
  * Start again every finished run waiting on a ticket (A11-343) whose wait has ended: that ticket's pull request merged, or the tracker completed, canceled or marked it a duplicate (A11-497). The run goes back on the queue as a round of its worker (`ticketWaitEnded`). A read the tracker
- * refuses changes nothing, and the next sweep asks again.
+ * refuses changes nothing, and the next sweep asks again. A tracker that can read neither the ticket's state nor its pull requests still has the wait end at `WAIT_LIMIT_MS`, so a run never waits for ever on what nothing can see (A11-495).
  */
 export async function resumeTicketWaits(ctx: PoolContext): Promise<void> {
   const { source, store } = ctx;
   const waits = ticketWaits(store.get());
-  if (waits.length === 0 || (source.pullStates === undefined && source.stateTypes === undefined)) return;
+  if (waits.length === 0) return;
   const keys = [...new Set(waits.map(({ on }) => on))];
   try {
     const pulls = source.pullStates === undefined ? new Map() : await source.pullStates(keys);

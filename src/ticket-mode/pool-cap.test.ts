@@ -203,12 +203,12 @@ async function waitingOn(ticket: string) {
 
 /**
  * A run NBF-1 with all its rounds used, whose pull request got new review feedback after its last round ended, so the next watch is at the cap; the tracker holds NBF-2, which a planner may wait on. `planner: false` is a machine with no planner
- * configured, and `attaches: false` one whose tracker takes no plan files (A11-495).
+ * configured, `attaches: false` one whose tracker takes no plan files, and `reads: false` one whose tracker reads neither a ticket's state nor its pull requests (A11-495).
  */
-async function cappedRun(over: { planner?: boolean; attaches?: boolean } = {}) {
+async function cappedRun(over: { planner?: boolean; attaches?: boolean; reads?: boolean } = {}) {
   const seeded = trackerWith("Make the pages draw their last data at once.");
   seeded.seed(fakeTicket(WAITED));
-  const tracker = over.attaches === false ? { ...seeded, attachPlan: undefined } : seeded;
+  const tracker = { ...seeded, ...(over.attaches === false ? { attachPlan: undefined } : {}), ...(over.reads === false ? { pullStates: undefined, stateTypes: undefined } : {}) };
   const run = await standoffRun({ tickets: over.planner === false ? {} : PLANNER, tracker, rounds: MAX_FEEDBACK_ROUNDS });
   run.pull.feedback = { feedbackAt: clock.ms + MINUTE, authors: ["a-human"] };
   const dir = ticketDir(run.fixture.settings, "NBF-1");
@@ -229,6 +229,19 @@ async function cappedRun(over: { planner?: boolean; attaches?: boolean } = {}) {
   };
   return { ...run, tracker, dir, status, reachCap, plannerEnds };
 }
+
+test("A11-495: on a tracker that reads neither a ticket's state nor its pull requests, a wait the deciding agent chose still ends after a week, not never", async () => {
+  const run = await cappedRun({ planner: false, reads: false });
+  await run.reachCap();
+  await run.plannerEnds({ decision: "waiting", ticket: WAITED, reason: "needs its fix" });
+  assert.equal(run.entry().waitingOnTicket?.key, WAITED);
+  await run.pool.refreshTracker();
+  assert.equal(run.entry().waitingOnTicket?.key, WAITED, "CONTROL: within the week it still waits");
+  clock.ms += WAIT_LIMIT_MS;
+  await run.pool.refreshTracker();
+  assert.match(run.entry().feedback ?? "", /^NBF-2 has not merged in a week/);
+  await settled();
+});
 
 test("A11-343: a wait ends when the ticket is not in the tracker, had all its pull requests closed, or has run a week; and a run its own tracker settled waits on nothing", async () => {
   const closed = await waitingOn(WAITED);

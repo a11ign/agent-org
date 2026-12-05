@@ -54,11 +54,12 @@ export function countRereview(queue: Queue, key: string, now?: number, answered?
 }
 
 /**
- * A re-review is due and the finished run has no round left: the run is handed to a person, as a capped feedback round does, naming `answered`, the block that was answered; the caller starts no reviewer.
+ * A re-review is due and the finished run has no round left: as a capped feedback round does, a run the board watches goes to the cap round's deciding agent (A11-495) and one it does not watch is handed to a person, naming `answered`, the block that
+ * was answered; the caller starts no reviewer. `now` is when; without it the run is handed back.
  * A run that is already handed back is left as it is, so a sweep that finds the same answer again says nothing more. A run that is not finished is left alone too: the end of the run drops a hand-back, and
  * {@link mayRereview} keeps a running one with no round left waiting for its end. PURE.
  */
-export function handBackRereview(queue: Queue, key: string, answered: string, now?: number): Queue {
+export function rereviewAtCap(queue: Queue, key: string, answered: string, now?: number): Queue {
   const entry = find(queue, key);
   if (entry === undefined || entry.phase !== "finished" || entry.handedBack !== undefined) return queue;
   // The cap is not on the escalation list: a watched run goes to the cap round's deciding agent, and not to a person (A11-343), with or without a configured planner (A11-495).

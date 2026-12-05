@@ -125,7 +125,7 @@ function roundOrHandBack(queue: Queue, entry: Entry, feedback: string, now: numb
 /**
  * Red checks at a head the board has not answered reached a run that {@link resumesOnConflict} names, watched or not (A11-154): a run parked on a question, ended
  * with no outcome, crashed, or handed back. The ticket goes back on the queue as a review round that names the failing checks, resuming the same worker, as
- * {@link feedbackRound} does. At the cap on the board's own rounds the run is handed to a person whatever its outcome was, who answers with Respond to review.
+ * {@link feedbackRound} does. At the cap on the board's own rounds a run the board watches goes to the cap round's deciding agent (A11-495), and any other is handed to a person, who answers with Respond to review.
  * `heads` is recorded with the round, or with the hand-back, so the head is not answered twice.
  */
 export function checkRound(queue: Queue, key: string, feedback: string, now: number, heads: CheckHeads, options?: RoundOptions): Queue {

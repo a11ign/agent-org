@@ -14,7 +14,7 @@
 // A FINDING ANSWERED WITHOUT A COMMIT IS RE-REVIEWED WHEN SOMETHING NEW ANSWERS IT (A11-235). A description edit is not a new head, and a worker that fixes a finding by editing the description (and replies, or not) left the head blocked. Each start of the
 // reviewer for a head records a LOOK (`reviewerMemory.looks`): the time and the pull request body it started with. A blocked head is re-reviewed when its body now differs from the last look's, or a trusted reply came after both the block and the last
 // look, and the brief carries the changed lines and the replies. That takes something new each time, and for a pull request a run holds, each re-review is one of the run's rounds (`countRereview`), started only once its worker has
-// stopped working, in whatever state the run is (`mayRereview`, A11-274), and while a round is left: a dispute ends at the cap, handed to a person.
+// stopped working, in whatever state the run is (`mayRereview`, A11-274), and while a round is left: a dispute ends at the cap, with the cap round's deciding agent (A11-495), or handed to a person when the board does not watch the run.
 
 import { earlierReviewWord, type Look, readReviewerMemory, replyAuthorsOf, type Repost, REVIEWER_LOGIN, reviewedRepositoriesOf, type ReviewerPort, type ReviewState, newestReviewOn, reviewPostedAt, reviewVerdict, splitHeadKey, reviewWordAt, standingBlock, warmOrigins, writeReviewerMemory } from "./reviewer-port.ts";
 import { log, messageOf, update } from "./pool-state.ts";
@@ -26,7 +26,7 @@ import { holdsReview, recordOutcomeRun, reviewEndOf, reviewTurnsAfter, type Seen
 import { reviewerTurns } from "./outcomes/reviewer-tokens.ts";
 import { appendOutcomeSaying } from "./outcomes/append-record.ts";
 import { recordReviewerRefusal } from "./queue/queue-reviewer-refusal.ts";
-import { bodyAnswersBlock, countRereview, handBackRereview, mayRereview } from "./queue/queue-rereview.ts";
+import { bodyAnswersBlock, countRereview, rereviewAtCap, mayRereview } from "./queue/queue-rereview.ts";
 import { diffLines } from "./board-view/ticket-change.ts";
 import { type PoolContext } from "./pool-context.ts";
 import { AWAITING_PERSON_LINE, claimWarning, NOT_READ_LINE, type PullRead, pullReviewText, REVIEWER_OFF_LINE } from "./board-view/pull-review-state.ts";
@@ -616,7 +616,7 @@ async function repliesAfter(ctx: PoolContext, url: string, key: string, since: n
  * never again if it was re-reviewed then. Every start records a look, so a re-review needs something new each time: a reply the reviewer still rejects cannot summon it again without new work.
  *
  * For a pull request a run holds, the re-review waits only while the run's worker is working (`mayRereview`, A11-274), so the reviewer never reads a body the worker is still editing, and counts as one of the run's rounds
- * (`countRereview`): with none left the run is handed to a person and no reviewer starts. A pull request no run holds has no rounds and no cap. Returns the start's answer, or null when nothing was asked.
+ * (`countRereview`): with none left the run goes to the cap round's deciding agent, or to a person when the board does not watch it (A11-495), and no reviewer starts. A pull request no run holds has no rounds and no cap. Returns the start's answer, or null when nothing was asked.
  */
 async function rereviewFor(ctx: PoolContext, reviewer: ReviewerPort, url: string, state: ReviewState): Promise<StartAnswer | null> {
   const { head } = state;
@@ -636,7 +636,7 @@ async function rereviewFor(ctx: PoolContext, reviewer: ReviewerPort, url: string
   if ((await ctx.codeHost.readPullState(url)) !== "OPEN") return null;
   const how = answeredHow({ edited: changed.length > 0, decided: decided.length > 0, amended: amended.length > 0 });
   if (held !== undefined && !roundsLeft(held)) {
-    handBackUnreviewed(ctx, held, answeredWords(url, head, how));
+    unreviewedAtCap(ctx, held, answeredWords(url, head, how));
     return null;
   }
   const quoted = replies.slice(-MAX_REPLIES_QUOTED).map(({ author, url: where, text }) => ({ author, url: where, text }));
@@ -658,10 +658,10 @@ function rereviewBrief(brief: ReviewBrief, held: Entry | undefined, { replies, c
 }
 
 /** Routes the run that holds a block it has no round left to answer to the cap round's deciding agent (A11-495), or hands it to a person (once) when the board does not watch it, instead of starting the reviewer (A11-235). */
-function handBackUnreviewed(ctx: PoolContext, held: Entry, answered: string): void {
+function unreviewedAtCap(ctx: PoolContext, held: Entry, answered: string): void {
   if (held.handedBack !== undefined) return;
   log(`${held.ticket.key}: ${answered}; it has no round left`);
-  update(ctx, (queue) => handBackRereview(queue, held.ticket.key, answered, ctx.now()));
+  update(ctx, (queue) => rereviewAtCap(queue, held.ticket.key, answered, ctx.now()));
 }
 
 /**

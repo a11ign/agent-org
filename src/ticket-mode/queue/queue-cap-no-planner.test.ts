@@ -4,7 +4,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { finishedWith } from "../kept-pulls-fixture.ts";
 import { find, replace, type Entry, type Queue } from "./queue-entries-and-outcomes.ts";
-import { handBackRereview } from "./queue-rereview.ts";
+import { rereviewAtCap } from "./queue-rereview.ts";
 import { checkRound, feedbackRound, MAX_FEEDBACK_ROUNDS } from "./queue-transitions.ts";
 import { logOf } from "./run-log.ts";
 
@@ -37,7 +37,7 @@ test("A11-495: a red check on a watched run at its cap starts the deciding agent
 });
 
 test("A11-495: a block answered on a watched run with no round left starts the deciding agent's round, not a hand-back", () => {
-  const routed = handBackRereview(capped(), KEY, "the block was answered by editing the description", NOW);
+  const routed = rereviewAtCap(capped(), KEY, "the block was answered by editing the description", NOW);
   assert.deepEqual([entryOf(routed).handedBack, entryOf(routed).capRound?.latest], [undefined, "the block was answered by editing the description"]);
   assert.deepEqual(said(routed), ["cap-planner"]);
 });
@@ -47,7 +47,7 @@ test("A11-495 kept: a run the board does not watch is still handed to a person a
   const checked = checkRound(parked, KEY, "test failed", NOW, {});
   assert.match(entryOf(checked).handedBack ?? "", /^The pull requests keep getting feedback: the board answered 3 rounds on its own and stopped\./);
   assert.deepEqual([entryOf(checked).capRound, said(checked).slice(-1), said(checked).includes("cap-planner")], [undefined, ["needs-you"], false]);
-  const answered = handBackRereview(parked, KEY, "answered", NOW);
+  const answered = rereviewAtCap(parked, KEY, "answered", NOW);
   assert.match(entryOf(answered).handedBack ?? "", /keep getting feedback/);
   assert.equal(entryOf(answered).capRound, undefined);
 });

@@ -1057,7 +1057,7 @@ async function resumeUnwatched(ctx: PoolContext, entry: Entry, readable: readonl
 
 /**
  * Start the round that merges a stacked branch's conflicting base in, for a finished run the sweep found conflicting with its blocker's moved branch (A11-150).
- * A run the board watches takes it as {@link feedbackRound} does, so at the round cap (reached only by a conflict at a base that did not move, A11-374) the run is handed back with the conflict named. Any other run the board
+ * A run the board watches takes it as {@link feedbackRound} does, so at the round cap (reached only by a conflict at a base that did not move, A11-374) the run goes to the cap round's deciding agent with the conflict named (A11-495). Any other run the board
  * resumes on a conflict takes it as {@link conflictRound} does, which queues nothing at the cap. `on` is what each pull request conflicts with.
  */
 export function startStackConflictRound(ctx: PoolContext, key: string, feedback: string, on: ConflictOn): void {
