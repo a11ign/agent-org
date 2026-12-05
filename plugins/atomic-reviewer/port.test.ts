@@ -556,7 +556,7 @@ test("settled reads the reviewer for its head: working while its agent works, st
   status.set("reviewer-7", "idle");
   assert.equal(await made.port.settled(ref), "working", "A11-519: one idle read may be a pause in a turn; settled.test.ts drives the clock to the end of one");
   status.set("reviewer-7", "unknown");
-  assert.equal(await made.port.settled(ref), "working", "nor is an unknown read straight after: it is not working, but not for long enough");
+  assert.equal(await made.port.settled(ref), "working", "nor is an unknown read: `unknown` alone is never ended");
   status.delete("reviewer-7");
   assert.equal(await made.port.settled(ref), "gone");
   assert.equal(await made.port.settled({ pr: PR_URL, head: H2 }), "gone", "and for a head it was not started for");
