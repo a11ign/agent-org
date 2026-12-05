@@ -14,6 +14,7 @@ import { forgetActivation, substituteCodeHost } from "../plugins/active.ts";
 import { createFakeCodeHost } from "../plugins/fakes/code-host.ts";
 import type { ProbeReading } from "../plugins/contracts/code-host-rows-readouts.ts";
 import { tmpDir, tmpDirForFile } from "../lib/tmp-fixture.ts";
+import { HandedVars } from "../handed-env.test.support.ts";
 
 // THE PROJECT THIS FILE RUNS AGAINST IS A RECORDED ONE: see `org-health-auto-off-refusal.test.ts`. `work-tick.ts` resolves the checkout it serves when it is imported.
 const SCRATCH = tmpDirForFile("tick-snapshot-project-");
@@ -103,16 +104,16 @@ test("#4148: the home repository's generation is also written under `default`, t
 
 test("#4148: the tick sets A11Y_TICK_SNAPSHOT only when the refresh RAN, and says so in one line", () => {
   const project = { tracker: [{ repo: "a11ign/a11ign" }], code: [{ repo: "a11ign/a11ign" }, { repo: REPO }], repo: "a11ign/a11ign" } as never;
-  const env: NodeJS.ProcessEnv = { A11Y_TICK_SNAPSHOT: "stale" };
+  const env = new HandedVars({ A11Y_TICK_SNAPSHOT: "stale" });
   const seen: string[][] = [];
   const said = refreshSnapshotOrSay({ declaration: () => project, configDir: "/cfg", env, refresh: ({ repos }) => { seen.push(repos); return [`${repos[0]}: unchanged (304) generation 1`, `${repos[1]}: CHANGED (200 new tag) generation 2`]; } });
   assert.deepEqual(seen, [["a11ign/a11ign", REPO]], "the declared repositories, each once");
-  assert.equal(env.A11Y_TICK_SNAPSHOT, "1");
+  assert.equal(env.get("A11Y_TICK_SNAPSHOT"), "1");
   assert.match(said, /^SNAPSHOT 2 repositories, 1 changed \(a11ign\/agent-org\)$/);
   const failed = refreshSnapshotOrSay({ declaration: () => project, configDir: "/cfg", env, refresh: () => { throw new Error("EACCES"); } });
-  assert.equal(env.A11Y_TICK_SNAPSHOT, undefined, "a refresh that threw leaves no snapshot to believe");
+  assert.equal(env.get("A11Y_TICK_SNAPSHOT"), undefined, "a refresh that threw leaves no snapshot to believe");
   assert.match(failed, /NOT REFRESHED \(EACCES\): every read goes to GitHub/);
-  env.A11Y_TICK_SNAPSHOT = "1";
+  env.set("A11Y_TICK_SNAPSHOT", "1");
   assert.match(refreshSnapshotOrSay({ declaration: () => project, configDir: "", env }), /SNAPSHOT OFF: GH_CONFIG_DIR is unset/);
-  assert.equal(env.A11Y_TICK_SNAPSHOT, undefined);
+  assert.equal(env.get("A11Y_TICK_SNAPSHOT"), undefined);
 });

@@ -10,6 +10,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { performRelease } from "./wake/ci-class-and-spares.ts";
 import { REPO } from "./project-identity.ts";
+import { withoutKeys } from "./lib/without-keys.ts";
 
 type Request = Parameters<typeof performRelease>[0];
 type Deps = Parameters<typeof performRelease>[1];
@@ -143,7 +144,7 @@ test("a tracker the project does not declare, or whose clone the host does not g
 
   // the LIVE declaration answers when the seam is not given: a key the project does not declare is no tracker, whatever the home one is
   const live = host();
-  const { trackerRepo: _trackerRepo, ...liveDeps } = live.deps;
+  const liveDeps = withoutKeys(live.deps, "trackerRepo");
   assert.match(performRelease({ ...KEYED, tracker: "no-such-tracker" }, liveDeps).why, /the project declares no tracker/);
   assert.deepEqual(live.gh, []);
 

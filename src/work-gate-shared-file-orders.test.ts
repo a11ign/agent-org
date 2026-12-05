@@ -45,7 +45,6 @@ const prOf = (number: number, paths: string[], over: Partial<Pr> & { session?: s
 const INCIDENT = () => [prOf(148, PR_148, { session: "worker-3423" }), prOf(149, PR_149, { session: "worker-3419" }), prOf(150, PR_150, { session: "worker-3414" })];
 const quiet = () => undefined;
 const ordersOf = (prs: Pr[], say: (line: string) => void = quiet) => sharedFileOrders(prs, say) as Order[];
-const forPr = (orders: Order[], n: number) => orders.filter((o) => o.subject === `pr-${n}` || o.subject.endsWith(`-${n}`));
 
 test("(1) the 13:41:48Z fixture: the owners of #149 and #150 are told, #148 -- first of the three -- is not", () => {
   const orders = ordersOf(INCIDENT());

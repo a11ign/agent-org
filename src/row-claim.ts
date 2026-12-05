@@ -677,7 +677,7 @@ function releaseRow(issueNumber: number,
   // and "claimed"), so a decline moves the view back the same way a claim moved it forward. Never throws;
   // see `moveProjectStatus`'s own comment for why an unexpected failure here is surfaced distinctly rather
   // than folded into a plain `declined: true`.
-  const statusResult = moveStatus(issueNumber, "Ready", { run, ...(tracker ? { tracker } : {}) });
+  const statusResult = moveStatus(issueNumber, "Ready", tracker ? { tracker } : {});
   if (statusResult.moved) {
     return { declined: true, restoredReady: true, blocked: false, closed: false, statusMoved: true };
   }
@@ -793,11 +793,11 @@ function predecessorGonePath(ledgerPath: string): string {
  * it always moved. A move on ANOTHER tracker's board is the one `item-edit` on THAT board and no snapshot: the snapshot reads the first
  * tracker's board (`board-snapshot-scope.ts` binds its project and its repository at import), so one taken here would be a reading of the
  * wrong board standing in for a guard of the right one. `row-file.ts`'s `moveTrackerStatus` (#4078) is the same rule for a filing.
- * @param {{ run?: typeof defaultRun, log?: (line: string) => void, snapshot?: typeof withBoardSnapshot, tracker?: Tracker }} [deps]
+ * @param {{ log?: (line: string) => void, snapshot?: typeof withBoardSnapshot, tracker?: Tracker }} [deps]
  * @returns {{ moved: true } | { moved: false, reason: string, notOnBoard: boolean }}
  */
 export function moveProjectStatus(issueNumber: number, statusName: string,
-  { run = defaultRun, log = (line) => process.stderr.write(`${line}\n`), snapshot = withBoardSnapshot, tracker }: { run?: typeof defaultRun; log?: (line: string) => void; snapshot?: typeof withBoardSnapshot; tracker?: Tracker; } = {}): { moved: true; } | { moved: false; reason: string; notOnBoard: boolean; } {
+  { log = (line) => process.stderr.write(`${line}\n`), snapshot = withBoardSnapshot, tracker }: { log?: (line: string) => void; snapshot?: typeof withBoardSnapshot; tracker?: Tracker; } = {}): { moved: true; } | { moved: false; reason: string; notOnBoard: boolean; } {
   const url = `https://github.com/${tracker?.repo ?? REPO}/issues/${issueNumber}`;
   // a11ign/a11ign#4737: A TRACKER THAT DECLARES NO BOARD HAS NO CARD TO MOVE, and the FIRST tracker's board is never the fallback -- a card moved
   // there would be the same-numbered row's, the confusion `trackerClaimRefusal` exists to prevent. The labels stand and the claim says so.
@@ -1611,7 +1611,7 @@ function writeRowLabels(issueNumber: number, mySession: string, extraLabels: str
     const { refusal } = applyClaimLabels(issueNumber, { mySession, extraLabels, landed, labelBatch, repo });
     if (refusal) return { claimed: false, reason: refusal };
     return completeClaim(issueNumber,
-      { run, moveStatus, mySession, sessionLabel, extraLabels, blockedByNote, branch, worktree, scope, landed, tracker });
+      { moveStatus, mySession, sessionLabel, extraLabels, blockedByNote, branch, worktree, scope, landed, tracker });
   });
 }
 
@@ -1640,14 +1640,14 @@ function withLandedWrites<T>(issueNumber: number, landed: string[], act: () => T
  * #1399: the claim after its labels landed -- the verify, the race back-off, the records and the Status move --
  * split from `writeRowLabels` so every write here is recorded in `landed` as it succeeds.
  * @param {number} issueNumber
- * @param {{ run: typeof defaultRun, moveStatus: typeof moveProjectStatus, mySession: string, sessionLabel: string,
+ * @param {{ moveStatus: typeof moveProjectStatus, mySession: string, sessionLabel: string,
  *   extraLabels: string[], blockedByNote: Parameters<typeof postBlockedByNoteIfAny>[1], branch?: string,
  *   worktree?: string, scope?: string | null, landed: string[], tracker?: Tracker }} state
  * @returns {{ claimed: true, statusMoved: true } | { claimed: true, statusMoved: false, notOnBoard: boolean, statusReason: string } | { claimed: false, reason: string }}
  */
 function completeClaim(issueNumber: number,
-  { run, moveStatus, mySession, sessionLabel, extraLabels, blockedByNote, branch, worktree, scope, landed, tracker }: {
-      run: typeof defaultRun; moveStatus: typeof moveProjectStatus; mySession: string; sessionLabel: string;
+  { moveStatus, mySession, sessionLabel, extraLabels, blockedByNote, branch, worktree, scope, landed, tracker }: {
+      moveStatus: typeof moveProjectStatus; mySession: string; sessionLabel: string;
       extraLabels: string[]; blockedByNote: Parameters<typeof postBlockedByNoteIfAny>[1]; branch?: string;
       worktree?: string; scope?: string | null; landed: string[]; tracker?: Tracker;
   }): { claimed: true; statusMoved: true; } | { claimed: true; statusMoved: false; notOnBoard: boolean; statusReason: string; } | { claimed: false; reason: string; } {
@@ -1685,7 +1685,7 @@ function completeClaim(issueNumber: number,
   // holds must complete regardless of whether the Project view could be updated to match -- but a genuine,
   // unexpected Status-write failure (as opposed to the row simply not being on the board) is a HALF-APPLIED
   // claim, per ceo's ruling, and must be visible to the caller rather than folded into a plain success.
-  const statusResult = moveStatus(issueNumber, "In progress", { run, ...(tracker ? { tracker } : {}) });
+  const statusResult = moveStatus(issueNumber, "In progress", tracker ? { tracker } : {});
   if (statusResult.moved) return { claimed: true, statusMoved: true };
   return { claimed: true, statusMoved: false, notOnBoard: statusResult.notOnBoard, statusReason: statusResult.reason };
 }
@@ -2014,9 +2014,9 @@ function walkedPastNote(issueNumber: number, walked: WalkedPast[], emergency: st
 }
 
 /**
- * #1432: CLAIM, CREATING THE WORKTREE -- `row-claim claim --branch=<b> --worktree=<p>`. In order: refuse if the path or
- * branch exists, or (#2014) if origin already holds a branch for THIS ROW; fetch; `git worktree add -b <b> <p>
- * origin/main` (or, for THIS ROW'S OWN existing branch, `git worktree add <p> <b>`, adopting its commits -- see `branchTaking`); stamp it; claim.
+ * #1432: CLAIM, CREATING THE WORKTREE -- `row-claim claim --branch=BRANCH --worktree=PATH`. In order: refuse if the path or
+ * branch exists, or (#2014) if origin already holds a branch for THIS ROW; fetch; `git worktree add -b BRANCH PATH
+ * origin/main` (or, for THIS ROW'S OWN existing branch, `git worktree add PATH BRANCH`, adopting its commits -- see `branchTaking`); stamp it; claim.
  * A claim that is refused or loses its race removes what this created, and keeps an adopted branch. A failure after the worktree landed carries it in #1399's landed list.
  *
  * a11ign/a11ign#4737: `clone` is the checkout of the repository a ROW OF ANOTHER TRACKER's work is in (`host.json`'s `clones.<key>`), and given it every

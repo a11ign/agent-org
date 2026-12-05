@@ -38,6 +38,24 @@ const PULLS = [{ number: 56, title: "claim release reads one repository", labels
 
 const agentOrg = trunkOfCodeRepository("agent-org", REPO);
 const readRed = (runs: unknown, pulls?: { number: number; title: string; labels: { name: string }[] }[]) => readTrunkRed(fakeGh({ runs, pulls }).gh, agentOrg);
+
+/** A map that notes each id it is asked for as `<line> <id>` in `calls`, the fake code host's record of what was read. */
+class Noted<T> extends Map<string, T> {
+  private readonly line: string;
+  private readonly calls: string[];
+
+  constructor(line: string, calls: string[]) {
+    super();
+    this.line = line;
+    this.calls = calls;
+  }
+
+  get(id: string): T | undefined {
+    this.calls.push(`${this.line} ${id}`);
+    return super.get(id);
+  }
+}
+
 /**
  * The fake code host's world, installed: the runs the two event filters of agent-org's `ci.yml` answer (and the primary's `trunk.yml`), the jobs and the failed log of every run, and the merged pull request each
  * run's head came from (the first of `pulls`, or none when it is empty). `gh` is what `readTrunkRed` is handed as its `run`, which a fake code host never calls; `calls` are the world's, in order, the reads of a run's
@@ -49,9 +67,8 @@ function fakeGh(state: { runs: unknown, pulls?: { number: number; title: string;
   const runs = (state.runs as { workflow_runs: { id: number; head_sha: string }[] }).workflow_runs;
   for (const filter of agentOrg.eventFilters) tail.queue.trunkRuns.set(trunkRunsKey(REPO, "ci.yml", filter), runs);
   tail.queue.trunkRuns.set(trunkRunsKey(PRIMARY_TRUNK.repo, "trunk.yml", null), runs);
-  const noted = <T>(map: Map<string, T>, line: string) => { const get = map.get.bind(map); map.get = (id) => { calls.push(`${line} ${id}`); return get(id); }; return map; };
-  ci.jobs = noted(new Map(), "jobsOfRun");
-  ci.logs = noted(new Map(), "failedLogOfRun");
+  ci.jobs = new Noted("jobsOfRun", calls);
+  ci.logs = new Noted("failedLogOfRun", calls);
   const pull = (state.pulls ?? PULLS)[0];
   for (const run of runs) {
     ci.jobs.set(String(run.id), JOBS.jobs);

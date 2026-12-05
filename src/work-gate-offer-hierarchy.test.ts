@@ -9,7 +9,6 @@ import { afterEach, test } from "node:test";
 import assert from "node:assert/strict";
 import { decide } from "./work-gate/tick/tick-decisions-and-flags.ts";
 import { hierarchyOrders, milestoneRank, readChairmanPriority } from "./work-gate/causes/rows-offer.ts";
-import { offerHierarchyNow } from "./work-gate/tick.ts";
 import { partitionUnclaimed } from "./work-gate/causes/rows-claims.ts";
 import { CHAIRMAN_PRIORITY_LABEL } from "./work-gate/vocabulary.ts";
 import { parseProjectDeclaration } from "./project-config.ts";

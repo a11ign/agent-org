@@ -42,7 +42,31 @@ export type SpecMap = { [key: string]: SpecValue };
 export type ParseResult = { ok: true; value: SpecValue } | { ok: false; line: number; reason: string };
 
 type Line = { no: number; indent: number; text: string };
-type Cursor = { lines: Line[]; at: number };
+
+/** Where the reader is in a block's lines. The parsers move it forward as they read, and an item's `- key: v` line is read again as a mapping's first line. */
+class Cursor {
+  private readonly lines: Line[];
+  private at = 0;
+
+  constructor(lines: Line[]) {
+    this.lines = lines;
+  }
+
+  /** The line the reader is on, or `undefined` past the last line. */
+  current(): Line | undefined {
+    return this.lines[this.at];
+  }
+
+  /** Moves the reader to the next line. */
+  advance(): void {
+    this.at += 1;
+  }
+
+  /** Puts `line` in place of the line the reader is on, so the next parser reads it instead. */
+  replaceCurrent(line: Line): void {
+    this.lines[this.at] = line;
+  }
+}
 
 const SPEC_FENCE = /^```spec[ \t]*\r?\n([\s\S]*?)^```[ \t]*$/gm;
 
@@ -83,30 +107,30 @@ function refuse(line: number, reason: string): never {
 }
 
 function underItem(cur: Cursor, indent: number): SpecValue {
-  const next = cur.lines[cur.at];
-  return next !== undefined && next.indent > indent ? parseNode(cur, next.indent) : null;
+  const next = cur.current();
+  return next !== undefined && next.indent > indent ? parseNode(cur, next) : null;
 }
 
 /** Under `key:` a list MAY sit at the key's own indent, which is how YAML is usually written. */
 function underKey(cur: Cursor, indent: number): SpecValue {
-  const next = cur.lines[cur.at];
+  const next = cur.current();
   return next !== undefined && next.indent === indent && isItem(next.text) ? parseSequence(cur, indent) : underItem(cur, indent);
 }
 
 function parseSequence(cur: Cursor, indent: number): SpecValue[] {
   const items: SpecValue[] = [];
-  for (let line = cur.lines[cur.at]; line !== undefined && line.indent === indent && isItem(line.text); line = cur.lines[cur.at]) {
+  for (let line = cur.current(); line !== undefined && line.indent === indent && isItem(line.text); line = cur.current()) {
     const rest = line.text.slice(1).trimStart();
     if (rest === "") {
-      cur.at += 1;
+      cur.advance();
       items.push(underItem(cur, indent));
     } else if (KEY.test(rest)) {
       // `- key: v` opens a mapping whose later keys sit under `key`, so the item's line is read again as that mapping's first line.
       const inner = indent + (line.text.length - rest.length);
-      cur.lines[cur.at] = { no: line.no, indent: inner, text: rest };
+      cur.replaceCurrent({ no: line.no, indent: inner, text: rest });
       items.push(parseMapping(cur, inner));
     } else {
-      cur.at += 1;
+      cur.advance();
       items.push(scalar(rest, line.no));
     }
   }
@@ -139,12 +163,12 @@ function quoted(text: string, no: number): string {
 
 function parseMapping(cur: Cursor, indent: number): SpecMap {
   const map: SpecMap = Object.create(null);
-  for (let line = cur.lines[cur.at]; line !== undefined && line.indent === indent && !isItem(line.text); line = cur.lines[cur.at]) {
+  for (let line = cur.current(); line !== undefined && line.indent === indent && !isItem(line.text); line = cur.current()) {
     const match = KEY.exec(line.text);
     if (match === null) refuse(line.no, `expected \`key: value\`, found \`${line.text}\`; quote a value that contains \`: \``);
     const [, key, rest = ""] = match as RegExpExecArray;
     if (Object.hasOwn(map, key)) refuse(line.no, `the key \`${key}\` appears twice`);
-    cur.at += 1;
+    cur.advance();
     map[key] = rest.trim() === "" || rest.trim().startsWith("#") ? underKey(cur, indent) : scalar(rest, line.no);
   }
   return map;
@@ -252,10 +276,12 @@ export function specBlocksOf(body: string): string[] {
  */
 export function parseSpec(text: string): ParseResult {
   try {
-    const cur: Cursor = { lines: linesOf(text), at: 0 };
-    if (cur.lines.length === 0) return { ok: false, line: 1, reason: "the block is empty" };
-    const value = parseNode(cur, cur.lines[0].indent);
-    if (cur.at < cur.lines.length) refuse(cur.lines[cur.at].no, "unexpected indentation");
+    const lines = linesOf(text);
+    if (lines.length === 0) return { ok: false, line: 1, reason: "the block is empty" };
+    const cur = new Cursor(lines);
+    const value = parseNode(cur, lines[0]);
+    const left = cur.current();
+    if (left !== undefined) refuse(left.no, "unexpected indentation");
     return { ok: true, value };
   } catch (error) {
     const line = (error as { specLine?: unknown }).specLine;
@@ -264,8 +290,9 @@ export function parseSpec(text: string): ParseResult {
   }
 }
 
-function parseNode(cur: Cursor, indent: number): SpecValue {
-  return isItem(cur.lines[cur.at].text) ? parseSequence(cur, indent) : parseMapping(cur, indent);
+/** The node whose `first` line the reader `cur` is on: a list when it is an item, else a mapping, at that line's indent. */
+function parseNode(cur: Cursor, first: Line): SpecValue {
+  return isItem(first.text) ? parseSequence(cur, first.indent) : parseMapping(cur, first.indent);
 }
 
 function linesOf(text: string): Line[] {

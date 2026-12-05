@@ -18,7 +18,7 @@ import { join } from "node:path";
 import { deliver as settlingDeliver } from "./wake/fyi-queue.ts";
 import { startedPanes } from "./packaging/started-pane.ts";
 import { leaseItem, leasePath } from "./decision-run/apply.ts";
-import { loadClasses, type DecisionClass } from "./decision-run/registry.ts";
+import { loadClasses } from "./decision-run/registry.ts";
 import { causeOfOrder, itemOfKey, serveByRun, serveOrdersByRun, servedByRunPathFrom, type ServeByRunDeps, type ServeOrder } from "./serve-by-run.ts";
 import { servedWakeEvents } from "./trace/trace.ts";
 import type { ItemRef, TicketItem, TicketPort } from "./ticket-port/port.ts";
