@@ -8,7 +8,7 @@
 
 Acceptance:
 ```bash
-npx rstest run --config scripts/rstest/rstest.config.ts src/ticket-mode/settings-key-route.test.ts src/ticket-mode/doctor-route.test.ts src/ticket-mode/hook-settings-routes.test.ts src/ticket-mode/after-merge/host-doctor.test.ts src/ticket-mode/settings-edit.test.ts src/mcp/config-tools.test.ts src/mcp/doctor-tool.test.ts src/mcp/restart-tool.test.ts src/mcp/server.test.ts src/mcp/board-client.test.ts src/ticket-mode/hook-mcp.test.ts src/ticket-mode/loop-load-routes.test.ts src/ticket-mode/queue.test.ts
+npx rstest run --config scripts/rstest/rstest.config.ts src/ticket-mode/settings-key-route.test.ts src/ticket-mode/doctor-route.test.ts src/ticket-mode/hook-settings-routes.test.ts src/ticket-mode/after-merge/host-doctor.test.ts src/ticket-mode/settings-edit.test.ts src/mcp/config-tools.test.ts src/mcp/doctor-tool.test.ts src/mcp/restart-tool.test.ts src/mcp/server.test.ts src/mcp/board-client.test.ts src/ticket-mode/hook-mcp.test.ts src/ticket-mode/loop-load-routes.test.ts src/ticket-mode/queue.test.ts src/ticket-mode/pool-figures.test.ts
 ```
 
 Mutation (each was run, and each fails the named test):

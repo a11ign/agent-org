@@ -6,8 +6,9 @@ import { createFakeTracker } from "../plugins/fakes/tracker.ts";
 import { fillFiguresOf, newFillState, runFiguresOf } from "./health-figures.ts";
 import { memoryDrain, poolFixture } from "./pool-fixture.ts";
 import { deliberateHold } from "./pool-start.ts";
+// eslint-disable-next-line clean-code/no-duplication -- import list: the rule matches statement shape, and imports are not duplicated logic
 import { replace } from "./queue/queue-entries-and-outcomes.ts";
-import { ALLOWANCE_GRACE_MS } from "./queue.ts";
+import { ALLOWANCE_GRACE_MS, queueWriter, writerOf } from "./queue.ts";
 import { recordBlockers, recordPaths } from "./queue/queue-transitions.ts";
 import type { TicketSource } from "./source.ts";
 
@@ -106,6 +107,33 @@ test("a stopping instance starts nothing, completes its passes, and says why", a
   assert.deepEqual(["NBF-1", "NBF-2"].map((key) => made.entry(key).phase), ["queued", "queued"]);
   const figures = made.pool.figures();
   assert.deepEqual([figures.runs.holding, figures.runs.startable, figures.fill.sinceLastCompletedMs], ["the instance is stopping, so no run starts", 0, 0]);
+});
+
+/** A pool with NBF-1 queued and a new-ticket run queued, whose instance is told to stop at `stopAt`: while the pass samples the load (after its waits, before it chooses), or while NBF-1 opens (its tracker read). */
+function stoppedDuringPass(stopAt: "choosing" | "opening") {
+  let stop = (): void => {};
+  const source: TicketSource = { ...createFakeTracker([ticket("NBF-1")] as never), read: async (key) => { if (stopAt === "opening") stop(); return { ...ticket(key), description: "" } as never; } };
+  const made = poolFixture({ keys: ["NBF-1"], source, now: () => 100, tickets: { writer: { run: "Run the a11ign:create-ticket skill for this request: {request}, in {dir}." } } });
+  // NBF-1's blockers and paths are read already, so it starts in the first pass, before the new-ticket run.
+  made.store.set(recordPaths(recordBlockers(made.store.get(), new Map([["NBF-1", []]]), 100), new Map([["NBF-1", []]])));
+  made.store.set(queueWriter(made.store.get(), { id: "w1", request: "Show the requests a person made", mode: "quick", placement: "manual", form: { repo: "nbl-ui-netbox" } }, 0));
+  const pool = made.restart({ load: () => { if (stopAt === "choosing") stop(); return { load: 1, cores: 14 }; } });
+  stop = () => pool.endStarts();
+  return { ...made, pool, writer: () => writerOf(made.store.get(), "w1")?.phase };
+}
+
+test("A11-504: an instance told to stop while a pass waits, before it chooses, starts nothing that pass: a restart never cuts off a run recorded after the stop counted the starting runs", async () => {
+  const { pool, entry, writer } = stoppedDuringPass("choosing");
+  await pool.tick();
+  assert.deepEqual([entry("NBF-1").phase, writer()], ["queued", "queued"]);
+  assert.equal(pool.figures().runs.holding, "the instance is stopping, so no run starts");
+});
+
+test("A11-504: an instance told to stop while a pass opens its ticket runs starts no new-ticket run after them", async () => {
+  const { pool, entry, writer } = stoppedDuringPass("opening");
+  await pool.tick();
+  assert.notEqual(entry("NBF-1").phase, "queued", "the run recorded before the stop goes on: the stop waits for it");
+  assert.equal(writer(), "queued");
 });
 
 /** The clock the hold tests run at, and an hour after it: the Claude allowance's reset while it is spent. */
