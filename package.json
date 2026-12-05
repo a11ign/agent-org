@@ -31,7 +31,7 @@
     "node": ">=24"
   },
   "dependencies": {
-    "@a11ign/toolchain": "^0.15.0",
+    "@a11ign/toolchain": "^0.16.0",
     "@clack/prompts": "1.9.0",
     "playwright-core": "1.65.1",
     "smol-toml": "1.9.1"

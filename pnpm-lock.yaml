@@ -9,8 +9,8 @@ importers:
   .:
     dependencies:
       '@a11ign/toolchain':
-        specifier: ^0.15.0
-        version: 0.15.0(@rstest/core@0.12.6(happy-dom@20.14.6))(typescript@6.0.3)
+        specifier: ^0.16.0
+        version: 0.16.0(@rstest/core@0.12.6(happy-dom@20.14.6))(typescript@6.0.3)
       '@clack/prompts':
         specifier: 1.9.0
         version: 1.9.0
@@ -57,8 +57,8 @@ importers:
 
 packages:
 
-  '@a11ign/toolchain@0.15.0':
-    resolution: {integrity: sha512-la5ncdKjJZuDGyK1yWnSpoSfiM++F0d/VW/ZnQCZQ3H9cIBM5eyobOio8g8mMqGr/PtzPInd0n1QpsHzVPN5iQ==}
+  '@a11ign/toolchain@0.16.0':
+    resolution: {integrity: sha512-erkuYtgTAHNYh25inOXvMUdH+oi2DKtU8eiKzFG1Rqwccu4awvUGrzW0qoFXRGeR3cO4oqw2MCSKeOeIytlBlQ==}
     engines: {node: '>=22.15.0'}
     hasBin: true
     peerDependencies:
@@ -1117,7 +1117,7 @@ packages:
 
 snapshots:
 
-  '@a11ign/toolchain@0.15.0(@rstest/core@0.12.6(happy-dom@20.14.6))(typescript@6.0.3)':
+  '@a11ign/toolchain@0.16.0(@rstest/core@0.12.6(happy-dom@20.14.6))(typescript@6.0.3)':
     dependencies:
       '@rstest/core': 0.12.6(happy-dom@20.14.6)
     optionalDependencies:
