@@ -1,0 +1,5 @@
+---
+"agent-org": minor
+---
+
+The host-drift findings carry their fix, and `host:check --fix` runs it (A11-500, step 5 of 6). A finding of `host:check` may now carry a `repair` of the doctor rows' `Repair` shape, and `agent-org host:check --fix` hands the findings to the doctor's own runner (`repairAll`), so the rule that an `access` or `frozen` fix is left for a person lives in one place; `--fix --dry-run` says what would run and runs nothing. A stopped Codex daemon is started with `codex app-server daemon start`, through the same reader the check asked with. Codex missing is `frozen` (Codex has a pin). The root commands of the hang settings, kdump and the crash records, the github.com credential helper and a person's `gh` login on the host are `access`. An unreadable gitconfig, an unreadable Codex config or feature list, and a Codex client and daemon that disagree carry no fix: no command can know it. `host:check --json` leaves the repair out of the findings it prints. `--fix` or `--dry-run` together with `--install`, `--unattended` or `--json` is refused, as both flags were before, so the install given `--dry-run` still installs nothing.

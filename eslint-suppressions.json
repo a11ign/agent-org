@@ -7653,6 +7653,11 @@
       "count": 7
     }
   },
+  "src/host-units/host-drift-findings-and-notes-repair.test.ts": {
+    "clean-code-book/ai-no-inline-comments": {
+      "count": 1
+    }
+  },
   "src/host-units/host-drift-findings-and-notes.ts": {
     "@typescript-eslint/no-unused-vars": {
       "count": 1
@@ -13844,6 +13849,11 @@
     },
     "clean-code-book/no-noise-words": {
       "count": 4
+    }
+  },
+  "src/packaging/host-check-fix-entry.test.ts": {
+    "clean-code-book/ai-no-inline-comments": {
+      "count": 1
     }
   },
   "src/packaging/host-install-agent-org-launcher.test.ts": {
