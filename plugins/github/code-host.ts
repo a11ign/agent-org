@@ -44,6 +44,7 @@ import { createRows, type RowsRunners } from "./rows/index.ts";
 import { gateRunner, runGhTogether } from "./rows/gate-runner.ts";
 import { answeringRunnerWith, asyncRunnerWith, runnerWith } from "./rows/runners.ts";
 import { createWrapper } from "./wrapper.ts";
+import { recentWorkflowRuns } from "./workflow-runs.ts";
 
 /** The verdict door and the program that installs it, shipped beside this file. */
 const VERDICT_DOOR: VerdictDoor = {
@@ -101,6 +102,7 @@ export function createCodeHost(rawDeps: PluginDeps, settle: ArmMergeSeams = {}, 
     readEqualPatchApproval: (url, head, reviewer) => readEqualPatchApproval(url, head, reviewer, ghAsync, gitPatchId((input) => deps.execAsync("git", ["patch-id", "--stable"], { input, timeoutMs: PATCH_ID_TIMEOUT_MS }))),
     readCiRun: (repository, runId) => readCiRunAsync(repository, runId, ghAsync),
     readBranchCi: (repository, branch, settled) => readBranchCi(repository, branch, settled, restAsync),
+    recentWorkflowRuns: (repository, limit) => recentWorkflowRuns(repository, limit, restAsync),
     readCheckLog: (detailsUrl) => readCheckLogAsync(detailsUrl, ghAsync, deps.log),
     rerunFailedChecks: (detailsUrls) => writingAsync(rerunRepositories(detailsUrls), () => rerunFailedChecksAsync(detailsUrls, ghAsync)),
     rerunRuns: (detailsUrls) => writingAsync(rerunRepositories(detailsUrls), () => rerunRunsAsync(detailsUrls, ghAsync)),

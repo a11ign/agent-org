@@ -1,10 +1,10 @@
 // @ts-check
-// module: the in-memory code host's reads of a change's CI and of a row's state (A11-160, step 5)
+// module: the in-memory code host's reads of a change's CI and of a row's state (A11-160, step 5), of a branch's runs (contract 1.22) and of a repository's newest runs (contract 4.7)
 //
 // WHAT THE CROSS-REPO-RED VERDICT ASKS, modelled over the world a test seeds: the check runs of a head commit, the runs of a workflow on `main` for an event filter, the jobs and the failed log of a run,
 // and the state of a row. Each read is a map the test fills; an entry that is an `Error` is a read that throws it (a refused read of just that one thing), an absent run, log or check list answers
 // the empty one and an absent job list or row throws (GitHub's own "not found"). The shapes are the contract's (`CiJob`), not GitHub's JSON.
-import type { BranchCiRun, CodeHost } from "../contracts/code-host.ts";
+import type { BranchCiRun, CodeHost, WorkflowRunBrief } from "../contracts/code-host.ts";
 import type { CiJob, CodeHostRows } from "../contracts/code-host-rows.ts";
 import type { FakeRowsWorld } from "./code-host-rows.ts";
 
@@ -78,6 +78,23 @@ export function branchCiOf(state: FakeBranchCi, calls: string[]): Pick<CodeHost,
       state.asked.push({ repository, branch, settled: [...settled] });
       const runs = state.runs.get(branchCiKey(repository, branch));
       return runs === undefined ? null : runs.map((run) => (settled.has(run.id) ? { ...run, jobs: [] } : run));
+    },
+  };
+}
+
+/**
+ * What the fake holds of a repository's newest workflow runs (contract 4.7), and what a test sets: the runs of a repository by `owner/name`, newest first. A repository the fake was given none for cannot be asked about, and is null. `asked` lists each read, with
+ * the number of runs asked for, in order.
+ */
+export type FakeWorkflowRuns = { runs: Map<string, readonly WorkflowRunBrief[]>; asked: { repository: string; limit: number }[] };
+
+/** The read of a repository's newest workflow runs over what a test seeded in `state`, each read recorded in `calls`: at most `limit` of them, newest first. */
+export function workflowRunsOf(state: FakeWorkflowRuns, calls: string[]): Pick<CodeHost, "recentWorkflowRuns"> {
+  return {
+    async recentWorkflowRuns(repository, limit) {
+      calls.push(`recentWorkflowRuns ${repository}`);
+      state.asked.push({ repository, limit });
+      return state.runs.get(repository)?.slice(0, limit) ?? null;
     },
   };
 }
