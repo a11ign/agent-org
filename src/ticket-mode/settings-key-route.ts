@@ -9,7 +9,9 @@
 // THE SET IS THE PAGE'S OWN WRITER, IN A FIXED ORDER. It previews with `previewEdit`, so a value the readers refuse (a schema error above all) is refused before anything is recorded or written. Without
 // `confirm: true` it answers the preview. With it, it records the old and new value in the named ticket's Decisions (`recordDecision`, A11-475's rule: record before acting), and only then saves with
 // `saveEdit`, which backs the file up to `host.json.bak`, keeps its mode and checks the whole new file again. `confirm: true` is the person's confirmation of that one key, so a dangerous key is
-// confirmed by the same call that the preview warned of. The page's own rules apply: a plugin's `provider` and `enabled`, and what the page keeps read-only, are refused with the page's sentence.
+// confirmed by the same call that the preview warned of. It writes with `plugins: true`, as `agent-org plugin` does, so a plugin's own setting the page keeps read-only (an object such as the tracker's
+// `key`) can be set too. A plugin's block, its `provider` and `enabled`, and the exposure block are refused here before the preview (`PLUGIN_ONLY`): choosing or switching a plugin, and where the
+// board is served, need `agent-org plugin`'s secret and tailnet steps. Any other key the page keeps read-only is refused with the page's sentence.
 // Only `host.json`: a `project.json` save leaves the project's checkout dirty (`PROJECT_NOTE`).
 //
 // THE TICKET HOOK REFUSES BOTH PATHS TO EVERY RUN (`BOARD_SETTINGS_ROUTE_REFUSAL`): a worker never reads the host's settings through the person's key, nor changes one.
@@ -42,8 +44,10 @@ export type KeySet = Readonly<{ key: string; old: string; new: string; changed: 
 type Body = Readonly<Record<string, unknown>>;
 type Answer = [number, unknown];
 
-/** A key's last segment that names a secret or the path to one, whatever its schema says. */
-const SECRET_NAME = /(keyPath|secretPath|token|secret|password)$/i;
+/** A key's last segment that names a secret or the path to one, whatever its schema says: a plugin's `key` object holds the path to its key file. */
+const SECRET_NAME = /^key$|(keyPath|secretPath|token|secret|password)$/i;
+/** The keys only `agent-org plugin` sets, though `plugins: true` would write them: a plugin's block, its `provider` and `enabled`, and anything in the exposure block. */
+const PLUGIN_ONLY = /^tickets\.providers\.(?:[A-Za-z]+(?:\.(?:provider|enabled))?|exposure\..+)$/;
 /** How many near keys a path that matches nothing is answered with. */
 const NEAR = 5;
 /** The most characters of the reason a set is recorded with: a Decisions entry's limit. */
@@ -101,6 +105,7 @@ function setRefusal(body: Body): string | null {
   if (typeof body.ticket !== "string" || !TICKET_KEY.test(body.ticket)) return "ticket must be the key of the ticket whose Decisions record the change, such as A11-504";
   if (body.reason !== undefined && (typeof body.reason !== "string" || body.reason.length > REASON_CHARS)) return `reason must be text of at most ${REASON_CHARS} characters`;
   if (body.who !== undefined && (typeof body.who !== "string" || badName(body.who))) return `who is one line of at most ${WHO_CHARS} characters`;
+  if (PLUGIN_ONLY.test(body.key)) return `${body.key} is set by agent-org plugin, which takes the plugin's secret and tailnet steps: nothing was written, and no decision was recorded`;
   return null;
 }
 
@@ -108,9 +113,9 @@ function setRefusal(body: Body): string | null {
 const decisionText = (key: string, old: string, now: string, reason: string | undefined): string =>
   `Set \`${key}\` in host.json from \`${old}\` to \`${now}\`: ${reason === undefined || reason.trim() === "" ? "no reason given" : reason.trim()}`;
 
-/** The edit options of the host file the routes change. PURE. */
+/** The edit options of the host file the routes change: `plugins: true`, so a plugin's own setting is written as `agent-org plugin` writes it ({@link PLUGIN_ONLY} keeps what it alone sets). PURE. */
 const optionsOf = (deps: SettingsKeyDeps): EditOptions =>
-  ({ hostPath: deps.hostPath, ...(deps.queuePath === undefined ? {} : { queuePath: deps.queuePath }), ...(deps.fs === undefined ? {} : { fs: deps.fs }) });
+  ({ hostPath: deps.hostPath, plugins: true, ...(deps.queuePath === undefined ? {} : { queuePath: deps.queuePath }), ...(deps.fs === undefined ? {} : { fs: deps.fs }) });
 
 /** The change as the set answers it and records it: the preview's words, masked for a secret, so a key path is never answered or written into a ticket. */
 function answerOf(shown: ChangeShown, ticket: string, exists: (path: string) => boolean): Omit<KeySet, "written"> {

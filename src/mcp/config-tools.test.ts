@@ -89,7 +89,7 @@ test("a set without confirm: true previews: the route is called, nothing is writ
 test("a set the readers refuse answers the route's sentence as a refusal, and writes nothing", async () => {
   const { hostPath, tool } = overSetRoute();
   const before = readFileSync(hostPath, "utf8");
-  const { text, isError } = await tool.call({ path: "tickets.providers.tracker.provider", set: "nope", ticket: "A11-504", confirm: true });
+  const { text, isError } = await tool.call({ path: "tickets.max", set: 0, ticket: "A11-504", confirm: true });
   assert.equal(isError, true);
   assert.match(text, /: nothing was written, and no decision was recorded$/);
   assert.equal(readFileSync(hostPath, "utf8"), before);
