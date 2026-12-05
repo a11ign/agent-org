@@ -46,10 +46,13 @@ export function changelogOf({ body, update, repository }: Readonly<{ body: strin
   return `https://github.com/${repository}/pulls?q=${encodeURIComponent(`is:pr "${update.package}"`)}`;
 }
 
-/** One line of outside text as a quotable one: no control characters, no backtick that could end a fence or an inline span, cut to {@link MAX_LINE_CHARS}. PURE. */
-export function quotable(line: string): string {
+/** One line of outside text as a quotable one: no control characters, no backtick that could end a fence or an inline span, cut to {@link MAX_LINE_CHARS}. PURE. Takes one argument only, so `lines.map(quotable)` cuts nothing short. */
+export const quotable = (line: string): string => quotableWithin(line, MAX_LINE_CHARS);
+
+/** {@link quotable}, cut to `max` characters instead. PURE. */
+export function quotableWithin(line: string, max: number): string {
   const flat = line.replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/`/g, "'").trim();
-  return flat.length > MAX_LINE_CHARS ? `${flat.slice(0, MAX_LINE_CHARS)}...` : flat;
+  return flat.length > max ? `${flat.slice(0, max)}...` : flat;
 }
 
 const header = (what: string, team: string): string => `unattended: file one ticket for ${what}.
