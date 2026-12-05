@@ -1,7 +1,7 @@
 // no-token: none -- pure functions over fixture runs; nothing is run and no network is reached
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import type { ViewEntry } from "../ticket-mode/board-view/view-types-and-filters.ts";
+import type { PullHead, ViewEntry } from "../ticket-mode/board-view/view-types-and-filters.ts";
 import { testEach } from "../lib/test-each.ts";
 import { A11_231, A11_232, A11_256, A11_256_ASK, GATE_NOTE, healthOf, HOUR, MINUTE, NOW, PR_2017, PR_2017_RUN, queueOf, REAL_CASES } from "./board-cases.test.support.ts";
 import { attentionItems, STUCK_MINUTES } from "./needs-attention.ts";
@@ -122,4 +122,58 @@ test("A11-479: a Needs-you run that holds no workspace is not pointed at pane, w
   const item = needsYouItemOf({ ticket: { key: "A11-469", url: "u", branch: "b" }, phase: "starting", startedAt: NOW - HOUR, waiting: true, prompt: "a dialog" });
   assert.doesNotMatch(item.reason, /pane/);
   assert.equal(item.act, "no board action: answer the dialog in the run's terminal");
+});
+
+const ARMED_URL = "https://github.com/a11ign/agent-org/pull/2140";
+/** A finished run whose one pull request is approved at its head and carries `head`'s readings (A11-481). */
+const outOfQueueRun = (head: Partial<PullHead>, over: Partial<ViewEntry> = {}): ViewEntry => ({ ticket: { key: "A11-510", url: "u", branch: "b" }, phase: "finished", trackerState: "started", finishedAt: NOW - 2 * HOUR,
+  outcome: { kind: "ready-pr", prs: [{ url: ARMED_URL }] }, pullStates: { [ARMED_URL]: "open" }, pullHeads: { [ARMED_URL]: { head: "c0ffee1234567890", approved: true, review: "approved", red: [], pending: [], ...head } }, ...over });
+const notMergingOf = (entry: ViewEntry) => attentionItems({ asks: [], queue: queueOf([entry]), health: quiet }, NOW).filter(({ kind }) => kind === "not-merging");
+
+test("A11-481: an approved pull request armed and BLOCKED on a check that has not passed is listed past 20 minutes, with respond; at exactly 20 it is not", () => {
+  const [item, ...rest] = notMergingOf(outOfQueueRun({ pending: ["gate"], armedBlockedSince: NOW - (STUCK_MINUTES + 1) * MINUTE }));
+  assert.deepEqual(rest, []);
+  assert.deepEqual(item, { kind: "not-merging", key: "A11-510", reason: "a11ign/agent-org #2140 at c0ffee12 is approved and armed, and GitHub reads it BLOCKED: checks not passed: gate",
+    since: NOW - (STUCK_MINUTES + 1) * MINUTE, act: "respond(key: \"A11-510\") to start a round on it" });
+  assert.deepEqual(notMergingOf(outOfQueueRun({ pending: ["gate"], armedBlockedSince: NOW - STUCK_MINUTES * MINUTE })), [], "exactly 20 minutes is not more");
+});
+
+testEach("A11-481: an approved pull request auto-merge is not on for is listed past 20 minutes, green or with a check still running; at exactly 20 it is not", [
+  { name: "green", pending: [] },
+  { name: "a check still running", pending: ["suite (1)"] },
+], ({ pending }) => {
+  const [item] = notMergingOf(outOfQueueRun({ pending, unarmedSince: NOW - (STUCK_MINUTES + 1) * MINUTE }));
+  assert.equal(item.reason, "a11ign/agent-org #2140 at c0ffee12 is approved and auto-merge is not on for it");
+  assert.equal(item.act, "respond(key: \"A11-510\") to start a round on it");
+  assert.deepEqual(notMergingOf(outOfQueueRun({ pending, unarmedSince: NOW - STUCK_MINUTES * MINUTE })), []);
+});
+
+test("A11-481: a crashed run that holds no queued ticket is listed in its own words, and retry names it", () => {
+  const [item] = attentionItems({ asks: [], queue: queueOf([A11_231]), health: quiet }, NOW);
+  assert.deepEqual(item, { kind: "crashed", key: "A11-231", reason: "A11-231 crashed: fetch failed: ECONNRESET", since: NOW - 48 * HOUR, act: "retry(key: \"A11-231\")" });
+});
+
+test("A11-481: #2017, also stamped armed and BLOCKED, is listed once, in the cancelled gate's words", () => {
+  const stamped: ViewEntry = { ...PR_2017_RUN, pullHeads: { [PR_2017]: { ...PR_2017_RUN.pullHeads![PR_2017], armedBlockedSince: NOW - 3 * HOUR } } };
+  const items = attentionItems({ asks: [], queue: queueOf([stamped]), health: quiet }, NOW);
+  assert.deepEqual(items.map(({ kind, reason }) => ({ kind, reason })), [{ kind: "not-merging", reason: GATE_NOTE }]);
+});
+
+test("A11-481: one run's pull request found the old way and another found armed and BLOCKED are one item, each named once, since the earliest stamp", () => {
+  const blocked = { head: "c0ffee1234567890", approved: true, review: "approved", red: [], pending: ["gate"], armedBlockedSince: NOW - 5 * HOUR } as const;
+  const both: ViewEntry = { ...PR_2017_RUN, outcome: { kind: "ready-pr", prs: [{ url: PR_2017 }, { url: ARMED_URL }] }, pullStates: { [PR_2017]: "open", [ARMED_URL]: "open" },
+    pullHeads: { ...PR_2017_RUN.pullHeads, [ARMED_URL]: blocked } };
+  const [item] = notMergingOf(both);
+  assert.equal(item.reason, `${GATE_NOTE}; a11ign/agent-org #2140 at c0ffee12 is approved and armed, and GitHub reads it BLOCKED: checks not passed: gate`);
+  assert.equal(item.since, NOW - 5 * HOUR);
+});
+
+testEach("A11-481: a stamped pull request is not listed as not merging when the run is a draft, parked, or red (which pull-red lists)", [
+  { name: "a draft", entry: outOfQueueRun({ armedBlockedSince: NOW - HOUR }, { outcome: { kind: "draft-pr", prs: [{ url: ARMED_URL }] } }), red: false },
+  { name: "parked", entry: outOfQueueRun({ armedBlockedSince: NOW - HOUR }, { workspace: "w3" }), red: false },
+  { name: "red, with no stamp, as the watch records it", entry: outOfQueueRun({ red: ["suite (2)"] }), red: true },
+], ({ entry, red }) => {
+  const items = attentionItems({ asks: [], queue: queueOf([entry]), health: quiet }, NOW);
+  assert.deepEqual(items.filter(({ kind }) => kind === "not-merging"), []);
+  assert.equal(items.some(({ kind }) => kind === "pull-red"), red);
 });

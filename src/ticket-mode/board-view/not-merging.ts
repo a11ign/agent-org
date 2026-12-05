@@ -26,13 +26,17 @@ const MINUTE_MS = 60_000;
 export const NOT_MERGING_LABEL = "Approved, not merging";
 
 /**
- * Whether a pull request is approved and green and nothing merges it, whatever GitHub says of `mergeable` at the moment: open, approved at its head, no required check red or running, not in conflict, and the host says it is not in the merge
- * queue. A host that does not say whether it is queued (contract 1.24 and before) leaves this false: a pull request is not called stuck on a guess. PURE.
+ * Whether a pull request is approved and out of the merge queue with no required check red, whatever its other checks say (A11-481): open, approved at its head, its red checks read and none red, not in conflict, and the host says it is not queued. A check
+ * still running or never reported is allowed: an armed pull request that one keeps BLOCKED is the case `stuck.sh` was written for. A host that does not say whether it is queued (contract 1.24 and before) leaves this false. PURE.
  */
-export function isApprovedUnqueued(head: PullHead, read: PullFeedback): boolean {
-  const settled = head.review === "approved" && head.red?.length === 0 && head.pending?.length === 0;
-  return read.state === "open" && settled && !read.conflicting && read.queue !== undefined && !read.queue.queued;
-}
+const isApprovedOutOfQueue = (head: PullHead, read: PullFeedback): boolean =>
+  read.state === "open" && head.review === "approved" && head.red?.length === 0 && !read.conflicting && read.queue !== undefined && !read.queue.queued;
+
+/**
+ * Whether a pull request is approved and green and nothing merges it, whatever GitHub says of `mergeable` at the moment: {@link isApprovedOutOfQueue}, and no required check running. A host that does not say whether it is queued leaves this
+ * false: a pull request is not called stuck on a guess. PURE.
+ */
+export const isApprovedUnqueued = (head: PullHead, read: PullFeedback): boolean => isApprovedOutOfQueue(head, read) && head.pending?.length === 0;
 
 /**
  * Whether a pull request is approved and ready to merge and nothing is merging it: {@link isApprovedUnqueued} and mergeable. GitHub reads `mergeable` as unknown for a while after the base moves, so a read that is not mergeable but not in conflict
@@ -77,11 +81,32 @@ const intoDefaultBranch = (read: PullFeedback, flow: MergeFlow | null | undefine
 const sinceOf = (head: PullHead, read: PullFeedback, earlier: PullHead | undefined, now: number): number | undefined =>
   earlier?.head === head.head && earlier.unmergedSince !== undefined ? earlier.unmergedSince : isApprovedUnmerged(head, read) ? now : undefined;
 
+/** Which out-of-queue stamp a read earns (A11-481): armed and BLOCKED, or not armed; none when the host does not say `armed`, or says armed without saying BLOCKED. PURE. */
+function outOfQueueStampOf(head: PullHead, read: PullFeedback): "armedBlockedSince" | "unarmedSince" | null {
+  if (!isApprovedOutOfQueue(head, read)) return null;
+  if (read.armed === true && read.blocked === true) return "armedBlockedSince";
+  return read.armed === false ? "unarmedSince" : null;
+}
+
+/**
+ * The out-of-queue stamp one head carries (A11-481): kept from the last watch while the head and the reading stay, else started now. Once it is older than {@link NOT_MERGING_MINUTES} the flow is asked, as the card's count asks it, and a pull
+ * request stacked on another's branch, which waits on its base, loses it: its count starts again and never reaches `needs_attention`'s limit. PURE apart from `flowOf`.
+ */
+async function outOfQueueMarkOf(url: string, head: PullHead, read: PullFeedback, earlier: PullHead | undefined, now: number, flowOf: FlowOf): Promise<Pick<PullHead, "armedBlockedSince" | "unarmedSince">> {
+  const stamp = outOfQueueStampOf(head, read);
+  if (stamp === null) return {};
+  const since = (earlier?.head === head.head ? earlier[stamp] : undefined) ?? now;
+  const repository = repositoryOf(url);
+  const young = now - since <= NOT_MERGING_MINUTES * MINUTE_MS;
+  if (!young && repository !== null && !intoDefaultBranch(read, await flowOf(repository))) return {};
+  return stamp === "armedBlockedSince" ? { armedBlockedSince: since } : { unarmedSince: since };
+}
+
 /** The marks one head earns from this read (A11-291), and the stamp it keeps from the last watch. */
-async function marksOf(url: string, head: PullHead, read: PullFeedback, earlier: PullHead | undefined, now: number, flowOf: FlowOf): Promise<Pick<PullHead, "unmergedSince" | "notMerging" | "firstFlow">> {
+async function marksOf(url: string, head: PullHead, read: PullFeedback, earlier: PullHead | undefined, now: number, flowOf: FlowOf): Promise<Pick<PullHead, "unmergedSince" | "notMerging" | "firstFlow" | "armedBlockedSince" | "unarmedSince">> {
   const repository = repositoryOf(url);
   const firstFlow = repository !== null && read.state === "open" && head.review === "approved" && touchesFlowFile(read) && hasNoFlowFile(await flowOf(repository));
-  const first = firstFlow ? { firstFlow: true as const } : {};
+  const first = { ...(firstFlow ? { firstFlow: true as const } : {}), ...(await outOfQueueMarkOf(url, head, read, earlier, now, flowOf)) };
   const since = isApprovedUnqueued(head, read) ? sinceOf(head, read, earlier, now) : undefined;
   if (since === undefined) return first;
   if (now - since <= NOT_MERGING_MINUTES * MINUTE_MS || repository === null) return { unmergedSince: since, ...first };
@@ -92,12 +117,12 @@ async function marksOf(url: string, head: PullHead, read: PullFeedback, earlier:
 /**
  * The heads as the watch records them, each marked by what its read says (A11-291): `unmergedSince` while it is approved and green and nothing merges it (kept from `before` while the head and the reading stay, else `now`; a moment in which GitHub
  * does not know whether it is mergeable keeps it), `notMerging` once that has lasted {@link NOT_MERGING_MINUTES} and the pull request goes into the default branch, and `firstFlow` while an approved head adds the repository's first merge flow. A head the
- * read does not cover, or that is none of these, carries no mark. `flowOf` is asked only for a head that needs it, one head at a time. PURE apart from `flowOf`.
+ * read does not cover, or that is none of these, carries no mark. `armedBlockedSince` and `unarmedSince` (A11-481) are kept and dropped the same way, from {@link outOfQueueStampOf}. `flowOf` is asked only for a head that needs it, one head at a time. PURE apart from `flowOf`.
  */
 export async function markedHeads(heads: Readonly<Record<string, PullHead>>, reads: Readonly<Record<string, PullFeedback>>, before: Readonly<Record<string, PullHead>> | undefined, now: number, flowOf: FlowOf): Promise<Readonly<Record<string, PullHead>>> {
   const marked: Record<string, PullHead> = {};
   for (const [url, head] of Object.entries(heads)) {
-    const { unmergedSince: _since, notMerging: _why, firstFlow: _first, ...unmarked } = head;
+    const { unmergedSince: _since, notMerging: _why, firstFlow: _first, armedBlockedSince: _blocked, unarmedSince: _unarmed, ...unmarked } = head;
     const read = reads[url];
     marked[url] = read === undefined ? unmarked : { ...unmarked, ...(await marksOf(url, head, read, before?.[url], now, flowOf)) };
   }

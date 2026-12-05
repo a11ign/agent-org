@@ -188,12 +188,14 @@ export type AfterMergeLine = Readonly<{ line: string; owner: string | null }>;
  * stay (A11-213): the stale-block flag counts from it.
  * `unmergedSince` (A11-291) is when the board first read the pull request approved at this head with its required checks green, mergeable and not in the merge queue, kept while the head and that reading stay: the "approved, not merging" card counts from it.
  * `notMerging` is the reason the watch gave once it had been so for `NOT_MERGING_MINUTES`, which is what makes the card say so; it stays while the reading does. `firstFlow` marks an approved head whose pull request adds the repository's first merge flow, which nothing can merge but a person.
+ * `armedBlockedSince` (A11-481) is when the board first read the pull request approved at this head, auto-merge on, BLOCKED, out of the merge queue, not in conflict and with no required check red, whether or not one is still running or never reported;
+ * `unarmedSince` is the same with auto-merge off. Each is kept while the head and that reading stay, is absent when the host does not say `armed`, `blocked` or `queue`, and is never set for a pull request into another branch than the default one: `needs_attention` counts from them.
  */
 export type PullHead = Readonly<{
   head: string; approved: boolean; review?: "approved" | "none" | "changes-requested";
   /** The review comment the code host named at this head (`tickets.reviewComments`, code host contract 4.2): who posted it and when. The card names it where no review is at the head; IT IS NEVER AN APPROVAL. */
   commentReview?: Readonly<{ author: string; at: number }>; red?: readonly string[]; pending?: readonly string[]; mergeable?: boolean; conflict?: Readonly<{ base: string | null }>; blockedSince?: number;
-  unmergedSince?: number; notMerging?: string; firstFlow?: true;
+  unmergedSince?: number; notMerging?: string; firstFlow?: true; armedBlockedSince?: number; unarmedSince?: number;
 }>;
 
 /**

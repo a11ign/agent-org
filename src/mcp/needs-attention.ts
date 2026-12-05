@@ -2,23 +2,24 @@
 // module: `needs_attention`, everything an agent that manages the board should act on (A11-467) -- worked out from the board's own reads, in the board's own words
 //
 // THE CHAIRMAN'S SCRIPTS CAUGHT THESE LATE. A11-256 waited 14 hours on a session ask that only `GET /api/session-asks` showed. A11-231 sat crashed for two days, holding A11-232. #2017 sat approved and green but BLOCKED
-// behind a cancelled `gate` run. `hourly.sh`, `crashed.py` and `stuck.sh` were bolted on after each. This is the one list in their place, most urgent first, each item with its reason and the tool that acts on it.
+// behind a cancelled `gate` run. `hourly.sh`, `crashed.py` and `stuck.sh` were bolted on after each. This is the one list in their place, most urgent first, each item with its reason and the tool that acts on it. `stuck.sh` also listed an approved pull request armed and BLOCKED
+// on a check that never finished, which the card does not count; `outOfQueuePulls` does (A11-481).
 //
 // THE BOARD'S WORDS, NOT NEW ONES. A run's status is `runStatus`, a card's line `reasonOf`, a crash's hold `crashedHoldsNote`, a conflict `conflictingPulls`, a stuck merge `notMergingLine` and `mergeNote`, a cancelled gate
 // `cancelledStopNote` -- the same pure functions the page runs over the same list view, so "Needs you" here is "Needs you" on the page, and a later change to a card changes this with it.
 import { crashedHoldsNote, crashedRunOf } from "../ticket-mode/board-view/crashed-blockers.ts";
 import { mergeNote, notMergingLine } from "../ticket-mode/board-view/not-merging.ts";
+import { outOfQueuePulls, outOfQueueWords, type OutOfQueuePull } from "../ticket-mode/board-view/out-of-queue.ts";
 import { conflictNote, conflictingPulls } from "../ticket-mode/board-view/pull-conflict.ts";
 import { pullLabel } from "../ticket-mode/board-view/pull-label.ts";
 import { runStatus, waitsOn } from "../ticket-mode/board-view/pull-status-and-notes.ts";
-// eslint-disable-next-line clean-code/no-duplication -- import list: the rule matches statement shape, and imports are not duplicated logic
 import { cancelledStopNote, reasonOf } from "../ticket-mode/board-view/run-reason.ts";
 import { openPulls, type ViewEntry } from "../ticket-mode/board-view/view-types-and-filters.ts";
 import type { HealthRead, QueueRead } from "./board-reads.ts";
 import type { SessionAsk } from "../ticket-mode/session-asks.ts";
 import { NO_START_MS } from "../ticket-mode/watchdog.ts";
 
-/** How long a pull request may be approved and out of the merge queue, or the board may start nothing it could, before it is listed: the ticket's 20 minutes. */
+/** How long a pull request may be approved and out of the merge queue, or the board may start nothing it could, before it is listed: the ticket's 20 minutes (A11-467, and `stuck.sh`'s, A11-481). */
 export const STUCK_MINUTES = 20;
 const MINUTE_MS = 60_000;
 
@@ -80,16 +81,25 @@ function isStuckPull(entry: ViewEntry, url: string, now: number): boolean {
   return unmergedLong || entry.cancelledRerunStopped?.[url] !== undefined;
 }
 
-/** Each finished run with an approved pull request that is BLOCKED or out of the merge queue for more than {@link STUCK_MINUTES}, in the card's words. PURE. */
+/** The words for the pull requests found the old way, the card's when it has them, joined to the out-of-queue words for each found only the new way (A11-481), so one pull request is named once. PURE. */
+function notMergingWords(entry: ViewEntry, stuck: readonly Readonly<{ url: string }>[], outOfQueue: readonly OutOfQueuePull[]): string {
+  const found = stuck.length === 0 ? [] : [cancelledStopNote(entry) ?? notMergingLine(entry) ?? stuck.map(({ url }) => `${pullLabel(url)} is approved and not merging`).join("; ")];
+  return [...found, ...outOfQueue.map(outOfQueueWords)].join("; ");
+}
+
+/**
+ * Each finished run with an approved pull request out of the merge queue for more than {@link STUCK_MINUTES}: green and unqueued, held behind a cancelled run, armed and BLOCKED with checks that have not passed, or not armed (A11-481); in the
+ * card's words where it has them. PURE.
+ */
 function notMergingItems(entries: readonly ViewEntry[], now: number): AttentionItem[] {
   return entries.filter((entry) => entry.phase === "finished").flatMap((entry) => {
     const stuck = openPulls(entry).filter(({ url }) => isStuckPull(entry, url, now));
-    if (stuck.length === 0) return [];
+    const outOfQueue = outOfQueuePulls(entry, now, STUCK_MINUTES).filter(({ url }) => !stuck.some((pull) => pull.url === url));
+    if (stuck.length === 0 && outOfQueue.length === 0) return [];
     const key = entry.ticket.key;
-    const words = cancelledStopNote(entry) ?? notMergingLine(entry) ?? stuck.map(({ url }) => `${pullLabel(url)} is approved and not merging`).join("; ");
     const note = entry.mergeNote ?? mergeNote(entry, now);
-    const since = Math.min(...stuck.map(({ url }) => entry.pullHeads?.[url]?.unmergedSince ?? entry.finishedAt ?? now));
-    return [{ kind: "not-merging", key, reason: words, since, act: note === null ? `respond(key: "${key}") to start a round on it` : `no board action: ${note}` }];
+    const since = Math.min(...stuck.map(({ url }) => entry.pullHeads?.[url]?.unmergedSince ?? entry.finishedAt ?? now), ...outOfQueue.map((pull) => pull.since));
+    return [{ kind: "not-merging", key, reason: notMergingWords(entry, stuck, outOfQueue), since, act: note === null ? `respond(key: "${key}") to start a round on it` : `no board action: ${note}` }];
   });
 }
 
