@@ -1872,6 +1872,17 @@ test("A11-500: only a clone the code host refuses is left for a person (access)"
   assert.ok(lines.includes("could not repair clone of a11ign/widgets: the clone of a11ign/widgets failed: the clone of a11ign/widgets took more than 600 seconds"), lines.join("\n"));
 });
 
+test("A11-500: a host file the reader refuses for another reason, with no old key, is not said to be repaired", async () => {
+  const dir = tmpDirForFile("doctor-host-nothing-");
+  const path = join(dir, "host.json");
+  writeFileSync(path, "{}\n");
+  const { seams } = recordingSeams();
+  const lines = await repairAll(await diagnose(deps({ env: { AGENT_ORG_HOST: path, HOME: "/home/me", CODEX_HOME }, readFile: (file) => readFileSync(file, "utf8"), repairs: seams })), { context: "doctor", dryRun: false, runsLive: () => false });
+  const hostLine = lines.find((line) => line.includes("host file:")) ?? "";
+  assert.match(hostLine, /^could not repair host file: .*nothing is written/, lines.join("\n"));
+  assert.equal(readFileSync(path, "utf8"), "{}\n", "the file is left as it was");
+});
+
 test("A11-500: a host file the reader refuses still carries the old keys' move, as --fix always ran it", async () => {
   const { seams } = recordingSeams();
   const checks = byName(await diagnose(deps({ readFile: () => "{ not json", repairs: seams })));
