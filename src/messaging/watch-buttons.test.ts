@@ -1,9 +1,7 @@
 // @ts-check
-// BUTTONS FROM THE WATCHER'S SIDE (a11ign/a11ign#3423): what `runWatch` hands the provider, what `later` does to the next tick, and the whole loop from a drawn
-// button to the press that answers it, over the in-memory provider (the Telegram wire shape of the keyboard is `plugins/telegram`'s own test), the real inbound and the real answers.
-//
-// POSITIVE CONTROLS: every "no reminder" below sits beside the same timeline with no press, where the reminder IS sent; and the keyboard assertions beside a request
-// that has no options, where Approve is drawn instead, so neither is a source that draws nothing.
+// BUTTONS (a11ign/a11ign#3423): the whole loop from a drawn button to the press that answers it, over the in-memory provider (the Telegram wire shape of the
+// keyboard is `plugins/telegram`'s own test), the real inbound and the real answers. The watch's request source, which drew the buttons and held a snoozed
+// request back, is gone (A11-502); the first message here is sent by the test's own brief source (`brief-source.test.support.ts`).
 
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -11,21 +9,19 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, test } from "node:test";
 
-import { actionData, createInbound } from "./inbound.ts";
-import { createAnswers, requestActions } from "./answers.ts";
+import { createInbound } from "./inbound.ts";
+import { createAnswers } from "./answers.ts";
 import { createFakeProvider } from "./fake-provider.ts";
 import { createLedger, readLedgerLines } from "./ledger.ts";
-import { NEEDS_CHAIRMAN } from "./sources/requests.ts";
+import { NEEDS_CHAIRMAN, type RequestRow } from "./sources/requests.ts";
 import { runWatch } from "./watch.ts";
+import { briefSource } from "./brief-source.test.support.ts";
 
 const REPO = "a11ign/a11ign";
 const ROW = 3423;
 const KEY = `request:${REPO}#${ROW}`;
-const HOUR = 3_600_000;
-const DAY = 24 * HOUR;
 const START = Date.parse("2026-10-04T09:00:00Z");
 const CHAIRMAN = Object.freeze({ userId: 4242, chatId: 4242 });
-const LONDON = null;
 
 const REQUIRED = [
   "What is happening: the buttons are not drawn", "Ask: pick one", "Only you because: it is a publish decision", "Checked: 09:00Z, gh api printed false",
@@ -43,13 +39,6 @@ function row(options: boolean): Record<string, unknown> {
   };
 }
 
-/** @param {Record<string, unknown>[]} rows @returns {any} a reader that only answers the label read the request source makes */
-function reader(rows: Record<string, unknown>[]): any {
-  return {
-    issuesLabelled: async (query: any) => (query.label === NEEDS_CHAIRMAN ? rows : []),
-    issueComments: async () => [], mergedPullsSince: async () => [], redPulls: async () => [],
-  };
-}
 
 /** The in-memory provider, with message ids a Telegram chat would give (a press names its message by an integer). */
 function numericProvider() {
@@ -71,7 +60,7 @@ function watcher({ rows, provider }: { rows: Record<string, unknown>[]; provider
     path, ledger, provider,
     advance: (/** @type {number} */ ms: number) => { at += ms; },
     now: () => at,
-    pass: () => runWatch({ github: reader(rows), provider, ledger: ledger(), now: () => at, repo: REPO, summary: LONDON }),
+    pass: () => runWatch({ github: {}, provider, ledger: ledger(), now: () => at, repo: REPO, summary: null, sources: [briefSource(REPO, () => rows as RequestRow[])] }),
     lines: () => readLedgerLines(path),
   };
 }
@@ -103,66 +92,6 @@ function rowWriter(): Record<string, any> {
     comment: async () => {}, removeLabel: async (/** @type {any} */ _row: any, /** @type {string} */ label: string) => { labels.delete(label); }, addLabel: async (/** @type {any} */ _row: any, /** @type {string} */ label: string) => { labels.add(label); },
   };
 }
-
-describe("a request carries its buttons to the provider", () => {
-  test("options, then Explain more and Later; with no options, Approve; and the control: both are sent", async () => {
-    const withOptions = watcher({ rows: [row(true)], provider: numericProvider() });
-    await withOptions.pass();
-    assert.deepEqual(withOptions.provider.sent[0].actions, requestActions([{ id: "A", label: "publish now" }, { id: "B", label: "hold" }]));
-    assert.deepEqual(withOptions.provider.sent[0].actions.map((action: any) => action.data), ["ans:A", "ans:B", "act:explain", "act:later"]);
-
-    const without = watcher({ rows: [row(false)], provider: numericProvider() });
-    await without.pass();
-    assert.deepEqual(without.provider.sent[0].actions.map((action: any) => action.data), ["act:approve", "act:explain", "act:later"]);
-  });
-
-  test("a request that stopped asking becomes a cleared notice with no keyboard", async () => {
-    const rows = [row(true)];
-    const w = watcher({ rows, provider: numericProvider() });
-    await w.pass();
-    rows.length = 0;
-    w.advance(HOUR);
-    await w.pass();
-    const cleared = w.provider.sent.at(-1);
-    assert.match(cleared.text, /^Cleared: /);
-    assert.equal(cleared.actions, undefined);
-  });
-});
-
-describe("later holds the reminders back for 24 hours, and not longer", () => {
-  test("the control: with no press, the reminder is sent a day on", async () => {
-    const w = watcher({ rows: [row(true)], provider: numericProvider() });
-    await w.pass();
-    w.advance(DAY + HOUR);
-    await w.pass();
-    assert.deepEqual(w.lines().filter((line) => line.key === KEY).map((line) => line.kind), ["first", "reminder"]);
-  });
-
-  test("after Later the day-on reminder is not sent, the row's label is untouched, and the reminder comes once the snooze has run out", async () => {
-    const w = watcher({ rows: [row(true)], provider: numericProvider() });
-    await w.pass();
-    w.advance(10 * HOUR);
-    const result = await listener(w, rowWriter()).press(actionData("later"), 1);
-    assert.equal(result.reason, "snoozed");
-    w.advance(15 * HOUR);
-    await w.pass();
-    assert.deepEqual(w.lines().filter((line) => line.key === KEY).map((line) => line.kind), ["first"], "25 hours after the ask, 15 after the press: nothing sent");
-    w.advance(10 * HOUR);
-    await w.pass();
-    assert.deepEqual(w.lines().filter((line) => line.key === KEY).map((line) => line.kind), ["first", "reminder"], "25 hours after the press: the reminder");
-  });
-
-  test("a request that clears during the snooze is still told as cleared", async () => {
-    const rows = [row(true)];
-    const w = watcher({ rows, provider: numericProvider() });
-    await w.pass();
-    await listener(w, rowWriter()).press(actionData("later"), 1);
-    rows.length = 0;
-    w.advance(HOUR);
-    await w.pass();
-    assert.equal(w.lines().filter((line) => line.key === KEY).at(-1)?.kind, "cleared");
-  });
-});
 
 describe("the whole loop, over the in-memory provider: drawn, pressed, answered", () => {
   test("the buttons the provider was given are what the inbound accepts, and a press on them resolves the request", async () => {

@@ -1,24 +1,13 @@
-// THE REQUEST SOURCE (a11ign/a11ign#2903, done-whens 1 and 2): A ROW GAINS `needs:chairman` -> ONE REQUEST EVENT; IT LOSES THE LABEL -> ONE
-// RESOLVED EVENT. A LEAF module: it imports nothing from the tool, and it reads GitHub only through an injected reader whose methods are
-// all reads (`watch.ts` builds the real one and refuses a write).
+// A CHAIRMAN'S BRIEF, READ AND VALIDATED (a11ign/a11ign#2903). A LEAF module: it imports nothing from the tool but the project declaration.
 //
-// **THE SOURCE KEEPS NO STATE, AND DEDUPE IS THE CORE'S.** A tick that sees a labelled row emits its request event every time with the
-// same key, and the core's ledger turns the second sight into nothing (`planNotification`: `duplicate`). So "ONE event however many
-// ticks see it" is a property of the key being stable, which `requestKey` is, and is tested through the real core rather than asserted
-// of this file. What the source cannot get from the labelled list is a LOSS: the list simply no longer holds the row. The caller says
-// which request keys the ledger holds OPEN (`openKeys`), and an open key whose row is no longer labelled becomes the resolved event.
-//
-// **A FAILED READ IS NOT A LOSS.** Were an API error read as "no rows labelled", every open request would resolve at once and the chairman
-// would be told ten things had cleared that had not. So `readRequests` THROWS when the read fails, and likewise when the list is as long as
-// the limit it was asked for (a truncated list would resolve the rows past the cut). The caller skips the source for that tick.
+// **THE REQUEST SOURCE IS GONE (A11-502).** This file used to read every `needs:chairman` row and turn it into a request event for
+// `messaging:watch`. Only that watch sent requests, its timer is disabled on the agents host, and ticket mode labels no row `needs:chairman`.
+// A brief it refused ("alert not sent") left the row labelled and told nobody. What stays is the brief itself: `requestEvent` and its refusal
+// reasons validate a brief for `chairman:correct` (`correct.ts`), and the parsers serve the listener's answers and walks.
 //
 // **THE TEXT IS QUOTED FROM A PUBLIC REPOSITORY, SO ONLY AN ORG ACCOUNT'S BRIEF IS QUOTED.** Anyone can comment on a public issue and write
 // "BRIEF for the chairman" at the top of it, and the line would arrive on the chairman's phone beside a real request. A brief counts only
 // when `authorAssociation` is OWNER, MEMBER or COLLABORATOR, which a commenter cannot claim for themselves.
-//
-// **THE LIST CARRIES THE FIRST 100 COMMENTS OF A ROW, NOT THE LAST 100.** A row with more than that would quote an old brief and never see a
-// re-brief, so its `state` would never change and the core would never send the update: silent, the failure this file exists to prevent. A
-// row whose list is AT the window has its comments read in full (`issueComments`, `gh issue view`); if that read fails, the source throws.
 
 // **A BRIEF WITH A `Steps:` LIST IS A PROCEDURE, AND IS WALKED (a11ign/a11ign#3425, chairman point 3).** Its numbered items are sent one at a time (`walk.ts`), each optionally followed by
 // `Verify: {{placeholder}} is|contains <value>`, the read that decides whether the step happened. This file only READS the list: the first message carries the brief and the step the ledger says
@@ -28,11 +17,6 @@ import { parsePlaceholders } from "../placeholders.ts";
 import { homeProjectDeclaration } from "../../project-config.ts";
 
 export const NEEDS_CHAIRMAN = "needs:chairman";
-/** More rows than this waiting on one person is itself the finding; and a list this long may have been cut, so it is refused (see above). */
-export const REQUEST_LIST_LIMIT = 200;
-
-/** `gh issue list --json comments` returns the OLDEST this many comments, not the newest; a row at the window may have newer ones it cannot show. */
-export const COMMENT_WINDOW = 100;
 
 const BRIEF_MARKER = /brief for the chairman/i;
 const TRUSTED_ASSOCIATIONS = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
@@ -289,10 +273,9 @@ function refusalReason(brief: RowComment | null, missing: string[]): string {
 }
 
 /**
- * **NO EVENT IS A REFUSAL, AND THE REASON GOES THROUGH `problem`**, the channel the options block already uses: `watch.ts` writes it to the
- * ledger once per distinct reason and logs it, so a refused alert is on the record and not silent. The row is still labelled, so the caller
- * must not read the missing event as the label going. **A problem NAMES ITSELF**: a refusal begins `alert not sent:` and an options-block problem
- * begins `chairman-options:`, because the watcher adds no prefix and a grep for either finds only its own kind (#3344).
+ * **NO EVENT IS A REFUSAL, AND THE REASON GOES THROUGH `problem`**, the channel the options block already uses: `chairman:correct` (`correct.ts`)
+ * shows it to the author before a brief is posted. **A problem NAMES ITSELF**: a refusal begins `alert not sent:` and an options-block problem
+ * begins `chairman-options:`, so a grep for either finds only its own kind (#3344).
  *
  * **A PROCEDURE BRIEF IS A PROCEDURE, NOT A CHOICE**: a brief with both a `Steps:` list and an options block is refused, and so is a `Steps:` list that cannot be read (`steps:` names it).
  * `position` is the step the walk is on (1-based), which only a procedure brief uses
@@ -340,75 +323,4 @@ function walkLine(walk: Walk | null, position: number): string[] {
   const total = walk.steps.length;
   const at = Math.min(Math.max(position, 1), total);
   return [stepLine({ position: at, total, text: walk.steps[at - 1].text })];
-}
-
-export function resolvedEvent({ repo, number, now }: { repo: string; number: number; now: number; }): Record<string, unknown> {
-  return {
-    key: requestKey(repo, number),
-    kind: "request",
-    severity: "info",
-    firstSeenAt: now,
-    text: `${repo}#${number} no longer needs you`,
-    links: [`https://github.com/${repo}/issues/${number}`],
-    resolved: true,
-  };
-}
-
-/**
- * PURE: what this tick observes. `openKeys` are the request keys the ledger says the chairman has been told about and not told cleared.
- * `positionOf` is the step the ledger says a walk is on
- * Returns: `options` is keyed by event key, for stage 2's buttons (row 9); the core's `normalizeEvent` has no field for it and stage 1 ignores it. `walks` holds the keys of the procedure briefs.
- *   `acts` holds, by key, the act a brief names for "Do it for me": a key with none is absent, and its keyboard has no such button.
- */
-export function observeRequests({ repo, rows, openKeys, now, positionOf = () => 1 }: { repo: string; rows: RequestRow[]; openKeys: Iterable<string>; now: number; positionOf?: (key: string) => number; }): { events: Record<string, unknown>[]; options: Record<string, ChairmanOption[]>; walks: Record<string, true>; acts: Record<string, string>; problems: { key: string; reason: string; }[]; } {
-  const events: Record<string, unknown>[] = [];
-  const options: Record<string, ChairmanOption[]> = {};
-  const walks: Record<string, true> = {};
-  const acts: Record<string, string> = {};
-  const problems: { key: string; reason: string; }[] = [];
-  const labelled = new Set();
-  for (const row of rows) {
-    const key = requestKey(repo, row.number);
-    const observed = requestEvent({ repo, row, now, position: positionOf(key) });
-    labelled.add(key);
-    if (observed.event !== null) events.push(observed.event);
-    options[key] = observed.options;
-    if (observed.walk !== null) walks[key] = true;
-    if (observed.act !== null) acts[key] = observed.act;
-    if (observed.problem !== null) problems.push({ key, reason: observed.problem });
-  }
-  for (const key of openKeys) {
-    const parsed = parseRequestKey(key);
-    // Another repository's request is another source's business: it is not "gone" merely because this list does not hold it.
-    if (parsed === null || parsed.repo !== repo || labelled.has(key)) continue;
-    events.push(resolvedEvent({ repo, number: parsed.number, now }));
-  }
-  return { events, options, walks, acts, problems };
-}
-
-/** Returns the row with every comment, when the list may have cut them */
-async function withAllComments(github: { issueComments: (query: { repo: string; number: number; }) => Promise<RowComment[]>; }, repo: string, row: RequestRow): Promise<RequestRow> {
-  if ((row.comments ?? []).length < COMMENT_WINDOW) return row;
-  const comments = await github.issueComments({ repo, number: row.number });
-  if (!Array.isArray(comments) || comments.length < (row.comments ?? []).length) {
-    throw new RangeError(`${repo}#${row.number} has ${(row.comments ?? []).length} comments in the list and the full read did not return at least that many`);
-  }
-  return { ...row, comments };
-}
-
-/** The impure half: one read, then `observeRequests`. THROWS when the read cannot be trusted (see the head of this file). */
-export async function readRequests({ github, repo, openKeys, now, positionOf }: {
-        github: {
-            issuesLabelled: (query: { repo: string; label: string; comments?: boolean; limit?: number; }) => Promise<RequestRow[]>;
-            issueComments: (query: { repo: string; number: number; }) => Promise<RowComment[]>;
-        };
-        repo: string; openKeys: Iterable<string>; now: number; positionOf?: (key: string) => number;
-    }) {
-  const rows = await github.issuesLabelled({ repo, label: NEEDS_CHAIRMAN, comments: true, limit: REQUEST_LIST_LIMIT });
-  if (!Array.isArray(rows)) throw new TypeError("the reader did not return a list of rows");
-  if (rows.length >= REQUEST_LIST_LIMIT) {
-    throw new RangeError(`${rows.length} rows carry ${NEEDS_CHAIRMAN}, the limit of the read: the list may be cut, and a cut list would resolve the rows past it`);
-  }
-  const whole = await Promise.all(rows.map((row) => withAllComments(github, repo, row)));
-  return observeRequests({ repo, rows: whole, openKeys, now, positionOf });
 }
