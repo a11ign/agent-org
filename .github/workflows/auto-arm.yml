@@ -9,13 +9,24 @@ name: auto-arm
 # installation token is attributed to that identity and fires them. That token is an OCTO STS one (a11ign/a11ign#4199, as #4198 did for
 # a11ign/a11ign): `octo-sts/action` mints it per run against `.github/chainguard/auto-arm.sts.yaml` and revokes it in its post step, so nothing
 # is stored. There is NO fallback to GITHUB_TOKEN: a fallback arms with the token that fires nothing, which is the defect restored quietly,
-# and a failed mint is a red `arm` step that names itself. A policy is read from the DEFAULT branch (octo-sts/app v0.11.2), so a pull request
+# and a failed mint is a red `arm-approved` step that names itself. A policy is read from the DEFAULT branch (octo-sts/app v0.11.2), so a pull request
 # that adds or changes it takes effect when it merges. The first `AUTO-ARM:` line of a run still says which repository and pull request.
 #
-# THIS JOB RUNS `main`'s COPY OF THIS FILE, NEVER A BRANCH'S, so it rides `pull_request_target` and not `pull_request`: a `pull_request` run
-# presents `job_workflow_ref` = `...@refs/pull/N/merge` (the branch's copy, measured on a11ign/a11ign#4191), which no policy can bind to `main`,
-# and a branch editing this job could mint a write token. The job has no checkout and runs nothing the pull request wrote: it reads the event's
-# number, draft flag, head repository and labels. The policy pins `job_workflow_ref` to `@refs/heads/main`.
+# ONLY `main`'s COPY OF THIS FILE MINTS. A `pull_request` run presents `job_workflow_ref` = `...@refs/pull/N/merge` (the branch's copy, measured on
+# a11ign/a11ign#4191), which no policy can bind to `main`, and a branch editing a minting job could mint a write token. So every pull-request event
+# reaches `relay`, which mints nothing and dispatches `main`'s copy with the number; `arm-approved` mints as that dispatched run, re-reads the pull
+# request and arms it only when it is approved, open, same-repository, against `main` and unheld. The policy pins `job_workflow_ref` to
+# `@refs/heads/main` and the event to `workflow_dispatch`.
+#
+# WHY NOT `pull_request_target` ANY MORE. It ran `main`'s copy on a pull-request event, so it could mint there and arm a pull request the moment it
+# opened. Since 2026-12-04 18:29Z GitHub refuses to start it on a public repository unless an Actions policy allows it ("GitHub restricts
+# `pull_request_target` on public repositories by default", https://gh.io/securely-using-pull_request_target): every run since ended
+# `startup_failure` with no job, so nothing armed a pull request except an approving review. The chairman chose to leave GitHub's default on
+# (2026-12-05). Arming before approval bought nothing: GitHub withholds the merge until the approving review is present, and that review is
+# itself a relay event.
+#
+# `unlabeled` IS AN ARMING EVENT. A pull request approved while it held a `hold:` label was refused by `arm-approved` at its approval, and no other
+# event came when the hold was lifted: #2158 and #2105 sat approved and CLEAN, unarmed, on 2026-12-05. Lifting a `hold:` label relays.
 #
 # NOT COPIED, AND WHY: the update-branch job of the original calls a11ign's own scripts and needs its board; this repository holds only the tool. It is added when something here needs it,
 # not before. The sweep and the stalled report are here for ANOTHER reason, below.
@@ -26,14 +37,14 @@ name: auto-arm
 # THE FLAG IS a11ign's, NOT THIS REPOSITORY'S: `outside.arm` in a11ign's `.agent-org/decisions.json`, read through the same reader as every other key (absent = off). OFF, each job checks out,
 # reads that one file (before any token is minted) and ends green having read and written nothing else. ON, it acts beside a11ign's own jobs and finds their work done (the sweep lists only the unarmed). The revert is the key
 # `false`; a11ign's jobs are still running, so nothing stops arming.
-# WHICH TOKEN: the sweep ARMS, so it mints (Octo STS, `scope: a11ign/a11ign`, identity `outside-arm`) for the reason `arm` above does, and there is NO fallback to `github.token`. The policy is
+# WHICH TOKEN: the sweep ARMS, so it mints (Octo STS, `scope: a11ign/a11ign`, identity `outside-arm`) for the reason `arm-approved` does, and there is NO fallback to `github.token`. The policy is
 # a11ign's (its `outside-arm` Octo STS policy, read from a11ign's default branch; a11ign/a11ign#5619) and is filed as its own row, so until it lands a mint is a red `outside-sweep` step that says so. The
 # stalled report only READS, and holds the same minted token (the test of a11ign/a11ign#4199 allows `github.token` in no job but `relay`). A schedule runs `main`'s copy of this file, which is what the policy pins (`job_workflow_ref` at `@refs/heads/main`).
 
-# AN APPROVING REVIEW MARKS A DRAFT READY AND ARMS IT, WITH NO WORKER TURN (a11ign/a11ign#4969, chairman 2026-10-11). `arm` ignores drafts and no
-# event of its own fires on a review, so a draft approved while still a draft waited for a worker to flip it (agent-org#782: 117 minutes).
-# `pull_request_review` runs THE BRANCH'S copy of the file, exactly the shape the paragraph above forbids a minting job, so it carries ONE job,
-# `relay`, which mints nothing and dispatches `main`'s copy with the PR number. `arm-approved` is the `workflow_dispatch` half: it runs as
+# AN APPROVING REVIEW MARKS A DRAFT READY AND ARMS IT, WITH NO WORKER TURN (a11ign/a11ign#4969, chairman 2026-10-11). A pull-request event on a draft is not
+# relayed, and before this nothing fired on a review, so a draft approved while still a draft waited for a worker to flip it (agent-org#782: 117 minutes).
+# `pull_request_review`, like `pull_request`, runs THE BRANCH'S copy of the file, so it too reaches only `relay`, which mints nothing and dispatches
+# `main`'s copy with the PR number. `arm-approved` is the `workflow_dispatch` half: it runs as
 # `main`'s copy (the policy admits that event on `refs/heads/main`), re-reads the PR as the minted token and acts only on
 # `reviewDecision == APPROVED` for an open, same-repository PR against `main` that carries no `hold:` label. Nothing the dispatch says is trusted.
 
@@ -41,15 +52,16 @@ name: auto-arm
 # supported for stacked pull requests"); it accepts only `PUT /pulls/{n}/merge-async` (what `gh stack merge` calls), which merges or queues that pull request AND every open member below it,
 # atomically. `arm-approved` makes that call, with the same minted token, for a stacked pull request whose base is `main` (so every member below has merged and the call names this one pull
 # request only; one higher up is skipped by the base check) and whose required checks are green (the API does not wait for checks as auto-merge does). A refusal is one keyed comment on the pull
-# request, carrying the head it was given at, which the board reads onto the run's card and which goes stale when the head moves. `arm` only says so and writes nothing. Unstacking is not an
+# request, carrying the head it was given at, which the board reads onto the run's card and which goes stale when the head moves. Unstacking is not an
 # option: it removes every unmerged member, so the members above lose their link.
 
 on:
-  pull_request_target:
+  pull_request:
     branches: [main]
-    # `edited` for a BASE change only (the `arm` job's `if:`): the board moves a stacked pull request's base to `main` once the one below it merges (`stack-retarget.ts`), and one left
+    # `edited` for a BASE change only (the `relay` job's `if:`): the board moves a stacked pull request's base to `main` once the one below it merges (`stack-retarget.ts`), and one left
     # alone by an unstack (A11-450: a single member above is not stacked again) is then armed by nothing else; #2057 sat approved and green until armed by hand, 2026-11-16.
-    types: [opened, ready_for_review, reopened, synchronize, edited]
+    # `unlabeled` for a `hold:` label only (the `relay` job's `if:`), see the header.
+    types: [opened, ready_for_review, reopened, synchronize, edited, unlabeled]
   pull_request_review:
     types: [submitted]
   # agent-org#1573: the outside home's two scheduled jobs. A cron is not a promise (GitHub disables scheduled workflows after 60 days without repository activity, and this repository is never idle that
@@ -64,79 +76,24 @@ on:
         type: string
 
 jobs:
-  arm:
-    # The event name is checked first, as `github.event.pull_request` is null on any other event and `null == false` is TRUE in an Actions expression.
-    # A fork's pull request gets no secrets and a read-only token, so arming it would only fail; a fork's change is armed by a maintainer.
-    if: github.event_name == 'pull_request_target' && github.event.pull_request.draft == false && github.event.pull_request.head.repo.full_name == github.repository && (github.event.action != 'edited' || github.event.changes.base != null)
-    # The job's own `GITHUB_TOKEN` holds only the OIDC request Octo STS needs; the writes come from the minted token, whose grant is `auto-arm.sts.yaml`'s.
-    permissions:
-      id-token: write
-    runs-on: ubuntu-latest
-    steps:
-      - name: Mint the arming token (Octo STS, `auto-arm.sts.yaml`) -- no fallback to `GITHUB_TOKEN`, see the header (a11ign/a11ign#4199)
-        id: octo-sts
-        uses: octo-sts/action@f603d3be9d8dd9871a265776e625a27b00effe05 # v1.1.1
-        with:
-          scope: ${{ github.repository }}
-          identity: auto-arm
-      - name: Is the pull request in a stack? GitHub refuses auto-merge to one (A11-238)
-        id: stack
-        env:
-          GH_TOKEN: ${{ steps.octo-sts.outputs.token }}
-          PULL_REQUEST: ${{ github.event.pull_request.number }}
-          REPOSITORY: ${{ github.repository }}
-          # The `stack` field of a pull request is sent under this API version (GitHub's stacked-pull-request docs).
-          API_VERSION: "2026-03-10"
-        run: |
-          # A READ THAT FAILS IS NOT AN ANSWER: it is asked three times, and then the step goes red with nothing written. "Not stacked" is never assumed.
-          read_stack=no
-          for attempt in 1 2 3; do
-            if number=$(gh api -H "X-GitHub-Api-Version: $API_VERSION" "repos/$REPOSITORY/pulls/$PULL_REQUEST" --jq '.stack.number // empty'); then read_stack=yes; break; fi
-            sleep 5
-          done
-          if [ "$read_stack" != yes ]; then
-            echo "::error::AUTO-ARM: could not read whether #${PULL_REQUEST} is in a stack: not arming it"
-            exit 1
-          fi
-          echo "number=$number" >> "$GITHUB_OUTPUT"
-      - name: A stacked pull request is left to `arm-approved`, which stack-merges it once it is approved and green (A11-238)
-        if: steps.stack.outputs.number != ''
-        env:
-          PULL_REQUEST: ${{ github.event.pull_request.number }}
-        run: |
-          echo "AUTO-ARM: #${PULL_REQUEST} is in a stack: GitHub refuses auto-merge for stacks, so arm-approved merges it with the stack merge once it is approved and green"
-      - name: Enable auto-merge (merge commit)
-        if: steps.stack.outputs.number == ''
-        env:
-          GH_TOKEN: ${{ steps.octo-sts.outputs.token }}
-          PULL_REQUEST: ${{ github.event.pull_request.number }}
-          REPOSITORY: ${{ github.repository }}
-          # THE LABELS COME THROUGH `env:`, NEVER INTERPOLATED INTO THE SCRIPT: a label name is typed by whoever can label, and `${{ }}` inside `run:` is
-          # pasted into the shell as text.
-          PR_LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
-          # MIRRORS `HOLD_PREFIX` in src/pr-hold-state.ts, which `armabilityOf` reads for `arm-pr.mjs` and `auto-arm-sweep.mjs`. This job runs on
-          # `actions/checkout` alone and must stay that way, so it cannot import the predicate; `auto-arm-workflow-honours-hold.test.ts` fails if the two drift.
-          HOLD_PREFIX: "hold:"
-        run: |
-          # A HOLD IS A PREFIX, NOT A SUBSTRING (`on-hold` and `holdout` do not hold). A refusal is a DONE and exits 0, as in `arm-pr.mjs`: red here would
-          # read as a failed arm when the PR is exactly as it was asked to be (a11ign/a11ign#3867).
-          holders=$(printf '%s' "$PR_LABELS" | jq -r --arg prefix "$HOLD_PREFIX" '[.[] | select(startswith($prefix))] | join(", ")')
-          if [ -n "$holders" ]; then
-            echo "AUTO-ARM: not arming #${PULL_REQUEST} in ${REPOSITORY}: held by ${holders} (armabilityOf, src/pr-hold-state.ts: a ${HOLD_PREFIX} label IS the hold)"
-            exit 0
-          fi
-          echo "AUTO-ARM: arming #${PULL_REQUEST} in ${REPOSITORY} with the Octo STS token"
-          gh pr merge "$PULL_REQUEST" --repo "$REPOSITORY" --auto --merge
-
   relay:
-    # A CHANGES_REQUESTED or COMMENTED review, a fork's head and a base other than `main` (`pull_request_review` has no `branches:` filter) do nothing. This job runs the BRANCH's copy of the file and so holds no
-    # `id-token` and mints nothing; `actions: write` is what dispatching `main`'s copy takes (a dispatch made with `GITHUB_TOKEN` starts a run).
-    if: github.event_name == 'pull_request_review' && github.event.review.state == 'approved' && github.event.pull_request.base.ref == 'main' && github.event.pull_request.head.repo.full_name == github.repository
+    # Runs the BRANCH's copy of the file and so holds no `id-token` and mints nothing; `actions: write` is what dispatching `main`'s copy takes (a
+    # dispatch made with `GITHUB_TOKEN` starts a run). `arm-approved` trusts nothing the dispatch says and decides from its own read.
+    # REVIEW: an APPROVED review only; CHANGES_REQUESTED and COMMENTED do nothing, nor does a base other than `main` (`pull_request_review` has no
+    # `branches:` filter). PULL REQUEST: not a draft (an approved draft is handed over by its approval), `edited` only for a base change, `unlabeled`
+    # only for a `hold:` label. Either way a fork's head does nothing: its run gets a read-only token, and a fork's change is armed by a maintainer.
+    # The event name is checked first, as `github.event.pull_request` is null on any other event and `null == false` is TRUE in an Actions expression.
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository && (
+        (github.event_name == 'pull_request_review' && github.event.review.state == 'approved' && github.event.pull_request.base.ref == 'main')
+        || (github.event_name == 'pull_request' && github.event.pull_request.draft == false
+            && (github.event.action != 'edited' || github.event.changes.base != null)
+            && (github.event.action != 'unlabeled' || startsWith(github.event.label.name, 'hold:'))))
     permissions:
       actions: write
     runs-on: ubuntu-latest
     steps:
-      - name: Hand the approved pull request to `main`'s copy of this workflow (a11ign/a11ign#4969)
+      - name: Hand the pull request to `main`'s copy of this workflow, which arms it only if it is approved and unheld (a11ign/a11ign#4969)
         env:
           GH_TOKEN: ${{ github.token }}
           PULL_REQUEST: ${{ github.event.pull_request.number }}
@@ -164,7 +121,7 @@ jobs:
           # How long the stack merge is followed before the job stops watching: the board sees the queue seat or the merge on its next read.
           POLL_SECONDS: "5"
           POLL_ATTEMPTS: "12"
-          # MIRRORS `HOLD_PREFIX` in src/pr-hold-state.ts, as `arm` does above; `auto-arm-workflow-honours-hold.test.ts` fails if the two drift.
+          # MIRRORS `HOLD_PREFIX` in src/pr-hold-state.ts; `auto-arm-workflow-honours-hold.test.ts` fails if the two drift.
           HOLD_PREFIX: "hold:"
         run: |
           case "$PULL_REQUEST" in ''|*[!0-9]*) echo "::error::AUTO-ARM: pr input '$PULL_REQUEST' is not a pull request number"; exit 1;; esac
