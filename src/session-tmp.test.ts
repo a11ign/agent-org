@@ -20,6 +20,7 @@ import { loadReviewerGate } from "./ticket-mode/reviewer-port.ts";
 import { queueWriter } from "./ticket-mode/queue.ts";
 import { spawnReviewer } from "./wake/reviewer-tokens-and-checkouts.ts";
 import { atomicReviewerPort } from "../plugins/atomic-reviewer/port.ts";
+import { answeredReviewDiff } from "../plugins/atomic-reviewer/review-diff.test.support.ts";
 import { REPO } from "./project-identity.ts";
 
 /** The `--env` pairs of each `workspace create` in `calls`, in order. */
@@ -99,7 +100,7 @@ function reviewerPort(tmpBase: string | undefined) {
   const host = { ...codeHost, readReviewClaims: async () => ({ entries }), writeReviewClaim: async ({ description }: { description: string }) => { entries.push({ id: entries.length + 1, description, created: Date.now() }); return null; } };
   const run = (args: string[]) => (args.includes("workspace") && args.includes("list") ? JSON.stringify({ result: { workspaces: [] } }) : "{}");
   const helpers = reviewingHelpers({ session: "tickets", run, runAsync: async (args) => run(args), codeHost: () => host, clones: { plugin: "/repos/plugin" }, instance: "work", heads: new Map(), ...(tmpBase === undefined ? {} : { tmpBase }) });
-  const port = atomicReviewerPort(helpers, { mint: async () => null, exists: () => false, checkout: async () => ({ path: "/work/pr-7", head: "h1" }), removeCheckout: async () => null,
+  const port = atomicReviewerPort(helpers, { mint: async () => null, exists: () => false, checkout: async () => ({ path: "/work/pr-7", head: "h1" }), reviewDiff: answeredReviewDiff().reviewDiff, removeCheckout: async () => null,
     spawn: async (order, _agents, options) => { spawned.push({ ...(options.tmpBase === undefined ? {} : { tmpBase: options.tmpBase }), ...(options.env === undefined ? {} : { env: options.env }) }); return { label: order.session, workspace: "w1", profile: { kind: "codex", model: "m", effort: "e" } }; } });
   return { port, spawned };
 }

@@ -29,7 +29,7 @@ function helpersOver({ refusal = null }: { refusal?: string | null } = {}): { re
     board: () => real.board() } };
 }
 
-/** The gate as a fake: a reviewer that is spawned into `listed`, a checkout that is never made, and a door that is never run. */
+/** The gate as a fake: a reviewer that is spawned into `listed`, a checkout that is never made, a diff that is never worked out (A11-375), and a door that is never run. */
 function fakeGate(listed: Map<string, string>): ReviewerGate {
   return {
     wake: {
@@ -44,6 +44,7 @@ function fakeGate(listed: Map<string, string>): ReviewerGate {
       spawnReviewerAsync: async (order: { session: string }) => { listed.set(order.session, "idle"); return { label: order.session, workspace: "w7", profile: { kind: "codex", model: "m", effort: "e" } }; },
       prepareReviewCheckoutAsync: async () => ({ path: "/nowhere/pr-7", head: HEAD }),
       removeReviewCheckoutAsync: async () => null,
+      reviewDiffAsync: async ({ base, head }: { base: string; head: string }) => ({ base, baseTip: HEAD, mergeBase: HEAD, head, files: ["src/a.ts"] }),
       uncommittedPathsOfAsync: async () => [],
       closeReviewerAsync: async (label: string) => { listed.delete(label); return true; },
       reviewerTokenMinterAsync: () => async () => null,

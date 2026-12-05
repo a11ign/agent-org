@@ -19,6 +19,9 @@ import type { PublishResult, PublishedPull } from "./contracts/publisher.ts";
 import type { TrackerWriting } from "./contracts/tracker.ts";
 import type { EscalationId } from "../ticket-mode/escalation.ts";
 import type { Edit } from "../ticket-mode/json-edit.ts";
+import type { ReviewDiff } from "../wake/review-diff.ts";
+
+export type { ReviewDiff };
 
 /** What a repair answered: whether it took, and one line that says what it did or why it did not. */
 export type RepairResult = Readonly<{ ok: boolean; line: string }>;
@@ -193,6 +196,8 @@ export type ReviewerGate = Readonly<{
       options: Readonly<{ run?: (args: string[]) => Promise<string>; env?: Record<string, string>; cwd: string; tmpBase?: string }>): Promise<Readonly<{ label: string; workspace: string; profile: Readonly<{ kind: string; model: string; effort: string }> }> | Readonly<{ refusal: string }>>;
     prepareReviewCheckoutAsync(options: Readonly<{ pr: number; session: string; trust?: ReviewTrust; repoRoot?: string }>): Promise<Readonly<{ path: string; head: string }> | Readonly<{ refusal: string }>>;
     removeReviewCheckoutAsync(options: Readonly<{ pr: number; session: string; key?: string; repoRoot?: string }>): Promise<string | null>;
+    /** The pull request's own diff (A11-375), for the `options` its pull request, seat, base and head name: its base fetched by name, and the head's files against the merge base with it, as the code host lists them; or the refusal. `repoRoot` is the checkout's. */
+    reviewDiffAsync(options: Readonly<{ pr: number; session: string; base: string; head: string; repoRoot?: string }>): Promise<ReviewDiff | Readonly<{ refusal: string }>>;
     uncommittedPathsOfAsync(path: string): Promise<string[]>;
     closeReviewerAsync(session: string, deps: Readonly<{ run: (args: string[]) => Promise<string>; warn: (line: string) => void }>): Promise<boolean>;
     reviewerTokenMinterAsync(app: unknown): (tree: string) => Promise<string | null>;

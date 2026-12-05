@@ -21,6 +21,7 @@ import { createFakeCodeHost } from "../../src/plugins/fakes/code-host.ts";
 import { reviewerOver } from "../../src/plugins/fakes/reviewer.ts";
 import { reviewingHelpers } from "../../src/plugins/reviewing-helpers.ts";
 import { atomicReviewerPort as portOver, type Seams } from "./port.ts";
+import { answeredReviewDiff } from "./review-diff.test.support.ts";
 
 const PR_URL = `https://github.com/${REPO}/pull/7`;
 const HEAD = "h1";
@@ -94,7 +95,7 @@ function poolOf({ instance, github, status, spawns, clock, root, refuseSpawn }: 
 /** The port a board makes: over the real helpers of core, with the board's collaborators these options name. */
 function atomicReviewerPort({ session, run, codeHost, clones, instance, seen = new Map<string, number>(), heads = new Map<string, string>(), ...seams }: Seams & Readonly<{ session: string; run: (args: string[]) => string; codeHost: ReturnType<typeof createFakeCodeHost>;
   clones: Record<string, string>; instance: string; seen?: Map<string, number>; heads?: Map<string, string> }>) {
-  return portOver(reviewingHelpers({ session, run, runAsync: async (args) => run(args), codeHost: () => codeHost, clones, instance, heads, seen }), seams);
+  return portOver(reviewingHelpers({ session, run, runAsync: async (args) => run(args), codeHost: () => codeHost, clones, instance, heads, seen }), { reviewDiff: answeredReviewDiff().reviewDiff, ...seams });
 }
 
 /** A herdr that lists each label in `status` as a running agent, and answers the workspace calls a close makes. */

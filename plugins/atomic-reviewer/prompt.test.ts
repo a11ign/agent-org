@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { CI_COST_RULE } from "./ci-rule.ts";
-import { closedWorkWords, closingWords, DECISION_RULE, decisionWords, EQUAL_PATCH_RULE, IMPOSSIBLE_BEFORE_MERGE_RULE, NO_SECTION_LINE, NO_TICKET_LINE, PLAN_DECISION_RULE, planDecisionWords, POST_MERGE_RULE, RATCHET_RULE, rereviewWords, reviewWords, UNSUPPORTED_RULE, unrequiredRedWords } from "./prompt.ts";
+import { closedWorkWords, closingWords, DECISION_RULE, decisionWords, EQUAL_PATCH_RULE, IMPOSSIBLE_BEFORE_MERGE_RULE, NO_SECTION_LINE, NO_TICKET_LINE, PLAN_DECISION_RULE, planDecisionWords, POST_MERGE_RULE, RATCHET_RULE, rereviewWords, REVIEW_DIFF_LIST_LIMIT, reviewDiffRule, reviewDiffWords, reviewWords, UNSUPPORTED_RULE, unrequiredRedWords } from "./prompt.ts";
 
 const GATE = "Ready (not a draft) #7 at `h1` has settled green checks and no verdict at that head. Review it per .agent-org/roles/reviewer.md and post the verdict as it says.";
 const DONE_WHEN = "## Done-when\n\n### Before merge\n\n- a test\n\n### After merge (who runs it)\n\n- the chairman, after 0.9.0";
@@ -298,4 +298,42 @@ test("A11-482: a first review is told that a refusal at an equal APPROVED patch 
   assert.ok(reviewWords(GATE, { doneWhen: DONE_WHEN }).includes(EQUAL_PATCH_RULE));
   for (const said of [/end your turn with the line `approved at equal patch`/, /post nothing, write no second verdict/, /at the top of your checkout, never in `\/tmp`/]) assert.match(EQUAL_PATCH_RULE, said);
   assert.doesNotMatch(EQUAL_PATCH_RULE, /product-manager/);
+});
+
+const MERGE_BASE = "3e26eba5".padEnd(40, "0");
+const HEAD = "c0ffee12".padEnd(40, "1");
+const BASE_TIP = "ba5e7140".padEnd(40, "2");
+const diffOf = (files: readonly string[]) => ({ base: "main", baseTip: BASE_TIP, mergeBase: MERGE_BASE, head: HEAD, files });
+const rereviewOf = (files: readonly string[]) => rereviewWords({ number: 7, head: HEAD, pr: "https://github.com/o/r/pull/7", roleFile: "r.md", replies: [], doneWhen: DONE_WHEN, diff: diffOf(files) });
+
+test("A11-375: the pull request's own diff is stated with its command and base, lists exactly its files, and says a Region finding names no other path", () => {
+  const files = ["src/a.ts", ".acceptance/x.md", "docs/odd name.md"];
+  const words = reviewDiffWords(diffOf(files));
+  assert.equal(words, `This pull request's own diff is \`git diff ${MERGE_BASE} ${HEAD}\`: the merge base of \`c0ffee12\` with \`main\` as the code host has it now (\`ba5e7140\`), fetched for you. `
+    + `It changes exactly these 3 files:\n\n- src/a.ts\n- .acceptance/x.md\n- docs/odd name.md\n\n${reviewDiffRule("main")}`, "the list, one path per line, and nothing else in it");
+  assert.match(reviewDiffRule("main"), /never name it in a Region or Outside-Region finding\. Do not use this checkout's `origin\/main`, a two-dot diff or the working tree/);
+  assert.equal(words.includes("origin/main...HEAD"), false);
+  assert.ok(reviewDiffWords(diffOf(["only.ts"])).includes("It changes exactly this file:\n\n- only.ts\n\n"));
+});
+
+test("A11-375: the re-review states the diff right after saying what it is, before the rest of its brief", () => {
+  const files = ["src/a.ts"];
+  const again = rereviewOf(files);
+  const [opening, second] = again.split("\n\n");
+  assert.ok(opening.startsWith("This is a re-review of #7"));
+  assert.ok(second.startsWith("This pull request's own diff is") && again.includes(reviewDiffWords(diffOf(files))));
+});
+
+test("A11-375: above the limit the prompt gives the count and the command that lists exactly the files, and lists none", () => {
+  const many = Array.from({ length: REVIEW_DIFF_LIST_LIMIT + 35 }, (_, index) => `.acceptance/sweep-${index}.md`);
+  const words = reviewDiffWords(diffOf(many));
+  assert.ok(words.includes(`It changes exactly 335 files, too many to list here: \`git diff --name-only --no-renames ${MERGE_BASE} ${HEAD}\` lists them.`));
+  assert.equal(words.includes(".acceptance/sweep-0.md"), false);
+  assert.ok(words.endsWith(reviewDiffRule("main")) && rereviewOf(many).includes(words), "the rule still follows, and the re-review carries the same words");
+  const atLimit = reviewDiffWords(diffOf(many.slice(0, REVIEW_DIFF_LIST_LIMIT)));
+  assert.ok(atLimit.includes(`these ${REVIEW_DIFF_LIST_LIMIT} files:`) && atLimit.includes(`.acceptance/sweep-${REVIEW_DIFF_LIST_LIMIT - 1}.md`), "POSITIVE CONTROL: at the limit every path is listed");
+});
+
+test("A11-375: a re-review given no diff is the one it was", () => {
+  assert.equal(rereviewWords({ number: 7, head: HEAD, pr: "https://github.com/o/r/pull/7", roleFile: "r.md", replies: [], doneWhen: DONE_WHEN }).includes("own diff"), false);
 });
