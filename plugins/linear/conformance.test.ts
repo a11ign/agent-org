@@ -22,10 +22,11 @@ const TYPE_OF: Record<string, string> = { Todo: "unstarted", Done: "completed" }
 function workspace(...identifiers: string[]) {
   const held = new Map<string, Held>(identifiers.map((identifier, index) => [identifier, { id: `uuid-${index + 1}`, identifier, title: `Title ${identifier}`, description: `About ${identifier}`, state: "Todo", blockedBy: [], comments: [] }]));
   const byId = (id: string) => [...held.values()].find((entry) => entry.id === id);
+  const relationId = (entry: Held, type: string, other: string) => `${entry.id}|${type}|${other}`;
   const node = (entry: Held) => ({
     id: entry.id, identifier: entry.identifier, title: entry.title, description: entry.description, updatedAt: "2026-10-21T12:00:00.000Z", url: `https://linear.app/x/issue/${entry.identifier}`, branchName: entry.identifier.toLowerCase(), priority: 2,
     state: { name: entry.state, position: entry.state === "Done" ? 5 : 1, type: TYPE_OF[entry.state] }, team: { id: `team-${entry.identifier.split("-")[0]}`, key: entry.identifier.split("-")[0], states: { nodes: STATES } },
-    relations: { nodes: (entry.relations ?? []).map(({ type, other }) => ({ type, relatedIssue: { identifier: other } })) },
+    relations: { nodes: (entry.relations ?? []).map(({ type, other }) => ({ id: relationId(entry, type, other), type, relatedIssue: { identifier: other } })) },
     project: null, assignee: { id: "u-1", name: "Dan Beck" }, parent: null, children: { nodes: [] }, labels: { nodes: [] }, attachments: { nodes: [] },
     archivedAt: entry.archivedAt ?? null, completedAt: entry.state === "Done" ? "2026-10-20T12:00:00.000Z" : null, canceledAt: null,
     comments: { nodes: entry.comments.map((comment) => ({ ...comment, user: { name: "Dan Beck" }, externalUser: null, botActor: null })), pageInfo: { hasNextPage: false, endCursor: null } },
@@ -83,12 +84,24 @@ function workspace(...identifiers: string[]) {
       held.set(identifier, { id: `uuid-${held.size + 1}`, identifier, title: input.title, description: input.description, state: "Todo", blockedBy: [], comments: [] });
       return { issueCreate: { success: true, issue: { identifier, url: `https://linear.app/x/issue/${identifier}` } } };
     }
-    if (text.includes("attachmentDelete")) return { attachmentDelete: { success: true } };
+    const deletion = Object.keys(deletions).find((name) => text.includes(name));
+    if (deletion !== undefined) return deletions[deletion](variables);
     if (text.includes("issueArchive")) {
       byId(String(variables.id))!.archivedAt = "2026-12-05T12:00:00.000Z";
       return { issueArchive: { success: true } };
     }
     throw new Error(`the workspace does not answer: ${text}`);
+  };
+  const deletions: Record<string, (variables: Record<string, unknown>) => unknown> = {
+    attachmentDelete: () => ({ attachmentDelete: { success: true } }),
+    issueRelationDelete: (variables) => deleteRelation(String(variables.id)),
+  };
+  const deleteRelation = (id: string) => {
+    const [fromId, type, other] = id.split("|");
+    const from = byId(fromId)!;
+    from.relations = (from.relations ?? []).filter((relation) => relationId(from, relation.type, relation.other) !== id);
+    held.get(other)!.blockedBy = held.get(other)!.blockedBy.filter((blocker) => type !== "blocks" || blocker !== from.identifier);
+    return { issueRelationDelete: { success: true } };
   };
   let comments = 0;
   const requests: { query: string; variables: Record<string, unknown> }[] = [];
@@ -120,6 +133,9 @@ test("the Linear plugin passes the tracker contract suite, every check of it tha
   assert.ok(["projects lists the open projects by id and name", "projectPage pages a project's tickets", "search of no words finds nothing"].every((check) => result.passed.includes(check)), "the project picker's reads pass (A11-378)");
   assert.ok(["createTicket files a ticket under its parent, in the parent's team, which read gives back with its title", "setState to the state a ticket is in writes nothing, and a state its team lacks is refused",
     "link adds a relation once, and is refused for a key the tracker has none of", "link of blocks is read back by blockers as a blocker of the other ticket"].every((check) => result.passed.includes(check)), "contract 1.10's writes pass (A11-476)");
+  assert.ok(["unlink removes a relation link made, once, and is refused for a key the tracker has none of", "unlink of blocks is read back by blockers as no longer a blocker"].every((check) => result.passed.includes(check)),
+    "contract 1.12's unlink passes (A11-507)");
+  assert.ok(world.requests.some(({ query }) => query.includes("issueRelationDelete")), "the suite's unlink deleted a relation in the recorded workspace");
   assert.ok(result.passed.includes("claim records the claimant, claims reads the latest one back, and a repeated claim changes nothing"));
   assert.ok(["activeTicketCount answers a count, and a limit or null", "closedTickets lists closed tickets that closed before the time asked, each with its open sub-issues counted",
     "archive of a closed ticket leaves it read by key and out of the closed list, and archiving it again is no error"].every((check) => result.passed.includes(check)), "contract 1.11's upkeep passes (A11-535)");

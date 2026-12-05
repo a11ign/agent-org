@@ -111,7 +111,7 @@ export function createFakeTracker(seed: readonly Ticket[] = []) {
     setFiling(change: Partial<FakeFiling>) {
       Object.assign(filing, change);
     },
-    /** Every relation `link` recorded, in order: a relation already recorded is not recorded again. */
+    /** Every relation `link` recorded and `unlink` has not removed, in order: a relation already recorded is not recorded again. */
     relations,
     comments,
     /** Every claim the fake wrote, in order: a `claim` that found its claimant already the latest writes none. */
@@ -120,8 +120,8 @@ export function createFakeTracker(seed: readonly Ticket[] = []) {
   });
 }
 
-/** Contract 1.10's writes: file a ticket, move one to any state by name, and relate two. Each refuses as Linear's does and writes nothing when it refuses. */
-function filingOf(held: Tickets, filing: FakeFiling, relations: FakeRelation[], hold: (ticket: Ticket) => void): Pick<TicketSource, "createTicket" | "setState" | "link"> {
+/** Contract 1.10's writes: file a ticket, move one to any state by name, and relate two; and 1.12's removal of a relation. Each refuses as Linear's does and writes nothing when it refuses. */
+function filingOf(held: Tickets, filing: FakeFiling, relations: FakeRelation[], hold: (ticket: Ticket) => void): Pick<TicketSource, "createTicket" | "setState" | "link" | "unlink"> {
   let next = 1;
   return {
     async createTicket(input: NewTicket): Promise<FiledTicket> {
@@ -151,7 +151,24 @@ function filingOf(held: Tickets, filing: FakeFiling, relations: FakeRelation[], 
       if (kind === "blocks" && !blocked.blockedBy.includes(key)) blocked.blockedBy.push(key);
       return { added: true };
     },
+    unlink: async (key, other, kind) => ({ removed: unlinkHeld(held, relations, { key, other, kind }) }),
   };
+}
+
+/**
+ * Remove from `relations` the relation `asked` names, as `link` would have made it (contract 1.12): `related` from whichever ticket it was asked on, and `blocks` also from the other ticket's blockers in `held`, as
+ * `addBlockers` records it. Whether there was one to remove. THROWS for a key the fake holds none of.
+ */
+function unlinkHeld(held: Tickets, relations: FakeRelation[], asked: FakeRelation): boolean {
+  heldOf(held, asked.key);
+  const blocked = heldOf(held, asked.other);
+  const matches = (relation: FakeRelation): boolean => relation.kind === asked.kind
+    && ((relation.key === asked.key && relation.other === asked.other) || (asked.kind === "related" && relation.key === asked.other && relation.other === asked.key));
+  const before = relations.length;
+  relations.splice(0, relations.length, ...relations.filter((relation) => !matches(relation)));
+  const blocker = asked.kind === "blocks" ? blocked.blockedBy.indexOf(asked.key) : -1;
+  if (blocker !== -1) blocked.blockedBy.splice(blocker, 1);
+  return relations.length < before || blocker !== -1;
 }
 
 /** A ticket with every required field, for a test to seed: only what it names differs. */

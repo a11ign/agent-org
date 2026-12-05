@@ -1,10 +1,10 @@
 // @ts-check
-// module: the MCP server's tracker tools (A11-476): file_ticket, comment, set_state and link
+// module: the MCP server's tracker tools (A11-476): file_ticket, comment, set_state, link and unlink (A11-507)
 //
 // EACH WRITE IS THE BOARD'S TRACKER ADAPTER'S, NEVER A TRACKER CLIENT OF THE SERVER'S. A tool sends its write to the board's `/api/tracker/` route (`tracker-write-route.ts`), which writes through the enabled tracker's
 // source: agent-org is tracker-agnostic, and this server holds no tracker key. A refusal is the route's own sentence, unchanged.
 //
-// EACH NEEDS `confirm: true`, refused here with the sentence every action tool uses (`confirmRefusal`), and checked again by the route. `set_state` and `link` take the person's `reason`, which the route records in the
+// EACH NEEDS `confirm: true`, refused here with the sentence every action tool uses (`confirmRefusal`), and checked again by the route. `set_state`, `link` and `unlink` take the person's `reason`, which the route records in the
 // ticket's Decisions before it acts; `file_ticket` puts its entry in the new ticket's own description. Every answer is one line.
 //
 // A RUN NEVER REACHES THEM: the server refuses to start under `AGENT_ORG_TICKET`, the hook refuses this server's tools (`tool-names.ts`) and the `/api/tracker/` routes.
@@ -23,12 +23,15 @@ export type TrackerToolDeps = Readonly<{ board: BoardClient }>;
 type Filed = Readonly<{ key: string; url: string; team: string; label: string; title: string }>;
 type Moved = Readonly<{ from: string; to: string; heading?: string }>;
 type Linked = Readonly<{ added: boolean; heading?: string }>;
+type Unlinked = Readonly<{ removed: boolean; heading?: string }>;
 
-/** The writes change the tracker, which is outside the board; `set_state` can cancel a ticket, so it is marked destructive. */
+/** The writes change the tracker, which is outside the board; `set_state` can cancel a ticket and `unlink` removes a relation, so each is marked destructive. */
 const WRITES_TRACKER = { readOnlyHint: false, destructiveHint: false, openWorldHint: true } as const;
-const MOVES_TICKET = { readOnlyHint: false, destructiveHint: true, openWorldHint: true } as const;
+const DESTRUCTIVE_WRITE = { readOnlyHint: false, destructiveHint: true, openWorldHint: true } as const;
 
 const WHO_SCHEMA = { type: "string", description: "the name the Decisions entry is headed with; the tracker's name for the key's person when left out" } as const;
+const OTHER_SCHEMA = { ...KEY_SCHEMA, description: "the other ticket's key" } as const;
+const KIND_SCHEMA = { type: "string", enum: [...LINK_KINDS], description: "blocks: key blocks other; related; duplicate: key is a duplicate of other" } as const;
 const REASON_SCHEMA = { type: "string", description: "why, in the person's words: recorded in the ticket's Decisions before the write (at most 4000 characters)" } as const;
 
 /** `body` with `who` when the call gave one. */
@@ -52,18 +55,33 @@ export function trackerTools(deps: TrackerToolDeps): Tool[] {
     actionTool({ name: "comment", title: "Comment on a ticket", annotations: WRITES_TRACKER,
       inputSchema: objectSchema({ key: KEY_SCHEMA, body: { type: "string", description: "the comment, in markdown" }, confirm: CONFIRM_SCHEMA }, ["key", "body", "confirm"]),
       description: "Post a comment on a ticket through the board's tracker adapter. The comment is its own record, so no Decisions entry is written. Needs confirm: true." }, (args) => commentOn(deps, args)),
-    actionTool({ name: "set_state", title: "Move a ticket", annotations: MOVES_TICKET,
+    actionTool({ name: "set_state", title: "Move a ticket", annotations: DESTRUCTIVE_WRITE,
       inputSchema: objectSchema({ key: KEY_SCHEMA, state: { type: "string", description: "the name of a state of the ticket's team, such as Todo, In Progress or Canceled" },
         reason: REASON_SCHEMA, who: WHO_SCHEMA, confirm: CONFIRM_SCHEMA }, ["key", "state", "reason", "confirm"]),
       description: "Move a ticket to the state of that name in its team, through the board's tracker adapter. Records \"Moved to <state>: <reason>\" in the ticket's Decisions first; if that cannot be written, "
         + "nothing moves. A name the team lacks is refused with the team's state names. Needs confirm: true." }, (args) => setState(deps, args)),
     actionTool({ name: "link", title: "Link two tickets", annotations: WRITES_TRACKER,
-      inputSchema: objectSchema({ key: KEY_SCHEMA, other: { ...KEY_SCHEMA, description: "the other ticket's key" },
-        kind: { type: "string", enum: [...LINK_KINDS], description: "blocks: key blocks other; related; duplicate: key is a duplicate of other" },
-        reason: REASON_SCHEMA, who: WHO_SCHEMA, confirm: CONFIRM_SCHEMA }, ["key", "other", "kind", "reason", "confirm"]),
+      inputSchema: objectSchema({ key: KEY_SCHEMA, other: OTHER_SCHEMA, kind: KIND_SCHEMA, reason: REASON_SCHEMA, who: WHO_SCHEMA, confirm: CONFIRM_SCHEMA }, ["key", "other", "kind", "reason", "confirm"]),
       description: "Relate two tickets through the board's tracker adapter: key blocks other, they are related, or key is a duplicate of other. Records the relation and the reason in key's Decisions first; "
         + "a relation the tracker already has is not written again. Needs confirm: true." }, (args) => link(deps, args)),
+    actionTool({ name: "unlink", title: "Remove a relation between two tickets", annotations: DESTRUCTIVE_WRITE,
+      inputSchema: objectSchema({ key: KEY_SCHEMA, other: OTHER_SCHEMA, kind: KIND_SCHEMA, reason: REASON_SCHEMA, who: WHO_SCHEMA, confirm: CONFIRM_SCHEMA }, ["key", "other", "kind", "reason", "confirm"]),
+      description: "Remove a relation link made, through the board's tracker adapter, such as a stale blocker: kind means what it means to link (blocks: key blocks other). Records \"Removed the relation: ...\" and the reason "
+        + "in key's Decisions first; if that cannot be written, nothing is removed. Says so when the tracker had no such relation. Needs confirm: true." }, (args) => unlink(deps, args)),
   ];
+}
+
+/** `unlink(key, other, kind, reason, who?, confirm)` of `args`, sent to the board of `deps`: the decision recorded, then the relation removed, or the answer that there was none. */
+async function unlink(deps: TrackerToolDeps, args: Args): Promise<ToolAnswer> {
+  const key = keyArg(args);
+  const other = keyArg(args, "other");
+  const kind = choiceArg(args, "kind", LINK_KINDS);
+  const reason = textArg(args, "reason");
+  const said = `${key} ${LINK_WORDS[kind]} ${other}`;
+  const unconfirmed = confirmRefusal(args, `removing the relation ${said}`);
+  if (unconfirmed !== null) return unconfirmed;
+  const unlinked = (await deps.board.send(pathOf(key, "unlink"), withWho(args, { other, kind, reason, confirm: true }))) as Unlinked;
+  return { text: unlinked.removed ? `removed: ${said}; recorded the decision` : `no relation: ${said} was not in the tracker, so nothing was removed; recorded the decision` };
 }
 
 /** `link(key, other, kind, reason, who?, confirm)`: the decision recorded, then the relation made, unless the tracker has it already. */

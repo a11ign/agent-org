@@ -1,5 +1,5 @@
 // @ts-check
-// module: the tracker contract, version 1.11 -- ticket mode's `TicketSource`, and what a new-ticket run needs of the tracker (A11-158, A11-159)
+// module: the tracker contract, version 1.12 -- ticket mode's `TicketSource`, and what a new-ticket run needs of the tracker (A11-158, A11-159)
 //
 // A TYPE FILE, WITH TWO CONSTANTS: it imports nothing, so a plugin that implements it reaches no file of core. `TicketSource` is what the Linear plugin's `linearSource`
 // implements (`plugins/linear/linear.ts`), and NOT `TicketPort` of `src/ticket-port/port.ts`, which is the row-mode gate's tracker of GitHub issues.
@@ -44,9 +44,10 @@
 /**
  * The tracker contract's version, `<major>.<minor>`: a minor only adds, and a major breaks (`src/plugins/version.ts`). 1.11 (A11-535) adds the optional `activeTicketCount`, `closedTickets` and `archive`: the board counts
  * the tickets the tracker holds against its plan's limit, reports one near or at it, and archives a ticket some days after it closed, so a tracker on a plan with a limit (Linear's free plan, 250) keeps taking new tickets.
- * Each is optional, so a 1.10 tracker still passes: the board then counts nothing and archives nothing.
+ * Each is optional, so a 1.10 tracker still passes: the board then counts nothing and archives nothing. 1.12 (A11-507) adds the optional `unlink`: a person's session removes a relation `link` would have made, such as
+ * a stale blocker, through `agent-org mcp` and the board's route, never a tracker client of its own. It is optional, so a 1.11 tracker still passes: the board's route refuses the removal with a sentence naming the tracker.
  */
-export const TRACKER_CONTRACT_VERSION = "1.11";
+export const TRACKER_CONTRACT_VERSION = "1.12";
 
 /**
  * A label on a ticket, and the GROUP it belongs to: the label above it, where the tracker nests labels, or `null` for a label that stands alone.
@@ -279,6 +280,11 @@ export interface TicketSource {
    * of `other`. A relation the tracker already has answers `added: false` and writes nothing. Throws for a key the tracker has none of, and when the tracker refuses.
    */
   link?(key: string, other: string, kind: LinkKind): Promise<Readonly<{ added: boolean }>>;
+  /**
+   * Remove the relation of `kind` that {@link link} would have made with the same arguments (contract 1.12, A11-507): `blocks` that `key` blocks `other`, `duplicate` that `key` is a duplicate of `other`, and `related` from whichever
+   * of the two tickets stores it. A relation the tracker does not have answers `removed: false` and writes nothing. Throws for a key the tracker has none of, and when the tracker refuses.
+   */
+  unlink?(key: string, other: string, kind: LinkKind): Promise<Readonly<{ removed: boolean }>>;
   /** One ticket by key, or `null` when the tracker has none by that key. Throws when the tracker cannot be asked. */
   read(key: string): Promise<Ticket | null>;
   /**

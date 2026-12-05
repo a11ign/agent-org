@@ -33,6 +33,7 @@ test("the fake tracker passes the tracker contract suite, and the checks that ra
     "createTicket files a ticket under its parent, in the parent's team, which read gives back with its title",
     "setState to the state a ticket is in writes nothing, and a state its team lacks is refused",
     "link adds a relation once, and is refused for a key the tracker has none of", "link of blocks is read back by blockers as a blocker of the other ticket",
+    "unlink removes a relation link made, once, and is refused for a key the tracker has none of", "unlink of blocks is read back by blockers as no longer a blocker",
     "search with closed of no words finds nothing",
     "activeTicketCount answers a count, and a limit or null", "closedTickets lists closed tickets that closed before the time asked, each with its open sub-issues counted",
     "archive of a closed ticket leaves it read by key and out of the closed list, and archiving it again is no error",

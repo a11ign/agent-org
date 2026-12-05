@@ -14,7 +14,7 @@ export const MCP_SERVER_NAME = "agent-org";
 export const MCP_TOOL_NAMES = [
   "board_status", "needs_attention", "ticket", "search_tickets", "run_log", "board_log", "pane", "config", "doctor",
   "answer_session_ask", "queue", "retry", "respond", "approve", "stop", "remove", "pause", "unpause", "add_decision", "restart_board",
-  "file_ticket", "comment", "set_state", "link",
+  "file_ticket", "comment", "set_state", "link", "unlink",
   "pr", "close_pr", "arm", "repo_file", "pair_code",
 ] as const;
 

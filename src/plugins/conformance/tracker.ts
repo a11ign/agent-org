@@ -289,7 +289,10 @@ async function throws(attempt: () => Promise<unknown>): Promise<boolean> {
   }
 }
 
-/** Contract 1.10's writes (A11-476), each checked only where the source has it. They run after the others, on the tickets the probe names. */
+/**
+ * Contract 1.10's writes (A11-476), and 1.12's removal of a relation (A11-507): a relation `link` made is removed once, a second removal answers that there was none, and `blocks` removed is no longer read back as a
+ * blocker. Each is checked only where the source has it. They run after the others, on the tickets the probe names.
+ */
 const FILING: Readonly<Record<string, Conditional<Subject>>> = {
   "createTicket files a ticket under its parent, in the parent's team, which read gives back with its title": optional("createTicket", async ({ source, probe }) => {
     const parent = await source.read(probe.known);
@@ -328,6 +331,28 @@ const FILING: Readonly<Record<string, Conditional<Subject>>> = {
       await source.link!(probe.known, probe.other!, "blocks");
       const held = (await expectMap(source.blockers!([probe.other!]), "blockers()")).get(probe.other!);
       expect(Array.isArray(held) && held.filter((blocker) => blocker.key === probe.known).length === 1, `after link(${probe.known}, ${probe.other}, "blocks"), ${probe.known} must block ${probe.other} exactly once`);
+    },
+  },
+  "unlink removes a relation link made, once, and is refused for a key the tracker has none of": {
+    applies: ({ source, probe }) => typeof source.link === "function" && typeof source.unlink === "function" && probe.other !== undefined,
+    reason: "the tracker has no unlink, which is optional (contract 1.12), or the probe names no second ticket",
+    run: async ({ source, probe }) => {
+      await source.link!(probe.known, probe.other!, "related");
+      const first = await source.unlink!(probe.known, probe.other!, "related");
+      const second = await source.unlink!(probe.known, probe.other!, "related");
+      expect(isObject(first) && first.removed === true, `unlink(${probe.known}, ${probe.other}, "related") must answer removed: true after link made it`);
+      expect(isObject(second) && second.removed === false, "a relation already removed must answer removed: false and write nothing");
+      expect(await throws(() => source.unlink!(probe.known, probe.missing, "related")), `unlink() must throw for ${probe.missing}, which the tracker has none of`);
+    },
+  },
+  "unlink of blocks is read back by blockers as no longer a blocker": {
+    applies: ({ source, probe }) => typeof source.link === "function" && typeof source.unlink === "function" && typeof source.blockers === "function" && probe.other !== undefined,
+    reason: "the tracker has no link, unlink or blockers, or the probe names no second ticket",
+    run: async ({ source, probe }) => {
+      await source.link!(probe.known, probe.other!, "blocks");
+      await source.unlink!(probe.known, probe.other!, "blocks");
+      const held = ((await expectMap(source.blockers!([probe.other!]), "blockers()")).get(probe.other!) ?? []) as readonly Blocker[];
+      expect(!held.some((blocker) => blocker.key === probe.known), `after unlink(${probe.known}, ${probe.other}, "blocks"), ${probe.known} must no longer block ${probe.other}`);
     },
   },
   "search with closed of no words finds nothing": optional("search", async ({ source }) => {

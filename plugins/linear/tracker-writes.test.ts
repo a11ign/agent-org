@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { defaultCatalog, pluginNamed } from "../../src/plugins/registry.ts";
 import { ticketLabelOf } from "./index.ts";
 import { LINEAR_API, linearSource, searchQuery } from "./linear.ts";
-import { alreadyLinked, LINEAR_PRIORITIES } from "./tracker-writes.ts";
+import { alreadyLinked, LINEAR_PRIORITIES, unlinkIssues } from "./tracker-writes.ts";
 
 /** A Linear that answers each GraphQL request with the next of `pages`, recording each request's query and variables. */
 function linear(pages: unknown[]) {
@@ -102,6 +102,39 @@ test("alreadyLinked reads blocks and duplicate on the key alone, and related eit
   assert.equal(alreadyLinked(found, "A11-2", "duplicate"), false);
   assert.equal(alreadyLinked(found, "A11-3", "related"), true, "a related relation stored on the other ticket");
   assert.equal(alreadyLinked(found, "A11-4", "blocks"), false, "A11-4 blocks A11-1 is not A11-1 blocks A11-4");
+});
+
+const DELETED = { data: { issueRelationDelete: { success: true } } };
+
+test("A11-507: unlink deletes the outward blocks relation by its id, with the id a variable, and asks for each relation's id", async () => {
+  const world = linear([RELATED([{ id: "rel-9", type: "blocks", relatedIssue: { identifier: "A11-2" } }, { id: "rel-8", type: "related", relatedIssue: { identifier: "A11-2" } }]), OTHER, DELETED]);
+  assert.deepEqual(await linearSource({ key: "k", fetch: world.fetch }).unlink!("A11-1", "A11-2", "blocks"), { removed: true });
+  assert.match(world.sent[0].query, /relations\(includeArchived: true\) \{ nodes \{ id type relatedIssue \{ identifier \} \} \} inverseRelations\(includeArchived: true\) \{ nodes \{ id type issue/);
+  assert.match(world.sent[2].query, /issueRelationDelete\(id: \$id\) \{ success \}/);
+  assert.deepEqual(world.sent[2].variables, { id: "rel-9" }, "the blocks relation, not the related one beside it");
+});
+
+test("A11-507: unlink deletes a related relation stored on the other ticket, and never an inverse blocks", async () => {
+  const related = linear([RELATED([], [{ id: "rel-7", type: "related", issue: { identifier: "A11-2" } }]), OTHER, DELETED]);
+  assert.deepEqual(await linearSource({ key: "k", fetch: related.fetch }).unlink!("A11-1", "A11-2", "related"), { removed: true });
+  assert.deepEqual(related.sent[2].variables, { id: "rel-7" });
+  const inverse = linear([RELATED([], [{ id: "rel-6", type: "blocks", issue: { identifier: "A11-2" } }]), OTHER]);
+  assert.deepEqual(await linearSource({ key: "k", fetch: inverse.fetch }).unlink!("A11-1", "A11-2", "blocks"), { removed: false }, "A11-2 blocks A11-1 is not A11-1 blocks A11-2");
+  assert.equal(inverse.sent.length, 2, "no mutation was sent");
+});
+
+test("A11-507: unlink of a relation Linear does not have answers removed: false with no mutation, and a missing key throws", async () => {
+  const none = linear([RELATED([]), OTHER]);
+  assert.deepEqual(await linearSource({ key: "k", fetch: none.fetch }).unlink!("A11-1", "A11-2", "duplicate"), { removed: false });
+  assert.equal(none.sent.length, 2, "no mutation was sent");
+  await assert.rejects(linearSource({ key: "k", fetch: linear([{ data: { issues: { nodes: [] } } }]).fetch }).unlink!("A11-404", "A11-2", "related"), /Linear matched no ticket for A11-404/);
+  await assert.rejects(linearSource({ key: "k", fetch: linear([RELATED([]), { data: { issues: { nodes: [] } } }]).fetch }).unlink!("A11-1", "A11-404", "related"), /Linear matched no ticket for A11-404/);
+});
+
+test("A11-507: unlink throws when Linear does not delete the relation", async () => {
+  const calls = { query: async () => ({ issueRelationDelete: { success: false } }) as never, issue: async (identifier: string) => (identifier === "A11-1" ? RELATED([{ id: "rel-1", type: "blocks", relatedIssue: { identifier: "A11-2" } }]).data.issues.nodes[0] : { id: "uuid-2" }) as never,
+    setState: async () => {}, noMatchFor: (identifier: string) => `no ${identifier}` };
+  await assert.rejects(unlinkIssues(calls, "A11-1", { other: "A11-2", kind: "blocks" }), /^Error: Linear did not remove the relation: A11-1 blocks A11-2$/);
 });
 
 test("search with closed drops the open filter and asks for archived tickets, and keeps a closed ticket read by key", async () => {
