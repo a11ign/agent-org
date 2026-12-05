@@ -25,7 +25,7 @@ function renderer() {
 }
 const heads = (a: string, b: string) => (repo: string) => (repo === repos[0] ? a : b);
 const wantedRows = [{ row: 3406, input: "2026-10-04T00:00:00Z" }, { row: 3512, input: "2026-10-05T00:00:00Z" }];
-const run = (out: string, over = {}) => publish({ out, repos, rows: () => wantedRows, readHead: heads("aaa111111", "bbb222222"), render: renderer().render, now: T0, maxAgeMs: HOUR, ...over });
+const run = (out: string, over = {}) => publish({ out, repos, rows: () => wantedRows, readHead: heads("aaa111111", "bbb222222"), render: renderer().render, now: T0, maxAgeMs: HOUR, minGapMs: 0, ...over });
 
 test("a run into an empty directory leaves both pages, an index that links them, and the stamp (#3515)", () => {
   const out = join(scratch(), "pages");
@@ -57,7 +57,9 @@ test("the pages are regenerated at least hourly even when no merge moved a head,
   const same = { "a11ign/a11ign": "a", "a11ign/agent-org": "b" };
   assert.equal(whyRun({ heads: same, stamp, now: T0 + HOUR - 1, maxAgeMs: HOUR }), null);
   assert.match(whyRun({ heads: same, stamp, now: T0 + HOUR, maxAgeMs: HOUR }), /60 minutes old \(at most 60\)/);
-  assert.match(whyRun({ heads: { ...same, "a11ign/agent-org": "z" }, stamp, now: T0 + 1, maxAgeMs: HOUR }), /main moved in a11ign\/agent-org/);
+  assert.match(whyRun({ heads: { ...same, "a11ign/agent-org": "z" }, stamp, now: T0 + 1, maxAgeMs: HOUR, minGapMs: 0 }), /main moved in a11ign\/agent-org/);
+  assert.equal(whyRun({ heads: { ...same, "a11ign/agent-org": "z" }, stamp, now: T0 + HOUR - 1, maxAgeMs: 2 * HOUR }), null, "a moved head waits out the gap since the last publication (A11-514)");
+  assert.match(whyRun({ heads: { ...same, "a11ign/agent-org": "z" }, stamp, now: T0 + HOUR, maxAgeMs: 2 * HOUR }), /main moved in a11ign\/agent-org/);
   assert.match(whyRun({ heads: same, stamp: null, now: T0, maxAgeMs: HOUR }), /no earlier publication/);
   assert.equal(DEFAULT_MAX_AGE_MINUTES, 60, "the default is the hour the row asks for");
 });
@@ -227,7 +229,7 @@ function numbered() {
   };
   return { render, calls };
 }
-const go = (out: string, gh: { ask: any; log?: any[]; heads?: any; closed?: any; }, { render }: { render: (({ kind,row,out }: { kind: any; row: any; out: any; }) => void)|(() => never); calls?: any[]; }, at = T0, over = {}) => runPublisher({ out, repos, trackerRepo: repos[0], recent: 6, rows: [], ask: gh.ask, render, now: at, maxAgeMs: HOUR, ...over });
+const go = (out: string, gh: { ask: any; log?: any[]; heads?: any; closed?: any; }, { render }: { render: (({ kind,row,out }: { kind: any; row: any; out: any; }) => void)|(() => never); calls?: any[]; }, at = T0, over = {}) => runPublisher({ out, repos, trackerRepo: repos[0], recent: 6, rows: [], ask: gh.ask, render, now: at, maxAgeMs: HOUR, minGapMs: 0, ...over });
 const page = (out: string, file: string) => readFileSync(join(out, file), "utf8");
 
 test("a second run over unchanged responses sends the stored validators and, on a 304, rewrites no page (#4077)", () => {
