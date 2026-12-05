@@ -248,6 +248,14 @@ describe("A11-502: a notice that could not be sent is sent again", () => {
     assert.deepEqual(sent, []);
     assert.equal(told.sent.length, 1, "POSITIVE CONTROL: the notice was sent at the time");
   });
+
+  test("A11-502: converse's own refused line, whose ackRef is its \"Got it\" and not the notice, is not sent a notice again", async () => {
+    const world = await refusedUnsent();
+    world.ledger.append({ direction: "in", origin: "converse", updateId: 77, messageRef: "977", verdict: "refused", delivery: null, refusals: ["full", "full"], ackRef: null, error: "telegram is down" });
+    const { send, sent } = flakySend(0);
+    await retryUndeliveredNotices({ ledger: world.ledger, send, now: world.now, log: () => {} });
+    assert.deepEqual(sent.map((message) => message.replyTo), [String(world.accepted.messageId)], "only tellingWhenUndelivered's line is retried; converse.ts sends its own notice apart from its ackRef");
+  });
 });
 
 describe("A11-502: the listener retries on a timer", () => {
@@ -263,8 +271,25 @@ describe("A11-502: the listener retries on a timer", () => {
     assert.equal(atStop, NOTICE_MAX_TRIES, "the first pass at start and the timer's after it, up to the bound");
     await new Promise((resolve) => { setTimeout(resolve, 30); });
     assert.equal(sent.length, atStop);
-    stop();
+    await stop();
     assert.match(SOURCE, /startNoticeRetries\(\{ ledger, send, now, log: err, signal: stopping \}\)/, "the listener starts the retry beside its poll");
+    assert.match(SOURCE, /await stopRetries\(\);\n\s*lock\.release\(\);/, "the listener waits for a pass under way before it releases its lock");
+  });
+
+  test("A11-502: stopping waits for a pass already under way, so its line is written before the stop returns", async () => {
+    const world = await refusedUnsent();
+    let release = () => {};
+    const slow = async () => { await new Promise<void>((resolve) => { release = resolve; }); return { messageRef: "900" }; };
+    const controller = new AbortController();
+    const stop = startNoticeRetries({ ledger: world.ledger, send: slow, now: world.now, log: () => {}, signal: controller.signal, every: 60_000 });
+    controller.abort();
+    let stopped = false;
+    const stopping = stop().then(() => { stopped = true; });
+    await new Promise((resolve) => { setTimeout(resolve, 10); });
+    assert.equal(stopped, false, "the stop waits while the send is under way");
+    release();
+    await stopping;
+    assert.deepEqual(world.notices().map((line) => line.ackRef), ["900"], "the line is on the ledger when the stop returns");
   });
 });
 

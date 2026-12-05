@@ -15,7 +15,8 @@ import { after, afterEach, describe, test } from "node:test";
 
 import { createFakeProvider } from "../fake-provider.ts";
 import { createLedger, readLedgerLines } from "../ledger.ts";
-import { READ_METHODS, assertReadOnlyGh, createGhReader, main, runWatch } from "../watch.ts";
+import { READ_METHODS, type Source, assertReadOnlyGh, createGhReader, main, runWatch } from "../watch.ts";
+import { briefSource } from "../brief-source.test.support.ts";
 import { defaultLedgerPath } from "../state.ts";
 import { NEEDS_CHAIRMAN, parseChairmanOptions, parseRequestKey, requestEvent, requestKey } from "./requests.ts";
 import { forgetActivation, substituteCodeHost } from "../../plugins/active.ts";
@@ -444,6 +445,38 @@ describe("the red-PR read decides red through the one decider (#3014, #2956)", (
     ]);
     assert.deepEqual((await reader.redPulls({ repo: REPO })).map((pull) => pull.number), [2, 3, 4],
       "1: the hold's own two jobs are a decision; 2: a real red under a hold still counts; 3 and 4: no hold, so deliberateRefusals/gate red is a breakage");
+  });
+});
+
+describe("a source that fails is skipped for the tick, and the others run", () => {
+  test("a source that fails is skipped for the tick, the others run, and the failure is returned and logged", async () => {
+    const broken: Source = { name: "broken", observe: async () => { throw new Error("HTTP 502"); } };
+    const fixture = readOnlyFixture(goodReads());
+    const w = watched({ github: fixture.github });
+    const logged: string[] = [];
+    const later = () => Date.parse("2026-10-02T09:10:00Z");
+    const result = await runWatch({ github: fixture.github, provider: w.provider, ledger: createLedger({ path: w.path, now: later }), now: later, repo: REPO, summary: null,
+      sources: [broken, briefSource(REPO, () => [row(2885)])], log: (line) => logged.push(line) });
+    assert.equal(result.failures.length, 1);
+    assert.match(result.failures[0], /^broken: .*HTTP 502/);
+    assert.ok(logged.some((line) => /broken: .*HTTP 502/.test(line)));
+    assert.equal(w.provider.sent.length, 1, "the source after the broken one still sent");
+  });
+
+  test("a source's note is logged ONCE per distinct reason across many passes", async () => {
+    const bad = brief("**BRIEF for the chairman: x**\n<!-- chairman-options: A first -->");
+    const path = join(scratch, `notes-${nextLedger += 1}.jsonl`);
+    const provider = createFakeProvider({ capabilities: { edit: false, pin: false } });
+    const logged: string[] = [];
+    let now = Date.parse("2026-10-02T05:00:00Z");
+    for (let pass = 0; pass < 4; pass += 1) {
+      await runWatch({ github: {}, provider, ledger: createLedger({ path, now: () => now }), now: () => now, repo: REPO, summary: null,
+        sources: [briefSource(REPO, () => [row(2885, { comments: [bad] })])], log: (line) => logged.push(line) });
+      now += 5 * MINUTE;
+    }
+    assert.equal(provider.sent.length, 1, "POSITIVE CONTROL: the source did emit, once");
+    assert.equal(logged.filter((line) => /chairman-options: .*no id/.test(line)).length, 1, "named when it appears, not every five minutes");
+    assert.equal(readLedgerLines(path).filter((line) => line.kind === "source-note").length, 1);
   });
 });
 

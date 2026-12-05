@@ -241,13 +241,22 @@ type NoticeLedger = { read: () => Record<string, any>[]; append: (entry: Record<
 type Unsent = { updateId: unknown; messageRef: string; tries: number; };
 
 /**
- * PURE. The refused messages whose notice was never sent: a `converse` line with `verdict: "refused"` and no `ackRef`, at most `NOTICE_MAX_AGE_MS` old,
- * with no `converse-notice` line for its `updateId` that has an `ackRef`, and fewer than `NOTICE_MAX_TRIES` tries of its own.
+ * Whether `line` is the one `tellingWhenUndelivered` writes when its notice could not be sent. ONLY THAT ONE: `converse.ts` writes its own `refused` line,
+ * always with a `delivery` field, and there `ackRef` is its "Got it" acknowledgement, sent apart from the "not delivered" notice; reading a null there as
+ * "not told" would send the notice twice.
+ */
+function isUntoldRefusal(line: Record<string, any>, nowMs: number): boolean {
+  return line.origin === "converse" && line.verdict === "refused" && !("delivery" in line) && line.ackRef === null && nowMs - Date.parse(String(line.ts)) <= NOTICE_MAX_AGE_MS;
+}
+
+/**
+ * PURE. The refused messages whose notice was never sent (`isUntoldRefusal`), at most `NOTICE_MAX_AGE_MS` old, with no `converse-notice` line for its
+ * `updateId` that has an `ackRef`, and fewer than `NOTICE_MAX_TRIES` tries of its own.
  */
 export function undeliveredNotices(lines: Record<string, any>[], nowMs: number): Unsent[] {
   const notices = lines.filter((line) => line.origin === NOTICE_ORIGIN);
   return lines
-    .filter((line) => line.origin === "converse" && line.verdict === "refused" && line.ackRef === null && nowMs - Date.parse(String(line.ts)) <= NOTICE_MAX_AGE_MS)
+    .filter((line) => isUntoldRefusal(line, nowMs))
     .map((line) => ({ line, tries: notices.filter((notice) => notice.updateId === line.updateId) }))
     .filter(({ tries }) => tries.length < NOTICE_MAX_TRIES && !tries.some((notice) => notice.ackRef !== null))
     .map(({ line, tries }) => ({ updateId: line.updateId, messageRef: String(line.messageRef), tries: tries.length }));
@@ -276,26 +285,28 @@ export async function retryUndeliveredNotices({ ledger, send, now, log }: {
 
 /**
  * Runs `retryUndeliveredNotices` now and every `NOTICE_RETRY_EVERY_MS` until `signal` aborts, one pass at a time. A pass that throws (the ledger could not be
- * read) is said on the journal and the next one runs. Returns the stop, which the listener also calls when it ends.
+ * read) is said on the journal and the next one runs. Returns the stop, which the listener awaits before it releases its lock: it clears the timer and
+ * waits for a pass already under way, so no line is written after the lock is gone.
  */
-export function startNoticeRetries({ signal, every = NOTICE_RETRY_EVERY_MS, ...port }: Parameters<typeof retryUndeliveredNotices>[0] & { signal: AbortSignal; every?: number; }): () => void {
-  let running = false;
+export function startNoticeRetries({ signal, every = NOTICE_RETRY_EVERY_MS, ...port }: Parameters<typeof retryUndeliveredNotices>[0] & { signal: AbortSignal; every?: number; }): () => Promise<void> {
+  let inFlight: Promise<void> | null = null;
   const pass = async () => {
-    if (running || signal.aborted) return;
-    running = true;
     try {
       await retryUndeliveredNotices(port);
     } catch (error) {
       port.log(`messaging:listen: the undelivered notices could not be read: ${describeError(error)}`);
     } finally {
-      running = false;
+      inFlight = null;
     }
   };
-  const timer = setInterval(() => { void pass(); }, every);
-  const stop = () => clearInterval(timer);
-  signal.addEventListener("abort", stop, { once: true });
-  void pass();
-  return stop;
+  const tick = () => { if (inFlight === null && !signal.aborted) inFlight = pass(); };
+  const timer = setInterval(tick, every);
+  signal.addEventListener("abort", () => clearInterval(timer), { once: true });
+  tick();
+  return async () => {
+    clearInterval(timer);
+    await inFlight;
+  };
 }
 
 /** The forwarder's `clearKeyboard` for a provider: the provider's own (messaging contract 1.1), and nothing to do for one without it, which draws no keyboards. */
@@ -360,7 +371,7 @@ async function listen(deps: Parameters<typeof main>[0], config: MessagingOn): Pr
   const chairman = readChairman(config.chairmanFile);
   const state = stateDirectory(home);
   const lock = acquireLock(join(state, LOCK_FILE));
-  let stopRetries = () => {};
+  let stopRetries = async () => {};
   try {
     const ledger = createLedger({ path: defaultLedgerPath(home), now });
     const inbound = createInbound({ ledger, chairman });
@@ -380,7 +391,7 @@ async function listen(deps: Parameters<typeof main>[0], config: MessagingOn): Pr
       onForward: onForward ?? createForwarder({ answers, send, converse: tellingWhenUndelivered({ ledger, send, converse: converse ?? conversation.forward }), log: err, clearKeyboard: clearKeyboardOf(provider) }),
     });
   } finally {
-    stopRetries();
+    await stopRetries();
     lock.release();
   }
 }
