@@ -152,17 +152,22 @@ test("A11-487: a closed kind's ticket whose only firing case it was already told
 });
 
 test("A11-487: the kind is filed again, as the next ticket naming only the new case, when a case the closed ticket was never told of fires", async () => {
-  const b = board();
-  await b.filed();
-  b.tracker.over.add("A11-700");
-  b.store.set({ ...b.store.get(), entries: [...b.store.get().entries, unposted("A11-20")] });
-  await b.fire();
-  nextGenerationNamesOnlyA11_20(b);
-  assert.equal(b.tracker.comments.length, 0, "a closed ticket is not commented on");
-  b.finish(1, "A11-701");
-  await b.tick();
-  await b.tick();
-  assert.equal(b.tracker.comments.length, 0, "the new ticket is not told of the case the closed one already named");
+  // A11-516 holds this only while a merged pull request of the closed ticket is not running; each shape here has none, so each is filed as before.
+  const shapes: [string, Record<string, PullState>, (b: ReturnType<typeof board>) => void][] = [
+    ["a closed ticket that links no pull request", {}, () => {}],
+    ["a closed ticket whose pull requests did not merge", { [FIX]: "closed", "https://github.com/a11ign/agent-org/pull/2146": "open" }, () => {}],
+    ["a tracker that cannot say which pull requests a ticket links", {}, (each) => { delete each.source.pullStates; }],
+  ];
+  for (const [shape, pulls, ready] of shapes) {
+    const b = await recurring(pulls, ready);
+    nextGenerationNamesOnlyA11_20(b);
+    assert.deepEqual(b.version.asked, [], `${shape}: the board's version is not asked`);
+    assert.equal(b.tracker.comments.length, 0, `${shape}: a closed ticket is not commented on`);
+    b.finish(1, "A11-701");
+    await b.tick();
+    await b.tick();
+    assert.equal(b.tracker.comments.length, 0, `${shape}: the new ticket is not told of the case the closed one already named`);
+  }
 });
 
 test("A11-461: a ticket the tracker cannot read is neither commented on nor filed over", async () => {
@@ -237,12 +242,6 @@ test("A11-516: once the board runs a version that contains the closed ticket's p
   nextGenerationNamesOnlyA11_20(b);
 });
 
-test("A11-516: a kind whose ticket closed with no merged pull request asks for the next generation, as before", async () => {
-  const b = await recurring({ [FIX]: "closed", "https://github.com/a11ign/agent-org/pull/2146": "open" });
-  nextGenerationNamesOnlyA11_20(b);
-  assert.deepEqual(b.version.asked, [], "a pull request that did not merge is not looked for in the board's version");
-});
-
 test("A11-516: when the board cannot tell whether its version contains the closed ticket's pull request, nothing is filed that tick and the sweep says why once", async () => {
   const b = await recurring({ [FIX]: "merged" }, (each) => { each.version.unknown = "git cannot read the history of v0.372.2"; });
   await b.tick();
@@ -260,10 +259,4 @@ test("A11-516: a closed ticket whose pull requests the tracker cannot read files
   await b.tick();
   assert.equal(b.requests().length, 1);
   assert.equal(b.logs.filter((line) => line.includes("whether the board runs A11-700's fix cannot be told (its pull requests cannot be read: the tracker is down), and until it can")).length, 1);
-});
-
-test("A11-516: a closed ticket on a tracker that cannot say which pull requests it links holds nothing: the next generation is filed, as before", async () => {
-  const b = await recurring({}, (each) => { delete each.source.pullStates; });
-  nextGenerationNamesOnlyA11_20(b);
-  assert.deepEqual(b.version.asked, []);
 });
