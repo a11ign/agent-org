@@ -16,6 +16,7 @@ import { ciViewOf } from "./ci-spend/view.ts";
 import { afterMergeQueueView, afterMergeTicketView } from "./after-merge/route.ts";
 import type { TicketCheck } from "./board-view.ts";
 import type { Ticket } from "./source.ts";
+import { withoutKeys } from "../lib/without-keys.ts";
 
 /**
  * The fields of a run the list pages read. It is the fields of `ViewEntry` (`board-view/view-types-and-filters.ts`), which every function the pages run on a run is typed by, and `tokens`, which a row draws. The UI's types
@@ -71,12 +72,13 @@ export function queueView(board: ViewBoard) {
   // `pulls`: the review state of each open pull request the pool has read, by url, as the board words it (A11-119). `claimWarning`: the one line for review claims GitHub refuses, or null (A11-172). `hostAlerts`: what is wrong with the host itself, each with when it began (A11-279). `writers`: each run as the page
   // is sent it, without a Grill run's ticket text (A11-134). `ci`: what each run's and its ticket's pushes cost in CI, read from the workflow runs the board holds, which are not sent (A11-261). The tally of interventions is not sent either: `/api/interventions` answers it (A11-257). The runs' logs are not sent but for the events that
   // opened a pull request (`openedPullLog`); a run's page reads its own (`queueEntryView`).
-  const { ciSpend: _ciSpend, interventions: _interventions, runLog, ...queue } = board.store.get();
+  const stored = board.store.get();
+  const queue = withoutKeys(stored, "ciSpend", "interventions", "runLog");
   const entries = queue.entries.map((entry) => listEntry(entry, ciOf(board, board.store.get(), entry)));
   // `update`: the version this instance runs and the breaking update that drains, if one does (A11-169), so the page words the banner and each run's line from one reading. `afterMergeChecks`: the open checks, oldest first (A11-277).
   // `publishWhen`: when a run can be published here (`tickets.providers.publish.when`), so the page ticks the runs `queuePublish` accepts. `live`: every live run by the rule `update` counts them by, writer runs of
   // every mode and the publish run among them, which `agent-org mcp`'s `restart_board` refuses to restart under (A11-504).
-  return { ...queue, entries, live: liveRunsOf(board.store.get()), publishWhen: board.settings.publishWhen, openedPullLog: openedPullLog(runLog), writers: (queue.writers ?? []).filter(isTicketWriter).map(shownWriter), held: board.pool.held?.() ?? null, pulls: board.pool.pullReviews?.() ?? {}, claimWarning: board.pool.claimWarning?.() ?? null, hostAlerts: board.pool.hostAlerts?.() ?? [], update: board.update(),
+  return { ...queue, entries, live: liveRunsOf(board.store.get()), publishWhen: board.settings.publishWhen, openedPullLog: openedPullLog(stored.runLog), writers: (queue.writers ?? []).filter(isTicketWriter).map(shownWriter), held: board.pool.held?.() ?? null, pulls: board.pool.pullReviews?.() ?? {}, claimWarning: board.pool.claimWarning?.() ?? null, hostAlerts: board.pool.hostAlerts?.() ?? [], update: board.update(),
     ...afterMergeQueueView(board.settings.stateDir, (board.now ?? Date.now)()) };
 }
 
@@ -90,7 +92,7 @@ function openedPullLog(runLog: Queue["runLog"]): Readonly<Record<string, readonl
 
 /** A new-ticket run without its Grill's ticket text: the board keeps that text to compare, and the page is not sent it (A11-134). */
 export function shownWriter<Run extends WriterRun>(run: Run): Omit<Run, "startedFrom"> {
-  const { startedFrom: _startedFrom, ...shown } = run;
+  const shown = withoutKeys(run, "startedFrom");
   return shown;
 }
 
@@ -134,7 +136,8 @@ export function queueEntryView(board: ViewBoard, key: string): QueueEntryView | 
  * `ticketChanges`, which hold the two texts of a change, and each run already carries its ticket. The step a conflict round holds back (`afterRound`, A11-286) is a whole entry of its own, and is not sent.
  */
 export function shownEntry(entry: Entry): Entry {
-  const { briefedAgainst: _briefed, plannedAgainst: _planned, afterRound: _held, ticketChanges, talkFrom, ...shown } = entry;
+  const { ticketChanges, talkFrom } = entry;
+  const shown = withoutKeys(entry, "briefedAgainst", "plannedAgainst", "afterRound", "ticketChanges", "talkFrom");
   // Only the latest change is drawn; and a talk session's copy of the run it replaced is shown as that run is.
   return { ...shown, ...(ticketChanges ? { ticketChanges: ticketChanges.slice(-1) } : {}), ...(talkFrom ? { talkFrom: shownEntry(talkFrom as Entry) } : {}) };
 }

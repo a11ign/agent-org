@@ -37,69 +37,92 @@ export function lastKnownDir(stateDir: string): string {
 type Held = Remembered & Readonly<{ identity: string }>;
 type Entries = Map<string, Held>;
 
-/** A connection's answers in memory, what its file holds, and when it was last written. */
-type Connection = { entries: Entries; onDisk: Entries; wroteAt: number; pending: ReturnType<typeof setTimeout> | undefined };
-
 export type LastKnownOptions = Readonly<{ now?: () => number; writeGapMs?: number }>;
 
 /** The last known answers kept in the directory `dir`, loaded from a connection's file on its first use. `now` and `writeGapMs` are for a test. */
 export function createLastKnown(dir: string, { now = Date.now, writeGapMs = WRITE_GAP_MS }: LastKnownOptions = {}): LastKnown {
   const connections = new Map<string, Connection>();
-  const fileOf = (name: string): string => {
-    if (!CONNECTION_NAME.test(name)) throw new Error(`${name} is not a connection name`);
-    return join(dir, `${name}.json`);
-  };
   const connectionOf = (name: string): Connection => {
     let held = connections.get(name);
     if (held === undefined) {
-      const entries = readEntries(fileOf(name));
-      held = { entries, onDisk: new Map(entries), wroteAt: Number.NEGATIVE_INFINITY, pending: undefined };
+      if (!CONNECTION_NAME.test(name)) throw new Error(`${name} is not a connection name`);
+      held = new Connection(dir, join(dir, `${name}.json`), { now, writeGapMs });
       connections.set(name, held);
     }
     return held;
   };
-  const differsFromFile = (connection: Connection, path: string, entry: Held): boolean => {
-    const onDisk = connection.onDisk.get(path);
-    if (onDisk === undefined || onDisk.identity !== entry.identity || JSON.stringify(onDisk.value) !== JSON.stringify(entry.value)) return true;
-    return Date.parse(entry.readAt) - Date.parse(onDisk.readAt) >= REWRITE_AFTER_MS;
-  };
-  /** A file that cannot be written leaves the answers in memory only: the page is answered, and the next good answer tries the file again. */
-  const write = (name: string, connection: Connection) => {
-    connection.pending = undefined;
-    const path = fileOf(name);
-    connection.wroteAt = now();
-    try {
-      mkdirSync(dir, { recursive: true, mode: 0o700 });
-      const next = `${path}.${process.pid}.tmp`;
-      writeFileSync(next, JSON.stringify(Object.fromEntries(connection.entries)), { mode: 0o600 });
-      renameSync(next, path);
-      connection.onDisk = new Map(connection.entries);
-    } catch {
-      connection.onDisk = new Map();
-    }
-  };
-  const schedule = (name: string, connection: Connection) => {
-    const wait = connection.wroteAt + writeGapMs - now();
-    if (wait <= 0) return write(name, connection);
-    if (connection.pending !== undefined) return;
-    connection.pending = setTimeout(() => write(name, connection), wait);
-    connection.pending.unref();
-  };
   return {
     remember(name, identity, path, value) {
-      const connection = connectionOf(name);
-      const { entries } = connection;
-      const entry: Held = { value, readAt: new Date(now()).toISOString(), identity };
-      entries.delete(path);
-      entries.set(path, entry);
-      for (const oldest of [...entries.keys()].slice(0, Math.max(0, entries.size - MOST_PATHS))) entries.delete(oldest);
-      if (differsFromFile(connection, path, entry)) schedule(name, connection);
+      connectionOf(name).remember(path, { value, readAt: new Date(now()).toISOString(), identity });
     },
     recall(name, identity, path) {
-      const held = connectionOf(name).entries.get(path);
+      const held = connectionOf(name).held(path);
       return held === undefined || held.identity !== identity ? undefined : { value: held.value, readAt: held.readAt };
     },
   };
+}
+
+/** A connection's answers in memory, what its file holds, and when it was last written. */
+class Connection {
+  readonly #dir: string;
+  readonly #path: string;
+  readonly #clock: Required<LastKnownOptions>;
+  readonly #entries: Entries;
+  #onDisk: Entries;
+  #wroteAt = Number.NEGATIVE_INFINITY;
+  #pending: ReturnType<typeof setTimeout> | undefined = undefined;
+
+  /** The connection whose file is `path` in `dir`, holding what that file holds. */
+  constructor(dir: string, path: string, clock: Required<LastKnownOptions>) {
+    this.#dir = dir;
+    this.#path = path;
+    this.#clock = clock;
+    this.#entries = readEntries(path);
+    this.#onDisk = new Map(this.#entries);
+  }
+
+  /** The answer held for `path`, from whichever machine it was read. */
+  held(path: string): Held | undefined {
+    return this.#entries.get(path);
+  }
+
+  /** Keep `entry` as the answer to `path`, dropping the oldest past {@link MOST_PATHS}, and write the file when it no longer holds it. */
+  remember(path: string, entry: Held): void {
+    const entries = this.#entries;
+    entries.delete(path);
+    entries.set(path, entry);
+    for (const oldest of [...entries.keys()].slice(0, Math.max(0, entries.size - MOST_PATHS))) entries.delete(oldest);
+    if (this.#differsFromFile(path, entry)) this.#schedule();
+  }
+
+  #differsFromFile(path: string, entry: Held): boolean {
+    const onDisk = this.#onDisk.get(path);
+    if (onDisk === undefined || onDisk.identity !== entry.identity || JSON.stringify(onDisk.value) !== JSON.stringify(entry.value)) return true;
+    return Date.parse(entry.readAt) - Date.parse(onDisk.readAt) >= REWRITE_AFTER_MS;
+  }
+
+  #schedule(): void {
+    const wait = this.#wroteAt + this.#clock.writeGapMs - this.#clock.now();
+    if (wait <= 0) return this.#write();
+    if (this.#pending !== undefined) return;
+    this.#pending = setTimeout(() => this.#write(), wait);
+    this.#pending.unref();
+  }
+
+  /** A file that cannot be written leaves the answers in memory only: the page is answered, and the next good answer tries the file again. */
+  #write(): void {
+    this.#pending = undefined;
+    this.#wroteAt = this.#clock.now();
+    try {
+      mkdirSync(this.#dir, { recursive: true, mode: 0o700 });
+      const next = `${this.#path}.${process.pid}.tmp`;
+      writeFileSync(next, JSON.stringify(Object.fromEntries(this.#entries)), { mode: 0o600 });
+      renameSync(next, this.#path);
+      this.#onDisk = new Map(this.#entries);
+    } catch {
+      this.#onDisk = new Map();
+    }
+  }
 }
 
 function readEntries(path: string): Entries {

@@ -6,18 +6,9 @@ import { resolveProviders } from "./providers.ts";
 import { defaultCatalog } from "../plugins/registry.ts";
 import { createFakeReviewer } from "../plugins/fakes/reviewer.ts";
 import type { ReviewerPort, ReviewState } from "./reviewer-port.ts";
-import { createFakeCodeHost } from "../plugins/fakes/code-host.ts";
 
 const URL = "https://github.com/a11ign/control/pull/119";
-const PLUGIN = "https://github.com/a11ign/plugin/pull/7";
 const HEAD = "3aeaba9bd".padEnd(40, "0");
-
-/** The code host the reviewer port reads the plugin's pull request through: open at `HEAD`, its author the org's own, and its checks settled green. */
-function pluginPull() {
-  const host = createFakeCodeHost();
-  host.seedPull("a11ign/plugin", 7, { head: HEAD, trust: "inside", settled: true });
-  return host;
-}
 
 /** A port that records what it was asked, and answers as told. */
 const port = (answer: Awaited<ReturnType<ReviewerPort["start"]>>, live = false) => {

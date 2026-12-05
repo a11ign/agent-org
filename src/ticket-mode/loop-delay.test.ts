@@ -1,6 +1,6 @@
 // no-token: gh -- the histogram and the clock are injected; the one real monitor measures this worker's own loop; nothing is spawned
 import { test } from "node:test";
-import { createHistogram, type RecordableHistogram } from "node:perf_hooks";
+import { type RecordableHistogram } from "node:perf_hooks";
 import assert from "node:assert/strict";
 import { HOUR_WINDOWS, LOOP_WINDOW_MS, startLoopMonitor, type DelayHistogram, type LoopMonitorDeps } from "./loop-delay.ts";
 

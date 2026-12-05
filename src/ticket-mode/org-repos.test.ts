@@ -23,7 +23,8 @@ function machine() {
     if (args[0] === "clone") checkout(args[args.length - 1], /github\.com\/(.+?)\.git$/.exec(args[args.length - 2])![1]);
     return "";
   };
-  return { root, clones, host, hostFile, git, calls };
+  const recordClone = (key: string, path: string): void => { clones[key] = path; };
+  return { root, clones, recordClone, host, hostFile, git, calls };
 }
 
 /** A checkout of `fullName` at `path`: a folder whose `.git/config` names its origin, which is all the board reads of a clone. */
@@ -98,9 +99,9 @@ test("the clone root is the folder most clones are in", () => {
 });
 
 test("cloning on demand: git clones the https address beside the others, the host file and the clones record it, and every other byte of the host file is kept", async () => {
-  const { clones, host, hostFile, git, calls, root } = machine();
+  const { clones, recordClone, host, hostFile, git, calls, root } = machine();
   const before = readFileSync(hostFile, "utf8");
-  const key = await ensureCloned({ name: "corpus", fullName: "acme/corpus" }, { clones, hostFile, codeHost: host, git });
+  const key = await ensureCloned({ name: "corpus", fullName: "acme/corpus" }, { clones, recordClone, hostFile, codeHost: host, git });
   assert.equal(key, "corpus");
   assert.deepEqual(calls, [[join(root, "repos"), "clone", "--quiet", "https://github.com/acme/corpus.git", join(root, "repos", ".corpus.cloning")]], "git clones into a staging folder");
   assert.ok(existsSync(join(root, "repos", "corpus", ".git")) && !existsSync(join(root, "repos", ".corpus.cloning")), "which is renamed to the repository's folder once git is done");
@@ -113,47 +114,47 @@ test("cloning on demand: git clones the https address beside the others, the hos
 });
 
 test("a repository the host already holds is not cloned again, under whichever key it is held", async () => {
-  const { clones, host, hostFile, git, calls } = machine();
-  assert.equal(await ensureCloned({ name: "web", fullName: "acme/web" }, { clones, hostFile, codeHost: host, git }), "main-app");
-  assert.equal(await ensureCloned({ name: "tools", fullName: "acme/tools" }, { clones, hostFile, codeHost: host, git }), "tools");
+  const { clones, recordClone, host, hostFile, git, calls } = machine();
+  assert.equal(await ensureCloned({ name: "web", fullName: "acme/web" }, { clones, recordClone, hostFile, codeHost: host, git }), "main-app");
+  assert.equal(await ensureCloned({ name: "tools", fullName: "acme/tools" }, { clones, recordClone, hostFile, codeHost: host, git }), "tools");
   assert.deepEqual(calls, []);
 });
 
 test("a folder named for a dot-repository is made without the dot, as `.github` is `github` here", async () => {
-  const { clones, host, hostFile, git, root } = machine();
-  assert.equal(await ensureCloned({ name: ".github", fullName: "acme/.github" }, { clones, hostFile, codeHost: host, git }), ".github");
+  const { clones, recordClone, host, hostFile, git, root } = machine();
+  assert.equal(await ensureCloned({ name: ".github", fullName: "acme/.github" }, { clones, recordClone, hostFile, codeHost: host, git }), ".github");
   assert.equal(clones[".github"], join(root, "repos", "github"));
   assert.ok(existsSync(join(root, "repos", "github", ".git")));
 });
 
 test("a clone an earlier call made and never recorded is adopted, not cloned over; a folder that is something else is refused", async () => {
-  const { clones, host, hostFile, git, calls, root } = machine();
+  const { clones, recordClone, host, hostFile, git, calls, root } = machine();
   checkout(join(root, "repos", "corpus"), "acme/corpus");
-  assert.equal(await ensureCloned({ name: "corpus", fullName: "acme/corpus" }, { clones, hostFile, codeHost: host, git }), "corpus");
+  assert.equal(await ensureCloned({ name: "corpus", fullName: "acme/corpus" }, { clones, recordClone, hostFile, codeHost: host, git }), "corpus");
   assert.deepEqual(calls, [], "git was not run");
   assert.equal(JSON.parse(readFileSync(hostFile, "utf8")).clones.corpus, join(root, "repos", "corpus"));
   mkdirSync(join(root, "repos", "other"), { recursive: true });
-  await assert.rejects(ensureCloned({ name: "other", fullName: "acme/other" }, { clones, hostFile, codeHost: host, git }), /exists and is not a clone of it/);
+  await assert.rejects(ensureCloned({ name: "other", fullName: "acme/other" }, { clones, recordClone, hostFile, codeHost: host, git }), /exists and is not a clone of it/);
   assert.equal(clones.other, undefined, "nothing is recorded for a clone that was refused");
 });
 
 test("a clone git refuses is not recorded, and a name no folder can be made from is refused before git runs", async () => {
-  const { clones, host, hostFile, calls, root } = machine();
+  const { clones, recordClone, host, hostFile, calls, root } = machine();
   const refusing: Git = async () => { throw new Error("fatal: repository 'https://github.com/acme/corpus.git/' not found"); };
-  await assert.rejects(ensureCloned({ name: "corpus", fullName: "acme/corpus" }, { clones, hostFile, codeHost: host, git: refusing }), /not found/);
+  await assert.rejects(ensureCloned({ name: "corpus", fullName: "acme/corpus" }, { clones, recordClone, hostFile, codeHost: host, git: refusing }), /not found/);
   assert.equal(clones.corpus, undefined);
   assert.equal(JSON.parse(readFileSync(hostFile, "utf8")).clones.corpus, undefined);
   for (const name of ["../escape", "a/b", "-flag", "", "..", "."]) {
-    await assert.rejects(ensureCloned({ name, fullName: `acme/${name}` }, { clones, hostFile, codeHost: host, git: async () => { calls.push(["ran"]); return ""; } }), /cannot be cloned/, name);
+    await assert.rejects(ensureCloned({ name, fullName: `acme/${name}` }, { clones, recordClone, hostFile, codeHost: host, git: async () => { calls.push(["ran"]); return ""; } }), /cannot be cloned/, name);
   }
   assert.deepEqual(calls, [], "git never ran for those");
   assert.ok(!existsSync(join(root, "escape")));
 });
 
 test("a board with no host file, or no clone to say where clones go, says so and clones nothing", async () => {
-  const { clones, host, git, calls } = machine();
-  await assert.rejects(ensureCloned({ name: "corpus", fullName: "acme/corpus" }, { clones, hostFile: undefined, codeHost: host, git }), /does not know its host file/);
-  await assert.rejects(ensureCloned({ name: "corpus", fullName: "acme/corpus" }, { clones: {}, hostFile: "/x", codeHost: host, git }), /holds no clone to say where/);
+  const { clones, recordClone, host, git, calls } = machine();
+  await assert.rejects(ensureCloned({ name: "corpus", fullName: "acme/corpus" }, { clones, recordClone, hostFile: undefined, codeHost: host, git }), /does not know its host file/);
+  await assert.rejects(ensureCloned({ name: "corpus", fullName: "acme/corpus" }, { clones: {}, recordClone, hostFile: "/x", codeHost: host, git }), /holds no clone to say where/);
   assert.deepEqual(calls, []);
 });
 
@@ -177,28 +178,28 @@ test("a key that shares only a name with another repository is not a clone of it
 });
 
 test("a clone that stalls is given up on after the time it is given, but its folder stays taken until git ends: a second clone is refused meanwhile, and the abandoned folder is cleared when git ends", async () => {
-  const { clones, host, hostFile, git, calls, root } = machine();
+  const { clones, recordClone, host, hostFile, git, calls, root } = machine();
   const staging = join(root, "repos", ".corpus.cloning");
   const ends: { stop: () => void } = { stop: () => undefined };
   const stalled: Git = async (_cwd, args) => { checkout(args[args.length - 1], "acme/corpus"); return new Promise<string>((resolve) => { ends.stop = () => { resolve(""); }; }); };
   const repository = { name: "corpus", fullName: "acme/corpus" };
-  await assert.rejects(ensureCloned(repository, { clones, hostFile, codeHost: host, git: stalled, timeoutMs: 20 }), /the clone of acme\/corpus took more than 20 ms/);
+  await assert.rejects(ensureCloned(repository, { clones, recordClone, hostFile, codeHost: host, git: stalled, timeoutMs: 20 }), /the clone of acme\/corpus took more than 20 ms/);
   assert.equal(clones.corpus, undefined);
   assert.ok(existsSync(staging), "git is still writing there, so nothing is removed under it");
-  await assert.rejects(ensureCloned(repository, { clones, hostFile, codeHost: host, git, timeoutMs: 20 }), /an earlier clone of it is still running/);
+  await assert.rejects(ensureCloned(repository, { clones, recordClone, hostFile, codeHost: host, git, timeoutMs: 20 }), /an earlier clone of it is still running/);
   assert.deepEqual(calls, [], "no second git was started beside the first");
   ends.stop();
   await new Promise((resolve) => setImmediate(resolve));
   assert.ok(!existsSync(staging), "the abandoned clone is cleared once git has ended");
-  assert.equal(await ensureCloned(repository, { clones, hostFile, codeHost: host, git }), "corpus", "and the folder is free for a clone again");
+  assert.equal(await ensureCloned(repository, { clones, recordClone, hostFile, codeHost: host, git }), "corpus", "and the folder is free for a clone again");
   assert.equal(calls.length, 1);
 });
 
 test("a staging folder an earlier clone left is never taken for a clone: it is cleared, and the clone is made again", async () => {
-  const { clones, host, hostFile, git, calls, root } = machine();
+  const { clones, recordClone, host, hostFile, git, calls, root } = machine();
   checkout(join(root, "repos", ".corpus.cloning"), "acme/corpus");
   writeFileSync(join(root, "repos", ".corpus.cloning", "half-made"), "x");
-  assert.equal(await ensureCloned({ name: "corpus", fullName: "acme/corpus" }, { clones, hostFile, codeHost: host, git }), "corpus");
+  assert.equal(await ensureCloned({ name: "corpus", fullName: "acme/corpus" }, { clones, recordClone, hostFile, codeHost: host, git }), "corpus");
   assert.equal(calls.length, 1, "cloned afresh");
   assert.ok(!existsSync(join(root, "repos", "corpus", "half-made")));
 });

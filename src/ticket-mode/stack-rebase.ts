@@ -18,6 +18,7 @@ import { ticketDir } from "./ticket-paths.ts";
 import type { TicketSettings } from "./settings.ts";
 import { conflictLine } from "./worker-files.ts";
 import type { Git } from "./worktree.ts";
+import { withoutKeys } from "../lib/without-keys.ts";
 
 /** The file `ticket:worktree --from` writes beside a ticket's files: the repository, branch and commit its worktree was made from. */
 export const STACK_BASE_FILE = "stack-base.json";
@@ -172,12 +173,12 @@ export async function mergedIn({ git, worktree, base, head }: {
  * the next sweep. A record a rebase wrote before is dropped. PURE.
  */
 export function afterMerge(record: StackBaseRecord, head: string, result: MergeResult, now: number, capped?: number): StackBaseRecord {
-  const { failed: _failed, rebased: _rebased, ...rest } = record;
+  const rest = withoutKeys(record, "failed", "rebased");
   if (!result.ok) {
     if (result.conflict === undefined) return { ...rest, seen: head };
     return { ...rest, seen: head, conflict: { head, files: result.conflict, ...(capped === undefined ? {} : { capped }) } };
   }
-  const { seen: _seen, conflict: _conflict, ...kept } = rest;
+  const kept = withoutKeys(rest, "seen", "conflict");
   // A merge that brought nothing in (the worker already merged the head) is not a merge agent-org made: the run is branched from the head, and nothing is claimed.
   return result.moved ? { ...kept, sha: result.to, merged: { from: result.from, to: result.to, at: now } } : { ...kept, sha: result.to };
 }

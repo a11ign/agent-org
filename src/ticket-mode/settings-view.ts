@@ -8,7 +8,7 @@
 // THE INPUT IS READ BY THE CALLER (`settings-read.ts`): each file's parsed object, the message each reader refused it with, the saved choices, the
 // queue's number of workers and the plugin install record. This module imports no reader, so a ticket-only machine with no project loads it.
 import type { ChoicePart, File, Group, Input, SchemaEntry } from "./config-schema.ts";
-import { GROUPS, inForceOf } from "./config-schema.ts";
+import { inForceOf } from "./config-schema.ts";
 /** The order the page draws its sections in: the three providers the chairman sees first, then the rest, with the machine's plumbing last (A11-146). */
 export const PAGE_ORDER: readonly Group[] = ["Tracker", "Exposure", "Code host", "Publisher", "Reviewer", "Conventions plugin", "Workers", "Events", "Project", "Machine"];
 import type { PluginInstall, PluginState } from "./plugins.ts";

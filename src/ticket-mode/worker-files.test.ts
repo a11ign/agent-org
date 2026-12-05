@@ -722,7 +722,7 @@ const WRITER = { run: "Run the a11ign:create-ticket skill for this request: {req
 /** The brief a run of `mode` is given, for the request "x" with nothing else chosen and the team `A11` on the Pick view. */
 const briefIn = (mode: TicketWriterMode, pickTeam: string | null = "A11") => writerBriefText({ writing: FAKE_TRACKER_WRITING, ...WRITER, request: "x", mode, placement: "auto", form: {}, dir: "/d", pickTeam });
 /** Each pattern is in the text: a brief is checked as one list of what it must say. */
-const says = (text: string, patterns: readonly RegExp[]): void => {
+const assertSaysEach = (text: string, patterns: readonly RegExp[]): void => {
   for (const pattern of patterns) assert.match(text, pattern);
 };
 
@@ -732,7 +732,7 @@ test("A11-135: the brief tells a run to run the create-ticket skill in full, in 
   for (const mode of ["quick", "grill"] as const) {
     for (const run of [WRITER.run, readme]) {
       const brief = writerBriefText({ writing: FAKE_TRACKER_WRITING, run, request: "x", mode, placement: "auto", form: {}, clones: {}, dir: "/d", pickTeam: "A11" });
-      says(brief, [/Run the `a11ign:create-ticket` skill in full/, /call the tracker's create-or-update tool with an `id`/]);
+      assertSaysEach(brief, [/Run the `a11ign:create-ticket` skill in full/, /call the tracker's create-or-update tool with an `id`/]);
       for (const banned of [/drafts only/i, /\bskip/i, /do not run the grill/i, /no plan/i, /create no ticket/i]) {
         assert.doesNotMatch(brief, banned, `${mode}: no instruction to skip a step (${banned})`);
       }
@@ -742,7 +742,7 @@ test("A11-135: the brief tells a run to run the create-ticket skill in full, in 
 
 test("A11-135: the brief states that the run files its own ticket, with the tracker's tools, and that it makes no draft", () => {
   const brief = briefIn("quick");
-  says(brief, [
+  assertSaysEach(brief, [
     /You file the ticket yourself, through the tracker's tools/,
     /`mcp__fake__create_ticket`, with no `id`/,
     /`mcp__fake__prepare_upload` and `mcp__fake__attach_upload`, naming only a ticket this run created\. Use the `mcp__fake__` tools\./,
@@ -755,7 +755,7 @@ test("A11-135: the brief states that the run files its own ticket, with the trac
 test("A11-135: the brief says where each choice of the form lands on the ticket", () => {
   const brief = writerBriefText({ writing: FAKE_TRACKER_WRITING, ...WRITER, request: "Show the requests\nA person made", mode: "quick", placement: "manual", form: { project: "Board", repo: "nbl-ui-netbox", goal: "Speed",
     priority: "high", parent: "A11-12" }, dir: "/state/tickets/writer/w1", pickTeam: "A11" });
-  says(brief, [
+  assertSaysEach(brief, [
     /^# New ticket: Show the requests$/m,
     /> Show the requests\n> A person made/,
     /for this request: Show the requests\nA person made\./,
@@ -775,7 +775,7 @@ const placedBrief = (placement: "auto" | "manual", form: WriterForm) =>
 
 test("A11-199: an auto brief leaves all five choices to the writer, and the priority to the request, as one of the tracker's numbers", () => {
   const brief = placedBrief("auto", {});
-  says(brief, [
+  assertSaysEach(brief, [
     /## The person's choices\n\nAuto placement: choose the project, repository, goal, priority and parent from the request, as the skill's Steps 7 and 8 say\./,
     /- \*\*Priority:\*\* the number of the form's priority when it names one, else the priority the request warrants, as one of these numbers: urgent 1, high 2, medium 3, low 4, none 0\./,
     /The description ends with `\*\*Repository:\*\* <repo>`: the form's repository or, when it names none, the one of the repositories below that holds the work, if one clearly does\./,
@@ -785,7 +785,7 @@ test("A11-199: an auto brief leaves all five choices to the writer, and the prio
 
 test("A11-199: a manual brief lists each choice the person made as a requirement, and leaves the rest to the writer", () => {
   const brief = placedBrief("manual", { project: "Board", priority: "low" });
-  says(brief, [
+  assertSaysEach(brief, [
     /Manual placement:\n- Project: Board \(the project of the ticket, by its name\)\n- Priority: low, number 4 \(the ticket's priority number\)\n\nThese are requirements\. Use them as given: you set each one on the ticket you file\. Each of the five not listed here is yours to choose from the request\./,
   ]);
   assert.doesNotMatch(brief, /Auto placement:|- Repository:|- Goal:|- Parent:/, "an unset choice is not a requirement");
@@ -795,7 +795,7 @@ test("A11-199: a manual brief lists each choice the person made as a requirement
 });
 
 test("A11-199: a manual brief with none of the five set says so, and leaves each to the writer", () => {
-  says(placedBrief("manual", {}), [/Manual placement, and the person set none of the five\. Each of the five not listed here is yours to choose from the request\./]);
+  assertSaysEach(placedBrief("manual", {}), [/Manual placement, and the person set none of the five\. Each of the five not listed here is yours to choose from the request\./]);
 });
 
 /** The brief of a request filed with the run's `team` on a machine whose Pick view lists `pickTeam`, for the request "x". */
@@ -811,7 +811,7 @@ const STEP_4 = /4\. \*\*Otherwise\*\* end needs-human, since no team is known\. 
 test("A11-267: the Team rule is one ordered list: the request's own team, the configured tracker team, the workspace's only team, and needs-human when none is left", () => {
   const brief = teamBrief("OPS", "A11");
   const rule = teamRuleOf(brief);
-  says(rule, [
+  assertSaysEach(rule, [
     /the first of these four that gives a team\. The skill's Step 6 takes the team from this brief, and asks nobody\./,
     /1\. \*\*The request's own team:\*\* `OPS`, the team the board set on this request\. File the ticket in it\./,
     /2\. \*\*The configured tracker team:\*\* `A11`, the team the Pick view lists\./,
@@ -826,14 +826,14 @@ test("A11-267: a request that carries a team names it first, over the Pick team;
   assert.match(requested, /1\. \*\*The request's own team:\*\* `OPS`/);
   assert.match(requested, /2\. \*\*The configured tracker team:\*\* `A11`/, "the Pick team is still the second step, and OPS is not the Pick team");
   const configured = teamRuleOf(teamBrief(null, "A11"));
-  says(configured, [STEP_1_NONE, /2\. \*\*The configured tracker team:\*\* `A11`, the team the Pick view lists\./, STEP_3, STEP_4]);
+  assertSaysEach(configured, [STEP_1_NONE, /2\. \*\*The configured tracker team:\*\* `A11`, the team the Pick view lists\./, STEP_3, STEP_4]);
   const neither = teamRuleOf(teamBrief(null, null));
-  says(neither, [STEP_1_NONE, /2\. \*\*The configured tracker team:\*\* no team is set on this machine\./, STEP_3, STEP_4]);
+  assertSaysEach(neither, [STEP_1_NONE, /2\. \*\*The configured tracker team:\*\* no team is set on this machine\./, STEP_3, STEP_4]);
 });
 
 test("A11-267: a board-filed request on a host with no Pick team names the team and does not tell the run to end needs-human for want of one", () => {
   const rule = teamRuleOf(teamBrief("A11", null));
-  says(rule, [/1\. \*\*The request's own team:\*\* `A11`, the team the board set on this request\. File the ticket in it\./, /2\. \*\*The configured tracker team:\*\* no team is set on this machine\./]);
+  assertSaysEach(rule, [/1\. \*\*The request's own team:\*\* `A11`, the team the board set on this request\. File the ticket in it\./, /2\. \*\*The configured tracker team:\*\* no team is set on this machine\./]);
   assert.doesNotMatch(rule, /1\. [^\n]*needs-human/, "step 1 names a team and ends nothing");
   assert.doesNotMatch(rule, /none: when the form names no parent and no team is set here, end needs-human/, "the old rule that ended every such run is gone");
 });
@@ -849,7 +849,7 @@ test("A11-199: the team rule says a parent the writer chooses under Auto sets th
 });
 
 test("A11-135: the brief keeps the duplicate check under Possible duplicates, and reads the tracker with read-only tools", () => {
-  says(briefIn("quick"), [
+  assertSaysEach(briefIn("quick"), [
     /read-only Fake tools \(`get`, `list`, `search`, `extract`\)/,
     /Name each one under "Possible duplicates" in the description, with the reason/,
     /Auto placement: choose the project, repository, goal, priority and parent from the request, as the skill's Steps 7 and 8 say\./,
@@ -857,7 +857,7 @@ test("A11-135: the brief keeps the duplicate check under Possible duplicates, an
 });
 
 test("A11-135: the outcome the board reads is created with the keys made, or needs-human with the reason and any key made before it", () => {
-  says(briefIn("quick"), [
+  assertSaysEach(briefIn("quick"), [
     /\{ "kind": "created", "created": \["A11-140"\] \}/,
     /\{ "kind": "needs-human", "reason": "<why the run cannot finish, which the board shows as its failure>", "created": \["A11-140"\] \}/,
     /Write `\/d\/outcome\.json` as the last thing you do/,
@@ -867,10 +867,10 @@ test("A11-135: the outcome the board reads is created with the keys made, or nee
 
 test("A11-135: quick runs the skill's unattended create, and grill runs the skill's grill with the person in the terminal, in each case then filing the same ticket", () => {
   const quick = briefIn("quick");
-  says(quick, [/You are unattended\. Nobody will answer a question: the skill's unattended create answers its own grill, and you file the ticket\./]);
+  assertSaysEach(quick, [/You are unattended\. Nobody will answer a question: the skill's unattended create answers its own grill, and you file the ticket\./]);
   assert.doesNotMatch(quick, /Nobody will answer a question: decide/, "the old quick text is gone");
   const grill = briefIn("grill");
-  says(grill, [
+  assertSaysEach(grill, [
     /You are interactive: the person is in this run's terminal\. Run the skill's grill with them: ask your questions one at a time, and wait for each answer before the next\./,
     /Write `created` only once the grill is done, the ticket is filed and its plan is attached\./,
   ]);
@@ -903,7 +903,7 @@ test("A11-124: the first prompt of a grill run asks its first question; a quick 
 });
 
 test("A11-94: the writer's brief names the one repository list it may read, and no other repository", () => {
-  says(briefIn("quick"), [/- `nbl-ui-netbox` at `\/r\/netbox`/, /read only; never change them/]);
+  assertSaysEach(briefIn("quick"), [/- `nbl-ui-netbox` at `\/r\/netbox`/, /read only; never change them/]);
 });
 
 test("A11-135: a writer's settings record each creation as it returns, and no other run's settings do", () => {

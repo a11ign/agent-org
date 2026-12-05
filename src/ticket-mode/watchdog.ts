@@ -19,6 +19,7 @@ import { pathToFileURL } from "node:url";
 import { realpathSync } from "node:fs";
 import { uptime } from "node:os";
 import type { HealthFigures } from "./health-figures.ts";
+import { attempt } from "../lib/attempt.ts";
 import { DEFECT_RESTARTS, hourOf, readRecord, restartsInHour, setUnreadableAside, watchdogPath, withRestart, writeRecord, type WatchdogReason, type WatchdogRecord, type WatchdogRestart, emptyRecord } from "./watchdog-record.ts";
 
 /** Queued runs could start and nothing has started for this long, in ms. */
@@ -150,11 +151,10 @@ export async function runWatchdog(deps: WatchdogDeps): Promise<Verdict> {
   const next = withRestart(record, restart);
   const thisHour = restartsThisHour(next, at);
   log(`watchdog: restarting the instance (${verdict.reason}): ${verdict.detail}. Restart ${next.count} in all, ${thisHour} this hour`);
-  try {
-    deps.restart();
-  } catch (err) {
-    log(`ERROR watchdog: the restart was refused: ${String((err as Error)?.message ?? err)}`);
-    throw err;
+  const restarted = attempt(() => deps.restart());
+  if (!restarted.ok) {
+    log(`ERROR watchdog: the restart was refused: ${String((restarted.error as Error)?.message ?? restarted.error)}`);
+    throw restarted.error;
   }
   writeRecord(recordPath, next);
   if (thisHour > DEFECT_RESTARTS) log(`watchdog: ${thisHour} restarts this hour, so the board asks for a defect ticket for the hour`);

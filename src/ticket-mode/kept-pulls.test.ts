@@ -2,7 +2,7 @@
 // module: the pull requests the board opened for a ticket and has not seen settle (A11-286)
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createFakeCodeHost, fakePullUrl } from "../plugins/fakes/code-host.ts";
+import { fakePullUrl } from "../plugins/fakes/code-host.ts";
 import { unlistedPulls } from "./board-view.ts";
 import { boardPullsOf, keptPullsOf, unwatchedPullsOf } from "./kept-pulls.ts";
 import { pullReviewsOf } from "./pool-reviewers.ts";

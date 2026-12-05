@@ -54,7 +54,7 @@ export function suggestionOf(records: readonly OutcomeRecord[], kinds: readonly 
 /** The repository and labels every one of `kinds` shares, or null when they are not all in one known repository. PURE. */
 function sharedKind(kinds: readonly TicketKind[]): SharedKind | null {
   const [first, ...rest] = kinds;
-  if (first?.repo == null || rest.some(({ repo }) => repo !== first.repo)) return null;
+  if (first === undefined || first.repo === null || rest.some(({ repo }) => repo !== first.repo)) return null;
   return { repo: first.repo, labels: first.labels.filter((label) => rest.every(({ labels }) => labels.includes(label))) };
 }
 

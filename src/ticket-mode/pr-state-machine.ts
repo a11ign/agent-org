@@ -20,6 +20,7 @@ import { MAX_CANCELLED_RUNS } from "./board-view/cancelled-rerun-words.ts";
 import { failedTestOf } from "./failure-words.ts";
 import { settledByPulls } from "./board-view/pull-settled.ts";
 import type { PullState } from "./source.ts";
+import { withoutKeys } from "../lib/without-keys.ts";
 
 /**
  * A failing check with what its job's log says of it: the lines to quote, and why it is the infrastructure's and not the code's, when it is. `refusals` are the log's lines that say the check refused
@@ -459,7 +460,7 @@ function namedNote({ reason, actor }: QueueRemoval): string {
 function rearmStep(pull: QueuePull, record: QueueHead, because: string): QueueStep {
   const blocked = noRearmBecause(pull, record);
   if (blocked === null) return { do: "ask-arm-bot", record, because };
-  const { refused: _earlier, ...rest } = record;
+  const rest = withoutKeys(record, "refused");
   const note = `removed from the merge queue: ${because}; not armed again: ${blocked}`;
   const kept = record.step === "held" && record.note !== undefined ? record.note : note;
   return answer({ ...rest, step: record.step === "held" ? "held" : "named", ...(startedRound(record) ? { roundEnded: true } : {}), note: kept }, [`${pull.url} was ${note}`]);
@@ -564,7 +565,7 @@ function toTheRun(pull: QueuePull, known: QueueHead): QueueStep {
 
 /** `record` without the line the card shows, and without an ask the arm bot refused: the pull request is in the queue. A rerun still to be judged is given up (A11-371): the pull request is queued, and the rerun was made for this head. PURE. */
 function withoutNote(record: QueueHead): QueueHead {
-  const { note: _note, refused: _refused, retry: _retry, ...rest } = record;
+  const rest = withoutKeys(record, "note", "refused", "retry");
   return record.step === "retrying" ? { ...rest, step: "rearmed" } : rest;
 }
 
@@ -581,7 +582,7 @@ function onRuns(pull: QueuePull, { known, runs, now }: On<"runs">): QueueStep {
     if (now - retry.at < RETRY_WAIT_MS) return answer(known);
     return sayingFirst([`${ejectedNote(names)}: the rerun had not concluded ${RETRY_WAIT_MS / 60_000} minutes after it was made (${pull.url})`], toTheRun(pull, known));
   }
-  const { retry: _retry, note: _note, ...rest } = known;
+  const rest = withoutKeys(known, "retry", "note");
   return { do: "record-flakes", head: known.head, candidates: retry.candidates, then: rearmStep(pull, { ...rest, step: "rearmed", rerunPassed: true }, `${names.join(", ")} passed on rerun`) };
 }
 
