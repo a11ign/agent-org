@@ -21,8 +21,9 @@ import type { Depth } from "../review-depth.ts";
 import { APP_TOKEN_MINT_TIMEOUT_MS, APP_TOKEN_SCRIPT, REVIEW_CHECKOUT_ROOT, reviewCheckoutPath, reviewerTokenDir, type ReviewerApp, type ReviewerEntry } from "./pull-request-spawn-orders.ts";
 import { uncommittedPathsIn, UNCOMMITTED_STATUS } from "./ci-class-and-spares.ts";
 import { closeReviewerAsync } from "./seat-reset.ts";
-import { GIT_TIMEOUT_MS, OUTSIDE_CHECKOUT_NOTE, REVIEW_GIT, TREE_INSTALL_TIMEOUT_MS, checkoutMismatch, checkoutRefusal, linkedCheckout, mintEnvironment, mintRefusal, mintedRefusal, removalLine, tokenCacheRefusal, tokenIsStale } from "./reviewer-start-steps.ts";
-import { REAL_LINK_FS, clearedBeforeInstall, installArgs, installFailed, installFinished, keyedPlan, linkCloneEntries, linkReviewDependencies, paneEnvironment, reviewRef, reviewRepoRootOf, reviewTreeLocation, reviewerToStart, uiStepFailed, uiSteps,
+import { GIT_TIMEOUT_MS, OUTSIDE_CHECKOUT_NOTE, REVIEW_GIT, TREE_INSTALL_TIMEOUT_MS, baseNameRefusal, changedPathsOf, checkoutMismatch, checkoutRefusal, linkedCheckout, mintEnvironment, mintRefusal, mintedRefusal, removalLine, reviewDiffRefusal,
+  tokenCacheRefusal, tokenIsStale, type ReviewDiff } from "./reviewer-start-steps.ts";
+import { REAL_LINK_FS, clearedBeforeInstall, installArgs, installFailed, installFinished, keyedPlan, linkCloneEntries, linkReviewDependencies, paneEnvironment, reviewRefsOf, reviewRepoRootOf, reviewTreeLocation, reviewerToStart, uiStepFailed, uiSteps,
   startInvocation, startRefusal, type CheckoutDeps, type LinkFs, type LinkResult } from "./reviewer-tokens-and-checkouts.ts";
 
 export { closeReviewerAsync };
@@ -124,7 +125,38 @@ export async function prepareReviewCheckoutAsync({ pr, session, trust = INSIDE, 
   }
 }
 
-/** {@link import("./reviewer-tokens-and-checkouts.ts").removeReviewCheckout} over an async `git`: the tree and its private ref removed, `null` when nothing is left, else why. */
+/**
+ * THE PULL REQUEST'S OWN DIFF, worked out by the tick (A11-375): pull request `pr`'s `base` is fetched by name into its private base ref, and `head` is diffed against its merge base with that, which is the
+ * file list the code host shows for the pull request. The reviewer is told this list and does not work it out: its sandbox cannot fetch, so its `origin/<base>` is whatever the clone last fetched, and against
+ * a stale one a branch that merged a newer `main` (agent-org#1970), or branched from one (a11ign#5755), carries every other ticket's files `main` gained since.
+ * NO FALLBACK: no base name, a fetch that fails or no merge base is a refusal, and never a diff against the clone's `origin/<base>`. It runs through `git` in the repository `session`'s checkout is made in,
+ * or in `given` when a caller names one.
+ */
+export async function reviewDiffAsync({ pr, session, base, head, git = defaultGitAsync, repoRoot: given }:
+  { pr: number; session: string; base: string; head: string; git?: GitAsync; repoRoot?: string; }): Promise<ReviewDiff | { refusal: string; }> {
+  const where = baseNameRefusal(pr, base) ?? reviewTreeLocation(session, given);
+  if ("refusal" in where) return where;
+  return diffOrRefusal({ git, repoRoot: where.repoRoot, ref: where.baseRef(pr), base, head }, pr);
+}
+
+/** {@link diffAgainstFetchedBase} for `where`, or the refusal for pull request `pr` naming why a git call of it threw. */
+async function diffOrRefusal(where: Parameters<typeof diffAgainstFetchedBase>[0], pr: number): Promise<ReviewDiff | { refusal: string; }> {
+  try {
+    return await diffAgainstFetchedBase(where);
+  } catch (err) {
+    return reviewDiffRefusal(pr, where.base, err);
+  }
+}
+
+/** Fetches `base` into `ref` in `repoRoot`, then answers what `head` changes since its merge base with that: every call through `git`, which rejects when one fails. */
+async function diffAgainstFetchedBase({ git, repoRoot, ref, base, head }: { git: GitAsync; repoRoot: string; ref: string; base: string; head: string; }): Promise<ReviewDiff> {
+  await git("git", ["-C", repoRoot, ...REVIEW_GIT.fetchBase(base, ref)]);
+  const baseTip = (await git("git", ["-C", repoRoot, ...REVIEW_GIT.head(ref)])).trim();
+  const mergeBase = (await git("git", ["-C", repoRoot, ...REVIEW_GIT.mergeBase(ref, head)])).trim();
+  return { base, baseTip, mergeBase, head, files: changedPathsOf(await git("git", ["-C", repoRoot, ...REVIEW_GIT.changedPaths(mergeBase, head)])) };
+}
+
+/** {@link import("./reviewer-tokens-and-checkouts.ts").removeReviewCheckout} over an async `git`: the tree and its private refs removed, `null` when nothing is left, else why. */
 export async function removeReviewCheckoutAsync({ pr, session, key = "", git = defaultGitAsync, exists = existsSync, root = REVIEW_CHECKOUT_ROOT, repoRoot: given, record = recordRemoval }:
   { pr: number; session: string; key?: string; } & CheckoutDepsAsync): Promise<string | null> {
   const path = reviewCheckoutPath(session, root);
@@ -135,7 +167,7 @@ export async function removeReviewCheckoutAsync({ pr, session, key = "", git = d
   try {
     if (exists(path)) await removeLoggedCheckoutAsync({ path, session, git, repoRoot, record });
     if (exists(path)) return `${path} is still there after \`git worktree remove\``;
-    await git("git", ["-C", repoRoot, ...REVIEW_GIT.dropRef(reviewRef(pr, key))]);
+    for (const ref of reviewRefsOf(pr, key)) await git("git", ["-C", repoRoot, ...REVIEW_GIT.dropRef(ref)]);
     return null;
   } catch (err) {
     return `could not remove ${path} (${firstLine(err)})`;

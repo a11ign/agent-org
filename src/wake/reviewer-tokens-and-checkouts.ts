@@ -107,6 +107,15 @@ export const REPO_ROOT = HOME_CHECKOUT;
  */
 export const reviewRef = (pr: number, key: string = "") => (key === "" ? `refs/review/pr-${pr}` : `refs/review/${key}/pr-${pr}`);
 
+/**
+ * The private ref pull request `pr`'s BASE BRANCH is fetched into, in the repository of `key`, beside its head's {@link reviewRef} (A11-375): the tick works out the pull request's own diff against it, from a fetch made at that
+ * moment. Not `origin/<base>`: that is whatever the clone last fetched, which can be days old, and a reviewer's sandbox cannot fetch it fresh. Not `FETCH_HEAD`, for `reviewRef`'s reason.
+ */
+export const reviewBaseRef = (pr: number, key: string = "") => `${reviewRef(pr, key)}-base`;
+
+/** Every private ref the review of pull request `pr` in the repository of `key` keeps: its head's, then its base's (A11-375). A removal drops each. */
+export const reviewRefsOf = (pr: number, key: string = ""): string[] => [reviewRef(pr, key), reviewBaseRef(pr, key)];
+
 /** The one real install: `pnpm` in `cwd`, which throws on a non-zero exit with the child's stderr on the error. */
 const defaultInstall: TreeInstall = ({ cwd, args }) => {
   const pnpm = pnpmCliInvocation(args);
@@ -228,7 +237,7 @@ export function removeReviewCheckout({ pr, session, key = "", git = defaultGit, 
   try {
     if (exists(path)) removeLoggedCheckout({ path, session, git, repoRoot, record });
     if (exists(path)) return `${path} is still there after \`git worktree remove\``;
-    git("git", ["-C", repoRoot, ...REVIEW_GIT.dropRef(reviewRef(pr, key))]);
+    for (const ref of reviewRefsOf(pr, key)) git("git", ["-C", repoRoot, ...REVIEW_GIT.dropRef(ref)]);
     return null;
   } catch (err) {
     return `could not remove ${path} (${firstLine(err)})`;
@@ -379,12 +388,12 @@ function reviewTreeSource(session: string, given: string | undefined, link: Chec
   return { repoRoot: where.repoRoot, ref: where.ref, linkDependencies: link ?? (where.keyed ? linkKeyedDependencies : linkReviewDependencies) };
 }
 
-/** Where `session`'s tree is fetched from and into, without the dependency step (`reviewer-start-async.ts` brings its own): `keyed` says which of the two default link steps applies. */
-export function reviewTreeLocation(session: string, given: string | undefined): { repoRoot: string; ref: (pr: number) => string; keyed: boolean; } | { refusal: string; } {
+/** Where `session`'s tree is fetched from and into, without the dependency step (`reviewer-start-async.ts` brings its own): `baseRef` is where its base branch is fetched into (A11-375), and `keyed` says which of the two default link steps applies. */
+export function reviewTreeLocation(session: string, given: string | undefined): { repoRoot: string; ref: (pr: number) => string; baseRef: (pr: number) => string; keyed: boolean; } | { refusal: string; } {
   const where = given === undefined ? reviewRepoRootOf(session) : { repoRoot: given };
   if ("refusal" in where) return where;
   const key = reviewerInstance(session)?.key ?? "";
-  return { repoRoot: where.repoRoot, ref: (pr) => reviewRef(pr, key), keyed: key !== "" };
+  return { repoRoot: where.repoRoot, ref: (pr) => reviewRef(pr, key), baseRef: (pr) => reviewBaseRef(pr, key), keyed: key !== "" };
 }
 
 /**

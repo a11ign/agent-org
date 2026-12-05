@@ -33,7 +33,33 @@ export const REVIEW_GIT = {
   at: () => ["rev-parse", "HEAD"],
   remove: (path: string) => ["worktree", "remove", "--force", path],
   dropRef: (ref: string) => ["update-ref", "-d", ref],
+  /**
+   * The pull request's base branch `base`, by name, into its private ref `ref` and no other (A11-375): never `origin/<base>`, which is only as fresh as the clone's last fetch. `--refmap=` stops git updating
+   * the clone's `origin/<base>` beside it, as it does for a fetch of a branch the remote's configured refspec maps.
+   */
+  fetchBase: (base: string, ref: string) => ["fetch", "--quiet", "--refmap=", "origin", `+refs/heads/${base}:${ref}`],
+  mergeBase: (ref: string, head: string) => ["merge-base", ref, head],
+  /** The paths `head` changes since `mergeBase`: both sides of a rename, as `src/lib/changed-files.ts` explains, NUL-separated so no path is quoted. */
+  changedPaths: (mergeBase: string, head: string) => ["diff", "--name-only", "--no-renames", "-z", mergeBase, head],
 };
+
+/**
+ * A pull request's own diff, as the code host lists its files (A11-375): `head` against the merge base of `head` with `base` as it is NOW, fetched by the tick, so a `main` the branch merged in is not
+ * this pull request's. `baseTip` is the base branch's commit it was worked out against, and `files` every path it changes, both sides of a rename.
+ */
+export type ReviewDiff = Readonly<{ base: string; baseTip: string; mergeBase: string; head: string; files: readonly string[] }>;
+
+/** The refusal for pull request `pr` when `base` cannot name a branch to fetch (none given, or a name a refspec would read as more than a branch), else `null`. PURE. */
+export function baseNameRefusal(pr: number, base: string): { refusal: string; } | null {
+  if (base === "") return { refusal: `no review diff for PR #${pr}: the code host gave no base branch for it, so its own diff cannot be worked out` };
+  return /^(?!-)[\w./-]+$/.test(base) && !base.includes("..") ? null : { refusal: `no review diff for PR #${pr}: its base \`${base}\` is not a branch name this checkout fetches` };
+}
+
+/** The refusal for pull request `pr` when a git call of its review diff against `base` threw `err`. PURE. */
+export const reviewDiffRefusal = (pr: number, base: string, err: unknown): { refusal: string; } => ({ refusal: `no review diff for PR #${pr} against ${base} (${firstLine(err)})` });
+
+/** The paths in `output`, what `git diff --name-only -z` printed, in its order. PURE. */
+export const changedPathsOf = (output: string): string[] => output.split("\0").filter((path) => path !== "");
 
 /** The refusal when the tree is not at the head asked for or is not there, else `null`. PURE. */
 export function checkoutMismatch({ pr, path, head, at, present }: { pr: number; path: string; head: string; at: string; present: () => boolean; }): { refusal: string; } | null {

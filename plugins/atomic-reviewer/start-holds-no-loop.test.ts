@@ -46,7 +46,7 @@ const config = JSON.parse(process.argv[2]);
 const { pr, head, label } = config;
 await loadReviewerGate();
 const seeded = createFakeCodeHost("worker-bot");
-seeded.seedPull(config.owner + "/" + config.cloneName, 7, { head, state: "open", trust: "inside", settled: true, reviews: [] });
+seeded.seedPull(config.owner + "/" + config.cloneName, 7, { head, state: "open", trust: "inside", settled: true, reviews: [], view: { baseRefName: "main" } });
 const state = await seeded.readReviewState(pr);
 const refused = () => { throw new Error("a synchronous exec was reached"); };
 const deps = fakePluginDeps({ exec: refused, execAsync: realExecAsync, env: { CODEX_HOME: join(config.root, "codex") }, clones: { [config.cloneName]: config.clone }, log: () => undefined });
@@ -125,13 +125,15 @@ esac`);
   *) n=$(cat "$STUB_DIR/reads" 2>/dev/null || echo 0); echo $((n + 1)) > "$STUB_DIR/reads"
      if [ "$n" -gt 0 ]; then printf '1\\t%s\\tclaimed by work at %s, lease 60 min\\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$(date -u +%Y-%m-%dT%H:%M:%S.000Z)"; fi ;;
 esac`);
-  // git: a worktree add makes the tree with a manifest that declares one package; rev-parse answers the head and the clone's common dir; status is clean.
+  // git: a worktree add makes the tree with a manifest that declares one package; rev-parse answers the head and the clone's common dir; the review diff (A11-375) lists one path; status is clean.
   stub(bin, "git", `case "$*" in
   *"worktree add"*) tree=""; prev=""; for arg in "$@"; do if [ "$prev" = "--detach" ]; then tree="$arg"; fi; prev="$arg"; done
      mkdir -p "$tree" && echo '{"devDependencies":{"left-pad":"1.0.0"}}' > "$tree/package.json" ;;
   *"worktree remove"*) for last; do :; done; rm -rf "\${last:?}" ;;
   *"--git-common-dir"*) echo "$STUB_CLONE/.git" ;;
   *"rev-parse --verify"*|*"rev-parse HEAD"*) echo "${HEAD}" ;;
+  *"merge-base"*) echo "${HEAD}" ;;
+  *"diff --name-only"*) printf 'src/a.ts\\0' ;;
   *) ;;
 esac`);
   // pnpm: the install makes the package the manifest declares, in the tree it runs in.
@@ -161,7 +163,8 @@ test("A11-379: starting a reviewer through the real port makes no synchronous sp
   const { scenario, calls, treesRoot } = await runScenario("start");
   assert.deepEqual(scenario.answers.start, { label: LABEL }, "the start answered its label");
   assert.deepEqual(scenario.worst, [], "the blocking ledger counted no synchronous spawn");
-  for (const [program, text] of [["herdr", "workspace list"], ["git", "fetch --quiet origin"], ["git", "worktree add"], ["pnpm", "install"], ["git", "--git-common-dir"], ["gh", "--method POST"],
+  for (const [program, text] of [["herdr", "workspace list"], ["git", "fetch --quiet origin"], ["git", "worktree add"], ["git", "fetch --quiet --refmap= origin +refs/heads/main:"], ["git", "merge-base"], ["git", "diff --name-only"],
+    ["pnpm", "install"], ["git", "--git-common-dir"], ["gh", "--method POST"],
     ["herdr", "workspace create"], ["herdr", "agent start"], ["herdr", "agent prompt"]]) {
     assert.ok(reached(calls, program, text), `${program} ${text} ran: ${calls.join(" | ")}`);
   }

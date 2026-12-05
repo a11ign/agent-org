@@ -55,6 +55,11 @@ export async function runLocalReview(deps: LocalReviewDeps): Promise<LocalReview
   const base = await localBaseOf(git, deps.baseBranch);
   const tree = (await git(["rev-parse", "--show-toplevel"])).trim();
   const head = (await git(["rev-parse", "HEAD"])).trim();
+  const stale = await fetchBase(git, base);
+  if (stale !== null) {
+    writeLocalReview(join(ticketDir, LOCAL_REVIEW_RECORD_FILE), tree, { head, base, at: new Date(deps.now()).toISOString(), verdict: null, review: null, problem: stale });
+    return { code: 2, out: `ticket:review-local: no verdict at ${short(head)}: ${stale}. Say so under \`## Local review\` in the pull request body.\n` };
+  }
   const diff = await git(["diff", `${base}...HEAD`]);
   const why = await unreviewable(git, base, diff);
   if (why !== null) return { code: 2, out: `ticket:review-local: nothing was reviewed: ${why}.\n` };
@@ -70,6 +75,26 @@ export async function runLocalReview(deps: LocalReviewDeps): Promise<LocalReview
     return { code: 2, out: `ticket:review-local: no verdict at ${short(head)}: ${reply.problem}. Say so under \`## Local review\` in the pull request body.\n` };
   }
   return recordReply(deps, { tree, dir, record, reply: reply.text });
+}
+
+/** The `git fetch` that brings `base`, an `origin/<branch>` that `localBaseOf` named, up to the remote's branch. PURE. */
+export const fetchBaseArgs = (base: string): string[] => {
+  const branch = base.replace(/^origin\//, "");
+  return ["fetch", "--quiet", "origin", `+refs/heads/${branch}:refs/remotes/${base}`];
+};
+
+/**
+ * THE BASE IS FETCHED FIRST (A11-375), through the worktree's `git`: null once `base` is fresh, else why it could not be. `origin/<base>` is only as fresh as the worktree's last fetch, and against a stale one a
+ * branch that merged a newer `main` carries every file `main` gained since, which the reviewer then reports as this change's out-of-Region paths. A fetch that fails is a recorded "no verdict" with the reason,
+ * never a review against the stale base.
+ */
+async function fetchBase(git: LocalReviewDeps["git"], base: string): Promise<string | null> {
+  try {
+    await git(fetchBaseArgs(base));
+    return null;
+  } catch (error) {
+    return `${base} could not be fetched, so the diff against it may hold work that is not this change's: ${firstLine(error)}`;
+  }
 }
 
 /** Why the tree cannot be reviewed as it is (uncommitted changes, or nothing to review), or null when it can. */

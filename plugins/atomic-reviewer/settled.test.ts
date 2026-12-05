@@ -11,6 +11,7 @@ import { reviewingHelpers } from "../../src/plugins/reviewing-helpers.ts";
 import { REPO } from "../../src/project-identity.ts";
 import { loadReviewerGate } from "../../src/ticket-mode/reviewer-port.ts";
 import { atomicReviewerPort, REVIEWER_ENDED_CONFIRM_MS } from "./port.ts";
+import { answeredReviewDiff } from "./review-diff.test.support.ts";
 
 const PR = `https://github.com/${REPO}/pull/7`;
 const LABEL = "reviewer-7";
@@ -36,7 +37,7 @@ function portFor(seat: { status: string | null; paneGone?: boolean }, { seeded =
   const codeHost = createFakeCodeHost("worker-bot");
   if (seeded) codeHost.seedPull(REPO, 7, { head: HEAD, state: "open", trust: "inside", settled: true, reviews: [] });
   const helpers = reviewingHelpers({ session: "tickets", run: () => { throw new Error("no synchronous herdr call is expected"); }, runAsync: run, codeHost: () => codeHost, clones: {}, instance: "work", heads: new Map([[LABEL, HEAD]]) });
-  const port = atomicReviewerPort(helpers, { now: () => clock.at });
+  const port = atomicReviewerPort(helpers, { now: () => clock.at, reviewDiff: answeredReviewDiff().reviewDiff });
   return { port, clock, calls };
 }
 

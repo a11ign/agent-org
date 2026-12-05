@@ -14,9 +14,9 @@ import { join } from "node:path";
 import type { ListedAgent } from "../../src/herdr-agents.ts";
 import type { CodeHost, ReviewState } from "../../src/plugins/contracts/code-host.ts";
 import type { CloseAnswer, PromptAnswer, RepostAnswer, RetireAnswer, ReviewBrief, ReviewerDialog, ReviewerPort, ReviewerRef, ReviewerSettled } from "../../src/plugins/contracts/reviewer.ts";
-import type { DoorRunAsync, ReviewerBoard, ReviewerGate, ReviewerHelpers } from "../../src/plugins/manifest.ts";
+import type { DoorRunAsync, ReviewDiff, ReviewerBoard, ReviewerGate, ReviewerHelpers } from "../../src/plugins/manifest.ts";
 import type { Ensured } from "./codex-trust.ts";
-import { reviewWords, rereviewWords } from "./prompt.ts";
+import { reviewDiffWords, reviewWords, rereviewWords } from "./prompt.ts";
 import { answerDialog, readPaneDialog } from "./reviewer-dialog.ts";
 
 /** The cause the reviewer is started for: the gate's `draft-awaiting-verdict`, the one a ready pull request is reviewed under. */
@@ -70,6 +70,8 @@ const gateOf = ({ helpers }: Context): ReviewerGate => helpers.gate();
 export type Seams = Readonly<{
   spawn?: ReviewerGate["wake"]["spawnReviewerAsync"];
   checkout?: ReviewerGate["wake"]["prepareReviewCheckoutAsync"];
+  /** Works out the pull request's own diff against its base as the code host has it now (A11-375). */
+  reviewDiff?: ReviewerGate["wake"]["reviewDiffAsync"];
   removeCheckout?: ReviewerGate["wake"]["removeReviewCheckoutAsync"];
   uncommittedPaths?: (path: string) => Promise<string[]>;
   exists?: (path: string) => boolean;
@@ -89,6 +91,7 @@ export type Seams = Readonly<{
 
 const spawnOf = (context: Context) => context.seams.spawn ?? gateOf(context).wake.spawnReviewerAsync;
 const checkoutSeam = (context: Context) => context.seams.checkout ?? gateOf(context).wake.prepareReviewCheckoutAsync;
+const reviewDiffSeam = (context: Context) => context.seams.reviewDiff ?? gateOf(context).wake.reviewDiffAsync;
 const removeCheckoutOf = (context: Context) => context.seams.removeCheckout ?? gateOf(context).wake.removeReviewCheckoutAsync;
 const uncommittedPathsOf = (context: Context) => context.seams.uncommittedPaths ?? gateOf(context).wake.uncommittedPathsOfAsync;
 const existsOf = (context: Context) => context.seams.exists ?? existsSync;
@@ -291,6 +294,8 @@ async function startReviewer(context: Context, ref: ReviewerRef, brief: ReviewBr
   if (stale) await closeWorkspace(board.runAsync, board.session, seat.label);
   const tree = await onClone(context, seat, () => checkoutSeam(context)({ pr: seat.number, session: seat.label, trust: trust.INSIDE, ...rootOf(seat) }));
   if ("refusal" in tree) return tree;
+  const diff = await reviewDiffOf(context, seat, { view: state.view, head: tree.head });
+  if ("refusal" in diff) return { refusal: `no reviewer for ${pr}: ${diff.refusal}` };
   // Codex's trust comes before the claim and the spawn: a repository it has not been told to trust stops the reviewer on a dialog nobody answers (A11-221).
   const untrusted = await trustCodexFor(context, { pr, tree: tree.path });
   if (untrusted !== null) return { refusal: untrusted };
@@ -305,7 +310,7 @@ async function startReviewer(context: Context, ref: ReviewerRef, brief: ReviewBr
     await giveUpClaim();
     return started;
   }
-  const prompted = await sendPrompt(context, seat, state, ref, brief);
+  const prompted = await sendPrompt(context, seat, { state, diff }, ref, brief);
   if ("refusal" in prompted) {
     await giveUpClaim();
     return { refusal: `no reviewer for ${pr}: ${prompted.refusal}` };
@@ -420,9 +425,22 @@ function herdrOf(context: Context): (args: string[]) => Promise<string> {
   return (args) => runAsync(args[0] === "--session" && args[1] === boardOf(context).herdr.ORG_SESSION ? ["--session", session, ...args.slice(2)] : args);
 }
 
+/**
+ * The pull request's own diff at `head` (A11-375), against the base the code host names for it (`baseRefName` of the review state's `view`), worked out in `seat`'s clone after the git work `context` began there before.
+ * Asked for every prompt, a start's and a reprompt's, since the base may have moved in between. A view that names no base is refused by the diff, as a fetch that fails is: the reviewer is never sent a list worked out
+ * against the clone's own `origin/<base>`.
+ */
+function reviewDiffOf(context: Context, seat: Seat, { view, head }: Readonly<{ view: ReviewState["view"]; head: string }>): Promise<ReviewDiff | Readonly<{ refusal: string }>> {
+  const base = typeof view.baseRefName === "string" ? view.baseRefName : "";
+  return onClone(context, seat, () => reviewDiffSeam(context)({ pr: seat.number, session: seat.label, base, head, ...rootOf(seat) }));
+}
+
+/** What a prompt is written from: the pull request as the code host read it, and its own diff. */
+type PromptFacts = Readonly<{ state: ReviewState; diff: ReviewDiff }>;
+
 /** Sends the seat's agent its prompt (`promptWords`). */
-async function sendPrompt(context: Context, seat: { label: string; key: string }, state: ReviewState, ref: ReviewerRef, brief: ReviewBrief | undefined): Promise<{ sent: true } | { refusal: string }> {
-  const words = promptWords(context, seat, state, ref, brief);
+async function sendPrompt(context: Context, seat: { label: string; key: string }, facts: PromptFacts, ref: ReviewerRef, brief: ReviewBrief | undefined): Promise<{ sent: true } | { refusal: string }> {
+  const words = promptWords(context, seat, facts, ref, brief);
   const board = boardOf(context);
   const { session, runAsync } = board;
   try {
@@ -435,15 +453,15 @@ async function sendPrompt(context: Context, seat: { label: string; key: string }
 
 /**
  * What a seat's reviewer is sent (A11-156): the gate's own verdict prompt for the seat's repository, with the ticket's Done-when and the post-merge rule after it, or, for a re-review of a head that
- * already has this reviewer's block, the re-review brief in its place (the gate's prompt says the head has no verdict, which is no longer true of it).
+ * already has this reviewer's block, the re-review brief in its place (the gate's prompt says the head has no verdict, which is no longer true of it). Both carry `diff`, the pull request's own diff (A11-375), after the gate's words.
  */
-function promptWords(context: Context, seat: { label: string; key: string }, state: ReviewState, { pr: url, head }: ReviewerRef, brief: ReviewBrief | undefined): string {
+function promptWords(context: Context, seat: { label: string; key: string }, { state, diff }: PromptFacts, { pr: url, head }: ReviewerRef, brief: ReviewBrief | undefined): string {
   const { orders } = gateOf(context);
   const pr = { ...state.view, repoKey: seat.key };
   if (brief?.rereview !== undefined) {
-    return rereviewWords({ number: Number(state.view.number), head, pr: url, roleFile: orders.reviewerRoleFile(pr), replies: brief.rereview.replies, ...(brief.rereview.body === undefined ? {} : { body: brief.rereview.body }), ...(brief.rereview.decisions === undefined ? {} : { decided: brief.rereview.decisions }), ...(brief.rereview.planDecisions === undefined ? {} : { planChanged: brief.rereview.planDecisions }), ...(brief.rereview.unsupported === undefined ? {} : { unsupported: brief.rereview.unsupported }), doneWhen: brief.doneWhen, ...(brief.decisions === undefined ? {} : { decisions: brief.decisions }), ...(brief.planDecisions === undefined ? {} : { planDecisions: brief.planDecisions }), ...(brief.escalation === undefined ? {} : { escalation: brief.escalation }), ...(brief.step === undefined ? {} : { step: brief.step }), ...(brief.closing === undefined ? {} : { closing: brief.closing }), ...(state.unrequiredRed === undefined ? {} : { unrequiredRed: state.unrequiredRed }) });
+    return rereviewWords({ number: Number(state.view.number), head, pr: url, roleFile: orders.reviewerRoleFile(pr), replies: brief.rereview.replies, ...(brief.rereview.body === undefined ? {} : { body: brief.rereview.body }), ...(brief.rereview.decisions === undefined ? {} : { decided: brief.rereview.decisions }), ...(brief.rereview.planDecisions === undefined ? {} : { planChanged: brief.rereview.planDecisions }), ...(brief.rereview.unsupported === undefined ? {} : { unsupported: brief.rereview.unsupported }), doneWhen: brief.doneWhen, ...(brief.decisions === undefined ? {} : { decisions: brief.decisions }), ...(brief.planDecisions === undefined ? {} : { planDecisions: brief.planDecisions }), ...(brief.escalation === undefined ? {} : { escalation: brief.escalation }), ...(brief.step === undefined ? {} : { step: brief.step }), ...(brief.closing === undefined ? {} : { closing: brief.closing }), ...(state.unrequiredRed === undefined ? {} : { unrequiredRed: state.unrequiredRed }), diff });
   }
-  return reviewWords(orders.awaitingVerdictPrompt(pr, orders.reviewHeadsOf(state.view, head, "settled")), brief, state.unrequiredRed);
+  return reviewWords(`${orders.awaitingVerdictPrompt(pr, orders.reviewHeadsOf(state.view, head, "settled"))}\n\n${reviewDiffWords(diff)}`, brief, state.unrequiredRed);
 }
 
 /**
@@ -579,12 +597,20 @@ async function repromptReviewer(context: Context, ref: ReviewerRef, brief: Revie
   const { pr } = ref;
   const seat = seatOf(context, pr);
   if ("refusal" in seat) return seat;
-  const state = codeHostOf(context).peekReviewState?.(pr) ?? null;
-  if (state === null) return { refusal: `no reprompt for ${pr}: the pull request could not be read` };
-  const sent = await sendPrompt(context, seat, state, ref, brief);
+  const facts = await promptFactsOf(context, seat, ref);
+  if ("refusal" in facts) return { refusal: `no reprompt for ${pr}: ${facts.refusal}` };
+  const sent = await sendPrompt(context, seat, facts, ref, brief);
   if ("refusal" in sent) return { refusal: `no reprompt for ${pr}: ${sent.refusal}` };
   forgetIdle(context, seat.label);
   return { prompted: true };
+}
+
+/** What `seat`'s prompt for `ref` is written from, through `context`: the pull request as the code host last read it, and its own diff worked out now (A11-375); or why there is none. */
+async function promptFactsOf(context: Context, seat: Seat, ref: ReviewerRef): Promise<PromptFacts | Readonly<{ refusal: string }>> {
+  const state = codeHostOf(context).peekReviewState?.(ref.pr) ?? null;
+  if (state === null) return { refusal: "the pull request could not be read" };
+  const diff = await reviewDiffOf(context, seat, { view: state.view, head: ref.head });
+  return "refusal" in diff ? diff : { state, diff };
 }
 
 async function closeReviewer(context: Context, { pr, head }: ReviewerRef): Promise<CloseAnswer> {
