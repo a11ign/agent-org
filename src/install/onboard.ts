@@ -42,7 +42,7 @@
 // App's key is copied and never printed.
 //
 // IT ENDS BY DIAGNOSING: the same checks `agent-org doctor` runs are printed, so the person sees whether the machine is ready.
-import { existsSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
@@ -65,7 +65,7 @@ import { ensureBun } from "./bun.ts";
 import { chromiumProblems, chromiumReport, lacksLibraries, PLAYWRIGHT_CLI, type ChromiumReport } from "./chromium.ts";
 import { defaultServiceDeps, ServiceRefusal, startService, TailnetRefusal, updateChannelPath, type RunResult, type ServiceName, type Started, type UpdateChannel } from "./service.ts";
 import { DEFAULT_TERMINAL_PORT, herdrConfigDir, pluginRoot, TERMINAL_PLUGIN, terminalAddress } from "./terminal.ts";
-import { handInstallCommand, HerdrInstallRefusal, herdrInstallDir, installHerdr, TOOL_HERDR_VERSION } from "./herdr-install.ts";
+import { handInstallCommand, HerdrInstallRefusal, herdrInstallDir, installHerdr, realHerdrInstallDeps, TOOL_HERDR_VERSION } from "./herdr-install.ts";
 import { HERDR_INTEGRATIONS, integrationInstallCommand, newestPluginTag, type HerdrIntegration } from "./herdr-upkeep.ts";
 import { writeAtomic } from "./write-atomic.ts";
 import { defaultGh } from "../lib/tool-version-agreement.ts";
@@ -859,18 +859,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ? realpathSync(process.arg
         },
         writeExecutable: (path, data) => writeAtomic(path, data, 0o755),
       }),
-      installHerdr: () => installHerdr({
-        home, env: process.env, platform: process.platform, arch: process.arch,
-        download: async (url) => {
-          const response = await fetch(url, { signal: AbortSignal.timeout(120_000) });
-          if (!response.ok) throw new Error(`answered ${response.status}`);
-          return Buffer.from(await response.arrayBuffer());
-        },
-        writeExecutable: (path, data) => writeAtomic(path, data, 0o755),
-        place: (from, to) => renameSync(from, to),
-        remove: (path) => rmSync(path, { force: true }),
-        versionOf: (path) => { const result = runProgram(path, ["--version"]); return result.status === 0 ? result.stdout : null; },
-      }),
+      installHerdr: () => installHerdr(realHerdrInstallDeps({ home, env: process.env, platform: process.platform, arch: process.arch })),
       putOnPath: (dir) => { process.env.PATH = [process.env.PATH, dir].filter(Boolean).join(delimiter); },
       herdrPlugins: () => readOrNull(join(herdrConfigDir(process.env, home), "plugins.json")),
       newestPluginTag: (repo) => newestPluginTag(repo),

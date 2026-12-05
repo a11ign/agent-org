@@ -8,9 +8,12 @@
 // the script does, against the pinned entry: `https://herdr.dev/latest.json` carries a `releases` object keyed by version, with the same `assets` and `sha256` for each as the script reads for
 // the newest. The download is checked against that SHA-256, and a binary that does not print the pinned version is never put in place. It never falls back to the newest version.
 import { createHash } from "node:crypto";
+import { renameSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { herdrVersionOf } from "./herdr-upkeep.ts";
 import type { Env } from "./paths.ts";
+import { runProgram } from "./plugin-install.ts";
+import { writeAtomic } from "./write-atomic.ts";
 
 /**
  * The herdr version every machine on this release runs: what `herdr --version` prints on the agents host (read 2026-10-24).
@@ -69,6 +72,25 @@ export type HerdrInstallDeps = Readonly<{
   /** What `<path> --version` prints, or null when the program cannot run. */
   versionOf: (path: string) => string | null;
 }>;
+
+/** How long the download of herdr may take. */
+const DOWNLOAD_TIMEOUT_MS = 120_000;
+
+/** The install's seams on this machine: the download over the network, the files written for real, and the version read by running the binary. What onboard and `doctor --fix` install herdr with (A11-500). */
+export function realHerdrInstallDeps({ home, env, platform, arch }: Pick<HerdrInstallDeps, "home" | "env" | "platform" | "arch">): HerdrInstallDeps {
+  return {
+    home, env, platform, arch,
+    download: async (url) => {
+      const response = await fetch(url, { signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS) });
+      if (!response.ok) throw new Error(`answered ${response.status}`);
+      return Buffer.from(await response.arrayBuffer());
+    },
+    writeExecutable: (path, data) => writeAtomic(path, data, 0o755),
+    place: (from, to) => renameSync(from, to),
+    remove: (path) => rmSync(path, { force: true }),
+    versionOf: (path) => { const result = runProgram(path, ["--version"]); return result.status === 0 ? result.stdout : null; },
+  };
+}
 
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 const stringAt = (from: unknown, key: string): string | null => (isObject(from) && typeof from[key] === "string" ? from[key] : null);
