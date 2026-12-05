@@ -24,6 +24,7 @@ import { fileURLToPath } from "node:url";
 
 import ts from "typescript";
 import { parse } from "yaml";
+import { withoutKeys } from "./lib/without-keys.ts";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const CONSUMER = process.env["A11IGN_CHECKOUT"];
@@ -260,6 +261,24 @@ const stepIndex = (steps: readonly Step[], pattern: RegExp): number => steps.fin
 /** An excuse: `if:` or `continue-on-error` on the job or the step lets the tag go ahead past a red check. */
 const excused = (thing: { if?: unknown; "continue-on-error"?: unknown } | undefined): boolean => thing?.if !== undefined || thing?.["continue-on-error"] !== undefined;
 
+/** `workflow` with the first step of the check job that `matches` replaced by what `change` makes of it. `workflow` is not changed. */
+function withFirstStep(workflow: Workflow, matches: (step: Step) => boolean, change: (step: Step) => Step): Workflow {
+  return withJob(workflow, CHECK_JOB, (job) => {
+    const at = (job.steps ?? []).findIndex(matches);
+    return { ...job, steps: (job.steps ?? []).map((step, index) => (index === at ? change(step) : step)) };
+  });
+}
+
+/** `workflow` with its `name` job replaced by what `change` makes of it, in the same place, or without that job when `change` gives `undefined`. `workflow` is not changed. */
+function withJob(workflow: Workflow, name: string, change: (job: Job) => Job | undefined): Workflow {
+  const jobs = Object.entries(workflow.jobs).flatMap(([key, job]): [string, Job][] => {
+    if (key !== name) return [[key, job]];
+    const changed = change(job);
+    return changed === undefined ? [] : [[key, changed]];
+  });
+  return { ...workflow, jobs: Object.fromEntries(jobs) };
+}
+
 /** The tagging job needs the check job; the check job runs the interface test, then the consumer reading against a11ign's checkout; nothing excuses any of it. */
 function orderProblems(w: Workflow): string[] {
   const check = w.jobs[CHECK_JOB];
@@ -305,23 +324,25 @@ test("CONTROL (the row's positive): the properties are about something: both job
 });
 
 test("CONTROL (the row's negative): each copy with the check removed, or made unable to stop the tag, is refused", () => {
-  const mutants: Array<[string, (w: Workflow) => void]> = [
-    ["the step that runs the public-interface test removed", (w) => { (w.jobs[CHECK_JOB] as Job).steps = (w.jobs[CHECK_JOB]?.steps ?? []).filter((s) => !INTERFACE_RUN.test(s.run ?? "")); }],
-    ["the step that reads a11ign's use removed", (w) => { (w.jobs[CHECK_JOB] as Job).steps = (w.jobs[CHECK_JOB]?.steps ?? []).filter((s) => !CONSUMER_RUN.test(s.run ?? "")); }],
-    ["the whole job removed", (w) => { delete w.jobs[CHECK_JOB]; }],
-    ["the tag job no longer needing it", (w) => { delete (w.jobs[TAG_JOB] as Job).needs; }],
-    ["the tag job needing something else", (w) => { (w.jobs[TAG_JOB] as Job).needs = ["lint"]; }],
-    ["the job excused by continue-on-error", (w) => { (w.jobs[CHECK_JOB] as Job)["continue-on-error"] = true; }],
-    ["the job skipped by an if", (w) => { (w.jobs[CHECK_JOB] as Job).if = "false"; }],
-    ["the public-interface step excused", (w) => { (w.jobs[CHECK_JOB]?.steps ?? []).find((s) => INTERFACE_RUN.test(s.run ?? ""))!["continue-on-error"] = true; }],
-    ["the order reversed", (w) => { (w.jobs[CHECK_JOB] as Job).steps = [...(w.jobs[CHECK_JOB]?.steps ?? [])].reverse(); }],
-    ["a11ign/a11ign not checked out", (w) => { (w.jobs[CHECK_JOB] as Job).steps = (w.jobs[CHECK_JOB]?.steps ?? []).filter((s) => s.with?.["repository"] !== "a11ign/a11ign"); }],
-    ["A11IGN_CHECKOUT unset, so the reading would skip and stay green", (w) => { delete (w.jobs[CHECK_JOB]?.steps ?? []).find((s) => CONSUMER_RUN.test(s.run ?? ""))!.env; }],
-    ["A11IGN_CHECKOUT naming a path the checkout is not at", (w) => { (w.jobs[CHECK_JOB]?.steps ?? []).find((s) => CONSUMER_RUN.test(s.run ?? ""))!.env = { A11IGN_CHECKOUT: "/elsewhere" }; }],
+  const steps = (job: Job): Step[] => job.steps ?? [];
+  const isInterface = (s: Step) => INTERFACE_RUN.test(s.run ?? "");
+  const isConsumer = (s: Step) => CONSUMER_RUN.test(s.run ?? "");
+  const mutants: Array<[string, (w: Workflow) => Workflow]> = [
+    ["the step that runs the public-interface test removed", (w) => withJob(w, CHECK_JOB, (j) => ({ ...j, steps: steps(j).filter((s) => !isInterface(s)) }))],
+    ["the step that reads a11ign's use removed", (w) => withJob(w, CHECK_JOB, (j) => ({ ...j, steps: steps(j).filter((s) => !isConsumer(s)) }))],
+    ["the whole job removed", (w) => withJob(w, CHECK_JOB, () => undefined)],
+    ["the tag job no longer needing it", (w) => withJob(w, TAG_JOB, (j) => withoutKeys(j, "needs"))],
+    ["the tag job needing something else", (w) => withJob(w, TAG_JOB, (j) => ({ ...j, needs: ["lint"] }))],
+    ["the job excused by continue-on-error", (w) => withJob(w, CHECK_JOB, (j) => ({ ...j, "continue-on-error": true }))],
+    ["the job skipped by an if", (w) => withJob(w, CHECK_JOB, (j) => ({ ...j, if: "false" }))],
+    ["the public-interface step excused", (w) => withFirstStep(w, isInterface, (s) => ({ ...s, "continue-on-error": true }))],
+    ["the order reversed", (w) => withJob(w, CHECK_JOB, (j) => ({ ...j, steps: [...steps(j)].reverse() }))],
+    ["a11ign/a11ign not checked out", (w) => withJob(w, CHECK_JOB, (j) => ({ ...j, steps: steps(j).filter((s) => s.with?.["repository"] !== "a11ign/a11ign") }))],
+    ["A11IGN_CHECKOUT unset, so the reading would skip and stay green", (w) => withFirstStep(w, isConsumer, (s) => withoutKeys(s, "env"))],
+    ["A11IGN_CHECKOUT naming a path the checkout is not at", (w) => withFirstStep(w, isConsumer, (s) => ({ ...s, env: { A11IGN_CHECKOUT: "/elsewhere" } }))],
   ];
   for (const [what, mutate] of mutants) {
-    const broken = structuredClone(REAL);
-    mutate(broken);
+    const broken = mutate(REAL);
     assert.notDeepEqual(orderProblems(broken), [], `${what}: not refused`);
   }
 });

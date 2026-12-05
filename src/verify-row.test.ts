@@ -9,7 +9,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { fileVerifyRow, liveReadingItems, notBeforeFor, planVerifyRow, verifyMarker, type BuildRow, type VerifyEffects } from "./verify-row.ts";
+import { fileVerifyRow, liveReadingItems, notBeforeFor, verifyMarker, type BuildRow, type VerifyEffects } from "./verify-row.ts";
 import { fileVerifyRowsFor, verifyOutcomeLine } from "./close-rows-for-merged-pr.ts";
 
 const MERGED = "2026-10-09T21:00:00Z";

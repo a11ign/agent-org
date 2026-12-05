@@ -231,7 +231,7 @@ test("#4524: a PR IN THE MERGE QUEUE is a WAIT that names it -- written once, DE
 });
 
 test("#4524 CONTROL: the same overlap with the PR NOT in the queue is a refusal -- UNDELIVERED, and counted", () => {
-  const gh = github({ prs: [WAKE_PR], regions: { [CHAIRMAN_ROW]: [WAKE_TS] }, queued: [] });
+  github({ prs: [WAKE_PR], regions: { [CHAIRMAN_ROW]: [WAKE_TS] }, queued: [] });
   const got = deliver([asChairman], BUSY, [], { run: recordingHerdr().run, claimable: claimable() });
   const report = refusalReport(got.refused, () => new Map());
 

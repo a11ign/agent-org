@@ -14,6 +14,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, afterEach, test } from "node:test";
 import { claimStallTick } from "./work-gate/claim-stall-tick.ts";
+import { StallMemory } from "./claim-stall/stall-memory.test.support.ts";
 import { claimRecordComment } from "./row-claim.ts";
 import { ANSWER_PREFIX, SESSION_PREFIX } from "./project-vocabulary.ts";
 import { COMMANDS } from "./commands.ts";
@@ -261,17 +262,17 @@ type World = { row?: ReturnType<typeof rowOf>; prs?: object[]; merged?: object[]
 
 /** The minutes, one per tick a minute apart from 0 to `until`, at which this world nudges. */
 function nudgedAt(w: World, until = 60): number[] {
-  const memory: Record<string, unknown> = {};
+  const memory = new StallMemory();
   const at: number[] = [];
   for (let m = 0; m <= until; m++) if (tickAt(m, w, memory).length > 0) at.push(m);
   return at;
 }
 /** One tick at `minutes` after T0, with the nudge memory surviving between calls as the state file does; releases are filtered out, a release is not a nudge. */
-function tickAt(minutes: number, w: World, memory: Record<string, unknown>): Order[] {
+function tickAt(minutes: number, w: World, memory: StallMemory): Order[] {
   const orders = claimStallTick({ rows: [w.row ?? rowOf(460, "worker-9")], claimedComments: [claimed(460, "worker-9")], openPrs: w.prs ?? [], mergedPrs: w.merged ?? null,
     io: noGit, repo: "/repo", now: T0 + minutes * MIN, restartAt: null, agents: [...STANDING, { label: "worker-9", status: w.status ?? "idle" }], stateDir: w.stateDir,
     ledger: () => w.ledger ?? "", log: (line: string) => w.log?.push(line),
-    read: () => JSON.parse(JSON.stringify(memory)), write: (_path: string, state: object) => { for (const k of Object.keys(memory)) delete memory[k]; Object.assign(memory, state); },
+    read: () => memory.read(), write: (_path: string, state: object) => memory.write(state),
   } as never) as unknown as Order[];
   return orders.filter((o) => o.release === undefined);
 }
@@ -310,7 +311,7 @@ test("an idle worker with NO declaration is nudged at #458's figure (M), not at 
   assert.deepEqual(nudgedAt({ prs: [prOf(460, { pending: true })], stateDir: none }), [], "agent-org#805: an open PR with a pending check is never a nudge, declared or not");
   assert.equal(nudgedAt({ stateDir: none, status: "done" })[0], M);
   assert.deepEqual(nudgedAt({ stateDir: none, status: "working" }), [], "twin: a working worker is not idle");
-  const [order] = tickAt(M, { stateDir: none }, { 460: { session: "worker-9", idleSince: T0 } });
+  const [order] = tickAt(M, { stateDir: none }, new StallMemory({ 460: { session: "worker-9", idleSince: T0 } }));
   assert.equal(order.cause, "claim-stalled", "its ledger line is #458's `claimed-worker-stalled`, which the cause drives");
   assert.match(order.prompt, /YOU DECLARED NOTHING/);
   assert.match(order.prompt, /agent-org worker:state waiting-ci <pr>/);
@@ -328,7 +329,7 @@ test("a declaration older than the worker's last turn, or made before its claim,
   const beforeClaim = dirOf(waiting, 30);
   assert.deepEqual(nudgedAt(world(beforeClaim)), [], "agent-org#805: declared before the claim began: still an open PR, still never a nudge");
   assert.equal(nudgedAt({ ...world(old, turnBegan), prs: [] })[0], M, "CONTROL: with the PR closed, the declaration is lapsed (its turn ended without declaring) and the worker is nudged at M");
-  assert.deepEqual(tickAt(M, world(old, turnBegan), { 460: { session: "worker-9", idleSince: T0 } }), [], "and no order at all for the open PR");
+  assert.deepEqual(tickAt(M, world(old, turnBegan), new StallMemory({ 460: { session: "worker-9", idleSince: T0 } })), [], "and no order at all for the open PR");
 });
 
 // --- 3. `blocked` applies the label, and the excuse ends when it is removed
@@ -352,7 +353,7 @@ test("`blocked` APPLIES the answer label and posts the reason; the excuse stands
   row.labels = row.labels.filter((label) => label !== wanted);
   const removed = { row: rowOf(460, "worker-9", [...row.labels]), stateDir: dir };
   assert.equal(nudgedAt(removed)[0], M, "the same declaration with the label removed: the excuse ended with it");
-  const order = tickAt(M, removed, { 460: { session: "worker-9", idleSince: T0 } })[0];
+  const order = tickAt(M, removed, new StallMemory({ 460: { session: "worker-9", idleSince: T0 } }))[0];
   assert.match(order.prompt, /NO LONGER TRUE/);
 });
 

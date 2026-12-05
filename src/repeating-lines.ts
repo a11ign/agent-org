@@ -17,6 +17,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 // A LEAF (`claim-labels.ts` imports nothing), so this file keeps its own: the label is read from where it is declared.
 import { READY_LABEL } from "./claim-labels.ts";
+import { attempt } from "./lib/attempt.ts";
 
 /**
  * HOW MANY CONSECUTIVE TICKS MAKE A REPETITION -- 30, which is about an hour at the 2.1-minute tick.
@@ -118,11 +119,9 @@ export function repeatingLinesTick({ run = journalctl, allow = loadAllowlist, k 
     }
     let open = groups;
     if (settle !== undefined && groups.length > 0) {
-      try {
-        open = settle(groups);
-      } catch (err) {
-        log(`${SELF} could not look for rows citing these lines (${String((err as any)?.message ?? err).split("\n")[0].slice(0, 160)}) -- every line is offered.\n`);
-      }
+      const settled = attempt(() => settle(groups));
+      if (settled.ok) open = settled.value;
+      else log(`${SELF} could not look for rows citing these lines (${String((settled.error as any)?.message ?? settled.error).split("\n")[0].slice(0, 160)}) -- every line is offered.\n`);
     }
     return repeatingLineOrders(open);
   } catch (err) {

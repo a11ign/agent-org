@@ -286,26 +286,26 @@ test("`moveProjectStatus` for a tracker on another board is one Status move on T
   const gh = fakeGithub();
   let snapshots = 0;
   const snapshot = ((act: () => unknown) => { snapshots += 1; return act(); }) as never;
-  const moved = moveProjectStatus(ROW, "In progress", { run: noGh as never, snapshot, tracker: TRACKER, log: () => {} });
+  const moved = moveProjectStatus(ROW, "In progress", { snapshot, tracker: TRACKER, log: () => {} });
   assert.deepEqual(moved, { moved: true });
   assert.equal(snapshots, 0, "no snapshot is taken for another tracker's board");
   assert.deepEqual(gh.moves, [{ owner: PROJECT_OWNER, projectNumber: SECOND_BOARD, url: `https://github.com/${SECOND_REPO}/issues/${ROW}`, status: "In progress" }]);
 
   gh.moves.length = 0;
-  moveProjectStatus(ROW, "In progress", { run: noGh as never, snapshot, log: () => {} });
+  moveProjectStatus(ROW, "In progress", { snapshot, log: () => {} });
   assert.equal(snapshots, 1, "CONTROL: with no tracker, the first board's snapshot guards the move as it always did");
   assert.deepEqual(gh.moves, [{ owner: PROJECT_OWNER, projectNumber: PROJECT_NUMBER, url: `https://github.com/${FIRST_REPO}/issues/${ROW}`, status: "In progress" }]);
 
   gh.moves.length = 0;
   const first = { key: "", repo: FIRST_REPO, board: { owner: PROJECT_OWNER, number: PROJECT_NUMBER } };
-  moveProjectStatus(ROW, "Ready", { run: noGh as never, snapshot, tracker: first, log: () => {} });
+  moveProjectStatus(ROW, "Ready", { snapshot, tracker: first, log: () => {} });
   assert.equal(snapshots, 2, "a tracker that IS the first board keeps the snapshot");
 });
 
 test("a failed move on a keyed tracker's board is reported as the half-applied claim it is, never folded into success", () => {
   const gh = fakeGithub();
   gh.world.failures.set("setProjectStatus", new Error("HTTP 502"));
-  const moved = moveProjectStatus(ROW, "In progress", { run: noGh as never, tracker: TRACKER, log: () => {} });
+  const moved = moveProjectStatus(ROW, "In progress", { tracker: TRACKER, log: () => {} });
   assert.equal(moved.moved, false);
   assert.match((moved as { reason: string }).reason, /could not move #575's Status to "In progress" -- HTTP 502/);
 });
@@ -616,7 +616,7 @@ test("#1281: a claim on a row whose `Waiting-for:` is unmet is refused before an
   assert.deepEqual(open.writes, [], "nothing was written");
   assert.deepEqual(open.second().labels, ["ready"]);
 
-  const met = withReferenced("closed", { second: ["ready"], bodies: { second: WAITING_BODY } });
+  withReferenced("closed", { second: ["ready"], bodies: { second: WAITING_BODY } });
   assert.deepEqual(claimRow(ROW, SESSION, { tracker: TRACKER, ...CLAIM_DEPS }), { claimed: true, statusMoved: true });
   const none = withReferenced("open", { second: ["ready"] });
   assert.deepEqual(claimRow(ROW, SESSION, { tracker: TRACKER, ...CLAIM_DEPS }), { claimed: true, statusMoved: true }, "no line, no refusal");

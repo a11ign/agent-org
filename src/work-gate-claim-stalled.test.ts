@@ -37,8 +37,9 @@ import { unknownFlags } from "./lib/cli-flags.ts";
 import { sandboxGitEnv } from "./lib/git-env.ts";
 import { moduleSource } from "./lib/source-text-reads.ts";
 import { CLAIM_RECORD_MARKER } from "./claim-labels.ts";
-import { CLAIM_STALLED, STALL_INTERVAL_MS, STALL_UNTOLD_RELEASE_MS, INTERRUPTED_SETTLE_MS, GONE_CONFIRM_MS, commentMove, workAtRisk, fileMove, claimReading, claimFactsFrom, readClaim, RESTART_RESEND_WINDOW_MS, INTERRUPTED_TEXT, THRASH_TEXT, gitRun, gitInvocation, newestOwnCommit } from "./claim-stall/stall-causes-and-claim-readings.ts";
+import { CLAIM_STALLED, STALL_INTERVAL_MS, STALL_UNTOLD_RELEASE_MS, INTERRUPTED_SETTLE_MS, GONE_CONFIRM_MS, commentMove, workAtRisk, fileMove, claimReading, claimFactsFrom, readClaim, RESTART_RESEND_WINDOW_MS, INTERRUPTED_TEXT, THRASH_TEXT, gitRun, gitInvocation, newestOwnCommit, type StallState } from "./claim-stall/stall-causes-and-claim-readings.ts";
 import { nudgeKey, nudgeDeliveredAt, nextStallState, claimStalledOrders, paneInterrupted, paneThrashed, killedDeliveries, readHerdrRestart, statMtime, pathExists } from "./claim-stall.ts";
+import { StallMemory } from "./claim-stall/stall-memory.test.support.ts";
 import { claimRecordOf } from "./claim-record.ts";
 import { decidedBy } from "./decided-by.ts";
 import { WORKER_STATE_DIR, writeDeclaration, type Declaration } from "./worker-state.ts";
@@ -301,13 +302,16 @@ const claimNothing = (minutesAgo: number, { session = "worker-7", author = "a11i
 const released = (minutesAgo: number): Comment => ({ body: claimRecordComment({ session: "worker-7", released: true }), createdAt: iso(ago(minutesAgo)), author: { login: "x" } });
 /** A holder past the interval, at its first tick: the memory that tick wrote, the comments it read, and the tick's reading. */
 function firstTickOf(claimComment: (minutesAgo: number) => Comment) {
-  const memory: Record<string, unknown> = {};
   const comments = [claimComment(N_MIN * 3)];
-  return { memory, comments, first: tickWith({ commit: null }, comments, { memory }) };
+  const first = tickWith({ commit: null }, comments);
+  return { memory: first.memory, comments, first };
 }
 
-/** A whole tick over one claimed row, with the nudge memory in a map that survives between calls. */
-function tickWith(world: World, comments: Comment[], { rows = [row(2407)], memory = {} as Record<string, unknown>, prs = [] as object[],
+/**
+ * A whole tick over one claimed row. `memory` is the nudge memory the tick reads: a `StallMemory` survives between calls and holds what the tick wrote, as the state file
+ * does; a plain record is only what the tick starts from, and is not changed. The result's `memory` is what the tick left.
+ */
+function tickWith(world: World, comments: Comment[], { rows = [row(2407)], memory = {} as Record<string, unknown> | StallMemory, prs = [] as object[],
   merged = null as object[] | null, restartAt = null as number | null, now = NOW, blockedBy = [] as number[], ledger = "",
   // #3075: the OTHER tracked code repository's lists. Absent is a project with ONE code repository, which is every test above this line.
   elsewhere = undefined as import("./claim-stall/stall-causes-and-claim-readings.ts").ElsewherePrs | undefined,
@@ -318,15 +322,13 @@ function tickWith(world: World, comments: Comment[], { rows = [row(2407)], memor
   stateDir = "/state" } = {}) {
   const h = host(world, now);
   const log: string[] = [];
+  const kept = memory instanceof StallMemory ? memory : new StallMemory(memory);
   const claimed = rows.map((r) => (r.number === 2407 && blockedBy.length > 0
     ? { ...r, blockedBy: { nodes: blockedBy.map((n) => ({ number: n, state: "OPEN" })) } } : r));
   const orders = claimStallTick({ rows: claimed, claimedComments: claimed.map((r) => ({ number: r.number, comments })), openPrs: prs,
     mergedPrs: merged, ...(elsewhere === undefined ? {} : { elsewhere }), io: h.io, repo: REPO, now, restartAt, agents, stateDir, ledger: () => ledger,
-    log: (l: string) => log.push(l), read: () => JSON.parse(JSON.stringify(memory)), write: (_p: string, s: object) => {
-      for (const k of Object.keys(memory)) delete memory[k];
-      Object.assign(memory, s);
-    } });
-  return { orders: orders as Order[], log, memory, h };
+    log: (l: string) => log.push(l), read: () => kept.read() as StallState, write: (_p: string, s: object) => kept.write(s) });
+  return { orders: orders as Order[], log, memory: kept.read(), h };
 }
 
 /** A fake host: a tiny `git` and a filesystem, both answering from one `World`. */
@@ -411,8 +413,7 @@ test("#3407 (3) an evaluated nothing-claim past the interval gets the NUDGE and 
     assert.deepEqual(Object.keys(later.memory), ["2407"], "and the nudge stays remembered, so it is not sent a second time as a fresh first reading");
   }
   // POSITIVE CONTROL: the SAME fixture claiming a branch is released at the first of those times.
-  const branchMemory: Record<string, unknown> = {};
-  tickWith({ commit: null }, [claim(N_MIN * 3)], { memory: branchMemory });
+  const branchMemory = tickWith({ commit: null }, [claim(N_MIN * 3)]).memory;
   const branchNudgedAt = (branchMemory["2407"] as { nudgedAt: number }).nudgedAt;
   const branchRelease = tickWith({ commit: null }, [claim(N_MIN * 3)], { memory: { ...branchMemory }, now: NOW + (5 + N_MIN) * MIN,
     ledger: nudgeDelivered(branchNudgedAt, NOW + 5 * MIN) });
@@ -431,9 +432,9 @@ test("#3407 (3) the OTHER releases do not reach a nothing-claim either: a blocke
 });
 
 test("#2470 a second reading with nothing moved RELEASES -- N after the nudge was DELIVERED; with something moved it does NOT", () => {
-  const memory: Record<string, unknown> = {};
   const comments = [claim(N_MIN * 3)];
-  const first = tickWith({ commit: null }, comments, { memory });
+  const first = tickWith({ commit: null }, comments);
+  const { memory } = first;
   assert.equal(first.orders.length, 1, "first reading: the nudge");
   assert.deepEqual(Object.keys(memory), ["2407"], "and it is WRITTEN DOWN, or a released row would carry no memory of it");
   const nudgedAt = (memory["2407"] as { nudgedAt: number }).nudgedAt;
@@ -503,18 +504,18 @@ test("#2470 a comment or a changed file after the nudge also cancels the release
 });
 
 test("#2470 a stall release that was not PERFORMED is emitted again as a release, never as a fresh first reading", () => {
-  const memory: Record<string, unknown> = { "2407": { session: "worker-7", nudgedAt: ago(130) } };
+  const memory = new StallMemory({ "2407": { session: "worker-7", nudgedAt: ago(130) } });
   const comments = [claim(N_MIN * 3)];
   const ledger = nudgeDelivered(ago(130), ago(125));
   const first = tickWith({ commit: null }, comments, { memory, ledger });
   assert.equal(first.orders[0].release!.why, "stalled");
-  assert.deepEqual(Object.keys(memory), ["2407"], "the nudge memory SURVIVES the release order: wake may fail to perform it");
+  assert.deepEqual(Object.keys(memory.read()), ["2407"], "the nudge memory SURVIVES the release order: wake may fail to perform it");
   const second = tickWith({ commit: null }, comments, { memory, now: NOW + 2 * MIN, ledger });
   assert.equal(second.orders.length, 1);
   assert.equal(second.orders[0].release!.why, "stalled", "the retry is a release again, not a nudge and another two hours");
   // ...and once the release is PERFORMED the row is unclaimed, so it is no longer read and the memory goes.
   const gone = tickWith({ commit: null }, comments, { memory, now: NOW + 4 * MIN, rows: [], ledger });
-  assert.deepEqual([gone.orders, Object.keys(memory)], [[], []]);
+  assert.deepEqual([gone.orders, Object.keys(memory.read())], [[], []]);
 });
 
 test("#2470 the nudge memory is dropped for a row that is no longer claimed, released or moving -- and only a NUDGE writes it", () => {
@@ -731,7 +732,7 @@ test("#3048 a gone holder with NO open PR releases exactly as #2747 pinned: no `
 });
 
 test("#3048 the tick: the order carries the PR and the ANSWER, and the claim is remembered as gone until it lands", () => {
-  const memory = () => goneFor(GONE_CONFIRM_MS / MIN); // `tickWith` rewrites the memory it is given, so each call gets its own
+  const memory = () => goneFor(GONE_CONFIRM_MS / MIN); // each call starts from a memory of its own
   const tick = tickWith({}, [claim(600)], { agents: GONE_LISTING, memory: memory(), prs: [OPEN_PR] });
   assert.equal(tick.orders.length, 1, "released, not `pr-owned`");
   assert.deepEqual([tick.orders[0].release!.why, tick.orders[0].release!.answer, tick.orders[0].release!.openPrs], ["gone", "product-manager", [9]]);
@@ -2243,12 +2244,12 @@ test("#743 the tick: red + `waiting-review` is nudged naming the check and green
     const green = tickWith({ commit: null }, comments, { agents: IDLE_HOLDER, memory: { 2407: { session: "worker-7", idleSince } }, prs: [prWith(GREEN_ROLLUP)], stateDir: dir });
     assert.deepEqual(green.orders, [], "NEGATIVE CONTROL: the declared holder with green checks is excused");
 
-    const memory: Record<string, unknown> = { 2407: { session: "worker-7", idleSince } };
+    const memory = new StallMemory({ 2407: { session: "worker-7", idleSince } });
     const prs = [prWith(RED_ROLLUP)];
     let ledger = "";
     const at = (minutes: number, world: World = { commit: null }) => tickWith(world, comments, { agents: IDLE_HOLDER, memory, prs, stateDir: dir, ledger, now: NOW + minutes * MIN });
     const delivered = (nudgedAtMinutes: number) => { ledger += nudgeDelivered(NOW + nudgedAtMinutes * MIN, NOW + (nudgedAtMinutes + 1) * MIN); };
-    const entry = () => memory["2407"] as { nudgedAt?: number; nudges?: number; idleSince?: number };
+    const entry = () => memory.read()["2407"] as { nudgedAt?: number; nudges?: number; idleSince?: number };
 
     const one = at(0);
     assert.equal(one.orders.length, 1, "POSITIVE CONTROL: the same holder, red, is nudged on the first tick past M");
@@ -2265,7 +2266,7 @@ test("#743 the tick: red + `waiting-review` is nudged naming the check and green
     delivered(12);
     assert.deepEqual(at(14).orders, []);
 
-    const afterTwo = JSON.parse(JSON.stringify(memory));
+    const afterTwo = memory.read();
     const three = at(24);
     assert.match(three.orders[0].prompt, /NUDGE 3 OF 3/);
     assert.equal(three.orders[0].release, undefined, "TWO unanswered: still a nudge");
@@ -2282,8 +2283,7 @@ test("#743 the tick: red + `waiting-review` is nudged naming the check and green
     assert.equal(at(37).orders[0]?.release?.why, "stalled");
 
     // THE RESET: from the memory after the second nudge, a commit AFTER it ends the stall -- the next reading is a first nudge again, numbered 1.
-    for (const k of Object.keys(memory)) delete memory[k];
-    Object.assign(memory, afterTwo);
+    memory.write(afterTwo);
     const reset = at(24, { commit: 5 });
     assert.equal(reset.orders.length, 1);
     assert.match(reset.orders[0].prompt, /NUDGE 1 OF 3/);

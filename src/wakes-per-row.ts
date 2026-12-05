@@ -40,7 +40,6 @@ const LEDGER_SKEW_MS = 2000;
 /** Causes whose text says "pick this row up" or "you are idle with no wait": both are false once a pull request for the row is open. */
 const STALE_WHEN_PR_OPEN = new Set(["blocker-cleared", "claim-stalled"]);
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
-const MS_PER_SECOND = 1000;
 const MIDPOINT_DIVISOR = 2;
 const DECIMALS = 2;
 const GH_TIMEOUT_MS = 120 * 1000;
@@ -431,7 +430,7 @@ export function measure(input: {
     for (const wake of wakes) {
       const placed = place(wake, { session, instances, claimedAt, rows, pulls, rowRepo, trackers });
       const reading = "row" in placed ? readings.get(placed.row) : undefined;
-      if (reading && "row" in placed) addWake(reading, wake, rows.find((row) => refOf(row) === placed.row), placed.as);
+      if (reading && "row" in placed) readings.set(placed.row, withWake(reading, wake, rows.find((row) => refOf(row) === placed.row), placed.as));
       else if (wake.at >= window.from && wake.at < window.to) remainder.push({ wake, reason: "reason" in placed ? placed.reason : "on-a-row-not-merged-in-the-window" });
     }
   }
@@ -570,20 +569,19 @@ function emptyReading(row: MergedRow, claimants: Instance[], bySession: { wakes:
 }
 
 /**
+ * `reading` with `wake` counted in it, as the `as` session's wake on `row`; `reading` itself when the row is unknown or the reading unmeasured. PURE.
  * @param {RowReading} reading
  * @param {SessionWake} wake
  * @param {MergedRow | undefined} row
  * @param {"worker" | "reviewer"} as
  */
-function addWake(reading: RowReading, wake: SessionWake, row: MergedRow | undefined, as: "worker" | "reviewer") {
-  if (!row || !reading.measured) return;
-  reading.wakes += 1;
-  reading[as === "worker" ? "workerWakes" : "reviewerWakes"] += 1;
-  reading.bytes += wake.bytes;
-  reading.causes[wake.cause] = (reading.causes[wake.cause] ?? 0) + 1;
-  if (wake.at > row.lastOpenedAt) reading.afterOpened += 1;
-  if (wake.at > row.mergedAt) reading.afterMerged += 1;
-  if (STALE_WHEN_PR_OPEN.has(wake.cause) && wake.typedAt > row.firstOpenedAt) reading.stale += 1;
+function withWake(reading: RowReading, wake: SessionWake, row: MergedRow | undefined, as: "worker" | "reviewer"): RowReading {
+  if (!row || !reading.measured) return reading;
+  const isStale = STALE_WHEN_PR_OPEN.has(wake.cause) && wake.typedAt > row.firstOpenedAt;
+  return { ...reading, wakes: reading.wakes + 1, bytes: reading.bytes + wake.bytes,
+    workerWakes: reading.workerWakes + Number(as === "worker"), reviewerWakes: reading.reviewerWakes + Number(as === "reviewer"),
+    afterOpened: reading.afterOpened + Number(wake.at > row.lastOpenedAt), afterMerged: reading.afterMerged + Number(wake.at > row.mergedAt),
+    stale: reading.stale + Number(isStale), causes: { ...reading.causes, [wake.cause]: (reading.causes[wake.cause] ?? 0) + 1 } };
 }
 
 /**
