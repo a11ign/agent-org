@@ -161,6 +161,40 @@ export function parseArguments(argv: readonly string[]): { plan: boolean; base?:
   return { plan, base };
 }
 
+/** Run `check:changed` with `argv` in the checkout at `root`: inside one of the host's suite slots when {@link needsSlot} says one is needed, and as it is otherwise. */
+async function entry(argv: readonly string[], root: string): Promise<number> {
+  if (needsSlot(argv, process.env, process.platform)) return runInSlot(root);
+  if (process.platform !== "linux" && !insideSlot(process.env)) console.error("check:changed: not on Linux, so no host suite slot is taken (A11-513)");
+  return main(argv, root);
+}
+
+/**
+ * THE WHOLE RUN TAKES ONE OF THE HOST'S SUITE SLOTS, AT `nice -n 15 ionice -c 3` (A11-513), AS a11ign's `verify` DOES (#3536). Every ticket run calls this, and nothing limited how many ran
+ * at once: on 2026-12-05 three suites and two typechecks ran together on the 16-core host, its load stood near 30 for over 25 minutes, and the board started nothing. The run re-starts ITSELF
+ * under the slot (`src/suite-slots.ts`), so lint, typecheck and tests are all inside it, and the child, which has `AGENT_ORG_SUITE_SLOT` set, does the work. A plan run (`--plan`) runs nothing
+ * and takes no slot; a runner (`CI` set) is not this host, and `runUnderSlot` runs it as it is. Off Linux there is no host to share (`flock` and `ionice` are Linux's), so a contributor's
+ * machine runs without a slot and says so. A slot is needed for these `argv` on this `platform` unless `env` shows the run is already inside one.
+ */
+export function needsSlot(argv: readonly string[], env: NodeJS.ProcessEnv, platform: NodeJS.Platform): boolean {
+  return platform === "linux" && !insideSlot(env) && parseArguments(argv)?.plan !== true;
+}
+
+/** Start this same run again under a suite slot, in the checkout at `root`, and answer its exit code. */
+async function runInSlot(root: string): Promise<number> {
+  try {
+    return await runUnderSlot({ command: process.execPath, args: [...process.execArgv, ...process.argv.slice(1)], cwd: root, label: `check:changed (${root})` });
+  } catch (cause) {
+    return slotRefused(cause);
+  }
+}
+
+/** The exit code 2 for a run whose slot was refused, after printing why; a `cause` that is not a refusal is thrown again. */
+function slotRefused(cause: unknown): number {
+  if (!(cause instanceof SuiteSlotRefusal)) throw cause;
+  console.error(cause.message);
+  return 2;
+}
+
 /** The CLI: `check-changed.ts [--base <ref>] [--plan]`. `--plan` prints what would run and runs nothing. */
 export function main(argv: readonly string[], root: string): number {
   const options = parseArguments(argv);
@@ -175,31 +209,6 @@ export function main(argv: readonly string[], root: string): number {
   const failed = executePlan(root, plan);
   console.log(failed.length === 0 ? "\ncheck:changed: passed" : `\ncheck:changed: FAILED: ${failed.join(", ")}`);
   return failed.length === 0 ? 0 : 1;
-}
-
-/**
- * THE WHOLE RUN TAKES ONE OF THE HOST'S SUITE SLOTS, AT `nice -n 15 ionice -c 3` (A11-513), AS a11ign's `verify` DOES (#3536). Every ticket run calls this, and nothing limited how many ran
- * at once: on 2026-12-05 three suites and two typechecks ran together on the 16-core host, its load stood near 30 for over 25 minutes, and the board started nothing. The run re-starts ITSELF
- * under the slot (`src/suite-slots.ts`), so lint, typecheck and tests are all inside it, and the child, which has `AGENT_ORG_SUITE_SLOT` set, does the work. A plan run (`--plan`) runs nothing
- * and takes no slot; a runner (`CI` set) is not this host, and `runUnderSlot` runs it as it is. Off Linux there is no host to share (`flock` and `ionice` are Linux's), so a contributor's
- * machine runs without a slot and says so.
- */
-export function needsSlot(argv: readonly string[], env: NodeJS.ProcessEnv, platform: NodeJS.Platform): boolean {
-  return platform === "linux" && !insideSlot(env) && parseArguments(argv)?.plan !== true;
-}
-
-async function entry(argv: readonly string[], root: string): Promise<number> {
-  if (!needsSlot(argv, process.env, process.platform)) {
-    if (process.platform !== "linux" && !insideSlot(process.env)) console.error("check:changed: not on Linux, so no host suite slot is taken (A11-513)");
-    return main(argv, root);
-  }
-  try {
-    return await runUnderSlot({ command: process.execPath, args: [...process.execArgv, ...process.argv.slice(1)], cwd: root, label: `check:changed (${root})` });
-  } catch (cause) {
-    if (!(cause instanceof SuiteSlotRefusal)) throw cause;
-    console.error(cause.message);
-    return 2;
-  }
 }
 
 if (isEntryScript(import.meta.url)) {
