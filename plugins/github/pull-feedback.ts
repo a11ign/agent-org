@@ -226,7 +226,7 @@ export function queueOf(pr: Record<string, any>): PullQueue | undefined {
     at: time(node.createdAt) ?? 0, reason: typeof node.reason === "string" ? node.reason : "unknown", actor: typeof node.actor?.login === "string" ? node.actor.login : null,
     groupCommit: typeof node.beforeCommit?.oid === "string" ? node.beforeCommit.oid : null,
   }));
-  return { queued: pr.mergeQueueEntry != null, removals };
+  return { queued: pr.mergeQueueEntry !== null && pr.mergeQueueEntry !== undefined, removals };
 }
 
 /** The feedback in one pull request as the query returns it, its files aside. Throws on an answer of another shape, which the caller reads as no reading. */
@@ -333,6 +333,6 @@ function pendingRequired(contexts: readonly Check[], policy: CodeHostPolicy, flo
     if (seen === undefined || policy.isAtLeastAsNew(run, seen)) newest.set(run.name ?? "", run);
   }
   const required = requiredNames(contexts, flowRequires);
-  const unpassed = (run: Check): boolean => (run.state !== undefined ? UNCONCLUDED_STATUSES.has(run.state) : run.conclusion == null || NOT_PASSED_CONCLUSIONS.has(run.conclusion));
+  const unpassed = (run: Check): boolean => (run.state !== undefined ? UNCONCLUDED_STATUSES.has(run.state) : run.conclusion === null || run.conclusion === undefined || NOT_PASSED_CONCLUSIONS.has(run.conclusion));
   return [...newest.values()].filter((run) => (required === null || required.has(run.name ?? "")) && unpassed(run)).map(({ name }) => name ?? "");
 }

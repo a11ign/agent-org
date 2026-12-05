@@ -13,7 +13,7 @@ export function readDisarmSeat({ number, repo, run }: { number: string; repo: st
   const pr = JSON.parse(run(["api", "graphql", "-f", `query=${DISARM_QUERY}`, "-f", `o=${owner}`, "-f", `r=${name}`,
     "-F", `n=${number}`, "--jq", ".data.repository.pullRequest"]));
   if (!pr || typeof pr.id !== "string" || typeof pr.merged !== "boolean") throw new Error("the read answered no pull request");
-  return { id: pr.id, merged: pr.merged, armed: pr.autoMergeRequest != null, queued: pr.mergeQueueEntry != null };
+  return { id: pr.id, merged: pr.merged, armed: pr.autoMergeRequest !== null && pr.autoMergeRequest !== undefined, queued: pr.mergeQueueEntry !== null && pr.mergeQueueEntry !== undefined };
 }
 
 /**
