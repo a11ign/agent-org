@@ -16,7 +16,7 @@ import { TICK, firstLineOf, foldAsks, listFingerprint, openAsks, renderList, row
 import { DEFAULT_CONFIG, createMessenger } from "./core.ts";
 import { createFakeProvider } from "./fake-provider.ts";
 import { ASKS_LIST_KIND, createLedger, deliveredTimestamps, foldLedger, readLedgerLines } from "./ledger.ts";
-import { observeRequests, parseRequestKey, requestKey } from "./sources/requests.ts";
+import { parseRequestKey, requestEvent, requestKey } from "./sources/requests.ts";
 
 const REPO = "a11ign/a11ign";
 const MINUTE = 60_000;
@@ -50,6 +50,12 @@ function labelled(number: number) {
   };
 }
 
+/** A request whose row lost the label: what the core reads as the ask resolved. */
+function cleared(key: string, at: number) {
+  const { repo, number } = parseRequestKey(key) ?? { repo: REPO, number: 0 };
+  return { key, kind: "request", severity: "info", firstSeenAt: at, text: `${repo}#${number} no longer needs you`, links: [`https://github.com/${repo}/issues/${number}`], resolved: true };
+}
+
 /**
  * A world: a clock, a ledger file, a provider and a `tick(numbers)` that does what the watcher does for requests, so "removing the label" is
  * the row's number leaving the list and nothing else. `restart()` is a new process over the same ledger; `capabilities` may be changed between.
@@ -66,11 +72,15 @@ function world({ capabilities = {} }: { capabilities?: Record<string, unknown>; 
     lines: () => readLedgerLines(path),
     advance: (/** @type {number} */ ms: number) => { at += ms; },
     restart() { messenger = createMessenger({ provider, ledger: ledger(), now: () => at }); },
-    /** The rows that carry `needs:chairman` this tick, by number; what the ledger holds open and the list lacks is resolved by the source. */
+    /**
+     * The rows that carry `needs:chairman` this tick, by number; what the ledger holds open and the list lacks is resolved. The watch's request
+     * source is gone (A11-502), and the core's asks are still the core's, so the events are built here the way that source built them.
+     */
     async tick(numbers: number[]) {
-      const openKeys = [...foldLedger(ledger().read())].filter(([key, record]) => record.open && parseRequestKey(key)).map(([key]) => key);
-      const observed = observeRequests({ repo: REPO, rows: numbers.map(labelled), openKeys, now: at });
-      return messenger.tick(observed.events);
+      const asked = numbers.map((number) => requestEvent({ repo: REPO, row: labelled(number), now: at }).event);
+      const stillAsked = new Set(numbers.map((number) => requestKey(REPO, number)));
+      const openKeys = [...foldLedger(ledger().read())].filter(([key, record]) => record.open && parseRequestKey(key) && !stillAsked.has(key)).map(([key]) => key);
+      return messenger.tick([...asked, ...openKeys.map((key) => cleared(key, at))]);
     },
     /** Events the source does not produce (a stall, a row-less request): straight to the core. */
     tickEvents: (/** @type {unknown[]} */ events: unknown[]) => messenger.tick(events),

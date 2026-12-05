@@ -16,7 +16,8 @@
 //
 // **THE QUEUE LOADS ON THE FIRST MESSAGE, AND ONLY `converse.ts` NAMES IT.** `prompt-session.ts` and `wake.ts` read the project's declaration when they are
 // imported and REFUSE without it (the `chairman-listen` unit sets `$AGENT_ORG_HOST`, #3064). A message `converse` could not queue for that reason is TOLD to the
-// chairman (a send) and ledgered `refused` by `tellingWhenUndelivered`, never dropped.
+// chairman (a send) and ledgered `refused` by `tellingWhenUndelivered`, never dropped. When that send fails too, the notice is sent again every minute, up to
+// three times (`retryUndeliveredNotices`, A11-502), and a last failure is said on the journal.
 //
 // **THE GITHUB WRITES ARE THE UNIT'S ACCOUNT, NEVER THE PERSON'S (#1967).** This is the one program here that writes to GitHub, so it refuses to
 // start where no account is declared, as `watch.ts` does for its reads.
@@ -192,16 +193,11 @@ function stoppableBy(given: AbortSignal | undefined): AbortSignal {
  * for keeps its own line, and its throw stands: a second line would say the same message was refused after it was queued.
  */
 export function tellingWhenUndelivered({ ledger, send, converse }: {
-        ledger: { read: () => Record<string, any>[]; append: (entry: Record<string, unknown>) => unknown; }; send: (message: { text: string; replyTo?: string; }) => Promise<{ messageRef: string; }>;
+        ledger: { read: () => Record<string, any>[]; append: (entry: Record<string, unknown>) => unknown; }; send: NoticeSend;
         converse: (accepted: Readonly<Record<string, any>>) => Promise<unknown> | unknown;
     }): (accepted: Readonly<Record<string, any>>) => Promise<void> {
   async function refuse(accepted: Readonly<Record<string, any>>, cause: unknown): Promise<never> {
-    let ack: { ref: string | null; error: unknown; } = { ref: null, error: null };
-    try {
-      ack = { ref: (await send({ text: notReached(), replyTo: String(accepted.messageId) })).messageRef, error: null };
-    } catch (error) {
-      ack = { ref: null, error };
-    }
+    const ack = await sendNotice(send, String(accepted.messageId));
     ledger.append({
       direction: "in", origin: "converse", updateId: accepted.updateId, messageRef: String(accepted.messageId), verdict: "refused", handoff: null,
       ackRef: ack.ref, error: describeError(cause),
@@ -217,6 +213,99 @@ export function tellingWhenUndelivered({ ledger, send, converse }: {
       if (ledger.read().some((line) => line.origin === "converse" && line.updateId === accepted.updateId)) throw cause;
       await refuse(accepted, cause);
     }
+  };
+}
+
+type NoticeSend = (message: { text: string; replyTo?: string; }) => Promise<{ messageRef: string; }>;
+
+/** Tells the chairman his message `replyTo` was not delivered. Never throws: a failed send is `ref: null` with its `error`. */
+async function sendNotice(send: NoticeSend, replyTo: string): Promise<{ ref: string | null; error: unknown; }> {
+  try {
+    return { ref: (await send({ text: notReached(), replyTo })).messageRef, error: null };
+  } catch (error) {
+    return { ref: null, error };
+  }
+}
+
+/** How often the listener looks for a notice it could not send (A11-502): about one poll, the "next tick" the chairman's message missed. */
+export const NOTICE_RETRY_EVERY_MS = 60_000;
+/** The tries one notice gets after the first, counted from its `converse-notice` lines, before the listener gives up on it and says so. */
+export const NOTICE_MAX_TRIES = 3;
+/** A refused message older than this is not told again: a ledger from long ago is not replayed when the listener starts. */
+export const NOTICE_MAX_AGE_MS = 24 * 60 * 60_000;
+const NOTICE_ORIGIN = "converse-notice";
+
+type NoticeLedger = { read: () => Record<string, any>[]; append: (entry: Record<string, unknown>) => unknown; };
+
+/** A refused message the chairman was not told about, and the tries made since: what `retryUndeliveredNotices` sends again. */
+type Unsent = { updateId: unknown; messageRef: string; tries: number; };
+
+/**
+ * Whether `line` is the one `tellingWhenUndelivered` writes when its notice could not be sent. ONLY THAT ONE: `converse.ts` writes its own `refused` line,
+ * always with a `delivery` field, and there `ackRef` is its "Got it" acknowledgement, sent apart from the "not delivered" notice; reading a null there as
+ * "not told" would send the notice twice.
+ */
+function isUntoldRefusal(line: Record<string, any>, nowMs: number): boolean {
+  return line.origin === "converse" && line.verdict === "refused" && !("delivery" in line) && line.ackRef === null && nowMs - Date.parse(String(line.ts)) <= NOTICE_MAX_AGE_MS;
+}
+
+/**
+ * PURE. The refused messages whose notice was never sent (`isUntoldRefusal`), at most `NOTICE_MAX_AGE_MS` old, with no `converse-notice` line for its
+ * `updateId` that has an `ackRef`, and fewer than `NOTICE_MAX_TRIES` tries of its own.
+ */
+export function undeliveredNotices(lines: Record<string, any>[], nowMs: number): Unsent[] {
+  const notices = lines.filter((line) => line.origin === NOTICE_ORIGIN);
+  return lines
+    .filter((line) => isUntoldRefusal(line, nowMs))
+    .map((line) => ({ line, tries: notices.filter((notice) => notice.updateId === line.updateId) }))
+    .filter(({ tries }) => tries.length < NOTICE_MAX_TRIES && !tries.some((notice) => notice.ackRef !== null))
+    .map(({ line, tries }) => ({ updateId: line.updateId, messageRef: String(line.messageRef), tries: tries.length }));
+}
+
+/**
+ * THE NOTICE A REFUSED MESSAGE OWED THE CHAIRMAN IS SENT AGAIN (A11-502). `tellingWhenUndelivered` tells him once, at the time; when that send fails too,
+ * the ledger holds the `refused` line with no `ackRef` and nobody was told. Only the notice is sent again, as a reply to his message: the ledger never holds
+ * his words, so the message itself cannot be. Each try is one `converse-notice` line; the last failure is said once on the journal, and nothing tries after it.
+ */
+export async function retryUndeliveredNotices({ ledger, send, now, log }: {
+        ledger: NoticeLedger; send: NoticeSend; now: () => number; log: (line: string) => void;
+    }): Promise<void> {
+  for (const unsent of undeliveredNotices(ledger.read(), now())) {
+    const attempt = unsent.tries + 1;
+    const ack = await sendNotice(send, unsent.messageRef);
+    ledger.append({
+      direction: "out", origin: NOTICE_ORIGIN, updateId: unsent.updateId, messageRef: unsent.messageRef, ackRef: ack.ref, attempt,
+      error: ack.error === null ? null : describeError(ack.error),
+    });
+    if (ack.ref === null && attempt >= NOTICE_MAX_TRIES) {
+      log(`messaging:listen: the chairman's message ${String(unsent.updateId)} was not delivered and could not be acknowledged after ${NOTICE_MAX_TRIES} tries`);
+    }
+  }
+}
+
+/**
+ * Runs `retryUndeliveredNotices` now and every `NOTICE_RETRY_EVERY_MS` until `signal` aborts, one pass at a time. A pass that throws (the ledger could not be
+ * read) is said on the journal and the next one runs. Returns the stop, which the listener awaits before it releases its lock: it clears the timer and
+ * waits for a pass already under way, so no line is written after the lock is gone.
+ */
+export function startNoticeRetries({ signal, every = NOTICE_RETRY_EVERY_MS, ...port }: Parameters<typeof retryUndeliveredNotices>[0] & { signal: AbortSignal; every?: number; }): () => Promise<void> {
+  let inFlight: Promise<void> | null = null;
+  const pass = async () => {
+    try {
+      await retryUndeliveredNotices(port);
+    } catch (error) {
+      port.log(`messaging:listen: the undelivered notices could not be read: ${describeError(error)}`);
+    } finally {
+      inFlight = null;
+    }
+  };
+  const tick = () => { if (inFlight === null && !signal.aborted) inFlight = pass(); };
+  const timer = setInterval(tick, every);
+  signal.addEventListener("abort", () => clearInterval(timer), { once: true });
+  tick();
+  return async () => {
+    clearInterval(timer);
+    await inFlight;
   };
 }
 
@@ -282,6 +371,7 @@ async function listen(deps: Parameters<typeof main>[0], config: MessagingOn): Pr
   const chairman = readChairman(config.chairmanFile);
   const state = stateDirectory(home);
   const lock = acquireLock(join(state, LOCK_FILE));
+  let stopRetries = async () => {};
   try {
     const ledger = createLedger({ path: defaultLedgerPath(home), now });
     const inbound = createInbound({ ledger, chairman });
@@ -294,11 +384,14 @@ async function listen(deps: Parameters<typeof main>[0], config: MessagingOn): Pr
     const verifying = readers ?? (github === undefined ? await verifyingReaders({ root, now, err }) : undefined);
     const answers = createAnswers({ ledger, github: github ?? createGithubWriter(), chairman, answerLabel: ANSWER_LABEL, now, readers: verifying, orders: { liaison: (order) => conversation.orderLiaison(order) } });
     if (provider.listen === undefined) throw new Error(`messaging.provider ${config.provider} cannot listen: its plugin offers no inbound loop`);
+    const stopping = stoppableBy(signal);
+    stopRetries = startNoticeRetries({ ledger, send, now, log: err, signal: stopping });
     await provider.listen({
-      inbound, offsets: createOffsetStore(join(state, OFFSET_FILE), { log: err }), chairman, sleep, log: err, signal: stoppableBy(signal),
+      inbound, offsets: createOffsetStore(join(state, OFFSET_FILE), { log: err }), chairman, sleep, log: err, signal: stopping,
       onForward: onForward ?? createForwarder({ answers, send, converse: tellingWhenUndelivered({ ledger, send, converse: converse ?? conversation.forward }), log: err, clearKeyboard: clearKeyboardOf(provider) }),
     });
   } finally {
+    await stopRetries();
     lock.release();
   }
 }
