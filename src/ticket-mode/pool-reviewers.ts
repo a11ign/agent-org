@@ -18,6 +18,7 @@
 
 import { earlierReviewWord, type Look, readReviewerMemory, replyAuthorsOf, type Repost, REVIEWER_LOGIN, reviewedRepositoriesOf, type ReviewerPort, type ReviewState, newestReviewOn, reviewPostedAt, reviewVerdict, splitHeadKey, reviewWordAt, standingBlock, warmOrigins, writeReviewerMemory } from "./reviewer-port.ts";
 import { log, messageOf, update } from "./pool-state.ts";
+import { recordStart } from "./reviewer-restarts.ts";
 import { REVIEW_LEASE_MS } from "../ticket-port/review-claim.ts";
 import { type Entry } from "./queue/queue-entries-and-outcomes.ts";
 import { recordVerdictNotPosted, roundsLeft } from "./queue/queue-transitions.ts";
@@ -91,7 +92,13 @@ const rereviewKey = (key: string): string => `${key}#rereview`;
  * What a start of a reviewer answered: the refusal that started none (null when there is none), the expired claim it took over (null when it took none), and why the head's claim could not be written
  * (A11-172; absent when it could): with a refusal the claim is why nothing started, and without one the reviewer started with no claim, because no other instance is seen.
  */
-type StartAnswer = Readonly<{ refusal: string | null; tookOver: string | null; unclaimed?: string }>;
+type StartAnswer = Readonly<{ refusal: string | null; tookOver: string | null; unclaimed?: string; skipped?: NoRestart }>;
+
+/**
+ * Why a fresh reviewer was not started after all (A11-519), read again right before the start: its reviewer is `working` again, the pull request could not be read afresh (`unread`), its head `moved`, a review at the head
+ * was `posted` meanwhile, or, for a caller that asks, the reviewer's verdict `file` is there now. Nothing is owed a fresh reviewer in any of them, now.
+ */
+type NoRestart = "working" | "unread" | "moved" | "posted" | "file";
 
 /** The pull request body a reviewer reads, as the host gave it; empty when the host gave none. */
 const bodyOf = (state: ReviewState): string => String(state.view.body ?? "");
@@ -100,7 +107,7 @@ const bodyOf = (state: ReviewState): string => String(state.view.body ?? "");
 const REFUSED_TWICE = 2;
 
 /** How a start is recorded: the set that holds its `url@head` before the start, the key `reviewerDropped` keeps it under when it is un-recorded, what it is called in a log line, the pull request body it starts with (its look, A11-235), and whether a refusal of herdr's is counted toward asking a person: the sweep that only starts first reviews early (A11-306) does not count, so the count stays the one per full sweep it was (A11-241). */
-type StartKind = Readonly<{ recorded: Set<string>; droppedKey: (key: string) => string; says: string; brief: ReviewBrief; adopts: boolean; body: string; counts: boolean }>;
+type StartKind = Readonly<{ recorded: Set<string>; droppedKey: (key: string) => string; says: string; brief: ReviewBrief; adopts: boolean; body: string; counts: boolean; restarts?: true }>;
 
 const withUnclaimed = (reason: string | undefined): { unclaimed?: string } => (reason === undefined ? {} : { unclaimed: reason });
 
@@ -310,7 +317,8 @@ function scheduleRetry(ctx: PoolContext, url: string, key: string, reason: strin
  * A head the pool gave up on (A11-485): before its retry time the line says when it is; from then, while the pull request is open, the cycle starts again with a fresh reviewer, its attempts counted from none, so it has its own prompt and its own
  * reposts. Recorded BEFORE the start, as every start is. A refused start is scheduled again, and is not counted as herdr's refusal of the head (`counts: false`): two refused retries must not hand the head to a person.
  * A pull request GitHub shows merged or closed owes no verdict, and nothing is said; its memory is forgotten when it is retired. While the reviewer still works, or the pull request cannot be read, the line and its retry time stay,
- * so a retry that stays overdue is still seen by the `unrouted-human-wait` signal.
+ * so a retry that stays overdue is still seen by the `unrouted-human-wait` signal. A retry the pool finds it owes nothing after all, looking again right before the start (A11-519), starts nothing: a review posted meanwhile ends
+ * the head's record, and anything else keeps the retry as it stood, looked at again on the next sweep. The verdict file the head has does not stop it: that file was given up on, and the fresh reviewer writes its own.
  */
 async function retryVerdict(ctx: PoolContext, port: ReviewerPort, state: ReviewState, url: string, { reason, retryAt }: Readonly<{ reason: string; retryAt: number }>): Promise<string | null> {
   const key = `${url}@${state.head}`;
@@ -319,8 +327,14 @@ async function retryVerdict(ctx: PoolContext, port: ReviewerPort, state: ReviewS
   const pull = await ctx.codeHost.readPullState(url);
   if (pull === null) return unpostedLine(reason, retryAt);
   if (pull !== "OPEN") return null;
+  const before = ctx.reviewerReposts.get(key);
   ctx.reviewerReposts.set(key, { attempts: 0 });
   const started = await startAgain(ctx, port, url, state, { counts: false });
+  if (started.skipped === "posted") return null;
+  if (started.skipped !== undefined) {
+    if (before !== undefined) ctx.reviewerReposts.set(key, before);
+    return unpostedLine(reason, retryAt);
+  }
   if (started.refusal !== null) return scheduleRetry(ctx, url, key, `a fresh reviewer could not be started: ${started.refusal}`);
   log(`${url}: the verdict at ${state.head.slice(0, 8)} was still not posted, so a fresh reviewer was started for it`);
   return null;
@@ -328,16 +342,40 @@ async function retryVerdict(ctx: PoolContext, port: ReviewerPort, state: ReviewS
 
 /**
  * Starts a new reviewer for a head whose reviewer has ended; `counts` says whether herdr's refusal of it counts toward the head's refusal note (A11-241). It does not adopt a pane herdr still lists for the head: that is the reviewer that ended, and the port closes it before it starts the new one. The memory is written by the start.
+ * It is the one path of both fresh starts (A11-459 and A11-485), and it LOOKS AGAIN FIRST (A11-519): a start closes the reviewer before it, so one that was still working, or whose review landed after the sweep read the pull request, would be cut
+ * off and paid for twice. It answers `skipped` with the reason, and starts nothing, when {@link noRestartFor} finds one, or when `stillOwed`, a caller's own last look, says the head is owed none (`file`).
+ * `ctx` is the pool, `port` the reviewer, and `url` and `state` the pull request at the head.
  */
-async function startAgain(ctx: PoolContext, port: ReviewerPort, url: string, state: ReviewState, { counts }: Readonly<{ counts: boolean }>): Promise<StartAnswer> {
-  return startWith(ctx, port, url, state.head, { ...await firstReviewKind(ctx, url, state), adopts: false, counts });
+async function startAgain(ctx: PoolContext, port: ReviewerPort, url: string, state: ReviewState, { counts, stillOwed }: Readonly<{ counts: boolean; stillOwed?: () => boolean }>): Promise<StartAnswer> {
+  const skipped = await noRestartFor(ctx, port, { pr: url, head: state.head }) ?? (stillOwed?.() === false ? "file" : null);
+  if (skipped === "posted") forgetPostedHead(ctx, url, state.head);
+  if (skipped !== null) return { refusal: null, tookOver: null, skipped };
+  return startWith(ctx, port, url, state.head, { ...await firstReviewKind(ctx, url, state), adopts: false, counts, restarts: true });
+}
+
+/** Forgets, in the pool `ctx`, the repost record of `url` at `head`, whose review was posted while a fresh reviewer was owed it, and says so: the head owes nothing (A11-519). */
+function forgetPostedHead(ctx: PoolContext, url: string, head: string): void {
+  if (ctx.reviewerReposts.delete(`${url}@${head}`)) rememberReviewers(ctx);
+  log(`${url}: a review at ${head.slice(0, 8)} was posted meanwhile, so no fresh reviewer is started`);
+}
+
+/**
+ * Why a fresh reviewer for `ref` (its pull request and head) is not to start now, or null when it is (A11-519): in this order, the `port`'s reviewer is working again, or the pull request read afresh through the pool `ctx` (never the
+ * sweep's shared read, A11-365) cannot be read, has moved to another head (which gets its own first review), or has a review posted at this head. It changes nothing.
+ */
+async function noRestartFor(ctx: PoolContext, port: ReviewerPort, ref: ReviewerRef): Promise<NoRestart | null> {
+  if (await port.settled(ref) === "working") return "working";
+  const fresh = await ctx.codeHost.readReviewState(ref.pr, { fresh: true });
+  if (fresh === null) return "unread";
+  if (fresh.head !== ref.head) return "moved";
+  return reviewPostedAt(fresh.reviews, ref.head) ? "posted" : null;
 }
 
 /**
  * Starts the reviewer for `url` at `head` (A11-119's one start path, and A11-156's re-review by the same path). Recorded BEFORE the start, so an instance stopped while the reviewer starts never
  * starts it again for this head; a refusal un-records it. A first review adopts one herdr already lists for this head, where a re-review has none to adopt. The port claims the head for
  * this instance first (A11-149), so a head another instance holds is refused here. A refusal is said once per `url@head`, so a sweep every few minutes does
- * not repeat it for a pull request that stays red.
+ * not repeat it for a pull request that stays red. Each start that went ahead is counted for the restart figure, a restart when `kind` says so (A11-519), and written with the memory, so a restart of the board keeps the hour's count.
  */
 async function startWith(ctx: PoolContext, reviewer: ReviewerPort, url: string, head: string, kind: StartKind): Promise<StartAnswer> {
   const { refusedHeads, reviewerDropped } = ctx;
@@ -369,6 +407,7 @@ async function startWith(ctx: PoolContext, reviewer: ReviewerPort, url: string, 
     if (started.unclaimed === undefined) ctx.reviewerMemory.unclaimed.delete(key);
     else ctx.reviewerMemory.unclaimed.set(key, started.unclaimed);
     // The port recorded the head its seat's reviewer was started for: written now, so a restart reads that reviewer as live.
+    recordStart(ctx.reviewerMemory.starts, { key, at: ctx.now(), restart: kind.restarts === true });
     rememberReviewers(ctx);
     log(`${url}: started ${started.label} ${kind.says} ${head.slice(0, 8)}`);
     if (kind.recorded === ctx.reviewerStarted) sayGreenGap(ctx, url, head, key);
@@ -458,13 +497,17 @@ async function verdictGivenUp(ctx: PoolContext, port: ReviewerPort, state: Revie
 
 /**
  * Starts the one fresh reviewer a head gets after its reviewer ended with no verdict file and its prompt came to nothing (A11-459). Recorded BEFORE the start, as every start is, so a stop in the middle never starts a second one;
- * a refusal of the start puts the mark back, so the next sweep tries again, and the cycle ends only once a fresh reviewer has itself ended with no file. Nothing is said while the new reviewer works.
+ * a refusal of the start puts the mark back, so the next sweep tries again, and the cycle ends only once a fresh reviewer has itself ended with no file. Nothing is said while the new reviewer works. A start the pool finds it owes
+ * nothing after all (A11-519) puts the mark back too, except for a review posted meanwhile, which has ended the head's record. A verdict file written since the prompt is what the prompt was for: the next sweep posts it, and no
+ * fresh reviewer is started.
  */
 async function startFreshReviewer(ctx: PoolContext, port: ReviewerPort, state: ReviewState, url: string, record: (next: Repost) => void): Promise<void> {
   const before = ctx.reviewerReposts.get(`${url}@${state.head}`) ?? { attempts: 1 };
   record({ ...before, fresh: true });
-  const started = await startAgain(ctx, port, url, state, { counts: true });
-  if (started.refusal === null) log(`${url}: the reviewer for ${state.head.slice(0, 8)} ended with no verdict file and its prompt did not bring one, so a fresh reviewer was started`);
+  const started = await startAgain(ctx, port, url, state, { counts: true, stillOwed: () => port.verdictFileOf({ pr: url, head: state.head }) === null });
+  if (started.skipped === "posted") return;
+  if (started.skipped !== undefined) record(before);
+  else if (started.refusal === null) log(`${url}: the reviewer for ${state.head.slice(0, 8)} ended with no verdict file and its prompt did not bring one, so a fresh reviewer was started`);
   else record(before);
 }
 
