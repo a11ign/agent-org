@@ -23,6 +23,15 @@ test("A11-461: a reviewer surfaced as \"verdict not posted\" is a wait, naming t
   assert.deepEqual(cases, [{ kind: "verdict-not-posted", id: "verdict-not-posted:A11-10", ticket: "A11-10", what: "the reviewer of A11-10's pull request", why: "verdict not posted: the reviewer ended without writing a verdict file", since: null }]);
 });
 
+test("A11-485: a \"verdict not posted\" run whose head has a retry scheduled is not firing while the pool can still move it on, and fires once that retry is overdue by the limit", () => {
+  const line = "verdict not posted: the reviewer ended without writing a verdict file; the pool starts a fresh reviewer for it at 22:33 UTC";
+  const run = (retryAt: number) => ({ ticket: { key: "A11-10" }, phase: "finished", outcome: { kind: "ready-pr", prs: [{ repo: "agent-org", url: PULL }] }, verdictNotPosted: line, verdictRetryAt: retryAt });
+  const longAgo = { "verdict-not-posted:A11-10": NOW - 120 * MIN };
+  assert.deepEqual(firingWaits(only([run(NOW + 15 * MIN)]), longAgo, NOW), [], "a retry still to come: the pool moves it on, however long the case has been seen");
+  assert.deepEqual(firingWaits(only([run(NOW - 10 * MIN)]), longAgo, NOW), [], "a retry due ten minutes ago is the next look's to start");
+  assert.deepEqual(firingWaits(only([run(NOW - 31 * MIN)]), longAgo, NOW).map(({ id, since }) => [id, since]), [["verdict-not-posted:A11-10", NOW - 31 * MIN]], "a retry the pool has not made in thirty minutes is a wait nothing moves on");
+});
+
 test("A11-461: a run working with a wait on the person's session is a wait from the time its worker declared it", () => {
   const run = { key: "A11-11", keys: ["A11-11"], url: "https://linear.app/x/A11-11", pullRequests: [], ask: "run pnpm test on the host and read the result", at: NOW - 40 * MIN };
   const cases = unroutedWaits(queueOf(), [run]);

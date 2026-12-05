@@ -343,6 +343,11 @@ export type Entry = Readonly<{
    */
   verdictNotPosted?: string;
   /**
+   * When the pool next starts a fresh reviewer for the heads `verdictNotPosted` says (A11-485), epoch ms: the earliest of their retries, set only when every one of them has a retry scheduled. A wait with one is moved on by the pool,
+   * so the `unrouted-human-wait` signal counts it only once the retry is overdue. Cleared with `verdictNotPosted`.
+   */
+  verdictRetryAt?: number;
+  /**
    * What a stacked pull request needs said of its base, by URL (A11-106): a merged base that could not be retargeted, or a branch that is gone. Set as the sweep
    * finds it, and cleared once every pull request's base is current. The board shows it.
    */

@@ -341,7 +341,7 @@ function untilOf(note: NonNullable<ViewEntry["working"]>): string {
 
 /**
  * The line the board shows for a finished run whose reviewer's verdict is not on one of its pull requests (A11-83), or null when every verdict is.
- * The run's status does not change for it: a person reads the reason and decides, as the pool does not retry past its attempts.
+ * The run's status does not change for it: no person is waited on, since the pool starts a fresh reviewer for the head every fifteen minutes until its verdict is posted (A11-485), and the line says when the next one is.
  */
 export function verdictNote(entry: ViewEntry): string | null {
   return entry.phase === "finished" && entry.verdictNotPosted !== undefined ? entry.verdictNotPosted : null;
