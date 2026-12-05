@@ -97,7 +97,9 @@ test("the terminal address is this machine's loopback, unset, or another machine
 });
 
 test("the plugin never calls a program: not tailscale, not any other", async () => {
-  const deps = fakePluginDeps({ exec: () => { throw new Error("the local plugin ran a program"); }, probe: async () => 200 });
+  const ran: string[] = [];
+  const deps = fakePluginDeps({ exec: (file) => { ran.push(file); throw new Error("the local plugin ran a program"); }, probe: async () => 200 });
   create({}, deps);
   await doctorChecks({}, deps);
+  assert.deepEqual(ran, [], "no program was run");
 });

@@ -224,7 +224,7 @@ test("A11-342: a rollup cut at 100 entries says nothing is only cancelled, since
 const readInRepository = async (repository: { isPrivate?: boolean; bot?: unknown; headBot?: unknown }, checks: unknown[], hasNextPage = false) => {
   const pull = pullWith({ checks, head: "b".repeat(40) });
   pull.commits.nodes[0].commit.statusCheckRollup.contexts = { pageInfo: { hasNextPage }, nodes: checks } as never;
-  const snapshots = snapshotsHolding(pull, { flow: { private: repository.isPrivate === true, mergeBot: repository.bot != null }, headBots: repository.headBot == null ? {} : { [`806@${"b".repeat(40)}`]: true } });
+  const snapshots = snapshotsHolding(pull, { flow: { private: repository.isPrivate === true, mergeBot: repository.bot !== null && repository.bot !== undefined }, headBots: repository.headBot === null || repository.headBot === undefined ? {} : { [`806@${"b".repeat(40)}`]: true } });
   return Object.assign((await readPullFeedback(URL, "me", snapshots)) ?? {}, { snapshots }) as NonNullable<Awaited<ReturnType<typeof readPullFeedback>>> & { snapshots: typeof snapshots };
 };
 const check = (name: string, conclusion: string | null, minute: number, isRequired = false) => ({ __typename: "CheckRun", name, conclusion, completedAt: at(minute), isRequired });

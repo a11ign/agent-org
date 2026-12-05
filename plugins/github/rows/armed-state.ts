@@ -24,14 +24,14 @@ export const ARMED_QUERY = "query($o:String!,$r:String!,$n:Int!){repository(owne
 export function armedReason(pr: ArmedNode): string | null {
   if (!armedFromApi(pr)) return null;
   if (pr?.merged === true) return "it is already merged";
-  if (pr?.mergeQueueEntry != null) return "it is already queued to merge";
+  if (pr?.mergeQueueEntry !== null && pr?.mergeQueueEntry !== undefined) return "it is already queued to merge";
   return "auto-merge is already enabled on it";
 }
 
 /** PURE. Is this pull request armed, given what the API said about it? Split from the read so the three-state rule is testable without a network. */
 export function armedFromApi(pr: ArmedNode): boolean {
   if (!pr) return false;
-  return pr.merged === true || pr.autoMergeRequest != null || pr.mergeQueueEntry != null;
+  return pr.merged === true || (pr.autoMergeRequest !== null && pr.autoMergeRequest !== undefined) || (pr.mergeQueueEntry !== null && pr.mergeQueueEntry !== undefined);
 }
 
 /** The armed query's node for one pull request, read through `run`. THROWS when the read is refused or the answer is not JSON. */
@@ -76,7 +76,7 @@ export function queueEjectionOf(pr: { mergeQueueEntry?: unknown; timelineItems?:
   const nodes: any = pr?.timelineItems?.nodes;
   if (!Array.isArray(nodes)) return null;
   const notEjected = { ejected: false, removedAt: null };
-  if (pr?.mergeQueueEntry != null) return notEjected;
+  if (pr?.mergeQueueEntry !== null && pr?.mergeQueueEntry !== undefined) return notEjected;
   const lastQueueAt = nodes.map((n) => QUEUE_EVENTS.includes(n?.__typename)).lastIndexOf(true);
   const last = nodes[lastQueueAt];
   if (last?.__typename !== "RemovedFromMergeQueueEvent" || last.reason !== "failed_checks") return notEjected;

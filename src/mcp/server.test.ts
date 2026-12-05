@@ -10,6 +10,9 @@ import { COMMANDS } from "../commands.ts";
 import { boardKey, boardKeyPath } from "../ticket-mode/board-key.ts";
 import { A11_256_ASK, healthOf, NOW, queueOf, REAL_CASES } from "./board-cases.test.support.ts";
 import { serveFakeBoard } from "./fake-board.test.support.ts";
+import { createFakeCodeHost } from "../plugins/fakes/code-host.ts";
+import { repoPathKey } from "../plugins/fakes/code-host-repo-path.ts";
+import { mcpRoutes } from "../ticket-mode/mcp-routes.ts";
 import { boardTools, startRefusal } from "./server.ts";
 import { fakeBoard } from "./fake-board.test.support.ts";
 import { MCP_TOOL_NAMES, OWN_TOOL_NAMES } from "./tool-names.ts";
@@ -166,3 +169,39 @@ test("A11-504: agent-org mcp's config reads a setting from the board with the ke
     await board.close();
   }
 });
+
+test("A11-505: repo_file is offered after the pull request tools and is this server's under any name", () => {
+  const names = boardTools(fakeBoard({})).map(({ name }) => name);
+  assert.deepEqual(names.slice(names.indexOf("pr"), names.indexOf("pr") + 4), ["pr", "close_pr", "repo_file", "pair_code"]);
+  assert.ok(OWN_TOOL_NAMES.includes("repo_file"));
+});
+
+test("A11-505: the Done-when's call, repo_file {repo: \"agent-org\", path: \"docs/human-waits.md\"}, through agent-org mcp returns the file from the board's route over the code host", async () => {
+  const stateDir = tmpDir("mcp-repo-file-");
+  const text = "# Human waits\n\nA11-462's follow-ups.\n";
+  const codeHost = createFakeCodeHost();
+  codeHost.repoPaths.answers.set(repoPathKey("a11ign/agent-org", "docs/human-waits.md"), { repository: "a11ign/agent-org", path: "docs/human-waits.md", ref: null, kind: "file", sha: "f".repeat(40), size: Buffer.byteLength(text), text });
+  const deps = { source: {} as never, now: () => NOW, codeHost, repositories: async () => ["a11ign/agent-org", "a11ign/lab"] };
+  const query = new URLSearchParams({ repo: "agent-org", path: "docs/human-waits.md" });
+  const board = await serveFakeBoard({ [`GET /api/repo-file?${query.toString()}`]: async () => (await mcpRoutes(deps, "GET", "/api/repo-file", {}, query))! }, boardKey(boardKeyPath(stateDir)));
+  const result = await closingAfter(board, () => callTool(hostFileOn(board.port, stateDir), "repo_file", { repo: "agent-org", path: "docs/human-waits.md" }));
+  assert.equal(result.isError, false);
+  assert.equal(result.content[0].text, `a11ign/agent-org:docs/human-waits.md at the default branch (fffffff): lines 1-3 of 3, ${Buffer.byteLength(text)} bytes\n# Human waits\n\nA11-462's follow-ups.`);
+  assert.deepEqual(codeHost.repoPaths.asked, [{ repository: "a11ign/agent-org", path: "docs/human-waits.md", ref: undefined }]);
+});
+
+/** What `run` answers, with the served `board` closed after it, however it ended. */
+async function closingAfter<T>(board: Readonly<{ close: () => Promise<void> }>, run: () => Promise<T>): Promise<T> {
+  try {
+    return await run();
+  } finally {
+    await board.close();
+  }
+}
+
+/** A host file in `stateDir` that names the board on `port`, with the key the board answers to made in `stateDir`. */
+function hostFileOn(port: number, stateDir: string): string {
+  const host = join(stateDir, "host.json");
+  writeFileSync(host, JSON.stringify({ clones: { "agent-org": "/r/agent-org" }, stateDir, tickets: { port } }));
+  return host;
+}

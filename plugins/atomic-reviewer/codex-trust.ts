@@ -142,9 +142,12 @@ function unsafeAppend({ before, appended, root, file }: Readonly<{ before: Reado
   if ("refusal" in projects) return projects.refusal;
   if (trustLevelOf(projects.projects, root) !== "trusted") return `${file} would not read ${root} as trusted with the entry added`;
   const others = Object.fromEntries(Object.entries(projects.projects).filter(([key]) => key !== root));
-  const { projects: _projects, ...rest } = after;
-  const { projects: _before, ...restBefore } = before;
-  return isDeepStrictEqual(plain(others), plain(before.projects ?? {})) && isDeepStrictEqual(plain(rest), plain(restBefore)) ? null : `${file} would change a key besides the new entry`;
+  return isDeepStrictEqual(plain(others), plain(before.projects ?? {})) && isDeepStrictEqual(plain(withoutProjects(after)), plain(withoutProjects(before))) ? null : `${file} would change a key besides the new entry`;
+}
+
+/** A copy of the parsed `config` without its `projects` table, which the trust entry is added to. */
+function withoutProjects(config: Readonly<Record<string, unknown>>): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(config).filter(([key]) => key !== "projects"));
 }
 
 /** A parsed value as plain data, so two parses compare by what they hold and not by the prototype `smol-toml` gives its tables: a date is its text. */

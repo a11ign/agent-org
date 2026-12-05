@@ -56,7 +56,7 @@ import { sandboxGitEnv } from "../lib/git-env.ts";
 import { compareReleaseTags, isReleaseTag } from "../lib/release-tag.ts";
 import { COREPACK_FIXES, pinnedPnpm, type PnpmRunner, TOOL_PNPM_VERSION } from "./pnpm.ts";
 import { defaultServiceDeps, serviceState, unitProblem, type RunResult, type ServiceName, type ServiceState } from "./service.ts";
-import { HERDR_INTEGRATIONS, HERDR_PLUGINS, type HerdrIntegration, herdrBehind, herdrStatusPath, herdrVersionOf, integrationInstallCommand, integrationStates, isBehind, describeInstalled, pluginEntries, pluginInstallCommand, pluginUninstallCommand, readHerdrStatus, runHerdr, type HerdrStatusFile, type InstalledPlugin } from "./herdr-upkeep.ts";
+import { HERDR_INTEGRATIONS, HERDR_PLUGINS, type HerdrIntegration, herdrBehind, herdrStatusPath, herdrVersionOf, integrationInstallCommand, integrationStates, isBehind, describeInstalled, describeMissing, missingBuild, pluginEntries, pluginInstallCommand, pluginUninstallCommand, readHerdrStatus, runHerdr, type HerdrStatusFile, type InstalledPlugin } from "./herdr-upkeep.ts";
 import { HOUR_MS, readUpdateStatus, updateStatusPath, type StatusFile } from "./update-safety.ts";
 import { hostHerdrPlace, type HerdrPlace } from "./herdr-place.ts";
 import { agentOrgRepair, guardedRepair, needsFix, programRepair, realRepairSeams, repairAll, type RepairSeams } from "./doctor-repair.ts";
@@ -140,6 +140,8 @@ export type DoctorDeps = Readonly<{
   herdrVersion: () => string | null;
   /** The text of herdr's `plugins.json`, or null. */
   herdrPlugins: () => string | null;
+  /** Whether a path exists: a herdr plugin's root is looked in for the folders its build leaves (A11-500, A11-469). */
+  exists: (path: string) => boolean;
   /** The newest herdr version and plugin tags the last `agent-org update` saw: nothing yet, a status, or a file that cannot be read (A11-184). */
   herdrStatus: () => HerdrStatusFile;
   /** The record of a breaking update that is draining: none, a drain, or a file that cannot be read (A11-169). */
@@ -920,13 +922,16 @@ function boardHealthChecks(settings: TicketSettings | null, figures: HealthFigur
   if (figures === null && watchdog === null) return [];
   const flags = healthFlags(figures, watchdog);
   if (flags.length === 0) return [ok("board health", figures === null ? "the watchdog has restarted nothing" : `loop p99 ${figures.loop.lastMinute.p99Ms} ms over the last minute and ${figures.loop.lastHour.p99Ms} ms over the last hour, and no call failure rate over ${CALL_FAILURES_WARN_PER_100}%`)];
-  const fixes: Readonly<Record<HealthFlag["figure"], string>> = {
-    loop: "`GET /api/health` names the calls that held the loop (`blocking`); a synchronous `gh` or `git` on the board's thread is the usual one",
-    calls: "a service that fails one call in a hundred is sick or unreachable from this machine; `ticket:serve` says each failure in its log",
-    watchdog: "the watchdog's record is `tickets/watchdog.json` in the state directory; each restart is a line of the watchdog's log (`journalctl --user -u agent-org-watchdog` on Linux, `~/.agent-org/logs/watchdog.log` on macOS) with the figure that tripped it",
-  };
-  return flags.map((flag) => warned(`board ${flag.figure}`, flag.text, fixes[flag.figure]));
+  return flags.map((flag) => warned(`board ${flag.figure}`, flag.text, HEALTH_FIXES[flag.figure]));
 }
+
+/** What a person does about each figure `healthFlags` flags, said on its WARN row. */
+const HEALTH_FIXES: Readonly<Record<HealthFlag["figure"], string>> = {
+  loop: "`GET /api/health` names the calls that held the loop (`blocking`); a synchronous `gh` or `git` on the board's thread is the usual one",
+  calls: "a service that fails one call in a hundred is sick or unreachable from this machine; `ticket:serve` says each failure in its log",
+  watchdog: "the watchdog's record is `tickets/watchdog.json` in the state directory; each restart is a line of the watchdog's log (`journalctl --user -u agent-org-watchdog` on Linux, `~/.agent-org/logs/watchdog.log` on macOS) with the figure that tripped it",
+  reviewers: "each restart is a line of the board's reviewer log (`board_log kind=reviewer`) that says a fresh reviewer was started; a restart followed by a review from the first reviewer is a false end (A11-519)",
+};
 
 /**
  * The open board-reliability tickets with their current figures (A11-366): one row each, a warning for a ticket whose figure is at its threshold now, one the board owes a reopen, or one that names no figure. The figures are the ones the
@@ -1046,25 +1051,52 @@ function herdrVersionCheck(deps: DoctorDeps, status: HerdrStatusFile): Check[] {
 }
 
 /**
- * One row for each plugin of `HERDR_PLUGINS` that herdr lists (A11-287). It FAILS while the last `agent-org update` recorded a step that did not take for the newest release (the update said so once and
- * holds it quiet), WARNS when the plugin is behind that release or an older copy of it is still listed, and is ok at the newest release with one copy. A plugin that is not installed has no row.
+ * One row for each plugin of `HERDR_PLUGINS` that herdr lists (A11-287). It FAILS when the plugin's build is gone from its folder (A11-469: herdr lists it, and it cannot run), and while the last `agent-org update`
+ * recorded a step that did not take for the newest release (the update said so once, and tries it again each run); it WARNS when the plugin is behind that release or an older copy of it is still listed, and is ok
+ * at the newest release with one copy. A plugin that is not installed has no row.
  */
 function herdrPluginChecks(deps: DoctorDeps, status: HerdrStatusFile): Check[] {
   return HERDR_PLUGINS.flatMap((repo) => {
     const found = pluginEntries(deps.herdrPlugins(), repo);
     if (found === null) return [];
     const [name, at] = [`herdr plugin ${repo}`, describeInstalled(found.current)];
+    const missing = missingBuild(found.current, deps.exists);
+    if (missing.length > 0) return [unbuiltCheck({ repo, copy: found.current, missing }, deps)];
     const recorded = status.kind === "status" ? status.status.plugins.find((entry) => entry.repo === repo) : undefined;
     const stale = herdrStaleCheck(name, at, found.stale);
     if (recorded === undefined) return [stale ?? ok(name, `at ${at}; the newest release is not known until \`agent-org update\` has run`)];
     if (!("newest" in recorded)) return [stale ?? ok(name, `at ${at}; the newest release could not be read: ${recorded.why}`)];
-    if (recorded.failed?.tag === recorded.newest) {
-      const { command, output } = recorded.failed;
-      return [failed(name, `at ${at}, the newest release is ${recorded.newest}, and \`${command}\` did not take: ${output.split("\n").at(-1)}`, `run \`${command}\` by hand and read its output; \`agent-org update\` stops reporting this once the plugin is current and no older copy is listed`)];
-    }
+    if (recorded.failed?.tag === recorded.newest) return [failedStepCheck({ name, where: `at ${at}, the newest release is ${recorded.newest}` }, recorded.failed, deps)];
     if (isBehind(found.current, recorded.newest)) return [warned(name, `at ${at}, the newest release is ${recorded.newest}`, `run \`agent-org update\`, which moves it, or \`${pluginInstallCommand(repo, recorded.newest)}\``)];
     return [stale ?? ok(name, `at ${at}, which is the newest release`)];
   });
+}
+
+/**
+ * The row of a plugin step the last update recorded as not taking for the newest release, with the plugin `where` it is. The update tries the step again each run (A11-500), so its repair is `agent-org update`.
+ * @param plugin the row's `name`, and `where` the plugin is with its newest release
+ * @param step the recorded step: its `command`, and herdr's `output`
+ * @param deps what the repair runs on
+ */
+function failedStepCheck(plugin: Readonly<{ name: string; where: string }>, step: Readonly<{ command: string; output: string }>, deps: DoctorDeps): Check {
+  const [{ name, where }, { command, output }] = [plugin, step];
+  const row = failed(name, `${where}, and \`${command}\` did not take: ${output.split("\n").at(-1)}`, `run \`${command}\` by hand and read its output; \`agent-org update\` tries it again each run, and stops reporting this once it takes`);
+  return withRepair(row, updateRepair(deps));
+}
+
+/**
+ * The row of a herdr plugin whose folder lacks what its build leaves (A11-469): herdr lists it, and it cannot run. Its repair reinstalls it, installing bun first when this machine has none. Inside the update the
+ * repair is held, as an `agent-org update` repair is: the update's own upkeep has just reinstalled it, and a second build in the same run would add nothing.
+ * @param plugin the plugin as `repo` (`owner/repo`), its copy in plugins.json (`copy`), and the build folders its root lacks (`missing`)
+ * @param deps what the repair runs on
+ */
+function unbuiltCheck(plugin: Readonly<{ repo: string; copy: InstalledPlugin; missing: readonly string[] }>, deps: DoctorDeps): Check {
+  const { repo, copy, missing } = plugin;
+  const row = failed(`herdr plugin ${repo}`, `at ${describeInstalled(copy)}, and its folder ${copy.root} has ${describeMissing(missing)}, so it cannot run`, "run `agent-org doctor --fix`, which installs bun when this machine has none and reinstalls it; `agent-org update` reinstalls it too where bun is installed");
+  const { repairs } = deps;
+  if (repairs === undefined) return row;
+  const reinstall = guardedRepair(`reinstall the herdr plugin ${repo}, installing bun first when this machine has none`, () => repairs.reinstallHerdrPlugin(repo));
+  return withRepair(row, { ...reinstall, runs: "update" });
 }
 
 /** The warning for older copies of a plugin that a renamed manifest id left listed, or undefined when there are none. */
@@ -1256,6 +1288,7 @@ export function defaultDoctorDeps(): DoctorDeps {
       return result.status === 0 ? result.stdout.trim() : null;
     },
     herdrPlugins: () => readOrNull(join(herdrConfigDir(process.env, homedir()), "plugins.json")),
+    exists: existsSync,
     herdrStatus: () => readHerdrStatus(herdrStatusPath(process.env, homedir())),
     drain: () => readDrain(drainPath(process.env, homedir())),
     runs: () => {

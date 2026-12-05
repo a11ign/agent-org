@@ -1,7 +1,7 @@
 // @ts-check
 // module: the board routes the MCP server's tools need beyond the page's own (A11-475) -- one ordered list, so each child ticket adds its route here and not to `server.ts`
 //
-// `server.ts` calls {@link mcpRoutes} once in its route chain. A11-476 adds the tracker writes, A11-477 the pull request read and close, and A11-478 the board's log and the host's health, A11-479 the end of a run's terminal, A11-480 the address of the board's page, A11-504 a host setting's read and set and the host's doctor; A11-481 adds its own to {@link MCP_ROUTES}. Every route here is the person's: the ticket hook refuses
+// `server.ts` calls {@link mcpRoutes} once in its route chain. A11-476 adds the tracker writes, A11-477 the pull request read and close, and A11-478 the board's log and the host's health, A11-479 the end of a run's terminal, A11-480 the address of the board's page, A11-504 a host setting's read and set and the host's doctor, A11-505 a repository's file; A11-481 adds its own to {@link MCP_ROUTES}. Every route here is the person's: the ticket hook refuses
 // each path to every run, as it refuses the queue actions.
 import type { CodeHost } from "../plugins/contracts/code-host.ts";
 import type { BoardLogAsk, BoardLogRead } from "./board-log.ts";
@@ -12,6 +12,7 @@ import { type PageAddress, pageAddressRoute } from "./page-address-route.ts";
 import { paneRoute } from "./pane-route.ts";
 import type { PaneTail } from "./pool-pane-read.ts";
 import { pullRoute } from "./pull-route.ts";
+import { repoFileRoute } from "./repo-file-route.ts";
 import { type SettingsKeyDeps, settingsKeyRoute } from "./settings-key-route.ts";
 import type { TicketSource } from "./source.ts";
 import { trackerWriteRoute } from "./tracker-write-route.ts";
@@ -35,7 +36,8 @@ type McpRoute = (deps: McpRouteDeps, method: string, path: string, body: Body, q
 /** The routes, tried in order: the first that answers is the answer. */
 const MCP_ROUTES: readonly McpRoute[] = [trackerWriteRoute, pullRoute, boardLogRoute, hostRoute, paneRoute, pageAddressRoute,
   (deps, method, path, body, query) => settingsKeyRoute(deps.settings === undefined ? undefined : { ...deps.settings, decision: deps }, method, path, body, query),
-  (deps, method, path) => doctorRoute(deps.doctor ?? defaultDoctor, method, path)];
+  (deps, method, path) => doctorRoute(deps.doctor ?? defaultDoctor, method, path),
+  (...[deps, method, path, , query]: Parameters<McpRoute>) => repoFileRoute(deps, { method, path, query })];
 
 /** The answer of the first MCP route that names `method` and `path`, or undefined when none does. `query` is the request's, empty when it has none. */
 export async function mcpRoutes(deps: McpRouteDeps, method: string, path: string, body: Body, query: URLSearchParams = new URLSearchParams()): Promise<[number, unknown] | undefined> {

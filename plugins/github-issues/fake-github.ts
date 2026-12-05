@@ -119,12 +119,8 @@ function answerIssue(world: World, issue: FakeIssue, rest: string, { method, bod
   const { held, json } = world;
   if (rest === "" && method === "GET") return { status: 200, body: json(issue) };
   if (rest === "" && method === "PATCH") {
-    if (typeof body.title === "string") issue.title = body.title;
-    if (typeof body.body === "string") issue.body = body.body;
-    if (body.state === "closed" || body.state === "open") {
-      Object.assign(issue, { state: body.state, state_reason: body.state === "open" ? "reopened" : body.state_reason ?? "completed" });
-      issue.events.push({ event: body.state === "open" ? "reopened" : "closed", commit_id: null, actor: { type: "User" } });
-    }
+    Object.assign(issue, patchOf(body));
+    if (body.state === "closed" || body.state === "open") issue.events.push({ event: body.state === "open" ? "reopened" : "closed", commit_id: null, actor: { type: "User" } });
     return { status: 200, body: json(issue) };
   }
   if (rest === "/comments" && method === "GET") return { status: 200, body: paged(issue.comments, query) };
@@ -140,7 +136,7 @@ function answerIssue(world: World, issue: FakeIssue, rest: string, { method, bod
   if (rest.startsWith("/labels/") && method === "DELETE") {
     const name = decodeURIComponent(rest.slice("/labels/".length));
     if (!issue.labels.includes(name)) return { status: 404 };
-    issue.labels = issue.labels.filter((label) => label !== name);
+    Object.assign(issue, { labels: issue.labels.filter((label) => label !== name) });
     return { status: 200, body: [] };
   }
   if (rest === "/sub_issues" && method === "GET") return { status: 200, body: paged([...held.values()].filter((child) => child.parent === issue.number).map(json), query) };
@@ -155,4 +151,10 @@ function answerIssue(world: World, issue: FakeIssue, rest: string, { method, bod
   if (rest === "/timeline" && method === "GET") return { status: 200, body: paged(issue.crossReferences.map((pull) => ({ event: "cross-referenced", source: { issue: { ...pull, pull_request: { merged_at: pull.merged_at } } } })), query) };
   if (rest === "/events" && method === "GET") return { status: 200, body: paged(issue.events, query) };
   return { status: 501, body: { message: `the fake does not answer ${method} /repos/${repoOf(issue)}/issues/${issue.number}${rest}` } };
+}
+
+/** The fields a PATCH of an issue with `body` changes: its title, its text, and its state with the reason GitHub gives it. */
+function patchOf(body: Record<string, unknown>): Partial<FakeIssue> {
+  const state: Partial<FakeIssue> = body.state === "closed" || body.state === "open" ? { state: body.state, state_reason: body.state === "open" ? "reopened" : (body.state_reason ?? "completed") as string } : {};
+  return { ...(typeof body.title === "string" ? { title: body.title } : {}), ...(typeof body.body === "string" ? { body: body.body } : {}), ...state };
 }
