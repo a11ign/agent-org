@@ -2,9 +2,9 @@ A run that ends Failed gets one automatic retry, whatever the cause, before it w
 
 Acceptance:
 ```bash
-npx rstest run --config scripts/rstest/rstest.config.ts src/ticket-mode/failed-retry.test.ts src/ticket-mode/crash-retry.test.ts src/ticket-mode/pool-crash-retry.test.ts src/ticket-mode/pool-readopt.test.ts src/ticket-mode/update-drain.test.ts src/ticket-mode/queue.test.ts src/ticket-mode/pool.test.ts src/ticket-mode/fallback-once.test.ts
+npx rstest run --config scripts/rstest/rstest.config.ts src/ticket-mode/failed-retry.test.ts src/ticket-mode/crash-retry.test.ts src/ticket-mode/pool-crash-retry.test.ts src/ticket-mode/pool-crash-recovery.test.ts src/ticket-mode/pool-resume.test.ts src/ticket-mode/pool-readopt.test.ts src/ticket-mode/update-drain.test.ts src/ticket-mode/queue.test.ts src/ticket-mode/pool.test.ts src/ticket-mode/fallback-once.test.ts
 npm run typecheck
-npx eslint src/ticket-mode/failed-retry.ts src/ticket-mode/failed-retry.test.ts src/ticket-mode/fallback-once.ts src/ticket-mode/crash-retry.ts src/ticket-mode/pool-crash-retry.ts src/ticket-mode/queue/queue-readopt.ts src/ticket-mode/pool-board-runs.ts src/ticket-mode/pool-readopt.ts src/ticket-mode/pool-drain.ts src/ticket-mode/pool-start.ts src/ticket-mode/queue.ts src/ticket-mode/queue/queue-entries-and-outcomes.ts
+npx eslint src/ticket-mode/failed-retry.ts src/ticket-mode/failed-retry.test.ts src/ticket-mode/fallback-once.ts src/ticket-mode/crash-retry.ts src/ticket-mode/pool-crash-retry.ts src/ticket-mode/queue/queue-readopt.ts src/ticket-mode/pool-board-runs.ts src/ticket-mode/pool-readopt.ts src/ticket-mode/pool-drain.ts src/ticket-mode/pool-start.ts src/ticket-mode/pool-reseat.ts src/ticket-mode/queue.ts src/ticket-mode/queue/queue-entries-and-outcomes.ts
 test "$(grep -cF '| fixed (A11-494) |' docs/human-waits.md)" = 7
 grep -F 'then the existing recovery schedule. **Fallback in place: A11-494.**' docs/human-waits.md
 ```
