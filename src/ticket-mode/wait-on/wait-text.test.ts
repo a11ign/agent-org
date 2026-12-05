@@ -42,6 +42,11 @@ test("A11-245: several items are joined with a semicolon, each in its own words"
   assert.equal(waitText(readings, NOW), "Waiting on fleet job fj-1 (done); CI run a11ign/x#9 (running, 3 of 5 jobs); pull request https://github.com/o/r/pull/1 (open, not reviewed yet); ticket A11-243 (started)");
 });
 
+test("A11-497: a ticket wait that failed says whether the ticket was canceled or marked a duplicate", () => {
+  const failed = (stateType: string): Reading => ({ wait: { kind: "ticket", key: "A11-243", until: "done" }, status: "failed", stateType });
+  assert.equal(waitText([failed("canceled"), failed("duplicate")], NOW), "Waiting on ticket A11-243 (canceled); ticket A11-243 (marked a duplicate)");
+});
+
 test("A11-245: an item that could not be read says so and why", () => {
   assert.equal(waitText([{ wait: { kind: "fleetJob", id: "fj-2" }, status: "unreadable", why: "fleet job status fj-2 did not answer in 30 s" }], NOW), "Waiting on fleet job fj-2 (could not read it: fleet job status fj-2 did not answer in 30 s)");
 });

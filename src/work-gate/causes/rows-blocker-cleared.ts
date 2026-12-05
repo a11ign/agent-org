@@ -375,9 +375,8 @@ function promotionOrder(row: any, cleared: number[], suffix: string = "", head: 
       + (hiding.length > 0
         ? `IT STILL CARRIES ${hiding.map((n) => `\`${n}\``).join(", ")}, AND THAT IS WHAT NOW HIDES IT `
           + "-- the edge cleared itself and the label did not. "
-          + `Take the label off if its condition has become true; if the wait is real, it is `
-          + "one of the three fields above, which is the whole difference between a condition that "
-          + "clears itself and one only a person re-reading the row can lift.\n"
+          + `Take the label off if its condition has become true; if the wait is real, record it in `
+          + "one of the three fields above, so that it clears itself.\n"
         : "")
       + "THIS IS NOT A SURVEY OF THE BACKLOG. One row, one clearing, already named -- if the answer is "
       + "\"it stays in backlog\", say so in a field and this stops asking."

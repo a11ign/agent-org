@@ -16,7 +16,7 @@ import { checkNote, promptNote, reasonOf } from "./board-view/run-reason.ts";
 import { pullLabel } from "./board-view/pull-label.ts";
 import { declineMessage } from "./safety-prompt.ts";
 import { ADD_DIR, ADD_DIR_TRUST, ASK_USER, DANGEROUS_RM } from "./safety-prompt-fixture.ts";
-import { MAIN_RM, SUBAGENT_RM } from "./safety-prompt-fixture.ts";
+import { MAIN_RM, PARSE_COMMAND, PARSE_RM, PARSE_WARNING_TEXT, SUBAGENT_RM } from "./safety-prompt-fixture.ts";
 import { stackBaseFile, writeStackBase } from "./stack-rebase.ts";
 import { worktreePath } from "./worktree.ts";
 import { TICKET_ENV, main as worktreeMain } from "./worktree-command.ts";
@@ -689,6 +689,15 @@ test("A11-209: a main agent's prompt in the same Claude Code version is declined
   assert.equal(promptNote(entry("NBF-1")), `A safety prompt was declined automatically: ${RM_COMMAND}`);
 });
 
+test("A11-509: a run on Claude Code 2.1.337's parse-safety prompt is answered esc on the first pass, never enter or a digit, and told once to rewrite the command in plain bash", async () => {
+  const { entry, message } = await declinedOn(PARSE_RM);
+  assert.equal(message, declineMessage({ command: PARSE_COMMAND, warning: PARSE_WARNING_TEXT }));
+  assert.match(message, /Claude Code could not parse the command, so rewrite it in plain bash/);
+  assert.ok(!message.includes("1:33"), "the countdown is not quoted");
+  assert.deepEqual(entry("NBF-1").declined, { command: PARSE_COMMAND, warning: PARSE_WARNING_TEXT, at: 100, count: 1, told: true });
+  assert.notEqual(entry("NBF-1").waiting, true, "the run is not waiting on a person");
+});
+
 test("A11-209: a subagent's prompt counts toward the run's bound together with the main agent's", async () => {
   const { pool, status, entry, h, screen } = await blockedOn(SUBAGENT_RM);
   await pool.tick();
@@ -1055,18 +1064,18 @@ test("a run waits on its blocker: its blockers are read before anything starts, 
   assert.equal(entry("NBF-1").phase, "running");
 });
 
-test("A11-154: a run whose blocker's pull request merged starts though the blocker's ticket is still In Progress, and a canceled blocker still holds it", async () => {
+test("A11-154: a run whose blocker's pull request merged starts though the blocker's ticket is still In Progress, and one whose blocker was canceled or is a duplicate starts too (A11-497)", async () => {
   const merged = { "https://github.com/a11ign/agent-org/pull/1800": "merged" as const };
-  for (const [state, started] of [["started", true], ["canceled", false]] as const) {
-    const tracker: TicketSource = { ...source, blockers: async () => new Map([["NBF-1", [blocks("NBF-0", state, "In Progress", merged)]]]) };
+  for (const [state, pulls] of [["started", merged], ["canceled", {}], ["duplicate", {}]] as const) {
+    const tracker: TicketSource = { ...source, blockers: async () => new Map([["NBF-1", [blocks("NBF-0", state, "In Progress", pulls)]]]) };
     const host = createFakeCodeHost();
     host.seedPull("a11ign/agent-org", 1800, { state: "merged" });
     const { pool, entry, store } = setup(1, ["NBF-1"], {}, { source: tracker, codeHost: host });
     await pool.tick();
     await pool.refreshTracker();
     await pool.tick();
-    assert.equal(entry("NBF-1").phase, started ? "running" : "queued", `a ${state} blocker whose pull request merged`);
-    if (!started) assert.equal(waitNote(entry("NBF-1"), store.get().entries), "NBF-0 was canceled: a person decides");
+    assert.equal(entry("NBF-1").phase, "running", `a ${state} blocker holds nothing`);
+    assert.equal(waitNote(entry("NBF-1"), store.get().entries), null);
   }
 });
 

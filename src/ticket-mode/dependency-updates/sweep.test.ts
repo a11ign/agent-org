@@ -261,13 +261,33 @@ test("A11-255: a finished writer run with exactly one created ticket leads to on
   assert.deepEqual(b.queued, [{ keys: ["A11-300"], choice: { model: "sonnet", effort: "medium" }, plan: false }]);
 });
 
-test("A11-255, A11-498: a run that made one ticket but ended with a failure files it and queues nothing, and is not asked again: the run may have been stopped by a person, and its ticket may stand", async () => {
+/** The writer was asked once more, its second request quotes `refusal`, and no line leaves the request to a person; then that re-ask ends having made A11-301, and two sweeps settle it. */
+async function reaskMade(b: ReturnType<typeof board>, refusal: string): Promise<void> {
+  assert.equal(b.writers().length, 2, "the writer is asked again");
+  assert.ok(b.writers()[1]!.request.includes(`> ${refusal}\n`), "with the refusal's words in its request");
+  assert.ok(!b.logs.some((line) => /a person (decides|queues it)/.test(line)), "no line leaves it to a person");
+  b.finish(1, ["A11-301"]);
+  await b.sweep();
+  await b.sweep();
+}
+
+test("A11-498: a run that made one ticket and ended with a failure is asked again once, with the failure's words in its request, and its re-ask's one ticket is queued", async () => {
   const failed = board();
-  await failed.filed(["A11-300"], "stopped on the board");
-  assert.equal(failed.queued.length, 0);
-  assert.equal(failed.writers().length, 1, "and the request is not made again: its ticket exists");
-  assert.deepEqual(failed.state().tickets["o/r:@x/y@2"], { state: "filed", ticket: "A11-300", queue: false, queued: false });
-  assert.ok(failed.logs.some((line) => /A11-300 is not queued: a person decides/.test(line)));
+  await failed.filed(["A11-300"], "no plan attached\nat somewhere");
+  assert.equal(failed.queued.length, 0, "the ticket of a failed run is not queued");
+  const refusal = "the writer run made A11-300 and ended with a failure: no plan attached";
+  await reaskMade(failed, refusal);
+  assert.deepEqual(failed.queued.map(({ keys }) => keys), [["A11-301"]]);
+  assert.equal(failed.writers().length, 2, "and nothing more is asked");
+});
+
+test("A11-498: a run a person stopped on the board, having made a ticket, is not asked again: its ticket is left unqueued as the person left it", async () => {
+  const stopped = board();
+  await stopped.filed(["A11-300"], "stopped on the board; the workspace could not be closed");
+  assert.equal(stopped.queued.length, 0);
+  assert.equal(stopped.writers().length, 1, "the writer is not asked again");
+  assert.deepEqual(stopped.state().tickets["o/r:@x/y@2"], { state: "filed", ticket: "A11-300", queue: false, queued: false });
+  assert.ok(stopped.logs.some((line) => /was stopped on the board; the workspace could not be closed, so A11-300 is left unqueued as the person left it/.test(line)));
 });
 
 test("A11-498: a run that made two tickets is asked again once, with the refusal's words in its request, and the one ticket of the second run is queued", async () => {
@@ -303,12 +323,7 @@ test("A11-498: a ticket the queue refused is asked again once, with the queue's 
   const refused = board({ queueRefuses: true });
   await refused.filed(["A11-300"]);
   const refusal = "the queue refused A11-300: A11-300 is a parent";
-  assert.equal(refused.writers().length, 2, "the writer is asked again");
-  assert.ok(refused.writers()[1]!.request.includes(`> ${refusal}\n`), "with the queue's words in its request");
-  assert.ok(!refused.logs.some((line) => /a person queues it/.test(line)), "no line leaves it to a person");
-  refused.finish(1, ["A11-301"]);
-  await refused.sweep();
-  await refused.sweep();
+  await reaskMade(refused, refusal);
   await refused.sweep();
   assert.equal(refused.writers().length, 2, "no third ask");
   assert.deepEqual(refused.state().tickets["o/r:@x/y@2"], { state: "filed", ticket: "A11-301", queue: false, queued: false, refusal: "the queue refused A11-301: A11-300 is a parent", reasked: true });

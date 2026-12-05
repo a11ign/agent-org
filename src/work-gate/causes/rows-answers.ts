@@ -334,12 +334,10 @@ export function blockedReferentOrders(rows: any[], readyRows: any[], today: stri
         + "machine can check -- no `blockedBy` edge, no `Not-before:` line. NOTHING IN THIS ORG CAN SEE "
         + `IT: \`${BLOCKED_LABEL}\` is filtered out before any cause runs, so only a person re-reading the row can `
         + "ever lift it.\n"
-        + "Read it and do ONE of four things: record the real blocker as data "
+        + "Read it and do ONE of three things: record the real blocker as data "
         + "(`gh issue edit " + `${r.number}` + " --add-blocked-by <n>`, or a `Not-before: YYYY-MM-DD` "
         + `line in the body); or REMOVE the \`${BLOCKED_LABEL}\` label if the condition has already become true; `
-        + `or, IF IT WAITS ON A PERSON, label it \`${CHAIRMAN_LABEL}\` -- that names a referent, `
-        + "`chairman-blocked` already routes it, and taking the label off is the act of clearing it; "
-        + "or, if the wait is real and none of those three can express it, say on the row IN ONE LINE "
+        + "or, if the wait is real and neither of those two can express it, say on the row IN ONE LINE "
         + "what would clear it and who would notice, AND ADD A `Not-before:` FOR WHEN IT SHOULD NEXT BE "
         + "RE-CHECKED -- a week out is usually right.\n"
         + "THE `Not-before:` IS NOT OPTIONAL ON THAT LAST OPTION: nothing can record that the question "
@@ -349,8 +347,6 @@ export function blockedReferentOrders(rows: any[], readyRows: any[], today: stri
         + "quietly becomes true -- so it should go quiet for a while and then be asked ONCE more, not go "
         + "quiet forever and not be asked every two hours. Pick the date by when you would want to know "
         + "if nothing had changed.\n"
-        + "Before reaching for that option at all, ask whether the wait is really on a person -- most "
-        + `are, and \`${CHAIRMAN_LABEL}\` is then the honest answer.\n`
         + "THE CONDITION HAS OFTEN ALREADY CLEARED: check that first.",
       causeKey: `product-manager/blocked-unexaminable/row-${subjectRef(r.repoKey, r.number)}`,
     }));

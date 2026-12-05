@@ -11,7 +11,8 @@ import { readLiveRuns, readStartingRuns } from "./instance-queue.ts";
 import { currentVersionName } from "./tool-install.ts";
 import { pluginUpkeep } from "./plugin-upkeep.ts";
 import { fakePluginDeps } from "../plugins/fakes/deps.ts";
-import type { PluginDeps } from "../plugins/manifest.ts";
+import type { PluginDeps, RepairRuns } from "../plugins/manifest.ts";
+import type { RepairableRow } from "./doctor-repair.ts";
 import { parseTicketSettings } from "../ticket-mode/settings.ts";
 import { stubServices, updateFixture } from "./update-fixture.ts";
 import { herdrStatusPath, readHerdrStatus } from "./herdr-upkeep.ts";
@@ -283,15 +284,15 @@ test("A11-184: update logs what herdr's upkeep changed as it does the plugins' a
   assert.deepEqual(f.errors, [`agent-org update: ${HERDR_LINES.failed[0]}`]);
 });
 
-test("A11-287: an update whose herdr upkeep met a new plugin failure exits 1 after the tool moved, and one with a held failure exits 0", () => {
+test("A11-287: an update whose herdr upkeep met a new plugin failure exits 1 after the tool moved, and one with a held failure exits 0", async () => {
   const f = installed();
   const failure = { said: [], failed: ["the herdr plugin devswha/herdr-web-ui is at v0.4.13 and `herdr plugin install` failed (exit 1); herdr said:\nboom"], newFailures: 1 };
-  assert.equal(runUpdate({ version: undefined, channel: "release" }, f.deps({ herdr: () => failure })), 1);
+  assert.equal(await runUpdate({ version: undefined, channel: "release" }, f.deps({ herdr: () => failure })), 1);
   assert.equal(currentVersionName(f.tool), "v0.10.0", "the move of the tool stays applied");
   assert.deepEqual(f.errors, [`agent-org update: ${failure.failed[0]}`], "and the failure is one error line");
   const held = installed();
-  assert.equal(runUpdate({ version: undefined, channel: "release" }, held.deps({ herdr: () => ({ said: [], failed: [], newFailures: 0 }) })), 0);
-  assert.equal(runUpdate({ version: undefined, channel: "release" }, held.deps({ herdr: () => ({ said: [], failed: ["the terminal service did not restart"], newFailures: 0 }) })), 0, "a failure that is not new does not fail the run");
+  assert.equal(await runUpdate({ version: undefined, channel: "release" }, held.deps({ herdr: () => ({ said: [], failed: [], newFailures: 0 }) })), 0);
+  assert.equal(await runUpdate({ version: undefined, channel: "release" }, held.deps({ herdr: () => ({ said: [], failed: ["the terminal service did not restart"], newFailures: 0 }) })), 0, "a failure that is not new does not fail the run");
 });
 
 test("A11-184: herdr's upkeep runs when nothing is newer, when the build fails, and while a breaking release drains", () => {
@@ -697,4 +698,85 @@ test("a watchdog that cannot be registered is said as an error with the command 
   const { said, failed } = watchdogWiring(refusing).watchdog();
   assert.deepEqual(said, []);
   assert.match(failed[0]!, /^the watchdog service could not be registered: .*Failed to connect to bus\. Run `agent-org start watchdog`$/);
+});
+
+// A11-500: the update runs the repair each failing doctor row carries, as `doctor --fix` does, with the update's own rules.
+/** A row that failed, and whose repair records `name` in `ran` and answers `ok`. */
+const repairRow = (ran: string[], name: string, ok = true, runs?: RepairRuns): RepairableRow => ({
+  name, ok: false,
+  repair: { says: `fix ${name}`, ...(runs === undefined ? {} : { runs }), run: () => { ran.push(name); return Promise.resolve({ ok, line: ok ? `${name} done` : `${name} broke` }); } },
+});
+
+/** An install already at the newest release, so an update moves nothing. */
+function atNewest() {
+  const f = installed();
+  update({ version: undefined, channel: "release" }, f.deps());
+  f.said.length = 0;
+  return f;
+}
+
+const reading = (rows: readonly RepairableRow[], read?: () => void) => ({ diagnose: () => { read?.(); return Promise.resolve(rows); }, runsLive: () => false });
+
+test("A11-500: the update runs the doctor repairs after its keep steps, skips access and frozen rows and rows that would run the update again, and a failing repair does not fail the update", async () => {
+  const f = atNewest();
+  const order: string[] = [];
+  const ran: string[] = [];
+  const rows: RepairableRow[] = [
+    repairRow(ran, "instance service"),
+    { name: "chromium", ok: false, repair: { item: "access", says: "install the libraries as root" } },
+    { name: "herdr version", ok: true, warning: true, repair: { item: "frozen", says: "move herdr to its pin" } },
+    repairRow(ran, "update lag", true, "update"),
+    repairRow(ran, "flake log", false),
+    repairRow(ran, "terminal answering", true, "start"),
+    repairRow(ran, "watchdog service"),
+  ];
+  const deps = f.deps({
+    watchdog: () => { order.push("watchdog"); return { said: [], failed: [] }; },
+    repair: reading(rows, () => order.push("diagnose")),
+  });
+  const lock = (work: () => void) => { order.push("lock"); work(); order.push("unlock"); };
+  assert.equal(await runUpdate({ version: undefined, channel: "release" }, deps, lock), 0, "a repair that fails does not fail the update");
+  assert.deepEqual(order, ["lock", "watchdog", "unlock", "diagnose"], "the rows are read after the keep steps, once the lock is released");
+  assert.deepEqual(ran, ["instance service", "flake log", "watchdog service"], "only the rows the update may repair run, and the one after a failure still runs");
+  assert.deepEqual(f.said.slice(-7), [
+    "agent-org update: repaired instance service: instance service done",
+    "agent-org update: left for a person (access): chromium: install the libraries as root",
+    "agent-org update: left for a person (frozen): herdr version: move herdr to its pin",
+    "agent-org update: left to the update that is running now: update lag: fix update lag",
+    "agent-org update: could not repair flake log: flake log broke",
+    "agent-org update: left as it is by the update, since a service that is not running may be a person's choice (`agent-org stop`, an onboard opt-out); `agent-org doctor --fix` starts it: terminal answering: fix terminal answering",
+    "agent-org update: repaired watchdog service: watchdog service done",
+  ]);
+  assert.deepEqual(f.errors, []);
+});
+
+test("A11-500: the repairs run after a refused update too", async () => {
+  const f = atNewest();
+  const ran: string[] = [];
+  await assert.rejects(runUpdate({ version: "v9.9.9", channel: "release" }, f.deps({ repair: reading([repairRow(ran, "instance service")]) })), /v9\.9\.9 is not a release it holds/);
+  assert.deepEqual(ran, ["instance service"], "the move was refused, and the machine is still repaired");
+});
+
+test("A11-500: an update that moved current leaves the repairs to the next update, which runs the new release", async () => {
+  const f = installed();
+  const ran: string[] = [];
+  assert.equal(await runUpdate({ version: undefined, channel: "release" }, f.deps({ repair: reading([repairRow(ran, "ui answering")]) })), 0);
+  assert.equal(currentVersionName(f.tool), "v0.10.0");
+  assert.deepEqual(ran, [], "the code running is v0.1.0's, whose own `start` the guard refuses, and the services it just restarted may not answer yet");
+  assert.equal(f.said.at(-1), "agent-org update: the doctor's repairs wait for the next update, which runs v0.10.0: this one runs the release it moved from");
+});
+
+test("A11-500: an update refused its lock runs no repair, since another update is moving the tool", async () => {
+  const f = atNewest();
+  const ran: string[] = [];
+  const held = () => { throw new Error("another agent-org update is running (pid 7)"); };
+  await assert.rejects(runUpdate({ version: undefined, channel: "release" }, f.deps({ repair: reading([repairRow(ran, "instance service")]) }), held), /another agent-org update is running/);
+  assert.deepEqual(ran, []);
+});
+
+test("A11-500: doctor rows that cannot be read are one error line, and fail nothing", async () => {
+  const f = atNewest();
+  const unreadable = f.deps({ repair: { diagnose: () => Promise.reject(new Error("the host file is not JSON\nat line 3")), runsLive: () => false } });
+  assert.equal(await runUpdate({ version: undefined, channel: "release" }, unreadable), 0);
+  assert.deepEqual(f.errors, ["agent-org update: the doctor's repairs stopped: the host file is not JSON"]);
 });

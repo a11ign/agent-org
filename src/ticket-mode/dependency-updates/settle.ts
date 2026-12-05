@@ -2,9 +2,9 @@
 // module: reading what each request came to, and queueing the ticket the writer made (A11-255)
 //
 // A run still going is left. One that made a ticket is `filed` and, when it made exactly one and ended well, that ticket is queued as a person's add would queue it. One that made none is `failed`, to be asked again later.
-// A run that made several tickets, and a ticket the queue refuses, record the refusal's words: the request is asked of the writer again with them, once (A11-498). A run that made one ticket and ended with a failure (stopped on the
-// board, handed back by the writer, cut short by a restart) is left as it was: asking again would override the person who stopped it, or make a second of a ticket that may well stand.
-import { writerOf } from "../queue.ts";
+// A run that made several tickets, or one and a failure, and a ticket the queue refuses, record the refusal's words: the request is asked of the writer again with them, once (A11-498). The one exception is a run a person
+// stopped on the board: its ticket is left unqueued as the person left it, since asking again would undo their stop.
+import { STOPPED_ON_THE_BOARD, writerOf } from "../queue.ts";
 import type { WriterRun } from "../queue/queue-entries-and-outcomes.ts";
 import type { Ticket } from "../source.ts";
 import { firstLine, sayOnce, type SweepContext } from "./context.ts";
@@ -40,7 +40,7 @@ async function settleRun(ctx: SweepContext, key: string, entry: Requested): Prom
   }
 }
 
-/** Record how a finished run ended: with no ticket it is failed; with any it is filed, and queued only for exactly one ticket and no failure. Several tickets record the refusal, to be asked again with it (A11-498). */
+/** Record how a finished run ended: with no ticket it is failed; with any it is filed, and queued only for exactly one ticket and no failure. Several tickets, or one and a failure, record the refusal, to be asked again with it (A11-498); a run a person stopped is left as they left it. */
 function recordEnd(ctx: SweepContext, key: string, entry: Requested, run: WriterRun): void {
   const { deps, state } = ctx;
   if (run.tickets.length === 0) {
@@ -54,12 +54,14 @@ function recordEnd(ctx: SweepContext, key: string, entry: Requested, run: Writer
     state.tickets[key] = { state: "filed", ticket, queue: true, queued: false, ...(entry.reasked === true ? { reasked: true } : {}) };
     return;
   }
-  if (run.tickets.length === 1) {
+  if (run.failure?.startsWith(STOPPED_ON_THE_BOARD) === true) {
     state.tickets[key] = { state: "filed", ticket, queue: false, queued: false, ...(entry.reasked === true ? { reasked: true } : {}) };
-    deps.log(`dependency updates: the writer run ${entry.writerRun} for ${key} ended with 1 ticket and ${run.failure}, so ${ticket} is not queued: a person decides`);
+    deps.log(`dependency updates: the writer run ${entry.writerRun} for ${key} was ${run.failure}, so ${ticket} is left unqueued as the person left it`);
     return;
   }
-  const refusal = `the writer run made ${run.tickets.length} tickets (${run.tickets.map((made) => made.key).join(", ")}) for one request; the board queues a request's ticket only when the run makes exactly one`;
+  const refusal = run.tickets.length > 1
+    ? `the writer run made ${run.tickets.length} tickets (${run.tickets.map((made) => made.key).join(", ")}) for one request; the board queues a request's ticket only when the run makes exactly one`
+    : `the writer run made ${ticket} and ended with a failure: ${firstLine(run.failure)}`;
   refuse(ctx, { key, ticket, refusal, reasked: entry.reasked === true });
 }
 

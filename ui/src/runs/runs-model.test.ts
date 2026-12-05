@@ -67,6 +67,13 @@ describe("a run parked on a wait (A11-272)", () => {
     const queue = queueOf([parked("A11-231", { paths: files }), queuedRun("A11-229", "held", MINUTE, { paths: files })]);
     expect(noteLines(entryOf(queue.entries[1] as never), { queue, publisher: undefined })).toContain("in a wait cycle: A11-229 → A11-231 → A11-229");
   });
+
+  it("A11-497: says on a queued card that a canceled blocker is not waited on", () => {
+    const queue = queueOf([queuedRun("A11-457", "behind a canceled ticket", MINUTE, { blockers: [{ key: "A11-425", state: "canceled", status: "Canceled" }] })]);
+    const lines = noteLines(entryOf(queue.entries[0] as never), { queue, publisher: undefined });
+    expect(lines).toContain("Not waiting on A11-425: it was canceled, so it will never finish");
+    expect(lines.join("\n")).not.toMatch(/Waits on A11-425|a person decides/);
+  });
 });
 
 describe("the groups", () => {

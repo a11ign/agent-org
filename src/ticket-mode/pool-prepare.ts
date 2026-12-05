@@ -26,6 +26,7 @@ import { unclonedNames } from "./pool-org-repos.ts";
 import { isPlanning, runChoice, runPlace, update } from "./pool-state.ts";
 import { heldClaims } from "./board-view/overlap-hold.ts";
 import { repoOf, stackedOn } from "./board-view/pull-status-and-notes.ts";
+import { waitEndsIn } from "./board-view/waits-on.ts";
 import { STACK_BASE_FILE } from "./stack-rebase.ts";
 import { pluginProblems } from "./plugins.ts";
 import { hostFactsOf } from "./plugin-contract.ts";
@@ -247,7 +248,7 @@ async function writeCapPlanBrief(ctx: PoolContext, entry: Entry, { ticket, folde
   await planDownloadedAgain(ctx, ticket, "round-cap");
   const pathsDir = join(dir, "paths");
   const rounds = logOf(ctx.store.get(), ticket.key).flatMap((event) => (event.kind === "round" ? [`${event.cause}${event.reason === null ? "" : `: ${event.reason}`}`] : []));
-  const blockers = (entry.blockers ?? []).filter(({ state }) => state !== "completed" && state !== "canceled").map(({ key, state }) => `${key} (${state})`);
+  const blockers = (entry.blockers ?? []).filter(({ state }) => !waitEndsIn(state)).map(({ key, state }) => `${key} (${state})`);
   writeFileSync(join(dir, BRIEF_FILE), capPlanBriefText({ ticket, folder, ticketDir: dir, planDir: emptyPlanDir(dir), pathsDir, planNames: planNamesIn(ctx, pathsDir), prs: entry.review ?? [], feedback: entry.capRound?.latest ?? entry.feedback ?? "", facts: { rounds, blockers, asked: entry.capPlans ?? 1 }, notes, connectors, read }));
 }
 

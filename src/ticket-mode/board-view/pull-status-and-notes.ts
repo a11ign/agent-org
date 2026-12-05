@@ -5,10 +5,9 @@ import { isNotMerging, isReadyToMerge, waitsOnlyOnReview } from "./pull-readines
 import { overlapWait, type OverlapWait } from "./overlap-hold.ts";
 import { currentStepOf, currentStepPaths, stepNamed } from "./plan-steps.ts";
 import { parsePull } from "./pull-url.ts";
-import { isStoppedFor, repoOf, sequencedBlockers, stackBlockersOf, ticketWaitEnded } from "./waits-on.ts";
+import { isStoppedFor, neverFinishes, repoOf, sequencedBlockers, stackBlockersOf, ticketWaitEnded, waitEndsIn } from "./waits-on.ts";
 import type { OverlapStackRecord } from "./overlap-stack.ts";
-import { clockOf } from "./update-banner.ts";
-import { deadlineOf } from "./wait-deadline.ts";
+import { untilOf } from "./wait-deadline.ts";
 import { DEFAULT_PUBLISH_WHEN, type PublishWhen } from "./publish-when.ts";
 import { blockersFailureNote, retryTime } from "../queue/start-reads.ts";
 import { crashedWait, isCrashedBlocker, isParked, liveRunOf } from "./crashed-blockers.ts";
@@ -18,8 +17,8 @@ import { crashedWait, isCrashedBlocker, isParked, liveRunOf } from "./crashed-bl
  * the queue itself, once its run is completed, which its pull requests merging is enough for. Any blocker also lets go once its pull requests have
  * merged ({@link pullsMerged}), whatever state its ticket is in: a ticket whose pull request said `Refs` stays In Progress after the merge (A11-154).
  * That lets go only a blocker nothing more is coming from ({@link holdReason}): one with a live run holds, whatever its pull requests so far did, and so does one whose merged pull request
- * declared itself partial (A11-206). A canceled or duplicate blocker never lets go: the work it promised will not come, so a person decides. Waiting is not on order: an unblocked run queued later starts first. A blocker the run can
- * be stacked on ({@link stackedOn}) does not hold it back. A run the board stopped for a wait on other tickets is held by each of them until the tracker reads it completed or canceled, whether or not the tracker lists
+ * declared itself partial (A11-206). A canceled or duplicate blocker lets go at once: it will never finish, so nothing it promised is worth waiting for, and the card says so ({@link releasedNote}, A11-497). Waiting is not on order: an unblocked run queued later starts first. A blocker the run can
+ * be stacked on ({@link stackedOn}) does not hold it back. A run the board stopped for a wait on other tickets is held by each of them until the tracker reads it completed, canceled or a duplicate, whether or not the tracker lists
  * it as a blocker yet, and is never stacked on it ({@link blockersOf}, {@link ticketWaitEnded}, A11-272). A review round on a pull request that is open waits on none of its ticket's other blockers: the pull request exists, and
  * what the round answers (a review, a conflict, a removal from the merge queue) does not need them finished (A11-298, {@link sequencedBlockers}).
  */
@@ -40,7 +39,7 @@ function isDone(blocker: ViewBlocker, entries: readonly ViewEntry[]): boolean {
 /**
  * Whether a blocker's pull requests have merged: at least one has, and none is still open. Linear completes a ticket on a merge only where its
  * team's workflow says so, and not at all for a pull request that says `Refs`, so a run must not wait on the tracker's word alone. A canceled or
- * duplicate blocker never lets go, whatever its pull requests did.
+ * duplicate blocker is not read by its pull requests: its state alone lets it go ({@link isDoneFor}), and a run is never stacked on it ({@link stackBaseOf}).
  */
 function pullsMerged(blocker: ViewBlocker): boolean {
   if (blocker.state === "canceled" || blocker.state === "duplicate") return false;
@@ -87,10 +86,10 @@ const hasUnread = (entry: ViewEntry, blocker: ViewBlocker): boolean => mergedPul
 /**
  * Why a blocker that is not done holds a run, as a card says it in brackets after the blocker's key, or null when nothing here holds it (A11-206). In this order: a live run holds, whatever its pull requests did so far ({@link liveRunOf});
  * a merged pull request that declared itself partial holds ({@link partialMergeOf}); a blocker whose run on the board is Completed holds nothing; and a blocker whose pull requests have merged ({@link pullsMerged}) holds while
- * a body is unread, since it may say `Partial:`. A canceled or duplicate blocker is not held here: a person decides, and the board says so. The tracker's own completion is checked before this. PURE.
+ * a body is unread, since it may say `Partial:`. A canceled or duplicate blocker holds nothing: it will never finish (A11-497). The tracker's own word is checked before this. PURE.
  */
 function holdReason(entry: ViewEntry, blocker: ViewBlocker, entries: readonly ViewEntry[]): string | null {
-  if (blocker.state === "canceled" || blocker.state === "duplicate") return null;
+  if (neverFinishes(blocker.state)) return null;
   const live = liveRunOf(blocker.key, entries);
   if (live !== null) return liveWord(live);
   const remains = partialMergeOf(entry, blocker, entries);
@@ -100,11 +99,11 @@ function holdReason(entry: ViewEntry, blocker: ViewBlocker, entries: readonly Vi
 }
 
 /**
- * Whether a blocker is done for a run: the tracker completed it, else nothing holds it ({@link holdReason}) and either its run on the queue is Completed ({@link isDone}) or its pull requests have merged ({@link pullsMerged}),
- * whatever its ticket's state says.
+ * Whether a blocker is done for a run: the tracker completed it, canceled it or marked it a duplicate ({@link waitEndsIn}: the last two will never finish, A11-497), else nothing holds it ({@link holdReason}) and either its
+ * run on the queue is Completed ({@link isDone}) or its pull requests have merged ({@link pullsMerged}), whatever its ticket's state says.
  */
 function isDoneFor(entry: ViewEntry, blocker: ViewBlocker, entries: readonly ViewEntry[]): boolean {
-  if (blocker.state === "completed") return true;
+  if (waitEndsIn(blocker.state)) return true;
   return holdReason(entry, blocker, entries) === null && (isDone(blocker, entries) || pullsMerged(blocker));
 }
 
@@ -120,13 +119,13 @@ export type StackBase = Readonly<{ key: string; url: string | null; repo: string
 /**
  * What a run stacks on for `blocker`, or null when it waits for it. A blocker is stackable in the run's repository when its branch is pushed there (`head`) or
  * it has an open pull request there, since a pull request is not needed for a branch to be built on. It is not when the planner said to wait for it to merge
- * (`waitMerged`), when it is canceled or a duplicate (a person decides), when its pull requests have all merged (its work is on the default branch), or when no
+ * (`waitMerged`), when it is canceled or a duplicate (it holds nothing, and its branch is not built on: the run starts on the default branch), when its pull requests have all merged (its work is on the default branch), or when no
  * repository is planned or defaulted for the run. PURE.
  */
 export function stackBaseOf(entry: ViewEntry, blocker: ViewBlocker): StackBase | null {
   const repo = repoOf(entry);
   if (repo === null || !blocker.branch || waitsToMerge(entry, blocker)) return null;
-  if (blocker.state === "canceled" || blocker.state === "duplicate" || pullsMerged(blocker)) return null;
+  if (neverFinishes(blocker.state) || pullsMerged(blocker)) return null;
   const url = Object.entries(blocker.pulls ?? {}).find(([pull, state]) => state === "open" && repoOfPull(pull) === repo)?.[0] ?? null;
   const head = blocker.head ?? null;
   return url === null && head === null ? null : { key: blocker.key, url, repo, branch: blocker.branch, head };
@@ -159,17 +158,26 @@ const stackedOnWords = ({ key, url, branch }: StackBase): string => (url === nul
 const overlapWhy = ({ shared }: OverlapStackRecord): string => (shared === null ? "(same repository, files not known)" : `(overlaps \`${shared}\`)`);
 
 /**
- * Why a run waits for one blocker it cannot stack on, as {@link waitNote} says it: a canceled blocker is a person's decision, and a blocker that holds for its live run, its partial merge or an unread body says which,
+ * Why a run waits for one blocker it cannot stack on, as {@link waitNote} says it: a blocker that holds for its live run, its partial merge or an unread body says which,
  * such as "Waits for NBF-1 (running)" (A11-206). A blocker whose pull requests merged and are all read holds nothing ({@link isDoneFor}). PURE.
  */
 function blockerWait(entry: ViewEntry, blocker: ViewBlocker, entries: readonly ViewEntry[]): string {
   if (isStoppedFor(entry, blocker)) return `Waits for ${blocker.key} to be done: its worker waits on it`;
-  if (blocker.state === "canceled" || blocker.state === "duplicate") return `${blocker.key} was ${blocker.state === "canceled" ? "canceled" : "marked a duplicate"}: a person decides`;
   if (isCrashedBlocker(entry, blocker, entries)) return crashedWait(blocker.key);
   const held = holdReason(entry, blocker, entries);
   if (held !== null) return `Waits for ${blocker.key} (${held})`;
   if (repoOf(entry) === null) return `Waits for ${blocker.key}: no repository is planned for this ticket, so it cannot stack`;
   return `Waits for ${blocker.key} to push its branch`;
+}
+
+/**
+ * What the card says about each blocker of a queued run that holds nothing because it will never finish (A11-497): "Not waiting on NBF-1: it was canceled, so it will never finish", or "marked a duplicate". Null when
+ * the run has no such blocker, and for a run that is not queued, whose blockers no longer decide anything. It is no wait, so it is never part of {@link waitNote}, whose words say what holds a run. PURE.
+ */
+export function releasedNote(entry: ViewEntry): string | null {
+  if (entry.phase !== "queued") return null;
+  const lines = sequencedBlockers(entry).filter(({ state }) => neverFinishes(state)).map(({ key, state }) => `Not waiting on ${key}: it was ${state === "canceled" ? "canceled" : "marked a duplicate"}, so it will never finish`);
+  return lines.length === 0 ? null : lines.join("; ");
 }
 
 /**
@@ -333,11 +341,6 @@ export function workingNote(entry: ViewEntry, now?: number): Readonly<{ text: st
   return { text: `Waiting on background work${lasted}: ${note.waitingOn ?? note.reason}${untilOf(note)}`, stalled: false, waiting: true };
 }
 
-/** When a waiting note's wait ends, as the card says it, `, until 16:30` (A11-272): the `until` its outcome gave, else three hours after it ({@link deadlineOf}); nothing when the note has no time. A wait past its deadline still says when it was due. PURE. */
-function untilOf(note: NonNullable<ViewEntry["working"]>): string {
-  if (note.at === undefined && note.until === undefined) return "";
-  return `, until ${clockOf(deadlineOf({ at: note.at ?? 0, until: note.until }))}`;
-}
 
 /**
  * The line the board shows for a finished run whose reviewer's verdict is not on one of its pull requests (A11-83), or null when every verdict is.

@@ -11,7 +11,7 @@
 //
 // The scenarios end with every worker done, so a run still In progress with nothing said is not a run at work: the board has lost track of it.
 import { checkNote, promptNote, queueNote, reasonOf } from "../board-view/run-reason.ts";
-import { isParked, overrideNote, rebaseNote, retargetNote, runStatus, stackedOn, stackNote, verdictNote, waitNote, waitsOn, workingNote } from "../board-view/pull-status-and-notes.ts";
+import { isParked, overrideNote, rebaseNote, releasedNote, retargetNote, runStatus, stackedOn, stackNote, verdictNote, waitNote, waitsOn, workingNote } from "../board-view/pull-status-and-notes.ts";
 import { crashedHoldsNote, crashedRunOf, isCrashedBlocker } from "../board-view/crashed-blockers.ts";
 import { sharedRunNote } from "../board-view/run-terminal.ts";
 import { stackedOnItNote, stackWaitNote } from "../board-view/stack-wait.ts";
@@ -58,7 +58,7 @@ export function cardLines(entry: Entry, entries: readonly Entry[], now: number):
   const stalled = workingNote(entry, now);
   const lines: (string | null | undefined)[] = [
     promptNote(entry), sharedRunNote(entry, entries), blockersLine(entry, entries), stacked.length > 0 ? stackNote(stacked, entry.overlapStack) : null, stackWaitNote(entry, entries), stackedOnItNote(entry, entries),
-    rebaseNote(entry), waitNote(entry, entries), crashedHoldsNote(entry, waitingOnCrash(entry, entries), now), cycleNote(entry, entries), entry.sessionNote, readoptNote(entry), overrideNote(entry), cutListNote(entry, entries),
+    rebaseNote(entry), waitNote(entry, entries), releasedNote(entry), crashedHoldsNote(entry, waitingOnCrash(entry, entries), now), cycleNote(entry, entries), entry.sessionNote, readoptNote(entry), overrideNote(entry), cutListNote(entry, entries),
     reasonOf(entry, now).line, learnsLine(entry), verdictNote(entry), retargetNote(entry), checkNote(entry), queueNote(entry), conflictNote(entry),
     stalled?.stalled === true ? stalled.text : null, isParked(entry) ? "Still open: answer the agent in its terminal" : null,
   ];

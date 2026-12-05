@@ -453,13 +453,17 @@ export function ingestTranscripts({ root, codexRoot = null, since, ledger, rowRe
   const statePath = stateFileFor(storePath);
   const { state, coldStart } = loadState({ statePath, storePath, now, since });
   const { state: afterTranscripts, ...report } = ingest({ root, codexRoot, since, ledger, rowRepo, store, state, coldStart, now });
-  const calls = ghLedgers.length > 0 ? ingestGhCalls({ ledgers: ghLedgers, store, state: afterTranscripts, now }) : null;
+  const rekey = now - (afterTranscripts.lastRekeyAt ?? 0) >= REKEY_EVERY_MS;
+  const calls = ghLedgers.length > 0 ? ingestGhCalls({ ledgers: ghLedgers, store, state: rekey ? { ...afterTranscripts, lastRekeyAt: now } : afterTranscripts, now, rekey }) : null;
   const deferrals = deferralLogs.length > 0 ? ingestDeferrals({ logs: deferralLogs, rowRepo, store, state: calls?.state ?? afterTranscripts, now }) : null;
   // After the ledgers, because a wake's outcome is read from the calls just keyed; before the state is saved, so the one rewrite of the store is stamped with it.
   const outcomes = ghLedgers.length > 0 || servedLogs.length > 0 ? settleWakeOutcomes({ store, ghLedgers, promptLogs, servedLogs, now }) : null;
   saveState(statePath, { ...(deferrals?.state ?? calls?.state ?? afterTranscripts), storeBytes: existsSync(storePath) ? statSync(storePath).size : 0 });
-  return { store, report: { ...report, ...(calls ? { ghCalls: calls.report } : {}), ...(deferrals ? { deferrals: deferrals.report } : {}), ...(outcomes ? { outcomes } : {}) } };
+  return { store, report: { ...report, rekeyed: rekey, ...(calls ? { ghCalls: calls.report } : {}), ...(deferrals ? { deferrals: deferrals.report } : {}), ...(outcomes ? { outcomes } : {}) } };
 }
+
+/** How often a run re-keys the stored `gh` calls, and so rewrites the store, and checks it for duplicate ids (A11-514): hourly, not on every five-minute run. */
+export const REKEY_EVERY_MS = MS_PER_HOUR;
 
 type OutcomesReport = { settled: number; wrote: number; noOp: number; escalated: number; unknown: number; countedHours: number; pending: number; failed: string[]; };
 
@@ -1394,9 +1398,10 @@ async function mainIngest() {
   const { report } = ingestHome({ since, storePath, rowRepo: homeProjectDeclaration().tracker[0].repo });
   for (const line of ingestSummary(report)) console.log(line);
   // A duplicate id is a store that over-counts under any reader that sums its lines (a11ign/a11ign#4437, `metrics-integrity`): above zero it fails the run, as an unreadable file does.
-  const duplicates = duplicateIds(storePath);
-  console.log(duplicatesLine(duplicates));
-  if (ingestFailures(report).length > 0 || duplicates.ids.size > 0) process.exitCode = 1;
+  // The scan reads the whole store (14 s of a 157 s run on 2026-12-05), so it runs on the hourly run that re-keys and rewrites (A11-514); the other runs only append new ids.
+  const duplicates = report.rekeyed ? duplicateIds(storePath) : null;
+  console.log(duplicates ? duplicatesLine(duplicates) : "duplicate ids: not checked (checked on the hourly re-keying run)");
+  if (ingestFailures(report).length > 0 || (duplicates?.ids.size ?? 0) > 0) process.exitCode = 1;
 }
 
 /** `--freshness`: the store's newest turn against the clock, read from its tail; exit 1 when it is stale, so a unit or a person can act on the code. */

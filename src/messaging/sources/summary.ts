@@ -87,7 +87,7 @@ export type SummaryReader = {
 
 /**
  * "Stalled" here is the cheapest honest reading: a claimed row nobody has touched for a day. The work gate's own two-hour claim nudge
- * and the `stall:no-merge` event (row 5) are finer instruments and are not repeated here.
+ * is a finer instrument and is not repeated here (the `stall:no-merge` event that was another is gone, A11-503).
  */
 export async function readSummaryCounts({ github, repo, nowMs }: { github: SummaryReader; repo: string; nowMs: number; }): Promise<SummaryCounts> {
   const limit = SUMMARY_LIST_LIMIT;

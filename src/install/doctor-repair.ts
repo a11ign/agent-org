@@ -4,7 +4,8 @@
 // A DOCTOR ROW USED TO PRINT ITS FIX FOR A PERSON TO RUN, AND NOTHING RAN IT. A row now may carry a `repair` (`Repair` in `plugins/manifest.ts`): the fix it prints, as something to run. `doctor --fix` and the update
 // service both hand their rows to `repairAll`, which runs, one at a time, the repair of each row that failed or warns. A repair whose fix is a person's names its escalation item (`access`: a login or a secret;
 // `frozen`: a pinned tool or the machine's setup), and is never run: it is said as left for a person. Two kinds of repair wait for their moment: one that runs `agent-org update` is not run by the update itself, and one that
-// restarts what live runs use (the herdr move, a running instance) is not run while a run is live. The runner never throws, and the caller diagnoses again to see what is left.
+// restarts what live runs use (the herdr move, a running instance) is not run while a run is live. A third waits for a person: the update does not start a service that is not running (stopped, or never
+// registered), which may be a person's choice (`agent-org stop`, `onboard --no-terminal`), as the watchdog's upkeep leaves a stopped watchdog; `doctor --fix` does. The runner never throws, and the caller diagnoses again to see what is left.
 //
 // THE PROGRAMS A REPAIR RUNS GO THROUGH `RepairSeams`, so a test hands in its own and nothing runs. The real seams refuse every program while the test runner's run root is set (A11-279's backstop, widened): a
 // test that reaches them by accident starts no service and installs nothing.
@@ -12,7 +13,7 @@ import { readFileSync, realpathSync, renameSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { RUN_ROOT_ENV } from "../private-tmp.ts";
 import { realExecAsync } from "../plugins/real-seams.ts";
-import type { ExecResult, Repair, RepairResult } from "../plugins/manifest.ts";
+import type { ExecResult, Repair, RepairResult, RepairRuns } from "../plugins/manifest.ts";
 import { loadedCodeHost } from "../plugins/code-host-slot.ts";
 import { type Edit, spliceJson } from "../ticket-mode/json-edit.ts";
 import { ensureCloned } from "../ticket-mode/org-repos.ts";
@@ -64,7 +65,7 @@ export type RepairSeams = Readonly<{
 export const needsFix = (row: Pick<RepairableRow, "ok" | "warning">): boolean => !row.ok || row.warning === true;
 
 /** The first line of what a repair threw: the line it is said with. */
-const messageOf = (err: unknown): string => String((err as Error)?.message ?? err).split("\n")[0];
+export const messageOf = (err: unknown): string => String((err as Error)?.message ?? err).split("\n")[0];
 
 /** The first line of what a program printed, or its exit status: what a repair line quotes of a program that failed. */
 export function firstLineOf(result: ExecResult): string {
@@ -72,7 +73,7 @@ export function firstLineOf(result: ExecResult): string {
 }
 
 /** A repair that runs `agent-org <args>`: ok when it exits 0, else the first line it printed. */
-export function agentOrgRepair(seams: RepairSeams, args: readonly string[], runs?: "update" | "restart"): Runnable {
+export function agentOrgRepair(seams: RepairSeams, args: readonly string[], runs?: RepairRuns): Runnable {
   const command = `agent-org ${args.join(" ")}`;
   return {
     says: `run \`${command}\``, ...(runs === undefined ? {} : { runs }),
@@ -114,10 +115,9 @@ function heldBack(repair: Repair, { context, runsLive }: RepairOptions): string 
   if (repair.item !== undefined) return `left for a person (${repair.item})`;
   if (repair.runs === "update" && context === "update") return "left to the update that is running now";
   if (repair.runs === "restart" && runsLive()) return "waits until no run is live, since it restarts what the live runs use";
+  if (repair.runs === "start" && context === "update") return "left as it is by the update, since a service that is not running may be a person's choice (`agent-org stop`, an onboard opt-out); `agent-org doctor --fix` starts it";
   return null;
 }
-
-
 
 /** What `--dry-run` says of `repair`: its preview when it has one, else what it says it does. Nothing is changed. */
 async function previewed(name: string, repair: Runnable): Promise<string> {
@@ -134,7 +134,7 @@ async function attempted(name: string, repair: Runnable): Promise<string> {
 
 /**
  * Runs, one at a time and in the rows' order, the repair of every row that failed or warns, and answers one line for each row it looked at. A row whose repair names an escalation item is said as left for a person;
- * one held back here (the update's own repair inside the update, a restart while a run is live) is said with why. Two rows with the same repair run it once. NEVER THROWS: a repair that fails is its line.
+ * one held back here (the update's own repair inside the update, a restart while a run is live, the start of a service that is not running, inside the update) is said with why. Two rows with the same repair run it once. NEVER THROWS: a repair that fails is its line.
  * The caller diagnoses again to see what is left.
  */
 export async function repairAll(rows: readonly RepairableRow[], options: RepairOptions): Promise<string[]> {
