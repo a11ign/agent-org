@@ -93,6 +93,16 @@ test("A11-500: the update does not run a repair that runs the update, and doctor
   assert.deepEqual(ran, ["update"]);
 });
 
+test("A11-500: the update leaves a service that is not running as it is, since it may be a person's choice, and doctor --fix starts it", async () => {
+  const ran: string[] = [];
+  const seams = { agentOrg: (args: readonly string[]) => { ran.push(args.join(" ")); return Promise.resolve({ status: 0, stdout: "", stderr: "" }); } } as unknown as RepairSeams;
+  const rows = [failing("ui answering", agentOrgRepair(seams, ["start", "ui"], "start"))];
+  assert.deepEqual(await repairAll(rows, { ...DOCTOR, context: "update" }), ["left as it is by the update, since a service that is not running may be a person's choice (`agent-org stop`, an onboard opt-out); `agent-org doctor --fix` starts it: ui answering: run `agent-org start ui`"]);
+  assert.deepEqual(ran, [], "the update starts nothing a person may have chosen to leave off");
+  assert.deepEqual(await repairAll(rows, DOCTOR), ["repaired ui answering: `agent-org start ui` ran"]);
+  assert.deepEqual(ran, ["start ui"]);
+});
+
 test("A11-500: the real seams start no program under the test runner", async () => {
   const seams = realRepairSeams({ env: { A11Y_PRIVATE_TMP_RUN: "/tmp/run" }, home: "/home/me", platform: "linux", arch: "x64" });
   assert.match((await seams.agentOrg(["start", "instance"])).stderr, /a test never runs a repair's real program/);
