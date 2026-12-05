@@ -10,8 +10,9 @@ doc=docs/human-waits.md
 grep -q '^- \*\*Fallback in place (A11-500)\.\*\* \*\*F12\.' "$doc"
 # The per-row table is there, and names the access and frozen items and the no-command rows.
 grep -q '^### F12: each row and its answer (A11-500)$' "$doc"
-sed -n '/^### F12: each row and its answer/,/^## G2/p' "$doc" | grep -q 'item: `frozen`'
-sed -n '/^### F12: each row and its answer/,/^## G2/p' "$doc" | grep -q 'item: `access`'
-sed -n '/^### F12: each row and its answer/,/^## G2/p' "$doc" | grep -q '| no command |'
+table=$(sed -n '/^### F12: each row and its answer/,/^## G2/p' "$doc")
+for answer in 'item: `frozen`' 'item: `access`' '| no command |' 'repair: `agent-org start <name>`'; do
+  grep -qF "$answer" <<< "$table"
+done
 # The code the doc describes: the runner leaves access and frozen alone, and the update runs it.
 npx rstest run --config scripts/rstest/rstest.config.ts src/install/doctor-repair.test.ts src/install/update.test.ts
