@@ -26475,23 +26475,20 @@
     },
     "clean-code-book/jsdoc-names-every-parameter": {
       "count": 5
-    },
-    "clean-code-book/name-length-matches-scope": {
-      "count": 1
     }
   },
   "src/ticket-mode/pool-plan-send-back.ts": {
     "clean-code-book/ai-no-inline-comments": {
-      "count": 10
+      "count": 9
     },
     "clean-code-book/jsdoc-names-every-parameter": {
-      "count": 35
+      "count": 24
     },
     "clean-code-book/max-block-statements": {
       "count": 1
     },
     "clean-code-book/name-length-matches-scope": {
-      "count": 5
+      "count": 2
     },
     "max-lines-per-function": {
       "count": 1
