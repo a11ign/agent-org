@@ -123,7 +123,7 @@ test("a refused label read is UNKNOWN with a message and never a pass; a half-an
   const both = bodyWith().replace("Closes #4107", "Closes #4107, #4108");
   const half = openPr(both, { rowLabels: (number, repo) => { if (number === 4108) throw new Error("HTTP 502"); return rowLabels(number, repo); } });
   assert.match(half.said, /closes a defect row without the Class line/, "a row that answered `defect` decides, whatever the other did");
-  const unreadable = { rowLabels: (n: number, repo: string) => { if (n === 4107) return ["ready"]; throw new Error("HTTP 502"); } };
+  const unreadable = { rowLabels: (n: number) => { if (n === 4107) return ["ready"]; throw new Error("HTTP 502"); } };
   assert.match(openPr(both, unreadable).said, /CLASS: UNKNOWN -- could not read the labels of #4108/, "one clean row and one unread is still unknown");
 });
 

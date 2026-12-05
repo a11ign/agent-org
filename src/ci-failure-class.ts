@@ -18,14 +18,14 @@ import { rows } from "./plugins/rows.ts"; // #5039: the incident rows are read w
 import type { RecentRunRead, SharedFailureRowRead } from "./plugins/contracts/code-host-rows-classes.ts";
 import { decide, MAX_STATE_BYTES, type DecisionDeps, type Question } from "./decision-provider.ts";
 import { CI_CLASS, ERROR_LINE, FAILING_ASSERTION, LOG_LINES_KEPT, LOG_TIMESTAMP, NOT_THE_FAILURE, rateLimitOrLostRunner, READS_OUTSIDE, withoutColour } from "./ci-log-lines.ts";
+import { attempt } from "./lib/attempt.ts";
 
 // The log readers every consumer of this file has always imported from it live in `ci-log-lines.ts`, a leaf that reads no project declaration (A11-154).
 export { CI_CLASS, ERROR_LINE, LOG_TIMESTAMP, NOT_THE_FAILURE, rateLimitOrLostRunner, READS_OUTSIDE };
 
 export const CI_FAILURE_CLASSES = Object.freeze(["own-defect", "flaky", "another-repository-changed", "infrastructure", "stale-merge-ref"] as const);
 export type CiFailureClass = (typeof CI_FAILURE_CLASSES)[number];
-const CI_FAILURE_ROUTES = Object.freeze(["owner", "rerun-once", "cross-repo-incident", "rerun-after-reset", "push-or-update-branch"] as const);
-type CiFailureRoute = (typeof CI_FAILURE_ROUTES)[number];
+type CiFailureRoute = "owner" | "rerun-once" | "cross-repo-incident" | "rerun-after-reset" | "push-or-update-branch";
 
 /** At most this many error lines are sent, so the state stays a few fields and never a log. */
 export const MAX_ERROR_LINES = 40;
@@ -452,11 +452,8 @@ function stamp(row: IncidentRow, { late, failed, run, log, nowMs }: { late: stri
     ...(failed.length + prior.length > 0 ? [`Refresh-failed: ${[...new Set([...prior, ...failed])].join(", ")}`] : []),
     `Refreshed-at: ${new Date(nowMs).toISOString()}`,
   ];
-  try {
-    rows().setRowBody({ number: row.number, body: `${row.body}\n\n${lines.join("\n")}`, run });
-  } catch (error) {
-    log(`ci-shared-failure: refreshed but could not stamp #${row.number} (${String((error as Error).message).split("\n")[0]}); the next tick tries again\n`);
-  }
+  const stamped = attempt(() => rows().setRowBody({ number: row.number, body: `${row.body}\n\n${lines.join("\n")}`, run }));
+  if (!stamped.ok) log(`ci-shared-failure: refreshed but could not stamp #${row.number} (${String((stamped.error as Error).message).split("\n")[0]}); the next tick tries again\n`);
 }
 
 /** Open PRs red on the incident's check since BEFORE the fix merged, whose failure matches the incident's: the ones nobody noted. */

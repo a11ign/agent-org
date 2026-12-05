@@ -132,6 +132,7 @@ import { assertNoLeakInArgv } from "./lib/leak-patterns.ts";
 import { rows } from "./plugins/rows.ts";
 // #4641: a closed build row whose Done-when named a live reading gets its verify row filed in the same turn.
 import { fileLeftoverVerifyRow, fileVerifyRow, verifyMarker, type BuildRow, type DeclinedItem, type VerifyEffects, type VerifyOutcome } from "./verify-row.ts";
+import { attempt } from "./lib/attempt.ts";
 
 export const EXIT = { DONE: 0, COULD_NOT_CLOSE: 1, CANNOT_ASK: 2, STATUS_NOT_MOVED: 3 };
 
@@ -246,11 +247,8 @@ function main() {
  * @param {string} label
  */
 export function logRateLimit(label: string) {
-  try {
-    console.log(rateLimitLine(label, rows().rateLimitDumpOf({ run: gh })));
-  } catch (cause) {
-    console.error(`RATE-LIMIT ${label}: could not read -- ${cause instanceof Error ? cause.message : cause}`);
-  }
+  const printed = attempt(() => console.log(rateLimitLine(label, rows().rateLimitDumpOf({ run: gh }))));
+  if (!printed.ok) console.error(`RATE-LIMIT ${label}: could not read -- ${printed.error instanceof Error ? printed.error.message : printed.error}`);
 }
 
 /**
@@ -541,8 +539,8 @@ export function closurePlan(issues: { number: number; state: string; labels?: st
     skip: { number: number; labels: string[]; }[]; none: boolean;
     owed: { number: number; session: string; }[];
 } {
-  const reopenedAfterMerge = (i: { reopenedAt?: string | null; }) => prMergedAt != null
-    && i.reopenedAt != null && Date.parse(i.reopenedAt) > Date.parse(prMergedAt);
+  const reopenedAfterMerge = (i: { reopenedAt?: string | null; }) => prMergedAt !== null
+    && i.reopenedAt !== null && i.reopenedAt !== undefined && Date.parse(i.reopenedAt) > Date.parse(prMergedAt);
   const open = issues.filter((i) => i.state === "OPEN");
   const skip = open.filter(reopenedAfterMerge).map((i) => ({ number: i.number, labels: i.labels ?? [] }));
   const close = open.filter((i) => !reopenedAfterMerge(i)).map((i) => ({ number: i.number, labels: i.labels ?? [] }));
@@ -677,12 +675,11 @@ export function liveOrphanEffects(repo: string): {
       }
     },
     comment: (n, text) => {
-      try {
+      const reported = attempt(() => {
         rows().commentOnIssue({ repo, issue: n, body: text, run: gh });
         console.log(`CLOSE-ROWS: #${n} REPORTED -- its PR merged closing no row (#2036).`);
-      } catch (cause) {
-        console.log(`CLOSE-ROWS: #${n} could not be reported on -- ${cause instanceof Error ? cause.message : cause}`);
-      }
+      });
+      if (!reported.ok) console.log(`CLOSE-ROWS: #${n} could not be reported on -- ${reported.error instanceof Error ? reported.error.message : reported.error}`);
     },
   };
 }

@@ -20,6 +20,7 @@ import { WORKER_STATE_DIR, writeDeclaration, type Declaration } from "./worker-s
 import { IDLE_CLAIMANT_MINUTES, STOPPED_CLAIMANT_MINUTES, WAIT_FIELDS, idleClaimantReading, isStoppedHolder, stoppedNudgePrompt } from "./idle-claimant.ts";
 import { FLAG_REGISTRY } from "./machinery-flag.ts";
 import { CANARY_STATE_FILE } from "./org-health/claim-and-tick-readings.ts";
+import { StallMemory } from "./claim-stall/stall-memory.test.support.ts";
 
 const MIN = 60_000;
 const T0 = Date.parse("2026-10-10T09:00:00Z");
@@ -49,17 +50,17 @@ const fixture = (over: Fixture = {}): Required<Pick<Fixture, "rows" | "comments"
   rows: [rowOf(4001, "worker-9")], comments: [claimed(4001, "worker-9")], prs: [], workers: { "worker-9": "idle" }, stateDir: "/state", ...over });
 
 /** {@link rawTickAt} without the release orders: the nudges, which is what the cases about WHEN a holder is nudged count. */
-const tickAt = (minutes: number, f: ReturnType<typeof fixture>, memory: Record<string, unknown>): Order[] => rawTickAt(minutes, f, memory).filter((o) => o.release === undefined);
+const tickAt = (minutes: number, f: ReturnType<typeof fixture>, memory: StallMemory): Order[] => rawTickAt(minutes, f, memory).filter((o) => o.release === undefined);
 /** A tick at `minutes` after T0 over the fixture, with the nudge memory in `memory`, which survives between calls as the state file does: EVERY order, a release's too. */
-function rawTickAt(minutes: number, f: ReturnType<typeof fixture>, memory: Record<string, unknown>): Order[] {
+function rawTickAt(minutes: number, f: ReturnType<typeof fixture>, memory: StallMemory): Order[] {
   return claimStallTick({ rows: f.rows, claimedComments: f.comments, openPrs: f.prs, mergedPrs: null, io: noGit, repo: "/repo",
     now: T0 + minutes * MIN, restartAt: null, agents: listing(f.workers), stateDir: f.stateDir, ledger: () => "", log: (line: string) => f.log?.push(line),
-    read: () => JSON.parse(JSON.stringify(memory)), write: (_path: string, state: object) => { for (const k of Object.keys(memory)) delete memory[k]; Object.assign(memory, state); },
+    read: () => memory.read(), write: (_path: string, state: object) => memory.write(state),
     ...(f.record === undefined ? {} : { record: f.record }) } as never) as unknown as Order[];
 }
 /** The minutes, one per tick a minute apart from 0 to `until`, at which this fixture nudges. */
 function nudgedAt(f: ReturnType<typeof fixture>, until = 60): number[] {
-  const memory: Record<string, unknown> = {};
+  const memory = new StallMemory();
   const at: number[] = [];
   for (let m = 0; m <= until; m++) if (tickAt(m, f, memory).length > 0) at.push(m);
   return at;
@@ -73,10 +74,10 @@ test("the figure is the row's: measured, at most 10 minutes, below the 30-minute
 });
 
 test("a claimed worker idle for two ticks with no PR and no wait field is nudged AT the figure and not before", () => {
-  const memory: Record<string, unknown> = {};
+  const memory = new StallMemory();
   const f = fixture();
   assert.deepEqual(tickAt(0, f, memory), [], "the first idle tick only starts the clock");
-  assert.deepEqual(memory[4001], { session: "worker-9", idleSince: T0 }, "and remembers it, which is the second tick's evidence");
+  assert.deepEqual(memory.read()[4001], { session: "worker-9", idleSince: T0 }, "and remembers it, which is the second tick's evidence");
   for (let m = 1; m < M; m++) assert.deepEqual(tickAt(m, f, memory), [], `${m} minutes idle: not yet`);
   const [order] = tickAt(M, f, memory);
   assert.equal(order.cause, "claim-stalled");
@@ -86,7 +87,7 @@ test("a claimed worker idle for two ticks with no PR and no wait field is nudged
 });
 
 test("twin of the above: nothing before two ticks -- an idle worker seen ONCE, long after its claim, is not nudged", () => {
-  assert.deepEqual(tickAt(M + 30, fixture(), {}), [], "no idle run behind this reading: it starts the clock");
+  assert.deepEqual(tickAt(M + 30, fixture(), new StallMemory()), [], "no idle run behind this reading: it starts the clock");
   assert.equal(nudgedAt(fixture(), M + 5)[0], M, "the control: the same worker ticked every minute is nudged at M");
 });
 
@@ -137,7 +138,7 @@ test("CANARY HOUR (agent-org#1389): a claimed holder idle while the canary is st
   const canary = (over?: Parameters<typeof canaryIn>[1]) => { const dir = canaryIn(FLAG, over); dirs.push(dir); return dir; };
   try {
     const watched = fixture({ rows: named, stateDir: canary() });
-    const memory: Record<string, unknown> = {};
+    const memory = new StallMemory();
     const orders: Order[] = [];
     // the hour opens at `onAt` (T0 - 10 min) and closes an hour later, at T0 + 50 min: the holder is WATCHED on ticks 0 to 49
     for (let m = 0; m < 50; m++) orders.push(...rawTickAt(m, watched, memory));
@@ -193,10 +194,10 @@ test("a `Claimed-nothing:` claim is not on the stopped clock (it is idle at its 
 
 test("the no-progress clock stays: a `working` holder whose claim moved nothing for 120 minutes is nudged by it, in its own words; at 100 it is not (twin)", () => {
   const stale = (minutesBefore: number) => fixture({ comments: [claimed(4001, "worker-9", { minutesBefore })], workers: { "worker-9": "working" } });
-  const orders = tickAt(0, stale(STALL_INTERVAL_MS / MIN + 10), {});
+  const orders = tickAt(0, stale(STALL_INTERVAL_MS / MIN + 10), new StallMemory());
   assert.equal(orders.length, 1, "nothing moved for longer than the interval: nudged by the clock, not by the stopped figure");
   assert.doesNotMatch(orders[0].prompt, /YOU STOPPED MID-TASK/);
-  assert.deepEqual(tickAt(0, stale(100), {}), [], "the control: the same holder inside the interval");
+  assert.deepEqual(tickAt(0, stale(100), new StallMemory()), [], "the control: the same holder inside the interval");
 });
 
 test("the order is told apart by its facts: isStoppedHolder is the one definition the reading and the text both ask", () => {
@@ -227,7 +228,7 @@ const noLedger = (dir: string) => assert.throws(() => readFileSync(join(dir, FAI
 
 test("a fresh nudge appends NOTHING; the release after it appends one `claimed-worker-stalled` line, ref `<session>/#<row>/<nudge time>`, and the ticks after it none", () => withDir((dir) => {
   const f = fixture({ stateDir: dir });
-  const memory: Record<string, unknown> = {};
+  const memory = new StallMemory();
   for (let m = 0; m < M; m++) tickAt(m, f, memory);
   assert.equal(tickAt(M, f, memory).length, 1, "the nudge is sent");
   noLedger(dir);
@@ -244,7 +245,7 @@ test("a fresh nudge appends NOTHING; the release after it appends one `claimed-w
 test("two unanswered nudges for different rows read back as ONE repeat of the class through `repeatsIn`; one alone is not (twin)", () => withDir((dir) => {
   const two = fixture({ stateDir: dir, rows: [rowOf(4001, "worker-9"), rowOf(4002, "worker-10")], comments: [claimed(4001, "worker-9"), claimed(4002, "worker-10")],
     workers: { "worker-9": "idle", "worker-10": "idle" } });
-  const memory: Record<string, unknown> = {};
+  const memory = new StallMemory();
   for (let m = 0; m <= M + UNTOLD_RELEASE_MINUTES; m++) tickAt(m, two, memory);
   const entries = ledgerOf(dir);
   assert.equal(entries.length, 2);
@@ -254,14 +255,14 @@ test("two unanswered nudges for different rows read back as ONE repeat of the cl
 }));
 
 test("a holder with an open pull request is never nudged or released (agent-org#805, #2999), and its no-PR twin is nudged by the idle clock; a `working` worker is not nudged at all", () => withDir((dir) => {
-  const memory: Record<string, unknown> = {};
+  const memory = new StallMemory();
   const pr = fixture({ stateDir: dir, prs: [prOf(4001)] });
   const nudges = new Set<string>(); // one episode is one `causeKey`, offered again on every tick of its window
   for (let m = 0; m <= IDLE_CLAIMANT_MINUTES + UNTOLD_RELEASE_MINUTES; m++) tickAt(m, pr, memory).forEach((o) => nudges.add(o.causeKey));
   assert.equal(nudges.size, 0, "an open pull request of the holder's types no order at all, nudge or release");
   noLedger(dir);
   withDir((twinDir) => {
-    const twinMemory: Record<string, unknown> = {};
+    const twinMemory = new StallMemory();
     const twin = fixture({ stateDir: twinDir });
     const twinNudges = new Set<string>();
     for (let m = 0; m <= IDLE_CLAIMANT_MINUTES + UNTOLD_RELEASE_MINUTES; m++) tickAt(m, twin, twinMemory).forEach((o) => twinNudges.add(o.causeKey));
@@ -269,7 +270,7 @@ test("a holder with an open pull request is never nudged or released (agent-org#
   });
   withDir((other) => {
     const working = fixture({ stateDir: other, workers: { "worker-9": "working" } });
-    const mem: Record<string, unknown> = {};
+    const mem = new StallMemory();
     for (let m = 0; m <= M + 5; m++) tickAt(m, working, mem);
     noLedger(other);
   });
@@ -281,7 +282,7 @@ test("a refused append is REPORTED and does not throw out of the tick: the relea
   mkdirSync(join(dir, FAILURE_LEDGER_FILE)); // a directory where the file should be: the append (and the read of what is logged) is refused
   const reported: string[] = [];
   const f = fixture({ stateDir: dir, log: [], record: (tick) => recordStalledNudges({ ...tick, report: (line) => reported.push(line) }) });
-  const memory: Record<string, unknown> = {};
+  const memory = new StallMemory();
   for (let m = 0; m <= M; m++) tickAt(m, f, memory);
   const orders = rawTickAt(M + UNTOLD_RELEASE_MINUTES, f, memory);
   assert.equal(orders.filter((o) => o.release !== undefined).length, 1, "the order the tick exists to send is not lost to the recorder");

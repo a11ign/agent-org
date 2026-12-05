@@ -8,6 +8,7 @@ import { decide, decisionLogPathFrom, decisionsIn, decisionSwitchesPath, MAX_STA
 import { parseHostConfig } from "./host-config.ts";
 import { tmpDir } from "./lib/tmp-fixture.ts";
 import { freshState, triageOrder } from "./triage-provider.ts";
+import { withoutKeys } from "./lib/without-keys.ts";
 
 const FAKE_KEY = "tsk-FAKE-0123456789-do-not-print";
 const KEY_PATH = "/fake/typesafe/key";
@@ -206,6 +207,17 @@ test("no calibrated floors file, or one that cannot be used, changes nothing: th
   }
 });
 
+test("a switches file and a floors file that cannot be used say ONE line each under one process state: the switches line does not swallow the floors line", async () => {
+  const switched = rig({ triage: JEV, switches: "{ not json" });
+  await decide("model-routing", STATE, QUESTIONS, switched.deps);
+  const floored = rig({ triage: JEV, switches: ON, floors: MALFORMED_FLOORS[0], reply: { body: reply(["haiku", 0.92], [2, 0.95]) } });
+  const sameProcess = { ...floored.deps, state: switched.deps.state };
+  for (let i = 0; i < 3; i += 1) await decide("model-routing", STATE, QUESTIONS, sameProcess);
+  assert.equal(switched.lines.length, 1, "the switches line");
+  assert.equal(floored.lines.length, 1, "the floors line is said once, although the switches line was said under the same state");
+  assert.ok(floored.lines[0].includes(floored.floorsPath), "and it names the floors file");
+});
+
 test("the floors are not read from decisions.json: a number there is a non-boolean that turns every use off, and a floor is never taken from it", async () => {
   const r = rig({ triage: JEV, switches: JSON.stringify({ "model-routing": true, "model-routing.tier": 0.95 }), reply: { body: reply(["haiku", 0.92], [2, 0.95]) } });
   const d = await decide("model-routing", STATE, QUESTIONS, r.deps);
@@ -362,7 +374,7 @@ test("triageOrder is a caller: a host's own `triage` declaration is its switch (
   const body = { answers: Object.fromEntries(names.map((n) => [n, answer(n === "informational-only" ? "yes" : "no")])) };
   const r = rig({ triage: JEV, reply: { body } });
   const order = { cause: "answer-owed", causeKey: "product-manager/answer-owed/row-1", session: "product-manager" };
-  const { logPath: _omitted, ...asTriageCaller } = r.deps;
+  const asTriageCaller = withoutKeys(r.deps, "logPath");
   const t = await triageOrder(order, asTriageCaller);
   assert.deepEqual([t.route, t.via, t.confidence], ["digest", "jev", 0.95]);
   const { questions, ...rest } = JSON.parse(r.net.calls[0].init.body);

@@ -143,7 +143,7 @@ function codeHost(prs?: Merged[]) {
   substituteCodeHost(host);
   if (prs !== undefined) {
     holdRepository(host.rowsWorld, "a11ign/agent-org", { pulls: prs.map((merged) => ({ number: merged.number, body: merged.body ?? "", headRefName: `agent/p-${merged.number}`, labels: [], isDraft: false, armed: false, merged: true, mergedAt: merged.mergedAt,
-      createdAt: merged.mergedAt, comments: [], files: (merged.files ?? []).map((file) => file.path), ...(merged.mergeCommit == null ? {} : { mergeCommit: merged.mergeCommit.oid }) })) });
+      createdAt: merged.mergedAt, comments: [], files: (merged.files ?? []).map((file) => file.path), ...(merged.mergeCommit === null || merged.mergeCommit === undefined ? {} : { mergeCommit: merged.mergeCommit.oid }) })) });
   }
   return host;
 }

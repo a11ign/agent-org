@@ -5,6 +5,7 @@ import { CLAIM_LABEL, STATE_LABELS } from "./claim-labels.ts";
 import { SESSION_PREFIX, LANE_PREFIX } from "./project-vocabulary.ts";
 import { waitingOn } from "./waiting-condition.ts";
 import { parseWaits } from "./wait-condition.ts";
+import { withoutKeys } from "./lib/without-keys.ts";
 
 /**
  * THE CLOSED LIST OF REASONS A ROW IS NOT BEING BUILT. Every one but `READY_UNOFFERED` is a STATE the org chose and says on the row; that one is the claim
@@ -109,7 +110,7 @@ function gateReasonOf(text: string) {
  * @param {OpenRow} row @param {number} now
  */
 function isDateHeld(row: OpenRow, now: number) {
-  const { blockedBy: _blockedBy, ...rest } = row;
+  const rest = withoutKeys(row, "blockedBy");
   const today = new Date(now).toISOString().slice(0, 10);
   return waitingOn(rest, today, now)?.kind === "date";
 }

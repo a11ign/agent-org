@@ -86,7 +86,7 @@ import { SESSION_PREFIX, BLOCKED_LABEL } from "./project-vocabulary.ts";
 // held. The rule was written here and `arm-pr.ts`'s refusal path did not call it, which is the third
 // row of the same shape (#1729, #2004, #2046) -- so it moved out to a module with no imports, and this
 // file is now one of its readers rather than its owner.
-import { armedFromApi, armedQueryArgs, armedReason, ejectionVerdict } from "./pr-armed-state.ts";
+import { armedFromApi, armedReason, ejectionVerdict } from "./pr-armed-state.ts";
 // #3544: THE BLOCKER DECIDER IS `arm-pr`'s, IMPORTED -- a second copy is the one place the two doors could disagree about order.
 import { announceBlocked, armDecision, blockerVerdict, outsideArmOn, runArmPr, EXIT as ARM_EXIT } from "./arm-pr.ts";
 import { delegates, runOrOwn, trimmedRunOrOwn } from "./plugins/rows.ts";
@@ -94,6 +94,7 @@ import { readyPullRequest } from "./ticket-port/outside-arm-calls.ts";
 import { crossRepoRedVerdict } from "./cross-repo-red.ts";
 // agent-org#1501: `arm-pr`'s deliberate refusal, asked again here for the reason the authorship one is (#3254).
 import { deliberateRefusalVerdict } from "./deliberate-refusal.ts";
+import { attempt } from "./lib/attempt.ts";
 
 // What the sweep asks of the code host (A11-160, step 5): the GitHub plugin's `rows`.
 const reads = delegates("openPullRequestsQueryArgs", "readOpenPullNodes", "isMergedPull", "isArmedPull", "readSweepFacts", "isCrossRepositoryPull", "readOutsideArmListed", "armedNodeOf", "armPullAuto");
@@ -179,13 +180,12 @@ export function outsideArmPass({ repo, switchesPath, on = outsideArmOn(switchesP
     let readiedHere = false;
     const restoreDraft = () => {
       if (!readiedHere) return;
-      try {
+      const put = attempt(() => {
         readyPullRequest({ number: pr.number, repo, run, undo: true });
         result.readied = result.readied.filter((number) => number !== pr.number);
         log(`OUTSIDE-ARM: #${pr.number} put back to a draft -- it was readied for an arm that did not happen`);
-      } catch (cause) {
-        log(`OUTSIDE-ARM: #${pr.number} COULD NOT PUT BACK TO A DRAFT -- it stays ready and unarmed: ${cause instanceof Error ? cause.message : cause}`);
-      }
+      });
+      if (!put.ok) log(`OUTSIDE-ARM: #${pr.number} COULD NOT PUT BACK TO A DRAFT -- it stays ready and unarmed: ${put.error instanceof Error ? put.error.message : put.error}`);
     };
     let code: number;
     try {
@@ -517,14 +517,14 @@ function retryRead({ number, repo, label, reads, waitMs, read, sleep, log }: {
         read: (number: string, repo: string) => boolean; sleep: (ms: number) => void;
         log: (line: string) => void;
     }): boolean {
-  for (let attempt = 1; attempt <= reads; attempt += 1) {
-    try {
-      if (read(number, repo)) return true;
-    } catch (cause) {
-      log(`SWEEP: #${number} ${label} read ${attempt}/${reads} FAILED -- `
-        + `${cause instanceof Error ? cause.message : cause}`);
+  for (let round = 1; round <= reads; round += 1) {
+    const answer = attempt(() => read(number, repo));
+    if (answer.ok && answer.value) return true;
+    if (!answer.ok) {
+      log(`SWEEP: #${number} ${label} read ${round}/${reads} FAILED -- `
+        + `${answer.error instanceof Error ? answer.error.message : answer.error}`);
     }
-    if (attempt < reads) sleep(waitBetweenReads(waitMs));
+    if (round < reads) sleep(waitBetweenReads(waitMs));
   }
   return false;
 }

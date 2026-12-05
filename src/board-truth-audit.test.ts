@@ -349,24 +349,24 @@ test("a sibling title not of the form is compared by words alone, whether or not
   assert.deepEqual(found({ openRows: [notOfTheForm(5612, standsAloneTitle("trunk").replace("(trunk):", "trunk:")), notOfTheForm(5613, standsAloneTitle("board report").replace("(board report):", "board report:"))] }, QUESTIONS.DUPLICATE), [5613], "neither title is of the form: words decide");
 });
 
-/** The pair as it stood on 2026-10-10: the build a11ign#4488 and the verify row the pipeline filed for it (`verify-row.ts`), #4901. @param {string} title */
-const verifyRowOf = (title: string) => `## Done-when\n\n1. The reading holds.\n\nNot-before: 2026-10-11T00:00:00Z\nVerifies: #4488\n\n<!-- verify-row: build #4488 -->\n`;
+/** The pair as it stood on 2026-10-10: the build a11ign#4488 and the verify row the pipeline filed for it (`verify-row.ts`), #4901: the verify row's body. */
+const VERIFY_ROW_BODY = `## Done-when\n\n1. The reading holds.\n\nNot-before: 2026-10-11T00:00:00Z\nVerifies: #4488\n\n<!-- verify-row: build #4488 -->\n`;
 
 test("a verify row is not a near-duplicate of the build it verifies, and an unrelated twin still is (agent-org#765)", () => {
   const buildTitle = "Make the board truth audit stop calling a pipeline row a twin of its source row";
   const build = { ...row(4488, ["ready"], { title: buildTitle }), state: "CLOSED", stateReason: "COMPLETED" };
-  const verify = row(4901, ["ready"], { title: `Verify ${buildTitle}`, body: verifyRowOf(buildTitle) });
+  const verify = row(4901, ["ready"], { title: `Verify ${buildTitle}`, body: VERIFY_ROW_BODY });
   // POSITIVE CONTROL for the lines below: the pair clears the word threshold on its own, so the empty result is the verify-row rule and not a short title.
   assert.ok(similarity(wordsOf(verify.title), wordsOf(build.title)) >= DUPLICATE_SIMILARITY, "the verify row's title is the build's plus one word");
   assert.deepEqual(found({ openRows: [verify], closedRows: [build] }, QUESTIONS.DUPLICATE), [], "a verify row against its closed build");
   assert.deepEqual(found({ openRows: [verify, { ...build, state: "OPEN", stateReason: undefined }] }, QUESTIONS.DUPLICATE), [], "against its build still open: either row may be the one that names the other");
   const refiledBuild = row(4950, ["ready"], { title: buildTitle });
-  assert.deepEqual(found({ openRows: [{ ...verify, body: verifyRowOf(buildTitle).replaceAll("4488", "4950") }, refiledBuild] }, QUESTIONS.DUPLICATE), [], "the older row is the verifier: the later row is paired with it in neither direction");
+  assert.deepEqual(found({ openRows: [{ ...verify, body: VERIFY_ROW_BODY.replaceAll("4488", "4950") }, refiledBuild] }, QUESTIONS.DUPLICATE), [], "the older row is the verifier: the later row is paired with it in neither direction");
   assert.deepEqual(found({ openRows: [{ ...verify, body: "<!-- verify-row: build #4488 -->" }], closedRows: [build] }, QUESTIONS.DUPLICATE), [], "the marker alone names the build");
   assert.deepEqual(found({ openRows: [{ ...verify, body: "Verifies: #4488" }], closedRows: [build] }, QUESTIONS.DUPLICATE), [], "the `Verifies:` line alone names the build");
   // CONTROL: the same two titles with the verify row naming no build are a twin, and one naming a DIFFERENT build is a twin of this one
   assert.deepEqual(found({ openRows: [{ ...verify, body: "" }], closedRows: [build] }, QUESTIONS.DUPLICATE), [4901], "no build named: words decide");
-  assert.deepEqual(found({ openRows: [{ ...verify, body: verifyRowOf(buildTitle).replaceAll("4488", "4499") }], closedRows: [build] }, QUESTIONS.DUPLICATE), [4901], "a verify row of another build is not exempt from this one");
+  assert.deepEqual(found({ openRows: [{ ...verify, body: VERIFY_ROW_BODY.replaceAll("4488", "4499") }], closedRows: [build] }, QUESTIONS.DUPLICATE), [4901], "a verify row of another build is not exempt from this one");
   // the exemption is the named build's alone: an unrelated row with the same title as the verify row is still its twin
   const unrelated = row(4902, ["ready"], { title: `Verify ${buildTitle}` });
   assert.deepEqual(found({ openRows: [verify, unrelated] }, QUESTIONS.DUPLICATE), [4902], "two unrelated rows with similar titles still pair");
@@ -827,11 +827,11 @@ test("#881 (7) the reader asks only an all-closed open epic, and a refused or cu
 
 // --- #1564: an epic's children are read in their own repository, and an UNREAD question names its cause
 
-const boardOf1564 = (t: Tracker) => readBoardFacts("a/b", { agents: () => ORG_SEATS, now: NOW, trackers: [HOME_TRACKER], openRows: [EPIC_881], waitFacts: { items: {} } });
+const boardOf1564 = () => readBoardFacts("a/b", { agents: () => ORG_SEATS, now: NOW, trackers: [HOME_TRACKER], openRows: [EPIC_881], waitFacts: { items: {} } });
 
 test("#1564 (1) POSITIVE CONTROL: an all-closed epic in a/b whose children are in a/c is read, and each child is asked of a/c", () => {
   const t = epicTracker881([SPIKE_881, DOCS_881], {}, { 901: "a/c", 902: "a/c" });
-  const board = boardOf1564(t);
+  const board = boardOf1564();
   assert.ok(board.epicChildren !== null, "a child in another repository is read, not UNREAD");
   assert.deepEqual(board.epicChildren?.byEpic[900].map((c) => c.number), [901, 902]);
   assert.deepEqual(t.scopes.filter((scope) => scope === "a/c"), ["a/c", "a/c"], "each child is asked of its own repository");
@@ -841,7 +841,8 @@ test("#1564 (1) POSITIVE CONTROL: an all-closed epic in a/b whose children are i
 });
 
 test("#1564 (2) NEGATIVE CONTROL: a child whose read is refused still leaves the epic UNREAD, and the question names that child", () => {
-  const board = boardOf1564(epicTracker881([SPIKE_881, DOCS_881], {}, { 901: "a/c", 902: "a/c" }, [902]));
+  epicTracker881([SPIKE_881, DOCS_881], {}, { 901: "a/c", 902: "a/c" }, [902]);
+  const board = boardOf1564();
   assert.equal(board.epicChildren, null);
   assert.equal(board.epicChildrenWhy, "a child of #900, a/c#902, was not returned by the ticket port");
   const audit = boardTruthAudit(board);
@@ -852,7 +853,7 @@ test("#1564 (2) NEGATIVE CONTROL: a child whose read is refused still leaves the
 
 test("#1564 (3) NEGATIVE CONTROL: children all in the epic's own repository are read as before, and nothing is named", () => {
   const t = epicTracker881([SPIKE_881, DOCS_881]);
-  const board = boardOf1564(t);
+  const board = boardOf1564();
   assert.deepEqual(board.epicChildren?.byEpic[900].map((c) => c.number), [901, 902]);
   assert.equal(board.epicChildrenWhy, undefined);
   assert.ok(t.scopes.every((scope) => scope === "a/b"), "a child in a/b is asked of a/b");

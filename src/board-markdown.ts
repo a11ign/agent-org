@@ -45,12 +45,17 @@ export type BlockHandler = (lines: string[], i: number) => [string, number] | nu
 // it claims the line or `null` when it does not -- so `toHtml` is a loop over handlers rather than a
 // fifteen-branch conditional. Extracted when `complexity` refused the single function at 25 against a
 // budget of 15; the handlers are the shape the file already had, named.
-const fence: BlockHandler = (lines, i) => {
-  if (!/^```/.test(lines[i])) return null;
-  const body: string[] = [];
-  for (i++; i < lines.length && !/^```/.test(lines[i]); i++) body.push(lines[i]);
-  return [`<pre><code>${escape(body.join("\n"))}</code></pre>`, i + 1];
+const fence: BlockHandler = (lines, start) => {
+  if (!/^```/.test(lines[start])) return null;
+  const end = endOfRun(lines, start + 1, (line) => !/^```/.test(line));
+  return [`<pre><code>${escape(lines.slice(start + 1, end).join("\n"))}</code></pre>`, end + 1];
 };
+
+/** The index of the first of `lines` from `start` on for which `isPart` is false, or `lines.length` when the run reaches the end. */
+function endOfRun(lines: string[], start: number, isPart: (line: string) => boolean): number {
+  const after = lines.findIndex((line, index) => index >= start && !isPart(line));
+  return after === -1 ? Math.max(start, lines.length) : after;
+}
 
 const blank: BlockHandler = (lines, i) => (/^\s*$/.test(lines[i]) ? ["", i + 1] : null);
 const rule: BlockHandler = (lines, i) => (/^---+\s*$/.test(lines[i]) ? ["<hr/>", i + 1] : null);
@@ -84,19 +89,19 @@ const table: BlockHandler = (lines, i) => {
     + "</tbody></table>", j];
 };
 
-const quote: BlockHandler = (lines, i) => {
-  if (!/^>\s?/.test(lines[i])) return null;
-  const body: string[] = [];
-  for (; i < lines.length && /^>\s?/.test(lines[i]); i++) body.push(lines[i].replace(/^>\s?/, ""));
-  return [`<blockquote>${toHtml(body.join("\n"))}</blockquote>`, i];
+const quote: BlockHandler = (lines, start) => {
+  if (!/^>\s?/.test(lines[start])) return null;
+  const end = endOfRun(lines, start, (line) => /^>\s?/.test(line));
+  const body = lines.slice(start, end).map((line) => line.replace(/^>\s?/, ""));
+  return [`<blockquote>${toHtml(body.join("\n"))}</blockquote>`, end];
 };
 
 /** @param {string} tag @param {RegExp} pattern @returns {BlockHandler} */
-const listOf = (tag: string, pattern: RegExp): BlockHandler => (lines, i) => {
-  if (!pattern.test(lines[i])) return null;
-  const items: string[] = [];
-  for (; i < lines.length && pattern.test(lines[i]); i++) items.push(lines[i].replace(pattern, ""));
-  return [`<${tag}>${items.map((t) => `<li>${inline(t)}</li>`).join("")}</${tag}>`, i];
+const listOf = (tag: string, pattern: RegExp): BlockHandler => (lines, start) => {
+  if (!pattern.test(lines[start])) return null;
+  const end = endOfRun(lines, start, (line) => pattern.test(line));
+  const items = lines.slice(start, end).map((line) => line.replace(pattern, ""));
+  return [`<${tag}>${items.map((t) => `<li>${inline(t)}</li>`).join("")}</${tag}>`, end];
 };
 
 const HANDLERS: BlockHandler[] = [fence, blank, rule, heading, table, quote,

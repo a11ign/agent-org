@@ -21,6 +21,7 @@ import { HOME_CHECKOUT, homeProjectDeclaration } from "./project-config.ts";
 import type { ClosedClassRowRead, ClosedRowTitled } from "./plugins/contracts/code-host-rows-classes.ts";
 import type { RowsRun } from "./plugins/contracts/code-host-rows.ts";
 import { rows } from "./plugins/rows.ts";
+import { attempt } from "./lib/attempt.ts";
 
 /** Where the index lives under the project checkout. */
 export const FAILURE_CLASSES_PATH = ".agent-org/failure-classes.json";
@@ -398,14 +399,13 @@ export function newestOccurrence(group: ClassGroup): { at: number | null, key: s
 
 /** Remember what was filed. A refused write is REPORTED: the next tick then files the class again, and `row-file` refuses a title an open row has. */
 function writeRemembered<T extends object = Remembered>(statePath: string, remembered: T, log: (line: string) => void): void {
-  try {
+  const written = attempt(() => {
     mkdirSync(dirname(statePath), { recursive: true });
     const scratch = `${statePath}.${process.pid}.tmp`;
     writeFileSync(scratch, JSON.stringify(remembered));
     renameSync(scratch, statePath);
-  } catch (err) {
-    log(`class-repeat: could not remember the filed classes in ${statePath} (${firstLine(err)}); the next tick files them again (#4451)\n`);
-  }
+  });
+  if (!written.ok) log(`class-repeat: could not remember the filed classes in ${statePath} (${firstLine(written.error)}); the next tick files them again (#4451)\n`);
 }
 
 /** @returns what the memory file holds; an absent file is an empty memory and an unreadable one is REPORTED and read as empty (the next filing is then refused as a duplicate title if the row is open) */
@@ -475,7 +475,7 @@ type ListedRow = ClosedRowTitled;
  */
 function queueUnclassedRows(run: RowsRun, repo: string, tick: MatchTick): void {
   const log = tick.log ?? ((line: string) => process.stderr.write(line));
-  try {
+  const queued = attempt(() => {
     const listed = rows().closedRowsTitledOf({ repo, perPage: RECENT_CLOSED_WINDOW, run });
     if (listed === null) return log("class-repeat: the closed rows could not be read as a listing, so no incident was matched to a class (#4633)\n");
     const asked = readRemembered<Asked>(tick.statePath, log);
@@ -485,9 +485,8 @@ function queueUnclassedRows(run: RowsRun, repo: string, tick: MatchTick): void {
     for (const row of batch) asked[String(row.number)] = { at: tick.now, label: null };
     if (settled || batch.length > 0) writeRemembered(tick.statePath, asked, log);
     if (batch.length > 0) tick.ask(repo, batch);
-  } catch (err) {
-    log(`class-repeat: matching incidents to a class failed (${firstLine(err)}); the next tick tries again (#4633)\n`);
-  }
+  });
+  if (!queued.ok) log(`class-repeat: matching incidents to a class failed (${firstLine(queued.error)}); the next tick tries again (#4633)\n`);
 }
 
 /** `kept` or `removed`, for each label the provider applied whose fate is now known: the row lost it, or has carried it a day. Each is recorded once. */
@@ -572,16 +571,15 @@ export async function labelUnclassedRows(unclassed: UnclassedRow[], { run, repo,
   for (const row of unclassed) {
     const { label } = await classifyIncident({ kind: DEFECT_LABEL, title: row.title, cause: "" }, index, { ...deps, id: decisionIdOf(row.number) });
     applied[row.number] = null;
-    try {
+    const labelled = attempt(() => {
       if (label !== null) {
         rows().ensureTriageLabel({ repo, label, description: CLASS_LABEL_DESCRIPTION, run });
         rows().addLabelToRowIn({ repo, number: row.number, label, run });
         applied[row.number] = label;
         log(`class-repeat: matched #${row.number} to ${label} (#4633)\n`);
       }
-    } catch (err) {
-      log(`class-repeat: could not label #${row.number} as ${label} (${firstLine(err)}) (#4633)\n`);
-    }
+    });
+    if (!labelled.ok) log(`class-repeat: could not label #${row.number} as ${label} (${firstLine(labelled.error)}) (#4633)\n`);
     const asked = readRemembered<Asked>(statePath, log);
     asked[String(row.number)] = { at: now(), label: applied[row.number] };
     writeRemembered(statePath, asked, log);

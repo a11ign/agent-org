@@ -16,6 +16,7 @@ import { CLAIMED_WORKER_STALLED, nudgeKey } from "./claim-stall.ts";
 import { STALL_UNTOLD_RELEASE_MS } from "./claim-stall/stall-causes-and-claim-readings.ts";
 import { FAILURE_LEDGER_FILE, parseFailureLedger, repeatsIn } from "./failure-ledger.ts";
 import { STOPPED_CLAIMANT_MINUTES } from "./idle-claimant.ts";
+import { StallMemory } from "./claim-stall/stall-memory.test.support.ts";
 
 const MIN = 60_000;
 const DAY = 24 * 60 * MIN;
@@ -42,27 +43,27 @@ const COMMENT_EVERY = 60;
 
 type Order = { session: string; causeKey: string; release?: { why: string } };
 
-/** Run every minute to `HORIZON`, calling `onMinute` first so a holder can answer at the moment it chooses; returns every order of every tick. */
-function runWindow(holders: Holder[], stateDir: string, onMinute: (minutes: number) => void = () => undefined): Order[] {
-  const memory: Record<string, unknown> = {};
+/** Run every minute to `HORIZON`, each holder in `answering` as it stands that minute (`answeredBy`); returns every order of every tick. */
+function runWindow(holders: Holder[], stateDir: string, answering: Holder[] = []): Order[] {
+  const memory = new StallMemory();
   const orders: Order[] = [];
   for (let m = 0; m <= HORIZON; m++) {
-    onMinute(m);
-    orders.push(...tick(m, { holders, stateDir, memory }));
+    const standing = holders.map((holder) => (answering.includes(holder) ? answeredBy(holder, m) : holder));
+    orders.push(...tick(m, { holders: standing, stateDir, memory }));
   }
   return orders;
 }
 
 /** One tick `minutes` after T0 through the real tick and the real recorder; the nudge memory in `memory` survives between ticks as the state file does. */
-function tick(minutes: number, { holders, stateDir, memory }: { holders: Holder[]; stateDir: string; memory: Record<string, unknown> }): Order[] {
+function tick(minutes: number, { holders, stateDir, memory }: { holders: Holder[]; stateDir: string; memory: StallMemory }): Order[] {
   return claimStallTick({
     rows: holders.map((h) => ({ number: h.row, title: `row ${h.row}`, body: "", blockedBy: { nodes: [] },
       labels: ["in-progress", `session:${h.session}`].map((name) => ({ name })) })),
     claimedComments: holders.map((h) => ({ number: h.row, comments: h.comments })),
     openPrs: [], mergedPrs: null, io: noGit, repo: "/repo", now: T0 + minutes * MIN, restartAt: null,
     agents: [...STANDING, ...holders.map((h) => ({ label: h.session, status: h.status }))], stateDir, ledger: () => "", log: () => undefined,
-    read: () => JSON.parse(JSON.stringify(memory)),
-    write: (_path: string, state: object) => { for (const k of Object.keys(memory)) delete memory[k]; Object.assign(memory, state); },
+    read: () => memory.read(),
+    write: (_path: string, state: object) => memory.write(state),
   } as never) as unknown as Order[];
 }
 
@@ -73,20 +74,19 @@ function withDir<T>(body: (dir: string) => T): T {
 const entriesIn = (dir: string) => existsSync(join(dir, FAILURE_LEDGER_FILE)) ? parseFailureLedger(readFileSync(join(dir, FAILURE_LEDGER_FILE), "utf8")) : [];
 const repeatsOf = (dir: string) => repeatsIn(entriesIn(dir), { windowMs: DAY, now: T0 + HORIZON * MIN }).map((r) => [r.classKey, r.refs.length]);
 
-/** Answers two minutes after the nudge and keeps working (commenting) to the end of the window. */
-const answersFromNudge = (holders: Holder[]) => (m: number) => {
-  if (m >= NUDGE_AT + 2 && (m - NUDGE_AT - 2) % COMMENT_EVERY === 0) holders.forEach((h) => answer(h, m));
-};
-
-/** The holder resumes: its next turn comments on the row and it is `working` from then on. THE ANSWER the guard exists to get. */
-function answer(holder: Holder, minutes: number): void {
-  holder.comments.push({ body: "back on it", createdAt: new Date(T0 + minutes * MIN).toISOString(), author: { login: AUTHOR } });
-  holder.status = "working";
+/**
+ * The `holder` as it stands `minutes` after T0 when it answers. Two minutes after the nudge it resumes: its next turn comments on the row and it is `working`
+ * from then on, commenting every `COMMENT_EVERY` minutes to the end of the window. THE ANSWER the guard exists to get.
+ */
+function answeredBy(holder: Holder, minutes: number): Holder {
+  const answers: Comment[] = [];
+  for (let at = NUDGE_AT + 2; at <= minutes; at += COMMENT_EVERY) answers.push({ body: "back on it", createdAt: new Date(T0 + at * MIN).toISOString(), author: { login: AUTHOR } });
+  return answers.length === 0 ? holder : { ...holder, status: "working", comments: [...holder.comments, ...answers] };
 }
 
 test("four nudges on four different rows, each ANSWERED, leave NO line in the ledger and NO class repeat", () => withDir((dir) => {
   const holders = ANSWERED_ROWS.map(holderOf);
-  const orders = runWindow(holders, dir, answersFromNudge(holders));
+  const orders = runWindow(holders, dir, holders);
   const nudges = new Set(orders.filter((o) => o.release === undefined).map((o) => o.causeKey));
   assert.deepEqual([...nudges].sort(), ANSWERED_ROWS.map((row) => nudgeKey(`worker-${row}`, row, T0 + NUDGE_AT * MIN)).sort(),
     "the control: all four WERE nudged, at the figure, and each nudge is in the wake ledger's key -- nothing the nudge told us is lost");
@@ -108,18 +108,18 @@ test("two UNANSWERED nudges on two rows ARE a repeat of the class (the positive 
 test("ONE unanswered nudge beside the four answered ones is one event and NOT a repeat; a second unanswered one on the SAME row is a new nudge, so a repeat", () => withDir((dir) => {
   const silent = holderOf(4826);
   const answered = ANSWERED_ROWS.map(holderOf);
-  runWindow([...answered, silent], dir, answersFromNudge(answered));
+  runWindow([...answered, silent], dir, answered);
   assert.deepEqual(entriesIn(dir).map((e) => e.ref), [`worker-4826/#4826/${T0 + NUDGE_AT * MIN}`]);
   assert.deepEqual(repeatsOf(dir), [], "one distinct ref is not a repeat: the control for the twin below");
   withDir((again) => {
     const holder = holderOf(4826);
-    const memory: Record<string, unknown> = {};
+    const memory = new StallMemory();
     for (let m = 0; m <= HORIZON; m++) tick(m, { holders: [holder], stateDir: again, memory });
     assert.equal(entriesIn(again).length, 1);
     // The released claim is claimed again by the same session (a spawned engineer's next instance) and stops again: a second nudge, never answered.
     const second = holderOf(4826);
     second.comments[0].createdAt = new Date(T0 + (HORIZON + 1) * MIN).toISOString();
-    const memory2: Record<string, unknown> = {};
+    const memory2 = new StallMemory();
     for (let m = HORIZON + 2; m <= 2 * HORIZON + 2; m++) tick(m, { holders: [second], stateDir: again, memory: memory2 });
     assert.equal(entriesIn(again).length, 2, "two distinct nudges, both unanswered, are two refs");
     assert.deepEqual(repeatsIn(entriesIn(again), { windowMs: 4 * DAY }).map((r) => [r.classKey, r.refs.length]), [[CLAIMED_WORKER_STALLED, 2]]);

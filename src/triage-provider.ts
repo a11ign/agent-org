@@ -69,7 +69,7 @@ export type Triage = { route: Label; via: "jev" | "none"; confidence?: number; r
 /** The only fields of an order that are ever sent: a whitelist, so a field added to {@link TriageOrder} later is not sent by accident. */
 const STATE_FIELDS = ["cause", "causeKey", "session", "lastDeliveredMinutesAgo", "mainRed", "chairmanDirection"] as const;
 /** What is true of THIS process; a test passes a fresh one. */
-export type TriageState = { key?: string; keyFailed: boolean; switchesWarned?: boolean };
+export type TriageState = { key?: string; keyFailed: boolean };
 /** `switches` is the caller's own say over the use; absent, the host's `triage` declaration is the switch (see {@link triageOrder}). */
 export type TriageDeps = {
   host: { triage?: Readonly<{ provider: string; keyPath?: string; minConfidence?: number }> };

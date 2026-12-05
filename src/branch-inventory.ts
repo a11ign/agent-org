@@ -145,9 +145,9 @@ export function ownerOfBranch({ branch, row, timeline = [] }: {
 } {
   // A PULL REQUEST'S labels are not a row claim: `session:` never appears on one, and treating a PR as a
   // row is the defect the comment in `branchFacts` records.
-  // #1278: `row == null` catches undefined too. `row === null` missed it, so a caller omitting the
+  // #1278: undefined is caught as well as null. `row === null` alone missed it, so a caller omitting the
   // field got a TypeError out of the one function whose job is to answer "unknown" when it cannot tell.
-  const fromRow = row == null || row.isPullRequest ? null : sessionFromLabels(row.labels);
+  const fromRow = row === null || row === undefined || row.isPullRequest ? null : sessionFromLabels(row.labels);
   if (fromRow !== null) return { owner: fromRow, source: "row-label" };
   const fromHistory = sessionFromTimeline(timeline);
   if (fromHistory !== null) return { owner: fromHistory, source: "claim-history" };

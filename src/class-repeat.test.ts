@@ -58,8 +58,6 @@ function tracker(issues: Partial<FakeRow>[], { notAListing = false, fail = "" }:
 }
 /** @param {object[]} issues @param {object} [io] */
 const readingsOf = (issues: Partial<FakeRow>[], io: object = {}) => classRepeatReadings({ now: NOW, classRepeat: factOf(issues, io) });
-/** @param {import("./org-health.ts").Reading[]} readings */
-const orderTexts = (readings: import("./org-health/thresholds.ts").Reading[]) => orgHealthOrders(readings).map((o) => o.prompt);
 
 const TWO_IN_X = [closed(11, ["class:x"], 10 * MINUTE), closed(10, ["bug", "class:x"], 3 * DAY)];
 

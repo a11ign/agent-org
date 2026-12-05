@@ -14,7 +14,6 @@ import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { parseLine } from "./gh-ledger.ts";
 import { tmpDir, tmpDirForFile } from "./lib/tmp-fixture.ts";
 

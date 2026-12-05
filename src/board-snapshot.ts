@@ -158,7 +158,7 @@ export function scopedStatus(issueNumber: number, deps: {
  * @returns {(snapshot: { path: string, takenAt: Date } | null | undefined) => boolean}
  */
 function snapshotStillValid(at: Date, exists: (path: string) => boolean): (snapshot: { path: string; takenAt: Date; } | null | undefined) => boolean {
-  return (snapshot) => snapshot != null && exists(snapshot.path)
+  return (snapshot) => snapshot !== null && snapshot !== undefined && exists(snapshot.path)
     && at.getTime() - snapshot.takenAt.getTime() < SNAPSHOT_MAX_AGE_MS;
 }
 
@@ -442,7 +442,7 @@ export function readyRowsMissingStatus(items: BoardItem[], readyIssueNumbers: nu
   for (const n of readyIssueNumbers) {
     if (n === excludeIssueNumber) continue;
     if (!statusByNumber.has(n)) absentFromItems.push(n);
-    else if (statusByNumber.get(n) == null) boardedWithoutStatus.push(n);
+    else if ((statusByNumber.get(n) ?? null) === null) boardedWithoutStatus.push(n);
   }
   return { absentFromItems, boardedWithoutStatus };
 }

@@ -13,6 +13,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { claimReading, WAIT_RELEASE_KINDS, type ClaimFacts, type Reading } from "./claim-stall/stall-causes-and-claim-readings.ts";
 import { claimStalledOrders } from "./claim-stall.ts";
+import { withoutKeys } from "./lib/without-keys.ts";
 
 const MIN = 60_000;
 const NOW = Date.parse("2026-10-09T21:00:00Z");
@@ -64,7 +65,7 @@ test("NEGATIVE: a holder with an open pull request is pr-owned and is never rele
 test("NEGATIVE: a fleet-hold is the holder's own wait, and a fact built with no kind is not guessed at", () => {
   const fleet = claimReading(facts({ waitKind: "fleet-hold", waiting: "fleet hold until 2026-10-10T19:00:00Z" }), CTX);
   assert.deepEqual(fleet, { kind: "waiting", waiting: "fleet hold until 2026-10-10T19:00:00Z" });
-  const { waitKind: _dropped, ...noKind } = facts();
+  const noKind = withoutKeys(facts(), "waitKind");
   assert.equal(claimReading(noKind, CTX).kind, "waiting");
   assert.equal(claimReading(facts({ waitKind: null }), CTX).kind, "waiting");
 });

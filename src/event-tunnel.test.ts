@@ -15,6 +15,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSyn
 import { join } from "node:path";
 import { test } from "node:test";
 import type { Fetch } from "./event-tunnel.ts";
+import { withoutKeys } from "./lib/without-keys.ts";
 
 // THE LIVE DECLARATION'S PATH IS READ FIRST, because `host-units-project.ts` replaces `$AGENT_ORG_HOST` with its fixture's when it is imported; the tool is imported after it, and so are
 // the modules that resolve their project from that variable, which is why they are dynamic imports and not static ones.
@@ -40,7 +41,7 @@ const FUNNEL = { source: "poll", tunnel: "tailscale-funnel", publicUrl: PUBLIC_U
 const fixtureHostJson = () => JSON.parse(readFileSync(join(PROJECT_ROOT, ".agent-org/host.json"), "utf8")) as Record<string, unknown>;
 /** The fixture project's declaration with `events` replaced, so each host says only what the test says. */
 const hostWith = (events?: unknown) => {
-  const { events: _events, ...rest } = fixtureHostJson();
+  const rest = withoutKeys(fixtureHostJson(), "events");
   return parseHostConfig(JSON.stringify(events === undefined ? rest : { ...rest, events }), "event-tunnel test host.json");
 };
 const refusalField = (events: unknown) => {
@@ -64,7 +65,7 @@ test("#5197: each wrong tunnel field is refused BY NAME, and the same block with
   for (const tunnel of ["tailscale", "cloudflare", "Tailscale-Funnel", "", null, true]) {
     assert.equal(refusalField({ ...FUNNEL, tunnel }), "events.tunnel", `${JSON.stringify(tunnel)} is refused by name`);
   }
-  const { publicUrl: _dropped, ...noUrl } = FUNNEL;
+  const noUrl = withoutKeys(FUNNEL, "publicUrl");
   assert.equal(refusalField(noUrl), "events.publicUrl", "a funnel with no URL names no path");
   assert.equal(refusalField({ ...FUNNEL, receiver: undefined }), "events.receiver", "a funnel with no receiver exposes nothing");
   assert.equal(refusalField({ ...FUNNEL, receiver: { ...RECEIVER, tunnel: "cloudflare" } }), "events.receiver.tunnel", "two declarations of one tunnel may not disagree");
@@ -225,12 +226,11 @@ test("#5197: `host:install` writes and enables both services for the funnel, and
     assert.equal(readFileSync(join(installedDir, UNIT), "utf8"), unitText(UNIT, FUNNEL), "written as the template renders it");
     assert.deepEqual(calls.filter((call) => call[0] === "enable").map((call) => call.join(" ")).sort(), [`enable --now ${RECEIVER_UNIT}`, `enable --now ${UNIT}`], "the SERVICES are enabled: no timer starts either");
     // THE REVERT: the one word, and the same install removes both, the tunnel stopped (so its ExecStop runs) before its file goes.
-    calls.length = 0;
-    out.length = 0;
+    const [callsBefore, outBefore] = [calls.length, out.length];
     install({ ...FUNNEL, tunnel: "none" });
     assert.deepEqual(readdirSync(installedDir), [], "both units are gone");
-    assert.ok(out.some((line) => line.startsWith(`REMOVED ${UNIT}`)));
-    assert.deepEqual(calls.filter((call) => call.includes(UNIT)).slice(0, 1), [["disable", "--now", UNIT]], "stopped before the file was deleted");
+    assert.ok(out.slice(outBefore).some((line) => line.startsWith(`REMOVED ${UNIT}`)));
+    assert.deepEqual(calls.slice(callsBefore).filter((call) => call.includes(UNIT)).slice(0, 1), [["disable", "--now", UNIT]], "stopped before the file was deleted");
   });
 });
 
