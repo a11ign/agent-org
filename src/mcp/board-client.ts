@@ -1,7 +1,7 @@
 // @ts-check
-// module: `agent-org mcp`'s one way to the board (A11-467) -- the running instance's own HTTP API, with its key
+// module: `agent-org mcp`'s one way to the board (A11-467) -- the running instance's own HTTP API, with its key, and its page's own route that mints a pairing code (A11-480)
 //
-// NO SECOND SOURCE OF TRUTH. The server keeps no state and reads no file of the board's but two: the host file, for the instance's port (`readTicketSettings`, as `ticket:remote-info` reads it), and the key, from its
+// NO SECOND SOURCE OF TRUTH. The server keeps no state and reads no file of the board's but two: the host file, for the instance's ports, its board's and its page's (`readTicketSettings`, as `ticket:remote-info` reads it), and the key, from its
 // mode-600 file (`readBoardKey`, which refuses a file another user owns or can read). Every answer is a call to the instance, sent as a script on this machine sends one: to 127.0.0.1, with the key in `x-ticket-token`
 // (`server.ts`'s header comment). It never reads `queue.json`, the journal or the tracker itself.
 //
@@ -32,6 +32,15 @@ const CALL_MS = 20_000;
 
 type Fetch = (url: string, init: RequestInit) => Promise<Response>;
 
+/** Which of this machine's services a client calls, in the words its unreachable sentence uses: what it is, and the command that runs it. */
+export type Service = Readonly<{ what: string; command: string }>;
+
+/** The board's API, `ticket:serve`: every tool's service but `pair_code`'s. */
+export const BOARD_SERVICE: Service = { what: "the board", command: "agent-org ticket:serve" };
+
+/** The board's page, `ticket:ui` (A11-480): the one service that mints a code that pairs a browser with the page, and holds it. */
+export const PAGE_SERVICE: Service = { what: "the board's page", command: "agent-org ticket:ui" };
+
 /** The sentence a failed response carries: its `error`, else its text, else its status. */
 async function refusalOf(response: Response): Promise<BoardRefusal> {
   const text = await response.text().catch(() => "");
@@ -45,8 +54,11 @@ async function refusalOf(response: Response): Promise<BoardRefusal> {
   return new BoardRefusal(response.status, said === "" ? `the board answered ${response.status}` : said);
 }
 
-/** A client of the instance on `port` that sends `key`, through `request` (fetch, or a test's). */
-export function boardClientOf(port: number, key: string, request: Fetch = fetch): BoardClient {
+/** How a client calls: through `request` (fetch, or a test's), to `service` (the board's API unless named). */
+export type ClientOptions = Readonly<{ request?: Fetch; service?: Service }>;
+
+/** A client of the instance's service on `port` that sends `key`, as `options` say. */
+export function boardClientOf(port: number, key: string, { request = fetch, service = BOARD_SERVICE }: ClientOptions = {}): BoardClient {
   const base = `http://127.0.0.1:${port}`;
   async function call(method: "GET" | "POST", path: string, body?: Readonly<Record<string, unknown>>): Promise<unknown> {
     let response: Response;
@@ -58,7 +70,7 @@ export function boardClientOf(port: number, key: string, request: Fetch = fetch)
       });
     } catch (error) {
       const cause = (error as { cause?: { code?: string } })?.cause?.code ?? (error as Error)?.message ?? String(error);
-      throw new BoardUnreachable(`the board at ${base} is not answering (${cause}): is agent-org ticket:serve running?`);
+      throw new BoardUnreachable(`${service.what} at ${base} is not answering (${cause}): is ${service.command} running?`);
     }
     if (!response.ok) throw await refusalOf(response);
     return response.json();
@@ -66,10 +78,14 @@ export function boardClientOf(port: number, key: string, request: Fetch = fetch)
   return { read: (path) => call("GET", path), send: (path, body) => call("POST", path, body) };
 }
 
-/** The client of this machine's instance: its port from the host file, its key from its file. THROWS the reader's own sentence when either cannot be read. */
-export function readBoardClient(env: Record<string, string | undefined> = process.env): BoardClient {
+/** The clients this machine's instance is called through, each with the same key: its board's API, and its page (A11-480). */
+export type BoardClients = Readonly<{ board: BoardClient; page: BoardClient }>;
+
+/** The clients of this machine's instance: their ports from the host file, the key from its file. THROWS the reader's own sentence when either cannot be read. */
+export function readBoardClients(env: Record<string, string | undefined> = process.env): BoardClients {
   const settings = readTicketSettings(env);
-  return boardClientOf(settings.port, readBoardKey(boardKeyPath(settings.stateDir)));
+  const key = readBoardKey(boardKeyPath(settings.stateDir));
+  return { board: boardClientOf(settings.port, key), page: boardClientOf(settings.uiPort, key, { service: PAGE_SERVICE }) };
 }
 
 /** The sentence an agent is answered with for a call that failed: the board's own, or why it was not reached. */

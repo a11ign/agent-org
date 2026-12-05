@@ -13,18 +13,26 @@ import { pathToFileURL } from "node:url";
 import { refuseUnknownFlags } from "../lib/cli-flags.ts";
 import { runningToolVersion } from "../install/tool-versions.ts";
 import { actionTools } from "./action-tools.ts";
-import { type BoardClient, readBoardClient } from "./board-client.ts";
+import { type BoardClient, type BoardClients, readBoardClients } from "./board-client.ts";
 import { serveStdio, type Tool } from "./protocol.ts";
 import { logTools } from "./log-tools.ts";
+import { pairTools } from "./pair-tool.ts";
 import { paneTools } from "./pane-tool.ts";
 import { readTools } from "./read-tools.ts";
 import { pullTools } from "./pull-tools.ts";
 import { MCP_SERVER_NAME } from "./tool-names.ts";
 import { trackerTools } from "./tracker-tools.ts";
 
-/** Every tool, read tools first (the board's log and a run's pane among them), then the board's actions, the tracker's writes and the pull request tools, over `board`, with `now` as the clock. */
-export const boardTools = (board: BoardClient, now: () => number = Date.now): Tool[] =>
-  [...readTools({ board, now }), ...logTools({ board, now }), ...paneTools({ board, now }), ...actionTools({ board }), ...trackerTools({ board }), ...pullTools({ board })];
+/** A page client for a caller that names none: every call is refused, saying so, and nothing is sent. */
+const refuseNoPage = async (): Promise<never> => { throw new Error("this server was given no client of the board's page"); };
+const NO_PAGE: BoardClient = { read: refuseNoPage, send: refuseNoPage };
+
+/**
+ * Every tool, read tools first (the board's log and a run's pane among them), then the board's actions, the tracker's writes, the pull request tools and the pairing code, over `board`, with `now` as the clock.
+ * `page` is the client of the board's page, which only `pair_code` calls (A11-480).
+ */
+export const boardTools = (board: BoardClient, now: () => number = Date.now, page: BoardClient = NO_PAGE): Tool[] =>
+  [...readTools({ board, now }), ...logTools({ board, now }), ...paneTools({ board, now }), ...actionTools({ board }), ...trackerTools({ board }), ...pullTools({ board }), ...pairTools({ board, page, now })];
 
 /** The version `initialize` answers: the release this runs from, or `checkout` for a checkout, which has no tool folder. */
 function versionWords(): string {
@@ -49,12 +57,12 @@ if (import.meta.url === pathToFileURL(process.argv[1] ? realpathSync(process.arg
     process.stderr.write(`agent-org mcp: ${refusal}\n`);
     process.exit(1);
   }
-  let board: BoardClient;
+  let clients: BoardClients;
   try {
-    board = readBoardClient();
+    clients = readBoardClients();
   } catch (error) {
     process.stderr.write(`agent-org mcp: ${String((error as Error)?.message ?? error)}\n`);
     process.exit(1);
   }
-  await serveStdio({ input: process.stdin, output: process.stdout, tools: boardTools(board), info: { name: MCP_SERVER_NAME, version: versionWords() } });
+  await serveStdio({ input: process.stdin, output: process.stdout, tools: boardTools(clients.board, Date.now, clients.page), info: { name: MCP_SERVER_NAME, version: versionWords() } });
 }

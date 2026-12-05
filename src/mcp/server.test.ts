@@ -77,6 +77,26 @@ test("agent-org mcp starts, lists its tools, and answers board_status and needs_
   }
 });
 
+test("A11-480: agent-org mcp's pair_code reads the page's address from the board and mints the code on the page's own port, both with the key", async () => {
+  const stateDir = tmpDir("mcp-pair-");
+  const key = boardKey(boardKeyPath(stateDir));
+  const board = await serveFakeBoard({ "GET /api/page-address": { page: "https://agents.tail1234.ts.net:9443/", reach: "tailnet" } }, key);
+  const page = await serveFakeBoard({ "POST /api/pair-code": { code: "483920", minutes: 10 } }, key);
+  try {
+    const host = join(stateDir, "host.json");
+    writeFileSync(host, JSON.stringify({ clones: { "agent-org": "/r/agent-org" }, stateDir, tickets: { port: board.port, uiPort: page.port } }));
+    const { code, stdout, stderr } = await runMcp(childEnv(host), [rpc(1, "tools/call", { name: "pair_code", arguments: {} })]);
+    assert.equal(code, 0, stderr);
+    const reply = JSON.parse(stdout.trim()) as { result: { isError: boolean; content: { text: string }[] } };
+    assert.equal(reply.result.isError, false);
+    assert.match(reply.result.content[0].text, /^483920\nType it into https:\/\/agents\.tail1234\.ts\.net:9443\/ within 10 minutes\./);
+    assert.deepEqual(board.calls.map(({ method, path }) => `${method} ${path}`), ["GET /api/page-address"]);
+    assert.deepEqual(page.calls.map(({ method, path }) => `${method} ${path}`), ["POST /api/pair-code"]);
+  } finally {
+    await Promise.all([board.close(), page.close()]);
+  }
+});
+
 test("agent-org mcp refuses to start in a ticket run, saying why, and answers nothing", async () => {
   const { host } = hostOn(1);
   const { code, stdout, stderr } = await runMcp(childEnv(host, "A11-467"), [rpc(1, "initialize")]);

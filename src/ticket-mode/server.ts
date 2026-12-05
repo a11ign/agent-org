@@ -57,6 +57,7 @@ import type { Ticket, TicketSource } from "./source.ts";
 import type { CodeHost } from "../plugins/contracts/code-host.ts";
 import type { Exposure } from "../plugins/contracts/exposure.ts";
 import { liveServeCheck } from "./pool-exposure.ts";
+import { pageAddressOf } from "./page-address-route.ts";
 import { liveHostAlertReads } from "./host-alerts.ts";
 import { privateBase } from "../private-tmp.ts";
 import { LEGACY_TMP_ROOT } from "./legacy-tmp.ts";
@@ -645,13 +646,13 @@ async function gateRepositories(clones: TicketSettings["clones"]): Promise<reado
 
 /**
  * What the MCP routes act on (A11-476, A11-477): the tracker, the clock, the code host, and the repositories a bare `repo#n` is resolved against, the dependency sweep's when a test names them, else the reviewer gate's;
- * and the pool's read of a run's terminal (A11-479), when the pool has one.
+ * the pool's read of a run's terminal (A11-479), when the pool has one; and the address of the board's page (A11-480), from the exposure, as the terminal's is.
  */
 function mcpDepsOf(board: Board): McpRouteDeps {
   const { deps } = board;
   const { readPane } = board.pool;
   return { source: board.source, now: board.now, codeHost: deps.codeHost, repositories: async () => deps.repositories?.() ?? gateRepositories(deps.settings.clones),
-    ...(readPane === undefined ? {} : { pane: readPane }) };
+    pageAddress: () => pageAddressOf(deps.exposure, deps.settings.uiPort), ...(readPane === undefined ? {} : { pane: readPane }) };
 }
 
 /** The route table: each request is answered by the first group that names its method and path, and a path none names is a 404. */

@@ -1,7 +1,7 @@
 // no-token: none -- the board is a fake on 127.0.0.1, and the cap is pure; no real instance is reached
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { boardClientOf, BoardRefusal, BoardUnreachable } from "./board-client.ts";
+import { boardClientOf, BoardRefusal, BoardUnreachable, PAGE_SERVICE } from "./board-client.ts";
 import { capText, fitLines } from "./cap.ts";
 import { serveFakeBoard } from "./fake-board.test.support.ts";
 
@@ -33,6 +33,11 @@ test("a refusal carries the board's own sentence and status; a wrong key is the 
 test("a board that is not running is unreachable, with its address and what to check", async () => {
   await assert.rejects(boardClientOf(1, KEY).read("/api/queue"), (error: unknown) =>
     error instanceof BoardUnreachable && /^the board at http:\/\/127\.0\.0\.1:1 is not answering \(.+\): is agent-org ticket:serve running\?$/.test(error.message));
+});
+
+test("A11-480: a page client that is not answering names the page and the command that runs it, not the board's", async () => {
+  await assert.rejects(boardClientOf(1, KEY, { service: PAGE_SERVICE }).send("/api/pair-code", {}), (error: unknown) =>
+    error instanceof BoardUnreachable && /^the board's page at http:\/\/127\.0\.0\.1:1 is not answering \(.+\): is agent-org ticket:ui running\?$/.test(error.message));
 });
 
 test("capText cuts on a character boundary and says what it cut; fitLines keeps the newest lines when asked", () => {

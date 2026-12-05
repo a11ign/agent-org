@@ -168,12 +168,20 @@ const BOARD_ROUTE_REFUSAL: Refusal = { pattern: /\/api\/queue\/[^\s/'"]+\/[a-z-]
   why: "the board's queue actions and tracker writes are the person's, and the answer and decision routes alone write a ticket's Decisions" };
 /** The board's pull request routes (A11-477): a run never reads a pull request through the person's key, nor closes one. Only the two paths, so a repository's own `api/pulls/` files are let through. */
 const BOARD_PULL_ROUTE_REFUSAL: Refusal = { pattern: /\/api\/pulls\/(?:record|close)(?=[?#'"\s\\]|$)/, why: "the board's pull request routes are the person's: a run never closes a pull request through the board" };
+/** A board route path of `routes` (an alternation), called at an address as {@link BOARD_HOST_ROUTE_REFUSAL} says. PURE. */
+const calledRoute = (routes: string): RegExp => new RegExp(`(?::\\d+|:\\$\\{?\\w+\\}?|localhost|127\\.0\\.0\\.1)\\/api\\/(?:${routes})(?=[?#'"\\s\\\\]|$)`);
 /**
  * The board's log, host and pane routes (A11-478, A11-479): read only, but every route in `mcp-routes.ts` is the person's. Only the three paths called at an address, after a port (`:4747`, `:$PORT`, `:${PORT}`) or
  * `localhost`/`127.0.0.1`, and ended by a query, a quote, a space or the line's end: a repository's own `api/host.ts`, `api/pane.ts` or `api/board-log/` files, and a commit message, grep or folder that names the path, are let through.
  */
-const BOARD_HOST_ROUTE_REFUSAL: Refusal = { pattern: /(?::\d+|:\$\{?\w+\}?|localhost|127\.0\.0\.1)\/api\/(?:board-log|host|pane)(?=[?#'"\s\\]|$)/,
+const BOARD_HOST_ROUTE_REFUSAL: Refusal = { pattern: calledRoute("board-log|host|pane"),
   why: "the board's log, host and pane routes are the person's: a run reads the board through its own brief, never through the person's key" };
+/**
+ * The page's address on the board and the page's pairing code (A11-480), called at an address as above: a code pairs a browser as the person, and only the key's holder mints one. A repository's own `api/pair-code.ts`
+ * and a commit message that names either path are let through. `BOARD_KEY_REFUSAL` already keeps the key from a run; this refuses the call itself.
+ */
+const BOARD_PAIR_ROUTE_REFUSAL: Refusal = { pattern: calledRoute("page-address|pair-code"),
+  why: "the board's page address and pairing code routes are the person's: a code pairs a browser as the person, and only they mint one" };
 /**
  * `agent-org mcp` (A11-467) is the person's: it drives the board with their key. A run may not START it: the launcher (`agent-org mcp`, also behind `env`, `exec`, `npx`, `pnpm exec`, `timeout` or `ssh <host>`),
  * `bin.ts mcp`, or its file run by node or tsx, each where a command begins (the start of a line, or after `;`, `&`, `|`, `(`, a backquote or `$(`). A command that only NAMES it (a commit message, a pull request title, a
@@ -391,7 +399,7 @@ export function toolVerdict(toolName: string, input: Record<string, unknown>, op
   if (/\bgh\s+pr\s+create\b/.test(command) && !/--draft\b/.test(command) && !ready) return refuse("open the pull request as a draft: `gh pr create --draft`");
   const waiting = ciWaitRefusal(command);
   if (waiting !== null) return refuse(`refused, because ${waiting}: ${command.split("\n")[0].slice(0, 120)}`);
-  const hit = [...BASH_REFUSALS, HOST_INSTALL_REFUSAL, protectedWriteRefusal(hostPrograms), ready ? ownReadyRefusal(approved, opened) : readyRefusal(approved), MARK_REFUSAL, BOARD_KEY_REFUSAL, BOARD_ROUTE_REFUSAL, BOARD_PULL_ROUTE_REFUSAL, BOARD_HOST_ROUTE_REFUSAL, BOARD_MCP_COMMAND_REFUSAL, ...machine]
+  const hit = [...BASH_REFUSALS, HOST_INSTALL_REFUSAL, protectedWriteRefusal(hostPrograms), ready ? ownReadyRefusal(approved, opened) : readyRefusal(approved), MARK_REFUSAL, BOARD_KEY_REFUSAL, BOARD_ROUTE_REFUSAL, BOARD_PULL_ROUTE_REFUSAL, BOARD_HOST_ROUTE_REFUSAL, BOARD_PAIR_ROUTE_REFUSAL, BOARD_MCP_COMMAND_REFUSAL, ...machine]
     .find(({ pattern }) => pattern.test(command));
   return hit ? refuse(`refused, because ${hit.why}: ${command.split("\n")[0].slice(0, 120)}`) : ALLOW;
 }

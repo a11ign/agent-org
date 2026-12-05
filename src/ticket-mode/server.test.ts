@@ -809,6 +809,12 @@ test("with an exposure that serves the terminal under a name, the page is handed
   assert.equal(await terminalOf(board(4747, { terminal: LOOPBACK_TERMINAL })), LOOPBACK_TERMINAL, "and a board given none serves on loopback");
 });
 
+test("A11-480: the board answers its page's address from its exposure: the tailnet address for the page's port, else the loopback one", async () => {
+  const pageOf = async (b: ReturnType<typeof board>) => (await b.api("GET", "/api/page-address", {}))[1];
+  assert.deepEqual(await pageOf(board(4747, {}, exposureOf("agents.tail1234.ts.net"))), { page: "https://agents.tail1234.ts.net:9443/", reach: "tailnet" });
+  assert.deepEqual(await pageOf(board(4747, { uiPort: 4800 }, exposureOf(null))), { page: "http://127.0.0.1:4800/", reach: "loopback" });
+});
+
 test("an exposure that serves nothing is never asked for a name, and the name that cannot be read is said once", async () => {
   const local = createFakeExposure();
   await terminalOf(board(4747, { terminal: LOOPBACK_TERMINAL }, { exposure: local }));
