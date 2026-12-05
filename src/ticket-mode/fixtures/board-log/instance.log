@@ -1,0 +1,33 @@
+ticket:serve: fill: 3 queued, and the host's load is past its 16 cores
+github: 52 calls in the last minute (332 since start, 8 answered 304)
+ticket:serve: A11-461 opened a11ign/agent-org #2114, which the board now watches as its own
+github: sweep of 2026-12-04T20:54:49.642Z made 23 calls
+Linear: a call failed (ETIMEDOUT), trying again on a new connection in 200 ms; 2 of 54 calls failed in the last hour (3.7%)
+github: 19 calls in the last minute (352 since start, 8 answered 304)
+github: sweep of 2026-12-04T20:55:50.198Z made 19 calls
+ticket:serve: no retire for https://github.com/a11ign/agent-org/pull/2109: the changes in /home/user/reviews/reviewer-agent-org-2109 could not be read, so it is kept (Command failed: git -C /home/user/reviews/reviewer-agent-org-2109 status --porcelain)
+github: sweep of 2026-12-04T20:56:48.068Z made 43 calls
+github: 40 calls in the last minute (400 since start, 13 answered 304)
+ticket:serve: A11-457: https://github.com/a11ign/a11ign/pull/5743 closed without merging; 1 commit(s) are not on admin/a11-425-fix-the-red-npm-minor-and-patch-dependency
+ticket:serve: A11-425: https://github.com/a11ign/a11ign/pull/5740 closed without merging; 1 commit(s) are not on main
+ticket:serve: fill: 4 queued, and the host's load is past its 16 cores
+github: sweep of 2026-12-04T20:57:49.330Z made 22 calls
+github: 19 calls in the last minute (422 since start, 13 answered 304)
+fatal: not a git repository (or any of the parent directories): .git
+ticket mode instance: 127.0.0.1:4747, which serves no page
+  open the board: agent-org ticket:ui
+  watch the workers: herdr session attach tickets
+  worktrees under /home/user/repos/.tickets
+ticket:serve: A11-466 opened a11ign/agent-org #2115, which the board now watches as its own
+github: sweep of 2026-12-04T20:59:11.027Z made 5 calls
+github: sweep of 2026-12-04T20:59:41.554Z made 4 calls
+github: 4 calls in the last minute (9 since start, 0 answered 304)
+ticket:serve: https://github.com/a11ign/agent-org/pull/2112: started reviewer-agent-org-2112 for 59f7a9f2
+ticket:serve: https://github.com/a11ign/agent-org/pull/2112: the reviewer started 13 s after the checks of 59f7a9f2 were first read green
+ticket:serve: https://github.com/a11ign/agent-org/pull/2113: started reviewer-agent-org-2113 for e9cbe0ac
+ticket:serve: https://github.com/a11ign/agent-org/pull/2113: the reviewer started 11 s after the checks of e9cbe0ac were first read green
+ticket:serve: no reviewer for https://github.com/a11ign/auth-capture-check/pull/7: its author is outside the org, and the tickets' reviewer starts for the org's own pull requests only
+github: sweep of 2026-12-04T21:00:16.396Z made 21 calls
+ticket:serve: start: A11-451 started in t-a11-451
+ticket:serve: A11-451: the planner recorded a Decision and the board starts one more round with it
+ticket:serve: fill: 1 queued with free slots, and none starts: A11-451 (blockers unread: not read yet)

@@ -1,10 +1,13 @@
 // @ts-check
 // module: what `agent-org mcp` reads of the board's answers (A11-467) -- the fields of each route's JSON the tools use, typed by the board's own types
 //
-// The routes answer the board's own views (`queue-view.ts`, `health-route.ts`, `session-asks.ts`, `read-routes.ts`); these are the parts of them a tool reads. A field an older instance does not send is optional here,
+// The routes answer the board's own views (`queue-view.ts`, `health-route.ts`, `session-asks.ts`, `read-routes.ts`, `board-log-route.ts`, `host-route.ts`); these are the parts of them a tool reads. A field an older instance does not send is optional here,
 // so a tool says less of an older board rather than fails on it.
 import type { BoardClient } from "./board-client.ts";
 import type { ViewEntry } from "../ticket-mode/board-view/view-types-and-filters.ts";
+import type { LogKind } from "../ticket-mode/board-log-kinds.ts";
+import type { BoardLogRead } from "../ticket-mode/board-log.ts";
+import type { HostRead } from "../ticket-mode/host-route.ts";
 import type { HealthFigures } from "../ticket-mode/health-figures.ts";
 import type { RunEvent } from "../ticket-mode/queue/run-log.ts";
 import type { SessionAsk } from "../ticket-mode/session-asks.ts";
@@ -42,6 +45,12 @@ export const readAsks = async (board: BoardClient): Promise<AsksRead> => (await 
 /** The board's search of `query`: open tickets only, or with `closed` (A11-476) completed, canceled and duplicate ones too. */
 export const readSearch = async (board: BoardClient, query: string, options: Readonly<{ closed?: boolean }> = {}): Promise<readonly FoundTicket[]> =>
   (await board.read(`/api/search?q=${encodeURIComponent(query)}${options.closed === true ? "&closed=1" : ""}`)) as readonly FoundTicket[];
+
+/** The board's own log lines after `sinceMs`, of `kind` when one is named (A11-478). */
+export const readBoardLog = async (board: BoardClient, sinceMs: number, kind: LogKind | undefined): Promise<BoardLogRead> =>
+  (await board.read(`/api/board-log?since=${sinceMs}${kind === undefined ? "" : `&kind=${kind}`}`)) as BoardLogRead;
+/** The host's load, cores, services and last update (A11-478). */
+export const readHost = async (board: BoardClient): Promise<HostRead> => (await board.read("/api/host")) as HostRead;
 
 /** The run of `key` in a queue read, or undefined. PURE. */
 export const entryOf = (queue: QueueRead, key: string): ViewEntry | undefined => queue.entries.find((entry) => entry.ticket.key === key);

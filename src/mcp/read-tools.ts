@@ -1,5 +1,5 @@
 // @ts-check
-// module: `agent-org mcp`'s read tools (A11-467): board_status, needs_attention, ticket, search_tickets and run_log
+// module: `agent-org mcp`'s read tools (A11-467): board_status, needs_attention, ticket, search_tickets and run_log (board_log is `log-tools.ts`'s)
 //
 // CONCISE BY DEFAULT. Each answers a few lines of at most 2 KB (`cap.ts`), the lines an agent acts on; `detail: true` answers the full record the routes gave as JSON of at most 200 KB, trimmed to fit
 // by whole items with an `omitted` note that says how to read the rest (A11-474). `board_status`'s detail leaves the finished runs out unless `finished: true` asks for a page of them. A board that does not answer is an answer to
@@ -13,8 +13,10 @@ import type { RunFigures } from "../ticket-mode/health-figures.ts";
 import type { RunEvent } from "../ticket-mode/queue/run-log.ts";
 import { type Args, DETAIL_SCHEMA, KEY_SCHEMA, keyArg, objectSchema, optionalFlag, optionalPositive, optionalText, textArg, timeArg, timeSchema, wantsDetail } from "./args.ts";
 import { type BoardClient, failureText } from "./board-client.ts";
-import { type ConfigRead, entryOf, type EntryRead, type FoundTicket, type HealthRead, liveRuns, type QueueRead, readAsks, readConfig, readEntry, readHealth, readQueue, readSearch } from "./board-reads.ts";
+import type { HostRead } from "../ticket-mode/host-route.ts";
+import { type ConfigRead, entryOf, type EntryRead, type FoundTicket, type HealthRead, liveRuns, type QueueRead, readAsks, readConfig, readEntry, readHealth, readHost, readQueue, readSearch } from "./board-reads.ts";
 import { agoWords, CONCISE_BYTES, detailText, FINISHED_PAGE, fitLines, oneLine, type TrimmableList } from "./cap.ts";
+import { hostLines } from "./host-lines.ts";
 import { attentionItems, type AttentionItem } from "./needs-attention.ts";
 import { answerOrRefusal, type Tool, type ToolAnswer } from "./protocol.ts";
 
@@ -77,8 +79,11 @@ function lastStartWords(sinceMs: number | null | undefined, now: number): string
   return `${agoWords(now - sinceMs, now)} ago (${new Date(now - sinceMs).toISOString().slice(0, 16)}Z)`;
 }
 
+/** What `board_status` read: the queue, and each other read or null with why it failed. */
+type StatusReads = Readonly<{ queue: QueueRead; config: ConfigRead | null; health: HealthRead | null; healthFailure: string | null; host: HostRead | null; hostFailure: string | null }>;
+
 /** The concise status of a board that answered. PURE. */
-function statusText(reads: Readonly<{ queue: QueueRead; config: ConfigRead | null; health: HealthRead | null; healthFailure: string | null }>, now: number): string {
+function statusText(reads: StatusReads, now: number): string {
   const { queue, config, health, healthFailure } = reads;
   const live = liveRuns(queue).length;
   const queued = queue.entries.filter(({ phase }) => phase === "queued");
@@ -92,6 +97,7 @@ function statusText(reads: Readonly<{ queue: QueueRead; config: ConfigRead | nul
     ...holdingLines(runs),
     `Last start: ${lastStartWords(since, now)}`,
     hourLine(health, healthFailure),
+    ...hostLines(reads.host, reads.hostFailure, now),
     ...(queued.length === 0 ? [] : ["Queued, and why each is not starting:"]),
   ].join("\n");
   return fitLines(head, queued.map((entry) => `  ${entry.ticket.key}: ${oneLine(queuedReason(entry, queue, health, free), 140)}`), CONCISE_BYTES);
@@ -142,13 +148,15 @@ const BOARD_RUNS: TrimmableList = {
   get: () => "ticket with each key under keys",
 };
 
-/** `board_status`: whether the board is up, its version, slots, pause, runs and why each queued one waits, the last hour's failures, and the last start. */
+/** `board_status`: whether the board is up, its version, slots, pause, runs and why each queued one waits, the last hour's failures, the last start, and the host's health (A11-478). */
 async function boardStatus(deps: ReadDeps, args: Args): Promise<ToolAnswer> {
   const ask = finishedAsk(args);
-  const [queue, config, health] = await Promise.all([settled(readQueue(deps.board)), settled(readConfig(deps.board)), settled(readHealth(deps.board))]);
+  const [queue, config, health, host] = await Promise.all([settled(readQueue(deps.board)), settled(readConfig(deps.board)), settled(readHealth(deps.board)), settled(readHost(deps.board))]);
   if (queue.value === null) return { text: `Board: not answering: ${queue.failure}` };
-  if (wantsDetail(args)) return { text: detailText({ ...queueDetail(queue.value, ask), config: config.value, health: health.value }, [BOARD_RUNS], "board_status without detail, or ticket with a run's key") };
-  return { text: statusText({ queue: queue.value, config: config.value, health: health.value, healthFailure: health.failure }, deps.now()) };
+  if (wantsDetail(args)) {
+    return { text: detailText({ ...queueDetail(queue.value, ask), config: config.value, health: health.value, host: host.value }, [BOARD_RUNS], "board_status without detail, or ticket with a run's key") };
+  }
+  return { text: statusText({ queue: queue.value, config: config.value, health: health.value, healthFailure: health.failure, host: host.value, hostFailure: host.failure }, deps.now()) };
 }
 
 /** One item as a line: kind, ticket, reason, how long, and what acts on it. PURE. */
@@ -290,8 +298,8 @@ async function runLog(deps: ReadDeps, args: Args): Promise<ToolAnswer> {
   return { text: fitLines(head, events.map(eventLine), CONCISE_BYTES, { fromEnd: true }) };
 }
 
-/** A tool whose every failure is the board's own sentence, answered as a refusal. */
-function readTool(deps: ReadDeps, spec: Omit<Tool, "call" | "annotations">, run: (deps: ReadDeps, args: Args) => Promise<ToolAnswer>): Tool {
+/** A read-only tool whose every failure is the board's own sentence, answered as a refusal. */
+export function readTool(deps: ReadDeps, spec: Omit<Tool, "call" | "annotations">, run: (deps: ReadDeps, args: Args) => Promise<ToolAnswer>): Tool {
   return { ...spec, annotations: READ_ONLY, call: (args) => answerOrRefusal(() => run(deps, args)) };
 }
 
@@ -301,7 +309,8 @@ export function readTools(deps: ReadDeps): Tool[] {
     readTool(deps, { name: "board_status", title: "Board status", inputSchema: objectSchema({ detail: DETAIL_SCHEMA,
       finished: { type: "boolean", description: `with detail: true, also list finished runs, ${FINISHED_PAGE} a page, newest finished first; the detail leaves them out otherwise and counts them under finishedRuns` },
       page: { type: "integer", minimum: 1, description: "with finished: true, which page of finished runs; 1 when not given" } }),
-      description: "Whether the agent-org board is up, its version, slots used and free, whether it is paused, running and queued counts, why the board holds every queued run on purpose when it does, and why each queued ticket is not starting, the last hour's failed outside calls, loop holds and watchdog restarts, and when a run last started." }, boardStatus),
+      description: "Whether the agent-org board is up, its version, slots used and free, whether it is paused, running and queued counts, why the board holds every queued run on purpose when it does, and why each queued ticket is not starting, the last hour's failed outside calls, loop holds and watchdog restarts, when a run last started, "
+        + "and the host: its load against its cores, each agent-org service's state, the deployed version against the newest release, and when auto-update last ran." }, boardStatus),
     readTool(deps, { name: "needs_attention", title: "Needs attention", inputSchema: objectSchema({ detail: DETAIL_SCHEMA }),
       description: "Everything on the board to act on, most urgent first: session asks, Needs-you cards, crashed runs and the tickets they hold, approved pull requests stuck out of the merge queue, a board that starts nothing it could, a board that holds every queued run on purpose for longer than the watchdog's no-start window, and open pull requests that conflict or are red. Each item names the tool that acts on it." }, needsAttention),
     readTool(deps, { name: "ticket", title: "Ticket", inputSchema: objectSchema({ key: KEY_SCHEMA, detail: DETAIL_SCHEMA }, ["key"]),

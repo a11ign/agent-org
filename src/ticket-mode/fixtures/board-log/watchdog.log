@@ -1,0 +1,3 @@
+2026-12-04T20:01:01.128Z watchdog: no restart: the instance became active 2 s ago and is still starting (ECONNREFUSED)
+2026-12-04T20:59:01.113Z watchdog: restarting the instance (no-start): 4 queued runs could start, 5 slots are free, and nothing has started for 17.4 min. Restart 75 in all, 1 this hour
+2026-12-04T20:59:03.300Z ERROR watchdog: the restart was refused: Failed to restart agent-org-instance.service: Unit agent-org-instance.service is masked.

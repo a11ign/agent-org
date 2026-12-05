@@ -11,9 +11,15 @@ import { CONCISE_BYTES, DETAIL_BYTES } from "./cap.ts";
 import { A11_231, A11_232, A11_256, A11_256_ASK, healthOf, HOUR, MINUTE, NOW, PR_2017, PR_2017_RUN, queueOf, REAL_CASES } from "./board-cases.test.support.ts";
 import { fakeBoard, type Routes } from "./fake-board.test.support.ts";
 import { readTools } from "./read-tools.ts";
+import type { HostRead } from "../ticket-mode/host-route.ts";
+import type { UpdateStatus } from "../install/update-safety.ts";
 import type { BoardClient } from "./board-client.ts";
 
 const CONFIG = { choice: { model: "sonnet", effort: "high" }, version: "v0.360.0", max: 2 };
+/** The host on 2026-12-04 (A11-478): loaded past its 16 cores, every service running, a release behind, auto-update 7 minutes ago. */
+const STATUS: UpdateStatus = { checkedAt: new Date(NOW - 7 * MINUTE).toISOString(), channel: "release", installed: "v0.364.3", latest: "v0.365.0", latestSince: "2026-12-04T15:00:00Z" };
+const SERVICES = ["herdr", "instance", "ui", "terminal", "auto-update", "watchdog"] as const;
+const HOST: HostRead = { load: [17.2, 15.1, 12.4], cores: 16, services: SERVICES.map((name) => ({ name, state: "running" })), update: { kind: "status", status: STATUS } };
 const LOG: RunEvent[] = Array.from({ length: 14 }, (_, n) => ({ kind: "round", cause: "asked", reason: `round ${n}`, at: NOW - (14 - n) * HOUR }) as unknown as RunEvent);
 
 const ROUTES: Routes = {
@@ -21,6 +27,7 @@ const ROUTES: Routes = {
   "GET /api/config": CONFIG,
   "GET /api/health": healthOf({ startable: 0, freeSlots: 1, sinceLastStartMs: 12 * MINUTE }, { held: [{ key: "A11-232", reason: "blockers unread: timeout, retrying at 18:05Z" }], restarts: 1 }),
   "GET /api/session-asks": { at: NOW, asks: [A11_256_ASK] },
+  "GET /api/host": HOST,
   "GET /api/queue/A11-390": { entry: { ...PR_2017_RUN, ticket: { ...PR_2017_RUN.ticket, title: "Merge the gate fix" }, planSteps: 2, partial: "step 1 of 2: the route", blockers: [{ key: "A11-389", state: "completed", status: "Done" }] }, runLog: LOG },
   "GET /api/search?q=board": [
     { key: "A11-390", title: "Merge the gate fix", status: "In Progress", statusType: "started", project: "Agent org", assignee: { name: "agent" } },
@@ -52,9 +59,46 @@ test("board_status says the board is up, its version, slots, runs, why each queu
     "Runs: 1 running, 1 queued (0 startable)",
     "Last start: 12 min ago (2026-12-04T17:48Z)",
     "Last hour: 6 of 120 outside calls failed, 3 loop holds, 1 watchdog restarts",
+    "Host: load 17.2 (1 min) of 16 cores, past them: the board starts nothing",
+    "Services: herdr running, instance running, ui running, terminal running, auto-update running, watchdog running",
+    "Version: v0.364.3 deployed, newest release v0.365.0 (behind since 2026-12-04T15:00:00Z)",
+    "Auto-update: last checked 7 min ago (2026-12-04T17:53Z)",
     "Queued, and why each is not starting:",
     "  A11-232: blockers unread: timeout, retrying at 18:05Z",
   ].join("\n"));
+});
+
+/** board_status's four host lines (A11-478) for `host`. */
+async function hostLinesOf(host: HostRead): Promise<string[]> {
+  const { text } = await call("board_status", {}, { ...ROUTES, "GET /api/host": host });
+  return text.split("\n").filter((line) => /^(?:Host|Services|Version|Auto-update): /.test(line));
+}
+
+test("A11-478: a host within its cores says only its load, and a service that is not running is listed first, in capitals", async () => {
+  const states = { terminal: "stopped", watchdog: "not-registered", "auto-update": "unknown" } as const;
+  const services = SERVICES.map((name) => ({ name, state: states[name as keyof typeof states] ?? "running", ...(name === "auto-update" ? { why: "systemctl: Failed to connect to bus" } : {}) }));
+  const lines = await hostLinesOf({ ...HOST, load: [3.14, 2, 1], services });
+  assert.deepEqual(lines.slice(0, 2), [
+    "Host: load 3.1 (1 min) of 16 cores",
+    "Services: TERMINAL stopped, AUTO-UPDATE unknown (systemctl: Failed to connect to bus), WATCHDOG not registered, herdr running, instance running, ui running",
+  ]);
+});
+
+test("A11-478: the version and auto-update lines say the newest release, the main channel, and a status that is missing or unreadable", async () => {
+  const update = (status: Partial<UpdateStatus> | "absent" | "unreadable"): HostRead["update"] =>
+    status === "absent" ? { kind: "absent" } : status === "unreadable" ? { kind: "unreadable", why: "it is not valid JSON" } : { kind: "status", status: { ...STATUS, ...status } };
+  assert.deepEqual((await hostLinesOf({ ...HOST, update: update({ installed: "v0.365.0" }) })).slice(2), ["Version: v0.365.0 deployed, which is the newest release", "Auto-update: last checked 7 min ago (2026-12-04T17:53Z)"]);
+  assert.deepEqual((await hostLinesOf({ ...HOST, update: update({ channel: "main", installed: "main-2f3f57e", latest: "main" }) }))[2], "Version: follows main at main-2f3f57e");
+  assert.deepEqual((await hostLinesOf({ ...HOST, update: update("absent") })).slice(2), ["Version: unknown until auto-update has run", "Auto-update: has not run yet"]);
+  assert.deepEqual((await hostLinesOf({ ...HOST, update: update("unreadable") })).slice(2), ["Version: unknown (the update status is unreadable)", "Auto-update: status unreadable: it is not valid JSON"]);
+});
+
+test("A11-478: a host route that fails is one line that says why, and the rest of board_status stands; detail: true carries the host", async () => {
+  const { text } = await call("board_status", {}, { ...ROUTES, "GET /api/host": () => [500, { error: "spawnSync systemctl ENOENT" }] });
+  assert.deepEqual(text.split("\n").slice(4, 7), ["Last hour: 6 of 120 outside calls failed, 3 loop holds, 1 watchdog restarts", "Host: unknown (/api/host: spawnSync systemctl ENOENT)", "Queued, and why each is not starting:"]);
+  const older = await call("board_status", {}, { ...ROUTES, "GET /api/host": undefined });
+  assert.match(older.text, /\nHost: unknown \(\/api\/host: no route GET \/api\/host\)\n/, "an instance older than A11-478 says so in one line");
+  assert.deepEqual(JSON.parse((await call("board_status", { detail: true })).text).host, HOST);
 });
 
 test("board_status on a board that does not answer says so as an answer, not a refusal", async () => {
