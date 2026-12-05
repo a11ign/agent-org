@@ -51,10 +51,7 @@ import { trackedTopLevelDirs } from "../region-paths.ts";
 import {
   IN_PROGRESS_LABEL as SUMMARY_IN_PROGRESS, NEEDS_CHAIRMAN_LABEL as SUMMARY_NEEDS_CHAIRMAN, READY_LABEL as SUMMARY_READY,
 } from "../messaging/sources/summary.ts";
-
-// A mutation reaches into fields the fixture's own type would have to pretend are optional and mistyped,
-// which is the point of it -- the same tradeoff `project-config.test.ts` accepts for the identical reason.
-type Loose = any;
+import { withFieldAt, withoutFieldAt } from "./fixtures/document-edits.ts";
 
 // --- 1. a11ign's own values, one assertion per constant ---
 
@@ -370,7 +367,7 @@ test("with an EMPTY resources list, an Acceptance may run a `fleet:` command a11
 
 // --- 4. a missing or mistyped field is REFUSED naming it ---
 
-/** A VALID `vocabulary` document, mutated one field at a time below. */
+/** A VALID `vocabulary` document, edited one field at a time below. */
 const VALID_VOCABULARY = {
   vocabulary: {
     labels: { backlog: "backlog", needsChairman: "needs:chairman", outOfRelease: "out-of-release", blocked: "blocked" },
@@ -383,19 +380,11 @@ const VALID_VOCABULARY = {
   },
 };
 
-/** @param mutate the ONE change that makes the document invalid */
-function mutated(mutate: (document: Loose) => void): Loose {
-  const copy = JSON.parse(JSON.stringify(VALID_VOCABULARY));
-  mutate(copy);
-  return copy;
-}
+/** The valid document without the field at `path`: the ONE change that makes it invalid. */
+const withoutField = (path: string) => withoutFieldAt(VALID_VOCABULARY, path);
 
-/** Deletes the field at a dotted `path` of the document, e.g. `vocabulary.labels.backlog`. */
-function deleteAt(document: Loose, path: string): void {
-  const keys = path.split(".");
-  const last = keys.pop() as string;
-  delete keys.reduce((node, key) => node[key], document)[last];
-}
+/** The valid document with `value` at `path`: the ONE change that makes it invalid. */
+const withField = (path: string, value: unknown) => withFieldAt(VALID_VOCABULARY, path, value);
 
 /** @param field the field the refusal must name, and the message must repeat it */
 function assertRefusedFor(parsed: unknown, field: string): void {
@@ -442,29 +431,29 @@ test("a MISSING field is refused naming that field", () => {
     "vocabulary.templateFields.fleet",
     "vocabulary.fleetQuestion",
   ]) {
-    assertRefusedFor(mutated((d) => deleteAt(d, path)), path);
+    assertRefusedFor(withoutField(path), path);
   }
 });
 
 test("`resources` is OPTIONAL and an ABSENT list reads as empty -- a project with no fleet or lab has none of its own", () => {
-  const v = parseVocabulary(mutated((d) => delete d.vocabulary.resources));
+  const v = parseVocabulary(withoutField("vocabulary.resources"));
   assert.deepEqual(v.resources, []);
 });
 
 test("a MISTYPED field is refused naming that field", () => {
-  assertRefusedFor(mutated((d) => (d.vocabulary.labels.backlog = 7)), "vocabulary.labels.backlog");
-  assertRefusedFor(mutated((d) => (d.vocabulary.labels.backlog = "")), "vocabulary.labels.backlog");
-  assertRefusedFor(mutated((d) => (d.vocabulary.resources = "no")), "vocabulary.resources");
-  assertRefusedFor(mutated((d) => (d.vocabulary.resources = [{ reason: "x" }])), "vocabulary.resources[0].pattern");
-  assertRefusedFor(mutated((d) => (d.vocabulary.resources = [{ pattern: "(", reason: "x" }])), "vocabulary.resources[0].pattern");
-  assertRefusedFor(mutated((d) => (d.vocabulary.resources = [{ pattern: "x", reason: "y", named: "no" }])), "vocabulary.resources[0].named");
+  assertRefusedFor(withField("vocabulary.labels.backlog", 7), "vocabulary.labels.backlog");
+  assertRefusedFor(withField("vocabulary.labels.backlog", ""), "vocabulary.labels.backlog");
+  assertRefusedFor(withField("vocabulary.resources", "no"), "vocabulary.resources");
+  assertRefusedFor(withField("vocabulary.resources", [{ reason: "x" }]), "vocabulary.resources[0].pattern");
+  assertRefusedFor(withField("vocabulary.resources", [{ pattern: "(", reason: "x" }]), "vocabulary.resources[0].pattern");
+  assertRefusedFor(withField("vocabulary.resources", [{ pattern: "x", reason: "y", named: "no" }]), "vocabulary.resources[0].named");
 });
 
 test("a refusal for one field is not a refusal for another (each mutation fires exactly its own rule)", () => {
   const fields = [
-    mutated((d) => delete d.vocabulary.labels.blocked),
-    mutated((d) => delete d.vocabulary.prefixes.answer),
-    mutated((d) => delete d.vocabulary.fleetQuestion),
+    withoutField("vocabulary.labels.blocked"),
+    withoutField("vocabulary.prefixes.answer"),
+    withoutField("vocabulary.fleetQuestion"),
   ].map((doc) => (refusalOf(doc) as any).field);
   assert.deepEqual(fields, ["vocabulary.labels.blocked", "vocabulary.prefixes.answer", "vocabulary.fleetQuestion"]);
   assert.equal(new Set(fields).size, fields.length);

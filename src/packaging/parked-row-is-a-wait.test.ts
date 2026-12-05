@@ -20,7 +20,6 @@ import { SIGNALS } from "../org-health/thresholds.ts";
 import { orgHealthOrders } from "../org-health/fleet-build-readings.ts";
 import { waitWithoutReasonReading } from "../org-health/overdue-readings.ts";
 
-const MINUTE_MS = 60_000;
 const HOUR_MS = 3_600_000;
 const AT_0937 = Date.parse("2026-10-08T09:37:00Z");
 const AT_1022 = Date.parse("2026-10-08T10:22:00Z");

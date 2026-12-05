@@ -33,6 +33,7 @@ import {
 import { judgePin, type Declaration } from "../lib/pin-ratchet.ts";
 import { TOOL_ROOT } from "./copied-tool-fixture.ts";
 import { testEach } from "../lib/test-each.ts";
+import { withEntriesAt, withFieldAt, withoutFieldAt } from "./fixtures/document-edits.ts";
 
 const A11IGN_LITERAL = "a11ign/a11ign";
 
@@ -43,15 +44,14 @@ const SECOND_PROJECT = {
   code: [{ key: "", repo: "acme-corp/widgets" }],
 };
 
-// A mutation reaches into fields the fixture's own type would have to pretend are optional and mistyped, which is the point of it.
-type Loose = any;
+/** The valid declaration's text without the field at `path`: the ONE change that makes it invalid. */
+const withoutField = (path: string) => JSON.stringify(withoutFieldAt(SECOND_PROJECT, path));
 
-/** @param mutate the ONE change that makes the declaration invalid */
-function mutated(mutate: (declaration: Loose) => void): string {
-  const copy = JSON.parse(JSON.stringify(SECOND_PROJECT));
-  mutate(copy);
-  return JSON.stringify(copy);
-}
+/** The valid declaration's text with `value` at `path`: the ONE change that makes it invalid. */
+const withField = (path: string, value: unknown) => JSON.stringify(withFieldAt(SECOND_PROJECT, path, value));
+
+/** The valid declaration's text with `entries` added to the list at `path`. */
+const withEntries = (path: string, ...entries: unknown[]) => JSON.stringify(withEntriesAt(SECOND_PROJECT, path, ...entries));
 
 /** @param {string} text @param {string} field the field the refusal must name, and the message must repeat it */
 function assertRefusedFor(text: string, field: string): void {
@@ -176,45 +176,45 @@ test("a declaration that is not JSON, or not an object, is REFUSED", () => {
 });
 
 test("a MISSING field is refused naming that field", () => {
-  assertRefusedFor(mutated((d) => delete d.schema), "schema");
-  assertRefusedFor(mutated((d) => delete d.tracker), "tracker");
-  assertRefusedFor(mutated((d) => delete d.code), "code");
-  assertRefusedFor(mutated((d) => delete d.code[0].repo), "code[0].repo");
-  assertRefusedFor(mutated((d) => delete d.code[0].key), "code[0].key");
-  assertRefusedFor(mutated((d) => delete d.tracker[0].board), "tracker[0].board");
-  assertRefusedFor(mutated((d) => delete d.tracker[0].board.owner), "tracker[0].board.owner");
-  assertRefusedFor(mutated((d) => delete d.tracker[0].board.number), "tracker[0].board.number");
+  assertRefusedFor(withoutField("schema"), "schema");
+  assertRefusedFor(withoutField("tracker"), "tracker");
+  assertRefusedFor(withoutField("code"), "code");
+  assertRefusedFor(withoutField("code[0].repo"), "code[0].repo");
+  assertRefusedFor(withoutField("code[0].key"), "code[0].key");
+  assertRefusedFor(withoutField("tracker[0].board"), "tracker[0].board");
+  assertRefusedFor(withoutField("tracker[0].board.owner"), "tracker[0].board.owner");
+  assertRefusedFor(withoutField("tracker[0].board.number"), "tracker[0].board.number");
 });
 
 test("a MISTYPED field is refused naming that field", () => {
-  assertRefusedFor(mutated((d) => (d.tracker = "acme-corp/widgets")), "tracker");
-  assertRefusedFor(mutated((d) => (d.code = [])), "code");
-  assertRefusedFor(mutated((d) => (d.code[0] = "acme-corp/widgets")), "code[0]");
-  assertRefusedFor(mutated((d) => (d.code[0].repo = 7)), "code[0].repo");
-  assertRefusedFor(mutated((d) => (d.code[0].repo = "no-slash")), "code[0].repo");
-  assertRefusedFor(mutated((d) => (d.tracker[0].board = "1")), "tracker[0].board");
-  assertRefusedFor(mutated((d) => (d.tracker[0].board.owner = "")), "tracker[0].board.owner");
-  assertRefusedFor(mutated((d) => (d.tracker[0].board.number = "7")), "tracker[0].board.number");
-  assertRefusedFor(mutated((d) => (d.tracker[0].board.number = 0)), "tracker[0].board.number");
-  assertRefusedFor(mutated((d) => (d.tracker[0].board.number = 1.5)), "tracker[0].board.number");
+  assertRefusedFor(withField("tracker", "acme-corp/widgets"), "tracker");
+  assertRefusedFor(withField("code", []), "code");
+  assertRefusedFor(withField("code[0]", "acme-corp/widgets"), "code[0]");
+  assertRefusedFor(withField("code[0].repo", 7), "code[0].repo");
+  assertRefusedFor(withField("code[0].repo", "no-slash"), "code[0].repo");
+  assertRefusedFor(withField("tracker[0].board", "1"), "tracker[0].board");
+  assertRefusedFor(withField("tracker[0].board.owner", ""), "tracker[0].board.owner");
+  assertRefusedFor(withField("tracker[0].board.number", "7"), "tracker[0].board.number");
+  assertRefusedFor(withField("tracker[0].board.number", 0), "tracker[0].board.number");
+  assertRefusedFor(withField("tracker[0].board.number", 1.5), "tracker[0].board.number");
 });
 
 test("an unknown schema is REFUSED naming `schema`, including a string that looks like the supported one", () => {
-  assertRefusedFor(mutated((d) => (d.schema = 2)), "schema");
-  assertRefusedFor(mutated((d) => (d.schema = "1")), "schema");
+  assertRefusedFor(withField("schema", 2), "schema");
+  assertRefusedFor(withField("schema", "1"), "schema");
 });
 
 test("two entries with the same key are REFUSED naming the second, in either list", () => {
-  const twice = (list: string) => (d: Loose) => d[list].push({ ...d[list][0], key: "x" }, { ...d[list][0], key: "x" });
-  assertRefusedFor(mutated(twice("code")), "code[2].key");
-  assertRefusedFor(mutated(twice("tracker")), "tracker[2].key");
+  const twice = (list: "code" | "tracker") => withEntries(list, { ...SECOND_PROJECT[list][0], key: "x" }, { ...SECOND_PROJECT[list][0], key: "x" });
+  assertRefusedFor(twice("code"), "code[2].key");
+  assertRefusedFor(twice("tracker"), "tracker[2].key");
 });
 
 test("a key ending in -<digits> is REFUSED naming the key, and a digit elsewhere in it is not", () => {
-  const withKey = (key: string) => mutated((d) => (d.code[0].key = key));
+  const withKey = (key: string) => withField("code[0].key", key);
   assertRefusedFor(withKey("agent-org-7"), "code[0].key");
   assertRefusedFor(withKey("-12"), "code[0].key");
-  assertRefusedFor(mutated((d) => (d.tracker[0].key = "layer-3")), "tracker[0].key");
+  assertRefusedFor(withField("tracker[0].key", "layer-3"), "tracker[0].key");
   // The control that keeps the rule from over-firing: digits inside a key, or a key that IS digits, parse uniquely.
   assert.equal(parseProjectDeclaration(withKey("agent-org2"), "fixture").code[0].key, "agent-org2");
   assert.equal(parseProjectDeclaration(withKey("v2-worker"), "fixture").code[0].key, "v2-worker");
@@ -222,21 +222,21 @@ test("a key ending in -<digits> is REFUSED naming the key, and a digit elsewhere
 });
 
 test("the EMPTY key declared twice is REFUSED, and says it is the empty key", () => {
-  const text = mutated((d) => d.code.push({ key: "", repo: "acme-corp/other" }));
+  const text = withEntries("code", { key: "", repo: "acme-corp/other" });
   assertRefusedFor(text, "code[1].key");
   assert.match(refusalOf(text).message, /EMPTY key is declared twice/);
   // ...while one empty key beside a keyed entry is the ordinary two-repository declaration.
-  const ordinary = parseProjectDeclaration(mutated((d) => d.code.push({ key: "layer", repo: "acme-corp/layer" })), "fixture");
+  const ordinary = parseProjectDeclaration(withEntries("code", { key: "layer", repo: "acme-corp/layer" }), "fixture");
   assert.deepEqual(ordinary.code.map((entry) => entry.key), ["", "layer"]);
   assert.equal(ordinary.repo, "acme-corp/widgets", "the FIRST code repository is the project's own");
 });
 
 test("a refusal for one field is not a refusal for another (each mutation fires exactly its own rule)", () => {
   const fields = [
-    mutated((d) => delete d.schema),
-    mutated((d) => (d.code[0].repo = "no-slash")),
-    mutated((d) => (d.tracker[0].board.number = 0)),
-    mutated((d) => (d.code[0].key = "k-1")),
+    withoutField("schema"),
+    withField("code[0].repo", "no-slash"),
+    withField("tracker[0].board.number", 0),
+    withField("code[0].key", "k-1"),
   ].map((text) => (refusalOf(text) as any).field);
   assert.deepEqual(fields, ["schema", "code[0].repo", "tracker[0].board.number", "code[0].key"]);
   assert.equal(new Set(fields).size, fields.length);

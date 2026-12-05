@@ -242,7 +242,7 @@ const CASES: Record<string, Case> = {
   "(e) GH_REPO unset: a declaration that cannot be read refuses, exit 2, and sends nothing": refusesWithoutADeclaration,
 };
 
-for (const [name, run] of Object.entries(CASES)) test(name, () => run(DOOR));
+for (const [name, assertCase] of Object.entries(CASES)) test(name, () => assertCase(DOOR));
 
 test("the new code is its own: not 0, and none of the codes the door already had", () => {
   for (const other of [0, EXIT_MALFORMED, EXIT_SECOND_REVIEW, EXIT_UNDETERMINED]) assert.notEqual(EXIT_HEAD_MOVED, other);

@@ -21,10 +21,6 @@ import {
   // #2719: the floor's population read, replaced end to end -- a cursor walk, never a capped search.
   floorReadRefusal,
 } from "../settle-closed-status.ts";
-// The Project this repo actually has, from the one module that declares it -- so the query below is
-// pinned against the real identity rather than against a literal retyped in the assertion.
-// Both are pure of `gh`, which is why a test whose Acceptance runs in a token-less job may import them.
-import { PROJECT_NUMBER } from "../board-snapshot-scope.ts";
 import { forgetActivation, substituteCodeHost } from "../plugins/active.ts";
 import { createFakeCodeHost } from "../plugins/fakes/code-host.ts";
 // #1996: the resting state's single copy. Imported from the pure module that owns it, so this file's

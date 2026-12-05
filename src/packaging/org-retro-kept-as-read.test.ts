@@ -18,6 +18,7 @@ import { forgetActivation, substituteCodeHost } from "../plugins/active.ts";
 import { createFakeCodeHost } from "../plugins/fakes/code-host.ts";
 import { holdRepository, withRepositoryReads, type FakeForeignPull } from "../plugins/fakes/code-host-health.ts";
 import { tmpDir, tmpDirForFile } from "../lib/tmp-fixture.ts";
+import { FakeClock } from "./fixtures/fake-clock.ts";
 
 const MIN = 60_000;
 const NOW = Date.parse("2026-10-12T01:00:00Z");
@@ -90,7 +91,7 @@ test("THE CUT: a read that dies on the 21st file keeps the twenty it read, and t
  * One gate tick of the daily retrospective with the inert read's acceptance files as the class that spends the clock: `costMs` on the fake clock for each file read. `readRetroClasses`
  * is given the inert read directly, so the other classes are the real ones, refused as the tool says.
  */
-function tickWith(stateDir: string, now: number, { clock, costMs }: { clock: { ms: number }; costMs: number }, readFile: ReturnType<typeof acceptanceFile>["readFile"]) {
+function tickWith(stateDir: string, now: number, { clock, costMs }: { clock: FakeClock; costMs: number }, readFile: ReturnType<typeof acceptanceFile>["readFile"]) {
   forge();
   const said: string[] = [];
   const orders = retro_0.retrospectiveTick({
@@ -99,8 +100,8 @@ function tickWith(stateDir: string, now: number, { clock, costMs }: { clock: { m
       dora: { repositories: [] },
       readRest: (rest) => retro_0.readRetroClasses({
         ...rest,
-        readInertOptionReading: (at, recorded) => retro_1.readInertOptions({ now: at, declaration: DECLARATION, readFile: (repo, path, ref) => { clock.ms += costMs; return readFile(repo, path, ref); }, recorded, memory: rest.memory }),
-      }, { budgetMs: retro_0.RETRO_TICK_BUDGET_MS, clock: () => clock.ms }),
+        readInertOptionReading: (at, recorded) => retro_1.readInertOptions({ now: at, declaration: DECLARATION, readFile: (repo, path, ref) => { clock.advance(costMs); return readFile(repo, path, ref); }, recorded, memory: rest.memory }),
+      }, { budgetMs: retro_0.RETRO_TICK_BUDGET_MS, clock: () => clock.now() }),
     }),
   });
   return { orders: orders.filter((order) => order.cause === "org-retrospective"), said };
@@ -131,7 +132,7 @@ function forge() {
 
 test("A CLASS PAST THE BUDGET STOPS INSIDE ITSELF: six files are read, the class is named with its count, and nothing is offered", () => {
   const dir = tmpDir("retro-kept-budget-");
-  const clock = { ms: NOW };
+  const clock = new FakeClock(NOW);
   const files = acceptanceFile();
   const first = tickWith(dir, NOW, { clock, costMs: 10 * 1000 }, files.readFile);
   assert.equal(first.orders.length, 0, "no order while the class is cut");
@@ -144,10 +145,10 @@ test("A CLASS PAST THE BUDGET STOPS INSIDE ITSELF: six files are read, the class
 
 test("THE RESUME: the next tick reads the thirty-four files the first did not reach, and offers the order", () => {
   const dir = tmpDir("retro-kept-resume-");
-  const clock = { ms: NOW };
+  const clock = new FakeClock(NOW);
   tickWith(dir, NOW, { clock, costMs: 10 * 1000 }, acceptanceFile().readFile);
 
-  clock.ms = NEXT_TICK;
+  clock.set(NEXT_TICK);
   const rest = acceptanceFile();
   const second = tickWith(dir, NEXT_TICK, { clock, costMs: 0 }, rest.readFile);
   assert.equal(rest.reads(), 34, "the six kept texts are not read again");

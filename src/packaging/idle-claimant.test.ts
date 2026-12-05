@@ -14,7 +14,7 @@ import { join } from "node:path";
 import { WORKER_STATE_DIR, writeDeclaration, type Declaration } from "../worker-state.ts";
 import {
   idleClaimantReading, idleNudgePrompt, WAIT_FIELDS, IDLE_CLAIMANT_MINUTES, IDLE_CLAIMANT_MS, IDLE_STATUSES, EVIDENCE_LABEL, HOLD_LABEL_PREFIX,
-  redOwnPrs, redCheckNudgePrompt, unansweredNudgeNote, idleLimitMs, stoppedNudgePrompt, MAX_UNANSWERED_NUDGES, STOPPED_CLAIMANT_MS,
+  redOwnPrs, redCheckNudgePrompt, idleLimitMs, stoppedNudgePrompt, MAX_UNANSWERED_NUDGES, STOPPED_CLAIMANT_MS,
 } from "../idle-claimant.ts";
 import { HOLD_PREFIX } from "../pr-hold-state.ts";
 import { brokenChecks } from "../red-pr.ts";

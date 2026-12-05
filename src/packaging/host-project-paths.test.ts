@@ -33,6 +33,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { testEach } from "../lib/test-each.ts";
+import { withoutKeys } from "../lib/without-keys.ts";
 
 // --- (#3233) THE PROJECT THIS FILE RUNS AGAINST IS A RECORDED ONE, AND A11IGN'S VALUES ARE A RECORDED HOST ---
 //
@@ -332,11 +333,10 @@ test("#2620: which spelling of the home is 'the person's' comes from host.json, 
 // --- 5. host-config's own refusals
 
 const VALID_HOST = JSON.parse(A11IGN_TEXT);
-const refusalOf = (change: (h: Record<string, unknown>) => void) => {
-  const copy = structuredClone(VALID_HOST);
-  change(copy);
+/** The field `parseHostConfig` refuses in the valid host as `changed` returns it, or null when it parses. */
+const refusalOf = (changed: (h: Record<string, unknown>) => Record<string, unknown>) => {
   try {
-    parseHostConfig(JSON.stringify(copy), "fixture");
+    parseHostConfig(JSON.stringify(changed(structuredClone(VALID_HOST))), "fixture");
   } catch (error) {
     assert.ok(error instanceof HostConfigRefusal, String(error));
     return (error as any).field;
@@ -345,13 +345,13 @@ const refusalOf = (change: (h: Record<string, unknown>) => void) => {
 };
 
 test("#2620: host.json REFUSES, naming the field, and never defaults", () => {
-  assert.equal(refusalOf(() => undefined), null, "MATCHED PAIR: the shipped declaration parses, so the refusals below are not blanket");
-  assert.equal(refusalOf((h) => { delete h.home; }), "home");
-  assert.equal(refusalOf((h) => { h.binDir = "relative/bin"; }), "binDir");
-  assert.equal(refusalOf((h) => { (h.gh as Record<string, unknown>).workers = "/x/"; }), "gh.workers", "a trailing slash is two spellings of one path");
-  assert.equal(refusalOf((h) => { h.schema = 2; }), "schema");
-  assert.equal(refusalOf((h) => { h.primary = "nobody"; }), "primary");
-  assert.equal(refusalOf((h) => { h.projects = []; }), "projects");
+  assert.equal(refusalOf((h) => h), null, "MATCHED PAIR: the shipped declaration parses, so the refusals below are not blanket");
+  assert.equal(refusalOf((h) => withoutKeys(h, "home")), "home");
+  assert.equal(refusalOf((h) => ({ ...h, binDir: "relative/bin" })), "binDir");
+  assert.equal(refusalOf((h) => ({ ...h, gh: { ...(h.gh as Record<string, unknown>), workers: "/x/" } })), "gh.workers", "a trailing slash is two spellings of one path");
+  assert.equal(refusalOf((h) => ({ ...h, schema: 2 })), "schema");
+  assert.equal(refusalOf((h) => ({ ...h, primary: "nobody" })), "primary");
+  assert.equal(refusalOf((h) => ({ ...h, projects: [] })), "projects");
   assert.throws(() => parseUnitsDeclaration("{}", "fixture"), /`units`/);
   assert.throws(() => parseUnitsDeclaration(JSON.stringify({ units: { prefix: "a11ign-", boardReportWorkflow: "b.yml" } }), "fixture"), /units\.own/);
   assert.throws(() => renderTemplate("@@nowhere@@", templateValues(host, units)), /placeholder no value fills/);

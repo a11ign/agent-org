@@ -76,7 +76,7 @@ function filesUnder(dir: string): string[] {
 }
 
 /** The files among `files` whose text names the variable, by its value or by the exported constant a source would import to set it. */
-const namingTheVariable = (files: string[]) => files.filter((file) => {
+const namingTheOverride = (files: string[]) => files.filter((file) => {
   const text = readFileSync(file, "utf8");
   return text.includes(SWEEP_WAIT_ENV) || text.includes("SWEEP_WAIT_ENV");
 });
@@ -87,10 +87,10 @@ const OWNER = join(SRC, "auto-arm-sweep.ts");
 test("nothing sets the override but the tests: no shipped unit, project unit, workflow or non-test source names it", () => {
   const units = [...filesUnder(SHIPPED_DIR), ...filesUnder(PROJECT_UNITS_DIR), ...filesUnder(WORKFLOWS)];
   assert.ok(units.length > 0, "the scan found no unit or workflow files at all, so its emptiness would mean nothing");
-  assert.deepEqual(namingTheVariable(units), []);
+  assert.deepEqual(namingTheOverride(units), []);
   const sources = filesUnder(SRC).filter((file) => !isTest(file) && !file.includes("/fixtures/") && file !== OWNER);
   assert.ok(sources.length > 0);
-  assert.deepEqual(namingTheVariable(sources), []);
+  assert.deepEqual(namingTheOverride(sources), []);
 });
 
 test("CONTROL: the scan notices the variable in a unit, and in a source, when one is planted", () => {
@@ -99,7 +99,7 @@ test("CONTROL: the scan notices the variable in a unit, and in a source, when on
     mkdirSync(join(dir, "units"));
     writeFileSync(join(dir, "units", "a.service"), `[Service]\nEnvironment=${SWEEP_WAIT_ENV}=0\n`);
     writeFileSync(join(dir, "clean.service"), "[Service]\nExecStart=/bin/true\n");
-    assert.deepEqual(namingTheVariable(filesUnder(dir)), [join(dir, "units", "a.service")]);
+    assert.deepEqual(namingTheOverride(filesUnder(dir)), [join(dir, "units", "a.service")]);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -108,7 +108,7 @@ test("CONTROL: the scan notices the variable in a unit, and in a source, when on
 test("the owner and this file name it, and every other file that does is a test: the discovery is real, not vacuous", () => {
   // A11-160 (step 5): a test that spawns the whole sweep against a stub `gh` is an end-to-end test of the GitHub plugin serving a core program, and moves to `plugins/github/rows/`, which this walk of `src/` does
   // not reach; so the set of spawning tests left in `src/` shrinks as callers move, and is not listed. The invariant above (no unit, workflow or non-test source names the variable) walks every unit.
-  const named = namingTheVariable(filesUnder(SRC)).map((file) => file.slice(SRC.length)).sort();
+  const named = namingTheOverride(filesUnder(SRC)).map((file) => file.slice(SRC.length)).sort();
   assert.ok(named.includes("auto-arm-sweep.ts") && named.includes("packaging/sweep-wait-override.test.ts"), "the owner and this file are found, so the walk reaches what it should");
   assert.deepEqual(named.filter((file) => file !== "auto-arm-sweep.ts" && !isTest(file)), [], "nothing else but a test names it");
 });

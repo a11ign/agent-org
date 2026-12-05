@@ -1,4 +1,4 @@
-// no-token: MAX_ROW_ORDERS_PER_TICK -- #827. Pure: `decide`, `partitionUnclaimed` and `withPrOwners` over in-memory rows, pull requests and an injected roster; nothing here reads GitHub (A11-160 step 6: the readers' tests run on the fake code host's rows).
+// no-token: MAX_ROW_ORDERS_PER_TICK -- #827. Pure: `decide` and `partitionUnclaimed` over in-memory rows, pull requests and an injected roster; nothing here reads GitHub (A11-160 step 6: the readers' tests run on the fake code host's rows).
 /**
  * #1602: THE WORK-GATE SUBTESTS THAT READ A11IGN'S OWN CHECKOUT, NOT THE FIXTURE PROJECT.
  *
@@ -27,25 +27,16 @@
  */
 import { test, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync, readdirSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { shippedUnits } from "../host-units/shipped-unit-texts-and-declarations.ts";
 import { HOME_CHECKOUT } from "../project-config.ts";
-import { TOOL_ROOT } from "./copied-tool-fixture.ts";
-import { type Declaration } from "../lib/pin-ratchet.ts";
-import { deriveClosureRequirements, createClosureMemo } from "../acceptance-commands/command-classes-and-declarations.ts";
 import { decide as decideOnHost } from "../work-gate/tick/tick-decisions-and-flags.ts";
 import { CAUSES, START_CAUSES } from "../cause-declaration.ts";
 import { comparablePrFiles } from "../work-gate/vocabulary.ts";
 import { blockingChecks } from "../work-gate/pr-state.ts";
 import { partitionUnclaimed } from "../work-gate/causes/rows-claims.ts";
-import { unclaimedBlockerClearedOrders } from "../work-gate/causes/rows-blocker-cleared.ts";
-import { answerOrders, withAnswerLabel, withoutEndedAnswerSessions } from "../work-gate/causes/rows-answers.ts";
-import { withPrOwners } from "../work-gate/pr-owners.ts";
-import { ownerOfPr, reviewBlockedOrders, HOLD_RED_JOBS } from "../work-gate/pr-orders/pr-gate-readings.ts";
-import { ANSWER_PREFIX } from "../waiting-condition.ts";
-import { reviewBlocked } from "../work-gate/causes/pr-reviews.ts";
-import { SESSION_PREFIX } from "../project-vocabulary.ts";
+import { HOLD_RED_JOBS } from "../work-gate/pr-orders/pr-gate-readings.ts";
 import { forgetRefusedReads } from "../ticket-port/rows-by-label.ts";
 import { trackedTopLevelDirs } from "../region-paths.ts";
 import { forgetActivation, substituteCodeHost } from "../plugins/active.ts";
@@ -67,24 +58,9 @@ const SKIP_FIXTURE = trackedTopLevelDirs().includes("packages") ? false
 // can assert what the membership BUYS rather than only that the name is in the list. `wake.ts` runs
 // nothing on import (its `main()` is behind an `import.meta.url` guard) and these three are pure, so this
 // costs the `no-token` promise at the top of this file nothing.
-import { addressed, deliver } from "../wake/fyi-queue.ts";
+import { deliver } from "../wake/fyi-queue.ts";
 import { escalateStuck } from "../wake/merge-queue-wait.ts";
 import { MAX_DELIVERIES } from "../wake/fyi-delivery-and-limits.ts";
-// #2237: the decider that REFUSES a launch, so the order's named launch directory is checked against it
-// rather than read by a reviewer. Pure over an injected filesystem.
-
-// Each check carries a NAME because the caller narrows with newestPerName, which keys on it -- a fixture
-// without one is dropped, and the gate would read every PR as having no checks at all.
-// #5050: the gate's label lists are GraphQL connections, not `issue list`, so a fake answers them in the connection's shape (`rows-by-label-fixtures.ts`).
-const GREEN = [{ name: "ci", status: "COMPLETED", conclusion: "SUCCESS" }];
-const HEAD = "abc12345deadbeefcafe000011112222";
-
-
-
-
-
-
-
 
 
 // --- #2296: the `priority` label is READ, and it orders offers without granting a claim ---
@@ -94,8 +70,6 @@ const offered = (rows: unknown[], extra = {}) =>
   decide({ prs: [], readyRows: rows, ...extra })
     .filter((o: { cause: string }) => o.cause === "ready-row-unclaimed")
     .map((o: { subject: string }) => o.subject);
-
-
 
 
 test("#2296: the label reorders offers and does NOT grant a claim -- a shelved `priority` row stays shelved", () => {
@@ -109,10 +83,6 @@ test("#2296: the label reorders offers and does NOT grant a claim -- a shelved `
 // --- #2293: what the label does NOT override, beyond #2296's shelved and claimed cases ---
 
 
-
-
-
-
 // #2685: AN OUTAGE THAT FAILS gh/GraphQL CALLS INDEPENDENTLY PER CAUSE MUST NOT DOUBLE-COUNT.
 //
 // `wake.ts`'s `outageOf` already asks whether a causeKey's own addressed SESSION is unavailable
@@ -121,66 +91,6 @@ test("#2296: the label reorders offers and does NOT grant a claim -- a shelved `
 // reach `escalateStuck` on their own and label two DIFFERENT rows `answer:ceo` for what is really one
 // outage. `refusedReadCount`/`sharedReadOutage`/`markOutageReads` are `work-gate.ts`'s half of the fix;
 // `deliver`'s `outaged` (wake.ts) is the other.
-
-
-
-
-
-/**
- * THE FIXTURE ITSELF: two DIFFERENT causes, on two DIFFERENT rows, both at the delivery cap in the SAME
- * run. `escalateStuck` and `stuckRowOf`'s own tests already prove ONE stuck cause labels ONE row; what
- * neither proved is what happens to TWO, when the reason they are both stuck is one shared connectivity
- * failure rather than two genuinely unrelated rows.
- */
-const CAPPED_CAUSES = [
-  { session: "ceo", causeKey: "ceo/lane-backlog-unpromoted/row-101", prompt: "row #101 is not promoted" },
-  { session: "ceo", causeKey: "ceo/org-stalled/row-102", prompt: "row #102 is stalled" },
-];
-const bothAtCap = () => new Map(CAPPED_CAUSES.map((o) => [o.causeKey, MAX_DELIVERIES]));
-
-
-
-// --- #1650: a red pull request is work, and nobody was asking about it (2026-09-17) ---
-
-
-
-
-
-// --- the shelf itself is work: Ready empty with a backlog behind it (2026-09-17) ---
-
-
-
-
-
-
-
-
-// --- #1320: a lane is a person, and nothing was asking them (2026-09-18) ---
-
-const laneRow = (n: number, lane: string, extra: string[] = []) =>
-  ({ number: n, labels: [{ name: "ready" }, { name: lane }, ...extra.map((e) => ({ name: e }))] });
-
-
-
-
-
-
-
-// --- a shelf full of other people's rows is an empty shelf to the pool (2026-09-18) ---
-
-
-
-
-
-// --- #63: the escalation path ended at ceo, and ceo's onward route was a sentence (2026-09-18) ---
-// The key and the window moved with #2989 and their tests with them: `packages/agent-org/src/work-gate-chairman-blocked.test.ts`.
-
-const blockedRow = (n: number, daysAgo: number) =>
-  ({ number: n, title: `row ${n}`, updatedAt: new Date(Date.now() - daysAgo * 86_400_000).toISOString() });
-// The order is emitted only in the first two hours of a UTC day (#2989), so these pin a clock inside one.
-const IN_WINDOW = Date.parse("2026-10-02T00:30:00Z");
-
-
 
 
 // --- B4 asked EARLY: a row nobody can claim is not a row to offer (2026-09-18) ---
@@ -229,52 +139,6 @@ test("the SAME row IS offered when no open PR touches its Region", () => {
     prFiles: [prTouching(1695, "packages/lab/src/packaging/something.test.ts")] });
   assert.deepEqual(orders.map((o: { subject: string }) => o.subject), ["row-1452"]);
 });
-
-// --- #2237: the order names a launch directory `launchGate` ACCEPTS ---
-//
-// `rowOrders` told every woken engineer to run `row-claim` "from the primary checkout" for nine days
-// after `launchGate` (#1352) began refusing that launch. Deleting the sentence would re-open the
-// 2026-09-17 incident it exists for (an engineer stopped and asked a human where to run it), so the
-// assertions come in both directions: it must not name the primary, AND it must name somewhere.
-const HOST_REPOS = "/home/agent/repos";
-const HOST_PRIMARY = `${HOST_REPOS}/a11y-witness`;
-
-/**
- * The host as `launchGate` reads it: the primary's `.git` is a DIRECTORY, and any other checkout under the
- * repos directory is a linked worktree whose `.git` is a FILE. Every direct child counts as a checkout so a
- * named directory the fixture had never heard of is judged, not waved through as "outside any checkout"
- * (`launchCheckoutOf` returns null there and `primaryLaunchRefusal` then says nothing).
- */
-const HOST_FS = {
-  exists: (path: string) => /^\/home\/agent\/repos\/[^/]+\/\.git$/.test(path),
-  isDirectory: (path: string) => path === `${HOST_PRIMARY}/.git`,
-  read: () => "",
-};
-
-const claimOrderPrompt = () => {
-  const orders = decide({ prs: [], readyRows: [{ number: 9001, title: "t", labels: [] }] }) as
-    { cause: string, prompt: string }[];
-  return (orders.find((o) => o.cause === "ready-row-unclaimed") as { prompt: string }).prompt;
-};
-
-/**
- * THE ORDER AS THE ENGINEER READS IT (#2405): the gate leaves the launch directory to `wake.ts`, which knows who
- * took the order, so the sentence #2237 pins is asserted on what `addressed` delivers to a standing session whose
- * `role-<you>` worktree exists. `work-gate-engineer-order-paths.test.ts` pins the branch where it does not.
- */
-const deliveredClaimOrder = () => addressed({ session: "engineers", prompt: claimOrderPrompt() }, "worker-tooling",
-  { exists: () => true });
-
-/**
- * THE LAUNCH DIRECTORY THE ORDER NAMES: the first absolute path in it, the order as `addressed` delivers it. "First" is a convention this test imposes -- an order that names the
- * primary at all, even to forbid it, must name its own directory BEFORE it -- and it is what lets a reworded
- * order that instructs the primary go red here without this file pinning a spelling of the wrong sentence.
- */
-const namedLaunchDirectory = (prompt: string) =>
-  /\/home\/agent\/repos\/[^\s`),;]+/.exec(prompt)?.[0] ?? null;
-
-
-
 
 
 test("NO REGION is cannot-ask, not no-overlap -- the row is still offered, as row-claim would grant it", () => {
@@ -346,18 +210,6 @@ test("#2101 the shelving REPORT names the same two, and stops naming the row's o
 });
 
 
-// --- #3674: THE OPEN LIST COSTS BY THE PAGE IT ASKS FOR, NOT BY THE PULL REQUESTS THAT ANSWER
-//
-// The gate asked 100 of each of six repositories every two minutes: 7 GraphQL points apiece against 1 at 20 (measured by replaying the
-// query with `rateLimit { cost }`), for lists holding 0 or 1 pull request. The narrow page is the whole list unless it came back FULL.
-
-
-
-
-
-
-
-
 // --- #2493: A HELD PR WAITING ON THE ASKING ROW IS NOT A REASON TO SHELVE IT
 //
 // #2399 was shelved behind #2376, which carried `hold:` on purpose and was WAITING on #2399 -- the wait was a
@@ -403,7 +255,6 @@ test("#2493 a held PR closing NOTHING, or closing TWO rows with one edge missing
 });
 
 
-
 /** #2493 done-when 5: the ready audit's line lives in the role brief, pinned so deleting it is red. */
 test("#2493: product-manager's brief says `SOLE HOLDER IS A HELD PR`, and what to read next, in ONE bullet", { skip: SKIP_FIXTURE }, () => {
   const brief = readFileSync(join(HOME_CHECKOUT, ".agent-org/roles/product-manager.md"), "utf8");
@@ -438,29 +289,6 @@ test("the empty-shelf order says WHY the pool is empty, and BLOCKED is not the s
 
 
 // --- draining: finish what is in flight, take on nothing new (2026-09-18) ---
-
-/**
- * WHY A WINDOW NEEDS MORE THAN AN OFF SWITCH. `ceo` announced a capture-free window for #63's history
- * purge and told `orchestrator` to hold the fleet; thirty minutes later two fresh agent branches had been
- * pushed, because the fleet has a hold and the work tick does not. Step 2 force-pushes a rewritten
- * history, so any branch created after the rewrite is stranded.
- *
- * And stopping the timer would have stranded them just as surely: the two drafts already open still
- * needed a reviewer verdict and a ready-marking to LAND. So the test that matters here is the pair --
- * what a drain withholds, and what it must keep delivering.
- */
-const inFlight = () => [draft(1705, GREEN), { number: 1706, isDraft: true, isCrossRepository: false, headRefOid: HEAD,
-  statusCheckRollup: GREEN, author: { login: "worker-tooling" }, labels: [],
-  comments: [{ body: `Review of #1706 at \`${HEAD}\`, by reviewer: convinced` }] }];
-
-/** @param n PR number @param rollup its checks @param comments its comments */
-function draft(n: number, rollup: unknown[], comments: { body: string }[] = []) {
-  return { number: n, isDraft: true, headRefOid: HEAD, statusCheckRollup: rollup, isCrossRepository: false,
-    author: { login: "worker-judge" }, comments, labels: [] };
-}
-
-
-
 
 
 /**
@@ -568,15 +396,6 @@ test("every cause is classified as START or FINISH -- a new one cannot default i
 
 
 // --- the dead man's switch: a cause that fires on the ABSENCE of causes (2026-09-19) ---
-
-
-
-
-
-
-
-
-
 
 
 /**
@@ -746,21 +565,6 @@ test("HOLD_RED_JOBS names the jobs ci.yml defines, so the exemption cannot go st
   for (const job of HOLD_RED_JOBS) assert.match(ci, new RegExp(`\\n {2}${job}:\\n`), `${job} is a job in ci.yml`);
 });
 
-/**
- * #2709: THE HOLD'S OWN RED MUST NOT BLOCK THE REVIEW QUESTION EITHER. `redOnlyFromHoldOf` (above) already
- * excuses a hold's own manufactured red from `pr-checks-failing`, keyed to ONE session -- the addressee.
- * `reviewableHead` asks a different question ("can anyone be asked for a verdict yet") and has no
- * addressee, so it needs the unkeyed form: ANY `hold:` label, not just a session-matching one. The fixture
- * is PR #2649's live shape: held by `orchestrator`, which is also its own `session:` label (so
- * `failingChecksOrder` reads the hold as its own answer and stays out of the way, the same as #2400's
- * fixture above), `deliberateRefusals` and `gate` red, everything else green.
- */
-const holdOwnPr = (checks: [string, string][] = HELD_RED) => ({ number: 2649, isDraft: false,
-  headRefOid: "2649cafe00000000", author: { login: "x" },
-  labels: [{ name: "session:orchestrator" }, { name: "hold:orchestrator" }], comments: [],
-  statusCheckRollup: rollupOf(checks) });
-
-
 
 /**
  * The code host the escalation writes to: a world holding row #2376 as `ready`, activated for the test, and a reader of that row's labels. The escalation labels a row through the code host (its own state), so
@@ -816,70 +620,6 @@ test("a PR held by SOMEBODY ELSE at the cap is not stuck and gets no needs:chair
 
 
 /**
- * #2117: THE `pr-checks-failing` PROMPT CARRIES WHEN THE FAILING RUN STARTED AND WHETHER `main` MOVED
- * SINCE -- A FACT, NEVER A PREDICATE. #2087 (2026-09-23): the gate held `startedAt` and threw it away, and two
- * sessions reached opposite readings of one PR. The fixture is the row's own open-check.
- */
-const RED_CI = { name: "ci", status: "COMPLETED", conclusion: "FAILURE", startedAt: "2026-09-23T09:07:00Z" };
-const RED_2087 = {
-  number: 2087, isDraft: true, isCrossRepository: false, headRefOid: "06a5230817c14f3f6dedf986c7d722201e1333eb",
-  statusCheckRollup: [RED_CI],
-  author: { login: "worker-judge" }, comments: [], labels: [{ name: "session:worker-judge" }],
-};
-const TIP_AFTER = { sha: "b08d5486bcafe0000", date: "2026-09-23T09:15:13Z" };
-const TIP_BEFORE = { sha: "a1a1a1a1bcafe0000", date: "2026-09-23T09:00:00Z" };
-type Order = { cause: string, prompt: string, session: string, subject: string, discriminator: string,
-  causeKey: string };
-const redOrder = (baseTip?: { sha: string, date: string } | null, pr: object = RED_2087) =>
-  (decide({ prs: [pr], readyRows: [], baseTip }) as Order[]).find((o) => o.cause === "pr-checks-failing") as Order;
-
-
-
-
-
-
-
-/**
- * #3005: A RED PULL REQUEST THAT TURNS CONFLICTED AT THE SAME HEAD IS A NEW CAUSE. #2990 sat 63 minutes at one
- * `pr-checks-failing` key (delivered six times, owner idle) because a conflicting branch gets no `pull_request` run, so
- * the head and the red never changed while the work went from "fix the check" to "rebase".
- */
-const MERGEABLE_2087 = { ...RED_2087, mergeStateStatus: "BLOCKED", mergeable: "MERGEABLE" };
-const CONFLICTING_2087 = { ...RED_2087, mergeStateStatus: "DIRTY", mergeable: "CONFLICTING" };
-const MERGEABLE_KEY = "worker-judge/pr-checks-failing/pr-2087/06a52308";
-
-
-
-
-
-
-
-
-/**
- * `fleet-gated` ROUTES WORK; IT DOES NOT HIDE IT.
- *
- * The label's own definition on GitHub is "Acceptance needs the fleet or the lab; ORCHESTRATOR RUNS IT".
- * `NOT_PICKABLE` was read as a property of the ROW, so the label that says whose work it is also hid the
- * row from that session -- and `laneBacklogOrders` iterated lanes, which routed rows do not have.
- *
- * MEASURED 2026-09-19 with the fleet 10/10 ready, consistent, zero recoveries: `orchestrator` idle,
- * seven `lane:orchestrator` rows open, ZERO visible to the cause. Twelve `fleet-gated` rows in total.
- * And the deadlock that keeps it that way: #914 -- "a nightly fleet capture batch for every fleet-gated
- * row" -- is itself `fleet-gated`.
- */
-const gated = (n: number, ...extra: string[]) => ({ number: n,
-  labels: [{ name: "backlog" }, { name: "fleet-gated" }, ...extra.map((name) => ({ name }))] });
-
-
-
-
-
-
-
-
-
-
-/**
  * THE BOUNDED-WINDOW INVARIANT, GUARDED -- the hole `reviewer` found in #1769 and could not post.
  *
  * #1769 narrowed "red" to the required checks and called `newestPerName` at the read site to satisfy
@@ -923,206 +663,6 @@ test("a SUPERSEDED red run does not wake anyone -- the newest run per name is wh
 });
 
 
-/**
- * A DECLARED WAIT DROPS OUT, AND COMES BACK BY ITSELF.
- *
- * THE PROPERTY THAT MATTERS IS NOT THE HIDING -- `blocked` already hides. It is that nobody has to
- * REMEMBER to un-hide. `blocked` is a claim with no referent, so only a human re-reading the row can
- * clear it, which is why 11 rows carried it on 2026-09-19 with several waiting on conditions that had
- * long since become true.
- *
- * AND NO NEW CAUSE IS NEEDED, which is the strongest evidence this is the right seam: when the condition
- * clears, the row re-enters the population, the owner's COUNT changes, the causeKey changes, the wake
- * ledger's dedupe no longer matches, and the EXISTING cause fires. It composes with what is there
- * instead of adding a parallel mechanism beside it.
- */
-const waitingRow = (n: number, extra: Record<string, unknown>) => ({ number: n,
-  labels: [{ name: "backlog" }, { name: "lane:ceo" }], ...extra });
-
-
-
-
-
-
-
-
-
-
-
-
-/**
- * AN EPIC WITH NO CHILDREN IS WORK NOBODY HAS FILED -- the third instance of one defect.
- *
- *   `fleet-gated`  not the pool's | IS orchestrator's         -- fixed, ROUTED_TO
- *   `blocked`      not startable  | a claim with no referent  -- fixed, blockedBy/Not-before
- *   `epic`         not pickable   | NOBODY HAS FILED THIS YET -- this
- *
- * MEASURED 2026-09-20, and it is why the chairman found six engineers idle on a healthy fleet: 40 open
- * rows, 0 ready, 0 open PRs, ONE claimable row -- and that one titled "Human:" because it needs the
- * chairman. Meanwhile 17 open epics, 16 with zero sub-issues, nine also `fleet-gated`. #34 is the
- * plainest: "Sixteen built cases have never been captured." The org had not run out of work; it had run
- * out of FILED work, and no cause could tell the difference.
- */
-const epic = (n: number, total = 0) => ({ number: n, title: `epic ${n}`,
-  labels: [{ name: "backlog" }, { name: "epic" }], subIssuesSummary: { total, completed: 0 } });
-
-
-
-// --- #1799: an unrelated epic being filed must not re-litigate one already judged ---
-
-
-
-
-
-
-/**
- * A QUESTION ONE SESSION OWES ANOTHER, SAID IN A FIELD RATHER THAN A SENTENCE.
- *
- * MEASURED OVERNIGHT 2026-09-20: `orchestrator` needed a ruling from `product-manager`, wrote the
- * question as a COMMENT on #914, and nothing in this org reads comments. It asked FIVE TIMES over 6.5
- * hours. `product-manager`'s own reply: "I should have confirmed sooner rather than let five asks go
- * unanswered since 01:55Z." Both behaved correctly; the escalation path simply had no mechanism behind
- * it, so it ran at the speed of someone happening to look.
- *
- * A LABEL AND NOT AN ASSIGNEE, decided by data: `repos/:o/:r/assignees` returns FOUR accounts which the
- * EIGHT sessions share, so an assignee structurally cannot say WHICH session owes the answer.
- */
-const owedRow = (n: number, session: string) => ({ number: n,
-  labels: [{ name: "backlog" }, { name: `${ANSWER_PREFIX}${session}` }] });
-
-
-
-
-
-
-
-
-/**
- * #2711: THE NATURAL NEIGHBOUR OF `answerOrders`. That cause wakes the NAMED session to answer; a bare
- * label with nothing posted since gives the addressee no way to tell a real question from a mistake, so
- * this wakes the row's own HOLDER instead, to post the question or remove the label. Live evidence:
- * `worker-2632` added `answer:ceo` to its own PR #2649 twice with no comment either time.
- */
-const holderRow = (n: number, holder: string, owed: string) => ({ number: n,
-  labels: [{ name: `${SESSION_PREFIX}${holder}` }, { name: `${ANSWER_PREFIX}${owed}` }] });
-const timelineOf = (...events: unknown[]) => () => events.map((e) => JSON.stringify(e)).join("\n");
-
-
-
-
-
-
-
-
-
-/**
- * `blocked` MUST NAME WHAT IT WAITS ON -- the root cause behind an empty queue, not the pile.
- *
- * THE THREE WHYS, run 2026-09-20 when the chairman asked why nobody was working:
- *   1. the engineer pool had ZERO claimable rows -- 1 of 38 free, and lane-owned
- *   2. the entire remaining supply was ELEVEN rows labelled `blocked`, untouched since 19 Sep
- *   3. nothing re-examines them: `blocked` is filtered out AT READ TIME by `NOT_STARTABLE`, and the
- *      nightly prose check caught 1 of 11 -- TEN WERE INVISIBLE TO EVERY CHECK IN THE SYSTEM
- *
- * The fourth why is where this fix belongs: #1780 added `blockedBy`/`Not-before:` as PREFERRED and left
- * `blocked` legal, unexaminable and unmigrated, so the pile both persisted and regenerated.
- */
-const staleBlocked = (n: number, extra: Record<string, unknown> = {}) => ({ number: n, title: `row ${n}`,
-  labels: [{ name: "backlog" }, { name: "blocked" }], ...extra });
-
-
-
-
-
-
-
-
-
-
-
-/**
- * A DECISION NOBODY CAN SEE IS NOT A DECISION -- the fourth instance of one defect.
- *
- *   `fleet-gated`  not the pool's | IS orchestrator's         -- #1770
- *   `blocked`      not startable  | a claim with no referent  -- #1780
- *   `epic`         not pickable   | nobody has FILED it       -- #1784
- *   `decision`     not startable  | SOMEONE OWES A DECISION   -- this
- *
- * MEASURED 2026-09-21: four `decision` rows open, NOT ONE visible to any cause. #1734 ("the gate can
- * only see GitHub objects") had sat unreachable for days while being cited repeatedly as awaiting a
- * ruling. #1817 was filed BY THIS SESSION for `ceo`, carrying `decision` + `lane:ceo` -- a label pair
- * that guaranteed `ceo` would never be told about it.
- */
-const decisionRow = (n: number, ...extra: string[]) => ({ number: n, title: `row ${n}`,
-  labels: [{ name: "backlog" }, { name: "decision" }, ...extra.map((name) => ({ name }))] });
-
-
-
-
-
-
-
-/**
- * A SESSION GETS ONE ORDER PER TICK, SO EVERY ORDER MUST NAME THE REST OF ITS QUEUE.
- *
- * `wake.ts`'s `deliver` marks a session `working` the moment it is prompted, so a second order in the
- * same tick is refused -- correct, since two prompts cannot be typed into one live terminal. Before
- * 2026-09-20 that cost nothing: this cause emitted ONE order per owner naming up to eight rows, and a
- * session got its whole queue in one prompt.
- *
- * #1799's fix re-keyed per row so a standing judgment stopped being re-litigated when an unrelated row
- * moved. That was right. THE IMPLEMENTATION SERIALISED THE QUEUE: one order per row, one delivered per
- * tick, the rest deduped for two hours each.
- *
- * MEASURED 2026-09-21: `orchestrator` spent the day reasoning correctly about #1768 -- a row that cannot
- * move for TWELVE HOURS -- while #1663, #1042, #914 and #1830 sat with nothing stopping them and ten
- * workers idle. Every answer it gave was sound. It was never told the others existed in the same breath.
- */
-const owned = (n: number) => ({ number: n, title: `row ${n}`,
-  labels: [{ name: "backlog" }, { name: "lane:ceo" }] });
-
-
-
-
-
-// --- #1848: an epic whose every child is closed is FINISHED WORK STILL IN THE BACKLOG
-//
-// `unfiledEpics` asks `total === 0`. Nothing asked the opposite question, though `subIssuesSummary`
-// carries `completed` and the gate has been fetching it since #1784.
-//
-// MEASURED 2026-09-21, when the chairman asked why nothing was running: 30 open rows, 0 Ready, and
-// exactly ONE row an engineer could take. Of 27 backlog rows, 13 were `epic` -- and NINE had every child
-// closed (#1317 10/10, #142, #65, #40, #37, #36, #35, #34, #31). #1317 is "Adopt rstest as the test
-// runner": ten children, all ten merged. The backlog read 27 deep when it held about four real rows,
-// which is how the org ran out of work without anyone noticing.
-
-const doneEpic = (n: number, total = 1) => ({ number: n, title: `epic ${n}`,
-  labels: [{ name: "backlog" }, { name: "epic" }], subIssuesSummary: { total, completed: total } });
-
-
-
-
-
-// --- #4042: a finished epic is raised WHATEVER IS READY
-//
-// `finishedEpicOrders` returned [] the moment the Ready shelf held a row, and the epics were not even READ unless it was empty. The board
-// showed #2899 at 13 of 13 and still open for three days, and #69 (23 of 23) until the chairman pushed: "the backlog is MISLEADING".
-// The summaries below are the REAL shape `gh issue list --json subIssuesSummary` returns for the two (read 2026-10-08).
-
-const REAL_SUMMARY_2899 = { completed: 13, percentCompleted: 100, total: 13 };
-const REAL_SUMMARY_69 = { completed: 23, percentCompleted: 100, total: 23 };
-const DONE_WHEN_2899 = "## What it is\n\nx\n\n## Done-when\n\n1. The gate raises it.\n2. **A live reading** after it merges.\n\n## Fleet\n\nNo.\n";
-const finished2899 = { number: 2899, title: "agent-org moves", labels: [{ name: "epic" }, { name: "out-of-release" }],
-  subIssuesSummary: REAL_SUMMARY_2899, body: DONE_WHEN_2899 };
-const finished69 = { number: 69, title: "epic 69", labels: [{ name: "epic" }], subIssuesSummary: REAL_SUMMARY_69, body: "no sections here\n" };
-
-
-
-
-
-
-
-
 // --- #1941: the fleet batch was a state question wearing a clock
 //
 // #1830 built a 01:00 UTC timer for the nightly fleet-gated batch. The cadence was inherited, not
@@ -1133,23 +673,6 @@ const finished69 = { number: 69, title: "epic 69", labels: [{ name: "epic" }], s
 //
 // `agent-practices.md` already forbade it: "a cron is right for something that must happen at a
 // WALL-CLOCK time regardless of state; it is never right for 'has anything changed yet'."
-
-// The two milestones the batch must read the SAME (#2443): the version-one path, and the one a row filed
-// off-path lands on. Literals, because the feeders no longer carry either as a constant.
-const ON_PATH = "Road to version one";
-const OFF_PATH = "Out of release";
-
-const batchRow = (n: number, milestone: string | null = ON_PATH) => ({
-  number: n,
-  labels: [{ name: "fleet-gated" }],
-  milestone: milestone === null ? null : { title: milestone },
-});
-
-
-
-
-
-
 
 
 test("#1941: the retired timer's units are gone from the shipped host set", { skip: SKIP_FIXTURE }, () => {
@@ -1162,636 +685,20 @@ test("#1941: the retired timer's units are gone from the shipped host set", { sk
   assert.ok(units.includes("a11ign-work-tick.timer"), "POSITIVE CONTROL: the tick's own units still ship");
 });
 
-// --- #2027: the fleet batch could not see a waiting condition
-//
-// The order has told `orchestrator` since #1941 that a row which cannot move yet is an answer -- say so
-// with `Fleet-hold-until:`, `--add-blocked-by` or `Not-before:` "and it leaves this set until the
-// condition clears". `fleetBatchRows` filtered on the label and the milestone and NOTHING ELSE, so
-// writing the condition changed nothing and the only exits were closing the row or removing its label.
-//
-// MEASURED IN ONE `work:gate` RUN, 2026-09-22T21:57Z: `SHELVED row #1976: blocked by #1918` and a
-// fleet-batch order naming #1976, from the same invocation. Eight of that batch's nine rows carried a
-// standing, correct condition; exactly one (#1908) was runnable.
-
-const TODAY = "2026-09-23";
-const NOW = Date.parse("2026-09-23T12:00:00Z");
-const CLOCK = { today: TODAY, nowMs: NOW };
-
-/** A `fleet-gated` row on the milestone, with whatever waiting condition the case is about. */
-const gatedRow = (n: number, extra: Record<string, unknown> = {}) => ({
-  number: n,
-  labels: [{ name: "fleet-gated" }],
-  milestone: { title: ON_PATH },
-  ...extra,
-});
-
-const blockedByOpen = { blockedBy: { nodes: [{ number: 1918, state: "OPEN" }] } };
-const blockedByClosed = { blockedBy: { nodes: [{ number: 1918, state: "CLOSED" }] } };
-
-
-
-
-
-
-
-
-
-
-
-// --- #2027, second half: nothing woke a claim holder when their blocker cleared
-//
-// PR #1957 merged 2026-09-22T21:26:01Z and closed #1948 at 21:26:02Z, leaving #1908 -- `in-progress`,
-// `session:worker-capture` -- with every blocker closed and six rows queued behind it. The `work:gate`
-// run 31 minutes later emitted NO CAUSE FOR `worker-capture` AT ALL: `ready-row-unclaimed` skips a
-// claimed row, and no other cause addresses the session that already holds one. `prompt:session` refused
-// (`NOT PROMPTED: "worker-capture" is working`) and the refusal was dropped, so the only route that
-// worked was `answer:worker-capture` applied by hand -- a label meaning "someone owes you an answer".
-
-const heldRow = (n: number, session: string, extra: Record<string, unknown> = {}) => ({
-  number: n,
-  labels: [{ name: "in-progress" }, { name: `session:${session}` }],
-  ...extra,
-});
-
-
-
-
-
-
-
-// --- #2161: the cause must not ask a holder who has already resumed
-//
-// #2031 (6m56s past a green draft), #2145 (1m47s) and #2170 (2m24s after APPROVED and in the merge queue)
-// were each told to "PICK IT BACK UP" for a row whose holder had built it and opened a pull request. The
-// screen asked who HOLDS the row and never whether they had acted, and because this is an ACTION cause the
-// twenty-minute expiry re-offers it until `MAX_DELIVERIES` labels a healthy row `needs:chairman`.
-
-/** An open pull request as `readPrs` returns it: only `number` and `body` matter to this screen. */
-const openPr = (number: number, body: string) => ({ number, body, isDraft: true, files: [], changedFiles: 0 });
-
-
-// --- #2493: FILING THE EDGE MUST BE ENOUGH TO WAKE THE OWNER OF A HELD PR
-//
-// `ceo`'s ruling (#2400 section 2) rests on `blocker-cleared` addressing the holder of a row whose LAST blocker
-// closes. That is pinned above for a holder with no pull request, and the #2161 screen is what stood between it
-// and the case that matters here: #2376's owner HAS an open PR (`Closes #2359`), so the screen read them as
-// "already resumed" and the wake never came. A HELD pull request is the holder's declaration that they are
-// WAITING, so it is not evidence they acted on this clearing.
-
-const heldPrOf = (number: number, body: string, labels: string[]) =>
-  ({ ...openPr(number, body), labels: labels.map((name) => ({ name })) });
-
-
-
-
-
-
-
-
-
-
-// --- #2741: `blocker-cleared` backs off THE SAME WAY `unclaimed-blocker-cleared` already does
-//
-// #1756 is `ceo`'s own claimed, no-PR row: `blockedBy` #1931 and #1959 closed, and the pre-fix causeKey
-// (`ceo/blocker-cleared/row-1756/1931.1959`) never changes again once they do. Because this was an ACTION
-// cause, `wake`'s twenty-minute expiry re-asked it six times inside `PROMOTION_ASK_WINDOW_MS`'s own first
-// two hours and escalated (`answer:ceo`) BEFORE any backoff schedule could ever go quiet. `ceo` answering
-// the escalation correctly -- reading the row, confirming nothing changed, removing the label -- is what
-// RESET the counter (`fleetWaitingOn` un-shelves on removal) and let the identical cycle restart from
-// zero: two full cycles on 2026-09-27 and a third overnight before `ceo` finally silenced #1756 with a
-// `Not-before:`, which is an answer this cause never needed reaching for.
-
-const T2741 = Date.parse("2026-09-27T19:00:00Z");
-/** #1756's own shape: `ceo` holds it, and both declared blockers closed at `T2741`. */
-const row1756 = () => heldRow(1756, "ceo",
-  { blockedBy: { nodes: [{ number: 1931, state: "CLOSED" }, { number: 1959, state: "CLOSED" }] } });
-const closedAt1756 = new Map([[1931, T2741], [1959, T2741]]);
-const FIRST_1756_KEY = "ceo/blocker-cleared/row-1756/1931.1959";
-
-
-
-
-
-
-
-// --- #2780: the CLAIMED-row reader of the `needs:chairman` / `parked` gap
-// #2583, #2604 and #2653 taught the three readers that reach an UNCLAIMED row; `blockerClearedOrders` addresses the
-// holder of a CLAIMED one and was never taught either. #2623 (`needs:chairman`, still claimed) was asked 19+ times in a day.
-
-
-
-// --- #2139, the other half of #2027: nobody was told when an UNCLAIMED row's last blocker closed ----
-//
-// `blocker-cleared` above is scoped by `labelsOf(row).includes(CLAIM_LABEL)`, and that one condition is
-// the gap. A row NOBODY holds reaches no cause at all when its blockers clear: `lane-backlog-unpromoted`
-// addresses only a lane OWNER and `ready-queue-empty` fires only when the unlaned Ready pool is EMPTY.
-//
-// MEASURED 2026-09-23 ON THE LIVE TRACKER. A sweep for open rows whose every declared blocker is CLOSED
-// returned SIX -- none claimed, none `ready`, all `lane:any`, every one structurally startable -- and
-// they had been stranded 57m, 4h30m, 13h43m, 13h51m, 14h09m and 16h09m with three of five peer sessions
-// idle. The Ready queue was NOT empty (four rows), which is exactly why the one cause that would
-// eventually have looked stayed silent: a queue with depth and no throughput.
-
-/** An unclaimed backlog row -- the population `blocker-cleared` cannot see, by the one label it lacks. */
-const backlogRow = (n: number, extra: Record<string, unknown> = {}) => ({
-  number: n,
-  title: "a row whose blocker closed",
-  labels: [{ name: "backlog" }, { name: "lane:any" }],
-  ...extra,
-});
-
-
-
-
-
-
-
-
-
-// --- #2286: an UNANSWERED promotion order backs off instead of repeating on the two-hour TTL
-//
-// MEASURED 2026-09-24 (a reading at a moment, from the host wake ledger): 28 of `product-manager`'s 46
-// recent deliveries were `unclaimed-blocker-cleared`, and 23 of those were FOUR rows re-asked at an
-// unchanged key on `JUDGMENT_TTL_MS`, six times each over ten hours. #2280 found the same thing across
-// the whole ledger: 447 of 454 redundant deliveries were this re-ask working as designed.
-
-const HOUR = 60 * 60 * 1000;
-const T0 = Date.parse("2026-09-23T22:00:00Z");
-/** A backlog row whose blocker #2139 closed at `T0`, and the closing times that say so. */
-const clearedRow = (n: number) => backlogRow(n, { blockedBy: { nodes: [{ number: 2139, state: "CLOSED" }] } });
-const closedAtT0 = new Map([[2139, T0]]);
-const askKeys = (rows: object[], now: number, closings: Map<number, number> | null = closedAtT0) =>
-  unclaimedBlockerClearedOrders(rows, TODAY, { closings, now }).map((o) => o.causeKey);
-const FIRST_KEY = "product-manager/unclaimed-blocker-cleared/row-2161/2139";
-
-
-
-
-
-
-
-
-
-
-// --- #2110: a row that moved under the session holding it
-//
-// MEASURED TWICE IN ONE MORNING, 2026-09-23. #2099 was claimed by `worker-capture` at 09:54:06Z and
-// built by 10:16:50Z; `product-manager` recorded `ceo`'s ruling on it at 10:22:34Z -- 28 minutes after
-// the claim, 6 minutes after the work was finished. The gate emitted NO cause for `worker-capture`:
-// `ready-row-unclaimed` had stopped matching at the claim, and `blocker-cleared` is the only cause whose
-// subject is a row somebody already holds. The same hour, `orchestrator` held #1918 while it acquired an
-// open `blockedBy` on #2100 -- the same defect wearing the other marker, and the one a claim-time rule
-// (`blocked-by-edge-rule.ts`, #1886) can never reach because the edge arrives AFTER the claim.
-
-const CLAIM_RECORD = { id: "IC_claim", body: "<!-- row-claim: claim record -->\n**Claim record** -- claimed by `worker-capture`." };
-const CONSTRAINT = { id: "IC_constraint",
-  body: "## CONSTRAINT\n\n`ceo`'s ruling: this row may NOT be implemented by granting a token." };
-const BUILD_REPORT = { id: "IC_build", body: "Built as draft #2105. The Acceptance passes at `0da227db0`." };
-
-/** A claimed row, with the comment page `readClaimedRowComments` would have returned for it. */
-const withComments = (n: number, comments: { id: string; body: string }[]) => [{ number: n, comments }];
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-// --- #1984: `identity` IS NOW REQUIRED, AND EVERY EXISTING FIXTURE HERE PICKS ONE ON PURPOSE
-//
-// `cannotAskReport` no longer defaults it (the same reasoning `run` has carried since #1405): a defaulted
-// read of `.agent-org/host.json` and a real `hosts.yml` would make these tests depend on whatever THIS
-// host happens to have installed. `UNASKED_IDENTITY` is what every test below that is not ABOUT identity
-// passes, so `gh-identity-declared.test.ts` -- not this file -- owns proving the real function resolves an
-// account on this host.
-const UNASKED_IDENTITY = { login: null, source: "test: identity not exercised by this fixture" };
-
-/** A stand-in for what `HERDR_WORKSPACE_ID` routing to the workers config would have declared. */
-const DECLARED_WORKERS_IDENTITY = { login: "a11ign-ai-workers", source: "test: declared via HERDR_WORKSPACE_ID" };
-
-
-
-
-
-
-
-// --- #2005: `answer:<session>` HOLDS THE ROW, and does not merely wake the session that owes it ---
-
-/**
- * THE INCIDENT, AT ONE TICK'S OUTPUT, 2026-09-22T20:49:41Z.
- *
- *   20:47Z  `product-manager` puts `answer:ceo` on #2002 (`npm run host:install`) because the ruling it
- *           depends on -- which account the daily board dispatch spends -- was still open.
- *   next    the tick PROMOTES #2002 from `backlog` to `ready` while it carries `answer:ceo`,
- *   tick    then emits `WOKE worker-capture <- engineers/ready-row-unclaimed/2002`.
- *
- * `worker-capture` was one turn from claiming a row whose whole point was that it must not run yet --
- * and running it would have made an unruled decision real on the host.
- *
- * THE GATE ALREADY READ THE LABEL. `GH_READS` names `issue list (all open: answer/blocked labels)` and
- * `answerOrders` was independently waking `ceo` about the same row on the same tick. What no path asked
- * was whether the label STOPS anything -- so `waiting on ceo` and `offer this to anyone` were both true.
- */
-const answerRow = (n: number, session: string, extra: string[] = []) =>
-  ({ number: n, labels: [{ name: "ready" }, { name: `${ANSWER_PREFIX}${session}` },
-    ...extra.map((e) => ({ name: e }))] });
-
-
-
-
-
-
-
-
-/**
- * #2031: A READY ROW WHOSE WORK IS ALREADY PUSHED WAS STILL OFFERED AS A FRESH START.
- *
- * #2014 bought the interception at CLAIM time, and it says nothing to anyone who never attempts a claim
- * -- the work gate, which is what actually offers rows to the org, was one of those readers. Measured
- * 2026-09-22 on #2000: `agent/worktree-prune-unit-2000` was pushed at 21:02:36Z; the row read `ready`,
- * no `session:`, no `in-progress`, until 21:22Z; `gh pr list --head <branch> --state all` returned `[]`
- * for that whole window. The gate offered #2000 as `ready-row-unclaimed` throughout, because `ready`
- * with no `session:` label was the ENTIRE question it asked, and a second session was routed into the
- * same three Region paths at 21:06Z.
- *
- * THE CAUSE OF THE STALENESS IS WHY THE DETECTION MUST NOT SPEND THE POOL. Opening the pull request is
- * the act that makes a row look claimed, and that act spends GraphQL: #1996's PR was never opened
- * because the shared 5,000-point pool was exhausted until 21:20:11Z. So the board goes stale precisely
- * when the pool is gone, and a detector that spent the pool would be blind in the same outage that
- * produces the defect. `git ls-remote --heads origin` spends none, and the test below pins the BINARY
- * the seam spawns rather than trusting the comment.
- */
-const BRANCH_2000 = "agent/worktree-prune-unit-2000";
-const SHA_2000 = "1f4e9c7a3b5d8e2016243c5f7a9b0d1e2f3a4b5c";
-const LISTING = `${SHA_2000}\trefs/heads/${BRANCH_2000}\n`
-  + `9999999999999999999999999999999999999999\trefs/heads/main\n`;
-/** A Ready row as `readReadyRows` returns it: `ready`, no `session:`, no `in-progress`. */
-const readyRow = (n: number, extra: Record<string, unknown> = {}) =>
-  ({ number: n, title: `row ${n}`, labels: [{ name: "ready" }], ...extra });
-/** A body stating all three template sections (#2791): a row with a `body` and any of them missing is not stock. */
-const COMPLETE_BODY = "## Region\n\nx.mjs\n\n## Acceptance\n\nnpm test\n\n## Open-check\n\nfalse today\n";
-
-
-
-
-
-
-
-
-
-
-
-
-
-/**
- * #2174: THE HOST GOES STALE ON A MERGE AND NOTHING IN THIS ORG FINDS OUT.
- *
- * The shipped units are COPIES, so a merge touching `packages/agent-org/host/` changes the tree and
- * leaves the host as it was. Measured three times in 24 hours; the third had a consequence -- #2144
- * (#1998) merged at 14:04:06Z changing the board unit's `ExecStart`, and eight hours later the service
- * manager still loaded the pre-#1998 program, due to dispatch the 06:10Z board edition from the 31 lines
- * of untracked bash whose whole removal was that PR's deliverable (#2173).
- *
- * THE POSITIVE CONTROL FOR EVERY EMPTINESS ASSERTION BELOW is the first test here -- the same reader over
- * a populated drift list, asserted to produce an order that NAMES the unit. Delete it and the silence
- * tests all pass against a `hostDriftOrders` that returns `[]` for every input, which is the shape this
- * repository keeps re-finding.
- */
-const DRIFT_STALE = { unit: "a11ign-board-report.service", problem: "STALE",
-  detail: "the installed copy differs from the one in the repository." };
-const DRIFT_MISSING = { unit: "a11ign-work-tick.service", problem: "PROGRAM MISSING",
-  missingProgram: "/home/agent/repos/a11y-witness/packages/agent-org/src/work-tick.ts",
-  detail: "the program it starts is not there." };
-
-
-
-
-
-
-
-
-/**
- * The test files charged with a `history` requirement, as a RATCHET against the base the change merges into (#3232, `lib/pin-ratchet.ts`). The
- * reason the population is policed stays (a file JOINING it is taxed with `History: full`, #497); what changed is HOW: a file this change ADDS to
- * it is declared below with its reason, so two changes that each add one are each judged against their own base, and a file that leaves passes.
- */
-const DECLARED_HISTORY_POPULATION: Declaration[] = [
-  { name: "home-checkout-refusal.test.ts", reason: "#3039: imports `host-units.ts` for `hostUnitDrift` and `hostUnitsInstall`, the same edge `host-units.test.ts` has" },
-  { name: "host-install-agent-org-launcher.test.ts", reason: "#3532: imports `host-units.ts` for the owned list, the installer and `hostUnitDrift`, the same edge `host-units.test.ts` has; its pull request declares `History: full`" },
-  { name: "host-project-paths.test.ts", reason: "#2620: imports `host-units.ts` for the rendered unit texts, the same edge `host-units.test.ts` has; its pull request declares `History: full` (#497)" },
-  { name: "host-tool-install.test.ts", reason: "#2793: imports `host-units.ts` for the rendered `work-tick` unit, the same edge; its pull request declares `History: full`" },
-  { name: "host-units-event-receiver.test.ts", reason: "#980: imports `host-units.ts` for `shippedUnits` and the installer, the same edge `host-units.test.ts` has; its pull request declares `History: full`" },
-  { name: "host-units.test.ts", reason: "tests `host-units.ts`, which calls `git log --all`: the edge every other entry here shares" },
-  { name: "persistent-seat-running.test.ts", reason: "#3539: imports `host-units.ts` for `persistentSeatDrift` and the report, the same edge `host-units.test.ts` has; its pull request declares `History: full`" },
-  { name: "reviewer-door-install.test.ts", reason: "#3316: imports `host-units.ts` for `hostUnitDrift` and the door install, the same edge `host-units.test.ts` has; its pull request declares `History: full`" },
-  { name: "shadow-window-arm.test.ts", reason: "#2867: imports `host-units.ts` for the rendered shadow-window unit texts and the installer, the same edge; declares `History: full`" },
-  { name: "work-gate.test.ts", reason: "this very file: it spawns the gate and reads commit history" },
-  { name: "work-tick-crash-exit.test.ts", reason: "#3038: imports `host-units.ts` for the rendered `work-tick` unit's ExecStart, the same edge `host-tool-install.test.ts` has" },
-];
-
-/**
- * The `*.test.ts` files of `packagingDir` whose import closure derives a `history` requirement.
- * (#3549) ONE MEMO FOR THE SCAN, because every entry walks mostly the same modules: 182 CPU-s for one pass over 190 files was nearly all re-reading
- * and re-parsing text it had already seen, and the test ran two passes. `carried` answers an entry WITHOUT walking it, for the scan of the base.
- */
-function historyChargedTests(packagingDir: string, { memo = createClosureMemo(), carried = () => undefined }: {
-  memo?: ReturnType<typeof createClosureMemo>, carried?: (file: string) => boolean | undefined } = {}): string[] {
-  return readdirSync(packagingDir).filter((f) => f.endsWith(".test.ts"))
-    .filter((f) => {
-      const known = carried(f);
-      if (known !== undefined) return known;
-      try {
-        return deriveClosureRequirements(join(packagingDir, f), memo)
-          .some((r: { requirement: string }) => r.requirement === "history");
-      } catch { return false; }
-    }).sort();
-}
-
-/**
- * The entries of the live tree whose answer the base shares: every file their walk read is outside what this change touched, so the base walk would
- * read the same bytes and say the same thing. `touched` is repository-relative; `null` (a deletion) carries nothing, and the whole base is scanned.
- */
-function carriedFromLiveTree({ liveDir, current, memo, touched }: {
-  liveDir: string, current: string[], memo: ReturnType<typeof createClosureMemo>, touched: Set<string> | null }): (file: string) => boolean | undefined {
-  if (touched === null) return () => undefined;
-  const touchedHere = new Set([...touched].map((path) => join(TOOL_ROOT, path)));
-  return (file) => {
-    const visited = memo.visited.get(join(liveDir, file));
-    return visited !== undefined && ![...visited].some((read) => touchedHere.has(read)) ? current.includes(file) : undefined;
-  };
-}
-
-
-
-
-
-
-// --- #2084: GitHub's own review decision, which nothing in this repository read
-
-
-
-
-
-
-
-/**
- * #2283: a labelled pull request in the two states the row routes. `ready()` plus a `session:` label and,
- * for a refusal, the review's own commit -- `reviews[].commit.oid`, the field `readPrs` asks for (#2365).
- */
-function labelled(n: number, session: string, decision: string, refusedAt?: string) {
-  const pr = ready(n, decision, [`session:${session}`]);
-  if (refusedAt !== undefined) pr.reviews = [{ state: "CHANGES_REQUESTED", commit: { oid: refusedAt } }];
-  return pr;
-}
-
-/**
- * #2084: A PULL REQUEST THAT LOOKS EXACTLY LIKE FINISHED WORK, with one field added.
- *
- * `isDraft: false` and green, so it is past `pr-checks-failing`, which needs a red check. It CARRIES A
- * CONVINCED VERDICT AT ITS HEAD (#2176), because since that row a ready pull request with none is a
- * `draft-awaiting-verdict` subject, and these tests are about `reviewDecision`, not about review routing.
- * The `reviewDecision` is the ONLY thing that distinguishes a mergeable pull request from one GitHub is
- * holding, and until #2084 no line of this repository read it.
- */
-function ready(n: number, reviewDecision: string | null | undefined, labels: string[] = []) {
-  const pr: Record<string, unknown> = { number: n, isDraft: false, isCrossRepository: false, headRefOid: HEAD,
-    statusCheckRollup: [{ name: "gate", status: "COMPLETED", conclusion: "SUCCESS" }],
-    author: { login: "a11ign-ai-workers" },
-    comments: [{ body: `Review of #${n} at \`${HEAD.slice(0, 8)}\`, by \`reviewer\`: convinced.` }],
-    labels: labels.map((name) => ({ name })) };
-  // `undefined` MEANS THE KEY IS ABSENT, and it has to be absent rather than present-and-undefined:
-  // `Object.hasOwn` is what `reviewStateOf` keys on, and a fixture that sets the key to `undefined` would
-  // quietly pick a side of the very question under test. `branch-protection.test.ts` makes the same point
-  // about `bypass_actors` and parses JSON text to avoid it; here, not writing the key is enough.
-  if (reviewDecision !== undefined) pr.reviewDecision = reviewDecision;
-  return pr;
-}
-const blockedOrders = (prs: unknown[]) => reviewBlockedOrders(reviewBlocked(prs, ["gate"]));
-const OLD_HEAD = "0ldc0mm1t0000000000000000000000f";
-
-
-
-
-
-
-
-
-
-
-
-// --- #1959: RETIRED (a11ign#5044 step 2). A pipeline pull request asks ceo for no code-owner review any more
-
-const pipelinePr = (n: number, files: string[], extra: Record<string, unknown> = {}) =>
-  ({ number: n, files: files.map((path) => ({ path })), changedFiles: files.length,
-    author: { login: "a11ign-ai-workers" }, reviews: [], ...extra });
-
-
-
-
-
-
-
-// --- #2209: a pull request that CONFLICTS with `main`, which nothing in this repository could see
-
-/**
- * #2203's own shape: green, unheld, not a draft, approved, armed -- and DIRTY. The two merge fields are the
- * only thing that distinguishes it from a pull request that is merely waiting, and until this row no line
- * of the gate asked for either.
- */
-function conflicted(n: number, labels: string[] = ["session:worker-tooling"]) {
-  return { ...ready(n, "APPROVED", labels), mergeStateStatus: "DIRTY", mergeable: "CONFLICTING" };
-}
-
-
-
-
-
-
-
-
-
 
 // --- #2176: the review question is asked of every green pull request, and keyed on the AUTHORED head
 
-const AUTHORED = "a".repeat(40);
-const AUTHORED_2 = "d".repeat(40);
-const MERGE_UI = "b".repeat(40);
-const MERGE_SESSION = "c".repeat(40);
-// #3045: a head is the same work as another when its PATCH ID is equal, which `withPatchIds` reads and a fixture states.
-const PATCH_A = "1".repeat(64);
-const PATCH_B = "2".repeat(64);
-const patched = (ids: Record<string, string>) => ({ patchIds: ids });
-const verdictAt = (n: number, oid: string, word: string) =>
-  ({ body: `Review of #${n} at \`${oid.slice(0, 8)}\`, by \`reviewer\`: ${word}.` });
 
-/** A green, NON-draft pull request -- the shape #2104 had -- with an optional commit chain attached. */
-// #1311: a same-repository pull request by a declared worker is INSIDE; the identities are the test's own, not the host's.
-const DECLARED = { exact: ["a11ign-ai-workers"], pattern: [] };
 // The same identities for every `decide` here, so no test reads the host to learn who the org declares: the logins the drafts below are
 // written by. An explicit `identities:` still wins, which is how the #1311 tests pin their own.
 const TEST_IDENTITIES = { exact: ["a11ign-ai-workers", "worker-judge", "worker-1", "worker-tooling"], pattern: [] };
 const decide = (args: Parameters<typeof decideOnHost>[0]) => decideOnHost({ identities: TEST_IDENTITIES, ...args });
-const ordersFor = (pr: unknown) => decide({ prs: [pr], readyRows: [], identities: DECLARED }) as
-  { cause: string, session: string, causeKey: string, prompt: string }[];
-
-
-
-
-
-
-
-
-
-
-
-// --- #2365: a convinced verdict that is only a COMMENT
-
-const approvalAt = (oid: string) => ({ state: "APPROVED", commit: { oid }, author: { login: "a11ign-bot" } });
-/** #2337's shape: green, ready, a convinced COMMENT at head, and `reviews` READ and empty. */
-const commentOnly = (n = 9999, head = AUTHORED, extra: Record<string, unknown> = {}) =>
-  readyPr(n, head, { comments: [verdictAt(n, head, "convinced")], reviews: [], reviewDecision: "REVIEW_REQUIRED", ...extra });
-function readyPr(n: number, head: string, extra: Record<string, unknown> = {}) {
-  return { number: n, isDraft: false, headRefOid: head, statusCheckRollup: GREEN, isCrossRepository: false,
-    author: { login: "a11ign-ai-workers" }, comments: [], labels: [{ name: "session:worker-judge" }], ...extra };
-}
-const unreviewed = (pr: unknown) => ordersFor(pr).filter((o) => o.cause === "verdict-comment-unreviewed");
-
-
-
-
-
-
-
-
-
-// --- #2202: a merge's close ended the wake on `answer:<session>` and nothing said so ---
-
-const closedOwedRow = (n: number, session: string) => ({ number: n, state: "CLOSED",
-  labels: [{ name: `${ANSWER_PREFIX}${session}` }] });
-
-
-
-
-
-
-// --- #2609: a closed row's answer:<session> for a session that has ENDED re-queued an order with no addressee every tick ---
-
-const ENDED_AT = Date.parse("2026-09-26T05:00:00Z");
-/** Runs `withoutEndedAnswerSessions` over `rows` with `live` workspaces and `ended` evidence; returns the orders and what was said. */
-const settleAnswers = (rows: unknown[], live: string[] | null, ended: Record<string, number> | Error) => {
-  const said: string[] = [];
-  const kept = withoutEndedAnswerSessions(rows, { agents: () => live,
-    ended: () => { if (ended instanceof Error) throw ended; return new Map(Object.entries(ended)); },
-    say: (line: string) => said.push(line) });
-  return { orders: answerOrders(withAnswerLabel(kept)) as { session: string, subject: string }[], said };
-};
-
-
-
-
-
-
-
-
-// --- #3093: ownerOfPr ordered a pull request to the session its LABEL names even when that session had ENDED ---
-
-/** Runs `withPrOwners` over one PR through the same seams `main` wires, with `live` workspaces and `ended` evidence. */
-const ownerAfterEndings = (pr: object, live: string[] | null, ended: Record<string, number> | Error, rows: unknown[] = []) => {
-  const said: string[] = [];
-  const [settled] = withPrOwners([pr], rows, () => null, { agents: () => live,
-    ended: () => { if (ended instanceof Error) throw ended; return new Map(Object.entries(ended)); },
-    say: (line: string) => said.push(line) });
-  return { owner: ownerOfPr(settled), said, settled };
-};
-const PR_55 = { number: 55, repoKey: "a11ign/agent-org", headRefName: "agent/some-branch", labels: [{ name: "session:worker-3064" }] };
-
-
-
-
-
-
-
-
-// --- #2492: answer:<session> on a PULL REQUEST woke nobody, because `gh issue list` does not return PRs ---
-
-/** A PR as `readPrs` returns one: `isDraft` and `headRefOid` present, `state` absent (it asks `--state open`). */
-const prWithLabels = (n: number, ...names: string[]) => ({ number: n, isDraft: false, isCrossRepository: false, headRefOid: "abc123",
-  labels: names.map((name) => ({ name })) });
-
-
-
-
-
-
-// --- #2075: `row-off-board` -- an open row with no Project 1 item wakes product-manager ---
-
-const NOW_MS = Date.parse("2026-09-26T12:00:00Z");
-const MINUTE_MS = 60_000;
-
-/** One open row's facts as `readRowsOffBoard` reads them; `ageMs` is how long ago it was created. */
-function boardFacts(number: number, onBoard: boolean | null, ageMs = 60 * MINUTE_MS) {
-  return { number, title: `row ${number}`, createdMs: NOW_MS - ageMs, onBoard };
-}
-
-// --- #2791: a Ready row the claim refuses for a template defect is not stock
-
-/**
- * #2729 and #2730 read `ready` for ~38h with no `## Open-check`, and `row-claim` refused both
- * (`NOT CLAIMED: ... is missing Open-check`). The pool counted them, so `ready-queue-empty` never fired and
- * every engineer waited on a queue with nothing takeable. `missingTemplateFields` is the rule the claim
- * applies, imported unchanged -- so the gate and the claim cannot disagree about what is claimable.
- */
-const NO_OPEN_CHECK = "## Region\n\nx.mjs\n\n## Acceptance\n\nnpm test\n";
-const BACKLOG = [{ number: 800, labels: [{ name: "backlog" }] }];
-const shelfCauses = (orders: { cause: string }[]) => orders.map((o) => o.cause).sort();
-
-
-
 
 
 // ---- #2823: THE REPO-WIDE CLOSES CONDITION IS A GATE CAUSE ----
 
-const CLOSES_NOW = Date.parse("2026-09-30T13:00:00Z");
-/** An open PR declaring `Closes #<n+1000>`; `resolved` is what GitHub answered (`null` = the field was not read). */
-function closesPr(n: number, resolved: number[] | null, body = `Closes #${n + 1000}`) {
-  return { ...draft(n, GREEN), body, createdAt: "2026-09-30T10:00:00Z",
-    ...(resolved === null ? {} : { closingIssuesReferences: resolved.map((number) => ({ number })) }) };
-}
-const FOUR_UNRESOLVED = [closesPr(1, []), closesPr(2, []), closesPr(3, []), closesPr(4, [])];
-
-
-
-
 
 // THE SWEEP that used to sit here (every refusal that names a session) moved to `refusal-sweep.test.ts` (#2940): this file's
 // import closure needs `history`, which the acceptance job lacks, so a test command naming it is refused.
-
-// --- #2781: a primary that is not at origin/main is a signal, not a journal line
-//
-// POSITIVE CONTROL FOR THE EMPTINESS ASSERTIONS BELOW is the first test: the same reader over a dirty, behind primary, asserted
-// to name the paths. Without it, every silence test passes against a `primaryStaleOrders` that returns `[]` for everything.
-const PRIMARY_DIRTY_BEHIND = { sha: "a5f407d4f0000000", originSha: "9c6ab24630000000", behind: 41, ahead: 0,
-  dirty: ["packages/lab/src/capture-screenreader-dataset.mjs", "packages/lab/src/packaging/wake-by-hand.test.ts"] };
-const PRIMARY_CURRENT = { sha: "9c6ab24630000000", originSha: "9c6ab24630000000", behind: 0, ahead: 0, dirty: [] };
-
-
-
-
-
-
-
 
 

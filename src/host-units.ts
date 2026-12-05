@@ -580,7 +580,7 @@ Parameters<typeof hostIdentityDrift>[0] & Parameters<typeof identityDrift>[0] & 
   const codexDaemonDisagreement: Finding[] = codexClientDaemonDrift({ home: (deps.host ?? homeHostConfig()).home,
     readCodexConfig: deps.readCodexConfig, ...deps.codexDrift });
   return [...unclassifiedInLiveTree(deps), ...unitDrift(shippedUnitNames(deps).map((u) => unitState(u, deps))),
-    ...orphanedUnits(deps), ...emptyProjectUnitsFinding(deps), ...supersededHostScripts(deps), ...missingUnitPrograms(deps), ...hostInstallPending(deps), ...unitsWithoutHostVariable(deps),
+    ...orphanedUnits(deps), ...emptyProjectUnitsFinding(deps), ...supersededHostScripts(deps), ...missingUnitPrograms(deps), ...hostInstallPending(deps), ...unitsWithoutHostEnv(deps),
     ...hostIdentityDrift(deps), ...reviewerDoorDrift(deps), ...rowReviewSkillDrift(deps), ...identityDrift(deps), ...humanLoginOnHost(deps), ...codexTrustDrift(deps),
     ...codexDaemonDisagreement, ...permissionModeDrift(deps), ...modelEffortDrift(deps), ...pnpmDrift({ repoRoot: REPO_ROOT, ...deps.pnpm })];
 }
@@ -590,7 +590,7 @@ Parameters<typeof hostIdentityDrift>[0] & Parameters<typeof identityDrift>[0] & 
  * `unitDrift`'s finding and is skipped here, and a host that names no `tool` has no unit this applies to.
  * @param {ShippedDeps & { installedDir?: string }} [deps] @returns {Finding[]}
  */
-export function unitsWithoutHostVariable(deps: ShippedDeps & { installedDir?: string; } = {}): Finding[] {
+export function unitsWithoutHostEnv(deps: ShippedDeps & { installedDir?: string; } = {}): Finding[] {
   const { installedDir = INSTALLED_DIR, readDir = readdirSync, read = readFileSync } = deps;
   const { tool } = shippedContext(deps).host();
   return installedOrgUnits(installedDir, readDir, unitPrefix(deps)).flatMap((unit) => {

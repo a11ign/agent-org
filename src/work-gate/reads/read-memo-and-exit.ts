@@ -534,7 +534,7 @@ export const OPEN_PRS_LIMIT = 100;
  * the org acts on it. Every caller below must keep the two apart. A refused SECOND read is `null` too: the first page alone is a list that may
  * be cut, which is the one answer a caller cannot tell from a whole one.
  */
-export function readPrs(run: (args: string[]) => string = defaultRun, conditional: ConditionalReads | null = isGhRun(run) ? conditionalFor(undefined) : null, { home = isAmbientRun(run), tickScopesPath = process.env[TICK_SCOPES_VARIABLE], memoryPath, nowMs = Date.now() }: { home?: boolean; tickScopesPath?: string; memoryPath?: string; nowMs?: number; } = {}): any[] | null {
+export function readPrs(run: (args: string[]) => string = defaultRun, conditional: ConditionalReads | null = isGhRun(run) ? conditionalFor(undefined) : null, { home = isAmbientRun(run), tickScopesPath = process.env[TICK_SCOPES_ENV], memoryPath, nowMs = Date.now() }: { home?: boolean; tickScopesPath?: string; memoryPath?: string; nowMs?: number; } = {}): any[] | null {
   const scopes = home && tickScopesPath !== undefined ? readTickScopes(tickScopesPath) : null;
   if (scopes === null) return readPrsWhole(run, conditional);
   // resolved here and not as a default: poll mode never asks the host declaration for a path, so one it cannot read changes nothing there
@@ -876,8 +876,8 @@ export function keptClosedAnswers(signature: string, read: () => any[] | null, c
 /** Where the whole open list is remembered per repository, so a webhook tick re-reads only the pull requests its scopes name (`pr-list-memory.ts`). */
 const OPEN_PRS_MEMORY = "open-prs-memory.json";
 
-/** The variable `work-tick.ts` names the tick's scopes in (`TICK_SCOPES_VARIABLE`): this file reads it without importing the tick. */
-export const TICK_SCOPES_VARIABLE = "A11Y_TICK_SCOPES_FILE";
+/** The variable `work-tick.ts` names the tick's scopes in (`TICK_SCOPES_ENV`): this file reads it without importing the tick. */
+export const TICK_SCOPES_ENV = "A11Y_TICK_SCOPES_FILE";
 
 /** A remembered list older than this is read whole again: the reconcile that catches what no event named. */
 export const MAX_UNCHANGED_SECONDS = DEFAULT_RECONCILE_MINUTES * 60;

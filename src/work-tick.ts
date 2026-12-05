@@ -154,7 +154,7 @@ export const HEARTBEAT_MAX_AGE_SECONDS = 120;
 
 /** The scopes the tick hands the gate (`tick-scopes.ts`), named in `A11Y_TICK_SCOPES_FILE` only for a webhook tick that hand over one. */
 export const TICK_SCOPES_ENTRY = "tick-scopes.json";
-export const TICK_SCOPES_VARIABLE = "A11Y_TICK_SCOPES_FILE";
+export const TICK_SCOPES_ENV = "A11Y_TICK_SCOPES_FILE";
 /** The due-index the gate writes (`due-index.ts`), and beside it the time the last webhook tick looked at it, in ms. */
 export const DUE_INDEX_ENTRY = "due-index.json";
 export const DUE_TICK_ENTRY = "due-index.last-tick";
@@ -239,7 +239,7 @@ function main() {
  */
 export function refreshSnapshotOrSay({ declaration = homeProjectDeclaration, configDir = process.env.GH_CONFIG_DIR, refresh = refreshTickSnapshot, env = process.env, host = pollingHostOrUndefined, nowMs = Date.now() }: { declaration?: () => import("./project-config.ts").ProjectDeclaration; configDir?: string | undefined; refresh?: typeof refreshTickSnapshot; env?: NodeJS.ProcessEnv; host?: () => HostConfig | undefined; nowMs?: number; } = {}): string {
   delete env.A11Y_TICK_SNAPSHOT;
-  delete env[TICK_SCOPES_VARIABLE];
+  delete env[TICK_SCOPES_ENV];
   if (configDir === undefined || configDir === "") return "SNAPSHOT OFF: GH_CONFIG_DIR is unset, so there is no account store to hold one; every read goes to GitHub this tick.";
   try {
     const project = declaration();
@@ -285,7 +285,7 @@ function handOverScopes({ host, scopes, env }: { host: HostConfig; scopes: Scope
   } catch (err) {
     return `SCOPES NOT HANDED (${whatGhSaid(err)}): the gate reads whole`;
   }
-  env[TICK_SCOPES_VARIABLE] = path;
+  env[TICK_SCOPES_ENV] = path;
   return null;
 }
 

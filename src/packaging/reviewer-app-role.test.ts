@@ -14,7 +14,6 @@ import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { tokenPath } from "../app-token-cache.ts";
 import { renderWrapper, wrapperRoles } from "../../plugins/github/wrapper.ts";
 import { wrapperInputsOf } from "../plugins/host-place.ts";

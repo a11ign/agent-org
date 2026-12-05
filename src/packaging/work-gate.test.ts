@@ -28,7 +28,6 @@ import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
 import { join, dirname, relative } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { shippedUnits } from "../host-units/shipped-unit-texts-and-declarations.ts";
 import { HOME_CHECKOUT } from "../project-config.ts";
 import { TOOL_ROOT, copyToolAndProject, importClosure, toolFile } from "./copied-tool-fixture.ts";
 import { judgePin, type Declaration } from "../lib/pin-ratchet.ts";
@@ -57,7 +56,7 @@ afterEach(() => forgetActivation());
 import { MAX_ROW_ORDERS_PER_TICK, comparablePrFiles, ownerOf, NOT_PICKABLE, NOT_STARTABLE, ROUTED_TO, PROMOTION_ASK_WINDOW_MS, HOUR_MS, PARKED_LABEL } from "../work-gate/vocabulary.ts";
 import { readCommitShas, readPatchId, withPatchIds, readWorktreeStamps, reviewBlocked, reviewableHead, pipelineCodeownerReviewMissing } from "../work-gate/causes/pr-reviews.ts";
 import { decide as decideOnHost, anyBlockerClearingCandidate, rowsOffBoardOrSay, refusedReadCount, SHARED_OUTAGE_READS, sharedReadOutage, markOutageReads } from "../work-gate/tick/tick-decisions-and-flags.ts";
-import { checksSettledGreen, blockingChecks, anyChecksRed, conflictedPrs, conflictStateOf, reviewStateOf, REVIEW_STATE } from "../work-gate/pr-state.ts";
+import { checksSettledGreen, anyChecksRed, conflictedPrs, conflictStateOf, reviewStateOf, REVIEW_STATE } from "../work-gate/pr-state.ts";
 import { readPrs, OPEN_PRS_FIRST_PAGE, OPEN_PRS_LIMIT, OPEN_ROWS_LIMIT, EXIT, draining, DRAIN_MARKER, GH_READS, GIT_READS } from "../work-gate/reads/read-memo-and-exit.ts";
 import { readReadyRows, readPromotableRows, readClaimedRowComments, readOpenRows, readRowBranches } from "../work-gate/reads.ts";
 import { CAUSES, START_CAUSES, JUDGMENT_CAUSES } from "../cause-declaration.ts";
@@ -66,7 +65,7 @@ import { requiredCheckNames, readBaseTip, baseTipWhenRed, shouldBeMerging as sho
 import { partitionUnclaimed, blockersFromRows, rowBranchOrders, closesUnresolvedOrders, closesUnresolvedPrs } from "../work-gate/causes/rows-claims.ts";
 import { deadMansSwitch, cannotAskReport } from "../work-gate/causes/org-health-host.ts";
 import { hostDriftOrders, blockerClearedOrders } from "../work-gate.ts";
-import { mergeConflictOrders, ownerOfPr, redOnlyBySupersededRun, reviewBlockedOrders, HOLD_RED_JOBS } from "../work-gate/pr-orders/pr-gate-readings.ts";
+import { mergeConflictOrders, ownerOfPr, redOnlyBySupersededRun, reviewBlockedOrders } from "../work-gate/pr-orders/pr-gate-readings.ts";
 import { unfiledEpics, epicOrders, finishedEpics, finishedEpicOrders, epicRowsOf, doneWhenLines } from "../work-gate/causes/rows-epics.ts";
 import { fleetBatchRows, fleetBatchOrders, partitionFleetBatch, FLEET_GATED_SELECTOR } from "../work-gate/causes/rows-fleet-batch.ts";
 import { unclaimedBlockerClearedOrders, unclaimedClearings, promotionAskWindow, readRecentlyClosed, PROMOTION_ASK_OFFSETS_MS, PROMOTION_ASK_PERIOD_MS } from "../work-gate/causes/rows-blocker-cleared.ts";
@@ -648,36 +647,6 @@ test("the order tells ceo to CLEAR a stale label, or the count stops meaning any
   assert.match(order.prompt, /four days unread/);
 });
 
-// --- B4 asked EARLY: a row nobody can claim is not a row to offer (2026-09-18) ---
-
-/**
- * THE TURN THIS REMOVES, MEASURED. All three unclaimed Ready rows (#1452, #1397, #1320) declared
- * `.github/workflows/release.yml`, which open draft #1695 already touched, so `row-claim.ts` refused
- * every one of them on B4. The gate offered all three every two minutes anyway. `ceo` was woken for
- * #1452, ran sixteen shell commands, rediscovered the refusal, posted it on the row, messaged
- * `product-manager` and stopped -- re-deriving a hold a PRIOR `ceo` session had already recorded.
- *
- * The refusal was an intersection of two `--json` field lists the gate's own two calls already pay for.
- * So these tests pin BOTH directions, because both hide: a gate that never shelves restores the wasted
- * turn, and a gate that shelves when it cannot actually tell would starve a queue in silence.
- */
-const regionRow = (n: number, region: string, extra: string[] = []) =>
-  ({ number: n, body: `## Region\n\n- \`${region}\`\n\n## Acceptance\n\nnone\n\n## Open-check\n\nnone\n`,
-    labels: [{ name: "ready" }, ...extra.map((e) => ({ name: e }))] });
-
-/**
- * The one file the B4 overlap tests contend over. It must sit under a top-level directory the tree it runs in tracks,
- * and that is TWO trees: this repository (`docs`, `src`, `host`) and a11ign's, where CI copies the tool under
- * `packages/agent-org` (`docs`, `packages`, `.claude`). `docs/` is the one both have. `declaredRegionFiles` derives its
- * recognised prefixes from `git ls-files` (#1158), so a Region naming `.claude/...` or `packages/...` declares NOTHING
- * when run from this repository, and a row declaring nothing overlaps nothing. The "offered" assertions then pass for
- * that reason, and the "shelved" twins fail (#3073).
- */
-const SHARED_FILE = "docs/messaging.md";
-
-const prTouching = (n: number, ...files: string[]) => ({ number: n, files, changedFiles: files.length });
-
-
 
 // --- #2237: the order names a launch directory `launchGate` ACCEPTS ---
 //
@@ -750,7 +719,6 @@ test("#2237 DONE-WHEN 4: both flags stay named -- row-claim refuses when given o
 });
 
 
-
 test("comparablePrFiles reads gh's own shape: a file list is objects carrying a path", () => {
   assert.deepEqual(comparablePrFiles([{ number: 9, changedFiles: 2,
     files: [{ path: "a.ts" }, { path: "b.ts" }] }]),
@@ -767,11 +735,6 @@ test("comparablePrFiles reads gh's own shape: a file list is objects carrying a 
 // THE SHELVING SIDE IS PINNED BESIDE THE OFFERING SIDE ON PURPOSE. A gate that stops shelving is this
 // row's defect running the other way -- it restores exactly the wasted turn `partitionUnclaimed` exists
 // to remove -- so each assertion below that a row IS offered has a twin asserting a row is NOT.
-
-const prClosingRow = (n: number, closes: number[], ...files: string[]) =>
-  ({ number: n, files, changedFiles: files.length, closes });
-
-
 
 
 test("#2101 comparablePrFiles reads the declaration off the body gh already returns, never a second call", () => {
@@ -843,15 +806,8 @@ test("#2101 `body` rides on readPrs's existing field list -- another field, neve
 // asking row. The gate must give the verdicts `fileOverlapReason` gives at claim time, or it shelves what the
 // claim would grant. Each "offered" assertion has a "shelved" twin, as in #2101 above.
 
-const HELD_REGION = SHARED_FILE;
 const edgeRow = (n: number, ...blockers: number[]) =>
   ({ number: n, labels: [{ name: "in-progress" }], blockedBy: { nodes: blockers.map((number) => ({ number, state: "OPEN" })) } });
-/** #2376's shape: a HELD pull request on the region, closing `closes`. */
-const heldPrClosing = (closes: number[], held = true) => ({ ...prClosingRow(2376, closes, HELD_REGION), held });
-const shelved = (row: unknown, prFiles: { number: number; files: string[]; changedFiles: number }[], openRows: unknown[]) =>
-  partitionUnclaimed([row], prFiles, { openRows }).blocked.map((b: { number: number }) => b.number);
-
-
 
 
 test("#2493 `held` comes off the `labels` readPrs already returns, and only a `hold:` label is a hold", () => {
@@ -895,7 +851,6 @@ test("#2084 `reviewDecision` rides on readPrs's existing field list -- another f
   assert.match(calls[0].join(" "), /reviewDecision/,
     "`pr-review-blocked` goes silently empty without it, and an empty cause looks exactly like a healthy queue");
 });
-
 
 
 /**
@@ -1172,8 +1127,6 @@ test("a red check that cannot block the merge wakes nobody", () => {
 });
 
 
-
-
 test("a PR carrying none of the required checks is not reported as red", () => {
   // If `gate` never ran, there is no required check to be red about. The rollup is not empty, but the
   // BLOCKING rollup is -- and `checksSettledGreen([])` is `null` (unknowable), never `false`.
@@ -1240,10 +1193,6 @@ test("a PR red ONLY from its addressee's own hold generates no failing-checks or
 });
 
 
-
-
-
-
 /**
  * #2709: THE HOLD'S OWN RED MUST NOT BLOCK THE REVIEW QUESTION EITHER. `redOnlyFromHoldOf` (above) already
  * excuses a hold's own manufactured red from `pr-checks-failing`, keyed to ONE session -- the addressee.
@@ -1281,7 +1230,6 @@ test("#2709: a hold does not excuse a REAL red check outside HOLD_RED_JOBS from 
   assert.ok(!orders.some((o) => o.cause === "draft-awaiting-verdict"),
     "no reviewer is asked while a real check is red");
 });
-
 
 
 test("the expensive question is asked only when something is red", () => {

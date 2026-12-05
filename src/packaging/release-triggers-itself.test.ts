@@ -29,6 +29,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { parse } from "yaml";
+import { withFieldAt, withoutFieldAt } from "./fixtures/document-edits.ts";
 
 interface Step { name?: string; uses?: string; run?: string }
 interface Job { permissions?: Record<string, string> | string; concurrency?: { group?: string; "cancel-in-progress"?: boolean }; uses?: string; with?: Record<string, unknown>; steps?: Step[]; needs?: string | string[]; if?: string }
@@ -46,18 +47,30 @@ const clone = (w: Workflow): Workflow => structuredClone(w);
 const UPLOAD_TARBALL = 'gh release upload "$ASSET_TAG" "$tarball" --repo "$GITHUB_REPOSITORY"';
 const UPLOAD_CHECKSUM = 'gh release upload "$ASSET_TAG" "$checksum" --repo "$GITHUB_REPOSITORY"';
 
-/** The run text of `ui-attach`'s tarball upload line replaced by `line`. */
-function replaceUpload(w: Workflow, line: string): void {
-  for (const step of w.jobs["ui-attach"].steps ?? []) if (step.run !== undefined) step.run = step.run.replace(UPLOAD_TARBALL, line);
+/** A copy of `w` with `ui-attach`'s tarball upload line replaced by `line`. */
+function replaceUpload(w: Workflow, line: string): Workflow {
+  return withAttachRuns(w, (run) => run.replace(UPLOAD_TARBALL, line));
 }
 
-/** The two upload lines of `ui-attach` in the other order. */
-function swapUploads(w: Workflow): void {
-  for (const step of w.jobs["ui-attach"].steps ?? []) if (step.run !== undefined) step.run = step.run.replace(UPLOAD_TARBALL, "@@").replace(UPLOAD_CHECKSUM, UPLOAD_TARBALL).replace("@@", UPLOAD_CHECKSUM);
+/** A copy of `w` with the two upload lines of `ui-attach` in the other order. */
+function swapUploads(w: Workflow): Workflow {
+  return withAttachRuns(w, (run) => run.replace(UPLOAD_TARBALL, "@@").replace(UPLOAD_CHECKSUM, UPLOAD_TARBALL).replace("@@", UPLOAD_CHECKSUM));
+}
+
+/** A copy of `w` with each `run` of `ui-attach` passed through `edit`. */
+function withAttachRuns(w: Workflow, edit: (run: string) => string): Workflow {
+  return withAttachSteps(w, (steps) => steps.map((step) => (step.run === undefined ? step : { ...step, run: edit(step.run) })));
+}
+
+/** A copy of `w` whose `ui-attach` steps are what `edit` makes of them. */
+function withAttachSteps(w: Workflow, edit: (steps: Step[]) => Step[]): Workflow {
+  return withFieldAt(w, "jobs.ui-attach.steps", edit(w.jobs["ui-attach"].steps ?? []));
 }
 
 /** The job that calls the shared workflow and tags: `consumer-check` (a11ign/a11ign#4412) precedes it in the file and holds `contents: read` alone. */
 const callJob = (w: Workflow): Job => Object.values(w.jobs).find((j) => j.uses !== undefined) ?? (Object.values(w.jobs)[0] as Job);
+/** The path, in the real workflow, of `callJob`'s job: where a mutant below breaks the call. */
+const CALL = `jobs.${Object.keys(REAL.jobs).find((name) => REAL.jobs[name].uses !== undefined) ?? Object.keys(REAL.jobs)[0]}`;
 
 /** `on:` must be a mapping holding `push` limited to branch `main`, and nothing else. Fails closed on `on: push` and `on: [push]`. */
 function triggerProblems(w: Workflow): string[] {
@@ -184,45 +197,44 @@ test("positive control: the properties are about something (one push trigger, on
 });
 
 test("positive control: each copy with ONE thing broken is refused by the property that owns it, naming it", () => {
-  const mutants: Array<[string, string, (w: Workflow) => void]> = [
-    ["triggers", "a pull_request trigger", (w) => { w.on = { push: { branches: ["main"] }, pull_request: {} }; }],
-    ["triggers", "a workflow_dispatch trigger", (w) => { w.on = { push: { branches: ["main"] }, workflow_dispatch: {} }; }],
-    ["triggers", "every branch", (w) => { w.on = { push: { branches: ["*"] } }; }],
-    ["triggers", "a tags filter beside the branches", (w) => { w.on = { push: { branches: ["main"], tags: ["v*"] } }; }],
-    ["triggers", "the bare `on: push` shorthand", (w) => { w.on = "push"; }],
-    ["permissions", "no id-token: write on the call (the call would fail to load)", (w) => { delete (callJob(w).permissions as Record<string, string>)["id-token"]; }],
-    ["permissions", "id-token: read on the call", (w) => { (callJob(w).permissions as Record<string, string>)["id-token"] = "read"; }],
-    ["permissions", "id-token: write at the top of the workflow", (w) => { w.permissions = { contents: "read", "id-token": "write" }; }],
-    ["permissions", "id-token: write beside kind: npm", (w) => { callJob(w).with = { ...callJob(w).with, kind: "npm" }; }],
-    ["permissions", "pull-requests: write", (w) => { (callJob(w).permissions as Record<string, string>)["pull-requests"] = "write"; }],
-    ["permissions", "the write-all shorthand", (w) => { callJob(w).permissions = "write-all"; }],
-    ["permissions", "no contents: write", (w) => { callJob(w).permissions = { contents: "read", checks: "read" }; }],
-    ["permissions", "workflow-wide write", (w) => { w.permissions = { contents: "write" }; }],
-    ["concurrency", "no concurrency block", (w) => { delete callJob(w).concurrency; }],
-    ["concurrency", "another group", (w) => { callJob(w).concurrency = { group: "other", "cancel-in-progress": false }; }],
-    ["concurrency", "cancel-in-progress true", (w) => { callJob(w).concurrency = { group: "release", "cancel-in-progress": true }; }],
-    ["reach", "inherited secrets", (w) => { (callJob(w) as Record<string, unknown>)["secrets"] = "inherit"; }],
-    ["reach", "an npm publish step", (w) => { callJob(w).steps = [{ run: "pnpm publish" }]; }],
-    ["reach", "a force push of a tag", (w) => { callJob(w).steps = [{ run: "git push --force origin HEAD:refs/tags/v1.0.0" }]; }],
-    ["reach", "a Release deleted", (w) => { (w.jobs["ui-attach"].steps ??= []).push({ run: 'gh release delete "$ASSET_TAG" --yes' }); }],
-    ["reach", "a Release edited", (w) => { (w.jobs["ui-attach"].steps ??= []).push({ run: 'gh release edit "$ASSET_TAG" --notes x' }); }],
-    ["reach", "an upload from the call job", (w) => { callJob(w).steps = [{ run: UPLOAD_TARBALL }]; }],
+  const mutants: Array<[string, string, (w: Workflow) => Workflow]> = [
+    ["triggers", "a pull_request trigger", (w) => ({ ...w, on: { push: { branches: ["main"] }, pull_request: {} } })],
+    ["triggers", "a workflow_dispatch trigger", (w) => ({ ...w, on: { push: { branches: ["main"] }, workflow_dispatch: {} } })],
+    ["triggers", "every branch", (w) => ({ ...w, on: { push: { branches: ["*"] } } })],
+    ["triggers", "a tags filter beside the branches", (w) => ({ ...w, on: { push: { branches: ["main"], tags: ["v*"] } } })],
+    ["triggers", "the bare `on: push` shorthand", (w) => ({ ...w, on: "push" })],
+    ["permissions", "no id-token: write on the call (the call would fail to load)", (w) => withoutFieldAt(w, `${CALL}.permissions.id-token`)],
+    ["permissions", "id-token: read on the call", (w) => withFieldAt(w, `${CALL}.permissions.id-token`, "read")],
+    ["permissions", "id-token: write at the top of the workflow", (w) => ({ ...w, permissions: { contents: "read", "id-token": "write" } })],
+    ["permissions", "id-token: write beside kind: npm", (w) => withFieldAt(w, `${CALL}.with.kind`, "npm")],
+    ["permissions", "pull-requests: write", (w) => withFieldAt(w, `${CALL}.permissions.pull-requests`, "write")],
+    ["permissions", "the write-all shorthand", (w) => withFieldAt(w, `${CALL}.permissions`, "write-all")],
+    ["permissions", "no contents: write", (w) => withFieldAt(w, `${CALL}.permissions`, { contents: "read", checks: "read" })],
+    ["permissions", "workflow-wide write", (w) => ({ ...w, permissions: { contents: "write" } })],
+    ["concurrency", "no concurrency block", (w) => withoutFieldAt(w, `${CALL}.concurrency`)],
+    ["concurrency", "another group", (w) => withFieldAt(w, `${CALL}.concurrency`, { group: "other", "cancel-in-progress": false })],
+    ["concurrency", "cancel-in-progress true", (w) => withFieldAt(w, `${CALL}.concurrency`, { group: "release", "cancel-in-progress": true })],
+    ["reach", "inherited secrets", (w) => withFieldAt(w, `${CALL}.secrets`, "inherit")],
+    ["reach", "an npm publish step", (w) => withFieldAt(w, `${CALL}.steps`, [{ run: "pnpm publish" }])],
+    ["reach", "a force push of a tag", (w) => withFieldAt(w, `${CALL}.steps`, [{ run: "git push --force origin HEAD:refs/tags/v1.0.0" }])],
+    ["reach", "a Release deleted", (w) => withAttachSteps(w, (steps) => [...steps, { run: 'gh release delete "$ASSET_TAG" --yes' }])],
+    ["reach", "a Release edited", (w) => withAttachSteps(w, (steps) => [...steps, { run: 'gh release edit "$ASSET_TAG" --notes x' }])],
+    ["reach", "an upload from the call job", (w) => withFieldAt(w, `${CALL}.steps`, [{ run: UPLOAD_TARBALL }])],
     // An upload that is not exactly one of the two lines is a Release write `reach` refuses, and the `ui` property refuses the changed upload too: both own it.
-    ["reach+ui", "an upload that replaces (--clobber)", (w) => { replaceUpload(w, `${UPLOAD_TARBALL} --clobber`); }],
-    ["reach+ui", "an upload of another file", (w) => { replaceUpload(w, 'gh release upload "$ASSET_TAG" ./other.txt --repo "$GITHUB_REPOSITORY"'); }],
-    ["ui", "ui-build waiting on nothing", (w) => { delete w.jobs["ui-build"].needs; }],
-    ["ui", "ui-build running whatever the release did", (w) => { delete w.jobs["ui-build"].if; }],
-    ["ui", "ui-build given the write token", (w) => { w.jobs["ui-build"].permissions = { contents: "write" }; }],
-    ["ui", "ui-attach running with no tag", (w) => { delete w.jobs["ui-attach"].if; }],
-    ["ui", "ui-attach given read only", (w) => { w.jobs["ui-attach"].permissions = { contents: "read" }; }],
-    ["ui", "ui-attach checking the repository out", (w) => { (w.jobs["ui-attach"].steps ??= []).unshift({ uses: "actions/checkout@v7" }); }],
-    ["ui", "ui-attach running the repository's code", (w) => { (w.jobs["ui-attach"].steps ??= []).push({ run: "pnpm install" }); }],
+    ["reach+ui", "an upload that replaces (--clobber)", (w) => replaceUpload(w, `${UPLOAD_TARBALL} --clobber`)],
+    ["reach+ui", "an upload of another file", (w) => replaceUpload(w, 'gh release upload "$ASSET_TAG" ./other.txt --repo "$GITHUB_REPOSITORY"')],
+    ["ui", "ui-build waiting on nothing", (w) => withoutFieldAt(w, "jobs.ui-build.needs")],
+    ["ui", "ui-build running whatever the release did", (w) => withoutFieldAt(w, "jobs.ui-build.if")],
+    ["ui", "ui-build given the write token", (w) => withFieldAt(w, "jobs.ui-build.permissions", { contents: "write" })],
+    ["ui", "ui-attach running with no tag", (w) => withoutFieldAt(w, "jobs.ui-attach.if")],
+    ["ui", "ui-attach given read only", (w) => withFieldAt(w, "jobs.ui-attach.permissions", { contents: "read" })],
+    ["ui", "ui-attach checking the repository out", (w) => withAttachSteps(w, (steps) => [{ uses: "actions/checkout@v7" }, ...steps])],
+    ["ui", "ui-attach running the repository's code", (w) => withAttachSteps(w, (steps) => [...steps, { run: "pnpm install" }])],
     ["ui", "the checksum uploaded before the tarball", swapUploads],
-    ["permissions+ui", "ui-attach given pull-requests: write", (w) => { w.jobs["ui-attach"].permissions = { contents: "write", "pull-requests": "write" }; }],
+    ["permissions+ui", "ui-attach given pull-requests: write", (w) => withFieldAt(w, "jobs.ui-attach.permissions", { contents: "write", "pull-requests": "write" })],
   ];
   for (const [owners, what, mutate] of mutants) {
-    const broken = clone(REAL);
-    mutate(broken);
+    const broken = mutate(clone(REAL));
     const found = problemsOf(broken);
     for (const owner of owners.split("+")) assert.ok(found.some((p) => p.startsWith(`${owner}:`)), `${what}: not refused by the ${owner} property (${JSON.stringify(found)})`);
     assert.ok(found.every((p) => owners.split("+").some((owner) => p.startsWith(`${owner}:`))), `${what}: refused by a property that does not own it (${JSON.stringify(found)})`);
