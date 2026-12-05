@@ -140,7 +140,7 @@ describe("(3) asks: sent, answered, and withdrawn (cleared with no answer before
     assert.match(out, /^asks withdrawn .*: 1$/m);
   });
 
-  test("asks the brief rule refused are counted by reason, and a stall alert or summary is not an ask", () => {
+  test("asks the brief rule refused are counted by reason, and a stall alert (a kind gone since A11-503, still on old ledgers) or summary is not an ask", () => {
     const reason = "alert not sent: the row has no brief for the chairman from an org account, so nothing says what he is to do";
     const { out } = measureOver([
       ...ASKS,
