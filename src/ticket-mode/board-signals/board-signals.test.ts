@@ -8,6 +8,7 @@ import { boardSignalsPath, loadSignals, setSignals, type BoardSignal } from "./s
 import { boardSignalsRoute } from "./route.ts";
 import { syncBoardSignals, type BoardSignalSourceRun } from "./sweep.ts";
 import type { PoolContext } from "../pool-context.ts";
+import { attentionItems } from "../../mcp/needs-attention.ts";
 
 const FULL: BoardSignal = { kind: "tracker-full", key: null, reason: "the tracker holds 248 of its 250 issues", since: 1, act: "archive closed issues" };
 const NOT_STARTING: BoardSignal = { kind: "workflow-not-starting", key: null, reason: "ci.yml ended in startup_failure 3 times", since: 2, act: "fix the workflow" };
@@ -72,3 +73,17 @@ test("A11-533: the sweep runs its sources one after the other, so two sources th
   assert.deepEqual(order, ["tracker-upkeep start", "tracker-upkeep end", "workflow-startups start", "workflow-startups end"]);
   assert.deepEqual(loadSignals(dir), [FULL, NOT_STARTING]);
 }));
+
+test("A11-542: a source this version does not know (a newer release's, before a roll back) is left unread, and the known sources are still read and written", () => withDir((dir) => {
+  const newer = { kind: "made-up-later", key: null, reason: "r", since: 1, act: "a" };
+  writeFileSync(boardSignalsPath(dir), JSON.stringify({ "tracker-upkeep": [FULL], "a-later-source": [newer] }));
+  assert.deepEqual(loadSignals(dir), [FULL]);
+  setSignals(dir, "workflow-startups", [NOT_STARTING]);
+  assert.deepEqual(loadSignals(dir), [FULL, NOT_STARTING]);
+}));
+
+test("A11-542: a kind a newer board serves that this version does not know is listed last, never first", () => {
+  const unknown = { kind: "made-up-later", key: null, reason: "r", since: 1, act: "a" } as unknown as BoardSignal;
+  const items = attentionItems({ asks: [], queue: { entries: [], paused: false, max: 3 }, health: null, signals: [unknown, FULL] }, 10);
+  assert.deepEqual(items.map(({ kind }) => kind), ["tracker-full", "made-up-later"]);
+});
