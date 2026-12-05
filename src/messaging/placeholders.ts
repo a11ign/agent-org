@@ -256,8 +256,8 @@ function parseProperties(text: string): Record<string, string> {
 
 /**
  * The real reads. `gh` takes an argv and resolves to what it printed; `systemctl` the same for `--user show`. Both are the caller's, so a test owns them
- * and so does the host (which decides which account `gh` is). `readLastMerge` and `readWaitingRows` are the watcher's own, so "the last merge" and "ready"
- * mean here exactly what they mean in a stall event.
+ * and so does the host (which decides which account `gh` is). `readLastMerge` and `readWaitingRows` are `sources/readers.ts`'s, so "the last merge" and "ready"
+ * mean here what they mean to the watch's readers.
  *
  * `fleet` and `gate` read FILES, not GitHub, so the host that has them names them (`fleet`: the two files `fleet-watch` writes; `gateRecordPath`: the record
  * the tick writes at the end of `main()`). A host that names none gets a reader that refuses and says so, never a guess at a path.

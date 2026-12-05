@@ -153,6 +153,7 @@ test("A11-245: a pull request waited on until reviewed is finished by a merge, f
 test("A11-245: a ticket the tracker has completed is finished, canceled is failed, anything else is pending, and a tracker that cannot say is unreadable", async () => {
   assert.equal((await readWait(TICKET, seamsOf({ ticket: "completed" }).seams)).status, "finished");
   assert.equal((await readWait(TICKET, seamsOf({ ticket: "canceled" }).seams)).status, "failed");
+  assert.equal((await readWait(TICKET, seamsOf({ ticket: "duplicate" }).seams)).status, "failed", "a duplicate will never finish either (A11-497)");
   for (const type of ["started", "unstarted", "backlog", "triage"]) assert.equal((await readWait(TICKET, seamsOf({ ticket: type }).seams)).status, "pending", type);
   assert.equal((await readWait(TICKET, seamsOf({ ticket: "unknown" }).seams)).status, "unreadable");
   assert.match((await readWait(TICKET, seamsOf({ ticket: "absent" }).seams) as { why: string }).why, /cannot say where a ticket stands/);

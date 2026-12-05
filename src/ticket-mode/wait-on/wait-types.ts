@@ -58,6 +58,9 @@ export function waitKey(wait: Wait): string {
 /** The longest ask a card or a prompt quotes. */
 const ASK_CHARS = 80;
 
+/** How a failed ticket wait names what the tracker did to the ticket: "marked a duplicate" for a duplicate (A11-497), else "canceled". PURE. */
+export const failedWord = (stateType: string): string => (stateType === "duplicate" ? "marked a duplicate" : "canceled");
+
 /** Text on one line: every run of white space, a new line among it, becomes one space. The wake prompt is typed into a pane, where a new line submits it early. PURE. */
 export const oneLine = (text: string): string => text.replace(/\s+/g, " ").trim();
 
