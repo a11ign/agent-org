@@ -342,9 +342,11 @@ function untilOf(note: NonNullable<ViewEntry["working"]>): string {
 /**
  * The line the board shows for a finished run whose reviewer's verdict is not on one of its pull requests (A11-83), or null when every verdict is.
  * The run's status does not change for it: no person is waited on, since the pool starts a fresh reviewer for the head every fifteen minutes until its verdict is posted (A11-485), and the line says when the next one is.
+ * Only an open pull request is owed a verdict (A11-488): the pool clears the line only when it watches the run, and it stops watching one whose pull requests have all merged or closed, so the line it last
+ * recorded would otherwise stay on the run, and the `unrouted-human-wait` signal, which reads this, would list it for good.
  */
 export function verdictNote(entry: ViewEntry): string | null {
-  return entry.phase === "finished" && entry.verdictNotPosted !== undefined ? entry.verdictNotPosted : null;
+  return entry.phase === "finished" && entry.verdictNotPosted !== undefined && openPulls(entry).length > 0 ? entry.verdictNotPosted : null;
 }
 
 /**

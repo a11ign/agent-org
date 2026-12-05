@@ -181,6 +181,8 @@ describe("a row's note", () => {
     const entry = entryOf({
       ...working({ key: "A11-1", title: "t", startedAgo: MINUTE }), phase: "finished", workspace: "ws", sessionNote: "closed the leftover of an earlier session",
       outcome: { kind: "needs-human", reason: "which of the two?", edit: { why: "the title is wrong" } }, verdictNotPosted: "the verdict is not on the pull request",
+      // The pull request the verdict is owed on: a run with none open owes none, and says none (A11-488).
+      review: [{ repo: "a11ign/agent-org", url: "https://github.com/a11ign/agent-org/pull/1" }],
     });
     const lines = noteLines(entry, context);
     expect(lines.at(0)).toBe("closed the leftover of an earlier session");

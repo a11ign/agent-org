@@ -24,7 +24,8 @@ import {
   batchDir, batchFolder, createPool, feedbackSince, findFolderSession, findTranscript, herdrName, herdrServerCommand, isStartDialog, parseOutcome, publishDir, publishFolder, publishResult,
   ticketDir, ticketFolder, worktreesIn,
 } from "./pool.ts";
-import { approve, completableRuns, finish, markResumed, park, queuePublish, recordPullStates, recordStackBase, respond, pauseQueue, resumeQueue } from "./queue/queue-transitions.ts";
+import { approve, completableRuns, finish, markResumed, park, queuePublish, recordPullStates, recordStackBase, recordVerdictNotPosted, respond, pauseQueue, resumeQueue } from "./queue/queue-transitions.ts";
+import { firingWaits, unroutedWaits } from "./unrouted-waits/detect.ts";
 import { talk } from "./queue/talk.ts";
 import { recordPullHeads } from "./queue/queue-pull-heads.ts";
 import { READ_RETRY_MS } from "./queue/start-reads.ts";
@@ -36,9 +37,9 @@ import { emptyQueue, queueWriter, writerOf } from "./queue.ts";
 import { writerDir, writerFolder } from "./ticket-paths.ts";
 import { claimantOf, parseTicketSettings } from "./settings.ts";
 import type { ReviewBrief } from "../plugins/contracts/reviewer.ts";
-import { REVIEWER_LOGIN, loadReviewerGate, readReviewerMemory, reviewerMemoryPath, type RepostAnswer, type ReviewerPort, type ReviewerRef, type ReviewerSettled, writeReviewerMemory } from "./reviewer-port.ts";
+import { REVIEWER_LOGIN, loadReviewerGate, readReviewerMemory, reviewerMemoryPath, type Repost, type RepostAnswer, type ReviewerPort, type ReviewerRef, type ReviewerSettled, writeReviewerMemory } from "./reviewer-port.ts";
 // eslint-disable-next-line clean-code/no-duplication -- import list: the rule matches statement shape, and imports are not duplicated logic
-import { VERDICT_RETRY_MS } from "./pool-reviewers.ts";
+import { MAX_REPOST_ATTEMPTS, VERDICT_RETRY_MS } from "./pool-reviewers.ts";
 // eslint-disable-next-line clean-code/no-duplication -- import list: the rule matches statement shape, and imports are not duplicated logic
 import type { Blocker, PullState, Ticket, TicketSource } from "./source.ts";
 // eslint-disable-next-line clean-code/no-duplication -- import list: the rule matches statement shape, and imports are not duplicated logic
@@ -4624,6 +4625,47 @@ test("A11-485: at its retry time a head whose pull request cannot be read, or wh
   await watched(ctx);
   assert.equal(made.starts.length, 3, "once it has ended, the retry is made");
 });
+
+// A11-488: a give-up recorded by a board from before A11-485 has no retry time, on the run or in reviewers.json. The first sweep of the new version schedules one, so the run's line says when, and the
+// unrouted-human-wait signal stops listing it; fifteen minutes later a fresh reviewer is started. Both shapes that version left on disk: a head whose fresh reviewer also ended with no verdict file (A11-459's
+// `fresh`, with one attempt), and a verdict the door refused for good (its attempts used up), as A11-455's "GH_REPO is unset" was.
+const BEFORE_A11_485: readonly (readonly [string, Repost])[] = [
+  ["the reviewer ended without writing a verdict file", { attempts: 1, reason: "the reviewer ended without writing a verdict file", fresh: true }],
+  ["the door refused for good", { attempts: MAX_REPOST_ATTEMPTS, reason: "pr-review-verdict: GH_REPO is unset and the project declaration cannot be read, so the repository is unknown" }],
+];
+
+/** The run and reviewers.json as a board from before A11-485 left a give-up on NBF-1's h1: `old` in the memory, and a line with no retry time on the run. */
+function recordedBeforeA11_485(ctx: Awaited<ReturnType<typeof readyRun>>, old: Repost): void {
+  const path = reviewerMemoryPath(ctx.settings.stateDir);
+  const { memory } = readReviewerMemory(path);
+  memory.reposts.set(`${approvedPr.url}@h1`, old);
+  writeReviewerMemory(path, memory);
+  ctx.store.set(recordVerdictNotPosted(ctx.store.get(), "NBF-1", `${NOT_POSTED}: ${old.reason}`));
+}
+
+for (const [shape, old] of BEFORE_A11_485) {
+  test(`A11-488: a give-up recorded before A11-485 (${shape}) gets a retry time on the new version's first sweep, leaves the signal, and a fresh reviewer fifteen minutes later`, async () => {
+    const made = unpostedReviewer({ file: null });
+    const clock = { at: 100 };
+    const ctx = await gaveUp(made.port, made.starts, clock);
+    recordedBeforeA11_485(ctx, old);
+    const signalled = () => firingWaits(unroutedWaits(ctx.store.get(), []), { "verdict-not-posted:NBF-1": 100 }, clock.at).map(({ id }) => id);
+    const upgradedAt = 100 + 2 * 60 * 60_000;
+    clock.at = upgradedAt;
+    assert.deepEqual(signalled(), ["verdict-not-posted:NBF-1"], "the old record has waited two hours with nothing scheduled: the signal lists it");
+    const upgraded = { pool: ctx.restart() };
+    await watched(upgraded);
+    assert.equal(readReviewerMemory(reviewerMemoryPath(ctx.settings.stateDir)).memory.reposts.get(`${approvedPr.url}@h1`)?.retryAt, upgradedAt + VERDICT_RETRY_MS, "the first sweep schedules a retry, on disk");
+    assert.equal(ctx.entry("NBF-1").verdictNotPosted, `${NOT_POSTED}: ${old.reason}; the pool starts a fresh reviewer for it at 02:15 UTC`, "the run's line names the time of the fresh reviewer");
+    assert.equal(ctx.entry("NBF-1").verdictRetryAt, upgradedAt + VERDICT_RETRY_MS, "and the run records it");
+    assert.deepEqual(signalled(), [], "so the signal no longer lists it");
+    assert.equal(made.starts.length, 2, "nothing is started before the retry is due");
+    clock.at = upgradedAt + VERDICT_RETRY_MS;
+    await watched(upgraded);
+    assert.deepEqual(made.starts.map((ref) => ref.head), ["h1", "h1", "h1"], "a later sweep starts a fresh reviewer for the head");
+    assert.equal(ctx.entry("NBF-1").verdictNotPosted, undefined, "and nothing is said while it works");
+  });
+}
 
 test("a reviewer still working is left alone: no repost, prompt or line on the run, and a review already at the head triggers nothing", async () => {
   const working = unpostedReviewer({ settled: "working" });

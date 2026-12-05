@@ -8,7 +8,7 @@
 // A CASE HAS A STABLE `id`, so the sweep can remember when it first saw one. Where the board already records when a wait began (`waitSince`, `unmergedSince`, a working note's `at`) that is `since`; for the rest `since` is null
 // and the sweep's own first sight stands in for it.
 import { escalationItem } from "../escalation.ts";
-import { workStatus } from "../board-view/pull-status-and-notes.ts";
+import { verdictNote, workStatus } from "../board-view/pull-status-and-notes.ts";
 import { holderMove, waitTarget } from "../board-view/long-waits.ts";
 import { openPulls } from "../board-view/view-types-and-filters.ts";
 import type { Entry, Queue } from "../queue/queue-entries-and-outcomes.ts";
@@ -42,12 +42,14 @@ export type FiringWait = WaitCase & Readonly<{ since: number }>;
 const keyOf = (entry: Entry): string => entry.ticket.key;
 
 /**
- * The finished runs whose reviewer's verdict is not on their pull request. One with a retry scheduled (`verdictRetryAt`, A11-485) is being moved on by the pool, which starts a fresh reviewer then: its wait is counted from that time, so it
- * fires only when the retry is overdue by the limit, which a pool that retries never lets happen.
+ * The finished runs whose reviewer's verdict is not on their pull request, as the board's card says it ({@link verdictNote}): a run whose pull requests have all merged or closed owes none (A11-488). One with a retry
+ * scheduled (`verdictRetryAt`, A11-485) is being moved on by the pool, which starts a fresh reviewer then: its wait is counted from that time, so it fires only when the retry is overdue by the limit, which a pool that retries never lets happen.
  */
 function verdictsNotPosted(entries: readonly Entry[]): WaitCase[] {
-  return entries.filter((entry) => entry.phase === "finished" && entry.verdictNotPosted !== undefined)
-    .map((entry) => ({ kind: "verdict-not-posted", id: `verdict-not-posted:${keyOf(entry)}`, ticket: keyOf(entry), what: `the reviewer of ${keyOf(entry)}'s pull request`, why: entry.verdictNotPosted ?? "", since: entry.verdictRetryAt ?? null }));
+  return entries.flatMap((entry): WaitCase[] => {
+    const why = verdictNote(entry);
+    return why === null ? [] : [{ kind: "verdict-not-posted", id: `verdict-not-posted:${keyOf(entry)}`, ticket: keyOf(entry), what: `the reviewer of ${keyOf(entry)}'s pull request`, why, since: entry.verdictRetryAt ?? null }];
+  });
 }
 
 /** The runs that wait on the person's session for an ask nobody has answered. */
