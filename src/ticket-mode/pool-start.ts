@@ -655,6 +655,8 @@ async function openRun(ctx: PoolContext, entry: Entry, folder: string, dir: stri
   const { workspace, pane } = await start(ctx, entry, folder, dir, resume);
   if (stoppedWhileStarting(ctx, entry.ticket.key, workspace)) return false;
   updateEach(ctx, members, (queue, key) => markRunning(queue, key, workspace, pane));
+  // The one line that says a run started (A11-478): `board_log`'s `start` kind reads it, and every work, planning, review and batch run is marked running here.
+  log(`start: ${members.map(({ ticket }) => ticket.key).join(", ")} started in ${workspace}`);
   return true;
 }
 

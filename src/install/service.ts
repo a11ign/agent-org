@@ -483,8 +483,11 @@ export function reloadRewrittenLaunchd(name: ServiceName, unit: Unit, deps: Serv
   return true;
 }
 
-/** Whether `name` is registered, and if so whether it runs. A service this version or this platform cannot run is not registered. */
-export function serviceState(name: ServiceName, deps: ServiceDeps): ServiceState {
+/** The one call that says whether a registered service runs, and how its result is read; `not-registered` when no call is needed (A11-478: shared by the synchronous and asynchronous reads). */
+type StateProbe = "not-registered" | Readonly<{ file: "launchctl" | "systemctl"; args: string[]; stateOf: (result: RunResult) => ServiceState }>;
+
+/** How to tell whether `name` runs. A service this version or this platform cannot run is not registered. */
+function stateProbe(name: ServiceName, deps: ServiceDeps): StateProbe {
   let unit: Unit;
   try {
     unit = unitFor(name, deps);
@@ -494,12 +497,23 @@ export function serviceState(name: ServiceName, deps: ServiceDeps): ServiceState
   }
   if (!deps.exists(unit.path)) return "not-registered";
   if (unit.manager === "launchd") {
-    const printed = deps.run("launchctl", ["print", launchdTarget(unit, deps)]);
     // An interval job is between runs nearly always: loaded is as running as it gets.
-    if (unit.interval) return printed.status === 0 ? "running" : "stopped";
-    return printed.status === 0 && /^\s*state = running\s*$/m.test(printed.stdout) ? "running" : "stopped";
+    return { file: "launchctl", args: ["print", launchdTarget(unit, deps)],
+      stateOf: (printed) => (printed.status === 0 && (unit.interval || /^\s*state = running\s*$/m.test(printed.stdout)) ? "running" : "stopped") };
   }
-  return deps.run("systemctl", ["--user", "is-active", unit.id]).stdout.trim() === "active" ? "running" : "stopped";
+  return { file: "systemctl", args: ["--user", "is-active", unit.id], stateOf: (result) => (result.stdout.trim() === "active" ? "running" : "stopped") };
+}
+
+/** Whether `name` is registered, and if so whether it runs. A service this version or this platform cannot run is not registered. */
+export function serviceState(name: ServiceName, deps: ServiceDeps): ServiceState {
+  const probe = stateProbe(name, deps);
+  return probe === "not-registered" ? probe : probe.stateOf(deps.run(probe.file, probe.args));
+}
+
+/** {@link serviceState}, with its one `launchctl` or `systemctl` call made through `runAsync`, so a caller on the board thread holds no loop while it runs (A11-478). */
+export async function serviceStateAsync(name: ServiceName, deps: ServiceDeps, runAsync: (file: "launchctl" | "systemctl", args: readonly string[]) => Promise<RunResult>): Promise<ServiceState> {
+  const probe = stateProbe(name, deps);
+  return probe === "not-registered" ? probe : probe.stateOf(await runAsync(probe.file, probe.args));
 }
 
 /**

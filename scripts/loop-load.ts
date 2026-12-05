@@ -44,6 +44,10 @@ const START_WAIT_MS = 60_000;
 const READ_TIMEOUT_MS = 15_000;
 /** The pull request this script reads through the board's code host (A11-477): the throwaway host's `gh` refuses it, and the refusal is timed like any answer. */
 const PULL_RECORD_READ = "/api/pulls/record?pull=https%3A%2F%2Fgithub.com%2Fa11ign%2Flab%2Fpull%2F7";
+/** The board's own log (A11-478): its fill lines of the hour before this script loaded, as `board_log {kind: "fill"}` reads them. Where the throwaway host has no journal, the 502 is timed all the same. */
+const BOARD_LOG_READ = `/api/board-log?since=${Date.now() - 3_600_000}&kind=fill`;
+/** The host's health (A11-478): its load, cores, services and update status. */
+const HOST_READ = "/api/host";
 /**
  * Every read route of the instance, and its health: each `GET /api/*` route of `server.ts` and its route modules, and the Assignee scope's page of `/api/tickets`.
  * `loop-load-routes.test.ts` holds this list to the routes the source answers. On this throwaway host `/api/people`, `/api/projects`, `/api/search`, `/api/tickets` and its scope and project pages answer an
@@ -51,13 +55,13 @@ const PULL_RECORD_READ = "/api/pulls/record?pull=https%3A%2F%2Fgithub.com%2Fa11i
  */
 export const ROUTES = ["/api/config", "/api/settings", "/api/plugins", "/api/pick", "/api/people", "/api/projects", "/api/search?q=queue", "/api/tickets", "/api/tickets?assignee=me", "/api/tickets?project=web", "/api/parents", "/api/queue", "/api/writer",
   "/api/session-asks", "/api/unrouted-waits", "/api/health", "/api/interventions", "/api/flakes", "/api/outcomes", "/api/suggestion?keys=NBF-1",
-  PULL_RECORD_READ];
+  PULL_RECORD_READ, BOARD_LOG_READ, HOST_READ];
 /**
  * The GET routes the board thread answers (A11-282): `/api/session-asks` marks each check it lists as sent, a change to the checks file, whose one writer is the board thread; and
- * `/api/pulls/record` (A11-477) reads one pull request through the board's code host, whose plugins are the board thread's (`mcp-routes.ts`). They are
+ * `/api/pulls/record` (A11-477) reads one pull request through the board's code host, whose plugins are the board thread's (`mcp-routes.ts`), and `/api/board-log` and `/api/host` (A11-478) are answered there too. They are
  * timed and shown, and held to no bound: they wait while the board thread is held, as every write does. A session reads them, never a board page.
  */
-export const BOARD_THREAD_ROUTES: readonly string[] = ["/api/session-asks", PULL_RECORD_READ];
+export const BOARD_THREAD_ROUTES: readonly string[] = ["/api/session-asks", PULL_RECORD_READ, BOARD_LOG_READ, HOST_READ];
 
 /** A free port on 127.0.0.1, found by binding port 0 and letting it go. */
 function freePort(): Promise<number> {

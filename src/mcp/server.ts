@@ -15,13 +15,15 @@ import { runningToolVersion } from "../install/tool-versions.ts";
 import { actionTools } from "./action-tools.ts";
 import { type BoardClient, readBoardClient } from "./board-client.ts";
 import { serveStdio, type Tool } from "./protocol.ts";
+import { logTools } from "./log-tools.ts";
 import { readTools } from "./read-tools.ts";
 import { pullTools } from "./pull-tools.ts";
 import { MCP_SERVER_NAME } from "./tool-names.ts";
 import { trackerTools } from "./tracker-tools.ts";
 
-/** Every tool, read tools first, then the board's actions, the tracker's writes and the pull request tools, over `board`, with `now` as the clock. */
-export const boardTools = (board: BoardClient, now: () => number = Date.now): Tool[] => [...readTools({ board, now }), ...actionTools({ board }), ...trackerTools({ board }), ...pullTools({ board })];
+/** Every tool, read tools first (the board's log among them), then the board's actions, the tracker's writes and the pull request tools, over `board`, with `now` as the clock. */
+export const boardTools = (board: BoardClient, now: () => number = Date.now): Tool[] =>
+  [...readTools({ board, now }), ...logTools({ board, now }), ...actionTools({ board }), ...trackerTools({ board }), ...pullTools({ board })];
 
 /** The version `initialize` answers: the release this runs from, or `checkout` for a checkout, which has no tool folder. */
 function versionWords(): string {

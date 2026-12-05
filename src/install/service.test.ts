@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { COMMANDS } from "../commands.ts";
 import { createFakeExposure } from "../plugins/fakes/exposure.ts";
 import { tmpDir } from "../lib/tmp-fixture.ts";
-import { activeForMs, main, reapplyServes, registerService, reloadService, runWithin, ServiceRefusal, servicePath, serviceState, startService, stopService, unitFor, unitProblem, type RunResult, type ServiceDeps } from "./service.ts";
+import { activeForMs, main, reapplyServes, registerService, reloadService, runWithin, ServiceRefusal, servicePath, serviceState, serviceStateAsync, startService, stopService, unitFor, unitProblem, type RunResult, type ServiceDeps } from "./service.ts";
 import { TAILSCALE_UNDER_TESTS } from "../plugins/real-seams.ts";
 import { TAILSCALE_MISSING } from "../../plugins/tailscale/tailnet.ts";
 
@@ -676,4 +676,22 @@ test("A11-279: a serve tailscale refuses is a refused check that says how to all
   const unreadable = registered(serveConfig({}));
   unreadable.files.set(join(unreadable.home, ".agent-org", "host.json"), "{ not json");
   assert.deepEqual((await reapplyServes(unreadable.deps)).map(({ service, state }) => `${service} ${state}`), ["ui refused"], "the terminal's unit cannot even be worked out from it, so it counts as not registered");
+});
+
+test("A11-478: serviceStateAsync reads what serviceState reads with its one call made asynchronously, and never calls the synchronous run", async () => {
+  for (const [platform, file, answer, interval] of [["linux", "systemctl", "active\n", false], ["darwin", "launchctl", "state = running\n", false], ["darwin", "launchctl", "", true]] as const) {
+    const made = deps(platform, { [`${file} ${file === "systemctl" ? "--user" : "print"}`]: () => done(answer) });
+    const name = interval ? "auto-update" : "instance";
+    made.files.set(unitFor(name, made.deps).path, "unit");
+    const sync = serviceState(name, made.deps);
+    made.calls.length = 0;
+    const asked: string[] = [];
+    const state = await serviceStateAsync(name, made.deps, async (called, args) => { asked.push([called, ...args].join(" ")); return done(answer); });
+    assert.deepEqual([state, sync], ["running", "running"], `${platform} ${name}`);
+    assert.deepEqual(made.calls, [], "no synchronous call");
+    assert.equal(asked.length, 1);
+    assert.ok(asked[0].startsWith(file));
+  }
+  const { deps: bare } = deps("linux");
+  assert.equal(await serviceStateAsync("ui", bare, async () => assert.fail("a service with no unit file is not asked about")), "not-registered");
 });
