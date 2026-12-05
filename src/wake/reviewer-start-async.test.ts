@@ -104,6 +104,16 @@ for (const [name, make] of REMOVE_CASES) {
   });
 }
 
+test("A11-375: removing a review checkout drops the pull request's head ref and then its base ref, in both forms, so a retired seat leaves no ref behind", async () => {
+  const sync = gitWorld({ present: true });
+  const later = gitWorld({ present: true });
+  assert.equal(removeReviewCheckout({ ...COMMON, key: "plugin", git: sync.sync, exists: sync.exists, record: sync.record as never }), null);
+  assert.equal(await removeReviewCheckoutAsync({ ...COMMON, key: "plugin", git: later.later, exists: later.exists, record: later.record as never }), null);
+  for (const calls of [sync.calls, later.calls]) {
+    assert.deepEqual(calls.filter((args) => args.includes("update-ref")), [["-C", "/repo", "update-ref", "-d", "refs/review/plugin/pr-12"], ["-C", "/repo", "update-ref", "-d", "refs/review/plugin/pr-12-base"]]);
+  }
+});
+
 test("removeReviewCheckoutAsync writes `removing` before the remove and `failed` after a remove that git refused", async () => {
   const world = gitWorld({ present: true, fail: "worktree remove" });
   const lines: string[] = [];

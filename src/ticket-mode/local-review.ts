@@ -55,30 +55,57 @@ export async function runLocalReview(deps: LocalReviewDeps): Promise<LocalReview
   const base = await localBaseOf(git, deps.baseBranch);
   const tree = (await git(["rev-parse", "--show-toplevel"])).trim();
   const head = (await git(["rev-parse", "HEAD"])).trim();
+  const record = { head, base, at: new Date(deps.now()).toISOString() };
+  const uncommitted = await uncommittedWhy(git);
+  if (uncommitted !== null) return nothingReviewed(uncommitted);
+  const unfetched = await fetchBase(git, base);
+  if (unfetched !== null) return noVerdict(ticketDir, { tree, record, problem: unfetched });
   const diff = await git(["diff", `${base}...HEAD`]);
-  const why = await unreviewable(git, base, diff);
-  if (why !== null) return { code: 2, out: `ticket:review-local: nothing was reviewed: ${why}.\n` };
+  if (diff.trim() === "") return nothingReviewed(`nothing to review: ${base}...HEAD is empty`);
   const dir = join(ticketDir, LOCAL_REVIEW_DIR);
   mkdirSync(dir, { recursive: true });
   const diffFile = join(dir, `${head}.diff`);
   writeFileSync(diffFile, diff);
   const prompt = localReviewPrompt({ skill: deps.skill, brief: join(ticketDir, BRIEF_FILE), diff: diffFile, base, head });
-  const record = { head, base, at: new Date(deps.now()).toISOString() };
   const reply = await askReviewer(deps, { cwd: tree, prompt });
-  if ("problem" in reply) {
-    writeLocalReview(join(ticketDir, LOCAL_REVIEW_RECORD_FILE), tree, { ...record, verdict: null, review: null, problem: reply.problem });
-    return { code: 2, out: `ticket:review-local: no verdict at ${short(head)}: ${reply.problem}. Say so under \`## Local review\` in the pull request body.\n` };
-  }
+  if ("problem" in reply) return noVerdict(ticketDir, { tree, record, problem: reply.problem });
   return recordReply(deps, { tree, dir, record, reply: reply.text });
 }
 
-/** Why the tree cannot be reviewed as it is (uncommitted changes, or nothing to review), or null when it can. */
-async function unreviewable(git: LocalReviewDeps["git"], base: string, diff: string): Promise<string | null> {
-  if ((await git(["status", "--porcelain", "--untracked-files=no"])).trim() !== "") {
-    return "this worktree has uncommitted changes to tracked files. Commit them first: the review is recorded against a commit, and pr:open checks that commit";
-  }
-  return diff.trim() === "" ? `nothing to review: ${base}...HEAD is empty` : null;
+/** A review with no verdict, for `problem`, recorded in `ticketDir` for `tree` as `record` says, and what the command says of it: the worker says so in the pull request body. */
+function noVerdict(ticketDir: string, { tree, record, problem }: { tree: string; record: { head: string; base: string; at: string }; problem: string }): LocalReviewResult {
+  writeLocalReview(join(ticketDir, LOCAL_REVIEW_RECORD_FILE), tree, { ...record, verdict: null, review: null, problem });
+  return { code: 2, out: `ticket:review-local: no verdict at ${short(record.head)}: ${problem}. Say so under \`## Local review\` in the pull request body.\n` };
 }
+
+/** The `git fetch` that brings `base`, an `origin/<branch>` that `localBaseOf` named, up to the remote's branch. PURE. */
+export const fetchBaseArgs = (base: string): string[] => {
+  const branch = base.replace(/^origin\//, "");
+  return ["fetch", "--quiet", "origin", `+refs/heads/${branch}:refs/remotes/${base}`];
+};
+
+/**
+ * THE BASE IS FETCHED FIRST (A11-375), through the worktree's `git`: null once `base` is fresh, else why it could not be. `origin/<base>` is only as fresh as the worktree's last fetch, and against a stale one a
+ * branch that merged a newer `main` carries every file `main` gained since, which the reviewer then reports as this change's out-of-Region paths. A fetch that fails is a recorded "no verdict" with the reason,
+ * never a review against the stale base.
+ */
+async function fetchBase(git: LocalReviewDeps["git"], base: string): Promise<string | null> {
+  try {
+    await git(fetchBaseArgs(base));
+    return null;
+  } catch (error) {
+    return `${base} could not be fetched, so the diff against it may hold work that is not this change's: ${firstLine(error)}`;
+  }
+}
+
+/** Why the tree the worktree's `git` reads cannot be reviewed as it is, its uncommitted changes to tracked files, or null when it has none. Asked before the base is fetched, so a dirty tree is told to commit whatever the network does. */
+async function uncommittedWhy(git: LocalReviewDeps["git"]): Promise<string | null> {
+  return (await git(["status", "--porcelain", "--untracked-files=no"])).trim() === "" ? null
+    : "this worktree has uncommitted changes to tracked files. Commit them first: the review is recorded against a commit, and pr:open checks that commit";
+}
+
+/** What the command says, and how it exits, when nothing was reviewed, for `why`: nothing is recorded. */
+const nothingReviewed = (why: string): LocalReviewResult => ({ code: 2, out: `ticket:review-local: nothing was reviewed: ${why}.\n` });
 
 /**
  * The `origin/<branch>` the diff is read against, by `pr:open`'s own rule (`baseFrom`), so the review is of the diff `pr:open` checks. `diffBaseOf` reads `git` synchronously, which ticket mode

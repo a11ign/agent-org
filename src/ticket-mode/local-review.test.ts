@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { createFakeCodeHost } from "../plugins/fakes/code-host.ts";
 import { createFakeReviewer } from "../plugins/fakes/reviewer.ts";
 import { LOCAL_REVIEW_FILE, LOCAL_REVIEW_RECORD_FILE, localReviewCheck, localReviewStep, readLocalReviews, type LocalReviewRecord } from "./local-review-record.ts";
-import { LOCAL_REVIEW_DIR, localBaseOf, localReviewPrompt, runLocalReview, type LocalReviewDeps } from "./local-review.ts";
+import { fetchBaseArgs, LOCAL_REVIEW_DIR, localBaseOf, localReviewPrompt, runLocalReview, type LocalReviewDeps } from "./local-review.ts";
 import { poolFixture } from "./pool-fixture.ts";
 import type { Outcome } from "./queue/queue-entries-and-outcomes.ts";
 import { loadReviewerGate } from "./reviewer-port.ts";
@@ -77,11 +77,12 @@ async function reviewWith(reply: string | Error, gitOver: Parameters<typeof fake
   }
 }
 
-/** A worktree's `git`, at `head`, with `status` its uncommitted tracked changes and `diff` its diff against the base, and the calls it was asked. */
-function fakeGit({ head = HEAD, status = "", diff = DIFF }: { head?: string; status?: string; diff?: string } = {}) {
+/** A worktree's `git`, at `head`, with `status` its uncommitted tracked changes, `diff` its diff against the base and `fetch` the error a fetch fails with (none: it succeeds), and the calls it was asked. */
+function fakeGit({ head = HEAD, status = "", diff = DIFF, fetch = null }: { head?: string; status?: string; diff?: string; fetch?: Error | null } = {}) {
   const asked: string[][] = [];
   const git = async (args: string[]): Promise<string> => {
     asked.push(args);
+    if (args[0] === "fetch") { if (fetch !== null) throw fetch; return ""; }
     if (args[0] === "symbolic-ref") return "origin/main\n";
     if (args.includes("--show-toplevel")) return `${TREE}\n`;
     if (args[0] === "rev-parse") return `${head}\n`;
@@ -212,4 +213,32 @@ test("A11-440: the base is the branch --base names, else origin/HEAD, else origi
   assert.equal(await localBaseOf(async () => "origin/trunk\n", "admin/a11-432-x"), "origin/admin/a11-432-x");
   assert.equal(await localBaseOf(async () => "origin/trunk\n", null), "origin/trunk");
   assert.equal(await localBaseOf(async () => { throw new Error("not a symbolic ref"); }, null), "origin/main");
+});
+
+test("A11-375: the base is fetched from the remote before the diff is read, so the review is of this change's own diff and not of what a stale base leaves in it", async () => {
+  const reviewed = await reviewWith("No findings.\n\nVERDICT: convinced\n");
+  const at = (spelled: string) => reviewed.asked.findIndex((args) => args.join(" ") === spelled);
+  assert.ok(at("fetch --quiet origin +refs/heads/main:refs/remotes/origin/main") >= 0, "origin/main is fetched");
+  assert.ok(at("fetch --quiet origin +refs/heads/main:refs/remotes/origin/main") < at(`diff ${BASE}...HEAD`), "before the diff is read");
+  assert.equal(reviewed.result.code, 0);
+});
+
+test("A11-375: a base that cannot be fetched is recorded as no verdict with the reason, and nothing is reviewed against the stale one", async () => {
+  const reviewed = await reviewWith("VERDICT: convinced\n", { fetch: new Error("fatal: unable to access 'https://github.com/a11ign/agent-org/': Could not resolve host\nmore") });
+  assert.equal(reviewed.result.code, 2);
+  assert.equal(reviewed.reviews.length, 0, "the reviewer is not asked");
+  assert.equal(reviewed.asked.some((args) => args[0] === "diff"), false, "and no diff is read");
+  assert.deepEqual([reviewed.records[TREE]?.head, reviewed.records[TREE]?.verdict], [HEAD, null]);
+  assert.equal(reviewed.records[TREE]?.problem, "origin/main could not be fetched, so the diff against it may hold work that is not this change's: fatal: unable to access 'https://github.com/a11ign/agent-org/': Could not resolve host");
+  assert.match(reviewed.result.out, /^ticket:review-local: no verdict at c0ffee12: origin\/main could not be fetched.*Say so under `## Local review`/);
+});
+
+test("A11-375: a stacked base named with --base is fetched by that branch", () => {
+  assert.deepEqual(fetchBaseArgs("origin/admin/a11-432-x"), ["fetch", "--quiet", "origin", "+refs/heads/admin/a11-432-x:refs/remotes/origin/admin/a11-432-x"]);
+});
+
+test("A11-375: a dirty tree is told to commit before the base is fetched, so a fetch that fails does not turn it into a no-verdict record", async () => {
+  const dirty = await reviewWith("VERDICT: convinced\n", { status: " M src/x.ts\n", fetch: new Error("fatal: Could not resolve host") });
+  assert.match(dirty.result.out, /nothing was reviewed: this worktree has uncommitted changes/);
+  assert.deepEqual([dirty.records, dirty.asked.some((args) => args[0] === "fetch")], [{}, false], "nothing is recorded and nothing is fetched");
 });

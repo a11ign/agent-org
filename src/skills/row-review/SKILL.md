@@ -9,7 +9,7 @@ Adapted from the `code-review` skill in mattpocock/skills (MIT; see LICENSE). Th
 
 ## Inputs
 
-- **Diff:** `git diff origin/main...HEAD` in the review checkout (three-dot, so it is against the merge base). Get the changed paths with `--name-only`.
+- **Diff:** the one the prompt names: `git diff <merge base> <head>`, with the list of changed files the board worked out against the pull request's base as the code host has it now. That list is the pull request's changed-file set. Only when the prompt names no diff, use `git diff origin/<base>...HEAD` in the review checkout (three-dot, so it is against the merge base) and get the changed paths with `--name-only --no-renames`; then say in the review that you did, because this checkout's `origin/<base>` may be older than the code host's. Never find the changed files with a two-dot diff or from the working tree.
 - **Row:** the issue the PR closes (`Closes #N` or `Closes <owner>/<repo>#N`), read with `gh issue view`. Its `## Done-when`, `## Change`, `## Region` and `## Acceptance` sections are the spec.
 - **Acceptance:** run the Acceptance command. An Acceptance that fails as written is `not convinced`, and `(environment)` is only for a failure that disappears outside your sandbox (see Verdict). You have no Issues write, so the verdict file is your hand-off, not a label on the row.
 - **Prompt-supplied inputs:** when the prompt hands you the diff and the row as files and says nothing may be posted or run, read those instead, run no `gh` and post nothing. If the tree has no `.git`, search it with `grep -rn` where this skill says `git grep`. An Acceptance the prompt says was not run is not held against the PR, but its tests are still read.
@@ -22,7 +22,7 @@ Review the three axes separately and report them separately. One axis passing ne
    - An item that is partial, missing, turned into a notice or message instead of the behaviour, or deferred "to a follow-up row" is a **defect in this diff**. Deferring is allowed only when the row itself says so.
    - An item that names a counter, a signal, a flag or a command is met only where the diff WRITES and READS it, not where it merely mentions it.
    - An item that prescribes HOW a test is built (an injected clock, an injected spawn) is met when the test crosses the same boundary through the seam the code really has and the PR says which seam. It is partial only when the behaviour at that boundary has no test that fails; then say what is untested, not that the recipe differs.
-2. **Region check.** List every changed path that is not in the row's Region. `.changeset/` and `.acceptance/` are exempt by repo rule: leave them out of the list and never raise them as a finding.
+2. **Region check.** List every path in the changed-file set (see Inputs) that is not in the row's Region, and no other: a path that is not in the set is not this pull request's, whatever a two-dot or working-tree comparison shows. `.changeset/` and `.acceptance/` are exempt by repo rule: leave them out of the list and never raise them as a finding.
    - Each one needs a reason in the PR body (`Outside-Region: <path> — <reason>`). A path with no reason is a defect.
    - So is any out-of-Region change that is security-relevant: permissions, token or STS policy, a workflow `permissions:` block, or secrets handling.
 3. **Scope creep.** Behaviour the row did not ask for is a nit, unless it adds risk; then it is a defect. A row that says "decision rows stay where they are" is broken by a change that moves them, whatever else it does well.

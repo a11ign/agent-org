@@ -11,6 +11,7 @@ import { reviewingHelpers } from "../../src/plugins/reviewing-helpers.ts";
 import { reviewOnDemand } from "../../src/ticket-mode/review-command.ts";
 import { loadReviewerGate } from "../../src/ticket-mode/reviewer-port.ts";
 import { atomicReviewerPort as portOver, type Seams } from "./port.ts";
+import { answeredReviewDiff } from "./review-diff.test.support.ts";
 
 const PLUGIN = "https://github.com/a11ign/plugin/pull/7";
 const HEAD = "3aeaba9bd".padEnd(40, "0");
@@ -58,7 +59,7 @@ function pluginPull() {
 
 /** The port the board makes: over the real helpers of core, with the board's collaborators these options name. */
 function atomicReviewerPort({ session, run, codeHost, heads = new Map<string, string>(), clones = {}, instance, ...seams }: PortOptions): ReviewerPort {
-  return portOver(reviewingHelpers({ session, run, runAsync: async (args) => run(args), codeHost: () => codeHost, clones, instance, heads }), seams);
+  return portOver(reviewingHelpers({ session, run, runAsync: async (args) => run(args), codeHost: () => codeHost, clones, instance, heads }), { reviewDiff: answeredReviewDiff().reviewDiff, ...seams });
 }
 
 test("A11-149: ticket:review refuses a head another instance holds, names the holder, and starts nothing", async () => {

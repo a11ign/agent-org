@@ -11,6 +11,7 @@ import { reviewingHelpers } from "../../src/plugins/reviewing-helpers.ts";
 import { REPO } from "../../src/project-identity.ts";
 import { loadReviewerGate } from "../../src/ticket-mode/reviewer-port.ts";
 import { atomicReviewerPort } from "./port.ts";
+import { answeredReviewDiff } from "./review-diff.test.support.ts";
 
 const OWNER = REPO.split("/")[0];
 const LABEL = "reviewer-announcement-emulator-11";
@@ -32,7 +33,7 @@ function herdr(listed: Map<string, string>, refuse?: string) {
 function portOver(run: (args: string[]) => string) {
   const codeHost = hostWithPull();
   const helpers = reviewingHelpers({ session: "tickets", run, runAsync: async (args) => run(args), codeHost: () => codeHost, clones: { "announcement-emulator": "/repos/announcement-emulator" }, instance: "work", heads: new Map() });
-  return atomicReviewerPort(helpers, { mint: async () => null, checkout: async () => ({ path: "/work/pr-11", head: "h1" }) });
+  return atomicReviewerPort(helpers, { mint: async () => null, checkout: async () => ({ path: "/work/pr-11", head: "h1" }), reviewDiff: answeredReviewDiff().reviewDiff });
 }
 
 /** A code host that holds the pull request ready, green and inside the org, at head `h1`, and keeps the head's review claims, so the reviewer's claim is on the head after it is written. */

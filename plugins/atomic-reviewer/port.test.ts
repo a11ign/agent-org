@@ -19,8 +19,9 @@ import { loadReviewerGate } from "../../src/ticket-mode/reviewer-port.ts";
 import { homeProjectDeclaration } from "../../src/project-config.ts";
 import { HOST_CONFIG_ENV, hostConfigPath } from "../../src/host-config.ts";
 import { CI_COST_RULE } from "./ci-rule.ts";
-import { closingWords, DECISION_RULE, EQUAL_PATCH_RULE, IMPOSSIBLE_BEFORE_MERGE_RULE, NO_TICKET_LINE, POST_MERGE_RULE, RATCHET_RULE, unrequiredRedWords } from "./prompt.ts";
+import { closingWords, DECISION_RULE, EQUAL_PATCH_RULE, IMPOSSIBLE_BEFORE_MERGE_RULE, NO_TICKET_LINE, POST_MERGE_RULE, RATCHET_RULE, reviewDiffRule, reviewDiffWords, unrequiredRedWords } from "./prompt.ts";
 import { REVIEW_CAUSE, atomicReviewerPort as portOver, clonedSeatOf, type Seams, verdictFileIn as verdictFileOver } from "./port.ts";
+import { answeredReviewDiff } from "./review-diff.test.support.ts";
 
 const PR_URL = `https://github.com/${REPO}/pull/7`;
 const at = (ms: number) => new Date(ms).toISOString();
@@ -49,10 +50,10 @@ const claiming = (fake: ReturnType<typeof ghFor>) => ({ codeHost: fake.codeHost,
 
 /**
  * GitHub as the reviewer's tests see it: the pull request `pr` describes, held by the code host (the fake) for every read of a pull request, and its head's commit statuses, which its claim
- * operations read and write (a write adds one written now, so a claim written through one port is read back through another). `head` is its commit, `reviews` its reviews as GitHub lists them, `outside` whether its author is outside the org, `checks` its checks (green by default), `state` its
+ * operations read and write (a write adds one written now, so a claim written through one port is read back through another). `head` is its commit, `base` the branch it merges into (`baseRefName`), `reviews` its reviews as GitHub lists them, `outside` whether its author is outside the org, `checks` its checks (green by default), `state` its
  * state (open by default), `statuses` its head's commit statuses. A test moves the pull request by changing `pr`: each read holds it as it is then.
  */
-function ghFor(pr: { head: string; reviews?: unknown[]; outside?: boolean; checks?: unknown[]; state?: string; statuses?: Status[]; unrequiredRed?: string[] }) {
+function ghFor(pr: { head: string; reviews?: unknown[]; outside?: boolean; checks?: unknown[]; state?: string; statuses?: Status[]; unrequiredRed?: string[]; base?: string }) {
   const host = createFakeCodeHost("worker-bot");
   const statuses: Status[] = pr.statuses ?? [];
   type Reviewed = { author: { login: string }; state: string; commit: { oid: string }; submittedAt: string };
@@ -63,6 +64,7 @@ function ghFor(pr: { head: string; reviews?: unknown[]; outside?: boolean; check
     host.seedPull(match[1], Number(match[2]), {
       head: pr.head, state: (pr.state ?? "OPEN").toLowerCase() as "open" | "merged" | "closed", trust: pr.outside === true ? "outside" : "inside", settled: checks.every(({ conclusion }) => conclusion === "SUCCESS"), ...(pr.unrequiredRed === undefined ? {} : { unrequiredRed: pr.unrequiredRed }),
       reviews: ((pr.reviews ?? []) as Reviewed[]).map((r) => ({ author: r.author.login, state: r.state, commit: r.commit.oid, at: Date.parse(r.submittedAt) })),
+      ...(pr.base === undefined ? {} : { view: { baseRefName: pr.base } }),
     });
   };
   const codeHost: CodeHost = {
@@ -114,13 +116,61 @@ test("the atomic reviewer starts the gate's reviewer in the tickets' session for
 test("the reviewer is asked the gate's own verdict prompt for the pull request and its head, which names the reviewer role file", async () => {
   await loadReviewerGate();
   const herd = herdr(new Map());
-  const port = atomicReviewerPort({ session: "tickets", instance: "work", run: herd.run, ...claiming(ghFor({ head: "h1" })),
+  const diff = answeredReviewDiff();
+  const port = atomicReviewerPort({ session: "tickets", instance: "work", run: herd.run, ...claiming(ghFor({ head: "h1", base: "main" })),
     spawn: async (order) => ({ label: order.session, workspace: "w7", profile: { kind: "codex", model: "m", effort: "e" } }),
-    checkout: async () => ({ path: "/work/pr-7", head: "h1" }) });
+    checkout: async () => ({ path: "/work/pr-7", head: "h1" }), reviewDiff: diff.reviewDiff });
   assert.deepEqual(await port.start({ pr: PR_URL, head: "h1" }), { label: "reviewer-7" });
   const prompt = herd.calls.find((args) => args.includes("prompt"))!;
   const GATE_WORDS = "Ready (not a draft) #7 at `h1` has settled green checks and no verdict at that head. Review it per .agent-org/roles/reviewer.md and post the verdict as it says.";
-  assert.equal(prompt[prompt.length - 1], `${GATE_WORDS}\n\n${NO_TICKET_LINE}\n\n${CI_COST_RULE}\n\n${EQUAL_PATCH_RULE}\n\n${IMPOSSIBLE_BEFORE_MERGE_RULE}\n\n${POST_MERGE_RULE}`, "the gate's own words, then (A11-156) what a start with no brief tells the reviewer");
+  const DIFF_WORDS = reviewDiffWords({ base: "main", baseTip: "ba5e7140", mergeBase: "3e26eba5", head: "h1", files: ["src/a.ts"] });
+  assert.equal(prompt[prompt.length - 1], `${GATE_WORDS}\n\n${DIFF_WORDS}\n\n${NO_TICKET_LINE}\n\n${CI_COST_RULE}\n\n${EQUAL_PATCH_RULE}\n\n${IMPOSSIBLE_BEFORE_MERGE_RULE}\n\n${POST_MERGE_RULE}`,
+    "the gate's own words, the pull request's own diff (A11-375), then (A11-156) what a start with no brief tells the reviewer");
+});
+
+/** A port over a green pull request into `base` (none when undefined), whose diff is `reviewDiff`, the herdr it prompts and what it spawned: the start and reprompt the A11-375 tests drive. */
+function diffPort({ base, reviewDiff }: { base: string | undefined; reviewDiff: Seams["reviewDiff"] }) {
+  const herd = herdr(new Map());
+  const spawned: string[] = [];
+  const port = atomicReviewerPort({ session: "tickets", instance: "work", run: herd.run, ...claiming(ghFor({ head: "h1", ...(base === undefined ? {} : { base }) })),
+    spawn: async (order) => { spawned.push(order.session); return { label: order.session, workspace: "w7", profile: { kind: "codex", model: "m", effort: "e" } }; },
+    checkout: async () => ({ path: "/work/pr-7", head: "h1" }), reviewDiff });
+  const prompts = (): string[] => herd.calls.filter((args) => args.includes("prompt")).map((args) => args[args.length - 1]);
+  return { port, spawned, prompts };
+}
+
+test("A11-375: the start and the reprompt each work out the pull request's own diff against the base the code host names, and the prompt lists exactly its files and the rule for them", async () => {
+  await loadReviewerGate();
+  const files = ["src/a.ts", "src/b.ts"];
+  const diff = answeredReviewDiff(files);
+  const { port, prompts } = diffPort({ base: "release", reviewDiff: diff.reviewDiff });
+  assert.deepEqual(await port.start({ pr: PR_URL, head: "h1" }), { label: "reviewer-7" });
+  assert.deepEqual(await port.reprompt({ pr: PR_URL, head: "h1" }, { doneWhen: DONE_WHEN }), { prompted: true });
+  assert.deepEqual(diff.asked, [{ pr: 7, session: "reviewer-7", base: "release", head: "h1" }, { pr: 7, session: "reviewer-7", base: "release", head: "h1" }],
+    "asked at the start and again at the reprompt, for the base in the review state's view and the head being reviewed");
+  const words = reviewDiffWords({ base: "release", baseTip: "ba5e7140", mergeBase: "3e26eba5", head: "h1", files });
+  assert.equal(prompts().length, 2);
+  assert.ok(prompts().every((prompt) => prompt.includes(words) && prompt.includes(reviewDiffRule("release"))), "each prompt states the diff the seam answered, and the rule that a Region finding names only its paths");
+  assert.equal(prompts().some((prompt) => prompt.includes("origin/main...HEAD")), false, "and none tells the reviewer to work the files out itself");
+});
+
+test("A11-375: a diff that cannot be worked out starts no reviewer and sends no prompt, at the start and at a reprompt, with its reason", async () => {
+  await loadReviewerGate();
+  const refusing: Seams["reviewDiff"] = async () => ({ refusal: "no review diff for PR #7 against main (fatal: couldn't find remote ref refs/heads/main)" });
+  const { port, spawned, prompts } = diffPort({ base: "main", reviewDiff: refusing });
+  assert.deepEqual(await port.start({ pr: PR_URL, head: "h1" }), { refusal: `no reviewer for ${PR_URL}: no review diff for PR #7 against main (fatal: couldn't find remote ref refs/heads/main)` });
+  assert.deepEqual([spawned, prompts()], [[], []], "no reviewer is spawned and nothing is sent");
+  assert.deepEqual(await port.reprompt({ pr: PR_URL, head: "h1" }), { refusal: `no reprompt for ${PR_URL}: no review diff for PR #7 against main (fatal: couldn't find remote ref refs/heads/main)` });
+  assert.deepEqual(prompts(), [], "the reprompt sends nothing either");
+});
+
+test("A11-375: a review state whose view names no base is refused by the gate's own diff, before any git runs: the reviewer is never sent a list from the clone's origin/main", async () => {
+  await loadReviewerGate();
+  const { port, spawned, prompts } = diffPort({ base: undefined, reviewDiff: undefined });
+  assert.deepEqual(await port.start({ pr: PR_URL, head: "h1" }),
+    { refusal: `no reviewer for ${PR_URL}: no review diff for PR #7: the code host gave no base branch for it, so its own diff cannot be worked out` });
+  assert.deepEqual([spawned, prompts()], [[], []]);
+  assert.match(refusalOf(await port.reprompt({ pr: PR_URL, head: "h1" })), /^no reprompt for .+: no review diff for PR #7: the code host gave no base branch for it/);
 });
 
 /** A port over a green, ready pull request whose head carries `statuses`, and the herdr it prompts: the reviewer's start, as the re-review tests drive it. */
@@ -154,7 +204,7 @@ function herdr(status: Map<string, string>) {
 
 /** The port the board makes: over the real helpers of core, with the board's collaborators these options name. */
 function atomicReviewerPort({ session, run, codeHost, heads = new Map<string, string>(), clones = {}, instance, ...seams }: PortOptions): ReviewerPort {
-  return portOver(reviewingHelpers({ session, run, runAsync: async (args) => run(args), codeHost: () => codeHost, clones, instance, heads }), seams);
+  return portOver(reviewingHelpers({ session, run, runAsync: async (args) => run(args), codeHost: () => codeHost, clones, instance, heads }), { reviewDiff: answeredReviewDiff().reviewDiff, ...seams });
 }
 const DONE_WHEN = "## Done-when\n\n### Before merge\n\n- the test\n\n### After merge (who runs it)\n\n- the chairman, after 0.9.0";
 const BLOCK_STATUS = (): Status => ({ id: 2, context: "agent-org/review", created_at: at(Date.now() - 30 * 60_000), description: `not-convinced by work at ${at(Date.now() - 30 * 60_000)}` });
@@ -255,6 +305,23 @@ test("A11-379: the checkouts of two starts in one repository do not overlap: the
   release();
   await Promise.all([first, second]);
   assert.deepEqual(events, ["begin 7", "end 7", "begin 8", "end 8"]);
+});
+
+test("A11-375: a reprompt while the seat is being retired is refused and fetches nothing, so the retire's dropped base ref is not fetched back", async () => {
+  await loadReviewerGate();
+  let release: () => void = () => {};
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  let removing = false;
+  const diff = answeredReviewDiff();
+  const port = atomicReviewerPort({ session: "tickets", instance: "work", run: herdr(new Map()).run, ...claiming(ghFor({ head: "h1", base: "main" })), heads: new Map([["reviewer-7", "h1"]]),
+    exists: () => false, reviewDiff: diff.reviewDiff, removeCheckout: async () => { removing = true; await held; return null; } });
+  const retiring = port.retire(PR_URL);
+  await until(() => removing);
+  assert.deepEqual(await port.reprompt({ pr: PR_URL, head: "h1" }), { refusal: `no reprompt for ${PR_URL}: its reviewer is being retired` });
+  assert.deepEqual(diff.asked, [], "no diff was worked out, so no base was fetched");
+  release();
+  assert.deepEqual(await retiring, { retired: true, report: null });
+  assert.deepEqual(await port.reprompt({ pr: PR_URL, head: "h1" }), { prompted: true }, "POSITIVE CONTROL: once the retire settled, a reprompt goes ahead");
 });
 
 test("A11-379: a close or a retire under way holds the seat: a second close answers busy and a retire is refused, and each runs its steps once", async () => {
