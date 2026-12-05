@@ -35,6 +35,8 @@ import { conflictStateOf, CONFLICT_STATE, reviewStateOf, checksSettledGreen, blo
 import { reviewableHead, reviewWait, awaitingEvidence, AWAITING_EVIDENCE_LABEL, AWAITING_EVIDENCE_QUIET_HOURS, AWAITING_EVIDENCE_QUIET_MS } from "./causes/pr-reviews.ts";
 import { verdictAmong } from "../review-verdict.ts";
 import { CAUSE_OF_STALL, DEAD_OWNER_FALLBACK, DEPENDENCY_BOT_WORKER_CAUSES, DEPENDENCY_BOT_WORKER_SESSION, MS_PER_MINUTE, REVIEW_CAUSES, STALL_REASON, UNOWNED_PR_SESSION, approvedAtHead, failingChecksOrder, failingRunStartedAt, hungCheckOf, isChairmanAuthoredPr, ownerOfPr, ownershipOf, reviewGateOf, reviewerRoleFile, settledVerdictOrder, stallReasonOf, type ReviewHeads } from "./pr-orders/pr-gate-readings.ts";
+import { withoutKeys } from "../lib/without-keys.ts";
+import { attempt } from "../lib/attempt.ts";
 
 /**
  * agent-org#1325: WITH THE FLAG ON, an OUTSIDE pull request (`reviewTrustOf`) and one the chairman authored keep only the orders that ask a reviewer
@@ -177,8 +179,7 @@ export function ownerlessUnarmedOrders(asks: Map<string, OwnerlessAsk>): { sessi
  * fallback is dropped with the rest of the `ceo` addressing.
  */
 function toDependencyBotWorker(order: any) {
-  const { fallback, fallbackOnlyIfAbsent, fallbackPrompt, ...rest } = order;
-  return { ...rest, session: DEPENDENCY_BOT_WORKER_SESSION, causeKey: order.causeKey.replace(`${UNOWNED_PR_SESSION}/`, `${DEPENDENCY_BOT_WORKER_SESSION}/`) };
+  return { ...withoutKeys(order, "fallback", "fallbackOnlyIfAbsent", "fallbackPrompt"), session: DEPENDENCY_BOT_WORKER_SESSION, causeKey: order.causeKey.replace(`${UNOWNED_PR_SESSION}/`, `${DEPENDENCY_BOT_WORKER_SESSION}/`) };
 }
 
 /**
@@ -263,11 +264,8 @@ export function fileOutsideIdleTriage(prs: any[], { declared, nowMs, run, log, e
       continue;
     }
     count++;
-    try {
-      boardFiledRow({ repo: REPO, number, owner: PROJECT_OWNER, projectNumber: PROJECT_NUMBER, status: "Backlog", labels: [BACKLOG_LABEL, OUT_OF_RELEASE_LABEL], run });
-    } catch (error) {
-      log(`outside-pr-idle: filed #${number} but could not board it (${String((error as Error).message).split("\n")[0]})\n`);
-    }
+    const boarded = attempt(() => boardFiledRow({ repo: REPO, number, owner: PROJECT_OWNER, projectNumber: PROJECT_NUMBER, status: "Backlog", labels: [BACKLOG_LABEL, OUT_OF_RELEASE_LABEL], run }));
+    if (!boarded.ok) log(`outside-pr-idle: filed #${number} but could not board it (${String((boarded.error as Error).message).split("\n")[0]})\n`);
   }
   return count;
 }

@@ -11,6 +11,7 @@ import { listingIsComplete, firstLine } from "../herdr-agents.ts";
 import { seatRunKeys } from "../seat-retire-reset.ts";
 import { REVIEWER_DEAD_AFTER_TICKS, hasNoAgent, removeReviewCheckout, reviewerPathsFrom } from "./reviewer-tokens-and-checkouts.ts";
 import { WAKEABLE, codeRepositoryOf, defaultGh, defaultRun } from "./exit-and-limits.ts";
+import { withoutKeys } from "../lib/without-keys.ts";
 
 /**
  * `absentTicks` counts complete listings that lacked it; `absentNoted` is the last thing written to the absences ledger about it, so a state that does not change writes one line and not one per tick. `duplicateNoted` is how many agentless duplicates the ledger last said it saw (#3482).
@@ -149,24 +150,24 @@ export function endFinishedReviewers(agents: { label: string; status: string; }[
     const instance = reviewerInstance(session);
     const state = reviewedPullRequestState(session, instance, deps);
     if (state === null) continue;
-    if (state === "open") {
-      if (!restored.includes(session) && reconcileOpenReviewer({ session, pr: Number(instance?.number), agents, registry }, deps)) {
-        deps.endRuns?.(session);
-        cleared.push(session);
-      }
+    if (state === "open" && restored.includes(session)) continue;
+    const reconciled = state === "open" ? reconcileOpenReviewer({ session, pr: Number(instance?.number), agents, before: registry[session] }, deps) : undefined;
+    if (reconciled !== undefined && reconciled !== null) {
+      registry[session] = reconciled;
       continue;
     }
-    if (!endFinishedReviewer({ session, instance, state, restored: restored.includes(session) }, agents, deps)) continue;
+    if (reconciled === undefined && !endFinishedReviewer({ session, instance, state, restored: restored.includes(session) }, agents, deps)) continue;
     delete registry[session];
     deps.endRuns?.(session);
-    ended.push(session);
+    (reconciled === null ? cleared : ended).push(session);
   }
   return { ended, cleared, registry };
 }
 
 /**
  * A registered reviewer under a pull request that is STILL OPEN, and the listing that may not show it (#2465).
- * Mutates `registry` (the caller's copy) and returns `true` when the instance was called dead and its key removed.
+ * Returns the entry the registry keeps for `session` (`before`, as observed this tick), or `null` when the instance was called dead
+ * and its key is to be removed.
  *
  * ITS CHECKOUT IS LEFT WHERE IT IS: {@link prepareReviewCheckout} re-points an existing tree, which is what lets the
  * fresh instance reuse the dead one's path. AN ABSENT INSTANCE HAS NOTHING TO CLOSE; an AGENTLESS workspace (#2534: codex
@@ -174,24 +175,21 @@ export function endFinishedReviewers(agents: { label: string; status: string; }[
  * observation that changes what a reader would want to know is written to the absences ledger, so the refusal
  * {@link spawnableReviewer} keeps making is readable from an org read and not only from a tick's stderr.
  */
-function reconcileOpenReviewer({ session, pr, agents, registry }: { session: string; pr: number; agents: { label: string; status: string; }[]; registry: Record<string, ReviewerInstance>; }, deps: { now: number; run: (args: string[]) => string; warn: (line: string) => void; recordAbsence?: (line: object) => void; }): boolean {
+function reconcileOpenReviewer({ session, pr, agents, before }: { session: string; pr: number; agents: { label: string; status: string; }[]; before: ReviewerInstance; }, deps: { now: number; run: (args: string[]) => string; warn: (line: string) => void; recordAbsence?: (line: object) => void; }): ReviewerInstance | null {
   const complete = listingIsComplete(agents);
   const holders = agents.filter((a) => a.label === session);
   // the one that holds an agent speaks for the instance: a duplicate with none must not make a live reviewer look dead (#3482)
   const holder = holders.find((h) => !hasNoAgent(h)) ?? holders[0];
   const agentless = holder !== undefined && hasNoAgent(holder);
-  const before = registry[session];
   const seen = observeOpenReviewer(before, { listed: holder !== undefined && !agentless, complete, agentless });
   // CLOSED BEFORE THE KEY GOES (#2534): the label is what blocks the next spawn, so a key cleared over a workspace that
   // will not close would only trade this refusal for the spawn's. A close that fails keeps the key one tick short of dead.
   const stuck = seen.entry === null && agentless && !closeReviewer(session, deps);
   const dead = seen.entry === null && !stuck;
-  if (dead) delete registry[session];
-  else registry[session] = seen.entry ?? { ...before, absentTicks: REVIEWER_DEAD_AFTER_TICKS - 1, absentNoted: "close-failed" };
+  const kept = dead ? null : seen.entry ?? { ...before, absentTicks: REVIEWER_DEAD_AFTER_TICKS - 1, absentNoted: "close-failed" };
   const event = stuck ? "close-failed" : seen.event;
   if (event !== null) noteAbsence({ session, pr, event, ticks: seen.absentTicks, complete, agentless }, deps);
-  if (!dead) noteDuplicates({ session, pr, holders }, registry[session], deps);
-  return dead;
+  return kept === null ? null : withDuplicatesNoted({ session, pr, holders }, kept, deps);
 }
 
 /**
@@ -237,20 +235,18 @@ function noteAbsence({ session, pr, event, ticks, complete, agentless }: { sessi
 /**
  * A workspace with NO AGENT under a label whose other workspace HOLDS one (#3482), written to the absences ledger ONCE, so the
  * duplicate is seen while the pull request is open and not only the day the teardown cannot end it. `duplicateNoted` on the registry
- * entry (the caller's copy) is what makes it once, and is dropped when the duplicate goes so a later one is reported again.
+ * entry is what makes it once, and is dropped when the duplicate goes so a later one is reported again. Returns the entry with
+ * `duplicateNoted` brought up to date; `entry` itself is not changed.
  */
-function noteDuplicates({ session, pr, holders }: { session: string; pr: number; holders: { status: string; }[]; }, entry: ReviewerInstance, deps: { now: number; warn: (line: string) => void; recordAbsence?: (line: object) => void; }) {
+function withDuplicatesNoted({ session, pr, holders }: { session: string; pr: number; holders: { status: string; }[]; }, entry: ReviewerInstance, deps: { now: number; warn: (line: string) => void; recordAbsence?: (line: object) => void; }): ReviewerInstance {
   const duplicates = holders.some((h) => !hasNoAgent(h)) ? holders.filter(hasNoAgent).length : 0;
-  if (duplicates === 0) {
-    delete entry.duplicateNoted;
-    return;
-  }
-  if (entry.duplicateNoted === duplicates) return;
-  entry.duplicateNoted = duplicates;
+  if (duplicates === 0) return withoutKeys(entry, "duplicateNoted");
+  if (entry.duplicateNoted === duplicates) return entry;
   deps.recordAbsence?.({ session, pr, at: new Date(deps.now).toISOString(), event: "duplicate-agentless", duplicates,
     presence: `${duplicates} workspace(s) with no agent beside one that holds one` });
   deps.warn(`reviewer teardown: "${session}" for OPEN PR #${pr} has ${duplicates} more workspace(s) under its label that hold NO agent `
     + `-- the ending closes every workspace under the label, so they go with it.`);
+  return { ...entry, duplicateNoted: duplicates };
 }
 
 /**

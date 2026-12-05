@@ -123,7 +123,7 @@ function fixture(issues: Record<number, ReturnType<typeof issue>>) {
 }
 
 test("the arguments claude is launched with EQUAL agentArgs(profile, { headless }) for the per-row engineer profile, with the given caps", async () => {
-  const { f, launch } = await succeededRun();
+  const { launch } = await succeededRun();
   const profile = profileFor("ready-row-unclaimed") as { kind: string; model: string; effort: string };
   assert.deepEqual(launch.args, agentArgs(profile, { headless: CAPS }), "a script that built its own flags is red");
   assert.equal(launch.args[launch.args.indexOf("--max-turns") + 1], "40");

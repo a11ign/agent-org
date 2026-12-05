@@ -5,6 +5,7 @@ import { test } from "node:test";
 import { eventsOfTranscript, ToolRead, Tokens } from "./store.ts";
 import { BETWEEN, duration, Phase, PHASES, renderWaterfall, Spend, Repeat, waterfall } from "./waterfall.ts";
 import { testEach } from "../lib/test-each.ts";
+import { withoutKeys } from "../lib/without-keys.ts";
 
 const REPO_ROW = 9001;
 const PR = 9100;
@@ -68,7 +69,6 @@ const ROW = [
 const phaseOf = (wf: { start?: number|null; end?: number|null; open?: boolean; whole?: { wallClockMs: number; workingMs: number; waits: Wait[]; unexplainedMs: number; }; phases: any; between?: Phase; spend?: Spend&{ bySession: Record<string,Spend>; }; repeats?: Repeat[]; rows?: number[]; }, name: string) => wf.phases.find((phase: { phase: any; }) => phase.phase === name);
 const iso = (ms: string|number|Date) => new Date(ms).toISOString().slice(11, 19);
 const bounds = (phase: { runs: any[]; }) => phase.runs.map((one: { from: any; end: any; }) => `${iso(one.from)}-${iso(one.end)}`);
-const waitingMs = (one: { wallClockMs: number; workingMs: number; unexplainedMs: number; }) => one.wallClockMs - one.workingMs - one.unexplainedMs;
 
 test("PHASES: the eight, in order, each bounded by the records the definition names", () => {
   const wf = waterfall({ events: ROW, now: NOW });
@@ -134,7 +134,7 @@ test("TOOL (#3669): a long tool call is a WAITING source named from the turn's o
   assert.match(named.waits[0].label, /^tool running \(worker-9001, 1 call\)$/);
   assert.equal(named.workingMs, 10 * 1000, "the two turns' own seconds");
   assert.equal(named.unexplainedMs, 7 * MINUTE - 10 * 1000 - 6 * MINUTE, "10:00:05-:07 and 10:06:12-10:07:00, the harness's seconds around the call");
-  const withoutField = build(fromTranscript.map(({ toolMs, ...event }) => event));
+  const withoutField = build(fromTranscript.map((event) => withoutKeys(event, "toolMs")));
   assert.deepEqual(withoutField.waits, [], "this is the assertion that goes RED when `toolMs` is not read");
   assert.equal(withoutField.unexplainedMs, named.unexplainedMs + 6 * MINUTE, "what the field names is exactly what was unexplained without it");
   assert.match(renderWaterfall(waterfall({ events: [...row, ...fromTranscript], now: NOW }), { title: "#9001", now: NOW }).join("\n"), /tool running \(worker-9001, 1 call\)/);

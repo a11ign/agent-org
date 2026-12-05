@@ -15,7 +15,7 @@ import { ACTION, wakeCache } from "./wake-cache.ts";
 import { budgetedGh, budgetLine, githubEventsOfMerged, githubEventsOfNamed, githubSummary, httpStatusOf, ingestDeferrals, ingestTranscripts, isAggregate, isMap, isWakeCache, listMergedPulls, listOpenRows, meteredGhApi, NOT_HELD, parseAggregateArgs, parseArgs, parseMapArgs, parseWakeCacheArgs, parseWeek, readListings, render, resolveSubject, splitHttp, waterfallsOf, writeSwimlanes } from "./trace.ts";
 import { tmpDir } from "../lib/tmp-fixture.ts";
 import { testEach } from "../lib/test-each.ts";
-import { readValidators, saveValidators } from "./publish.ts";
+import { readValidators, saveValidators, type Validators } from "./publish.ts";
 
 const ROW_REPO = "a11ign/a11ign";
 const at = (iso: string) => Date.parse(iso);
@@ -823,7 +823,7 @@ const rowPages = (etag = 'W/"a"', timeline = []) => ({ [ROW_12]: { etag, body: {
 
 test("VALIDATED (#4097): a row's own record is asked with the ETag it was given, a 304 reads nothing again, and a changed reply replaces what was kept", () => {
   const github = fakeGithub(rowPages());
-  const held = {};
+  const held: Validators = new Map();
   const first = meteredGhApi({ held, now: 1, run: github.run });
   assert.equal(first([ROW_12]).user.login, "someone");
   assert.deepEqual(github.asked[0], ["-i", ROW_12], "NEGATIVE CONTROL: with nothing held the request carries no validator");
@@ -835,14 +835,14 @@ test("VALIDATED (#4097): a row's own record is asked with the ETag it was given,
   const third = meteredGhApi({ held, now: 3, run: fakeGithub(rowPages('W/"b"')).run });
   assert.equal(third([ROW_12]).user.login, "someone");
   assert.equal(third.validators.unchanged(ROW_12), false, "POSITIVE CONTROL: a changed record is a 200, read whole");
-  assert.equal(held[ROW_12].etag, 'W/"b"', "and the new ETag replaces the old");
+  assert.equal(held.get(ROW_12)?.etag, 'W/"b"', "and the new ETag replaces the old");
 });
 
 test("VALIDATED (#4097): a timeline and a list are never sent a validator, even when one is held for the path", () => {
   const github = fakeGithub({ ...rowPages(), "repos/a11ign/a11ign/pulls": { etag: 'W/"l"', body: [] } });
   const timeline = `${ROW_12}/timeline?per_page=100&page=1`;
   const stale = (etag: string) => ({ etag, value: ["stale"], used: 1 });
-  const held = { [timeline]: stale('W/"t"'), "repos/a11ign/a11ign/pulls": stale('W/"l"'), [ROW_12]: stale('W/"a"') };
+  const held: Validators = new Map([[timeline, stale('W/"t"')], ["repos/a11ign/a11ign/pulls", stale('W/"l"')], [ROW_12, stale('W/"a"')]]);
   const reader = meteredGhApi({ held, now: 2, run: github.run });
   assert.deepEqual(reader([timeline]), [], "the timeline came whole, not the stale copy");
   assert.deepEqual(reader(["-X", "GET", "repos/a11ign/a11ign/pulls", "-f", "state=closed"]), [], "so did the list");
@@ -853,13 +853,13 @@ test("VALIDATED (#4097): a timeline and a list are never sent a validator, even 
 
 test("VALIDATED (#4097): a missing or corrupt store of validators asks for everything, and says so when it was there", () => {
   const dir = tmpDir("validators-");
-  assert.deepEqual(readValidators(dir), {}, "no file: no validators");
+  assert.deepEqual(readValidators(dir), new Map(), "no file: no validators");
   writeFileSync(join(dir, ".validators.json"), "{not json");
   const said: any[] = [];
   const original = console.error;
   console.error = (line) => said.push(line);
   try {
-    assert.deepEqual(readValidators(dir), {});
+    assert.deepEqual(readValidators(dir), new Map());
   } finally {
     console.error = original;
   }
@@ -867,10 +867,10 @@ test("VALIDATED (#4097): a missing or corrupt store of validators asks for every
   const github = fakeGithub(rowPages());
   meteredGhApi({ held: readValidators(dir), run: github.run })([ROW_12]);
   assert.deepEqual(github.asked[0], ["-i", ROW_12], "it fell back to an unconditional request, never to a skipped read");
-  const held = {};
+  const held: Validators = new Map();
   meteredGhApi({ held, now: 1, run: github.run })([ROW_12]);
   saveValidators({ out: dir, held, now: 1 });
-  assert.equal(readValidators(dir)[ROW_12].etag, 'W/"a"', "POSITIVE CONTROL: a store that was written is read back");
+  assert.equal(readValidators(dir).get(ROW_12)?.etag, 'W/"a"', "POSITIVE CONTROL: a store that was written is read back");
 });
 
 /** Rows 12 and 14 and agent-org's pull request 5, the three subjects `NAMING_WAKES` name, behind a fake GitHub. */
@@ -878,7 +878,7 @@ const namedPages = (etag = 'W/"a"', timeline = []) => ({ ...rowPages(etag, timel
   "repos/a11ign/a11ign/issues/14": { etag: 'W/"14"', body: { created_at: "2026-09-29T10:00:00Z", user: { login: "someone" } } }, "repos/a11ign/a11ign/issues/14/timeline": { etag: 'W/"t"', body: [] },
   "repos/a11ign/agent-org/pulls/5": { etag: 'W/"5"', body: { created_at: "2026-09-29T10:00:00Z", user: { login: "someone" } } }, "repos/a11ign/agent-org/issues/5/timeline": { etag: 'W/"t"', body: [] } });
 test("SKIPPED (#4097): a row whose record answers 304 and whose first reading the store holds costs one call, a changed row is read whole, and a pull request is read whole either way", () => {
-  const held = {};
+  const held: Validators = new Map();
   const readWith = ({ pages, filedRows = [12, 14] }) => {
     const github = fakeGithub(pages);
     const gh = meteredGhApi({ held, now: 2, run: github.run });
@@ -899,21 +899,21 @@ test("SKIPPED (#4097): a row whose record answers 304 and whose first reading th
 });
 
 test("SKIPPED (#4097): a row whose reading the budget cut off forgets its validator, so the next run asks for it whole", () => {
-  const held = {};
+  const held: Validators = new Map();
   const full = fakeGithub(namedPages());
   const warm = meteredGhApi({ held, now: 1, run: full.run });
   warm([ROW_12]);
-  assert.ok(held[ROW_12], "the record of row 12 was read, and its validator kept");
+  assert.ok(held.get(ROW_12), "the record of row 12 was read, and its validator kept");
   const github = fakeGithub(namedPages('W/"b"', [blockedAt("2026-09-29T11:10:00Z")]));
   const gh = meteredGhApi({ held, now: 2, run: github.run });
   const bounded = budgetedGh({ gh, budget: 1 });
   const { unread } = githubEventsOfNamed({ held: [...NAMING_WAKES, { kind: "filed", source: "github", row: 12, pr: null, repo: null }], since: NAMED_WEEK, rowRepo: NAMED_ROW_REPO, gh: bounded, validators: gh.validators });
   assert.ok(unread.includes("row 12"), "the budget stopped it between the record and the timeline");
-  assert.equal(held[ROW_12], undefined, "so no validator is kept for a row whose new events were not read");
+  assert.equal(held.get(ROW_12), undefined, "so no validator is kept for a row whose new events were not read");
 });
 
 test("SKIPPED (#4097): a pull request whose reading the budget cut off forgets the validator of ITS record (pulls/N), and no other subject's", () => {
-  const held = {};
+  const held: Validators = new Map();
   const PULL_5 = "repos/a11ign/agent-org/pulls/5";
   const pullWakes = repeated("worker-13/pr-review-blocked/pr-agent-org#5");
   const filed = [12, 14].map((row) => ({ kind: "filed", source: "github", row, pr: null, repo: null }));
@@ -923,12 +923,12 @@ test("SKIPPED (#4097): a pull request whose reading the budget cut off forgets t
     return githubEventsOfNamed({ held: [...NAMING_WAKES, ...filed], since: NAMED_WEEK, rowRepo: NAMED_ROW_REPO, gh: bounded, validators: gh.validators });
   };
   read({ pages: namedPages(), budget: 100 });
-  assert.ok(held[PULL_5], "POSITIVE CONTROL: a whole reading keeps the pull request's validator");
+  assert.ok(held.get(PULL_5), "POSITIVE CONTROL: a whole reading keeps the pull request's validator");
   const gh = meteredGhApi({ held, now: 2, run: fakeGithub({ ...namedPages(), [PULL_5]: { etag: 'W/"5b"', body: { created_at: "2026-09-29T10:00:00Z", user: { login: "someone" } } } }).run });
   const { unread } = githubEventsOfNamed({ held: [...pullWakes, ...filed], since: NAMED_WEEK, rowRepo: NAMED_ROW_REPO, gh: budgetedGh({ gh, budget: 1 }), validators: gh.validators });
   assert.deepEqual(unread, ["agent-org#5"], "the budget stopped it between the record and the timeline");
-  assert.equal(held[PULL_5], undefined, "so the validator of the record it used is dropped, not the issue key it never used");
-  assert.ok(held[ROW_12], "NEGATIVE CONTROL: a subject this run did not touch keeps its validator");
+  assert.equal(held.get(PULL_5), undefined, "so the validator of the record it used is dropped, not the issue key it never used");
+  assert.ok(held.get(ROW_12), "NEGATIVE CONTROL: a subject this run did not touch keeps its validator");
 });
 
 test("NAMED (#3688): the footer says how many subjects the wakes name that were not read, and which could not be", () => {

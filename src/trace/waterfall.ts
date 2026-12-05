@@ -672,23 +672,21 @@ function betweenRuns(runs: Resolved[], holes: Span[], held: { working: Span[]; s
 }
 
 function spendOf(turns: TraceEvent[]): Spend & { bySession: Record<string, Spend>; } {
-  const total = { ...emptySpend(), bySession: ({} as Record<string, Spend>) };
+  let total = emptySpend();
+  const bySession: Record<string, Spend> = {};
   for (const turn of turns) {
-    addTurn(total, turn);
-    addTurn(total.bySession[turn.session] ??= emptySpend(), turn);
+    total = withTurn(total, turn);
+    bySession[turn.session] = withTurn(bySession[turn.session] ?? emptySpend(), turn);
   }
-  return total;
+  return { ...total, bySession };
 }
 
-/** The store's own `costUsd`; a turn with none is unpriced and is NOT zero dollars. */
-function addTurn(spend: Spend, turn: TraceEvent) {
-  spend.turns += 1;
+/** `spend` with `turn` counted in, by the store's own `costUsd`; a turn with none is unpriced and is NOT zero dollars. The caller's spend is not changed. PURE. */
+function withTurn(spend: Spend, turn: TraceEvent): Spend {
   const tokens = turn.tokens;
-  spend.tokens += tokens ? tokens.input + tokens.output + tokens.cacheRead + tokens.cacheWrite5m + tokens.cacheWrite1h : 0;
-  if (typeof turn.costUsd === "number") {
-    spend.dollars += turn.costUsd;
-    spend.priced += 1;
-  } else spend.unpriced += 1;
+  const counted = { ...spend, turns: spend.turns + 1, tokens: spend.tokens + (tokens ? tokens.input + tokens.output + tokens.cacheRead + tokens.cacheWrite5m + tokens.cacheWrite1h : 0) };
+  if (typeof turn.costUsd === "number") return { ...counted, dollars: spend.dollars + turn.costUsd, priced: spend.priced + 1 };
+  return { ...counted, unpriced: spend.unpriced + 1 };
 }
 
 function phaseOf(phase: string, built: Built, { runs, exclusive, turns, repeats }: { runs: Run[]; exclusive: number; turns: TraceEvent[]; repeats: Repeat[]; }): Phase {

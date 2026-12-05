@@ -31,6 +31,7 @@ import { CANARY_STATE_FILE } from "../org-health/claim-and-tick-readings.ts";
 import { DEFAULT_CANARY_OPTIONS } from "../org-health.ts";
 import { machineryFlagOn, parseCanaryState, type CanaryState } from "../org-health/fleet-build-readings.ts";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { attempt } from "../lib/attempt.ts";
 
 /**
  * What the live tick reads the host with. `labelEvents` (#4789) is the tracker's row history, so a merge counts only from when THIS session's label
@@ -208,7 +209,7 @@ function evaluateClaims({ rows, claimedComments, openPrs, mergedPrs, elsewhere, 
   for (const unit of units) {
     const prefix = `${unit.tracker.key}#`;
     const mine = others.find((o) => o.unit === unit);
-    scopedInto(after, prefix, mine === undefined ? scopedView(before, prefix) : nextStallState(scopedView(before, prefix), mine.readings, now));
+    Object.assign(after, scopedUnder(prefix, mine === undefined ? scopedView(before, prefix) : nextStallState(scopedView(before, prefix), mine.readings, now)));
   }
   // a memory entry of a key this tick was not asked about (a tracker no longer declared, or no tracker list at all) is nobody's to forget here
   for (const [slot, entry] of Object.entries(before)) {
@@ -229,10 +230,10 @@ function evaluateClaims({ rows, claimedComments, openPrs, mergedPrs, elsewhere, 
     const { key, repo: trackerRepo } = unit.tracker;
     const prefix = `${key}#`;
     const mine = others.find((o) => o.unit === unit);
-    if (mine === undefined) { scopedInto(ackedAfter, prefix, scopedView(acked, prefix)); continue; }
+    if (mine === undefined) { Object.assign(ackedAfter, scopedUnder(prefix, scopedView(acked, prefix))); continue; }
     const told = restartNotices({ readings: mine.readings, sessions, acked: scopedView(acked, prefix),
       delivered: (causeKey) => nudgeDeliveredAt(wakeLedger(), scopedCauseKey(key, causeKey)) !== null });
-    scopedInto(ackedAfter, prefix, told.after);
+    Object.assign(ackedAfter, scopedUnder(prefix, told.after));
     for (const order of [...claimStalledOrders(mine.readings, now), ...told.orders, ...mine.closes]) orders.push(namespacedOrder(order, key, trackerRepo));
   }
   for (const [slot, value] of Object.entries(acked)) {
@@ -468,11 +469,10 @@ function readAckedSessions(path: string): Record<string, string> {
 
 function writeAckedSessions(path: string, acked: Record<string, string>, log: (line: string) => void) {
   const text = `${JSON.stringify(acked, null, 2)}\n`;
-  try {
+  const written = attempt(() => {
     if (text !== `${JSON.stringify(readAckedSessions(path), null, 2)}\n`) writeFileSync(path, text);
-  } catch (err: any) {
-    log(`claim-stall: the restart memory could not be written (${String(err?.message ?? err).split("\n")[0]}) -- a restart notice may be offered again.\n`);
-  }
+  });
+  if (!written.ok) log(`claim-stall: the restart memory could not be written (${String((written.error as any)?.message ?? written.error).split("\n")[0]}) -- a restart notice may be offered again.\n`);
 }
 
 /**
@@ -503,9 +503,9 @@ function namespacedOrder(order: import("../claim-stall.ts").StallOrder, key: str
     prompt: `${order.prompt}\n\nTHIS ROW IS \`${ref}\` OF \`${repo}\`, NOT THE PRIMARY'S #${row}: put \`--repo ${repo}\` on every \`gh\` command that names it, and read its number as \`${ref}\`.` };
 }
 
-/** `scopedView`'s inverse: `view`'s entries written into `into` under `prefix`. */
-function scopedInto<T>(into: Record<string, T>, prefix: string, view: Record<string, T>) {
-  for (const [slot, entry] of Object.entries(view)) into[`${prefix}${slot}`] = entry;
+/** `scopedView`'s inverse: `view`'s entries, each under `prefix`. PURE. */
+function scopedUnder<T>(prefix: string, view: Record<string, T>): Record<string, T> {
+  return Object.fromEntries(Object.entries(view).map(([slot, entry]) => [`${prefix}${slot}`, entry]));
 }
 
 /** One tracker's entries of a memory (those under `prefix`, `agent-org#`), with the prefix taken off, so the readers that key by row see their own rows. */

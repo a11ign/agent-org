@@ -144,6 +144,15 @@ test("a state file that is not JSON is replaced, and said", () => {
   assert.equal(JSON.parse(readFileSync(paths.state, "utf8")).delivered["api-pool-low\tp"], T0 + 1000);
 });
 
+test("a state file whose counts are not an object fails open: the order is delivered, it is said, and the file is left as it was", () => {
+  const { tick, paths, said } = harness();
+  writeFileSync(paths.state, JSON.stringify({ counts: null }));
+  const orders = [order("api-pool-low", "p")];
+  assert.deepEqual(tick(orders, T0), orders, "FAIL OPEN: the order is delivered");
+  assert.match(said.join(""), /org-health-suppression: could not run/);
+  assert.equal(readFileSync(paths.state, "utf8"), JSON.stringify({ counts: null }), "no repaired state is written over it");
+});
+
 test("the log keeps its newest half past the cap: a standing signal cannot fill the disk", () => {
   const { tick, paths, logLines } = harness();
   tick([order("api-pool-low", "p")], T0);

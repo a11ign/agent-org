@@ -3,6 +3,7 @@ import { dirname } from "node:path";
 import { reviewerInstance } from "../../review-attribution.ts";
 import { herdrRun } from "../reads.ts";
 import { MS_PER_MINUTE, REVIEWER_REGISTRY_FILE, REVIEWER_STATE_DIR } from "../vocabulary.ts";
+import { attempt } from "../../lib/attempt.ts";
 
 /** Every change of the credential's `last_refresh`, one JSON line each -- the reading ruling 2 asked for. */
 export const REVIEWER_REFRESH_LEDGER_FILE = "reviewer-refreshes";
@@ -78,14 +79,13 @@ export function reviewerAuthTick({ orders, dir = REVIEWER_STATE_DIR, authFile = 
   const ledgerPath = `${dir}/${REVIEWER_REFRESH_LEDGER_FILE}`;
   const lines = refreshLedgerLines({ ledger: readRefreshLedger(ledgerPath), lastRefresh,
     live: Object.keys(instances), failures, now });
-  try {
+  const appended = attempt(() => {
     if (lines.length > 0) {
       mkdirSync(dirname(ledgerPath), { recursive: true });
       appendFileSync(ledgerPath, lines.map((l) => `${JSON.stringify(l)}\n`).join(""));
     }
-  } catch (err) {
-    log(`reviewer-auth: could not append ${ledgerPath} (${String((err as any)?.message ?? err).split("\n")[0]}) -- the order below is unaffected.\n`);
-  }
+  });
+  if (!appended.ok) log(`reviewer-auth: could not append ${ledgerPath} (${String((appended.error as any)?.message ?? appended.error).split("\n")[0]}) -- the order below is unaffected.\n`);
   return reviewerAuthOrders(failures, lastRefresh);
 }
 

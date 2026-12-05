@@ -7,10 +7,11 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { parseLedger } from "../wakes-per-row.ts";
 import { emptyState, fingerprint, HEAD_BYTES, loadState, planRead, saveState, STATE_VERSION, stateFileFor } from "./ingest-state.ts";
-import { openStore, QUIET_MS, readStore } from "./store.ts";
+import { QUIET_MS, readStore } from "./store.ts";
 import type { TraceEvent } from "./store.ts";
 import { ingestTranscripts, render } from "./trace.ts";
 import { tmpDir } from "../lib/tmp-fixture.ts";
+import { withoutKeys } from "../lib/without-keys.ts";
 
 const ROW_REPO = "a11ign/a11ign";
 const at = (iso: string) => Date.parse(iso);
@@ -257,7 +258,7 @@ test("(6b) a state written at the PREVIOUS version is a cold start naming the ve
   w.run();
   const state = JSON.parse(readFileSync(w.statePath, "utf8"));
   assert.equal(afterTool(w.stored())?.toolMs, 6 * 60 * 1000, "POSITIVE CONTROL: a read by this build measures the tool, so the stripped copy below is the only reason it is absent");
-  writeFileSync(w.storePath, readFileSync(w.storePath, "utf8").split("\n").filter(Boolean).map((line) => { const { toolMs, ...old } = JSON.parse(line); return JSON.stringify(old); }).join("\n") + "\n");
+  writeFileSync(w.storePath, readFileSync(w.storePath, "utf8").split("\n").filter(Boolean).map((line) => JSON.stringify(withoutKeys(JSON.parse(line), "toolMs"))).join("\n") + "\n");
   writeFileSync(w.statePath, JSON.stringify({ ...state, version: PREVIOUS, storeBytes: statSync(w.storePath).size }));
   assert.equal("toolMs" in afterTool(w.stored()), false, "POSITIVE CONTROL: the store now holds the turn as it was stored before the field existed");
   const rerun = w.run();

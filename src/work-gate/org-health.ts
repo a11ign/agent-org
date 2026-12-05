@@ -48,7 +48,7 @@ import { subjectRef, subjectMention } from "../review-attribution.ts";
 import { readRulings, unreadableLine, rulingTick } from "../ruling-record.ts";
 import { homeProjectDeclaration } from "../project-config.ts";
 import { readReleaseFacts, registryDistTags, remoteTagExists, splitHeldOnSatisfied, heldOnSatisfiedOrders, umbrellaEdges, umbrellaEdgeOrders } from "./held-on-satisfied-orders.ts";
-import { referencesOf, releaseReferencesOf, waitItemOf, staleWaits, bareWaits, manualWaits, parseWaits, liftableHolds, isItemWait } from "../wait-condition.ts";
+import { referencesOf, waitItemOf, staleWaits, bareWaits, manualWaits, parseWaits, liftableHolds, isItemWait } from "../wait-condition.ts";
 import { stallReasonOf, ownerOfPr, reviewGateOf } from "./pr-orders/pr-gate-readings.ts";
 import { reviewHeadsOf } from "./pr-orders.ts";
 import { claimedScopesOf, scopeAddedReadings, scopeAddedOrders } from "./scope-added-orders.ts"; // #4759
@@ -60,6 +60,7 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { join } from "node:path";
 import { rows } from "../plugins/rows.ts";
+import { attempt } from "../lib/attempt.ts";
 
 /** Where the fleet watch writes the capture ledger (#2979), under the project checkout: `packages/control/src/fleet-watch.mjs`'s `DEFAULT_CAPTURES_STATE_PATH`. */
 export const FLEET_CAPTURES_LEDGER = "runs/fleet-captures-state.json";
@@ -345,11 +346,8 @@ export function boardRowsOf(openRowsRead: any[], claimedComments: any[] | null |
  * is said on `log` and never reaches the tick, since the next tick asks again.
  */
 export function postBoardTruth(audit: ReturnType<typeof boardTruthAudit>, { now, repo = repoNow(), run = defaultRun, post = postDaysTable, log = (line) => process.stderr.write(`${line}\n`) }: { now: number; repo?: string; run?: (args: string[]) => string; post?: typeof postDaysTable; log?: (line: string) => void; }): void {
-  try {
-    post({ audit, day: editionDay(new Date(now)), repo, run, now, readProse: readProseAndOrder({ repo, log }) });
-  } catch (error) {
-    log(`board-truth: the day's table was not posted (${error instanceof Error ? error.message.split("\n")[0] : error}); the next tick asks again`);
-  }
+  const posted = attempt(() => post({ audit, day: editionDay(new Date(now)), repo, run, now, readProse: readProseAndOrder({ repo, log }) }));
+  if (!posted.ok) log(`board-truth: the day's table was not posted (${posted.error instanceof Error ? posted.error.message.split("\n")[0] : posted.error}); the next tick asks again`);
 }
 
 /**
@@ -372,11 +370,8 @@ function readProseAndOrder({ repo, log }: { repo: string; log: (line: string) =>
       const facts = readLabelFacts({ run: input.run, repo, number });
       const refusal = facts === null ? "the row's state and newest comment could not be read" : answerLabelRefusal({ ...facts, session: route, labelledAt: labelledAtOf(prose, number, route) });
       if (refusal !== null) { log(`board-truth: ${ANSWER_PREFIX}${route} was not added to #${number}: ${refusal}`); continue; }
-      try {
-        rows().addLabelToRowByApi({ repo, number, label: `${ANSWER_PREFIX}${route}`, run: input.run });
-      } catch (error) {
-        log(`board-truth: ${ANSWER_PREFIX}${route} was not added to #${number} (${error instanceof Error ? error.message.split("\n")[0] : error})`);
-      }
+      const added = attempt(() => rows().addLabelToRowByApi({ repo, number, label: `${ANSWER_PREFIX}${route}`, run: input.run }));
+      if (!added.ok) log(`board-truth: ${ANSWER_PREFIX}${route} was not added to #${number} (${added.error instanceof Error ? added.error.message.split("\n")[0] : added.error})`);
     }
     return prose;
   };
@@ -402,14 +397,15 @@ function readLabelFacts({ run, repo, number }: { run: (args: string[]) => string
  * `onReleaseRuns` hands the project's runs to the canary, which costs no second call.
  */
 export function orgHealthTogether(args: Parameters<typeof orgHealthNow>[0], io: Parameters<typeof orgHealthNow>[1], gh: { repo: string; openRowsRead: any[] | null | undefined; claimedComments?: any[] | null; now: number; onReleaseRuns?: (runs: import("../org-health/sweep-readings.ts").ReleaseRuns | null) => void; onBoardTruthOffers?: (count: number | null) => void; }) {
-  const herdr = gh.openRowsRead == null ? null : readAgents(); // ONCE, outside the rehearsal: `readBoardFacts` would list the herdr agents again inside it
+  const openRowsRead = gh.openRowsRead ?? null;
+  const herdr = openRowsRead === null ? null : readAgents(); // ONCE, outside the rehearsal: `readBoardFacts` would list the herdr agents again inside it
   const reads = readWithFirstWaveTogether((run) => {
     const releaseRuns = readReleaseRuns(run, gh.repo);
     const releaseFailures = readReleaseFailures(run, releaseRepositories(), { known: { [gh.repo]: releaseRuns } });
     const fleetBuild = readFleetBuildIncidents(run, gh.repo);
     const teamAccess = readTeamAccess(run);
     const lastMerge = readLatestMerge(run, mergeRepositories());
-    const board = gh.openRowsRead == null ? undefined : readBoardGh({ openRowsRead: gh.openRowsRead, claimedComments: gh.claimedComments, now: gh.now, repo: gh.repo, run, agents: () => herdr });
+    const board = openRowsRead === null ? undefined : readBoardGh({ openRowsRead, claimedComments: gh.claimedComments, now: gh.now, repo: gh.repo, run, agents: () => herdr });
     return { releaseRuns, releaseFailures, fleetBuild, teamAccess, lastMerge, board };
   });
   gh.onReleaseRuns?.(reads.releaseRuns);

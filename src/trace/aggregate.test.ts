@@ -22,7 +22,7 @@ const WEEK_A = at("2026-09-21T00:00:00Z");
 const WEEK_B = at("2026-09-28T00:00:00Z");
 const NOW = at("2026-10-06T00:00:00Z");
 const HELD_FROM = at("2026-09-21T00:00:00Z"); // the store's first transcripts: the start of week A, so both weeks are complete
-const near = (actual: unknown, expected: number) => assert.ok(Math.abs(actual - expected) < 1e-9, `${actual} is not ${expected}`);
+const assertNear = (actual: unknown, expected: number) => assert.ok(Math.abs(actual - expected) < 1e-9, `${actual} is not ${expected}`);
 
 const SONNET = "claude-sonnet-5-5";
 let serial = 0;
@@ -129,8 +129,8 @@ test("PER ROW: p50 and p90 of dollars and tokens, EACH WEEK ITS OWN (positive co
   // Row 101 = 1 + 2 + 0.5 (the product-manager turn that WROTE to it); row 102 = 5 priced, its other turn unpriced.
   assert.deepEqual([a.dollars.n, a.dollars.p50, a.dollars.p90], [2, 3.5, 5]);
   // Row 201 = 9.6 + 0.1 + 0.3; row 202 = 19.6 + 0.4 (the open row 301's 100 is in neither).
-  near(/** @type {number} */ (b.dollars.p50), 10);
-  near(/** @type {number} */ (b.dollars.p90), 20);
+  assertNear(/** @type {number} */ (b.dollars.p50), 10);
+  assertNear(/** @type {number} */ (b.dollars.p90), 20);
   // Tokens: row 101 = 910 + 860 + 320; row 102 = 430 + 110.
   assert.deepEqual([a.tokens.p50, a.tokens.p90], [540, 2090]);
   assert.notEqual(a.dollars.p50, b.dollars.p50);
@@ -185,8 +185,8 @@ test("OVERHEAD: turns naming no row, with each standing session on its own line;
   // Overhead = ceo 4 + product-manager 2 = 6 of the week's priced 15.5 (1+2+5+4+2+1+0.5), and 1340 of its 4090 tokens (920 + 420).
   assert.equal(overhead.dollars, 6);
   assert.equal(overhead.tokens, 1340);
-  near(/** @type {number} */ (overhead.share.dollars), 6 / 15.5);
-  near(/** @type {number} */ (overhead.share.tokens), 1340 / 4090);
+  assertNear(/** @type {number} */ (overhead.share.dollars), 6 / 15.5);
+  assertNear(/** @type {number} */ (overhead.share.tokens), 1340 / 4090);
   assert.deepEqual(overhead.bySession.map((own: { session: any; turns: any; dollars: any; onRows: { turns: any; dollars: any; }; }) => [own.session, own.turns, own.dollars, own.onRows.turns, own.onRows.dollars]), [["ceo", 1, 4, 0, 0], ["product-manager", 1, 2, 1, 0.5]]);
 });
 
@@ -201,7 +201,7 @@ test("CACHE-READ SHARE: cacheRead over the input side, against a hand-computed v
   // Week A: cacheRead 700+800+400+100+900+400+100+300 = 3700; input side (input + cacheRead + cacheWrite) 810+810+420+105+910+410+110+310 = 3885.
   const { cacheRead } = weekOf(report(), WEEK_A).spend;
   assert.deepEqual([cacheRead.cacheRead, cacheRead.inputSide], [3700, 3885]);
-  near(/** @type {number} */ (cacheRead.share), 3700 / 3885);
+  assertNear(/** @type {number} */ (cacheRead.share), 3700 / 3885);
 });
 
 test("REPEAT CLASSES: each class's count and dollars, each turn priced once, and the two that have no dollars say why", () => {
@@ -212,7 +212,7 @@ test("REPEAT CLASSES: each class's count and dollars, each turn priced once, and
   // Three wakes are not their session's first: PM's 2 and 3, and worker-202's second (which started no turn, so it costs nothing measured). Wake 3's first turn re-reads
   // (1000 x $2 + 100000 x $0.1) / 1e6 = 0.012; wake 2's turn is already the re-delivery's.
   assert.equal(byId.preamble.count, 3);
-  near(/** @type {number} */ (byId.preamble.dollars), 0.012);
+  assertNear(/** @type {number} */ (byId.preamble.dollars), 0.012);
   assert.equal(byId.preamble.tokens, 101000);
   // The reviewer's turn between its first review and the second: 0.3 (the 0.1 before the first review is not).
   assert.deepEqual([byId.rereview.count, byId.rereview.dollars], [1, 0.3]);
@@ -220,10 +220,10 @@ test("REPEAT CLASSES: each class's count and dollars, each turn priced once, and
   assert.deepEqual([byId.requeue.count, byId.requeue.dollars], [1, 0.4]);
   // The ceo's first turn after its compaction: (500 x $2 + 50000 x $0.1) / 1e6 = 0.006.
   assert.equal(byId.compaction.count, 1);
-  near(/** @type {number} */ (byId.compaction.dollars), 0.006);
+  assertNear(/** @type {number} */ (byId.compaction.dollars), 0.006);
   assert.deepEqual([byId["ci-rerun"].count, byId["ci-rerun"].dollars, byId["ci-rerun"].ms], [1, NOT_DERIVABLE, 15 * 60 * 1000]);
   assert.deepEqual([byId.deferred.count, byId.deferred.dollars], [0, NOT_HELD]);
-  near(total.dollars, 0.5 + 0.012 + 0.3 + 0.4 + 0.006);
+  assertNear(total.dollars, 0.5 + 0.012 + 0.3 + 0.4 + 0.006);
   assert.equal(total.tokens, classes.reduce((sum: any, entry: { tokens: any; }) => sum + entry.tokens, 0), "the headline's tokens are every class's, the not-derivable ones too");
   // agent-org#478: the ceo's compaction has no usage record for its summary call, so the compaction line, and the headline that sums it, omit that spend: a floor, counted once.
   assert.equal(byId.compaction.unmeasured, 1);
@@ -338,7 +338,7 @@ test("BY GATE CAUSE: repeats, distinct keys, median gap and dollars per cause, t
   // Wake 2's turn costs 1 and wake 3's costs 2; wake 4's costs 4 (the retry); wake 5's turn is unpriced, so answer-owed is not derivable (never 0) and a floor.
   assert.deepEqual(redelivered.causes.map((own: { dollars: any; floor: any; }) => [own.dollars, own.floor]), [[4, false], [3, false], [NOT_DERIVABLE, true]]);
   assert.equal(redelivered.count, redelivered.causes.reduce((sum: any, own: { count: any; }) => sum + own.count, 0), "the rows add up to the class");
-  near(/** @type {number} */ (redelivered.dollars), 7);
+  assertNear(/** @type {number} */ (redelivered.dollars), 7);
 });
 
 test("BY GATE CAUSE: the report prints the table under the re-delivered line, the dearest cause first; a week with no repeats prints none (positive control: week B does)", () => {
@@ -380,7 +380,7 @@ function assertAddsUp(own: { split: ArrayLike<unknown>|{ [s: string]: unknown; }
   const parts = Object.values(own.split);
   const priced = (value: any) => (typeof value === "number" ? value : 0);
   assert.equal(parts.reduce((sum, part) => sum + part.count, 0), own.count, `${own.cause}: after a change + unchanged + unexplained must be the cause's repeats`);
-  near(parts.reduce((sum, part) => sum + priced(part.dollars), 0), priced(own.dollars));
+  assertNear(parts.reduce((sum, part) => sum + priced(part.dollars), 0), priced(own.dollars));
 }
 
 test("SPLIT: one repeat after a release and one with no change in between read after a change 1 and unchanged 1, each with its own dollars; a change at or before the previous delivery, or after the repeat, is no change", () => {
@@ -446,8 +446,8 @@ test("SPLIT: a label going on or off the row is a change, and the class's split 
   assert.deepEqual(causeOf(entry, "answer-owed").split.afterChange.count, 1);
   for (const own of entry.causes) assertAddsUp(own);
   assert.equal(Object.values(entry.split).reduce((sum, share) => sum + share.count, 0), entry.count, "the class's three parts are its repeats");
-  near(Object.values(entry.split).reduce((sum, share) => sum + share.dollars, 0), entry.dollars);
-  near(entry.dollars, 10); // 3 + 5 + 2, as it was before the split
+  assertNear(Object.values(entry.split).reduce((sum, share) => sum + share.dollars, 0), entry.dollars);
+  assertNear(entry.dollars, 10); // 3 + 5 + 2, as it was before the split
 });
 
 test("SPLIT: a breakdown that does not add up is RED (the positive control the check names)", () => {
@@ -497,24 +497,24 @@ test("PHASE SHARE: each phase's share of the week's wall-clock and dollars, from
   const { phases } = phasedWeek();
   assert.deepEqual([phases.rows, phases.noRecord], [2, 1], "row 603 has a turn and no GitHub record: counted apart, in no share");
   assert.equal(phases.wallClockMs, 210 * MIN, "120 + 90");
-  near(phases.dollars, 11);
+  assertNear(phases.dollars, 11);
   const share = (name: string) => phases.shares.find((one: { phase: any; }) => one.phase === name);
   const minutes = { spec: 15, claim: 15, build: 80, verify: 0, review: 50, CI: 0, queue: 30, merge: 0, between: 20 };
   for (const [name, expected] of Object.entries(minutes)) {
     assert.equal(share(name).exclusiveMs, expected * MIN, `${name}: exclusive minutes`);
-    near(share(name).wallShare, expected / 210);
+    assertNear(share(name).wallShare, expected / 210);
   }
-  near(share("build").dollarShare, 10 / 11);
-  near(share("review").dollarShare, 1 / 11);
+  assertNear(share("build").dollarShare, 10 / 11);
+  assertNear(share("review").dollarShare, 1 / 11);
   assert.equal(share("review").unpriced, 1, "the unpriced turn is counted apart in its phase, and is not zero dollars");
-  near(phases.shares.reduce((sum: any, one: { wallShare: any; }) => sum + one.wallShare, 0), 1);
-  near(phases.shares.reduce((sum: any, one: { dollarShare: any; }) => sum + one.dollarShare, 0), 1);
+  assertNear(phases.shares.reduce((sum: any, one: { wallShare: any; }) => sum + one.wallShare, 0), 1);
+  assertNear(phases.shares.reduce((sum: any, one: { dollarShare: any; }) => sum + one.dollarShare, 0), 1);
 });
 
 test("PHASE SHARE POSITIVE CONTROL: a share that does not sum to the whole is RED, and a table that leaves a part out is never printed", () => {
   const rowEvents = (row: number) => PHASED_EVENTS.filter((event) => event.row === row || event.pr === row + 1000 || (event.pr === null && event.row === row));
   const real = [601, 602].map((row) => waterfall({ events: rowEvents(row), now: NOW }));
-  near(phaseShares(real).shares.reduce((sum, one) => sum + one.wallShare, 0), 1);
+  assertNear(phaseShares(real).shares.reduce((sum, one) => sum + one.wallShare, 0), 1);
   const dropped = structuredClone(real);
   dropped[0].phases.find((phase) => phase.phase === "build").exclusiveMs = 0; // a phase whose wall-clock is lost: the table would show 33% of this row missing
   assert.throws(() => phaseShares(dropped), /phase shares of wall-clock add up to 0\.\d+, not the whole/);
@@ -554,7 +554,7 @@ const oneRow = (events: { id: string; kind: string; source: string; at: number; 
 test("REPRICED: a stored turn of a model priced SINCE (claude-sonnet-5, stored null) prints priced, its dollars from PRICES and not from the line", () => {
   const week = weekOf(oneRow([storedAt("2026-09-22T10:00:00Z", "claude-sonnet-5", null)]), WEEK_A);
   const row9 = week.rows[0];
-  near(row9.dollars, (1000 * 2 + 500 * 10) / 1e6);
+  assertNear(row9.dollars, (1000 * 2 + 500 * 10) / 1e6);
   assert.deepEqual([row9.floor, row9.unpriced], [false, 0]);
   assert.deepEqual(week.spend.unpricedModels, []);
   assert.equal(week.perRow.noPrice, 0);
@@ -574,13 +574,13 @@ test("CODEX UNPRICED (#4057): the report prints the Codex turns it could not pri
 
 test("REPRICED: the stored figure is not trusted over PRICES (a line that says 99 for a turn PRICES puts at 0.007)", () => {
   const row9 = weekOf(oneRow([storedAt("2026-09-22T10:00:00Z", "claude-sonnet-5", 99)]), WEEK_A).rows[0];
-  near(row9.dollars, 0.007);
+  assertNear(row9.dollars, 0.007);
 });
 
 test("REPRICED, positive control: a Codex turn stored null stays UNPRICED (null, never 0) and its row stays a FLOOR of the Claude turn beside it", () => {
   const week = weekOf(oneRow([storedAt("2026-09-22T10:00:00Z", "claude-sonnet-5", null), storedAt("2026-09-22T11:00:00Z", "gpt-5.6-terra", null)]), WEEK_A);
   const row9 = week.rows[0];
-  near(row9.dollars, 0.007);
+  assertNear(row9.dollars, 0.007);
   assert.deepEqual([row9.floor, row9.unpriced], [true, 1]);
   assert.deepEqual(week.spend.unpricedModels, [["gpt-5.6-terra", 1]]);
   const only = weekOf(oneRow([storedAt("2026-09-22T10:00:00Z", "gpt-5.6-terra", null)]), WEEK_A);
@@ -592,13 +592,13 @@ test("REPRICED: a changed price in PRICES moves a turn that was stored at the ol
   const row = PRICES.find((price) => price.prefix === "claude-sonnet-5");
   const was = row.input;
   try {
-    near(weekOf(oneRow(events), WEEK_A).rows[0].dollars, 0.007);
+    assertNear(weekOf(oneRow(events), WEEK_A).rows[0].dollars, 0.007);
     row.input = was * 2;
-    near(weekOf(oneRow(events), WEEK_A).rows[0].dollars, (1000 * 4 + 500 * 10) / 1e6);
+    assertNear(weekOf(oneRow(events), WEEK_A).rows[0].dollars, (1000 * 4 + 500 * 10) / 1e6);
   } finally {
     row.input = was;
   }
-  near(weekOf(oneRow(events), WEEK_A).rows[0].dollars, 0.007);
+  assertNear(weekOf(oneRow(events), WEEK_A).rows[0].dollars, 0.007);
 });
 
 
@@ -606,7 +606,6 @@ test("REPRICED: a changed price in PRICES moves a turn that was stored at the ol
 
 const AGENT_ORG = "a11ign/agent-org";
 const inRepo = (repo: string, number: number, row: number, openedIso: string, mergedIso: string) => ({ repo, number, createdAt: openedIso, mergedAt: mergedIso, body: `Closes ${ROW_REPO}#${row}` });
-const SIZES = (...windows: any[]) => windows.map((window) => [window, 0, 0, 0]); // [input, output, cacheRead, cacheWrite1h]: a first turn whose whole window is `window`
 
 test("BY REPOSITORY: a row is in the repository of its LAST merged pull request, each repository has its own rows, and one with no merged row prints nothing", () => {
   const pulls = [
@@ -660,7 +659,7 @@ test("TOOL-READ TOKENS: summed per row and per tool, mixed in the total and in n
   const read3 = cut.toolRead;
   assert.deepEqual([read3.total, read3.byTool, read3.mixed], [750, { Read: 600, Grep: 100, Glob: 0 }, 50], "400 + 100 + 50 + 200: the mixed 50 is in the total and in no tool");
   assert.deepEqual([read3.rows, read3.notHeldRows, read3.floorRows, read3.notDerivableTurns], [2, 1, 1, 1], "row 103 has no figure; row 102 has one turn it could not derive, so its figure is a floor");
-  near(read3.share, 750 / 6000); // of the tokens of the rows that have the figure: 101 has 4 turns of 1000 and 102 has 2, row 103 is not in the denominator
+  assertNear(read3.share, 750 / 6000); // of the tokens of the rows that have the figure: 101 has 4 turns of 1000 and 102 has 2, row 103 is not in the denominator
 });
 
 test("MOVE: the weeks before, the week that holds it, and the weeks after, each its own population, with a row placed by its pull requests' paths", () => {
@@ -788,7 +787,7 @@ test("TOOL-READ TOKENS: a Codex reviewer's turn is unmeasured and in no denomina
   ];
   const [{ byRepo: [cut] }] = aggregate({ events, pulls: [pull(1101, 101, "2026-09-22T08:00:00Z", "2026-09-23T10:00:00Z")], rowRepo: ROW_REPO, now: NOW, since: WEEK_A, held: { from: HELD_FROM, basis: "fixture" } }).weeks;
   assert.deepEqual([cut.toolRead.total, cut.toolRead.floorRows], [100, 0], "the Claude turn's 100 tokens, and no floor for a turn that was never measurable");
-  near(cut.toolRead.share, 100 / 1000); // of the 1000 tokens of the turn that has the figure, not of the 101,000 the row holds
+  assertNear(cut.toolRead.share, 100 / 1000); // of the 1000 tokens of the turn that has the figure, not of the 101,000 the row holds
 });
 
 test("readMoves: the closing time of each move's row, null (never a guess) when the budget stopped the call, and a failure that is not the budget is thrown", () => {
@@ -806,11 +805,11 @@ const TRACKERS = new Map<number, TrackerClass>([[101, "product"], [102, "org"], 
 test("TRACKER SPLIT: a merged row's turns go to its tracker, the standing seats sit in overhead and in no class, and every turn is in exactly one part", () => {
   const week = weekOf(report({ trackerOf: TRACKERS }), WEEK_A);
   assert.deepEqual(week.mergedBy, { product: 1, org: 1, unclassified: 0 });
-  assert.equal(week.spend.byTracker.product.turns, 3); near(week.spend.byTracker.product.dollars, 3.5);
-  assert.equal(week.spend.byTracker.org.turns, 2); near(week.spend.byTracker.org.dollars, 5);
+  assert.equal(week.spend.byTracker.product.turns, 3); assertNear(week.spend.byTracker.product.dollars, 3.5);
+  assert.equal(week.spend.byTracker.org.turns, 2); assertNear(week.spend.byTracker.org.dollars, 5);
   assert.equal(week.spend.byTracker.org.unpriced, 1, "worker-102's synthetic turn is unpriced, so the org dollars are a floor");
   assert.equal(week.spend.byTracker.unclassified.turns, 0);
-  assert.equal(week.spend.overhead.standingSeats.turns, 2); near(week.spend.overhead.standingSeats.dollars, 6);
+  assert.equal(week.spend.overhead.standingSeats.turns, 2); assertNear(week.spend.overhead.standingSeats.dollars, 6);
   assert.equal(week.spend.overhead.otherNoRow.turns, 0);
   const parts = [week.spend.byTracker.product, week.spend.byTracker.org, week.spend.byTracker.unclassified, week.spend.unmeasured, week.spend.unplaced, week.spend.overhead];
   assert.equal(parts.reduce((sum, part) => sum + part.turns, 0), week.spend.turns, "product + org + unclassified + UNMEASURED + UNPLACED + overhead is every turn of the week");
@@ -819,12 +818,12 @@ test("TRACKER SPLIT: a merged row's turns go to its tracker, the standing seats 
 const WEEK_B_FIGURES = [
   { name: "the merged rows: one product, one unclassified", check: (week: any) => assert.deepEqual(week.mergedBy, { product: 1, org: 0, unclassified: 1 }) },
   { name: "product: three turns", check: (week: any) => assert.equal(week.spend.byTracker.product.turns, 3) },
-  { name: "product: $10", check: (week: any) => near(week.spend.byTracker.product.dollars, 10) },
+  { name: "product: $10", check: (week: any) => assertNear(week.spend.byTracker.product.dollars, 10) },
   { name: "org: no turns", check: (week: any) => assert.equal(week.spend.byTracker.org.turns, 0) },
   { name: "unclassified: three turns", check: (week: any) => assert.equal(week.spend.byTracker.unclassified.turns, 3) },
-  { name: "unclassified: $120", check: (week: any) => near(week.spend.byTracker.unclassified.dollars, 120) },
+  { name: "unclassified: $120", check: (week: any) => assertNear(week.spend.byTracker.unclassified.dollars, 120) },
   { name: "standing seats: four turns", check: (week: any) => assert.equal(week.spend.overhead.standingSeats.turns, 4) },
-  { name: "standing seats: $0.724", check: (week: any) => near(week.spend.overhead.standingSeats.dollars, 0.724) },
+  { name: "standing seats: $0.724", check: (week: any) => assertNear(week.spend.overhead.standingSeats.dollars, 0.724) },
 ];
 
 testEach("TRACKER SPLIT: week B's open row 301 has no Region read, so its turn is UNCLASSIFIED with row 202's, and the standing seats are four turns", WEEK_B_FIGURES, (c) => {
@@ -835,7 +834,7 @@ test("TRACKER SPLIT, positive control against a ratio split: the standing seats 
   const { product } = weekOf(report({ trackerOf: TRACKERS }), WEEK_A).spend.byTracker;
   const ratioShare = 3.5 + 6 * 3.5 / 8.5; // what a ratio split over the rowed dollars would give product: about $6.07
   assert.ok(Math.abs(product.dollars - ratioShare) > 1, `product is ${product.dollars}, the ratio split's ${ratioShare}`);
-  near(product.dollars, 3.5);
+  assertNear(product.dollars, 3.5);
 });
 
 test("TRACKER SPLIT, partial: a merged row whose Region is not read makes its week PARTIAL and its turns UNCLASSIFIED, never guessed", () => {

@@ -24,7 +24,7 @@ const WEEK_B = at("2026-09-28T00:00:00Z");
 const NOW = at("2026-10-05T12:00:00Z");
 const WINDOW = { from: WEEK_A, to: NOW };
 const SONNET = "claude-sonnet-5-5";
-const near = (actual: number | null | undefined, expected: number): void => assert.ok(actual != null && Math.abs(actual - expected) < 1e-9, `${actual} is not ${expected}`);
+const near = (actual: number | null | undefined, expected: number): void => assert.ok(actual !== null && actual !== undefined && Math.abs(actual - expected) < 1e-9, `${actual} is not ${expected}`);
 
 let serial = 0;
 const base = (kind: TraceEvent["kind"], when: string, source: TraceEvent["source"], extra: Partial<TraceEvent>): TraceEvent => ({ id: `${kind}:${(serial += 1)}`, kind, source, at: at(when), session: source === "github" ? "github" : "worker", row: null, pr: null, repo: null, cause: null, causeKey: null, wakeId: null, ...extra });
@@ -315,7 +315,7 @@ test("THE SAME MODEL PRINTS THE SAME PAGE: no clock is read inside, and a row's 
   const report = aggregate({ events: EVENTS, pulls: PULLS, rowRepo: ROW_REPO, now: NOW, since: WEEK_A, held: { from: WEEK_A, basis: "fixture" } });
   const theirs = new Map(report.weeks.flatMap((week) => week.rows).map((row) => [row.row, row.dollars] as const));
   /** Dollars to the micro-dollar, `null` kept as `null`: float noise is not a difference. */
-  const micro = (dollars: number | null | undefined): number | null => (dollars == null ? null : Number(dollars.toFixed(6)));
+  const micro = (dollars: number | null | undefined): number | null => (dollars === null || dollars === undefined ? null : Number(dollars.toFixed(6)));
   // `trace --map` hands the map the events REPRICED (#3638), as aggregate reprices its own: both read PRICES now, and the fixture's stored figures are not what either prints.
   for (const row of model({}, repriceEvents(EVENTS)).rows) {
     assert.equal(micro(row.totalDollars), micro(theirs.get(row.row)), `row ${row.row}: the map's placement of turns is aggregate's`);

@@ -342,7 +342,7 @@ function indexes({ events, keys }: { events: TraceEvent[]; keys: Keys; }) {
     turnsOf.session.set(turn.session, [...(turnsOf.session.get(turn.session) ?? []), turn]);
     if (entry.kind !== "rowed") continue;
     for (const row of entry.rows) {
-      addTurn(byRow.get(row) ?? byRow.set(row, emptyTally()).get(row) ?? emptyTally(), turn);
+      byRow.set(row, withTurn(byRow.get(row) ?? emptyTally(), turn));
       turnsOf.row.set(row, [...(turnsOf.row.get(row) ?? []), turn]);
     }
   }
@@ -382,13 +382,11 @@ function firstTurnWindows(turns: TraceEvent[]): Map<string, number> {
   return new Map([...first.values()].map((turn) => [turn.id, inputSide((turn.tokens as Tokens))]));
 }
 
-function addTurn(tally: Tally, turn: TraceEvent) {
-  tally.turns += 1;
-  tally.tokens += turn.tokens ? allTokens(turn.tokens) : 0;
-  if (typeof turn.costUsd === "number") {
-    tally.dollars += turn.costUsd;
-    tally.priced += 1;
-  } else tally.unpriced += 1;
+/** `tally` with `turn` counted in: one more turn, its tokens, and its dollars when it is priced. The caller's tally is not changed. PURE. */
+function withTurn<T extends Tally>(tally: T, turn: TraceEvent): T {
+  const counted = { ...tally, turns: tally.turns + 1, tokens: tally.tokens + (turn.tokens ? allTokens(turn.tokens) : 0) };
+  if (typeof turn.costUsd === "number") return { ...counted, dollars: tally.dollars + turn.costUsd, priced: tally.priced + 1 };
+  return { ...counted, unpriced: tally.unpriced + 1 };
 }
 
 function rowFigures(merged: MergedRow, { byRow, claims }: { byRow: Map<number, Tally>; claims: Map<number, number>; }) {
@@ -718,31 +716,35 @@ export function claimsOf(events: TraceEvent[]): Map<number, number> {
 }
 
 function spendOf(turns: Placed[], trackerOf: Map<number, TrackerClass>) {
-  const all = emptyTally();
+  let all = emptyTally();
   const kinds = { rowed: emptyTally(), unplaced: emptyTally(), unmeasured: emptyTally(), overhead: emptyTally() };
   const byTracker: Record<TrackerClass, Tally> = { product: emptyTally(), org: emptyTally(), unclassified: emptyTally() };
-  const standingSeats = emptyTally(); // the no-row turns of a standing lead: INSIDE overhead, never split by a ratio (the brief's "standing seats, not attributed")
-  const otherOverhead = emptyTally(); // the no-row turns that are not a standing lead's: overhead less the standing seats
+  let standingSeats = emptyTally(); // the no-row turns of a standing lead: INSIDE overhead, never split by a ratio (the brief's "standing seats, not attributed")
+  let otherOverhead = emptyTally(); // the no-row turns that are not a standing lead's: overhead less the standing seats
   const standing: Map<string, Tally & { onRows: Tally; }> = new Map();
   const input = { cacheRead: 0, side: 0 };
   const unpricedModels: Map<string, number> = new Map();
-  const unpricedCodex = emptyTally(); // a Codex model PRICES has no row for (#4055): these turns are in no dollar figure, so they are counted on their own line and not inside a total
-  const pricedCodex = emptyTally(); // the Codex turns that DO have a sourced rate (#4076): inside the dollar totals, and shown again on a line of their own so the Claude part can be read off
+  let unpricedCodex = emptyTally(); // a Codex model PRICES has no row for (#4055): these turns are in no dollar figure, so they are counted on their own line and not inside a total
+  let pricedCodex = emptyTally(); // the Codex turns that DO have a sourced rate (#4076): inside the dollar totals, and shown again on a line of their own so the Claude part can be read off
   for (const { turn, kind, rows } of turns) {
-    addTurn(all, turn);
-    addTurn(kinds[kind], turn);
-    if (kind === "rowed") addTurn(byTracker[classOfRows(rows ?? [], trackerOf)], turn);
-    if (kind === "overhead") addTurn(isStanding(turn.session) ? standingSeats : otherOverhead, turn);
+    all = withTurn(all, turn);
+    kinds[kind] = withTurn(kinds[kind], turn);
+    if (kind === "rowed") {
+      const tracker = classOfRows(rows ?? [], trackerOf);
+      byTracker[tracker] = withTurn(byTracker[tracker], turn);
+    }
+    if (kind === "overhead" && isStanding(turn.session)) standingSeats = withTurn(standingSeats, turn);
+    else if (kind === "overhead") otherOverhead = withTurn(otherOverhead, turn);
     if (typeof turn.costUsd !== "number") unpricedModels.set(String(turn.model), (unpricedModels.get(String(turn.model)) ?? 0) + 1);
-    if (turn.harness === "codex") addTurn(typeof turn.costUsd === "number" ? pricedCodex : unpricedCodex, turn);
+    if (turn.harness === "codex" && typeof turn.costUsd === "number") pricedCodex = withTurn(pricedCodex, turn);
+    else if (turn.harness === "codex") unpricedCodex = withTurn(unpricedCodex, turn);
     if (turn.tokens) {
       input.cacheRead += turn.tokens.cacheRead;
       input.side += inputSide(turn.tokens);
     }
     if (kind === "overhead" || (kind === "rowed" && isStanding(turn.session))) {
       const own = standing.get(turn.session) ?? { ...emptyTally(), onRows: emptyTally() };
-      addTurn(kind === "overhead" ? own : own.onRows, turn);
-      standing.set(turn.session, own);
+      standing.set(turn.session, kind === "overhead" ? withTurn(own, turn) : { ...own, onRows: withTurn(own.onRows, turn) });
     }
   }
   return { all, ...kinds, byTracker, standingSeats, otherOverhead, standing, input, unpricedModels, unpricedCodex, pricedCodex };

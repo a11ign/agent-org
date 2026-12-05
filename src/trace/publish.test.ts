@@ -290,19 +290,19 @@ test("a missing or corrupt validator store falls back to an unconditional reques
       const out = join(scratch(), "pages");
       mkdirSync(out, { recursive: true });
       if (stored !== null) writeFileSync(join(out, VALIDATORS_FILE), stored);
-      assert.deepEqual(readValidators(out), {}, `${name}: no validator survives`);
+      assert.deepEqual(readValidators(out), new Map(), `${name}: no validator survives`);
       const gh = fixture();
       const drawn = numbered();
       const result = go(out, gh, drawn);
       assert.ok(gh.log.length > 0 && gh.log.every(({ sent }) => sent === null), `${name}: every request was unconditional`);
       assert.equal(result.ran, true);
       assert.deepEqual(drawn.calls, ["map", "row 3512", "row 3406"], `${name}: every page was drawn, none skipped`);
-      assert.equal(Object.keys(readValidators(out)).length, repos.length, `${name}: and the store holds a head for each repository again, for the next run`);
+      assert.equal(readValidators(out).size, repos.length, `${name}: and the store holds a head for each repository again, for the next run`);
     }
   } finally {
     console.error = quiet;
   }
-  assert.throws(() => conditionalReader({ held: {}, ask: () => ({ status: 304, etag: null, body: null }), now: T0 }).read("repos/x/branches/main", () => 1), /HTTP 304 to a request that carried no validator/, "a 304 to a request that asked for nothing is refused, not answered with a value it does not have");
+  assert.throws(() => conditionalReader({ held: new Map(), ask: () => ({ status: 304, etag: null, body: null }), now: T0 }).read("repos/x/branches/main", () => 1), /HTTP 304 to a request that carried no validator/, "a 304 to a request that asked for nothing is refused, not answered with a value it does not have");
 });
 
 test("a stamp from before rows were remembered draws every row, and a page deleted from the directory is drawn again (#4077)", () => {
@@ -336,10 +336,10 @@ test("the validators are written back when the publication fails, and an entry u
   const broken = () => { throw new Error("trace exited 1"); };
   assert.throws(() => go(out, gh, { render: broken }), /3 of 3 pages were not regenerated/);
   const kept = readValidators(out);
-  assert.ok(Object.keys(kept).length > 0, "what GitHub said is kept though no page was");
+  assert.ok(kept.size > 0, "what GitHub said is kept though no page was");
   assert.equal(existsSync(join(out, `${VALIDATORS_FILE}.tmp`)), false, "and no temporary file is left behind");
-  saveValidators({ out, held: { ...kept, "repos/old/branches/main": { etag: "W/\"o\"", value: "o", used: T0 - 3 * ROW_PAGE_MAX_AGE_MS } }, now: T0 });
-  assert.deepEqual(Object.keys(readValidators(out)).sort(), Object.keys(kept).sort(), "the stale entry was dropped, the fresh ones kept");
+  saveValidators({ out, held: new Map([...kept, ["repos/old/branches/main", { etag: "W/\"o\"", value: "o", used: T0 - 3 * ROW_PAGE_MAX_AGE_MS }]]), now: T0 });
+  assert.deepEqual([...readValidators(out).keys()].sort(), [...kept.keys()].sort(), "the stale entry was dropped, the fresh ones kept");
 });
 
 test("pageStillHolds: the same input, a young page and a file on disk, and nothing less (#4077)", () => {

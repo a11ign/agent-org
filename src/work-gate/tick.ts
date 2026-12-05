@@ -34,6 +34,7 @@ import { readOtherScopes } from "../work-gate.ts";
 import { REVIEWER_STATE_DIR, labelsOf } from "./vocabulary.ts";
 import { blockerClearedReading, cutBackFirst, decide, tickReadingLines } from "./tick/tick-decisions-and-flags.ts";
 import { restConditionalOn, tickBudget } from "../gh-conditional.ts";
+import { attempt } from "../lib/attempt.ts";
 
 /**
  * EACH TICK IS ITS OWN PROCESS, so import time is the start of the tick and `exit` is its end (`process.exit` paths included). Held at import and not in
@@ -510,9 +511,8 @@ export const boardingPortOf = (scope: string): TicketPort => githubTicketAdapter
  * and the orders this tick would have sent are not held behind it.
  */
 export function ghQueueTickOrSay(tick: () => string[] = ghQueueTick, log: (line: string) => void = (line) => process.stderr.write(line)) {
-  try {
+  const ticked = attempt(() => {
     for (const line of tick()) log(`${line}\n`);
-  } catch (error) {
-    log(`gh-queue: the tick could not run (${String((error as Error)?.message ?? error).split("\n")[0]}); queued calls stay queued\n`);
-  }
+  });
+  if (!ticked.ok) log(`gh-queue: the tick could not run (${String((ticked.error as Error)?.message ?? ticked.error).split("\n")[0]}); queued calls stay queued\n`);
 }

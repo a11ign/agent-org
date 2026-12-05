@@ -10,7 +10,6 @@ const PR = 9100;
 const H1 = "1111111aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const H2 = "2222222bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 const at = (hhmmss: string) => Date.parse(`2026-10-04T${hhmmss}Z`);
-const MINUTE = 60 * 1000;
 const NOW = at("13:30:00");
 const ORDER_KEY = "engineers/ready-row-unclaimed/9001";
 const DRAFT_KEY = "orchestrator/draft-convinced-not-ready/pr-9100/caf5b440";

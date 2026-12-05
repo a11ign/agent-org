@@ -62,7 +62,9 @@ async function rig({ routed, closed = [], store = [], listed = true, on = true }
   const outcomesOf = (row: number) => text().split("\n").filter(Boolean).map((l) => JSON.parse(l) as { id?: string; outcome?: string })
     .filter((l) => l.id === `row-${row}` && (ROUTE_OUTCOMES as readonly unknown[]).includes(l.outcome)).map((l) => l.outcome);
   const asked = () => [calls.closedRows.length, calls.events.length];
-  return { dir, logPath, said, calls, state, input, run: () => routeOutcomePass(input()), text, outcomesOf, asked };
+  const answerClosed = (next: ClosedRow[] | Error) => { state.closed = next; };
+  const answerStore = (next: TraceEvent[] | null) => { state.store = next; };
+  return { dir, logPath, said, calls, input, run: () => routeOutcomePass(input()), text, outcomesOf, asked, answerClosed, answerStore };
 }
 
 // --- the write, and the four strings it can write ---
@@ -114,7 +116,7 @@ test("a routed row that has not closed writes nothing and does not read the stor
   const r = await rig({ routed: [31], closed: [], store: pullEvents(131, { merged: true }) });
   assert.deepEqual(r.run().written, []);
   assert.deepEqual(r.calls.events, []);
-  r.state.closed = [closedWith(31, 131)];
+  r.answerClosed([closedWith(31, 131)]);
   assert.deepEqual(r.run().written, [{ row: 31, outcome: "merged-first-pass" }], "the control: the same log, the row now closed");
 });
 
@@ -123,15 +125,15 @@ test("a closing pull request the store has not reached is HELD, not written as u
   assert.deepEqual(r.run().written, [{ row: 8, outcome: "merged-first-pass" }], "row 7's merge is not in the store yet");
   assert.deepEqual(r.outcomesOf(7), [], "and `closed-without-merge` is not guessed for it");
   assert.deepEqual(r.said, [], "a pull request the store has not reached is not a fault");
-  r.state.store = [...pullEvents(108, { merged: true }), ...pullEvents(107, { merged: true, rejections: 1 })];
+  r.answerStore([...pullEvents(108, { merged: true }), ...pullEvents(107, { merged: true, rejections: 1 })]);
   assert.deepEqual(r.run().written, [{ row: 7, outcome: "not-first-pass" }], "the same row, the tick its events are in");
 });
 
 test("a failed read writes nothing and says so, and the row is still owed on the next tick (control: the same rig with the read healthy writes)", async () => {
   const faults: [string, (r: Rig) => void, RegExp][] = [
-    ["the closed rows' read refused", (r) => { r.state.closed = new Error("HTTP 403 rate limited\nsecond line"); }, /the closed rows could not be read \(HTTP 403 rate limited\), so no outcome was written this tick/],
-    ["the trace store could not be read", (r) => { r.state.store = null; }, /the trace store could not be read, so the 1 closed row\(s\) owed an outcome got none this tick/],
-    ["the closing pull request's repository could not be read", (r) => { r.state.closed = [{ ...closedWith(7, null), unresolved: true }]; }, /row 7 has no outcome written this tick: its closing pull request names no repository/],
+    ["the closed rows' read refused", (r) => { r.answerClosed(new Error("HTTP 403 rate limited\nsecond line")); }, /the closed rows could not be read \(HTTP 403 rate limited\), so no outcome was written this tick/],
+    ["the trace store could not be read", (r) => { r.answerStore(null); }, /the trace store could not be read, so the 1 closed row\(s\) owed an outcome got none this tick/],
+    ["the closing pull request's repository could not be read", (r) => { r.answerClosed([{ ...closedWith(7, null), unresolved: true }]); }, /row 7 has no outcome written this tick: its closing pull request names no repository/],
   ];
   for (const [name, break_, said] of faults) {
     const r = await rig({ routed: [7], closed: [closedWith(7, 107)], store: pullEvents(107, { merged: true }) });
@@ -148,8 +150,8 @@ test("a failed read writes nothing and says so, and the row is still owed on the
 test("one row's unreadable pull request does not hold the row beside it, and the held row is written when it recovers", async () => {
   const r = await rig({ routed: [7, 8], closed: [{ ...closedWith(7, null), unresolved: true }, closedWith(8, 108)], store: pullEvents(108, { merged: true }) });
   assert.deepEqual(r.run().written, [{ row: 8, outcome: "merged-first-pass" }]);
-  r.state.closed = [closedWith(7, 107), closedWith(8, 108)];
-  r.state.store = [...pullEvents(108, { merged: true }), ...pullEvents(107, { merged: true, rejections: 1 })];
+  r.answerClosed([closedWith(7, 107), closedWith(8, 108)]);
+  r.answerStore([...pullEvents(108, { merged: true }), ...pullEvents(107, { merged: true, rejections: 1 })]);
   assert.deepEqual(r.run().written, [{ row: 7, outcome: "not-first-pass" }]);
 });
 
@@ -168,7 +170,7 @@ test("the second tick writes nothing and asks for nothing (control: the first wr
 test("a second close-out of a row another close-out already wrote is a no-op, even with different facts", async () => {
   const r = await rig({ routed: [21], closed: [closedWith(21, 121)], store: pullEvents(121, { merged: true }) });
   r.run();
-  r.state.store = pullEvents(121, { merged: true, rejections: 2 });
+  r.answerStore(pullEvents(121, { merged: true, rejections: 2 }));
   assert.deepEqual(r.run().written, []);
   assert.deepEqual(r.outcomesOf(21), ["merged-first-pass"], "the first reading stands");
 });
@@ -208,9 +210,10 @@ test("a row closed longer ago than GRACE_MS and still undecided does not ask for
   const r = await rig({ routed: [7], closed: [stale], store: [] });
   assert.deepEqual(r.run().written, []);
   assert.deepEqual(r.calls.events, [], "nothing recent to decide: the store is not read");
-  r.state.closed = [stale, closedWith(8, 108, NOW - 1)];
-  r.state.store = [...pullEvents(107, { closed: true }), ...pullEvents(108, { merged: true })];
-  const withFresh = await rig({ routed: [7, 8], closed: [stale, closedWith(8, 108, NOW - 1)], store: r.state.store });
+  r.answerClosed([stale, closedWith(8, 108, NOW - 1)]);
+  const store = [...pullEvents(107, { closed: true }), ...pullEvents(108, { merged: true })];
+  r.answerStore(store);
+  const withFresh = await rig({ routed: [7, 8], closed: [stale, closedWith(8, 108, NOW - 1)], store });
   assert.deepEqual(withFresh.run().written.map((w) => w.row), [7, 8], "the stale row rides along with the fresh row's read");
   assert.equal(withFresh.calls.events.length, 1, "one read of the store");
 });

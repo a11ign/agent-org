@@ -694,22 +694,18 @@ const NO_KEY = { row: "(no row)", cause: "(no cause)" };
  */
 export function costBy(events: TraceEvent[], by: CostBy, since: number | null = null): { rows: CostRow[]; total: CostRow; } {
   const sum = (key: string): CostRow => ({ key, turns: 0, unpriced: 0, usd: 0, usdAtClientRate: 0 });
-  const total = sum("total");
+  let total = sum("total");
   const rows = new Map<string, CostRow>();
-  const add = (row: CostRow, usd: number | null, atClient: number | null) => {
-    row.turns += 1;
-    if (usd === null || atClient === null) row.unpriced += 1;
-    else {
-      row.usd += usd;
-      row.usdAtClientRate += atClient;
-    }
+  const added = (row: CostRow, usd: number | null, atClient: number | null): CostRow => {
+    if (usd === null || atClient === null) return { ...row, turns: row.turns + 1, unpriced: row.unpriced + 1 };
+    return { ...row, turns: row.turns + 1, usd: row.usd + usd, usdAtClientRate: row.usdAtClientRate + atClient };
   };
   for (const event of events) {
     if (event.kind !== "turn" || (since !== null && event.at < since)) continue;
     const usd = event.tokens ? costOf(event.model, event.tokens) : null;
     const atClient = event.tokens ? costOf(event.model, event.tokens, CLIENT_CACHE_READ_RATE) : null;
-    add(total, usd, atClient);
-    for (const key of costKeys(event, by)) add(rows.get(key) ?? rows.set(key, sum(key)).get(key) as CostRow, usd, atClient);
+    total = added(total, usd, atClient);
+    for (const key of costKeys(event, by)) rows.set(key, added(rows.get(key) ?? sum(key), usd, atClient));
   }
   const settled = (row: CostRow): CostRow => ({ ...row, usd: Math.round(row.usd * COST_PRECISION) / COST_PRECISION, usdAtClientRate: Math.round(row.usdAtClientRate * COST_PRECISION) / COST_PRECISION });
   return { rows: [...rows.values()].map(settled).sort((a, b) => a.key.localeCompare(b.key, "en", { numeric: true })), total: settled(total) };
@@ -887,7 +883,7 @@ export function appendToStore(store: { path: string; events: TraceEvent[]; at: M
       store.events.push(event); // one at a time, never push(...fresh): a cold run is tens of thousands of events, past the argument limit
       fresh.push(event);
     } else if (JSON.stringify(store.events[held]) !== JSON.stringify(event)) {
-      store.events[held] = event;
+      store.events.splice(held, 1, event);
       fresh.push(event);
       superseded += 1;
     }

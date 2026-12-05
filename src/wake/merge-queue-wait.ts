@@ -18,8 +18,9 @@ import { BUSY_SEAT_REFUSAL, CAPACITY_REFUSAL, CAPACITY_WAIT_LIMIT_MS, MERGE_QUEU
 import { START_BUDGET_DEFERRED } from "./pull-request-spawn-orders.ts";
 import { BUSY_SEAT_DEFERRAL_MS, WAKEABLE, codeRepositoryOf, defaultRun, guardedGh, type SpareInstance } from "./exit-and-limits.ts";
 import { handoffBacklog, prepareContext, readAgent } from "./fyi-queue.ts";
-import { ESCALATED, RESET, SESSIONS_FILE, VOIDED, ledgerKeyOf, undelivered } from "./seat-reset.ts";
+import { ESCALATED, RESET, SESSIONS_FILE, VOIDED, ledgerKeyOf } from "./seat-reset.ts";
 import { CONTEXT_ACTION, MAX_DELIVERIES, NO_CLOCK, TRANSCRIPT_READER, newestTranscriptRead, type ClaimOrders, type HostLoad, type OrderClock } from "./fyi-delivery-and-limits.ts";
+import { attempt } from "../lib/attempt.ts";
 
 /**
  * HOW LONG A ROW MAY WAIT FOR A PULL REQUEST IN THE MERGE QUEUE BEFORE IT IS "NOWHERE TO GO" AFTER ALL: AN HOUR. One wait was measured, not a
@@ -439,20 +440,19 @@ function boardFiledRow({ url, number }: { url: string; number: number; }, board:
  */
 function closeAnsweredRow({ title, key }: { title: string; key: string; }, { run, log }: { run: (args: string[]) => string; log: (line: string) => void; }): number[] {
   const closed: number[] = [];
-  try {
+  const done = attempt(() => {
     const parked: { number: number; title: string; labels: { name: string; }[]; }[] = readRowsByLabel(
       { label: PARKED_LABEL, state: "OPEN", select: "number title labels(first:50){nodes{name}}", run })
       .map((row) => ({ number: row.number, title: row.title, labels: row.labels.nodes }));
     const filed = parked.filter((row) => row.title === title);
-    if (filed.some((row) => row.labels.some((label) => label.name.startsWith(ANSWER_PREFIX)))) return closed;
+    if (filed.some((row) => row.labels.some((label) => label.name.startsWith(ANSWER_PREFIX)))) return;
     for (const row of filed) {
       rows().closeHomeRowWithComment({ number: row.number, comment: answeredComment(key), run });
       closed.push(row.number);
       log(`ANSWERED #${row.number} (${key}) -- ${ESCALATION_LABEL} was removed, so the row is closed\n`);
     }
-  } catch (err: any) {
-    log(`COULD NOT CLOSE ANSWERED ROW (${key}): ${String(err?.message ?? err).split("\n")[0].slice(0, 90)}\n`);
-  }
+  });
+  if (!done.ok) log(`COULD NOT CLOSE ANSWERED ROW (${key}): ${String((done.error as any)?.message ?? done.error).split("\n")[0].slice(0, 90)}\n`);
   return closed;
 }
 
@@ -651,11 +651,10 @@ function outageOf(key: string, unavailable: (label: string) => string | null): s
  * on 2026-09-25) means the next tick labels again, so that is said rather than swallowed.
  */
 function recordEscalation(key: string, ref: string, record: (key: string) => void, log: (line: string) => void) {
-  try {
-    record(key);
-  } catch (err: any) {
+  const recorded = attempt(() => record(key));
+  if (!recorded.ok) {
     log(`COULD NOT RECORD the escalation of ${ref}, so the next tick labels it again: `
-      + `${String(err?.message ?? err).split("\n")[0].slice(0, 90)}\n`);
+      + `${String((recorded.error as any)?.message ?? recorded.error).split("\n")[0].slice(0, 90)}\n`);
   }
 }
 
@@ -746,12 +745,11 @@ export function claimOrdersIn(path: string, { read = readFileSync, append = appe
   for (const line of raw.split("\n").filter(Boolean)) {
     const text = line.replaceAll("\0", "");
     if (text.trim() === "") continue;
-    try {
+    const counted = attempt(() => {
       const entry = JSON.parse(text);
       if (entry.kind === "continuation") counts.set(entry.claim, (counts.get(entry.claim) ?? 0) + 1);
-    } catch (err: any) {
-      warn(`claim-orders: skipped an unreadable line in ${path} (${firstLine(err)}); its claim may be undercounted\n`);
-    }
+    });
+    if (!counted.ok) warn(`claim-orders: skipped an unreadable line in ${path} (${firstLine(counted.error)}); its claim may be undercounted\n`);
   }
   return { counts, append: (entry) => append(path, `${JSON.stringify(entry)}\n`) };
 }

@@ -14,7 +14,7 @@
  */
 import { existsSync } from "node:fs";
 import { stateEntryPath } from "./host-config.ts";
-import { conditionalReader, type Ask, type Validated } from "./trace/publish.ts";
+import { conditionalReader, type Ask, type Validators } from "./trace/publish.ts";
 
 export const REST_CONDITIONAL_MARKER = "gate-rest-conditional";
 /** Where the kept ETags live between ticks: a directory of its own, so the trace publisher's store is never read as the gate's. */
@@ -36,7 +36,7 @@ export function restConditionalOn(path: string = stateEntryPath(REST_CONDITIONAL
  * GETs that send the ETag they were last given and answer a 304 from the value kept with it, for ONE tick. `held` is the store the
  * caller loads with `readValidators` and saves with `saveValidators`; this does not write it.
  */
-export function conditionalGate({ held, ask, now }: { held: Record<string, Validated>; ask: Ask; now: number; }) {
+export function conditionalGate({ held, ask, now }: { held: Validators; ask: Ask; now: number; }) {
   return conditionalReader({ held, ask, now });
 }
 
