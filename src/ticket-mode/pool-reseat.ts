@@ -41,7 +41,8 @@ async function startAgainOneByOne(ctx: PoolContext): Promise<void> {
 /**
  * Start a run again with its environment: close its workspace, start Claude in a new one with `--resume` and the resume prompt, and record the new workspace and pane with the note "environment restored". A run with no
  * session to resume, whose folders Claude Code's config does not trust ({@link trustRefusal}), or whose workspace herdr will not close, is not killed: it is sent the resume prompt where it is, and its card says its environment is missing. A start that fails after the close ends the run `crashed`,
- * with the board's retry scheduled when the failure is transient, as a failed first start has it (A11-436), so only a failure that is not transient waits for a person. The run is never started a second time beside the first.
+ * with the board's retry scheduled as a failed first start has it: on the transient schedule (A11-436), or once for any other failure (A11-494). The run is never started a second time beside the first, and a run a person
+ * stopped while it started stays stopped, its stop not overwritten and not retried.
  */
 async function reseatRun(ctx: PoolContext, entry: Entry, note: ResumeNote): Promise<void> {
   const who = entry.batch ?? entry.ticket.key;
@@ -67,10 +68,7 @@ async function reseatRun(ctx: PoolContext, entry: Entry, note: ResumeNote): Prom
     started = await start(ctx, entry, place.folder, place.dir, session, resumePrompt(entry));
   } catch (err) {
     log(`${who}: its workspace ${workspace} was closed, but Claude could not be started again in it (${messageOf(err).split("\n")[0]})`);
-    const members = runMembers(ctx, entry).map((member) => member.ticket.key);
-    end(ctx, entry, crashed(err));
-    // Its workspace is closed, so the board's retry opens the only one (A11-436): a herdr that never answered does not leave the run for a person.
-    return retryClosedRun(ctx, members, err);
+    return crashReseated(ctx, entry, err);
   }
   // A person who stopped the run while it started has the last word: the workspace just opened is closed and the run stays stopped.
   if (ctx.store.get().entries.find((e) => e.ticket.key === entry.ticket.key)?.phase !== "running") return void closeWorkspaceLater(ctx, started.workspace);
@@ -82,6 +80,18 @@ async function reseatRun(ctx: PoolContext, entry: Entry, note: ResumeNote): Prom
   } catch (err) {
     log(`${who}: it was started again, but its start dialogs could not be read (${messageOf(err).split("\n")[0]})`);
   }
+}
+
+/**
+ * The run of `entry`, whose workspace the board closed to start it again (`ctx`'s pool), could not be started on `err`: it ends `crashed`, and its workspace is closed, so the board's retry opens the only one (A11-436).
+ * A run a person stopped meanwhile keeps its stop, and is not retried (A11-494).
+ */
+function crashReseated(ctx: PoolContext, entry: Entry, err: unknown): void {
+  const stoppedMeanwhile = ctx.store.get().entries.find((e) => e.ticket.key === entry.ticket.key)?.phase !== "running";
+  if (stoppedMeanwhile) return;
+  const members = runMembers(ctx, entry).map((member) => member.ticket.key);
+  end(ctx, entry, crashed(err));
+  retryClosedRun(ctx, members, err);
 }
 
 /**

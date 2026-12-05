@@ -138,6 +138,16 @@ Ticket mode is two services, both on `127.0.0.1`:
   makes it (an approval round, and a planner's, park as before). A run you answered in its pane, a talk session and a batch's run are never replaced.
   The replaced agent's round is recorded as any round's end is. Each of these happens once per ticket: the second time, the run is Needs you as before.
   A person's Retry starts the ticket with none used.
+- **One automatic retry before a Failed run waits for you (A11-494).** A run that crashed while starting, a reseated run whose Claude would not start
+  again, a run lost in a second restart, a new-ticket run that ran over its time, stopped, was stopped for an update or ended `needs-human`, and a
+  publish run that failed are started again once by the board, whatever the cause, before they wait for your Retry. A ticket run's retry comes 30 s
+  after the crash, and the transient network schedule (two retries, then recovery) is unchanged and counted apart. The cause stays on the record: the
+  run's log keeps the crash's reason, a new-ticket run's retry is its own request (`<id>-retry`) naming the failed one, and a publish run records why it
+  was started again. No retry repeats work already done or an outward act: a new-ticket run that filed a ticket, or whose record of them cannot be read,
+  a publish run seen working or that wrote its links file, a grill run (its `needs-human` is its question), the board's check runs, the dependency
+  sweep's runs (it asks again itself) and a run you stopped are not retried. A new-ticket retry respects the three unfinished requests, and waits while
+  the queue is paused. The Timeline reads "Queued again — an automatic fallback instead of a stop for a
+  person". Retry still works, and gives the ticket its retry again.
   The run's Timeline says "Queued again — an automatic fallback instead of a stop for a person".
 - **One fresh planner before a plan that could not be attached waits for you (A11-492).** A planning run whose plan the tracker refused, or failed to
   attach 4 times, a planner that wrote no plan, and a plan the board refused past the send-backs, or whose planner could not be prompted, are not Needs

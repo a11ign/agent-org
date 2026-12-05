@@ -3,14 +3,14 @@
 //
 // HERDR, NOT THE QUEUE FILE, SAYS WHETHER A RUN SURVIVED A RESTART. A run caught `starting` has no workspace on record yet, but its herdr name is fixed before it opens anything, so the pool finds it by that name and
 // these record what it found. A run whose pane is gone is lost in the restart, and is queued again ONCE when the board has no pull request on record for it: the mark `lostInRestart` rides the entry through a start and a second end, which
-// all spread it, and is dropped only by a rebuild (a person's Retry, a review round), so a second loss in the same chain is the run's end.
+// all spread it, and is dropped only by a rebuild (a person's Retry, a review round). A second loss in the same chain is queued again once more, as the ticket's one automatic retry after a failure (A11-494), and a third is the run's end.
 //
 // A RUN THAT HAD NOT OPENED ITS AGENT YET LOST NOTHING (A11-294). One caught `starting`, or `running` with no workspace on record, that herdr does not list has no work to lose: it is put back on the queue as it was, round
 // and all (`requeueStarting`), and is neither ended `crashed` nor marked `lostInRestart`.
 import { listedOpenPulls } from "../board-view/listed-pulls.ts";
 import { find, replace, retry, type Entry, type Outcome, type Queue } from "./queue-entries-and-outcomes.ts";
 import { requeueStopped } from "./queue-pins.ts";
-import { replacedThisStart } from "../fallback-once.ts";
+import { FAILED_RETRY, fallbackLeft, replacedThisStart, withFallback } from "../fallback-once.ts";
 import { finish, markRunning } from "./queue-transitions.ts";
 
 /** How a run is ended when its herdr workspace is gone after a restart. */
@@ -69,14 +69,30 @@ const freshAgentAgain = (entry: Entry, now: number): Pick<Entry, "freshAgent"> =
 
 /**
  * A live run's herdr workspace is gone after a restart: it ends `crashed`, "lost in a restart", and goes back on the queue once when {@link requeuesOnLoss}, at its FRONT (A11-279): it was running, so it starts again before
- * any run that was only waiting, and its brief says its worktree holds the earlier run's work. PURE.
+ * any run that was only waiting, and its brief says its worktree holds the earlier run's work. The fallbacks the ticket has taken stay taken (A11-494): only a person's Retry gives them back. A run lost a second time is
+ * queued again the same way once more, as the ticket's one automatic retry after a failure ({@link requeuesOnSecondLoss}), and a third loss ends it. PURE.
  */
 export function loseInRestart(queue: Queue, key: string, now: number): Queue {
   const entry = find(queue, key);
   if (entry === undefined) return queue;
   const ended = finish(queue, key, LOST_IN_RESTART, now);
-  if (!requeuesOnLoss(entry)) return ended;
-  return toFront(replace(retry(ended, key, now), key, (queued) => (queued.phase === "queued" ? { ...queued, lostInRestart: { at: now } } : queued)), key, now);
+  if (requeuesOnLoss(entry)) return requeueLost(ended, { key, now, why: "retry", fallbacks: entry.fallbacks });
+  if (requeuesOnSecondLoss(entry)) return requeueLost(ended, { key, now, why: "fallback", fallbacks: withFallback({ fallbacks: entry.fallbacks }, FAILED_RETRY).fallbacks });
+  return ended;
+}
+
+/** Whether the run of `entry`, lost in a restart a second time, is queued again as the ticket's one automatic retry after a failure (A11-494): it would have been on its first loss, and the ticket has not used that retry. PURE. */
+export const requeuesOnSecondLoss = (entry: Entry): boolean =>
+  entry.lostInRestart !== undefined && requeuesOnLoss({ ...entry, lostInRestart: undefined }) && fallbackLeft(entry, FAILED_RETRY);
+
+/** How a lost run is queued again: ticket `key`, at `now`, for `why`, keeping the `fallbacks` the ticket has taken. */
+type LostRequeue = Readonly<{ key: string; now: number; why: "retry" | "fallback"; fallbacks: Entry["fallbacks"] }>;
+
+/** The `ended` queue with the run `lost` names queued again at the front, marked lost at its time, with the fallbacks it keeps. PURE. */
+function requeueLost(ended: Queue, lost: LostRequeue): Queue {
+  const { key, now, why, fallbacks } = lost;
+  const queued = replace(retry(ended, key, now, why), key, (entry) => (entry.phase === "queued" ? { ...entry, ...(fallbacks === undefined ? {} : { fallbacks }), lostInRestart: { at: now } } : entry));
+  return toFront(queued, key, now);
 }
 
 /**

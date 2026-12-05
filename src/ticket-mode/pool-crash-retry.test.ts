@@ -6,7 +6,7 @@ import { runStatus } from "./board-view/pull-status-and-notes.ts";
 import { CRASH_RETRIES } from "./crash-retry.ts";
 import { poolFixture } from "./pool-fixture.ts";
 import { messageOf } from "./pool-state.ts";
-import { retry } from "./queue/queue-entries-and-outcomes.ts";
+import { replace, retry } from "./queue/queue-entries-and-outcomes.ts";
 import { adoptCrashed } from "./queue/queue-readopt.ts";
 import { finishCrashed } from "./pool-crash-retry.ts";
 import { logOf } from "./queue/run-log.ts";
@@ -76,9 +76,10 @@ test("a third transient crash is not retried: the run stays crashed, reads Faile
   assert.equal(run.log().filter((event) => event.kind === "requeued" && event.why === "crash-retry").length, 2);
 });
 
-test("a crash for any other reason is not retried", async () => {
+test("a crash for any other reason is not retried once the ticket has used its one automatic retry (A11-494)", async () => {
   for (const failure of [() => new Error("the plan could not be read"), () => new TypeError("Failed to parse URL"), () => Object.assign(new Error("Linear answered 400: invalid"), { status: 400 })]) {
     const run = await crashing(failure);
+    run.store.set(replace(run.store.get(), KEY, (entry) => ({ ...entry, fallbacks: ["failed-retry"] })));
     await run.tick();
     assert.equal(run.entry(KEY).outcome?.kind, "crashed");
     assert.equal(run.entry(KEY).crashRetry, undefined, "no retry is scheduled");

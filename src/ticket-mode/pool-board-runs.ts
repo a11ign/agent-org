@@ -8,7 +8,7 @@ import { CREATED_FILE, DECISIONS_FILE, parseWriterOutcome, readCreatedKeys } fro
 import { sectionsNeeded, settledDescription } from "./open-decisions.ts";
 import { type Ticket } from "./source.ts";
 import { inPickScope } from "./pick-scope.ts";
-import { joined } from "./queue.ts";
+import { joined, writerOf } from "./queue.ts";
 import { forgetRun, log, messageOf, publishPlace, update, writerPlace, writerAgentRunning } from "./pool-state.ts";
 import { writerEnded, writerWaiting } from "./queue.ts";
 import { QUESTION_CHARS } from "./pool-outcome.ts";
@@ -18,7 +18,8 @@ import { type PoolContext } from "./pool-context.ts";
 import { hasPlan } from "./board-view/view-types-and-filters.ts";
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { ASKED_FILE, OUTCOME_FILE, STOP_ACTIVE_FILE, STOP_ACTIVE_MS, WAITING_FILE } from "./worker-files.ts";
+import { ASKED_FILE, OUTCOME_FILE, PUBLISHED_FILE, STOP_ACTIVE_FILE, STOP_ACTIVE_MS, WAITING_FILE } from "./worker-files.ts";
+import { publishRetryable, retryIdOf, retryPublish, retryWriter, writerRetryable } from "./failed-retry.ts";
 
 /**
  * The run's outcome, read once its agent is idle (A11-135). The run filed its own tickets, so the outcome names the keys it made: each is checked against
@@ -41,6 +42,7 @@ export async function finishWriter(ctx: PoolContext, run: WriterRun, place: RunP
     if (!writerAgentRunning(ctx, run.id)) return;
     closeWriter(ctx, run);
     update(ctx, (queue) => writerEnded(queue, run.id, { tickets: made.tickets, failure: failure === "" ? undefined : failure, afterWriting }, now()));
+    retryWriterOnce(ctx, run.id, made.problems.length === 0 ? null : made.problems.join("; "));
   } catch (err) {
     endWriter(ctx, run, messageOf(err).split("\n")[0]);
   } finally {
@@ -203,6 +205,23 @@ export function endWriter(ctx: PoolContext, run: WriterRun, failure: string): vo
   closeWriter(ctx, run);
   const afterWriting = run.queueAfter === undefined ? undefined : notQueued(`the run failed (${failure})`);
   update(ctx, (queue) => writerEnded(queue, run.id, { tickets: filed.tickets, failure: joined(failure, filed.problem), afterWriting }, now()));
+  retryWriterOnce(ctx, run.id, filed.problem);
+}
+
+/**
+ * Queue the finished writer run `id` of the pool `ctx` again once, as `<id>-retry`, when it failed and {@link writerRetryable} holds (A11-494): the board's one automatic retry, whatever the cause. `filedProblem` is why
+ * the record of the tickets it made could not be read, or null. The failed run keeps its record, and the log says why it failed, or why the retry was refused.
+ */
+export function retryWriterOnce(ctx: PoolContext, id: string, filedProblem: string | null): void {
+  const run = writerOf(ctx.store.get(), id);
+  if (run === undefined || filedProblem !== null || !writerRetryable(run)) return;
+  let refused: string | undefined;
+  update(ctx, (queue) => {
+    const retried = retryWriter(queue, id, ctx.now());
+    refused = retried.refused;
+    return retried.queue;
+  });
+  log(refused === undefined ? `new-ticket run ${id} failed (${run.failure}): queued again once as ${retryIdOf(id)}` : `new-ticket run ${id} failed (${run.failure}), and was not queued again: ${refused}`);
 }
 
 /**
@@ -223,4 +242,16 @@ export function endPublish(ctx: PoolContext, publish: PublishRun, result: Readon
   if (publish.workspace) closeWorkspaceLater(ctx, publish.workspace);
   forgetRun(ctx, name);
   update(ctx, (queue) => ("links" in result ? publishDone(queue, result.links, now()) : publishFailed(queue, result.failure, now())));
+  retryPublishOnce(ctx);
+}
+
+/**
+ * Start the failed publish run of the pool `ctx` again once, when {@link publishRetryable} holds (A11-494): it was never seen working and wrote no links file, so it posted nothing. The run records why it failed, and the
+ * log says it.
+ */
+export function retryPublishOnce(ctx: PoolContext): void {
+  const { publish } = ctx.store.get();
+  if (publish === undefined || !publishRetryable(publish) || existsSync(join(publishPlace(ctx, publish).dir, PUBLISHED_FILE))) return;
+  update(ctx, (queue) => retryPublish(queue, ctx.now()));
+  log(`the publish run failed (${publish.failure}): started again once`);
 }

@@ -30,7 +30,9 @@ export type CrashRecovery = Readonly<{ notBefore?: number; restarts: readonly nu
  * Where a run's automatic retries stand (`Entry.crashRetry`): how many the board has made or scheduled, and, while one is scheduled, the time (the pool's clock) it may start. Once the retries are used, a transient crash
  * carries a `recovery` with `notBefore` set, and only that mark makes the run eligible for {@link recoveryDue}: `count` alone is also left by a crash for another reason.
  */
-export type CrashRetry = Readonly<{ count: number; retryAt?: number; recovery?: CrashRecovery }>;
+export type CrashRetry = Readonly<{ count: number; retryAt?: number; recovery?: CrashRecovery;
+  /** The scheduled retry is the run's one automatic retry after a crash that was not transient (A11-494): it does not count among the {@link CRASH_RETRIES}. */
+  fallback?: true }>;
 
 /** The code carried by the error under `err` (`TypeError("fetch failed")` puts the network's reason in its `cause`): `ECONNRESET`, `UND_ERR_SOCKET` and the like; undefined when `err` has no such cause. An error's own `code` is not read: it is the message's. PURE. */
 export function causeCodeOf(err: unknown): string | undefined {
@@ -44,7 +46,7 @@ export const recentRestarts = (recovery: CrashRecovery | undefined, now: number)
 /**
  * Where a run's retries stand after it crashed on `err` at `now`, given where they stood (`prior`). A transient error ({@link isTransient}: `fetch failed`, a reset, a timeout, a DNS failure, an undici socket error, a 5xx) with a retry left
  * schedules the next one after its back-off. A transient one once {@link CRASH_RETRIES} are used carries a recovery ({@link CrashRecovery}), which the board starts it again on once its network calls succeed. Any other error schedules
- * nothing: the run stays crashed. Undefined when the run has had no retry and gets none. PURE.
+ * nothing: the run stays crashed, unless the caller gives it its one automatic retry ({@link fallbackRetry}). Undefined when the run has had no retry and gets none. PURE.
  */
 export function crashRetryAfter(err: unknown, prior: CrashRetry | undefined, now: number): CrashRetry | undefined {
   const count = prior?.count ?? 0;
@@ -52,6 +54,12 @@ export function crashRetryAfter(err: unknown, prior: CrashRetry | undefined, now
   if (count >= CRASH_RETRIES) return { count, recovery: recoveryAfter(prior?.recovery, now) };
   return { count: count + 1, retryAt: now + CRASH_WAITS_MS[count] };
 }
+
+/**
+ * The one automatic retry a run that crashed at `now` for a reason that is not transient gets (A11-494): after the first back-off, with the count of `prior` unchanged, so the transient schedule ({@link CRASH_RETRIES}, then
+ * recovery) stays whole. PURE.
+ */
+export const fallbackRetry = (prior: CrashRetry | undefined, now: number): CrashRetry => ({ count: prior?.count ?? 0, retryAt: now + FIRST_WAIT_MS, fallback: true });
 
 /** The recovery a transient crash at `now` leaves: it may start again after the back-off the restarts of the window set. PURE. */
 function recoveryAfter(prior: CrashRecovery | undefined, now: number): CrashRecovery {

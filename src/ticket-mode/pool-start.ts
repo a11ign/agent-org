@@ -39,6 +39,7 @@ import { parsePaths } from "./overlap.ts";
 import { stepPathsOf } from "./plan-step-sections.ts";
 import { availableParallelism, loadavg } from "node:os";
 import { talk, talkFailed } from "./queue/talk.ts";
+import { retryPublishOnce, retryWriterOnce } from "./pool-board-runs.ts";
 import { allowanceHolds, markWriterRunning, markWriterStarting, nextStarts, recordWriterPin, writerFailed, writerOf, writerToStart } from "./queue.ts";
 import { toolPinOf } from "./pool-pin.ts";
 import { recordPublishPin, recordToolPin } from "./queue/queue-pins.ts";
@@ -914,7 +915,8 @@ async function planReached(ctx: PoolContext, queued: Ticket): Promise<boolean> {
 /**
  * Start the first queued new-ticket run: its brief (with its mode), its mark, which lets the run read the tracker and file the one ticket it creates (A11-135), and its settings, then its agent,
  * on the model and effort it was queued with (the writer's, when it has none of its own: a run queued before the choice was stamped). A run stopped
- * while it starts is closed, as a ticket run stopped while it starts is. A start that fails ends the run failed, saying why.
+ * while it starts is closed, as a ticket run stopped while it starts is. A start that fails ends the run failed, saying why, and is queued again once (A11-494) when it was still starting: a run a person stopped or a
+ * drain ended meanwhile has had its last word, and one whose agent is already open must not get a second.
  */
 async function startWriter(ctx: PoolContext): Promise<void> {
   const { now, settings, source, store } = ctx;
@@ -947,8 +949,15 @@ async function startWriter(ctx: PoolContext): Promise<void> {
     update(ctx, (queue) => markWriterRunning(queue, queued.id, workspace, pane));
     await settleStart(ctx, place);
   } catch (err) {
-    update(ctx, (queue) => writerFailed(queue, queued.id, messageOf(err).split("\n")[0], now()));
+    failWriterStart(ctx, queued.id, err);
   }
+}
+
+/** The new-ticket run `id` of the pool `ctx` failed to start on `err`: it ends failed, saying why, and is queued again once when it was still starting (A11-494). */
+function failWriterStart(ctx: PoolContext, id: string, err: unknown): void {
+  const starting = writerOf(ctx.store.get(), id)?.phase === "starting";
+  update(ctx, (queue) => writerFailed(queue, id, messageOf(err).split("\n")[0], ctx.now()));
+  if (starting) retryWriterOnce(ctx, id, null);
 }
 
 /** The ticket a Grill run grills, as the tracker has it now. Throws when the tracker has no such ticket: the run fails, and says so (A11-134). */
@@ -960,7 +969,8 @@ async function readGrilled(source: Pick<TicketSource, "read">, key: string): Pro
 
 /**
  * Start the queued publish run: its brief, its mark for the hook naming the connectors only it may call, and its settings file, then its agent, on the publish model and effort. The brief, the
- * connectors and the agent are the enabled publisher plugin's (A11-161); the run's instruction is the host file's, which the reader validated. A start that fails ends it failed, saying why,
+ * connectors and the agent are the enabled publisher plugin's (A11-161); the run's instruction is the host file's, which the reader validated. A start that fails ends it failed, saying why (started again once while it
+ * was still starting, A11-494),
  * and its runs stay as they were.
  */
 async function startPublish(ctx: PoolContext): Promise<void> {
@@ -982,8 +992,15 @@ async function startPublish(ctx: PoolContext): Promise<void> {
     update(ctx, (queue) => markPublishRunning(queue, workspace, pane));
     await settleStart(ctx, place);
   } catch (err) {
-    update(ctx, (queue) => publishFailed(queue, messageOf(err).split("\n")[0], now()));
+    failPublishStart(ctx, err);
   }
+}
+
+/** The publish run of the pool `ctx` failed to start on `err`: it ends failed, saying why, and is started again once when it was still starting (A11-494). */
+function failPublishStart(ctx: PoolContext, err: unknown): void {
+  const starting = ctx.store.get().publish?.phase === "starting";
+  update(ctx, (queue) => publishFailed(queue, messageOf(err).split("\n")[0], ctx.now()));
+  if (starting) retryPublishOnce(ctx);
 }
 
 /**

@@ -23315,6 +23315,11 @@
       "count": 4
     }
   },
+  "src/ticket-mode/failed-retry.test.ts": {
+    "clean-code-book/ai-no-inline-comments": {
+      "count": 1
+    }
+  },
   "src/ticket-mode/failure-words.ts": {
     "clean-code-book/ai-no-inline-comments": {
       "count": 1
@@ -25478,7 +25483,7 @@
   },
   "src/ticket-mode/pool-crash-retry.ts": {
     "clean-code-book/ai-no-inline-comments": {
-      "count": 3
+      "count": 2
     },
     "clean-code-book/jsdoc-names-every-parameter": {
       "count": 8
@@ -26118,7 +26123,7 @@
       "count": 1
     },
     "clean-code-book/ai-no-inline-comments": {
-      "count": 8
+      "count": 7
     },
     "clean-code-book/error-handling-is-one-thing": {
       "count": 10
@@ -26127,7 +26132,7 @@
       "count": 12
     },
     "clean-code-book/max-block-statements": {
-      "count": 2
+      "count": 1
     },
     "max-lines-per-function": {
       "count": 1
@@ -26200,10 +26205,10 @@
       "count": 15
     },
     "clean-code-book/error-handling-is-one-thing": {
-      "count": 2
+      "count": 1
     },
     "clean-code-book/jsdoc-names-every-parameter": {
-      "count": 5
+      "count": 4
     },
     "clean-code-book/max-block-statements": {
       "count": 2

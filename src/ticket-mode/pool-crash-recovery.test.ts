@@ -117,8 +117,9 @@ test("the board starts a run again three times in 24 hours, then waits until the
   assert.equal(run.requeues("network-recovered"), 4, "the oldest restart has aged out");
 });
 
-test("a crash for another reason is not started again, however long the network works", async () => {
+test("a crash for another reason, with the ticket's one automatic retry used (A11-494), is not started again, however long the network works", async () => {
   const run = await crashing(() => new Error("the plan could not be read"));
+  run.store.set(replace(run.store.get(), KEY, (entry) => ({ ...entry, fallbacks: ["failed-retry"] })));
   await run.tick();
   await run.networkBack(RECOVERY_WINDOW_MS);
   assert.equal(run.requeues("network-recovered"), 0);
