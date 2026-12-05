@@ -26,8 +26,8 @@ const settled = async () => { for (let i = 0; i < 5; i += 1) await new Promise((
 const HELD_PLAN = "## Paths\n\n- `agent-org:ui/src/shell/`\n- `agent-org:ui/test/`\n- `agent-org:ui/captures/`\n";
 const planOf = (...paths: string[]): string => `# Plan\n\n## Approach\n\nSettings page.\n\n## Paths\n\n${paths.map((path) => `- \`${path}\``).join("\n")}\n`;
 
-/** A pool with A11-196 holding folders (its plan is read for its paths) and A11-212 planning; the tracker records what it is asked to attach. */
-async function planning() {
+/** A pool with A11-196 holding folders (its plan is read for its paths) and A11-212 planning; the tracker records what it is asked to attach. With `spent`, the tickets have used their fresh planners (A11-492), so a refused plan parks. */
+async function planning({ spent = false }: { spent?: boolean } = {}) {
   const root = tmpDir("ticket-claims-settle-");
   const settings = parseTicketSettings({ clones: { "agent-org": "/repos/agent-org" }, stateDir: join(root, "state"),
     tickets: { plan: "-plan-[^/]*\\.md$", planner: { run: "Run the planner with: unattended: plan {key} into {dir}", state: "Planned" } } });
@@ -41,6 +41,7 @@ async function planning() {
     },
     attachPlan: async (key, files) => { attached.push({ key, files: [...files] }); return null; } };
   let queue: Queue = resumeQueue(enqueue(emptyQueue(2), [ticket("A11-196"), ticket("A11-212")], { model: "sonnet", effort: "high" }, 0, { keys: new Set(["A11-212"]), choice: { model: "opus", effort: "max" }, batch: false }));
+  if (spent) queue = { ...queue, entries: queue.entries.map((each) => ({ ...each, fallbacks: ["fresh-planner" as const] })) };
   const store: QueueStore = { get: () => queue, set: (next: Queue) => { queue = next; } };
   const status = new Map<string, string>();
   const herdr = fakeHerdr(status);
@@ -114,7 +115,7 @@ test("A11-212: a run briefed before this check, with no claims file, is not refu
 });
 
 test("A11-212: a claims file that is there but is not a list refuses the plan, saying the folder claims cannot be checked, and attaches nothing", async () => {
-  const { dir, entry, attached, end } = await planning();
+  const { dir, entry, attached, end } = await planning({ spent: true });
   writeFileSync(join(dir, CLAIMS_GIVEN_FILE), "{}\n");
   await end(planOf("agent-org:ui/test/"));
   assert.equal(entry("A11-212").outcome?.kind, "needs-human");
@@ -123,7 +124,7 @@ test("A11-212: a claims file that is there but is not a list refuses the plan, s
 });
 
 test("A11-212: a claims file that cannot be read refuses the plan the same way", async () => {
-  const { dir, entry, attached, end } = await planning();
+  const { dir, entry, attached, end } = await planning({ spent: true });
   rmSync(join(dir, CLAIMS_GIVEN_FILE));
   mkdirSync(join(dir, CLAIMS_GIVEN_FILE));
   await end(planOf("agent-org:ui/test/"));

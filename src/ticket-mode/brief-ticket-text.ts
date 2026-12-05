@@ -79,9 +79,12 @@ function listed(blockers: readonly Blocker[], findings: readonly Finding[]): Lis
   return [...rows, ...unlinked.map((finding): Listed => ({ key: finding.key, status: "no longer linked by the tracker", pulls: [{ url: finding.url, state: "merged", title: finding.title, finding }] }))];
 }
 
-/** Why a re-plan is asked when the board refused the earlier plan (A11-487): its words, quoted as they were written, and that the new plan must not be refused for them. PURE. */
+/**
+ * Why a re-plan is asked when the earlier planning run ended with no plan attached (A11-487, A11-492): the board refused its plan, the tracker refused the attach, or the planner wrote nothing. The board's or the tracker's
+ * words, quoted as they were written, and that the new plan must not be refused for them. PURE.
+ */
 const refusedText = (refusal: string): string =>
-  `An earlier planning run of this ticket wrote a plan the board refused, and it was never attached. The board's words:\n\n> ${refusal.replace(/\s+/g, " ").trim()}\n\nWrite the plan again so that the board does not refuse it for this.`;
+  `An earlier planning run of this ticket ended with no plan attached. Why, in the board's or the tracker's words:\n\n> ${refusal.replace(/\s+/g, " ").trim()}\n\nWrite the plan again so that it is not refused for this.`;
 
 /**
  * The section of a re-plan planning brief: the plan the board detached, copied into files the planner reads, what changed in the ticket's description, and that the new text above is the one to plan

@@ -37,7 +37,7 @@ export function freshAgentOnce(ctx: PoolContext, entry: Entry, run: Replacement)
 }
 
 /** Close the workspace of the replaced agent `entry`, beside the pass that `ctx` runs; a refusal is said, since the fresh agent then opens while the old one may still be there. */
-function closeReplaced(ctx: PoolContext, entry: Entry): void {
+export function closeReplaced(ctx: PoolContext, entry: Entry): void {
   const { workspace } = entry;
   if (workspace === undefined) return;
   closeWorkspaceLater(ctx, workspace, (err) => {
@@ -47,13 +47,15 @@ function closeReplaced(ctx: PoolContext, entry: Entry): void {
 
 /**
  * Whether the board may replace the agent of the run `entry` with a fresh one: a live run of one ticket that the board started. A batch's planning run is shared by its tickets, a talk session is a person's, a parked run a
- * person answered is their conversation, and the planner's round for a wait cycle stands in for a run it gives back when it ends: each of those parks as it did.
+ * person answered is their conversation, and the planner's round for a wait cycle stands in for a run it gives back when it ends: each of those parks as it did. A fresh planner (A11-492) is held to the same rule.
  */
-const replaceable = (entry: Entry): boolean =>
-  entry.phase === "running" && entry.batch === undefined && entry.talk !== true && entry.cycleRound === undefined && !answeredByPerson(entry);
+export const replaceable = (entry: Entry): boolean => entry.phase === "running" && boardsOwnRun(entry) && !answeredByPerson(entry);
+
+/** Whether `entry` is a run of one ticket that the board started and owns: not a batch's run, a talk session or the planner's round for a wait cycle. PURE. */
+export const boardsOwnRun = (entry: Entry): boolean => entry.batch === undefined && entry.talk !== true && entry.cycleRound === undefined;
 
 /** Whether the live run is a parked one a person answered: its agent went on in the round the run parked on, so its last recorded round (`outcomeRun`) ended after the run started (`startedAt`). PURE. */
-const answeredByPerson = ({ startedAt, outcomeRun }: Entry): boolean => {
+export const answeredByPerson = ({ startedAt, outcomeRun }: Entry): boolean => {
   const lastEnd = outcomeRun?.rounds.at(-1)?.endedAt;
   return startedAt !== undefined && lastEnd !== undefined && startedAt <= lastEnd;
 };

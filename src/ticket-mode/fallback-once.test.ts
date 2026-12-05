@@ -66,3 +66,10 @@ test("A11-490: a fresh agent caught starting by a restart is still the fresh age
   const again = find(requeueStarting(markStarting(fresh, "NBF-1", 950), "NBF-1", 1_000), "NBF-1")!;
   assert.deepEqual([again.phase, again.queuedAt, replacedThisStart(again)], ["queued", 1_000, "it stopped without writing an outcome"]);
 });
+
+test("A11-492: the fresh planner is a site of its own, recorded once", () => {
+  const once = withFallback({ fallbacks: ["no-outcome" as const] }, "fresh-planner");
+  assert.deepEqual(once.fallbacks, ["no-outcome", "fresh-planner"]);
+  assert.equal(fallbackLeft(once, "fresh-planner"), false);
+  assert.equal(withFallback(once, "fresh-planner"), once, "taken already: the same entry back");
+});

@@ -34,8 +34,8 @@ type Attempt = (n: number, key: string) => void;
 const networkBlip = () => new TypeError("fetch failed", { cause: Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" }) });
 const answered = (status: number, message: string) => Object.assign(new Error(message), { status });
 
-/** A pool over a planning run (a batch's, with `batch`) whose plan the tracker is asked to attach; `clock.now` is the pool's time, moved by the test. Paused after its first tick, so a freed slot starts nothing. */
-async function planning(attempt: Attempt, { keys = ["NBF-1"], batch = false }: { keys?: string[]; batch?: boolean } = {}) {
+/** A pool over a planning run (a batch's, with `batch`) whose plan the tracker is asked to attach; `clock.now` is the pool's time, moved by the test. Paused after its first tick, so a freed slot starts nothing. With `spent`, the tickets have used their fresh planners (A11-492), so a plan that cannot be attached parks as it did before. */
+async function planning(attempt: Attempt, { keys = ["NBF-1"], batch = false, spent = false }: { keys?: string[]; batch?: boolean; spent?: boolean } = {}) {
   const root = tmpDir("ticket-attach-retry-");
   const run = batch ? "Run the planner with: unattended: plan {keys} into {dir}" : "Run the planner with: unattended: plan {key} into {dir}";
   const settings = parseTicketSettings({ clones: { "agent-org": "/repos/agent-org" }, stateDir: join(root, "state"), tickets: { plan: "-plan-[^/]*\\.md$", planner: { run, state: "Planned" } } });
@@ -43,6 +43,7 @@ async function planning(attempt: Attempt, { keys = ["NBF-1"], batch = false }: {
   const source: TicketSource = { assigned: fake.assigned, read: fake.read, download: fake.download, keywords: fake.keywords,
     attachPlan: async (key, files) => { calls.push({ key, files: [...files] }); attempt(calls.length, key); return null; } };
   let queue: Queue = resumeQueue(enqueue(emptyQueue(2), keys.map(ticket), { model: "sonnet", effort: "high" }, 0, { keys: new Set(keys), choice: { model: "opus", effort: "max" }, batch }));
+  if (spent) queue = { ...queue, entries: queue.entries.map((each) => ({ ...each, fallbacks: ["fresh-planner" as const] })) };
   const store: QueueStore = { get: () => queue, set: (next: Queue) => { queue = next; } };
   const status = new Map<string, string>();
   const herdr = fakeHerdr(status);
@@ -91,7 +92,7 @@ test("a network error then success attaches with no person: the card says retry 
 
 test("four network failures end Needs you, naming the error and the plan folder, after waits of 5 s, 30 s and 2 min; the tracker was asked exactly four times", async () => {
   for (const failure of [networkBlip(), answered(503, "Linear answered 503: upstream")]) {
-    const { entry, calls, tick, dir } = await planning(() => { throw failure; });
+    const { entry, calls, tick, dir } = await planning(() => { throw failure; }, { spent: true });
     await tick();
     assert.equal(entry("NBF-1").working?.reason, "attaching the plan (retry 1)");
     await tick(ATTACH_WAITS_MS[0]);
@@ -110,7 +111,7 @@ test("four network failures end Needs you, naming the error and the plan folder,
 
 test("a 4xx ends Needs you at once, naming the refusal, with one call and no retry note", async () => {
   const refusal = answered(400, "Linear answered 400: Argument Validation Error");
-  const { entry, calls, tick, dir } = await planning(() => { throw refusal; });
+  const { entry, calls, tick, dir } = await planning(() => { throw refusal; }, { spent: true });
   await tick();
   assert.equal(calls.length, 1);
   assert.equal(reasonOf(entry("NBF-1").outcome), `the plan could not be attached (${refusal.message}): its files are in ${join(dir, "plan")}`);
@@ -120,7 +121,7 @@ test("a 4xx ends Needs you at once, naming the refusal, with one call and no ret
 });
 
 test("a refusal after a network failure goes to a person at once, naming the refusal", async () => {
-  const { entry, calls, tick } = await planning((n) => { throw n === 1 ? networkBlip() : answered(403, "the upload of x was refused (403)"); });
+  const { entry, calls, tick } = await planning((n) => { throw n === 1 ? networkBlip() : answered(403, "the upload of x was refused (403)"); }, { spent: true });
   await tick();
   await tick(ATTACH_WAITS_MS[0]);
   assert.equal(calls.length, 2);
@@ -172,7 +173,7 @@ test("a batch whose attach fails once with fetch failed is planned whole, with n
 
 test("a batch whose attach keeps failing on the network ends every member Needs you after four tries", async () => {
   const keys = ["NBF-1", "NBF-2"];
-  const { entry, calls, tick } = await planning(() => { throw networkBlip(); }, { keys, batch: true });
+  const { entry, calls, tick } = await planning(() => { throw networkBlip(); }, { keys, batch: true, spent: true });
   await tick();
   for (const wait of ATTACH_WAITS_MS) await tick(wait);
   assert.equal(calls.length, 4);
@@ -180,7 +181,7 @@ test("a batch whose attach keeps failing on the network ends every member Needs 
 });
 
 test("a ticket of a batch the tracker refuses with a 4xx is handed back alone, and the others carry on", async () => {
-  const { entry, calls, tick } = await planning((_n, key) => { if (key === "NBF-1") throw answered(400, "Linear answered 400: bad"); }, { keys: ["NBF-1", "NBF-2"], batch: true });
+  const { entry, calls, tick } = await planning((_n, key) => { if (key === "NBF-1") throw answered(400, "Linear answered 400: bad"); }, { keys: ["NBF-1", "NBF-2"], batch: true, spent: true });
   await tick();
   assert.deepEqual(calls.map(({ key }) => key), ["NBF-1", "NBF-2"]);
   assert.match(reasonOf(entry("NBF-1").outcome), /^the plan could not be attached \(Linear answered 400: bad\): its files are in .*NBF-1$/);
