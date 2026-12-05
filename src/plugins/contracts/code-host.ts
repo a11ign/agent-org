@@ -470,7 +470,7 @@ export interface CodeHost extends CodeHostPort {
   openPullUrlsOf(repository: string): Promise<string[] | null>;
   /**
    * The note each open pull request of the sweep needs, by URL, after the retargets that are due are made: a merged base is moved to the default branch, a base whose
-   * branch is gone with nothing merged from it is held from the arm bot and moved too (A11-501), and a retarget that fails is said. A pull request that cannot be read keeps the note it had, and its head is never touched.
+   * branch is gone with nothing merged from it is moved too (A11-501), and a retarget that fails is said. A pull request that cannot be read keeps the note it had, and its head is never touched.
    */
   sweepRetargets(sweep: RetargetRequest): Promise<Record<string, string>>;
   /**
