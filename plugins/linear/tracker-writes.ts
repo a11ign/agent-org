@@ -68,7 +68,7 @@ export const trackerWritesOf = (calls: LinearCalls, filing: Filing): Required<Pi
  * `addBlockers` stores a blocker. A relation Linear already has writes nothing and answers `added: false`. THROWS for a key with no ticket and when Linear refuses.
  */
 export async function linkIssues(calls: LinearCalls, identifier: string, other: string, kind: LinkKind): Promise<Readonly<{ added: boolean }>> {
-  const found = await calls.issue<Related>(identifier, "id relations { nodes { type relatedIssue { identifier } } } inverseRelations { nodes { type issue { identifier } } }");
+  const found = await calls.issue<Related>(identifier, "id relations(includeArchived: true) { nodes { type relatedIssue { identifier } } } inverseRelations(includeArchived: true) { nodes { type issue { identifier } } }");
   if (found === null) throw new Error(calls.noMatchFor(identifier));
   const target = await calls.issue<{ id: string }>(other, "id");
   if (target === null) throw new Error(calls.noMatchFor(other));

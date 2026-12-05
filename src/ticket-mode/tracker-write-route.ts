@@ -13,10 +13,17 @@
 import { WHO_CHARS, withDecision } from "./answer-decision.ts";
 import { firstLine, recordDecision } from "./decision-route.ts";
 import { badName, dateOf, nameOf } from "./pool-answer.ts";
-import { LINK_KINDS, type LinkKind, PRIORITIES, type Priority, type TicketSource } from "./source.ts";
+import { type FiledTicket, LINK_KINDS, type LinkKind, PRIORITIES, type Priority, type TicketSource } from "./source.ts";
 
-/** What the routes write through, and the clock a Decisions entry is dated by. */
-export type TrackerWriteDeps = Readonly<{ source: TicketSource; now: () => number }>;
+/**
+ * What the routes write through, and the clock a Decisions entry is dated by. `noteRefused` is told the tracker's words when it refuses a new ticket for its plan's limit, and `noteFiled` when it files one (A11-535), so
+ * the board reports a full tracker at once and stops once it takes tickets again; a board that reports none passes neither. Each answers null once recorded, else the sentence why not, which the answer carries: the
+ * answer is still the tracker's.
+ */
+export type TrackerWriteDeps = Readonly<{ source: TicketSource; now: () => number; noteRefused?: (message: string) => string | null; noteFiled?: () => string | null }>;
+
+/** The words a tracker refuses a new ticket with when its plan's limit is reached: Linear's "usage limit exceeded" (2026-12-05). */
+export const LIMIT_REFUSAL = /usage limit exceeded/i;
 
 type Body = Readonly<Record<string, unknown>>;
 type Answer = [number, unknown];
@@ -142,12 +149,24 @@ async function fileTicket(deps: TrackerWriteDeps, body: Body): Promise<Answer> {
   if (absent !== null) return absent;
   const who = await nameOf(source, whoOf(body).who);
   const entered = withDecision(body.description as string, { text: "filed this ticket through agent-org mcp", who, date: dateOf(now()) });
+  const title = (body.title as string).trim();
   try {
-    const filed = await source.createTicket({ title: (body.title as string).trim(), description: entered.description, priority: (body.priority as Priority | undefined) ?? "none", parent });
-    return [200, { ...filed, title: (body.title as string).trim(), heading: entered.heading }];
+    return filedAnswer(deps, { ...(await source.createTicket({ title, description: entered.description, priority: (body.priority as Priority | undefined) ?? "none", parent })), title }, entered.heading);
   } catch (err) {
-    return refuse(502, `the tracker did not file the ticket: ${firstLine(err)}`);
+    return refusedFiling(deps, firstLine(err));
   }
+}
+
+/** The answer to a ticket the tracker filed, `filed` with its title, under the Decisions `heading`: told to `deps`, which ends a report of a full tracker, and with a note when that could not be recorded. */
+function filedAnswer(deps: TrackerWriteDeps, filed: FiledTicket & Readonly<{ title: string }>, heading: string): Answer {
+  const unrecorded = deps.noteFiled?.() ?? null;
+  return [200, { ...filed, heading, ...(unrecorded === null ? {} : { note: unrecorded }) }];
+}
+
+/** The answer to a ticket the tracker refused with `words`: a refusal for its plan's limit is told to `deps`, which reports it at once, and the answer says when that could not be recorded. */
+function refusedFiling(deps: TrackerWriteDeps, words: string): Answer {
+  const unrecorded = LIMIT_REFUSAL.test(words) ? deps.noteRefused?.(words) ?? null : null;
+  return refuse(502, `the tracker did not file the ticket: ${words}${unrecorded === null ? "" : `; ${unrecorded}`}`);
 }
 
 /** Why a new ticket's fields are refused, or null. PURE. */

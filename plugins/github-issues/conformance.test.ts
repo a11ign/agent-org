@@ -18,8 +18,8 @@ test("the GitHub Issues plugin passes the tracker contract suite, every check it
   const plugin = pluginNamed(defaultCatalog(), "github-issues");
   assert.equal(plugin?.concern, "tracker", "the registry finds the plugin as a tracker");
   const result = await runTrackerConformance(source, { known: "GH-1", missing: "GH-404", other: "GH-2" });
-  assert.deepEqual(result.skipped.map(({ check }) => check).filter((check) => !check.startsWith("writing ") && !/^(people|scoped|createTicket|setState|link) /.test(check)), [],
-    "the plugin implements every optional operation but people, scoped, the writer tooling and contract 1.10's createTicket, setState and link (A11-476), so the suite skips none other");
+  assert.deepEqual(result.skipped.map(({ check }) => check).filter((check) => !check.startsWith("writing ") && !/^(people|scoped|createTicket|setState|link|activeTicketCount|closedTickets|archive) /.test(check)), [],
+    "the plugin implements every optional operation but people, scoped, the writer tooling and contract 1.10's createTicket, setState and link (A11-476), and contract 1.11's upkeep (A11-535), so the suite skips none other");
   for (const check of [
     "complete finishes a ticket once and leaves a finished one alone", "claim records the claimant, claims reads the latest one back, and a repeated claim changes nothing",
     "addBlockers records a relation once, and again without error", "readComments answers each comment's author, ISO time and body, and is refused for a key the tracker has none of",

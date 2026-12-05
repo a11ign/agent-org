@@ -2751,6 +2751,11 @@
       "count": 2
     }
   },
+  "plugins/linear/archive.test.ts": {
+    "clean-code-book/ai-no-inline-comments": {
+      "count": 1
+    }
+  },
   "plugins/linear/call-log.test.ts": {
     "clean-code-book/ai-no-inline-comments": {
       "count": 3
@@ -29887,6 +29892,26 @@
       "count": 4
     },
     "max-lines-per-function": {
+      "count": 1
+    }
+  },
+  "src/ticket-mode/tracker-upkeep/archive-choice.test.ts": {
+    "clean-code-book/ai-no-inline-comments": {
+      "count": 1
+    }
+  },
+  "src/ticket-mode/tracker-upkeep/create-refused.test.ts": {
+    "clean-code-book/ai-no-inline-comments": {
+      "count": 1
+    }
+  },
+  "src/ticket-mode/tracker-upkeep/limit.test.ts": {
+    "clean-code-book/ai-no-inline-comments": {
+      "count": 1
+    }
+  },
+  "src/ticket-mode/tracker-upkeep/sweep.test.ts": {
+    "clean-code-book/ai-no-inline-comments": {
       "count": 1
     }
   },

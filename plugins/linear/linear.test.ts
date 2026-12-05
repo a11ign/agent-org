@@ -207,7 +207,7 @@ test("blockers() reads each ticket's \"blocked by\" from Linear's inverse relati
     ["NBF-1", []],
   ], "a related ticket is no blocker, and a key Linear has no ticket for is left out");
   assert.equal(requests.length, 1, "one request for the whole batch");
-  assert.match(JSON.parse(String(requests[0].init.body)).query, /inverseRelations \{ nodes \{ type issue \{ identifier branchName state \{ type name \}/);
+  assert.match(JSON.parse(String(requests[0].init.body)).query, /inverseRelations\(includeArchived: true\) \{ nodes \{ type issue \{ identifier branchName state \{ type name \}/);
 });
 
 test("A11-207: a blocker's pull request carries its attachment's title, and one whose attachment has no title, or whose link is no pull request, carries none", async () => {
@@ -457,7 +457,7 @@ test("addBlockers() records each blocker Linear does not have yet as blocking th
   const { fetch, requests } = linear([blocked("NBF-1"), { data: { k0: { nodes: [{ id: "uuid-2" }] }, k1: { nodes: [{ id: "uuid-3" }] } } }, created(true), created(true)]);
   await linearSource({ key: "k", fetch }).addBlockers!("NBF-4", ["NBF-1", "NBF-2", "NBF-3", "NBF-2"]);
   const bodies = requests.map((r) => JSON.parse(String(r.init.body)));
-  assert.match(bodies[0].query, /inverseRelations \{ nodes \{ type issue \{ identifier \} \} \}/, "it reads what Linear has first");
+  assert.match(bodies[0].query, /inverseRelations\(includeArchived: true\) \{ nodes \{ type issue \{ identifier \} \} \}/, "it reads what Linear has first, archived blockers included");
   assert.deepEqual(bodies[1].variables, { t0: "NBF", n0: 2, t1: "NBF", n1: 3 }, "a related ticket is no blocker, so NBF-3 is still recorded, and NBF-1 already is");
   const made = bodies.filter((b) => /issueRelationCreate/.test(b.query));
   assert.match(made[0].query, /issueRelationCreate\(input: \{ issueId: \$issueId, relatedIssueId: \$relatedIssueId, type: blocks \}\) \{ success \}/);

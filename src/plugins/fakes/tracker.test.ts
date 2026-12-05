@@ -9,8 +9,8 @@ import { ContractError } from "../conformance/suite.ts";
 import type { TicketSource } from "../contracts/tracker.ts";
 import { createFakeTracker, FAKE_TRACKER_WRITING, fakeTicket } from "./tracker.ts";
 
-const seeded = () => createFakeTracker([fakeTicket("FAKE-1"), fakeTicket("FAKE-2")]);
-const probe = { known: "FAKE-1", missing: "FAKE-404", other: "FAKE-2" };
+const seeded = () => createFakeTracker([fakeTicket("FAKE-1"), fakeTicket("FAKE-2"), fakeTicket("FAKE-3", { status: "Done", statusType: "completed" })]);
+const probe = { known: "FAKE-1", missing: "FAKE-404", other: "FAKE-2", closed: "FAKE-3" };
 
 test("the fake tracker passes the tracker contract suite, and the checks that ran are the ones asserted", async () => {
   const { passed, skipped } = await runTrackerConformance(seeded(), probe, FAKE_TRACKER_WRITING);
@@ -34,6 +34,8 @@ test("the fake tracker passes the tracker contract suite, and the checks that ra
     "setState to the state a ticket is in writes nothing, and a state its team lacks is refused",
     "link adds a relation once, and is refused for a key the tracker has none of", "link of blocks is read back by blockers as a blocker of the other ticket",
     "search with closed of no words finds nothing",
+    "activeTicketCount answers a count, and a limit or null", "closedTickets lists closed tickets that closed before the time asked, each with its open sub-issues counted",
+    "archive of a closed ticket leaves it read by key and out of the closed list, and archiving it again is no error",
   ]);
   assert.deepEqual(skipped, [], "the fake has every optional operation and declares its writing, so nothing is skipped");
 });

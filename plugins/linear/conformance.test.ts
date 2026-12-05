@@ -9,7 +9,11 @@ import { fakePluginDeps } from "../../src/plugins/fakes/deps.ts";
 import { defaultCatalog, pluginNamed } from "../../src/plugins/registry.ts";
 import { create } from "./index.ts";
 
-type Held = { id: string; identifier: string; title: string; description: string; state: string; blockedBy: string[]; comments: { body: string; createdAt: string }[]; relations?: { type: string; other: string }[] };
+type Held = {
+  id: string; identifier: string; title: string; description: string; state: string; blockedBy: string[]; comments: { body: string; createdAt: string }[]; relations?: { type: string; other: string }[];
+  /** When the ticket was archived (A11-535): Linear's `archivedAt`, absent while it is not. */
+  archivedAt?: string;
+};
 
 const STATES = [{ id: "s-todo", name: "Todo", type: "unstarted", position: 1 }, { id: "s-done", name: "Done", type: "completed", position: 5 }];
 const TYPE_OF: Record<string, string> = { Todo: "unstarted", Done: "completed" };
@@ -23,6 +27,7 @@ function workspace(...identifiers: string[]) {
     state: { name: entry.state, position: entry.state === "Done" ? 5 : 1, type: TYPE_OF[entry.state] }, team: { id: `team-${entry.identifier.split("-")[0]}`, key: entry.identifier.split("-")[0], states: { nodes: STATES } },
     relations: { nodes: (entry.relations ?? []).map(({ type, other }) => ({ type, relatedIssue: { identifier: other } })) },
     project: null, assignee: { id: "u-1", name: "Dan Beck" }, parent: null, children: { nodes: [] }, labels: { nodes: [] }, attachments: { nodes: [] },
+    archivedAt: entry.archivedAt ?? null, completedAt: entry.state === "Done" ? "2026-10-20T12:00:00.000Z" : null, canceledAt: null,
     comments: { nodes: entry.comments.map((comment) => ({ ...comment, user: { name: "Dan Beck" }, externalUser: null, botActor: null })), pageInfo: { hasNextPage: false, endCursor: null } },
     inverseRelations: { nodes: entry.blockedBy.map((blocker) => ({ type: "blocks", issue: { identifier: blocker, branchName: blocker.toLowerCase(), state: { type: TYPE_OF[held.get(blocker)?.state ?? "Todo"], name: held.get(blocker)?.state ?? "Todo" }, attachments: { nodes: [] } } })) },
   });
@@ -37,6 +42,9 @@ function workspace(...identifiers: string[]) {
     if (text.includes("searchIssues(")) return { searchIssues: { nodes: open().map(node) } };
     // A11-476: the label the tickets are filed with is a workspace label.
     if (text.includes("issueLabels(")) return { issueLabels: { nodes: [{ id: "label-ticket-mode", team: null }] } };
+    const kept = () => [...held.values()].filter((entry) => entry.archivedAt === undefined);
+    if (text.includes("nodes { id } pageInfo")) return { issues: page(kept()) };
+    if (text.includes('in: ["completed", "canceled"]')) return { issues: page(kept().filter((entry) => TYPE_OF[entry.state] === "completed")) };
     if (text.includes("nodes { assignee { id name } } pageInfo")) return { issues: { nodes: open().map(() => ({ assignee: { id: "u-1", name: "Dan Beck" } })), pageInfo: { hasNextPage: false, endCursor: null } } };
     if (text.includes("$after: String")) return { issues: page(open()) };
     if (text.includes("$team: String!, $number: Float!")) {
@@ -76,6 +84,10 @@ function workspace(...identifiers: string[]) {
       return { issueCreate: { success: true, issue: { identifier, url: `https://linear.app/x/issue/${identifier}` } } };
     }
     if (text.includes("attachmentDelete")) return { attachmentDelete: { success: true } };
+    if (text.includes("issueArchive")) {
+      byId(String(variables.id))!.archivedAt = "2026-12-05T12:00:00.000Z";
+      return { issueArchive: { success: true } };
+    }
     throw new Error(`the workspace does not answer: ${text}`);
   };
   let comments = 0;
@@ -92,11 +104,12 @@ const KEY_FILE = "/k/linear.key";
 const depsOver = (fetch: typeof globalThis.fetch) => fakePluginDeps({ fetch, readFile: (path) => (path === KEY_FILE ? "lin_api_x\n" : (() => { throw new Error("ENOENT"); })()) });
 
 test("the Linear plugin passes the tracker contract suite, every check of it that its operations take part in", async () => {
-  const world = workspace("TST-1", "TST-2");
+  const world = workspace("TST-1", "TST-2", "TST-3");
+  world.held.get("TST-3")!.state = "Done";
   const source = create({ key: { path: KEY_FILE }, ticketLabel: "Ticket mode" }, depsOver(world.fetch));
   const writing = pluginNamed(defaultCatalog(), "linear")?.tooling.writer;
   assert.ok(writing !== undefined, "the manifest declares the writer tooling");
-  const result = await runTrackerConformance(source, { known: "TST-1", missing: "TST-404", other: "TST-2" }, writing);
+  const result = await runTrackerConformance(source, { known: "TST-1", missing: "TST-404", other: "TST-2", closed: "TST-3" }, writing);
   assert.deepEqual(result.skipped, [], "Linear implements every optional operation and declares its writing, so the suite skips none");
   assert.ok(result.passed.includes("writing reads a created ticket's key back by the shape it declares"));
   assert.ok(result.passed.includes("complete finishes a ticket once and leaves a finished one alone"));
@@ -108,6 +121,9 @@ test("the Linear plugin passes the tracker contract suite, every check of it tha
   assert.ok(["createTicket files a ticket under its parent, in the parent's team, which read gives back with its title", "setState to the state a ticket is in writes nothing, and a state its team lacks is refused",
     "link adds a relation once, and is refused for a key the tracker has none of", "link of blocks is read back by blockers as a blocker of the other ticket"].every((check) => result.passed.includes(check)), "contract 1.10's writes pass (A11-476)");
   assert.ok(result.passed.includes("claim records the claimant, claims reads the latest one back, and a repeated claim changes nothing"));
+  assert.ok(["activeTicketCount answers a count, and a limit or null", "closedTickets lists closed tickets that closed before the time asked, each with its open sub-issues counted",
+    "archive of a closed ticket leaves it read by key and out of the closed list, and archiving it again is no error"].every((check) => result.passed.includes(check)), "contract 1.11's upkeep passes (A11-535)");
+  assert.equal(world.held.get("TST-3")?.archivedAt, "2026-12-05T12:00:00.000Z", "the suite's archive archived the closed ticket in the recorded workspace");
   assert.deepEqual(world.held.get("TST-1")?.comments.map(({ body }) => body).filter((body) => body.startsWith("agent-org: claimed")), ["agent-org: claimed by conformance.a", "agent-org: claimed by conformance.b"], "the repeated claim wrote no comment");
   assert.equal(world.held.get("TST-1")?.state, "Done", "the suite's complete moved the ticket in the recorded workspace");
 });
