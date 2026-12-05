@@ -8,8 +8,8 @@ github: sweep of 2026-12-04T20:55:50.198Z made 19 calls
 ticket:serve: no retire for https://github.com/a11ign/agent-org/pull/2109: the changes in /home/user/reviews/reviewer-agent-org-2109 could not be read, so it is kept (Command failed: git -C /home/user/reviews/reviewer-agent-org-2109 status --porcelain)
 github: sweep of 2026-12-04T20:56:48.068Z made 43 calls
 github: 40 calls in the last minute (400 since start, 13 answered 304)
-ticket:serve: A11-457: https://github.com/a11ign/a11ign/pull/5743 closed without merging; 1 commit(s) are not on admin/a11-425-fix-the-red-npm-minor-and-patch-dependency
-ticket:serve: A11-425: https://github.com/a11ign/a11ign/pull/5740 closed without merging; 1 commit(s) are not on main
+ticket:serve: A11-457: https://github.com/a11ign/web/pull/5743 closed without merging; 1 commit(s) are not on admin/a11-425-fix-the-red-npm-minor-and-patch-dependency
+ticket:serve: A11-425: https://github.com/a11ign/web/pull/5740 closed without merging; 1 commit(s) are not on main
 ticket:serve: fill: 4 queued, and the host's load is past its 16 cores
 github: sweep of 2026-12-04T20:57:49.330Z made 22 calls
 github: 19 calls in the last minute (422 since start, 13 answered 304)

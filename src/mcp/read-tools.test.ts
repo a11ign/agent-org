@@ -10,7 +10,7 @@ import { BoardUnreachable } from "./board-client.ts";
 import { CONCISE_BYTES, DETAIL_BYTES } from "./cap.ts";
 import { A11_231, A11_232, A11_256, A11_256_ASK, healthOf, HOUR, MINUTE, NOW, PR_2017, PR_2017_RUN, queueOf, REAL_CASES } from "./board-cases.test.support.ts";
 import { fakeBoard, type Routes } from "./fake-board.test.support.ts";
-import { readTools } from "./read-tools.ts";
+import { HOST_READ_MS, readTools } from "./read-tools.ts";
 import type { HostRead } from "../ticket-mode/host-route.ts";
 import type { UpdateStatus } from "../install/update-safety.ts";
 import type { BoardClient } from "./board-client.ts";
@@ -99,6 +99,14 @@ test("A11-478: a host route that fails is one line that says why, and the rest o
   const older = await call("board_status", {}, { ...ROUTES, "GET /api/host": undefined });
   assert.match(older.text, /\nHost: unknown \(\/api\/host: no route GET \/api\/host\)\n/, "an instance older than A11-478 says so in one line");
   assert.deepEqual(JSON.parse((await call("board_status", { detail: true })).text).host, HOST);
+});
+
+test("A11-478: a host route the busy board thread does not answer in time is one line, and board_status does not wait for it", async () => {
+  const busy: BoardClient = { ...fakeBoard(ROUTES), read: (path) => (path === "/api/host" ? new Promise(() => {}) : fakeBoard(ROUTES).read(path)) };
+  const started = Date.now();
+  const { text } = await toolOf("board_status", busy).call({});
+  assert.ok(Date.now() - started < HOST_READ_MS + 2_000, "answered once the host read's own limit passed");
+  assert.match(text, /\nHost: unknown \(\/api\/host: no answer within 5 s: the board thread is busy\)\nQueued/);
 });
 
 test("board_status on a board that does not answer says so as an answer, not a refusal", async () => {

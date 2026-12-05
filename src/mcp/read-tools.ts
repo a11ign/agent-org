@@ -36,6 +36,16 @@ async function settled<T>(read: Promise<T>): Promise<Readonly<{ value: T | null;
   }
 }
 
+/** The longest `board_status` waits for the host's health (A11-478): the board thread answers `/api/host`, and a status must not wait on a busy board thread for the queue it already has. */
+export const HOST_READ_MS = 5_000;
+
+/** `read`, or a failure that says the board thread did not answer within `ms`. */
+function within<T>(read: Promise<T>, ms: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_done, fail) => { timer = setTimeout(() => fail(new Error(`no answer within ${ms / 1000} s: the board thread is busy`)), ms); });
+  return Promise.race([read, late]).finally(() => clearTimeout(timer));
+}
+
 /** What a queued run's line says while the board holds every queued run on purpose: the reason itself is printed once, on the Holding line (A11-473). */
 const HELD_BY_BOARD = "held by the board (see Holding)";
 
@@ -151,7 +161,7 @@ const BOARD_RUNS: TrimmableList = {
 /** `board_status`: whether the board is up, its version, slots, pause, runs and why each queued one waits, the last hour's failures, the last start, and the host's health (A11-478). */
 async function boardStatus(deps: ReadDeps, args: Args): Promise<ToolAnswer> {
   const ask = finishedAsk(args);
-  const [queue, config, health, host] = await Promise.all([settled(readQueue(deps.board)), settled(readConfig(deps.board)), settled(readHealth(deps.board)), settled(readHost(deps.board))]);
+  const [queue, config, health, host] = await Promise.all([settled(readQueue(deps.board)), settled(readConfig(deps.board)), settled(readHealth(deps.board)), settled(within(readHost(deps.board), HOST_READ_MS))]);
   if (queue.value === null) return { text: `Board: not answering: ${queue.failure}` };
   if (wantsDetail(args)) {
     return { text: detailText({ ...queueDetail(queue.value, ask), config: config.value, health: health.value, host: host.value }, [BOARD_RUNS], "board_status without detail, or ticket with a run's key") };

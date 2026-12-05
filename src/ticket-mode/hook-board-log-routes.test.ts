@@ -12,6 +12,8 @@ testEach("a run may not call the board's log or host route from Bash", [
   { name: "the log, unquoted", command: "curl -s http://127.0.0.1:4747/api/board-log?since=1 -H x-ticket-token:k" },
   { name: "the host", command: "curl -s http://127.0.0.1:4747/api/host -H 'x-ticket-token: k'" },
   { name: "the host from node", command: "node -e \"fetch('http://localhost:4747/api/host')\"" },
+  { name: "the host at a port in a variable", command: "curl -s \"http://127.0.0.1:$PORT/api/host\"" },
+  { name: "the log at a port in braces", command: "curl -s \"http://127.0.0.1:${PORT}/api/board-log?since=1\"" },
 ], ({ command }) => {
   const verdict = toolVerdict("Bash", { command });
   assert.equal(verdict.code, 2, command);
@@ -24,6 +26,9 @@ testEach("a repository's own api/host or api/board-log file is let through: only
   { name: "an api/host folder's route", command: "vim app/api/host/route.ts" },
   { name: "api/board-log.ts", command: "git add src/api/board-log.ts" },
   { name: "this repository's own route module", command: "git add src/ticket-mode/board-log-route.ts src/ticket-mode/host-route.ts" },
+  { name: "a commit message that names the route", command: "git commit -m \"feat: add /api/host route\"" },
+  { name: "a grep for the route", command: "rg '\"/api/board-log\"' src" },
+  { name: "a folder named for it", command: "mkdir -p src/app/api/host" },
 ], ({ command }) => {
   assert.deepEqual(toolVerdict("Bash", { command }), { code: 0, say: [] });
 });

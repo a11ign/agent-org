@@ -17,7 +17,7 @@ import { trackerWriteRoute } from "./tracker-write-route.ts";
  */
 export type McpRouteDeps = Readonly<{
   source: TicketSource; now: () => number; codeHost: CodeHost; repositories: () => Promise<readonly string[]>;
-  boardLog?: (ask: BoardLogAsk) => Promise<BoardLogRead>; host?: () => HostRead;
+  boardLog?: (ask: BoardLogAsk) => Promise<BoardLogRead>; host?: () => Promise<HostRead>;
 }>;
 
 type Body = Readonly<Record<string, unknown>>;

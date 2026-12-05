@@ -2,7 +2,7 @@
 //
 // A11-478: the board reads its own log lines. The fixtures in `fixtures/board-log/` are recorded:
 // - `journal.jsonl` is `journalctl --user -u agent-org-instance.service -u agent-org-watchdog.service -o json` on the agents host, 2026-12-04 20:55:00Z to 21:01:10Z, the window in which
-//   `fill: 4 queued, and the host's load is past its 16 cores` was logged and the watchdog restarted the instance. Only the fields the reader asks for are kept, and `/home/agent/` is written `/home/user/`.
+//   `fill: 4 queued, and the host's load is past its 16 cores` was logged and the watchdog restarted the instance. Only the fields the reader asks for are kept, `/home/agent/` is written `/home/user/`, and the repository `a11ign/a11ign` is written `a11ign/web`.
 //   The reviewer start of #2112 has its MESSAGE stored as an array of UTF-8 bytes, as journald stores a message it does not keep as text. Two lines the host has not logged are added, each in the exact form its
 //   code writes: `start: A11-451 started in t-a11-451` (the line this ticket adds to `openRun`) and `ERROR watchdog: the restart was refused: …` (`watchdog.ts`).
 // - `instance.log` and `watchdog.log` are the same lines as launchd's unit log files hold them: only what each process wrote, an instance line with no time, a watchdog line with its own ISO time first.
