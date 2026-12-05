@@ -11,13 +11,13 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpDir } from "../lib/tmp-fixture.ts";
 import { sandboxGitEnv } from "../lib/git-env.ts";
 import { reviewDiffAsync } from "./reviewer-start-async.ts";
-import { REVIEW_GIT } from "./reviewer-start-steps.ts";
+import { REVIEW_GIT, baseNameRefusal } from "./reviewer-start-steps.ts";
 import { reviewBaseRef, reviewRef } from "./reviewer-tokens-and-checkouts.ts";
 
 const PR = 7;
@@ -135,4 +135,19 @@ test("A11-375: no base name, a base the origin does not have, or one a refspec w
     assert.deepEqual(await ask(odd), { refusal: `no review diff for PR #7: its base \`${odd}\` is not a branch name this checkout fetches` }, odd);
   }
   assert.ok("files" in await ask("main"), "POSITIVE CONTROL: the same clone answers for a base it can fetch");
+});
+
+test("A11-375: every name git takes as a branch is fetched, release+1 and feat/@x among them, and the name check refuses exactly what git refuses", async () => {
+  const { author, clone } = world();
+  for (const odd of ["release+1", "feat/@x"]) git(author, "push", "--quiet", "origin", `HEAD:refs/heads/${odd}`);
+  commit(author, "change", ["a.ts"]);
+  git(author, "push", "--quiet", "origin", `HEAD:${PULL_REF}`);
+  const head = fetchHead(clone);
+  for (const odd of ["release+1", "feat/@x"]) {
+    assert.deepEqual(await reviewDiffAsync({ pr: PR, session: SESSION, base: odd, head, repoRoot: clone }).then((diff) => ("files" in diff ? diff.files : diff)), ["a.ts"], odd);
+  }
+  for (const name of ["main", "a/b", "x+y", "v1.2", "feat/@x", "émoji", "-x", ".x", "x.", "x/", "x.lock", "a//b", "a/.b", "a..b", "a@{1}", "a b", "a~1", "a^", "a:b", "a?", "a*", "a[", "a\\b"]) {
+    const gitTakes = spawnSync("git", ["check-ref-format", "--branch", name], { env: sandboxGitEnv() }).status === 0;
+    assert.equal(baseNameRefusal(PR, name) === null, gitTakes, name);
+  }
 });

@@ -236,3 +236,9 @@ test("A11-375: a base that cannot be fetched is recorded as no verdict with the 
 test("A11-375: a stacked base named with --base is fetched by that branch", () => {
   assert.deepEqual(fetchBaseArgs("origin/admin/a11-432-x"), ["fetch", "--quiet", "origin", "+refs/heads/admin/a11-432-x:refs/remotes/origin/admin/a11-432-x"]);
 });
+
+test("A11-375: a dirty tree is told to commit before the base is fetched, so a fetch that fails does not turn it into a no-verdict record", async () => {
+  const dirty = await reviewWith("VERDICT: convinced\n", { status: " M src/x.ts\n", fetch: new Error("fatal: Could not resolve host") });
+  assert.match(dirty.result.out, /nothing was reviewed: this worktree has uncommitted changes/);
+  assert.deepEqual([dirty.records, dirty.asked.some((args) => args[0] === "fetch")], [{}, false], "nothing is recorded and nothing is fetched");
+});

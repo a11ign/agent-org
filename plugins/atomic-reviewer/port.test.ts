@@ -307,6 +307,23 @@ test("A11-379: the checkouts of two starts in one repository do not overlap: the
   assert.deepEqual(events, ["begin 7", "end 7", "begin 8", "end 8"]);
 });
 
+test("A11-375: a reprompt while the seat is being retired is refused and fetches nothing, so the retire's dropped base ref is not fetched back", async () => {
+  await loadReviewerGate();
+  let release: () => void = () => {};
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  let removing = false;
+  const diff = answeredReviewDiff();
+  const port = atomicReviewerPort({ session: "tickets", instance: "work", run: herdr(new Map()).run, ...claiming(ghFor({ head: "h1", base: "main" })), heads: new Map([["reviewer-7", "h1"]]),
+    exists: () => false, reviewDiff: diff.reviewDiff, removeCheckout: async () => { removing = true; await held; return null; } });
+  const retiring = port.retire(PR_URL);
+  await until(() => removing);
+  assert.deepEqual(await port.reprompt({ pr: PR_URL, head: "h1" }), { refusal: `no reprompt for ${PR_URL}: its reviewer is being retired` });
+  assert.deepEqual(diff.asked, [], "no diff was worked out, so no base was fetched");
+  release();
+  assert.deepEqual(await retiring, { retired: true, report: null });
+  assert.deepEqual(await port.reprompt({ pr: PR_URL, head: "h1" }), { prompted: true }, "POSITIVE CONTROL: once the retire settled, a reprompt goes ahead");
+});
+
 test("A11-379: a close or a retire under way holds the seat: a second close answers busy and a retire is refused, and each runs its steps once", async () => {
   await loadReviewerGate();
   const listed = new Map([["reviewer-7", "idle"]]);

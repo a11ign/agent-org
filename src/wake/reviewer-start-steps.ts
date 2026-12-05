@@ -49,11 +49,19 @@ export const REVIEW_GIT = {
  */
 export type ReviewDiff = Readonly<{ base: string; baseTip: string; mergeBase: string; head: string; files: readonly string[] }>;
 
-/** The refusal for pull request `pr` when `base` cannot name a branch to fetch (none given, or a name a refspec would read as more than a branch), else `null`. PURE. */
+/**
+ * The refusal for pull request `pr` when `base` cannot name a branch to fetch, else `null`. PURE. None given, or a name git would refuse as a branch (`git check-ref-format`'s rules: no control character, space,
+ * `~ ^ : ? * [ \`, `..` or `@{`, no leading `-` or `.`, no trailing `/`, `.` or `.lock`), since only such a name could make the refspec `+refs/heads/<base>:<ref>` mean more than one branch. Every name a code host can
+ * give a branch passes, `release+1` and `feat/@x` among them.
+ */
 export function baseNameRefusal(pr: number, base: string): { refusal: string; } | null {
   if (base === "") return { refusal: `no review diff for PR #${pr}: the code host gave no base branch for it, so its own diff cannot be worked out` };
-  return /^(?!-)[\w./-]+$/.test(base) && !base.includes("..") ? null : { refusal: `no review diff for PR #${pr}: its base \`${base}\` is not a branch name this checkout fetches` };
+  return isBranchName(base) ? null : { refusal: `no review diff for PR #${pr}: its base \`${base}\` is not a branch name this checkout fetches` };
 }
+
+/** Whether `name` is one git takes as a branch, by `git check-ref-format`'s rules, read without running git. PURE. */
+const isBranchName = (name: string): boolean =>
+  !/[\x00-\x20\x7f~^:?*[\\]|\.\.|@\{|\/\/|^[-./]|\/\.|[/.]$|\.lock(?:\/|$)/.test(name) && name !== "@";
 
 /** The refusal for pull request `pr` when a git call of its review diff against `base` threw `err`. PURE. */
 export const reviewDiffRefusal = (pr: number, base: string, err: unknown): { refusal: string; } => ({ refusal: `no review diff for PR #${pr} against ${base} (${firstLine(err)})` });

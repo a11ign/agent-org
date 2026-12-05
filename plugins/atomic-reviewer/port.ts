@@ -597,6 +597,7 @@ async function repromptReviewer(context: Context, ref: ReviewerRef, brief: Revie
   const { pr } = ref;
   const seat = seatOf(context, pr);
   if ("refusal" in seat) return seat;
+  if (context.holding.get(seat.label) === "retiring") return { refusal: `no reprompt for ${pr}: its reviewer is being retired` };
   const facts = await promptFactsOf(context, seat, ref);
   if ("refusal" in facts) return { refusal: `no reprompt for ${pr}: ${facts.refusal}` };
   const sent = await sendPrompt(context, seat, facts, ref, brief);
