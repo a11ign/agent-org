@@ -7,6 +7,7 @@
 import type { CodeHostRows, SinceRead } from "../contracts/code-host-rows.ts";
 import { WindowCutShort } from "../../ticket-port/window-cut-short.ts";
 import type { FakeRow, FakeRowPull, FakeRowsWorld } from "./code-host-rows.ts";
+import { closedUnmerged } from "./pull-closed.ts";
 
 /** A job of a release run as the health reading reads it: its conclusion, and the names of its steps that failed. */
 export type FakeReleaseJob = { id: number; name: string; conclusion: string | null; failedSteps?: string[] };
@@ -69,7 +70,7 @@ export function healthOperations(world: FakeRowsWorld): Operations {
     },
     changesetNamesOf: ({ repo }) => [...seeded(health.changesets.get(repo), `.changeset/ of ${repo}`)],
     openRowLabelsOf: ({ repo, limit }) => (refusal(world, "openRowLabelsOf", repo), rowsOf(world, repo)).filter((row) => row.state === "OPEN").sort((a, b) => b.number - a.number).slice(0, limit).map((row) => ({ number: row.number, labels: row.labels.map((name) => ({ name })) })),
-    openPullsNamingRowsOf: ({ repo, limit }) => (refusal(world, "openPullsNamingRowsOf", repo), pullsOf(world, repo)).filter((pull) => !pull.merged && pull.closedAt == null).sort((a, b) => b.number - a.number).slice(0, limit)
+    openPullsNamingRowsOf: ({ repo, limit }) => (refusal(world, "openPullsNamingRowsOf", repo), pullsOf(world, repo)).filter((pull) => !pull.merged && !closedUnmerged(pull)).sort((a, b) => b.number - a.number).slice(0, limit)
       .map((pull) => ({ number: pull.number, body: pull.body, headRefName: pull.headRefName, labels: pull.labels.map((name) => ({ name })) })),
   };
 }
@@ -114,7 +115,7 @@ export function withRepositoryReads<H extends { rows?: CodeHostRows; rowsWorld: 
   const rowNode = (row: FakeRow) => ({ number: row.number, title: row.title, body: row.body, state: row.state, createdAt: row.createdAt, updatedAt: row.updatedAt ?? row.closedAt ?? row.createdAt, closedAt: row.closedAt,
     labels: labelsOf(row.labels), blockedBy: { nodes: row.blockedBy.map((number) => ({ number })) }, comments: { nodes: row.comments.map((c) => ({ body: c.body, createdAt: c.createdAt, ...(c.author === undefined ? {} : { author: { login: c.author } }) })) } });
   const pullNode = (pull: FakeForeignPull) => ({ number: pull.number, title: pull.title ?? "", body: pull.body, headRefName: pull.headRefName, baseRefName: pull.baseRefName ?? "main", isDraft: pull.isDraft, labels: labelsOf(pull.labels),
-    state: pull.merged ? "MERGED" : pull.closedAt != null ? "CLOSED" : "OPEN", createdAt: pull.createdAt, updatedAt: pull.updatedAt ?? pull.mergedAt ?? pull.closedAt ?? pull.createdAt, mergedAt: pull.mergedAt,
+    state: pull.merged ? "MERGED" : closedUnmerged(pull) ? "CLOSED" : "OPEN", createdAt: pull.createdAt, updatedAt: pull.updatedAt ?? pull.mergedAt ?? pull.closedAt ?? pull.createdAt, mergedAt: pull.mergedAt,
     mergeCommit: pull.mergeCommit === undefined ? null : { oid: pull.mergeCommit }, files: { nodes: (pull.files ?? []).map((path) => ({ path })) } });
 
   rows.readRowsByLabel = (ask) => {
@@ -128,7 +129,7 @@ export function withRepositoryReads<H extends { rows?: CodeHostRows; rowsWorld: 
   const window = (ask: SinceRead): any[] => {
     const field = ask.orderBy === "CREATED_AT" ? "createdAt" : "updatedAt";
     const nodes: any[] = ask.kind === "issues" ? foreignRowsOf(world, ask.repo).filter((row) => ask.states.includes(row.state)).map(rowNode)
-      : pullsOf(world, ask.repo).filter((pull) => ask.states.includes(pull.merged ? "MERGED" : pull.closedAt != null ? "CLOSED" : "OPEN")).map(pullNode);
+      : pullsOf(world, ask.repo).filter((pull) => ask.states.includes(pull.merged ? "MERGED" : closedUnmerged(pull) ? "CLOSED" : "OPEN")).map(pullNode);
     const newestFirst = nodes.sort((a, b) => Date.parse(b[field]) - Date.parse(a[field]));
     if (ask.newest !== undefined) return newestFirst.slice(0, ask.newest);
     const from = Date.parse(String(ask.since));

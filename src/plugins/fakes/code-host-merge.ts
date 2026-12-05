@@ -9,8 +9,9 @@
 // contract suite, since core may not import the plugin that holds the original. What GitHub's own text carries (a command, a query) is a stand-in line that names the operation.
 import type { ArmedNode, BranchPull, CodeHostRows, GuardPullRead, OpenPullNode, QueueEntry, QueuePull, QueueSeat } from "../contracts/code-host-rows.ts";
 import type { FakeRow, FakeRowPull, FakeRowsWorld } from "./code-host-rows.ts";
+import { closedUnmerged } from "./pull-closed.ts";
 
-const stateOf = (pull: FakeRowPull): "OPEN" | "MERGED" | "CLOSED" => (pull.merged ? "MERGED" : pull.closedAt != null ? "CLOSED" : "OPEN");
+const stateOf = (pull: FakeRowPull): "OPEN" | "MERGED" | "CLOSED" => (pull.merged ? "MERGED" : closedUnmerged(pull) ? "CLOSED" : "OPEN");
 
 const pullOf = (world: FakeRowsWorld, number: number | string): FakeRowPull => {
   const pull = world.pulls.get(Number(number));
@@ -20,21 +21,19 @@ const pullOf = (world: FakeRowsWorld, number: number | string): FakeRowPull => {
 
 const pullByHead = (world: FakeRowsWorld, head: string): FakeRowPull | undefined => [...world.pulls.values()].find((pull) => pull.headRefOid === head);
 
-const entriesOf = (world: FakeRowsWorld): readonly QueueEntry[] => {
-  if (world.queue.entries instanceof Error) throw world.queue.entries;
-  return world.queue.entries;
-};
-
 const entryOf = (world: FakeRowsWorld, number: number): QueueEntry | undefined => (world.queue.entries instanceof Error ? undefined : world.queue.entries.find((entry) => entry.pull === number));
 
 // --- the rules, as the code host holds them
 
-const armedFromApi = (node: ArmedNode): boolean => (node ? node.merged === true || node.autoMergeRequest != null || node.mergeQueueEntry != null : false);
+/** Whether `value`, a field of the API's answer, is there: GraphQL answers `null` for an absent object, and a hand-made node may leave the field out. */
+const isSet = (value: unknown): boolean => value !== undefined && value !== null;
+
+const armedFromApi = (node: ArmedNode): boolean => (node ? node.merged === true || isSet(node.autoMergeRequest) || isSet(node.mergeQueueEntry) : false);
 
 const armedReason = (node: ArmedNode): string | null => {
   if (!armedFromApi(node)) return null;
   if (node?.merged === true) return "it is already merged";
-  if (node?.mergeQueueEntry != null) return "it is already queued to merge";
+  if (isSet(node?.mergeQueueEntry)) return "it is already queued to merge";
   return "auto-merge is already enabled on it";
 };
 
@@ -44,7 +43,7 @@ const queueEjectionOf = (pr: { mergeQueueEntry?: unknown; timelineItems?: { node
   const nodes: any = pr?.timelineItems?.nodes;
   if (!Array.isArray(nodes)) return null;
   const notEjected = { ejected: false, removedAt: null };
-  if (pr?.mergeQueueEntry != null) return notEjected;
+  if (isSet(pr?.mergeQueueEntry)) return notEjected;
   const lastQueueAt = nodes.map((n) => QUEUE_EVENTS.includes(n?.__typename)).lastIndexOf(true);
   const last = nodes[lastQueueAt];
   if (last?.__typename !== "RemovedFromMergeQueueEvent" || last.reason !== "failed_checks") return notEjected;
@@ -102,8 +101,9 @@ function armingOperations(world: FakeRowsWorld): Armed {
       call(`readQueueEjection ${repo}#${number}`);
       const pull = pullOf(world, number);
       if (pull.ejectionUnread === true) return null;
-      if (entryOf(world, pull.number) !== undefined || pull.ejectedAt == null) return { ejected: false, removedAt: null };
-      return { ejected: true, removedAt: pull.ejectedAt };
+      const ejectedAt = pull.ejectedAt ?? null;
+      if (entryOf(world, pull.number) !== undefined || ejectedAt === null) return { ejected: false, removedAt: null };
+      return { ejected: true, removedAt: ejectedAt };
     },
     openBlockersOf,
     openBlockersOfRow: ({ repo, number }) => {
@@ -144,9 +144,7 @@ function armingOperations(world: FakeRowsWorld): Armed {
       if (world.jumpRefusal !== null) throw new Error(world.jumpRefusal);
       const pull = [...world.pulls.values()].find((candidate) => `PR_fake_${candidate.number}` === id);
       if (pull === undefined || pull.headRefOid !== headOid && pull.headRefOid !== undefined) throw new Error("the head moved: the jump was refused");
-      const entries = entriesOf(world);
-      world.queue.entries = [{ state: "QUEUED", enqueuedAt: "2026-01-01T00:00:00Z", position: 1, headSha: headOid, pull: pull.number, pullId: id },
-        ...entries.map((entry) => ({ ...entry, position: entry.position + 1 }))];
+      world.queueAtFront({ state: "QUEUED", enqueuedAt: "2026-01-01T00:00:00Z", position: 1, headSha: headOid, pull: pull.number, pullId: id });
     },
     dequeueByHandCommand: (id) => `fake: dequeue ${id} by hand`,
     graphqlPoolOf: () => { call("graphqlPoolOf"); return world.pool; },
@@ -172,7 +170,8 @@ function armPullAutoOf(world: FakeRowsWorld): CodeHostRows["armPullAuto"] {
   return ({ repo, number }) => {
     callOf(world)(`armPullAuto ${repo}#${number}`);
     const pull = pullOf(world, number);
-    if (pull.armRefusal != null) throw new Error(pull.armRefusal);
+    const refusal = pull.armRefusal ?? null;
+    if (refusal !== null) throw new Error(refusal);
     if (stateOf(pull) !== "OPEN") throw new Error(`GraphQL: Pull request is ${stateOf(pull).toLowerCase()}`);
     if (pull.armTakes !== false) pull.armed = true;
   };

@@ -98,9 +98,9 @@ function edgesClosed(item: TicketItem, nowMs: number): boolean {
 }
 
 export function itemOf(order: Pick<DecisionOrder, "subject" | "causeKey">): ItemRef | null {
-  const found = [order.causeKey, `${order.subject ?? ""}`].map((text) => /(?:^|\/)row-(?:([a-z0-9-]+)#)?(\d+)(?:\/|$)/.exec(text)).find((m) => m !== null);
-  const scope = found == null ? undefined : scopeOf(found[1] ?? "");
-  return found == null || scope === undefined ? null : { tracker: "github", scope, id: Number(found[2]) };
+  const found = [order.causeKey, `${order.subject ?? ""}`].map((text) => /(?:^|\/)row-(?:([a-z0-9-]+)#)?(\d+)(?:\/|$)/.exec(text)).find((m) => m !== null) ?? null;
+  const scope = found === null ? undefined : scopeOf(found[1] ?? "");
+  return found === null || scope === undefined ? null : { tracker: "github", scope, id: Number(found[2]) };
 }
 
 /** The question that picks the tier. The default is Haiku; `serveByRun` moves to Sonnet when the provider picks it or answers under its confidence floor. */

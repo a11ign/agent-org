@@ -24,6 +24,7 @@ import { emptyWake, wakeOperations, type FakeWake } from "./code-host-wake.ts";
 import { emptyReports, reportOperations, type FakeReports } from "./code-host-reports.ts";
 import type { FakeTail } from "./code-host-tail.ts";
 import { emptyTail, tailOperations } from "./code-host-tail.ts";
+import { closedUnmerged } from "./pull-closed.ts";
 
 /** A row (an issue) as the fake holds it. */
 export type FakeRow = {
@@ -122,9 +123,14 @@ export type FakeRowsWorld = {
   reports: FakeReports;
   /** What the last callers of `src/` read beyond that (A11-160, step 9): `code-host-tail.ts`, one file per section. */
   tail: FakeTail;
-  /** The next number a created row gets, and the next id a comment gets. */
+  /** The next number a created row gets, and the next id a comment gets: a test sets them to start where it wants. */
   nextNumber: number;
   nextCommentId: number;
+  /** Hand out `nextNumber` and `nextCommentId`, each moving its counter on: how an operation numbers the row or comment it creates. */
+  takeNumber: () => number;
+  takeCommentId: () => number;
+  /** Puts `entry` at the front of the merge queue, each entry already in it one place further back. THROWS the queue's error when it cannot be read. */
+  queueAtFront: (entry: QueueEntry) => void;
   /** The clock rows are created and comments made at. */
   now: () => number;
 };
@@ -133,8 +139,6 @@ const STATES: readonly TicketState[] = ["backlog", "ready", "in-progress", "park
 const NAMED_FLAGS = ["priority", "hold", "out-of-release"] as const;
 
 const iso = (world: FakeRowsWorld): string => new Date(world.now()).toISOString();
-
-const nextCommentId = (world: FakeRowsWorld): number => world.nextCommentId++;
 
 const labelOfFlag = (flag: TicketFlag): string => (flag.startsWith("answer-owed:") ? `answer:${flag.slice("answer-owed:".length)}` : flag === "chairman-priority" ? "priority" : flag);
 
@@ -238,7 +242,8 @@ function pullOperations(world: FakeRowsWorld): Pick<CodeHostRows, "openPullField
       pull.comments.push(body);
     },
     readOpenPullHeads: (_repo, _run, limit) => {
-      if (world.unreadOpenPulls != null) return { read: false, reason: world.unreadOpenPulls };
+      const unread = world.unreadOpenPulls ?? null;
+      if (unread !== null) return { read: false, reason: unread };
       const pulls = open();
       if (pulls.length >= limit) return { read: false, reason: `there are ${limit} or more open pull requests, the listing limit` };
       return { read: true, pulls: pulls.map((pull) => ({ number: pull.number, url: `https://github.com/fake/pull/${pull.number}`, headRefName: pull.headRefName, labels: [...pull.labels] })) };
@@ -315,7 +320,7 @@ function listOperations(world: FakeRowsWorld): Pick<CodeHostRows, "forgetRefused
 function sinceRows(world: FakeRowsWorld, ask: SinceRead): any[] {
   const field = ask.orderBy === "CREATED_AT" ? "createdAt" : "updatedAt";
   const nodes: any[] = ask.kind === "issues" ? [...world.rows.values()].map(nodeOf) : [...world.pulls.values()].map((pull) => ({ ...projected(pull, "number,body,headRefName,labels,isDraft"),
-    state: pull.merged ? "MERGED" : pull.closedAt != null ? "CLOSED" : "OPEN", createdAt: pull.createdAt, updatedAt: pull.updatedAt ?? pull.mergedAt ?? pull.closedAt ?? pull.createdAt, mergedAt: pull.mergedAt, closedAt: pull.closedAt ?? null,
+    state: pull.merged ? "MERGED" : closedUnmerged(pull) ? "CLOSED" : "OPEN", createdAt: pull.createdAt, updatedAt: pull.updatedAt ?? pull.mergedAt ?? pull.closedAt ?? pull.createdAt, mergedAt: pull.mergedAt, closedAt: pull.closedAt ?? null,
     ...sinceExtras(pull, ask.select) }));
   const from = ask.since === undefined ? 0 : Date.parse(ask.since);
   const names = (node: any): string[] => (Array.isArray(node.labels) ? node.labels : node.labels?.nodes ?? []).map((label: { name: string }) => label.name);
@@ -351,7 +356,7 @@ function claimedRowsOf(world: FakeRowsWorld, repo: string | undefined): FakeRow[
 function trackerOperations(world: FakeRowsWorld): Pick<CodeHostRows, "ticketAdapter" | "keyedCommentsOf" | "postRowComment" | "createRow" | "editComment" | "closeRowWithComment" | "commentsSince" | "commentOnIssue"
   | "ensureTriageLabel" | "isIssueOnBoard" | "boardItemOf" | "boardFiledRow" | "openIncidentsOf" | "closedIncidentsOf" | "createIncident" | "closeIncident"> {
   const comment = (number: number, body: string): void => {
-    rowOf(world, number).comments.push({ id: nextCommentId(world), body, createdAt: iso(world) });
+    rowOf(world, number).comments.push({ id: world.takeCommentId(), body, createdAt: iso(world) });
   };
   return {
     ticketAdapter: ({ scope }) => adapterOver(world, scope),
@@ -360,10 +365,10 @@ function trackerOperations(world: FakeRowsWorld): Pick<CodeHostRows, "ticketAdap
     postRowComment: ({ repo, row, body }) => {
       const foreign = repo === world.repo ? undefined : world.foreignRows.get(`${repo}#${row}`);
       if (foreign === undefined) comment(row, body);
-      else foreign.comments.push({ id: nextCommentId(world), body, createdAt: iso(world) });
+      else foreign.comments.push({ id: world.takeCommentId(), body, createdAt: iso(world) });
     },
     createRow: ({ title, labels, body }) => {
-      const number = world.nextNumber++;
+      const number = world.takeNumber();
       world.rows.set(number, fakeRow(world, number, { title, labels: [...labels], body }));
       return number;
     },
@@ -386,7 +391,7 @@ function trackerOperations(world: FakeRowsWorld): Pick<CodeHostRows, "ticketAdap
     commentOnIssue: ({ repo, issue, body }) => {
       const foreign = repo === world.repo ? undefined : world.foreignRows.get(`${repo}#${issue}`);
       if (foreign === undefined) comment(Number(issue), body);
-      else foreign.comments.push({ id: nextCommentId(world), body, createdAt: iso(world) });
+      else foreign.comments.push({ id: world.takeCommentId(), body, createdAt: iso(world) });
     },
     ensureTriageLabel: ({ label }) => { if (!world.labelsCreated.includes(label)) world.labelsCreated.push(label); },
     isIssueOnBoard: (number) => rowOf(world, number).onBoard,
@@ -399,7 +404,7 @@ function trackerOperations(world: FakeRowsWorld): Pick<CodeHostRows, "ticketAdap
     },
     openIncidentsOf: () => incidentsOf(world, "OPEN").map((row) => ({ number: row.number, title: row.title, createdAt: row.createdAt, body: row.body })),
     closedIncidentsOf: () => incidentsOf(world, "CLOSED").map((row) => ({ number: row.number, body: row.body })),
-    createIncident: (_tracker, { title, body }) => { world.rows.set(world.nextNumber, fakeRow(world, world.nextNumber, { title, body, labels: ["incident"] })); world.nextNumber += 1; },
+    createIncident: (_tracker, { title, body }) => { const row = fakeRow(world, world.nextNumber, { title, body, labels: ["incident"] }); world.rows.set(world.takeNumber(), row); },
     closeIncident: (_tracker, number, text) => closeWith(world, number, text),
   };
 }
@@ -418,7 +423,7 @@ function rowOf(world: FakeRowsWorld, number: number): FakeRow {
 /** Closes a row with a last comment. */
 function closeWith(world: FakeRowsWorld, number: number, text: string): void {
   const row = rowOf(world, number);
-  row.comments.push({ id: nextCommentId(world), body: text, createdAt: iso(world) });
+  row.comments.push({ id: world.takeCommentId(), body: text, createdAt: iso(world) });
   row.state = "CLOSED";
   row.closedAt = iso(world);
 }
@@ -437,7 +442,7 @@ function adapterOver(world: FakeRowsWorld, scope: string): GithubTicketAdapter {
     },
     postDecision(ref, decision: Decision) {
       const row = rowOf(world, ref.id);
-      const id = nextCommentId(world);
+      const id = world.takeCommentId();
       row.comments.push({ id, body: `${decision.text.trimEnd()}\n\n<!-- decision-kind: ${decision.kind} -->\n<!-- decided-by: ${decision.role} run: ${decision.runId} -->`, createdAt: iso(world) });
       return String(id);
     },
@@ -500,5 +505,13 @@ function latestApprovals(reviews: ApprovalReview[]): ApprovalReview[] {
 }
 
 export function emptyRowsWorld(repo: string = "fake/tracker"): FakeRowsWorld {
-  return { repo, rows: new Map(), pulls: new Map(), queue: { entries: [], runs: new Map(), dequeueRefusal: null, dequeued: [], onDequeue: null }, labelsCreated: [], calls: [], budget: null, failures: new Map(), foreignRows: new Map(), trunkRuns: [], ci: emptyCi(), requiredContexts: [], mainTip: null, pool: null, compare: new Map(), deletedBranches: [], jumpRefusal: null, gate: emptyGate(), wake: emptyWake(), claim: emptyClaim(), filing: emptyFiling(), rules: emptyRules(), misc: emptyMisc(), reports: emptyReports(), tail: emptyTail(), nextNumber: 1, nextCommentId: 1, now: Date.now };
+  return { repo, rows: new Map(), pulls: new Map(), queue: { entries: [], runs: new Map(), dequeueRefusal: null, dequeued: [], onDequeue: null }, labelsCreated: [], calls: [], budget: null, failures: new Map(), foreignRows: new Map(), trunkRuns: [], ci: emptyCi(), requiredContexts: [], mainTip: null, pool: null, compare: new Map(), deletedBranches: [], jumpRefusal: null, gate: emptyGate(), wake: emptyWake(), claim: emptyClaim(), filing: emptyFiling(), rules: emptyRules(), misc: emptyMisc(), reports: emptyReports(), tail: emptyTail(), nextNumber: 1, nextCommentId: 1,
+    takeNumber() { return this.nextNumber++; },
+    takeCommentId() { return this.nextCommentId++; },
+    queueAtFront(entry) {
+      const { entries } = this.queue;
+      if (entries instanceof Error) throw entries;
+      this.queue.entries = [entry, ...entries.map((queued) => ({ ...queued, position: queued.position + 1 }))];
+    },
+    now: Date.now };
 }

@@ -43,7 +43,7 @@ import type { TicketSettings } from "../ticket-mode/settings.ts";
 import { pinnedPnpm } from "./pnpm.ts";
 import { declaresUiBuildIn, type UiAttached } from "./ui-asset.ts";
 import { runProgram, stateOfRecord, updateConventions, type ConventionsUpdate, type Run } from "./plugin-install.ts";
-import { readUpdateStatus, updateStatusPath, writeUpdateStatus, type UpdateStatus } from "./update-safety.ts";
+import { updateStatusPath, writeUpdateStatus, type UpdateStatus } from "./update-safety.ts";
 import { clearDrain, drainPath, readDrain, writeDrain, type Drain, type DrainRecord } from "./update-drain.ts";
 import { breakingLines } from "./breaking-release.ts";
 import { toolDir, toolVersionAt } from "./tool-versions.ts";
@@ -57,6 +57,7 @@ import { gitRemoteTags, fetchHerdrNewest, herdrStatusPath, herdrUpkeep, readHerd
 import { herdrConfigDir } from "./terminal.ts";
 import { hostInstallUpkeep } from "./host-install.ts";
 import { messageOf, repairAll, type RepairableRow } from "./doctor-repair.ts";
+import { attemptAsync } from "../lib/attempt.ts";
 
 export type Channel = "release" | "main";
 
@@ -169,17 +170,19 @@ export function update(options: { version: string | undefined; channel: Channel;
  * it was before the move, nothing runs: one line says the next update repairs. Never throws.
  */
 async function keepRepaired(deps: UpdateDeps, before: string | null): Promise<void> {
-  try {
-    const now = deps.current();
-    if (now !== before) {
-      deps.out.log(`agent-org update: the doctor's repairs wait for the next update, which runs ${now ?? "the new install"}: this one runs the release it moved from`);
-      return;
-    }
-    const lines = await repairAll(await deps.repair.diagnose(), { context: "update", dryRun: false, runsLive: deps.repair.runsLive });
-    for (const line of lines) deps.out.log(`agent-org update: ${line}`);
-  } catch (err) {
-    deps.out.error(`agent-org update: the doctor's repairs stopped: ${messageOf(err)}`);
+  const repaired = await attemptAsync(() => repairUnlessMoved(deps, before));
+  if (!repaired.ok) deps.out.error(`agent-org update: the doctor's repairs stopped: ${messageOf(repaired.error)}`);
+}
+
+/** The repairs of {@link keepRepaired} with `deps`, or the one line that says they wait when `current` is no longer `before`. THROWS what diagnosing or a repair threw. */
+async function repairUnlessMoved(deps: UpdateDeps, before: string | null): Promise<void> {
+  const now = deps.current();
+  if (now !== before) {
+    deps.out.log(`agent-org update: the doctor's repairs wait for the next update, which runs ${now ?? "the new install"}: this one runs the release it moved from`);
+    return;
   }
+  const lines = await repairAll(await deps.repair.diagnose(), { context: "update", dryRun: false, runsLive: deps.repair.runsLive });
+  for (const line of lines) deps.out.log(`agent-org update: ${line}`);
 }
 
 /** What the plugins keep true, said as each says it: an error for one that failed, and nothing for one with nothing to say. */

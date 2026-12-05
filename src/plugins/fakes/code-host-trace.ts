@@ -26,7 +26,7 @@ export function traceOperations(world: FakeRowsWorld): Operations {
   };
   return {
     commentOnRowByInput: ({ repo, number, body }) => {
-      rowIn(repo, Number(number)).comments.push({ id: world.nextCommentId++, body, createdAt: new Date(world.now()).toISOString() });
+      rowIn(repo, Number(number)).comments.push({ id: world.takeCommentId(), body, createdAt: new Date(world.now()).toISOString() });
       world.reports.trace.inputComments.push({ repo, number: String(number), body });
     },
     rowSnapshotOf: ({ repo, number }) => {

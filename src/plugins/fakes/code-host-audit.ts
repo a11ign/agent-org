@@ -8,6 +8,7 @@
 import type { ClosingReference, ListedIssue, ListedIssueField, ListedPull, ListedPullField, RowsAudit } from "../contracts/code-host-rows-audit.ts";
 import type { CodeHostRows } from "../contracts/code-host-rows.ts";
 import type { FakeRow, FakeRowPull, FakeRowsWorld } from "./code-host-rows.ts";
+import { closedUnmerged } from "./pull-closed.ts";
 
 /** What a test seeds for this section beyond the world's rows and pull requests, and what the tick wrote. */
 export type FakeAudit = {
@@ -45,7 +46,7 @@ function rowsOf(world: FakeRowsWorld, repo: string): FakeRow[] {
   return foreign;
 }
 
-const stateOfPull = (pull: FakeRowPull): "OPEN" | "MERGED" | "CLOSED" => (pull.merged ? "MERGED" : pull.closedAt != null ? "CLOSED" : "OPEN");
+const stateOfPull = (pull: FakeRowPull): "OPEN" | "MERGED" | "CLOSED" => (pull.merged ? "MERGED" : closedUnmerged(pull) ? "CLOSED" : "OPEN");
 
 /** The pull requests that resolve as closing `number` of `repo`. */
 const closingPullsOf = (world: FakeRowsWorld, repo: string, number: number): FakeRowPull[] =>
@@ -76,7 +77,7 @@ export function auditOperations(world: FakeRowsWorld): Operations {
 function heartbeat(world: FakeRowsWorld): Heartbeat {
   const audit = world.tail.audit;
   return {
-    writeHeartbeatVariable: ({ repo, variable, value }) => {
+    writeHeartbeatVariable({ repo, variable, value }) {
       asked(world, "writeHeartbeatVariable", repo);
       audit.variables.set(`${repo}/${variable}`, value);
     },
@@ -127,7 +128,7 @@ function facts(world: FakeRowsWorld): Facts {
     mergedClosersOf: ({ repo, number }) => {
       asked(world, "mergedClosersOf", repo, number);
       rowNamed(world, repo, number);
-      return closingPullsOf(world, repo, number).filter((pull) => pull.merged && pull.mergedAt != null).map((pull) => ({ number: pull.number, mergedAt: pull.mergedAt as string }));
+      return closingPullsOf(world, repo, number).filter((pull) => pull.merged && pull.mergedAt !== null).map((pull) => ({ number: pull.number, mergedAt: pull.mergedAt as string }));
     },
     closedAtOf: ({ repo, number }) => {
       asked(world, "closedAtOf", repo, number);

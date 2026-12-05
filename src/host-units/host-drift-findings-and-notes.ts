@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { readdirSync, readFileSync, existsSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { localImports, stripComments } from "../lib/local-import-closure.ts";
 import { sandboxGitEnv } from "../lib/git-env.ts";
 import { agreement, agreementReport, memoFile, readFacts } from "../lib/tool-version-agreement.ts";
@@ -337,7 +337,7 @@ function humanConfigDir(home: string) {
  * 2026-09-25 outage. A unit that runs any of them via `pnpm run` inherits its cache from the unit, never from
  * `~/.zshenv`, which only a login shell reads.
  */
-const COMPILE_CACHE_VARIABLE = "NODE_COMPILE_CACHE";
+const COMPILE_CACHE_ENV = "NODE_COMPILE_CACHE";
 
 /** A directory under a home's `.cache`: the `%h` specifier, or an absolute `/home/<user>` (a unit cannot expand `~`). */
 const HOME_CACHE_DIRECTORY = /^(?:%h|\/home\/[A-Za-z0-9._-]+)\/\.cache\/[^/\s]+/;
@@ -368,7 +368,7 @@ export function compileCacheDrift(deps: ShippedDeps & { shippedDir?: string; rea
  * @param {string | null} unitText @returns {string | null}
  */
 export function declaredCompileCache(unitText: string | null): string | null {
-  const declared = environmentDeclarations(unitText, COMPILE_CACHE_VARIABLE);
+  const declared = environmentDeclarations(unitText, COMPILE_CACHE_ENV);
   return declared.length === 0 ? null : declared[declared.length - 1].value;
 }
 

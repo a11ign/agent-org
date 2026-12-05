@@ -13,7 +13,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import readyRows, {
-  ALLOWED, ESCALATE, HAIKU_LABEL, ROLE_EXCERPT, ROLE_EXCERPT_CAP_BYTES, SONNET_LINE, TIER_DEFAULT, TIER_LARGER, acceptanceIsCommand, actionsFor, buildQuestion, itemOf, reasonOf, tierQuestion,
+  ALLOWED, ESCALATE, ROLE_EXCERPT, ROLE_EXCERPT_CAP_BYTES, SONNET_LINE, TIER_DEFAULT, TIER_LARGER, acceptanceIsCommand, actionsFor, buildQuestion, itemOf, reasonOf, tierQuestion,
 } from "./ready-rows-untiered.ts";
 import { loadClasses, whyNotClass, type DecisionOrder } from "../registry.ts";
 import { serveByRun, type ServeOrder } from "../../serve-by-run.ts";

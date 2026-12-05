@@ -15,6 +15,10 @@
 // relations, the question) is itself over the cap, it throws {@link BriefTooLargeError} rather than cut a question.
 import type { ItemEvent, ItemRef, PortEventKind, TicketItem, TicketPort } from "../ticket-port/port.ts";
 import type { LoggedDecision } from "../decision-provider.ts";
+import { BriefTooLargeError } from "./brief-too-large-error.ts";
+import { refName } from "./item-ref-name.ts";
+
+export { BriefTooLargeError };
 
 /** The line that ends the prefix. A run's cache reads everything above it; everything below it is this run's. */
 export const DYNAMIC_BOUNDARY = "=== END OF SHARED BRIEF: EVERYTHING BELOW IS THIS RUN'S OWN ===";
@@ -42,20 +46,6 @@ export class BriefUnreadableItemError extends Error {
   }
 }
 
-/** What cannot be trimmed is over the cap by itself. */
-export class BriefTooLargeError extends Error {
-  readonly item: ItemRef;
-  readonly bytes: number;
-  readonly cap: number;
-  constructor(item: ItemRef, bytes: number, cap: number) {
-    super(`the brief for ${refName(item)} was not built: its untrimmable part (event, title, flags, relations, question) is ${bytes} bytes against a cap of ${cap}`);
-    this.name = "BriefTooLargeError";
-    this.item = item;
-    this.bytes = bytes;
-    this.cap = cap;
-  }
-}
-
 /** The question a run is asked: its text, the answer it gets if it cannot decide, and the answers it may give. */
 export type BriefQuestion = Readonly<{ text: string; default: string; allowed: readonly string[] }>;
 /** The event that woke the run. */
@@ -74,7 +64,6 @@ export type BriefInput = Readonly<{
 
 export type Brief = Readonly<{ prefix: string; dynamic: string; boundary: string }>;
 
-const refName = (ref: ItemRef): string => `${ref.tracker}:${ref.scope}#${ref.id}`;
 const bytes = (text: string): number => Buffer.byteLength(text, "utf8");
 
 /** The parts of the dynamic section that are trimmed, as they are rendered. Everything else is fixed by the item and the question. */

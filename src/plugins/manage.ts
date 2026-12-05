@@ -97,7 +97,7 @@ export function messagingReport(state: MessagingState): BlockReport {
 export function planInstall(name: string, options: Readonly<{ sets: readonly string[]; replace: boolean }>, context: PlanContext): Plan {
   const target = targetOf(name, context);
   const { plugin, place, report } = target;
-  refuseFake(plugin, context.catalog);
+  refuseFake(plugin);
   refuseWhileAliased(target, context.providers);
   const replaced = report.provider !== "none" && report.provider !== plugin.name ? report.provider : null;
   if (replaced !== null && !options.replace) {
@@ -120,7 +120,7 @@ function leavingOf(target: Target, catalog: Catalog): Plan["leaves"] {
 }
 
 /** Refuses a fake, which the reader accepts (core's tests enable one) and which has no code to run on a host: unless the reader refuses it first, with its own, kinder, sentence. */
-function refuseFake(plugin: CatalogPlugin, catalog: Catalog): void {
+function refuseFake(plugin: CatalogPlugin): void {
   const fake = enableRefusal(plugin) === null ? fakeRefusal(plugin) : null;
   if (fake !== null) refuse(fake);
 }
@@ -172,7 +172,7 @@ function takenSettings(plugin: CatalogPlugin): string[] {
 /** Switches an installed plugin on. One that is on is left as it is. A plugin of the concern that the place does not name replaces the one it does (A11-162). */
 export function planEnable(name: string, context: PlanContext): Plan {
   const target = targetOf(name, context);
-  refuseFake(target.plugin, context.catalog);
+  refuseFake(target.plugin);
   refuseWhileAliased(target, context.providers);
   if (!isInstalled(target) && target.report.from === "block" && target.report.provider !== "none") return planSwitch(target, context);
   refuseUnlessInstalled(target);

@@ -51,7 +51,7 @@ function viewOfBlock(concern: Concern, providers: Providers, catalog: Catalog): 
   const block = blockOf(concern)!;
   const report = providers.blocks[block];
   return { concern, label: CONCERN_LABEL[concern], enabled: isActive(report) ? report.provider : null, source: sourceWords(providers, block),
-    plugins: pluginsOfConcern(catalog, concern).map((plugin) => viewOfPlugin(plugin, report, catalog)), note: null };
+    plugins: pluginsOfConcern(catalog, concern).map((plugin) => viewOfPlugin(plugin, report)), note: null };
 }
 
 /** What a block's settings came from, in the words a row gives: its block, the old keys it still reads, or the default it takes with no block. */
@@ -63,7 +63,7 @@ export function sourceWords(providers: Providers, block: keyof Providers["blocks
   return `from aliases (${aliases.map(({ old }) => old).join(", ")})`;
 }
 
-function viewOfPlugin(plugin: CatalogPlugin, report: BlockReport, catalog: Catalog): PluginView {
+function viewOfPlugin(plugin: CatalogPlugin, report: BlockReport): PluginView {
   return { name: plugin.name, state: stateOf(plugin, report), contract: plugin.contract, where: whereOf(plugin), description: plugin.description, refusal: enableRefusal(plugin) ?? fakeRefusal(plugin) };
 }
 

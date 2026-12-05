@@ -13,7 +13,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import cls, {
-  ALLOWED, ESCALATE, MAX_ROWS, NONE_PROMOTABLE, PROMOTE, RECORD_ITEM, ROLE_EXCERPT, ROLE_EXCERPT_CAP_BYTES, TIER_DEFAULT, TIER_LARGER, actionsFor, buildQuestion, itemOf, refOf, tierQuestion,
+  ALLOWED, ESCALATE, MAX_ROWS, NONE_PROMOTABLE, RECORD_ITEM, ROLE_EXCERPT, ROLE_EXCERPT_CAP_BYTES, TIER_DEFAULT, TIER_LARGER, actionsFor, buildQuestion, itemOf, refOf, tierQuestion,
 } from "./ready-queue-empty.ts";
 import { loadClasses, whyNotClass, type DecisionOrder } from "../registry.ts";
 import { serveByRun, type ServeOrder } from "../../serve-by-run.ts";

@@ -11,6 +11,7 @@ import { parseTicketSettings } from "../ticket-mode/settings.ts";
 import type { Catalog } from "../plugins/manifest.ts";
 import { defaultCatalog, isTrackerConnector } from "../plugins/registry.ts";
 import { writeAtomic } from "./write-atomic.ts";
+import { withoutKeys } from "../lib/without-keys.ts";
 
 type Host = Record<string, unknown>;
 
@@ -59,7 +60,7 @@ async function differences(before: string, after: string, catalog: Catalog): Pro
 /** The settings a host file reads, compared the way the migration must keep them: `connectors` as a set, and each object's keys in order. */
 function settingsOf(text: string, catalog: Catalog): string {
   try {
-    const { providers: _providers, ...flat } = parseTicketSettings(JSON.parse(text), undefined, undefined, catalog);
+    const flat = withoutKeys(parseTicketSettings(JSON.parse(text), undefined, undefined, catalog), "providers");
     return canonicalJson({ ...flat, connectors: [...flat.connectors].sort() });
   } catch (err) {
     return `refused: ${(err as Error).message}`;
@@ -90,76 +91,90 @@ async function hostConfigOf(text: string): Promise<string> {
  * the same value, is removed and not copied. The file it returns is not checked here: `planHostFix` checks it.
  */
 export function migrateHost(host: Host, catalog: Catalog = defaultCatalog()): Readonly<{ host: Host; moves: readonly AliasRead[] }> {
-  const next = structuredClone(host);
+  const draft = new HostDraft(host);
   const resolved = resolveProviders(host, catalog);
   for (const alias of resolved.aliases) {
     if (alias.old === "tickets.connectors") {
-      moveConnectors(next, alias, resolved.blocks.tracker.provider, catalog);
+      draft.moveConnectors(alias, resolved.blocks.tracker.provider, catalog);
       continue;
     }
-    const value = takeOld(next, alias.old);
+    const value = draft.takeOld(alias.old);
     if (alias.stale || value === undefined) continue;
-    putNew(next, alias.new, value, resolved.blocks[blockOf(alias.new)].provider);
+    draft.putNew(alias.new, value, resolved.blocks[blockOf(alias.new)].provider);
   }
-  return Object.freeze({ host: next, moves: resolved.aliases });
+  return Object.freeze({ host: draft.host, moves: resolved.aliases });
 }
 
-/** Puts a moved value under its new place, in the block it names, or does nothing for the parts that are the provider's name alone. */
-function putNew(host: Host, place: string, value: unknown, provider: string): void {
-  const block = blockFor(host, blockOf(place), provider);
-  const setting = place.split(".").slice(3).join(".");
-  if (setting === "") {
-    if (isObject(value)) Object.assign(block, value);
-    return;
+/** The host file as the move changes it: a copy of the file it was made from, which the moves take keys from and put them into. The file itself is not changed. */
+class HostDraft {
+  readonly #host: Host;
+
+  constructor(host: Host) {
+    this.#host = structuredClone(host);
   }
-  if (setting !== "provider") block[setting] = value;
-}
 
-/** A block of `providers` that the move creates, with the provider the resolver reads it as: the alias moved, so the block names what it was. */
-function blockFor(host: Host, block: ProviderBlock, provider: string): Host {
-  const tickets = host.tickets as Host;
-  const providers = isObject(tickets.providers) ? tickets.providers : {};
-  tickets.providers = providers;
-  if (!isObject(providers[block])) providers[block] = { provider };
-  return providers[block] as Host;
-}
+  /** The host file, with the moves made so far. */
+  get host(): Host {
+    return this.#host;
+  }
 
-/** `tickets.connectors` moves its Linear patterns to the tracker, and keeps the rest; a stale alias is only removed. */
-function moveConnectors(host: Host, alias: AliasRead, provider: string, catalog: Catalog): void {
-  const tickets = host.tickets as Host;
-  const list = Array.isArray(tickets.connectors) ? tickets.connectors : [];
-  const linear = list.filter(isTrackerPattern(catalog));
-  const rest = list.filter((pattern) => !isTrackerPattern(catalog)(pattern));
-  if (rest.length > 0) tickets.connectors = rest;
-  else delete tickets.connectors;
-  if (!alias.stale && linear.length > 0) putNew(host, alias.new, linear, provider);
-}
+  /** `tickets.connectors` moves its Linear patterns to the tracker, and keeps the rest; a stale alias is only removed. */
+  moveConnectors(alias: AliasRead, provider: string, catalog: Catalog): void {
+    const tickets = this.#host.tickets as Host;
+    const list = Array.isArray(tickets.connectors) ? tickets.connectors : [];
+    const linear = list.filter(isTrackerPattern(catalog));
+    const rest = list.filter((pattern) => !isTrackerPattern(catalog)(pattern));
+    if (rest.length > 0) tickets.connectors = rest;
+    else delete tickets.connectors;
+    if (!alias.stale && linear.length > 0) this.putNew(alias.new, linear, provider);
+  }
 
-/** Each old key's value is removed from the file, and returned, or undefined when the file holds none. */
-function takeOld(host: Host, old: string): unknown {
-  if (old === "gh") {
-    const value = host.gh;
-    delete host.gh;
+  /** Each old key's value is removed from the file, and returned, or undefined when the file holds none. */
+  takeOld(old: string): unknown {
+    if (old === "gh") {
+      const value = this.#host.gh;
+      delete this.#host.gh;
+      return value;
+    }
+    if (old === "github.identity") {
+      const github = isObject(this.#host.github) ? this.#host.github : {};
+      const value = github.identity;
+      delete github.identity;
+      if (Object.keys(github).length === 0) delete this.#host.github;
+      return value;
+    }
+    const tickets = this.#host.tickets as Host;
+    if (old === "tickets.planner.state") {
+      const planner = tickets.planner as Host;
+      const value = planner.state;
+      delete planner.state;
+      return value;
+    }
+    const key = old.slice("tickets.".length);
+    const value = tickets[key];
+    delete tickets[key];
     return value;
   }
-  if (old === "github.identity") {
-    const github = isObject(host.github) ? host.github : {};
-    const value = github.identity;
-    delete github.identity;
-    if (Object.keys(github).length === 0) delete host.github;
-    return value;
+
+  /** Puts a moved value under its new place, in the block it names, or does nothing for the parts that are the provider's name alone. */
+  putNew(place: string, value: unknown, provider: string): void {
+    const block = this.#blockFor(blockOf(place), provider);
+    const setting = place.split(".").slice(3).join(".");
+    if (setting === "") {
+      if (isObject(value)) Object.assign(block, value);
+      return;
+    }
+    if (setting !== "provider") block[setting] = value;
   }
-  const tickets = host.tickets as Host;
-  if (old === "tickets.planner.state") {
-    const planner = tickets.planner as Host;
-    const value = planner.state;
-    delete planner.state;
-    return value;
+
+  /** A block of `providers` that the move creates, with the provider the resolver reads it as: the alias moved, so the block names what it was. */
+  #blockFor(block: ProviderBlock, provider: string): Host {
+    const tickets = this.#host.tickets as Host;
+    const providers = isObject(tickets.providers) ? tickets.providers : {};
+    tickets.providers = providers;
+    if (!isObject(providers[block])) providers[block] = { provider };
+    return providers[block] as Host;
   }
-  const key = old.slice("tickets.".length);
-  const value = tickets[key];
-  delete tickets[key];
-  return value;
 }
 
 /** The lines the move removes and adds, as `-` and `+` lines: which of the file's lines are not in the other, in the order they are in it. */

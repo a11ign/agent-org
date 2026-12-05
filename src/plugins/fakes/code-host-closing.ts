@@ -65,13 +65,13 @@ function closingWrites(world: FakeRowsWorld): Pick<CodeHostRows, "closeCompleted
       const refusal = world.tail.closing.closeRefusals.get(row);
       if (refusal !== undefined) throw refusal;
       const held = rowIn(world, repo, row);
-      held.comments.push({ id: world.nextCommentId++, body: comment, createdAt: iso(world) });
+      held.comments.push({ id: world.takeCommentId(), body: comment, createdAt: iso(world) });
       held.state = "CLOSED";
       held.closedAt = iso(world);
       world.calls.push(`closeCompletedRow #${row}`);
     },
     fileRowInMilestone: ({ repo, title, body, labels, milestone }) => {
-      const number = world.nextNumber++;
+      const number = world.takeNumber();
       const row: FakeRow = { number, title, body, state: "OPEN", labels: [...labels], createdAt: iso(world), closedAt: null, comments: [], blockedBy: [], onBoard: false, boardStatus: null,
         milestone: milestone === null ? null : { number: 0, title: milestone, description: null, dueOn: null } };
       if (isHome(world, repo)) world.rows.set(number, row);

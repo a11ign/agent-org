@@ -7,7 +7,6 @@ import { updateFixture } from "./update-fixture.ts";
 import { pluginCopiesOf } from "../ticket-mode/pool-pin.ts";
 import { join } from "node:path";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
-import { tmpDir } from "../lib/tmp-fixture.ts";
 import { forgetActivation, substituteCodeHost } from "../plugins/active.ts";
 import { createFakeCodeHost } from "../plugins/fakes/code-host.ts";
 import type { PluginState } from "../ticket-mode/plugins.ts";
@@ -46,7 +45,7 @@ function world({ marketplaces = [] as unknown[], record = {} as Record<string, u
     return {
       plugin,
       installs: installs.map(({ scope, projectPath }) => ({ scope, projectPath: projectPath ?? null })),
-      loads: loaded === undefined ? false : true,
+      loads: loaded !== undefined,
       why: loaded === undefined ? `${plugin} is not installed: install it for every folder` : null,
       installPath: loaded === undefined ? null : loaded.installPath,
     };

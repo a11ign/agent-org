@@ -6,7 +6,7 @@ import { COMMANDS } from "../commands.ts";
 import { tmpDir } from "../lib/tmp-fixture.ts";
 import { startHerdr, type MoveDeps } from "./herdr-move.ts";
 import type { HerdrPlace } from "./herdr-place.ts";
-import { main, ServiceRefusal, unitFor, type RunResult, type ServiceDeps } from "./service.ts";
+import { main, unitFor, type RunResult, type ServiceDeps } from "./service.ts";
 
 const done = (stdout = ""): RunResult => ({ status: 0, stdout, stderr: "" });
 const IN_UNIT: HerdrPlace = { kind: "unit", where: "process group of io.github.agent-org.herdr" };

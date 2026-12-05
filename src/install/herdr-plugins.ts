@@ -49,8 +49,8 @@ export function pluginEntries(pluginsJson: string | null, repo: string): PluginE
   const wanted = repo.toLowerCase();
   // Copies herdr installed from the repository are the ones that can be stale. An entry with no source is matched by its id only when nothing was installed from the repository: it is a copy a person
   // linked, or a fixture, and it is never uninstalled in favour of another.
-  const bySource = plugins.flatMap((entry, index) => (installedFrom(entry, wanted) ? (candidateOf(entry, index, wanted) ?? []) : []));
-  const found = (bySource.length > 0 ? bySource : plugins.flatMap((entry, index) => (namedFor(entry, wanted) ? (candidateOf(entry, index, wanted) ?? []) : []))).toSorted(compareCandidates);
+  const bySource = plugins.flatMap((entry, index) => (installedFrom(entry, wanted) ? (candidateOf(entry, index) ?? []) : []));
+  const found = (bySource.length > 0 ? bySource : plugins.flatMap((entry, index) => (namedFor(entry, wanted) ? (candidateOf(entry, index) ?? []) : []))).toSorted(compareCandidates);
   const current = found.at(-1);
   return current === undefined ? null : { current: current.plugin, stale: found.slice(0, -1).map(({ plugin }) => plugin) };
 }
@@ -66,7 +66,7 @@ function listed(pluginsJson: string | null): unknown[] | null {
   }
 }
 
-function candidateOf(entry: unknown, index: number, wanted: string): Candidate | null {
+function candidateOf(entry: unknown, index: number): Candidate | null {
   if (!isObject(entry) || typeof entry.plugin_id !== "string") return null;
   const source = isObject(entry.source) ? entry.source : {};
   const root = entry.plugin_root;

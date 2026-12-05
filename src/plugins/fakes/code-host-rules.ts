@@ -9,6 +9,7 @@ import type { CodeHostRows } from "../contracts/code-host-rows.ts";
 import type { ClosingPullRead, CrossReferencingPull, OpenPullReview, PullCommit } from "../contracts/code-host-rows-facts.ts";
 import type { FakeRow, FakeRowPull, FakeRowsWorld } from "./code-host-rows.ts";
 import { labelExists, refusal } from "./code-host-claim.ts";
+import { closedUnmerged } from "./pull-closed.ts";
 
 /** What the claim's rules read of the world beyond its rows and pull requests. */
 export type FakeRules = {
@@ -39,7 +40,7 @@ export const emptyRules = (): FakeRules => ({ otherRepos: new Map(), reviews: ne
 
 const isHome = (world: FakeRowsWorld, repo: string): boolean => ["", "{owner}/{repo}", world.repo].includes(repo);
 
-const stateOf = (pull: FakeRowPull): "OPEN" | "MERGED" | "CLOSED" => (pull.merged ? "MERGED" : pull.closedAt != null ? "CLOSED" : "OPEN");
+const stateOf = (pull: FakeRowPull): "OPEN" | "MERGED" | "CLOSED" => (pull.merged ? "MERGED" : closedUnmerged(pull) ? "CLOSED" : "OPEN");
 
 /** The pull requests of `repo`, in number order. */
 const pullsIn = (world: FakeRowsWorld, repo: string): FakeRowPull[] => [...(isHome(world, repo) ? world.pulls : (world.rules.otherRepos.get(repo) ?? new Map<number, FakeRowPull>())).values()].sort((a, b) => a.number - b.number);
@@ -68,7 +69,7 @@ export function rulesOperations(world: FakeRowsWorld): Pick<CodeHostRows, "block
     }),
     rowCarriesLabel: ({ repo, number, label }) => rowIn(world, repo, number).labels.includes(label),
     openPullReviewsOf: ({ repo, limit }) => noted(world, `openPullReviewsOf ${repo} limit ${limit}`, () => openIn(world, repo).slice(0, limit).map((pull): OpenPullReview => (
-      { number: pull.number, headRefOid: pull.headRefOid, reviewDecision: pull.reviewDecision ?? null, reviews: [], ...(pull.author == null ? {} : { author: { login: pull.author } }), ...world.rules.reviews.get(pull.number) }))),
+      { number: pull.number, headRefOid: pull.headRefOid, reviewDecision: pull.reviewDecision ?? null, reviews: [], ...(pull.author === undefined || pull.author === null ? {} : { author: { login: pull.author } }), ...world.rules.reviews.get(pull.number) }))),
     commitsOfPull: ({ repo, number }) => noted(world, `commitsOfPull ${repo}#${number}`, () => world.rules.commits.get(number) ?? []),
     closingPullsOf: ({ repo, number }): ClosingPullRead[] => noted(world, `closingPullsOf ${repo}#${number}`, () => pullsIn(world, repo)
       .filter((pull) => (pull.closes ?? []).some((closed) => closed.number === number && (closed.repo === undefined || closed.repo === repo)))

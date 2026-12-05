@@ -162,7 +162,7 @@ const WORK_TICK_TEMPLATE = "work-tick.service.in";
 export const TOOL_UPDATE_EXEC = "%h/.local/bin/node --import=./src/lib/crash-exit.ts src/update-tool.ts";
 
 /** The variable a tool run from its own checkout reads to find the host's declaration, and from it the project (`project-config.ts`'s `HOST_ENV`). */
-export const HOST_VARIABLE = "AGENT_ORG_HOST";
+export const HOST_ENV = "AGENT_ORG_HOST";
 
 /**
  * THE REPOSITORY EVERY AMBIENT `gh` CALL ASKS ABOUT, stated by the unit because the tool no longer runs inside the project (#2974, measured
@@ -171,7 +171,7 @@ export const HOST_VARIABLE = "AGENT_ORG_HOST";
  * `answer:` label at all. `GH_REPO` is what `gh` itself honours, it is inherited by every child the tick spawns, and a call that scopes to
  * another repository (`defaultRun`'s own `GH_REPO`) overrides it, so the one line aims every read at the project and breaks no scoped one.
  */
-const GH_REPO_VARIABLE = "GH_REPO";
+const GH_REPO_ENV = "GH_REPO";
 const REPO_SLUG = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/;
 
 /**
@@ -378,8 +378,8 @@ export function toolForm(shipped: string, rendered: string, { tool, checkout, be
   const workingDirectory = `WorkingDirectory=${tool}`;
   const has = (variable: string) => new RegExp(`^Environment=${variable}=`, "m").test(body);
   const added = [
-    ...(has(HOST_VARIABLE) ? [] : [`Environment=${HOST_VARIABLE}=${checkout}/.agent-org/host.json`]),
-    ...(repo === null || has(GH_REPO_VARIABLE) ? [] : [`Environment=${GH_REPO_VARIABLE}=${repo}`]),
+    ...(has(HOST_ENV) ? [] : [`Environment=${HOST_ENV}=${checkout}/.agent-org/host.json`]),
+    ...(repo === null || has(GH_REPO_ENV) ? [] : [`Environment=${GH_REPO_ENV}=${repo}`]),
   ];
   return added.length === 0 ? body : replaceOnce(body, /^WorkingDirectory=.*$/m, [workingDirectory, ...added].join("\n"));
 }
@@ -619,10 +619,10 @@ export function shippedHostScripts(dir: string = SHIPPED_DIR, { read = readdirSy
 // inherits the check the day it is added, which is the only version of this that survives the next row.
 
 /** The variable that says which `gh` config, and so which account, a unit acts as. */
-const IDENTITY_VARIABLE = "GH_CONFIG_DIR";
+const IDENTITY_ENV = "GH_CONFIG_DIR";
 
 /** The `gh` config, and so the account, a unit's `Environment=` lines leave in force. @param {string | null} unitText */
-export const identityDeclarations = (unitText: string | null) => environmentDeclarations(unitText, IDENTITY_VARIABLE);
+export const identityDeclarations = (unitText: string | null) => environmentDeclarations(unitText, IDENTITY_ENV);
 
 /**
  * EVERY DECLARATION OF `variable` A UNIT'S `Environment=` LINES LEAVE IN FORCE, in order, each with the

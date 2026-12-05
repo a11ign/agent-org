@@ -8,6 +8,7 @@
 // An operation whose answer is GitHub's own text (the arguments the gate runs through its own executor) answers a stand-in line, and `gateRun` and `runTogether` have no `gh` to start, so they throw.
 import type { ActionsJob, CodeHostRows } from "../contracts/code-host-rows.ts";
 import type { FakeRow, FakeRowsWorld } from "./code-host-rows.ts";
+import { closedUnmerged } from "./pull-closed.ts";
 
 /** One event of a row's history. */
 export type FakeRowEvent = { event: "labeled" | "unlabeled"; label: string; actor: string | null; at: string };
@@ -86,7 +87,7 @@ const noted = <T>(world: FakeRowsWorld, line: string, read: () => T): T => {
 };
 
 const commentOf = (world: FakeRowsWorld, row: FakeRow, body: string): void => {
-  row.comments.push({ id: world.nextCommentId++, body, createdAt: iso(world) });
+  row.comments.push({ id: world.takeCommentId(), body, createdAt: iso(world) });
 };
 
 /** The operations of the work gate over the world. */
@@ -105,7 +106,7 @@ function pullOperations(world: FakeRowsWorld): Pick<CodeHostRows, "gateRun" | "r
       : { contexts: null, diagnosis: "the fake code host's world lists no required checks." }),
     mainTipOf: () => world.gate.mainTip,
     pullsOfBranch: ({ branch, limit }) => [...world.pulls.values()].filter((pull) => pull.headRefName === branch).slice(0, limit)
-      .map((pull) => ({ number: pull.number, state: pull.merged ? "MERGED" : pull.closedAt != null ? "CLOSED" : "OPEN" })),
+      .map((pull) => ({ number: pull.number, state: pull.merged ? "MERGED" : closedUnmerged(pull) ? "CLOSED" : "OPEN" })),
     newestMergedPulls: () => [...world.pulls.values()].filter((pull) => pull.merged && pull.mergedAt !== null).sort((a, b) => String(b.mergedAt).localeCompare(String(a.mergedAt))).slice(0, 100)
       .map((pull) => ({ number: pull.number, headRefName: pull.headRefName, mergedAt: String(pull.mergedAt), title: pull.title ?? `Pull ${pull.number}`, labels: pull.labels.map((name) => ({ name })) })),
     openPullListArgs: (limit, fields) => ["fake-open-pull-list", String(limit), fields],
@@ -161,7 +162,7 @@ function rowWrites(world: FakeRowsWorld): Pick<CodeHostRows, "commentOnRow" | "a
     setRowBody: ({ number, body }) => { rowOf(world, number).body = body; },
     ensureLabel: ({ name }) => { if (!world.labelsCreated.includes(name)) world.labelsCreated.push(name); },
     fileLabelledRow: ({ title, label, body }) => {
-      const number = world.nextNumber++;
+      const number = world.takeNumber();
       world.rows.set(number, { number, title, body, state: "OPEN", labels: [label], createdAt: iso(world), closedAt: null, comments: [], blockedBy: [], onBoard: false, boardStatus: null });
       return `https://github.com/${world.repo}/issues/${number}\n`;
     },
@@ -248,7 +249,7 @@ function rowReads(world: FakeRowsWorld): Pick<CodeHostRows, "unlabeledEventsOf" 
       if (kind === "issues") {
         return [...world.rows.values()].filter((row) => row.state === "CLOSED" && carrying(row.labels)).map((row) => ({ number: row.number, title: row.title, state: row.state, labels: row.labels.map((name) => ({ name })) }));
       }
-      return [...world.pulls.values()].filter((pull) => (pull.merged || pull.closedAt != null) && carrying(pull.labels))
+      return [...world.pulls.values()].filter((pull) => (pull.merged || closedUnmerged(pull)) && carrying(pull.labels))
         .map((pull) => ({ number: pull.number, title: pull.title ?? `Pull ${pull.number}`, state: pull.merged ? "MERGED" : "CLOSED", isDraft: pull.isDraft, labels: pull.labels.map((name) => ({ name })) }));
     },
   };
@@ -266,7 +267,7 @@ function rowIn(world: FakeRowsWorld, repo: string | undefined, number: number): 
 function waitRefOf(world: FakeRowsWorld, repo: string, number: number): ReturnType<CodeHostRows["waitRefOf"]> {
   const pull = repo === world.repo ? world.pulls.get(number) : world.rules.otherRepos.get(repo)?.get(number); // A11-160, step 7: another repository's pull request is among the rules' `otherRepos`
   if (pull !== undefined) {
-    return { state: pull.merged || pull.closedAt != null ? "closed" : "open", closed_at: pull.mergedAt ?? pull.closedAt ?? null, updated_at: pull.mergedAt ?? pull.createdAt, merged_at: pull.mergedAt, labels: [...pull.labels] };
+    return { state: pull.merged || closedUnmerged(pull) ? "closed" : "open", closed_at: pull.mergedAt ?? pull.closedAt ?? null, updated_at: pull.mergedAt ?? pull.createdAt, merged_at: pull.mergedAt, labels: [...pull.labels] };
   }
   const row = rowIn(world, repo, number);
   return { state: row.state === "OPEN" ? "open" : "closed", closed_at: row.closedAt, updated_at: row.closedAt ?? row.createdAt, merged_at: null, labels: [...row.labels] };

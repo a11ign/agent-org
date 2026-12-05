@@ -101,14 +101,14 @@ test("a declared release with its asset gets ui-build/ unpacked whole, and the d
 });
 
 test("a release that declares no build asks for nothing: no request, no ui-build", async () => {
-  const { root, server, folder } = await setUp("v0.2.0", false);
+  const { server, folder } = await setUp("v0.2.0", false);
   assert.deepEqual(ensureUiBuild({ folder, name: "v0.2.0", source: from(server) }), { state: "ok" });
   assert.deepEqual(server.requests(), []);
   assert.equal(existsSync(join(folder, "ui-build")), false);
 });
 
 test("a folder that has its build is left alone, with no request", async () => {
-  const { root, server, folder } = await setUp("v0.5.0");
+  const { server, folder } = await setUp("v0.5.0");
   mkdirSync(join(folder, "ui-build"));
   writeFileSync(join(folder, "ui-build", "index.html"), "already here\n");
   assert.deepEqual(ensureUiBuild({ folder, name: "v0.5.0", source: from(server) }), { state: "ok", said: "the UI build of v0.5.0 is in place" });

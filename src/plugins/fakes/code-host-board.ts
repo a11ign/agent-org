@@ -7,6 +7,7 @@
 // (`rowsListedIn closed`, `pullsListedIn merged`). The posts (`commentOnIssue`) are the rows' own operation (`code-host-rows.ts`): a comment on the row of the world.
 import type { CodeHostRows } from "../contracts/code-host-rows.ts";
 import type { FakeRow, FakeRowPull, FakeRowsWorld } from "./code-host-rows.ts";
+import { closedUnmerged } from "./pull-closed.ts";
 
 /** A Discussion of the edition's category; `categoryId` is the category a created one was filed in. */
 export type FakeDiscussion = { id: string; title: string; url: string; body: string; categoryId?: string };
@@ -104,7 +105,7 @@ function readingOperations(world: FakeRowsWorld): Pick<Operations, "issuePageOf"
     },
     pullsListedIn: ({ repo, state, limit, fields }) => {
       reach(repo, `pullsListedIn ${state}`);
-      return pullsOf(repo).filter((pull) => (state === "merged" ? pull.merged : !pull.merged && pull.closedAt == null)).sort((a, b) => b.number - a.number).slice(0, limit)
+      return pullsOf(repo).filter((pull) => (state === "merged" ? pull.merged : !pull.merged && !closedUnmerged(pull))).sort((a, b) => b.number - a.number).slice(0, limit)
         .map((pull) => Object.fromEntries(fields.split(",").map((field) => [field, ({ number: pull.number, title: pull.title, body: pull.body, mergedAt: pull.mergedAt, headRefName: pull.headRefName, labels: pull.labels.map((name) => ({ name })) } as Record<string, unknown>)[field]]).filter(([, value]) => value !== undefined)));
     },
     windowRowsTextOf: ({ repo, since }) => reach(repo) ?? rowsOf(world, repo).filter((row) => Date.parse(updatedOf(row)) >= Date.parse(since))

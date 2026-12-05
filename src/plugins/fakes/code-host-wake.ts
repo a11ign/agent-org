@@ -6,6 +6,7 @@
 // A reference the world does not hold is a refused read, except where the operation says a missing one is `null` (a 404). `ownRunWithin` has no `gh` to start, so it throws.
 import type { CodeHostRows } from "../contracts/code-host-rows.ts";
 import type { FakeRow, FakeRowsWorld } from "./code-host-rows.ts";
+import { closedUnmerged } from "./pull-closed.ts";
 
 /** What wake reads of the world beyond its rows and pull requests: nothing yet (a test seeds rows, pull requests, label events and the merge queue). */
 export type FakeWake = Record<string, never>;
@@ -32,12 +33,12 @@ export function wakeOperations(world: FakeRowsWorld): Pick<CodeHostRows, "titleA
     },
     closeHomeRowWithComment: ({ number, comment }) => {
       const row = rowIn(world, undefined, number);
-      row.comments.push({ id: world.nextCommentId++, body: comment, createdAt: iso(world) });
+      row.comments.push({ id: world.takeCommentId(), body: comment, createdAt: iso(world) });
       row.state = "CLOSED";
       row.closedAt = iso(world);
     },
     fileRowWithLabels: ({ title, body, labels }) => {
-      const number = world.nextNumber++;
+      const number = world.takeNumber();
       world.rows.set(number, { number, title, body, state: "OPEN", labels: [...labels], createdAt: iso(world), closedAt: null, comments: [], blockedBy: [], onBoard: false, boardStatus: null });
       return `https://github.com/${world.repo}/issues/${number}\n`;
     },
@@ -52,13 +53,13 @@ export function wakeOperations(world: FakeRowsWorld): Pick<CodeHostRows, "titleA
     pullStateWordOf: ({ repo, number }) => {
       const pull = isHome(world, repo) ? world.pulls.get(number) : undefined;
       if (pull === undefined) throw new Error(`the fake holds no pull request ${repo}#${number}`);
-      return pull.merged || pull.closedAt != null ? "closed" : "open";
+      return pull.merged || closedUnmerged(pull) ? "closed" : "open";
     },
     issueStateAndLabelsOf: ({ repo, number }) => {
       const row = findRow(world, repo, number);
       if (row !== null) return { open: row.state === "OPEN", labels: [...row.labels] };
       const pull = isHome(world, repo) ? world.pulls.get(number) : undefined;
-      return pull === undefined ? null : { open: !pull.merged && pull.closedAt == null, labels: [...pull.labels] };
+      return pull === undefined ? null : { open: !pull.merged && !closedUnmerged(pull), labels: [...pull.labels] };
     },
     firstCommentTimeStartingWith: ({ repo, number, prefix }) => rowIn(world, repo, number).comments.find((comment) => comment.body.startsWith(prefix))?.createdAt ?? null,
     readRestJson: () => {

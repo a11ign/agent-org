@@ -8,6 +8,7 @@
 import type { CodeHostRows } from "../contracts/code-host-rows.ts";
 import type { AssociatedPull, CommitFile, CommitPull, ProbeReading, RowsReadouts, TimelineEvent } from "../contracts/code-host-rows-readouts.ts";
 import type { FakeRow, FakeRowsWorld } from "./code-host-rows.ts";
+import { closedUnmerged } from "./pull-closed.ts";
 
 /** A workflow as the CI-health reading reads it: the path of its file, whether it is enabled, and the runs a `schedule` started (newest first, as REST lists them). */
 export type FakeWorkflow = { path: string; state: string; scheduledRuns: { id: number; event: string; created_at: string; conclusion?: string | null; status?: string | null }[] };
@@ -51,7 +52,7 @@ const seeded = <T>(held: T | undefined, what: string): T => {
   return held;
 };
 
-const isOpenPull = (pull: { merged: boolean; closedAt?: string | null }): boolean => !pull.merged && pull.closedAt == null;
+const isOpenPull = (pull: { merged: boolean; closedAt?: string | null }): boolean => !pull.merged && !closedUnmerged(pull);
 
 type Operations = Pick<CodeHostRows, keyof RowsReadouts>;
 

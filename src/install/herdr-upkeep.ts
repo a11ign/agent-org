@@ -166,7 +166,10 @@ export type PluginReinstallDeps = Omit<HerdrUpkeepDeps, "lastStatus" | "newestHe
  */
 export type HerdrUpkeep = Readonly<{ said: readonly string[]; failed: readonly string[]; newFailures: number }>;
 
-type Lines = { said: string[]; failed: string[]; newFailures: number };
+/** What a run says as it goes: `newlyFailed` holds the lines of `failed` that are plugin steps failing for the first time in this run. */
+type Lines = { said: string[]; failed: string[]; newlyFailed: string[] };
+/** What upkeep did, from what the run said in `lines`: its new failures counted. */
+const upkeepOf = (lines: Lines): HerdrUpkeep => ({ said: lines.said, failed: lines.failed, newFailures: lines.newlyFailed.length });
 
 /**
  * Called at the end of every `update`. Re-installs the `claude` and `codex` integrations when herdr says either is outdated or missing, moves each installed plugin of `HERDR_PLUGINS` to its newest
@@ -174,17 +177,17 @@ type Lines = { said: string[]; failed: string[]; newFailures: number };
  * restarted. Never throws. Says nothing when there is nothing to change, so a quiet ten-minute run adds no line to the log, and nothing at all on a machine where herdr cannot start.
  */
 export function herdrUpkeep(deps: HerdrUpkeepDeps): HerdrUpkeep {
-  const lines: Lines = { said: [], failed: [], newFailures: 0 };
+  const lines: Lines = { said: [], failed: [], newlyFailed: [] };
   try {
     // A machine whose herdr cannot start (it is not installed here) has nothing to keep current: `doctor` fails its `herdr` row, and a line in the log every ten minutes would add nothing.
-    if (deps.herdr(["--version"]).status === null) return lines;
+    if (deps.herdr(["--version"]).status === null) return upkeepOf(lines);
     keepIntegrations(deps, lines);
     const plugins = keepPlugins(deps, lines);
     recordStatus(deps, lines, plugins);
   } catch (err) {
     lines.failed.push(`herdr upkeep stopped: ${String((err as Error).message).split("\n")[0]}`);
   }
-  return lines;
+  return upkeepOf(lines);
 }
 
 function keepIntegrations(deps: HerdrUpkeepDeps, lines: Lines): void {
@@ -311,7 +314,7 @@ const uninstallOwed = (earlier: PluginFailure | undefined): boolean => earlier?.
 export function reinstallPlugin(deps: PluginReinstallDeps, repo: string): string {
   const found = pluginEntries(deps.pluginsJson(), repo);
   if (found === null) throw new Error(`herdr's plugins.json does not list ${repo}`);
-  const lines: Lines = { said: [], failed: [], newFailures: 0 };
+  const lines: Lines = { said: [], failed: [], newlyFailed: [] };
   const { ref } = found.current;
   const tag = ref !== null && isReleaseTag(ref) ? ref : newestPluginTag(repo, deps.remoteTags);
   const step = { repo, tag, earlier: undefined };
@@ -396,7 +399,7 @@ function movePlugin(deps: PluginReinstallDeps, lines: Lines, move: Move): Moved 
 function recordFailure(deps: Pick<HerdrUpkeepDeps, "now">, lines: Lines, failure: Omit<PluginFailure, "at">, { line, earlier }: Readonly<{ line: string; earlier: PluginFailure | undefined }>): PluginFailure {
   if (earlier?.tag === failure.tag && earlier.command === failure.command) return earlier;
   lines.failed.push(line);
-  lines.newFailures += 1;
+  lines.newlyFailed.push(line);
   return { ...failure, at: new Date(deps.now()).toISOString() };
 }
 

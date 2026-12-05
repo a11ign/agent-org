@@ -74,7 +74,7 @@ export function filingOperations(world: FakeRowsWorld): Pick<CodeHostRows, "argu
     fileRowFromArguments: ({ argv }) => {
       const repo = flagValues(argv, "repo")[0] ?? world.repo;
       filing.filed.push([...argv]);
-      const number = world.nextNumber++;
+      const number = world.takeNumber();
       const row: FakeRow = { number, title: flagValues(argv, "title")[0] ?? "", body: flagValues(argv, "body")[0] ?? "", state: "OPEN", labels: flagValues(argv, "label"), createdAt: new Date(world.now()).toISOString(), closedAt: null, comments: [], blockedBy: [], onBoard: false, boardStatus: null };
       if (repo === world.repo) world.rows.set(number, row);
       else world.foreignRows.set(keyOf(repo, number), row);
