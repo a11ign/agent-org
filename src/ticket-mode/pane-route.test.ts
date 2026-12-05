@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { testEach } from "../lib/test-each.ts";
-import { PANE_FIXTURES, type PaneFixture, paneFixture } from "./fixtures/pane/pane-fixtures.ts";
+import { PANE_FIXTURES, type PaneFixture, paneFixture, PRIVATE_ADDRESS } from "./fixtures/pane/pane-fixtures.ts";
 import { mcpRoutes } from "./mcp-routes.ts";
 import { type PaneRead, type PaneRouteDeps, paneRoute } from "./pane-route.ts";
 import { type PaneTail, PaneReadFailure } from "./pool-pane-read.ts";
@@ -68,7 +68,7 @@ test("the trust pane reads as a trust prompt; the safety pane as a safety prompt
 
 test("the leak pane's text holds [redacted: …] and not the address, and the record counts it", async () => {
   const read = (await ask("key=A11-467", async () => tailOf("working-with-lan-address")))?.[1] as PaneRead;
-  assert.ok(!read.text?.includes("10.20.30.40"));
+  assert.ok(!read.text?.includes(PRIVATE_ADDRESS));
   assert.match(read.text ?? "", /\[redacted: private LAN IPv4 address\]/);
   assert.deepEqual(read.redactions, [{ name: "private LAN IPv4 address", count: 1 }]);
 });

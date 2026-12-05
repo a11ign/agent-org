@@ -3,14 +3,14 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { GENERIC_LEAK_PATTERNS } from "../lib/generic-leak-patterns.ts";
-import { paneFixture } from "./fixtures/pane/pane-fixtures.ts";
+import { OTHER_ADDRESSES, paneFixture, PRIVATE_ADDRESS, SSH_KEY_FILE } from "./fixtures/pane/pane-fixtures.ts";
 import { instanceLeakPatterns, panePrompt, redactLeaks, redactPane, servesNoProject, stripAnsi } from "./pane-redact.ts";
 
 const LAN = "private LAN IPv4 address";
 const KEY_FILE = "a named SSH private key file";
 
 test("every match of every pattern is replaced with its name, and counted per pattern", () => {
-  const { text, redactions } = redactLeaks("ssh -i ~/.ssh/id_ed25519 10.0.0.5 and 192.168.1.9", GENERIC_LEAK_PATTERNS);
+  const { text, redactions } = redactLeaks(`ssh -i ${SSH_KEY_FILE} ${OTHER_ADDRESSES.ten} and ${OTHER_ADDRESSES.home}`, GENERIC_LEAK_PATTERNS);
   assert.equal(text, `ssh -i [redacted: ${KEY_FILE}] [redacted: ${LAN}] and [redacted: ${LAN}]`);
   assert.deepEqual(redactions, [{ name: LAN, count: 2 }, { name: KEY_FILE, count: 1 }]);
 });
@@ -23,13 +23,13 @@ test("a pattern without the g flag still replaces every match, and one with it i
   assert.equal(once[0].pattern.lastIndex, 0);
 });
 
-test("the tracker's LAN exemption is not applied: a 192.168.64.x address is redacted too", () => {
-  assert.equal(redactLeaks("worker at 192.168.64.3", GENERIC_LEAK_PATTERNS).text, `worker at [redacted: ${LAN}]`);
+test("the tracker's LAN exemption is not applied: an address on its bridge is redacted too", () => {
+  assert.equal(redactLeaks(`worker at ${OTHER_ADDRESSES.bridge}`, GENERIC_LEAK_PATTERNS).text, `worker at [redacted: ${LAN}]`);
 });
 
 test("ANSI escapes are stripped, colour, cursor and title alike", () => {
   assert.equal(stripAnsi("\x1b[1;32m●\x1b[0m done\x1b[2K\x1b]0;title\x07"), "● done");
-  assert.equal(redactPane("\x1b[31m10.1.2.3\x1b[0m", GENERIC_LEAK_PATTERNS).text, `[redacted: ${LAN}]`);
+  assert.equal(redactPane(`\x1b[31m${PRIVATE_ADDRESS}\x1b[0m`, GENERIC_LEAK_PATTERNS).text, `[redacted: ${LAN}]`);
 });
 
 test("a text with no match comes back unchanged, with nothing redacted", () => {
@@ -39,7 +39,7 @@ test("a text with no match comes back unchanged, with nothing redacted", () => {
 
 test("the recorded working pane loses its private address, and keeps the rest", () => {
   const { text, redactions } = redactPane(paneFixture("working-with-lan-address"), GENERIC_LEAK_PATTERNS);
-  assert.ok(!text.includes("10.20.30.40"));
+  assert.ok(!text.includes(PRIVATE_ADDRESS));
   assert.match(text, /Reading the worker log at http:\/\/\[redacted: private LAN IPv4 address\]:8765\/capture/);
   assert.deepEqual(redactions, [{ name: LAN, count: 1 }]);
 });

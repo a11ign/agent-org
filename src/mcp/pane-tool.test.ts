@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { ViewEntry } from "../ticket-mode/board-view/view-types-and-filters.ts";
-import { type PaneFixture, paneFixture } from "../ticket-mode/fixtures/pane/pane-fixtures.ts";
+import { type PaneFixture, paneFixture, PRIVATE_ADDRESS } from "../ticket-mode/fixtures/pane/pane-fixtures.ts";
 import { mcpRoutes } from "../ticket-mode/mcp-routes.ts";
 import type { PaneRead } from "../ticket-mode/pane-route.ts";
 import type { PaneTail } from "../ticket-mode/pool-pane-read.ts";
@@ -65,7 +65,7 @@ test("pane {key} goes MCP to HTTP to the board's route to the pool's read, and a
 
 test("the leak pane says what was redacted, and the address is not in the answer", async () => {
   const { text } = await call({ key: "A11-467" }, "working-with-lan-address");
-  assert.ok(!text.includes("10.20.30.40"));
+  assert.ok(!text.includes(PRIVATE_ADDRESS));
   assert.match(text, /^1 redacted \(private LAN IPv4 address\)$/m);
   assert.match(text, /\[redacted: private LAN IPv4 address\]:8765/);
 });
