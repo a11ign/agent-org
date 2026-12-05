@@ -45,10 +45,11 @@ const READ_TIMEOUT_MS = 15_000;
 /**
  * Every read route of the instance, and its health: each `GET /api/*` route of `server.ts` and its route modules, and the Assignee scope's page of `/api/tickets`.
  * `loop-load-routes.test.ts` holds this list to the routes the source answers. On this throwaway host `/api/people`, `/api/projects`, `/api/search`, `/api/tickets` and its scope and project pages answer an
- * error, since its tracker is offline, and are timed all the same: a refusal waits behind a held loop as long as any answer.
+ * error, since its tracker is offline (and `/api/pulls/record`, A11-477, since its `gh` is), and are timed all the same: a refusal waits behind a held loop as long as any answer.
  */
 export const ROUTES = ["/api/config", "/api/settings", "/api/plugins", "/api/pick", "/api/people", "/api/projects", "/api/search?q=queue", "/api/tickets", "/api/tickets?assignee=me", "/api/tickets?project=web", "/api/parents", "/api/queue", "/api/writer",
-  "/api/session-asks", "/api/unrouted-waits", "/api/health", "/api/interventions", "/api/flakes", "/api/outcomes", "/api/suggestion?keys=NBF-1"];
+  "/api/session-asks", "/api/unrouted-waits", "/api/health", "/api/interventions", "/api/flakes", "/api/outcomes", "/api/suggestion?keys=NBF-1",
+  "/api/pulls/record?pull=https%3A%2F%2Fgithub.com%2Fa11ign%2Flab%2Fpull%2F7"];
 /**
  * The GET routes the board thread answers (A11-282): `/api/session-asks` marks each check it lists as sent, a change to the checks file, whose one writer is the board thread. They are
  * timed and shown, and held to no bound: they wait while the board thread is held, as every write does. A session reads them, never a board page.

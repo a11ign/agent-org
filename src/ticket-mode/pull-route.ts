@@ -8,9 +8,8 @@
 // (`pull-close-decision.ts`); the pull request read, and open; what only its branch holds read (`readOpenWork`); that carry-over written into the ticket's Decisions (`recordDecision`, under its lock); and only then the close, with a comment
 // that names where the work went. The branch is never deleted: `closePull` changes the pull request's state and posts the comment, nothing else.
 //
-// BOTH LIVE UNDER `/api/pulls/`, AND THE TICKET HOOK REFUSES THESE TWO PATHS TO EVERY RUN (`BOARD_ROUTE_REFUSAL`): runs never close a pull request this way.
+// BOTH LIVE UNDER `/api/pulls/`, AND THE TICKET HOOK REFUSES THESE TWO PATHS TO EVERY RUN (`BOARD_PULL_ROUTE_REFUSAL`): runs never close a pull request this way.
 import type { ClosedWork, CodeHost } from "../plugins/contracts/code-host.ts";
-import type { PullRecord } from "../plugins/contracts/code-host-pull-record.ts";
 import { firstLine, recordDecision } from "./decision-route.ts";
 import { ANSWER_CHARS } from "./pool-answer.ts";
 import { closeDecisionOf, type ClosingPull } from "./pull-close-decision.ts";
@@ -121,7 +120,7 @@ export function closeComment(said: Readonly<{ key: string; decision: string; hea
     + `The branch \`${work.branch}\` is left in place.`;
 }
 
-/** Why a close request is refused before anything is read: `confirm`, `who`, the key, the successor, and the operations the code host and tracker must have. Null when none. */
+/** Why a close request is refused before anything is read: `confirm`, `who`, the key, and the operations the code host and tracker must have. Null when none. */
 function closeRequestRefusal(deps: PullRouteDeps, body: Body): string | null {
   const refusal = commonRefusal(body, "closing a pull request");
   if (refusal !== null) return refusal;
@@ -143,17 +142,17 @@ async function descriptionOf(source: TicketSource, key: string): Promise<Readonl
   }
 }
 
-/** The open pull request and what only its branch holds, or the refusal: 409 for one that is not open, 503 for either read the host could not make. Nothing is written. */
-async function openWorkOf(codeHost: CodeHost, pull: PullRef): Promise<Readonly<{ record: PullRecord; work: ClosedWork }> | Answer> {
+/** What only the open pull request's branch holds, or the refusal: 409 for one that is not open, 503 for either read the host could not make. Nothing is written. */
+async function openWorkOf(codeHost: CodeHost, pull: PullRef): Promise<Readonly<{ work: ClosedWork }> | Answer> {
   const record = await codeHost.readPullRecord!(pull.url);
   if (record === null) return refuse(503, `could not read ${pull.short} from the code host: nothing was recorded or closed`);
   if (record.state !== "open") return refuse(409, `${pull.short} is already ${record.state}: nothing was recorded or closed`);
   const work = await codeHost.readOpenWork!(pull.url);
-  return work === null ? refuse(503, `could not list what ${pull.short} holds: nothing was recorded or closed`) : { record, work };
+  return work === null ? refuse(503, `could not list what ${pull.short} holds: nothing was recorded or closed`) : { work };
 }
 
 /** `POST /api/pulls/close` with `{ pull, key, successor?, who?, confirm }`: the decision found, the carry-over recorded, then the pull request closed with its comment. */
-async function closePull(deps: PullRouteDeps, body: Body): Promise<Answer> {
+async function closeSalvaged(deps: PullRouteDeps, body: Body): Promise<Answer> {
   const refusal = closeRequestRefusal(deps, body);
   if (refusal !== null) return refuse(400, refusal);
   const key = body.key as string;
@@ -190,6 +189,6 @@ async function closePull(deps: PullRouteDeps, body: Body): Promise<Answer> {
  */
 export async function pullRoute(deps: PullRouteDeps, method: string, path: string, body: Body, query: URLSearchParams): Promise<Answer | undefined> {
   if (method === "GET" && path === "/api/pulls/record") return readRecord(deps, query);
-  if (method === "POST" && path === "/api/pulls/close") return closePull(deps, body);
+  if (method === "POST" && path === "/api/pulls/close") return closeSalvaged(deps, body);
   return undefined;
 }

@@ -23,6 +23,15 @@ test("a command that names a repository's own api/pulls file, or another pulls p
   assert.deepEqual(toolVerdict("Bash", { command: "git add src/ticket-mode/pull-route.ts" }), { code: 0, say: [] });
 });
 
+testEach("a repository's own api/pulls/close or record file is let through: only the board's route, ended by its query, a quote, a space or the line's end, is refused", [
+  { name: "close.ts", command: "cat src/app/api/pulls/close.ts" },
+  { name: "record.ts", command: "git add web/api/pulls/record.ts" },
+  { name: "a close folder", command: "vim app/api/pulls/close/route.ts" },
+  { name: "a closed file", command: "cat app/api/pulls/closed.ts" },
+], ({ command }) => {
+  assert.deepEqual(toolVerdict("Bash", { command }), { code: 0, say: [] });
+});
+
 test("A11-476's tracker routes are still refused", () => {
   assert.equal(toolVerdict("Bash", { command: "curl -X POST http://127.0.0.1:7317/api/tracker/tickets" }).code, 2);
   assert.equal(toolVerdict("Bash", { command: "curl -X POST http://127.0.0.1:7317/api/tracker/A11-1/state" }).code, 2);

@@ -5,10 +5,13 @@
 // same open list, comparing the first page of each one's files: no further call.
 //
 // Null is "could not ask": an address that is no pull request of GitHub, a repository that cannot be read and an answer of another shape are all null, never "it has none of these".
-import { MAX_OVERLAPPING, type OverlappingPull, type PullMergeable, type PullRecord, type PullRecordCheck, type PullRecordComment, type PullRecordReview } from "../../src/plugins/contracts/code-host-pull-record.ts";
+import type { OverlappingPull, PullMergeable, PullRecord, PullRecordCheck, PullRecordComment, PullRecordReview } from "../../src/plugins/contracts/code-host-pull-record.ts";
 import type { CodeHostPolicy } from "../../src/plugins/manifest.ts";
 import { changedFiles, pullOf, REVIEW_DECISIONS } from "./pull-feedback.ts";
 import { type PullNode, type PullSnapshots, type RepoSnapshot, rollupOf } from "./pull-snapshot.ts";
+
+/** The contract's cap on `overlapping` (`MAX_OVERLAPPING` in `code-host-pull-record.ts`), held here because a plugin imports core's types only. */
+const MAX_OVERLAPPING = 10;
 
 const MERGEABLE: Readonly<Record<string, PullMergeable>> = { MERGEABLE: "mergeable", CONFLICTING: "conflicting" };
 const STATES: Readonly<Record<string, PullRecord["state"]>> = { OPEN: "open", MERGED: "merged", CLOSED: "closed" };
