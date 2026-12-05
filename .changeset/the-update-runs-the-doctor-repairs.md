@@ -1,5 +1,0 @@
----
-"agent-org": minor
----
-
-The update service runs the doctor's repairs (A11-500, step 2 of 6). After each `agent-org update`, the one the ten-minute timer runs included, the update reads the doctor's rows and runs the repair each failing row carries, as `agent-org doctor --fix` does, once its lock is released. It writes one log line per row: `repaired …`, `could not repair …`, or why it left the row. A row whose fix is a person's (`access`, `frozen`) is left alone, the `agent-org update` repair is not run again, and a restart waits while a run is live. A service that is not running, stopped or never registered, is left as it is by the update, since it may be a person's choice (`agent-org stop`, `onboard --no-terminal` or `--no-auto-update`); `doctor --fix` still starts it. An update that moved `current` leaves the repairs to the next cycle, which runs the new release, and an update refused its lock runs none. A repair that fails, or doctor rows that cannot be read, never fail the update. The repairs run after a refused move too.
