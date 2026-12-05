@@ -7,8 +7,12 @@
 //    it queues the one ticket the run makes), keyed by kind and generation;
 //  - with a ticket that is open, it posts a comment for each case the ticket has not been told of, and files no second ticket;
 //  - with a ticket that is closed, the next generation's key is asked for with the cases that ticket was never told of, so the kind is filed again only when it recurs after its ticket was closed (A11-487): a case the closed
-//    ticket already named stays on the reading and files nothing.
-// A READ THAT FAILED IS A STATED UNKNOWN: a ticket that cannot be read is neither open nor closed, so nothing is filed or commented for its kind until the next tick reads it.
+//    ticket already named stays on the reading and files nothing;
+//  - but while a merged pull request of the closed ticket is not in the version the board runs, a new case is held: a ticket closes when its pull request merges, before the board runs the fix, and a case in that gap is
+//    the cause the fix ended (A11-516). It stays on the reading, is logged once and files nothing, and is filed as the next generation once the board runs the fix and it still fires. A ticket with no merged pull
+//    request holds nothing.
+// A READ THAT FAILED IS A STATED UNKNOWN: a ticket that cannot be read is neither open nor closed, so nothing is filed or commented for its kind until the next tick reads it; a closed ticket whose fix cannot be told to
+// be running or not files nothing until it can be told, and says why once.
 import type { Entry as DependencyEntry } from "../dependency-updates/filed.ts";
 import type { TicketRequest } from "../dependency-updates/request.ts";
 import type { Queue } from "../queue/queue-entries-and-outcomes.ts";
@@ -17,11 +21,14 @@ import type { TicketSource } from "../source.ts";
 import { firingWaits, KIND_WORDS, UNROUTED_WAIT_SIGNAL, unroutedWaits, WAIT_KINDS, type FiringWait, type WaitKind } from "./detect.ts";
 import { waitedFor } from "./request.ts";
 import { firstLine, kindSettler } from "./settle.ts";
+import type { FixRunning } from "./running.ts";
 import { loadWaitsState, saveWaitsState, type WaitsState } from "./state.ts";
 
 export type WaitSweepDeps = Readonly<{
   store: Readonly<{ get: () => Queue }>;
-  source: Pick<TicketSource, "read" | "comment">;
+  source: Pick<TicketSource, "read" | "comment" | "pullStates">;
+  /** Whether the version of the tool the board runs contains the merged pull request at an address (`running.ts`). */
+  fixRunning: (url: string) => Promise<FixRunning>;
   /** `unrouted-waits.json`. */
   statePath: string;
   /** `dependency-tickets.json`, where the writer path records what it was asked for. */
