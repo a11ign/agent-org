@@ -22,8 +22,11 @@ export const blockerEdgesOf = (cycle: WaitCycle): CycleEdge[] => cycle.edges.fil
 /** Whether this machine can ask its planner about a wait cycle: it has one. A machine without one keeps the notice that a person must break the cycle, which is F7's (A11-495) to change. */
 export const canAskPlanner = (ctx: PoolContext): boolean => ctx.settings.planner !== null;
 
-/** The ticket the planner's round for `cycle` is seated on: the smallest key that is blocked by another ticket of the cycle, so the seat is on the loop of blocker relations itself. PURE. */
-export const seatOf = (cycle: WaitCycle): string => blockerEdgesOf(cycle).map(({ from }) => from).sort()[0] ?? cycle.keys[0];
+/**
+ * The ticket the planner's round for `cycle` is seated on: the cycle's smallest key, as the plan decides (A11-497), which is also the ticket the cycle's comment is posted on. A smallest key whose run is not queued (one in the cycle only through a
+ * files edge the overlap exemption lifts, whose run is live) cannot be seated: {@link askPlanner} then starts no round, and the comment says a person must break the cycle. PURE.
+ */
+export const seatOf = (cycle: WaitCycle): string => cycle.keys[0];
 
 /**
  * Ask the planner to break `cycle` (A11-497): its round replaces the queued run of {@link seatOf}, and the pass that follows starts it. `sentence` is what the board says of the cycle. Answers the seat when the round was started, or null
