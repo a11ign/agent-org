@@ -117,7 +117,10 @@ export type ReviewerPort = Readonly<{
  */
 export type ReviewerDialog = Readonly<{ answered: string }> | Readonly<{ stuck: string }> | Readonly<{ unread: string }>;
 
-/** Where a reviewer stands: `working` while its turn runs, `ended` when it has finished its turn (or its agent has exited), `gone` when herdr lists none for its head. */
+/**
+ * Where a reviewer stands: `working` while its turn runs, `ended` once it has really exited, `gone` when herdr lists none for its head. ENDED IS EXITED (A11-519): its agent's pane is gone, or it has been idle at its
+ * prompt for longer than the port's confirm time, so a pane that shows idle between the steps of a turn is still `working`. A pane where herdr detects no agent (`unknown`) ends it the same way: on one read it is `working`.
+ */
 export type ReviewerSettled = "working" | "ended" | "gone";
 
 /**

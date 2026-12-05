@@ -22,8 +22,18 @@ import { answerDialog, readPaneDialog } from "./reviewer-dialog.ts";
 /** The cause the reviewer is started for: the gate's `draft-awaiting-verdict`, the one a ready pull request is reviewed under. */
 export const REVIEW_CAUSE = "draft-awaiting-verdict";
 
-/** The statuses herdr shows for a reviewer whose turn is over: idle or done, or no agent at all (its process exited). */
-const ENDED_STATUSES: readonly string[] = ["idle", "done", "unknown"];
+/**
+ * The statuses herdr shows for a reviewer that may have finished: idle or done between turns, or `unknown`, no agent detected in its pane, which is what a codex that exited leaves behind (#2534) and also what a seat still starting shows.
+ * A pane shows `idle` between the steps of a turn too (a long test command, say), so none of these ends a reviewer on one read: only once it has held for {@link REVIEWER_ENDED_CONFIRM_MS} (A11-519). A reviewer whose pane herdr
+ * has shown gone is marked `paneless` by the listing, and that ends it at once.
+ */
+const NOT_WORKING_STATUSES: readonly string[] = ["idle", "done", "unknown"];
+
+/**
+ * How long a reviewer must be read idle or done, with no other read between, before its turn is taken as over (A11-519): longer than a pause between the steps of a turn, and well inside the pool's fifteen-minute
+ * retry (A11-485), so a reviewer that really ended still gets its prompt and its fresh start within a sweep or two.
+ */
+export const REVIEWER_ENDED_CONFIRM_MS = 3 * 60_000;
 
 /** The status herdr shows for a reviewer waiting on a dialog (A11-221). */
 const BLOCKED_STATUS = "blocked";
@@ -44,8 +54,8 @@ type Clones = Readonly<Record<string, string>>;
  */
 type Seat = { label: string; number: number; key: string; repository?: string; clone?: string };
 
-/** What the port reads of the board and the gate, as one record: `board` is the board's collaborators, and `gate` the gate's modules, each asked when it is used. `trustAnswers` counts the trust dialogs answered for each seat's head (`unblock`). `holding` is what each seat is busy with, by label, until the call that holds it settles (a start, a close or a retire). `checkouts` is the last git call made against each clone (by its path, "" for the primary's), which the next waits for. */
-type Context = Readonly<{ helpers: ReviewerHelpers; seams: Seams; trustAnswers: Map<string, number>; holding: Map<string, SeatWork>; checkouts: Map<string, Promise<unknown>> }>;
+/** What the port reads of the board and the gate, as one record: `board` is the board's collaborators, and `gate` the gate's modules, each asked when it is used. `trustAnswers` counts the trust dialogs answered for each seat's head (`unblock`). `holding` is what each seat is busy with, by label, until the call that holds it settles (a start, a close or a retire). `checkouts` is the last git call made against each clone (by its path, "" for the primary's), which the next waits for. `idleSince` is when each seat's reviewer was first read between turns for its head (`label@head`, epoch ms), with no other read since (A11-519). */
+type Context = Readonly<{ helpers: ReviewerHelpers; seams: Seams; trustAnswers: Map<string, number>; holding: Map<string, SeatWork>; checkouts: Map<string, Promise<unknown>>; idleSince: Map<string, number> }>;
 
 /** What holds a seat: a call of the port that has not settled. */
 type SeatWork = "starting" | "closing" | "retiring";
@@ -94,7 +104,7 @@ const nowOf = (context: Context): number => (context.seams.now ?? Date.now)();
  * starts a reviewer again only for a head it has not reviewed. It refuses a head whose checks have not settled green: the gate's verdict is asked only of settled checks.
  */
 export function atomicReviewerPort(helpers: ReviewerHelpers, seams: Seams = {}): ReviewerPort {
-  const context: Context = { helpers, seams, trustAnswers: new Map(), holding: new Map(), checkouts: new Map() };
+  const context: Context = { helpers, seams, trustAnswers: new Map(), holding: new Map(), checkouts: new Map(), idleSince: new Map() };
   return {
     live: (ref) => liveReviewer(context, ref),
     start: (ref, brief) => startReviewerOnce(context, ref, brief),
@@ -239,14 +249,17 @@ const codeHostOf = (context: Context): CodeHost => boardOf(context).codeHost();
 
 /**
  * A START IN FLIGHT HOLDS ITS SEAT (A11-379). The loop runs between the steps of a start, so two sweeps, or a sweep and `ticket:review`, could start the same seat at once: a second start of a seat whose start has not settled is refused, which the pool
- * reads as "try on a later sweep". The seat leaves the set when its start ends, whatever it came to.
+ * reads as "try on a later sweep". The seat leaves the set when its start ends, whatever it came to. A start that went ahead is a new turn, so the seat's idle time is forgotten (A11-519): what was read of its last reviewer
+ * says nothing of this one. A refused start began none, and the old reviewer's time stands. `context` is the port's, `ref` the pull request and head, and `brief` what the reviewer is told.
  */
 async function startReviewerOnce(context: Context, ref: ReviewerRef, brief: ReviewBrief | undefined): ReturnType<ReviewerPort["start"]> {
   const seat = seatOf(context, ref.pr);
   if ("refusal" in seat) return seat;
   const doing = context.holding.get(seat.label);
   if (doing !== undefined) return { refusal: `no reviewer for ${ref.pr}: a reviewer for it is still ${doing}` };
-  return holdingSeat(context, seat.label, "starting", () => startReviewer(context, ref, brief, seat));
+  const started = await holdingSeat(context, seat.label, "starting", () => startReviewer(context, ref, brief, seat));
+  if (!("refusal" in started)) forgetIdle(context, seat.label);
+  return started;
 }
 
 /**
@@ -465,7 +478,32 @@ async function settledReviewer(context: Context, { pr, head }: ReviewerRef): Pro
   if (agents === null) return "working";
   const holders = agents.filter((agent) => agent.label === seat.label);
   if (holders.length === 0) return "gone";
-  return holders.every((agent) => ENDED_STATUSES.includes(agent.status)) ? "ended" : "working";
+  return endedOrWorking(context, `${seat.label}@${head}`, holders);
+}
+
+/**
+ * Whether `holders`, the seat's listed agents, have ENDED, which is that they have really exited (A11-519): each is `paneless` (herdr has shown its pane gone) or not working, and, unless all are paneless, the seat has been read
+ * not working, with a working read never between, for {@link REVIEWER_ENDED_CONFIRM_MS}. A working read is `working`, and clears the time `context` keeps under `key` (`label@head`).
+ */
+function endedOrWorking(context: Context, key: string, holders: readonly ListedAgent[]): ReviewerSettled {
+  if (!holders.every((agent) => agent.paneless === true || NOT_WORKING_STATUSES.includes(agent.status))) {
+    context.idleSince.delete(key);
+    return "working";
+  }
+  return holders.every((agent) => agent.paneless === true) || notWorkingForLong(context, key) ? "ended" : "working";
+}
+
+/** Whether the seat under `key` has been read not working for {@link REVIEWER_ENDED_CONFIRM_MS}, counting from the first such read `context` keeps, which this read starts when there is none. */
+function notWorkingForLong(context: Context, key: string): boolean {
+  const now = nowOf(context);
+  const since = context.idleSince.get(key) ?? now;
+  context.idleSince.set(key, since);
+  return now - since >= REVIEWER_ENDED_CONFIRM_MS;
+}
+
+/** Forgets when the seat `label`'s reviewer was first read not working, for every head, in `context`: a prompt sent or a start made begins a new turn (A11-519). */
+function forgetIdle(context: Context, label: string): void {
+  for (const key of [...context.idleSince.keys()]) if (key.startsWith(`${label}@`)) context.idleSince.delete(key);
 }
 
 /**
@@ -544,7 +582,9 @@ async function repromptReviewer(context: Context, ref: ReviewerRef, brief: Revie
   const state = codeHostOf(context).peekReviewState?.(pr) ?? null;
   if (state === null) return { refusal: `no reprompt for ${pr}: the pull request could not be read` };
   const sent = await sendPrompt(context, seat, state, ref, brief);
-  return "refusal" in sent ? { refusal: `no reprompt for ${pr}: ${sent.refusal}` } : { prompted: true };
+  if ("refusal" in sent) return { refusal: `no reprompt for ${pr}: ${sent.refusal}` };
+  forgetIdle(context, seat.label);
+  return { prompted: true };
 }
 
 async function closeReviewer(context: Context, { pr, head }: ReviewerRef): Promise<CloseAnswer> {
@@ -580,6 +620,7 @@ async function retireReviewer(context: Context, pr: string): Promise<RetireAnswe
   if ("refusal" in seat) return seat;
   const doing = context.holding.get(seat.label);
   if (doing !== undefined) return { refusal: `no retire for ${pr}: a reviewer for it is still ${doing}, and is retired once it is not` };
+  forgetIdle(context, seat.label);
   return holdingSeat(context, seat.label, "retiring", () => retireHeld(context, seat, pr));
 }
 

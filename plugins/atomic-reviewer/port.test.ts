@@ -547,16 +547,16 @@ test("a verdict file that names another head, or no verdict, is not posted", asy
   assert.deepEqual(made.order, [], "nothing is minted or posted");
 });
 
-test("settled reads the reviewer for its head: working while its agent works, ended once it is idle, and gone when herdr lists none for the head", async () => {
+test("settled reads the reviewer for its head: working while its agent works, still working on one idle read or an unknown one, and gone when herdr lists none for the head", async () => {
   await loadReviewerGate();
   const status = new Map([["reviewer-7", "working"]]);
   const made = verdictPort(tmpDir("reviewer-settled-"), { status });
   const ref = { pr: PR_URL, head: "h1" };
   assert.equal(await made.port.settled(ref), "working");
   status.set("reviewer-7", "idle");
-  assert.equal(await made.port.settled(ref), "ended");
+  assert.equal(await made.port.settled(ref), "working", "A11-519: one idle read may be a pause in a turn; settled.test.ts drives the clock to the end of one");
   status.set("reviewer-7", "unknown");
-  assert.equal(await made.port.settled(ref), "ended", "no agent in the pane: its process exited");
+  assert.equal(await made.port.settled(ref), "working", "nor is an unknown read straight after: it is not working, but not for long enough");
   status.delete("reviewer-7");
   assert.equal(await made.port.settled(ref), "gone");
   assert.equal(await made.port.settled({ pr: PR_URL, head: H2 }), "gone", "and for a head it was not started for");

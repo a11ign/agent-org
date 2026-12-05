@@ -146,7 +146,7 @@
       "count": 18
     },
     "clean-code-book/jsdoc-names-every-parameter": {
-      "count": 92
+      "count": 89
     },
     "clean-code-book/max-block-statements": {
       "count": 2
@@ -223,6 +223,11 @@
     },
     "clean-code-book/jsdoc-names-every-parameter": {
       "count": 3
+    }
+  },
+  "plugins/atomic-reviewer/settled.test.ts": {
+    "clean-code-book/ai-no-inline-comments": {
+      "count": 1
     }
   },
   "plugins/atomic-reviewer/start-holds-no-loop.test.ts": {
@@ -26826,6 +26831,11 @@
       "count": 4
     }
   },
+  "src/ticket-mode/pool-reviewer-slow-verdict.test.ts": {
+    "clean-code-book/ai-no-inline-comments": {
+      "count": 1
+    }
+  },
   "src/ticket-mode/pool-reviewers.test.ts": {
     "clean-code-book/ai-no-inline-comments": {
       "count": 7
@@ -26851,7 +26861,7 @@
       "count": 13
     },
     "clean-code-book/jsdoc-names-every-parameter": {
-      "count": 152
+      "count": 147
     },
     "clean-code-book/max-block-statements": {
       "count": 17
@@ -29086,6 +29096,11 @@
     },
     "max-lines-per-function": {
       "count": 2
+    }
+  },
+  "src/ticket-mode/reviewer-restarts.test.ts": {
+    "clean-code-book/ai-no-inline-comments": {
+      "count": 1
     }
   },
   "src/ticket-mode/reviewer-start-refusal.test.ts": {

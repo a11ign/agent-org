@@ -12,6 +12,7 @@ import { totalOf, type CallFigure, type CallFigures } from "./call-outcomes.ts";
 import type { LoopReading, LoopSpan } from "./loop-delay.ts";
 import type { Queue } from "./queue/queue-entries-and-outcomes.ts";
 import { slotsHeld } from "./queue/queue-transitions.ts";
+import type { ReviewerFigures } from "./reviewer-restarts.ts";
 
 /** A synchronous call that holds the loop this long, in ms, is a hold: the p99 the header warns at, so a hold is a call the warning would name. Defined beside the journal's line, which says every one (A11-282). */
 export { HOLD_MS };
@@ -72,7 +73,7 @@ export type RunFigures = Readonly<{
   holdingForMs?: number | null;
 }>;
 
-export type PoolFigures = Readonly<{ runs: RunFigures; fill: FillFigures }>;
+export type PoolFigures = Readonly<{ runs: RunFigures; fill: FillFigures; reviewers?: ReviewerFigures }>;
 
 /** Everything `/api/health` serves besides the raw loop readings. `at` is when it was worked out, in ms since the epoch; `uptimeMs` is how long this instance has run. */
 export type HealthFigures = Readonly<{
@@ -86,6 +87,8 @@ export type HealthFigures = Readonly<{
   outsideCalls: CallFigure;
   runs: RunFigures;
   fill: FillFigures;
+  /** The reviewer starts of the last hour and how many were restarts (A11-519). Absent from a figure of an instance from before it, or of one with no reviewer. */
+  reviewers?: ReviewerFigures;
 }>;
 
 /** What the loop, the holds and the calls gave: the part of the figures the board thread measures itself. */
@@ -95,7 +98,8 @@ export type MeasuredFigures = Readonly<{ loop: LoopReading; hour: LoopSpan; hold
 export function healthFigures(measured: MeasuredFigures, pool: PoolFigures, startedAt: number, now: number): HealthFigures {
   const { loop, hour } = measured;
   return { at: now, uptimeMs: Math.max(0, now - startedAt), loop: { lastMinute: { p50Ms: loop.p50Ms, p99Ms: loop.p99Ms }, lastHour: { p50Ms: hour.p50Ms, p99Ms: hour.p99Ms } },
-    syncHolds: { lastHour: measured.holds, holdMs: HOLD_MS }, calls: measured.calls, outsideCalls: totalOf(measured.calls), runs: pool.runs, fill: pool.fill };
+    syncHolds: { lastHour: measured.holds, holdMs: HOLD_MS }, calls: measured.calls, outsideCalls: totalOf(measured.calls), runs: pool.runs, fill: pool.fill,
+    ...(pool.reviewers === undefined ? {} : { reviewers: pool.reviewers }) };
 }
 
 const sinceOrNull = (at: number | undefined | null, now: number): number | null => (at === undefined || at === null ? null : Math.max(0, now - at));
