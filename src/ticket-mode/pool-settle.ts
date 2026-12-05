@@ -30,6 +30,7 @@ import { writtenStep } from "./outcome.ts";
 import { escalationItem, escalationReason, questionEscalation, questionText } from "./escalation.ts";
 import { mayAnswer } from "./auto-answer.ts";
 import { answerBeforeParking } from "./pool-auto-answer.ts";
+import { type RefusedOutcome, sendBackBeforeParking } from "./pool-outcome-send-back.ts";
 import { isRetryableWrite, WRITE_GIVE_UP_MS, WRITE_RETRY_NOTE, writeWait } from "./result-write-retry.ts";
 import { logEvent, logHas, shortReason, type TrackerWriteStep } from "./queue/run-log.ts";
 import { recordCurrentStep } from "./queue/queue-run-detail.ts";
@@ -69,13 +70,15 @@ export { reviewAtHead } from "./pr-state-machine.ts";
 
 /**
  * A run wrote its outcome: `working` is recorded as its note and the run carries on, a planning run's plan is attached, a `done` completes its ticket,
- * a proposed edit is recorded with the ticket's text, and any other outcome ends the run.
+ * a proposed edit is recorded with the ticket's text, and any other outcome ends the run. An outcome the board cannot end the run on goes back to its worker once ({@link refuseOnce}, A11-489): a kind it refused as it
+ * read the file is routed there before the answerer, since the board's refusal is no question of the worker's.
  */
 export function settle(ctx: PoolContext, entry: Entry, outcome: WrittenOutcome): void {
   recordWrittenStep(ctx, entry);
   if (outcome.kind === "working") return noteStillWorking(ctx, entry, outcome);
+  if (outcome.kind === "needs-human" && outcome.refused !== undefined) return refuseOnce(ctx, entry, { refusal: outcome.refused });
   if (outcome.kind === "reviewed") {
-    if (entry.review === undefined) return end(ctx, entry, { kind: "needs-human", reason: "the worker wrote a reviewed outcome, but its run was not a review run" });
+    if (entry.review === undefined) return refuseOnce(ctx, entry, { refusal: "the worker wrote a reviewed outcome, but its run was not a review run" });
     // The planner's round for a run at the board's round cap decides what happens to the run, and attaches an amended plan, before it ends (A11-343).
     if (isCapPlanner(entry)) return void settleCapPlanner(ctx, entry).catch(settleFailed(entry));
     // The planner's round for a stand-off decides it, and attaches an amended plan, before it ends (A11-290); the worker's ends the stand-off's second route.
@@ -95,7 +98,7 @@ export function settle(ctx: PoolContext, entry: Entry, outcome: WrittenOutcome):
   // A question already written down is answered before the run is parked for a person (A11-438); with the switch off, or a question it may not take, the run ends as it always has.
   if (mayAnswer(ctx.settings.autoAnswer, entry, outcome)) return void answerBeforeParking(ctx, entry, outcome, (current) => end(ctx, current, outcome)).catch(settleFailed(entry));
   if (outcome.kind !== "planned") return end(ctx, entry, outcome);
-  if (!isPlanning(ctx, entry)) return end(ctx, entry, { kind: "needs-human", reason: "the worker wrote a planned outcome, but its run was not a planning run" });
+  if (!isPlanning(ctx, entry)) return refuseOnce(ctx, entry, { refusal: "the worker wrote a planned outcome, but its run was not a planning run" });
   // Nothing waits on the attach, so its own failure is caught here rather than left to stop the board.
   const attach = entry.batch === undefined ? attachPlan(ctx, entry) : attachBatch(ctx, entry);
   attach.catch((err) => log(`${entry.batch ?? entry.ticket.key}'s plan: ${messageOf(err)}`));
@@ -279,7 +282,7 @@ async function completeDone(ctx: PoolContext, entry: Entry, outcome: Extract<Out
   const key = entry.ticket.key;
   const { name } = runPlace(ctx, entry);
   const refusal = doneRefusal(ctx, entry);
-  if (refusal !== null) return end(ctx, entry, { kind: "needs-human", reason: `${refusal}: ${outcome.reason}` });
+  if (refusal !== null) return refuseOnce(ctx, entry, { refusal: `${refusal}: ${outcome.reason}` });
   if (attaching.has(name) || waitingToRetryWrite(ctx, name)) return;
   attaching.add(name);
   try {
@@ -433,7 +436,7 @@ async function proposeEdit(ctx: PoolContext, entry: Entry, outcome: Extract<Outc
   const key = entry.ticket.key;
   const { name } = runPlace(ctx, entry);
   if (isPlanning(ctx, entry) || entry.review !== undefined) {
-    return end(ctx, entry, { kind: "needs-human", reason: `${outcome.reason} (the worker proposed an edit to ${key}'s text from a ${isPlanning(ctx, entry) ? "planning" : "review"} run, which the board does not take)` });
+    return refuseOnce(ctx, entry, { refusal: `${outcome.reason} (the worker proposed an edit to ${key}'s text from a ${isPlanning(ctx, entry) ? "planning" : "review"} run, which the board does not take)`, edit: true });
   }
   if (attaching.has(name) || waitingToRetryWrite(ctx, name)) return;
   attaching.add(name);
@@ -449,7 +452,7 @@ async function proposeEdit(ctx: PoolContext, entry: Entry, outcome: Extract<Outc
   if (!sameRun(ctx, entry)) return;
   const unrecorded = (error: string) => `${outcome.reason} (the worker's proposed edit to ${key}'s text could not be recorded: ${error})`;
   if (base === null && failure !== null) return resultWriteFailed(ctx, entry, { err: failure.err, reasonFor: unrecorded, handBack: handBackOfEdit(outcome) });
-  if (base === null) return end(ctx, entry, { kind: "needs-human", reason: unrecorded(`the tracker has no ticket ${key}`) });
+  if (base === null) return refuseOnce(ctx, entry, { refusal: unrecorded(`the tracker has no ticket ${key}`), edit: true });
   // The guard is released above, and nothing awaits between here and settle's own checks: the completion or end it starts takes `attaching` itself,
   // before its first await, so a tick that sees this outcome again meanwhile finds the run already held.
   settle(ctx, entry, { ...outcome, edit: { ...edit, base: { title: base.title, description: base.description } } });
@@ -470,6 +473,14 @@ function doneRefusal(ctx: PoolContext, entry: Entry): string | null {
   if (unfinished !== null && unfinished.step < unfinished.of) return `the worker wrote done in a review round of step ${unfinished.step} of ${unfinished.of}, which leaves the steps after it to do`;
   const children = entry.ticket.children ?? [];
   return children.length === 0 ? null : `${entry.ticket.key} has open sub-issues (${children.join(", ")}), which complete it, not its own done`;
+}
+
+/**
+ * An outcome the board cannot end `entry`'s run on, the board's words in `refused`, read by the pool in `ctx`: sent back to its live worker once, and on the run's second refused outcome (or a send-back that cannot
+ * be made) the run ends `needs-human` with the refusal's words, as it always did (A11-489). The `refused` mark of a kind `parseOutcome` refused is not recorded.
+ */
+function refuseOnce(ctx: PoolContext, entry: Entry, refused: RefusedOutcome): void {
+  void sendBackBeforeParking(ctx, entry, { ...refused, park: (current) => end(ctx, current, { kind: "needs-human", reason: refused.refusal }) }).catch(settleFailed(entry));
 }
 
 /** The handler for a settle step that failed outside its own checks: said on the board's log, and the next pass finds the run as it was. */

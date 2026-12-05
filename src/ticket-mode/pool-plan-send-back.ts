@@ -16,7 +16,8 @@ import { AFTER_MERGE_CHECKS_FORMAT, AFTER_MERGE_CHECKS_HEADING } from "./after-m
 import { OUTCOME_FILE } from "./worker-files.ts";
 import { markOutcomeStale } from "./pool-outcome.ts";
 import { type PoolContext } from "./pool-context.ts";
-import { log, runPlace, sameRun } from "./pool-state.ts";
+import { log, runMembers, runPlace, sameRun, updateEach } from "./pool-state.ts";
+import { notSeenWorking } from "./pool-outcome-send-back.ts";
 import { sendToAgentAsync } from "./pool-resume.ts";
 import type { Entry } from "./queue/queue-entries-and-outcomes.ts";
 import type { RunPlace } from "./pool-paths.ts";
@@ -177,11 +178,13 @@ async function sendToPlanner(ctx: PoolContext, round: Round): Promise<string | n
 
 /**
  * Count the round and mark the run's `planned` outcome stale, so the board and the stop hook settle that file no more: the planner's next write is its answer. Done only once the planner has been told, so a
- * prompt herdr refused is offered again by the next pass, which settles the same `planned`.
+ * prompt herdr refused is offered again by the next pass, which settles the same `planned`. The planner is not yet seen working on the refusal, so its idle pane with no new outcome is not read as a run that stopped (A11-489).
  */
-function closeRound(ctx: PoolContext, { place, n, refusals, before }: Round): void {
+function closeRound(ctx: PoolContext, round: Round): void {
+  const { place, n, refusals, before } = round;
   const held: SentBack = { count: n, afterMerge: before.afterMerge + (ofAfterMerge(refusals) ? 1 : 0), refusals: [...before.refusals, ...refusals.map(({ key, refusal }) => `${key}: ${refusal}`)] };
   writeFileSync(join(place.dir, SENT_BACK_FILE), `${JSON.stringify(held)}\n`);
   const written = join(place.dir, OUTCOME_FILE);
   markOutcomeStale(place.dir, existsSync(written) ? statSync(written).mtimeMs : ctx.now());
+  updateEach(ctx, runMembers(ctx, round.entry), notSeenWorking);
 }

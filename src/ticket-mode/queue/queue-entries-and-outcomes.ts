@@ -74,9 +74,10 @@ export type Outcome =
   | Readonly<{ kind: "wrong-repo"; where: string }>
   /**
    * `unreadable` is set when the worker's outcome file failed its contract, so the reason names the field and the run is read again once the file
-   * changes (A11-118). Optional, so a queue stored before it still reads. `escalation` is the id of the escalation-list item the stop names (A11-257).
+   * changes (A11-118). Optional, so a queue stored before it still reads. `escalation` is the id of the escalation-list item the stop names (A11-257). `refused` is set only as the file is read, on a kind the
+   * board cannot end the run on, with the refusal's words: the pool sends it back to the worker once and records the outcome without it (A11-489).
    */
-  | Readonly<{ kind: "needs-human"; reason: string; edit?: ProposedEdit; unreadable?: true; escalation?: string }>
+  | Readonly<{ kind: "needs-human"; reason: string; edit?: ProposedEdit; unreadable?: true; escalation?: string; refused?: string }>
   | Readonly<{ kind: "no-outcome" }>
   | Readonly<{ kind: "crashed"; reason: string }>
   | Readonly<{ kind: "stopped" }>;
