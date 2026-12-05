@@ -14,7 +14,6 @@ import { createCallCounter, countingDeps } from "./call-counter.ts";
 import { readCiRunAsync } from "./ci-run.ts";
 import { conditionalReads } from "./conditional-reads.ts";
 import { createPullSnapshots } from "./pull-snapshot.ts";
-// eslint-disable-next-line clean-code/no-duplication -- import list: the rule matches statement shape, and imports are not duplicated logic
 import { readBranchCi } from "./ci-spend.ts";
 import { readCheckLogAsync, rerunFailedChecksAsync, runsOf } from "./check-runs.ts";
 import { readDefaultBranchRedAsync } from "./default-branch-checks.ts";
@@ -23,7 +22,6 @@ import { openPullUrlsOf } from "./open-pulls.ts";
 import { createRepositories } from "./repositories.ts";
 import { pullOf as pullAt, readOwnLoginAsync, readPullFeedback } from "./pull-feedback.ts";
 import { readClosedWorkAsync, readOpenWorkAsync } from "./closed-work.ts";
-// eslint-disable-next-line clean-code/no-duplication -- import list: the rule matches statement shape, and imports are not duplicated logic
 import { readPullRecord } from "./pull-record.ts";
 import { readMergeFlowAsync } from "./merge-flow.ts";
 import { holdPullRequestAsync, readQueueFailureAsync, releasePullRequestAsync } from "./merge-queue.ts";
@@ -36,13 +34,11 @@ import { pullsNamingAsync } from "./ticket-pulls.ts";
 import { openDependencyPulls } from "./dependency-pulls.ts";
 import { readReviewClaims, writeReviewClaim } from "./review-claims.ts";
 import { requestStackMergeAsync, stackMergeFactsOfAsync } from "./stack-merge.ts";
-// eslint-disable-next-line clean-code/no-duplication -- import list: the rule matches statement shape, and imports are not duplicated logic
 import { gitPatchId, PATCH_ID_TIMEOUT_MS, readEqualPatchApproval } from "./equal-patch-approval.ts";
 import { sweepRetargetsAsync } from "./stack-retarget.ts";
 import { updateBranchAsync } from "./update-branch.ts";
 import { closePullAsync, commentOnPullAsync } from "./close-pull.ts";
 import { armedReasonOf, armMergeOf, type ArmMergeSeams } from "./rows/arming.ts";
-// eslint-disable-next-line clean-code/no-duplication -- import list: the rule matches statement shape, and imports are not duplicated logic
 import { createRows, type RowsRunners } from "./rows/index.ts";
 import { gateRunner, runGhTogether } from "./rows/gate-runner.ts";
 import { answeringRunnerWith, asyncRunnerWith, runnerWith } from "./rows/runners.ts";

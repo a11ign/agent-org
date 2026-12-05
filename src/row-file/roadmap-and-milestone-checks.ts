@@ -12,8 +12,6 @@ import { HOME_CHECKOUT, homeProjectDeclaration } from "../project-config.ts";
 import { rowTracker, trackerNamed } from "../row-tracker.ts";
 import { adopterFacingDeclared, adopterRowKind } from "../work-gate/org-health.ts";
 import { PRIMARY_MILESTONE_LINE } from "../org-health/thresholds.ts";
-// eslint-disable-next-line clean-code/no-duplication -- import list: the rule matches statement shape, and imports are not duplicated logic
-import { chairmanAskRefusal } from "../work-gate/chairman-ask-orders.ts";
 import { unsplitDoneWhenRefusal } from "../unsplit-done-when.ts";
 import { loadLanes } from "../lane-ownership.ts";
 import { blastRadiusGate, ghBlastReads, type BlastVerdict } from "../blast-radius.ts";
@@ -426,7 +424,7 @@ function planIssue(argv: string[], ctx: ReturnType<typeof mergeIssueDeps>, filin
   // different questions about one body and a body can trip several: all are printed, never chosen between.
   // #2035: the acceptance-side three (`regionClosureWarning`, `quotedTestCountWarning`,
   // `malformedAcceptanceCommandWarning`) join the four Region/waiting ones in `filingWarnings`.
-  const umbrella = blockedByRefusal((body as string), argv, { read: (number) => readBlocker(number, run, tracker.repo) }) ?? chairmanAskRefusal((body as string)) // #4020: a declared ask that could never raise one
+  const umbrella = blockedByRefusal((body as string), argv, { read: (number) => readBlocker(number, run, tracker.repo) })
     ?? unsplitDoneWhenRefusal((body as string), { declared: { blockedBy: blockedByNumbers(argv), labels: labelValuesFromArgv(argv) } }); // #4640: a Done-when no engineer can finish
   if (umbrella) {
     process.stderr.write(`${umbrella}\n`);

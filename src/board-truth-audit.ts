@@ -5,7 +5,7 @@
 // whose 13 children were all closed and which stayed open, and #3425, a `ready` row carrying `no-code-left`, a label that only a
 // claimed row has.
 //
-// NINE QUESTIONS, EACH A PURE FUNCTION OF ROWS THE CALLER ALREADY READ, so the rule is testable without a tracker and the reader that
+// EIGHT QUESTIONS, EACH A PURE FUNCTION OF ROWS THE CALLER ALREADY READ, so the rule is testable without a tracker and the reader that
 // fetches them (`readBoardFacts`, below) is the only part that spends a call:
 //   epic-all-closed       an open `epic` whose sub-issues are all closed, and no `Waiting-for:`/`Not-before:` line of its body still unmet (a11ign/agent-org#840)  -> product-manager (close it)
 //   closing-pr-merged     an open row a merged PR names in `Closes #n` or `Closes owner/name#n` (the tracker's own repository, #1280)  -> product-manager (close it)
@@ -18,8 +18,7 @@
 //   duplicate-or-superseded  a near-duplicate title of another row, or `Superseded by #n` with #n closed completed -> the row's owner
 //   parked-without-condition a `parked` row with no `Not-before:`, no `Waiting-for:`, no open `blockedBy` edge and no `answer:<session>`, and not
 //                         `needs:chairman` (chairman rule 1, 2026-10-08, #4049)                       -> product-manager (give it one)
-//   parked-on-the-chairman   a `parked` row, not `needs:chairman`, with a `Blocked-on:` line naming the chairman, whatever date or condition it also
-//                         carries (#4201, class fix A: a wait on the chairman is never a date)         -> product-manager (`needs:chairman` and a brief)
+//                         (A11-499 removed `parked-on-the-chairman`, which told a seat to add `needs:chairman` and a brief: only the retired row-mode tick asked it)
 //   roadmap-value         an open row under a roadmap epic (its parent, or its parent's parent, has a `Roadmap` value on a Project the row is boarded to)
 //                         whose own value on that Project is absent or another one (a11ign/agent-org#517, chairman on a11ign#928, 2026-10-09, item 3)  -> product-manager (one `gh project item-edit`)
 //
@@ -53,7 +52,6 @@ export const QUESTIONS = Object.freeze({
   STATE_LABEL: "state-label",
   DUPLICATE: "duplicate-or-superseded",
   PARKED_BARE: "parked-without-condition",
-  PARKED_ON_CHAIRMAN: "parked-on-the-chairman",
   ROADMAP: "roadmap-value",
 });
 
@@ -76,8 +74,6 @@ const DUPLICATE_MIN_WORDS = 6;
 const PARKED_LABEL = "parked";
 const PARKED_STATES = Object.freeze([PARKED_LABEL, BACKLOG_LABEL]);
 const PRODUCT_MANAGER = "product-manager";
-const BLOCKED_ON_LINE = /^[ \t]*Blocked-on:[ \t]*(.*)$/gim;
-const CHAIRMAN_WORD = /\bchairman\b/i;
 const DAY_MS = 24 * 60 * 60 * 1000;
 /** The time an author has to turn a handoff sentence into a row or an `answer:` label (#4232); a comment younger than this is not judged yet. */
 export const HANDOFF_GRACE_MS = 15 * 60 * 1000;
@@ -470,25 +466,7 @@ const parkedBare = ({ openRows }: BoardFacts): BoardRow[] => openRows.filter(par
 /** @param {BoardFacts} facts @returns {Finding[]} */
 function parkedWithoutConditions(facts: BoardFacts): Finding[] {
   return parkedBare(facts).filter(blockersRead).map((row) => finding(row, QUESTIONS.PARKED_BARE, `\`Not-before:\` or \`Waiting-for:\` line`,
-    `parked with no \`Not-before:\`, no \`Waiting-for:\`, no open \`blockedBy\` edge and no \`${ANSWER_PREFIX}<session>\`: give it one, or \`${NEEDS_CHAIRMAN_LABEL}\` and a brief`));
-}
-
-/**
- * A wait on the chairman is never a date (`ceo`, #4201): #4159 sat `parked` behind `Not-before: 2026-10-15T00:00:00Z` while its `Blocked-on:` line said the chairman's session had to
- * mint a token, and a date does not move the chairman. `parkedWithoutCondition` could not see it, since the date IS a condition; this reads the line that SAYS who the wait is. Only a
- * `Blocked-on:` line counts: `Waiting-for: labelled needs:chairman #3229` is a DATA wait on the chairman's label (#3425), the right form, and `needs:chairman` on the row is the answer.
- * @param {BoardRow} row @returns {boolean}
- */
-function parkedOnChairman(row: BoardRow): boolean {
-  const labels = labelsOf(row);
-  if (!labels.includes(PARKED_LABEL) || labels.includes(NEEDS_CHAIRMAN_LABEL)) return false;
-  return [...String(row.body ?? "").matchAll(BLOCKED_ON_LINE)].some((m) => CHAIRMAN_WORD.test(m[1]));
-}
-
-/** @param {BoardFacts} facts @returns {Finding[]} */
-function parkedOnChairmen({ openRows }: BoardFacts): Finding[] {
-  return openRows.filter(parkedOnChairman).map((row) => finding(row, QUESTIONS.PARKED_ON_CHAIRMAN, "`Blocked-on:` line",
-    `parked on the chairman: a date does not move the chairman, so give it \`${NEEDS_CHAIRMAN_LABEL}\` and a BRIEF, or a wait the gate can read`));
+    `parked with no \`Not-before:\`, no \`Waiting-for:\`, no open \`blockedBy\` edge and no \`${ANSWER_PREFIX}<session>\`: give it one`));
 }
 
 /** The epic whose value a row is held to: its parent's on a Project, else its parent's parent's (two levels, as the backfill was). @param {RoadmapNode} node @param {string} project @returns {{ epic: RoadmapNode, value: string } | null} */
@@ -627,13 +605,12 @@ const READERS: [string, (f: BoardFacts) => Finding[], (f: BoardFacts) => boolean
   [QUESTIONS.STATE_LABEL, stateLabels, () => true],
   [QUESTIONS.DUPLICATE, duplicates, (f) => f.closedRows !== null],
   [QUESTIONS.PARKED_BARE, parkedWithoutConditions, (f) => parkedBare(f).every(blockersRead)],
-  [QUESTIONS.PARKED_ON_CHAIRMAN, parkedOnChairmen, () => true],
   [QUESTIONS.ROADMAP, roadmapMismatches, roadmapsRead],
   ...PROSE_READERS,
 ];
 
 /**
- * ASK ALL NINE QUESTIONS. A question whose fact was not read still answers what it can from the rest (a `Not-before` date needs no fact) and is named in `unread`, so the table never states health it did not read.
+ * ASK ALL EIGHT QUESTIONS. A question whose fact was not read still answers what it can from the rest (a `Not-before` date needs no fact) and is named in `unread`, so the table never states health it did not read.
  * @param {BoardFacts} facts
  * `filing` is how many rows were EXCUSED from the state-label question because they are being filed (#4048), so the table can say it rather than read them as agreeing.
  * #4080: EVERY KEYED TRACKER IS ASKED THE SAME QUESTIONS (`facts.others`), its findings tagged with its key. `notAsked` is what a keyed tracker is not asked on purpose: the wait facts are the gate's, read for the

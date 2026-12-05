@@ -39,7 +39,7 @@ chairman has paired (NOT YET PAIRED is not a failure; the row names `agent-org m
 decision 8).
 
 - **Event** = `{ key, kind, severity, firstSeenAt, text, links, resolved? }`. `key` is the stable identity of the thing
-  (`request:a11ign/a11ign#2885`, `incident:trunk-red`, `stall:no-merge`, `summary:2026-10-02`). **Dedupe is by key, never by
+  (`request:a11ign/a11ign#2885`, `incident:trunk-red`, `summary:2026-10-02`). **Dedupe is by key, never by
   text**, so a tick that re-observes the same fact sends nothing. One optional field is added: `state`, the watcher's declaration of
   what "the state" of the fact is, which is what a reminder's "until the state changes" compares.
 - **Lifecycle:** observed -> (hold-down: incidents wait **30 minutes**, unresolved) -> sent -> (resolved: ONE "cleared" message if
@@ -109,7 +109,7 @@ decision 8).
 
 ## Decision 3. Stages, each usable on its own
 
-**S1 notify** (rows 1-6): one-way; the chairman sees requests, stalls, incidents and the summary. **S2 answer** (rows 7-9, 13):
+**S1 notify** (rows 1-6): one-way; the chairman sees requests, incidents and the summary (stalls too, until A11-503 removed them). **S2 answer** (rows 7-9, 13):
 buttons and replies resolve requests on their rows. **S3 conversation** (rows 10-12): free messages to the liaison (and, when its queue refuses, `ceo`) and checked replies.
 
 ## Decision 4. The liaison: the chairman talks to a session whose only job is the chat (chairman, 2026-10-04, `a11ign/a11ign#3409`)
@@ -141,7 +141,7 @@ watch list; a watch ends when its final state has been TOLD) and `messaging:meas
 ### What the chairman sees, and the buttons (C1, `a11ign/a11ign#3423`)
 
 Outbound is a message when something happens, and no more: a **need**, written as a BRIEF (what is happening, why only he can do it, the steps, what comes back, the link LAST; A2), a **release**
-shipped (A3), an **incident or stall** starting and clearing with its impact and what is being done (A6), a **milestone** the project declared (A4, A8) and a **watch-list item** (A5). Not merges, audits or
+shipped (A3), an **incident** starting and clearing with its impact and what is being done (A6), a **milestone** the project declared (A4, A8) and a **watch-list item** (A5). Not merges, audits or
 label changes. Plain English and short.
 
 A message that asks for something carries inline buttons, drawn by the Telegram provider as `reply_markup.inline_keyboard` (before C1 the provider declared `buttons: false` and drew none). **The vocabulary is
@@ -199,7 +199,7 @@ is cleared before each order and has no memory of the conversation.
 | 2 | The `messaging` key, `messaging:check`, and the `chairman-watch` unit pair (optional, off without the key) | `config.ts`, `check.ts`, `host/chairman-watch.*.in` |
 | 3 | The Telegram provider: send, silent, split, retry, pairing | `plugins/telegram/send.ts`, `plugins/telegram/pair.ts`, `pair.ts` |
 | 4 | The one-shot program the timer runs, and the request and summary sources (the request source is removed: see "The request source is gone", above) | `watch.ts`, `sources/requests.ts`, `sources/summary.ts` |
-| 5 | The stall and incident sources, every read injected | `sources/stall.ts`, `sources/incidents.ts` |
+| 5 | The stall and incident sources, every read injected (the stall kinds removed by A11-503) | `sources/stall.ts`, `sources/incidents.ts` |
 | 5b | The real reads for row 5, wired into `watch.ts`, and the `messaging:watch` package script | `sources/readers.ts`, `watch.ts`, `package.json` |
 | 6 | **Live, first real message and the units installed** (a host act; closed 2026-10-04) | `host/chairman-watch.*.in` |
 | 7 | Stage 2's inbound core (identity, the classifier, the branded value) | `inbound.ts`, `classify.ts` |
@@ -220,7 +220,7 @@ is cleared before each order and has no memory of the conversation.
 | A3 #3413 | A release shipping is told in one line | `sources/releases.ts` |
 | A4 #3414, A8 #3422 | A milestone moving is told, and the first milestones are declared | `sources/milestones.ts` |
 | A5 #3418 | The watch list: "keep me posted on X" is recorded once, told when X changes, and ends when X ends | `watch-list.ts`, `sources/watched.ts` (`chairman:watch`) |
-| A6 #3419 | An incident or stall message says what it is, its impact, and what is being done | `sources/incidents.ts`, `sources/stall.ts` |
+| A6 #3419 | An incident or stall (removed by A11-503) message says what it is, its impact, and what is being done | `sources/incidents.ts`, `sources/stall.ts` |
 | B1 #3415 | A seat that is never cleared | `"persistent": true` in `.agent-org/roles/sessions.json` |
 | B3 #3420 | The checked facts the liaison may state beyond issue, PR and run: fleet, gate, release | `placeholders.ts` |
 | B5 #3421 | The liaison's brief and its roster entry | `.agent-org/roles/liaison.md` and `sessions.json` in `a11ign/a11ign` |
@@ -281,22 +281,26 @@ Each is a decision a later row may revisit, and each is pinned by a test.
 - **Events come from watchers that do not exist yet** (rows 4 and 5), so `firstSeenAt` is whatever a watcher supplies: the
   hold-down is only as honest as that timestamp.
 
-## Rows 5 and 5b: the stall and incident sources, and what reads for them
+## Rows 5 and 5b: the incident sources, and what reads for them
 
-`sources/stall.ts` and `sources/incidents.ts` decide; `sources/readers.ts` reads. Each reader throws on a failed call and the source turns the
+**The stall source is gone (A11-503).** `stall:all-idle` (every seat idle while rows wait) and `stall:no-merge` (nothing merged on `main` for six hours) were
+asks to the chairman. Only this disabled watch sent them, their inputs (herdr seats, work-tick orders) are row mode's, and ticket mode reports its own holds:
+`deliberateHold` (A11-472) and `board_status` and `needs_attention` (A11-473). `sources/stall.ts` keeps the helpers the other sources share (`observe`,
+`instant`, `span`, `requireReader`, `withMeaning`). A `stall` line on an old ledger is history: the event door refuses the kind now, and nothing new is sent.
+
+`sources/incidents.ts` decides; `sources/readers.ts` reads. Each reader throws on a failed call and the source turns the
 throw into `cannot-ask`: no event, one log line, never a "cleared".
 
 | Reader | What it reads | Feeds |
 |---|---|---|
-| `readLastMerge` | the newest `merged_at` among the 30 most recently updated closed pull requests into `main` (not the newest commit: `main` carries "Merge origin/main into <branch>" commits) | `stall:no-merge` |
+| `readLastMerge` | the newest `merged_at` among the 30 most recently updated closed pull requests into `main` (not the newest commit: `main` carries "Merge origin/main into <branch>" commits) | the `lastMerge` placeholder (`placeholders.ts`); no source since A11-503 |
 | `readTrunkRuns` | the last 20 runs of `trunk.yml` on `main` | `incident:trunk-red` |
 | `readCiRuns` | the last 20 completed runs of every workflow, each failed run with its failed jobs' annotations | `incident:ci-permission` |
 | `readGateUnit` | `systemctl --user show <prefix>work-tick.service`: `ActiveState` and `InactiveEnterTimestamp` (when the unit last RAN), and the tick's own completion record (when a tick last COMPLETED) | `incident:gate-crash` |
 | `readFleetState` | `runs/fleet-watch-state.json` in the project checkout, and its modification time; **only the worker's name is kept, never its address** | `incident:fleet-down` |
 | `readFleetDrift` | `runs/fleet-drift-mirror.json` in the project checkout: `{ readAt, record }`, the mirror `fleet-watch` writes of control's hourly drift record (A11-205). **Only the box, the field, what it has and what the manifest wants are kept.** A missing mirror, a record the hourly check never wrote (`{}`), and a mirror or a record more than two hours old are `cannot-ask` | `incident:fleet-drift` |
-| `readTicks` | this watcher's own samples, newest first | `stall:all-idle` |
-| `readFixRow(key)` | the open row OR PULL REQUEST that holds the fix for an incident or stall, and the org's newest word on it: `issues?labels=incident&state=open` filtered to the item whose body carries an `Incident: <key>` line (the oldest; its `session:` label is returned as `holder`), then the newest comment by an org account from `issues/<n>/comments` (the page the listing's `comments` count names). **`null` only when GitHub answered and no item names the key; a failed call throws** | the `Being done` line of every SENT incident and stall |
-| `readEpisodeStart(key)` | when the chairman was TOLD of the episode open now: the ledger's first delivered line since the last clear. No `gh` call. A floor on how long it stood, never the start itself | the `Lasted` line of every CLEARED incident and stall |
+| `readFixRow(key)` | the open row OR PULL REQUEST that holds the fix for an incident, and the org's newest word on it: `issues?labels=incident&state=open` filtered to the item whose body carries an `Incident: <key>` line (the oldest; its `session:` label is returned as `holder`), then the newest comment by an org account from `issues/<n>/comments` (the page the listing's `comments` count names). **`null` only when GitHub answered and no item names the key; a failed call throws** | the `Being done` line of every SENT incident |
+| `readEpisodeStart(key)` | when the chairman was TOLD of the episode open now: the ledger's first delivered line since the last clear. No `gh` call. A floor on how long it stood, never the start itself | the `Lasted` line of every CLEARED incident |
 
 **Decisions this row made that the design did not spell out:**
 
@@ -310,7 +314,7 @@ throw into `cannot-ask`: no event, one log line, never a "cleared".
   job is to be read, which nobody would remember to open. The reader changed; the item's `session:` label comes back as `holder` (rendering it belongs to the `Doing` line, not
   here). **Both orders (own path, routed path) carry one sentence** telling the fixer to label what it opens `incident` and put `Incident: incident:trunk-red` on a line of its
   own in the body; `src/trunk-red.test.ts` follows that sentence through `readFixRow`, so the two cannot drift apart. The `incident` label is not created by anything: the
-  sentence says to `gh label create incident` first when `gh` reports it missing. **The other keys (`incident:gate-crash`, `incident:fleet-down`, `incident:fleet-drift`, `incident:ci-permission`, `stall:*`)
+  sentence says to `gh label create incident` first when `gh` reports it missing. **The other keys (`incident:gate-crash`, `incident:fleet-down`, `incident:fleet-drift`, `incident:ci-permission`)
   have no standing order that opens a fix, so no instruction of theirs can carry the sentence: label it by hand until one exists.**
 - **What is being done is the newest comment by an ORG account on that row, quoted with its age** (`readers.ts`'s `ORG_LOGINS`, restated from `hand-fix-ledger.ts` because
   the sources are a leaf). A comment from anyone else is not the org's word. A row the org has not commented on says so, which is not `nobody has picked this up yet`; a read that
@@ -325,12 +329,8 @@ throw into `cannot-ask`: no event, one log line, never a "cleared".
   tick that exited 1 (orders with nowhere to go) still does. `readGateUnit` takes `lastRecordAt` from it and THROWS when it is absent or unreadable, which the source
   turns into `cannot-ask`. A unit that is `failed`, or whose last COMPLETED tick is more than three intervals old, is the incident, and its text says which
   silence it is: ticks still starting and not finishing, or no tick starting at all.
-- **`readTicks` is a history the watcher keeps.** Each run first takes a SAMPLE (the time, every seat's state from `herdr --session org workspace list`,
-  the rows waiting) and appends it to `~/.local/state/agent-org/messaging/samples.jsonl`: a week of them (2,016), compacted once a day. One sample alone
-  never makes `stall:all-idle`; it needs a streak of ten minutes, so **the timer's period (five minutes) must stay under that**. A sample whose seats or rows
-  could not be read is not written, and the source then reads a history that stopped growing, which is `cannot-ask` once it is more than three ticks old.
 - **A row is "waiting" when it is open, labelled `ready`, and carries none of `blocked`, `hold*`, `answer:*`.** That approximates the gate's own order list,
-  which this program may not call: a row held by a `Not-before` date still counts, and a pull request awaiting a reviewer does not.
+  which this program may not call: a row held by a `Not-before` date still counts, and a pull request awaiting a reviewer does not. `placeholders.ts` counts them.
 - **`fleet-watch` runs hourly, so its file is up to an hour old on a healthy host.** `incidents.ts`'s 30-minute default would have read half of every
   hour as "the watcher stopped"; `watch.ts` passes 130 minutes (two missed firings and a margin).
 - **A failed run's annotations are read once.** A completed run's never change, so they are kept by run id in `ci-annotations.json`, six runs per
@@ -342,22 +342,20 @@ GraphQL and are not counted here):
 
 | Call | Per run |
 |---|---|
-| `issues?labels=ready` (the sample's waiting rows) | 1 |
-| `pulls?state=closed&base=main` (`readLastMerge`) | 1 |
 | `actions/workflows/trunk.yml/runs` (`readTrunkRuns`) | 1 |
 | `actions/runs?status=completed` (`readCiRuns`) | 1 |
 | `issues?labels=incident&state=open`, then `issues/<n>/comments` (`readFixRow`) | one or two per event that is about to be SENT (the second only when the fix row has comments), none otherwise |
 | `actions/runs/<id>/jobs`, then `check-runs/<id>/annotations` per failed job | only for a failed run not read before: at most 6 runs, each ONCE ever |
 | `releases?per_page=100` (the `releases` source, a11ign/a11ign#3413) | one per declared code repository (four for this project) |
 
-**Four calls per run when nothing new has failed and nothing is sent** (`readers.test.ts` pins the list), so 1,152 a day at the five-minute timer: about 48 an hour, about 1%
-of the account's 5,000-point core pool. **The `releases` source adds one call per declared code repository on top** (four here, so eight a run, 2,304 a day, about 2%: computed from the table, not measured). Measured once on 2026-10-02 against the live repository: a double sample plus one asking of every source made 8
-calls, the 5 above and 3 annotation calls, which are not repeated. The account is the unit's declared `GH_CONFIG_DIR`, never
+**Two calls per run when nothing new has failed and nothing is sent** (`readers.test.ts` pins the list; four before A11-503 removed the stall source's sample and
+last-merge reads), so 576 a day at the five-minute timer: about 24 an hour, under 1% of the account's 5,000-point core pool. **The `releases` source adds one call per
+declared code repository on top** (four here, so six a run, 1,728 a day, about 1.5%: computed from the table, not measured). Measured once on 2026-10-02 against the live repository, before A11-503: a double sample plus one asking of every source made 8
+calls, the 5 the table then listed and 3 annotation calls, which are not repeated. The account is the unit's declared `GH_CONFIG_DIR`, never
 a person's (#1967); `assertReadOnlyGh` admits `gh api <path>` for seven REST paths and nothing after the path, so no flag can turn the read into a write.
 
-**What the first week's reading (row 13) counts:** how many `stall:no-merge` events fired while the queue was EMPTY. The ruling on #2904 keeps that event
-unconditional, and the count is what would change it. The queue at each moment is the `orders` of the sample at that time (`samples.jsonl`, a week deep);
-the events are the delivery log's `stall:no-merge` lines. **Read it from the host, not from a checkout: neither file is in a repository.**
+**What the first week's reading (row 13) counted:** how many `stall:no-merge` events fired while the queue was EMPTY. That reading ended with the stall source
+(A11-503).
 
 **Limits of what this row can show:** the tests hand each reader a recording and a failure; none runs `gh`, `systemctl` or `herdr`. The live reading was one
 hand-run of the readers against this host (read-only), not a unit run, because the unit is row 6's. On that run `incident:fleet-down` was open with 15

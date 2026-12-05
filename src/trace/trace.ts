@@ -41,7 +41,7 @@ import { freshnessLine, storeFreshness, transcriptRoots } from "./freshness.ts";
 import { fingerprint, HEAD_BYTES, loadState, planRead, saveState, stateFileFor } from "./ingest-state.ts";
 import type { Carry, FileState, IngestState } from "./ingest-state.ts";
 import type { GhCallsReport } from "./gh-calls.ts";
-import { appendToStore, CLIENT_CACHE_READ_RATE, compactStore, COST_BY, costBy, DEFINITIONS, duplicateIds, eventsForRow, eventsOfDeferrals, eventsOfTranscript, hourOf, openStore, readStore, repriceEvents, subjectOf, sendsOfLogs, subjectsOf as subjectsOfKey, wakeOutcomes, countedHours, withCompactionUsage, outcomeSplit } from "./store.ts";
+import { appendToStore, CLIENT_CACHE_READ_RATE, compactStore, COST_BY, costBy, DEFINITIONS, duplicateIds, eventsForRow, eventsOfDeferrals, eventsOfTranscript, hourOf, openStore, openStoreLight, readStore, repriceEvents, subjectOf, sendsOfLogs, subjectsOf as subjectsOfKey, wakeOutcomes, countedHours, withCompactionUsage, outcomeSplit } from "./store.ts";
 import { DEFINITIONS as WATERFALL_DEFINITIONS, renderWaterfall, waterfall } from "./waterfall.ts";
 import type { Stats } from "node:fs";
 import type { LedgerEntry, PullRequest } from "../wakes-per-row.ts";
@@ -448,18 +448,24 @@ function ingest({ root, codexRoot = null, since, ledger, rowRepo, store, state, 
  * state once the events are in. The state is saved even when a file failed, because the files that did not fail were read.
  * `readEvents` is a parameter so a test can count the reads of the store.
  */
-export function ingestTranscripts({ root, codexRoot = null, since, ledger, rowRepo, storePath, ghLedgers = [], deferralLogs = [], promptLogs = [], servedLogs = [], now = Date.now() }: { root: string; codexRoot?: string | null; since: number; ledger: LedgerEntry[]; rowRepo: string; storePath: string; ghLedgers?: string[]; deferralLogs?: string[]; promptLogs?: string[]; servedLogs?: string[]; now?: number; }, readEvents: (path: string) => TraceEvent[] = readStore) {
-  const store = openStore(storePath, readEvents);
+export function ingestTranscripts({ root, codexRoot = null, since, ledger, rowRepo, storePath, ghLedgers = [], deferralLogs = [], promptLogs = [], servedLogs = [], now = Date.now(), light = false }: { root: string; codexRoot?: string | null; since: number; ledger: LedgerEntry[]; rowRepo: string; storePath: string; ghLedgers?: string[]; deferralLogs?: string[]; promptLogs?: string[]; servedLogs?: string[]; now?: number; light?: boolean; }, readEvents: (path: string) => TraceEvent[] = readStore) {
   const statePath = stateFileFor(storePath);
   const { state, coldStart } = loadState({ statePath, storePath, now, since });
+  const rekey = now - (state.lastRekeyAt ?? 0) >= REKEY_EVERY_MS;
+  // A LIGHT run (the clock's `--ingest`, A11-514) between two re-keying runs reads the `gh_call` lines for their ids only; every other caller, and the hourly run, reads the whole store.
+  const lightRun = light && !rekey;
+  const store = lightRun ? openStoreLight(storePath) : openStore(storePath, readEvents);
   const { state: afterTranscripts, ...report } = ingest({ root, codexRoot, since, ledger, rowRepo, store, state, coldStart, now });
-  const calls = ghLedgers.length > 0 ? ingestGhCalls({ ledgers: ghLedgers, store, state: afterTranscripts, now }) : null;
+  const calls = ghLedgers.length > 0 ? ingestGhCalls({ ledgers: ghLedgers, store, state: rekey ? { ...afterTranscripts, lastRekeyAt: now } : afterTranscripts, now, rekey }) : null;
   const deferrals = deferralLogs.length > 0 ? ingestDeferrals({ logs: deferralLogs, rowRepo, store, state: calls?.state ?? afterTranscripts, now }) : null;
   // After the ledgers, because a wake's outcome is read from the calls just keyed; before the state is saved, so the one rewrite of the store is stamped with it.
-  const outcomes = ghLedgers.length > 0 || servedLogs.length > 0 ? settleWakeOutcomes({ store, ghLedgers, promptLogs, servedLogs, now }) : null;
+  const outcomes = ghLedgers.length > 0 || servedLogs.length > 0 ? settleWakeOutcomes({ store, ghLedgers, promptLogs, servedLogs, now, light: lightRun }) : null;
   saveState(statePath, { ...(deferrals?.state ?? calls?.state ?? afterTranscripts), storeBytes: existsSync(storePath) ? statSync(storePath).size : 0 });
-  return { store, report: { ...report, ...(calls ? { ghCalls: calls.report } : {}), ...(deferrals ? { deferrals: deferrals.report } : {}), ...(outcomes ? { outcomes } : {}) } };
+  return { store, report: { ...report, rekeyed: rekey, light: lightRun, ...(calls ? { ghCalls: calls.report } : {}), ...(deferrals ? { deferrals: deferrals.report } : {}), ...(outcomes ? { outcomes } : {}) } };
 }
+
+/** How often a run re-keys the stored `gh` calls, and so rewrites the store, and checks it for duplicate ids (A11-514): hourly, not on every five-minute run. */
+export const REKEY_EVERY_MS = MS_PER_HOUR;
 
 type OutcomesReport = { settled: number; wrote: number; noOp: number; escalated: number; unknown: number; countedHours: number; pending: number; failed: string[]; };
 
@@ -534,7 +540,7 @@ export function servedWakeEvents({ files, held }: { files: string[]; held: Reado
  * store: see {@link SETTLE_AFTER_MS}). A source that cannot be read leaves every wake as it was: a wake is never told from the sources that did read. An unreadable `gh` ledger is the
  * `ghCalls` report's failure and is not counted twice; an unreadable `prompt:session` log is this report's. A host with no ledger file at all writes nothing.
  */
-export function settleWakeOutcomes({ store, ghLedgers, promptLogs, servedLogs = [], now }: { store: ReturnType<typeof openStore>; ghLedgers: string[]; promptLogs: string[]; servedLogs?: string[]; now: number; }): OutcomesReport {
+export function settleWakeOutcomes({ store, ghLedgers, promptLogs, servedLogs = [], now, light = false }: { store: ReturnType<typeof openStore>; ghLedgers: string[]; promptLogs: string[]; servedLogs?: string[]; now: number; light?: boolean; }): OutcomesReport {
   const report: OutcomesReport = { settled: 0, wrote: 0, noOp: 0, escalated: 0, unknown: 0, countedHours: 0, pending: 0, failed: [] };
   // A WAKE A RUN SERVED HAS NO TRANSCRIPT, so no seat's turns made an event for it: its own record is the event, and its outcome is TOLD (the decision was posted), not inferred.
   // Written before the sources below are asked, because nothing below can tell it anything: a host with no `gh` ledger still has served wakes.
@@ -543,6 +549,8 @@ export function settleWakeOutcomes({ store, ghLedgers, promptLogs, servedLogs = 
   appendToStore(store, serving.events);
   report.settled += serving.events.length;
   report.wrote += serving.events.length;
+  // A light run holds no `gh_call` event, which a wake's outcome is read from: the hourly full run settles them, and they are written in 3-hour batches anyway (`SETTLE_AFTER_MS`).
+  if (light) return report;
   if (!ghLedgers.some((file) => existsSync(file))) return report; // a host that has had no ledger has nothing to tell from: the wakes stay as they are, absent, and print under `null`
   let sends: ReturnType<typeof sendsOfLogs>;
   let counted: Set<string>;
@@ -581,11 +589,11 @@ export function settleWakeOutcomes({ store, ghLedgers, promptLogs, servedLogs = 
  * THE INGEST OF A HOST'S HOME as `--ingest` runs it: the transcripts of Claude Code and Codex, the wake ledger, the `gh` call ledgers and the deferral log, with the same roots and ledgers
  * `trace -- <row>` and `--aggregate` name, so the store a clock-driven `--ingest` fills is the store a reading command would have filled. It reaches no GitHub.
  */
-function ingestHome({ home = homedir(), since, storePath, rowRepo, ledger, now = Date.now() }: { home?: string; since: number; storePath: string; rowRepo: string; ledger?: LedgerEntry[]; now?: number; }) {
+function ingestHome({ home = homedir(), since, storePath, rowRepo, ledger, now = Date.now(), light = false }: { home?: string; since: number; storePath: string; rowRepo: string; ledger?: LedgerEntry[]; now?: number; light?: boolean; }) {
   const cache = join(home, ".cache", "a11ign");
   return ingestTranscripts({
     root: join(home, ".claude", "projects"), codexRoot: join(home, ".codex", "sessions"), since, ledger: ledger ?? parseLedger(readFileSync(join(cache, "wake-ledger"), "utf8")), rowRepo, storePath,
-    ghLedgers: ghLedgerFiles(home), deferralLogs: [join(cache, DEFERRAL_LOG_FILE)], promptLogs: promptLogFiles(cache), servedLogs: [join(cache, "served-by-run")], now,
+    ghLedgers: ghLedgerFiles(home), deferralLogs: [join(cache, DEFERRAL_LOG_FILE)], promptLogs: promptLogFiles(cache), servedLogs: [join(cache, "served-by-run")], now, light,
   });
 }
 
@@ -1391,12 +1399,13 @@ export function writeSwimlanes({ out, subjects, now, github }: { out: string; su
 async function mainIngest() {
   const { since, store: storePath } = parseIngestArgs(process.argv.slice(2));
   const { homeProjectDeclaration } = await import("../project-config.ts");
-  const { report } = ingestHome({ since, storePath, rowRepo: homeProjectDeclaration().tracker[0].repo });
+  const { report } = ingestHome({ since, storePath, rowRepo: homeProjectDeclaration().tracker[0].repo, light: true });
   for (const line of ingestSummary(report)) console.log(line);
   // A duplicate id is a store that over-counts under any reader that sums its lines (a11ign/a11ign#4437, `metrics-integrity`): above zero it fails the run, as an unreadable file does.
-  const duplicates = duplicateIds(storePath);
-  console.log(duplicatesLine(duplicates));
-  if (ingestFailures(report).length > 0 || duplicates.ids.size > 0) process.exitCode = 1;
+  // The scan reads the whole store (14 s of a 157 s run on 2026-12-05), so it runs on the hourly run that re-keys and rewrites (A11-514); the other runs only append new ids.
+  const duplicates = report.rekeyed ? duplicateIds(storePath) : null;
+  console.log(duplicates ? duplicatesLine(duplicates) : "duplicate ids: not checked (checked on the hourly re-keying run)");
+  if (ingestFailures(report).length > 0 || (duplicates?.ids.size ?? 0) > 0) process.exitCode = 1;
 }
 
 /** `--freshness`: the store's newest turn against the clock, read from its tail; exit 1 when it is stale, so a unit or a person can act on the code. */

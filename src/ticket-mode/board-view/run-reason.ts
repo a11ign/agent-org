@@ -56,7 +56,7 @@ export function promptNote(entry: ViewEntry): string | null {
 }
 
 /** The day of a reset that is not today, as the card names it, `15 Oct `, or nothing for one later today: the viewer's clock, as {@link clockOf} is. PURE. */
-const dayOf = (ms: number, now: number): string =>
+export const dayOf = (ms: number, now: number): string =>
   (new Date(ms).toDateString() === new Date(now).toDateString() ? "" : `${new Date(ms).toLocaleDateString("en-GB", { day: "numeric", month: "short" })} `);
 
 /**

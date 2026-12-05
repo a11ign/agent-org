@@ -28,7 +28,8 @@ export type Carry = {
   lastAt: number | null; used: { at: number; key: string }[]; previous?: { main: Previous | null; side: Previous | null };
 };
 export type FileState = { offset: number; size: number; mtimeMs: number; headBytes: number; headHash: string; firstReadAt: number; settleAt: number | null; carry: Carry };
-export type IngestState = { version: number; firstRunAt: number; firstRunSince: number; storeBytes: number; files: Record<string, FileState> };
+/** `lastRekeyAt`: when a run last re-keyed the stored `gh` calls (A11-514), which supersedes them and so rewrites the whole store; absent means never, so the next run does. */
+export type IngestState = { version: number; firstRunAt: number; firstRunSince: number; storeBytes: number; files: Record<string, FileState>; lastRekeyAt?: number };
 
 /** The state file of a store: beside it, named for it, so a scratch `--store` has a scratch state. */
 export const stateFileFor = (storePath: string) => `${storePath}.ingest-state.json`;

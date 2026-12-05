@@ -10,6 +10,7 @@
 // test and typecheck it, which is where any engineer looks, so nothing about a repository is declared here or in the host file.
 import { join } from "node:path";
 import type { StackBase } from "./board-view/pull-status-and-notes.ts";
+import { neverFinishes } from "./board-view/waits-on.ts";
 import type { OverlapStackRecord } from "./board-view/overlap-stack.ts";
 import type { MergedStep } from "./board-view/plan-steps.ts";
 import type { DenyRule } from "./settings.ts";
@@ -25,7 +26,6 @@ import { outcomeExamples } from "./outcome.ts";
 import { closingWordsOf } from "./ticket-references.ts";
 import { ESCALATION_RULE } from "./escalation.ts";
 import { DISPUTE_PHRASES } from "./standoff-dispute.ts";
-// eslint-disable-next-line clean-code/no-duplication -- import list: the rule matches statement shape, and imports are not duplicated logic
 import { MOVE_RULE } from "./after-merge-move.ts";
 import { BLOCKED_BY_RULE } from "./plan-blockers.ts";
 import { AFTER_MERGE_CHECKS_RULE } from "./after-merge/plan-section.ts";
@@ -268,21 +268,30 @@ ${filesText(attachments)}
 }
 
 /**
- * The section naming the tickets this one waited on, or nothing for a ticket that waited on none. A blocker's merge can come minutes before the
- * release it feeds, such as a package version, so the worker checks the release is out rather than finding it missing.
+ * The section naming the tickets that blocked this one, or nothing for a ticket that had none. A blocker's merge can come minutes before the
+ * release it feeds, such as a package version, so the worker checks the release is out rather than finding it missing. A blocker that will never
+ * finish (canceled, a duplicate) was not waited for (A11-497): it is named apart, so the worker does not rely on its work.
  */
 function blockersText(blockers: readonly Blocker[], findings: readonly Finding[] = []): string {
   if (blockers.length === 0) return "";
   const pulls = (blocker: Blocker) => Object.entries(blocker.pulls).map(([url, state]) => `${url} (${state})`).join(", ") || "no pull request linked";
-  return `
-## Tickets that blocked this one
-
+  const waited = blockers.filter(({ state }) => !neverFinishes(state));
+  const gone = blockers.filter(({ state }) => neverFinishes(state));
+  const waitedText = waited.length === 0 ? "" : `
 This ticket waited until each of these was done:
 
-${blockers.map((blocker) => `- ${blocker.key}, ${blocker.status}: ${pulls(blocker)}`).join("\n")}
+${waited.map((blocker) => `- ${blocker.key}, ${blocker.status}: ${pulls(blocker)}`).join("\n")}
 
 If your work depends on something one of them releases, such as a new package version, check that the release is out before you rely on it, for example with \`gh release list --repo <owner>/<repo>\` or the package registry. A release can follow its merge by some minutes: wait for it rather than fail.
-${findings.length === 0 ? "" : `\nWhat their merged pull requests found is saved in these files. Read each: it may change how this ticket is worked.\n\n${findings.map(({ key, number, file }) => `- \`${file}\` (${key}, #${number})`).join("\n")}\n`}`;
+`;
+  const goneText = gone.length === 0 ? "" : `
+This ticket did not wait for these, because they will never finish. Do not rely on their work:
+
+${gone.map((blocker) => `- ${blocker.key}, ${blocker.status}`).join("\n")}
+`;
+  return `
+## Tickets that blocked this one
+${waitedText}${goneText}${findings.length === 0 ? "" : `\nWhat their merged pull requests found is saved in these files. Read each: it may change how this ticket is worked.\n\n${findings.map(({ key, number, file }) => `- \`${file}\` (${key}, #${number})`).join("\n")}\n`}`;
 }
 
 /** How a stacked run opens its pull request, on a machine that keeps drafts and on one that does not (A11-116). */

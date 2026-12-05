@@ -68,11 +68,13 @@ test("A11-442: a run on a cycle of blockers is on no path, nor is a run whose on
   assert.deepEqual(paths([entry("A-2", after("A-1")), entry("A-1", after("A-2")), entry("A-3", after("A-2"))]), {}, "whichever run the walk starts from");
 });
 
-test("A11-442: a blocker is on the path when the run's Waits on line names it, whatever its state, as `waitsOn` reads it", () => {
-  const canceled = entry("A-2", { blockers: [{ key: "A-1", state: "canceled", status: "Canceled" }] });
-  const entries = [entry("A-1"), canceled];
-  assert.deepEqual(waitsOn(canceled, entries).map(({ key }) => key), ["A-1"], "the card says it waits on A-1 (Canceled)");
-  assert.deepEqual(paths(entries), { "A-1": ["A-1", "A-2"], "A-2": ["A-1", "A-2"] });
+test("A11-442: a blocker is on the path only when the run's Waits on line names it, as `waitsOn` reads it: a canceled or duplicate one is on none (A11-497)", () => {
+  for (const state of ["canceled", "duplicate"]) {
+    const gone = entry("A-2", { blockers: [{ key: "A-1", state, status: state }] });
+    const entries = [entry("A-1"), gone];
+    assert.deepEqual(waitsOn(gone, entries), [], `the card does not say it waits on a ${state} A-1: it will never finish`);
+    assert.deepEqual(paths(entries), {}, `so a ${state} blocker is on no path`);
+  }
 });
 
 test("A11-442: a blocker the run was stopped for stays on the path while that wait lasts, as `waitsOn` keeps it", () => {

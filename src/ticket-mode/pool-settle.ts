@@ -48,20 +48,18 @@ import { type RoundEnd, roundEndsOf } from "./outcomes/round-end.ts";
 import type { OutcomeRun } from "./outcomes/outcome-record.ts";
 import { appendOutcomeSaying } from "./outcomes/append-record.ts";
 import { isParked } from "./board-view/pull-status-and-notes.ts";
-// eslint-disable-next-line clean-code/no-duplication -- import list: the rule matches statement shape, and imports are not duplicated logic
 import { stepNamed } from "./board-view/plan-steps.ts";
 import { HERDR_CALL_MS, herdrRefusal } from "./pool-herdr.ts";
 import { reroute } from "./queue/queue-reroute.ts";
 import { cloneOnDemand, cloneOrNull, movable, organisationOf, wrongRepoTarget } from "./pool-org-repos.ts";
-// eslint-disable-next-line clean-code/no-duplication -- import list: the rule matches statement shape, and imports are not duplicated logic
 import { namedIn } from "./org-repos.ts";
 import { checkoutsOf, checkPush, claimsLostPush, isWorkersOwnRun, reasonWithGitError, wakeWorker } from "./pool-push-check.ts";
-// eslint-disable-next-line clean-code/no-duplication -- import list: the rule matches statement shape, and imports are not duplicated logic
 import { type PoolContext } from "./pool-context.ts";
 import { readFeedbackOf } from "./read-feedback.ts";
 import { recordPlannerDecision, recordWorkerRoundEnded, settlePlannerRound } from "./pool-standoff.ts";
 import { recordCapDecision, settleCapRound } from "./pool-cap.ts";
 import { isCapPlanner } from "./queue/queue-cap.ts";
+import { recordCycleDecision, settleCycleRound } from "./pool-cycle.ts";
 import { planFiles as downloadPlanFiles } from "./pool-ticket-text.ts";
 import type { PullFeedback } from "../plugins/contracts/code-host.ts";
 import type { PullState } from "./source.ts";
@@ -116,6 +114,8 @@ export function settle(ctx: PoolContext, entry: Entry, outcome: WrittenOutcome):
     if (entry.standoff?.stage === "worker") recordWorkerRoundEnded(ctx, entry.ticket.key);
     return;
   }
+  // The planner's round for a wait cycle puts back the run it replaced, with the blocker relation it broke, rather than attaching a plan (A11-497).
+  if (outcome.kind === "planned" && entry.cycleRound !== undefined) return settleCyclePlanner(ctx, entry);
   // An edit is recorded with the ticket's text before the run ends, so a proposal without that text is read first; with it, the run settles.
   if ("edit" in outcome && outcome.edit !== undefined && outcome.edit.base === undefined) return void proposeEdit(ctx, entry, outcome, outcome.edit).catch(settleFailed(entry));
   const checkouts = claimsLostPush(outcome) && isWorkersOwnRun(ctx, entry) ? checkoutsOf(ctx, entry) : [];
@@ -192,6 +192,20 @@ const settleStandoffPlanner = (ctx: PoolContext, entry: Entry): Promise<void> =>
  */
 const settleCapPlanner = (ctx: PoolContext, entry: Entry): Promise<void> =>
   settlePlannerOf(ctx, entry, { what: "the planner's round at the round cap", decide: () => settleCapRound(ctx, entry, () => attachAmendedPlan(ctx, entry)), record: (key, decided) => recordCapDecision(ctx, key, decided) });
+
+/**
+ * The planner's round for a wait cycle ended `planned` (A11-497): its decision is read, and its round ends as a planning run's does, with its workspace closed and its record written; the run it replaced goes back on the queue with the
+ * blocker relation the planner broke. A decision that cannot be taken ends the round with the reason: the board shows it as a failure, as it does the round cap's, and a Retry puts back the run it replaced.
+ */
+function settleCyclePlanner(ctx: PoolContext, entry: Entry): void {
+  const settled = settleCycleRound(ctx, entry);
+  if ("refused" in settled) return end(ctx, entry, { kind: "needs-human", reason: `the planner's round for a wait cycle: ${settled.refused}` });
+  const ends = roundEndsAt(ctx, entry, [entry], () => "planned");
+  if (entry.workspace) closeWorkspaceLater(ctx, entry.workspace);
+  forgetRun(ctx, runPlace(ctx, entry).name);
+  appendOutcomes(ctx, ends);
+  recordCycleDecision(ctx, entry.ticket.key, settled.decided).catch(settleFailed(entry));
+}
 
 /**
  * Attach the amended plan a stand-off's planner wrote in its plan folder (A11-290), through the checks and the stamp a planning run's plan gets, and read the plan back so the reviewer's next brief holds the amended decisions. Null once it is attached, else

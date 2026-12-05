@@ -19,6 +19,7 @@ import { notQueued, type AfterWriting } from "./queue/queue-after-writing.ts";
 import { isCheckRun } from "./after-merge/verify.ts";
 import { isCiHeld } from "./ci-spend/hold.ts";
 import { startReadHold } from "./queue/start-reads.ts";
+import { isCyclePlanner } from "./queue/queue-cycle.ts";
 import { runOf, slotsHeld } from "./queue/queue-transitions.ts";
 import type { ToolPin } from "./queue/queue-pins.ts";
 
@@ -77,6 +78,10 @@ function stackedFirst(entries: readonly Entry[]): readonly Entry[] {
 
 /** Whether a queued entry is held back for a reason of its own: its blockers or plan are not known (A11-364), its plan could not be downloaded, a session holds it, a blocker has not let go, or the board holds it for its ticket's CI spend (A11-261). PURE. */
 const isHeldBack = (entry: Entry, entries: readonly Entry[], now?: number): boolean =>
+  !isCyclePlanner(entry) && heldForItsOwnReasons(entry, entries, now);
+
+/** Whether a queued entry is held back for its own reasons ({@link isHeldBack}). The planner's round for a wait cycle (A11-497) has none: it is there because the run it replaced waits on its blockers, and it plans, so it needs neither its blockers nor its plan read. PURE. */
+const heldForItsOwnReasons = (entry: Entry, entries: readonly Entry[], now?: number): boolean =>
   entry.pathsFailure !== undefined || (now !== undefined && startReadHold(entry, now) !== null) || entry.sessionWait !== undefined || isCiHeld(entry) || waitsOn(entry, entries).length > 0;
 
 /**
@@ -246,9 +251,12 @@ export function writerFailed(queue: Queue, id: string, failure: string, now: num
   return replaceWriter(queue, id, (run) => ({ ...notWaiting(run), phase: "finished", finishedAt: now, failure }));
 }
 
+/** The failure a writer run the person stopped begins with: a sweep that reads it leaves the run's tickets as the person left them (A11-498). */
+export const STOPPED_ON_THE_BOARD = "stopped on the board";
+
 /** The person stopped the writer run. Its workspace is closed by the caller, and the tickets it already made stay, unqueued (A11-420). */
 export const stopWriter = (queue: Queue, id: string, now: number, stopped: Readonly<{ tickets: readonly WriterTicket[]; problem: string | null }> = { tickets: [], problem: null }): Queue =>
-  replaceWriter(queue, id, (run) => (run.phase === "finished" ? run : { ...notWaiting(run), phase: "finished", finishedAt: now, tickets: stopped.tickets, failure: joined("stopped on the board", stopped.problem),
+  replaceWriter(queue, id, (run) => (run.phase === "finished" ? run : { ...notWaiting(run), phase: "finished", finishedAt: now, tickets: stopped.tickets, failure: joined(STOPPED_ON_THE_BOARD, stopped.problem),
     ...(run.queueAfter === undefined ? {} : { afterWriting: notQueued("the request was stopped on the board") }) }));
 
 /** The failure text from its parts, with the empty ones left out, or undefined when none is left. PURE. */

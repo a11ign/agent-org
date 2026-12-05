@@ -4,10 +4,12 @@
 // THE LIST VIEW IS SMALL BECAUSE THE PAGES POLL IT. `GET /api/queue` answered every field of every run the board ever queued, 1.1 MB on the agents host, and the shell reads it every 5 s on every page, over an SSH tunnel on
 // the chairman's Mac. A run in the list keeps the fields a list page, and the board-view code those pages run, read (`LIST_FIELDS`), with its ticket's key, title and address. `GET /api/queue/<key>` answers the run in
 // full, with its log, for the run's own page. A run that holds no path (it ended, and so did its ticket) drops the files it once held, which nothing reads of it.
+import { liveRunsOf } from "./queue/live-runs.ts";
 import type { Entry, Queue, WriterRun } from "./queue/queue-entries-and-outcomes.ts";
 import { isTicketWriter } from "./queue/writer-modes.ts";
 import type { CiView } from "./board-view/ci-note.ts";
 import { ENDED_TICKETS } from "./board-view/overlap-hold.ts";
+import { waitEndsIn } from "./board-view/waits-on.ts";
 import type { RunEvent } from "./queue/run-log.ts";
 import type { ReadBoard } from "./read-routes.ts";
 import { ciViewOf } from "./ci-spend/view.ts";
@@ -23,16 +25,18 @@ export const LIST_FIELDS = [
   "ticket", "phase", "outcome", "waiting", "prompt", "allowance", "declined", "trackerState", "pullStates", "queuedAt", "startedAt", "finishedAt", "workspace", "pane", "blockers", "model", "effort", "pathsFailure", "pathsRetryAt", "blockersReadAt", "blockersFailure", "toolVersion",
   "stoppedForUpdate", "stoppedForBlocker", "ciHold", "resume", "sessionWait", "sessionNote", "overlapOverride", "waitSince", "repos", "plan", "planned", "ticketChange", "ticketChanges", "learned", "review", "batch", "talkFrom",
   "blockersDeclared", "talk", "partial", "declared", "partialOverruled", "steps", "completedBy", "reopenFailure", "afterMerge", "planSteps", "plannedRepo", "projectRepo", "paths", "regionPaths", "overlapStack", "pushed", "committedFiles", "stepPaths", "pullFiles", "waitMerged",
-  "published", "worker", "handedBack", "readopted", "lostInRestart", "working", "verdictNotPosted", "reviewerRefused", "retargets", "stackBase", "checkHeads", "queueHeads", "cancelledRerunStopped", "outcomeHeads", "outcomeBlocks", "pullHeads", "tokens", "waitingOnTicket", "opened", "crashRetry", "autoAnswer",
+  "published", "worker", "handedBack", "readopted", "lostInRestart", "working", "verdictNotPosted", "reviewerRefused", "retargets", "stackBase", "checkHeads", "queueHeads", "cancelledRerunStopped", "outcomeHeads", "outcomeBlocks", "pullHeads", "tokens", "waitingOnTicket", "opened", "crashRetry", "autoAnswer", "brokenBlockers", "cycleRound",
 ] as const satisfies readonly (keyof Entry)[];
 
 /** What a list draws of a run's ticket. The description and the rest of its text are in the run's full read. */
 export type ListTicket = Pick<Ticket, "key" | "title" | "url" | "branch">;
 
 /** A run as the list is sent it. */
-export type QueueListEntry = Readonly<Omit<Pick<Entry, (typeof LIST_FIELDS)[number]>, "ticket" | "talkFrom"> & {
+export type QueueListEntry = Readonly<Omit<Pick<Entry, (typeof LIST_FIELDS)[number]>, "ticket" | "talkFrom" | "cycleRound"> & {
   ticket: ListTicket;
   talkFrom?: QueueListEntry;
+  /** The planner's round for a wait cycle (A11-497), as the list reads it: the cycle's id alone, not the run it replaced. */
+  cycleRound?: Readonly<{ id: string }>;
   ci?: CiView;
 }>;
 
@@ -53,12 +57,12 @@ const claimsNothing = (entry: Entry): boolean => !PATH_PHASES.has(entry.phase) &
 
 /**
  * The fields the page's code reads of a run only in a case this run is not in, so the list leaves them out: the pull requests a queued run's planner learns from are shown for a queued run alone (`learnsFrom`), and
- * what a blocker's merged pull requests declared is looked at only for a blocker the tracker has not completed (`isDoneFor`). PURE.
+ * what a blocker's merged pull requests declared is looked at only for a blocker the tracker has not completed, canceled or marked a duplicate (`isDoneFor`, `waitEndsIn`). PURE.
  */
 function unreadFields(entry: Entry): readonly (keyof Entry)[] {
   const filesUnread: readonly (keyof Entry)[] = claimsNothing(entry) ? ["paths", "pullFiles"] : [];
   const learnedUnread: readonly (keyof Entry)[] = entry.phase === "queued" ? [] : ["learned"];
-  const declaredUnread: readonly (keyof Entry)[] = (entry.blockers ?? []).every(({ state }) => state === "completed") ? ["blockersDeclared"] : [];
+  const declaredUnread: readonly (keyof Entry)[] = (entry.blockers ?? []).every(({ state }) => waitEndsIn(state)) ? ["blockersDeclared"] : [];
   return [...filesUnread, ...learnedUnread, ...declaredUnread];
 }
 
@@ -69,9 +73,10 @@ const withoutFiles = (stepPaths: NonNullable<Entry["stepPaths"]>): NonNullable<E
 export function listEntry(entry: Entry, ci?: CiView): QueueListEntry {
   const unread = unreadFields(entry);
   const fields = LIST_FIELDS.filter((field) => entry[field] !== undefined && !unread.includes(field));
-  const { ticket: { key, title, url, branch }, ticketChanges, talkFrom, stepPaths, ...kept } = Object.fromEntries(fields.map((field) => [field, entry[field]])) as unknown as Entry;
+  const { ticket: { key, title, url, branch }, ticketChanges, talkFrom, stepPaths, cycleRound, ...kept } = Object.fromEntries(fields.map((field) => [field, entry[field]])) as unknown as Entry;
   return {
     ...kept, ticket: { key, title, url, branch },
+    ...(cycleRound ? { cycleRound: { id: cycleRound.id } } : {}),
     ...(ticketChanges ? { ticketChanges: ticketChanges.slice(-1) } : {}),
     ...(stepPaths ? { stepPaths: claimsNothing(entry) ? withoutFiles(stepPaths) : stepPaths } : {}),
     ...(talkFrom ? { talkFrom: listEntry(talkFrom as Entry) } : {}),
@@ -119,8 +124,9 @@ export function queueView(board: ViewBoard) {
   const { ciSpend: _ciSpend, interventions: _interventions, runLog, ...queue } = board.store.get();
   const entries = queue.entries.map((entry) => listEntry(entry, ciOf(board, board.store.get(), entry)));
   // `update`: the version this instance runs and the breaking update that drains, if one does (A11-169), so the page words the banner and each run's line from one reading. `afterMergeChecks`: the open checks, oldest first (A11-277).
-  // `publishWhen`: when a run can be published here (`tickets.providers.publish.when`), so the page ticks the runs `queuePublish` accepts.
-  return { ...queue, entries, publishWhen: board.settings.publishWhen, openedPullLog: openedPullLog(runLog), writers: (queue.writers ?? []).filter(isTicketWriter).map(shownWriter), held: board.pool.held?.() ?? null, pulls: board.pool.pullReviews?.() ?? {}, claimWarning: board.pool.claimWarning?.() ?? null, hostAlerts: board.pool.hostAlerts?.() ?? [], update: board.update(),
+  // `publishWhen`: when a run can be published here (`tickets.providers.publish.when`), so the page ticks the runs `queuePublish` accepts. `live`: every live run by the rule `update` counts them by, writer runs of
+  // every mode and the publish run among them, which `agent-org mcp`'s `restart_board` refuses to restart under (A11-504).
+  return { ...queue, entries, live: liveRunsOf(board.store.get()), publishWhen: board.settings.publishWhen, openedPullLog: openedPullLog(runLog), writers: (queue.writers ?? []).filter(isTicketWriter).map(shownWriter), held: board.pool.held?.() ?? null, pulls: board.pool.pullReviews?.() ?? {}, claimWarning: board.pool.claimWarning?.() ?? null, hostAlerts: board.pool.hostAlerts?.() ?? [], update: board.update(),
     ...afterMergeQueueView(board.settings.stateDir, (board.now ?? Date.now)()) };
 }
 

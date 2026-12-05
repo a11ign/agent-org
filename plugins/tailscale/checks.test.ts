@@ -5,6 +5,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { DEFAULT_TERMINAL_PORT as CORE_TERMINAL_PORT } from "../../src/install/terminal.ts";
 import { fakePluginDeps } from "../../src/plugins/fakes/deps.ts";
+import { fakePluginRepairs } from "../../src/plugins/fakes/repairs.ts";
+import type { Runnable } from "../../src/install/doctor-repair.ts";
 import type { PluginCheck, PluginDeps, ProbeRequest } from "../../src/plugins/manifest.ts";
 import { DEFAULT_TERMINAL_PORT, loopbackPort, tailnetChecks } from "./checks.ts";
 import { createTailscale, freshState, type TailscaleState } from "./stub.ts";
@@ -126,4 +128,37 @@ test("A11-279: doctor fails the row of each configured tailnet port that is not 
   const moved = byName(await tailnetChecks(ports, depsOf(served(freshState())).deps));
   assert.equal(moved["ui tailnet entry"].detail, "nothing serves port 9500 on the tailnet", "a configured port other than the default is the one that is checked");
   assert.equal(moved["terminal tailnet entry"].detail, "nothing serves port 9501 on the tailnet");
+});
+
+/** The `runs` of a row's repair that has something to run, or what item it names. */
+const holdOf = (row: PluginCheck): string | undefined => (row.repair === undefined ? undefined : row.repair.item ?? row.repair.runs);
+
+test("A11-500: a lost entry or a silent port is repaired by core's start of the service, which the update leaves; Funnel and Tailscale's own login are left for a person as access", async () => {
+  const repairs = fakePluginRepairs();
+  const withRepairs = (state: TailscaleState, status: number | null = 200) => ({ ...depsOf(state, status).deps, repairs });
+  const none = byName(await tailnetChecks(SETTINGS, withRepairs(freshState(), null)));
+  assert.deepEqual([none["ui tailnet entry"].repair?.says, holdOf(none["ui tailnet entry"])], ["run `agent-org start ui`", "start"], "a service `agent-org stop` stopped had its entry taken off on purpose");
+  assert.deepEqual([none["terminal tailnet answering"].repair?.says, holdOf(none["terminal tailnet answering"])], ["run `agent-org start terminal`", "start"]);
+  assert.deepEqual(await (none["ui tailnet entry"].repair as Runnable).run(), { ok: true, line: "`agent-org start ui` ran" });
+  assert.deepEqual(repairs.record.ran, [["start", "ui"]]);
+  const silent = byName(await tailnetChecks(SETTINGS, withRepairs(served(freshState()), null)));
+  assert.equal(silent["ui tailnet answering"].repair?.says, "run `agent-org start ui`");
+  assert.equal(silent["ui tailnet entry"].repair, undefined, "a passing row carries none");
+  const taken = freshState();
+  taken.web[`${NAME}:9443`] = { Handlers: { "/": { Proxy: "http://127.0.0.1:9999" } } };
+  const foreign = byName(await tailnetChecks(SETTINGS, withRepairs(taken, null)));
+  assert.deepEqual([foreign["ui tailnet entry"].repair, foreign["ui tailnet answering"].repair], [undefined, undefined], "a port another entry holds needs a port chosen, which no command knows");
+  const open = served(freshState());
+  open.funnel[`${NAME}:9443`] = true;
+  assert.equal(holdOf(byName(await tailnetChecks(SETTINGS, withRepairs(open)))["ui tailnet only"]), "access");
+  const stopped = byName(await tailnetChecks(SETTINGS, withRepairs(served(freshState({ backend: "Stopped" })))));
+  assert.equal(holdOf(stopped.tailscale), "access");
+  const absent = byName(await tailnetChecks(SETTINGS, fakePluginDeps({ exec: () => ({ status: null, stdout: "", stderr: "ENOENT" }), repairs })));
+  assert.equal(holdOf(absent.tailscale), "access");
+  const state = freshState();
+  const exec = createTailscale(state);
+  const unreadable: PluginDeps["exec"] = (file, args) => (args[0] === "serve" && args[1] === "status" ? { status: 1, stdout: "", stderr: "" } : exec(file, args));
+  assert.equal(holdOf(byName(await tailnetChecks(SETTINGS, fakePluginDeps({ exec: unreadable, repairs })))["tailscale serve"]), "access");
+  assert.equal(byName(await tailnetChecks(SETTINGS, depsOf(freshState()).deps))["ui tailnet entry"].repair, undefined, "deps that give no repairs build no start");
+  assert.equal(state.calls.some(([command, , off]) => command === "serve" && off !== undefined), false, "no repair is run by reading the rows");
 });

@@ -15,7 +15,6 @@ import { agentTargetAsync } from "./pool-resume.ts";
 import { closesOut, closesSettled, closeWorkspaceLater } from "./pool-close.ts";
 import { plannedStepsOf } from "./pool-plan-steps.ts";
 import { recordPlannedSteps, type RunWorker } from "./queue/queue-run-detail.ts";
-// eslint-disable-next-line clean-code/no-duplication -- import list: the rule matches statement shape, and imports are not duplicated logic
 import { hostname } from "node:os";
 import { agentStartArgs, closedNoteAsync, openPaneAsync, readAgentsAsync } from "../herdr-agents.ts";
 import { defaultStartServer, herdrRefusal, herdrServiceOf } from "./pool-herdr.ts";
@@ -23,7 +22,6 @@ import { defaultServiceDeps } from "../install/service.ts";
 import { finish, markPublishRunning, markPublishStarting, markRunning, markStarting, planDone, publishFailed, publishStarts, recordBlockers, recordHeads, recordPaths, recordPathsFailure, recordProjectRepos, recordStackBase, slotsHeld } from "./queue/queue-transitions.ts";
 import { READ_RETRY_MS, retryTime, SAID_ONCE, startReadHold } from "./queue/start-reads.ts";
 import { type Blocker, type Ticket, type TicketSource } from "./source.ts";
-// eslint-disable-next-line clean-code/no-duplication -- import list: the rule matches statement shape, and imports are not duplicated logic
 import { repoOfProject } from "./project-repo.ts";
 import { afterMerge, conflictFeedback, mergeBaseIn, remoteHead, stackBaseIn } from "./stack-rebase.ts";
 import { isParked, repoOf, waitNote } from "./board-view/pull-status-and-notes.ts";
@@ -34,25 +32,20 @@ import { followOverlaps, recordStacks } from "./pool-overlap.ts";
 import { basename, join } from "node:path";
 import { ticketDir } from "./ticket-paths.ts";
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
-// eslint-disable-next-line clean-code/no-duplication -- import list: the rule matches statement shape, and imports are not duplicated logic
 import { markOutcomeStale, PLAN_FILE_BYTES } from "./pool-outcome.ts";
-// eslint-disable-next-line clean-code/no-duplication -- import list: the rule matches statement shape, and imports are not duplicated logic
 import { parsePaths } from "./overlap.ts";
 import { stepPathsOf } from "./plan-step-sections.ts";
 import { availableParallelism, loadavg } from "node:os";
 import { talk, talkFailed } from "./queue/talk.ts";
 import { allowanceHolds, markWriterRunning, markWriterStarting, nextStarts, recordWriterPin, writerFailed, writerOf, writerToStart } from "./queue.ts";
-// eslint-disable-next-line clean-code/no-duplication -- import list: the rule matches statement shape, and imports are not duplicated logic
 import { toolPinOf } from "./pool-pin.ts";
 import { recordPublishPin, recordToolPin } from "./queue/queue-pins.ts";
 import { isDraining } from "./pool-drain.ts";
 import { heldRuns, noteFillCompleted, noteFillEarly, noteFillHeld, noteFillHolding, noteRunStarted } from "./pool-figures.ts";
-// eslint-disable-next-line clean-code/no-duplication -- import list: the rule matches statement shape, and imports are not duplicated logic
 import { clearRunDir, current, prepare, prepareBatch, talkSession, writeBoardRunFiles, writeRunFiles } from "./pool-prepare.ts";
 import { hasPlan, openPulls } from "./board-view/view-types-and-filters.ts";
 import { pickTeamOf } from "./pick-scope.ts";
 import { type PoolContext } from "./pool-context.ts";
-// eslint-disable-next-line clean-code/no-duplication -- import list: the rule matches statement shape, and imports are not duplicated logic
 import { trackerWritingOf } from "../plugins/registry.ts";
 import { checkRunBrief } from "./pool-check-runs.ts";
 import { isCheckRun, VERIFIER_EFFORT, VERIFIER_MODEL } from "./after-merge/verify.ts";
@@ -533,12 +526,7 @@ function heldNote(entry: Entry, entries: readonly Entry[], now: number): string 
 export async function fill(ctx: PoolContext): Promise<void> {
   const { batches, deps, store } = ctx;
   // A stopping instance starts nothing: it is waiting for the runs that are starting to finish (A11-363).
-  if (ctx.fillState.stopping) {
-    noteFillHolding(ctx, STOPPING);
-    noteFillCompleted(ctx);
-    noteFillEarly(ctx, STOPPING);
-    return;
-  }
+  if (ctx.fillState.stopping) return holdForStop(ctx);
   // One turn first: a pass asked for by code that is still running (a watch that queued a round and asked for a tick) decides after that code has finished, as it did when this awaited the reads.
   await Promise.resolve();
   // The workspaces the watch just asked herdr to close are closed first, so the listing below never reads one that is closing as a leftover or an agent that holds a name (A11-282).
@@ -552,6 +540,8 @@ export async function fill(ctx: PoolContext): Promise<void> {
   if (!batches) updateEach(ctx, store.get().entries.filter((e) => e.phase === "queued" && e.batch !== undefined && !e.talk), leaveBatch);
   const { load, cores } = (deps.load ?? (() => ({ load: loadavg()[0], cores: availableParallelism() })))();
   const at = ctx.now();
+  // The instance may have been told to stop during the waits above (A11-504): the stop counted the runs starting then, so a run this pass recorded now would be cut off by the exit.
+  if (ctx.fillState.stopping) return holdForStop(ctx);
   noteFillHeld(ctx, heldRuns(store.get(), at));
   // A breaking update that is draining (A11-169) starts nothing: no run, no round, no talk session, no publish run and no new-ticket run, until the update has applied and the record is gone.
   if (isDraining(ctx)) {
@@ -571,13 +561,21 @@ export async function fill(ctx: PoolContext): Promise<void> {
   const held = starts.length === 0 || ctx.settings.preflight.length === 0 ? null : await preflightHold(ctx);
   if (starts.length > 0) noteFillHolding(ctx, held === null ? null : PREFLIGHT_FAILING);
   saidWhyIdle(ctx, starts.length === 0 ? whyNothingStarts(store.get(), load, cores, at) : held === null ? null : `${held}, so no ticket run starts`);
-  if (held === null) {
+  // Each start below follows a wait (the preflight, the runs opening, the publish run), so each asks again whether the instance is stopping, and a stop that came during one starts nothing after it (A11-504).
+  if (held === null && !ctx.fillState.stopping) {
     recordStacks(ctx, starts);
     await openChosen(ctx, starts);
   }
-  if (publishStarts(store.get())) await startPublish(ctx);
-  if (writerToStart(store.get(), at) !== undefined) await startWriter(ctx);
+  if (!ctx.fillState.stopping && publishStarts(store.get())) await startPublish(ctx);
+  if (!ctx.fillState.stopping && writerToStart(store.get(), at) !== undefined) await startWriter(ctx);
   noteFillCompleted(ctx);
+}
+
+/** A pass of a stopping instance: it starts nothing, and is a completed pass that ended early on purpose, saying why (A11-363). */
+function holdForStop(ctx: PoolContext): void {
+  noteFillHolding(ctx, STOPPING);
+  noteFillCompleted(ctx);
+  noteFillEarly(ctx, STOPPING);
 }
 
 /**
@@ -603,7 +601,8 @@ async function openChosen(ctx: PoolContext, starts: readonly Entry[]): Promise<v
     if (begun.has(entry.ticket.key) || removing.has(entry.ticket.key) || rebasing.has(entry.ticket.key)) continue;
     const batch = entry.batch === undefined ? [entry] : starts.filter((e) => e.batch === entry.batch && !e.talk);
     for (const member of batch) begun.add(member.ticket.key);
-    if (mergesBaseFirst(entry)) rounds = rounds.then(() => startOne(ctx, entry));
+    // A chained round starts after the rounds before it have opened, so it asks again whether the instance is stopping (A11-504).
+    if (mergesBaseFirst(entry)) rounds = rounds.then(() => (ctx.fillState.stopping ? undefined : startOne(ctx, entry)));
     else opening.push(batch.length > 1 ? startBatch(ctx, batch) : startOne(ctx, entry));
   }
   await allStarted([...opening, rounds]);
@@ -728,7 +727,8 @@ async function startOne(ctx: PoolContext, queued: Entry): Promise<void> {
   noteRunStarted(ctx);
   try {
     if (!isPlanning(ctx, entry)) recordPlan(ctx, [entry.ticket.key]);
-    if (isPlanning(ctx, entry) && await planReached(ctx, entry.ticket)) {
+    // The planner's round for a wait cycle plans no ticket, so a plan its ticket already has does not end it (A11-497).
+    if (isPlanning(ctx, entry) && entry.cycleRound === undefined && await planReached(ctx, entry.ticket)) {
       // A plan reached the ticket since it was queued, such as one a person attached or an earlier attempt left: it is worked from that.
       update(ctx, (queue) => planDone(queue, entry.ticket.key, { unattended: false, now: now() }));
       return;

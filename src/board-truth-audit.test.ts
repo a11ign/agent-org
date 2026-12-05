@@ -61,8 +61,6 @@ const facts = (over: Partial<import("./board-truth-audit.ts").BoardFacts>): impo
 /** @param {Partial<import("./board-truth-audit.ts").BoardFacts>} over @param {string} question @returns {number[]} the rows found for one question */
 const found = (over: Partial<import("./board-truth-audit.ts").BoardFacts>, question: string): number[] => boardTruthAudit(facts(over)).findings.filter((f) => f.question === question).map((f) => f.number);
 
-/** #4159's shape exactly: parked behind a DATE, while the `Blocked-on:` line says the wait is the chairman's session. */
-const CHAIRMAN_BODY = "## Why\n\nBlocked-on: the chairman's session minting a fine-grained token (this repository alone, `contents: write`)\nNot-before: 2026-10-15T00:00:00Z";
 
 const BOARD = {
   openRows: [
@@ -73,7 +71,6 @@ const BOARD = {
     row(12, ["parked"], { body: "Waiting-for: closed #50" }),
     row(13, []),
     row(15, ["parked"], { body: "lifts when the thing is done", blockedBy: { nodes: [] } }),
-    row(4159, ["parked", "lane:any"], { body: CHAIRMAN_BODY }),
     row(14, ["backlog"], { title: "Chairman messaging for agent-org, Telegram first: the design and the sequence" }),
   ],
   closedRows: [row(50, ["ready"], { state: "CLOSED", stateReason: "COMPLETED" }),
@@ -82,8 +79,8 @@ const BOARD = {
   waitFacts: { items: { "#50": { state: "closed", labels: [], resolvedAt: NOW, changedAt: NOW } } },
 };
 
-test("emptiness control: the seeded board is found on all nine questions, so the empty results below are readings", () => {
-  // the ninth: #517 is `Self-healing org` on project 2 under an epic that says so, and carries none (a11ign/agent-org#517)
+test("emptiness control: the seeded board is found on all eight questions, so the empty results below are readings", () => {
+  // the eighth: #517 is `Self-healing org` on project 2 under an epic that says so, and carries none (a11ign/agent-org#517)
   const roadmapped = row(517, ["ready"], { body: "the work" });
   const roadmaps: Record<number, any> = Object.fromEntries([...BOARD.openRows, roadmapped].map((r) => [r.number, { ref: `a/b#${r.number}`, items: [], parent: null }]));
   roadmaps[517] = { ref: "a/b#517", items: [{ project: "a11ign/2", value: null }], parent: { ref: "a/epic#4437", items: [{ project: "a11ign/2", value: "Self-healing org" }], parent: null } };
@@ -592,7 +589,7 @@ test("(1) a parked row with no condition of any kind is a finding owned by produ
   assert.deepEqual(rest, []);
   assert.equal(one.number, 3449);
   assert.equal(one.route, "product-manager");
-  assert.match(one.detail, /needs:chairman/, "and the finding says the other way out");
+  assert.doesNotMatch(one.detail, /needs:chairman/, "A11-499: the finding asks for a condition, never for the chairman's label");
   assert.deepEqual(audit.unread, [], "the edges were read, so the question is a reading");
   assert.match(boardTruthTable(audit, DAY), /\| #3449 \| parked-without-condition \|.*\| product-manager \|/);
 });
@@ -707,40 +704,11 @@ test("#4080: the wait facts are the gate's, read for the first tracker only, so 
   assert.equal(record.world.rows.get(Number(TABLE_ROW))!.comments.length, 1);
 });
 
-// ---- the eighth question: a `parked` row whose `Blocked-on:` names the chairman, whatever date it carries (a11ign/a11ign#4201) ----
-const onChairman = (labels: string[], more: Record<string, any> = {}) =>
-  found({ openRows: [edged(4159, labels, { body: CHAIRMAN_BODY, ...more })] }, QUESTIONS.PARKED_ON_CHAIRMAN);
-
-test("#4201 (1) POSITIVE CONTROL: #4159's shape (parked, lane:any, a future Not-before, a Blocked-on naming the chairman) is found, and the table names the rule and product-manager", () => {
-  const audit = boardTruthAudit(facts({ openRows: [edged(4159, ["parked", "lane:any"], { body: CHAIRMAN_BODY })] }));
-  const mine = audit.findings.filter((f) => f.question === QUESTIONS.PARKED_ON_CHAIRMAN);
-  assert.equal(mine.length, 1, "the population is not empty");
-  assert.equal(mine[0].route, "product-manager");
-  assert.match(mine[0].detail, /needs:chairman/);
-  assert.match(boardTruthTable(audit, DAY), /\| #4159 \| parked-on-the-chairman \|.*needs:chairman.*\| product-manager \|/);
-  assert.deepEqual(audit.findings.filter((f) => f.question === QUESTIONS.PARKED_BARE), [], "the date IS a condition, which is why the other question could not see it");
-});
-
-test("#4201 (2) NEGATIVE CONTROLS: needs:chairman, a Blocked-on naming another session, and `Waiting-for: labelled needs:chairman #3229` are not found", () => {
-  assert.deepEqual(onChairman(["parked", "lane:any", "needs:chairman"]), []);
-  assert.deepEqual(onChairman(["parked", "lane:any"], { body: "Blocked-on: orchestrator reading the lab\nNot-before: 2099-01-01T00:00:00Z" }), []);
-  assert.deepEqual(onChairman(["parked", "lane:any"], { body: "Waiting-for: labelled needs:chairman #3229" }), []);
-  assert.deepEqual(onChairman(["parked", "lane:any"]), [4159], "the same labels with the chairman's line ARE found");
-});
-
-test("#4201 (3) any wording of the chairman on the Blocked-on line is found, whatever else the row carries; prose elsewhere and other states are not", () => {
-  assert.deepEqual(onChairman(["parked"], { body: "blocked-on:   The Chairman" }), [4159], "case-insensitive");
-  assert.deepEqual(onChairman(["parked"], { body: "Blocked-on: the chairman\nWaiting-for: closed #50" }), [4159], "whatever other wait it carries");
-  assert.deepEqual(onChairman(["parked"], { body: "Blocked-on: the chairman", blockedBy: { nodes: [{ number: 50, state: "OPEN" }] } }), [4159]);
-  assert.deepEqual(onChairman(["parked"], { body: "we are waiting on the chairman\nBlocked-on: a merge" }), [], "only the Blocked-on line is read");
-  assert.deepEqual(onChairman(["parked"], { body: "Blocked-on: chairmanship of nothing" }), [], "a word, not a substring");
-  for (const state of ["backlog", "ready", "in-progress"]) assert.deepEqual(onChairman([state]), [], `${state}: the rule is about parked`);
-});
-
-test("#4201 (4) the question needs no fact, so it is never UNREAD", () => {
-  const audit = boardTruthAudit(facts({ openRows: [row(4159, ["parked"], { body: CHAIRMAN_BODY })], mergedPrs: null, closedRows: null, liveSessions: null, waitFacts: null }));
-  assert.equal(audit.findings.filter((f) => f.question === QUESTIONS.PARKED_ON_CHAIRMAN).length, 1);
-  assert.ok(!audit.unread.includes(QUESTIONS.PARKED_ON_CHAIRMAN));
+test("A11-499: the audit asks no question that tells a seat to add needs:chairman; #4159's shape is no finding", () => {
+  const body = "## Why\n\nBlocked-on: the chairman's session minting a fine-grained token\nNot-before: 2099-01-01T00:00:00Z";
+  const audit = boardTruthAudit(facts({ openRows: [edged(4159, ["parked", "lane:any"], { body })] }));
+  assert.deepEqual(audit.findings, [], "parked behind a date, so parked-without-condition does not see it, and no other question names the chairman");
+  assert.equal((Object.values(QUESTIONS) as string[]).includes("parked-on-the-chairman"), false);
 });
 
 // --- #881: an epic closed by redefining its children into non-build rows --------------------------------------------------------

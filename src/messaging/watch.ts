@@ -16,8 +16,11 @@
 // **IT SENDS NO REQUESTS (A11-502).** The request source that turned `needs:chairman` rows into alerts is gone: this timer is disabled on the
 // agents host, ticket mode labels no row `needs:chairman`, and a brief it refused left the row labelled and told nobody.
 //
-// **THE STALL AND INCIDENT SOURCES RUN HERE TOO (a11ign/a11ign#3008)**, over the readers in `sources/readers.ts`: `main` builds them for a real host (GitHub on
-// the core pool through `gh api`, systemd, herdr and the fleet-watch state file) and `runWatch` asks them after the label sources. The `gh api` calls a
+// **IT SENDS NO STALLS (A11-503).** The stall source (`stall:all-idle`, `stall:no-merge`) asked the chairman when the org stood still. Only this disabled
+// watch ran it, and ticket mode reports its own holds (`deliberateHold`, A11-472; `board_status` and `needs_attention`, A11-473).
+//
+// **THE INCIDENT SOURCES RUN HERE TOO (a11ign/a11ign#3008)**, over the readers in `sources/readers.ts`: `main` builds them for a real host (GitHub on
+// the core pool through `gh api`, systemd and the fleet-watch state file) and `runWatch` asks them after the label sources. The `gh api` calls a
 // run makes are listed in `docs/messaging.md`; the allowlist admits only a GET of the REST paths they use.
 //
 // **THE DEFAULT REGISTRY HOLDS THE REAL PROVIDER, AND A TEST MAY STILL INJECT ITS OWN (a11ign/a11ign#3164).** It was written and never registered:
@@ -46,7 +49,6 @@ import { promisify } from "node:util";
 
 import { MessagingConfigRefusal, type MessagingOn, PROJECT_FILE, readMessagingConfig } from "./config.ts";
 import { REFUSE_ASKING_ANNOUNCEMENTS_FLAG, createMessenger } from "./core.ts";
-// eslint-disable-next-line clean-code/no-duplication -- import list: the rule matches statement shape, and imports are not duplicated logic
 import { createLedger, describeError } from "./ledger.ts";
 import type { Readers } from "./placeholders.ts";
 import { accountIsDeclared, defaultLedgerPath, trackerRepo } from "./state.ts";
@@ -57,7 +59,6 @@ import { observeIncidents } from "./sources/incidents.ts";
 import { createReaders } from "./sources/readers.ts";
 import { observeMilestones, readMilestonesFile, seenMilestoneKeys } from "./sources/milestones.ts";
 import { observeReleases, seenKeys } from "./sources/releases.ts";
-import { observeStalls } from "./sources/stall.ts";
 import { observeWatched } from "./sources/watched.ts";
 import { observeSummary } from "./sources/summary.ts";
 import { createWatchReaders, hostFiles } from "./watch-list.ts";
@@ -66,7 +67,6 @@ import { readUnitsDeclaration, stateEntryPath } from "../host-config.ts";
 import { CANARY_STATE_FILE } from "../org-health/claim-and-tick-readings.ts";
 import { machineryFlagOn, parseCanaryState } from "../org-health/fleet-build-readings.ts";
 import { HOME_CHECKOUT, homeProjectDeclaration } from "../project-config.ts";
-import { readAgents } from "../herdr-agents.ts";
 import { completionPath } from "../lib/tick-completion.ts";
 import { isBrokenRed } from "../red-pr.ts";
 import type { AsyncRowsRun } from "../plugins/contracts/code-host-rows-facts.ts";
@@ -174,7 +174,7 @@ export function createGhReader({ run = runGh }: { run?: AsyncRowsRun; } = {}) {
     async redPulls({ repo, limit = 100 }: { repo: string; limit?: number; }) {
       return (await rows().openPullChecksAsync({ repo, limit, run: readOnly })).filter(isBrokenRed);
     },
-    /** One REST GET, on the CORE pool (the lists above spend GraphQL): what the stall and incident readers use. */
+    /** One REST GET, on the CORE pool (the lists above spend GraphQL): what the incident readers use. */
     async api(path: string) {
       return rows().restGetAsync({ path, run: readOnly });
     },
@@ -209,24 +209,6 @@ const FLEET_STATE_MAX_AGE_MS = 130 * 60_000;
 function observed({ events, cannotAsk }: { events: Record<string, unknown>[]; cannotAsk: { source: string; reason: string; }[]; }): { events: Record<string, unknown>[]; notes: Note[]; } {
   return { events, notes: cannotAsk.map(({ source, reason }) => ({ reason: `cannot-ask ${source}: ${reason}` })) };
 }
-
-/**
- * The stall kinds. THE SAMPLE IS TAKEN FIRST, so the history `readTicks` returns includes this run. A sample that could not be taken is a note and
- * the source still runs: it then reads the history it has, and a history that stopped growing is `cannot-ask` by its own age.
- */
-const STALLS: Source = {
-  name: "stalls",
-  async observe({ now, readers }) {
-    const notes: Note[] = [];
-    try {
-      await readers.takeSample?.();
-    } catch (error) {
-      notes.push({ reason: `stall sample not taken: ${describeError(error)}` });
-    }
-    const result = observed(await observeStalls({ now: () => now, readers, log: () => {} }));
-    return { events: result.events, notes: [...notes, ...result.notes] };
-  },
-};
 
 const INCIDENTS: Source = {
   name: "incidents",
@@ -297,8 +279,8 @@ export const EMERGENCY_PRIORITY: Source = {
  */
 export const DEFAULT_SOURCES: readonly Source[] = Object.freeze([]);
 
-/** The sources that read the host (systemd, herdr, files) as well as GitHub, asked only when the caller hands over the `readers` they need. */
-export const HOST_SOURCES = Object.freeze([STALLS, INCIDENTS, EMERGENCY_PRIORITY]);
+/** The sources that read the host (systemd, files) as well as GitHub, asked only when the caller hands over the `readers` they need. */
+export const HOST_SOURCES = Object.freeze([INCIDENTS, EMERGENCY_PRIORITY]);
 
 /** The most one `gh api` call returns (GitHub's own cap), so a first read of a repository with a long history records all of it in one call. */
 const RELEASES_PER_PAGE = 100;
@@ -361,7 +343,7 @@ async function gather(context: SourceContext, sources: readonly Source[]): Promi
  * One pass: observe, then tell. Everything it touches comes in as an argument, so a test owns the clock, the ledger, the reader and the
  * provider.
  *
- * `readers` is what the stall and incident sources read through (`sources/readers.ts`). Given, they are asked after the label sources; absent, they are
+ * `readers` is what the incident sources read through (`sources/readers.ts`). Given, they are asked after the label sources; absent, they are
  * NOT asked, which is a caller that has no host to read (a test's), never a production run: `main` always hands them over.
  */
 export async function runWatch({
@@ -439,13 +421,13 @@ function workTickUnit(root: string, err: (line: string) => void): string | undef
 }
 
 /**
- * The reads the stall and incident sources run on, for a real host. An INJECTED `github` is a test's, and these reach systemd, herdr and files a test
+ * The reads the incident sources run on, for a real host. An INJECTED `github` is a test's, and these reach systemd and files a test
  * must not touch, so there are none for it unless the test brings its own.
  */
-function hostReaders({ root, home, now, err, github }: { root: string; home: string; now: () => number; err: (line: string) => void; github: any; }): ReturnType<typeof createReaders> {
+function hostReaders({ root, home, err, github }: { root: string; home: string; err: (line: string) => void; github: any; }): ReturnType<typeof createReaders> {
   return createReaders({
     github, repo: trackerRepo(root), stateDir: dirname(defaultLedgerPath(home)), fleetStatePath: join(root, FLEET_WATCH_STATE), fleetDriftPath: join(root, FLEET_DRIFT_MIRROR),
-    unit: workTickUnit(root, err), now, systemctl: runSystemctl, readSeats: readAgents, log: err,
+    unit: workTickUnit(root, err), systemctl: runSystemctl,
     // Where the tick writes its record: beside the wake ledger, which with no `--ledger` (as the unit runs) is `wake.ts`'s `ledgerPathFrom` default. NOT imported
     // from `wake.ts`: that module reads the project declaration at import, and a watcher that cannot import is the outage this row exists to see.
     completionPath: completionPath(stateEntryPath("wake-ledger")),
@@ -513,7 +495,7 @@ export async function main(deps: {
   const result = await runWatch({
     refusesAskingAnnouncements: refuses, failureLogPath: refuses ? stateEntryPath(FAILURE_LEDGER_FILE) : null,
     github: reader, provider, repo: trackerRepo(root), summary: config.summary, releaseRepos: github === undefined ? declaredCodeRepos(root) : [], milestonesPath: config.milestones,
-    readers: readers ?? (github === undefined ? hostReaders({ root, home, now, err, github: reader }) : undefined),
+    readers: readers ?? (github === undefined ? hostReaders({ root, home, err, github: reader }) : undefined),
     watchReaders: watchReaders ?? (github === undefined ? createWatchReaders(trackerRepo(root), now, await hostFiles({ root, err: (line) => err(`messaging:watch: ${line}`) })) : undefined),
     ledger: createLedger({ path: defaultLedgerPath(home), now }), now, log: err,
   });

@@ -29,7 +29,7 @@ import { type ConcernEntry, type PluginEntry, type PluginHealth, sectionHeader, 
 import { readPluginHealth, toolVersionOf } from "../plugins/health-read.ts";
 import { type LoadResult, loadEnabled } from "../plugins/loader.ts";
 import { messagingChecksOfFile, messagingStateOfFile } from "../plugins/messaging-state.ts";
-import type { Catalog, HostPlaceReading, PluginDeps, ProbeRequest, Repair, RepairResult, ReviewerHelpers } from "../plugins/manifest.ts";
+import type { Catalog, HostPlaceReading, PluginDeps, PluginRepairs, ProbeRequest, Repair, RepairResult, RepairRuns, ReviewerHelpers } from "../plugins/manifest.ts";
 import { defaultCatalog, trackerWritingOf } from "../plugins/registry.ts";
 import { publishingHelpers } from "../plugins/publishing-helpers.ts";
 import { gateHelpers } from "../plugins/reviewing-gate.ts";
@@ -49,7 +49,6 @@ import { describeMoves, planHostFix, writeHostFix } from "./migrate-host.ts";
 import { runPreflights, shellPreflight, type PreflightExec } from "../ticket-mode/preflight.ts";
 import { hostFactsOf, type HostFacts, notProvidedWhy, providesSkill, type SkillRef, skillRefs } from "../ticket-mode/plugin-contract.ts";
 import { pluginProblems, type PluginContract, type PluginProblems } from "../ticket-mode/plugins.ts";
-// eslint-disable-next-line clean-code/no-duplication -- import list: the rule matches statement shape, and imports are not duplicated logic
 import { hostFilePath, readOrNull, TOOL_ROOT, type Env } from "./paths.ts";
 import { existsSync as pathExists } from "node:fs";
 import { ticketFolder } from "../ticket-mode/ticket-paths.ts";
@@ -122,6 +121,8 @@ export type DoctorDeps = Readonly<{
   pnpmVersion: () => { version: string | null; via: PnpmRunner | null };
   /** GETs `/` of a host and port for a plugin's checks (an exposure asks whether a served port answers): the status, or null when nothing answered. */
   probe: (request: ProbeRequest) => Promise<number | null>;
+  /** What a plugin's checks call a service over HTTP with (the tracker's `ticket label` row asks Linear for the team's labels, A11-500). A test hands in one that answers, so no row reaches the network. */
+  fetch: typeof fetch;
   /** Where the host file says the machine keeps what the code host's `gh` wrapper is rendered from, or why there is none (A11-160). Loaded by the caller, so this file stays import-light. */
   hostPlace: () => Promise<HostPlaceReading>;
   platform: NodeJS.Platform;
@@ -209,17 +210,24 @@ const failed = (name: string, detail: string, fix: string): Check => ({ name, ok
 const withRepair = (check: Check, repair: Repair | undefined): Check => (repair === undefined || !needsFix(check) ? check : { ...check, repair });
 
 /** The repair that runs `agent-org <args>`, or undefined on a machine whose deps give no repairs. */
-const toolRepair = (deps: DoctorDeps, args: readonly string[], runs?: "update" | "restart"): Repair | undefined => (deps.repairs === undefined ? undefined : agentOrgRepair(deps.repairs, args, runs));
+const toolRepair = (deps: DoctorDeps, args: readonly string[], runs?: RepairRuns): Repair | undefined => (deps.repairs === undefined ? undefined : agentOrgRepair(deps.repairs, args, runs));
 
 /** The repair that runs `agent-org update`, which the update itself never runs (A11-500). */
 const updateRepair = (deps: DoctorDeps): Repair | undefined => toolRepair(deps, ["update"], "update");
 
 /**
  * The repair of a service row: `agent-org start <name>`, which writes the unit again and starts it. Starting a RUNNING instance restarts it, and a herdr server in its cgroup ends with it, so that start waits for no
- * live run; one that is not running has no run to interrupt (the watchdog restarts a stalled one meanwhile).
+ * live run; one that is not running has no run to interrupt (the watchdog restarts a stalled one meanwhile). A service that is NOT RUNNING, stopped or never registered, may be a person's choice (`agent-org stop`,
+ * `onboard --no-terminal` or `--no-auto-update`, a machine that runs only the ui), so the update does not start it, and `doctor --fix` does. `state` is the service's state as the row read it.
  */
-const startRepair = (deps: DoctorDeps, name: ServiceName, state: ServiceState = "not-registered"): Repair | undefined =>
-  toolRepair(deps, ["start", name], name === "instance" && state === "running" ? "restart" : undefined);
+const startRepair = (deps: DoctorDeps, name: ServiceName, state: ServiceState): Repair | undefined =>
+  toolRepair(deps, ["start", name], startRuns(name, state));
+
+/** What a service's start holds back for: a start of a service that is not running, a restart of a running instance, or nothing (a restart of another running service). */
+function startRuns(name: ServiceName, state: ServiceState): RepairRuns | undefined {
+  if (state !== "running") return "start";
+  return name === "instance" ? "restart" : undefined;
+}
 
 function nodeCheck(deps: DoctorDeps): Check {
   const version = deps.nodeVersion();
@@ -493,11 +501,20 @@ function hostText(deps: DoctorDeps): string | null {
  */
 async function pluginHealthOf(settings: TicketSettings | null, deps: DoctorDeps, place: HostPlaceReading): Promise<PluginHealth> {
   const { catalog, load, messaging, messagingChecks } = deps.agentOrgPlugins;
-  const pluginDeps: PluginDeps = { env: deps.env, stateDir: settings?.stateDir ?? "", log: () => undefined, fetch: (input, init) => fetch(input, init), exec: deps.exec, execAsync: deps.execAsync ?? ((file, args, options) => Promise.resolve(deps.exec(file, args, options))), readFile: deps.readFile, mode: deps.mode, probe: deps.probe, messaging: messagingHelpers(),
-    pick: settings?.pick ?? "assigned", clones: settings?.clones ?? {}, policy: corePolicy(undefined, settings === null ? [] : reviewClaimIdentities(settings)), publishing: publishingHelpers(), reviewing: deps.reviewing, rows: coreRowsHelpers, place: () => Promise.resolve(place) };
+  const pluginDeps: PluginDeps = { env: deps.env, stateDir: settings?.stateDir ?? "", log: () => undefined, fetch: deps.fetch, exec: deps.exec, execAsync: deps.execAsync ?? ((file, args, options) => Promise.resolve(deps.exec(file, args, options))), readFile: deps.readFile, mode: deps.mode, probe: deps.probe, messaging: messagingHelpers(),
+    pick: settings?.pick ?? "assigned", clones: settings?.clones ?? {}, policy: corePolicy(undefined, settings === null ? [] : reviewClaimIdentities(settings)), publishing: publishingHelpers(), reviewing: deps.reviewing, rows: coreRowsHelpers, place: () => Promise.resolve(place),
+    ...(deps.repairs === undefined ? {} : { repairs: pluginRepairsOf(deps.repairs) }) };
   return readPluginHealth({ catalog: catalog(), providers: settings?.providers ?? providersOfText(hostText(deps)), blocks: settings === null ? ["codeHost"] : PROVIDER_BLOCKS, deps: pluginDeps, load,
     version: toolVersionOf(), messaging: { state: messaging, checks: messagingChecks } });
 }
+
+/** What a plugin's rows repair with (A11-500): core's repairs, over this machine's seams, so a plugin's repair runs as a core row's does. */
+const pluginRepairsOf = (seams: RepairSeams): PluginRepairs => ({
+  agentOrg: (args, runs) => agentOrgRepair(seams, args, runs),
+  guarded: guardedRepair,
+  moveAside: seams.moveAside,
+  editHostFile: seams.editHostFile,
+});
 
 /** A plugin's own rows: the checks it reported, then the row that says it failed, unless one of the checks already says it (a key that cannot be read says why `create` threw, with its own fix). */
 function pluginRowsOf(entry: PluginEntry): Check[] {
@@ -749,7 +766,7 @@ export async function diagnose(deps: DoctorDeps): Promise<Check[]> {
     // One section per agent-org plugin, in concern order, each with the plugin's own rows and then the concern's row that summarises them (A11-163).
     ...sections,
     ok("pairing", PAIRING_STEPS),
-    registeredCheck("auto-update", deps, "it runs `agent-org update` every ten minutes"),
+    registeredCheck("auto-update", deps, { what: "it runs `agent-org update` every ten minutes" }),
     watchdogCheck(deps),
     updateLagCheck(settings?.updateMaxDeferHours ?? 2, deps),
     ...drainChecks(deps),
@@ -844,7 +861,7 @@ function herdrScopeRow(place: HerdrPlace, { session, registered }: { session: st
   if (place.kind === "unknown") return ok(name, `could not be checked, so where herdr runs is not known: ${place.why}`);
   if (place.kind === "none") {
     return registered ? ok(name, `no herdr server runs for session ${session} yet; the herdr service is registered and starts it`)
-      : withRepair(failed(name, `no herdr server runs for session ${session}, and the herdr service is not registered`, "run `agent-org start herdr`"), startRepair(deps, "herdr"));
+      : withRepair(failed(name, `no herdr server runs for session ${session}, and the herdr service is not registered`, "run `agent-org start herdr`"), startRepair(deps, "herdr", "not-registered"));
   }
   if (place.kind === "unit") return ok(name, `the herdr server for session ${session} is in agent-org-herdr.service (${place.where}), so a restart of the instance, the ui or the terminal never reaches it`);
   const where = place.kind === "instance" ? `the instance's cgroup (${place.where}), the same place as the instance: a restart of the instance interrupts every worker`
@@ -865,7 +882,7 @@ function herdrPlaceOf(settings: TicketSettings | null, instanceState: ServiceSta
 function herdrScopeChecks(settings: TicketSettings | null, place: HerdrPlace | null, deps: DoctorDeps): Check[] {
   if (settings === null || place === null) return [];
   const session = settings.herdrSession;
-  const service = registeredCheck("herdr", deps, "it holds every worker's pane");
+  const service = registeredCheck("herdr", deps, { what: "it holds every worker's pane" });
   const scope = herdrScopeRow(place, { session, registered: service.ok }, deps);
   return [service, scope];
 }
@@ -888,10 +905,10 @@ function longWaitFix({ kind, on, holder }: LongWait): string {
 
 /** The watchdog service is registered, or a warning that a stalled board will wait for a person: the update registers it, and `--no-auto-update` or a ui-only machine leaves it to `agent-org start watchdog` (A11-363). */
 function watchdogCheck(deps: DoctorDeps): Check {
-  const registered = registeredCheck("watchdog", deps, "it restarts the instance when it stalls, checking every minute");
+  const registered = registeredCheck("watchdog", deps, { what: "it restarts the instance when it stalls, checking every minute" });
   if (registered.ok) return registered;
   return registered.detail.includes("not registered")
-    ? withRepair(warned("watchdog service", "the watchdog service is not registered, so a stalled board waits for a person to restart it", "run `agent-org start watchdog`"), startRepair(deps, "watchdog")) : registered;
+    ? withRepair(warned("watchdog service", "the watchdog service is not registered, so a stalled board waits for a person to restart it", "run `agent-org start watchdog`"), startRepair(deps, "watchdog", "not-registered")) : registered;
 }
 
 /**
@@ -1089,12 +1106,11 @@ function updateLagCheck(maxDeferHours: number, deps: DoctorDeps): Check {
 }
 
 /** Whether `name` is registered, and loads: a unit systemd refuses is said with the line it refused. */
-function registeredCheck(name: ServiceName, deps: DoctorDeps, what = ""): Check {
+function registeredCheck(name: ServiceName, deps: DoctorDeps, { what = "", state = deps.serviceState(name) }: Readonly<{ what?: string; state?: ServiceState }> = {}): Check {
   const problem = deps.unitProblem(name);
-  if (problem !== null) return withRepair(failed(`${name} service`, problem, `run \`agent-org start ${name}\`, which writes the unit again`), startRepair(deps, name));
-  const state = deps.serviceState(name);
+  if (problem !== null) return withRepair(failed(`${name} service`, problem, `run \`agent-org start ${name}\`, which writes the unit again`), startRepair(deps, name, state));
   return state === "not-registered"
-    ? withRepair(failed(`${name} service`, `the ${name} service is not registered`, `run \`agent-org start ${name}\``), startRepair(deps, name))
+    ? withRepair(failed(`${name} service`, `the ${name} service is not registered`, `run \`agent-org start ${name}\``), startRepair(deps, name, state))
     : ok(`${name} service`, `the ${name} service is registered and ${state}${what === "" ? "" : `: ${what}`}`);
 }
 
@@ -1104,7 +1120,8 @@ async function terminalChecks(settings: TicketSettings | null, deps: DoctorDeps)
   const onboard = "run `agent-org onboard`, which installs herdr web ui, writes `tickets.terminal` and starts the terminal service";
   if (address !== null && loopbackPort(address) === null) return [ok("terminal address", `tickets.terminal is ${address}, served by another machine`)];
   const port = loopbackPort(address) ?? DEFAULT_TERMINAL_PORT;
-  const registered = registeredCheck("terminal", deps);
+  const state = deps.serviceState("terminal");
+  const registered = registeredCheck("terminal", deps, { state });
   const answering = await deps.healthy(port);
   return [
     address === null
@@ -1114,7 +1131,7 @@ async function terminalChecks(settings: TicketSettings | null, deps: DoctorDeps)
     answering
       ? ok("terminal answering", `http://127.0.0.1:${port}/api/health answers`)
       : withRepair(failed("terminal answering", `nothing answers http://127.0.0.1:${port}/api/health`, "read the terminal service's log (`journalctl --user -u agent-org-terminal` on Linux, `~/.agent-org/logs/terminal.log` on macOS), then run `agent-org start terminal`"),
-        startRepair(deps, "terminal")),
+        startRepair(deps, "terminal", state)),
   ];
 }
 
@@ -1144,7 +1161,7 @@ async function serviceChecks(name: ServiceName, port: number, state: ServiceStat
   const notRegistered = answering
     ? failed(`${name} service`, `the ${name} service is not registered, but something answers on port ${port}: probably one started by hand`,
       `stop the one started by hand, then ${start}, so it starts at login and restarts after a crash`)
-    : withRepair(failed(`${name} service`, `the ${name} service is not registered`, start), startRepair(deps, name));
+    : withRepair(failed(`${name} service`, `the ${name} service is not registered`, start), startRepair(deps, name, state));
   // A service started by hand answers on the port: which process to stop is not known here, so that row has no repair.
   return [
     problem !== null ? withRepair(failed(`${name} service`, problem, `${start}, which writes the unit again`), startRepair(deps, name, state))
@@ -1285,7 +1302,7 @@ export function defaultDoctorDeps(): DoctorDeps {
         return { version: null, via: null };
       }
     },
-    probe: realProbe,
+    probe: realProbe, fetch: (input, init) => fetch(input, init),
     hostPlace: realPlace,
     platform: process.platform,
     arch: process.arch,

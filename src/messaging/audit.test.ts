@@ -3,7 +3,7 @@
 //
 // POSITIVE CONTROLS: every "flagged" has a twin over the same line with the one offending part changed, so a check that never fires turns the first red and one that always
 // fires turns the twin red. The last describe drives the REAL core, so the lines the audit reads are the ones the messenger writes and not ones this file imagined; its
-// stall tick is the case that would be a false positive if the audit read an `edited` line. The mutations, both directions, are pasted in the pull request.
+// row-less ask's tick is the case that would be a false positive if the audit read an `edited` line. The mutations, both directions, are pasted in the pull request.
 
 import assert from "node:assert/strict";
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
@@ -58,12 +58,12 @@ describe("an announcement that asks the chairman something is flagged", () => {
   });
 
   test("each request marker is flagged on its own, and the control is the text without it", () => {
-    const stall = { key: "stall:no-merge" };
+    const incident = { key: "incident:trunk-red" };
     for (const marker of REQUEST_MARKERS) {
-      assert.deepEqual(halvesOf(announcement({ ...stall, text: `Row 7 is waiting: ${marker}worker-4` })), [HALF.question], marker);
+      assert.deepEqual(halvesOf(announcement({ ...incident, text: `Row 7 is waiting: ${marker}worker-4` })), [HALF.question], marker);
     }
-    assert.deepEqual(halvesOf(announcement({ ...stall, text: "Reply with yes to switch it on" })), [HALF.question], "a request to reply");
-    assert.deepEqual(halvesOf(announcement({ ...stall, text: "Row 7 is waiting on worker-4" })), [], "the twin: none of the markers");
+    assert.deepEqual(halvesOf(announcement({ ...incident, text: "Reply with yes to switch it on" })), [HALF.question], "a request to reply");
+    assert.deepEqual(halvesOf(announcement({ ...incident, text: "Row 7 is waiting on worker-4" })), [], "the twin: none of the markers");
   });
 
   test("a release quotes a change log, so none of its words is read as asking; the same words in any other announcement still are", () => {
@@ -78,7 +78,7 @@ describe("an announcement that asks the chairman something is flagged", () => {
     assert.deepEqual(halvesOf(announcement({ key: "incident:rota", text: "Shipped. Shall I tell the fleet?" })), [HALF.question], "positive control: the same `?` in a non-release is still a question");
     assert.deepEqual(halvesOf(announcement({ key: "milestone:a11ign/agent-org#9", text: "Shipped. Reply with yes to tell the fleet" })), [HALF.question], "positive control: the same word 'reply' in a non-release is still a question");
     assert.equal(announcementAsks("release:a11ign/agent-org@v0.156.13", "once its answer:ceo is removed"), false, "a release's label name asks nothing");
-    assert.equal(announcementAsks("stall:no-merge", "once its answer:ceo is removed"), true, "positive control: a label marker outside a release asks");
+    assert.equal(announcementAsks("incident:trunk-red", "once its answer:ceo is removed"), true, "positive control: a label marker outside a release asks");
   });
 
   test("the SAME question in an ask is not this half's: an ask may ask", () => {
@@ -98,7 +98,7 @@ describe("an ask with no row or no record is flagged", () => {
     assert.deepEqual(halvesOf(ask()), [], "the twin: it has its row and its record");
   });
 
-  test("an ask whose kind declares why it has no row is not flagged: that is the declared exception", () => {
+  test("an ask line that carries why it has no row is not flagged: that is the declared exception (a stall's, on a ledger from before A11-503)", () => {
     assert.deepEqual(halvesOf(ask({ key: "stall:no-merge", row: null, rowLess: "a stall is the whole org not moving" })), []);
   });
 
@@ -286,28 +286,30 @@ describe("the count line is printed only when something was flagged (agent-org#6
 });
 
 describe("against the real core: the lines the messenger writes are the lines the audit reads", () => {
-  test("a release whose text asks is not flagged; a milestone that asks is; a request, a row-less stall and a stall's tick are not", async () => {
+  test("a release whose text asks is not flagged; a milestone that asks is; a request, a row-less ask and its tick are not", async () => {
     const p = paths();
     let at = START;
     const provider = createFakeProvider();
     const ledger = createLedger({ path: p.ledgerPath, now: () => at });
-    const messenger = createMessenger({ provider, ledger, now: () => at });
+    // No shipped kind is a row-less ask since A11-503 removed the stall, so this run declares one: the audit still reads such lines on old ledgers.
+    const config = { kinds: { incident: { audience: "ask", holdDownMs: 0, rowLess: "an incident is the whole org's, so it belongs to no one row" } } };
+    const messenger = createMessenger({ provider, ledger, now: () => at, config });
     auditMessaging({ ...p, now: at, report: () => {}, print: () => {} });
     const event = (over: Record<string, unknown>) => ({ severity: "warning", firstSeenAt: START, text: "x", ...over });
     await messenger.tick([
       event({ key: "request:a11ign/a11ign#7", kind: "request", text: "Ask: switch worker 4 on" }),
-      event({ key: "stall:no-merge", kind: "stall", text: "Nothing merged for 3 hours" }),
+      event({ key: "incident:trunk-red", kind: "incident", text: "main is red" }),
       event({ key: "release:a11ign/agent-org@v0.7.8", kind: "release", text: "v0.7.8 is out. Shall I tell the fleet?" }),
     ]);
     at += MINUTE;
     // A separate tick: the first one has spent the rate limit's burst, and a milestone past it is deferred, not sent.
     await messenger.tick([event({ key: "milestone:a11ign/agent-org#9", kind: "milestone", text: "Milestone 9 is done. Shall I tell the fleet?" })]);
     at += MINUTE;
-    await messenger.tick([event({ key: "stall:no-merge", kind: "stall", text: "Merged again", resolved: true })]);
+    await messenger.tick([event({ key: "incident:trunk-red", kind: "incident", text: "main is green again", resolved: true })]);
     const said: string[] = [];
     const result = auditMessaging({ ...p, now: at, report: () => {}, print: (line) => said.push(line) });
     const written = JSON.parse(`[${readFileSync(p.ledgerPath, "utf8").trim().split("\n").join(",")}]`);
-    assert.ok(written.some((line: Line) => line.edited === true), "positive control: the stall WAS ticked in place, so the skip is exercised");
+    assert.ok(written.some((line: Line) => line.edited === true), "positive control: the row-less ask WAS ticked in place, so the skip is exercised");
     assert.equal(result.checked, 4, said.join());
     assert.equal(result.flagged, 1);
     const [entry] = entriesOf(p.failureLogPath);

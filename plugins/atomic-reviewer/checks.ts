@@ -24,10 +24,14 @@ export const codexStatus = (deps: Pick<PluginDeps, "exec">): number | null => de
 /** Codex, which the atomic reviewer runs on (A11-145): on the path, and logged in. */
 export function codexChecks(deps: Pick<PluginDeps, "exec">): PluginCheck[] {
   const path = codexPath(deps);
-  if (path === null) return [failed("codex", "`codex` is not on PATH, so the atomic reviewer cannot run", "install Codex (`npm install -g @openai/codex`), then run `codex login`")];
+  // Codex has a pinned version (`codex-drift.ts`): installing it is a change to a pinned tool, the fleet's to make as one whole run (A11-500).
+  if (path === null) {
+    return [{ ...failed("codex", "`codex` is not on PATH, so the atomic reviewer cannot run", "install Codex (`npm install -g @openai/codex`), then run `codex login`"), repair: { item: "frozen", says: "install the Codex the pin names" } }];
+  }
   const status = codexStatus(deps);
   if (status === 0) return [ok("codex", `${path}, logged in`)];
-  return [failed("codex", status === null ? `${path} could not run \`codex login status\`` : "Codex is not logged in", "run `codex login`, then `agent-org doctor` again")];
+  // A login is the account the reviewer runs as: a person's (A11-500).
+  return [{ ...failed("codex", status === null ? `${path} could not run \`codex login status\`` : "Codex is not logged in", "run `codex login`, then `agent-org doctor` again"), repair: { item: "access", says: "log in to Codex" } }];
 }
 
 /** The entry Codex's config needs for a root, as the words of a fix. */

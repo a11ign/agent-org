@@ -36,11 +36,11 @@ function offeredOver(claimedHolder: ReturnType<typeof holder>, labeller: (n: num
   return { read, orders, subjects: orders.filter((o) => o.cause === "ready-row-unclaimed").map((o) => o.subject) };
 }
 
-test("a Ready chairman row over a claimed chairman row is shelved, naming the holder", () => {
+test("a Ready chairman row over a claimed chairman row is shelved, and A11-499: no order asks ceo to tell the chairman", () => {
   const { read, orders, subjects } = offeredOver(holder([LABEL]), () => CHAIRMAN);
   assert.deepEqual([...read.chairmanRows].sort(), [20, 40], "the claimed holder is in the verified set");
   assert.deepEqual(subjects, []);
-  assert.match(orders.find((o) => o.causeKey.startsWith("ceo/chairman-row-refused/"))?.prompt ?? "", /#40/);
+  assert.equal(orders.some((o) => o.causeKey.startsWith("ceo/chairman-row-refused/")), false, "the refusal order to the retired `ceo` seat is removed");
 });
 
 test("control: the same over a claimed PLAIN row is offered", () => {

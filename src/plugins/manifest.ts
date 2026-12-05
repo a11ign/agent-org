@@ -18,6 +18,7 @@ import type { MessagingPair } from "./contracts/messaging.ts";
 import type { PublishResult, PublishedPull } from "./contracts/publisher.ts";
 import type { TrackerWriting } from "./contracts/tracker.ts";
 import type { EscalationId } from "../ticket-mode/escalation.ts";
+import type { Edit } from "../ticket-mode/json-edit.ts";
 
 /** What a repair answered: whether it took, and one line that says what it did or why it did not. */
 export type RepairResult = Readonly<{ ok: boolean; line: string }>;
@@ -25,14 +26,31 @@ export type RepairResult = Readonly<{ ok: boolean; line: string }>;
 /** The items of the escalation list a row's fix can need a person for (A11-500): a person's login or a secret (`access`), or a pinned tool or machine setup (`frozen`). */
 export type PersonItem = Extract<EscalationId, "access" | "frozen">;
 
+/** What a repair runs that the runner holds back in some places (A11-500): `agent-org update`, a restart of what live runs use, or a start of a service that is not running. */
+export type RepairRuns = "update" | "restart" | "start";
+
 /**
  * What a failing or warning row's fix does when no person runs it (A11-500): `doctor --fix` and the update service run it through `repairAll` (`install/doctor-repair.ts`). `says` is the one line printed before it
  * runs. A repair whose fix only a person may make names the escalation item instead, and has nothing to run. `runs` marks a repair the runner holds back in some places: one that runs `agent-org update` is not
- * run by the update itself, and one that restarts what live runs use (the herdr move, a running instance) is not run while a run is live. `preview` is what `--dry-run` prints in place of `says`, for a repair that can say exactly what it would change.
+ * run by the update itself, one that restarts what live runs use (the herdr move, a running instance) is not run while a run is live, and one that starts a service that is not running (`start`) is not run
+ * by the update, since a stopped or unregistered service may be a person's choice. `preview` is what `--dry-run` prints in place of `says`, for a repair that can say exactly what it would change.
  * It never throws: a repair that cannot finish answers `ok: false` with the reason.
  */
 export type Repair = Readonly<{ item: PersonItem; says: string }>
-  | Readonly<{ item?: undefined; says: string; runs?: "update" | "restart"; run: () => Promise<RepairResult>; preview?: () => Promise<RepairResult> }>;
+  | Readonly<{ item?: undefined; says: string; runs?: RepairRuns; run: () => Promise<RepairResult>; preview?: () => Promise<RepairResult> }>;
+
+/**
+ * What a plugin's doctor rows build their repairs with (A11-500), since a plugin imports core's types only (ADR 0001): core's own repairs, so a plugin's repair runs as a core row's does and two rows with the same fix run
+ * it once. `agentOrg` is the repair that runs `agent-org <args>` with this copy of the tool; `guarded` makes a repair of work that may throw, its throw the failed line; `moveAside` renames a file to
+ * `<path>.unreadable-<UTC time>` and answers the new path; `editHostFile` makes the edits asked of the host file as it reads now, keeping the old file beside it, and answers that backup's path (null when it asks
+ * none). The last two THROW with the reason, inside `guarded`.
+ */
+export type PluginRepairs = Readonly<{
+  agentOrg: (args: readonly string[], runs?: RepairRuns) => Repair;
+  guarded: (says: string, work: () => Promise<string> | string) => Repair;
+  moveAside: (path: string) => string;
+  editHostFile: (edits: (host: Readonly<Record<string, unknown>>) => readonly Edit[]) => string | null;
+}>;
 
 /**
  * One doctor row a plugin reports: its name, whether it passed, what it found and, when it failed, the one thing to do, and the repair that does it (A11-500). The same shape as `Check` in `install/doctor.ts`, which a
@@ -344,6 +362,11 @@ export type PluginDeps = Readonly<{
   rows: () => RowsHelpers;
   /** Where the machine keeps what a code host's wrapper is rendered from (A11-160), asked only by the code host's doctor rows. */
   place: () => Promise<HostPlaceReading>;
+  /**
+   * What a doctor row's repair runs with (A11-500), given only where repairs run: `agent-org doctor` and the update. Absent (the board's page, a test that names none), a plugin's rows carry no repair to run, only one
+   * that names an escalation item.
+   */
+  repairs?: PluginRepairs;
 }>;
 
 /** What an onboard step is given besides the plugin's deps: the prompts and the machine's facts, and the flags onboard was started with that name this plugin's settings. */

@@ -35,6 +35,28 @@ test("A11-500: two rows that share one repair run it once", async () => {
   assert.deepEqual(lines, ["repaired instance service: instance done"]);
 });
 
+test("A11-500: the first row that carries a fix decides it, so core's service row, which reads the state, holds or runs a plugin row's copy; whether a run is live is read once", async () => {
+  const ran: string[] = [];
+  const asked: string[] = [];
+  const live = { ...DOCTOR, runsLive: () => { asked.push("asked"); return true; } };
+  const core = (runs?: "start" | "restart") => failing("instance answering", recording(ran, "instance", runs === undefined ? {} : { runs }));
+  const plugin = (runs: "start" | "restart") => failing("local ports", recording(ran, "instance", { runs }));
+  // A running instance while a run is live: core holds the restart, and the plugin's start is not run in its place.
+  const held = await repairAll([core("restart"), plugin("start")], live);
+  assert.deepEqual(ran, []);
+  assert.equal(held.length, 2);
+  for (const line of held) assert.match(line, /^waits until no run is live/);
+  assert.deepEqual(asked, ["asked"], "the queue is read once for the whole run");
+  // The update and a stopped instance: core leaves it, and the plugin's restart does not start it.
+  for (const line of await repairAll([core("start"), plugin("restart")], { ...DOCTOR, context: "update" })) assert.match(line, /^left as it is by the update/);
+  assert.deepEqual(ran, []);
+  // doctor --fix and a dead instance while runs are live: core's start has no run to interrupt, so it runs, once, though the plugin's copy would wait.
+  assert.deepEqual(await repairAll([core("start"), plugin("restart")], live), ["repaired instance answering: instance done"]);
+  // The update and a running page that does not answer: core restarts it, though the plugin's copy is a start the update leaves.
+  assert.deepEqual(await repairAll([core(), plugin("start")], { ...DOCTOR, context: "update" }), ["repaired instance answering: instance done"]);
+  assert.deepEqual(ran, ["instance", "instance"]);
+});
+
 test("A11-500: a row whose repair names access or frozen is left alone, and said so", async () => {
   const rows: RepairableRow[] = [
     failing("chromium", { item: "access", says: "run the library install as root" }),
@@ -91,6 +113,16 @@ test("A11-500: the update does not run a repair that runs the update, and doctor
   assert.deepEqual(ran, []);
   assert.deepEqual(await repairAll(rows, DOCTOR), ["could not repair update lag: `agent-org update` failed: agent-org: the lock is held"]);
   assert.deepEqual(ran, ["update"]);
+});
+
+test("A11-500: the update leaves a service that is not running as it is, since it may be a person's choice, and doctor --fix starts it", async () => {
+  const ran: string[] = [];
+  const seams = { agentOrg: (args: readonly string[]) => { ran.push(args.join(" ")); return Promise.resolve({ status: 0, stdout: "", stderr: "" }); } } as unknown as RepairSeams;
+  const rows = [failing("ui answering", agentOrgRepair(seams, ["start", "ui"], "start"))];
+  assert.deepEqual(await repairAll(rows, { ...DOCTOR, context: "update" }), ["left as it is by the update, since a service that is not running may be a person's choice (`agent-org stop`, an onboard opt-out); `agent-org doctor --fix` starts it: ui answering: run `agent-org start ui`"]);
+  assert.deepEqual(ran, [], "the update starts nothing a person may have chosen to leave off");
+  assert.deepEqual(await repairAll(rows, DOCTOR), ["repaired ui answering: `agent-org start ui` ran"]);
+  assert.deepEqual(ran, ["start ui"]);
 });
 
 test("A11-500: the real seams start no program under the test runner", async () => {

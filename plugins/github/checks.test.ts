@@ -5,6 +5,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { fakePluginDeps } from "../../src/plugins/fakes/deps.ts";
+import { fakePluginRepairs } from "../../src/plugins/fakes/repairs.ts";
+import type { Runnable } from "../../src/install/doctor-repair.ts";
 import type { ExecOptions, ExecResult } from "../../src/plugins/manifest.ts";
 import { stackChecks } from "./checks.ts";
 
@@ -37,6 +39,31 @@ test("A11-106: doctor fails a missing gh stack with the install command for the 
   assert.equal(missing.fix, "GH_CONFIG_DIR=/home/agent/workers/gh gh extension install github/gh-stack, or run `agent-org onboard`");
   const listed = (await stackChecks({ gh: WORKERS }, machine().deps))[0];
   assert.deepEqual([listed.ok, listed.detail], [true, "github/gh-stack v0.2.1 (for GH_CONFIG_DIR=/home/agent/workers/gh)"]);
+});
+
+test("A11-500: a missing stacking extension is repaired by the install the update and onboard run, for the workers' account, and a failed install is the repair's line", async () => {
+  let listing = "gh dash  dlvhdr/gh-dash  v4.0.0\n";
+  let install: ExecResult = { status: 0, stdout: "", stderr: "" };
+  const asked: { args: readonly string[]; env: Readonly<Record<string, string>> | undefined }[] = [];
+  const exec = (file: string, args: readonly string[], options?: ExecOptions): ExecResult => {
+    asked.push({ args, env: options?.env });
+    if (args[1] === "install") {
+      if (install.status === 0) listing = LISTING;
+      return install;
+    }
+    return { status: 0, stdout: listing, stderr: "" };
+  };
+  const deps = fakePluginDeps({ exec, execAsync: (file, args, options) => Promise.resolve(exec(file, args, options)) });
+  assert.equal((await stackChecks({ gh: WORKERS }, deps))[0].repair, undefined, "deps that give no repairs build none");
+  const [missing] = await stackChecks({ gh: WORKERS }, { ...deps, repairs: fakePluginRepairs() });
+  const repair = missing.repair as Runnable;
+  assert.equal(repair.says, "run `GH_CONFIG_DIR=/home/agent/workers/gh gh extension install github/gh-stack`");
+  assert.deepEqual(await repair.run(), { ok: true, line: "installed the github/gh-stack extension (v0.2.1)" });
+  const installs = asked.filter(({ args }) => args[1] === "install");
+  assert.deepEqual(installs.map(({ args, env }) => [args.join(" "), env?.GH_CONFIG_DIR]), [["extension install github/gh-stack", "/home/agent/workers/gh"]], "installed once, as the workers' account");
+  listing = "";
+  install = { status: 1, stdout: "", stderr: "HTTP 401: Bad credentials" };
+  assert.deepEqual(await repair.run(), { ok: false, line: "could not install the github/gh-stack extension: HTTP 401: Bad credentials" });
 });
 
 test("A11-106: the checks ask gh as the workers' account, and name the install command without one when no host file names it", async () => {

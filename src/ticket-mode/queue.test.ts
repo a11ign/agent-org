@@ -6,7 +6,8 @@ import { tmpDir } from "../lib/tmp-fixture.ts";
 import { writeFileSync } from "node:fs";
 import { isParked, runActions, runStatus, waitNote } from "./board-view/pull-status-and-notes.ts";
 import { recordBlockerDeclared, replan } from "./queue/queue-ticket-text.ts";
-import { amend, byIdentifier, childOrder, refuseParents, dismiss, enqueue, isLive, leaveBatch, liveRunCount, BACKGROUND_GONE, BACKGROUND_GONE_MS, clearEdit, clearMove, recordMove, PLAN_BATCH_MAX, remove, retry, talkRound, type Outcome, type Queue, writerStatus } from "./queue/queue-entries-and-outcomes.ts";
+import { liveRunCount } from "./queue/live-runs.ts";
+import { amend, byIdentifier, childOrder, refuseParents, dismiss, enqueue, isLive, leaveBatch, BACKGROUND_GONE, BACKGROUND_GONE_MS, clearEdit, clearMove, recordMove, PLAN_BATCH_MAX, remove, retry, talkRound, type Outcome, type Queue, writerStatus } from "./queue/queue-entries-and-outcomes.ts";
 import { approve, checkRound, conflictRound, holdForSession, recordCheckHeads, respond, batchPlanDone, recordPathsFailure, startAnyway, feedbackRound, MAX_FEEDBACK_ROUNDS, markPublishRunning, markPublishStarting, publishDone, publishFailed, publishStarts, queuePublish, finish, markResumed, markRunning, markStarting, observe, park, noteWorking, recordBlockers, recordRepos, planDone, watchWorking, recordPullStates, recordTrackerStates, setMax, pauseQueue, resumeQueue, unpark, unreadBlockerKeys, unsettledKeys, pathsUnread, recordPaths, recordPullFiles, recordRetargets, recordVerdictNotPosted, unreadPaths, completableRuns } from "./queue/queue-transitions.ts";
 import { clearPartial, nextStepRuns, planStepsUnread, queueNextStep, recordPlanSteps } from "./queue/queue-next-step.ts";
 import { afterMergeDue, afterMergeUnposted, markAfterMergePosted, markAfterMergeUnposted, recordAfterMerge } from "./queue/queue-after-merge.ts";
@@ -114,6 +115,16 @@ test("A11-77: a batch's planned ticket keeps the blockers its planner said to wa
   assert.deepEqual(nextStarts(queue, 0, 14).map((e) => e.ticket.key), ["B"], "once A's run has ended, its pull request has merged and been read, B starts, and C waits to stack on it");
   const retried = retry(finish(queue, "B", { kind: "crashed", reason: "gone" }, 3), "B", 4);
   assert.deepEqual([at(retried, "B").plannedRepo, at(retried, "B").waitMerged], [undefined, undefined], "a retried run has no planned repository, so it has no mark either");
+});
+
+test("A11-497: a run whose only blocker is canceled starts, and so does one whose only blocker is a duplicate", () => {
+  for (const state of ["canceled", "duplicate"]) {
+    const gone: Blocker = { key: "LIB-1", state, status: state, branch: "lib-1", head: "b".repeat(40), pulls: { "https://github.com/acme/app/pull/3": "open" } };
+    const queue = recordBlockers({ ...enqueue(emptyQueue(2), [ticket("A")], choice, 1), paused: false }, new Map([["A", [gone]]]));
+    assert.deepEqual(nextStarts(queue, 0, 14).map((e) => e.ticket.key), ["A"], `its ${state} blocker will never finish, so nothing holds the run`);
+    const held = recordBlockers(queue, new Map([["A", [gone, { key: "LIB-2", state: "started", status: "In Progress", pulls: {} }]]]));
+    assert.deepEqual(nextStarts(held, 0, 14), [], `a ${state} blocker beside one that may still finish: the other still holds it`);
+  }
 });
 
 test("a ticket of a batch leaves it when it starts alone, when its plan is attached, and when it is retried", () => {

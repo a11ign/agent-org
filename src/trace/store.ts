@@ -616,6 +616,46 @@ export function readStore(path: string, chunkBytes: number = STORE_READ_CHUNK): 
   return [...last.values()];
 }
 
+const GH_CALL_AFTER_ID = Buffer.from(',"kind":"gh_call"');
+
+/**
+ * The store as the clock's LIGHT ingest run needs it (A11-514): every event except the `gh_call` lines, which are parsed for their ids only. `gh_call` lines are 88% of the store (3.7 M of 4.2 M
+ * lines on 2026-12-05), and a run that does not re-key them needs to know only that their ids are held: parsing them was most of the run's CPU and nearly all of its garbage. A line is a
+ * `gh_call` only when its bytes say so right after the id (`{"id":"…","kind":"gh_call"`, the order `JSON.stringify` writes); any other line is parsed, so a writer with another key order costs
+ * time, never an event. Reading runs and the hourly re-keying run use `readStore`.
+ */
+export function readStoreLight(path: string, chunkBytes: number = STORE_READ_CHUNK): { events: TraceEvent[]; unparsed: Set<string>; } {
+  const unparsed = new Set<string>();
+  if (!existsSync(path)) return { events: [], unparsed };
+  const last = new Map<string, TraceEvent>();
+  const fd = openSync(path, "r");
+  try {
+    eachLine(fd, (line) => {
+      if (line.length === 0) return;
+      if (line.subarray(0, ID_PREFIX.length).equals(ID_PREFIX)) {
+        const close = line.indexOf(QUOTE_BYTE, ID_PREFIX.length);
+        if (close !== -1 && !line.subarray(ID_PREFIX.length, close).includes(BACKSLASH_BYTE)
+          && line.subarray(close + 1, close + 1 + GH_CALL_AFTER_ID.length).equals(GH_CALL_AFTER_ID)) {
+          unparsed.add(line.toString("utf8", ID_PREFIX.length, close));
+          return;
+        }
+      }
+      const event = JSON.parse(line.toString("utf8"));
+      last.delete(event.id);
+      last.set(event.id, event);
+    }, chunkBytes);
+  } finally {
+    closeSync(fd);
+  }
+  return { events: [...last.values()], unparsed };
+}
+
+/** `openStore` for the light run: `unparsed` holds the ids it did not parse, which `appendToStore` treats as held and never supersedes. */
+export function openStoreLight(path: string): { path: string; events: TraceEvent[]; at: Map<string, number>; unparsed: Set<string>; } {
+  const { events, unparsed } = readStoreLight(path);
+  return { path, events, at: new Map(events.map((event, position) => [event.id, position])), unparsed };
+}
+
 /**
  * The store, read ONCE: its events and where each id sits. A run that appends in several batches (the transcripts, then GitHub) shares one of these, so the
  * file is parsed once per run, not once per transcript (the shipped `appendEvents` re-parsed all of it on every call, about 20 GB of JSON for 1,247 transcripts).
@@ -752,7 +792,6 @@ function settledTail(fd: number, from: number): Buffer {
  * an `appendFileSync` that opened the old file before the rename and writes after the sweep found nothing. A line appended by another process that is itself a copy of an id the pass
  * kept is added raw, so the id is on the file twice until the next rewrite, and `readStore` takes the later.
  */
-// eslint-disable-next-line clean-code/no-flag-arguments -- a dry run and a rewrite share the whole scan; splitting them copies it, and dryRun returns before the temp file is written
 function rewriteOnce(path: string, appended: string, dryRun: boolean, during: (stage: RewriteStage) => void): StoreCount | null {
   const fd = openSync(path, "r");
   const temp = `${path}.${process.pid}.tmp`;
@@ -846,10 +885,11 @@ export function rewriteStore(path: string, { appended = "", dryRun = false, duri
  * a plain append that touches nothing already on disk. A correction is how a fix to the attribution of a turn reaches the turns stored before the fix: ids are stable, so without
  * it they would stay as first read.
  */
-export function appendToStore(store: { path: string; events: TraceEvent[]; at: Map<string, number>; }, events: TraceEvent[]): { added: number; superseded: number; skipped: number; } {
+export function appendToStore(store: { path: string; events: TraceEvent[]; at: Map<string, number>; unparsed?: Set<string>; }, events: TraceEvent[]): { added: number; superseded: number; skipped: number; } {
   const fresh: TraceEvent[] = [];
   let superseded = 0;
   for (const event of events) {
+    if (store.unparsed?.has(event.id)) continue; // held, but read for its id only (`openStoreLight`): it cannot be compared, so it is never superseded here, and the hourly full run does that
     const held = store.at.get(event.id);
     if (held === undefined) {
       store.at.set(event.id, store.events.length);
@@ -976,6 +1016,7 @@ export function sendsOfLogs(texts: string[]): Send[] {
 
 /** The UTC hour of a time, as the ledger's rollup writes it (`2026-10-08T13`). */
 export const hourOf = (ms: number) => new Date(ms).toISOString().slice(0, HOUR_CHARS);
+const MS_PER_HOUR_OF = 60 * 60 * 1000;
 
 /**
  * The hours the ledger's own count does NOT show the store short of, per ACCOUNT: for each account with a call in the hour, in the store or in the ledger, the ledger has a count for it (the
@@ -987,7 +1028,16 @@ export const hourOf = (ms: number) => new Date(ms).toISOString().slice(0, HOUR_C
  */
 export function countedHours({ ledgerCalls, events }: { ledgerCalls: Map<string, number>; events: TraceEvent[]; }): Set<string> {
   const stored: Map<string, number> = new Map();
-  for (const event of events) if (event.kind === "gh_call") stored.set(`${hourOf(event.at)}\t${event.account}`, (stored.get(`${hourOf(event.at)}\t${event.account}`) ?? 0) + 1);
+  // One `hourOf` per distinct hour, not two per call: four million calls made it 22 s of every ingest run (A11-514).
+  const hourNames: Map<number, string> = new Map();
+  for (const event of events) {
+    if (event.kind !== "gh_call") continue;
+    const bucket = Math.floor(event.at / MS_PER_HOUR_OF);
+    let hour = hourNames.get(bucket);
+    if (hour === undefined) hourNames.set(bucket, (hour = hourOf(event.at)));
+    const key = `${hour}\t${event.account}`;
+    stored.set(key, (stored.get(key) ?? 0) + 1);
+  }
   const hours = new Set([...ledgerCalls.keys(), ...stored.keys()].map((key) => key.split("\t")[0]));
   const short = new Set([...stored].filter(([key, calls]) => calls > 0 && !ledgerCalls.has(key)).map(([key]) => key.split("\t")[0]));
   for (const [key, calls] of ledgerCalls) if ((stored.get(key) ?? 0) < calls) short.add(key.split("\t")[0]);

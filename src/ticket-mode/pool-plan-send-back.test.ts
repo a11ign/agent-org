@@ -13,7 +13,6 @@ import { fakeHerdr } from "./pool-fixture.ts";
 import { MAX_ASK_CHARS } from "./wait-on/wait-parse.ts";
 import { AFTER_MERGE_CHECKS_FORMAT, AFTER_MERGE_CHECKS_HEADING } from "./after-merge/plan-section.ts";
 import { MAX_SEND_BACKS, SENT_BACK_FILE } from "./pool-plan-send-back.ts";
-// eslint-disable-next-line clean-code/no-duplication -- import list: the rule matches statement shape, and imports are not duplicated logic
 import { clearRunDir } from "./pool-prepare.ts";
 import { waitingRuns } from "./session-answers.ts";
 import { escalationReason, OFF_LIST_PREFIX } from "./escalation.ts";
