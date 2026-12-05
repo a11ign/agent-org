@@ -27,7 +27,8 @@
 //
 // A `done` RUN COMPLETES ITS TICKET, AND ONLY THE BOARD DOES (A11-91). A worker with no code to change verifies each Done-when item and writes `done`
 // with its evidence. The board moves the ticket to the tracker's completed state and posts the reason and the evidence on it, through the tracker's own
-// `complete`. A refusal (a planning or review run, a parent with open sub-issues, a tracker that cannot complete it) hands the run to a person instead.
+// `complete`. A refusal (a planning or review run, a parent with open sub-issues, a tracker that refuses to complete it) hands the run to a person instead.
+// A tracker with no `complete` at all gets the reason and evidence as a comment, and the run ends `done` in the board's own record (A11-491).
 // A worker's proposed edit to its ticket's text (`edit`) is stored on its outcome with the text the tracker held, and written only when a person
 // applies it (`applyEdit`), and only while the ticket still holds that text.
 //
