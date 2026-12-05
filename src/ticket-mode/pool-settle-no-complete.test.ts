@@ -7,7 +7,7 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { runStatus, workingNote } from "./board-view/pull-status-and-notes.ts";
 import { herdrName } from "./pool.ts";
-import { doneComment } from "./pool-outcome.ts";
+import { resultComment } from "./pool-outcome.ts";
 import { poolFixture } from "./pool-fixture.ts";
 import { NOT_COMPLETED_NOTE } from "./pool-settle.ts";
 import { logOf } from "./queue/run-log.ts";
@@ -60,7 +60,8 @@ function noCompleteTracker(withComment = true) {
 test("A11-491: a done on a tracker that cannot complete a ticket posts the worker's result as a comment and ends done, with no person asked", async () => {
   const { tracker, source } = noCompleteTracker();
   const run = await doneRun(source);
-  assert.deepEqual(tracker.comments, [{ key: KEY, text: `${doneComment(DONE)}\n\n${NOT_COMPLETED_NOTE}` }], "one comment: the worker's reason and evidence, and why the ticket was not moved");
+  assert.deepEqual(tracker.comments, [{ key: KEY, text: resultComment(DONE, NOT_COMPLETED_NOTE) }], "one comment: the worker's reason and evidence, and why the ticket was not moved");
+  assert.doesNotMatch(tracker.comments[0].text, /Completed by the ticket board/, "it does not claim a completion that did not happen");
   assert.deepEqual(run.entry(KEY).outcome, DONE, "the worker's own done, not rewritten");
   assert.deepEqual([run.entry(KEY).phase, runStatus(run.entry(KEY))], ["finished", "completed"]);
   assert.equal(run.log().some((event) => event.kind === "needs-you"), false, "no Needs-you event in the run log");
@@ -98,4 +99,19 @@ test("A11-491: a comment the tracker refuses ends under the access item with the
   const outcome = run.entry(KEY).outcome;
   assert.deepEqual([outcome?.kind, outcome?.kind === "needs-human" ? outcome.escalation : undefined], ["needs-human", "access"]);
   assert.match(outcome?.kind === "needs-human" ? outcome.reason : "", new RegExp(`the result of ${KEY} could not be posted on it \\(${refusal.message}\\): ${DONE.reason}$`));
+});
+
+test("A11-491: a comment the tracker took whose response was lost is not posted again on the retry", async () => {
+  const { tracker, source } = noCompleteTracker();
+  let tries = 0;
+  const lost: TicketSource = { ...source, comment: async (key, text) => {
+    tries += 1;
+    await tracker.comment!(key, text);
+    if (tries === 1) throw new TypeError("fetch failed");
+  } };
+  const run = await doneRun(lost);
+  assert.equal(run.entry(KEY).outcome, undefined, "the lost response is tried again, not ended");
+  await run.tick(writeWait(1));
+  assert.deepEqual([tries, tracker.comments.length], [1, 1], "the retry reads the comment already there and posts none");
+  assert.deepEqual(run.entry(KEY).outcome, DONE);
 });
