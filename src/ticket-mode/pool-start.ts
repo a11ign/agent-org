@@ -1,7 +1,8 @@
 // @ts-check
 // module: starting a run -- its workspace and agent, the start dialogs it may answer, and the fill of the free slots
 
-import { type Entry, leaveBatch, type Queue, recordMove, SETTLED } from "./queue/queue-entries-and-outcomes.ts";
+import { type Entry, leaveBatch, type Queue, recordMove, replace, SETTLED } from "./queue/queue-entries-and-outcomes.ts";
+import { fallbackLeft, withFallback } from "./fallback-once.ts";
 import type { TicketWriterMode } from "./queue/writer-modes.ts";
 import { recordPlannedAgainst } from "./queue/queue-ticket-text.ts";
 import { earlyCompletionComment, recordCompletedByPerson, recordReopenFailure, recordReopened } from "./queue/queue-next-step.ts";
@@ -32,7 +33,7 @@ import { followOverlaps, recordStacks } from "./pool-overlap.ts";
 import { basename, join } from "node:path";
 import { ticketDir } from "./ticket-paths.ts";
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { markOutcomeStale, PLAN_FILE_BYTES } from "./pool-outcome.ts";
+import { markOutcomeStale, mergeCommand, PLAN_FILE_BYTES } from "./pool-outcome.ts";
 import { parsePaths } from "./overlap.ts";
 import { stepPathsOf } from "./plan-step-sections.ts";
 import { availableParallelism, loadavg } from "node:os";
@@ -719,11 +720,12 @@ async function startOne(ctx: PoolContext, queued: Entry): Promise<void> {
     const queuedRun = fresh !== undefined ? await replanStale(ctx, entry, fresh) : entry;
     const merge = queuedRun.review !== undefined && queuedRun.stackBase !== undefined ? await mergeBeforeRound(ctx, queuedRun) : NO_MERGE;
     const blocked = merge.held;
-    if (blocked !== null) {
+    const feedback = blocked === null ? merge.feedback : heldMergeOnce(ctx, queuedRun, blocked);
+    if (blocked !== null && feedback === null) {
       update(ctx, (queue) => finish(queue, entry.ticket.key, { kind: "needs-human", reason: blocked }, now()));
       return;
     }
-    const round = merge.feedback === null ? queuedRun : withConflict(queuedRun, merge.feedback);
+    const round = feedback === null ? queuedRun : withConflict(queuedRun, feedback);
     const { folder, dir, resume } = await prepare(ctx, round);
     if (!(await openRun(ctx, round, folder, dir, resume))) return;
     await takeTicket(ctx, queuedRun);
@@ -734,9 +736,21 @@ async function startOne(ctx: PoolContext, queued: Entry): Promise<void> {
 }
 
 /**
+ * A stacked review round `entry` whose blocker branch the board could not merge, for a reason other than a conflict, starts anyway, once (A11-490): the fallback is recorded as taken on the pool's queue (`ctx`), and the
+ * round's feedback says the board's merge failed, why (`held`), and the command that makes it. Null once the fallback is spent: the run then parks as it did.
+ */
+function heldMergeOnce(ctx: PoolContext, entry: Entry, held: string): string | null {
+  const base = entry.stackBase;
+  if (base === undefined || !fallbackLeft(entry, "blocker-merge")) return null;
+  update(ctx, (queue) => replace(queue, entry.ticket.key, (each) => withFallback(each, "blocker-merge")));
+  log(`${entry.ticket.key}: ${held}, so its round starts anyway, once, with the merge left to its worker, instead of parking it for a person`);
+  return `The board could not merge ${base.key}'s branch into yours before this round: ${held}. Merge it first in \`${base.repo}\` with \`${mergeCommand(base.branch)}\`, resolve what it reports and push, then answer the rest of this round.`;
+}
+
+/**
  * Merge a stacked review round's blocker branch in before it starts, so the round begins on the merged branch (A11-116, A11-150). Returns why the run cannot
  * start on it, and, when the merge conflicted, the feedback the round starts with: the conflict lines, so that the round merges the base in first. A merge that
- * fails for another reason ends the run needing a person's look, with no round started on it.
+ * fails for another reason is `held`: its round starts once with the merge left to the worker ({@link heldMergeOnce}, A11-490), and after that ends the run needing a person's look.
  */
 async function mergeBeforeRound(ctx: PoolContext, entry: Entry): Promise<{ held: string | null; feedback: string | null }> {
   const { git, now, settings, store } = ctx;

@@ -126,5 +126,5 @@ test("A11-442: two stacked review rounds in one clone, queued in one pass, still
   }
   await ticking;
   assert.equal(fetching.most, 1, "one round's fetch at a time");
-  assert.deepEqual(["A11-510", "A11-511"].map((key) => fixture.entry(key).phase), ["finished", "finished"], "both rounds were tried, each ending on its failed fetch");
+  assert.deepEqual(["A11-510", "A11-511"].map((key) => [fixture.entry(key).phase, fixture.entry(key).fallbacks]), [["running", ["blocker-merge"]], ["running", ["blocker-merge"]]], "both rounds were tried, each started on its failed fetch");
 });

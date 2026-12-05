@@ -1,6 +1,6 @@
 // no-token: gh -- herdr, the tracker, the clock, the fleet job service and the restart reads are injected; the pool is driven over fakes and nothing is spawned
 // A11-279: a run's agent is reached by its pane, never its name; after a restart (a new boot, a new herdr start, the instance's own start) a run left at a prompt with no outcome is resumed in that pass;
-// a run whose workspace is gone starts again first; an idle run is resumed once, then handed to a person
+// a run whose workspace is gone starts again first; an idle run is resumed once, then given one fresh agent (A11-490), then handed to a person
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, utimesSync, writeFileSync } from "node:fs";
@@ -14,6 +14,8 @@ import { clockOf } from "./board-view/update-banner.ts";
 import { agentTargetAsync, IDLE_RESUME_MS, readRestart, RESUME_PROMPT, resumePrompt, sendToAgentAsync, type RestartReads } from "./pool-resume.ts";
 import { newPoolContext } from "./pool-context.ts";
 import { lostText } from "./brief-ticket-text.ts";
+import { replacedLine } from "./fallback-once.ts";
+import { logOf } from "./queue/run-log.ts";
 import { runEnvOf } from "./run-env.ts";
 import type { Entry } from "./queue/queue-entries-and-outcomes.ts";
 import type { PoolDeps } from "./pool-context.ts";
@@ -97,7 +99,7 @@ test("A11-279: on a new boot a run whose workspace is gone is queued again at th
   assert.ok(brief.includes("carry on from the earlier run's work rather than starting again"));
 });
 
-test("A11-279: an idle run with no outcome is resumed once after ten minutes, with the card saying since when, and handed to a person ten minutes after that, its pane kept", async () => {
+test("A11-279, A11-490: an idle run with no outcome is resumed once after ten minutes, with the card saying since when; ten minutes after that its agent is replaced by a fresh one on the same branch, once, and the fresh agent idle as long is handed to a person, its pane kept", async () => {
   const run = await liveRuns(["NBF-1"]);
   run.status.set(herdrName("NBF-1"), "idle");
   await run.advance(MIN);
@@ -115,9 +117,28 @@ test("A11-279: an idle run with no outcome is resumed once after ten minutes, wi
   assert.equal(run.entry("NBF-1").phase, "running", "not before ten more minutes");
   assert.equal(run.resumes("w1:p1").length, 1, "resumed once only");
   await run.advance(1);
+  const replacedAt = resumedAt + IDLE_RESUME_MS;
+  assert.ok(run.herdr.calls.some((args) => args[2] === "workspace" && args[3] === "close" && args[4] === "w1"), "the idle agent's workspace is closed");
+  assert.ok(logOf(run.store.get(), "NBF-1").some((event) => event.kind === "requeued" && event.why === "fallback" && event.at === replacedAt), "the requeue is logged as a fallback");
+  assert.equal(logOf(run.store.get(), "NBF-1").some((event) => event.kind === "needs-you"), false, "no person is asked");
+  await run.advance(MIN);
+  const fresh = run.entry("NBF-1");
+  assert.deepEqual([fresh.phase, fresh.fallbacks, fresh.freshAgent, fresh.session], ["running", ["idle-after-resume"], { why: "it sat idle at a prompt after the board's resume prompt", at: replacedAt }, undefined]);
+  assert.notEqual(fresh.workspace, "w1", "a fresh agent, in a workspace of its own");
+  const brief = readFileSync(join(ticketDir(run.settings, "NBF-1"), BRIEF_FILE), "utf8");
+  assert.ok(brief.includes(replacedLine("it sat idle at a prompt after the board's resume prompt")), "its brief says why the agent before it was replaced");
+  run.status.set(herdrName("NBF-1"), "working");
+  await run.advance(MIN);
+  run.write("NBF-1", { kind: "working", reason: "step 2 of 7", currentStep: 2 });
+  run.status.set(herdrName("NBF-1"), "idle");
+  await run.advance(MIN);
+  const again = run.now();
+  await run.advance(IDLE_RESUME_MS);
+  assert.equal(run.entry("NBF-1").resume?.after, "idle", "the fresh agent gets its own resume");
+  await run.advance(IDLE_RESUME_MS);
   const ended = run.entry("NBF-1");
-  assert.deepEqual([ended.phase, ended.outcome?.kind, ended.workspace, ended.pane], ["finished", "needs-human", "w1", "w1:p1"], "Needs you, with its pane kept for the chairman's session");
-  assert.equal(ended.outcome?.kind === "needs-human" ? ended.outcome.reason : "", `Off the escalation list: idle at a prompt since ${new Date(since).toISOString().slice(11, 16)}Z; the board's resume prompt at ${new Date(resumedAt).toISOString().slice(11, 16)}Z did not start it`);
+  assert.deepEqual([ended.phase, ended.outcome?.kind, ended.workspace, ended.pane], ["finished", "needs-human", fresh.workspace, fresh.pane], "Needs you, with its pane kept for the chairman's session");
+  assert.equal(ended.outcome?.kind === "needs-human" ? ended.outcome.reason : "", `Off the escalation list: idle at a prompt since ${new Date(again).toISOString().slice(11, 16)}Z; the board's resume prompt at ${new Date(again + IDLE_RESUME_MS).toISOString().slice(11, 16)}Z did not start it`);
   assert.deepEqual([ended.resume, ended.idleSince], [undefined, undefined], "the idle clock and the resume end with the run");
 });
 

@@ -69,6 +69,7 @@ import { sweepRunTmp } from "./run-isolation.ts";
 import { retryCrashed } from "./pool-crash-retry.ts";
 import { recoverCrashed } from "./pool-crash-recovery.ts";
 import { recordOpenedPulls, watchWaitedPulls } from "./pool-wait-pulls.ts";
+import { freshAgentOnce } from "./pool-fresh-agent.ts";
 
 /** The longest a publish run may take. Posting a few messages takes a minute or two. */
 const PUBLISH_LIMIT_MS = 30 * 60_000;
@@ -404,7 +405,7 @@ async function watchRunning(ctx: PoolContext, status: ReadonlyMap<string, string
     const justTold = await retellDeclined(ctx, current, runPlace(ctx, entry), seen);
     if (!stillRunning(ctx, key)) continue;
     if (seen === "working") await watchStall(ctx, latest(), seen);
-    else if (!justTold && !resumed.has(name) && stoppedWithNoOutcome(ctx, latest(), seen)) end(ctx, latest(), { kind: "no-outcome" });
+    else if (!justTold && !resumed.has(name) && stoppedWithNoOutcome(ctx, latest(), seen)) endWithNoOutcome(ctx, latest());
     await watchIdle(ctx, latest(), seen);
   }
   // What was read of a wait belongs to a run that is still running: a run that ended or was stopped leaves nothing behind.
@@ -444,6 +445,11 @@ async function watchAllowance(ctx: PoolContext, entry: Entry, seen: string): Pro
   const held = ctx.store.get().entries.find((e) => e.ticket.key === entry.ticket.key);
   if (held?.allowance !== undefined) await resumeAfterReset(ctx, held, runPlace(ctx, held), seen);
   return true;
+}
+
+/** The run `entry`, whose agent stopped with no outcome file, gets one fresh agent on its own branch (A11-490); the second time, it ends `no-outcome`, as it did. `ctx` is the pool's. */
+function endWithNoOutcome(ctx: PoolContext, entry: Entry): void {
+  if (!freshAgentOnce(ctx, entry, { site: "no-outcome", why: "it stopped without writing an outcome" })) end(ctx, entry, { kind: "no-outcome" });
 }
 
 /**
