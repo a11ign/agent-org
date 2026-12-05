@@ -60,6 +60,15 @@ test("A11-288: an over-long Evidence line is sent back to the planner, which fix
   assert.equal(run.prompts().length, 1, "and the planner is not prompted again");
 });
 
+test("A11-489: a planner seen working whose pane is still idle on the pass after a send-back is not ended as one that stopped with no outcome", async () => {
+  const run = await planning();
+  run.status.set(herdrName(KEY), "working");
+  await run.tick();
+  await run.writes({ [KEY]: TOO_LONG });
+  await run.tick();
+  assert.deepEqual([run.entry().phase, run.entry().outcome, run.prompts().length], ["running", undefined, 1]);
+});
+
 test("A11-288: the same planned outcome is not settled again while the planner works on the send-back", async () => {
   const run = await planning();
   await run.writes({ [KEY]: TOO_LONG });
@@ -390,7 +399,7 @@ async function planning({ batch = false, asyncPrompts = false, description = DES
   const tick = async () => { clock.now += 60_000; await pool.tick(); await settled(); };
   const prompts = () => herdr.calls.filter((args) => args.includes("agent") && args.includes("prompt")).map((args) => String(args.at(-1)));
   const entry = (key = KEY) => queue.entries.find((e) => e.ticket.key === key)!;
-  return { root, dir, settings, tick, clock, herdrRefuses, heldPrompts, writes, prompts, entry, attached, store, ctxFolder: ticketDir(settings, KEY), sent: () => JSON.parse(readFileSync(join(dir, SENT_BACK_FILE), "utf8")) as { count: number; afterMerge: number; refusals: string[] } };
+  return { root, dir, settings, status, tick, clock, herdrRefuses, heldPrompts, writes, prompts, entry, attached, store, ctxFolder: ticketDir(settings, KEY), sent: () => JSON.parse(readFileSync(join(dir, SENT_BACK_FILE), "utf8")) as { count: number; afterMerge: number; refusals: string[] } };
 }
 
 /** The needs-you-off-list cases the signal reads in `queue`. */

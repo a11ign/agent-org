@@ -29,7 +29,8 @@ export const resultComment = ({ reason, evidence }: Readonly<{ reason: string; e
 /**
  * The outcome a worker wrote, or `needs-human` saying why the file is not one: the field the contract wants and what the file holds in its place (the
  * text the Stop hook refuses it with, A11-118). An unreadable file is flagged, so a corrected one is read again. A `working` one is not how the run
- * ended: `settle` records it as the run's latest note. PURE over the file's text.
+ * ended: `settle` records it as the run's latest note. A kind no ticket run ends on (`published`, `drafted`) is marked `refused`, so the pool sends the refusal back to the live worker once before the run parks on
+ * it (A11-489). PURE over the file's text.
  */
 /**
  * Marks a run's outcome stale, beside the file: the stop hook judges an outcome written at or before `since` (ms) as no outcome, so its worker writes a
@@ -54,7 +55,10 @@ export function parseOutcome(text: string, { talk = false }: Readonly<{ talk?: b
   const checked = checkOutcome(text);
   if (!checked.ok) return { kind: "needs-human", reason: `the worker's outcome file is not valid: ${checked.problem}`, unreadable: true };
   const { outcome } = checked;
-  if (outcome.kind === "published" || outcome.kind === "drafted") return { kind: "needs-human", reason: `the worker wrote ${outcome.kind}, which this run cannot end on` };
+  if (outcome.kind === "published" || outcome.kind === "drafted") {
+    const refused = `the worker wrote ${outcome.kind}, which this run cannot end on`;
+    return { kind: "needs-human", reason: refused, refused };
+  }
   // The card says which item of the escalation list a stop is for, or that it is on none (A11-257). A talk session's stop only says it waits for the person in its terminal.
   return outcome.kind === "needs-human" && !talk ? { ...outcome, reason: escalationReason(outcome.escalation, outcome.reason) } : outcome;
 }
