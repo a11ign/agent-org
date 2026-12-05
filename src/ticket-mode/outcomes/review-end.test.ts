@@ -9,6 +9,7 @@ import type { PoolContext } from "../pool-context.ts";
 import type { Entry, Queue } from "../queue/queue-entries-and-outcomes.ts";
 import { latestOutcomes, outcomesPath, readOutcomes } from "./outcome-record.ts";
 import { dayFolders, reviewerTurns } from "./reviewer-tokens.ts";
+import { withoutKeys } from "../../lib/without-keys.ts";
 
 const PR = "https://github.com/a11ign/agent-org/pull/7";
 const LABEL = "reviewer-agent-org-7";
@@ -76,7 +77,7 @@ test("A11-430: a review whose reviewer turns cannot be found is unread, never 0,
   assert.equal(record.reviews?.[0].tokens, undefined);
 
   const fresh = heldRun(new Map([[LABEL, "h1"]]), { at: T0 + 30 * MIN });
-  const { outcomeRun: _none, ...unrecorded } = fresh.queue().entries[0];
+  const unrecorded = withoutKeys(fresh.queue().entries[0], "outcomeRun");
   fresh.ctx.store.set({ entries: [unrecorded] } as unknown as Queue);
   await recordReview(fresh.ctx, { pr: PR, head: "h1", verdict: "convinced", posted: T0 + 22 * MIN });
   assert.deepEqual(readOutcomes(outcomesPath(fresh.stateDir)), [], "no round of the run has ended, so there is no record to add a review to");

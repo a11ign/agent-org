@@ -6,22 +6,22 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { MergeFlow } from "../../plugins/contracts/code-host.ts";
 import { createFakeCodeHost } from "../../plugins/fakes/code-host.ts";
+import { FakeClock } from "../../packaging/fixtures/fake-clock.ts";
 import { poolFixture } from "../pool-fixture.ts";
 import type { Entry, Queue } from "../queue/queue-entries-and-outcomes.ts";
 import { finish } from "../queue/queue-transitions.ts";
-import { ARM, FIRST_FLOW_NOTE, HEAD, HOUR_NOTE, LINE, MINUTE, NOW, NO_FLOW, PR, PRS, REPO, flowOf, read } from "./not-merging.test.support.ts";
-import { mergeNote } from "./not-merging.ts";
+import { ARM, FIRST_FLOW_NOTE, HEAD, HOUR_NOTE, LINE, MINUTE, NOW, NO_FLOW, PR, PRS, REPO, flowOf } from "./not-merging.test.support.ts";
 import { runStatus } from "./pull-status-and-notes.ts";
 import { reasonOf } from "./run-reason.ts";
 import type { ViewEntry } from "./view-types-and-filters.ts";
 
 // The pool: its watch reads the pull request, stamps it from its own clock, records the reason, and sets the run's mergeNote.
 function approvedPool({ files = ["README.md"], flow = NO_FLOW as MergeFlow | null, kind = "ready-pr" as "ready-pr" | "draft-pr" } = {}) {
-  const clock = { now: NOW };
+  const clock = new FakeClock(NOW);
   const host = createFakeCodeHost("worker-bot");
   host.seedPull(REPO, 10, { head: HEAD, files, queue: { queued: false, removals: [] }, feedback: { reviewDecision: "approved", verdictAtHead: "approved", armed: false } });
   if (flow !== null) host.seedMergeFlow(REPO, flow);
-  const fixture = poolFixture({ keys: ["A11-257"], now: () => clock.now });
+  const fixture = poolFixture({ keys: ["A11-257"], now: () => clock.now() });
   fixture.store.set(finish(fixture.store.get(), "A11-257", { kind, prs: PRS }, NOW - 5 * MINUTE));
   const pool = fixture.restart({ codeHost: host });
   const entry = () => fixture.entry("A11-257") as Entry & ViewEntry;
@@ -29,8 +29,8 @@ function approvedPool({ files = ["README.md"], flow = NO_FLOW as MergeFlow | nul
 }
 
 /** The pool's watch, read `minutes` after the first read. */
-const watchAt = async ({ clock, pool }: Readonly<{ clock: { now: number }; pool: { watchFeedback(): Promise<void> } }>, minutes: number): Promise<void> => {
-  clock.now = NOW + minutes * MINUTE;
+const watchAt = async ({ clock, pool }: Readonly<{ clock: FakeClock; pool: { watchFeedback(): Promise<void> } }>, minutes: number): Promise<void> => {
+  clock.set(NOW + minutes * MINUTE);
   await pool.watchFeedback();
 };
 
@@ -128,7 +128,7 @@ test("A11-291: a note set on a run whose pull request then merges or whose ticke
   for (const settled of [{ pullStates: { [PR]: "merged" } }, { pullStates: { [PR]: "closed" } }, { trackerState: "completed" }, { trackerState: "canceled" }]) {
     const { clock, pool, entry, store } = approvedPool({ files: ["README.md", ARM] });
     await pool.watchFeedback();
-    clock.now = NOW + MINUTE;
+    clock.set(NOW + MINUTE);
     assert.equal(entry().mergeNote, FIRST_FLOW_NOTE);
     store.set({ ...store.get(), entries: store.get().entries.map((e) => ({ ...e, ...settled })) } as Queue);
     await pool.watchFeedback();

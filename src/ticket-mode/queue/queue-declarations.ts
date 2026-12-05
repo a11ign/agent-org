@@ -11,6 +11,7 @@ import type { BlockerPullDeclared, PartialOverruled, PullDeclared } from "../boa
 import { replace, type Entry, type Queue } from "./queue-entries-and-outcomes.ts";
 import { declarationOf, pullsNamedIn, saysCompletesOnMerge, saysNothingRemains, type Declaration } from "../ticket-references.ts";
 import type { Keywords } from "../source.ts";
+import { withoutKeys } from "../../lib/without-keys.ts";
 
 /** One merged pull request's body, read: its address, and what the body declares of the ticket (null for nothing). */
 export type ReadDeclaration = Readonly<{ url: string; declaration: Declaration | null }>;
@@ -92,7 +93,7 @@ export function declaredByBlockerPull(body: string, key: string, pullCount: numb
 export function recordDeclared(queue: Queue, key: string, declared: PullDeclared, closing: string): Queue {
   return replace(queue, key, (entry) => {
     if (entry.phase !== "finished") return entry;
-    const { partialOverruled: _earlier, ...rest } = entry;
+    const rest = withoutKeys(entry, "partialOverruled");
     const pull = declared.kind === "partial" ? `Partial: ${declared.remains}` : `${closing} ${key}`;
     return { ...followed(rest, declared, pull), declared };
   });

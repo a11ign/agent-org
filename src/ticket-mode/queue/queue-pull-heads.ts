@@ -8,6 +8,7 @@ import type { PullHead } from "../board-view/view-types-and-filters.ts";
 import { find, replace, type Queue } from "./queue-entries-and-outcomes.ts";
 import { logEvent, logOf, shortReason, type RunEvent } from "./run-log.ts";
 import { settleStandoff } from "./queue-standoff.ts";
+import { withoutKeys } from "../../lib/without-keys.ts";
 
 /** Record the commit each open pull request of a finished run was at when it ended, by URL (A11-153). Kept on top of what is there, so a URL not read keeps its head. */
 export function recordOutcomeHeads(queue: Queue, key: string, heads: Readonly<Record<string, string>>): Queue {
@@ -74,11 +75,11 @@ function withNote(queue: Queue, key: string, note: string | null, isOwn: (text: 
   return replace(queue, key, (entry) => {
     if (entry.phase !== "finished") return entry;
     if (note === null) {
-      const { handedBack: _cleared, ...rest } = entry;
+      const rest = withoutKeys(entry, "handedBack");
       return isOwn(entry.handedBack) ? rest : entry;
     }
     const other = entry.handedBack !== undefined && !isOwn(entry.handedBack);
-    const { handedBack: _own, ...without } = entry;
+    const without = withoutKeys(entry, "handedBack");
     if (other || !WAITS_ON_REVIEW.has(workStatus(without))) return entry;
     return { ...entry, handedBack: note };
   });

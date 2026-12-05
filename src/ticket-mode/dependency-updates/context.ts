@@ -42,8 +42,19 @@ export type DependencySweepDeps = Readonly<{
 /** What a sweep remembers between sweeps, in memory only: the lines it has said, and the count that keeps its run ids apart. */
 export type Memory = { readonly said: Set<string>; sequence: number };
 
-/** One sweep: the dependencies, the state it read, the way to write it back, and what is remembered. */
-export type SweepContext = Readonly<{ deps: DependencySweepDeps; state: DependencyState; commit: () => void; memory: Memory }>;
+/**
+ * One sweep: the dependencies, the state it read, the way to write it back, and what is remembered. `record` sets a key's entry, written back at the next `commit`; `recordRerun` records the head a group's failed checks were
+ * rerun at, and `forgetReruns` forgets the heads of pull requests by their `owner/name#number`, each writing the state back when it changed it.
+ */
+export type SweepContext = Readonly<{
+  deps: DependencySweepDeps;
+  state: DependencyState;
+  commit: () => void;
+  memory: Memory;
+  record: (key: string, entry: Entry) => void;
+  recordRerun: (recorded: string, head: string) => void;
+  forgetReruns: (recorded: readonly string[]) => void;
+}>;
 
 
 /** Says a line once however many sweeps reach it: a skip or a refusal that stands is one line, not one per sweep. */

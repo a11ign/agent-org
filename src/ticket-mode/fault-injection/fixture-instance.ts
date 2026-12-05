@@ -48,8 +48,19 @@ const PORTS = { port: 47_901, uiPort: 47_902 } as const;
 /** What the herdr calls of an instance that is gone fail with, and what the write that ended it threw. */
 const INSTANCE_GONE = "the instance was restarted by an update";
 
-/** One instance of the board: whether its process is still running. A restart leaves the old one's flag false for ever. */
-type Life = { alive: boolean };
+/** One instance of the board: whether its process is still running. A restart ends the old one for ever. */
+class Life {
+  #alive = true;
+
+  get alive(): boolean {
+    return this.#alive;
+  }
+
+  /** The instance's process is gone: from now on its writes to the queue are lost and its herdr calls fail. */
+  end(): void {
+    this.#alive = false;
+  }
+}
 
 /**
  * A tracker the fixture's board reads in place of the contract's in-memory fake (A11-447): the block the throwaway host file names it by, the source built from that block once the host file is read back,
@@ -96,7 +107,8 @@ export function fixtureInstance({ keys, max = keys.length, tracker: chosen }: Fi
     git: async (_cwd, args) => { throw new Error(`the fixture runs no git (git ${args.join(" ")})`); },
     restartReads: herdr.restartReads, calls, paneEnv: (pane) => herdr.envs.get(pane) ?? null, drain: memoryDrain(), startUpdate: () => {},
   };
-  const instances = instancesOf(hold, deps, herdr, dir);
+  const queueFile: QueueStore = { get: () => hold.current, set: (next) => { hold.current = next; } };
+  const instances = instancesOf(queueFile, deps, herdr, dir);
   const sweepWhenDue = sweepsOf(clock, instances.pool);
   /** Moves the clock by `ms` and runs one pass of the board, the reads it began, and the sweeps that are due; then GitHub moves the pull requests. A pass the restart lands on ends where the instance did. */
   const pass = async (ms = 0): Promise<void> => {
@@ -117,7 +129,10 @@ export function fixtureInstance({ keys, max = keys.length, tracker: chosen }: Fi
   const dispose = (): void => rmSync(dir, { recursive: true, force: true });
   return {
     dir, settings, source: deps.source, queue: () => hold.current, queueTickets, entry, pool: instances.pool, pass, restartOnStart: instances.restartOnStart, restart: instances.restart, ...workersOf(keys, settings, herdr, clock, hold),
-    herdr, linearDown, tracker, codeHost, pulls, calls, serviceStarts, now, dispose,
+    herdr, tracker, codeHost, pulls, calls, serviceStarts, now, dispose,
+    linearGoesDown: (): void => { linearDown.on = true; },
+    linearComesBack: (): void => { linearDown.on = false; },
+    codeHostCannotRerunRuns: (): void => { delete (codeHost as { rerunRuns?: unknown }).rerunRuns; },
   };
 }
 
@@ -175,14 +190,14 @@ function sweepsOf(clock: Clock, pool: () => ReturnType<typeof createPool>): () =
  * The board's instances over one queue and one herdr, an update apart. The running one's pool is `pool()`. `restartOnStart(key)` arms the update's restart on the next `workspace create` of `key`'s: that call ends the instance, and from then
  * on its writes to the queue are lost and its herdr calls fail. `restart()` starts the next version's instance and reconciles it.
  */
-function instancesOf(hold: QueueHold, deps: PoolDeps, herdr: FaultyHerdr, dir: string) {
+function instancesOf(queueFile: QueueStore, deps: PoolDeps, herdr: FaultyHerdr, dir: string) {
   /** The label whose `workspace create` the armed restart lands on, or null for none armed. */
   const restartAt: { label: string | null } = { label: null };
-  const storeOf = (life: Life): QueueStore => ({ get: () => hold.current, set: (next) => { if (life.alive) hold.current = next; } });
+  const storeOf = (life: Life): QueueStore => ({ get: queueFile.get, set: (next) => { if (life.alive) queueFile.set(next); } });
   const herdrOf = (life: Life): Herdr => (args) => {
     if (restartAt.label !== null && args.includes("create") && args.includes(restartAt.label)) {
       restartAt.label = null;
-      life.alive = false;
+      life.end();
       // Said in the board's journal, so a line the dead instance's pending work writes after this is not read as the board's word on a run.
       process.stderr.write(`fault-injection: ${INSTANCE_GONE}; what that instance says after this is lost with it\n`);
     }
@@ -190,7 +205,7 @@ function instancesOf(hold: QueueHold, deps: PoolDeps, herdr: FaultyHerdr, dir: s
     return herdr.run(args);
   };
   const poolOf = (life: Life, version: number) => createPool(storeOf(life), { ...deps, herdr: herdrOf(life), hook: { ...deps.hook, bin: join(dir, `tool-${version}`, "src", "bin.ts") } });
-  const running = { life: { alive: true } as Life, version: 1 };
+  const running = { life: new Life(), version: 1 };
   let pool = poolOf(running.life, running.version);
   return {
     pool: () => pool,
@@ -200,8 +215,8 @@ function instancesOf(hold: QueueHold, deps: PoolDeps, herdr: FaultyHerdr, dir: s
     restartOnStart: (key: string): void => { restartAt.label = herdrName(key); },
     /** The instance starts again on the next version, over the same queue, herdr and state folder, and reconciles what it finds, as it does when it starts. */
     restart: async (): Promise<void> => {
-      running.life.alive = false;
-      running.life = { alive: true };
+      running.life.end();
+      running.life = new Life();
       running.version += 1;
       pool = poolOf(running.life, running.version);
       await pool.reconcile();

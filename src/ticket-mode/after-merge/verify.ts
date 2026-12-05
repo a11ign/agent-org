@@ -8,10 +8,11 @@
 // THE MIGRATION IS A PASS, NOT A SWEEP OF GUESSES. On release 47 checks stood open, 41 of them on "Chairman session". A one-time planner pass (a run of the same kind) re-reads each one and rewrites it as a `board` or an `agent` check, or marks it
 // superseded with a reason (a machine is frozen or no longer in use, the cutover plainly happened). A check the pass did not answer is given to an agent, so none is left on a runner that no longer exists.
 import { closeCheck, evidenceRefusal, isUnmigrated, type CheckRecord, type ChecksFile, type PlannedCheck } from "./checks.ts";
-import { plannedFrom, PLANNED_EVIDENCE_CHARS, AFTER_MERGE_CHECKS_HEADING } from "./plan-section.ts";
+import { plannedFrom, PLANNED_EVIDENCE_CHARS } from "./plan-section.ts";
 import { ESCALATION_IDS } from "../escalation.ts";
 import { OBSERVE_FORMS } from "./observe.ts";
 import { capabilityOf, CAPABILITY_CHARS } from "./capability.ts";
+import { withoutKeys } from "../../lib/without-keys.ts";
 
 /** The model and effort a verifier run, and the migration pass, run on: a short, bounded job. */
 export const VERIFIER_MODEL = "sonnet";
@@ -174,7 +175,7 @@ export function applyMigration(file: ChecksFile, entries: readonly MigrationEntr
 
 /** The check rewritten as the pass says: its new runner, escalation item, watch (begun at `now`) and evidence, with what it was recorded as. Whatever the old runner had sent or marked overdue is cleared. PURE. */
 function rewritten(check: CheckRecord, planned: PlannedCheck, now: number): CheckRecord {
-  const { sentAt: _sent, overdueAt: _overdue, handedOff: _handed, observe: _watch, escalation: _item, ...kept } = check;
+  const kept = withoutKeys(check, "sentAt", "overdueAt", "handedOff", "observe", "escalation");
   return { ...kept, runner: planned.runner, ...(planned.escalation === undefined ? {} : { escalation: planned.escalation }), ...(planned.observe === undefined ? {} : { observe: { spec: planned.observe, from: now } }),
     ...(planned.window === undefined ? {} : { windowMs: planned.window }), evidence: planned.evidence, migrated: { from: check.runner, at: now } };
 }

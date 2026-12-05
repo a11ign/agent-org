@@ -90,7 +90,10 @@ function board() {
     await tick();
     await tick();
   };
-  return { store, clock, tracker, version, source: source as Partial<typeof source>, queued, logs, tick, fire, filed, finish, queuePath, requests: () => store.get().writers ?? [], record: () => loadState(join(stateDir, "tickets", DEPENDENCY_TICKETS_FILE)).tickets };
+  const forgetPullStates = (): void => { delete (source as Partial<typeof source>).pullStates; };
+  const versionUnknown = (why: string | null): void => { version.unknown = why; };
+  const pullsUnreadable = (): void => { tracker.pullsUnreadable = true; };
+  return { store, clock, tracker, version, queued, logs, tick, fire, filed, finish, queuePath, forgetPullStates, versionUnknown, pullsUnreadable, requests: () => store.get().writers ?? [], record: () => loadState(join(stateDir, "tickets", DEPENDENCY_TICKETS_FILE)).tickets };
 }
 
 test("A11-461: a wait fires the signal after more than thirty minutes, naming what waits, since when and why, and not before", async () => {
@@ -156,7 +159,7 @@ test("A11-487: the kind is filed again, as the next ticket naming only the new c
   const shapes: [string, Record<string, PullState>, (b: ReturnType<typeof board>) => void][] = [
     ["a closed ticket that links no pull request", {}, () => {}],
     ["a closed ticket whose pull requests did not merge", { [FIX]: "closed", "https://github.com/a11ign/agent-org/pull/2146": "open" }, () => {}],
-    ["a tracker that cannot say which pull requests a ticket links", {}, (each) => { delete each.source.pullStates; }],
+    ["a tracker that cannot say which pull requests a ticket links", {}, (each) => each.forgetPullStates()],
   ];
   for (const [shape, pulls, ready] of shapes) {
     const b = await recurring(pulls, ready);
@@ -243,19 +246,19 @@ test("A11-516: once the board runs a version that contains the closed ticket's p
 });
 
 test("A11-516: when the board cannot tell whether its version contains the closed ticket's pull request, nothing is filed that tick and the sweep says why once", async () => {
-  const b = await recurring({ [FIX]: "merged" }, (each) => { each.version.unknown = "git cannot read the history of v0.372.2"; });
+  const b = await recurring({ [FIX]: "merged" }, (each) => each.versionUnknown("git cannot read the history of v0.372.2"));
   await b.tick();
   assert.equal(b.requests().length, 1, "nothing is filed");
   assert.deepEqual(firingIds(b), ["verdict-not-posted:A11-10", "verdict-not-posted:A11-20"]);
   assert.equal(b.logs.filter((line) => line.includes("whether the board runs A11-700's fix cannot be told (git cannot read the history of v0.372.2), and until it can")).length, 1, "and says why once");
-  b.version.unknown = null;
+  b.versionUnknown(null);
   b.version.contains.add(FIX);
   await b.tick();
   assert.equal(b.requests().length, 2, "the next tick that can tell files it");
 });
 
 test("A11-516: a closed ticket whose pull requests the tracker cannot read files nothing that tick and says why once", async () => {
-  const b = await recurring({}, (each) => { each.tracker.pullsUnreadable = true; });
+  const b = await recurring({}, (each) => each.pullsUnreadable());
   await b.tick();
   assert.equal(b.requests().length, 1);
   assert.equal(b.logs.filter((line) => line.includes("whether the board runs A11-700's fix cannot be told (its pull requests cannot be read: the tracker is down), and until it can")).length, 1);

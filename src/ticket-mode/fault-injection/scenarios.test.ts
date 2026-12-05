@@ -72,7 +72,7 @@ test("check cancelled, on a code host that cannot rerun a run: neither pull requ
     ...cancelled,
     name: "check-cancelled-no-rerun",
     inject: async (fixture, crew) => {
-      delete (fixture.codeHost as { rerunRuns?: unknown }).rerunRuns;
+      fixture.codeHostCannotRerunRuns();
       await cancelled.inject(fixture, crew);
     },
   };

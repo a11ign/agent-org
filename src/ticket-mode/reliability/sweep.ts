@@ -11,6 +11,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { withinTime } from "../../install/time-limit.ts";
+import { attemptAsync } from "../../lib/attempt.ts";
 import { toolPinOf } from "../pool-pin.ts";
 import { log, messageOf, update } from "../pool-state.ts";
 import type { PoolContext } from "../pool-context.ts";
@@ -21,6 +22,7 @@ import { BACKFILLED, figureOfDescription, readFigure, RELIABILITY_LABEL } from "
 import { reopenComment, readingsOf } from "./text.ts";
 import { changeWatches, loadWatches, reliabilityWatchesPath, type WatchesFile } from "./store.ts";
 import { advance, newWatch, owesReopen, reopened, reopenStepDone, type Facts, type Watch } from "./watch.ts";
+import { withoutKeys } from "../../lib/without-keys.ts";
 
 /** The state a reopened ticket is put in when the board's settings name no working state: the one a team starts its work in. */
 const REOPEN_STATE = "Todo";
@@ -107,22 +109,26 @@ export async function syncReliabilityWatches(ctx: PoolContext): Promise<void> {
   sweeping.add(ctx);
   const path = reliabilityWatchesPath(ctx.settings.stateDir);
   try {
-    const enrolment = changeWatches(path, (file) => enrolled(file, ctx.store.get(), ctx.now()));
-    const completed = await completedAmong(ctx, Object.values(enrolment.watches).filter(({ state }) => state !== "held").map(({ key }) => key));
-    changeWatches(path, (file) => {
-      const watches = Object.fromEntries(Object.entries(file.watches).map(([key, was]) => {
-        const merged = notingFixRelease(ctx, was);
-        const watch = completed?.get(key) === true ? notingHandFix(ctx, merged) : merged;
-        return [key, advance(watch, factsOf(ctx, watch, completed))];
-      }));
-      return JSON.stringify(watches) === JSON.stringify(file.watches) ? file : { watches };
-    });
-    await reopenOwed(ctx, path);
-  } catch (err) {
-    log(`the reliability watches in ${path} could not be swept: ${messageOf(err)}`);
+    const swept = await attemptAsync(() => sweepWatches(ctx, path));
+    if (!swept.ok) log(`the reliability watches in ${path} could not be swept: ${messageOf(swept.error)}`);
   } finally {
     sweeping.delete(ctx);
   }
+}
+
+/** Enrol the tickets of `ctx`'s queue in the watches at `path`, advance each watch by what the tracker and `/api/health` say, and finish the reopens they owe. */
+async function sweepWatches(ctx: PoolContext, path: string): Promise<void> {
+  const enrolment = changeWatches(path, (file) => enrolled(file, ctx.store.get(), ctx.now()));
+  const completed = await completedAmong(ctx, Object.values(enrolment.watches).filter(({ state }) => state !== "held").map(({ key }) => key));
+  changeWatches(path, (file) => {
+    const watches = Object.fromEntries(Object.entries(file.watches).map(([key, was]) => {
+      const merged = notingFixRelease(ctx, was);
+      const watch = completed?.get(key) === true ? notingHandFix(ctx, merged) : merged;
+      return [key, advance(watch, factsOf(ctx, watch, completed))];
+    }));
+    return JSON.stringify(watches) === JSON.stringify(file.watches) ? file : { watches };
+  });
+  await reopenOwed(ctx, path);
 }
 
 /** Finish the reopen each watch of `path` owes. */
@@ -136,11 +142,10 @@ async function reopenOwed(ctx: PoolContext, path: string): Promise<void> {
 async function doStep(ctx: PoolContext, path: string, key: string, step: Step): Promise<void> {
   const watch = loadWatches(path).watches[key];
   if (watch === undefined || !step.owed(watch)) return;
-  try {
+  const done = await attemptAsync(async () => {
     if (await step.run(watch)) changeWatches(path, (file) => ({ watches: { ...file.watches, [key]: step.record(file.watches[key] ?? watch) } }));
-  } catch (err) {
-    log(`${key}: the board could not ${step.name}, and tries again at the next refresh: ${messageOf(err)}`);
-  }
+  });
+  if (!done.ok) log(`${key}: the board could not ${step.name}, and tries again at the next refresh: ${messageOf(done.error)}`);
 }
 
 /** The facts of one sweep for `watch`: the clock, whether its ticket is completed and its fix installed, and the figure it names as `/api/health` serves it now. */
@@ -201,7 +206,7 @@ function notingHandFix(ctx: PoolContext, watch: Watch): Watch {
 function notingFixRelease(ctx: PoolContext, watch: Watch): Watch {
   if (watch.reopenedAt === undefined || fixMerges(ctx, watch).length === 0) return watch;
   if (watch.releaseAtFix !== undefined && watch.closeTakenForFix !== true) return watch;
-  const { closeTakenForFix: _byHand, ...rest } = watch;
+  const rest = withoutKeys(watch, "closeTakenForFix");
   return { ...rest, releaseAtFix: releaseOf(toolPinOf(ctx).toolRoot) };
 }
 
@@ -237,6 +242,6 @@ function withTicketsFigure(watch: Watch | undefined, ticket: Ticket): Watch {
   const why = parsed.kind === "refused" ? parsed.why : parsed.kind === "none" ? "its Done-when has no `Figure:` line" : undefined;
   if (watch === undefined) return newWatch({ key: ticket.key, title: ticket.title, url: ticket.url, origin: "ticket" }, spec, why);
   if (watch.origin === "backfill" || watch.state === "held") return watch;
-  const { why: _was, ...rest } = watch;
+  const rest = withoutKeys(watch, "why");
   return { ...rest, title: ticket.title, spec, ...(why === undefined ? {} : { why }) };
 }
