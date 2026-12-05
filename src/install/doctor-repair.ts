@@ -18,8 +18,11 @@ import { loadedCodeHost } from "../plugins/code-host-slot.ts";
 import { type Edit, spliceJson } from "../ticket-mode/json-edit.ts";
 import { ensureCloned } from "../ticket-mode/org-repos.ts";
 import { defaultGit } from "../ticket-mode/worktree.ts";
+import { ensureBun, realBunDeps } from "./bun.ts";
 import { installHerdr, realHerdrInstallDeps } from "./herdr-install.ts";
+import { reinstallPlugin } from "./herdr-upkeep.ts";
 import { hostFilePath, readOrNull, TOOL_ROOT, type Env } from "./paths.ts";
+import { defaultServiceDeps } from "./service.ts";
 import { fetchMissingUiBuild } from "./tool-install.ts";
 import { writeAtomic } from "./write-atomic.ts";
 
@@ -59,6 +62,8 @@ export type RepairSeams = Readonly<{
   fetchUiBuild: () => { line: string; failed: boolean };
   /** Clones the repository `owner/name` beside the machine's other clones and records it in the host file's `clones`, and answers the key; THROWS with the reason. */
   cloneRepository: (fullName: string, clones: Readonly<Record<string, string>>) => Promise<string>;
+  /** Installs bun when this machine has none, then reinstalls the herdr plugin `repo` (`owner/repo`) where it is and makes the terminal run it, as the update moves one (A11-469), and answers what it did; THROWS with the reason. */
+  reinstallHerdrPlugin: (repo: string) => Promise<string>;
 }>;
 
 /** A row that the runner looks at: one that failed, or one that warns. */
@@ -193,8 +198,18 @@ export function realRepairSeams({ env, home, platform, arch }: Readonly<{ env: E
       const name = fullName.slice(fullName.indexOf("/") + 1);
       return ensureCloned({ name, fullName }, { clones: { ...clones }, hostFile: hostFilePath(env, home, readOrNull), codeHost: loadedCodeHost(env), git: defaultGit });
     },
+    reinstallHerdrPlugin: async (repo) => {
+      if (underTests(env)) throw new Error(UNDER_TESTS);
+      const bun = await ensureBun(realBunDeps({ home, env, platform, arch }));
+      const { herdrPluginWiring } = await importUpdate();
+      const did = reinstallPlugin(herdrPluginWiring(defaultServiceDeps()), repo);
+      return bun.installed ? `installed bun at ${bun.path}; ${did}` : did;
+    },
   };
 }
+
+/** `update.ts`, imported when a repair needs it: it runs `repairAll` from this module, so a static import would be a cycle. */
+const importUpdate = (): Promise<typeof import("./update.ts")> => import("./update.ts");
 
 const stampOf = (now: Date): string => now.toISOString().replace(/[:.]/g, "-");
 /** The permission bits of a file's mode. */

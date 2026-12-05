@@ -393,7 +393,7 @@ function deps(over: Partial<DoctorDeps> = {}): DoctorDeps {
     probe: async ({ port }) => (port === 4800 || port === 4801 ? 200 : null), fetch: linearLabels(),
     hostPlace: async () => ({ kind: "unreadable", reason: "this test reads no host place" }),
     platform: "linux", arch: "x64", herdrPlace: () => UNIT_PLACE, updateStatus: () => ({ kind: "absent" }), drain: () => ({ kind: "none" }),
-    herdrIntegrations: integrationsSaying(INTEGRATIONS), herdrVersion: () => "herdr 0.9.3", herdrPlugins: () => null, herdrStatus: () => ({ kind: "absent" }),
+    herdrIntegrations: integrationsSaying(INTEGRATIONS), herdrVersion: () => "herdr 0.9.3", herdrPlugins: () => null, exists: () => true, herdrStatus: () => ({ kind: "absent" }),
     uiBuild: () => ({ found: "/home/me/.agent-org/tool/versions/v0.280.0/ui-build", declared: true, looked: "/home/me/.agent-org/tool/versions/v0.280.0/ui-build", version: "v0.280.0" }),
     runs: () => [], longWaits: () => [], boardFigures: async () => null, reliabilityWatches: () => null, watchdog: () => null, instanceVersion: () => "v0.280.0", pluginCopies: () => [], releaseTags: () => [],
     plugins: () => ({ states: { readable: true, plugins: [] }, unreachable: [], rows: [], contracts: [] }), reviewing: gateLoads(),
@@ -1352,9 +1352,19 @@ test("A11-287: a step the last update recorded as not taking for the newest rele
   const old = JSON.stringify([copy("devswha.herdr-web-ui", "v0.4.13", 1)]);
   const row = (await herdrRows({ herdrStatus: () => newestSeen("v0.4.16", failed), herdrPlugins: () => old }))[WEB];
   assert.deepEqual([row.ok, row.detail], [false, "at v0.4.13, the newest release is v0.4.16, and `herdr plugin install devswha/herdr-web-ui --ref v0.4.16 -y` did not take: error: bun install failed"]);
-  assert.equal(row.fix, "run `herdr plugin install devswha/herdr-web-ui --ref v0.4.16 -y` by hand and read its output; `agent-org update` stops reporting this once the plugin is current and no older copy is listed");
+  assert.equal(row.fix, "run `herdr plugin install devswha/herdr-web-ui --ref v0.4.16 -y` by hand and read its output; `agent-org update` tries it again each run, and stops reporting this once it takes");
   const newer = (await herdrRows({ herdrStatus: () => newestSeen("v0.4.17", failed), herdrPlugins: () => old }))[WEB];
   assert.deepEqual([newer.ok, newer.warning], [true, true], "a newer release is out: the update tries it, so this is the ordinary warning");
+});
+
+test("A11-500: an installed herdr plugin whose folder has no node_modules or no dist fails, whatever release it is at (A11-469)", async () => {
+  const gone = (missing: readonly string[]) => (path: string) => !missing.some((folder) => path === `/h/p/devswha.herdr-web-ui-1/${folder}`);
+  const both = (await herdrRows({ herdrStatus: () => SEEN, herdrPlugins: () => web("v0.4.13"), exists: gone(["node_modules", "dist"]) }))[WEB];
+  assert.deepEqual([both.ok, both.detail, both.fix], [false, "at v0.4.13, and its folder /h/p/devswha.herdr-web-ui-1 has no node_modules and no dist, so it cannot run", "run `agent-org doctor --fix`, which installs bun when this machine has none and reinstalls it; `agent-org update` reinstalls it too where bun is installed"]);
+  const dist = (await herdrRows({ herdrStatus: () => SEEN, herdrPlugins: () => web("v0.4.12"), exists: gone(["dist"]) }))[WEB];
+  assert.deepEqual([dist.ok, dist.detail], [false, "at v0.4.12, and its folder /h/p/devswha.herdr-web-ui-1 has no dist, so it cannot run"], "the missing build is the row, not the warning that it is behind");
+  const built = (await herdrRows({ herdrStatus: () => SEEN, herdrPlugins: () => web("v0.4.13") }))[WEB];
+  assert.deepEqual([built.ok, built.warning], [true, undefined]);
 });
 
 test("A11-184: a herdr status file that cannot be read fails one row, with the command that writes it again", async () => {
@@ -1673,6 +1683,7 @@ function recordingSeams(host = HOST): { calls: string[]; seams: RepairSeams } {
       editHostFile: (edits) => { const made = edits(JSON.parse(host) as Record<string, unknown>); calls.push(`edit host ${JSON.stringify(made)}`); return made.length === 0 ? null : "/home/me/host.json.before"; },
       fetchUiBuild: () => { calls.push("fetch ui build"); return { line: "fetched", failed: false }; },
       cloneRepository: async (repo) => { calls.push(`clone ${repo}`); return repo.split("/")[1]; },
+      reinstallHerdrPlugin: async (repo) => { calls.push(`reinstall herdr plugin ${repo}`); return `reinstalled ${repo}`; },
     },
   };
 }
@@ -1709,6 +1720,18 @@ test("A11-500: herdr's integrations are installed as the update installs them, a
   const unreadable = await repairedOn({ herdrIntegrations: () => ({ status: 1, stdout: "", stderr: "herdr: no server" }) });
   assert.deepEqual(unreadable.calls, ["herdr integration install claude", "herdr integration install codex"]);
   assert.deepEqual((await repairedOn({ herdrStatus: () => ({ kind: "unreadable", why: "not JSON" }) })).calls, ["agent-org update"]);
+});
+
+test("A11-500: a herdr plugin whose build is gone is reinstalled, and a step the update recorded as failing runs the update, which tries it again", async () => {
+  const unbuilt = await repairedOn({ herdrPlugins: () => web("v0.4.13"), exists: (path) => !path.endsWith("/dist") });
+  assert.deepEqual(unbuilt.calls, ["reinstall herdr plugin devswha/herdr-web-ui"]);
+  assert.deepEqual(unbuilt.lines, ["repaired herdr plugin devswha/herdr-web-ui: reinstalled devswha/herdr-web-ui"]);
+  const inUpdate = await repairedOn({ herdrPlugins: () => web("v0.4.13"), exists: (path) => !path.endsWith("/dist") }, { context: "update" });
+  assert.deepEqual(inUpdate.calls, [], "the update's own upkeep reinstalls it: no second build in the same run");
+  assert.match(inUpdate.lines.join("\n"), /^left to the update that is running now: herdr plugin devswha\/herdr-web-ui: /);
+  const failed = { command: "herdr plugin install devswha/herdr-web-ui --ref v0.4.13 -y", tag: "v0.4.13", output: "error: bun install failed", at: "2026-10-25T09:50:00.000Z" };
+  const recorded = await repairedOn({ herdrPlugins: () => web("v0.4.12"), herdrStatus: () => newestSeen("v0.4.13", failed) });
+  assert.deepEqual(recorded.calls, ["agent-org update"]);
 });
 
 test("A11-500: herdr at another version than its pin is frozen, and left for a person", async () => {
