@@ -1,5 +1,5 @@
 // no-token: gh -- herdr, the tracker and the clock are all injected; nothing is spawned
-// A11-288: a plan whose `## After-merge checks` section the board refuses goes back to its planner, twice, and then to the person's session, never to the chairman
+// A11-288, A11-493: a refused `## After-merge checks` section goes back to its planner twice, the second time to convert its checks to agent checks; never to the person's session
 import { createSettledPool } from "./pool-settled-fixture.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -10,9 +10,8 @@ import { createFakeCodeHost } from "../plugins/fakes/code-host.ts";
 import { createFakeTracker, fakeTicket } from "../plugins/fakes/tracker.ts";
 import { batchDir, herdrName, type QueueStore } from "./pool.ts";
 import { fakeHerdr } from "./pool-fixture.ts";
-import { MAX_ASK_CHARS } from "./wait-on/wait-parse.ts";
 import { AFTER_MERGE_CHECKS_FORMAT, AFTER_MERGE_CHECKS_HEADING } from "./after-merge/plan-section.ts";
-import { MAX_SEND_BACKS, SENT_BACK_FILE } from "./pool-plan-send-back.ts";
+import { CONVERT_TO_AGENT, MAX_SEND_BACKS, SENT_BACK_FILE } from "./pool-plan-send-back.ts";
 import { clearRunDir } from "./pool-prepare.ts";
 import { waitingRuns } from "./session-answers.ts";
 import { escalationReason, OFF_LIST_PREFIX } from "./escalation.ts";
@@ -50,7 +49,7 @@ test("A11-288: an over-long Evidence line is sent back to the planner, which fix
   const file = join(run.dir, "plan-refused-1.md");
   assert.ok(prompts[0].includes(file), "the prompt names the file");
   assert.ok(!prompts[0].includes("\n"), "one line, as every board prompt is");
-  assert.match(prompts[0], /wakes you with the person's session's answer to this refusal, apply the section it gives/, "and says what to do if the session's answer wakes it");
+  assert.doesNotMatch(prompts[0], /person's session|session's answer/, "no prompt mentions the person's session (A11-493)");
   const text = readFileSync(file, "utf8");
   assert.ok(text.includes(AFTER_MERGE_CHECKS_FORMAT), "the file holds the exact format");
   assert.ok(text.includes(`${KEY}`) && text.includes(`- ${LINE}`), "and the ticket's After-merge line, with the ticket's key");
@@ -69,26 +68,46 @@ test("A11-288: the same planned outcome is not settled again while the planner w
   assert.equal(run.sent().count, 1);
 });
 
-test("A11-288: after two send-backs the third refusal goes to the person's session as a wait, never to the chairman", async () => {
+/** No ticket of `run` named in `keys` carries a `session` wait, and the session's queue lists none (A11-493). */
+function assertNoSessionWait(run: Planning, keys: readonly string[] = [KEY]): void {
+  assert.deepEqual(waitingRuns(run.store.get()), [], "the session's queue lists no wait");
+  for (const key of keys) assert.equal(run.entry(key).working?.waits, undefined, `${key} carries no wait`);
+}
+
+/** `run`'s last prompt is the conversion round (A11-493): send-back 2 of 2, on one line, asking for `agent` checks and saying nothing of the person's session. */
+function assertConversionPrompt(run: Planning): void {
+  const prompt = run.prompts().at(-1)!;
+  assert.match(prompt, /send-back 2 of 2\)/);
+  assert.ok(prompt.includes(CONVERT_TO_AGENT), "the prompt asks the planner to convert the refused checks to agent checks");
+  assert.ok(!prompt.includes("\n"), "on one line, as every board prompt is");
+  assert.doesNotMatch(prompt, /person's session|session's answer/, "and says nothing of the person's session");
+}
+
+test("A11-493: a second refusal of the After-merge checks section asks the planner to convert the refused checks to agent checks, with no session wait", async () => {
   const run = await planning();
-  for (let n = 1; n <= MAX_SEND_BACKS; n += 1) {
-    await run.writes({ [KEY]: TOO_LONG });
-    assert.equal(run.prompts().length, n);
-  }
-  assert.equal(waitingRuns(run.store.get()).length, 0, "not yet");
   await run.writes({ [KEY]: TOO_LONG });
+  assert.ok(!run.prompts()[0].includes(CONVERT_TO_AGENT), "the first send-back only fixes the format");
+  await run.writes({ [KEY]: TOO_LONG });
+  assert.equal(run.prompts().length, 2);
+  assertConversionPrompt(run);
+  const text = readFileSync(join(run.dir, "plan-refused-2.md"), "utf8");
+  assert.match(text, /^# The board refused your plan \(send-back 2 of 2: convert the refused checks to agent checks\)/);
+  assert.ok(text.includes(CONVERT_TO_AGENT), "the file holds the conversion instructions");
+  assert.deepEqual([run.entry().phase, run.entry().outcome], ["running", undefined], "the run goes on, with no Needs you");
+  assertNoSessionWait(run);
+  await run.writes({ [KEY]: GOOD });
+  assert.deepEqual(run.attached, [KEY], "the converted plan is attached");
+});
+
+test("A11-493: after two send-backs the third refusal of the After-merge checks section ends the run, Off the escalation list, with no session wait", async () => {
+  const run = await planning();
+  for (let n = 0; n <= MAX_SEND_BACKS; n += 1) await run.writes({ [KEY]: TOO_LONG });
   assert.equal(run.prompts().length, MAX_SEND_BACKS, "no third prompt to the planner");
-  assert.equal(run.entry().outcome, undefined, "no needs-human");
-  assert.equal(run.entry().phase, "running");
-  const waiting = waitingRuns(run.store.get());
-  assert.equal(waiting.length, 1);
-  assert.equal(waiting[0].key, KEY);
-  assert.match(waiting[0].ask, /^NBF-1's plan: the board refused its ## After-merge checks section 3 times \(.*gives evidence of 250 characters/);
-  assert.ok(waiting[0].ask.includes(join(run.dir, "plan-refused-3.md")));
-  assert.ok(waiting[0].ask.length <= MAX_ASK_CHARS);
-  assert.match(run.entry().working?.reason ?? "", /^the board refused the plan's ## After-merge checks section 3 times$/);
-  assert.equal(run.entry().working?.until, run.entry().working!.at + 24 * 60 * 60 * 1000, "24 hours from the hand-off");
-  assert.equal(run.sent().count, 3);
+  const { outcome } = run.entry();
+  assert.deepEqual([run.entry().phase, outcome?.kind, outcome?.kind === "needs-human" ? outcome.escalation : "none"], ["finished", "needs-human", undefined], "it ends, naming no item of the escalation list");
+  assert.match(escalationReason(undefined, reasonOf(outcome)), new RegExp(`^${OFF_LIST_PREFIX} .*gives evidence of 250 characters.* \\(the plan was sent back to its planner 2 times already\\)$`));
+  assertNoSessionWait(run);
+  assert.equal(run.sent().count, MAX_SEND_BACKS, "the refusal that ended the run is not counted as a send-back");
 });
 
 type Planning = Awaited<ReturnType<typeof planning>>;
@@ -187,14 +206,22 @@ test("A11-484: past the send-back cap, a refusal the planner can fix ends the ru
   assert.equal(waitingRuns(run.store.get()).length, 0, "and it is not handed to the session");
 });
 
-test("A11-484: other send-backs before it never cost an After-merge checks refusal its own two: it goes to the planner, not straight to the session", async () => {
+test("A11-484, A11-493: other send-backs before it never cost an After-merge checks refusal its own two: the second converts, and the third ends the run", async () => {
   const run = await planning();
   for (let n = 1; n <= MAX_SEND_BACKS; n += 1) await run.writes({ [KEY]: UNHELD_MOVE });
   await run.writes({ [KEY]: TOO_LONG });
   assert.equal(run.prompts().length, MAX_SEND_BACKS + 1, "the planner is prompted with it");
   assert.match(run.prompts().at(-1)!, /send-back 1 of 2\): NBF-1: .*gives evidence of 250 characters/);
+  assert.ok(!run.prompts().at(-1)!.includes(CONVERT_TO_AGENT), "the first of its rounds only fixes the format");
   assert.deepEqual([waitingRuns(run.store.get()).length, run.entry().outcome], [0, undefined], "no session wait, and no Needs you");
   assert.deepEqual([run.sent().count, run.sent().afterMerge], [MAX_SEND_BACKS + 1, 1]);
+  await run.writes({ [KEY]: TOO_LONG });
+  assertConversionPrompt(run);
+  assert.deepEqual([run.entry().outcome, run.sent().afterMerge], [undefined, 2]);
+  await run.writes({ [KEY]: TOO_LONG });
+  assert.equal(run.prompts().length, MAX_SEND_BACKS + 2, "no prompt after the conversion");
+  assert.equal(run.entry().outcome?.kind, "needs-human");
+  assertNoSessionWait(run);
 });
 
 test("A11-484: a refusal the planner can fix whose planner cannot be prompted ends the run as before, saying why, and is not retried for ever", async () => {
@@ -261,15 +288,17 @@ test("A11-288: a batch with one member's section refused attaches neither member
   assert.deepEqual([run.entry(KEY).planned, run.entry(OTHER).planned, run.entry(KEY).outcome, run.entry(OTHER).outcome], [true, true, undefined, undefined]);
 });
 
-test("A11-288: a batch whose refusals pass the limit is handed to the session on every ticket of the run", async () => {
+test("A11-493: a batch whose section is refused three times ends the refused member, attaches the other, and records no session wait on any ticket of the run", async () => {
   const run = await planning({ batch: true });
-  for (let n = 0; n <= MAX_SEND_BACKS; n += 1) await run.writes({ [KEY]: TOO_LONG, [OTHER]: TOO_LONG });
+  for (let n = 1; n <= MAX_SEND_BACKS; n += 1) await run.writes({ [KEY]: GOOD, [OTHER]: TOO_LONG });
+  assertConversionPrompt(run);
+  assert.match(run.prompts().at(-1)!, /NBF-2: .*gives evidence of 250 characters/);
+  await run.writes({ [KEY]: GOOD, [OTHER]: TOO_LONG });
   assert.equal(run.prompts().length, MAX_SEND_BACKS);
-  assert.deepEqual([run.entry(KEY).outcome, run.entry(OTHER).outcome], [undefined, undefined]);
-  const waiting = waitingRuns(run.store.get());
-  assert.deepEqual(waiting.map(({ keys }) => keys), [[KEY, OTHER]], "one ask for the run");
-  assert.ok(waiting[0].ask.length <= MAX_ASK_CHARS);
-  assert.ok(run.entry(OTHER).working?.waits !== undefined, "every ticket of the run carries the wait");
+  assert.deepEqual(run.attached, [KEY], "the good plan is attached");
+  assert.equal(run.entry(OTHER).outcome?.kind, "needs-human", "the refused member ends");
+  assert.match(reasonOf(run.entry(OTHER).outcome), /gives evidence of 250 characters/);
+  assertNoSessionWait(run, [KEY, OTHER]);
 });
 
 test("A11-288: a new run starts again at no send-backs: its folder is cleared of the count", async () => {
