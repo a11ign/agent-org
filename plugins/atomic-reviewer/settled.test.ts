@@ -1,8 +1,8 @@
 // no-token: none -- herdr and the clock are injected; nothing is spawned
 /**
- * A11-519: A REVIEWER HAS ENDED ONLY WHEN IT HAS REALLY EXITED. herdr shows `unknown` for a pane with no agent detected (a seat still starting, or a codex that exited, #2534) and `idle` between the steps of a turn (a long test
- * command), and the port read either as ended at once: the pool then prompted the reviewer and started a fresh one minutes into a review that was about to land. Now a pane herdr has shown gone (`paneless`) ends it at once, and
- * `idle`, `done` or `unknown` end it only once they have held, with no working read between, for `REVIEWER_ENDED_CONFIRM_MS`.
+ * A11-519: A REVIEWER HAS ENDED ONLY WHEN IT HAS REALLY EXITED. herdr shows `unknown` for a pane with no agent detected (a seat still starting, say) and `idle` between the steps of a turn (a long test command), and the port
+ * read either as ended at once: the pool then prompted the reviewer and started a fresh one minutes into a review that was about to land. Now a pane herdr has shown gone (`paneless`) ends it at once, `idle` or `done` end it
+ * only once they have held, with no other read between, for `REVIEWER_ENDED_CONFIRM_MS`, and `unknown` alone never ends it (the plan's decision: it is not known to be anything).
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -40,14 +40,14 @@ function portFor(seat: { status: string | null; paneGone?: boolean }, { seeded =
   return { port, clock, calls };
 }
 
-test("an `unknown` reviewer whose pane herdr can still read is working on one read (a seat still starting), and ended once it has stayed so for the confirm time (a codex that exited, #2534)", async () => {
+test("an `unknown` reviewer whose pane herdr can still read is working, however long it stays so: `unknown` alone is never ended", async () => {
   await loadReviewerGate();
   const { port, clock } = portFor({ status: "unknown" });
   assert.equal(await port.settled(REF), "working");
-  clock.at += REVIEWER_ENDED_CONFIRM_MS - 1;
-  assert.equal(await port.settled(REF), "working");
-  clock.at += 1;
-  assert.equal(await port.settled(REF), "ended", "no agent in its pane all that time: its process exited");
+  clock.at += REVIEWER_ENDED_CONFIRM_MS;
+  assert.equal(await port.settled(REF), "working", "the confirm time has passed");
+  clock.at += 10 * REVIEWER_ENDED_CONFIRM_MS;
+  assert.equal(await port.settled(REF), "working", "long past it");
 });
 
 test("an `unknown` reviewer whose pane herdr has shown gone has exited: ended at once", async () => {
@@ -91,7 +91,7 @@ test("a working read between two idle reads starts the confirm time again", asyn
   assert.equal(await port.settled(REF), "ended", "the confirm time since the second idle read");
 });
 
-test("idle and unknown reads in turn are one stretch of not working: ended once the stretch has lasted the confirm time", async () => {
+test("an `unknown` read between two idle reads starts the confirm time again, as a working read does", async () => {
   await loadReviewerGate();
   const seat = { status: "idle" as string | null };
   const { port, clock } = portFor(seat);
@@ -101,7 +101,9 @@ test("idle and unknown reads in turn are one stretch of not working: ended once 
   assert.equal(await port.settled(REF), "working");
   seat.status = "idle";
   clock.at += REVIEWER_ENDED_CONFIRM_MS / 2;
-  assert.equal(await port.settled(REF), "ended", "a pane flipping between idle and no agent is never reset by it");
+  assert.equal(await port.settled(REF), "working", "idle since the unknown read only");
+  clock.at += REVIEWER_ENDED_CONFIRM_MS;
+  assert.equal(await port.settled(REF), "ended", "idle for the confirm time since the unknown read");
 });
 
 test("a reprompt that could not be sent began no turn: the idle time read before it stands", async () => {

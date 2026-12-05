@@ -23,11 +23,11 @@ import { answerDialog, readPaneDialog } from "./reviewer-dialog.ts";
 export const REVIEW_CAUSE = "draft-awaiting-verdict";
 
 /**
- * The statuses herdr shows for a reviewer that may have finished: idle or done between turns, or `unknown`, no agent detected in its pane, which is what a codex that exited leaves behind (#2534) and also what a seat still starting shows.
- * A pane shows `idle` between the steps of a turn too (a long test command, say), so none of these ends a reviewer on one read: only once it has held for {@link REVIEWER_ENDED_CONFIRM_MS} (A11-519). A reviewer whose pane herdr
- * has shown gone is marked `paneless` by the listing, and that ends it at once.
+ * The statuses herdr shows for a reviewer between turns: idle or done. A pane shows `idle` between the steps of a turn too (a long test command, say), so neither ends a reviewer on one read: only once it has held for
+ * {@link REVIEWER_ENDED_CONFIRM_MS} (A11-519). `unknown`, no agent detected in its pane, is not here: it is not known to be anything (`spareDecision`'s rule), so it is `working` for as long as it lasts, and only a pane herdr has
+ * shown gone (`paneless`, which the listing marks) ends it, at once.
  */
-const NOT_WORKING_STATUSES: readonly string[] = ["idle", "done", "unknown"];
+const BETWEEN_TURNS_STATUSES: readonly string[] = ["idle", "done"];
 
 /**
  * How long a reviewer must be read idle or done, with no other read between, before its turn is taken as over (A11-519): longer than a pause between the steps of a turn, and well inside the pool's fifteen-minute
@@ -482,26 +482,26 @@ async function settledReviewer(context: Context, { pr, head }: ReviewerRef): Pro
 }
 
 /**
- * Whether `holders`, the seat's listed agents, have ENDED, which is that they have really exited (A11-519): each is `paneless` (herdr has shown its pane gone) or not working, and, unless all are paneless, the seat has been read
- * not working, with a working read never between, for {@link REVIEWER_ENDED_CONFIRM_MS}. A working read is `working`, and clears the time `context` keeps under `key` (`label@head`).
+ * Whether `holders`, the seat's listed agents, have ENDED, which is that they have really exited (A11-519): each is `paneless` (herdr has shown its pane gone) or between turns, and, unless all are paneless, the seat has been
+ * read between turns, with no other read between, for {@link REVIEWER_ENDED_CONFIRM_MS}. Any other read (`working`, or `unknown` without `paneless`) is `working`, and clears the time `context` keeps under `key` (`label@head`).
  */
 function endedOrWorking(context: Context, key: string, holders: readonly ListedAgent[]): ReviewerSettled {
-  if (!holders.every((agent) => agent.paneless === true || NOT_WORKING_STATUSES.includes(agent.status))) {
+  if (!holders.every((agent) => agent.paneless === true || BETWEEN_TURNS_STATUSES.includes(agent.status))) {
     context.idleSince.delete(key);
     return "working";
   }
-  return holders.every((agent) => agent.paneless === true) || notWorkingForLong(context, key) ? "ended" : "working";
+  return holders.every((agent) => agent.paneless === true) || betweenTurnsForLong(context, key) ? "ended" : "working";
 }
 
-/** Whether the seat under `key` has been read not working for {@link REVIEWER_ENDED_CONFIRM_MS}, counting from the first such read `context` keeps, which this read starts when there is none. */
-function notWorkingForLong(context: Context, key: string): boolean {
+/** Whether the seat under `key` has been read between turns for {@link REVIEWER_ENDED_CONFIRM_MS}, counting from the first such read `context` keeps, which this read starts when there is none. */
+function betweenTurnsForLong(context: Context, key: string): boolean {
   const now = nowOf(context);
   const since = context.idleSince.get(key) ?? now;
   context.idleSince.set(key, since);
   return now - since >= REVIEWER_ENDED_CONFIRM_MS;
 }
 
-/** Forgets when the seat `label`'s reviewer was first read not working, for every head, in `context`: a prompt sent or a start made begins a new turn (A11-519). */
+/** Forgets when the seat `label`'s reviewer was first read between turns, for every head, in `context`: a prompt sent or a start made begins a new turn (A11-519). */
 function forgetIdle(context: Context, label: string): void {
   for (const key of [...context.idleSince.keys()]) if (key.startsWith(`${label}@`)) context.idleSince.delete(key);
 }
