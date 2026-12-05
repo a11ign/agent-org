@@ -136,8 +136,8 @@ test("pre-commit does NOT fire in a linked worktree (.git is a file there)", () 
       sandbox.run(["worktree", "add", "-b", "feature", wt]);
       writeFileSync(join(wt, "g.txt"), "content\n");
       execFileSync("git", ["add", "g.txt"], { cwd: wt, env: sandboxGitEnv() });
-      execFileSync("bash", [PRE_COMMIT], { cwd: wt, encoding: "utf8", env: sandboxGitEnv() });
-      // No throw is the assertion: the hook must exit 0 and never reach the primary-only refusal.
+      assert.doesNotThrow(() => execFileSync("bash", [PRE_COMMIT], { cwd: wt, encoding: "utf8", env: sandboxGitEnv() }),
+        "the hook must exit 0 and never reach the primary-only refusal");
     } finally {
       sandbox.run(["worktree", "remove", "--force", wt]).toString(); // ignore result; cleanup only
     }

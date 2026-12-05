@@ -6,7 +6,7 @@
 // its own object, which is a `TicketSource` too.
 import { writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
-import { DEFAULT_KEYWORDS, type Assignee, type AutomaticCompletionUndo, type Blocker, type FiledTicket, type LinkKind, type NewTicket, type People, type PullState, type ScopePage, type StateMove, type Ticket, type TicketComment, type TicketSource, type TrackerWriting } from "../contracts/tracker.ts";
+import { DEFAULT_KEYWORDS, type ActiveCount, type Assignee, type AutomaticCompletionUndo, type Blocker, type FiledTicket, type LinkKind, type NewTicket, type People, type PullState, type ScopePage, type StateMove, type Ticket, type TicketComment, type TicketSource, type TrackerWriting } from "../contracts/tracker.ts";
 
 /**
  * What the fake declares a new-ticket run files with (contract 1.1): tools of an `mcp__fake__` server, the numbers the contract names, and refusals worded like a real tracker's.
@@ -47,7 +47,13 @@ export type FakeRelation = Readonly<{ key: string; other: string; kind: LinkKind
 type Completion = { by: "integration" | "person"; from: string; fromType: string };
 
 /** A ticket as the fake holds it: the board's ticket, with the state type the tracker would name and the relations the fake records. */
-type Held = { ticket: Ticket; statusType: string; blockedBy: string[]; pulls: Record<string, PullState>; titles: Record<string, string>; files: { name: string; text: string }[]; discussion: TicketComment[]; claimant?: string; completion?: Completion };
+type Held = {
+  ticket: Ticket; statusType: string; blockedBy: string[]; pulls: Record<string, PullState>; titles: Record<string, string>; files: { name: string; text: string }[]; discussion: TicketComment[]; claimant?: string; completion?: Completion;
+  /** Whether `archive` archived it (contract 1.11): it leaves the count, and is still read by key. */
+  archived?: boolean;
+  /** When it closed (ms), as `closeAt` set it. A ticket closed otherwise closed at the fake's epoch. */
+  closedAt?: number;
+};
 type Tickets = Map<string, Held>;
 
 const ME: Assignee = { id: "fake-me", name: "Fake Person" };
@@ -70,10 +76,11 @@ export function createFakeTracker(seed: readonly Ticket[] = []) {
   const claimed: { key: string; claimant: string }[] = [];
   const relations: FakeRelation[] = [];
   const filing: FakeFiling = { ticketLabel: "Ticket mode", pickTeam: null, teams: ["FAKE"], labels: { FAKE: ["Ticket mode"] } };
+  const plan: { limit: number | null } = { limit: null };
   const hold = (ticket: Ticket) => held.set(ticket.key, { ticket, statusType: ticket.statusType ?? "unstarted", blockedBy: [], pulls: {}, titles: {}, files: [], discussion: [] });
   seed.forEach(hold);
-  const source: TicketSource = { ...readsOf(held, calls, comments), ...projectReadsOf(held), ...writesOf(held, comments, claimed), ...filingOf(held, filing, relations, hold), keywords: DEFAULT_KEYWORDS };
-  return Object.assign(source, {
+  const source: TicketSource = { ...readsOf(held, calls, comments), ...projectReadsOf(held), ...writesOf(held, comments, claimed), ...filingOf(held, filing, relations, hold), ...upkeepOf(held, plan), keywords: DEFAULT_KEYWORDS };
+  return Object.assign(source, upkeepControlsOf(held, plan), {
     /** Add a ticket, or replace the one with its key. */
     seed: hold,
     /** The ticket as the fake holds it now, or undefined. */
@@ -155,6 +162,44 @@ export function fakeTicket(key: string, over: Partial<Ticket> = {}): Ticket {
 function setStatus(entry: Held, status: string, statusType: string): void {
   entry.ticket = { ...entry.ticket, status, statusType };
   entry.statusType = statusType;
+}
+
+/** What a test sets and reads of the fake's contract 1.11 upkeep (A11-535). */
+export type FakeUpkeepControls = Readonly<{
+  /** Close the ticket `key` in `statusType` (completed or canceled) at `at` (ms), as the tracker would have recorded it. */
+  closeAt: (key: string, statusType: "completed" | "canceled", at: number) => void;
+  /** Whether `archive` archived the ticket `key`. */
+  isArchived: (key: string) => boolean;
+  /** Set the plan's `limit` that `activeTicketCount` answers: null, the default, for a plan with none. */
+  setLimit: (limit: number | null) => void;
+}>;
+
+/** The upkeep's controls over `held`, with the plan's limit kept in `plan`. */
+function upkeepControlsOf(held: Tickets, plan: { limit: number | null }): FakeUpkeepControls {
+  return {
+    closeAt: (key, statusType, at) => Object.assign(heldOf(held, key), closedAs(heldOf(held, key), statusType, at)),
+    isArchived: (key) => heldOf(held, key).archived === true,
+    setLimit: (limit) => Object.assign(plan, { limit }),
+  };
+}
+
+/** The fields of `entry` once closed in `statusType` at `at`. PURE. */
+const closedAs = (entry: Held, statusType: "completed" | "canceled", at: number): Partial<Held> => ({
+  ticket: { ...entry.ticket, status: statusType === "completed" ? "Done" : "Canceled", statusType }, statusType, closedAt: at,
+});
+
+/**
+ * Contract 1.11's upkeep over `held`: the count of the tickets not archived against `plan`'s limit, the closed tickets not archived that closed before a time, each with its open sub-issues read from the tickets' `parent`,
+ * and the archive of one. A ticket closed other than by `closeAt` closed at the fake's epoch.
+ */
+function upkeepOf(held: Tickets, plan: Readonly<{ limit: number | null }>): Pick<TicketSource, "activeTicketCount" | "closedTickets" | "archive"> {
+  const kept = (): Held[] => [...held.values()].filter(({ archived }) => archived !== true);
+  const closedOf = (entry: Held) => ({ key: entry.ticket.key, closedAt: entry.closedAt ?? Date.parse(EPOCH), openChildren: kept().filter((child) => child.ticket.parent === entry.ticket.key && isOpen(child)).length });
+  return {
+    activeTicketCount: async (): Promise<ActiveCount> => ({ active: kept().length, limit: plan.limit }),
+    closedTickets: async (closedBefore) => kept().filter((entry) => !isOpen(entry)).map(closedOf).filter(({ closedAt }) => closedAt < closedBefore),
+    archive: async (key) => { Object.assign(heldOf(held, key), { archived: true }); },
+  };
 }
 
 /** The team a new ticket is filed in: the parent's, else `tickets.pick`'s, else the workspace's only team. THROWS the sentence Linear's does when none is left. */

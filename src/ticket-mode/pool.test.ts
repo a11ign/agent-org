@@ -34,6 +34,8 @@ import { BACKGROUND_GONE_MS, enqueue, replace, retry, talkRound, writerStatus, t
 import type { PoolDeps, QueuedWritten } from "./pool-context.ts";
 import type { QueueAfter } from "./queue/queue-after-writing.ts";
 import { emptyQueue, queueWriter, writerOf } from "./queue.ts";
+import { logOf } from "./queue/run-log.ts";
+import { replacedLine } from "./fallback-once.ts";
 import { writerDir, writerFolder } from "./ticket-paths.ts";
 import { claimantOf, parseTicketSettings } from "./settings.ts";
 import type { ReviewBrief } from "../plugins/contracts/reviewer.ts";
@@ -397,19 +399,31 @@ test("a ticket folder's newest session is found in that folder's own project, by
   assert.equal(findFolderSession(root, "/Users/me/work/.tickets/NBF-9"), null);
 });
 
-test("working then idle with no outcome is `no-outcome`; a workspace gone from two listings is `crashed`", async () => {
-  const { pool, status, entry } = setup(2, ["NBF-1", "NBF-2"]);
+test("A11-490: working then idle with no outcome gets the run one fresh agent on its branch, and the fresh agent that stops the same way is `no-outcome`; a workspace gone from two listings is `crashed`", async () => {
+  const { pool, status, entry, h: herdr, settings, store } = setup(2, ["NBF-1", "NBF-2"]);
   await pool.tick();
   status.set(herdrName("NBF-1"), "working");
   status.set(herdrName("NBF-2"), "working");
   await pool.tick();
   status.set(herdrName("NBF-1"), "idle");
+  await pool.tick();
+  assert.equal(entry("NBF-1").outcome, undefined, "the first stop asks no person");
+  assert.ok(herdr.calls.some((args) => args[2] === "workspace" && args[3] === "close" && args[4] === "w1"), "the stopped agent's workspace is closed");
+  assert.ok(logOf(store.get(), "NBF-1").some((event) => event.kind === "requeued" && event.why === "fallback"), "the requeue is logged as a fallback");
+  assert.deepEqual(entry("NBF-1").outcomeRun?.rounds.map((round) => round.outcome), ["replaced"], "the replaced agent's round is recorded, as any round's end is");
+  await pool.tick();
+  const fresh = entry("NBF-1");
+  assert.deepEqual([fresh.phase, fresh.fallbacks, fresh.freshAgent?.why, fresh.session], ["running", ["no-outcome"], "it stopped without writing an outcome", undefined]);
+  assert.notEqual(fresh.workspace, "w1", "a fresh agent, in a workspace of its own");
+  assert.ok(readFileSync(join(ticketDir(settings, "NBF-1"), "brief.md"), "utf8").includes(replacedLine("it stopped without writing an outcome")), "its brief says why");
+  status.set(herdrName("NBF-1"), "working");
   status.delete(herdrName("NBF-2"));
   await pool.tick();
-  assert.deepEqual(entry("NBF-1").outcome, { kind: "no-outcome" });
   assert.equal(entry("NBF-2").phase, "running", "one missing listing is not enough");
+  status.set(herdrName("NBF-1"), "idle");
   await pool.tick();
-  assert.equal(entry("NBF-2").outcome?.kind, "crashed");
+  assert.deepEqual(entry("NBF-1").outcome, { kind: "no-outcome" }, "the second stop parks it as before");
+  assert.equal(entry("NBF-2").outcome?.kind, "crashed", "missing from two listings");
 });
 
 test("the repositories a worker has made worktrees in are recorded on its entry as it makes them", async () => {
@@ -702,7 +716,8 @@ test("A11-174: an unrecognised dialog is not answered: no key and no message are
 });
 
 test("A11-174: a message herdr refuses while the agent is blocked is sent on the next pass that finds it not blocked, and the idle run is not ended as no-outcome meanwhile", async () => {
-  const { pool, status, entry, h, screen } = await declinedButUntold();
+  const { pool, status, entry, h, screen, store } = await declinedButUntold();
+  spendNoOutcomeFallback(store);
   assert.deepEqual([keysSent(h.calls).length, entry("NBF-1").declined?.told], [1, false]);
   status.set(herdrName("NBF-1"), "idle");
   screen.text = "";
@@ -765,6 +780,7 @@ test("a retry's earlier outcome does not end it before it starts", async () => {
   const { pool, status, entry, settings, store } = await startedRun();
   status.set(herdrName("NBF-1"), "working");
   await pool.tick();
+  spendNoOutcomeFallback(store);
   status.set(herdrName("NBF-1"), "idle");
   await pool.tick();
   assert.deepEqual(entry("NBF-1").outcome, { kind: "no-outcome" });
@@ -1097,9 +1113,15 @@ async function endedOn(outcome: Record<string, unknown> | null, max = 1, keys = 
   made.status.set(herdrName("NBF-1"), "working");
   await made.pool.tick();
   if (outcome !== null) writeFileSync(join(ticketDir(made.settings, "NBF-1"), "outcome.json"), JSON.stringify(outcome));
+  else spendNoOutcomeFallback(made.store);
   made.status.set(herdrName("NBF-1"), "idle");
   await made.pool.tick();
   return made;
+}
+
+/** Every run on the queue in `store` with its one fresh agent for stopping with no outcome already spent (A11-490), so the next such stop parks it as `no-outcome`, as every stop did before. */
+function spendNoOutcomeFallback(store: { get: () => Queue; set: (queue: Queue) => void }): void {
+  store.set({ ...store.get(), entries: store.get().entries.map((entry) => ({ ...entry, fallbacks: ["no-outcome" as const] })) });
 }
 
 test("a run that hands its ticket back is parked: its workspace and pane stay, and it holds no slot", async () => {
@@ -2316,6 +2338,7 @@ async function parkedReview() {
   const ctx = await approvedRun();
   ctx.status.set(herdrName("NBF-1"), "working");
   await ctx.pool.tick();
+  spendNoOutcomeFallback(ctx.store);
   ctx.status.set(herdrName("NBF-1"), "idle");
   await ctx.pool.tick();
   assert.deepEqual([ctx.entry("NBF-1").outcome?.kind, ctx.entry("NBF-1").workspace], ["no-outcome", "w2"], "parked mid-review");

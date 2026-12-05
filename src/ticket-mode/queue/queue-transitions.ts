@@ -445,10 +445,10 @@ export function batchPlanDone(queue: Queue, key: string, repo: string | null, wa
  */
 export function planDone(queue: Queue, key: string, { unattended = true, now }: { unattended?: boolean; now?: number } = {}): Queue {
   // The choice it was planned with and what its blockers gave its planner are kept (A11-167): a plan that goes stale is written again on the same choice, and the findings are not read twice. What their pull requests declared is kept too (A11-206), so a run does not wait a sweep for it again.
-  // A stale plan written again leaves a run that had these before it: the record of the move it made, the plan steps merged and the overlap a person started it past (A11-167).
-  const planned = replace(queue, key, ({ ticket, repos, model, effort, queuedAt, blockers, plan, learned, blockersDeclared, plannedAgainst, movedFrom, steps, overlapOverride, brokenBlockers }) =>
+  // A stale plan written again leaves a run that had these before it: the record of the move it made, the plan steps merged and the overlap a person started it past (A11-167). The fallbacks the board took are kept, so none is taken twice (A11-490).
+  const planned = replace(queue, key, ({ ticket, repos, model, effort, queuedAt, blockers, plan, learned, blockersDeclared, plannedAgainst, movedFrom, steps, overlapOverride, brokenBlockers, fallbacks }) =>
     ({ ticket, repos, model, effort, ...(unattended ? { planned: true } : {}), ...(plan ? { plannedWith: plan } : {}), ...(learned ? { learned } : {}), ...(blockersDeclared ? { blockersDeclared } : {}), ...(plannedAgainst ? { plannedAgainst } : {}),
-      ...(movedFrom ? { movedFrom } : {}), ...(steps ? { steps } : {}), ...(overlapOverride ? { overlapOverride } : {}), ...(brokenBlockers ? { brokenBlockers } : {}), phase: "queued", queuedAt, ...(blockers ? { blockers } : {}) }));
+      ...(movedFrom ? { movedFrom } : {}), ...(steps ? { steps } : {}), ...(overlapOverride ? { overlapOverride } : {}), ...(brokenBlockers ? { brokenBlockers } : {}), ...(fallbacks ? { fallbacks } : {}), phase: "queued", queuedAt, ...(blockers ? { blockers } : {}) }));
   const entry = find(queue, key);
   // The plan is attached to the ticket's own page, so that is the link (the tracker contract does not return the attachment's address).
   return entry === undefined ? planned : logEvent(planned, key, now, { kind: "planned", link: entry.ticket.url ?? null });

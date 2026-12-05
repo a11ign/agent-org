@@ -6,9 +6,9 @@
 // "no call" is a count of zero and not a claim.
 //
 // POSITIVE CONTROL: a webhook tick whose events name pull request 12 hands the gate that scope in the variable, and the file reads back as exactly that scope. Mutation: drop the
-// `env[TICK_SCOPES_VARIABLE] = path` line in `handOverScopes` -> red here.
+// `env[TICK_SCOPES_ENV] = path` line in `handOverScopes` -> red here.
 // NEGATIVE CONTROL: a poll host, a dead receiver, and a failed write each leave the variable UNSET (a stale value inherited from the parent is removed), and a poll tick writes neither
-// the scopes file nor the time file. Mutation: skip the `delete env[TICK_SCOPES_VARIABLE]` at the top of `refreshSnapshotOrSay` -> red on the poll test.
+// the scopes file nor the time file. Mutation: skip the `delete env[TICK_SCOPES_ENV]` at the top of `refreshSnapshotOrSay` -> red on the poll test.
 
 import { afterEach, test } from "node:test";
 import assert from "node:assert/strict";
@@ -33,7 +33,7 @@ const HOST_BASE = { schema: 1, home: SCRATCH, binDir: join(SCRATCH, "bin"), prim
   gh: { workers: join(SCRATCH, "workers"), leads: join(SCRATCH, "leads"), leadsHeader: [], leadsWorkspaces: [] } };
 writeFileSync(HOST_FILE, JSON.stringify(HOST_BASE));
 process.env.AGENT_ORG_HOST = HOST_FILE;
-const { refreshSnapshotOrSay, TICK_SCOPES_ENTRY, TICK_SCOPES_VARIABLE, DUE_INDEX_ENTRY, DUE_TICK_ENTRY } = await import("../work-tick.ts");
+const { refreshSnapshotOrSay, TICK_SCOPES_ENTRY, TICK_SCOPES_ENV, DUE_INDEX_ENTRY, DUE_TICK_ENTRY } = await import("../work-tick.ts");
 
 const SEC = 1000;
 const T0 = Date.parse("2026-10-11T19:00:00Z");
@@ -109,19 +109,19 @@ test("POSITIVE CONTROL: a webhook tick whose events name pull request 12 hands t
   const env: NodeJS.ProcessEnv = {};
   const { calls } = tickAt(fixture, T0 + 30 * SEC, env, polled());
   assert.deepEqual(calls, [], "a named repository is served from the cache: no gh call");
-  assert.equal(env[TICK_SCOPES_VARIABLE], join(fixture.stateDir, TICK_SCOPES_ENTRY), "the gate is told where the scopes are");
-  assert.deepEqual(readTickScopes(env[TICK_SCOPES_VARIABLE]!), [{ repo: OTHER, kind: "pr", number: 12 }]);
+  assert.equal(env[TICK_SCOPES_ENV], join(fixture.stateDir, TICK_SCOPES_ENTRY), "the gate is told where the scopes are");
+  assert.deepEqual(readTickScopes(env[TICK_SCOPES_ENV]!), [{ repo: OTHER, kind: "pr", number: 12 }]);
 });
 
 test("NEGATIVE CONTROL: a poll host hands no scopes: a stale variable inherited from the parent is removed, and the tick writes no scopes file and no time file", () => {
   const fixture = webhookHost("poll");
   append(fixture.queue, entry({ number: 12, repo: OTHER }));
   writeDue(fixture, OTHER, [due(T0 + 30 * SEC)]);
-  const env: NodeJS.ProcessEnv = { [TICK_SCOPES_VARIABLE]: "/stale/tick-scopes.json" };
+  const env: NodeJS.ProcessEnv = { [TICK_SCOPES_ENV]: "/stale/tick-scopes.json" };
   const cfg = polled();
   const { said } = tickAt(fixture, T0 + 60 * SEC, env, cfg);
   assert.equal(counter(cfg, OTHER), 1, "a dated wait that came due is not in a poll tick's `changed`: the probes decide, as they always did");
-  assert.equal(env[TICK_SCOPES_VARIABLE], undefined, "poll passes no scopes: the gate reads whole");
+  assert.equal(env[TICK_SCOPES_ENV], undefined, "poll passes no scopes: the gate reads whole");
   assert.equal(existsSync(join(fixture.stateDir, TICK_SCOPES_ENTRY)), false, "poll writes no scopes file the gate could read");
   assert.equal(existsSync(join(fixture.stateDir, DUE_TICK_ENTRY)), false, "poll keeps no time either");
   assert.doesNotMatch(said, /EVENTS|due /, "and says what it always said");
@@ -131,16 +131,16 @@ test("a healthy webhook tick that named nothing hands over an empty scope list, 
   const fixture = webhookHost();
   const env: NodeJS.ProcessEnv = {};
   tickAt(fixture, T0 + 30 * SEC, env, polled());
-  assert.deepEqual(readTickScopes(env[TICK_SCOPES_VARIABLE]!), []);
+  assert.deepEqual(readTickScopes(env[TICK_SCOPES_ENV]!), []);
 });
 
 test("a dead receiver hands over no scopes: it delivers nothing, so an empty list would tell the gate that nothing changed", () => {
   const fixture = webhookHost();
   append(fixture.queue, entry({ number: 12, repo: OTHER }));
-  const env: NodeJS.ProcessEnv = { [TICK_SCOPES_VARIABLE]: "/stale/tick-scopes.json" };
+  const env: NodeJS.ProcessEnv = { [TICK_SCOPES_ENV]: "/stale/tick-scopes.json" };
   const { said, calls } = tickAt(fixture, T0 + 30 * SEC, env, polled(), 400);
   assert.match(said, /EVENTS UNHEALTHY \(heartbeat 400s\), probes run/);
-  assert.equal(env[TICK_SCOPES_VARIABLE], undefined);
+  assert.equal(env[TICK_SCOPES_ENV], undefined);
   assert.equal(existsSync(join(fixture.stateDir, TICK_SCOPES_ENTRY)), false);
   assert.equal(calls.length, 4, "the probes ran, as they do for a dead receiver");
 });
@@ -151,7 +151,7 @@ test("a scopes file that cannot be written leaves the variable unset and says th
   mkdirSync(join(fixture.stateDir, TICK_SCOPES_ENTRY)); // a directory where the file should be: the rename over it fails
   const env: NodeJS.ProcessEnv = {};
   const { said } = tickAt(fixture, T0 + 30 * SEC, env, polled());
-  assert.equal(env[TICK_SCOPES_VARIABLE], undefined, "the file the gate would read is the previous tick's, so it is not named");
+  assert.equal(env[TICK_SCOPES_ENV], undefined, "the file the gate would read is the previous tick's, so it is not named");
   assert.match(said, /; EVENTS 1 event, oldest event waited 30s; SCOPES NOT HANDED \(.+\): the gate reads whole$/);
 });
 

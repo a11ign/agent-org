@@ -43,7 +43,6 @@ const RECORD_CLI = fileURLToPath(new URL("../ruling-record.ts", import.meta.url)
 const ROW_CHECK = 'no-open-row-body-matches "Not-before: 2026-10-03T18:2"';
 const PR_CHECK = "no-open-pr-label hold:ceo";
 const RULED_AT = "2026-10-02T10:40:00Z";
-const MINUTE = 60_000;
 const at = (iso: string) => Date.parse(iso);
 
 const row = (number: number, body: string, labels: string[] = []) => ({ number, body, labels: labels.map((name) => ({ name })) });

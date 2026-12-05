@@ -62,13 +62,16 @@ test("trunk-sweep.ts refuses to run without GITHUB_REPOSITORY -- CANNOT ASK, nev
 
 // --- the sweep over the fake code host's world (A11-160, step 9): what it reads, what it dispatches, and what each refusal ends in ---
 
-/** One sweep of `o/r` over a world whose tip of main is `abc1234` and carries `checkRuns` check runs; `edit` shapes the world further. */
-function sweepOf(checkRuns: number, edit: (queue: ReturnType<typeof createFakeCodeHost>["rowsWorld"]["tail"]["queue"]) => void = () => {}) {
+/**
+ * One sweep of `o/r` over a world whose tip of main, `mainSha` (`abc1234` unless a test refuses the read with an error), carries `checkRuns` check runs, and
+ * whose dispatch of trunk.yml is refused with `dispatchRefusal` when a test gives one.
+ */
+function sweepOf(checkRuns: number | Error, { mainSha = "abc1234", dispatchRefusal }: { mainSha?: string | Error; dispatchRefusal?: string } = {}) {
   const host = createFakeCodeHost();
   const { queue } = host.rowsWorld.tail;
-  queue.mainSha = "abc1234";
+  queue.mainSha = mainSha;
   queue.checkRunTotals.set("abc1234", checkRuns);
-  edit(queue);
+  if (dispatchRefusal !== undefined) queue.dispatchRefusal = dispatchRefusal;
   substituteCodeHost(host);
   const out: string[] = [];
   const err: string[] = [];
@@ -92,11 +95,11 @@ test("CONTROL: a tip with a check run dispatches nothing, and says how many it c
 });
 
 test("a lookup that fails is CANNOT ASK, never fine: neither a refused tip nor a refused count dispatches anything", () => {
-  for (const [what, edit] of [
-    ["the tip", (queue: { mainSha: unknown }) => { queue.mainSha = new Error("HTTP 502"); }],
-    ["the count", (queue: { checkRunTotals: Map<string, number | Error> }) => { queue.checkRunTotals.set("abc1234", new Error("HTTP 502")); }],
+  for (const [what, sweep] of [
+    ["the tip", () => sweepOf(0, { mainSha: new Error("HTTP 502") })],
+    ["the count", () => sweepOf(new Error("HTTP 502"))],
   ] as const) {
-    const { code, err, queue } = sweepOf(0, edit as never);
+    const { code, err, queue } = sweep();
     assert.equal(code, EXIT.CANNOT_ASK, what);
     assert.match(err.join("\n"), /CANNOT ASK: reading main's tip or its check runs failed -- HTTP 502/, what);
     assert.deepEqual(queue.dispatched, [], what);
@@ -111,7 +114,7 @@ test("a count that is not a number is not zero: it is read as it is and nothing 
 });
 
 test("a dispatch that is refused is exit 1 and says why, and the tip is still reported as having no check runs", () => {
-  const { code, out, err, queue } = sweepOf(0, (queue) => { queue.dispatchRefusal = "HTTP 422: workflow does not have workflow_dispatch"; });
+  const { code, out, err, queue } = sweepOf(0, { dispatchRefusal: "HTTP 422: workflow does not have workflow_dispatch" });
   assert.equal(code, EXIT.COULD_NOT_TRIGGER);
   assert.deepEqual(queue.dispatched, []);
   assert.match(err.join("\n"), /TRUNK-SWEEP: could not trigger trunk\.yml -- HTTP 422/);

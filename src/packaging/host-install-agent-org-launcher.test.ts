@@ -31,7 +31,7 @@ const { hostUnitDrift } = await import("../host-units.ts");
 const { shippedScriptText } = await import("../host-units/shipped-unit-texts-and-declarations.ts");
 const { homeHostConfig } = await import("../host-config.ts");
 
-const HOST_VARIABLE = "AGENT_ORG_HOST";
+const HOST_ENV = "AGENT_ORG_HOST";
 const NO_SYSTEMD_USER_LINES = "LANG=C\n";
 const UNKNOWN_COMMAND_EXIT = 2;
 const NODE_DIR = fileURLToPath(new URL(".", `file://${process.execPath}`));
@@ -77,7 +77,7 @@ function hostWith(binDir: string, tool?: string) {
 /** What the launcher printed and exited with, run from a directory that is no repository and with no `AGENT_ORG_HOST`. */
 function runFromElsewhere(launcher: string, args: string[]) {
   const env = { ...sandboxGitEnv(), PATH: `${NODE_DIR}:/usr/bin:/bin` } as NodeJS.ProcessEnv;
-  delete env[HOST_VARIABLE];
+  delete env[HOST_ENV];
   const ran = spawnSync(launcher, args, { cwd: scratch(), env, encoding: "utf8" });
   return { status: ran.status, stdout: ran.stdout, stderr: ran.stderr };
 }
@@ -160,7 +160,7 @@ if (!program.endsWith("bin.ts")) {
 function resolvedRoot(project: ReturnType<typeof projectWithLinkedWorktree>, argv: string[], env: Record<string, string> = {}): string {
   const out = join(scratch(), "probe.out");
   const clean = { ...sandboxGitEnv(), PATH: `${NODE_DIR}:/usr/bin:/bin`, NODE_OPTIONS: `--import ${project.probe}`, PROBE_OUT: out } as NodeJS.ProcessEnv;
-  delete clean[HOST_VARIABLE];
+  delete clean[HOST_ENV];
   Object.assign(clean, env);
   const [command, ...args] = argv;
   spawnSync(command, args, { cwd: project.linked, env: clean, encoding: "utf8" });
@@ -221,7 +221,7 @@ test("4. from a linked worktree the launcher and the project's own bin resolve t
   const command = "worktrees:prune";
   const own = resolvedRoot(project, [process.execPath, project.ownBin, command]);
   const unset = resolvedRoot(project, [launcher, command]);
-  const declared = resolvedRoot(project, [launcher, command], { [HOST_VARIABLE]: project.hostFile });
+  const declared = resolvedRoot(project, [launcher, command], { [HOST_ENV]: project.hostFile });
   assert.equal(own, `ROOT ${project.linked}`, "the rule `pnpm run` answered by: the working directory's repository");
   assert.equal(unset, own, "the launcher with no AGENT_ORG_HOST: the same rule, so the same root");
   assert.equal(declared, `ROOT ${project.main}`, "POSITIVE CONTROL: the other rule, AGENT_ORG_HOST's primary, is a different root, so the equality above is not vacuous");

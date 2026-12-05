@@ -23,8 +23,10 @@ import { type Blocker, PRIORITIES, type Ticket, type TicketSource, type TrackerW
 import { createdKeyOf } from "../../ticket-mode/writer.ts";
 import { type Conditional, type ConformanceResult, expect, hasFunctions, isObject, isString, runChecks } from "./suite.ts";
 
-/** What the caller has seeded: the key of a ticket the tracker holds, a key it holds none of, and a second ticket the write checks may relate to the first. */
-export type TrackerProbe = Readonly<{ known: string; missing: string; other?: string }>;
+/**
+ * What the caller has seeded: the key of a ticket the tracker holds, a key it holds none of, a second ticket the write checks may relate to the first, and a closed ticket the archive check may archive (contract 1.11).
+ */
+export type TrackerProbe = Readonly<{ known: string; missing: string; other?: string; closed?: string }>;
 type Subject = Readonly<{ source: TicketSource; probe: TrackerProbe; writing?: TrackerWriting }>;
 
 const REQUIRED_OPERATIONS = ["assigned", "read", "download"] as const;
@@ -334,6 +336,45 @@ const FILING: Readonly<Record<string, Conditional<Subject>>> = {
   }),
 };
 
+const isCount = (value: unknown): boolean => Number.isInteger(value) && (value as number) >= 0;
+
+/**
+ * Contract 1.11's upkeep (A11-535), each checked only where the source has it: the count's and the closed list's shapes, that no ticket listed closed after the time it was asked for, and, where the probe names a closed
+ * ticket, that archiving it twice is no error and leaves it read by key and out of the closed list. The archive runs last.
+ */
+const UPKEEP: Readonly<Record<string, Conditional<Subject>>> = {
+  "activeTicketCount answers a count, and a limit or null": optional("activeTicketCount", async ({ source }) => {
+    const count = await source.activeTicketCount!();
+    expect(isObject(count) && isCount(count.active), "activeTicketCount() must resolve { active } as a whole number of tickets");
+    expect(count.limit === null || (Number.isInteger(count.limit) && (count.limit as number) > 0), "activeTicketCount()'s limit must be a whole number above 0, or null for a plan with none");
+  }),
+  "closedTickets lists closed tickets that closed before the time asked, each with its open sub-issues counted": optional("closedTickets", async ({ source }) => {
+    const before = Date.now();
+    const closed = await source.closedTickets!(before);
+    expect(Array.isArray(closed), "closedTickets() must resolve a list");
+    closed.forEach((ticket, index) => {
+      expect(isObject(ticket) && isString(ticket.key) && typeof ticket.closedAt === "number" && isCount(ticket.openChildren), `closedTickets()[${index}] must be { key, closedAt, openChildren }`);
+      expect(ticket.closedAt < before, `closedTickets(${before})[${index}], ${ticket.key}, closed at ${ticket.closedAt}, which is not before the time asked`);
+    });
+  }),
+  "archive of a closed ticket leaves it read by key and out of the closed list, and archiving it again is no error": {
+    applies: ({ source, probe }) => typeof source.archive === "function" && probe.closed !== undefined,
+    reason: "the tracker has no archive, which is optional (contract 1.11), or the probe names no closed ticket",
+    run: async ({ source, probe }) => {
+      const closed = probe.closed!;
+      await source.archive!(closed);
+      await source.archive!(closed);
+      const read = await source.read(closed);
+      expectTicket(read, `read(${closed}) after archive`);
+      if (typeof source.closedTickets === "function") {
+        const listed = await source.closedTickets(Date.now() + 1);
+        expect(!listed.some(({ key }) => key === closed), `closedTickets() must leave out ${closed} once it is archived`);
+      }
+      expect(await throws(() => source.archive!(probe.missing)), `archive() must throw for ${probe.missing}, which the tracker has none of`);
+    },
+  },
+};
+
 /**
  * Runs every check against `source`, so one run reports EVERY way a tracker is wrong. `writing` is the plugin's manifest data (contract 1.1); the checks of it are skipped without.
  * @throws ContractError listing each failed check
@@ -342,6 +383,6 @@ export function runTrackerConformance(source: TicketSource, probe: TrackerProbe,
   return runChecks("tracker", { source, probe, writing }, {
     shape: ({ source: candidate }) => expect(hasFunctions(candidate, REQUIRED_OPERATIONS), `a tracker is an object with ${REQUIRED_OPERATIONS.join(", ")} functions`),
     always: ALWAYS,
-    conditional: { ...CONDITIONAL, ...WRITING, ...FILING },
+    conditional: { ...CONDITIONAL, ...WRITING, ...FILING, ...UPKEEP },
   });
 }

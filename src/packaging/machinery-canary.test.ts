@@ -17,7 +17,7 @@ import { join } from "node:path";
 import { tmpDir } from "../lib/tmp-fixture.ts";
 import { ACCOUNT_LIMIT_FILE, ACCOUNT_LIMIT_FLAG } from "../account-limit.ts";
 import { CANARY_STATE_FILE } from "../org-health/claim-and-tick-readings.ts";
-import { DEFAULT_CANARY_OPTIONS, expireSuppressions, machineryCanaryTick, parseCanaryOptions, withMachineryFlag, machineryValues, type CanaryFacts, type CanaryIo, type Suppression } from "../org-health.ts";
+import { DEFAULT_CANARY_OPTIONS, expireSuppressions, machineryCanaryTick, parseCanaryOptions, withMachineryFlag, type CanaryFacts, type CanaryIo, type Suppression } from "../org-health.ts";
 import { MACHINERY_SIGNALS } from "../org-health/hold-and-rerun-readings.ts";
 import { UNSOURCED_MACHINERY_SIGNALS, machineryFlagOn, parseCanaryState, emptyCanaryState } from "../org-health/fleet-build-readings.ts";
 import { EXIT_NOTHING_SENT, machineryDeclarationProblems, machineryFilesIn, machineryRefusal, main } from "../pr-open.ts";
@@ -57,7 +57,8 @@ function memoryIo(initial: string | null = null, { refuseIncident = false }: { r
     },
     log: (line) => { logs.push(line); },
   };
-  return { io, store, filed, logs, state: () => parseCanaryState(store.text) };
+  const setFlag = (flag: Parameters<typeof withMachineryFlag>[1]) => { store.text = JSON.stringify(withMachineryFlag(parseCanaryState(store.text), flag)); };
+  return { io, store, filed, logs, state: () => parseCanaryState(store.text), setFlag };
 }
 
 /** The hour before the flag: a tick every 10 minutes from -60 to 0 with `perTick` refusals each, then the flag is turned on, and its first tick starts the hour. */
@@ -68,7 +69,7 @@ function withHourBefore({ perTick }: { perTick: number }) {
     for (let i = 0; i < perTick; i += 1) refusals.push(T0 + (minute + 5) * MINUTE);
     tickAt(h, minute + 10, facts({ refusalsAt: [...refusals] }));
   }
-  h.store.text = JSON.stringify(withMachineryFlag(h.state(), { name: FLAG, on: true, signals: [MACHINERY_SIGNALS.CLAIMS_REFUSED, MACHINERY_SIGNALS.BLIND_TICKS] }));
+  h.setFlag({ name: FLAG, on: true, signals: [MACHINERY_SIGNALS.CLAIMS_REFUSED, MACHINERY_SIGNALS.BLIND_TICKS] });
   tickAt(h, 0, facts({ refusalsAt: [...refusals] })); // the tick that finds the flag on starts the hour
   return { h, refusals };
 }
@@ -134,7 +135,7 @@ test("#5100 (2b) A SIGNAL THE TICK COULD NOT READ IS UNKNOWN, NOT CLEAN: a flag 
   assert.deepEqual([...UNSOURCED_MACHINERY_SIGNALS].sort(), [MACHINERY_SIGNALS.INCIDENTS_NOT_REAL, MACHINERY_SIGNALS.RATE_LIMIT_REFUSALS].sort());
   const h = memoryIo();
   for (let minute = -60; minute <= 0; minute += 10) tickAt(h, minute, facts());
-  h.store.text = JSON.stringify(withMachineryFlag(h.state(), { name: "unsourced", on: true, signals: [MACHINERY_SIGNALS.RATE_LIMIT_REFUSALS] }));
+  h.setFlag({ name: "unsourced", on: true, signals: [MACHINERY_SIGNALS.RATE_LIMIT_REFUSALS] });
   for (let minute = 0; minute <= 60; minute += 10) tickAt(h, minute, facts());
   const record = h.state().flags.unsourced;
   assert.equal(record.readings[0].status, "unknown", "no source reads it, so it is neither clean nor degraded");
@@ -174,7 +175,7 @@ function wakesHeldCanary({ pausedBefore }: { pausedBefore: boolean; }) {
 /** Ticks the quiet hour before T0, then turns the `wakes-held` reading on in the flag and takes the tick that starts the hour. */
 function watchWakesHeld(h: ReturnType<typeof memoryIo>, tickWith: (minute: number, deferredWakes: number) => unknown) {
   for (let minute = -60; minute <= -10; minute += 10) tickWith(minute, 0);
-  h.store.text = JSON.stringify(withMachineryFlag(h.state(), { name: FLAG, on: true, signals: [MACHINERY_SIGNALS.WAKES_HELD] }));
+  h.setFlag({ name: FLAG, on: true, signals: [MACHINERY_SIGNALS.WAKES_HELD] });
   tickWith(0, 0); // the tick that finds the flag on starts the hour
 }
 
@@ -471,13 +472,13 @@ test("#1332 (3) A REFUSED READ KEEPS THE APPROVED-UNQUEUED CLOCKS: a blind tick 
 test("#1332 (4) THE THRESHOLD DURING A SHARED OUTAGE: an outage already running in the hour before is the baseline, so a flag switched on inside it is not reverted by it; a healthy hour then a sudden outage is", () => {
   const sustained = memoryIo();
   for (let minute = -60; minute <= -10; minute += 10) blindTick(sustained, T0 + minute * MINUTE);
-  sustained.store.text = JSON.stringify(withMachineryFlag(sustained.state(), { name: FLAG, on: true, signals: [MACHINERY_SIGNALS.BLIND_TICKS] }));
+  sustained.setFlag({ name: FLAG, on: true, signals: [MACHINERY_SIGNALS.BLIND_TICKS] });
   for (let minute = 0; minute <= 60; minute += 10) blindTick(sustained, T0 + minute * MINUTE);
   assert.equal(sustained.state().flags[FLAG].verdict, "passed", "the outage is in the baseline: six blind ticks against six is no rise");
 
   const sudden = memoryIo();
   for (let minute = -60; minute <= -10; minute += 10) tickAt(sudden, minute, facts());
-  sudden.store.text = JSON.stringify(withMachineryFlag(sudden.state(), { name: FLAG, on: true, signals: [MACHINERY_SIGNALS.BLIND_TICKS] }));
+  sudden.setFlag({ name: FLAG, on: true, signals: [MACHINERY_SIGNALS.BLIND_TICKS] });
   tickAt(sudden, 0, facts());
   for (let minute = 10; minute <= 30; minute += 10) blindTick(sudden, T0 + minute * MINUTE);
   assert.equal(sudden.state().flags[FLAG].verdict, "reverted", "a healthy hour then three blind ticks is a rise past the minimum");

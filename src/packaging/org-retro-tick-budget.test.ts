@@ -14,6 +14,7 @@ import { chmodSync, existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import * as retro_0 from "../org-retro.ts";
 import { tmpDir, tmpDirForFile } from "../lib/tmp-fixture.ts";
+import { FakeClock } from "./fixtures/fake-clock.ts";
 
 const NOW = Date.parse("2026-10-12T01:00:00Z");
 const NEXT_TICK = NOW + 2 * 60 * 1000;
@@ -36,7 +37,7 @@ installRefusingTools();
  * DORA is complete at once (no repositories), so the rest of the read is the whole question. `budgetMs` is the tick's budget (the constant, unless a test says otherwise).
  */
 const MERGED_COST_MS = 70 * 1000;
-function tickWith(stateDir: string, now: number, { budgetMs, clock }: { budgetMs?: number; clock: { ms: number } }) {
+function tickWith(stateDir: string, now: number, { budgetMs, clock }: { budgetMs?: number; clock: FakeClock }) {
   const said: string[] = [];
   const merged = { reads: 0 };
   const orders = retro_0.retrospectiveTick({
@@ -47,10 +48,10 @@ function tickWith(stateDir: string, now: number, { budgetMs, clock }: { budgetMs
         ...rest,
         readMergedRepositories: () => {
           merged.reads += 1;
-          clock.ms += MERGED_COST_MS;
+          clock.advance(MERGED_COST_MS);
           return [];
         },
-      }, { budgetMs, clock: () => clock.ms }),
+      }, { budgetMs, clock: () => clock.now() }),
     }),
   });
   return { orders: orders.filter((order) => order.cause === "org-retrospective"), said, merged };
@@ -58,7 +59,7 @@ function tickWith(stateDir: string, now: number, { budgetMs, clock }: { budgetMs
 
 test("THE CONTROL: with a budget no tick reaches, the first tick offers the day's retrospective", () => {
   const stateDir = tmpDir("retro-budget-control-");
-  const clock = { ms: NOW };
+  const clock = new FakeClock(NOW);
   const { orders, said } = tickWith(stateDir, NOW, { budgetMs: 10 * 60 * 1000, clock });
   assert.equal(orders.length, 1);
   assert.equal(said.some((line) => line.includes("read stopped at")), false);
@@ -66,7 +67,7 @@ test("THE CONTROL: with a budget no tick reaches, the first tick offers the day'
 
 test("THE CUT: a class that starts past the budget waits for the next tick, nothing is offered, and the log names it", () => {
   const stateDir = tmpDir("retro-budget-cut-");
-  const clock = { ms: NOW };
+  const clock = new FakeClock(NOW);
   const first = tickWith(stateDir, NOW, { budgetMs: retro_0.RETRO_TICK_BUDGET_MS, clock });
   assert.equal(first.orders.length, 0);
   const stop = first.said.find((line) => line.startsWith("org-retro: read stopped at "));
@@ -76,9 +77,9 @@ test("THE CUT: a class that starts past the budget waits for the next tick, noth
 
 test("THE RESUME: the next tick reads the classes the first left, not the merged lists again, and offers exactly one order", () => {
   const stateDir = tmpDir("retro-budget-resume-");
-  const clock = { ms: NOW };
+  const clock = new FakeClock(NOW);
   tickWith(stateDir, NOW, { budgetMs: retro_0.RETRO_TICK_BUDGET_MS, clock });
-  const second = tickWith(stateDir, NEXT_TICK, { clock: { ms: NEXT_TICK } });
+  const second = tickWith(stateDir, NEXT_TICK, { clock: new FakeClock(NEXT_TICK) });
   assert.equal(second.merged.reads, 0);
   assert.equal(second.orders.length, 1);
   assert.equal(second.said.some((line) => line.includes("read stopped at")), false);

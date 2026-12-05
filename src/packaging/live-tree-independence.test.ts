@@ -26,6 +26,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { sandboxGitEnv } from "../lib/git-env.ts";
 import { trackedTopLevelDirs } from "../region-paths.ts";
+import { withoutKeys } from "../lib/without-keys.ts";
 
 const run = promisify(execFile);
 
@@ -141,7 +142,7 @@ async function verdictsOfAll(project: string, basenames: readonly string[]): Pro
 async function verdictsOf(project: string, basename: string): Promise<Map<string, boolean>> {
   const file = join("packages/agent-org/src/packaging", `${basename}.test.ts`);
   // NODE_TEST_CONTEXT is how a `node --test` child learns it is nested and writes a binary stream instead of the TAP asked for.
-  const { AGENT_ORG_HOST: _host, NODE_TEST_CONTEXT: _nested, ...env } = process.env;
+  const env = withoutKeys(process.env, "AGENT_ORG_HOST", "NODE_TEST_CONTEXT");
   const child = await run("node", ["--test", "--test-reporter=tap", file], { cwd: project, env, maxBuffer: 1 << 28 }).catch((failed: { stdout?: string }) => failed);
   return parseTap(basename, String((child as { stdout?: string }).stdout ?? ""));
 }

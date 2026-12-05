@@ -30,6 +30,7 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { parse } from "yaml";
+import { withFieldAt, withoutFieldAt } from "./fixtures/document-edits.ts";
 
 interface Job { uses?: string; with?: Record<string, unknown>; secrets?: unknown; steps?: unknown[]; needs?: unknown }
 interface Workflow { jobs: Record<string, Job> }
@@ -45,6 +46,8 @@ const SHARED = /^a11ign\/toolchain\/\.github\/workflows\/release-per-merge\.yml@
 const clone = (w: Workflow): Workflow => structuredClone(w);
 const callJob = (w: Workflow): Job => Object.values(w.jobs).find((j) => j.uses !== undefined) ?? (Object.values(w.jobs)[0] as Job);
 const inputsOf = (w: Workflow): Record<string, unknown> => callJob(w).with ?? {};
+/** The path, in the real workflow, of `callJob`'s job: where a mutant below breaks the call. */
+const CALL = `jobs.${Object.keys(REAL.jobs).find((name) => REAL.jobs[name].uses !== undefined) ?? Object.keys(REAL.jobs)[0]}`;
 
 /** The `@changesets/cli` version package.json's `changeset` script runs, which the shared workflow's `pnpm dlx` must run too so the changelog is written by the same tool. */
 const scriptChangesets = (): string | undefined => /@changesets\/cli@(\d+\.\d+\.\d+)/.exec(PACKAGE.scripts["changeset"] ?? "")?.[1];
@@ -134,28 +137,27 @@ test("positive control: the properties are about something (a pinned call, a cha
 });
 
 test("positive control: each copy with ONE thing broken is refused by the property that owns it, naming it", () => {
-  const mutants: Array<[string, string, (w: Workflow) => void]> = [
-    ["call", "a branch name instead of a sha", (w) => { callJob(w).uses = "a11ign/toolchain/.github/workflows/release-per-merge.yml@main"; }],
-    ["call", "a short sha", (w) => { callJob(w).uses = "a11ign/toolchain/.github/workflows/release-per-merge.yml@ab856fdd"; }],
-    ["call", "a 39-character sha, the typo that has already happened once", (w) => { callJob(w).uses = `a11ign/toolchain/.github/workflows/release-per-merge.yml@${"a".repeat(39)}`; }],
-    ["call", "another repository's workflow", (w) => { callJob(w).uses = `a11ign/other/.github/workflows/release-per-merge.yml@${"a".repeat(40)}`; }],
-    ["call", "another workflow of toolchain", (w) => { callJob(w).uses = `a11ign/toolchain/.github/workflows/release.yml@${"a".repeat(40)}`; }],
-    ["call", "a step of its own", (w) => { callJob(w).steps = [{ run: "echo hi" }]; }],
-    ["call", "a second job (a version-pr job)", (w) => { w.jobs["version-pr"] = { uses: callJob(w).uses }; }],
-    ["call", "a job of another name", (w) => { w.jobs = { publish: callJob(w) }; }],
-    ["call", "inherited secrets", (w) => { callJob(w).secrets = "inherit"; }],
-    ["call", "a needs of its own", (w) => { callJob(w).needs = ["lint"]; }],
-    ["call", "no needs, so the consumer check no longer precedes the tag", (w) => { delete callJob(w).needs; }],
-    ["inputs", "kind npm", (w) => { inputsOf(w)["kind"] = "npm"; }],
-    ["inputs", "another gate check, one that ci.yml has", (w) => { inputsOf(w)["gate-check"] = "typecheck"; }],
-    ["inputs", "another node", (w) => { inputsOf(w)["node-version"] = "22"; }],
-    ["inputs", "no pnpm-version", (w) => { delete inputsOf(w)["pnpm-version"]; }],
-    ["inputs", "a changesets version the script does not run", (w) => { inputsOf(w)["changesets-version"] = "2.0.0"; }],
-    ["inputs", "a dist-tag", (w) => { inputsOf(w)["dist-tag"] = "next"; }],
+  const mutants: Array<[string, string, (w: Workflow) => Workflow]> = [
+    ["call", "a branch name instead of a sha", (w) => withFieldAt(w, `${CALL}.uses`, "a11ign/toolchain/.github/workflows/release-per-merge.yml@main")],
+    ["call", "a short sha", (w) => withFieldAt(w, `${CALL}.uses`, "a11ign/toolchain/.github/workflows/release-per-merge.yml@ab856fdd")],
+    ["call", "a 39-character sha, the typo that has already happened once", (w) => withFieldAt(w, `${CALL}.uses`, `a11ign/toolchain/.github/workflows/release-per-merge.yml@${"a".repeat(39)}`)],
+    ["call", "another repository's workflow", (w) => withFieldAt(w, `${CALL}.uses`, `a11ign/other/.github/workflows/release-per-merge.yml@${"a".repeat(40)}`)],
+    ["call", "another workflow of toolchain", (w) => withFieldAt(w, `${CALL}.uses`, `a11ign/toolchain/.github/workflows/release.yml@${"a".repeat(40)}`)],
+    ["call", "a step of its own", (w) => withFieldAt(w, `${CALL}.steps`, [{ run: "echo hi" }])],
+    ["call", "a second job (a version-pr job)", (w) => withFieldAt(w, "jobs.version-pr", { uses: callJob(w).uses })],
+    ["call", "a job of another name", (w) => ({ ...w, jobs: { publish: callJob(w) } })],
+    ["call", "inherited secrets", (w) => withFieldAt(w, `${CALL}.secrets`, "inherit")],
+    ["call", "a needs of its own", (w) => withFieldAt(w, `${CALL}.needs`, ["lint"])],
+    ["call", "no needs, so the consumer check no longer precedes the tag", (w) => withoutFieldAt(w, `${CALL}.needs`)],
+    ["inputs", "kind npm", (w) => withFieldAt(w, `${CALL}.with.kind`, "npm")],
+    ["inputs", "another gate check, one that ci.yml has", (w) => withFieldAt(w, `${CALL}.with.gate-check`, "typecheck")],
+    ["inputs", "another node", (w) => withFieldAt(w, `${CALL}.with.node-version`, "22")],
+    ["inputs", "no pnpm-version", (w) => withoutFieldAt(w, `${CALL}.with.pnpm-version`)],
+    ["inputs", "a changesets version the script does not run", (w) => withFieldAt(w, `${CALL}.with.changesets-version`, "2.0.0")],
+    ["inputs", "a dist-tag", (w) => withFieldAt(w, `${CALL}.with.dist-tag`, "next")],
   ];
   for (const [owner, what, mutate] of mutants) {
-    const broken = clone(REAL);
-    mutate(broken);
+    const broken = mutate(clone(REAL));
     const found = problemsOf(broken);
     assert.ok(found.some((p) => p.startsWith(`${owner}:`)), `${what}: not refused by the ${owner} property (${JSON.stringify(found)})`);
     assert.ok(found.every((p) => p.startsWith(`${owner}:`)), `${what}: refused by a property that does not own it (${JSON.stringify(found)})`);

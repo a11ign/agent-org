@@ -1,5 +1,5 @@
 // no-token: gh -- herdr, the tracker, the code host and the clock are injected; the hook's record is a file in the run's own state folder
-// A11-358: a run whose worker wrote `working` and waits on a pull request that is blocked is told of it at once, not at its `until`; the pull requests a run opened are its own and watched; a review that stands for an hour reads Needs you
+// A11-358: a run whose worker wrote `working` and waits on a pull request that is blocked is told of it at once, not at its `until`; the pull requests a run opened are its own and watched; a review that stands for an hour gets one fresh agent (A11-490), then reads Needs you
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
@@ -12,7 +12,9 @@ import { runStatus } from "./board-view/pull-status-and-notes.ts";
 import { openPulls, pullsOf } from "./board-view/view-types-and-filters.ts";
 import { listedOpenPulls } from "./board-view/listed-pulls.ts";
 import { requeuesOnLoss } from "./queue/queue-readopt.ts";
-import { OPENED_FILE, READY_FILE } from "./worker-files.ts";
+import { BRIEF_FILE, OPENED_FILE, READY_FILE } from "./worker-files.ts";
+import { replacedLine } from "./fallback-once.ts";
+import { logOf } from "./queue/run-log.ts";
 import type { PullFeedback } from "../plugins/contracts/code-host.ts";
 import type { Entry } from "./queue/queue-entries-and-outcomes.ts";
 import type { PoolDeps } from "./pool-context.ts";
@@ -124,18 +126,28 @@ test("A11-358: a pull request the run opened in another repository is added to i
   assert.deepEqual(pullsOf(both).map(({ url }) => url), [run.url], "and one the outcome lists too is listed once");
 });
 
-test("A11-358: a changes-requested review that stands for an hour with the worker idle reads Needs you, naming that it was told and did not push", async () => {
+test("A11-358, A11-490: a changes-requested review that stands for an hour with the worker idle gets the run one fresh agent, told of the review; the fresh agent idle on it another hour reads Needs you, naming that it was told and did not push", async () => {
   const run = await waitingRun({ feedback: CHANGES });
   await run.passes(2);
   assert.equal(run.run().phase, "running");
   await run.passes(57);
   assert.equal(run.run().phase, "running", "59 minutes have not made an hour");
   await run.passes(2);
+  const block = "a11ign/toolchain #60 has had a review asking for changes since 10:00Z, and the run is idle waiting on it: its worker was told at 10:00Z and has not pushed";
+  assert.ok(run.herdr.calls.some((args) => args[2] === "workspace" && args[3] === "close" && args[4] === "w1"), "the idle agent's workspace is closed");
+  assert.equal(logOf(run.store.get(), "NBF-1").some((event) => event.kind === "needs-you"), false, "no person is asked");
+  const fresh = run.run();
+  assert.deepEqual([fresh.phase, fresh.fallbacks, fresh.freshAgent?.why, fresh.outcome], ["running", ["standing-block"], block, undefined]);
+  assert.ok(readFileSync(join(run.dir, BRIEF_FILE), "utf8").includes(replacedLine(block)), "the fresh agent's brief carries the block");
+  run.status.set(NAME, "working");
+  await run.pass();
+  await run.write({ kind: "working", reason: `waits for ${run.url}`, waitingOn: [{ pullRequest: run.url, until: "merged" }], until: "2026-10-28T10:00:00Z" });
+  await run.passes(62);
   const ended = run.run();
   assert.equal(ended.phase, "finished");
   assert.equal(ended.outcome?.kind, "needs-human");
   assert.equal(runStatus(ended), "needs-you");
-  assert.match(reasonOf(ended), /a11ign\/toolchain #60 has had a review asking for changes since 10:00Z, and the run is idle waiting on it: its worker was told at 10:00Z and has not pushed/);
+  assert.match(reasonOf(ended), /a11ign\/toolchain #60 has had a review asking for changes since 11:0\dZ, and the run is idle waiting on it: its worker was told at 11:0\dZ and has not pushed/);
 });
 
 test("A11-358: when the worker cannot be told, the hour ends Needs you naming the refusal, and the prompt is offered again meanwhile", async () => {
@@ -149,6 +161,7 @@ test("A11-358: when the worker cannot be told, the hour ends Needs you naming th
   await run.passes(3);
   assert.equal(run.prompts().length, 1, "once delivered, it is not sent again");
   const stuck = await waitingRun({ feedback: CHANGES, refusePrompts: true });
+  stuck.store.set({ ...stuck.store.get(), entries: stuck.store.get().entries.map((entry) => ({ ...entry, fallbacks: ["standing-block"] })) });
   await stuck.passes(61);
   assert.equal(stuck.run().phase, "finished");
   assert.match(reasonOf(stuck.run()), /its worker could not be told \(.*herdr refused the prompt.*\)/);

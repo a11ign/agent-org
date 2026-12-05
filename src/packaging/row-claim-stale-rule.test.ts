@@ -340,7 +340,7 @@ test("#3041: a guard in the STANDALONE layout (`<root>/src/row-claim/`) derives 
   const { root, commit, base, guard, rule } = await guardInTool("");
   try {
     assert.equal(guard.staleRuleReason(), null, "POSITIVE CONTROL: origin/main equal to HEAD is the PASS, and it is reachable");
-    const moved = releaseMove({ root, commit }, rule, "export const inBuildReason = () => 'B2';\n");
+    releaseMove({ root, commit }, rule, "export const inBuildReason = () => 'B2';\n");
     detach(root, base);
 
     const reason = guard.staleRuleReason();
@@ -355,7 +355,7 @@ test("#3041: a guard in the MONOREPO layout (`<root>/packages/agent-org/src/row-
   const { root, commit, base, guard, rule } = await guardInTool("packages/agent-org/");
   try {
     assert.equal(guard.staleRuleReason(), null, "the PASS is reachable here too");
-    const moved = releaseMove({ root, commit }, rule, "export const inBuildReason = () => 'B2';\n");
+    releaseMove({ root, commit }, rule, "export const inBuildReason = () => 'B2';\n");
     detach(root, base);
     assert.match(guard.staleRuleReason(), /packages\/agent-org\/src\/row-claim\/own-pr-health-rule\.ts/);
   } finally { rmSync(root, { recursive: true, force: true }); }

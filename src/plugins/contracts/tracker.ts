@@ -1,5 +1,5 @@
 // @ts-check
-// module: the tracker contract, version 1.10 -- ticket mode's `TicketSource`, and what a new-ticket run needs of the tracker (A11-158, A11-159)
+// module: the tracker contract, version 1.11 -- ticket mode's `TicketSource`, and what a new-ticket run needs of the tracker (A11-158, A11-159)
 //
 // A TYPE FILE, WITH TWO CONSTANTS: it imports nothing, so a plugin that implements it reaches no file of core. `TicketSource` is what the Linear plugin's `linearSource`
 // implements (`plugins/linear/linear.ts`), and NOT `TicketPort` of `src/ticket-port/port.ts`, which is the row-mode gate's tracker of GitHub issues.
@@ -41,8 +41,12 @@
 // 1.2 (A11-168) ADDS the optional `claim` and `claims`: an instance records in the tracker that it started a ticket, and reads whose claim a ticket carries, so "another instance holds this ticket"
 // is told apart from "this instance ran it" (ADR A11-168-0001). Both are optional, so a 1.1 tracker still passes: a source without them has no claim to read, and no ticket is taken on its word.
 
-/** The tracker contract's version, `<major>.<minor>`: a minor only adds, and a major breaks (`src/plugins/version.ts`). */
-export const TRACKER_CONTRACT_VERSION = "1.10";
+/**
+ * The tracker contract's version, `<major>.<minor>`: a minor only adds, and a major breaks (`src/plugins/version.ts`). 1.11 (A11-535) adds the optional `activeTicketCount`, `closedTickets` and `archive`: the board counts
+ * the tickets the tracker holds against its plan's limit, reports one near or at it, and archives a ticket some days after it closed, so a tracker on a plan with a limit (Linear's free plan, 250) keeps taking new tickets.
+ * Each is optional, so a 1.10 tracker still passes: the board then counts nothing and archives nothing.
+ */
+export const TRACKER_CONTRACT_VERSION = "1.11";
 
 /**
  * A label on a ticket, and the GROUP it belongs to: the label above it, where the tracker nests labels, or `null` for a label that stands alone.
@@ -210,6 +214,12 @@ export type SearchOptions = Readonly<{ closed?: boolean }>;
 
 /** A project the Pick view can be narrowed to (1.8): the tracker's id for it, and the name a ticket carries as its `project`. */
 export type TrackerProject = Readonly<{ id: string; name: string }>;
+
+/** The tickets the tracker counts against its plan's limit, and that limit, or null when its plan has none (contract 1.11). */
+export type ActiveCount = Readonly<{ active: number; limit: number | null }>;
+
+/** A closed ticket the tracker has not archived (contract 1.11): its key, when it closed (ms), and how many of its sub-issues are still open. */
+export type ClosedTicket = Readonly<{ key: string; closedAt: number; openChildren: number }>;
 
 export interface TicketSource {
   /**
@@ -389,4 +399,19 @@ export interface TicketSource {
    * "no claim".
    */
   claims?(keys: readonly string[]): Promise<ReadonlyMap<string, string>>;
+  /**
+   * How many tickets the tracker counts against its plan's limit, and that limit (contract 1.11, A11-535): for Linear, every issue not archived, whatever its state, against its plan's issue limit. `limit` is null for a
+   * tracker whose plan has none. A source without it is never counted, and the board reports no limit for it. Throws when the tracker cannot be asked.
+   */
+  activeTicketCount?(): Promise<ActiveCount>;
+  /**
+   * Every ticket that is completed or canceled, not archived, and closed before `closedBefore` (ms), with its open sub-issues counted (contract 1.11, A11-535). A source without it has nothing archived by the board.
+   * Throws when the tracker cannot be asked.
+   */
+  closedTickets?(closedBefore: number): Promise<readonly ClosedTicket[]>;
+  /**
+   * Archive the ticket `key` (contract 1.11, A11-535): it leaves the tracker's count, and stays readable by key. Archiving one already archived is no error. Throws for a key the tracker has none of, and when the
+   * tracker refuses.
+   */
+  archive?(key: string): Promise<void>;
 }

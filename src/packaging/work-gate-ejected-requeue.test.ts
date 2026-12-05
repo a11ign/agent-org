@@ -327,7 +327,7 @@ test("a row closed under an open half is found: a11ign#5115 still names #5109, w
 test("the order goes to product-manager once per (row, half), names both and the reopen, and the flag OFF reads and writes nothing", () => {
   const dir = mkdtempSync(join(tmpdir(), "closed-under-half-"));
   try {
-    checkOrders(dir);
+    assertOrderedOncePerHalf(dir);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -369,7 +369,7 @@ test("the order carries its own cause, row-closed-under-open-half, and never rea
   }
 });
 
-function checkOrders(dir: string): void {
+function assertOrderedOncePerHalf(dir: string): void {
   const said: string[] = [];
   const HALF_ON = withMachineryFlag(emptyCanaryState(), { name: CLOSED_UNDER_HALF_FLAG, on: true });
   const ask = (state: typeof ON, prs: object[] = [HALF_5115]) =>

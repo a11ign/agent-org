@@ -15,7 +15,6 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, existsSync } from "node:fs";
 import { dirname, relative } from "node:path";
-import { fileURLToPath } from "node:url";
 import { addressed, deliver } from "../wake/fyi-queue.ts";
 import { engineerRoles } from "../wake/pull-request-spawn-orders.ts";
 import { ENGINEER_BRIEF } from "../wake/session-endings.ts";

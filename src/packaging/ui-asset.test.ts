@@ -18,6 +18,7 @@ import { mkdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parse } from "yaml";
+import { withFieldAt } from "./fixtures/document-edits.ts";
 import { sandboxGitEnv } from "../lib/git-env.ts";
 import { tmpDir } from "../lib/tmp-fixture.ts";
 import { assetName, checksumLine, pack, releasedTag, releasedTags } from "../../scripts/ui-asset.ts";
@@ -207,21 +208,27 @@ test("the pull request's ui job is the release's build step: the same install, b
 });
 
 test("positive control: each copy with ONE thing broken is refused by the dry-run property", () => {
-  const mutants: Array<[string, (ci: Workflow, release: Workflow) => void]> = [
-    ["a different build command in the pull request", (ci) => { for (const step of ci.jobs["ui"].steps ?? []) if (step.run === BUILD) step.run = "pnpm --dir ui exec astro build"; }],
-    ["a different install in the release", (_ci, release) => { for (const step of release.jobs["ui-build"].steps ?? []) if (step.run === INSTALL) step.run = "pnpm --dir ui install"; }],
-    ["no pack in the pull request", (ci) => { ci.jobs["ui"].steps = (ci.jobs["ui"].steps ?? []).filter((step) => step.run !== PACK); }],
-    ["pack before build in the release", (_ci, release) => { const steps = release.jobs["ui-build"].steps ?? []; const a = steps.findIndex((s) => s.run === BUILD); const b = steps.findIndex((s) => s.run === PACK); [steps[a], steps[b]] = [steps[b], steps[a]]; }],
-    ["the dry run packing for a release tag", (ci) => { for (const step of ci.jobs["ui"].steps ?? []) if (step.run === PACK) step.env = { ASSET_TAG: "v0.1.0" }; }],
-    ["another pnpm", (ci) => { ci.jobs["ui"].env = { ...ci.jobs["ui"].env, PNPM_VERSION: "10.0.0" }; }],
-    ["another node", (ci) => { for (const step of ci.jobs["ui"].steps ?? []) if (step.uses?.startsWith("actions/setup-node@")) step.with = { "node-version": "22" }; }],
-    ["no dry-run artifact", (ci) => { ci.jobs["ui"].steps = (ci.jobs["ui"].steps ?? []).filter((step) => step.with?.name !== "agent-org-ui-dry-run"); }],
-    ["an upload to a Release from the pull request", (ci) => { ci.jobs["ui"].steps?.push({ run: 'gh release upload v1 "$RUNNER_TEMP/ui-asset/x"' }); }],
+  const withSteps = (w: Workflow, job: string, edit: (steps: Step[]) => Step[]): Workflow => withFieldAt(w, `jobs.${job}.steps`, edit(w.jobs[job].steps ?? []));
+  const replacing = (match: (step: Step) => boolean, change: Partial<Step>) => (steps: Step[]) => steps.map((step) => (match(step) ? { ...step, ...change } : step));
+  const packBeforeBuild = (steps: Step[]) => {
+    const build = steps.findIndex((s) => s.run === BUILD);
+    const pack = steps.findIndex((s) => s.run === PACK);
+    return steps.map((step, at) => (at === build ? steps[pack] : at === pack ? steps[build] : step));
+  };
+  const mutants: Array<[string, "ci" | "release", (w: Workflow) => Workflow]> = [
+    ["a different build command in the pull request", "ci", (ci) => withSteps(ci, "ui", replacing((step) => step.run === BUILD, { run: "pnpm --dir ui exec astro build" }))],
+    ["a different install in the release", "release", (release) => withSteps(release, "ui-build", replacing((step) => step.run === INSTALL, { run: "pnpm --dir ui install" }))],
+    ["no pack in the pull request", "ci", (ci) => withSteps(ci, "ui", (steps) => steps.filter((step) => step.run !== PACK))],
+    ["pack before build in the release", "release", (release) => withSteps(release, "ui-build", packBeforeBuild)],
+    ["the dry run packing for a release tag", "ci", (ci) => withSteps(ci, "ui", replacing((step) => step.run === PACK, { env: { ASSET_TAG: "v0.1.0" } }))],
+    ["another pnpm", "ci", (ci) => withFieldAt(ci, "jobs.ui.env", { ...ci.jobs["ui"].env, PNPM_VERSION: "10.0.0" })],
+    ["another node", "ci", (ci) => withSteps(ci, "ui", replacing((step) => step.uses?.startsWith("actions/setup-node@") ?? false, { with: { "node-version": "22" } }))],
+    ["no dry-run artifact", "ci", (ci) => withSteps(ci, "ui", (steps) => steps.filter((step) => step.with?.name !== "agent-org-ui-dry-run"))],
+    ["an upload to a Release from the pull request", "ci", (ci) => withSteps(ci, "ui", (steps) => [...steps, { run: 'gh release upload v1 "$RUNNER_TEMP/ui-asset/x"' }])],
   ];
-  for (const [what, mutate] of mutants) {
-    const ci = structuredClone(CI);
-    const release = structuredClone(RELEASE);
-    mutate(ci, release);
+  for (const [what, broken, mutate] of mutants) {
+    const ci = broken === "ci" ? mutate(structuredClone(CI)) : structuredClone(CI);
+    const release = broken === "release" ? mutate(structuredClone(RELEASE)) : structuredClone(RELEASE);
     assert.notDeepEqual(dryRunProblems(ci, release), [], `${what}: not refused`);
   }
 });

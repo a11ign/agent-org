@@ -74,13 +74,13 @@ test("A11-434: once the reset has passed the card says the allowance was due bac
   assert.equal(reasonOf(run.entry("NBF-1"), run.now()).line, `Waiting: allowance, due back at ${clockOf(RESET)}`);
 });
 
-test("A11-434: a limit message said before the run started is not this run's: the idle worker with no outcome ends as it always did", async () => {
+test("A11-434: a limit message said before the run started is not this run's: the idle worker with no outcome is treated as it always was", async () => {
   const run = await liveRun();
   run.say("assistant", SAID, T0 - 60 * MIN);
   run.status("idle");
   await run.advance(MIN);
   assert.equal(run.entry("NBF-1").allowance, undefined);
-  assert.equal(run.entry("NBF-1").outcome?.kind, "no-outcome", "kept: an idle worker with no outcome, and no allowance message of its own, is ended");
+  assert.deepEqual(run.entry("NBF-1").fallbacks, ["no-outcome"], "kept: an idle worker with no outcome, and no allowance message of its own, is not held: it gets the fresh agent any such run gets (A11-490)");
 });
 
 test("A11-434: a worker that wrote a final outcome is settled on it, even when its last reply is the limit message", async () => {
@@ -102,7 +102,7 @@ test("A11-434: the limit menu is told from other dialogs by both of its option l
   assert.equal(spentOnLimitMenu("idle at a prompt", T0), null);
 });
 
-test("A11-434: a held worker that answered again between two passes, seen idle both times, has its hold dropped, and is then ended for having no outcome as any idle run is", async () => {
+test("A11-434: a held worker that answered again between two passes, seen idle both times, has its hold dropped, and is then treated as any idle run with no outcome", async () => {
   const run = await refusedIdle();
   assert.notEqual(run.entry("NBF-1").allowance, undefined);
   // Someone typed into its terminal after the reset; it answered in a short turn the board never saw as working.
@@ -110,7 +110,7 @@ test("A11-434: a held worker that answered again between two passes, seen idle b
   run.say("assistant", "Done for now.", RESET + 2 * MIN);
   await run.advance(62 * MIN);
   assert.equal(run.entry("NBF-1").allowance, undefined, "the transcript read clear: the hold is not kept until herdr happens to read it working");
-  assert.equal(run.entry("NBF-1").outcome?.kind, "no-outcome");
+  assert.deepEqual(run.entry("NBF-1").fallbacks, ["no-outcome"], "it stopped with no outcome as any idle run does, and gets that run's one fresh agent (A11-490)");
 });
 
 test("A11-434: a worker held on the limit menu that then sits on another dialog has its hold dropped, and reads Needs you on it", async () => {

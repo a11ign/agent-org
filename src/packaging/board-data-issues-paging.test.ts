@@ -43,8 +43,9 @@ function trackerOf(total: number, fault: (page: any, after: string | null) => an
   return { pages };
 }
 const read = () => issues({ repo: REPO_UNDER_TEST });
-/** One page of one node, as GitHub states a tracker of one row, for the cases that corrupt a page. */
-const page = (nodes: unknown[], more: Record<string, unknown> = {}) => ({ data: { repository: { issues: { totalCount: nodes.length, pageInfo: { hasNextPage: false, endCursor: null }, nodes, ...more } } } });
+/** A copy of `page` whose `issues` connection has `fields` in place of its own. */
+const withIssues = (page: any, fields: Record<string, unknown>) =>
+  ({ ...page, data: { ...page.data, repository: { ...page.data.repository, issues: { ...page.data.repository.issues, ...fields } } } });
 const row1 = (over: Record<string, unknown> = {}) => ({ number: 1, title: "row 1", state: "OPEN", closedAt: null, createdAt: "2026-09-01T00:00:00Z", url: "https://github.com/x/y/issues/1", labels: { totalCount: 1, nodes: [{ name: "ready" }] }, milestone: null, ...over });
 
 test("#2435: a tracker larger than the old 1000-row limit comes back whole, none twice, in the old row shape", () => {
@@ -90,17 +91,21 @@ test("#2435: a repository the code host refuses REFUSES the listing, naming that
 });
 
 test("#2435: a shortfall against the tracker's own totalCount refuses", () => {
-  trackerOf(250, (honestPage) => { honestPage.data.repository.issues.totalCount = 251; return honestPage; });
+  trackerOf(250, (honestPage) => withIssues(honestPage, { totalCount: 251 }));
   assert.throws(() => read(), /250 rows \(250 distinct\) against the 251 the tracker reports, so it could not be proved complete/);
 });
 
 test("#2435: a cursor that does not advance refuses instead of looping", () => {
-  trackerOf(300, (honestPage, after) => { honestPage.data.repository.issues.pageInfo.endCursor = after ?? "0"; return honestPage; });
+  trackerOf(300, (honestPage, after) =>
+    withIssues(honestPage, { pageInfo: { ...honestPage.data.repository.issues.pageInfo, endCursor: after ?? "0" } }));
   assert.throws(() => read(), /could not be proved complete.*the cursor did not advance/);
 });
 
 test("#2435: an issue whose labels were cut off by the label page refuses", () => {
-  trackerOf(1, (honestPage) => { honestPage.data.repository.issues.nodes[0].labels.totalCount = 101; return honestPage; });
+  trackerOf(1, (honestPage) => {
+    const [first, ...rest] = honestPage.data.repository.issues.nodes;
+    return withIssues(honestPage, { nodes: [{ ...first, labels: { ...first.labels, totalCount: 101 } }, ...rest] });
+  });
   assert.throws(() => read(), /#1 carries 101 labels and only 1 were read/);
 });
 

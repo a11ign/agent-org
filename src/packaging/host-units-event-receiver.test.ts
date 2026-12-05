@@ -15,6 +15,7 @@ import { hostUnitsInstall, unclassifiedEntries } from "../host-units.ts";
 import { orphanedUnits } from "../host-units/host-drift-findings-and-notes.ts";
 import { HostConfigRefusal, parseHostConfig, renderTemplate, stateEntryPath, templateValues } from "../host-config.ts";
 import { tmpDir } from "../lib/tmp-fixture.ts";
+import { withoutKeys } from "../lib/without-keys.ts";
 
 const TEMPLATE = "event-receiver.service.in";
 const UNIT = "a11ign-event-receiver.service";
@@ -25,7 +26,7 @@ const WEBHOOK = { source: "webhook", receiver: { port: 8787, secretPath: SECRET_
 const fixtureHostJson = () => JSON.parse(readFileSync(join(PROJECT_ROOT, ".agent-org/host.json"), "utf8")) as Record<string, unknown>;
 /** A host built from the fixture project's declaration with `extra` changed; `events` is dropped first so each host says only what the test says. */
 const hostWith = (extra: Record<string, unknown>) => {
-  const { events: _events, ...rest } = fixtureHostJson();
+  const rest = withoutKeys(fixtureHostJson(), "events");
   return parseHostConfig(JSON.stringify({ ...rest, ...extra }), "event-receiver test host.json");
 };
 const webhookHost = () => hostWith({ events: WEBHOOK });
@@ -127,12 +128,12 @@ test("agent-org#980: `host:install` on a webhook host writes the unit and runs `
     assert.deepEqual(calls.filter((call) => call[0] === "enable"), [["enable", "--now", UNIT]], "the SERVICE is what is enabled: no timer starts it");
 
     // THE REVERT: the declaration says `poll` again and the same install removes the copy, stopping it first.
-    calls.length = 0;
+    const callsBeforeRevert = calls.length;
     const reverted = install(pollHost());
     assert.deepEqual(reverted.units, []);
     assert.ok(reverted.out.some((line) => line.startsWith(`REMOVED ${UNIT}`)), "the install says it removed the orphan");
     assert.equal(existsSync(join(installedDir, UNIT)), false);
-    assert.deepEqual(calls.filter((call) => call.includes(UNIT)).slice(0, 1), [["disable", "--now", UNIT]], "and stopped it before deleting the file");
+    assert.deepEqual(calls.slice(callsBeforeRevert).filter((call) => call.includes(UNIT)).slice(0, 1), [["disable", "--now", UNIT]], "and stopped it before deleting the file");
   });
 });
 

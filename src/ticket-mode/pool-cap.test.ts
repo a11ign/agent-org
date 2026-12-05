@@ -17,6 +17,7 @@ import { emptyQueue } from "./queue.ts";
 import { feedbackRound, finish, MAX_FEEDBACK_ROUNDS } from "./queue/queue-transitions.ts";
 import { logOf } from "./queue/run-log.ts";
 import { ticketDir } from "./ticket-paths.ts";
+import { replacedLine } from "./fallback-once.ts";
 
 const WAITED = "NBF-2";
 
@@ -98,15 +99,27 @@ test("A11-343: a cap reached for a reason on the escalation list still reads Nee
   assert.equal(status(), "needs-you", "this is the only way to a person");
 });
 
-test("A11-343: a planner round that decides nothing, or waits on the run's own ticket, ends as a failure with its reason and never loses the run", async () => {
+test("A11-343, A11-490: a planner round that decides nothing gets one fresh planner round, which counts no cap plan and is told why; the second, or one that waits on the run's own ticket, ends as a failure with its reason and never loses the run", async () => {
   const none = await cappedRun();
   await none.reachCap();
+  const asked = none.entry().capPlans;
+  await none.plannerEnds(null);
+  assert.equal(logOf(none.fixture.store.get(), "NBF-1").some((event) => event.kind === "needs-you"), false, "no person is asked");
+  assert.ok(logOf(none.fixture.store.get(), "NBF-1").some((event) => event.kind === "requeued" && event.why === "fallback"));
+  await none.pool.tick();
+  await settled();
+  const fresh = none.entry();
+  assert.deepEqual([fresh.phase, fresh.fallbacks, fresh.capPlans, fresh.capRound !== undefined, fresh.session], ["running", ["planner-no-decision"], asked, true, undefined], "the same planner's round, counting no cap plan");
+  const why = "the planner's round at the round cap left no usable decision (the planner's round wrote no cap-decision.json)";
+  assert.equal(fresh.freshAgent?.why, why);
+  assert.ok(readFileSync(join(none.dir, "brief.md"), "utf8").includes(replacedLine(why)), "its brief's feedback says why the planner before it was replaced");
   await none.plannerEnds(null);
   assert.equal(none.entry().outcome?.kind, "needs-human");
   const outcome = none.entry().outcome;
   assert.match(outcome?.kind === "needs-human" ? outcome.reason : "", /the planner's round at the round cap: the planner's round wrote no cap-decision\.json/);
   const own = await cappedRun();
   await own.reachCap();
+  own.fixture.store.set({ ...own.fixture.store.get(), entries: own.fixture.store.get().entries.map((entry) => ({ ...entry, fallbacks: ["planner-no-decision"] })) });
   await own.plannerEnds({ decision: "waiting", ticket: "NBF-1", reason: "itself" });
   const reason = own.entry().outcome;
   assert.match(reason?.kind === "needs-human" ? reason.reason : "", /waits on its own ticket/);
@@ -155,7 +168,7 @@ test("A11-343: CONTROL: the same red check with no Decision that calls it unrela
 
 test("A11-343: the planner is bounded: past MAX_CAP_PLANS a `round` decision is refused, and the run is left as a failure with the reason, not looped", async () => {
   const run = await cappedRun();
-  run.fixture.store.set({ ...run.fixture.store.get(), entries: run.fixture.store.get().entries.map((entry) => ({ ...entry, capPlans: MAX_CAP_PLANS })) });
+  run.fixture.store.set({ ...run.fixture.store.get(), entries: run.fixture.store.get().entries.map((entry) => ({ ...entry, capPlans: MAX_CAP_PLANS, fallbacks: ["planner-no-decision"] })) });
   await run.reachCap();
   assert.equal(run.entry().capPlans, MAX_CAP_PLANS + 1);
   await run.plannerEnds({ decision: "round", reason: "one more" });

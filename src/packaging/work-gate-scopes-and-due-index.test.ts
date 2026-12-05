@@ -20,7 +20,7 @@ import { readPrList, writePrList, type PrEntry } from "../pr-list-memory.ts";
 import { writeTickScopes } from "../tick-scopes.ts";
 import { dueRepos, readDueIndex, writeDueIndex, type DueEntry } from "../due-index.ts";
 import { dueEntriesOf, recordDueInstants } from "../work-gate/due-index-write.ts";
-import { DUE_INDEX_ENTRY, TICK_SCOPES_VARIABLE } from "../work-tick.ts";
+import { DUE_INDEX_ENTRY, TICK_SCOPES_ENV } from "../work-tick.ts";
 import { REPO } from "../project-identity.ts";
 import { BACKLOG_LABEL } from "../project-vocabulary.ts";
 import { AGED_BACKLOG_MS } from "../work-gate/causes/rows-backlog.ts";
@@ -217,16 +217,16 @@ test("the tick's variable is read from the environment, under the name the tick 
   const root = dir();
   const memoryPath = seeded(root, [pr(7), pr(5)]);
   const tickScopesPath = scopesFile(root, [{ repo: REPO, kind: "pr", number: 5 }]);
-  const before = process.env[TICK_SCOPES_VARIABLE];
-  process.env[TICK_SCOPES_VARIABLE] = tickScopesPath;
+  const before = process.env[TICK_SCOPES_ENV];
+  process.env[TICK_SCOPES_ENV] = tickScopesPath;
   try {
     const { run, calls } = recorder({ list: [], views: { 5: { ...pr(5), state: "OPEN" } } });
     readPrs(run, null, { home: true, memoryPath, nowMs: NOW });
     // Mutation: the gate reads a different variable name than `work-tick.ts` hands it -> a whole `pr list` appears here and the test is red.
     assert.deepEqual(named(calls), ["view 5"]);
   } finally {
-    if (before === undefined) delete process.env[TICK_SCOPES_VARIABLE];
-    else process.env[TICK_SCOPES_VARIABLE] = before;
+    if (before === undefined) delete process.env[TICK_SCOPES_ENV];
+    else process.env[TICK_SCOPES_ENV] = before;
   }
 });
 
