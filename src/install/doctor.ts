@@ -29,7 +29,7 @@ import { type ConcernEntry, type PluginEntry, type PluginHealth, sectionHeader, 
 import { readPluginHealth, toolVersionOf } from "../plugins/health-read.ts";
 import { type LoadResult, loadEnabled } from "../plugins/loader.ts";
 import { messagingChecksOfFile, messagingStateOfFile } from "../plugins/messaging-state.ts";
-import type { Catalog, HostPlaceReading, PluginDeps, ProbeRequest, ReviewerHelpers } from "../plugins/manifest.ts";
+import type { Catalog, HostPlaceReading, PluginDeps, ProbeRequest, Repair, RepairResult, ReviewerHelpers } from "../plugins/manifest.ts";
 import { defaultCatalog, trackerWritingOf } from "../plugins/registry.ts";
 // eslint-disable-next-line clean-code/no-duplication -- import list: the rule matches statement shape, and imports are not duplicated logic
 import { publishingHelpers } from "../plugins/publishing-helpers.ts";
@@ -58,9 +58,12 @@ import { sandboxGitEnv } from "../lib/git-env.ts";
 import { compareReleaseTags, isReleaseTag } from "../lib/release-tag.ts";
 import { COREPACK_FIXES, pinnedPnpm, type PnpmRunner, TOOL_PNPM_VERSION } from "./pnpm.ts";
 import { defaultServiceDeps, serviceState, unitProblem, type RunResult, type ServiceName, type ServiceState } from "./service.ts";
-import { HERDR_INTEGRATIONS, HERDR_PLUGINS, herdrBehind, herdrStatusPath, herdrVersionOf, integrationInstallCommand, integrationStates, isBehind, describeInstalled, pluginEntries, pluginInstallCommand, pluginUninstallCommand, readHerdrStatus, runHerdr, type HerdrStatusFile, type InstalledPlugin } from "./herdr-upkeep.ts";
+import { HERDR_INTEGRATIONS, HERDR_PLUGINS, type HerdrIntegration, herdrBehind, herdrStatusPath, herdrVersionOf, integrationInstallCommand, integrationStates, isBehind, describeInstalled, pluginEntries, pluginInstallCommand, pluginUninstallCommand, readHerdrStatus, runHerdr, type HerdrStatusFile, type InstalledPlugin } from "./herdr-upkeep.ts";
 import { HOUR_MS, readUpdateStatus, updateStatusPath, type StatusFile } from "./update-safety.ts";
 import { hostHerdrPlace, type HerdrPlace } from "./herdr-place.ts";
+import { agentOrgRepair, guardedRepair, needsFix, programRepair, realRepairSeams, repairAll, type RepairSeams } from "./doctor-repair.ts";
+import type { Edit } from "../ticket-mode/json-edit.ts";
+import { readLiveRuns } from "./instance-queue.ts";
 import { handInstallCommand, TOOL_HERDR_VERSION } from "./herdr-install.ts";
 // eslint-disable-next-line clean-code/no-duplication -- import list: the rule matches statement shape, and imports are not duplicated logic
 import { drainPath, readDrain, type Drain } from "./update-drain.ts";
@@ -73,7 +76,7 @@ import { fetchMissingUiBuild, mirrorGit, mirrorTags } from "./tool-install.ts";
 import { readQueue } from "./instance-queue.ts";
 import { pluginCopiesOf } from "../ticket-mode/pool-pin.ts";
 import { runVersions, type PluginCopy, type RunVersion } from "../ticket-mode/queue/queue-pins.ts";
-import { DEFAULT_TERMINAL_PORT, herdrConfigDir, loopbackPort, PAIRING_STEPS } from "./terminal.ts";
+import { DEFAULT_TERMINAL_PORT, herdrConfigDir, loopbackPort, PAIRING_STEPS, terminalAddress } from "./terminal.ts";
 import { BUILD_LABELS, buildStarts, chromiumReport, PLAYWRIGHT_CLI, type ChromiumReport } from "./chromium.ts";
 import { coreRowsHelpers, realExec, realExecAsync, realPlace, realProbe } from "../plugins/active.ts";
 import { corePolicy, reviewClaimIdentities } from "../plugins/policy.ts";
@@ -87,9 +90,10 @@ export const MIN_NODE_MAJOR = 24;
 /**
  * One row of the report. `section` heads the rows of one agent-org plugin (A11-163): consecutive rows with the same section are printed under it, indented, so each plugin has a
  * section of its own. A row with no section is a machine check. A `warning` row (A11-184) is `ok`, so the exit code and every reader of `ok` are unchanged; the report prints it as `WARN`
- * with its fix, for something to do at a person's moment that is not broken.
+ * with its fix, for something to do at a person's moment that is not broken. A failing or warning row may carry its fix as a `repair` (A11-500), which `doctor --fix` and the update run, unless it names an item of the
+ * escalation list. A row leaves this process only as `{ name, ok, detail }` or with its repair dropped (`host-doctor.ts`, `plugins-api.ts`).
  */
-export type Check = Readonly<{ name: string; ok: boolean; detail: string; fix: string | null; section?: string; warning?: true }>;
+export type Check = Readonly<{ name: string; ok: boolean; detail: string; fix: string | null; section?: string; warning?: true; repair?: Repair }>;
 
 /** The board UI's build as this machine has it (A11-191): the folder `/` is served from, or null; whether the running version's release ships one; and where it is looked for. */
 export type UiBuildReading = Readonly<{ found: string | null; declared: boolean; looked: string; version: string | null }>;
@@ -197,10 +201,28 @@ export type DoctorDeps = Readonly<{
     messagingChecks: () => Promise<readonly Check[]>;
   }>;
   now: () => number;
+  /** What a row's repair runs on this machine (A11-500). Absent, no row carries a repair but one that names an escalation item: a reader of the rows (the board, onboard's last report) is given none to run. */
+  repairs?: RepairSeams;
 }>;
 
 const ok = (name: string, detail: string): Check => ({ name, ok: true, detail, fix: null });
 const failed = (name: string, detail: string, fix: string): Check => ({ name, ok: false, detail, fix });
+
+/** `check` with `repair` attached, when it failed or warns and there is a repair (A11-500). A passing row carries none. */
+const withRepair = (check: Check, repair: Repair | undefined): Check => (repair === undefined || !needsFix(check) ? check : { ...check, repair });
+
+/** The repair that runs `agent-org <args>`, or undefined on a machine whose deps give no repairs. */
+const toolRepair = (deps: DoctorDeps, args: readonly string[], runs?: "update" | "restart"): Repair | undefined => (deps.repairs === undefined ? undefined : agentOrgRepair(deps.repairs, args, runs));
+
+/** The repair that runs `agent-org update`, which the update itself never runs (A11-500). */
+const updateRepair = (deps: DoctorDeps): Repair | undefined => toolRepair(deps, ["update"], "update");
+
+/**
+ * The repair of a service row: `agent-org start <name>`, which writes the unit again and starts it. Starting a RUNNING instance restarts it, and a herdr server in its cgroup ends with it, so that start waits for no
+ * live run; one that is not running has no run to interrupt (the watchdog restarts a stalled one meanwhile).
+ */
+const startRepair = (deps: DoctorDeps, name: ServiceName, state: ServiceState = "not-registered"): Repair | undefined =>
+  toolRepair(deps, ["start", name], name === "instance" && state === "running" ? "restart" : undefined);
 
 function nodeCheck(deps: DoctorDeps): Check {
   const version = deps.nodeVersion();
@@ -233,13 +255,7 @@ function pnpmCheck(deps: DoctorDeps): Check {
  * the check says why.
  */
 function hostCheck(deps: DoctorDeps): { check: Check; settings: TicketSettings | null; noProject: boolean } {
-  const path = hostFilePath(deps.env, deps.home, (file) => {
-    try {
-      return deps.readFile(file);
-    } catch {
-      return null;
-    }
-  });
+  const path = hostPathOf(deps);
   let text: string;
   try {
     text = deps.readFile(path);
@@ -251,7 +267,9 @@ function hostCheck(deps: DoctorDeps): { check: Check; settings: TicketSettings |
     const settings = parseTicketSettings(parsed, deps.home, undefined, deps.agentOrgPlugins.catalog());
     return { check: ok("host file", `${path}: ${Object.keys(settings.clones).length} repositories`), settings, noProject: !Object.hasOwn(parsed as object, "primary") };
   } catch (err) {
-    return { check: failed("host file", `${path}: ${(err as Error).message}`, `fix the field it names, or run \`agent-org onboard\``), settings: null, noProject: false };
+    // A file the reader refuses may still hold old keys, which the move plans from the raw JSON, as `--fix` always did (A11-144).
+    const refused = failed("host file", `${path}: ${(err as Error).message}`, `fix the field it names, or run \`agent-org onboard\``);
+    return { check: withRepair(refused, deps.repairs === undefined ? undefined : aliasRepair(path)), settings: null, noProject: false };
   }
 }
 
@@ -280,15 +298,15 @@ function writingOf(settings: TicketSettings): ReturnType<typeof trackerWritingOf
  * Its skill is checked against the contract of the plugin that provides it (A11-139), never against the words of the instruction: a plugin's contract
  * that does not provide the skill fails it, and one that provides it says which plugin does.
  */
-function writerCheck(settings: TicketSettings | null, plugins: PluginProblems | null): Check {
+function writerCheck(settings: TicketSettings | null, plugins: PluginProblems | null, deps: DoctorDeps): Check {
   if (settings === null) return ok("ticket writer", "not checked: the host file did not parse");
   if (settings.writer === null) return ok("ticket writer", "no: New ticket is hidden, since tickets.writer is not named");
   const writing = writingOf(settings);
   if (typeof writing === "string") return failed("ticket writer", `yes, but ${writing}`, "name a tracker plugin that declares writer tooling in tickets.providers.tracker");
   const reads = settings.connectors.some((pattern) => writing.readTools.some((tool) => new RegExp(pattern).test(tool)));
   if (!reads) {
-    return failed("ticket writer", `yes, but no tickets.connectors entry lets it read a ${writing.label} ticket, so it cannot check a new ticket for duplicates`,
-      `run \`agent-org onboard\`, which names the ${writing.label} reads in tickets.connectors`);
+    return withRepair(failed("ticket writer", `yes, but no tickets.connectors entry lets it read a ${writing.label} ticket, so it cannot check a new ticket for duplicates`,
+      `run \`agent-org onboard\`, which names the ${writing.label} reads in tickets.connectors`), connectorsRepair(writing.readTools, deps));
   }
   const grill = settings.terminal === null ? "Grill is off until tickets.terminal is named" : "Grill is on";
   const writers = namedWriters(settings, plugins);
@@ -299,6 +317,50 @@ function writerCheck(settings: TicketSettings | null, plugins: PluginProblems | 
     return failed("ticket writer", why, fixOf(why));
   }
   return ok("ticket writer", `yes: New ticket is shown, and ${grill}; its skill is provided by ${writers[0].entry}`);
+}
+
+const isRecord = (value: unknown): value is Readonly<Record<string, unknown>> => typeof value === "object" && value !== null && !Array.isArray(value);
+const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/** The provider block `block` of the host file, when it is one the settings reader takes: an object that names its `provider`. */
+function namedBlock(host: Readonly<Record<string, unknown>>, block: ProviderBlock): Readonly<Record<string, unknown>> | null {
+  const tickets = isRecord(host.tickets) ? host.tickets : {};
+  const found = isRecord(tickets.providers) ? tickets.providers[block] : undefined;
+  return isRecord(found) && typeof found.provider === "string" ? found : null;
+}
+
+/**
+ * The edits that add each of `patterns` the host file lacks to every list the tracker's connectors are read from: the tracker block's `connectors` and the old `tickets.connectors`, each that is a list, so the two
+ * never come to differ. With neither, a new `connectors` in the tracker block, which must name its `provider`. None when every pattern is there. THROWS on a host with no such block: a block with no `provider` is one
+ * the settings reader refuses, and onboard is what writes it.
+ */
+export function connectorEdits(host: Readonly<Record<string, unknown>>, patterns: readonly string[]): Edit[] {
+  const tickets = isRecord(host.tickets) ? host.tickets : {};
+  const tracker = namedBlock(host, "tracker");
+  const inBlock = ["tickets", "providers", "tracker", "connectors"];
+  const lists: [string[], readonly unknown[]][] = [
+    ...(Array.isArray(tracker?.connectors) ? [[inBlock, tracker.connectors] as [string[], readonly unknown[]]] : []),
+    ...(Array.isArray(tickets.connectors) ? [[["tickets", "connectors"], tickets.connectors] as [string[], readonly unknown[]]] : []),
+  ];
+  if (lists.length === 0) {
+    if (tracker === null) throw new Error("the host file has no tracker block that names its provider to add the connectors to: run `agent-org onboard`, which writes it");
+    lists.push([inBlock, []]);
+  }
+  return lists.flatMap(([path, list]) => {
+    const missing = patterns.filter((pattern) => !list.includes(pattern));
+    return missing.length === 0 ? [] : [{ path, value: [...list, ...missing] }];
+  });
+}
+
+/** The ticket writer's repair (A11-500): the tracker's read tools named in its connectors, as onboard names them, each as a pattern that lets exactly that tool through. */
+function connectorsRepair(readTools: readonly string[], deps: DoctorDeps): Repair | undefined {
+  const { repairs } = deps;
+  if (repairs === undefined) return undefined;
+  const patterns = readTools.map((tool) => `^${escapeRegExp(tool)}$`);
+  return guardedRepair(`add ${patterns.join(", ")} to the tracker's connectors in the host file`, () => {
+    const backup = repairs.editHostFile((host) => connectorEdits(host, patterns));
+    return backup === null ? "the host file already names them" : `added ${patterns.join(", ")} to the tracker's connectors, and the old host file is kept at ${backup}`;
+  });
 }
 
 /** The contract mismatch's fix, as `preflight`'s: the board refuses a run while one stands. */
@@ -382,8 +444,13 @@ function reviewerStartsCheck(settings: TicketSettings, deps: DoctorDeps): Check 
 function flakyTestsCheck(settings: TicketSettings | null, deps: DoctorDeps): Check | null {
   if (settings === null) return null;
   const { limit, days, tests, unreadable } = deps.flakes(settings.stateDir);
-  // An unreadable log is not an empty one: no flake is recorded over it, so it is mended by hand (A11-300).
-  if (unreadable !== undefined) return failed("flaky tests", unreadable, `mend or move ${flakesPath(settings.stateDir)}: the board records no flake while it cannot be read, and the list of flaky tests is unknown`);
+  // An unreadable log is not an empty one: no flake is recorded over it. The repair moves it aside, so the board starts a new one (A11-500).
+  if (unreadable !== undefined) {
+    const path = flakesPath(settings.stateDir);
+    const { repairs } = deps;
+    return withRepair(failed("flaky tests", unreadable, `mend or move ${path}: the board records no flake while it cannot be read, and the list of flaky tests is unknown`),
+      repairs === undefined ? undefined : guardedRepair(`move ${path} aside, so the board starts a new flake log`, () => `moved ${path} to ${repairs.moveAside(path)}`));
+  }
   if (tests.length === 0) return ok("flaky tests", `no test has flaked ${limit} times in ${days} days`);
   const detail = tests.map(({ test, count, check }) => `${test} (${check}) flaked ${count} times`).join("; ");
   return warned("flaky tests", detail, `a test that flakes ${limit} times in ${days} days needs a fix: the chairman's session files a ticket for each one listed (${flakesPath(settings.stateDir)} holds the runs)`);
@@ -415,13 +482,7 @@ const pluginFailed = (plugin: string, why: string, fix: string): Check => failed
 /** The host file's text, or null when it cannot be read: the file a worker's `gh` account is named in. */
 function hostText(deps: DoctorDeps): string | null {
   try {
-    return deps.readFile(hostFilePath(deps.env, deps.home, (file) => {
-      try {
-        return deps.readFile(file);
-      } catch {
-        return null;
-      }
-    }));
+    return deps.readFile(hostPathOf(deps));
   } catch {
     return null;
   }
@@ -538,7 +599,7 @@ async function repositoryCloneChecks(settings: TicketSettings | null, deps: Doct
   } catch (err) {
     return [failed("repository clones", `the project's repositories cannot be read (${String((err as Error)?.message ?? err).split("\n")[0]})`, "fix project.json, or set AGENT_ORG_HOST to the host file of the project")];
   }
-  return code.filter(({ key }) => key !== "").map((declared) => cloneCheckOf(declared, code, settings.clones));
+  return code.filter(({ key }) => key !== "").map((declared) => cloneCheckOf(declared, code, settings.clones, deps.repairs));
 }
 
 /**
@@ -555,7 +616,7 @@ async function cloneKeyChecks(settings: TicketSettings | null, deps: DoctorDeps)
 }
 
 /** The row for one declared repository: its key must read back from the reviewer's label, and a clone must be listed under the key or the repository's name. */
-function cloneCheckOf({ key, repo }: DeclaredRepository, code: readonly DeclaredRepository[], clones: TicketSettings["clones"]): Check {
+function cloneCheckOf({ key, repo }: DeclaredRepository, code: readonly DeclaredRepository[], clones: TicketSettings["clones"], repairs: RepairSeams | undefined): Check {
   const name = `clone of ${repo}`;
   const label = reviewerSeat({ repoKey: key, number: 1 });
   const read = reviewerInstance(label)?.key;
@@ -564,9 +625,33 @@ function cloneCheckOf({ key, repo }: DeclaredRepository, code: readonly Declared
       `give ${repo} a key of lower-case letters, digits and hyphens that does not end in \`-<digits>\`, in \`code\` of project.json`);
   }
   const found = cloneOfDeclared(clones, key, code);
-  if ("tried" in found) return failed(name, `host.json \`clones\` has no clone for ${repo} under ${found.tried.map((tried) => `\`${tried}\``).join(" or ")}, so a reviewer of it has no checkout`, `add \`"${found.tried[found.tried.length - 1]}": "<absolute path of the clone>"\` to \`clones\` in the host file`);
+  if ("tried" in found) {
+    return withRepair(failed(name, `host.json \`clones\` has no clone for ${repo} under ${found.tried.map((tried) => `\`${tried}\``).join(" or ")}, so a reviewer of it has no checkout`,
+      `add \`"${found.tried[found.tried.length - 1]}": "<absolute path of the clone>"\` to \`clones\` in the host file`), repairs === undefined ? undefined : cloneRepair(repo, clones, repairs));
+  }
   if (!isAbsolute(found.clone)) return failed(name, `${found.clone} is not an absolute path`, "name the clone by its absolute path in `clones` of the host file");
   return ok(name, `${found.clone}, found from the reviewer label \`${label}\``);
+}
+
+/**
+ * The repair of a declared repository with no clone (A11-500): cloned beside the others and recorded in `clones`, as the board clones one a plan names. A clone the code host refuses is the account's to grant, so that
+ * failure says it is left for a person (`access`); any other failure (a timeout, a folder taken) is said as it is.
+ */
+/** What git says when the code host refuses the account a clone: not found (a private repository it cannot see), denied, or an authentication failure. */
+const REFUSED_BY_HOST = /not found|denied|permission|authentication|could not read username|\b40[13]\b/i;
+
+function cloneRepair(repo: string, clones: TicketSettings["clones"], repairs: RepairSeams): Repair {
+  return {
+    says: `clone ${repo} beside the other clones and add it to \`clones\` in the host file`,
+    run: async () => {
+      try {
+        return { ok: true, line: `cloned ${repo}, held under \`${await repairs.cloneRepository(repo, clones)}\`` };
+      } catch (err) {
+        const why = String((err as Error)?.message ?? err).split("\n")[0];
+        return { ok: false, line: `${REFUSED_BY_HOST.test(why) ? "left for a person (access): " : ""}the clone of ${repo} failed: ${why}` };
+      }
+    },
+  };
 }
 
 /**
@@ -582,7 +667,11 @@ function organisationCloneCheck(settings: TicketSettings | null, deps: DoctorDep
   } catch (err) {
     reading = { unreadable: String((err as Error)?.message ?? err).split("\n")[0] };
   }
-  if ("unreadable" in reading) return [warned(name, `the organisation's repositories could not be listed (${reading.unreadable}), so doctor cannot say which have no clone`, "run `gh auth status`, and check the code host plugin in the host file")];
+  if ("unreadable" in reading) {
+    // The listing runs as the code host's account: a refusal is its login's to mend (A11-500).
+    return [withRepair(warned(name, `the organisation's repositories could not be listed (${reading.unreadable}), so doctor cannot say which have no clone`, "run `gh auth status`, and check the code host plugin in the host file"),
+      { item: "access", says: "run `gh auth status`, and mend the code host account's login" })];
+  }
   if (reading.uncloned.length === 0) return [ok(name, "every live repository of the organisation has a clone")];
   return [warned(name, `${reading.uncloned.length} live ${reading.uncloned.length === 1 ? "repository" : "repositories"} of the organisation ${reading.uncloned.length === 1 ? "has" : "have"} no clone: ${reading.uncloned.join(", ")}`,
     "the board clones each one on its next sweep (every few minutes), and the moment a plan or a worker names it")];
@@ -592,10 +681,31 @@ function organisationCloneCheck(settings: TicketSettings | null, deps: DoctorDep
  * One FAIL row per old key the file still reads (A11-144): the key, and its place under `tickets.providers`. A host file with none is green here. The
  * fix is the same for every row, so the person runs it once.
  */
-function aliasChecks(settings: TicketSettings | null): Check[] {
+function aliasChecks(settings: TicketSettings | null, deps: DoctorDeps): Check[] {
   if (settings === null) return [];
-  return settings.providers.aliases.map(({ old, new: place, stale }) => failed(`alias ${old}`,
-    `${old} is read as an alias; its place is ${place}${stale ? ", where its value already is, so it only needs removing" : ""}`, "agent-org doctor --fix"));
+  const repair = deps.repairs === undefined ? undefined : aliasRepair(hostPathOf(deps));
+  return settings.providers.aliases.map(({ old, new: place, stale }) => withRepair(failed(`alias ${old}`,
+    `${old} is read as an alias; its place is ${place}${stale ? ", where its value already is, so it only needs removing" : ""}`, "agent-org doctor --fix"), repair));
+}
+
+/** The old keys' repair (A11-144): each moved into its provider block, the old file kept beside it. One repair for every alias row, so it runs once. `--dry-run` previews the moves and the diff. */
+function aliasRepair(path: string): Repair {
+  const moved = async (options: { dryRun: boolean }) => {
+    const fixed = await fixHostFile(path, { ...options, now: new Date() });
+    return { ok: !fixed.refused, line: fixed.lines.join("\n") };
+  };
+  return { says: "move the old keys into tickets.providers, keeping the old host file beside it", run: () => moved({ dryRun: false }), preview: () => moved({ dryRun: true }) };
+}
+
+/** The host file's path, as every reader finds it. */
+function hostPathOf(deps: DoctorDeps): string {
+  return hostFilePath(deps.env, deps.home, (file) => {
+    try {
+      return deps.readFile(file);
+    } catch {
+      return null;
+    }
+  });
 }
 
 /** Every check, in the order a person fixes them. */
@@ -620,15 +730,16 @@ export async function diagnose(deps: DoctorDeps): Promise<Check[]> {
     launcher === null
       ? failed("launcher", "`agent-org` is not on PATH", `add its directory to PATH: export PATH="$HOME/.local/bin:$PATH" in your shell's rc file`)
       : ok("launcher", launcher),
-    judgeShellCommand(deps.shellCommand(), shellContext(deps.env, deps.home, hostText(deps))),
+    withRepair(judgeShellCommand(deps.shellCommand(), shellContext(deps.env, deps.home, hostText(deps))), toolRepair(deps, ["command:check", "--fix"])),
     host,
-    ...aliasChecks(settings),
+    ...aliasChecks(settings, deps),
     ...(noProject ? [] : await repositoryCloneChecks(settings, deps)),
     ...organisationCloneCheck(settings, deps),
     ...(noProject ? [] : await cloneKeyChecks(settings, deps)),
-    herdr === null ? failed("herdr", "`herdr` is not on PATH", `run \`agent-org onboard\`, which installs herdr ${TOOL_HERDR_VERSION}, or by hand: \`${handInstallCommand(deps.platform, deps.arch, deps.env)}\``) : ok("herdr", herdr),
+    herdr === null ? withRepair(failed("herdr", "`herdr` is not on PATH", `run \`agent-org onboard\`, which installs herdr ${TOOL_HERDR_VERSION}, or by hand: \`${handInstallCommand(deps.platform, deps.arch, deps.env)}\``), herdrInstallRepair(deps))
+      : ok("herdr", herdr),
     ...(herdr === null ? [] : herdrUpkeepChecks(deps)),
-    writerCheck(settings, plugins),
+    writerCheck(settings, plugins, deps),
     ...pluginChecks(settings, plugins),
     ...await preflightChecks(settings, deps),
     ...instance,
@@ -652,6 +763,16 @@ export async function diagnose(deps: DoctorDeps): Promise<Check[]> {
   ];
 }
 
+/** herdr's repair when it is missing (A11-500): the herdr this release pins, put in place as onboard puts it. */
+function herdrInstallRepair(deps: DoctorDeps): Repair | undefined {
+  const { repairs } = deps;
+  if (repairs === undefined) return undefined;
+  return guardedRepair(`install herdr ${TOOL_HERDR_VERSION}, the version this release pins`, async () => {
+    const { path, version } = await repairs.installHerdr();
+    return `installed herdr ${version} at ${path}`;
+  });
+}
+
 /**
  * The board UI's build (A11-191). It is `ok` when the build `/` serves is there (A11-190's own lookup, so the two cannot disagree), and `ok` when this version ships none; it FAILS when the running
  * version's release ships one and none is found (A11-266): `/` shows its missing-build page, which is a broken board whatever the instance's calls answer. A version folder is fixed by `agent-org update`,
@@ -662,12 +783,20 @@ function uiBuildCheck(deps: DoctorDeps): Check {
   if (found !== null) return ok("ui build", `/ is served from ${found}`);
   if (!declared) return ok("ui build", "this version ships no UI build");
   const detail = `${version ?? "this version"} should have a UI build and none is in ${looked}, so / shows the missing-build page`;
-  if (version === null) return failed("ui build", detail, "run `pnpm ui:build`");
+  const { repairs } = deps;
+  if (version === null) return withRepair(failed("ui build", detail, "run `pnpm ui:build`"), repairs === undefined ? undefined : programRepair(repairs, { file: "pnpm", args: ["ui:build"], cwd: TOOL_ROOT }));
+  // Main was chosen as the channel, and leaving it is that person's choice: no repair moves the channel.
   if (!isReleaseTag(version)) return failed("ui build", detail, "main has no release to fetch a UI build from: run `agent-org update --channel release`, which moves to the newest release");
-  return failed("ui build", detail, "run `agent-org doctor --fix`, which fetches it now (or `agent-org update`)");
+  return withRepair(failed("ui build", detail, "run `agent-org doctor --fix`, which fetches it now (or `agent-org update`)"), repairs === undefined ? undefined : {
+    says: "fetch the UI build the running release carries",
+    run: () => {
+      const fetched = repairs.fetchUiBuild();
+      return Promise.resolve({ ok: !fetched.failed, line: fetched.line });
+    },
+  });
 }
 
-/** `doctor --fix`'s repair of the board UI's build (2026-10-26): the running release's missing build, fetched now. Returns the line to print and whether it failed. */
+/** The board UI's build fetched now (2026-10-26): the running release's missing build. Returns the line to print and whether it failed. `doctor --fix` runs the same fetch as the row's repair (A11-500). */
 export function fixUiBuild(root: string = TOOL_ROOT, ui?: UiSource): { line: string; failed: boolean } {
   const fetched = fetchMissingUiBuild(root, ui);
   return { line: `ui build: ${fetched.line}`, failed: fetched.failed };
@@ -679,12 +808,18 @@ export function fixUiBuild(root: string = TOOL_ROOT, ui?: UiSource): { line: str
  */
 function chromiumChecks(deps: DoctorDeps): Check[] {
   const report = deps.chromium();
-  if (report.unchecked !== null) return [failed("chromium", `cannot be checked: ${report.unchecked}`, "run `agent-org update`, which installs this checkout's dependencies")];
+  if (report.unchecked !== null) return [withRepair(failed("chromium", `cannot be checked: ${report.unchecked}`, "run `agent-org update`, which installs this checkout's dependencies"), updateRepair(deps))];
+  const { repairs } = deps;
   return report.builds.map((build) => {
     const label = BUILD_LABELS[build.build];
     if (buildStarts(build)) return ok(label, build.binary ?? "");
-    if (build.binary === null) return failed(label, "no browser is installed", `run \`node ${PLAYWRIGHT_CLI} install chromium\``);
-    return failed(label, `lacks ${build.missing.join(", ")}`, `run \`sudo node ${PLAYWRIGHT_CLI} install-deps chromium\``);
+    if (build.binary === null) {
+      return withRepair(failed(label, "no browser is installed", `run \`node ${PLAYWRIGHT_CLI} install chromium\``),
+        repairs === undefined ? undefined : programRepair(repairs, { file: "node", args: [PLAYWRIGHT_CLI, "install", "chromium"] }));
+    }
+    // The system libraries install as root, which no repair is given (A11-151).
+    const asRoot = `run \`sudo node ${PLAYWRIGHT_CLI} install-deps chromium\``;
+    return withRepair(failed(label, `lacks ${build.missing.join(", ")}`, asRoot), { item: "access", says: `${asRoot} as root` });
   });
 }
 
@@ -707,17 +842,17 @@ async function preflightChecks(settings: TicketSettings | null, deps: DoctorDeps
 const MOVE_HERDR = "run `agent-org start herdr --move` at a quiet moment: it stops the server that runs outside the unit and starts the unit (every pane restarts once)";
 
 /** The "herdr scope" row for where the server of `session` runs. */
-function herdrScopeRow(place: HerdrPlace, { session, registered }: { session: string; registered: boolean }): Check {
+function herdrScopeRow(place: HerdrPlace, { session, registered }: { session: string; registered: boolean }, deps: DoctorDeps): Check {
   const name = "herdr scope";
   if (place.kind === "unknown") return ok(name, `could not be checked, so where herdr runs is not known: ${place.why}`);
   if (place.kind === "none") {
     return registered ? ok(name, `no herdr server runs for session ${session} yet; the herdr service is registered and starts it`)
-      : failed(name, `no herdr server runs for session ${session}, and the herdr service is not registered`, "run `agent-org start herdr`");
+      : withRepair(failed(name, `no herdr server runs for session ${session}, and the herdr service is not registered`, "run `agent-org start herdr`"), startRepair(deps, "herdr"));
   }
   if (place.kind === "unit") return ok(name, `the herdr server for session ${session} is in agent-org-herdr.service (${place.where}), so a restart of the instance, the ui or the terminal never reaches it`);
   const where = place.kind === "instance" ? `the instance's cgroup (${place.where}), the same place as the instance: a restart of the instance interrupts every worker`
     : `${place.where}, a scope the instance started: it survives a restart but is not the service, and carries the instance's working directory`;
-  return failed(name, `the herdr server for session ${session} is in ${where}`, MOVE_HERDR);
+  return withRepair(failed(name, `the herdr server for session ${session} is in ${where}`, MOVE_HERDR), toolRepair(deps, ["start", "herdr", "--move"], "restart"));
 }
 
 /** Where the herdr server of the tickets session runs, for the herdr scope row: null, and not asked, without a host file or a registered instance. */
@@ -734,7 +869,7 @@ function herdrScopeChecks(settings: TicketSettings | null, place: HerdrPlace | n
   if (settings === null || place === null) return [];
   const session = settings.herdrSession;
   const service = registeredCheck("herdr", deps, "it holds every worker's pane");
-  const scope = herdrScopeRow(place, { session, registered: service.ok });
+  const scope = herdrScopeRow(place, { session, registered: service.ok }, deps);
   return [service, scope];
 }
 
@@ -758,7 +893,8 @@ function longWaitFix({ kind, on, holder }: LongWait): string {
 function watchdogCheck(deps: DoctorDeps): Check {
   const registered = registeredCheck("watchdog", deps, "it restarts the instance when it stalls, checking every minute");
   if (registered.ok) return registered;
-  return registered.detail.includes("not registered") ? warned("watchdog service", "the watchdog service is not registered, so a stalled board waits for a person to restart it", "run `agent-org start watchdog`") : registered;
+  return registered.detail.includes("not registered")
+    ? withRepair(warned("watchdog service", "the watchdog service is not registered, so a stalled board waits for a person to restart it", "run `agent-org start watchdog`"), startRepair(deps, "watchdog")) : registered;
 }
 
 /**
@@ -825,7 +961,7 @@ function rewrittenCopies(runs: readonly RunVersion[], now: readonly PluginCopy[]
 function drainChecks(deps: DoctorDeps): Check[] {
   const drain = deps.drain();
   if (drain.kind === "none") return [];
-  if (drain.kind === "unreadable") return [failed("update drain", drain.why, "run `agent-org update`, which writes or removes it: the instance starts no run while it stands")];
+  if (drain.kind === "unreadable") return [withRepair(failed("update drain", drain.why, "run `agent-org update`, which writes or removes it: the instance starts no run while it stands"), updateRepair(deps))];
   const { target, since, deadline, forcedAt } = drain.record;
   return [ok("update drain", forcedAt === undefined ? `draining to ${target} since ${since}: no new run starts, the live runs finish, and any still live at ${deadline} are stopped and re-queued`
     : `draining to ${target} since ${since}: the live runs were stopped and re-queued at ${forcedAt}, and the update applies next`)];
@@ -850,7 +986,7 @@ function herdrUpkeepChecks(deps: DoctorDeps): Check[] {
   const status = deps.herdrStatus();
   const rows = [...herdrIntegrationChecks(deps), ...herdrVersionCheck(deps, status), ...herdrPluginChecks(deps, status)];
   return status.kind === "unreadable"
-    ? [...rows, failed("herdr status", `the herdr status file cannot be read: ${status.why}`, "run `agent-org update`, which writes the file again, or check its permissions")]
+    ? [...rows, withRepair(failed("herdr status", `the herdr status file cannot be read: ${status.why}`, "run `agent-org update`, which writes the file again, or check its permissions"), updateRepair(deps))]
     : rows;
 }
 
@@ -859,12 +995,28 @@ function herdrIntegrationChecks(deps: DoctorDeps): Check[] {
   const read = deps.herdrIntegrations();
   if (read.status !== 0) {
     const why = (read.stderr || read.stdout).trim().split("\n")[0] || `exit ${read.status}`;
-    return [failed("herdr integrations", `\`herdr integration status\` cannot be read: ${why}`, installAll)];
+    return [withRepair(failed("herdr integrations", `\`herdr integration status\` cannot be read: ${why}`, installAll), integrationsRepair(HERDR_INTEGRATIONS, deps))];
   }
   return integrationStates(read.stdout).map(({ name, state, detail }) => {
     const row = `herdr ${name} integration`;
-    return state === "current" ? ok(row, detail) : failed(row, detail, `run \`${integrationInstallCommand(name)}\`, which \`agent-org update\` also runs`);
+    return state === "current" ? ok(row, detail) : withRepair(failed(row, detail, `run \`${integrationInstallCommand(name)}\`, which \`agent-org update\` also runs`), integrationsRepair([name], deps));
   });
+}
+
+/** The herdr integrations' repair (A11-500): `herdr integration install <name>` for each, one after the other, the call the update makes. */
+function integrationsRepair(names: readonly HerdrIntegration[], deps: DoctorDeps): Repair | undefined {
+  const { repairs } = deps;
+  if (repairs === undefined) return undefined;
+  const installs = names.map((name) => programRepair(repairs, { file: "herdr", args: ["integration", "install", name] }));
+  return {
+    says: installs.map(({ says }) => says).join(" and "),
+    run: async () => {
+      const results: RepairResult[] = [];
+      // One after the other: herdr writes each agent's hooks, and two installs at once would race on its config.
+      for (const install of installs) results.push(await install.run());
+      return { ok: results.every((result) => result.ok), line: results.map(({ line }) => line).join("; ") };
+    },
+  };
 }
 
 /** herdr's version against the one this release pins (A11-223): a different one, older or newer, warns. The newest release the last `agent-org update` saw is told for information only. */
@@ -872,7 +1024,8 @@ function herdrVersionCheck(deps: DoctorDeps, status: HerdrStatusFile): Check[] {
   const name = "herdr version";
   const installed = herdrVersionOf(deps.herdrVersion() ?? "");
   if (installed === null) return [ok(name, "herdr's version could not be read")];
-  if (installed !== TOOL_HERDR_VERSION) return [warned(name, `herdr ${installed}, this release pins ${TOOL_HERDR_VERSION}`, pinnedHerdrStep(deps))];
+  // The pin moves only as one deliberate whole-fleet run, and the restart ends every pane: frozen (A11-500).
+  if (installed !== TOOL_HERDR_VERSION) return [withRepair(warned(name, `herdr ${installed}, this release pins ${TOOL_HERDR_VERSION}`, pinnedHerdrStep(deps)), { item: "frozen", says: pinnedHerdrStep(deps) })];
   const newest = status.kind === "status" && "newest" in status.status.herdr ? status.status.herdr.newest : null;
   const out = newest !== null && herdrBehind(installed, newest) ? ` (herdr ${newest} is out; the pin moves with an agent-org release)` : "";
   return [ok(name, `herdr ${installed}, the version this release pins${out}`)];
@@ -917,14 +1070,14 @@ function updateLagCheck(maxDeferHours: number, deps: DoctorDeps): Check {
   const name = "update lag";
   const file = deps.updateStatus();
   if (file.kind === "absent") return ok(name, "no update has checked this install yet, so how far behind the latest release it is not known");
-  if (file.kind === "unreadable") return failed(name, `the update status file cannot be read: ${file.why}`, "run `agent-org update`, which writes the file again, or check its permissions");
+  if (file.kind === "unreadable") return withRepair(failed(name, `the update status file cannot be read: ${file.why}`, "run `agent-org update`, which writes the file again, or check its permissions"), updateRepair(deps));
   const status = file.status;
   if (status.channel === "main") return ok(name, `follows main at ${status.installed}, which has no release to lag behind`);
   const { installed, latest } = status;
   if (!isReleaseTag(installed)) {
-    return failed(name, `installed at ${installed}, which is not a release`, "run `agent-org update` to move it to the newest release");
+    return withRepair(failed(name, `installed at ${installed}, which is not a release`, "run `agent-org update` to move it to the newest release"), updateRepair(deps));
   }
-  if (!isReleaseTag(latest)) return failed(name, `latest is ${latest}, which is not a release`, "run `agent-org update` to check for the newest release again");
+  if (!isReleaseTag(latest)) return withRepair(failed(name, `latest is ${latest}, which is not a release`, "run `agent-org update` to check for the newest release again"), updateRepair(deps));
   if (compareReleaseTags(latest, installed) <= 0) return ok(name, `installed ${installed}, which is the latest release`);
   // The newest release may not be among the tags this install holds yet, so it is counted in either way.
   const releases = new Set([...deps.releaseTags(), latest]);
@@ -934,17 +1087,17 @@ function updateLagCheck(maxDeferHours: number, deps: DoctorDeps): Check {
   if (drain.kind === "draining") return ok(name, `${detail}; draining: a breaking update waits on live runs until ${drain.record.deadline}`);
   const limit = (maxDeferHours + UPDATE_GRACE_HOURS) * HOUR_MS;
   return deps.now() - Date.parse(status.latestSince) > limit
-    ? failed(name, `${detail}; the update that runs every ten minutes should have moved it by now`, "run `agent-org update`, then check `agent-org status auto-update`")
+    ? withRepair(failed(name, `${detail}; the update that runs every ten minutes should have moved it by now`, "run `agent-org update`, then check `agent-org status auto-update`"), updateRepair(deps))
     : ok(name, detail);
 }
 
 /** Whether `name` is registered, and loads: a unit systemd refuses is said with the line it refused. */
 function registeredCheck(name: ServiceName, deps: DoctorDeps, what = ""): Check {
   const problem = deps.unitProblem(name);
-  if (problem !== null) return failed(`${name} service`, problem, `run \`agent-org start ${name}\`, which writes the unit again`);
+  if (problem !== null) return withRepair(failed(`${name} service`, problem, `run \`agent-org start ${name}\`, which writes the unit again`), startRepair(deps, name));
   const state = deps.serviceState(name);
   return state === "not-registered"
-    ? failed(`${name} service`, `the ${name} service is not registered`, `run \`agent-org start ${name}\``)
+    ? withRepair(failed(`${name} service`, `the ${name} service is not registered`, `run \`agent-org start ${name}\``), startRepair(deps, name))
     : ok(`${name} service`, `the ${name} service is registered and ${state}${what === "" ? "" : `: ${what}`}`);
 }
 
@@ -958,13 +1111,29 @@ async function terminalChecks(settings: TicketSettings | null, deps: DoctorDeps)
   const answering = await deps.healthy(port);
   return [
     address === null
-      ? failed("terminal address", "tickets.terminal is not set, so the board links no run to its terminal", onboard)
+      ? withRepair(failed("terminal address", "tickets.terminal is not set, so the board links no run to its terminal", onboard), terminalAddressRepair(deps))
       : ok("terminal address", `tickets.terminal is ${address}`),
     registered.ok ? registered : { ...registered, fix: `${registered.fix}; if it refuses, ${onboard}` },
     answering
       ? ok("terminal answering", `http://127.0.0.1:${port}/api/health answers`)
-      : failed("terminal answering", `nothing answers http://127.0.0.1:${port}/api/health`, "read the terminal service's log (`journalctl --user -u agent-org-terminal` on Linux, `~/.agent-org/logs/terminal.log` on macOS), then run `agent-org start terminal`"),
+      : withRepair(failed("terminal answering", `nothing answers http://127.0.0.1:${port}/api/health`, "read the terminal service's log (`journalctl --user -u agent-org-terminal` on Linux, `~/.agent-org/logs/terminal.log` on macOS), then run `agent-org start terminal`"),
+        startRepair(deps, "terminal")),
   ];
+}
+
+/** `tickets.terminal`'s repair (A11-500): the address onboard writes, this machine's terminal on its default port, in the exposure block where onboard puts it. */
+function terminalAddressRepair(deps: DoctorDeps): Repair | undefined {
+  const { repairs } = deps;
+  if (repairs === undefined) return undefined;
+  const address = terminalAddress(DEFAULT_TERMINAL_PORT);
+  return guardedRepair(`write tickets.providers.exposure.terminal as ${address}`, () => {
+    const backup = repairs.editHostFile((host) => {
+      // A block with no `provider` is one the settings reader refuses: onboard writes the exposure block whole.
+      if (namedBlock(host, "exposure") === null) throw new Error("the host file has no exposure block that names its provider to put the terminal in: run `agent-org onboard`, which writes it");
+      return [{ path: ["tickets", "providers", "exposure", "terminal"], value: address }];
+    });
+    return `wrote tickets.providers.exposure.terminal as ${address}, and the old host file is kept at ${backup ?? "no backup"}`;
+  });
 }
 
 /**
@@ -978,13 +1147,14 @@ async function serviceChecks(name: ServiceName, port: number, state: ServiceStat
   const notRegistered = answering
     ? failed(`${name} service`, `the ${name} service is not registered, but something answers on port ${port}: probably one started by hand`,
       `stop the one started by hand, then ${start}, so it starts at login and restarts after a crash`)
-    : failed(`${name} service`, `the ${name} service is not registered`, start);
+    : withRepair(failed(`${name} service`, `the ${name} service is not registered`, start), startRepair(deps, name));
+  // A service started by hand answers on the port: which process to stop is not known here, so that row has no repair.
   return [
-    problem !== null ? failed(`${name} service`, problem, `${start}, which writes the unit again`)
+    problem !== null ? withRepair(failed(`${name} service`, problem, `${start}, which writes the unit again`), startRepair(deps, name, state))
       : state === "not-registered" ? notRegistered : ok(`${name} service`, `the ${name} service is registered and ${state}`),
     answering
       ? ok(`${name} answering`, `http://127.0.0.1:${port} answers`)
-      : failed(`${name} answering`, `nothing answers on http://127.0.0.1:${port}`, state === "running" ? `read the service's log, then ${start} to restart it` : start),
+      : withRepair(failed(`${name} answering`, `nothing answers on http://127.0.0.1:${port}`, state === "running" ? `read the service's log, then ${start} to restart it` : start), startRepair(deps, name, state)),
   ];
 }
 
@@ -1071,8 +1241,8 @@ async function boardFiguresOf(port: number): Promise<HealthFigures | null> {
 }
 
 /**
- * `doctor --fix` (A11-144): moves the host file's old keys into the provider blocks, with a backup beside it. `--dry-run` says what it would move and
- * writes nothing. Returns the lines to print, and whether the run was refused, so the caller sets the exit code.
+ * The old keys' repair (A11-144): moves the host file's old keys into the provider blocks, with a backup beside it. `--dry-run` says what it would move and
+ * writes nothing. Returns the lines to print, and whether the run was refused.
  */
 async function fixHostFile(path: string, { dryRun, now }: { dryRun: boolean; now: Date }): Promise<{ lines: string[]; refused: boolean }> {
   let text: string;
@@ -1163,33 +1333,25 @@ export function defaultDoctorDeps(): DoctorDeps {
       messagingChecks: () => messagingChecksOfFile(hostFilePath(process.env, homedir(), readOrNull), { env: process.env, home: homedir() }),
     },
     now: () => Date.now(),
+    repairs: realRepairSeams({ env: process.env, home: homedir(), platform: process.platform, arch: process.arch }),
   };
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ? realpathSync(process.argv[1]) : "").href) {
   const { values } = parseArgs({ args: process.argv.slice(2), options: { fix: { type: "boolean" }, "dry-run": { type: "boolean" } }, strict: true });
   if (values["dry-run"] === true && values.fix !== true) {
-    console.error("doctor: --dry-run says what --fix would move, so it needs --fix");
+    console.error("doctor: --dry-run says what --fix would repair, so it needs --fix");
     process.exit(2);
   }
-  if (values.fix === true && values["dry-run"] !== true) {
-    const ui = fixUiBuild();
-    console.log(ui.line);
-    if (ui.failed) process.exitCode = 1;
-  }
+  const deps = defaultDoctorDeps();
   if (values.fix === true) {
-    const hostPath = hostFilePath(process.env, homedir(), (file) => {
-      try {
-        return readFileSync(file, "utf8");
-      } catch {
-        return null;
-      }
-    });
-    const fixed = await fixHostFile(hostPath, { dryRun: values["dry-run"] === true, now: new Date() });
-    console.log(fixed.lines.join("\n"));
-    if (fixed.refused || values["dry-run"] === true) process.exit(fixed.refused ? 1 : 0);
+    // A11-500: the repair of every failing row, then the report diagnosed again. A queue that cannot be read is taken as live, so the herdr move waits.
+    const dryRun = values["dry-run"] === true;
+    const lines = await repairAll(await diagnose(deps), { context: "doctor", dryRun, runsLive: () => (readLiveRuns() ?? 1) > 0 });
+    console.log(lines.length === 0 ? "nothing to repair" : lines.join("\n"));
+    if (dryRun) process.exit(0);
   }
-  const checks = await diagnose(defaultDoctorDeps());
+  const checks = await diagnose(deps);
   console.log(report(checks));
   process.exitCode = checks.every((check) => check.ok) ? 0 : 1;
 }
