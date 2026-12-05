@@ -352,8 +352,8 @@ export type Entry = Readonly<{
    */
   verdictRetryAt?: number;
   /**
-   * What a stacked pull request needs said of its base, by URL (A11-106): a merged base that could not be retargeted, or a branch that is gone. Set as the sweep
-   * finds it, and cleared once every pull request's base is current. The board shows it.
+   * What a stacked pull request needs said of its base, by URL (A11-106): a base that could not be retargeted, or a pull request moved off a base whose branch is gone, held
+   * until a review submitted after the hold (A11-501). Set as the sweep finds it, and cleared once every pull request's base is current and none is held. The board shows it.
    */
   retargets?: Readonly<Record<string, string>>;
   /**
