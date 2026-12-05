@@ -100,7 +100,8 @@ function notStartingItems(queue: QueueRead, health: HealthRead | null): Attentio
     return [{ kind: "not-starting", key: null, reason: `the board is paused with ${queued} queued run${queued === 1 ? "" : "s"}`, since: holdBegan(health), act: "unpause()" }];
   }
   if (runs === undefined) return [];
-  if (queue.paused !== true && heldPastWindow(runs)) return holdItems(runs, health);
+  // A paused queue is the paused item's alone (above, with its act `unpause()`), so it is never listed twice; a hold with nothing queued (an update draining an idle board) holds back no run.
+  if (queue.paused !== true && queued > 0 && heldPastWindow(runs)) return holdItems(runs, health);
   if (!couldStartButDidNot(runs)) return [];
   const why = runs.holding ?? health?.figures?.fill.lastEarlyReturn?.reason ?? null;
   const last = runs.sinceLastStartMs === null ? "no run has started since it began" : `no run has started for ${Math.round(runs.sinceLastStartMs / MINUTE_MS)} min`;

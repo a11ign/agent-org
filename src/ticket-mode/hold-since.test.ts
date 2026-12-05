@@ -56,3 +56,23 @@ test("a failing preflight's hold keeps when it began across passes: a pass never
   assert.equal(made.entry("NBF-1").phase, "queued");
   assert.equal(pool.figures().runs.holdingForMs, 6 * MINUTE);
 });
+
+test("a pass that would start runs shows no ended hold while it asks the preflight", async () => {
+  const clock = { at: AT };
+  const host = { load: OVERLOADED, cores: CORES };
+  const answer: { pass?: () => void } = {};
+  const slow: PreflightExec = () => new Promise((done) => { answer.pass = () => done({ status: 0, timedOut: false, output: "" }); });
+  const made = poolFixture({ keys: ["NBF-1"], tickets: { preflight: [{ name: "login", run: "check-login", timeoutSeconds: 30 }] }, now: () => clock.at });
+  const pool = made.restart({ load: () => host, preflight: slow });
+  await pool.tick();
+  assert.equal(pool.figures().runs.holding, "1 queued, and the host's load is past its 16 cores");
+  host.load = UNDER;
+  clock.at += MINUTE;
+  const passing = pool.tick();
+  for (let turn = 0; turn < 50 && answer.pass === undefined; turn += 1) await new Promise((next) => setImmediate(next));
+  assert.ok(answer.pass, "the pass asks the preflight");
+  assert.deepEqual([pool.figures().runs.holding, pool.figures().runs.holdingForMs], [null, null], "the load hold ended with this pass, before its preflight answers");
+  answer.pass();
+  await passing;
+  assert.equal(made.entry("NBF-1").phase, "running");
+});

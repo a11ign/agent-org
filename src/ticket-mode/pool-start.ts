@@ -562,12 +562,14 @@ export async function fill(ctx: PoolContext): Promise<void> {
     return saidWhyIdle(ctx, "an update is draining, so nothing starts until it has applied");
   }
   const starts = nextStarts(store.get(), load, cores, at);
+  // A pass that starts nothing because the board holds on purpose says so in `holding` (A11-472): the figures then read nothing startable, as this pass decided, and not what a fresh load sample between passes would.
+  // A pass that would start runs ends any other hold before it asks the preflight, so the figures never show an ended hold while it is asked; a failing preflight's own hold stands until the answer, so a hold that
+  // lasts keeps when it began (A11-473).
+  noteFillHolding(ctx, starts.length === 0 ? deliberateHold(store.get(), load, cores, at) : ctx.fillState.holding === PREFLIGHT_FAILING ? PREFLIGHT_FAILING : null);
   // A host's own condition for starting work (`tickets.preflight`): while one fails, no ticket run starts and every queued one stays Queued, with the reason on the board.
   // Publishing and the new-ticket writer need none of it, so they go on.
   const held = starts.length === 0 || ctx.settings.preflight.length === 0 ? null : await preflightHold(ctx);
-  // A pass that starts nothing because the board holds on purpose says so in `holding` (A11-472): the figures then read nothing startable, as this pass decided, and not what a fresh load sample between passes would.
-  // It is settled once a pass, so a hold that lasts keeps when it began (A11-473): a failing preflight never passes through null.
-  noteFillHolding(ctx, held !== null ? PREFLIGHT_FAILING : starts.length === 0 ? deliberateHold(store.get(), load, cores, at) : null);
+  if (starts.length > 0) noteFillHolding(ctx, held === null ? null : PREFLIGHT_FAILING);
   saidWhyIdle(ctx, starts.length === 0 ? whyNothingStarts(store.get(), load, cores, at) : held === null ? null : `${held}, so no ticket run starts`);
   if (held === null) {
     recordStacks(ctx, starts);

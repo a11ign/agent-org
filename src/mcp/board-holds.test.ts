@@ -104,3 +104,8 @@ test("a paused queue that also holds is listed once, by the paused item, since w
   const { items } = JSON.parse(answer.text) as { items: { kind: string; reason: string; since: number | null; act: string }[] };
   assert.deepEqual(items, [{ kind: "not-starting", key: null, reason: "the board is paused with 4 queued runs", since: NOW - 30 * MINUTE, act: "unpause()" }]);
 });
+
+test("needs_attention lists no hold when nothing is queued: an update draining an idle board holds back no run", async () => {
+  const health = healthOf({ freeSlots: 5, startable: 0, holding: "an update is draining, so no run starts until it has applied", holdingForMs: 25 * MINUTE, sinceLastStartMs: 40 * MINUTE });
+  assert.equal(await attentionOf(BOARD.filter(({ phase }) => phase !== "queued"), health), "Nothing needs attention.");
+});

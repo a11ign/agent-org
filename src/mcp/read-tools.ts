@@ -9,6 +9,7 @@ import { pullLabel } from "../ticket-mode/board-view/pull-label.ts";
 import { runStatus, waitNote } from "../ticket-mode/board-view/pull-status-and-notes.ts";
 import { reasonOf } from "../ticket-mode/board-view/run-reason.ts";
 import { type PullHead, pullsOf, type ViewEntry } from "../ticket-mode/board-view/view-types-and-filters.ts";
+import type { RunFigures } from "../ticket-mode/health-figures.ts";
 import type { RunEvent } from "../ticket-mode/queue/run-log.ts";
 import { type Args, DETAIL_SCHEMA, KEY_SCHEMA, keyArg, objectSchema, optionalFlag, optionalPositive, optionalText, textArg, timeArg, timeSchema, wantsDetail } from "./args.ts";
 import { type BoardClient, failureText } from "./board-client.ts";
@@ -22,9 +23,6 @@ export type ReadDeps = Readonly<{ board: BoardClient; now: () => number }>;
 
 const READ_ONLY = { readOnlyHint: true, openWorldHint: false } as const;
 const MINUTE_MS = 60_000;
-
-/** The run figures `/api/health` serves, as the tools read them. */
-type RunFiguresRead = NonNullable<HealthRead["figures"]>["runs"];
 const LOG_TAIL = 10;
 
 /** A read that failed is null, with why, so one route down does not lose the rest of an answer. */
@@ -56,7 +54,7 @@ function queuedReason(entry: ViewEntry, queue: QueueRead, health: HealthRead | n
 }
 
 /** The line that says why the board holds every queued run on purpose, and for how long when it says so, or none when nothing holds (A11-473). PURE. */
-function holdingLines(runs: RunFiguresRead | undefined): string[] {
+function holdingLines(runs: RunFigures | undefined): string[] {
   if (!runs?.holding) return [];
   const forWords = typeof runs.holdingForMs === "number" ? ` (for ${Math.round(runs.holdingForMs / MINUTE_MS)} min)` : "";
   return [`Holding: ${runs.holding}${forWords}`];
