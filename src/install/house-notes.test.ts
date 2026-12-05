@@ -79,3 +79,7 @@ test("A11-306: the house notes tell a worker to end at the push, and say the boa
   assert.match(REVIEW_NOTES, /\*\*What the worker does not wait for\.\*\* CI on the last commit, and that review\. The board watches both, and starts a round when a required check is red or the review has findings\./);
   assert.equal(/What the worker waits for/.test(REVIEW_NOTES), false);
 });
+
+test("A11-533: the worker notes say, beside the session wait's shape, that a session ask is never a watch over time", () => {
+  assert.ok(WORKER_NOTES.includes("a fact a command on the host can read is not an ask for a person, run the command and quote its output as evidence. A session ask is for something the session does now, never a watch over hours or days: that is an After-merge check, and the Stop hook sends back a session ask that asks for one."));
+});

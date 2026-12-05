@@ -70,6 +70,7 @@ import { realExecAsync } from "../plugins/real-seams.ts";
 import { afterMergeRoute } from "./after-merge/route.ts";
 import { sessionAnswerRoute } from "./session-answers.ts";
 import { sessionAsksRoute } from "./session-asks.ts";
+import { boardSignalsRoute } from "./board-signals/route.ts";
 import { boardUnroutedWaits, type WaitSweep } from "./unrouted-waits/board.ts";
 import { startHealth } from "./health-route.ts";
 import { CLOSES_WAIT_MS, STARTS_WAIT_MS, untilNoneStarting } from "./shutdown-wait.ts";
@@ -543,6 +544,7 @@ async function routeApi(board: Board, method: string, path: string, body: Json, 
     ?? lessonsRoute({ stateDir: board.settings.stateDir, on: board.settings.lessons === true }, method, path, body)
     ?? sessionAsksRoute({ stateDir: board.settings.stateDir, now: board.now, queue: board.store.get }, method, path, query)
     ?? sessionAnswerRoute({ stateDir: board.settings.stateDir, now: board.now, queue: board.store.get }, method, path, body)
+    ?? boardSignalsRoute({ stateDir: board.settings.stateDir, now: board.now }, method, path)
     ?? [404, { error: `no route ${method} ${path}` }];
 }
 

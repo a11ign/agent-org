@@ -13,6 +13,7 @@ import type { PaneRead } from "../ticket-mode/pane-route.ts";
 import type { HealthFigures } from "../ticket-mode/health-figures.ts";
 import type { RunEvent } from "../ticket-mode/queue/run-log.ts";
 import type { SessionAsk } from "../ticket-mode/session-asks.ts";
+import type { BoardSignalsView } from "../ticket-mode/board-signals/route.ts";
 import type { WatchdogView } from "../ticket-mode/watchdog-record.ts";
 
 /**
@@ -48,6 +49,8 @@ export const readEntry = async (board: BoardClient, key: string): Promise<EntryR
 export const readHealth = async (board: BoardClient): Promise<HealthRead> => (await board.read("/api/health")) as HealthRead;
 export const readConfig = async (board: BoardClient): Promise<ConfigRead> => (await board.read("/api/config")) as ConfigRead;
 export const readAsks = async (board: BoardClient): Promise<AsksRead> => (await board.read("/api/session-asks")) as AsksRead;
+/** The signals the reads of `board`'s own found (A11-533): a tracker near its issue limit, a workflow whose runs never start. */
+export const readBoardSignals = async (board: BoardClient): Promise<BoardSignalsView> => (await board.read("/api/board-signals")) as BoardSignalsView;
 /** The board's search of `query`: open tickets only, or with `closed` (A11-476) completed, canceled and duplicate ones too. */
 export const readSearch = async (board: BoardClient, query: string, options: Readonly<{ closed?: boolean }> = {}): Promise<readonly FoundTicket[]> =>
   (await board.read(`/api/search?q=${encodeURIComponent(query)}${options.closed === true ? "&closed=1" : ""}`)) as readonly FoundTicket[];

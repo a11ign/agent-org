@@ -5,7 +5,7 @@ import { type WrittenOutcome } from "./queue/queue-entries-and-outcomes.ts";
 import { join } from "node:path";
 import { conflictLine, OUTCOME_FILE, PUBLISHED_FILE, STALE_OUTCOME_FILE } from "./worker-files.ts";
 import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { checkOutcome, isStale } from "./outcome.ts";
+import { isStale, rereadOutcome } from "./outcome.ts";
 import { escalationReason } from "./escalation.ts";
 import type { PullFeedback } from "../plugins/contracts/code-host.ts";
 import type { BaseMergeStep } from "./queue/run-log.ts";
@@ -51,7 +51,7 @@ export function outcomeWritten(dir: string): boolean {
 }
 
 export function parseOutcome(text: string, { talk = false }: Readonly<{ talk?: boolean }> = {}): WrittenOutcome {
-  const checked = checkOutcome(text);
+  const checked = rereadOutcome(text);
   if (!checked.ok) return { kind: "needs-human", reason: `the worker's outcome file is not valid: ${checked.problem}`, unreadable: true };
   const { outcome } = checked;
   if (outcome.kind === "published" || outcome.kind === "drafted") return { kind: "needs-human", reason: `the worker wrote ${outcome.kind}, which this run cannot end on` };

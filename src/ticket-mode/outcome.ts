@@ -2,6 +2,7 @@
 // module: the shape of a worker's outcome file -- what the Stop hook checks before a worker may stop, what the pool reads from it, and the examples the brief shows
 
 import { parseUntil, parseWaits } from "./wait-on/wait-parse.ts";
+import { longAskRefusal } from "./wait-on/long-ask.ts";
 import { declaredRemains, type ProposedEdit, type PullRequest, type WrittenOutcome } from "./queue/queue-entries-and-outcomes.ts";
 
 /** Every kind a worker's outcome file may name: the run kinds' outcomes, and the publish and new-ticket runs' own (A11-118). */
@@ -125,9 +126,16 @@ const pullOutcome = (kind: "ready-pr" | "draft-pr", prs: readonly PullRequest[],
 
 /**
  * Whether a file's text is an outcome the contract accepts, and the outcome it is. A refusal names the field the contract wants, and what the file
- * wrote in its place, so the worker can fix it: the Stop hook shows that text and the pool records it. PURE over the file's text.
+ * wrote in its place, so the worker can fix it: the Stop hook shows that text and the pool records it. A `working` outcome whose session ask watches over time is refused too (A11-533). PURE over the file's text.
  */
 export function checkOutcome(text: string): Checked {
+  const checked = rereadOutcome(text);
+  const longAsk = checked.ok && checked.outcome.kind === "working" ? longAskRefusal(checked.outcome.waits ?? []) : null;
+  return longAsk === null ? checked : refuse(`working ${longAsk}`);
+}
+
+/** {@link checkOutcome} without the refusal of a session ask that watches over time: what the board reads of `text`, an outcome its worker already declared, so a run already waiting on such an ask keeps waiting (A11-533). PURE. */
+export function rereadOutcome(text: string): Checked {
   let value: unknown;
   try {
     value = JSON.parse(text);

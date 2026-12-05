@@ -19,20 +19,28 @@ import type { HealthRead, QueueRead } from "./board-reads.ts";
 import type { SessionAsk } from "../ticket-mode/session-asks.ts";
 import { NO_START_MS } from "../ticket-mode/watchdog.ts";
 import { isDefectSentence } from "../ticket-mode/trust-defect.ts";
+import { queueStalledItems } from "./attention/queue-stalled.ts";
+import { boardSignalItems } from "./attention/board-signal-items.ts";
+import type { BoardSignal } from "../ticket-mode/board-signals/store.ts";
 
 /** How long a pull request may be approved and out of the merge queue, or the board may start nothing it could, before it is listed: the ticket's 20 minutes (A11-467, and `stuck.sh`'s, A11-481). */
 export const STUCK_MINUTES = 20;
 const MINUTE_MS = 60_000;
 
 /** The kinds of item, most urgent first: the order the list is in. */
-export const ATTENTION_KINDS = ["session-ask", "trust-defect", "needs-you", "crashed", "not-merging", "not-starting", "pull-conflict", "pull-red"] as const;
+export const ATTENTION_KINDS = [
+  "session-ask", "trust-defect", "needs-you", "tracker-full", "crashed", "not-merging", "workflow-not-starting", "not-starting", "queue-stalled", "pull-conflict", "pull-red",
+] as const;
 export type AttentionKind = (typeof ATTENTION_KINDS)[number];
 
 /** One thing to act on: what kind, which ticket (null for the board itself), why in the board's words, since when (ms, or null when the board does not say), and the tool that acts on it or who does. */
 export type AttentionItem = Readonly<{ kind: AttentionKind; key: string | null; reason: string; since: number | null; act: string }>;
 
-/** What the list is worked out from: the board's reads. `health` is null when `/api/health` could not be read: the not-starting check is then skipped, and the list says so. */
-export type AttentionReads = Readonly<{ asks: readonly SessionAsk[]; queue: QueueRead; health: HealthRead | null }>;
+/**
+ * What the list is worked out from: the board's reads. `health` is null when `/api/health` could not be read: the not-starting check is then skipped, and the list says so. `signals` are the board's own (`/api/board-signals`,
+ * A11-533), null when they could not be read, or left out by a caller that does not read them.
+ */
+export type AttentionReads = Readonly<{ asks: readonly SessionAsk[]; queue: QueueRead; health: HealthRead | null; signals?: readonly BoardSignal[] | null }>;
 
 const ENDED_TICKET: ReadonlySet<string> = new Set(["completed", "canceled", "duplicate"]);
 
@@ -74,10 +82,11 @@ const conflictItems = (entries: readonly ViewEntry[]): AttentionItem[] =>
   entries.filter((entry) => conflictingPulls(entry).length > 0).map((entry) => ({ kind: "pull-conflict", key: entry.ticket.key,
     reason: conflictNote(entry) ?? conflictingPulls(entry).map(({ url }) => `${pullLabel(url)} conflicts`).join("; "), since: entry.finishedAt ?? null, act: `respond(key: "${entry.ticket.key}")` }));
 
-/** Everything to act on, most urgent kind first, and within a kind the oldest first. PURE. */
-export function attentionItems({ asks, queue, health }: AttentionReads, now: number): AttentionItem[] {
+/** Everything to act on in the board's reads (`asks`, `queue`, `health`, `signals`) at `now`, most urgent kind first, and within a kind the oldest first. PURE. */
+export function attentionItems({ asks, queue, health, signals = null }: AttentionReads, now: number): AttentionItem[] {
   const { entries } = queue;
-  const items = [...askItems(asks), ...trustDefectItems(entries, now), ...needsYouItems(entries, now), ...crashedItems(entries, now), ...notMergingItems(entries, now), ...notStartingItems(queue, health), ...conflictItems(entries), ...redItems(entries)];
+  const items = [...askItems(asks), ...trustDefectItems(entries, now), ...needsYouItems(entries, now), ...boardSignalItems(signals), ...crashedItems(entries, now), ...notMergingItems(entries, now), ...notStartingItems(queue, health),
+    ...(queue.paused === true ? [] : queueStalledItems(entries, now, STUCK_MINUTES * MINUTE_MS)), ...conflictItems(entries), ...redItems(entries)];
   const rank = (item: AttentionItem): number => ATTENTION_KINDS.indexOf(item.kind);
   return items.sort((a, b) => rank(a) - rank(b) || (a.since ?? now) - (b.since ?? now));
 }

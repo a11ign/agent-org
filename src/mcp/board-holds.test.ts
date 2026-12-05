@@ -28,7 +28,7 @@ const toolOf = (name: string, board: BoardClient) => {
 
 /** The routes of a board with `entries` on ten slots, answering `health`. */
 const routesOf = (entries: readonly ViewEntry[], health: ReturnType<typeof healthOf>): Routes => ({
-  "GET /api/queue": queueOf(entries, { max: 10 }), "GET /api/config": { version: "v0.364.2", max: 10 }, "GET /api/health": health, "GET /api/session-asks": { at: NOW, asks: [] },
+  "GET /api/queue": queueOf(entries, { max: 10 }), "GET /api/config": { version: "v0.364.2", max: 10 }, "GET /api/health": health, "GET /api/session-asks": { at: NOW, asks: [] }, "GET /api/board-signals": { at: NOW, signals: [] },
 });
 
 const statusOf = async (entries: readonly ViewEntry[], health: ReturnType<typeof healthOf>): Promise<string> => (await toolOf("board_status", fakeBoard(routesOf(entries, health))).call({})).text;
