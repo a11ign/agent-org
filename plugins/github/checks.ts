@@ -63,8 +63,8 @@ async function stacksChecks(account: Account, deps: PluginDeps): Promise<PluginC
 }
 
 /** The stacking row's repair (A11-500): the extension installed for the workers' account, as onboard and the update install it. */
-function stackRepair(settings: PluginSettings, repairs: PluginRepairs, deps: PluginDeps, account: Account): Repair {
-  return repairs.guarded(`run \`${installCommand(account)}\``, () => {
+function stackRepair(settings: PluginSettings, deps: PluginDeps, repairs: PluginRepairs): Repair {
+  return repairs.guarded(`run \`${installCommand(workerAccount(settings.gh, deps.env))}\``, () => {
     const { stack } = ensured(settings, deps);
     if (stack.state === "failed") throw new Error(`could not install the ${STACK_EXTENSION} extension: ${stack.reason}`);
     return stack.state === "installed" ? `installed the ${STACK_EXTENSION} extension (${stack.version})` : `the ${STACK_EXTENSION} extension is installed already (${stack.version})`;
@@ -88,7 +88,7 @@ export async function stackChecks(settings: PluginSettings, deps: PluginDeps): P
   const found = stackExtensionIn(listing.stdout);
   if (found === null) {
     const missing = failed(name, "`gh stack` is not installed, so a worker cannot link a stacked pull request", `${installCommand(account)}, or run \`agent-org onboard\``);
-    return [deps.repairs === undefined ? missing : { ...missing, repair: stackRepair(settings, deps.repairs, deps, account) }];
+    return [deps.repairs === undefined ? missing : { ...missing, repair: stackRepair(settings, deps, deps.repairs) }];
   }
   const scope = account.GH_CONFIG_DIR === undefined ? "this machine's gh account" : `GH_CONFIG_DIR=${account.GH_CONFIG_DIR}`;
   return [ok(name, `${STACK_EXTENSION} ${found.version} (for ${scope})`), ...await stacksChecks(account, deps)];
