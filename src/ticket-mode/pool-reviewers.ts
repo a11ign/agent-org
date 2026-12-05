@@ -62,6 +62,9 @@ export const MAX_REPOST_ATTEMPTS = 3;
 /** What a run says when its reviewer ended without writing a verdict file for its head (A11-83). */
 const NO_VERDICT_FILE = "the reviewer ended without writing a verdict file";
 
+/** What a run says of a head the pool gave up on with no reason recorded. */
+const NOT_ON_PULL = "the verdict is not on the pull request";
+
 /** Writes what the reviewers remember. A file that cannot be written is said, and the reviewers carry on for this run. */
 const rememberReviewers = (ctx: PoolContext): void => {
   const { reviewerFile, reviewerMemory, reviewerOn } = ctx;
@@ -74,22 +77,70 @@ const rememberReviewers = (ctx: PoolContext): void => {
 };
 
 /**
+ * How long after the pool gives up on a head's verdict it starts the cycle again with a fresh reviewer (A11-485): the arm bot's re-ask interval, and well inside the thirty minutes after which an unmoved wait
+ * fires `unrouted-human-wait`. A missing review is no item of the escalation list, so no person is waited on for it: the pool retries for as long as the head is the pull request's and the pull request is open.
+ */
+export const VERDICT_RETRY_MS = 15 * 60_000;
+
+/** The line a run says for a head whose verdict is not posted, with the time the pool next starts a fresh reviewer for it (UTC), when one is scheduled. PURE. */
+const unpostedLine = (reason: string, retryAt?: number): string =>
+  `verdict not posted: ${reason}${retryAt === undefined ? "" : `; the pool starts a fresh reviewer for it at ${new Date(retryAt).toISOString().slice(11, 16)} UTC`}`;
+
+/**
  * A reviewer that ended without a review at its head on its pull request (A11-83): the verdict file it wrote is posted again through the door, and a
  * reviewer that ended with no file is prompted once. Every attempt is remembered per head (`reviewerReposts`), and `MAX_REPOST_ATTEMPTS` is the most
- * there are: past them, and when the door refuses a repost for good, the failure is what the run says. Returns that line, or null while there is
+ * there are: past them, and when the door refuses a repost for good, the pool gives up on this cycle and schedules a fresh one ({@link VERDICT_RETRY_MS}, A11-485), and the run says both. Returns that line, or null while there is
  * nothing to say: the reviewer is still working, or an attempt is still to come. Nothing is attempted while the reviewer is working.
  */
 async function unpostedVerdict(ctx: PoolContext, port: ReviewerPort, state: ReviewState, url: string, key: string): Promise<string | null> {
+  const repost = ctx.reviewerReposts.get(key);
+  if (repost?.retryAt !== undefined) return retryVerdict(ctx, port, state, url, { reason: repost.reason ?? NOT_ON_PULL, retryAt: repost.retryAt });
+  const reason = await verdictGivenUp(ctx, port, state, url, key);
+  return reason === null ? null : scheduleRetry(ctx, url, key, reason);
+}
+
+/** Records when the pool next starts a fresh reviewer for a head it gave up on, with the reason it gave up, and answers the line the run says (A11-485). On disk, so a restart keeps it. */
+function scheduleRetry(ctx: PoolContext, url: string, key: string, reason: string): string {
+  const retryAt = ctx.now() + VERDICT_RETRY_MS;
+  ctx.reviewerReposts.set(key, { ...ctx.reviewerReposts.get(key) ?? { attempts: MAX_REPOST_ATTEMPTS }, reason, retryAt });
+  rememberReviewers(ctx);
+  log(`${url}: the verdict at ${splitHeadKey(key).head.slice(0, 8)} is not posted (${reason}), so a fresh reviewer is started for it at ${new Date(retryAt).toISOString()}`);
+  return unpostedLine(reason, retryAt);
+}
+
+/**
+ * A head the pool gave up on (A11-485): before its retry time the line says when it is; from then, while the pull request is open, the cycle starts again with a fresh reviewer, its attempts counted from none, so it has its own prompt and its own
+ * reposts. Recorded BEFORE the start, as every start is. A refused start is scheduled again, and is not counted as herdr's refusal of the head (`counts: false`): two refused retries must not hand the head to a person.
+ * A pull request GitHub shows merged or closed owes no verdict, and nothing is said; its memory is forgotten when it is retired. While the reviewer still works, or the pull request cannot be read, the line and its retry time stay,
+ * so a retry that stays overdue is still seen by the `unrouted-human-wait` signal.
+ */
+async function retryVerdict(ctx: PoolContext, port: ReviewerPort, state: ReviewState, url: string, { reason, retryAt }: Readonly<{ reason: string; retryAt: number }>): Promise<string | null> {
+  const key = `${url}@${state.head}`;
+  if (ctx.now() < retryAt) return unpostedLine(reason, retryAt);
+  if (await port.settled({ pr: url, head: state.head }) === "working") return unpostedLine(reason, retryAt);
+  const pull = await ctx.codeHost.readPullState(url);
+  if (pull === null) return unpostedLine(reason, retryAt);
+  if (pull !== "OPEN") return null;
+  ctx.reviewerReposts.set(key, { attempts: 0 });
+  const started = await startAgain(ctx, port, url, state, { counts: false });
+  if (started.refusal !== null) return scheduleRetry(ctx, url, key, `a fresh reviewer could not be started: ${started.refusal}`);
+  log(`${url}: the verdict at ${state.head.slice(0, 8)} was still not posted, so a fresh reviewer was started for it`);
+  return null;
+}
+
+/**
+ * One cycle of attempts at a head's verdict (A11-83, A11-459): the reason the pool gives up on it, or null while an attempt is still to come or the reviewer is working.
+ */
+async function verdictGivenUp(ctx: PoolContext, port: ReviewerPort, state: ReviewState, url: string, key: string): Promise<string | null> {
   const { head } = state;
   const { reviewerReposts } = ctx;
   const ref = { pr: url, head };
   const repost = reviewerReposts.get(key) ?? { attempts: 0 };
-  const surfaced = (reason: string) => `verdict not posted: ${reason}`;
   const recordRepost = (next: Repost) => {
     reviewerReposts.set(key, next);
     rememberReviewers(ctx);
   };
-  if (repost.attempts >= MAX_REPOST_ATTEMPTS) return surfaced(repost.reason ?? "the verdict is not on the pull request");
+  if (repost.attempts >= MAX_REPOST_ATTEMPTS) return repost.reason ?? NOT_ON_PULL;
   if (await port.settled(ref) === "working") return null;
   // The reviewer has ended: its review may have been posted since the sweep read the pull request (the code host shares one read among a sweep's readers), so it is read afresh before anything is posted again (A11-365).
   const fresh = await ctx.codeHost.readReviewState(url, { fresh: true });
@@ -97,10 +148,10 @@ async function unpostedVerdict(ctx: PoolContext, port: ReviewerPort, state: Revi
   const file = port.verdictFileOf(ref);
   if (file === null) {
     // Nothing to post. The reviewer is prompted once, as a reviewer that has just started is. A second look with no file means the prompt failed or wrote none (a board restart took the pane, say): one FRESH reviewer
-    // is started for the head (A11-459), and a fresh reviewer that also ends with no file is the failure the run says.
-    if (repost.fresh === true) return surfaced(NO_VERDICT_FILE);
+    // is started for the head (A11-459), and a fresh reviewer that also ends with no file ends the cycle.
+    if (repost.fresh === true) return NO_VERDICT_FILE;
     if (repost.attempts > 0) {
-      if (repost.reason !== NO_VERDICT_FILE) return surfaced(NO_VERDICT_FILE);
+      if (repost.reason !== NO_VERDICT_FILE) return NO_VERDICT_FILE;
       await startFreshReviewer(ctx, port, state, url, recordRepost);
       return null;
     }
@@ -119,21 +170,26 @@ async function unpostedVerdict(ctx: PoolContext, port: ReviewerPort, state: Revi
   const attempts = answer.final ? MAX_REPOST_ATTEMPTS : repost.attempts + 1;
   recordRepost({ attempts, reason: answer.refusal });
   log(`${url}: the verdict at ${head.slice(0, 8)} is not posted (${answer.final ? "not retried" : `attempt ${attempts} of ${MAX_REPOST_ATTEMPTS}`}): ${answer.refusal}`);
-  return attempts >= MAX_REPOST_ATTEMPTS ? surfaced(answer.refusal) : null;
+  return attempts >= MAX_REPOST_ATTEMPTS ? answer.refusal : null;
 }
 
 /**
  * Starts the one fresh reviewer a head gets after its reviewer ended with no verdict file and its prompt came to nothing (A11-459). Recorded BEFORE the start, as every start is, so a stop in the middle never starts a second one;
- * a refusal of the start puts the mark back, so the next sweep tries again, and the failure is said only once a fresh reviewer has itself ended with no file. It does not adopt a pane herdr still lists for the head: that is the reviewer that ended,
- * and the port closes it before it starts the new one. Nothing is said while the new reviewer works.
+ * a refusal of the start puts the mark back, so the next sweep tries again, and the cycle ends only once a fresh reviewer has itself ended with no file. Nothing is said while the new reviewer works.
  */
 async function startFreshReviewer(ctx: PoolContext, port: ReviewerPort, state: ReviewState, url: string, record: (next: Repost) => void): Promise<void> {
   const before = ctx.reviewerReposts.get(`${url}@${state.head}`) ?? { attempts: 1 };
   record({ ...before, fresh: true });
-  const kind = { ...await firstReviewKind(ctx, url, state), adopts: false, counts: true };
-  const started = await startWith(ctx, port, url, state.head, kind);
+  const started = await startAgain(ctx, port, url, state, { counts: true });
   if (started.refusal === null) log(`${url}: the reviewer for ${state.head.slice(0, 8)} ended with no verdict file and its prompt did not bring one, so a fresh reviewer was started`);
   else record(before);
+}
+
+/**
+ * Starts a new reviewer for a head whose reviewer has ended; `counts` says whether herdr's refusal of it counts toward the head's refusal note (A11-241). It does not adopt a pane herdr still lists for the head: that is the reviewer that ended, and the port closes it before it starts the new one. The memory is written by the start.
+ */
+async function startAgain(ctx: PoolContext, port: ReviewerPort, url: string, state: ReviewState, { counts }: Readonly<{ counts: boolean }>): Promise<StartAnswer> {
+  return startWith(ctx, port, url, state.head, { ...await firstReviewKind(ctx, url, state), adopts: false, counts });
 }
 
 /** The most replies a re-review's prompt quotes, the newest: the prompt is one argument of one herdr call, and a head with a long thread must still be asked. */
@@ -706,7 +762,7 @@ export async function reviewerLines(ctx: PoolContext, entry: Entry, urls: readon
   const { reviewer, reviewerResumed } = ctx;
   if (reviewer === undefined) return [];
   const lines: string[] = [];
-  const unposted: string[] = [];
+  const unposted: { said: string; retryAt?: number }[] = [];
   for (const url of urls) {
     const pulled = await reviewPull(ctx, reviewer, url);
     if (pulled === null) {
@@ -714,19 +770,21 @@ export async function reviewerLines(ctx: PoolContext, entry: Entry, urls: readon
       continue;
     }
     const { state, unposted: said } = pulled;
-    if (said !== null) unposted.push(said);
     const key = `${url}@${state.head}`;
+    if (said !== null) unposted.push({ said, retryAt: ctx.reviewerReposts.get(key)?.retryAt });
     if (reviewVerdict(state.reviews, state.head) === "not-convinced" && !reviewerResumed.has(key)) {
       reviewerResumed.add(key);
       rememberReviewers(ctx);
       lines.push(`${REVIEWER_LOGIN} requested changes on ${url} at ${state.head}: fix what its review found, then push.`);
     }
   }
-  // Said on the run when it changes, so the board shows what is not posted and the log says it once.
-  const said = unposted.length > 0 ? unposted.join("; ") : undefined;
-  if (said !== entry.verdictNotPosted) {
-    if (said !== undefined) log(`${entry.ticket.key}: ${said}`);
-    update(ctx, (queue) => recordVerdictNotPosted(queue, entry.ticket.key, said));
+  // Said on the run when it changes, so the board shows what is not posted and the log says it once. The retry is the run's only when every head it says has one (A11-485): a head with none is waiting on nothing the pool does.
+  const said = unposted.length > 0 ? unposted.map((each) => each.said).join("; ") : undefined;
+  const retries = unposted.flatMap((each) => (each.retryAt === undefined ? [] : [each.retryAt]));
+  const retryAt = said !== undefined && retries.length === unposted.length ? Math.min(...retries) : undefined;
+  if (said !== entry.verdictNotPosted || retryAt !== entry.verdictRetryAt) {
+    if (said !== undefined && said !== entry.verdictNotPosted) log(`${entry.ticket.key}: ${said}`);
+    update(ctx, (queue) => recordVerdictNotPosted(queue, entry.ticket.key, said, retryAt));
   }
   return lines;
 }

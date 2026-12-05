@@ -508,6 +508,15 @@ test("a verdict file is posted again through the door: the token is minted first
   assert.equal(doorCalls[0].env.A11Y_APP_TOKEN_DIR, join(tree, "node_modules", ".cache", "app-tokens"), "from the token directory the reviewer reads");
 });
 
+test("a repost names the pull request's repository to the door for a seat that is not cloned-only, so a declaration it cannot read does not leave the repository unknown (A11-485)", async () => {
+  await loadReviewerGate();
+  const { tree, file } = verdictTree("reviewer-repost-repo-", `${verdictLine(H1, "convinced")}\n\nbody\n`);
+  const doorCalls: Record<string, string>[] = [];
+  const made = verdictPort(tree, { door: async (_path, _args, env) => { doorCalls.push(env); } });
+  assert.deepEqual(await made.port.repostVerdict({ pr: PR_URL, head: H1 }, file), { posted: true });
+  assert.equal(doorCalls[0].GH_REPO, REPO, "the door posts to the repository the pull request's URL names");
+});
+
 test("a token that will not mint stops the repost before the door runs, and its reason is the refusal, which a later attempt may cure", async () => {
   await loadReviewerGate();
   const { tree, file } = verdictTree("reviewer-mint-", `${verdictLine(H1, "convinced")}\n\nbody\n`);

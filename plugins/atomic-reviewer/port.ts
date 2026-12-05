@@ -219,6 +219,15 @@ function reviewerEnvOf(context: Context, seat: Seat): Record<string, string> {
 }
 
 /**
+ * The environment the verdict door is run with for a repost (A11-485): the reviewer's own, with `GH_REPO` named by the pull request whatever the seat. A seat that is not cloned-only carries no repository, and the door
+ * then reads it from the project declaration: where that cannot be read, the door refused the repost for good ("the repository is unknown") although the pull request's URL names the repository the whole time.
+ */
+function repostEnvOf(context: Context, seat: Seat, pr: string): Record<string, string> {
+  const repository = pullOf(pr)?.repository;
+  return { ...(repository === undefined ? {} : { GH_REPO: repository }), ...reviewerEnvOf(context, seat) };
+}
+
+/**
  * The seams the port runs through, each defaulting to the gate's own function. A default is resolved WHEN IT IS USED, not when the port is made: the plugin is built at activation, before the
  * reviewer's `load()` has read the gate, and a gate that does not load on this host must refuse a start, not the construction.
  */
@@ -557,7 +566,7 @@ async function repostReviewerVerdict(context: Context, { pr, head }: ReviewerRef
   if (minted !== null) return { refusal: minted, final: false };
   const { wake, doorPath } = gateOf(context);
   try {
-    await doorOf(context)(doorPath.reviewerDoorPath(), [String(seat.number), word, file], wake.reviewerEnvironment(seat.label, reviewerEnvOf(context, seat), tree));
+    await doorOf(context)(doorPath.reviewerDoorPath(), [String(seat.number), word, file], wake.reviewerEnvironment(seat.label, repostEnvOf(context, seat, pr), tree));
     return { posted: true };
   } catch (err) {
     const status = (err as { status?: number | null }).status ?? null;

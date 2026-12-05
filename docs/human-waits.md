@@ -49,7 +49,7 @@ Columns: **Item** is the list item the path maps to, or `none`. **Fallback** is 
 | `pool-settle.ts:707`, `:729-745` | A batch plan named a repository that is not an organisation clone, or its clone failed | none | the board clones organisation repositories itself | none |
 | `pool-settle.ts:771-782` | A batch member left no plan and no question, or a folder or file that is not plain | none for `:771-776`; `:780` takes the `QUESTION.md` item | the planner's pane stays open | F4 |
 | `pool-plan-send-back.ts:137` | The After-merge section was refused twice; a `session` wait of 24 hours is declared | none | at the deadline the planner is told to write `planned` again (`:81`) | F5 |
-| `pool-reviewers.ts:89-113` (`unpostedVerdict`) | A reviewer verdict was not posted after `MAX_REPOST_ATTEMPTS`, or no verdict file after a re-prompt | none | the board reposts and re-prompts (`:99`, `:103`) | A11-459 |
+| `pool-reviewers.ts:92-97` (`unpostedVerdict`) | A reviewer verdict was not posted after `MAX_REPOST_ATTEMPTS`, or no verdict file after a re-prompt and a fresh reviewer | none | the board reposts (naming the pull request's repository, A11-485), re-prompts and starts a fresh reviewer; past that, a fresh reviewer every 15 minutes (`retryVerdict`, `VERDICT_RETRY_MS`) while the head is open | none (A11-485) |
 | `pool-watch.ts:166` | A running run's workspace or agent is gone | none | `readoptCrashed` (`pool-readopt.ts:138`) | none |
 | `pool-watch.ts:212` | The agent is idle or done with no outcome file | none | hook refuses twice; `watchIdle` resumes (`pool-resume.ts:343`) | F2 |
 | `pool-start.ts:731`, `:777` | A run crashed while starting | none | transient network errors retry (`pool-crash-retry.ts`); others stay Failed | F6 |
@@ -70,7 +70,7 @@ Columns: **Item** is the list item the path maps to, or `none`. **Fallback** is 
 | `pool-watch.ts:962-968`, `board-view/not-merging.ts:121-140`, `queue/queue-merge-note.ts` | A pull request is approved, green and unmerged for 60 minutes, or adds a repository's first merge flow | `access` | the arm bot is asked (`pool-tracker.ts:349`) | on the list |
 | `pool-tracker.ts:368`, `stack-merge.ts:56`, `:59` | The arm bot could not be asked, or refused a stack merge | none | asked again every 15 minutes | A11-450 |
 | `queue/queue-reviewer-refusal.ts:15` | herdr refused to start a reviewer twice | none | retried on every sweep | none |
-| `board-view/pull-status-and-notes.ts:346` (`verdictNote`) | A reviewer verdict was not posted | none | bounded reposts | A11-459 |
+| `board-view/pull-status-and-notes.ts:346` (`verdictNote`) | A reviewer verdict was not posted | none | a fresh reviewer every 15 minutes; the note says when the next one starts | none (A11-485) |
 | `board-view/pull-status-and-notes.ts:378-384` (`rebaseNote`) | Stacked-branch merge rounds used up | none | Respond starts another | F7 |
 | `board-view/pull-conflict.ts:25`, `base-merge-words.ts:17` | A conflict on a run held for a person | none | `mergesBase`/`resumesOnConflict` merge the base or resume the worker | none |
 | `board-view/cancelled-rerun-words.ts:23` | Cancelled check runs were rerun three times | none | a new push or a rerun clears it | none |

@@ -38,6 +38,8 @@ import { claimantOf, parseTicketSettings } from "./settings.ts";
 import type { ReviewBrief } from "../plugins/contracts/reviewer.ts";
 import { REVIEWER_LOGIN, loadReviewerGate, readReviewerMemory, reviewerMemoryPath, type RepostAnswer, type ReviewerPort, type ReviewerRef, type ReviewerSettled, writeReviewerMemory } from "./reviewer-port.ts";
 // eslint-disable-next-line clean-code/no-duplication -- import list: the rule matches statement shape, and imports are not duplicated logic
+import { VERDICT_RETRY_MS } from "./pool-reviewers.ts";
+// eslint-disable-next-line clean-code/no-duplication -- import list: the rule matches statement shape, and imports are not duplicated logic
 import type { Blocker, PullState, Ticket, TicketSource } from "./source.ts";
 // eslint-disable-next-line clean-code/no-duplication -- import list: the rule matches statement shape, and imports are not duplicated logic
 import { descriptionHash, ticketReadOf } from "./ticket-read.ts";
@@ -4403,6 +4405,8 @@ function unpostedReviewer({ file = "/work/verdict-1.md" as string | null, repost
 
 /** The pool's view of the verdict NBF-1's pull request is missing, which is what each test below starts from: no review by the reviewer at `h1`. */
 const NOT_POSTED = "verdict not posted";
+/** What the run says after the reason, at the readied run's clock of 100 ms past the epoch: the retry fifteen minutes on (A11-485). */
+const RETRY_AT_00_15 = "; the pool starts a fresh reviewer for it at 00:15 UTC";
 
 test("a reviewer that ended with its verdict file written and no review at its head has the file posted again, once, and nothing more once it is on the pull request", async () => {
   const reviews: unknown[] = [];
@@ -4448,11 +4452,11 @@ test("three refusals surface `verdict not posted: <reason>` on the run, and noth
     await roundStarted();
   }
   assert.equal(made.posts.length, 3, "three attempts, and no more");
-  assert.equal(ctx.entry("NBF-1").verdictNotPosted, `${NOT_POSTED}: ${reason}`, "the third refusal is said on the run");
+  assert.equal(ctx.entry("NBF-1").verdictNotPosted, `${NOT_POSTED}: ${reason}${RETRY_AT_00_15}`, "the third refusal is said on the run, with when the pool tries again");
   await ctx.restart().watchFeedback();
   await roundStarted();
   assert.equal(made.posts.length, 3, "a restarted pool does not reset the attempts");
-  assert.equal(ctx.entry("NBF-1").verdictNotPosted, `${NOT_POSTED}: ${reason}`, "and the run keeps saying it");
+  assert.equal(ctx.entry("NBF-1").verdictNotPosted, `${NOT_POSTED}: ${reason}${RETRY_AT_00_15}`, "and the run keeps saying it");
 });
 
 test("a verdict the door refuses for good is said at once, and is not posted again", async () => {
@@ -4463,7 +4467,7 @@ test("a verdict the door refuses for good is said at once, and is not posted aga
   await roundStarted();
   await ctx.pool.watchFeedback();
   await roundStarted();
-  assert.equal(ctx.entry("NBF-1").verdictNotPosted, `${NOT_POSTED}: ${reason}`);
+  assert.equal(ctx.entry("NBF-1").verdictNotPosted, `${NOT_POSTED}: ${reason}${RETRY_AT_00_15}`);
   await ctx.pool.watchFeedback();
   await roundStarted();
   assert.equal(made.posts.length, 1, "a refusal the door would repeat is not asked again");
@@ -4487,7 +4491,7 @@ test("a reviewer that ended with no verdict file is prompted once, then a fresh 
   assert.equal(ctx.entry("NBF-1").verdictNotPosted, undefined, "and says nothing while it works");
   assert.equal(made.prompts.length, 1, "without prompting again");
   await watched(ctx);
-  assert.equal(ctx.entry("NBF-1").verdictNotPosted, `${NOT_POSTED}: the reviewer ended without writing a verdict file`, "a fresh reviewer that also ended with no file is the failure the run says");
+  assert.equal(ctx.entry("NBF-1").verdictNotPosted, `${NOT_POSTED}: the reviewer ended without writing a verdict file${RETRY_AT_00_15}`, "a fresh reviewer that also ended with no file is the failure the run says");
   assert.equal(made.starts.length, 2, "and no third reviewer is started for the head");
   assert.deepEqual(made.posts, [], "nothing is posted without a file");
 });
@@ -4519,6 +4523,106 @@ test("a fresh reviewer the start refuses is tried again on the next look, and th
   refuse = false;
   await watched(ctx);
   assert.equal(made.starts.length, 3, "the next look asks again");
+});
+
+// A11-485: a head the pool gave up on is retried, never parked for a person. Fifteen minutes after the give-up a fresh reviewer is started for the head, with its own prompt and reposts, and a restart keeps the retry.
+
+/** A run whose reviewer for h1 ended with no verdict file, was prompted, and whose fresh reviewer also ended with none: the give-up, at `clock.at`. */
+async function gaveUp(port: ReviewerPort, starts: readonly ReviewerRef[], clock: { at: number }) {
+  const ctx = await readyRun(ghFor({ 1: feedbackPull() }), REVIEWING, port, () => clock.at);
+  for (let watch = 0; watch < 4; watch += 1) await watched(ctx);
+  assert.equal(starts.length, 2, "the first reviewer and its one fresh reviewer (A11-459)");
+  return ctx;
+}
+
+test("A11-485: a head whose fresh reviewer also ended with no verdict file gets another fresh reviewer fifteen minutes later, and the run says when until then", async () => {
+  const made = unpostedReviewer({ file: null });
+  const clock = { at: 100 };
+  const ctx = await gaveUp(made.port, made.starts, clock);
+  assert.equal(ctx.entry("NBF-1").verdictNotPosted, `${NOT_POSTED}: the reviewer ended without writing a verdict file${RETRY_AT_00_15}`, "the note says when the next retry is");
+  assert.equal(ctx.entry("NBF-1").verdictRetryAt, 100 + VERDICT_RETRY_MS, "and the run records it, which the unrouted-waits sweep reads");
+  clock.at = 100 + VERDICT_RETRY_MS - 1;
+  await watched(ctx);
+  assert.equal(made.starts.length, 2, "nothing is started before the retry is due");
+  clock.at = 100 + VERDICT_RETRY_MS;
+  await watched(ctx);
+  assert.deepEqual(made.starts.map((ref) => ref.head), ["h1", "h1", "h1"], "at the retry a fresh reviewer is started for the same head");
+  assert.equal(ctx.entry("NBF-1").verdictNotPosted, undefined, "and nothing is said while it works");
+  assert.equal(ctx.entry("NBF-1").verdictRetryAt, undefined, "and no retry is recorded on the run");
+  await watched(ctx);
+  assert.equal(made.prompts.length, 2, "the retried reviewer that ends with no file gets its own prompt");
+});
+
+test("A11-485: a scheduled retry survives a board restart, and the restarted pool makes it when it is due", async () => {
+  const made = unpostedReviewer({ file: null });
+  const clock = { at: 100 };
+  const ctx = await gaveUp(made.port, made.starts, clock);
+  assert.equal(readReviewerMemory(reviewerMemoryPath(ctx.settings.stateDir)).memory.reposts.get(`${approvedPr.url}@h1`)?.retryAt, 100 + VERDICT_RETRY_MS, "the retry time is on disk");
+  clock.at = 100 + 2 * VERDICT_RETRY_MS;
+  await ctx.restart().watchFeedback();
+  await roundStarted();
+  assert.equal(made.starts.length, 3, "the restarted pool starts the fresh reviewer the retry was due for");
+});
+
+test("A11-485: a verdict the door refused for good is tried again with a fresh reviewer, whose verdict file is posted on its own attempts", async () => {
+  const reason = "pr-review-verdict: GH_REPO is unset and the project declaration cannot be read, so the repository is unknown";
+  const made = unpostedReviewer({ reposts: [{ refusal: reason, final: true }, { posted: true }] });
+  const clock = { at: 100 };
+  const ctx = await readyRun(ghFor({ 1: feedbackPull() }), REVIEWING, made.port, () => clock.at);
+  await watched(ctx);
+  await watched(ctx);
+  assert.equal(ctx.entry("NBF-1").verdictNotPosted, `${NOT_POSTED}: ${reason}${RETRY_AT_00_15}`);
+  clock.at = 100 + VERDICT_RETRY_MS;
+  await watched(ctx);
+  assert.equal(made.starts.length, 2, "a fresh reviewer is started for the head");
+  await watched(ctx);
+  assert.equal(made.posts.length, 2, "its verdict file is posted again, on attempts of its own");
+  assert.equal(ctx.entry("NBF-1").verdictNotPosted, undefined);
+});
+
+/** herdr's own refusal to start an agent, the kind two of which in a row for one reason read Needs you (A11-241). */
+const HERDR_REFUSED = 'herdr refused to start "reviewer-7": agent_pane_busy';
+
+test("A11-485: a retry whose fresh reviewer herdr refuses is scheduled again, fifteen minutes on, and refused retries never hand the head to a person", async () => {
+  const made = unpostedReviewer({ file: null });
+  const port: ReviewerPort = { ...made.port, async start(ref) { made.starts.push(ref); return made.starts.length >= 3 && made.starts.length <= 4 ? { refusal: HERDR_REFUSED } : { label: "reviewer-7" }; } };
+  const clock = { at: 100 };
+  const ctx = await gaveUp(port, made.starts, clock);
+  clock.at = 100 + VERDICT_RETRY_MS;
+  await watched(ctx);
+  assert.equal(made.starts.length, 3, "the retry asked for a fresh reviewer, and herdr refused it");
+  assert.equal(ctx.entry("NBF-1").verdictRetryAt, 100 + 2 * VERDICT_RETRY_MS, "the next retry is scheduled");
+  assert.match(ctx.entry("NBF-1").verdictNotPosted ?? "", /a fresh reviewer could not be started: herdr refused to start "reviewer-7": agent_pane_busy; the pool starts a fresh reviewer for it at 00:30 UTC$/);
+  clock.at = 100 + 2 * VERDICT_RETRY_MS;
+  await watched(ctx);
+  assert.equal(made.starts.length, 4, "and made when it is due");
+  assert.equal(ctx.entry("NBF-1").reviewerRefused, undefined, "two refusals of retries for one reason are not herdr's refusal note, which reads Needs you");
+  assert.equal(ctx.entry("NBF-1").verdictRetryAt, 100 + 3 * VERDICT_RETRY_MS, "the pool keeps retrying");
+});
+
+test("A11-485: at its retry time a head whose pull request cannot be read, or whose reviewer is still working, keeps its line and its retry", async () => {
+  const made = unpostedReviewer({ file: null });
+  const seen = { working: false, unread: false };
+  const port: ReviewerPort = { ...made.port, settled: async () => (seen.working ? "working" : "ended") };
+  const gh = ghFor({ 1: feedbackPull() });
+  const readPullState = gh.codeHost.readPullState.bind(gh.codeHost);
+  gh.codeHost.readPullState = async (url) => (seen.unread ? null : readPullState(url));
+  const clock = { at: 100 };
+  const ctx = await readyRun(gh, REVIEWING, port, () => clock.at);
+  for (let watch = 0; watch < 4; watch += 1) await watched(ctx);
+  assert.equal(made.starts.length, 2, "given up after the first reviewer and its fresh one");
+  const said = `${NOT_POSTED}: the reviewer ended without writing a verdict file${RETRY_AT_00_15}`;
+  const heldWhile = async (why: keyof typeof seen, message: string) => {
+    seen[why] = true;
+    await watched(ctx);
+    seen[why] = false;
+    assert.deepEqual([made.starts.length, ctx.entry("NBF-1").verdictNotPosted, ctx.entry("NBF-1").verdictRetryAt], [2, said, 100 + VERDICT_RETRY_MS], message);
+  };
+  clock.at = 100 + VERDICT_RETRY_MS;
+  await heldWhile("unread", "a pull request that cannot be read is no reason to forget the wait");
+  await heldWhile("working", "nor is a reviewer still working on the head: an overdue retry stays visible to the signal");
+  await watched(ctx);
+  assert.equal(made.starts.length, 3, "once it has ended, the retry is made");
 });
 
 test("a reviewer still working is left alone: no repost, prompt or line on the run, and a review already at the head triggers nothing", async () => {

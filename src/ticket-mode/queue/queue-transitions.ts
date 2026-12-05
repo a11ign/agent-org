@@ -541,12 +541,16 @@ export function recordPullFiles(queue: Queue, key: string, files: Readonly<Recor
   return replace(queue, key, (entry) => (entry.phase === "finished" ? { ...entry, pullFiles: files } : entry));
 }
 
-/** Record why a finished run's reviewer verdict is not on its pull request (A11-83), or clear it with `undefined` once one is. */
-export function recordVerdictNotPosted(queue: Queue, key: string, reason: string | undefined): Queue {
+/**
+ * Record why a finished run's reviewer verdict is not on its pull request (A11-83), or clear it with `undefined` once one is. `retryAt` is when the pool next starts a fresh reviewer for it (A11-485), absent when none is scheduled;
+ * it is cleared with the reason.
+ */
+export function recordVerdictNotPosted(queue: Queue, key: string, reason: string | undefined, retryAt?: number): Queue {
   return replace(queue, key, (entry) => {
     if (entry.phase !== "finished") return entry;
-    const { verdictNotPosted: _previous, ...rest } = entry;
-    return reason === undefined ? rest : { ...rest, verdictNotPosted: reason };
+    const { verdictNotPosted: _previous, verdictRetryAt: _retry, ...rest } = entry;
+    if (reason === undefined) return rest;
+    return { ...rest, verdictNotPosted: reason, ...(retryAt === undefined ? {} : { verdictRetryAt: retryAt }) };
   });
 }
 
