@@ -44,6 +44,8 @@ const CLOSED_ROWS_PAGE = 100;
 export const CLOSED_ROWS_MAX_PAGES = 30;
 const GH_MAX_BUFFER = 64 * 1024 * 1024;
 const RENDER_TIMEOUT_MS = 30 * MS_PER_MINUTE;
+/** The least time between two publications that a moved head starts (A11-514): see `whyRun`. */
+export const MIN_GAP_MS = 60 * MS_PER_MINUTE;
 export const STAMP_FILE = ".published.json";
 export const VALIDATORS_FILE = ".validators.json";
 /** How long a row's page is trusted on its issue's `updated_at` alone: what the stamp cannot see (the local store, the sliding seven-day window `trace` is given) is bounded by redrawing a day later. */
@@ -103,11 +105,13 @@ export function readStamp(out: string): Stamp | null {
 
 /**
  * WHY a run must regenerate, or `null` when it must not. A moved head names the repository, so a log line says which merge started it.
+ * A MOVED HEAD WAITS OUT `minGapMs` SINCE THE LAST PUBLICATION (A11-514). A regeneration re-reads the whole trace store (1.6 GB on 2026-12-05), and with nine repositories merging all day
+ * it ran 470 times in one day. The pages are read by a person, so a merge reaches them within the gap rather than within one tick.
  */
-export function whyRun({ heads, stamp, now, maxAgeMs }: { heads: Record<string, string>; stamp: Stamp | null; now: number; maxAgeMs: number; }): string | null {
+export function whyRun({ heads, stamp, now, maxAgeMs, minGapMs = MIN_GAP_MS }: { heads: Record<string, string>; stamp: Stamp | null; now: number; maxAgeMs: number; minGapMs?: number; }): string | null {
   if (stamp === null) return "no earlier publication is stamped";
   const moved = Object.keys(heads).filter((repo) => stamp.heads[repo] !== heads[repo]);
-  if (moved.length > 0) return `main moved in ${moved.join(", ")}`;
+  if (moved.length > 0 && now - stamp.at >= minGapMs) return `main moved in ${moved.join(", ")}`;
   if (now - stamp.at >= maxAgeMs) return `the last publication is ${Math.round((now - stamp.at) / MS_PER_MINUTE)} minutes old (at most ${Math.round(maxAgeMs / MS_PER_MINUTE)})`;
   return null;
 }
@@ -182,10 +186,10 @@ function rowsToStamp({ wanted, pages, stamp, now }: { wanted: WantedRow[]; pages
 /**
  * One run: decide, render, move into place, stamp. Returns `{ ran: false }` when nothing moved and the stamp is fresh; THROWS when a head cannot be read, a write fails, or any page failed.
  */
-export function publish({ out, repos, rows: wantedRows, readHead, render, now, maxAgeMs }: { out: string; repos: string[]; rows: () => WantedRow[]; readHead: (repo: string) => string; render: (page: Page) => void; now: number; maxAgeMs: number; }): { ran: boolean; reason: string | null; pages: string[]; held: string[]; } {
+export function publish({ out, repos, rows: wantedRows, readHead, render, now, maxAgeMs, minGapMs = MIN_GAP_MS }: { out: string; repos: string[]; rows: () => WantedRow[]; readHead: (repo: string) => string; render: (page: Page) => void; now: number; maxAgeMs: number; minGapMs?: number; }): { ran: boolean; reason: string | null; pages: string[]; held: string[]; } {
   const heads = Object.fromEntries(repos.map((repo) => [repo, readHead(repo)]));
   const stamp = readStamp(out);
-  const reason = whyRun({ heads, stamp, now, maxAgeMs });
+  const reason = whyRun({ heads, stamp, now, maxAgeMs, minGapMs });
   if (reason === null) return { ran: false, reason, pages: [], held: [] };
   mkdirSync(out, { recursive: true });
   const staging = mkdtempSync(join(out, ".staging-"));
@@ -347,7 +351,7 @@ export const traceRenderer = ({ calls, now }: { calls: number; now: number; }) =
  * Everything a run does, with GitHub behind `ask` and the renderer behind `render`: read the validators, publish, and write the validators back WHETHER OR NOT the publication succeeded (what GitHub said is true either way,
  * and a failed render should not also cost the next run its 304s). `reads` is what the journal prints, so the share of 304s is on the unit's log and not only in the ledger.
  */
-export function runPublisher({ out, repos, trackerRepo, recent, rows, ask, render, now, maxAgeMs }: { out: string; repos: string[]; trackerRepo: string; recent: number; rows: number[]; ask: Ask; render: Parameters<typeof publish>[0]["render"]; now: number; maxAgeMs: number; }) {
+export function runPublisher({ out, repos, trackerRepo, recent, rows, ask, render, now, maxAgeMs, minGapMs = MIN_GAP_MS }: { out: string; repos: string[]; trackerRepo: string; recent: number; rows: number[]; ask: Ask; render: Parameters<typeof publish>[0]["render"]; now: number; maxAgeMs: number; minGapMs?: number; }) {
   const held = readValidators(out);
   const { read, readFresh, reads } = conditionalReader({ held, ask, now });
   const since = now - MAP_WINDOW_DAYS * MS_PER_DAY;
@@ -357,7 +361,7 @@ export function runPublisher({ out, repos, trackerRepo, recent, rows, ask, rende
     return [...listed, ...rows.filter((row) => !listed.some((one) => one.row === row)).map((row) => ({ row, input: null }))];
   };
   try {
-    return { ...publish({ out, repos, rows: drawn, readHead: headReader(read), render, now, maxAgeMs }), reads };
+    return { ...publish({ out, repos, rows: drawn, readHead: headReader(read), render, now, maxAgeMs, minGapMs }), reads };
   } finally {
     saveValidators({ out, held, now });
   }
