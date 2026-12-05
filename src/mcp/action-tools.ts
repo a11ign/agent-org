@@ -102,7 +102,8 @@ export function actionTool(spec: Omit<Tool, "call">, run: (args: Args) => Promis
   return { ...spec, call: (args) => answerOrRefusal(() => run(args)) };
 }
 
-const CHANGES = { readOnlyHint: false, destructiveHint: false, openWorldHint: false } as const;
+/** MCP's hints for a tool that changes the board's state but stops and removes nothing. */
+export const CHANGES = { readOnlyHint: false, destructiveHint: false, openWorldHint: false } as const;
 const DESTROYS = { readOnlyHint: false, destructiveHint: true, openWorldHint: false } as const;
 const KEY_ONLY = objectSchema({ key: KEY_SCHEMA }, ["key"]);
 const KEY_CONFIRM = objectSchema({ key: KEY_SCHEMA, confirm: CONFIRM_SCHEMA }, ["key", "confirm"]);
