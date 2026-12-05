@@ -9,7 +9,7 @@
 // about its key, now, config) and touches nothing, so every number in the design is exercised against a clock a test owns. The
 // messenger around it asks the rate limiter, calls the provider and writes ONE ledger line per attempt.
 //
-// **EVERY KIND DECLARES WHO IT IS FOR (a11ign/a11ign#4742).** `audience` is `ask` (needs the chairman: a request, a stall) or `announcement`
+// **EVERY KIND DECLARES WHO IT IS FOR (a11ign/a11ign#4742).** `audience` is `ask` (needs the chairman: a request) or `announcement`
 // (told to him, asks nothing: the rest), and the plan carries it so the provider can route. A kind with NO audience is refused at send,
 // with a line naming the kind, and is never defaulted: a default would put a message in the chairman's ask list or in a channel nobody
 // answers, and the first sign would be a missing ask.
@@ -47,14 +47,10 @@ export const REFUSE_ASKING_ANNOUNCEMENTS_FLAG = "messaging.refuseAskingAnnouncem
 
 export const DEFAULT_CONFIG = Object.freeze({
   kinds: Object.freeze({
-    // `audience`: a request and a stall NEED the chairman, so they are asks; everything else is told to him and asks nothing.
+    // `audience`: a request NEEDS the chairman, so it is an ask; everything else is told to him and asks nothing.
     // `rowLess`: why an ask of this kind may name no row (#4745). A request is a row's, so it has none to give and is refused without one.
     request: Object.freeze({ holdDownMs: 0, remind: true, silent: false, audience: AUDIENCE.ask, rowLess: null as string | null }),
     incident: Object.freeze({ holdDownMs: 30 * MINUTE_MS, remind: true, silent: false, audience: AUDIENCE.announcement, rowLess: null as string | null }),
-    stall: Object.freeze({
-      holdDownMs: 0, remind: true, silent: false, audience: AUDIENCE.ask,
-      rowLess: "a stall is the whole org not moving, so it belongs to no one row" as string | null,
-    }),
     // No quiet hours: the summary is the only silent message (decision 1).
     summary: Object.freeze({ holdDownMs: 0, remind: false, silent: true, audience: AUDIENCE.announcement, rowLess: null as string | null }),
     // A release is told once and never reminded or cleared: it is a fact that happened, not a condition that stands. Not silent: it is news.

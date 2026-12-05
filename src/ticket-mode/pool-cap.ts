@@ -2,7 +2,7 @@
 // module: the pool's side of the round cap (A11-343) -- settling the planner's round, and starting a waiting run again when the ticket it waits on merges
 //
 // A ROUND CAP IS NOT ON THE ESCALATION LIST, so a run that used up the board's own rounds is routed to the planner (`queue-cap.ts`), whose round decides: one more round with a recorded Decision, a wait on a named ticket, or (a `needs-human` outcome that names an
-// item of the escalation list) a person. `settleCapRound` takes the first two. `resumeTicketWaits` is the sweep that ends a wait: the ticket's pull request merged, or the tracker completed or canceled it.
+// item of the escalation list) a person. `settleCapRound` takes the first two. `resumeTicketWaits` is the sweep that ends a wait: the ticket's pull request merged, or the tracker completed, canceled or marked it a duplicate.
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseCapDecision } from "./cap-decision.ts";
@@ -55,7 +55,7 @@ const mergedPulls = (pulls: Readonly<Record<string, string>> | undefined): boole
 export const WAIT_LIMIT_MS = 7 * 24 * 60 * 60_000;
 
 /**
- * Why the wait on a ticket has ended, in words, or null when it has not: its pull request merged, every pull request it had closed unmerged, the tracker completed or canceled it or has no such ticket, or the wait ran `WAIT_LIMIT_MS`. `state` is
+ * Why the wait on a ticket has ended, in words, or null when it has not: its pull request merged, every pull request it had closed unmerged, the tracker completed or canceled it, marked it a duplicate (A11-497) or has no such ticket, or the wait ran `WAIT_LIMIT_MS`. `state` is
  * undefined for a ticket the tracker did not list; `known` is whether the tracker could say so at all.
  */
 function endedBecause(read: Readonly<{ state: string | undefined; pulls: Readonly<Record<string, string>> | undefined; known: boolean; waited: number }>): string | null {
@@ -63,6 +63,7 @@ function endedBecause(read: Readonly<{ state: string | undefined; pulls: Readonl
   if (mergedPulls(pulls)) return "merged its pull request";
   if (state === "completed") return "was completed";
   if (state === "canceled") return "was canceled";
+  if (state === "duplicate") return "was marked a duplicate";
   const closed = Object.values(pulls ?? {});
   if (closed.length > 0 && closed.every((each) => each === "closed")) return "had its pull requests closed without a merge";
   if (known && state === undefined && pulls === undefined) return "is not in the tracker";
@@ -70,7 +71,7 @@ function endedBecause(read: Readonly<{ state: string | undefined; pulls: Readonl
 }
 
 /**
- * Start again every finished run waiting on a ticket (A11-343) whose wait has ended: that ticket's pull request merged, or the tracker completed or canceled it. The run goes back on the queue as a round of its worker (`ticketWaitEnded`). A read the tracker
+ * Start again every finished run waiting on a ticket (A11-343) whose wait has ended: that ticket's pull request merged, or the tracker completed, canceled or marked it a duplicate (A11-497). The run goes back on the queue as a round of its worker (`ticketWaitEnded`). A read the tracker
  * refuses changes nothing, and the next sweep asks again.
  */
 export async function resumeTicketWaits(ctx: PoolContext): Promise<void> {

@@ -8,6 +8,7 @@ import type { Entry, Queue, WriterRun } from "./queue/queue-entries-and-outcomes
 import { isTicketWriter } from "./queue/writer-modes.ts";
 import type { CiView } from "./board-view/ci-note.ts";
 import { ENDED_TICKETS } from "./board-view/overlap-hold.ts";
+import { waitEndsIn } from "./board-view/waits-on.ts";
 import type { RunEvent } from "./queue/run-log.ts";
 import type { ReadBoard } from "./read-routes.ts";
 import { ciViewOf } from "./ci-spend/view.ts";
@@ -53,12 +54,12 @@ const claimsNothing = (entry: Entry): boolean => !PATH_PHASES.has(entry.phase) &
 
 /**
  * The fields the page's code reads of a run only in a case this run is not in, so the list leaves them out: the pull requests a queued run's planner learns from are shown for a queued run alone (`learnsFrom`), and
- * what a blocker's merged pull requests declared is looked at only for a blocker the tracker has not completed (`isDoneFor`). PURE.
+ * what a blocker's merged pull requests declared is looked at only for a blocker the tracker has not completed, canceled or marked a duplicate (`isDoneFor`, `waitEndsIn`). PURE.
  */
 function unreadFields(entry: Entry): readonly (keyof Entry)[] {
   const filesUnread: readonly (keyof Entry)[] = claimsNothing(entry) ? ["paths", "pullFiles"] : [];
   const learnedUnread: readonly (keyof Entry)[] = entry.phase === "queued" ? [] : ["learned"];
-  const declaredUnread: readonly (keyof Entry)[] = (entry.blockers ?? []).every(({ state }) => state === "completed") ? ["blockersDeclared"] : [];
+  const declaredUnread: readonly (keyof Entry)[] = (entry.blockers ?? []).every(({ state }) => waitEndsIn(state)) ? ["blockersDeclared"] : [];
   return [...filesUnread, ...learnedUnread, ...declaredUnread];
 }
 
