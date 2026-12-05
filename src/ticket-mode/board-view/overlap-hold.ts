@@ -8,6 +8,7 @@ import type { HeldClaim } from "../path-claims.ts";
 import { currentStepOf, currentStepPaths } from "./plan-steps.ts";
 import { blockingHits } from "./overlap-stack.ts";
 import { parsePull } from "./pull-url.ts";
+import { waitsOnPerson } from "./person-wait.ts";
 import { openPulls, type ViewEntry } from "./view-types-and-filters.ts";
 import { repoOf, sequencedBlockers, waitersOn } from "./waits-on.ts";
 
@@ -157,7 +158,9 @@ function overlapWith(entry: ViewEntry, mine: Claim, holder: ViewEntry): Overlapp
 
 /**
  * What a run that holds its footprint holds (A11-374): its footprint and the files its worktree has committed (`committedFiles`, A11-452), else, for a run at work, the paths its ticket's Region names, else its whole repository, since the files it
- * changes are not known. A run with commits holds those files whether or not it has pushed them, so a run that waits on a person for hours does not hold its whole repository. A planning run reads and changes no file, so it holds none. PURE.
+ * changes are not known. A run with commits holds those files whether or not it has pushed them, so a run that waits on a person for hours does not hold its whole repository; a run that waits on a person ({@link waitsOnPerson})
+ * with no file known, whose worktree was read and holds no commit, holds nothing (A11-533): it has not started writing, and plans against the tree as it is when it resumes, so its wait never holds the repository's queue. An unread
+ * or unreadable worktree still holds the repository, since its commits are unknown. A planning run reads and changes no file, so it holds none. PURE.
  */
 export function holderClaimOf(entry: ViewEntry): Claim {
   // A run with a pull request holds that pull request's files, which are exact: the committed files read before it opened are no longer its own.
@@ -167,7 +170,8 @@ export function holderClaimOf(entry: ViewEntry): Claim {
   if (worksOnCommits) return { paths: [...new Set([...footprint, ...regionPathsOf(entry)])], repoWide: null };
   if (footprint.length > 0 || !isLive(entry) || entry.plan !== undefined) return { paths: footprint, repoWide: null };
   const region = regionPathsOf(entry);
-  return region.length > 0 ? { paths: region, repoWide: null } : { paths: [], repoWide: repoOf(entry) };
+  if (region.length > 0) return { paths: region, repoWide: null };
+  return waitsOnPerson(entry) && entry.committedFiles !== undefined ? NO_CLAIM : { paths: [], repoWide: repoOf(entry) };
 }
 
 /** The paths the run's ticket Region names (A11-374), each in the run's repository, or in the repository it names; none where no repository is known for a bare one. PURE. */

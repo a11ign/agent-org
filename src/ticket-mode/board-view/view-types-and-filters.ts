@@ -126,7 +126,8 @@ export type ViewEntry = Readonly<{
   pushed?: Readonly<{ repo: string; head: string }>;
   /**
    * The files the run's worktree has committed beyond its repository's default branch (A11-452), as `<repo>:<path>`, read from `git diff --name-only <default>...HEAD` in the worktree while the run has no pull request. A run at work holds these
-   * (with its plan's paths) and not its whole repository (`holderClaimOf`). Unset until read, and when the worktree cannot be read or holds no commit: the run then holds its whole repository, as before.
+   * (with its plan's paths) and not its whole repository (`holderClaimOf`). Unset until read, and when the worktree cannot be read: the run then holds its whole repository, as before. Empty when the worktree was read and holds no
+   * commit: the run holds its whole repository too, unless it waits on a person (A11-533).
    */
   committedFiles?: readonly string[];
   /** The run this one was started stacked on because their files overlap (A11-374): see {@link OverlapStackRecord}. Cleared once the base's work is over (`dropSettledOverlapStacks`). */

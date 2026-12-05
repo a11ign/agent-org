@@ -64,14 +64,14 @@ const REPO_FILE_READ = "/api/repo-file?repo=lab&path=README.md";
  * error, since its tracker is offline (and `/api/pulls/record`, A11-477, since its `gh` is), and are timed all the same: a refusal waits behind a held loop as long as any answer.
  */
 export const ROUTES = ["/api/config", "/api/settings", "/api/plugins", "/api/pick", "/api/people", "/api/projects", "/api/search?q=queue", "/api/tickets", "/api/tickets?assignee=me", "/api/tickets?project=web", "/api/parents", "/api/queue", "/api/writer",
-  "/api/session-asks", "/api/unrouted-waits", "/api/health", "/api/interventions", "/api/flakes", "/api/outcomes", "/api/suggestion?keys=NBF-1",
+  "/api/session-asks", "/api/board-signals", "/api/unrouted-waits", "/api/health", "/api/interventions", "/api/flakes", "/api/outcomes", "/api/suggestion?keys=NBF-1",
   PULL_RECORD_READ, BOARD_LOG_READ, HOST_READ, PANE_READ, PAGE_ADDRESS_READ, SETTINGS_KEYS_READ, DOCTOR_READ, REPO_FILE_READ];
 /**
- * The GET routes the board thread answers (A11-282): `/api/session-asks` marks each check it lists as sent, a change to the checks file, whose one writer is the board thread; and
+ * The GET routes the board thread answers (A11-282): `/api/session-asks` marks each check it lists as sent, a change to the checks file, whose one writer is the board thread, and `/api/board-signals` (A11-533) is answered beside it; and
  * `/api/pulls/record` (A11-477) reads one pull request through the board's code host, whose plugins are the board thread's (`mcp-routes.ts`), and `/api/board-log` and `/api/host` (A11-478) and `/api/pane` (A11-479) and `/api/page-address` (A11-480) and `/api/settings/keys` and `/api/doctor` (A11-504) and `/api/repo-file` (A11-505) are answered there too. They are
  * timed and shown, and held to no bound: they wait while the board thread is held, as every write does. A session reads them, never a board page.
  */
-export const BOARD_THREAD_ROUTES: readonly string[] = ["/api/session-asks", PULL_RECORD_READ, BOARD_LOG_READ, HOST_READ, PANE_READ, PAGE_ADDRESS_READ, SETTINGS_KEYS_READ, DOCTOR_READ, REPO_FILE_READ];
+export const BOARD_THREAD_ROUTES: readonly string[] = ["/api/session-asks", "/api/board-signals", PULL_RECORD_READ, BOARD_LOG_READ, HOST_READ, PANE_READ, PAGE_ADDRESS_READ, SETTINGS_KEYS_READ, DOCTOR_READ, REPO_FILE_READ];
 
 /** The file in the throwaway folder where the held call of the board thread (`loop-load-hold.ts`) says it began. */
 export const HOLD_LOG = "board-thread-hold.log";

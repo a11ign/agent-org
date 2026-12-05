@@ -73,11 +73,22 @@ test("A11-452: the files a run's worktree committed beyond the default branch ar
   assert.deepEqual(holderClaimOf(entry("A11-444") as never).repoWide, null);
 }));
 
+test("A11-533: files changed and not committed, and new files, are held too, so a run that waits on a person with edits it did not commit still holds them", inTemp(async (root) => {
+  worktreeWith(root, (worktree) => {
+    writeFileSync(join(worktree, "README.md"), "edited, not committed\n");
+    mkdirSync(join(worktree, "src"));
+    writeFileSync(join(worktree, "src", "new.ts"), "new\n");
+  });
+  const { ctx, entry } = setup(root);
+  await readCommittedFiles(ctx, [entry("A11-444")]);
+  assert.deepEqual([...entry("A11-444").committedFiles!].sort(), [`${REPO}:README.md`, `${REPO}:src/new.ts`]);
+}));
+
 test("A11-452: a worktree with no commit records no file, so the run holds its whole repository", inTemp(async (root) => {
   worktreeWith(root, () => {});
   const { ctx, entry } = setup(root);
   await readCommittedFiles(ctx, [entry("A11-444")]);
-  assert.equal(entry("A11-444").committedFiles, undefined);
+  assert.deepEqual(entry("A11-444").committedFiles, [], "A11-533: read, and empty, not unread");
   assert.equal(holderClaimOf(entry("A11-444") as never).repoWide, REPO);
 }));
 
@@ -103,6 +114,8 @@ test("A11-452: a later read that finds no commit clears the files, and a list th
   const withFiles = recordCommittedFiles(queue, new Map([["A11-444", [`${REPO}:src/a.ts`]]]));
   assert.deepEqual(withFiles.entries.find((each) => each.ticket.key === "A11-444")?.committedFiles, [`${REPO}:src/a.ts`]);
   assert.equal(recordCommittedFiles(withFiles, new Map([["A11-444", [`${REPO}:src/a.ts`]]])).entries[0], withFiles.entries[0], "same list: the entry is untouched");
-  assert.equal(recordCommittedFiles(withFiles, new Map([["A11-444", []]])).entries.find((each) => each.ticket.key === "A11-444")?.committedFiles, undefined);
+  const emptied = recordCommittedFiles(withFiles, new Map([["A11-444", []]]));
+  assert.deepEqual(emptied.entries.find((each) => each.ticket.key === "A11-444")?.committedFiles, [], "A11-533: a read with no commit is kept as an empty list");
+  assert.equal(recordCommittedFiles(emptied, new Map([["A11-444", null]])).entries.find((each) => each.ticket.key === "A11-444")?.committedFiles, undefined, "an unread worktree keeps none");
   assert.equal(entry("A11-444").committedFiles, undefined);
 });
