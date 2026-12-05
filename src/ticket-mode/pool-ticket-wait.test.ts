@@ -11,6 +11,7 @@ import { herdrName } from "./pool.ts";
 import { ticketDir } from "./ticket-paths.ts";
 import { runStatus } from "./board-view/pull-status-and-notes.ts";
 import type { TicketSource } from "./source.ts";
+import { withoutKeys } from "../lib/without-keys.ts";
 
 const WAITER = "NBF-1";
 const BLOCKER = "NBF-2";
@@ -100,7 +101,7 @@ test("A11-272: when the ticket it waited on is done, the stopped run starts agai
 
 test("A11-272: a tracker that cannot record a blocker still holds the stopped run until the ticket it waits on is completed", async () => {
   const fake = createFakeTracker([fakeTicket(WAITER), fakeTicket("NBF-9")]);
-  const { addBlockers: _cannot, ...source } = fake;
+  const source = withoutKeys(fake, "addBlockers");
   const run = await deadlock(source, [WAITER]);
   await run.write(WAITER, { ...WAITS_ON_BLOCKER, waitingOn: [{ ticket: "NBF-9", until: "done" }] });
   await run.pass();

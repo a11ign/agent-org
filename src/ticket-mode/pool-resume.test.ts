@@ -387,7 +387,7 @@ test("A11-279: an environment that cannot be read leaves the run alone, and a ru
   assert.deepEqual([unread.resumes("w1:p1").length, unread.entry("NBF-1").pane, unread.entry("NBF-1").resume?.environment], [1, "w1:p1", undefined], "resumed in place, not started again");
 
   // herdr reported no Claude session for the run, and its folder holds no transcript.
-  const made = await liveRuns(["NBF-1"], {}, (herdr) => { herdr.sessionless.on = true; });
+  const made = await liveRuns(["NBF-1"], {}, (herdr) => herdr.loseSessions());
   await restartIdle(made);
   assert.equal(made.resumes("w1:p1").length, 1, "the prompt is sent where it is: the run is not killed");
   assert.equal(made.entry("NBF-1").pane, "w1:p1");
@@ -432,7 +432,8 @@ async function liveRuns(keys: readonly string[] = ["NBF-1", "NBF-2"], deps: Part
   const prompts = (pane: string) => made.herdr.calls.filter((args) => args[3] === "prompt" && args[4] === pane).map((args) => String(args[5]));
   const resumes = (pane: string) => prompts(pane).filter((text) => text.startsWith(RESUME_PROMPT));
   const advance = async (ms: number) => { clock += ms; await pool.tick(); await new Promise<void>((resolve) => { setImmediate(resolve); }); };
-  return { ...made, pool, held, refusing, write, agentCalls, prompts, resumes, advance, now: () => clock };
+  const restartHerdrAt = (start: string): void => { held.herdr = start; };
+  return { ...made, pool, held, refusing, write, agentCalls, prompts, resumes, advance, restartHerdrAt, now: () => clock };
 }
 
 /** Restart reads a test moves: the boot id and herdr's start time. */
@@ -506,7 +507,7 @@ function createAnswer(create: Readonly<{ answer: "fake" | "cut" | "refused" | "s
 
 /** herdr's service restarts and restores the pane without its environment, with the agent idle at its prompt, and one pass runs. */
 async function restartIdle(run: Awaited<ReturnType<typeof liveRuns>>): Promise<void> {
-  run.held.herdr = "2";
+  run.restartHerdrAt("2");
   run.herdr.restoreWithoutEnvironment();
   run.status.set(herdrName("NBF-1"), "idle");
   await run.advance(30_000);

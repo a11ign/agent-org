@@ -7,7 +7,7 @@
 
 import { herdrAgentName, herdrAnswer, herdrRefusal, herdrRun } from "../herdr-agents.ts";
 import { spawn } from "node:child_process";
-import { defaultServiceDeps, serviceState, unitFor, type ServiceDeps } from "../install/service.ts";
+import { serviceState, unitFor, type ServiceDeps } from "../install/service.ts";
 import type { ExecOptions, ExecResult } from "../plugins/manifest.ts";
 import { realExecAsync } from "../plugins/real-seams.ts";
 import { outsideClient, type OutsideClient } from "./outside-client.ts";

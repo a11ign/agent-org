@@ -15,6 +15,7 @@ import { WRITE_RETRY_NOTE, writeWait } from "./result-write-retry.ts";
 import { createFakeTracker, fakeTicket } from "../plugins/fakes/tracker.ts";
 import { ticketDir } from "./ticket-paths.ts";
 import type { TicketSource } from "./source.ts";
+import { withoutKeys } from "../lib/without-keys.ts";
 
 const KEY = "NBF-1";
 const DONE = { kind: "done", reason: "every Done-when line holds on main", evidence: ["npm test: 12 pass"] } as const;
@@ -53,8 +54,8 @@ async function logged(act: () => Promise<void>): Promise<string> {
 /** The fake tracker without its `complete` call, and, with `withComment` false, without `comment` either. */
 function noCompleteTracker(withComment = true) {
   const tracker = createFakeTracker([fakeTicket(KEY)]);
-  const { complete: _complete, comment, ...rest } = tracker;
-  return { tracker, source: (withComment ? { ...rest, comment } : rest) as TicketSource };
+  const rest = withoutKeys(tracker, "complete", "comment");
+  return { tracker, source: (withComment ? { ...rest, comment: tracker.comment } : rest) as TicketSource };
 }
 
 test("A11-491: a done on a tracker that cannot complete a ticket posts the worker's result as a comment and ends done, with no person asked", async () => {

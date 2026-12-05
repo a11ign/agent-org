@@ -14,13 +14,14 @@
 // says it (`Entry.cancelledRerunStopped`) until the head moves or the cancelled runs go. A rerun the host REFUSES is logged with its reason and asked again at the next watch, up to {@link MAX_REFUSALS} times for a head, so a refusal that cannot change does not become
 // a call at every watch for ever. A pull request that is not approved, not armed, not blocked, or blocked on anything else is left alone.
 import type { PullFeedback } from "../plugins/contracts/code-host.ts";
+import { withoutKeys } from "../lib/without-keys.ts";
 import { reviewAtHead } from "./pool-settle.ts";
 import type { PoolContext } from "./pool-context.ts";
 import { log, update } from "./pool-state.ts";
 import { replace, type Entry, type Queue } from "./queue/queue-entries-and-outcomes.ts";
 import { logEvent, logOf, shortReason, type RunEvent } from "./queue/run-log.ts";
 import { type CancelledRerun, type CancelledStop, MAX_CANCELLED_RUNS, cancelledRerunWords } from "./board-view/cancelled-rerun-words.ts";
-import { cancelledStep, MAX_CANCELLED_RERUNS, MAX_REFUSALS, type CancelledTries } from "./pr-state-machine.ts";
+import { cancelledStep, MAX_REFUSALS, type CancelledTries } from "./pr-state-machine.ts";
 
 export { MAX_CANCELLED_RUNS, MAX_REFUSALS };
 
@@ -40,13 +41,13 @@ const checksOf = (read: PullFeedback): string[] => [...new Set((read.cancelledRe
 export const recordCancelledStops = (queue: Queue, key: string, stops: Readonly<Record<string, CancelledStop>>): Queue =>
   replace(queue, key, (entry) => {
     if (entry.phase !== "finished") return entry;
-    const { cancelledRerunStopped: _dropped, ...rest } = entry;
+    const rest = withoutKeys(entry, "cancelledRerunStopped");
     return Object.keys(stops).length === 0 ? rest : { ...rest, cancelledRerunStopped: stops };
   });
 
 /**
  * What the board does about one open pull request of a finished run that sits BLOCKED behind cancelled runs of its required checks: it asks the code host to rerun the first one, on a head where no run of that workflow is in progress, and logs it. It does nothing for a
- * host that cannot rerun a whole run (`rerunRuns` absent). At most {@link MAX_CANCELLED_RERUNS} reruns are taken for a head: when the cancelled runs block it past them, the board logs the stop once and the card says so (A11-403). A refusal is logged with its reason, and the
+ * host that cannot rerun a whole run (`rerunRuns` absent). At most `MAX_CANCELLED_RERUNS` (`pr-state-machine.ts`) reruns are taken for a head: when the cancelled runs block it past them, the board logs the stop once and the card says so (A11-403). A refusal is logged with its reason, and the
  * next watch asks again until {@link MAX_REFUSALS}.
  */
 export async function rerunCancelledGate(ctx: PoolContext, entry: Entry, pull: OpenPull): Promise<void> {
@@ -68,7 +69,7 @@ export function cancelledGateRuns(read: PullFeedback): readonly string[] {
 function showStop(ctx: PoolContext, entry: Entry, pull: OpenPull): void {
   const key = entry.ticket.key;
   const held = ctx.store.get().entries.find((candidate) => candidate.ticket.key === key)?.cancelledRerunStopped ?? {};
-  const { [pull.url]: _was, ...others } = held;
+  const others = withoutKeys(held, pull.url);
   const stop = stopFor(ctx, key, pull);
   const next = stop === null ? others : { ...others, [pull.url]: stop };
   if (JSON.stringify(next) !== JSON.stringify(held)) update(ctx, (queue) => recordCancelledStops(queue, key, next));
@@ -92,7 +93,7 @@ function triesAt(ctx: PoolContext, key: string, { url, head }: Readonly<{ url: s
 }
 
 /**
- * What the board does about cancelled runs it has not stopped on, once the head is quiet, as {@link cancelledStep} decides: it logs the stop when {@link MAX_CANCELLED_RERUNS} reruns were taken and the runs still block it, and else reruns one. It waits while a run of
+ * What the board does about cancelled runs it has not stopped on, once the head is quiet, as {@link cancelledStep} decides: it logs the stop when `MAX_CANCELLED_RERUNS` (`pr-state-machine.ts`) reruns were taken and the runs still block it, and else reruns one. It waits while a run of
  * the workflow is in progress, which is also what keeps it from reading the rerun it just made, still shown as cancelled, as another cancelled run.
  */
 async function actOn(ctx: PoolContext, key: string, pull: OpenPull, plan: Readonly<{ runs: readonly string[]; head: string }>): Promise<void> {

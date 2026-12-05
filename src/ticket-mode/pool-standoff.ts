@@ -22,6 +22,7 @@ import { decisionsOf } from "./ticket-decisions.ts";
 import { STANDOFF_DECISION_FILE } from "./standoff-files.ts";
 import { disputedDecision } from "./standoff-dispute.ts";
 import { isRereviewComment, rereviewComment, standoffPlannerFeedback, standoffWorkerFeedback } from "./standoff-words.ts";
+import { attemptAsync } from "../lib/attempt.ts";
 
 /** The most of the worker's replies a stand-off keeps, in characters. */
 const REPLIES_KEPT = 6000;
@@ -85,11 +86,8 @@ async function commentRefused(ctx: PoolContext, url: string, comment: string): P
     refusedHeads.add("no-commentOnPull");
     return;
   }
-  try {
-    await codeHost.commentOnPull(url, comment);
-  } catch (err) {
-    log(`${url}: the result of the refused re-review could not be commented on the pull request (${messageOf(err).split("\n")[0]}); it is in the run's log`);
-  }
+  const commented = await attemptAsync(() => codeHost.commentOnPull?.(url, comment));
+  if (!commented.ok) log(`${url}: the result of the refused re-review could not be commented on the pull request (${messageOf(commented.error).split("\n")[0]}); it is in the run's log`);
 }
 
 /**

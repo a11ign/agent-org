@@ -6,7 +6,7 @@ import { existsSync } from "node:fs";
 import { headsToRead, readHeads, undoEarlyCompletion } from "./pool-start.ts";
 import { readBlockersRecorded } from "./pool-start-reads.ts";
 import { conflictRoundLeft, type ConflictAt, type ConflictOn } from "./queue/queue-conflict-rounds.ts";
-import { completableRuns, MAX_FEEDBACK_ROUNDS, recordPullStates, recordRetargets, recordStackBase, recordTrackerStates, roundsLeft, unsettledKeys } from "./queue/queue-transitions.ts";
+import { completableRuns, MAX_FEEDBACK_ROUNDS, recordPullStates, recordRetargets, recordStackBase, recordTrackerStates, unsettledKeys } from "./queue/queue-transitions.ts";
 import { SETTLED, type Entry } from "./queue/queue-entries-and-outcomes.ts";
 import { earlyCompletions, nextStepRuns, queueNextStep } from "./queue/queue-next-step.ts";
 import { afterMergeDue, afterMergeUnposted, markAfterMergePosted, markAfterMergeUnposted, recordAfterMerge } from "./queue/queue-after-merge.ts";
@@ -23,7 +23,7 @@ import { isPullReadyToMerge } from "./board-view/pull-readiness.ts";
 import { handBackNote, isStackMergeNote, stackMergeRequestOf, stackMergeStep } from "./stack-merge.ts";
 import { settledByPulls } from "./board-view/pull-settled.ts";
 import { recordClosedByBoard } from "./queue.ts";
-import type { CodeHost, StackMergeFacts } from "../plugins/contracts/code-host.ts";
+import type { StackMergeFacts } from "../plugins/contracts/code-host.ts";
 import { afterConflictCleared, afterMerge, conflictFeedback, mergedIn, mergeBaseIn, mergeDue, protectStack, readStackBase, releaseStack, remoteHead, stackBaseFile, stackBaseIn, stackRef, type MergeResult } from "./stack-rebase.ts";
 import { worktreePath } from "./worktree.ts";
 import { followTicketTexts, learnFromBlockers } from "./pool-ticket-text.ts";
@@ -38,6 +38,7 @@ import { type PoolContext } from "./pool-context.ts";
 import { syncAfterMergeChecks } from "./after-merge/sweep.ts";
 import { syncReliabilityWatches } from "./reliability/sweep.ts";
 import { syncBoardSignals } from "./board-signals/sweep.ts";
+import { attemptAsync } from "../lib/attempt.ts";
 
 /**
  * Ask the tracker where each finished run's ticket and pull requests stand, so a run whose pull requests merged reads as completed, except a partial run whose ticket the tracker's integration completed, which is put back (A11-178) once the merged bodies are read, since a merged `Closes` or `Partial:` decides over the outcome's `partial`
@@ -165,13 +166,12 @@ async function completeMerged(ctx: PoolContext): Promise<void> {
     const merged = pullsOf(entry).map(({ url }) => url).filter((url) => entry.pullStates?.[url] === "merged");
     const comment = entry.declared?.kind === "closes" ? `${merged.join(", ")} merged and its body completes ${ticket.key}, which the tracker had not yet done, so the ticket board completed it.`
       : `${merged.join(", ")} merged without closing ${ticket.key}, so the ticket board completed it.`;
-    try {
+    const completed = await attemptAsync(async () => {
       const note = await complete(ticket.key, comment);
       update(ctx, (queue) => recordClosedByBoard(queue, ticket.key));
       if (note !== null) log(note);
-    } catch (err) {
-      log(`${ticket.key}: the merged pull request could not complete its ticket: ${messageOf(err)}`);
-    }
+    });
+    if (!completed.ok) log(`${ticket.key}: the merged pull request could not complete its ticket: ${messageOf(completed.error)}`);
   }
 }
 
@@ -185,11 +185,8 @@ export async function rebaseStacked(ctx: PoolContext): Promise<void> {
   const { store } = ctx;
   for (const entry of store.get().entries) {
     if (entry.phase === "queued") continue;
-    try {
-      await rebaseOneStack(ctx, entry);
-    } catch (err) {
-      log(`${entry.ticket.key}: its stacked branch could not be checked: ${messageOf(err)}`);
-    }
+    const checked = await attemptAsync(() => rebaseOneStack(ctx, entry));
+    if (!checked.ok) log(`${entry.ticket.key}: its stacked branch could not be checked: ${messageOf(checked.error)}`);
   }
 }
 
@@ -290,7 +287,11 @@ const RETARGETING = new WeakMap<object, Promise<void>>();
 async function retargetEach(ctx: PoolContext): Promise<void> {
   const { codeHost, store } = ctx;
   const defaults = new Map<string, string>();
-  const told = { unsupported: false };
+  let cannotRestackSaid = false;
+  const sayCannotRestack = (): void => {
+    if (!cannotRestackSaid) log("the code host cannot update a branch or read a stack, so a stacked pull request is not brought up to date after the one below it merged");
+    cannotRestackSaid = true;
+  };
   for (const listed of store.get().entries) {
     let entry = listed;
     // Only a finished run is asked: the board shows its note on a finished run alone, and a run that is not finished is not written to here. Only a run
@@ -307,7 +308,7 @@ async function retargetEach(ctx: PoolContext): Promise<void> {
     entry = store.get().entries.find((each) => each.ticket.key === listed.ticket.key) ?? listed;
     if (entry.phase !== "finished") continue;
     const facts = new Map<string, StackMergeFacts | null>();
-    const restacks = await sweepRestacks(ctx, entry, { urls, bases, facts, told });
+    const restacks = await sweepRestacks(ctx, entry, { urls, bases, facts, sayCannotRestack });
     const merges = await sweepStackMerges(ctx, entry, urls, { skip: new Set([...Object.keys(bases), ...restacks.moved]), facts });
     const notes = noteOf(urls, { bases, restacks: restacks.notes, merges });
     const next = Object.keys(notes).length === 0 ? undefined : notes;
@@ -393,10 +394,14 @@ const restackedOnly = (notes: Readonly<Record<string, string>>): Record<string, 
  * the conflict watch can read the conflict. The merge is the code host's `updateBranch`: no rebase and no force-push. Where the run resumes on a conflict and has rounds left, the conflicts of one sweep share one conflict round, whose feedback names the stack and the member that merged.
  * What a pull request needs said is its note. One the sweep cannot decide for keeps the restack note it had; one it will never decide for (no stack, no blocker pull request, a code host that cannot) keeps only the note that it was restacked.
  */
-async function sweepRestacks(ctx: PoolContext, entry: Entry, { urls, bases, facts, told }: { urls: readonly string[]; bases: Readonly<Record<string, string>>; facts: Map<string, StackMergeFacts | null>; told: { unsupported: boolean } }): Promise<RestackSweep> {
+async function sweepRestacks(ctx: PoolContext, entry: Entry, { urls, bases, facts, sayCannotRestack }: { urls: readonly string[]; bases: Readonly<Record<string, string>>; facts: Map<string, StackMergeFacts | null>; sayCannotRestack: () => void }): Promise<RestackSweep> {
   const kept = restackNotesOf(entry, urls);
   const found = restackMembers(ctx, entry, bases);
-  if (found === null || !canRestack(ctx, told)) return { notes: restackedOnly(kept), moved: new Set(), feedback: [], conflicts: {} };
+  if (found === null) return { notes: restackedOnly(kept), moved: new Set(), feedback: [], conflicts: {} };
+  if (!canRestack(ctx)) {
+    sayCannotRestack();
+    return { notes: restackedOnly(kept), moved: new Set(), feedback: [], conflicts: {} };
+  }
   if (!mergeable(entry) || ctx.rebasing.has(entry.ticket.key)) return { notes: kept, moved: new Set(), feedback: [], conflicts: {} };
   const { stack, members, candidates } = found;
   const notes = { ...kept };
@@ -432,13 +437,9 @@ function restackMembers(ctx: PoolContext, entry: Entry, bases: Readonly<Record<s
   return null;
 }
 
-/** Whether the code host can update a branch and read a stack, which the restack needs. A host that cannot is said so once for the sweep. */
-function canRestack(ctx: PoolContext, told: { unsupported: boolean }): boolean {
-  const { codeHost } = ctx;
-  if (codeHost.updateBranch !== undefined && codeHost.stackMergeFactsOf !== undefined) return true;
-  if (!told.unsupported) log("the code host cannot update a branch or read a stack, so a stacked pull request is not brought up to date after the one below it merged");
-  told.unsupported = true;
-  return false;
+/** Whether the code host can update a branch and read a stack, which the restack needs. PURE: the sweep's `sayCannotRestack` says once that a host cannot. */
+function canRestack({ codeHost }: PoolContext): boolean {
+  return codeHost.updateBranch !== undefined && codeHost.stackMergeFactsOf !== undefined;
 }
 
 /** One open member of a stack: merge the default branch into it when the member below has merged and it has not been done, and say what happened. Null: nothing is decided for it, so its note stands. */

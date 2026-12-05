@@ -354,7 +354,7 @@ function finishedRun(outcome: Outcome, over: Partial<Entry> = {}, seed: (host: R
   host.seedPull(REPO, 18, { head: HEAD, feedback: { approvedAtHead: true } });
   host.checksAndClaims.logs.set(MIDDLEWARE, DRIFT);
   host.checksAndClaims.logs.set(GATE, stamped(["a job reported 'failure', not success"]));
-  GROUPS.forEach((group, n) => host.queues.failures.set(queueFailureKey(URL, group), failure()));
+  GROUPS.forEach((group) => host.queues.failures.set(queueFailureKey(URL, group), failure()));
   seed(host);
   const queue = fixture.store.get();
   fixture.store.set({ ...queue, entries: [{ ...queue.entries[0], phase: "finished", finishedAt: NOW / 2, outcome, ...over }] });
@@ -426,7 +426,8 @@ test("A11-295: a removal that is the change's, a pull request that is not approv
 });
 
 test("A11-295: an arm bot that cannot be asked is said on the card and asked again by the next watch", async () => {
-  const run = finishedRun(readyPr, {}, (host) => { seedQueue([removal(0)])(host); host.checksAndClaims.logs.set(MIDDLEWARE, ETARGET); host.queues.failures.set(queueFailureKey(URL, GROUPS[0]), lost()); host.stackMerges.requestRefusal = "workflow not found (HTTP 404)"; });
+  const run = finishedRun(readyPr, {}, (host) => { seedQueue([removal(0)])(host); host.checksAndClaims.logs.set(MIDDLEWARE, ETARGET); host.queues.failures.set(queueFailureKey(URL, GROUPS[0]), lost()); });
+  run.host.stackMerges.requestRefusal = "workflow not found (HTTP 404)";
   await watching(run.pool);
   assert.match(queueNote(run.entry() as never) ?? "", /the arm bot could not be asked to arm it again \(workflow not found \(HTTP 404\)\), asked again next watch$/);
   assert.equal(run.entry().queueHeads?.[URL]?.rearms, undefined, "a refused ask is not counted");

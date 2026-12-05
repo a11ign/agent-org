@@ -14,6 +14,7 @@ import { repoOf } from "./board-view/pull-status-and-notes.ts";
 import { type PoolContext } from "./pool-context.ts";
 import { hostFilePath } from "./settings.ts";
 import { isPlanning, log, messageOf } from "./pool-state.ts";
+import { attemptAsync } from "../lib/attempt.ts";
 import { cloneKeyOf, ensureCloned, namedIn, readOrganisationAsync, unclonedOf, type OrgReading } from "./org-repos.ts";
 
 /** How much of a worker's `where` the log quotes. */
@@ -109,27 +110,26 @@ const swept = new WeakMap<PoolContext, Readonly<{ at: number; repositories: read
 
 /** Clones every live repository of the organisation this machine has no clone of, one at a time, and not while another sweep is cloning. A failure is said and the rest are still tried. Resolves with how many were cloned; never rejects. */
 export async function cloneMissing(ctx: PoolContext): Promise<number> {
-  if (ctx.cloneSweep.busy) return 0;
-  ctx.cloneSweep.busy = true;
-  try {
-    const organisation = await sweptOrganisation(ctx);
-    if ("unreadable" in organisation) {
-      log(`the organisation's repositories were not cloned: ${organisation.unreadable}`);
-      return 0;
-    }
-    let cloned = 0;
-    for (const repository of unclonedOf(organisation.repositories, ctx.settings.clones, ctx.codeHost)) {
-      try {
-        await cloneOnDemand(ctx, repository);
-        cloned++;
-      } catch (err) {
-        log(`${repository.fullName} could not be cloned: ${messageOf(err).split("\n")[0]}`);
-      }
-    }
-    return cloned;
-  } finally {
-    ctx.cloneSweep.busy = false;
+  return ctx.cloneSweep.runAlone(0, () => cloneUncloned(ctx));
+}
+
+/** One clone sweep of `ctx`, for {@link cloneMissing}: clones each repository of the organisation this machine has none of. Resolves with how many were cloned. */
+async function cloneUncloned(ctx: PoolContext): Promise<number> {
+  const organisation = await sweptOrganisation(ctx);
+  if ("unreadable" in organisation) {
+    log(`the organisation's repositories were not cloned: ${organisation.unreadable}`);
+    return 0;
   }
+  let cloned = 0;
+  for (const repository of unclonedOf(organisation.repositories, ctx.settings.clones, ctx.codeHost)) if (await cloneSaying(ctx, repository)) cloned++;
+  return cloned;
+}
+
+/** Clones `repository` as `ctx` clones on demand, and says so when it cannot. Resolves with whether it was cloned; never rejects. */
+async function cloneSaying(ctx: PoolContext, repository: HostRepository): Promise<boolean> {
+  const clone = await attemptAsync(() => cloneOnDemand(ctx, repository));
+  if (!clone.ok) log(`${repository.fullName} could not be cloned: ${messageOf(clone.error).split("\n")[0]}`);
+  return clone.ok;
 }
 
 /** The organisation's list for the clone sweep: the one read within {@link ORGANISATION_SWEEP_MS}, else read now. A list that could not be read is not kept, so the next sweep asks again. */

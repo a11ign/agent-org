@@ -20,6 +20,7 @@ import { emptyQueue } from "./queue.ts";
 import { parseTicketSettings } from "./settings.ts";
 import type { Git } from "./worktree.ts";
 import { BRIEF_FILE } from "./worker-files.ts";
+import { SweepGate } from "./sweep-gate.ts";
 
 const KEY = "NBF-1";
 const OTHER = "NBF-2";
@@ -342,7 +343,7 @@ test("a plan naming a repository outside the organisation, or one the board cann
 test("the clone sweep lists the organisation once in ORGANISATION_SWEEP_MS, not with a `gh repo list` every few minutes (A11-377)", async () => {
   const m = machine();
   const clock = { now: START };
-  const ctx = { settings: { clones: m.clones }, codeHost: m.codeHost, git: m.git, hostFile: m.hostFile, now: () => clock.now, cloning: new Map(), cloneSweep: { busy: false } } as unknown as PoolContext;
+  const ctx = { settings: { clones: m.clones }, codeHost: m.codeHost, git: m.git, hostFile: m.hostFile, now: () => clock.now, cloning: new Map(), cloneSweep: new SweepGate() } as unknown as PoolContext;
   const listed = () => m.codeHost.calls.filter((call) => call.startsWith("readRepositories")).length;
   assert.equal(await cloneMissing(ctx), 2, "corpus and .github are cloned");
   assert.equal(await cloneMissing(ctx), 0);
@@ -358,7 +359,7 @@ test("A11-282: the clone sweep lists the organisation through the code host's as
   const asked: string[] = [];
   const codeHost = { ...m.codeHost, repositories: { ...listing, readRepositories: () => { throw new Error("the synchronous read holds the process still"); },
     readRepositoriesAsync: async (owner: { login: string }) => { asked.push(owner.login); return listing.readRepositories({ login: owner.login, kind: "organisation" }); } } };
-  const ctx = { settings: { clones: m.clones }, codeHost, git: m.git, hostFile: m.hostFile, now: () => START, cloning: new Map(), cloneSweep: { busy: false } } as unknown as PoolContext;
+  const ctx = { settings: { clones: m.clones }, codeHost, git: m.git, hostFile: m.hostFile, now: () => START, cloning: new Map(), cloneSweep: new SweepGate() } as unknown as PoolContext;
   assert.equal(await cloneMissing(ctx), 2, "corpus and .github are cloned from the list the asynchronous read gave");
   assert.deepEqual(asked, ["acme"]);
 });

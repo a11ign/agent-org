@@ -75,7 +75,7 @@ function world(over: { codeHost?: (host: ReturnType<typeof createFakeCodeHost>) 
 }
 
 test("A11-248: an empty member is closed with a comment, the card says so, and a further sweep closes nothing again", async () => {
-  const { host, pool, next, closes, restacked, emptied, sawEmpty, emptyOnce } = world();
+  const { host, pool, next, closes, restacked, emptied, sawEmpty } = world();
   await restacked();
   assert.equal(closes(), 0, "the sweep that restacked it did not close it");
   emptied();
@@ -130,7 +130,7 @@ test("A11-248: a member whose list of files was cut short is not closed", async 
 });
 
 test("A11-248: a refused close keeps GitHub's reason on the card and is tried again on the next sweep", async () => {
-  const { host, pool, next, closes, restacked, emptied, sawEmpty, emptyOnce } = world();
+  const { host, pool, next, closes, emptyOnce } = world();
   await emptyOnce();
   host.closes.refusals.set(NEXT, "Resource not accessible by integration");
   await pool.retargetStacked();
@@ -143,7 +143,7 @@ test("A11-248: a refused close keeps GitHub's reason on the card and is tried ag
 });
 
 test("A11-248: a code host without closePull gets the note that says to close the member, and no call", async () => {
-  const { host, pool, next, closes, restacked, emptied, sawEmpty, emptyOnce } = world({ codeHost: (fake) => ({ ...fake, closePull: undefined }) });
+  const { host, pool, next, closes, emptyOnce } = world({ codeHost: (fake) => ({ ...fake, closePull: undefined }) });
   await emptyOnce();
   await pool.retargetStacked();
   assert.equal(next().retargets![NEXT], "#2 has no changes of its own after #1 merged: close it, because this code host cannot");
@@ -220,7 +220,7 @@ test("A11-248: a closed member starts nothing: the watch and a refresh of the tr
 });
 
 test("A11-248: a first read of an empty list that a second read does not repeat closes nothing (a file list can lag a push)", async () => {
-  const { host, pool, next, closes, restacked, emptied, sawEmpty, emptyOnce } = world();
+  const { host, pool, next, closes, emptyOnce } = world();
   await emptyOnce();
   host.pullAt(NEXT)!.files = [".acceptance/admin~a11-2.md", "src/added-after-the-merge.ts"];
   await pool.retargetStacked();

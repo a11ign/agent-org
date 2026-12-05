@@ -7,12 +7,9 @@ import { join } from "node:path";
 import { afterMergeChecksPath, loadChecks, saveChecks } from "./after-merge/store.ts";
 import type { CheckRecord } from "./after-merge/checks.ts";
 import { CHECK_RUNNERS, parkCheck } from "./after-merge/capability.ts";
-import { MAX_BOARD_CHECK_RUNS, MAX_RUN_TRIES, MIGRATION_BATCH } from "./after-merge/verify.ts";
 import { herdrName } from "./pool.ts";
 import { poolFixture } from "./pool-fixture.ts";
-import { writersViewOf } from "./read-routes.ts";
 import { writerDir } from "./ticket-paths.ts";
-import type { Queue } from "./queue/queue-entries-and-outcomes.ts";
 import type { RunEvent } from "./queue/run-log.ts";
 
 const HOUR = 60 * 60_000;
@@ -55,12 +52,6 @@ function world(checks: readonly CheckRecord[], { writer = true, merged = {} }: {
   return { ...made, clock, path, writers, run, sweep, tick, dirOf, answers, checks: () => loadChecks(path).checks };
 }
 
-/** A sweep and a tick on a world with several installed agent checks: the runs the board started for them. */
-async function startedRuns(board: ReturnType<typeof world>) {
-  await board.sweep();
-  await board.tick();
-  return board.writers();
-}
 
 const MERGED_AT = 10 * HOUR - 2 * HOUR;
 const mergedOther = (key: string): Record<string, readonly RunEvent[]> => ({ [key]: [{ kind: "merged", url: "https://github.com/a11ign/control/pull/9", at: MERGED_AT }] });

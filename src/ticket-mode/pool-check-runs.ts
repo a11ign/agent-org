@@ -166,7 +166,7 @@ function queueMigration(ctx: PoolContext, path: string): void {
 /** A verifier run that ended with no result: the check is given to another run, and after {@link MAX_RUN_TRIES} runs it is closed failed, saying how the last ended. */
 function settleEndedVerifiers(ctx: PoolContext, path: string): void {
   const live = (id: string): boolean => unfinishedCheckRuns(ctx).some((run) => run.id === id);
-  const ended = Object.values(loadChecks(path).checks).filter((check) => check.state === "open" && check.runner === "agent" && check.verifier?.run != null && !live(check.verifier.run));
+  const ended = Object.values(loadChecks(path).checks).filter((check) => check.state === "open" && check.runner === "agent" && check.verifier?.run !== undefined && check.verifier.run !== null && !live(check.verifier.run));
   for (const check of ended) {
     const tries = (check.verifier?.tries ?? 0) - (boardEnded(ctx, check) ? 1 : 0);
     if (tries < MAX_RUN_TRIES) changeChecks(path, (file) => withVerifier(file, check.id, { run: null, tries }));
@@ -191,7 +191,7 @@ export const CHECK_RUN_KEPT_MS = 24 * 60 * 60_000;
 
 /** Dismiss the finished check runs kept for {@link CHECK_RUN_KEPT_MS} that no open check still reads its ending from. */
 function dismissOldCheckRuns(ctx: PoolContext): void {
-  const wanted = new Set(Object.values(loadChecks(afterMergeChecksPath(ctx.settings.stateDir)).checks).flatMap((check) => (check.state === "open" && check.verifier?.run != null ? [check.verifier.run] : [])));
+  const wanted = new Set(Object.values(loadChecks(afterMergeChecksPath(ctx.settings.stateDir)).checks).flatMap((check) => (check.state === "open" && check.verifier?.run !== undefined && check.verifier.run !== null ? [check.verifier.run] : [])));
   const old = (ctx.store.get().writers ?? []).filter((run) => isCheckRun(run.mode) && run.phase === "finished" && ctx.now() - (run.finishedAt ?? ctx.now()) > CHECK_RUN_KEPT_MS && !wanted.has(run.id));
   for (const run of old) update(ctx, (queue) => dismissWriter(queue, run.id));
 }

@@ -17,6 +17,7 @@ import { loadReviewerGate, readReviewerMemory, REVIEWER_LOGIN, reviewerMemoryPat
 import { decisionsOf } from "./ticket-decisions.ts";
 import { ticketReadOf } from "./ticket-read.ts";
 import type { TicketSource } from "./source.ts";
+import { withoutKeys } from "../lib/without-keys.ts";
 
 const REPO = "a11ign/nbl-ui-netbox";
 const HEAD = "h1";
@@ -113,12 +114,12 @@ test("A11-250: a second change to the Decisions re-reviews again, and tells only
 });
 
 test("A11-250: a look that holds no decisions (written before they were kept) is not re-reviewed for them, and one that holds decisions is", async () => {
-  const { fixture, host, reviewer, pool, url, answered } = await blockedRun();
+  const { fixture, host, reviewer, url, answered } = await blockedRun();
   const path = reviewerMemoryPath(fixture.settings.stateDir);
   const { memory } = readReviewerMemory(path);
   const look = memory.looks.get(`${url}@${HEAD}`)!;
   assert.equal(look.decisions, "", "the look of the first review records that it was briefed with no decisions");
-  const { decisions: _kept, ...older } = look;
+  const older = withoutKeys(look, "decisions");
   memory.looks.set(`${url}@${HEAD}`, older);
   writeReviewerMemory(path, memory);
   const restarted = fixture.restart({ codeHost: host, reviewer });
@@ -158,8 +159,8 @@ test("A11-250: a person's edit of the Decisions in the tracker reaches a finishe
   text.set("NBF-1", { description: ANSWERED, updatedAt: "2026-10-25T10:00:00.000Z" });
   await pool.refreshTracker();
   assert.equal(entry().ticket.description, ANSWERED, "the run's copy of the text is the ticket's now");
-  const { ticket: _was, ...rest } = before;
-  const { ticket: _now, ...after } = entry();
+  const rest = withoutKeys(before, "ticket");
+  const after = withoutKeys(entry(), "ticket");
   assert.deepEqual(after, rest, "and nothing else of the run changed: it is not briefed against the text, not marked stale, not told");
   await pool.reviewNewHeads();
   assert.equal(reviewer.started.length, 2);

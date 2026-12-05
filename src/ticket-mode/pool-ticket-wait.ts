@@ -14,6 +14,7 @@ import { waitCycles, type WaitCycle } from "./board-view/wait-cycles.ts";
 import { tellWaitCycles, waitCyclesDue } from "./pool-wait-cycles.ts";
 import { type TicketWait, type Wait, waitKey } from "./wait-on/wait-types.ts";
 import { type PoolContext } from "./pool-context.ts";
+import { attemptAsync } from "../lib/attempt.ts";
 
 const isTicketWait = (wait: Wait): wait is TicketWait => wait.kind === "ticket";
 
@@ -116,9 +117,6 @@ async function addBlockers(ctx: PoolContext, key: string, keys: readonly string[
   const { source } = ctx;
   const named = keys.join(", ");
   if (source.addBlockers === undefined) return log(`${key}: this tracker cannot record that ${named} blocks it, so the board alone holds it behind ${named}`);
-  try {
-    await source.addBlockers(key, keys);
-  } catch (err) {
-    log(`${key}: the tracker refused to record that ${named} blocks it (${messageOf(err)}), so the board alone holds it behind ${named}`);
-  }
+  const recorded = await attemptAsync(() => source.addBlockers?.(key, keys));
+  if (!recorded.ok) log(`${key}: the tracker refused to record that ${named} blocks it (${messageOf(recorded.error)}), so the board alone holds it behind ${named}`);
 }

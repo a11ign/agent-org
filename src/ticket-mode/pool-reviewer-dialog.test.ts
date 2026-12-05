@@ -14,6 +14,7 @@ import { poolFixture } from "./pool-fixture.ts";
 import type { Outcome } from "./queue/queue-entries-and-outcomes.ts";
 import { logOf } from "./queue/run-log.ts";
 import { loadReviewerGate, REVIEWER_LOGIN } from "./reviewer-port.ts";
+import { withoutKeys } from "../lib/without-keys.ts";
 
 const REPO = "a11ign/nbl-ui-netbox";
 const HEAD = "h1";
@@ -171,7 +172,7 @@ test("A11-221: the next look that finds no dialog clears the line and the note, 
 
 test("A11-221: a pull request the pool cannot read leaves the note where it was, and the next look that reads it finds the dialog gone", async () => {
   const made = await reviewedRun();
-  const { fixture, host, reviewer, pool, ref, entry } = made;
+  const { fixture, host, reviewer, ref, entry } = made;
   await stopAndWatch(made);
   const unreadable = fixture.restart({ codeHost: { ...host, readReviewState: async () => null }, reviewer });
   await unreadable.watchFeedback();
@@ -185,7 +186,7 @@ test("A11-221: a pull request the pool cannot read leaves the note where it was,
 
 test("A11-221: the note goes when the pull request is merged, since no reviewer waits on it any more", async () => {
   const made = await reviewedRun();
-  const { fixture, pool, reviewer, ref, url, entry } = made;
+  const { fixture, pool, url, entry } = made;
   await stopAndWatch(made);
   fixture.store.set({ ...fixture.store.get(), entries: [{ ...entry(), pullStates: { [url]: "merged" } }] });
   await pool.watchFeedback();
@@ -208,7 +209,7 @@ test("A11-221: a re-reviewing reviewer, whose head already has the reviewer's bl
 
 test("A11-221: with no reviewer on the machine the note goes, since no look is coming to clear it", async () => {
   const made = await reviewedRun();
-  const { fixture, host, pool, reviewer, ref, entry } = made;
+  const { fixture, host, entry } = made;
   await stopAndWatch(made);
   await fixture.restart({ codeHost: host }).watchFeedback();
   assert.equal(entry().handedBack, undefined);
@@ -225,7 +226,7 @@ test("A11-221: a dialog the port answered is not Needs you: nothing is kept on t
 test("A11-221: a reviewer of contract 1.5, which has no unblock, never reports a dialog", async () => {
   await loadReviewerGate();
   const fake = createFakeReviewer();
-  const { unblock: _unblock, ...without } = fake;
+  const without = withoutKeys(fake, "unblock");
   const { pool, url } = finishedRun(reviewerOver(without));
   await pool.reviewNewHeads();
   await pool.reviewNewHeads();

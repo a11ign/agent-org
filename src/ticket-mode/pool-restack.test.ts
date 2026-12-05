@@ -39,18 +39,20 @@ const conflicting = (host: ReturnType<typeof createFakeCodeHost>, ...urls: strin
 };
 
 /**
- * The fake stack of #1 (merged into `main`), #2 above it on #1's branch, and #3 above #2 on #2's branch, a queue with the runs of #1 and #2, and a clock a test moves. `ctx` is the part of the pool's context the sweep reads.
+ * The fake stack of #1 (merged into `main`), #2 above it on #1's branch, and #3 above #2 on #2's branch, a queue with the runs of #1 and #2, and a clock a test moves. `ctx` is the part of the pool's context the sweep reads. With `headAfterUpdate`, the code host moves a branch it updates to that head, as a merge of `main` into it would.
  */
-function world(over: { entries?: (entries: Record<"bottom" | "next", Entry>) => Entry[]; codeHost?: (host: ReturnType<typeof createFakeCodeHost>) => CodeHost; next?: Record<string, unknown> } = {}) {
+function world(over: { entries?: (entries: Record<"bottom" | "next", Entry>) => Entry[]; codeHost?: (host: ReturnType<typeof createFakeCodeHost>) => CodeHost; next?: Record<string, unknown>; headAfterUpdate?: string } = {}) {
   const host = createFakeCodeHost();
   host.seedPull(REPOSITORY, 1, { head: BOTTOM_BRANCH, state: "merged" });
   host.seedPull(REPOSITORY, 2, { head: NEXT_BRANCH, base: BOTTOM_BRANCH, files: ["src/the-next-member.ts"] });
   host.seedPull(REPOSITORY, 3, { head: "a11-3-the-top-member", base: NEXT_BRANCH });
   host.pullAt(NEXT)!.head = NEXT_HEAD;
+  const { headAfterUpdate } = over;
+  const moving: CodeHost = headAfterUpdate === undefined ? host : { ...host, updateBranch: (url, head) => { host.pullAt(url)!.head = headAfterUpdate; return host.updateBranch!(url, head); } };
   const entries = { bottom: bottomRun(), next: stackedRun("A11-2", NEXT, { key: "A11-1", branch: BOTTOM_BRANCH }, over.next) };
   let queue: Queue = { entries: over.entries?.(entries) ?? [entries.bottom, entries.next] } as unknown as Queue;
   const ctx = {
-    settings: { planner: null }, codeHost: over.codeHost?.(host) ?? host, store: { get: () => queue, set: (next: Queue) => { queue = next; } }, now: () => 1_000_000, stackMergeAsked: new Map(), restacked: new Map(), restackSaid: new Set<string>(), rebasing: new Set<string>(),
+    settings: { planner: null }, codeHost: over.codeHost?.(host) ?? moving, store: { get: () => queue, set: (next: Queue) => { queue = next; } }, now: () => 1_000_000, stackMergeAsked: new Map(), restacked: new Map(), restackSaid: new Set<string>(), rebasing: new Set<string>(),
   } as unknown as PoolContext;
   const run = (key = "A11-2"): Entry => queue.entries.find((e) => e.ticket.key === key)!;
   const updates = () => host.branchUpdates.asked.map(({ url, expectedHead }) => `${url} ${expectedHead}`);
@@ -91,7 +93,7 @@ test("A11-248: a branch that already has the default branch is noted restacked, 
 test("A11-248: a branch the restack moved is not handed to the arm bot in the same pass, and the head the run ended at moves with it", async () => {
   const { host, sweep, run } = world({
     next: { pullHeads: { [NEXT]: { head: NEXT_HEAD, approved: true, review: "approved", red: [], pending: [] } }, outcomeHeads: { [NEXT]: NEXT_HEAD } },
-    codeHost: (fake) => ({ ...fake, updateBranch: (url, head) => { fake.pullAt(url)!.head = MOVED_HEAD; return fake.updateBranch!(url, head); } }),
+    headAfterUpdate: MOVED_HEAD,
   });
   host.stackMerges.facts.set(NEXT, { stacked: true });
   await sweep();

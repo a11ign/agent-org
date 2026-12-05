@@ -12,6 +12,7 @@ import { headsToRead, readBlockers, readHeads, readPaths } from "./pool-start.ts
 import { readCommittedFiles, readPushedHeads, takeBranchesToRead, takeWorktreesToRead } from "./pool-overlap.ts";
 import { log, messageOf, update } from "./pool-state.ts";
 import type { PoolContext } from "./pool-context.ts";
+import { attempt, attemptAsync } from "../lib/attempt.ts";
 
 /** The reads that are out: each ends by itself, and `reading` holds what they are for (`blockers:<key>`, `plan:<key>`), so a run is not read twice at once. */
 export type StartReadsState = Readonly<{ pending: Set<Promise<void>>; reading: Set<string> }>;
@@ -63,11 +64,10 @@ function readBeside(ctx: PoolContext, held: readonly string[], read: () => Promi
 /** Read the blockers of `keys`, and then the heads of their stacked blockers' branches, which a stacked start decides on. Never throws. */
 async function readBlockersAndHeads(ctx: PoolContext, keys: readonly string[]): Promise<void> {
   const read = await readBlockersRecorded(ctx, keys);
-  try {
+  const heads = await attemptAsync(async () => {
     if (headsToRead(ctx, read)) await readHeads(ctx, read);
-  } catch (err) {
-    log(`${keys.join(", ")}: the heads of the blockers' branches could not be read (${whyOf(err)})`);
-  }
+  });
+  if (!heads.ok) log(`${keys.join(", ")}: the heads of the blockers' branches could not be read (${whyOf(heads.error)})`);
 }
 
 /**
@@ -101,11 +101,8 @@ function groupedByReason(failed: ReadonlyMap<string, string>): Map<string, strin
 
 /** Record why a read failed on the runs it was for. A queue that cannot be written is said, and the failure is not recorded: the read is asked again, as it would be. */
 function recordFailure(ctx: PoolContext, keys: readonly string[], error: string, retryAt: number): void {
-  try {
-    update(ctx, (queue) => recordBlockersFailure(queue, keys, error, retryAt));
-  } catch (err) {
-    log(`${keys.join(", ")}: why their blockers could not be read was not recorded (${whyOf(err)})`);
-  }
+  const recorded = attempt(() => update(ctx, (queue) => recordBlockersFailure(queue, keys, error, retryAt)));
+  if (!recorded.ok) log(`${keys.join(", ")}: why their blockers could not be read was not recorded (${whyOf(recorded.error)})`);
 }
 
 /** What `reading` holds while the worktrees of the runs at work are being read (A11-452): one read at a time. */

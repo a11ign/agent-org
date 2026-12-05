@@ -8,6 +8,7 @@ import { holdForSession, runOf } from "./queue/queue-transitions.ts";
 import { isParked } from "./board-view/pull-status-and-notes.ts";
 import { type Entry } from "./queue/queue-entries-and-outcomes.ts";
 import { type PoolContext } from "./pool-context.ts";
+import { attemptAsync } from "../lib/attempt.ts";
 
 /** An agent's statuses that mean it is not doing anything: its workspace is a leftover, and is closed. Any other status (working, blocked on a person) holds the start back. */
 const LEFTOVER: ReadonlySet<string> = new Set(["idle", "done", "unknown"]);
@@ -38,12 +39,9 @@ async function settleWaiting(ctx: PoolContext, waiting: readonly Entry[]): Promi
   const occupants = await readOccupants(ctx);
   if (occupants === null) return;
   for (const members of byRun(waiting)) {
-    try {
-      // The queue is read again for each run: herdr was asked without holding the loop, and a run parked meanwhile is a person's pane, never a leftover (A11-171).
-      await settleSession(ctx, members, holdersOf(ctx, members[0], occupants), parkedWorkspaces(ctx));
-    } catch (err) {
-      log(`${members[0].ticket.key}: what holds its session could not be settled: ${messageOf(err)}`);
-    }
+    // The queue is read again for each run: herdr was asked without holding the loop, and a run parked meanwhile is a person's pane, never a leftover (A11-171).
+    const settled = await attemptAsync(() => settleSession(ctx, members, holdersOf(ctx, members[0], occupants), parkedWorkspaces(ctx)));
+    if (!settled.ok) log(`${members[0].ticket.key}: what holds its session could not be settled: ${messageOf(settled.error)}`);
   }
 }
 
