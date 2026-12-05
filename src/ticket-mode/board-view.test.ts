@@ -5,7 +5,7 @@ import * as boardView_0 from "./board-view.ts";
 import * as boardView_1 from "./board-view/pull-status-and-notes.ts";
 import { CONCLUDED, HANDED_BACK, NO_PROJECT, RUN_STATUSES, flatten, groupByStatus, parentKeys, parentTick, ticketCount, projectCounts, chosenProject, inProject, recall, remember, selectable, toggled, PRIORITY_NAMES, hasPlan, missingPlan, planChoiceOf, planCounts, priorityCounts, prioritiesOf, visibleTickets, workItems, childrenNote, isParentTicket, openChildCount, type ViewEntry, type ViewTicket } from "./board-view/view-types-and-filters.ts";
 import { cutListNote, footprintOf, overlapWait, pathsOverlap } from "./board-view/overlap-hold.ts";
-import { overrideNote, START_ANYWAY_TITLE, rebaseNote, repoLabel, repoOf, hasEdit, isParked, queueLabel, batchChoice, batchNote, batchOverride, isDefaultBatch, workersLabel, runActions, runStatus, runsShown, shownStatus, statusCounts, terminalLink, waitsOn, waitNote, repoOfPull, stackedOn, stackNote, isBeingPublished, isWatched, publishable, publishLabel, publishNote, publishTerminalLink, unplannedCount, workingNote, resumesOnConflict, type ViewPublish } from "./board-view/pull-status-and-notes.ts";
+import { overrideNote, START_ANYWAY_TITLE, rebaseNote, repoLabel, repoOf, hasEdit, isParked, queueLabel, batchChoice, batchNote, batchOverride, isDefaultBatch, workersLabel, runActions, runStatus, runsShown, shownStatus, statusCounts, terminalLink, waitsOn, waitNote, releasedNote, repoOfPull, stackedOn, stackNote, isBeingPublished, isWatched, publishable, publishLabel, publishNote, publishTerminalLink, unplannedCount, workingNote, resumesOnConflict, type ViewPublish } from "./board-view/pull-status-and-notes.ts";
 import { settledByPulls } from "./board-view/pull-settled.ts";
 import { isPullReadyToMerge, isReadyToMerge, mergeWaitLine } from "./board-view/pull-readiness.ts";
 import type { PullHead } from "./board-view/view-types-and-filters.ts";
@@ -345,15 +345,16 @@ test("a queued run is blocked until each ticket that blocks it is done in the tr
   assert.equal(runStatus(run({ phase: "queued" })), "queued", "a run with no blockers, or none read yet, is queued");
 });
 
-test("a canceled or duplicate blocker never lets a run go, and the run is counted as blocked", () => {
+test("A11-497: a canceled or duplicate blocker holds nothing, and the run is counted as queued, not blocked", () => {
   const waiting = run({ ticket: { key: "APP-1" }, phase: "queued", blockers: [blocker("LIB-1", "canceled", "Canceled"), blocker("LIB-2", "duplicate", "Duplicate")] });
-  assert.equal(waitsOn(waiting, [waiting]).length, 2, "the work it waited on will not come: a person decides");
+  assert.deepEqual(waitsOn(waiting, [waiting]), [], "the work it waited on will never finish, so nothing is worth waiting for");
   const merged = "https://github.com/x/y/pull/2";
   const lib = run({ ticket: { key: "LIB-3" }, outcome: { kind: "draft-pr", prs: [{ url: merged }] }, pullStates: { [merged]: "merged" } });
   const released = run({ ticket: { key: "APP-2" }, phase: "queued", blockers: [blocker("LIB-3", "started", "In Review")] });
-  const counts = statusCounts([waiting, released, lib]);
-  assert.deepEqual([counts.get("blocked"), counts.get("queued")], [1, 1], "APP-2's blocker merged on the queue, so it counts as queued");
-  assert.deepEqual(runsShown([waiting], "blocked").map((e) => e.ticket.key), ["APP-1"]);
+  const held = run({ ticket: { key: "APP-3" }, phase: "queued", blockers: [blocker("LIB-1", "canceled", "Canceled"), blocker("LIB-4", "started", "In Progress")] });
+  const counts = statusCounts([waiting, released, lib, held]);
+  assert.deepEqual([counts.get("blocked"), counts.get("queued")], [1, 2], "APP-1's blockers will never finish and APP-2's merged, so both count as queued; APP-3 still waits on LIB-4");
+  assert.deepEqual(runsShown([waiting, held], "blocked").map((e) => e.ticket.key), ["APP-3"]);
 });
 
 test("runs are listed most recently active first, and a filter keeps only its status", () => {
@@ -624,7 +625,7 @@ test("a blocker with an open pull request in the run's planned repository is sta
   assert.deepEqual([stackedOn(unplanned, [unplanned]), runStatus(unplanned, [unplanned])], [[], "blocked"], "a run with no planned repository never stacks");
   for (const state of ["canceled", "duplicate"]) {
     const gone = run({ ticket: { key: "NBF-9" }, phase: "queued", plannedRepo: "nbl-ui-netbox", blockers: [{ ...stackable, state }] });
-    assert.deepEqual([stackedOn(gone, [gone]), runStatus(gone, [gone])], [[], "blocked"], `a ${state} blocker's work will not come`);
+    assert.deepEqual([stackedOn(gone, [gone]), runStatus(gone, [gone])], [[], "queued"], `a ${state} blocker is not stacked on and holds nothing: the run starts on the default branch (A11-497)`);
   }
   const { branch: _unknown, ...noBranch } = stackable;
   const unbranched = run({ ticket: { key: "NBF-9" }, phase: "queued", plannedRepo: "nbl-ui-netbox", blockers: [noBranch] });
@@ -656,8 +657,8 @@ test("A11-77: a blocker the planner said to wait on to merge is never stacked on
   const closed = { ...waiting, blockers: [{ ...stackable, pulls: { [draft]: "closed" } }] };
   assert.deepEqual(waitsOn(closed, [closed]).map((b) => b.key), ["NBF-1"], "a pull request closed unmerged never lets it go");
   for (const state of ["canceled", "duplicate"]) {
-    const gone = { ...waiting, blockers: [{ ...stackable, state, pulls: { [draft]: "merged" } }] };
-    assert.equal(runStatus(gone, [gone]), "blocked", `a ${state} blocker never lets go, even with a merged pull request`);
+    const gone = { ...waiting, blockers: [{ ...stackable, state, pulls: { [draft]: "open" } }] };
+    assert.equal(runStatus(gone, [gone]), "queued", `a ${state} blocker lets go though the planner said to wait for it to merge, even with its pull request still open: it will never finish (A11-497)`);
   }
   const completed = { ...waiting, blockers: [{ ...stackable, state: "completed" }] };
   assert.equal(runStatus(completed, [completed]), "queued", "a blocker the tracker completed still lets go");
@@ -727,17 +728,23 @@ test("A11-116: a blocker whose branch is pushed stacks on it with no pull reques
   assert.equal(runStatus(planned, [planned]), "queued", "a planned repository is enough, with no project default");
 });
 
-test("A11-116: a blocker not pushed, canceled, or in a run with no repository holds the run, and the board says why", () => {
+test("A11-116: a blocker not pushed, or in a run with no repository, holds the run, and the board says why; a canceled one holds nothing, and the card says so (A11-497)", () => {
   const stackable = { key: "NBF-1", state: "started", status: "In Progress", branch: "nbf-1-fit", pulls: {} };
   const waitingFor = (blocker: object, fields: Partial<ViewEntry> = {}) => run({ ticket: { key: "NBF-9" }, phase: "queued", projectRepo: "agent-org", blockers: [blocker as never], ...fields });
   const notPushed = waitingFor(stackable);
   assert.equal(runStatus(notPushed, [notPushed]), "blocked");
   assert.equal(waitNote(notPushed, [notPushed]), "Waits for NBF-1 to push its branch");
   const canceled = waitingFor({ ...stackable, state: "canceled", head: "b".repeat(40) });
-  assert.equal(runStatus(canceled, [canceled]), "blocked", "a canceled blocker never releases, even with its branch pushed");
-  assert.equal(waitNote(canceled, [canceled]), "NBF-1 was canceled: a person decides");
+  assert.equal(runStatus(canceled, [canceled]), "queued", "a canceled blocker holds nothing, and is not stacked on though its branch is pushed");
+  assert.deepEqual([waitNote(canceled, [canceled]), stackedOn(canceled, [canceled])], [null, []], "it is no wait, and the run starts on the default branch");
+  assert.equal(releasedNote(canceled), "Not waiting on NBF-1: it was canceled, so it will never finish");
   const duplicate = waitingFor({ ...stackable, state: "duplicate", head: "b".repeat(40) });
-  assert.equal(waitNote(duplicate, [duplicate]), "NBF-1 was marked a duplicate: a person decides");
+  assert.equal(waitNote(duplicate, [duplicate]), null);
+  assert.equal(releasedNote(duplicate), "Not waiting on NBF-1: it was marked a duplicate, so it will never finish");
+  assert.equal(releasedNote(notPushed), null, "a blocker that may still finish is no release");
+  assert.equal(releasedNote({ ...canceled, phase: "running" }), null, "a run that started says nothing of the blockers it no longer waits for");
+  const both = waitingFor({ ...stackable, state: "canceled" }, { blockers: [{ ...stackable, state: "canceled" }, { ...stackable, key: "NBF-2", branch: "nbf-2" }] as never });
+  assert.deepEqual([waitNote(both, [both]), releasedNote(both)], ["Waits for NBF-2 to push its branch", "Not waiting on NBF-1: it was canceled, so it will never finish"], "a canceled blocker beside a live one: the card says both");
   const noRepo = waitingFor({ ...stackable, head: "b".repeat(40) }, { projectRepo: null });
   assert.equal(waitNote(noRepo, [noRepo]), "Waits for NBF-1: no repository is planned for this ticket, so it cannot stack");
   const merged = waitingFor({ ...stackable, pulls: { "https://github.com/acme/agent-org/pull/3": "merged" } }, { blockersDeclared: { "https://github.com/acme/agent-org/pull/3": { kind: "none" } } });
@@ -1334,7 +1341,7 @@ const OPEN_PR = { repo: "agent-org", url: "https://github.com/a11ign/agent-org/p
 /** A finished run whose pull request is open: a result kind lists it in its outcome, and any other kind (a round that ended needs-human or crashed) keeps it as the round's `review`. */
 const withOpenPull = (fields: Partial<ViewEntry>): ViewEntry => run({ pullStates: { [OPEN_PR.url]: "open" }, review: [OPEN_PR], ...fields });
 
-test("A11-154: a blocker lets go once its pull requests have merged, whatever state its ticket is in, and a canceled one never does", () => {
+test("A11-154: a blocker lets go once its pull requests have merged, whatever state its ticket is in, and a canceled one at once (A11-497)", () => {
   const pulls = { "https://github.com/a11ign/agent-org/pull/1800": "merged" };
   const blocker = { key: "A11-144", state: "started", status: "In Progress", pulls };
   const waiting = (blockers: ViewEntry["blockers"], fields: Partial<ViewEntry> = {}) => run({ ticket: { key: "A11-145" }, phase: "queued", blockersDeclared: { [Object.keys(pulls)[0]]: { kind: "none" } }, ...fields, blockers });
@@ -1348,8 +1355,8 @@ test("A11-154: a blocker lets go once its pull requests have merged, whatever st
   const noPull = waiting([{ ...blocker, pulls: {} }]);
   assert.deepEqual(waitsOn(noPull, [noPull]).map((b) => b.key), ["A11-144"], "no pull request is no merge");
   for (const state of ["canceled", "duplicate"]) {
-    const gone = waiting([{ ...blocker, state }]);
-    assert.deepEqual(waitsOn(gone, [gone]).map((b) => b.key), ["A11-144"], `a ${state} blocker never lets go, though its pull request merged`);
+    const gone = waiting([{ ...blocker, state, pulls: {} }]);
+    assert.deepEqual(waitsOn(gone, [gone]), [], `a ${state} blocker lets go with no pull request merged: it will never finish (A11-497)`);
   }
   const stackable = waiting([{ ...blocker, branch: "a11-144-x", head: "b".repeat(40) }], { plannedRepo: "agent-org" });
   assert.deepEqual(stackedOn(stackable, [stackable]), [], "and the run is not stacked on a branch whose work is on the default branch");
@@ -1471,8 +1478,9 @@ test("A11-206: Done releases a blocker that has a live run, and one whose merged
   assert.deepEqual(waitsOn(done, [done]), [], "Done with a partial declaration");
   for (const state of ["canceled", "duplicate"]) {
     const gone = behind183({}, { ...A183, state });
-    assert.deepEqual(waitsOn(gone, [gone, run183({ phase: "running" })]).map((b) => b.key), ["A11-183"], `a ${state} blocker never lets go, with a live run too`);
-    assert.equal(waitNote(gone, [gone, run183({ phase: "running" })]), `A11-183 was ${state === "canceled" ? "canceled" : "marked a duplicate"}: a person decides`);
+    assert.deepEqual(waitsOn(gone, [gone, run183({ phase: "running" })]), [], `a ${state} blocker lets go, with a live run too: the tracker's word that it will never finish wins (A11-497)`);
+    assert.equal(waitNote(gone, [gone, run183({ phase: "running" })]), null);
+    assert.equal(releasedNote(gone), `Not waiting on A11-183: it was ${state === "canceled" ? "canceled" : "marked a duplicate"}, so it will never finish`);
   }
 });
 

@@ -2,7 +2,7 @@
 // A11-272: the tickets a run waits on, shared by the overlap hold and the hold of a run stopped behind a ticket
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { blockersOf, declaredWaits, waitersOn } from "./waits-on.ts";
+import { blockersOf, declaredWaits, neverFinishes, ticketWaitEnded, waitEndsIn, waitersOn } from "./waits-on.ts";
 import type { ViewEntry } from "./view-types-and-filters.ts";
 
 const entry = (key: string, over: Record<string, unknown> = {}) => ({ ticket: { key }, phase: "queued", ...over }) as unknown as ViewEntry;
@@ -32,6 +32,13 @@ test("A11-272: a blocker the tracker settled, or whose pull requests all merged,
   const a = entry("A-1", { phase: "running", blockers: [blocker("C-1", "completed"), merged, blocker("D-1", "canceled")] });
   const c = entry("C-1", { phase: "finished", blockers: [blocker("E-1")] });
   assert.deepEqual(["B-1", "C-1", "D-1", "E-1"].map((key) => waitersOn(key, [a, c]).size), [0, 0, 0, 1], "only C-1 itself waits on E-1");
+});
+
+test("A11-497: completed, canceled and a duplicate end every wait on a ticket, the stopped run's ticket wait among them; only canceled and a duplicate never finish", () => {
+  const states = ["completed", "canceled", "duplicate", "started", "unstarted", "unknown"];
+  assert.deepEqual(states.map(waitEndsIn), [true, true, true, false, false, false]);
+  assert.deepEqual(states.map(ticketWaitEnded), [true, true, true, false, false, false], "a duplicate ends a stopped run's ticket wait, as it ends a blocker");
+  assert.deepEqual(states.map(neverFinishes), [false, true, true, false, false, false]);
 });
 
 test("A11-272: a queued run's declared waits are not its wait: only a live run's note counts", () => {

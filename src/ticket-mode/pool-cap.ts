@@ -55,7 +55,7 @@ const mergedPulls = (pulls: Readonly<Record<string, string>> | undefined): boole
 export const WAIT_LIMIT_MS = 7 * 24 * 60 * 60_000;
 
 /**
- * Why the wait on a ticket has ended, in words, or null when it has not: its pull request merged, every pull request it had closed unmerged, the tracker completed or canceled it or has no such ticket, or the wait ran `WAIT_LIMIT_MS`. `state` is
+ * Why the wait on a ticket has ended, in words, or null when it has not: its pull request merged, every pull request it had closed unmerged, the tracker completed or canceled it, marked it a duplicate (A11-497) or has no such ticket, or the wait ran `WAIT_LIMIT_MS`. `state` is
  * undefined for a ticket the tracker did not list; `known` is whether the tracker could say so at all.
  */
 function endedBecause(read: Readonly<{ state: string | undefined; pulls: Readonly<Record<string, string>> | undefined; known: boolean; waited: number }>): string | null {
@@ -63,6 +63,7 @@ function endedBecause(read: Readonly<{ state: string | undefined; pulls: Readonl
   if (mergedPulls(pulls)) return "merged its pull request";
   if (state === "completed") return "was completed";
   if (state === "canceled") return "was canceled";
+  if (state === "duplicate") return "was marked a duplicate";
   const closed = Object.values(pulls ?? {});
   if (closed.length > 0 && closed.every((each) => each === "closed")) return "had its pull requests closed without a merge";
   if (known && state === undefined && pulls === undefined) return "is not in the tracker";

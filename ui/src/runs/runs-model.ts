@@ -13,7 +13,7 @@ import { sharedRunNote } from "../../../src/ticket-mode/board-view/run-terminal.
 import { cutListNote } from "../../../src/ticket-mode/board-view/overlap-hold.ts";
 import { cycleNote } from "../../../src/ticket-mode/board-view/wait-cycles.ts";
 import {
-  isParked, overrideNote, rebaseNote, retargetNote, runsShown, shownStatus, stackedOn, stackNote, statusCounts, verdictNote, waitNote, waitsOn, workingNote,
+  isParked, overrideNote, rebaseNote, releasedNote, retargetNote, runsShown, shownStatus, stackedOn, stackNote, statusCounts, verdictNote, waitNote, waitsOn, workingNote,
 } from "../../../src/ticket-mode/board-view/pull-status-and-notes.ts";
 import { crashedHoldsNote, crashedRunOf, isCrashedBlocker } from "../../../src/ticket-mode/board-view/crashed-blockers.ts";
 import { stackedOnItNote, stackWaitNote } from "../../../src/ticket-mode/board-view/stack-wait.ts";
@@ -236,6 +236,7 @@ function linesOf(entry: RunEntry, { queue, publisher, now }: NoteContext, ci?: s
     stackedOnItNote(entry, entries),
     rebaseNote(entry),
     waitNote(entry, entries),
+    releasedNote(entry),
     crashedHoldsNote(entry, waitingOnCrashed(entry.ticket.key, entries), now),
     cycleNote(entry, entries),
     publishingOffLine(entry, queue, publisher),
