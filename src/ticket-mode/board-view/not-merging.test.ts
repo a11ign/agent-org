@@ -183,3 +183,55 @@ test("A11-291: a head that adds the merge bot to a repository with neither workf
   assert.equal(await first(flowOf({ ...PRIVATE, mergeBot: true })), false, "the repository has the bot already");
   assert.equal(await first(flowOf({ autoMerge: true, armWorkflow: true, mergeBot: false })), false, "the repository has the arm workflow already");
 });
+
+const ARMED_BLOCKED = read({ armed: true, blocked: true, mergeable: true });
+const WAITING: PullHead = { ...APPROVED, pending: ["gate"] };
+
+/** The heads `head` is marked as from `over`'s read at `now`, after `before`, in a repository whose flow merges into main. */
+const markedFrom = async (head: PullHead, over: PullFeedback, before: Readonly<Record<string, PullHead>> | undefined, now: number): Promise<PullHead> =>
+  (await markedHeads({ [PR]: head }, { [PR]: over }, before, now, async () => FULL_FLOW))[PR];
+
+test("A11-481: an approved head armed and BLOCKED with a check still running is stamped armedBlockedSince from the first such read, which the card's count is not", async () => {
+  const blocked = await markedFrom(WAITING, ARMED_BLOCKED, undefined, 1000);
+  assert.deepEqual([blocked.armedBlockedSince, "unarmedSince" in blocked, "unmergedSince" in blocked], [1000, false, false]);
+});
+
+test("A11-481: an approved head auto-merge is not on for is stamped unarmedSince, green or with a check still running", async () => {
+  assert.deepEqual([(await markedFrom(WAITING, read({ armed: false }), undefined, 2000)).unarmedSince, (await markedFrom(APPROVED, read({ armed: false }), undefined, 3000)).unarmedSince], [2000, 3000]);
+});
+
+test("A11-481: each stamp is kept from the last watch at the same head and reading", async () => {
+  const stamped = { [PR]: { ...WAITING, armedBlockedSince: 1000, unarmedSince: 2000 } };
+  assert.deepEqual([(await markedFrom(WAITING, ARMED_BLOCKED, stamped, 5000)).armedBlockedSince, (await markedFrom(WAITING, read({ armed: false }), stamped, 6000)).unarmedSince], [1000, 2000]);
+});
+
+test("A11-481: the stamps are dropped by a new head, the queue, a change of arming or BLOCKED, a red check, a conflict, a stacked base, or a host that does not say", async () => {
+  const stamped = { [PR]: { ...WAITING, armedBlockedSince: NOW, unarmedSince: NOW } };
+  assert.equal((await markedHeads({ [PR]: { ...WAITING, head: "new" } }, { [PR]: { ...ARMED_BLOCKED, head: "new" } }, stamped, NOW + MINUTE, async () => FULL_FLOW))[PR].armedBlockedSince, NOW + MINUTE, "a new head counts again");
+  const dropped: [string, PullHead, Partial<PullFeedback>][] = [
+    ["in the merge queue", WAITING, { queue: { queued: true, removals: [] } }],
+    ["armed, not BLOCKED", WAITING, { armed: true, blocked: false }],
+    ["armed, BLOCKED unsaid", WAITING, { armed: true, blocked: undefined }],
+    ["arming unsaid", WAITING, { armed: undefined, blocked: true }],
+    ["queue unsaid", WAITING, { queue: undefined }],
+    ["a red required check", { ...WAITING, red: ["test"] }, {}],
+    ["red checks not read", { head: HEAD, approved: true, review: "approved" }, {}],
+    ["not approved", { ...WAITING, review: "none" }, {}],
+    ["a conflict", WAITING, { conflicting: true }],
+    ["merged", WAITING, { state: "merged" }],
+  ];
+  for (const [name, head, over] of dropped) {
+    const marked = (await markedHeads({ [PR]: head }, { [PR]: { ...ARMED_BLOCKED, ...over } }, stamped, NOW + MINUTE, async () => FULL_FLOW))[PR];
+    assert.deepEqual(["armedBlockedSince" in marked, "unarmedSince" in marked], [false, false], name);
+  }
+  assert.equal("armedBlockedSince" in (await markedHeads({ [PR]: WAITING }, {}, stamped, NOW + MINUTE, never))[PR], false, "a head the watch did not read carries no mark");
+});
+
+test("A11-481: the flow is asked only once a stamp is older than 15 minutes, and a pull request into another branch than the default one then loses it; one whose branch is not known keeps it", async () => {
+  const stacked = { ...ARMED_BLOCKED, base: "a11-250-step-1" };
+  const stamped = { [PR]: { ...WAITING, armedBlockedSince: NOW } };
+  assert.equal((await markedHeads({ [PR]: WAITING }, { [PR]: stacked }, stamped, NOW + 15 * MINUTE, never))[PR].armedBlockedSince, NOW, "nothing is asked of the host before then");
+  assert.equal("armedBlockedSince" in await markedFrom(WAITING, stacked, stamped, NOW + 16 * MINUTE), false);
+  assert.equal((await markedFrom(WAITING, ARMED_BLOCKED, stamped, NOW + 16 * MINUTE)).armedBlockedSince, NOW, "into main it stays");
+  assert.equal((await markedHeads({ [PR]: WAITING }, { [PR]: stacked }, stamped, NOW + 16 * MINUTE, async () => null))[PR].armedBlockedSince, NOW, "the card's count does the same");
+});
