@@ -6,6 +6,7 @@
 // (`repository`), a pull request address it holds nothing for (`missing`), and the login the host acts as (`self`). A code host is synchronous, as every reader of it is.
 import { DEPENDENCY_PULL_AUTHOR, type ChangeRef, type CodeHost, type HostRepository, type StackMergeRequest, type WrapperInputs } from "../contracts/code-host.ts";
 import type { CodeHostRows } from "../contracts/code-host-rows.ts";
+import type { RepoPathEntry } from "../contracts/code-host-repo-path.ts";
 import { type Conditional, type ConformanceResult, expect, hasFunctions, isObject, isString, runChecks } from "./suite.ts";
 import { refused, throws, withRows, withRunRows, type Subject } from "./rows-support.ts";
 import { TAIL_CHECKS, TAIL_OPERATIONS } from "./rows-tail.ts";
@@ -40,6 +41,10 @@ export type CodeHostProbe = Readonly<{
   dependency?: Readonly<{ repository: string; url: string; foreign: string }>;
   /** Remote URLs of one repository the host holds, in the forms a checkout's `origin` takes, and the repository each names (contract 1.14). A host without a `repositories` group is not asked. */
   remote?: Readonly<{ urls: readonly string[]; repository: HostRepository }>;
+  /** A text file the host holds, by its repository (`owner/name`) and path, read at the default branch (contract 4.5). A host without `readRepoPath` is not asked. */
+  repoFile?: Readonly<{ repository: string; path: string }>;
+  /** A directory the host holds, by its repository and path (empty for the root), with at least one entry, read at the default branch (contract 4.5). A host without `readRepoPath` is not asked. */
+  repoDirectory?: Readonly<{ repository: string; path: string }>;
 }>;
 
 /** The statuses a workflow run may be in (contract 1.17), and a run id no host holds. */
@@ -47,6 +52,8 @@ const CI_STATUSES: readonly unknown[] = ["queued", "in_progress", "completed"];
 const MISSING_RUN_ID = 2_000_000_000;
 /** A repository no host holds (contract 1.18). */
 const MISSING_REPOSITORY = "no-such-owner/no-such-repository";
+/** A path no repository holds (contract 4.5). */
+const MISSING_PATH = "no-such-path-a11-505/none.md";
 
 /** The operations of the optional `rows` group (contract 1.11), as a function each; the other members are values. */
 const BASE_ROWS_OPERATIONS = ["ticketAdapter", "latestApprovals", "approvalFactsOf", "keyedCommentsOf", "postRowComment", "createRow", "editComment", "reviewsOf", "mergedWindowOf", "openPullFieldsOf", "readDisarmSeat", "disableAutoMergeOf",
@@ -613,6 +620,15 @@ const CONDITIONAL: Readonly<Record<string, Conditional<Subject>>> = {
       expect(record.overlapping.every((other) => isString(other.url) && other.url !== probe.pull && other.sharedFiles.length > 0), "an overlapping pull request is another one, and shares at least one file");
     },
   },
+  "readRepoPath answers missing for a path the host has none of, a file's text, and a directory's entries": {
+    applies: ({ host }) => typeof host.readRepoPath === "function",
+    reason: "the code host has no readRepoPath, which is optional (contract 4.5)",
+    run: async ({ host, probe }) => {
+      await expectRepoMissing(host, probe.repository);
+      if (probe.repoFile !== undefined) await expectRepoFile(host, probe.repoFile);
+      if (probe.repoDirectory !== undefined) await expectRepoDirectory(host, probe.repoDirectory);
+    },
+  },
   "readOpenWork answers null for what it cannot read and for a pull request that is not open, and reads what an open one holds": {
     applies: ({ host }) => typeof host.readOpenWork === "function",
     reason: "the code host has no readOpenWork, which is optional (contract 4.4)",
@@ -756,4 +772,32 @@ export function runCodeHostConformance(host: CodeHost, probe: CodeHostProbe): Pr
     always: ALWAYS,
     conditional: CONDITIONAL,
   });
+}
+
+/** That `host` answers `missing`, never null, for a path `repository` has none of (contract 4.5): null is "could not ask". */
+async function expectRepoMissing(host: CodeHost, repository: string): Promise<void> {
+  const missing = await host.readRepoPath!(repository, MISSING_PATH);
+  expect(missing?.kind === "missing" && missing.repository === repository && missing.path === MISSING_PATH && missing.ref === null,
+    `readRepoPath(${repository}, ${MISSING_PATH}) must answer { kind: "missing", repository, path, ref: null } for a path the host has none of: null is "could not ask"`);
+}
+
+/** That `host` reads the text file `at` names at the default branch, with its blob and size (contract 4.5). */
+async function expectRepoFile(host: CodeHost, at: Readonly<{ repository: string; path: string }>): Promise<void> {
+  const file = await host.readRepoPath!(at.repository, at.path);
+  const isFile = file?.kind === "file" && isString(file.text) && isString(file.sha) && Number.isInteger(file.size);
+  expect(isFile && file.path === at.path && file.ref === null, `readRepoPath(${at.repository}, ${at.path}) must read { kind: "file", repository, path, ref: null, sha, size, text }`);
+}
+
+/** That `host` lists the directory `at` names at the default branch, with at least one entry, its directories first (contract 4.5). */
+async function expectRepoDirectory(host: CodeHost, at: Readonly<{ repository: string; path: string }>): Promise<void> {
+  const listing = await host.readRepoPath!(at.repository, at.path);
+  const entries = listing?.kind === "directory" ? listing.entries : [];
+  expect(entries.length > 0 && entries.every(isRepoEntry), `readRepoPath(${at.repository}, ${JSON.stringify(at.path)}) must read { kind: "directory", entries: [{ name, path, type, size }] }, with at least one entry`);
+  const firstOther = entries.findIndex((entry) => entry.type !== "dir");
+  expect(firstOther === -1 || entries.slice(firstOther).every((entry) => entry.type !== "dir"), "a directory's entries list its directories first");
+}
+
+/** Whether `entry` is a directory entry as contract 4.5 shapes it. PURE. */
+function isRepoEntry(entry: RepoPathEntry): boolean {
+  return isString(entry.name) && isString(entry.path) && ["file", "dir", "symlink", "submodule"].includes(entry.type) && Number.isInteger(entry.size);
 }
