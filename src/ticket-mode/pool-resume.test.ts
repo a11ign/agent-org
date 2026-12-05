@@ -478,9 +478,8 @@ async function reseatWithCreate(answer: "fake" | "cut" | "refused" | "stopped", 
   const fake: { run: (args: string[]) => string } = { run: () => assert.fail("herdr called before the fixture") };
   const exec: ExecAsync = async (_file, args) => {
     const creating = args.includes("workspace") && args.includes("create");
-    if (creating && create.answer === "cut") return { status: null, stdout: "", stderr: "spawn herdr ETIMEDOUT", spawnError: "spawn herdr ETIMEDOUT", signal: "SIGTERM" };
-    if (creating && create.answer === "stopped") create.stop();
-    if (creating && (create.answer === "refused" || create.answer === "stopped")) return { status: 1, stdout: "", stderr: "{\"error\":{\"code\":\"invalid_cwd\"}}\n", signal: null };
+    const answered = creating ? createAnswer(create) : undefined;
+    if (answered !== undefined) return answered;
     try {
       return { status: 0, stdout: fake.run([...args]), stderr: "", signal: null };
     } catch (err) {
@@ -495,6 +494,14 @@ async function reseatWithCreate(answer: "fake" | "cut" | "refused" | "stopped", 
   create.answer = answer;
   await restartIdle(run);
   return { run, before, create };
+}
+
+/** What herdr answers a `workspace create` with, as the answer of `create` says: undefined for the fake's own answer, a call cut at its bound, or a refusal, after `create.stop` for `stopped`. */
+function createAnswer(create: Readonly<{ answer: "fake" | "cut" | "refused" | "stopped"; stop: () => void }>): Awaited<ReturnType<ExecAsync>> | undefined {
+  if (create.answer === "fake") return undefined;
+  if (create.answer === "cut") return { status: null, stdout: "", stderr: "spawn herdr ETIMEDOUT", spawnError: "spawn herdr ETIMEDOUT", signal: "SIGTERM" };
+  if (create.answer === "stopped") create.stop();
+  return { status: 1, stdout: "", stderr: "{\"error\":{\"code\":\"invalid_cwd\"}}\n", signal: null };
 }
 
 /** herdr's service restarts and restores the pane without its environment, with the agent idle at its prompt, and one pass runs. */
