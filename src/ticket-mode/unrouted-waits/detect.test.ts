@@ -93,6 +93,17 @@ test("A11-510: a queued ticket held 35 min by the files of a run with no pushed 
   assert.deepEqual(firingWaits(cases, {}, NOW), [], "the signal does not fire for it");
 });
 
+test("A11-516: A11-503 queued more than thirty minutes behind the files of A11-501, whose run has no pushed branch and waits on background work it declared, does not fire on a board that runs A11-510's fix", () => {
+  // As the board held A11-503 behind A11-501 on 2026-12-05 from 11:04:48 UTC, read at 11:40 with A11-501's wait until 14:30.
+  const at = Date.parse("2026-12-05T11:40:00Z");
+  const a11_503 = { ticket: { key: "A11-503" }, phase: "queued", paths: ["agent-org:src/a.ts"], waitSince: { on: "A11-501", since: Date.parse("2026-12-05T11:04:48Z") } };
+  const a11_501 = { ticket: { key: "A11-501" }, phase: "running", paths: ["agent-org:src/a.ts"],
+    working: { kind: "working", reason: "npm run check:changed is running", waiting: true, waitingOn: "check:changed background shell", at: Date.parse("2026-12-05T11:10:00Z"), until: Date.parse("2026-12-05T14:30:00Z") } };
+  const cases = only([a11_503, a11_501]);
+  assert.deepEqual(cases, []);
+  assert.deepEqual(firingWaits(cases, {}, at), [], "the signal does not fire for A11-503");
+});
+
 test("A11-510: a queued ticket held 35 min by the files of a run with no pushed branch that is Waiting for its Claude allowance is no wait: it resumes at the reset", () => {
   const out = { ticket: { key: "A11-14" }, phase: "running", allowance: { text: "You've hit your limit", until: NOW + 60 * MIN, since: NOW - 40 * MIN }, paths: ["agent-org:src/a.ts"] };
   assert.deepEqual(firingWaits(only([waiterOnA11_14, out]), {}, NOW), []);

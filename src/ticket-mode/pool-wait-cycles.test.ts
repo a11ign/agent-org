@@ -10,7 +10,11 @@ import { poolFixture } from "./pool-fixture.ts";
 import { herdrName } from "./pool.ts";
 import { ticketDir } from "./ticket-paths.ts";
 import { waitCycles } from "./board-view/wait-cycles.ts";
-import { runStatus } from "./board-view/pull-status-and-notes.ts";
+import { releasedNote, runStatus } from "./board-view/pull-status-and-notes.ts";
+import { CYCLE_DECISION_FILE, CYCLE_PLANNER_FILE } from "./cycle-files.ts";
+import { PLANNER } from "./pool-standoff-fixture.ts";
+import { retry } from "./queue/queue-entries-and-outcomes.ts";
+import { unpark } from "./queue/queue-transitions.ts";
 
 const WAITER = "NBF-1";
 const BLOCKER = "NBF-2";
@@ -143,17 +147,20 @@ test("A11-272: a run let go before its first reading is queued behind every tick
   assert.deepEqual((await source.blockers!([WAITER])).get(WAITER)?.map(({ key }) => key).sort(), [BLOCKER, "NBF-9"]);
 });
 
-/** Two queued tickets that each block the other in the tracker: a cycle of blockers alone, which the board cannot break. `max: 0` keeps the pool from starting anything. */
-function blockersOnly() {
+/**
+ * Two queued tickets that each block the other in the tracker: a cycle of blockers alone, which the board has nothing live to release in. `max: 0` keeps the pool from starting anything; with no `tickets` the machine has no
+ * planner, so a person must break the cycle (F7, A11-495, is that case).
+ */
+function blockersOnly({ max = 0, tickets = {} }: Readonly<{ max?: number; tickets?: Record<string, unknown> }> = {}) {
   const source = createFakeTracker([fakeTicket(WAITER), fakeTicket(BLOCKER)]);
-  const made = poolFixture({ keys: [WAITER, BLOCKER], source, max: 0 });
+  const made = poolFixture({ keys: [WAITER, BLOCKER], source, max, tickets });
   const blocker = (key: string) => [{ key, state: "unstarted", status: "Todo", pulls: {} }];
   const setBlockers = (on: boolean) => made.store.set({ ...made.store.get(), entries: made.store.get().entries.map((entry) => ({ ...entry, blockersReadAt: 100, blockers: on ? blocker(entry.ticket.key === WAITER ? BLOCKER : WAITER) : [] })) });
   const told = () => JSON.parse(readFileSync(join(made.settings.stateDir, "tickets", "wait-cycles.json"), "utf8")).told as Record<string, unknown>;
   return { ...made, source, setBlockers, told };
 }
 
-test("A11-272: a cycle of blockers alone stays queued, is named once as one a person must break, and is told again when it clears and forms again", async () => {
+test("A11-272: on a machine with no planner, a cycle of blockers alone stays queued, is named once as one a person must break, and is told again when it clears and forms again", async () => {
   const run = blockersOnly();
   run.setBlockers(true);
   await run.pool.tick();
@@ -171,6 +178,68 @@ test("A11-272: a cycle of blockers alone stays queued, is named once as one a pe
   run.setBlockers(true);
   await run.pool.tick();
   assert.equal(run.source.comments.length, 2, "told again");
+});
+
+/** The pool finds the cycle and starts the planner's round on NBF-1, whose agent herdr then lists as working. */
+async function roundStarted(run: ReturnType<typeof blockersOnly>): Promise<void> {
+  run.setBlockers(true);
+  await run.pool.tick();
+  await flush();
+  run.status.set(herdrName(WAITER), "working");
+}
+
+/** The planner's round on NBF-1 ends `planned`, having written `decision` beside its outcome. */
+async function plannerDecides(run: ReturnType<typeof blockersOnly>, decision: object): Promise<void> {
+  const dir = ticketDir(run.settings, WAITER);
+  writeFileSync(join(dir, CYCLE_DECISION_FILE), JSON.stringify(decision));
+  writeFileSync(join(dir, "outcome.json"), JSON.stringify({ kind: "planned" }));
+  run.status.set(herdrName(WAITER), "idle");
+  await run.pool.tick();
+  await flush();
+}
+
+test("A11-497: a named cycle is broken: a cycle of blockers alone goes to a planner round on its smallest key, and the run it names starts once the planner breaks one relation", async () => {
+  const run = blockersOnly({ max: 1, tickets: PLANNER });
+  await roundStarted(run);
+  assert.equal(run.source.comments.length, 1);
+  assert.match(run.source.comments[0].text, /The board asked the planner to break it: a planner round on NBF-1 names the one blocker relation the board stops waiting on/);
+  assert.doesNotMatch(run.source.comments[0].text, /a person must/);
+  const round = run.entry(WAITER);
+  assert.deepEqual([round.cycleRound?.edges, ["starting", "running"].includes(round.phase)], [[{ from: WAITER, to: BLOCKER }, { from: BLOCKER, to: WAITER }], true], "the planner's round is under way on the smallest key");
+  const dir = ticketDir(run.settings, WAITER);
+  const brief = readFileSync(join(dir, "brief.md"), "utf8");
+  for (const named of ["wait-cycle round (planner)", "NBF-2 blocks NBF-1", "NBF-1 blocks NBF-2", CYCLE_DECISION_FILE, "`contradicts`"]) assert.ok(brief.includes(named), `the planner is told: ${named}`);
+  assert.deepEqual(JSON.parse(readFileSync(join(dir, CYCLE_PLANNER_FILE), "utf8")).edges, round.cycleRound?.edges, "its Stop is held to a decision on one of the cycle's relations");
+  await run.pool.tick();
+  assert.equal(run.source.comments.length, 1, "the cycle is asked about once");
+  await plannerDecides(run, { from: BLOCKER, blocker: WAITER, reason: "NBF-2's step 1 needs nothing of NBF-1" });
+  const freed = run.entry(BLOCKER);
+  assert.deepEqual(freed.brokenBlockers?.map(({ key, reason }) => [key, reason]), [[WAITER, "NBF-2's step 1 needs nothing of NBF-1"]]);
+  assert.equal(releasedNote({ ...freed, phase: "queued" }), "Not waiting on NBF-1: the planner broke a wait cycle here (NBF-2's step 1 needs nothing of NBF-1)");
+  assert.deepEqual(waitCycles(run.store.get().entries), [], "no cycle survives the break");
+  assert.equal(run.entry(WAITER).cycleRound, undefined, "the seat is the run it was again");
+  assert.match(run.source.comments[1]?.text ?? "", /The planner broke this wait cycle: the board no longer waits on NBF-1 for NBF-2 \(NBF-2's step 1 needs nothing of NBF-1\)/);
+  // The run the pass starts is listed working, as its agent is.
+  run.status.set(herdrName(BLOCKER), "working");
+  await run.pool.tick();
+  await flush();
+  assert.ok(["starting", "running"].includes(run.entry(BLOCKER).phase), "the run the planner named starts");
+  assert.equal(run.entry(WAITER).phase, "queued", "and the seat still waits on it");
+});
+
+test("A11-497: a planner round that names no relation of the cycle ends as a failure with its reason, and a Retry gives back the run it replaced", async () => {
+  const run = blockersOnly({ max: 1, tickets: PLANNER });
+  await roundStarted(run);
+  await plannerDecides(run, { from: BLOCKER, blocker: "NBF-9", reason: "not in the cycle" });
+  const ended = run.entry(WAITER);
+  assert.equal(ended.outcome?.kind, "needs-human");
+  assert.match(ended.outcome?.kind === "needs-human" ? ended.outcome.reason : "", /the planner's round for a wait cycle: .* names NBF-9 blocking NBF-2, which is not a blocker relation of the cycle/);
+  assert.equal(run.entry(BLOCKER).brokenBlockers, undefined, "nothing is broken");
+  // A Retry is offered once the parked round's workspace is closed.
+  const closed = unpark(run.store.get(), WAITER);
+  const retried = retry(closed, WAITER, 200);
+  const back = retried.entries.find(({ ticket }) => ticket.key === WAITER);
+  assert.deepEqual([back?.phase, back?.cycleRound, back?.blockers?.map(({ key }) => key)], ["queued", undefined, [BLOCKER]], "the queued run it replaced, with its blockers");
 });
 
 test("A11-272: a tracker with no comment gets the board's log line only, and the cycle is marked told", async () => {

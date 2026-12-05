@@ -569,6 +569,8 @@ function greenDoctor(home: string): DoctorDeps {
     mode: () => 0o600, serviceState: () => "running", answers: async () => true, healthy: async () => true, unitProblem: () => null,
     pnpmVersion: () => ({ version: "10.34.5", via: "npm exec" as const }),
     probe: async () => 200,
+    // Linear as the tracker's `ticket label` row asks it (A11-500): the workspace's one team, whose label is Ticket mode. Nothing reaches the network.
+    fetch: async (_url, init) => new Response(JSON.stringify({ data: String(init?.body).includes("issueLabels") ? { issueLabels: { nodes: [{ name: "Ticket mode", isGroup: false }] } } : { teams: { nodes: [{ id: "t1", key: "FAKE" }] } } }), { status: 200 }),
     hostPlace: async () => ({ kind: "no-project" }), platform: "linux", arch: "x64",
     herdrPlace: () => ({ kind: "unit", where: "/user.slice/agent-org-herdr.service" }), updateStatus: () => ({ kind: "absent" }),
     herdrIntegrations: () => ({ status: 0, stdout: "claude: current (v10)\ncodex: current (v8)\n", stderr: "" }), herdrVersion: () => "herdr 0.9.3", herdrPlugins: () => null, herdrStatus: () => ({ kind: "absent" }),

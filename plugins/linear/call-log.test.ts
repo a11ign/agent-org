@@ -88,6 +88,6 @@ test("doctor's linear calls row fails when the count is there but unknown: not J
   assert.deepEqual([row.ok, /could not be read .*EACCES/.test(row.detail)], [false, true]);
 });
 
-test("the plugin's doctor rows include the calls row", () => {
-  assert.deepEqual(doctorChecks({}, depsWith(undefined)).map(({ name }) => name).slice(-1), ["linear calls"]);
+test("the plugin's doctor rows include the calls row", async () => {
+  assert.deepEqual((await doctorChecks({}, depsWith(undefined))).map(({ name }) => name).includes("linear calls"), true);
 });

@@ -1,0 +1,5 @@
+---
+"agent-org": minor
+---
+
+The plugins' doctor rows carry their repair, which `agent-org doctor --fix` and the update service run (A11-500, step 3 of 6). A missing GitHub stacking extension is installed for the workers' account. The local or Tailscale plugin's silent service, or its lost tailnet entry, is started with `agent-org start <service>`; the update leaves that start to `doctor --fix`, since `agent-org stop` takes an entry off on purpose. An unreadable Linear calls count is moved aside. Rows whose fix is a person's are said as left for one: Funnel on, Tailscale not installed or not logged in, a repository's merge flow (`access`), Codex not installed (`frozen`, Codex has a pin) and Codex logged out (`access`). The Linear plugin has a new `ticket label` row. It fails when `tickets.providers.tracker.ticketLabel` is unset, or names a label the filing team lacks, so that `file_ticket` would refuse every ticket, and it names the team's labels. An unset label is written as `Ticket mode`, with the old host file kept beside it, only when the team has a label of exactly that name. When two rows carry the same fix and either holds it back, it is not run.

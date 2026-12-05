@@ -29,7 +29,7 @@ import { type ConcernEntry, type PluginEntry, type PluginHealth, sectionHeader, 
 import { readPluginHealth, toolVersionOf } from "../plugins/health-read.ts";
 import { type LoadResult, loadEnabled } from "../plugins/loader.ts";
 import { messagingChecksOfFile, messagingStateOfFile } from "../plugins/messaging-state.ts";
-import type { Catalog, HostPlaceReading, PluginDeps, ProbeRequest, Repair, RepairResult, RepairRuns, ReviewerHelpers } from "../plugins/manifest.ts";
+import type { Catalog, HostPlaceReading, PluginDeps, PluginRepairs, ProbeRequest, Repair, RepairResult, RepairRuns, ReviewerHelpers } from "../plugins/manifest.ts";
 import { defaultCatalog, trackerWritingOf } from "../plugins/registry.ts";
 import { publishingHelpers } from "../plugins/publishing-helpers.ts";
 import { gateHelpers } from "../plugins/reviewing-gate.ts";
@@ -121,6 +121,8 @@ export type DoctorDeps = Readonly<{
   pnpmVersion: () => { version: string | null; via: PnpmRunner | null };
   /** GETs `/` of a host and port for a plugin's checks (an exposure asks whether a served port answers): the status, or null when nothing answered. */
   probe: (request: ProbeRequest) => Promise<number | null>;
+  /** What a plugin's checks call a service over HTTP with (the tracker's `ticket label` row asks Linear for the team's labels, A11-500). A test hands in one that answers, so no row reaches the network. */
+  fetch: typeof fetch;
   /** Where the host file says the machine keeps what the code host's `gh` wrapper is rendered from, or why there is none (A11-160). Loaded by the caller, so this file stays import-light. */
   hostPlace: () => Promise<HostPlaceReading>;
   platform: NodeJS.Platform;
@@ -499,11 +501,20 @@ function hostText(deps: DoctorDeps): string | null {
  */
 async function pluginHealthOf(settings: TicketSettings | null, deps: DoctorDeps, place: HostPlaceReading): Promise<PluginHealth> {
   const { catalog, load, messaging, messagingChecks } = deps.agentOrgPlugins;
-  const pluginDeps: PluginDeps = { env: deps.env, stateDir: settings?.stateDir ?? "", log: () => undefined, fetch: (input, init) => fetch(input, init), exec: deps.exec, execAsync: deps.execAsync ?? ((file, args, options) => Promise.resolve(deps.exec(file, args, options))), readFile: deps.readFile, mode: deps.mode, probe: deps.probe, messaging: messagingHelpers(),
-    pick: settings?.pick ?? "assigned", clones: settings?.clones ?? {}, policy: corePolicy(undefined, settings === null ? [] : reviewClaimIdentities(settings)), publishing: publishingHelpers(), reviewing: deps.reviewing, rows: coreRowsHelpers, place: () => Promise.resolve(place) };
+  const pluginDeps: PluginDeps = { env: deps.env, stateDir: settings?.stateDir ?? "", log: () => undefined, fetch: deps.fetch, exec: deps.exec, execAsync: deps.execAsync ?? ((file, args, options) => Promise.resolve(deps.exec(file, args, options))), readFile: deps.readFile, mode: deps.mode, probe: deps.probe, messaging: messagingHelpers(),
+    pick: settings?.pick ?? "assigned", clones: settings?.clones ?? {}, policy: corePolicy(undefined, settings === null ? [] : reviewClaimIdentities(settings)), publishing: publishingHelpers(), reviewing: deps.reviewing, rows: coreRowsHelpers, place: () => Promise.resolve(place),
+    ...(deps.repairs === undefined ? {} : { repairs: pluginRepairsOf(deps.repairs) }) };
   return readPluginHealth({ catalog: catalog(), providers: settings?.providers ?? providersOfText(hostText(deps)), blocks: settings === null ? ["codeHost"] : PROVIDER_BLOCKS, deps: pluginDeps, load,
     version: toolVersionOf(), messaging: { state: messaging, checks: messagingChecks } });
 }
+
+/** What a plugin's rows repair with (A11-500): core's repairs, over this machine's seams, so a plugin's repair runs as a core row's does. */
+const pluginRepairsOf = (seams: RepairSeams): PluginRepairs => ({
+  agentOrg: (args, runs) => agentOrgRepair(seams, args, runs),
+  guarded: guardedRepair,
+  moveAside: seams.moveAside,
+  editHostFile: seams.editHostFile,
+});
 
 /** A plugin's own rows: the checks it reported, then the row that says it failed, unless one of the checks already says it (a key that cannot be read says why `create` threw, with its own fix). */
 function pluginRowsOf(entry: PluginEntry): Check[] {
@@ -1291,7 +1302,7 @@ export function defaultDoctorDeps(): DoctorDeps {
         return { version: null, via: null };
       }
     },
-    probe: realProbe,
+    probe: realProbe, fetch: (input, init) => fetch(input, init),
     hostPlace: realPlace,
     platform: process.platform,
     arch: process.arch,

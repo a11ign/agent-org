@@ -37,7 +37,7 @@ const UNIT_PLACE: HerdrPlace = { kind: "unit", where: "/user.slice/agent-org-her
 const HOUR = 3600e3;
 const TERMINAL = "http://127.0.0.1:7318/?ws={workspace}&pane={pane}&view=terminal";
 // The provider blocks (A11-144): the tracker and the exposure named, each with its own settings, so no alias is read.
-const HOST = JSON.stringify({ clones: { netbox: "/src/netbox" }, tickets: { providers: { tracker: { provider: "linear", key: { keychain: "agent-org-linear" } },
+const HOST = JSON.stringify({ clones: { netbox: "/src/netbox" }, tickets: { providers: { tracker: { provider: "linear", key: { keychain: "agent-org-linear" }, ticketLabel: "Ticket mode" },
   exposure: { provider: "local", port: 4800, uiPort: 4801, terminal: TERMINAL } } } });
 /** The same host file with a `primary` project, which is the host that installs the `gh` wrapper. */
 const HOST_WITH_PROJECT = JSON.stringify({ ...JSON.parse(HOST), primary: "p", projects: [] });
@@ -95,6 +95,13 @@ const integrationsSaying = (stdout: string): DoctorDeps["herdrIntegrations"] => 
 const CODEX_HOME = tmpDirForFile("doctor-codex-");
 writeFileSync(join(CODEX_HOME, "config.toml"), '[projects."/src/netbox"]\ntrust_level = "trusted"\n');
 
+/** Linear as the tracker's `ticket label` row asks it (A11-500): the workspace's one team, FAKE, whose labels are `labels`. Nothing reaches the network. */
+const linearLabels = (labels: readonly string[] = ["Ticket mode"]): typeof fetch => async (_url, init) => {
+  const { query } = JSON.parse(String(init?.body)) as { query: string };
+  const data = query.includes("issueLabels") ? { issueLabels: { nodes: labels.map((name) => ({ name, isGroup: false })) } } : { teams: { nodes: [{ id: "t1", key: "FAKE" }] } };
+  return new Response(JSON.stringify({ data }), { status: 200 });
+};
+
 function deps(over: Partial<DoctorDeps> = {}): DoctorDeps {
   return withoutCallsCount({
     env: { AGENT_ORG_HOST: "/home/me/.agent-org/host.json", HOME: "/home/me", CODEX_HOME }, home: "/home/me",
@@ -102,7 +109,7 @@ function deps(over: Partial<DoctorDeps> = {}): DoctorDeps {
     readFile: () => HOST, exec: execOf(), mode: () => 0o600, serviceState: () => "running", answers: async (port) => port === 4800 || port === 4801,
     pnpmVersion: () => ({ version: "10.34.5", via: "npm exec" as const }),
     healthy: async (port) => port === 7318, unitProblem: () => null,
-    probe: async ({ port }) => (port === 4800 || port === 4801 ? 200 : null),
+    probe: async ({ port }) => (port === 4800 || port === 4801 ? 200 : null), fetch: linearLabels(),
     hostPlace: async () => ({ kind: "unreadable", reason: "this test reads no host place" }),
     platform: "linux", arch: "x64", herdrPlace: () => UNIT_PLACE, updateStatus: () => ({ kind: "absent" }), drain: () => ({ kind: "none" }),
     herdrIntegrations: integrationsSaying(INTEGRATIONS), herdrVersion: () => "herdr 0.9.3", herdrPlugins: () => null, herdrStatus: () => ({ kind: "absent" }),
@@ -180,7 +187,8 @@ test("A11-144: a host file that still reads an old key fails one row per key, ea
   });
   assert.match(checks["alias tickets.port"].detail, /its place is tickets\.providers\.exposure\.port$/);
   assert.match(checks["alias tickets.terminal"].detail, /its place is tickets\.providers\.exposure\.terminal$/);
-  assert.equal(checks["tracker (linear)"].ok, true, "the tracker's own checks still pass, so its row does");
+  assert.equal(checks["tracker key"].ok, true, "the tracker's key still reads through its alias");
+  assert.equal(checks["ticket label"].ok, false, "A11-500: a host file from before A11-476 names no ticket label, so `file_ticket` refuses every ticket");
   assert.match(checks["tracker (linear)"].detail, /^from aliases \(tickets\.linearKey\)/);
 });
 
@@ -244,7 +252,7 @@ test("doctor passes every check on a working install, and never prints the key",
   assert.deepEqual(checks.map(({ name, ok }) => [name, ok]), [
     ["node", true], ["pnpm", true], ["launcher", true], ["agent-org command", true], ["host file", true], ["herdr", true], ["herdr claude integration", true], ["herdr codex integration", true], ["herdr version", true], ["ticket writer", true], ["instance service", true],
     ["instance answering", true], ["herdr service", true], ["herdr scope", true], ["ui service", true], ["ui answering", true], ["ui build", true], ["terminal address", true], ["terminal service", true],
-    ["terminal answering", true], ["tracker key", true], ["linear mcp", true], ["linear calls", true], ["tracker (linear)", true], ["gh wrapper", true], ["gh stack", true], ["code host (github)", true],
+    ["terminal answering", true], ["tracker key", true], ["linear mcp", true], ["linear calls", true], ["ticket label", true], ["tracker (linear)", true], ["gh wrapper", true], ["gh stack", true], ["code host (github)", true],
     ["publisher (none)", true], ["reviewer (none)", true], ["local ports", true], ["local terminal", true], ["exposure (local)", true], ["messaging (none)", true], ["pairing", true],
     ["auto-update service", true], ["watchdog service", true], ["update lag", true], ["flaky tests", true], ["chromium", true], ["chromium headless shell", true],
   ]);
@@ -1103,8 +1111,14 @@ test("A11-163: doctor prints a section per agent-org plugin in concern order, ea
   assert.match(lines[tracker + 1], /^ {2}ok {4}tracker key: /, "the plugin's own checks are indented beneath its header");
   assert.match(lines[tracker + 2], /^ {2}ok {4}linear mcp: /);
   assert.match(lines[tracker + 3], /^ {2}ok {4}linear calls: /, "A11-359: the board's calls to Linear are the plugin's third row");
-  assert.match(lines[tracker + 4], /^ {2}ok {4}tracker \(linear\): /, "and the concern's row that summarises them closes the section");
+  assert.match(lines[tracker + 4], /^ {2}ok {4}ticket label: Ticket mode, which team FAKE has$/, "A11-500: the label `file_ticket` files with is the fourth");
+  assert.match(lines[tracker + 5], /^ {2}ok {4}tracker \(linear\): /, "and the concern's row that summarises them closes the section");
   assert.match(lines[tracker - 1], /^ok {4}terminal answering: /, "the machine's checks stand outside the sections, before them");
+  // A11-500: `repairAll` lets the first row that carries a fix decide it, so the service rows, which read each service's state, must come before the plugins' rows that carry the same start.
+  const firstSectioned = checks.findIndex(({ section }) => section !== undefined);
+  for (const name of ["instance service", "instance answering", "ui service", "ui answering", "terminal service", "terminal answering"]) {
+    assert.ok(checks.findIndex((check) => check.name === name) < firstSectioned, `${name} comes before every plugin's rows`);
+  }
   assert.deepEqual(lines.filter((line) => /^ok {4}(?:tracker key|tracker \(linear\))/.test(line)), [], "no plugin row is left outside its section");
 });
 
@@ -1790,7 +1804,7 @@ test("A11-500: a host file edit never writes a provider block with no provider: 
   const { calls, lines } = await repairedOn({ readFile: (path) => (path.endsWith("host.json") ? noBlock : HOST) }, { host: noBlock });
   assert.ok(lines.some((line) => line.startsWith("could not repair ticket writer: the host file has no tracker block that names its provider")), lines.join("\n"));
   assert.deepEqual(calls, [`edit host ${JSON.stringify([{ path: ["tickets", "providers", "exposure", "terminal"], value: TERMINAL }])}`], "only the terminal is written: the exposure block names its provider");
-  const noExposure = JSON.stringify({ clones: { netbox: "/src/netbox" }, tickets: { providers: { tracker: { provider: "linear", key: { keychain: "agent-org-linear" } } } } });
+  const noExposure = JSON.stringify({ clones: { netbox: "/src/netbox" }, tickets: { providers: { tracker: { provider: "linear", key: { keychain: "agent-org-linear" }, ticketLabel: "Ticket mode" } } } });
   const terminal = await repairedOn({ readFile: (path) => (path.endsWith("host.json") ? noExposure : HOST) }, { host: noExposure });
   assert.ok(terminal.lines.some((line) => line.startsWith("could not repair terminal address: the host file has no exposure block that names its provider")), terminal.lines.join("\n"));
   assert.ok(!terminal.calls.some((call) => call.startsWith("edit host")));

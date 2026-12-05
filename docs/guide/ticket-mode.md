@@ -234,7 +234,10 @@ Ticket mode is two services, both on `127.0.0.1`:
   it waits on, and holds no slot, while a run queued after it with nothing blocking it starts first. A blocker lets go once the tracker
   completes it, once its run on the queue is Completed, or once its pull requests have merged, whatever state its ticket is in (a pull request that says `Refs` leaves the ticket In
   Progress). A canceled or duplicate blocker holds nothing, because it will never finish: the run starts as if it were not there, and its card says
-  "Not waiting on <key>: it was canceled, so it will never finish" (or "marked a duplicate", A11-497). The same goes for a run the board stopped on its worker's wait for such a ticket. The blockers are read before a run first starts, and nothing starts while the tracker
+  "Not waiting on <key>: it was canceled, so it will never finish" (or "marked a duplicate", A11-497). The same goes for a run the board stopped on its worker's wait for such a ticket. Queued runs that block each other in a
+  wait cycle of blocker relations alone, with nothing live the board can release, go to the planner, not to a person: a planner round on the cycle's smallest key
+  names one relation in `cycle-decision.json`, the board stops waiting on it (the tracker still lists it), and the freed run starts, its card saying "Not waiting on <key>: the planner
+  broke a wait cycle here (<reason>)". A machine with no planner still asks a person to remove a relation (A11-497). The blockers are read before a run first starts, and nothing starts while the tracker
   cannot say; they are read again every two minutes, so a relation changed in the tracker counts. A run that waited names its blockers and
   their pull requests in its brief, and checks that any release it depends on is out before relying on it. A run whose plan cannot be
   downloaded waits, saying why, and the board asks again on every pass; the other runs start, and it takes no slot (A11-125).

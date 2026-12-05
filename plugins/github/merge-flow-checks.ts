@@ -97,7 +97,8 @@ export function mergeFlowRow({ repositories, unlisted }: Readings): PluginCheck 
     ...(unread.length === 0 ? [] : [`${unread.length} of ${names.length} could not be read`]),
     ...(unlisted.length === 0 ? [] : [`${unlisted.length} organisation${unlisted.length === 1 ? "" : "s"} could not be listed`]),
   ];
-  return { name: NAME, ok: false, detail: `${said.join("; ")}: ${details.join("; ")}`, fix: fixes.join(" | ") };
+  // A merge flow is a repository's settings, and reading one is the token's scope: an account's to grant, so no repair runs it (A11-500).
+  return { name: NAME, ok: false, detail: `${said.join("; ")}: ${details.join("; ")}`, fix: fixes.join(" | "), repair: { item: "access", says: "set up each repository's merge flow, or give the workers' token the scope to read it" } };
 }
 
 /** The owners of `repositories` (`owner/name`), each once, in order. */

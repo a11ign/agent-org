@@ -9,21 +9,22 @@
 // without the Keychain or the network.
 import type { PluginCheck, PluginDeps, PluginSettings } from "../../src/plugins/manifest.ts";
 import type { TicketSource } from "../../src/plugins/contracts/tracker.ts";
-import { callsCheck, keyCheck, keyOf, mcpCheck } from "./checks.ts";
+import { callsCheck, keyCheck, keyOf, labelCheck, mcpCheck, ticketLabelOf } from "./checks.ts";
 import { keySource } from "./key.ts";
 import { linearSource } from "./linear.ts";
 import { ONBOARD_STEPS } from "./onboard.ts";
 
-/** The block's `ticketLabel` (A11-476): the label `file_ticket` gives every ticket it files, or null when it is unset or blank. PURE. */
-export const ticketLabelOf = (settings: PluginSettings): string | null =>
-  (typeof settings.ticketLabel === "string" && settings.ticketLabel.trim() !== "" ? settings.ticketLabel.trim() : null);
+export { ticketLabelOf };
 
 /** The Linear source for a tracker block: the key is read once, from where `key` says, and sent only to Linear. REFUSES a `key` of the wrong shape, and a key that cannot be read, by name. */
 export const create = (settings: PluginSettings, deps: PluginDeps): TicketSource =>
   linearSource({ key: keyOf(keySource(settings.key), deps), fetch: deps.freshFetch ?? deps.fetch, ...(deps.outside === undefined ? {} : { outside: deps.outside }), pick: deps.pick, stateDir: deps.recordCalls === true ? deps.stateDir : "", log: deps.log,
     ticketLabel: ticketLabelOf(settings) });
 
-/** The rows doctor shows for the plugin: the key is readable, Linear's MCP is connected, and the board's calls to Linear mostly succeed. */
-export const doctorChecks = (settings: PluginSettings, deps: PluginDeps): readonly PluginCheck[] => [keyCheck(settings, deps), mcpCheck(deps), callsCheck(deps)];
+/**
+ * The rows doctor shows for the plugin: the key is readable, Linear's MCP is connected, the board's calls to Linear mostly succeed, and the label `file_ticket` files with is set and the team has it (A11-500: on
+ * 2026-12-05 it was unset, `file_ticket` refused every call, and no row said so).
+ */
+export const doctorChecks = async (settings: PluginSettings, deps: PluginDeps): Promise<readonly PluginCheck[]> => [keyCheck(settings, deps), mcpCheck(deps), callsCheck(deps), await labelCheck(settings, deps)];
 
 export const onboardSteps = ONBOARD_STEPS;

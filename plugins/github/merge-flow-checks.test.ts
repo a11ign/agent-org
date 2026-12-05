@@ -88,6 +88,12 @@ test("A11-291: a repository with no merge flow fails the row, which names it and
   assert.doesNotMatch(row.detail, /a11ign\/lab/, "a repository that has the flow is not named as failing");
 });
 
+test("A11-500: the failed row is left for a person as access, since a repository's merge flow and the token's scope are an account's", async () => {
+  const [row] = await mergeFlowChecks({ gh: WORKERS }, machine({ "a11ign/plugin": WITHOUT_FLOW, "a11ign/lab": WITH_FLOW }).deps);
+  assert.equal(row.repair?.item, "access");
+  assert.equal("run" in (row.repair ?? {}), false, "nothing to run");
+});
+
 test("A11-274: a repository shaped like a11ign.github.io before the fix fails, naming all four parts of the flow it lacks, with the commands that add them", async () => {
   const [row] = await mergeFlowChecks({}, machine({ "a11ign/a11ign.github.io": WITHOUT_FLOW, "a11ign/lab": WITH_FLOW }).deps);
   assert.equal(row.ok, false);
