@@ -2682,10 +2682,10 @@
   },
   "plugins/github/stack-retarget.ts": {
     "clean-code-book/ai-no-inline-comments": {
-      "count": 8
+      "count": 7
     },
     "clean-code-book/jsdoc-names-every-parameter": {
-      "count": 19
+      "count": 16
     },
     "clean-code-book/max-block-statements": {
       "count": 6

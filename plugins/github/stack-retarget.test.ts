@@ -96,11 +96,55 @@ test("A11-106: a stacked pull request whose base merged is moved to the default 
   assert.deepEqual(said, [`${STACKED}: its base nbf-1-fit merged, so it now targets main`]);
 });
 
-test("A11-106: a stacked base whose branch was deleted with nothing merged is said as needing a retarget by hand, and nothing is edited", () => {
-  const fake = fakeGh({ base: "nbf-1-fit", heads: { "nbf-1-fit": ["CLOSED"] } });
-  const { notes } = sweep([STACKED], fake.gh);
-  assert.equal(notes[STACKED], `Needs retarget: ${STACKED} still targets nbf-1-fit, whose branch is gone: retarget it by hand`);
-  assert.equal(fake.calls.some((args) => args[1] === "edit"), false, "a person decides, since the work may never have landed");
+const GONE: World = { base: "nbf-1-fit", heads: { "nbf-1-fit": ["CLOSED"] } };
+/** The `gh` calls among `calls` that change a pull request on GitHub: its base, its labels, its branch, its state. */
+const writes = (calls: string[][]) => calls.filter((args) => args[1] === "edit" || args.includes("-X") || ["push", "rebase", "merge", "ready", "close"].includes(args[1] ?? args[0]));
+const MOVED = `${STACKED}: its base nbf-1-fit is gone with nothing merged from it, so it now targets main`;
+
+test("A11-501: a stacked base whose branch was deleted with nothing merged is retargeted to the default branch, with no note, and its head is never touched", () => {
+  const fake = fakeGh(GONE);
+  const { notes, said } = sweep([STACKED], fake.gh);
+  assert.deepEqual(writes(fake.calls), [["pr", "edit", STACKED, "--base", "main"]], "one edit, and nothing else is written: no label, push, rebase, merge, ready or close");
+  assert.equal(fake.pulls[STACKED].base, "main", "read back");
+  assert.deepEqual(notes, {}, "a retarget that worked needs nobody, so nothing is said");
+  assert.deepEqual(said, [MOVED]);
+});
+
+test("A11-501: a gone base whose retarget GitHub refuses keeps a retry note, and the next sweep retargets it again", () => {
+  const fake = fakeGh({ ...GONE, editRefused: "gh: Resource not accessible by integration (HTTP 403)" });
+  const first = sweep([STACKED], fake.gh);
+  assert.equal(first.notes[STACKED], `Needs retarget: ${STACKED} still targets nbf-1-fit, whose branch is gone; retarget failed, and agent-org tries again: gh: Resource not accessible by integration (HTTP 403)`);
+  assert.deepEqual(first.said, [`${STACKED}: could not be retargeted from nbf-1-fit to main: gh: Resource not accessible by integration (HTTP 403)`]);
+  const second = sweep([STACKED], fake.gh, first.notes);
+  assert.equal(fake.calls.filter((args) => args[1] === "edit").length, 2, "the edit is made again");
+  assert.equal(second.notes[STACKED], first.notes[STACKED]);
+});
+
+test("A11-501: a retarget that GitHub made but whose read-back failed is a note, which the next sweep, finding it moved, drops", () => {
+  const fake = fakeGh(GONE);
+  let readBack = 0;
+  const isReadBack = (args: string[]) => valueAfter(args, "--json") === "baseRefName,state" && fake.calls.some((call) => call[1] === "edit");
+  const gh: Gh = (args) => {
+    if (isReadBack(args) && readBack++ === 0) throw new Error("gh: HTTP 502");
+    return fake.gh(args);
+  };
+  const first = sweep([STACKED], gh);
+  assert.match(first.notes[STACKED] ?? "", /retarget failed, and agent-org tries again: gh: HTTP 502$/);
+  const second = sweep([STACKED], gh, first.notes);
+  assert.deepEqual(second.notes, {}, "on its new base, its retarget note is gone");
+  assert.equal(fake.calls.filter((args) => args[1] === "edit").length, 1);
+});
+
+test("A11-501: a gone base is retargeted to the repository's own default branch, whatever it is called", () => {
+  const fake = fakeGh({ base: "nbf-1-fit", defaultBranch: "release/2", heads: {} });
+  assert.deepEqual(sweep([STACKED], fake.gh).notes, {});
+  assert.equal(fake.pulls[STACKED].base, "release/2");
+});
+
+test("A11-501: a gone base that is not one the run was stacked on is still left alone", () => {
+  const fake = fakeGh({ base: "someone-else", heads: { "someone-else": ["CLOSED"] } });
+  assert.deepEqual(Object.values(sweep([STACKED], fake.gh)), [{}, []]);
+  assert.deepEqual(writes(fake.calls), []);
 });
 
 test("A11-106: a base an open pull request builds on, a long-lived branch no pull request came from, and the default branch are left alone", () => {
@@ -213,7 +257,8 @@ test("A11-149: two instances sweep one stacked pull request, and one edit moves 
 // A11-282: THE SWEEP IS THE SAME WHETHER ITS `gh` HOLDS THE PROCESS OR NOT. The instance's loop runs it through an asynchronous `gh`; these hold the two to one answer.
 const WORLDS: Record<string, World> = {
   "a merged base is moved": { base: "nbf-1-fit", heads: { "nbf-1-fit": ["MERGED"] }, branches: ["nbf-1-fit"] },
-  "a deleted base with nothing merged is a note": { base: "nbf-1-fit", heads: { "nbf-1-fit": ["CLOSED"] } },
+  "a deleted base with nothing merged is moved": { base: "nbf-1-fit", heads: { "nbf-1-fit": ["CLOSED"] } },
+  "a deleted base whose edit is refused is a note": { base: "nbf-1-fit", heads: { "nbf-1-fit": ["CLOSED"] }, editRefused: "gh: Resource not accessible by integration (HTTP 403)" },
   "a base an open pull request builds on is left": { base: "nbf-1-fit", heads: { "nbf-1-fit": ["OPEN", "MERGED"] }, branches: ["nbf-1-fit"] },
   "a long-lived branch is left": { base: "release/2", heads: {}, branches: ["release/2"] },
   "a base that moved on after its merged pull request is left": { base: "nbf-1-fit", heads: { "nbf-1-fit": ["MERGED"] }, branches: ["nbf-1-fit"], branchHeads: { "nbf-1-fit": "step-3" } },
