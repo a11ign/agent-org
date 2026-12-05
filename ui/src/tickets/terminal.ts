@@ -29,19 +29,34 @@ export function runLink(template: string | null, run: Readonly<{ id: string; pha
 
 /** Points `tab` at the terminal `look` finds, looking once a second; closes it when the run is over or the wait is. A tab the person closed is left alone. */
 export function openTerminalWhenReady(tab: Window, connection: ViewConnection | null, look: () => Promise<TerminalLook>): void {
-  const started = Date.now();
-  const again = async () => {
-    if (tab.closed) return;
-    const { link, over } = await look();
-    if (link !== null && connection !== null && safeHref(link) !== "") {
-      tab.location.assign(terminalOpenHref(connection, link));
+  void new TerminalWait(tab, connection, look).again();
+}
+
+/** One blank tab waiting for its run's terminal: it keeps the tab, the connection its link opens through, how to look, and when the wait began. */
+class TerminalWait {
+  readonly #tab: Window;
+  readonly #connection: ViewConnection | null;
+  readonly #look: () => Promise<TerminalLook>;
+  readonly #started = Date.now();
+
+  constructor(tab: Window, connection: ViewConnection | null, look: () => Promise<TerminalLook>) {
+    this.#tab = tab;
+    this.#connection = connection;
+    this.#look = look;
+  }
+
+  /** Looks once: points the tab at the terminal found, closes it when the run is over or the wait is, or looks again in a second. */
+  async again(): Promise<void> {
+    if (this.#tab.closed) return;
+    const { link, over } = await this.#look();
+    if (link !== null && this.#connection !== null && safeHref(link) !== "") {
+      this.#tab.location.href = terminalOpenHref(this.#connection, link);
       return;
     }
-    if (over || Date.now() - started > TERMINAL_WAIT_MS) {
-      tab.close();
+    if (over || Date.now() - this.#started > TERMINAL_WAIT_MS) {
+      this.#tab.close();
       return;
     }
-    setTimeout(() => void again(), LOOK_AGAIN_MS);
-  };
-  void again();
+    setTimeout(() => void this.again(), LOOK_AGAIN_MS);
+  }
 }

@@ -370,9 +370,15 @@ function checkDetail(check: TicketCheck, now: number): string {
     const watching = check.watching === null ? [] : [`Watching ${check.watching}${check.windowEnds === null ? "" : ` until ${stampOf(check.windowEnds)} UTC`}`];
     const handed = check.handedOff === undefined ? [] : [`handed to an agent: ${check.handedOff}`];
     const due = check.dueAt === undefined ? [] : [`due ${stampOf(check.dueAt).slice(0, 10)}`];
-    const needs = check.needs === undefined ? [] : [`cannot run here: needs ${check.needs.capability}${check.needs.routedTo === undefined ? check.needs.request === undefined || check.needs.request === null ? "" : `, ticket requested (${check.needs.request})` : `, routed to ${check.needs.routedTo}`}`];
+    const needs = check.needs === undefined ? [] : [`cannot run here: needs ${check.needs.capability}${whereNeedsWent(check.needs)}`];
     return [...watching, ...due, ...needs, ...handed, `listed ${ageOf(check.listedAt, now)} ago`].join(" · ");
   }
   const followUp = check.state !== "failed" || check.followUp === undefined ? [] : [check.followUp === null ? "no follow-up" : `follow-up filed (${check.followUp})`];
   return [check.result ?? "", check.closedBy === undefined ? "" : `closed by ${CLOSED_BY[check.closedBy]}`, ...followUp].filter((part) => part !== "").join(" · ");
+}
+
+/** Where the check whose `needs` this machine lacks was sent: the machine it was routed to, else the ticket requested for one (none when an instance sends `null` or nothing). PURE. */
+function whereNeedsWent(needs: NonNullable<TicketCheck["needs"]>): string {
+  if (needs.routedTo !== undefined) return `, routed to ${needs.routedTo}`;
+  return typeof needs.request === "string" ? `, ticket requested (${needs.request})` : "";
 }
