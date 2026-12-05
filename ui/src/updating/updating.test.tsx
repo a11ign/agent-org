@@ -40,20 +40,9 @@ const shows = (...lines: readonly string[]) => lines.forEach((line) => expect(ca
 const stepStates = (): string[] => [...document.querySelectorAll(".updating-step")].map((step) => `${step.className.replace("updating-step updating-step-", "")}: ${step.textContent}`);
 
 /** The service answers again, on the version `update` says, and the next poll finds it. */
-async function comeBackOn(link: ReturnType<typeof instance>["link"], update: UpdateInfo) {
-  link.down = false;
-  link.update = update;
+async function comeBackOn(link: Link, update: UpdateInfo) {
+  link.startOn(update);
   await advance(5_000);
-}
-
-/** An instance whose queue says `update`, and which is down (answers 503, as the service in front of it does) while `down` is set. */
-function instance(update: UpdateInfo | null) {
-  const link = { down: false, update, failure: { status: 503, error: "service unavailable" } };
-  const answers: InstanceAnswers = {
-    get queue() { return { ...queueOf("running", "running"), update: link.update } as unknown as QueueView; },
-    get queueFails() { return link.down ? link.failure : undefined; },
-  };
-  return { link, stand: { connections: [HERE], instances: { here: answers } } satisfies Stand };
 }
 
 /** The page left open on an instance that says `update`, and whose service goes down: the card shows. */
@@ -64,9 +53,33 @@ async function leftOpenAndDown(update: UpdateInfo | null) {
   return { link, ...opened };
 }
 
+/** An instance whose queue says `update`, and which is down while its link is stopped. */
+function instance(update: UpdateInfo | null) {
+  const link = linkOf(update);
+  const answers: InstanceAnswers = {
+    get queue() { return { ...queueOf("running", "running"), update: link.update() } as unknown as QueueView; },
+    get queueFails() { return link.failure(); },
+  };
+  return { link, stand: { connections: [HERE], instances: { here: answers } } satisfies Stand };
+}
+
+/** The page's way to the instance, up on `update` at first: `stop` takes the service down (it answers 503, as the service in front of it does, or what `failWith` names), and `startOn` brings it back on another version. */
+function linkOf(update: UpdateInfo | null) {
+  const state = { down: false, update, failure: { status: 503, error: "service unavailable" } };
+  return {
+    stop: () => { state.down = true; },
+    startOn: (next: UpdateInfo) => { state.down = false; state.update = next; },
+    failWith: (failure: Readonly<{ status: number; error: string }>) => { state.failure = failure; },
+    update: () => state.update,
+    failure: () => (state.down ? state.failure : undefined),
+  };
+}
+
+type Link = ReturnType<typeof linkOf>;
+
 /** The page's reads fail from now, and the next poll finds it. */
-async function goDown(link: ReturnType<typeof instance>["link"]) {
-  link.down = true;
+async function goDown(link: Link) {
+  link.stop();
   await advance(5_000);
 }
 
@@ -92,7 +105,7 @@ describe("a page loaded while the instance is down, in a tab that kept its queue
     const { link, stand } = instance(NORMAL);
     await pageLeftOpen(stand);
     cleanup();
-    link.down = true;
+    link.stop();
     await pageLeftOpen(stand);
     expect(cardText()).toBe("");
     expect(pageHidden()).toBe(false);
@@ -164,7 +177,7 @@ describe("Slow", () => {
   it("adds the note that points at agent-org doctor once the polls have failed for 60 s, and not before", async () => {
     const { link, stand } = instance(NORMAL);
     await pageLeftOpen(stand);
-    link.down = true;
+    link.stop();
     await advance(5_000);
     await advance(59_000);
     expect(titleOf()).toBe("Updating Atomaut");
@@ -260,7 +273,7 @@ describe("what is not an update", () => {
   it("shows no card for an error the server answered with, even in the middle of an update, and leaves the card that was there", async () => {
     const { link } = await leftOpenAndDown(NORMAL);
     expect(document.querySelector(".updating-card")).toBeTruthy();
-    link.failure = { status: 500, error: "boom" };
+    link.failWith({ status: 500, error: "boom" });
     await advance(5_000);
     expect(document.querySelector(".updating-card")).toBeNull();
     expect(pageHidden()).toBe(false);
@@ -282,7 +295,7 @@ describe("what is not an update", () => {
 
   it("shows no card for a connection that never answered: a page opened during the restart has no version to name", async () => {
     const { link, stand } = instance(NORMAL);
-    link.down = true;
+    link.stop();
     await pageLeftOpen(stand);
     await advance(10_000);
     expect(document.querySelector(".updating-card")).toBeNull();
@@ -293,7 +306,7 @@ describe("the page keeps trying by itself", () => {
   it("reads the queue every 5 s while the card shows, not on the backoff up to 60 s", async () => {
     const { link, stand } = instance(NORMAL);
     const { fetchWith } = await pageLeftOpen(stand);
-    link.down = true;
+    link.stop();
     await advance(5_000);
     const reads = () => fetchWith.paths.filter((path) => path.endsWith("/api/queue")).length;
     const before = reads();

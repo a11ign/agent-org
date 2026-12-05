@@ -159,7 +159,7 @@ export function planMenu(projectTickets: readonly TicketView[], pattern: RegExp 
   return { id: "plan", label: "Plan", name: buttonName("Plan", names), multiple: false, items: [{ id: ALL_ITEM, text: "All", chosen: chosen === null }, ...items] };
 }
 
-/** The id of a label menu. */
+/** A label menu's id: `labels:` then its group as JSON, which `groupOfMenu` reads back, so the labels in no group (`null`) stay apart from a group named "null". */
 export const labelMenuId = (row: LabelRow): string => `labels:${JSON.stringify(row.group)}`;
 
 /** One menu for each label group among the project's tickets except Goal, named after its group (the labels in no group are "Labels"). A chosen label that only the wider list has is kept, at 0. PURE. */

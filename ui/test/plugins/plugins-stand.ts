@@ -77,9 +77,14 @@ export type PluginsStand = {
   secret?: (body: SecretBody) => SecretDone | Failure;
   /** The queue's failure, as an SSH instance that cannot be reached answers it: this is what turns the page to Health unknown. */
   queueFails?: Failure;
+  /** The instance's state becomes `fields`, as a change on the host does, so the next call meets it. */
+  change: (fields: Partial<Omit<PluginsStand, "change">>) => void;
 };
 
-export const standOf = (fields: Partial<PluginsStand> = {}): PluginsStand => ({ answer: () => answerOf(), base: "base-1", ...fields });
+export const standOf = (fields: Partial<PluginsStand> = {}): PluginsStand => {
+  const stand: PluginsStand = { answer: () => answerOf(), base: "base-1", ...fields, change: (changed) => { Object.assign(stand, changed); } };
+  return stand;
+};
 
 /**
  * The answer of `/api/plugins` for a host, the doctor checks of each plugin by name, the Claude plugins the host lists, and what the project says of messaging, with when the checks finished

@@ -131,7 +131,7 @@ function ActivePlugin({ concern }: Readonly<{ concern: Concern }>) {
           return (
             <label key={plugin.name} className={`plugin-choice-option${plugin.enabled ? " plugin-choice-option-on" : ""}`}>
               <input type="radio" name={`active-${concern.concern}`} checked={plugin.enabled} disabled={pick !== null && blocked} readOnly={pick === null}
-                onChange={() => pick?.action != null && changes.act(pick.action, plugin, concern, answer)} />
+                onChange={() => pick !== null && pick.action !== null && changes.act(pick.action, plugin, concern, answer)} />
               <span>
                 <span className="plugin-choice-name">{plugin.name}</span>
                 <span className="plugin-choice-words">{placeOf(plugin)}</span>

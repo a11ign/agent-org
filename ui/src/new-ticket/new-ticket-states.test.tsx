@@ -1,6 +1,7 @@
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { REQUEST, STAGES, writerRun, writingConfig, type Stage } from "./new-ticket-fixtures.ts";
 import { pageOver, strips, textOf } from "./new-ticket-harness.tsx";
+import { standInTab } from "../../test/fixtures.ts";
 
 // The Request: queued, writing and waiting for you boards: the strip under the Tickets header, one card per request still under way, drawn from `GET /api/writer`. A finished request is a notification (`notifications.test.tsx`).
 
@@ -81,7 +82,7 @@ describe("a request's note, its terminal and the tickets it filed", () => {
     const { board } = await pageOver([STAGES.writing]);
     const link = within(card()).getByRole("link", { name: "Open terminal" });
     board.view.runs[0] = { ...STAGES.writing, pane: "p2" } as never;
-    const tab = { closed: false, close: rstest.fn(), location: { href: "" } };
+    const tab = standInTab();
     const opened = rstest.spyOn(window, "open").mockReturnValue(tab as never);
     const now = Date.now();
     const clock = rstest.spyOn(Date, "now").mockReturnValue(now + 60_000);

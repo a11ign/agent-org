@@ -106,7 +106,7 @@ const BOARDS: readonly Board[] = [
 ];
 
 /** One board at one screen: driven to its state, measured for horizontal overflow, and written as `new-ticket-<board>-<W>x<H>.png` in this page's captures. */
-async function captured(board: Board, screen: (typeof SCREENS)[number]): Promise<void> {
+async function assertFitsThenCapture(board: Board, screen: (typeof SCREENS)[number]): Promise<void> {
   const { page, context } = await open(board.writing, screen.width, board.hold);
   try {
     await board.drive(page);
@@ -140,7 +140,7 @@ async function open(writing: Writing = {}, width = 1440, hold = false): Promise<
 
 describe("the eight boards fit at 1440px and at 390px", () => {
   it.each(BOARDS)("$name", async (board) => {
-    for (const screen of SCREENS) await captured(board, screen);
+    for (const screen of SCREENS) await assertFitsThenCapture(board, screen);
   });
 });
 

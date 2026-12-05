@@ -70,6 +70,6 @@ function RowInput({ row, edit }: Readonly<{ row: Row; edit: Edit }>) {
 
 /** What the row says under its explanation: what the key is when its file does not hold it, and when a change is in force, in the schema's own words. */
 export function metaOf(row: Row): string {
-  const base = row.default == null ? "Not set by default" : `Default: ${row.default}`;
-  return row.inForce == null ? base : `${base} · ${row.inForce.replace(/\.$/, "")}`;
+  const base = typeof row.default === "string" ? `Default: ${row.default}` : "Not set by default";
+  return typeof row.inForce === "string" ? `${base} · ${row.inForce.replace(/\.$/, "")}` : base;
 }

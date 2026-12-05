@@ -37,11 +37,14 @@ export const TICKETS: readonly TicketView[] = [
   ticket({ key: "A11-4", title: "In another project", project: "agent-org", goals: ["Capture quality"] }),
 ];
 
+/** The runs `/api/writer` lists; `show` replaces them, so the next read lists those. */
+export type WriterView = { runs: Run[]; show: (runs: readonly Run[]) => void };
+
 /** The runs `/api/writer` lists, which a check changes between reads, and the answers of an instance that writes tickets. */
-export type WriterBoard = Readonly<{ view: { runs: Run[] }; instance: InstanceAnswers }>;
+export type WriterBoard = Readonly<{ view: WriterView; instance: InstanceAnswers }>;
 
 /** `more` is what else the instance answers; a function of the runs, for a `post` that adds to them. */
 export function writerBoard(runs: readonly Run[] = [], more: InstanceAnswers | ((view: WriterBoard["view"]) => InstanceAnswers) = {}, config: ConfigView = writingConfig()): WriterBoard {
-  const view = { runs: [...runs] };
+  const view: WriterView = { runs: [...runs], show: (next) => { view.runs = [...next]; } };
   return { view, instance: answers(TICKETS, { config, writer: view as never, ...(typeof more === "function" ? more(view) : more) }) };
 }

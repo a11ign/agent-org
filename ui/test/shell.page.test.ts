@@ -90,6 +90,16 @@ async function expectSettled(page: Page, { h1, title }: { h1: string; title: str
   await expect.poll(() => page.title(), { timeout: HYDRATION_MS }).toBe(title);
 }
 
+/** Waits until the address of `page`, past its origin, reads `address`, and fails with the address it stayed at. */
+async function expectLandedOn(page: Page, address: string): Promise<void> {
+  await expect.poll(() => { const url = new URL(page.url()); return `${url.pathname}${url.search}${url.hash}`; }, { timeout: HYDRATION_MS }).toBe(address);
+}
+
+/** Waits until the instance switcher of `page` has `name` chosen, and fails with the one it has. */
+async function expectChosenInstance(page: Page, name: string): Promise<void> {
+  await expect.poll(() => page.evaluate(() => (document.querySelector("select") as HTMLSelectElement | null)?.value), { timeout: HYDRATION_MS }).toBe(name);
+}
+
 const sidebarOf = (page: Page): Locator => page.getByRole("complementary", { name: "Atomaut" });
 /** The text of every link the sidebar marks as the current page, number badges dropped. */
 const currentItems = (page: Page): Promise<string[]> => sidebarOf(page).locator("[aria-current=page]").evaluateAll((elements) => elements.filter((element) => element.checkVisibility()).map((element) => (element.textContent ?? "").replace(/\d+$/, "")));
@@ -123,7 +133,7 @@ describe("every route renders inside the shell", () => {
   it("sends / to Tickets and /settings to Models", async () => {
     for (const [from, to] of [["/", "/tickets"], ["/settings", "/settings/models"]] as const) {
       const { page, context } = await open(from);
-      await page.waitForURL(`**${to}`);
+      await expectLandedOn(page, to);
       await sidebarOf(page).waitFor();
       await context.close();
     }
@@ -131,8 +141,8 @@ describe("every route renders inside the shell", () => {
 
   it("keeps ?connection= and the hash when it sends / on, so a link to an instance still opens on it", async () => {
     const { page, context } = await open("/?connection=personal#A11-9");
-    await page.waitForURL("**/tickets?connection=personal#A11-9");
-    await page.waitForFunction(() => (document.querySelector("select") as HTMLSelectElement | null)?.value === "personal");
+    await expectLandedOn(page, "/tickets?connection=personal#A11-9");
+    await expectChosenInstance(page, "personal");
     await context.close();
   });
 
@@ -143,14 +153,14 @@ describe("every route renders inside the shell", () => {
     ["the instance alone", "/?connection=personal", "/tickets?connection=personal"],
   ])("A11-202: an old board link to %s, opened at /, lands on its new page with the instance it names chosen", async (_what, old, landing) => {
     const { page, context } = await open(old);
-    await page.waitForURL(`**${landing}`);
-    await page.waitForFunction(() => (document.querySelector("select") as HTMLSelectElement | null)?.value === "personal");
+    await expectLandedOn(page, landing);
+    await expectChosenInstance(page, "personal");
     await context.close();
   });
 
   it("sends the root page by its file name to Tickets too", async () => {
     const { page, context } = await open("/index.html");
-    await page.waitForURL("**/tickets");
+    await expectLandedOn(page, "/tickets");
     await context.close();
   });
 });

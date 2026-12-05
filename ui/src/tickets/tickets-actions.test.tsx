@@ -1,5 +1,5 @@
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { queueingConfig, ticket } from "../../test/fixtures.ts";
+import { queueingConfig, ticket, standInTab } from "../../test/fixtures.ts";
 import { answers, openPage, posts, rowOf, standOf, textOf } from "./tickets-harness.tsx";
 
 describe("Queue its children and Grill", () => {
@@ -29,7 +29,7 @@ describe("Queue its children and Grill", () => {
   });
 
   it("starts a Grill in a blank tab opened in the click, and points the tab at the run's terminal once it has one", async () => {
-    const tab = { closed: false, close: rstest.fn(), location: { href: "" } };
+    const tab = standInTab();
     const open = rstest.spyOn(window, "open").mockReturnValue(tab as never);
     const run = { id: "grill-1", request: "Grill A11-2", mode: "grill", placement: "auto", phase: "running", status: "writing", form: {}, workspace: "w1", pane: "p1", tickets: [], ticket: "A11-2" };
     const post = (path: string) => (path === "/api/grill-ticket" ? { runs: [run] } : undefined);
@@ -43,7 +43,7 @@ describe("Queue its children and Grill", () => {
   });
 
   it("closes the blank tab when the Grill is refused, and says why", async () => {
-    const tab = { closed: false, close: rstest.fn(), location: { href: "" } };
+    const tab = standInTab();
     const open = rstest.spyOn(window, "open").mockReturnValue(tab as never);
     await openPage(standOf(answers([decision], { post: () => ({ status: 400, error: "no terminal" }) })));
     fireEvent.click(within(rowOf("A11-2")).getByRole("button", { name: "Grill" }));

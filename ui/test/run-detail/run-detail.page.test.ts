@@ -77,7 +77,7 @@ describe("Run detail in Chromium, over a stand-in instance", () => {
 
 describe("no horizontal overflow, and the captures of the twelve boards", () => {
   /** The page in `state` at `screen`: measured for overflow, and written as `run-detail-<state>-<W>x<H>.png`. */
-  async function captured(state: State, screen: (typeof SCREENS)[number]): Promise<void> {
+  async function assertFitsThenCapture(state: State, screen: (typeof SCREENS)[number]): Promise<void> {
     const { page, context } = await open({ stand: detailStand(state, { terminal: TERMINAL }) }, addressOf(state), screen.width);
     try {
       await page.setViewportSize(screen);
@@ -92,7 +92,7 @@ describe("no horizontal overflow, and the captures of the twelve boards", () => 
   }
 
   it.each(STATES)("%s fits at 1440px and at 390px", async (state) => {
-    for (const screen of SCREENS) await captured(state, screen);
+    for (const screen of SCREENS) await assertFitsThenCapture(state, screen);
   });
 
   it("fits at 390px with a long unbroken title, callout, step, repository and worker", async () => {
@@ -131,7 +131,7 @@ const HERDR_CASES: readonly HerdrCase[] = [
 
 describe("herdr does not open: each way Talk to it fails, in the page's failure banner, captured", () => {
   /** Run detail with Talk to it pressed in `herdr`'s case at `screen`: the banner waited for, measured for overflow, and written as `run-detail-herdr-<case>-<W>x<H>.png`. */
-  async function captured(herdr: HerdrCase, screen: (typeof SCREENS)[number]): Promise<void> {
+  async function assertFitsThenCapture(herdr: HerdrCase, screen: (typeof SCREENS)[number]): Promise<void> {
     const context = await browser.newContext({ viewport: screen, deviceScaleFactor: 1 });
     try {
       // A browser that blocks pop-ups gives the page no window, as `window.open` does then.
@@ -152,6 +152,6 @@ describe("herdr does not open: each way Talk to it fails, in the page's failure 
   }
 
   it.each(HERDR_CASES)("$name says why, at 1440px and at 390px", async (herdr) => {
-    for (const screen of SCREENS) await captured(herdr, screen);
+    for (const screen of SCREENS) await assertFitsThenCapture(herdr, screen);
   });
 });

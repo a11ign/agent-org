@@ -12,6 +12,9 @@ export const WORK: ViewConnection = { name: "work", kind: "https" };
 export const VIEWER = { id: "u-me", name: "Me" };
 export const OTHER = { id: "u-other", name: "Someone" };
 
+/** A stand-in for the tab the page opens in a click, showing `href`. */
+export const standInTab = (href = "") => ({ closed: false, close: rstest.fn(), location: { href } });
+
 type TicketFields = Readonly<{ key: string; project?: string | null; assignee?: typeof VIEWER | null; goals?: readonly string[] }> & Partial<Omit<TicketView, "key" | "project" | "labels">> & Readonly<{ labels?: readonly Readonly<{ name: string; group: string | null }>[] }>;
 
 /** `/api/config`: who the key is, and the Assignee scope the list starts on. */

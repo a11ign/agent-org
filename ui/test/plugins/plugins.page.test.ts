@@ -85,7 +85,7 @@ const BOARDS: readonly Board[] = [
     name: "AtomautPluginsUnknown", file: "unknown", connection: PERSONAL,
     drive: async (page, plugins) => {
       await ready(page);
-      plugins.queueFails = { status: 502, error: "cannot reach personal over SSH: agents: Permission denied (publickey)" };
+      plugins.change({ queueFails: { status: 502, error: "cannot reach personal over SSH: agents: Permission denied (publickey)" } });
       await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
       await page.getByText("Plugin health is unknown.").waitFor();
     },
@@ -120,7 +120,7 @@ const BOARDS: readonly Board[] = [
     name: "AtomautPluginsConflict", file: "conflict",
     drive: async (page, plugins) => {
       await ready(page);
-      plugins.base = "base-2";
+      plugins.change({ base: "base-2" });
       await publisherDisable(page);
       await page.getByRole("button", { name: "Read the plugins again" }).waitFor();
     },
@@ -148,7 +148,7 @@ const BOARDS: readonly Board[] = [
 ];
 
 /** One board's state at one screen: opened, driven, measured for horizontal overflow, and written as `plugins-<state>-<W>x<H>.png` in this page's captures. */
-async function captured(board: Board, screen: (typeof SCREENS)[number]): Promise<void> {
+async function assertFitsThenCapture(board: Board, screen: (typeof SCREENS)[number]): Promise<void> {
   const { page, context } = await opened(board, screen);
   try {
     const { scrollWidth, clientWidth } = await page.evaluate(() => ({ scrollWidth: document.documentElement.scrollWidth, clientWidth: document.documentElement.clientWidth }));
@@ -190,7 +190,7 @@ function standOn(connection: ViewConnection): Stand {
 
 describe("each of the eight boards' states, and the Claude plugins tab, at 1440px and at 390px, with no horizontal overflow", () => {
   it.each(BOARDS)("$name", async (board) => {
-    for (const screen of SCREENS) await captured(board, screen);
+    for (const screen of SCREENS) await assertFitsThenCapture(board, screen);
   });
 });
 
