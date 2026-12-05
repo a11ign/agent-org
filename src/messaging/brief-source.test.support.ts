@@ -3,7 +3,7 @@
 // answering side need the first message sent. This source sends it as the removed one did: the brief's event from `requestEvent`, at the step
 // the ledger says a walk is on, under a walk's keyboard or the request's.
 import { requestActions, walkActions } from "./answers.ts";
-import { type RequestRow, requestEvent } from "./sources/requests.ts";
+import { type RequestRow, requestEvent, requestKey } from "./sources/requests.ts";
 import { walkPosition } from "./walk.ts";
 import type { Source } from "./watch.ts";
 
@@ -15,7 +15,7 @@ export function briefSource(repo: string, rowsOf: () => RequestRow[] | Promise<R
       const events: Record<string, unknown>[] = [];
       const notes: { key: string; reason: string; }[] = [];
       for (const row of await rowsOf()) {
-        const key = `request:${repo}#${row.number}`;
+        const key = requestKey(repo, row.number);
         const { event, options, walk, act, problem } = requestEvent({ repo, row, now, position: walkPosition(history, key) });
         if (problem !== null) notes.push({ key, reason: problem });
         if (event === null) continue;

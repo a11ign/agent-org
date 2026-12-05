@@ -256,7 +256,8 @@ describe("A11-502: the listener retries on a timer", () => {
     const { send, sent } = flakySend(Number.POSITIVE_INFINITY);
     const controller = new AbortController();
     const stop = startNoticeRetries({ ledger: world.ledger, send, now: world.now, log: () => {}, signal: controller.signal, every: 5 });
-    await new Promise((resolve) => { setTimeout(resolve, 60); });
+    // Bounded wait on the condition, not a fixed sleep: a loaded runner fires the timer later, never less often in the end.
+    for (let waited = 0; sent.length < NOTICE_MAX_TRIES && waited < 400; waited += 1) await new Promise((resolve) => { setTimeout(resolve, 5); });
     controller.abort();
     const atStop = sent.length;
     assert.equal(atStop, NOTICE_MAX_TRIES, "the first pass at start and the timer's after it, up to the bound");

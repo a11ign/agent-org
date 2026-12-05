@@ -193,16 +193,11 @@ function stoppableBy(given: AbortSignal | undefined): AbortSignal {
  * for keeps its own line, and its throw stands: a second line would say the same message was refused after it was queued.
  */
 export function tellingWhenUndelivered({ ledger, send, converse }: {
-        ledger: { read: () => Record<string, any>[]; append: (entry: Record<string, unknown>) => unknown; }; send: (message: { text: string; replyTo?: string; }) => Promise<{ messageRef: string; }>;
+        ledger: { read: () => Record<string, any>[]; append: (entry: Record<string, unknown>) => unknown; }; send: NoticeSend;
         converse: (accepted: Readonly<Record<string, any>>) => Promise<unknown> | unknown;
     }): (accepted: Readonly<Record<string, any>>) => Promise<void> {
   async function refuse(accepted: Readonly<Record<string, any>>, cause: unknown): Promise<never> {
-    let ack: { ref: string | null; error: unknown; } = { ref: null, error: null };
-    try {
-      ack = { ref: (await send({ text: notReached(), replyTo: String(accepted.messageId) })).messageRef, error: null };
-    } catch (error) {
-      ack = { ref: null, error };
-    }
+    const ack = await sendNotice(send, String(accepted.messageId));
     ledger.append({
       direction: "in", origin: "converse", updateId: accepted.updateId, messageRef: String(accepted.messageId), verdict: "refused", handoff: null,
       ackRef: ack.ref, error: describeError(cause),
@@ -219,6 +214,17 @@ export function tellingWhenUndelivered({ ledger, send, converse }: {
       await refuse(accepted, cause);
     }
   };
+}
+
+type NoticeSend = (message: { text: string; replyTo?: string; }) => Promise<{ messageRef: string; }>;
+
+/** Tells the chairman his message `replyTo` was not delivered. Never throws: a failed send is `ref: null` with its `error`. */
+async function sendNotice(send: NoticeSend, replyTo: string): Promise<{ ref: string | null; error: unknown; }> {
+  try {
+    return { ref: (await send({ text: notReached(), replyTo })).messageRef, error: null };
+  } catch (error) {
+    return { ref: null, error };
+  }
 }
 
 /** How often the listener looks for a notice it could not send (A11-502): about one poll, the "next tick" the chairman's message missed. */
@@ -253,16 +259,11 @@ export function undeliveredNotices(lines: Record<string, any>[], nowMs: number):
  * his words, so the message itself cannot be. Each try is one `converse-notice` line; the last failure is said once on the journal, and nothing tries after it.
  */
 export async function retryUndeliveredNotices({ ledger, send, now, log }: {
-        ledger: NoticeLedger; send: (message: { text: string; replyTo?: string; }) => Promise<{ messageRef: string; }>; now: () => number; log: (line: string) => void;
+        ledger: NoticeLedger; send: NoticeSend; now: () => number; log: (line: string) => void;
     }): Promise<void> {
   for (const unsent of undeliveredNotices(ledger.read(), now())) {
     const attempt = unsent.tries + 1;
-    let ack: { ref: string | null; error: unknown; } = { ref: null, error: null };
-    try {
-      ack = { ref: (await send({ text: notReached(), replyTo: unsent.messageRef })).messageRef, error: null };
-    } catch (error) {
-      ack = { ref: null, error };
-    }
+    const ack = await sendNotice(send, unsent.messageRef);
     ledger.append({
       direction: "out", origin: NOTICE_ORIGIN, updateId: unsent.updateId, messageRef: unsent.messageRef, ackRef: ack.ref, attempt,
       error: ack.error === null ? null : describeError(ack.error),
