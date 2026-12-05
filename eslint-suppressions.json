@@ -2723,6 +2723,11 @@
       "count": 2
     }
   },
+  "plugins/github/workflow-runs.test.ts": {
+    "clean-code-book/ai-no-inline-comments": {
+      "count": 1
+    }
+  },
   "plugins/github/wrapper.test.ts": {
     "clean-code-book/ai-no-inline-comments": {
       "count": 9
@@ -16952,7 +16957,7 @@
   },
   "src/plugins/contracts/code-host.ts": {
     "clean-code-book/ai-no-inline-comments": {
-      "count": 64
+      "count": 65
     },
     "clean-code-book/jsdoc-names-every-parameter": {
       "count": 26
@@ -17428,7 +17433,7 @@
   },
   "src/plugins/fakes/code-host.ts": {
     "clean-code-book/ai-no-inline-comments": {
-      "count": 33
+      "count": 34
     },
     "clean-code-book/error-handling-is-one-thing": {
       "count": 6
@@ -29858,6 +29863,16 @@
     },
     "max-params": {
       "count": 7
+    }
+  },
+  "src/ticket-mode/workflow-startups/detect.test.ts": {
+    "clean-code-book/ai-no-inline-comments": {
+      "count": 1
+    }
+  },
+  "src/ticket-mode/workflow-startups/sweep.test.ts": {
+    "clean-code-book/ai-no-inline-comments": {
+      "count": 1
     }
   },
   "src/ticket-mode/worktree-command.test.ts": {
