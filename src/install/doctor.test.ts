@@ -12,7 +12,7 @@ import { runPlugin } from "../plugins/cli.ts";
 import { defaultCatalog } from "../plugins/registry.ts";
 import { TAILSCALE_OPT_IN_ENV } from "../plugins/real-seams.ts";
 import { defaultDoctorDeps, diagnose, report, type Check, type DoctorDeps } from "./doctor.ts";
-import { repairAll, type RepairSeams } from "./doctor-repair.ts";
+import { repairAll, type RepairContext, type RepairSeams } from "./doctor-repair.ts";
 import { noReviewerMemory, reviewerMemoryPath, writeReviewerMemory } from "../ticket-mode/reviewer-port.ts";
 import { type Flake, flakesPath, recordFlakes } from "../ticket-mode/flakes.ts";
 import type { ChromiumReport } from "./chromium.ts";
@@ -30,6 +30,7 @@ import type { RunVersion } from "../ticket-mode/queue/queue-pins.ts";
 import { createTailscale, freshState, type TailscaleState } from "../../plugins/tailscale/stub.ts";
 import type { HerdrStatusFile } from "./herdr-upkeep.ts";
 import type { ShellReading } from "./shell-command.ts";
+import type { ServiceName, ServiceState } from "./service.ts";
 
 const NOW = Date.parse("2026-10-18T10:00:00.000Z");
 /** Where a herdr server runs on a host that has moved it (A11-169): its own service. */
@@ -1659,9 +1660,9 @@ function recordingSeams(host = HOST): { calls: string[]; seams: RepairSeams } {
 }
 
 /** What `doctor --fix` runs on a machine read as `over`, and the lines it says. */
-async function repairedOn(over: Partial<DoctorDeps>, { host = HOST, runsLive = false }: { host?: string; runsLive?: boolean } = {}): Promise<{ calls: string[]; lines: string[] }> {
+async function repairedOn(over: Partial<DoctorDeps>, { host = HOST, runsLive = false, context = "doctor" }: { host?: string; runsLive?: boolean; context?: RepairContext } = {}): Promise<{ calls: string[]; lines: string[] }> {
   const { calls, seams } = recordingSeams(host);
-  const lines = await repairAll(await diagnose(deps({ ...over, repairs: seams })), { context: "doctor", dryRun: false, runsLive: () => runsLive });
+  const lines = await repairAll(await diagnose(deps({ ...over, repairs: seams })), { context, dryRun: false, runsLive: () => runsLive });
   return { calls, lines };
 }
 
@@ -1817,6 +1818,19 @@ test("A11-500: a running instance that does not answer is restarted only with no
   assert.deepEqual((await repairedOn(silent)).calls, ["agent-org start instance"]);
   const down = await repairedOn({ serviceState: (name) => (name === "instance" ? "not-registered" : "running"), answers: async (port) => port === 4801 }, { runsLive: true });
   assert.deepEqual(down.calls, ["agent-org start instance"], "an instance that is not running has no run to interrupt");
+});
+
+test("A11-500: a service that is not running is started by doctor --fix, and left as it is by the update, since it may be a person's choice", async () => {
+  const stopped = { serviceState: (name: ServiceName): ServiceState => (name === "ui" ? "stopped" : "running"), answers: async (port: number) => port !== 4801 };
+  assert.deepEqual((await repairedOn(stopped)).calls, ["agent-org start ui"]);
+  const byUpdate = await repairedOn(stopped, { context: "update" });
+  assert.deepEqual(byUpdate.calls, [], "the update undoes no `agent-org stop`");
+  assert.match(byUpdate.lines.join("\n"), /left as it is by the update.*ui answering/);
+  const optedOut = { serviceState: (name: ServiceName): ServiceState => (name === "terminal" || name === "auto-update" ? "not-registered" : "running"), healthy: async () => false };
+  assert.deepEqual((await repairedOn(optedOut, { context: "update" })).calls, [], "`onboard --no-terminal` and `--no-auto-update` are not undone by the update");
+  assert.deepEqual((await repairedOn(optedOut)).calls, ["agent-org start terminal", "agent-org start auto-update"]);
+  const silentUi = { answers: async (port: number) => port !== 4801 };
+  assert.deepEqual((await repairedOn(silentUi, { context: "update" })).calls, ["agent-org start ui"], "a running ui that does not answer is restarted by the update");
 });
 
 test("A11-500: only a clone the code host refuses is left for a person (access)", async () => {
