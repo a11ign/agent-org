@@ -60,18 +60,18 @@ function cleared(key: string, at: number) {
  * A world: a clock, a ledger file, a provider and a `tick(numbers)` that does what the watcher does for requests, so "removing the label" is
  * the row's number leaving the list and nothing else. `restart()` is a new process over the same ledger; `capabilities` may be changed between.
  */
-function world({ capabilities = {} }: { capabilities?: Record<string, unknown>; } = {}) {
+function world({ capabilities = {}, config }: { capabilities?: Record<string, unknown>; config?: Parameters<typeof createMessenger>[0]["config"]; } = {}) {
   let at = START;
   const path = join(scratch, `ledger-${nextLedger += 1}.jsonl`);
   const provider = createFakeProvider({ capabilities });
   const ledger = () => createLedger({ path, now: () => at });
-  let messenger = createMessenger({ provider, ledger: ledger(), now: () => at });
+  let messenger = createMessenger({ provider, ledger: ledger(), now: () => at, config });
   return {
     provider,
     path,
     lines: () => readLedgerLines(path),
     advance: (/** @type {number} */ ms: number) => { at += ms; },
-    restart() { messenger = createMessenger({ provider, ledger: ledger(), now: () => at }); },
+    restart() { messenger = createMessenger({ provider, ledger: ledger(), now: () => at, config }); },
     /**
      * The rows that carry `needs:chairman` this tick, by number; what the ledger holds open and the list lacks is resolved. The watch's request
      * source is gone (A11-502), and the core's asks are still the core's, so the events are built here the way that source built them.
@@ -82,7 +82,7 @@ function world({ capabilities = {} }: { capabilities?: Record<string, unknown>; 
       const openKeys = [...foldLedger(ledger().read())].filter(([key, record]) => record.open && parseRequestKey(key) && !stillAsked.has(key)).map(([key]) => key);
       return messenger.tick([...asked, ...openKeys.map((key) => cleared(key, at))]);
     },
-    /** Events the source does not produce (a stall, a row-less request): straight to the core. */
+    /** Events the source does not produce (a row-less request, a kind a test declares an ask): straight to the core. */
     tickEvents: (/** @type {unknown[]} */ events: unknown[]) => messenger.tick(events),
     asks: () => foldAsks(readLedgerLines(path), audienceOf),
   };
@@ -120,20 +120,21 @@ describe("an ask keeps a record, written when it is first sent, keyed by its row
     assert.equal(openAsks(run.asks()).length, 1);
   });
 
-  test("an ask with no row is REFUSED at send, naming why; a kind that declares it has none (a stall) is not", async () => {
-    const run = world();
+  test("an ask with no row is REFUSED at send, naming why; a kind that declares it has none is not", async () => {
+    // No shipped kind declares `rowLess` since A11-503 removed the stall, so the positive control declares one: the exception is still the core's.
+    const run = world({ config: { kinds: { incident: { audience: "ask", holdDownMs: 0, rowLess: "an incident is the whole org's, so it belongs to no one row" } } } });
     const rowless = { key: "request:no-row-here", kind: "request", severity: "warning", firstSeenAt: START, text: "a decision nobody can tick", links: [] };
     const [refused] = await run.tickEvents([rowless]);
     assert.equal(refused.action, "invalid");
     assert.deepEqual(run.provider.sent, [], "nothing reached the chat, and no list for an ask that does not exist");
     assert.match(run.lines()[0].error, /^ask not sent: key "request:no-row-here" names no row/);
 
-    const stall = { key: "stall:all-idle", kind: "stall", severity: "critical", firstSeenAt: START, text: "every seat is idle", links: [] };
-    const [passed] = await run.tickEvents([stall]);
+    const incident = { key: "incident:trunk-red", kind: "incident", severity: "critical", firstSeenAt: START, text: "main is red", links: [] };
+    const [passed] = await run.tickEvents([incident]);
     assert.equal(passed.action, "sent", "the positive control: a kind with a declared reason passes");
-    const stallAsk = run.asks().asks.get("stall:all-idle");
-    assert.equal(stallAsk?.row, null);
-    assert.match(String(stallAsk?.rowLess), /belongs to no one row/);
+    const rowLessAsk = run.asks().asks.get("incident:trunk-red");
+    assert.equal(rowLessAsk?.row, null);
+    assert.match(String(rowLessAsk?.rowLess), /belongs to no one row/);
   });
 
   test("rowOf agrees with the key the request source writes, for every shape it parses (the leaf may not import it)", () => {
@@ -143,6 +144,15 @@ describe("an ask keeps a record, written when it is first sent, keyed by its row
     }
     assert.equal(rowOf("stall:all-idle"), null);
     assert.equal(rowOf("incident:trunk-red"), null);
+  });
+
+  test("A11-503: a stall ask still open on an old ledger is not folded as an ask, and a request's open ask beside it still is (the positive control)", () => {
+    const request = requestKey(REPO, 12);
+    const legacy = [
+      { ts: "2026-10-01T09:00:00.000Z", key: "stall:no-merge", status: "sent", kind: "first", providerMessageId: "old-1", text: "Nothing has merged on main for 6h 01m", audience: "ask", askId: "stall:no-merge:1", rowLess: "a stall is the whole org not moving" },
+      { ts: "2026-10-01T09:01:00.000Z", key: request, status: "sent", kind: "first", providerMessageId: "old-2", text: "row 12 needs the chairman", audience: "ask" },
+    ];
+    assert.deepEqual(openAsks(foldAsks(legacy, audienceOf)).map((ask) => ask.key), [request]);
   });
 
   test("a ledger from BEFORE this row (no askId, no row) folds: the episode is counted and the row derived from the key", () => {
