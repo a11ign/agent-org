@@ -1,0 +1,20 @@
+# RECONSTRUCTION around a capture: `ADD_DIR_TRUST` of `safety-prompt-fixture.ts` (Claude Code's folder-trust prompt, as A11-467 and A11-468 sat on it on 2026-12-04) under a few lines of output (A11-479).
+● Reading the ticket's brief.
+● Bash(ls /home/agent/.local/state/agent-org/tickets/A11-467)
+  ⎿  brief.md  plan
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ Adding a new directory:
+
+ /home/agent/.local/state/agent-org/tickets/A11-467
+
+ This session hasn't worked here before. Is this a directory you created or one you trust?
+ Claude Code'll be able to read, edit, and execute files here. Its skills, commands, and agents load and can run
+ commands, and so can the git settings of its repository. Your answer holds for this session.
+
+ Security guide
+
+ ❯ No, exit
+   Yes, add it
+
+ Enter to confirm · Esc to exit

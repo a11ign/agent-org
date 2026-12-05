@@ -38,20 +38,24 @@ const ENDED_TICKET: ReadonlySet<string> = new Set(["completed", "canceled", "dup
 const askItems = (asks: readonly SessionAsk[]): AttentionItem[] =>
   asks.map((ask) => ({ kind: "session-ask", key: ask.key, reason: `waits on your session: ${ask.ask}`, since: ask.sentAt, act: `answer_session_ask(key: "${ask.key}", result: "<what you saw>") once you have run it` }));
 
-/** What acts on a run that reads Needs you: a dialog is answered in its terminal; a merge note is a person's; anything else is answered on the ticket and the run sent back to work. PURE. */
+/** What acts on a run that reads Needs you: a dialog is answered in its terminal, which `pane` shows while the run holds a workspace (A11-479); a merge note is a person's; anything else is answered on the ticket and the run sent back to work. PURE. */
 function needsYouAct(entry: ViewEntry): string {
   const key = entry.ticket.key;
-  if (entry.phase !== "finished") return "no board action: answer the dialog in the run's terminal";
+  if (entry.phase !== "finished") return `${entry.workspace === undefined ? "" : `pane(key: "${key}") shows it; `}no board action: answer the dialog in the run's terminal`;
   if (entry.mergeNote !== undefined) return "no board action: a person merges it, or decides why it is not merging";
   return `record the person's decision in the ticket's Decisions, then retry(key: "${key}") or respond(key: "${key}")`;
 }
 
-/** Each run whose card reads Needs you, with the card's line and the question one click away. PURE. */
+/** Where a run that is not finished shows its dialog: `; pane <pane> in workspace <workspace>` when the board names both (A11-479), else nothing. PURE. */
+const paneWords = (entry: ViewEntry): string =>
+  (entry.phase === "finished" || entry.pane === undefined || entry.workspace === undefined ? "" : `; pane ${entry.pane} in workspace ${entry.workspace}`);
+
+/** Each run whose card reads Needs you, with the card's line, the question one click away, and the pane a running one shows its dialog in. PURE. */
 function needsYouItems(entries: readonly ViewEntry[], now: number): AttentionItem[] {
   return entries.filter((entry) => runStatus(entry, entries) === "needs-you").map((entry) => {
     const { line, question } = reasonOf(entry, now);
     const said = line ?? entry.outcome?.reason ?? entry.prompt ?? "the run asks a person";
-    const reason = question === null ? said : `${said}; question: ${question}`;
+    const reason = `${question === null ? said : `${said}; question: ${question}`}${paneWords(entry)}`;
     return { kind: "needs-you", key: entry.ticket.key, reason, since: entry.finishedAt ?? null, act: needsYouAct(entry) };
   });
 }

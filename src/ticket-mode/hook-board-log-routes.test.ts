@@ -17,7 +17,7 @@ testEach("a run may not call the board's log or host route from Bash", [
 ], ({ command }) => {
   const verdict = toolVerdict("Bash", { command });
   assert.equal(verdict.code, 2, command);
-  assert.match(verdict.say[0], /the board's log and host routes are the person's/);
+  assert.match(verdict.say[0], /the board's log, host and pane routes are the person's/);
 });
 
 testEach("a repository's own api/host or api/board-log file is let through: only the board's route, ended by its query, a quote, a space or the line's end, is refused", [

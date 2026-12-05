@@ -1,0 +1,15 @@
+# RECONSTRUCTION, not a capture: `DANGEROUS_RM` of `safety-prompt-fixture.ts` (the A11-160 command) under a few lines of output (A11-479).
+● Cleaning the scratch markers before the next pass.
+● Bash(…)
+╭────────────────────────────────────────────────────╮
+│ Bash command                                       │
+│                                                    │
+│   rm -f $SC/*.done                                 │
+│   Remove the done markers                          │
+│                                                    │
+│ Dangerous rm operation on possibly-empty variable path │
+│                                                    │
+│ Do you want to proceed?                            │
+│ ❯ 1. Yes                                           │
+│   2. No, and tell Claude what to do differently (esc) │
+╰────────────────────────────────────────────────────╯

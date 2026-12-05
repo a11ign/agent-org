@@ -112,3 +112,8 @@ test("the command table runs the server as agent-org mcp, and every tool it offe
   assert.equal(COMMANDS.mcp, "mcp/server.ts");
   assert.deepEqual(boardTools(fakeBoard({})).map(({ name }) => name), [...MCP_TOOL_NAMES]);
 });
+
+test("A11-479: no tool types into a pane or answers a prompt: a person answers it in the run's terminal", () => {
+  const writers = boardTools(fakeBoard({})).map(({ name }) => name).filter((name) => /send|type|keys|press|answer_prompt|trust/.test(name));
+  assert.deepEqual(writers, []);
+});

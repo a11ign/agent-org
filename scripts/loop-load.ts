@@ -48,6 +48,8 @@ const PULL_RECORD_READ = "/api/pulls/record?pull=https%3A%2F%2Fgithub.com%2Fa11i
 const BOARD_LOG_READ = `/api/board-log?since=${Date.now() - 3_600_000}&kind=fill`;
 /** The host's health (A11-478): its load, cores, services and update status. */
 const HOST_READ = "/api/host";
+/** The end of a run's terminal (A11-479), as `pane {key}` reads it. Where the throwaway board has no run of the key, the 404 is timed all the same. */
+const PANE_READ = "/api/pane?key=NBF-1&lines=40";
 /**
  * Every read route of the instance, and its health: each `GET /api/*` route of `server.ts` and its route modules, and the Assignee scope's page of `/api/tickets`.
  * `loop-load-routes.test.ts` holds this list to the routes the source answers. On this throwaway host `/api/people`, `/api/projects`, `/api/search`, `/api/tickets` and its scope and project pages answer an
@@ -55,13 +57,13 @@ const HOST_READ = "/api/host";
  */
 export const ROUTES = ["/api/config", "/api/settings", "/api/plugins", "/api/pick", "/api/people", "/api/projects", "/api/search?q=queue", "/api/tickets", "/api/tickets?assignee=me", "/api/tickets?project=web", "/api/parents", "/api/queue", "/api/writer",
   "/api/session-asks", "/api/unrouted-waits", "/api/health", "/api/interventions", "/api/flakes", "/api/outcomes", "/api/suggestion?keys=NBF-1",
-  PULL_RECORD_READ, BOARD_LOG_READ, HOST_READ];
+  PULL_RECORD_READ, BOARD_LOG_READ, HOST_READ, PANE_READ];
 /**
  * The GET routes the board thread answers (A11-282): `/api/session-asks` marks each check it lists as sent, a change to the checks file, whose one writer is the board thread; and
- * `/api/pulls/record` (A11-477) reads one pull request through the board's code host, whose plugins are the board thread's (`mcp-routes.ts`), and `/api/board-log` and `/api/host` (A11-478) are answered there too. They are
+ * `/api/pulls/record` (A11-477) reads one pull request through the board's code host, whose plugins are the board thread's (`mcp-routes.ts`), and `/api/board-log` and `/api/host` (A11-478) and `/api/pane` (A11-479) are answered there too. They are
  * timed and shown, and held to no bound: they wait while the board thread is held, as every write does. A session reads them, never a board page.
  */
-export const BOARD_THREAD_ROUTES: readonly string[] = ["/api/session-asks", PULL_RECORD_READ, BOARD_LOG_READ, HOST_READ];
+export const BOARD_THREAD_ROUTES: readonly string[] = ["/api/session-asks", PULL_RECORD_READ, BOARD_LOG_READ, HOST_READ, PANE_READ];
 
 /** A free port on 127.0.0.1, found by binding port 0 and letting it go. */
 function freePort(): Promise<number> {
