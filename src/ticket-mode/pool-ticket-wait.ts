@@ -83,7 +83,7 @@ function cycleMates(cycles: readonly WaitCycle[], key: string): ReadonlySet<stri
 }
 
 /**
- * Read where each ticket a queued stopped run waits on stands, when the tracker's blockers, once read, do not list it: the hold lets go of it once it is completed or canceled (`waitsOn`). At most once a minute per
+ * Read where each ticket a queued stopped run waits on stands, when the tracker's blockers, once read, do not list it: the hold lets go of it once it is completed, canceled or a duplicate (`waitsOn`, A11-497). At most once a minute per
  * run, and not once its wait has ended. A refused read changes nothing, and the next tick asks again.
  */
 async function readUnlisted(ctx: PoolContext, due: readonly Readonly<{ entry: Entry; keys: readonly string[] }>[]): Promise<void> {

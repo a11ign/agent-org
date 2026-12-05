@@ -215,7 +215,7 @@ export function autoAnswerLineOf(entry: Pick<RunEntry, "autoAnswer">): AutoAnswe
   return { text, sources: answered.sources.map(({ label, url }) => ({ label, href: safeHref(url ?? "") })), overruled };
 }
 
-/** The keys of the queued tickets that wait on a crashed run of ticket `key`, or none when the run is not a crashed one (A11-399). A ticket whose card says a person or its worker decides about `key` (canceled, a duplicate, stopped for) does not wait on the crash. */
+/** The keys of the queued tickets that wait on a crashed run of ticket `key`, or none when the run is not a crashed one (A11-399). A ticket whose blocker `key` will never finish (canceled, a duplicate: it holds nothing, A11-497) or that its worker stopped for does not wait on the crash. */
 const waitingOnCrashed = (key: string, entries: QueueView["entries"]): string[] =>
   crashedRunOf(key, entries) === null ? [] : entries.filter((other) => other.phase === "queued" && waitsOn(other, entries).some((blocker) => blocker.key === key && isCrashedBlocker(other, blocker, entries))).map((other) => other.ticket.key);
 
