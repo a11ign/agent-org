@@ -3,6 +3,7 @@
 import { hostname } from "node:os";
 import { dirname, join } from "node:path";
 import { realExecAsync } from "../../plugins/active.ts";
+import { attempt, attemptAsync } from "../../lib/attempt.ts";
 import { log, messageOf } from "../pool-state.ts";
 import { toolPinOf } from "../pool-pin.ts";
 import { fileCapabilityRequests, fileFollowUps, queueCheckRuns } from "../pool-check-runs.ts";
@@ -29,7 +30,7 @@ import { afterMergeChecksPath, changeChecks, loadChecks, saveChecks } from "./st
 export async function syncAfterMergeChecks(ctx: PoolContext): Promise<void> {
   const { settings, store, now } = ctx;
   const path = afterMergeChecksPath(settings.stateDir);
-  try {
+  const swept = await attemptAsync(async () => {
     const runs = store.get().entries;
     const planned = plansOf(ctx, ticketsToSeed(loadChecks(path), runs));
     const seeded = changeChecks(path, (before) => pruneChecks(seedChecks(before, runs, now(), planned), now(), listedIds(runs)));
@@ -39,9 +40,8 @@ export async function syncAfterMergeChecks(ctx: PoolContext): Promise<void> {
     fileFollowUps(ctx, followUpsSaid);
     fileCapabilityRequests(ctx, capabilitiesSaid);
     await postCloses(ctx, path, unpostedChecks(loadChecks(path)).map(({ id }) => id));
-  } catch (err) {
-    log(`the After-merge checks in ${path} could not be swept: ${messageOf(err)}`);
-  }
+  });
+  if (!swept.ok) log(`the After-merge checks in ${path} could not be swept: ${messageOf(swept.error)}`);
 }
 
 /** The checks whose follow-up could not be filed, said once. */
@@ -76,11 +76,9 @@ async function closeWhatTheBoardSaw(ctx: PoolContext, path: string, file: Checks
 function plansOf(ctx: PoolContext, keys: ReadonlySet<string>): Map<string, readonly PlannedCheck[]> {
   const planned = new Map<string, readonly PlannedCheck[]>();
   for (const key of keys) {
-    try {
-      planned.set(key, plannedChecksLeniently([...planTexts(ctx, key)]));
-    } catch (err) {
-      log(`${key}: ${messageOf(err)}, so its After-merge checks run as agent checks`);
-    }
+    const read = attempt(() => plannedChecksLeniently([...planTexts(ctx, key)]));
+    if (read.ok) planned.set(key, read.value);
+    else log(`${key}: ${messageOf(read.error)}, so its After-merge checks run as agent checks`);
   }
   return planned;
 }

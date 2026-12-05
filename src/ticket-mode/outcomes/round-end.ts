@@ -8,6 +8,7 @@ import type { Entry } from "../queue/queue-entries-and-outcomes.ts";
 import { pullsOf } from "../board-view/view-types-and-filters.ts";
 import { type OutcomeRecord, outcomeRecordOf, type OutcomeRound, type OutcomeRun, type OutcomeSubject } from "./outcome-record.ts";
 import { batchShare, inputOutputOf, roundTokens, type TranscriptRead } from "./round-tokens.ts";
+import { withoutKeys } from "../../lib/without-keys.ts";
 
 /** What the end of a round records for one ticket of the run: its run with the round added, the tokens its Properties show, and its outcome record, or why there is none. */
 export type RoundEnd = Readonly<{ outcomeRun: OutcomeRun; tokens?: Readonly<{ input: number; output: number }> } & ({ record: OutcomeRecord } | { unread: string })>;
@@ -43,7 +44,7 @@ export function roundEndsOf({ members, watched, read, outcomeOf, pulls, session,
     const startedAt = member.startedAt === undefined || (previousEnd !== undefined && member.startedAt < previousEnd) ? null : member.startedAt;
     const tokens = spent === null || batch === undefined ? spent : batchShare(spent, index, members.length);
     const round: OutcomeRound = { startedAt, endedAt: now, outcome: outcomeOf(member.ticket.key), ...(session === undefined ? {} : { session }), ...(unread === null ? {} : { unread }), ...(tokens === null ? {} : { tokens }) };
-    const { batch: _earlier, ...carried } = before ?? {};
+    const carried = before === undefined ? {} : withoutKeys(before, "batch");
     const outcomeRun: OutcomeRun = { ...carried, since: before?.since ?? member.ciSince ?? member.startedAt ?? now, rounds: [...(before?.rounds ?? []), round],
       ...(batch === undefined ? {} : { batch: { id: batch, share: index + 1, of: members.length } }) };
     const record = outcomeRecordOf(outcomeSubjectOf(member, pulls), outcomeRun);

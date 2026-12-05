@@ -13,6 +13,7 @@
 // its lessons as they were, but for those that expire.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { attemptAsync } from "../../lib/attempt.ts";
 import type { ExecResult } from "../../plugins/manifest.ts";
 import { latestOutcomes, outcomesPath, readOutcomes } from "../outcomes/outcome-record.ts";
 import type { RunEvent } from "../queue/run-log.ts";
@@ -91,11 +92,8 @@ export async function runRetro(deps: RetroDeps, now: number): Promise<void> {
   const evidence = retroEvidence({ records: latestOutcomes(readOutcomes(outcomesPath(deps.stateDir))), runLog: deps.runLog(), since: now - RETRO_DAYS * DAY_MS });
   const repos = [...new Set([...evidence.keys(), ...reposWithLessons(deps.stateDir)])].sort();
   for (const repo of repos) {
-    try {
-      await retroOne(deps, repo, evidence.get(repo) ?? [], now);
-    } catch (error) {
-      deps.log(`the retro of ${repo} failed: ${(error as Error).message}`);
-    }
+    const ran = await attemptAsync(() => retroOne(deps, repo, evidence.get(repo) ?? [], now));
+    if (!ran.ok) deps.log(`the retro of ${repo} failed: ${(ran.error as Error).message}`);
   }
 }
 

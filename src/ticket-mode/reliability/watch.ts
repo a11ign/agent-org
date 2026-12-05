@@ -7,6 +7,7 @@
 //
 // A TICKET THAT LEAVES COMPLETED IS NOT THE WATCH'S: a person, or the board's own reopen, put it back to work. The watch then waits for it to be completed again, and starts over from that close.
 import { breaches, type FigureSpec } from "./figures.ts";
+import { withoutKeys } from "../../lib/without-keys.ts";
 
 /** What a watch is doing: waiting for the ticket to be completed (`open`), watching its figure (`watching`), breached and not yet reopened (`breached`), reopened by the board (`reopened`), or its window closed clean (`held`). */
 export type WatchState = "open" | "watching" | "breached" | "reopened" | "held";
@@ -92,19 +93,19 @@ function counted(watch: Watch, reading: Reading): Watch {
 
 /** The watch with the release noted for its last fix forgotten: a ticket put back to work after it was completed has a new fix to come, and the release noted for the old one says nothing of it. */
 function withoutFixRelease(watch: Watch): Watch {
-  const { releaseAtFix: _fix, ...rest } = watch;
+  const rest = withoutKeys(watch, "releaseAtFix");
   return rest;
 }
 
 /** The watch with its window thrown away: the ticket is at work again, and the watch begins at its next close. */
 function restarted(watch: Watch): Watch {
-  const { closedAt: _closed, began: _began, last: _last, peak: _peak, breach: _breach, closeTakenForFix: _byHand, ...rest } = watch;
+  const rest = withoutKeys(watch, "closedAt", "began", "last", "peak", "breach", "closeTakenForFix");
   return { ...rest, state: "open", reads: 0 };
 }
 
 /** The watch with the ticket moved out of its completed state at `now`: reopened, with its comment and its place on the queue still to do. PURE. */
 export function reopened(watch: Watch, now: number): Watch {
-  const { releaseAtFix: _fix, closeTakenForFix: _byHand, ...rest } = watch;
+  const rest = withoutKeys(watch, "releaseAtFix", "closeTakenForFix");
   return { ...rest, state: "reopened", reopens: watch.reopens + 1, reopenedAt: now, commented: false, queued: false };
 }
 

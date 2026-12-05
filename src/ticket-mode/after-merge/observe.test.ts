@@ -7,6 +7,7 @@ import type { Queue } from "../queue/queue-entries-and-outcomes.ts";
 import type { RunEvent } from "../queue/run-log.ts";
 import { closeObserved, filedKeys, observed, observedChecks, watchesSweep, withFiledBaselines, type ObserveFacts, type ObserveSpec } from "./observe.ts";
 import { emptyChecks, EVIDENCE_CHARS, type CheckRecord, type ChecksFile } from "./checks.ts";
+import { withoutKeys } from "../../lib/without-keys.ts";
 
 const LISTED = 10_000;
 const PULL = "https://github.com/a11ign/lab/pull/12";
@@ -72,7 +73,7 @@ test("A11-277: a check not open, or not watched, is never passed by the board, a
   const review = watching({ kind: "review", url: PULL });
   const seen = facts({ reviewOn: () => "APPROVED" });
   assert.equal(observed({ ...review, state: "failed" }, seen), null);
-  const { observe: _none, ...unwatched } = review;
+  const unwatched = withoutKeys(review, "observe");
   assert.equal(observed(unwatched, seen), null);
   const long = watching({ kind: "review", url: `https://github.com/a11ign/lab/pull/${"1".repeat(EVIDENCE_CHARS)}` });
   assert.equal(observed(long, seen)?.length, EVIDENCE_CHARS);

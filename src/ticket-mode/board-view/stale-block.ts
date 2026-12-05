@@ -11,6 +11,7 @@
 import { pullLabel } from "./pull-label.ts";
 import { isParked, isWatched } from "./pull-status-and-notes.ts";
 import { openPulls, type PullHead, type ViewEntry } from "./view-types-and-filters.ts";
+import { withoutKeys } from "../../lib/without-keys.ts";
 
 /** A stand-off as the board reads it (A11-290). */
 type ViewStandoff = NonNullable<ViewEntry["standoff"]>;
@@ -27,7 +28,7 @@ export const isStaleBlockNote = (text: string | undefined): boolean => text !== 
 /** The heads of one run's pull requests as the watch read them now, each blocked one stamped with when the board first saw it blocked at that head: kept from `before` while the head and the block stay, else `now`. PURE. */
 export function stampedBlocks(heads: Readonly<Record<string, PullHead>>, before: Readonly<Record<string, PullHead>> | undefined, now: number): Readonly<Record<string, PullHead>> {
   return Object.fromEntries(Object.entries(heads).map(([url, head]) => {
-    const { blockedSince: _earlier, ...unstamped } = head;
+    const unstamped = withoutKeys(head, "blockedSince");
     if (head.review !== "changes-requested") return [url, unstamped];
     const earlier = before?.[url];
     const kept = earlier?.head === head.head && earlier.review === "changes-requested" ? earlier.blockedSince : undefined;

@@ -20,6 +20,7 @@ import { ciViewOf } from "./view.ts";
 import { holdReason, warnPrompt } from "./budget.ts";
 import { PUSH_ONCE_RULE } from "./rules.ts";
 import { runsOf } from "./store.ts";
+import { withoutKeys } from "../../lib/without-keys.ts";
 
 const KEY = "NBF-1";
 const REPOSITORY = "a11ign/nbl-ui-netbox";
@@ -41,7 +42,7 @@ async function board({ budget = 10, runs = [] as BranchCiRun[], readsBranches = 
   const made = poolFixture({ keys: [KEY, ...Array.from({ length: others }, (_, n) => `NBF-${n + 2}`)], now: () => clock, tickets: { ciBudgetMinutes: budget }, max: 10 });
   const fake = createFakeCodeHost();
   fake.branchCi.runs.set(branchCiKey(REPOSITORY, BRANCH), runs);
-  const { readBranchCi: _reads, ...older } = fake;
+  const older = withoutKeys(fake, "readBranchCi");
   const codeHost: CodeHost = readsBranches ? fake : older;
   /** Set to herdr's message to have it refuse every prompt to a pane with it. */
   const prompting: { refusal: string | null } = { refusal: null };

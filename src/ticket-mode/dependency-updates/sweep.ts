@@ -10,7 +10,8 @@
 import type { DependencyPull } from "../../plugins/contracts/code-host.ts";
 import { classifyDependencyPull, majorKey, type MajorUpdate } from "./classify.ts";
 import { due, firstLine, sayOnce, type DependencySweepDeps, type SweepContext } from "./context.ts";
-import { loadState, saveState } from "./filed.ts";
+import { attempt } from "../../lib/attempt.ts";
+import { loadState, saveState, type DependencyState, type Entry } from "./filed.ts";
 import { watchGroup } from "./red-group.ts";
 import { requestTicket, type TicketRequest } from "./request.ts";
 import { settleRequests } from "./settle.ts";
@@ -34,14 +35,25 @@ export function dependencyUpdateSweep(deps: DependencySweepDeps): () => Promise<
 }
 
 async function sweepOnce(deps: DependencySweepDeps, memory: SweepContext["memory"]): Promise<void> {
-  let ctx: SweepContext;
-  try {
-    const state = loadState(deps.statePath);
-    ctx = { deps, state, commit: () => saveState(deps.statePath, state), memory };
-  } catch (err) {
-    sayOnce({ deps, memory }, `dependency updates: ${deps.statePath} cannot be read (${firstLine(err)}), so no ticket is asked for: fix or delete it`);
+  const read = attempt(() => loadState(deps.statePath));
+  if (!read.ok) {
+    sayOnce({ deps, memory }, `dependency updates: ${deps.statePath} cannot be read (${firstLine(read.error)}), so no ticket is asked for: fix or delete it`);
     return;
   }
+  const state = read.value;
+  const commit = (): void => saveState(deps.statePath, state);
+  const record = (key: string, entry: Entry): void => {
+    state.tickets[key] = entry;
+  };
+  const recordRerun = (recorded: string, head: string): void => {
+    state.reruns[recorded] = head;
+    commit();
+  };
+  const forgetReruns = (recorded: readonly string[]): void => {
+    for (const each of recorded) delete state.reruns[each];
+    if (recorded.length > 0) commit();
+  };
+  const ctx: SweepContext = { deps, state, commit, memory, record, recordRerun, forgetReruns };
   await settleRequests(ctx);
   if (deps.codeHost.openDependencyPulls === undefined) {
     sayOnce(ctx, "dependency updates: the code host cannot list the dependency bot's pull requests, so none becomes a ticket");
@@ -101,7 +113,7 @@ function repositoriesOf(ctx: SweepContext): readonly string[] {
 
 /** One repository's open pull requests: each is skipped, asked for as a major, or watched as a group. */
 async function sweepRepository(ctx: SweepContext, ask: (request: TicketRequest) => Promise<void>, { repository, pulls, self }: Readonly<{ repository: string; pulls: readonly DependencyPull[]; self: string }>): Promise<void> {
-  forgetClosed(ctx, repository, pulls);
+  ctx.forgetReruns(closedReruns(ctx.state, repository, pulls));
   for (const pull of pulls) {
     const update = classifyDependencyPull(pull);
     if (update.kind === "skip") sayOnce(ctx, `dependency updates: ${pull.url} is left alone: ${update.reason}`);
@@ -116,10 +128,8 @@ async function askMajor({ deps, state }: SweepContext, ask: (request: TicketRequ
   if (due(state.tickets[key], deps.now())) await ask({ key, repository, request: (team) => majorRequest({ team, repository, url: pull.url, headRefName: pull.headRefName, body: pull.body, update }) });
 }
 
-/** A pull request that is no longer open forgets the head it was rerun at, so a pull request number never carries a record into another life. */
-function forgetClosed({ state, commit }: SweepContext, repository: string, open: readonly DependencyPull[]): void {
+/** The reruns recorded for pull requests of `repository` that are no longer open, to be forgotten, so a pull request number never carries a record into another life. PURE. */
+function closedReruns(state: DependencyState, repository: string, open: readonly DependencyPull[]): string[] {
   const live = new Set(open.map(({ number }) => `${repository}#${number}`));
-  const gone = Object.keys(state.reruns).filter((recorded) => recorded.startsWith(`${repository}#`) && !live.has(recorded));
-  for (const recorded of gone) delete state.reruns[recorded];
-  if (gone.length > 0) commit();
+  return Object.keys(state.reruns).filter((recorded) => recorded.startsWith(`${repository}#`) && !live.has(recorded));
 }
