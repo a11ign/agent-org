@@ -1132,10 +1132,16 @@ test("NO SEARCH (#3644): no source of src/trace/ reads the search API; the scan 
   assert.equal(callsSearchApi('ghApi(["-X", "GET", "search/issues", "-f", "q=repo:a/b is:pr"])'), true, "POSITIVE CONTROL: the marker notices the call it is looking for, so the empty list above is the sources and not a scan that finds nothing");
 });
 
-test("GH LEDGER (#3516): the run reads the gh ledgers after the transcripts, keys the calls to the turns it just read, and a second run reads nothing; the report summarises the calls and prints none", () => {
-  const dir = tmpDir("trace-gh-ledger-");
+/** A directory holding one worker's transcript, `projects/p/worker-9001.jsonl`, as a run's `root` reads it under `projects/`. */
+const workerTree = (prefix: string): string => {
+  const dir = tmpDir(prefix);
   mkdirSync(join(dir, "projects", "p"), { recursive: true });
   writeFileSync(join(dir, "projects", "p", "worker-9001.jsonl"), WORKER);
+  return dir;
+};
+
+test("GH LEDGER (#3516): the run reads the gh ledgers after the transcripts, keys the calls to the turns it just read, and a second run reads nothing; the report summarises the calls and prints none", () => {
+  const dir = workerTree("trace-gh-ledger-");
   const shell = "/usr/bin/zsh -c source /home/agent/.claude/shell-snapshots/snapshot-zsh-1791154712872-8w57yj.sh 2>/dev/null || true";
   // The id on a line is the transcript's file name (`CLAUDE_CODE_SESSION_ID`), here `worker-9001`; a line with no id is a unit's or one of before the wrapper wrote it.
   const call = (time: string, resource: string, cost: string|number, id = "worker-9001") => ["2026-10-04T" + time + "Z", "a11ign-ai-workers", resource, cost, 0, "issue view", "w1AX", shell, ...(id ? [id] : [])].join("\t");
@@ -1155,6 +1161,33 @@ test("GH LEDGER (#3516): the run reads the gh ledgers after the transcripts, key
   assert.match(text, /gh ledgers: 0 read .*1 unchanged/);
   assert.doesNotMatch(text, /gh-ledger {2,}/, "a call is summarised, never one line of the trace");
   assert.match(text, /6 events \(0 from GitHub\), 3 turns across 1 sessions \(worker-9001\)/, "and a call is not an event of the row's listing, a turn, or a session: `gh-ledger` is a source");
+});
+
+test("LIGHT RUNS (A11-514): the clock's `--ingest` reads the store light between hourly re-keying runs and leaves seat-wake outcomes to the hourly run, which reads it whole", () => {
+  const dir = workerTree("trace-light-run-");
+  const shell = "/usr/bin/zsh -c true";
+  const ledgerFile = join(dir, "gh-calls.tsv");
+  writeFileSync(ledgerFile, `${["2026-10-04T10:00:15Z", "a11ign-ai-workers", "graphql", 3, 0, "issue view", "w1AX", shell, "worker-9001"].join("\t")}\n`);
+  // A prompt:session log that cannot be read: only a run that goes on to settle the wakes reads it, so its failure in the report says the settlement ran.
+  const unreadablePromptLog = join(dir, "prompt-session-log");
+  mkdirSync(unreadablePromptLog);
+  const fullReads: string[] = [];
+  const run = (now: string) => ingestTranscripts({ root: join(dir, "projects"), since: 0, ledger: LEDGER, rowRepo: ROW_REPO, storePath: join(dir, "events.ndjson"), ghLedgers: [ledgerFile], promptLogs: [unreadablePromptLog], now: at(now), light: true }, (path) => {
+    fullReads.push(path);
+    return readStore(path);
+  });
+  const settled = (report: { outcomes?: { failed: string[] } }) => (report.outcomes?.failed ?? []).some((line) => line.includes("a prompt:session log cannot be read"));
+
+  const first = run("2026-10-04T12:00:00Z").report;
+  assert.deepEqual([first.rekeyed, first.light, fullReads.length, settled(first)], [true, false, 1, true], "no re-key yet on this store: the run is the hourly one, reads the store whole and settles the wakes");
+
+  const second = run("2026-10-04T12:05:00Z");
+  assert.deepEqual([second.report.rekeyed, second.report.light, fullReads.length, settled(second.report)], [false, true, 1, false], "five minutes on: a light run, which never reads the store whole and leaves the wakes to the hourly run");
+  assert.equal(second.store.events.some((event) => event.kind === "gh_call"), false, "the light read holds no gh_call event");
+  assert.equal(readFileSync(join(dir, "events.ndjson"), "utf8").split("\n").filter((line) => line.includes('"kind":"gh_call"')).length, 1, "and appends no second copy of the call it holds by id only");
+
+  const third = run("2026-10-04T13:00:00Z").report;
+  assert.deepEqual([third.rekeyed, third.light, fullReads.length, settled(third)], [true, false, 2, true], "an hour after the last re-key: the full run again, whole read and settlement both");
 });
 
 const DEFERRED_PR = "orchestrator/pr-review-blocked/pr-9100";
