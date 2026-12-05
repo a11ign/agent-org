@@ -1,5 +1,5 @@
 // @ts-check
-// module: the code host contract's suite (A11-158; A11-167 adds `readMergedFindings`; A11-160 adds the checks, the review claim, the verdict door and the optional `rows`; A11-240 adds `pullsNaming`; A11-255 adds `openDependencyPulls`; A11-249 adds `readClosedWork`; A11-264 adds `readQueueFailure`, `holdFromQueue` and the queue of `readPullFeedback`; A11-477 adds `readPullRecord` and `readOpenWork`) -- `runCodeHostConformance(host, probe)` is the only definition of "a code host"
+// module: the code host contract's suite (A11-158; A11-167 adds `readMergedFindings`; A11-160 adds the checks, the review claim, the verdict door and the optional `rows`; A11-240 adds `pullsNaming`; A11-255 adds `openDependencyPulls`; A11-249 adds `readClosedWork`; A11-264 adds `readQueueFailure`, `holdFromQueue` and the queue of `readPullFeedback`; A11-477 adds `readPullRecord` and `readOpenWork`; A11-506 the record's `labels`) -- `runCodeHostConformance(host, probe)` is the only definition of "a code host"
 //
 // EVERY READ ANSWERS `null` FOR "COULD NOT ASK", NEVER FOR "THERE IS NONE": that is the property a caller relies on, so the suite asks about a pull request the host
 // does not have and requires `null`. The caller seeds what the probe names: an open pull request the host holds (`pull`) with the repository it is in
@@ -618,6 +618,14 @@ const CONDITIONAL: Readonly<Record<string, Conditional<Subject>>> = {
       expect([record.reviews, record.inlineComments, record.checks, record.overlapping].every(Array.isArray) && record.files.every(isString) && typeof record.filesComplete === "boolean" && typeof record.overlapComplete === "boolean",
         "a record's reviews, inline comments, checks, files and overlapping pull requests must be lists, with filesComplete and overlapComplete");
       expect(record.overlapping.every((other) => isString(other.url) && other.url !== probe.pull && other.sharedFiles.length > 0), "an overlapping pull request is another one, and shares at least one file");
+    },
+  },
+  "readPullRecord's labels, when given, are the names of the pull request's labels": {
+    applies: ({ host }) => typeof host.readPullRecord === "function",
+    reason: "the code host has no readPullRecord, which is optional (contract 4.4)",
+    run: async ({ host, probe }) => {
+      const labels = (await host.readPullRecord!(probe.pull))?.labels;
+      expect(labels === undefined || (Array.isArray(labels) && labels.every(isString)), "a record's labels, when given (contract 4.6), must be a list of names");
     },
   },
   "readRepoPath answers missing for a path the host has none of, a file's text, and a directory's entries": {

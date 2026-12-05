@@ -1,7 +1,7 @@
 // @ts-check
 // module: the fake code host's full read of a pull request and of what an open one holds (code host contract 4.4, A11-477)
 //
-// FOR TESTS. `readPullRecord` answers a record built from the `FakePull` a test seeded, with what the test seeded under `record` laid over it; `readOpenWork` answers the `closedWork` seed of an OPEN pull request, as `readClosedWork`
+// FOR TESTS. `readPullRecord` answers a record built from the `FakePull` a test seeded, with no labels (contract 4.6) and what the test seeded under `record` laid over it (`labels: undefined` for a host of 4.5, which reports none); `readOpenWork` answers the `closedWork` seed of an OPEN pull request, as `readClosedWork`
 // answers it for a closed one. A pull request the fake does not hold is null for both, as a host answers an address it cannot read; so is a pull request seeded with `record: null`, or `closedWork: null`, which a test uses for a host that cannot be asked.
 import type { ClosedCommit, ClosedWork, CodeHost } from "../contracts/code-host.ts";
 import { MAX_OVERLAPPING, type PullRecord } from "../contracts/code-host-pull-record.ts";
@@ -51,7 +51,7 @@ function recordOf(url: string, pull: HeldPull, pulls: ReadonlyMap<string, HeldPu
   return {
     url, repository: pull.repository, number: pull.number, title: `Pull request ${pull.number}`, body: pull.body ?? "", author: "fake-author", state: pull.state, draft: false, base: pull.base, branch: branchOf(pull), head: pull.head,
     merge: { mergeable: "mergeable", mergeState: "CLEAN", reviewDecision: null, armed: false, queued: false },
-    reviews: [], inlineComments: [], checks: [], files: pull.files, filesComplete: true, overlapping, overlapComplete: true,
+    reviews: [], inlineComments: [], checks: [], files: pull.files, filesComplete: true, overlapping, overlapComplete: true, labels: [],
     ...pull.record,
   };
 }

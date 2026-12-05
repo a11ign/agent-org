@@ -1,5 +1,5 @@
 // @ts-check
-// module: one pull request read in full, of the code host contract, version 4.4 (A11-477) -- what `readPullRecord` answers
+// module: one pull request read in full, of the code host contract, version 4.4 (A11-477), with its labels since 4.6 (A11-506) -- what `readPullRecord` answers
 //
 // Its types and the one limit they share, beside `code-host.ts` (whose public surface is full): it imports nothing at run time.
 import type { ReviewDecision } from "./code-host.ts";
@@ -39,6 +39,8 @@ export type PullRecord = Readonly<{
   checks: readonly PullRecordCheck[];
   files: readonly string[]; filesComplete: boolean;
   overlapping: readonly OverlappingPull[]; overlapComplete: boolean;
+  /** The names of the pull request's labels (contract 4.6, OPTIONAL): absent from a plugin of 4.5, which reports none, and when the host listed them in part, so a reader that needs them (`arm`'s hold check) cannot rule a `hold:` label out. */
+  labels?: readonly string[];
 }>;
 
 /** The most overlapping pull requests a record names. */

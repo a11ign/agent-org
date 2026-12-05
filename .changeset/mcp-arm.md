@@ -1,0 +1,5 @@
+---
+"agent-org": minor
+---
+
+`agent-org mcp` asks the arm bot for an approved, green pull request that sits out of the merge queue (A11-506). `arm` takes a pull request, a ticket key and `confirm: true`. The board's new arm route refuses, naming every unmet condition, unless the pull request is open, into the default branch, approved at its head or at an equal patch, green on its required checks and carries no `hold:` label. It then records the decision in the ticket's Decisions, and only after that dispatches the repository's `auto-arm.yml`, which arms a plain pull request with auto-merge and merges a stacked one with the stack merge. The tool waits up to 90 s and says whether the pull request reached the merge queue. agent-org never merges it. Code host contract 4.6 adds the optional `PullRecord.labels`, which the GitHub plugin reads in the snapshot it already makes; a 4.5 plugin still loads, and `arm` then refuses, since a hold cannot be ruled out. The ticket hook refuses the route to every run.

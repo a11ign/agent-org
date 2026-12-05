@@ -1,5 +1,5 @@
 // no-token: none -- the hook's verdict is pure; nothing is run
-// Runs never read or close a pull request through the board (A11-477): the hook refuses the two `/api/pulls/` routes in a Bash command, and close_pr by name under any server.
+// Runs never read, close or arm a pull request through the board (A11-477, A11-506): the hook refuses the three `/api/pulls/` routes in a Bash command, and close_pr by name under any server.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { testEach } from "../lib/test-each.ts";
@@ -11,6 +11,7 @@ testEach("a run may not call a pull request route of the board from Bash", [
   { name: "the read", command: "curl -s 'http://127.0.0.1:7317/api/pulls/record?pull=lab%237' -H 'x-ticket-token: k'" },
   { name: "the close", command: "curl -X POST http://127.0.0.1:7317/api/pulls/close -d '{\"pull\":\"lab#7\",\"confirm\":true}'" },
   { name: "the close from node", command: "node -e \"fetch('http://localhost:7317/api/pulls/close', { method: 'POST' })\"" },
+  { name: "the arm (A11-506)", command: "curl -X POST http://127.0.0.1:7317/api/pulls/arm -d '{\"pull\":\"lab#7\",\"key\":\"A11-1\",\"confirm\":true}'" },
 ], ({ command }) => {
   const verdict = toolVerdict("Bash", { command });
   assert.equal(verdict.code, 2, command);
@@ -28,6 +29,8 @@ testEach("a repository's own api/pulls/close or record file is let through: only
   { name: "record.ts", command: "git add web/api/pulls/record.ts" },
   { name: "a close folder", command: "vim app/api/pulls/close/route.ts" },
   { name: "a closed file", command: "cat app/api/pulls/closed.ts" },
+  { name: "an arm folder", command: "vim app/api/pulls/arm/route.ts" },
+  { name: "an armed file", command: "cat app/api/pulls/armed.ts" },
 ], ({ command }) => {
   assert.deepEqual(toolVerdict("Bash", { command }), { code: 0, say: [] });
 });
@@ -41,10 +44,12 @@ testEach("a run may not call the pull request tools, under agent-org or, for clo
   { name: "pr under agent-org", toolName: "mcp__agent-org__pr" },
   { name: "close_pr under agent-org", toolName: "mcp__agent-org__close_pr" },
   { name: "close_pr under another name", toolName: "mcp__board__close_pr" },
+  { name: "arm under agent-org (A11-506)", toolName: "mcp__agent-org__arm" },
 ], ({ toolName }) => {
   assert.equal(toolVerdict(toolName, {}, { connectors: EVERY_CONNECTOR }).code, 2, toolName);
 });
 
-test("another server's pr tool stays the connector allow-list's to decide", () => {
+test("another server's pr or arm tool stays the connector allow-list's to decide", () => {
   assert.deepEqual(toolVerdict("mcp__github__pr", {}, { connectors: EVERY_CONNECTOR }), { code: 0, say: [] });
+  assert.deepEqual(toolVerdict("mcp__robot__arm", {}, { connectors: EVERY_CONNECTOR }), { code: 0, say: [] });
 });
