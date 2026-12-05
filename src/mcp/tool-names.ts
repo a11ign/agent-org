@@ -12,7 +12,7 @@ export const MCP_SERVER_NAME = "agent-org";
 
 /** Every tool the server offers, read tools first. */
 export const MCP_TOOL_NAMES = [
-  "board_status", "needs_attention", "ticket", "search_tickets", "run_log", "board_log",
+  "board_status", "needs_attention", "ticket", "search_tickets", "run_log", "board_log", "pane",
   "answer_session_ask", "queue", "retry", "respond", "approve", "stop", "remove", "pause", "unpause", "add_decision",
   "file_ticket", "comment", "set_state", "link",
   "pr", "close_pr",

@@ -105,6 +105,7 @@ import { applyEdit, discardEdit, dismiss, remove, respond, retryRun, stop, stopW
 import { cloneMissing } from "./pool-org-repos.ts";
 import { closesSettledWithin } from "./pool-close.ts";
 import { answer, type Answer } from "./pool-answer.ts";
+import { readPaneTail } from "./pool-pane-read.ts";
 import { close } from "./pool-settle.ts";
 import { tick, watchFeedback } from "./pool-watch.ts";
 import { watchKeptPulls } from "./pool-base-merge.ts";
@@ -171,6 +172,8 @@ export function createPool(store: QueueStore, deps: PoolDeps) {
     cloneMissing: () => cloneMissing(ctx),
     /** A person's answer to the run waiting on them: written into the ticket's Decisions, then sent to the run (A11-250). */
     answer: (key: string, given: Answer) => answer(ctx, key, given),
+    /** The last `lines` lines of the terminal of `key`'s run, read only, for the person's `pane` tool (A11-479); null when the board has no run of `key`. */
+    readPane: (key: string, lines: number) => readPaneTail(ctx, key, lines),
     remove: (key: string) => remove(ctx, key),
     reconcile: () => reconcile(ctx),
     ensureSession: () => ensureSession(ctx),

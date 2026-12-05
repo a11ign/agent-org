@@ -1,0 +1,10 @@
+# RECONSTRUCTION, not a capture: `IDLE` of `safety-prompt-fixture.ts` under a few lines of output, an agent at its prompt with no dialog (A11-479).
+● Opened the pull request; its checks are running.
+● Wrote the outcome file.
+
+● The change is in.
+
+╭────────────────────────────────╮
+│ > Try "fix lint errors"        │
+╰────────────────────────────────╯
+  ? for shortcuts

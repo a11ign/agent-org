@@ -96,3 +96,30 @@ test("with the health route unread, the not-starting check is skipped and the re
   const items = attentionItems({ asks: [A11_256_ASK], queue: queueOf([QUEUED]), health: null }, NOW);
   assert.deepEqual(items.map(({ kind }) => kind), ["session-ask"]);
 });
+
+/** The one item `entry` alone is listed as, asserted to be a Needs-you item. */
+function needsYouItemOf(entry: ViewEntry) {
+  const [item] = attentionItems({ asks: [], queue: queueOf([entry]), health: quiet }, NOW);
+  assert.equal(item.kind, "needs-you");
+  return item;
+}
+
+test("A11-479: a running run that reads Needs you on a dialog names its pane, and points at pane for the text", () => {
+  const item = needsYouItemOf({ ticket: { key: "A11-468", url: "u", branch: "b" }, phase: "running", startedAt: NOW - HOUR, workspace: "w8", pane: "w8-1", waiting: true,
+    prompt: "Claude Code is asking to trust /home/agent/.local/state/agent-org/tickets/A11-468: answer it in the terminal" });
+  assert.match(item.reason, /Claude Code is asking to trust \/home\/agent\/.local\/state\/agent-org\/tickets\/A11-468/);
+  assert.match(item.reason, /; pane w8-1 in workspace w8$/);
+  assert.equal(item.act, "pane(key: \"A11-468\") shows it; no board action: answer the dialog in the run's terminal");
+});
+
+test("A11-479: a finished Needs-you run names no pane, and its act is unchanged", () => {
+  const item = needsYouItemOf({ ...NEEDS_YOU, workspace: "w9", pane: "w9-1" });
+  assert.doesNotMatch(item.reason, /pane/);
+  assert.match(item.act, /^record the person's decision/);
+});
+
+test("A11-479: a Needs-you run that holds no workspace is not pointed at pane, which would answer that it has no terminal", () => {
+  const item = needsYouItemOf({ ticket: { key: "A11-469", url: "u", branch: "b" }, phase: "starting", startedAt: NOW - HOUR, waiting: true, prompt: "a dialog" });
+  assert.doesNotMatch(item.reason, /pane/);
+  assert.equal(item.act, "no board action: answer the dialog in the run's terminal");
+});

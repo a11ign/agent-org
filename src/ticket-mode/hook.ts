@@ -169,10 +169,11 @@ const BOARD_ROUTE_REFUSAL: Refusal = { pattern: /\/api\/queue\/[^\s/'"]+\/[a-z-]
 /** The board's pull request routes (A11-477): a run never reads a pull request through the person's key, nor closes one. Only the two paths, so a repository's own `api/pulls/` files are let through. */
 const BOARD_PULL_ROUTE_REFUSAL: Refusal = { pattern: /\/api\/pulls\/(?:record|close)(?=[?#'"\s\\]|$)/, why: "the board's pull request routes are the person's: a run never closes a pull request through the board" };
 /**
- * The board's log and host routes (A11-478): read only, but every route in `mcp-routes.ts` is the person's. Only the two paths called at an address, after a port (`:4747`, `:$PORT`, `:${PORT}`) or `localhost`/`127.0.0.1`,
- * and ended by a query, a quote, a space or the line's end: a repository's own `api/host.ts` or `api/board-log/` files, and a commit message, grep or folder that names the path, are let through.
+ * The board's log, host and pane routes (A11-478, A11-479): read only, but every route in `mcp-routes.ts` is the person's. Only the three paths called at an address, after a port (`:4747`, `:$PORT`, `:${PORT}`) or
+ * `localhost`/`127.0.0.1`, and ended by a query, a quote, a space or the line's end: a repository's own `api/host.ts`, `api/pane.ts` or `api/board-log/` files, and a commit message, grep or folder that names the path, are let through.
  */
-const BOARD_HOST_ROUTE_REFUSAL: Refusal = { pattern: /(?::\d+|:\$\{?\w+\}?|localhost|127\.0\.0\.1)\/api\/(?:board-log|host)(?=[?#'"\s\\]|$)/, why: "the board's log and host routes are the person's: a run reads the board through its own brief, never through the person's key" };
+const BOARD_HOST_ROUTE_REFUSAL: Refusal = { pattern: /(?::\d+|:\$\{?\w+\}?|localhost|127\.0\.0\.1)\/api\/(?:board-log|host|pane)(?=[?#'"\s\\]|$)/,
+  why: "the board's log, host and pane routes are the person's: a run reads the board through its own brief, never through the person's key" };
 /**
  * `agent-org mcp` (A11-467) is the person's: it drives the board with their key. A run may not START it: the launcher (`agent-org mcp`, also behind `env`, `exec`, `npx`, `pnpm exec`, `timeout` or `ssh <host>`),
  * `bin.ts mcp`, or its file run by node or tsx, each where a command begins (the start of a line, or after `;`, `&`, `|`, `(`, a backquote or `$(`). A command that only NAMES it (a commit message, a pull request title, a

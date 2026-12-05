@@ -1,0 +1,9 @@
+# RECONSTRUCTION, not a capture: a worker mid-suite, as `herdr agent read --source recent` answers it; the 10.20.30.40 line stands for a private address a run's output can show (A11-479).
+● Bash(pnpm run check:changed)
+  ⎿  lint: 4 files, 0 problems
+     typecheck: ok
+     tests: 12 files selected
+● Reading the worker log at http://10.20.30.40:8765/capture
+  ⎿  200 OK
+
+✻ Working… (42s · esc to interrupt)
