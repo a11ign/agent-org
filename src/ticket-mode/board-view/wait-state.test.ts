@@ -38,6 +38,10 @@ test("A11-272: a batch's shared run, which the board never releases, and a wait 
   assert.deepEqual(waitStateProblems(shared), []);
   const over = [parked("A-1", [{ kind: "ticket", key: "B-1" }]), entry("B-1", { phase: "finished", trackerState: "completed" })];
   assert.deepEqual(waitStateProblems(over), []);
+  for (const trackerState of ["canceled", "duplicate"]) {
+    const gone = [parked("A-1", [{ kind: "ticket", key: "B-1" }]), entry("B-1", { phase: "finished", trackerState })];
+    assert.deepEqual(waitStateProblems(gone), [], `a wait on a ${trackerState} ticket is over too, and woken (A11-497)`);
+  }
 });
 
 test("A11-272: the script exits 1 naming the problems on the deadlock, and 0 on the healed board, whether it is given the queue's answer or its entries", () => {

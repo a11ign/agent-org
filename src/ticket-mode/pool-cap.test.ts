@@ -137,15 +137,17 @@ test("A11-343: a planner round that decides nothing, or waits on the run's own t
   assert.match(reason?.kind === "needs-human" ? reason.reason : "", /waits on its own ticket/);
 });
 
-test("A11-343: a wait on a ticket the tracker canceled ends too, so a run is never held for ever", async () => {
-  const { entry, tracker, plannerEnds, pool, reachCap } = await cappedRun();
-  await reachCap();
-  await plannerEnds({ decision: "waiting", ticket: WAITED, reason: "needs its fix" });
-  tracker.seed(fakeTicket(WAITED, { statusType: "canceled" }));
-  await pool.refreshTracker();
-  assert.equal(entry().waitingOnTicket, undefined);
-  assert.match(entry().feedback ?? "", /^NBF-2 was canceled/);
-  await settled();
+test("A11-343: a wait on a ticket the tracker canceled, or marked a duplicate (A11-497), ends too, so a run is never held for ever", async () => {
+  for (const [statusType, said] of [["canceled", /^NBF-2 was canceled/], ["duplicate", /^NBF-2 was marked a duplicate/]] as const) {
+    const { entry, tracker, plannerEnds, pool, reachCap } = await cappedRun();
+    await reachCap();
+    await plannerEnds({ decision: "waiting", ticket: WAITED, reason: "needs its fix" });
+    tracker.seed(fakeTicket(WAITED, { statusType }));
+    await pool.refreshTracker();
+    assert.equal(entry().waitingOnTicket, undefined, statusType);
+    assert.match(entry().feedback ?? "", said);
+    await settled();
+  }
 });
 
 const CAPTURE_JOB = "https://github.com/a11ign/nbl-ui-netbox/actions/runs/7/job/1";

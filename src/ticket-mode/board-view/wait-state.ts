@@ -6,9 +6,10 @@
 // sent to the browser as one script with its relative imports dropped.
 import { cycleSentence, waitCycles } from "./wait-cycles.ts";
 import type { ViewEntry } from "./view-types-and-filters.ts";
+import { waitEndsIn } from "./waits-on.ts";
 
-/** Whether a ticket's work is over on the board: the tracker completed or canceled it, so a wait on it ends at the board's next wake, not at a release. */
-const isOver = (entries: readonly ViewEntry[], key: string): boolean => entries.some(({ ticket, trackerState }) => ticket.key === key && (trackerState === "completed" || trackerState === "canceled"));
+/** Whether a ticket's work is over on the board: the tracker completed it, canceled it or marked it a duplicate ({@link waitEndsIn}), so a wait on it ends at the board's next wake, not at a release. */
+const isOver = (entries: readonly ViewEntry[], key: string): boolean => entries.some(({ ticket, trackerState }) => ticket.key === key && trackerState !== undefined && waitEndsIn(trackerState));
 
 /**
  * Each ticket a run is running and idle in a declared wait on, as the sentence that names it: the board should have queued it behind that ticket. A batch's run is shared by its tickets and the board never releases

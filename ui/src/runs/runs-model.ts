@@ -13,7 +13,7 @@ import { sharedRunNote } from "../../../src/ticket-mode/board-view/run-terminal.
 import { cutListNote } from "../../../src/ticket-mode/board-view/overlap-hold.ts";
 import { cycleNote } from "../../../src/ticket-mode/board-view/wait-cycles.ts";
 import {
-  isParked, overrideNote, rebaseNote, retargetNote, runsShown, shownStatus, stackedOn, stackNote, statusCounts, verdictNote, waitNote, waitsOn, workingNote,
+  isParked, overrideNote, rebaseNote, releasedNote, retargetNote, runsShown, shownStatus, stackedOn, stackNote, statusCounts, verdictNote, waitNote, waitsOn, workingNote,
 } from "../../../src/ticket-mode/board-view/pull-status-and-notes.ts";
 import { crashedHoldsNote, crashedRunOf, isCrashedBlocker } from "../../../src/ticket-mode/board-view/crashed-blockers.ts";
 import { stackedOnItNote, stackWaitNote } from "../../../src/ticket-mode/board-view/stack-wait.ts";
@@ -215,7 +215,7 @@ export function autoAnswerLineOf(entry: Pick<RunEntry, "autoAnswer">): AutoAnswe
   return { text, sources: answered.sources.map(({ label, url }) => ({ label, href: safeHref(url ?? "") })), overruled };
 }
 
-/** The keys of the queued tickets that wait on a crashed run of ticket `key`, or none when the run is not a crashed one (A11-399). A ticket whose card says a person or its worker decides about `key` (canceled, a duplicate, stopped for) does not wait on the crash. */
+/** The keys of the queued tickets that wait on a crashed run of ticket `key`, or none when the run is not a crashed one (A11-399). A ticket whose blocker `key` will never finish (canceled, a duplicate: it holds nothing, A11-497) or that its worker stopped for does not wait on the crash. */
 const waitingOnCrashed = (key: string, entries: QueueView["entries"]): string[] =>
   crashedRunOf(key, entries) === null ? [] : entries.filter((other) => other.phase === "queued" && waitsOn(other, entries).some((blocker) => blocker.key === key && isCrashedBlocker(other, blocker, entries))).map((other) => other.ticket.key);
 
@@ -236,6 +236,7 @@ function linesOf(entry: RunEntry, { queue, publisher, now }: NoteContext, ci?: s
     stackedOnItNote(entry, entries),
     rebaseNote(entry),
     waitNote(entry, entries),
+    releasedNote(entry),
     crashedHoldsNote(entry, waitingOnCrashed(entry.ticket.key, entries), now),
     cycleNote(entry, entries),
     publishingOffLine(entry, queue, publisher),

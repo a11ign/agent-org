@@ -68,6 +68,7 @@ test("A11-245: a pull request, a ticket and a CI run in each state read as a sen
   assert.equal(lineOf(pull("finished", "OPEN", "APPROVED", "reviewed")), `pull request ${PULL} has an approving review on its current head`);
   assert.equal(lineOf(pull("finished", "OPEN", "CHANGES_REQUESTED", "reviewed")), `pull request ${PULL} has a review asking for changes on its current head`);
   assert.equal(lineOf(ticket("failed", "canceled")), "ticket A11-243 is canceled");
+  assert.equal(lineOf(ticket("failed", "duplicate")), "ticket A11-243 is marked a duplicate", "a duplicate is said as it is (A11-497)");
   assert.equal(lineOf(ticket("pending", "started")), "ticket A11-243 is not done (started)");
   assert.match(lineOf(ci("pending", { status: "queued", jobs: null })), /^CI run a11ign\/x#9 \(ci\) is queued: /);
   assert.match(lineOf(ci("pending")), /is running, 3 of 5 jobs done:/);

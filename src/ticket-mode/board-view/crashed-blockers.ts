@@ -7,7 +7,7 @@
 import { recentRestarts, restartFreeAt } from "../crash-retry.ts";
 import { retryTime } from "../queue/start-reads.ts";
 import type { ViewBlocker, ViewEntry } from "./view-types-and-filters.ts";
-import { isStoppedFor } from "./waits-on.ts";
+import { isStoppedFor, neverFinishes } from "./waits-on.ts";
 
 /** A parked run: a finished one that kept its herdr workspace, so a person can still answer its agent there. It holds no slot. */
 export const isParked = (entry: ViewEntry): boolean => entry.phase === "finished" && entry.workspace !== undefined;
@@ -35,10 +35,10 @@ export function crashedRunOf(key: string, entries: readonly ViewEntry[]): ViewEn
 }
 
 /**
- * Whether `blocker` holds `entry` because its run crashed. A blocker the worker stopped for, and one a person decides about (canceled, a duplicate), are said in their own words, whatever their last run did. PURE.
+ * Whether `blocker` holds `entry` because its run crashed. A blocker the worker stopped for is said in its own words, and one that will never finish (canceled, a duplicate) holds nothing (A11-497), whatever their last run did. PURE.
  */
 export const isCrashedBlocker = (entry: ViewEntry, blocker: ViewBlocker, entries: readonly ViewEntry[]): boolean =>
-  !isStoppedFor(entry, blocker) && blocker.state !== "canceled" && blocker.state !== "duplicate" && crashedRunOf(blocker.key, entries) !== null;
+  !isStoppedFor(entry, blocker) && !neverFinishes(blocker.state) && crashedRunOf(blocker.key, entries) !== null;
 
 /** How a card of a ticket blocked on a crashed run says the wait. PURE. */
 export const crashedWait = (key: string): string => `Waits on ${key}, which crashed`;
