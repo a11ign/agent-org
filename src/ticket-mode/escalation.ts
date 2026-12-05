@@ -68,13 +68,14 @@ export const AFTER_MERGE_ORG_SENTENCE = "An After-merge check is not a stop eith
 
 /**
  * Where an ask only the person's session can do goes (A11-275): a declared `session` wait, never a stop, and how the session answers it. A `session` wait waits on a person, so it names the item of the list it needs, as a `needs-human` does,
- * in its own `escalation`, and the Stop hook refuses one that names none (A11-460).
+ * in its own `escalation`, and the Stop hook refuses one that names none (A11-460). It is never a watch over time, which is an After-merge check (A11-533).
  */
 export const SESSION_WAIT_SENTENCE = "An ask that only the person's session can do (running something on the person's machine, reading the board, a live check against a release) is not a stop either. "
   + "Declare it as a `session` wait, `{ \"kind\": \"working\", \"reason\": \"...\", \"waitingOn\": [ { \"session\": \"<the exact command, where it runs, and what a pass looks like>\", \"escalation\": \"<id>\" } ], \"until\": \"<ISO time>\" }`, and end the turn: "
   + "a `session` wait waits on a person, so it names the item of the list above it needs in `escalation`, as a `needs-human` does, and the Stop hook sends back one that names none or one that is not on the list; "
   + "the board lists it in the session's queue (`GET /api/session-asks`, as `kind: \"waiting-run\"`), the session answers it there (`POST /api/session-asks/<KEY>/answer` with `{ \"ask\": \"<the ask>\", \"result\": \"<what it saw>\" }`), and the board wakes you with the result. "
   + "If you are woken at `until` with the ask unanswered, declare it again with a new `until`; never stop on it. "
+  + "A session ask is for something the session does now, never a watch over hours or days: that is an After-merge check, and the Stop hook sends back a session ask that asks for one. "
   + "A run whose outcomes include no `working` (a plan, a review round) declares nothing: it names the ask in its plan or pull request body, as a command for the person's session to run, and goes on.";
 
 /**

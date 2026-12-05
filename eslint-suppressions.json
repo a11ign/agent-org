@@ -7653,6 +7653,11 @@
       "count": 7
     }
   },
+  "src/host-units/host-drift-findings-and-notes-repair.test.ts": {
+    "clean-code-book/ai-no-inline-comments": {
+      "count": 1
+    }
+  },
   "src/host-units/host-drift-findings-and-notes.ts": {
     "@typescript-eslint/no-unused-vars": {
       "count": 1
@@ -9725,6 +9730,16 @@
       "count": 1
     }
   },
+  "src/mcp/attention/board-signal-items.test.ts": {
+    "clean-code-book/ai-no-inline-comments": {
+      "count": 1
+    }
+  },
+  "src/mcp/attention/queue-stalled.test.ts": {
+    "clean-code-book/ai-no-inline-comments": {
+      "count": 1
+    }
+  },
   "src/mcp/board-cases.test.support.ts": {
     "clean-code-book/ai-no-inline-comments": {
       "count": 4
@@ -9894,7 +9909,7 @@
       "count": 9
     },
     "clean-code-book/jsdoc-names-every-parameter": {
-      "count": 33
+      "count": 29
     },
     "complexity": {
       "count": 1
@@ -13807,6 +13822,11 @@
     },
     "clean-code-book/max-block-statements": {
       "count": 2
+    }
+  },
+  "src/packaging/host-check-fix-entry.test.ts": {
+    "clean-code-book/ai-no-inline-comments": {
+      "count": 1
     }
   },
   "src/packaging/host-install-agent-org-launcher.test.ts": {
@@ -22116,6 +22136,11 @@
       "count": 1
     }
   },
+  "src/ticket-mode/board-signals/board-signals.test.ts": {
+    "clean-code-book/ai-no-inline-comments": {
+      "count": 1
+    }
+  },
   "src/ticket-mode/board-thread-sync-guard.test.ts": {
     "clean-code-book/ai-no-inline-comments": {
       "count": 10
@@ -24794,6 +24819,11 @@
       "count": 2
     }
   },
+  "src/ticket-mode/overlap-person-wait.test.ts": {
+    "clean-code-book/ai-no-inline-comments": {
+      "count": 1
+    }
+  },
   "src/ticket-mode/overlap-stack-merge.test.ts": {
     "clean-code-book/ai-no-inline-comments": {
       "count": 1
@@ -26144,7 +26174,7 @@
       "count": 8
     },
     "clean-code-book/jsdoc-names-every-parameter": {
-      "count": 12
+      "count": 10
     },
     "clean-code-book/max-block-statements": {
       "count": 3
@@ -27895,7 +27925,7 @@
       "count": 5
     },
     "clean-code-book/jsdoc-names-every-parameter": {
-      "count": 13
+      "count": 12
     },
     "clean-code-book/no-complex-condition": {
       "count": 1
@@ -29953,6 +29983,11 @@
     },
     "clean-code-book/jsdoc-names-every-parameter": {
       "count": 4
+    }
+  },
+  "src/ticket-mode/wait-on/long-ask.test.ts": {
+    "clean-code-book/ai-no-inline-comments": {
+      "count": 1
     }
   },
   "src/ticket-mode/wait-on/wait-note.test.ts": {

@@ -122,14 +122,14 @@ function isWorktreeToRead(ctx: PoolContext, entry: Entry): boolean {
 
 /**
  * Record the files each of `runs` has committed in its worktree (A11-452): `git diff --name-only <default>...HEAD` in the worktree of its repository, all at once and each given `ctx.readMs`. A run whose worktree is not there or cannot be read
- * clears what it held, and holds its repository as before; so does one with no commit. A failed or late read is logged once for the run. Never throws.
+ * clears what it held, and holds its repository as before; one with no commit records an empty list, which holds its repository too unless the run waits on a person (A11-533). A failed or late read is logged once for the run. Never throws.
  */
 export async function readCommittedFiles(ctx: PoolContext, runs: readonly Entry[]): Promise<void> {
   const found = await Promise.all(runs.map(async (run) => {
     const repo = repoOf(run) ?? "";
     try {
       const { folder } = runPlace(ctx, run);
-      if (!worktreesIn(folder).includes(repo)) return [run.ticket.key, [] as string[]] as const;
+      if (!worktreesIn(folder).includes(repo)) return [run.ticket.key, null] as const;
       const worktree = join(folder, repo);
       const files = await withinTime(ctx.readMs, `the diff of ${run.ticket.key}'s worktree`, committedFilesOf(ctx.git, worktree, repo));
       return [run.ticket.key, files] as const;
@@ -137,18 +137,32 @@ export async function readCommittedFiles(ctx: PoolContext, runs: readonly Entry[
       if (!ctx.recordSaid.has(`worktree:${run.ticket.key}`)) log(`${run.ticket.key}: its worktree's commits could not be read, so it holds its whole repository: ${messageOf(err)}`);
       ctx.recordSaid.add(`worktree:${run.ticket.key}`);
       // An earlier list is cleared, so the hold is the repository's, as the log says, and not a list that may be out of date.
-      return [run.ticket.key, [] as string[]] as const;
+      return [run.ticket.key, null] as const;
     }
   }));
   const read = new Map(found.filter((each) => each !== null));
   if (read.size > 0) update(ctx, (queue) => recordCommittedFiles(queue, read));
 }
 
-/** The files `HEAD` of `worktree` has beyond the default branch (`git diff --name-only <base>...HEAD`), each as `<repo>:<path>`, from the first of {@link DIFF_BASES} the worktree has. Throws when none is there or git fails. */
+/**
+ * The files `HEAD` of `worktree` in `repo` has beyond the default branch (`git diff --name-only <base>...HEAD`), from the first of {@link DIFF_BASES} the worktree has, then the files changed and not committed (`git status`), so a run that
+ * waits on a person with edits it has not committed still holds them (A11-533); each as `<repo>:<path>`, read by `git`. Throws when no base is there or git fails.
+ */
 async function committedFilesOf(git: Git, worktree: string, repo: string): Promise<string[]> {
   for (const base of DIFF_BASES) {
     const has = await git(worktree, ["rev-parse", "--verify", "--quiet", base]).then(() => true, () => false);
-    if (has) return (await git(worktree, ["diff", "--name-only", `${base}...HEAD`])).split("\n").filter((file) => file !== "").map((file) => `${repo}:${file}`);
+    if (has) return (await changedFilesOf(git, worktree, base)).map((file) => `${repo}:${file}`);
   }
   throw new Error(`the worktree has none of ${DIFF_BASES.join(", ")} to diff from`);
 }
+
+/** The files `git` finds `worktree` has changed beyond `base`: committed (`git diff --name-only <base>...HEAD`), then changed and not committed, or new (`git status`), each once. */
+async function changedFilesOf(git: Git, worktree: string, base: string): Promise<string[]> {
+  const committed = (await git(worktree, ["diff", "--name-only", `${base}...HEAD`])).split("\n");
+  const uncommitted = uncommittedOf(await git(worktree, ["status", "--porcelain=v1", "-uall"]));
+  return [...new Set([...committed, ...uncommitted])].filter((file) => file !== "");
+}
+
+/** The paths `git status --porcelain=v1` names in `status`: each line's path after its two status letters, and a rename's new path. PURE. */
+const uncommittedOf = (status: string): string[] =>
+  status.split("\n").filter((line) => line.length > 3).map((line) => line.slice(3).split(" -> ").at(-1) ?? "");

@@ -25,15 +25,22 @@ export function recordPushedHeads(queue: Queue, pushed: ReadonlyMap<string, Read
   }) };
 }
 
-/** Record the files the worktree of each run in `read` has committed beyond the default branch (A11-452), by ticket key. A run whose list is empty (no commit, or only scaffolding) keeps none, so it holds its repository as before. PURE. */
-export function recordCommittedFiles(queue: Queue, read: ReadonlyMap<string, readonly string[]>): Queue {
+/**
+ * Record in `queue` the files the worktree of each run in `read` has committed beyond the default branch (A11-452), by ticket key. An empty list is a worktree read that holds no commit, and is kept as one: a run waiting on a person gives up
+ * its repository's hold only on such a read (A11-533). Null is a worktree that could not be read, which keeps no list, so the run holds its repository. PURE.
+ */
+export function recordCommittedFiles(queue: Queue, read: ReadonlyMap<string, readonly string[] | null>): Queue {
   return { ...queue, entries: queue.entries.map((entry) => {
     const found = read.get(entry.ticket.key);
-    if (found === undefined || sameList(entry.committedFiles ?? [], found)) return entry;
+    if (found === undefined || isRecorded(entry.committedFiles, found)) return entry;
     const { committedFiles: _old, ...rest } = entry;
-    return found.length === 0 ? rest : { ...rest, committedFiles: found };
+    return found === null ? rest : { ...rest, committedFiles: found };
   }) };
 }
+
+/** Whether `found`, a read of a worktree's committed files (null: unread), is what `recorded` already says. PURE. */
+const isRecorded = (recorded: readonly string[] | undefined, found: readonly string[] | null): boolean =>
+  (found === null ? recorded === undefined : sameList(recorded, found));
 
 /** Record the run `key` is stacked on because their files overlap, before its worker is prepared: its brief reads it (`stackedOn`). PURE. */
 export function recordOverlapStack(queue: Queue, key: string, stack: OverlapStackRecord): Queue {
