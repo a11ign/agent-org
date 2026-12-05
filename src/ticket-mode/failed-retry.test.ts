@@ -11,7 +11,7 @@ import { type PoolContext } from "./pool-context.ts";
 import { herdrName } from "./pool.ts";
 import { writerDir } from "./ticket-paths.ts";
 import { publishDir } from "./pool-paths.ts";
-import { emptyQueue, queueWriter, writerOf } from "./queue.ts";
+import { emptyQueue, queueWriter, writerOf, writerToStart } from "./queue.ts";
 import { find, replace, type PublishRun, type Queue, type WriterRun } from "./queue/queue-entries-and-outcomes.ts";
 import { finish, markStarting } from "./queue/queue-transitions.ts";
 import { LOST_IN_RESTART, loseInRestart } from "./queue/queue-readopt.ts";
@@ -176,6 +176,8 @@ test("A11-494: a grill run's needs-human is still its question, and no grill run
   assert.equal(writerRetryable(failedGrill), false);
   assert.equal(writerRetryable({ ...failedGrill, mode: "verify" }), false, "nor a check run");
   assert.equal(writerRetryable({ ...failedGrill, mode: "quick", failure: "stopped on the board" }), false, "nor a run a person stopped");
+  assert.equal(writerRetryable({ ...failedGrill, mode: "quick", team: "A11" }), false, "nor a dependency sweep's run, which asks again itself");
+  assert.equal(writerRetryable({ ...failedGrill, mode: "quick" }), true, "POSITIVE CONTROL: a quick run");
 });
 
 test("A11-494: a failed writer run is not retried past the cap on unfinished requests, and the failed run stays as it was", () => {
@@ -186,7 +188,9 @@ test("A11-494: a failed writer run is not retried past the cap on unfinished req
   assert.equal(capped.queue, full);
   assert.match(capped.refused ?? "", /3 new-ticket requests are unfinished already/);
   const room: Queue = { ...emptyQueue(3), writers: [failed, open("a")] };
-  assert.deepEqual(writerOf(retryWriter(room, "w1", 5).queue, "w1-retry")?.retryOf, { id: "w1", failure: failed.failure });
+  const retried = retryWriter(room, "w1", 5).queue;
+  assert.deepEqual(writerOf(retried, "w1-retry")?.retryOf, { id: "w1", failure: failed.failure });
+  assert.equal(retryWriter(retried, "w1", 6).queue, retried, "a second call queues no second run under the same id");
 });
 
 test("A11-494: a writer run whose start fails is queued again once; the retry failing the same way is not", async () => {
@@ -197,6 +201,31 @@ test("A11-494: a writer run whose start fails is queued again once; the retry fa
   await made.pool.tick();
   await made.pool.tick();
   assert.deepEqual([made.run("w1-retry")?.failure, made.writers().length], ["this machine names no tickets.writer", 2]);
+});
+
+test("A11-494: a writer run a person stops while it starts is not retried when the start then fails", async () => {
+  const made = writing();
+  let pool = made.pool;
+  const herdr = (args: string[]): string => {
+    if (args.includes("workspace") && args.includes("create")) {
+      pool.stopWriterRun("w1");
+      throw new Error("herdr exited 1");
+    }
+    return made.herdr.run(args);
+  };
+  pool = made.restart({ herdr, herdrAsync: async (args) => herdr(args) });
+  await pool.tick();
+  assert.equal(made.run()?.phase, "finished");
+  assert.deepEqual(made.writers().map(({ id }) => id), ["w1"], "no retry of a stopped run");
+});
+
+test("A11-494: a board retry of a writer run waits while the queue is paused, as the board's own check runs do; a person's request does not", () => {
+  const failed: WriterRun = { ...REQUEST, phase: "finished", queuedAt: 0, tickets: [], failure: "x" };
+  const paused: Queue = { ...emptyQueue(3), paused: true, writers: [failed] };
+  const withRetry = retryWriter(paused, "w1", 5).queue;
+  assert.equal(writerToStart(withRetry, 5), undefined);
+  assert.equal(writerToStart({ ...withRetry, paused: false }, 5)?.id, "w1-retry");
+  assert.equal(writerToStart(queueWriter(paused, { ...REQUEST, id: "w9" }, 5), 5)?.id, "w9");
 });
 
 test("A11-494: a writer run lost in a restart is queued again once; one that filed a ticket is not", async () => {
@@ -248,6 +277,7 @@ test("A11-494: a writer run and a publish run stopped for an update are queued a
   const { publish } = made.store.get();
   assert.deepEqual([publish?.phase, publish?.retried?.failure], ["queued", "stopped for the update to v0.280.0 at 14:31: publish again"]);
   assert.deepEqual(made.store.get().writers?.map(({ id, phase }) => [id, phase]), [["w1", "finished"], ["w2", "finished"], ["w1-retry", "queued"], ["w2-retry", "queued"]], "the running one and the starting one");
+  assert.equal(made.store.get().writers?.[1]?.failure, "stopped for the update to v0.280.0 at 14:31", "the card no longer asks the person to ask again: the board does");
   await made.pool.tick();
   assert.equal(made.store.get().publish?.phase, "queued", "nothing starts while the update drains");
 });

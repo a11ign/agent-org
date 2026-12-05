@@ -82,7 +82,7 @@ async function stopLiveRuns(ctx: PoolContext, target: string, at: string): Promi
     stopped.push("the publish run");
   }
   for (const run of (store.get().writers ?? []).filter(writerLive)) {
-    const failure = `stopped for the update to ${target} at ${at}: ask again`;
+    const failure = `stopped for the update to ${target} at ${at}`;
     if (run.phase === "running") endWriter(ctx, run, failure);
     else {
       update(ctx, (queue) => writerFailed(queue, run.id, failure, ctx.now()));

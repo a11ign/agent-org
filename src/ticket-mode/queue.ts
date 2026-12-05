@@ -176,11 +176,11 @@ export function queueWriter(queue: Queue, request: Pick<WriterRun, "id" | "reque
   return { ...queue, writers: [...(queue.writers ?? []), run] };
 }
 
-/** The writer run that starts now: the first queued one, when a worker slot is free. A person's request waits for no Pause: they just asked for it. The board's own check runs (A11-302) do wait for it. */
+/** The writer run that starts now: the first queued one, when a worker slot is free. A person's request waits for no Pause: they just asked for it. The board's own check runs (A11-302) and its retries of a failed request (A11-494) do wait for it. */
 export function writerToStart(queue: Queue, now?: number): WriterRun | undefined {
   if (slotsHeld(queue) >= queue.max) return undefined;
   // A check run waits on what holds the queue's runs, a pause or a spent allowance (A11-434); a request a person made in the form is theirs to start, as it is while paused.
-  return (queue.writers ?? []).find((run) => run.phase === "queued" && !((queue.paused || allowanceHolds(queue, now)) && isCheckRun(run.mode)));
+  return (queue.writers ?? []).find((run) => run.phase === "queued" && !((queue.paused || allowanceHolds(queue, now)) && (isCheckRun(run.mode) || run.retryOf !== undefined)));
 }
 
 /**

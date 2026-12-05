@@ -14,12 +14,12 @@ import { queueWriter, STOPPED_ON_THE_BOARD, writerOf } from "./queue.ts";
 export const retryIdOf = (id: string): string => `${id}-retry`;
 
 /**
- * Whether the finished writer run `run` may be retried once by the board: a `quick` run that failed for any reason but a person's stop, made no ticket, and is not itself a retry. The caller also checks that the record
- * of the tickets it made was read: a run whose record cannot be read may have filed some. PURE.
+ * Whether the finished writer run `run` may be retried once by the board: a `quick` run that failed for any reason but a person's stop, made no ticket, and is not itself a retry. A run with a `team` is the dependency
+ * sweep's, which follows its run by id and asks again itself, so it is not retried either. The caller also checks that the record of the tickets it made was read: a run whose record cannot be read may have filed some. PURE.
  */
 export function writerRetryable(run: WriterRun): boolean {
   const failed = run.failure !== undefined && !run.failure.startsWith(STOPPED_ON_THE_BOARD);
-  return run.phase === "finished" && run.mode === "quick" && failed && run.tickets.length === 0 && run.retryOf === undefined;
+  return run.phase === "finished" && run.mode === "quick" && failed && run.tickets.length === 0 && run.retryOf === undefined && run.team === undefined;
 }
 
 /**
@@ -28,7 +28,7 @@ export function writerRetryable(run: WriterRun): boolean {
  */
 export function retryWriter(queue: Queue, id: string, now: number): Readonly<{ queue: Queue; refused?: string }> {
   const run = writerOf(queue, id);
-  if (run === undefined || run.failure === undefined) return { queue };
+  if (run === undefined || run.failure === undefined || writerOf(queue, retryIdOf(id)) !== undefined) return { queue };
   return queuedOrRefused(queue, retryRequestOf(run, run.failure), now);
 }
 
