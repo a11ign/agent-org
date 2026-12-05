@@ -1229,7 +1229,8 @@ const ANSWER_TIMEOUT_MS = 2000;
 
 /**
  * The old keys' repair (A11-144): moves the host file's old keys into the provider blocks, with a backup beside it. `--dry-run` says what it would move and
- * writes nothing. Returns the lines to print, and whether the run was refused.
+ * writes nothing. Returns the lines to print, and whether the run was refused. A file with no old key to move is refused too: the only caller repairs a failed row,
+ * and moving nothing leaves that row failed, so it is not said to be repaired (A11-500).
  */
 async function fixHostFile(path: string, { dryRun, now }: { dryRun: boolean; now: Date }): Promise<{ lines: string[]; refused: boolean }> {
   let text: string;
@@ -1244,7 +1245,7 @@ async function fixHostFile(path: string, { dryRun, now }: { dryRun: boolean; now
   } catch (err) {
     return { lines: [`${path} is not a host file doctor can migrate: ${(err as Error).message}`], refused: true };
   }
-  if (fix.kind === "nothing") return { lines: [`${path}: ${fix.reason}; nothing is written`], refused: false };
+  if (fix.kind === "nothing") return { lines: [`${path}: ${fix.reason}; nothing is written`], refused: true };
   if (fix.kind === "refused") return { lines: [`${path}: ${fix.reason}`], refused: true };
   const moves = describeMoves(fix.moves).map((line) => `  ${line}`);
   if (dryRun) return { lines: [`${path}: would move, and nothing is written:`, ...moves, "diff:", ...fix.lines], refused: false };

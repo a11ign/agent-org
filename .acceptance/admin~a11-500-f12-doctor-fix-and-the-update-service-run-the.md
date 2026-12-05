@@ -1,6 +1,19 @@
-The host-drift findings carry their fix, and `host:check --fix` runs it (A11-500, step 5 of 6). A finding may carry a `repair` (`Repair` in `src/plugins/manifest.ts`); `host:check --fix` runs them through the doctor's runner (`repairAll`, via `src/host-units/host-finding-repairs.ts`), and `--fix --dry-run` runs nothing. A stopped Codex daemon is started with `codex app-server daemon start` (`src/codex-drift.ts`); Codex missing is `frozen`; the root hang, kdump and crash-record commands (`src/hang-settings.ts`, `src/host-kernel.ts`), the github.com credential helper and a person's `gh` login (`src/host-units/host-drift-findings-and-notes.ts`) are `access`, and are never run. `host:check --json` prints the findings without their repair, and `--fix`/`--dry-run` are refused together with `--install`, `--unattended` or `--json`, so the install given `--dry-run` still installs nothing.
+`docs/human-waits.md` marks F12 as having a fallback (A11-500, step 6 of 6). Every row of sections G and G2 that was marked F12 now names its fallback (repaired by `doctor --fix` and the update, by `host:check --fix`, or left for a person with its `access` or `frozen` item) and a Gap of `none` or "no command can know the value: <reason>". A new table under section G, "F12: each row and its answer", gives each row its repair, item or no command with the reason, and says what onboard's refusals rely on. The F12 bullet under the follow-ups starts with `**Fallback in place (A11-500).**`. Steps 1 to 5 hold the code and its tests. This step also stops the host file repair saying `repaired` when it moved nothing (a host file the reader refuses for a reason other than old keys): it now says `could not repair host file`.
 
 Acceptance:
 ```bash
-npx rstest run --config scripts/rstest/rstest.config.ts src/host-units/host-drift-findings-and-notes-repair.test.ts src/packaging/host-check-fix-entry.test.ts src/codex-drift.test.ts src/host-kernel.test.ts src/work-gate-host-drift-manual-fix.test.ts
+set -e
+doc=docs/human-waits.md
+# No row of the tables still has F12 as its open gap.
+! grep -nE '\| F12 \|$' "$doc"
+# The F12 follow-up starts with its fallback mark.
+grep -q '^- \*\*Fallback in place (A11-500)\.\*\* \*\*F12\.' "$doc"
+# The per-row table is there, and names the access and frozen items and the no-command rows.
+grep -q '^### F12: each row and its answer (A11-500)$' "$doc"
+table=$(sed -n '/^### F12: each row and its answer/,/^## G2/p' "$doc")
+for answer in 'item: `frozen`' 'item: `access`' '| no command |' 'repair: `agent-org start <name>`'; do
+  grep -qF "$answer" <<< "$table"
+done
+# The code the doc describes, and the host file repair that moved nothing is not said to be repaired.
+npx rstest run --config scripts/rstest/rstest.config.ts src/install/doctor-repair.test.ts src/install/update.test.ts src/install/doctor.test.ts src/install/migrate-host.test.ts
 ```
