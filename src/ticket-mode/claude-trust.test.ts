@@ -229,7 +229,7 @@ test("A11-511: a trust dialog for the run's --add-dir directory, its folder, or 
 test("A11-511: a trust dialog for a directory elsewhere, any other prompt, and no prompt are not defects", () => {
   assert.equal(pretrustDefect(trustOf("/home/agent/other"), PLACE, DEFECT_ROOTS), null);
   assert.equal(pretrustDefect(trustOf("/s/tickets-old/A11-1"), PLACE, DEFECT_ROOTS), null, "a sibling of a root that only shares its name's start");
-  assert.equal(pretrustDefect({ kind: "unrecognised", firstLine: "Pick one" }, PLACE, DEFECT_ROOTS), null);
+  assert.equal(pretrustDefect({ kind: "unrecognised", firstLine: "Pick one", text: "Pick one" }, PLACE, DEFECT_ROOTS), null);
   assert.equal(pretrustDefect({ kind: "safety", command: "rm -rf x", warning: "w", firstLine: "rm" }, PLACE, DEFECT_ROOTS), null);
   assert.equal(pretrustDefect(null, PLACE, DEFECT_ROOTS), null);
 });

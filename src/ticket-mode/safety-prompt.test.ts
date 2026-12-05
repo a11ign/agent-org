@@ -4,7 +4,7 @@
 // The panes are in `safety-prompt-fixture.ts`: reconstructions, and the two captures of Claude Code 2.1.310 (A11-209).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { declineMessage, readSafetyPrompt } from "./safety-prompt.ts";
+import { declineMessage, DIALOG_TEXT_CHARS, readSafetyPrompt } from "./safety-prompt.ts";
 import { ASK_USER, BOX, DANGEROUS_RM, DANGEROUS_RM_CLOSE, EDIT, IDLE, IMPORTS, MAIN_RM, MOVED_PAST, SUBAGENT_RM, TRUST, WORKING } from "./safety-prompt-fixture.ts";
 import { ADD_DIR, ADD_DIR_TRUST, ADD_DIR_TRUST_CAPTURE } from "./safety-prompt-fixture.ts";
 
@@ -35,11 +35,29 @@ test("A11-174: NEGATIVE CONTROLS: a dialog that is not Claude Code's permission 
     ["the external CLAUDE.md imports dialog", IMPORTS, "This project's CLAUDE.md imports files outside the current working directory."],
     ["a question menu", ASK_USER, "Which database should the migration use?"],
   ] as const) {
-    assert.deepEqual(readSafetyPrompt(pane), { kind: "unrecognised", firstLine }, `${name} is left for a person`);
+    const prompt = readSafetyPrompt(pane);
+    assert.deepEqual(prompt?.kind === "unrecognised" ? { kind: prompt.kind, firstLine: prompt.firstLine } : prompt, { kind: "unrecognised", firstLine }, `${name} is left for a person`);
   }
   for (const [name, pane] of [["an idle prompt", IDLE], ["a working pane", WORKING], ["a dialog the output has moved past", MOVED_PAST], ["an empty pane", ""], ["a pane that could not be read", null]] as const) {
     assert.equal(readSafetyPrompt(pane), null, `${name} shows no dialog`);
   }
+});
+
+test("A11-496: an unrecognised dialog carries its text, the dialog's own lines, its question and its choices, for the log", () => {
+  assert.deepEqual(readSafetyPrompt(IMPORTS), {
+    kind: "unrecognised", firstLine: "This project's CLAUDE.md imports files outside the current working directory.",
+    text: "Allow external CLAUDE.md file imports?\n\nThis project's CLAUDE.md imports files outside the current working directory.\nYes, allow external imports\nNo, disable external imports",
+  });
+  const asked = readSafetyPrompt(ASK_USER);
+  assert.equal(asked?.kind === "unrecognised" && asked.text, "Which database should the migration use?\nPostgres\nSQLite (esc)\nType something else");
+});
+
+test("A11-496: an unrecognised dialog's text is cut to 1000 characters", () => {
+  const long = [`Which database should the migration use? ${"Postgres or SQLite ".repeat(80)}`, "❯ 1. Postgres", "  2. SQLite", "Enter to confirm"].join("\n");
+  const prompt = readSafetyPrompt(long);
+  assert.equal(prompt?.kind, "unrecognised");
+  assert.equal(prompt?.kind === "unrecognised" && prompt.text.length, DIALOG_TEXT_CHARS);
+  assert.equal(DIALOG_TEXT_CHARS, 1000);
 });
 
 test("A11-174: a first line is cut to 120 characters", () => {
@@ -148,7 +166,7 @@ test("A11-468: a command, a description, an agent's output or a question that qu
   assert.equal(grep?.kind, "safety", "a command that quotes it is still declined");
   assert.equal(readSafetyPrompt(MAIN_RM.replace("Delete junk files inside the cap/x scratch folder", `Is this a directory you created or one you trust? check`))?.kind, "safety",
     "a safety prompt is read first, whatever its description says");
-  assert.deepEqual(readSafetyPrompt(["● I will look for " + QUOTED, "", "Which database?", "❯ 1. Postgres", "  2. SQLite", "Enter to confirm"].join("\n")),
-    { kind: "unrecognised", firstLine: "Which database?" }, "an agent's output above a frameless menu");
+  const frameless = readSafetyPrompt(["● I will look for " + QUOTED, "", "Which database?", "❯ 1. Postgres", "  2. SQLite", "Enter to confirm"].join("\n"));
+  assert.deepEqual([frameless?.kind, frameless?.firstLine], ["unrecognised", "Which database?"], "an agent's output above a frameless menu");
   assert.equal(readSafetyPrompt(BOX(`Should I answer ${QUOTED} Yes?`, "❯ 1. Yes", "  2. No (esc)"))?.kind, "unrecognised", "a question that quotes it");
 });

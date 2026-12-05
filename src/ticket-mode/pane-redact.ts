@@ -59,6 +59,9 @@ export function redactLeaks(text: string, patterns: readonly LeakPattern[]): Red
   return { text: out, redactions };
 }
 
+/** `text` from a pane as the board's log may hold it (A11-496): private addresses and key files redacted with the generic patterns, which need no project. PURE. */
+export const redactForLog = (text: string): string => redactLeaks(text, GENERIC_LEAK_PATTERNS).text;
+
 /** One field of a prompt, redacted. PURE. */
 const clean = (value: string, patterns: readonly LeakPattern[]): string => redactLeaks(value, patterns).text;
 
@@ -72,5 +75,5 @@ export function panePrompt(text: string, patterns: readonly LeakPattern[]): Pane
   const firstLine = clean(prompt.firstLine, patterns);
   if (prompt.kind === "safety") return { ...prompt, firstLine, command: clean(prompt.command, patterns), warning: clean(prompt.warning, patterns) };
   if (prompt.kind === "trust") return { ...prompt, firstLine, dir: prompt.dir === null ? null : clean(prompt.dir, patterns) };
-  return { ...prompt, firstLine };
+  return { ...prompt, firstLine, text: clean(prompt.text, patterns) };
 }

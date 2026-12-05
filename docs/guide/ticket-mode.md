@@ -138,6 +138,14 @@ Ticket mode is two services, both on `127.0.0.1`:
   makes it (an approval round, and a planner's, park as before). A run you answered in its pane, a talk session and a batch's run are never replaced.
   The replaced agent's round is recorded as any round's end is. Each of these happens once per ticket: the second time, the run is Needs you as before.
   A person's Retry starts the ticket with none used.
+- **One fresh pane before a dialog the board cannot classify waits for you (A11-496).** A worker's pane stopped on a dialog that is
+  not a start dialog, a safety prompt or a trust prompt (a question menu its agent raised, a dialog a new Claude Code shows, or a start
+  dialog still there after the board's four answers) is not Needs you at once: once the board has seen the same dialog on two passes in a
+  row, it closes the agent's workspace and queues the run again with a fresh agent, as above, whose brief quotes the dialog's first line.
+  A reviewer stopped on a dialog its port cannot answer gets one fresh reviewer for the same head. The dialog's text (its question and
+  choices, at most 1,000 characters) is in the board's log every time a pane shows it. Nothing is pressed in the dialog: a trust prompt
+  and a safety prompt past its declines are never answered Yes and never restarted. This happens once per ticket for a worker (a person's
+  Retry starts it again) and once per head for a reviewer; the second time, the run is Needs you as before.
 - **One automatic retry before a Failed run waits for you (A11-494).** A run that crashed while starting, a reseated run whose Claude would not start
   again, a run lost in a second restart, a new-ticket run that ran over its time, stopped, was stopped for an update or ended `needs-human`, and a
   publish run that failed are started again once by the board, whatever the cause, before they wait for your Retry. A ticket run's retry comes 30 s

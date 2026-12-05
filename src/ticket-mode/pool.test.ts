@@ -702,7 +702,8 @@ test("A11-209: a subagent's prompt counts toward the run's bound together with t
 });
 
 test("A11-174: an unrecognised dialog is not answered: no key and no message are sent, the run is waiting, and its first line is recorded", async () => {
-  const { pool, status, entry, h, screen } = await blockedOn(ASK_USER);
+  const { pool, status, entry, h, screen, store } = await blockedOn(ASK_USER);
+  store.set({ ...store.get(), entries: store.get().entries.map((each) => ({ ...each, fallbacks: ["unknown-dialog" as const] })) });
   await pool.tick();
   assert.deepEqual([keysSent(h.calls), promptsSent(h.calls)], [[], []]);
   assert.deepEqual([entry("NBF-1").waiting, entry("NBF-1").prompt, entry("NBF-1").declined], [true, "Which database should the migration use?", undefined]);

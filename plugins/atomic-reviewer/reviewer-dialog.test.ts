@@ -14,7 +14,7 @@ import { REPO } from "../../src/project-identity.ts";
 import { loadReviewerGate } from "../../src/ticket-mode/reviewer-port.ts";
 import { codexTrustSeam } from "./codex-trust.ts";
 import { atomicReviewerPort } from "./port.ts";
-import { MAX_TRUST_ANSWERS, answerDialog, readPaneDialog } from "./reviewer-dialog.ts";
+import { DIALOG_TEXT_CHARS, MAX_TRUST_ANSWERS, answerDialog, readPaneDialog } from "./reviewer-dialog.ts";
 import type { PluginDeps } from "../../src/plugins/manifest.ts";
 
 const PR_URL = `https://github.com/${REPO}/pull/7`;
@@ -39,6 +39,9 @@ const UPDATE_PANE = `
 
   Press enter to continue
 `;
+
+/** The text the port reports for {@link UPDATE_PANE} (A11-496): its question, then its choices. */
+const UPDATE_TEXT = "Update available! 0.41.0 -> 0.42.0\nUpdate now\nSkip";
 
 /**
  * A seat's reviewer-7 in the tickets' session, whose agent has `status` and whose pane shows `pane`, over a real Codex trust on `m`: the port, the keys herdr was sent and the panes it was asked for. The head the seat was
@@ -107,6 +110,7 @@ test("A11-221: a trust dialog for a root the host file does not name sends no ke
     const { port, sent } = await blockedPort(m, { pane: trustPane(root) });
     const answer = await port.unblock!(REF);
     assert.ok(answer !== null && "stuck" in answer && answer.stuck.startsWith("Trust this folder?"), root);
+    assert.equal(answer !== null && "stuck" in answer && answer.trust, true, "a trust dialog left stuck says so, so the board starts no fresh reviewer for it (A11-496)");
     assert.deepEqual(sent, [], root);
   }
   assert.equal(readFileSync(m.file, "utf8"), "", "and nothing was trusted");
@@ -121,10 +125,10 @@ test("A11-221: a trust dialog whose root cannot be read, or whose first option i
   assert.deepEqual([rootless.sent, declining.sent], [[], []]);
 });
 
-test("A11-221: any other dialog is stuck on its first line and no key is sent", async () => {
+test("A11-221, A11-496: any other dialog is stuck on its first line, with its text, and no key is sent", async () => {
   const m = machine();
   const { port, sent } = await blockedPort(m, { pane: UPDATE_PANE });
-  assert.deepEqual(await port.unblock!(REF), { stuck: "Update available! 0.41.0 -> 0.42.0" });
+  assert.deepEqual(await port.unblock!(REF), { stuck: "Update available! 0.41.0 -> 0.42.0", text: UPDATE_TEXT });
   assert.deepEqual(sent, []);
 });
 
@@ -190,8 +194,15 @@ test("A11-221: an option line left higher on the screen does not make the curren
 test("A11-221: readPaneDialog reads the trust dialog's root and selection, and any other dialog by its first line", () => {
   assert.deepEqual(readPaneDialog(trustPane("/repos/a"), readDialogLines)?.trust, { root: "/repos/a", selected: true });
   assert.deepEqual(readPaneDialog(trustPane("/repos/a", "2"), readDialogLines)?.trust, { root: "/repos/a", selected: false });
-  assert.deepEqual(readPaneDialog(UPDATE_PANE, readDialogLines), { first: "Update available! 0.41.0 -> 0.42.0", trust: null });
+  assert.deepEqual(readPaneDialog(UPDATE_PANE, readDialogLines), { first: "Update available! 0.41.0 -> 0.42.0", text: UPDATE_TEXT, trust: null });
   assert.equal(readPaneDialog("nothing here", readDialogLines), null);
+});
+
+test("A11-496: a stuck dialog's text is cut to 1000 characters", () => {
+  const long = `\n  Pick a model for this session: ${"one of the models ".repeat(80)}\n\n› 1. Pick\n  2. Skip\n\n  Press enter to continue\n`;
+  const seen = readPaneDialog(long, readDialogLines);
+  assert.equal(seen?.text.length, DIALOG_TEXT_CHARS);
+  assert.equal(DIALOG_TEXT_CHARS, 1000);
 });
 
 test("A11-221: answerDialog asks Codex's trust only for a trust dialog, and presses only when the root is trusted", async () => {
