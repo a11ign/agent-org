@@ -2,5 +2,5 @@ The host-drift findings carry their fix, and `host:check --fix` runs it (A11-500
 
 Acceptance:
 ```bash
-npx rstest run --config scripts/rstest/rstest.config.ts src/host-units/host-drift-findings-and-notes-repair.test.ts src/codex-drift.test.ts src/host-kernel.test.ts src/work-gate-host-drift-manual-fix.test.ts
+npx rstest run --config scripts/rstest/rstest.config.ts src/host-units/host-drift-findings-and-notes-repair.test.ts src/packaging/host-check-fix-entry.test.ts src/codex-drift.test.ts src/host-kernel.test.ts src/work-gate-host-drift-manual-fix.test.ts
 ```

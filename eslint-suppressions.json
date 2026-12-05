@@ -13841,6 +13841,11 @@
       "count": 4
     }
   },
+  "src/packaging/host-check-fix-entry.test.ts": {
+    "clean-code-book/ai-no-inline-comments": {
+      "count": 1
+    }
+  },
   "src/packaging/host-install-agent-org-launcher.test.ts": {
     "clean-code-book/ai-no-inline-comments": {
       "count": 13
