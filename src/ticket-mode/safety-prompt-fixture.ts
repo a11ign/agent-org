@@ -120,3 +120,40 @@ export const ADD_DIR_TRUST_CAPTURE = [
   "",
   " Enter to confirm · Esc to exit",
 ].join("\n");
+
+// A11-509: A CAPTURE, not a reconstruction. Claude Code 2.1.337, 2026-12-05, `tmux capture-pane -p` of a 200-column scratch session started with `--dangerously-skip-permissions`, asked to
+// run the zsh-only `FILES=(${(f)"$(cat /dev/null)"}); echo $FILES`. Its bash parser cannot read `${(f)…}`, so it raises this prompt. The empty lines above the dialog are cut and each dashed
+// rule is drawn with `RULE_200`; nothing else is changed. Unlike 2.1.310's `MAIN_RM`, a blank line sits between the description and the rule above the command, and the countdown says
+// "block", not "deny" (the ticket quotes the same line at 1:41). Esc on it gave "Did not run 1 call".
+
+/** The width of the scratch session the capture was taken in. */
+export const PANE_COLUMNS = 200;
+const RULE_200 = "╌".repeat(PANE_COLUMNS);
+
+/** The parse-safety prompt on a zsh-only command, as captured. */
+export const PARSE_RM = [
+  "  Splitting empty file output into array and printing it",
+  "  ⎿  $ FILES=(${(f)\"$(cat /dev/null)\"}); echo $FILES",
+  "",
+  "─".repeat(PANE_COLUMNS),
+  " Bash command",
+  " Split empty file output into array and print it",
+  "",
+  RULE_200,
+  " FILES=(${(f)\"$(cat /dev/null)\"}); echo $FILES",
+  RULE_200,
+  "",
+  " │ Claude Code can't be sure it read this command the way the shell will, so it can't rule out a dangerous removal. Read the command, and don't go ahead if you can't tell what it does.",
+  " ⚠ Claude Code will automatically block this request in 1:33, to avoid holding up an unattended session",
+  "",
+  "",
+  " Do you want to proceed?",
+  " ❯ 1. Yes",
+  "   2. No",
+  "",
+  " Esc to cancel · Tab to amend · ctrl+x r to report unwanted prompt",
+].join("\n");
+
+/** The command and the warning the parse-safety prompt asks about. */
+export const PARSE_COMMAND = 'FILES=(${(f)"$(cat /dev/null)"}); echo $FILES';
+export const PARSE_WARNING_TEXT = "Claude Code can't be sure it read this command the way the shell will, so it can't rule out a dangerous removal. Read the command, and don't go ahead if you can't tell what it does.";

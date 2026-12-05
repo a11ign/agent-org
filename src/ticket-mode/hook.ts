@@ -86,6 +86,7 @@ import { checkOutcome, isStale } from "./outcome.ts";
 import { CLAIMS_GIVEN_FILE, CLAIMS_RETRIED_FILE, claimsRetryAsk, folderClaimMisses, parseClaimsGiven, planClaimPaths, siblingClaims } from "./path-claims.ts";
 import { PLAN_FILE_BYTES } from "./pool-outcome.ts";
 import { ciWaitRefusal } from "./ci-wait.ts";
+import { zshSyntaxRefusal } from "./zsh-syntax.ts";
 import type { DenyRule } from "./settings.ts";
 import { ASKED_FILE, CONNECTORS_FILE, DENY_FILE, FINDINGS_GIVEN_FILE, FINDINGS_RETRIED_FILE, OUTCOME_FILE, PROTECTED_FILE, PR_REVIEW_FILE, PR_REVIEW_LOG_FILE, OPENED_FILE, PUBLISH_FILE, READY_FILE, REVIEW_FILE,
   ORDER_FILE, PLAN_DIR, QUESTION_FILE, STALE_OUTCOME_FILE, STOP_ACTIVE_FILE, STOP_COUNT_FILE, TALK_FILE, WAITING_FILE, WORKING_STOP_FILE, WRITER_FILE, defaultBinDir, protectedPaths } from "./worker-files.ts";
@@ -182,6 +183,12 @@ const BOARD_HOST_ROUTE_REFUSAL: Refusal = { pattern: calledRoute("board-log|host
  */
 const BOARD_PAIR_ROUTE_REFUSAL: Refusal = { pattern: calledRoute("page-address|pair-code"),
   why: "the board's page address and pairing code routes are the person's: a code pairs a browser as the person, and only they mint one" };
+/**
+ * A host setting's read and set and the host's doctor (A11-504), called at an address as above: the settings name the host's key paths and a set rewrites `host.json`, so they are the person's. A repository's own
+ * `api/doctor.ts` or `api/settings/` files, and a commit message that names a path, are let through.
+ */
+const BOARD_SETTINGS_ROUTE_REFUSAL: Refusal = { pattern: calledRoute("settings/(?:keys|set)|doctor"),
+  why: "the board's setting and doctor routes are the person's: a run never reads or changes the host's settings through the person's key" };
 /**
  * `agent-org mcp` (A11-467) is the person's: it drives the board with their key. A run may not START it: the launcher (`agent-org mcp`, also behind `env`, `exec`, `npx`, `pnpm exec`, `timeout` or `ssh <host>`),
  * `bin.ts mcp`, or its file run by node or tsx, each where a command begins (the start of a line, or after `;`, `&`, `|`, `(`, a backquote or `$(`). A command that only NAMES it (a commit message, a pull request title, a
@@ -397,9 +404,9 @@ export function toolVerdict(toolName: string, input: Record<string, unknown>, op
   if (toolName !== "Bash") return ALLOW;
   const command = String(input.command ?? "");
   if (/\bgh\s+pr\s+create\b/.test(command) && !/--draft\b/.test(command) && !ready) return refuse("open the pull request as a draft: `gh pr create --draft`");
-  const waiting = ciWaitRefusal(command);
-  if (waiting !== null) return refuse(`refused, because ${waiting}: ${command.split("\n")[0].slice(0, 120)}`);
-  const hit = [...BASH_REFUSALS, HOST_INSTALL_REFUSAL, protectedWriteRefusal(hostPrograms), ready ? ownReadyRefusal(approved, opened) : readyRefusal(approved), MARK_REFUSAL, BOARD_KEY_REFUSAL, BOARD_ROUTE_REFUSAL, BOARD_PULL_ROUTE_REFUSAL, BOARD_HOST_ROUTE_REFUSAL, BOARD_PAIR_ROUTE_REFUSAL, BOARD_MCP_COMMAND_REFUSAL, ...machine]
+  const unattendable = ciWaitRefusal(command) ?? zshSyntaxRefusal(command);
+  if (unattendable !== null) return refuse(`refused, because ${unattendable}: ${command.split("\n")[0].slice(0, 120)}`);
+  const hit = [...BASH_REFUSALS, HOST_INSTALL_REFUSAL, protectedWriteRefusal(hostPrograms), ready ? ownReadyRefusal(approved, opened) : readyRefusal(approved), MARK_REFUSAL, BOARD_KEY_REFUSAL, BOARD_ROUTE_REFUSAL, BOARD_PULL_ROUTE_REFUSAL, BOARD_HOST_ROUTE_REFUSAL, BOARD_PAIR_ROUTE_REFUSAL, BOARD_SETTINGS_ROUTE_REFUSAL, BOARD_MCP_COMMAND_REFUSAL, ...machine]
     .find(({ pattern }) => pattern.test(command));
   return hit ? refuse(`refused, because ${hit.why}: ${command.split("\n")[0].slice(0, 120)}`) : ALLOW;
 }
