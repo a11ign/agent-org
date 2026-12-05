@@ -1,13 +1,17 @@
-A wait cycle made only of tracker blocker relations between queued runs used to post "a person must remove one blocker relation in the tracker" and leave every run of it queued: nothing in it was live, so the board had nothing to release (F9 of A11-462, step 2 of 3 of A11-497). A wait cycle is not on the escalation list, so it now goes to the planner:
-
-- the board replaces the queued run of the cycle's smallest key with a planner round (`cycleRound`, which remembers the run it replaced), whose brief lists the cycle's tickets, their Decisions and its blocker relations;
-- the round writes `cycle-decision.json` (`{ "from", "blocker", "reason" }`) and ends `planned`; the Stop hook refuses it until the decision names one of the cycle's relations, and a `needs-human` naming an item of the escalation list needs none;
-- the board puts the seat back on the queue as it was, records the break on the run that waited (`brokenBlockers`), which `waitsOn` then ignores, so the cycle is gone and the freed run starts; the card says "Not waiting on <key>: the planner broke a wait cycle here (<reason>)", and a second tracker comment says which relation and why;
-- a machine with no planner keeps the old notice (F7, A11-495); a cycle that still has `files` or `waits-on` edges is unchanged.
+`docs/human-waits.md` marks F9 as having a fallback (A11-497, step 3 of 3). Steps 1 and 2 (#2142, #2157) built it: a canceled or duplicate blocker holds nothing and the card says so, and a wait cycle of blocker relations alone is broken at the blocker the planner names. This step changes only the doc: section C's two F9 rows get their fallback; the canceled-blocker row's Gap is `none`, and the wait-cycle row's Gap is `F7 (no planner configured)`, as the cap rows', and the F9 follow-up bullet reads **Fallback in place (A11-497).**
 
 Acceptance:
 ```bash
-npx rstest run --config scripts/rstest/rstest.config.ts src/ticket-mode/pool-wait-cycles.test.ts src/ticket-mode/cycle-decision.test.ts src/ticket-mode/cycle-stop.test.ts src/ticket-mode/queue/queue-cycle.test.ts src/ticket-mode/board-view/wait-cycles.test.ts src/ticket-mode/cap-stop.test.ts src/ticket-mode/pool-cap.test.ts src/ticket-mode/board-view.test.ts
+grep -F '| a canceled or duplicate blocker holds nothing, and the card says so (A11-497) | none |' docs/human-waits.md
+grep -F 'a cycle of blockers alone goes to the planner, which names the blocker to break (A11-497, `pool-cycle.ts`) | F7 (no planner configured) |' docs/human-waits.md
+grep -F -- '- **F9. A canceled or duplicate blocker, and a wait cycle.** **Fallback in place (A11-497).**' docs/human-waits.md
+! grep -E '\| F9 \|$' docs/human-waits.md
+grep -n 'export const neverFinishes' src/ticket-mode/board-view/waits-on.ts
+grep -n 'export function releasedNote' src/ticket-mode/board-view/pull-status-and-notes.ts
+grep -n 'export function askPlanner' src/ticket-mode/pool-cycle.ts
+npx rstest run --config scripts/rstest/rstest.config.ts src/ticket-mode/queue.test.ts src/ticket-mode/pool-wait-cycles.test.ts src/ticket-mode/board-view.test.ts src/ticket-mode/board-view/waits-on.test.ts src/ticket-mode/board-view/wait-cycles.test.ts src/ticket-mode/cycle-decision.test.ts src/ticket-mode/cycle-stop.test.ts src/ticket-mode/queue/queue-cycle.test.ts
 ```
 
-Consumer-declaration: none -- ticket mode's own queue, hook, briefs and pool; `ticket:serve` and the workers it starts are the only consumers, and all change in this pull request.
+The two rstest files hold the Done-when tests "A11-497: a run whose only blocker is canceled starts…" (`queue.test.ts`) and "A11-497: a named cycle is broken…" (`pool-wait-cycles.test.ts`), merged in steps 1 and 2.
+
+Consumer-declaration: none -- documentation only.
