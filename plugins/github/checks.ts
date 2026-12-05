@@ -3,8 +3,9 @@
 // Moved out of `install/doctor.ts` (`stackChecks`, `stacksChecks`) with the rows' names and words unchanged: `gh stack` and `stacked pull requests`. The code host block's `stack` setting
 // says whether the extension is required (true unless it is false); a host that does not require it is asked nothing. The workers' account is the block's `gh.workers` folder, and the
 // repositories asked are the GitHub remotes of the host's clones.
-import type { PluginCheck, PluginDeps, PluginSettings } from "../../src/plugins/manifest.ts";
+import type { PluginCheck, PluginDeps, PluginRepairs, PluginSettings, Repair } from "../../src/plugins/manifest.ts";
 import { asyncAccountRunner } from "./gh.ts";
+import { ensured } from "./onboard.ts";
 import { type Account, githubRepoOf, installCommand, STACK_EXTENSION, stackExtensionIn, stackRequired, stacksOf, workerAccount } from "./stack-extension.ts";
 
 const STACK_DOCS = "https://github.github.com/gh-stack/";
@@ -61,6 +62,15 @@ async function stacksChecks(account: Account, deps: PluginDeps): Promise<PluginC
   return [ok(name, `available for ${repos.join(", ")}`)];
 }
 
+/** The stacking row's repair (A11-500): the extension installed for the workers' account, as onboard and the update install it. */
+function stackRepair(settings: PluginSettings, repairs: PluginRepairs, deps: PluginDeps, account: Account): Repair {
+  return repairs.guarded(`run \`${installCommand(account)}\``, () => {
+    const { stack } = ensured(settings, deps);
+    if (stack.state === "failed") throw new Error(`could not install the ${STACK_EXTENSION} extension: ${stack.reason}`);
+    return stack.state === "installed" ? `installed the ${STACK_EXTENSION} extension (${stack.version})` : `the ${STACK_EXTENSION} extension is installed already (${stack.version})`;
+  });
+}
+
 /**
  * The `github/gh-stack` extension a worker's `gh stack link` needs (A11-106), listed for the workers' account: a failure with the install command when it is missing. Once it is listed,
  * each GitHub repository a clone names is asked whether GitHub makes stacked pull requests available to it. Nothing on a host whose `stack` setting is false.
@@ -77,7 +87,8 @@ export async function stackChecks(settings: PluginSettings, deps: PluginDeps): P
   }
   const found = stackExtensionIn(listing.stdout);
   if (found === null) {
-    return [failed(name, "`gh stack` is not installed, so a worker cannot link a stacked pull request", `${installCommand(account)}, or run \`agent-org onboard\``)];
+    const missing = failed(name, "`gh stack` is not installed, so a worker cannot link a stacked pull request", `${installCommand(account)}, or run \`agent-org onboard\``);
+    return [deps.repairs === undefined ? missing : { ...missing, repair: stackRepair(settings, deps.repairs, deps, account) }];
   }
   const scope = account.GH_CONFIG_DIR === undefined ? "this machine's gh account" : `GH_CONFIG_DIR=${account.GH_CONFIG_DIR}`;
   return [ok(name, `${STACK_EXTENSION} ${found.version} (for ${scope})`), ...await stacksChecks(account, deps)];

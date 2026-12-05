@@ -14,8 +14,8 @@ function line(stack: StackExtension, account: Account): string {
   return `could not install the ${STACK_EXTENSION} extension: ${stack.reason}. Run \`${installCommand(account)}\` by hand, then \`agent-org doctor\`.`;
 }
 
-/** The extension, ensured for the workers' account. */
-function ensured(settings: PluginSettings, deps: Pick<PluginDeps, "exec" | "env">): { stack: StackExtension; account: Account } {
+/** The extension, ensured for the workers' account: what `keep` runs at every update, onboard's step and the stacking row's repair (A11-500). */
+export function ensured(settings: PluginSettings, deps: Pick<PluginDeps, "exec" | "env">): { stack: StackExtension; account: Account } {
   const account = workerAccount(settings.gh, deps.env);
   return { stack: ensureStackExtension(accountRunner(deps, account)), account };
 }

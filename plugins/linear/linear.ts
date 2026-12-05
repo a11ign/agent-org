@@ -681,6 +681,16 @@ const callsOf = (client: Client): LinearCalls => ({
   noMatchFor,
 });
 
+/** How long a doctor row's call to Linear may take: a row that waits longer holds the whole report. */
+const ROW_CALL_MS = 15_000;
+
+/**
+ * The calls to Linear a doctor row makes with `key` over `request` (A11-500): each made once, cut at {@link ROW_CALL_MS}, and written to no call log, since doctor's own reads are not the board's calls whose rate the
+ * `linear calls` row reports.
+ */
+export const rowCalls = ({ key, request }: Readonly<{ key: string; request: Fetch }>): LinearCalls =>
+  callsOf({ key, request, outside: (attempt) => attempt(AbortSignal.timeout(ROW_CALL_MS)), log: () => undefined, calls: callLog({ stateDir: "" }) });
+
 /**
  * The Linear source. `fetch` is the transport every call goes through: the board gives one that opens a connection for each call (`src/fresh-fetch.ts`). `outside` is the board's outside client, which times,
  * retries and counts each call (A11-436); a source made without it makes each call once. `stateDir` is where the rate of failed attempts is written for doctor, and `log` is where a failed attempt is said

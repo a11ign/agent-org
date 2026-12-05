@@ -46,6 +46,17 @@ async function teamFor(calls: LinearCalls, parent: string | null, pick: PickScop
   return { team: found.team, parentId: found.id };
 }
 
+/**
+ * The labels a ticket filed without a parent can be given (A11-500): those of the team {@link teamOfWorkspace} picks, its own and the workspace's, each name once, without a group, which no ticket is given. Doctor's
+ * `ticket label` row reads them. THROWS as filing does when no team is left, and when Linear refuses.
+ */
+export async function filingLabels(calls: LinearCalls, pick: PickScope): Promise<Readonly<{ team: string; labels: readonly string[] }>> {
+  const team = await teamOfWorkspace(calls, pick);
+  const { issueLabels }: { issueLabels: { nodes: { name: string; isGroup: boolean }[] } } = await calls.query(
+    "query($id: ID!) { issueLabels(first: 250, filter: { or: [{ team: { id: { eq: $id } } }, { team: { null: true } }] }) { nodes { name isGroup } } }", { id: team.id });
+  return { team: team.key, labels: [...new Set(issueLabels.nodes.filter(({ isGroup }) => !isGroup).map(({ name }) => name))] };
+}
+
 /** The id of the label named `name` that `team` can use: the team's own, else the workspace's. THROWS a sentence naming the setting when there is none. */
 async function labelFor(calls: LinearCalls, name: string, team: Team): Promise<string> {
   const { issueLabels }: { issueLabels: { nodes: { id: string; team: { id: string } | null }[] } } = await calls.query(

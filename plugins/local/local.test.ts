@@ -7,6 +7,8 @@ import assert from "node:assert/strict";
 import { runExposureConformance } from "../../src/plugins/conformance/exposure.ts";
 import { loadActive } from "../../src/plugins/active.ts";
 import { fakePluginDeps } from "../../src/plugins/fakes/deps.ts";
+import { fakePluginRepairs } from "../../src/plugins/fakes/repairs.ts";
+import type { Runnable } from "../../src/install/doctor-repair.ts";
 import type { ProbeRequest } from "../../src/plugins/manifest.ts";
 import { defaultCatalog, pluginNamed } from "../../src/plugins/registry.ts";
 import { resolveProviders } from "../../src/ticket-mode/providers.ts";
@@ -73,6 +75,18 @@ test("a port that does not answer is the failure, naming it and the service to s
   const [both] = await localChecks({}, probing([]).deps);
   assert.equal(both.detail, "nothing answers on 127.0.0.1 for the instance (port 4747) and the ui (port 4748)");
   assert.equal(both.fix, "run `agent-org start instance`");
+});
+
+test("A11-500: a silent service is repaired by core's start of it, held as a restart for the instance and as a start for the page; deps that give no repairs build none", async () => {
+  const repairs = fakePluginRepairs();
+  const [ui] = await localChecks({}, { ...probing([4747]).deps, repairs });
+  const [instance] = await localChecks({}, { ...probing([4748]).deps, repairs });
+  assert.deepEqual([ui.repair?.says, (ui.repair as Runnable).runs], ["run `agent-org start ui`", "start"], "the page may have been stopped on purpose: the update leaves it");
+  assert.deepEqual([instance.repair?.says, (instance.repair as Runnable).runs], ["run `agent-org start instance`", "restart"], "starting the instance restarts what live runs use");
+  assert.deepEqual(await (ui.repair as Runnable).run(), { ok: true, line: "`agent-org start ui` ran" });
+  assert.deepEqual(repairs.record.ran, [["start", "ui"]]);
+  assert.equal((await localChecks({}, probing([4747]).deps))[0].repair, undefined);
+  assert.equal((await localChecks({}, { ...probing([4747, 4748]).deps, repairs }))[0].repair, undefined, "a passing row carries none");
 });
 
 test("the terminal address is this machine's loopback, unset, or another machine's, and each is said", async () => {

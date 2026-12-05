@@ -35,6 +35,27 @@ test("A11-500: two rows that share one repair run it once", async () => {
   assert.deepEqual(lines, ["repaired instance service: instance done"]);
 });
 
+test("A11-500: a fix one row holds back is held for every row that carries it, whatever their order, and whether a run is live is read once", async () => {
+  const ran: string[] = [];
+  const asked: string[] = [];
+  const restart = recording(ran, "instance", { runs: "restart" });
+  const start = recording(ran, "instance", { runs: "start" });
+  const live = { ...DOCTOR, runsLive: () => { asked.push("asked"); return true; } };
+  // A plugin's row cannot tell a running instance from a stopped one; core's row, which reads the state, holds the restart while a run is live.
+  for (const rows of [[failing("local ports", start), failing("instance answering", restart)], [failing("instance answering", restart), failing("local ports", start)]]) {
+    asked.length = 0;
+    const lines = await repairAll(rows, live);
+    assert.deepEqual(ran, [], "the start is a restart of what the live runs use, whichever row comes first");
+    assert.equal(lines.length, 2);
+    for (const line of lines) assert.match(line, /^waits until no run is live/);
+    assert.deepEqual(asked, ["asked"], "the queue is read once for the whole run");
+  }
+  const update = await repairAll([failing("local ports", restart), failing("instance answering", start)], { ...DOCTOR, context: "update" });
+  assert.deepEqual(ran, [], "the update leaves a stopped instance, though another row's copy of the fix would only restart it");
+  for (const line of update) assert.match(line, /^left as it is by the update/);
+  assert.deepEqual(await repairAll([failing("local ports", start), failing("instance answering", restart)], DOCTOR), ["repaired local ports: instance done"], "with no hold, the fix runs once");
+});
+
 test("A11-500: a row whose repair names access or frozen is left alone, and said so", async () => {
   const rows: RepairableRow[] = [
     failing("chromium", { item: "access", says: "run the library install as root" }),
