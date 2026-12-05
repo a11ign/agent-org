@@ -30072,9 +30072,6 @@
   "src/ticket-mode/unrouted-waits/detect.ts": {
     "clean-code-book/ai-no-inline-comments": {
       "count": 8
-    },
-    "clean-code-book/jsdoc-names-every-parameter": {
-      "count": 9
     }
   },
   "src/ticket-mode/unrouted-waits/request.ts": {
