@@ -19,12 +19,12 @@ import { readBranchCi } from "./ci-spend.ts";
 import { readCheckLogAsync, rerunFailedChecksAsync, runsOf } from "./check-runs.ts";
 import { readDefaultBranchRedAsync } from "./default-branch-checks.ts";
 import { asyncGhRunner, ghRunner } from "./gh.ts";
-// eslint-disable-next-line clean-code/no-duplication -- import list: the rule matches statement shape, and imports are not duplicated logic
 import { openPullUrlsOf } from "./open-pulls.ts";
 import { createRepositories } from "./repositories.ts";
 import { pullOf as pullAt, readOwnLoginAsync, readPullFeedback } from "./pull-feedback.ts";
-import { readClosedWorkAsync } from "./closed-work.ts";
+import { readClosedWorkAsync, readOpenWorkAsync } from "./closed-work.ts";
 // eslint-disable-next-line clean-code/no-duplication -- import list: the rule matches statement shape, and imports are not duplicated logic
+import { readPullRecord } from "./pull-record.ts";
 import { readMergeFlowAsync } from "./merge-flow.ts";
 import { holdPullRequestAsync, readQueueFailureAsync, releasePullRequestAsync } from "./merge-queue.ts";
 import { readMergedFindings } from "./merged-findings.ts";
@@ -138,6 +138,8 @@ export function createCodeHost(rawDeps: PluginDeps, settle: ArmMergeSeams = {}, 
     readPullState: (url) => reviews.pullState(url),
     readMergedFindings: (url) => readMergedFindings(url, snapshots, restAsync),
     readClosedWork: (url) => readClosedWorkAsync(url, ghAsync),
+    readOpenWork: (url) => readOpenWorkAsync(url, ghAsync),
+    readPullRecord: (url) => readPullRecord(url, snapshots, deps.policy),
     openPullUrlsOf: (repository) => openPullUrlsOf(repository, snapshots),
     pullsNaming: (key, repositories) => pullsNamingAsync(key, repositories, ghAsync),
     openDependencyPulls: (repository) => openDependencyPulls(repository, snapshots),

@@ -2,7 +2,7 @@
 // A11-249: what a pull request closed without merging still held, as the code host reads it
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { COMPARE_FILE_CAP, readClosedWork } from "./closed-work.ts";
+import { COMPARE_FILE_CAP, readClosedWork, readClosedWorkAsync, readOpenWorkAsync } from "./closed-work.ts";
 import type { Gh } from "./gh.ts";
 
 const URL = "https://github.com/o/r/pull/14";
@@ -72,4 +72,24 @@ test("A11-249: a read that cannot be made is null, never an empty list: a refuse
   assert.equal(readClosedWork(URL, github(pull(), "T many")), null, "a total that is no number");
   assert.equal(readClosedWork(URL, github(pull(), "X what")), null, "a line of no kind");
   assert.equal(readClosedWork(URL, github(pull(), "")), null, "no total at all");
+});
+
+/** The same `gh` as {@link github}, answering a promise, as the code host's runner does. */
+const githubAsync = (view: string, compare: string, calls: string[][] = []) => async (args: string[]) => github(view, compare, calls)(args);
+
+test("A11-477: an OPEN pull request's work is read the way a closed one's is: the pull request, then the compare of its base with its head commit", async () => {
+  const calls: string[][] = [];
+  const found = await readOpenWorkAsync(URL, githubAsync(pull({ state: "OPEN" }), [`T 1`, commit(HEAD, "feat: carry me"), file("src/a.ts"), ""].join("\n"), calls));
+  assert.deepEqual(found, { number: 14, url: URL, base: "main", branch: "admin/a11-229-x", head: HEAD, filesComplete: true, commits: [{ sha: HEAD, subject: "feat: carry me" }], files: ["src/a.ts"] });
+  assert.deepEqual(calls[0], ["pr", "view", URL, "--json", "number,state,baseRefName,headRefName,headRefOid"]);
+  assert.deepEqual(calls[1]!.slice(0, 3), ["api", "--paginate", `repos/o/r/compare/main...${HEAD}?per_page=100`]);
+});
+
+test("A11-477: readOpenWorkAsync is null for a closed or merged pull request and for a compare shorter than its own total, and readClosedWorkAsync is still null for an open one", async () => {
+  const compare = [`T 1`, commit(HEAD, "x"), file("a"), ""].join("\n");
+  assert.equal(await readOpenWorkAsync(URL, githubAsync(pull(), compare)), null, "a closed pull request is readClosedWork's");
+  assert.equal(await readOpenWorkAsync(URL, githubAsync(pull({ state: "MERGED" }), compare)), null);
+  assert.equal(await readOpenWorkAsync(URL, githubAsync(pull({ state: "OPEN" }), [`T 3`, commit(HEAD, "x"), ""].join("\n"))), null, "a part of the commits is no reading");
+  assert.equal(await readClosedWorkAsync(URL, githubAsync(pull({ state: "OPEN" }), compare)), null);
+  assert.notEqual(await readClosedWorkAsync(URL, githubAsync(pull(), compare)), null);
 });

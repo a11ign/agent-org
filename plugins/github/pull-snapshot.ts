@@ -2,7 +2,7 @@
 //
 // ONE GRAPHQL QUERY PER REPOSITORY answers for every open pull request of it: its head, its reviews and comments, its review decision, its mergeability, its queue entry and its check rollup, with the names of the checks its base requires
 // (`baseRef.rules` and `baseRef.branchProtectionRule`, which is GitHub's own list from the base branch's rulesets and protection, per pull request's own base, so a stacked pull request is judged by its own). The answer is kept for
-// `SNAPSHOT_TTL_MS`, one sweep, and `reviews.ts`, `pull-feedback.ts`, `replies.ts`, `open-pulls.ts`, `dependency-pulls.ts`, `merged-findings.ts`, `closed-work.ts` and `stack-retarget.ts` all read it here and spawn no `gh` for a pull request
+// `SNAPSHOT_TTL_MS`, one sweep, and `reviews.ts`, `pull-feedback.ts`, `replies.ts`, `open-pulls.ts`, `dependency-pulls.ts`, `merged-findings.ts`, `closed-work.ts`, `stack-retarget.ts` and `pull-record.ts` (A11-477, which reads each thread's `isResolved` and each inline comment's `path` and `line`, scalars that cost the query no points) all read it here and spawn no `gh` for a pull request
 // of their own. Before this, each of them asked GitHub for each pull request on every call: the reviewer's read alone made 35 calls a minute on 2026-10-27.
 //
 // WHAT THE SNAPSHOT DOES NOT HOLD IS READ ONCE AND REMEMBERED. A pull request that is not open (merged or closed) is in no open list, and one opened since the snapshot was made is not in it yet: either is read by number, one call,
@@ -62,7 +62,7 @@ const PULL_SELECTION = `
   files(first: 100) { pageInfo { hasNextPage endCursor } nodes { path } }
   reviews(last: ${LAST}) { nodes { state submittedAt body url ${AUTHOR} commit { oid } } }
   comments(last: ${LAST}) { nodes { createdAt lastEditedAt body url ${AUTHOR} } }
-  reviewThreads(last: ${LAST}) { nodes { comments(last: 20) { nodes { createdAt body url ${AUTHOR} } } } }
+  reviewThreads(last: ${LAST}) { nodes { isResolved comments(last: 20) { nodes { createdAt body url path line ${AUTHOR} } } } }
   baseRef { rules(first: 50) { nodes { type parameters { ... on RequiredStatusChecksParameters { requiredStatusChecks { context } } } } } branchProtectionRule { requiredStatusChecks { context } } }
   commits(last: 1) { nodes { commit { oid committedDate statusCheckRollup { contexts(first: 100) { pageInfo { hasNextPage } nodes {
     __typename

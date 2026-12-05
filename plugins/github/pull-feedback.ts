@@ -17,7 +17,7 @@ const FEEDBACK_REVIEWS: ReadonlySet<string> = new Set(["COMMENTED", "CHANGES_REQ
 /** The reviews that take a side on a commit: the newest of them on the head commit says whether it is approved. */
 const VERDICT_REVIEWS: ReadonlySet<string> = new Set(["APPROVED", "CHANGES_REQUESTED"]);
 /** GitHub's review decisions, as the board words them. */
-const REVIEW_DECISIONS: Readonly<Record<string, ReviewDecision>> = { APPROVED: "approved", CHANGES_REQUESTED: "changes-requested", REVIEW_REQUIRED: "review-required" };
+export const REVIEW_DECISIONS: Readonly<Record<string, ReviewDecision>> = { APPROVED: "approved", CHANGES_REQUESTED: "changes-requested", REVIEW_REQUIRED: "review-required" };
 /** The conclusions of a check run that are neither a pass nor red (`red-pr.ts`'s `RED_CONCLUSIONS`): GitHub holds a merge on them, and the board does not read them as green. */
 const NOT_PASSED_CONCLUSIONS: ReadonlySet<string> = new Set(["CANCELLED", "STALE"]);
 /** The states of a commit status that have not concluded. */
@@ -184,7 +184,7 @@ const isFilesPage = (page: any): page is FilesPage =>
  * left past the cap, leave it false with the paths read so far: files not seen are unknown, never none. A page that cannot be read throws, so the
  * read is no reading at all. The pages after the first are read through the snapshots (`pull-snapshot.ts`).
  */
-async function changedFiles(pull: { owner: string; repo: string; number: number }, first: unknown, snapshots: PullSnapshots):
+export async function changedFiles(pull: { owner: string; repo: string; number: number }, first: unknown, snapshots: PullSnapshots):
   Promise<{ paths: string[]; complete: boolean }> {
   const paths: string[] = [];
   let page = first;
