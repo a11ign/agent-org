@@ -1055,18 +1055,18 @@ test("a run waits on its blocker: its blockers are read before anything starts, 
   assert.equal(entry("NBF-1").phase, "running");
 });
 
-test("A11-154: a run whose blocker's pull request merged starts though the blocker's ticket is still In Progress, and a canceled blocker still holds it", async () => {
+test("A11-154: a run whose blocker's pull request merged starts though the blocker's ticket is still In Progress, and one whose blocker was canceled or is a duplicate starts too (A11-497)", async () => {
   const merged = { "https://github.com/a11ign/agent-org/pull/1800": "merged" as const };
-  for (const [state, started] of [["started", true], ["canceled", false]] as const) {
-    const tracker: TicketSource = { ...source, blockers: async () => new Map([["NBF-1", [blocks("NBF-0", state, "In Progress", merged)]]]) };
+  for (const [state, pulls] of [["started", merged], ["canceled", {}], ["duplicate", {}]] as const) {
+    const tracker: TicketSource = { ...source, blockers: async () => new Map([["NBF-1", [blocks("NBF-0", state, "In Progress", pulls)]]]) };
     const host = createFakeCodeHost();
     host.seedPull("a11ign/agent-org", 1800, { state: "merged" });
     const { pool, entry, store } = setup(1, ["NBF-1"], {}, { source: tracker, codeHost: host });
     await pool.tick();
     await pool.refreshTracker();
     await pool.tick();
-    assert.equal(entry("NBF-1").phase, started ? "running" : "queued", `a ${state} blocker whose pull request merged`);
-    if (!started) assert.equal(waitNote(entry("NBF-1"), store.get().entries), "NBF-0 was canceled: a person decides");
+    assert.equal(entry("NBF-1").phase, "running", `a ${state} blocker holds nothing`);
+    assert.equal(waitNote(entry("NBF-1"), store.get().entries), null);
   }
 });
 

@@ -156,7 +156,8 @@ async function readTicket(wait: TicketWait, seams: WaitSeams): Promise<Reading> 
   try {
     const stateType = (await within(seams.source.stateTypes([wait.key]), seams.readTimeoutMs ?? READ_TIMEOUT_MS, `the tracker did not answer about ${wait.key}`)).get(wait.key);
     if (stateType === undefined) return unreadable(wait, "the tracker did not know the ticket");
-    return { wait, status: stateType === "completed" ? "finished" : stateType === "canceled" ? "failed" : "pending", stateType };
+    // A duplicate will never finish, as a canceled ticket will not (A11-497): the wait on it fails, and the card says which it was.
+    return { wait, status: stateType === "completed" ? "finished" : stateType === "canceled" || stateType === "duplicate" ? "failed" : "pending", stateType };
   } catch (error) {
     return unreadable(wait, whyOf(error));
   }

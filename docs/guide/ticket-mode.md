@@ -233,7 +233,8 @@ Ticket mode is two services, both on `127.0.0.1`:
 - **Blocked until what blocks it is done.** A queued run whose ticket the tracker marks "blocked by" another waits, as Blocked, naming what
   it waits on, and holds no slot, while a run queued after it with nothing blocking it starts first. A blocker lets go once the tracker
   completes it, once its run on the queue is Completed, or once its pull requests have merged, whatever state its ticket is in (a pull request that says `Refs` leaves the ticket In
-  Progress). A canceled or duplicate blocker never lets go, so a person decides. The blockers are read before a run first starts, and nothing starts while the tracker
+  Progress). A canceled or duplicate blocker holds nothing, because it will never finish: the run starts as if it were not there, and its card says
+  "Not waiting on <key>: it was canceled, so it will never finish" (or "marked a duplicate", A11-497). The same goes for a run the board stopped on its worker's wait for such a ticket. The blockers are read before a run first starts, and nothing starts while the tracker
   cannot say; they are read again every two minutes, so a relation changed in the tracker counts. A run that waited names its blockers and
   their pull requests in its brief, and checks that any release it depends on is out before relying on it. A run whose plan cannot be
   downloaded waits, saying why, and the board asks again on every pass; the other runs start, and it takes no slot (A11-125).
@@ -365,8 +366,9 @@ only the tools its workers need, such as its tracker's reads. A machine adds its
 
 A ticket blocked by another starts on top of its blocker rather than waiting for it to merge (A11-77, A11-116). A blocker stacks once its branch is
 pushed in the repository the run works in: the pull request is not needed for that. The worker branches from the blocker's branch and bases its own
-pull request on it, and links it with `gh stack link` only when both pull requests exist. A blocker that is canceled or a duplicate never releases
-the run, and nor does one the planner said to wait on to merge: a person decides. The board says why a Blocked run waits.
+pull request on it, and links it with `gh stack link` only when both pull requests exist. A blocker the planner said to wait on to merge is never
+stacked on: the run waits until its pull requests merge. A blocker that is canceled or a duplicate is never stacked on either, and holds nothing: the
+run starts on the default branch, and its card says why it does not wait (A11-497). The board says why a Blocked run waits.
 
 A ticket's repository is its Linear project's: the project's summary names it with a `github.com/<owner>/<repo>` address, and it must be one of the
 host file's `clones`. A planner that names another repository for a ticket overrides it. A project that names none leaves the worker to choose.

@@ -91,6 +91,18 @@ test("a ticket that waited names each blocker, its status and its pull requests,
   assert.equal(brief([]).includes("## Tickets that blocked this one"), false);
 });
 
+test("A11-497: a canceled or duplicate blocker is named apart, as one the ticket did not wait for, and never as one it waited until done", () => {
+  const brief = (blockers: { key: string; state: string; status: string; pulls: Record<string, "open" | "merged" | "closed"> }[]) =>
+    briefText({ ticket, folder: "/f", ticketDir: "/d", attachments: [], clones, worktreeCommand: "w", prOpenCommand: "/node /tool/src/bin.ts pr:open", blockers });
+  const mixed = brief([{ key: "NBF-1", state: "completed", status: "Done", pulls: {} }, { key: "NBF-2", state: "canceled", status: "Canceled", pulls: {} }, { key: "NBF-3", state: "duplicate", status: "Duplicate", pulls: {} }]);
+  assert.match(mixed, /This ticket waited until each of these was done:\n\n- NBF-1, Done: no pull request linked\n/);
+  assert.match(mixed, /This ticket did not wait for these, because they will never finish\. Do not rely on their work:\n\n- NBF-2, Canceled\n- NBF-3, Duplicate\n/);
+  const onlyGone = brief([{ key: "NBF-2", state: "canceled", status: "Canceled", pulls: {} }]);
+  assert.ok(onlyGone.includes("## Tickets that blocked this one"));
+  assert.equal(onlyGone.includes("waited until each"), false, "nothing it waited for");
+  assert.equal(onlyGone.includes("gh release list"), false, "and no release to check");
+});
+
 test("the machine's notes join the brief under their own heading, and a machine with none adds no heading", () => {
   const brief = (notes?: string) => briefText({ ticket, folder: "/f", ticketDir: "/d", attachments: [], clones, worktreeCommand: "w", prOpenCommand: "/node /tool/src/bin.ts pr:open", notes });
   assert.ok(brief("Start apps with `npm run dev:atomic`.\n").includes("## On this machine\n\nStart apps with `npm run dev:atomic`.\n\n## The outcome file"));

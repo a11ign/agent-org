@@ -2,7 +2,7 @@
 // A11-399: A11-231 crashed on the network three times and stayed crashed; A11-232, blocked on it, read as an ordinary wait for a partial merge. A crashed blocker is said on its card and on the cards waiting on it.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { crashedHoldsNote, crashedRunOf } from "./crashed-blockers.ts";
+import { crashedHoldsNote, crashedRunOf, isCrashedBlocker } from "./crashed-blockers.ts";
 import { waitNote, waitsOn } from "./pull-status-and-notes.ts";
 import type { ViewEntry } from "./view-types-and-filters.ts";
 
@@ -35,9 +35,10 @@ test("a blocker the planner said to wait for to merge reads crashed too, and not
   assert.equal(waitNote(waiting, [crashed("A11-231"), waiting]), "Waits on A11-231, which crashed");
 });
 
-test("a crashed blocker that was canceled, or that the worker stopped for, keeps its own words", () => {
+test("a crashed blocker that was canceled holds nothing (A11-497), and one the worker stopped for keeps its own words", () => {
   const canceled = behind({ blockers: [{ key: "A11-231", state: "canceled", status: "Canceled" }], blockersDeclared: undefined });
-  assert.equal(waitNote(canceled, [crashed("A11-231"), canceled]), "A11-231 was canceled: a person decides");
+  assert.equal(waitNote(canceled, [crashed("A11-231"), canceled]), null, "a canceled blocker is no wait, crashed or not");
+  assert.equal(isCrashedBlocker(canceled, { key: "A11-231", state: "canceled", status: "Canceled" }, [crashed("A11-231"), canceled]), false);
   const mixed = behind({ blockers: [{ key: "A11-231", state: "canceled", status: "Canceled" }, { key: "A11-240", state: "started", status: "In Progress" }], waitMerged: ["A11-240"], blockersDeclared: undefined });
   assert.equal(waitNote(mixed, [crashed("A11-231"), mixed]), "Waits for A11-240 to merge", "a canceled blocker is not said to have crashed beside a wait to merge");
   const stopped = behind({ stoppedForBlocker: { at: AT, keys: ["A11-231"] } });
