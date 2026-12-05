@@ -4,6 +4,7 @@
 // THE LIST VIEW IS SMALL BECAUSE THE PAGES POLL IT. `GET /api/queue` answered every field of every run the board ever queued, 1.1 MB on the agents host, and the shell reads it every 5 s on every page, over an SSH tunnel on
 // the chairman's Mac. A run in the list keeps the fields a list page, and the board-view code those pages run, read (`LIST_FIELDS`), with its ticket's key, title and address. `GET /api/queue/<key>` answers the run in
 // full, with its log, for the run's own page. A run that holds no path (it ended, and so did its ticket) drops the files it once held, which nothing reads of it.
+import { liveRunsOf } from "./queue/live-runs.ts";
 import type { Entry, Queue, WriterRun } from "./queue/queue-entries-and-outcomes.ts";
 import { isTicketWriter } from "./queue/writer-modes.ts";
 import type { CiView } from "./board-view/ci-note.ts";
@@ -123,8 +124,9 @@ export function queueView(board: ViewBoard) {
   const { ciSpend: _ciSpend, interventions: _interventions, runLog, ...queue } = board.store.get();
   const entries = queue.entries.map((entry) => listEntry(entry, ciOf(board, board.store.get(), entry)));
   // `update`: the version this instance runs and the breaking update that drains, if one does (A11-169), so the page words the banner and each run's line from one reading. `afterMergeChecks`: the open checks, oldest first (A11-277).
-  // `publishWhen`: when a run can be published here (`tickets.providers.publish.when`), so the page ticks the runs `queuePublish` accepts.
-  return { ...queue, entries, publishWhen: board.settings.publishWhen, openedPullLog: openedPullLog(runLog), writers: (queue.writers ?? []).filter(isTicketWriter).map(shownWriter), held: board.pool.held?.() ?? null, pulls: board.pool.pullReviews?.() ?? {}, claimWarning: board.pool.claimWarning?.() ?? null, hostAlerts: board.pool.hostAlerts?.() ?? [], update: board.update(),
+  // `publishWhen`: when a run can be published here (`tickets.providers.publish.when`), so the page ticks the runs `queuePublish` accepts. `live`: every live run by the rule `update` counts them by, writer runs of
+  // every mode and the publish run among them, which `agent-org mcp`'s `restart_board` refuses to restart under (A11-504).
+  return { ...queue, entries, live: liveRunsOf(board.store.get()), publishWhen: board.settings.publishWhen, openedPullLog: openedPullLog(runLog), writers: (queue.writers ?? []).filter(isTicketWriter).map(shownWriter), held: board.pool.held?.() ?? null, pulls: board.pool.pullReviews?.() ?? {}, claimWarning: board.pool.claimWarning?.() ?? null, hostAlerts: board.pool.hostAlerts?.() ?? [], update: board.update(),
     ...afterMergeQueueView(board.settings.stateDir, (board.now ?? Date.now)()) };
 }
 

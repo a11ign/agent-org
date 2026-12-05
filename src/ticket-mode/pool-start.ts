@@ -533,12 +533,7 @@ function heldNote(entry: Entry, entries: readonly Entry[], now: number): string 
 export async function fill(ctx: PoolContext): Promise<void> {
   const { batches, deps, store } = ctx;
   // A stopping instance starts nothing: it is waiting for the runs that are starting to finish (A11-363).
-  if (ctx.fillState.stopping) {
-    noteFillHolding(ctx, STOPPING);
-    noteFillCompleted(ctx);
-    noteFillEarly(ctx, STOPPING);
-    return;
-  }
+  if (ctx.fillState.stopping) return holdForStop(ctx);
   // One turn first: a pass asked for by code that is still running (a watch that queued a round and asked for a tick) decides after that code has finished, as it did when this awaited the reads.
   await Promise.resolve();
   // The workspaces the watch just asked herdr to close are closed first, so the listing below never reads one that is closing as a leftover or an agent that holds a name (A11-282).
@@ -552,6 +547,8 @@ export async function fill(ctx: PoolContext): Promise<void> {
   if (!batches) updateEach(ctx, store.get().entries.filter((e) => e.phase === "queued" && e.batch !== undefined && !e.talk), leaveBatch);
   const { load, cores } = (deps.load ?? (() => ({ load: loadavg()[0], cores: availableParallelism() })))();
   const at = ctx.now();
+  // The instance may have been told to stop during the waits above (A11-504): the stop counted the runs starting then, so a run this pass recorded now would be cut off by the exit.
+  if (ctx.fillState.stopping) return holdForStop(ctx);
   noteFillHeld(ctx, heldRuns(store.get(), at));
   // A breaking update that is draining (A11-169) starts nothing: no run, no round, no talk session, no publish run and no new-ticket run, until the update has applied and the record is gone.
   if (isDraining(ctx)) {
@@ -571,13 +568,21 @@ export async function fill(ctx: PoolContext): Promise<void> {
   const held = starts.length === 0 || ctx.settings.preflight.length === 0 ? null : await preflightHold(ctx);
   if (starts.length > 0) noteFillHolding(ctx, held === null ? null : PREFLIGHT_FAILING);
   saidWhyIdle(ctx, starts.length === 0 ? whyNothingStarts(store.get(), load, cores, at) : held === null ? null : `${held}, so no ticket run starts`);
-  if (held === null) {
+  // Each start below follows a wait (the preflight, the runs opening, the publish run), so each asks again whether the instance is stopping, and a stop that came during one starts nothing after it (A11-504).
+  if (held === null && !ctx.fillState.stopping) {
     recordStacks(ctx, starts);
     await openChosen(ctx, starts);
   }
-  if (publishStarts(store.get())) await startPublish(ctx);
-  if (writerToStart(store.get(), at) !== undefined) await startWriter(ctx);
+  if (!ctx.fillState.stopping && publishStarts(store.get())) await startPublish(ctx);
+  if (!ctx.fillState.stopping && writerToStart(store.get(), at) !== undefined) await startWriter(ctx);
   noteFillCompleted(ctx);
+}
+
+/** A pass of a stopping instance: it starts nothing, and is a completed pass that ended early on purpose, saying why (A11-363). */
+function holdForStop(ctx: PoolContext): void {
+  noteFillHolding(ctx, STOPPING);
+  noteFillCompleted(ctx);
+  noteFillEarly(ctx, STOPPING);
 }
 
 /**
@@ -603,7 +608,8 @@ async function openChosen(ctx: PoolContext, starts: readonly Entry[]): Promise<v
     if (begun.has(entry.ticket.key) || removing.has(entry.ticket.key) || rebasing.has(entry.ticket.key)) continue;
     const batch = entry.batch === undefined ? [entry] : starts.filter((e) => e.batch === entry.batch && !e.talk);
     for (const member of batch) begun.add(member.ticket.key);
-    if (mergesBaseFirst(entry)) rounds = rounds.then(() => startOne(ctx, entry));
+    // A chained round starts after the rounds before it have opened, so it asks again whether the instance is stopping (A11-504).
+    if (mergesBaseFirst(entry)) rounds = rounds.then(() => (ctx.fillState.stopping ? undefined : startOne(ctx, entry)));
     else opening.push(batch.length > 1 ? startBatch(ctx, batch) : startOne(ctx, entry));
   }
   await allStarted([...opening, rounds]);

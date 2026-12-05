@@ -85,9 +85,27 @@ test("A11-486: a queued ticket held for 35 min by the files of an In progress ru
   assert.deepEqual(firingWaits(cases, {}, NOW), [], "the signal does not fire for it");
 });
 
-test("A11-486: a holder that is Waiting on a wait its worker declared, with no pushed branch, is reported with its board status", () => {
-  const parked = { ticket: { key: "A11-14" }, phase: "running", working: { kind: "working", reason: "waits on a fleet job", waiting: true }, paths: ["agent-org:src/a.ts"] };
-  assert.deepEqual(only([waiterOnA11_14, parked]).map(({ why }) => why), ["A11-14's run holds the files and has no pushed branch: A11-14 is Waiting, so it cannot move by itself"]);
+test("A11-510: a queued ticket held 35 min by the files of a run with no pushed branch that is Waiting on background work it declared is no wait: the pool wakes its worker", () => {
+  // As the board held A11-508, A11-497, A11-498 and A11-501 behind A11-491 on 2026-12-05.
+  const parked = { ticket: { key: "A11-14" }, phase: "running", working: { kind: "working", reason: "comparing test files", waiting: true, waitingOn: "base-vs-branch test comparison", at: NOW - 40 * MIN, until: NOW + 30 * MIN }, paths: ["agent-org:src/a.ts"] };
+  const cases = only([waiterOnA11_14, parked]);
+  assert.deepEqual(cases, []);
+  assert.deepEqual(firingWaits(cases, {}, NOW), [], "the signal does not fire for it");
+});
+
+test("A11-510: a queued ticket held 35 min by the files of a run with no pushed branch that is Waiting for its Claude allowance is no wait: it resumes at the reset", () => {
+  const out = { ticket: { key: "A11-14" }, phase: "running", allowance: { text: "You've hit your limit", until: NOW + 60 * MIN, since: NOW - 40 * MIN }, paths: ["agent-org:src/a.ts"] };
+  assert.deepEqual(firingWaits(only([waiterOnA11_14, out]), {}, NOW), []);
+});
+
+test("A11-510: a queued ticket held 35 min by the files of a run with no pushed branch that is Waiting on another ticket is still a wait, naming that ticket", () => {
+  const behind = { ticket: { key: "A11-14" }, phase: "running", working: { kind: "working", reason: "r", waiting: true, waits: [{ kind: "ticket", key: "A11-9" }] }, paths: ["agent-org:src/a.ts"] };
+  assert.deepEqual(firingWaits(only([waiterOnA11_14, behind]), {}, NOW).map(({ id, why }) => [id, why]),
+    [["held-by-unpushed-run:A11-13:A11-14", "A11-14's run holds the files and has no pushed branch: A11-14 is Waiting on A11-9, so it cannot move by itself"]]);
+  const marked = { ticket: { key: "A11-14" }, phase: "finished", outcome: { kind: "ready-pr", prs: [{ repo: "agent-org", url: PULL }] }, pullStates: { [PULL]: "open" }, paths: ["agent-org:src/a.ts"],
+    waitingOnTicket: { key: "A11-9", reason: "its pull request changes the same module", since: NOW - 40 * MIN } };
+  assert.deepEqual(firingWaits(only([waiterOnA11_14, marked]), {}, NOW).map(({ why }) => why),
+    ["A11-14's run holds the files and has no pushed branch: A11-14 is Waiting on A11-9, so it cannot move by itself"], "and so is one the planner marked as waiting on that ticket");
 });
 
 test("A11-461: a Needs-you card whose stop names no escalation item is a wait; one that names an item is routed and is not", () => {
