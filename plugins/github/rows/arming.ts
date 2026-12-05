@@ -4,6 +4,7 @@
 // answer is here: the pull request's labels, body, state and author, the blocked-by edges of a row it closes, the comments of a pull request, the labels of a row, the arm itself and the read-back of it, the
 // trunk's runs, the merge-queue seat and the jump to the front. Each takes the `run` its caller hands it (the contract's head says why), and each THROWS when `gh` refuses or the answer is not the shape:
 // "could not read" is never an empty list. This file names no `gh` and spawns nothing.
+import { attempt, messageOf } from "../attempt.ts";
 import type { ArmingPullRead, QueueSeat, RowsRun } from "../../../src/plugins/contracts/code-host-rows.ts";
 import { armedNodeOf, armedReason } from "./armed-state.ts";
 
@@ -105,15 +106,11 @@ export function armedReasonOf({ repo, number, run }: { repo: string; number: str
 
 /** The state of the pull request once the arm was refused, asked up to `attempts` times with `sleep` between; `null` when it never reads as settled. A read that fails is said and counts as unread. */
 function settledStateOf({ number, repo, run }: { number: string; repo: string; run: RowsRun }, { sleep, attempts, intervalMs }: Required<Pick<ArmMergeSeams, "sleep" | "attempts" | "intervalMs">>): string | null {
-  for (let attempt = 0; attempt < attempts; attempt += 1) {
-    if (attempt > 0) sleep(intervalMs);
-    let state: string | null = null;
-    try {
-      state = pullStateOf({ repo, number, run });
-    } catch (cause) {
-      console.error(`arm-pr: could not read #${number}'s state: ${(cause as Error).message}`);
-    }
-    if (state !== null && SETTLED_STATES.includes(state)) return state;
+  for (let asked = 0; asked < attempts; asked += 1) {
+    if (asked > 0) sleep(intervalMs);
+    const read = attempt(() => pullStateOf({ repo, number, run }));
+    if (!read.ok) console.error(`arm-pr: could not read #${number}'s state: ${messageOf(read.error)}`);
+    else if (read.value !== null && SETTLED_STATES.includes(read.value)) return read.value;
   }
   return null;
 }

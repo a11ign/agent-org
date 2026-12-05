@@ -4,6 +4,7 @@
 // read back as the scratch branch, and B's head must not move. Every branch and pull request it makes is removed afterwards, even when a step fails.
 // PURE over the `gh` it is handed: this file names no GitHub CLI command and spawns nothing (the port's rule). The command that runs it hands in the instance's
 // runner, and the workers' account is what it acts as.
+import { attemptAsync } from "./attempt.ts";
 import type { AsyncGh } from "./gh.ts";
 import { sweepRetargetsAsync } from "./stack-retarget.ts";
 
@@ -19,16 +20,21 @@ export async function runLiveCheck({ repo, runId, gh, log }: { repo: string; run
   const names = liveCheckNames(runId);
   const branches: string[] = [];
   const pulls: string[] = [];
-  let held = false;
-  try {
-    held = await chain({ repo, names, gh, log, branches, pulls });
-    log(held ? "PASS: the stacked pull request's base is the scratch branch after its base merged, and its head did not move" : "FAIL: the retarget did not leave the stacked pull request on the scratch branch with its head unmoved");
-  } catch (err) {
-    log(`FAIL: ${firstLine(err)}`);
-  }
+  const held = await chainSaid({ repo, names, gh, log, branches, pulls });
   const clean = await cleanUp({ repo, branches, pulls, gh, log });
   log(clean ? `cleaned up ${branches.length} branches and ${pulls.length} pull requests` : "FAIL: cleanup was incomplete; see the lines above");
   return held && clean;
+}
+
+/** Runs the chain (see `chain`, which `step` is handed to) and says how it ended: PASS, FAIL, or the first thing that failed. Returns whether it held. */
+async function chainSaid(step: Parameters<typeof chain>[0]): Promise<boolean> {
+  const ran = await attemptAsync(async () => {
+    const chainHeld = await chain(step);
+    step.log(chainHeld ? "PASS: the stacked pull request's base is the scratch branch after its base merged, and its head did not move" : "FAIL: the retarget did not leave the stacked pull request on the scratch branch with its head unmoved");
+    return chainHeld;
+  });
+  if (!ran.ok) step.log(`FAIL: ${firstLine(ran.error)}`);
+  return ran.ok && ran.value;
 }
 
 /**

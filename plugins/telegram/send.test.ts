@@ -134,13 +134,16 @@ test("done-when 3: a 9,000-character message is sent as three, each at most 4,09
   assert.deepEqual(result.messageRefs, ["101", "102", "103"]);
 });
 
+/** A character outside the Basic Multilingual Plane (U+1F600), which JavaScript holds as a surrogate pair of two code units. */
+const FOUR_BYTE_CHARACTER = String.fromCodePoint(0x1f600);
+
 test("splitText: a line longer than the limit is cut at the limit, a surrogate pair is never halved, and nothing is lost", () => {
   const tall = "y".repeat(10);
   assert.deepEqual(splitText(tall, 4), ["yyyy", "yyyy", "yy"]);
   assert.deepEqual(splitText("ab\ncd\nef", 5), ["ab\ncd", "ef"]);
-  const pairs = "😀".repeat(5);
+  const pairs = FOUR_BYTE_CHARACTER.repeat(5);
   for (const part of splitText(pairs, 3)) assert.ok(!/[\ud800-\udbff]$/.test(part) && !/^[\udc00-\udfff]/.test(part), "a pair was cut in half");
-  assert.equal(splitText("😀".repeat(5), 3).join(""), pairs);
+  assert.equal(splitText(FOUR_BYTE_CHARACTER.repeat(5), 3).join(""), pairs);
   assert.deepEqual(splitText("short"), ["short"]);
   assert.deepEqual(splitText(`${"z".repeat(3)}\n\n${"w".repeat(3)}`, 4), ["zzz\n", "www"]);
 });
@@ -376,10 +379,10 @@ function withChannel() {
 
 test("edit calls editMessageText with the chat, the message id and the text, plain, and reports the same ref as changed", async () => {
   const { provider, requests } = harness();
-  const result = await provider.edit({ messageRef: "501", text: "✅ publish the release — published *now* <b>" });
+  const result = await provider.edit({ messageRef: "501", text: "Done: publish the release — published *now* <b>" });
   assert.equal(requests.length, 1);
   assert.equal(requests[0].url, `https://api.telegram.org/bot${TOKEN}/editMessageText`);
-  assert.deepEqual(requests[0].body, { chat_id: CHAT_ID, message_id: 501, text: "✅ publish the release — published *now* <b>" });
+  assert.deepEqual(requests[0].body, { chat_id: CHAT_ID, message_id: 501, text: "Done: publish the release — published *now* <b>" });
   assert.deepEqual(result, { messageRef: "501", unchanged: false });
 });
 

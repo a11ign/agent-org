@@ -102,7 +102,7 @@ export function pullOutcomeOf({ repo, number, run }: { repo: string; number: num
 export function openPullsOfBranch({ repo, branch, run }: { repo: string; branch: string; run: RowsRun }): BranchPull[] {
   const pulls = JSON.parse(run(["pr", "list", "--repo", repo, "--head", branch, "--state", "open", "--json", "number,autoMergeRequest,headRefOid,reviewDecision"]));
   return pulls.map((pull: { number: number; autoMergeRequest?: unknown; headRefOid: string; reviewDecision?: string | null }) => (
-    { number: pull.number, armed: pull.autoMergeRequest != null, headRefOid: pull.headRefOid, reviewDecision: "reviewDecision" in pull ? (pull.reviewDecision ?? "") : null }));
+    { number: pull.number, armed: pull.autoMergeRequest !== null && pull.autoMergeRequest !== undefined, headRefOid: pull.headRefOid, reviewDecision: "reviewDecision" in pull ? (pull.reviewDecision ?? "") : null }));
 }
 
 // --- the merge queue's dispatcher

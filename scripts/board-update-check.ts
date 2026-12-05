@@ -19,6 +19,7 @@ import { basename, delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium, type Browser, type Page } from "playwright-core";
 import { sandboxGitEnv } from "../src/lib/git-env.ts";
+import { withoutKeys } from "../src/lib/without-keys.ts";
 import { buildVersion, fetchMirror, mirrorGit, seedMirror, swapCurrent, withUpdateLock, type Exec } from "../src/install/tool-install.ts";
 import { clearDrain, drainPath, readDrain, writeDrain } from "../src/install/update-drain.ts";
 import { toolDir } from "../src/install/tool-versions.ts";
@@ -291,8 +292,8 @@ function makeRemote(layout: Layout): (version: string, summary?: "Breaking: ") =
   for (const file of files) cpSync(join(CHECKOUT, file), join(layout.remote, file), { recursive: true });
   // The UI build is linked in by the install stand-in below, not fetched from a GitHub Release.
   const manifest = join(layout.remote, "package.json");
-  const { agentOrg: _ships, ...rest } = JSON.parse(readFileSync(manifest, "utf8")) as Record<string, unknown>;
-  writeFileSync(manifest, `${JSON.stringify(rest, null, 2)}\n`);
+  const shipped = JSON.parse(readFileSync(manifest, "utf8")) as Record<string, unknown>;
+  writeFileSync(manifest, `${JSON.stringify(withoutKeys(shipped, "agentOrg"), null, 2)}\n`);
   const commit = (message: string) => { git(["add", "-A"]); git(["-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", "commit", "--quiet", "-m", message]); };
   const release = (version: string, summary = "") => {
     const changelog = join(layout.remote, "CHANGELOG.md");
