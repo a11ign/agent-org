@@ -5,7 +5,7 @@ Acceptance:
 npx rstest run --config scripts/rstest/rstest.config.ts src/ticket-mode/queue/queue-cap-no-planner.test.ts src/ticket-mode/pool-cap.test.ts src/ticket-mode/run-log.test.ts src/ticket-mode/queue/queue-rereview.test.ts src/ticket-mode/queue.test.ts src/ticket-mode/pool.test.ts src/ticket-mode/conflict-rounds.test.ts src/ticket-mode/pool-rereview.test.ts src/ticket-mode/pool-rereview-decisions.test.ts src/ticket-mode/board-view/stale-block.test.ts
 npm run typecheck
 npx eslint src/ticket-mode/queue/queue-transitions.ts src/ticket-mode/queue/queue-rereview.ts src/ticket-mode/queue/queue-cap.ts src/ticket-mode/pool-watch.ts src/ticket-mode/pool-reviewers.ts src/ticket-mode/pool-cap.ts src/ticket-mode/cap-brief.ts src/ticket-mode/pool-prepare.ts src/ticket-mode/queue/queue-cap-no-planner.test.ts src/ticket-mode/pool-cap.test.ts --pass-on-unpruned-suppressions
-test "$(grep -cF '| fixed (A11-495) |' docs/human-waits.md)" = 3
+grep -cF '| fixed (A11-495) |' docs/human-waits.md | grep -x 3
 grep -F "canAskPlanner\`). **Fallback in place: A11-495.**" docs/human-waits.md
 ```
 
