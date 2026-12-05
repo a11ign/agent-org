@@ -170,20 +170,6 @@ test("A11-238: a note about a pull request's base stands, and its stack merge wa
   assert.ok(!host.calls.includes(`stackMergeFactsOf ${BOTTOM}`), "its stack is not even read");
 });
 
-test("A11-501: a pull request held for its gone base is not stack-merged on the approval it had, and its hold is handed back to the next sweep of the bases", async () => {
-  const held = `Held for a gone base: ${BOTTOM} is moved from nbf-1-fit, whose branch is gone, to main, and its diff then carries that branch's commits, which its approval did not cover; hold:gone-base holds it from the arm bot until a review is submitted after none: it now targets main`;
-  const previous: Record<string, string>[] = [];
-  const { host, sweep, entry } = world({
-    run: (urls) => finishedRun(urls, { [BOTTOM]: ready(BOTTOM_HEAD), [ABOVE]: ready(ABOVE_HEAD) }, { blockers: [{ key: "NBF-0", state: "started", status: "In Review", branch: "nbf-1-fit", pulls: {} }] }),
-    codeHost: (fake) => ({ ...fake, sweepRetargets: async (request) => { previous.push({ ...request.previous }); return { [BOTTOM]: held }; } }),
-  });
-  await sweep();
-  await sweep();
-  assert.deepEqual(entry().retargets, { [BOTTOM]: held }, "the hold is the card's");
-  assert.deepEqual(requested(host), [], "the held pull request is not handed to the arm bot, though it reads approved and green at its head");
-  assert.deepEqual(previous[1], { [BOTTOM]: held }, "the next sweep of the bases is handed the hold, so it can lift it once the head moves");
-});
-
 test("A11-282, A11-395: the sweep of the bases asks the code host's sweep, which answers a promise and holds nothing, for the run's open pull requests", async () => {
   const note = `Needs retarget: ${BOTTOM} still targets nbf-1-fit, whose branch is gone: retarget it by hand`;
   const asked: string[] = [];

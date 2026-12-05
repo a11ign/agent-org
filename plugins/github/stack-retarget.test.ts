@@ -1,7 +1,7 @@
 // no-token: none -- `gh` is a fake that answers from a table of pull requests, branches and default branches: no network, and no pull request is touched
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { ancestryDecides, baseKindOf, branchDecides, GONE_BASE_HOLD, GONE_BASE_HOLD_DESCRIPTION, heldNote, heldOf, sweepRetargets, sweepRetargetsAsync, type Gh } from "./stack-retarget.ts";
+import { ancestryDecides, baseKindOf, branchDecides, GONE_BASE_HOLD, GONE_BASE_HOLD_DESCRIPTION, sweepRetargets, sweepRetargetsAsync, type Gh } from "./stack-retarget.ts";
 
 const STACKED = "https://github.com/a11ign/agent-org/pull/1749";
 const OTHER = "https://github.com/a11ign/agent-org/pull/1750";
@@ -26,6 +26,8 @@ type World = {
   unreadable?: string[];
   /** When each verdict on the stacked pull request was submitted (A11-501), oldest first. */
   verdicts?: string[];
+  /** The stacked pull request's timeline (A11-501): when the hold label was put on it and its base changed, as GitHub records them. */
+  events?: { event: string; at: string }[];
   /** The labels on the stacked pull request (A11-501). */
   labels?: string[];
   /** The repository has no hold label yet, so putting it on fails until it is made (A11-501). */
@@ -51,6 +53,10 @@ function fakeGh(world: World) {
   // The stacked pull request's labels and verdicts, which the hold changes and a test adds to; the other pull request has none.
   const labels = [...(world.labels ?? [])];
   const verdicts = [...(world.verdicts ?? [])];
+  const events = [...(world.events ?? [])];
+  // GitHub's clock: each write the fake records happens at the next second of 2026-12-05T12:00, after every verdict a world starts with.
+  let tick = 0;
+  const now = () => `2026-12-05T12:00:${String(tick++).padStart(2, "0")}Z`;
   let labelMade = world.noLabel !== true;
   const isStacked = (path: string) => path.includes("/issues/1749/");
   const gh: Gh = (args) => {
@@ -68,12 +74,14 @@ function fakeGh(world: World) {
       return "";
     }
     const path = args.find((arg) => arg.startsWith("repos/")) ?? "";
+    if (command === "api" && path.includes("/events")) return isStacked(path) ? events.map(({ at }) => `${at}\n`).join("") : "\n";
     if (command === "api" && path.includes("/labels")) {
       if (args.includes("-X") && world.labelRefused !== undefined) throw new Error(world.labelRefused);
       const on = isStacked(path) ? labels : [];
       if (valueAfter(args, "-X") === "POST") {
         if (!labelMade) throw new Error("gh: Validation Failed: label does not exist (HTTP 422)");
         if (!on.includes(GONE_BASE_HOLD)) on.push(GONE_BASE_HOLD);
+        if (isStacked(path)) events.push({ event: "labeled", at: now() });
         return "";
       }
       if (valueAfter(args, "-X") === "DELETE") {
@@ -97,11 +105,12 @@ function fakeGh(world: World) {
     if (command === "pr" && subcommand === "edit") {
       if (world.editRefused !== undefined) throw new Error(world.editRefused);
       pulls[target].base = valueAfter(args, "--base");
+      if (target === STACKED) events.push({ event: "base_ref_changed", at: now() });
       return "";
     }
     throw new Error(`unexpected gh ${args.join(" ")}`);
   };
-  return { gh, calls, pulls, labels, verdicts };
+  return { gh, calls, pulls, labels, verdicts, events };
 }
 
 /** The bases the run's blockers are on, which the sweep may move: the stacked pull request's base is one of them in every test but the one that says otherwise. */
@@ -130,23 +139,22 @@ test("A11-106: a stacked pull request whose base merged is moved to the default 
   assert.deepEqual(said, [`${STACKED}: its base nbf-1-fit merged, so it now targets main`]);
 });
 
-/** The note of the stacked pull request held for its gone base `nbf-1-fit`, moving to `main`. */
-const held = (since: string, why: string) => heldNote({ url: STACKED, base: "nbf-1-fit", defaultBranch: "main", since }, why);
 const GONE: World = { base: "nbf-1-fit", heads: { "nbf-1-fit": ["CLOSED"] } };
 /** What changes a pull request on GitHub, as `gh` is asked to: its base, its labels, its branch, its state. */
-const writes = (calls: string[][]) => calls.filter((args) => args[1] === "edit" || args.includes("-X") || ["push", "rebase", "merge", "ready", "close"].includes(args[1] ?? args[0]) || args.includes("--force-with-lease"));
+const writes = (calls: string[][]) => calls.filter((args) => args[1] === "edit" || args.includes("-X") || ["push", "rebase", "merge", "ready", "close"].includes(args[1] ?? args[0]));
+const MOVED = `${STACKED}: its base nbf-1-fit is gone with nothing merged from it, so it now targets main, and ${GONE_BASE_HOLD} holds it from the arm bot until a review is submitted after the move`;
 
-test("A11-501: a stacked base whose branch was deleted with nothing merged is held from the arm bot first, then retargeted to the default branch, and its head is never touched", () => {
+test("A11-501: a stacked base whose branch was deleted with nothing merged is held from the arm bot first, then retargeted to the default branch, with no note, and its head is never touched", () => {
   const fake = fakeGh({ ...GONE, verdicts: ["2026-12-01T10:00:00Z"] });
   const { notes, said } = sweep([STACKED], fake.gh);
   assert.deepEqual(writes(fake.calls), [
     ["api", "-X", "POST", "repos/a11ign/agent-org/issues/1749/labels", "-f", `labels[]=${GONE_BASE_HOLD}`],
     ["pr", "edit", STACKED, "--base", "main"],
-  ], "the hold goes on before the base moves, and nothing else is written: no push, rebase, merge, ready, close or update");
+  ], "the hold goes on before the base moves, and nothing else is written: no push, rebase, merge, ready or close");
   assert.equal(fake.pulls[STACKED].base, "main", "read back");
   assert.deepEqual(fake.labels, [GONE_BASE_HOLD]);
-  assert.equal(notes[STACKED], held("2026-12-01T10:00:00Z", "it now targets main"), "the note keeps the board's stack merge off it, and names the verdict a later one must follow");
-  assert.deepEqual(said, [`${STACKED}: its base nbf-1-fit is gone with nothing merged from it, so it now targets main, held by ${GONE_BASE_HOLD} until a review is submitted after 2026-12-01T10:00:00Z`]);
+  assert.deepEqual(notes, {}, "a retarget that worked needs nobody, so nothing is said: the hold is on GitHub, not a note");
+  assert.deepEqual(said, [MOVED]);
 });
 
 test("A11-501: the hold is a hold: label, which every arm bot honours, of its own, and its description fits GitHub's 100 characters", () => {
@@ -173,43 +181,52 @@ test("A11-501: a hold that cannot be put on moves nothing, and the next sweep tr
   assert.equal(fake.calls.filter((args) => valueAfter(args, "-X") === "POST").length, 2, "the hold is asked again");
 });
 
-test("A11-501: the hold stays while no review is submitted after it, and is lifted, with its note, once one is", () => {
+test("A11-501: the hold stays, with nothing said, while no review is submitted after the move, and is lifted once one is", () => {
   const fake = fakeGh({ ...GONE, verdicts: ["2026-12-01T10:00:00Z"] });
-  const first = sweep([STACKED], fake.gh);
-  const second = sweep([STACKED], fake.gh, first.notes);
-  assert.equal(second.notes[STACKED], held("2026-12-01T10:00:00Z", "it targets main, and waits for its review"), "the approval before the hold lifts nothing");
+  sweep([STACKED], fake.gh);
+  const waiting = sweep([STACKED], fake.gh);
+  assert.deepEqual([waiting.notes, waiting.said], [{}, []], "the approval before the hold lifts nothing, and the wait is not said each sweep");
   assert.deepEqual(fake.labels, [GONE_BASE_HOLD]);
   assert.equal(fake.calls.filter((args) => args[1] === "edit").length, 1, "the base is not moved again");
-  fake.verdicts.push("2026-12-05T12:00:00Z");
-  const third = sweep([STACKED], fake.gh, second.notes);
-  assert.deepEqual(third.notes, {}, "a review submitted after the hold read the whole diff, so nothing holds it");
-  assert.deepEqual(fake.labels, [], "the label is taken off");
-  assert.deepEqual(third.said, [`${STACKED}: a review was submitted at 2026-12-05T12:00:00Z, after it was moved off nbf-1-fit, so ${GONE_BASE_HOLD} is lifted`]);
+  fake.verdicts.push("2026-12-05T13:00:00Z");
+  const reviewed = sweep([STACKED], fake.gh);
+  assert.deepEqual(reviewed.notes, {});
+  assert.deepEqual(fake.labels, [], "a review submitted after the move read the whole diff, so the label is taken off");
+  assert.deepEqual(reviewed.said, [`${STACKED}: was reviewed at 2026-12-05T13:00:00Z, after it was held and moved at 2026-12-05T12:00:01Z, so ${GONE_BASE_HOLD} is lifted`]);
+});
+
+test("A11-501: a review submitted after the hold went on but before the base moved lifts nothing: it read the narrower diff", () => {
+  const fake = fakeGh({ base: "main", labels: [GONE_BASE_HOLD], verdicts: ["2026-12-05T12:00:05Z"], events: [{ event: "labeled", at: "2026-12-05T12:00:04Z" }, { event: "base_ref_changed", at: "2026-12-05T12:00:06Z" }] });
+  sweep([STACKED], fake.gh);
+  assert.deepEqual(fake.labels, [GONE_BASE_HOLD]);
+  fake.verdicts.push("2026-12-05T12:00:07Z");
+  sweep([STACKED], fake.gh);
+  assert.deepEqual(fake.labels, []);
 });
 
 test("A11-501: a pull request with no verdict before its hold has it lifted by its first", () => {
   const fake = fakeGh(GONE);
-  const first = sweep([STACKED], fake.gh);
-  assert.equal(heldOf(first.notes[STACKED])?.since, "none");
-  fake.verdicts.push("2026-12-05T12:00:00Z");
-  assert.deepEqual(sweep([STACKED], fake.gh, first.notes).notes, {});
+  sweep([STACKED], fake.gh);
+  assert.deepEqual(fake.labels, [GONE_BASE_HOLD], "held until its first review");
+  fake.verdicts.push("2026-12-05T13:00:00Z");
+  sweep([STACKED], fake.gh);
+  assert.deepEqual(fake.labels, []);
 });
 
-test("A11-501: a hold that cannot be lifted keeps its note, and the next sweep tries again", () => {
-  const fake = fakeGh({ ...GONE, verdicts: ["2026-12-05T12:00:00Z"] });
-  const previous = { [STACKED]: held("2026-12-01T10:00:00Z", "it now targets main") };
-  fake.pulls[STACKED].base = "main";
-  fake.labels.push(GONE_BASE_HOLD);
-  const refusing = fakeGh({ ...GONE, labelRefused: "gh: HTTP 403" });
+test("A11-501: a hold that cannot be lifted is a note, and the next sweep tries again", () => {
+  const world: World = { base: "main", labels: [GONE_BASE_HOLD], verdicts: ["2026-12-05T13:00:00Z"], events: [{ event: "base_ref_changed", at: "2026-12-05T12:00:00Z" }] };
+  const fake = fakeGh(world);
+  const refusing = fakeGh({ ...world, labelRefused: "gh: HTTP 403" });
   const gh: Gh = (args) => (valueAfter(args, "-X") === "DELETE" ? refusing.gh(args) : fake.gh(args));
-  const { notes } = sweep([STACKED], gh, previous);
-  assert.equal(notes[STACKED], held("2026-12-01T10:00:00Z", "a review was submitted at 2026-12-05T12:00:00Z, but the hold could not be lifted, and agent-org tries again: gh: HTTP 403"));
+  const { notes } = sweep([STACKED], gh);
+  assert.equal(notes[STACKED], `Needs retarget: ${STACKED} was reviewed after its move off a gone base, and ${GONE_BASE_HOLD} could not be lifted; agent-org tries again: gh: HTTP 403`);
+  assert.deepEqual(fake.labels, [GONE_BASE_HOLD]);
 });
 
-test("A11-501: a gone base whose retarget GitHub refuses stays held, and the next sweep retargets it again", () => {
+test("A11-501: a gone base whose retarget GitHub refuses stays held, keeps a retry note, and the next sweep retargets it again", () => {
   const fake = fakeGh({ ...GONE, editRefused: "gh: Resource not accessible by integration (HTTP 403)" });
   const first = sweep([STACKED], fake.gh);
-  assert.equal(first.notes[STACKED], held("none", "the retarget failed, and agent-org tries again: gh: Resource not accessible by integration (HTTP 403)"));
+  assert.equal(first.notes[STACKED], `Needs retarget: ${STACKED} still targets nbf-1-fit, whose branch is gone; retarget failed, and agent-org tries again: gh: Resource not accessible by integration (HTTP 403)`);
   assert.deepEqual(first.said, [`${STACKED}: could not be retargeted from nbf-1-fit to main: gh: Resource not accessible by integration (HTTP 403)`]);
   assert.deepEqual(fake.labels, [GONE_BASE_HOLD], "held before the retarget was tried");
   const second = sweep([STACKED], fake.gh, first.notes);
@@ -217,8 +234,8 @@ test("A11-501: a gone base whose retarget GitHub refuses stays held, and the nex
   assert.equal(second.notes[STACKED], first.notes[STACKED]);
 });
 
-test("A11-501: a retarget that GitHub made but whose read-back failed is held all the same, and the next sweep waits for its review rather than dropping it", () => {
-  const fake = fakeGh(GONE);
+test("A11-501: a retarget that GitHub made but whose read-back failed stays held on GitHub, so a later sweep that finds it moved waits for its review", () => {
+  const fake = fakeGh({ ...GONE, verdicts: ["2026-12-01T10:00:00Z"] });
   let readBack = 0;
   const isReadBack = (args: string[]) => valueAfter(args, "--json") === "baseRefName,state" && fake.calls.some((call) => call[1] === "edit");
   const gh: Gh = (args) => {
@@ -226,34 +243,22 @@ test("A11-501: a retarget that GitHub made but whose read-back failed is held al
     return fake.gh(args);
   };
   const first = sweep([STACKED], gh);
-  assert.match(first.notes[STACKED] ?? "", /^Held for a gone base: .* the retarget failed, and agent-org tries again: gh: HTTP 502$/);
+  assert.match(first.notes[STACKED] ?? "", /retarget failed, and agent-org tries again: gh: HTTP 502$/);
   const second = sweep([STACKED], gh, first.notes);
-  assert.equal(second.notes[STACKED], held("none", "it targets main, and waits for its review"), "on its new base, it waits for a review, and is not moved again");
-  assert.deepEqual(fake.labels, [GONE_BASE_HOLD]);
+  assert.deepEqual(second.notes, {}, "on its new base, its retarget note is gone");
+  assert.deepEqual(fake.labels, [GONE_BASE_HOLD], "and the hold on GitHub stands until a review");
+  assert.equal(fake.calls.filter((args) => args[1] === "edit").length, 1);
 });
 
-test("A11-501: a pull request that carries the hold with no note of it, as after a restart that lost the note, is held again from the newest verdict", () => {
-  const fake = fakeGh({ base: "main", labels: [GONE_BASE_HOLD], verdicts: ["2026-12-01T10:00:00Z"] });
-  const { notes } = sweep([STACKED], fake.gh);
-  assert.equal(notes[STACKED], heldNote({ url: STACKED, base: "(unknown)", defaultBranch: "main", since: "2026-12-01T10:00:00Z" }, "its hold was found with no note, so it is held again"));
-  assert.equal(fake.calls.some((args) => args[1] === "edit"), false);
-});
-
-test("A11-501: a held pull request that cannot be read keeps its hold, and is asked again", () => {
-  const fake = fakeGh({ base: "main", heads: {}, unreadable: [STACKED] });
-  const previous = { [STACKED]: held("none", "it now targets main") };
-  assert.deepEqual(sweep([STACKED], fake.gh, previous).notes, previous);
-});
-
-test("A11-501: a hold is read back from its note, and no other note reads as one", () => {
-  const hold = { url: STACKED, base: "feature/a-b", defaultBranch: "release/2", since: "2026-12-01T10:00:00Z" };
-  assert.deepEqual(heldOf(heldNote(hold, "anything: even with a colon")), hold);
-  for (const note of [undefined, "", `Needs retarget: ${STACKED} still targets nbf-1-fit, whose branch is gone; retarget failed, and agent-org tries again: x`]) assert.ok(heldOf(note) === null, String(note));
+test("A11-501: a pull request on the default branch with no hold is only looked at for the label, and nothing else is asked", () => {
+  const fake = fakeGh({ base: "main", heads: {} });
+  assert.deepEqual(Object.values(sweep([STACKED], fake.gh)), [{}, []]);
+  assert.deepEqual(fake.calls.filter((args) => args[0] === "api").map((args) => args[1]), ["repos/a11ign/agent-org/issues/1749/labels?per_page=100"]);
 });
 
 test("A11-501: a gone base is retargeted to the repository's own default branch, whatever it is called", () => {
   const fake = fakeGh({ base: "nbf-1-fit", defaultBranch: "release/2", heads: {} });
-  assert.equal(heldOf(sweep([STACKED], fake.gh).notes[STACKED])?.defaultBranch, "release/2");
+  assert.deepEqual(sweep([STACKED], fake.gh).notes, {});
   assert.equal(fake.pulls[STACKED].base, "release/2");
 });
 
@@ -375,7 +380,7 @@ const WORLDS: Record<string, World> = {
   "a merged base is moved": { base: "nbf-1-fit", heads: { "nbf-1-fit": ["MERGED"] }, branches: ["nbf-1-fit"] },
   "a deleted base with nothing merged is moved": { base: "nbf-1-fit", heads: { "nbf-1-fit": ["CLOSED"] } },
   "a deleted base whose hold cannot be put on is a note": { base: "nbf-1-fit", heads: { "nbf-1-fit": ["CLOSED"] }, labelRefused: "gh: HTTP 403" },
-  "a pull request found with the hold and no note is held": { base: "main", labels: ["hold:gone-base"] },
+  "a held pull request reviewed after its move has its hold lifted": { base: "main", labels: ["hold:gone-base"], verdicts: ["2026-12-05T13:00:00Z"], events: [{ event: "base_ref_changed", at: "2026-12-05T12:00:00Z" }] },
   "a deleted base whose edit is refused is a note": { base: "nbf-1-fit", heads: { "nbf-1-fit": ["CLOSED"] }, editRefused: "gh: Resource not accessible by integration (HTTP 403)" },
   "a base an open pull request builds on is left": { base: "nbf-1-fit", heads: { "nbf-1-fit": ["OPEN", "MERGED"] }, branches: ["nbf-1-fit"] },
   "a long-lived branch is left": { base: "release/2", heads: {}, branches: ["release/2"] },
