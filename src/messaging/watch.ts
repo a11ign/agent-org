@@ -49,7 +49,6 @@ import { promisify } from "node:util";
 
 import { MessagingConfigRefusal, type MessagingOn, PROJECT_FILE, readMessagingConfig } from "./config.ts";
 import { REFUSE_ASKING_ANNOUNCEMENTS_FLAG, createMessenger } from "./core.ts";
-// eslint-disable-next-line clean-code/no-duplication -- import list: the rule matches statement shape, and imports are not duplicated logic
 import { createLedger, describeError } from "./ledger.ts";
 import type { Readers } from "./placeholders.ts";
 import { accountIsDeclared, defaultLedgerPath, trackerRepo } from "./state.ts";

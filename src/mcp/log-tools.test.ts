@@ -6,7 +6,6 @@ import { test } from "node:test";
 import type { BoardLogLine, BoardLogRead, LogDeps } from "../ticket-mode/board-log.ts";
 import { readBoardLog } from "../ticket-mode/board-log.ts";
 import { mcpRoutes } from "../ticket-mode/mcp-routes.ts";
-// eslint-disable-next-line clean-code/no-duplication -- import list: the rule matches statement shape, and imports are not duplicated logic
 import { boardClientOf } from "./board-client.ts";
 import { CONCISE_BYTES } from "./cap.ts";
 import { fakeBoard, type Routes, serveFakeBoard } from "./fake-board.test.support.ts";

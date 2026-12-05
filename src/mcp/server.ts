@@ -19,7 +19,6 @@ import { doctorTools } from "./doctor-tool.ts";
 import { serveStdio, type Tool } from "./protocol.ts";
 import { logTools } from "./log-tools.ts";
 import { pairTools } from "./pair-tool.ts";
-// eslint-disable-next-line clean-code/no-duplication -- import list: the rule matches statement shape, and imports are not duplicated logic
 import { paneTools } from "./pane-tool.ts";
 import { readTools } from "./read-tools.ts";
 import { pullTools } from "./pull-tools.ts";

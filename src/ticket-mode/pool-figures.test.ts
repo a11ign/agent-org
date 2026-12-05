@@ -6,7 +6,6 @@ import { createFakeTracker } from "../plugins/fakes/tracker.ts";
 import { fillFiguresOf, newFillState, runFiguresOf } from "./health-figures.ts";
 import { memoryDrain, poolFixture } from "./pool-fixture.ts";
 import { deliberateHold } from "./pool-start.ts";
-// eslint-disable-next-line clean-code/no-duplication -- import list: the rule matches statement shape, and imports are not duplicated logic
 import { replace } from "./queue/queue-entries-and-outcomes.ts";
 import { ALLOWANCE_GRACE_MS, queueWriter, writerOf } from "./queue.ts";
 import { recordBlockers, recordPaths } from "./queue/queue-transitions.ts";
