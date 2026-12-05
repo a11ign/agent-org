@@ -57,7 +57,9 @@ function parkedBoard(port: number, outcome: Outcome = { kind: "needs-human", rea
   made.store.set({ ...enqueue(emptyQueue(1), [ticket("NBF-1", "Fix the toast.")], { model: "sonnet", effort: "high" }, 0),
     entries: [{ ...enqueue(emptyQueue(1), [ticket("NBF-1", "Fix the toast.")], { model: "sonnet", effort: "high" }, 0).entries[0], phase: "finished", workspace: "w1", pane: "w1:p1", outcome }] });
   const prompts = () => herdr.calls.filter((args) => args.includes("prompt"));
-  return { ...made, held, refuse, prompts };
+  const herdrRefusesPrompts = (): void => { refuse.on = true; };
+  const herdrTakesPrompts = (): void => { refuse.on = false; };
+  return { ...made, held, herdrRefusesPrompts, herdrTakesPrompts, prompts };
 }
 
 async function freePort(): Promise<number> {
@@ -124,13 +126,13 @@ test("A11-250: a body with no answer text, or a run that is not waiting, is a 40
 
 test("A11-250: an answer herdr will not take is a 502 that says it is in the ticket, and sending it again does not write it twice", async () => {
   await overHttp(async (base, made) => {
-    made.refuse.on = true;
+    made.herdrRefusesPrompts();
     const refused = await post(base, { answer: "Keep it.", who: "the chairman" });
     assert.equal(refused.status, 502);
     const body = await refused.json() as { error: string; written: boolean; delivered: boolean };
     assert.match(body.error, /answer is in the ticket, but herdr would not take it to the run \(agent_blocked\)/);
     assert.deepEqual([body.written, body.delivered], [true, false]);
-    made.refuse.on = false;
+    made.herdrTakesPrompts();
     assert.equal((await post(base, { answer: "Keep it.", who: "the chairman" })).status, 200);
     assert.equal(made.held.description.match(/\* \*\*Answer:\*\*/g)?.length, 1);
   });

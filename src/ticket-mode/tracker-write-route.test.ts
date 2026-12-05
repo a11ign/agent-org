@@ -7,6 +7,7 @@ import { holdDecisions, releaseDecisions } from "./decisions-lock.ts";
 import type { TicketSource } from "./source.ts";
 import { decisionsOf } from "./ticket-decisions.ts";
 import { trackerWriteRoute } from "./tracker-write-route.ts";
+import { withoutKeys } from "../lib/without-keys.ts";
 
 const NOW = new Date(2026, 11, 4, 12).getTime();
 const HEADING = "## Decisions (the chairman, 2026-12-04)";
@@ -39,7 +40,7 @@ test("a filed ticket is in its parent's team, carries the ticket label, and hold
 
 test("a ticket with no parent goes to tickets.pick's team, else the workspace's only team, and with neither is refused, filing nothing", async () => {
   const { post, tracker } = overTracker();
-  const { parent: _parent, ...noParent } = FILE;
+  const noParent = withoutKeys(FILE, "parent");
   assert.equal(((await post("/api/tracker/tickets", noParent))[1] as { team: string }).team, "A11", "the workspace's only team");
   tracker.setFiling({ teams: ["A11", "OPS"], labels: { A11: ["Ticket mode"], OPS: ["Ticket mode"] } });
   const [status, refusal] = await post("/api/tracker/tickets", noParent);

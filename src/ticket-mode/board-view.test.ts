@@ -23,6 +23,7 @@ import { AWAITING_PERSON_LINE, claimWarning, pullReviewText, type PullRead, revi
 import { REGION_EXEMPT } from "../pr-open-region.ts";
 import { ACCEPTANCE_DIR } from "../acceptance-file.ts";
 import { CHANGESET_SCAFFOLD, SCAFFOLD_DIRS } from "../scaffold-dirs.ts";
+import { withoutKeys } from "../lib/without-keys.ts";
 
 /** A pull request head the watch read as ready to merge: approved at it, no required check red or running (A11-179). */
 const GREEN_HEAD: PullHead = { head: "1a2b3c4d5e6f", approved: true, review: "approved", red: [], pending: [] };
@@ -627,7 +628,7 @@ test("a blocker with an open pull request in the run's planned repository is sta
     const gone = run({ ticket: { key: "NBF-9" }, phase: "queued", plannedRepo: "nbl-ui-netbox", blockers: [{ ...stackable, state }] });
     assert.deepEqual([stackedOn(gone, [gone]), runStatus(gone, [gone])], [[], "queued"], `a ${state} blocker is not stacked on and holds nothing: the run starts on the default branch (A11-497)`);
   }
-  const { branch: _unknown, ...noBranch } = stackable;
+  const noBranch = withoutKeys(stackable, "branch");
   const unbranched = run({ ticket: { key: "NBF-9" }, phase: "queued", plannedRepo: "nbl-ui-netbox", blockers: [noBranch] });
   assert.deepEqual([stackedOn(unbranched, [unbranched]), runStatus(unbranched, [unbranched])], [[], "blocked"], "a blocker whose branch is unknown cannot be built on");
   const finished = run({ ticket: { key: "NBF-9" }, phase: "finished", plannedRepo: "nbl-ui-netbox", blockers: [stackable] });
@@ -1441,7 +1442,7 @@ test("A11-206: a blocker's own finished run that declared Partial: and merged ho
   assert.deepEqual(heldWords(unread, stalled), ["blocked", "Waits for A11-183 (step 1 of 2 merged)"], "before the sweep read a body");
   const read = behind183();
   assert.equal(waitsOn(read, [read, stalled]).length, 1, "and when the body read says nothing that overrules it");
-  const { partial: _dropped, ...closed } = stalled;
+  const closed = withoutKeys(stalled, "partial");
   assert.deepEqual(waitsOn(read, [read, closed]), [], "the run's own `Closes` merged: released");
   const completed = behind183({}, { ...A183, state: "completed" });
   assert.deepEqual(waitsOn(completed, [completed, stalled]), [], "Done");

@@ -92,7 +92,7 @@ export function cloneOnDemand(ctx: PoolContext, repository: HostRepository): Pro
   const running = cloning.get(repository.fullName);
   if (running !== undefined) return running;
   // The host file the settings were read from: the one the pool was told, else the environment's, else the default place (`hostFilePath`).
-  const made = ensureCloned(repository, { clones: settings.clones as Record<string, string>, hostFile: ctx.hostFile ?? hostFilePath(), codeHost, git })
+  const made = ensureCloned(repository, { clones: settings.clones, recordClone: (key, path) => { (settings.clones as Record<string, string>)[key] = path; }, hostFile: ctx.hostFile ?? hostFilePath(), codeHost, git })
     .then((key) => { log(`cloned ${repository.fullName} to ${settings.clones[key]}, and recorded it in the host file's clones as ${key}`); return key; })
     .finally(() => { cloning.delete(repository.fullName); });
   cloning.set(repository.fullName, made);

@@ -3,7 +3,7 @@ import { createSettledPool } from "./pool-settled-fixture.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpDir } from "../lib/tmp-fixture.ts";
 import { sandboxGitEnv } from "../lib/git-env.ts";
@@ -11,17 +11,14 @@ import { createFakeTracker } from "../plugins/fakes/tracker.ts";
 import { createFakeCodeHost } from "../plugins/fakes/code-host.ts";
 import { reviewerOver } from "../plugins/fakes/reviewer.ts";
 import type { CodeHost } from "../plugins/contracts/code-host.ts";
-import { INSIDE, type DoorRun } from "../review-trust.ts";
 import { REPO } from "../project-identity.ts";
 import { runActions, runStatus } from "./board-view/pull-status-and-notes.ts";
-import { createPool, herdrName, ticketDir } from "./pool.ts";
+import { herdrName, ticketDir } from "./pool.ts";
 import { REVIEWER_LOGIN, earlierReviewWord, gateReviewJudge, loadReviewerGate, noReviewerMemory, readReviewerMemory, cloneKeyForRepository, reviewedRepositoriesOf, warmOrigins, reviewWordAt, writeReviewerMemory, type ReviewerPort, type ReviewerRef } from "./reviewer-port.ts";
 import { emptyQueue } from "./queue.ts";
 import { enqueue, type Queue } from "./queue/queue-entries-and-outcomes.ts";
-import { pauseQueue, resumeQueue } from "./queue/queue-transitions.ts";
+import { resumeQueue } from "./queue/queue-transitions.ts";
 import { parseTicketSettings } from "./settings.ts";
-import { homeProjectDeclaration } from "../project-config.ts";
-import { HOST_CONFIG_ENV, hostConfigPath } from "../host-config.ts";
 import type { Ticket, TicketSource } from "./source.ts";
 
 const PR_URL = `https://github.com/${REPO}/pull/7`;
@@ -36,44 +33,9 @@ const GREEN = [{ name: "gate", status: "COMPLETED", conclusion: "SUCCESS" }];
 /** A commit status as GitHub keeps it on a head: its id, its context, when it was written, and its description. */
 type Status = { id: number; context: string; created_at: string; description: string };
 
-/** The claim entries among a pull request's head statuses, in the order they were written. */
-const claimEntriesOf = (pr: { statuses?: Status[] }) =>
-  (pr.statuses ??= []).filter((status) => status.context === "agent-org/review").map((status) => ({ id: status.id, description: status.description, created: Date.parse(status.created_at) }));
-
-/** The code host a port is given, which also keeps its claims, so a claim written through one port is read back through another, and no test reaches GitHub. */
-const claiming = (fake: ReturnType<typeof ghFor>) => ({ codeHost: fake.codeHost, mint: () => null });
-
-/**
- * GitHub as the reviewer's tests see it: the pull request `pr` describes, held by the code host (the fake) for every read of a pull request, and its head's commit statuses, which its claim
- * operations read and write (a write adds one written now, so a claim written through one port is read back through another). `head` is its commit, `reviews` its reviews as GitHub lists them, `outside` whether its author is outside the org, `checks` its checks (green by default), `state` its
- * state (open by default), `statuses` its head's commit statuses. A test moves the pull request by changing `pr`: each read holds it as it is then.
- */
-function ghFor(pr: { head: string; reviews?: unknown[]; outside?: boolean; checks?: unknown[]; state?: string; statuses?: Status[] }) {
-  const host = createFakeCodeHost("worker-bot");
-  type Reviewed = { author: { login: string }; state: string; commit: { oid: string }; submittedAt: string };
-  const hold = (url: string): void => {
-    const match = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/pull\/(\d+)/.exec(url);
-    if (match === null) return;
-    const checks = (pr.checks ?? GREEN) as { conclusion: string | null }[];
-    host.seedPull(match[1], Number(match[2]), {
-      head: pr.head, state: (pr.state ?? "OPEN").toLowerCase() as "open" | "merged" | "closed", trust: pr.outside === true ? "outside" : "inside", settled: checks.every(({ conclusion }) => conclusion === "SUCCESS"),
-      reviews: ((pr.reviews ?? []) as Reviewed[]).map((r) => ({ author: r.author.login, state: r.state, commit: r.commit.oid, at: Date.parse(r.submittedAt) })),
-    });
-  };
-  const codeHost: CodeHost = {
-    ...host,
-    readPullFeedback: (url, self, alsoIgnore) => { hold(url); return host.readPullFeedback(url, self, alsoIgnore); },
-    readReviewState: (url) => { hold(url); return host.readReviewState(url); },
-    readPullState: (url) => { hold(url); return host.readPullState(url); },
-    readReviewClaims: async () => ({ entries: claimEntriesOf(pr) }),
-    writeReviewClaim: async ({ description }) => {
-      const statuses = pr.statuses ??= [];
-      statuses.push({ id: statuses.length + 1, context: "agent-org/review", created_at: new Date().toISOString(), description });
-      return null;
-    },
-  };
-  return { pr, codeHost };
-}
+/** The claim entries among a pull request's head `statuses`, in the order they were written. */
+const claimEntriesOf = (statuses: readonly Status[]) =>
+  statuses.filter((status) => status.context === "agent-org/review").map((status) => ({ id: status.id, description: status.description, created: Date.parse(status.created_at) }));
 
 /** A reviewer port that records each start and reports none live, so only the pool's own once-per-head memory stops a second start. */
 function fakePort() {
@@ -99,6 +61,38 @@ async function readyPrRun(github: ReturnType<typeof ghFor>, port: ReviewerPort, 
   await made.pool.tick();
   made.status.delete(herdrName("NBF-1"));
   return made;
+}
+
+/**
+ * GitHub as the reviewer's tests see it: the pull request `pr` describes, held by the code host (the fake) for every read of a pull request, and its head's commit statuses, which its claim
+ * operations read and write (a write adds one written now, so a claim written through one port is read back through another). `head` is its commit, `reviews` its reviews as GitHub lists them, `outside` whether its author is outside the org, `checks` its checks (green by default), `state` its
+ * state (open by default), `statuses` its head's commit statuses at the start, which the claims then add to. A test moves the pull request by changing `pr`'s other fields: each read holds it as it is then.
+ */
+function ghFor(pr: { head: string; reviews?: unknown[]; outside?: boolean; checks?: unknown[]; state?: string; statuses?: Status[] }) {
+  const host = createFakeCodeHost("worker-bot");
+  const statuses: Status[] = pr.statuses ?? [];
+  type Reviewed = { author: { login: string }; state: string; commit: { oid: string }; submittedAt: string };
+  const hold = (url: string): void => {
+    const match = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/pull\/(\d+)/.exec(url);
+    if (match === null) return;
+    const checks = (pr.checks ?? GREEN) as { conclusion: string | null }[];
+    host.seedPull(match[1], Number(match[2]), {
+      head: pr.head, state: (pr.state ?? "OPEN").toLowerCase() as "open" | "merged" | "closed", trust: pr.outside === true ? "outside" : "inside", settled: checks.every(({ conclusion }) => conclusion === "SUCCESS"),
+      reviews: ((pr.reviews ?? []) as Reviewed[]).map((r) => ({ author: r.author.login, state: r.state, commit: r.commit.oid, at: Date.parse(r.submittedAt) })),
+    });
+  };
+  const codeHost: CodeHost = {
+    ...host,
+    readPullFeedback: (url, self, alsoIgnore) => { hold(url); return host.readPullFeedback(url, self, alsoIgnore); },
+    readReviewState: (url) => { hold(url); return host.readReviewState(url); },
+    readPullState: (url) => { hold(url); return host.readPullState(url); },
+    readReviewClaims: async () => ({ entries: claimEntriesOf(statuses) }),
+    writeReviewClaim: async ({ description }) => {
+      statuses.push({ id: statuses.length + 1, context: "agent-org/review", created_at: new Date().toISOString(), description });
+      return null;
+    },
+  };
+  return { pr, codeHost };
 }
 
 function setup(github: ReturnType<typeof ghFor>, port: ReviewerPort, tickets: Record<string, unknown> = { drafts: false, reviewer: "atomic" }) {

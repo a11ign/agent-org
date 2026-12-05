@@ -46,8 +46,7 @@ async function readOpened(ctx: PoolContext, entry: Entry): Promise<readonly Open
   const key = entry.ticket.key;
   const keywords = keywordsOf(ctx);
   const candidates = candidatesOf(entry, await ticketPullsOf(ctx, key));
-  if (candidates.some(({ state }) => state === "open")) ctx.ownLogin.value ??= await codeHost.readOwnLogin();
-  const self = ctx.ownLogin.value;
+  const self = ctx.ownLogin.value ?? (candidates.some(({ state }) => state === "open") ? await ctx.ownLogin.readOnce(codeHost) : null);
   return Promise.all(candidates.map(async ({ url, repo, state, body }): Promise<OpenedPull> => {
     const read = state === "open" && self !== null ? await readFeedbackOf(ctx, url, self) : null;
     const text = read?.body ?? body ?? "";

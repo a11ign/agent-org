@@ -18,11 +18,11 @@ const DECIDED = "## Problem\n\nSuperseded.\n\n## Decisions (the chairman, 2026-1
 const SHA = (digit: string) => digit.repeat(40);
 const WORK = { branch: "scratch/a11-477-close-check", commits: [{ sha: SHA("1"), subject: "feat: one" }, { sha: SHA("2"), subject: "test: two" }], files: ["scratch/a11-477.md", "src/a.ts"] };
 
-/** A fake tracker holding A11-1 with `description`, a fake code host holding pull request 7 of `a11ign/lab` open with `WORK`, and the route over them. */
-function board(description = DECIDED, source: Partial<TicketSource> = {}) {
+/** A fake tracker holding A11-1 with `description`, a fake code host holding pull request 7 of `a11ign/lab` open with `WORK` (with `pull` laid over it), and the route over them. */
+function board(description = DECIDED, source: Partial<TicketSource> = {}, pull: Partial<FakePull> = {}) {
   const tracker = createFakeTracker([fakeTicket("A11-1", { description })]);
   const host = createFakeCodeHost();
-  host.seedPull(REPOSITORY, 7, { head: SHA("2"), files: WORK.files, closedWork: WORK });
+  host.seedPull(REPOSITORY, 7, { head: SHA("2"), files: WORK.files, closedWork: WORK, ...pull });
   host.seedPull(REPOSITORY, 9, { files: ["src/a.ts"] });
   const deps: PullRouteDeps = { source: { ...tracker, ...source }, now: () => NOW, codeHost: host, repositories: async () => [REPOSITORY, "a11ign/agent-org"] };
   const held = async (): Promise<string> => (await tracker.read("A11-1"))?.description ?? "";
@@ -69,11 +69,10 @@ test("A11-477: a close without confirm: true, without a key, or with a reference
 });
 
 testEach("A11-477: a pull request that is not open, or whose work list the host cannot read, is refused, and nothing is recorded or closed: a pull request is never closed without a listed carry-over", [
-  { name: "already closed", change: (pull: FakePull) => { pull.state = "closed"; }, said: [409, { error: "a11ign/lab#7 is already closed: nothing was recorded or closed" }] },
-  { name: "no work list", change: (pull: FakePull) => { pull.closedWork = null; }, said: [503, { error: "could not list what a11ign/lab#7 holds: nothing was recorded or closed" }] },
-], async ({ change, said }) => {
-  const { host, held, close } = board();
-  change(host.pullAt(URL)!);
+  { name: "already closed", pull: { state: "closed" } satisfies Partial<FakePull>, said: [409, { error: "a11ign/lab#7 is already closed: nothing was recorded or closed" }] },
+  { name: "no work list", pull: { closedWork: null } satisfies Partial<FakePull>, said: [503, { error: "could not list what a11ign/lab#7 holds: nothing was recorded or closed" }] },
+], async ({ pull, said }) => {
+  const { host, held, close } = board(DECIDED, {}, pull);
   assert.deepEqual(await close(CLOSE), said);
   assert.deepEqual([await held(), host.closes.closed], [DECIDED, []]);
 });

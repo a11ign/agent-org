@@ -13,6 +13,7 @@ import { newLegacySweepState } from "./legacy-tmp.ts";
 import { ticketDir } from "./ticket-paths.ts";
 import type { PoolContext } from "./pool-context.ts";
 import type { Entry } from "./queue/queue-entries-and-outcomes.ts";
+import { withoutKeys } from "../lib/without-keys.ts";
 
 const T0 = Date.UTC(2026, 9, 25, 15, 0, 0);
 const INTERRUPTED = "⎿  Interrupted · What should Claude do instead?\n\n> ";
@@ -103,7 +104,7 @@ test("A11-279: a pane that has the ticket's variables and no TMPDIR (a run start
   const run = await liveRuns(["NBF-1"], base);
   const before = createdWith(run.herdr.calls).length;
   const pane = run.entry("NBF-1").pane ?? "";
-  const { TMPDIR: _tmp, ...older } = run.herdr.envs.get(pane) ?? {};
+  const older = withoutKeys(run.herdr.envs.get(pane) ?? {}, "TMPDIR");
   run.herdr.envs.set(pane, older);
   run.held.herdr = "2";
   run.status.set(herdrName("NBF-1"), "idle");

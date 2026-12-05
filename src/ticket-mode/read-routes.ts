@@ -17,13 +17,13 @@ import type { Pool } from "./pool.ts";
 import { inWork, takenState } from "./pick-taken.ts";
 import type { PluginsApi } from "./plugins-api.ts";
 import type { ProblemOptions } from "./plugins.ts";
-import { queueEntryView, queueView, shownWriter, type QueueView } from "./queue-view.ts";
+import { queueEntryView, queueView, shownWriter } from "./queue-view.ts";
 export type { QueueEntryView, QueueListEntry, QueueView, RunDetailEntry } from "./queue-view.ts";
 import { interventionsView } from "./queue/interventions.ts";
 import { unroutedWaitsRoute } from "./unrouted-waits/state.ts";
 import { flakesPath, flakesViewOf } from "./flakes.ts";
 import { outcomesAnswer } from "./outcomes/route.ts";
-import { type Queue, type RunChoice, type WriterRun, writerStatus } from "./queue/queue-entries-and-outcomes.ts";
+import { type Queue, type RunChoice, writerStatus } from "./queue/queue-entries-and-outcomes.ts";
 import { isTicketWriter, type TicketWriterRun } from "./queue/writer-modes.ts";
 import { EFFORTS, MODELS, readSettingsView } from "./settings-read.ts";
 import { hostFilePath, type TicketSettings } from "./settings.ts";
@@ -155,7 +155,7 @@ export const plansOf = (settings: Pick<TicketSettings, "planner" | "plan">, sour
 export const holdsRun = ({ store }: Pick<ReadBoard, "store">, key: string): boolean => store.get().entries.some((entry) => entry.ticket.key === key);
 
 /** A ticket as `/api/tickets` answers it: with `taken` where it holds. The UI's client names this type, so a field renamed here fails its `tsc`. */
-export type TicketView = ReturnType<typeof ticketView> & Readonly<{
+export type TicketView = ReturnType<typeof withTaken<Ticket>> & Readonly<{
   /** Never sent now (A11-257): nothing holds a ticket for an open decision. The page's and the built UI's dead branches still read it, and A11-202, A11-241 and A11-245 hold those files; a follow-up removes both. */
   needsDecision?: Readonly<{ kind: string; reason: string }>;
 }>;
@@ -235,7 +235,7 @@ export async function readRoute(board: ReadBoard, method: string, path: string, 
     known.tickets = new Map(tickets.map((ticket) => [ticket.key, ticket]));
     known.claims = new Map();
     await readClaims(board, tickets);
-    return [200, tickets.map((ticket) => ticketView(board, ticket))];
+    return [200, tickets.map((ticket) => withTaken(board, ticket))];
   }
   if (method === "GET" && path === "/api/parents") {
     // The parents of the listed tickets that are not listed themselves, so the Pick list can nest under them whatever scope it shows. One the
@@ -312,10 +312,6 @@ function writerViewOf(run: TicketWriterRun) {
   return { ...shownWriter(run), status: writerStatus(run) };
 }
 
-function ticketView(board: Pick<ReadBoard, "settings" | "store" | "known" | "claimant">, ticket: Ticket) {
-  return withTaken(board, ticket);
-}
-
 /**
  * A ticket as the page is sent it, with `taken` where another instance holds it (A11-144, A11-168): the tracker shows it in a taken state and its latest claim, as the board
  * last read it, names another instance. A ticket this instance holds a run for is never taken. Pick shows the state and does not let the ticket be queued here.
@@ -347,7 +343,7 @@ async function readClaims(board: Pick<ReadBoard, "settings" | "source" | "store"
 async function pageView(board: Pick<ReadBoard, "settings" | "source" | "store" | "known" | "claimant">, page: ScopePage): Promise<TicketsPageView> {
   for (const ticket of page.tickets) board.known.tickets.set(ticket.key, ticket);
   await readClaims(board, page.tickets);
-  return { ...page, tickets: page.tickets.map((ticket) => ticketView(board, ticket)) };
+  return { ...page, tickets: page.tickets.map((ticket) => withTaken(board, ticket)) };
 }
 
 /**

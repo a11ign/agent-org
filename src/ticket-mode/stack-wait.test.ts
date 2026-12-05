@@ -7,6 +7,7 @@ import type { PullHead, ViewEntry } from "./board-view/view-types-and-filters.ts
 import { nextStarts } from "./queue.ts";
 import type { Entry, Queue } from "./queue/queue-entries-and-outcomes.ts";
 import { noteOf } from "../../ui/src/runs/runs-model.ts";
+import { withoutKeys } from "../lib/without-keys.ts";
 
 const REPO = "agent-org";
 const BASE_URL = "https://github.com/a11ign/agent-org/pull/1982";
@@ -47,7 +48,7 @@ test("the card says nothing of a wait once the base has merged, when the member 
   const merged = base({ head: "h", approved: true }, { pullStates: { [BASE_URL]: "merged" } });
   assert.equal(stackWaitNote(member(), [merged, member()]), null, "the base merged: the board moves the member to main");
   assert.equal(stackWaitNote(member({ pullStates: { [MEMBER_URL]: "merged" } }), [base(), member()]), null, "the member's own pull request is merged");
-  const { stackBase: _gone, ...unstacked } = member();
+  const unstacked = withoutKeys(member(), "stackBase");
   assert.equal(stackWaitNote(unstacked as ViewEntry, [base(), unstacked as ViewEntry]), null);
   assert.equal(stackWaitNote(member(), [member()]), null, "the base is not on the queue");
   assert.equal(stackWaitNote(member(), [base(undefined, { pullStates: { [BASE_URL]: "closed" } }), member()]), "waits on #1982 (closed without merging)", "a base closed unmerged strands the member, and the card says so");

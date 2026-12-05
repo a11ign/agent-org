@@ -204,7 +204,7 @@ function take(pass: Pass, name: string, state: LegacySweepState): void {
   const path = join(root, name);
   if (!lstatSync(path).isDirectory()) {
     unlinkSync(guard(path));
-    budget.left -= 1;
+    budget.spend();
     return;
   }
   const doomed = name.startsWith(DOOMED_PREFIX) ? name : `${DOOMED_PREFIX}${name}`;

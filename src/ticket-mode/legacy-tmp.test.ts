@@ -10,7 +10,7 @@ import { tmpDir } from "../lib/tmp-fixture.ts";
 import { poolFixture } from "./pool-fixture.ts";
 import { DOOMED_PREFIX, isLegacy, LEGACY_EXAMINED_PER_PASS, LEGACY_MIN_AGE_MS, newLegacySweepState, openEntriesOf, sweepLegacyTmp, type LegacyTmp } from "./legacy-tmp.ts";
 import { MAX_REMOVALS_PER_PASS, sweepRunTmp } from "./run-isolation.ts";
-import type { Budget } from "./bounded-removal.ts";
+import { Budget } from "./bounded-removal.ts";
 import type { PoolContext } from "./pool-context.ts";
 
 const NOW = Date.UTC(2026, 9, 26, 21, 0, 0);
@@ -34,7 +34,7 @@ const age = (path: string, ms: number): void => { const at = new Date(NOW - ms);
 /** `path` and its direct children, all last modified `ms` before NOW: a directory is idle when what is in it is. */
 const ageTree = (path: string, ms: number): void => { for (const child of readdirSync(path)) age(join(path, child), ms); age(path, ms); };
 const names = (root: string): string[] => readdirSync(root).toSorted();
-const budgetOf = (left = MAX_REMOVALS_PER_PASS): Budget => ({ left });
+const budgetOf = (left = MAX_REMOVALS_PER_PASS): Budget => new Budget(left);
 const DAY = LEGACY_MIN_AGE_MS;
 
 test("A11-303: an entry the agent owns is taken once it is a day old and not before", () => {
