@@ -84,9 +84,12 @@ function approvedUnqueued(entries: readonly Entry[]): WaitCase[] {
   }));
 }
 
-/** The runs that wait on the person's session for an ask nobody has answered. */
+/**
+ * The runs that wait on the person's session for an ask nobody has answered and that names no item of the escalation list. An ask that names one is routed: the session's queue and `needs_attention` list it for the person,
+ * and the worker's `until` wakes it again (A11-520). {@link escalationItem} decides what is on the list, as it does for a stop.
+ */
 function sessionWaits(unanswered: readonly WaitingRun[]): WaitCase[] {
-  return unanswered.map((run) => ({ kind: "session-wait", id: `session-wait:${run.key}`, ticket: run.key, what: `${run.key} waits on the person's session`, why: run.ask, since: run.at }));
+  return unanswered.filter((run) => escalationItem(run.escalation) === undefined).map((run) => ({ kind: "session-wait", id: `session-wait:${run.key}`, ticket: run.key, what: `${run.key} waits on the person's session`, why: run.ask, since: run.at }));
 }
 
 /**

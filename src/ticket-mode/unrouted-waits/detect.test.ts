@@ -3,9 +3,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { emptyQueue } from "../queue.ts";
-import type { Entry } from "../queue/queue-entries-and-outcomes.ts";
 import { firingWaits, unroutedWaits, UNROUTED_WAIT_SIGNAL, WAIT_LIMIT_MS, type WaitCase } from "./detect.ts";
 import { verdictNote } from "../board-view/pull-status-and-notes.ts";
+import { enqueue, type Entry, type Queue, type WorkingNote } from "../queue/queue-entries-and-outcomes.ts";
+import { unansweredRuns } from "../session-answers.ts";
+import { waitingRunAsks } from "../session-asks.ts";
+import type { Ticket } from "../source.ts";
+import { attentionItems } from "../../mcp/needs-attention.ts";
 
 const NOW = 1_700_000_000_000;
 const MIN = 60_000;
@@ -52,6 +56,37 @@ test("A11-461: a run working with a wait on the person's session is a wait from 
   const run = { key: "A11-11", keys: ["A11-11"], url: "https://linear.app/x/A11-11", pullRequests: [], ask: "run pnpm test on the host and read the result", at: NOW - 40 * MIN };
   const cases = unroutedWaits(queueOf(), [run]);
   assert.deepEqual(cases, [{ kind: "session-wait", id: "session-wait:A11-11", ticket: "A11-11", what: "A11-11 waits on the person's session", why: run.ask, since: NOW - 40 * MIN }]);
+});
+
+/** What the sweep fires for `queue`, whose asks nobody has answered, read as the board reads them (`board.ts`). */
+function firedFor(queue: Queue): string[] {
+  return firingWaits(unroutedWaits(queue, unansweredRuns(queue, { answers: [] })), {}, NOW).map(({ id }) => id);
+}
+
+/** A queue holding the run A11-508, working since 12:08:25 on a wait on the person's session that names `escalation` (none when undefined), as the board held it on 2026-12-05. */
+function waitingOnSession(escalation: string | undefined): Queue {
+  const ticket = { key: "A11-508", title: "A11-508", description: "", url: "https://linear.app/a11ign/issue/A11-508", branch: "a11-508", status: "In Progress", statusOrder: 0, team: "A11", project: null, priority: 0 } as Ticket;
+  const queued = enqueue(emptyQueue(2), [ticket], { model: "sonnet", effort: "high" }, 0, null);
+  const ask = "On the agents host run `crontab -l` and quote it; a pass lists no hourly chairman script";
+  const note: WorkingNote = { reason: "needs the host's crontab", at: NOW - 41 * MIN, until: NOW + 24 * 60 * MIN, waits: [{ kind: "session", ask, ...(escalation === undefined ? {} : { escalation }) }] };
+  return { ...queued, entries: queued.entries.map((entry) => ({ ...entry, working: note })) };
+}
+
+test("A11-520: a session wait that names an item of the escalation list, unanswered for 41 minutes, is routed: the signal does not fire, and the session's queue and needs_attention still list it", () => {
+  const queue = waitingOnSession("access");
+  assert.deepEqual(firedFor(queue), [], "the ask names `access`: it is routed to the person's session");
+  const asks = waitingRunAsks(queue, { answers: [] });
+  assert.deepEqual(asks.map(({ key, sentAt }) => [key, sentAt]), [["A11-508", NOW - 41 * MIN]], "GET /api/session-asks still lists it");
+  const items = attentionItems({ asks, queue: emptyQueue(2), health: null }, NOW);
+  assert.deepEqual(items.map(({ kind, key }) => [kind, key]), [["session-ask", "A11-508"]], "and needs_attention still lists it");
+});
+
+test("A11-520: a session wait that names no item, unanswered for 41 minutes, still fires the signal", () => {
+  assert.deepEqual(firedFor(waitingOnSession(undefined)), ["session-wait:A11-508"]);
+});
+
+test("A11-520: a session wait that names an id not on the list, unanswered for 41 minutes, still fires the signal", () => {
+  assert.deepEqual(firedFor(waitingOnSession("frobnicate")), ["session-wait:A11-508"]);
 });
 
 test("A11-461: an approved pull request with green checks, not in the merge queue, is a wait from the head's own stamp, stacked or not", () => {
