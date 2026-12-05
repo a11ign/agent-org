@@ -32,6 +32,7 @@ import { carriedKeys, digestDue, digestPathFrom, flushOrders, namesRedMain, read
 import { pathToFileURL } from "node:url";
 import { readFileSync, writeFileSync, appendFileSync, mkdirSync, realpathSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { attempt } from "./lib/attempt.ts";
 import { refuseUnknownFlags, flagValue } from "./lib/cli-flags.ts";
 import { HAIKU_DEFAULT_CI_FAILURES, haikuDefaultOn, type Routed } from "./engineer-route.ts";
 import { DEFAULT_CAPS, ESCALATION_KIND, ESCALATION_USE, claimFacts, escalationLogLine, haikuStarts, isHaiku, shouldEscalate } from "./engineer-escalation.ts";
@@ -519,7 +520,7 @@ export function escalationsNow(recordText: string, live: readonly string[], coun
  */
 function restartOnSonnet(escalation: Escalation, deps: EscalationDeps): { line: string; restarted: boolean; } {
   const { row, session, reason } = escalation;
-  const { run, gh, post, env = spawnEnvironment(), worktreesDir, launch, sleep, ledgerPath, now = Date.now } = deps;
+  const { run, gh, post, env = spawnEnvironment(), worktreesDir, launch, sleep, now = Date.now } = deps;
   const id = workspaceIdOf(run, session);
   const stopped = (line: string) => ({ line, restarted: false });
   if (id === null) return stopped(`NOT ESCALATED #${row}: \`${session}\` has no single workspace to end -- retried next tick`);
@@ -566,13 +567,12 @@ function escalatedClaim(row: number, gh: (args: string[]) => string): { title: s
 function recordTierEscalation({ row, session, reason }: Escalation, { ledgerPath, now = Date.now, warn = (line) => process.stderr.write(`${line}\n`) }: Pick<EscalationDeps, "ledgerPath" | "now" | "warn">) {
   const at = now();
   appendFileSync(claimOrdersPath(ledgerPath), `${JSON.stringify({ kind: ESCALATION_KIND, at, row, session, reason })}\n`);
-  try {
+  const logged = attempt(() => {
     const log = decisionLogPathFrom(ledgerPath);
     mkdirSync(dirname(log), { recursive: true });
     appendFileSync(log, `${JSON.stringify(escalationLogLine({ row, reason, at }))}\n`);
-  } catch (err) {
-    warn(`escalation: the decision log could not be written for #${row} (${firstLine(err)})`);
-  }
+  });
+  if (!logged.ok) warn(`escalation: the decision log could not be written for #${row} (${firstLine(logged.error)})`);
 }
 
 /** A session's newest transcript, read for a refusal: the API's `stop_reason` of `refusal`. `false` is "none seen", and a transcript that cannot be read is no evidence either way. */

@@ -9,6 +9,7 @@ import { renderReport } from "./org-retro.ts";
 import { forgetActivation, substituteCodeHost } from "./plugins/active.ts";
 import { createFakeCodeHost } from "./plugins/fakes/code-host.ts";
 import { fakeRow } from "./plugins/fakes/code-host-rows.ts";
+import { withoutKeys } from "./lib/without-keys.ts";
 
 test.afterEach(() => forgetActivation());
 
@@ -179,7 +180,7 @@ test("a reader that throws for one row's timeline makes the number unknown, and 
 test("a refused list, a missing edge field, a timeline with no labeled event and a full list are each unknown, and name themselves", () => {
   const refused = unwaitedStockRows({ reader: { listRows: () => { throw new Error("rate limited\nsecond line"); }, timeline: () => [] }, now: NOW });
   assert.deepEqual(refused, { status: "unknown", reads: ["the open-row list (rate limited)"] });
-  const { blockedBy: _edges, ...noEdges } = ROW_4122;
+  const noEdges = withoutKeys(ROW_4122, "blockedBy");
   assert.deepEqual(reading([noEdges]), { status: "unknown", reads: ["the blocked-by edges of #4122"] });
   const unlabeled = reading([ROW_4122], { 4122: [{ event: "created", created_at: ago(30) }] });
   assert.equal(unlabeled.status, "unknown");

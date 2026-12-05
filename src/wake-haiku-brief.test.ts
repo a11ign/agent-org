@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
 import { after, test } from "node:test";
-import { HAIKU_BRIEF_FLAG, haikuBriefEnabled, haikuBriefTail, PUBLISHED_TEXT_SHA256, QUOTE_LINE, STOP_EARLY_TEXT, VERIFY_TEXT } from "./haiku-brief.ts";
+import { haikuBriefEnabled, haikuBriefTail, PUBLISHED_TEXT_SHA256, QUOTE_LINE, STOP_EARLY_TEXT, VERIFY_TEXT } from "./haiku-brief.ts";
 import { HOST_CONFIG_ENV, parseHostConfig } from "./host-config.ts";
 import { SUPPORTED_SCHEMA } from "./project-config.ts";
 import { startedPanes } from "./packaging/started-pane.ts";

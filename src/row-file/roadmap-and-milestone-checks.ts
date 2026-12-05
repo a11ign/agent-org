@@ -543,7 +543,7 @@ function blastRadiusOf(body: string, run: typeof defaultRun, declaration: Parame
  * @returns {ReturnType<typeof moveProjectStatus>}
  */
 export function moveTrackerStatus(issueNumber: number, statusName: string, { run = defaultRun, tracker = homeTracker() }: { run?: typeof defaultRun; tracker?: Tracker; } = {}): ReturnType<typeof moveProjectStatus> {
-  if (sameTracker(tracker, homeTracker())) return moveProjectStatus(issueNumber, statusName, { run });
+  if (sameTracker(tracker, homeTracker())) return moveProjectStatus(issueNumber, statusName);
   try {
     const code = rows();
     code.setProjectStatus({ owner: tracker.board.owner, projectNumber: tracker.board.number, url: `https://github.com/${tracker.repo}/issues/${issueNumber}`, status: statusName, run: code.argumentsRunOf(run) });

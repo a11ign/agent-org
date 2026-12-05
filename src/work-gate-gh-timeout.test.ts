@@ -15,7 +15,6 @@ import assert from "node:assert/strict";
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { GH_READ_TIMEOUT_MS, ghWithin, readPrs } from "./work-gate/reads/read-memo-and-exit.ts";
 import { moduleSource } from "./lib/source-text-reads.ts";
 
