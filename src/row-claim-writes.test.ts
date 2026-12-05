@@ -40,14 +40,14 @@ afterEach(() => forgetActivation());
 /** `run` for a claim whose `gh` is the code host's: it is for `git` and the board snapshot only, so a `gh` through it is a loud mistake, and a claim handed it makes no batch of its own. */
 const noGh = (cmd: string): string => { throw new Error(`a claim reached \`${cmd}\` through its run: GitHub is the code host's`); };
 
-/** The creates a `refuse`d label is refused, as `gh` refuses a create: the operation throws for that label alone. */
-const refusing = (refuse: string[]) => (rows: any) => {
-  const create = rows.ensureLabelIn;
-  rows.ensureLabelIn = (request: { name: string }) => {
+/** `rows` with the create of a `refuse`d label refused, as `gh` refuses a create: the operation throws for that label alone. The rows handed in are not changed. */
+const refusing = (refuse: string[]) => (rows: any) => ({
+  ...rows,
+  ensureLabelIn: (request: { name: string }) => {
     if (refuse.includes(request.name)) throw Object.assign(new Error("Command failed: gh label create"), { status: 1, stderr: "HTTP 502", stdout: "" });
-    return create(request);
-  };
-};
+    return rows.ensureLabelIn(request);
+  },
+});
 
 /**
  * The fake code host holding a ready row 3566 of the tracker's repository, watched: `ops` are the operations asked of the rows in order. A label the code host is refused a create of is `refuse`d.
@@ -56,8 +56,7 @@ function fakeClaim({ refuse = [] as string[] } = {}) {
   const host = createFakeCodeHost();
   host.rowsWorld.repo = REPO;
   host.rowsWorld.rows.set(3566, fakeRow(host.rowsWorld, 3566, { title: "A row", labels: ["ready"], body: BODY }));
-  refusing(refuse)(host.rows);
-  const watched = watchedRows(host);
+  const watched = watchedRows({ ...host, rows: refusing(refuse)(host.rows) });
   substituteCodeHost(watched.host);
   const ops = () => watched.calls.map((call) => call.op);
   return { world: host.rowsWorld, calls: watched.calls, ops };
@@ -181,7 +180,7 @@ const keyedClaim = (deps: Record<string, unknown>) =>
 
 test("a11ign/a11ign#4737: a keyed claim writes `a11ign/agent-org` and NOT `a11ign/a11ign` -- the code host is asked with the repository of every write", () => {
   const fake = twoRepos();
-  const result = keyedClaim({ moveStatus: (n: number, status: string, opts?: object) => moveProjectStatus(n, status, { ...(opts ?? {}), run: noGh as never, log: () => {} }) });
+  const result = keyedClaim({ moveStatus: (n: number, status: string, opts?: object) => moveProjectStatus(n, status, { ...(opts ?? {}), log: () => {} }) });
   assert.equal(result.claimed, true);
   const writes = fake.writes();
   assert.ok(writes.length >= 6, `the creates, the label set, the claim record and the card move are all writes: ${writes.length + fake.moves.length}`);

@@ -11,7 +11,6 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, write
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { CiFailure } from "./ci-failure-class.ts";
 
 // A RECORDED PROJECT AND A HOST THAT DECLARES NO PROVIDER, set BEFORE `wake.ts` is imported (`wake-ci-class-review-depth.test.ts`'s prelude): it resolves the declaration at import.
 const SCRATCH = mkdtempSync(join(tmpdir(), "wake-ci-rerun-5xx-"));
@@ -47,7 +46,7 @@ const freshDir = (name: string) => {
 };
 const rerunFileIn = (dir: string) => join(dir, CI_RERUN_LEDGER_FILE);
 /** A classifier that must not be reached (a rerun asks no provider) or, with `reached`, one that says so and answers the rule's own class. */
-const classifier = (reached: string[] = []) => (failure: CiFailure) => {
+const classifier = (reached: string[] = []) => () => {
   reached.push("classify");
   return Promise.resolve({ klass: "own-defect", route: "owner", via: "none", fellBack: false } as never);
 };

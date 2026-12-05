@@ -15,6 +15,7 @@
 // THE KEY is read by `readKey(path)` at call time, once per process, and lives only in the closure that builds the request header. It is never printed, logged or
 // returned; a key that cannot be read is recorded as the reason `triage-unavailable` and nothing else (not the error's text, which names the path).
 import { readFileSync } from "node:fs";
+import { attempt } from "./lib/attempt.ts";
 import { decide, type Answer, type Decision, type DecisionUse, type Question } from "./decision-provider.ts";
 
 export const JEV_URL = "https://api.typesafe.ai/v1/systemone";
@@ -68,8 +69,28 @@ export type Said = { value?: string; confidence?: number };
 export type Triage = { route: Label; via: "jev" | "none"; confidence?: number; reason: string; answers?: Record<string, string>; said?: Record<string, Said>; probabilities?: Readings };
 /** The only fields of an order that are ever sent: a whitelist, so a field added to {@link TriageOrder} later is not sent by accident. */
 const STATE_FIELDS = ["cause", "causeKey", "session", "lastDeliveredMinutesAgo", "mainRed", "chairmanDirection"] as const;
-/** What is true of THIS process; a test passes a fresh one. */
-export type TriageState = { key?: string; keyFailed: boolean };
+/** What is true of THIS process: the triage key, read at most once, a failure included. A test passes a fresh one. */
+export class TriageState {
+  private key: string | undefined = undefined;
+  private keyFailed = false;
+
+  /**
+   * The key `read` gives, or `undefined` once it cannot be had. `read` runs on the first ask only: a key it gave is kept, and a read that threw is not tried
+   * again, so `onFailure` runs once for the life of this state.
+   */
+  keyOnce(read: () => string, onFailure: () => void): string | undefined {
+    if (this.key !== undefined) return this.key;
+    if (this.keyFailed) return undefined;
+    const got = attempt(read);
+    if (got.ok) {
+      this.key = got.value;
+      return got.value;
+    }
+    this.keyFailed = true;
+    onFailure();
+    return undefined;
+  }
+}
 /** `switches` is the caller's own say over the use; absent, the host's `triage` declaration is the switch (see {@link triageOrder}). */
 export type TriageDeps = {
   host: { triage?: Readonly<{ provider: string; keyPath?: string; minConfidence?: number }> };
@@ -95,7 +116,7 @@ export type ProviderRequest = { state: Readonly<Record<string, unknown>>; questi
 /** The provider's raw `answers` by question name, or why none came back. Never thrown. */
 export type ProviderReply = { answers: Record<string, unknown> } | { failed: string };
 
-export const freshState = (): TriageState => ({ keyFailed: false });
+export const freshState = (): TriageState => new TriageState();
 /** What is true of THIS process when a caller passes no state: the key is read once per process, whoever asks. */
 export const processState = freshState();
 export const printDiagnostic = (line: string): void => console.error(line);
@@ -152,19 +173,13 @@ function requestBody({ state, questions }: ProviderRequest) {
  * The key, or `undefined` once it cannot be had. The attempt is made ONCE per process, a failure included (`keyFailed` is what makes the diagnostic one line and not one per order), and that line says only that triage is unavailable.
  */
 function keyFor(keyPath: string, { readKey, diagnostic, state }: Required<Pick<TriageDeps, "readKey" | "diagnostic" | "state">>): string | undefined {
-  if (state.key !== undefined) return state.key;
-  if (state.keyFailed) return undefined;
-  try {
+  const read = () => {
     const key = readKey(keyPath);
     if (key === "") throw new Error("empty");
-    state.key = key;
     return key;
-  } catch {
-    // The error is NOT carried into the line: a read error names the path, and the line is the only thing this module says about the key.
-    state.keyFailed = true;
-    diagnostic(`agent-org: ${TRIAGE_UNAVAILABLE}: the triage key could not be read, so every order wakes as it did before triage`);
-    return undefined;
-  }
+  };
+  // The error is NOT carried into the line: a read error names the path, and the line is the only thing this module says about the key.
+  return state.keyOnce(read, () => diagnostic(`agent-org: ${TRIAGE_UNAVAILABLE}: the triage key could not be read, so every order wakes as it did before triage`));
 }
 
 /** The answer to every question as the string it was, or its fallback: `decide` always returns a value per question. */
