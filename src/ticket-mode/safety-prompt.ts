@@ -6,7 +6,7 @@
 //     the subagent's name. Older Claude Code drew `No ... (esc)`; 2.1.310 draws a bare `No`, which counts only in a tool's ruled box (A11-209);
 //   - a TRUST PROMPT: Claude Code asking whether a directory is trusted ("Is this a directory you created or one you trust?", A11-468), with the directory when the pane shows it. Its first
 //     line is the sentence the card shows, "Claude Code is asking to trust <dir>: answer it in the terminal". It is never answered here: trusting a directory is a person's call;
-//   - an UNRECOGNISED PROMPT: any other dialog, with its first line. It is left for a person.
+//   - an UNRECOGNISED PROMPT: any other dialog, with its first line and its text. Nothing is pressed in it: the pool restarts the agent once (`pool-dialog-restart.ts`, A11-496), then leaves it for a person.
 // The two start dialogs ("Is this a project you created or one you trust?", "Allow external CLAUDE.md file imports?") have another shape, and their No means exit: the pool answers them Yes
 // first (`pool-start.ts`) and they are never read as safety prompts here. A start trust dialog the pool does not answer (not its own folder, or out of answers) reads as a trust prompt.
 //
@@ -17,6 +17,8 @@ import { isFrame, readDialogLines } from "../pane-dialog-read.ts";
 const COMMAND_CHARS = 200;
 /** The longest first line the board shows for a prompt it does not recognise. */
 const FIRST_LINE_CHARS = 120;
+/** The most characters of an unrecognised dialog's text the board logs (A11-496): enough for its question and choices, not a screen of the agent's output. */
+export const DIALOG_TEXT_CHARS = 1000;
 
 const QUESTION = /^Do you want to\b/;
 /** The choice older Claude Code draws for No: `No, and tell Claude what to do differently (esc)`. */
@@ -46,10 +48,11 @@ const TRUST_QUESTION = /^(?:This session hasn't worked here before\.\s+|Quick sa
 /** The heading the directory is drawn under, on its own line or the next: `--add-dir`'s, `/cd`'s, and the one for a session that moved. */
 const NEW_DIRECTORY = /^(?:Adding a new directory|Moving to a new directory|Now in a new directory):\s*(.*)$/;
 
+/** What a pane's dialog is. An `unrecognised` one carries its `text` (A11-496): its own lines above the question, the question and the choices, cut to {@link DIALOG_TEXT_CHARS}, for the board's log. */
 export type PanePrompt =
   | { kind: "safety"; command: string; warning: string; firstLine: string; agent?: string }
   | { kind: "trust"; dir: string | null; firstLine: string }
-  | { kind: "unrecognised"; firstLine: string };
+  | { kind: "unrecognised"; firstLine: string; text: string };
 
 const squeeze = (lines: readonly string[], chars: number): string => lines.join(" ").replace(/\s+/g, " ").trim().slice(0, chars);
 
@@ -79,7 +82,8 @@ export function readSafetyPrompt(pane: string | null): PanePrompt | null {
     const declinable = dialog.choices.some((choice) => NO_CHOICE_ESC.test(choice)) || (boxed && dialog.choices.some((choice) => NO_CHOICE.test(choice)));
     if (declinable) return { kind: "safety", ...what, firstLine };
   }
-  return trustPrompt([...dialogBox(above), ...paragraph]) ?? { kind: "unrecognised", firstLine };
+  const box = dialogBox(above);
+  return trustPrompt([...box, ...paragraph]) ?? { kind: "unrecognised", firstLine, text: [...box, ...paragraph, ...dialog.choices].join("\n").slice(0, DIALOG_TEXT_CHARS) };
 }
 
 /**

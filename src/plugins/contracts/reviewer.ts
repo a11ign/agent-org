@@ -1,5 +1,5 @@
 // @ts-check
-// module: the reviewer contract, version 2.0 -- `ReviewerPort`, moved as it was, with the two calls the pool makes before it starts one (A11-158)
+// module: the reviewer contract, version 2.1 -- `ReviewerPort`, moved as it was, with the two calls the pool makes before it starts one (A11-158)
 //
 // 2.0 (A11-379): every call of the port that spawns a program ANSWERS A PROMISE, where it answered the value, which is a MAJOR change: `start`, `live`, `settled`, `close`, `retire`, `listedPulls`, `repostVerdict`, `reprompt` and `unblock`. A reviewer
 // start held the board's loop about nine times, about 10 s in all, because its `herdr`, `git`, install, token mint and claim calls were synchronous spawns on the board's thread. A promise resolves to what the call answered before, and the port runs its programs
@@ -43,8 +43,8 @@
 // A TYPE FILE: it imports nothing at run time. The atomic reviewer (`plugins/atomic-reviewer`, A11-161) implements it; `ticket-mode/reviewer-port.ts` re-exports these types,
 // so no caller changed when the contract moved. A machine with no enabled reviewer plugin starts none: "none" is the absence of one.
 
-/** The reviewer contract's version, `<major>.<minor>`: a minor only adds, and a major breaks (`src/plugins/version.ts`). */
-export const REVIEWER_CONTRACT_VERSION = "2.0";
+/** The reviewer contract's version, `<major>.<minor>`: a minor only adds, and a major breaks (`src/plugins/version.ts`). 2.1 (A11-496) adds the optional `text` and `trust` of a `stuck` {@link ReviewerDialog}. */
+export const REVIEWER_CONTRACT_VERSION = "2.1";
 
 /** A pull request at one head: its url, and the commit the reviewer reads and the verdict is on. */
 export type ReviewerRef = Readonly<{ pr: string; head: string }>;
@@ -112,10 +112,12 @@ export type ReviewerPort = Readonly<{
 }>;
 
 /**
- * What a reviewer's pane showed when it was blocked on a dialog (A11-221, contract 1.6): the line the port `answered` (a dialog it may answer, and did), the first line of the dialog it left `stuck` for a person, which no
- * key was sent to, or why the pane `unread` could not be looked at.
+ * What a reviewer's pane showed when it was blocked on a dialog (A11-221, contract 1.6): the line the port `answered` (a dialog it may answer, and did), the first line of the dialog it left `stuck`, which no
+ * key was sent to, with its `text` when the port read it, or why the pane `unread` could not be looked at. `text` (contract 2.1, A11-496, OPTIONAL) is the dialog's own text, its question and its choices, at most 1000
+ * characters, which the board logs before it starts one fresh reviewer for the head in place of the stuck one; a reviewer of 2.0 sends only the first line, which the board logs instead. `trust` (contract 2.1, OPTIONAL)
+ * marks a trust dialog the port would not answer: the board starts no fresh reviewer for it, since trusting a folder is a person's call.
  */
-export type ReviewerDialog = Readonly<{ answered: string }> | Readonly<{ stuck: string }> | Readonly<{ unread: string }>;
+export type ReviewerDialog = Readonly<{ answered: string }> | Readonly<{ stuck: string; text?: string; trust?: true }> | Readonly<{ unread: string }>;
 
 /**
  * Where a reviewer stands: `working` while its turn runs, `ended` once it has really exited, `gone` when herdr lists none for its head. ENDED IS EXITED (A11-519): its agent's pane is gone, or it has been idle at its

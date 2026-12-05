@@ -179,6 +179,7 @@ test("A11-434: after the reset, a held run whose transcript still ends on the li
   assert.notEqual(runs.entry("NBF-1").allowance, undefined);
   // Before the reset the transcript decides: another dialog on the pane changes nothing yet.
   const update = "Update available! 0.162.1 -> 0.163.0\n\n  1. Update now\n  2. Skip\n\n  Press enter to continue";
+  runs.store.set({ ...runs.store.get(), entries: runs.store.get().entries.map((each) => ({ ...each, fallbacks: ["unknown-dialog" as const] })) });
   runs.herdr.screens.set(pane, update);
   await runs.advance(RESET - runs.now() - MIN);
   assert.equal(runStatus(runs.entry("NBF-1")), "waiting");
