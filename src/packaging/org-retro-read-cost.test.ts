@@ -135,7 +135,7 @@ test("an unreadable state entry is read in full and named in the line", () => {
     writeFileSync(join(dir, RETRO_READS_FILE), "{not json");
     const memory = readRetroReads(dir);
     assert.equal(memory.unreadable, true);
-    const gh = forge([merged(7)]);
+    forge([merged(7)]);
     readMergedRowOpen({ now: NOW, declaration: DECLARATION, memory });
     assert.deepEqual(memory.fullReads, [CODE]);
     assert.match(retroReadsLine(memory), /; the state entry is missing or unreadable, so the merged lists and acceptance contents are read in full; read in full, the mark missing or unreadable: o\/code$/);

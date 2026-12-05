@@ -99,10 +99,11 @@ function world(prs: OutsideArmPr[], armed: number[] = []) {
     rowsWorld.pulls.set(pr.number, pull);
   }
   const writes = () => rowsWorld.calls.filter((call) => call.startsWith("arm ") || call.startsWith("readyPullRequest"));
-  return { rowsWorld, writes, pull: (number: number) => rowsWorld.pulls.get(number)! };
+  const markArmed = (number: number) => { rowsWorld.pulls.get(number)!.armed = true; };
+  return { rowsWorld, writes, pull: (number: number) => rowsWorld.pulls.get(number)!, markArmed };
 }
 type World = ReturnType<typeof world>;
-const armOf = (w: World, code = 0) => (number: number): number => { w.rowsWorld.calls.push(`arm ${number}`); if (code === 0) w.pull(number).armed = true; return code; };
+const armOf = (w: World, code = 0) => (number: number): number => { w.rowsWorld.calls.push(`arm ${number}`); if (code === 0) w.markArmed(number); return code; };
 const on = declared("pass-on.json", '{ "outside.arm": true }');
 const off = declared("pass-off.json", '{ "outside.arm": false }');
 const readsRefused = (w: World) => { for (const name of ["readOutsideArmListed", "readOpenPullNodes", "armedNodeOf"]) w.rowsWorld.failures.set(name, new Error(`the code host was asked: ${name}`)); };
@@ -169,7 +170,7 @@ test("agent-org#1626: an `arm-pr` that writes the arm and then exits nonzero is 
   for (const [code, line] of [[1, "arm-pr: retired session label"], [3, "arm-pr: labelling failed AFTER the arm step. #7 IS ARMED"], [4, "arm-pr: the jump is not confirmed"]] as const) {
     const w = world([OPEN]);
     const lines: string[] = [];
-    const arm = (number: number, say: (l: string) => void): number => { w.rowsWorld.calls.push(`arm ${number}`); w.pull(number).armed = true; say(`arm-pr: armed #${number} -- open`); say(line); return code; };
+    const arm = (number: number, say: (l: string) => void): number => { w.rowsWorld.calls.push(`arm ${number}`); w.markArmed(number); say(`arm-pr: armed #${number} -- open`); say(line); return code; };
     const result = outsideArmPass({ repo: REPO, switchesPath: on, arm, log: (l) => lines.push(l) });
     assert.deepEqual(result.armed, [7], `exit ${code}: GitHub says armed`);
     assert.deepEqual(result.failed, [], `exit ${code}: not reported as a failure to arm`);

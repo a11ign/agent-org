@@ -319,7 +319,7 @@ function settleCounted(n: number, facts: Parameters<typeof board>[1], { lookup =
   const { fake, context, counter } = scopedRun([n], facts);
   const outcome = settleClosedStatus(n, { moveStatus: moveThroughScope(context, counter), log: () => {},
     ...(lookup ? { currentStatus: (issue: number) => scopedStatusOf(issue, context) } : {}) });
-  return { requests: fake.reads(), mutations: counter.mutations, outcome };
+  return { requests: fake.reads(), mutations: counter.count(), outcome };
 }
 
 /**
@@ -341,7 +341,20 @@ function board(issues: number[] = [], facts: { status?: string; onBoard?: boolea
 function scopedRun(issues: number[], facts: Parameters<typeof board>[1]) {
   forgetScopedSnapshots();
   const fake = board(issues, facts);
-  return { fake, context: contextOf(NO_REQUEST), counter: { mutations: 0 } };
+  return { fake, context: contextOf(NO_REQUEST), counter: new MutationCounter() };
+}
+
+/** How many mutations a move ran. */
+class MutationCounter {
+  #mutations = 0;
+
+  record(): void {
+    this.#mutations += 1;
+  }
+
+  count(): number {
+    return this.#mutations;
+  }
 }
 
 /**
@@ -361,10 +374,10 @@ function contextOf(request: (args: string[]) => string, overrides: { at?: Date; 
 }
 
 /** A move shaped like moveProjectStatus: the mutation inside withScopedSnapshot, a throw reported as a refusal. */
-function moveThroughScope(context: ReturnType<typeof contextOf>, counter: { mutations: number }) {
+function moveThroughScope(context: ReturnType<typeof contextOf>, counter: MutationCounter) {
   return (n: number, status: string) => {
     try {
-      withScopedSnapshot(() => { counter.mutations += 1; }, [n], context);
+      withScopedSnapshot(() => counter.record(), [n], context);
       return { moved: true as const };
     } catch (error) {
       return { moved: false as const, notOnBoard: false, reason: `could not move #${n}'s Status to "${status}" -- ${(error as Error).message}` };
@@ -424,7 +437,7 @@ function settleRows(rows: number[], facts: Parameters<typeof board>[1]) {
   const { fake, context, counter } = scopedRun(rows, facts);
   const outcomes = rows.map((n) => settleClosedStatus(n, { moveStatus: moveThroughScope(context, counter),
     log: () => {}, currentStatus: (issue: number) => scopedStatusOf(issue, context) }));
-  return { requests: fake.reads(), mutations: counter.mutations, outcomes };
+  return { requests: fake.reads(), mutations: counter.count(), outcomes };
 }
 
 test("#1425 DONE-WHEN 2, measured: 7 rows against an unreadable Project make ONE request, and all 7 refuse project-unreadable", () => {

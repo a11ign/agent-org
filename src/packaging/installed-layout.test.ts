@@ -29,7 +29,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { sandboxGitEnv } from "../lib/git-env.ts";
 import { installedClackPrompts, installedPlaywrightCore, installedSmolToml, installedToolchain, linkToolchain } from "./copied-tool-fixture.ts";
@@ -40,7 +40,7 @@ const PNPM_TIMEOUT_MS = 120_000;
 const MIN_INSTALLED_SRC_ENTRIES = 50;
 const FIXTURE_TYPESCRIPT = "6.99.0";
 const PROJECT_FILE = ".agent-org/project.json";
-const HOST_VARIABLE = "AGENT_ORG_HOST";
+const HOST_ENV = "AGENT_ORG_HOST";
 
 const scratchDirs: string[] = [];
 test.after(() => {
@@ -84,7 +84,7 @@ function git(cwd: string, ...args: string[]): string {
 function cleanEnv(): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = sandboxGitEnv();
   delete env.NODE_PATH;
-  delete env[HOST_VARIABLE];
+  delete env[HOST_ENV];
   return env;
 }
 
@@ -137,11 +137,11 @@ function projectRepository(): string {
 
 /** `project-config.ts` resolves its checkout when it is IMPORTED, so a tree with no project cannot import it: seed a host for the import alone.
  * It is done BEFORE any test is registered: a top-level `await` after a `test(` lets the first tests finish, and `test.after` delete the seeded host, mid-import. */
-if (process.env[HOST_VARIABLE] === undefined || process.env[HOST_VARIABLE] === "") {
+if (process.env[HOST_ENV] === undefined || process.env[HOST_ENV] === "") {
   const seeded = projectRepository();
   const hostFile = join(scratch(), "host.json");
   writeFileSync(hostFile, JSON.stringify({ schema: 1, primary: "p", projects: [{ id: "p", checkout: seeded }] }));
-  process.env[HOST_VARIABLE] = hostFile;
+  process.env[HOST_ENV] = hostFile;
 }
 const { ProjectDeclarationRefusal, resolveHomeCheckout } = await import("../project-config.ts");
 
@@ -257,7 +257,7 @@ const UNSET_TABLE = [
 ] as const;
 
 for (const row of UNSET_TABLE) {
-  test(`layout table, ${HOST_VARIABLE} unset: ${row.layout} answers the project`, () => {
+  test(`layout table, ${HOST_ENV} unset: ${row.layout} answers the project`, () => {
     mkdirSync(row.cwd, { recursive: true });
     assert.equal(resolveHomeCheckout({ env: {}, toolDir: row.toolDir, beside: upThree(row.toolDir), cwd: row.cwd }), row.answers);
   });
@@ -271,10 +271,10 @@ const STANDALONE_REFUSED = [
 ] as const;
 
 for (const row of STANDALONE_REFUSED) {
-  test(`layout table, ${HOST_VARIABLE} unset: the tool's own checkout run in ${row.where} still REFUSES naming the variable (#3039)`, () => {
+  test(`layout table, ${HOST_ENV} unset: the tool's own checkout run in ${row.where} still REFUSES naming the variable (#3039)`, () => {
     assert.throws(() => resolveHomeCheckout({ env: {}, toolDir: standaloneTool, beside: upThree(standaloneTool), cwd: row.cwd() }), (error: unknown) => {
       assert.ok(error instanceof ProjectDeclarationRefusal);
-      assert.equal((error as any).field, HOST_VARIABLE);
+      assert.equal((error as any).field, HOST_ENV);
       assert.ok(error.message.includes(PROJECT_FILE), error.message);
       return true;
     });
@@ -301,8 +301,8 @@ for (const [layout, tool, cwd] of [
   ["the tool's own checkout", standaloneTool, standaloneParent],
   ["installed", installedTool, installed.project],
 ] as const) {
-  test(`layout table, ${HOST_VARIABLE} set: ${layout} answers the host file's primary project, whatever the layout would have said`, () => {
-    assert.equal(resolveHomeCheckout({ env: { [HOST_VARIABLE]: hostNaming(hostsProject) }, toolDir: tool, beside: upThree(tool), cwd }), hostsProject);
+  test(`layout table, ${HOST_ENV} set: ${layout} answers the host file's primary project, whatever the layout would have said`, () => {
+    assert.equal(resolveHomeCheckout({ env: { [HOST_ENV]: hostNaming(hostsProject) }, toolDir: tool, beside: upThree(tool), cwd }), hostsProject);
   });
 }
 

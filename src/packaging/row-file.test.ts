@@ -67,8 +67,8 @@ const CLI = fileURLToPath(new URL("../row-file.ts", import.meta.url));
 const CLI_ENV = { ...process.env, A11Y_POLICY_LAUNCH_REASON: "a test driving the real CLI from CI's plain clone" };
 
 /** `test`, run inside `inScratchProject(files, ...)`. */
-function testInProject(name: string, files: Record<string, string>, body: () => void): void {
-  test(name, () => inScratchProject(files, body));
+function testInProject(name: string, files: Record<string, string>, assertInProject: () => void): void {
+  test(name, () => inScratchProject(files, () => assertInProject()));
 }
 
 /**
@@ -497,7 +497,7 @@ test("ACCEPTANCE: the issue is added to Project 2 and its Status is moved to mat
 test("ACCEPTANCE, MUTATION TARGET: the issue number and https URL are read back and printed only after "
   + "every check confirms -- prints exactly the issue's own URL", { skip: SKIP_NO_PACKAGES }, () => {
   const argv = ["--title", "a real row", "--body", COMPLETE_BODY, "--session=worker-contracts", ...RELEASE];
-  const { result: code, text: printed } = capturingWrites(process.stdout, () => createIssue(argv, happyDeps("worker-contracts", "backlog")));
+  const { result: code, text: printed } = capturingWrites("stdout", () => createIssue(argv, happyDeps("worker-contracts", "backlog")));
   assert.equal(code, 0);
   assert.equal(printed, `${FILED_URL}\n`);
 });
@@ -579,7 +579,7 @@ function filingReportingStderr(overrides: Record<string, unknown> = {}, failure?
   const argv = ["--title", "x", "--body", COMPLETE_BODY, "--session=worker-contracts", ...RELEASE];
   const deps = happyDeps("worker-contracts", "backlog", overrides);
   if (failure !== undefined) filed.world.failures.set(failure.operation, new Error(failure.message));
-  const { result: code, text: stderr } = capturingWrites(process.stderr, () => createIssue(argv, { ...deps, ...overrides }));
+  const { result: code, text: stderr } = capturingWrites("stderr", () => createIssue(argv, { ...deps, ...overrides }));
   return { code, stderr };
 }
 
@@ -1278,22 +1278,22 @@ test("#1912: row-file never emits lane:any together with another lane: label", (
 });
 
 /** `createIssue` on `body`, with everything it wrote to stderr and the labels it ensured. */
-/** Runs `run` with `stream.write` taking what it writes into `text`, and returns what `run` returned with that text. */
-function capturingWrites<T>(stream: NodeJS.WriteStream, run: () => T): { result: T, text: string } {
+/** Runs `run` with the process's `stream` taking what it writes into `text`, and returns what `run` returned with that text. */
+function capturingWrites<T>(stream: "stdout" | "stderr", run: () => T): { result: T, text: string } {
   let text = "";
-  const original = stream.write;
-  stream.write = ((chunk: string) => { text += chunk; return true; }) as typeof stream.write;
+  const original = process[stream].write;
+  process[stream].write = ((chunk: string) => { text += chunk; return true; }) as typeof original;
   try {
     return { result: run(), text };
   } finally {
-    stream.write = original;
+    process[stream].write = original;
   }
 }
 
 function fileCapturingStderr(body: string, labels: string[]) {
   const argv = ["--title", "a real row", "--body", body, "--session=worker-contracts", ...RELEASE];
   const ensured: string[][] = [];
-  const { result: code, text: stderr } = capturingWrites(process.stderr, () => createIssue(argv, {
+  const { result: code, text: stderr } = capturingWrites("stderr", () => createIssue(argv, {
     ...happyDeps("worker-contracts", "backlog", {
       fetchLabels: () => ({ number: 900, title: "a real row", labels }),
     }),
@@ -1959,7 +1959,7 @@ function fakeRow(options: {
   status?: string;
   failLabelWrite?: boolean;
   additiveLabelWrite?: boolean;
-  onStatusMove?: (row: { labels: string[] }) => void;
+  claimedDuringStatusMove?: string[];
   onLabelWrite?: () => void;
 } = {}) {
   const state = options.state ?? "OPEN";
@@ -1988,7 +1988,7 @@ function fakeRow(options: {
     fetchBoardStatus: () => row.status,
     moveStatus: (_n: number, status: string) => {
       row.status = status;
-      options.onStatusMove?.(row);
+      if (options.claimedDuringStatusMove) row.labels = [...row.labels, ...options.claimedDuringStatusMove];
       return { moved: true as const };
     },
     ensureLabels: () => {},
@@ -2067,10 +2067,10 @@ test("#2111 ACCEPTANCE, FAILURE INJECTION: if the endpoint APPENDED instead of r
 test("#2111 ACCEPTANCE, MUTATION TARGET: a claim landing between the gate and the write is REFUSED, "
   + "never written over -- a set write computed from the older read would erase the claim's own labels "
   + "to add `ready`", { skip: SKIP_NO_PACKAGES }, () => {
-  // The cost of a whole-list write, paid for by re-reading immediately before it. `onStatusMove` is the
+  // The cost of a whole-list write, paid for by re-reading immediately before it. The Status move is the
   // window: the Project round trip is where a concurrent claim actually fits.
   const { row, deps, labelWrites } = fakeRow({
-    onStatusMove: (r) => { r.labels = [...r.labels, CLAIM_LABEL, "session:worker-judge", "branch:agent/x"]; },
+    claimedDuringStatusMove: [CLAIM_LABEL, "session:worker-judge", "branch:agent/x"],
   });
   const code = promoteRow(["--promote=2111"], deps);
   assert.equal(code, 2);

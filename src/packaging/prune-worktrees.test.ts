@@ -298,7 +298,7 @@ test("isContentMerged: TRUE for a cherry-picked branch, FALSE for a genuinely un
 });
 
 test("mergeStatus: no origin/main to compare against is UNKNOWN, never guessed as merged or not-merged", () => {
-  const { root, wt } = unknownStatusFixture("a11y-prune-inconclusive-");
+  const { root } = unknownStatusFixture("a11y-prune-inconclusive-");
   try {
     assert.equal(mergeStatus(root, "agent/unknown-status"), "unknown");
   } finally { rmSync(root, { recursive: true, force: true }); }

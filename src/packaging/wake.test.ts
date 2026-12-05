@@ -1360,7 +1360,9 @@ test("a delivered line retires only what PRECEDES it -- the same order sent agai
 test("dropping nothing writes nothing -- an empty delivery never touches the queue", () => {
   // A tick that delivered nothing has nothing to say, and a line per tick would grow the file for no
   // information at all.
-  dropHandoffs("/q", [], { write: (() => { throw new Error("must not write"); }) as never });
+  const writes: unknown[] = [];
+  dropHandoffs("/q", [], { write: ((...args: unknown[]) => { writes.push(args); }) as never });
+  assert.deepEqual(writes, [], "an empty delivery must not write");
 });
 
 test("ON A REAL FILE: queue, queue again mid-tick, deliver one -- and the other is still there", () => {

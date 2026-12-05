@@ -43,7 +43,7 @@ const pr = (number: number, state: Subject["state"], ...labels: string[]): Subje
 function fakeGitHub(subjects: Subject[], { refuse = "", ignoreLabelSearch = false }:
   { refuse?: "issue" | "pr" | "label" | "", ignoreLabelSearch?: boolean } = {}) {
   const host = createFakeCodeHost();
-  const { rowsWorld: world, rows } = host;
+  const { rowsWorld: world } = host;
   world.labelsCreated.push(...new Set(subjects.flatMap((s) => s.labels)));
   for (const s of subjects) {
     if (s.kind === "issue") world.rows.set(s.number, fakeRow(world, s.number, { title: `t${s.number}`, state: s.state === "OPEN" ? "OPEN" : "CLOSED", labels: s.labels }));

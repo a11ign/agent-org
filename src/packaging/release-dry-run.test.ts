@@ -21,6 +21,7 @@ import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parse } from "yaml";
+import { withEntriesAt, withFieldAt, withoutFieldAt } from "./fixtures/document-edits.ts";
 import { sandboxGitEnv } from "@a11ign/toolchain/lib/git-sandbox";
 import { tmpDirForFile } from "../lib/tmp-fixture.ts";
 
@@ -44,6 +45,9 @@ const stepNamed = (w: Workflow, prefix: string): Step => stepsOf(w).find((s) => 
 const touchedStep = (w: Workflow): Step => stepsOf(w).find((s) => s.id === "touched") ?? {};
 const versionStep = (w: Workflow): Step => stepNamed(w, "The release's version step");
 const consumerStep = (w: Workflow): Step => stepNamed(w, "The consumer's install");
+const JOB_PATH = `jobs.${JOB}`;
+/** The path, in `w`, of the job's first step that `find` accepts, for an edit of a copy. */
+const stepPath = (w: Workflow, find: (s: Step) => boolean): string => `${JOB_PATH}.steps.${stepsOf(w).findIndex(find)}`;
 /** The release call's inputs: `release.yml`'s one job that `uses:` the shared workflow. */
 const releaseCall = (): Record<string, unknown> => Object.values(RELEASE.jobs).find((j) => j.uses !== undefined)?.with ?? {};
 
@@ -134,33 +138,39 @@ test("the real ci.yml has the job, scoped, read-only, on the release's toolchain
 });
 
 test("each structural property is seen to FAIL on a copy with exactly that thing broken", () => {
-  const broke = (mutate: (w: Workflow) => void) => { const w = clone(CI); mutate(w); return w; };
-  const stepAfterTouched = (w: Workflow) => stepsOf(w).find((s) => s.run !== undefined && s.id !== "touched") as Step;
+  const broke = (edit: (w: Workflow) => Workflow) => edit(clone(CI));
+  const isTouched = (s: Step) => s.id === "touched";
+  const isAfterTouched = (s: Step) => s.run !== undefined && s.id !== "touched";
+  const usesAction = (prefix: string) => (s: Step) => s.uses?.startsWith(prefix) ?? false;
+  const withRun = (w: Workflow, prefix: string, edit: (run: string) => string) =>
+    withFieldAt(w, `${stepPath(w, (s) => (s.name ?? "").startsWith(prefix))}.run`, edit(stepNamed(w, prefix).run ?? ""));
+  const VERSION = "The release's version step";
+  const CONSUMER = "The consumer's install";
 
-  assert.notDeepEqual(scopeProblems(broke((w) => { delete stepAfterTouched(w).if; })), [], "a step with no condition ran on every change");
-  assert.notDeepEqual(scopeProblems(broke((w) => { touchedStep(w).if = "always()"; })), [], "a conditional `touched` step is a skipped job");
-  assert.notDeepEqual(scopeProblems(broke((w) => { w.jobs[JOB]!.steps = stepsOf(w).filter((s) => s.id !== "touched"); })), [], "no `touched` step");
+  assert.notDeepEqual(scopeProblems(broke((w) => withoutFieldAt(w, `${stepPath(w, isAfterTouched)}.if`))), [], "a step with no condition ran on every change");
+  assert.notDeepEqual(scopeProblems(broke((w) => withFieldAt(w, `${stepPath(w, isTouched)}.if`, "always()"))), [], "a conditional `touched` step is a skipped job");
+  assert.notDeepEqual(scopeProblems(broke((w) => withFieldAt(w, `${JOB_PATH}.steps`, stepsOf(w).filter((s) => !isTouched(s))))), [], "no `touched` step");
 
-  assert.notDeepEqual(writeProblems(broke((w) => { w.jobs[JOB]!.permissions = { contents: "write" }; })), [], "write permission");
-  assert.notDeepEqual(writeProblems(broke((w) => { delete w.jobs[JOB]!.permissions; })), [], "no permissions block is the repository default");
-  assert.notDeepEqual(writeProblems(broke((w) => { stepsOf(w)[0]!.with!["persist-credentials"] = true; })), [], "a checkout keeping its credential");
-  assert.notDeepEqual(writeProblems(broke((w) => { versionStep(w).run += "\ngit push origin HEAD:refs/tags/v0"; })), [], "a push");
-  assert.notDeepEqual(writeProblems(broke((w) => { stepsOf(w).push({ uses: "actions/upload-artifact@v7" }); })), [], "an action beyond checkout, pnpm and Node");
+  assert.notDeepEqual(writeProblems(broke((w) => withFieldAt(w, `${JOB_PATH}.permissions`, { contents: "write" }))), [], "write permission");
+  assert.notDeepEqual(writeProblems(broke((w) => withoutFieldAt(w, `${JOB_PATH}.permissions`))), [], "no permissions block is the repository default");
+  assert.notDeepEqual(writeProblems(broke((w) => withFieldAt(w, `${JOB_PATH}.steps.0.with.persist-credentials`, true))), [], "a checkout keeping its credential");
+  assert.notDeepEqual(writeProblems(broke((w) => withRun(w, VERSION, (run) => `${run}\ngit push origin HEAD:refs/tags/v0`))), [], "a push");
+  assert.notDeepEqual(writeProblems(broke((w) => withEntriesAt(w, `${JOB_PATH}.steps`, { uses: "actions/upload-artifact@v7" }))), [], "an action beyond checkout, pnpm and Node");
 
-  assert.notDeepEqual(toolchainProblems(broke((w) => { jobOf(w).env!.PNPM_VERSION = "9.0.0"; }), releaseCall()), [], "a pnpm that is not the release's");
-  assert.notDeepEqual(toolchainProblems(broke((w) => { jobOf(w).env!.CHANGESETS_VERSION = "2.0.0"; }), releaseCall()), [], "a changesets CLI that is not the release's");
-  assert.notDeepEqual(toolchainProblems(broke((w) => { stepsOf(w).find((s) => s.uses?.startsWith("actions/setup-node@"))!.with!["node-version"] = "24"; }), releaseCall()), [], "a Node that is not the release's");
-  assert.notDeepEqual(toolchainProblems(broke((w) => { stepsOf(w).find((s) => s.uses?.startsWith("pnpm/action-setup@"))!.with!.version = "9"; }), releaseCall()), [], "a pnpm install that ignores PNPM_VERSION");
+  assert.notDeepEqual(toolchainProblems(broke((w) => withFieldAt(w, `${JOB_PATH}.env.PNPM_VERSION`, "9.0.0")), releaseCall()), [], "a pnpm that is not the release's");
+  assert.notDeepEqual(toolchainProblems(broke((w) => withFieldAt(w, `${JOB_PATH}.env.CHANGESETS_VERSION`, "2.0.0")), releaseCall()), [], "a changesets CLI that is not the release's");
+  assert.notDeepEqual(toolchainProblems(broke((w) => withFieldAt(w, `${stepPath(w, usesAction("actions/setup-node@"))}.with.node-version`, "24")), releaseCall()), [], "a Node that is not the release's");
+  assert.notDeepEqual(toolchainProblems(broke((w) => withFieldAt(w, `${stepPath(w, usesAction("pnpm/action-setup@"))}.with.version`, "9")), releaseCall()), [], "a pnpm install that ignores PNPM_VERSION");
 
-  assert.notDeepEqual(commandProblems(broke((w) => { versionStep(w).run = versionStep(w).run!.replace("git clone --quiet", "git clone --quiet --depth=1"); })), [], "a shallow scratch clone for `changeset version`");
-  assert.notDeepEqual(commandProblems(broke((w) => { stepsOf(w).find((s) => s.uses?.startsWith("actions/checkout@"))!.with!["fetch-depth"] = 2; })), [], "a shallow checkout");
-  assert.notDeepEqual(commandProblems(broke((w) => { versionStep(w).run = versionStep(w).run!.replace("pnpm install --frozen-lockfile", "pnpm install"); })), [], "an install that is not frozen");
-  assert.notDeepEqual(commandProblems(broke((w) => { versionStep(w).run = versionStep(w).run!.replace("pnpm exec changeset version", "pnpm dlx changeset version"); })), [], "a changeset version that is not the repository's own");
-  assert.notDeepEqual(commandProblems(broke((w) => { consumerStep(w).run = consumerStep(w).run!.replace("--frozen-lockfile --ignore-scripts", "--frozen-lockfile"); })), [], "a consumer install without --ignore-scripts");
-  assert.notDeepEqual(commandProblems(broke((w) => { consumerStep(w).run = consumerStep(w).run!.replace('npx "pnpm@$PNPM_VERSION"', "pnpm"); })), [], "a consumer install by the job's own pnpm");
+  assert.notDeepEqual(commandProblems(broke((w) => withRun(w, VERSION, (run) => run.replace("git clone --quiet", "git clone --quiet --depth=1")))), [], "a shallow scratch clone for `changeset version`");
+  assert.notDeepEqual(commandProblems(broke((w) => withFieldAt(w, `${stepPath(w, usesAction("actions/checkout@"))}.with.fetch-depth`, 2))), [], "a shallow checkout");
+  assert.notDeepEqual(commandProblems(broke((w) => withRun(w, VERSION, (run) => run.replace("pnpm install --frozen-lockfile", "pnpm install")))), [], "an install that is not frozen");
+  assert.notDeepEqual(commandProblems(broke((w) => withRun(w, VERSION, (run) => run.replace("pnpm exec changeset version", "pnpm dlx changeset version")))), [], "a changeset version that is not the repository's own");
+  assert.notDeepEqual(commandProblems(broke((w) => withRun(w, CONSUMER, (run) => run.replace("--frozen-lockfile --ignore-scripts", "--frozen-lockfile")))), [], "a consumer install without --ignore-scripts");
+  assert.notDeepEqual(commandProblems(broke((w) => withRun(w, CONSUMER, (run) => run.replace('npx "pnpm@$PNPM_VERSION"', "pnpm")))), [], "a consumer install by the job's own pnpm");
 
-  assert.notDeepEqual(gateProblems(broke((w) => { w.jobs.gate!.needs = ["suite", "typecheck", "changeset"]; })), [], "gate that does not wait for the job");
-  assert.notDeepEqual(gateProblems(broke((w) => { for (const s of w.jobs.gate!.steps ?? []) s.run = (s.run ?? "").replace(`needs.${JOB}.result`, "needs.suite.result"); })), [], "gate that never reads the job's result");
+  assert.notDeepEqual(gateProblems(broke((w) => withFieldAt(w, "jobs.gate.needs", ["suite", "typecheck", "changeset"]))), [], "gate that does not wait for the job");
+  assert.notDeepEqual(gateProblems(broke((w) => withFieldAt(w, "jobs.gate.steps", (w.jobs.gate?.steps ?? []).map((s) => ({ ...s, run: (s.run ?? "").replace(`needs.${JOB}.result`, "needs.suite.result") }))))), [], "gate that never reads the job's result");
 });
 
 // ---- behaviour: the job's own scripts, run by bash in fixture repositories ----

@@ -14,6 +14,7 @@ import { DIRECT_RECORD_FILE } from "../prompt-session.ts";
 import { appendToStore, ghCommandsOf, hourOf, openStore, outcomeSplit, OUTCOME_QUIET_MS, readStore, repoWriteOf, sendsOfLogs, wakeOutcomes, countedHours } from "../trace/store.ts";
 import { PROMPT_LOG_FILES, renderOutcomeSplit, settleWakeOutcomes, SETTLE_AFTER_MS } from "../trace/trace.ts";
 import type { TraceEvent } from "../trace/store.ts";
+import { withoutKeys } from "../lib/without-keys.ts";
 
 const T0 = Date.parse("2026-10-10T12:00:00Z");
 const minute = (n: number) => T0 + n * 60_000;
@@ -178,10 +179,7 @@ test("trace prints the split per cause, `null` on its own line; the same events 
   assert.match(printed, /^null\s+2\s+33\.3%$/m);
 
   // negative control: the same events with the field removed
-  const stripped = settled.map((event) => {
-    const { outcome: _outcome, runId: _runId, ...rest } = event;
-    return rest;
-  });
+  const stripped = settled.map((event) => withoutKeys(event, "outcome", "runId"));
   const bare = renderOutcomeSplit(outcomeSplit({ events: stripped, window }));
   assert.match(bare, /^wrote\s+0\s+0\.0%$/m);
   assert.match(bare, /^no-op\s+0\s+0\.0%$/m);
