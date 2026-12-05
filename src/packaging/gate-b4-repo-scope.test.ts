@@ -24,7 +24,7 @@ import { declaredRegionFiles } from "../region-paths.ts";
 import { forgetActivation, substituteCodeHost } from "../plugins/active.ts";
 import { createFakeCodeHost } from "../plugins/fakes/code-host.ts";
 import type { FakeRowPull } from "../plugins/fakes/code-host-rows.ts";
-import { workGateSource } from "../lib/work-gate-source.ts";
+import { gateTickSource, workGateSource } from "../lib/work-gate-source.ts";
 
 type Code = { key: string, repo: string };
 const DECLARED_CODE: readonly Code[] = homeProjectDeclaration().code;
@@ -181,7 +181,7 @@ test("the PRIMARY's own tick (`main`, which `scopeTick` does not run) reads the 
   // `main` calls `process.exit` and appends to the host's ledgers, so it cannot be run here; what a test CAN hold is that its one B4 line
   // is the composition `primaryTick` above makes, and that the lanes it read are the ones it ticks (no second `pr list` per repository: DONE-WHEN 3).
   const source = workGateSource();
-  const main = source.slice(source.indexOf("\nfunction main()"));
+  const main = gateTickSource(source);
   assert.ok(main.length > 0, "POSITIVE CONTROL: `main` was found, so the two matches below are searches of it");
   assert.match(main, /comparablePrFiles\(\[\.\.\.openPrs, \.\.\.pullRequestsOfOthers\(otherScopes\)\]\)/, "main's B4 list holds the other repositories' pull requests");
   assert.match(main, /otherScopeTicks\(\{ drain \}, otherScopes, openPrs, homeRowsOf\(allOpen\)\)/, "and the other scopes are ticked from the lanes it already read");

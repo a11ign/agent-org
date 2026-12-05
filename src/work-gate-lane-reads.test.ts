@@ -21,7 +21,7 @@ import assert from "node:assert/strict";
 import { readOpenRowFollowUps } from "./work-gate.ts";
 import { readTrackerLanes } from "./work-gate/tick.ts";
 import { closedAnswerConnection, connectionOfSelected, readsClosedAnswerRows, readsRecentlyClosed, readsRowsByLabel, recentlyClosedConnection } from "./packaging/rows-by-label-fixtures.ts";
-import { workGateSource } from "./lib/work-gate-source.ts";
+import { gateTickSource, workGateSource } from "./lib/work-gate-source.ts";
 import { testEach } from "./lib/test-each.ts";
 import { forgetActivation, substituteCodeHost } from "./plugins/active.ts";
 import { createFakeCodeHost } from "./plugins/fakes/code-host.ts";
@@ -304,7 +304,7 @@ test("wave 3: the closed-answer reads FOLLOW the label list when its answer is o
 
 test("THE WIRING: main reads the tracker lanes and the follow-ups through the two waves, and no longer one by one", () => {
   const source = workGateSource();
-  const main = source.slice(source.indexOf("\nfunction main()"));
+  const main = gateTickSource(source);
   assert.match(main, /readLanesAfterOutageCheck\(\)/); // slice 6: the tracker lanes ride the one wave with the other repositories' lists
   assert.match(main, /readOpenRowFollowUps\(allOpen\)/);
   assert.doesNotMatch(main, /\breadPromotableRows\(\)|\breadChairmanBlocked\(\)|\breadOpenRows\(\)|\bclaimedRowCommentsWhenHeld\(|\bclosingsWhenRowsCleared\(|\bclosedAnswerRows\(\)/);
