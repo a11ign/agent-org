@@ -1,44 +1,21 @@
-// THE STALL SOURCES (a11ign/a11ign#2904, row 5 of 13; design #2899): is the org doing nothing while there is something to do?
-// Two kinds, each returning ONE event with a stable `key` and a `resolved` reading, for the core to dedupe, hold down and clear.
+// THE HELPERS THE WATCH'S SOURCES SHARE (a11ign/a11ign#2904, design #2899): `observe`, `instant`, `span`, `requireReader` and `withMeaning`.
+// The file kept its name when its own two kinds went: A11-503 removed `stall:all-idle` and `stall:no-merge`, an ask to the chairman that only the
+// disabled `messaging:watch` sent (ADR 0019). Ticket mode reports an idle board itself (`deliberateHold`, A11-472; `board_status` and
+// `needs_attention`, A11-473).
 //
-//   stall:all-idle   every seat idle while rows are waiting, read from the last ticks' recorded orders
-//   stall:no-merge   nothing has merged on `main` for N hours (default 6), from GitHub
-//
-// A LEAF, LIKE THE CORE: it imports siblings in `src/messaging/` and node's own, never the tool, so `node --test
-// "src/messaging/**/*.test.mjs"` runs in this repository's `gate`. THE READS ARE INJECTED (`readers`), so a test hands a fixture to
-// the same code the host hands `gh` and the tick's record to, and nothing here waits, spawns or touches the network. Wiring the real
-// reads is row 6's, the first LIVE one.
+// A LEAF, LIKE THE CORE: it imports siblings in `src/messaging/` and node's own, never the tool. THE READS ARE INJECTED (`readers`), so a test
+// hands a fixture to the same code the host hands `gh` to, and nothing here waits, spawns or touches the network.
 //
 // **A READ THAT FAILS PRODUCES NO EVENT, AND SAYS SO.** `observe` turns a thrown reader into `cannot-ask` in the result and one log
 // line. It never returns `resolved: true` for it (a false "all clear" would ONE-message the chairman "cleared" about something nobody
 // looked at) and never an event (a false alarm). Absence is not proof: "could not ask" and "asked, and it is fine" are different values.
-//
-// NO STATE OF ITS OWN. Every `firstSeenAt` is DERIVED from what the read holds (the first tick of the idle streak; the last merge plus
-// N hours), so it is the same on every tick without a file, which is what the core's `already-cleared` rule needs from it.
 
 import { describeError } from "../ledger.ts";
 
 const MINUTE_MS = 60_000;
-const HOUR_MS = 60 * MINUTE_MS;
 /** The measured work-tick period (2.1 minutes), the unit "a tick is old" is counted in. */
 export const TICK_INTERVAL_MS = 126_000;
-const STALE_TICKS = 3;
 const MINUTES_PER_HOUR = 60;
-
-/** Typed wide: frozen literals would infer `noMergeHours: 6`, and a caller overriding the threshold is the point of it being config. */
-export const DEFAULT_STALL_CONFIG: Readonly<{ noMergeHours: number; allIdleAfterMs: number; idleStates: readonly string[]; maxTickAgeMs: number; }> = Object.freeze({
-  /** No merge on `main` for this long is a stall (the row's default). */
-  noMergeHours: 6,
-  /**
-   * Every seat idle with rows waiting must hold for this long before it is an event. A tick that records orders and idle seats is the
-   * NORMAL moment before `wake` delivers them, so reading one record is a false alarm every time work arrives.
-   */
-  allIdleAfterMs: 10 * MINUTE_MS,
-  /** A seat in one of these states is not doing anything (herdr's `idle`; `done` is what `wake` also treats as wakeable). */
-  idleStates: Object.freeze(["idle", "done"]),
-  /** The newest tick record older than this says nothing about now: that is `cannot-ask`, and the gate-crash incident covers why. */
-  maxTickAgeMs: STALE_TICKS * TICK_INTERVAL_MS,
-});
 
 export type CannotAsk = { source: string; reason: string };
 export type Observation = { events: Record<string, unknown>[]; cannotAsk: CannotAsk[] };
@@ -78,7 +55,7 @@ export function requireReader(readers: Record<string, unknown>, name: string): F
 }
 
 /**
- * WHAT A SENT INCIDENT OR STALL MEANS, as a fixed table keyed by the event's own key (chairman point 2, #3424): the chairman who reads "main is red"
+ * WHAT A SENT INCIDENT MEANS, as a fixed table keyed by the event's own key (chairman point 2, #3424): the chairman who reads "main is red"
  * should not have to open anything to learn whether he must act. A TABLE AND NOT A COMPUTATION so the sentence cannot drift into a guess, and a key
  * with no entry says `not known` rather than a plausible sentence.
  */
@@ -88,8 +65,6 @@ export const IMPACT = Object.freeze({
   "incident:fleet-down": "Captures are paused.",
   "incident:fleet-drift": "A box off the pins manifest is out of capture until it reads as the manifest again.",
   "incident:ci-permission": "Pull requests waiting on the named workflows cannot get a passing check.",
-  "stall:all-idle": "Rows are waiting and no seat is working on them.",
-  "stall:no-merge": "No change has reached main.",
 });
 
 const NOT_KNOWN = "not known";
@@ -172,72 +147,4 @@ export async function withMeaning(events: Record<string, unknown>[], readers: Re
     const more = event.resolved === true ? await lastedLine(readers, key, now, log) : meaningLines(key, await readFix(readers, key, log), now);
     return { ...event, text: `${event.text}\n${more}` };
   }));
-}
-
-/** What one tick recorded: when, every seat's state, and the orders the gate found (an order is a row or PR with nobody on it). */
-export type TickRecord = { at: number | string; seats: { session: string; state: string }[]; orders: unknown[] };
-
-function readTickRecord(record: unknown, index: number): { at: number; seats: { session: string; state: string; }[]; waiting: number; } {
-  const tick = record as TickRecord;
-  const isMalformedTick = tick === null || typeof tick !== "object" || !Array.isArray(tick.seats) || !Array.isArray(tick.orders);
-  if (isMalformedTick) {
-    throw new TypeError(`ticks[${index}]: a record needs \`at\`, \`seats\` and \`orders\``);
-  }
-  return { at: instant(tick.at, `ticks[${index}].at`), seats: tick.seats, waiting: tick.orders.length };
-}
-
-function everySeatIdle(tick: { seats: { session: string; state: string; }[]; }, idleStates: readonly string[]) {
-  return tick.seats.length > 0 && tick.seats.every((seat) => idleStates.includes(seat.state));
-}
-
-/**
- * Every seat idle while rows wait. `ticks` is newest first. The newest tick decides whether it is true NOW; the streak behind it
- * decides since when, and the event waits for `allIdleAfterMs` of it.
- */
-export function allIdleEvents(ticks: TickRecord[], now: number, config: typeof DEFAULT_STALL_CONFIG): Record<string, unknown>[] {
-  if (!Array.isArray(ticks) || ticks.length === 0) throw new TypeError("no tick has been recorded");
-  const records = ticks.map((record, index) => readTickRecord(record, index));
-  if (now - records[0].at > config.maxTickAgeMs) throw new RangeError(`the newest tick is ${span(now - records[0].at)} old`);
-  const stalled = (tick: ReturnType<typeof readTickRecord>) => tick.waiting > 0 && everySeatIdle(tick, config.idleStates);
-  const base = { key: "stall:all-idle", kind: "stall", severity: "warning", links: [] };
-  if (!stalled(records[0])) return [{ ...base, firstSeenAt: now, text: "Seats are no longer all idle with rows waiting.", resolved: true }];
-  const streak = [];
-  for (const tick of records) {
-    if (!stalled(tick)) break;
-    streak.push(tick);
-  }
-  const since = streak[streak.length - 1].at;
-  if (now - since < config.allIdleAfterMs) return [];
-  const { waiting, seats } = records[0];
-  return [{ ...base, firstSeenAt: since, resolved: false,
-    text: `Every seat has been idle for ${span(now - since)} with ${waiting} row${waiting === 1 ? "" : "s"} waiting (${seats.length} seats).` }];
-}
-
-/**
- * Nothing merged on `main` for N hours. `lastMergeAt` is the newest merge's time; the incident began when the threshold was crossed,
- * which is what makes `firstSeenAt` the same on every tick.
- */
-export function noMergeEvents(lastMergeAt: number | string, now: number, config: typeof DEFAULT_STALL_CONFIG): Record<string, unknown>[] {
-  const last = instant(lastMergeAt, "lastMergeAt");
-  const threshold = config.noMergeHours * HOUR_MS;
-  const base = { key: "stall:no-merge", kind: "stall", severity: "warning", links: [] };
-  if (now - last < threshold) return [{ ...base, firstSeenAt: now, text: "A merge landed on main.", resolved: true }];
-  return [{ ...base, firstSeenAt: last + threshold, resolved: false,
-    text: `Nothing has merged on main for ${span(now - last)} (last merge ${new Date(last).toISOString()}).` }];
-}
-
-/** Both stall kinds, each independently able to fail to ask. */
-export async function observeStalls({ now, config: overrides = {}, log = console.error, readers }: {
-        now: () => number; config?: Partial<typeof DEFAULT_STALL_CONFIG>; log?: (line: string) => void;
-        readers: {
-            readTicks?: () => Promise<TickRecord[]> | TickRecord[]; readLastMerge?: () => Promise<number | string> | number | string; readFixRow?: FixRowReader;
-            readEpisodeStart?: (key: string) => Promise<number | null> | number | null;
-        };
-    }): Promise<Observation> {
-  const config = { ...DEFAULT_STALL_CONFIG, ...overrides };
-  const parts = await Promise.all([
-    observe("stall:all-idle", async () => withMeaning(allIdleEvents(await requireReader(readers, "readTicks")(), now(), config), readers, log, now()), log),
-    observe("stall:no-merge", async () => withMeaning(noMergeEvents(await requireReader(readers, "readLastMerge")(), now(), config), readers, log, now()), log),
-  ]);
-  return { events: parts.flatMap((part) => part.events), cannotAsk: parts.flatMap((part) => part.cannotAsk) };
 }
