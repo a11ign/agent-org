@@ -221,20 +221,7 @@ test("#827 what cannot be trimmed being over the cap by itself throws, naming th
 const SPAWNERS = new Set(["exec", "execSync", "execFile", "execFileSync", "spawn", "spawnSync", "fork"]);
 const CHILD_PROCESS = /^(node:)?child_process$/;
 
-/** What in `source` starts a process: the child-process module, or a call to one of its spawners. A regular expression's `exec` is not one. */
-function spawnFindings(source: string): string[] {
-  const found: string[] = [];
-  for (const { specifier } of importsOf(source)) if (CHILD_PROCESS.test(specifier)) found.push(`imports ${specifier}`);
-  const visit = (node: ts.Node) => {
-    if (ts.isCallExpression(node)) {
-      const callee = ts.isIdentifier(node.expression) ? node.expression.text : ts.isPropertyAccessExpression(node.expression) && node.expression.name.text !== "exec" ? node.expression.name.text : "";
-      if (SPAWNERS.has(callee)) found.push(`calls ${callee}()`);
-    }
-    ts.forEachChild(node, visit);
-  };
-  visit(ts.createSourceFile("x.ts", source, ts.ScriptTarget.Latest, true));
-  return found;
-}
+const adapterImportsOf = (source: string) => importsOf(source).map((i) => i.specifier).filter((spec) => /(^|\/)[a-z-]*adapter(\.ts)?$/.test(spec));
 
 /** Every place `source` imports a module, as `{ specifier, typeOnly }`. Static, re-exported and dynamic (a dynamic import is never type-only). */
 function importsOf(source: string): { specifier: string; typeOnly: boolean }[] {
@@ -253,18 +240,46 @@ function importsOf(source: string): { specifier: string; typeOnly: boolean }[] {
   visit(ts.createSourceFile("x.ts", source, ts.ScriptTarget.Latest, true));
   return out;
 }
-
-const adapterImportsOf = (source: string) => importsOf(source).map((i) => i.specifier).filter((spec) => /(^|\/)[a-z-]*adapter(\.ts)?$/.test(spec));
 const briefSource = readFileSync(join(HERE, "brief.ts"), "utf8");
 
 test("#827 brief.ts imports no adapter, spawns nothing, and takes the port and the log's shape as TYPES only", () => {
-  assert.deepStrictEqual(adapterImportsOf(briefSource), [], "no import of the github adapter, or of any other");
-  assert.deepStrictEqual(spawnFindings(briefSource), [], "no spawn of any command");
+  const sources = runtimeSourcesOf("brief.ts");
+  assert.deepStrictEqual(Object.keys(sources).sort(), ["brief-too-large-error.ts", "brief.ts", "item-ref-name.ts"], "brief.ts loads only its own error and the item's name at run time");
+  for (const [file, source] of Object.entries(sources)) assertPureModule(file, source);
   const imports = importsOf(briefSource);
   assert.ok(imports.length > 0, "the check found the imports it is about");
-  assert.deepStrictEqual(imports.filter((i) => !i.typeOnly), [], "every import is `import type`: the module reads no file and holds no runtime dependency");
-  assert.ok(imports.some((i) => i.specifier === "../ticket-port/port.ts"), "and the port is one of them");
+  assert.ok(imports.some((i) => i.specifier === "../ticket-port/port.ts" && i.typeOnly), "and the port is one of them, as a type");
 });
+
+/** Asserts that `source`, the module `file`, imports no adapter, spawns nothing, and loads nothing at run time beyond this folder's own modules. */
+function assertPureModule(file: string, source: string): void {
+  assert.deepStrictEqual(adapterImportsOf(source), [], `${file}: no import of the github adapter, or of any other`);
+  assert.deepStrictEqual(spawnFindings(source), [], `${file}: no spawn of any command`);
+  assert.deepStrictEqual(importsOf(source).filter((i) => !i.typeOnly && !i.specifier.startsWith("./")), [], `${file}: every import beyond this folder's own modules is \`import type\`: nothing reads a file or holds a runtime dependency`);
+}
+
+/** What in `source` starts a process: the child-process module, or a call to one of its spawners. A regular expression's `exec` is not one. */
+function spawnFindings(source: string): string[] {
+  const found: string[] = [];
+  for (const { specifier } of importsOf(source)) if (CHILD_PROCESS.test(specifier)) found.push(`imports ${specifier}`);
+  const visit = (node: ts.Node) => {
+    if (ts.isCallExpression(node)) {
+      const callee = ts.isIdentifier(node.expression) ? node.expression.text : ts.isPropertyAccessExpression(node.expression) && node.expression.name.text !== "exec" ? node.expression.name.text : "";
+      if (SPAWNERS.has(callee)) found.push(`calls ${callee}()`);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(ts.createSourceFile("x.ts", source, ts.ScriptTarget.Latest, true));
+  return found;
+}
+
+/** The source of `file` in this folder and of every module of this folder it loads at run time, at any depth, by file name, beside those already in `found`. */
+function runtimeSourcesOf(file: string, found: Readonly<Record<string, string>> = {}): Record<string, string> {
+  if (Object.hasOwn(found, file)) return found;
+  const source = readFileSync(join(HERE, file), "utf8");
+  const local = importsOf(source).filter((i) => !i.typeOnly && i.specifier.startsWith("./")).map((i) => i.specifier.slice(2));
+  return local.reduce((sources, next) => runtimeSourcesOf(next, sources), { ...found, [file]: source });
+}
 
 test("#827 NEGATIVE CONTROL: the source check reports an adapter import, a spawn and a value import", () => {
   const bad = [

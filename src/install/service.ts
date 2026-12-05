@@ -30,7 +30,7 @@ import { parseArgs } from "node:util";
 import { COMMANDS } from "../commands.ts";
 import { agentOrgHome, hostFilePath, hostGhConfigDir, readOrNull, TOOL_ROOT, type Env } from "./paths.ts";
 import { findBun } from "./bun.ts";
-import { herdrConfigDir, pluginRoot, TERMINAL_PLUGIN, terminalProgram, terminalTarget } from "./terminal.ts";
+import { herdrConfigDir, pluginRoot, terminalProgram, terminalTarget } from "./terminal.ts";
 import { loadActive, realPluginDeps } from "../plugins/active.ts";
 import { refuseUnderTests } from "../plugins/real-seams.ts";
 import type { Exposure } from "../plugins/contracts/exposure.ts";
@@ -44,6 +44,9 @@ import { uiPortOf } from "../ticket-mode/settings.ts";
 import { writeAtomic } from "./write-atomic.ts";
 import { MS_PER_SECOND } from "./time-limit.ts";
 import { TOOL_HERDR_VERSION } from "./herdr-install.ts";
+import { ServiceRefusal } from "./service-refusal.ts";
+
+export { ServiceRefusal };
 
 /** Service name -> the `agent-org` command it runs, and the arguments after it. */
 export const SERVICE_COMMANDS = Object.freeze({
@@ -96,8 +99,6 @@ export type ServiceDeps = Readonly<{
   /** Waits `ms` milliseconds, synchronously (`reloadService` and `restartService` are, as `update` is): the wait for launchd to finish a bootout. The default blocks the thread; a test passes a no-op. */
   pause?: (ms: number) => void;
 }>;
-
-export class ServiceRefusal extends Error {}
 
 /** A served service that started on loopback, and whose entry on the network was then refused: it runs, and the exposure does not reach it. */
 export class TailnetRefusal extends ServiceRefusal {}

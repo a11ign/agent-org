@@ -8,6 +8,7 @@
 // world names in `failures` throws that error (applied by `createFakeRows`, to every operation).
 import type { CodeHostRows } from "../contracts/code-host-rows.ts";
 import type { FakeRow, FakeRowPull, FakeRowsWorld } from "./code-host-rows.ts";
+import { closedUnmerged } from "./pull-closed.ts";
 
 /** What the chairman's watch and answers read beyond the world's rows and pull requests. */
 export type FakeMessaging = {
@@ -33,7 +34,7 @@ const iso = (world: FakeRowsWorld): string => new Date(world.now()).toISOString(
 /** What GitHub answers for a document it does not hold. */
 const notFound = (path: string): Error => Object.assign(new Error(`gh: Not Found (HTTP 404): the fake holds no document at ${path}`), { status: 1, stderr: "gh: Not Found (HTTP 404)" });
 
-const stateOfPull = (pull: FakeRowPull): "open" | "closed" => (pull.merged || pull.closedAt != null ? "closed" : "open");
+const stateOfPull = (pull: FakeRowPull): "open" | "closed" => (pull.merged || closedUnmerged(pull) ? "closed" : "open");
 
 /** One comment the way the comments endpoint gives it. */
 const commentDocument = (repo: string, row: FakeRow, comment: FakeRow["comments"][number]) => ({ id: comment.id, body: comment.body, created_at: comment.createdAt, author_association: comment.association ?? "NONE",
@@ -43,7 +44,7 @@ type Operations = Pick<CodeHostRows, "readRowAsync" | "commentOnRowAsync" | "rem
 
 export function messagingOperations(world: FakeRowsWorld): Operations {
   const comment = (repo: string, number: number, body: string): void => {
-    rowIn(world, repo, number).comments.push({ id: world.nextCommentId++, body, createdAt: iso(world), association: world.reports.messaging.commenterAssociation });
+    rowIn(world, repo, number).comments.push({ id: world.takeCommentId(), body, createdAt: iso(world), association: world.reports.messaging.commenterAssociation });
   };
   const operations: Operations = {
     readRowAsync: async ({ repo, number }) => {
@@ -60,7 +61,7 @@ export function messagingOperations(world: FakeRowsWorld): Operations {
       if (!row.labels.includes(label)) row.labels.push(label);
     },
     issueCommentsAsync: async ({ repo, number }) => rowIn(world, repo, number).comments.map((c) => ({ id: c.id, body: c.body, createdAt: c.createdAt, authorAssociation: c.association ?? "NONE", author: { login: c.author ?? "" } })),
-    openPullChecksAsync: async ({ limit }) => [...world.pulls.values()].filter((pull) => !pull.merged && pull.closedAt == null).slice(0, limit)
+    openPullChecksAsync: async ({ limit }) => [...world.pulls.values()].filter((pull) => !pull.merged && !closedUnmerged(pull)).slice(0, limit)
       .map((pull) => ({ number: pull.number, labels: pull.labels.map((name) => ({ name })), ...(pull.rollup === undefined ? {} : { statusCheckRollup: pull.rollup }) })),
     restGetAsync: async ({ path }) => structuredClone(restDocumentOf(world, path)),
     pullReviewDecisionAsync: async ({ number }) => {

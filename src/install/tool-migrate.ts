@@ -11,6 +11,7 @@ import { reloadRewrittenLaunchd, SERVICE_NAMES, ServiceRefusal, unitFor, type Se
 import { agentOrgHome } from "./paths.ts";
 import { currentLink, versionNameOf } from "./tool-versions.ts";
 import { writeAtomic } from "./write-atomic.ts";
+import { attempt } from "../lib/attempt.ts";
 
 /** A unit that was rewritten, with the name of the service it runs. */
 type Rewritten = Readonly<{ name: ServiceName; unit: Unit }>;
@@ -56,14 +57,19 @@ function reloadLaunchdJobs(changed: readonly Rewritten[], { env, services, warn 
       warn(`agent-org update: ${unit.id} is the job running this update, so it was not loaded again and still runs the code it was loaded with. Run \`agent-org start ${name}\` to load the plist just written.`);
       continue;
     }
-    try {
-      if (reloadRewrittenLaunchd(name, unit, services)) lines.push(`loaded ${unit.id} again from its new plist`);
-    } catch (err) {
-      // A job launchd would not load again must not stop the update half-done: the refusal names the command that fixes it by hand.
-      warn(`agent-org update: ${unit.id} was not loaded again: ${(err as Error).message}`);
-    }
+    if (reloadJob({ name, unit }, services, warn)) lines.push(`loaded ${unit.id} again from its new plist`);
   }
   return lines;
+}
+
+/**
+ * Loads the rewritten job (`name`'s `unit`) again through `services`. A job launchd would not load again must not stop the update half-done: its refusal, which names the command that fixes it by hand, is
+ * said on `warn`. @returns whether it was loaded again
+ */
+function reloadJob({ name, unit }: Rewritten, services: ServiceDeps, warn: (line: string) => void): boolean {
+  const reloaded = attempt(() => reloadRewrittenLaunchd(name, unit, services));
+  if (!reloaded.ok) warn(`agent-org update: ${unit.id} was not loaded again: ${(reloaded.error as Error).message}`);
+  return reloaded.ok && reloaded.value;
 }
 
 /** Whether the host file declares a `primary` project: an org host, whose tool is a checkout that `update-tool` moves. */

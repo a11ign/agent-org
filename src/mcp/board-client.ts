@@ -8,6 +8,9 @@
 // A REFUSAL IS THE BOARD'S OWN SENTENCE. A route that says no answers `{ error }` with a 4xx or 5xx; that sentence is what the tool answers, never a rewording, so an agent reads the reason the page would show.
 import { boardKeyPath, readBoardKey } from "../ticket-mode/board-key.ts";
 import { readTicketSettings } from "../ticket-mode/settings.ts";
+import { BoardUnreachable } from "./board-unreachable.ts";
+
+export { BoardUnreachable };
 
 /** A call the board answered with an error: its status and its own sentence. */
 export class BoardRefusal extends Error {
@@ -17,9 +20,6 @@ export class BoardRefusal extends Error {
     this.status = status;
   }
 }
-
-/** A call that never reached the board, or that it did not answer in time: why, with the address. */
-export class BoardUnreachable extends Error {}
 
 /** How long a read may take, when it is not {@link CALL_MS}: the doctor's read waits for the doctor, which takes minutes (A11-504). */
 export type ReadOptions = Readonly<{ timeoutMs?: number }>;

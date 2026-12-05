@@ -111,7 +111,8 @@ function holdOperations(world: FakeRowsWorld): Pick<RowsPullwork, "heldPullLabel
     autoMergeRequestOfHeldPull: ({ number }) => ({ autoMergeRequest: autoMergeRequest(pullOf(world, number)) }),
     armHeldPull: ({ number }) => noted(world, `armHeldPull #${number}`, () => {
       const pull = pullOf(world, number);
-      if (pull.armRefusal != null) throw new Error(pull.armRefusal);
+      const refusal = pull.armRefusal ?? null;
+      if (refusal !== null) throw new Error(refusal);
       if (pull.armTakes !== false) pull.armed = true;
     }),
     disarmHeldPull: ({ number }) => noted(world, `disarmHeldPull #${number}`, () => { pullOf(world, number).armed = false; }),

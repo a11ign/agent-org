@@ -7,6 +7,7 @@ import { DEPENDENCY_PULL_AUTHOR, type CodeHost, type WrapperInputs } from "../co
 import { branchCiKey } from "./code-host-ci.ts";
 import { createFakeCodeHost, fakePullUrl, queueFailureKey } from "./code-host.ts";
 import { repoPathKey } from "./code-host-repo-path.ts";
+import { withoutKeys } from "../../lib/without-keys.ts";
 
 /** The inputs a wrapper is asked about: a place outside any temporary directory, and the workers' role an App. */
 const INPUTS: WrapperInputs = {
@@ -491,7 +492,7 @@ test("the fake says which branches it was asked about and which runs it was told
 
 test("a code host of contract 1.21, with no readBranchCi, still passes the suite: both of the branch's checks are skipped with the reason", async () => {
   const { host, probe } = seeded();
-  const { readBranchCi: _reads, ...older } = host;
+  const older = withoutKeys(host, "readBranchCi");
   const { passed, skipped } = await branchChecksOf(older, probe);
   assert.deepEqual([passed, skipped.map(({ check }) => check)], [[], BRANCH_CI_CHECKS]);
   assert.ok(skipped.every(({ reason }) => /the code host has no readBranchCi/.test(reason)));

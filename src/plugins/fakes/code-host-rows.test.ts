@@ -150,6 +150,28 @@ test("pull requests: the fields asked, the open heads, arming, readiness, the ch
   assert.throws(() => rows.queueEntriesOf({ repo: SCOPE, branch: "main", run: refused }), /HTTP 502/);
 });
 
+test("a jump to the front of the merge queue puts the pull request first and moves every entry back one; a queue that cannot be read throws its error", () => {
+  const { world, rows } = seeded();
+  world.pulls.set(9, { number: 9, body: "", headRefName: "b", labels: [], isDraft: false, armed: false, merged: false, mergedAt: null, createdAt: "t", comments: [], headRefOid: "abc" });
+  world.queue.entries = [{ state: "QUEUED", enqueuedAt: "t", position: 1, headSha: "def", pull: 7, pullId: "PR_fake_7" }];
+  rows.jumpToFront({ id: "PR_fake_9", headOid: "abc", run: refused });
+  assert.deepEqual(rows.queueEntriesOf({ repo: SCOPE, branch: "main", run: refused }).map(({ pull, position }) => [pull, position]), [[9, 1], [7, 2]]);
+  world.queue.entries = new Error("HTTP 502");
+  assert.throws(() => rows.jumpToFront({ id: "PR_fake_9", headOid: "abc", run: refused }), /HTTP 502/);
+});
+
+test("rows and comments the fake creates are numbered from where the test set the counters, each taking the next", () => {
+  const { world, rows } = seeded();
+  world.nextNumber = 40;
+  world.nextCommentId = 500;
+  rows.createIncident("tracker", { title: "one", body: "" }, refused);
+  rows.createIncident("tracker", { title: "two", body: "" }, refused);
+  assert.deepEqual([world.rows.get(40)?.title, world.rows.get(41)?.title, world.nextNumber], ["one", "two", 42]);
+  rows.postRowComment({ repo: SCOPE, row: 1, body: "first", run: refused });
+  rows.postRowComment({ repo: SCOPE, row: 1, body: "second", run: refused });
+  assert.deepEqual(world.rows.get(1)!.comments.map(({ id }) => id), [500, 501]);
+});
+
 test("an operation whose answer is GitHub's own throws, naming itself, and is never an empty answer", () => {
   const { rows } = seeded();
   for (const operation of ["approvalFactsOf", "testsFirstReadsOf", "pullTextOf"] as const) {

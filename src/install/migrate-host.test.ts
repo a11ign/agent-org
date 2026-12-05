@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import { describeMoves, migrateHost, planHostFix, writeHostFix } from "./migrate-host.ts";
 import { parseHostConfig } from "../host-config.ts";
 import { tmpDir } from "../lib/tmp-fixture.ts";
+import { withoutKeys } from "../lib/without-keys.ts";
 import { parseTicketSettings } from "../ticket-mode/settings.ts";
 import { TicketSettingsRefusal } from "../ticket-mode/settings-refusal.ts";
 
@@ -50,7 +51,7 @@ const text = (host: unknown) => JSON.stringify(host, null, 2);
 
 /** The flat settings a host file reads, without the providers: what the migration must keep. */
 function flatSettingsOf(host: unknown) {
-  const { providers: _providers, ...settings } = parseTicketSettings(host);
+  const settings = withoutKeys(parseTicketSettings(host), "providers");
   return { ...settings, connectors: [...settings.connectors].sort() };
 }
 
@@ -109,7 +110,7 @@ test("a host file whose blocks and aliases disagree is refused by name, and noth
 });
 
 /** The machine facts without the top-level `gh`, which is an alias once it is read through the code host's block. */
-const { gh: _gh, ...TICKETS_ONLY } = BASE;
+const TICKETS_ONLY = withoutKeys(BASE, "gh");
 
 test("a host file with no alias to move says so, and has nothing to write", async () => {
   const fix = await planHostFix(text({ ...TICKETS_ONLY, tickets: { providers: { tracker: { provider: "linear" } } } }));
@@ -186,7 +187,7 @@ test("A11-144: doctor --fix, then doctor, on a copy of each host shape leaves no
 });
 
 test("A11-447: doctor --fix on a GitHub Issues host that still holds tickets.linearKey has nothing to move, where it used to plan a move into a block that refuses it", async () => {
-  const { gh: _gh, ...base } = BASE;
+  const base = withoutKeys(BASE, "gh");
   const host = { ...base, tickets: { linearKey: { path: "/k/linear" }, providers: { tracker: { provider: "github-issues", repo: "acme/tracker", token: { path: "/k/github.token" } } } } };
   assert.deepEqual(migrateHost(host).moves, []);
   assert.equal((await planHostFix(text(host))).kind, "nothing");

@@ -97,7 +97,7 @@ export function callsNamedIn(order: Pick<DecisionOrder, "prompt">): number | nul
 }
 
 /** The tier question: Haiku unless the provider picks Sonnet or answers under its floor (`serve-by-run`'s `tierFor`). */
-function tierQuestion(order: DecisionOrder, port: Pick<TicketPort, "readItem">): BriefQuestion {
+function tierQuestion(order: DecisionOrder): BriefQuestion {
   const calls = callsNamedIn(order);
   const long = calls !== null && calls >= CALLS_FOR_LARGER_TIER;
   return {

@@ -9,23 +9,26 @@ import type { EventEmitter } from "node:events";
 /** The exit code Node gives a process whose event loop emptied while a top-level `await` was pending. An exit with any other code is a decision, and not this. */
 const UNSETTLED_AWAIT_EXIT = 13;
 
-/** The part of `process` the wrapper uses; a test passes a stand-in. */
-export type CommandProcess = EventEmitter & { exitCode?: number | string | null; stderr: { write: (text: string) => unknown } };
+/** The parts of `process` the wrapper uses: its `exit` event, its stderr, and its exit code; a test passes a stand-in. */
+export type CommandProcess = { events: Pick<EventEmitter, "on" | "off">; stderr: { write: (text: string) => unknown }; setExitCode: (code: number) => void };
+
+/** This process, as the wrapper uses it. */
+const THIS_PROCESS: CommandProcess = { events: process, stderr: { write: (text) => process.stderr.write(text) }, setExitCode: (code) => { process.exitCode = code; } };
 
 /**
  * Run `body`, set the process's exit code from its result, and name `label` on stderr if the process exits before `body` settled.
  * @param label the command as the person typed it, such as `start herdr --move`
  * @returns once `body` settled
  */
-export async function runCommand(label: string, body: () => Promise<number>, proc: CommandProcess = process): Promise<void> {
+export async function runCommand(label: string, body: () => Promise<number>, proc: CommandProcess = THIS_PROCESS): Promise<void> {
   const onExit = (code: number): void => {
     if (code !== UNSETTLED_AWAIT_EXIT) return;
     proc.stderr.write(`agent-org ${label}: ended before it finished, waiting on something nothing could finish (Node exit ${code}). This is a bug in agent-org: what it printed above was done, and nothing after it was.\n`);
   };
-  proc.on("exit", onExit);
+  proc.events.on("exit", onExit);
   try {
-    proc.exitCode = await body();
+    proc.setExitCode(await body());
   } finally {
-    proc.off("exit", onExit);
+    proc.events.off("exit", onExit);
   }
 }

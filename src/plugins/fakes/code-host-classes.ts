@@ -89,13 +89,13 @@ function commentOperations(world: FakeRowsWorld): Pick<CodeHostRows, "postMarked
     postMarkedIssueComment: ({ repo, issue, marker, day, text }) => {
       const row = rowIn(world, repo, issue);
       if (row.comments.some((comment) => comment.body.startsWith(marker) && comment.createdAt >= `${day}T00:00:00Z`)) return { posted: false };
-      const id = world.nextCommentId++;
+      const id = world.takeCommentId();
       row.comments.push({ id, body: `${marker}\n${text}`, createdAt: iso(world) });
       return { posted: true, ref: String(id) };
     },
     commentBodyOf: ({ id }) => answer(classes.commentReads.get(id) ?? { kind: "body", body: commentIn(id).body } as CommentBodyRead),
     commentOnCheckoutRowByInput: ({ number, body, cwd }) => {
-      rowIn(world, world.repo, Number(number)).comments.push({ id: world.nextCommentId++, body, createdAt: iso(world) });
+      rowIn(world, world.repo, Number(number)).comments.push({ id: world.takeCommentId(), body, createdAt: iso(world) });
       classes.checkoutComments.push({ number: String(number), body, cwd });
     },
   };
@@ -137,7 +137,7 @@ function incidentOperations(world: FakeRowsWorld): Pick<CodeHostRows, "sharedFai
       .map((row) => ({ number: row.number, body: row.body, createdAt: row.createdAt, ...(row.closedAt === null ? {} : { closedAt: row.closedAt }), labels: [...row.labels], closedBy: [...(world.tail.classes.closedBy.get(row.number) ?? [])] })),
     fileSharedFailureRow: ({ label, title, body }) => {
       if (!world.labelsCreated.includes(label)) world.labelsCreated.push(label);
-      const number = world.nextNumber++;
+      const number = world.takeNumber();
       world.rows.set(number, { number, title, body, state: "OPEN", labels: [label], createdAt: iso(world), closedAt: null, comments: [], blockedBy: [], onBoard: false, boardStatus: null });
       return number;
     },

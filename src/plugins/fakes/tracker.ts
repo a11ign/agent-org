@@ -100,7 +100,8 @@ export function createFakeTracker(seed: readonly Ticket[] = []) {
     },
     /** Complete a ticket as the tracker's own integration or as a person would, remembering the state it left, which `undoAutomaticCompletion` reads (A11-178). */
     completeAs(key: string, by: Completion["by"]) {
-      completeBy(heldOf(held, key), by);
+      const entry = heldOf(held, key);
+      Object.assign(entry, completedBy(entry, by));
     },
     /** Set the claimant of a ticket's latest claim, as another instance's `claim` would have left it, or clear it with `undefined`. Records no write. */
     setClaimant(key: string, claimant: string | undefined) {
@@ -138,7 +139,7 @@ function filingOf(held: Tickets, filing: FakeFiling, relations: FakeRelation[], 
       const target = FAKE_STATES.find(({ name }) => name === state);
       if (target === undefined) throw new Error(`${key}'s team has no state named ${state}: its states are ${FAKE_STATES.map(({ name }) => name).join(", ")}`);
       const from = entry.ticket.status;
-      if (from !== state) setStatus(entry, target.name, target.type);
+      if (from !== state) Object.assign(entry, withStatus(entry, target.name, target.type));
       return { from, to: state };
     },
     async link(key, other, kind) {
@@ -159,10 +160,8 @@ export function fakeTicket(key: string, over: Partial<Ticket> = {}): Ticket {
     status: "Todo", statusOrder: 1, team: "FAKE", project: null, priority: 0, parent: null, ...over };
 }
 
-function setStatus(entry: Held, status: string, statusType: string): void {
-  entry.ticket = { ...entry.ticket, status, statusType };
-  entry.statusType = statusType;
-}
+/** The fields of `entry` once in `status`, of `statusType`. PURE. */
+const withStatus = (entry: Held, status: string, statusType: string): Partial<Held> => ({ ticket: { ...entry.ticket, status, statusType }, statusType });
 
 /** What a test sets and reads of the fake's contract 1.11 upkeep (A11-535). */
 export type FakeUpkeepControls = Readonly<{
@@ -218,11 +217,8 @@ function labelFor(filing: FakeFiling, team: string): string {
   return label;
 }
 
-/** Complete the ticket as `by`, remembering the state it left, as the tracker's history does. */
-function completeBy(entry: Held, by: Completion["by"]): void {
-  entry.completion = { by, from: entry.ticket.status, fromType: entry.statusType };
-  setStatus(entry, "Done", "completed");
-}
+/** The fields of `entry` once completed as `by`, remembering the state it left, as the tracker's history does. PURE. */
+const completedBy = (entry: Held, by: Completion["by"]): Partial<Held> => ({ completion: { by, from: entry.ticket.status, fromType: entry.statusType }, ...withStatus(entry, "Done", "completed") });
 
 /** The writes: what the board does to a ticket. Each is idempotent where the contract says so. */
 function writesOf(held: Tickets, comments: { key: string; text: string }[], claimed: { key: string; claimant: string }[]): Pick<TicketSource, "attachPlan" | "detachPlan" | "moveToWorkingState" | "restoreState" | "undoAutomaticCompletion" | "addBlockers" | "complete" | "comment" | "updateTicketText" | "claim"> {
@@ -230,7 +226,7 @@ function writesOf(held: Tickets, comments: { key: string; text: string }[], clai
     async attachPlan(key, files, state) {
       const entry = heldOf(held, key);
       for (const file of files) if (!entry.files.some(({ name }) => name === file)) entry.files.push({ name: file, text: "" });
-      if (state !== null && entry.statusType === "unstarted") setStatus(entry, state, "started");
+      if (state !== null && entry.statusType === "unstarted") Object.assign(entry, withStatus(entry, state, "started"));
       return null;
     },
     async detachPlan(key, titles) {
@@ -241,12 +237,12 @@ function writesOf(held: Tickets, comments: { key: string; text: string }[], clai
       const entry = heldOf(held, key);
       if (entry.statusType !== "unstarted") return { moved: null, note: null };
       const moved: StateMove = { from: entry.ticket.status, to: state };
-      setStatus(entry, state, "started");
+      Object.assign(entry, withStatus(entry, state, "started"));
       return { moved, note: null };
     },
     async restoreState(key, move) {
       const entry = heldOf(held, key);
-      if (entry.ticket.status === move.to) setStatus(entry, move.from, "unstarted");
+      if (entry.ticket.status === move.to) Object.assign(entry, withStatus(entry, move.from, "unstarted"));
       return null;
     },
     async undoAutomaticCompletion(key, comment): Promise<AutomaticCompletionUndo> {
@@ -256,7 +252,7 @@ function writesOf(held: Tickets, comments: { key: string; text: string }[], clai
       if (completion === undefined) return { reopened: null, by: "unknown", note: `the fake has no record of who completed ${key}` };
       if (completion.by === "person") return { reopened: null, by: "person", note: null };
       const reopened: StateMove = { from: completion.from, to: entry.ticket.status };
-      setStatus(entry, completion.from, completion.fromType);
+      Object.assign(entry, withStatus(entry, completion.from, completion.fromType));
       delete entry.completion;
       comments.push({ key, text: comment });
       return { reopened, by: "integration", note: null };
@@ -269,7 +265,7 @@ function writesOf(held: Tickets, comments: { key: string; text: string }[], clai
       const entry = heldOf(held, key);
       if (!isOpen(entry)) return null;
       comments.push({ key, text: comment });
-      completeBy(entry, "person");
+      Object.assign(entry, completedBy(entry, "person"));
       return null;
     },
     async comment(key, body) {

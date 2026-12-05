@@ -6,6 +6,7 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { tmpDir } from "../lib/tmp-fixture.ts";
+import { withoutKeys } from "../lib/without-keys.ts";
 import { COMMANDS } from "../commands.ts";
 import { boardKey, boardKeyPath } from "../ticket-mode/board-key.ts";
 import { A11_256_ASK, healthOf, NOW, queueOf, REAL_CASES } from "./board-cases.test.support.ts";
@@ -52,7 +53,7 @@ function runMcp(env: NodeJS.ProcessEnv, lines: readonly unknown[]): Promise<Read
 
 /** The environment the child runs in: the test's own, without a ticket run's mark unless `ticket` names one, and with `AGENT_ORG_HOST` naming `host`. */
 function childEnv(host: string, ticket?: string): NodeJS.ProcessEnv {
-  const { AGENT_ORG_TICKET: _ticket, ...env } = process.env;
+  const env = withoutKeys(process.env, "AGENT_ORG_TICKET");
   return { ...env, AGENT_ORG_HOST: host, ...(ticket === undefined ? {} : { AGENT_ORG_TICKET: ticket }) };
 }
 

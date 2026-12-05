@@ -21,8 +21,7 @@ export type Seed = { comments?: { id: number; body: string }[]; armed?: number[]
 export function seeded({ repo, now, readingRow }: DaysWorld, { comments = [], armed = [], merged = [], prs = [] }: Seed = {}) {
   const createdAt = new Date(now - 300 * MINUTE).toISOString();
   const { world, calls } = messagingHost(repo, (held: FakeRowsWorld) => {
-    held.now = () => now;
-    held.nextCommentId = 1000;
+    Object.assign(held, { now: () => now, nextCommentId: 1000 });
     held.rows.set(readingRow, fakeRow(held, readingRow, { comments: comments.map((comment) => ({ ...comment, createdAt: new Date(now).toISOString() })) }));
     for (const { number } of prs) held.pulls.set(number, openPull({ number, armed: armed.includes(number), createdAt }));
     for (const done of merged) held.pulls.set(done.number, mergedPull(done, createdAt));

@@ -6,6 +6,7 @@
 // those rows and events, so a core test seeds rows and not a stubbed answer. A refused read is `world.failures` naming the operation, which `createFakeRows` applies to every operation.
 import type { CodeHostRows } from "../contracts/code-host-rows.ts";
 import type { FakeRow, FakeRowsWorld } from "./code-host-rows.ts";
+import { closedUnmerged } from "./pull-closed.ts";
 
 /** The pull request a closed row's closing event names, as the audit reads it. */
 export type FakeClosingPull = { number: number; headRefName: string; merged: boolean; createdAt: string; labels: string[] };
@@ -39,7 +40,7 @@ const noted = <T>(world: FakeRowsWorld, line: string, read: () => T): T => {
 };
 
 /** An open pull request or a closed one, as GitHub words its state. */
-const stateOfPull = (pull: { merged: boolean; closedAt?: string | null }): string => (pull.merged ? "MERGED" : pull.closedAt != null ? "CLOSED" : "OPEN");
+const stateOfPull = (pull: { merged: boolean; closedAt?: string | null }): string => (pull.merged ? "MERGED" : closedUnmerged(pull) ? "CLOSED" : "OPEN");
 
 export function miscOperations(world: FakeRowsWorld): Pick<CodeHostRows, "labelEventsOf" | "removeLabelsFromRow" | "closingTimelineTextOf" | "closedRowListingTextOf" | "labelEventLogTextOf" | "pullStatesOf" | "pullStatesOfBranchIn"
   | "rowFactsIn" | "openRestListingOf" | "rowBodyIn"> {

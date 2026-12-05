@@ -53,7 +53,7 @@ import { kernelFindings } from "./host-kernel.ts";
 import { TEMPLATE_SUFFIX, homeHostConfig, readUnitsDeclaration } from "./host-config.ts";
 import { activateCodeHost } from "./plugins/activate-host.ts";
 import { rows } from "./plugins/rows.ts";
-import { HOST_DATA_ENTRIES, HOST_VARIABLE, INSTALLED_DIR, PROJECT_UNITS_DIR, REPO_ROOT, SHIPPED_DIR, TOOL_ENTRIES, execCommands, isUnit, namesIn, packageScripts, programCandidates, shippedContext, shippedUnitNames, shippedUnitText, startedByEnable, textOf, type ShippedDeps, type UnitsDeclaration, unitPrefix } from "./host-units/shipped-unit-texts-and-declarations.ts";
+import { HOST_DATA_ENTRIES, HOST_ENV, INSTALLED_DIR, PROJECT_UNITS_DIR, REPO_ROOT, SHIPPED_DIR, TOOL_ENTRIES, execCommands, isUnit, namesIn, packageScripts, programCandidates, shippedContext, shippedUnitNames, shippedUnitText, startedByEnable, textOf, type ShippedDeps, type UnitsDeclaration, unitPrefix } from "./host-units/shipped-unit-texts-and-declarations.ts";
 import { keepPrevious, textIfThere, type KeepDeps } from "./host-units/keep-previous.ts";
 import { repairFlagsRefusal, repairHostFindings, withoutRepair } from "./host-units/host-finding-repairs.ts";
 import { ROW_REVIEW_SKILL_FILES, ROW_REVIEW_SKILL_SOURCE, hostIdentityInstall, hostNotes, readSeats, readSessionModels, reviewerDoorDrift, reviewerDoorInstall, tickAppRoleSilent, tickRerenderGhWrapper, toolVersionNotes, type SeatDeps, type SessionModelDeps, writeOwnedFile } from "./host-units/gh-wrapper-and-notes.ts";
@@ -369,9 +369,9 @@ function shippedUnitsWithoutHostVariable(deps: ShippedDeps & { installedDir?: st
 function unitWithoutHostVariable({ unit, text, dropIns, tool }: { unit: string; text: string; dropIns: string[]; tool: string | undefined; }): Finding[] {
   if (tool === undefined || workingDirectoryOf(text) !== tool) return [];
   if (hostVariableAsRun([text, ...dropIns]) !== null) return [];
-  return [{ unit, problem: `WOULD NOT START: ${HOST_VARIABLE} IS UNSET`,
-    detail: `${unit} runs from the tool's checkout (${tool}) with no ${HOST_VARIABLE} in its Environment= lines or in ${unit}.d/*.conf, so the tool `
-      + `refuses to resolve its project and exits on every start. Add Environment=${HOST_VARIABLE}=<checkout>/.agent-org/host.json to the unit `
+  return [{ unit, problem: `WOULD NOT START: ${HOST_ENV} IS UNSET`,
+    detail: `${unit} runs from the tool's checkout (${tool}) with no ${HOST_ENV} in its Environment= lines or in ${unit}.d/*.conf, so the tool `
+      + `refuses to resolve its project and exits on every start. Add Environment=${HOST_ENV}=<checkout>/.agent-org/host.json to the unit `
       + `(\`host:install\` renders it from host.json's \`tool\`) or to ${unit}.d/*.conf.` }];
 }
 
@@ -406,7 +406,7 @@ export function hostVariableAsRun(texts: string[]): string | null {
     if (set[1].trim() === "") value = null;
     for (const [, quoted, single, bare] of set[1].matchAll(/"([^"]*)"|'([^']*)'|(\S+)/g)) {
       const assignment = quoted ?? single ?? bare;
-      if (assignment.startsWith(`${HOST_VARIABLE}=`)) value = assignment.slice(HOST_VARIABLE.length + 1) || null;
+      if (assignment.startsWith(`${HOST_ENV}=`)) value = assignment.slice(HOST_ENV.length + 1) || null;
     }
   }
   return value;

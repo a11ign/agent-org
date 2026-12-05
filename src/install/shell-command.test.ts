@@ -334,8 +334,8 @@ test("a machine with no installed tool has nothing to compare agent-org with, so
 
 test("an alias or a wrapper that names the install through $AGENT_ORG_HOME, or runs node through a variable, is the installed tool", () => {
   const w = world();
-  const viaVariable = judgeShellCommand(readShellCommand({ ...w.shell("agent-org is an alias for node $AGENT_ORG_HOME/tool/current/src/bin.ts\n"), env: { SHELL: "/bin/zsh" } }), w.context);
-  assert.equal(viaVariable.ok, true, viaVariable.detail);
+  const viaHomeAlias = judgeShellCommand(readShellCommand({ ...w.shell("agent-org is an alias for node $AGENT_ORG_HOME/tool/current/src/bin.ts\n"), env: { SHELL: "/bin/zsh" } }), w.context);
+  assert.equal(viaHomeAlias.ok, true, viaHomeAlias.detail);
   const wrapper = join(w.binDir, "agent-org");
   writeFileSync(wrapper, `#!/bin/sh\nexec "$NODE" '${w.tool}/current/src/bin.ts' "$@"\n`, { mode: 0o755 });
   assert.equal(judgeShellCommand(readShellCommand(w.shell(`agent-org is ${wrapper}\n`, () => ({ kind: "installed" }))), w.context).ok, true);

@@ -9,6 +9,7 @@ import type { CodeHostRows, GuardCheckRun } from "../contracts/code-host-rows.ts
 import type { ApiBudgetReading, CheckRunBrief, OriginPull, RowsQueue } from "../contracts/code-host-rows-queue.ts";
 import { mergeOperations } from "./code-host-merge.ts";
 import type { FakeRowPull, FakeRowsWorld } from "./code-host-rows.ts";
+import { closedUnmerged } from "./pull-closed.ts";
 
 /** What a test seeds for this section beyond the world's rows and pull requests. */
 export type FakeQueue = {
@@ -50,7 +51,7 @@ const answer = <T>(found: T | Error): T => {
   return found;
 };
 
-const isOpen = (pull: FakeRowPull): boolean => !pull.merged && pull.closedAt == null;
+const isOpen = (pull: FakeRowPull): boolean => !pull.merged && !closedUnmerged(pull);
 
 const openPulls = (world: FakeRowsWorld): FakeRowPull[] => [...world.pulls.values()].filter(isOpen);
 

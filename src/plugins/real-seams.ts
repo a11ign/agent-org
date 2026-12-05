@@ -91,7 +91,7 @@ function execAsyncOnce(file: string, args: readonly string[], options: ExecOptio
       if (typeof failure.code === "number") return done({ status: failure.code, stdout, stderr, signal: failure.signal ?? null });
       // Node kills a child it ran out of patience with (`killed`: its bound) or out of room for (`ERR_CHILD_PROCESS_STDIO_MAXBUFFER`); a child stopped by a signal from outside has neither a code nor a spawn error.
       const code = failure.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" ? "ENOBUFS" : failure.killed === true ? "ETIMEDOUT" : undefined;
-      if (code === undefined && failure.signal != null) return done({ status: null, stdout, stderr, signal: failure.signal });
+      if (code === undefined && failure.signal !== undefined && failure.signal !== null) return done({ status: null, stdout, stderr, signal: failure.signal });
       const spawnError = code === undefined ? failure.message : `spawn ${file} ${code}`;
       done({ status: null, stdout, stderr: spawnError, spawnError, signal: failure.signal ?? null });
     });
