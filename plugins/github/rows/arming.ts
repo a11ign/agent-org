@@ -4,7 +4,6 @@
 // answer is here: the pull request's labels, body, state and author, the blocked-by edges of a row it closes, the comments of a pull request, the labels of a row, the arm itself and the read-back of it, the
 // trunk's runs, the merge-queue seat and the jump to the front. Each takes the `run` its caller hands it (the contract's head says why), and each THROWS when `gh` refuses or the answer is not the shape:
 // "could not read" is never an empty list. This file names no `gh` and spawns nothing.
-import { attempt, messageOf } from "../attempt.ts";
 import type { ArmingPullRead, QueueSeat, RowsRun } from "../../../src/plugins/contracts/code-host-rows.ts";
 import { armedNodeOf, armedReason } from "./armed-state.ts";
 
@@ -108,11 +107,20 @@ export function armedReasonOf({ repo, number, run }: { repo: string; number: str
 function settledStateOf({ number, repo, run }: { number: string; repo: string; run: RowsRun }, { sleep, attempts, intervalMs }: Required<Pick<ArmMergeSeams, "sleep" | "attempts" | "intervalMs">>): string | null {
   for (let asked = 0; asked < attempts; asked += 1) {
     if (asked > 0) sleep(intervalMs);
-    const read = attempt(() => pullStateOf({ repo, number, run }));
-    if (!read.ok) console.error(`arm-pr: could not read #${number}'s state: ${messageOf(read.error)}`);
-    else if (read.value !== null && SETTLED_STATES.includes(read.value)) return read.value;
+    const state = stateOrUnread({ repo, number, run });
+    if (state !== null && SETTLED_STATES.includes(state)) return state;
   }
   return null;
+}
+
+/** Pull request `number`'s state in `repo`, read through `run` as `pullStateOf` reads it, or `null` when the read fails: the failure is said, and the read counts as unread. */
+function stateOrUnread({ repo, number, run }: { repo: string; number: string; run: RowsRun }): string | null {
+  try {
+    return pullStateOf({ repo, number, run });
+  } catch (cause) {
+    console.error(`arm-pr: could not read #${number}'s state: ${(cause as Error).message}`);
+    return null;
+  }
 }
 
 /** The state of pull request `number` (`OPEN`, `MERGED` or `CLOSED`), or `null` for an answer that carries none. THROWS when the read is refused. */

@@ -4,7 +4,6 @@
 // read back as the scratch branch, and B's head must not move. Every branch and pull request it makes is removed afterwards, even when a step fails.
 // PURE over the `gh` it is handed: this file names no GitHub CLI command and spawns nothing (the port's rule). The command that runs it hands in the instance's
 // runner, and the workers' account is what it acts as.
-import { attemptAsync } from "./attempt.ts";
 import type { AsyncGh } from "./gh.ts";
 import { sweepRetargetsAsync } from "./stack-retarget.ts";
 
@@ -26,15 +25,21 @@ export async function runLiveCheck({ repo, runId, gh, log }: { repo: string; run
   return held && clean;
 }
 
-/** Runs the chain (see `chain`, which `step` is handed to) and says how it ended: PASS, FAIL, or the first thing that failed. Returns whether it held. */
+/** Runs the chain (see `chain`, which `step` is handed to) and says how it ended: PASS, FAIL, or the first thing that failed. Returns whether it held; a chain that threw did not. */
 async function chainSaid(step: Parameters<typeof chain>[0]): Promise<boolean> {
-  const ran = await attemptAsync(async () => {
-    const chainHeld = await chain(step);
-    step.log(chainHeld ? "PASS: the stacked pull request's base is the scratch branch after its base merged, and its head did not move" : "FAIL: the retarget did not leave the stacked pull request on the scratch branch with its head unmoved");
-    return chainHeld;
-  });
-  if (!ran.ok) step.log(`FAIL: ${firstLine(ran.error)}`);
-  return ran.ok && ran.value;
+  try {
+    return await chainVerdict(step);
+  } catch (err) {
+    step.log(`FAIL: ${firstLine(err)}`);
+    return false;
+  }
+}
+
+/** Runs the chain `step` describes, says PASS when it held and FAIL when it did not, and returns whether it held. */
+async function chainVerdict(step: Parameters<typeof chain>[0]): Promise<boolean> {
+  const held = await chain(step);
+  step.log(held ? "PASS: the stacked pull request's base is the scratch branch after its base merged, and its head did not move" : "FAIL: the retarget did not leave the stacked pull request on the scratch branch with its head unmoved");
+  return held;
 }
 
 /**

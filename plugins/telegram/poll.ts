@@ -20,7 +20,6 @@
 //
 // **THE TOKEN IS IN THE URL**, so every request goes through `redactingFetch` and every message here is scrubbed by the token's own value.
 
-import { attemptAsync, messageOf } from "./attempt.ts";
 import type { Handled } from "../../src/messaging/inbound.ts";
 import type { ListenOptions } from "../../src/messaging/provider-contract.ts";
 import type { Secret } from "../../src/messaging/secret.ts";
@@ -202,9 +201,14 @@ function performerFor({ provider, chairman, onForward, log }: {
         provider: PollingProvider; chairman: { userId: number; chatId: number; }; onForward: (accepted: Readonly<Record<string, any>>) => Promise<void> | void;
         log: (line: string) => void;
     }): (action: Handled) => Promise<void> {
-  const bestEffort = async (what: string, step: () => Promise<unknown> | unknown) => {
-    const done = await attemptAsync(step);
-    if (!done.ok) log(`${what} failed: ${messageOf(done.error)}`);
+  const bestEffort = async (what: string, step: () => Promise<unknown> | unknown): Promise<boolean> => {
+    try {
+      await step();
+      return true;
+    } catch (error) {
+      log(`${what} failed: ${error instanceof Error ? error.message : String(error)}`);
+      return false;
+    }
   };
   return async (action) => {
     const leaving = chatToLeave(action, chairman.chatId);
