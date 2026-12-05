@@ -281,14 +281,13 @@ test("A11-352: the round is not asked for again while it is queued, and a parked
   assert.deepEqual([parked.entry().phase, parked.entry().handedBack], ["finished", undefined], "a parked run is a person's already, and is neither started nor flagged");
 });
 
-test("A11-352: at the cap on the board's rounds the run is handed back saying so, not with the stale-block note", async () => {
+test("A11-352: at the cap on the board's rounds the run goes to the cap round's deciding agent (A11-495), not to a person with the stale-block note", async () => {
   const { clock, pool, entry, store } = blockedPool(REVIEWED);
   store.set({ ...store.get(), entries: store.get().entries.map((each) => ({ ...each, rounds: 3 })) } as Queue);
   await pool.watchFeedback();
   clock.now = NOW + 31 * MINUTE;
   await pool.watchFeedback();
-  assert.equal(entry().phase, "finished");
-  assert.match(entry().handedBack ?? "", /^The pull requests keep getting feedback: the board answered 3 rounds on its own and stopped\. Respond to review starts another\./);
+  assert.deepEqual([entry().phase, entry().handedBack, entry().capRound !== undefined], ["queued", undefined, true]);
   assert.equal(isStaleBlockNote(entry().handedBack), false);
   await roundStarted();
 });

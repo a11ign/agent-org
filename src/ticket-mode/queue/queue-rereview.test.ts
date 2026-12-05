@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { finishedWith, ticketOf } from "../kept-pulls-fixture.ts";
 import { emptyQueue } from "../queue.ts";
 import { enqueue, find, replace, type Entry, type Queue } from "./queue-entries-and-outcomes.ts";
-import { bodyAnswersBlock, countRereview, handBackRereview, mayRereview } from "./queue-rereview.ts";
+import { bodyAnswersBlock, countRereview, rereviewAtCap, mayRereview } from "./queue-rereview.ts";
 import { markRunning, markStarting, MAX_FEEDBACK_ROUNDS } from "./queue-transitions.ts";
 
 const KEY = "A11-253";
@@ -95,9 +95,9 @@ test("A11-274: a re-review counts one round on any run it admits, and none on a 
 
 test("A11-274: a finished run with no round left is handed back once, whatever outcome it stopped on, and a running one is not, since its end would drop the hand-back", () => {
   const capped = finished({ kind: "no-outcome" }, ENDED, { rounds: MAX_FEEDBACK_ROUNDS });
-  const handed = handBackRereview(capped, KEY, "the block was answered by editing the description", NOW);
+  const handed = rereviewAtCap(capped, KEY, "the block was answered by editing the description", NOW);
   assert.match(entryOf(handed).handedBack ?? "", /^The pull requests keep getting feedback: the board answered 3 rounds on its own and stopped\./);
-  assert.equal(handBackRereview(handed, KEY, "again", LATER), handed, "once");
+  assert.equal(rereviewAtCap(handed, KEY, "again", LATER), handed, "once");
   const waiting = queueOf(live("running", { waiting: true, rounds: MAX_FEEDBACK_ROUNDS }));
-  assert.equal(handBackRereview(waiting, KEY, "answered", NOW), waiting);
+  assert.equal(rereviewAtCap(waiting, KEY, "answered", NOW), waiting);
 });

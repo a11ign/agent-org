@@ -173,35 +173,33 @@ test("a watch of a run that is no longer on the queue logs nothing for it", () =
   assert.equal(gone.runLog, undefined);
 });
 
-test("the board's hand-back at its cap of rounds logs that a person is needed, and a stale-block note does too, once", () => {
-  const watched = (rounds: number): Queue => {
-    const queue = finishedA();
-    return { ...queue, entries: queue.entries.map((entry) => ({ ...entry, rounds })) };
-  };
-  const handed = feedbackRound(watched(MAX_FEEDBACK_ROUNDS), "A", "still red", 9);
-  assert.deepEqual(kinds(handed).slice(-1), ["needs-you"]);
-  assert.equal(kinds(feedbackRound(handed, "A", "still red", 10)).filter((kind) => kind === "needs-you").length, 1, "the same words again is no new event");
+test("the board's hand-back at its cap of rounds (of a run it does not watch, here one parked on a question, since A11-495) logs that a person is needed, and a stale-block note does too, once", () => {
+  const asking = finishedA({ kind: "needs-human", reason: "which?" });
+  const parked: Queue = { ...asking, entries: asking.entries.map((entry) => ({ ...entry, rounds: MAX_FEEDBACK_ROUNDS, review: PRS, pullStates: { [PRS[0].url]: "open" as const } })) };
+  const needsYou = (queue: Queue): number => kinds(queue).filter((kind) => kind === "needs-you").length;
+  const handed = checkRound(parked, "A", "still red", 9, {});
+  assert.deepEqual([kinds(handed).slice(-1), needsYou(handed)], [["needs-you"], needsYou(parked) + 1]);
+  assert.equal(needsYou(checkRound(handed, "A", "still red", 10, {})), needsYou(handed), "the same words again is no new event");
   const noted = recordStaleBlock(finishedA(), "A", "changes requested at h1 for 90 minutes with no push", 9);
   assert.deepEqual(bodies(noted).slice(-1), [{ kind: "needs-you", reason: "changes requested at h1 for 90 minutes with no push" }]);
   assert.equal(logOf(recordStaleBlock(noted, "A", "changes requested at h1 for 90 minutes with no push", 10), "A").length, logOf(noted, "A").length);
 });
 
-test("A11-343: at its cap a watched run goes to the planner when the machine has one: a planner round is logged and no person is needed; a run the board does not watch, or a machine with no planner, still hands back", () => {
+test("A11-343, A11-495: at its cap a watched run goes to the cap round's deciding agent: a planner round is logged and no person is needed; a run the board does not watch still hands back", () => {
   const capped = (outcome?: Outcome): Queue => {
     const queue = finishedA(outcome);
     return { ...queue, entries: queue.entries.map((entry) => ({ ...entry, rounds: MAX_FEEDBACK_ROUNDS })) };
   };
-  const routed = feedbackRound(capped(), "A", "still red", 9, undefined, { planner: true });
+  const routed = feedbackRound(capped(), "A", "still red", 9);
   assert.deepEqual(bodies(routed).slice(-1), [{ kind: "round", cause: "cap-planner", reason: "still red" }]);
   assert.equal(kinds(routed).includes("needs-you"), false);
   const round = routed.entries.find((entry) => entry.ticket.key === "A");
   assert.deepEqual([round?.phase, round?.rounds, round?.handedBack, round?.capRound], ["queued", MAX_FEEDBACK_ROUNDS, undefined, { latest: "still red" }]);
-  assert.deepEqual(kinds(feedbackRound(capped(), "A", "still red", 9)).slice(-1), ["needs-you"], "CONTROL: no planner");
   const asking = capped({ kind: "needs-human", reason: "which?" });
   const open = { ...asking, entries: asking.entries.map((entry) => ({ ...entry, review: PRS, pullStates: { [PRS[0].url]: "open" as const } })) };
-  const parked = checkRound(open, "A", "test failed", 9, {}, { planner: true });
+  const parked = checkRound(open, "A", "test failed", 9, {});
   assert.match(parked.entries.find((entry) => entry.ticket.key === "A")?.handedBack ?? "", /keep getting feedback/, "a run parked on a question is not routed to the planner: it already asks a person");
-  const uncounted = feedbackRound(capped(), "A", "capture is red", 9, undefined, { planner: true, uncounted: true });
+  const uncounted = feedbackRound(capped(), "A", "capture is red", 9, undefined, { uncounted: true });
   assert.deepEqual([uncounted.entries.find((entry) => entry.ticket.key === "A")?.rounds, uncounted.entries.find((entry) => entry.ticket.key === "A")?.capRound], [MAX_FEEDBACK_ROUNDS, undefined], "an uncounted round is the worker's, and counts nothing");
 });
 

@@ -10,7 +10,7 @@
 import { type Entry, find, replace, type Queue } from "./queue-entries-and-outcomes.ts";
 import { logEvent, shortReason } from "./run-log.ts";
 import { MAX_FEEDBACK_ROUNDS, roundsLeft } from "./queue-transitions.ts";
-import { capPlannerRound, type RoundOptions } from "./queue-cap.ts";
+import { capPlannerRound } from "./queue-cap.ts";
 import { isWatched } from "../board-view/pull-status-and-notes.ts";
 
 /** Whether a running run's agent is not working now: it sits on a dialog or a prompt (`waiting`), or idle on a `working` note. PURE. */
@@ -54,15 +54,16 @@ export function countRereview(queue: Queue, key: string, now?: number, answered?
 }
 
 /**
- * A re-review is due and the finished run has no round left: the run is handed to a person, as a capped feedback round does, naming `answered`, the block that was answered; the caller starts no reviewer.
+ * A re-review is due and the finished run has no round left: as a capped feedback round does, a run the board watches goes to the cap round's deciding agent (A11-495) and one it does not watch is handed to a person, naming `answered`, the block that
+ * was answered; the caller starts no reviewer. `now` is when; without it the run is handed back.
  * A run that is already handed back is left as it is, so a sweep that finds the same answer again says nothing more. A run that is not finished is left alone too: the end of the run drops a hand-back, and
  * {@link mayRereview} keeps a running one with no round left waiting for its end. PURE.
  */
-export function handBackRereview(queue: Queue, key: string, answered: string, now?: number, options: RoundOptions = {}): Queue {
+export function rereviewAtCap(queue: Queue, key: string, answered: string, now?: number): Queue {
   const entry = find(queue, key);
   if (entry === undefined || entry.phase !== "finished" || entry.handedBack !== undefined) return queue;
-  // The cap is not on the escalation list: on a machine with a planner a watched run goes to it, and not to a person (A11-343).
-  if (options.planner === true && now !== undefined && isWatched(entry)) return capPlannerRound(queue, entry, answered, now);
+  // The cap is not on the escalation list: a watched run goes to the cap round's deciding agent, and not to a person (A11-343), with or without a configured planner (A11-495).
+  if (now !== undefined && isWatched(entry)) return capPlannerRound(queue, entry, answered, now);
   const handedBack = `The pull requests keep getting feedback: the board answered ${entry.rounds ?? MAX_FEEDBACK_ROUNDS} rounds on its own and stopped. Respond to review starts another. The latest: ${answered}`;
   const handed = replace(queue, key, (held) => ({ ...held, handedBack }));
   return logEvent(handed, key, now, { kind: "needs-you", reason: shortReason(handedBack) ?? handedBack });

@@ -1,0 +1,14 @@
+At the board's round cap a run it watches goes to the cap round's deciding agent on every machine, whether or not `tickets.planner` is set (A11-495, F7 of `docs/human-waits.md`). `roundOrHandBack` (`src/ticket-mode/queue/queue-transitions.ts`) and `rereviewAtCap` (`src/ticket-mode/queue/queue-rereview.ts`) no longer check a `planner` option: a watched run at `MAX_FEEDBACK_ROUNDS` always gets `capPlannerRound`, and `RoundOptions` (`src/ticket-mode/queue/queue-cap.ts`) has no `planner` field, so `pool-watch.ts` and `pool-reviewers.ts` no longer compute one. A run the board does not watch (parked on a question, crashed, with no outcome) is still handed back. On a machine whose tracker takes no plans (`attachesPlans` in `src/ticket-mode/pool-cap.ts`: no `tickets.plan`, or a tracker with no `attachPlan`), the deciding agent's brief (`capPlanBriefText`, `src/ticket-mode/cap-brief.ts`) says "This machine attaches no plans: decide `round` or `waiting` and write no amended plan.", and `settleCapRound` ignores an amended plan written there with a log line instead of refusing the decision. `MAX_CAP_PLANS` and the Stop hook's decision check are unchanged.
+
+Acceptance:
+```bash
+npx rstest run --config scripts/rstest/rstest.config.ts src/ticket-mode/queue/queue-cap-no-planner.test.ts src/ticket-mode/pool-cap.test.ts src/ticket-mode/run-log.test.ts src/ticket-mode/queue/queue-rereview.test.ts src/ticket-mode/queue.test.ts src/ticket-mode/pool.test.ts src/ticket-mode/conflict-rounds.test.ts src/ticket-mode/pool-rereview.test.ts src/ticket-mode/pool-rereview-decisions.test.ts src/ticket-mode/board-view/stale-block.test.ts
+npm run typecheck
+npx eslint src/ticket-mode/queue/queue-transitions.ts src/ticket-mode/queue/queue-rereview.ts src/ticket-mode/queue/queue-cap.ts src/ticket-mode/pool-watch.ts src/ticket-mode/pool-reviewers.ts src/ticket-mode/pool-cap.ts src/ticket-mode/cap-brief.ts src/ticket-mode/pool-prepare.ts src/ticket-mode/queue/queue-cap-no-planner.test.ts src/ticket-mode/pool-cap.test.ts --pass-on-unpruned-suppressions
+grep -cF '| fixed (A11-495) |' docs/human-waits.md | grep -x 3
+grep -F "canAskPlanner\`). **Fallback in place: A11-495.**" docs/human-waits.md
+```
+
+Mutation: put `planner &&` back in front of `isWatched(entry)` in `roundOrHandBack`, or `options.planner === true &&` in `rereviewAtCap`. The three A11-495 cases in `queue-cap-no-planner.test.ts` then fail: the run is handed back with "The pull requests keep getting feedback". Make `amendedPlanRefusal` in `pool-cap.ts` call `attachAmended` whatever `attachesPlans` says, and the A11-495 case in `pool-cap.test.ts` fails: the decision is not recorded.
+
+Consumer-declaration: none -- no host file key or contract changes; a machine with no `tickets.planner` now gets the cap round it already ran when one was set.

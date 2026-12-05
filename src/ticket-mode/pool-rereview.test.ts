@@ -99,7 +99,7 @@ test("A11-235: a description edit that only changes spacing is no answer", async
   assert.equal(reviewer.started.length, 1);
 });
 
-test("A11-235: the cap holds: each re-review is a round, a run with none left is handed to a person and starts no reviewer, and a run below the cap is re-reviewed again by a second edit", async () => {
+test("A11-235: the cap holds: each re-review is a round, a run with none left goes to the cap round's deciding agent (A11-495) and starts no reviewer, and a run below the cap is re-reviewed again by a second edit", async () => {
   const { reviewer, pool, pull, entry, settleRereview } = await blockedRun({ rounds: MAX_FEEDBACK_ROUNDS - 2 });
   const edit = (n: number) => { pull.body = `${BODY}Outside-Region: edit ${n}\n`; clock.ms += 10 * MINUTE; };
   edit(1);
@@ -114,7 +114,8 @@ test("A11-235: the cap holds: each re-review is a round, a run with none left is
   await pool.reviewNewHeads();
   assert.equal(reviewer.started.length, 3, "a third edit starts no reviewer");
   assert.equal(entry().rounds, MAX_FEEDBACK_ROUNDS, "and counts no round");
-  assert.match(entry().handedBack ?? "", /^The pull requests keep getting feedback: the board answered 3 rounds on its own and stopped\. Respond to review starts another\. The latest: a11ign-reviewer's block on .*pull\/1 at h1 was answered by editing the description/);
+  assert.equal(entry().handedBack, undefined, "and no person is handed the run");
+  assert.match(entry().capRound?.latest ?? "", /^a11ign-reviewer's block on .*pull\/1 at h1 was answered by editing the description/);
 });
 
 test("A11-235: a run that is still in its round is not re-reviewed until the round has ended, and a pull request no run holds has no round to wait for and no cap", async () => {
@@ -214,7 +215,7 @@ test("A11-235: a run handed back at the cap reads no replies on the sweeps that 
   assert.equal(reads(), before, "the hand-back stands, so nothing is asked of GitHub for it again");
 });
 
-test("A11-219: a re-review is logged as a round of the run's own, with how the block was answered, and a hand-back at the cap is logged once as needing a person", async () => {
+test("A11-219: a re-review is logged as a round of the run's own, with how the block was answered, and at the cap the deciding agent's round is logged once, not a person (A11-495)", async () => {
   const { fixture, pool, pull, reply, settleRereview } = await blockedRun({ rounds: MAX_FEEDBACK_ROUNDS - 1 });
   // The fixture's own queueing is the first event: this test is about what follows it.
   const events = () => logOf(fixture.store.get(), "NBF-1").map(({ at: _at, ...event }) => event).slice(1);
@@ -229,6 +230,5 @@ test("A11-219: a re-review is logged as a round of the run's own, with how the b
   await pool.reviewNewHeads();
   await pool.reviewNewHeads();
   const logged = events();
-  assert.deepEqual(logged.map((event) => event.kind), ["round", "needs-you"], "no round was left, so the run was handed to a person, once");
-  assert.match(logged[1].kind === "needs-you" ? logged[1].reason : "", /^The pull requests keep getting feedback: the board answered 3 rounds on its own and stopped/);
+  assert.deepEqual(logged.map((event) => (event.kind === "round" ? event.cause : event.kind)), ["rereview", "cap-planner"], "no round was left, so the deciding agent's round was queued, once");
 });

@@ -441,15 +441,15 @@ test("a run the board does not watch gets no round: awaiting a person's review, 
   ] as const) assert.deepEqual(feedbackRound(queue, "A", "f", 9), queue, why);
 });
 
-test("after three rounds of its own, the next feedback hands the run to a person, whose Respond to review lets the board carry on", () => {
+test("after three rounds of its own, the next feedback goes to the cap round's deciding agent, on any machine (A11-495); a run handed back is answered with Respond to review, which lets the board carry on", () => {
   assert.equal(MAX_FEEDBACK_ROUNDS, 3);
   const third = readyToMerge({ rounds: 2 });
   assert.equal(a(feedbackRound(third, "A", "f", 9)).rounds, 3, "the third round still starts");
   const fourth = feedbackRound(readyToMerge({ rounds: 3 }), "A", "a failing check", 9);
-  assert.deepEqual([a(fourth).phase, a(fourth).outcome?.kind], ["finished", "reviewed"], "it is not queued, and keeps its pull requests");
-  assert.match(a(fourth).handedBack ?? "", /keep getting feedback: the board answered 3 rounds on its own and stopped\. Respond to review starts another\. The latest: a failing check/);
-  assert.deepEqual(approve(fourth, "A", 10), fourth, "its pull requests are ready: Approve is for drafts");
-  const asked = a(respond(fourth, "A", 10));
+  assert.deepEqual([a(fourth).phase, a(fourth).rounds, a(fourth).handedBack, a(fourth).capRound], ["queued", 3, undefined, { latest: "a failing check" }], "a deciding agent's round, counting no round, and no person");
+  const handed = readyToMerge({ rounds: 3, handedBack: "The pull requests keep getting feedback: the board answered 3 rounds on its own and stopped." });
+  assert.deepEqual(approve(handed, "A", 10), handed, "its pull requests are ready: Approve is for drafts");
+  const asked = a(respond(handed, "A", 10));
   assert.deepEqual([asked.phase, asked.rounds, asked.handedBack, asked.feedback, asked.asked], ["queued", undefined, undefined, undefined, true],
     "Respond to review starts the count again");
 });
@@ -566,15 +566,16 @@ test("A11-154: Respond to review that cannot act throws the reason, and changes 
   }
 });
 
-test("A11-125: Respond to review on a run the board handed back at its cap for a conflict carries the conflict lines, and a retry keeps them while no other round does", () => {
+test("A11-125: Respond to review on a run the board handed back at its cap for a conflict (one it does not watch, since A11-495: here one that crashed) carries the conflict lines, and a retry keeps them while no other round does", () => {
   const conflict = "https://github.com/x/app/pull/1 conflicts with its base branch main.";
-  const handed = feedbackRound(readyToMerge({ rounds: 3 }), "A", conflict, 9);
+  const unwatched = () => endedWith({ kind: "crashed", reason: "gone" }, { review: [pr], pullStates: { [pr.url]: "open" }, rounds: 3 });
+  const handed = checkRound(unwatched(), "A", conflict, 9, {});
   assert.match(a(handed).handedBack ?? "", /The latest: https:\/\/github\.com\/x\/app\/pull\/1 conflicts with its base branch main\./);
   const asked = a(respond(handed, "A", 10));
   assert.deepEqual([asked.asked, asked.conflict, asked.handedBack], [true, conflict, undefined], "the round names the conflict it answers");
   const crashed = finish(markRunning(markStarting(respond(handed, "A", 10), "A", 10), "A", "w2", "w2:p1"), "A", { kind: "crashed", reason: "x" }, 11);
   assert.equal(a(retry(crashed, "A", 12)).conflict, conflict, "a retried round keeps the conflict it answers");
-  const checked = a(respond(feedbackRound(readyToMerge({ rounds: 3 }), "A", "a failing check", 9), "A", 10));
+  const checked = a(respond(checkRound(unwatched(), "A", "a failing check", 9, {}), "A", 10));
   assert.equal(checked.conflict, undefined, "a check that fails is no conflict, so the round has none");
   assert.equal(a(feedbackRound(readyToMerge({ conflict }), "A", "a board round", 9)).conflict, undefined, "a board round drops it");
   assert.equal(a(approve(endedWith({ kind: "draft-pr", prs: [pr] }, { pullStates: { [pr.url]: "open" }, conflict }), "A", 9)).conflict, undefined, "an approved round drops it");
@@ -1185,9 +1186,11 @@ test("A11-154: red checks wake a run that ended needs-human, crashed or with no 
   ] as const) assert.deepEqual(checkRound(queue, "A", "f", 9, ANSWERED), queue, why);
 });
 
-test("A11-154: at the cap on the board's own rounds, red checks hand a run of any outcome to a person, who answers with Respond to review", () => {
+test("A11-154: at the cap on the board's own rounds, red checks hand a run the board does not watch to a person, who answers with Respond to review; a watched one goes to the cap round's deciding agent (A11-495)", () => {
   const open = { review: [pr], pullStates: { [pr.url]: "open" }, rounds: MAX_FEEDBACK_ROUNDS };
-  for (const outcome of [{ kind: "needs-human", reason: "x" }, { kind: "crashed", reason: "x" }, { kind: "ready-pr", prs: [pr] }] as const) {
+  const routed = a(checkRound(endedWith({ kind: "ready-pr", prs: [pr] }, open), "A", "test failed on the head commit", 9, ANSWERED));
+  assert.deepEqual([routed.phase, routed.rounds, routed.handedBack, routed.capRound], ["queued", MAX_FEEDBACK_ROUNDS, undefined, { latest: "test failed on the head commit" }], "ready-pr: the deciding agent's round");
+  for (const outcome of [{ kind: "needs-human", reason: "x" }, { kind: "crashed", reason: "x" }] as const) {
     const handed = checkRound(endedWith(outcome, open), "A", "test failed on the head commit", 9, ANSWERED);
     assert.deepEqual([a(handed).phase, a(handed).rounds, a(handed).checkHeads], ["finished", MAX_FEEDBACK_ROUNDS, ANSWERED], `${outcome.kind}: no round, and the head is answered`);
     assert.match(a(handed).handedBack ?? "", /board answered 3 rounds on its own and stopped\. Respond to review starts another\. The latest: test failed on the head commit/, outcome.kind);

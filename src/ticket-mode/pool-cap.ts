@@ -20,9 +20,13 @@ export type CapSettled = Readonly<{ decided: CapDecision } | { refused: string }
 /** Whether the planner's plan folder holds an amended plan file: a `round` Decision may be recorded in the plan too, and the board attaches it when it is there. */
 const wrotePlan = (dir: string): boolean => existsSync(join(dir, PLAN_DIR)) && readdirSync(join(dir, PLAN_DIR)).length > 0;
 
+/** Whether this machine attaches a plan to a ticket (A11-495): its `settings` name a plan pattern and its tracker (`source`) takes plan files. A deciding agent at the cap on a machine that does not writes its decision alone. */
+export const attachesPlans = ({ settings, source }: Pick<PoolContext, "settings" | "source">): boolean => settings.plan !== null && source.attachPlan !== undefined;
+
 /**
  * The planner's round at the cap ended `reviewed`: its decision is read from the run's folder. A `round` Decision that amended the plan has the plan attached first (`attachAmended` answers null once it is attached, else the words that refuse it). A `waiting`
- * decision that names the run's own ticket is no decision. Answers the decision for the caller to end the run with and record, or the refusal.
+ * decision that names the run's own ticket is no decision. On a machine that attaches no plans ({@link attachesPlans}) an amended plan is ignored with a log line, not refused, since a refusal would hand the run to a person (A11-495). Answers the
+ * decision for the caller to end the run with and record, or the refusal.
  */
 export async function settleCapRound(ctx: PoolContext, entry: Entry, attachAmended: () => Promise<string | null>): Promise<CapSettled> {
   const dir = runPlace(ctx, entry).dir;
@@ -32,11 +36,19 @@ export async function settleCapRound(ctx: PoolContext, entry: Entry, attachAmend
   if (typeof read === "string") return { refused: read };
   if (read.decision === "waiting" && read.ticket === entry.ticket.key) return { refused: `${path} says the run waits on its own ticket, ${entry.ticket.key}` };
   if (read.decision === "round" && (entry.capPlans ?? 0) > MAX_CAP_PLANS) return { refused: `the board has asked the planner about ${entry.ticket.key} ${entry.capPlans} times at its round cap, so another round is refused: mark the run as waiting on a ticket, or escalate` };
-  if (read.decision === "round" && wrotePlan(ticketDir(ctx.settings, entry.ticket.key))) {
-    const refused = await attachAmended();
-    if (refused !== null) return { refused };
-  }
-  return { decided: read };
+  const refused = read.decision === "round" ? await amendedPlanRefusal(ctx, entry, attachAmended) : null;
+  return refused === null ? { decided: read } : { refused };
+}
+
+/**
+ * The words that refuse the amended plan the deciding agent of `entry` wrote beside a `round` decision, or null when it wrote none or it is attached (`attachAmended`). On a machine that attaches no plans ({@link attachesPlans}) the plan is ignored with a log line
+ * and the decision stands, since a refusal would hand the run to a person (A11-495). `ctx` is the pool's.
+ */
+async function amendedPlanRefusal(ctx: PoolContext, entry: Entry, attachAmended: () => Promise<string | null>): Promise<string | null> {
+  if (!wrotePlan(ticketDir(ctx.settings, entry.ticket.key))) return null;
+  if (attachesPlans(ctx)) return attachAmended();
+  log(`${entry.ticket.key}: the deciding agent at the round cap wrote an amended plan, but this machine attaches no plans, so its decision alone is recorded`);
+  return null;
 }
 
 /** The planner's round ended with `decided`: record it on the run, which has finished by now, and say so. */
@@ -56,12 +68,12 @@ export const WAIT_LIMIT_MS = 7 * 24 * 60 * 60_000;
 
 /**
  * Start again every finished run waiting on a ticket (A11-343) whose wait has ended: that ticket's pull request merged, or the tracker completed, canceled or marked it a duplicate (A11-497). The run goes back on the queue as a round of its worker (`ticketWaitEnded`). A read the tracker
- * refuses changes nothing, and the next sweep asks again.
+ * refuses changes nothing, and the next sweep asks again. A tracker that can read neither the ticket's state nor its pull requests still has the wait end at `WAIT_LIMIT_MS`, so a run never waits for ever on what nothing can see (A11-495).
  */
 export async function resumeTicketWaits(ctx: PoolContext): Promise<void> {
   const { source, store } = ctx;
   const waits = ticketWaits(store.get());
-  if (waits.length === 0 || (source.pullStates === undefined && source.stateTypes === undefined)) return;
+  if (waits.length === 0) return;
   const keys = [...new Set(waits.map(({ on }) => on))];
   try {
     const pulls = source.pullStates === undefined ? new Map() : await source.pullStates(keys);
