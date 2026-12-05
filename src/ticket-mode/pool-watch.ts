@@ -12,6 +12,7 @@ import { answerStartDialog, fill } from "./pool-start.ts";
 import { closeWorkspaceLater } from "./pool-close.ts";
 import { refreshStartReads } from "./pool-start-reads.ts";
 import { declineSafetyPrompt, readPrompt, retellDeclined, untoldDecline } from "./pool-decline.ts";
+import { trustDefectLine } from "./trust-defect.ts";
 import { join } from "node:path";
 import { OUTCOME_FILE, STOP_COUNT_FILE, WAITING_FILE } from "./worker-files.ts";
 import { existsSync, readFileSync, rmSync, statSync } from "node:fs";
@@ -375,7 +376,8 @@ async function watchRunning(ctx: PoolContext, status: ReadonlyMap<string, string
     if (prompt !== null && await declineSafetyPrompt(ctx, entry, runPlace(ctx, entry), prompt)) continue;
     // The pane was read without holding the loop: a run stopped or ended meanwhile is not observed, nor ended for having no outcome.
     if (!stillRunning(ctx, key)) continue;
-    updateEach(ctx, runMembers(ctx, entry), (queue, member) => observe(queue, member, seen, prompt?.firstLine, ctx.now()));
+    const promptLine = trustDefectLine(ctx, entry, prompt);
+    updateEach(ctx, runMembers(ctx, entry), (queue, member) => observe(queue, member, seen, promptLine, ctx.now()));
     const latest = () => store.get().entries.find((e) => e.ticket.key === key) ?? entry;
     const current = latest();
     const outcomePath = join(dir, OUTCOME_FILE);

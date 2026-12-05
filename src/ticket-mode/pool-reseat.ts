@@ -40,7 +40,7 @@ async function startAgainOneByOne(ctx: PoolContext): Promise<void> {
 
 /**
  * Start a run again with its environment: close its workspace, start Claude in a new one with `--resume` and the resume prompt, and record the new workspace and pane with the note "environment restored". A run with no
- * session to resume, or whose workspace herdr will not close, is not killed: it is sent the resume prompt where it is, and its card says its environment is missing. A start that fails after the close ends the run `crashed`,
+ * session to resume, whose folders Claude Code's config does not trust ({@link trustRefusal}), or whose workspace herdr will not close, is not killed: it is sent the resume prompt where it is, and its card says its environment is missing. A start that fails after the close ends the run `crashed`,
  * with the board's retry scheduled when the failure is transient, as a failed first start has it (A11-436), so only a failure that is not transient waits for a person. The run is never started a second time beside the first.
  */
 async function reseatRun(ctx: PoolContext, entry: Entry, note: ResumeNote): Promise<void> {
@@ -54,7 +54,8 @@ async function reseatRun(ctx: PoolContext, entry: Entry, note: ResumeNote): Prom
     log(`${who} keeps the pane that lost its environment: ${why}`);
     return resumeRun(ctx, entry, place, { ...note, environment: "missing" });
   };
-  if (session === undefined) return missing("it has no Claude session to resume");
+  const kept = session === undefined ? "it has no Claude session to resume" : trustRefusal(ctx, place);
+  if (kept !== null) return missing(kept);
   if (workspace === undefined) return missing("herdr lists no workspace for it");
   try {
     await ctx.herdrCall(["--session", ctx.settings.herdrSession, "workspace", "close", workspace], HERDR_CALL_MS);
@@ -80,6 +81,19 @@ async function reseatRun(ctx: PoolContext, entry: Entry, note: ResumeNote): Prom
     await settleStart(ctx, runPlace(ctx, entry));
   } catch (err) {
     log(`${who}: it was started again, but its start dialogs could not be read (${messageOf(err).split("\n")[0]})`);
+  }
+}
+
+/**
+ * Why Claude Code's config does not trust the `place`'s folders, checked before the run's workspace is closed (A11-511): a start that would refuse after the close would end a live run, which
+ * is kept where it is instead, and the sentence says why. Null when they are trusted; `ctx` gives the check.
+ */
+function trustRefusal(ctx: PoolContext, place: RunPlace): string | null {
+  try {
+    ctx.trustDirs([place.folder, place.dir]);
+    return null;
+  } catch (err) {
+    return `Claude Code's config does not trust its folders, so it is not started again (${messageOf(err).split("\n")[0]})`;
   }
 }
 

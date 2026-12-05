@@ -429,6 +429,19 @@ test("A11-279: a workspace herdr will not close is not started a second time: th
   assert.deepEqual([createdWith(run.herdr.calls).length, run.resumes("w1:p1").length, run.entry("NBF-1").resume?.environment], [before, 1, "missing"]);
 });
 
+test("A11-511: a run whose folders Claude Code's config no longer trusts is not started again: its workspace is not closed, and it is prompted where it is, its environment missing", async () => {
+  const trust = { refusal: null as string | null };
+  const trustDirs = () => { if (trust.refusal !== null) throw new Error(trust.refusal); };
+  const run = await liveRuns(["NBF-1"], { trustDirs });
+  const before = createdWith(run.herdr.calls).length;
+  const closes = () => run.herdr.calls.filter((args) => args.includes("workspace") && args.includes("close")).length;
+  const closedBefore = closes();
+  trust.refusal = "Claude Code's config does not trust /state/tickets/NBF-1";
+  await restartIdle(run);
+  assert.deepEqual([createdWith(run.herdr.calls).length, closes(), run.entry("NBF-1").phase], [before, closedBefore, "running"], "the live run is kept, its workspace open");
+  assert.deepEqual([run.resumes("w1:p1").length, run.entry("NBF-1").resume?.environment], [1, "missing"]);
+});
+
 /** The board's wait before its first retry of a run that crashed on a transient failure (`crash-retry.ts`). */
 const FIRST_RETRY_MS = 30_000;
 /** A pass after the one that queued the retry: the queued run is started in it. */

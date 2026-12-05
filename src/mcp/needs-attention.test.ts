@@ -5,6 +5,8 @@ import type { PullHead, ViewEntry } from "../ticket-mode/board-view/view-types-a
 import { testEach } from "../lib/test-each.ts";
 import { A11_231, A11_232, A11_256, A11_256_ASK, GATE_NOTE, healthOf, HOUR, MINUTE, NOW, PR_2017, PR_2017_RUN, queueOf, REAL_CASES } from "./board-cases.test.support.ts";
 import { attentionItems, STUCK_MINUTES } from "./needs-attention.ts";
+import { defectSentence } from "../ticket-mode/trust-defect.ts";
+import { trustSentence } from "../ticket-mode/safety-prompt.ts";
 
 const quiet = healthOf();
 
@@ -176,4 +178,22 @@ testEach("A11-481: a stamped pull request is not listed as not merging when the 
   const items = attentionItems({ asks: [], queue: queueOf([entry]), health: quiet }, NOW);
   assert.deepEqual(items.filter(({ kind }) => kind === "not-merging"), []);
   assert.equal(items.some(({ kind }) => kind === "pull-red"), red);
+});
+
+test("A11-511: a running run on a trust dialog for a folder the board made is listed once, as a trust defect, and not as Needs you", () => {
+  const dir = "/home/agent/.local/state/agent-org/tickets/A11-510";
+  const entry: ViewEntry = { ticket: { key: "A11-510", url: "u", branch: "b" }, phase: "running", startedAt: NOW - HOUR, workspace: "w8", pane: "w8-1", waiting: true, prompt: defectSentence(dir) };
+  const items = attentionItems({ asks: [], queue: queueOf([entry]), health: quiet }, NOW);
+  assert.deepEqual(items.map(({ kind, key }) => `${kind} ${key}`), ["trust-defect A11-510"]);
+  assert.match(items[0].reason, /a defect of the board's pre-trust \(A11-511\)/);
+  assert.ok(items[0].reason.includes(dir), items[0].reason);
+  assert.match(items[0].reason, /; pane w8-1 in workspace w8$/);
+  assert.equal(items[0].act, "pane(key: \"A11-510\") shows it; no board action: a person answers the dialog in the run's terminal, and the board's pre-trust (claude-trust.ts) is at fault");
+});
+
+test("A11-511: a trust defect is listed after a session ask and before Needs you; a plain trust dialog for another directory is still Needs you", () => {
+  const defect: ViewEntry = { ticket: { key: "A11-510", url: "u", branch: "b" }, phase: "running", startedAt: NOW - HOUR, workspace: "w8", pane: "w8-1", waiting: true, prompt: defectSentence(null) };
+  const plain: ViewEntry = { ticket: { key: "A11-468", url: "u", branch: "b" }, phase: "running", startedAt: NOW - HOUR, workspace: "w9", pane: "w9-1", waiting: true, prompt: trustSentence("/home/agent/other") };
+  const items = attentionItems({ asks: [A11_256_ASK], queue: queueOf([plain, defect, A11_256]), health: quiet }, NOW);
+  assert.deepEqual(items.map(({ kind, key }) => `${kind} ${key}`), ["session-ask A11-256", "trust-defect A11-510", "needs-you A11-468"]);
 });

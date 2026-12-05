@@ -528,8 +528,8 @@ export async function start(ctx: PoolContext, entry: Entry, folder: string, dir:
 
 /**
  * Open a workspace named `place.name` in `place.folder`, with `env` in its shell, and start Claude in it with `tail` after the command. Returns
- * the workspace and its pane, or throws with herdr's reason, naming `what`, after closing anything it opened. The folder and `place.dir`, the one `--add-dir` names, are
- * recorded as trusted in Claude Code's config first ({@link pretrust}).
+ * the workspace and its pane, or throws with herdr's reason, naming `what`, after closing anything it opened. The folder and `place.dir`, the one `--add-dir` names, must be
+ * trusted in Claude Code's config first ({@link pretrust}): when they are not, it throws before opening anything.
  */
 async function startAgent(ctx: PoolContext, place: RunPlace, env: Record<string, string>, tail: readonly string[], what: string): Promise<{ workspace: string; pane: string }> {
   const { session, startedHere } = ctx;
@@ -574,16 +574,21 @@ export function paneShellNotReady(err: unknown): boolean {
 }
 
 /**
- * Record the run's folders as trusted in Claude Code's config (A11-468): since 2.1.326 `--add-dir` asks about a directory with no record, even with permissions bypassed, and nobody answers
- * an unattended run. A write that fails is said and the run starts anyway: the dialog it then shows is named on its card (`safety-prompt.ts`), and never answered by the board.
+ * Make sure Claude Code's config trusts the run's folders (A11-468, A11-511): since 2.1.326 `--add-dir` asks about a directory with no record, even with permissions bypassed, and nobody answers
+ * an unattended run. The board's roots are re-asserted and the config read back (`ensureTrusted`). When the folders are still not trusted, or the config cannot be written, this is said and
+ * thrown before any workspace is opened: Claude is never launched into a dialog nobody will answer, and the run fails to start like any refused start.
  */
 function pretrust(ctx: PoolContext, place: RunPlace, what: string): void {
   try {
     ctx.trustDirs([place.folder, place.dir]);
   } catch (err) {
-    log(`${what}: could not pre-trust its folders in Claude Code's config (${messageOf(err)})`);
+    log(`${what}: ${refusedStart(err)}`);
+    throw new Error(refusedStart(err), { cause: err });
   }
 }
+
+/** What a start refused for a failed pre-trust says, with `err`, the failure. PURE. */
+const refusedStart = (err: unknown): string => `Claude was not started: ${messageOf(err)} (A11-511)`;
 
 /**
  * Whether the run `key` is in was stopped while it was starting. The stop is the person's last word, so the workspace its start raced is closed

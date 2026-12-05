@@ -7922,18 +7922,33 @@ test("A11-468: a publish run pre-trusts its folder and its directory before Clau
   assert.equal(h.calls[start][h.calls[start].indexOf("--add-dir") + 1], pdir);
 });
 
-test("A11-468: a pre-trust that fails is said, and the run starts anyway", async () => {
+/** What `run` resolves to, and the lines the board wrote to stderr while it ran. */
+async function saidWhile<T>(run: () => Promise<T>): Promise<{ value: T; said: string[] }> {
   const said: string[] = [];
+  const restore = stderrInto(said);
+  try {
+    return { value: await run(), said };
+  } finally {
+    restore();
+  }
+}
+
+/** Send what the process writes to stderr into `said`, and give back the function that stops it. */
+function stderrInto(said: string[]): () => void {
   const write = process.stderr.write;
   process.stderr.write = ((chunk: string) => { said.push(String(chunk)); return true; }) as typeof process.stderr.write;
-  try {
-    const made = await startedRun({}, { trustDirs: () => { throw new Error("/home/x/.claude.json could not be read as JSON"); } });
-    assert.equal(made.entry("NBF-1").phase, "running");
-    assert.equal(agentStarts(made.h.calls).length, 1);
-  } finally {
-    process.stderr.write = write;
-  }
-  assert.ok(said.some((line) => line.includes("NBF-1: could not pre-trust its folders in Claude Code's config (/home/x/.claude.json could not be read as JSON)")), said.join("\n"));
+  return () => { process.stderr.write = write; };
+}
+
+test("A11-468, A11-511: a pre-trust that fails is said, and Claude is not started: no workspace is opened, and the run's reason names the folder", async () => {
+  const notTrusted = (dirs: readonly string[]) => { throw new Error(`Claude Code's config does not trust ${dirs[1]}: /home/x/.claude.json lost its trust records after a first write and a second`); };
+  const { value: made, said } = await saidWhile(() => startedRun({}, { trustDirs: notTrusted }));
+  assert.equal(agentStarts(made.h.calls).length, 0, "Claude is not started");
+  assert.deepEqual(made.h.calls.filter((args) => args.includes("workspace") && args.includes("create")), [], "no workspace is opened");
+  assert.notEqual(made.entry("NBF-1").phase, "running");
+  const refused = `Claude was not started: Claude Code's config does not trust ${made.dir}: /home/x/.claude.json lost its trust records after a first write and a second (A11-511)`;
+  assert.ok(said.some((line) => line.includes(`NBF-1: ${refused}`)), said.join("\n"));
+  assert.ok(JSON.stringify(made.entry("NBF-1")).includes(refused), JSON.stringify(made.entry("NBF-1")));
 });
 
 test("A11-468: a run whose pane shows the add-dir trust dialog is sent no key and no message, and its card names the dialog and the directory", async () => {
@@ -7943,4 +7958,21 @@ test("A11-468: a run whose pane shows the add-dir trust dialog is sent no key an
   const sentence = `Claude Code is asking to trust ${ADD_DIR}: answer it in the terminal`;
   assert.deepEqual([entry("NBF-1").waiting, entry("NBF-1").prompt], [true, sentence]);
   assert.equal(promptNote(entry("NBF-1")), `Waiting on a person: ${sentence}`);
+});
+
+test("A11-511: a run whose pane shows the add-dir trust dialog for its own directory is named a pretrust defect, sent no key, and logged once over two passes", async () => {
+  const { value: made, said } = await saidWhile(async () => {
+    const blocked = await blockedOn("");
+    blocked.screen.text = ADD_DIR_TRUST.replace(ADD_DIR, ticketDir(blocked.settings, "NBF-1"));
+    await blocked.pool.tick();
+    await blocked.pool.tick();
+    return blocked;
+  });
+  const dir = ticketDir(made.settings, "NBF-1");
+  assert.deepEqual([keysSent(made.h.calls), promptsSent(made.h.calls)], [[], []], "trusting a directory stays a person's call");
+  const sentence = `Claude Code is asking to trust ${dir}, a folder the board made and pre-trusted: a defect of the board's pre-trust (A11-511); answer it in the terminal`;
+  assert.deepEqual([made.entry("NBF-1").waiting, made.entry("NBF-1").prompt], [true, sentence]);
+  const defects = said.filter((line) => line.includes("pretrust defect (A11-511)"));
+  assert.equal(defects.length, 1, said.join(""));
+  assert.ok(defects[0].includes(`NBF-1: pretrust defect (A11-511): Claude Code asked to trust ${dir}, a folder the board made`), defects[0]);
 });
