@@ -16,6 +16,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { basename, extname, join } from "node:path";
 import type { ServiceCall } from "../../src/plugins/manifest.ts";
 import type { PickScope } from "../../src/ticket-mode/settings.ts";
+import { upkeepOf } from "./archive.ts";
 import { callLog, describeCounts, type CallLog } from "./call-log.ts";
 import { type LinearCalls, trackerWritesOf } from "./tracker-writes.ts";
 import type { Assignee, AutomaticCompletionUndo, Blocker, People, ScopePage, Keywords, PullState, StateMove, Ticket, TicketLabel, TicketSource, TicketText, TrackerProject, TicketComment, TicketComments, SearchOptions } from "../../src/plugins/contracts/tracker.ts";
@@ -224,7 +225,7 @@ export const searchQuery = (options: SearchOptions = {}): string =>
 /** The state types of a ticket that is not open, as {@link OPEN} leaves them out. */
 const NOT_OPEN = ["completed", "canceled", "duplicate"];
 
-/** The calls to Linear bound to `client`, as contract 1.10's writes make them (`tracker-writes.ts`). */
+/** The calls to Linear bound to `client`, as contract 1.10's writes (`tracker-writes.ts`) and 1.11's upkeep (`archive.ts`) make them. */
 const callsOf = (client: Client): LinearCalls => ({
   query: (text, variables) => query(client, text, variables),
   issue: (identifier, fields) => issue(client, identifier, fields),
@@ -291,8 +292,8 @@ export function linearSource({ key, fetch: request = fetch, outside = once, pick
   { key: string; fetch?: Fetch; outside?: ServiceCall; pick?: PickScope; stateDir?: string; log?: (line: string) => void; now?: () => number; ticketLabel?: string | null }): TicketSource {
   const client: Client = { key, request, outside, log, calls: callLog({ stateDir, now }) };
   return {
-    // A person's writes through the board's MCP server (contract 1.10, A11-476), beside the words a pull request body is read by.
-    keywords: KEYWORDS, ...trackerWritesOf(callsOf(client), { ticketLabel, pick }),
+    // A person's writes through the board's MCP server (contract 1.10, A11-476) and the upkeep of contract 1.11 (A11-535), beside the words a pull request body is read by.
+    keywords: KEYWORDS, ...trackerWritesOf(callsOf(client), { ticketLabel, pick }), ...upkeepOf(callsOf(client)),
 
     async assigned() {
       return assignedTickets(client, pick);
@@ -743,7 +744,7 @@ export function pullState(status: string | undefined): PullState {
 async function blockersOf(client: Client, keys: readonly string[]): Promise<ReadonlyMap<string, readonly Blocker[]>> {
   // Linear stores "A blocks B" once, on A: B reads its blockers as the inverse relations of type `blocks`.
   type Related = { inverseRelations: { nodes: { type: string; issue: { identifier: string; branchName: string; state: { type: string; name: string } } & Attached }[] } };
-  const found = await eachIssue<Related>(client, keys, `inverseRelations { nodes { type issue { identifier branchName state { type name } ${ATTACHED_PULLS} } } }`);
+  const found = await eachIssue<Related>(client, keys, `inverseRelations(includeArchived: true) { nodes { type issue { identifier branchName state { type name } ${ATTACHED_PULLS} } } }`);
   return new Map([...found].map(([key, node]) => [key, node.inverseRelations.nodes.filter(({ type }) => type === "blocks")
     .map(({ issue }): Blocker => {
       const titles = linkedTitles(issue);
@@ -759,7 +760,7 @@ function linkedTitles(node: Attached): Record<string, string> {
 
 async function addBlockersTo(client: Client, identifier: string, blockerKeys: readonly string[]): Promise<void> {
   type Blocked = { id: string; inverseRelations: { nodes: { type: string; issue: { identifier: string } }[] } };
-  const found = await issue<Blocked>(client, identifier, "id inverseRelations { nodes { type issue { identifier } } }");
+  const found = await issue<Blocked>(client, identifier, "id inverseRelations(includeArchived: true) { nodes { type issue { identifier } } }");
   if (found === null) throw new Error(noMatchFor(identifier));
   const already = new Set(found.inverseRelations.nodes.filter(({ type }) => type === "blocks").map(({ issue: blocker }) => blocker.identifier));
   const missing = [...new Set(blockerKeys)].filter((key) => !already.has(key));

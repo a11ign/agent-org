@@ -113,3 +113,11 @@ test("search with closed drops the open filter and asks for archived tickets, an
   const open = linear([{ data: { searchIssues: { nodes: [] } } }, { data: { issues: { nodes: [done] } } }]);
   assert.deepEqual(await linearSource({ key: "k", fetch: open.fetch }).search!("A11-300"), [], "without closed a closed ticket by key is left out, as before");
 });
+
+test("A11-535: a create Linear refuses for the plan's limit throws with Linear's words on the first line, so the board can tell it", async () => {
+  const refused = { errors: [{ message: "usage limit exceeded", extensions: { type: "usage limit exceeded", userPresentableMessage: "You've reached the issue limit of your plan." } }] };
+  const { fetch } = linear([{ data: { issues: { nodes: [{ id: "uuid-475", team: TEAM }] } } }, LABELS([{ id: "label-team", team: { id: "team-a11" } }]), refused]);
+  const thrown = await linearSource({ key: "k", fetch, ticketLabel: "Ticket mode" }).createTicket!(NEW).then(() => null, (err: unknown) => err as Error);
+  assert.ok(thrown !== null, "the create throws");
+  assert.match(thrown.message.split("\n")[0], /usage limit exceeded/);
+});

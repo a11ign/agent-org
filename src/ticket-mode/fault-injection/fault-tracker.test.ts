@@ -7,8 +7,8 @@ import { isTransient } from "../attach-retry.ts";
 import { createCallLedger } from "../call-outcomes.ts";
 import { FAULT_STATUS, faultyTracker } from "./fault-tracker.ts";
 
-const PROBE = { known: "FAKE-1", missing: "FAKE-404", other: "FAKE-2" };
-const seeded = () => createFakeTracker([fakeTicket("FAKE-1"), fakeTicket("FAKE-2")]);
+const PROBE = { known: "FAKE-1", missing: "FAKE-404", other: "FAKE-2", closed: "FAKE-3" };
+const seeded = () => createFakeTracker([fakeTicket("FAKE-1"), fakeTicket("FAKE-2"), fakeTicket("FAKE-3", { status: "Done", statusType: "completed" })]);
 
 test("with its fault off, the faulty tracker passes the tracker contract suite with exactly the checks the fake it wraps passes", async () => {
   const fake = await runTrackerConformance(seeded(), PROBE, FAKE_TRACKER_WRITING);
