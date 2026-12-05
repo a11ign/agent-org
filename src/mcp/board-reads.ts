@@ -5,6 +5,7 @@
 // so a tool says less of an older board rather than fails on it.
 import type { BoardClient } from "./board-client.ts";
 import type { ViewEntry } from "../ticket-mode/board-view/view-types-and-filters.ts";
+import type { LiveRun } from "../ticket-mode/queue/live-runs.ts";
 import type { LogKind } from "../ticket-mode/board-log-kinds.ts";
 import type { BoardLogRead } from "../ticket-mode/board-log.ts";
 import type { HostRead } from "../ticket-mode/host-route.ts";
@@ -14,9 +15,13 @@ import type { RunEvent } from "../ticket-mode/queue/run-log.ts";
 import type { SessionAsk } from "../ticket-mode/session-asks.ts";
 import type { WatchdogView } from "../ticket-mode/watchdog-record.ts";
 
-/** What `GET /api/queue` answers that the tools read: the runs as the list sends them, whether the queue is paused, its cap, why runs are held (`tickets.preflight`), and the version. */
+/**
+ * What `GET /api/queue` answers that the tools read: the runs as the list sends them, whether the queue is paused, its cap, why runs are held (`tickets.preflight`), and the version; and every live run by the board's own
+ * rule, writer and publish runs among them (`live`, A11-504), which an older board does not send.
+ */
 export type QueueRead = Readonly<{
   entries: readonly ViewEntry[];
+  live?: readonly LiveRun[];
   paused?: boolean;
   max: number;
   held?: unknown;
