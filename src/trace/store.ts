@@ -616,6 +616,46 @@ export function readStore(path: string, chunkBytes: number = STORE_READ_CHUNK): 
   return [...last.values()];
 }
 
+const GH_CALL_AFTER_ID = Buffer.from(',"kind":"gh_call"');
+
+/**
+ * The store as the clock's LIGHT ingest run needs it (A11-514): every event except the `gh_call` lines, which are parsed for their ids only. `gh_call` lines are 88% of the store (3.7 M of 4.2 M
+ * lines on 2026-12-05), and a run that does not re-key them needs to know only that their ids are held: parsing them was most of the run's CPU and nearly all of its garbage. A line is a
+ * `gh_call` only when its bytes say so right after the id (`{"id":"…","kind":"gh_call"`, the order `JSON.stringify` writes); any other line is parsed, so a writer with another key order costs
+ * time, never an event. Reading runs and the hourly re-keying run use `readStore`.
+ */
+export function readStoreLight(path: string, chunkBytes: number = STORE_READ_CHUNK): { events: TraceEvent[]; unparsed: Set<string>; } {
+  const unparsed = new Set<string>();
+  if (!existsSync(path)) return { events: [], unparsed };
+  const last = new Map<string, TraceEvent>();
+  const fd = openSync(path, "r");
+  try {
+    eachLine(fd, (line) => {
+      if (line.length === 0) return;
+      if (line.subarray(0, ID_PREFIX.length).equals(ID_PREFIX)) {
+        const close = line.indexOf(QUOTE_BYTE, ID_PREFIX.length);
+        if (close !== -1 && !line.subarray(ID_PREFIX.length, close).includes(BACKSLASH_BYTE)
+          && line.subarray(close + 1, close + 1 + GH_CALL_AFTER_ID.length).equals(GH_CALL_AFTER_ID)) {
+          unparsed.add(line.toString("utf8", ID_PREFIX.length, close));
+          return;
+        }
+      }
+      const event = JSON.parse(line.toString("utf8"));
+      last.delete(event.id);
+      last.set(event.id, event);
+    }, chunkBytes);
+  } finally {
+    closeSync(fd);
+  }
+  return { events: [...last.values()], unparsed };
+}
+
+/** `openStore` for the light run: `unparsed` holds the ids it did not parse, which `appendToStore` treats as held and never supersedes. */
+export function openStoreLight(path: string): { path: string; events: TraceEvent[]; at: Map<string, number>; unparsed: Set<string>; } {
+  const { events, unparsed } = readStoreLight(path);
+  return { path, events, at: new Map(events.map((event, position) => [event.id, position])), unparsed };
+}
+
 /**
  * The store, read ONCE: its events and where each id sits. A run that appends in several batches (the transcripts, then GitHub) shares one of these, so the
  * file is parsed once per run, not once per transcript (the shipped `appendEvents` re-parsed all of it on every call, about 20 GB of JSON for 1,247 transcripts).
@@ -846,10 +886,11 @@ export function rewriteStore(path: string, { appended = "", dryRun = false, duri
  * a plain append that touches nothing already on disk. A correction is how a fix to the attribution of a turn reaches the turns stored before the fix: ids are stable, so without
  * it they would stay as first read.
  */
-export function appendToStore(store: { path: string; events: TraceEvent[]; at: Map<string, number>; }, events: TraceEvent[]): { added: number; superseded: number; skipped: number; } {
+export function appendToStore(store: { path: string; events: TraceEvent[]; at: Map<string, number>; unparsed?: Set<string>; }, events: TraceEvent[]): { added: number; superseded: number; skipped: number; } {
   const fresh: TraceEvent[] = [];
   let superseded = 0;
   for (const event of events) {
+    if (store.unparsed?.has(event.id)) continue; // held, but read for its id only (`openStoreLight`): it cannot be compared, so it is never superseded here, and the hourly full run does that
     const held = store.at.get(event.id);
     if (held === undefined) {
       store.at.set(event.id, store.events.length);
