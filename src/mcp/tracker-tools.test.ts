@@ -18,6 +18,7 @@ const ROUTES: Routes = {
   "POST /api/tracker/A11-1/comment": { key: "A11-1" },
   "POST /api/tracker/A11-1/state": (body) => [200, { key: "A11-1", from: body.state === "Todo" ? "Todo" : "In Progress", to: body.state, heading: "h" }],
   "POST /api/tracker/A11-1/link": (body) => [200, { key: "A11-1", other: body.other, kind: body.kind, added: body.reason !== "again", heading: "h" }],
+  "POST /api/tracker/A11-1/unlink": (body) => [200, { key: "A11-1", other: body.other, kind: body.kind, removed: body.reason !== "none there", heading: "h" }],
   "POST /api/tracker/A11-9/state": () => [502, { error: "the decision was recorded in A11-9's Decisions under \"h\", but the tracker did not move A11-9 to Shipped: A11-9's team has no state named Shipped" }],
 };
 
@@ -44,6 +45,10 @@ testEach("each tracker tool sends its write to the board's tracker route with co
     body: { other: "A11-2", kind: "blocks", reason: "needs it", confirm: true }, text: "A11-1 blocks A11-2; recorded the decision" },
   { name: "link", args: { key: "A11-1", other: "A11-2", kind: "duplicate", reason: "again", confirm: true }, path: "/api/tracker/A11-1/link",
     body: { other: "A11-2", kind: "duplicate", reason: "again", confirm: true }, text: "already linked: A11-1 is a duplicate of A11-2; recorded the decision" },
+  { name: "unlink", args: { key: "A11-1", other: "A11-425", kind: "blocks", reason: "A11-425 is canceled", who: "the chairman", confirm: true }, path: "/api/tracker/A11-1/unlink",
+    body: { other: "A11-425", kind: "blocks", reason: "A11-425 is canceled", who: "the chairman", confirm: true }, text: "removed: A11-1 blocks A11-425; recorded the decision" },
+  { name: "unlink", args: { key: "A11-1", other: "A11-2", kind: "related", reason: "none there", confirm: true }, path: "/api/tracker/A11-1/unlink",
+    body: { other: "A11-2", kind: "related", reason: "none there", confirm: true }, text: "no relation: A11-1 is related to A11-2 was not in the tracker, so nothing was removed; recorded the decision" },
 ], async ({ name, args, path, body, text }) => {
   const answer = await call(name, args);
   assert.deepEqual({ text: answer.text, isError: answer.isError }, { text, isError: undefined });
@@ -55,6 +60,7 @@ testEach("each tracker tool refuses without confirm: true, sending nothing", [
   { name: "comment", args: { key: "A11-1", body: "b", confirm: false }, said: "refused: commenting on A11-1 needs confirm: true, so it is never done by a default or a guess" },
   { name: "set_state", args: { key: "A11-1", state: "Done", reason: "r" }, said: "refused: moving A11-1 to Done needs confirm: true, so it is never done by a default or a guess" },
   { name: "link", args: { key: "A11-1", other: "A11-2", kind: "related", reason: "r" }, said: "refused: recording that A11-1 is related to A11-2 needs confirm: true, so it is never done by a default or a guess" },
+  { name: "unlink", args: { key: "A11-1", other: "A11-2", kind: "blocks", reason: "r", confirm: false }, said: "refused: removing the relation A11-1 blocks A11-2 needs confirm: true, so it is never done by a default or a guess" },
 ], async ({ name, args, said }) => {
   const answer = await call(name, args);
   assert.deepEqual({ text: answer.text, isError: answer.isError }, { text: said, isError: true });
@@ -65,6 +71,8 @@ testEach("a malformed argument is refused by name, sending nothing", [
   { name: "file_ticket", args: { title: "t", description: "d", priority: "p1", confirm: true }, said: /^priority must be one of urgent, high, medium, low, none$/ },
   { name: "file_ticket", args: { title: "t", description: "d", parent: "not a key", confirm: true }, said: /^parent must be a ticket's key/ },
   { name: "link", args: { key: "A11-1", other: "A11-2", kind: "parent", reason: "r", confirm: true }, said: /^kind must be one of blocks, related, duplicate$/ },
+  { name: "unlink", args: { key: "A11-1", other: "A11-2", kind: "parent", reason: "r", confirm: true }, said: /^kind must be one of blocks, related, duplicate$/ },
+  { name: "unlink", args: { key: "A11-1", other: "A11-2", kind: "blocks", confirm: true }, said: /^reason must be a non-empty string$/ },
   { name: "set_state", args: { key: "A11-1", state: "Done", confirm: true }, said: /^reason must be a non-empty string$/ },
 ], async ({ name, args, said }) => {
   const answer = await call(name, args);
@@ -79,11 +87,38 @@ test("the board's refusal is answered unchanged", async () => {
     { text: "the decision was recorded in A11-9's Decisions under \"h\", but the tracker did not move A11-9 to Shipped: A11-9's team has no state named Shipped", isError: true });
 });
 
-test("set_state is marked destructive and the other writes are not; every write is open-world and needs confirm", () => {
+test("set_state and unlink are marked destructive and the other writes are not; every write is open-world and needs confirm", () => {
   const tools = trackerTools({ board: fakeBoard({}) });
   assert.deepEqual(tools.map(({ name, annotations }) => [name, annotations?.destructiveHint, annotations?.openWorldHint]),
-    [["file_ticket", false, true], ["comment", false, true], ["set_state", true, true], ["link", false, true]]);
+    [["file_ticket", false, true], ["comment", false, true], ["set_state", true, true], ["link", false, true], ["unlink", true, true]]);
   for (const tool of tools) assert.ok((tool.inputSchema as { required: string[] }).required.includes("confirm"), `${tool.name} requires confirm`);
+  assert.deepEqual((tools.find(({ name }) => name === "unlink")?.inputSchema as { required: string[] }).required, ["key", "other", "kind", "reason", "confirm"]);
+});
+
+/** `use` called with the port of `routes` served on 127.0.0.1 with the key, closed once `use` settles. */
+async function whileServed<T>(routes: Routes, use: (port: number) => Promise<T>): Promise<T> {
+  const served = await serveFakeBoard(routes, KEY);
+  try {
+    return await use(served.port);
+  } finally {
+    await served.close();
+  }
+}
+
+test("A11-507: unlink goes MCP to HTTP to the board's route to the tracker: the removal is recorded in key's Decisions, and the blocker is gone", async () => {
+  const tracker = createFakeTracker([fakeTicket("A11-457", { team: "A11" }), fakeTicket("A11-425", { team: "A11" })]);
+  await tracker.link!("A11-425", "A11-457", "blocks");
+  const deps = { source: tracker, now: () => NOW, codeHost: createFakeCodeHost(), repositories: async () => [] };
+  const routes: Routes = { "POST /api/tracker/A11-425/unlink": async (body) => (await mcpRoutes(deps, "POST", "/api/tracker/A11-425/unlink", body)) ?? [404, { error: "no route" }] };
+  const args = { key: "A11-425", other: "A11-457", kind: "blocks", reason: "A11-425 was canceled", confirm: true };
+  const [first, second] = await whileServed(routes, async (port) => {
+    const tool = boardTools(boardClientOf(port, KEY)).find(({ name }) => name === "unlink")!;
+    return [await tool.call(args), await tool.call(args)];
+  });
+  assert.deepEqual(first, { text: "removed: A11-425 blocks A11-457; recorded the decision" });
+  assert.deepEqual((await tracker.blockers!(["A11-457"])).get("A11-457"), []);
+  assert.match(tracker.ticketOf("A11-425")?.description ?? "", /\* \*\*Decision:\*\* Removed the relation: A11-425 blocks A11-457: A11-425 was canceled\n$/);
+  assert.deepEqual(second, { text: "no relation: A11-425 blocks A11-457 was not in the tracker, so nothing was removed; recorded the decision" });
 });
 
 test("file_ticket goes MCP to HTTP to the board's route to the tracker: the ticket is filed in the parent's team with the ticket label", async () => {

@@ -12,6 +12,7 @@ testEach("a run may not call a tracker write route of the board from Bash", [
   { name: "a comment", command: "curl -s -XPOST 127.0.0.1:7317/api/tracker/A11-1/comment -H 'x-ticket-token: k'" },
   { name: "a state move", command: "node -e \"fetch('http://127.0.0.1:7317/api/tracker/A11-1/state', { method: 'POST' })\"" },
   { name: "a link", command: "wget --post-data='{}' http://localhost:7317/api/tracker/A11-1/link" },
+  { name: "an unlink (A11-507)", command: "curl -X POST http://127.0.0.1:7317/api/tracker/A11-1/unlink -d '{\"other\":\"A11-2\",\"confirm\":true}'" },
 ], ({ command }) => {
   const verdict = toolVerdict("Bash", { command });
   assert.equal(verdict.code, 2, command);
@@ -23,6 +24,7 @@ testEach("a run may not call the tracker tools, under agent-org or, for file_tic
   { name: "comment under agent-org", toolName: "mcp__agent-org__comment" },
   { name: "set_state under agent-org", toolName: "mcp__agent-org__set_state" },
   { name: "link under agent-org", toolName: "mcp__agent-org__link" },
+  { name: "unlink under agent-org (A11-507)", toolName: "mcp__agent-org__unlink" },
   { name: "file_ticket under another name", toolName: "mcp__board__file_ticket" },
 ], ({ toolName }) => {
   assert.equal(toolVerdict(toolName, {}, { connectors: EVERY_CONNECTOR }).code, 2, toolName);
@@ -34,6 +36,7 @@ test("another server's comment tool stays the connector allow-list's to decide",
 
 test("a command that only reads a board route, or names the tracker routes' source file, is let through", () => {
   assert.deepEqual(toolVerdict("Bash", { command: "curl -s http://127.0.0.1:7317/api/search?q=x" }), { code: 0, say: [] });
+  assert.deepEqual(toolVerdict("Bash", { command: "curl -s http://127.0.0.1:7317/api/tracker/A11-1/text" }), { code: 0, say: [] }, "the read of a ticket's text writes nothing (A11-507)");
   assert.deepEqual(toolVerdict("Bash", { command: "git add src/ticket-mode/tracker-write-route.ts" }), { code: 0, say: [] });
   assert.deepEqual(toolVerdict("Bash", { command: "cat web/app/api/tracker/route.ts" }), { code: 0, say: [] }, "a repository's own api/tracker folder is not the board's route");
 });
