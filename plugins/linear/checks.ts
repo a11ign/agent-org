@@ -113,8 +113,17 @@ export const TICKET_MODE_LABEL = "Ticket mode";
 export const ticketLabelOf = (settings: PluginSettings): string | null =>
   (typeof settings.ticketLabel === "string" && settings.ticketLabel.trim() !== "" ? settings.ticketLabel.trim() : null);
 
-/** The team a ticket with no parent is filed in, and the labels it can give one. */
+/** The team a ticket with no parent is filed in, and the labels it can give one: one name per label, so a name the team and the workspace both hold is there twice. */
 type FilingLabels = Readonly<{ team: string; labels: readonly string[] }>;
+
+/**
+ * Whether the labels leave exactly one candidate for {@link TICKET_MODE_LABEL}: one label of exactly that name, and no other that differs from it only in case or spaces. Two candidates (the team's and the
+ * workspace's, or `Ticket mode` beside `ticket mode`) are a choice of which label tickets are filed with, which no command knows (A11-500). PURE.
+ */
+export function oneTicketModeLabel(labels: readonly string[]): boolean {
+  const candidates = labels.filter((name) => name.trim().toLowerCase() === TICKET_MODE_LABEL.toLowerCase());
+  return candidates.length === 1 && candidates[0] === TICKET_MODE_LABEL;
+}
 
 /** {@link FilingLabels}, read from Linear with the block's key. THROWS when the key cannot be read, no team is left to file in, or Linear refuses. */
 const labelsOf = (settings: PluginSettings, deps: PluginDeps): Promise<FilingLabels> =>
@@ -139,7 +148,7 @@ function labelRepair(repairs: PluginRepairs): Repair {
 
 /**
  * The label `file_ticket` gives every ticket it files (A11-500): it fails when `ticketLabel` is unset or names a label the team a ticket is filed in lacks, since `file_ticket` then refuses every call, and it names the
- * team's labels. An unset label is repaired only when the team has a label named {@link TICKET_MODE_LABEL}: any other value is a choice of which label tickets are filed with, which no command knows. Labels that cannot be
+ * team's labels. An unset label is repaired only when the team has exactly one candidate for {@link TICKET_MODE_LABEL} ({@link oneTicketModeLabel}): any other value is a choice of which label tickets are filed with, which no command knows. Labels that cannot be
  * read leave the row unknown, which is not a pass.
  */
 export async function labelCheck(settings: PluginSettings, deps: PluginDeps): Promise<PluginCheck> {
@@ -155,10 +164,10 @@ export async function labelCheck(settings: PluginSettings, deps: PluginDeps): Pr
       : failed(name, `${LABEL_SETTING} is ${label}, and whether the team a ticket is filed in has it is unknown: its labels could not be read: ${why}`, "fix what it names, then run `agent-org doctor` again");
   }
   const { team, labels } = read;
-  const listed = labels.length === 0 ? `team ${team} has no labels` : `team ${team}'s labels are ${labels.join(", ")}`;
+  const listed = labels.length === 0 ? `team ${team} has no labels` : `team ${team}'s labels are ${[...new Set(labels)].join(", ")}`;
   if (label === null) {
     const unset = failed(name, `${LABEL_SETTING} is not set, so \`file_ticket\` refuses every ticket: ${listed}`, setFix);
-    return labels.includes(TICKET_MODE_LABEL) && deps.repairs !== undefined ? { ...unset, repair: labelRepair(deps.repairs) } : unset;
+    return oneTicketModeLabel(labels) && deps.repairs !== undefined ? { ...unset, repair: labelRepair(deps.repairs) } : unset;
   }
   return labels.includes(label) ? ok(name, `${label}, which team ${team} has`)
     : failed(name, `${LABEL_SETTING} is ${label}, which team ${team} lacks, so \`file_ticket\` refuses every ticket: ${listed}`, `set ${LABEL_SETTING} to one of team ${team}'s labels, or add a label named ${label} to the team`);

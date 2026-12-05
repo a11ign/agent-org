@@ -128,13 +128,13 @@ test("Linear's MCP row says whether Claude Code has it, whether it connects, and
 });
 
 /** A Linear that answers the team the `ticket label` row asks for (FAKE, unless `teams` says) and the labels it can give a ticket, and records the variables of each call. */
-function labelLinear({ labels = ["Ticket mode", "Bug"] as string[], teams = [{ id: "t1", key: "FAKE" }], groups = [] as string[] } = {}) {
+function labelLinear({ labels = ["Ticket mode", "Bug"] as string[], teams = [{ id: "t1", key: "FAKE" }], groups = [] as string[], workspace = [] as string[] } = {}) {
   const asked: { query: string; variables: Record<string, unknown>; key: string | null }[] = [];
   const fetch: typeof globalThis.fetch = async (_url, init) => {
     const { query, variables } = JSON.parse(String(init?.body)) as { query: string; variables: Record<string, unknown> };
     asked.push({ query, variables, key: new Headers(init?.headers).get("authorization") });
     const data = query.includes("issueLabels")
-      ? { issueLabels: { nodes: [...labels.map((name) => ({ name, isGroup: false })), ...groups.map((name) => ({ name, isGroup: true })), ...labels.slice(0, 1).map((name) => ({ name, isGroup: false }))] } }
+      ? { issueLabels: { nodes: [...labels.map((name) => ({ name, isGroup: false })), ...groups.map((name) => ({ name, isGroup: true })), ...workspace.map((name) => ({ name, isGroup: false }))] } }
       : { teams: { nodes: teams } };
     return new Response(JSON.stringify({ data }), { status: 200 });
   };
@@ -145,7 +145,7 @@ const labelRow = async (settings: Record<string, unknown>, over: Parameters<type
   (await doctorChecks(settings, { ...depsWith(), ...over })).find(({ name }) => name === "ticket label")!;
 
 test("A11-500: the ticket label row fails when ticketLabel is unset or names a label the team lacks, naming the team's labels, and passes when the team has it", async () => {
-  const linear = labelLinear({ groups: ["Area"] });
+  const linear = labelLinear({ groups: ["Area"], workspace: ["Bug"] });
   const unset = await labelRow({}, { fetch: linear.fetch });
   assert.deepEqual([unset.ok, unset.detail], [false, "tickets.providers.tracker.ticketLabel is not set, so `file_ticket` refuses every ticket: team FAKE's labels are Ticket mode, Bug"],
     "each name once, and no group, which no ticket is given");
@@ -174,6 +174,12 @@ test("A11-500: an unset ticket label is repaired as Ticket mode only when the te
   const other = await labelRow({}, { fetch: labelLinear({ labels: ["Bug", "ticket mode"] }).fetch, repairs });
   assert.deepEqual([other.ok, other.repair], [false, undefined], "no label named exactly Ticket mode: which label tickets are filed with is a choice no command knows");
   assert.match(other.detail, /team FAKE's labels are Bug, ticket mode$/);
+  // The plan's rule: exactly one candidate. The team's label and the workspace's of the same name are two, and so are two that differ only in case.
+  for (const [labels, workspace] of [[["Ticket mode"], ["Ticket mode"]], [["Ticket mode", "ticket mode"], []], [["Ticket mode", " Ticket Mode "], []]]) {
+    const two = await labelRow({}, { fetch: labelLinear({ labels, workspace }).fetch, repairs });
+    assert.deepEqual([two.ok, two.repair], [false, undefined], `${JSON.stringify([...labels, ...workspace])} leave a choice of label`);
+  }
+  assert.match((await labelRow({}, { fetch: labelLinear({ labels: ["Ticket mode"], workspace: ["Ticket mode"] }).fetch })).detail, /team FAKE's labels are Ticket mode$/, "the row names each label once");
   const since = fakePluginRepairs({ tickets: { providers: { tracker: { provider: "linear", ticketLabel: "Agent" } } } });
   const late = (await labelRow({}, { fetch: labelLinear().fetch, repairs: since })).repair as Runnable;
   assert.deepEqual([await late.run(), since.record.edits], [{ ok: true, line: "tickets.providers.tracker.ticketLabel is set already, so nothing was written" }, []], "a label set since the row was read is left");
