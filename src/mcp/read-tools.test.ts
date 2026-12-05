@@ -156,8 +156,8 @@ test("ticket answers the phase, outcome, plan step, pull requests with review an
   assert.match(lines.at(-1) ?? "", /^ {2}2026-12-04T17:00Z round cause=asked reason=round 13$/);
 });
 
-test("ticket of a key the board holds no run of is refused with the board's own sentence", async () => {
-  assert.deepEqual(await call("ticket", { key: "A11-999" }), { text: "no route GET /api/queue/A11-999", isError: true });
+test("ticket of a key neither the board nor the tracker holds is refused with the board's own sentence (A11-507: the tracker is read when there is no run)", async () => {
+  assert.deepEqual(await call("ticket", { key: "A11-999" }), { text: "no route GET /api/tracker/A11-999/text", isError: true });
 });
 
 test("search_tickets answers the board's search, narrowed by its filters, with whether each ticket is on the board", async () => {
