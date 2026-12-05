@@ -728,7 +728,8 @@ async function startOne(ctx: PoolContext, queued: Entry): Promise<void> {
   noteRunStarted(ctx);
   try {
     if (!isPlanning(ctx, entry)) recordPlan(ctx, [entry.ticket.key]);
-    if (isPlanning(ctx, entry) && await planReached(ctx, entry.ticket)) {
+    // The planner's round for a wait cycle plans no ticket, so a plan its ticket already has does not end it (A11-497).
+    if (isPlanning(ctx, entry) && entry.cycleRound === undefined && await planReached(ctx, entry.ticket)) {
       // A plan reached the ticket since it was queued, such as one a person attached or an earlier attempt left: it is worked from that.
       update(ctx, (queue) => planDone(queue, entry.ticket.key, { unattended: false, now: now() }));
       return;

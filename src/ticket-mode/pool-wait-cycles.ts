@@ -2,7 +2,8 @@
 // module: the chairman's session hears of a wait cycle once (A11-272) -- one tracker comment on the cycle's smallest key and one log line, and the record that says it was told
 //
 // `pool-ticket-wait.ts` breaks what it can of every cycle `board-view/wait-cycles.ts` finds, on the tick, and this module tells what was found. The comment says what the board did (a run released and queued behind its
-// ticket) or what it could not do and a person must (a cycle of blockers alone, a pull request wait, a batch's shared run). It is posted once the board has done what it can, so a workspace herdr would not close is
+// ticket, or a cycle of blockers alone given to the planner, which names the relation the board stops waiting on: `pool-cycle.ts`, A11-497) or what it could not do and a person must (a pull request wait, a batch's shared run, or
+// a cycle of blockers on a machine with no planner). It is posted once the board has done what it can, so a workspace herdr would not close is
 // told on the tick after it closes. "Once" is `tickets/wait-cycles.json` in the state folder, written whole after the tracker accepted the comment, so a refused one is tried again on the next tick; a cycle the
 // board no longer finds is removed from it, so one that forms again later is told again.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -13,6 +14,7 @@ import { log, messageOf } from "./pool-state.ts";
 import { find } from "./queue/queue-entries-and-outcomes.ts";
 import { POLL_EVERY_MS } from "./wait-on/wait-watch.ts";
 import { type PoolContext } from "./pool-context.ts";
+import { askPlanner, canAskPlanner } from "./pool-cycle.ts";
 
 /** The record's file in the state folder. */
 const LEDGER_FILE = "wait-cycles.json";
@@ -95,7 +97,7 @@ function loops(edges: readonly WaitEdge[]): boolean {
 const liftedWords = (lifted: readonly WaitEdge[]): string =>
   `The board lifts ${lifted.map(({ from, to }) => `${to}'s hold on ${from}`).join(" and ")}, since ${lifted.length === 1 ? "that run waits" : "those runs wait"} on the ticket${lifted.length === 1 ? "" : "s"} held back, so ${lifted.map(({ from }) => from).join(" and ")} ${lifted.length === 1 ? "is" : "are"} not held by those files.`;
 
-/** What a person must do about a cycle the board cannot break: remove a blocker relation where the cycle has one, else end one of its waits or narrow a plan. */
+/** What a person must do about a cycle the board cannot break: remove a blocker relation where the cycle has one (only on a machine with no planner to ask, A11-497), else end one of its waits or narrow a plan. */
 function personMust(cycle: WaitCycle): string {
   const blockers = cycle.edges.filter(({ kind }) => kind === "blocked-by");
   if (blockers.length > 0) return `The board cannot break it: a person must remove one blocker relation in the tracker (${blockers.map(({ from, to }) => `${to} blocks ${from}`).join("; ")}).`;
@@ -113,11 +115,25 @@ function releasedWords(ctx: PoolContext, released: ReadonlySet<string>): string[
 /** What the pass did about a cycle: the runs it released, and whether the cycle is still there after it. */
 type Outcome = Readonly<{ released: ReadonlySet<string>; remains: boolean }>;
 
-/** The comment for a cycle: its sentence, then what the board did or what a person must. */
-function noticeOf(ctx: PoolContext, cycle: WaitCycle, { released, remains }: Outcome): Notice {
+/** What is left of a cycle the pass did not break: none, a loop the planner may break because it is made of blocker relations alone (A11-497), or a loop a person must break. */
+type Left = "none" | "planner" | "person";
+
+/** What is left of `cycle` after the pass, once the holds the overlap exemption lifts (`lifted`) are dropped from it. */
+function leftOf(ctx: PoolContext, cycle: WaitCycle, { remains }: Outcome, lifted: readonly WaitEdge[]): Left {
+  const left = cycle.edges.filter((edge) => !lifted.includes(edge));
+  if (!remains || !loops(left)) return "none";
+  return left.every(({ kind }) => kind === "blocked-by") && canAskPlanner(ctx) ? "planner" : "person";
+}
+
+/** What the comment says of a cycle of blockers alone that went to the planner (A11-497), in a round on `seat`. */
+const plannerAsked = (seat: string): string =>
+  `The board asked the planner to break it: a planner round on ${seat} names the one blocker relation the board stops waiting on, and the run it frees starts.`;
+
+/** The comment for a cycle: its sentence, then what the board did, what it asked the planner, or what a person must. */
+function noticeOf(ctx: PoolContext, cycle: WaitCycle, { released }: Outcome, { left, lifted, seat }: Readonly<{ left: Left; lifted: readonly WaitEdge[]; seat: string | null }>): Notice {
   const did = releasedWords(ctx, new Set(cycle.keys.filter((key) => released.has(key))));
-  const lifted = liftedHolds(ctx, cycle);
-  const tail = [did.length === 0 ? null : `The board ${did.join(", and ")}.`, lifted.length === 0 ? null : liftedWords(lifted), remains && loops(cycle.edges.filter((edge) => !lifted.includes(edge))) ? personMust(cycle) : null].filter((part) => part !== null);
+  const unbroken = left === "planner" && seat !== null ? plannerAsked(seat) : left === "none" ? null : personMust(cycle);
+  const tail = [did.length === 0 ? null : `The board ${did.join(", and ")}.`, lifted.length === 0 ? null : liftedWords(lifted), unbroken].filter((part) => part !== null);
   return { id: cycle.id, on: cycle.keys[0], body: [cycleSentence(cycle), ...tail].join(" ") };
 }
 
@@ -149,7 +165,8 @@ function forgetCleared(ctx: PoolContext, ledger: Ledger, alive: ReadonlySet<stri
 
 /**
  * Tell the chairman's session of the wait cycles one pass found (A11-272), once each. `before` is what the pass found first, `released` the runs it let go, and `unfinished` the runs it meant to release and could not yet: a
- * cycle with one of them is told on a later pass, even if it has cleared by then, but only when the board released a run of it meanwhile. A cycle that is still there after the pass says a person must break it.
+ * cycle with one of them is told on a later pass, even if it has cleared by then, but only when the board released a run of it meanwhile. A cycle that is still there after the pass and is made of blocker relations alone goes to the
+ * planner (A11-497); any other that is still there, or one on a machine with no planner, says a person must break it.
  * Notices the tracker refused earlier are posted again first.
  */
 export async function tellWaitCycles(ctx: PoolContext, before: readonly WaitCycle[], released: ReadonlySet<string>, unfinished: ReadonlySet<string>): Promise<void> {
@@ -166,7 +183,12 @@ export async function tellWaitCycles(ctx: PoolContext, before: readonly WaitCycl
     ledger.awaiting.delete(cycle.id);
     const clearedByItself = !found.has(cycle.id) && !cycle.keys.some((key) => released.has(key));
     if (clearedByItself || ledger.told[cycle.id] !== undefined || ledger.pending.has(cycle.id)) continue;
-    await post(ctx, ledger, noticeOf(ctx, cycle, { released, remains: after.some(({ id }) => id === cycle.id) }));
+    const outcome = { released, remains: after.some(({ id }) => id === cycle.id) };
+    const lifted = liftedHolds(ctx, cycle);
+    const left = leftOf(ctx, cycle, outcome, lifted);
+    // Asked before the comment is posted, so the comment says what the board did; asked once, since the record marks the cycle told, and a round already under way is not started again.
+    const seat = left === "planner" ? askPlanner(ctx, cycle, cycleSentence(cycle)) : null;
+    await post(ctx, ledger, noticeOf(ctx, cycle, outcome, { left, lifted, seat }));
   }
   forgetCleared(ctx, ledger, new Set([...before, ...after, ...ledger.awaiting.values()].map(({ id }) => id)));
 }

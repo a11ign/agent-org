@@ -72,6 +72,8 @@ import { decisionsStop } from "./decisions-stop.ts";
 import { DECISIONS_ROUND_FILE } from "./decisions-files.ts";
 import { STANDOFF_DECISION_FILE, STANDOFF_PLANNER_FILE, STANDOFF_ROUND_FILE } from "./standoff-files.ts";
 import { CAP_DECISION_FILE, CAP_PLANNER_FILE } from "./cap-files.ts";
+import { CYCLE_DECISION_FILE, CYCLE_PLANNER_FILE } from "./cycle-files.ts";
+import { parseCycleDecision, parseCycleMark, relationsWords } from "./cycle-decision.ts";
 import { parseCapDecision } from "./cap-decision.ts";
 import type { TrackerWriting } from "../plugins/contracts/tracker.ts";
 import { defaultCatalog } from "../plugins/registry.ts";
@@ -154,7 +156,7 @@ function readyPattern(allowed: readonly string[], unlessBare: string): RegExp {
  * its one automatic retry are the board's (A11-207): a planner that wrote the first could lift its own check, and one that wrote the second could skip the retry. The same goes for the list of paths other
  * tickets hold and the mark of the retry made for a folder claim (A11-212). The local review's mark and its record are the pool's and `ticket:review-local`'s (A11-440): a worker that wrote either could lift `pr:open`'s check.
  */
-const BOARD_FILES: readonly string[] = [REVIEW_FILE, PUBLISH_FILE, WRITER_FILE, READY_FILE, OPENED_FILE, WAITING_FILE, ASKED_FILE, CREATED_FILE, STALE_OUTCOME_FILE, STOP_ACTIVE_FILE, FINDINGS_GIVEN_FILE, FINDINGS_RETRIED_FILE, CLAIMS_GIVEN_FILE, CLAIMS_RETRIED_FILE, TALK_FILE, STANDOFF_PLANNER_FILE, STANDOFF_ROUND_FILE, CAP_PLANNER_FILE, DECISIONS_ROUND_FILE, LOCAL_REVIEW_FILE, LOCAL_REVIEW_RECORD_FILE];
+const BOARD_FILES: readonly string[] = [REVIEW_FILE, PUBLISH_FILE, WRITER_FILE, READY_FILE, OPENED_FILE, WAITING_FILE, ASKED_FILE, CREATED_FILE, STALE_OUTCOME_FILE, STOP_ACTIVE_FILE, FINDINGS_GIVEN_FILE, FINDINGS_RETRIED_FILE, CLAIMS_GIVEN_FILE, CLAIMS_RETRIED_FILE, TALK_FILE, STANDOFF_PLANNER_FILE, STANDOFF_ROUND_FILE, CAP_PLANNER_FILE, CYCLE_PLANNER_FILE, DECISIONS_ROUND_FILE, LOCAL_REVIEW_FILE, LOCAL_REVIEW_RECORD_FILE];
 const MARK_REFUSAL: Refusal = { pattern: new RegExp(`\\b(?:${BOARD_FILES.map(escapeRegExp).join("|")})\\b`),
   why: `${BOARD_FILES.join(", ")} are the board's to write` };
 
@@ -798,11 +800,11 @@ function decisionsRoundStop(ticketDir: string, { text }: OutcomeRead, io: StopIo
 }
 
 /**
- * The refusal of a planner's `reviewed` that has no usable decision file, or null when it has one: `missing` says why the file is wanted, `hint` how to write it, and `judge` answers the words that refuse the file's text, or null when it will do.
+ * The refusal of a planner's `reviewed` (or, for a wait-cycle round, `planned`: `ends`) that has no usable decision file, or null when it has one: `missing` says why the file is wanted, `hint` how to write it, and `judge` answers the words that refuse the file's text, or null when it will do.
  */
-function decisionFileStop(file: string, io: StopIo, { missing, hint, judge }: Readonly<{ missing: string; hint: string; judge: (text: string) => string | null }>): Judgment | null {
+function decisionFileStop(file: string, io: StopIo, { missing, hint, judge, ends = "reviewed" }: Readonly<{ missing: string; hint: string; judge: (text: string) => string | null; ends?: "reviewed" | "planned" }>): Judgment | null {
   const stuck = `without a usable ${file}, so this one is allowed and the board hands the run to a person`;
-  const ask = (why: string): Judgment => ({ ask: `${why}. Write ${file} as ${hint} before you write reviewed again.`, stuck });
+  const ask = (why: string): Judgment => ({ ask: `${why}. Write ${file} as ${hint} before you write ${ends} again.`, stuck });
   if (!io.exists(file)) return ask(`${missing}, and ${file} is not there`);
   try {
     const refusal = judge(io.read(file));
@@ -833,6 +835,36 @@ function capDecisionStop(ticketDir: string, io: StopIo): Judgment | null {
     return typeof read === "string" ? read : null;
   };
   return decisionFileStop(file, io, { missing: "this is the planner's round for a run at the board's round cap", hint, judge });
+}
+
+/**
+ * A WAIT-CYCLE ROUND'S `planned` (A11-497). The planner's round for a wait cycle of blockers alone (`cycle-planner-run`, which holds the cycle's blocker relations) must have written its decision (`cycle-decision.json`): one of those relations,
+ * which the board stops waiting on, and why. Counted and bounded like every refusal. A mark that cannot be read allows the stop out loud: the board reads the decision again as it settles the round, against the relations it recorded. Null
+ * for any other run, and for an outcome that is not `planned`: a `needs-human` that names an item of the escalation list needs no decision.
+ */
+function cycleStop(ticketDir: string, { text }: OutcomeRead, io: StopIo): Judgment | null {
+  const mark = join(ticketDir, CYCLE_PLANNER_FILE);
+  if (!io.exists(mark)) return null;
+  const checked = checkOutcome(text);
+  if ("problem" in checked || checked.outcome.kind !== "planned") return null;
+  const edges = cycleMarkOf(mark, io);
+  if (typeof edges === "string") return { verdict: { code: 0, say: [`ticket:hook: ${edges}, so the wait-cycle round's decision was not checked and the stop is ALLOWED.`] } };
+  const file = join(ticketDir, CYCLE_DECISION_FILE);
+  const hint = `\`{ "from": "<KEY>", "blocker": "<KEY>", "reason": "<one line>" }\`, naming one of ${relationsWords(edges)} (to escalate, write a \`needs-human\` outcome that names an item of the escalation list instead)`;
+  const judge = (decided: string): string | null => {
+    const read = parseCycleDecision(decided, file, edges);
+    return typeof read === "string" ? read : null;
+  };
+  return decisionFileStop(file, io, { missing: "this is the planner's round for a wait cycle", hint, judge, ends: "planned" });
+}
+
+/** The blocker relations the wait-cycle round's mark holds, or the words that say why it cannot be read. */
+function cycleMarkOf(mark: string, io: StopIo): ReturnType<typeof parseCycleMark> {
+  try {
+    return parseCycleMark(io.read(mark), mark);
+  } catch (err) {
+    return `${mark} cannot be read (${firstLine(err)})`;
+  }
 }
 
 /** The refusal of a stand-off worker's `reviewed` that changed no pull request's head or description since the round began, or null when something changed or could not be told. */
@@ -1037,7 +1069,7 @@ export function stopVerdict(ticketDir: string, { exists = existsSync, read = (p:
       return ALLOW;
     }
     const judged: Judgment = found !== null
-      ? offListStop(ticketDir, found, io) ?? standoffStop(ticketDir, found, io) ?? decisionsRoundStop(ticketDir, found, io, questionAsked(lastMessage, transcriptPath, read)) ?? judgeOutcome({ outcome, stamp: join(ticketDir, WORKING_STOP_FILE), transcriptPath, writer: writerModeOf(ticketDir, io) }, found, io)
+      ? offListStop(ticketDir, found, io) ?? cycleStop(ticketDir, found, io) ?? standoffStop(ticketDir, found, io) ?? decisionsRoundStop(ticketDir, found, io, questionAsked(lastMessage, transcriptPath, read)) ?? judgeOutcome({ outcome, stamp: join(ticketDir, WORKING_STOP_FILE), transcriptPath, writer: writerModeOf(ticketDir, io) }, found, io)
       : { ask: `write ${outcome} before you stop, with one of the outcomes your brief lists, such as { "kind": "needs-human", "reason": "..." }.`, stuck: `without ${outcome}, so this one is allowed and the board records no outcome` };
     if ("verdict" in judged) {
       // A plan that misses a blocker pull request is refused once, before the planner ends, and the refusal is no outcome problem: the count is left as it is (A11-207).

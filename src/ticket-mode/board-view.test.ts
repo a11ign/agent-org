@@ -1870,3 +1870,13 @@ test("A11-175: a queued later step contests only its step's paths, so it waits o
   const noPaths = later({ stepPaths: undefined });
   assert.equal(overlapWait(noPaths, [other, noPaths])?.key, "A11-190", "a step whose plan lists no paths for it contests the whole plan: its files are unknown");
 });
+
+test("A11-497: a blocker the planner broke holds nothing and the card says why, unless the run's own worker waited on that ticket again", () => {
+  const blocker = { key: "NBF-1", state: "unstarted", status: "Todo", pulls: {} };
+  const broken = { ticket: { key: "NBF-2" }, phase: "queued", blockers: [blocker], brokenBlockers: [{ key: "NBF-1", reason: "NBF-2 goes first" }] } as unknown as ViewEntry;
+  assert.deepEqual(waitsOn(broken, [broken]), []);
+  assert.equal(releasedNote(broken), "Not waiting on NBF-1: the planner broke a wait cycle here (NBF-2 goes first)");
+  const waitedAgain = { ...broken, stoppedForBlocker: { at: 1, keys: ["NBF-1"] } } as unknown as ViewEntry;
+  assert.deepEqual(waitsOn(waitedAgain, [waitedAgain]).map(({ key }) => key), ["NBF-1"], "a wait its worker declared later holds");
+  assert.equal(releasedNote(waitedAgain), null);
+});

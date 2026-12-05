@@ -122,3 +122,11 @@ test("A11-434: a run held on the spent allowance keeps its hold in the list, so 
   assert.equal(reasonOf(listed as never, reset - 60_000).line, reasonOf(held as never, reset - 60_000).line);
   assert.match(String(reasonOf(listed as never, reset - 60_000).line), /^Waiting: allowance until /);
 });
+
+test("A11-497: the list sends a run's broken blockers, which its card and the cycle banner read, and a cycle round as its cycle's id alone, not the run it replaced", () => {
+  const [first] = hostShapedQueue().entries;
+  const broken = listEntry({ ...first, brokenBlockers: [{ key: "A11-2", reason: "goes first", since: 1 }] });
+  assert.deepEqual(broken.brokenBlockers, [{ key: "A11-2", reason: "goes first", since: 1 }]);
+  const round = listEntry({ ...first, cycleRound: { id: "A11-1,A11-2", sentence: "s", edges: [], before: first } });
+  assert.deepEqual(round.cycleRound, { id: "A11-1,A11-2" });
+});

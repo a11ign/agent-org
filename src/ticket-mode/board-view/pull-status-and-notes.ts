@@ -24,8 +24,16 @@ import { crashedWait, isCrashedBlocker, isParked, liveRunOf } from "./crashed-bl
  * what the round answers (a review, a conflict, a removal from the merge queue) does not need them finished (A11-298, {@link sequencedBlockers}).
  */
 export function waitsOn(entry: ViewEntry, entries: readonly ViewEntry[]): ViewBlocker[] {
-  return sequencedBlockers(entry).filter((blocker) => (isStoppedFor(entry, blocker) ? !ticketWaitEnded(blocker.state) : !isDoneFor(entry, blocker, entries) && stackBaseOf(entry, blocker) === null));
+  // The planner's round for a wait cycle waits on nothing: it is there to decide which blocker its ticket's run stops waiting on, so its blockers add no wait and no cycle edge (A11-497).
+  if (entry.cycleRound !== undefined) return [];
+  return sequencedBlockers(entry).filter((blocker) => (isStoppedFor(entry, blocker) ? !ticketWaitEnded(blocker.state) : !isBroken(entry, blocker) && !isDoneFor(entry, blocker, entries) && stackBaseOf(entry, blocker) === null));
 }
+
+/** The planner's break of a wait cycle at this blocker of the run (A11-497), or undefined when it broke none here. PURE. */
+const brokenAt = (entry: ViewEntry, blocker: Pick<ViewBlocker, "key">): Readonly<{ key: string; reason: string }> | undefined => (entry.brokenBlockers ?? []).find(({ key }) => key === blocker.key);
+
+/** Whether the planner broke a wait cycle at this blocker of the run (A11-497): it holds nothing, though the tracker still lists it, unless the run's own worker later waited on that ticket again ({@link isStoppedFor}). PURE. */
+const isBroken = (entry: ViewEntry, blocker: Pick<ViewBlocker, "key">): boolean => brokenAt(entry, blocker) !== undefined;
 
 /** Whether the planner said the run waits for this blocker to merge, rather than stacking on it: its key is in the run's `waitMerged`. */
 const waitsToMerge = (entry: ViewEntry, blocker: ViewBlocker): boolean => (entry.waitMerged ?? []).includes(blocker.key);
@@ -172,13 +180,22 @@ function blockerWait(entry: ViewEntry, blocker: ViewBlocker, entries: readonly V
 }
 
 /**
- * What the card says about each blocker of a queued run that holds nothing because it will never finish (A11-497): "Not waiting on NBF-1: it was canceled, so it will never finish", or "marked a duplicate". Null when
+ * What the card says about each blocker of a queued run that holds nothing because it will never finish (A11-497): "Not waiting on NBF-1: it was canceled, so it will never finish", or "marked a duplicate"; or because the planner broke a wait
+ * cycle at it: "Not waiting on NBF-1: the planner broke a wait cycle here (<reason>)". Null when
  * the run has no such blocker, and for a run that is not queued, whose blockers no longer decide anything. It is no wait, so it is never part of {@link waitNote}, whose words say what holds a run. PURE.
  */
 export function releasedNote(entry: ViewEntry): string | null {
   if (entry.phase !== "queued") return null;
-  const lines = sequencedBlockers(entry).filter(({ state }) => neverFinishes(state)).map(({ key, state }) => `Not waiting on ${key}: it was ${state === "canceled" ? "canceled" : "marked a duplicate"}, so it will never finish`);
+  const lines = sequencedBlockers(entry).map((blocker) => releasedLine(entry, blocker)).filter((line) => line !== null);
   return lines.length === 0 ? null : lines.join("; ");
+}
+
+/** What the card says of one blocker that holds nothing although it may not be done: one the planner broke a wait cycle at (A11-497), or one that will never finish. Null for any other. PURE. */
+function releasedLine(entry: ViewEntry, blocker: ViewBlocker): string | null {
+  const broken = isStoppedFor(entry, blocker) ? undefined : brokenAt(entry, blocker);
+  if (broken !== undefined) return `Not waiting on ${blocker.key}: the planner broke a wait cycle here (${broken.reason})`;
+  if (!neverFinishes(blocker.state)) return null;
+  return `Not waiting on ${blocker.key}: it was ${blocker.state === "canceled" ? "canceled" : "marked a duplicate"}, so it will never finish`;
 }
 
 /**
