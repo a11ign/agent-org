@@ -21,8 +21,10 @@ export function noteFillEarly({ fillState, now }: Pick<PoolContext, "fillState" 
   fillState.early = { reason, at: now() };
 }
 
-/** The pass is not starting anything on purpose, for `reason`, or is again (null). */
-export function noteFillHolding({ fillState }: Pick<PoolContext, "fillState">, reason: string | null): void {
+/** The pass is not starting anything on purpose, for `reason`, or is again (null). A hold keeps when it began while one reason follows another, so its age is the whole hold's (A11-473). */
+export function noteFillHolding({ fillState, now }: Pick<PoolContext, "fillState" | "now">, reason: string | null): void {
+  if (reason === null) fillState.holdingSince = null;
+  else if (fillState.holding === null) fillState.holdingSince = now();
   fillState.holding = reason;
 }
 
@@ -55,8 +57,10 @@ export function startableNow(ctx: Pick<PoolContext, "store" | "deps" | "now">): 
   return nextStarts(ctx.store.get(), load, cores, ctx.now()).length;
 }
 
-/** The figures the pool gives `/api/health`: the runs (the latest start, who could start, the free slots) and the passes. */
+/** The figures the pool gives `/api/health`: the runs (the latest start, who could start, the free slots, and how long a hold has stood) and the passes. */
 export function poolFigures(ctx: Pick<PoolContext, "store" | "deps" | "fillState" | "now">): PoolFigures {
   const now = ctx.now();
-  return { runs: runFiguresOf(ctx.store.get(), startableNow(ctx), ctx.fillState.holding, ctx.fillState.lastStartAt, now), fill: fillFiguresOf(ctx.fillState, now) };
+  const { holding, holdingSince, lastStartAt } = ctx.fillState;
+  const holdingForMs = holdingSince === null ? null : Math.max(0, now - holdingSince);
+  return { runs: { ...runFiguresOf(ctx.store.get(), startableNow(ctx), holding, lastStartAt, now), holdingForMs }, fill: fillFiguresOf(ctx.fillState, now) };
 }
