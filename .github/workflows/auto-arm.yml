@@ -89,6 +89,11 @@ jobs:
         || (github.event_name == 'pull_request' && github.event.pull_request.draft == false
             && (github.event.action != 'edited' || github.event.changes.base != null)
             && (github.event.action != 'unlabeled' || startsWith(github.event.label.name, 'hold:'))))
+    # ONE RELAY PER PULL REQUEST, THE NEWEST: a burst of pushes or label changes cancels the runs it supersedes. Cancelling one loses nothing, because the run
+    # left standing dispatches too, and `arm-approved` decides from its own read of the pull request at that moment, not from the event that relayed it.
+    concurrency:
+      group: auto-arm-relay-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
     permissions:
       actions: write
     runs-on: ubuntu-latest

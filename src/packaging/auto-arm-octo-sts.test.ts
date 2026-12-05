@@ -138,6 +138,7 @@ testEach("a11ign/a11ign#4969: the review jobs hold the grants and the guards the
   { name: "unlabeled relays only for a hold", source: "relay", expect: "match", pattern: /github\.event\.action != 'unlabeled' \|\| startsWith\(github\.event\.label\.name, 'hold:'\)/, message: "lifting a hold: label relays; any other label does nothing" },
   { name: "a fork head does nothing", source: "relay", expect: "match", pattern: /head\.repo\.full_name == github\.repository/, message: "a fork head does nothing" },
   { name: "the base is read in relay", source: "relay", expect: "match", pattern: /github\.event\.pull_request\.base\.ref == 'main'/, message: "pull_request_review has no branches filter, so the base is read here" },
+  { name: "a newer event cancels the relay it supersedes", source: "relay", expect: "match", pattern: / {4}concurrency:\n {6}group: auto-arm-relay-\$\{\{ github\.event\.pull_request\.number \}\}\n {6}cancel-in-progress: true\n/, message: "one relay per pull request, the newest" },
   { name: "relay dispatches main's copy", source: "relay", expect: "match", pattern: /gh workflow run auto-arm\.yml .*--ref main/ },
   { name: "arm-approved runs only on main's dispatch", source: "approved", expect: "match", pattern: /github\.event_name == 'workflow_dispatch' && github\.ref == 'refs\/heads\/main'/ },
 ] as const, (c) => {
